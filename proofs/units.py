@@ -490,6 +490,22 @@ AHYPER_PART = dataclasses.replace(
     ),
 )
 
+# The same with `ln_1p` and `log`, for the SCX change that comes after those of `ln` and of `tan`.
+LOG1P_PART = dataclasses.replace(
+    LN_PART,
+    name="log1p_part",
+    rust={k: LOG.rust[k] for k in ("log", "wave", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={(f, n): r for (f, n), r in LOG.functions.items() if r != "hyper_inverse"},
+    imports={k: LOG.imports[k] for k in ("log", "wave")},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] in ("ln", "log2", "log10", "log", "ln_1p")},
+    not_proved=(
+        "`ln_rare`, `log2_rare`, `log10_rare`, `ln_1p_rare` and `log_rare` of this version, which are the earlier"
+        " functions without the fast paths: `fmath_log_rare` proves a later text of them",
+        "`accurate::ln`, `accurate::log2`, `accurate::log10`, `accurate::ln_1p` and `accurate::log` of this version,"
+        " the last phase: `fmath_log_last` proves a later text of them",
+    ),
+)
+
 ANGLE = Unit(
     name="angle",
     rust={
@@ -1468,4 +1484,5 @@ PARTS = {
     "ahyper": (AHYPER_PART,),
     "powf": (POWF_PART, EXP_PART, LN_PART),
     "hyper": (HYPER_PART,),
+    "log1p": (LOG1P_PART,),
 }
