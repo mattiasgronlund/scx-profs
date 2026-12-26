@@ -32,20 +32,24 @@ class Unit:
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     part: bool = False  # Whether the Rattle files have more than the functions here.
-    # For a unit with traits and generic functions (the rules 22 to 34 of `compare.py`):
+    # For a unit with traits and generic functions (the rules 22 to 44 of `compare.py`):
     generic: bool = False
     enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
     traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
     impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
     rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
     left_out: dict = dataclasses.field(default_factory=dict)  # A Rust file and its traits and `impl`s without a copy.
+    complete: tuple = ()  # The Rust files where `left_out` also names each function and type without a copy.
+    closures: dict = dataclasses.field(default_factory=dict)  # Each closure whose result has a type in Rattle, for each function.
+    plain: dict = dataclasses.field(default_factory=dict)  # The path of each Rust file of `defaults`.
+    defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
     partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
         """With the texts of the files. The Rust files are those of the checkout `scx`."""
         paths = {k: ROOT / p for k, p in {**self.rattle, **self.others}.items()}
-        paths |= {k: scx / p for k, p in self.rust.items()}
+        paths |= {k: scx / p for k, p in {**self.rust, **self.plain}.items()}
         return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
 
     def changed(self, file, text):
@@ -1571,6 +1575,177 @@ KRAWCZYK = Unit(
     ),
 )
 
+PREDICATES = Unit(
+    name="predicates",
+    generic=True,
+    rust={"predicates": "crates/scx-num/src/predicates.rs"},
+    rattle={"lib": "proofs/predicates/src/lib.rt"},
+    functions={
+        ("lib", "product_floor"): "predicates",
+        ("lib", "orient2d_whole"): "predicates",
+        ("lib", "incircle_whole"): "predicates",
+        ("lib", "orient3d_whole"): "predicates",
+        ("lib", "scale_of"): "predicates",
+        ("lib", "whole"): "predicates",
+        ("lib", "split"): "predicates",
+        ("lib", "mul"): "predicates",
+    },
+    imports={
+        "predicates": {"Ordering": "core::cmp", "Point2": "crate::vector2d", "Point3": "crate::vector3d"},
+    },
+    known={"predicates": {"two_sum": "crate::eft", "X": "crate::expansion::Expansion", "Vec3": "crate::vector3d"}},
+    fixed={},
+    heads={
+        "lib": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
+        " type Real = MaybeNan<f64>;",
+    },
+    plain={"vector2d": "crates/scx-num/src/vector2d.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
+    defaults={("lib", "Point2"): ("vector2d", ()), ("lib", "Point3"): ("vector3d", ())},
+    complete=("predicates",),
+    closures={
+        ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
+        ("lib", "incircle_whole"): (
+            "at = |p: Point2| -> Option<(i64, i64)>",
+            "row = |x: i64, y: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128, i128)",
+        ),
+        ("lib", "orient3d_whole"): (
+            "at = |p: Point3| -> Option<(i64, i64, i64)>",
+            "row = |z: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128)",
+        ),
+    },
+)
+
+EXPANSION = Unit(
+    name="expansion",
+    generic=True,
+    rust={"expansion": "crates/scx-num/src/expansion.rs"},
+    rattle={"lib": "proofs/expansion/src/lib.rt"},
+    functions={
+        ("lib", "term"): "expansion",
+        ("lib", "Term::below"): "expansion",
+        ("lib", "two_sum"): "expansion",
+        ("lib", "two_prod"): "expansion",
+        ("lib", "Expansion::of"): "expansion",
+        ("lib", "Expansion::difference"): "expansion",
+        ("lib", "Expansion::add"): "expansion",
+        ("lib", "Expansion::combine"): "expansion",
+        ("lib", "Expansion::neg"): "expansion",
+        ("lib", "Expansion::sub"): "expansion",
+        ("lib", "Expansion::pow2"): "expansion",
+        ("lib", "Expansion::abs"): "expansion",
+        ("lib", "Expansion::scale"): "expansion",
+        ("lib", "Expansion::mul"): "expansion",
+        ("lib", "Expansion::sign"): "expansion",
+    },
+    imports={"expansion": {"eft": "crate", "dd": "crate::fmath"}},
+    known={"expansion": {"Ivl": "crate::interval"}},
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
+        " use fmath_dd as eft; type Real = MaybeNan<f64>; impl Term {} impl Expansion {}",
+    },
+    structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion"},
+    left_out={
+        "expansion": (
+            "fn Expansion::quotient",
+            "fn Expansion::enclosure",
+            "fn Expansion::exact_double",
+            "fn Expansion::approx",
+            "struct Approx",
+        ),
+    },
+    complete=("expansion",),
+    not_proved=(
+        "`expansion` and `exact_signs` for a target that is not `x86_64-linux`",
+        "`exponent` and `scale` of `fmath/dd.rs` of this version, which `expansion.rs` calls:"
+        " `fmath_dd` proves a later text of them",
+    ),
+)
+
+EXACT_SIGNS = Unit(
+    name="exact_signs",
+    generic=True,
+    rust={"predicates": "crates/scx-num/src/predicates.rs", "expansion": "crates/scx-num/src/expansion.rs"},
+    rattle={"lib": "proofs/exact_signs/src/lib.rt"},
+    functions={
+        ("lib", "orient2d"): "predicates",
+        ("lib", "orient2d_perturbed"): "predicates",
+        ("lib", "orient2d_exact"): "predicates",
+        ("lib", "incircle"): "predicates",
+        ("lib", "incircle_exact"): "predicates",
+        ("lib", "orient3d"): "predicates",
+        ("lib", "orient3d_exact"): "predicates",
+        ("lib", "dot_sign"): "predicates",
+        ("lib", "angle_dot_sign"): "predicates",
+        ("lib", "homogeneous_angle_dot_sign"): "predicates",
+        ("lib", "cross_is_zero"): "predicates",
+        ("lib", "sign"): "predicates",
+    },
+    imports={
+        "predicates": {
+            "Ordering": "core::cmp",
+            "two_sum": "crate::eft",
+            "X": "crate::expansion::Expansion",
+            "Point2": "crate::vector2d",
+            "Point3": "crate::vector3d",
+            "Vec3": "crate::vector3d",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
+        " use expansion::Expansion as X; use fmath_dd::two_sum;"
+        " use predicates::{Point2, Point3, incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
+        " type Real = MaybeNan<f64>; impl Vec3 {}",
+    },
+    plain={"vector3d": "crates/scx-num/src/vector3d.rs"},
+    defaults={("lib", "Vec3"): ("vector3d", ("new",))},
+    # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
+    # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
+    # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy"
+        " { fn is_finite(self) -> bool; fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    not_proved=("`orient2d_perturbed` when an input is a NaN: its contract does not permit one, and `total_cmp` can differ",),
+    closures={
+        ("lib", "orient2d_perturbed"): ("then_with(|| -> Ordering",),
+        ("lib", "incircle"): ("paired = |w: Real, x: Real, y: Real, z: Real| -> bool",),
+        ("lib", "incircle_exact"): (
+            "diff = |p: Point2| -> (X, X)",
+            "lift = |x: &X, y: &X| -> X",
+            "cross = |px: &X, py: &X, qx: &X, qy: &X| -> X",
+        ),
+        ("lib", "orient3d_exact"): (
+            "diff = |p: Point3| -> (X, X, X)",
+            "cross = |px: &X, py: &X, qx: &X, qy: &X| -> X",
+        ),
+        ("lib", "dot_sign"): ("term = |q: Real, p: Real, w: Real| -> X",),
+        ("lib", "angle_dot_sign"): ("term = |o: Real, p: Real, q: Real| -> X",),
+        ("lib", "homogeneous_angle_dot_sign"): ("term = |o: Real, h: Real, q: Real| -> X",),
+        ("lib", "cross_is_zero"): ("at = |s: &[Real; 3], k: usize| -> Real",),
+    },
+)
+
+# `expansion.rs` calls `two_sum` and `two_prod` of `eft.rs`. The rest of `DD` is not here: `fmath/dd.rs` of that version is older.
+EXACT_DD = dataclasses.replace(
+    DD,
+    name="exact_dd",
+    rust={"eft": EFT},
+    functions={k: f for k, f in DD.functions.items() if k[1] in ("two_sum", "two_prod")},
+    imports={},
+    fixed={},
+    not_proved=DD.not_proved[:1],
+    part=True,
+)
+
+# The exact signs. They are not in `UNITS`, because this repository has no copy of their Rust files.
+EXACT = (PREDICATES, EXPANSION, EXACT_SIGNS)
+
 UNITS = (
     EXP,
     ROOTS,
@@ -1646,4 +1821,5 @@ PARTS = {
     "powf": (POWF_PART, EXP_PART, LN_PART),
     "hyper": (HYPER_PART,),
     "log1p": (LOG1P_PART,),
+    "exact": (*EXACT, EXACT_DD),
 }
