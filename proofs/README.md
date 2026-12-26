@@ -63,6 +63,33 @@ only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` pr
 | `fmath_*/proofs/` | the proofs; `Lib.antt` lists them |
 | `print/` | a program that prints 200,000 results of each proved function; it builds only with complete proofs. Of `sind`, `cosd` and `sincosd`, it prints only the fast paths `fast_sind` and `fast_cosd` |
 
+## Pilot: the Krawczyk test
+
+This part is not about `fmath`. It is a copy of the Krawczyk test of `crates/scx-algo/src/krawczyk.rs`, and of the
+interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `ab25196efe`.
+
+**What is proved:** if `krawczyk_region_refined`, `krawczyk_region`, `krawczyk_by_component` or `krawczyk` returns a
+root, then the box that passed the test holds exactly one zero of the system, and this zero is in the returned root.
+The proof includes each rounding, overflow, infinity and NaN.
+
+| Folder | What |
+|---|---|
+| `interval/` | `Ivl` with `+`, `-` and `*`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands |
+| `krawczyk_real/` | the mathematics, with real numbers and without code: `one_root` in `specs/Theorem.antt`. `specs/Statement.antt` has the statement |
+| `krawczyk/` | the code of the test, for all sizes `N`. `specs/Contracts.antt` has the promises. `OneRoot` is the main one |
+
+**What the caller must give:** `value` returns intervals that hold the system at each point of its box. `jacobian`
+returns a matrix of intervals. For each two points of the box, this matrix must hold a real matrix that takes the step
+between the points to the step of the system. By the mean value theorem, an enclosure of all derivatives on the box is
+sufficient. The proof does not contain this last step. `refine` must keep this property.
+
+**What the proof does not cover:**
+
+- a root that the test does not find. The promise is only about a result `Some`;
+- that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
+- "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
+- the rest of the three Rust files, for example division, `sqrt`, `TmN` and `newton`.
+
 ## Change a proved function
 
 1. Change the Rust code.
