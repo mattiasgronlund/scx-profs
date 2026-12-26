@@ -1316,5 +1316,15 @@ UNITS = (
     POWER_RARE,
 )
 
+# `powi`, for the SCX change that brings only its fast path. That change has all functions of `POWI`, but its slow path is older.
+POWI_PART = dataclasses.replace(
+    POWI,
+    name="powi_part",
+    not_proved=(
+        "`powi_rare` of this version, the slow path of `powi`: `fmath_power_rare` proves a later text of it",
+        "`accurate::powi` of this version, its last phase: `fmath_power_last` proves a later text of it",
+    ),
+)
+
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,), "hypot": (HYPOT_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,), "hypot": (HYPOT_PART,), "powi": (POWI_PART,)}
