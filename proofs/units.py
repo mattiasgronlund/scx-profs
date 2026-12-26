@@ -1412,6 +1412,28 @@ POWI_PART = dataclasses.replace(
     ),
 )
 
+# `powf`, for the SCX change that brings only its fast path. The units of `exp` and `ln` are with it in `PARTS`, because
+# `fast_power` calls `fast_exp` and `fast_ln`.
+POWF_PART = dataclasses.replace(
+    POWER,
+    name="powf_part",
+    known={
+        "pow": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_scaled_or": "super::dd",
+            "exp_core": "super::exp",
+            "ln_dd": "super::log",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+        }
+    },
+    not_proved=(
+        "`powf_rare` of this version, which is the earlier `powf`: `fmath_power_rare` proves a later text of it",
+        "`accurate::pow` of this version, its last phase: `fmath_power_last` proves a later text of it",
+    ),
+)
+
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
 PARTS = {
     "exp": (EXP_PART,),
@@ -1426,4 +1448,5 @@ PARTS = {
     "asin": (ASIN_PART,),
     "cbrt": (CBRT_PART,),
     "ahyper": (AHYPER_PART,),
+    "powf": (POWF_PART, EXP_PART, LN_PART),
 }
