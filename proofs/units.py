@@ -712,6 +712,32 @@ EXP_LAST = Unit(
     heads={"lib": "use fmath_base::{dd, exp_parts, one, ziv}; use fmath_big::Big;"},
 )
 
+# `sin`, `cos` and `sin_cos` alone, for the SCX change that brings only their fast paths.
+TRIG_PART = dataclasses.replace(
+    TRIG,
+    name="trig_part",
+    functions={
+        ("lib", n): r
+        for (_, n), r in TRIG.functions.items()
+        if r == "eft" or n in ("reduced", "wave", "crest", "sine_bend", "cosine_drop", "sin", "cos", "sin_cos")
+    },
+    imports={
+        "wave": {
+            n: p
+            for n, p in TRIG.imports["wave"].items()
+            if n in ("fast_two_sum", "two_prod_err", "at", "WAVE", "sin_rare", "cos_rare", "sin_cos_rare")
+        }
+    },
+    fixed={k: t for k, t in TRIG.fixed.items() if k[0] != "mod" or k[1] in ("sin", "cos", "sin_cos")},
+    tables=("WAVE",),
+    not_proved=(
+        "`sin_rare`, `cos_rare` and `sin_cos_rare` of this version, with both double-double phases:"
+        " `fmath_trig_rare` proves a later text of them",
+        "`accurate::sin_quadrant` of this version, the last phase: `fmath_trig_last` proves a later text of it",
+    ),
+    part=True,
+)
+
 TRIG_RARE = Unit(
     name="trig_rare",
     rust={"trig": f"{FMATH}/trig.rs", "tables": f"{FMATH}/tables.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1203,4 +1229,4 @@ UNITS = (
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,)}
