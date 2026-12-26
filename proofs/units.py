@@ -370,6 +370,27 @@ LOG = Unit(
     table_files=("ln_table", "rt_tables"),
 )
 
+# `ln`, `log2` and `log10`, for the SCX change that brings only their fast path. The rest of `log.rs` is not compared.
+LN_PART = dataclasses.replace(
+    LOG,
+    name="ln_part",
+    rust={k: LOG.rust[k] for k in ("log", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={
+        (f, n): LOG.functions[f, n]
+        for f, n in LOG.functions
+        if n in ("fast_two_sum", "two_prod_err", "fast_ln", "times", "ln", "log2", "log10")
+    },
+    imports={"log": {n: p for n, p in LOG.imports["log"].items() if n != "quotient"}},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] in ("ln", "log2", "log10")},
+    not_proved=(
+        "`ln_rare`, `log2_rare` and `log10_rare` of this version, which are the earlier `ln`, `log2` and `log10`:"
+        " `fmath_log_rare` proves a later text of them",
+        "`accurate::ln`, `accurate::log2` and `accurate::log10` of this version, the last phase: `fmath_log_last`"
+        " proves a later text of them",
+    ),
+    part=True,
+)
+
 ANGLE = Unit(
     name="angle",
     rust={
@@ -1252,4 +1273,4 @@ UNITS = (
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,)}
