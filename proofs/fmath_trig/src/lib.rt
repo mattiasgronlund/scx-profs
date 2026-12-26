@@ -1,0 +1,332 @@
+//! `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd` and `sincosd` of solidcorex's `fmath`, with a proof
+//! that each result is the rounding of a number within a part in `2^465` of the true value.
+//! `fmath_trig_rare` and `fmath_degrees_rare` have their rare paths.
+//!
+//! The functions follow `fmath/wave` of the Rust crate line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_degrees_rare::{cosd_rare, sincosd_rare, sind_rare};
+use fmath_trig_rare::{cos_rare, sin_cos_rare, sin_rare, tan_rare};
+use tables::{QUARTERS, WAVE};
+
+type Real = MaybeNan<f64>;
+
+const SHIFT: Real = 6_755_399_441_055_744.0;
+/// `128/pi`, and `pi/128` in three parts.
+const RATE: Real = MaybeNan::new(f64::from_bits(0x4044_5f30_6dc9_c883));
+const STEP_HIGH: Real = MaybeNan::new(f64::from_bits(0x3f99_21fb_5444_0000));
+const STEP_MIDDLE: Real = MaybeNan::new(f64::from_bits(0x3d26_8c23_4c50_0000));
+const STEP_LOW: Real = MaybeNan::new(f64::from_bits(0xbafc_ceba_3f91_f197));
+const SIXTH: Real = MaybeNan::new(f64::from_bits(0x3fc5_5555_5555_5555));
+const OF_FIFTH: Real = MaybeNan::new(f64::from_bits(0x3f81_1111_1111_1111));
+const OF_SEVENTH: Real = MaybeNan::new(f64::from_bits(0x3f2a_01a0_1a01_a01a));
+const OF_FOURTH: Real = MaybeNan::new(f64::from_bits(0x3fa5_5555_5555_5555));
+const OF_SIXTH: Real = MaybeNan::new(f64::from_bits(0x3f56_c16c_16c1_6c17));
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_2040_0000_0000));
+const MOST: Real = 2048.0;
+/// `2^-27`.
+const LEAST: Real = MaybeNan::new(f64::from_bits(0x3e40_0000_0000_0000));
+/// 32/45, 45/32, and `pi/180` in two parts.
+const DEGREES_RATE: Real = MaybeNan::new(f64::from_bits(0x3fe6_c16c_16c1_6c17));
+const DEGREES_STEP: Real = 1.40625;
+const DEGREE_HIGH: Real = MaybeNan::new(f64::from_bits(0x3f91_df46_a252_9d39));
+const DEGREE_LOW: Real = MaybeNan::new(f64::from_bits(0x3c15_c1d8_becd_d291));
+const MOST_DEGREES: Real = 131_072.0;
+const ZERO: Real = 0.0;
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+/// `a * b - p` for `p = fl(a * b)`.
+#[total]
+#[inline]
+fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+#[total]
+#[inline]
+fn row(high: u64, low: u64) -> (Real, Real)
+    ensures { result ≡ (specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (
+        MaybeNan::new(f64::from_bits(high)),
+        MaybeNan::new(f64::from_bits(low)),
+    )
+}
+
+/// `(k mod 256, y, yl)` for `x = k pi/128 + (y + yl)`.
+#[total]
+#[inline]
+fn reduced(x: Real) -> (u64, Real, Real)
+    requires { specs.model.IsNear x }
+    ensures { result ≡ (specs.model.turn x, (specs.model.left x).0, (specs.model.left x).1) }
+{
+    let shifted = x * RATE + SHIFT;
+    let k = shifted - SHIFT;
+    let (y, e) = fast_two_sum(x - k * STEP_HIGH, -(k * STEP_MIDDLE));
+    (shifted.to_bits() & 255, y, e - k * STEP_LOW)
+}
+
+/// `(k mod 256, r)` for `x = k 45/32 + r`. `r` is exact.
+#[total]
+#[inline]
+fn degrees_reduced(x: Real) -> (u64, Real)
+    requires { specs.model.AreNear x }
+    ensures { result ≡ (specs.model.degrees_turn x, specs.model.degrees_left x) }
+{
+    let shifted = x * DEGREES_RATE + SHIFT;
+    let k = shifted - SHIFT;
+    (shifted.to_bits() & 255, x - k * DEGREES_STEP)
+}
+
+/// `r pi/180` in two parts.
+#[total]
+#[inline]
+fn radians(r: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.radians r }
+{
+    let y = r * DEGREE_HIGH;
+    (y, two_prod_err(r, DEGREE_HIGH, y) + r * DEGREE_LOW)
+}
+
+/// `sin(x + more pi/128)` as a pair.
+#[total]
+#[inline]
+fn wave(x: Real, more: u64) -> (Real, Real)
+    requires { specs.model.IsNear x × specs.model.IsTurn more }
+    ensures { result ≡ specs.model.wave x more }
+{
+    let (j, y, yl) = reduced(x);
+    crest(j + more, y, yl)
+}
+
+/// `sin(i pi/128 + y + yl)` as a pair.
+#[total]
+#[inline]
+fn crest(i: u64, y: Real, yl: Real) -> (Real, Real)
+    requires { specs.model.IsPlace i }
+    ensures { result ≡ specs.model.crest i y yl }
+{
+    let [sh, sl] = WAVE[(i & 255) as usize];
+    let [ch, cl] = WAVE[((i + 64) & 255) as usize];
+    let (sh, sl) = row(sh, sl);
+    let (ch, cl) = row(ch, cl);
+    let bend = yl - sine_bend(y);
+    let drop = cosine_drop(y) + y * yl;
+    let p = ch * y;
+    let (h, e) = fast_two_sum(sh, p);
+    let small = (sl + cl * y) + (ch * bend - sh * drop);
+    fast_two_sum(h, (e + two_prod_err(ch, y, p)) + small)
+}
+
+/// `y - sin(y)`.
+#[total]
+#[inline]
+fn sine_bend(y: Real) -> Real
+    ensures { result ≡ specs.model.sine_bend y }
+{
+    let v = y * y;
+    (y * v) * ((SIXTH - v * OF_FIFTH) + (v * v) * OF_SEVENTH)
+}
+
+/// `1 - cos(y)`.
+#[total]
+#[inline]
+fn cosine_drop(y: Real) -> Real
+    ensures { result ≡ specs.model.cosine_drop y }
+{
+    let v = y * y;
+    v * ((HALF - v * OF_FOURTH) + (v * v) * OF_SIXTH)
+}
+
+/// The sine: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn sin(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.sin x) result }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST {
+        let (h, l) = wave(z, 0);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    sin_rare(x)
+}
+
+/// The cosine, as [`sin`].
+#[total]
+#[inline]
+pub fn cos(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.cos x) result }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST {
+        let (h, l) = wave(z, 64);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    cos_rare(x)
+}
+
+/// The sine and the cosine, each as [`sin`].
+#[total]
+#[inline]
+pub fn sin_cos(x: f64) -> (f64, f64)
+    ensures {
+        specs.Within465 (specs.elementary.sin x) result.0
+        × specs.Within465 (specs.elementary.cos x) result.1
+    }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST {
+        let (h, l) = wave(z, 0);
+        let (g, m) = wave(z, 64);
+        if LEAST <= h.abs() && h + l * CLEAR == h && LEAST <= g.abs() && g + m * CLEAR == g {
+            return (f64::from_bits(h.to_bits()), f64::from_bits(g.to_bits()));
+        }
+    }
+    sin_cos_rare(x)
+}
+
+/// The sine of `q` quarter turns, with the given zero.
+#[total]
+#[inline]
+fn at_quarter(q: u64, zero: Real) -> Real
+    ensures { result ≡ specs.model.at_quarter q zero }
+{
+    MaybeNan::new(f64::from_bits(QUARTERS[(q & 3) as usize])) + zero
+}
+
+/// The sine of an angle in degrees: the nearest `f64`, or `None`.
+#[total]
+#[inline]
+pub fn fast_sind(x: f64) -> Option<f64>
+    ensures { specs.degrees.OrNone (specs.degrees.Sine specs.degrees.nearest x) result }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST_DEGREES {
+        let (j, r) = degrees_reduced(z);
+        if r == ZERO && j & 63 == 0 {
+            let h = at_quarter(j >> 6, ZERO.copysign(x));
+            return Some(f64::from_bits(h.to_bits()));
+        }
+        let (y, yl) = radians(r);
+        let (h, l) = crest(j, y, yl);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return Some(f64::from_bits(h.to_bits()));
+        }
+    }
+    None
+}
+
+/// The cosine of an angle in degrees, as [`fast_sind`].
+#[total]
+#[inline]
+pub fn fast_cosd(x: f64) -> Option<f64>
+    ensures { specs.degrees.OrNone (specs.degrees.Cosine specs.degrees.nearest x) result }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST_DEGREES {
+        let (j, r) = degrees_reduced(z);
+        if r == ZERO && j & 63 == 0 {
+            let h = at_quarter((j >> 6) + 1, ZERO);
+            return Some(f64::from_bits(h.to_bits()));
+        }
+        let (y, yl) = radians(r);
+        let (h, l) = crest(j + 64, y, yl);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return Some(f64::from_bits(h.to_bits()));
+        }
+    }
+    None
+}
+
+/// The sine of an angle in degrees: exact at a multiple of 180, and else as [`sin`].
+#[total]
+#[inline]
+pub fn sind(x: f64) -> f64
+    ensures { specs.Within465 (specs.sind x) result }
+{
+    match fast_sind(x) {
+        Some(sine) => sine,
+        None => sind_rare(x),
+    }
+}
+
+/// The cosine of an angle in degrees, as [`sind`].
+#[total]
+#[inline]
+pub fn cosd(x: f64) -> f64
+    ensures { specs.Within465 (specs.cosd x) result }
+{
+    match fast_cosd(x) {
+        Some(cosine) => cosine,
+        None => cosd_rare(x),
+    }
+}
+
+/// The two.
+#[total]
+#[inline]
+pub fn sincosd(x: f64) -> (f64, f64)
+    ensures {
+        specs.Within465 (specs.sind x) result.0
+        × specs.Within465 (specs.cosd x) result.1
+    }
+{
+    match (fast_sind(x), fast_cosd(x)) {
+        (Some(sine), Some(cosine)) => (sine, cosine),
+        _ => sincosd_rare(x),
+    }
+}
+
+/// `(h + l)/(g + m)` as a pair.
+#[total]
+#[inline]
+fn quotient(h: Real, l: Real, g: Real, m: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.quotient h l g m }
+{
+    let inverse = ONE / g;
+    let q = h * inverse;
+    let p = q * g;
+    let rest = ((h - p) - two_prod_err(q, g, p)) + (l - q * m);
+    fast_two_sum(q, rest * inverse)
+}
+
+/// The tangent, as [`sin`].
+#[total]
+#[inline]
+pub fn tan(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.tan x) result }
+{
+    let z = Real::new(x);
+    if z.abs() <= MOST {
+        let (h, l) = wave(z, 0);
+        let (g, m) = wave(z, 64);
+        if LEAST <= h.abs() && LEAST <= g.abs() {
+            let (q, r) = quotient(h, l, g, m);
+            if q + r * CLEAR == q {
+                return f64::from_bits(q.to_bits());
+            }
+        }
+    }
+    tan_rare(x)
+}

@@ -1,0 +1,288 @@
+//! `atan`, `atan2`, `asin` and `acos` of solidcorex's `fmath`, with a proof that each result is the
+//! rounding of a number within a part in `2^465` of the true value. `fmath_angle_rare` has their rare
+//! paths.
+//!
+//! The functions follow `fmath/angle` of the Rust crate line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_angle_rare::{acos_rare, asin_rare, atan2_rare, atan_rare};
+use tables::ATAN_PARTS;
+
+type Real = MaybeNan<f64>;
+
+/// `1.5 2^46`: a double of at most 1 plus this is rounded to a multiple of 1/64, whose number is
+/// in the low bits.
+const SHIFT: Real = MaybeNan::new(f64::from_bits(0x42d8_0000_0000_0000));
+const THIRD: Real = MaybeNan::new(f64::from_bits(0x3fd5_5555_5555_5555));
+const FIFTH: Real = MaybeNan::new(f64::from_bits(0x3fc9_9999_9999_999a));
+const SEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fc2_4924_9249_2492));
+const NINTH: Real = MaybeNan::new(f64::from_bits(0x3fbc_71c7_1c71_c71c));
+const QUARTER_HIGH: Real = MaybeNan::new(f64::from_bits(0x3ff9_21fb_5444_2d18));
+const QUARTER_LOW: Real = MaybeNan::new(f64::from_bits(0x3c91_a626_3314_5c07));
+const HALF_HIGH: Real = MaybeNan::new(f64::from_bits(0x4009_21fb_5444_2d18));
+const HALF_LOW: Real = MaybeNan::new(f64::from_bits(0x3ca1_a626_3314_5c07));
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_2040_0000_0000));
+/// `2^-27` and `2^60`.
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3e40_0000_0000_0000));
+const BIG: Real = MaybeNan::new(f64::from_bits(0x43b0_0000_0000_0000));
+/// `2^-500`, `2^500` and `2^-60`.
+const SHORTEST: Real = MaybeNan::new(f64::from_bits(0x20b0_0000_0000_0000));
+const LONGEST: Real = MaybeNan::new(f64::from_bits(0x5f30_0000_0000_0000));
+const FLATTEST: Real = MaybeNan::new(f64::from_bits(0x3c30_0000_0000_0000));
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+/// The largest double below `sqrt(1/2)`.
+const DIAGONAL: Real = MaybeNan::new(f64::from_bits(0x3fe6_a09e_667f_3bcc));
+const MINUS: Real = MaybeNan::new(f64::from_bits(0xbff0_0000_0000_0000));
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+/// `a * b - p` for `p = fl(a * b)`.
+#[total]
+#[inline]
+fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+#[total]
+#[inline]
+fn row(ah: u64, al: u64, gh: u64, gl: u64) -> (Real, Real, Real, Real)
+    ensures {
+        result
+            ≡ (specs.model.from_bits ah, specs.model.from_bits al, specs.model.from_bits gh, specs.model.from_bits gl)
+    }
+{
+    (
+        MaybeNan::new(f64::from_bits(ah)),
+        MaybeNan::new(f64::from_bits(al)),
+        MaybeNan::new(f64::from_bits(gh)),
+        MaybeNan::new(f64::from_bits(gl)),
+    )
+}
+
+/// `high + low + sign atan(n/d)` as a pair, for `n <= d`.
+#[total]
+#[inline]
+fn turned(n: Real, d: Real, high: Real, low: Real, sign: Real) -> (Real, Real)
+    requires { specs.model.Fits n d }
+    ensures { result ≡ specs.model.turned n d high low sign }
+{
+    let (q, rest) = ratio(n, d);
+    placed(q, rest, high, low, sign)
+}
+
+/// [`turned`] for the ratio `q + rest`.
+#[total]
+#[inline]
+fn placed(q: Real, rest: Real, high: Real, low: Real, sign: Real) -> (Real, Real)
+    requires { specs.model.IsRatio q }
+    ensures { result ≡ specs.model.placed q rest high low sign }
+{
+    let shifted = q + SHIFT;
+    let c = shifted - SHIFT;
+    let [ah, al, gh, gl] = ATAN_PARTS[(shifted.to_bits() & 127) as usize];
+    let (ah, al, gh, gl) = row(ah, al, gh, gl);
+    let off = q - c;
+    let y = off * gh;
+    let yl = two_prod_err(off, gh, y) + (off * gl + rest * gh);
+    let (h, e) = fast_two_sum(high, sign * ah);
+    let (h, f) = fast_two_sum(h, sign * y);
+    let small = al + beyond(c, y, yl);
+    fast_two_sum(h, (e + f) + (low + sign * small))
+}
+
+/// `n/d` as a double and the rest.
+#[total]
+#[inline]
+fn ratio(n: Real, d: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.ratio n d }
+{
+    let inverse = ONE / d;
+    let q = n * inverse;
+    let p = q * d;
+    (q, ((n - p) - two_prod_err(q, d, p)) * inverse)
+}
+
+/// `atan(u) - y` for `u = z/(1 + c z)` and `z = y + yl`.
+#[total]
+#[inline]
+fn beyond(c: Real, y: Real, yl: Real) -> Real
+    ensures { result ≡ specs.model.beyond c y yl }
+{
+    let s = c * y;
+    let s2 = s * s;
+    let bend = (y * s) * ((ONE - s) * ((ONE + s2) * (ONE + s2 * s2)));
+    let u = y - bend;
+    let v = u * u;
+    let cube = (u * v) * ((THIRD - v * FIFTH) + (v * v) * (SEVENTH - v * NINTH));
+    (yl * (ONE - TWO * s) - bend) - cube
+}
+
+/// `c = sqrt(u - z^2)` as `s` and `m`: it is near `s (1 + m)`.
+#[total]
+#[inline]
+fn other_leg(u: Real, z: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.other_leg u z }
+{
+    let p = z * z;
+    let (h, e) = fast_two_sum(u, -p);
+    let s = h.sqrt();
+    let s2 = s * s;
+    let errors = two_prod_err(z, z, p) + two_prod_err(s, s, s2);
+    (s, HALF * (((h - s2) + (e - errors)) / s2))
+}
+
+/// `a/c` for `c = sqrt(1 - a^2)`, as [`ratio`], for `a <= DIAGONAL`.
+#[total]
+#[inline]
+fn flat(a: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.flat a }
+{
+    let (s, m) = other_leg(ONE, a);
+    let (q, rest) = ratio(a, s);
+    (q, rest - q * m)
+}
+
+/// `c/a` for `c = sqrt(1 - a^2)`, as [`ratio`], for `a` above `DIAGONAL`.
+#[total]
+#[inline]
+fn steep(a: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.steep a }
+{
+    let v = ONE - a;
+    let (s, m) = other_leg(v + v, v);
+    let (q, rest) = ratio(s, a);
+    (q, rest + q * m)
+}
+
+/// The arctangent: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn atan(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.atan x) result }
+{
+    let a = Real::new(x).abs();
+    if TINY <= a && a <= BIG {
+        let (h, l) = if a <= ONE {
+            turned(a, ONE, ZERO, ZERO, ONE)
+        } else {
+            turned(ONE, a, QUARTER_HIGH, QUARTER_LOW, MINUS)
+        };
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(x).to_bits());
+        }
+    }
+    atan_rare(x)
+}
+
+/// The angle of the point `(x, y)`: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn atan2(y: f64, x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.atan2 y x) result }
+{
+    let (a, b) = (Real::new(y).abs(), Real::new(x).abs());
+    let steep = a > b;
+    let (n, d) = if steep { (b, a) } else { (a, b) };
+    if SHORTEST <= n && d <= LONGEST && d * FLATTEST <= n {
+        let (high, low) = if steep {
+            (QUARTER_HIGH, QUARTER_LOW)
+        } else if x < 0.0 {
+            (HALF_HIGH, HALF_LOW)
+        } else {
+            (ZERO, ZERO)
+        };
+        let sign = if steep == (x < 0.0) { ONE } else { MINUS };
+        let (h, l) = turned(n, d, high, low, sign);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(y).to_bits());
+        }
+    }
+    atan2_rare(y, x)
+}
+
+/// The arcsine: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn asin(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.asin x) result }
+{
+    let a = Real::new(x).abs();
+    if TINY <= a && a < ONE {
+        let (h, l) = if a <= DIAGONAL {
+            let (q, rest) = flat(a);
+            placed(q, rest, ZERO, ZERO, ONE)
+        } else {
+            let (q, rest) = steep(a);
+            placed(q, rest, QUARTER_HIGH, QUARTER_LOW, MINUS)
+        };
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(x).to_bits());
+        }
+    }
+    asin_rare(x)
+}
+
+/// `acos(x)` as a pair, for `a = |x|` from `TINY` and below 1.
+#[total]
+#[inline]
+fn obtuse_or_acute(x: f64, a: Real) -> (Real, Real)
+    requires { specs.model.IsSine a }
+    ensures { result ≡ specs.model.obtuse_or_acute x a }
+{
+    let sign = ONE.copysign(x);
+    if a <= DIAGONAL {
+        let (q, rest) = flat(a);
+        placed(q, rest, QUARTER_HIGH, QUARTER_LOW, -sign)
+    } else {
+        let (q, rest) = steep(a);
+        let high = if x < 0.0 { HALF_HIGH } else { ZERO };
+        let low = if x < 0.0 { HALF_LOW } else { ZERO };
+        placed(q, rest, high, low, sign)
+    }
+}
+
+/// `pi/2 - x` as a pair. For `|x| < TINY` it is within `2^-82` of `acos(x)`.
+#[total]
+#[inline]
+fn before_quarter(x: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.before_quarter x }
+{
+    let (h, e) = fast_two_sum(QUARTER_HIGH, -x);
+    fast_two_sum(h, e + QUARTER_LOW)
+}
+
+/// The arccosine: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn acos(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.acos x) result }
+{
+    let a = Real::new(x).abs();
+    if a < ONE {
+        let (h, l) = if a < TINY {
+            before_quarter(Real::new(x))
+        } else {
+            obtuse_or_acute(x, a)
+        };
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    acos_rare(x)
+}

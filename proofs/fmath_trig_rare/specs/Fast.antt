@@ -1,0 +1,443 @@
+-- The fast kernel: the sine and the cosine with a relative error of less than 2 ^ -61.
+-- `FastSine` and `FastCosine` in `Promises.antt` are the results.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, neg as negᶠ
+use Rattle.fmath_dd.specs.Model as dd
+from Rattle.fmath_dd.specs.Model use Double
+from Rattle.fmath_dd.specs.Products use two_products
+from Rattle.fmath_dd.specs.Promises use Normal, Pair, unit, value
+from Rattle.fmath_dd.specs.Sums use IsSum, size, sum_leads, sum_ordered
+from Rattle.fmath_shared.specs.About use About, moved, times
+use Rattle.fmath_shared.specs.Computed as CC
+from Rattle.fmath_shared.specs.Computed use v
+from Rattle.fmath_shared.specs.Pairs use negated
+from Rattle.fmath_shared.specs.Steps use of_abs, to_abs, ◌≤±◌
+use Rattle.fmath_trig_rare.specs.Model as M
+from Rattle.fmath_trig_rare.specs.Parts use
+    Split, angles, cosine_part, negative_pair, negative_stands, same_real, sine_part, sized, split
+from Rattle.fmath_trig_rare.specs.Precise use above_line, high_part, stands
+from Rattle.fmath_trig_rare.specs.Promises use
+    FastCosine, FastSine, IsRest, StandsFor, fast_cosine_error, fast_sine_error
+from Rattle.fmath_trig_rare.specs.Quick use Rest, cosine_rest_near, sine_rest_near
+from Rattle.fmath_trig_rare.specs.Rows use angle_of, edge, least
+from Rattle.fmath_trig_rare.specs.Series use drop_of, sine_at, sine_of
+from Rattle.fmath_trig_rare.specs.Small use widest
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Exact use Multiple
+from RattleFloats.Proofs.ExactSteps use Leads, Leads-of_Multiple, Leads-of_≤
+from RattleFloats.Proofs.ErrorFree use Held-val
+from RattleFloats.Proofs.Held use full
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use step, val
+from reals.Analysis.Trig use cos, sin
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+deep : ((𝟘 ≤ v) × (nat 64 * v ≤ 1 // (2 ^ 1060)) × (𝟘 ≤ 1 // (2 ^ 1060)) × (nat 64 * 1 // (2 ^ 1060) ≤ 1 // (2 ^ 1050)))
+    × ((1 // (2 ^ 1073) ≤ v) × (1 // (2 ^ 1050) ≤ 1 // (2 ^ 900)) × (nat 8 ≤ nat (2 ^ 1000)))
+unfolding tests
+deep = ((tt, tt, tt, tt), (tt, tt, tt))
+
+-- The parts of a pair, by the size of its value
+high_parts : (x : Double) (m : ℚ) → Pair x → value x ≤± m
+    → (val x.0 ≤± (𝟙 + 1 // (2 ^ 52)) * m) × (val x.1 ≤± unit * (𝟙 + 1 // (2 ^ 52)) * m)
+high_parts x m X h =
+    let H = size (val x.0) in
+    let l = of_abs _ _ X.low in
+    let some : 𝟘 ≤ m = lin h (reify atom) unfold follows in tt in
+    let near = to_abs (val x.0) (m + unit * abs (val x.0)) (lin (l & h) (reify atom) unfold follows in tt) in
+    let most : abs (val x.0) ≤ (𝟙 + 1 // (2 ^ 52)) * m =
+      lin (near & some & H.0) (reify atom) unfold follows in tt in
+    (of_abs _ _ most, lin (l & most & some) (reify atom) unfold follows in tt)
+
+-- The row and the rest, with the values of the two series
+pub record Ready (sh sl ch cl h ds dc : Float) (x m g : ℚ) : Type 0 where
+  pub good : (Good sh × Good sl) × (Good ch × Good cl) × Good h × (Good ds × Good dc)
+  pub sine : (𝟘 ≤ val sh) × (val sh ≤ 727 // 1000) × (val sl ≤± 1 // (2 ^ 53) * val sh)
+  pub cosine : (687 // 1000 ≤ val ch) × (val ch ≤ 𝟙) × (val cl ≤± 1 // (2 ^ 53))
+  pub offset : (val h ≤± m) × (𝟘 ≤ m) × (m ≤ 1 // 128)
+  pub less : (𝟘 ≤ g) × (g ≤ 𝟙)
+  pub near_sine : val ds - (sine_of x - val h) ≤± 1 // (2 ^ 53) * 1 // 16000 * (m + g) + 1 // (2 ^ 1060)
+  pub size_sine : val ds ≤± 1 // 90000 * m + 1 // (2 ^ 52) * g + 1 // (2 ^ 1060)
+  pub near_cosine : val dc - drop_of x ≤± 1 // (2 ^ 53) * 1 // 7900
+  pub size_cosine : val dc ≤± 1 // 32000
+
+abbrev missed : (S m g : ℚ) → ℚ
+missed S m g = 1 // (2 ^ 53) * (1 // 3400 * S + 1 // 7000 * m + 1 // 15000 * g) + 1 // (2 ^ 1050)
+
+mod _ (sh sl ch cl h ds dc : Float) (x m g : ℚ) (it : Ready sh sl ch cl h ds dc x m g) where
+  one : 𝟙 ≤± 𝟙
+  one = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+
+  sh' : val sh ≤± val sh
+  sh' = lin it.sine (reify atom) unfold follows in tt
+
+  ch' : val ch ≤± 𝟙
+  ch' = lin it.cosine (reify atom) unfold follows in tt
+
+  sine_sum :
+      (Leads binary64 (val sh) (val (dd.two_prod ch h).0))
+      → 1 // 10 * (val sh + m + g) ≤ val sh + val ch * val h
+      → 1 // (2 ^ 64) ≤ g
+      → Normal (M.fast_sine_sum sh sl ch cl h ds dc)
+        × (value (M.fast_sine_sum sh sl ch cl h ds dc) - sine_part (val sh + val sl) (val ch + val cl) x
+            ≤± missed (val sh) m g)
+        × (value (M.fast_sine_sum sh sl ch cl h ds dc) - (val sh + val ch * val h)
+            ≤± 1 // 31000 * val sh + 1 // 80000 * m + 1 // (2 ^ 50) * g)
+  sine_sum leads ample some =
+      let ((Sh, Sl), (Ch, Cl), H, (Ds, Dc)) = it.good in
+      let off = it.offset in
+      let sizes = it.sine & off & it.less in
+      let y = times ch' off.0 in
+      let y' = to_abs (val ch * val h) m (lin y (reify atom) unfold follows in tt) in
+      let p = dd.two_prod ch h in
+      let ((P, E), n, e, _) = two_products ch h Ch H (lin (y' & off & deep) (reify atom) unfold follows in tt) in
+      let p' : val p.0 - val ch * val h ≤± unit * m + v = lin (n & y' & deep) (reify atom) unfold follows in tt in
+      let pe : val p.1 ≤± unit * m + nat 2 * v = lin (e & p' & deep) (reify atom) unfold follows in tt in
+      let ps : val p.0 ≤± 1001 // 1000 * m + v = lin (p' & y & off) (reify atom) unfold follows in tt in
+      let s = dd.fast_two_sum sh p.0 in
+      let (T, t) =
+        sum_leads sh p.0 Sh P leads (to_abs _ _ (lin (sizes & deep) (reify atom) unfold follows in tt))
+          (to_abs _ _ (lin (ps & off & deep) (reify atom) unfold follows in tt)) in
+      let (s₀, s₁) = high_parts s (val sh + 1001 // 1000 * m + v) T.pair (lin (t & ps & sizes) (reify atom) unfold follows in tt) in
+      let (A, a) =
+        CC.added s.1 p.1 (unit * (1002 // 1000 * val sh + 2005 // 1000 * m) + nat 4 * v) T.pair.good.1 E
+          (lin (s₁ & pe & sizes & deep) (reify atom) unfold follows in tt) (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let b₁ = times it.cosine.2 off.0 in
+      let (B1, b1) = CC.multiplied cl h (unit * m) Cl H (lin b₁ (reify atom) unfold follows in tt) (lin off (reify atom) unfold follows in tt) in
+      let (B2, b2) =
+        CC.added sl _ (unit * (val sh + 1001 // 1000 * m) + v) Sl B1
+          (lin (it.sine.2 & b1 & b₁ & sizes) (reify atom) unfold follows in tt) (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let b₃ = times sh' it.size_cosine in
+      let (B3, b3) = CC.multiplied sh dc (val sh * 1 // 32000) Sh Dc b₃ (lin sizes (reify atom) unfold follows in tt) in
+      let (B4, b4) =
+        CC.added (sl +ᶠ cl *ᶠ h) (sh *ᶠ dc) (1 // 31999 * val sh + unit * 1002 // 1000 * m + nat 4 * v) B2 B3
+          (lin (b2 & it.sine.2 & b1 & b₁ & b3 & b₃ & sizes & deep) (reify atom) unfold follows in tt)
+          (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let few = 1 // 90000 * m + 1 // (2 ^ 52) * g + 1 // (2 ^ 1060) in
+      let b₅ = times ch' it.size_sine in
+      let (B5, b5) = CC.multiplied ch ds few Ch Ds (lin b₅ (reify atom) unfold follows in tt) (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let (B6, b6) =
+        CC.added (sl +ᶠ cl *ᶠ h +ᶠ sh *ᶠ dc) (ch *ᶠ ds) (1 // 31998 * val sh + 1 // 89990 * m + 3 // (2 ^ 53) * g + nat 2 * 1 // (2 ^ 1060)) B4 B5
+          (lin (b4 & b2 & it.sine.2 & b1 & b₁ & b3 & b₃ & b5 & b₅ & sizes & deep) (reify atom) unfold follows in tt)
+          (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let small = sl +ᶠ cl *ᶠ h +ᶠ sh *ᶠ dc +ᶠ ch *ᶠ ds in
+      let (O, o) =
+        CC.added (s.1 +ᶠ p.1) small (1 // 31990 * val sh + 1 // 89980 * m + 3 // (2 ^ 53) * g + nat 4 * 1 // (2 ^ 1060)) A B6
+          (lin (a & s₁ & pe & b6 & b4 & b2 & it.sine.2 & b1 & b₁ & b3 & b₃ & b5 & b₅ & sizes & deep) (reify atom) unfold follows in tt)
+          (lin (sizes & deep) (reify atom) unfold follows in tt) in
+      let low = s.1 +ᶠ p.1 +ᶠ small in
+      let all = o & a & b6 & b5 & b4 & b3 & b2 & b1 in
+      let size_low : val low ≤± 1 // 31980 * val sh + 1 // 89970 * m + 4 // (2 ^ 53) * g + nat 5 * 1 // (2 ^ 1060) =
+        lin (o & a & s₁ & pe & b6 & b4 & b2 & it.sine.2 & b1 & b₁ & b3 & b₃ & b5 & b₅ & sizes & deep) (reify atom) unfold follows in tt in
+      let first : val sh + val ch * val h - (unit * (1002 // 1000 * val sh + 2005 // 1000 * m) + nat 4 * v) ≤ val s.0 =
+        lin (t & s₁ & p' & sizes & deep) (reify atom) unfold follows in tt in
+      let (F, f) =
+        sum_ordered s.0 low T.pair.good.0 O
+          (to_abs _ _ (lin (size_low & first & ample & some & sizes & deep & (size (val s.0)).1) (reify atom) unfold follows in tt))
+          (to_abs _ _ (lin (s₀ & sizes & deep) (reify atom) unfold follows in tt)) in
+      let k₁ = times sh' it.near_cosine in
+      let k₂ = times ch' it.near_sine in
+      let k₃ : val sl * drop_of x ≤± 1 // (2 ^ 53) * val sh * 1 // 31000 =
+        times it.sine.2 (lin (it.near_cosine & it.size_cosine) (reify atom) unfold follows in tt) in
+      let k₄ : val cl * (sine_of x - val h)
+          ≤± 1 // (2 ^ 53) * (1 // 80000 * m + 1 // (2 ^ 51) * g + nat 2 * 1 // (2 ^ 1060)) =
+        times it.cosine.2 (lin (it.near_sine & it.size_sine & sizes) (reify atom) unfold follows in tt) in
+      let main =
+        lin (f & t & e & all & k₁ & k₂ & k₃ & k₄ & sizes & deep) (reify atom) unfold follows in tt in
+      (F, main,
+        lin (f & t & e & p' & size_low & s₁ & pe & sizes & some & deep) (reify atom) unfold follows in tt)
+
+  cosine_sum :
+      Normal (M.fast_cosine_sum sh sl ch cl h ds dc)
+      × (value (M.fast_cosine_sum sh sl ch cl h ds dc) - cosine_part (val sh + val sl) (val ch + val cl) x
+          ≤± 1 // (2 ^ 53) * 1 // 1500)
+      × (value (M.fast_cosine_sum sh sl ch cl h ds dc) - (val ch - val sh * val h) ≤± 1 // 10000)
+  cosine_sum =
+      let ((Sh, Sl), (Ch, Cl), H, (Ds, Dc)) = it.good in
+      let off = it.offset in
+      let sizes = it.sine & it.cosine & off & it.less in
+      let h' : val h ≤± 1 // 128 = lin off (reify atom) unfold follows in tt in
+      let sh'' : val sh ≤± 727 // 1000 = lin it.sine (reify atom) unfold follows in tt in
+      let y = times sh'' h' in
+      let y' = to_abs (val sh * val h) (1 // 170) (lin y (reify atom) unfold follows in tt) in
+      let p = dd.two_prod sh h in
+      let ((P, E), n, e, _) = two_products sh h Sh H (lin (y' & deep) (reify atom) unfold follows in tt) in
+      let p' : val p.0 - val sh * val h ≤± unit * 1 // 160 = lin (n & y' & deep) (reify atom) unfold follows in tt in
+      let pe : val p.1 ≤± unit * 1 // 150 = lin (e & p' & deep) (reify atom) unfold follows in tt in
+      let ps : val p.0 ≤± 1 // 160 = lin (p' & y) (reify atom) unfold follows in tt in
+      let (Q, q) = negated p.0 P in
+      let s = dd.fast_two_sum ch (negᶠ p.0) in
+      let (T, t) =
+        sum_ordered ch (negᶠ p.0) Ch Q
+          (to_abs _ _ (lin (q & ps & sizes & (size (val ch)).1) (reify atom) unfold follows in tt))
+          (to_abs _ _ (lin (sizes & deep) (reify atom) unfold follows in tt)) in
+      let (s₀, s₁) = high_parts s (102 // 100) T.pair (lin (t & q & ps & sizes) (reify atom) unfold follows in tt) in
+      let (A, a) =
+        CC.taken s.1 p.1 (unit * nat 2) T.pair.good.1 E
+          (lin (s₁ & pe) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+      let sl' : val sl ≤± unit = lin it.sine (reify atom) unfold follows in tt in
+      let b₁ = times sl' h' in
+      let (B1, b1) = CC.multiplied sl h (unit * 1 // 128) Sl H b₁ (lin tt (reify atom) unfold follows in tt) in
+      let (B2, b2) =
+        CC.taken cl _ (unit * 102 // 100) Cl B1
+          (lin (it.cosine.2 & b1 & b₁ & deep) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+      let b₃ = times ch' it.size_cosine in
+      let (B3, b3) = CC.multiplied ch dc (1 // 32000) Ch Dc (lin b₃ (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+      let (B4, b4) =
+        CC.added (cl -ᶠ sl *ᶠ h) (ch *ᶠ dc) (1 // 31999) B2 B3
+          (lin (b2 & it.cosine.2 & b1 & b₁ & b3 & b₃ & deep) (reify atom) unfold follows in tt)
+          (lin tt (reify atom) unfold follows in tt) in
+      let ds' : val ds ≤± 1 // (10 ^ 6) = lin (it.size_sine & sizes & deep) (reify atom) unfold follows in tt in
+      let b₅ = times sh'' ds' in
+      let (B5, b5) = CC.multiplied sh ds (1 // (10 ^ 6)) Sh Ds (lin b₅ (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+      let (B6, b6) =
+        CC.taken (cl -ᶠ sl *ᶠ h +ᶠ ch *ᶠ dc) (sh *ᶠ ds) (1 // 30000) B4 B5
+          (lin (b4 & b2 & it.cosine.2 & b1 & b₁ & b3 & b₃ & b5 & b₅ & deep) (reify atom) unfold follows in tt)
+          (lin tt (reify atom) unfold follows in tt) in
+      let small = cl -ᶠ sl *ᶠ h +ᶠ ch *ᶠ dc -ᶠ sh *ᶠ ds in
+      let b₆ : val small ≤± 1 // 29990 =
+        lin (b6 & b4 & b2 & it.cosine.2 & b1 & b₁ & b3 & b₃ & b5 & b₅ & deep) (reify atom) unfold follows in tt in
+      let (O, o) =
+        CC.added (s.1 -ᶠ p.1) small (1 // 29980) A B6
+          (lin (a & s₁ & pe & b₆ & deep) (reify atom) unfold follows in tt)
+          (lin tt (reify atom) unfold follows in tt) in
+      let low = s.1 -ᶠ p.1 +ᶠ small in
+      let size_low : val low ≤± 1 // 29970 = lin (o & a & s₁ & pe & b₆ & deep) (reify atom) unfold follows in tt in
+      let (F, f) =
+        sum_ordered s.0 low T.pair.good.0 O
+          (to_abs _ _ (lin (size_low & t & s₁ & q & ps & sizes & (size (val s.0)).1) (reify atom) unfold follows in tt))
+          (to_abs _ _ (lin (s₀ & deep) (reify atom) unfold follows in tt)) in
+      let k₁ = times ch' it.near_cosine in
+      let k₂ = times sh'' it.near_sine in
+      let k₃ : val cl * drop_of x ≤± unit * 1 // 31000 =
+        times it.cosine.2 (lin (it.near_cosine & it.size_cosine) (reify atom) unfold follows in tt) in
+      let k₄ : val sl * (sine_of x - val h) ≤± unit * 2 // (10 ^ 6) =
+        times sl' (lin (it.near_sine & ds' & sizes & deep) (reify atom) unfold follows in tt) in
+      (F,
+        lin (f & t & q & e & o & a & b6 & b5 & b4 & b3 & b2 & b1 & k₁ & k₂ & k₃ & k₄ & sizes & deep) (reify atom)
+          unfold follows in tt,
+        lin (f & t & q & p' & s₁ & size_low) (reify atom) unfold follows in tt)
+
+-- ---- The parts of a reduced argument that is not negative
+abbrev h_of : Double → Float
+h_of a = M.offset a.0
+
+abbrev ds_of : Double → Float
+ds_of a = M.fast_sine_rest (h_of a) a.1
+
+abbrev dc_of : Double → Float
+dc_of a = M.fast_cosine_rest (h_of a) a.1
+
+abbrev Prepared : Double → (x m : ℚ) → Type 0
+Prepared a x m =
+    Ready (M.sine_row a).0 (M.sine_row a).1 (M.cosine_row a).0 (M.cosine_row a).1 (h_of a) (ds_of a) (dc_of a) x m
+      (val a.0)
+
+prepared : (a : Double) (it : Split a) → IsRest a → 𝟘 ≤ val a.0
+    → Prepared a (val (h_of a) + val a.1) (abs (val (h_of a)))
+prepared a it rest nonneg =
+    let row = it.row in
+    let H = size (val (h_of a)) in
+    let few : abs (val (h_of a)) ≤ 1 // 128 = to_abs _ _ it.offset.1 in
+    let A = to_abs (val a.0) (val a.0) (lin nonneg (reify atom) unfold follows in tt) in
+    let less : val a.0 ≤ 𝟙 = lin (of_abs _ _ rest.most) (reify atom) unfold follows in tt in
+    let P = to_abs (val (M.sine_row a).0) (val (M.sine_row a).0) (lin row.size.0 (reify atom) unfold follows in tt) in
+    let Q = to_abs (val (M.cosine_row a).0) 𝟙 (lin row.size.1 (reify atom) unfold follows in tt) in
+    let R : Rest (h_of a) a.1 (abs (val (h_of a))) (val a.0) = record {
+      good = (it.offset.0, rest.pair.good.1);
+      high = H.1;
+      few = (H.0, few);
+      low = lin (of_abs _ _ rest.pair.low & A) (reify atom) unfold follows in tt;
+      less = (nonneg, less);
+    } in
+    let (S, s, s') = sine_rest_near _ _ _ _ R in
+    let (C, c, c') = cosine_rest_near _ _ _ _ R in
+    record {
+      good = (row.good.0, row.good.1, it.offset.0, (S, C));
+      sine = (row.size.0.0, row.size.0.1, lin (of_abs _ _ row.low.0 & P) (reify atom) unfold follows in tt);
+      cosine = (row.size.1.0, row.size.1.1, lin (of_abs _ _ row.low.1 & Q) (reify atom) unfold follows in tt);
+      offset = (H.1, H.0, few);
+      less = (nonneg, less);
+      near_sine = s;
+      size_sine = s';
+      near_cosine = c;
+      size_cosine = c';
+    }
+
+steps : (step binary64 1015 * full binary64 ≡ 1 // (2 ^ 6)) × (Multiple binary64 1015 𝟘)
+unfolding tests
+steps = (≤_antisymm _ _ tt tt, (0, 0, ≤_antisymm _ _ tt tt))
+
+abbrev cosine_size : Double → Double
+cosine_size a =
+    M.fast_cosine_sum (M.sine_row a).0 (M.sine_row a).1 (M.cosine_row a).0 (M.cosine_row a).1 (h_of a) (ds_of a) (dc_of a)
+
+sine_positive : (a : Double) → IsRest a → 𝟘 ≤ val a.0
+    → StandsFor fast_sine_error (sin (rat (value a))) (M.fast_sine_size a)
+      × (7 // 8 * val a.0 ≤ val (M.fast_sine_size a).0)
+sine_positive a rest nonneg =
+    let it = split a rest nonneg in
+    let R = prepared a it rest nonneg in
+    let row = it.row in
+    let h = val (h_of a) in
+    let m = abs h in
+    let g = val a.0 in
+    let x = h + val a.1 in
+    let S₀ = val (M.sine_row a).0 in
+    let C₀ = val (M.cosine_row a).0 in
+    let S = value (M.sine_row a) in
+    let C = value (M.cosine_row a) in
+    let A = to_abs g g (lin nonneg (reify atom) unfold follows in tt) in
+    let some : 1 // (2 ^ 63) ≤ g = lin (rest.least & A) (reify atom) unfold follows in tt in
+    let low_a : val a.1 ≤± unit * g = lin (of_abs _ _ rest.pair.low & A) (reify atom) unfold follows in tt in
+    let most = of_abs _ _ rest.most in
+    let is : angle_of it.index + x ≡ value a = lin it.plain (reify atom) unfold follows in tt in
+    let off = R.offset in
+    let c' : C₀ ≤± 𝟙 = lin row.size.1 (reify atom) unfold follows in tt in
+    let ch' = times c' it.offset.1 in
+    let ((P, _), n₀, _, _) =
+      two_products (M.cosine_row a).0 (h_of a) row.good.1.0 it.offset.0
+        (to_abs _ _ (lin (ch' & deep) (reify atom) unfold follows in tt)) in
+    let n : val (dd.two_prod (M.cosine_row a).0 (h_of a)).0 ≤± 101 // 100 * 1 // 128 =
+      lin (n₀ & ch' & to_abs _ _ ch' & deep) (reify atom) unfold follows in tt in
+    let x' : x ≤± abs x = (size x).1 in
+    elim row.shape [
+      | inl (is₀, s, c, c') ↦
+          let S₁ : S₀ ≡ 𝟘 = zero_of _ (lin (of_abs _ _ s) (reify atom) unfold follows in tt) in
+          let sl : val (M.sine_row a).1 ≡ 𝟘 = zero_of _ (lin (R.sine.2 & S₁) (reify atom) unfold follows in tt) in
+          let cl : val (M.cosine_row a).1 ≡ 𝟘 = zero_of _ (lin (of_abs _ _ c') (reify atom) unfold follows in tt) in
+          let C₁ : C₀ ≡ 𝟙 = ≤_antisymm _ _ row.size.1.1 c in
+          let h_is : h ≡ g = lin (it.plain & ap angle_of is₀) (reify atom) unfold follows in tt in
+          let m' : m ≤ g = to_abs h g (lin (h_is & nonneg) (reify atom) unfold follows in tt) in
+          let ch : C₀ * h ≡ g = lin (multiple h C₁ & h_is) (reify atom) unfold follows in tt in
+          let leads =
+            Leads-of_Multiple binary64 1015 _ _ (subst (Multiple binary64 1015) (sym S₁) steps.1) (Held-val _ P)
+              λ k. lin (k & steps.0 & to_abs _ _ n) (reify atom) unfold follows in tt in
+          let (N, near, plain) =
+            sine_sum _ _ _ _ _ _ _ x m g R leads (lin (S₁ & ch & m' & some) (reify atom) unfold follows in tt)
+              (lin some (reify atom) unfold follows in tt) in
+          let target : sine_part S C x ≡ sine_of x =
+            lin (multiple (𝟙 + drop_of x) S₁ & multiple (𝟙 + drop_of x) sl & multiple (sine_of x) C₁ & multiple (sine_of x) cl)
+              (reify atom) unfold follows in tt in
+          let few : abs x ≤ widest = to_abs x widest (lin (it.offset.1 & low_a & most) (reify atom) unfold follows in tt) in
+          let size_x : abs x ≤ 1001 // 1000 * g =
+            to_abs x _ (lin (h_is & low_a & some) (reify atom) unfold follows in tt) in
+          let small : g ≤ 1 // 128 = lin (h_is & it.offset.1) (reify atom) unfold follows in tt in
+          let real =
+            moved (sine_at x (abs x) x' few) (value (M.fast_sine_size a)) (missed S₀ m g + 1 // (2 ^ 94) * abs x)
+              (lin (near & target) (reify atom) unfold follows in tt) in
+          let size_v : value (M.fast_sine_size a) - g ≤± 1 // 1000 * g =
+            lin (plain & S₁ & ch & m' & some) (reify atom) unfold follows in tt in
+          let some' : 𝟘 ≤ value (M.fast_sine_size a) = lin (size_v & some) (reify atom) unfold follows in tt in
+          let (lo, _) = high_part N.pair some' in
+          (stands N
+            (same_real real (ap (λ z. sin (rat z)) {y = value a} (lin h_is (reify atom) unfold follows in tt)))
+            (some', lin (size_v & small) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+            (lin (size_v & S₁ & m' & size_x & some & deep) (reify atom) unfold follows in tt),
+            lin (lo & size_v & some) (reify atom) unfold follows in tt)
+      | inr (s, p, q) ↦
+          let line =
+            above_line _ _ (angle_of it.index) h edge (lin tt (reify atom) unfold follows in tt)
+              (lin it.offset.1 (reify atom) unfold follows in tt) p q in
+          let line' : 876 // 1000 * g ≤ S₀ + C₀ * h = lin (line & it.plain) (reify atom) unfold follows in tt in
+          let leads =
+            Leads-of_≤ binary64 _ _ (Held-val _ row.good.0.0) (Held-val _ P)
+              (to_abs _ _ (lin (n & off & s & (size S₀).1) (reify atom) unfold follows in tt)) in
+          let half : 4999 // 10000 * S₀ ≤ S₀ + C₀ * h = lin (ch' & s) (reify atom) unfold follows in tt in
+          let few' : m ≤ 1 // 2 * (1001 // 1000) * S₀ = lin (off & s) (reify atom) unfold follows in tt in
+          let (N, near, plain) =
+            sine_sum _ _ _ _ _ _ _ x m g R leads (lin (half & few' & line' & s) (reify atom) unfold follows in tt)
+              (lin some (reify atom) unfold follows in tt) in
+          let few : abs x ≤ widest = to_abs x widest (lin (it.offset.1 & low_a & most) (reify atom) unfold follows in tt) in
+          let real =
+            (angles (angle_of it.index) S C x (abs x) row.sine row.cosine
+              (lin (R.sine) (reify atom) unfold follows in tt, lin (R.sine) (reify atom) unfold follows in tt,
+                lin (R.cosine) (reify atom) unfold follows in tt, lin (R.cosine) (reify atom) unfold follows in tt) x' few).0 in
+          let E = missed S₀ m g + (S * (2 // 3 * 1 // (2 ^ 90)) + 1 // (2 ^ 93) * abs x + 1 // (2 ^ 105)) in
+          let real' = moved real (value (M.fast_sine_size a)) E (lin near (reify atom) unfold follows in tt) in
+          let half' : 499 // 1000 * S₀ ≤ value (M.fast_sine_size a) =
+            lin (plain & half & few' & most & s) (reify atom) unfold follows in tt in
+          let line'' : 8755 // 10000 * g ≤ value (M.fast_sine_size a) =
+            lin (plain & line' & half' & few' & nonneg & s) (reify atom) unfold follows in tt in
+          let some' : 𝟘 ≤ value (M.fast_sine_size a) = lin (half' & s) (reify atom) unfold follows in tt in
+          let (lo, _) = high_part N.pair some' in
+          (stands N (same_real real' (ap (λ z. sin (rat z)) is))
+            (some', lin (plain & ch' & R.sine & off & most) (reify atom) unfold follows in tt)
+            (lin tt (reify atom) unfold follows in tt)
+            (lin (half' & line'' & few' & few & R.sine & s & nonneg & deep) (reify atom) unfold follows in tt),
+            lin (lo & line'' & nonneg) (reify atom) unfold follows in tt)
+    ]
+  where
+    zero_of : (q : ℚ) → q ≤± 𝟘 → q ≡ 𝟘
+    zero_of q h = ≤_antisymm _ _ h.1 (lin h.0 (reify atom) unfold follows in tt)
+
+cosine_positive : (a : Double) → IsRest a → 𝟘 ≤ val a.0
+    → StandsFor fast_cosine_error (cos (rat (value a))) (cosine_size a) × (2 // 3 ≤ val (cosine_size a).0)
+cosine_positive a rest nonneg =
+    let it = split a rest nonneg in
+    let R = prepared a it rest nonneg in
+    let row = it.row in
+    let h = val (h_of a) in
+    let x = h + val a.1 in
+    let S₀ = val (M.sine_row a).0 in
+    let S = value (M.sine_row a) in
+    let C = value (M.cosine_row a) in
+    let A = to_abs (val a.0) (val a.0) (lin nonneg (reify atom) unfold follows in tt) in
+    let low_a : val a.1 ≤± unit * val a.0 = lin (of_abs _ _ rest.pair.low & A) (reify atom) unfold follows in tt in
+    let most = of_abs _ _ rest.most in
+    let is : angle_of it.index + x ≡ value a = lin it.plain (reify atom) unfold follows in tt in
+    let (N, near, plain) = cosine_sum _ _ _ _ _ _ _ x (abs h) (val a.0) R in
+    let sh' : S₀ ≤± 727 // 1000 = lin R.sine (reify atom) unfold follows in tt in
+    let y = times sh' it.offset.1 in
+    let few : abs x ≤ widest = to_abs x widest (lin (it.offset.1 & low_a & most) (reify atom) unfold follows in tt) in
+    let real =
+      (angles (angle_of it.index) S C x (abs x) row.sine row.cosine
+        (lin (R.sine) (reify atom) unfold follows in tt, lin (R.sine) (reify atom) unfold follows in tt,
+          lin (R.cosine) (reify atom) unfold follows in tt, lin (R.cosine) (reify atom) unfold follows in tt) (size x).1 few).1 in
+    let E =
+      1 // (2 ^ 53) * 1 // 1500 + (C * (2 // 3 * 1 // (2 ^ 90)) + 1 // (2 ^ 93) * abs x + 1 // (2 ^ 105)) in
+    let real' = moved real (value (cosine_size a)) E (lin near (reify atom) unfold follows in tt) in
+    let low : 6805 // 10000 ≤ value (cosine_size a) = lin (plain & y & R.cosine) (reify atom) unfold follows in tt in
+    let some : 𝟘 ≤ value (cosine_size a) = lin low (reify atom) unfold follows in tt in
+    let (lo, _) = high_part N.pair some in
+    (stands N (same_real real' (ap (λ z. cos (rat z)) is))
+      (some, lin (plain & y & R.cosine) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin (low & few & R.cosine) (reify atom) unfold follows in tt),
+      lin (lo & low) (reify atom) unfold follows in tt)
+
+-- ---- With the sign
+pub fast_sine : FastSine
+fast_sine y rest =
+    let it = sized y rest in
+    let (P, large) = sine_positive (M.size y) it.rest it.nonneg in
+    let A = to_abs (val (M.size y).0) (val (M.size y).0) (lin it.nonneg (reify atom) unfold follows in tt) in
+    let p = M.fast_sine_size (M.size y) in
+    elim it.sine [
+      | inl (is, same) ↦
+          let N = negative_stands P in
+          let (_, h, _) = negative_pair P.pair.pair in
+          let out : M.fast_sin y ≡ M.neg p = ap (λ b. cond b (M.neg p) p) is in
+          subst (λ r. StandsFor fast_sine_error (sin (rat (value y))) r × (7 // 8 * abs (val y.0) ≤ abs (val r.0))) (sym out)
+            (subst (λ v. StandsFor fast_sine_error v (M.neg p)) (sym same) N,
+              lin (large & it.same & A & h & (size (val (M.neg p).0)).1) (reify atom) unfold follows in tt)
+      | inr (is, same) ↦
+          let out : M.fast_sin y ≡ p = ap (λ b. cond b (M.neg p) p) is in
+          subst (λ r. StandsFor fast_sine_error (sin (rat (value y))) r × (7 // 8 * abs (val y.0) ≤ abs (val r.0))) (sym out)
+            (subst (λ v. StandsFor fast_sine_error v p) (sym same) P,
+              lin (large & it.same & A & (size (val p.0)).1) (reify atom) unfold follows in tt)
+    ]
+
+pub fast_cosine : FastCosine
+fast_cosine y rest =
+    let it = sized y rest in
+    let (P, large) = cosine_positive (M.size y) it.rest it.nonneg in
+    (subst (λ v. StandsFor fast_cosine_error v (M.fast_cos y)) (sym it.cosine) P, large)

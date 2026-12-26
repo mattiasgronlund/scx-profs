@@ -1,0 +1,145 @@
+-- What the code computes, operation by operation.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, mul_add, neg, sqrt, to_bits, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.core.specs.Numbers.Elementary.Models.QuarterTurns use at_or
+from Rattle.fmath_angle.specs.Tables use atan_parts
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Value use val
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, is_sign_negative, with_sign
+from std.Bool use cond
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ◌//◌
+from std.List use []
+
+abbrev pub fast_two_sum : (a b : Float) → Float × Float
+fast_two_sum a b = let s = a + b in (s, b - (s - a))
+
+abbrev pub two_prod_err : (a b p : Float) → Float
+two_prod_err a b p = mul_add a b (neg p)
+
+abbrev pub clear : Float
+clear = lit 0x3ff0204000000000
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub shift : Float
+shift = lit 0x42d8000000000000
+
+-- What `turned` takes: numbers whose ratio is at most 1 and not tiny.
+abbrev pub Fits : (n d : Float) → Type 0
+Fits n d =
+    (Good n × Good d)
+    × Q.◌≤◌ (1 // (2 ^ 500)) (val n)
+    × Q.◌≤◌ (val n) (val d)
+    × Q.◌≤◌ (val d) (nat (2 ^ 500))
+    × Q.◌≤◌ (Q.◌*◌ (1 // (2 ^ 61)) (val d)) (val n)
+
+abbrev pub ratio : (n d : Float) → Float × Float
+ratio n d =
+    let inverse = one / d in
+    let q = n * inverse in
+    let p = q * d in (q, (n - p - two_prod_err q d p) * inverse)
+
+abbrev pub part : Float → ℕ
+part q = N.◌%◌ (to_bits (q + shift)) 128
+
+abbrev pub mark : Float → Float
+mark q = q + shift - shift
+
+abbrev pub entry : (j k : ℕ) → Float
+entry j k = from_bits (at_or (at_or atan_parts j []) k 0)
+
+-- y s / (1 + s)
+abbrev pub bend : (c y : Float) → Float
+bend c y =
+    let s = c * y in
+    let s2 = s * s in y * s * ((one - s) * ((one + s2) * (one + s2 * s2)))
+
+abbrev pub cube : Float → Float
+cube u =
+    let v = u * u in
+    u * v
+    * (lit 0x3fd5555555555555 - v * lit 0x3fc999999999999a
+      + v * v * (lit 0x3fc2492492492492 - v * lit 0x3fbc71c71c71c71c))
+
+abbrev pub beyond : (c y yl : Float) → Float
+beyond c y yl =
+    yl * (one - lit 0x4000000000000000 * (c * y)) - bend c y - cube (y - bend c y)
+
+abbrev pub trailing : (off rest gh gl : Float) → Float
+trailing off rest gh gl = two_prod_err off gh (off * gh) + (off * gl + rest * gh)
+
+abbrev pub joined : (ah y small high low sign : Float) → Float × Float
+joined ah y small high low sign =
+    let first = fast_two_sum high (sign * ah) in
+    let second = fast_two_sum first.0 (sign * y) in
+    fast_two_sum second.0 (first.1 + second.1 + (low + sign * small))
+
+-- What `placed` takes: a number that is not above 1, except for roundings.
+abbrev pub IsRatio : Float → Type 0
+IsRatio q = Good q × Q.◌≤◌ Q.𝟘 (val q) × Q.◌≤◌ (val q) (1001 // 1000)
+
+-- The arctangent of q + rest, in three parts.
+abbrev pub parts : (q rest : Float) → Float × (Float × Float)
+parts q rest =
+    let c = mark q in
+    let j = part q in
+    let off = q - c in
+    let y = off * entry j 2 in
+    (entry j 0, (y, entry j 1 + beyond c y (trailing off rest (entry j 2) (entry j 3))))
+
+abbrev pub placed : (q rest high low sign : Float) → Float × Float
+placed q rest high low sign =
+    let p = parts q rest in joined p.0 p.1.0 p.1.1 high low sign
+
+abbrev pub turned : (n d high low sign : Float) → Float × Float
+turned n d high low sign =
+    let it = ratio n d in placed it.0 it.1 high low sign
+
+-- ---- The arcsine and the arccosine
+-- The square root of u - z ^ 2, as s and m: it is near s (1 + m).
+abbrev pub other_leg : (u z : Float) → Float × Float
+other_leg u z =
+    let p = z * z in
+    let it = fast_two_sum u (neg p) in
+    let s = sqrt it.0 in
+    let s2 = s * s in
+    (s,
+      lit 0x3fe0000000000000
+      * ((it.0 - s2 + (it.1 - (two_prod_err z z p + two_prod_err s s s2))) / s2))
+
+abbrev pub flat : Float → Float × Float
+flat a =
+    let leg = other_leg one a in
+    let it = ratio a leg.0 in (it.0, it.1 - it.0 * leg.1)
+
+abbrev pub steep : Float → Float × Float
+steep a =
+    let v = one - a in
+    let leg = other_leg (v + v) v in
+    let it = ratio leg.0 a in (it.0, it.1 + it.0 * leg.1)
+
+abbrev pub diagonal : Float
+diagonal = lit 0x3fe6a09e667f3bcc
+
+-- What `obtuse_or_acute` takes: a number from 2 ^ -27 and below 1.
+abbrev pub IsSine : Float → Type 0
+IsSine a = Good a × Q.◌≤◌ (1 // (2 ^ 27)) (val a) × Q.◌<◌ (val a) Q.𝟙
+
+abbrev pub obtuse_or_acute : (x a : Float) → Float × Float
+obtuse_or_acute x a =
+    let sign = with_sign (is_sign_negative x) one in
+    let left = lt x (lit 0) in
+    cond (le a diagonal)
+      (placed (flat a).0 (flat a).1 (lit 0x3ff921fb54442d18) (lit 0x3c91a62633145c07) (neg sign))
+      (placed (steep a).0 (steep a).1 (cond left (lit 0x400921fb54442d18) (lit 0))
+        (cond left (lit 0x3ca1a62633145c07) (lit 0)) sign)
+
+abbrev pub before_quarter : Float → Float × Float
+before_quarter x =
+    let it = fast_two_sum (lit 0x3ff921fb54442d18) (neg x) in
+    fast_two_sum it.0 (it.1 + lit 0x3c91a62633145c07)

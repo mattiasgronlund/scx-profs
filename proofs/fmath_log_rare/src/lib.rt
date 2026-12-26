@@ -1,0 +1,500 @@
+//! The rare paths of `ln`, `log2`, `log10`, `ln_1p`, `log`, `asinh`, `acosh` and `atanh` of solidcorex's
+//! `fmath`. A double-double phase returns the nearest double, or `None` near a tie. `fmath_log_last` has the
+//! last phase.
+//!
+//! The functions follow `fmath/log.rs` and `fmath/hyper.rs` of the Rust crate line by line. `Real` is an
+//! `f64` whose operations need no proof that they give no NaN. `specs/Promises.antt` has the promises.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_dd::{add, div, fast_two_sum, mul, round_ball, round_if, rounds_to_hi, sqrt, two_prod, two_sum};
+use fmath_log_last as accurate;
+use tables::LN_TAB;
+
+type Real = MaybeNan<f64>;
+
+const LN_FOLD: usize = 53;
+const LN2_HI42: Real = MaybeNan::new(f64::from_bits(0x3fe6_2e42_fefa_3800));
+const LN2_LO42: Real = MaybeNan::new(f64::from_bits(0x3d2e_f357_93c7_6730));
+const LOG10_2_HI42: Real = MaybeNan::new(f64::from_bits(0x3fd3_4413_509f_7800));
+const LOG10_2_LO42: Real = MaybeNan::new(f64::from_bits(0x3d1f_ef31_1f12_b358));
+const INV_LN2_HIGH: Real = MaybeNan::new(f64::from_bits(0x3ff7_1547_652b_82fe));
+const INV_LN2_LOW: Real = MaybeNan::new(f64::from_bits(0x3c77_77d0_ffda_0d24));
+const INV_LN10_HIGH: Real = MaybeNan::new(f64::from_bits(0x3fdb_cb7b_1526_e50e));
+const INV_LN10_LOW: Real = MaybeNan::new(f64::from_bits(0x3c69_5355_baaa_fad3));
+const LEAST_NORMAL: Real = MaybeNan::new(f64::from_bits(0x0010_0000_0000_0000));
+const INFINITY: Real = MaybeNan::new(f64::from_bits(0x7ff0_0000_0000_0000));
+const WHOLE_BIAS: i32 = 1023;
+const LOW_BIAS: i32 = 1077;
+const TWO_54: Real = 18_014_398_509_481_984.0;
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const HALF: Real = 0.5;
+const QUARTER: Real = 0.25;
+const EIGHTH: Real = 0.125;
+const TENTH: Real = MaybeNan::new(f64::from_bits(0x3fb9_9999_9999_999a));
+const THIRD: Real = MaybeNan::new(f64::from_bits(0x3fd5_5555_5555_5555));
+const FIFTH: Real = MaybeNan::new(f64::from_bits(0x3fc9_9999_9999_999a));
+const SIXTH: Real = MaybeNan::new(f64::from_bits(0x3fc5_5555_5555_5555));
+const SEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fc2_4924_9249_2492));
+const NINTH: Real = MaybeNan::new(f64::from_bits(0x3fbc_71c7_1c71_c71c));
+const ELEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fb7_45d1_745d_1746));
+
+/// `start + ln(1 + rh + rl)` for `|rh| < 2^-7`.
+#[total]
+#[inline]
+fn near_one(start: (Real, Real), rh: Real, rl: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.near_one start rh rl }
+{
+    let (s, se) = two_prod(rh, rh);
+    let s_lo = se + TWO * rh * rl;
+    let s2 = s * s;
+    let p01 = THIRD - QUARTER * rh;
+    let p23 = FIFTH - SIXTH * rh;
+    let p45 = SEVENTH - EIGHTH * rh;
+    let p67 = NINTH - TENTH * rh;
+    let poly = (p01 + s * p23) + s2 * ((p45 + s * p67) + s2 * ELEVENTH);
+    let tail = s * rh * poly;
+    let (a, ae) = two_sum(start.0, rh);
+    let (b, be) = two_sum(a, -HALF * s);
+    fast_two_sum(b, ae + be + start.1 + rl - HALF * s_lo + tail)
+}
+
+#[total]
+#[inline]
+fn row(number: u64, high: u64, low: u64) -> (Real, Real, Real)
+    ensures { result ≡ (specs.model.from_bits number, specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (
+        MaybeNan::new(f64::from_bits(number)),
+        MaybeNan::new(f64::from_bits(high)),
+        MaybeNan::new(f64::from_bits(low)),
+    )
+}
+
+/// `ln(x) = e ln(2) + lm` for a finite positive `x`, as `(e, lm)` with `lm` a pair.
+#[total]
+fn split(x: Real) -> (Real, (Real, Real))
+    ensures { specs.model.Positive x → result ≡ specs.model.split x }
+{
+    let (x, bias) = if x < LEAST_NORMAL {
+        (x * TWO_54, LOW_BIAS)
+    } else {
+        (x, WHOLE_BIAS)
+    };
+    let bits = x.to_bits();
+    let e = (bits >> 52) as i32 - bias;
+    let i = ((bits >> 45) & 127) as usize;
+    let [c, nlc_hi, nlc_lo] = LN_TAB[i];
+    let (c, nlc_hi, nlc_lo) = row(c, nlc_hi, nlc_lo);
+    let m = Real::new(f64::from_bits((bits & 0x000f_ffff_ffff_ffff) + 0x3ff0_0000_0000_0000));
+    let (m, e): (Real, i32) = if i >= LN_FOLD {
+        (m * HALF, e + 1)
+    } else {
+        (m, e)
+    };
+    let (p, pe) = two_prod(m, c);
+    let (rh, rl) = fast_two_sum(p - ONE, pe);
+    (Real::new((e) as f64), near_one((nlc_hi, nlc_lo), rh, rl))
+}
+
+/// The special values that all logarithms have.
+#[total]
+fn special(x: f64) -> Option<Real>
+    ensures { specs.promises.Special x result }
+{
+    if x.is_nan() || x < 0.0 {
+        Some(MaybeNan::new(f64::NAN))
+    } else if x == 0.0 {
+        Some(-INFINITY)
+    } else if x == f64::INFINITY {
+        Some(INFINITY)
+    } else {
+        None
+    }
+}
+
+/// `ln(x)` as a pair, for a finite positive `x`.
+#[total]
+pub fn ln_dd(x: Real) -> (Real, Real)
+    ensures { specs.model.Positive x → result ≡ specs.model.ln_dd x }
+{
+    let (e, lm) = split(x);
+    ln_join(e, lm)
+}
+
+/// `e ln 2 + lm`.
+#[total]
+#[inline]
+fn ln_join(e: Real, lm: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.ln_join e lm }
+{
+    let (s, se) = two_sum(e * LN2_HI42, lm.0);
+    fast_two_sum(s, se + lm.1 + e * LN2_LO42)
+}
+
+/// `2^-65.5`.
+const NEAR: Real = MaybeNan::new(f64::from_bits(0x3bd6_a09e_667f_3bcd));
+/// `2^-98`.
+const REL: Real = MaybeNan::new(f64::from_bits(0x39d0_0000_0000_0000));
+/// `2^-70.75`.
+const FAR_LOG: Real = MaybeNan::new(f64::from_bits(0x3b83_06fe_0a31_b715));
+/// `2^-9`.
+const NEAR_ZERO: Real = 0.001953125;
+/// `2^-72.5`.
+const LN_ABS: Real = MaybeNan::new(f64::from_bits(0x3b66_a09e_667f_3bcd));
+/// `2.2e-22`.
+const LOG2_ABS: Real = MaybeNan::new(f64::from_bits(0x3b70_9f6b_3c0c_da98));
+/// `6.6e-23`.
+const LOG10_ABS: Real = MaybeNan::new(f64::from_bits(0x3b53_f280_ae75_d31d));
+
+/// The rounded logarithm `h + l`, or `None` near a tie.
+#[total]
+#[inline]
+fn round_log(h: Real, l: Real, e: Real, abs: Real) -> Option<Real>
+    ensures { result ≡ specs.model.round_log h l e abs }
+{
+    if e != ZERO {
+        return round_if(h, l, FAR_LOG);
+    }
+    round_ball(h, l, radius(h, abs))
+}
+
+/// True if [`round_log`] gives `h` by its first test, for `e != 0`.
+#[total]
+#[inline]
+fn is_clear(h: Real, l: Real, e: Real) -> bool
+    ensures { result ≡ specs.model.is_clear h l e }
+{
+    e != ZERO && rounds_to_hi(h, l, ONE + FAR_LOG * TWO_54)
+}
+
+/// The absolute error radius of a logarithm `h`.
+#[total]
+#[inline]
+fn radius(h: Real, abs: Real) -> Real
+    ensures { result ≡ specs.model.radius h abs }
+{
+    let a = h.abs();
+    if a < NEAR_ZERO {
+        NEAR * a
+    } else {
+        abs + REL * a
+    }
+}
+
+/// [`radius`] for the logarithm `h` of [`ln_dd`].
+#[total]
+pub fn ln_radius(h: Real) -> Real
+    ensures { result ≡ specs.model.ln_radius h }
+{
+    radius(h, LN_ABS)
+}
+
+/// `ln(x)` where the rounding test of the fast path fails, and for the arguments that it does not take.
+#[total]
+#[inline(never)]
+pub fn ln_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.ln x) result }
+{
+    let z = Real::new(x);
+    if let Some(v) = special(x) {
+        return f64::from_bits(v.to_bits());
+    }
+    let (e, lm) = split(z);
+    let (h, l) = ln_join(e, lm);
+    if is_clear(h, l, e) {
+        return f64::from_bits(h.to_bits());
+    }
+    match round_log(h, l, e, LN_ABS) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::ln(x),
+    }
+}
+
+/// `log2(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn log2_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.log2 x) result }
+{
+    let z = Real::new(x);
+    if let Some(v) = special(x) {
+        return f64::from_bits(v.to_bits());
+    }
+    let (e, lm) = split(z);
+    let (h, l) = mul(lm, (INV_LN2_HIGH, INV_LN2_LOW));
+    let (s, se) = two_sum(e, h);
+    let l = se + l;
+    if is_clear(s, l, e) {
+        return f64::from_bits(s.to_bits());
+    }
+    match round_log(s, l, e, LOG2_ABS) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::log2(x),
+    }
+}
+
+/// `log10(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn log10_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.log10 x) result }
+{
+    let z = Real::new(x);
+    if let Some(v) = special(x) {
+        return f64::from_bits(v.to_bits());
+    }
+    let (e, lm) = split(z);
+    let (h, l) = mul(lm, (INV_LN10_HIGH, INV_LN10_LOW));
+    let (s, se) = two_sum(e * LOG10_2_HI42, h);
+    let (s, se) = fast_two_sum(s, se + l + e * LOG10_2_LO42);
+    if is_clear(s, se, e) {
+        return f64::from_bits(s.to_bits());
+    }
+    match round_log(s, se, e, LOG10_ABS) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::log10(x),
+    }
+}
+
+/// `2^-65`.
+const LN_1P_ERR: Real = MaybeNan::new(f64::from_bits(0x3be0_0000_0000_0000));
+/// `2^-7`.
+const SERIES: Real = 0.0078125;
+/// `2^-54`.
+const LEAST_PLUS: Real = MaybeNan::new(f64::from_bits(0x3c90_0000_0000_0000));
+
+/// `ln(1 + th + tl)` as a pair, for a pair above -1 with `2^-54 <= |th|`.
+#[total]
+pub fn ln_1p_dd(th: Real, tl: Real) -> (Real, Real)
+    ensures { specs.model.Above th → result ≡ specs.model.ln_1p_dd th tl }
+{
+    if th.abs() < SERIES {
+        return near_one((ZERO, ZERO), th, tl);
+    }
+    let (s, e) = two_sum(ONE, th);
+    let (h, l) = ln_dd(s);
+    fast_two_sum(h, l + (e + tl) / s)
+}
+
+/// `ln(2 a)` as a pair, for a finite positive `a`. `2 a` may overflow.
+#[total]
+pub fn ln_twice_dd(a: Real) -> (Real, Real)
+    ensures { specs.model.Positive a → result ≡ specs.model.ln_twice_dd a }
+{
+    let (e, lm) = split(a);
+    ln_join(e + ONE, lm)
+}
+
+/// `ln_1p(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn ln_1p_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.ln_1p x) result }
+{
+    match ln_1p_phase(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::ln_1p(x),
+    }
+}
+
+/// The rounded `ln(1 + x)`, or `None` where the rounding test fails.
+#[total]
+#[inline]
+pub fn ln_1p_phase(x: f64) -> Option<Real>
+    ensures { specs.promises.Tried (specs.elementary.ln_1p x) (specs.promises.IsAboveMinusOne x) (specs.model.Plus (specs.model.of_float x)) (specs.model.ln_1p_tried (specs.model.of_float x)) result }
+{
+    let z = Real::new(x);
+    if z.abs() < LEAST_PLUS {
+        return Some(z);
+    }
+    if x.is_nan() || x < -1.0 {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if x == -1.0 {
+        return Some(-INFINITY);
+    }
+    if x == f64::INFINITY {
+        return Some(z);
+    }
+    let (h, l) = ln_1p_dd(z, ZERO);
+    round_if(h, l, LN_1P_ERR)
+}
+
+/// `2^-64`.
+const LOG_ERR: Real = MaybeNan::new(f64::from_bits(0x3bf0_0000_0000_0000));
+
+/// `ln(x) / ln(base)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn log_rare(x: f64, base: f64) -> f64
+    ensures { specs.Within465 (specs.ratio.quotient x base) result }
+{
+    match log_phase(x, base) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::log(x, base),
+    }
+}
+
+/// The rounded `ln(x) / ln(base)`, or `None` where the rounding test fails.
+#[total]
+#[inline]
+pub fn log_phase(x: f64, base: f64) -> Option<Real>
+    ensures { specs.promises.LogTried x base result }
+{
+    if ordinary(x) && ordinary(base) {
+        let (h, l) = div(ln_dd(Real::new(x)), ln_dd(Real::new(base)));
+        return round_if(h, l, LOG_ERR);
+    }
+    let q = like_ln(x) / like_ln(base);
+    Some(if q.is_nan() { MaybeNan::new(f64::NAN) } else { q })
+}
+
+/// Whether `ln(v)` is finite and not zero.
+#[total]
+#[inline]
+fn ordinary(v: f64) -> bool
+    ensures { specs.promises.IsOrdinary v result }
+{
+    0.0 < v && v < f64::INFINITY && v != 1.0
+}
+
+/// `ln(v)` where [`ordinary`] is false, else a finite number with the sign of `ln(v)`.
+#[total]
+#[inline]
+fn like_ln(v: f64) -> Real
+    ensures { specs.promises.LikeLn (specs.ratio.logarithm v) result }
+{
+    match special(v) {
+        Some(l) => l,
+        None => Real::new(v) - ONE,
+    }
+}
+
+/// `2^-27`.
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3e40_0000_0000_0000));
+/// `2^28`.
+const FAR: Real = 268_435_456.0;
+
+/// `ln(2a) + sign / (4 a^2)`, for `a >= FAR`.
+#[total]
+fn far(a: Real, sign: Real) -> (Real, Real)
+    ensures { specs.model.Positive a → result ≡ specs.model.far a sign }
+{
+    let (h, l) = ln_twice_dd(a);
+    fast_two_sum(h, l + sign * QUARTER / a / a)
+}
+
+/// `asinh(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn asinh_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.asinh x) result }
+{
+    match asinh_phase(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::asinh(x),
+    }
+}
+
+/// The rounded `asinh(x)`, or `None` where the rounding test fails.
+#[total]
+#[inline]
+pub fn asinh_phase(x: f64) -> Option<Real>
+    ensures { specs.promises.Tried (specs.elementary.asinh x) (specs.promises.IsNotZero x) (specs.model.Sized (specs.model.of_float x)) (specs.model.asinh_tried x) result }
+{
+    if x.is_nan() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    let a = Real::new(x).abs();
+    if a < TINY || a == INFINITY {
+        return Some(Real::new(x));
+    }
+    let (h, l) = if a >= FAR {
+        far(a, ONE)
+    } else {
+        let one = (ONE, ZERO);
+        let a2 = two_prod(a, a);
+        let root = sqrt(add(one, a2));
+        let (th, tl) = add((a, ZERO), div(a2, add(one, root)));
+        ln_1p_dd(th, tl)
+    };
+    let v = round_if(h, l, LN_1P_ERR)?;
+    Some(v.copysign(x))
+}
+
+/// `acosh(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn acosh_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.acosh x) result }
+{
+    match acosh_phase(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::acosh(x),
+    }
+}
+
+/// The rounded `acosh(x)`, or `None` where the rounding test fails.
+#[total]
+#[inline]
+pub fn acosh_phase(x: f64) -> Option<Real>
+    ensures { specs.promises.Tried (specs.elementary.acosh x) (specs.promises.IsAboveOne x) (specs.model.AboveOne (specs.model.of_float x)) (specs.model.acosh_tried (specs.model.of_float x)) result }
+{
+    let z = Real::new(x);
+    if x.is_nan() || x < 1.0 {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if x == 1.0 {
+        return Some(ZERO);
+    }
+    if x.is_infinite() {
+        return Some(z);
+    }
+    let (h, l) = if z >= FAR {
+        far(z, -ONE)
+    } else {
+        let d = two_sum(z, -ONE);
+        let root = sqrt(mul(d, two_sum(z, ONE)));
+        let (th, tl) = add(d, root);
+        ln_1p_dd(th, tl)
+    };
+    round_if(h, l, LN_1P_ERR)
+}
+
+/// `atanh(x)`, as [`ln_rare`].
+#[total]
+#[inline(never)]
+pub fn atanh_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.atanh x) result }
+{
+    match atanh_phase(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::atanh(x),
+    }
+}
+
+/// The rounded `atanh(x)`, or `None` where the rounding test fails.
+#[total]
+#[inline]
+pub fn atanh_phase(x: f64) -> Option<Real>
+    ensures { specs.promises.Tried (specs.elementary.atanh x) (specs.promises.IsInUnit x) (specs.model.InUnit (specs.model.of_float x)) (specs.model.atanh_tried x) result }
+{
+    let a = Real::new(x).abs();
+    if x.is_nan() || a > ONE {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if a < TINY {
+        return Some(Real::new(x));
+    }
+    if a == ONE {
+        return Some(INFINITY.copysign(x));
+    }
+    let (mh, ml) = ln_1p_dd(-a, ZERO);
+    let (h, l) = add(ln_1p_dd(a, ZERO), (-mh, -ml));
+    let v = round_if(HALF * h, HALF * l, LN_1P_ERR)?;
+    Some(v.copysign(x))
+}

@@ -1,0 +1,440 @@
+-- What the two Newton iterations keep, in terms of `Big`, and the doubles that they start from.
+from RattleGenerated.Prelude use ThisTarget
+mod Inverses ⦃this_target : ThisTarget⦄ where
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, ℕ, ◌^◌
+from Rattle.fmath_big.crate.proofs.Bigs use abs_value, bool_cases, half_of, lead_of, power_least, under_one, value_zero
+from Rattle.fmath_big.crate.proofs.Fronts use front-step, front-zero, front_below, front_from
+from Rattle.fmath_big.crate.proofs.Newton use sides
+from Rattle.fmath_big.crate.proofs.Products use zero_fact
+from Rattle.fmath_big.crate.proofs.Scales use abs_same, bit-add, bit-back, power-add, power-back, power-bit, power-nat, power-pos, power-zero
+from Rattle.fmath_big.crate.proofs.Starts use reciprocal_start, root_rounded, root_start
+from Rattle.fmath_big.crate.proofs.Tests use one_fits
+from Rattle.fmath_big.specs.Promises use Cuts, IsLead, Moved, Near, Signed, is_zero, limbs_of, size, value
+from Rattle.fmath_big.specs.Value use IsBig, fraction, front, power
+from Rattle.fmath_big.types use Big
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, nan, of_bits
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use div_val, mul_val, root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Fractions use //_le_iff, //_same, add-//
+from RattleFloats.Proofs.RoundRat use bit_le_one, bit_pos
+from RattleFloats.Proofs.Rounding use fl_error_normal
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use pow_mono, pow_pos
+from RattleFloats.Value use IsFinite, fl, least_normal, root, root_to_round, signed, val
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+use reals.Solver.Order as Order
+from native.List use get_or
+from native.Nat use pow-le-pow_right
+from native.Decide use dec_le
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, nat_mono, stable, ℚ_algebra, ≤_dec, ≤_trans
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the loops keep
+
+-- The error of one sum of p limbs.
+abbrev pub error : ℕ → ℚ
+error p = bit (N.◌-◌ (N.◌*◌ 64 p) 2)
+
+pub record IsReciprocal (x y : Big) (good : ℕ) : Type 0 where
+  pub count : ℕ
+  pub is : good ≡ N.◌*◌ 52 count
+  pub some : N.◌≤◌ 1 count
+  pub limbs : y.p ≡ x.p
+  pub near : abs (𝟙 - value x * value y) ≤ bit (N.◌*◌ 51 count) + nat 3 * error x.p
+
+pub record IsRootBack (x y : Big) (good : ℕ) : Type 0 where
+  pub count : ℕ
+  pub sign : y.neg ≡ false
+  pub is : good ≡ N.◌*◌ 50 count
+  pub some : N.◌≤◌ 1 count
+  pub limbs : y.p ≡ x.p
+  pub near : abs (𝟙 - value x * value y * value y) ≤ bit (N.◌*◌ 50 count) + 9 // 2 * error x.p
+
+pub bit_least : (a b : ℕ) → N.◌≤◌ a b → bit b ≤ bit a
+bit_least a b more =
+    (//_le_iff 1 _ 1 _ (pow_pos b) (pow_pos a)).1 (omega only (pow-le-pow_right {n = 2} (omega only) {i = a} {j = b} more))
+
+pub small_bit : (k : ℕ) → N.◌≤◌ 10 k → bit k ≤ 1 // 1024
+small_bit k some = bit_least 10 k some
+
+pub bit_least_zero : (k : ℕ) → 𝟘 ≤ bit k
+bit_least_zero k = //_nonneg 1 (2 ^ k)
+
+pub nearer : (k j : ℕ) (q x : ℚ) → N.◌≤◌ k j → Near j q x → Near k q x
+nearer k j q x more near = lin (near & bit_least k j more ✕ Order.abs_nonneg ℚ_algebra q) (reify atom) unfold follows in tt
+
+-- ---- Sizes
+
+-- 2^e is between 1/2 and 16, both ends out.
+exponent_between : (e : ℤ) → 1 // 2 < power e → power e < nat 16 → (pos 0 ≤ℤ e) × (e ≤ℤ pos 3)
+exponent_between (pos n) above below = elim (dec_le n 3) [
+  | yes few ↦ omega only (few, integers)
+  | no over ↦ absurd (below (subst (λ m. m ≤ power (pos n)) (power-nat 4) (power_least (pos 4) (pos n) (omega only (over, integers)))))
+]
+exponent_between (negsuc n) above below =
+    absurd (above (subst (λ m. power (negsuc n) ≤ m) (power-bit (neg_ℤ (pos 1)) 1 refl refl)
+      (power_least (negsuc n) (neg_ℤ (pos 1)) (omega only integers))))
+
+mod _ (x : Big) (big : IsBig x.exp x.m x.p) where
+  pub some_value : (c : ℚ) → abs (𝟙 - value x * c) ≤ 1 // 4 → is_zero x ≡ false
+  some_value c near = elim (bool_cases (is_zero x)) [
+    | inr some ↦ some
+    | inl none ↦ absurd (lin (sides _ _ near & multiple c (value_zero x big none)) (reify atom) unfold follows in tt)
+  ]
+
+mod _ (x y : Big) (xs : IsBig x.exp x.m x.p) (ys : IsBig y.exp y.m y.p) (some : is_zero x ≡ false) where
+  abbrev pub M : ℚ
+  M = front x.m 8 // (2 ^ 512)
+  abbrev pub K : ℚ
+  K = front y.m 8 // (2 ^ 512)
+
+  some_y : (c : ℚ) → abs (𝟙 - value y * c) ≤ 1 // 4 → is_zero y ≡ false
+  some_y = some_value y ys
+
+  pub reciprocal_size : abs (𝟙 - value x * value y) ≤ 1 // 4 → N.◌≤◌ (size y) (N.◌+◌ (size x) 3)
+  reciprocal_size near =
+      let turned : value x * value y ≡ value y * value x = ring (reify atom) unfold alike in tt in
+      let more = some_y (value x) (subst (λ n. abs (𝟙 - n) ≤ 1 // 4) turned near) in
+      let (dl, dh) = sides _ _ near in
+      let P = power (x.exp +ℤ y.exp) in
+      let split = power-add x.exp y.exp in
+      let whole : abs (value x * value y) ≡ M * K * P =
+        Order.abs-mul ℚ_algebra (value x) (value y) ∙ ap₂ ◌*◌ (abs_value x) (abs_value y)
+        ∙ lin (multiple (M * K) split) (reify atom) unfold follows in tt in
+      let above : 3 // 4 ≤ M * K * P = lin (dl & Order.≤-abs ℚ_algebra (value x * value y) & whole) (reify atom) unfold follows in tt in
+      let below : M * K * P ≤ 5 // 4 =
+        subst (λ n. n ≤ 5 // 4) whole (Order.abs-≤ ℚ_algebra _ _ (lin dh (reify atom) unfold follows in tt) (lin dl (reify atom) unfold follows in tt)) in
+      let P0 = power-pos (x.exp +ℤ y.exp) in
+      let m1 = under_one x xs in let k1 = under_one y ys in
+      let m0 = half_of x xs some in let k0 = half_of y ys more in
+      let most : M * K ≤ 𝟙 = lin (m1 ✕ k0 & k1 & m1 & m0) (reify atom) unfold follows in tt in
+      let least : 1 // 4 ≤ M * K = lin (m0 ✕ k0 & k0 & m0) (reify atom) unfold follows in tt in
+      let ends = exponent_between (x.exp +ℤ y.exp) (lin (above & most ✕ P0) (reify atom) unfold follows in tt)
+        (lin (below & least ✕ P0) (reify atom) unfold follows in tt) in
+      omega only (ends, integers)
+
+  pub root_size : abs (𝟙 - value x * value y * value y) ≤ 1 // 4 → N.◌≤◌ (N.◌*◌ 2 (size y)) (N.◌+◌ (size x) 3)
+  root_size near =
+      let turned : value x * value y * value y ≡ value y * (value x * value y) = ring (reify atom) unfold alike in tt in
+      let more = some_y (value x * value y) (subst (λ n. abs (𝟙 - n) ≤ 1 // 4) turned near) in
+      let (dl, dh) = sides _ _ near in
+      let P = power (x.exp +ℤ y.exp +ℤ y.exp) in
+      let split = power-add (x.exp +ℤ y.exp) y.exp in
+      let split2 = power-add x.exp y.exp in
+      let whole : abs (value x * value y * value y) ≡ M * (K * K) * P =
+        Order.abs-mul ℚ_algebra (value x * value y) (value y)
+        ∙ ap₂ ◌*◌ (Order.abs-mul ℚ_algebra (value x) (value y) ∙ ap₂ ◌*◌ (abs_value x) (abs_value y)) (abs_value y)
+        ∙ lin (multiple (M * (K * K)) split & multiple (M * (K * K) * power y.exp) split2) (reify atom) unfold follows in tt in
+      let above : 3 // 4 ≤ M * (K * K) * P = lin (dl & Order.≤-abs ℚ_algebra (value x * value y * value y) & whole) (reify atom) unfold follows in tt in
+      let below : M * (K * K) * P ≤ 5 // 4 =
+        subst (λ n. n ≤ 5 // 4) whole (Order.abs-≤ ℚ_algebra _ _ (lin dh (reify atom) unfold follows in tt) (lin dl (reify atom) unfold follows in tt)) in
+      let P0 = power-pos (x.exp +ℤ y.exp +ℤ y.exp) in
+      let m1 = under_one x xs in let k1 = under_one y ys in
+      let m0 = half_of x xs some in let k0 = half_of y ys more in
+      let kk1 : K * K ≤ 𝟙 = lin (k1 ✕ k0 & k1 & k0) (reify atom) unfold follows in tt in
+      let kk0 : 1 // 4 ≤ K * K = lin (k0 ✕ k0 & k0) (reify atom) unfold follows in tt in
+      let most : M * (K * K) ≤ 𝟙 = lin (m1 ✕ kk0 & kk1 & m1 & m0) (reify atom) unfold follows in tt in
+      let least : 1 // 8 ≤ M * (K * K) = lin (m0 ✕ kk0 & kk0 & m0) (reify atom) unfold follows in tt in
+      let ends = exponent_between (x.exp +ℤ y.exp +ℤ y.exp) (lin (above & most ✕ P0) (reify atom) unfold follows in tt)
+        (lin (below & least ✕ P0) (reify atom) unfold follows in tt) in
+      omega only (ends, integers)
+
+  -- The first 53 bits.
+  pub lead_near : (L : ℚ) → L ≡ N.◌/◌ (get_or x.m 0 0) (2 ^ 11) // (2 ^ 53)
+      → (1 // 2 ≤ L) × (L ≤ M) × (M ≤ L + bit 53)
+  lead_near L is =
+      let k = N.◌/◌ (get_or x.m 0 0) (2 ^ 11) in
+      let one = front-step x.m {i = 0} {j = 1} refl in
+      let lead = lead_of x xs some in
+      let low : L ≤ M = rw is ((//_le_iff k _ _ _ (pow_pos 53) (pow_pos 512)).1 (omega only (front_from x.m 1 7, one, front-zero x.m))) in
+      let next : N.◌+◌ k 1 // (2 ^ 53) ≡ k // (2 ^ 53) + bit 53 = add-// k 1 (2 ^ 53) in
+      let high : M ≤ N.◌+◌ k 1 // (2 ^ 53) =
+        (//_le_iff _ _ (N.◌+◌ k 1) _ (pow_pos 512) (pow_pos 53)).1 (omega only (front_below x.m 1 7 xs.fit, one, front-zero x.m)) in
+      (rw is ((//_le_iff 1 2 k _ (omega only) (pow_pos 53)).1 (omega only lead)), low,
+        lin (high & next & is) (reify atom) unfold follows in tt)
+
+-- ---- Doubles
+
+one_double : IsFinite (of_bits binary64 4607182418800017408) × (val (of_bits binary64 4607182418800017408) ≡ 𝟙)
+unfolding val
+one_double = (tt, refl)
+
+two_double : IsFinite (of_bits binary64 4611686018427387904) × (val (of_bits binary64 4611686018427387904) ≡ nat 2)
+unfolding val
+two_double = (tt, refl)
+
+pub number_of : (x : Float) → IsFinite x → is_nan x ≡ false
+number_of (fin _ _ _) _ = refl
+number_of (inf _) never = absurd never
+number_of (nan _ _ _) never = absurd never
+
+least_small : least_normal binary64 ≤ bit 10
+least_small = bit_least 10 1022 (omega only)
+
+rounds_near : (x : ℚ) → 1 // 4 ≤ x → abs (fl binary64 x - x) ≤ bit 53 * x
+rounds_near x some =
+    let same : abs x ≡ x = abs_same x (lin some (reify atom) unfold follows in tt) in
+    let (a, b) = fl_error_normal binary64 x (rw same (lin (some & least_small) (reify atom) unfold follows in tt)) in
+    let e : bit 53 * abs x ≡ bit 53 * x = ap (λ n. bit 53 * n) same in
+    Order.abs-≤ ℚ_algebra _ _ (lin (a & e) (reify atom) unfold follows in tt) (lin (b & e) (reify atom) unfold follows in tt)
+
+inside : (x : ℚ) → 𝟘 ≤ x → x ≤ nat 8 → abs x ≤ nat (2 ^ 1020)
+inside x some few =
+    rw (abs_same x some) (lin (few & nat_mono 8 (2 ^ 1020) (omega only)) (reify atom) unfold follows in tt)
+
+pub quotient : (s : Float) → IsFinite s → 1 // 4 ≤ val s → val s ≤ nat 4
+    → let r = F.div binary64 (of_bits binary64 4607182418800017408) s in
+      let R = inv (val s) in
+      IsFinite r × (val s * R ≡ 𝟙) × (𝟘 ≤ R) × (abs (val r - R) ≤ bit 53 * R)
+quotient s finite some few =
+    let S = val s in
+    let R = inv S in
+    let nonzero : ¬ (S ≡ 𝟘) = λ e. lin (some & e) (reify atom) unfold follows in tt in
+    let unit = mul-inv S nonzero in
+    let positive : 𝟘 ≤ R = elim (≤_dec 𝟘 R) [
+      | inl h ↦ h
+      | inr h ↦ absurd (lin (unit & h & h ✕ some) (reify atom) unfold follows in tt)
+    ] in
+    let most : R ≤ nat 4 = lin (unit & positive ✕ some) (reify atom) unfold follows in tt in
+    let least : 1 // 4 ≤ R = lin (unit & positive ✕ few) (reify atom) unfold follows in tt in
+    let is : val (of_bits binary64 4607182418800017408) / S ≡ R =
+      ap (λ n. n / S) one_double.1 ∙ lin zero_fact (reify atom) unfold follows in tt in
+    let (number, value) = div_val binary64 (of_bits binary64 4607182418800017408) s one_double.0 finite nonzero
+      (in_range _ (rw is (inside R positive (lin most (reify atom) unfold follows in tt)))) in
+    (number, unit, positive, rw (value, is) (rounds_near R least))
+
+pub doubled : (s : Float) → IsFinite s → 1 // 2 ≤ val s → val s ≤ 𝟙
+    → let r = F.mul binary64 (of_bits binary64 4611686018427387904) s in
+      IsFinite r × (abs (val r - nat 2 * val s) ≤ bit 53 * (nat 2 * val s))
+doubled s finite some few =
+    let is : val (of_bits binary64 4611686018427387904) * val s ≡ nat 2 * val s = ap (λ n. n * val s) two_double.1 in
+    let (number, value) = mul_val binary64 (of_bits binary64 4611686018427387904) s two_double.0 finite
+      (in_range _ (rw is (inside _ (lin some (reify atom) unfold follows in tt) (lin few (reify atom) unfold follows in tt)))) in
+    (number, rw (value, is) (rounds_near (nat 2 * val s) (lin some (reify atom) unfold follows in tt)))
+
+slack_small : root_slack ≤ bit 10 * bit 53
+slack_small = lin (bit_least 63 2271 (omega only) & bit-add 10 53) (reify atom) unfold follows in tt
+
+pub rooted : (g : Float) → IsFinite g → 1 // 2 ≤ val g → val g ≤ nat 3
+    → let s = F.sqrt binary64 g in
+      IsFinite s × (abs (val s * val s - val g) ≤ 33 // 16 * (bit 53 * val g)) × (1 // 4 ≤ val s) × (val s ≤ nat 4)
+rooted g finite some few =
+    let G = val g in
+    let G0 : 𝟘 ≤ G = lin some (reify atom) unfold follows in tt in
+    let (low, high) = root_squares G G0 in
+    let (above, below) = root_to_round_near G in
+    let o = root_to_round G in
+    let r0 = root_nonneg G in
+    let t0 : 𝟘 ≤ root_slack = bit_least_zero 2271 in
+    let small : bit 53 ≤ bit 10 = bit_least 10 53 (omega only) in
+    let t1 : root_slack ≤ bit 10 = bit_least 10 2271 (omega only) in
+    let half : 1 // 2 ≤ root G + root_slack =
+      Order.≤_of_squares ℚ_algebra (1 // 2) (root G + root_slack) (lin (r0 & t0) (reify atom) unfold follows in tt)
+        (lin (high & some) (reify atom) unfold follows in tt) in
+    let two : root G ≤ nat 2 = Order.≤_of_squares ℚ_algebra (root G) (nat 2) (lin t0 (reify atom) unfold follows in tt)
+      (lin (low & few) (reify atom) unfold follows in tt) in
+    let o0 : 1 // 4 ≤ o = lin (half & above & t1) (reify atom) unfold follows in tt in
+    let o3 : o ≤ nat 8 = lin (two & below & t1) (reify atom) unfold follows in tt in
+    let (number, value) = sqrt_val binary64 g finite G0 (in_range _ (inside o (lin o0 (reify atom) unfold follows in tt) o3)) in
+    let sized = root_rounded (bit 53) root_slack G o (fl binary64 o) (root G) (bit_least_zero 53) small t0
+      (lin slack_small (reify atom) unfold follows in tt) some few r0 low high above below (rounds_near o o0) in
+    let there = subst (λ n. (abs (n * n - G) ≤ 33 // 16 * (bit 53 * G)) × (1 // 4 ≤ n) × (n ≤ nat 4)) (sym value) sized in (number, there.0, there.1, there.2)
+
+-- ---- Numbers
+
+-- The number 1 of p limbs.
+pub record IsOne (p : ℕ) (o : Big) : Type 0 where
+  pub limbs : o.p ≡ p
+  pub is : value o ≡ 𝟙
+  pub few : N.◌≤◌ (size o) 128
+
+pub one_is : (p q : ℕ) (o : Big) → N.◌≤◌ 1 p → N.◌≤◌ p 8 → q ≡ p → Cuts (limbs_of q) false (nat 1) 128 o → IsOne p o
+one_is p q o some most same it =
+    let l : limbs_of q ≡ p = omega only (some, most, same) in
+    record {
+      limbs = it.limbs ∙ l;
+      is = it.cut.exact (one_fits (limbs_of q) (omega only (l, some)));
+      few = it.grows;
+    }
+
+signs_meet : (n : Bool) (a b : ℚ) → signed n a * signed n b ≡ a * b
+signs_meet false a b = refl
+signs_meet true a b = ring (reify atom) unfold alike in tt
+
+-- A double cut to at least one limb.
+pub taken : (p : ℕ) (s : Bool) (r : ℚ) (o : Big) → N.◌≤◌ 1 p → Cuts p s r 1140 o → abs (value o - r) ≤ 1 // 1024 * bit 53 * abs r
+taken p s r o some it =
+    let near = nearer 63 (N.◌-◌ (N.◌*◌ 64 p) 1) r (value o) (omega only some) it.cut.near in
+    lin (near & bit-add 10 53 ✕ Order.abs_nonneg ℚ_algebra r) (reify atom) unfold follows in tt
+
+pub quarter : (p k : ℕ) (c : ℚ) → N.◌≤◌ 1 p → N.◌≤◌ 10 k → 𝟘 ≤ c → c ≤ nat 5 → (d : ℚ) → d ≤ bit k + c * error p → d ≤ 1 // 4
+quarter p k c some more c0 c5 d h =
+    let e = small_bit (N.◌-◌ (N.◌*◌ 64 p) 2) (omega only some) in
+    lin (h & small_bit k more & e ✕ c0 & c5) (reify atom) unfold follows in tt
+
+pub starts : (x o s y : Big) (l r : Float) (p : ℕ)
+    → IsBig x.exp x.m x.p → is_zero x ≡ false
+    → IsLead x l → r ≡ F.div binary64 (of_bits binary64 4607182418800017408) l
+    → Cuts p (F.is_sign_negative r) (val r) 1140 o → N.◌≤◌ 1 p
+    → Signed x.neg o s → Moved s (neg_ℤ x.exp) y
+    → abs (𝟙 - value x * value y) ≤ bit 51
+starts x o s y l r p big some lead rs cuts p1 turned moved =
+    let (half, low, high) = lead_near x x big big some (val l) lead.is in
+    let m1 = under_one x big in
+    let X = front x.m 8 // (2 ^ 512) in
+    let few : val l ≤ nat 4 = lin (low & m1) (reify atom) unfold follows in tt in
+    let (_, unit, positive, near) = quotient l lead.finite (lin half (reify atom) unfold follows in tt) few in
+    let near' : abs (val r - inv (val l)) ≤ bit 53 * inv (val l) = rw rs near in
+    let (v0, whole) = reciprocal_start (bit 53) (val l) X (inv (val l)) (val r) (value o)
+      (bit_least_zero 53) (small_bit 53 (omega only)) half low high (lin m1 (reify atom) unfold follows in tt)
+      positive unit near' (taken p _ (val r) o p1 cuts) in
+    let v : fraction o.m 8 o.exp ≡ value o = sym (abs_value o) ∙ abs_same (value o) v0 in
+    let start : value s ≡ signed x.neg (value o) = rw (turned.sign, turned.exp, turned.m) (ap (signed x.neg) v) in
+    let two : value x * value s ≡ X * power x.exp * value o =
+      ap (λ n. value x * n) start ∙ signs_meet x.neg (X * power x.exp) (value o) in
+    let back = power-back x.exp in
+    let product : value x * value y ≡ X * value o =
+      lin (multiple (value x) moved.is & multiple (power (neg_ℤ x.exp)) two & multiple (X * value o) back) (reify atom) unfold follows in tt in
+    let four : nat 4 * bit 53 ≡ bit 51 = lin (bit-add 51 2) (reify atom) unfold follows in tt in
+    rw product (lin (whole & four) (reify atom) unfold follows in tt)
+
+-- What the root needs to know of g: it is near G, the significand times 1 or 2, and x is G 2^h.
+pub record IsMantissa (x : Big) (g : Float) (h : ℤ) (G : ℚ) : Type 0 where
+  pub finite : IsFinite g
+  pub some : 1 // 2 ≤ val g
+  pub few : val g ≤ nat 3
+  pub near : abs (G - val g) ≤ 25 // 8 * (bit 53 * val g)
+  pub is : value x ≡ G * power h
+
+pub mantissa_even : (x : Big) (l : Float) → IsBig x.exp x.m x.p → is_zero x ≡ false → x.neg ≡ false → IsLead x l
+    → IsMantissa x l x.exp (front x.m 8 // (2 ^ 512))
+mantissa_even x l big some plus lead =
+    let (half, low, high) = lead_near x x big big some (val l) lead.is in
+    let m1 = under_one x big in
+    let ag : 1 // 2 * bit 53 ≤ bit 53 * val l = lin (half ✕ bit_least_zero 53) (reify atom) unfold follows in tt in
+    record {
+      finite = lead.finite; some = half; few = lin (low & m1) (reify atom) unfold follows in tt;
+      near = Order.abs-≤ ℚ_algebra _ _ (lin (low & high & ag & bit_least_zero 53) (reify atom) unfold follows in tt)
+        (lin (low & high & ag & bit_least_zero 53) (reify atom) unfold follows in tt);
+      is = rw plus refl;
+    }
+
+pub mantissa_odd : (x : Big) (l : Float) → IsBig x.exp x.m x.p → is_zero x ≡ false → x.neg ≡ false → IsLead x l
+    → IsMantissa x (F.mul binary64 (of_bits binary64 4611686018427387904) l) (x.exp -ℤ pos 1) (nat 2 * front x.m 8 // (2 ^ 512))
+mantissa_odd x l big some plus lead =
+    let X = front x.m 8 // (2 ^ 512) in
+    let a0 = bit_least_zero 53 in
+    let a1 = small_bit 53 (omega only) in
+    let (half, low, high) = lead_near x x big big some (val l) lead.is in
+    let m1 = under_one x big in
+    let (finite, near) = doubled l lead.finite half (lin (low & m1) (reify atom) unfold follows in tt) in
+    let g = val (F.mul binary64 (of_bits binary64 4611686018427387904) l) in
+    let D = nat 2 * val l in
+    let D1 : 𝟙 ≤ D = lin half (reify atom) unfold follows in tt in
+    let D0 : 𝟘 ≤ D = lin half (reify atom) unfold follows in tt in
+    let aD : bit 53 * D ≤ 1 // 1024 * D = lin (a1 ✕ D0) (reify atom) unfold follows in tt in
+    let aD0 : bit 53 ≤ bit 53 * D = lin (D1 ✕ a0) (reify atom) unfold follows in tt in
+    let (nl, nh) = sides _ _ near in
+    let gd : 1023 // 1024 * D ≤ g = lin (nl & nh & aD) (reify atom) unfold follows in tt in
+    let agd : 1023 // 1024 * (bit 53 * D) ≤ bit 53 * g = lin (gd ✕ a0) (reify atom) unfold follows in tt in
+    record {
+      finite = finite;
+      some = lin (gd & D1) (reify atom) unfold follows in tt;
+      few = lin (nl & nh & aD & low & m1) (reify atom) unfold follows in tt;
+      near = Order.abs-≤ ℚ_algebra _ _ (lin (nl & nh & low & high & agd & aD0 & a0) (reify atom) unfold follows in tt)
+        (lin (nl & nh & low & high & agd & aD0 & a0) (reify atom) unfold follows in tt);
+      is =
+        let split : power x.exp ≡ nat 2 * power (x.exp -ℤ pos 1) =
+          let e : x.exp ≡ pos 1 +ℤ (x.exp -ℤ pos 1) = omega only integers in
+          ap power e ∙ power-add (pos 1) (x.exp -ℤ pos 1) ∙ ap (λ n. n * power (x.exp -ℤ pos 1)) (power-nat 1) in
+        rw plus (lin (multiple X split) (reify atom) unfold follows in tt);
+    }
+
+pub root_starts : (x o y : Big) (g s r : Float) (h k : ℤ) (G : ℚ) (p : ℕ)
+    → IsMantissa x g h G
+    → s ≡ F.sqrt binary64 g
+    → r ≡ F.div binary64 (of_bits binary64 4607182418800017408) s
+    → Cuts p (F.is_sign_negative r) (val r) 1140 o → N.◌≤◌ 1 p
+    → k +ℤ k +ℤ h ≡ pos 0 → Moved o k y
+    → (abs (𝟙 - value x * value y * value y) ≤ bit 50) × (𝟘 ≤ value y)
+root_starts x o y g s r h k G p it ss rs cuts p1 even moved =
+    let (finite, squared, some, few) = rooted g it.finite it.some it.few in
+    let (_, unit, positive, near) = quotient (F.sqrt binary64 g) finite some few in
+    let S = val (F.sqrt binary64 g) in
+    let near' : abs (val r - inv S) ≤ bit 53 * inv S = rw (rs, ss) near in
+    let (whole, v0) = root_start (bit 53) G (val g) S (inv S) (val r) (value o)
+      (bit_least_zero 53) (small_bit 53 (omega only)) (lin it.some (reify atom) unfold follows in tt) it.near squared
+      positive unit near' (taken p _ (val r) o p1 cuts) in
+    let v = value o in
+    let P = power k in
+    let H = power h in
+    let powers : P * P * H ≡ 𝟙 =
+      ap (λ n. n * H) (sym (power-add k k)) ∙ sym (power-add (k +ℤ k) h) ∙ ap power even ∙ power-zero in
+    let ys : value y ≡ v * P = moved.is in
+    let product : value x * value y * value y ≡ G * v * v =
+      rw (it.is, ys) (lin (multiple (G * v * v) powers) (reify atom) unfold follows in tt) in
+    let eight : nat 8 * bit 53 ≡ bit 50 = lin (bit-add 50 3) (reify atom) unfold follows in tt in
+    (rw product (lin (whole & eight) (reify atom) unfold follows in tt),
+      rw ys (lin (v0 ✕ power-pos k) (reify atom) unfold follows in tt))
+
+-- The root has about half the exponent of x.
+pub square_size : (x q : Big) → IsBig x.exp x.m x.p → IsBig q.exp q.m q.p → is_zero x ≡ false
+    → (k : ℕ) → N.◌≤◌ 10 k → Near k (value x) (value q * value q)
+    → N.◌≤◌ (N.◌*◌ 2 (size q)) (N.◌+◌ (size x) 3)
+square_size x q xs qs some k more near =
+    let X = front x.m 8 // (2 ^ 512) in
+    let Y = front q.m 8 // (2 ^ 512) in
+    let E = power x.exp in
+    let E0 = power-pos x.exp in
+    let A = abs (value x) in
+    let A0 = Order.abs_nonneg ℚ_algebra (value x) in
+    let Q = value q * value q in
+    let tiny : abs (Q - value x) ≤ 1 // 1024 * A = lin (near & small_bit k more ✕ A0) (reify atom) unfold follows in tt in
+    let (dl, dh) = sides _ _ tiny in
+    let (xl, xh) = sides (value x) A (Order.≤_refl ℚ_algebra _) in
+    let as_is : A ≡ X * E = abs_value x in
+    let m0 = half_of x xs some in
+    let m1 = under_one x xs in
+    let square : abs (value q) * abs (value q) ≡ Q = Order.abs-square ℚ_algebra (value q) in
+    let Q0 : 𝟘 ≤ Q = subst (λ n. 𝟘 ≤ n) square
+      (lin (Order.abs_nonneg ℚ_algebra (value q) ✕ Order.abs_nonneg ℚ_algebra (value q)) (reify atom) unfold follows in tt) in
+    let upper : Q ≤ 1025 // 1024 * A = lin (dl & xl) (reify atom) unfold follows in tt in
+    let lower : A ≤ 1025 // 1024 * Q + 1 // 512 * A =
+      Order.abs-≤ ℚ_algebra (value x) _ (lin (dl & dh & Q0 & A0) (reify atom) unfold follows in tt)
+        (lin (dl & dh & Q0 & A0) (reify atom) unfold follows in tt) in
+    let size0 : 1 // 2 * E ≤ A = lin (as_is & m0 ✕ E0) (reify atom) unfold follows in tt in
+    let size1 : A ≤ E = lin (as_is & m1 ✕ E0) (reify atom) unfold follows in tt in
+    let more_q : is_zero q ≡ false = elim (bool_cases (is_zero q)) [
+      | inr some ↦ some
+      | inl none ↦ absurd (lin (lower & multiple (value q) (value_zero q qs none) & size0 & E0) (reify atom) unfold follows in tt)
+    ] in
+    let y0 = half_of q qs more_q in
+    let y1 = under_one q qs in
+    let yy0 : 1 // 4 ≤ Y * Y = lin (y0 ✕ y0 & y0) (reify atom) unfold follows in tt in
+    let yy1 : Y * Y ≤ 𝟙 = lin (y1 ✕ y0 & y1 & y0) (reify atom) unfold follows in tt in
+    let D = pos 1 +ℤ (q.exp +ℤ q.exp +ℤ neg_ℤ x.exp) in
+    let P = power D in
+    let P0 = power-pos D in
+    let F = power q.exp in
+    let FF : nat 2 * (F * F) ≡ P * E =
+      let e : pos 1 +ℤ (q.exp +ℤ q.exp) ≡ D +ℤ x.exp = omega only integers in
+      sym (power-add (pos 1) (q.exp +ℤ q.exp) ∙ ap₂ ◌*◌ (power-nat 1) (power-add q.exp q.exp)) ∙ ap power e ∙ power-add D x.exp in
+    let G0 : 𝟘 ≤ F * F = lin (power-pos q.exp ✕ power-pos q.exp) (reify atom) unfold follows in tt in
+    let is : Q ≡ Y * Y * (F * F) = sym square ∙ ap₂ ◌*◌ (abs_value q) (abs_value q) ∙ ring (reify atom) unfold alike in tt in
+    let high : 1 // 4 * (F * F) ≤ Q = lin (is & yy0 ✕ G0) (reify atom) unfold follows in tt in
+    let low : Q ≤ F * F = lin (is & yy1 ✕ G0) (reify atom) unfold follows in tt in
+    let top : P * E ≤ nat 9 * E = lin (FF & high & upper & size1 & E0) (reify atom) unfold follows in tt in
+    let bottom : 3 // 4 * E ≤ P * E = lin (FF & low & lower & size0 & size1 & E0) (reify atom) unfold follows in tt in
+    let few : P ≤ nat 9 = Order.mul_cancel ℚ_algebra P (nat 9) E E0 top in
+    let least : 3 // 4 ≤ P = Order.mul_cancel ℚ_algebra (3 // 4) P E E0 bottom in
+    let ends = exponent_between D (lin least (reify atom) unfold follows in tt) (lin few (reify atom) unfold follows in tt) in
+    omega only (ends, integers)

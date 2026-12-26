@@ -1,0 +1,137 @@
+//! The parts of the accurate phase of solidcorex's `fmath` that all its functions share: the choice of
+//! the precision, the constants, and the test that ends a series.
+//!
+//! The functions follow `fmath/big` and `fmath/accurate` of the Rust crate line by line. `specs/Bridge.antt`
+//! gives the promises of `Big` in error units, and `specs/Ladder.antt` what the choice of the precision gives.
+
+pub mod dd;
+
+use fmath_big::{round_ball, round_ball_abs, Big};
+
+/// The precisions of the accurate phase, in limbs.
+pub const LADDER: [usize; 2] = [2, 8];
+
+/// `ln 2`, its first 640 bits.
+pub const LN2_BIG: (i64, [u64; 10]) = (0, [
+    0xb17217f7d1cf79ab,
+    0xc9e3b39803f2f6af,
+    0x40f343267298b62d,
+    0x8a0d175b8baafa2b,
+    0xe7b876206debac98,
+    0x559552fb4afa1b10,
+    0xed2eae35c1382144,
+    0x27573b291169b825,
+    0x3e96ca16224ae8c5,
+    0x1acbda11317c387e,
+]);
+
+/// `1 / ln 2` in two parts.
+const INV_LN2: (f64, f64) = (f64::from_bits(0x3ff7_1547_652b_82fe), f64::from_bits(0x3c77_77d0_ffda_0d24));
+
+/// `f(p)` at each precision of [`LADDER`] until [`round_ball`] decides it, else the last one rounded.
+#[total]
+pub fn ziv<F: Fn(usize) -> Big + Drop>(c: i64, f: F) -> f64
+    requires { specs.CanClimb (2 ∷ 8 ∷ []) c (F-Fn.pre f) (F-Fn.post f) }
+    ensures { specs.Climbs (2 ∷ 8 ∷ []) (specs.By_ball c) (F-Fn.post f) result }
+{
+    ziv_on(&LADDER, c, f)
+}
+
+/// [`ziv`] on the precisions `ladder`.
+#[total]
+pub fn ziv_on<F: Fn(usize) -> Big + Drop>(ladder: &[usize], c: i64, f: F) -> f64
+    requires { specs.CanClimb ladder.now c (F-Fn.pre f) (F-Fn.post f) }
+    ensures { specs.Climbs ladder.now (specs.By_ball c) (F-Fn.post f) result }
+{
+    climb(ladder, |v| round_ball(v, c), f)
+}
+
+/// [`ziv_on`] for a value whose error is stated against `max(|v|, 1)`.
+#[total]
+pub fn ziv_abs<F: Fn(usize) -> Big + Drop>(ladder: &[usize], c: i64, f: F) -> f64
+    requires { specs.CanClimb ladder.now c (F-Fn.pre f) (F-Fn.post f) }
+    ensures { specs.Climbs ladder.now (specs.By_ball_abs c) (F-Fn.post f) result }
+{
+    climb(ladder, |v| round_ball_abs(v, c), f)
+}
+
+#[total]
+fn climb<T: Fn(&Big) -> Option<f64> + Drop, F: Fn(usize) -> Big + Drop>(ladder: &[usize], test: T, f: F) -> f64
+    requires { 0 < specs.length ladder.now }
+    requires { (p : ℕ) → specs.IsRung p ladder.now → F-Fn.pre f p }
+    requires { (p : ℕ) (v : _) → specs.IsRung p ladder.now → F-Fn.post f p v → T-Fn.pre test (record { now = v }) }
+    ensures {
+        specs.Climbs ladder.now (λ v r. T-Fn.post test (record { now = v }) (Some r)) (F-Fn.post f) result
+    }
+{
+    let mut last = Big::zero(1);
+    for &p in ladder {
+        last = f(p);
+        if let Some(r) = test(&last) {
+            return r;
+        }
+    }
+    undecided(last)
+}
+
+#[total]
+fn undecided(last: Big) -> f64
+    ensures { specs.Nearest last result }
+{
+    last.to_f64()
+}
+
+#[total]
+pub fn one(p: usize) -> Big
+    ensures { specs.IsOne p result }
+{
+    Big::from_u64(1, p)
+}
+
+/// Whether `term` no longer changes a sum of magnitude about `sum` at precision `p`.
+#[total]
+pub fn negligible(term: &Big, sum: &Big, p: usize) -> bool
+    requires { (specs.size term.now ≤ 2 ^ 61) × (specs.size sum.now ≤ 2 ^ 61) × (p ≤ 8) }
+    ensures { specs.IsNegligible term.now sum.now p result }
+{
+    term.is_zero() || term.exponent() < sum.exponent() - 64 * p as i64 - 4
+}
+
+/// `k ln 2`.
+#[total]
+pub fn ln2_times(k: i64, p: usize) -> Big
+    requires { (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.IsLn2Times k p result }
+{
+    Big::constant(&LN2_BIG, p)
+        .mul_small(k.unsigned_abs())
+        .with_sign(k < 0)
+}
+
+/// `e^z = 2^k (1 + t)` as `(k, t)`, `|t| < 0.42`, for `|z| < 2^20`.
+#[total]
+pub fn exp_parts(z: Big, p: usize) -> (i64, Big)
+    requires { specs.IsExpArgument z p }
+    ensures { specs.IsExpParts z p result.0 result.1 }
+{
+    let k = dd::round_int(z.to_f64() * INV_LN2.0) as i64;
+    let r = z.sub(ln2_times(k, p));
+    let s = 2 * p as i64 + 6;
+    let r = r.mul_pow2(-s);
+    let mut t = r;
+    let mut term = r;
+    let mut n = 2u64;
+    loop {
+        term = term.mul(r).div_small(n);
+        if negligible(&term, &t, p) {
+            break;
+        }
+        t = t.add(term);
+        n += 1;
+    }
+    let two = Big::from_u64(2, p);
+    for _ in 0..s {
+        t = t.mul(t.add(two));
+    }
+    (k, t)
+}

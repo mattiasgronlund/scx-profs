@@ -1,0 +1,283 @@
+//! The rare paths of `powf` and `powi` of solidcorex's `fmath`: the special values, the two double-double
+//! phases, and then the last phase of `fmath_power_last`.
+//!
+//! The functions follow `fmath/pow` and `fmath/dd` of the Rust crate line by line. `Real` is an `f64` whose
+//! operations need no proof that they give no NaN. `specs/Promises.antt` has their promises.
+
+use core::num::MaybeNan;
+use fmath_dd::{exponent, fast_two_sum, mantissa, mul, pow2, recip, round_scaled, rounds_to_hi, scale_normal, two_prod};
+use fmath_exp_rare::exp_core;
+use fmath_log_rare::ln_dd;
+use fmath_power_last as accurate;
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO_54: Real = 18_014_398_509_481_984.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+/// `2^-400` and `2^400`
+const BELOW: Real = MaybeNan::new(f64::from_bits(0x26f0_0000_0000_0000));
+const ABOVE: Real = MaybeNan::new(f64::from_bits(0x58f0_0000_0000_0000));
+/// `2^-102`
+const UNIT: Real = MaybeNan::new(f64::from_bits(0x3990_0000_0000_0000));
+/// `2^-66.9`, `2^-72.5`, `2^-57`, `2^-9` and `2^-69.4`
+const POW_ERR: Real = MaybeNan::new(f64::from_bits(0x3bc1_25fb_ee25_0651));
+const POW_ERR_LN: Real = MaybeNan::new(f64::from_bits(0x3b66_a09e_667f_3bcd));
+const POW_ERR_MAX: Real = MaybeNan::new(f64::from_bits(0x3c60_0000_0000_0000));
+const POW_NEAR_1: Real = 0.001953125;
+const POW_ERR_NEAR: Real = MaybeNan::new(f64::from_bits(0x3b98_4060_03b2_ae42));
+/// `3.25 2^-70`, `9.5 2^-76`, `2^-56` and `4/3 2^54`
+const POW_BOUND: Real = MaybeNan::new(f64::from_bits(0x3baa_0000_0000_0000));
+const POW_BOUND_LN: Real = MaybeNan::new(f64::from_bits(0x3b63_0000_0000_0000));
+const POW_BOUND_MAX: Real = MaybeNan::new(f64::from_bits(0x3c70_0000_0000_0000));
+const POW_SPREAD: Real = MaybeNan::new(f64::from_bits(0x4355_5555_5555_5555));
+
+/// The copy of `dd.rs` with a stronger promise than that of `fmath_dd`: the two ends are around all that is
+/// within 8/9 of the radius.
+#[total]
+#[inline(never)]
+fn round_ball_scaled(hi: Real, lo: Real, err: Real, k: i32) -> Option<Real>
+    ensures { specs.BallSettles hi lo err k result }
+{
+    let l0 = lo - err;
+    let l1 = lo + err;
+    let a = hi + l0;
+    if a == hi + l1 {
+        if let Some(r) = scale_normal(a, k) {
+            return Some(r);
+        }
+    }
+    let (ah, al) = fast_two_sum(hi, l0);
+    let (bh, bl) = fast_two_sum(hi, l1);
+    let ra = round_scaled(ah, al, k);
+    let rb = round_scaled(bh, bl, k);
+    if ra.to_bits() == rb.to_bits() { Some(ra) } else { None }
+}
+
+/// The copy of `dd.rs`, also with a stronger promise.
+#[total]
+#[inline]
+fn round_scaled_if(hi: Real, lo: Real, r: Real, k: i32) -> Option<Real>
+    ensures { specs.Settles hi lo r k result }
+{
+    if rounds_to_hi(hi, lo, ONE + r * TWO_54) {
+        if let Some(v) = scale_normal(hi, k) {
+            return Some(v);
+        }
+    }
+    round_ball_scaled(hi, lo, r * hi.abs(), k)
+}
+
+/// `-r` if `below`, else `r`.
+#[total]
+#[inline]
+fn signed(r: Real, below: bool) -> Real
+    ensures { result ≡ specs.signed below r }
+{
+    if below { -r } else { r }
+}
+
+/// `x^n` where the fast path gives nothing. `x` is not a NaN, and `n` is not 0.
+#[total]
+#[inline(never)]
+pub fn powi_rare(x: f64, n: i32) -> f64
+    requires { (specs.is_nan x ≡ false) × (1 ≤ specs.magnitude n) }
+    ensures { specs.Within465 (specs.elementary.powf x (specs.of_int specs.binary64 n)) result }
+{
+    let below = x.is_sign_negative() && n & 1 == 1;
+    let a = x.abs();
+    if a == 0.0 || a == f64::INFINITY {
+        let big = (a == 0.0) == (n < 0);
+        return f64::from_bits((signed(if big { INFINITY } else { ZERO }, below)).to_bits());
+    }
+    let r = match powi_phase(Real::new(a), n) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::powi(x, n),
+    };
+    f64::from_bits(signed(Real::new(r), below).to_bits())
+}
+
+/// `a^n` rounded, for a finite positive `a` and a nonzero `n`, where the rounding test passes.
+#[total]
+#[inline]
+fn powi_phase(a: Real, n: i32) -> Option<Real>
+    requires { specs.IsPositive a × (1 ≤ specs.magnitude n) }
+    ensures { specs.Gives (specs.pow (specs.val a) (specs.count n)) result }
+{
+    let (p, pe) = raised(a, n.unsigned_abs());
+    let (v, e) = if n < 0 { (recip(p), -pe) } else { (p, pe) };
+    if e > 2000 {
+        return Some(INFINITY);
+    }
+    if e < -2000 {
+        return Some(ZERO);
+    }
+    round_scaled_if(v.0, v.1, powi_err(n), e as i32)
+}
+
+/// `a^count` as `(v, e)` for `(v.0 + v.1) 2^e`, for a finite positive `a`.
+#[total]
+#[inline]
+fn raised(a: Real, count: u32) -> ((Real, Real), i64)
+    requires { specs.IsPositive a }
+    ensures { specs.IsRaised (specs.val a) count result.0 result.1 }
+{
+    let mut base = (mantissa(a), ZERO);
+    let mut base_e = i64::from(exponent(a));
+    let mut acc = (ONE, ZERO);
+    let mut acc_e = 0i64;
+    let mut k = count;
+    while k > 0 {
+        if k & 1 == 1 {
+            let (v, e) = in_band(mul(acc, base), acc_e + base_e);
+            acc = v;
+            acc_e = e;
+        }
+        k >>= 1;
+        if k > 0 {
+            let (v, e) = in_band(mul(base, base), 2 * base_e);
+            base = v;
+            base_e = e;
+        }
+    }
+    (acc, acc_e)
+}
+
+/// `(v, e)` with `v.0` in `[2^-400, 2^400]`: a pair outside moves to `[1, 2)`.
+#[total]
+#[inline]
+fn in_band(v: (Real, Real), e: i64) -> ((Real, Real), i64)
+    requires { specs.IsWide v × (specs.magnitude e ≤ 2 ^ 50) }
+    ensures { specs.IsMoved v e result.0 result.1 }
+{
+    if BELOW <= v.0 && v.0 <= ABOVE {
+        return (v, e);
+    }
+    let s = exponent(v.0);
+    let p = pow2(-s);
+    ((v.0 * p, v.1 * p), e + i64::from(s))
+}
+
+/// The relative error radius of [`powi_phase`]'s double-double.
+#[total]
+fn powi_err(n: i32) -> Real
+    ensures { specs.IsRadius (specs.magnitude n) result }
+{
+    let size = f64::from(n.unsigned_abs());
+    (Real::new(size) + ONE) * UNIT
+}
+
+/// Whether a finite `y` is an integer.
+#[total]
+#[inline]
+fn is_whole(y: Real) -> bool
+    ensures { result ≡ specs.is_whole y }
+{
+    y.trunc() == y
+}
+
+/// Whether an integer `y` that is not 0 is odd: `y / 2` is exact, and is no integer.
+#[total]
+#[inline]
+fn is_odd(y: f64) -> bool
+    requires { (specs.is_whole y ≡ true) × specs.IsNumber y }
+    ensures { result ≡ specs.elementary.is_odd y }
+{
+    let half = Real::new(y) * HALF;
+    !is_whole(half)
+}
+
+/// `x^y` where the fast path gives nothing.
+#[total]
+#[inline(never)]
+pub fn powf_rare(x: f64, y: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.powf x y) result }
+{
+    if let Some(v) = special_power(x, y) {
+        return f64::from_bits(v.to_bits());
+    }
+    // Here y is whole if x is below 0.
+    let below = x < 0.0 && is_odd(y);
+    let a = x.abs();
+    let r = match powf_phase(Real::new(a), Real::new(y)) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::pow(x, y),
+    };
+    f64::from_bits(signed(Real::new(r), below).to_bits())
+}
+
+/// C99's special values. `None` for finite `x` and `y` that are not 0, with a whole `y` if `x` is below 0.
+#[total]
+#[inline]
+fn special_power(x: f64, y: f64) -> Option<Real>
+    ensures { specs.OrElse (specs.IsOrdinary x y) (specs.elementary.Nearest64 (specs.elementary.powf x y)) result }
+{
+    if y == 0.0 || x == 1.0 {
+        return Some(ONE);
+    }
+    if x.is_nan() || y.is_nan() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    let a = x.abs();
+    if y.abs() == f64::INFINITY {
+        return Some(if a == 1.0 {
+            ONE
+        } else if (a < 1.0) == (y > 0.0) {
+            ZERO
+        } else {
+            INFINITY
+        });
+    }
+    if a == 0.0 || a == f64::INFINITY {
+        let big = (a == 0.0) == (y < 0.0);
+        let below = x.is_sign_negative() && is_whole(Real::new(y)) && is_odd(y);
+        return Some(signed(if big { INFINITY } else { ZERO }, below));
+    }
+    if x < 0.0 && !is_whole(Real::new(y)) {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    None
+}
+
+/// `a^y` rounded, for a finite positive `a` and a finite nonzero `y`, where the rounding test passes.
+#[total]
+#[inline]
+fn powf_phase(a: Real, y: Real) -> Option<Real>
+    requires { specs.IsPositive a × specs.IsNumber y }
+    ensures { specs.OrElse (specs.IsModerate (specs.val a) y) (specs.IsNearest (specs.pow (specs.val a) (specs.real y))) result }
+{
+    let (lh, ll) = ln_dd(a);
+    let z = y * lh;
+    if z > 710.0 {
+        return Some(INFINITY);
+    }
+    if z < -746.0 {
+        return Some(ZERO);
+    }
+    let (p, pe) = two_prod(y, lh);
+    let (zh, zl) = fast_two_sum(p, pe + y * ll);
+    let ((h, l), m) = exp_core(zh, zl);
+    let err = POW_ERR + POW_ERR_LN * y.abs();
+    if err > POW_ERR_MAX {
+        return pow_wide(y, lh, zh, h, l, m);
+    }
+    round_scaled_if(h, l, err, m)
+}
+
+/// [`powf_phase`] for a large `|y|`.
+#[total]
+#[inline(never)]
+fn pow_wide(y: Real, lh: Real, zh: Real, h: Real, l: Real, m: i32) -> Option<Real>
+    ensures { specs.WideSettles y lh zh h l m result }
+{
+    if lh.abs() < POW_NEAR_1 {
+        return round_scaled_if(h, l, POW_ERR + POW_ERR_NEAR * zh.abs(), m);
+    }
+    let d = POW_BOUND + POW_BOUND_LN * y.abs();
+    if d > POW_BOUND_MAX {
+        return None;
+    }
+    round_scaled_if(h, l, d * (ONE + d * POW_SPREAD), m)
+}

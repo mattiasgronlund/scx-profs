@@ -1,0 +1,243 @@
+//! The rare paths of `sind`, `cosd` and `sincosd` of solidcorex's `fmath`, with all phases.
+//!
+//! The functions follow `crates/scx-num/src/fmath/degrees.rs` line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN. `specs/Promises.antt` has the promises.
+
+use core::num::MaybeNan;
+use fmath_dd::{fast_two_sum, round_ball, round_scaled_if, rounds_to_hi, two_prod};
+use fmath_trig_last::sin_quadrant_deg;
+use fmath_trig_rare::{fast_cos, fast_sin, neg, Precise};
+
+type Real = MaybeNan<f64>;
+
+const ROUND_SHIFT: Real = 6_755_399_441_055_744.0;
+const ZERO: Real = 0.0;
+
+/// `pi/180` as a double-double, within `2^-110` relative.
+const DEG: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x3f91_df46_a252_9d39)),
+    MaybeNan::new(f64::from_bits(0x3c15_c1d8_becd_d291)),
+);
+
+/// `2^52`: from here every double is an integer.
+const TWO52: Real = 4_503_599_627_370_496.0;
+/// `1/90`, rounded.
+const INV_90: Real = MaybeNan::new(f64::from_bits(0x3f86_c16c_16c1_6c17));
+const RIGHT: Real = 90.0;
+const HALF_RIGHT: Real = 45.0;
+const MINUS_HALF_RIGHT: Real = -45.0;
+
+/// Below this `|r|`, `cos(r pi/180)` rounds to 1 (`2^-26`).
+const COS_ONE: Real = MaybeNan::new(f64::from_bits(0x3e50_0000_0000_0000));
+/// Below this `|r|`, `sin y` is `y` for the rounding test (`2^-45`).
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3d20_0000_0000_0000));
+/// `2^200`.
+const UP: Real = MaybeNan::new(f64::from_bits(0x4c70_0000_0000_0000));
+/// `2^-101`.
+const Y_ERR: Real = MaybeNan::new(f64::from_bits(0x39a0_0000_0000_0000));
+/// `1 + 2^-6`, and `2^-81.5`.
+const FAST_TEST: Real = 1.015_625;
+const PRECISE_ERR: Real = MaybeNan::new(f64::from_bits(0x3ad6_a09e_667f_3bcd));
+
+/// `(n mod 4, r)` with `a = 90 n + r` degrees exactly and `|r| <= 45`, for a finite
+/// `a >= 0`.
+#[total]
+#[inline]
+fn reduce(a: Real) -> (u32, Real)
+    requires { specs.promises.IsSize a }
+    ensures { specs.promises.Reduced a result.0 result.1 }
+{
+    if a < TWO52 {
+        reduce_near(a)
+    } else {
+        reduce_far(a)
+    }
+}
+
+/// [`reduce`] for `a < 2^52`.
+#[total]
+#[inline]
+fn reduce_near(a: Real) -> (u32, Real)
+    requires { specs.promises.IsNear a }
+    ensures { specs.promises.Reduced a result.0 result.1 }
+{
+    // The last bits of `shifted` are those of the whole number k.
+    let shifted = a * INV_90 + ROUND_SHIFT;
+    let k = shifted - ROUND_SHIFT;
+    let n = shifted.to_bits() & 3;
+    let r = a - k * RIGHT;
+    if r > HALF_RIGHT {
+        return (((n + 1) & 3) as u32, r - RIGHT);
+    }
+    if r < MINUS_HALF_RIGHT {
+        return (((n + 3) & 3) as u32, r + RIGHT);
+    }
+    (n as u32, r)
+}
+
+/// [`reduce`] for `a >= 2^52`.
+#[total]
+#[inline]
+fn reduce_far(a: Real) -> (u32, Real)
+    requires { specs.promises.IsFar a }
+    ensures { specs.promises.Reduced a result.0 result.1 }
+{
+    // a = mant 2^s, an integer.
+    let bits = a.to_bits();
+    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    let s = (bits >> 52) - 1075;
+    // 2^s and 2^e have the same rest mod 360.
+    let e = if s < 15 { s } else { (s - 3) % 12 + 3 };
+    let q = ((mant % 360) << e) % 360;
+    let n = (q + 45) / 90;
+    let whole = q as f64;
+    ((n & 3) as u32, Real::new(whole) -Real::new((90 * n) as f64))
+}
+
+/// `r pi/180` as a double-double.
+#[total]
+#[inline]
+fn radians(r: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.radians r }
+{
+    let (p, pe) = two_prod(r, DEG.0);
+    fast_two_sum(p, pe + r * DEG.1)
+}
+
+/// `sin(r deg + q 90 deg)` rounded, for `|r| <= 45` and `q` in `0..=3`.
+#[total]
+#[inline]
+fn quadrant(q: u32, r: Real) -> f64
+    requires { q < 4 × specs.promises.IsPart r }
+    ensures { specs.promises.Value q r result }
+{
+    if r == ZERO {
+        return at_quarter(q);
+    }
+    let size = r.abs();
+    if q & 1 == 0 {
+        if size < TINY {
+            return tiny_sin(q, r);
+        }
+    } else if size < COS_ONE {
+        return at_quarter(q);
+    }
+    kernels(q, r)
+}
+
+/// `sin(q 90 deg)`.
+#[total]
+#[inline]
+fn at_quarter(q: u32) -> f64
+    ensures { result ≡ specs.model.at_quarter q }
+{
+    match q {
+        1 => 1.0,
+        3 => -1.0,
+        _ => 0.0,
+    }
+}
+
+/// The sine or the cosine for quadrant `q`, with its sign.
+#[total]
+#[inline]
+fn turned(q: u32, v: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.turning.turned q v }
+{
+    if q >= 2 { neg(v) } else { v }
+}
+
+/// [`quadrant`] by the fast kernel when its test passes, else [`slow`].
+#[total]
+#[inline]
+fn kernels(q: u32, r: Real) -> f64
+    requires { q < 4 × specs.promises.IsUsual r }
+    ensures { specs.promises.AlmostNearest (specs.promises.sine_at q r) result }
+{
+    let y = radians(r);
+    let (hi, lo) = turned(q, if q & 1 == 0 { fast_sin(y) } else { fast_cos(y) });
+    if rounds_to_hi(hi, lo, FAST_TEST) {
+        return f64::from_bits(hi.to_bits());
+    }
+    slow(q, r, y)
+}
+
+/// [`quadrant`] by the double-double kernel, else in multi-precision.
+#[total]
+#[inline(never)]
+fn slow(q: u32, r: Real, y: (Real, Real)) -> f64
+    requires { q < 4 × specs.promises.IsUsual r × (y ≡ specs.model.radians r) }
+    ensures { specs.promises.AlmostNearest (specs.promises.sine_at q r) result }
+{
+    let p = Precise::new(y);
+    let (h, l) = turned(q, if q & 1 == 0 { p.sin() } else { p.cos() });
+    match round_ball(h, l, PRECISE_ERR * h.abs()) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => sin_quadrant_deg(q, f64::from_bits(r.to_bits()), 0),
+    }
+}
+
+/// The sine for a small `r` that is not 0 and an even `q`: `y = r 2^200 pi/180` rounded scaled
+/// by `2^-200`.
+#[total]
+#[inline(never)]
+fn tiny_sin(q: u32, r: Real) -> f64
+    requires { q < 4 × (q % 2 ≡ 0) × specs.promises.IsTiny r }
+    ensures { specs.promises.AlmostNearest (specs.promises.sine_at q r) result }
+{
+    let (h, l) = turned(q, radians(r * UP));
+    match round_scaled_if(h, l, Y_ERR, -200) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => sin_quadrant_deg(q, f64::from_bits(r.to_bits()), 0),
+    }
+}
+
+/// `sin(x pi/180)`, for the arguments that the fast path leaves.
+#[total]
+#[inline(never)]
+pub fn sind_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.sind x) result }
+{
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return x;
+    }
+    let (n, r) = reduce(Real::new(x).abs());
+    let v = quadrant(n, r);
+    if x < 0.0 { -v } else { v }
+}
+
+/// `cos(x pi/180)`, for the arguments that the fast path leaves.
+#[total]
+#[inline(never)]
+pub fn cosd_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.cosd x) result }
+{
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let (n, r) = reduce(Real::new(x).abs());
+    quadrant((n + 1) & 3, r)
+}
+
+/// `(sin(x pi/180), cos(x pi/180))` over one reduction, as [`sind_rare`].
+#[total]
+#[inline(never)]
+pub fn sincosd_rare(x: f64) -> (f64, f64)
+    ensures {
+        specs.Within465 (specs.sind x) result.0
+        × specs.Within465 (specs.cosd x) result.1
+    }
+{
+    if !x.is_finite() {
+        return (f64::NAN, f64::NAN);
+    }
+    if x == 0.0 {
+        return (x, 1.0);
+    }
+    let (n, r) = reduce(Real::new(x).abs());
+    let v = quadrant(n, r);
+    (if x < 0.0 { -v } else { v }, quadrant((n + 1) & 3, r))
+}

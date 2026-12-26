@@ -1,0 +1,308 @@
+-- What the code computes, operation by operation.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use bit_and, bit_or, suc, ℕ, ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, to_bits, ◌*◌, ◌+◌, ◌-◌
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.core.specs.Numbers.Elementary.Models.QuarterTurns use at_or
+use Rattle.fmath_dd.specs.Model as dd
+from Rattle.fmath_dd.specs.Model use Double
+from Rattle.fmath_trig_rare.specs.Tables use sincos_tab, two_over_pi
+from RattleIeee.Compare use lt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, with_sign
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false
+from std.List use []
+from std.Option use Option
+
+abbrev pub shift : Float
+shift = lit 0x4338000000000000
+
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub neg : Double → Double
+neg v = (Ops.neg v.0, Ops.neg v.1)
+
+-- ---- The reduction below 2 ^ 20
+abbrev pub quarter_1 : Float
+quarter_1 = lit 0x3ff921fb54400000
+
+abbrev pub quarter_2 : Float
+quarter_2 = lit 0x3dd0b4611a600000
+
+abbrev pub quarter_3 : Float
+quarter_3 = lit 0x3ba3198a2e000000
+
+abbrev pub quarter_4 : Float
+quarter_4 = lit 0x397b839a252049c1
+
+abbrev pub rate : Float
+rate = lit 0x3fe45f306dc9c883
+
+abbrev pub shifted : Float → Float
+shifted x = x * rate + shift
+
+abbrev pub count : Float → Float
+count x = shifted x - shift
+
+abbrev pub first_rest : Float → Double
+first_rest x = let k = count x in dd.two_sum (x - k * quarter_1) (Ops.neg (k * quarter_2))
+
+abbrev pub second_rest : Float → Double
+second_rest x = dd.two_sum (first_rest x).0 (Ops.neg (count x * quarter_3))
+
+abbrev pub rest : Float → Double
+rest x =
+    dd.two_sum (second_rest x).0 ((first_rest x).1 + (second_rest x).1 - count x * quarter_4)
+
+abbrev pub cody_waite : Float → ℕ × Double
+cody_waite x = (N.◌%◌ (to_bits (shifted x)) 4, rest x)
+
+-- ---- The reduction above it
+abbrev pub quarter : Double
+quarter = (lit 0x3ff921fb54442d18, lit 0x3c91a62633145c07)
+
+abbrev pub word : ℕ → ℕ
+word i = at_or two_over_pi i 0
+
+-- The 64 bits of 2/pi from bit sh of word i
+unfoldable pub window : (i sh : ℕ) → ℕ
+window i sh =
+    cond (eqb sh 0) (word i)
+      (bit_or (N.◌%◌ (N.◌*◌ (word i) (2 ^ sh)) (2 ^ 64)) (N.◌/◌ (word (N.◌+◌ i 1)) (2 ^ N.◌-◌ 64 sh)))
+
+-- The three products, each with what the one below it carries
+abbrev pub low_product : (m start : ℕ) → ℕ
+low_product m start = N.◌*◌ m (window (N.◌+◌ (N.◌/◌ start 64) 2) (N.◌%◌ start 64))
+
+abbrev pub middle_product : (m start : ℕ) → ℕ
+middle_product m start =
+    N.◌+◌ (N.◌*◌ m (window (N.◌+◌ (N.◌/◌ start 64) 1) (N.◌%◌ start 64))) (N.◌/◌ (low_product m start) (2 ^ 64))
+
+abbrev pub high_product : (m start : ℕ) → ℕ
+high_product m start =
+    N.◌+◌ (N.◌*◌ m (window (N.◌/◌ start 64) (N.◌%◌ start 64))) (N.◌/◌ (middle_product m start) (2 ^ 64))
+
+unfoldable pub turns : (m start : ℕ) → ℕ × ℕ × ℕ
+turns m start =
+    (N.◌%◌ (high_product m start) (2 ^ 64), N.◌%◌ (middle_product m start) (2 ^ 64),
+      N.◌%◌ (low_product m start) (2 ^ 64))
+
+abbrev pub of_nat : ℕ → Float
+of_nat n = of_int binary64 (pos n)
+
+abbrev pub part_a : (moved : ℕ) → ℕ
+part_a moved = N.◌/◌ (N.◌%◌ moved (2 ^ 62)) (2 ^ 19)
+
+abbrev pub part_b : (moved r1 : ℕ) → ℕ
+part_b moved r1 = N.◌+◌ (N.◌*◌ (N.◌%◌ moved (2 ^ 19)) (2 ^ 24)) (N.◌/◌ r1 (2 ^ 40))
+
+abbrev pub part_c : (r1 r0 : ℕ) → ℕ
+part_c r1 r0 = N.◌+◌ (N.◌*◌ (N.◌%◌ r1 (2 ^ 40)) 4) (N.◌/◌ r0 (2 ^ 62))
+
+abbrev pub fraction : (moved r1 r0 : ℕ) → Double
+fraction moved r1 r0 =
+    let it =
+      dd.fast_two_sum ((of_nat (part_a moved) - lit 0x4290000000000000) * lit 0x3d40000000000000)
+        (of_nat (part_b moved r1) * lit 0x3a90000000000000) in
+    dd.two_sum it.0 (it.1 + of_nat (part_c r1 r0) * lit 0x37f0000000000000)
+
+abbrev pub significand : ℕ → ℕ
+significand bits = bit_or (bit_and bits 0xfffffffffffff) 0x10000000000000
+
+abbrev pub start_of : ℕ → ℕ
+start_of bits = N.◌-◌ (N.◌/◌ bits (2 ^ 52)) 1013
+
+abbrev pub moved_by : ℕ → ℕ
+moved_by r2 = N.◌%◌ (N.◌+◌ r2 (2 ^ 61)) (2 ^ 64)
+
+abbrev pub hanek : (r : ℕ × ℕ × ℕ) → ℕ × Double
+hanek r = (N.◌/◌ (moved_by r.0) (2 ^ 62), dd.mul (fraction (moved_by r.0) r.1 r.2) quarter)
+
+abbrev pub payne_hanek : Float → ℕ × Double
+payne_hanek x = hanek (turns (significand (to_bits x)) (start_of (to_bits x)))
+
+-- ---- The table and the series, for a reduced argument that is not negative
+abbrev pub is_negative : Double → Bool
+is_negative y = lt y.0 zero
+
+abbrev pub size : Double → Double
+size y = cond (is_negative y) (neg y) y
+
+abbrev pub placing : Float → Float
+placing y = y * lit 0x4050000000000000 + shift
+
+abbrev pub place : Float → ℕ
+place y = N.◌%◌ (to_bits (placing y)) 64
+
+abbrev pub offset : Float → Float
+offset y = y - (placing y - shift) * lit 0x3f90000000000000
+
+abbrev pub entry : (i k : ℕ) → Float
+entry i k = from_bits (at_or (at_or sincos_tab i []) k 0)
+
+abbrev pub sixth_high : Float
+sixth_high = lit 0x3fc5555555555555
+
+abbrev pub sixth_low : Float
+sixth_low = lit 0x3c65555555555555
+
+abbrev pub inv_24 : Float
+inv_24 = lit 0x3fa5555555555555
+
+abbrev pub inv_120 : Float
+inv_120 = lit 0x3f81111111111111
+
+abbrev pub inv_720 : Float
+inv_720 = lit 0x3f56c16c16c16c17
+
+abbrev pub inv_5040 : Float
+inv_5040 = lit 0x3f2a01a01a01a01a
+
+abbrev pub inv_40320 : Float
+inv_40320 = lit 0x3efa01a01a01a01a
+
+abbrev pub inv_362880 : Float
+inv_362880 = lit 0x3ec71de3a556c734
+
+abbrev pub half : Float
+half = lit 0x3fe0000000000000
+
+abbrev pub minus_half : Float
+minus_half = lit 0xbfe0000000000000
+
+abbrev pub sine_tail : Float → Float
+sine_tail u = u * (inv_120 + u * (u * inv_362880 - inv_5040))
+
+abbrev pub cosine_tail : Float → Float
+cosine_tail u = u * (inv_24 + u * (u * inv_40320 - inv_720))
+
+abbrev pub sine_factor : Float → Double
+sine_factor u = let s = dd.two_sum (Ops.neg sixth_high) (sine_tail u) in (s.0, s.1 - sixth_low)
+
+abbrev pub small_sine : (t t2 : Double) → Double
+small_sine t t2 = dd.add t (dd.mul (dd.mul t2 t) (sine_factor t2.0))
+
+abbrev pub small_cosine : (t2 : Double) → Double
+small_cosine t2 = dd.mul t2 (dd.two_sum minus_half (cosine_tail t2.0))
+
+-- ---- The kernel in double-doubles
+abbrev pub sine_row : (a : Double) → Double
+sine_row a = (entry (place a.0) 0, entry (place a.0) 1)
+
+abbrev pub cosine_row : (a : Double) → Double
+cosine_row a = (entry (place a.0) 2, entry (place a.0) 3)
+
+abbrev pub near_place : (a : Double) → Double
+near_place a = dd.two_sum (offset a.0) a.1
+
+abbrev pub square_of : Double → Double
+square_of t = dd.mul t t
+
+abbrev pub sine_rest : (a : Double) → Double
+sine_rest a = small_sine (near_place a) (square_of (near_place a))
+
+abbrev pub cosine_rest : (a : Double) → Double
+cosine_rest a = small_cosine (square_of (near_place a))
+
+abbrev pub sine_sum : (sa ca st cm : Double) → Double
+sine_sum sa ca st cm = dd.add sa (dd.add (dd.mul sa cm) (dd.mul ca st))
+
+abbrev pub sine_of : (negative : Bool) → (sa ca st cm : Double) → Double
+sine_of negative sa ca st cm = cond negative (neg (sine_sum sa ca st cm)) (sine_sum sa ca st cm)
+
+abbrev pub cosine_of : (sa ca st cm : Double) → Double
+cosine_of sa ca st cm = dd.add ca (dd.add (dd.mul ca cm) (neg (dd.mul sa st)))
+
+abbrev pub precise_sin : (y : Double) → Double
+precise_sin y =
+    let a = size y in sine_of (is_negative y) (sine_row a) (cosine_row a) (sine_rest a) (cosine_rest a)
+
+abbrev pub precise_cos : (y : Double) → Double
+precise_cos y =
+    let a = size y in cosine_of (sine_row a) (cosine_row a) (sine_rest a) (cosine_rest a)
+
+-- ---- The fast kernel
+abbrev pub fast_sine_rest : (h l : Float) → Float
+fast_sine_rest h l =
+    let v = h * h in h * v * (v * (inv_120 - v * inv_5040) - sixth_high) + l
+
+abbrev pub fast_cosine_rest : (h l : Float) → Float
+fast_cosine_rest h l =
+    let v = h * h in v * (v * (inv_24 - v * inv_720) - half) - h * l
+
+abbrev pub fast_parts : (a : Double) → ℕ × Float × Float × Float
+fast_parts a =
+    let h = offset a.0 in (place a.0, h, fast_sine_rest h a.1, fast_cosine_rest h a.1)
+
+abbrev pub fast_sine_sum : (sh sl ch cl h ds dc : Float) → Double
+fast_sine_sum sh sl ch cl h ds dc =
+    let p = dd.two_prod ch h in
+    let s = dd.fast_two_sum sh p.0 in
+    dd.fast_two_sum s.0 (s.1 + p.1 + (sl + cl * h + sh * dc + ch * ds))
+
+abbrev pub fast_cosine_sum : (sh sl ch cl h ds dc : Float) → Double
+fast_cosine_sum sh sl ch cl h ds dc =
+    let p = dd.two_prod sh h in
+    let s = dd.fast_two_sum ch (Ops.neg p.0) in
+    dd.fast_two_sum s.0 (s.1 - p.1 + (cl - sl * h + ch * dc - sh * ds))
+
+abbrev pub fast_sine_size : (a : Double) → Double
+fast_sine_size a =
+    let i = place a.0 in
+    let h = offset a.0 in
+    fast_sine_sum (entry i 0) (entry i 1) (entry i 2) (entry i 3) h (fast_sine_rest h a.1) (fast_cosine_rest h a.1)
+
+abbrev pub fast_sin : (y : Double) → Double
+fast_sin y = cond (is_negative y) (neg (fast_sine_size (size y))) (fast_sine_size (size y))
+
+abbrev pub fast_cos : (y : Double) → Double
+fast_cos y =
+    let a = size y in
+    let i = place a.0 in
+    let h = offset a.0 in
+    fast_cosine_sum (entry i 0) (entry i 1) (entry i 2) (entry i 3) h (fast_sine_rest h a.1) (fast_cosine_rest h a.1)
+
+-- ---- The quadrants and the tests
+abbrev pub is_even : ℕ → Bool
+is_even q = eqb (N.◌%◌ q 2) 0
+
+abbrev pub turned : (q : ℕ) → Double → Double
+turned q v = cond (leb 2 q) (neg v) v
+
+abbrev pub fast_quarter : (q : ℕ) → (y : Double) → Double
+fast_quarter q y = cond (is_even q) (fast_sin y) (fast_cos y)
+
+abbrev pub precise_quarter : (q : ℕ) → (y : Double) → Double
+precise_quarter q y = cond (is_even q) (precise_sin y) (precise_cos y)
+
+abbrev pub fast_test : Float
+fast_test = lit 0x3ff0400000000000
+
+abbrev pub radius : Float → Float
+radius h = lit 0x3ad6a09e667f3bcd * with_sign false h + lit 0x3810000000000000
+
+abbrev pub settled : Double → Option Float
+settled p = dd.round_ball p.0 p.1 (radius p.0)
+
+abbrev pub slow : (q : ℕ) → (y : Double) → Option Float
+slow q y = settled (turned q (precise_quarter q y))
+
+abbrev pub ratio : (n : ℕ) → (s c : Double) → Double
+ratio n s c = cond (is_even n) (dd.div s c) (neg (dd.div c s))
+
+abbrev pub tan_radius : Float → Float
+tan_radius h =
+    lit 0x3ae6a09e667f3bcd * with_sign false h + lit 0x3820000000000000 * (h * h + one)
+
+abbrev pub tan_settled : Double → Option Float
+tan_settled p = dd.round_ball p.0 p.1 (tan_radius p.0)
+
+abbrev pub tan_slow : (n : ℕ) → (y : Double) → Option Float
+tan_slow n y = tan_settled (ratio n (precise_sin y) (precise_cos y))

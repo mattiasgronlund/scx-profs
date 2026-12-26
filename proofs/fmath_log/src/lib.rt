@@ -1,0 +1,328 @@
+//! `ln`, `log2`, `log10`, `ln_1p`, `log`, `asinh`, `acosh` and `atanh` of solidcorex's `fmath`, with a proof that
+//! each result is the rounding of a number within a part in `2^465` of the true value. `fmath_log_rare` has their
+//! rare paths.
+//!
+//! The functions follow `fmath/log` and `fmath/hyper_inverse` of the Rust crate line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_log_rare::{acosh_rare, asinh_rare, atanh_rare, ln_1p_rare, ln_rare, log10_rare, log2_rare, log_rare};
+use tables::LN_PARTS;
+
+type Real = MaybeNan<f64>;
+
+/// The bits of the first double of part 0, 0.708984375.
+const FIRST: u64 = 0x3fe6_b000_0000_0000;
+/// The bits of 1 less `FIRST`.
+const TO_FIRST: u64 = 0x0009_5000_0000_0000;
+const BIAS: Real = 1023.0;
+/// `1.5 2^28`: a double near 1 plus this keeps its first 24 places.
+const GRID: Real = 402_653_184.0;
+const LN2_HI42: Real = MaybeNan::new(f64::from_bits(0x3fe6_2e42_fefa_3800));
+const LN2_LO42: Real = MaybeNan::new(f64::from_bits(0x3d2e_f357_93c7_6730));
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_0204_0000_0000));
+const LEAST: Real = MaybeNan::new(f64::from_bits(0x0010_0000_0000_0000));
+const MOST: Real = MaybeNan::new(f64::from_bits(0x7fef_ffff_ffff_ffff));
+const INV_LN2_HIGH: Real = MaybeNan::new(f64::from_bits(0x3ff7_1547_652b_82fe));
+const INV_LN2_LOW: Real = MaybeNan::new(f64::from_bits(0x3c77_77d0_ffda_0d24));
+const INV_LN10_HIGH: Real = MaybeNan::new(f64::from_bits(0x3fdb_cb7b_1526_e50e));
+const INV_LN10_LOW: Real = MaybeNan::new(f64::from_bits(0x3c69_5355_baaa_fad3));
+const ONE: Real = 1.0;
+const HALF: Real = 0.5;
+const QUARTER: Real = 0.25;
+const EIGHTH: Real = 0.125;
+const THIRD: Real = MaybeNan::new(f64::from_bits(0x3fd5_5555_5555_5555));
+const FIFTH: Real = MaybeNan::new(f64::from_bits(0x3fc9_9999_9999_999a));
+const SIXTH: Real = MaybeNan::new(f64::from_bits(0x3fc5_5555_5555_5555));
+const SEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fc2_4924_9249_2492));
+const NINTH: Real = MaybeNan::new(f64::from_bits(0x3fbc_71c7_1c71_c71c));
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+#[total]
+#[inline]
+fn row(number: u64, high: u64, low: u64) -> (Real, Real, Real)
+    ensures { result ≡ (specs.model.from_bits number, specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (
+        MaybeNan::new(f64::from_bits(number)),
+        MaybeNan::new(f64::from_bits(high)),
+        MaybeNan::new(f64::from_bits(low)),
+    )
+}
+
+/// `ln(x)` as `(h, l)` from the bits of a normal `x` above 0, within `2^-65` of it relative.
+#[total]
+#[inline]
+pub fn fast_ln(bits: u64) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_ln bits }
+    ensures near { specs.IsLn bits result }
+{
+    let shifted = bits.wrapping_add(TO_FIRST);
+    let k = Real::new(((shifted >> 52) as u32) as f64) - BIAS;
+    let m = Real::new(f64::from_bits((shifted & 0x000f_ffff_ffff_ffff) + FIRST));
+    let [c, high, low] = LN_PARTS[((shifted >> 45) & 127) as usize];
+    let (c, high, low) = row(c, high, low);
+    let mh = (m + GRID) - GRID;
+    let a = mh * c - ONE;
+    let b = (m - mh) * c;
+    let r = a + b;
+    let whole = k * LN2_HI42 + high;
+    let small = k * LN2_LO42 + low;
+    let s = r * r;
+    let first = THIRD - r * QUARTER;
+    let second = FIFTH - r * SIXTH;
+    let third = SEVENTH - r * EIGHTH;
+    let series = first + s * (second + s * (third + s * NINTH));
+    let (h, e) = fast_two_sum(whole, r);
+    let half = (a * a) * HALF;
+    let (h, f) = fast_two_sum(h, -half);
+    let rest = (b * (a + r)) * HALF;
+    fast_two_sum(h, (s * r) * series + ((small + e) + (f - rest)))
+}
+
+/// The natural logarithm, for all arguments.
+#[total]
+#[inline]
+pub fn ln(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.ln x) result }
+{
+    let z = Real::new(x);
+    if LEAST <= z && z <= MOST {
+        let (h, l) = fast_ln(z.to_bits());
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    ln_rare(x)
+}
+
+/// `a * b - p` for `p = fl(a * b)`.
+#[total]
+#[inline]
+fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+/// The product of `h + l` and `high + low` as a pair.
+#[total]
+#[inline]
+fn times(h: Real, l: Real, high: Real, low: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.times h l high low }
+{
+    let p = h * high;
+    let e = two_prod_err(h, high, p);
+    fast_two_sum(p, e + (h * low + l * high))
+}
+
+/// The logarithm to base 2, for all arguments.
+#[total]
+#[inline]
+pub fn log2(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.log2 x) result }
+{
+    let z = Real::new(x);
+    if LEAST <= z && z <= MOST {
+        let (h, l) = fast_ln(z.to_bits());
+        let (h, l) = times(h, l, INV_LN2_HIGH, INV_LN2_LOW);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    log2_rare(x)
+}
+
+/// The logarithm to base 10, for all arguments.
+#[total]
+#[inline]
+pub fn log10(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.log10 x) result }
+{
+    let z = Real::new(x);
+    if LEAST <= z && z <= MOST {
+        let (h, l) = fast_ln(z.to_bits());
+        let (h, l) = times(h, l, INV_LN10_HIGH, INV_LN10_LOW);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    log10_rare(x)
+}
+
+/// `2^-7`.
+const SERIES: Real = 0.0078125;
+/// `2^1000`.
+const FAR: Real = MaybeNan::new(f64::from_bits(0x7e70_0000_0000_0000));
+
+/// `a + b` as its double and what that misses.
+#[total]
+#[inline]
+fn two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.two_sum a b }
+{
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
+}
+
+/// `ln(1 + x)`, for all arguments.
+#[total]
+#[inline]
+pub fn ln_1p(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.ln_1p x) result }
+{
+    let z = Real::new(x);
+    let a = z.abs();
+    if SERIES <= a && a <= FAR && -ONE < z {
+        let (s, e) = two_sum(ONE, z);
+        let (h, l) = fast_ln(s.to_bits());
+        let (h, l) = fast_two_sum(h, l + e / s);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    ln_1p_rare(x)
+}
+
+/// `2^-12`.
+const LEAST_SINH: Real = 0.000244140625;
+/// `1 + 2^-10`.
+const LEAST_COSH: Real = 1.0009765625;
+/// `2^-7`.
+const LEAST_TANH: Real = 0.0078125;
+/// `2^400`.
+const LARGEST: Real = MaybeNan::new(f64::from_bits(0x58f0_0000_0000_0000));
+
+/// `ln(a + sqrt(t + rest))`, for a `rest` that is small beside `t`.
+#[total]
+#[inline]
+fn of_root(a: Real, t: Real, rest: Real) -> (Real, Real)
+    ensures { specs.model.IsRoot a t rest result }
+{
+    let r = t.sqrt();
+    let q = r * r;
+    let c = (((t - q) - two_prod_err(r, r, q)) + rest) * HALF / r;
+    let (s, e) = two_sum(a, r);
+    let (h, l) = fast_ln(s.to_bits());
+    fast_two_sum(h, l + (e + c) / s)
+}
+
+/// The inverse hyperbolic sine, for all arguments.
+#[total]
+#[inline]
+pub fn asinh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.asinh x) result }
+{
+    let a = Real::new(x).abs();
+    if LEAST_SINH <= a && a <= LARGEST {
+        let p = a * a;
+        let (t, te) = two_sum(p, ONE);
+        let (h, l) = of_root(a, t, te + two_prod_err(a, a, p));
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(x).to_bits());
+        }
+    }
+    asinh_rare(x)
+}
+
+/// The inverse hyperbolic cosine, for all arguments.
+#[total]
+#[inline]
+pub fn acosh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.acosh x) result }
+{
+    let z = Real::new(x);
+    if LEAST_COSH <= z && z <= LARGEST {
+        let p = z * z;
+        let (t, te) = two_sum(p, -ONE);
+        let (h, l) = of_root(z, t, te + two_prod_err(z, z, p));
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    acosh_rare(x)
+}
+
+/// The inverse hyperbolic tangent, for all arguments: half of
+/// `ln((1 + a)/(1 - a))`, `a = |x|`.
+#[total]
+#[inline]
+pub fn atanh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.atanh x) result }
+{
+    let a = Real::new(x).abs();
+    if LEAST_TANH <= a && a < ONE {
+        let (p, pe) = two_sum(ONE, a);
+        let (q, qe) = two_sum(ONE, -a);
+        let r = p / q;
+        let m = r * q;
+        let rest = ((p - m) - two_prod_err(r, q, m)) + (pe - r * qe);
+        let (h, l) = fast_ln(r.to_bits());
+        let (h, l) = fast_two_sum(h * HALF, (l + rest / p) * HALF);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(x).to_bits());
+        }
+    }
+    atanh_rare(x)
+}
+
+/// `1 + 129 2^-17`.
+const CLEAR_RATIO: Real = MaybeNan::new(f64::from_bits(0x3ff0_0408_0000_0000));
+
+/// `(h + l)/(g + m)` as a pair.
+#[total]
+#[inline]
+fn quotient(h: Real, l: Real, g: Real, m: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.quotient h l g m }
+{
+    let inverse = ONE / g;
+    let q = h * inverse;
+    let p = q * g;
+    let rest = ((h - p) - two_prod_err(q, g, p)) + (l - q * m);
+    fast_two_sum(q, rest * inverse)
+}
+
+/// The nearest `f64` to `ln(x) / ln(base)`, or `None` where the rounding test fails, and for the arguments
+/// that are not normal, not above 0, or 1.
+#[total]
+#[inline]
+pub fn fast_log(x: f64, base: f64) -> Option<f64>
+    ensures { specs.ratio.Finds x base result }
+{
+    let z = Real::new(x);
+    let b = Real::new(base);
+    if LEAST <= z && z <= MOST && z != ONE && LEAST <= b && b <= MOST && b != ONE {
+        let (h, l) = fast_ln(z.to_bits());
+        let (g, m) = fast_ln(b.to_bits());
+        let (h, l) = quotient(h, l, g, m);
+        if h + l * CLEAR_RATIO == h {
+            return Some(f64::from_bits(h.to_bits()));
+        }
+    }
+    None
+}
+
+/// The logarithm to any base.
+#[total]
+#[inline]
+pub fn log(x: f64, base: f64) -> f64
+    ensures { specs.Within465 (specs.ratio.quotient x base) result }
+{
+    if let Some(r) = fast_log(x, base) {
+        return r;
+    }
+    log_rare(x, base)
+}

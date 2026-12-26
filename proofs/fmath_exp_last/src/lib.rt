@@ -1,0 +1,185 @@
+//! The last phase of `exp`, `exp2`, `exp_m1`, `sinh`, `cosh` and `tanh` of solidcorex's `fmath`: the value at 128
+//! bits, then at 512 bits.
+//!
+//! The functions follow `fmath/accurate` of the Rust crate line by line.
+
+use fmath_base::{dd, exp_parts, one, ziv};
+use fmath_big::Big;
+
+/// The error constant of every accurate value: within `2^(C - 1 - 64p)` relative of the
+/// true one, `2^47` units of the last place.
+const C: i64 = 48;
+
+/// `ln 2`, its first 640 bits.
+const LN2_BIG: (i64, [u64; 10]) = (0, [
+    0xb17217f7d1cf79ab,
+    0xc9e3b39803f2f6af,
+    0x40f343267298b62d,
+    0x8a0d175b8baafa2b,
+    0xe7b876206debac98,
+    0x559552fb4afa1b10,
+    0xed2eae35c1382144,
+    0x27573b291169b825,
+    0x3e96ca16224ae8c5,
+    0x1acbda11317c387e,
+]);
+
+/// `e^z - 1`, relative error a few units, also for small `z`.
+#[total]
+pub fn expm1(z: Big, p: usize) -> Big
+    requires { specs.IsExpArgument z p }
+    ensures { specs.Computes p (2 ^ 30) (specs.exp_m1 (specs.real z)) specs.middle result }
+{
+    let (k, t) = exp_parts(z, p);
+    if k == 0 {
+        t
+    } else {
+        t.add(one(p)).mul_pow2(k).sub(one(p))
+    }
+}
+
+/// `e^z`, for `|z| < 2^20`.
+#[total]
+pub fn exp_big(z: Big, p: usize) -> Big
+    requires { specs.IsExpArgument z p }
+    ensures { specs.Computes p (2 ^ 26) (specs.exp (specs.real z)) specs.middle result }
+{
+    let (k, t) = exp_parts(z, p);
+    t.add(one(p)).mul_pow2(k)
+}
+
+/// `e^x`, correctly rounded, for `|x| <= 2^20`.
+#[total]
+#[inline(never)]
+pub fn exp(x: f64) -> f64
+    requires { specs.IsBelow (2 ^ 20) x }
+    ensures { specs.Last (specs.exp (specs.number x)) result }
+{
+    ziv(C, |p| exp_at(x, p))
+}
+
+/// The value of [`exp`] at `p` limbs.
+#[total]
+fn exp_at(x: f64, p: usize) -> Big
+    requires { specs.IsBelow (2 ^ 20) x × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 26) (specs.exp (specs.number x)) (2 ^ 58) result }
+{
+    exp_big(Big::from_f64(x, p), p)
+}
+
+/// `2^x`, correctly rounded, for `x` in `[-1100, 1100]`.
+#[total]
+#[inline(never)]
+pub fn exp2(x: f64) -> f64
+    requires { specs.IsBelow 1100 x }
+    ensures { specs.Last (specs.exp2 (specs.number x)) result }
+    ensures exact { (n : _) → specs.val x ≡ specs.whole n → result ≡ specs.round_rat specs.binary64 (specs.power n) }
+{
+    let k = dd::round_int(x);
+    if k == x {
+        // An exact power of two (rounded once: 2^-1075 ties to 0).
+        return Big::from_u64(1, 1).mul_pow2(k as i64).to_f64();
+    }
+    // x - k is exact.
+    let f = x - k;
+    let n = k as i64;
+    ziv(C, |p| exp2_at(f, n, p))
+}
+
+/// The value of `2^(n + f)` at `p` limbs, for `|f| <= 1/2`.
+#[total]
+fn exp2_at(f: f64, n: i64, p: usize) -> Big
+    requires { specs.IsBelow 1 f × (specs.magnitude n ≤ 2 ^ 51) × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 27) (specs.exp2 (specs.plus (specs.count n) (specs.number f))) (2 ^ 58) result }
+{
+    let z = Big::from_f64(f, p).mul(Big::constant(&LN2_BIG, p));
+    exp_big(z, p).mul_pow2(n)
+}
+
+/// `sinh x`, correctly rounded, for `|x| <= 2^20`: `E (E + 2) / (2 (E + 1))` with `E = e^|x| - 1`.
+#[total]
+#[inline(never)]
+pub fn sinh(x: f64) -> f64
+    requires { specs.IsBelow (2 ^ 20) x }
+    ensures { specs.Last (specs.sinh (specs.number x)) result }
+{
+    let a = x.abs();
+    let r = ziv(C, |p| sinh_at(a, p));
+    if x < 0.0 { -r } else { r }
+}
+
+/// The value of [`sinh`] at `p` limbs, for `a >= 0`.
+#[total]
+fn sinh_at(a: f64, p: usize) -> Big
+    requires { specs.IsSize (2 ^ 20) a × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 33) (specs.sinh (specs.number a)) (2 ^ 58) result }
+    ensures sign { specs.is_zero result ≡ true → result.neg ≡ false }
+{
+    let e = expm1(Big::from_f64(a, p), p);
+    let two = Big::from_u64(2, p);
+    e.mul(e.add(two)).div(e.add(one(p)).mul_pow2(1))
+}
+
+/// `cosh x`, correctly rounded, for `|x| <= 2^20`: `1 + E^2 / (2 (E + 1))` with `E = e^|x| - 1`.
+#[total]
+#[inline(never)]
+pub fn cosh(x: f64) -> f64
+    requires { specs.IsBelow (2 ^ 20) x }
+    ensures { specs.Last (specs.cosh (specs.number x)) result }
+{
+    let a = x.abs();
+    ziv(C, |p| cosh_at(a, p))
+}
+
+/// The value of [`cosh`] at `p` limbs, for `a >= 0`.
+#[total]
+fn cosh_at(a: f64, p: usize) -> Big
+    requires { specs.IsSize (2 ^ 20) a × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 33) (specs.cosh (specs.number a)) (2 ^ 58) result }
+{
+    let e = expm1(Big::from_f64(a, p), p);
+    one(p).add(e.mul(e).div(e.add(one(p)).mul_pow2(1)))
+}
+
+/// `tanh x`, correctly rounded, for `|x| <= 2^19`: `F / (F + 2)` with `F = e^(2|x|) - 1`.
+#[total]
+#[inline(never)]
+pub fn tanh(x: f64) -> f64
+    requires { specs.IsBelow (2 ^ 19) x }
+    ensures { specs.Last (specs.tanh (specs.number x)) result }
+{
+    let a = x.abs();
+    let twice = a + a;
+    let r = ziv(C, |p| tanh_at(twice, p));
+    if x < 0.0 { -r } else { r }
+}
+
+/// The value of `tanh(twice / 2)` at `p` limbs, for `twice >= 0`.
+#[total]
+fn tanh_at(twice: f64, p: usize) -> Big
+    requires { specs.IsSize (2 ^ 20) twice × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 33) (specs.tanh (specs.half (specs.number twice))) (2 ^ 58) result }
+    ensures sign { specs.is_zero result ≡ true → result.neg ≡ false }
+{
+    let f = expm1(Big::from_f64(twice, p), p);
+    f.div(f.add(Big::from_u64(2, p)))
+}
+
+/// `e^x - 1`, correctly rounded, for a nonzero `x` with `|x| <= 2^20`.
+#[total]
+#[inline(never)]
+pub fn exp_m1(x: f64) -> f64
+    requires { specs.IsBelow (2 ^ 20) x × specs.IsSome x }
+    ensures { specs.Last (specs.exp_m1 (specs.number x)) result }
+{
+    ziv(C, |p| exp_m1_at(x, p))
+}
+
+/// The value of [`exp_m1`] at `p` limbs.
+#[total]
+fn exp_m1_at(x: f64, p: usize) -> Big
+    requires { specs.IsBelow (2 ^ 20) x × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 30) (specs.exp_m1 (specs.number x)) (2 ^ 58) result }
+{
+    expm1(Big::from_f64(x, p), p)
+}

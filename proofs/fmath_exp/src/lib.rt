@@ -1,0 +1,476 @@
+//! `exp`, `exp2` and the hyperbolic functions of solidcorex's `fmath`, with a proof that they are
+//! correctly rounded.
+//!
+//! The functions follow `crates/scx-num/src/fmath/exp.rs` line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_exp_last as accurate;
+use fmath_exp_rare::{cosh_rare, exp_m1_rare, sinh_cosh_rare, sinh_rare, tanh_rare};
+use tables::{EXP2_I, EXP2_J};
+
+type Real = MaybeNan<f64>;
+
+const LEAST: Real = -707.0;
+const MOST: Real = 709.0;
+const HALF: Real = 0.5;
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+/// `2^-54`: below it in magnitude, `e^x` rounds to 1.
+const TINY_EXP: Real = MaybeNan::new(f64::from_bits(0x3c90_0000_0000_0000));
+const C1: Real = MaybeNan::new(f64::from_bits(0x3f26_2e42_fec0_0000));
+const C2: Real = MaybeNan::new(f64::from_bits(0x3d3d_1cf7_9abc_9e3b));
+const INV: Real = MaybeNan::new(f64::from_bits(0x40b7_1547_652b_82fe));
+const P3: Real = MaybeNan::new(f64::from_bits(0x3fc5_5555_5555_5555));
+const P4: Real = MaybeNan::new(f64::from_bits(0x3fa5_5555_5555_5555));
+const SHIFTER: Real = 6_755_399_441_055_744.0;
+/// The bits of `SHIFTER`, less `4096 * 1200`.
+const FROM: u64 = 0x4338_0000_0000_0000 - 4_915_200;
+const LN2_HIGH: Real = MaybeNan::new(f64::from_bits(0x3fe6_2e42_fefa_39ef));
+const LN2_LOW: Real = MaybeNan::new(f64::from_bits(0x3c7a_bc9e_3b39_803f));
+/// Between these, `x ln(2)` is in the range of [`fast_exp`].
+const LEAST_EXP2: Real = -1019.0;
+const MOST_EXP2: Real = 1022.0;
+const NEAR1: Real = MaybeNan::new(f64::from_bits(0x3c9f_ffc0_0000_0000));
+const NEAR0: Real = MaybeNan::new(f64::from_bits(0x3c8f_ff80_0000_0000));
+/// `2^-53 - 2^-67` and `2^-53 + 2^-67`, the bounds of [`round_near_sub`].
+const SUB_NEAR: Real = MaybeNan::new(f64::from_bits(0x3c9f_ff80_0000_0000));
+const SUB_FAR: Real = MaybeNan::new(f64::from_bits(0x3ca0_0040_0000_0000));
+/// `64 ln(2)` and `4 ln(2)`, high and low.
+const LN2_64_HIGH: Real = MaybeNan::new(f64::from_bits(0x4046_2e42_fefa_39f0));
+const LN2_64_LOW: Real = MaybeNan::new(f64::from_bits(0xbcf9_50d8_7131_9ff0));
+const LN2_4_HIGH: Real = MaybeNan::new(f64::from_bits(0x4006_2e42_fefa_3a00));
+const LN2_4_LOW: Real = MaybeNan::new(f64::from_bits(0xbd00_ca86_c389_8d00));
+const OVER_EXP2: Real = 1024.0;
+const NONE_EXP2: Real = -1076.0;
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+#[total]
+#[inline]
+pub fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+#[total]
+#[inline]
+fn row(high: u64, low: u64) -> (Real, Real)
+    ensures { result ≡ (specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (
+        MaybeNan::new(f64::from_bits(high)),
+        MaybeNan::new(f64::from_bits(low)),
+    )
+}
+
+/// `y 2^(k / 4096)`, whose exponent `e` is `k / 4096 - 1200`.
+#[total]
+#[inline]
+pub fn pow2(e: i32) -> Real
+    requires { specs.IsExponent e }
+    ensures { result ≡ specs.model.pow2 e }
+{
+    MaybeNan::new(f64::from_bits(((1023 + i64::from(e)) as u64) << 52))
+}
+
+/// `e^zh` as `(h, l, e)`: `e^zh 2^-e` is within `2^-68` of `h + l`.
+#[total]
+#[inline]
+pub fn fast_exp(zh: Real, zl: Real) -> Option<(Real, Real, i32)>
+    requires { specs.IsLittle zl }
+    ensures { specs.IsNear zh zl result }
+{
+    if !(LEAST <= zh && zh <= MOST) {
+        return None;
+    }
+    let ks = zh * INV + SHIFTER;
+    let kf = ks - SHIFTER;
+    let n = ks.to_bits() - FROM;
+    let rh = zh - kf * C1;
+    let rl = zl - kf * C2;
+    let rr = rh + rl;
+    let q = rr * rr * (HALF + rr * (P3 + rr * P4));
+    let (s, t) = fast_two_sum(1.0, rh);
+    let pl = (t + rl) + q;
+    let [a1h, a1l] = EXP2_I[(n & 63) as usize];
+    let [a2h, a2l] = EXP2_J[(((n >> 6) & 63) << 1) as usize];
+    let (a1h, a1l) = row(a1h, a1l);
+    let (a2h, a2l) = row(a2h, a2l);
+    let th = a1h * a2h;
+    let tl = two_prod_err(a1h, a2h, th) + (a1h * a2l + a1l * a2h);
+    let ph = s * th;
+    let low = two_prod_err(s, th, ph) + (s * tl + pl * th);
+    let (h, l) = fast_two_sum(ph, low);
+    Some((h, l, (n >> 12) as i32 - 1200))
+}
+
+/// `h 2^e`, if all that is within `2^-68` of `h + l` rounds to `h`.
+#[total]
+#[inline]
+fn round_near(h: Real, l: Real, e: i32) -> Option<Real>
+    requires { specs.IsExponent e }
+    ensures { result ≡ specs.model.round_near h l e }
+{
+    let above = if h >= 1.0 { NEAR1 } else { NEAR0 };
+    let below = if h > 1.0 { NEAR1 } else { NEAR0 };
+    if l < above && l > -below {
+        Some(h * pow2(e))
+    } else {
+        None
+    }
+}
+
+/// `e^x`: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn exp(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.exp x) result }
+{
+    let z = Real::new(x);
+    if z.abs() < TINY_EXP {
+        return 1.0;
+    }
+    if let Some((h, l, e)) = fast_exp(z, ZERO) {
+        if let Some(r) = round_near(h, l, e) {
+            return f64::from_bits(r.to_bits());
+        }
+    }
+    exp_rare(x)
+}
+
+/// [`exp`] where its rounding test fails and outside `[-707, 709]`.
+#[total]
+#[inline(never)]
+fn exp_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.exp x) result }
+{
+    match exp_edge(Real::new(x)) {
+        Some(r) => f64::from_bits(r.to_bits()),
+        None => accurate::exp(x),
+    }
+}
+
+/// [`round_near`] for `e` in `-1085..=-1022`, where the result can be subnormal: rounds
+/// `C + y` once, for `C = 2^(-1022 - e)`, whose doubles up to `2C` are as far apart as the
+/// subnormals are in units of `2^e`.
+#[total]
+fn round_near_sub(h: Real, l: Real, e: i32) -> Option<Real>
+    requires { specs.edges.SubReady h l e }
+    ensures { specs.edges.Settles h l e result }
+{
+    let c = pow2(-1022 - e);
+    let (s, t) = fast_two_sum(c, h);
+    let u = t + l;
+    let b = c * SUB_NEAR;
+    let r = if s >= TWO * c {
+        return None;
+    } else if u < b && u > -b {
+        s.to_bits()
+    } else if u > c * SUB_FAR {
+        s.to_bits() + 1
+    } else if u < -(c * SUB_FAR) {
+        s.to_bits() - 1
+    } else {
+        return None;
+    };
+    Some(MaybeNan::new(f64::from_bits(r - c.to_bits())))
+}
+
+/// [`round_near`] for any `e` that [`fast_exp_edge`] gives.
+#[total]
+fn round_near_wide(h: Real, l: Real, e: i32) -> Option<Real>
+    requires { specs.edges.WideReady h l e }
+    ensures { specs.edges.Settles h l e result }
+{
+    if e > 1023 {
+        None
+    } else if e < -1022 || (e == -1022 && h <= ONE) {
+        round_near_sub(h, l, e)
+    } else {
+        round_near(h, l, e)
+    }
+}
+
+/// `e^(zh + zl)` as `(h, l, e)`, for the arguments outside the range of `fast_exp`.
+#[total]
+fn fast_exp_edge(zh: Real, zl: Real) -> Option<(Real, Real, i32)>
+    requires { specs.edges.EdgeReady zh zl }
+    ensures { specs.edges.IsEdge zh zl result }
+{
+    if zh < ZERO {
+        let (h, l, e) = fast_exp(zh + LN2_64_HIGH, zl + LN2_64_LOW)?;
+        Some((h, l, e - 64))
+    } else {
+        let (h, l, e) = fast_exp(zh - LN2_4_HIGH, zl - LN2_4_LOW)?;
+        Some((h, l, e + 4))
+    }
+}
+
+/// The largest double from which `e^x` does not round to infinity.
+const MAX_ARG: Real = MaybeNan::new(f64::from_bits(0x4086_2e42_fefa_39ef));
+const NONE_ARG: Real = -746.0;
+
+/// `e^x` for the special values, where it is 0 or infinity, and outside `[-707, 709]` where the
+/// rounding test passes.
+#[total]
+#[inline]
+fn exp_edge(x: Real) -> Option<Real>
+    ensures { specs.edges.ExpOrLast x result }
+{
+    if x.is_nan() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if x > MAX_ARG {
+        return Some(MaybeNan::new(f64::INFINITY));
+    }
+    if x <= NONE_ARG {
+        return Some(ZERO);
+    }
+    if !(LEAST <= x && x <= MOST) {
+        if let Some((h, l, e)) = fast_exp_edge(x, ZERO) {
+            return round_near_wide(h, l, e);
+        }
+    }
+    None
+}
+
+/// `x ln(2)` as a high and a low part.
+#[total]
+#[inline]
+fn by_ln2(x: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.by_ln2 x }
+{
+    let high = x * LN2_HIGH;
+    (high, two_prod_err(x, LN2_HIGH, high) + x * LN2_LOW)
+}
+
+/// `2^x`, as [`exp`]. For a whole `x` it is always the nearest `f64`.
+#[total]
+#[inline]
+pub fn exp2(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.exp2 x) result }
+    ensures exact { specs.IsExactPower x result }
+{
+    let z = Real::new(x);
+    if LEAST_EXP2 <= z && z <= MOST_EXP2 {
+        let (zh, zl) = by_ln2(z);
+        if let Some((h, l, e)) = fast_exp(zh, zl) {
+            if let Some(r) = round_near(h, l, e) {
+                return f64::from_bits(r.to_bits());
+            }
+        }
+    }
+    exp2_rare(x)
+}
+
+/// [`exp2`] where its rounding test fails and outside `[-1019, 1022]`.
+#[total]
+#[inline(never)]
+fn exp2_rare(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.exp2 x) result }
+    ensures exact { specs.IsExactPower x result }
+{
+    match exp2_edge(Real::new(x)) {
+        Some(r) => f64::from_bits(r.to_bits()),
+        None => accurate::exp2(x),
+    }
+}
+
+/// `2^x`, as [`exp_edge`].
+#[total]
+#[inline]
+fn exp2_edge(x: Real) -> Option<Real>
+    ensures { specs.edges.Exp2OrLast x result }
+{
+    if x.is_nan() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if x >= OVER_EXP2 {
+        return Some(MaybeNan::new(f64::INFINITY));
+    }
+    if x < NONE_EXP2 {
+        return Some(ZERO);
+    }
+    if !(LEAST_EXP2 <= x && x <= MOST_EXP2) {
+        let (zh, zl) = by_ln2(x);
+        if let Some((h, l, e)) = fast_exp_edge(zh, zl) {
+            return round_near_wide(h, l, e);
+        }
+    }
+    None
+}
+
+// The hyperbolic functions, from `fmath/hyper_fast` of the Rust crate.
+
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_2040_0000_0000));
+/// `1/32`.
+const SMALLEST: Real = MaybeNan::new(f64::from_bits(0x3fa0_0000_0000_0000));
+const LARGEST: Real = 40.0;
+const FEW: i32 = 64;
+
+/// `e^a/2` and `e^-a/2`, each as a pair, for `e^a = (h + l) 2^e`.
+#[total]
+#[inline]
+fn halves(h: Real, l: Real, e: i32) -> (Real, Real, Real, Real)
+    requires { specs.IsFew e }
+    ensures { result ≡ specs.model.halves h l e }
+{
+    let up = pow2(e - 1);
+    let down = pow2(-1 - e);
+    let q = ONE / h;
+    let p = q * h;
+    let m = q * (((ONE - p) - two_prod_err(q, h, p)) - q * l);
+    (h * up, l * up, q * down, m * down)
+}
+
+/// `(a + b) + (c + d)` as a pair, for `|a| >= |c|`.
+#[total]
+#[inline]
+fn joined(a: Real, b: Real, c: Real, d: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.joined a b c d }
+{
+    let (s, t) = fast_two_sum(a, c);
+    fast_two_sum(s, t + (b + d))
+}
+
+/// `(h + l)/(g + m)` as a pair.
+#[total]
+#[inline]
+fn quotient(h: Real, l: Real, g: Real, m: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.quotient h l g m }
+{
+    let inverse = ONE / g;
+    let q = h * inverse;
+    let p = q * g;
+    let rest = ((h - p) - two_prod_err(q, g, p)) + (l - q * m);
+    fast_two_sum(q, rest * inverse)
+}
+
+/// The hyperbolic sine: the nearest `f64`, but for a value within a part in `2^465` of a tie.
+#[total]
+#[inline]
+pub fn sinh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.sinh x) result }
+{
+    let a = Real::new(x).abs();
+    if SMALLEST <= a && a <= LARGEST {
+        if let Some((h, l, e)) = fast_exp(a, ZERO) {
+            if e < FEW {
+                let (ah, al, bh, bl) = halves(h, l, e);
+                let (s, t) = joined(ah, al, -bh, -bl);
+                if s + t * CLEAR == s {
+                    return f64::from_bits(s.copysign(x).to_bits());
+                }
+            }
+        }
+    }
+    sinh_rare(x)
+}
+
+/// The hyperbolic cosine, as [`sinh`].
+#[total]
+#[inline]
+pub fn cosh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.cosh x) result }
+{
+    let a = Real::new(x).abs();
+    if a <= LARGEST {
+        if let Some((h, l, e)) = fast_exp(a, ZERO) {
+            if e < FEW {
+                let (ah, al, bh, bl) = halves(h, l, e);
+                let (c, d) = joined(ah, al, bh, bl);
+                if c + d * CLEAR == c {
+                    return f64::from_bits(c.to_bits());
+                }
+            }
+        }
+    }
+    cosh_rare(x)
+}
+
+/// The hyperbolic sine and cosine, each as [`sinh`].
+#[total]
+#[inline]
+pub fn sinh_cosh(x: f64) -> (f64, f64)
+    ensures {
+        specs.Within465 (specs.elementary.sinh x) result.0
+        × specs.Within465 (specs.elementary.cosh x) result.1
+    }
+{
+    let a = Real::new(x).abs();
+    if SMALLEST <= a && a <= LARGEST {
+        if let Some((h, l, e)) = fast_exp(a, ZERO) {
+            if e < FEW {
+                let (ah, al, bh, bl) = halves(h, l, e);
+                let (s, t) = joined(ah, al, -bh, -bl);
+                let (c, d) = joined(ah, al, bh, bl);
+                if s + t * CLEAR == s && c + d * CLEAR == c {
+                    return (f64::from_bits(s.copysign(x).to_bits()), f64::from_bits(c.to_bits()));
+                }
+            }
+        }
+    }
+    sinh_cosh_rare(x)
+}
+
+/// The hyperbolic tangent, as [`sinh`].
+#[total]
+#[inline]
+pub fn tanh(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.tanh x) result }
+{
+    let a = Real::new(x).abs();
+    let b = TWO * a;
+    if SMALLEST <= a && b <= LARGEST {
+        if let Some((h, l, e)) = fast_exp(b, ZERO) {
+            let one = pow2(-e);
+            let (n, nl) = joined(h, l, -one, ZERO);
+            let (d, dl) = joined(h, l, one, ZERO);
+            let (q, r) = quotient(n, nl, d, dl);
+            if q + r * CLEAR == q {
+                return f64::from_bits(q.copysign(x).to_bits());
+            }
+        }
+    }
+    tanh_rare(x)
+}
+
+/// `e^x - 1`, as [`sinh`].
+#[total]
+#[inline]
+pub fn exp_m1(x: f64) -> f64
+    ensures { specs.Within465 (specs.elementary.exp_m1 x) result }
+{
+    let z = Real::new(x);
+    let a = z.abs();
+    if SMALLEST <= a && a <= LARGEST {
+        if let Some((h, l, e)) = fast_exp(z, ZERO) {
+            if -FEW < e && e < FEW {
+                let up = pow2(e);
+                let (ah, al) = (h * up, l * up);
+                let (s, t) = if z > ZERO {
+                    joined(ah, al, -ONE, ZERO)
+                } else {
+                    joined(-ONE, ZERO, ah, al)
+                };
+                if s + t * CLEAR == s {
+                    return f64::from_bits(s.to_bits());
+                }
+            }
+        }
+    }
+    exp_m1_rare(x)
+}

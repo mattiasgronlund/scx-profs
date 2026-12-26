@@ -1,0 +1,140 @@
+-- What the functions promise, as types.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Functions use ln_2, tanh
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary use Nearest64, Outcome
+from Rattle.fmath_dd.specs.Model use Double
+from Rattle.fmath_dd.specs.Promises use Gives, HasEnds, IsNormalExponent, Normal, Pair, power, value
+from Rattle.fmath_shared.specs.About use About
+from RattleFloats.Proofs.ErrorFree use Good
+from Rattle.fmath_exp_last.specs use IsBelow, IsSome
+from RattleFloats.Ieee use binary64, fits, is_sign_negative
+from RattleFloats.Value use fl, val
+from RattleIeee.Float use Float, is_nan
+from RattleIeee.Compare use le
+from RattleFloats.Support.Numbers use T
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌
+use Rattle.fmath_exp_rare.specs.Model as model
+from RattleIntegers.Integer use ℤ, negsuc, pos, ◌+ℤ◌, ◌≤ℤ◌
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from std.Bool use false
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- `exp_core` and `exp_reduced`: `(h + l) 2^m` is near e ^ z.
+-- e ^ z / 2 ^ m. `specs/Uses.antt` has `scaled (over z m) m ≡ exp z`, for `fmath_dd`'s `FromEnds`.
+abbrev pub over : ℝ → ℤ → ℝ
+over z m = exp z *ℝ rat (inv (power m))
+
+pub record IsPower (z : ℝ) (part : ℚ) (it : Double × ℤ) : Type 0 where
+  -- `e^z / 2^m` is within `part h` of `h + l`.
+  pub near : About (over z it.1) (value it.0) (part * val it.0.0)
+  -- `h = fl (h + l)`, and `|l| ≤ 2^-53 h`.
+  pub pair : Normal it.0
+  pub range : (99 // 100 ≤ val it.0.0) × (val it.0.0 ≤ 201 // 100)
+  pub count : ℕ
+  pub exponent : it.1 +ℤ pos 4096 ≡ pos count
+
+-- An `xh` of 746 is enough for `powf` and `erfc`, and 711 for the hyperbolic functions.
+abbrev pub CoreReady : (xh xl : Float) → Type 0
+CoreReady xh xl = (Good xh × Good xl) × (abs (val xh) ≤ nat 1400) × (abs (val xl) ≤ 1 // (2 ^ 40))
+
+-- 128 / ln 2, rounded, over 128: the powers of two in 1.
+abbrev pub turn : ℚ
+turn = 0x171547652b82fe // (2 ^ 52)
+
+-- The relative error is within 3 / 2^70, below the 2^-68 that a rounding test with the radius 2^-67 needs.
+pub record IsCore (xh xl : Float) (it : Double × ℤ) : Type 0 where
+  pub power : IsPower (rat (val xh + val xl)) (3 // (2 ^ 70)) it
+  -- The exponent is near `xh / ln 2`.
+  pub least : val xh * turn + nat 4094 ≤ nat power.count
+  pub most : nat power.count ≤ val xh * turn + nat 4097
+
+-- The steps of ln 2 / 128 that n counts.
+abbrev pub steps_of : ℕ → ℚ
+steps_of n = nat n - nat 524288
+
+abbrev pub reduced : ℕ → (rh rl : Float) → ℝ
+reduced n rh rl = rat (steps_of n * 1 // 128) *ℝ ln_2 +ℝ rat (val rh + val rl)
+
+abbrev pub ReducedReady : ℕ → (rh rl : Float) → Type 0
+ReducedReady n rh rl =
+    N.◌≤◌ n 1048576
+    × (Good rh × Good rl)
+    × (abs (val rh) ≤ 2709 // 1000000)
+    × (abs (val rl) ≤ 1 // (2 ^ 60))
+
+abbrev pub IsReduced : ℕ → (rh rl : Float) → Double × ℤ → Type 0
+IsReduced n rh rl it = IsPower (reduced n rh rl) (23 // (2 ^ 73)) it × (it.1 +ℤ pos 4096 ≡ pos (n N./ 128))
+
+-- ---- One rounding of `y 2^e`, for y within 2^-68 of `h + l`
+pub record Placed (h l : Float) : Type 0 where
+  pub good : Good h × Good l
+  pub range : (1 // 2 < val h) × (val h < nat 2)
+  pub high : val h ≡ fl binary64 (val h + val l)
+
+-- ---- A phase: a value is the nearest double, or a NaN for a NaN.
+abbrev pub GivesFor : (Float → Outcome) → Float → Option Float → Type 0
+GivesFor f x none = Unit
+GivesFor f x (some r) = Nearest64 (f x) r
+
+abbrev pub GivesCosh : Float → Option Float → Type 0
+GivesCosh = GivesFor elementary.cosh
+
+-- ---- `exp_dd`: e^a as a pair
+abbrev pub ExpReady : (a : Float) → Type 0
+ExpReady a = Good a × (neg (nat 38) ≤ val a) × (val a ≤ nat 64)
+
+abbrev pub part : ℚ
+part = 3 // (2 ^ 70) + 1 // (2 ^ 100)
+
+pub record IsExp (a : Float) (it : Double) : Type 0 where
+  pub pair : Pair it
+  pub range : (1 // (2 ^ 60) ≤ val it.0) × (val it.0 ≤ nat (2 ^ 100))
+  pub near : About (exp (rat (val a))) (value it) (part * val it.0)
+
+-- ---- `half_exp`: above 36, e^-a has no effect on the sine and the cosine.
+abbrev pub HalfReady : (a : Float) → Type 0
+HalfReady a =
+    T (fits binary64 a) × (is_nan a ≡ false) × (is_sign_negative a ≡ false) × (le a (lit 0x4042000000000000) ≡ false)
+
+abbrev pub GivesHalf : Float → Option Float → Type 0
+GivesHalf a r = GivesFor elementary.cosh a r × GivesFor elementary.sinh a r
+
+abbrev pub IsHigh : Float → Type 0
+IsHigh a = Good a × (nat 36 ≤ val a) × (val a ≤ nat 711)
+
+-- ---- The sine by `e^a`, from 1/8 to 36
+abbrev pub SineReady : (a : Float) → Type 0
+SineReady a = Good a × (1 // 8 ≤ val a) × (val a ≤ nat 36)
+
+abbrev pub GivesSinh : Float → Option Float → Type 0
+GivesSinh = GivesFor elementary.sinh
+
+-- ---- `tanh_dd` and `exp_m1_dd`
+abbrev pub GivesTanh : Float → Option Float → Type 0
+GivesTanh = GivesFor elementary.tanh
+
+abbrev pub GivesLess : Float → Option Float → Type 0
+GivesLess = GivesFor elementary.exp_m1
+
+-- `tanh_high`, from 1/8 to 22
+abbrev pub TangentReady : (a : Float) → Type 0
+TangentReady a = (1 // 8 ≤ val a) × ExpReady (lit 0x4000000000000000 *ᶠ a) × (val (lit 0x4000000000000000 *ᶠ a) ≡ nat 2 * val a)
+
+abbrev pub GivesTangent : (a : Float) → Option Float → Type 0
+GivesTangent a r = Gives (tanh (rat (val a))) r
+
+-- `exp_m1_high`: from the pair for e^x
+abbrev pub LessOf : (x : Float) → Option Float → Type 0
+LessOf x r = (e : Double) × IsExp x e × (r ≡ model.exp_m1_high e)
+
+-- ---- Where a hyperbolic function has no value: the last phase can take each such argument.
+abbrev pub Unsettled : Float → Type 0
+Unsettled x = IsBelow 711 x × IsSome x

@@ -1,0 +1,475 @@
+//! The rare paths of `atan`, `atan2`, `asin` and `acos` of solidcorex's `fmath`: the two double-double
+//! phases, where each value is correctly rounded, and then the last phase of `fmath_angle_last`.
+//!
+//! The functions follow `crates/scx-num/src/fmath/inverse.rs` line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN. `specs/Model.antt` has what each function
+//! computes, and `specs/Promises.antt` has the errors.
+
+mod tables;
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use fmath_angle_last as accurate;
+use fmath_dd::{add, div, exponent, fast_two_sum, mul, round_if, round_int, scale, sqrt, two_prod, two_sum};
+use tables::ATAN_TAB;
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const HALF: Real = 0.5;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::from_bits(0x0010_0000_0000_0000));
+const SIXTY_FOUR: Real = 64.0;
+/// `1/64`.
+const STEP: Real = MaybeNan::new(f64::from_bits(0x3f90_0000_0000_0000));
+const FIFTH: Real = MaybeNan::new(f64::from_bits(0x3fc9_9999_9999_999a));
+const SEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fc2_4924_9249_2492));
+const NINTH: Real = MaybeNan::new(f64::from_bits(0x3fbc_71c7_1c71_c71c));
+const ELEVENTH: Real = MaybeNan::new(f64::from_bits(0x3fb7_45d1_745d_1746));
+/// `1/3` as a double-double.
+const THIRD: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x3fd5_5555_5555_5555)),
+    MaybeNan::new(f64::from_bits(0x3c75_5555_5555_5555)),
+);
+const PIO2: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x3ff9_21fb_5444_2d18)),
+    MaybeNan::new(f64::from_bits(0x3c91_a626_3314_5c07)),
+);
+const PIO4: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x3fe9_21fb_5444_2d18)),
+    MaybeNan::new(f64::from_bits(0x3c81_a626_3314_5c07)),
+);
+const PI3O4: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x4002_d97c_7f33_21d2)),
+    MaybeNan::new(f64::from_bits(0x3c9a_7939_4c9e_8a0a)),
+);
+const PI: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x4009_21fb_5444_2d18)),
+    MaybeNan::new(f64::from_bits(0x3ca1_a626_3314_5c07)),
+);
+
+/// The radii of the rounding tests of the two phases.
+const FAST_ERR: Real = MaybeNan::new(f64::from_bits(0x3be9_fdf8_bcce_534c));
+const PRECISE_ERR: Real = MaybeNan::new(f64::from_bits(0x3b10_0000_0000_0000));
+/// `2^-27`, `2^-60` and `2^60`.
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3e40_0000_0000_0000));
+const RATIO_TINY: Real = MaybeNan::new(f64::from_bits(0x3c30_0000_0000_0000));
+const BIG: Real = MaybeNan::new(f64::from_bits(0x43b0_0000_0000_0000));
+
+#[total]
+#[inline]
+fn row(high: u64, low: u64) -> (Real, Real)
+    ensures { result ≡ (specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low)))
+}
+
+/// A table entry, with a zero pair outside of the table.
+#[total]
+#[inline]
+fn at(table: &[[u64; 2]; 65], i: usize) -> (Real, Real)
+    ensures { result ≡ specs.model.entry_of table.now i }
+{
+    if i < 65 {
+        let [high, low] = table[i];
+        row(high, low)
+    } else {
+        (ZERO, ZERO)
+    }
+}
+
+/// `atan(t)` as a double-double for a double-double `t` in `[0, 1 + 1/128)`, the series by
+/// [`finish`] (`P` false) or [`finish_precise`] (`P` true).
+#[total]
+fn atan_dd<const P: bool>(t: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.atan_dd P t }
+{
+    let (th, tl) = t;
+    let i = round_int(th * SIXTY_FOUR);
+    let c = i * STEP;
+    // d = (t - c) / (1 + t c); th - c is exact.
+    let num = fast_two_sum(th - c, tl);
+    let (p, pe) = two_prod(th, c);
+    let (s, se) = fast_two_sum(ONE, p);
+    let den = fast_two_sum(s, se + pe + tl * c);
+    finish_any::<P>(i, div(num, den))
+}
+
+/// `atan(n/d)` as a double-double for double-doubles with `n/d` in `[0, 1 + 1/128)`:
+/// `d' = (n - c d)/(d + c n)`.
+#[total]
+fn atan_ratio<const P: bool>(n: (Real, Real), d: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.atan_ratio P n d }
+{
+    let i = round_int(n.0 / d.0 * SIXTY_FOUR);
+    let c = i * STEP;
+    let (p, pe) = two_prod(c, d.0);
+    let num = add(n, (-p, -(pe + c * d.1)));
+    let (q, qe) = two_prod(c, n.0);
+    let den = add(d, (q, qe + c * n.1));
+    finish_any::<P>(i, div(num, den))
+}
+
+#[total]
+#[inline]
+fn finish_any<const P: bool>(i: Real, d: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.finish_any P i d }
+{
+    if P {
+        finish_precise(i, d)
+    } else {
+        finish(i, d)
+    }
+}
+
+/// `atan(i/64) + atan(d)` for `|d| <= 1/128`, the series in double-double.
+#[total]
+#[inline(never)]
+fn finish_precise(i: Real, d: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.finish_precise i d }
+{
+    let (dh, dl) = d;
+    let (d2, d2e) = two_prod(dh, dh);
+    let w = d2 * (FIFTH + d2 * (-SEVENTH + d2 * (NINTH - d2 * ELEVENTH)));
+    let (ph, pe) = two_sum(-THIRD.0, w);
+    let (c3, c3e) = two_prod(d2, dh);
+    let tail = mul((c3, c3e + d2e * dh), (ph, pe - THIRD.1));
+    let (ah, al) = at(&ATAN_TAB, FloatCast::cast(i));
+    let (s, se) = two_sum(ah, dh);
+    let (s2, s2e) = two_sum(s, tail.0);
+    fast_two_sum(s2, se + s2e + al + tail.1 + dl * (ONE - d2))
+}
+
+/// `atan(i/64) + atan(d)` for `|d| <= 1/128`.
+#[total]
+fn finish(i: Real, d: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.finish i d }
+{
+    let (dh, dl) = d;
+    let d2 = dh * dh;
+    let tail = dh * d2 * (-THIRD.0 + d2 * (FIFTH + d2 * (-SEVENTH + d2 * NINTH)));
+    let (ah, al) = at(&ATAN_TAB, FloatCast::cast(i));
+    let (s, se) = two_sum(ah, dh);
+    fast_two_sum(s, se + al + dl + tail)
+}
+
+/// `a - b` for two double-doubles.
+#[total]
+fn sub(a: (Real, Real), b: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.sub a b }
+{
+    add(a, (-b.0, -b.1))
+}
+
+/// `atan(a)` for `a` in `[2^-27, 2^60]`.
+#[total]
+#[inline]
+fn atan_pos<const P: bool>(a: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.atan_pos P a }
+{
+    if a > ONE {
+        // atan(a) = pi/2 - atan(1/a).
+        sub(PIO2, atan_ratio::<P>((ONE, ZERO), (a, ZERO)))
+    } else {
+        atan_dd::<P>((a, ZERO))
+    }
+}
+
+/// Phase 1 of `atan(a)`.
+#[total]
+#[inline]
+fn atan_fast(a: Real) -> Option<Real>
+    ensures { result ≡ specs.model.phase false (specs.model.atan_pos false a) }
+{
+    let (h, l) = atan_pos::<false>(a);
+    round_if(h, l, FAST_ERR)
+}
+
+/// Phase 2 of `atan(a)`.
+#[total]
+#[inline(never)]
+fn atan_slow(a: Real) -> Option<Real>
+    ensures { result ≡ specs.model.phase true (specs.model.atan_pos true a) }
+{
+    let (h, l) = atan_pos::<true>(a);
+    round_if(h, l, PRECISE_ERR)
+}
+
+/// The rounding of a number within a part in `2^465` of the arctangent, and the exact special values.
+#[total]
+#[cold]
+#[inline(never)]
+pub fn atan_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.atan x) result }
+{
+    match atan_phases(x) {
+        Some(r) => r,
+        None => accurate::atan(x.abs()).copysign(x),
+    }
+}
+
+/// The arctangent, the nearest `f64`, or `None` where it needs the multi-precision phase.
+#[total]
+#[inline]
+pub fn atan_phases(x: f64) -> Option<f64>
+    ensures { specs.promises.Settled (specs.promises.IsNumber x) (specs.elementary.atan x) result }
+{
+    if x.is_nan() {
+        return Some(f64::NAN);
+    }
+    let a = Real::new(x).abs();
+    if a < TINY {
+        return Some(x);
+    }
+    let r = if a > BIG {
+        // pi/2 - 1/a rounds to pi/2.
+        PIO2.0
+    } else if let Some(r) = atan_fast(a) {
+        r
+    } else {
+        atan_slow(a)?
+    };
+    Some(f64::from_bits(r.copysign(x).to_bits()))
+}
+
+/// The rounding of a number within a part in `2^465` of the angle of the point `(x, y)`, and the exact special values.
+#[total]
+#[cold]
+#[inline(never)]
+pub fn atan2_rare(y: f64, x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.atan2 y x) result }
+{
+    match atan2_phases(y, x) {
+        Some(r) => r,
+        None => accurate::atan2(y, x),
+    }
+}
+
+/// `atan2(y, x)`, the nearest `f64`, or `None` where it needs the multi-precision phase: `x` and
+/// `y` are then finite and not zero.
+#[total]
+#[inline]
+pub fn atan2_phases(y: f64, x: f64) -> Option<f64>
+    ensures { specs.promises.SettledPoint y x result }
+{
+    if x.is_nan() || y.is_nan() {
+        return Some(f64::NAN);
+    }
+    let (ax, ay) = (Real::new(x).abs(), Real::new(y).abs());
+    let x_neg = x.is_sign_negative();
+    let r = if ay == ZERO {
+        if x_neg { PI.0 } else { ZERO }
+    } else if ax == ZERO {
+        PIO2.0
+    } else if ay == INFINITY {
+        if ax == INFINITY {
+            if x_neg { PI3O4.0 } else { PIO4.0 }
+        } else {
+            PIO2.0
+        }
+    } else if ax == INFINITY {
+        if x_neg { PI.0 } else { ZERO }
+    } else if ax < ay * RATIO_TINY {
+        // pi/2 - x/y rounds to pi/2.
+        PIO2.0
+    } else if ay < ax * RATIO_TINY {
+        if !x_neg {
+            return small_ratio(y, x);
+        }
+        // pi - y/x rounds to pi.
+        PI.0
+    } else if let Some(r) = atan2_fast(ay, ax, x_neg) {
+        r
+    } else {
+        atan2_slow(ay, ax, x_neg)?
+    };
+    Some(f64::from_bits(r.copysign(y).to_bits()))
+}
+
+/// `atan2(y, x)` for finite `y` and `x`, `0 < x`, `y` not zero and `|y/x| < 2^-60`: `y/x`, or `None`
+/// where that is not certain.
+#[total]
+#[inline]
+fn small_ratio(y: f64, x: f64) -> Option<f64>
+    ensures { specs.promises.SmallRatio y x result }
+{
+    let q = Real::new(y) / Real::new(x);
+    if q.abs() > MIN_POSITIVE {
+        Some(f64::from_bits(q.to_bits()))
+    } else {
+        None
+    }
+}
+
+/// Phase 1 of `atan2(ay, ax)`, or of `atan2(ay, -ax)` for `x_neg`.
+#[total]
+#[inline]
+fn atan2_fast(ay: Real, ax: Real, x_neg: bool) -> Option<Real>
+    ensures { specs.promises.InPhase false ay ax x_neg result }
+{
+    let (h, l) = atan2_finite::<false>(ay, ax, x_neg);
+    round_if(h, l, FAST_ERR)
+}
+
+/// Phase 2 of [`atan2_fast`]'s angle.
+#[total]
+#[inline(never)]
+fn atan2_slow(ay: Real, ax: Real, x_neg: bool) -> Option<Real>
+    ensures { specs.promises.InPhase true ay ax x_neg result }
+{
+    let (h, l) = atan2_finite::<true>(ay, ax, x_neg);
+    round_if(h, l, PRECISE_ERR)
+}
+
+/// `atan2(ay, ax)` for finite positive `ay` and `ax`, mirrored to `pi - ...` when `x`
+/// was negative, before the sign of `y`.
+#[total]
+#[inline(always)]
+fn atan2_finite<const P: bool>(ay: Real, ax: Real, x_neg: bool) -> (Real, Real)
+    ensures { specs.promises.Turned P ay ax x_neg result }
+{
+    let (mn, mx) = if ay > ax { (ax, ay) } else { (ay, ax) };
+    // Far from 1, scale the larger into [1, 2), so the error terms of the products cannot
+    // underflow.
+    let e = exponent(mx);
+    let (mn, mx) = if (-300 <= e && e <= 300) {
+        (mn, mx)
+    } else {
+        (scale(mn, -e), scale(mx, -e))
+    };
+    let mut th = atan_ratio::<P>((mn, ZERO), (mx, ZERO));
+    if ay > ax {
+        th = sub(PIO2, th);
+    }
+    if x_neg {
+        th = sub(PI, th);
+    }
+    th
+}
+
+/// `sqrt(1 - a^2)` as a double-double for `a` in `[0, 1]`, with `a^2` exact.
+#[total]
+fn cos_of_sin(a: Real) -> ((Real, Real), Real)
+    ensures { result ≡ specs.model.cos_of_sin a }
+{
+    let (p, pe) = two_prod(a, a);
+    let w = add(two_sum(ONE, -p), (-pe, ZERO));
+    (if w.0 <= ZERO { (ZERO, ZERO) } else { sqrt(w) }, p)
+}
+
+/// `asin(a)` for `a` in `[2^-27, 1]`.
+#[total]
+#[inline]
+fn asin_pos<const P: bool>(a: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.asin_pos P a }
+{
+    let (c, p) = cos_of_sin(a);
+    if p <= HALF {
+        atan_ratio::<P>((a, ZERO), c)
+    } else {
+        sub(PIO2, atan_ratio::<P>(c, (a, ZERO)))
+    }
+}
+
+/// Phase 1 of `asin(a)`.
+#[total]
+#[inline]
+fn asin_fast(a: Real) -> Option<Real>
+    ensures { result ≡ specs.model.phase false (specs.model.asin_pos false a) }
+{
+    let (h, l) = asin_pos::<false>(a);
+    round_if(h, l, FAST_ERR)
+}
+
+/// Phase 2 of `asin(a)`.
+#[total]
+#[inline(never)]
+fn asin_slow(a: Real) -> Option<Real>
+    ensures { result ≡ specs.model.phase true (specs.model.asin_pos true a) }
+{
+    let (h, l) = asin_pos::<true>(a);
+    round_if(h, l, PRECISE_ERR)
+}
+
+/// The rounding of a number within a part in `2^465` of the arcsine, and the exact special values.
+#[total]
+#[cold]
+#[inline(never)]
+pub fn asin_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.asin x) result }
+{
+    match asin_phases(x) {
+        Some(r) => r,
+        None => accurate::asin(x.abs()).copysign(x),
+    }
+}
+
+/// The arcsine, the nearest `f64`, or `None` where it needs the multi-precision phase.
+#[total]
+#[inline]
+pub fn asin_phases(x: f64) -> Option<f64>
+    ensures { specs.promises.Settled (specs.promises.IsSine x) (specs.elementary.asin x) result }
+{
+    let a = Real::new(x).abs();
+    if x.is_nan() || a > ONE {
+        return Some(f64::NAN);
+    }
+    if a < TINY {
+        return Some(x);
+    }
+    let r = if let Some(r) = asin_fast(a) {
+        r
+    } else {
+        asin_slow(a)?
+    };
+    Some(f64::from_bits(r.copysign(x).to_bits()))
+}
+
+/// The rounding of a number within a part in `2^465` of the arccosine, and the exact special values.
+#[total]
+#[cold]
+#[inline(never)]
+pub fn acos_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.acos x) result }
+{
+    match acos_phases(x) {
+        Some(r) => r,
+        None => accurate::acos(x),
+    }
+}
+
+/// The arccosine, the nearest `f64`, or `None` where it needs the multi-precision phase.
+#[total]
+#[inline]
+pub fn acos_phases(x: f64) -> Option<f64>
+    ensures { specs.promises.Settled (specs.promises.IsCosine x) (specs.elementary.acos x) result }
+{
+    let a = Real::new(x).abs();
+    if x.is_nan() || a > ONE {
+        return Some(f64::NAN);
+    }
+    if a < RATIO_TINY {
+        // pi/2 - x rounds to pi/2.
+        return Some(f64::from_bits(PIO2.0.to_bits()));
+    }
+    let (h, l) = acos_dd(Real::new(x), a);
+    // acos(1) is 0 exactly, which passes; otherwise the result is above 2^-27.
+    let r = round_if(h, l, PRECISE_ERR)?;
+    Some(f64::from_bits(r.to_bits()))
+}
+
+/// `acos(x)` for `x` in `[-1, 1]` (`a = |x|`) in double-double, with the precise series.
+#[total]
+fn acos_dd(x: Real, a: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.acos_dd x a }
+{
+    let (c, p) = cos_of_sin(a);
+    // acos(a) for a = |x|, then pi - that for negative x.
+    let r = if p <= HALF {
+        sub(PIO2, atan_ratio::<true>((a, ZERO), c))
+    } else {
+        atan_ratio::<true>(c, (a, ZERO))
+    };
+    if x < ZERO { sub(PI, r) } else { r }
+}

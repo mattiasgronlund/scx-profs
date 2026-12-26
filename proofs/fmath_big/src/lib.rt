@@ -1,0 +1,605 @@
+// Written for solidcorex. Apache-2.0.
+//! A copy of `fmath/big.rs` of `scx-num`, up to `round_ball_abs`. `proofs/compare.py` keeps the two the same.
+
+/// The most limbs a [`Big`] carries.
+pub const LIMBS: usize = 8;
+
+const WIDE: usize = 2 * LIMBS;
+
+const BUF: usize = 2 * LIMBS + 2;
+
+use core::cmp::Ordering;
+
+#[derive(Clone, Copy)]
+pub struct Big {
+    neg: bool,
+    exp: i64,
+    m: [u64; LIMBS],
+    p: usize,
+
+    ghost normal: { specs.IsBig exp m p },
+}
+
+#[inline]
+#[total]
+fn limb(s: &[u64], i: usize) -> u64
+    ensures { result ≡ specs.get_or s.now i 0 }
+{
+    if i < s.len() { s[i] } else { 0 }
+}
+
+#[inline]
+#[total]
+fn put(s: &mut [u64], i: usize, w: u64)
+    ensures { s.new ≡ specs.set s.old i w }
+{
+    if i < s.len() {
+        s[i] = w;
+    }
+}
+
+#[inline]
+#[total]
+fn low_word(wide: u128) -> u64
+    ensures { result ≡ wide % 2 ^ 64 }
+{
+    (wide % 0x1_0000_0000_0000_0000) as u64
+}
+
+#[inline]
+#[total]
+fn mul_add(a: u64, b: u64, c: u64, d: u64) -> (u64, u64)
+    ensures { result.0 + result.1 * 2 ^ 64 ≡ a * b + c + d }
+{
+    let wide = u128::from(a) * u128::from(b) + u128::from(c) + u128::from(d);
+    (low_word(wide), (wide >> 64) as u64)
+}
+
+#[inline]
+#[total]
+fn add_row(r: &mut [u64; WIDE], row: &[u64; LIMBS], a: u64, i: usize, p: usize)
+    requires { specs.AreLimbs r.old × (i + p ≤ 15) }
+    ensures { specs.AddsRow r.old r.new row.now a i p }
+{
+    let mut carry = 0;
+    let mut j = p;
+    while j > 0 {
+        let (low, high) = mul_add(a, limb(row, j - 1), limb(r, i + j), carry);
+        put(r, i + j, low);
+        carry = high;
+        j -= 1;
+    }
+    put(r, i, carry);
+}
+
+#[inline]
+#[total]
+fn quotient_and_rest(x: u64, k: u64, inverse: u64) -> (u64, u64)
+    requires { (0 < k) × (x < k * 2 ^ 32) × (inverse ≡ (2 ^ 64 - 1) / k) }
+    ensures { (result.0 * k + result.1 ≡ x) × (result.1 < k) }
+{
+    // The high word of `x inverse`, from halves: wasm32 makes a call for a product of 128
+    // bits. It is the quotient or one less.
+    let (a, b) = (x >> 32, x % 0x1_0000_0000);
+    let (c, d) = (inverse >> 32, inverse % 0x1_0000_0000);
+    let guess = (a * inverse + b * c + ((b * d) >> 32)) >> 32;
+    let rest = x - guess * k;
+    if rest < k {
+        (guess, rest)
+    } else {
+        (guess + 1, rest - k)
+    }
+}
+
+#[inline]
+#[total]
+fn divide(rem: u64, w: u64, k: u64, inverse: u64) -> (u64, u64)
+    requires { (rem < k) × (inverse ≡ (2 ^ 64 - 1) / k) }
+    ensures { (result.0 * k + result.1 ≡ rem * 2 ^ 64 + w) × (result.1 < k) }
+{
+    if k < 0x1_0000_0000 {
+        let (high, rest) = quotient_and_rest((rem << 32) + (w >> 32), k, inverse);
+        let (low, rest) = quotient_and_rest((rest << 32) + w % 0x1_0000_0000, k, inverse);
+        ((high << 32) + low, rest)
+    } else {
+        let wide = (u128::from(rem) << 64) + u128::from(w);
+        let times = wide / u128::from(k);
+        (times as u64, (wide - times * u128::from(k)) as u64)
+    }
+}
+
+#[inline]
+#[total]
+fn shifted(m: &[u64; LIMBS], p: usize, d: u64) -> [u64; BUF]
+    requires { specs.AreLimbs m.now × (p ≤ 8) × ((i : ℕ) → p ≤ i → specs.get_or m.now i 0 ≡ 0) × (d < 1088) }
+    ensures { specs.IsShifted m.now result d }
+{
+    let (q, r) = ((d / 64) as usize, d % 64);
+    let mut y = [0u64; BUF];
+    let mut low = 0;
+    let mut j = 0;
+    while j <= p && q + j + 1 < BUF {
+        let w = limb(m, j);
+        put(&mut y, q + j + 1, low + (w >> r));
+        low = (w << 1) << (63 - r);
+        j += 1;
+    }
+    y
+}
+
+#[inline]
+#[total]
+fn add_to(x: &mut [u64; BUF], y: &[u64; BUF])
+    requires {
+        specs.AreLimbs x.old × specs.AreLimbs y.now × (specs.front x.old 18 + specs.front y.now 18 < 2 ^ 1152)
+    }
+    ensures { specs.AreLimbs x.new × (specs.front x.new 18 ≡ specs.front x.old 18 + specs.front y.now 18) }
+{
+    let mut carry = 0;
+    let mut i = BUF;
+    while i > 0 {
+        i -= 1;
+        let wide = u128::from(limb(x, i)) + u128::from(limb(y, i)) + carry;
+        put(x, i, low_word(wide));
+        carry = wide >> 64;
+    }
+}
+
+#[inline]
+#[total]
+fn take_from(x: &mut [u64; BUF], y: &[u64; BUF])
+    requires { specs.AreLimbs x.old × specs.AreLimbs y.now × (specs.front y.now 18 ≤ specs.front x.old 18) }
+    ensures { specs.AreLimbs x.new × (specs.front x.new 18 + specs.front y.now 18 ≡ specs.front x.old 18) }
+{
+    let mut kept = 1;
+    let mut i = BUF;
+    while i > 0 {
+        i -= 1;
+        // One less than 2^64, and one more unless the limb after this one had to borrow.
+        let wide = 0xffff_ffff_ffff_ffff + kept + u128::from(limb(x, i)) - u128::from(limb(y, i));
+        put(x, i, low_word(wide));
+        kept = wide >> 64;
+    }
+}
+
+#[inline]
+#[total]
+fn is_less(a: &[u64; LIMBS], b: &[u64; LIMBS]) -> bool
+    requires { specs.AreLimbs a.now × specs.AreLimbs b.now }
+    ensures {
+        (result ≡ true → specs.front a.now 8 < specs.front b.now 8)
+        × (result ≡ false → specs.front b.now 8 ≤ specs.front a.now 8)
+    }
+{
+    let mut i = 0;
+    while i < LIMBS {
+        let (x, y) = (limb(a, i), limb(b, i));
+        if x != y {
+            return x < y;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline]
+#[total]
+fn ends(m: &[u64; LIMBS]) -> bool
+    ensures { specs.Leads m.now result }
+{
+    let mut i = 1;
+    while i < LIMBS {
+        if limb(m, i) != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl Big {
+    #[total]
+    pub fn zero(p: usize) -> Self
+        ensures { specs.IsZero result p }
+    {
+        Self {
+            neg: false,
+            exp: 0,
+            m: [0; LIMBS],
+            p: if p == 0 { 1 } else { p.min(LIMBS) },
+        }
+    }
+
+    #[total]
+    pub fn from_parts(neg: bool, exp: i64, buf: &[u64], p: usize) -> Self
+        requires {
+            specs.AreLimbs buf.now × (specs.length buf.now ≤ 64) × (specs.magnitude exp ≤ 2 ^ 62)
+        }
+        ensures {
+            specs.Cuts (specs.limbs_of p) neg (specs.signed neg (specs.fraction buf.now (specs.length buf.now) exp))
+              (specs.magnitude exp + 64 * specs.length buf.now) result
+        }
+    {
+        let zero = Self::zero(p);
+        let mut z = 0;
+        while z < buf.len() && limb(buf, z) == 0 {
+            z += 1;
+        }
+        if z == buf.len() {
+            return zero;
+        }
+        let p = zero.p;
+        let lz = limb(buf, z).leading_zeros();
+        let mut m = [0; LIMBS];
+        let mut high = limb(buf, z) << lz;
+        let mut i = 0;
+        // Always all limbs: the compiler then makes no loop, and keeps the limbs in registers.
+        while i < LIMBS {
+            let next = limb(buf, z + i + 1);
+            let w = high + ((next >> 1) >> (63 - lz));
+            put(&mut m, i, if i < p { w } else { 0 });
+            high = next << lz;
+            i += 1;
+        }
+        let exp = exp - 64 * z as i64 - i64::from(lz);
+        Self { neg, exp, m, p }
+    }
+
+    #[total]
+    pub fn from_f64(x: f64, p: usize) -> Self
+        requires { specs.IsFinite x }
+        ensures {
+            specs.Cuts (specs.limbs_of p) (specs.is_sign_negative x) (specs.val x) 1140 result
+        }
+    {
+        let b = x.to_bits();
+        let field = (b >> 52) % 0x800;
+        let frac = b % 0x10_0000_0000_0000;
+        // |x| = mant 2^(e - 64) with mant an integer below 2^53.
+        let (mant, e) = if field == 0 {
+            (frac, -1010)
+        } else {
+            (frac + 0x10_0000_0000_0000, field as i64 - 1011)
+        };
+        Self::from_parts(b >> 63 == 1, e, &[mant], p)
+    }
+
+    #[total]
+    pub fn from_u64(k: u64, p: usize) -> Self
+        ensures { specs.Cuts (specs.limbs_of p) false (specs.nat k) 128 result }
+    {
+        Self::from_parts(false, 64, &[k], p)
+    }
+
+    #[total]
+    pub fn from_i64(k: i64, p: usize) -> Self
+        ensures { specs.Cuts (specs.limbs_of p) (specs.is_below_zero k) (specs.whole k) 128 result }
+    {
+        Self::from_u64(k.unsigned_abs(), p).with_sign(k < 0)
+    }
+
+    #[total]
+    pub fn constant(c: &(i64, [u64; 10]), p: usize) -> Self
+        requires { specs.AreLimbs c.now.1 × (specs.magnitude c.now.0 ≤ 2 ^ 62) }
+        ensures {
+            specs.Cuts (specs.limbs_of p) false (specs.fraction c.now.1 10 c.now.0)
+              (specs.magnitude c.now.0 + 640) result
+        }
+    {
+        Self::from_parts(false, c.0, &c.1, p)
+    }
+
+    #[total]
+    pub fn is_zero(&self) -> bool
+        ensures { result ≡ specs.is_zero self.now }
+    {
+        limb(&self.m, 0) == 0
+    }
+
+    #[total]
+    pub fn is_neg(&self) -> bool
+        ensures { result ≡ specs.is_neg self.now }
+    {
+        self.neg && !self.is_zero()
+    }
+
+    #[total]
+    pub fn exponent(&self) -> i64
+        ensures { result ≡ self.now.exp }
+    {
+        self.exp
+    }
+
+    #[total]
+    pub fn neg(self) -> Self
+        ensures { specs.Signed (specs.not self.neg) self result }
+    {
+        self.with_sign(!self.neg)
+    }
+
+    #[total]
+    pub fn with_sign(self, neg: bool) -> Self
+        ensures { specs.Signed neg self result }
+    {
+        let mut x = self;
+        x.neg = neg;
+        x
+    }
+
+    #[total]
+    pub fn mul_pow2(self, k: i64) -> Self
+        requires { specs.size self + specs.magnitude k < 2 ^ 63 }
+        ensures { specs.Moved self k result }
+    {
+        let mut x = self;
+        if !x.is_zero() {
+            x.exp += k;
+        }
+        x
+    }
+
+    #[total]
+    fn is_smaller(&self, o: &Self) -> bool
+        ensures { specs.IsSmaller self.now o.now result }
+    {
+        if self.is_zero() || o.is_zero() {
+            return self.is_zero() && !o.is_zero();
+        }
+        if self.exp != o.exp {
+            return self.exp < o.exp;
+        }
+        is_less(&self.m, &o.m)
+    }
+
+    #[total]
+    pub fn cmp_mag(&self, o: &Self) -> Ordering
+        ensures { specs.Compares self.now o.now result }
+    {
+        if self.is_smaller(o) {
+            Ordering::Less
+        } else if o.is_smaller(self) {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    }
+
+    #[total]
+    pub fn add(self, o: Self) -> Self
+        requires { (self.p ≡ o.p) × (specs.size self ≤ 2 ^ 61) × (specs.size o ≤ 2 ^ 61) }
+        ensures {
+            specs.Sums self (specs.plus (specs.value self) (specs.value o))
+              (specs.max (specs.size self) (specs.size o) + 1216) result
+        }
+    {
+        if o.is_zero() {
+            return self;
+        }
+        if self.is_zero() {
+            return o;
+        }
+        let (a, b) = if self.is_smaller(&o) {
+            (&o, &self)
+        } else {
+            (&self, &o)
+        };
+        let d = a.exp - b.exp;
+        if d >= 64 * (BUF as i64 - 1) {
+            // b is below the buffer's last bit: below 2^-1087 of a.
+            return *a;
+        }
+        let mut x = shifted(&a.m, a.p, 0);
+        let y = shifted(&b.m, b.p, d as u64);
+        if a.neg == b.neg {
+            add_to(&mut x, &y);
+        } else {
+            take_from(&mut x, &y);
+        }
+        Self::from_parts(a.neg, a.exp + 64, &x, a.p)
+    }
+
+    #[total]
+    pub fn sub(self, o: Self) -> Self
+        requires { (self.p ≡ o.p) × (specs.size self ≤ 2 ^ 61) × (specs.size o ≤ 2 ^ 61) }
+        ensures {
+            specs.Sums self (specs.minus (specs.value self) (specs.value o))
+              (specs.max (specs.size self) (specs.size o) + 1216) result
+        }
+    {
+        self.add(o.neg())
+    }
+
+    #[total]
+    pub fn mul(self, o: Self) -> Self
+        requires { (self.p ≡ o.p) × (specs.size self + specs.size o ≤ 2 ^ 62) }
+        ensures {
+            specs.Cuts self.p (specs.unlike self.neg o.neg) (specs.times (specs.value self) (specs.value o))
+              (specs.size self + specs.size o + 1024) result
+        }
+    {
+        if self.is_zero() || o.is_zero() {
+            return Self::zero(self.p);
+        }
+        // Schoolbook product of the two significands, 2p limbs.
+        let mut r = [0u64; WIDE];
+        let p = self.p.min(LIMBS);
+        let mut i = p;
+        while i > 0 {
+            i -= 1;
+            add_row(&mut r, &o.m, limb(&self.m, i), i, p);
+        }
+        Self::from_parts(self.neg != o.neg, self.exp + o.exp, &r, self.p)
+    }
+
+    #[total]
+    pub fn mul_small(self, k: u64) -> Self
+        requires { specs.size self ≤ 2 ^ 61 }
+        ensures {
+            specs.Cuts self.p self.neg (specs.times (specs.value self) (specs.nat k)) (specs.size self + 1088) result
+        }
+    {
+        let mut out = [0u64; LIMBS + 1];
+        // `add_row` for a row of zeros.
+        let p = self.p.min(LIMBS);
+        let mut carry = 0;
+        let mut i = p;
+        while i > 0 {
+            let (low, high) = mul_add(k, limb(&self.m, i - 1), 0, carry);
+            put(&mut out, i, low);
+            carry = high;
+            i -= 1;
+        }
+        put(&mut out, 0, carry);
+        Self::from_parts(self.neg, self.exp + 64, &out, self.p)
+    }
+
+    #[total]
+    pub fn div_small(self, k: u64) -> Self
+        requires { specs.size self ≤ 2 ^ 61 }
+        ensures {
+            specs.Gives self.p (64 * self.p - 2) (specs.over (specs.value self) (specs.nat (specs.max k 1))) (specs.size self + 640)
+              result
+        }
+    {
+        let k = k.max(1);
+        let inverse = 0xffff_ffff_ffff_ffff / k;
+        let mut out = [0u64; LIMBS + 2];
+        let mut rem = 0;
+        let mut i = 0;
+        while i < self.p + 2 {
+            let (times, rest) = divide(rem, limb(&self.m, i), k, inverse);
+            put(&mut out, i, times);
+            rem = rest;
+            i += 1;
+        }
+        Self::from_parts(self.neg, self.exp, &out, self.p)
+    }
+
+    #[total]
+    fn lead(&self) -> f64
+        requires { specs.is_zero self.now ≡ false }
+        ensures { specs.IsLead self.now result }
+    {
+        f64::from_bits(1021 * 0x10_0000_0000_0000 + (limb(&self.m, 0) >> 11))
+    }
+
+    #[total]
+    pub fn recip(self) -> Self
+        requires { (specs.is_zero self ≡ false) × (specs.size self ≤ 2 ^ 58) }
+        ensures {
+            specs.Gives self.p (64 * self.p - 4) (specs.over specs.one (specs.value self)) (specs.size self + 8) result
+        }
+    {
+        let p = self.p;
+        let one = Self::from_u64(1, p);
+        let start = Self::from_f64(1.0 / self.lead(), p).with_sign(self.neg);
+        let mut y = start.mul_pow2(-self.exp);
+        let mut good = 52;
+        while good < 64 * p + 4 {
+            y = y.add(y.mul(one.sub(self.mul(y))));
+            good *= 2;
+        }
+        y
+    }
+
+    #[total]
+    pub fn div(self, o: Self) -> Self
+        requires {
+            (self.p ≡ o.p) × (specs.is_zero o ≡ false) × (specs.size self ≤ 2 ^ 58) × (specs.size o ≤ 2 ^ 58)
+        }
+        ensures {
+            specs.Gives self.p (64 * self.p - 5) (specs.over (specs.value self) (specs.value o))
+              (specs.size self + specs.size o + 1032) result
+        }
+    {
+        self.mul(o.recip())
+    }
+
+    #[total]
+    pub fn sqrt(self) -> Self
+        requires { (self.neg ≡ false) × (specs.size self ≤ 2 ^ 58) }
+        ensures { specs.IsRoot self.p (64 * self.p - 5) (specs.value self) (specs.size self + 8) result }
+    {
+        let p = self.p;
+        if self.is_zero() {
+            return self;
+        }
+        let f = self.lead();
+        let e = self.exp;
+        // self = g 2^h with h even.
+        let (g, h) = if e % 2 == 0 { (f, e) } else { (2.0 * f, e - 1) };
+        let one = Self::from_u64(1, p);
+        let mut y = Self::from_f64(1.0 / g.sqrt(), p).mul_pow2(-h / 2);
+        let mut good = 50;
+        while good < 64 * p + 4 {
+            let r = one.sub(self.mul(y).mul(y));
+            y = y.add(y.mul(r).mul_pow2(-1));
+            good *= 2;
+        }
+        self.mul(y)
+    }
+
+    #[total]
+    pub fn to_f64(self) -> f64
+        ensures { specs.Nearest self result }
+    {
+        let size = f64::from_bits(self.size_bits());
+        if self.neg { -size } else { size }
+    }
+
+    #[total]
+    fn size_bits(&self) -> u64
+        ensures { specs.IsSizeOf self.now result }
+    {
+        if self.is_zero() || self.exp < -1074 {
+            // Below 2^-1075: rounds to zero.
+            return 0;
+        }
+        if self.exp > 1024 {
+            return 0x7ff0_0000_0000_0000;
+        }
+        // Bits kept: 53 for a normal result, down to the weight 2^-1074 for a subnormal.
+        let q = (self.exp + 1074).min(53) as u64;
+        let twos = (self.exp + 1021).max(0) as u64;
+        let first = limb(&self.m, 0);
+        let halves = first >> (63 - q);
+        let kept = halves / 2;
+        let below = first % (1 << (63 - q));
+        let up = halves % 2 == 1 && (kept % 2 == 1 || below != 0 || !ends(&self.m));
+        // A carry out of the significand goes into the exponent, and past the top it gives
+        // the bits of infinity.
+        twos * 0x10_0000_0000_0000 + if up { kept + 1 } else { kept }
+    }
+}
+
+#[total]
+pub fn round_ball(v: &Big, c: i64) -> Option<f64>
+    requires { (pos 4 ≤ℤ c) × (specs.size v.now ≤ 2 ^ 58) × (specs.magnitude c ≤ 2 ^ 58) }
+    ensures { specs.Holds v.now (specs.radius v.now c (specs.abs (specs.value v.now))) result }
+{
+    if v.is_zero() {
+        return Some(v.to_f64());
+    }
+    let r = v.with_sign(false).mul_pow2(c - 64 * v.p as i64);
+    let lo = v.sub(r).to_f64();
+    let hi = v.add(r).to_f64();
+    if lo.to_bits() == hi.to_bits() { Some(lo) } else { None }
+}
+
+#[total]
+pub fn round_ball_abs(v: &Big, c: i64) -> Option<f64>
+    requires { (pos 4 ≤ℤ c) × (specs.size v.now ≤ 2 ^ 58) × (specs.magnitude c ≤ 2 ^ 58) }
+    ensures {
+        specs.Holds v.now (specs.radius v.now c (specs.greater (specs.abs (specs.value v.now)) specs.one)) result
+    }
+{
+    let size = if v.exponent() > 0 {
+        v.with_sign(false)
+    } else {
+        Big::from_u64(1, v.p)
+    };
+    let r = size.mul_pow2(c - 64 * v.p as i64);
+    let lo = v.sub(r).to_f64();
+    let hi = v.add(r).to_f64();
+    if lo.to_bits() == hi.to_bits() { Some(lo) } else { None }
+}

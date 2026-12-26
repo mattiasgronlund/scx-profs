@@ -1,0 +1,299 @@
+//! The last phase of `sin`, `cos`, `tan` and the sine in degrees of solidcorex's `fmath`.
+//!
+//! The functions follow `fmath/accurate` of the Rust crate line by line.
+
+use fmath_base::{negligible, one, ziv};
+use fmath_big::Big;
+
+/// `pi/2`, its first 640 bits.
+const PIO2_BIG: (i64, [u64; 10]) = (1, [
+    0xc90fdaa22168c234,
+    0xc4c6628b80dc1cd1,
+    0x29024e088a67cc74,
+    0x020bbea63b139b22,
+    0x514a08798e3404dd,
+    0xef9519b3cd3a431b,
+    0x302b0a6df25f1437,
+    0x4fe1356d6d51c245,
+    0xe485b576625e7ec6,
+    0xf44c42e9a637ed6b,
+]);
+
+/// The bits of `2/pi` after the binary point.
+const TWO_OVER_PI_BITS: [u64; 28] = [
+    0xa2f9836e4e441529,
+    0xfc2757d1f534ddc0,
+    0xdb6295993c439041,
+    0xfe5163abdebbc561,
+    0xb7246e3a424dd2e0,
+    0x06492eea09d1921c,
+    0xfe1deb1cb129a73e,
+    0xe88235f52ebb4484,
+    0xe99c7026b45f7e41,
+    0x3991d639835339f4,
+    0x9c845f8bbdf9283b,
+    0x1ff897ffde05980f,
+    0xef2f118b5a0a6d1f,
+    0x6d367ecf27cb09b7,
+    0x4f463f669e5fea2d,
+    0x7527bac7ebe5f17b,
+    0x3d0739f78a5292ea,
+    0x6bfb5fb11f8d5d08,
+    0x56033046fc7b6bab,
+    0xf0cfbc209af4361d,
+    0xa9e391615ee61b08,
+    0x6599855f14a06840,
+    0x8dffd8804d732731,
+    0x06061556ca73a8c9,
+    0x60e27bc08c6b47c4,
+    0x19c367cddce8092a,
+    0x8359c4768b961ca6,
+    0xddaf44d15719053e,
+];
+
+/// The error constant of every accurate value.
+const C: i64 = 48;
+
+/// The words of the product in [`reduce`]: `p + 3` of them, for up to 8 limbs.
+const WORDS: usize = 11;
+
+#[inline]
+#[total]
+fn limb(s: &[u64], i: usize) -> u64
+    ensures { result ≡ specs.get_or s.now i 0 }
+{
+    if i < s.len() { s[i] } else { 0 }
+}
+
+#[inline]
+#[total]
+fn put(s: &mut [u64], i: usize, w: u64)
+    ensures { s.new ≡ specs.set s.old i w }
+{
+    if i < s.len() {
+        s[i] = w;
+    }
+}
+
+/// Word `i` of 128 zero bits and then the bits of `2/pi = 0.b_1 b_2 ...`.
+#[total]
+fn two_over_pi_word(i: usize) -> u64
+    requires { i ≤ 29 }
+    ensures { result ≡ specs.bits_after (64 * (29 - i)) % 2 ^ 64 }
+{
+    if i < 2 {
+        0
+    } else {
+        limb(&TWO_OVER_PI_BITS, i - 2)
+    }
+}
+
+/// The 64 bits of `2/pi` up to `b_(k - 64)`, that bit lowest. The bits before `b_1` are zeros.
+#[total]
+fn two_over_pi_chunk(k: usize) -> u64
+    requires { k ≤ 1791 }
+    ensures { result ≡ specs.bits_after (1856 - k) % 2 ^ 64 }
+{
+    let (w, off) = (k / 64, k % 64);
+    (two_over_pi_word(w) << off) + ((two_over_pi_word(w + 1) >> 1) >> (63 - off))
+}
+
+/// `mant W` modulo `2^(64 n)` as `n` words, the highest first, where `W` has the bits of `2/pi`
+/// up to `b_(first + 64 n - 128)`.
+#[total]
+fn times_two_over_pi(mant: u64, first: usize, n: usize) -> [u64; WORDS]
+    requires { (1 ≤ n) × (n ≤ 11) × (first ≤ 1040) }
+    ensures { specs.HasProduct mant (specs.bits_after (1920 - (first + 64 * n))) n result }
+{
+    let mut r = [0u64; WORDS];
+    let mut carry = 0;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        let word = two_over_pi_chunk(first + 64 * i);
+        let wide = u128::from(mant) * u128::from(word) + carry;
+        put(&mut r, i, (wide % 0x1_0000_0000_0000_0000) as u64);
+        carry = wide >> 64;
+    }
+    r
+}
+
+/// The number in the first `n` words of `r` is taken from `2^(64 n)`. It must not be zero.
+#[total]
+fn complement(r: &mut [u64; WORDS], n: usize)
+    requires { (n ≤ 11) × specs.HasWords r.old n × (0 < specs.front r.old n) }
+    ensures { specs.HasWords r.new n × (specs.front r.new n + specs.front r.old n ≡ 2 ^ (64 * n)) }
+{
+    let mut carry = 1;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        let wide = 0xffff_ffff_ffff_ffff - u128::from(limb(r, i)) + carry;
+        put(r, i, (wide % 0x1_0000_0000_0000_0000) as u64);
+        carry = wide >> 64;
+    }
+}
+
+/// `(n mod 4, y)` with `a = n pi/2 + y`, `|y| <= pi/4`, for a finite `a >= 0`.
+#[total]
+pub fn reduce(a: f64, p: usize) -> (u32, Big)
+    requires { specs.IsArgument a p }
+    ensures { specs.IsReduced a p result.0 result.1 }
+{
+    if a < 0.78 {
+        return (0, Big::from_f64(a, p));
+    }
+    let bits = a.to_bits();
+    let mant = bits % 0x10_0000_0000_0000 + 0x10_0000_0000_0000;
+    // The exponent field is j + 1022, and the first word ends 48 bits before b_j.
+    let mut r = times_two_over_pi(mant, (bits >> 52) as usize - 1006, p + 3);
+    let top = limb(&r, 0) % 128;
+    put(&mut r, 0, top % 32);
+    // From a half up, the rest is taken from the next quarter turn.
+    let up = top / 16 % 2 == 1;
+    if up {
+        complement(&mut r, p + 3);
+        let first = limb(&r, 0) % 32;
+        put(&mut r, 0, first);
+    }
+    let f = Big::from_parts(up, 59, &r, p);
+    let n = ((top + 16) / 32 % 4) as u32;
+    (n, f.mul(Big::constant(&PIO2_BIG, p)))
+}
+
+/// `sin y` by its series, for `|y| <= pi/4`.
+#[total]
+pub fn sin_series(y: Big, p: usize) -> Big
+    requires { specs.IsAngle y p }
+    ensures { specs.IsSeriesOf (specs.sine_of y) p result }
+{
+    let y2 = y.mul(y);
+    let mut s = y;
+    let mut term = y;
+    let mut k = 1u64;
+    loop {
+        term = term.mul(y2).div_small((2 * k) * (2 * k + 1)).neg();
+        if negligible(&term, &s, p) {
+            return s;
+        }
+        s = s.add(term);
+        k += 1;
+    }
+}
+
+/// `cos y` by its series, for `|y| <= pi/4`.
+#[total]
+pub fn cos_series(y: Big, p: usize) -> Big
+    requires { specs.IsAngle y p }
+    ensures { specs.IsSeriesOf (specs.cosine_of y) p result }
+{
+    let y2 = y.mul(y);
+    let mut c = one(p);
+    let mut term = one(p);
+    let mut k = 1u64;
+    loop {
+        term = term.mul(y2).div_small((2 * k - 1) * (2 * k)).neg();
+        if negligible(&term, &c, p) {
+            return c;
+        }
+        c = c.add(term);
+        k += 1;
+    }
+}
+
+/// `sin(x + quarters pi/2)`, correctly rounded, for a finite nonzero `x`.
+#[total]
+pub fn sin_quadrant(x: f64, quarters: u32) -> f64
+    requires { specs.IsNumber x }
+    ensures { specs.AlmostNearest (specs.turned_sine (specs.val x) quarters) result }
+{
+    ziv(C, |p| sin_big(x, quarters, p))
+}
+
+/// `sin(y + quarters pi/2)`, for `|y| <= pi/4`.
+#[total]
+fn sin_from(y: Big, quarters: u32, p: usize) -> Big
+    requires { specs.IsAngle y p }
+    ensures { specs.IsSeriesOf (specs.quarter_sin (quarters % 4) (specs.real y)) p result }
+{
+    match quarters % 4 {
+        0 => sin_series(y, p),
+        1 => cos_series(y, p),
+        2 => sin_series(y, p).neg(),
+        _ => cos_series(y, p).neg(),
+    }
+}
+
+/// `sin(x + quarters pi/2)` at precision `p`, within the error of [`C`], for a finite `x`.
+#[total]
+fn sin_big(x: f64, quarters: u32, p: usize) -> Big
+    requires { specs.IsFinite x × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.IsNearly (specs.turned_sine (specs.val x) quarters) p result }
+{
+    let (n, y) = reduce(x.abs(), p);
+    if x < 0.0 {
+        // sin(-a + q pi/2) = -sin(a - q pi/2) = -sin(a + (4 - q) pi/2)
+        sin_from(y, n + 4 - quarters % 4, p).neg()
+    } else {
+        sin_from(y, n + quarters % 4, p)
+    }
+}
+
+/// `sin(x + quarters pi/2)` as the sum of three doubles.
+#[total]
+pub fn sin_quadrant_terms(x: f64, quarters: u32) -> [f64; 3]
+    requires { specs.IsFinite x }
+    ensures { specs.AreTerms (specs.turned_sine (specs.val x) quarters) result }
+{
+    let all = sin_big(x, quarters, 4);
+    let first = all.to_f64();
+    let rest = all.sub(Big::from_f64(first, 4));
+    let second = rest.to_f64();
+    let last = rest.sub(Big::from_f64(second, 4));
+    [first, second, last.to_f64()]
+}
+
+/// `sin(a + quarters 90 deg)` for `a = 90 n + r` degrees, correctly rounded: `r` a nonzero
+/// double with `|r| <= 45`, `n` its quadrant.
+#[total]
+pub fn sin_quadrant_deg(n: u32, r: f64, quarters: u32) -> f64
+    requires { specs.AreDegrees r }
+    ensures { specs.AlmostNearest (specs.sine_of_degrees n (specs.val r) quarters) result }
+{
+    ziv(C, |p| sin_deg_big(n % 4 + quarters % 4, r, p))
+}
+
+/// `sin(r deg + quarters pi/2)` at precision `p`.
+#[total]
+fn sin_deg_big(quarters: u32, r: f64, p: usize) -> Big
+    requires { specs.AreDegrees r × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.IsNearly (specs.quarter_sin (quarters % 4) (specs.radians (specs.val r))) p result }
+{
+    let y = Big::from_f64(r, p).mul(Big::constant(&PIO2_BIG, p).div_small(90));
+    sin_from(y, quarters, p)
+}
+
+/// `tan x`, correctly rounded, for a finite nonzero `x`.
+#[total]
+pub fn tan(x: f64) -> f64
+    requires { specs.IsNumber x }
+    ensures { specs.AlmostNearest (specs.tan (specs.val x)) result }
+{
+    ziv(C, |p| tan_big(x, p))
+}
+
+/// `tan x` at precision `p`, within the error of [`C`], for a finite nonzero `x`.
+#[total]
+fn tan_big(x: f64, p: usize) -> Big
+    requires { specs.IsNumber x × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.IsNearly (specs.tan (specs.val x)) p result }
+{
+    let (n, y) = reduce(x.abs(), p);
+    let (s, c) = (sin_series(y, p), cos_series(y, p));
+    let v = if n % 2 == 0 {
+        s.div(c)
+    } else {
+        c.div(s).neg()
+    };
+    if x < 0.0 { v.neg() } else { v }
+}

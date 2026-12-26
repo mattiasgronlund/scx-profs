@@ -1,0 +1,166 @@
+-- What each operation promises.
+from Prim.Native.Nat use max, min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌/◌
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.fmath_big.specs.Value use fraction, front, power
+from Rattle.fmath_big.types use Big
+from RattleFloats.Ieee use Float, binary64, fin, of_bits
+from RattleFloats.Rounds use bit, round_rat
+from RattleFloats.Value use IsFinite, signed, val
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌-ℤ◌, ◌<ℤ◌
+from native.Bool use eqb
+from native.List use get_or, length
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌//◌
+from std.Bool use Bool, cond, false, not, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The rational that a `Big` is: 0.m * 2 ^ exp, with its sign.
+abbrev pub value : Big → ℚ
+value x = signed x.neg (fraction x.m 8 x.exp)
+
+abbrev pub is_zero : Big → Bool
+is_zero x = eqb (get_or x.m 0 0) 0
+
+abbrev pub is_neg : Big → Bool
+is_neg x = cond x.neg (not (is_zero x)) false
+
+-- The size of the exponent. Each operation says how much it grows, so that no `i64` overflows.
+abbrev pub size : Big → ℕ
+size x = magnitude x.exp
+
+-- The limbs that a number has if one asks for p.
+abbrev pub limbs_of : ℕ → ℕ
+limbs_of p = max 1 (min p 8)
+
+-- x is q to within a part in 2 ^ k. So x is 0 if q is.
+abbrev pub Near : (k : ℕ) (q x : ℚ) → Type 0
+Near k q x = Q.◌≤◌ (abs (Q.◌-◌ x q)) (Q.◌*◌ (bit k) (abs q))
+
+-- p limbs hold q exactly.
+abbrev pub Fits : (p : ℕ) → ℚ → Type 0
+Fits p q = (j : ℕ) × (e : ℤ) × (j < 2 ^ (64 * p)) × (abs q ≡ Q.◌*◌ (nat j) (power e))
+
+-- x is q, cut to p limbs toward zero.
+pub record Cut (p : ℕ) (q x : ℚ) : Type 0 where
+  pub near : Near (64 * p - 1) q x
+  pub toward : Q.◌≤◌ (abs x) (abs q)
+  pub exact : Fits p q → x ≡ q
+
+pub record IsZero (r : Big) (p : ℕ) : Type 0 where
+  pub limbs : r.p ≡ limbs_of p
+  pub neg : r.neg ≡ false
+  pub zero : is_zero r ≡ true
+  pub is : value r ≡ 𝟘
+
+-- r is q, cut to p limbs. A zero that an operation makes has no sign.
+pub record Cuts (p : ℕ) (neg : Bool) (q : ℚ) (most : ℕ) (r : Big) : Type 0 where
+  pub limbs : r.p ≡ p
+  pub cut : Cut p q (value r)
+  pub sign : r.neg ≡ cond neg (not (is_zero r)) false
+  pub grows : size r ≤ most
+
+pub record Signed (neg : Bool) (x r : Big) : Type 0 where
+  pub sign : r.neg ≡ neg
+  pub exp : r.exp ≡ x.exp
+  pub m : r.m ≡ x.m
+  pub p : r.p ≡ x.p
+
+pub record Moved (x : Big) (k : ℤ) (r : Big) : Type 0 where
+  pub limbs : r.p ≡ x.p
+  pub is : value r ≡ Q.◌*◌ (value x) (power k)
+  pub sign : r.neg ≡ x.neg
+  pub zero : is_zero r ≡ is_zero x
+  pub grows : size r ≤ size x + magnitude k
+
+-- r is q to within a part in 2 ^ k.
+pub record Gives (p k : ℕ) (q : ℚ) (most : ℕ) (r : Big) : Type 0 where
+  pub limbs : r.p ≡ p
+  pub near : Near k q (value r)
+  pub sign : is_zero r ≡ true → r.neg ≡ false
+  pub grows : size r ≤ most
+
+-- r is q, the sum of x and another number. A sum that is 0 is +0, unless both numbers are 0: then it has the sign of x.
+pub record Sums (x : Big) (q : ℚ) (most : ℕ) (r : Big) : Type 0 where
+  pub limbs : r.p ≡ x.p
+  pub near : Near (64 * x.p - 2) q (value r)
+  pub sign : is_zero r ≡ true → r.neg ≡ cond (is_zero x) x.neg false
+  pub grows : size r ≤ most
+
+-- r * r is x to within a part in 2 ^ k.
+pub record IsRoot (p k : ℕ) (x : ℚ) (most : ℕ) (r : Big) : Type 0 where
+  pub limbs : r.p ≡ p
+  pub sign : r.neg ≡ false
+  pub near : Near k x (Q.◌*◌ (value r) (value r))
+  pub grows : size r ≤ most
+
+-- r is the double nearest to x. A zero keeps its sign, and so -0 is not the rounding of 0.
+pub record Nearest (x : Big) (r : Float) : Type 0 where
+  pub zero : is_zero x ≡ true → r ≡ fin x.neg 0 (pos 0)
+  pub rounds : is_zero x ≡ false → r ≡ round_rat binary64 (value x)
+
+-- Two numbers around the interval of that radius about x both round to r. So each real in it does: `Balls.rounds`.
+pub record Ball (x : Big) (radius : ℚ) (r : Float) : Type 0 where
+  pub low : ℚ
+  pub high : ℚ
+  pub below : Q.◌≤◌ low (Q.◌-◌ (value x) radius)
+  pub above : Q.◌≤◌ (Q.◌+◌ (value x) radius) high
+  pub at_low : round_rat binary64 low ≡ r
+  pub at_high : round_rat binary64 high ≡ r
+
+-- What a test says of its result. It says nothing of an x that is -0.
+abbrev pub Holds : (x : Big) (radius : ℚ) → Option Float → Type 0
+Holds x radius none = Unit
+Holds x radius (some r) = (is_zero x ≡ true → x.neg ≡ false) → Ball x radius r
+
+-- ---- Integers and signs
+
+abbrev pub whole : ℤ → ℚ
+whole (pos n) = nat n
+whole (negsuc n) = neg (nat (suc n))
+
+abbrev pub is_below_zero : ℤ → Bool
+is_below_zero (pos n) = false
+is_below_zero (negsuc n) = true
+
+abbrev pub unlike : Bool → Bool → Bool
+unlike false b = b
+unlike true b = not b
+
+-- ---- Sizes
+
+-- |x| < |y| and |x| ≤ |y|, as the code sees them.
+abbrev pub Less : Big → Big → Type 0
+Less x y =
+    (is_zero y ≡ false)
+    × (is_zero x ≡ false → (x.exp <ℤ y.exp) ⊎ ((x.exp ≡ y.exp) × (front x.m 8 < front y.m 8)))
+
+abbrev pub AtMost : Big → Big → Type 0
+AtMost x y =
+    is_zero x ≡ false
+    → (is_zero y ≡ false) × ((x.exp <ℤ y.exp) ⊎ ((x.exp ≡ y.exp) × (front x.m 8 ≤ front y.m 8)))
+
+pub record IsSmaller (x y : Big) (r : Bool) : Type 0 where
+  pub smaller : r ≡ true → Less x y
+  pub other : r ≡ false → AtMost y x
+
+abbrev pub Compares : Big → Big → Ordering → Type 0
+Compares x y Ordering.Less = Q.◌<◌ (abs (value x)) (abs (value y))
+Compares x y Ordering.Equal = abs (value x) ≡ abs (value y)
+Compares x y Ordering.Greater = Q.◌<◌ (abs (value y)) (abs (value x))
+
+-- The bits are those of the double nearest to |x|.
+pub record IsSizeOf (x : Big) (bits : ℕ) : Type 0 where
+  pub zero : is_zero x ≡ true → bits ≡ 0
+  pub rounds : is_zero x ≡ false → of_bits binary64 bits ≡ round_rat binary64 (abs (value x))
+
+-- The first 53 bits of the significand, as a number from 1/2 up to 1.
+pub record IsLead (x : Big) (r : Float) : Type 0 where
+  pub finite : IsFinite r
+  pub is : val r ≡ (get_or x.m 0 0 / 2 ^ 11) // (2 ^ 53)
+
+-- 2 ^ (c - 1 - 64 p) times s.
+abbrev pub radius : Big → ℤ → ℚ → ℚ
+radius x c s = Q.◌*◌ s (power (c -ℤ pos (1 + 64 * x.p)))

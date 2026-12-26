@@ -1,0 +1,110 @@
+-- The words that `turns` multiplies are the digits of 2 / π that count, and how `payne_hanek` cuts the product.
+-- After `Reduce/Window.antt` of Rattle's `core` (https://github.com/anthropics/rattle, commit 3237c149).
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.fmath_series.specs.Reduction as Digits
+use Rattle.fmath_trig_rare.specs.Model as M
+from RattleFloats.Tracking use tests
+from native.Bits use bit_and-two-pow-sub-one, bit_or_comm, mul-two-pow-bit_or
+from native.Bool use eqb, ltb
+from native.Decide use dec_le
+from native.Nat use mul-add, mul-le-mul, mul_assoc
+use reals.Rational.Dec as Dec
+from reals.Rational.Dec use T
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+all_from : (ℕ → Bool) → (start count : ℕ) → Bool
+all_from f i zero = true
+all_from f i (suc n) = f i && all_from f (suc i) n
+
+all_from_lem : (f : ℕ → Bool) (i n k : ℕ) → T (all_from f i n) → i ≤ k → k < i + n → T (f k)
+unfolding all_from
+all_from_lem f i zero k _ lo hi = absurd (omega only (lo, hi))
+all_from_lem f i (suc n) k t lo hi = elim (dec_le (suc i) k) [
+  | yes e ↦ all_from_lem f (suc i) n k (Dec.and_right _ _ t) e (omega only hi)
+  | no e ↦ subst (λ (j : ℕ). T (f j)) {x = i} (omega only (lo, e)) (Dec.and_left _ _ t)
+]
+
+abbrev pub piece : (start i : ℕ) → ℕ
+piece start i = M.window (start / 64 + i) (start % 64)
+
+abbrev joined : ℕ → ℕ
+joined j = piece (j + 9) 0 * 2 ^ 128 + piece (j + 9) 1 * 2 ^ 64 + piece (j + 9) 2
+
+abbrev test : ℕ → Bool
+test j =
+    Dec.eqb (joined j) (Digits.window j 137)
+    && (ltb (piece (j + 9) 0) (2 ^ 64) && (ltb (piece (j + 9) 1) (2 ^ 64) && ltb (piece (j + 9) 2) (2 ^ 64)))
+
+all_joined : T (all_from test 0 1025)
+unfolding all_from M.window tests
+all_joined = tt
+
+pub record Pieces (j : ℕ) : Type 0 where
+  pub sum : piece (j + 9) 0 * 2 ^ 128 + piece (j + 9) 1 * 2 ^ 64 + piece (j + 9) 2 ≡ Digits.window j 137
+  pub short : (piece (j + 9) 0 < 2 ^ 64) × (piece (j + 9) 1 < 2 ^ 64) × (piece (j + 9) 2 < 2 ^ 64)
+
+pub significand_is : (k n : ℕ)
+    → 2 ^ 52 ≤ n
+    → n < 2 ^ 53
+    → M.significand (k * 2 ^ 52 + n) ≡ n
+significand_is k n lo hi =
+    let low : bit_and (k * 2 ^ 52 + n) 0xfffffffffffff ≡ n - 2 ^ 52 =
+      bit_and-two-pow-sub-one 52 _ ∙ omega in
+    rw low (bit_or_comm _ _ ∙ mul-two-pow-bit_or 52 1 (n - 2 ^ 52) omega ∙ omega)
+
+pub pieces : (j : ℕ) → j ≤ 1024 → Pieces j
+pieces j few =
+    let t = all_from_lem test 0 1025 j all_joined omega omega in
+    let r = Dec.and_right _ _ t in
+    let s = Dec.and_right _ _ r in
+    record {
+      sum = Dec.eqb→eq _ _ (Dec.and_left _ _ t);
+      short = (Dec.ltb→lt _ _ (Dec.and_left _ _ r), Dec.ltb→lt _ _ (Dec.and_left _ _ s), Dec.ltb→lt _ _ (Dec.and_right _ _ s));
+    }
+
+-- ---- The product, by words
+carried : (a b c : ℕ)
+    → a * 2 ^ 128 + b * 2 ^ 64 + c
+      ≡ (a + (b + c / 2 ^ 64) / 2 ^ 64) / 2 ^ 64 * 2 ^ 192
+        + ((a + (b + c / 2 ^ 64) / 2 ^ 64) % 2 ^ 64 * 2 ^ 128 + (b + c / 2 ^ 64) % 2 ^ 64 * 2 ^ 64 + c % 2 ^ 64)
+carried a b c = omega
+
+spread :
+    (m a b c : ℕ) → m * (a * 2 ^ 128 + b * 2 ^ 64 + c) ≡ m * a * 2 ^ 128 + m * b * 2 ^ 64 + m * c
+spread m a b c = rw (mul-add, mul-add, ← mul_assoc, ← mul_assoc) refl
+
+-- The three words of the code are the last 192 bits of the product.
+pub words : (m j : ℕ) → j ≤ 1024
+    → (q : ℕ)
+      × (m * Digits.window j 137
+        ≡ q * 2 ^ 192
+          + ((M.turns m (j + 9)).0 * 2 ^ 128 + (M.turns m (j + 9)).1 * 2 ^ 64 + (M.turns m (j + 9)).2))
+unfolding M.turns
+words m j few =
+    let it = pieces j few in
+    (M.high_product m (j + 9) / 2 ^ 64,
+      ap (λ (w : ℕ). m * w) (sym it.sum) ∙ spread m _ _ _
+        ∙ subst (λ (w : ℕ). m * M.window w ((j + 9) % 64) * 2 ^ 128 + m * piece (j + 9) 1 * 2 ^ 64 + m * piece (j + 9) 2
+            ≡ M.high_product m (j + 9) / 2 ^ 64 * 2 ^ 192
+              + (M.high_product m (j + 9) % 2 ^ 64 * 2 ^ 128 + M.middle_product m (j + 9) % 2 ^ 64 * 2 ^ 64
+                + M.low_product m (j + 9) % 2 ^ 64))
+          {x = (j + 9) / 64} {y = (j + 9) / 64 + 0} omega (carried _ _ _))
+
+pub words_small : (m start : ℕ)
+    → ((M.turns m start).0 < 2 ^ 64) × ((M.turns m start).1 < 2 ^ 64) × ((M.turns m start).2 < 2 ^ 64)
+unfolding M.turns
+words_small m start = (omega, omega, omega)
+
+-- ---- The nearest whole number of quarters, and the three parts of the fraction
+-- 2 ^ 190 times the number of quarters is 2 ^ 192 q and these three words.
+pub cut : (q r2 r1 r0 : ℕ) → r2 < 2 ^ 64 → r1 < 2 ^ 64 → r0 < 2 ^ 64
+    → let moved = M.moved_by r2 in
+      let count = 4 * (q + (r2 + 2 ^ 61) / 2 ^ 64) + moved / 2 ^ 62 in
+      (q * 2 ^ 192 + (r2 * 2 ^ 128 + r1 * 2 ^ 64 + r0) + 2 ^ 189
+          ≡ count * 2 ^ 190 + M.part_a moved * 2 ^ 147 + M.part_b moved r1 * 2 ^ 104 + M.part_c r1 r0 * 2 ^ 62 + r0 % 2 ^ 62)
+        × (count % 4 ≡ moved / 2 ^ 62)
+        × (M.part_a moved < 2 ^ 43 × M.part_b moved r1 < 2 ^ 43 × M.part_c r1 r0 < 2 ^ 42)
+cut q r2 r1 r0 h2 h1 h0 = (omega, omega, (omega, omega, omega))

@@ -1,0 +1,204 @@
+//! `cbrt` and `hypot` of solidcorex's `fmath`, with proofs that they are correctly rounded.
+//!
+//! The functions follow `crates/scx-num/src/fmath/root.rs` line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+mod exact_root;
+
+use core::num::MaybeNan;
+
+type Real = MaybeNan<f64>;
+
+const LEAST: Real = MaybeNan::new(f64::from_bits(0x2dd0_0000_0000_0000));
+const MOST: Real = MaybeNan::new(f64::from_bits(0x71f0_0000_0000_0000));
+const RAISE: Real = MaybeNan::new(f64::from_bits(0x7830_0000_0000_0000));
+const LOWER: Real = MaybeNan::new(f64::from_bits(0x07b0_0000_0000_0000));
+const ROOT_OF_RAISE: Real = MaybeNan::new(f64::from_bits(0x52b0_0000_0000_0000));
+const ROOT_OF_LOWER: Real = MaybeNan::new(f64::from_bits(0x2d30_0000_0000_0000));
+const GAP: Real = MaybeNan::new(f64::from_bits(0x3f08_0000_0000_0000));
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_0204_0000_0000));
+const SHORTEST: Real = MaybeNan::new(f64::from_bits(0x3a50_0000_0000_0000));
+const LONGEST: Real = MaybeNan::new(f64::from_bits(0x52b0_0000_0000_0000));
+const UP: Real = MaybeNan::new(f64::from_bits(0x6570_0000_0000_0000));
+const DOWN: Real = MaybeNan::new(f64::from_bits(0x1a70_0000_0000_0000));
+/// A fit to the cube root on `[1, 2]`.
+const START_0: Real = MaybeNan::new(f64::from_bits(0x3fe0_4bc2_bde4_93ac));
+const START_1: Real = MaybeNan::new(f64::from_bits(0x3fe6_c697_f834_532e));
+const START_2: Real = MaybeNan::new(f64::from_bits(0x3fd2_d024_eeec_ba98));
+const START_3: Real = MaybeNan::new(f64::from_bits(0x3fb5_44aa_ec5e_481d));
+const START_4: Real = MaybeNan::new(f64::from_bits(0x3f84_b077_fcd0_8b7f));
+/// `1/3`, `2/9`, `14/81` and `35/243`.
+const THIRD: Real = MaybeNan::new(f64::from_bits(0x3fd5_5555_5555_5555));
+const TWO_NINTHS: Real = MaybeNan::new(f64::from_bits(0x3fcc_71c7_1c71_c71c));
+const SERIES_2: Real = MaybeNan::new(f64::from_bits(0x3fc6_1f9a_dd3c_0ca4));
+const SERIES_3: Real = MaybeNan::new(f64::from_bits(0x3fc2_6fab_b85c_b534));
+const HALF: Real = 0.5;
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+#[total]
+#[inline]
+fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+/// A start for the cube root. The proof uses nothing about it.
+#[total]
+#[inline]
+fn cube_start(a: Real) -> Real {
+    let bits = a.to_bits();
+    let field = bits >> 52;
+    let part = match field % 3 {
+        0 => 0x2aa0_0000_0000_0000,
+        1 => 0x2aa4_28a2_f98d_728b,
+        _ => 0x2aa9_65fe_a53d_6e3d,
+    };
+    let scale = Real::new(f64::from_bits(part + ((field / 3) << 52)));
+    let z = Real::new(f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000));
+    let low = START_0 + z * START_1;
+    let high = START_3 - z * START_4;
+    (low + (z * z) * (z * high - START_2)) * scale
+}
+
+/// The cube root as `(h, l)`, within `2^-65` of it relative where the third number, `y^3 - a`,
+/// is small for the start `y`.
+#[total]
+#[inline]
+fn cube_root(a: Real) -> (Real, Real, Real)
+    ensures { specs.IsCubeRoot a result }
+{
+    let y = cube_start(a);
+    let share = ONE / a;
+    let y2 = y * y;
+    let y3 = y2 * y;
+    let rest = two_prod_err(y2, y, y3) + two_prod_err(y, y, y2) * y;
+    let d = y3 - a;
+    let g = (d + rest) * share;
+    let first = g * TWO_NINTHS - THIRD;
+    let second = SERIES_2 - g * SERIES_3;
+    let series = first - (g * g) * second;
+    let (h, l) = fast_two_sum(y, (y * g) * series);
+    (h, l, d)
+}
+
+/// The cube root, the nearest `f64` for all arguments.
+#[total]
+#[inline]
+pub fn cbrt(x: f64) -> f64
+    ensures { specs.elementary.Nearest64 (specs.elementary.cbrt x) result }
+{
+    let a = Real::new(x).abs();
+    if LEAST <= a && a <= MOST {
+        let (h, l, d) = cube_root(a);
+        if d.abs() <= a * GAP && h + l * CLEAR == h {
+            return f64::from_bits(h.copysign(x).to_bits());
+        }
+    }
+    cbrt_rare(x)
+}
+
+/// [`cbrt`] by the exact search.
+#[total]
+#[inline(never)]
+fn cbrt_rare(x: f64) -> f64
+    ensures { specs.elementary.Nearest64 (specs.elementary.cbrt x) result }
+{
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    let a = Real::new(x).abs();
+    if a == ZERO || a == INFINITY {
+        return x;
+    }
+    let (scale, back) = if a > MOST {
+        (LOWER, ROOT_OF_RAISE)
+    } else if a < LEAST {
+        (RAISE, ROOT_OF_LOWER)
+    } else {
+        (ONE, ONE)
+    };
+    let (h, _, _) = cube_root(a * scale);
+    let guess = (h * back).to_bits();
+    f64::from_bits(exact_root::cube(a.to_bits() * 2, guess)).copysign(x)
+}
+
+/// `sqrt(long^2 + short^2)` as `(h, l)`, within `2^-66` of it relative.
+#[total]
+#[inline]
+fn diagonal(long: Real, short: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.diagonal long short }
+{
+    let a = long * long;
+    let b = short * short;
+    let ae = two_prod_err(long, long, a);
+    let be = two_prod_err(short, short, b);
+    let (s, e) = fast_two_sum(a, b);
+    let root = s.sqrt();
+    let p = root * root;
+    let left = (s - p) - two_prod_err(root, root, p);
+    let rest = left + (e + ae + be);
+    fast_two_sum(root, rest * (HALF / root))
+}
+
+/// `sqrt(x^2 + y^2)`, the nearest `f64` for all arguments.
+#[total]
+#[inline]
+pub fn hypot(x: f64, y: f64) -> f64
+    ensures { specs.elementary.Nearest64 (specs.elementary.hypot x y) result }
+{
+    let (a, b) = (Real::new(x).abs(), Real::new(y).abs());
+    let (long, short) = if a > b { (a, b) } else { (b, a) };
+    if SHORTEST <= long && long <= LONGEST {
+        let (h, l) = diagonal(long, short);
+        if h + l * CLEAR == h {
+            return f64::from_bits(h.to_bits());
+        }
+    }
+    hypot_rare(a, b)
+}
+
+/// [`hypot`] of the sizes `a` and `b`, by the exact search.
+#[total]
+#[inline(never)]
+fn hypot_rare(a: Real, b: Real) -> f64
+    requires { specs.IsSize a × specs.IsSize b }
+    ensures { specs.elementary.Nearest64 (specs.elementary.hypot a b) result }
+{
+    if a == INFINITY || b == INFINITY {
+        return f64::INFINITY;
+    }
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
+    let (long, short) = if a > b { (a, b) } else { (b, a) };
+    if long == ZERO {
+        return 0.0;
+    }
+    let (up, down) = if long > LONGEST {
+        (DOWN, UP)
+    } else if long < SHORTEST {
+        (UP, DOWN)
+    } else {
+        (ONE, ONE)
+    };
+    let (h, _) = diagonal(long * up, short * up);
+    let guess = (h * down).to_bits();
+    f64::from_bits(exact_root::diagonal(
+        long.to_bits() * 2,
+        short.to_bits() * 2,
+        guess,
+    ))
+}

@@ -1,0 +1,78 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds the float nearest to the size of `ln(x) / ln(base)`, by comparing a power of the base with `x`.
+//! The two loops follow `refined/search.rt` of Rattle's `core` (commit 3237c149).
+
+use super::compare::power;
+
+/// The marks of 1, 2^-63 and 2^63.
+const ONE: u64 = 0x7fe0_0000_0000_0000;
+const NARROW: u64 = 0x7800_0000_0000_0000;
+const STEEP: u64 = 0x87c0_0000_0000_0000;
+
+const INFINITE: u64 = 0x7ff0_0000_0000_0000;
+
+/// The bits of the nearest float, from the marks of `x` and of the base. A poor guess only costs time.
+#[total]
+pub(super) fn nearest(x: u64, base: u64, guess: u64) -> u64
+    requires { specs.search.HasLogarithm x × specs.search.HasLogarithm base }
+    ensures { specs.refined.IsFound false (specs.search.size x base) result }
+{
+    let mut bits = guess.min(INFINITE);
+    while bits < INFINITE && rounds_above(x, base, bits) {
+        bits += 1;
+    }
+    while bits > 0 && !rounds_above(x, base, bits - 1) {
+        bits -= 1;
+    }
+    bits
+}
+
+#[total]
+fn rounds_above(x: u64, base: u64, bits: u64) -> bool
+    requires { (specs.search.HasLogarithm x × specs.search.HasLogarithm base) × (bits < 0x7ff0000000000000) }
+    ensures { specs.refined.IsPast false result (specs.search.size x base) bits }
+{
+    let tie = bits * 2 + 1;
+    match exceeds(x, base, tie) {
+        Some(it) => it,
+        None => bits % 2 == 1,
+    }
+}
+
+/// Whether the size is above the mark. It may be `None` if they agree to 1,000 bits.
+#[total]
+fn exceeds(x: u64, base: u64, mark: u64) -> Option<bool>
+    requires { (specs.search.HasLogarithm x × specs.search.HasLogarithm base) × specs.marks.IsPositive mark }
+    ensures { specs.refined.Places 64 (specs.search.size x base) mark result }
+{
+    if mark < NARROW {
+        return Some(true);
+    }
+    if STEEP <= mark {
+        return Some(false);
+    }
+    if let Some(it) = compare::<2>(x, base, mark) {
+        return Some(it);
+    }
+    if let Some(it) = compare::<4>(x, base, mark) {
+        return Some(it);
+    }
+    compare::<64>(x, base, mark)
+}
+
+/// It compares `base^mark` or `base^-mark` with `x`.
+#[total]
+fn compare<const N: usize>(x: u64, base: u64, mark: u64) -> Option<bool>
+    requires count { specs.fractions.IsCount N }
+    requires marks { specs.search.HasLogarithm x × specs.search.HasLogarithm base }
+    requires reach { (0x7800000000000000 ≤ mark) × (mark < 0x87c0000000000000) }
+    ensures { specs.refined.Places N (specs.search.size x base) mark result }
+{
+    let is_negative = (x < ONE) != (base < ONE);
+    match power::<N>(base, is_negative, mark, x) {
+        Some(it) => Some(it == (x < ONE)),
+        None => None,
+    }
+}

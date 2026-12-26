@@ -1,0 +1,258 @@
+-- The loops that move limbs by bits.
+from RattleGenerated.Prelude use ThisTarget
+mod Moves ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fmath_big.crate.proofs.Fronts use front-set, front-step, front-zero, front_below, front_from, front_none, front_rest,
+    front_same, front_small, limbs-set, weight-add, weight-pos, weight-suc
+from Rattle.fmath_big.specs.Value use AddsRow, AreLimbs, IsShifted, front
+from native.List use get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, length, length-replicate, replicate, set
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mod-mul-mod, mul-add-mod_self_left, mul-le-mul_right, mul-lt-mul_of_pos_right, ne_of_gt, pow-add
+from native.Decide use dec_le
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 2^64 = 2^a * 2^b
+pub two_parts : (a b : ℕ) → a + b ≡ 64 → 2 ^ a * 2 ^ b ≡ 2 ^ 64
+two_parts a b e = rw (← pow-add 2 a b, e) refl
+
+pub pow-pos : (n : ℕ) → 1 ≤ 2 ^ n
+pow-pos zero = omega only
+pow-pos (suc n) = omega only (pow-pos n, pow-add 2 n 1, ap (λ it. 2 ^ it) {x = suc n} {y = n + 1} (omega only))
+
+-- The limbs of m that went in are those before limb j. The bits that they still give are in `low`.
+pub record IsMoving (m y : List ℕ) (p q r low j : ℕ) : Type 0 where
+  pub fit : AreLimbs y
+  pub inside : j ≤ p + 1
+  pub within : q + j + 1 ≤ 18
+  pub after : (k : ℕ) → q + j + 1 ≤ k → get_or y k 0 ≡ 0
+  pub small : low + 2 ^ (64 - r) ≤ 2 ^ 64
+  pub sum : front y (q + j + 1) * 2 ^ 64 + low ≡ front m j * 2 ^ (64 - r)
+
+pub moving_starts : (m y : List ℕ) (p q r : ℕ) → ((k : ℕ) → get_or y k 0 ≡ 0) → q ≤ 16 → r < 64
+    → IsMoving m y p q r 0 0
+moving_starts m y p q r none few bits = record {
+  fit = λ i. omega only (none i);
+  inside = omega only;
+  within = omega only few;
+  after = λ k _. none k;
+  small = omega only (two_parts r (64 - r) (omega only bits), mul-le-mul_right (2 ^ (64 - r)) (pow-pos r));
+  sum = omega only (front_none y (q + 0 + 1) (λ j _. none j), ap (λ it. it * 2 ^ (64 - r)) (front-zero m));
+}
+
+pub moving_goes_on : (m y : List ℕ) (p q r low j w next : ℕ)
+    → length y ≡ 18 → j ≤ p → q + j + 1 < 18 → r < 64
+    → w ≡ get_or m j 0 → w < 2 ^ 64
+    → next ≡ w % 2 ^ r * 2 ^ (64 - r)
+    → IsMoving m y p q r low j
+    → (low + w / 2 ^ r < 2 ^ 64) × IsMoving m (set y (q + j + 1) (low + w / 2 ^ r)) p q r next (j + 1)
+moving_goes_on m y p q r low j w next long inside within bits is small nexts it =
+    let parts = two_parts r (64 - r) (omega only bits) in
+    let divided = div-add-mod w (2 ^ r) in
+    let lower : w / 2 ^ r < 2 ^ (64 - r) = div-lt w parts small in
+    let fits : low + w / 2 ^ r < 2 ^ 64 = omega only (it.small, lower) in
+    let there : q + j + 1 < length y = omega only (long, within) in
+    let past : q + (j + 1) + 1 ≡ q + j + 1 + 1 = omega only in
+    let rest : w % 2 ^ r + 1 ≤ 2 ^ r = omega only (mod-lt w (pow-pos r)) in
+    (fits, record {
+      fit = limbs-set y (q + j + 1) (low + w / 2 ^ r) there it.fit fits;
+      inside = omega only inside;
+      within = omega only within;
+      after = λ k l. get_or-set-ne y (q + j + 1) k (low + w / 2 ^ r) 0 (omega only l) ∙ it.after k (omega only l);
+      small = omega only (nexts, mul-le-mul_right (2 ^ (64 - r)) rest, parts);
+      sum = rw past (omega only (it.sum, nexts,
+        front-set y (q + j + 1) (low + w / 2 ^ r) 0 {n = q + j + 1 + 1} there (omega only),
+        front-step y {i = q + j + 1} {j = q + j + 1 + 1} refl, it.after (q + j + 1) (omega only),
+        ap (λ it. it * 2 ^ (64 - r)) (front-step m {i = j} {j = j + 1} refl),
+        ap (λ it. it * 2 ^ (64 - r)) is,
+        ap (λ it. it * 2 ^ (64 - r)) divided,
+        ap (λ it. w / 2 ^ r * it) parts));
+    })
+  where
+    div-lt : (w : ℕ) → 2 ^ r * 2 ^ (64 - r) ≡ 2 ^ 64 → w < 2 ^ 64 → w / 2 ^ r < 2 ^ (64 - r)
+    div-lt w parts small = (div-lt_iff_lt-mul {k = 2 ^ r} (pow-pos r)).1 (omega only (small, parts))
+
+pub moving_ends : (m y : List ℕ) (p q r d low j : ℕ)
+    → r < 64 → d ≡ 64 * q + r → p ≤ 8
+    → ((k : ℕ) → p ≤ k → get_or m k 0 ≡ 0) → AreLimbs m
+    → (j ≤ p → 18 ≤ q + j + 1)
+    → IsMoving m y p q r low j
+    → IsShifted m y d
+moving_ends m y p q r d low j bits is most none fitm way it = split_on
+  where
+    s : ℕ
+    s = 17 - (q + j)
+    Low : ℕ
+    Low = 2 ^ (64 * s) * 2 ^ (64 * q) * 2 ^ r
+    parts : 2 ^ r * 2 ^ (64 - r) ≡ 2 ^ 64
+    parts = two_parts r (64 - r) (omega only bits)
+    split : 2 ^ d ≡ 2 ^ (64 * q) * 2 ^ r
+    split = rw (is, pow-add 2 (64 * q) r) refl
+    top : front m 9 ≡ front m 8 * 2 ^ 64
+    top = omega only (front-step m {i = 8} {j = 9} refl, none 8 most)
+    small : j ≤ 9
+    small = omega only (it.inside, most)
+    room : q + j + s ≡ 17
+    room = omega only it.within
+    rests : front y 18 ≡ front y (q + j + 1) * 2 ^ (64 * s)
+    rests =
+        let e : q + j + 1 + s ≡ 18 = omega only room in
+        rw (ap (front y) (sym e)) (front_rest y (q + j + 1) s λ k a _. it.after k a)
+    weights : 2 ^ (64 * (9 - j)) * 2 ^ 576 ≡ 2 ^ (64 * q) * 2 ^ (64 * s) * 2 ^ 64
+    weights =
+        let e : 9 - j + 9 ≡ q + s + 1 = omega only (room, small) in
+        omega only (weight-add (9 - j) 9, weight-add (q + s) 1, weight-add q s,
+          ap (λ n. 2 ^ (64 * n)) e, ap (λ it. it * 2 ^ 64) (weight-add q s))
+    nine : j + (9 - j) ≡ 9
+    nine = omega only small
+    whole : p < j → front y 18 * 2 ^ d ≡ front m 8 * 2 ^ 576
+    whole past =
+        let last : front m j ≡ front m p * 2 ^ 64 =
+          omega only (front-step m {i = p} {j = j} (omega only (past, it.inside)), none p (omega only)) in
+        let gone : low ≡ 0 = omega only (it.sum, it.small, pow-pos (64 - r), ap (λ n. n * 2 ^ (64 - r)) last) in
+        let nines : front m j * 2 ^ (64 * (9 - j)) ≡ front m 9 =
+          sym (ap (front m) (sym nine) ∙ front_rest m j (9 - j) λ k a _. none k (omega only (a, past))) in
+        rw split (omega only (top,
+          ap (λ n. n * 2 ^ 576) nines,
+          ap (λ n. front m j * n) weights,
+          ap (λ n. front m j * 2 ^ (64 * s) * 2 ^ (64 * q) * n) parts,
+          ap (λ n. n * (2 ^ (64 * s) * 2 ^ (64 * q) * 2 ^ r)) it.sum,
+          ap (λ n. n * (2 ^ (64 * s) * 2 ^ (64 * q) * 2 ^ r)) gone,
+          ap (λ n. n * (2 ^ (64 * q) * 2 ^ r)) rests))
+    exactly : p < j → IsShifted m y d
+    exactly past = record {
+      fit = it.fit;
+      from = omega only (whole past);
+      below = omega only (whole past, pow-pos d);
+      exact = λ _. whole past;
+    }
+    partly : j ≤ p → 18 ≤ q + j + 1 → IsShifted m y d
+    partly some full =
+        let none_left : s ≡ 0 = omega only full in
+        let weights : 2 ^ (64 * (9 - j)) * 2 ^ 576 ≡ 2 ^ (64 * q) * 2 ^ 64 =
+          omega only (weights, ap (λ n. 2 ^ (64 * q) * 2 ^ (64 * n) * 2 ^ 64) none_left) in
+        let rests : front y 18 ≡ front y (q + j + 1) =
+          omega only (rests, ap (λ n. front y (q + j + 1) * 2 ^ (64 * n)) none_left) in
+        let scaled = ap (λ n. n * (2 ^ (64 * q) * 2 ^ r)) it.sum in
+        let whole = ap (λ n. front m j * 2 ^ (64 * q) * n) parts in
+        let ends = ap (λ n. n * (2 ^ (64 * q) * 2 ^ r)) rests in
+        let lost = mul-le-mul_right (2 ^ (64 * q) * 2 ^ r) it.small in
+        let lowest = ap (λ n. 2 ^ (64 * q) * n) parts in
+        let under : front m j * 2 ^ (64 * (9 - j)) ≤ front m 9 =
+          rw (ap (front m) (sym nine)) (front_from m j (9 - j)) in
+        let over : front m 9 < (front m j + 1) * 2 ^ (64 * (9 - j)) =
+          rw (ap (front m) (sym nine)) (front_below m j (9 - j) fitm) in
+        record {
+          fit = it.fit;
+          from = rw split (omega only (top, scaled, whole, ends, mul-le-mul_right (2 ^ 576) under,
+            ap (λ n. front m j * n) weights));
+          below = rw split (omega only (top, scaled, whole, ends, lost, lowest,
+            mul-lt-mul_of_pos_right {k = 2 ^ 576} over (omega only), ap (λ n. (front m j + 1) * n) weights));
+          exact = λ near. omega only (near, is, full, some, most);
+        }
+    split_on : IsShifted m y d
+    split_on = elim (dec_le j p) [ no past ↦ exactly (omega only past) | yes some ↦ partly some (way some) ]
+
+-- ---- Division by a word
+
+pub record IsDividing (m out : List ℕ) (p k rem i : ℕ) : Type 0 where
+  pub fit : AreLimbs out
+  pub inside : i ≤ p + 2
+  pub after : (j : ℕ) → i ≤ j → get_or out j 0 ≡ 0
+  pub less : rem < k
+  pub sum : front out i * k + rem ≡ front m i
+
+pub dividing_starts : (m out : List ℕ) (p k : ℕ) → ((j : ℕ) → get_or out j 0 ≡ 0) → 0 < k
+    → IsDividing m out p k 0 0
+dividing_starts m out p k none some = record {
+  fit = λ i. omega only (none i);
+  inside = omega only;
+  after = λ j _. none j;
+  less = some;
+  sum = omega only (front-zero m, ap (λ it. it * k) (front-zero out));
+}
+
+pub dividing_goes_on : (m out : List ℕ) (p k rem i w times rest : ℕ)
+    → length out ≡ 10 → p ≤ 8 → i < p + 2 → w ≡ get_or m i 0 → times < 2 ^ 64
+    → (times * k + rest ≡ rem * 2 ^ 64 + w) × (rest < k)
+    → IsDividing m out p k rem i
+    → IsDividing m (set out i times) p k rest (i + 1)
+dividing_goes_on m out p k rem i w times rest long most within is small (divided, less) it =
+    let there : i < length out = omega only (long, most, within) in
+    record {
+      fit = limbs-set out i times there it.fit small;
+      inside = omega only within;
+      after = λ j l. get_or-set-ne out i j times 0 (omega only l) ∙ it.after j (omega only l);
+      less = less;
+      sum = omega only (divided, it.sum, is, front-step m {i = i} {j = i + 1} refl,
+        ap (λ it. it * k) (front-set out i times 0 {n = i + 1} there (omega only)),
+        ap (λ it. it * k) (front-step out {i = i} {j = i + 1} refl),
+        ap (λ it. it * k) (it.after i (omega only)));
+    }
+
+-- ---- The product
+
+pub record IsMultiplied (a b r : List ℕ) (p i : ℕ) : Type 0 where
+  pub fit : AreLimbs r
+  pub inside : i ≤ p
+  pub none : (k : ℕ) → k < i → get_or r k 0 ≡ 0
+  pub sum : (t s : ℕ) → i + p + t ≡ 16 → p + p + s ≡ 16
+      → front r 16 + front a i * front b p * 2 ^ (64 * t) ≡ front a p * front b p * 2 ^ (64 * s)
+
+pub multiplied_starts : (a b r : List ℕ) (p : ℕ) → ((j : ℕ) → get_or r j 0 ≡ 0) → IsMultiplied a b r p p
+multiplied_starts a b r p none = record {
+  fit = λ i. omega only (none i);
+  inside = omega only;
+  none = λ k _. none k;
+  sum = λ t s e f.
+      let same : t ≡ s = omega only (e, f) in
+      rw same (omega only (front_none r 16 λ j _. none j));
+}
+
+pub multiplied_goes_on : (a b r new : List ℕ) (p i j w : ℕ)
+    → p ≤ 8 → j + 1 ≡ i → w ≡ get_or a j 0
+    → AddsRow r new b w j p
+    → IsMultiplied a b r p i
+    → IsMultiplied a b new p j
+multiplied_goes_on a b r new p i j w most e is row it = record {
+  fit = row.fit;
+  inside = omega only (e, it.inside);
+  none = λ k l. row.before k l ∙ it.none k (omega only (l, e));
+  sum = at;
+}
+  where
+    at : (t s : ℕ) → j + p + t ≡ 16 → p + p + s ≡ 16
+        → front new 16 + front a j * front b p * 2 ^ (64 * t) ≡ front a p * front b p * 2 ^ (64 * s)
+    at zero s f g = omega only (f, e, it.inside, most)
+    at (suc t) s f g =
+        rw (weight-suc t) (omega only (it.sum t s (omega only (e, f)) g, row.sum t (omega only f),
+          ap (λ it. it * 2 ^ (64 * (t + p))) (it.none j (omega only e)),
+          ap (λ it. it * front b p * 2 ^ (64 * t)) (front-step a {i = j} {j = i} e),
+          ap (λ it. it * front b p * 2 ^ (64 * t)) is))
+
+pub multiplied_ends : (a b r : List ℕ) (p s : ℕ) → p + p + s ≡ 16
+    → IsMultiplied a b r p 0 → front r 16 ≡ front a p * front b p * 2 ^ (64 * s)
+multiplied_ends a b r p s e it =
+    omega only (it.sum (16 - p) s (omega only e) e,
+      ap (λ n. n * front b p * 2 ^ (64 * (16 - p))) (front-zero a))
+
+-- ---- The start of the loops, and the shift in two steps
+
+pub zeros : (n i : ℕ) → get_or {A = ℕ} (replicate n 0) i 0 ≡ 0
+zeros n i = grind only (get_or-replicate, get_or-eq_default, length-replicate)
+
+pub rest_part : (w a b : ℕ) → a + b ≡ 64 → w * 2 ^ b % 2 ^ 64 ≡ w % 2 ^ a * 2 ^ b
+rest_part w a b e =
+    let t = 2 ^ b in
+    let parts = two_parts a b e in
+    let rest : w % 2 ^ a + 1 ≤ 2 ^ a = omega only (mod-lt w (pow-pos a)) in
+    let few : w % 2 ^ a * t < 2 ^ 64 = omega only (mul-le-mul_right t rest, parts, pow-pos b) in
+    let whole : w * t ≡ 2 ^ 64 * (w / 2 ^ a) + w % 2 ^ a * t =
+      omega only (ap (λ n. n * t) (div-add-mod w (2 ^ a)), ap (λ n. w / 2 ^ a * n) parts) in
+    rw (whole, mul-add-mod_self_left (2 ^ 64) (w / 2 ^ a) (w % 2 ^ a * t)) (mod-eq_of_lt few)
+
+pub high_part : (w r : ℕ) → r < 64 → (w * 2 ^ 1) % 2 ^ 64 * 2 ^ (63 - r) % 2 ^ 64 ≡ w % 2 ^ r * 2 ^ (64 - r)
+high_part w r bits =
+    let up : 2 ^ (64 - r) ≡ 2 ^ 1 * 2 ^ (63 - r) =
+      let e : 64 - r ≡ 1 + (63 - r) = omega only bits in rw (e, pow-add 2 1 (63 - r)) refl in
+    let whole : w * 2 ^ 1 * 2 ^ (63 - r) ≡ w * 2 ^ (64 - r) = omega only (ap (λ n. w * n) up) in
+    rw (mod-mul-mod (w * 2 ^ 1) (2 ^ (63 - r)) (2 ^ 64), whole) (rest_part w r (64 - r) (omega only bits))

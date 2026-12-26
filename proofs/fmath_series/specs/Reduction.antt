@@ -1,0 +1,251 @@
+-- The reduction of an angle by the bits of 2/pi, as `reduce` in `accurate.rs` does it.
+-- The argument is a = m 2 ^ (j - 53) with m below 2 ^ 53 and j at most 1024, `scaled m j`.
+-- With F bits after the point, the product has the bits of 2/pi up to place j + F. The bits above the last
+-- 55 + F of those only add multiples of 4 quarter turns.
+-- `turns_by_window` follows `Reduction.antt` of Rattle (https://github.com/anthropics/rattle, commit 3237c149).
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+use Prim.Native.Nat as Nat
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌^◌
+from Rattle.core.specs.Lemmas.Numbers.Elementary.PiDigits use 2/π, π/2-mul-2/π, π/2_within
+from Rattle.fmath_series.specs.Constants use number, two_over_pi_bits_hold
+from Rattle.fmath_series.specs.FarFromTurns use far_in_turns, scaled
+from Rattle.fmath_series.specs.Tables use two_over_pi_bits
+from Rattle.fmath_series.specs.Units use Near, bit-add, scaled as times
+use RattleFloats.Proofs.Real as Real
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as Rat
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ℝ_algebra, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use pow-add, pow_pos
+from native.Nat use div-mul-le_self, lt-div-mul-add
+from reals.Analysis.Pi use cos-add-π/2, sin-add-π/2, π/2
+from reals.Analysis.Trig use cos, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use In, abs, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.Size use abs-≤, whole-add, whole-mul, whole_mono, whole_nonneg, ≤±-abs
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ◌//◌
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub turn_bits : ℕ
+turn_bits = number two_over_pi_bits
+
+-- The bits of 2/pi up to place i
+abbrev pub bits_to : ℕ → ℕ
+bits_to i = Nat.◌/◌ turn_bits (2 ^ Nat.◌-◌ 1792 i)
+
+-- The last 55 + F of them, and those before
+abbrev pub window : (j F : ℕ) → ℕ
+window j F = bits_to (Nat.◌+◌ j F) % 2 ^ Nat.◌+◌ 55 F
+
+abbrev pub before_window : (j F : ℕ) → ℕ
+before_window j F = Nat.◌/◌ (bits_to (Nat.◌+◌ j F)) (2 ^ Nat.◌+◌ 55 F)
+
+power_bit : (n : ℕ) → whole {R = ℝ} (2 ^ n) * rat (bit n) ≡ 𝟙
+power_bit n = to_≡ (
+    lin (of_≡ (sym (rat-mul (bit n) (Q.nat (2 ^ n))) ∙ ap rat (QL.//-mul 1 (2 ^ n) (pow_pos n)))) (reify atom) unfold follows in tt)
+
+cancel_power : (f b t h T : ℝ) → f * b ≡ 𝟙 → f * t ≡ T → T * h ≡ 𝟙 → t * h ≡ b
+cancel_power f b t h T p q r = to_≡ (
+    lin (multiple b (of_≡ r) & multiple (b * h) (of_≡ q) & multiple (t * h) (of_≡ p)) (reify atom) unfold follows in tt)
+
+cut : (a w : ℕ) → Nat.◌<◌ 0 w → a ≡ Nat.◌+◌ (Nat.◌*◌ (Nat.◌/◌ a w) w) (a % w)
+cut a w _ = omega (native.Nat.div-add-mod a w)
+
+-- The numbers above, as reals: h is 2 ^ -1792, b is 2 ^ -F, and N is the table.
+window_error : (x m t u a B w W N h b b₅₃ b' i : ℝ)
+    → In 𝟘 (whole (2 ^ 53)) m
+    → 𝟘 ≤ t × 𝟘 ≤ h × 𝟘 ≤ b
+    → a * u ≤ N × N + 𝟙 ≤ a * u + u
+    → In (N * h) ((N + 𝟙) * h) i
+    → x ≡ m * t * rat (1 // (2 ^ 53))
+    → a ≡ B * w + W
+    → t * u * h ≡ b
+    → w * b' ≡ whole 4
+    → b' ≡ rat (1 // (2 ^ 53)) * b
+    → In 𝟘 b (x * i - (whole 4 * (m * B) + m * W * b'))
+window_error x m t u a B w W N h b b₅₃ b' i M (T, H, P) (low, high) near is_x parts place four tail =
+    let k = rat {R = ℝ} (1 // (2 ^ 53)) in
+    let K : 𝟘 ≤ k = lin tt (reify atom) unfold follows in tt in
+    let factor : 𝟘 ≤ m * t * k = lin ((M.0 ✕ T) ✕ K) (reify atom) unfold follows in tt in
+    let from : m * t * k * (a * u * h) ≤ x * i =
+      lin (factor ✕ near.0 & factor ✕ (low ✕ H) & multiple i (of_≡ is_x)) (reify atom) unfold follows in tt in
+    let to : x * i ≤ m * t * k * ((a * u + u) * h) =
+      lin (factor ✕ near.1 & factor ✕ (high ✕ H) & multiple i (of_≡ is_x)) (reify atom) unfold follows in tt in
+    let same : m * t * k * (a * u * h) ≡ whole 4 * (m * B) + m * W * b' = to_≡ (lin
+        (multiple (m * k * a) (of_≡ place) & multiple (m * k * b) (of_≡ parts) & multiple (m * B) (of_≡ four)
+          & multiple (m * B * w) (of_≡ tail) & multiple (m * W) (of_≡ tail))
+        (reify atom) unfold follows in tt) in
+    let rest : m * t * k * (u * h) ≤ b =
+      lin (multiple (m * k) (of_≡ place) & M.1 ✕ P) (reify atom) unfold follows in tt in
+    lin (from & to & of_≡ same & rest) (reify atom) unfold follows in tt
+
+over_power : (d n : ℕ) → rat {R = ℝ} (d // (2 ^ n)) ≡ whole d * rat (bit n)
+over_power d n = to_≡ (lin
+    (multiple (whole d * rat (bit n)) (of_≡ (power_bit n))
+      & multiple (rat (d // (2 ^ n))) (of_≡ (power_bit n))
+      & multiple (rat (bit n)) (of_≡ (sym (rat-mul (d // (2 ^ n)) (Q.nat (2 ^ n))) ∙ ap rat (QL.//-mul d (2 ^ n) (pow_pos n)))))
+    (reify atom) unfold follows in tt)
+
+-- The product of m and the window, with 53 + F places, is a times 2/pi less a multiple of 4, to F places.
+pub turns_by_window : (m j F : ℕ)
+    → Nat.◌<◌ m (2 ^ 53)
+    → Nat.◌≤◌ (Nat.◌+◌ j F) 1792
+    → In 𝟘 (rat (bit F)) (
+        scaled m j * 2/π
+        - (whole 4 * (whole m * whole (before_window j F))
+            + whole m * whole (window j F) * rat (bit (Nat.◌+◌ 53 F))))
+turns_by_window m j F small few =
+    let i = Nat.◌+◌ j F in
+    let r = Nat.◌-◌ 1792 i in
+    let u = 2 ^ r in
+    let a = bits_to i in
+    let w = 2 ^ Nat.◌+◌ 55 F in
+    let low : whole {R = ℝ} a * whole u ≤ whole turn_bits =
+      rw (← whole-mul {R = ℝ} a u) (whole_mono ℝ _ _ (div-mul-le_self turn_bits u)) in
+    let high : whole {R = ℝ} turn_bits + 𝟙 ≤ whole a * whole u + whole u =
+      let next = lt-div-mul-add {a = turn_bits} (pow_pos r) in
+      rw (← whole-mul {R = ℝ} a u, ← whole-add {R = ℝ} _ u, ← whole-add {R = ℝ} turn_bits 1) (whole_mono ℝ _ _ omega) in
+    let parts : whole {R = ℝ} a ≡ whole (before_window j F) * whole w + whole (window j F) =
+      ap whole {y = Nat.◌+◌ (Nat.◌*◌ (before_window j F) w) (window j F)} (cut a w (pow_pos (Nat.◌+◌ 55 F)))
+      ∙ whole-add _ _ ∙ ap (λ z. z + whole (window j F)) (whole-mul _ _) in
+    let all : whole {R = ℝ} (2 ^ F) * (whole (2 ^ j) * whole u) ≡ whole (2 ^ 1792) =
+      ap (λ z. whole (2 ^ F) * z) (sym (whole-mul _ _) ∙ ap whole (sym (pow-add 2 j r)))
+      ∙ sym (whole-mul _ _)
+      ∙ ap whole (sym (pow-add 2 F (Nat.◌+◌ j r)) ∙ ap (λ (n : ℕ). 2 ^ n) {y = 1792} omega) in
+    let four : whole {R = ℝ} w * rat (bit (Nat.◌+◌ 53 F)) ≡ whole 4 =
+      let split : whole {R = ℝ} w ≡ whole (2 ^ 55) * whole (2 ^ F) = ap whole (pow-add 2 55 F) ∙ whole-mul _ _ in
+      let halves : rat {R = ℝ} (bit (Nat.◌+◌ 53 F)) ≡ rat (bit 53) * rat (bit F) = ap rat (bit-add 53 F) ∙ rat-mul _ _ in
+      to_≡ (lin
+        (multiple (rat (bit (Nat.◌+◌ 53 F))) (of_≡ split) & multiple (whole (2 ^ 55) * whole (2 ^ F)) (of_≡ halves)
+          & of_≡ (power_bit F))
+        (reify atom) unfold follows in tt) in
+    window_error (scaled m j) (whole m) (whole (2 ^ j)) (whole u) (whole a) (whole (before_window j F)) (whole w)
+      (whole (window j F)) (whole turn_bits) (rat (bit 1792)) (rat (bit F)) 𝟘 (rat (bit (Nat.◌+◌ 53 F))) 2/π
+      (whole_nonneg ℝ m, whole_mono ℝ m _ omega)
+      (whole_nonneg ℝ _, rat_mono _ _ (QL.//_nonneg 1 (2 ^ 1792)), rat_mono _ _ (QL.//_nonneg 1 (2 ^ F)))
+      (low, high)
+      (rw (← whole-add {R = ℝ} turn_bits 1, ← over_power turn_bits 1792, ← over_power (Nat.◌+◌ turn_bits 1) 1792) two_over_pi_bits_hold)
+      (ap (λ z. z * rat (1 // (2 ^ 53))) (whole-mul m (2 ^ j)))
+      parts
+      (cancel_power _ _ _ _ _ (power_bit F) all (power_bit 1792))
+      four (ap rat (bit-add 53 F) ∙ rat-mul _ _)
+
+-- ---- What is left of the angle
+-- N is the whole number that the code takes from the product. g is the fraction that it keeps, exactly.
+-- All of it: quarters m j F N is the number of quarter turns, and only N % 4 counts.
+abbrev pub quarters : (m j F N : ℕ) → ℕ
+quarters m j F N = Nat.◌+◌ (Nat.◌*◌ 4 (Nat.◌*◌ m (before_window j F))) N
+
+abbrev pub kept : (m j F N : ℕ) → ℝ
+kept m j F N = whole m * whole (window j F) * rat (bit (Nat.◌+◌ 53 F)) - whole N
+
+-- The angle that is left
+abbrev pub rest_of : (m j F N : ℕ) → ℝ
+rest_of m j F N = scaled m j - whole (quarters m j F N) * π/2
+
+quarters-whole : (m j F N : ℕ) → whole {R = ℝ} (quarters m j F N) ≡ whole 4 * (whole m * whole (before_window j F)) + whole N
+quarters-whole m j F N =
+    whole-add _ _ ∙ ap (λ z. z + whole N) (whole-mul 4 _ ∙ ap (λ z. whole 4 * z) (whole-mul m _))
+
+rest-is : (m j F N : ℕ) → rest_of m j F N ≡ (scaled m j * 2/π - whole (quarters m j F N)) * π/2
+rest-is m j F N = to_≡ (lin (multiple (scaled m j) (of_≡ π/2-mul-2/π)) (reify atom) unfold follows in tt)
+
+pub fraction_near : (m j n N : ℕ)
+    → Nat.◌<◌ 0 m
+    → Nat.◌<◌ m (2 ^ 53)
+    → Nat.◌≤◌ j 1024
+    → Nat.◌≤◌ (Nat.◌+◌ j (Nat.◌+◌ n 62)) 1792
+    → Near n Q.𝟙 (kept m j (Nat.◌+◌ n 62) N) (scaled m j * 2/π - whole (quarters m j (Nat.◌+◌ n 62) N))
+fraction_near m j n N some small large few =
+    let F = Nat.◌+◌ n 62 in
+    let f = scaled m j * 2/π - whole (quarters m j F N) in
+    let away : rat (1 // (2 ^ 62)) ≤ abs f = elim (far_in_turns m j (quarters m j F N) some small large) [
+      | inl h ↦ lin (h & ≤±-abs f) (reify atom) unfold follows in tt
+      | inr h ↦ lin (h & ≤±-abs f) (reify atom) unfold follows in tt
+    ] in
+    record {
+      some = Rat.lin tt (reify atom) unfold follows in tt;
+      is = lin
+          (turns_by_window m j F small few & of_≡ (quarters-whole m j F N)
+            & of_≡ (ap (rat {R = ℝ}) (bit-add n 62) ∙ rat-mul _ _)
+            & away ✕ rat_mono _ _ (QL.//_nonneg 1 (2 ^ n)))
+          (reify atom) unfold follows in tt;
+    }
+
+pub angle_near : (m j n N : ℕ)
+    → Nat.◌<◌ 0 m
+    → Nat.◌<◌ m (2 ^ 53)
+    → Nat.◌≤◌ j 1024
+    → Nat.◌≤◌ (Nat.◌+◌ j (Nat.◌+◌ n 62)) 1792
+    → Near n Q.𝟙 (kept m j (Nat.◌+◌ n 62) N * π/2) (rest_of m j (Nat.◌+◌ n 62) N)
+angle_near m j n N some small large few =
+    let F = Nat.◌+◌ n 62 in
+    rw (rest-is m j F N,
+        ap (λ z. z) {x = kept m j F N * π/2} {y = π/2 * kept m j F N} (to_≡ (lin tt (reify atom) unfold follows in tt)),
+        ap (λ z. z) {x = (scaled m j * 2/π - whole (quarters m j F N)) * π/2} {y = π/2 * (scaled m j * 2/π - whole (quarters m j F N))}
+          (to_≡ (lin tt (reify atom) unfold follows in tt)))
+      (times π/2 (fraction_near m j n N some small large few))
+
+-- N is the nearest whole number, so at most an eighth of a turn is left.
+pub angle_small : (m j F N : ℕ)
+    → Nat.◌<◌ m (2 ^ 53)
+    → Nat.◌≤◌ (Nat.◌+◌ j F) 1792
+    → Nat.◌≤◌ 60 F
+    → kept m j F N ≤± rat (1 // 2)
+    → abs (rest_of m j F N) ≤ rat (4 // 5)
+angle_small m j F N small few fine half =
+    let P : 𝟘 ≤ π/2 = lin π/2_within (reify atom) unfold follows in tt in
+    let tiny : rat {R = ℝ} (bit F) ≤ rat (bit 60) = rat_mono _ _ (Rattle.fmath_series.specs.Units.bit_anti 60 F fine) in
+    let f = scaled m j * 2/π - whole (quarters m j F N) in
+    let size : f ≤± rat (501 // 1000) =
+      lin (turns_by_window m j F small few & of_≡ (quarters-whole m j F N) & half & tiny) (reify atom) unfold follows in tt in
+    rw (rest-is m j F N) (abs-≤ _ _ (lin (size ✕ P & π/2_within) (reify atom) unfold follows in tt))
+
+-- ---- The four quarters
+abbrev pub quarter_sin : ℕ → ℝ → ℝ
+quarter_sin zero y = sin y
+quarter_sin (suc zero) y = cos y
+quarter_sin (suc (suc n)) y = neg (quarter_sin n y)
+
+more : (n k m : ℕ) → m ≡ Nat.◌+◌ n k → whole {R = ℝ} m ≡ whole n + whole k
+more n k m e = ap whole e ∙ whole-add n k
+
+pub sin-quarters : (n : ℕ) (y : ℝ) → sin (y + whole n * π/2) ≡ quarter_sin n y
+sin-quarters zero y = ap sin (to_≡ (lin tt (reify atom) unfold follows in tt))
+sin-quarters (suc zero) y = ap sin (to_≡ (lin tt (reify atom) unfold follows in tt)) ∙ sin-add-π/2 y
+sin-quarters (suc (suc n)) y =
+    ap sin {y = y + whole n * π/2 + π/2 + π/2}
+      (to_≡ (lin (multiple π/2 (of_≡ (more n 2 (suc (suc n)) omega))) (reify atom) unfold follows in tt))
+    ∙ sin-add-π/2 _ ∙ cos-add-π/2 _ ∙ ap neg (sin-quarters n y)
+
+pub cos-quarters : (n : ℕ) (y : ℝ) → cos (y + whole n * π/2) ≡ quarter_sin (suc n) y
+cos-quarters n y =
+    sym (sin-add-π/2 _)
+    ∙ ap sin {y = y + whole (suc n) * π/2} (to_≡ (lin (multiple π/2 (of_≡ (more n 1 (suc n) omega))) (reify atom) unfold follows in tt))
+    ∙ sin-quarters (suc n) y
+
+-- Only the number of quarters modulo 4 counts.
+pub quarter_sin-mod : (k n : ℕ) (y : ℝ) → quarter_sin (Nat.◌+◌ (Nat.◌*◌ 4 k) n) y ≡ quarter_sin n y
+quarter_sin-mod zero n y = ap (λ (i : ℕ). quarter_sin i y) {y = n} omega
+quarter_sin-mod (suc k) n y =
+    ap (λ (i : ℕ). quarter_sin i y) {y = suc (suc (suc (suc (Nat.◌+◌ (Nat.◌*◌ 4 k) n))))} omega
+    ∙ to_≡ (lin (of_≡ (quarter_sin-mod k n y)) (reify atom) unfold follows in tt)
+
+-- The sine and the cosine of the argument, from what is left
+pub sin_of_rest : (m j F N : ℕ) → sin (scaled m j) ≡ quarter_sin N (rest_of m j F N)
+sin_of_rest m j F N =
+    ap sin {y = rest_of m j F N + whole (quarters m j F N) * π/2} (to_≡ (lin tt (reify atom) unfold follows in tt))
+    ∙ sin-quarters (quarters m j F N) _ ∙ quarter_sin-mod (Nat.◌*◌ m (before_window j F)) N _
+
+pub cos_of_rest : (m j F N : ℕ) → cos (scaled m j) ≡ quarter_sin (suc N) (rest_of m j F N)
+cos_of_rest m j F N =
+    ap cos {y = rest_of m j F N + whole (quarters m j F N) * π/2} (to_≡ (lin tt (reify atom) unfold follows in tt))
+    ∙ cos-quarters (quarters m j F N) _
+    ∙ ap (λ (i : ℕ). quarter_sin i (rest_of m j F N)) {x = suc (quarters m j F N)} {y = Nat.◌+◌ (Nat.◌*◌ 4 (Nat.◌*◌ m (before_window j F))) (suc N)} omega
+    ∙ quarter_sin-mod (Nat.◌*◌ m (before_window j F)) (suc N) _

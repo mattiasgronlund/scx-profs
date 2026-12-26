@@ -1,0 +1,186 @@
+//! The last phase of `powf` and `powi` of solidcorex's `fmath`: the check for a power that is a double or a
+//! midpoint of two doubles, and then the value at 128 or 192 bits, and at 512 bits.
+//!
+//! The functions follow `fmath/accurate` of the Rust crate line by line. `specs/Promises.antt` has their promises.
+
+use fmath_base::{dd, one, ziv, ziv_on, LADDER};
+use fmath_big::Big;
+use fmath_exp_last::exp_big;
+use fmath_log_last::ln_big;
+
+/// The error constant of every accurate value: within `2^(C - 1 - 64p)` relative of the
+/// true one, `2^47` units of the last place.
+const C: i64 = 48;
+
+/// `x^y` in [`Big`] for a finite positive `x`: `e^(y ln x)`, for `|y ln x| < 2^20`.
+#[total]
+pub fn pow_big(x: f64, y: f64, p: usize) -> Big
+    requires { specs.IsPowerArgument x y × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 32) (specs.pow (specs.val x) (specs.real y)) (2 ^ 58) result }
+{
+    exp_big(Big::from_f64(y, p).mul(ln_big(x, p)), p)
+}
+
+/// `x = mant 2^e` with `mant` odd, for a finite nonzero `x` (sign dropped).
+#[total]
+fn odd_split(x: f64) -> (u64, i64)
+    requires { specs.IsSome x }
+    ensures { specs.IsSplit x result.0 result.1 }
+{
+    let b = x.to_bits();
+    let field = (b >> 52) % 0x800;
+    let frac = b % 0x10_0000_0000_0000;
+    let (m, e) = if field == 0 {
+        (frac, -1074)
+    } else {
+        (frac + 0x10_0000_0000_0000, field as i64 - 1075)
+    };
+    let tz = m.trailing_zeros();
+    (m >> tz, e + i64::from(tz))
+}
+
+/// `r` with `r^2 = m`, if `m` is a perfect square, for `m` below `2^53`.
+#[total]
+fn exact_sqrt(m: u64) -> Option<u64>
+    requires { (1 ≤ m) × (m < 2 ^ 53) }
+    ensures { specs.IsRootOf m result }
+{
+    let r = dd::round_int((m as f64).sqrt()) as u64;
+    if r * r == m { Some(r) } else { None }
+}
+
+/// The root of order `2^k` of `m 2^e`, as `(r, d)` for `r 2^d`, if it is such a number.
+#[total]
+fn exact_root(m: u64, e: i64, k: i64) -> Option<(u64, i64)>
+    requires { (1 ≤ m) × (m < 2 ^ 53) × (specs.magnitude e ≤ 1074) }
+    ensures { specs.IsDeepRoot m e (specs.positive_part k) result }
+{
+    let mut r = m;
+    let mut d = e;
+    let mut left = k;
+    while left > 0 {
+        if d % 2 != 0 {
+            return None;
+        }
+        r = exact_sqrt(r)?;
+        d /= 2;
+        left -= 1;
+    }
+    Some((r, d))
+}
+
+/// `r^n`, if it is below `2^64`.
+#[total]
+fn small_power(r: u64, n: u64) -> Option<u64>
+    requires { 1 ≤ r }
+    ensures { specs.IsSmallPower r n result }
+{
+    let mut w = 1u64;
+    let mut left = n;
+    while left > 0 {
+        w = w.checked_mul(r)?;
+        left -= 1;
+    }
+    Some(w)
+}
+
+/// `(m 2^e)^y` as `(w, g)` for `w 2^g`, for `y = n 2^f`, or `-n 2^f` if `below`, and odd `m` and `n`.
+#[total]
+fn exact_parts(m: u64, e: i64, n: u64, f: i64, below: bool) -> Option<(u64, i64)>
+    requires { specs.AreParts m e × specs.AreParts n f }
+    ensures { specs.IsExactParts m e n f below result }
+{
+    if m == 1 && e == 0 {
+        return Some((1, 0));
+    }
+    // |e| < 2^11, and m < 2^53 has no root of order 2^11.
+    if f > 11 || -f > 10 {
+        return None;
+    }
+    let (r, d) = exact_root(m, e, -f)?;
+    let n = if f > 0 { n << f } else { n };
+    // r 2^d is not 1, so its power has |g| or w above the limit.
+    if n > 3000 {
+        return None;
+    }
+    let g = d * n as i64;
+    if r == 1 {
+        if g.abs() > 3000 {
+            return None;
+        }
+        return Some((1, if below { -g } else { g }));
+    }
+    if below {
+        return None;
+    }
+    Some((small_power(r, n)?, g))
+}
+
+/// `|x|^y` rounded, where it can be a double or half-way between two doubles, which no precision decides, for
+/// finite nonzero `x` and `y`. `None` says that it is neither ([`exact_parts`]).
+#[total]
+fn exact_pow(x: f64, y: f64) -> Option<f64>
+    requires { specs.IsSome x × specs.IsSome y }
+    ensures { specs.IsExactPower x (specs.val y) result }
+{
+    let (m, e) = odd_split(x);
+    let (n, f) = odd_split(y);
+    let (w, g) = exact_parts(m, e, n, f, y < 0.0)?;
+    Some(Big::from_u64(w, 1).mul_pow2(g).to_f64())
+}
+
+/// `|x|^y`, correctly rounded, for finite nonzero `x` and `y` with `|y ln |x||` below
+/// 750: the exact check, then the accurate phase.
+#[total]
+#[inline(never)]
+pub fn pow(x: f64, y: f64) -> f64
+    requires { specs.IsPowLast x y }
+    ensures { specs.Last (specs.pow (specs.size_of x) (specs.real y)) result }
+    ensures exact { specs.IsRightAtTies (specs.pow (specs.size_of x) (specs.real y)) result }
+{
+    let a = x.abs();
+    if let Some(r) = exact_pow(a, y) {
+        return r;
+    }
+    // From 192 bits: z's 2^12 more units (|z| < 2^10) leave 128 bits a ball of 2^-69,
+    // no better than the fast path's.
+    ziv_on(&[3, LADDER[1]], C + 12, |p| pow_big(a, y, p))
+}
+
+/// `|x|^n`, correctly rounded, for a finite nonzero `x` and a nonzero `n`: the exact check, then
+/// squaring in [`Big`].
+#[total]
+#[inline(never)]
+pub fn powi(x: f64, n: i32) -> f64
+    requires { specs.IsPowiLast x n }
+    ensures { specs.Last (specs.pow (specs.size_of x) (specs.count n)) result }
+    ensures exact { specs.IsRightAtTies (specs.pow (specs.size_of x) (specs.count n)) result }
+{
+    let a = x.abs();
+    if let Some(r) = exact_pow(a, f64::from(n)) {
+        return r;
+    }
+    ziv(C, |p| powi_big(a, n, p))
+}
+
+/// `a^n` in [`Big`] for a finite positive `a`: at most 62 products and a reciprocal. A square doubles the
+/// error of its base, so the error is up to `4 |n| + 18` units, below `2^34`.
+#[total]
+fn powi_big(a: f64, n: i32, p: usize) -> Big
+    requires { specs.IsPositive a × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 34) (specs.pow (specs.val a) (specs.count n)) (2 ^ 58) result }
+{
+    let mut base = Big::from_f64(a, p);
+    let mut acc = one(p);
+    let mut k = n.unsigned_abs();
+    while k > 0 {
+        if k & 1 == 1 {
+            acc = acc.mul(base);
+        }
+        k >>= 1;
+        if k > 0 {
+            base = base.mul(base);
+        }
+    }
+    if n < 0 { acc.recip() } else { acc }
+}

@@ -1,0 +1,1173 @@
+# Written for solidcorex. Apache-2.0.
+"""What `compare.py` compares: one `Unit` for each proved crate of `proofs/`."""
+import dataclasses
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FMATH = "crates/scx-num/src/fmath"
+EFT = "crates/scx-num/src/eft.rs"
+FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
+AT_TEXT = (
+    "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
+    " { table.get(i).copied().unwrap_or_default() }"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Unit:
+    """A Rattle crate and the Rust files that it is a copy of. Each file has a short name here."""
+
+    name: str
+    rust: dict  # The path of each Rust file.
+    rattle: dict  # The path of each Rattle file.
+    functions: dict  # The compared functions: (Rattle file, name) and the Rust file.
+    imports: dict  # Where a Rust file must take its names from: the file, then name and path.
+    fixed: dict  # Helpers whose text is fixed: (file, name) and the text without contracts.
+    heads: dict  # What a Rattle file has apart from functions and constants.
+    not_proved: tuple = ()
+    tables: tuple = ()
+    table_files: tuple = ()  # The Rust file and the Rattle file of the tables.
+    structs: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each `struct`.
+    others: dict = dataclasses.field(default_factory=dict)  # The path of each Rattle file of another crate.
+    taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
+    text: dict = dataclasses.field(default_factory=dict)
+
+    def load(self, scx=ROOT):
+        """With the texts of the files. The Rust files are those of the checkout `scx`."""
+        paths = {k: ROOT / p for k, p in {**self.rattle, **self.others}.items()}
+        paths |= {k: scx / p for k, p in self.rust.items()}
+        return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
+
+    def changed(self, file, text):
+        return dataclasses.replace(self, text={**self.text, file: text})
+
+
+EXP = Unit(
+    name="exp",
+    rust={
+        "exp": f"{FMATH}/exp.rs",
+        "hyper_fast": f"{FMATH}/hyper_fast.rs",
+        "wave": f"{FMATH}/wave.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "mod": f"{FMATH}/mod.rs",
+        "eft": EFT,
+    },
+    rattle={"lib": "proofs/fmath_exp/src/lib.rt", "rt_tables": "proofs/fmath_exp/src/tables.rt"},
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "pow2"): "dd",
+        ("lib", "fast_exp"): "exp",
+        ("lib", "round_near"): "exp",
+        ("lib", "exp"): "exp",
+        ("lib", "exp_rare"): "exp",
+        ("lib", "round_near_sub"): "exp",
+        ("lib", "round_near_wide"): "exp",
+        ("lib", "fast_exp_edge"): "exp",
+        ("lib", "exp_edge"): "exp",
+        ("lib", "by_ln2"): "exp",
+        ("lib", "exp2"): "exp",
+        ("lib", "exp2_rare"): "exp",
+        ("lib", "exp2_edge"): "exp",
+        ("lib", "halves"): "hyper_fast",
+        ("lib", "joined"): "hyper_fast",
+        ("lib", "quotient"): "wave",
+        ("lib", "sinh"): "hyper_fast",
+        ("lib", "cosh"): "hyper_fast",
+        ("lib", "sinh_cosh"): "hyper_fast",
+        ("lib", "tanh"): "hyper_fast",
+        ("lib", "exp_m1"): "hyper_fast",
+    },
+    imports={
+        "exp": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "pow2": "super::dd",
+            "at": "super::dd",
+            "EXP2_I": "super::tables",
+            "EXP2_J": "super::tables",
+            "accurate": "super",
+        },
+        "hyper_fast": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "pow2": "super::dd",
+            "fast_exp": "super::exp",
+            "quotient": "super::wave",
+            "sinh_rare": "super::hyper",
+            "cosh_rare": "super::hyper",
+            "sinh_cosh_rare": "super::hyper",
+            "tanh_rare": "super::hyper",
+            "exp_m1_rare": "super::hyper",
+        },
+        "wave": {"fast_two_sum": "crate::eft", "two_prod_err": "crate::eft"},
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "exp"): "fn exp(x: f64) -> f64 { exp::exp(x) }",
+        ("mod", "exp2"): "fn exp2(x: f64) -> f64 { exp::exp2(x) }",
+        ("mod", "sinh"): "fn sinh(x: f64) -> f64 { hyper_fast::sinh(x) }",
+        ("mod", "cosh"): "fn cosh(x: f64) -> f64 { hyper_fast::cosh(x) }",
+        ("mod", "sinh_cosh"): "fn sinh_cosh(x: f64) -> (f64, f64) { hyper_fast::sinh_cosh(x) }",
+        ("mod", "tanh"): "fn tanh(x: f64) -> f64 { hyper_fast::tanh(x) }",
+        ("mod", "exp_m1"): "fn exp_m1(x: f64) -> f64 { hyper_fast::exp_m1(x) }",
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan; use fmath_exp_last as accurate;"
+        " use fmath_exp_rare::{cosh_rare, exp_m1_rare, sinh_cosh_rare, sinh_rare, tanh_rare};"
+        " use tables::{EXP2_I, EXP2_J}; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("EXP2_I", "EXP2_J"),
+    table_files=("tables", "rt_tables"),
+)
+
+# The second phase of the hyperbolic functions, with their rare paths, and the parts of the second phase of `powf`.
+EXP_RARE = Unit(
+    name="exp_rare",
+    rust={
+        "exp": f"{FMATH}/exp.rs",
+        "hyper": f"{FMATH}/hyper.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "eft": EFT,
+    },
+    rattle={
+        "lib": "proofs/fmath_exp_rare/src/lib.rt",
+        "rt_tables": "proofs/fmath_exp_rare/src/tables.rt",
+    },
+    functions={
+        ("lib", "exp_reduced"): "exp",
+        ("lib", "exp_core"): "exp",
+        ("lib", "exp_dd"): "hyper",
+        ("lib", "half_exp"): "hyper",
+        ("lib", "half_sum"): "hyper",
+        ("lib", "cosh_rare"): "hyper",
+        ("lib", "cosh_dd"): "hyper",
+        ("lib", "sinh_series"): "hyper",
+        ("lib", "half_difference"): "hyper",
+        ("lib", "sinh_low"): "hyper",
+        ("lib", "signed"): "hyper",
+        ("lib", "sinh_rare"): "hyper",
+        ("lib", "sinh_dd"): "hyper",
+        ("lib", "sinh_cosh_rare"): "hyper",
+        ("lib", "sinh_cosh_dd"): "hyper",
+        ("lib", "cosh_tail"): "hyper",
+        ("lib", "cosh_series"): "hyper",
+        ("lib", "tanh_low"): "hyper",
+        ("lib", "tanh_high"): "hyper",
+        ("lib", "tanh_rare"): "hyper",
+        ("lib", "tanh_dd"): "hyper",
+        ("lib", "exp_m1_low"): "hyper",
+        ("lib", "exp_m1_high"): "hyper",
+        ("lib", "exp_m1_rare"): "hyper",
+        ("lib", "exp_m1_dd"): "hyper",
+    },
+    imports={
+        "exp": {
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "two_sum": "crate::eft",
+            "pow2": "super::dd",
+            "at": "super::dd",
+            "EXP2_J": "super::tables",
+            "INV_LN2_128": "super::tables",
+            "LN2_128_HI": "super::tables",
+            "LN2_128_LO": "super::tables",
+        },
+        "hyper": {
+            "exp_core": "super::exp",
+            "EXP_ERR": "super::exp",
+            "self": "super::dd",
+            "accurate": "super",
+            "round_ball": "super::dd",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+        },
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, div, fast_two_sum, mul, pow2, recip, round_ball, round_if, round_scaled_if, two_prod,"
+        " two_sum};"
+        " use fmath_exp_last as accurate; use tables::EXP2_J; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("EXP2_J",),
+    table_files=("tables", "rt_tables"),
+)
+
+ROOTS = Unit(
+    name="root",
+    rust={
+        "root": f"{FMATH}/root.rs",
+        "exact_root": f"{FMATH}/exact_root.rs",
+        "mod": f"{FMATH}/mod.rs",
+        "eft": EFT,
+    },
+    rattle={
+        "lib": "proofs/fmath_root/src/lib.rt",
+        "rt_exact_root": "proofs/fmath_root/src/exact_root.rt",
+    },
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "cube_start"): "root",
+        ("lib", "cube_root"): "root",
+        ("lib", "cbrt"): "root",
+        ("lib", "cbrt_rare"): "root",
+        ("lib", "diagonal"): "root",
+        ("lib", "hypot"): "root",
+        ("lib", "hypot_rare"): "root",
+        ("rt_exact_root", "diagonal"): "exact_root",
+        ("rt_exact_root", "cube"): "exact_root",
+        ("rt_exact_root", "exceeds_cube"): "exact_root",
+        ("rt_exact_root", "high_cube"): "exact_root",
+        ("rt_exact_root", "rounds_above"): "exact_root",
+        ("rt_exact_root", "digits_and_twos"): "exact_root",
+        ("rt_exact_root", "exceeds_square"): "exact_root",
+        ("rt_exact_root", "product"): "exact_root",
+        ("rt_exact_root", "halved"): "exact_root",
+    },
+    imports={
+        "root": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "exact_root": "super",
+            "accurate": "super",  # Only `unit2` uses this one and the next two. It has no proof.
+            "dd": "super",
+            "two_prod": "crate::eft",
+        },
+        "exact_root": {},
+    },
+    fixed={
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "cbrt"): "fn cbrt(x: f64) -> f64 { root::cbrt(x) }",
+        ("mod", "hypot"): "fn hypot(x: f64, y: f64) -> f64 { root::hypot(x, y) }",
+    },
+    heads={
+        "lib": "mod exact_root; use core::num::MaybeNan; type Real = MaybeNan<f64>;",
+        "rt_exact_root": "",
+    },
+)
+
+LOG = Unit(
+    name="log",
+    rust={
+        "log": f"{FMATH}/log.rs",
+        "hyper_inverse": f"{FMATH}/hyper_inverse.rs",
+        "wave": f"{FMATH}/wave.rs",
+        "ln_table": f"{FMATH}/ln_table.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "mod": f"{FMATH}/mod.rs",
+        "eft": EFT,
+    },
+    rattle={"lib": "proofs/fmath_log/src/lib.rt", "rt_tables": "proofs/fmath_log/src/tables.rt"},
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "fast_ln"): "log",
+        ("lib", "ln"): "log",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "times"): "log",
+        ("lib", "log2"): "log",
+        ("lib", "log10"): "log",
+        ("lib", "two_sum"): "eft",
+        ("lib", "ln_1p"): "log",
+        ("lib", "quotient"): "wave",
+        ("lib", "fast_log"): "log",
+        ("lib", "log"): "log",
+        ("lib", "of_root"): "hyper_inverse",
+        ("lib", "asinh"): "hyper_inverse",
+        ("lib", "acosh"): "hyper_inverse",
+        ("lib", "atanh"): "hyper_inverse",
+    },
+    imports={
+        "log": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "two_sum": "crate::eft",
+            "at": "super::dd",
+            "quotient": "super::wave",
+            "LN_PARTS": "super::ln_table",
+            "LN2_HI42": "super::tables",
+            "LN2_LO42": "super::tables",
+        },
+        "wave": {"fast_two_sum": "crate::eft", "two_prod_err": "crate::eft"},
+        "hyper_inverse": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "two_sum": "crate::eft",
+            "fast_ln": "super::log",
+            "asinh_rare": "super::hyper",
+            "acosh_rare": "super::hyper",
+            "atanh_rare": "super::hyper",
+        },
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "asinh"): "fn asinh(x: f64) -> f64 { hyper_inverse::asinh(x) }",
+        ("mod", "acosh"): "fn acosh(x: f64) -> f64 { hyper_inverse::acosh(x) }",
+        ("mod", "atanh"): "fn atanh(x: f64) -> f64 { hyper_inverse::atanh(x) }",
+        ("mod", "ln"): "fn ln(x: f64) -> f64 { log::ln(x) }",
+        ("mod", "log2"): "fn log2(x: f64) -> f64 { log::log2(x) }",
+        ("mod", "log10"): "fn log10(x: f64) -> f64 { log::log10(x) }",
+        ("mod", "log"): "fn log(x: f64, base: f64) -> f64 { log::log(x, base) }",
+        ("mod", "ln_1p"): "fn ln_1p(x: f64) -> f64 { log::ln_1p(x) }",
+        ("lib", "row"): "fn row(number: u64, high: u64, low: u64) -> (Real, Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(number)), MaybeNan::new(f64::from_bits(high)),"
+        " MaybeNan::new(f64::from_bits(low)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_log_rare::{acosh_rare, asinh_rare, atanh_rare, ln_1p_rare, ln_rare, log10_rare, log2_rare, log_rare};"
+        " use tables::LN_PARTS; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("LN_PARTS",),
+    table_files=("ln_table", "rt_tables"),
+)
+
+ANGLE = Unit(
+    name="angle",
+    rust={
+        "angle": f"{FMATH}/angle.rs",
+        "atan_table": f"{FMATH}/atan_table.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "mod": f"{FMATH}/mod.rs",
+        "eft": EFT,
+    },
+    rattle={"lib": "proofs/fmath_angle/src/lib.rt", "rt_tables": "proofs/fmath_angle/src/tables.rt"},
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "turned"): "angle",
+        ("lib", "ratio"): "angle",
+        ("lib", "beyond"): "angle",
+        ("lib", "atan"): "angle",
+        ("lib", "atan2"): "angle",
+        ("lib", "placed"): "angle",
+        ("lib", "other_leg"): "angle",
+        ("lib", "flat"): "angle",
+        ("lib", "steep"): "angle",
+        ("lib", "asin"): "angle",
+        ("lib", "obtuse_or_acute"): "angle",
+        ("lib", "before_quarter"): "angle",
+        ("lib", "acos"): "angle",
+    },
+    imports={
+        "angle": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "at": "super::dd",
+            "ATAN_PARTS": "super::atan_table",
+            "atan_rare": "super::inverse",
+            "atan2_rare": "super::inverse",
+            "asin_rare": "super::inverse",
+            "acos_rare": "super::inverse",
+        }
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "atan"): "fn atan(x: f64) -> f64 { angle::atan(x) }",
+        ("mod", "atan2"): "fn atan2(y: f64, x: f64) -> f64 { angle::atan2(y, x) }",
+        ("mod", "asin"): "fn asin(x: f64) -> f64 { angle::asin(x) }",
+        ("mod", "acos"): "fn acos(x: f64) -> f64 { angle::acos(x) }",
+        ("lib", "row"): "fn row(ah: u64, al: u64, gh: u64, gl: u64) -> (Real, Real, Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(ah)), MaybeNan::new(f64::from_bits(al)),"
+        " MaybeNan::new(f64::from_bits(gh)), MaybeNan::new(f64::from_bits(gl)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_angle_rare::{acos_rare, asin_rare, atan2_rare, atan_rare};"
+        " use tables::ATAN_PARTS; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("ATAN_PARTS",),
+    table_files=("atan_table", "rt_tables"),
+)
+
+TRIG = Unit(
+    name="trig",
+    rust={
+        "wave": f"{FMATH}/wave.rs",
+        "wave_table": f"{FMATH}/wave_table.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "mod": f"{FMATH}/mod.rs",
+        "eft": EFT,
+    },
+    rattle={"lib": "proofs/fmath_trig/src/lib.rt", "rt_tables": "proofs/fmath_trig/src/tables.rt"},
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "reduced"): "wave",
+        ("lib", "degrees_reduced"): "wave",
+        ("lib", "radians"): "wave",
+        ("lib", "wave"): "wave",
+        ("lib", "crest"): "wave",
+        ("lib", "sine_bend"): "wave",
+        ("lib", "cosine_drop"): "wave",
+        ("lib", "sin"): "wave",
+        ("lib", "cos"): "wave",
+        ("lib", "sin_cos"): "wave",
+        ("lib", "at_quarter"): "wave",
+        ("lib", "fast_sind"): "wave",
+        ("lib", "fast_cosd"): "wave",
+        ("lib", "sind"): "wave",
+        ("lib", "cosd"): "wave",
+        ("lib", "sincosd"): "wave",
+        ("lib", "quotient"): "wave",
+        ("lib", "tan"): "wave",
+    },
+    imports={
+        "wave": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "at": "super::dd",
+            "QUARTERS": "super::wave_table",
+            "WAVE": "super::wave_table",
+            "sind_rare": "super::degrees",
+            "cosd_rare": "super::degrees",
+            "sincosd_rare": "super::degrees",
+            "sin_rare": "super::trig",
+            "cos_rare": "super::trig",
+            "sin_cos_rare": "super::trig",
+            "tan_rare": "super::trig",
+        }
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "sin"): "fn sin(x: f64) -> f64 { wave::sin(x) }",
+        ("mod", "cos"): "fn cos(x: f64) -> f64 { wave::cos(x) }",
+        ("mod", "sin_cos"): "fn sin_cos(x: f64) -> (f64, f64) { wave::sin_cos(x) }",
+        ("mod", "tan"): "fn tan(x: f64) -> f64 { wave::tan(x) }",
+        ("mod", "sind"): "fn sind(x: f64) -> f64 { wave::sind(x) }",
+        ("mod", "cosd"): "fn cosd(x: f64) -> f64 { wave::cosd(x) }",
+        ("mod", "sincosd"): "fn sincosd(x: f64) -> (f64, f64) { wave::sincosd(x) }",
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_degrees_rare::{cosd_rare, sincosd_rare, sind_rare};"
+        " use fmath_trig_rare::{cos_rare, sin_cos_rare, sin_rare, tan_rare};"
+        " use tables::{QUARTERS, WAVE}; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("WAVE", "QUARTERS"),
+    table_files=("wave_table", "rt_tables"),
+)
+
+POWER = Unit(
+    name="power",
+    rust={"pow": f"{FMATH}/pow.rs", "mod": f"{FMATH}/mod.rs"},
+    rattle={"lib": "proofs/fmath_power/src/lib.rt"},
+    functions={("lib", "fast_power"): "pow", ("lib", "powf"): "pow"},
+    imports={
+        "pow": {
+            "two_prod_err": "crate::eft",
+            "pow2": "super::dd",
+            "fast_exp": "super::exp",
+            "fast_ln": "super::log",
+        },
+    },
+    fixed={
+        ("mod", "powf"): "fn powf(x: f64, y: f64) -> f64 { pow::powf(x, y) }",
+    },
+    heads={
+        "lib": "use core::num::MaybeNan; use fmath_exp::{fast_exp, pow2, two_prod_err};"
+        " use fmath_log::fast_ln; use fmath_power_rare::powf_rare; type Real = MaybeNan<f64>;",
+    },
+)
+
+POWI = Unit(
+    name="powi",
+    rust={"whole_power": f"{FMATH}/whole_power.rs", "mod": f"{FMATH}/mod.rs", "eft": EFT},
+    rattle={"lib": "proofs/fmath_powi/src/lib.rt"},
+    functions={
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod_err"): "eft",
+        ("lib", "power"): "whole_power",
+        ("lib", "inverse"): "whole_power",
+        ("lib", "powi"): "whole_power",
+    },
+    imports={
+        "whole_power": {
+            "fast_two_sum": "crate::eft",
+            "two_prod_err": "crate::eft",
+            "powi_rare": "super::pow",
+        }
+    },
+    fixed={
+        ("eft", "fma"): FMA_TEXT,
+        ("mod", "powi"): "fn powi(x: f64, n: i32) -> f64 { whole_power::powi(x, n) }",
+    },
+    heads={"lib": "use core::num::MaybeNan; use fmath_power_rare::powi_rare; type Real = MaybeNan<f64>;"},
+)
+
+BIG = Unit(
+    name="big",
+    rust={"big": f"{FMATH}/big.rs"},
+    rattle={"lib": "proofs/fmath_big/src/lib.rt"},
+    functions={
+        ("lib", "low_word"): "big",
+        ("lib", "mul_add"): "big",
+        ("lib", "add_row"): "big",
+        ("lib", "quotient_and_rest"): "big",
+        ("lib", "divide"): "big",
+        ("lib", "shifted"): "big",
+        ("lib", "add_to"): "big",
+        ("lib", "take_from"): "big",
+        ("lib", "is_less"): "big",
+        ("lib", "ends"): "big",
+        ("lib", "Big::zero"): "big",
+        ("lib", "Big::from_parts"): "big",
+        ("lib", "Big::from_f64"): "big",
+        ("lib", "Big::from_u64"): "big",
+        ("lib", "Big::from_i64"): "big",
+        ("lib", "Big::constant"): "big",
+        ("lib", "Big::is_zero"): "big",
+        ("lib", "Big::is_neg"): "big",
+        ("lib", "Big::exponent"): "big",
+        ("lib", "Big::neg"): "big",
+        ("lib", "Big::with_sign"): "big",
+        ("lib", "Big::mul_pow2"): "big",
+        ("lib", "Big::is_smaller"): "big",
+        ("lib", "Big::cmp_mag"): "big",
+        ("lib", "Big::add"): "big",
+        ("lib", "Big::sub"): "big",
+        ("lib", "Big::mul"): "big",
+        ("lib", "Big::mul_small"): "big",
+        ("lib", "Big::div_small"): "big",
+        ("lib", "Big::lead"): "big",
+        ("lib", "Big::recip"): "big",
+        ("lib", "Big::div"): "big",
+        ("lib", "Big::sqrt"): "big",
+        ("lib", "Big::to_f64"): "big",
+        ("lib", "Big::size_bits"): "big",
+        ("lib", "round_ball"): "big",
+        ("lib", "round_ball_abs"): "big",
+    },
+    structs={("lib", "Big"): "big"},
+    imports={"big": {"Ordering": "core::cmp"}},
+    fixed={
+        ("big", "limb"): "fn limb(s: &[u64], i: usize) -> u64 { s.get(i).copied().unwrap_or(0) }",
+        ("lib", "limb"): "fn limb(s: &[u64], i: usize) -> u64 { if i < s.len() { s[i] } else { 0 } }",
+        ("big", "put"): "fn put(s: &mut [u64], i: usize, w: u64) { if let Some(x) = s.get_mut(i) { *x = w; } }",
+        ("lib", "put"): "fn put(s: &mut [u64], i: usize, w: u64) { if i < s.len() { s[i] = w; } }",
+    },
+    heads={"lib": "use core::cmp::Ordering; impl Big { }"},
+)
+
+DD = Unit(
+    name="dd",
+    rust={"dd": f"{FMATH}/dd.rs", "eft": EFT},
+    rattle={"lib": "proofs/fmath_dd/src/lib.rt"},
+    functions={
+        ("lib", "two_sum"): "eft",
+        ("lib", "fast_two_sum"): "eft",
+        ("lib", "two_prod"): "eft",
+        ("lib", "round_int"): "dd",
+        ("lib", "pow2"): "dd",
+        ("lib", "field"): "dd",
+        ("lib", "scale_normal"): "dd",
+        ("lib", "exponent"): "dd",
+        ("lib", "exponent_low"): "dd",
+        ("lib", "mantissa"): "dd",
+        ("lib", "scale"): "dd",
+        ("lib", "scale_far"): "dd",
+        ("lib", "scale_parts"): "dd",
+        ("lib", "round_scaled"): "dd",
+        ("lib", "add"): "dd",
+        ("lib", "mul"): "dd",
+        ("lib", "div"): "dd",
+        ("lib", "recip"): "dd",
+        ("lib", "sqrt"): "dd",
+        ("lib", "rounds_to_hi"): "dd",
+        ("lib", "round_ball"): "dd",
+        ("lib", "round_ball_far"): "dd",
+        ("lib", "round_if"): "dd",
+        ("lib", "round_ball_scaled"): "dd",
+        ("lib", "round_scaled_if"): "dd",
+    },
+    imports={"dd": {"fast_two_sum": "crate::eft", "two_prod": "crate::eft", "two_sum": "crate::eft"}},
+    fixed={
+        ("dd", "cold"): "fn cold(accurate: impl FnOnce() -> f64) -> f64 { accurate() }",
+        ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
+        " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
+        ("dd", "round_ball_or"): "fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64)"
+        " -> f64 { match round_ball(hi, lo, err) { Some(v) => v, None => cold(accurate), } }",
+        ("dd", "round_scaled_or"): "fn round_scaled_or( hi: f64, lo: f64, r: f64, k: i32,"
+        " accurate: impl FnOnce() -> f64, ) -> f64"
+        " { match round_scaled_if(hi, lo, r, k) { Some(v) => v, None => accurate(), } }",
+    },
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    not_proved=(
+        "`two_prod` without an FMA (`split_is_exact` and `two_prod_split` in `eft.rs`), which wasm32 uses",
+        "of `round_or`, `round_ball_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
+        " are about `round_if`, `round_ball` and `round_scaled_if`, which these three call)",
+    ),
+)
+
+BASE = Unit(
+    name="base",
+    rust={
+        "big": f"{FMATH}/big.rs",
+        "accurate": f"{FMATH}/accurate.rs",
+        "dd": f"{FMATH}/dd.rs",
+        "tables": f"{FMATH}/tables.rs",
+    },
+    rattle={"lib": "proofs/fmath_base/src/lib.rt", "rt_dd": "proofs/fmath_base/src/dd.rt"},
+    functions={
+        ("lib", "ziv"): "big",
+        ("lib", "ziv_on"): "big",
+        ("lib", "ziv_abs"): "big",
+        ("lib", "climb"): "big",
+        ("lib", "undecided"): "big",
+        ("lib", "one"): "accurate",
+        ("lib", "negligible"): "accurate",
+        ("lib", "ln2_times"): "accurate",
+        ("lib", "exp_parts"): "accurate",
+        ("rt_dd", "round_int"): "dd",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "dd": "super",
+            "INV_LN2": "super::tables",
+            "LN2_BIG": "super::tables",
+            "ziv_abs": "super::big",
+        },
+    },
+    fixed={},
+    heads={"lib": "mod dd; use fmath_big::{round_ball, round_ball_abs, Big};", "rt_dd": ""},
+)
+
+EXP_LAST = Unit(
+    name="exp_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_exp_last/src/lib.rt"},
+    functions={
+        ("lib", "expm1"): "accurate",
+        ("lib", "exp_big"): "accurate",
+        ("lib", "exp"): "accurate",
+        ("lib", "exp_at"): "accurate",
+        ("lib", "exp2"): "accurate",
+        ("lib", "exp2_at"): "accurate",
+        ("lib", "sinh"): "accurate",
+        ("lib", "sinh_at"): "accurate",
+        ("lib", "cosh"): "accurate",
+        ("lib", "cosh_at"): "accurate",
+        ("lib", "tanh"): "accurate",
+        ("lib", "tanh_at"): "accurate",
+        ("lib", "exp_m1"): "accurate",
+        ("lib", "exp_m1_at"): "accurate",
+    },
+    imports={"accurate": {"Big": "super::big", "ziv": "super::big", "dd": "super", "LN2_BIG": "super::tables"}},
+    fixed={},
+    heads={"lib": "use fmath_base::{dd, exp_parts, one, ziv}; use fmath_big::Big;"},
+)
+
+TRIG_RARE = Unit(
+    name="trig_rare",
+    rust={"trig": f"{FMATH}/trig.rs", "tables": f"{FMATH}/tables.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
+    rattle={"lib": "proofs/fmath_trig_rare/src/lib.rt", "rt_tables": "proofs/fmath_trig_rare/src/tables.rt"},
+    functions={
+        ("lib", "reduce"): "trig",
+        ("lib", "cody_waite"): "trig",
+        ("lib", "payne_hanek"): "trig",
+        ("lib", "turns"): "trig",
+        ("lib", "window"): "trig",
+        ("lib", "low_word"): "trig",
+        ("lib", "fraction"): "trig",
+        ("lib", "placed"): "trig",
+        ("lib", "small_sine"): "trig",
+        ("lib", "small_cosine"): "trig",
+        ("lib", "precise"): "trig",
+        ("lib", "Precise::new"): "trig",
+        ("lib", "Precise::sin"): "trig",
+        ("lib", "Precise::cos"): "trig",
+        ("lib", "neg"): "trig",
+        ("lib", "turned"): "trig",
+        ("lib", "quadrant"): "trig",
+        ("lib", "round_quadrant"): "trig",
+        ("lib", "slow"): "trig",
+        ("lib", "sin_rare"): "trig",
+        ("lib", "sin_if"): "trig",
+        ("lib", "cos_rare"): "trig",
+        ("lib", "cos_if"): "trig",
+        ("lib", "fast_parts"): "trig",
+        ("lib", "fast_sin"): "trig",
+        ("lib", "fast_cos"): "trig",
+        ("lib", "sin_cos_rare"): "trig",
+        ("lib", "sin_cos_if"): "trig",
+        ("lib", "ratio"): "trig",
+        ("lib", "tan_rare"): "trig",
+        ("lib", "tan_if"): "trig",
+        ("lib", "tan_slow"): "trig",
+    },
+    structs={("lib", "Precise"): "trig"},
+    imports={
+        "trig": {
+            "accurate": "super",
+            "self": "super::dd",
+            "ROUND_SHIFT": "super::dd",
+            "at": "super::dd",
+            "INV_PIO2": "super::tables",
+            "PIO2": "super::tables",
+            "PIO2_1": "super::tables",
+            "PIO2_2": "super::tables",
+            "PIO2_3": "super::tables",
+            "PIO2_4": "super::tables",
+            "SINCOS_TAB": "super::tables",
+            "TWO_OVER_PI": "super::tables",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+        }
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(sh: u64, sl: u64, ch: u64, cl: u64) -> (Real, Real, Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(sh)), MaybeNan::new(f64::from_bits(sl)),"
+        " MaybeNan::new(f64::from_bits(ch)), MaybeNan::new(f64::from_bits(cl)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, div, fast_two_sum, mul, round_ball, rounds_to_hi, two_prod, two_sum};"
+        " use fmath_trig_last as accurate; use tables::{SINCOS_TAB, TWO_OVER_PI};"
+        " type Real = MaybeNan<f64>; impl Precise { }",
+        "rt_tables": "",
+    },
+    tables=("SINCOS_TAB", "TWO_OVER_PI"),
+    table_files=("tables", "rt_tables"),
+)
+
+TRIG_LAST = Unit(
+    name="trig_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_trig_last/src/lib.rt"},
+    functions={
+        ("lib", "two_over_pi_word"): "accurate",
+        ("lib", "two_over_pi_chunk"): "accurate",
+        ("lib", "times_two_over_pi"): "accurate",
+        ("lib", "complement"): "accurate",
+        ("lib", "reduce"): "accurate",
+        ("lib", "sin_series"): "accurate",
+        ("lib", "cos_series"): "accurate",
+        ("lib", "sin_from"): "accurate",
+        ("lib", "sin_big"): "accurate",
+        ("lib", "sin_quadrant"): "accurate",
+        ("lib", "sin_quadrant_terms"): "accurate",
+        ("lib", "sin_deg_big"): "accurate",
+        ("lib", "sin_quadrant_deg"): "accurate",
+        ("lib", "tan_big"): "accurate",
+        ("lib", "tan"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "ziv": "super::big",
+            "PIO2_BIG": "super::tables",
+            "TWO_OVER_PI_BITS": "super::tables",
+        },
+    },
+    fixed={
+        ("accurate", "limb"): "fn limb(s: &[u64], i: usize) -> u64 { s.get(i).copied().unwrap_or(0) }",
+        ("lib", "limb"): "fn limb(s: &[u64], i: usize) -> u64 { if i < s.len() { s[i] } else { 0 } }",
+        ("accurate", "put"): "fn put(s: &mut [u64], i: usize, w: u64) { if let Some(x) = s.get_mut(i) { *x = w; } }",
+        ("lib", "put"): "fn put(s: &mut [u64], i: usize, w: u64) { if i < s.len() { s[i] = w; } }",
+    },
+    heads={"lib": "use fmath_base::{negligible, one, ziv}; use fmath_big::Big;"},
+)
+
+LOG_RARE = Unit(
+    name="log_rare",
+    rust={
+        "log": f"{FMATH}/log.rs",
+        "hyper": f"{FMATH}/hyper.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={"lib": "proofs/fmath_log_rare/src/lib.rt", "rt_tables": "proofs/fmath_log_rare/src/tables.rt"},
+    functions={
+        ("lib", "near_one"): "log",
+        ("lib", "split"): "log",
+        ("lib", "special"): "log",
+        ("lib", "ln_dd"): "log",
+        ("lib", "ln_join"): "log",
+        ("lib", "round_log"): "log",
+        ("lib", "is_clear"): "log",
+        ("lib", "radius"): "log",
+        ("lib", "ln_radius"): "log",
+        ("lib", "ln_rare"): "log",
+        ("lib", "log2_rare"): "log",
+        ("lib", "log10_rare"): "log",
+        ("lib", "ln_1p_dd"): "log",
+        ("lib", "ln_twice_dd"): "log",
+        ("lib", "ln_1p_rare"): "log",
+        ("lib", "ln_1p_phase"): "log",
+        ("lib", "log_rare"): "log",
+        ("lib", "log_phase"): "log",
+        ("lib", "ordinary"): "log",
+        ("lib", "like_ln"): "log",
+        ("lib", "far"): "hyper",
+        ("lib", "asinh_rare"): "hyper",
+        ("lib", "asinh_phase"): "hyper",
+        ("lib", "acosh_rare"): "hyper",
+        ("lib", "acosh_phase"): "hyper",
+        ("lib", "atanh_rare"): "hyper",
+        ("lib", "atanh_phase"): "hyper",
+    },
+    imports={
+        "log": {
+            "accurate": "super",
+            "self": "super::dd",
+            "at": "super::dd",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+            "INV_LN2": "super::tables",
+            "INV_LN10": "super::tables",
+            "LN_FOLD": "super::tables",
+            "LN_TAB": "super::tables",
+            "LN2_HI42": "super::tables",
+            "LN2_LO42": "super::tables",
+            "LOG10_2_HI42": "super::tables",
+            "LOG10_2_LO42": "super::tables",
+        },
+        "hyper": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_if": "super::dd",
+            "LN_1P_ERR": "super::log",
+            "ln_1p_dd": "super::log",
+            "ln_twice_dd": "super::log",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+        },
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(number: u64, high: u64, low: u64) -> (Real, Real, Real)"
+        " { ( MaybeNan::new(f64::from_bits(number)), MaybeNan::new(f64::from_bits(high)),"
+        " MaybeNan::new(f64::from_bits(low)), ) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, div, fast_two_sum, mul, round_ball, round_if, rounds_to_hi,"
+        " sqrt, two_prod, two_sum};"
+        " use fmath_log_last as accurate; use tables::LN_TAB; type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("LN_TAB",),
+    table_files=("tables", "rt_tables"),
+)
+
+LOG_LAST = Unit(
+    name="log_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_log_last/src/lib.rt"},
+    functions={
+        ("lib", "ln_parts"): "accurate",
+        ("lib", "twice_atanh"): "accurate",
+        ("lib", "ln_big"): "accurate",
+        ("lib", "ln"): "accurate",
+        ("lib", "ln1p_big"): "accurate",
+        ("lib", "ln_of"): "accurate",
+        ("lib", "ln_1p"): "accurate",
+        ("lib", "ln_1p_big"): "accurate",
+        ("lib", "log"): "accurate",
+        ("lib", "log_big"): "accurate",
+        ("lib", "asinh"): "accurate",
+        ("lib", "asinh_big"): "accurate",
+        ("lib", "acosh"): "accurate",
+        ("lib", "acosh_big"): "accurate",
+        ("lib", "atanh"): "accurate",
+        ("lib", "atanh_big"): "accurate",
+        ("lib", "log2"): "accurate",
+        ("lib", "log2_big"): "accurate",
+        ("lib", "log10"): "accurate",
+        ("lib", "log10_big"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "ziv": "super::big",
+            "dd": "super",
+            "LN2_BIG": "super::tables",
+            "LN10_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use core::num::MaybeNan; use fmath_base::{ln2_times, negligible, one, ziv, LN2_BIG};"
+        " use fmath_big::Big; use fmath_dd as dd; type Real = MaybeNan<f64>;",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LN2_BIG"): "rt_base"},
+)
+
+ANGLE_LAST = Unit(
+    name="angle_last",
+    rust={
+        "accurate": f"{FMATH}/accurate.rs",
+        "tables": f"{FMATH}/tables.rs",
+    },
+    rattle={"lib": "proofs/fmath_angle_last/src/lib.rt"},
+    functions={
+        ("lib", "atan_big"): "accurate",
+        ("lib", "atan_flat"): "accurate",
+        ("lib", "halved_slope"): "accurate",
+        ("lib", "atan_series"): "accurate",
+        ("lib", "atan"): "accurate",
+        ("lib", "atan_at"): "accurate",
+        ("lib", "asin"): "accurate",
+        ("lib", "asin_at"): "accurate",
+        ("lib", "acos"): "accurate",
+        ("lib", "acos_at"): "accurate",
+        ("lib", "atan2"): "accurate",
+        ("lib", "atan2_at"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "ziv": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={"lib": "use fmath_base::{negligible, one, ziv}; use fmath_big::Big;"},
+)
+
+POWER_LAST = Unit(
+    name="power_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs"},
+    rattle={"lib": "proofs/fmath_power_last/src/lib.rt"},
+    functions={
+        ("lib", "pow_big"): "accurate",
+        ("lib", "odd_split"): "accurate",
+        ("lib", "exact_sqrt"): "accurate",
+        ("lib", "exact_root"): "accurate",
+        ("lib", "small_power"): "accurate",
+        ("lib", "exact_parts"): "accurate",
+        ("lib", "exact_pow"): "accurate",
+        ("lib", "pow"): "accurate",
+        ("lib", "powi"): "accurate",
+        ("lib", "powi_big"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv": "super::big",
+            "ziv_on": "super::big",
+            "dd": "super",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use fmath_base::{dd, one, ziv, ziv_on, LADDER}; use fmath_big::Big;"
+        " use fmath_exp_last::exp_big; use fmath_log_last::ln_big;",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
+)
+
+DEGREES_RARE = Unit(
+    name="degrees_rare",
+    rust={"degrees": f"{FMATH}/degrees.rs", "trig": f"{FMATH}/trig.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
+    rattle={"lib": "proofs/fmath_degrees_rare/src/lib.rt"},
+    functions={
+        ("lib", "reduce"): "degrees",
+        ("lib", "reduce_near"): "degrees",
+        ("lib", "reduce_far"): "degrees",
+        ("lib", "radians"): "degrees",
+        ("lib", "quadrant"): "degrees",
+        ("lib", "at_quarter"): "degrees",
+        ("lib", "turned"): "degrees",
+        ("lib", "kernels"): "degrees",
+        ("lib", "slow"): "degrees",
+        ("lib", "tiny_sin"): "degrees",
+        ("lib", "sind_rare"): "degrees",
+        ("lib", "cosd_rare"): "degrees",
+        ("lib", "sincosd_rare"): "degrees",
+    },
+    imports={
+        "degrees": {
+            "sin_quadrant_deg": "super::accurate",
+            "self": "super::dd",
+            "ROUND_SHIFT": "super::dd",
+            "FAST_TEST": "super::trig",
+            "PRECISE_ERR": "super::trig",
+            "Precise": "super::trig",
+            "fast_cos": "super::trig",
+            "fast_sin": "super::trig",
+            "neg": "super::trig",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use core::num::MaybeNan;"
+        " use fmath_dd::{fast_two_sum, round_ball, round_scaled_if, rounds_to_hi, two_prod};"
+        " use fmath_trig_last::sin_quadrant_deg; use fmath_trig_rare::{fast_cos, fast_sin, neg, Precise};"
+        " type Real = MaybeNan<f64>;",
+    },
+)
+
+ANGLE_RARE = Unit(
+    name="angle_rare",
+    rust={
+        "inverse": f"{FMATH}/inverse.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_angle_rare/src/lib.rt",
+        "rt_tables": "proofs/fmath_angle_rare/src/tables.rt",
+    },
+    functions={
+        ("lib", "atan_dd"): "inverse",
+        ("lib", "atan_ratio"): "inverse",
+        ("lib", "finish_any"): "inverse",
+        ("lib", "finish_precise"): "inverse",
+        ("lib", "finish"): "inverse",
+        ("lib", "sub"): "inverse",
+        ("lib", "atan_pos"): "inverse",
+        ("lib", "atan_fast"): "inverse",
+        ("lib", "atan_slow"): "inverse",
+        ("lib", "atan_rare"): "inverse",
+        ("lib", "atan_phases"): "inverse",
+        ("lib", "atan2_rare"): "inverse",
+        ("lib", "atan2_phases"): "inverse",
+        ("lib", "small_ratio"): "inverse",
+        ("lib", "atan2_fast"): "inverse",
+        ("lib", "atan2_slow"): "inverse",
+        ("lib", "atan2_finite"): "inverse",
+        ("lib", "cos_of_sin"): "inverse",
+        ("lib", "asin_pos"): "inverse",
+        ("lib", "asin_fast"): "inverse",
+        ("lib", "asin_slow"): "inverse",
+        ("lib", "asin_rare"): "inverse",
+        ("lib", "asin_phases"): "inverse",
+        ("lib", "acos_rare"): "inverse",
+        ("lib", "acos_phases"): "inverse",
+        ("lib", "acos_dd"): "inverse",
+    },
+    imports={
+        "inverse": {
+            "accurate": "super",
+            "self": "super::dd",
+            "at": "super::dd",
+            "round_int": "super::dd",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+            "ATAN_TAB": "super::tables",
+            "PI": "super::tables",
+            "PI3O4": "super::tables",
+            "PIO2": "super::tables",
+            "PIO4": "super::tables",
+        }
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low))) }",
+        ("lib", "at"): "fn at(table: &[[u64; 2]; 65], i: usize) -> (Real, Real)"
+        " { if i < 65 { let [high, low] = table[i]; row(high, low) } else { (ZERO, ZERO) } }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan; use core::num::casts::FloatCast; use fmath_angle_last as accurate;"
+        " use fmath_dd::{add, div, exponent, fast_two_sum, mul, round_if, round_int, scale, sqrt, two_prod, two_sum};"
+        " use tables::ATAN_TAB;"
+        " type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("ATAN_TAB",),
+    table_files=("tables", "rt_tables"),
+)
+
+POWER_RARE = Unit(
+    name="power_rare",
+    rust={"pow": f"{FMATH}/pow.rs", "dd": f"{FMATH}/dd.rs"},
+    rattle={"lib": "proofs/fmath_power_rare/src/lib.rt"},
+    functions={
+        ("lib", "round_ball_scaled"): "dd",
+        ("lib", "round_scaled_if"): "dd",
+        ("lib", "powi_rare"): "pow",
+        ("lib", "signed"): "pow",
+        ("lib", "powi_phase"): "pow",
+        ("lib", "raised"): "pow",
+        ("lib", "in_band"): "pow",
+        ("lib", "powi_err"): "pow",
+        ("lib", "is_whole"): "pow",
+        ("lib", "is_odd"): "pow",
+        ("lib", "powf_rare"): "pow",
+        ("lib", "special_power"): "pow",
+        ("lib", "powf_phase"): "pow",
+        ("lib", "pow_wide"): "pow",
+    },
+    imports={
+        "pow": {
+            "accurate": "super",
+            "self": "super::dd",
+            "pow2": "super::dd",
+            "round_scaled_if": "super::dd",
+            "exp_core": "super::exp",
+            "ln_dd": "super::log",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+        },
+        "dd": {
+            "fast_two_sum": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use core::num::MaybeNan; use fmath_dd::{exponent, fast_two_sum, mantissa, mul, pow2, recip,"
+        " round_scaled, rounds_to_hi, scale_normal, two_prod}; use fmath_exp_rare::exp_core;"
+        " use fmath_log_rare::ln_dd; use fmath_power_last as accurate; type Real = MaybeNan<f64>;",
+    },
+)
+
+UNITS = (
+    EXP,
+    ROOTS,
+    LOG,
+    ANGLE,
+    ANGLE_RARE,
+    TRIG,
+    POWER,
+    POWI,
+    BIG,
+    DD,
+    BASE,
+    EXP_RARE,
+    EXP_LAST,
+    TRIG_RARE,
+    TRIG_LAST,
+    LOG_RARE,
+    LOG_LAST,
+    ANGLE_LAST,
+    POWER_LAST,
+    DEGREES_RARE,
+    POWER_RARE,
+)

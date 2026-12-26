@@ -1,0 +1,417 @@
+-- `round_scaled`: one rounding of a pair times a power of two.
+from Prim.Native.Nat use suc, ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.fmath_dd.specs.Fields use power_steps, steps_power
+from Rattle.fmath_dd.specs.Power use lift, lifted, power-add, power-pos, power_grows
+from Rattle.fmath_dd.specs.Promises use
+    Binade, IsMantissa, IsNormal, IsNormalExponent, IsScaled, Moves, Normal, Some, power, unit, value
+from Rattle.fmath_dd.specs.Scaled use all_little, closed, size_times
+from Rattle.fmath_dd.specs.Products use zero_stays
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.fmath_shared.specs.Steps use of_abs, to_abs, ◌≤±◌
+use Rattle.fmath_dd.specs.Model as model
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, add_good, sub_good
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple_finer, fl-fl, fl_of_Multiple, zero_or_step
+from RattleFloats.Proofs.Held use
+    Held, Held-power, Multiple-sub, Multiple-zero_step, Multiple_above, abs_cases, fl_reaches
+from RattleFloats.Proofs.Patterns use steps
+from RattleFloats.Proofs.Results use add_rounds, sub_rounds, round_rat_of_fl, round_rat_scaled
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat, round_rat-fits, round_rat-neg, val-round_rat
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Proofs.Rounding use fl_error_in_binade, fl_mono, fl_nonneg, reach, step-add, step-suc, step_mono, step_pos
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, largest, least_normal, step, val
+from RattleIntegers.Integer use neg_ℤ, negsuc, positive_part, ℤ, pos, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul-pos, ℚ_algebra, ≤_antisymm, ≤_dec
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+in_reach : (j : ℕ) (q : ℚ) → abs q < reach binary64 j → fl binary64 q - q ≤± 1 // 2 * step binary64 j
+in_reach j q h =
+    let w : (fl binary64 q ≤ q + 1 // 2 * step binary64 j) × (q ≤ fl binary64 q + 1 // 2 * step binary64 j) =
+      unfold tests in fl_error_in_binade binary64 j q h in
+    lin w (reify atom) unfold follows in tt
+
+-- The grid point that is nearer than half of a step is the rounding, below the normal floats.
+pub fl_near : (q c : ℚ)
+    → Multiple binary64 0 c
+    → abs q < reach binary64 0
+    → abs (c - q) < 1 // 2 * step binary64 0
+    → fl binary64 q ≡ c
+fl_near q c C few near =
+    let own = in_reach 0 q few in
+    let F = Multiple-zero_step binary64 _ (fl-fl binary64 q) in
+    elim (zero_or_step binary64 0 _ (Multiple-sub binary64 0 _ _ F C)) [
+      | inl zeros ↦ lin zeros (reify atom) unfold follows in tt
+      | inr large ↦
+          absurd (near (lin
+            (large & to_abs (fl binary64 q - c) (1 // 2 * step binary64 0 + abs (c - q))
+              (lin (own & size (c - q)) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))
+    ]
+
+-- What the rounding of a sum says about the sum, in the binade of the result.
+mod _ (h q : ℚ) (is : h ≡ fl binary64 q) (j : ℕ) (e : ℤ) (index : pos j ≡ pos 1022 +ℤ e)
+    (binade : (power e ≤ abs h) × (abs h < nat 2 * power e)) where
+  step_is : nat (2 ^ 52) * step binary64 j ≡ power e
+  step_is = power_steps j e index
+
+  pub below_reach : abs q < reach binary64 j
+  below_reach h' =
+      binade.1 (lin
+        (subst (λ z. nat (2 ^ 53) * step binary64 j ≤ abs z) (sym is)
+          (fl_reaches binary64 _ q (Held-power binary64 53 j) h') & step_is) (reify atom) unfold follows in tt)
+
+  pub half_step : h - q ≤± 1 // 2 * step binary64 j
+  half_step = lin (in_reach j q below_reach & is) (reify atom) unfold follows in tt
+
+  pub on_grid : Multiple binary64 j h
+  on_grid =
+      Multiple_above binary64 j h (subst (Held binary64) (sym is) (fl-fl binary64 q))
+        (lin (binade.0 & step_is) (reify atom) unfold follows in tt)
+
+-- The two numbers have one sign.
+one_sign : (h q c : ℚ) → abs (h - q) ≤ 1 // 4 * abs h → 𝟘 < abs h → 𝟘 < c → 𝟘 < h * c * (q * c)
+one_sign h q c near some C =
+    let both : 𝟘 < h * q = elim (abs_cases h) [
+      | inl (a, e) ↦
+          let H : 𝟘 < h = λ z. some (lin (e & z) (reify atom) unfold follows in tt) in
+          let Q : 𝟘 < q = λ z. H (lin (size (h - q) & near & e & z) (reify atom) unfold follows in tt) in
+          mul-pos _ _ H Q
+      | inr (a, e) ↦
+          let H : 𝟘 < neg h = λ z. some (lin (e & z) (reify atom) unfold follows in tt) in
+          let Q : 𝟘 < neg q = λ z. H (lin (size (h - q) & near & e & z) (reify atom) unfold follows in tt) in
+          λ z. mul-pos _ _ H Q (lin z (reify atom) unfold follows in tt)
+    ] in
+    λ z. mul-pos _ _ both (mul-pos _ _ C C) (lin z (reify atom) unfold follows in tt)
+
+abbrev pub HasBinade : ℚ → ℤ → Type 0
+HasBinade h e = (power e ≤ abs h) × (abs h < nat 2 * power e)
+
+index_of : (e : ℤ) → negsuc 1020 ≤ℤ e → (j : ℕ) × (pos j ≡ pos 1022 +ℤ e) × (1 N.≤ j)
+index_of e h = (positive_part (pos 1022 +ℤ e), grind_qf, grind_qf)
+
+pub facts : (power (negsuc 999) ≡ 1 // (2 ^ 1000))
+    × (reach binary64 0 ≡ nat 2 * least_normal binary64)
+    × (nat (2 ^ 52) * step binary64 0 ≡ least_normal binary64)
+    × (least_normal binary64 ≤ 1 // (2 ^ 1001))
+unfolding tests power
+facts = (≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt, tt)
+
+mod _ (h q : ℚ) (is : h ≡ fl binary64 q) (e k : ℤ) (binade : HasBinade h e) (large : 1 // (2 ^ 1000) ≤ abs h) where
+  U : 𝟘 < power k
+  U = power-pos k
+
+  U₀ : 𝟘 ≤ power k
+  U₀ = lin U (reify atom) unfold follows in tt
+
+  E : 𝟘 < power e
+  E = power-pos e
+
+  -- The exponent is not small.
+  pub not_small : negsuc 999 ≤ℤ e
+  not_small = elim (sides e) [
+    | inl h ↦ h
+    | inr less ↦ absurd (binade.1 (lin (power_grows e (negsuc 999) less & facts.0 & large) (reify atom) unfold follows in tt))
+  ]
+    where
+      sides : (e : ℤ) → (negsuc 999 ≤ℤ e) ⊎ (e +ℤ pos 1 ≤ℤ negsuc 999)
+      sides e = grind_qf
+
+  place : (j : ℕ) × (pos j ≡ pos 1022 +ℤ e) × (1 N.≤ j)
+  place = index_of e (later e not_small)
+    where
+      later : (e : ℤ) → negsuc 999 ≤ℤ e → negsuc 1020 ≤ℤ e
+      later e h = grind_qf
+
+  abbrev j : ℕ
+  j = place.0
+
+  at : nat (2 ^ 52) * step binary64 j ≡ power e
+  at = power_steps j e place.1
+
+  half_near : h - q ≤± 1 // 2 * step binary64 j
+  half_near = half_step h q is j e place.1 binade
+
+  close : abs (h - q) ≤ 1 // (2 ^ 52) * abs h
+  close =
+      to_abs _ _ (lin (half_near & at & binade.0 & E) (reify atom) unfold follows in tt,
+        lin (half_near & at & binade.0 & E) (reify atom) unfold follows in tt)
+
+  under : abs q < nat 2 * power e
+  under z = below_reach h q is j e place.1 binade (lin (z & at) (reify atom) unfold follows in tt)
+
+  some_h : 𝟘 < abs h
+  some_h z = lin (z & large) (reify atom) unfold follows in tt
+
+  pub sided : 𝟘 < h * power k * (q * power k)
+  sided = one_sign h q (power k) (lin (close & some_h) (reify atom) unfold follows in tt) some_h U
+
+  size_q : abs q ≤ 2 // 1 * abs h
+  size_q = to_abs _ _ (lin (close & size h & size (h - q)) (reify atom) unfold follows in tt)
+
+  size_back : abs h ≤ 2 // 1 * abs q
+  size_back =
+      lin (close & size (h - q) & size h & size q & to_abs h (abs q + abs (h - q)) (lin (size q & size (h - q)) (reify atom) unfold follows in tt)) (reify atom)
+        unfold follows in tt
+
+  -- Both products are below the least float.
+  pub tiny : e +ℤ k ≤ℤ negsuc 1075 → round_rat binary64 (q * power k) ≡ round_rat binary64 (h * power k)
+  tiny few =
+      let top : nat 2 * (power e * power k) ≤ power (negsuc 1074) =
+        lin (power_grows (e +ℤ k) (negsuc 1074) (onward (e +ℤ k) few) & power-add e k) (reify atom) unfold follows in tt in
+      let least : (z : ℚ) → abs z < nat 2 * power e → abs (z * power k) < power (negsuc 1074) = λ z small g.
+        small
+          (Ord.mul_cancel ℚ_algebra _ _ _ U
+            (lin (g & top & size_times z k) (reify atom) unfold follows in tt)) in
+      sym (all_little _ _ sided (least h binade.1) (least q under))
+    where
+      onward : (t : ℤ) → t ≤ℤ negsuc 1075 → t +ℤ pos 1 ≤ℤ negsuc 1074
+      onward t h = grind_qf
+
+  -- Where the product with h is normal, the rounding does not depend on the factor.
+  pub carried : IsNormal (h * power k) → round_rat binary64 (q * power k) ≡ round_rat binary64 (h * power k)
+  carried normal = elim (≤_dec (least_normal binary64) (abs (q * power k))) [
+    | inl fine ↦
+        let (n, m, sum) = lift k in
+        let up = lifted k n m sum in
+        sym
+          (round_rat_scaled binary64 n m (q * power k) q (h * power k)
+            (lin (multiple q up) (reify atom) unfold follows in tt)
+            (lin (multiple h up & multiple (nat (2 ^ m)) is) (reify atom) unfold follows in tt) fine
+            (lin (size_back & large & facts.3) (reify atom) unfold follows in tt) sided)
+    | inr below ↦
+        let T = e +ℤ k in
+        let (_, _, least_is, _, _, _, _) = closed in
+        let (_, room, _, _) = facts in
+        let sum = power-add e k in
+        let p₀ = binade.0 ✕ U₀ in
+        let most_h : abs h ≤ nat 2 * power e = lin binade.1 (reify atom) unfold follows in tt in
+        let loss : abs h ≤ abs q + 1 // (2 ^ 52) * abs h =
+          lin (close & to_abs h (abs q + abs (h - q)) (lin (size q & size (h - q)) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+        let p₁ : abs (h * power k) ≤ nat 2 * power T =
+          lin (size_times h k & sum & most_h ✕ U₀) (reify atom) unfold follows in tt in
+        let t₀ : negsuc 1021 ≤ℤ T = elim (order T (negsuc 1021)) [
+          | inl a ↦ a
+          | inr a ↦
+              absurd (binade.1 (Ord.mul_cancel ℚ_algebra _ _ _ U
+                (lin (power_grows T (negsuc 1021) a & normal & least_is & size_times h k & sum) (reify atom) unfold follows in tt)))
+        ] in
+        let t₁ : T ≤ℤ negsuc 1021 = elim (order (negsuc 1021) T) [
+          | inl a ↦ a
+          | inr a ↦
+              absurd (below (lin
+                (power_grows (negsuc 1021) T a & least_is & sum & p₀ & size_times q k & loss ✕ U₀
+                  & power-pos (negsuc 1021)) (reify atom) unfold follows in tt))
+        ] in
+        let T_is : T ≡ negsuc 1021 = exact T t₀ t₁ in
+        let bottom : power e * power k ≡ least_normal binary64 = sym sum ∙ ap power T_is ∙ sym least_is in
+        let (i, more) = before j place.2 in
+        let half : step binary64 j ≡ nat 2 * step binary64 i = ap (step binary64) more ∙ step-suc binary64 i in
+        let short : abs q < reach binary64 i = λ z.
+          let much : power e ≤ abs q = lin (z & half & at) (reify atom) unfold follows in tt in
+          below (lin
+            (much ✕ U₀ & bottom & size_times q k)
+            (reify atom) unfold follows in tt) in
+        let near = in_reach i q short in
+        let grid : step binary64 j * power k ≡ step binary64 0 =
+          lin (multiple (1 // (2 ^ 52) * power k) at & multiple (1 // (2 ^ 52)) (bottom ∙ sym facts.2)) (reify atom) unfold follows in tt in
+        let (a, b, whole) = on_grid h q is j e place.1 binade in
+        let H : Multiple binary64 0 (h * power k) =
+          (a, b, lin (multiple (power k) whole & multiple (nat a - nat b) grid) (reify atom) unfold follows in tt) in
+        let S = step_pos binary64 0 in
+        let low_gap : 𝟘 ≤ h - q + 1 // 4 * step binary64 j = lin (near & half & is) (reify atom) unfold follows in tt in
+        let high_gap : 𝟘 ≤ 1 // 4 * step binary64 j - (h - q) = lin (near & half & is) (reify atom) unfold follows in tt in
+        let gap : abs (h * power k - q * power k) ≤ 1 // 4 * step binary64 0 =
+          to_abs _ _
+            (lin (low_gap ✕ U₀ & multiple (1 // 4) grid) (reify atom) unfold follows in tt,
+              lin (high_gap ✕ U₀ & multiple (1 // 4) grid) (reify atom) unfold follows in tt) in
+        let one = fl_near (q * power k) (h * power k) H
+          (λ z. below (lin (z & room & S & facts.2) (reify atom) unfold follows in tt))
+          (λ z. lin (z & gap & S) (reify atom) unfold follows in tt) in
+        let other = fl_near (h * power k) (h * power k) H
+          (λ z. binade.1 (Ord.mul_cancel ℚ_algebra _ _ _ U
+            (lin (z & room & bottom & size_times h k) (reify atom) unfold follows in tt)))
+          (λ z. lin (z & to_abs (h * power k - h * power k) 𝟘 (lin tt (reify atom) unfold follows in tt) & S) (reify atom) unfold follows in tt) in
+        sym (round_rat_of_fl binary64 _ _ sided (other ∙ sym one))
+  ]
+    where
+      order : (a b : ℤ) → (b ≤ℤ a) ⊎ (a +ℤ pos 1 ≤ℤ b)
+      order a b = grind_qf
+      exact : (t : ℤ) → negsuc 1021 ≤ℤ t → t ≤ℤ negsuc 1021 → t ≡ negsuc 1021
+      exact t a b = grind_qf
+      before : (n : ℕ) → 1 N.≤ n → (i : ℕ) × (n ≡ suc i)
+      before n h = (N.◌-◌ n 1, omega)
+
+-- ---- Below the normal floats
+p52_is : power (pos 52) ≡ nat (2 ^ 52)
+unfolding power
+p52_is = refl
+
+pub step_power : (i : ℕ) (n : ℤ) → n ≡ pos i +ℤ negsuc 1073 → step binary64 i ≡ power n
+step_power i n is =
+    let a = power_steps i (pos i +ℤ negsuc 1021) (whole i) in
+    let b = power-add (pos 52) n in
+    let p52 = p52_is in
+    lin (multiple (1 // (2 ^ 52)) (a ∙ ap power (joined i n is) ∙ b)
+      & multiple (power n * (1 // (2 ^ 52))) p52) (reify atom) unfold follows in tt
+  where
+    whole : (i : ℕ) → pos i ≡ pos 1022 +ℤ (pos i +ℤ negsuc 1021)
+    whole i = grind_qf
+    joined : (i : ℕ) (n : ℤ) → n ≡ pos i +ℤ negsuc 1073 → pos i +ℤ negsuc 1021 ≡ pos 52 +ℤ n
+    joined i n is = grind_qf
+
+-- The step of the results is `2 half` in the scale of h. Z is the rounded product in that scale.
+mod _ (h l q : ℚ) (is : h ≡ fl binary64 q) (split : q ≡ h + l) (e k : ℤ) (binade : HasBinade h e) (R Z : ℚ)
+    (R_is : R ≡ fl binary64 (h * power k)) (Z_is : R ≡ Z * power k) (i j : ℕ) (at_j : pos j ≡ pos 1022 +ℤ e)
+    (at_i : pos (suc i) +ℤ k ≡ pos 0) (order : (j N.≤ i) × (i N.≤ N.◌+◌ 52 j)) where
+  V : 𝟘 < power k
+  V = power-pos k
+
+  V₀ : 𝟘 ≤ power k
+  V₀ = lin V (reify atom) unfold follows in tt
+
+  abbrev pub half : ℚ
+  half = step binary64 i
+
+  abbrev S : ℚ
+  S = step binary64 0
+
+  half-pos : 𝟘 < half
+  half-pos = step_pos binary64 i
+
+  half₀ : 𝟘 ≤ half
+  half₀ = lin half-pos (reify atom) unfold follows in tt
+
+  twice : step binary64 (suc i) ≡ nat 2 * half
+  twice = step-suc binary64 i
+
+  pub grid : S ≡ nat 2 * half * power k
+  grid =
+      lin (steps_power 1 (suc i) 0 k at_i & multiple (power k) twice) (reify atom) unfold follows in tt
+
+  finer : step binary64 j ≤ half
+  finer = step_mono binary64 j i order.0
+
+  coarse : half ≤ nat (2 ^ 52) * step binary64 j
+  coarse =
+      let a = step_mono binary64 i (N.◌+◌ 52 j) order.1 in
+      lin (a & step-add binary64 52 j) (reify atom) unfold follows in tt
+
+  scale_of : power e ≡ nat (2 ^ 52) * step binary64 j
+  scale_of = sym (power_steps j e at_j)
+
+  few : (z : ℚ) → abs z < nat 2 * power e → abs (z * power k) < reach binary64 0
+  few z small g =
+      small (Ord.mul_cancel ℚ_algebra _ _ _ V
+        (lin (g & size_times z k & grid & multiple (power k) scale_of & finer ✕ V₀ & half₀ ✕ V₀) (reify atom) unfold follows in tt))
+
+  q_small : abs q < nat 2 * power e
+  q_small z = below_reach h q is j e at_j binade (lin (z & scale_of) (reify atom) unfold follows in tt)
+
+  l_near : l ≤± 1 // 2 * step binary64 j
+  l_near = lin (half_step h q is j e at_j binade & split) (reify atom) unfold follows in tt
+
+  h_grid : Multiple binary64 j h
+  h_grid = on_grid h q is j e at_j binade
+
+  pub Z_grid : Multiple binary64 (suc i) Z
+  Z_grid =
+      let (a, b, whole) =
+        Multiple-zero_step binary64 R (subst (Held binary64) (sym R_is) (fl-fl binary64 (h * power k))) in
+      let same : Z * power k ≡ (nat a - nat b) * step binary64 (suc i) * power k =
+        lin (sym Z_is & whole & multiple (nat a - nat b) grid & multiple ((nat a - nat b) * power k) twice) (reify atom) unfold follows in tt in
+      (a, b,
+        ≤_antisymm _ _ (Ord.mul_cancel ℚ_algebra _ _ _ V (lin same (reify atom) unfold follows in tt))
+          (Ord.mul_cancel ℚ_algebra _ _ _ V (lin same (reify atom) unfold follows in tt)))
+
+  pub Z_near : Z - h ≤± half
+  Z_near =
+      let near = in_reach 0 (h * power k) (few h binade.1) in
+      (Ord.mul_cancel ℚ_algebra _ _ _ V (lin (near & R_is & Z_is & grid) (reify atom) unfold follows in tt),
+        Ord.mul_cancel ℚ_algebra _ _ _ V (lin (near & R_is & Z_is & grid) (reify atom) unfold follows in tt))
+
+  -- The difference is a float.
+  pub gap_grid : Multiple binary64 j (h - Z)
+  gap_grid =
+      Multiple-sub binary64 j h Z h_grid
+        (Multiple_finer binary64 j (suc i) Z (omega only (order.0)) Z_grid)
+
+  pub gap_held : fl binary64 (h - Z) ≡ h - Z
+  gap_held =
+      fl_of_Multiple binary64 j _ gap_grid λ z.
+        lin
+          (z & to_abs (h - Z) half (lin Z_near (reify atom) unfold follows in tt) & coarse & step_pos binary64 j)
+          (reify atom) unfold follows in tt
+
+  chosen : (c : ℚ) → Multiple binary64 (suc i) c → abs (c - q) < half → fl binary64 (q * power k) ≡ c * power k
+  chosen c (a, b, whole) near =
+      fl_near (q * power k) (c * power k)
+        (a, b, lin (multiple (power k) whole & multiple (nat a - nat b) grid & multiple ((nat a - nat b) * power k) twice) (reify atom) unfold follows in tt)
+        (few q q_small)
+        λ z. near (Ord.mul_cancel ℚ_algebra _ _ _ V
+          (lin (z & grid & size_times (c - q) k & ap abs (spread c q (power k))) (reify atom) unfold follows in tt))
+    where
+      spread : (c q u : ℚ) → c * u - q * u ≡ (c - q) * u
+      spread c q u = lin tt (reify atom) unfold follows in tt
+
+  -- l moves the result up from a tie, or down, or it has no effect.
+  pub goes_up : 𝟘 < l → h - Z ≡ half → fl binary64 (q * power k) ≡ R + S
+  goes_up positive tie =
+      chosen (Z + step binary64 (suc i))
+        (Multiple-add binary64 (suc i) _ _ Z_grid (1, 0, lin tt (reify atom) unfold follows in tt))
+        (λ z. positive (lin (z & to_abs (Z + step binary64 (suc i) - q) (half - l)
+          (lin (tie & twice & split & l_near & finer & half-pos) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))
+      ∙ lin (Z_is & grid & multiple (power k) twice) (reify atom) unfold follows in tt
+
+  pub goes_down : l < 𝟘 → h - Z ≡ neg half → fl binary64 (q * power k) ≡ R - S
+  goes_down negative tie =
+      chosen (Z - step binary64 (suc i))
+        (Multiple-sub binary64 (suc i) _ _ Z_grid (1, 0, lin tt (reify atom) unfold follows in tt))
+        (λ z. negative (lin (z & to_abs (Z - step binary64 (suc i) - q) (half + l)
+          (lin (tie & twice & split & l_near & finer & half-pos) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))
+      ∙ lin (Z_is & grid & multiple (power k) twice) (reify atom) unfold follows in tt
+
+  pub stays_there : ¬ ((𝟘 < l) × (h - Z ≡ half)) → ¬ ((l < 𝟘) × (h - Z ≡ neg half))
+      → fl binary64 (q * power k) ≡ R
+  stays_there no_up no_down = elim (≤_dec l 𝟘) [
+    | inl down ↦ elim (≤_dec 𝟘 l) [
+      | inl up ↦
+          ap (λ z. fl binary64 (z * power k)) (lin (split & ≤_antisymm _ _ down up) (reify atom) unfold follows in tt)
+          ∙ sym R_is
+      | inr negative ↦ elim (zero_or_step binary64 j _ (Multiple-add binary64 j _ _ half_grid gap_grid)) [
+        | inl zeros ↦ absurd (no_down (negative, lin zeros (reify atom) unfold follows in tt))
+        | inr apart ↦
+            let far : step binary64 j ≤ half + (h - Z) =
+              lin (apart & to_abs (half + (h - Z)) (half + (h - Z)) (lin Z_near (reify atom) unfold follows in tt, lin Z_near (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+            chosen Z Z_grid
+              (λ z. elim (abs_cases (Z - q)) [
+                | inl (_, own) ↦ lin (z & own & far & split & l_near & J) (reify atom) unfold follows in tt
+                | inr (_, own) ↦ negative (lin (z & own & Z_near & split) (reify atom) unfold follows in tt)
+              ])
+            ∙ sym Z_is
+      ]
+    ]
+    | inr positive ↦ elim (zero_or_step binary64 j _ (Multiple-sub binary64 j _ _ half_grid gap_grid)) [
+      | inl zeros ↦ absurd (no_up (positive, lin zeros (reify atom) unfold follows in tt))
+      | inr apart ↦
+          let far : step binary64 j ≤ half - (h - Z) =
+            lin (apart & to_abs (half - (h - Z)) (half - (h - Z)) (lin Z_near (reify atom) unfold follows in tt, lin Z_near (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+          chosen Z Z_grid
+            (λ z. elim (abs_cases (Z - q)) [
+              | inl (_, own) ↦ positive (lin (z & own & Z_near & split) (reify atom) unfold follows in tt)
+              | inr (_, own) ↦ lin (z & own & far & split & l_near & J) (reify atom) unfold follows in tt
+            ])
+          ∙ sym Z_is
+    ]
+  ]
+    where
+      J : 𝟘 < step binary64 j
+      J = step_pos binary64 j
+      half_grid : Multiple binary64 j half
+      half_grid = Multiple_finer binary64 j i half order.0 (1, 0, lin tt (reify atom) unfold follows in tt)

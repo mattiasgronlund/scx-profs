@@ -1,0 +1,162 @@
+-- What the code computes, operation by operation.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.core.specs.Numbers.Elementary.Models.QuarterTurns use at_or
+pub from Rattle.fmath_dd.specs.Model use
+    Double, add, div, fast_two_sum, mul, one, round_if, round_int, sqrt, two_prod, two_sum
+from Rattle.fmath_angle_rare.specs.Tables use atan_parts
+from RattleIeee.Compare use le, lt
+from RattleIeee.Convert use to_signed
+from RattleIeee.Float use Float
+from RattleIntegers.Integer use positive_part
+from std.Bool use Bool, cond
+from std.List use List, []
+from std.Option use Option
+
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub step : Float
+step = lit 0x3f90000000000000
+
+abbrev pub fifth : Float
+fifth = lit 0x3fc999999999999a
+
+abbrev pub seventh : Float
+seventh = lit 0x3fc2492492492492
+
+abbrev pub ninth : Float
+ninth = lit 0x3fbc71c71c71c71c
+
+abbrev pub eleventh : Float
+eleventh = lit 0x3fb745d1745d1746
+
+abbrev pub third : Double
+third = (lit 0x3fd5555555555555, lit 0x3c75555555555555)
+
+abbrev pub quarter : Double
+quarter = (lit 0x3ff921fb54442d18, lit 0x3c91a62633145c07)
+
+abbrev pub half : Double
+half = (lit 0x400921fb54442d18, lit 0x3ca1a62633145c07)
+
+-- pi/4 and 3 pi/4
+abbrev pub eighth : Float
+eighth = lit 0x3fe921fb54442d18
+
+abbrev pub three_eighths : Float
+three_eighths = lit 0x4002d97c7f3321d2
+
+-- ---- The table. Outside of it the pair is 0.
+abbrev pub entry_of : (table : List (List ℕ)) (i : ℕ) → Double
+entry_of table i =
+    (from_bits (at_or (at_or table i []) 0 0), from_bits (at_or (at_or table i []) 1 0))
+
+abbrev pub entry : (i : Float) → Double
+entry i = entry_of atan_parts (positive_part (to_signed 64 i))
+
+-- ---- atan (i / 64) + atan d
+abbrev pub series : (d2 : Float) → Float
+series d2 = neg third.0 + d2 * (fifth + d2 * (neg seventh + d2 * ninth))
+
+abbrev pub finish : (i : Float) (d : Double) → Double
+finish i d =
+    let d2 = d.0 * d.0 in
+    let tail = d.0 * d2 * series d2 in
+    let e = entry i in
+    let s = two_sum e.0 d.0 in fast_two_sum s.0 (s.1 + e.1 + d.1 + tail)
+
+-- The part of the series after -1/3.
+abbrev pub bend : (d2 : Float) → Float
+bend d2 = d2 * (fifth + d2 * (neg seventh + d2 * (ninth - d2 * eleventh)))
+
+abbrev pub cubic : (dh : Float) → Double
+cubic dh =
+    let sq = two_prod dh dh in
+    let p = two_sum (neg third.0) (bend sq.0) in
+    let c = two_prod sq.0 dh in mul (c.0, c.1 + sq.1 * dh) (p.0, p.1 - third.1)
+
+abbrev pub finish_precise : (i : Float) (d : Double) → Double
+finish_precise i d =
+    let tail = cubic d.0 in
+    let e = entry i in
+    let s = two_sum e.0 d.0 in
+    let t = two_sum s.0 tail.0 in
+    fast_two_sum t.0 (s.1 + t.1 + e.1 + tail.1 + d.1 * (one - d.0 * d.0))
+
+abbrev pub finish_any : (P : Bool) (i : Float) (d : Double) → Double
+finish_any P i d = cond P (finish_precise i d) (finish i d)
+
+-- ---- The reduction to a table point
+abbrev pub whole_part : (q : Float) → Float
+whole_part q = round_int (q * lit 0x4050000000000000)
+
+abbrev pub reduced : (t : Double) (c : Float) → Double
+reduced t c =
+    let num = fast_two_sum (t.0 - c) t.1 in
+    let p = two_prod t.0 c in
+    let s = fast_two_sum one p.0 in div num (fast_two_sum s.0 (s.1 + p.1 + t.1 * c))
+
+abbrev pub atan_dd : (P : Bool) (t : Double) → Double
+atan_dd P t = let i = whole_part t.0 in finish_any P i (reduced t (i * step))
+
+abbrev pub reduced_ratio : (n d : Double) (c : Float) → Double
+reduced_ratio n d c =
+    let p = two_prod c d.0 in
+    let q = two_prod c n.0 in
+    div (add n (neg p.0, neg (p.1 + c * d.1))) (add d (q.0, q.1 + c * n.1))
+
+abbrev pub atan_ratio : (P : Bool) (n d : Double) → Double
+atan_ratio P n d = let i = whole_part (n.0 / d.0) in finish_any P i (reduced_ratio n d (i * step))
+
+abbrev pub sub : (a b : Double) → Double
+sub a b = add a (neg b.0, neg b.1)
+
+-- ---- The functions
+abbrev pub atan_pos : (P : Bool) (a : Float) → Double
+atan_pos P a =
+    cond (lt one a) (sub quarter (atan_ratio P (one, zero) (a, zero))) (atan_dd P (a, zero))
+
+abbrev pub leg : (a : Float) → Double
+leg a =
+    let p = two_prod a a in
+    let w = add (two_sum one (neg p.0)) (neg p.1, zero) in cond (le w.0 zero) (zero, zero) (sqrt w)
+
+abbrev pub cos_of_sin : (a : Float) → Double × Float
+cos_of_sin a = (leg a, a * a)
+
+abbrev pub is_flat : (a : Float) → Bool
+is_flat a = le (a * a) (lit 0x3fe0000000000000)
+
+abbrev pub asin_pos : (P : Bool) (a : Float) → Double
+asin_pos P a =
+    cond (is_flat a) (atan_ratio P (a, zero) (leg a))
+      (sub quarter (atan_ratio P (leg a) (a, zero)))
+
+abbrev pub acos_dd : (x a : Float) → Double
+acos_dd x a =
+    let r =
+      cond (is_flat a) (sub quarter (atan_ratio std.Bool.true (a, zero) (leg a)))
+        (atan_ratio std.Bool.true (leg a) (a, zero)) in
+    cond (lt x zero) (sub half r) r
+
+-- `atan2_finite` after its scaling: n and d are the smaller and the larger size.
+abbrev pub turn : (P steep left : Bool) (n d : Float) → Double
+turn P steep left n d =
+    let r = atan_ratio P (n, zero) (d, zero) in
+    let q = cond steep (sub quarter r) r in cond left (sub half q) q
+
+-- ---- The radii of the rounding tests
+abbrev pub fast_err : Float
+fast_err = lit 0x3be9fdf8bcce534c
+
+abbrev pub precise_err : Float
+precise_err = lit 0x3b10000000000000
+
+abbrev pub radius : (P : Bool) → Float
+radius P = cond P precise_err fast_err
+
+-- ---- The phases, before the special arguments
+abbrev pub phase : (P : Bool) (x : Double) → Option Float
+phase P x = round_if x.0 x.1 (radius P)

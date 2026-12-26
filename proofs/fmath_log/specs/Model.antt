@@ -1,0 +1,170 @@
+-- What the code computes, operation by operation.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, mul_add, neg, sqrt, to_bits, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.core.specs.Numbers.Elementary.Models.QuarterTurns use at_or
+from Rattle.fmath_log.specs.Tables use ln_parts
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, canonicalize
+from RattleFloats.Value use IsFinite
+from RattleIntegers.Integer use pos
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub fast_two_sum : (a b : Float) → Float × Float
+fast_two_sum a b = let s = a + b in (s, b - (s - a))
+
+abbrev pub clear : Float
+clear = lit 0x3ff0020400000000
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub half_of_one : Float
+half_of_one = lit 0x3fe0000000000000
+
+abbrev pub first : ℕ
+first = 0x3fe6b00000000000
+
+-- The number of doublings, the number in [0.7, 1.42), and its part.
+abbrev pub shifted : ℕ → ℕ
+shifted bits = N.◌%◌ (N.◌+◌ bits 0x9500000000000) (2 ^ 64)
+
+abbrev pub doublings : ℕ → Float
+doublings bits =
+    canonicalize (of_int binary64 (pos (N.◌/◌ (shifted bits) (2 ^ 52)))) - lit 0x408ff80000000000
+
+abbrev pub number : ℕ → Float
+number bits = from_bits (N.◌+◌ (N.◌%◌ (shifted bits) (2 ^ 52)) first)
+
+abbrev pub part : ℕ → ℕ
+part bits = N.◌%◌ (N.◌/◌ (shifted bits) (2 ^ 45)) 128
+
+abbrev pub entry : (j k : ℕ) → Float
+entry j k = from_bits (at_or (at_or ln_parts j []) k 0)
+
+abbrev pub row : ℕ → Float × Float × Float
+row j = (entry j 0, entry j 1, entry j 2)
+
+-- m c - 1, in two parts
+abbrev pub grid : Float
+grid = lit 0x41b8000000000000
+
+abbrev pub top : Float → Float
+top m = m + grid - grid
+
+abbrev pub leading : (m c : Float) → Float
+leading m c = top m * c - one
+
+abbrev pub trailing : (m c : Float) → Float
+trailing m c = (m - top m) * c
+
+abbrev pub whole : (k high : Float) → Float
+whole k high = k * lit 0x3fe62e42fefa3800 + high
+
+abbrev pub small : (k low : Float) → Float
+small k low = k * lit 0x3d2ef35793c76730 + low
+
+abbrev pub series : Float → Float
+series r =
+    let s = r * r in
+    let first = lit 0x3fd5555555555555 - r * lit 0x3fd0000000000000 in
+    let second = lit 0x3fc999999999999a - r * lit 0x3fc5555555555555 in
+    let third = lit 0x3fc2492492492492 - r * lit 0x3fc0000000000000 in
+    first + s * (second + s * (third + s * lit 0x3fbc71c71c71c71c))
+
+-- ln (1 + a + b), and w + t more
+abbrev pub joined : (w t a b : Float) → Float × Float
+joined w t a b =
+    let r = a + b in
+    let head = fast_two_sum w r in
+    let half = a * a * half_of_one in
+    let more = fast_two_sum head.0 (neg half) in
+    let rest = b * (a + r) * half_of_one in
+    fast_two_sum more.0 (r * r * r * series r + (t + head.1 + (more.1 - rest)))
+
+abbrev pub fast_ln : ℕ → Float × Float
+fast_ln bits =
+    let k = doublings bits in
+    let m = number bits in
+    let it = row (part bits) in
+    joined (whole k it.1) (small k it.2) (leading m it.0) (trailing m it.0)
+
+abbrev pub two_prod_err : (a b p : Float) → Float
+two_prod_err a b p = mul_add a b (neg p)
+
+-- (h + l) (high + low)
+abbrev pub times : (h l high low : Float) → Float × Float
+times h l high low =
+    let p = h * high in fast_two_sum p (two_prod_err h high p + (h * low + l * high))
+
+abbrev pub fast_log2 : ℕ → Float × Float
+fast_log2 bits = let y = fast_ln bits in times y.0 y.1 (lit 0x3ff71547652b82fe) (lit 0x3c7777d0ffda0d24)
+
+abbrev pub fast_log10 : ℕ → Float × Float
+fast_log10 bits = let y = fast_ln bits in times y.0 y.1 (lit 0x3fdbcb7b1526e50e) (lit 0x3c695355baaafad3)
+
+abbrev pub two_sum : (a b : Float) → Float × Float
+two_sum a b =
+    let s = a + b in
+    let bb = s - a in (s, a - (s - bb) + (b - bb))
+
+-- ln (1 + x), with 1 + x = s + e
+abbrev pub fast_ln_1p : Float → Float × Float
+fast_ln_1p x =
+    let sum = two_sum one x in
+    let y = fast_ln (to_bits sum.0) in fast_two_sum y.0 (y.1 + sum.1 / sum.0)
+
+-- ln (a + sqrt (t + rest)), for a rest that is small beside t
+abbrev pub root_rest : (t rest r : Float) → Float
+root_rest t rest r =
+    let q = r * r in (t - q - two_prod_err r r q + rest) * half_of_one / r
+
+abbrev pub of_root : (a t rest : Float) → Float × Float
+of_root a t rest =
+    let r = sqrt t in
+    let sum = two_sum a r in
+    let y = fast_ln (to_bits sum.0) in
+    fast_two_sum y.0 (y.1 + (sum.1 + root_rest t rest r) / sum.0)
+
+-- The bits of a NaN are not known, so the sum has to be finite.
+abbrev pub IsRoot : (a t rest : Float) → Float × Float → Type 0
+IsRoot a t rest result = IsFinite (two_sum a (sqrt t)).0 → result ≡ of_root a t rest
+
+abbrev pub fast_asinh : Float → Float × Float
+fast_asinh a =
+    let p = a * a in
+    let sum = two_sum p one in of_root a sum.0 (sum.1 + two_prod_err a a p)
+
+abbrev pub fast_acosh : Float → Float × Float
+fast_acosh a =
+    let p = a * a in
+    let sum = two_sum p (neg one) in of_root a sum.0 (sum.1 + two_prod_err a a p)
+
+-- half of ln ((1 + a) / (1 - a))
+abbrev pub ratio_rest : (p pe q qe r : Float) → Float
+ratio_rest p pe q qe r =
+    let m = r * q in p - m - two_prod_err r q m + (pe - r * qe)
+
+abbrev pub fast_atanh : Float → Float × Float
+fast_atanh a =
+    let above = two_sum one a in
+    let below = two_sum one (neg a) in
+    let r = above.0 / below.0 in
+    let y = fast_ln (to_bits r) in
+    fast_two_sum (y.0 * half_of_one)
+      ((y.1 + ratio_rest above.0 above.1 below.0 below.1 r / above.0) * half_of_one)
+
+-- ---- (h + l) / (g + m), and the rounding test for it
+abbrev pub quotient : (h l g m : Float) → Float × Float
+quotient h l g m =
+    let inverse = one / g in
+    let q = h * inverse in
+    let p = q * g in fast_two_sum q ((h - p - two_prod_err q g p + (l - q * m)) * inverse)
+
+abbrev pub clear_ratio : Float
+clear_ratio = lit 0x3ff0040800000000
+
+abbrev pub fast_log : (x base : ℕ) → Float × Float
+fast_log x base = let a = fast_ln x in let b = fast_ln base in quotient a.0 a.1 b.0 b.1

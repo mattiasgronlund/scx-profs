@@ -1,0 +1,144 @@
+-- What the code computes, operation by operation.
+use Rattle.fmath_dd.specs.Model as DD
+from Rattle.fmath_dd.specs.Model use Double
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, mul_add, neg, ◌*◌, ◌+◌, ◌-◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from RattleFloats.Ieee use canonicalize, is_sign_negative, with_sign
+from RattleIeee.Float use Float
+from std.Option use Option, none, some
+from RattleIntegers.Integer use ℤ
+
+-- ---- `exp_reduced`
+-- e ^ (rh + rl) - 1 - rh
+abbrev pub tail : (rh rl : Float) → Float
+tail rh rl =
+    let q =
+      rh * rh
+      * (lit 0x3fe0000000000000
+        + rh * (lit 0x3fc5555555555555
+          + rh * (lit 0x3fa5555555555555 + rh * (lit 0x3f81111111111111 + rh * lit 0x3f56c16c16c16c17)))) in
+    rl + q + rh * rl
+
+-- The low part of the product of `th + tl` and `1 + ph + pl`, without what `th + a` misses.
+abbrev pub low_part : (th tl ph pl : Float) → Float
+low_part th tl ph pl = tl + th * pl + tl * ph + (DD.two_prod th ph).1
+
+abbrev pub reduced : (th tl rh rl : Float) → Double
+reduced th tl rh rl =
+    let p = DD.fast_two_sum rh (tail rh rl) in
+    let a = (DD.two_prod th p.0).0 in
+    let h = DD.fast_two_sum th a in DD.fast_two_sum h.0 (h.1 + low_part th tl p.0 p.1)
+
+-- ---- `exp_core`
+-- The number of steps of ln 2 / 128 in `xh`, plus 3 * 2^51, and as a number.
+abbrev pub steps : (xh : Float) → Float
+steps xh = xh * lit 0x40671547652b82fe + lit 0x4338000000000000
+
+abbrev pub whole : (xh : Float) → Float
+whole xh = steps xh - lit 0x4338000000000000
+
+-- What is left of the argument.
+abbrev pub rest : (xh xl : Float) → Double
+rest xh xl =
+    let k = whole xh in
+    let p = DD.two_prod k (lit 0x3d41cf79abc9e3b4) in
+    let s = DD.two_sum (xh - k * lit 0x3f762e42fef80000) (neg p.0) in DD.fast_two_sum s.0 (s.1 - p.1 + xl)
+
+-- ---- The limits of the rounding tests
+abbrev pub near1 : Float
+near1 = lit 0x3c9fffc000000000
+
+abbrev pub near0 : Float
+near0 = lit 0x3c8fff8000000000
+
+-- ---- The hyperbolic functions
+abbrev pub half : Float
+half = lit 0x3fe0000000000000
+
+-- 2 ^ -67 and 2 ^ -99
+abbrev pub err : Float
+err = lit 0x3bc0000000000000
+
+abbrev pub dd_err : Float
+dd_err = lit 0x39c0000000000000
+
+abbrev pub half_sum : (e r : Double) → Option Float
+half_sum e r = let s = DD.add e r in DD.round_if (half * s.0) (half * s.1) err
+
+abbrev pub half_difference : (e r : Double) → Option Float
+half_difference e r =
+    let s = DD.add e (neg r.0, neg r.1) in
+    DD.round_ball (half * s.0) (half * s.1) (err * half * (e.0 + r.0) + dd_err * s.0)
+
+-- `sinh` for a small argument
+abbrev pub sinh_tail : (t : Float) → Float
+sinh_tail t =
+    lit 0x3f81111111111111
+    + t * (lit 0x3f2a01a01a01a01a
+      + t * (lit 0x3ec71de3a556c734 + t * (lit 0x3e5ae64567f544e4 + t * lit 0x3de6124613a86d09)))
+
+abbrev pub sinh_series : (x : Float) → Double
+sinh_series x =
+    let x2 = DD.two_prod x x in
+    let x3 = DD.mul x2 (x, lit 0) in
+    let lead = DD.mul x3 (lit 0x3fc5555555555555, lit 0x3c65555555555555) in
+    let s = DD.fast_two_sum x lead.0 in
+    DD.fast_two_sum s.0 (s.1 + lead.1 + x3.0 * x2.0 * sinh_tail x2.0)
+
+abbrev pub sinh_low : (a : Float) → Option Float
+sinh_low a = let s = sinh_series a in DD.round_if s.0 s.1 err
+
+-- A value with the sign of `x`
+abbrev pub signed : Option Float → (x : Float) → Option Float
+signed none x = none
+signed (some v) x = some (canonicalize (with_sign (is_sign_negative x) v))
+
+-- `cosh` for a small argument
+abbrev pub cosh_end : (t : Float) → Float
+cosh_end t =
+    t * (lit 0x3f56c16c16c16c17
+      + t * (lit 0x3efa01a01a01a01a + t * (lit 0x3e927e4fb7789f5c + t * lit 0x3e21eed8eff8d898)))
+
+abbrev pub cosh_tail : (t : Float) → Float
+cosh_tail t = lit 0x3fa5555555555555 + cosh_end t
+
+abbrev pub cosh_series : (x : Float) → Double
+cosh_series x =
+    let t = DD.two_prod x x in
+    let s = DD.fast_two_sum (lit 0x3ff0000000000000) (half * t.0) in
+    DD.fast_two_sum s.0 (s.1 + half * t.1 + t.0 * t.0 * cosh_tail t.0)
+
+-- 2 ^ -66
+abbrev pub tanh_err : Float
+tanh_err = lit 0x3bd0000000000000
+
+abbrev pub tanh_low : (a : Float) → Option Float
+tanh_low a = let q = DD.div (sinh_series a) (cosh_series a) in DD.round_if q.0 q.1 tanh_err
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+-- `tanh` from `e = e^(2a)`
+abbrev pub tanh_high : (e : Double) → Option Float
+tanh_high e =
+    let q = DD.recip (DD.add e (one, lit 0)) in
+    let s = DD.add (one, lit 0) (lit 0xc000000000000000 * q.0, lit 0xc000000000000000 * q.1) in
+    DD.round_ball s.0 s.1 (err * lit 0x4000000000000000 * q.0 + dd_err * s.0)
+
+-- `exp_m1` from `e = e^x`
+abbrev pub exp_m1_high : (e : Double) → Option Float
+exp_m1_high e =
+    let s = DD.add e (lit 0xbff0000000000000, lit 0) in
+    DD.round_ball s.0 s.1 (err * e.0 + dd_err * (one + e.0))
+
+-- 2 ^ -54
+abbrev pub tiny_m1 : Float
+tiny_m1 = lit 0x3c90000000000000
+
+-- `exp_m1` for a small argument: the series of the sine, and of the cosine less 1
+abbrev pub exp_m1_low : (x : Float) → Option Float
+exp_m1_low x =
+    let t = DD.two_prod x x in
+    let s = DD.add (sinh_series x) (half * t.0, half * t.1 + t.0 * t.0 * cosh_tail t.0) in
+    DD.round_ball s.0 s.1 (err * Ops.abs s.0 + tiny_m1 * t.0 * t.0)

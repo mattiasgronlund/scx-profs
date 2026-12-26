@@ -1,0 +1,568 @@
+//! The rare paths of `sin`, `cos`, `sin_cos` and `tan` in solidcorex's `fmath`, with a proof that each
+//! value of their first two phases is correctly rounded. `fmath_trig_last` has the last phase.
+//!
+//! The functions follow `crates/scx-num/src/fmath/trig.rs` line by line. `Real` is an `f64` whose
+//! operations need no proof that they give no NaN. `specs/Promises.antt` has the promises.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_dd::{add, div, fast_two_sum, mul, round_ball, rounds_to_hi, two_prod, two_sum};
+use fmath_trig_last as accurate;
+use tables::{SINCOS_TAB, TWO_OVER_PI};
+
+type Real = MaybeNan<f64>;
+
+/// `1.5 * 2^52`: adding and subtracting it rounds a double of magnitude below `2^51` to
+/// the nearest integer, ties to even.
+const ROUND_SHIFT: Real = 6_755_399_441_055_744.0;
+/// `pi/2` as a double-double, and in four parts.
+const PIO2: (Real, Real) = (
+    MaybeNan::new(f64::from_bits(0x3ff921fb54442d18)),
+    MaybeNan::new(f64::from_bits(0x3c91a62633145c07)),
+);
+const PIO2_1: Real = MaybeNan::new(f64::from_bits(0x3ff921fb54400000));
+const PIO2_2: Real = MaybeNan::new(f64::from_bits(0x3dd0b4611a600000));
+const PIO2_3: Real = MaybeNan::new(f64::from_bits(0x3ba3198a2e000000));
+const PIO2_4: Real = MaybeNan::new(f64::from_bits(0x397b839a252049c1));
+const INV_PIO2: Real = MaybeNan::new(f64::from_bits(0x3fe45f306dc9c883));
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+/// `2^20`: below it, the products of the Cody-Waite reduction are exact.
+const NEAR: Real = 1_048_576.0;
+
+#[total]
+#[inline]
+fn row(sh: u64, sl: u64, ch: u64, cl: u64) -> (Real, Real, Real, Real)
+    ensures {
+        result
+        ≡ (specs.model.from_bits sh, specs.model.from_bits sl, specs.model.from_bits ch, specs.model.from_bits cl)
+    }
+{
+    (
+        MaybeNan::new(f64::from_bits(sh)),
+        MaybeNan::new(f64::from_bits(sl)),
+        MaybeNan::new(f64::from_bits(ch)),
+        MaybeNan::new(f64::from_bits(cl)),
+    )
+}
+
+/// `(n mod 4, y)` with `x = n pi/2 + y`, for finite `x`.
+#[total]
+#[inline]
+fn reduce(x: Real) -> (u64, (Real, Real))
+    requires { specs.promises.IsUsual x }
+    ensures { specs.promises.Reduced x result.0 result.1 }
+{
+    let size = x.abs();
+    if size < NEAR {
+        return cody_waite(x);
+    }
+    let (n, y) = payne_hanek(size);
+    if x < ZERO {
+        ((4 - n) & 3, neg(y))
+    } else {
+        (n, y)
+    }
+}
+
+/// [`reduce`] for `|x| < 2^20`.
+#[total]
+#[inline]
+fn cody_waite(x: Real) -> (u64, (Real, Real))
+    requires { specs.promises.IsNear x }
+    ensures { result ≡ specs.model.cody_waite x }
+{
+    // k * PIO2_1, k * PIO2_2 and k * PIO2_3 are exact (33 + 20 bits), and so is
+    // x - k * PIO2_1 (Sterbenz). The last bits of `shifted` are those of the whole number k.
+    let shifted = x * INV_PIO2 + ROUND_SHIFT;
+    let k = shifted - ROUND_SHIFT;
+    let (a, ae) = two_sum(x - k * PIO2_1, -(k * PIO2_2));
+    let (b, be) = two_sum(a, -(k * PIO2_3));
+    (shifted.to_bits() & 3, two_sum(b, (ae + be) - k * PIO2_4))
+}
+
+/// `2^61`: a half in the highest word of [`turns`].
+const HALF_TURN: u64 = 0x2000_0000_0000_0000;
+
+/// Payne-Hanek reduction of a finite `x >= 2^20`.
+#[total]
+fn payne_hanek(x: Real) -> (u64, (Real, Real))
+    requires { specs.promises.IsFar x }
+    ensures { (result ≡ specs.model.payne_hanek x) × (result.0 < 4) }
+{
+    // x = mant * 2^ex, mant an integer below 2^53, ex >= -32.
+    let bits = x.to_bits();
+    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    // x * 2/pi mod 4 needs the bits of 2/pi of weight 2^(1 - ex) down: global bit index
+    // ex + 62 counts from the top of word 0 (weight 2^63).
+    let (r2, r1, r0) = turns(mant, (bits >> 52) - 1013);
+    // The top two bits are n mod 4, and the others the fraction. A half more rounds n to the
+    // nearest, and moves the fraction from -1/2..1/2 to 0..1.
+    let moved = r2.wrapping_add(HALF_TURN);
+    (moved >> 62, mul(fraction(moved, r1, r0), PIO2))
+}
+
+/// `mant` times the 192 bits of `2/pi` from place `start`, mod `2^192`, from the highest word. For
+/// `x = mant 2^ex` and `start = ex + 62`, `x * 2/pi mod 4` is that times `2^-190`.
+#[total]
+#[inline]
+fn turns(mant: u64, start: u64) -> (u64, u64, u64)
+    requires { mant < 2 ^ 53 × start < 1034 }
+    ensures { result ≡ specs.model.turns mant start }
+{
+    let (q, sh) = ((start / 64) as usize, start % 64);
+    let m = u128::from(mant);
+    let p0 = m * u128::from(window(q + 2, sh));
+    let p1 = m * u128::from(window(q + 1, sh)) + (p0 >> 64);
+    let p2 = m * u128::from(window(q, sh)) + (p1 >> 64);
+    (low_word(p2), low_word(p1), low_word(p0))
+}
+
+/// The 64 bits of `2/pi` from bit `sh` of word `i`.
+#[total]
+#[inline]
+fn window(i: usize, sh: u64) -> u64
+    requires { i < 20 × sh < 64 }
+    ensures { result ≡ specs.model.window i sh }
+{
+    let high = TWO_OVER_PI[i];
+    if sh == 0 {
+        high
+    } else {
+        (high << sh) | (TWO_OVER_PI[i + 1] >> (64 - sh))
+    }
+}
+
+#[total]
+#[inline]
+fn low_word(wide: u128) -> u64
+    ensures { result ≡ wide % 2 ^ 64 }
+{
+    (wide % 0x1_0000_0000_0000_0000) as u64
+}
+
+const TWO_42: Real = 4_398_046_511_104.0;
+/// `2^-43`, `2^-86` and `2^-128`.
+const UNIT_43: Real = MaybeNan::new(f64::from_bits(0x3d40_0000_0000_0000));
+const UNIT_86: Real = MaybeNan::new(f64::from_bits(0x3a90_0000_0000_0000));
+const UNIT_128: Real = MaybeNan::new(f64::from_bits(0x37f0_0000_0000_0000));
+
+/// The fraction of [`payne_hanek`], less the half that its highest word has more, as a pair: its
+/// first 128 bits, cut in parts of 43, 43 and 42 bits, which are exact doubles.
+#[total]
+#[inline]
+fn fraction(moved: u64, r1: u64, r0: u64) -> (Real, Real)
+    ensures { result ≡ specs.model.fraction moved r1 r0 }
+{
+    let a = Real::new((moved % 0x4000_0000_0000_0000 / 0x8_0000) as f64);
+    let b = Real::new((moved % 0x8_0000 * 0x100_0000 + r1 / 0x100_0000_0000) as f64);
+    let c = Real::new((r1 % 0x100_0000_0000 * 4 + r0 / 0x4000_0000_0000_0000) as f64);
+    let (h, e) = fast_two_sum((a - TWO_42) * UNIT_43, b * UNIT_86);
+    two_sum(h, e + c * UNIT_128)
+}
+
+/// 64 places in one unit of the angle, and the size of one.
+const PLACES: Real = 64.0;
+const SLOT: Real = 0.015_625;
+
+/// `(i, h)` with `y = i/64 + h` and `|h| <= 1/128`, for `y` in `0..=0.8`. `h` is exact.
+#[total]
+#[inline]
+fn placed(y: Real) -> (usize, Real)
+    requires { specs.promises.IsAngle y }
+    ensures { (result ≡ (specs.model.place y, specs.model.offset y)) × (result.0 < 53) }
+{
+    let shifted = y * PLACES + ROUND_SHIFT;
+    let i = shifted - ROUND_SHIFT;
+    ((shifted.to_bits() & 63) as usize, y - i * SLOT)
+}
+
+/// `1/6` as a double-double.
+const SIXTH_HIGH: Real = MaybeNan::new(f64::from_bits(0x3fc5555555555555));
+const SIXTH_LOW: Real = MaybeNan::new(f64::from_bits(0x3c65555555555555));
+/// The other coefficients of the series.
+const INV_24: Real = MaybeNan::new(f64::from_bits(0x3fa5555555555555));
+const INV_120: Real = MaybeNan::new(f64::from_bits(0x3f81111111111111));
+const INV_720: Real = MaybeNan::new(f64::from_bits(0x3f56c16c16c16c17));
+const INV_5040: Real = MaybeNan::new(f64::from_bits(0x3f2a01a01a01a01a));
+const INV_40320: Real = MaybeNan::new(f64::from_bits(0x3efa01a01a01a01a));
+const INV_362880: Real = MaybeNan::new(f64::from_bits(0x3ec71de3a556c734));
+const MINUS_HALF: Real = -0.5;
+const HALF: Real = 0.5;
+
+/// `sin t`, for `t2 = t^2`.
+#[total]
+#[inline]
+fn small_sine(t: (Real, Real), t2: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.small_sine t t2 }
+{
+    let u = t2.0;
+    let w = u * (INV_120 + u * (u * INV_362880 - INV_5040));
+    let (p, e) = two_sum(-SIXTH_HIGH, w);
+    add(t, mul(mul(t2, t), (p, e - SIXTH_LOW)))
+}
+
+/// `cos t - 1`, for `t2 = t^2`.
+#[total]
+#[inline]
+fn small_cosine(t2: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.small_cosine t2 }
+{
+    let u = t2.0;
+    let v = u * (INV_24 + u * (u * INV_40320 - INV_720));
+    mul(t2, two_sum(MINUS_HALF, v))
+}
+
+/// `(sin y, cos y)` as double-doubles, for the reduced `|y| <= 0.8`. `specs/Promises.antt` has
+/// the errors.
+#[total]
+#[inline]
+fn precise(y: (Real, Real)) -> ((Real, Real), (Real, Real))
+    requires { specs.promises.IsRest y }
+    ensures { result ≡ (specs.model.precise_sin y, specs.model.precise_cos y) }
+{
+    let p = Precise::new(y);
+    (p.sin(), p.cos())
+}
+
+/// The parts [`precise`] shares between `sin y` and `cos y`.
+#[derive(Clone, Copy)]
+pub struct Precise {
+    neg: bool,
+    /// `sin a`, `cos a`, `sin t` and `cos t - 1`.
+    sa: (Real, Real),
+    ca: (Real, Real),
+    st: (Real, Real),
+    cm: (Real, Real),
+}
+
+impl Precise {
+    #[total]
+    pub fn new(y: (Real, Real)) -> Self
+        requires { specs.promises.IsRest y }
+        ensures {
+            (result.neg ≡ specs.model.is_negative y)
+            × (result.sa ≡ specs.model.sine_row (specs.model.size y))
+            × (result.ca ≡ specs.model.cosine_row (specs.model.size y))
+            × (result.st ≡ specs.model.sine_rest (specs.model.size y))
+            × (result.cm ≡ specs.model.cosine_rest (specs.model.size y))
+        }
+    {
+        let neg_y = y.0 < ZERO;
+        let (yh, yl) = if neg_y { neg(y) } else { y };
+        let (i, h) = placed(yh);
+        let [sh, sl, ch, cl] = SINCOS_TAB[i];
+        let (sh, sl, ch, cl) = row(sh, sl, ch, cl);
+        let t = two_sum(h, yl);
+        let t2 = mul(t, t);
+        Self {
+            neg: neg_y,
+            sa: (sh, sl),
+            ca: (ch, cl),
+            st: small_sine(t, t2),
+            cm: small_cosine(t2),
+        }
+    }
+
+    #[total]
+    pub fn sin(&self) -> (Real, Real)
+        ensures { result ≡ specs.model.sine_of self.now.neg self.now.sa self.now.ca self.now.st self.now.cm }
+    {
+        let (sa, ca) = (self.sa, self.ca);
+        let sin = add(sa, add(mul(sa, self.cm), mul(ca, self.st)));
+        if self.neg { neg(sin) } else { sin }
+    }
+
+    #[total]
+    pub fn cos(&self) -> (Real, Real)
+        ensures { result ≡ specs.model.cosine_of self.now.sa self.now.ca self.now.st self.now.cm }
+    {
+        let (sa, ca) = (self.sa, self.ca);
+        add(ca, add(mul(ca, self.cm), neg(mul(sa, self.st))))
+    }
+}
+
+#[total]
+#[inline]
+pub fn neg(v: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.neg v }
+{
+    (-v.0, -v.1)
+}
+
+/// The sine or the cosine for quadrant `q`, with its sign.
+#[total]
+#[inline]
+fn turned(q: u64, v: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.turned q v }
+{
+    if q >= 2 { neg(v) } else { v }
+}
+
+/// `sin(y + q pi/2)` rounded, if a test of one of the two kernels passes: first the fast kernel,
+/// then [`slow`]. `y` is a reduced argument, for `q` in `0..=3`.
+#[total]
+#[inline(always)]
+fn quadrant(q: u64, y: (Real, Real)) -> Option<Real>
+    requires { specs.promises.IsRest y × q < 4 }
+    ensures { specs.promises.GivesQuarter q y result }
+{
+    let pair = if q & 1 == 0 { fast_sin(y) } else { fast_cos(y) };
+    round_quadrant(q, y, pair)
+}
+
+/// Round the chosen approximation, keeping the quadrant for the slow path.
+#[total]
+#[inline]
+fn round_quadrant(q: u64, y: (Real, Real), pair: (Real, Real)) -> Option<Real>
+    requires { specs.promises.IsRest y × q < 4 × (pair ≡ specs.model.fast_quarter q y) }
+    ensures { specs.promises.GivesQuarter q y result }
+{
+    let (hi, lo) = turned(q, pair);
+    if rounds_to_hi(hi, lo, FAST_TEST) {
+        return Some(hi);
+    }
+    slow(q, y)
+}
+
+/// [`quadrant`] by [`precise`]. The test's radius is more than twice the bound.
+#[total]
+#[inline(never)]
+fn slow(q: u64, y: (Real, Real)) -> Option<Real>
+    requires { specs.promises.IsRest y }
+    ensures { result ≡ specs.model.slow q y }
+{
+    let p = Precise::new(y);
+    let (h, l) = turned(q, if q & 1 == 0 { p.sin() } else { p.cos() });
+    round_ball(h, l, PRECISE_ERR * h.abs() + RED_ABS)
+}
+
+/// `2^-81.5`.
+const PRECISE_ERR: Real = 2.9245251020114406e-25;
+/// `2^-126`, over twice the reduction's absolute error.
+const RED_ABS: Real = 1.1754943508222875e-38;
+
+/// Below this, `sin x` rounds to `x` and `cos x` to 1.
+const TINY: Real = 7.450580596923828e-9; // 2^-27
+
+/// `sin(x)` where the rounding test of the fast path fails, and for the arguments that it does not take.
+#[total]
+#[inline(never)]
+pub fn sin_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.sin x) result }
+{
+    match sin_if(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::sin_quadrant(x, 0),
+    }
+}
+
+/// `sin(x)`, if a double-double decides it.
+#[total]
+#[inline]
+pub fn sin_if(x: f64) -> Option<Real>
+    ensures { specs.promises.OrLast x (specs.elementary.Nearest64 (specs.elementary.sin x)) result }
+{
+    let z = Real::new(x);
+    if !x.is_finite() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if z.abs() < TINY {
+        return Some(z);
+    }
+    let (n, y) = reduce(z);
+    quadrant(n, y)
+}
+
+/// `cos(x)`, as `sin(x + pi/2)`, like [`sin_rare`].
+#[total]
+#[inline(never)]
+pub fn cos_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.cos x) result }
+{
+    match cos_if(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::sin_quadrant(x, 1),
+    }
+}
+
+/// `cos(x)`, like [`sin_if`].
+#[total]
+#[inline]
+pub fn cos_if(x: f64) -> Option<Real>
+    ensures { specs.promises.OrLast x (specs.elementary.Nearest64 (specs.elementary.cos x)) result }
+{
+    let z = Real::new(x);
+    if !x.is_finite() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if z.abs() < TINY {
+        return Some(ONE);
+    }
+    let (n, y) = reduce(z);
+    quadrant((n + 1) & 3, y)
+}
+
+/// The rounding-test constant for [`fast_sin`] and [`fast_cos`]: `1 + 2^-6`.
+const FAST_TEST: Real = 1.015_625;
+
+/// The table index, the offset and the two short series shared by [`fast_sin`] and
+/// [`fast_cos`]: `|y| = i/64 + h + yl` with `|h| <= 1/128`, `ds = sin(h + yl) - h` and
+/// `dc = cos(h + yl) - 1`, in doubles.
+#[total]
+#[inline]
+fn fast_parts(y: (Real, Real)) -> (usize, Real, Real, Real)
+    requires { specs.promises.IsRest y }
+    ensures { (result ≡ specs.model.fast_parts (specs.model.size y)) × (result.0 < 53) }
+{
+    let (yh, yl) = if y.0 < ZERO { neg(y) } else { y };
+    let (i, h) = placed(yh);
+    let h2 = h * h;
+    let ds = h * h2 * (h2 * (INV_120 - h2 * INV_5040) - SIXTH_HIGH) + yl;
+    let dc = h2 * (h2 * (INV_24 - h2 * INV_720) - HALF) - h * yl;
+    (i, h, ds, dc)
+}
+
+/// `sin y` as an unevaluated `hi + lo`, for the reduced `y`.
+#[total]
+#[inline]
+pub fn fast_sin(y: (Real, Real)) -> (Real, Real)
+    requires { specs.promises.IsRest y }
+    ensures { result ≡ specs.model.fast_sin y }
+{
+    let (i, h, ds, dc) = fast_parts(y);
+    let [sh, sl, ch, cl] = SINCOS_TAB[i];
+    let (sh, sl, ch, cl) = row(sh, sl, ch, cl);
+    let (p, pe) = two_prod(ch, h);
+    // |sh| >= sin(1/64) > 1/128 >= |p| unless sh is 0.
+    let (s, se) = fast_two_sum(sh, p);
+    let sin = fast_two_sum(s, (se + pe) + (((sl + cl * h) + sh * dc) + ch * ds));
+    if y.0 < ZERO { neg(sin) } else { sin }
+}
+
+/// `cos y` as [`fast_sin`] gives `sin y`.
+#[total]
+#[inline]
+pub fn fast_cos(y: (Real, Real)) -> (Real, Real)
+    requires { specs.promises.IsRest y }
+    ensures { result ≡ specs.model.fast_cos y }
+{
+    let (i, h, ds, dc) = fast_parts(y);
+    let [sh, sl, ch, cl] = SINCOS_TAB[i];
+    let (sh, sl, ch, cl) = row(sh, sl, ch, cl);
+    let (p, pe) = two_prod(sh, h);
+    // ch >= cos(0.8) > |p|.
+    let (c, ce) = fast_two_sum(ch, -p);
+    fast_two_sum(c, (ce - pe) + (((cl - sl * h) + ch * dc) - sh * ds))
+}
+
+/// `(sin x, cos x)`, like [`sin_rare`].
+#[total]
+#[inline(never)]
+pub fn sin_cos_rare(x: f64) -> (f64, f64)
+    ensures {
+        specs.promises.Within465 (specs.elementary.sin x) result.0
+        × specs.promises.Within465 (specs.elementary.cos x) result.1
+    }
+{
+    let (sin, cos) = sin_cos_if(x);
+    (
+        match sin {
+            Some(v) => f64::from_bits(v.to_bits()),
+            None => accurate::sin_quadrant(x, 0),
+        },
+        match cos {
+            Some(v) => f64::from_bits(v.to_bits()),
+            None => accurate::sin_quadrant(x, 1),
+        },
+    )
+}
+
+/// `(sin x, cos x)`, each like [`sin_if`].
+#[total]
+#[inline]
+pub fn sin_cos_if(x: f64) -> (Option<Real>, Option<Real>)
+    ensures {
+        specs.promises.OrLast x (specs.elementary.Nearest64 (specs.elementary.sin x)) result.0
+        × specs.promises.OrLast x (specs.elementary.Nearest64 (specs.elementary.cos x)) result.1
+    }
+{
+    let z = Real::new(x);
+    if !x.is_finite() {
+        return (Some(MaybeNan::new(f64::NAN)), Some(MaybeNan::new(f64::NAN)));
+    }
+    if z.abs() < TINY {
+        return (Some(z), Some(ONE));
+    }
+    let (n, y) = reduce(z);
+    // Evaluate both kernels together so they share the table lookup and
+    // short series. Each result still has its own rounding test and fallback.
+    let (s, c) = (fast_sin(y), fast_cos(y));
+    let (a, b) = if n & 1 == 0 { (s, c) } else { (c, s) };
+    (round_quadrant(n, y, a), round_quadrant((n + 1) & 3, y, b))
+}
+
+/// `tan(x)`, for the same arguments as [`sin_rare`].
+#[total]
+#[inline(never)]
+pub fn tan_rare(x: f64) -> f64
+    ensures { specs.promises.Within465 (specs.elementary.tan x) result }
+{
+    match tan_if(x) {
+        Some(v) => f64::from_bits(v.to_bits()),
+        None => accurate::tan(x),
+    }
+}
+
+/// `s / c` or `-c / s`, for the sine and the cosine of the reduced argument.
+#[total]
+#[inline]
+fn ratio(n: u64, s: (Real, Real), c: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.ratio n s c }
+{
+    if n & 1 == 0 {
+        div(s, c)
+    } else {
+        neg(div(c, s))
+    }
+}
+
+/// `tan(x)`, like [`sin_if`]: `sin y / cos y` or `-cos y / sin y` by the fast kernel when its test
+/// passes, else by [`precise`].
+#[total]
+#[inline]
+pub fn tan_if(x: f64) -> Option<Real>
+    ensures { specs.promises.OrLast x (specs.elementary.Nearest64 (specs.elementary.tan x)) result }
+{
+    let z = Real::new(x);
+    if !x.is_finite() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if z.abs() < TINY {
+        return Some(z);
+    }
+    let (n, y) = reduce(z);
+    let (hi, lo) = ratio(n, fast_sin(y), fast_cos(y));
+    if rounds_to_hi(hi, lo, FAST_TEST) {
+        return Some(hi);
+    }
+    tan_slow(n, y)
+}
+
+/// `2^-80.5` and `2^-125`.
+const TAN_REL: Real = 5.849050204022881e-25;
+const TAN_ABS: Real = 2.350988701644575e-38;
+
+/// [`tan_if`] by [`precise`].
+#[total]
+#[inline(never)]
+fn tan_slow(n: u64, y: (Real, Real)) -> Option<Real>
+    requires { specs.promises.IsRest y }
+    ensures { result ≡ specs.model.tan_slow n y }
+{
+    let (s, c) = precise(y);
+    let (h, l) = ratio(n, s, c);
+    round_ball(h, l, TAN_REL * h.abs() + TAN_ABS * (h * h + ONE))
+}

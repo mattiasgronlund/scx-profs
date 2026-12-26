@@ -1,0 +1,54 @@
+# Proofs of the mathematical functions of SCX
+
+[SCX](https://github.com/tangency-labs/scx) has its own mathematical functions in Rust: `fmath`, in the crate
+`scx-num`. This repository has a copy of these functions in [Rattle](https://github.com/anthropics/rattle), with
+proofs that each result is correctly rounded within a stated limit. A script shows that the Rust text and the
+proved text are the same.
+
+SCX does not contain or build these proofs. It can name a revision of this repository.
+
+| Path | What |
+|---|---|
+| `proofs/` | the Rattle copies, their proofs and the scripts. Read [`proofs/README.md`](proofs/README.md) first |
+| `crates/scx-num/src/` | the Rust files that the proofs are about, unchanged and at the same paths as in SCX |
+
+## What is proved
+
+All functions of `fmath` except `erfc` and `ln_gamma`, from the first test to the last phase:
+
+- `cbrt` and `hypot` return the double nearest to the true value.
+- The other functions return the rounding of a number within a part in `2^465` of the true value. This is the nearest
+  double, unless the true value is that near the middle between two doubles.
+
+## What is not proved
+
+- The product without a fused multiply-add, which the wasm32 build uses. Tests cover it.
+- The rules of `compare.py`, which connect the Rust text to the proved text.
+- `erfc` and `ln_gamma`.
+
+[`proofs/README.md`](proofs/README.md#what-the-proofs-do-not-cover) has the full list.
+
+## The Rust files
+
+The Rust files here are the version that the proofs are about. SCX does not have all of it: the changes go there
+in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd`.
+
+## Run the checks
+
+1. Compare the texts. You need only Python 3.9 or later:
+
+       python3 proofs/compare.py
+
+2. Compare the proved text with an SCX checkout that has all the changes:
+
+       python3 proofs/compare.py --scx ../scx
+
+3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
+   `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:
+
+       proofs/check.sh ../rattle
+
+## Licence
+
+Apache-2.0. Parts of the code and of the proofs come from Rattle (Apache-2.0) and from CORE-MATH (MIT). `NOTICE` has
+their notices, and each file with such parts says so in its first lines.

@@ -1,0 +1,160 @@
+-- What `log` promises: the float nearest to ln x / ln base, and the special values.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Numbers.Elementary use extreme
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary.Functions use ln, ln-log, ln-pos
+from RattleFloats.Rounds use Rounds
+from RattleFloats.Ieee use binary64
+from RattleFloats.Value use val
+from RattleIeee.Float use Float, fin, inf, nan
+from reals.Analysis.Power use log-lt-log, log-one
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, 𝟘, 𝟙, ◌*◌, ◌<◌
+from reals.Field.FieldLaws use mul-inv, rat-lt
+from reals.Field.Strict use zero-lt-one
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, cond, false, not, true
+from std.Option use Option, none, some
+from std.Path use subst₂, sym, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+-- ln q is below 0 for q between 0 and 1.
+pub ln-neg : (q : ℚ) → Q.◌<◌ Q.𝟘 q → Q.◌<◌ q Q.𝟙 → ln q < 𝟘
+ln-neg q above below =
+    let positive = (rat-lt ℝ Q.𝟘 q).0 above in
+    subst₂ ◌<◌ (sym (ln-log q positive)) (log-one (zero-lt-one ℝ))
+      (log-lt-log _ _ positive (zero-lt-one ℝ) ((rat-lt ℝ q Q.𝟙).0 below))
+
+unfoldable pub inverse_by : (q : ℚ)
+    → (Q.◌≤◌ q Q.𝟘 ⊎ Q.◌<◌ Q.𝟘 q) → (Q.◌≤◌ q Q.𝟙 ⊎ Q.◌<◌ Q.𝟙 q) → (Q.◌≤◌ Q.𝟙 q ⊎ Q.◌<◌ q Q.𝟙) → ℝ
+inverse_by q _ (inr more) _ = inv (ln q) (inr (ln-pos q more))
+inverse_by q (inr above) (inl _) (inr below) = inv (ln q) (inl (ln-neg q above below))
+inverse_by _ (inr _) (inl _) (inl _) = 𝟘
+inverse_by _ (inl _) (inl _) _ = 𝟘
+
+-- 1 / ln q for a q above 0 that is not 1, and else 0
+unfoldable pub inverse_ln : ℚ → ℝ
+inverse_ln q = inverse_by q (≤_dec q Q.𝟘) (≤_dec q Q.𝟙) (≤_dec Q.𝟙 q)
+
+pub inverse_ln-is : (q : ℚ) → Q.◌<◌ Q.𝟘 q → (Q.◌<◌ q Q.𝟙 ⊎ Q.◌<◌ Q.𝟙 q) → ln q * inverse_ln q ≡ 𝟙
+unfolding inverse_ln inverse_by
+inverse_ln-is q above way = go (≤_dec q Q.𝟘) (≤_dec q Q.𝟙) (≤_dec Q.𝟙 q)
+  where
+    go : (a : Q.◌≤◌ q Q.𝟘 ⊎ Q.◌<◌ Q.𝟘 q) (b : Q.◌≤◌ q Q.𝟙 ⊎ Q.◌<◌ Q.𝟙 q) (c : Q.◌≤◌ Q.𝟙 q ⊎ Q.◌<◌ q Q.𝟙)
+        → ln q * inverse_by q a b c ≡ 𝟙
+    go (inl k) _ _ = absurd (above k)
+    go (inr _) (inr more) _ = mul-inv (ln q) (inr (ln-pos q more))
+    go (inr k) (inl _) (inr below) = mul-inv (ln q) (inl (ln-neg q k below))
+    go (inr _) (inl a) (inl b) = elim way [
+      | inl less ↦ absurd (less b)
+      | inr more ↦ absurd (more a)
+    ]
+
+-- ln x / ln b
+abbrev pub log : (x b : ℚ) → ℝ
+log x b = ln x * inverse_ln b
+
+-- The logarithm of a float: a NaN, 0, an infinity, or that of a rational number that is not 1, with its sign.
+pub data Logarithm : Type 0 where
+  never : Logarithm
+  nothing : Logarithm
+  endless : (negative : Bool) → Logarithm
+  finite : (negative : Bool) → ℚ → Logarithm
+
+abbrev pub logarithm : Float → Logarithm
+logarithm (nan _ _ _) = never
+logarithm (inf s) = cond s never (endless false)
+logarithm (fin _ zero _) = endless true
+logarithm (fin true (suc _) _) = never
+logarithm (fin false (suc m) e) =
+    let q = val (fin false (suc m) e) in
+    cond (Q.ltb q Q.𝟙) (finite true q) (cond (Q.ltb Q.𝟙 q) (finite false q) nothing)
+
+abbrev pub differ : Bool → Bool → Bool
+differ s t = cond s (not t) t
+
+-- The quotient that IEEE 754 gives where one of the two is 0, an infinity or a NaN, and else the nearest
+-- float to the quotient of the two real numbers.
+abbrev pub Divided : (Rounded : ℝ → Float → Type 0) → (above below : Logarithm) → Float → Type 0
+Divided R never _ = elementary.Gives R elementary.a_nan
+Divided R _ never = elementary.Gives R elementary.a_nan
+Divided R (endless _) (endless _) = elementary.Gives R elementary.a_nan
+Divided R nothing nothing = elementary.Gives R elementary.a_nan
+Divided R (endless s) nothing = elementary.Gives R (extreme s true)
+Divided R (finite s _) nothing = elementary.Gives R (extreme s true)
+Divided R (endless s) (finite t _) = elementary.Gives R (extreme (differ s t) true)
+Divided R nothing (endless t) = elementary.Gives R (extreme t false)
+Divided R nothing (finite t _) = elementary.Gives R (extreme t false)
+Divided R (finite s _) (endless t) = elementary.Gives R (extreme (differ s t) false)
+Divided R (finite _ x) (finite _ b) = elementary.Gives R (elementary.near (log x b))
+
+abbrev pub NearestLog : (x base result : Float) → Type 0
+NearestLog x base = Divided (Rounds binary64) (logarithm x) (logarithm base)
+
+-- The nearest float, but that a quotient within a part in 2 ^ 1000 of a tie may be rounded as that tie is.
+abbrev pub AlmostLog : (x base result : Float) → Type 0
+AlmostLog x base = Divided (elementary.AlmostRounds binary64) (logarithm x) (logarithm base)
+
+-- What the fast path returns is the nearest float.
+abbrev pub Finds : (x base : Float) → Option Float → Type 0
+Finds _ _ none = Unit
+Finds x base (some result) = NearestLog x base result
+
+widens : (a b : Logarithm) (r : Float)
+    → Divided (Rounds binary64) a b r → Divided (elementary.AlmostRounds binary64) a b r
+unfolding elementary.AlmostRounds
+widens never _ _ it = it
+widens nothing never _ it = it
+widens (endless _) never _ it = it
+widens (finite _ _) never _ it = it
+widens (endless _) (endless _) _ it = it
+widens nothing nothing _ it = it
+widens (endless _) nothing _ it = it
+widens (finite _ _) nothing _ it = it
+widens (endless _) (finite _ _) _ it = it
+widens nothing (endless _) _ it = it
+widens nothing (finite _ _) _ it = it
+widens (finite _ _) (endless _) _ it = it
+widens (finite _ _) (finite _ _) _ it = λ go. go (inl it)
+
+pub nearest_is_almost : (x base r : Float) → NearestLog x base r → AlmostLog x base r
+nearest_is_almost x base r = widens (logarithm x) (logarithm base) r
+
+-- ---- The same promise as an outcome, for `Within465 (quotient x base) result`
+abbrev pub divided : (above below : Logarithm) → elementary.Outcome
+divided never _ = elementary.a_nan
+divided _ never = elementary.a_nan
+divided (endless _) (endless _) = elementary.a_nan
+divided nothing nothing = elementary.a_nan
+divided (endless s) nothing = extreme s true
+divided (finite s _) nothing = extreme s true
+divided (endless s) (finite t _) = extreme (differ s t) true
+divided nothing (endless t) = extreme t false
+divided nothing (finite t _) = extreme t false
+divided (finite s _) (endless t) = extreme (differ s t) false
+divided (finite _ x) (finite _ b) = elementary.near (log x b)
+
+-- ln x / ln base: the real number, or what IEEE 754 gives where one of the two is 0, an infinity or a NaN
+abbrev pub quotient : (x base : Float) → elementary.Outcome
+quotient x base = divided (logarithm x) (logarithm base)
+
+given : (R : ℝ → Float → Type 0) (a b : Logarithm) (r : Float) → Divided R a b r → elementary.Gives R (divided a b) r
+given _ never _ _ it = it
+given _ nothing never _ it = it
+given _ (endless _) never _ it = it
+given _ (finite _ _) never _ it = it
+given _ (endless _) (endless _) _ it = it
+given _ nothing nothing _ it = it
+given _ (endless _) nothing _ it = it
+given _ (finite _ _) nothing _ it = it
+given _ (endless _) (finite _ _) _ it = it
+given _ nothing (endless _) _ it = it
+given _ nothing (finite _ _) _ it = it
+given _ (finite _ _) (endless _) _ it = it
+given _ (finite _ _) (finite _ _) _ it = it
+
+pub nearest_quotient : (x base r : Float) → NearestLog x base r → elementary.Nearest64 (quotient x base) r
+nearest_quotient x base r = given (Rounds binary64) (logarithm x) (logarithm base) r

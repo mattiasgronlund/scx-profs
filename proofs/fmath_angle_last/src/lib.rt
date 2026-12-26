@@ -1,0 +1,192 @@
+//! The last phase of `atan`, `asin`, `acos` and `atan2` of solidcorex's `fmath`: 128 bits, and then 512.
+//!
+//! The functions follow `fmath/accurate` of the Rust crate line by line. `specs/Promises.antt` says how near each
+//! result is, and `specs/Gaps.antt` why `atan2` is right for a quotient below `2^-61`.
+
+use fmath_base::{negligible, one, ziv};
+use fmath_big::Big;
+
+/// The error constant of every accurate value: within `2^47` units of the last place.
+const C: i64 = 48;
+
+/// `pi / 2`, its first 640 bits.
+const PIO2_BIG: (i64, [u64; 10]) = (1, [
+    0xc90fdaa22168c234,
+    0xc4c6628b80dc1cd1,
+    0x29024e088a67cc74,
+    0x020bbea63b139b22,
+    0x514a08798e3404dd,
+    0xef9519b3cd3a431b,
+    0x302b0a6df25f1437,
+    0x4fe1356d6d51c245,
+    0xe485b576625e7ec6,
+    0xf44c42e9a637ed6b,
+]);
+
+/// `atan t` for `t >= 0`: `pi/2 - atan(1/t)` above 1, three halvings
+/// `t / (1 + sqrt(1 + t^2))` to below `tan(pi/32)`, then the series.
+#[total]
+pub fn atan_big(t: Big, p: usize) -> Big
+    requires { specs.IsSlope t p (2 ^ 16) }
+    ensures { specs.IsAtan 9000 (2 ^ 33) t p result }
+    ensures { specs.is_zero t ≡ true → result ≡ t }
+{
+    if t.is_zero() {
+        return t;
+    }
+    if t.cmp_mag(&one(p)) == core::cmp::Ordering::Greater {
+        Big::constant(&PIO2_BIG, p).sub(atan_flat(t.recip(), p))
+    } else {
+        atan_flat(t, p)
+    }
+}
+
+/// `atan t` for `0 < t <= 1.01`.
+#[total]
+fn atan_flat(t: Big, p: usize) -> Big
+    requires { specs.IsSlope t p (2 ^ 17) × specs.IsLow t }
+    ensures { specs.IsAtan 2000 (2 ^ 32) t p result }
+{
+    let u = halved_slope(halved_slope(halved_slope(t, p), p), p);
+    atan_series(u, p).mul_pow2(3)
+}
+
+/// `tan(a / 2)` for `t = tan a`.
+#[total]
+fn halved_slope(t: Big, p: usize) -> Big
+    requires { specs.IsSlope t p (2 ^ 22) × specs.IsLow t }
+    ensures { specs.IsHalved t p result }
+{
+    t.div(one(p).add(one(p).add(t.mul(t)).sqrt()))
+}
+
+/// `atan u` for `0 < u <= 1/8`: `u - u^3/3 + u^5/5 - ..`.
+#[total]
+fn atan_series(u: Big, p: usize) -> Big
+    requires { specs.IsSlope u p (2 ^ 22) × specs.IsFlat u }
+    ensures { specs.IsAtan 1200 (2 ^ 31) u p result }
+{
+    let u2 = u.mul(u);
+    let mut sum = u;
+    let mut term = u;
+    let mut k = 1u64;
+    loop {
+        term = term.mul(u2).neg();
+        let q = term.div_small(2 * k + 1);
+        if negligible(&q, &sum, p) {
+            break;
+        }
+        sum = sum.add(q);
+        k += 1;
+    }
+    sum
+}
+
+/// `atan x` for a finite nonzero `x`.
+#[total]
+#[inline(never)]
+pub fn atan(x: f64) -> f64
+    requires { specs.IsFinite x × ¬ (specs.val x ≡ specs.zero) }
+    ensures { specs.RoundsWithin specs.binary64 465 (specs.atan_of (specs.val x)) result }
+{
+    let a = x.abs();
+    let r = ziv(C, |p| atan_at(a, p));
+    if x < 0.0 { -r } else { r }
+}
+
+/// `atan a` for a finite `a > 0`.
+#[total]
+fn atan_at(a: f64, p: usize) -> Big
+    requires { (2 ≤ p) × (p ≤ 8) × specs.IsSize a }
+    ensures { specs.IsNearly p (specs.atan_of (specs.val a)) result }
+{
+    atan_big(Big::from_f64(a, p), p)
+}
+
+/// `asin x` for `0 < |x| <= 1`: `atan(|x| / sqrt((1 - |x|)(1 + |x|)))`.
+#[total]
+#[inline(never)]
+pub fn asin(x: f64) -> f64
+    requires { specs.IsFinite x × ¬ (specs.val x ≡ specs.zero) × specs.InUnit (specs.val x) }
+    ensures { specs.RoundsWithin specs.binary64 465 (specs.asin_of (specs.val x)) result }
+{
+    let a = x.abs();
+    let r = ziv(C, |p| asin_at(a, p));
+    if x < 0.0 { -r } else { r }
+}
+
+/// `asin a` for `0 < a <= 1`.
+#[total]
+fn asin_at(a: f64, p: usize) -> Big
+    requires { (2 ≤ p) × (p ≤ 8) × specs.IsSize a × specs.InUnit (specs.val a) }
+    ensures { specs.IsNearly p (specs.asin_of (specs.val a)) result }
+{
+    if a == 1.0 {
+        return Big::constant(&PIO2_BIG, p);
+    }
+    let ab = Big::from_f64(a, p);
+    let c = one(p).sub(ab).mul(one(p).add(ab)).sqrt();
+    atan_big(ab.div(c), p)
+}
+
+/// `acos x` for `|x| <= 1`: `2 atan(sqrt((1 - x)/(1 + x)))`.
+#[total]
+#[inline(never)]
+pub fn acos(x: f64) -> f64
+    requires { specs.IsFinite x × specs.InUnit (specs.val x) }
+    ensures { specs.RoundsWithin specs.binary64 465 (specs.acos_of (specs.val x)) result }
+{
+    ziv(C, |p| acos_at(x, p))
+}
+
+/// `acos x` for `|x| <= 1`.
+#[total]
+fn acos_at(x: f64, p: usize) -> Big
+    requires { (2 ≤ p) × (p ≤ 8) × specs.IsFinite x × specs.InUnit (specs.val x) }
+    ensures { specs.IsNearly p (specs.acos_of (specs.val x)) result }
+    ensures { specs.val x ≡ specs.one → (specs.is_zero result ≡ true) × (result.neg ≡ false) }
+{
+    if x == -1.0 {
+        return Big::constant(&PIO2_BIG, p).mul_pow2(1);
+    }
+    let xb = Big::from_f64(x, p);
+    let t = one(p).sub(xb).div(one(p).add(xb)).sqrt();
+    atan_big(t, p).mul_pow2(1)
+}
+
+/// `atan2(y, x)`, correctly rounded, for finite nonzero `y` and `x`.
+#[total]
+#[inline(never)]
+pub fn atan2(y: f64, x: f64) -> f64
+    requires {
+        (specs.IsFinite y × ¬ (specs.val y ≡ specs.zero)) × (specs.IsFinite x × ¬ (specs.val x ≡ specs.zero))
+    }
+    ensures { specs.RoundsWithin specs.binary64 465 (specs.angle_of (specs.val y) (specs.val x)) result }
+{
+    let (a, b) = (y.abs(), x.abs());
+    if x > 0.0 && a < b {
+        let t = Big::from_f64(a, 3).div(Big::from_f64(b, 3));
+        if t.exponent() < -60 {
+            let r = t.sub(t.mul_pow2(-115)).to_f64();
+            return if y < 0.0 { -r } else { r };
+        }
+    }
+    let r = ziv(C, |p| atan2_at(a, b, x < 0.0, p));
+    if y < 0.0 { -r } else { r }
+}
+
+/// The angle of the point `(b, a)`, or of `(-b, a)` if `left`, for finite `a > 0` and `b > 0`.
+#[total]
+fn atan2_at(a: f64, b: f64, left: bool, p: usize) -> Big
+    requires { (2 ≤ p) × (p ≤ 8) × specs.IsSize a × specs.IsSize b }
+    ensures { specs.IsNearly p (specs.angle left (specs.val a) (specs.val b)) result }
+{
+    let (ab, bb) = (Big::from_f64(a, p), Big::from_f64(b, p));
+    let pio2 = Big::constant(&PIO2_BIG, p);
+    let th = if a <= b {
+        atan_big(ab.div(bb), p)
+    } else {
+        pio2.sub(atan_big(bb.div(ab), p))
+    };
+    if left { pio2.mul_pow2(1).sub(th) } else { th }
+}

@@ -1,0 +1,109 @@
+//! `powi` of solidcorex's `fmath`, with a proof that it is the rounding of a number within a part in
+//! `2^465` of the power, or the exact special value.
+//!
+//! The functions follow `crates/scx-num/src/fmath/whole_power.rs` line by line. `Real` is an `f64`
+//! whose operations need no proof that they give no NaN.
+
+use core::num::MaybeNan;
+use fmath_power_rare::powi_rare;
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+/// The largest `|n|` of the fast path.
+const LARGEST: u32 = 4096;
+/// `2^-900` and `2^900`, the powers that the fast path takes.
+const LEAST: Real = MaybeNan::new(f64::from_bits(0x07b0_0000_0000_0000));
+const MOST: Real = MaybeNan::new(f64::from_bits(0x7830_0000_0000_0000));
+const CLEAR: Real = MaybeNan::new(f64::from_bits(0x3ff0_0204_0000_0000));
+
+#[total]
+#[inline]
+fn fast_two_sum(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.fast_two_sum a b }
+{
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+#[total]
+#[inline]
+fn two_prod_err(a: Real, b: Real, p: Real) -> Real
+    ensures { result ≡ specs.model.two_prod_err a b p }
+{
+    a.mul_add(b, -p)
+}
+
+/// `x^count` as an unevaluated sum.
+#[total]
+#[inline]
+fn power(x: Real, count: u32) -> (Real, Real)
+    requires { 1 ≤ count × count ≤ 4096 }
+    ensures { specs.model.State x count result.0 result.1 }
+{
+    let (mut h, mut l) = (x, ZERO);
+    let mut place = 31 - count.leading_zeros();
+    while place > 0 {
+        place -= 1;
+        let s = h * h;
+        l = two_prod_err(h, h, s) + (h + h) * l;
+        h = s;
+        if (count >> place) & 1 == 1 {
+            let p = h * x;
+            l = two_prod_err(h, x, p) + l * x;
+            h = p;
+        }
+    }
+    (h, l)
+}
+
+/// `1 / (h + l)` as an unevaluated sum.
+#[total]
+#[inline]
+fn inverse(h: Real, l: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.inverse h l }
+{
+    let q = ONE / h;
+    let p = q * h;
+    let rest = ((ONE - p) - two_prod_err(q, h, p)) - q * l;
+    (q, rest * q)
+}
+
+/// `x^n`: the rounding of a number within a part in `2^465` of the power. A result of the fast path is
+/// the nearest `f64`.
+#[total]
+#[inline]
+pub fn powi(x: f64, n: i32) -> f64
+    ensures { specs.IsPowi x n result }
+{
+    if n == 0 {
+        return 1.0;
+    }
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if n == 1 {
+        return x;
+    }
+    if n == 2 {
+        return f64::from_bits((Real::new(x) * Real::new(x)).to_bits());
+    }
+    if n == -1 {
+        return f64::from_bits((ONE / Real::new(x)).to_bits());
+    }
+    let count = n.unsigned_abs();
+    if count <= LARGEST {
+        let (h, l) = power(Real::new(x), count);
+        let size = h.abs();
+        if LEAST <= size && size <= MOST {
+            let (h, l) = if n < 0 { inverse(h, l) } else { (h, l) };
+            let (h, l) = fast_two_sum(h, l);
+            if h + l * CLEAR == h {
+                return f64::from_bits(h.to_bits());
+            }
+        }
+    }
+    powi_rare(x, n)
+}

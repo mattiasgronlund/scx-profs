@@ -1,0 +1,236 @@
+-- What the code computes, operation by operation. The arguments of `ln_dd` and `split` are finite and above 0.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+pub from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, lit, neg, to_bits, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.Elementary.Models.QuarterTurns use at_or
+use Rattle.fmath_dd.specs.Model as dd
+from Rattle.fmath_dd.specs.Model use Double
+from Rattle.fmath_log_rare.specs.Tables use ln_tab
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Value use val
+from RattleIeee.Compare use le, lt, ne
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, canonicalize, is_sign_negative, with_sign
+from RattleIntegers.Integer use difference
+use reals.Rational.Rat as Q
+from reals.Rational.Dec use leb
+from std.Bool use Bool, cond, false
+from std.List use []
+from std.Path use ◌≡◌
+from std.Option use Option, none, some
+
+-- A finite number above 0
+abbrev pub Positive : Float → Type 0
+Positive x = Good x × Q.◌<◌ Q.𝟘 (val x)
+
+-- The argument as a `Real`
+abbrev pub of_float : Float → Float
+of_float = canonicalize
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub half : Float
+half = lit 0x3fe0000000000000
+
+abbrev pub least_normal : Float
+least_normal = lit 0x0010000000000000
+
+abbrev pub bias : ℕ
+bias = 1023
+
+abbrev pub low_bias : ℕ
+low_bias = 1077
+
+-- ---- The logarithm near 1
+-- 1/3 - r/4 + .. + r^8/11, with s for r^2
+abbrev pub poly : (r s : Float) → Float
+poly r s =
+    let s2 = s * s in
+    let p01 = lit 0x3fd5555555555555 - lit 0x3fd0000000000000 * r in
+    let p23 = lit 0x3fc999999999999a - lit 0x3fc5555555555555 * r in
+    let p45 = lit 0x3fc2492492492492 - lit 0x3fc0000000000000 * r in
+    let p67 = lit 0x3fbc71c71c71c71c - lit 0x3fb999999999999a * r in
+    p01 + s * p23 + s2 * (p45 + s * p67 + s2 * lit 0x3fb745d1745d1746)
+
+-- start + ln (1 + rh + rl)
+abbrev pub near_one : (start : Double) (rh rl : Float) → Double
+near_one start rh rl =
+    let s = dd.two_prod rh rh in
+    let s_lo = s.1 + lit 0x4000000000000000 * rh * rl in
+    let tail = s.0 * rh * poly rh s.0 in
+    let a = dd.two_sum start.0 rh in
+    let b = dd.two_sum a.0 (neg half * s.0) in
+    dd.fast_two_sum b.0 (a.1 + b.1 + start.1 + rl - half * s_lo + tail)
+
+-- ---- x = 2^e m
+abbrev pub entry : (j k : ℕ) → Float
+entry j k = from_bits (at_or (at_or ln_tab j []) k 0)
+
+-- ln m, for a number m near the reciprocal of `entry j 0`
+abbrev pub reduced : (j : ℕ) (m : Float) → Double
+reduced j m =
+    let p = dd.two_prod m (entry j 0) in
+    let r = dd.fast_two_sum (p.0 - one) p.1 in near_one (entry j 1, entry j 2) r.0 r.1
+
+-- e - shift
+abbrev pub count : (e shift : ℕ) → Float
+count e shift = canonicalize (of_int binary64 (difference e shift))
+
+abbrev pub split_at : (e j : ℕ) (m : Float) (shift : ℕ) → Float × Double
+split_at e j m shift = (count e shift, reduced j m)
+
+abbrev pub part : ℕ → ℕ
+part bits = N.◌%◌ (N.◌/◌ bits (2 ^ 45)) 128
+
+abbrev pub mantissa : ℕ → Float
+mantissa bits = from_bits (N.◌+◌ (N.◌%◌ bits (2 ^ 52)) 0x3ff0000000000000)
+
+abbrev pub split_bits : (bits shift : ℕ) → Float × Double
+split_bits bits shift =
+    let e = N.◌/◌ bits (2 ^ 52) in
+    let j = part bits in
+    let m = mantissa bits in
+    cond (leb 53 j) (split_at (N.◌+◌ e 1) j (m * half) shift) (split_at e j m shift)
+
+abbrev pub split : Float → Float × Double
+split x =
+    cond (lt x least_normal) (split_bits (to_bits (x * lit 0x4350000000000000)) low_bias)
+      (split_bits (to_bits x) bias)
+
+-- ---- The logarithms
+-- e (high + low) + lm
+abbrev pub join : (high low e : Float) (lm : Double) → Double
+join high low e lm = let s = dd.two_sum (e * high) lm.0 in dd.fast_two_sum s.0 (s.1 + lm.1 + e * low)
+
+abbrev pub ln_join : (e : Float) (lm : Double) → Double
+ln_join = join (lit 0x3fe62e42fefa3800) (lit 0x3d2ef35793c76730)
+
+abbrev pub ln_dd : Float → Double
+ln_dd x = let y = split x in ln_join y.0 y.1
+
+abbrev pub log2_join : (e : Float) (lm : Double) → Double
+log2_join e lm =
+    let h = dd.mul lm (lit 0x3ff71547652b82fe, lit 0x3c7777d0ffda0d24) in
+    let s = dd.two_sum e h.0 in (s.0, s.1 + h.1)
+
+abbrev pub log10_join : (e : Float) (lm : Double) → Double
+log10_join e lm =
+    join (lit 0x3fd34413509f7800) (lit 0x3d1fef311f12b358) e (dd.mul lm (lit 0x3fdbcb7b1526e50e, lit 0x3c695355baaafad3))
+
+-- ---- The rounding tests
+abbrev pub radius : (h size : Float) → Float
+radius h size =
+    let a = abs h in cond (lt a (lit 0x3f60000000000000)) (lit 0x3bd6a09e667f3bcd * a) (size + lit 0x39d0000000000000 * a)
+
+abbrev pub ln_radius : Float → Float
+ln_radius h = radius h (lit 0x3b66a09e667f3bcd)
+
+abbrev pub round_log : (h l e size : Float) → Option Float
+round_log h l e size =
+    cond (ne e (lit 0)) (dd.round_if h l (lit 0x3b8306fe0a31b715)) (dd.round_ball h l (radius h size))
+
+-- The first test of `round_log`, for e other than 0
+abbrev pub is_clear : (h l e : Float) → Bool
+is_clear h l e = cond (ne e (lit 0)) (dd.rounds_to_hi h l (dd.factor (lit 0x3b8306fe0a31b715))) false
+
+abbrev pub tried : (join : Float → Double → Double) (size x : Float) → Option Float
+tried join size x = let y = split x in let h = join y.0 y.1 in round_log h.0 h.1 y.0 size
+
+abbrev pub ln_tried : Float → Option Float
+ln_tried = tried ln_join (lit 0x3b66a09e667f3bcd)
+
+abbrev pub log2_tried : Float → Option Float
+log2_tried = tried log2_join (lit 0x3b709f6b3c0cda98)
+
+abbrev pub log10_tried : Float → Option Float
+log10_tried = tried log10_join (lit 0x3b53f280ae75d31d)
+
+-- ---- ln (1 + th + tl)
+abbrev pub ln_1p_dd : (th tl : Float) → Double
+ln_1p_dd th tl =
+    cond (lt (abs th) (lit 0x3f80000000000000)) (near_one (lit 0, lit 0) th tl)
+      (let s = dd.two_sum one th in
+        let y = ln_dd s.0 in dd.fast_two_sum y.0 (y.1 + (s.1 + tl) / s.0))
+
+abbrev pub ln_twice_dd : Float → Double
+ln_twice_dd a = let y = split a in ln_join (y.0 + one) y.1
+
+-- 2^-65
+abbrev pub plus_radius : Float
+plus_radius = lit 0x3be0000000000000
+
+abbrev pub ln_1p_tried : Float → Option Float
+ln_1p_tried x = let y = ln_1p_dd x (lit 0) in dd.round_if y.0 y.1 plus_radius
+
+-- ---- ln x / ln base
+abbrev pub quotient : (x base : Float) → Double
+quotient x base = dd.div (ln_dd x) (ln_dd base)
+
+abbrev pub log_tried : (x base : Float) → Option Float
+log_tried x base = let y = quotient x base in dd.round_if y.0 y.1 (lit 0x3bf0000000000000)
+
+-- ---- The inverse hyperbolic functions, for a = |x|
+abbrev pub far : (a sign : Float) → Double
+far a sign = let y = ln_twice_dd a in dd.fast_two_sum y.0 (y.1 + sign * lit 0x3fd0000000000000 / a / a)
+
+-- a + a^2 / (1 + sqrt (1 + a^2))
+abbrev pub sinh_rest : Float → Double
+sinh_rest a =
+    let a2 = dd.two_prod a a in
+    let root = dd.sqrt (dd.add (one, lit 0) a2) in dd.add (a, lit 0) (dd.div a2 (dd.add (one, lit 0) root))
+
+-- d + sqrt (d (a + 1)), d = a - 1
+abbrev pub cosh_rest : Float → Double
+cosh_rest a =
+    let d = dd.two_sum a (neg one) in dd.add d (dd.sqrt (dd.mul d (dd.two_sum a one)))
+
+abbrev pub is_far : Float → Bool
+is_far a = le (lit 0x41b0000000000000) a
+
+abbrev pub asinh_dd : Float → Double
+asinh_dd a = cond (is_far a) (far a one) (let t = sinh_rest a in ln_1p_dd t.0 t.1)
+
+abbrev pub acosh_dd : Float → Double
+acosh_dd a = cond (is_far a) (far a (neg one)) (let t = cosh_rest a in ln_1p_dd t.0 t.1)
+
+abbrev pub atanh_twice : Float → Double
+atanh_twice a =
+    let m = ln_1p_dd (neg a) (lit 0) in dd.add (ln_1p_dd a (lit 0)) (neg m.0, neg m.1)
+
+abbrev pub signed : (s : Float) → Option Float → Option Float
+signed s none = none
+signed s (some v) = some (canonicalize (with_sign (is_sign_negative s) v))
+
+abbrev pub size : Float → Float
+size x = abs (canonicalize x)
+
+abbrev pub asinh_tried : Float → Option Float
+asinh_tried x = let y = asinh_dd (size x) in signed x (dd.round_if y.0 y.1 plus_radius)
+
+abbrev pub acosh_tried : Float → Option Float
+acosh_tried x = let y = acosh_dd x in dd.round_if y.0 y.1 plus_radius
+
+abbrev pub atanh_tried : Float → Option Float
+atanh_tried x = let y = atanh_twice (size x) in signed x (dd.round_if (half * y.0) (half * y.1) plus_radius)
+
+-- ---- Where the phases compute
+abbrev pub Above : Float → Type 0
+Above x = Good x × Q.◌<◌ (Q.neg Q.𝟙) (val x)
+
+abbrev pub Plus : Float → Type 0
+Plus x = Above x × Q.◌≤◌ (Q.◌//◌ 1 (2 ^ 54)) (Q.abs (val x))
+
+abbrev pub Sized : Float → Type 0
+Sized x = Good x × Q.◌≤◌ (Q.◌//◌ 1 (2 ^ 27)) (Q.abs (val x))
+
+abbrev pub AboveOne : Float → Type 0
+AboveOne x = Good x × Q.◌<◌ Q.𝟙 (val x)
+
+abbrev pub InUnit : Float → Type 0
+InUnit x = Sized x × Q.◌<◌ (Q.abs (val x)) Q.𝟙
+
+-- `t` is above -1 where the code computes `ln (1 + t)`.
+abbrev pub Reached : (a : Float) (t : Double) → Type 0
+Reached a t = is_far a ≡ false → Above t.0

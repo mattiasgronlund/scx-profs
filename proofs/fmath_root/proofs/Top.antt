@@ -1,0 +1,278 @@
+-- `hypot` itself: signs, order, infinities and NaNs, and the exact search.
+from Prim.Native.Nat use suc, ℕ, max, min, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+use Rattle.core.specs.Numbers.Elementary as It
+from Rattle.core.specs.Numbers.Elementary use Nearest64
+from Rattle.core.specs.Numbers.Elementary.Functions use hypot
+from Rattle.core.specs.Lemmas.Numbers.Elementary.Powers use hypot_of_squares
+from Rattle.core.specs.Numbers.Elementary.Marks use place, twos
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Roots use IsFound, exceeds_square, mark_of, of_squares, sides
+use Rattle.fmath_root.specs.Model as model
+from Rattle.fmath_root.crate.proofs.Marks use place-suc, place-zero, place_mono
+from Rattle.fmath_root.crate.proofs.Measure use one-≤-two
+from Rattle.fmath_root.crate.proofs.Near use clear_plainly, diagonal_near
+from Rattle.fmath_root.crate.proofs.Powers use order
+from Rattle.fmath_root.crate.proofs.Roots use at_mark, hypot_by_search, not_at_mark
+from RattleFloats.Ieee use
+    Float, binary64, canonical_nan, canonicalize, fin, fits, inf, is_nan, nan, of_bits, to_bits, with_sign
+from RattleFloats.Proofs.Compare use eq_iff, le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use abs_val, neg_val
+from RattleFloats.Proofs.Real use rat-mul
+from RattleFloats.Rounds use Rounds, real
+use RattleFloats.Solve.Rat as Rat
+from RattleFloats.Solve.Real use alike, atom, ring
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, signed, val
+from RattleIeee.Compare use eq, le, lt
+from RattleSep.Proofs.Ieee.Fits use with_sign-fits
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, of_bits-to_bits, to_bits-lt, to_bits-of_bits
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from RattleIntegers.Integer use ℤ
+from reals.Field.CompleteField use rat, ◌*◌ as ◌*ℝ◌
+from reals.Rational.Dec use T
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌//◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm, ≤_dec
+from reals.Solver.Order use abs_nonneg
+from native.Bool use leb
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+pub true-T : (b : Bool) → b ≡ true → T b
+true-T b h = subst T (sym h) tt
+
+pub not-T : (b : Bool) → b ≡ false → ¬ T b
+not-T b h t = subst T h t
+
+-- ---- Signs and order
+
+abbrev pub size : Float → Float
+size x = with_sign false (canonicalize x)
+
+opposite : (p q : ℚ) → p ≡ Q.neg q → rat p *ℝ rat {R = ℝ} p ≡ rat q *ℝ rat q
+opposite p q h =
+    sym (rat-mul p p)
+    ∙ ap rat (ap₂ Q.◌*◌ h h ∙ Rat.ring (reify atom) unfold Rat.alike in tt)
+    ∙ rat-mul q q
+
+squared : (s : Bool) (m : ℕ) (e : ℤ)
+    → real (fin s m e) *ℝ real (fin s m e) ≡ real (fin false m e) *ℝ real (fin false m e)
+squared false _ _ = refl
+squared true m e = opposite _ _ (neg_val (fin false m e) tt).1
+
+pub of_sizes : (x y r : Float)
+    → Nearest64 (It.hypot (size x) (size y)) r
+    → Nearest64 (It.hypot x y) r
+of_sizes (fin s m e) (fin t n d) r h =
+    subst (λ v. Rounds binary64 v r) (sym (hypot_of_squares _ _ _ _ (squared s m e) (squared t n d))) h
+of_sizes (fin _ _ _) (inf _) r h = h
+of_sizes (fin _ _ _) (nan _ _ _) r h = h
+of_sizes (inf _) (fin _ _ _) r h = h
+of_sizes (inf _) (inf _) r h = h
+of_sizes (inf _) (nan _ _ _) r h = h
+of_sizes (nan _ _ _) (fin _ _ _) r h = h
+of_sizes (nan _ _ _) (inf _) r h = h
+of_sizes (nan _ _ _) (nan _ _ _) r h = h
+
+pub swapped : (x y r : Float) → Nearest64 (It.hypot x y) r → Nearest64 (It.hypot y x) r
+swapped (fin s m e) (fin t n d) r h =
+    subst (λ v. Rounds binary64 v r) (ap sqrt (ring (reify atom) unfold alike in tt)) h
+swapped (fin _ _ _) (inf _) r h = h
+swapped (fin _ _ _) (nan _ _ _) r h = h
+swapped (inf _) (fin _ _ _) r h = h
+swapped (inf _) (inf _) r h = h
+swapped (inf _) (nan _ _ _) r h = h
+swapped (nan _ _ _) (fin _ _ _) r h = h
+swapped (nan _ _ _) (inf _) r h = h
+swapped (nan _ _ _) (nan _ _ _) r h = h
+
+pub is_size : (x : Float) → T (fits binary64 x) → to_bits binary64 (size x) < 2 ^ 63
+is_size (nan _ _ _) _ = omega
+is_size (inf _) _ = omega
+is_size (fin s m e) fit =
+    let it = to_bits-lt binary64 _ (with_sign-fits binary64 true (fin s m e) fit) in omega only it
+
+-- ---- The fast path
+
+abbrev pub shortest : Float
+shortest = Ops.lit 0x3a50000000000000
+
+abbrev pub longest : Float
+longest = Ops.lit 0x52b0000000000000
+
+ends : (Good shortest × (val shortest ≡ 1 // (2 ^ 90))) × (Good longest × (val longest ≡ nat (2 ^ 300)))
+unfolding tests
+ends = (((tt, tt), ≤_antisymm _ _ tt tt), ((tt, tt), ≤_antisymm _ _ tt tt))
+
+abbrev pub Ordered : (long short : Float) → Type 0
+Ordered long short = (lt short long ≡ true) ⊎ (lt long short ≡ false)
+
+add_nan : (x : Float) → Ops.◌+◌ x canonical_nan ≡ canonical_nan
+add_nan (nan _ _ _) = refl
+add_nan (inf _) = refl
+add_nan (fin _ _ _) = refl
+
+nan_fails : (h w s u : Float) → s ≡ canonical_nan → h ≡ Ops.◌+◌ (Ops.sqrt s) u → eq (Ops.◌+◌ h w) h ≡ false
+nan_fails h w s u none is =
+    subst (λ y. eq (Ops.◌+◌ y w) y ≡ false)
+      (sym (is ∙ ap (λ z. Ops.◌+◌ (Ops.sqrt z) u) none)) refl
+
+pub not_nan : (x : Float) → is_nan x ≡ false → canonicalize x ≡ x
+not_nan (nan _ _ _) h = absurd (false≢true (sym h))
+not_nan (inf _) _ = refl
+not_nan (fin _ _ _) _ = refl
+
+pub is_number : (r h : Float) → IsFinite h → canonicalize r ≡ h → r ≡ h
+is_number (nan _ _ _) _ finite same = absurd (subst IsFinite (sym same) finite)
+is_number (inf _) _ _ same = same
+is_number (fin _ _ _) _ _ same = same
+
+pub nonneg : (m : ℕ) (e : ℤ) → Q.𝟘 ≤ℚ val (fin false m e)
+nonneg m e =
+    let is = (abs_val (fin false m e) tt).1 in
+    subst (λ q. Q.𝟘 ≤ℚ q) (sym is) (abs_nonneg ℚ_algebra (val (fin false m e)))
+
+finite_case : (a b r : Float)
+    → Good a
+    → Good b
+    → (Q.𝟘 ≤ℚ val a) × (Q.𝟘 ≤ℚ val b)
+    → Ordered a b
+    → le shortest a ≡ true
+    → le a longest ≡ true
+    → let y = model.diagonal a b in
+      eq (Ops.◌+◌ y.0 (Ops.◌*◌ y.1 model.clear)) y.0 ≡ true
+    → canonicalize r ≡ y.0
+    → Rounds binary64 (hypot (real a) (real b)) r
+finite_case a b r A B (P, O) order least most clear back =
+    let ((S, s), (L, l)) = ends in
+    let low = (le_iff shortest a S.0 A.0).0 (true-T _ least) in
+    let high = (le_iff a longest A.0 L.0).0 (true-T _ most) in
+    let less : val b ≤ℚ val a = elim order [
+      | inl h ↦ Rat.lin ((lt_iff b a B.0 A.0).0 (true-T _ h)) (reify atom) unfold Rat.follows in tt
+      | inr h ↦ elim (≤_dec (val b) (val a)) [
+          | inl k ↦ k
+          | inr k ↦ absurd (not-T _ h ((lt_iff a b A.0 B.0).1 k))
+        ]
+    ] in
+    let it =
+      diagonal_near a b A B
+        (O, less, Rat.lin (Rat.◌&◌ low s) (reify atom) unfold Rat.follows in tt,
+          Rat.lin (Rat.◌&◌ high l) (reify atom) unfold Rat.follows in tt) in
+    subst (Rounds binary64 (hypot (real a) (real b)))
+      (sym (is_number r _ it.good.0.0 back))
+      (clear_plainly _ _ it clear)
+
+pub close : (x y r : Float)
+    → T (fits binary64 (size x))
+    → T (fits binary64 (size y))
+    → Ordered (size x) (size y)
+    → le shortest (size x) ≡ true
+    → le (size x) longest ≡ true
+    → let sum = model.diagonal (size x) (size y) in
+      eq (Ops.◌+◌ sum.0 (Ops.◌*◌ sum.1 model.clear)) sum.0 ≡ true
+    → canonicalize r ≡ sum.0
+    → Nearest64 (It.hypot (size x) (size y)) r
+close (nan _ _ _) _ _ _ _ _ never _ _ _ = absurd (false≢true never)
+close (inf _) _ _ _ _ _ _ never _ _ = absurd (false≢true never)
+close (fin _ m e) (fin _ n d) r X Y order least most clear back =
+    finite_case (fin false m e) (fin false n d) r (tt, X) (tt, Y) (nonneg m e, nonneg n d) order least most
+      clear back
+close (fin _ _ _) (inf _) _ _ _ (inl never) _ _ _ _ = absurd (false≢true never)
+close (fin _ _ _) (inf _) _ _ _ (inr never) _ _ _ _ = absurd (false≢true (sym never))
+close (fin _ _ _) (nan _ _ _) _ _ _ (inl never) _ _ _ _ = absurd (false≢true never)
+close (fin _ m e) (nan _ _ _) _ _ _ (inr _) _ _ clear _ =
+    let a = fin false m e in
+    let y = model.diagonal a canonical_nan in
+    absurd (false≢true (sym (nan_fails y.0 (Ops.◌*◌ y.1 model.clear) _ _ (add_nan (Ops.◌*◌ a a)) refl) ∙ clear))
+
+-- ---- The exact search
+
+abbrev pub bits_of : Float → ℕ
+bits_of = to_bits binary64
+
+pub finite_size : (a : Float) → bits_of a < 2 ^ 63 → eq a (inf false) ≡ false → is_nan a ≡ false → IsFinite a
+finite_size (nan _ _ _) _ _ never = absurd (false≢true (sym never))
+finite_size (inf false) _ never _ = absurd (false≢true (sym never))
+finite_size (inf true) small _ _ = absurd (omega only small)
+finite_size (fin _ _ _) _ _ _ = tt
+
+abbrev pub IsWhole : Float → Type 0
+IsWhole a = T (fits binary64 a) × (bits_of a < 2 ^ 63) × IsFinite a
+
+pub placed : (a : Float) → IsWhole a → (bits_of a * 2 < 0xffe0000000000000) × (val a ≡ place (bits_of a * 2))
+placed a (own, small, finite) =
+    let same : mark_of a ≡ bits_of a * 2 = omega only small in
+    let less : mark_of a < 0xffe0000000000000 = elim (order 0xffe0000000000000 (mark_of a)) [
+      | inl h ↦ absurd (not_at_mark a own h finite)
+      | inr h ↦ h
+    ] in
+    let plus : leb (2 ^ 63) (bits_of a) ≡ false = grind_qf only small in
+    let is = (at_mark a own less).1 in
+    (omega only (same, less),
+      is ∙ ap (λ s. signed s (place (mark_of a))) plus ∙ ap place same)
+
+steeper : (m n : ℕ) → m < n → place m <ℚ place n
+steeper m n h =
+    Rat.lin (Rat.◌&◌ (Rat.◌&◌ (place_mono (suc m) n h) (place-suc m)) (one-≤-two (twos m))) (reify atom)
+      unfold Rat.follows in tt
+
+pub marks_ordered : (long short : Float) → IsWhole long → IsWhole short → Ordered long short
+    → bits_of short * 2 ≤ bits_of long * 2
+marks_ordered long short L S it = elim (order (bits_of short * 2) (bits_of long * 2)) [
+  | inl h ↦ h
+  | inr h ↦
+      let less = steeper _ _ h in
+      let l = (placed long L).1 in
+      let s = (placed short S).1 in
+      let below : val long <ℚ val short =
+        Rat.lin (Rat.◌&◌ (Rat.◌&◌ less l) s) (reify atom) unfold Rat.follows in tt in
+      absurd (elim it [
+        | inl k ↦
+            Rat.lin (Rat.◌&◌ below ((lt_iff short long S.2 L.2).0 (true-T _ k))) (reify atom) unfold Rat.follows in tt
+        | inr k ↦ not-T _ k ((lt_iff long short L.2 S.2).1 below)
+      ])
+]
+
+-- The bits that `to_bits` may give.
+pub own_bits : (a : Float) (n : ℕ) → IsFinite a → n < 2 ^ 64 → canonicalize (of_bits binary64 n) ≡ a → n ≡ bits_of a
+own_bits a n finite small same =
+    sym (to_bits-of_bits binary64 n small) ∙ ap bits_of (is_number _ a finite same)
+
+pub searched : (long short : Float) (found : ℕ) → IsWhole long → IsWhole short → Ordered long short
+    → IsFound (of_squares (bits_of long * 2) (bits_of short * 2)) found
+    → Nearest64 (It.hypot long short) (of_bits binary64 found)
+searched long short found L S it is =
+    let less = marks_ordered long short L S it in
+    let l : mark_of long ≡ bits_of long * 2 = omega only (L.1) in
+    let s : mark_of short ≡ bits_of short * 2 = omega only (S.1) in
+    let first : bits_of long * 2 ≡ max (mark_of long) (mark_of short) = omega only (l, s, less) in
+    let second : bits_of short * 2 ≡ min (mark_of long) (mark_of short) = omega only (l, s, less) in
+    hypot_by_search long short L.0 S.0 (bits_of long * 2) (bits_of short * 2)
+      (ap₂ (λ (m n : ℕ). (m, n)) first second) found (placed long L).0 is
+
+nothing : Good (Ops.lit 0) × (val (Ops.lit 0) ≡ Q.𝟘)
+unfolding tests
+nothing = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+pub at_zero : (long short : Float) → IsWhole long → IsWhole short → Ordered long short
+    → eq long (Ops.lit 0) ≡ true
+    → Nearest64 (It.hypot long short) (of_bits binary64 0)
+at_zero long short L S it none =
+    let (Z, z) = nothing in
+    let is = (eq_iff long (Ops.lit 0) L.2 Z.0).0 (true-T _ none) in
+    let l : bits_of long * 2 ≡ 0 = elim (order (bits_of long * 2) 0) [
+      | inl h ↦ omega only h
+      | inr h ↦
+          absurd
+            (Rat.lin
+              (Rat.◌&◌ (Rat.◌&◌ (Rat.◌&◌ (Rat.◌&◌ (steeper 0 _ h) place-zero) (placed long L).1) is) z)
+              (reify atom) unfold Rat.follows in tt)
+    ] in
+    let s : bits_of short * 2 ≡ 0 = omega only (l, marks_ordered long short L S it) in
+    searched long short 0 L S it
+      (subst₂ (λ m n. IsFound (of_squares m n) 0) (sym l) (sym s)
+        (record { within = omega; above = λ h. absurd (omega only h); below = λ _. unfold exceeds_square in refl; }))
