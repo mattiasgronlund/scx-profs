@@ -336,6 +336,23 @@ HYPOT_PART = dataclasses.replace(
     part=True,
 )
 
+# `cbrt` and `hypot`, for the SCX change that brings the fast path of `cbrt`. There, both `_rare` functions keep their
+# older text.
+CBRT_PART = dataclasses.replace(
+    HYPOT_PART,
+    name="cbrt_part",
+    functions={
+        (f, n): r
+        for (f, n), r in ROOTS.functions.items()
+        if f == "lib" and n not in ("cbrt_rare", "hypot_rare")
+    },
+    fixed=ROOTS.fixed,
+    not_proved=(
+        "`cbrt_rare` of this version, with `accurate::cbrt_exact`: `fmath_root` proves another text of it",
+        "`hypot_rare` of this version, with `accurate::hypot_exact`: `fmath_root` proves another text of it",
+    ),
+)
+
 LOG = Unit(
     name="log",
     rust={
@@ -1387,4 +1404,5 @@ PARTS = {
     "tan": (TAN_PART,),
     "degrees": (DEGREES_PART,),
     "asin": (ASIN_PART,),
+    "cbrt": (CBRT_PART,),
 }
