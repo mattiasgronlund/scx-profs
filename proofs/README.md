@@ -75,7 +75,7 @@ The proof includes each rounding, overflow, infinity and NaN.
 
 | Folder | What |
 |---|---|
-| `interval/` | `Ivl` with `+`, `-` and `*`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands |
+| `interval/` | `Ivl` with `+`, `-` and `*`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end |
 | `krawczyk_real/` | the mathematics, with real numbers and without code: `one_root` in `specs/Theorem.antt`. `specs/Statement.antt` has the statement |
 | `krawczyk/` | the code of the test, for all sizes `N`. `specs/Contracts.antt` has the promises. `OneRoot` is the main one |
 

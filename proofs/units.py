@@ -1446,6 +1446,7 @@ INTERVAL = Unit(
         ("lib", "Ivl::whole"): "interval",
         ("lib", "Ivl::checked"): "interval",
         ("lib", "Ivl::mag"): "interval",
+        ("lib", "Ivl::outward_ulp"): "interval",
         ("lib", "<Ivl as Add>::add"): "interval",
         ("lib", "<Ivl as Sub>::sub"): "interval",
         ("lib", "<Ivl as Mul>::mul"): "interval",
@@ -1482,6 +1483,13 @@ INTERVAL = Unit(
     left_out={
         "interval": ("<Ivl as Div>",),
         "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
+    },
+    # `next_up` gives the result of Rust for each input that is not a NaN. Only `outward_ulp` calls it, with two finite ends.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
     },
     not_proved=("`interval` and `krawczyk` for a target that is not `x86_64-linux`",),
 )
@@ -1638,6 +1646,7 @@ EXPANSION = Unit(
         ("lib", "Expansion::mul"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
+        ("lib", "Expansion::enclosure"): "expansion",
         ("lib", "Expansion::exact_double"): "expansion",
         ("lib", "Expansion::approx"): "expansion",
         ("lib", "Approx::new"): "expansion",
@@ -1647,17 +1656,15 @@ EXPANSION = Unit(
         ("lib", "Approx::round"): "expansion",
         ("lib", "Approx::together"): "expansion",
     },
-    imports={"expansion": {"eft": "crate", "dd": "crate::fmath"}},
-    known={"expansion": {"Ivl": "crate::interval"}},
+    imports={"expansion": {"eft": "crate", "dd": "crate::fmath", "Ivl": "crate::interval"}},
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
-        " use fmath_dd as eft; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
+        " use fmath_dd as eft; use interval::Ivl; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
     rattle_only=KRAWCZYK.rattle_only,
-    left_out={"expansion": ("fn Expansion::enclosure",)},
     complete=("expansion",),
     not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
 )
@@ -1832,5 +1839,5 @@ PARTS = {
     "powf": (POWF_PART, EXP_PART, LN_PART),
     "hyper": (HYPER_PART,),
     "log1p": (LOG1P_PART,),
-    "exact": (*EXACT, EXACT_DD),
+    "exact": (*EXACT, EXACT_DD, INTERVAL),
 }
