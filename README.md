@@ -43,6 +43,10 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
        python3 proofs/compare.py --scx ../scx
 
+   For a checkout that has only the change to `exp`, add `--part exp`. The tag `exp-1` is the version for that change:
+
+       python3 proofs/compare.py --part exp --scx ../scx
+
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:
 
@@ -50,5 +54,9 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
 ## Licence
 
-Apache-2.0. Parts of the code and of the proofs come from Rattle (Apache-2.0) and from CORE-MATH (MIT). `NOTICE` has
+Apache-2.0. Parts of the Rust code come from [Fushimi](https://github.com/mattiasgronlund/fushimi) (commit
+`2a14f1be`). Mattias Grönlund wrote those parts, with Claude, and offers them under the Apache License, Version 2.0.
+None of them is from inari, from which Fushimi is a fork.
+
+Parts of the code and of the proofs come from Rattle (Apache-2.0) and from CORE-MATH (MIT). `NOTICE` has
 their notices, and each file with such parts says so in its first lines.

@@ -30,6 +30,8 @@ class Unit:
     structs: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each `struct`.
     others: dict = dataclasses.field(default_factory=dict)  # The path of each Rattle file of another crate.
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
+    known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
+    part: bool = False  # Whether the Rattle files have more than the functions here.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -124,6 +126,34 @@ EXP = Unit(
     },
     tables=("EXP2_I", "EXP2_J"),
     table_files=("tables", "rt_tables"),
+)
+
+# `exp` alone, for the SCX change that brings only its fast path and its edges. The rest of `exp.rs` is not compared.
+EXP_PART = dataclasses.replace(
+    EXP,
+    name="exp_part",
+    rust={k: EXP.rust[k] for k in ("exp", "tables", "dd", "mod", "eft")},
+    functions={
+        (f, n): r
+        for (f, n), r in EXP.functions.items()
+        if r in ("eft", "dd") or (r == "exp" and n not in ("by_ln2", "exp2", "exp2_rare", "exp2_edge"))
+    },
+    imports={"exp": EXP.imports["exp"]},
+    fixed={k: t for k, t in EXP.fixed.items() if k[0] != "mod" or k[1] == "exp"},
+    known={
+        "exp": {
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+            "round_int": "super::dd",
+            "round_scaled_or": "super::dd",
+            "INV_LN2_128": "super::tables",
+            "LN2": "super::tables",
+            "LN2_128_HI": "super::tables",
+            "LN2_128_LO": "super::tables",
+        }
+    },
+    not_proved=("`accurate::exp` of this version, the last phase: `fmath_exp_last` proves a later text of it",),
+    part=True,
 )
 
 # The second phase of the hyperbolic functions, with their rare paths, and the parts of the second phase of `powf`.
@@ -1171,3 +1201,6 @@ UNITS = (
     DEGREES_RARE,
     POWER_RARE,
 )
+
+# For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
+PARTS = {"exp": (EXP_PART,)}

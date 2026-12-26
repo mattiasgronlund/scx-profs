@@ -66,7 +66,7 @@ import re
 import struct
 import sys
 
-from units import FMATH, ROOT, UNITS
+from units import FMATH, PARTS, ROOT, UNITS
 
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
 # Attributes with no effect on a result.
@@ -1113,6 +1113,7 @@ def imports(unit, file):
         elif item.name in wanted or item.kind in ("macro_rules", "extern"):
             raise Differs(f"`{file}.rs` has an item that no rule covers: {item.kind} {item.name}")
     known = {(n, p) for u in UNITS for f, names in u.imports.items() if u.rust[f] == unit.rust[file] for n, p in names.items()}
+    known |= set(unit.known.get(file, {}).items())
     for name, path in found.items():
         if (name, path) not in known:  # It can be a trait, whose methods can hide those with `&self`.
             raise Differs(f"`{file}.rs` takes `{name}` from {path}, which no unit has in `imports`")
@@ -1206,7 +1207,7 @@ def compare(unit):
         check(f"{name} ({unit.structs[file, name]})", lambda: struct_(file, name))
     for name in unit.tables:
         check(name, lambda: lists(name))
-    if not errors:
+    if not errors and not unit.part:
         for file in unit.rattle:
             check(unit.rattle[file], lambda: whole(file))
     if errors:
@@ -1298,9 +1299,10 @@ def main():
     ap = argparse.ArgumentParser(description="Compares functions of fmath with their proved copies in Rattle.")
     ap.add_argument("--self-test", nargs="*", metavar="UNIT", help="change each compared token and look for a refusal")
     ap.add_argument("--scx", type=pathlib.Path, default=ROOT, metavar="DIR", help="an SCX checkout")
+    ap.add_argument("--part", choices=sorted(PARTS), help="compare only the functions that one SCX change brings")
     a = ap.parse_args()
     try:
-        units = [u.load(a.scx) for u in UNITS]
+        units = [u.load(a.scx) for u in (PARTS[a.part] if a.part else UNITS)]
     except OSError as e:
         print(f"compare: {e}", file=sys.stderr)
         return 2
