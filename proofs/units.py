@@ -178,6 +178,24 @@ EXP2_PART = dataclasses.replace(
     ),
 )
 
+# `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`, for the SCX change that brings only their fast paths, on top of
+# those of `exp` and `tan`.
+HYPER_PART = dataclasses.replace(
+    EXP_PART,
+    name="hyper_part",
+    rust=EXP.rust,
+    functions={**EXP_PART.functions, **{k: r for k, r in EXP.functions.items() if r in ("hyper_fast", "wave")}},
+    imports=EXP.imports,
+    fixed={k: t for k, t in EXP.fixed.items() if k != ("mod", "exp2")},
+    not_proved=(
+        *EXP_PART.not_proved,
+        "`sinh_rare`, `cosh_rare`, `sinh_cosh_rare`, `tanh_rare` and `exp_m1_rare` of this version, which are the"
+        " earlier functions: `fmath_exp_rare` proves a later text of them",
+        "`accurate::sinh`, `accurate::cosh`, `accurate::tanh` and `accurate::exp_m1` of this version, the last phase:"
+        " `fmath_exp_last` proves a later text of them",
+    ),
+)
+
 # The second phase of the hyperbolic functions, with their rare paths, and the parts of the second phase of `powf`.
 EXP_RARE = Unit(
     name="exp_rare",
@@ -1449,4 +1467,5 @@ PARTS = {
     "cbrt": (CBRT_PART,),
     "ahyper": (AHYPER_PART,),
     "powf": (POWF_PART, EXP_PART, LN_PART),
+    "hyper": (HYPER_PART,),
 }
