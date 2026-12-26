@@ -1,0 +1,173 @@
+-- One float operation each: which parts are finite when the result is finite, and how near the result is.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary64, fin, fits, inf, low, nan, round, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize_finite
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-neg, fl_error_units, val_units
+from RattleFloats.Proofs.FloatOps use Gives, Made, abs_val, add_made, mul_made, round_gives, sub_made
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_of_result, grid_of-//, grid_of_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Support.Scale use grid, overflow, round_under, round_val
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, val
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from native.Bool use eqb
+from reals.Rational.Rat use abs, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs-neg, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Path use ap, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- x is no larger in size than p.
+abbrev pub In : ℚ → ℚ → Type 0
+In x p = (x ≤ p) × (neg x ≤ p)
+
+-- 2^-53, and half of the least float above zero
+abbrev pub unit : ℚ
+unit = 1 // (2 ^ 53)
+
+abbrev pub least : ℚ
+least = 1 // (2 ^ 1075)
+
+pub in_abs : (x : ℚ) → In x (abs x)
+in_abs x = (≤-abs ℚ_algebra x, neg-≤-abs ℚ_algebra x)
+
+-- ---- finite parts
+
+pub finite_sum : (x y : Float) → IsFinite (Ops.◌+◌ x y) → IsFinite x × IsFinite y
+finite_sum (nan _ _ _) _ h = absurd h
+finite_sum (inf _) (nan _ _ _) h = absurd h
+finite_sum (inf s) (inf t) h =
+    absurd (cond_ind (λ r. IsFinite r → ⊥) (std.Bool.beq s t) _ _ (λ _ k. k) (λ _ k. k) h)
+finite_sum (inf _) (fin _ _ _) h = absurd h
+finite_sum (fin _ _ _) (nan _ _ _) h = absurd h
+finite_sum (fin _ _ _) (inf _) h = absurd h
+finite_sum (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+finite_neg : (y : Float) → IsFinite (F.neg y) → IsFinite y
+finite_neg (nan _ _ _) h = absurd h
+finite_neg (inf _) h = absurd h
+finite_neg (fin _ _ _) _ = tt
+
+pub finite_difference : (x y : Float) → IsFinite (Ops.◌-◌ x y) → IsFinite x × IsFinite y
+finite_difference x y h = let p = finite_sum x (F.neg y) h in (p.0, finite_neg y p.1)
+
+pub finite_product : (x y : Float) → IsFinite (Ops.◌*◌ x y) → IsFinite x × IsFinite y
+finite_product (nan _ _ _) _ h = absurd h
+finite_product (inf _) (nan _ _ _) h = absurd h
+finite_product (inf _) (inf _) h = absurd h
+finite_product (inf _) (fin _ n _) h =
+    absurd (cond_ind (λ r. IsFinite r → ⊥) (eqb n 0) _ _ (λ _ k. k) (λ _ k. k) h)
+finite_product (fin _ _ _) (nan _ _ _) h = absurd h
+finite_product (fin _ n _) (inf _) h =
+    absurd (cond_ind (λ r. IsFinite r → ⊥) (eqb n 0) _ _ (λ _ k. k) (λ _ k. k) h)
+finite_product (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+pub finite_size : (x : Float) → IsFinite (Ops.abs x) → IsFinite x × (val (Ops.abs x) ≡ abs (val x))
+finite_size (nan _ _ _) h = absurd h
+finite_size (inf _) h = absurd h
+finite_size (fin s m e) _ =
+    let p = abs_val (fin s m e) tt in (tt, ap val (canonicalize_finite _ p.0) ∙ p.1)
+
+-- ---- a result that is not larger than a finite result is finite
+
+size_signed : (s : Bool) (a c : ℕ) → abs (signed s (a // c)) ≡ a // c
+size_signed false a c = abs_of_nonneg ℚ_algebra _ (//_nonneg a c)
+size_signed true a c = abs-neg ℚ_algebra _ ∙ abs_of_nonneg ℚ_algebra _ (//_nonneg a c)
+
+unsigned : (s : Bool) (x : Float) → IsFinite (with_sign s x) → IsFinite x
+unsigned _ (fin _ _ _) _ = tt
+unsigned _ (inf _) h = absurd h
+unsigned _ (nan _ _ _) h = absurd h
+
+valued : (s : Bool) (x : Float) (a c : ℕ) → HasValue x false a c → IsFinite (with_sign s x)
+valued _ (fin _ _ _) _ _ _ = tt
+valued _ (inf _) _ _ h = absurd h
+valued _ (nan _ _ _) _ _ h = absurd h
+
+pub finite_below : (r s : Float) (x y : ℚ)
+    → Made binary64 r x
+    → Made binary64 s y
+    → abs y ≤ abs x
+    → IsFinite r
+    → IsFinite s
+finite_below r s x y (b, a, c, positive, r_is, x_is) (b', a', c', positive', s_is, y_is) under finite =
+    let sizes : a' // c' ≤ a // c =
+      subst₂ ◌≤◌ (ap abs y_is ∙ size_signed b' a' c') (ap abs x_is ∙ size_signed b a c) under in
+    let whole : N.◌<◌ (grid binary64 a c) (overflow binary64) =
+      round_under binary64 a c (
+        unsigned b _ (subst⁻¹ IsFinite (with_sign-round b binary64 false a c) (subst IsFinite r_is finite))) in
+    let less : N.◌≤◌ (grid binary64 a' c') (grid binary64 a c) =
+      subst₂ N.◌≤◌ (grid_of-// binary64 a' c' positive') (grid_of-// binary64 a c positive)
+        (grid_of_mono binary64 _ _ sizes) in
+    let small : N.◌<◌ (grid binary64 a' c') (overflow binary64) = omega only (whole, less) in
+    subst⁻¹ IsFinite s_is (
+      subst IsFinite (with_sign-round b' binary64 false a' c')
+        (valued b' _ _ _ (round_val binary64 a' c' small)))
+
+-- ---- the values
+
+rounds : (r : Float) (x : ℚ) → Made binary64 r x → IsFinite r → val r ≡ fl binary64 x
+rounds r x (s, a, c, positive, result, value) finite =
+    let g : Gives binary64 r x =
+      subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive) in
+    (g (inr finite)).1
+
+pub sum_is : (x y : Float) → IsFinite (Ops.◌+◌ x y) → val (Ops.◌+◌ x y) ≡ fl binary64 (val x + val y)
+sum_is x y h =
+    let p = finite_sum x y h in rounds _ _ (add_made binary64 x y p.0 p.1) h
+
+pub difference_is :
+    (x y : Float) → IsFinite (Ops.◌-◌ x y) → val (Ops.◌-◌ x y) ≡ fl binary64 (val x - val y)
+difference_is x y h =
+    let p = finite_difference x y h in rounds _ _ (sub_made binary64 x y p.0 p.1) h
+
+pub product_is : (x y : Float) → IsFinite (Ops.◌*◌ x y) → val (Ops.◌*◌ x y) ≡ fl binary64 (val x * val y)
+product_is x y h =
+    let p = finite_product x y h in rounds _ _ (mul_made binary64 x y p.0 p.1) h
+
+-- ---- the errors
+
+pub near_result : (r q : ℚ) → r ≡ fl binary64 q → In (r - q) (unit * abs r + least)
+near_result r q is =
+    let w : (fl binary64 q ≤ q + (unit * abs (fl binary64 q) + least))
+        × (q ≤ fl binary64 q + (unit * abs (fl binary64 q) + least)) =
+      unfold tests in fl_error_of_result binary64 q in
+    subst (λ z. In (z - q) (unit * abs z + least)) (sym is)
+      (lin (w.0 & w.1) (reify atom) unfold follows in tt)
+
+pub near_exact : (r q : ℚ) → r ≡ fl binary64 q → In (r - q) (unit * abs q + least)
+near_exact r q is =
+    let w : (fl binary64 q ≤ q + (unit * abs q + least)) × (q ≤ fl binary64 q + (unit * abs q + least)) =
+      unfold tests in fl_error binary64 q in
+    lin (w.0 & w.1 & is) (reify atom) unfold follows in tt
+
+-- The error of a difference of two floats, as a part of the result: slightly more than one unit.
+abbrev pub part : ℚ
+part = 1 // (2 ^ 53) + 1 // (2 ^ 105)
+
+pub coordinate : (x y : Float)
+    → Good x
+    → Good y
+    → IsFinite (Ops.◌-◌ x y)
+    → In (val x - val y - val (Ops.◌-◌ x y)) (part * abs (val (Ops.◌-◌ x y)))
+coordinate x y X Y h =
+    let q = val x - val y in
+    let r = val (Ops.◌-◌ x y) in
+    let is = difference_is x y h in
+    let whole : Multiple binary64 0 q =
+      Multiple-add binary64 0 _ _ (val_units binary64 x X.1 X.0)
+        (Multiple-neg binary64 0 _ (val_units binary64 y Y.1 Y.0)) in
+    let w : (fl binary64 q ≤ q + unit * abs q) × (q ≤ fl binary64 q + unit * abs q) =
+      unfold tests in fl_error_units binary64 q whole in
+    let e : In (r - q) (unit * abs q) = lin (w.0 & w.1 & is) (reify atom) unfold follows in tt in
+    let size : abs q ≤ abs r + unit * abs q =
+      reals.Solver.Order.abs-≤ ℚ_algebra q _ (lin (e.1 & in_abs r) (reify atom) unfold follows in tt)
+        (lin (e.0 & in_abs r) (reify atom) unfold follows in tt) in
+    lin (e & size & abs_nonneg ℚ_algebra r) (reify atom) unfold follows in tt
