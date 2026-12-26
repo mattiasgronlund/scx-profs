@@ -1,0 +1,234 @@
+//! The first stages of `crates/scx-num/src/predicates.rs`: the sign of a determinant from exact sums
+//! on the stack, and from these sums with the errors of the coordinate differences.
+//!
+//! The functions follow the Rust file line by line. The public predicates are not here: their last
+//! stage uses the expansions on the heap. `specs/Filters.antt` has what their first stage promises.
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use exact_stack::{Dx, diff_tail, sgn, two_two_diff};
+use fmath_dd::{two_prod, two_sum};
+
+type Real = MaybeNan<f64>;
+
+#[derive(Clone, Copy)]
+pub struct Point2 {
+    pub x: Real,
+    pub y: Real,
+}
+
+#[derive(Clone, Copy)]
+pub struct Point3 {
+    pub x: Real,
+    pub y: Real,
+    pub z: Real,
+}
+
+const EPS: Real = MaybeNan::new(f64::from_bits(0x3ca0_0000_0000_0000));
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const ROOM: Real = 4096.0;
+
+const FILTER_FLOOR: Real = MaybeNan::new(f64::from_bits(0x0c06_e93f_5da2_824c));
+
+const CCW_B: Real = MaybeNan::new(f64::from_bits(0x3cb0_0000_0000_0003));
+const CCW_C: Real = MaybeNan::new(f64::from_bits(0x3982_0000_0000_0004));
+const ICC_B: Real = MaybeNan::new(f64::from_bits(0x3cc0_0000_0000_0006));
+const ICC_C: Real = MaybeNan::new(f64::from_bits(0x39a6_0000_0000_0009));
+const O3D_B: Real = MaybeNan::new(f64::from_bits(0x3cb8_0000_0000_0007));
+const O3D_C: Real = MaybeNan::new(f64::from_bits(0x399a_0000_0000_0009));
+const RESULT: Real = MaybeNan::new(f64::from_bits(0x3cb8_0000_0000_0002));
+
+#[total]
+pub fn product_floor(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.floor_of a b c }
+{
+    FILTER_FLOOR * (ONE + a + b + c)
+}
+
+#[total]
+pub fn in_range_value(v: Real) -> bool
+    ensures { result ≡ true → specs.InStage v }
+{
+    const LO: Real = MaybeNan::new(f64::from_bits(0x3370_0000_0000_0000)); // 2^-200
+    const HI: Real = MaybeNan::new(f64::from_bits(0x4f90_0000_0000_0000)); // 2^250
+    v == 0.0 || (LO..=HI).contains(&v.abs())
+}
+
+#[total]
+pub fn in_range(points: &[Point2]) -> bool
+    ensures { result ≡ true → specs.AllStaged2 points.now }
+{
+    points
+        .iter()
+        .all(|p| in_range_value(p.x) && in_range_value(p.y))
+}
+
+#[total]
+pub fn in_range3(points: &[Point3]) -> bool
+    ensures { result ≡ true → specs.AllStaged3 points.now }
+{
+    points
+        .iter()
+        .all(|p| in_range_value(p.x) && in_range_value(p.y) && in_range_value(p.z))
+}
+
+#[total]
+pub fn orient2d_adapt(a: Point2, b: Point2, c: Point2, detsum: Real) -> Option<Ordering>
+    ensures { specs.Orient2d a b c detsum result }
+{
+    let (acx, bcx) = (a.x - c.x, b.x - c.x);
+    let (acy, bcy) = (a.y - c.y, b.y - c.y);
+    let (l1, l0) = two_prod(acx, bcy);
+    let (r1, r0) = two_prod(acy, bcx);
+    let bb = two_two_diff(l1, l0, r1, r0);
+    let mut det = bb.estimate();
+    let bound = CCW_B * detsum;
+    if det >= bound || -det >= bound {
+        return Some(sgn(det));
+    }
+    let tails = [
+        diff_tail(a.x, c.x, acx),
+        diff_tail(b.x, c.x, bcx),
+        diff_tail(a.y, c.y, acy),
+        diff_tail(b.y, c.y, bcy),
+    ];
+    if tails == [ZERO; 4] {
+        return Some(bb.sign());
+    }
+    let [acxt, bcxt, acyt, bcyt] = tails;
+    let bound = CCW_C * detsum + RESULT * det.abs();
+    det += (acx * bcyt + bcy * acxt) - (acy * bcxt + bcx * acyt);
+    (det >= bound || -det >= bound).then(|| sgn(det))
+}
+
+#[total]
+pub fn incircle_compensated(a: [Real; 2], b: [Real; 2], c: [Real; 2], permanent: Real) -> Option<Ordering>
+    ensures { specs.Compensated a b c permanent result }
+{
+    let pair = |x, y, z, w| {
+        let (p, pe) = two_prod(x, y);
+        let (q, qe) = two_prod(z, w);
+        let (s, se) = two_sum(p, q);
+        (s, (pe + qe) + se)
+    };
+    let row = |[x, y]: [Real; 2], [u, v]: [Real; 2], [r, s]: [Real; 2]| {
+        let (l, le) = pair(x, x, y, y);
+        let (m, me) = pair(u, s, -v, r);
+        let (h, e) = two_prod(l, m);
+        (h, (le * m + l * me) + e)
+    };
+    let (x, xe) = row(a, b, c);
+    let (y, ye) = row(b, c, a);
+    let (z, ze) = row(c, a, b);
+    let (xy, e) = two_sum(x, y);
+    let (sum, f) = two_sum(xy, z);
+    let det = sum + (((xe + ye) + ze) + (e + f));
+    (det.abs() > (ROOM * EPS * EPS) * permanent).then(|| sgn(det))
+}
+
+#[total]
+pub fn incircle_adapt(a: Point2, b: Point2, c: Point2, d: Point2, permanent: Real) -> Option<Ordering>
+    ensures { specs.Incircle a b c d permanent result }
+{
+    let (adx, ady) = (a.x - d.x, a.y - d.y);
+    let (bdx, bdy) = (b.x - d.x, b.y - d.y);
+    let (cdx, cdy) = (c.x - d.x, c.y - d.y);
+    let tails = [
+        diff_tail(a.x, d.x, adx),
+        diff_tail(a.y, d.y, ady),
+        diff_tail(b.x, d.x, bdx),
+        diff_tail(b.y, d.y, bdy),
+        diff_tail(c.x, d.x, cdx),
+        diff_tail(c.y, d.y, cdy),
+    ];
+    // Where both axes have a zero difference, common on rectangular
+    // grids, the expansion is cheap and an exact tie is frequent.
+    if !([adx, bdx, cdx].contains(&0.0) && [ady, bdy, cdy].contains(&0.0))
+        && tails == [ZERO; 6]
+        && permanent >= FILTER_FLOOR
+        && let Some(sign) = incircle_compensated([adx, ady], [bdx, bdy], [cdx, cdy], permanent)
+    {
+        return Some(sign);
+    }
+    // `x * (p * q - r * s) * x + y * (...) * y` for one row, exactly.
+    let row = |x: Real, y: Real, p: Real, q: Real, r: Real, s: Real| {
+        let (l1, l0) = two_prod(p, q);
+        let (r1, r0) = two_prod(r, s);
+        let m = two_two_diff(l1, l0, r1, r0);
+        let xx = m.scale::<8>(x).scale::<16>(x);
+        let yy = m.scale::<8>(y).scale::<16>(y);
+        xx.sum::<16, 32>(&yy)
+    };
+    let adet = row(adx, ady, bdx, cdy, cdx, bdy);
+    let bdet = row(bdx, bdy, cdx, ady, adx, cdy);
+    let cdet = row(cdx, cdy, adx, bdy, bdx, ady);
+    let fin = adet.sum::<32, 64>(&bdet).sum::<32, 96>(&cdet);
+    let mut det = fin.estimate();
+    let bound = ICC_B * permanent;
+    if det >= bound || -det >= bound {
+        return Some(sgn(det));
+    }
+    if tails == [ZERO; 6] {
+        return Some(fin.sign());
+    }
+    let [adxt, adyt, bdxt, bdyt, cdxt, cdyt] = tails;
+    let bound = ICC_C * permanent + RESULT * det.abs();
+    det += ((adx * adx + ady * ady) * ((bdx * cdyt + cdy * bdxt) - (bdy * cdxt + cdx * bdyt))
+        + TWO * (adx * adxt + ady * adyt) * (bdx * cdy - bdy * cdx))
+        + ((bdx * bdx + bdy * bdy) * ((cdx * adyt + ady * cdxt) - (cdy * adxt + adx * cdyt))
+            + TWO * (bdx * bdxt + bdy * bdyt) * (cdx * ady - cdy * adx))
+        + ((cdx * cdx + cdy * cdy) * ((adx * bdyt + bdy * adxt) - (ady * bdxt + bdx * adyt))
+            + TWO * (cdx * cdxt + cdy * cdyt) * (adx * bdy - ady * bdx));
+    (det >= bound || -det >= bound).then(|| sgn(det))
+}
+
+#[total]
+pub fn orient3d_adapt(a: Point3, b: Point3, c: Point3, d: Point3, permanent: Real) -> Option<Ordering>
+    ensures { specs.Orient3d a b c d permanent result }
+{
+    let (adx, ady, adz) = (a.x - d.x, a.y - d.y, a.z - d.z);
+    let (bdx, bdy, bdz) = (b.x - d.x, b.y - d.y, b.z - d.z);
+    let (cdx, cdy, cdz) = (c.x - d.x, c.y - d.y, c.z - d.z);
+    // `z * (p * q - r * s)` for one row, exactly.
+    let row = |z: Real, p: Real, q: Real, r: Real, s: Real| {
+        let (l1, l0) = two_prod(p, q);
+        let (r1, r0) = two_prod(r, s);
+        two_two_diff(l1, l0, r1, r0).scale::<8>(z)
+    };
+    let adet = row(adz, bdx, cdy, cdx, bdy);
+    let bdet = row(bdz, cdx, ady, adx, cdy);
+    let cdet = row(cdz, adx, bdy, bdx, ady);
+    let fin = adet.sum::<8, 16>(&bdet).sum::<8, 24>(&cdet);
+    let mut det = fin.estimate();
+    let bound = O3D_B * permanent;
+    if det >= bound || -det >= bound {
+        return Some(sgn(det));
+    }
+    let tails = [
+        diff_tail(a.x, d.x, adx),
+        diff_tail(a.y, d.y, ady),
+        diff_tail(a.z, d.z, adz),
+        diff_tail(b.x, d.x, bdx),
+        diff_tail(b.y, d.y, bdy),
+        diff_tail(b.z, d.z, bdz),
+        diff_tail(c.x, d.x, cdx),
+        diff_tail(c.y, d.y, cdy),
+        diff_tail(c.z, d.z, cdz),
+    ];
+    if tails == [ZERO; 9] {
+        return Some(fin.sign());
+    }
+    let [adxt, adyt, adzt, bdxt, bdyt, bdzt, cdxt, cdyt, cdzt] = tails;
+    let bound = O3D_C * permanent + RESULT * det.abs();
+    det += (adz * ((bdx * cdyt + cdy * bdxt) - (bdy * cdxt + cdx * bdyt))
+        + adzt * (bdx * cdy - bdy * cdx))
+        + (bdz * ((cdx * adyt + ady * cdxt) - (cdy * adxt + adx * cdyt))
+            + bdzt * (cdx * ady - cdy * adx))
+        + (cdz * ((adx * bdyt + bdy * adxt) - (ady * bdxt + bdx * adyt))
+            + cdzt * (adx * bdy - ady * bdx));
+    (det >= bound || -det >= bound).then(|| sgn(det))
+}
