@@ -1,0 +1,264 @@
+-- The filter of `incircle`: a float determinant above its bound has the right sign.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.predicates.crate.proofs.CircleBounds use all_near, beyond, factor, floor_covers, in_all, product_covered
+from Rattle.predicates.crate.proofs.CircleParts use
+    Close, Lifted, Term, crossed, crossed_is, crossed_near, crossed_size, crossed_small, lift_parts, lifted,
+    rounded_in, size_under, term_is, wider
+from Rattle.predicates.crate.proofs.CircleRounds use
+    In, coordinate, finite_below, finite_product, finite_sum, least, near_exact, near_result, product_is, sum_is,
+    unit
+from Rattle.predicates.specs.Filters use Clears, Good2, IncircleFilter
+from Rattle.predicates.specs.Floats use floor, floor_of, lift, units
+from Rattle.predicates.types use Point2
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.FloatOps use add_made, mul_made
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+use reals.Solver.Order as Ord
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- the constants
+
+abbrev one : Float
+one = Ops.lit 0x3ff0000000000000
+
+abbrev scale : Float
+scale = units 0x4024000000000000 0x4060000000000000
+
+one_is : IsFinite one × (val one ≡ 𝟙)
+unfolding tests
+one_is = (tt, ≤_antisymm _ _ tt tt)
+
+floor_is : IsFinite floor × (val floor ≡ nat 0x16e93f5da2824c * (1 // (2 ^ 883)))
+unfolding tests
+floor_is = (tt, ≤_antisymm _ _ tt tt)
+
+scale_is : IsFinite scale × (val scale ≡ factor)
+unfolding tests
+scale_is = (tt, ≤_antisymm _ _ tt tt)
+
+-- ---- sums of sizes
+
+abbrev Grown : (x y : Float) → Type 0
+Grown x y =
+    𝟘 ≤ val (Ops.◌+◌ x y)
+    × In (val (Ops.◌+◌ x y) - (val x + val y)) (unit * val (Ops.◌+◌ x y) + least)
+
+grown : (x y : Float) → IsFinite (Ops.◌+◌ x y) → 𝟘 ≤ val x → 𝟘 ≤ val y → Grown x y
+grown x y h x_pos y_pos =
+    let is = sum_is x y h in
+    let pos : 𝟘 ≤ val (Ops.◌+◌ x y) =
+      subst (λ z. 𝟘 ≤ z) (sym is)
+        (fl_nonneg binary64 _ (lin (x_pos & y_pos) (reify atom) unfold follows in tt)) in
+    (pos, wider _ _ _ is (lin pos (reify atom) unfold follows in tt))
+
+-- The sum t₁ + t₂ is finite and not larger than the sum of the sizes m₁ and m₂.
+sum_under : (t₁ t₂ m₁ m₂ : Float)
+    → IsFinite t₁
+    → IsFinite t₂
+    → In (val t₁) (val m₁)
+    → In (val t₂) (val m₂)
+    → IsFinite (Ops.◌+◌ m₁ m₂)
+    → IsFinite (Ops.◌+◌ t₁ t₂) × In (val (Ops.◌+◌ t₁ t₂)) (val (Ops.◌+◌ m₁ m₂))
+sum_under t₁ t₂ m₁ m₂ f₁ f₂ in₁ in₂ h =
+    let (g₁, g₂) = finite_sum m₁ m₂ h in
+    let both : In (val t₁ + val t₂) (val m₁ + val m₂) =
+      lin (in₁ & in₂) (reify atom) unfold follows in tt in
+    let whole : 𝟘 ≤ val m₁ + val m₂ = lin both (reify atom) unfold follows in tt in
+    let t_fin : IsFinite (Ops.◌+◌ t₁ t₂) =
+      finite_below (Ops.◌+◌ m₁ m₂) (Ops.◌+◌ t₁ t₂) _ _ (add_made binary64 m₁ m₂ g₁ g₂)
+        (add_made binary64 t₁ t₂ f₁ f₂)
+        (subst (λ z. abs (val t₁ + val t₂) ≤ z) (sym (Ord.abs_of_nonneg ℚ_algebra _ whole))
+          (size_under _ _ both)) h in
+    (t_fin, subst₂ In (sym (sum_is t₁ t₂ t_fin)) (sym (sum_is m₁ m₂ h)) (rounded_in _ _ both))
+
+-- ---- the sign
+
+-- d is the float of x, E the exact value, b the bound and m the size.
+decides : (E x d b m g : ℚ)
+    → 𝟘 ≤ m
+    → 𝟙 ≤ g
+    → g ≤ nat (2 ^ 832) * m
+    → In (b - factor * m) (unit * (factor * m) + least)
+    → In (d - x) (unit * abs d + least)
+    → In (E - x) (in_all * m)
+    → (b < d → 𝟘 < E) × (b < neg d → E < 𝟘)
+decides E x d b m g m_pos g_one some b_near d_near E_near =
+    let b_pos : 𝟘 ≤ b = lin (m_pos & b_near.1 & g_one & some) (reify atom) unfold follows in tt in
+    (λ over k.
+        let size : abs d ≡ d =
+          Ord.abs_of_nonneg ℚ_algebra d (lin (over & b_pos) (reify atom) unfold follows in tt) in
+        let far =
+          beyond x d b m g m_pos g_one some b_near (lin (d_near.0 & size) (reify atom) unfold follows in tt)
+            (lin over (reify atom) unfold follows in tt) in
+        lin (far & E_near.1 & k) (reify atom) unfold follows in tt,
+      λ over k.
+        let size : abs d ≡ neg d =
+          Ord.abs_of_nonpos ℚ_algebra d (lin (over & b_pos) (reify atom) unfold follows in tt) in
+        let far =
+          beyond (neg x) (neg d) b m g m_pos g_one some b_near
+            (lin (d_near.1 & size) (reify atom) unfold follows in tt)
+            (lin over (reify atom) unfold follows in tt) in
+        lin (far & E_near.0 & k) (reify atom) unfold follows in tt)
+
+joined : (A₁ C₁ A₂ C₂ A₃ C₃ : ℚ) (l₁ d₁ s₁ l₂ d₂ s₂ l₃ d₃ s₃ : Float) (g : ℚ)
+    → Term A₁ C₁ l₁ d₁ s₁ g
+    → Term A₂ C₂ l₂ d₂ s₂ g
+    → Term A₃ C₃ l₃ d₃ s₃ g
+    → let size = Ops.◌+◌ (Ops.◌+◌ (Ops.◌*◌ s₁ l₁) (Ops.◌*◌ s₂ l₂)) (Ops.◌*◌ s₃ l₃) in
+      IsFinite size → 𝟙 ≤ g → g ≤ nat (2 ^ 832) * val size
+    → Clears (Ops.◌+◌ (Ops.◌+◌ (Ops.◌*◌ l₁ d₁) (Ops.◌*◌ l₂ d₂)) (Ops.◌*◌ l₃ d₃)) (Ops.◌*◌ scale size)
+        (A₁ * C₁ + A₂ * C₂ + A₃ * C₃)
+joined A₁ C₁ A₂ C₂ A₃ C₃ l₁ d₁ s₁ l₂ d₂ s₂ l₃ d₃ s₃ g T₁ T₂ T₃ h g_one some =
+    let m₁ = Ops.◌*◌ s₁ l₁ in
+    let m₂ = Ops.◌*◌ s₂ l₂ in
+    let m₃ = Ops.◌*◌ s₃ l₃ in
+    let t₁ = Ops.◌*◌ l₁ d₁ in
+    let t₂ = Ops.◌*◌ l₂ d₂ in
+    let t₃ = Ops.◌*◌ l₃ d₃ in
+    let m₁₂ = Ops.◌+◌ m₁ m₂ in
+    let t₁₂ = Ops.◌+◌ t₁ t₂ in
+    let m = Ops.◌+◌ m₁₂ m₃ in
+    let d = Ops.◌+◌ t₁₂ t₃ in
+    let (h₁₂, h₃) = finite_sum m₁₂ m₃ h in
+    let (f₁₂, in₁₂) = sum_under t₁ t₂ m₁ m₂ T₁.finite T₂.finite T₁.inside T₂.inside h₁₂ in
+    let (f, _) = sum_under t₁₂ t₃ m₁₂ m₃ f₁₂ T₃.finite in₁₂ T₃.inside h in
+    let (m₁₂_pos, m₁₂_near) = grown m₁ m₂ h₁₂ T₁.pos T₂.pos in
+    let (m_pos, m_near) = grown m₁₂ m₃ h m₁₂_pos T₃.pos in
+    let near : In (A₁ * C₁ + A₂ * C₂ + A₃ * C₃ - (val t₁₂ + val t₃)) (in_all * val m) =
+      all_near (A₁ * C₁) (A₂ * C₂) (A₃ * C₃) (val t₁) (val t₂) (val t₃) (val t₁₂) (val m₁) (val m₂) (val m₃)
+        (val m₁₂) (val m) g T₁.near T₂.near T₃.near (wider _ _ _ (sum_is t₁ t₂ f₁₂) in₁₂)
+        (lin m₁₂_near.1 (reify atom) unfold follows in tt) (lin m_near.1 (reify atom) unfold follows in tt) T₃.pos
+        g_one some in
+    let value : val scale * val m ≡ factor * val m = ap (λ z. z * val m) scale_is.1 in
+    let small : abs (val scale * val m) ≤ abs (val m₁₂ + val m₃) =
+      let whole : 𝟘 ≤ val m₁₂ + val m₃ = lin (m₁₂_pos & T₃.pos) (reify atom) unfold follows in tt in
+      size_under _ _
+        (lin (value & Ord.abs_of_nonneg ℚ_algebra _ whole & m_pos & m_near.0 & g_one & some) (reify atom)
+          unfold follows in tt) in
+    let b_fin : IsFinite (Ops.◌*◌ scale m) =
+      finite_below m (Ops.◌*◌ scale m) _ _ (add_made binary64 m₁₂ m₃ h₁₂ h₃)
+        (mul_made binary64 scale m scale_is.0 h) small h in
+    let b_near : In (val (Ops.◌*◌ scale m) - factor * val m) (unit * (factor * val m) + least) =
+      let full : abs (factor * val m) ≡ factor * val m =
+        Ord.abs_of_nonneg ℚ_algebra _ (lin m_pos (reify atom) unfold follows in tt) in
+      lin (near_exact _ (factor * val m) (product_is scale m b_fin ∙ ap (fl binary64) value) & full) (reify atom)
+        unfold follows in tt in
+    let signs =
+      decides (A₁ * C₁ + A₂ * C₂ + A₃ * C₃) (val t₁₂ + val t₃) (val d) (val (Ops.◌*◌ scale m)) (val m) g m_pos g_one
+        some b_near (near_result _ _ (sum_is t₁₂ t₃ f)) near in
+    record { above = signs.0; below = signs.1; finite = (f, b_fin); }
+
+-- ---- one term, from the lifts of the three points
+
+row : (x y px py qx qy : Float) (X Y PX PY QX QY g : ℚ)
+    → Lifted x y X Y
+    → Lifted px py PX PY
+    → Lifted qx qy QX QY
+    → Close PX px
+    → Close PY py
+    → Close QX qx
+    → Close QY qy
+    → IsFinite (Ops.◌*◌ (crossed_size px py qx qy) (lift x y))
+    → 𝟙 + val (lift x y) + val (lift px py) + val (lift qx qy) ≤ g
+    → Term (X * X + Y * Y) (PX * QY - QX * PY) (lift x y) (crossed px py qx qy) (crossed_size px py qx qy) g
+row x y px py qx qy X Y PX PY QX QY g L P Q PX_near PY_near QX_near QY_near h room =
+    let c = crossed_is px py qx qy (finite_product (crossed_size px py qx qy) (lift x y) h).0 in
+    let g_one : 𝟙 ≤ g = lin (L.pos & P.pos & Q.pos & room) (reify atom) unfold follows in tt in
+    let p = val (lift px py) in
+    let q = val (lift qx qy) in
+    let first : In (val px * val qy) (nat 2 * g) =
+      product_covered (val px) (val qy) p q g
+        (lin (P.covers & square (val py)) (reify atom) unfold follows in tt)
+        (lin (Q.covers & square (val qx)) (reify atom) unfold follows in tt)
+        (lin (L.pos & room) (reify atom) unfold follows in tt) in
+    let second : In (val qx * val py) (nat 2 * g) =
+      product_covered (val qx) (val py) q p g
+        (lin (Q.covers & square (val qy)) (reify atom) unfold follows in tt)
+        (lin (P.covers & square (val px)) (reify atom) unfold follows in tt)
+        (lin (L.pos & room) (reify atom) unfold follows in tt) in
+    term_is (X * X + Y * Y) (PX * QY - QX * PY) (lift x y) (crossed px py qx qy) (crossed_size px py qx qy) g h
+      c.finite L.pos c.pos c.inside L.near
+      (crossed_near px py qx qy PX PY QX QY c PX_near PY_near QX_near QY_near) g_one
+      (lin (P.pos & Q.pos & room) (reify atom) unfold follows in tt) (crossed_small px py qx qy g c g_one first second)
+
+-- ---- the floor
+
+floor_above : (a b c : Float)
+    → IsFinite (floor_of a b c)
+    → 𝟘 ≤ val a
+    → 𝟘 ≤ val b
+    → 𝟘 ≤ val c
+    → 𝟙 + val a + val b + val c ≤ nat (2 ^ 832) * val (floor_of a b c)
+floor_above a b c h a_pos b_pos c_pos =
+    let s₁ = Ops.◌+◌ one a in
+    let s₂ = Ops.◌+◌ s₁ b in
+    let s₃ = Ops.◌+◌ s₂ c in
+    let h₃ = (finite_product floor s₃ h).1 in
+    let h₂ = (finite_sum s₂ c h₃).0 in
+    let h₁ = (finite_sum s₁ b h₂).0 in
+    let (p₁, e₁) = grown one a h₁ (lin one_is.1 (reify atom) unfold follows in tt) a_pos in
+    let (p₂, e₂) = grown s₁ b h₂ p₁ b_pos in
+    let (p₃, e₃) = grown s₂ c h₃ p₂ c_pos in
+    let is = product_is floor s₃ h in
+    let low_pos : 𝟘 ≤ val (floor_of a b c) =
+      subst (λ z. 𝟘 ≤ z) (sym is)
+        (fl_nonneg binary64 _
+          (subst (λ z. 𝟘 ≤ z * val s₃) (sym floor_is.1) (lin p₃ (reify atom) unfold follows in tt))) in
+    floor_covers (val a) (val b) (val c) (val s₁) (val s₂) (val s₃) (val floor) (val (floor_of a b c)) floor_is.1
+      (lin (e₁ & one_is.1) (reify atom) unfold follows in tt) e₂ e₃
+      (wider _ _ _ is (lin low_pos (reify atom) unfold follows in tt)) a_pos b_pos c_pos
+
+-- ---- the filter
+
+abbrev Near2 : (p d : Point2) → Type 0
+Near2 p d =
+    Close (val p.x - val d.x) (Ops.◌-◌ p.x d.x)
+    × Close (val p.y - val d.y) (Ops.◌-◌ p.y d.y)
+    × Lifted (Ops.◌-◌ p.x d.x) (Ops.◌-◌ p.y d.y) (val p.x - val d.x) (val p.y - val d.y)
+
+moved : (p d : Point2)
+    → Good2 p
+    → Good2 d
+    → IsFinite (lift (Ops.◌-◌ p.x d.x) (Ops.◌-◌ p.y d.y))
+    → Near2 p d
+moved p d P D h =
+    let (fx, fy) = lift_parts _ _ h in
+    let x = coordinate p.x d.x P.0 D.0 fx in
+    let y = coordinate p.y d.y P.1 D.1 fy in
+    (x, y, lifted _ _ _ _ h x y)
+
+pub incircle_filter : IncircleFilter
+incircle_filter a b c d A B C D h low_fin enough =
+    let adx = Ops.◌-◌ a.x d.x in
+    let ady = Ops.◌-◌ a.y d.y in
+    let bdx = Ops.◌-◌ b.x d.x in
+    let bdy = Ops.◌-◌ b.y d.y in
+    let cdx = Ops.◌-◌ c.x d.x in
+    let cdy = Ops.◌-◌ c.y d.y in
+    let m₁ = Ops.◌*◌ (crossed_size bdx bdy cdx cdy) (lift adx ady) in
+    let m₂ = Ops.◌*◌ (crossed_size cdx cdy adx ady) (lift bdx bdy) in
+    let m₃ = Ops.◌*◌ (crossed_size adx ady bdx bdy) (lift cdx cdy) in
+    let (h₁₂, h₃) = finite_sum (Ops.◌+◌ m₁ m₂) m₃ h in
+    let (h₁, h₂) = finite_sum m₁ m₂ h₁₂ in
+    let (ax, ay, La) = moved a d A D (finite_product _ (lift adx ady) h₁).1 in
+    let (bx, by, Lb) = moved b d B D (finite_product _ (lift bdx bdy) h₂).1 in
+    let (cx, cy, Lc) = moved c d C D (finite_product _ (lift cdx cdy) h₃).1 in
+    let g = 𝟙 + val (lift adx ady) + val (lift bdx bdy) + val (lift cdx cdy) in
+    let g_one : 𝟙 ≤ g = lin (La.pos & Lb.pos & Lc.pos) (reify atom) unfold follows in tt in
+    let above = floor_above (lift adx ady) (lift bdx bdy) (lift cdx cdy) low_fin La.pos Lb.pos Lc.pos in
+    joined _ _ _ _ _ _ (lift adx ady) (crossed bdx bdy cdx cdy) (crossed_size bdx bdy cdx cdy) (lift bdx bdy)
+      (crossed cdx cdy adx ady) (crossed_size cdx cdy adx ady) (lift cdx cdy) (crossed adx ady bdx bdy)
+      (crossed_size adx ady bdx bdy) g
+      (row adx ady bdx bdy cdx cdy _ _ _ _ _ _ g La Lb Lc bx by cx cy h₁
+        (lin tt (reify atom) unfold follows in tt))
+      (row bdx bdy cdx cdy adx ady _ _ _ _ _ _ g Lb Lc La cx cy ax ay h₂
+        (lin tt (reify atom) unfold follows in tt))
+      (row cdx cdy adx ady bdx bdy _ _ _ _ _ _ g Lc La Lb ax ay bx by h₃
+        (lin tt (reify atom) unfold follows in tt)) h g_one
+      (lin (above & enough) (reify atom) unfold follows in tt)
