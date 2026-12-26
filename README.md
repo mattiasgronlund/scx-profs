@@ -71,8 +71,8 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
    output of `--part` names them.
 
-   The part `exact` is not about `fmath`, and this repository has no copy of its Rust files. Thus the run without
-   `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
+   The part `exact` is not about `fmath`, and this repository has no copy of `predicates.rs` and `expansion.rs`. Thus the
+   run without `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
 
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:
