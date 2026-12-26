@@ -1,0 +1,150 @@
+-- Expansions with the opposite sign, and expansions moved by a power of two; and the last term of an expansion.
+from Prim.Native.Nat use zero
+from Rattle.expansion.crate.proofs.Bridge use valid_nonzero, valid_nonzeros
+from Rattle.expansion.crate.proofs.ChainGrid use multiple_neg
+from Rattle.expansion.crate.proofs.SmallNumbers use
+    below_moved, below_opposite, chain_map, multiple_moved, size_opposite, under_moved
+from Rattle.expansion.specs.Contracts use Each, Formed, Grid, Stands, Under, Valid, total, value
+from Rattle.expansion.specs.Exact use Chain, ChainLeads, Multiple, sum
+from Rattle.expansion.types use Term
+from Rattle.fmath_dd.specs.Power use power-add, power-pos
+from Rattle.fmath_dd.specs.Promises use power
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, canonicalize_finite
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from reals.Rational.Rat use abs, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.List use List, [], ◌++◌, ◌∷◌, map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A change of each term
+pub each_map : (P Q : Term → Type 0) (f : Term → Term)
+    → ((t : Term) → P t → Q (f t))
+    → (ts : List Term) → Each P ts → Each Q (map f ts)
+unfolding Each
+each_map P Q f h [] _ = tt
+each_map P Q f h (t ∷ ts) (p, ps) = (h t p, each_map P Q f h ts ps)
+
+pub each_map_with : (V P Q : Term → Type 0) (f : Term → Term)
+    → ((t : Term) → V t → P t → Q (f t))
+    → (ts : List Term) → Each V ts → Each P ts → Each Q (map f ts)
+unfolding Each
+each_map_with V P Q f h [] _ _ = tt
+each_map_with V P Q f h (t ∷ ts) (v, vs) (p, ps) = (h t v p, each_map_with V P Q f h ts vs ps)
+
+values_map : (f : Term → Term) (g : ℚ → ℚ)
+    → ((t : Term) → Valid t → value (f t) ≡ g (value t))
+    → (ts : List Term) → Each Valid ts → map value (map f ts) ≡ map g (map value ts)
+unfolding Each
+values_map f g is [] _ = refl
+values_map f g is (t ∷ ts) (ok, others) = λ i. is t ok i ∷ values_map f g is ts others i
+
+-- ---- The opposite sign
+abbrev pub turned : Term → Term
+turned t = record { m = F.canonicalize (F.neg t.m); e = t.e }
+
+pub opposite_good : (x : Float) → Good x → Good (F.canonicalize (F.neg x)) × (val (F.canonicalize (F.neg x)) ≡ neg (val x))
+opposite_good x good =
+    let (same, is) = Good-neg x good in
+    subst (λ z. Good z × (val z ≡ neg (val x))) (sym (canonicalize_finite (F.neg x) same.0)) (same, is)
+
+turned_value : (t : Term) → Valid t → value (turned t) ≡ neg (value t)
+turned_value t ok =
+    lin (multiple (power t.e) (opposite_good t.m ok.0).1) (reify atom) unfold follows in tt
+
+turned_valid : (t : Term) → Valid t → Valid (turned t)
+turned_valid t (good, low, high) =
+    let (same, is) = opposite_good t.m good in
+    let size : abs (val (F.canonicalize (F.neg t.m))) ≡ abs (val t.m) = ap abs is ∙ Ord.abs-neg ℚ_algebra (val t.m) in
+    (same, lin (size & low) (reify atom) unfold follows in tt,
+      λ back. high (lin (size & back) (reify atom) unfold follows in tt))
+
+turned_total : (ts : List Term) → Each Valid ts → total (map turned ts) ≡ neg (total ts)
+unfolding Each total
+turned_total [] _ = lin tt (reify atom) unfold follows in tt
+turned_total (t ∷ ts) (ok, others) =
+    lin (turned_value t ok & turned_total ts others) (reify atom) unfold follows in tt
+
+pub turned_stands : (ts : List Term) → Formed ts → Stands (neg (total ts)) (map turned ts)
+turned_stands ts formed =
+    (record {
+      valid = each_map Valid Valid turned turned_valid ts formed.valid;
+      chain = subst Chain (sym (values_map turned neg turned_value ts formed.valid))
+        (chain_map neg below_opposite (map value ts) formed.chain);
+    }, turned_total ts formed.valid)
+
+pub turned_grid : (k : ℤ) (ts : List Term) → Formed ts → Grid k ts → Grid k (map turned ts)
+turned_grid k ts formed = each_map_with Valid (λ t. Multiple k (value t)) (λ t. Multiple k (value t)) turned
+    (λ t ok on. subst (Multiple k) (sym (turned_value t ok)) (multiple_neg k (value t) on)) ts formed.valid
+
+pub turned_under : (u : ℤ) (ts : List Term) → Formed ts → Under u ts → Under u (map turned ts)
+turned_under u ts formed = each_map_with Valid (λ t. abs (value t) < power u) (λ t. abs (value t) < power u) turned
+    (λ t ok small. subst (λ z. abs z < power u) (sym (turned_value t ok)) (size_opposite (value t) (power u) small)) ts formed.valid
+
+-- ---- A move by a power of two
+abbrev pub moved : ℤ → Term → Term
+moved k t = record { m = t.m; e = t.e +ℤ k }
+
+moved_value : (k : ℤ) (t : Term) → value (moved k t) ≡ value t * power k
+moved_value k t = lin (multiple (val t.m) (power-add t.e k)) (reify atom) unfold follows in tt
+
+moved_total : (k : ℤ) (ts : List Term) → total (map (moved k) ts) ≡ total ts * power k
+unfolding total
+moved_total k [] = lin tt (reify atom) unfold follows in tt
+moved_total k (t ∷ ts) = lin (moved_value k t & moved_total k ts) (reify atom) unfold follows in tt
+
+pub moved_stands : (k : ℤ) (ts : List Term) → Formed ts → Stands (total ts * power k) (map (moved k) ts)
+moved_stands k ts formed =
+    (record {
+      valid = each_map Valid Valid (moved k) (λ t ok. ok) ts formed.valid;
+      chain = subst Chain (sym (values_map (moved k) (λ x. x * power k) (λ t _. moved_value k t) ts formed.valid))
+        (chain_map (λ x. x * power k) (below_moved k) (map value ts) formed.chain);
+    }, moved_total k ts)
+
+pub moved_grid : (j k : ℤ) (ts : List Term) → Grid k ts → Grid (k +ℤ j) (map (moved j) ts)
+moved_grid j k = each_map (λ t. Multiple k (value t)) (λ t. Multiple (k +ℤ j) (value t)) (moved j)
+    (λ t on. subst (Multiple (k +ℤ j)) (sym (moved_value j t)) (multiple_moved k j (value t) on))
+
+pub moved_under : (j u : ℤ) (ts : List Term) → Under u ts → Under (u +ℤ j) (map (moved j) ts)
+moved_under j u = each_map (λ t. abs (value t) < power u) (λ t. abs (value t) < power (u +ℤ j)) (moved j)
+    (λ t small. subst (λ z. abs z < power (u +ℤ j)) (sym (moved_value j t)) (under_moved (value t) u j small))
+
+-- ---- The last term
+pub each_front : (P : Term → Type 0) (front : List Term) (t : Term) → Each P (front ++ (t ∷ [])) → Each P front × P t
+unfolding Each
+each_front P [] t (h, _) = (tt, h)
+each_front P (x ∷ xs) t (h, others) = let (a, b) = each_front P xs t others in ((h, a), b)
+
+values_end : (front : List Term) (t : Term) → map value (front ++ (t ∷ [])) ≡ map value front ++ (value t ∷ [])
+values_end [] t = refl
+values_end (x ∷ xs) t = ap (λ z. value x ∷ z) (values_end xs t)
+
+total_end : (front : List Term) (t : Term) → total (front ++ (t ∷ [])) ≡ sum (map value front) + value t
+unfolding total sum
+total_end [] t = lin tt (reify atom) unfold follows in tt
+total_end (x ∷ xs) t = lin (total_end xs t) (reify atom) unfold follows in tt
+
+-- The sum has the sign of its last term.
+pub last_sign : ChainLeads → (front : List Term) (t : Term) → Formed (front ++ (t ∷ []))
+    → (val t.m < 𝟘 → total (front ++ (t ∷ [])) < 𝟘) × (𝟘 ≤ val t.m → 𝟘 < total (front ++ (t ∷ [])))
+last_sign leads front t formed =
+    let (others, ok) = each_front Valid front t formed.valid in
+    let small = leads (map value front) (value t) (subst Chain (values_end front t) formed.chain)
+      (valid_nonzeros front others) (valid_nonzero t ok) in
+    let is = total_end front t in
+    let P = power-pos t.e in
+    let rest = sum (map value front) in
+    let over = Ord.≤-abs ℚ_algebra rest in
+    let under = Ord.neg-≤-abs ℚ_algebra rest in
+    (λ negative back.
+      let below : value t ≤ 𝟘 = lin (negative ✕ P) (reify atom) unfold follows in tt in
+      let size = Ord.abs_of_nonpos ℚ_algebra (value t) below in
+      small (lin (size & is & back & under & over) (reify atom) unfold follows in tt),
+      λ positive back.
+      let above : 𝟘 ≤ value t = lin (positive ✕ P) (reify atom) unfold follows in tt in
+      let size = Ord.abs_of_nonneg ℚ_algebra (value t) above in
+      small (lin (size & is & back & under & over) (reify atom) unfold follows in tt))
