@@ -156,6 +156,28 @@ EXP_PART = dataclasses.replace(
     part=True,
 )
 
+# The same with `exp2`, for the SCX change that comes after that of `exp`.
+EXP2_PART = dataclasses.replace(
+    EXP_PART,
+    name="exp2_part",
+    functions={(f, n): r for (f, n), r in EXP.functions.items() if r in ("eft", "dd", "exp")},
+    fixed={k: t for k, t in EXP.fixed.items() if k[0] != "mod" or k[1] in ("exp", "exp2")},
+    known={
+        "exp": {
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+            "round_int": "super::dd",
+            "INV_LN2_128": "super::tables",
+            "LN2_128_HI": "super::tables",
+            "LN2_128_LO": "super::tables",
+        }
+    },
+    not_proved=(
+        "`accurate::exp` and `accurate::exp2` of this version, the last phases: `fmath_exp_last` proves a later"
+        " text of them",
+    ),
+)
+
 # The second phase of the hyperbolic functions, with their rare paths, and the parts of the second phase of `powf`.
 EXP_RARE = Unit(
     name="exp_rare",
@@ -1273,4 +1295,4 @@ UNITS = (
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,)}
