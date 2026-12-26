@@ -430,6 +430,29 @@ ANGLE = Unit(
     table_files=("atan_table", "rt_tables"),
 )
 
+# `atan` and `atan2` alone, for the SCX change that brings only their fast paths. `asin` and `acos` have older texts there.
+ATAN_PART = dataclasses.replace(
+    ANGLE,
+    name="atan_part",
+    functions={
+        (f, n): r
+        for (f, n), r in ANGLE.functions.items()
+        if n in ("fast_two_sum", "two_prod_err", "turned", "placed", "ratio", "beyond", "atan", "atan2")
+    },
+    imports={"angle": {n: p for n, p in ANGLE.imports["angle"].items() if n not in ("asin_rare", "acos_rare")}},
+    fixed={
+        **{k: t for k, t in ANGLE.fixed.items() if k not in (("mod", "asin"), ("mod", "acos"))},
+        # `atan2` has a local name `steep`. Rattle also has a function with that name, for `asin`, which Rust does not have here.
+        ("lib", "steep"): "fn steep(a: Real) -> (Real, Real)"
+        " { let v = ONE - a; let (s, m) = other_leg(v + v, v); let (q, rest) = ratio(s, a); (q, rest + q * m) }",
+    },
+    not_proved=(
+        "`atan_rare` and `atan2_rare` of this version, with the last phases `accurate::atan` and `accurate::atan2`:"
+        " `fmath_angle_rare` and `fmath_angle_last` prove later texts of them",
+    ),
+    part=True,
+)
+
 TRIG = Unit(
     name="trig",
     rust={
@@ -1229,4 +1252,4 @@ UNITS = (
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,)}
