@@ -518,6 +518,17 @@ ATAN_PART = dataclasses.replace(
     part=True,
 )
 
+# All of `ANGLE`, for the SCX change that brings `asin` and `acos` after `atan` and `atan2`.
+ASIN_PART = dataclasses.replace(
+    ANGLE,
+    name="asin_part",
+    not_proved=(
+        "`atan_rare`, `atan2_rare`, `asin_rare` and `acos_rare` of this version, with the last phases `accurate::atan`,"
+        " `accurate::atan2`, `accurate::asin` and `accurate::acos`: `fmath_angle_rare` and `fmath_angle_last` prove later"
+        " texts of them",
+    ),
+)
+
 TRIG = Unit(
     name="trig",
     rust={
@@ -1375,4 +1386,5 @@ PARTS = {
     "powi": (POWI_PART,),
     "tan": (TAN_PART,),
     "degrees": (DEGREES_PART,),
+    "asin": (ASIN_PART,),
 }
