@@ -1,0 +1,205 @@
+-- What the loops over matrices keep: which entries are left, and what the running sums hold.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.interval.specs use AddsR, MulsR, ScalesR, SubsR
+from Rattle.krawczyk.specs.Contracts use Values, ValuesOf
+from Rattle.krawczyk.specs.Vectors use Holding, HoldingT, Matrix, Points, unit
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Real use alike, atom, ring
+from RattleFloats.Value use val
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, get_elem?-eq-none, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat, 𝟘
+from reals.Field.Sum use sum
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The entries that are left
+
+mod _ {A : Type 0} where
+  -- `rest` is `list` from the entry `i` on.
+  abbrev pub Rest : List A → ℕ → List A → Type 0
+  Rest list i rest = (k : ℕ) → get_elem? rest k ≡ get_elem? list (i + k)
+
+  pub rest_start : (list rest : List A) → rest ≡ list → Rest list 0 rest
+  rest_start list rest e k = ap (λ l. get_elem? l k) e ∙ ap (get_elem? list) omega
+
+  pub rest_head : (list : List A) (i : ℕ) (rest : List A) {x : A} {after : List A}
+      → Rest list i rest → rest ≡ x ∷ after → HasAt list i x
+  rest_head list i rest left e =
+      ap (get_elem? list) omega ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) e
+
+  pub rest_tail : (list : List A) (i : ℕ) (rest : List A) {x : A} {after : List A}
+      → Rest list i rest → rest ≡ x ∷ after → Rest list (suc i) after
+  rest_tail list i rest left e k =
+      sym (ap (λ l. get_elem? l (suc k)) e) ∙ left (suc k) ∙ ap (get_elem? list) omega
+
+  pub rest_none : (list : List A) (i : ℕ) (rest : List A) → Rest list i rest → rest ≡ [] → length list ≤ i
+  rest_none list i rest left e = ends list i (sym (ap (get_elem? list) omega) ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) e)
+    where
+      ends : (l : List A) (i : ℕ) → get_elem? l i ≡ none → length l ≤ i
+      ends [] _ _ = omega
+      ends (_ ∷ _) zero found = absurd (grind only found)
+      ends (_ ∷ l) (suc i) found = omega only (ends l i found)
+
+  pub inside : (list : List A) (i n : ℕ) (x : A) → length list ≡ n → HasAt list i x → i < n
+  inside list i n x e at = omega only (e, at_bound list i at)
+
+mod _ {A B : Type 0} where
+  -- Both lists of a `zip` from the entry `i` on
+  abbrev pub Both : (one : List A) (other : List B) → ℕ → Zipping (List A) (List B) → Type 0
+  Both one other i it = Rest one i it.left × Rest other i it.right
+
+  abbrev pub NextBoth {ℓ} : Zipping (List A) (List B) → Option (RefValue A × RefValue B) → Zipping (List A) (List B) → Type ℓ
+  NextBoth = Zips {ℓ} (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)
+
+  pub both_next {ℓ} : (one : List A) (other : List B) (i : ℕ) (it after : Zipping (List A) (List B))
+      (result : Option (RefValue A × RefValue B)) (item : RefValue A × RefValue B)
+      → Both one other i it → NextBoth {ℓ} it result after → result ≡ some item
+      → HasAt one i item.0.now × HasAt other i item.1.now × Both one other (suc i) after
+  both_next one other i it after result item (l, r) step is =
+      let (p, q) = subst (λ x. NextBoth it x after) is step in
+      (rest_head _ _ _ l p.lower, rest_head _ _ _ r q.lower
+        , (rest_tail _ _ _ l p.lower, rest_tail _ _ _ r q.lower))
+
+  both_ends {ℓ} : (one : List A) (other : List B) (i : ℕ) (it after : Zipping (List A) (List B)) (n : ℕ)
+      → length one ≡ n → length other ≡ n → Both one other i it → NextBoth {ℓ} it none after → n ≤ i
+  both_ends one other i it after n p q (l, r) (inl (e, _)) = omega (rest_none _ _ _ l e.lower.0)
+  both_ends one other i it after n p q (l, r) (inr (_, _, e)) = omega (rest_none _ _ _ r e.lower.0)
+
+  pub both_end {ℓ} : (one : List A) (other : List B) (i : ℕ) (it after : Zipping (List A) (List B))
+      (result : Option (RefValue A × RefValue B)) (n : ℕ)
+      → length one ≡ n → length other ≡ n
+      → Both one other i it → NextBoth {ℓ} it result after → result ≡ none
+      → n ≤ i
+  both_end one other i it after result n p q left step is =
+      both_ends one other i it after n p q left (subst (λ x. NextBoth it x after) is step)
+
+  -- The same, where the first list is lent out. `old` is how it was and `new` how it ends.
+  abbrev pub Lent : (old new : List A) (other : List B) → ℕ → Zipping (Lending A) (List B) → Type 0
+  Lent old new other i it = Rest old i it.left.rest.old × Rest new i it.left.rest.new × Rest other i it.right
+
+  abbrev pub NextLent {ℓ} : Zipping (Lending A) (List B) → Option (MutValue A × RefValue B) → Zipping (Lending A) (List B) → Type ℓ
+  NextLent = Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)
+
+  pub lent_next {ℓ} : (old new : List A) (other : List B) (i : ℕ) (it after : Zipping (Lending A) (List B))
+      (result : Option (MutValue A × RefValue B)) (item : MutValue A × RefValue B)
+      → Lent old new other i it → NextLent {ℓ} it result after → result ≡ some item
+      → HasAt old i item.0.old × HasAt new i item.0.new × HasAt other i item.1.now × Lent old new other (suc i) after
+  lent_next old new other i it after result item (l, m, r) step is =
+      let (p, q) = subst (λ x. NextLent it x after) is step in
+      (rest_head _ _ _ l p.lower.0, rest_head _ _ _ m p.lower.1, rest_head _ _ _ r q.lower
+        , (rest_tail _ _ _ l p.lower.0, rest_tail _ _ _ m p.lower.1, rest_tail _ _ _ r q.lower))
+
+  lent_ends {ℓ} : (old new : List A) (other : List B) (i : ℕ) (it after : Zipping (Lending A) (List B)) (n : ℕ)
+      → length old ≡ n → length other ≡ n → Lent old new other i it → NextLent {ℓ} it none after → n ≤ i
+  lent_ends old new other i it after n p q (l, m, r) (inl (e, _)) = omega (rest_none _ _ _ l e.lower.0.0)
+  lent_ends old new other i it after n p q (l, m, r) (inr (_, _, e)) = omega (rest_none _ _ _ r e.lower.0)
+
+  pub lent_end {ℓ} : (old new : List A) (other : List B) (i : ℕ) (it after : Zipping (Lending A) (List B))
+      (result : Option (MutValue A × RefValue B)) (n : ℕ)
+      → length old ≡ n → length other ≡ n
+      → Lent old new other i it → NextLent {ℓ} it result after → result ≡ none
+      → n ≤ i
+  lent_end old new other i it after result n p q left step is =
+      lent_ends old new other i it after n p q left (subst (λ x. NextLent it x after) is step)
+
+-- ---- The running sums
+
+last_minus : (s a b : ℝ) → R.◌-◌ (R.◌-◌ s a) b ≡ R.◌-◌ s (R.◌+◌ a b)
+last_minus s a b = ring (reify atom) unfold alike in tt
+
+last_plus : (s a b : ℝ) → R.◌+◌ (R.◌+◌ s a) b ≡ R.◌+◌ s (R.◌+◌ a b)
+last_plus s a b = ring (reify atom) unfold alike in tt
+
+no_terms : (s : ℝ) → s ≡ R.◌-◌ s 𝟘
+no_terms s = ring (reify atom) unfold alike in tt
+
+no_terms_plus : (s : ℝ) → s ≡ R.◌+◌ s 𝟘
+no_terms_plus s = ring (reify atom) unfold alike in tt
+
+mod _ {T : Type 0} (holds : T → ℝ → Type 0) where
+  pub minus_none : (c : T) (s : ℝ) (f : ℕ → ℝ) → holds c s → holds c (R.◌-◌ s (sum f 0))
+  unfolding sum
+  minus_none c s f h = subst (holds c) (no_terms s) h
+
+  pub plus_none : (c : T) (s : ℝ) (f : ℕ → ℝ) → holds c s → holds c (R.◌+◌ s (sum f 0))
+  unfolding sum
+  plus_none c s f h = subst (holds c) (no_terms_plus s) h
+
+  pub minus_next : (gives : T → T → T → Type 0) → SubsR gives holds → (c p r : T) → gives c p r
+      → (s : ℝ) (f : ℕ → ℝ) (k : ℕ) → holds c (R.◌-◌ s (sum f k)) → holds p (f k) → holds r (R.◌-◌ s (sum f (suc k)))
+  unfolding sum
+  minus_next gives subs c p r made s f k h t =
+      subst (holds r) (last_minus s (sum f k) (f k)) (subs c p r made _ _ h t)
+
+  pub plus_next : (gives : T → T → T → Type 0) → AddsR gives holds → (c p r : T) → gives c p r
+      → (s : ℝ) (f : ℕ → ℝ) (k : ℕ) → holds c (R.◌+◌ s (sum f k)) → holds p (f k) → holds r (R.◌+◌ s (sum f (suc k)))
+  unfolding sum
+  plus_next gives adds c p r made s f k h t =
+      subst (holds r) (last_plus s (sum f k) (f k)) (adds c p r made _ _ h t)
+
+  -- After `k` turns, `c` holds the start minus the first `k` products of the row `y` and of `g`.
+  abbrev pub Minus : (start c : T) (y : List Float) (g : List T) (k : ℕ) → Type 1
+  Minus start c y g k = (s : ℝ) (Y G : Points) → holds start s → ValuesOf y Y → HoldingT holds g G
+      → holds c (R.◌-◌ s (sum (λ j. R.◌*◌ (Y j) (G j)) k))
+
+  -- The same with a plus, and with a row of numbers that hold reals
+  abbrev pub Plus : (start c : T) (y g : List T) (k : ℕ) → Type 1
+  Plus start c y g k = (s : ℝ) (Y G : Points) → holds start s → HoldingT holds y Y → HoldingT holds g G
+      → holds c (R.◌+◌ s (sum (λ j. R.◌*◌ (Y j) (G j)) k))
+
+  -- What `start_minus_y` and `plus_c_times` promise of the entry `k`
+  abbrev pub EntryLess : (n : ℕ) (start : List T) (y : List (List Float)) (g : List T) → ℕ → T → Type 1
+  EntryLess n start y g k t = (S G : Points) (Y : Matrix) → HoldingT holds start S → Values y Y → HoldingT holds g G
+      → holds t (R.◌-◌ (S k) (sum (λ j. R.◌*◌ (Y k j) (G j)) n))
+
+  abbrev pub EntryPlus : (n : ℕ) (start : List T) (c : List (List T)) (delta : List T) → ℕ → T → Type 1
+  EntryPlus n start c delta k t = (S D : Points) (C : Matrix) → HoldingT holds start S → Holding holds c C
+      → HoldingT holds delta D → holds t (R.◌+◌ (S k) (sum (λ j. R.◌*◌ (C k j) (D j)) n))
+
+  -- A full running sum gives the promise. `last` is what the entry ends as.
+  pub entry_less : (n k i : ℕ) (start : List T) (y : List (List Float)) (g : List T) (first c last : T) (row : List Float)
+      → HasAt start i first → HasAt y i row → k ≡ n → last ≡ c → Minus first c row g k → EntryLess n start y g i last
+  entry_less n k i start y g first c last row at_start at_y all same total S G Y hs hy hg =
+      subst (λ n. holds last (R.◌-◌ (S i) (sum (λ j. R.◌*◌ (Y i j) (G j)) n))) all
+        (subst (λ t. holds t (R.◌-◌ (S i) (sum (λ j. R.◌*◌ (Y i j) (G j)) k))) (sym same)
+          (total (S i) (Y i) G (hs i first at_start) (λ j v at. hy i j v (row, at_y, at)) hg))
+
+  pub entry_plus : (n k i : ℕ) (start : List T) (y : List (List T)) (g : List T) (first c last : T) (row : List T)
+      → HasAt start i first → HasAt y i row → k ≡ n → last ≡ c → Plus first c row g k → EntryPlus n start y g i last
+  entry_plus n k i start y g first c last row at_start at_y all same total S G Y hs hy hg =
+      subst (λ n. holds last (R.◌+◌ (S i) (sum (λ j. R.◌*◌ (Y i j) (G j)) n))) all
+        (subst (λ t. holds t (R.◌+◌ (S i) (sum (λ j. R.◌*◌ (Y i j) (G j)) k))) (sym same)
+          (total (S i) (Y i) G (hs i first at_start) (hy i row at_y) hg))
+
+-- ---- The entries that are done
+
+mod _ {A : Type 0} where
+  -- The first `i` entries are right.
+  abbrev pub Done {κ} : (Right : ℕ → A → Type κ) (list : List A) (i : ℕ) → Type κ
+  Done Right list i = (k : ℕ) (t : A) → k < i → HasAt list k t → Right k t
+
+  pub done_none {κ} : (Right : ℕ → A → Type κ) (list : List A) → Done Right list 0
+  done_none Right list k t below = absurd (omega only below)
+
+  same_entry : (list : List A) (i : ℕ) {x t : A} → HasAt list i x → HasAt list i t → x ≡ t
+  same_entry list i p q = cc
+
+  pub done_next {κ} : (Right : ℕ → A → Type κ) (list : List A) (i : ℕ) (x : A)
+      → HasAt list i x → Right i x → Done Right list i → Done Right list (suc i)
+  done_next Right list i x found right before k t below at =
+      let cases : (k < i) ⊎ (k ≡ i) = omega in
+      elim cases [
+        | inl less ↦ before k t less at
+        | inr same ↦
+            subst (λ k. Right k t) (sym same)
+              (subst (Right i) (same_entry list i found (subst (λ k. HasAt list k t) same at)) right)
+      ]
