@@ -826,6 +826,27 @@ TRIG_PART = dataclasses.replace(
     part=True,
 )
 
+# `sin`, `cos`, `sin_cos` and `tan`, for the SCX change that brings the fast path of `tan` after those of `TRIG_PART`.
+TAN_PART = dataclasses.replace(
+    TRIG_PART,
+    name="tan_part",
+    functions={
+        (f, n): r for (f, n), r in TRIG.functions.items() if ("lib", n) in TRIG_PART.functions or n in ("quotient", "tan")
+    },
+    imports={
+        "wave": {
+            n: p for n, p in TRIG.imports["wave"].items() if n in TRIG_PART.imports["wave"] or n == "tan_rare"
+        }
+    },
+    fixed={k: t for k, t in TRIG.fixed.items() if k in TRIG_PART.fixed or k == ("mod", "tan")},
+    not_proved=(
+        "`sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` of this version, with both double-double phases:"
+        " `fmath_trig_rare` proves a later text of them",
+        "`accurate::sin_quadrant` and `accurate::tan` of this version, the last phases: `fmath_trig_last` proves a"
+        " later text of them",
+    ),
+)
+
 TRIG_RARE = Unit(
     name="trig_rare",
     rust={"trig": f"{FMATH}/trig.rs", "tables": f"{FMATH}/tables.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1335,4 +1356,5 @@ PARTS = {
     "exp2": (EXP2_PART,),
     "hypot": (HYPOT_PART,),
     "powi": (POWI_PART,),
+    "tan": (TAN_PART,),
 }
