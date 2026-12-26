@@ -32,6 +32,14 @@ class Unit:
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     part: bool = False  # Whether the Rattle files have more than the functions here.
+    # For a unit with traits and generic functions (the rules 22 to 34 of `compare.py`):
+    generic: bool = False
+    enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
+    traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
+    impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
+    rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
+    left_out: dict = dataclasses.field(default_factory=dict)  # A Rust file and its traits and `impl`s without a copy.
+    partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -1178,6 +1186,157 @@ POWER_RARE = Unit(
     },
 )
 
+INTERVAL = Unit(
+    name="interval",
+    generic=True,
+    rust={"interval": "crates/scx-num/src/interval.rs", "ring": "crates/scx-num/src/ring.rs"},
+    rattle={"lib": "proofs/interval/src/lib.rt"},
+    functions={
+        ("lib", "cmin"): "interval",
+        ("lib", "cmax"): "interval",
+        ("lib", "round_down"): "interval",
+        ("lib", "round_up"): "interval",
+        ("lib", "widening"): "interval",
+        ("lib", "integer_of"): "interval",
+        ("lib", "tie_of"): "interval",
+        ("lib", "widening_scaled"): "interval",
+        ("lib", "product"): "interval",
+        ("lib", "product_subnormal"): "interval",
+        ("lib", "<Ivl as From<f64>>::from"): "interval",
+        ("lib", "Ivl::new"): "interval",
+        ("lib", "Ivl::whole"): "interval",
+        ("lib", "Ivl::checked"): "interval",
+        ("lib", "Ivl::mag"): "interval",
+        ("lib", "<Ivl as Add>::add"): "interval",
+        ("lib", "<Ivl as Sub>::sub"): "interval",
+        ("lib", "<Ivl as Mul>::mul"): "interval",
+        ("lib", "Ivl::general_product"): "interval",
+        ("lib", "Ivl::four_products"): "interval",
+        ("lib", "Ivl::signed_product"): "interval",
+        ("lib", "point_times"): "interval",
+        ("lib", "<Ivl as Ring>::lift"): "ring",
+    },
+    imports={
+        "interval": {"Add": "core::ops", "Mul": "core::ops", "Sub": "core::ops", "two_prod": "crate::eft"},
+        "ring": {"Add": "core::ops", "Mul": "core::ops", "Sub": "core::ops", "Ivl": "crate::interval"},
+    },
+    known={"interval": {"Div": "core::ops"}, "ring": {"Div": "core::ops"}},
+    fixed={
+        ("interval", "pow2"): "const fn pow2(n: i64) -> f64"
+        " { #[allow(clippy::cast_sign_loss)] f64::from_bits(((1023 + n) as u64) << 52) }",
+        ("lib", "pow2"): "const fn pow2(n: i64) -> Real { MaybeNan::new(f64::from_bits(((1023 + n) as u64) << 52)) }",
+    },
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        " use core::ops::{Add, Mul, Sub}; use fmath_dd::two_prod; ghost { from reals.Dedekind use ℝ };"
+        " type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
+    },
+    structs={("lib", "Ivl"): "interval"},
+    traits={("lib", "Ring"): ("ring", ("lift",), ("Div<Output = Self>", "range_ends", "join_padded", "div_pair"))},
+    impls={
+        ("lib", "<Ivl as From<f64>>"): ("interval", ()),
+        ("lib", "<Ivl as Add>"): ("interval", ()),
+        ("lib", "<Ivl as Sub>"): ("interval", ()),
+        ("lib", "<Ivl as Mul>"): ("interval", ()),
+        ("lib", "<Ivl as Ring>"): ("ring", ("range_ends", "join_padded")),
+    },
+    left_out={
+        "interval": ("<Ivl as Div>",),
+        "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
+    },
+    not_proved=("`interval` and `krawczyk` for a target that is not `x86_64-linux`",),
+)
+
+KRAWCZYK = Unit(
+    name="krawczyk",
+    generic=True,
+    rust={
+        "krawczyk": "crates/scx-algo/src/krawczyk.rs",
+        "interval": "crates/scx-num/src/interval.rs",
+        "ring": "crates/scx-num/src/ring.rs",
+    },
+    rattle={"lib": "proofs/krawczyk/src/lib.rt"},
+    functions={
+        ("lib", "<Ivl as KNumber>::scaled"): "krawczyk",
+        ("lib", "<Ivl as KNumber>::hull"): "krawczyk",
+        ("lib", "contraction"): "krawczyk",
+        ("lib", "mag_or_nan"): "krawczyk",
+        ("lib", "worst"): "krawczyk",
+        ("lib", "start_minus_y"): "krawczyk",
+        ("lib", "plus_c_times"): "krawczyk",
+        ("lib", "k_operator"): "krawczyk",
+        ("lib", "krawczyk"): "krawczyk",
+        ("lib", "krawczyk_region"): "krawczyk",
+        ("lib", "krawczyk_region_refined"): "krawczyk",
+        ("lib", "first_radius"): "krawczyk",
+        ("lib", "krawczyk_by_component"): "krawczyk",
+        ("lib", "attempt"): "krawczyk",
+        ("lib", "grown"): "krawczyk",
+        ("lib", "inflate"): "krawczyk",
+    },
+    imports={
+        "krawczyk": {
+            "Ivl": "scx_num::interval",
+            "cmax": "scx_num::interval",
+            "round_up": "scx_num::interval",
+            "Ring": "scx_num::ring",
+        },
+    },
+    known={
+        "krawczyk": {
+            "TmN": "scx_num::taylor_model",
+            "Vec3": "scx_num::vector3d",
+            "NumError": "scx_num",
+            "NumFailure": "scx_num",
+        }
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
+        " use interval::{Ivl, Ring, cmax, round_up}; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
+    },
+    structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
+    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk"},
+    traits={("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ())},
+    impls={("lib", "<Ivl as KNumber>"): ("krawczyk", ())},
+    # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
+    left_out={
+        "krawczyk": (
+            "<TmN<M> as KNumber>",
+            "Invert",
+            "<[[f64; 1]; 1] as Invert>",
+            "<[[f64; 2]; 2] as Invert>",
+            "<[[f64; 3]; 3] as Invert>",
+            "<[[f64; 4]; 4] as Invert>",
+            "<[[f64; 6]; 6] as Invert>",
+        ),
+    },
+    partial=tuple(
+        ("lib", n)
+        for n in (
+            "contraction",
+            "mag_or_nan",
+            "worst",
+            "start_minus_y",
+            "plus_c_times",
+            "k_operator",
+            "krawczyk",
+            "krawczyk_region",
+            "krawczyk_region_refined",
+            "first_radius",
+            "krawczyk_by_component",
+            "attempt",
+            "grown",
+            "inflate",
+        )
+    ),
+)
+
 UNITS = (
     EXP,
     ROOTS,
@@ -1200,6 +1359,8 @@ UNITS = (
     POWER_LAST,
     DEGREES_RARE,
     POWER_RARE,
+    INTERVAL,
+    KRAWCZYK,
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
