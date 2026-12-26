@@ -11,6 +11,7 @@ from Rattle.interval.crate.proofs.Rounding use made_value
 from Rattle.interval.crate.proofs.RoundingWide use Is, Up, facts_up, finite_up, times_up
 from Rattle.interval.specs.Rounded use IsLow, Near, WholeNear, field, slack
 from RattleFloats.Ieee use Float, binary64, canonicalize, fin, finite, fits, inf, le, mul, nan, of_bits, to_bits, with_sign
+from RattleFloats.Proofs.Compare use le_iff
 from RattleFloats.Proofs.ErrorFree use Good, canonicalize_finite, mul_good, scale_near, with_sign-fits
 from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue, abs_val, mul_made
 from RattleFloats.Proofs.Fractions use nat-mul-//
@@ -20,11 +21,16 @@ from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
 from RattleFloats.Support.Numbers use T, eqb, leb, pow-add, pow_mono, pow_pos
 from RattleFloats.Tracking use tests
 from RattleFloats.Value use IsFinite, fl, signed, step, val
+from RattleIeee.Convert use to_signed
+from RattleIeee.Float use down, up
+from RattleIeee.Round use odd
+from RattleIntegers.Integer use positive_part
 from RattleSep.Proofs.Ieee.Bits use of_bits-fits, of_bits-to_bits, to_bits-lt, to_bits-of_bits
+from RattleSep.Proofs.Ieee.Fits use down_pos
 from RattleSep.Proofs.Ieee.Exact use odd_sign
 use reals.Rational.Rat as Q
 from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌//◌
-from reals.Rational.RatLaws use //_nonneg, nat-mul, nat_mono, nat_reflects, ℚ_algebra, ≤_antisymm, ≤_dec
+from reals.Rational.RatLaws use //-mul, //_nonneg, nat-mul, nat_mono, nat_reflects, ℚ_algebra, ≤_antisymm, ≤_dec
 use reals.Solver.Order as Ord
 from native.Bits use bit_and-two-pow, bit_and-two-pow-sub-one, mul-two-pow-bit_or, test_bit, test_bit-bit_xor, test_bit_def, zero-bit_or
 from std.Option use Option, none, some
@@ -221,3 +227,172 @@ units_near a b A B (a₀, a₁, b₀, b₁, p₀, p₁) =
         (lin z' (reify atom) unfold follows in tt)
         (lin (z' & near & p₁) (reify atom) unfold follows in tt) in
     (U, u₀, lin (u₁ & z' & near & p₁ & p₀) (reify atom) unfold follows in tt)
+
+-- ---- The cast of a whole float
+
+pub cast_whole : (r : Float) (n : ℕ) → IsFinite r → val r ≡ nat n → n ≤ 2 ^ 52 → positive_part (to_signed 64 r) ≡ n
+unfolding val
+cast_whole (nan _ _ _) _ never _ _ = absurd never
+cast_whole (inf _) _ never _ _ = absurd never
+cast_whole (fin s m e) n _ is few = go s is
+  where
+    a : ℕ
+    a = m * up e
+    d : ℕ
+    d = down e
+    D : 0 < d
+    D = down_pos e
+    same : (i j : ℕ) → nat i ≡ nat j → i ≡ j
+    same i j h = Nat.le_antisymm (nat_reflects i j (lin h (reify atom) unfold follows in tt)) (nat_reflects j i (lin h (reify atom) unfold follows in tt))
+    over : (k : ℕ) → a // d ≡ nat k → a / d ≡ k
+    over k h =
+        let whole : a ≡ k * d = same _ _ (sym (//-mul a d D) ∙ ap (λ q. q Q.* nat d) h ∙ sym (nat-mul k d)) in
+        ap (λ n. n / d) whole ∙ Nat.mul-div_cancel k D
+    go : (s : Bool) → signed s (a // d) ≡ nat n → positive_part (to_signed 64 (fin s m e)) ≡ n
+    go false h = rw (over n h) (omega only few)
+    go true h =
+        let low = //_nonneg a d in
+        let none : n ≡ 0 = same n 0 (≤_antisymm _ _ (lin (h & low) (reify atom) unfold follows in tt) (nat_mono 0 n omega)) in
+        let zeros : a // d ≡ nat 0 =
+          ≤_antisymm _ _ (lin (h & nat_mono 0 n omega) (reify atom) unfold follows in tt) low in
+        rw (over 0 zeros, none) refl
+
+-- ---- The bits of the result
+
+test_is : (b : ℕ) → b < 2 ^ 64 → test_bit b 63 ≡ leb (2 ^ 63) b
+test_is b few = elim (split b) [
+  | inl (large, e) ↦
+      let one : b / 2 ^ 63 % 2 ≡ 1 = omega in
+      test_bit_def b 63 ∙ rw (one, e) refl
+  | inr (small, e) ↦
+      let none : b / 2 ^ 63 % 2 ≡ 0 = omega in
+      test_bit_def b 63 ∙ rw (none, e) refl
+]
+
+abbrev pub differ : Bool → Bool → Bool
+differ s t = not (beq s t)
+
+pub sign_is : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → bit_and (bit_xor a b) (2 ^ 63) ≡ top (differ (leb (2 ^ 63) a) (leb (2 ^ 63) b))
+sign_is a b a_few b_few =
+    bit_and-two-pow 63 (bit_xor a b)
+    ∙ ap (λ t. cond t (2 ^ 63) 0) (test_bit-bit_xor a b 63 ∙ ap₂ differ (test_is a a_few) (test_is b b_few))
+
+joined : (t : Bool) (n : ℕ) → n ≤ 2 ^ 52 → bit_or (top t) n ≡ top t + n
+joined true n few = mul-two-pow-bit_or 63 1 n omega
+joined false n few = zero-bit_or n ∙ omega
+
+small_bits : (t : Bool) (n : ℕ) → n < 2 ^ 52 → of_bits binary64 (top t + n) ≡ odd 53 t n 0 1074
+small_bits false n few =
+    let b = 0 + n in
+    let sign : leb (2 ^ 63) b ≡ false = grind_qf in
+    let exponent : b % 2 ^ 63 / 2 ^ 52 ≡ 0 = omega in
+    let digits : b % 2 ^ 52 ≡ n = omega in rw (sign, exponent, digits) refl
+small_bits true n few =
+    let b = 2 ^ 63 + n in
+    let sign : leb (2 ^ 63) b ≡ true = grind_qf in
+    let exponent : b % 2 ^ 63 / 2 ^ 52 ≡ 0 = omega in
+    let digits : b % 2 ^ 52 ≡ n = omega in rw (sign, exponent, digits) refl
+
+-- The pattern of `n` least floats, also for the least normal float
+pub least_bits : (t : Bool) (n : ℕ) → n ≤ 2 ^ 52
+    → Good (of_bits binary64 (top t + n)) × (val (of_bits binary64 (top t + n)) ≡ signed t (steps n 0))
+least_bits t n few = elim (which n few) [
+  | inl less ↦
+      let (R, v) = HasVal-of_HasValue _ _ _ _ (pow_pos 1074) (odd_sign 53 t n 0 1074) in
+      let is = small_bits t n less in
+      ((subst IsFinite (sym is) R, of_bits-fits binary64 (top t + n)),
+        ap val is ∙ v ∙ ap (signed t) (sym (nat-mul-// n (2 ^ 0) (2 ^ 1074))))
+  | inr all ↦
+      subst (λ z. Good (of_bits binary64 (top t + z)) × (val (of_bits binary64 (top t + z)) ≡ signed t (steps z 0))) (sym all)
+        (spelled t 0 (2 ^ 52) omega omega omega)
+]
+  where
+    which : (n : ℕ) → n ≤ 2 ^ 52 → (n < 2 ^ 52) ⊎ (n ≡ 2 ^ 52)
+    which n h = grind_qf
+
+-- ---- `product_subnormal`
+
+signs_multiply : (s t : Bool) (x y : ℚ) → signed s x Q.* signed t y ≡ signed (differ s t) (x Q.* y)
+signs_multiply false false x y = refl
+signs_multiply false true x y = lin tt (reify atom) unfold follows in tt
+signs_multiply true false x y = lin tt (reify atom) unfold follows in tt
+signs_multiply true true x y = lin tt (reify atom) unfold follows in tt
+
+signs_near : (s : Bool) (x y w : ℚ) → x Q.- y ≤± w → signed s x Q.- signed s y ≤± w
+signs_near false x y w h = h
+signs_near true x y w h = lin h (reify atom) unfold follows in tt
+
+size_signed : (s : Bool) (a : ℚ) → 𝟘 Q.≤ a → abs (signed s a) ≡ a
+size_signed false a h = Ord.abs_of_nonneg ℚ_algebra a h
+size_signed true a h = Ord.abs-neg ℚ_algebra a ∙ Ord.abs_of_nonneg ℚ_algebra a h
+
+-- What `Read` says of the size of a factor
+sized : (a : Float) (b : ℕ) → Read a b →
+    Good (with_sign false a) × Factor (val (with_sign false a)) (b / 2 ^ 52 % 2048 - 1)
+      × (val a ≡ signed (leb (2 ^ 63) b) (val (with_sign false a)))
+sized a b (A, v) =
+    let n = 2 ^ 52 + b % 2 ^ 52 in
+    let k = b / 2 ^ 52 % 2048 - 1 in
+    let low : 𝟘 Q.≤ steps n k = lin (nat_mono 0 n omega ✕ step_pos binary64 k) (reify atom) unfold follows in tt in
+    let (S, s) = abs_val a A.0 in
+    let is : val (with_sign false a) ≡ steps n k = s ∙ ap abs v ∙ size_signed _ _ low in
+    ((S, with_sign-fits binary64 false a A.1), (n, omega, is), v ∙ ap (signed _) (sym is))
+
+under_units : (m : ℕ) (u : ℚ) → u Q.< nat (2 ^ 52) → nat m Q.- u ≤± 𝟙 → m ≤ 2 ^ 52
+under_units m u small near = elim (either m) [
+  | inl few ↦ few
+  | inr many ↦ absurd (small (lin (near & nat_mono (2 ^ 52 + 1) m many) (reify atom) unfold follows in tt))
+]
+  where
+    either : (m : ℕ) → (m ≤ 2 ^ 52) ⊎ (2 ^ 52 + 1 ≤ m)
+    either m = omega
+
+pub low_near : (a b units i : Float) (n ba bb : ℕ)
+    → T (fits binary64 a) → T (fits binary64 b) → IsLow a b
+    → canonicalize (of_bits binary64 ba) ≡ a → ba < 2 ^ 64
+    → canonicalize (of_bits binary64 bb) ≡ b → bb < 2 ^ 64
+    → units ≡ Units (with_sign false a) (with_sign false b)
+    → le (lit 0x4330000000000000) units ≡ false
+    → WholeNear units i
+    → n ≡ positive_part (to_signed 64 i)
+    → Near a b (canonicalize (of_bits binary64 (bit_or (bit_and (bit_xor ba bb) (2 ^ 63)) n)))
+low_near a b units i n ba bb a_fit b_fit (low, high, a_some, b_some) a_is a_few b_is b_few u_is test whole n_is =
+    let (RA, fa) = low_read a ba a_fit a_is a_few a_some omega in
+    let (RB, fb) = low_read b bb b_fit b_is b_few b_some omega in
+    let (SA, FA, va) = sized a ba RA in
+    let (SB, FB, vb) = sized b bb RB in
+    let A = val (with_sign false a) in
+    let B = val (with_sign false b) in
+    let (U, u₀, u₁) = subst
+        (λ z. Good z × (𝟘 Q.≤ val z) × (val z Q.- A Q.* B Q.* nat (2 ^ 1074) ≤± nat 4)) (sym u_is)
+        (units_near _ _ SA SB (product_size A B _ _ FA FB omega)) in
+    let small : val units Q.< nat (2 ^ 52) = λ most.
+      let passed = (le_iff (lit 0x4330000000000000) units tt U.0).1 (lin (most & two_52.1) (reify atom) unfold follows in tt) in
+      subst T test passed in
+    let S : abs (val units) Q.≤ val units = to_abs _ _ (lin u₀ (reify atom) unfold follows in tt) in
+    let most : abs (val units) Q.≤ nat (2 ^ 52) = elim (≤_dec (nat (2 ^ 52)) (val units)) [
+      | inl h ↦ absurd (small h)
+      | inr h ↦ lin (S & h) (reify atom) unfold follows in tt
+    ] in
+    let (I, m, i_is, by) = whole U.0 most (≤_antisymm _ _ (lin (size (val units)) (reify atom) unfold follows in tt) S) in
+    let by' : nat m Q.- val units ≤± 𝟙 = subst (λ z. z Q.- val units ≤± 𝟙) i_is by in
+    let few = under_units m (val units) small by' in
+    let n_m : n ≡ m = n_is ∙ cast_whole i m I i_is few in
+    let t = differ (leb (2 ^ 63) ba) (leb (2 ^ 63) bb) in
+    let bits : bit_or (bit_and (bit_xor ba bb) (2 ^ 63)) n ≡ top t + m =
+      ap₂ bit_or (sign_is ba bb a_few b_few) n_m ∙ joined t m few in
+    let (R, v) = least_bits t m few in
+    let r = canonicalize (of_bits binary64 (bit_or (bit_and (bit_xor ba bb) (2 ^ 63)) n)) in
+    let r_is : r ≡ of_bits binary64 (top t + m) =
+      ap (λ z. canonicalize (of_bits binary64 z)) bits ∙ canonicalize_finite _ R.0 in
+    let value : val r ≡ signed t (steps m 0) = ap val r_is ∙ v in
+    let product : val a Q.* val b ≡ signed t (A Q.* B) = ap₂ Q.◌*◌ va vb ∙ signs_multiply _ _ A B in
+    let close : steps m 0 Q.- A Q.* B ≤± 1 // (2 ^ 1060) =
+      lin (multiple (nat m) least_step & by' & u₁) (reify atom) unfold follows in tt in
+    let all = signs_near t _ _ _ close in
+    record {
+      factors = λ _. (RA.0.0, RB.0.0);
+      near = λ _. lin (all & value & product & (size (val r)).0) (reify atom) unfold follows in tt;
+      far = λ never. absurd (never (subst IsFinite (sym r_is) R.0));
+    }
