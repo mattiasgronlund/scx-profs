@@ -58,6 +58,14 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    | `exp2` (and `exp`) | `exp2` | `exp2-1` |
    | `hypot` | `hypot` | `hypot-1` |
    | `powi` | `powi` | `powi-1` |
+   | `tan` (and `sin`, `cos`, `sin_cos`) | `tan` | `tan-1` |
+   | `sind`, `cosd`, `sincosd` (and `sin`, `cos`, `sin_cos`) | `degrees` | `degrees-1` |
+   | `asin`, `acos` (and `atan`, `atan2`) | `asin` | `asin-1` |
+   | `cbrt` (and `hypot`) | `cbrt` | `cbrt-1` |
+   | `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1` | `hyper` | `hyper-1` |
+   | `ln_1p`, `log` (and `ln`, `log2`, `log10`) | `log1p` | `log1p-1` |
+   | `asinh`, `acosh`, `atanh` (and `ln`, `log2`, `log10`) | `ahyper` | `ahyper-1` |
+   | `powf` (and `exp`, `ln`, `log2`, `log10`) | `powf` | `powf-1` |
 
    These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
    output of `--part` names them.

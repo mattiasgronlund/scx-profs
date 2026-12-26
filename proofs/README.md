@@ -39,7 +39,7 @@ only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` pr
 
 | Path | What |
 |---|---|
-| `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (`exp`, `trig`, `atan`, `ln`, `exp2`, `hypot` or `powi`): the slow paths are older texts there, and the proof does not cover them |
+| `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (the table in the [README](../README.md) has the names): the slow paths are older texts there, and the proof does not cover them |
 | `units.py` | the files and the functions that `compare.py` compares |
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
