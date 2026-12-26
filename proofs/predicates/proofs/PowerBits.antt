@@ -1,0 +1,120 @@
+-- The exponent's field of a double: the mask, the size of a value, and the power of two that `scale_of` makes.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fmath_dd.specs.Fields use reads
+from Rattle.predicates.specs.Contracts use IsPower, Under
+from RattleFloats.Ieee use Float, binary64, canonicalize, fits, of_bits
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize-fits, canonicalize_finite
+from RattleFloats.Proofs.Fractions use //_pos, //_same, nat-mul-//
+from RattleFloats.Proofs.Patterns use of_bits_power, steps
+from RattleFloats.Proofs.Rounding use step-suc, step_mono, step_pos
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow-add, pow_pos
+from RattleFloats.Value use IsFinite, step, val
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+use native.Bits
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌//◌
+from reals.Rational.RatLaws use nat_mono
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub field : ℕ → ℕ
+field b = b / 2 ^ 52 % 2048
+
+-- The mask keeps the field and clears all other bits.
+pub masked : (b : ℕ) → bit_and b (N.◌*◌ 2047 (2 ^ 52)) ≡ N.◌*◌ (field b) (2 ^ 52)
+masked b =
+    let upper : bit_and b (N.◌*◌ 2047 (2 ^ 52)) / 2 ^ 52 ≡ b / 2 ^ 52 % 2 ^ 11 =
+      Bits.bit_and-div-two-pow 52 b _ ∙ Bits.bit_and-two-pow-sub-one 11 _ in
+    let lower : bit_and b (N.◌*◌ 2047 (2 ^ 52)) % 2 ^ 52 ≡ 0 =
+      Bits.bit_and-mod-two-pow 52 b _ ∙ Bits.bit_and-zero _ in
+    omega only (upper, lower)
+
+-- A finite value is at most 2 ^ 52 steps of its own field.
+pub size_of_field : (x : Float) (b e : ℕ)
+    → IsFinite x
+    → canonicalize (of_bits binary64 b) ≡ x
+    → b < 2 ^ 64
+    → field b ≤ e
+    → abs (val x) Q.≤ steps (2 ^ 52) e
+size_of_field x b e finite made few under = elim (reads x b good made few) [
+  | inl (lo, _, v) ↦ normal (2 ^ 52 + b % 2 ^ 52) (field b) omega lo under v
+  | inr (_, v) ↦
+      let digits = nat_mono (b % 2 ^ 52) (2 ^ 52) omega in
+      lin (v & digits ✕ step_pos binary64 0 & step_mono binary64 0 e omega) (reify atom) unfold follows in tt
+]
+  where
+    good : Good x
+    good = (finite, subst (λ z. T (fits binary64 z)) made (canonicalize-fits _ (of_bits-fits binary64 b)))
+    normal : (n f : ℕ) → n ≤ 2 ^ 53 → 1 ≤ f → f ≤ e → abs (val x) ≡ steps n (f - 1) → abs (val x) Q.≤ steps (2 ^ 52) e
+    normal _ zero _ never _ _ = absurd (omega only never)
+    normal n (suc k) short _ top v =
+        let v' : abs (val x) ≡ steps n k = v ∙ ap (steps n) omega in
+        lin
+          (v' & nat_mono n (2 ^ 53) short ✕ step_pos binary64 k & step-suc binary64 k
+            & step_mono binary64 (suc k) e top) (reify atom) unfold follows in tt
+
+-- A fraction in two factors, and the product of two fractions step by step
+parted : (n c : ℕ) → n // c ≡ nat n * (1 // c)
+parted n c = sym (nat-mul-// n 1 c ∙ ap {A = ℕ} (λ (k : ℕ). k // c) omega)
+
+chain : (d s v A u B w Z Y V : ℚ)
+    → s ≡ A * u → v ≡ B * w → A * B ≡ Z → Z * u ≡ Y → Y * w ≡ V → {r : ℚ} → d * V ≡ r → d * s * v ≡ r
+chain d s v A u B w Z Y V s_is v_is AB Zu Yw dV =
+    lin
+      (multiple (d * v) s_is & multiple (d * A * u) v_is & multiple (d * u * w) AB & multiple (d * w) Zu
+        & multiple d Yw & dV) (reify atom) unfold follows in tt
+
+-- ---- The scale for the largest field e
+mod _ (e E : ℕ) (all : e + E ≡ 2105) (lo : 1 ≤ E) (hi : E ≤ 2046) where
+  abbrev scale : Float
+  scale = canonicalize (of_bits binary64 (N.◌*◌ E (2 ^ 52)))
+
+  scale_is : Good scale × (val scale ≡ (2 ^ E) // (2 ^ 1023))
+  scale_is =
+      let (G, v) = of_bits_power E lo hi in
+      subst (λ z. Good z × (val z ≡ (2 ^ E) // (2 ^ 1023))) (sym (canonicalize_finite _ G.0)) (G, v)
+
+  -- The scale is a power of two from 2 ^ -1022 to 2 ^ 1023.
+  pub power_is : IsPower scale
+  power_is = (scale_is.0.0, elim (side E) [
+    | inl (k, is) ↦
+        (k, inl (omega only (is, hi),
+          scale_is.1
+          ∙ //_same _ _ _ 1 (pow_pos 1023) omega
+            (omega only (pow-add 2 k 1023, ap {A = ℕ} (λ (n : ℕ). 2 ^ n) is))))
+    | inr (k, is) ↦
+        (k, inr (omega only (is, lo),
+          scale_is.1
+          ∙ //_same _ _ _ _ (pow_pos 1023) (pow_pos k)
+            (sym (pow-add 2 E k) ∙ ap {A = ℕ} (λ (n : ℕ). 2 ^ n) is ∙ omega)))
+  ])
+    where
+      side : (E : ℕ) → ((k : ℕ) × (E ≡ k + 1023)) ⊎ ((k : ℕ) × (E + k ≡ 1023))
+      side E =
+          let ways : (1023 ≤ E) ⊎ (E ≤ 1023) = omega in
+          elim ways [ inl h ↦ inl (E - 1023, omega only h) | inr h ↦ inr (1023 - E, omega only h) ]
+
+  -- 2 ^ 52 steps of the field e, times the scale, are 2 ^ 60.
+  whole : steps (2 ^ 52) e * val scale ≡ nat (2 ^ 60)
+  whole =
+      chain (nat (2 ^ 52)) (step binary64 e) (val scale) _ _ _ _ _ _ _
+        (parted (2 ^ e) (2 ^ 1074)) (scale_is.1 ∙ parted (2 ^ E) (2 ^ 1023)) powers
+        (nat-mul-// _ _ _ ∙ //_same _ _ (2 ^ 1031) 1 (pow_pos 1074) omega omega)
+        (nat-mul-// _ _ _ ∙ //_same _ _ (2 ^ 8) 1 (pow_pos 1023) omega omega)
+        (nat-mul-// (2 ^ 52) (2 ^ 8) 1)
+    where
+      powers : nat (2 ^ e) * nat (2 ^ E) ≡ nat (2 ^ 2105)
+      powers = nat-mul-// _ _ _ ∙ ap nat (sym (pow-add 2 e E) ∙ ap {A = ℕ} (λ (n : ℕ). 2 ^ n) all)
+
+  -- A finite value with a field of at most e is at most 2 ^ 60 after the scale.
+  pub under_is : (x : Float) (b : ℕ)
+      → canonicalize (of_bits binary64 b) ≡ x
+      → b < 2 ^ 64
+      → field b ≤ e
+      → Under scale x
+  under_is x b made few under finite =
+      let size = size_of_field x b e finite made few under in
+      let positive : 𝟘 Q.< val scale = subst (λ z. 𝟘 Q.< z) (sym scale_is.1) (//_pos _ _ (pow_pos E) (pow_pos 1023)) in
+      lin (size ✕ positive & whole) (reify atom) unfold follows in tt
