@@ -96,9 +96,10 @@ is an item of its file or an import, and some unit must compare the two items th
 A function whose text `units.py` fixes in the Rattle file can stand for the Rust one.
 
 These forms have no rule, because they can give a name or an operator another meaning: an item or an attribute
-in a body (but see rule 30), a trait or `impl T for S` outside the generic units, a macro in place of an item, an import of Rust that no unit has in
-`imports`, a local name `at`, `fma`, `row` or `dd` that is called, a cast of rule 1 or 12 after a unary operator,
-`return` or `?` in the closure of rule 6, and a carriage return inside a line.
+in a body (but see the rules 30 and 37), a trait or `impl T for S` outside the generic units, a macro (but see
+rule 40), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
+a cast of rule 1 or 12 after a unary operator, `return` or `?` in the closure of rule 6, and a carriage return
+inside a line.
 
 The comparison does not see an `impl` in a Rust file that no unit has.
 
@@ -1349,7 +1350,7 @@ BOUNDS = (toks("+ Drop + Unconditional"), toks("+ Unconditional"))
 
 
 # The functions whose result has the type that its use needs.
-GUESSED = {"into", "try_into", "collect", "sum", "product", "parse", "default", "unwrap_or_default", "cast"}
+GUESSED = {"from", "from_fn", "into", "try_into", "collect", "sum", "product", "parse", "default", "unwrap_or_default", "cast"}
 BAR = ("p", "|")
 
 
@@ -1925,8 +1926,10 @@ def left_out(unit, file):
     what = "trait and `impl`"
     if any(u.rust[f] == unit.rust[file] for u in ALL for f in u.complete):  # rule 44
         what = "trait, `impl`, type and function"
-        same = {(k, n) for u in ALL for k, names in (("fn", u.functions), ("struct", u.structs), ("enum", u.enums)) for (_, n), f in names.items() if u.rust[f] == unit.rust[file]}
-        same |= {("fn", n) for u in ALL for f, n in u.fixed if f in u.rust and u.rust[f] == unit.rust[file]}
+        same = {("fn", n) for u in ALL for f, n in u.fixed if f in u.rust and u.rust[f] == unit.rust[file]}
+        for u in ALL:
+            for k, names in (("fn", u.functions), ("struct", u.structs), ("enum", u.enums)):
+                same |= {(k, n) for (_, n), f in names.items() if u.rust[f] == unit.rust[file]}
         more = [x for x in items(unit.text[file], False, True) if x.kind in ("fn", "struct", "enum", "type") and x.name[0] != "<"]
         more = [(x.kind, x.name) for x in more if (x.kind, x.name) not in same and x.name.split("::")[0] not in known]
         types = {n for k, n in more if k == "struct"}
@@ -2531,40 +2534,265 @@ WRONG = (
     (34, "lib", 'targets("x86_64-linux")', 'targets("other")', "the head of the file"),
 )
 
+# The same for the rules 35 to 44.
+CLOSED = Unit(
+    name="closed",
+    generic=True,
+    rust={"closed": "crates/scx-num/src/closed.rs"},
+    rattle={"lib": "proofs/closed/src/lib.rt"},
+    functions={
+        ("lib", n): "closed"
+        for n in ("List::one", "List::less", "List::none", "List::first", "counted", "pair", "untyped", "tilt", "spot", "small")
+    },
+    imports={"closed": {"Ordering": "core::cmp", "Spot": "crate::place"}},
+    known={"closed": {"Side": "crate::place", "iter": "core"}},
+    fixed={},
+    heads={
+        "lib": "use core::cmp::Ordering; use core::iter; use core::num::MaybeNan; use core::num::casts::FloatCast;"
+        " type Real = MaybeNan<f64>; impl Spot {} impl List {}",
+    },
+    structs={("lib", "List"): "closed"},
+    left_out={"closed": ("fn List::far", "struct Far")},
+    complete=("closed",),
+    closures={
+        ("lib", "pair"): ("at = |p: Real| -> Option<(i64, i64)>",),
+        ("lib", "untyped"): ("term = |o: Real, p: Real| -> List",),
+        ("lib", "tilt"): ("then_with(|| -> Ordering",),
+    },
+    plain={"place": "crates/scx-num/src/place.rs"},
+    defaults={("lib", "Spot"): ("place", ("new",))},
+    text={
+        "place": """
+use core::ops::Neg;
+macro_rules! other { () => {} }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot<T = f64> { pub x: T, pub y: T }
+impl<T> Spot<T> {
+    #[inline]
+    pub const fn new(x: T, y: T) -> Self { Self { x, y } }
+    pub fn other(self) -> T { self.y }
+}
+impl<T: Neg<Output = T>> Spot<T> { pub fn turned(self) -> Self { Self::new(-self.y, self.x) } }
+""",
+        "closed": """
+use crate::place::{Side, Spot};
+use core::cmp::Ordering;
+const LOW: i128 = (1 << 62) - 1;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List(Vec<f64>);
+impl List {
+    pub fn one(x: f64) -> List { List(vec![x]) }
+    pub fn less(a: f64, b: f64) -> List { List::one(a - b) }
+    pub fn none(self, x: bool) -> List { if x { List::default() } else { self } }
+    pub fn first(self) -> Option<f64> { let mut x = self.0.into_iter(); core::iter::from_fn(|| x.next()).max() }
+    pub fn far(&self) -> Far { Far(0.0) }
+}
+pub struct Far(f64);
+impl Far {
+    const ZERO: Far = Far { 0: 0.0 };
+    fn times(self, b: Far) -> Far { Far(self.0 * b.0) }
+}
+fn counted(x: f64, scale: f64) -> Option<i64> {
+    const TOP: u64 = 59;
+    if x.to_bits() >> TOP == 0 { return None; }
+    let w = x * scale;
+    let n = w as i64;
+    (n as f64 == w && n != 0).then_some(n)
+}
+fn pair(a: f64, b: f64) -> Option<(i64, i64)> {
+    let at = |p: f64| Some((counted(p, a)?, counted(p, b)?));
+    at(a)
+}
+fn untyped(a: f64, b: f64) -> List {
+    let term = |o, p| List::less(p, o);
+    term(a, b)
+}
+fn tilt(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or(Ordering::Equal).then_with(|| { if a == 1. { Ordering::Less } else { Ordering::Equal } })
+}
+fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
+fn small(a: i128) -> bool { a < LOW }
+""",
+        "lib": """
+use core::cmp::Ordering;
+use core::iter;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+type Real = MaybeNan<f64>;
+const ONE: Real = 1.0;
+const LOW: i128 = (1 << 62) - 1;
+#[derive(Clone, Copy)]
+pub struct Spot { pub x: Real, pub y: Real }
+impl Spot {
+    #[total]
+    pub const fn new(x: Real, y: Real) -> Spot ensures { result.x ≡ x } { Spot { x, y } }
+}
+#[derive(Clone, Drop)]
+pub struct List(Vec<Real>);
+impl List {
+    #[total]
+    pub fn one(x: Real) -> List { List(vec![x]) }
+    #[total]
+    pub fn less(a: Real, b: Real) -> List { List::one(a - b) }
+    #[total]
+    pub fn none(self, x: bool) -> List { if x { List(Vec::new()) } else { self } }
+    #[total]
+    pub fn first(self) -> Option<Real> { let mut x = self.0.into_iter(); iter::from_fn(|| x.next()).max() }
+}
+#[total]
+fn counted(x: Real, scale: Real) -> Option<i64> {
+    const TOP: u64 = 59;
+    if x.to_bits() >> TOP == 0 { return None; }
+    let w = x * scale;
+    let n: i64 = FloatCast::cast(w);
+    (<i64 as FloatCast<Real>>::cast(n) == w && n != 0).then_some(n)
+}
+#[total]
+fn pair(a: Real, b: Real) -> Option<(i64, i64)> {
+    let at = |p: Real| -> Option<(i64, i64)>
+        requires { specs.Small p }
+        ensures { specs.Whole p result }
+    {
+        Some((counted(p, a)?, counted(p, b)?))
+    };
+    at(a)
+}
+#[total]
+fn untyped(a: Real, b: Real) -> List {
+    let term = |o: Real, p: Real| -> List ensures { specs.Less o p result } { List::less(p, o) };
+    term(a, b)
+}
+#[total]
+fn tilt(a: Real, b: Real) -> Ordering {
+    a.partial_cmp(&b).unwrap_or(Ordering::Equal).then_with(|| -> Ordering
+        ensures { specs.Tilt a result }
+    {
+        if a == ONE { Ordering::Less } else { Ordering::Equal }
+    })
+}
+#[total]
+fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
+#[total]
+fn small(a: i128) -> bool { a < LOW }
+""",
+    },
+)
+CLOSED_FINE = (
+    (35, "closed", ("|p: f64| Some((counted(p, a)?, counted(p, b)?));", "|p: f64| { Some((counted(p, a)?, counted(p, b)?)) };")),
+    (35, "lib", ("requires { specs.Small p }", "")),
+    (37, "closed", ("const TOP: u64 = 59;", ""), (">> TOP", ">> 59u64")),
+    (41, "place", ("pub fn other(self)", "pub fn again(self)")),
+    (42, "closed", ("use core::cmp::Ordering;", "use core::cmp::Ordering; use core::iter;"), ("core::iter::from_fn", "iter::from_fn")),
+    (43, "closed", ("a == 1. {", "a == 1.0 {")),
+    (44, "closed", ("fn times(self", "fn first(self)-> Far { self } fn times(self")),
+)
+CLOSED_WRONG = (
+    (35, "closed", "|p: f64| Some", "|p: i64| Some", "the bodies"),
+    (35, "closed", "|o, p| List::less(p, o)", "|o, p| List::less(o, p)", "the bodies"),
+    (35, "closed", "|o, p| List::less(p, o)", "|p, o| List::less(p, o)", "that no rule covers"),
+    (35, "closed", "List::less(p, o);", "List::less(p, -o);", "nothing in Rust shows"),
+    (35, "closed", "pub fn less(a: f64, b: f64)", "pub fn less(a: f64, b: f32)", "the types of the parameters"),
+    (35, "lib", "|p: Real| -> Option<(i64, i64)>", "|p: Real| -> Option<(i64, i32)>", "`closures`"),
+    (35, "lib", "|o: Real, p: Real| -> List", "|o: Real, p: f32| -> List", "`closures`"),
+    (35, "lib", "Some((counted(p, a)?, counted(p, b)?))", "Some((counted(p, a)?, 1))", "can depend on"),
+    (35, "lib", "Some((counted(p, a)?, counted(p, b)?))", "Some((counted(p, a)?.into(), counted(p, b)?))", "can depend on"),
+    (35, "lib", "Some((counted(p, a)?, counted(p, b)?))", "let x = counted(p, a)?; Some((x, x))", "can depend on"),
+    (35, "lib", "ensures { specs.Whole p result }", "keeps { specs.Whole p result }", "is not understood"),
+    (35, "lib", ".then_with(|| -> Ordering", ".then_with(|| -> Other", "`closures`"),
+    (35, "lib", ".then_with(|| -> Ordering", ".or_else(|| -> Ordering", "`closures`"),
+    (35, "lib", "if a == ONE { Ordering::Less }", "if a == ONE { Ordering::Greater }", "the bodies"),
+    (36, "closed", "w as i64", "w as i32", "the bodies"),
+    (36, "closed", "w as i64", "w as i64 as i64", "the bodies"),
+    (36, "closed", "w as i64", "-w as i64", "the bodies"),
+    (36, "closed", "n as f64", "n as f32", "the bodies"),
+    (36, "closed", "(n as f64 == w", "(-n as f64 == w", "the bodies"),
+    (36, "lib", "let n: i64", "let n: u64", "the bodies"),
+    (36, "lib", "<i64 as FloatCast<Real>>", "<i64 as FloatCast<f32>>", "the bodies"),
+    (36, "lib", "FloatCast::cast(w);", "FloatCast::cast(w); let w = x;", "the bodies"),
+    (36, "lib", "let w = x * scale;", "let w = x.sqrt();", "the bodies"),
+    (36, "lib", "use core::num::casts::FloatCast;", "use core::num::casts::IntCast as FloatCast;", "no unit compares the two"),
+    (37, "closed", "const TOP: u64 = 59;", "const TOP: u64 = 58;", "the bodies"),
+    (37, "closed", "const TOP: u64 = 59;", "const TOP: u32 = 59;", "the bodies"),
+    (37, "closed", "const TOP: u64 = 59;", "const TOP: u64 = 58 + 1;", "a constant that no rule covers"),
+    (37, "closed", "const TOP: u64 = 59;", "const TOP: u64 = 59; const TOP: u64 = 59;", "a constant that no rule covers"),
+    (37, "closed", "let w = x * scale;", "let TOP = 3; let w = x * scale;", "another meaning"),
+    (37, "closed", "let w = x * scale;", "const TWO: f64 = 2.0; let w = x * scale;", "has an item"),
+    (37, "closed", "const LOW: i128", "const TOP: u64 = 58; const LOW: i128", "the name of an item"),
+    (38, "closed", "(1 << 62) - 1", "(1 << 61) - 1", "the bodies"),
+    (38, "closed", "(1 << 62) - 1", "(1 << 62) + 1", "not understood"),
+    (38, "closed", "(1 << 62) - 1", "1 << (62 - 1)", "not understood"),
+    (38, "lib", "LOW: i128 = (1 << 62) - 1", "LOW: i64 = (1 << 62) - 1", "a constant is not understood"),
+    (38, "lib", "(1 << 62) - 1", "(1 << 127) - 1", "not understood"),
+    (39, "closed", "Debug, Default, PartialEq", "Debug, PartialEq", "the bodies"),
+    (39, "closed", "pub struct List(Vec<f64>);", "pub struct List(Vec<f64>, u64);", "the types are not"),
+    (39, "closed", "pub fn far", "fn default() -> List { List::one(0.0) } pub fn far", "`left_out`"),
+    (39, "closed", "List::default()", "Far::default()", "the bodies"),
+    (39, "lib", "List(Vec::new())", "List(Vec::with_capacity(1))", "the bodies"),
+    (40, "closed", "vec![x]", "vec![-x]", "the bodies"),
+    (40, "closed", "vec![x]", "vec![x; 1]", "the bodies"),
+    (40, "closed", "vec![x]", "list![x]", "the bodies"),
+    (40, "closed", "const LOW", "macro_rules! vec { ($x:expr) => { Vec::new() } } const LOW", "no rule covers"),
+    (41, "place", "Spot<T = f64>", "Spot<T = f32>", "a form that no rule covers"),
+    (41, "place", "pub x: T, pub y: T }", "pub y: T, pub x: T }", "the fields"),
+    (41, "place", "pub x: T, pub y: T }", "pub x: T, pub y: f32 }", "the fields"),
+    (41, "place", "Self { x, y }", "Self { x: y, y: x }", "the texts of `new`"),
+    (41, "place", "impl<T> Spot<T> {", "impl<T: Copy> Spot<T> {", "there must be one"),
+    (41, "place", "use core::ops::Neg;", "use core::ops::Neg; use core::primitive::f32 as f64;", "another meaning to `f64`"),
+    (41, "closed", "Spot::new(a.y, a.x)", "Spot::turned(a)", "the bodies"),
+    (41, "closed", "fn spot(a: Spot)", "fn spot(a: Spot<f32>)", "the types of the parameters"),
+    (41, "closed", "use crate::place::{Side, Spot};", "use crate::place::{Side, Side as Spot};", "imports"),
+    (41, "lib", "Spot { x, y }", "Spot { x, y: x }", "the texts of `new`"),
+    (42, "closed", "core::iter::from_fn", "core::array::from_fn", "the bodies"),
+    (42, "lib", "iter::from_fn", "Iter::from_fn", "the bodies"),
+    (42, "lib", "use core::iter;", "use core::array as iter;", "the bodies"),
+    (43, "closed", "a == 1. {", "a == 1 {", "the bodies"),
+    (43, "closed", "a == 1. {", "a == 2. {", "the bodies"),
+    (43, "closed", "a == 1. {", "a == 1.e {", "the bodies"),
+    (44, "closed", "pub fn far", "pub fn more(&self) {} pub fn far", "`left_out`"),
+    (44, "closed", "fn small", "fn large() {} fn small", "`left_out`"),
+    (44, "closed", "pub struct Far(f64);", "pub struct Near(f64); pub struct Far(f64);", "`left_out`"),
+    (44, "closed", "pub struct Far(f64);", "pub type Near = f64; pub struct Far(f64);", "`left_out`"),
+    (44, "closed", "pub fn far", "pub fn max(self) -> f64 { 0.0 } pub fn far", "which no unit compares"),
+)
+
 
 def examples():
-    """The texts of [`EXAMPLE`] agree, also after each change of [`FINE`], and not after one of [`WRONG`]."""
+    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 44", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
+
+
+def example(rules, unit, fine, wrong):
+    """The texts of `unit` agree, also after each change of `fine`, and not after one of `wrong`."""
     global LINKED, ENUMS, STRUCTS
     before = LINKED, ENUMS, STRUCTS
-    LINKED, ENUMS, STRUCTS = LINKED | linked([EXAMPLE]), ENUMS | linked_enums([EXAMPLE]), STRUCTS | {n for _, n in EXAMPLE.structs}
-    ALL.append(EXAMPLE)
+    LINKED, ENUMS, STRUCTS = LINKED | linked([unit]), ENUMS | linked_enums([unit]), STRUCTS | {n for _, n in unit.structs}
+    ALL.append(unit)
     bad = []
 
     def result(rule, file, *pairs):
-        text = EXAMPLE.text[file]
+        text = unit.text[file]
         for old, new in pairs:
             if text.count(old) != 1:
                 bad.append(f"rule {rule}: `{old}` is in the example {text.count(old)} times")
             text = text.replace(old, new)
         try:
-            compare(EXAMPLE.changed(file, text))
+            compare(unit.changed(file, text))
         except Differs as e:
             return str(e)
         return ""
 
     try:
-        for rule, file, *pairs in ((0, "lib"), *FINE):
+        for rule, file, *pairs in ((0, "lib"), *fine):
             why = result(rule, file, *pairs)
             if why:
                 bad.append(f"rule {rule}: refused, with {pairs}: {why}")
-        for rule, file, old, new, reason in WRONG:
+        for rule, file, old, new, reason in wrong:
             why = result(rule, file, (old, new))
             if reason not in why:
                 bad.append(f"rule {rule}: `{old}` -> `{new}`: {'refused for another reason: ' + why if why else 'NOT refused'}")
     finally:
         ALL.pop()
         LINKED, ENUMS, STRUCTS = before
-    print(f"self-test of the rules 22 to 34: {1 + len(FINE)} texts that must pass, {len(WRONG)} that must not, {len(bad)} errors")
+    print(f"self-test of the rules {rules}: {1 + len(fine)} texts that must pass, {len(wrong)} that must not, {len(bad)} errors")
     for x in bad:
         print(f"  {x}")
     return not bad
