@@ -1,0 +1,381 @@
+//! Rounded intervals and the ring trait: the parts of `crates/scx-num/src/interval.rs` and
+//! `crates/scx-num/src/ring.rs` that the Krawczyk test needs, with proofs that no true value is lost.
+//!
+//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/` says what an interval holds and what each function promises.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use core::ops::{Add, Mul, Sub};
+
+use fmath_dd::two_prod;
+
+ghost { from reals.Dedekind use ℝ };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+
+#[total]
+#[inline]
+pub fn cmin(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.cmin a b }
+{
+    if b < a { b } else { a }
+}
+
+#[total]
+#[inline]
+pub fn cmax(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.cmax a b }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+#[inline]
+pub fn round_down(x: Real) -> Real
+    ensures { specs.Below x result }
+{
+    x - widening(x)
+}
+
+#[total]
+#[inline]
+pub fn round_up(x: Real) -> Real
+    ensures { specs.Above x result }
+    ensures sign { specs.NotNegative x → specs.NotNegative result }
+{
+    x + widening(x)
+}
+
+const WIDEN_REL: Real = 2.3e-16;
+const WIDEN_ABS: Real = 1.0e-300;
+const WIDEN_TINY: Real = 9.0e-293;
+
+#[total]
+#[inline]
+fn widening(x: Real) -> Real
+    ensures { specs.Widens x result }
+{
+    let a = x.abs();
+    if a > ZERO && a < WIDEN_TINY {
+        widening_scaled(a)
+    } else {
+        a * WIDEN_REL + WIDEN_ABS
+    }
+}
+
+const fn pow2(n: i64) -> Real {
+    MaybeNan::new(f64::from_bits(((1023 + n) as u64) << 52))
+}
+
+const TWO_600: Real = pow2(600);
+const TWO_300: Real = pow2(300);
+const TWO_474: Real = pow2(474);
+const TWO_M474: Real = pow2(-474);
+const TWO_M600: Real = pow2(-600);
+const WIDEN_REL_S: Real = WIDEN_REL * pow2(474);
+const WIDEN_ABS_S: Real = WIDEN_ABS * TWO_600;
+const TWO_52: Real = pow2(52);
+
+/// `n` is within 1 of `p`, and a whole number from 0 up, for `p` from 0 to `2^52`.
+#[total]
+#[inline]
+fn integer_of(p: Real, x: Real, y: Real) -> Real
+    ensures { specs.WholeNear p result }
+{
+    let n = (p + TWO_52) - TWO_52;
+    if (p - n).abs() == HALF {
+        tie_of(p, n, x, y)
+    } else {
+        n
+    }
+}
+
+#[total]
+#[cold]
+#[inline(never)]
+fn tie_of(p: Real, n: Real, x: Real, y: Real) -> Real
+    ensures { specs.TieOf p n result }
+{
+    let (_, e) = two_prod(x, y);
+    if e > ZERO {
+        p + HALF
+    } else if e < ZERO {
+        p - HALF
+    } else {
+        n
+    }
+}
+
+#[total]
+#[inline]
+fn widening_scaled(a: Real) -> Real
+    requires { specs.IsTiny a }
+    ensures { specs.Widens a result }
+{
+    let x = a * TWO_600;
+    let n = integer_of(x * WIDEN_REL_S, x, WIDEN_REL_S);
+    (WIDEN_ABS_S + n * TWO_M474) * TWO_M600
+}
+
+#[total]
+#[inline]
+fn product(a: Real, b: Real) -> Real
+    ensures { specs.Near a b result }
+{
+    let (ba, bb) = (a.to_bits(), b.to_bits());
+    let (ea, eb) = ((ba >> 52) & 0x7ff, (bb >> 52) & 0x7ff);
+    if !(970 <= ea + eb && ea + eb < 1024) || ea == 0 || eb == 0 {
+        return a * b;
+    }
+    product_subnormal(a, b).unwrap_or(a * b)
+}
+
+#[total]
+#[cold]
+#[inline(never)]
+fn product_subnormal(a: Real, b: Real) -> Option<Real>
+    requires { specs.IsLow a b }
+    ensures { elim result [ Some r ↦ specs.Near a b r | None ↦ Unit {0} ] }
+{
+    let (x, y) = (a.abs() * TWO_300, b.abs() * TWO_300);
+    let units = (x * y) * TWO_474;
+    if units >= TWO_52 {
+        return None;
+    }
+    let n: u64 = FloatCast::cast(integer_of(units, x, y));
+    let sign = (a.to_bits() ^ b.to_bits()) & (1 << 63);
+    Some(MaybeNan::new(f64::from_bits(sign | n)))
+}
+
+const LEAST_ORDINARY: u64 = ((1023 - 480) as u64) << 52;
+const MOST_ORDINARY: u64 = ((1023 + 480) as u64) << 52;
+
+#[derive(Clone, Copy)]
+pub struct Ivl {
+    pub lo: Real,
+    pub hi: Real,
+}
+
+impl From<Real> for Ivl {
+    ghost from_gives = { λ d result. (result.lo ≡ d) × (result.hi ≡ d) };
+
+    #[total]
+    #[inline]
+    fn from(d: Real) -> Self {
+        Self { lo: d, hi: d }
+    }
+}
+
+impl Ivl {
+    #[total]
+    pub const fn new(lo: Real, hi: Real) -> Self
+        ensures { (result.lo ≡ lo) × (result.hi ≡ hi) }
+    {
+        Self { lo, hi }
+    }
+
+    #[total]
+    pub const fn whole() -> Self
+        ensures { specs.Whole result }
+    {
+        Self::new(NEG_INFINITY, INFINITY)
+    }
+
+    #[total]
+    #[inline]
+    pub fn checked(a: Real, b: Real) -> Self
+        ensures { specs.Below a result.lo × specs.Above b result.hi }
+    {
+        if a.is_nan() || b.is_nan() {
+            Self::whole()
+        } else {
+            Self::new(round_down(a), round_up(b))
+        }
+    }
+
+    #[total]
+    pub fn mag(self) -> Real
+        ensures { specs.Magnitude self result }
+        ensures sign { specs.NotNegative result }
+    {
+        cmax(self.lo.abs(), self.hi.abs())
+    }
+}
+
+impl Add for Ivl {
+    type Output = Self;
+
+    ghost gives = { specs.AddsQ };
+
+    #[total]
+    #[inline]
+    fn add(self, b: Self) -> Self {
+        Self::checked(self.lo + b.lo, self.hi + b.hi)
+    }
+}
+
+impl Sub for Ivl {
+    type Output = Self;
+
+    ghost gives = { specs.SubsQ };
+
+    #[total]
+    #[inline]
+    fn sub(self, b: Self) -> Self {
+        Self::checked(self.lo - b.hi, self.hi - b.lo)
+    }
+}
+
+impl Mul for Ivl {
+    type Output = Self;
+
+    ghost gives = { specs.Multiplies };
+
+    #[total]
+    #[inline]
+    fn mul(self, b: Self) -> Self {
+        let ordinary = |x: Real| {
+            let bits = x.abs().to_bits();
+            LEAST_ORDINARY <= bits && bits < MOST_ORDINARY
+        };
+        if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
+            let (p, q) = (self.lo * b.lo, self.lo * b.hi);
+            let (r, s) = (self.hi * b.lo, self.hi * b.hi);
+            let lo = cmin(cmin(p, q), cmin(r, s));
+            let hi = cmax(cmax(p, q), cmax(r, s));
+            return Self::new(
+                lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
+                hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
+            );
+        }
+        if b.lo == b.hi {
+            return point_times(self, b.lo);
+        }
+        if self.lo == self.hi {
+            return point_times(b, self.lo);
+        }
+        self.general_product(b)
+    }
+}
+
+impl Ivl {
+    #[total]
+    #[inline]
+    fn general_product(self, b: Self) -> Self
+        ensures { specs.MulsQ self b result }
+        ensures nothing { specs.NotFinite self.lo → specs.NotFinite self.hi → specs.Whole result }
+    {
+        self.signed_product(b)
+            .unwrap_or_else(|| self.four_products(b))
+    }
+
+    #[total]
+    #[cold]
+    #[inline(never)]
+    fn four_products(self, b: Self) -> Self
+        ensures { specs.MulsQ self b result }
+        ensures nothing { specs.NotFinite self.lo → specs.NotFinite self.hi → specs.Whole result }
+    {
+        let p0 = product(self.lo, b.lo);
+        let rest = [
+            product(self.lo, b.hi),
+            product(self.hi, b.lo),
+            product(self.hi, b.hi),
+        ];
+        let mut lo = p0;
+        let mut hi = p0;
+        for pi in rest {
+            if pi.is_nan() {
+                return Self::whole();
+            }
+            lo = cmin(lo, pi);
+            hi = cmax(hi, pi);
+        }
+        Self::checked(lo, hi)
+    }
+
+    #[total]
+    #[inline]
+    fn signed_product(self, b: Self) -> Option<Self>
+        ensures { elim result [ Some r ↦ specs.MulsQ self b r × specs.IsFinite self.lo | None ↦ Unit {0} ] }
+    {
+        let a = self;
+        let finite = a.lo > NEG_INFINITY
+            && a.hi < INFINITY
+            && b.lo > NEG_INFINITY
+            && b.hi < INFINITY;
+        if !(finite && a.lo <= a.hi && b.lo <= b.hi) {
+            return None;
+        }
+        let (lo, hi) = if a.lo >= ZERO {
+            if b.lo >= ZERO {
+                (product(a.lo, b.lo), product(a.hi, b.hi))
+            } else if b.hi <= ZERO {
+                (product(a.hi, b.lo), product(a.lo, b.hi))
+            } else {
+                (product(a.hi, b.lo), product(a.hi, b.hi))
+            }
+        } else if a.hi <= ZERO {
+            if b.lo >= ZERO {
+                (product(a.lo, b.hi), product(a.hi, b.lo))
+            } else if b.hi <= ZERO {
+                (product(a.hi, b.hi), product(a.lo, b.lo))
+            } else {
+                (product(a.lo, b.hi), product(a.lo, b.lo))
+            }
+        } else if b.lo >= ZERO {
+            (product(a.lo, b.hi), product(a.hi, b.hi))
+        } else if b.hi <= ZERO {
+            (product(a.hi, b.lo), product(a.lo, b.lo))
+        } else {
+            (
+                cmin(product(a.lo, b.hi), product(a.hi, b.lo)),
+                cmax(product(a.lo, b.lo), product(a.hi, b.hi)),
+            )
+        };
+        Some(Self::checked(lo, hi))
+    }
+}
+
+#[total]
+#[inline]
+fn point_times(x: Ivl, c: Real) -> Ivl
+    ensures { specs.PointTimes x c result }
+{
+    let (p0, p1) = (product(x.lo, c), product(x.hi, c));
+    if p0.is_nan() || p1.is_nan() {
+        return Ivl::whole();
+    }
+    Ivl::new(round_down(cmin(p0, p1)), round_up(cmax(p0, p1)))
+}
+
+pub trait Ring: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> {
+    /// It holds this real number.
+    ghost holds: { Self → ℝ → Type 0 };
+    ghost adds: { specs.AddsR Self-Add.gives holds };
+    ghost subs: { specs.SubsR Self-Sub.gives holds };
+    ghost muls: { specs.MulsR Self-Mul.gives holds };
+
+    fn lift(d: Real) -> Self
+        ensures { specs.Lifts holds d result };
+}
+
+impl Ring for Ivl {
+    ghost holds = { specs.Holds };
+    ghost adds = { specs.adds };
+    ghost subs = { specs.subs };
+    ghost muls = { specs.muls };
+
+    #[total]
+    fn lift(d: Real) -> Self {
+        Ivl::from(d)
+    }
+}

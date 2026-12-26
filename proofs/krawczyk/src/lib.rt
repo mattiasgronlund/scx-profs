@@ -1,0 +1,452 @@
+//! The Krawczyk test of `crates/scx-algo/src/krawczyk.rs`: a box that passes holds exactly one zero
+//! of the function that the closures enclose.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `krawczyk_real` has the mathematics, without floats.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+
+use interval::{Ivl, Ring, cmax, round_up};
+
+ghost { from reals.Dedekind use ℝ };
+
+type Real = MaybeNan<f64>;
+
+const ZERO_R: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const GROW: Real = 1.5;
+const LEAST_PART: Real = 1e-12;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+const ZERO: Ivl = Ivl::new(ZERO_R, ZERO_R);
+
+pub trait KNumber: Ring {
+    ghost scaled_gives: { specs.Scaling Self };
+    ghost scales: { specs.ScalesR scaled_gives Self-Ring.holds };
+    ghost hull_gives: { specs.Hulling Self };
+    ghost hulls: { specs.Hulls hull_gives Self-Ring.holds };
+
+    fn scaled(self, y: Real) -> Self
+        ensures { scaled_gives self y result };
+
+    fn hull(self) -> Ivl
+        ensures { hull_gives self result };
+}
+
+impl KNumber for Ivl {
+    ghost scaled_gives = { specs.ScalesQ };
+    ghost scales = { specs.scales };
+    ghost hull_gives = { specs.IsHull };
+    ghost hulls = { specs.hulls };
+
+    #[total]
+    fn scaled(self, y: Real) -> Self {
+        Ivl::from(y) * self
+    }
+
+    #[total]
+    fn hull(self) -> Ivl {
+        self
+    }
+}
+
+pub fn contraction<level l, T: KNumber, const N: usize>(
+    y: &[[Real; N]; N],
+    jac: &[[T; N]; N],
+) -> ([[T; N]; N], Real)
+where l >= 1, logic l,
+    ensures { specs.Contracted T-Ring.holds N y.now jac.now result.0 }
+    ensures within { specs.RowsWithin T-Ring.holds N result.0 result.1 }
+{
+    let mut cm = [[T::lift(ZERO_R); N]; N];
+    let mut q = ZERO_R;
+    for (i, (yi, ci)) in y.iter().zip(cm.iter_mut()).enumerate() {
+        let mut row = ZERO_R;
+        for (j, cij) in ci.iter_mut().enumerate() {
+            let mut c = T::lift(if i == j { ONE } else { ZERO_R });
+            for (&yik, jk) in yi.iter().zip(jac) {
+                let jkj = jk.get(j).copied().unwrap_or_else(|| T::lift(ZERO_R));
+                c = c - jkj.scaled(yik);
+            }
+            *cij = c;
+            row = round_up(row + mag_or_nan(c.hull()));
+        }
+        q = worst(q, row);
+    }
+    (cm, q)
+}
+
+fn mag_or_nan(x: Ivl) -> Real
+    ensures { specs.SizeOf x result }
+{
+    if x.lo.is_nan() || x.hi.is_nan() {
+        NAN
+    } else {
+        x.mag()
+    }
+}
+
+fn worst(q: Real, row: Real) -> Real
+    ensures { specs.Worst q row result }
+{
+    if q.is_nan() || row.is_nan() {
+        NAN
+    } else {
+        cmax(q, row)
+    }
+}
+
+pub fn start_minus_y<level l, T: KNumber, const N: usize>(
+    start: [T; N],
+    y: &[[Real; N]; N],
+    g: &[T; N],
+) -> [T; N]
+where l >= 1, logic l,
+    ensures { specs.LessTimes T-Ring.holds N start y.now g.now result }
+{
+    let mut out = start;
+    for (o, yi) in out.iter_mut().zip(y) {
+        for (&yij, &gj) in yi.iter().zip(g) {
+            *o = *o - gj.scaled(yij);
+        }
+    }
+    out
+}
+
+pub fn plus_c_times<level l, T: Ring, const N: usize>(
+    start: [T; N],
+    c: &[[T; N]; N],
+    delta: &[T; N],
+) -> [T; N]
+where l >= 1, logic l,
+    ensures { specs.PlusTimes T-Ring.holds N start c.now delta.now result }
+{
+    let mut out = start;
+    for (o, ci) in out.iter_mut().zip(c) {
+        for (&cij, &dj) in ci.iter().zip(delta) {
+            *o = *o + cij * dj;
+        }
+    }
+    out
+}
+
+pub fn k_operator<level l, const N: usize>(
+    mid: &[Real; N],
+    y: &[[Real; N]; N],
+    g: &[Ivl; N],
+    c: &[[Ivl; N]; N],
+    x: &[Ivl; N],
+) -> [Ivl; N]
+where l >= 1, logic l,
+    ensures { specs.Operator N mid.now y.now g.now c.now x.now result }
+{
+    let mut delta = *x;
+    for (dj, &mj) in delta.iter_mut().zip(mid) {
+        *dj = *dj - Ivl::from(mj);
+    }
+    plus_c_times(start_minus_y(mid.map(Ivl::from), y, g), c, &delta)
+}
+
+pub const KRAWCZYK_STEPS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub struct ProvedRoot<const N: usize> {
+    pub root: [Ivl; N],
+    pub region: [Ivl; N],
+}
+
+#[derive(Drop)]
+struct Enclosure<J, R> {
+    natural: J,
+    refine: R,
+}
+
+#[derive(Drop)]
+enum Attempt<const N: usize> {
+    Proved(ProvedRoot<N>),
+    Ended,
+    Out { k: [Ivl; N], y: [Ivl; N] },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Growth {
+    Every,
+    Out,
+}
+
+pub fn krawczyk<level l, E, V, J, const N: usize>(
+    mid: [Real; N],
+    c: [[Real; N]; N],
+    value: V,
+    jacobian: J,
+) -> Result<Option<[Ivl; N]>, E>
+where
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E> + Drop + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Drop + Unconditional,
+    l >= 1,
+    logic l,
+    ensures {
+        (system : specs.Points → specs.Points)
+        → ((s t : V) (y v : _) → V-FnMut.post s y (Ok (Some v)) t → specs.Encloses system y v)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → elim result [ Ok (Some root) ↦ (region : _) × specs.OneRoot N system root region | _ ↦ Unit {1} ]
+    }
+{
+    Ok(krawczyk_region(mid, c, value, jacobian)?.map(|r| r.root))
+}
+
+pub fn krawczyk_region<level l, E, V, J, const N: usize>(
+    mid: [Real; N],
+    c: [[Real; N]; N],
+    value: V,
+    jacobian: J,
+) -> Result<Option<ProvedRoot<N>>, E>
+where
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E> + Drop + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Drop + Unconditional,
+    l >= 1,
+    logic l,
+    ensures {
+        (system : specs.Points → specs.Points)
+        → ((s t : V) (y v : _) → V-FnMut.post s y (Ok (Some v)) t → specs.Encloses system y v)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
+    }
+{
+    krawczyk_region_refined(mid, c, value, jacobian, |_, _| false)
+}
+
+pub fn krawczyk_region_refined<level l, E, V, J, R, const N: usize>(
+    mid: [Real; N],
+    c: [[Real; N]; N],
+    mut value: V,
+    jacobian: J,
+    refine: R,
+) -> Result<Option<ProvedRoot<N>>, E>
+where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool + Drop + Unconditional,
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E> + Drop + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Drop + Unconditional,
+    l >= 1,
+    logic l,
+    ensures {
+        (system : specs.Points → specs.Points)
+        → ((s t : V) (y v : _) → V-FnMut.post s y (Ok (Some v)) t → specs.Encloses system y v)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → ((s t : R) (y : _) (j : _) → R-FnMut.post s (y, j) true t → specs.Refines N system y j.old j.new)
+        → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
+    }
+{
+    let mut jacobian = Enclosure {
+        natural: jacobian,
+        refine,
+    };
+    let Some(f) = value(mid.map(Ivl::from))? else {
+        return Ok(None);
+    };
+    let first = first_radius(&mid, &c, &f);
+    let (k, y) = match attempt(&mid, &c, &f, first, &mut jacobian)? {
+        Attempt::Proved(p) => return Ok(Some(p)),
+        Attempt::Ended => return Ok(None),
+        Attempt::Out { k, y } => (k, y),
+    };
+    let rest = KRAWCZYK_STEPS - 1;
+    for growth in [Growth::Every, Growth::Out] {
+        let radius = grown(&mid, first, &k, &y, growth);
+        match inflate(&mid, &c, &f, radius, growth, rest, &mut jacobian)? {
+            Some(Attempt::Proved(p)) => return Ok(Some(p)),
+            Some(Attempt::Ended) => return Ok(None),
+            Some(Attempt::Out { .. }) | None => {}
+        }
+    }
+    Ok(None)
+}
+
+fn first_radius<const N: usize>(mid: &[Real; N], c: &[[Real; N]; N], f: &[Ivl; N]) -> [Real; N]
+    ensures { specs.AllNotNegative result }
+{
+    let times = |row: &[Real; N], x: &[Ivl; N]| {
+        row.iter()
+            .zip(x)
+            .fold(Ivl::from(ZERO_R), |s, (&r, &v)| s + Ivl::from(r) * v)
+    };
+    let cf: [Ivl; N] = c.map(|row| times(&row, f));
+    let mut first = cf.map(|x| TWO * x.mag());
+    for (r, m) in first.iter_mut().zip(mid) {
+        *r = round_up(*r + LEAST_PART * (ONE + m.abs()));
+    }
+    first
+}
+
+pub fn krawczyk_by_component<level l, E, V, J, const N: usize>(
+    mid: [Real; N],
+    c: [[Real; N]; N],
+    mut value: V,
+    jacobian: J,
+    steps: usize,
+) -> Result<Option<ProvedRoot<N>>, E>
+where
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E> + Drop + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Drop + Unconditional,
+    l >= 1,
+    logic l,
+    ensures {
+        (system : specs.Points → specs.Points)
+        → ((s t : V) (y v : _) → V-FnMut.post s y (Ok (Some v)) t → specs.Encloses system y v)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
+    }
+{
+    let Some(f) = value(mid.map(Ivl::from))? else {
+        return Ok(None);
+    };
+    let first = first_radius(&mid, &c, &f);
+    let mut jacobian = Enclosure {
+        natural: jacobian,
+        refine: |_: [Ivl; N], _: &mut [[Ivl; N]; N]| false,
+    };
+    Ok(
+        match inflate(&mid, &c, &f, first, Growth::Out, steps, &mut jacobian)? {
+            Some(Attempt::Proved(p)) => Some(p),
+            Some(Attempt::Ended | Attempt::Out { .. }) | None => None,
+        },
+    )
+}
+
+fn attempt<level l, E, J, R, const N: usize>(
+    mid: &[Real; N],
+    c: &[[Real; N]; N],
+    f: &[Ivl; N],
+    radius: [Real; N],
+    jacobian: &mut Enclosure<J, R>,
+) -> Result<Attempt<N>, E>
+where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Unconditional,
+    l >= 1,
+    logic l,
+    requires radii { specs.AllNotNegative radius }
+    ensures {
+        (system : specs.Points → specs.Points)
+        → (specs.AtCentre system mid.now f.now)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → ((s t : R) (y : _) (j : _) → R-FnMut.post s (y, j) true t → specs.Refines N system y j.old j.new)
+        → elim result [ Ok (types.Proved p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
+    }
+{
+    let mut y = mid.map(Ivl::from);
+    for ((yi, &m), &r) in y.iter_mut().zip(mid).zip(&radius) {
+        if !r.is_finite() {
+            return Ok(Attempt::Ended);
+        }
+        *yi = Ivl::new(m - r, m + r);
+    }
+    let Some(mut j) = (jacobian.natural)(y)? else {
+        return Ok(Attempt::Ended);
+    };
+    let image = |j: &[[Ivl; N]; N]| {
+        let rows: [[Ivl; N]; N] = core::array::from_fn(|r| {
+            core::array::from_fn(|col| j.get(col).and_then(|cl| cl.get(r)).copied().unwrap_or(ZERO))
+        });
+        let (cm, _) = contraction(c, &rows);
+        k_operator(mid, c, f, &cm, &y)
+    };
+    let inside = |k: &[Ivl; N]| k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi);
+    let mut k = image(&j);
+    if !inside(&k) {
+        if !(jacobian.refine)(y, &mut j) {
+            return Ok(Attempt::Out { k, y });
+        }
+        k = image(&j);
+        if !inside(&k) {
+            return Ok(Attempt::Out { k, y });
+        }
+    }
+    let mut out = k;
+    for (o, b) in out.iter_mut().zip(&y) {
+        *o = Ivl::new(o.lo.max(b.lo), o.hi.min(b.hi));
+    }
+    Ok(Attempt::Proved(ProvedRoot {
+        root: out,
+        region: y,
+    }))
+}
+
+fn grown<const N: usize>(
+    mid: &[Real; N],
+    mut radius: [Real; N],
+    k: &[Ivl; N],
+    y: &[Ivl; N],
+    growth: Growth,
+) -> [Real; N]
+    requires { specs.AllNotNegative radius }
+    ensures { specs.AllNotNegative result }
+{
+    for (((r, ki), yi), &m) in radius.iter_mut().zip(k).zip(y).zip(mid) {
+        if growth == Growth::Out && ki.lo > yi.lo && ki.hi < yi.hi {
+            continue;
+        }
+        let reach = (ki.lo - m).abs().max((ki.hi - m).abs());
+        *r = round_up(GROW * reach.max(*r) + LEAST_PART * (ONE + m.abs()));
+    }
+    radius
+}
+
+fn inflate<level l, E, J, R, const N: usize>(
+    mid: &[Real; N],
+    c: &[[Real; N]; N],
+    f: &[Ivl; N],
+    mut radius: [Real; N],
+    growth: Growth,
+    steps: usize,
+    jacobian: &mut Enclosure<J, R>,
+) -> Result<Option<Attempt<N>>, E>
+where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool + Unconditional,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E> + Unconditional,
+    l >= 1,
+    logic l,
+    requires radii { specs.AllNotNegative radius }
+    ensures {
+        (system : specs.Points → specs.Points)
+        → (specs.AtCentre system mid.now f.now)
+        → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+        → ((s t : R) (y : _) (j : _) → R-FnMut.post s (y, j) true t → specs.Refines N system y j.old j.new)
+        → elim result [ Ok (Some (types.Proved p)) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
+    }
+{
+    let mut last = None;
+    for _ in 0..steps {
+        match attempt(mid, c, f, radius, jacobian)? {
+            Attempt::Out { k, y } => {
+                radius = grown(mid, radius, &k, &y, growth);
+                last = Some(Attempt::Out { k, y });
+            }
+            done => return Ok(Some(done)),
+        }
+    }
+    Ok(last)
+}
