@@ -847,6 +847,23 @@ TAN_PART = dataclasses.replace(
     ),
 )
 
+# `sind`, `cosd` and `sincosd`, for the SCX change that brings their fast paths after those of `sin`, `cos` and
+# `sin_cos`. It covers these three too: they use the same functions.
+DEGREES_PART = dataclasses.replace(
+    TRIG,
+    name="degrees_part",
+    functions={(f, n): r for (f, n), r in TRIG.functions.items() if n not in ("quotient", "tan")},
+    imports={"wave": {n: p for n, p in TRIG.imports["wave"].items() if n != "tan_rare"}},
+    fixed={k: t for k, t in TRIG.fixed.items() if k != ("mod", "tan")},
+    not_proved=(
+        *TRIG_PART.not_proved,
+        "`sind_rare`, `cosd_rare` and `sincosd_rare` of this version, with both double-double phases:"
+        " `fmath_degrees_rare` proves a later text of them",
+        "`accurate::sin_quadrant_deg` of this version, the last phase: `fmath_trig_last` proves a later text of it",
+    ),
+    part=True,
+)
+
 TRIG_RARE = Unit(
     name="trig_rare",
     rust={"trig": f"{FMATH}/trig.rs", "tables": f"{FMATH}/tables.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1357,4 +1374,5 @@ PARTS = {
     "hypot": (HYPOT_PART,),
     "powi": (POWI_PART,),
     "tan": (TAN_PART,),
+    "degrees": (DEGREES_PART,),
 }
