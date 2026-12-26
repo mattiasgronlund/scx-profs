@@ -69,7 +69,8 @@ The rules 22 to 44 are only for the units with `generic` in `units.py`. There, r
     `closures`, so no type is without a check. Only an integer literal, `?` and the functions of `GUESSED` can take a type
     from `R`: `E` cannot have them, but it can be `Some(..)` with a `?`. If Rust gives no type for the parameters, then
     each one is `Real` in Rattle, and the closure gives it to a function of Rust that takes an `f64`.
-    In the two texts, `let f = |..| E;` is `let f = |..| { E };`.
+    In the two texts, `let f = |..| E;` is `let f = |..| { E };`. Also `x.then_with(|| -> Ordering ensures { .. } { E })` is
+    `x.then_with(|| { E })`: the function `then_with` gives that type to the result.
 36. `let n: i64 = FloatCast::cast(w);` is `let n = w as i64;`, where `w` is `x * y` for two parameters of the type `Real`.
     `<i64 as FloatCast<Real>>::cast(n)` is `n as f64` for that `n`. The body binds `n` and `w` one time. The first cast
     goes to the nearest `i64` when the value is outside, and a NaN gives 0. The second one rounds to nearest, ties to even.
@@ -1440,8 +1441,9 @@ class Generic:
 
     def stated(self, ts, i):  # rule 35
         """`let f = |..| -> R requires { .. } ensures { .. } { E }` is `let f = |..| { E }`. `heads` gets `f = |..| -> R`."""
-        j = closure(ts, i)
-        if not j or ts_at(ts, j) != P["->"]:
+        given = starts(ts, i, ".then_with(||")  # The type of the result is the one in the signature of `then_with`.
+        j = i + 4 if given else closure(ts, i)
+        if not j or ts_at(ts, j) != P["->"] or given and ts_at(ts, j + 1) != word("Ordering"):
             return None
         k = find(ts, (*CONTRACT, P["{"]), j)
         self.heads.append(ts[i + 1 : k])
@@ -1451,7 +1453,7 @@ class Generic:
                 raise Differs(f"a contract of a closure of `{self.name}` is not understood: {show(ts[k:k + 6])}")
             k = end(ts, clause)
         m = end(ts, k) if ts[k] == P["{"] else k
-        if m == k or ts_at(ts, m) != P[";"]:
+        if m == k or ts_at(ts, m) != P[")" if given else ";"]:
             raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[i:j + 1])}")
         body = ts[k + 1 : m - 1]
         guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED]
@@ -1908,7 +1910,8 @@ def only_rattle(unit, file, name, text, used):  # rule 29
         if x.odd or x.kind == "fn" and not x.total:
             raise Differs(f"`{x.name}` is not `#[total]`, or has an attribute that no rule covers")
         ts += Generic(x, True).plain() if x.kind in ("fn", "signature") else x.ts
-    equal("the text must be the one in `units.py`", generic_text(unit, file, [*ts, P["}"]], used), values(unit, file, toks(text), set()))
+    ts = [word("f64") if t == word("Real") else t for t in [*ts, P["}"]]]  # The rest of rule 1 is not for this text.
+    equal("the text must be the one in `units.py`", values(unit, file, ts, used), values(unit, file, toks(text), set()))
 
 
 def left_out(unit, file):
@@ -2180,7 +2183,7 @@ def changes(unit, used):
     """Each compared token in turn: taken out, and put in another form."""
     places = [(f, "fn", n) for (_, n), f in unit.functions.items()]
     places += [(f, "fn", n) for f, n in (*unit.functions, *unit.fixed)]
-    if ("lib", "two_prod") in unit.functions:
+    if unit.functions.get(("lib", "two_prod")) == "eft":
         places.append(("eft", "fn", "two_prod_fma"))
     places += [(f, "const", n) for f, n in sorted(used)]
     places += [(f, "const", n) for f in unit.table_files for n in unit.tables]
@@ -2237,7 +2240,7 @@ def changes(unit, used):
             kind_, value = ts[i][:2]
             new = [""]
             if kind_ == "id":
-                new.append("other")
+                new.append("other" if value != "other" else "another")
             elif kind_ == "i":
                 new.append(str(value + 1))
             elif kind_ == "k":

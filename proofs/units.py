@@ -1601,7 +1601,6 @@ PREDICATES = Unit(
     },
     plain={"vector2d": "crates/scx-num/src/vector2d.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
     defaults={("lib", "Point2"): ("vector2d", ()), ("lib", "Point3"): ("vector3d", ())},
-    left_out={"predicates": ("fn orient2d_perturbed",)},
     complete=("predicates",),
     closures={
         ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
@@ -1670,6 +1669,7 @@ EXACT_SIGNS = Unit(
     rattle={"lib": "proofs/exact_signs/src/lib.rt"},
     functions={
         ("lib", "orient2d"): "predicates",
+        ("lib", "orient2d_perturbed"): "predicates",
         ("lib", "orient2d_exact"): "predicates",
         ("lib", "incircle"): "predicates",
         ("lib", "incircle_exact"): "predicates",
@@ -1700,8 +1700,20 @@ EXACT_SIGNS = Unit(
     },
     plain={"vector3d": "crates/scx-num/src/vector3d.rs"},
     defaults={("lib", "Vec3"): ("vector3d", ("new",))},
-    rattle_only=KRAWCZYK.rattle_only,
+    # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
+    # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
+    # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy"
+        " { fn is_finite(self) -> bool; fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    not_proved=("`orient2d_perturbed` when an input is a NaN: its contract does not permit one, and `total_cmp` can differ",),
     closures={
+        ("lib", "orient2d_perturbed"): ("then_with(|| -> Ordering",),
         ("lib", "incircle"): ("paired = |w: Real, x: Real, y: Real, z: Real| -> bool",),
         ("lib", "incircle_exact"): (
             "diff = |p: Point2| -> (X, X)",
