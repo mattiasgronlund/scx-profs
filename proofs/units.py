@@ -1327,4 +1327,12 @@ POWI_PART = dataclasses.replace(
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,), "hypot": (HYPOT_PART,), "powi": (POWI_PART,)}
+PARTS = {
+    "exp": (EXP_PART,),
+    "trig": (TRIG_PART,),
+    "atan": (ATAN_PART,),
+    "ln": (LN_PART,),
+    "exp2": (EXP2_PART,),
+    "hypot": (HYPOT_PART,),
+    "powi": (POWI_PART,),
+}

@@ -43,9 +43,24 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
        python3 proofs/compare.py --scx ../scx
 
-   For a checkout that has only the change to `exp`, add `--part exp`. The tag `exp-1` is the version for that change:
+   For a checkout that has only one of the changes, add `--part NAME`. For example, for the change to `exp`:
 
        python3 proofs/compare.py --part exp --scx ../scx
+
+   The SCX changes, and the tag of this repository for each:
+
+   | Functions | `--part` | Tag |
+   |---|---|---|
+   | `exp` | `exp` | `exp-1` |
+   | `sin`, `cos`, `sin_cos` | `trig` | `trig-1` |
+   | `atan`, `atan2` | `atan` | `atan-1` |
+   | `ln`, `log2`, `log10` | `ln` | `ln-1` |
+   | `exp2` (and `exp`) | `exp2` | `exp2-1` |
+   | `hypot` | `hypot` | `hypot-1` |
+   | `powi` | `powi` | `powi-1` |
+
+   These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
+   output of `--part` names them.
 
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:
