@@ -161,7 +161,7 @@ fn at_quarter(q: u64, zero: f64) -> f64 {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_sind(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter(j >> 6, ZERO.copysign(x));
@@ -183,7 +183,7 @@ fn fast_sind(x: f64) -> Option<f64> {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_cosd(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter((j >> 6) + 1, ZERO);
@@ -201,6 +201,9 @@ fn fast_cosd(x: f64) -> Option<f64> {
 /// The sine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn sind(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
     match fast_sind(x) {
         Some(sine) => sine,
         None => sind_rare(x),
@@ -210,6 +213,9 @@ pub(super) fn sind(x: f64) -> f64 {
 /// The cosine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn cosd(x: f64) -> f64 {
+    if x == 0.0 {
+        return ONE;
+    }
     match fast_cosd(x) {
         Some(cosine) => cosine,
         None => cosd_rare(x),
@@ -219,6 +225,9 @@ pub(super) fn cosd(x: f64) -> f64 {
 /// The two. The compiler joins the common part of the two calls.
 #[inline]
 pub(super) fn sincosd(x: f64) -> (f64, f64) {
+    if x == 0.0 {
+        return (x, ONE);
+    }
     match (fast_sind(x), fast_cosd(x)) {
         (Some(sine), Some(cosine)) => (sine, cosine),
         _ => sincosd_rare(x),

@@ -56,20 +56,25 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    | `atan`, `atan2` | `atan` | `atan-1` |
    | `ln`, `log2`, `log10` | `ln` | `ln-1` |
    | `exp2` (and `exp`) | `exp2` | `exp2-1` |
-   | `hypot` | `hypot` | `hypot-1` |
-   | `powi` | `powi` | `powi-1` |
+   | `hypot` | `hypot` | `hypot-2` |
+   | `powi` | `powi` | `powi-2` |
    | `tan` (and `sin`, `cos`, `sin_cos`) | `tan` | `tan-2` |
-   | `sind`, `cosd`, `sincosd` (and `sin`, `cos`, `sin_cos`) | `degrees` | `degrees-2` |
+   | `sind`, `cosd`, `sincosd` (and `sin`, `cos`, `sin_cos`) | `degrees` | `degrees-3` |
    | `asin`, `acos` (and `atan`, `atan2`) | `asin` | `asin-1` |
-   | `cbrt` (and `hypot`) | `cbrt` | `cbrt-1` |
-   | `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1` | `hyper` | `hyper-2` |
+   | `cbrt` (and `hypot`) | `cbrt` | `cbrt-2` |
+   | `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1` | `hyper` | `hyper-3` |
    | `ln_1p`, `log` (and `ln`, `log2`, `log10`) | `log1p` | `log1p-1` |
    | `asinh`, `acosh`, `atanh` (and `ln`, `log2`, `log10`) | `ahyper` | `ahyper-1` |
    | `powf` (and `exp`, `ln`, `log2`, `log10`) | `powf` | `powf-2` |
 
-   A tag that ends with `-2` replaces the one with `-1`: `sin`, `cos`, `sin_cos`, `tan` and `cosh` now return at once
-   for an argument below `2^-27` in size, and the proof covers this. `powf` returns 1 at once for `y = 0` and for
-   `x = 1`, also with a proof.
+   A higher number replaces a lower one. The new texts return at once, or go to the slow path at once, where the fast
+   path cannot give a result, and the proof covers this:
+
+   - `sin`, `cos`, `sin_cos`, `tan`, `sinh`, `cosh`, `sinh_cosh` and `tanh` return at once for an argument below
+     `2^-27` in size, and `exp_m1` for one below `2^-54`.
+   - `powf` returns 1 at once for `y = 0` and for `x = 1`.
+   - `sind`, `cosd` and `sincosd` return at once for 0.
+   - `hypot` returns at once for a side of 0.
 
    These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
    output of `--part` names them.

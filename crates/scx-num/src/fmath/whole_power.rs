@@ -70,7 +70,8 @@ pub(super) fn powi(x: f64, n: i32) -> f64 {
         return ONE / x;
     }
     let count = n.unsigned_abs();
-    if count <= LARGEST {
+    let a = x.abs();
+    if count <= LARGEST && LEAST <= a && a <= MOST {
         let (h, l) = power(x, count);
         let size = h.abs();
         if LEAST <= size && size <= MOST {

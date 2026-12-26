@@ -106,6 +106,9 @@ fn cbrt_rare(x: f64) -> f64 {
 /// `2^-90` and `2^300`, the longer sides that [`diagonal`] takes.
 const SHORTEST: f64 = f64::from_bits(0x3a50_0000_0000_0000);
 const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
+/// `2^-60`: a shorter side of at most this part of the longer one changes nothing. [`hypot_rare`]
+/// returns the longer side for it at once.
+const SLIGHT: f64 = f64::from_bits(0x3c30_0000_0000_0000);
 /// `2^600` and `2^-600`: times one of them, any other side has a square clear of overflow and
 /// of underflow.
 const UP: f64 = f64::from_bits(0x6570_0000_0000_0000);
@@ -140,11 +143,16 @@ fn diagonal(long: f64, short: f64) -> (f64, f64) {
 pub(super) fn hypot(x: f64, y: f64) -> f64 {
     let (a, b) = (x.abs(), y.abs());
     let (long, short) = if a > b { (a, b) } else { (b, a) };
-    // A NaN fails the range as `long`, and the rounding test as `short`.
+    // A NaN fails the range as `long`, and the test against `SLIGHT` as `short`.
     if SHORTEST <= long && long <= LONGEST {
-        let (h, l) = diagonal(long, short);
-        if h + l * CLEAR == h {
-            return h;
+        if short == 0.0 {
+            return long;
+        }
+        if long * SLIGHT < short {
+            let (h, l) = diagonal(long, short);
+            if h + l * CLEAR == h {
+                return h;
+            }
         }
     }
     hypot_rare(a, b)
