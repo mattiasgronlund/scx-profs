@@ -1,18 +1,32 @@
 -- The sizes of intervals, and the larger of two.
-from Rattle.interval.specs use IsFinite, Multiplies, ScalesQ, cmax
-from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ
+from Prim.Native.Nat use ◌^◌
+from Rattle.interval.specs use Above, IsFinite, Multiplies, ScalesQ, cmax
+from Rattle.interval.specs.Rounded use slack
+from Rattle.interval.specs.Holding use AtLeast, AtLeastQ, AtMost, AtMostQ, Holds
+from Rattle.interval.specs.Reals use from_above, high, low
 from Rattle.interval.types use Ivl
-from Rattle.krawczyk.specs.Contracts use Worst
-from RattleFloats.Ieee use Float, fin, inf, is_nan, lt, nan
+from Rattle.krawczyk.specs.Contracts use SizeOf, Worst
+from RattleFloats.Ieee use Float, add, binary64, fin, finite, inf, is_nan, lt, nan, round
 from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.FloatOps use Gives, add_made, round_gives
+from RattleFloats.Proofs.Rounding use fl_error_of_result
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat_mono, rat_nonneg
+use RattleFloats.Solve.Real as R
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use val
-from reals.Rational.Rat use ℚ, ◌<◌, ◌≤◌
-from reals.Rational.RatLaws use total, ℚ_algebra
-from reals.Solver.Order use ≤_of_≡
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as C
+from reals.Field.CompleteField use rat, 𝟘
+from reals.Field.Size use ≤_cases
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, neg, ℚ, 𝟘 as 𝟘Q, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg, neg-≤-abs, ≤-abs, ≤_of_≡
 from std.Bool use Bool, cond, false, true
-from std.Logic use inl, inr, ◌⊎◌
+from std.HLevel use ⊥_prop
+from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ◌⊎◌
 from std.Path use refl, subst, sym, ◌≡◌
 
 -- The point interval [y, y] holds y, so a product with it is one with y.
@@ -66,4 +80,107 @@ cmax_limits (fin s m e) (fin t n d) _ _ v one = go (lt a b) refl one
     go true _ (inr h) = h
     go false _ (inl h) = h
     go false not_less (inr h) =
-        lin (h & ℚ_algebra.stable _ _ (λ more. subst T not_less ((lt_iff a b tt tt).1 more))) (reify atom) unfold follows in tt
+        let no_less = ℚ_algebra.stable _ _ (λ more. subst T not_less ((lt_iff a b tt tt).1 more)) in
+        lin (h & no_less) (reify atom) unfold follows in tt
+
+-- ---- The same limits for reals
+
+-- What a number says of a real, it says of a rational that is no less.
+raised : (a : Float) (z : ℝ) → AtMost a z → ∥ ((h : ℚ) × AtMostQ a h × C.◌≤◌ z (rat h)) ∥₁
+unfolding AtLeast
+raised a z held = ∥∥₁_map (high (nan false false 0) a z tt held) λ (h, _, limit, over). (h, limit, over)
+
+-- `Worst` for a real
+pub worst_real : (q row r : Float) → Worst q row r → (z : ℝ) → AtMost q z ⊎ AtMost row z → AtMost r z
+worst_real q row r worst z (inl held) =
+    from_above r z λ no. ∥∥₁_elim (raised q z held) ⊥_prop λ (h, limit, over). no (h, worst h (inl limit), over)
+worst_real q row r worst z (inr held) =
+    from_above r z λ no. ∥∥₁_elim (raised row z held) ⊥_prop λ (h, limit, over). no (h, worst h (inr limit), over)
+
+-- `SizeOf` for a real
+pub size_real : (x : Ivl) (r : Float) → SizeOf x r → (z : ℝ) → Holds x z → AtMost r (C.abs z)
+size_real x r size z (a, b) =
+    from_above r _ λ no.
+      ∥∥₁_elim (low x.lo x.hi z a b) ⊥_prop λ (l, L, L', under).
+      ∥∥₁_elim (high x.lo x.hi z a b) ⊥_prop λ (h, H, H', over).
+      ≤_cases {R = ℝ} 𝟘 z (λ f. f (λ k. k))
+        (λ z₊. no (abs h, size h (H, H')
+          , abs_le z _
+              (R.lin (rat_nonneg _ (abs_nonneg ℚ_algebra h) R.& z₊) (reify R.atom) unfold R.follows in tt)
+              (R.lin (over R.& rat_mono _ _ (≤-abs ℚ_algebra h)) (reify R.atom) unfold R.follows in tt)))
+        (λ z₋. no (abs l, size l (L, L')
+          , abs_le z _
+              (R.lin (under R.& R.of_≡ (rat-add l (abs l)) R.& rat_nonneg _ (balanced l))
+                (reify R.atom) unfold R.follows in tt)
+              (R.lin (rat_nonneg _ (abs_nonneg ℚ_algebra l) R.& z₋) (reify R.atom) unfold R.follows in tt)))
+  where
+    balanced : (q : ℚ) → 𝟘Q ≤ q + abs q
+    balanced q = lin (neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt
+
+-- ---- A rounded sum
+
+-- A finite sum comes from finite terms.
+finite_sum : (a b : Float) → IsFinite (add binary64 a b) → IsFinite a × IsFinite b
+finite_sum (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+finite_sum (fin _ _ _) (inf _) bad = absurd bad
+finite_sum (fin _ _ _) (nan _ _ _) bad = absurd bad
+finite_sum (inf _) (fin _ _ _) bad = absurd bad
+finite_sum (inf false) (inf false) bad = absurd bad
+finite_sum (inf false) (inf true) bad = absurd bad
+finite_sum (inf true) (inf false) bad = absurd bad
+finite_sum (inf true) (inf true) bad = absurd bad
+finite_sum (inf _) (nan _ _ _) bad = absurd bad
+finite_sum (nan _ _ _) _ bad = absurd bad
+
+-- One rounding of a sum is within `slack`.
+sum_near : (a b : Float) → IsFinite (add binary64 a b)
+    → let r = val (add binary64 a b) in (neg (slack r) ≤ r - (val a + val b)) × (r - (val a + val b) ≤ slack r)
+sum_near a b finite =
+    let (a_fin, b_fin) = finite_sum a b finite in
+    let (s, n, c, positive, result, exact) = add_made binary64 a b a_fin b_fin in
+    let gives : Gives binary64 (add binary64 a b) (val a + val b) =
+          subst (λ r. Gives binary64 r (val a + val b)) (sym result)
+            (subst (λ x. Gives binary64 (round binary64 s n c) x) (sym exact) (round_gives binary64 s n c positive)) in
+    let value = (gives (inr finite)).1 in
+    let near = fl_error_of_result binary64 (val a + val b) in
+    subst (λ r. (neg (slack r) ≤ r - (val a + val b)) × (r - (val a + val b) ≤ slack r)) (sym value)
+      ( lin (near.0 & near.1 & small) (reify atom) unfold follows in tt
+      , lin (near.0 & near.1 & small) (reify atom) unfold follows in tt )
+  where
+    small : 1 // (2 ^ 1075) ≤ 1 // (2 ^ 1060)
+    small = unfold Q.computes in tt
+
+no_more : (r : Float) (p q : ℚ) → AtMostQ r q → p ≤ q → AtMostQ r p
+unfolding AtMostQ
+no_more (fin _ _ _) p q held less = lin (held & less) (reify atom) unfold follows in tt
+no_more (inf false) _ _ _ _ = tt
+no_more (inf true) _ _ never _ = absurd never
+no_more (nan _ _ _) _ _ _ _ = tt
+
+finite_limit : (a : Float) (p : ℚ) → IsFinite a → AtMostQ a p → p ≤ val a
+unfolding AtMostQ
+finite_limit (fin _ _ _) p _ held = held
+finite_limit (inf _) _ bad _ = absurd bad
+finite_limit (nan _ _ _) _ bad _ = absurd bad
+
+-- The sum, moved up, limits each sum of two numbers that its terms limit.
+pub above_sum : (a b r : Float) → Above (add binary64 a b) r → (p q : ℚ) → AtMostQ a p → AtMostQ b q → AtMostQ r (p + q)
+above_sum a b r above p q ha hb = go (finite (add binary64 a b)) refl
+  where
+    go : (is_finite : Bool) → finite (add binary64 a b) ≡ is_finite → AtMostQ r (p + q)
+    go false infinite = above (p + q) λ f. absurd (subst T infinite f)
+    go true is_so =
+        let f : IsFinite (add binary64 a b) = subst T (sym is_so) tt in
+        let (a_fin, b_fin) = finite_sum a b f in
+        no_more r _ (val a + val b) (above (val a + val b) λ _. sum_near a b f)
+          (lin (finite_limit a p a_fin ha & finite_limit b q b_fin hb) (reify atom) unfold follows in tt)
+
+-- The same for reals
+pub above_real : (a b r : Float) → Above (add binary64 a b) r → (y z : ℝ) → AtMost a y → AtMost b z
+    → AtMost r (C.◌+◌ y z)
+above_real a b r above y z ha hb =
+    from_above r _ λ no.
+      ∥∥₁_elim (raised a y ha) ⊥_prop λ (p, P, over).
+      ∥∥₁_elim (raised b z hb) ⊥_prop λ (q, Q, past).
+      no (p + q, above_sum a b r above p q P Q
+        , R.lin (over R.& past R.& R.of_≡ (rat-add p q)) (reify R.atom) unfold R.follows in tt)
