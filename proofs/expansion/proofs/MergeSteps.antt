@@ -1,0 +1,108 @@
+-- What the two peekable iterators of `combine` have left, and what one call of a step does to it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Traits.Iterator use Copies, IsAhead, Lifted, Mapping, Maps, Peeking, Peeks, Steps, YieldsFirstRef
+from Rattle.expansion.crate.proofs.MergeLists use head, tail
+from Rattle.expansion.types use Term
+use RattleFloats.Ieee as F
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌, map
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A term with the other sign, if the flag is set
+abbrev pub turn : Bool → Term → Term
+turn s t = cond s (record { m = F.canonicalize (F.neg t.m); e = t.e }) t
+
+-- An iterator that gives the list ts: a slice, or a slice with the function `turn`
+abbrev pub Same : List Term → List Term → Type 0
+Same s ts = s ≡ ts
+
+abbrev pub Mapped : {F : Type 0} (reads : F → Bool) (s : Bool) → Mapping (List Term) F → List Term → Type 0
+Mapped reads s m ts = (reads m.function ≡ s) × (map (turn s) m.source ≡ ts)
+
+-- What a peekable iterator has left, with the term that it looked at
+abbrev pub Left : {S A : Type 0} (Src : S → List A → Type 0) → Peeking S A → List A → Type 0
+Left Src p ts =
+    ((p.peeked ≡ none) × Src p.source ts) ⊎ ((p.peeked ≡ some (head ts)) × Src p.source (tail ts))
+
+-- The steps take the items from the front.
+abbrev pub Follows {ℓ} : {S A : Type 0} → Steps {ℓ} S A → (S → List A → Type 0) → Type ℓ
+Follows {S = S} {A = A} steps Src =
+    (s s' : S) (it : Option A) (ts : List A) → Src s ts → steps s it s' → (it ≡ head ts) × Src s' (tail ts)
+
+is_some : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+is_some e = cc
+
+pub looked {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (Src : S → List A → Type 0) → Follows steps Src
+    → (p : Peeking S A) (rest : S) (it : Option A) (ts : List A)
+    → Left Src p ts → IsAhead steps p it rest → (it ≡ head ts) × Src rest (tail ts)
+looked steps Src follows p rest it ts (inl (_, src)) (inr (_, step)) = follows p.source rest it ts src step
+looked steps Src follows p rest it ts (inl (none_is, src)) (inl (is, _)) = absurd (cc only (none_is, is))
+looked steps Src follows p rest it ts (inr (is, src)) (inl (too, same)) =
+    (is_some (sym too ∙ is), subst (λ z. Src z (tail ts)) (sym same) src)
+looked steps Src follows p rest it ts (inr (is, src)) (inr (none_is, _)) = absurd (cc only (none_is, is))
+
+-- After `peek`
+pub after_peek {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (Src : S → List A → Type 0) → Follows steps Src
+    → (p p' : Peeking S A) (it : Option A) (ts : List A)
+    → Left Src p ts → IsAhead steps p it p'.source → p'.peeked ≡ some it → (it ≡ head ts) × Left Src p' ts
+after_peek steps Src follows p p' it ts left ahead kept =
+    let (is, src) = looked steps Src follows p p'.source it ts left ahead in
+    (is, inr (kept ∙ ap some is, src))
+
+-- After `next`
+pub after_next {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (Src : S → List A → Type 0) → Follows steps Src
+    → (p p' : Peeking S A) (it : Option A) (ts : List A)
+    → Left Src p ts → Peeks steps p it p' → (it ≡ head ts) × Left Src p' (tail ts)
+after_next steps Src follows p p' it ts left (ahead, gone) =
+    let (is, src) = looked steps Src follows p p'.source it ts left ahead in
+    (is, inl (gone, src))
+
+pub same_follows {ℓ} : Follows (Copies (Lifted {ℓ} YieldsFirstRef)) Same
+same_follows s s' none ts src step = 
+    let (is, gone) = step.lower in
+    (subst (λ l. none ≡ head l) (sym is ∙ src) refl, subst (λ l. s' ≡ tail l) (sym is ∙ src) gone)
+same_follows s s' (some x) ts src step =
+    let is = step.lower in
+    (subst (λ l. some x ≡ head l) (sym is ∙ src) refl, subst (λ l. s' ≡ tail l) (sym is ∙ src) refl)
+
+-- The function of the mapped iterator changes the sign, and it stays the same.
+abbrev pub Turns {ℓ} : {F : Type 0} (reads : F → Bool) (post : F → RefValue Term → Term → F → Type ℓ) → Type ℓ
+Turns {F = F} reads post =
+    (f g : F) (x : RefValue Term) (y : Term) → post f x y g → (y ≡ turn (reads f) x.now) × (reads g ≡ reads f)
+
+pub mapped_follows {ℓ} : {F : Type 0} (reads : F → Bool) (post : F → RefValue Term → Term → F → Type ℓ) (s : Bool)
+    → Turns reads post
+    → Follows (Maps (Lifted {ℓ} YieldsFirstRef) post) (Mapped reads s)
+mapped_follows reads post s turns m m' none ts (is, src) (step, same) =
+    let (empty, gone) = step.lower in
+    let nil : [] ≡ ts = ap (map (turn s)) (sym empty) ∙ src in
+    (subst (λ l. none ≡ head l) nil refl,
+      (ap reads same ∙ is, subst (λ l. map (turn s) m'.source ≡ tail l) nil (ap (map (turn s)) gone)))
+mapped_follows reads post s turns m m' (some y) ts (is, src) (x, step, call) =
+    let (made, kept) = turns m.function m'.function x y call in
+    let all : turn s x.now ∷ map (turn s) m'.source ≡ ts = ap (map (turn s)) (sym step.lower) ∙ src in
+    (subst (λ l. some y ≡ head l) all (ap some (made ∙ ap (λ b. turn b x.now) is)),
+      (kept ∙ is, subst (λ l. map (turn s) m'.source ≡ tail l) all refl))
+
+-- The number of terms that a peekable iterator has left
+abbrev pub ahead_count : {A : Type 0} → Option (Option A) → ℕ
+ahead_count none = 0
+ahead_count (some none) = 0
+ahead_count (some (some _)) = 1
+
+abbrev pub left_count : {S A : Type 0} → (S → ℕ) → Peeking S A → ℕ
+left_count size p = ahead_count p.peeked + size p.source
+
+both_parts : {A : Type 0} (ts : List A) → ahead_count (some (head ts)) + length (tail ts) ≡ length ts
+both_parts [] = refl
+both_parts (t ∷ ts) = omega
+
+pub left_counts : {S A : Type 0} (size : S → ℕ) (Src : S → List A → Type 0)
+    → ((s : S) (ts : List A) → Src s ts → size s ≡ length ts)
+    → (p : Peeking S A) (ts : List A) → Left Src p ts → left_count size p ≡ length ts
+left_counts size Src sized p ts (inl (is, src)) = omega only (ap ahead_count is, sized _ _ src)
+left_counts size Src sized p ts (inr (is, src)) = omega only (ap ahead_count is, sized _ _ src, both_parts ts)
