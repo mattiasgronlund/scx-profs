@@ -14,6 +14,8 @@ const TWO: f64 = 2.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
+/// `2^-27`: the hyperbolic cosine of an argument below it in size rounds to 1.
+const TINY: f64 = 7.450_580_596_923_828e-9;
 /// Below `1/32` the differences lose too many digits.
 const SMALLEST: f64 = 0.03125;
 /// The largest argument of the exponential: above it, the slow paths are as fast.
@@ -67,6 +69,9 @@ pub(super) fn sinh(x: f64) -> f64 {
 #[inline]
 pub(super) fn cosh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return ONE;
+    }
     if a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
         && e < FEW
