@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 34 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 44 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -65,6 +65,30 @@ The rules 22 to 34 are only for the units with `generic` in `units.py`. There, r
     the result `Real`. The two casts go to the nearest `u64` when the value is outside, and a NaN gives 0.
 34. A `struct` or an `enum` can have type parameters. `Drop` in a `derive` of Rattle has no effect. Rust can also
     derive the traits of `DERIVES`. `units.py` names each function that is not `#[total]`.
+35. `let f = |x: A| -> R requires { .. } ensures { .. } { E };` is `let f = |x: A| E;`. `units.py` has each such head in
+    `closures`, so no type is without a check. Only an integer literal, `?` and the functions of `GUESSED` can take a type
+    from `R`: `E` cannot have them, but it can be `Some(..)` with a `?`. If Rust gives no type for the parameters, then
+    each one is `Real` in Rattle, and the closure gives it to a function of Rust that takes an `f64`.
+    In the two texts, `let f = |..| E;` is `let f = |..| { E };`.
+36. `let n: i64 = FloatCast::cast(w);` is `let n = w as i64;`, where `w` is `x * y` for two parameters of the type `Real`.
+    `<i64 as FloatCast<Real>>::cast(n)` is `n as f64` for that `n`. The body binds `n` and `w` one time. The first cast
+    goes to the nearest `i64` when the value is outside, and a NaN gives 0. The second one rounds to nearest, ties to even.
+37. A body can start with `const N: T = i;`, where `T` is a type of `WHOLE` and `i` is a literal. Then `N` is `i` of the
+    type `T` in that body. `N` is not an item of the file, and no `let` or closure has it.
+38. The constant `(1 << n) - 1` of the type `i128`, with `n` up to 126, is the integer `2^n - 1`.
+39. `S::default()` is `S(Vec::new())`, where `S` is a compared `struct S(Vec<A>);` of the same Rust file that derives
+    `Default` and has no function `default`: the derived function takes the default of the one field, and that of `Vec`
+    is `Vec::new()`.
+40. `vec![x]`, where `x` is a name, can be in the two texts: a `Vec` with that one value. No file gives `vec` another meaning.
+41. A `struct S<T = f64>` of Rust with one type parameter is the `struct S` of Rattle with `Real` in place of `T`. A type
+    `S` takes the default. A call `S::f(..)` takes `T` from its arguments, which have the same types in the two texts.
+    `f` is a function of `impl<T> S<T>` with the same text, where `Self` is `S`. `units.py` has these types in `defaults`.
+42. `iter::f` is `core::iter::f` in a file with `use core::iter;`.
+43. `1.` is `1.0`, but not after a `.`, and not before a letter, a digit, a `_` or a `.`.
+44. For a Rust file in `complete`, `left_out` also names each function and each type that no unit compares, as `fn f` and
+    `struct S`. A `struct S` there stands for its functions too. No compared text names `S`, and a compared function calls
+    only functions that a unit compares or that are in `core` and `std`. Thus no value in it has the type `S`, and a method
+    call in it cannot take a function of `S`.
 
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
@@ -90,7 +114,7 @@ import re
 import struct
 import sys
 
-from units import FMATH, PARTS, ROOT, UNITS, Unit
+from units import EXACT, FMATH, PARTS, ROOT, UNITS, Unit
 
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
 # Attributes with no effect on a result.
@@ -113,7 +137,7 @@ LEX = re.compile(
     |(?P<s>"(?:[^"\\]|\\.)*")
     |(?P<life>'[A-Za-z_]\w*(?!')|'(?:[^'\\]|\\[^u]|\\u\{[0-9a-fA-F]+\})')
     |(?P<hex>0x[0-9a-fA-F_]+)
-    |(?P<f>\d[\d_]*(?:\.\d[\d_]*(?:[eE][+-]?\d+)?|[eE][+-]?\d+))
+    |(?P<f>\d[\d_]*(?:\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?|[eE][+-]?\d[\d_]*))
     |(?P<i>\d[\d_]*)
     |(?P<id>[^\W\d]\w*)
     |(?P<p>\.\.=|->|=>|::|&&|\|\||==|!=|<=|>=|<<|>>|\.\.|.)""",
@@ -132,7 +156,7 @@ def real(b):
 
 @functools.lru_cache(maxsize=64)
 def lex(text, generic=False):
-    """The tokens of `text`, and the place of each one. The tests in a file of a generic unit can have an `i128`."""
+    """The tokens of `text`, and the place of each one. A file of a generic unit can have an `i128`, and `1.` (rule 43)."""
     if re.search(r"\r(?!\n)", text):  # Rust does not end a comment there.
         raise Differs("a file has a carriage return inside a line")
     out, at, i = [], [], 0
@@ -160,6 +184,9 @@ def lex(text, generic=False):
                     raise Differs(f"the number {word}{s[0]} is not known")
                 i = s.end()
                 kind = "f" if s[0] == "f64" else "k"
+            elif generic and kind == "i" and re.compile(r"\.(?![\w.])").match(text, i) and out[-1:] != [("p", ".")]:  # rule 43
+                i += 1
+                kind = "f"
             digits = word.replace("_", "")
             if kind == "f":
                 tok = ("f", bits(float(digits)))
@@ -291,7 +318,7 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
                 out.append(Item(kind, owner + name, ts[start:i], (start, i)))
                 out[-1].odd, out[-1].total = [show(a) for a in attributes], False
                 continue
-        i = find(ts, (P[";"], P["{"]), i)
+        i = find(ts, (P[";"],) if generic and kind == "const" else (P[";"], P["{"]), i)
         if kind == "fn" and rattle:
             while of_contract(ts, i, generic):
                 i = find(ts, (P["{"], P[";"]) if generic else (P["{"],), end(ts, i))
@@ -579,6 +606,11 @@ class GenericValue(Value):
                 if not 1 <= e <= 2046:
                     raise Differs(f"the constant {name} is not the bits of a normal power of two")
                 return ("k", e << 52, "u64")
+        if kind == toks(": i128"):  # rule 38
+            n = value[3:4]
+            if value != [*toks("(1 <<"), *n, *toks(") - 1")] or n[0][0] != "i" or n[0][1] > 126:
+                raise Differs(f"the constant {name} is not understood: {show(ts)}")
+            return ("k", (1 << n[0][1]) - 1, "i128")
         if len(kind) == 2 and kind[1][1] in STRUCTS:  # rule 24
             return self.struct(name, file, kind[1], value)
         return super().constant(name)
@@ -1107,6 +1139,8 @@ def linked(units):
                 out.add((f"{a}::{made[1]}::{made[2]}", f"{b}::{made[1]}::{made[2]}"))
         pairs += [(f, r, n) for f, n in u.fixed for r in u.rattle if f in u.rust and (r, n) in u.fixed]
         out |= {(f"{module(u.rust[f])}::{n}", f"{module(u.rattle[r])}::{n}") for f, r, n in pairs}
+        for (r, n), (f, covered) in u.defaults.items():  # rule 41
+            out |= {(f"{module(u.plain[f])}::{x}", f"{module(u.rattle[r])}::{x}") for x in (n, *(f"{n}::{m}" for m in covered))}
     return frozenset(out)
 
 
@@ -1114,10 +1148,10 @@ def linked_enums(units):
     return {(f"{module(u.rust[f])}::{n}", f"{module(u.rattle[r])}::{n}") for u in units for (r, n), f in u.enums.items()}
 
 
-ALL = [*UNITS]  # The self-test adds the unit of the examples.
-LINKED = linked(UNITS)
-ENUMS = linked_enums(UNITS)
-STRUCTS = {n for u in UNITS if u.generic for _, n in u.structs}
+ALL = [*UNITS, *EXACT]  # The self-test adds the unit of the examples.
+LINKED = linked(ALL)
+ENUMS = linked_enums(ALL)
+STRUCTS = {n for u in ALL if u.generic for _, n in u.structs}
 
 
 @functools.lru_cache(maxsize=64)
@@ -1200,7 +1234,9 @@ def meaning(unit, file, ts, phase=False):
         if t[0] != "id":
             continue
         if ts_at(ts, i + 1) == ("p", "!") and t not in KEYWORDS:
-            raise Differs(f"the macro `{t[1]}!` has no rule")
+            one_value = ts_at(ts, i + 2) == P["["] and ts_at(ts, i + 3, )[0] == "id" and ts_at(ts, i + 4) == P["]"]
+            if not unit.generic or t != word("vec") or not one_value or {"vec", "Vec"} & {*found, *modules}:  # rule 40
+                raise Differs(f"the macro `{t[1]}!` has no rule")
         if ts_at(ts, i - 1) in (P["."], P["::"]):
             continue
         names, j = [t[1]], i + 1
@@ -1256,6 +1292,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue
         if not x and (n, y) == ("FloatCast::cast", "core::num::casts::FloatCast::cast"):
             continue  # Rule 20 has the only form that is possible.
+        if unit.generic and not x and (n, y) == ("FloatCast", "core::num::casts::FloatCast"):
+            continue  # Rule 36 has the only form that is possible.
         if not y and name in ("two_prod", "two_prod_err"):
             continue  # Rules 14 and 15 have the only names that are possible.
         raise Differs(f"`{n}` is {x or 'nothing'} in Rust and {y or 'nothing'} in Rattle, and no unit compares the two")
@@ -1290,6 +1328,8 @@ def modules_of(rust, scx=ROOT):
         if path == ALGO and not has_algo(scx):  # `main` says so.
             continue
         for x in items((scx / path).read_bytes().decode(), False):
+            if x.kind == "macro_rules" and x.ts[2:3] == [word("vec")] or "macro_use" in " ".join(x.odd):  # rule 40
+                raise Differs(f"`{path}` can give `vec!` another meaning")
             full = f"{here}::{x.name}"
             if full not in wanted:
                 continue
@@ -1305,6 +1345,27 @@ def modules_of(rust, scx=ROOT):
 # Generic functions, traits and `impl T for S`: only for the units with `generic`
 
 BOUNDS = (toks("+ Drop + Unconditional"), toks("+ Unconditional"))
+
+
+# The functions whose result has the type that its use needs.
+GUESSED = {"into", "try_into", "collect", "sum", "product", "parse", "default", "unwrap_or_default", "cast"}
+BAR = ("p", "|")
+
+
+def closure(ts, i):
+    """The place after `let f = |..|`, or None."""
+    if ts[i] != word("let") or ts_at(ts, i + 2) != P["="] or ts_at(ts, i + 3) != BAR or BAR not in ts[i + 4 :]:
+        return None
+    return ts.index(BAR, i + 4) + 1
+
+
+def in_braces(ts, i):  # rule 35
+    """`let f = |..| E;` is `let f = |..| { E };`."""
+    j = closure(ts, i)
+    if not j or ts_at(ts, j) in (None, P["{"], P["->"]):
+        return None
+    k = find(ts, (P[";"],), j)
+    return [*ts[i:j], P["{"], *scan(ts[j:k], in_braces), P["}"]], k
 
 
 class Generic:
@@ -1342,9 +1403,12 @@ class Generic:
         self.body = ts[stop + 1 : -1] if ts[stop] == P["{"] else None
         if (end(ts, stop) if ts[stop] == P["{"] else stop + 1) != len(ts):
             raise Differs(f"text after the end of `{item.name}`")
+        self.heads, self.local = [], {}
         if rattle:
             self.levels()
             self.bounds()
+            self.body = self.body and scan(self.body, self.stated)
+        self.constants()
         inner = [t for t in self.body or [] if t in ITEMS]
         if inner:  # It can hide a constant or a function of the file.
             raise Differs(f"the body of `{item.name}` has an item: {show(inner[:1])}")
@@ -1374,6 +1438,43 @@ class Generic:
         if {word("Unconditional"), word("Drop")} & set(self.every()):
             raise Differs(f"`{self.name}` has `Drop` or `Unconditional` in a place that no rule covers")
 
+    def stated(self, ts, i):  # rule 35
+        """`let f = |..| -> R requires { .. } ensures { .. } { E }` is `let f = |..| { E }`. `heads` gets `f = |..| -> R`."""
+        j = closure(ts, i)
+        if not j or ts_at(ts, j) != P["->"]:
+            return None
+        k = find(ts, (*CONTRACT, P["{"]), j)
+        self.heads.append(ts[i + 1 : k])
+        while ts[k] in CONTRACT:
+            clause = next((n for n in (k + 1, k + 2) if of_contract(ts, n, True)), 0)
+            if not clause:
+                raise Differs(f"a contract of a closure of `{self.name}` is not understood: {show(ts[k:k + 6])}")
+            k = end(ts, clause)
+        m = end(ts, k) if ts[k] == P["{"] else k
+        if m == k or ts_at(ts, m) != P[";"]:
+            raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[i:j + 1])}")
+        body = ts[k + 1 : m - 1]
+        guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED]
+        if ("p", "?") in body and body[:2] != toks("Some("):
+            guess.append(("p", "?"))
+        if guess:
+            raise Differs(f"a closure of `{self.name}` has a type in Rattle that `{show(guess[:1])}` can depend on")
+        return [*ts[i:j], P["{"], *scan(body, self.stated), P["}"]], m
+
+    def constants(self):  # rule 37
+        """Takes out each `const N: T = i;` at the start of the body, and puts the integer in place of `N`."""
+        while self.body and self.body[0] == word("const"):
+            c = self.body[:7]
+            fine = len(c) == 7 and c[1][0] == "id" and c[2] == P[":"] and c[4] == P["="] and c[5][0] == "i" and c[6] == P[";"]
+            if not fine or not re.fullmatch(r"[A-Z][A-Z0-9_]+", c[1][1]) or c[3][1] not in WHOLE or c[5][1] > WHOLE[c[3][1]]:
+                raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(c)}")
+            name, self.body = c[1], self.body[7:]
+            near = [t for i, t in enumerate(self.body) if ts_at(self.body, i - 1) in (P["."], P["::"]) or ts_at(self.body, i + 1) == P["::"]]
+            if name in self.local or name in near or any(name in x for x in ([p for p, _ in self.params], *bindings(self.body))):
+                raise Differs(f"`{self.name}` gives another meaning to `{name[1]}`")
+            self.local[name] = ("k", c[5][1], c[3][1])
+            self.body = [self.local.get(t, t) for t in self.body]
+
     def every(self):
         """All tokens apart from the name, with a `;` after each part: `bool` and `!` of two parts are not a macro."""
         parts = [*self.types, *(x for p, t in self.params for x in ([p], t)), self.result, *self.where, self.body or []]
@@ -1385,6 +1486,8 @@ class Generic:
         def listed(parts):
             return sum(([P[","], *x] for x in parts), [])[1:]
 
+        if self.heads or self.local:
+            raise Differs(f"the text of `{self.name}` has a form that no rule covers here")
         ts = [*self.start]
         if self.types:
             ts += [("p", "<"), *listed(self.types), ("p", ">")]
@@ -1454,8 +1557,84 @@ def cast(unit, file, ts, i):  # rule 33
     return [*ts[i : i + 2], P["="], *ts[i + 9 : j - 1], *toks("as u64")], j
 
 
-def generic_text(unit, file, ts, used, body=False):
-    """`ts` with the rules for the text of its language."""
+def whole_casts(f, body, ts, i):  # rule 36
+    """The two casts between `f64` and `i64`, in the body of the Rattle function `f`."""
+    floats = [p for p, t in f.params if t == [word("Real")]]
+
+    def once(name, form):
+        """Whether the only binding of `name` is `let name` and then `form`."""
+        found = [n for n in range(len(body)) if body[n] == word("let") and ts_at(body, n + 1) == name]
+        bound = sum(name in x for x in bindings(body))
+        return bound == len(found) == 1 and name not in [p for p, _ in f.params] and form(body[found[0] + 2 :])
+
+    def product(ts):
+        return len(ts) > 4 and ts[0] == P["="] and ts[1] in floats and ts[2] == ("p", "*") and ts[3] in floats and ts[4] == P[";"]
+
+    def integer(ts):
+        return starts(ts, 0, ": i64 = FloatCast::cast(") and once(ts[7], product) and starts(ts, 8, ");")
+
+    if ts[i] == word("let") and once(ts_at(ts, i + 1), integer) and integer(ts[i + 2 :]):
+        return [*ts[i : i + 2], P["="], ts[i + 9], *toks("as i64")], i + 11
+    if starts(ts, i, "<i64 as FloatCast<f64>>::cast(") and ts[i + 11 : i + 12] == [P[")"]] and once(ts[i + 10], integer):
+        after = ts_at(ts, i + 12)
+        if ts_at(ts, i - 1) == P["("] and after == ("p", "=="):
+            return [ts[i + 10], *toks("as f64")], i + 12
+    return None
+
+
+def in_core(unit, file, ts, i):  # rule 42
+    if ts[i] != word("iter") or ts_at(ts, i + 1) != P["::"] or ts_at(ts, i - 1) in (P["."], P["::"]):
+        return None
+    return (toks("core::iter"), i + 1) if found_in(unit, file).get("iter") == "core::iter" else None
+
+
+def empty(unit, file, ts, i):  # rule 39
+    if not starts(ts, i + 1, "::default()") or ts_at(ts, i - 1) in (P["."], P["::"]) or unit.structs.get(("lib", ts[i][1])) != file:
+        return None
+    every = items(unit.text[file], False, True)
+    if any(x.name == f"{ts[i][1]}::default" for x in every):
+        return None
+    for x in every:
+        if (x.kind, x.name) == ("struct", ts[i][1]) and x.ts[2:5] == toks("(Vec<") and angles(x.ts, 4) == len(x.ts) - 2:
+            if any(word("Default") in toks(odd) for odd in x.odd):
+                return [ts[i], *toks("(Vec::new())")], i + 5
+    return None
+
+
+def without_types(unit, file, a, b):  # rule 35
+    """Takes out the types of the parameters of each closure of the Rattle function `b` that has none in the Rust function `a`."""
+    mine, theirs = ([(i + 3, closure(f.body, i) - 1) for i in range(len(f.body)) if closure(f.body, i)] for f in (a, b))
+    if len(mine) != len(theirs):
+        return  # The bodies are not the same.
+    for (i, j), (k, l) in reversed([*zip(mine, theirs)]):
+        x, y = split(a.body[i + 1 : j], P[","]), type_split(b.body[k + 1 : l], P[","])
+        if any(len(n) != 1 or n[0][0] != "id" for n in x) or all(len(n) == 1 for n in y):
+            continue
+        head = b.body[k - 2 : l + 1]
+        if y != [[*n, *toks(": Real")] for n in x] or not any(h[: len(head)] == head for h in b.heads):
+            raise Differs(f"`{show(head)}` has a type that Rust does not have, and that no rule covers")
+        body = a.body[j + 1 : find(a.body, (P[";"],), j + 1)]
+        for n in x:
+            if not any(takes_f64(unit, file, n, body, at) for at in range(len(body))):
+                raise Differs(f"nothing in Rust shows that `{n[0][1]}` of `{show(head[:1])}` is an `f64`")
+        b.body = [*b.body[: k + 1], *a.body[i + 1 : j], *b.body[l:]]
+
+
+def takes_f64(unit, file, name, ts, i):
+    """Whether a call `S::f(..)` starts at `i`, where `f` of Rust takes the argument `name` as an `f64`."""
+    if ts[i][0] != "id" or ts_at(ts, i + 1) != P["::"] or ts_at(ts, i + 3) != P["("] or ts_at(ts, i - 1) in (P["."], P["::"]):
+        return False
+    arguments = split(ts[i + 4 : end(ts, i + 3) - 1], P[","])
+    full = f"{found_in(unit, file).get(ts[i][1])}::{ts[i + 2][1]}"
+    for f, path in unit.rust.items():
+        if name in arguments and full.startswith(f"{module(path)}::"):
+            g = one_of(one(unit, f, "fn", full[len(module(path)) + 2 :]))
+            return not g.types and len(g.params) == len(arguments) and g.params[arguments.index(name)][1] == [word("f64")]
+    return False
+
+
+def generic_text(unit, file, ts, used, body=None):
+    """`ts` with the rules for the text of its language. A `body` is the function that has `ts` as its body."""
     rattle = file in unit.rattle
     if not rattle and body:
         ts = scan(ts, lints)
@@ -1465,9 +1644,12 @@ def generic_text(unit, file, ts, used, body=False):
             ts = scan(ts, powers)
     ts = values(unit, file, ts, used)
     if not rattle:
-        return scan(ts, between) if body else ts
+        return scan(scan(ts, between), in_braces) if body else ts
     ts = scan(ts, wrappers)
-    return scan(ts, functools.partial(cast, unit, file)) if body else ts
+    if not body:
+        return ts
+    ts = scan(ts, functools.partial(cast, unit, file))
+    return scan(scan(ts, functools.partial(whole_casts, body, ts)), in_braces)
 
 
 def same_names(unit, file, rust_file, name, rust, rattle, used):
@@ -1492,9 +1674,19 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         raise Differs("the Rattle function is not `#[total]`, so its proof does not say that it ends")
     if [p for p, _ in a.params] != [p for p, _ in b.params]:
         raise Differs("the names of the parameters are not the same")
+    if b.heads != [toks(x) for x in unit.closures.get((file, name), ())]:
+        raise Differs(f"`closures` in `units.py` must have {'; '.join(spell(x) for x in b.heads) or 'nothing'}")
+    for f, x in ((rust_file, a), (file, b)):
+        hidden = {n[1] for n in x.local} & set(found_in(unit, f))
+        if hidden:
+            raise Differs(f"a constant in the body has the name of an item: {', '.join(sorted(hidden))}")
+        x.body = x.body and scan(x.body, functools.partial(in_core, unit, f))
+    if a.body and b.body:
+        a.body = scan(a.body, functools.partial(empty, unit, rust_file))
+        without_types(unit, rust_file, a, b)
 
-    def same(what, x, y, body=False):
-        equal(f"{what} are not the same", generic_text(unit, rust_file, x, used, body), generic_text(unit, file, y, used, body))
+    def same(what, x, y, body=(None, None)):
+        equal(f"{what} are not the same", *(generic_text(unit, f, z, used, g) for f, z, g in zip((rust_file, file), (x, y), body)))
 
     def listed(parts):
         return sum(([*x, P[","]] for x in parts), [])
@@ -1504,7 +1696,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     same("the types of the parameters", listed(t for _, t in a.params), listed(t for _, t in b.params))
     same("the types of the results", a.result, b.result)
     same("the bounds after `where`", listed(a.where), listed(b.where))
-    same("the bodies", a.body or [], b.body or [], True)
+    same("the bodies", a.body or [], b.body or [], (a, b))
     names = {x[x[0] == word("const")][1] for x in a.types}
     for f in (rust_file, file):
         hidden = names & set(found_in(unit, f))
@@ -1527,10 +1719,13 @@ def methods(unit, ts):
     same name and no copy could come before that function. The number of arguments can show that it does not."""
     compared = {(u.rust[f], n) for u in ALL for (_, n), f in u.functions.items()}
     compared |= {(u.rust[f], f"{n}::{m}") for u in ALL for (_, n), (f, covered, _) in u.traits.items() for m in covered}
+    absent = {(u.rust[f], n.split()[1]) for u in ALL for f, names in u.left_out.items() for n in names if n.startswith("struct ")}
     only_real = {n for x in unit.rattle_only for n in re.findall(r"fn (\w+)\(self\)", unit.rattle_only[x])}
     others = {}
     for f in unit.rust:
         for x in items(unit.text[f], False, True):
+            if (unit.rust[f], x.name.split("::")[0]) in absent:  # rule 44
+                continue
             if x.kind in ("fn", "signature") and "::" in x.name and x.name[0] != "<" and (unit.rust[f], x.name) not in compared:
                 g = one_of(x)
                 others.setdefault(x.name.split("::")[-1], []).append((x.name, len(g.params), g.params[:1] and g.params[0][0] == word("self")))
@@ -1583,11 +1778,71 @@ def generic_type(unit, file, name, used, kind, rust_file):  # rule 34
                 out.append(ts[i])
                 i += 1
         texts.append(out)
-    rust, rattle = derives[0], derives[1] - {"Drop"}
-    if rattle - rust or rust - rattle - DERIVES:
-        raise Differs(f"`{kind} {name}` derives {', '.join(sorted(rust))} in Rust and {', '.join(sorted(rattle))} in Rattle")
+    same_derives(f"{kind} {name}", *derives)
     equal("the types are not the same", generic_text(unit, rust_file, texts[0], used), generic_text(unit, file, texts[1], used))
     same_names(unit, file, rust_file, name, texts[0], texts[1], used)
+
+
+def same_derives(what, rust, rattle):
+    rattle = rattle - {"Drop"}
+    if rattle - rust or rust - rattle - DERIVES:
+        raise Differs(f"`{what}` derives {', '.join(sorted(rust))} in Rust and {', '.join(sorted(rattle))} in Rattle")
+
+
+def plain_item(unit, file, kind, name):
+    """The only `struct` or function of `impl<T> S<T>` with that name in a file of `plain`. The rest of the file can have any form."""
+    ts, found = list(lex(unit.text[file])[0]), []
+    start = toks(f"impl<T> {name.split('::')[0]}<T> {{")
+    for x in items(unit.text[file], False):
+        if x.name == "f64" or x.kind == "use" and word("f64") in x.ts:
+            raise Differs(f"`{unit.plain[file]}` gives another meaning to `f64`")
+        if (x.kind, x.name) == (kind, name):
+            found.append(x)
+        elif kind == "fn" and x.kind == "impl" and x.ts[: len(start)] == start:
+            inner = items_from(ts, x.span[0] + len(start), x.span[1] - 1, False, f"{name.split('::')[0]}::", True)
+            found += [y for y in inner if (y.kind, y.name) == (kind, name) and not x.odd]
+    if len(found) != 1:
+        raise Differs(f"{len(found)} items `{kind} {name}`, and there must be one")
+    return found[0]
+
+
+def default_type(unit, file, name, used):  # rule 41
+    """Compares `struct S<T = f64>` and its functions with those of Rattle, where `T` is `f64` and `Self` is `S`."""
+    rust_file, covered = unit.defaults[file, name]
+    a = plain_item(unit, rust_file, "struct", name)
+    found = [x for x in items(unit.text[file], True, True) if (x.kind, x.name) == ("struct", name)]
+    if len(found) != 1:
+        raise Differs(f"{len(found)} items `struct {name}`, and there must be one")
+    derives = []
+    for x in (a, found[0]):
+        odd = [toks(o) for o in x.odd]
+        if len(odd) != 1 or odd[0][:2] != toks("derive(") or end(odd[0], 1) != len(odd[0]):
+            raise Differs(f"`struct {name}` has an attribute that no rule covers: {'; '.join(x.odd)}")
+        derives.append({show(n) for n in split(odd[0][2:-1], P[","]) if n})
+    same_derives(f"struct {name}", *derives)
+    head = toks(f"struct {name}<T = f64> {{")
+    if a.ts[: len(head)] != head or word("ghost") in found[0].ts:
+        raise Differs(f"`struct {name}` has a form that no rule covers")
+
+    def plain(ts):
+        made = {word("T"): word("f64"), word("Real"): word("f64"), word("Self"): word(name)}
+        return [made.get(t, t) for t in ts if t != word("pub")]
+
+    def listed(ts):
+        return [x for x in type_split(plain(ts), P[","]) if x]
+
+    if found[0].ts[2:3] != [P["{"]] or word("T") in found[0].ts:
+        raise Differs(f"`struct {name}` has a form that no rule covers")
+    equal("the fields are not the same", listed(a.ts[len(head) : -1]), listed(found[0].ts[3:-1]))
+    for m in covered:
+        item = one(unit, file, "fn", f"{name}::{m}")
+        mine = plain_item(unit, rust_file, "fn", f"{name}::{m}")
+        if mine.odd or not item.total:
+            raise Differs(f"`{name}::{m}` is not `#[total]`, or has an attribute that no rule covers")
+        x, y = Generic(mine, False), Generic(item, True)
+        if word("T") in y.every() or word("Real") in x.every() or x.body is None:
+            raise Differs(f"`{name}::{m}` has a form that no rule covers")
+        equal(f"the texts of `{m}` are not the same", plain(x.plain()), plain(y.plain()))
 
 
 def members(unit, file, name):
@@ -1664,9 +1919,18 @@ def left_out(unit, file):
     known = {n for u in ALL for (_, n), (f, *_) in (*u.traits.items(), *u.impls.items()) if u.rust[f] == unit.rust[file]}
     found = [x.name for x in items(unit.text[file], False, True) if x.kind in ("trait", "impl for") and x.name not in known]
     want = [n for u in ALL for f, names in u.left_out.items() if u.rust[f] == unit.rust[file] for n in names]
+    what = "trait and `impl`"
+    if any(u.rust[f] == unit.rust[file] for u in ALL for f in u.complete):  # rule 44
+        what = "trait, `impl`, type and function"
+        same = {(k, n) for u in ALL for k, names in (("fn", u.functions), ("struct", u.structs), ("enum", u.enums)) for (_, n), f in names.items() if u.rust[f] == unit.rust[file]}
+        same |= {("fn", n) for u in ALL for f, n in u.fixed if f in u.rust and u.rust[f] == unit.rust[file]}
+        more = [x for x in items(unit.text[file], False, True) if x.kind in ("fn", "struct", "enum", "type") and x.name[0] != "<"]
+        more = [(x.kind, x.name) for x in more if (x.kind, x.name) not in same and x.name.split("::")[0] not in known]
+        types = {n for k, n in more if k == "struct"}
+        found += [f"{k} {n}" for k, n in more if n.split("::")[0] not in types or "::" not in n]
     if sorted(found) != sorted(want):  # An `impl` can give a meaning to an operator, or to the end of a value.
         odd = sorted(set(found) ^ set(want)) or sorted(found)
-        raise Differs(f"`left_out` in `units.py` must have each trait and `impl` that no unit compares: {', '.join(odd)}")
+        raise Differs(f"`left_out` in `units.py` must have each {what} that no unit compares: {', '.join(odd)}")
 
 
 def inner_attributes(text):
@@ -1681,10 +1945,11 @@ def whole_generic(unit, file, used):
     """Nothing in a Rattle text is without a check."""
     blocks = {**unit.traits, **unit.impls}
     known = {
-        "fn": {n for f, n in (*unit.functions, *unit.fixed) if f == file},
+        "fn": {n for f, n in (*unit.functions, *unit.fixed) if f == file}
+        | {f"{n}::{m}" for (f, n), (_, covered) in unit.defaults.items() if f == file for m in covered},
         "signature": {f"{n}::{m}" for (f, n), (_, covered, _) in unit.traits.items() if f == file for m in covered},
         "const": {n for f, n in used if f == file},
-        "struct": {n for f, n in unit.structs if f == file},
+        "struct": {n for f, n in (*unit.structs, *unit.defaults) if f == file},
         "enum": {n for f, n in unit.enums if f == file},
         "trait": {n for f, n in (*unit.traits, *unit.rattle_only) if f == file},
         "impl for": {n for f, n in (*unit.impls, *unit.rattle_only) if f == file},
@@ -1727,8 +1992,10 @@ def gaps(unit):
 
 
 def as_impl(name):
-    """`impl T for S` for `<S as T>`, and `trait T` for `T`."""
+    """`impl T for S` for `<S as T>`, and `trait T` for `T`. `fn f` and `struct S` stay as they are."""
     made = re.fullmatch(r"<(.*) as (.*)>", name)
+    if not made and " " in name:
+        return name
     return f"impl {made[2]} for {made[1]}" if made else f"trait {name}"
 
 
@@ -1862,6 +2129,8 @@ def compare(unit):
             check(f"{name} ({f})", lambda: covers(unit, file, name, covered))
         for (file, name), (f, left) in unit.impls.items():
             check(f"{name} ({f})", lambda: block(unit, file, name, used, "impl for", f, left))
+        for (file, name), (f, _) in unit.defaults.items():
+            check(f"{name} ({f})", lambda: default_type(unit, file, name, used))
         for (file, name), text in unit.rattle_only.items():
             check(f"{name} ({file})", lambda: only_rattle(unit, file, name, text, used))
         for file in unit.rust:
@@ -1924,14 +2193,19 @@ def changes(unit, used):
     for (file, n), (f, _) in unit.impls.items():
         places += [(x, "impl for", n) for x in (f, file)]
         places += [(x, "type", m.name) for x in (f, file) for m in members(unit, file, n) if m.kind == "type"]
+    for (file, n), (f, covered) in unit.defaults.items():
+        places += [(x, kind, name) for x in (f, file) for kind, name in (("struct", n), *(("fn", f"{n}::{m}") for m in covered))]
     for file, n in unit.rattle_only:
         places.append((file, "impl for" if n[0] == "<" else "trait", n))
         places += [(file, m.kind, m.name) for m in members(unit, file, n)]
     for file, kind, name in places:
         text = unit.text[file]
-        ts, at = lex(text, unit.generic)
-        every = items(text, file in unit.rattle or file in unit.others, unit.generic)
-        item = next(x for x in every if (x.kind, x.name) == (kind, name))
+        ts, at = lex(text, unit.generic and file not in unit.plain)
+        if file in unit.plain:
+            item = plain_item(unit, file, kind, name)
+        else:
+            every = items(text, file in unit.rattle or file in unit.others, unit.generic)
+            item = next(x for x in every if (x.kind, x.name) == (kind, name))
         lo, hi = item.span
         skip = set()
         i = lo
@@ -2320,7 +2594,7 @@ def main():
         ap.error(f"no unit {', '.join(sorted(unknown))}")
     good = True
     try:
-        modules_of({p for u in units for p in u.rust.values()}, a.scx)
+        modules_of({p for u in units for p in (*u.rust.values(), *u.plain.values())}, a.scx)
     except Differs as e:
         print(f"the modules of the Rust files:\n{e}")
         good = False
