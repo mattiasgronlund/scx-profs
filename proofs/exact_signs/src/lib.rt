@@ -1,0 +1,359 @@
+//! The public predicates of `crates/scx-num/src/predicates.rs`, with all their stages.
+//!
+//! The functions follow the Rust file line by line. The crate `predicates` has the stage in whole
+//! numbers and the bounds of the filters, and the crate `expansion` has the exact sums and products.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use expansion::Expansion as X;
+use fmath_dd::two_sum;
+use predicates::{Point2, Point3, incircle_whole, orient2d_whole, orient3d_whole, product_floor};
+
+type Real = MaybeNan<f64>;
+
+#[derive(Clone, Copy)]
+pub struct Vec3 {
+    pub x: Real,
+    pub y: Real,
+    pub z: Real,
+}
+
+impl Vec3 {
+    #[total]
+    pub const fn new(x: Real, y: Real, z: Real) -> Vec3
+        ensures { result.x ≡ x × result.y ≡ y × result.z ≡ z }
+    {
+        Vec3 { x, y, z }
+    }
+}
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const THREE: Real = 3.0;
+const FOUR: Real = 4.0;
+const SEVEN: Real = 7.0;
+const TEN: Real = 10.0;
+const SIXTEEN: Real = 16.0;
+const TWENTY_FOUR: Real = 24.0;
+const THIRTY_TWO: Real = 32.0;
+const EIGHTY_EIGHT: Real = 88.0;
+const HUNDRED_TWENTY_EIGHT: Real = 128.0;
+
+/// Half the machine epsilon, `2^-53`.
+const EPS: Real = MaybeNan::new(f64::from_bits(0x3ca0_0000_0000_0000));
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+const FILTER_FLOOR: Real = MaybeNan::new(f64::from_bits(0x0c06_e93f_5da2_824c));
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+#[total]
+pub fn orient2d(a: Point2, b: Point2, c: Point2) -> Ordering
+    requires { specs.Finite2 a × specs.Finite2 b × specs.Finite2 c }
+    ensures { specs.IsSign (specs.turn2 a b c) result }
+{
+    let l = (a.x - c.x) * (b.y - c.y);
+    let r = (a.y - c.y) * (b.x - c.x);
+    let det = l - r;
+    let sum = l.abs() + r.abs();
+    let bound = (THREE + SIXTEEN * EPS) * EPS * sum;
+    if sum >= FILTER_FLOOR && sum.is_finite() {
+        if det > bound {
+            return Ordering::Greater;
+        }
+        if -det > bound {
+            return Ordering::Less;
+        }
+    }
+    orient2d_whole(a, b, c).unwrap_or_else(|| orient2d_exact(a, b, c))
+}
+
+/// [`orient2d`] by the exact path alone.
+#[total]
+pub fn orient2d_exact(a: Point2, b: Point2, c: Point2) -> Ordering
+    requires { specs.Finite2 a × specs.Finite2 b × specs.Finite2 c }
+    ensures { specs.IsSign (specs.turn2 a b c) result }
+{
+    let (acx, acy) = (X::difference(a.x, c.x), X::difference(a.y, c.y));
+    let (bcx, bcy) = (X::difference(b.x, c.x), X::difference(b.y, c.y));
+    sign(&acx.mul(&bcy).sub(&acy.mul(&bcx)))
+}
+
+#[total]
+pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering
+    requires { specs.Finite2 a × specs.Finite2 b × specs.Finite2 c × specs.Finite2 d }
+    ensures { specs.IsSign (specs.inside a b c d) result }
+{
+    let (adx, ady) = (a.x - d.x, a.y - d.y);
+    let (bdx, bdy) = (b.x - d.x, b.y - d.y);
+    let (cdx, cdy) = (c.x - d.x, c.y - d.y);
+    let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
+    let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
+    let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
+    let alift = adx * adx + ady * ady;
+    let blift = bdx * bdx + bdy * bdy;
+    let clift = cdx * cdx + cdy * cdy;
+    let det = alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy) + clift * (adxbdy - bdxady);
+    let permanent = (bdxcdy.abs() + cdxbdy.abs()) * alift
+        + (cdxady.abs() + adxcdy.abs()) * blift
+        + (adxbdy.abs() + bdxady.abs()) * clift;
+    let floor = product_floor(alift, blift, clift);
+    let bound = (TEN + HUNDRED_TWENTY_EIGHT * EPS) * EPS * permanent;
+    if permanent >= floor && permanent.is_finite() {
+        if det > bound {
+            return Ordering::Greater;
+        }
+        if -det > bound {
+            return Ordering::Less;
+        }
+    }
+    let paired = |w: Real, x: Real, y: Real, z: Real| -> bool
+        requires { specs.IsFinite w × specs.IsFinite x × specs.IsFinite y × specs.IsFinite z }
+        ensures { result ≡ true → specs.Paired (specs.number w) (specs.number x) (specs.number y) (specs.number z) }
+    {
+        (w == x && y == z) || (w == y && x == z) || (w == z && x == y)
+    };
+    if paired(a.x, b.x, c.x, d.x) && paired(a.y, b.y, c.y, d.y) {
+        return Ordering::Equal;
+    }
+    incircle_whole(a, b, c, d).unwrap_or_else(|| incircle_exact(a, b, c, d))
+}
+
+/// [`incircle`] by the exact path alone.
+#[total]
+pub fn incircle_exact(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering
+    requires { specs.Finite2 a × specs.Finite2 b × specs.Finite2 c × specs.Finite2 d }
+    ensures { specs.IsSign (specs.inside a b c d) result }
+{
+    let diff = |p: Point2| -> (X, X)
+        requires { specs.Finite2 p }
+        ensures { specs.Is 1100 (specs.gap p.x d-x.now) result.0 × specs.Is 1100 (specs.gap p.y d-y.now) result.1 }
+    {
+        (X::difference(p.x, d.x), X::difference(p.y, d.y))
+    };
+    let ((adx, ady), (bdx, bdy), (cdx, cdy)) = (diff(a), diff(b), diff(c));
+    let lift = |x: &X, y: &X| -> X
+        requires { specs.Sized 1100 x.now × specs.Sized 1100 y.now }
+        ensures { specs.Is 2204 (specs.lift_of x.now y.now) result }
+    {
+        x.mul(x).add(&y.mul(y))
+    };
+    let cross = |px: &X, py: &X, qx: &X, qy: &X| -> X
+        requires { specs.Sized 1100 px.now × specs.Sized 1100 py.now × specs.Sized 1100 qx.now × specs.Sized 1100 qy.now }
+        ensures { specs.Is 2204 (specs.cross_of px.now py.now qx.now qy.now) result }
+    {
+        px.mul(qy).sub(&qx.mul(py))
+    };
+    let det = lift(&adx, &ady)
+        .mul(&cross(&bdx, &bdy, &cdx, &cdy))
+        .add(&lift(&bdx, &bdy).mul(&cross(&cdx, &cdy, &adx, &ady)))
+        .add(&lift(&cdx, &cdy).mul(&cross(&adx, &ady, &bdx, &bdy)));
+    sign(&det)
+}
+
+#[total]
+pub fn orient3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering
+    requires { specs.Finite3 a × specs.Finite3 b × specs.Finite3 c × specs.Finite3 d }
+    ensures { specs.IsSign (specs.turn3 a b c d) result }
+{
+    let (adx, ady, adz) = (a.x - d.x, a.y - d.y, a.z - d.z);
+    let (bdx, bdy, bdz) = (b.x - d.x, b.y - d.y, b.z - d.z);
+    let (cdx, cdy, cdz) = (c.x - d.x, c.y - d.y, c.z - d.z);
+    let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
+    let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
+    let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
+    let det = adz * (bdxcdy - cdxbdy) + bdz * (cdxady - adxcdy) + cdz * (adxbdy - bdxady);
+    let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
+        + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
+        + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
+    // Here a rounded xy product is multiplied by a z difference.
+    let floor = product_floor(adz.abs(), bdz.abs(), cdz.abs());
+    let bound = (SEVEN + EIGHTY_EIGHT * EPS) * EPS * permanent;
+    if permanent >= floor && permanent.is_finite() {
+        if det > bound {
+            return Ordering::Greater;
+        }
+        if -det > bound {
+            return Ordering::Less;
+        }
+    }
+    orient3d_whole(a, b, c, d).unwrap_or_else(|| orient3d_exact(a, b, c, d))
+}
+
+/// [`orient3d`] by the exact path alone.
+#[total]
+pub fn orient3d_exact(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering
+    requires { specs.Finite3 a × specs.Finite3 b × specs.Finite3 c × specs.Finite3 d }
+    ensures { specs.IsSign (specs.turn3 a b c d) result }
+{
+    let diff = |p: Point3| -> (X, X, X)
+        requires { specs.Finite3 p }
+        ensures {
+            specs.Is 1100 (specs.gap p.x d-x.now) result.0 × specs.Is 1100 (specs.gap p.y d-y.now) result.1
+                × specs.Is 1100 (specs.gap p.z d-z.now) result.2
+        }
+    {
+        (
+            X::difference(p.x, d.x),
+            X::difference(p.y, d.y),
+            X::difference(p.z, d.z),
+        )
+    };
+    let ((adx, ady, adz), (bdx, bdy, bdz), (cdx, cdy, cdz)) = (diff(a), diff(b), diff(c));
+    let cross = |px: &X, py: &X, qx: &X, qy: &X| -> X
+        requires { specs.Sized 1100 px.now × specs.Sized 1100 py.now × specs.Sized 1100 qx.now × specs.Sized 1100 qy.now }
+        ensures { specs.Is 2204 (specs.cross_of px.now py.now qx.now qy.now) result }
+    {
+        px.mul(qy).sub(&qx.mul(py))
+    };
+    let det = adz
+        .mul(&cross(&bdx, &bdy, &cdx, &cdy))
+        .add(&bdz.mul(&cross(&cdx, &cdy, &adx, &ady)))
+        .add(&cdz.mul(&cross(&adx, &ady, &bdx, &bdy)));
+    sign(&det)
+}
+
+/// The sign of `(b - a) · v`.
+#[total]
+pub fn dot_sign(a: Point3, b: Point3, v: Vec3) -> Ordering
+    requires { specs.Finite3 a × specs.Finite3 b × specs.FiniteV v }
+    ensures { specs.IsSign (specs.along a b v) result }
+{
+    let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z);
+    let (px, py, pz) = (dx * v.x, dy * v.y, dz * v.z);
+    let dot = px + py + pz;
+    let permanent = px.abs() + py.abs() + pz.abs();
+    let bound = (FOUR + THIRTY_TWO * EPS) * EPS * permanent;
+    if permanent >= FILTER_FLOOR && permanent.is_finite() {
+        if dot > bound {
+            return Ordering::Greater;
+        }
+        if -dot > bound {
+            return Ordering::Less;
+        }
+    }
+    let term = |q: Real, p: Real, w: Real| -> X
+        requires { specs.IsFinite q × specs.IsFinite p × specs.IsFinite w }
+        ensures { specs.Is 2201 (specs.part q p w) result }
+    {
+        X::difference(q, p).mul(&X::of(w))
+    };
+    sign(
+        &term(b.x, a.x, v.x)
+            .add(&term(b.y, a.y, v.y))
+            .add(&term(b.z, a.z, v.z)),
+    )
+}
+
+/// Exact sign of `(a - origin) · (b - origin)` for finite points.
+#[total]
+pub fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering
+    requires { specs.Finite3 origin × specs.Finite3 a × specs.Finite3 b }
+    ensures { specs.IsSign (specs.angle origin a b) result }
+{
+    let (x, dx) = two_sum(b.x, -origin.x);
+    let (y, dy) = two_sum(b.y, -origin.y);
+    let (z, dz) = two_sum(b.z, -origin.z);
+    if dx == ZERO && dy == ZERO && dz == ZERO {
+        return dot_sign(origin, a, Vec3::new(x, y, z));
+    }
+    let term = |o: Real, p: Real, q: Real| -> X
+        requires { specs.IsFinite o × specs.IsFinite p × specs.IsFinite q }
+        ensures { specs.Is 2201 (specs.arms o p q) result }
+    {
+        X::difference(p, o).mul(&X::difference(q, o))
+    };
+    sign(
+        &term(origin.x, a.x, b.x)
+            .add(&term(origin.y, a.y, b.y))
+            .add(&term(origin.z, a.z, b.z)),
+    )
+}
+
+/// Exact sign of `(numerator - weight * origin) · (b - origin)` for finite inputs.
+#[total]
+pub fn homogeneous_angle_dot_sign(
+    origin: Point3,
+    numerator: Point3,
+    weight: Real,
+    b: Point3,
+) -> Ordering
+    requires { specs.Finite3 origin × specs.Finite3 numerator × specs.IsFinite weight × specs.Finite3 b }
+    ensures { specs.IsSign (specs.weighted origin numerator weight b) result }
+{
+    if weight.to_bits() == ONE.to_bits() {
+        return angle_dot_sign(origin, numerator, b);
+    }
+    let r = X::of(weight);
+    let term = |o: Real, h: Real, q: Real| -> X
+        requires { specs.IsFinite o × specs.IsFinite h × specs.IsFinite q × specs.Sized 1100 r.now }
+        ensures { specs.Is 3305 (specs.moved (specs.exactly r.now) o h q) result }
+    {
+        X::of(h).sub(&r.mul(&X::of(o))).mul(&X::difference(q, o))
+    };
+    sign(
+        &term(origin.x, numerator.x, b.x)
+            .add(&term(origin.y, numerator.y, b.y))
+            .add(&term(origin.z, numerator.z, b.z)),
+    )
+}
+
+/// Whether `(b - a) × v` is exactly zero.
+#[total]
+pub fn cross_is_zero(a: Point3, b: Point3, v: Vec3) -> bool
+    requires { specs.Finite3 a × specs.Finite3 b × specs.FiniteV v }
+    ensures { result ≡ true ↔ specs.IsParallel a b v }
+{
+    let d = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let w = [v.x, v.y, v.z];
+    let pairs = [(1_usize, 2_usize), (2, 0), (0, 1)];
+    for &(i, j) in &pairs {
+        let (Some(&di), Some(&dj), Some(&wi), Some(&wj)) = (d.get(i), d.get(j), w.get(i), w.get(j))
+        else {
+            continue;
+        };
+        let (p, q) = (di * wj, dj * wi);
+        let permanent = p.abs() + q.abs();
+        let bound = (THREE + TWENTY_FOUR * EPS) * EPS * permanent;
+        if permanent >= FILTER_FLOOR && permanent.is_finite() && (p - q).abs() > bound {
+            return false;
+        }
+    }
+    let (ad, bd) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
+    pairs.iter().all(|&(i, j)| {
+        let at = |s: &[Real; 3], k: usize| -> Real { s.get(k).copied().unwrap_or(ZERO) };
+        let di = X::difference(at(&bd, i), at(&ad, i));
+        let dj = X::difference(at(&bd, j), at(&ad, j));
+        di.mul(&X::of(at(&w, j)))
+            .sub(&dj.mul(&X::of(at(&w, i))))
+            .sign()
+            == 0
+    })
+}
+
+#[total]
+fn sign(x: &X) -> Ordering
+    requires { specs.Formed x.now }
+    ensures { specs.IsSign (specs.exactly x.now) result }
+{
+    x.sign().cmp(&0)
+}
