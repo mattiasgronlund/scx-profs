@@ -452,6 +452,26 @@ LN_PART = dataclasses.replace(
     part=True,
 )
 
+# `asinh`, `acosh` and `atanh`, for the SCX change that brings only their fast paths, on top of that of `ln`.
+AHYPER_PART = dataclasses.replace(
+    LN_PART,
+    name="ahyper_part",
+    rust={k: LOG.rust[k] for k in ("log", "hyper_inverse", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={
+        **LN_PART.functions,
+        **{(f, n): r for (f, n), r in LOG.functions.items() if n == "two_sum" or r == "hyper_inverse"},
+    },
+    imports={**LN_PART.imports, "hyper_inverse": LOG.imports["hyper_inverse"]},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] not in ("log", "ln_1p")},
+    not_proved=(
+        *LN_PART.not_proved,
+        "`asinh_rare`, `acosh_rare` and `atanh_rare` of this version, which are the earlier `asinh`, `acosh` and"
+        " `atanh`: `fmath_log_rare` proves a later text of them",
+        "`accurate::asinh`, `accurate::acosh` and `accurate::atanh` of this version, the last phase: `fmath_log_last`"
+        " proves a later text of them",
+    ),
+)
+
 ANGLE = Unit(
     name="angle",
     rust={
@@ -1405,4 +1425,5 @@ PARTS = {
     "degrees": (DEGREES_PART,),
     "asin": (ASIN_PART,),
     "cbrt": (CBRT_PART,),
+    "ahyper": (AHYPER_PART,),
 }
