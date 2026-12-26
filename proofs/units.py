@@ -314,6 +314,28 @@ ROOTS = Unit(
     },
 )
 
+# `hypot` alone, for the SCX change that brings only its fast path. There, `cbrt` and `hypot_rare` keep their older text.
+HYPOT_PART = dataclasses.replace(
+    ROOTS,
+    name="hypot_part",
+    rust={k: ROOTS.rust[k] for k in ("root", "mod", "eft")},
+    rattle={"lib": ROOTS.rattle["lib"]},
+    functions={
+        (f, n): r
+        for (f, n), r in ROOTS.functions.items()
+        if f == "lib" and n in ("fast_two_sum", "two_prod_err", "diagonal", "hypot")
+    },
+    imports={"root": {k: p for k, p in ROOTS.imports["root"].items() if k != "exact_root"}},
+    fixed={k: t for k, t in ROOTS.fixed.items() if k != ("mod", "cbrt")},
+    heads={"lib": ROOTS.heads["lib"]},
+    known={"root": {"CBRT2": "super::tables", "CBRT4": "super::tables"}},
+    not_proved=(
+        "`hypot_rare` of this version, with `accurate::hypot_exact`: `fmath_root` proves another text of it",
+        "`cbrt` of this version: `fmath_root` proves a later text of it",
+    ),
+    part=True,
+)
+
 LOG = Unit(
     name="log",
     rust={
@@ -1295,4 +1317,4 @@ UNITS = (
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,)}
+PARTS = {"exp": (EXP_PART,), "trig": (TRIG_PART,), "atan": (ATAN_PART,), "ln": (LN_PART,), "exp2": (EXP2_PART,), "hypot": (HYPOT_PART,)}
