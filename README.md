@@ -43,9 +43,32 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
        python3 proofs/compare.py --scx ../scx
 
-   For a checkout that has only the change to `exp`, add `--part exp`. The tag `exp-1` is the version for that change:
+   For a checkout that has only one of the changes, add `--part NAME`. For example, for the change to `exp`:
 
        python3 proofs/compare.py --part exp --scx ../scx
+
+   The SCX changes, and the tag of this repository for each:
+
+   | Functions | `--part` | Tag |
+   |---|---|---|
+   | `exp` | `exp` | `exp-1` |
+   | `sin`, `cos`, `sin_cos` | `trig` | `trig-1` |
+   | `atan`, `atan2` | `atan` | `atan-1` |
+   | `ln`, `log2`, `log10` | `ln` | `ln-1` |
+   | `exp2` (and `exp`) | `exp2` | `exp2-1` |
+   | `hypot` | `hypot` | `hypot-1` |
+   | `powi` | `powi` | `powi-1` |
+   | `tan` (and `sin`, `cos`, `sin_cos`) | `tan` | `tan-1` |
+   | `sind`, `cosd`, `sincosd` (and `sin`, `cos`, `sin_cos`) | `degrees` | `degrees-1` |
+   | `asin`, `acos` (and `atan`, `atan2`) | `asin` | `asin-1` |
+   | `cbrt` (and `hypot`) | `cbrt` | `cbrt-1` |
+   | `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1` | `hyper` | `hyper-1` |
+   | `ln_1p`, `log` (and `ln`, `log2`, `log10`) | `log1p` | `log1p-1` |
+   | `asinh`, `acosh`, `atanh` (and `ln`, `log2`, `log10`) | `ahyper` | `ahyper-1` |
+   | `powf` (and `exp`, `ln`, `log2`, `log10`) | `powf` | `powf-1` |
+
+   These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
+   output of `--part` names them.
 
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:

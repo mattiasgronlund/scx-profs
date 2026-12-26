@@ -164,6 +164,46 @@ EXP_PART = dataclasses.replace(
     part=True,
 )
 
+# The same with `exp2`, for the SCX change that comes after that of `exp`.
+EXP2_PART = dataclasses.replace(
+    EXP_PART,
+    name="exp2_part",
+    functions={(f, n): r for (f, n), r in EXP.functions.items() if r in ("eft", "dd", "exp")},
+    fixed={k: t for k, t in EXP.fixed.items() if k[0] != "mod" or k[1] in ("exp", "exp2")},
+    known={
+        "exp": {
+            "two_prod": "crate::eft",
+            "two_sum": "crate::eft",
+            "round_int": "super::dd",
+            "INV_LN2_128": "super::tables",
+            "LN2_128_HI": "super::tables",
+            "LN2_128_LO": "super::tables",
+        }
+    },
+    not_proved=(
+        "`accurate::exp` and `accurate::exp2` of this version, the last phases: `fmath_exp_last` proves a later"
+        " text of them",
+    ),
+)
+
+# `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`, for the SCX change that brings only their fast paths, on top of
+# those of `exp` and `tan`.
+HYPER_PART = dataclasses.replace(
+    EXP_PART,
+    name="hyper_part",
+    rust=EXP.rust,
+    functions={**EXP_PART.functions, **{k: r for k, r in EXP.functions.items() if r in ("hyper_fast", "wave")}},
+    imports=EXP.imports,
+    fixed={k: t for k, t in EXP.fixed.items() if k != ("mod", "exp2")},
+    not_proved=(
+        *EXP_PART.not_proved,
+        "`sinh_rare`, `cosh_rare`, `sinh_cosh_rare`, `tanh_rare` and `exp_m1_rare` of this version, which are the"
+        " earlier functions: `fmath_exp_rare` proves a later text of them",
+        "`accurate::sinh`, `accurate::cosh`, `accurate::tanh` and `accurate::exp_m1` of this version, the last phase:"
+        " `fmath_exp_last` proves a later text of them",
+    ),
+)
+
 # The second phase of the hyperbolic functions, with their rare paths, and the parts of the second phase of `powf`.
 EXP_RARE = Unit(
     name="exp_rare",
@@ -300,6 +340,45 @@ ROOTS = Unit(
     },
 )
 
+# `hypot` alone, for the SCX change that brings only its fast path. There, `cbrt` and `hypot_rare` keep their older text.
+HYPOT_PART = dataclasses.replace(
+    ROOTS,
+    name="hypot_part",
+    rust={k: ROOTS.rust[k] for k in ("root", "mod", "eft")},
+    rattle={"lib": ROOTS.rattle["lib"]},
+    functions={
+        (f, n): r
+        for (f, n), r in ROOTS.functions.items()
+        if f == "lib" and n in ("fast_two_sum", "two_prod_err", "diagonal", "hypot")
+    },
+    imports={"root": {k: p for k, p in ROOTS.imports["root"].items() if k != "exact_root"}},
+    fixed={k: t for k, t in ROOTS.fixed.items() if k != ("mod", "cbrt")},
+    heads={"lib": ROOTS.heads["lib"]},
+    known={"root": {"CBRT2": "super::tables", "CBRT4": "super::tables"}},
+    not_proved=(
+        "`hypot_rare` of this version, with `accurate::hypot_exact`: `fmath_root` proves another text of it",
+        "`cbrt` of this version: `fmath_root` proves a later text of it",
+    ),
+    part=True,
+)
+
+# `cbrt` and `hypot`, for the SCX change that brings the fast path of `cbrt`. There, both `_rare` functions keep their
+# older text.
+CBRT_PART = dataclasses.replace(
+    HYPOT_PART,
+    name="cbrt_part",
+    functions={
+        (f, n): r
+        for (f, n), r in ROOTS.functions.items()
+        if f == "lib" and n not in ("cbrt_rare", "hypot_rare")
+    },
+    fixed=ROOTS.fixed,
+    not_proved=(
+        "`cbrt_rare` of this version, with `accurate::cbrt_exact`: `fmath_root` proves another text of it",
+        "`hypot_rare` of this version, with `accurate::hypot_exact`: `fmath_root` proves another text of it",
+    ),
+)
+
 LOG = Unit(
     name="log",
     rust={
@@ -378,6 +457,63 @@ LOG = Unit(
     table_files=("ln_table", "rt_tables"),
 )
 
+# `ln`, `log2` and `log10`, for the SCX change that brings only their fast path. The rest of `log.rs` is not compared.
+LN_PART = dataclasses.replace(
+    LOG,
+    name="ln_part",
+    rust={k: LOG.rust[k] for k in ("log", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={
+        (f, n): LOG.functions[f, n]
+        for f, n in LOG.functions
+        if n in ("fast_two_sum", "two_prod_err", "fast_ln", "times", "ln", "log2", "log10")
+    },
+    imports={"log": {n: p for n, p in LOG.imports["log"].items() if n != "quotient"}},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] in ("ln", "log2", "log10")},
+    not_proved=(
+        "`ln_rare`, `log2_rare` and `log10_rare` of this version, which are the earlier `ln`, `log2` and `log10`:"
+        " `fmath_log_rare` proves a later text of them",
+        "`accurate::ln`, `accurate::log2` and `accurate::log10` of this version, the last phase: `fmath_log_last`"
+        " proves a later text of them",
+    ),
+    part=True,
+)
+
+# `asinh`, `acosh` and `atanh`, for the SCX change that brings only their fast paths, on top of that of `ln`.
+AHYPER_PART = dataclasses.replace(
+    LN_PART,
+    name="ahyper_part",
+    rust={k: LOG.rust[k] for k in ("log", "hyper_inverse", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={
+        **LN_PART.functions,
+        **{(f, n): r for (f, n), r in LOG.functions.items() if n == "two_sum" or r == "hyper_inverse"},
+    },
+    imports={**LN_PART.imports, "hyper_inverse": LOG.imports["hyper_inverse"]},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] not in ("log", "ln_1p")},
+    not_proved=(
+        *LN_PART.not_proved,
+        "`asinh_rare`, `acosh_rare` and `atanh_rare` of this version, which are the earlier `asinh`, `acosh` and"
+        " `atanh`: `fmath_log_rare` proves a later text of them",
+        "`accurate::asinh`, `accurate::acosh` and `accurate::atanh` of this version, the last phase: `fmath_log_last`"
+        " proves a later text of them",
+    ),
+)
+
+# The same with `ln_1p` and `log`, for the SCX change that comes after those of `ln` and of `tan`.
+LOG1P_PART = dataclasses.replace(
+    LN_PART,
+    name="log1p_part",
+    rust={k: LOG.rust[k] for k in ("log", "wave", "ln_table", "tables", "dd", "mod", "eft")},
+    functions={(f, n): r for (f, n), r in LOG.functions.items() if r != "hyper_inverse"},
+    imports={k: LOG.imports[k] for k in ("log", "wave")},
+    fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] in ("ln", "log2", "log10", "log", "ln_1p")},
+    not_proved=(
+        "`ln_rare`, `log2_rare`, `log10_rare`, `ln_1p_rare` and `log_rare` of this version, which are the earlier"
+        " functions without the fast paths: `fmath_log_rare` proves a later text of them",
+        "`accurate::ln`, `accurate::log2`, `accurate::log10`, `accurate::ln_1p` and `accurate::log` of this version,"
+        " the last phase: `fmath_log_last` proves a later text of them",
+    ),
+)
+
 ANGLE = Unit(
     name="angle",
     rust={
@@ -436,6 +572,40 @@ ANGLE = Unit(
     },
     tables=("ATAN_PARTS",),
     table_files=("atan_table", "rt_tables"),
+)
+
+# `atan` and `atan2` alone, for the SCX change that brings only their fast paths. `asin` and `acos` have older texts there.
+ATAN_PART = dataclasses.replace(
+    ANGLE,
+    name="atan_part",
+    functions={
+        (f, n): r
+        for (f, n), r in ANGLE.functions.items()
+        if n in ("fast_two_sum", "two_prod_err", "turned", "placed", "ratio", "beyond", "atan", "atan2")
+    },
+    imports={"angle": {n: p for n, p in ANGLE.imports["angle"].items() if n not in ("asin_rare", "acos_rare")}},
+    fixed={
+        **{k: t for k, t in ANGLE.fixed.items() if k not in (("mod", "asin"), ("mod", "acos"))},
+        # `atan2` has a local name `steep`. Rattle also has a function with that name, for `asin`, which Rust does not have here.
+        ("lib", "steep"): "fn steep(a: Real) -> (Real, Real)"
+        " { let v = ONE - a; let (s, m) = other_leg(v + v, v); let (q, rest) = ratio(s, a); (q, rest + q * m) }",
+    },
+    not_proved=(
+        "`atan_rare` and `atan2_rare` of this version, with the last phases `accurate::atan` and `accurate::atan2`:"
+        " `fmath_angle_rare` and `fmath_angle_last` prove later texts of them",
+    ),
+    part=True,
+)
+
+# All of `ANGLE`, for the SCX change that brings `asin` and `acos` after `atan` and `atan2`.
+ASIN_PART = dataclasses.replace(
+    ANGLE,
+    name="asin_part",
+    not_proved=(
+        "`atan_rare`, `atan2_rare`, `asin_rare` and `acos_rare` of this version, with the last phases `accurate::atan`,"
+        " `accurate::atan2`, `accurate::asin` and `accurate::acos`: `fmath_angle_rare` and `fmath_angle_last` prove later"
+        " texts of them",
+    ),
 )
 
 TRIG = Unit(
@@ -718,6 +888,70 @@ EXP_LAST = Unit(
     imports={"accurate": {"Big": "super::big", "ziv": "super::big", "dd": "super", "LN2_BIG": "super::tables"}},
     fixed={},
     heads={"lib": "use fmath_base::{dd, exp_parts, one, ziv}; use fmath_big::Big;"},
+)
+
+# `sin`, `cos` and `sin_cos` alone, for the SCX change that brings only their fast paths.
+TRIG_PART = dataclasses.replace(
+    TRIG,
+    name="trig_part",
+    functions={
+        ("lib", n): r
+        for (_, n), r in TRIG.functions.items()
+        if r == "eft" or n in ("reduced", "wave", "crest", "sine_bend", "cosine_drop", "sin", "cos", "sin_cos")
+    },
+    imports={
+        "wave": {
+            n: p
+            for n, p in TRIG.imports["wave"].items()
+            if n in ("fast_two_sum", "two_prod_err", "at", "WAVE", "sin_rare", "cos_rare", "sin_cos_rare")
+        }
+    },
+    fixed={k: t for k, t in TRIG.fixed.items() if k[0] != "mod" or k[1] in ("sin", "cos", "sin_cos")},
+    tables=("WAVE",),
+    not_proved=(
+        "`sin_rare`, `cos_rare` and `sin_cos_rare` of this version, with both double-double phases:"
+        " `fmath_trig_rare` proves a later text of them",
+        "`accurate::sin_quadrant` of this version, the last phase: `fmath_trig_last` proves a later text of it",
+    ),
+    part=True,
+)
+
+# `sin`, `cos`, `sin_cos` and `tan`, for the SCX change that brings the fast path of `tan` after those of `TRIG_PART`.
+TAN_PART = dataclasses.replace(
+    TRIG_PART,
+    name="tan_part",
+    functions={
+        (f, n): r for (f, n), r in TRIG.functions.items() if ("lib", n) in TRIG_PART.functions or n in ("quotient", "tan")
+    },
+    imports={
+        "wave": {
+            n: p for n, p in TRIG.imports["wave"].items() if n in TRIG_PART.imports["wave"] or n == "tan_rare"
+        }
+    },
+    fixed={k: t for k, t in TRIG.fixed.items() if k in TRIG_PART.fixed or k == ("mod", "tan")},
+    not_proved=(
+        "`sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` of this version, with both double-double phases:"
+        " `fmath_trig_rare` proves a later text of them",
+        "`accurate::sin_quadrant` and `accurate::tan` of this version, the last phases: `fmath_trig_last` proves a"
+        " later text of them",
+    ),
+)
+
+# `sind`, `cosd` and `sincosd`, for the SCX change that brings their fast paths after those of `sin`, `cos` and
+# `sin_cos`. It covers these three too: they use the same functions.
+DEGREES_PART = dataclasses.replace(
+    TRIG,
+    name="degrees_part",
+    functions={(f, n): r for (f, n), r in TRIG.functions.items() if n not in ("quotient", "tan")},
+    imports={"wave": {n: p for n, p in TRIG.imports["wave"].items() if n != "tan_rare"}},
+    fixed={k: t for k, t in TRIG.fixed.items() if k != ("mod", "tan")},
+    not_proved=(
+        *TRIG_PART.not_proved,
+        "`sind_rare`, `cosd_rare` and `sincosd_rare` of this version, with both double-double phases:"
+        " `fmath_degrees_rare` proves a later text of them",
+        "`accurate::sin_quadrant_deg` of this version, the last phase: `fmath_trig_last` proves a later text of it",
+    ),
+    part=True,
 )
 
 TRIG_RARE = Unit(
@@ -1363,5 +1597,53 @@ UNITS = (
     KRAWCZYK,
 )
 
+# `powi`, for the SCX change that brings only its fast path. That change has all functions of `POWI`, but its slow path is older.
+POWI_PART = dataclasses.replace(
+    POWI,
+    name="powi_part",
+    not_proved=(
+        "`powi_rare` of this version, the slow path of `powi`: `fmath_power_rare` proves a later text of it",
+        "`accurate::powi` of this version, its last phase: `fmath_power_last` proves a later text of it",
+    ),
+)
+
+# `powf`, for the SCX change that brings only its fast path. The units of `exp` and `ln` are with it in `PARTS`, because
+# `fast_power` calls `fast_exp` and `fast_ln`.
+POWF_PART = dataclasses.replace(
+    POWER,
+    name="powf_part",
+    known={
+        "pow": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_scaled_or": "super::dd",
+            "exp_core": "super::exp",
+            "ln_dd": "super::log",
+            "fast_two_sum": "crate::eft",
+            "two_prod": "crate::eft",
+        }
+    },
+    not_proved=(
+        "`powf_rare` of this version, which is the earlier `powf`: `fmath_power_rare` proves a later text of it",
+        "`accurate::pow` of this version, its last phase: `fmath_power_last` proves a later text of it",
+    ),
+)
+
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
-PARTS = {"exp": (EXP_PART,)}
+PARTS = {
+    "exp": (EXP_PART,),
+    "trig": (TRIG_PART,),
+    "atan": (ATAN_PART,),
+    "ln": (LN_PART,),
+    "exp2": (EXP2_PART,),
+    "hypot": (HYPOT_PART,),
+    "powi": (POWI_PART,),
+    "tan": (TAN_PART,),
+    "degrees": (DEGREES_PART,),
+    "asin": (ASIN_PART,),
+    "cbrt": (CBRT_PART,),
+    "ahyper": (AHYPER_PART,),
+    "powf": (POWF_PART, EXP_PART, LN_PART),
+    "hyper": (HYPER_PART,),
+    "log1p": (LOG1P_PART,),
+}
