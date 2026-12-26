@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 44 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 45 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -90,6 +90,9 @@ The rules 22 to 44 are only for the units with `generic` in `units.py`. There, r
     `struct S`. A `struct S` there stands for its functions too. No compared text names `S`, and a compared function calls
     only functions that a unit compares or that are in `core` and `std`. Thus no value in it has the type `S`, and a method
     call in it cannot take a function of `S`.
+45. A constant `S::N` of a compared `struct S` is `const N: S = S { f: v, .. };` in the two languages, where each `v` is one
+    number, or a constant of rule 2. The fields must be the same, in the same order, and with the same values. `consts` in
+    `units.py` names the constant.
 
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
@@ -1131,7 +1134,7 @@ def linked(units):
     out = set()
     homes = {n: (module(u.rust[f]), module(u.rattle[r])) for u in units if u.generic for (r, n), f in u.structs.items()}
     for u in units:
-        pairs = [(f, r, n) for (r, n), f in (*u.functions.items(), *u.structs.items(), *u.enums.items())]
+        pairs = [(f, r, n) for (r, n), f in (*u.functions.items(), *u.structs.items(), *u.enums.items(), *u.consts.items())]
         for (r, n), (f, covered, _) in u.traits.items():
             pairs += [(f, r, x) for x in (n, *(f"{n}::{m}" for m in covered))]
         for _, n in u.functions:  # `S::f` is also a name of `<S as T>::f`.
@@ -1786,6 +1789,28 @@ def generic_type(unit, file, name, used, kind, rust_file):  # rule 34
     same_names(unit, file, rust_file, name, texts[0], texts[1], used)
 
 
+def struct_constant(unit, file, name, used):  # rule 45
+    """Compares a constant `S::N` that is a compared `struct S`."""
+    rust_file, (owner, own) = unit.consts[file, name], name.split("::")
+    if unit.structs.get((file, owner)) != rust_file:
+        raise Differs(f"no unit compares `struct {owner}` of the same two files")
+    head = toks(f"const {own}: {owner} = {owner} {{")
+    texts, values_ = [], []
+    for f in (rust_file, file):
+        ts = one(unit, f, "const", name).ts
+        if ts[: len(head)] != head or end(ts, len(head) - 1) != len(ts) - 1:
+            raise Differs(f"`{name}` has a form that no rule covers: {show(ts)}")
+        parts = [x for x in split(ts[len(head) : -2], P[","]) if x]
+        made = [(x[:2], generic_text(unit, f, x[2:], used)) for x in parts]
+        for x, (field, v) in zip(parts, made):
+            if field[0][0] != "id" or field[1:] != [P[":"]] or len(v) != 1 or v[0][0] not in "ikf":
+                raise Differs(f"`{name}` has a field that no rule covers: {show(x)}")
+        texts.append(ts[2:])  # Without `N`, which is not a name of the file.
+        values_.append(made)
+    equal("the fields are not the same", *values_)
+    same_names(unit, file, rust_file, name, *texts, used)
+
+
 def same_derives(what, rust, rattle):
     rattle = rattle - {"Drop"}
     if rattle - rust or rust - rattle - DERIVES:
@@ -1954,7 +1979,7 @@ def whole_generic(unit, file, used):
         "fn": {n for f, n in (*unit.functions, *unit.fixed) if f == file}
         | {f"{n}::{m}" for (f, n), (_, covered) in unit.defaults.items() if f == file for m in covered},
         "signature": {f"{n}::{m}" for (f, n), (_, covered, _) in unit.traits.items() if f == file for m in covered},
-        "const": {n for f, n in used if f == file},
+        "const": {n for f, n in (*used, *unit.consts) if f == file},
         "struct": {n for f, n in (*unit.structs, *unit.defaults) if f == file},
         "enum": {n for f, n in unit.enums if f == file},
         "trait": {n for f, n in (*unit.traits, *unit.rattle_only) if f == file},
@@ -2130,6 +2155,8 @@ def compare(unit):
         for kind, types in (("struct", unit.structs), ("enum", unit.enums)):
             for (file, name), f in types.items():
                 check(f"{name} ({f})", lambda: generic_type(unit, file, name, used, kind, f))
+        for (file, name), f in unit.consts.items():
+            check(f"{name} ({f})", lambda: struct_constant(unit, file, name, used))
         for (file, name), (f, covered, left) in unit.traits.items():
             check(f"{name} ({f})", lambda: block(unit, file, name, used, "trait", f, left))
             check(f"{name} ({f})", lambda: covers(unit, file, name, covered))
@@ -2189,6 +2216,7 @@ def changes(unit, used):
     if unit.functions.get(("lib", "two_prod")) == "eft":
         places.append(("eft", "fn", "two_prod_fma"))
     places += [(f, "const", n) for f, n in sorted(used)]
+    places += [(x, "const", n) for (file, n), f in unit.consts.items() for x in (f, file)]
     places += [(f, "const", n) for f in unit.table_files for n in unit.tables]
     places += [(f, "struct", n) for (_, n), f in unit.structs.items()]
     places += [(f, "struct", n) for f, n in unit.structs]
@@ -2235,7 +2263,7 @@ def changes(unit, used):
         if unit.generic:
             skip |= no_effect(kind, ts, lo, hi)
         for i in range(lo, hi):
-            last = {"const": (P["]"], P[")"]), "struct": (P["}"],)}.get(kind, ())
+            last = {"const": (P["]"], P[")"], P["}"]), "struct": (P["}"],)}.get(kind, ())
             last_comma = ts[i] == P[","] and ts[i + 1] in last  # It has no effect.
             if i in skip or last_comma:
                 continue
@@ -2534,7 +2562,7 @@ WRONG = (
     (34, "lib", 'targets("x86_64-linux")', 'targets("other")', "the head of the file"),
 )
 
-# The same for the rules 35 to 44.
+# The same for the rules 35 to 45.
 CLOSED = Unit(
     name="closed",
     generic=True,
@@ -2542,16 +2570,17 @@ CLOSED = Unit(
     rattle={"lib": "proofs/closed/src/lib.rt"},
     functions={
         ("lib", n): "closed"
-        for n in ("List::one", "List::less", "List::none", "List::first", "counted", "pair", "untyped", "tilt", "spot", "small")
+        for n in ("List::one", "List::less", "List::none", "List::first", "counted", "pair", "untyped", "tilt", "spot", "small", "Wide::of")
     },
     imports={"closed": {"Ordering": "core::cmp", "Spot": "crate::place"}},
     known={"closed": {"Side": "crate::place", "iter": "core"}},
     fixed={},
     heads={
         "lib": "use core::cmp::Ordering; use core::iter; use core::num::MaybeNan; use core::num::casts::FloatCast;"
-        " type Real = MaybeNan<f64>; impl Spot {} impl List {}",
+        " type Real = MaybeNan<f64>; impl Spot {} impl List {} impl Wide {}",
     },
-    structs={("lib", "List"): "closed"},
+    structs={("lib", "List"): "closed", ("lib", "Wide"): "closed"},
+    consts={("lib", "Wide::NONE"): "closed"},
     left_out={"closed": ("fn List::far", "struct Far")},
     complete=("closed",),
     closures={
@@ -2612,6 +2641,12 @@ fn tilt(a: f64, b: f64) -> Ordering {
 }
 fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
 fn small(a: i128) -> bool { a < LOW }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wide { hi: f64, lo: f64, e: i32 }
+impl Wide {
+    const NONE: Wide = Wide { hi: 0.0, lo: -1.0, e: 0, };
+    fn of(x: f64) -> Wide { if x == 1.0 { return Wide::NONE; } Wide { hi: x, lo: 1.0, e: 3 } }
+}
 """,
         "lib": """
 use core::cmp::Ordering;
@@ -2674,6 +2709,13 @@ fn tilt(a: Real, b: Real) -> Ordering {
 fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
 #[total]
 fn small(a: i128) -> bool { a < LOW }
+#[derive(Clone, Copy)]
+struct Wide { hi: Real, lo: Real, e: i32 }
+impl Wide {
+    const NONE: Wide = Wide { hi: 0.0, lo: -ONE, e: 0 };
+    #[total]
+    fn of(x: Real) -> Wide { if x == ONE { return Wide::NONE; } Wide { hi: x, lo: ONE, e: 3 } }
+}
 """,
     },
 )
@@ -2685,6 +2727,7 @@ CLOSED_FINE = (
     (42, "closed", ("use core::cmp::Ordering;", "use core::cmp::Ordering; use core::iter;"), ("core::iter::from_fn", "iter::from_fn")),
     (43, "closed", ("a == 1. {", "a == 1.0 {")),
     (44, "closed", ("fn times(self", "fn first(self)-> Far { self } fn times(self")),
+    (45, "closed", ("hi: 0.0, lo: -1.0, e: 0, }", "hi: 0., lo: -1.0, e: 0 }")),
 )
 CLOSED_WRONG = (
     (35, "closed", "|p: f64| Some", "|p: i64| Some", "the bodies"),
@@ -2753,11 +2796,27 @@ CLOSED_WRONG = (
     (44, "closed", "pub struct Far(f64);", "pub struct Near(f64); pub struct Far(f64);", "`left_out`"),
     (44, "closed", "pub struct Far(f64);", "pub type Near = f64; pub struct Far(f64);", "`left_out`"),
     (44, "closed", "pub fn far", "pub fn max(self) -> f64 { 0.0 } pub fn far", "which no unit compares"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: -0.0, lo: -1.0, e: 0,", "the fields"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: 0.0, lo: 1.0, e: 0,", "the fields"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: 0.0, lo: -1.0, e: 1,", "the fields"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "lo: -1.0, hi: 0.0, e: 0,", "the fields"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: 0.0, lo: -1.0,", "the fields"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: 0.0, lo: -1.0, ..Wide::LOW", "a field that no rule covers"),
+    (45, "closed", "hi: 0.0, lo: -1.0, e: 0,", "hi: 0.0, lo: -1.0, e: 1 - 1,", "a field that no rule covers"),
+    (45, "closed", "const NONE: Wide = Wide {", "const NONE: Far = Wide {", "a form that no rule covers"),
+    (45, "closed", "const NONE: Wide = Wide {", "const NONE: Wide = Far {", "a form that no rule covers"),
+    (45, "closed", "const NONE: Wide", "const LAST: Wide", "0 items"),
+    (45, "closed", "const NONE: Wide", "#[cfg(unix)] const NONE: Wide", "an attribute that no rule covers"),
+    (45, "closed", "fn of(", "const NONE: Wide = Wide { hi: 0.0, lo: -1.0, e: 0 }; fn of(", "2 items"),
+    (45, "closed", "return Wide::NONE;", "return Wide::LAST;", "the bodies"),
+    (45, "closed", "e: i32 }", "e: i64 }", "the types are not"),
+    (45, "lib", "lo: -ONE, e: 0 }", "lo: ONE, e: 0 }", "the fields"),
+    (45, "lib", "const NONE: Wide", "const LAST: Wide = Wide { hi: 0.0, lo: ONE, e: 0 }; const NONE: Wide", "is not compared"),
 )
 
 
 def examples():
-    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 44", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
+    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 45", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
 
 
 def example(rules, unit, fine, wrong):
@@ -2836,7 +2895,7 @@ def main():
             print(f"{u.name}: the Rust and the Rattle text do not agree:\n{e}")
             good = False
             continue
-        constants = len({n for f, n in used if f in u.rust})
+        constants = len({n for f, n in used if f in u.rust}) + len(u.consts)
         print(f"{u.name}: the texts agree: {len(u.functions)} functions, {constants} constants, {len(u.tables)} tables.")
     if not good:
         return 1

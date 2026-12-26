@@ -32,9 +32,10 @@ class Unit:
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     part: bool = False  # Whether the Rattle files have more than the functions here.
-    # For a unit with traits and generic functions (the rules 22 to 44 of `compare.py`):
+    # For a unit with traits and generic functions (the rules 22 to 45 of `compare.py`):
     generic: bool = False
     enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
+    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each constant `S::N` that is a `struct S`.
     traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
     impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
     rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
@@ -1636,30 +1637,29 @@ EXPANSION = Unit(
         ("lib", "Expansion::scale"): "expansion",
         ("lib", "Expansion::mul"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
+        ("lib", "Expansion::quotient"): "expansion",
+        ("lib", "Expansion::exact_double"): "expansion",
+        ("lib", "Expansion::approx"): "expansion",
+        ("lib", "Approx::new"): "expansion",
+        ("lib", "Approx::mul"): "expansion",
+        ("lib", "Approx::div"): "expansion",
+        ("lib", "Approx::sqrt"): "expansion",
+        ("lib", "Approx::round"): "expansion",
+        ("lib", "Approx::together"): "expansion",
     },
     imports={"expansion": {"eft": "crate", "dd": "crate::fmath"}},
     known={"expansion": {"Ivl": "crate::interval"}},
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
-        " use fmath_dd as eft; type Real = MaybeNan<f64>; impl Term {} impl Expansion {}",
+        " use fmath_dd as eft; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
-    structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion"},
-    left_out={
-        "expansion": (
-            "fn Expansion::quotient",
-            "fn Expansion::enclosure",
-            "fn Expansion::exact_double",
-            "fn Expansion::approx",
-            "struct Approx",
-        ),
-    },
+    structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
+    consts={("lib", "Approx::ZERO"): "expansion"},
+    rattle_only=KRAWCZYK.rattle_only,
+    left_out={"expansion": ("fn Expansion::enclosure",)},
     complete=("expansion",),
-    not_proved=(
-        "`expansion` and `exact_signs` for a target that is not `x86_64-linux`",
-        "`exponent` and `scale` of `fmath/dd.rs` of this version, which `expansion.rs` calls:"
-        " `fmath_dd` proves a later text of them",
-    ),
+    not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
 )
 
 EXACT_SIGNS = Unit(
@@ -1731,15 +1731,26 @@ EXACT_SIGNS = Unit(
     },
 )
 
-# `expansion.rs` calls `two_sum` and `two_prod` of `eft.rs`. The rest of `DD` is not here: `fmath/dd.rs` of that version is older.
+# The functions of `eft.rs` and `fmath/dd.rs` that `expansion.rs` calls and whose text is the one that `fmath_dd` proves, with
+# those that they call. `fmath/dd.rs` of that version is older: `not_proved` has the functions with another text.
 EXACT_DD = dataclasses.replace(
     DD,
     name="exact_dd",
-    rust={"eft": EFT},
-    functions={k: f for k, f in DD.functions.items() if k[1] in ("two_sum", "two_prod")},
-    imports={},
+    functions={
+        (file, n): f
+        for (file, n), f in DD.functions.items()
+        if n in ("two_sum", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
+    },
     fixed={},
-    not_proved=DD.not_proved[:1],
+    not_proved=(
+        "`exponent`, `scale` (with `scale_normal` and `mantissa`) and `round_scaled` of `fmath/dd.rs` of this version:"
+        " `fmath_dd` proves a later text of them. In `expansion.rs`, `term`, `two_sum`, `Expansion::approx`, `Approx::new`,"
+        " `Approx::sqrt`, `Approx::round` and `Approx::together` call them",
+        "that the two texts of these functions give the same results. Tests found no difference: 150 million inputs of `scale`,"
+        " and 7.7 billion of `round_scaled` with a `hi` that `Approx::new` can give. `exponent` is different only for a zero,"
+        " which no caller in `expansion.rs` gives",
+        *DD.not_proved[:1],
+    ),
     part=True,
 )
 
