@@ -264,4 +264,162 @@ impl Expansion {
     {
         self.0.last().map_or(0, |t| if t.m < ZERO { -1 } else { 1 })
     }
+
+    /// The double nearest `self / den`, to a few units in its last place (`den` not zero):
+    /// the quotient of two exact values read once, with no rounding of either first.
+    /// Infinite beyond the doubles' range, and zero for a zero `den`.
+    #[total]
+    pub fn quotient(&self, den: &Expansion) -> Real
+        requires { specs.Usable 28 self.now.field-0 × specs.Usable 28 den.now.field-0 }
+        ensures zero { specs.total den.now.field-0 ≡ specs.𝟘 → result ≡ specs.nought }
+        ensures { specs.IsQuotientEach self.now.field-0 den.now.field-0 result }
+    {
+        if den.sign() == 0 {
+            return 0.0;
+        }
+        self.approx().div(den.approx()).round()
+    }
+
+    /// The value as a double, where it is one exactly: the double [`Expansion::enclosure`]
+    /// reads, proved equal by an exact difference (row `PF5872`); `None` where the value lies
+    /// strictly between two doubles or beyond their range. Zero for zero.
+    #[total]
+    pub fn exact_double(&self) -> Option<Real>
+        requires { specs.Usable 27 self.now.field-0 }
+        ensures { specs.IsExact self.now.field-0 result }
+        ensures missing { specs.Firm 44 self.now.field-0 → result ≡ None → specs.NoDouble self.now.field-0 }
+    {
+        let v = self.approx().round();
+        (v.is_finite() && self.sub(&Expansion::of(v)).sign() == 0).then_some(v)
+    }
+
+    /// The value as a double-double with an exponent, within a few units of `2^-104` of
+    /// it (the terms are nonoverlapping, so the sum does not cancel).
+    #[total]
+    pub(crate) fn approx(&self) -> Approx
+        requires { specs.Usable 28 self.now.field-0 }
+        ensures { specs.Approximates self.now.field-0 result }
+        ensures near { specs.NearsEach self.now.field-0 result }
+        ensures room { specs.Near (2 ^ 29) result.e }
+    {
+        let Some(top) = self.0.last() else {
+            return Approx::ZERO;
+        };
+        let s = self.0.iter().fold((ZERO, ZERO), |acc, t| {
+            dd::add(acc, (dd::scale(t.m, t.e - top.e), 0.0))
+        });
+        Approx::new(s, top.e)
+    }
+}
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `(hi + lo) * 2^e` for a normalised double-double with `1 <= |hi| < 2`, or zero: values
+/// far beyond the doubles' range, to a relative `2^-100` or so.
+#[derive(Clone, Copy)]
+pub(crate) struct Approx {
+    hi: Real,
+    lo: Real,
+    e: i32,
+}
+
+impl Approx {
+    const ZERO: Approx = Approx {
+        hi: 0.0,
+        lo: 0.0,
+        e: 0,
+    };
+
+    /// `(v.0 + v.1) * 2^e`, renormalised (`v` normalised, near 1 in magnitude).
+    #[total]
+    fn new(v: (Real, Real), e: i32) -> Approx
+        requires { specs.Near (2 ^ 30) e }
+        ensures { specs.Renews v e result }
+    {
+        if v.0 == ZERO || !v.0.is_finite() {
+            return Approx::ZERO;
+        }
+        let k = dd::exponent(v.0);
+        Approx {
+            hi: dd::scale(v.0, -k),
+            lo: dd::scale(v.1, -k),
+            e: e + k,
+        }
+    }
+
+    #[total]
+    pub fn mul(self, o: Approx) -> Approx
+        requires { specs.Near (2 ^ 29) self.e × specs.Near (2 ^ 29) o.e }
+        ensures { specs.Multiplied self o result }
+    {
+        Approx::new(dd::mul((self.hi, self.lo), (o.hi, o.lo)), self.e + o.e)
+    }
+
+    /// `self / o`, for `o` nonzero.
+    #[total]
+    pub(crate) fn div(self, o: Approx) -> Approx
+        requires { specs.Near (2 ^ 29) self.e × specs.Near (2 ^ 29) o.e }
+        ensures { specs.Divided self o result }
+    {
+        Approx::new(dd::div((self.hi, self.lo), (o.hi, o.lo)), self.e - o.e)
+    }
+
+    /// The square root, for `self` at least zero.
+    #[total]
+    pub(crate) fn sqrt(self) -> Approx
+        ensures { specs.Rooted self result }
+    {
+        if self.hi == ZERO {
+            return Approx::ZERO;
+        }
+        let odd = self.e.rem_euclid(2);
+        let v = (dd::scale(self.hi, odd), dd::scale(self.lo, odd));
+        Approx::new(dd::sqrt(v), (self.e - odd) / 2)
+    }
+
+    /// The nearest double (infinite beyond the doubles' range).
+    #[total]
+    pub(crate) fn round(self) -> Real
+        ensures { specs.IsRead self result }
+    {
+        if self.hi == ZERO {
+            0.0
+        } else {
+            dd::round_scaled(self.hi, self.lo, self.e)
+        }
+    }
+
+    /// `self` and `o` as doubles in one scale (the larger near 1, the smaller as accurate as
+    /// a double at that scale holds it): for a ratio of the two, such as `atan2`'s.
+    #[total]
+    pub(crate) fn together(self, o: Approx) -> (Real, Real)
+        requires { specs.Near (2 ^ 30 - 1) self.e × specs.Near (2 ^ 30 - 1) o.e }
+        ensures { specs.IsTogether self o result }
+    {
+        let top = match (self.hi == ZERO, o.hi == ZERO) {
+            (true, true) => return (0.0, 0.0),
+            (true, false) => o.e,
+            (false, true) => self.e,
+            (false, false) => self.e.max(o.e),
+        };
+        (dd::scale(self.hi, self.e - top), dd::scale(o.hi, o.e - top))
+    }
 }
