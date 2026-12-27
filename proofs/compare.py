@@ -212,7 +212,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     file has no `f32`: the type of the literal is then `f64`. `others` in `units.py` names the file of `f`.
 98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl S` or `impl T for S` (rule 60 says what `Drop` means).
     A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`.
-    The type `impl Fn(A) -> R` of a parameter can also have these last bounds.
+    The type `impl Fn(A) -> R` of a parameter can also have these last bounds, and the result `impl Fn(A) -> R` of a function too: a caller of Rust cannot see them.
 99. In the type of a parameter of Rattle, `dyn Fn(A) + Unconditional + Drop` is `dyn Fn(A)`, and `F: Fn<0>(A)` is `F: Fn(A)`, also for `FnMut` and
     `FnOnce`: these are the bounds of the rules 26 and 60, and the level `0` of the logic. In rule 64, `R` can have `+ Send` or `+ Sync` after it.
 100. A closure `let c = |x: A| { E };` of a Rust function `f` is a function of Rattle, `lifted` in `units.py`. Its first parameters are the
@@ -330,6 +330,13 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     use of `p` is `p.iter_mut().zip(&x.f)`. The function is `#[total]`, so the proof shows the condition for each input: then the two calls of `get_mut` give
     `Some`. `zip` ends after the `x.f.len()` items of `x.f`, so no place of `p` past them changes. `v` is a `vec![..]` of the body, and `x.f` is
     a `Vec` or an array of a parameter `x: &Self`. Without the condition, the two texts differ: Rust uses a part of the row, and Rattle takes the `else`.
+146. `MaybeNan::new(x.f)` is `x.f` for two names: Rattle has this type only for a field `f` that is an `f64`. `plain(E)` is `E`, where it is an argument, the value of a field or the
+    value of a `let`, and `fixed` has the text of `plain`: `f64::from_bits(x.to_bits())`. This is the same number. For a NaN, the proof is for each choice of its bits.
+147. `let v: Vec<T> = I.map(|p| { B; e }).collect();` is `let mut v: Vec<T> = Vec::new(); for p in I { B; v.push(e); }`. `collect` calls the closure for one item after
+    the other, and keeps the values in this order. `I` is one operand, `p` and `e` are names, and `B` has no jump. No other text between the first `let` and the end of
+    the loop has the name `v`, and the function does not use `capacity`.
+148. `match E { Ok(x) => F, Err(y) => Err(y) }` is `E.and_then(|x| F)`, as the value of a `let`, where Rust has this `.and_then(|x|`. `E` and `F` are operands
+    without a jump. This `match` is the text of `and_then` of a `Result`.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2733,7 +2740,10 @@ class Generic:
 
     @staticmethod
     def unbound_result(ts):  # rule 98
-        """`-> impl Iterator<..> + Drop + '_` is `-> impl Iterator<..> + '_`."""
+        """`-> impl Iterator<..> + Drop + '_` is `-> impl Iterator<..> + '_`, and `-> impl Fn(A) -> R + Drop + Unconditional` is `-> impl Fn(A) -> R`."""
+        last = toks("+ Drop + Unconditional")
+        if any(starts(ts, 0, f"-> impl {f}(") for f in ("Fn", "FnMut")) and ts[-len(last) :] == last and ("p", "+") not in ts[: -len(last)]:
+            return ts[: -len(last)]
         if not starts(ts, 0, "-> impl Iterator<"):
             return ts
         j = angles(ts, 3)
@@ -4336,6 +4346,70 @@ def open_end(unit, file, name, rust, g):  # rule 145
     return scan(g.body, rule)
 
 
+PLAIN_TEXT = toks("fn plain(x: Real) -> f64 { f64::from_bits(x.to_bits()) }")
+
+
+def of_plain(unit, file, ts):  # rule 146
+    """`MaybeNan::new(x.f)` is `x.f`, and `plain(E)` is `E`."""
+    names = found_in(unit, file)
+    fine = toks(unit.fixed.get((file, "plain"), "")) == PLAIN_TEXT and not any(word("plain") in x for x in bindings(ts))
+    if names.get("MaybeNan") != "core::num::MaybeNan" or any(has_f32(unit, f) for f in unit.rust):
+        return ts
+
+    def rule(ts, i):
+        found = holes(ts, i, "MaybeNan::new(_1._2)")
+        if found and ts_at(ts, i - 1) != P["::"] and ts_at(ts, i + 8) != P["."]:
+            return ts[i + 4 : i + 7], i + 8
+        if not fine or not starts(ts, i, "plain(") or ts_at(ts, i - 1) not in (P[":"], P["("], P[","], P["="]):
+            return None
+        stop = end(ts, i + 1)
+        inner = ts[i + 2 : stop - 1]
+        return (inner, stop) if inner and chain_end(inner, 0) == len(inner) and ts_at(ts, stop) in (P[","], P[")"], P["}"], P[";"]) else None
+
+    return scan(ts, rule)
+
+
+LEAVES = JUMPS - {word("let")}
+
+
+def collected(ts, i):  # rule 147
+    """`let v: Vec<T> = I.map(|p| { B; e }).collect();` is `let mut v: Vec<T> = Vec::new(); for p in I { B; v.push(e); }`."""
+    if not starts(ts, i, "let") or not starts(ts, i + 2, ": Vec<") or word("capacity") in ts or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    k, stop = angles(ts, i + 4), find(ts, (P[";"],), i)
+    if ts_at(ts, k) != P["="] or not starts(ts, stop - 4, ".collect()"):
+        return None
+    call = next((m for m in range(k, stop) if ts[m] == P["("] and end(ts, m) == stop - 4), None)
+    if not call or not starts(ts, call - 2, ".map(|") or ts_at(ts, call + 3) != BAR or not starts(ts, call + 4, "{") or end(ts, call + 4) != stop - 5:
+        return None
+    v, p, over, body = ts[i + 1], ts[call + 2], ts[k + 1 : call - 2], ts[call + 5 : stop - 6]
+    if p[0] != "id" or not over or chain_end(over, 0) != len(over) or len(body) < 2 or body[-1][0] != "id" or body[-1] in NO_CALL or body[-2] != P[";"]:
+        return None
+    if v in [*over, p, *body] or v[0] != "id" or LEAVES & {*over, *body} or BAR in body or ("p", "||") in body:
+        return None
+    out = [word("let"), word("mut"), *ts[i + 1 : k + 1], *toks("Vec::new(); for"), p, word("in"), *over, P["{"], *body[:-1]]
+    return [*out, v, *toks(".push("), body[-1], *toks("); }")], stop + 1
+
+
+def of_match_and_then(rust, ts, i):  # rule 148
+    """`let h = match E { Ok(x) => F, Err(y) => Err(y) };` is `let h = E.and_then(|x| F);`."""
+    if not starts(ts, i, "= match"):
+        return None
+    k = chain_end(ts, i + 2)
+    found = holes(ts, k, "{ Ok(_1) =>")
+    if k == i + 2 or not found:
+        return None
+    x, last = found[0], end(ts, k)
+    stop = chain_end(ts, k + 6)
+    then = holes(ts, stop, ", Err(_1) => Err(_1), }") or holes(ts, stop, ", Err(_1) => Err(_1) }")
+    if stop == k + 6 or not then or stop + 12 - (ts[last - 2] != P[","]) != last or ts_at(ts, last) != P[";"] or LEAVES & {*ts[i + 2 : last]}:
+        return None
+    call = [*toks(".and_then(|"), x, BAR]
+    if not any(rust[n : n + len(call)] == call for n in range(len(rust))):
+        return None
+    return [P["="], *ts[i + 2 : k], *call, *ts[k + 6 : stop], P[")"]], last
+
+
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -4423,6 +4497,10 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, failed_call)
         b.body = of_visit(unit, file, of_low_half(unit, file, of_signs(unit, file, rust_file, b)))
         a.body, b.body = same_place(unit, rust_file, name, a), open_end(unit, file, name, a.body, b)
+        b.body = of_plain(unit, file, b.body)
+        if not {"Vec", "Ok", "Err"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec" and not {word("Vec"), word("Ok"), word("Err")} & {*a.bound()}:
+            b.body = scan(b.body, functools.partial(of_match_and_then, a.body))
+            a.body = scan(a.body, collected)
         a.body = last_visit(a)
         a.body, b.body = (loops(x.body, x.result) for x in (a, b))
         if word("sort_floats") in b.body and word("sort_floats") not in {*b.bound(), *sum(bindings(b.body), [])} and sorts_floats(unit, file):
@@ -9331,6 +9409,13 @@ impl Grid {
     pub fn spread(&self, other: &Self) -> Vec<f64> { let mut out = vec![0.0; self.n + other.n]; for (i, &x) in self.c.iter().enumerate() { let Some(p) = out.get_mut(i..) else { continue; }; for (slot, &y) in p.iter_mut().zip(&other.c) { *slot += x * y; } } out }
 }
 fn dot(a: &[f64; 2], b: &[f64; 2]) -> f64 { a[0] * b[0] + a[1] * b[1] }
+pub struct Turn { far: f64, made: u64 }
+pub fn farther(t: &Turn, x: f64) -> bool { t.far > x }
+pub fn turned(x: f64, made: u64) -> Turn { Turn { far: x.max(1.0), made } }
+pub fn steps(v: &[usize], n: usize) -> Vec<usize> { let mut end = n; let out: Vec<usize> = v.iter().map(|x| { let y = stepped(x, end); end = y; y }).collect(); out }
+fn stepped(x: &usize, n: usize) -> usize { if *x > n { *x } else { n } }
+pub fn twice(v: &[usize], n: usize) -> Result<usize, usize> { let out = nth(v, n).and_then(|x| nth(v, x)); out }
+fn nth(v: &[usize], n: usize) -> Result<usize, usize> { if v.len() > n { Ok(v[n]) } else { Err(n) } }
 """
 SPARED_RATTLE = """
 #[derive(Debug, Clone, PartialEq)]
@@ -9347,6 +9432,21 @@ impl Grid {
 }
 #[total]
 fn dot(a: &[Real; 2], b: &[Real; 2]) -> Real { a[0] * b[0] + a[1] * b[1] }
+#[total]
+fn plain(x: Real) -> f64 ensures { result ≡ x } { f64::from_bits(x.to_bits()) }
+pub struct Turn { far: f64, made: u64 }
+#[total]
+pub fn farther(t: &Turn, x: Real) -> bool { MaybeNan::new(t.far) > x }
+#[total]
+pub fn turned(x: Real, made: u64) -> Turn { Turn { far: plain(x.max(1.0)), made } }
+#[total]
+pub fn steps(v: &[usize], n: usize) -> Vec<usize> { let mut end = n; let mut out: Vec<usize> = Vec::new(); for x in v.iter() { let y = stepped(x, end); end = y; out.push(y); } out }
+#[total]
+fn stepped(x: &usize, n: usize) -> usize { if *x > n { *x } else { n } }
+#[total]
+pub fn twice(v: &[usize], n: usize) -> Result<usize, usize> { let out = match nth(v, n) { Ok(x) => nth(v, x), Err(y) => Err(y) }; out }
+#[total]
+fn nth(v: &[usize], n: usize) -> Result<usize, usize> { if v.len() > n { Ok(v[n]) } else { Err(n) } }
 """
 _SPARED_USES = "use core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;"
 SPARED = Unit(
@@ -9354,15 +9454,17 @@ SPARED = Unit(
     generic=True,
     rust={"spared": "crates/scx-algo/src/spared.rs"},
     rattle={"lib": "proofs/spared/src/lib.rt"},
-    functions={("lib", n): "spared" for n in ("Grid::values", "Grid::held", "Grid::times", "Grid::spread", "dot")},
-    structs={("lib", "Grid"): "spared"},
+    functions={("lib", n): "spared" for n in ("Grid::values", "Grid::held", "Grid::times", "Grid::spread", "dot", "farther", "turned", "steps", "stepped", "twice", "nth")},
+    structs={("lib", "Grid"): "spared", ("lib", "Turn"): "spared"},
     imports={},
-    fixed={},
+    fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { f64::from_bits(x.to_bits()) }"},
     heads={"lib": _SPARED_USES + " impl Grid {}"},
     text={"spared": SPARED_RUST, "lib": _SPARED_USES + SPARED_RATTLE},
 )
 SPARED_FINE = (
     (145, "spared", ("out.get_mut(i..) else", "out.get_mut(i..i + other.c.len()) else"), ("let Some(p) =", "debug_assert!(i + other.c.len() <= out.len()); let Some(p) =")),
+    (147, "spared", ("let out: Vec<usize> = v.iter().map(|x| {", "let mut out: Vec<usize> = Vec::new(); for x in v.iter() {"), ("end = y; y }).collect();", "end = y; out.push(y); }")),
+    (148, "spared", ("nth(v, n).and_then(|x| nth(v, x));", "match nth(v, n) { Ok(x) => nth(v, x), Err(y) => Err(y) };")),
 )
 SPARED_WRONG = (
     (144, "spared", "eq(self, other) { Some(a) }", "eq(self, other) { None }", "the bodies"),
@@ -9390,6 +9492,31 @@ SPARED_WRONG = (
     (145, "*", "{ *slot += x * y; }", "{ *slot += x * y; p.fill(0.0); }", "the bodies"),
     (145, "*", "let mut out = vec![0.0; self.n + other.n];", "let mut out = self.made(other);", "the bodies"),
     (145, "*", "spread(&self, other: &Self)", "spread(&self, other: &mut Self)", "the bodies"),
+    (146, "lib", "MaybeNan::new(t.far) > x", "MaybeNan::new(t.far) < x", "the bodies"),
+    (146, "lib", "MaybeNan::new(t.far) > x", "MaybeNan::new(x) > t.far", "the bodies"),
+    (146, "lib", "plain(x.max(1.0))", "-plain(x.max(1.0))", "the bodies"),
+    (146, "lib", "plain(x.max(1.0))", "plain(x) + 1.0", "the bodies"),
+    (146, "lib", "{ f64::from_bits(x.to_bits()) }", "{ f64::from_bits(x.to_bits() + 1) }", "plain"),
+    (146, "lib", "MaybeNan::new(t.far)", "Self::MaybeNan::new(t.far)", "the bodies"),
+    (147, "spared", "v.iter().map(|x|", "v.iter().rev().map(|x|", "the bodies"),
+    (147, "spared", "v.iter().map(|x|", "v.iter().flat_map(|x|", "the bodies"),
+    (147, "spared", "end = y; y }", "end = y; end }", "the bodies"),
+    (147, "*", "let y = stepped(x, end);", "let y = stepped(x, end); if y > 9 { return out; }", "the bodies"),  # In the closure, `return` only ends it.
+    (147, "lib", "end = y; out.push(y);", "end = y; out.push(y); out.push(y);", "the bodies"),
+    (147, "lib", "out.push(y);", "out.insert(0, y);", "the bodies"),
+    (147, "lib", "end = y; out.push(y);", "out.push(y); end = y;", "the bodies"),
+    (147, "lib", "= Vec::new(); for", "= vec![0]; for", "the bodies"),
+    (147, "spared", "}).collect(); out }", "}).collect(); out.capacity(); out }", "the bodies"),
+    (147, "spared", "let out: Vec<usize> = v", "let out: Option<usize> = v", "the bodies"),
+    (147, "spared", "pub struct Turn", "struct Vec { n: usize } pub struct Turn", "steps"),
+    (148, "lib", "Err(y) => Err(y) }", "Err(y) => Err(n) }", "the bodies"),
+    (148, "lib", "Err(y) => Err(y) }", "Err(y) => Ok(y) }", "the bodies"),
+    (148, "lib", "Ok(x) => nth(v, x)", "Ok(x) => nth(v, n)", "the bodies"),
+    (148, "lib", "Ok(x) => nth(v, x)", "Err(x) => nth(v, x)", "the bodies"),
+    (148, "lib", "match nth(v, n) {", "match nth(v, 0) {", "the bodies"),
+    (148, "lib", "Err(y) => Err(y) }; out", "Err(y) => Err(y) }.or(Ok(0)); out", "the bodies"),
+    (148, "lib", "Ok(x) => nth(v, x)", "Ok(x) => return nth(v, x)", "the bodies"),
+    (148, "spared", ".and_then(|x|", ".or_else(|x|", "the bodies"),
     (145, "lib", "#[total]\nfn dot", "trait Len { fn len(self) -> usize; }\n#[total]\nfn dot", "the bodies"),
 )
 
@@ -9519,7 +9646,7 @@ def examples():
         ("57, 81, and 131 to 135", SPELT, SPELT_FINE, SPELT_WRONG),
         ("136 and 137", SIZED, SIZED_FINE, SIZED_WRONG),
         ("64, and 138 to 143", PLACED, PLACED_FINE, PLACED_WRONG),
-        ("144 and 145", SPARED, SPARED_FINE, SPARED_WRONG),
+        ("144 to 148", SPARED, SPARED_FINE, SPARED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
