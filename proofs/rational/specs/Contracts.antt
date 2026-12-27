@@ -6,7 +6,7 @@ from Rattle.rational.specs.Value use Canonical, Sound, Trim, amount, ratio, whol
 from Rattle.rational.types use Big, BigUint, DivideByZero, NotFinite, Rational, Refusal, Small, TooLarge
 from RattleFloats.Ieee use Float
 from RattleFloats.Value use IsFinite, val
-from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
 from native.Gcd use gcd
 from native.List use length, replicate
 use reals.Rational.Rat as Q
@@ -84,23 +84,75 @@ IsQuotient a d none = (2 ^ 128 ≤ a) ⊎ (¬ (d ∣ a) ⊎ (d % 2 ≡ 0))
 abbrev pub value : Rational → ℚ
 value x = ratio x.neg x.num x.den x.exp2
 
--- The number q, or a refusal because of the size
-abbrev pub Exact : ℚ → Result Rational Refusal → Type 0
-Exact q (Ok r) = value r ≡ q
-Exact q (Err e) = e ≡ TooLarge
+-- ---- When an operation can refuse. Below these sizes it always gives its result. Past them it can also give it:
+-- the code refuses for a size past 16,384 bits, or when there is no memory for a number of more than 128 bits.
 
-abbrev pub Maybe : ℚ → Option Rational → Type 0
-Maybe q (some r) = value r ≡ q
-Maybe q none = Unit {0}
+-- The power of two is not in the range of `i32`.
+abbrev pub PastI32 : ℤ → Type 0
+PastI32 e = (pos 2147483648 ≤ℤ e) ⊎ (e ≤ℤ negsuc 2147483648)
+
+-- The number needs more than 128 bits.
+abbrev pub Large : ℕ → Type 0
+Large n = 2 ^ 128 ≤ n
+
+abbrev pub LargeProduct : (x y : Rational) → Type 0
+LargeProduct x y =
+    PastI32 (x.exp2 +ℤ y.exp2) ⊎ Large (whole x.num * whole y.num) ⊎ Large (whole x.den * whole y.den)
+
+-- The division makes 1 / y first: the exponent of y is not the least `i32`.
+abbrev pub LargeQuotient : (x y : Rational) → Type 0
+LargeQuotient x y =
+    (y.exp2 ≡ negsuc 2147483647) ⊎ PastI32 (x.exp2 -ℤ y.exp2)
+    ⊎ Large (whole x.num * whole y.den) ⊎ Large (whole x.den * whole y.num)
+
+-- The comparison multiplies crosswise. The powers of two cannot cause a refusal.
+abbrev pub LargeCross : (x y : Rational) → Type 0
+LargeCross x y = Large (whole x.num * whole y.den) ⊎ Large (whole y.num * whole x.den)
+
+-- The number itself, and 0 for one below 0
+abbrev pub up : ℤ → ℕ
+up (pos n) = n
+up (negsuc _) = 0
+
+-- e - f, and 0 if e is not above f
+abbrev pub lift : (e f : ℤ) → ℕ
+lift e f = up (e -ℤ f)
+
+-- 2^31 - 127: the factors of two in a number below 2^128 cannot move a smaller power of two out of `i32`.
+abbrev pub Top : ℤ → Type 0
+Top e = pos 2147483521 ≤ℤ e
+
+-- The numerators over the common denominator, with the smaller power of two outside
+abbrev pub LargeSum : (x y : Rational) → Type 0
+LargeSum x y =
+    Large (whole x.num * whole y.den * 2 ^ lift x.exp2 y.exp2 + whole y.num * whole x.den * 2 ^ lift y.exp2 x.exp2)
+    ⊎ Large (whole x.den * whole y.den) ⊎ (Top x.exp2 × Top y.exp2)
+
+-- The two numbers are equal but for the sign.
+abbrev pub SameSizes : (x y : Rational) → Type 0
+SameSizes x y = (whole x.num ≡ whole y.num) × (whole x.den ≡ whole y.den) × (x.exp2 ≡ y.exp2)
+
+-- The sizes that can cause a refusal in the reduction of n / d * 2^e. An even denominator can also move the power of two down.
+abbrev pub LargeParts : (n d : ℕ) → ℤ → Type 0
+LargeParts n d e = Large n ⊎ Large d ⊎ Top e ⊎ ((e ≤ℤ negsuc 2147483521) × (d % 2 ≡ 0))
+
+-- The number q, or a refusal, and then `past` holds.
+abbrev pub Exact : (past : Type 0) → ℚ → Result Rational Refusal → Type 0
+Exact past q (Ok r) = value r ≡ q
+Exact past q (Err e) = (e ≡ TooLarge) × past
+
+abbrev pub Maybe : (past : Type 0) → ℚ → Option Rational → Type 0
+Maybe past q (some r) = value r ≡ q
+Maybe past q none = past
 
 -- r is a / b. The refusal `DivideByZero` comes for b = 0, and only then.
-abbrev pub Divides : (a b : ℚ) → Result Rational Refusal → Type 0
-Divides a b (Ok r) = (b ≢ 𝟘) × (Q.◌*◌ (value r) b ≡ a)
-Divides a b (Err e) = ((b ≡ 𝟘) × (e ≡ DivideByZero)) ⊎ ((b ≢ 𝟘) × (e ≡ TooLarge))
+abbrev pub Divides : (past : Type 0) → (a b : ℚ) → Result Rational Refusal → Type 0
+Divides past a b (Ok r) = (b ≢ 𝟘) × (Q.◌*◌ (value r) b ≡ a)
+Divides past a b (Err e) = ((b ≡ 𝟘) × (e ≡ DivideByZero)) ⊎ ((b ≢ 𝟘) × (e ≡ TooLarge) × past)
 
-abbrev pub MaybeDivides : (a b : ℚ) → Option Rational → Type 0
-MaybeDivides a b (some r) = (b ≢ 𝟘) × (Q.◌*◌ (value r) b ≡ a)
-MaybeDivides a b none = Unit {0}
+abbrev pub MaybeDivides : (past : Type 0) → (a b : ℚ) → Option Rational → Type 0
+MaybeDivides past a b (some r) = (b ≢ 𝟘) × (Q.◌*◌ (value r) b ≡ a)
+MaybeDivides past a b none = (b ≡ 𝟘) ⊎ past
 
 -- The order of two rational numbers
 abbrev pub Sorts : (a b : ℚ) → Ordering → Type 0
@@ -108,13 +160,13 @@ Sorts a b Ordering.Less = Q.◌<◌ a b
 Sorts a b Ordering.Equal = a ≡ b
 Sorts a b Ordering.Greater = Q.◌<◌ b a
 
-abbrev pub SortsOr : (a b : ℚ) → Result Ordering Refusal → Type 0
-SortsOr a b (Ok o) = Sorts a b o
-SortsOr a b (Err e) = e ≡ TooLarge
+abbrev pub SortsOr : (past : Type 0) → (a b : ℚ) → Result Ordering Refusal → Type 0
+SortsOr past a b (Ok o) = Sorts a b o
+SortsOr past a b (Err e) = (e ≡ TooLarge) × past
 
-abbrev pub MaybeSorts : (a b : ℚ) → Option Ordering → Type 0
-MaybeSorts a b (some o) = Sorts a b o
-MaybeSorts a b none = Unit {0}
+abbrev pub MaybeSorts : (past : Type 0) → (a b : ℚ) → Option Ordering → Type 0
+MaybeSorts past a b (some o) = Sorts a b o
+MaybeSorts past a b none = past
 
 abbrev pub IsSignum : ℚ → ℤ → Type 0
 IsSignum q s =
