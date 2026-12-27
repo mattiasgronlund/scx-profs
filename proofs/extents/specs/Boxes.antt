@@ -1,22 +1,27 @@
 -- The formulas of the other functions of `extent3d.rs`, in the order of the code.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, suc
 from RattleFloats.Ieee use Float, eq, finite, is_nan, le, lt
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
-from Rattle.extents.specs.Formulas use all_three, apart3, box3, finite3, infinity, point3, x_side, y_side, z_side
+from Rattle.extents.specs.Formulas use all_three, apart3, box3, coordinate, finite3, infinity, point3, x_side, y_side, z_side
 from Rattle.extents.types use Extent3d, LineHit
 from Rattle.ranges.specs.Formulas use clamped, one, zero
 use Rattle.ranges.specs.Formulas as line
-from Rattle.vectors.specs.Formulas use gap, is_finite, length
-from Rattle.vectors.types use Point3, Vec3
+from Rattle.vectors.specs.Formulas use dot, gap, is_finite, length
+from Rattle.vectors.types use Axis, Point3, Vec3
 from RattleGenerated.Prelude use None, Option, Some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 abbrev pub places : LineHit → ℕ
 places LineHit.Miss = 0
 places (LineHit.Touch _) = 1
 places (LineHit.Through _ _) = 2
+
+abbrev pub along : Vec3 Float → Axis → Float
+along v Axis.X = v.x
+along v Axis.Y = v.y
+along v Axis.Z = v.z
 
 abbrev pub vector3 : Float → Float → Float → Vec3 Float
 vector3 a b c = record { x = a; y = b; z = c }
@@ -108,3 +113,70 @@ entry e p v tol =
 -- On each axis the ends are in order. `clamp` panics on an axis where they are not.
 abbrev pub ordered3 : Extent3d → Bool
 ordered3 e = le e.min.x e.max.x && le e.min.y e.max.y && le e.min.z e.max.z
+
+-- A corner of the box. `true` takes the high end.
+abbrev pub corner : Extent3d → (x y z : Bool) → Point3 Float
+corner e x y z = point3 (cond x e.max.x e.min.x) (cond y e.max.y e.min.y) (cond z e.max.z e.min.z)
+
+-- The points 2k and 2k + 1 are the ends of the edge k: four around the low x side, four around the high x side,
+-- and four between the two sides.
+abbrev pub edges : Extent3d → List (Point3 Float)
+edges e =
+    let around = λ (x : Bool) (rest : List (Point3 Float)).
+      corner e x false false ∷ corner e x false true ∷ corner e x false true ∷ corner e x true true
+      ∷ corner e x true true ∷ corner e x true false ∷ corner e x true false ∷ corner e x false false ∷ rest in
+    around false (around true
+      (corner e false false false ∷ corner e true false false ∷ corner e false false true ∷ corner e true false true
+        ∷ corner e false true true ∷ corner e true true true ∷ corner e false true false ∷ corner e true true false ∷ []))
+
+-- On each axis one end adds to the low sum, and the other end adds to the high sum.
+unfoldable pub spanned : Extent3d → Point3 Float → Vec3 Float → (low high : Float) → List Axis → List Float
+spanned e o v low high [] = low ∷ high ∷ []
+spanned e o v low high (a ∷ rest) =
+    let one = (coordinate e.min a - coordinate o a) * along v a in
+    let two = (coordinate e.max a - coordinate o a) * along v a in
+    spanned e o v (low + least one two) (high + greatest one two) rest
+
+abbrev pub spans : Extent3d → Point3 Float → Vec3 Float → List Float
+spans e o v = spanned e o v zero zero (Axis.X ∷ Axis.Y ∷ Axis.Z ∷ [])
+
+-- The walk over the distances: 0 at the first one that is on the other side of the nearest one, and the
+-- nearest one at the end. A nearest distance that is not below 1e20 - 1 has no side.
+unfoldable pub nearest : Float → List Float → Float
+nearest near [] = near
+nearest near (d ∷ rest) =
+    cond (lt near (lit 0x4415af1d78b58c40 - one) && le (d * near) zero) zero
+      (nearest (cond (lt (abs d) (abs near)) d near) rest)
+
+abbrev pub corner_ways : Extent3d → Point3 Float → Vec3 Float → List Float
+corner_ways e p n =
+    let way = λ (x y z : Bool). dot n (gap (corner e x y z) p) in
+    way false false false ∷ way false false true ∷ way false true false ∷ way false true true
+    ∷ way true false false ∷ way true false true ∷ way true true false ∷ way true true true ∷ []
+
+-- The walk starts at 1e20.
+abbrev pub plane_distance : Extent3d → Point3 Float → Vec3 Float → Float
+plane_distance e p n = nearest (lit 0x4415af1d78b58c40) (corner_ways e p n)
+
+-- The distances that are left when each axis has done some of its two turns.
+abbrev pub way_at : Extent3d → Point3 Float → Vec3 Float → (x y z : Float) → Float
+way_at e p n x y z = dot n (gap (point3 x y z) p)
+
+abbrev pub end_at : (lo hi : Float) → ℕ → Float
+end_at lo hi ℕ.zero = lo
+end_at lo hi (suc _) = hi
+
+abbrev pub left_z : Extent3d → Point3 Float → Vec3 Float → (x y : Float) → ℕ → List Float
+left_z e p n x y ℕ.zero = way_at e p n x y e.min.z ∷ way_at e p n x y e.max.z ∷ []
+left_z e p n x y (suc ℕ.zero) = way_at e p n x y e.max.z ∷ []
+left_z e p n x y (suc (suc _)) = []
+
+abbrev pub left_y : Extent3d → Point3 Float → Vec3 Float → (x : Float) → ℕ → List Float
+left_y e p n x ℕ.zero = left_z e p n x e.min.y 0 ++ left_z e p n x e.max.y 0
+left_y e p n x (suc ℕ.zero) = left_z e p n x e.max.y 0
+left_y e p n x (suc (suc _)) = []
+
+abbrev pub left_x : Extent3d → Point3 Float → Vec3 Float → ℕ → List Float
+left_x e p n ℕ.zero = left_y e p n e.min.x 0 ++ left_y e p n e.max.x 0
+left_x e p n (suc ℕ.zero) = left_y e p n e.max.x 0
+left_x e p n (suc (suc _)) = []

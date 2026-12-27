@@ -70,6 +70,11 @@ UNIT = Unit(
         ("lib", "Extent3d::z_max"): "extent3d",
         ("lib", "Extent3d::z_min"): "extent3d",
         ("lib", "Extent3d::min_distance_to_point"): "extent3d",
+        ("lib", "Extent3d::min_at"): "extent3d",
+        ("lib", "Extent3d::max_at"): "extent3d",
+        ("lib", "Extent3d::edges"): "extent3d",
+        ("lib", "Extent3d::span_along"): "extent3d",
+        ("lib", "Extent3d::distance_to_plane"): "extent3d",
         ("lib", "LineHit::count"): "extent3d",
         ("lib", "Hull2d::add"): "extent2d",
         ("lib", "Hull2d::add_extent"): "extent2d",
@@ -152,10 +157,7 @@ UNIT = Unit(
     left_out={
         "extent3d": (
             "fn Extent3d::cone_bound_to",
-            "fn Extent3d::distance_to_plane",
-            "fn Extent3d::edges",
             "fn Extent3d::expanded_relative",
-            "fn Extent3d::span_along",
         ),
         "extent2d": (
             "<Extent2d as From<Extent3d>>",
@@ -213,10 +215,6 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", n): ("extent3d", "it was written before `proofs/vectors` had `Index`: it has a `match` on the axis, and Rust has `[axis]`")
-        for n in ("Extent3d::min_at", "Extent3d::max_at")
-    }
-    | {
         ("lib", "Extent3d::radius_upper"): (
             "extent3d",
             "the text is the same. Its closure states the result type `Real`, which Rust infers, and `Ivl::from` stands in it",
@@ -243,6 +241,11 @@ UNIT = Unit(
         "`Extent3d::intersect_line`: that a miss means that the exact line is outside the box. `specs/Lines.antt` says what `enter` and `exit` are for the axes that the code divides by; it says nothing of an axis that the code takes as parallel, and nothing for a quotient that overflows",
         "`Extent3d::max_distance_squared`: that it is the largest squared distance is false; `specs/Distances.antt` has an upper bound",
         "`Extent3d::min_distance_squared`: `specs/Distances.antt` has the bounds for a result that does not overflow",
+        "`Extent3d::ray_entry` and `meets_ray`: that an exact hit gives `Some` with a distance that is not after the hit is false: a very small direction gives a distance that is too large, and from coordinates of 2^46 the walk can lose a hit. `specs/Boxes.antt` has the float walk",
+        "`Extent3d::radius_upper`: `specs/Rays.antt` has the chain of the intervals to the result. That the result is an upper bound needs that `Ivl::sub_ulp` gives no NaN end, and its contract does not say so",
+        "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk",
+        "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
+        "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",
     ),
 )
