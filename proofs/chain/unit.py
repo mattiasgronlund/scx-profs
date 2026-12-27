@@ -63,5 +63,6 @@ UNIT = Unit(
         ("lib", "Fit::grow"),
         ("lib", "Chain::of"),
     ),
+    left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     complete=("chain",),
 )

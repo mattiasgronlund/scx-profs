@@ -45,5 +45,6 @@ UNIT = Unit(
         ("lib", "PlaneGapError"): "plane_gap",
         ("lib", "Gap"): "plane_gap",
     },
+    left_out={"plane_gap": ("<PlaneGapError as core::fmt::Display>", "<PlaneGapError as core::error::Error>")},
     complete=("plane_gap",),
 )
