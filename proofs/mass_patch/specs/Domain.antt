@@ -1,0 +1,176 @@
+-- Where a parameter lies that `own_copy` moves by whole periods: between the net's own ends, up to the rounding that `slip` counts.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.fmath_shared.specs.Steps use rounded_to, tiny, ◌≤±◌
+from Rattle.mass_patch.specs.Copies use copy_start, one_float
+from RattleFloats.Ieee use Float, add, binary64, eq, le, lt, mul, sub
+from RattleFloats.Proofs.Compare use eq_iff, le_iff, lt_iff
+from RattleFloats.Proofs.FloatOps use Gives, add_made, mul_made, round_gives, sub_made
+from RattleFloats.Solve.Rat use atom, alike, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use abs, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ≤_antisymm, ≤_dec, total, ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- The unit of the rounding, and the least product of the rounding below the normal range
+abbrev e : ℚ → ℚ
+e x = 1 // (2 ^ 53) * x
+
+-- `4 * EPSILON * far`
+abbrev pub slip_of : ℚ → ℚ
+slip_of far = 1 // (2 ^ 50) * far
+
+-- `r` is a float for `x`: its error is a unit of its own size, and `tiny`.
+abbrev Near : (r x : ℚ) → Type 0
+Near r x = r - x ≤± e (abs r) + tiny
+
+near_of : (r : Float) (x : ℚ) → Gives binary64 r x → IsFinite r → Near (val r) x
+near_of r x g finite = subst (λ z. z - x ≤± e (abs z) + tiny) (sym (g (inr finite)).1) (rounded_to x)
+
+add_near : (a b : Float) → IsFinite a → IsFinite b → IsFinite (a +ᶠ b) → Near (val (a +ᶠ b)) (val a + val b)
+add_near a b p q fine =
+    let (s, n, c, positive, result, value) = add_made binary64 a b p q in
+    near_of _ _ (subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s n c positive)) fine
+
+sub_near : (a b : Float) → IsFinite a → IsFinite b → IsFinite (a -ᶠ b) → Near (val (a -ᶠ b)) (val a - val b)
+sub_near a b p q fine =
+    let (s, n, c, positive, result, value) = sub_made binary64 a b p q in
+    near_of _ _ (subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s n c positive)) fine
+
+mul_near : (a b : Float) → IsFinite a → IsFinite b → IsFinite (a *ᶠ b) → Near (val (a *ᶠ b)) (val a * val b)
+mul_near a b p q fine =
+    let (s, n, c, positive, result, value) = mul_made binary64 a b p q in
+    near_of _ _ (subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s n c positive)) fine
+
+-- ---- On the rationals
+
+sized : (x : ℚ) → (x ≤ abs x) × (neg x ≤ abs x)
+sized x = (≤-abs ℚ_algebra x, neg-≤-abs ℚ_algebra x)
+
+signs : (x : ℚ) → (abs x ≤ x) ⊎ (abs x ≤ neg x)
+signs x = elim (≤_dec 𝟘 x) [
+    | inl up ↦ inl (abs-≤ ℚ_algebra x x (lin up (reify atom) unfold follows in tt) (lin up (reify atom) unfold follows in tt))
+    | inr never ↦
+        let down_ = total 𝟘 x never in
+        inr (abs-≤ ℚ_algebra x (neg x) (lin down_ (reify atom) unfold follows in tt) (lin down_ (reify atom) unfold follows in tt)) ]
+
+-- The least size of the numbers at which `tiny` does not count: 2 ^ -1000
+abbrev pub Large : ℚ → Type 0
+Large far = 1 // (2 ^ 1000) ≤ far
+
+small_tiny : (far : ℚ) → Large far → tiny ≤ 1 // (2 ^ 60) * far
+small_tiny far h = lin h (reify atom) unfold follows in tt
+
+-- `a` is the size of the float `m p`, from the sum that it is a part of.
+size_of : (s a b far : ℚ) → Near s (b + a) → b ≤± far → tiny ≤ 1 // (2 ^ 60) * far → abs a ≤ abs s + e (abs s) + far + 1 // (2 ^ 60) * far
+size_of s a b far (p, q) (l, r) t =
+    let (h, k) = sized s in
+    abs-≤ ℚ_algebra a _ (lin (p & q & l & r & t & h & k) (reify atom) unfold follows in tt) (lin (p & q & l & r & t & h & k) (reify atom) unfold follows in tt)
+
+low_law : (near b far s a M : ℚ) → near ≤± far → b ≤± far → tiny ≤ 1 // (2 ^ 60) * far
+    → s ≤ near → Near s (b + a) → Near a M → b - slip_of far ≤ near - M
+low_law near b far s a M n f t h sum product =
+    let A = size_of s a b far sum f t in
+    elim (signs s) [
+      | inl k ↦ lin (n.0 & n.1 & f.0 & f.1 & t & h & sum.0 & sum.1 & product.0 & product.1 & A & k) (reify atom) unfold follows in tt
+      | inr k ↦ lin (n.0 & n.1 & f.0 & f.1 & t & h & sum.0 & sum.1 & product.0 & product.1 & A & k) (reify atom) unfold follows in tt ]
+
+-- The period is the length of the net, rounded.
+abbrev IsLong : (p b last far : ℚ) → Type 0
+IsLong p b last far = 𝟘 ≤ p × Near p (last - b) × b ≤± far × last ≤± far × tiny ≤ 1 // (2 ^ 60) * far
+
+long_size : (p b last far : ℚ) → IsLong p b last far → p ≤ far + far + 1 // (2 ^ 50) * far
+long_size p b last far (p₊, (l, r), (h, k), (i, j), t) =
+    let P : abs p ≤ p = abs-≤ ℚ_algebra p p (lin p₊ (reify atom) unfold follows in tt) (lin p₊ (reify atom) unfold follows in tt) in
+    lin (p₊ & l & r & h & k & i & j & t & P) (reify atom) unfold follows in tt
+
+low_end : (near p b last far : ℚ) → IsLong p b last far → last ≤ near → b - slip_of far ≤ near - p
+low_end near p b last far it h =
+    let size = long_size p b last far it in
+    let (p₊, (l, r), (i, j), (i', j'), t) = it in
+    let P : abs p ≤ p = abs-≤ ℚ_algebra p p (lin p₊ (reify atom) unfold follows in tt) (lin p₊ (reify atom) unfold follows in tt) in
+    lin (size & p₊ & l & r & i & j & i' & j' & t & P & h) (reify atom) unfold follows in tt
+
+-- The next copy: `N` is the exact product of its number, `M` that of this one. `w` is `tiny p`.
+high_law : (near b last far s a M N p : ℚ) → near ≤± far → IsLong p b last far
+    → near ≤ s → Near s (b + a) → Near a N → N - M - p ≤ e (abs N) + 1 // (2 ^ 60) * far → near - M ≤ last + slip_of far
+high_law near b last far s a M N p n it h sum product step =
+    let size = long_size p b last far it in
+    let (p₊, (l, r), f, (i', j'), t) = it in
+    let A = size_of s a b far sum f t in
+    let P : abs p ≤ p = abs-≤ ℚ_algebra p p (lin p₊ (reify atom) unfold follows in tt) (lin p₊ (reify atom) unfold follows in tt) in
+    let (a1, a2) = sized a in
+    let B : abs N ≤ abs a + e (abs a) + tiny = abs-≤ ℚ_algebra N _ (lin (product.0 & product.1 & a1 & a2) (reify atom) unfold follows in tt) (lin (product.0 & product.1 & a1 & a2) (reify atom) unfold follows in tt) in
+    elim (signs s) [
+      | inl k ↦ lin (n.0 & n.1 & f.0 & f.1 & i' & j' & l & r & size & P & t & h & sum.0 & sum.1 & product.0 & product.1 & A & B & step & k) (reify atom) unfold follows in tt
+      | inr k ↦ lin (n.0 & n.1 & f.0 & f.1 & i' & j' & l & r & size & P & t & h & sum.0 & sum.1 & product.0 & product.1 & A & B & step & k) (reify atom) unfold follows in tt ]
+
+high_end : (near b last far M p : ℚ) → IsLong p b last far → near ≤ last → p - M - p ≤ e (abs p) + 1 // (2 ^ 60) * far
+    → near - M ≤ last + slip_of far
+high_end near b last far M p it h step =
+    let size = long_size p b last far it in
+    let P : abs p ≤ p = abs-≤ ℚ_algebra p p (lin it.0 (reify atom) unfold follows in tt) (lin it.0 (reify atom) unfold follows in tt) in
+    lin (size & P & h & step & it.0) (reify atom) unfold follows in tt
+
+-- One period more, from the rounded number of the next copy
+one_more : (n m p far : ℚ) → 𝟘 ≤ p → p ≤ far + far + 1 // (2 ^ 50) * far → Near n (m + 𝟙) → n * p - m * p - p ≤ e (abs (n * p)) + 1 // (2 ^ 60) * far
+one_more n m p far p₊ size (_, up) =
+    let (h, k) = sized (n * p) in
+    let least_ : tiny * p ≤ 1 // (2 ^ 60) * far = lin (p₊ & size) (reify atom) unfold follows in tt in
+    elim (signs n) [
+      | inl is ↦
+          let z : abs n * p ≤ n * p = lin (p₊ ✕ is) (reify atom) unfold follows in tt in
+          let y : n * p - m * p - p ≤ e (abs n * p) + tiny * p = lin (p₊ ✕ up) (reify atom) unfold follows in tt in
+          lin (h & z & y & least_) (reify atom) unfold follows in tt
+      | inr is ↦
+          let z : abs n * p ≤ neg (n * p) = lin (p₊ ✕ is) (reify atom) unfold follows in tt in
+          let y : n * p - m * p - p ≤ e (abs n * p) + tiny * p = lin (p₊ ✕ up) (reify atom) unfold follows in tt in
+          lin (k & z & y & least_) (reify atom) unfold follows in tt ]
+
+-- ---- On the floats
+
+one_times : (x : ℚ) → 𝟙 * x ≡ x
+one_times x = ring (reify atom) unfold alike in tt
+
+one_is : val one_float ≡ 𝟙
+unfolding tests val
+one_is = ≤_antisymm _ _ tt tt
+
+-- What the float of the start of the copy `m` is made of
+abbrev pub IsStart : (p b last m near : Float) → Type 0
+IsStart p b last m near = IsFinite m × IsFinite (m *ᶠ p) × IsFinite (b +ᶠ m *ᶠ p)
+
+-- The parameter less the exact `m p`: the result for the copy that `IsMoved` states. The floats of the two starts are finite.
+pub in_domain : (p b last near m : Float) (far : ℚ) → IsFinite p → IsFinite b → IsFinite last → IsFinite near
+    → 𝟘 ≤ val p → val p ≡ val (last -ᶠ b) → IsFinite (last -ᶠ b)
+    → IsStart p b last m near → IsStart p b last (m +ᶠ one_float) near
+    → val near ≤± far → val b ≤± far → val last ≤± far → Large far
+    → T (le (copy_start p b last m) near) → T (lt near (copy_start p b last (m +ᶠ one_float)))
+    → (val b - slip_of far ≤ val near - val m * val p) × (val near - val m * val p ≤ val last + slip_of far)
+in_domain p b last near m far fp fb fl' fn p₊ is long (fm, fa, fs) (fm', fa', fs') n f g large low high =
+    (lower (eq m one_float) refl low, upper (eq m' one_float) refl high)
+  where
+    m' : Float
+    m' = m +ᶠ one_float
+    t : tiny ≤ 1 // (2 ^ 60) * far
+    t = small_tiny far large
+    it : IsLong (val p) (val b) (val last) far
+    it = (p₊, subst⁻¹ (λ z. Near z (val last - val b)) is (sub_near last b fl' fb long), f, g, t)
+    step : val m' * val p - val m * val p - val p ≤ e (abs (val m' * val p)) + 1 // (2 ^ 60) * far
+    step = one_more (val m') (val m) (val p) far p₊ (long_size _ _ _ _ it) (subst (λ z. Near (val m') (val m + z)) one_is (add_near m one_float fm tt fm'))
+    lone : (x : Float) → IsFinite x → eq x one_float ≡ true → val x * val p ≡ val p
+    lone x fine h = subst (λ z. z * val p ≡ val p) (sym ((eq_iff x one_float fine tt).0 (subst⁻¹ T h tt))) (ap (λ z. z * val p) one_is ∙ one_times (val p))
+    lower : (c : Bool) → eq m one_float ≡ c → T (le (cond c last (b +ᶠ m *ᶠ p)) near) → val b - slip_of far ≤ val near - val m * val p
+    lower true h k = subst⁻¹ (λ z. val b - slip_of far ≤ val near - z) (lone m fm h) (low_end _ _ _ _ far it ((le_iff last near fl' fn).0 k))
+    lower false _ k = low_law _ _ far (val (b +ᶠ m *ᶠ p)) (val (m *ᶠ p)) _ n f t ((le_iff _ near fs fn).0 k) (add_near b _ fb fa fs) (mul_near m p fm fp fa)
+    under : (x y : Float) → IsFinite x → IsFinite y → T (lt x y) → val x ≤ val y
+    under x y fx fy k = lin ((lt_iff x y fx fy).0 k) (reify atom) unfold follows in tt
+    upper : (c : Bool) → eq m' one_float ≡ c → T (lt near (cond c last (b +ᶠ m' *ᶠ p))) → val near - val m * val p ≤ val last + slip_of far
+    upper true h k = high_end _ _ _ far _ _ it (under near last fn fl' k) (subst (λ z. z - val m * val p - val p ≤ e (abs z) + 1 // (2 ^ 60) * far) (lone m' fm' h) step)
+    upper false _ k = high_law _ _ _ far (val (b +ᶠ m' *ᶠ p)) (val (m' *ᶠ p)) _ _ _ n it (under near _ fn fs' k) (add_near b _ fb fa' fs') (mul_near m' p fm' fp fa') step
