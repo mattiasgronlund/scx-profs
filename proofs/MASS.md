@@ -22,6 +22,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | by a script that is not in this repository |
 | `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part. That it goes through each copy of a knot is proved for a range at most 2^20 periods away, and a knot more than 2^-28 periods past the first one. For a surface that is not a net, nothing is said about its lines | by a script that is not in this repository |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | by a script that is not in this repository |
+| `enclose.rs`: `slivers`, `net_range`, `spans_over` and `span_range` | `mass_slivers` | the range of a sliver holds its part of the cell, also with a corner of the trim inside (see below) | by a script that is not in this repository |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | by a script that is not in this repository |
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`. `DIR` is an SCX checkout. The script does not read a
@@ -40,6 +41,25 @@ copied functions. The comparison script is not in this repository, thus `compare
 - `specs/Corners.antt`: a run with a corner inside needs only a range that holds the first derivative on both sides of the corner.
 
 The bound of one run (`Engine::strip_value`, `Engine::series_part`) is a premise. No proof connects these functions to `specs/Corners.antt`.
+
+What `mass_strip` proves of `seams` (`specs/Sewn.antt`, `specs/Sewing.antt`, `specs/Capped.antt`): the flux through all slits and all corner holes that
+one face reaches is at most the area times the reach that `seams` returns. The range that `prepare` and `caps_bound` make of all faces holds this
+flux and that of the caps. `specs/Plaid.antt` has an example with two lines in each direction. Not proved: that the faces, the strips, the slits, the
+holes and the caps close together.
+
+**A known hole of the strips:** `path_law` adds the cells' own fluxes. If the path crosses a line whose two sides are apart exactly at the common end of
+two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 does not repair this yet.
+
+`mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
+
+- `specs/Total.antt`: the range of `slivers` holds the flux of the parts that it takes off, with any number of corners of the trim inside.
+- `specs/Covered.antt`: with a range of the rest, it holds the flux of the full cell.
+- `specs/Curve.antt`: a hull over all knot spans that a box meets holds the path, and the derivative on both sides of each knot inside.
+- `specs/Witness.antt`: an example with a corner inside a sliver meets all premises.
+
+**Open premise:** `Spanwise` in `specs/Curve.antt`. It says that `patch::coeffs2` returns such a hull. Its place in the code is `centred_in` (`patch.rs`),
+`Curve2::enclose_derivs_over`, `NurbsCurve::pieces` and `hull_with`. No proof has the text of these functions. The range of `span_g` over one knot span of the
+surface is a premise too, and so is a sum in `span_range` that does not overflow.
 
 `mass_links` connects `mass_joins` to `mass_rim` and `mass_strip`. One step stays a premise: that a NURBS curve has a derivative over a cell
 without such a knot inside.
