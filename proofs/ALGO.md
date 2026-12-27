@@ -6,8 +6,7 @@ of SCX, which is not public. It contains the public `main` up to `d9d18e1004`. I
 - `scx-algo`: `bernstein.rs`, `box_tree.rs`, `cdt.rs` and `polynomial.rs`. The changes are faster code and three repairs.
 - `scx-num`: `expansion.rs`, `predicates.rs` and `fmath`.
 
-All other files of the two crates have the text of `d9d18e1004`. One text is not up to date: `stretch_count` of `geom/chain.rs` calls
-`union_find` there, and `proofs/chain` has the text before that change.
+All other files of the two crates have the text of `d9d18e1004`.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py`.
 `python3 proofs/compare.py` alone needs no other repository.
