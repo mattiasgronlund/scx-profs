@@ -8,7 +8,7 @@ METHODS = (
     "compute_3x3_eigen_vectors",
 )  # fmt: skip
 
-SHAPES = ("from_row_major", "num_rows", "num_columns", "as_slice", "set_size")
+SHAPES = ("from_row_major", "num_rows", "num_columns", "as_slice", "row", "row_mut", "set_size")
 
 UNIT = Unit(
     name="matrix",
@@ -59,8 +59,6 @@ UNIT = Unit(
             *(
                 f"fn Matrix::{n}"
                 for n in (
-                    "row",
-                    "row_mut",
                     "eigen_system_jacobi",
                     "transpose",
                     "sv_decompose",
