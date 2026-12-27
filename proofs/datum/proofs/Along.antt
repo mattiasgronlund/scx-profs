@@ -27,10 +27,11 @@ from Rattle.datum.crate.closures use
     plane_along_path-closure-10-Value as C10, plane_along_path-closure-9-FnMut-members as nine-members,
     plane_along_path-closure-10-FnMut-members as ten-members, plane_along_path-closure-11-FnMut-members as eleven-members
 from Rattle.datum.crate.proofs.Arc use arc_through_bits
+from Rattle.datum.crate.proofs.Nans use Alike, AllMeasured, same_tilt, same_unit, size_number, sums_alike
 from Rattle.datum.crate.proofs.Picks use mapped_some, picked, put, shown
 from Rattle.datum.types use DatumError, Tolerances
 from Rattle.affine.types use Frame
-from Rattle.geom.specs use order_of
+from Rattle.geom.specs use IsNumber, order_of
 from Rattle.vectors.specs use HasDirection, cross, direction, dot, half, has_direction, length, minus, one, plus, reversed, scaled_length, zero
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
 from RattleFloats.Ieee use Float, le, lt
@@ -67,18 +68,31 @@ abbrev reduced : {A : Type 0} → (A → A → A) → List A → Option A
 reduced h [] = None
 reduced h (x ∷ rest) = Some (foldl h x rest)
 
-reduces {ℓ} : {S A F : Type 0} {steps : Steps {ℓ} S A} {turn : Turn {ℓ} F A A} {source : S} {list : List A} {function : F}
-    (result : Option A) (h : A → A → A)
+abbrev EachIs : {A : Type 0} → (A → Type 0) → List A → Type 0
+EachIs P [] = Unit {0}
+EachIs P (x ∷ rest) = P x × EachIs P rest
+
+-- The result of `max_by`. What the closure gives is known only for values that have `P`.
+reduces_where {ℓ} : {S A F : Type 0} {steps : Steps {ℓ} S A} {turn : Turn {ℓ} F A A} {source : S} {list : List A} {function : F}
+    (P : A → Type 0) (result : Option A) (h : A → A → A) → ((x y : A) → P x → P y → P (h x y))
     → Reduces steps turn source function result
     → Lists steps (λ x. x) source list
-    → Combined turn function h
+    → EachIs P list
+    → ((kept x next : A) (g : F) → P kept → P x → turn function kept x next g → (g ≡ function) × (next ≡ h kept x))
     → result ≡ reduced h list
-reduces {source = source} {list = list} None h (after, ended) lists _ =
+reduces_where {source = source} {list = list} P None h _ (after, ended) lists _ _ =
     ap (reduced h) (sym (lists.ends source list after lists.starts ended))
-reduces {source = source} {list = list} (Some r) h (first, next, step, folded) lists computes =
+reduces_where {turn = turn} {source = source} {list = list} {function = function} P (Some r) h stays (first, next, step, folded) lists each computes =
     let (rest, has, parts) = lists.gives source list first next lists.starts step in
-    ap Some (folds folded (record { Has = lists.Has; starts = has; gives = lists.gives; ends = lists.ends }) computes)
-      ∙ ap (reduced h) (sym parts)
+    let (one, others) = subst (EachIs P) parts each in
+    let (last, _, runs, after, ended) = folded in
+    let (later, has_later, (_, _, _, same)) =
+      lists_keep lists (λ left f kept. (f ≡ function) × P kept × EachIs P left × (foldl h kept left ≡ foldl h first rest)) has (refl, one, others, refl)
+        (λ x later _ kept g next (still, good, (here, left), so_far) turned.
+          let (keeps, gave) = computes kept x next g good here (subst (λ f. turn f kept x next g) still turned) in
+          (keeps, subst P (sym gave) (stays kept x good here), left, ap (λ k. foldl h k later) gave ∙ so_far))
+        runs in
+    ap Some (ap (foldl h r) (sym (lists.ends last later after has_later ended)) ∙ same) ∙ ap (reduced h) (sym parts)
 
 abbrev see : {A : Type 0} → RefValue A → A
 see r = r.now
@@ -100,6 +114,10 @@ pick_is Ordering.Greater k x = refl
 
 abbrev longer : Vec3 Float → Vec3 Float → Vec3 Float
 longer best v = cond (is_above (order_of (length best) (length v))) best v
+
+either_is : {A : Type 0} (P : A → Type 0) (b : Bool) (x y : A) → P x → P y → P (cond b x y)
+either_is P true x y h k = h
+either_is P false x y h k = k
 
 longest : (best : Vec3 Float) (turns : List Bend) → foldl longer best (map (λ t. t.0) turns) ≡ widest_from best turns
 longest best [] = refl
@@ -143,25 +161,33 @@ widest_from_max {ℓ} : (turns : List Bend) (m : Mapping (List Bend) C2) (best :
     → m ≡ record { source = turns; function = record { } }
     → Reduces (Maps (Slice {ℓ} Bend) (two-members {ℓ} (record { })).post) (PicksBy greater (three-members {ℓ} (record { })).post) m (record { }) best
     → w ≡ elim best [ Some value ↦ value | None ↦ no_vector ]
+    → AllMeasured turns
     → w ≡ widest turns
-widest_from_max turns m best w is found w_is =
+widest_from_max turns m best w is found w_is measured =
     w_is ∙ widest_is turns best
-      (reduces best longer found
+      (reduces_where (λ v. IsNumber (length v)) best longer
+        (λ x y h k. either_is (λ v. IsNumber (length v)) (is_above (order_of (length x) (length y))) x y h k) found
         (maps (λ t. t.0) is (items refl) (λ x y g called. (called.lower.end-value, called.lower.self-returns)))
-        (λ kept x then g called.
+        (each_measured turns measured)
+        (λ kept x then g number number' called.
           (called.1.lower.end-value,
-            called.2 ∙ pick_is called.0 kept x ∙ ap (λ o. cond (is_above o) kept x) (called.1.lower.self-returns ∙ called.1.lower.total_cmp.ensures
+            called.2 ∙ pick_is called.0 kept x ∙ ap (λ o. cond (is_above o) kept x) (called.1.lower.self-returns
+              ∙ called.1.lower.total_cmp.ensures (subst IsNumber (sym called.1.lower.length.ensures.formula) number)
+                  (subst IsNumber (sym called.1.lower.length-2.ensures.formula) number')
               ∙ ap₂ order_of called.1.lower.length.ensures.formula called.1.lower.length-2.ensures.formula))))
+  where
+    each_measured : (turns : List Bend) → AllMeasured turns → EachIs (λ v. IsNumber (length v)) (map (λ t. t.0) turns)
+    each_measured [] _ = tt
+    each_measured (t ∷ rest) (h, k) = (h, each_measured rest k)
 
-spanned_from_fold {ℓ} : (turns list : List Bend) (w s : Vec3 Float) → list ≡ turns → w ≡ widest turns
+spanned_from_fold {ℓ} : (turns list : List Bend) (w s : Vec3 Float) → list ≡ turns → (AllMeasured turns → w ≡ widest turns)
     → Folds (Slice {ℓ} Bend) (Combines (four-members {ℓ} (record { })).post) list (record { widest = record { now = w } }) no_vector s
-    → s ≡ spanned turns
-spanned_from_fold turns list w s is w_is folded =
-    folds folded (items is)
+    → Alike s (spanned turns)
+spanned_from_fold turns list w s is w_is folded = sums_alike w s turns w_is
+    (folds folded (items is)
       (λ kept x then g called.
         (called.lower.end-value, elim called.lower.if-dot-lt0.branch [ | inl way ↦ grind_qf | inr way ↦ grind_qf ]))
-    ∙ ap (λ w. foldl (one_way w) no_vector turns) w_is
-    ∙ spanned_is (widest turns) no_vector turns
+    ∙ spanned_is w no_vector turns)
 
 each_angle {ℓ} : (axis : UnitVec3) (turns : List Bend) (angles : List Float)
     → Drains (Maps (Slice {ℓ} Bend) (five-members {ℓ} (record { })).post) (record { source = turns; function = record { axis = record { now = axis } } }) angles
@@ -285,7 +311,8 @@ nearest_from_max {ℓ} : (walls list : List (Vec3 Float)) (n : UnitVec3) (m : Ma
         (PicksBy greater (eleven-members {ℓ} (record { })).post) f (record { }) best
     → best ≡ reduced flatter (near_walls n.field-0 walls)
 nearest_from_max walls list n m f best list_is m_is f_is found =
-    reduces best flatter found
+    reduces_where (λ c. IsNumber (abs c)) best flatter
+      (λ x y h k. either_is (λ c. IsNumber (abs c)) (is_above (order_of (abs x) (abs y))) x y h k) found
       (filtered is_near f_is
         (mapped_some (wall_cos n.field-0) (λ x. x) m_is (items list_is)
           (λ x r g called.
@@ -295,11 +322,24 @@ nearest_from_max walls list n m f best list_is m_is f_is found =
                 (answer_of n.field-0 called.lower.length_and_unit.result called.lower.map.result r called.lower.self-returns called.lower.map.ensures
                   (λ v y called. grind_qf)))))
         ((λ x g called. (called.lower.end-value, grind_qf)), (λ x g called. (called.lower.end-value, grind_qf))))
-      (λ kept x then g called.
+      (each_near (picked (wall_cos n.field-0) walls))
+      (λ kept x then g number number' called.
         (called.1.lower.end-value,
-          called.2 ∙ pick_is called.0 kept x ∙ ap (λ o. cond (is_above o) kept x) (called.1.lower.self-returns ∙ called.1.lower.total_cmp.ensures
+          called.2 ∙ pick_is called.0 kept x ∙ ap (λ o. cond (is_above o) kept x) (called.1.lower.self-returns
+            ∙ called.1.lower.total_cmp.ensures (subst IsNumber (sym called.1.lower.abs.ensures) number)
+                (subst IsNumber (sym called.1.lower.abs-2.ensures) number')
             ∙ ap₂ order_of called.1.lower.abs.ensures called.1.lower.abs-2.ensures)))
     ∙ ap (reduced flatter) (near_is n.field-0 walls)
+  where
+    -- The filter leaves no NaN: a size of at least a half is a number.
+    each_near : (cs : List Float) → EachIs (λ c. IsNumber (abs c)) (passing is_near cs)
+    each_near [] = tt
+    each_near (c ∷ rest) = by_test (is_near c) refl (each_near rest)
+      where
+        by_test : (b : Bool) → is_near c ≡ b → EachIs (λ c. IsNumber (abs c)) (passing is_near rest)
+            → EachIs (λ c. IsNumber (abs c)) (cond b (c ∷ passing is_near rest) (passing is_near rest))
+        by_test true near others = (size_number c near, others)
+        by_test false _ others = others
 
 facing_is : (n : Vec3 Float) (cs : List Float) (best : Option Float) → best ≡ reduced flatter cs
     → facing n cs ≡ elim best [ Some c ↦ cond (lt c zero) (reversed n) n | None ↦ n ]
@@ -417,7 +457,8 @@ plane_along_path-returns-then-tilt_within it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     fails_on_axis it.args.origin it.args.tangent it.args.walls.now it.args.directions.now it.args.tol.now DatumError.NoDirection
@@ -436,12 +477,13 @@ plane_along_path-returns-in_err-axis it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     fails_on_axis it.args.origin it.args.tangent it.args.walls.now it.args.directions.now it.args.tol.now it.in_err-axis.field-0
       (no_axis it.args.origin it.args.tangent it.args.directions.now it.args.tol.now it.in_ok-tangent.field-0 it.in_err-axis.field-0 fine unit is_wide
-        (ap unit_or_no_direction (sym sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_err-axis.is))
+        (sym (same_unit it.fold-spanned.result _ sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_err-axis.is))
 
 pub plane_along_path-returns-then-tilt_within-2 {𝓁} : needs.plane_along_path-returns-then-tilt_within-2-goal {𝓁}
 plane_along_path-returns-then-tilt_within-2 it =
@@ -456,11 +498,12 @@ plane_along_path-returns-then-tilt_within-2 it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     let axis = an_axis it.args.origin it.args.tangent it.args.directions.now it.args.tol.now it.in_ok-tangent.field-0 it.in_ok-axis.field-0 fine unit is_wide
-      (ap unit_or_no_direction (sym sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
+      (sym (same_unit it.fold-spanned.result _ sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
     let angles = angles_from it.in_ok-axis.field-0 (turns_of it.args.directions.now) it.map-3.result it.collect-angles.result
       (it.map-3.ensures.value
         ∙ ap (λ l. record { source = l; function = record { axis = record { now = it.in_ok-axis.field-0 } } }) (it.iter-5.ensures.value ∙ it.deref-3.ensures.value ∙ turns))
@@ -506,11 +549,12 @@ plane_along_path-returns-in_err-normal it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     let axis = an_axis it.args.origin it.args.tangent it.args.directions.now it.args.tol.now it.in_ok-tangent.field-0 it.in_ok-axis.field-0 fine unit is_wide
-      (ap unit_or_no_direction (sym sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
+      (sym (same_unit it.fold-spanned.result _ sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
     let angles = angles_from it.in_ok-axis.field-0 (turns_of it.args.directions.now) it.map-3.result it.collect-angles.result
       (it.map-3.ensures.value
         ∙ ap (λ l. record { source = l; function = record { axis = record { now = it.in_ok-axis.field-0 } } }) (it.iter-5.ensures.value ∙ it.deref-3.ensures.value ∙ turns))
@@ -557,11 +601,12 @@ plane_along_path-returns-in_err-unit_or_no_direction it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     let axis = an_axis it.args.origin it.args.tangent it.args.directions.now it.args.tol.now it.in_ok-tangent.field-0 it.in_ok-axis.field-0 fine unit is_wide
-      (ap unit_or_no_direction (sym sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
+      (sym (same_unit it.fold-spanned.result _ sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
     let angles = angles_from it.in_ok-axis.field-0 (turns_of it.args.directions.now) it.map-3.result it.collect-angles.result
       (it.map-3.ensures.value
         ∙ ap (λ l. record { source = l; function = record { axis = record { now = it.in_ok-axis.field-0 } } }) (it.iter-5.ensures.value ∙ it.deref-3.ensures.value ∙ turns))
@@ -627,11 +672,12 @@ plane_along_path-returns it =
     let fine : checked (it.args.origin ∷ []) (it.args.tangent ∷ []) (Ok tt) ≡ Ok tt = sym it.check_finite.ensures.value ∙ it.in_ok-check_finite.is in
     let unit = sym it.unit_or_no_direction-tangent.ensures.value ∙ it.in_ok-tangent.is in
     let is_wide =
-      ap₂ (λ v e. tilt_within (length v) e it.args.tol.now) (sym sum) (sym it.extent-ext.ensures.value)
+      ap (λ e. tilt_within (length (spanned (turns_of it.args.directions.now))) e it.args.tol.now) (sym it.extent-ext.ensures.value)
+      ∙ sym (same_tilt it.fold-spanned.result _ it.extent-ext.result it.args.tol.now sum)
       ∙ ap (λ l. tilt_within l it.extent-ext.result it.args.tol.now) (sym it.length.ensures.formula)
       ∙ sym it.tilt_within.ensures.value ∙ it.if-tilt_within.is in
     let axis = an_axis it.args.origin it.args.tangent it.args.directions.now it.args.tol.now it.in_ok-tangent.field-0 it.in_ok-axis.field-0 fine unit is_wide
-      (ap unit_or_no_direction (sym sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
+      (sym (same_unit it.fold-spanned.result _ sum) ∙ sym it.unit_or_no_direction-axis.ensures.value ∙ it.in_ok-axis.is) in
     let angles = angles_from it.in_ok-axis.field-0 (turns_of it.args.directions.now) it.map-3.result it.collect-angles.result
       (it.map-3.ensures.value
         ∙ ap (λ l. record { source = l; function = record { axis = record { now = it.in_ok-axis.field-0 } } }) (it.iter-5.ensures.value ∙ it.deref-3.ensures.value ∙ turns))

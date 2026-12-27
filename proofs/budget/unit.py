@@ -32,6 +32,7 @@ UNIT = Unit(
     },
     structs={("lib", n): "budget" for n in ("Budget", "Exhausted", "Stop", "Stopped")},
     defaulted={("lib", "Stop"): "budget"},
+    helpers={("lib", "impl for <Stop as Owns>"): "an `unsafe impl`, which no proof checks, gives the meaning of the flag"},
     left_out={
         "budget": (
             "<Exhausted as fmt::Display>",

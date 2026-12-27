@@ -45,7 +45,7 @@ UNIT = Unit(
             **{n: BOX for n in ("BoxBasis", "PseudoBox")},
         },
     },
-    fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) } }"},
+    fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
@@ -54,11 +54,11 @@ UNIT = Unit(
     },
     structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
     enums={("lib", "PointContainment"): "point_set"},
-    # `f64::total_cmp` for `Real`, which has none. `plain` gives each NaN the bits of `f64::NAN`.
+    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
     rattle_only={
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
-        " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
+        " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     underived={
         ("lib", "PointContainment"): ("Eq", "Hash"),
