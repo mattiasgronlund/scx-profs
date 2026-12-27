@@ -174,8 +174,7 @@ UNIT = Unit(
     not_proved=(
         "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy, because they use `InsertionCache::build`",
-        "`Triangulation::build`: which sides are locally Delaunay after the segments",
-        "a triangulation with segments has circles that are empty for the points that a triangle can see",
+        "`constrain`, and thus `Triangulation::build` and `Triangulation::split` with segments: which sides are locally Delaunay after them",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
 )
