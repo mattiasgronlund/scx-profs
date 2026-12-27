@@ -21,23 +21,21 @@ UNIT = Unit(
             "Vec3": "crate::vector3d",
         },
     },
-    fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::clone::ExactClone; use core::cmp::Ordering;'
         " use core::num::MaybeNan; use affine::Affine; use affine::certified::Verdict; use expansion::Expansion;"
-        " use vectors::{FloatTests, Point3, Vec3}; type Real = MaybeNan<f64>;",
+        " use vectors::{FloatTests, Point3, Vec3}; type Real = MaybeNan<f64>; trait TotalCmp {} impl TotalCmp for Real {}",
     },
     closures={("lib", "determinant_above"): ("term = |a: Real, b: Real, c: Real| -> Expansion",)},
     enums={("lib", "Fit"): "affine_fit"},
-    # `f64::total_cmp` for `Real`, which has none. `plain` gives each NaN the bits of `f64::NAN`.
-    rattle_only={
-        ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
-        ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
-        " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
+    # `f64::total_cmp` for `Real`, which has none. For a NaN, `to_bits` gives the bits of some NaN: its place is open.
+    fixed={
+        ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
     },
     not_proved=(
-        "the pair that `farthest` takes when a distance is a NaN: `plain` puts each NaN last, and Rust puts a NaN with the"
-        " sign bit first. `inf - inf` gives such a NaN on x86-64. For finite points this can change the answer of `between`",
+        "which pair `farthest` takes when a distance is a NaN: the contract permits each place of the NaN in the order, and"
+        " Rust puts a NaN with the sign bit first and one without it last",
     ),
     # They end if the iterator and the closure of the caller end: `total_if` says it.
     partial=(("lib", "between"), ("lib", "farthest"), ("lib", "rigid"), ("lib", "fit_pairs")),
