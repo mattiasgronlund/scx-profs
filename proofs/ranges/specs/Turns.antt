@@ -1,0 +1,588 @@
+-- Where `periodic_wrap` puts a value, with the rounding.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, ℕ, ◌^◌
+from Prim.Native.Nat use zero as none
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use
+    abs as abs_float, to_whole, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.ranges.specs.Contracts use Holds, Valid
+from Rattle.ranges.specs.Formulas use corrected, count, eff_zero, moved, near_end, one, snapped, turned, wrapped
+from Rattle.ranges.specs.Growing use Doubles
+from Rattle.ranges.specs.Order use add_up, finite_number, le_same, le_trans, sub_down
+from Rattle.ranges.specs.Rounded use made_is, near, near_up, tiny, unit
+from Rattle.ranges.types use Extent1d
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use
+    Float, binary64, down, eq, fin, inf, le, lt, nan, ratio_ceil, ratio_floor, round, toward_positive, up, with_sign
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite, in_range
+from RattleFloats.Proofs.Exact use //_pos
+from RattleFloats.Proofs.FloatOps use Gives, Made, abs_val, add_made, div_made, eq_iff, le_iff, lt_iff, mul_made, round_gives, sub_made
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Proofs.Rounding use fl-neg, fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleSep.Proofs.Ieee.Numbers use is_true
+use native.Nat as NatL
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- One operation without an overflow
+
+fine : (r : Float) (y S : ℚ) → Made binary64 r y → y ≤ S → neg S ≤ y → S ≤ nat (2 ^ 1010)
+    → IsFinite r × (val r ≤ y + unit * S + tiny) × (y ≤ val r + unit * S + tiny)
+fine r y S (s, a, c, positive, result, value) high low small =
+    let size : abs y ≤ S = Ord.abs-≤ ℚ_algebra y S (lin high (reify atom) unfold follows in tt) (lin low (reify atom) unfold follows in tt) in
+    let G : Gives binary64 r y = subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive) in
+    let (finite, is) = G (inl (in_range y (lin (size & small) (reify atom) unfold follows in tt))) in
+    let error = near y in
+    ( finite, lin (error & is & size) (reify atom) unfold follows in tt
+    , lin (error & is & size) (reify atom) unfold follows in tt )
+
+-- ---- `ceil`
+
+up_near : (a c : ℕ) → N.◌<◌ 0 c → (a // c ≤ nat (ratio_ceil a c)) × (nat (ratio_ceil a c) ≤ a // c + 𝟙)
+up_near a c C =
+    let w = ratio_ceil a c in
+    let t = N.◌-◌ (N.◌+◌ a c) 1 in
+    let e = NatL.div-add-mod' t c in
+    let r = NatL.mod-lt t C in
+    let P = //_pos c 1 C omega in
+    let one_way : nat a ≤ nat w * nat c = subst (λ x. nat a ≤ x) (QL.nat-mul w c) (QL.nat_mono _ _ omega) in
+    let other : nat w * nat c ≤ nat a + nat c =
+      subst₂ ◌≤◌ (QL.nat-mul w c) (QL.nat-add a c) (QL.nat_mono _ _ omega) in
+    ( Ord.mul_cancel ℚ_algebra _ _ _ P (lin (one_way & QL.//-mul a c C) (reify atom) unfold follows in tt)
+    , Ord.mul_cancel ℚ_algebra _ _ _ P (lin (other & QL.//-mul a c C) (reify atom) unfold follows in tt) )
+
+small_whole : (n : ℕ) → N.◌≤◌ n (2 ^ 53) → abs (nat n) ≤ nat (2 ^ 1020)
+small_whole n h = subst⁻¹ (λ x. x ≤ nat (2 ^ 1020)) (Ord.abs_of_nonneg ℚ_algebra (nat n) (QL.//_nonneg n 1)) (QL.nat_mono n _ omega)
+
+whole : (n : ℕ) → N.◌≤◌ n (2 ^ 53) → IsFinite (round binary64 false n 1) × (val (round binary64 false n 1) ≡ nat n)
+whole n h =
+    let (finite, is) = round_gives binary64 false n 1 omega (inl (in_range (nat n) (small_whole n h))) in
+    (finite, is ∙ fl-nat binary64 n h)
+
+-- The quotient, rounded up, is a whole number.
+ceiled : (x : Float) → IsFinite x → 𝟘 ≤ val x → val x ≤ nat (2 ^ 52)
+    → let k = to_whole toward_positive x in
+      (n : ℕ) × IsFinite k × (val k ≡ nat n) × (val x ≤ nat n) × (nat n ≤ val x + 𝟙) × N.◌≤◌ n (2 ^ 53)
+unfolding val
+ceiled (fin false m e) _ _ most =
+    let a = N.◌*◌ m (up e) in
+    let close = up_near a (down e) (down_pos e) in
+    let n = ratio_ceil a (down e) in
+    let small = QL.nat_reflects n (2 ^ 53) (lin (close & most) (reify atom) unfold follows in tt) in
+    let (finite, is) = whole n small in
+    (n, finite, is, close.0, close.1, small)
+ceiled (fin true m e) _ least _ =
+    let a = N.◌*◌ m (up e) in
+    let q = a // down e in
+    let e' = NatL.div-add-mod' a (down e) in
+    let n = ratio_floor a (down e) in
+    let P = //_pos (down e) 1 (down_pos e) omega in
+    let under : nat n * nat (down e) ≤ nat a = subst (λ x. x ≤ nat a) (QL.nat-mul n (down e)) (QL.nat_mono _ _ omega) in
+    let low : nat n ≤ q = Ord.mul_cancel ℚ_algebra _ _ _ P (lin (under & QL.//-mul a (down e) (down_pos e)) (reify atom) unfold follows in tt) in
+    let up_ = QL.//_nonneg n 1 in
+    let small = QL.nat_reflects n (2 ^ 53) (lin (low & least) (reify atom) unfold follows in tt) in
+    let bound = subst⁻¹ (λ x. x ≤ nat (2 ^ 1020)) (Ord.abs-neg ℚ_algebra (nat n)) (small_whole n small) in
+    let (finite, is) = round_gives binary64 true n 1 omega (inl (in_range (neg (nat n)) bound)) in
+    let none' : nat n ≡ 𝟘 = lin (low & least & up_) (reify atom) unfold follows in tt in
+    ( n, finite, lin (is & fl-neg binary64 (nat n) & fl-nat binary64 n small & none') (reify atom) unfold follows in tt
+    , lin (least & up_ & QL.//_nonneg a (down e)) (reify atom) unfold follows in tt
+    , lin (none' & least) (reify atom) unfold follows in tt, small )
+ceiled (inf _) never _ _ = absurd never
+ceiled (nan _ _ _) never _ _ = absurd never
+
+-- ---- The number of periods
+
+not_both : (x y : Float) → T (lt x y) → T (le y x) → ⊥
+not_both x y one two = grind_qf
+
+above_not : (x y : Float) → le x y ≡ true → lt y x ≡ false
+above_not x y is = split (lt y x) refl
+  where
+    split : (c : Bool) → lt y x ≡ c → c ≡ false
+    split false _ = refl
+    split true less = absurd (not_both y x (subst⁻¹ T less tt) (subst⁻¹ T is tt))
+
+over_not : (x y : Float) → IsFinite x → IsFinite y → le x y ≡ false → val y ≤ val x
+over_not x y X Y is = elim (≤_dec (val x) (val y)) [
+  | inl low ↦ absurd (clash (le x y) ((le_iff x y X Y).1 low) is)
+  | inr high ↦ lin high (reify atom) unfold follows in tt
+]
+  where
+    clash : (c : Bool) → T c → c ≡ false → ⊥
+    clash true _ is = grind_qf only is
+    clash false never _ = never
+
+one_value : val one ≡ 𝟙
+unfolding val Q.computes
+one_value = refl
+
+eff_least : 1 // (2 ^ 60) ≤ val eff_zero
+unfolding val Q.computes
+eff_least = tt
+
+next : (i : ℕ) → N.◌+◌ i 1 ≡ suc i
+next i = omega
+
+-- One less than a whole number above 1.
+less_one : (k : Float) (n : ℕ) → IsFinite k → val k ≡ nat n → N.◌≤◌ n (2 ^ 53) → T (lt one k)
+    → (i : ℕ) × IsFinite (k -ᶠ one) × (val (k -ᶠ one) ≡ nat i) × (nat n ≡ nat i + 𝟙)
+less_one k none K is _ more =
+    absurd (lin ((lt_iff one k tt K).0 more & one_value & is) (reify atom) unfold follows in tt)
+less_one k (suc i) K is small _ =
+    let step : nat (suc i) ≡ nat i + 𝟙 = subst (λ (m : ℕ). nat m ≡ nat i + nat 1) (next i) (QL.nat-add i 1) in
+    let value : val k - val one ≡ nat i = lin (is & step & one_value) (reify atom) unfold follows in tt in
+    let made = subst (Made binary64 (k -ᶠ one)) value (sub_made binary64 k one K tt) in
+    let (s, a, c, positive, result, same) = made in
+    let (finite, v) = subst₂ (Gives binary64) (sym result) (sym same) (round_gives binary64 s a c positive)
+      (inl (in_range (nat i) (small_whole i omega))) in
+    (i, finite, v ∙ fl-nat binary64 i omega, step)
+
+abbrev Counted : (d p : Float) (enough : Float → Bool) → Type 0
+Counted d p enough =
+    let c = count d p enough in
+    let P = val p in
+    let D = val d in
+    (n : ℕ) × IsFinite c × (val c ≡ nat n) × (nat n * P ≤ D + P + unit * D + tiny * P)
+    × ((D ≤ nat n * P + unit * D + tiny * P) ⊎ (enough c ≡ true))
+
+counted : (d p : Float) (enough : Float → Bool) → IsFinite d → IsFinite p → 𝟘 ≤ val d → 𝟘 < val p
+    → val d ≤ nat (3377699720527872) * val p → Counted d p enough
+counted d p enough D P d_up p_up few =
+    let nonzero : ¬ (val p ≡ 𝟘) = λ e. lin (e & p_up) (reify atom) unfold follows in tt in
+    let x = val d * inv (val p) in
+    let unity = mul-inv (val p) nonzero in
+    let back : x * val p ≡ val d = lin (multiple (val d) unity) (reify atom) unfold follows in tt in
+    let x_up : 𝟘 ≤ x = Ord.mul_cancel ℚ_algebra _ _ _ p_up (lin (back & d_up) (reify atom) unfold follows in tt) in
+    let x_most : x ≤ nat (3377699720527872) = Ord.mul_cancel ℚ_algebra _ _ _ p_up (lin (back & few) (reify atom) unfold follows in tt) in
+    let q = d /ᶠ p in
+    let (s, a, c, positive, result, same) = div_made binary64 d p D P nonzero in
+    let size = subst⁻¹ (λ y. y ≤ nat (2 ^ 1020)) (Ord.abs_of_nonneg ℚ_algebra x x_up) (lin x_most (reify atom) unfold follows in tt) in
+    let (Q', is) = subst₂ (Gives binary64) (sym result) (sym same) (round_gives binary64 s a c positive) (inl (in_range x size)) in
+    let (q_up, q_most, q_least) = near_up x x_up in
+    let above : val q * val p ≤ val d + unit * val d + tiny * val p =
+      let gap : 𝟘 ≤ x + unit * x + tiny - val q = lin (q_most & is) (reify atom) unfold follows in tt in
+      lin (gap ✕ p_up & back) (reify atom) unfold follows in tt in
+    let below : val d ≤ val q * val p + unit * val d + tiny * val p =
+      let gap : 𝟘 ≤ val q + unit * x + tiny - x = lin (q_least & is) (reify atom) unfold follows in tt in
+      lin (gap ✕ p_up & back) (reify atom) unfold follows in tt in
+    let (n, K, k_is, least, most, small) = ceiled q Q' (lin (q_up & is) (reify atom) unfold follows in tt)
+      (lin (q_most & is & x_most) (reify atom) unfold follows in tt) in
+    let high : nat n * val p ≤ val d + val p + unit * val d + tiny * val p = lin (most ✕ p_up & above) (reify atom) unfold follows in tt in
+    let low : val d ≤ nat n * val p + unit * val d + tiny * val p = lin (least ✕ p_up & below) (reify atom) unfold follows in tt in
+    split n K k_is small high low (lt one k && enough (k -ᶠ one)) refl
+  where
+    k : Float
+    k = to_whole toward_positive (d /ᶠ p)
+
+    split : (n : ℕ) → IsFinite k → val k ≡ nat n → N.◌≤◌ n (2 ^ 53)
+        → nat n * val p ≤ val d + val p + unit * val d + tiny * val p
+        → val d ≤ nat n * val p + unit * val d + tiny * val p
+        → (b : Bool) → (lt one k && enough (k -ᶠ one)) ≡ b → Counted d p enough
+    split n K is _ high low false stays = rw stays (n, K, is, high, inl low)
+    split n K is small high _ true less =
+        let more : lt one k ≡ true = grind_qf only less in
+        let good : enough (k -ᶠ one) ≡ true = grind_qf only less in
+        let (i, L, l_is, step) = less_one k n K is small (subst⁻¹ T more tt) in
+        rw less (i, L, l_is, lin (high & multiple (val p) step & p_up) (reify atom) unfold follows in tt, inr good)
+
+-- ---- The move by whole periods
+
+zero_nat : nat none ≡ 𝟘
+unfolding Q.computes
+zero_nat = refl
+
+made_up : (r : Float) (y : ℚ) → Made binary64 r y → IsFinite r → 𝟘 ≤ y → 𝟘 ≤ val r
+made_up r y made finite up = subst⁻¹ (λ x. 𝟘 ≤ x) (made_is r y made finite) (fl_nonneg binary64 y up)
+
+-- A value `r` that is in the interval up to `g`, and is `w` plus or minus whole periods up to `h`.
+abbrev pub Turned : (a b p : Float) (w : ℚ) (r : Float) (g h : ℚ) → Type 0
+Turned a b p w r g h =
+    IsFinite r × (val a - g ≤ val r) × (val r ≤ val b + g)
+    × (i : ℕ) × (j : ℕ) × (val r ≤ w + (nat i - nat j) * val p + h) × (w + (nat i - nat j) * val p ≤ val r + h)
+
+-- The sizes of the numbers of one call. `M` is a bound of the three sizes.
+abbrev pub Fits : (a b p : Float) (M : ℚ) → Type 0
+Fits a b p M =
+    IsFinite a × IsFinite b × IsFinite p × (val a ≤ val b) × (neg M ≤ val a) × (val b ≤ M)
+    × (val eff_zero ≤ val p) × (val p ≤ val b - val a + unit * (nat 2 * M) + tiny)
+    × (val b - val a ≤ val p + unit * (nat 2 * M) + tiny) × (M ≤ nat (2 ^ 50) * val p) × (M ≤ nat (2 ^ 1000))
+
+abbrev pub Inside : (w : Float) (M : ℚ) → Type 0
+Inside w M = IsFinite w × (neg M ≤ val w) × (val w ≤ M)
+
+-- The rounding of a call: a part of 2^-46 of `M`.
+abbrev pub loose : ℚ → ℚ
+loose M = 1 // (2 ^ 46) * M
+
+-- The margin after the move.
+abbrev first : ℚ → ℚ
+first M = val eff_zero + 1 // (2 ^ 48) * M
+
+-- The margin after the correction.
+abbrev second : ℚ → ℚ
+second M = val eff_zero + 1 // (2 ^ 47) * M
+
+mod _ (a b p : Float) (M : ℚ) (F : Fits a b p M) where
+  A : IsFinite a
+  A = F.0
+
+  B : IsFinite b
+  B = F.1
+
+  P : IsFinite p
+  P = F.2
+
+  p_up : 𝟘 < val p
+  p_up = lin (eff_least & F.6) (reify atom) unfold follows in tt
+
+  -- The underflow is small beside `M`, and the period is at most a little more than twice `M`.
+  sizes : (𝟘 ≤ M) × (val p ≤ nat 3 * M) × (tiny ≤ 1 // (2 ^ 900) * M) × (𝟘 < val eff_zero) × (val eff_zero ≤ nat 3 * M)
+  sizes =
+      let M_up : 𝟘 ≤ M = lin (F.3 & F.4 & F.5) (reify atom) unfold follows in tt in
+      let most : val p ≤ nat 2 * M + unit * (nat 2 * M) + tiny = lin (F.7 & F.4 & F.5) (reify atom) unfold follows in tt in
+      ( M_up, lin (most & eff_least & F.6 & M_up) (reify atom) unfold follows in tt
+      , lin (most & eff_least & F.6) (reify atom) unfold follows in tt
+      , lin eff_least (reify atom) unfold follows in tt
+      , lin (most & eff_least & F.6 & M_up) (reify atom) unfold follows in tt )
+
+  limit : nat 20 * M ≤ nat (2 ^ 1010)
+  limit = lin (F.10 & sizes.0) (reify atom) unfold follows in tt
+
+  up_moved : (w : Float) → Inside w M → val w < val a
+      → Turned a b p (val w) (w +ᶠ count (a -ᶠ w) p (λ k. le (a -ᶠ eff_zero) (w +ᶠ k *ᶠ p)) *ᶠ p) (first M) (first M)
+  up_moved w (W, w_low, w_high) under =
+      let d = a -ᶠ w in
+      let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+      let small : nat 20 * M ≤ nat (2 ^ 1010) = limit in
+      let (D0, D1, D2) = fine d (val a - val w) (nat 2 * M) (sub_made binary64 a w A W)
+        (lin (F.3 & F.5 & w_low) (reify atom) unfold follows in tt) (lin (under & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let d_up : 𝟘 ≤ val d =
+        let made = made_up d (val a - val w) (sub_made binary64 a w A W) D0 (lin under (reify atom) unfold follows in tt) in made in
+      let few : val d ≤ nat 3377699720527872 * val p =
+        lin (D1 & D2 & F.3 & F.5 & w_low & F.9 & tiny_most & M_up) (reify atom) unfold follows in tt in
+      let enough : Float → Bool = λ k. le (a -ᶠ eff_zero) (w +ᶠ k *ᶠ p) in
+      let (n, C, c_is, most, least) = counted d p enough D0 P d_up p_up few in
+      let c = count d p enough in
+      let same : val c * val p ≡ nat n * val p = ap (λ x. x * val p) c_is in
+      let n_up : 𝟘 ≤ nat n = QL.//_nonneg n 1 in
+      let turns_up : 𝟘 ≤ nat n * val p = lin (n_up ✕ p_up) (reify atom) unfold follows in tt in
+      let turns_most : nat n * val p ≤ val a - val w + val p + 1 // (2 ^ 50) * M =
+        lin (most & D1 & D2 & p_most & tiny_most & M_up & F.3 & F.5 & w_low) (reify atom) unfold follows in tt in
+      let (K0, K1, K2) = fine (c *ᶠ p) (val c * val p) (nat 6 * M) (mul_made binary64 c p C P)
+        (lin (same & turns_most & p_most & F.3 & F.5 & w_low & M_up) (reify atom) unfold follows in tt)
+        (lin (same & turns_up & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let r = w +ᶠ c *ᶠ p in
+      let (R0, R1, R2) = fine r (val w + val (c *ᶠ p)) (nat 8 * M) (add_made binary64 w (c *ᶠ p) W K0)
+        (lin (K1 & K2 & same & turns_most & p_most & tiny_most & F.3 & F.5 & w_low & w_high & M_up) (reify atom) unfold follows in tt)
+        (lin (K1 & K2 & same & turns_up & tiny_most & w_low & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let low : val a - (val eff_zero + 1 // (2 ^ 48) * M) ≤ val r = elim least [
+        | inl reaches ↦ lin (R1 & R2 & K1 & K2 & same & reaches & D1 & D2 & p_most & tiny_most & eff_up & F.3 & F.5 & w_low & M_up) (reify atom) unfold follows in tt
+        | inr passes ↦
+            let (L0, L1, L2) = fine (a -ᶠ eff_zero) (val a - val eff_zero) (nat 4 * M) (sub_made binary64 a eff_zero A tt)
+              (lin (F.3 & F.5 & eff_up & M_up) (reify atom) unfold follows in tt) (lin (F.4 & eff_most & M_up) (reify atom) unfold follows in tt)
+              (lin (small & M_up) (reify atom) unfold follows in tt) in
+            lin ((le_iff (a -ᶠ eff_zero) r L0 R0).0 (subst⁻¹ T passes tt) & L1 & L2 & tiny_most & M_up) (reify atom) unfold follows in tt
+      ] in
+      ( R0, low, lin (R1 & R2 & K1 & K2 & same & turns_most & F.7 & tiny_most & eff_up & M_up) (reify atom) unfold follows in tt
+      , n, none
+      , lin (R1 & R2 & K1 & K2 & same & tiny_most & eff_up & M_up & zero_nat) (reify atom) unfold follows in tt
+      , lin (R1 & R2 & K1 & K2 & same & tiny_most & eff_up & M_up & zero_nat) (reify atom) unfold follows in tt )
+
+  down_moved : (w : Float) → Inside w M → val b < val w
+      → Turned a b p (val w) (w -ᶠ count (w -ᶠ b) p (λ k. le (w -ᶠ k *ᶠ p) (b +ᶠ eff_zero)) *ᶠ p) (first M) (first M)
+  down_moved w (W, w_low, w_high) over =
+      let d = w -ᶠ b in
+      let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+      let small : nat 20 * M ≤ nat (2 ^ 1010) = limit in
+      let made = sub_made binary64 w b W B in
+      let (D0, D1, D2) = fine d (val w - val b) (nat 2 * M) made
+        (lin (F.3 & F.4 & w_high) (reify atom) unfold follows in tt) (lin (over & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let d_up : 𝟘 ≤ val d = made_up d (val w - val b) made D0 (lin over (reify atom) unfold follows in tt) in
+      let few : val d ≤ nat 3377699720527872 * val p =
+        lin (D1 & F.3 & F.4 & w_high & F.9 & tiny_most & M_up) (reify atom) unfold follows in tt in
+      let enough : Float → Bool = λ k. le (w -ᶠ k *ᶠ p) (b +ᶠ eff_zero) in
+      let (n, C, c_is, most, least) = counted d p enough D0 P d_up p_up few in
+      let c = count d p enough in
+      let same : val c * val p ≡ nat n * val p = ap (λ x. x * val p) c_is in
+      let n_up : 𝟘 ≤ nat n = QL.//_nonneg n 1 in
+      let turns_up : 𝟘 ≤ nat n * val p = lin (n_up ✕ p_up) (reify atom) unfold follows in tt in
+      let turns_most : nat n * val p ≤ val w - val b + val p + 1 // (2 ^ 50) * M =
+        lin (most & D1 & D2 & p_most & tiny_most & M_up & F.3 & F.4 & w_high) (reify atom) unfold follows in tt in
+      let (K0, K1, K2) = fine (c *ᶠ p) (val c * val p) (nat 6 * M) (mul_made binary64 c p C P)
+        (lin (same & turns_most & p_most & F.3 & F.4 & w_high & M_up) (reify atom) unfold follows in tt)
+        (lin (same & turns_up & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let r = w -ᶠ c *ᶠ p in
+      let (R0, R1, R2) = fine r (val w - val (c *ᶠ p)) (nat 8 * M) (sub_made binary64 w (c *ᶠ p) W K0)
+        (lin (K1 & K2 & same & turns_up & tiny_most & w_high & M_up) (reify atom) unfold follows in tt)
+        (lin (K1 & K2 & same & turns_most & p_most & tiny_most & F.3 & F.4 & w_low & w_high & M_up) (reify atom) unfold follows in tt)
+        (lin (small & M_up) (reify atom) unfold follows in tt) in
+      let high : val r ≤ val b + first M = elim least [
+        | inl reaches ↦ lin (R1 & R2 & K1 & K2 & same & reaches & D1 & D2 & p_most & tiny_most & eff_up & F.3 & F.4 & w_high & M_up) (reify atom) unfold follows in tt
+        | inr passes ↦
+            let (L0, L1, L2) = fine (b +ᶠ eff_zero) (val b + val eff_zero) (nat 4 * M) (add_made binary64 b eff_zero B tt)
+              (lin (F.5 & eff_most & M_up) (reify atom) unfold follows in tt) (lin (F.3 & F.4 & eff_up & M_up) (reify atom) unfold follows in tt)
+              (lin (small & M_up) (reify atom) unfold follows in tt) in
+            lin ((le_iff r (b +ᶠ eff_zero) R0 L0).0 (subst⁻¹ T passes tt) & L1 & L2 & tiny_most & M_up) (reify atom) unfold follows in tt
+      ] in
+      ( R0, lin (R1 & R2 & K1 & K2 & same & turns_most & F.7 & tiny_most & eff_up & M_up) (reify atom) unfold follows in tt, high
+      , none, n
+      , lin (R1 & R2 & K1 & K2 & same & tiny_most & eff_up & M_up & zero_nat) (reify atom) unfold follows in tt
+      , lin (R1 & R2 & K1 & K2 & same & tiny_most & eff_up & M_up & zero_nat) (reify atom) unfold follows in tt )
+
+  moved_lands : (w : Float) → Inside w M → Turned a b p (val w) (moved a b p w) (first M) (first M)
+  moved_lands w I = below (lt w a) refl
+    where
+      after : lt w a ≡ false → (t : Bool) → lt b w ≡ t → Turned a b p (val w) (moved a b p w) (first M) (first M)
+      after not_low true is = rw (not_low, is) (down_moved w I ((lt_iff b w B I.0).0 (subst⁻¹ T is tt)))
+      after not_low false not_high =
+          let (M_up, _, _, eff_up, _) = sizes in
+          let low = (le_iff a w A I.0).0 (le_of_not-lt w a (finite_number w I.0) (finite_number a A) (grind_qf only not_low)) in
+          let high = (le_iff w b I.0 B).0 (le_of_not-lt b w (finite_number b B) (finite_number w I.0) (grind_qf only not_high)) in
+          rw (not_low, not_high)
+            ( I.0, lin (low & M_up & eff_up) (reify atom) unfold follows in tt, lin (high & M_up & eff_up) (reify atom) unfold follows in tt
+            , none, none, lin (M_up & eff_up) (reify atom) unfold follows in tt, lin (M_up & eff_up) (reify atom) unfold follows in tt )
+
+      below : (t : Bool) → lt w a ≡ t → Turned a b p (val w) (moved a b p w) (first M) (first M)
+      below true is = rw is (up_moved w I ((lt_iff w a I.0 A).0 (subst⁻¹ T is tt)))
+      below false is = after is (lt b w) refl
+
+  corrected_lands : (w : ℚ) (m : Float) → Turned a b p w m (first M) (first M) → Turned a b p w (corrected a b p m) (second M) (second M)
+  corrected_lands w m (I, low, high, i, j, near_1, near_2) = below (lt m (a -ᶠ eff_zero)) refl
+    where
+      after : lt m (a -ᶠ eff_zero) ≡ false → (t : Bool) → lt (b +ᶠ eff_zero) m ≡ t → Turned a b p w (corrected a b p m) (second M) (second M)
+      after not_low true is =
+          let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+          let small : nat 20 * M ≤ nat (2 ^ 1010) = limit in
+          let (L0, L1, L2) = fine (b +ᶠ eff_zero) (val b + val eff_zero) (nat 4 * M) (add_made binary64 b eff_zero B tt)
+            (lin (F.5 & eff_most & M_up) (reify atom) unfold follows in tt) (lin (F.3 & F.4 & eff_up & M_up) (reify atom) unfold follows in tt)
+            (lin (small & M_up) (reify atom) unfold follows in tt) in
+          let above = (lt_iff (b +ᶠ eff_zero) m L0 I).0 (subst⁻¹ T is tt) in
+          let (R0, R1, R2) = fine (m -ᶠ p) (val m - val p) (nat 8 * M) (sub_made binary64 m p I P)
+            (lin (high & F.5 & eff_most & p_up & M_up) (reify atom) unfold follows in tt)
+            (lin (low & F.4 & eff_most & p_most & M_up) (reify atom) unfold follows in tt)
+            (lin (small & M_up) (reify atom) unfold follows in tt) in
+          let step = QL.nat-add j 1 in
+          rw (not_low, is)
+            ( R0, lin (R1 & R2 & L1 & L2 & above & F.7 & tiny_most & eff_up & M_up) (reify atom) unfold follows in tt
+            , lin (R1 & R2 & high & p_up & tiny_most & M_up) (reify atom) unfold follows in tt, i, N.◌+◌ j 1
+            , lin (R1 & R2 & near_1 & near_2 & multiple (val p) step & tiny_most & M_up) (reify atom) unfold follows in tt
+            , lin (R1 & R2 & near_1 & near_2 & multiple (val p) step & tiny_most & M_up) (reify atom) unfold follows in tt )
+      after not_low false not_high =
+          let M_up = sizes.0 in
+          rw (not_low, not_high)
+            ( I, lin (low & M_up) (reify atom) unfold follows in tt, lin (high & M_up) (reify atom) unfold follows in tt, i, j
+            , lin (near_1 & M_up) (reify atom) unfold follows in tt, lin (near_2 & M_up) (reify atom) unfold follows in tt )
+
+      below : (t : Bool) → lt m (a -ᶠ eff_zero) ≡ t → Turned a b p w (corrected a b p m) (second M) (second M)
+      below true is =
+          let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+          let small : nat 20 * M ≤ nat (2 ^ 1010) = limit in
+          let (L0, L1, L2) = fine (a -ᶠ eff_zero) (val a - val eff_zero) (nat 4 * M) (sub_made binary64 a eff_zero A tt)
+            (lin (F.3 & F.5 & eff_up & M_up) (reify atom) unfold follows in tt) (lin (F.4 & eff_most & M_up) (reify atom) unfold follows in tt)
+            (lin (small & M_up) (reify atom) unfold follows in tt) in
+          let under = (lt_iff m (a -ᶠ eff_zero) I L0).0 (subst⁻¹ T is tt) in
+          let (R0, R1, R2) = fine (m +ᶠ p) (val m + val p) (nat 8 * M) (add_made binary64 m p I P)
+            (lin (high & F.5 & eff_most & p_most & M_up) (reify atom) unfold follows in tt)
+            (lin (low & F.4 & eff_most & p_up & M_up) (reify atom) unfold follows in tt)
+            (lin (small & M_up) (reify atom) unfold follows in tt) in
+          let step = QL.nat-add i 1 in
+          rw is
+            ( R0, lin (R1 & R2 & low & p_up & tiny_most & M_up) (reify atom) unfold follows in tt
+            , lin (R1 & R2 & L1 & L2 & under & F.7 & tiny_most & eff_up & M_up) (reify atom) unfold follows in tt, N.◌+◌ i 1, j
+            , lin (R1 & R2 & near_1 & near_2 & multiple (val p) step & tiny_most & M_up) (reify atom) unfold follows in tt
+            , lin (R1 & R2 & near_1 & near_2 & multiple (val p) step & tiny_most & M_up) (reify atom) unfold follows in tt )
+      below false is = after is (lt (b +ᶠ eff_zero) m) refl
+
+  -- ---- The snap to an end
+
+  abbrev snap : ℚ
+  snap = val eff_zero + 1 // (2 ^ 49) * M
+
+  ended : (t w : Float) → IsFinite t → IsFinite w → val w - val t ≤ nat 8 * M → neg (nat 8 * M) ≤ val w - val t
+      → let r = near_end t w in ((r ≡ t) ⊎ (r ≡ w)) × (val r ≤ val w + snap) × (val w ≤ val r + snap)
+  ended t w T' W high low = split (lt (abs_float (w -ᶠ t)) eff_zero) refl
+    where
+      split : (c : Bool) → lt (abs_float (w -ᶠ t)) eff_zero ≡ c
+          → let r = near_end t w in ((r ≡ t) ⊎ (r ≡ w)) × (val r ≤ val w + snap) × (val w ≤ val r + snap)
+      split false is =
+          let (M_up, _, _, eff_up, _) = sizes in
+          rw is (inr refl, lin (M_up & eff_up) (reify atom) unfold follows in tt, lin (M_up & eff_up) (reify atom) unfold follows in tt)
+      split true is =
+          let (M_up, _, tiny_most, eff_up, _) = sizes in
+          let (D0, D1, D2) = fine (w -ᶠ t) (val w - val t) (nat 8 * M) (sub_made binary64 w t W T') high low
+            (lin (limit & M_up) (reify atom) unfold follows in tt) in
+          let (S0, s_is) = abs_val (w -ᶠ t) D0 in
+          let same = canonicalize_finite (with_sign false (w -ᶠ t)) S0 in
+          let less : val (with_sign false (w -ᶠ t)) < val eff_zero =
+            (lt_iff (with_sign false (w -ᶠ t)) eff_zero S0 tt).0 (subst (λ x. T (lt x eff_zero)) same (subst⁻¹ T is tt)) in
+          let up_ = Ord.≤-abs ℚ_algebra (val (w -ᶠ t)) in
+          let down_ = Ord.neg-≤-abs ℚ_algebra (val (w -ᶠ t)) in
+          rw is
+            ( inl refl
+            , lin (D1 & D2 & s_is & less & up_ & down_ & tiny_most & M_up) (reify atom) unfold follows in tt
+            , lin (D1 & D2 & s_is & less & up_ & down_ & tiny_most & M_up) (reify atom) unfold follows in tt )
+
+  -- The two snaps give an end or the value, and move it by a little more than 2e-12 at most.
+  snapped_lands : (w : Float) → IsFinite w → val w ≤ nat 6 * M → neg (nat 6 * M) ≤ val w
+      → let r = snapped a b w in ((r ≡ a) ⊎ ((r ≡ b) ⊎ (r ≡ w))) × (val r ≤ val w + nat 2 * snap) × (val w ≤ val r + nat 2 * snap)
+  snapped_lands w W high low =
+      let (M_up, _, _, eff_up, eff_most) = sizes in
+      let (one_, near_1, near_2) = ended a w A W (lin (high & F.4 & M_up) (reify atom) unfold follows in tt)
+        (lin (low & F.3 & F.5 & M_up) (reify atom) unfold follows in tt) in
+      let t = near_end a w in
+      let t_fine : IsFinite t = elim one_ [ | inl is ↦ subst⁻¹ IsFinite is A | inr is ↦ subst⁻¹ IsFinite is W ] in
+      let t_size : (val t ≤ nat 6 * M) × (neg (nat 6 * M) ≤ val t) = elim one_ [
+        | inl is ↦ subst⁻¹ (λ x. (val x ≤ nat 6 * M) × (neg (nat 6 * M) ≤ val x)) is
+            (lin (F.3 & F.5 & M_up) (reify atom) unfold follows in tt, lin (F.4 & M_up) (reify atom) unfold follows in tt)
+        | inr is ↦ subst⁻¹ (λ x. (val x ≤ nat 6 * M) × (neg (nat 6 * M) ≤ val x)) is (high, low)
+      ] in
+      let (two_, near_3, near_4) = ended b t B t_fine (lin (t_size & F.3 & F.4 & M_up) (reify atom) unfold follows in tt)
+        (lin (t_size & F.5 & M_up) (reify atom) unfold follows in tt) in
+      let which : (snapped a b w ≡ a) ⊎ ((snapped a b w ≡ b) ⊎ (snapped a b w ≡ w)) = elim two_ [
+        | inl is ↦ inr (inl is)
+        | inr is ↦ elim one_ [ | inl first_ ↦ inl (is ∙ first_) | inr first_ ↦ inr (inr (is ∙ first_)) ]
+      ] in
+      (which, lin (near_1 & near_3) (reify atom) unfold follows in tt, lin (near_2 & near_4) (reify atom) unfold follows in tt)
+
+  turned_lands : (w : Float) → Inside w M → Turned a b p (val w) (turned a b p w) (second M) (nat 3 * val eff_zero + 1 // (2 ^ 46) * M)
+  turned_lands w I = split (eq (w +ᶠ p) w) refl
+    where
+      split : (c : Bool) → eq (w +ᶠ p) w ≡ c
+          → Turned a b p (val w) (turned a b p w) (second M) (nat 3 * val eff_zero + 1 // (2 ^ 46) * M)
+      split true is =
+          let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+          let (R0, R1, R2) = fine (w +ᶠ p) (val w + val p) (nat 4 * M) (add_made binary64 w p I.0 P)
+            (lin (I.2 & p_most) (reify atom) unfold follows in tt) (lin (I.1 & p_up & M_up) (reify atom) unfold follows in tt)
+            (lin (limit & M_up) (reify atom) unfold follows in tt) in
+          let same = (eq_iff (w +ᶠ p) w R0 I.0).0 (subst⁻¹ T is tt) in
+          absurd (lin (R2 & same & tiny_most & F.9 & p_up & M_up) (reify atom) unfold follows in tt)
+      split false is =
+          let (M_up, p_most, tiny_most, eff_up, eff_most) = sizes in
+          let c = corrected a b p (moved a b p w) in
+          let (C, low, high, i, j, near_1, near_2) = corrected_lands (val w) (moved a b p w) (moved_lands w I) in
+          let (which, near_3, near_4) = snapped_lands c C (lin (high & F.5 & eff_most & M_up) (reify atom) unfold follows in tt)
+            (lin (low & F.4 & eff_most & M_up) (reify atom) unfold follows in tt) in
+          let r = snapped a b c in
+          let Held : Float → Type 0 = λ x. IsFinite x × (val a - second M ≤ val x) × (val x ≤ val b + second M) in
+          let held : Held r = elim which [
+            | inl e ↦ subst⁻¹ Held e (A, lin (eff_up & M_up) (reify atom) unfold follows in tt, lin (F.3 & eff_up & M_up) (reify atom) unfold follows in tt)
+            | inr (inl e) ↦ subst⁻¹ Held e (B, lin (F.3 & eff_up & M_up) (reify atom) unfold follows in tt, lin (eff_up & M_up) (reify atom) unfold follows in tt)
+            | inr (inr e) ↦ subst⁻¹ Held e (C, low, high)
+          ] in
+          rw is
+            ( held.0, held.1, held.2, i, j
+            , lin (near_1 & near_3 & M_up) (reify atom) unfold follows in tt
+            , lin (near_2 & near_4 & M_up) (reify atom) unfold follows in tt )
+
+-- ---- `periodic_wrap`
+
+-- For a period of at most 1e-12, `v` comes back.
+pub wrapped_short : (a b v : Float) → le (b -ᶠ a) eff_zero ≡ true → wrapped a b v ≡ v
+wrapped_short a b v is = rw is refl
+
+-- The sum of the sizes of the three numbers of a call.
+abbrev pub total : Extent1d → Float → ℚ
+total e v = abs (val e.min) + abs (val e.max) + abs (val v)
+
+-- For a period above 1e-12 and sizes of at most 2^50 periods, the answer is in the interval up to 1e-12 and the rounding.
+-- It is `v` plus or minus whole periods, up to 5e-12 and the rounding.
+pub wrapped_lands : (e : Extent1d) (v : Float) → Valid e → IsFinite v
+    → let p = e.max -ᶠ e.min in
+      le p eff_zero ≡ false → total e v ≤ nat (2 ^ 50) * val p → total e v ≤ nat (2 ^ 1000)
+    → Turned e.min e.max p (val v) (wrapped e.min e.max v) (val eff_zero + loose (total e v))
+        (nat 5 * val eff_zero + loose (nat 2 * total e v))
+wrapped_lands e v E V long few small =
+    let a = e.min in
+    let b = e.max in
+    let p = b -ᶠ a in
+    let M = total e v in
+    let a_1 = Ord.≤-abs ℚ_algebra (val a) in
+    let a_2 = Ord.neg-≤-abs ℚ_algebra (val a) in
+    let b_1 = Ord.≤-abs ℚ_algebra (val b) in
+    let b_2 = Ord.neg-≤-abs ℚ_algebra (val b) in
+    let v_1 = Ord.≤-abs ℚ_algebra (val v) in
+    let v_2 = Ord.neg-≤-abs ℚ_algebra (val v) in
+    let a_up = Ord.abs_nonneg ℚ_algebra (val a) in
+    let b_up = Ord.abs_nonneg ℚ_algebra (val b) in
+    let v_up = Ord.abs_nonneg ℚ_algebra (val v) in
+    let order = (le_iff a b E.0 E.1).0 (subst⁻¹ T E.2 tt) in
+    let (P0, P1, P2) = fine p (val b - val a) (nat 2 * M) (sub_made binary64 b a E.1 E.0)
+      (lin (b_1 & a_2 & a_up & b_up & v_up) (reify atom) unfold follows in tt)
+      (lin (order & a_up & b_up & v_up) (reify atom) unfold follows in tt) (lin small (reify atom) unfold follows in tt) in
+    let above = over_not p eff_zero P0 tt long in
+    let F : Fits a b p M =
+      ( E.0, E.1, P0, order, lin (a_2 & b_up & v_up) (reify atom) unfold follows in tt, lin (b_1 & a_up & v_up) (reify atom) unfold follows in tt
+      , lin above (reify atom) unfold follows in tt, P1, P2, few, small ) in
+    let (M_up, _, _, eff_up, _) = sizes a b p M F in
+    let (which, near_1, near_2) = snapped_lands a b p M F v V (lin (v_1 & a_up & b_up & v_up) (reify atom) unfold follows in tt)
+      (lin (v_2 & a_up & b_up & v_up) (reify atom) unfold follows in tt) in
+    let w = snapped a b v in
+    let I : Inside w M = elim which [
+      | inl is ↦ subst⁻¹ (λ x. Inside x M) is
+          (E.0, lin (a_2 & b_up & v_up) (reify atom) unfold follows in tt, lin (a_1 & b_up & v_up) (reify atom) unfold follows in tt)
+      | inr (inl is) ↦ subst⁻¹ (λ x. Inside x M) is
+          (E.1, lin (b_2 & a_up & v_up) (reify atom) unfold follows in tt, lin (b_1 & a_up & v_up) (reify atom) unfold follows in tt)
+      | inr (inr is) ↦ subst⁻¹ (λ x. Inside x M) is
+          (V, lin (v_2 & a_up & b_up) (reify atom) unfold follows in tt, lin (v_1 & a_up & b_up) (reify atom) unfold follows in tt)
+    ] in
+    let (R, low, high, i, j, near_3, near_4) = turned_lands a b p M F w I in
+    rw long
+      ( R, lin (low & M_up) (reify atom) unfold follows in tt, lin (high & M_up) (reify atom) unfold follows in tt, i, j
+      , lin (near_1 & near_3 & M_up) (reify atom) unfold follows in tt
+      , lin (near_2 & near_4 & M_up) (reify atom) unfold follows in tt )
+
+-- A value of the interval gives a value of the interval, for each interval of finite ends and with no margin.
+pub wrapped_held : (e : Extent1d) (v : Float) → Valid e → Doubles e → Holds e v → Holds e (wrapped e.min e.max v)
+wrapped_held e v E D held = split (le (b -ᶠ a) eff_zero) refl
+  where
+    a : Float
+    a = e.min
+
+    b : Float
+    b = e.max
+
+    ends : Holds e a × Holds e b
+    ends =
+        ( (is_true _ (le_same a (finite_number a E.0)), E.2)
+        , (E.2, is_true _ (le_same b (finite_number b E.1))) )
+
+    choose : (c : Bool) (x y : Float) → Holds e x → Holds e y → Holds e (cond c x y)
+    choose true _ _ p _ = p
+    choose false _ _ _ q = q
+
+    snap_held : (w : Float) → Holds e w → Holds e (snapped a b w)
+    snap_held w h =
+        choose (lt (abs_float (near_end a w -ᶠ b)) eff_zero) b (near_end a w) ends.1 (choose (lt (abs_float (w -ᶠ a)) eff_zero) a w ends.0 h)
+
+    stays : (w : Float) → Holds e w → moved a b (b -ᶠ a) w ≡ w
+    stays w h = rw (above_not a w h.0, above_not w b h.1) refl
+
+    corrects : (w : Float) → Holds e w → corrected a b (b -ᶠ a) w ≡ w
+    corrects w h =
+        let low = le_trans (a -ᶠ eff_zero) a w (sub_down a eff_zero (E.0, D.0) tt) (subst⁻¹ T h.0 tt) in
+        let high = le_trans w b (b +ᶠ eff_zero) (subst⁻¹ T h.1 tt) (add_up b eff_zero (E.1, D.1) tt) in
+        rw (above_not (a -ᶠ eff_zero) w (is_true _ low), above_not w (b +ᶠ eff_zero) (is_true _ high)) refl
+
+    turn : (w : Float) → Holds e w → Holds e (turned a b (b -ᶠ a) w)
+    turn w h =
+        choose (eq (w +ᶠ (b -ᶠ a)) w) w (snapped a b (corrected a b (b -ᶠ a) (moved a b (b -ᶠ a) w))) h
+          (subst⁻¹ (λ x. Holds e (snapped a b x)) (ap (corrected a b (b -ᶠ a)) (stays w h) ∙ corrects w h) (snap_held w h))
+
+    split : (c : Bool) → le (b -ᶠ a) eff_zero ≡ c → Holds e (wrapped a b v)
+    split true is = rw is held
+    split false is = rw is (turn (snapped a b v) (snap_held v held))
