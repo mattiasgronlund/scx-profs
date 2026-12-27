@@ -121,7 +121,7 @@ UNIT = Unit(
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
         "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
-        " Open: a limit for the value of the code at the point before the last step, the searches with no `finish`,"
+        " Open: a limit for the value of the code at the point before a last step that is not a step of Newton's method, the searches with no `finish`,"
         " and a search where each of the 100 steps of `polish` moved the point more",
     ),
     left_out={
