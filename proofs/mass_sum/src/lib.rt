@@ -1,0 +1,404 @@
+//! The signs, the small bounds and the outward sum of `crates/scx-mass/src/enclose.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `Engine`, `Set` and `Cell` have only the fields that the sum reads.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::{Ivl, round_down, round_up};
+
+ghost { from Rattle.interval.types use Ivl };
+ghost { use Rattle.interval.specs as interval_specs };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const EIGHT: Real = 8.0;
+const MINUS_ONE: Real = -1.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { interval_specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// Why an enclosure stopped refining.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Settle {
+    /// It is as narrow as asked (or its sign is decided).
+    Reached,
+    /// It holds [`CELL_BUDGET`] cells.
+    CellCap,
+    /// No cell can be split further: the arithmetic's floor.
+    Floor,
+}
+
+/// A volume enclosure: the true volume lies in `[lo, hi]`.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct VolumeEnclosure {
+    /// The lower bound.
+    pub lo: Real,
+    /// The upper bound.
+    pub hi: Real,
+    /// Why refinement stopped.
+    pub settle: Settle,
+    /// The cells it was refined to.
+    pub cells: usize,
+}
+
+impl VolumeEnclosure {
+    /// `hi - lo`.
+    #[total]
+    pub fn width(&self) -> Real
+        ensures { result ≡ specs.width self.now.lo self.now.hi }
+    {
+        self.hi - self.lo
+    }
+
+    /// Whether `v` lies in it.
+    #[total]
+    pub fn holds(&self, v: Real) -> bool
+        ensures { result ≡ true ↔ specs.LiesIn self.now.lo self.now.hi v }
+    {
+        self.lo <= v && v <= self.hi
+    }
+}
+
+/// A certified sign.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Sign {
+    /// Above zero.
+    Positive,
+    /// Below zero.
+    Negative,
+    /// Exactly zero: a shell with no face counted once (sheets only).
+    Zero,
+}
+
+/// A shell's certified sign with the enclosure that decided it.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct SignedVolume {
+    /// The sign.
+    pub sign: Sign,
+    /// The enclosure's low end.
+    pub lo: Real,
+    /// The enclosure's high end.
+    pub hi: Real,
+}
+
+impl SignedVolume {
+    /// The sign `[lo, hi]` decides, if it excludes zero.
+    #[total]
+    pub fn of(lo: Real, hi: Real) -> Option<Self>
+        ensures { specs.Decides lo hi result }
+        ensures shown { specs.Shown lo hi result }
+    {
+        let sign = if lo > ZERO {
+            Sign::Positive
+        } else if hi < ZERO {
+            Sign::Negative
+        } else {
+            return None;
+        };
+        Some(Self { sign, lo, hi })
+    }
+
+    /// Whether the enclosure lies at least its own width from zero.
+    #[total]
+    pub fn is_firm(self) -> bool
+        ensures { result ≡ specs.firm self.lo self.hi specs.one }
+    {
+        firm(Ivl::new(self.lo, self.hi), ONE)
+    }
+
+    /// The volume of the shell's mirror (its faces' weights negated).
+    #[total]
+    pub const fn negated(self) -> Self
+        ensures { specs.Mirrors self result }
+    {
+        Self {
+            sign: match self.sign {
+                Sign::Positive => Sign::Negative,
+                Sign::Negative => Sign::Positive,
+                Sign::Zero => Sign::Zero,
+            },
+            lo: -self.hi,
+            hi: -self.lo,
+        }
+    }
+}
+
+/// `x` rounded up past its rounding.
+#[total]
+fn up(x: Real) -> Real
+    ensures { interval_specs.Above x result }
+{
+    Ivl::checked(x, x).hi
+}
+
+/// The magnitude bound of `x` as an interval `[0, |x|]`'s top.
+#[total]
+fn mag(x: Ivl) -> Ivl
+    ensures { specs.Covers x result }
+    ensures point { result.lo ≡ result.hi }
+{
+    Ivl::from(x.mag())
+}
+
+/// `x` less its rounding at each end (a few units in the last place of its larger end). A range no
+/// wider than twice that is its middle.
+#[total]
+fn unrounded(x: Ivl) -> Ivl
+    ensures { specs.Shrinks x result }
+{
+    if !x.is_finite() {
+        return x;
+    }
+    let e = EIGHT * EPSILON * x.lo.abs().max(x.hi.abs()).max(ONE);
+    if x.hi - x.lo > TWO * e {
+        Ivl::new(x.lo + e, x.hi - e)
+    } else {
+        Ivl::from(x.mid())
+    }
+}
+
+/// An upper bound of `|x|` as an interval.
+#[total]
+fn norm(x: [Ivl; 3]) -> Ivl
+    ensures { specs.BoundsLength x result }
+    ensures point { result.lo ≡ result.hi }
+{
+    let s = x.iter().fold(Ivl::from(ZERO), |a, &c| {
+        let m = mag(c);
+        a + m * m
+    });
+    Ivl::from(s.sqrt().hi)
+}
+
+/// The range of a span's `v = a + s (b - a)` over `s` in `[s0, s1]`, `a` and `b` held in `va`
+/// and `vb`.
+#[total]
+fn span_range<level l>(va: Ivl, vb: Ivl, s0: Real, s1: Real) -> Ivl
+where l >= 1, logic l,
+    ensures { specs.HoldsSpan va vb s0 s1 result }
+{
+    let at = |s: Real| {
+        if s == ZERO {
+            va
+        } else if s == ONE {
+            vb
+        } else {
+            va + Ivl::from(s) * (vb - va)
+        }
+    };
+    at(s0).hull(at(s1))
+}
+
+/// `∫ dt^i` over `[dl, dh]`, and `∫ |dt|^i`, for `i <= n`.
+#[total]
+fn moments(dl: Ivl, dh: Ivl, n: usize) -> (Vec<Ivl>, Vec<Ivl>)
+    requires { n < 2 ^ 53 }
+    ensures plain { specs.Plain dl dh n result.0 }
+    ensures abs { specs.Sizes dl dh n result.1 }
+{
+    let (al, ah) = (mag(dl), mag(dh));
+    let (mut pl, mut ph, mut ql, mut qh) = (dl, dh, al, ah);
+    let mut plain = Vec::with_capacity(n + 1);
+    let mut abs = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let k = Ivl::from(Real::new((i + 1) as f64));
+        plain.push((ph - pl) / k);
+        abs.push((qh + ql) / k);
+        pl = pl * dl;
+        ph = ph * dh;
+        ql = ql * al;
+        qh = qh * ah;
+    }
+    (plain, abs)
+}
+
+/// A cell's enclosure: the one field of `Cell` that the sum reads.
+#[derive(Clone, Copy)]
+#[total]
+struct Cell {
+    value: Ivl,
+}
+
+/// The parts of a set that do not come from cells.
+#[derive(Clone, Copy)]
+#[total]
+struct Set {
+    /// The caps' bound, and the weighted values of the faces taken whole.
+    caps: Ivl,
+    /// The weighted values of the faces taken whole alone.
+    whole: Ivl,
+}
+
+/// The fields of `Engine` that the sum reads and writes.
+#[derive(Drop)]
+#[total]
+struct Engine {
+    set: Set,
+    cells: Vec<Cell>,
+    lo: Real,
+    hi: Real,
+    /// The cells whose enclosure is not finite, left out of `lo` and `hi`.
+    open: usize,
+    /// A bound of the rounding `lo` and `hi` have taken on.
+    drift: Real,
+}
+
+impl Engine {
+    /// Adds a cell's enclosure to the running sums (`add`), or takes it out.
+    #[total]
+    fn tally(&mut self, v: Ivl, add: bool)
+        requires { add ≡ true → self.old.open + 1 < 2 ^ 64 }
+        ensures { specs.Counts v add self.old.open self.new.open }
+        ensures kept { (self.new.set ≡ self.old.set) × (self.new.cells ≡ self.old.cells) }
+    {
+        if v.is_finite() {
+            let k = if add { ONE } else { MINUS_ONE };
+            self.lo += k * v.lo;
+            self.hi += k * v.hi;
+            let big =
+                v.lo.abs()
+                    .max(v.hi.abs())
+                    .max(self.lo.abs())
+                    .max(self.hi.abs());
+            self.drift += TWO * EPSILON * big;
+        } else if add {
+            self.open += 1;
+        } else {
+            self.open = self.open.saturating_sub(1);
+        }
+    }
+
+    /// `lo` and `hi` summed afresh from the cells.
+    #[total]
+    fn resum(&mut self)
+        ensures { (self.new.set ≡ self.old.set) × (self.new.cells ≡ self.old.cells) × (self.new.open ≡ self.old.open) }
+        ensures fresh { self.new.drift ≡ specs.nought }
+    {
+        let (mut lo, mut hi) = (ZERO, ZERO);
+        for c in &self.cells {
+            if c.value.is_finite() {
+                lo += c.value.lo;
+                hi += c.value.hi;
+            }
+        }
+        (self.lo, self.hi, self.drift) = (lo, hi, ZERO);
+    }
+
+    /// The rigorous sum: every cell and the caps, rounded outward.
+    #[total]
+    fn total(&self) -> Ivl
+        ensures { specs.HoldsSum self.now.set.caps self.now.cells result }
+        ensures made { specs.Summed self.now.set.caps self.now.cells result }
+    {
+        self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
+    }
+
+    /// The rigorous sum without the caps' bound: what refining narrows.
+    #[total]
+    fn inner(&self) -> Ivl
+        ensures { specs.HoldsSum self.now.set.whole self.now.cells result }
+        ensures made { specs.Summed self.now.set.whole self.now.cells result }
+    {
+        self.cells.iter().fold(self.set.whole, |a, c| a + c.value)
+    }
+}
+
+/// The intersection of two enclosures of the same value (the second when they miss).
+#[total]
+fn intersect(a: Ivl, b: Ivl) -> Ivl
+    ensures { result ≡ specs.intersect a b }
+    ensures both { specs.HoldsBoth a b result }
+{
+    a.meet(b).unwrap_or(b)
+}
+
+/// `v` widened by `pad` both ways.
+#[total]
+fn padded(v: Ivl, pad: Real) -> Ivl
+    ensures { specs.Pads v pad result }
+{
+    if pad == ZERO {
+        v
+    } else {
+        Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
+    }
+}
+
+/// A bound on the area of a surface spanning a closed curve of length `perimeter`.
+#[total]
+fn cap_area(perimeter: Ivl) -> Ivl
+    ensures { specs.HalfSquared perimeter result }
+{
+    let half = perimeter * Ivl::from(HALF);
+    half * half
+}
+
+/// The caps' bound from their weighted areas and the largest reach.
+#[total]
+fn caps_bound(areas: Ivl, reach_all: Real) -> Ivl
+    ensures { specs.BoundsCaps areas reach_all result }
+    ensures even { specs.Even result }
+{
+    let caps = Ivl::from(reach_all) * areas;
+    let b = caps.hi;
+    if b.is_finite() {
+        Ivl::new(-b, b)
+    } else {
+        Ivl::whole()
+    }
+}
+
+/// Whether no refinement can decide the sign.
+#[total]
+fn signless(inner: Ivl, corners: Real, pad: Real) -> bool
+    ensures { result ≡ true → specs.WithinBoth inner corners pad }
+{
+    let fixed = at_least(corners + pad);
+    -fixed <= inner.lo && inner.hi <= fixed
+}
+
+/// `x`, a rounded sum, moved below its true value; an unbounded one as it is.
+#[total]
+fn at_least(x: Real) -> Real
+    ensures { interval_specs.IsFinite x → interval_specs.Below x result }
+    ensures unbounded { interval_specs.NotFinite x → result ≡ x }
+{
+    if x.is_finite() { round_down(x) } else { x }
+}
+
+/// Whether `x` excludes zero by at least `k` times its width.
+#[total]
+fn firm(x: Ivl, k: Real) -> bool
+    ensures { result ≡ specs.firm x.lo x.hi k }
+{
+    let w = x.hi - x.lo;
+    (x.lo > ZERO && x.lo >= k * w) || (x.hi < ZERO && -x.hi >= k * w)
+}
