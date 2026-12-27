@@ -261,8 +261,11 @@ Open: the error of an answer that is not 0.
 
 ## Contracts that say less than they seem to (audit of 2026-12-27)
 The check: try to prove the contract for a wrong implementation. The main laws of all crates of `scx-num` have content. These contracts accept a wrong implementation:
-- Always `None`: `affine_solutions`, `triangular_factor` (`dense`, lane `num-weak1`), and `Vec3::<Ivl>::unit` (`vectors`, repair in the scx-algo session).
-- Always an error: `dual_qp` (`Infeasible { proven: false }`), `sv_decompose` (`Exhausted`), and `Allocation` in five functions of `ordered_solve` (lane `num-weak1`).
+- Always `None`: `affine_solutions` (`dense`). It needs the size of an `f64` from `errors::fits` first. `triangular_factor` had the same fault and is repaired
+  (`none_refused` in `dense/specs/Witness.antt`). `Vec3::<Ivl>::unit` is repaired too: `NoUnitBox` has the bits of the length, and `box_is_bounded` in
+  `placement_chain` refuses `None` for each vector up to 2^497 with a unit vector.
+- Always an error: `dual_qp` (`Infeasible { proven: false }`) and `sv_decompose` (`Exhausted`). Five functions of `ordered_solve` accept always `Allocation`, because an
+  allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
 - The full line as the result: the product, `sqrt_tm`, `from_poly` and `from_points` of `taylor` (lane `num-weak3`), and `sqrt` of `Ivl` in `series` (lane `num-weak2`).
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
 - `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
