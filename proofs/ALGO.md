@@ -30,7 +30,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds. `NUM.md` has the state of the other functions |
 | `certified` | in `bernstein` | proved |
 | `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25 |
-| `fmath::unit2` | `fmath_unit` | proved: each component is the nearest float |
+| `fmath::unit2`, `round_or`, `round_ball_or`, `round_scaled_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. The three others give the rounded value where the fast test settles it, or else the value of the slow path |
 
 ## Modules of `scx-algo`
 
@@ -141,16 +141,11 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 72 of the 76 units agree with the text of the first
-paragraph. The other four still have the text before SCX PR #857, #861 and #899, thus the command with `--part algo` ends with exit code 1. The proofs
-for their new text are in work:
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 75 of the 76 units agree with the text of the first
+paragraph. The unit `affine` still has the text of `Affine::axis_lengths` before SCX PR #899, thus the command with `--part algo` ends with exit
+code 1. The proof for the new text is in work.
 
-- `fmath_unit`: `round_or` and `ball_or`.
-- `dense`: `reflect`, `finite` and `least_squares`.
-- `ordered_solve`: `Band`, `Normal` and `Storage`.
-- `affine`: `Affine::axis_lengths`.
-
-The 72 units have 2152 functions whose text the program accepts, and 44 functions in `different`. A function
+The 75 units have 2187 functions whose text the program accepts, and 46 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
 
