@@ -1,4 +1,132 @@
-//! The cell of a trim along a line of a net: the arithmetic of `Engine::rim` and of `Engine::span` in `crates/scx-mass/src/enclose.rs`.
+//! The cell of a trim along a line of a net: `Engine::rim` of `crates/scx-mass/src/enclose.rs`, and what `Engine::span` and
+//! `Engine::run_unless` do with its result.
+//!
+//! The functions follow the Rust file line by line. `Face` stands for the face, its surface and `patches`: its promises are premises.
+//! `specs/Rim.antt` has the two claims on real numbers.
 
 #![targets("x86_64-linux")]
-#![total]
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use vectors::Point2;
+
+ghost { from Rattle.interval.types use Ivl };
+ghost { from Rattle.vectors.types use Point2 };
+ghost { from RattleIeee.Float use Float };
+ghost { from reals.Dedekind use ℝ };
+ghost { use Rattle.mass_sum.specs as sum_specs };
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const ZERO: Real = 0.0;
+/// `256.0 * f64::EPSILON`.
+const RIM: Real = MaybeNan::new(256.0 * f64::EPSILON);
+
+/// A patch's part of a box.
+#[derive(Clone, Copy)]
+pub struct Patch {
+    pub u: Ivl,
+    pub v: Ivl,
+}
+
+impl Patch {
+    /// The point its formula is taken about.
+    #[total]
+    pub fn near(&self) -> Point2
+        ensures { result ≡ specs.near_of self.now }
+    {
+        let middle = |x: Ivl| -> Real ensures { result ≡ specs.middle_of x } {
+            let m = x.lo + (x.hi - x.lo) / TWO;
+            if m < x.hi { m } else { x.lo }
+        };
+        Point2::new(middle(self.u), middle(self.v))
+    }
+}
+
+/// A face with its flux: what `eval`, `patches` and the integrand read of it.
+pub trait Face: Copy {
+    /// Why a formula cannot be evaluated.
+    type Fail;
+
+    /// `(z0 - z) (S_u x S_v)_z` at `(u, v)`, by the formula of the patch at the point.
+    ghost formula: { Self → Point2 Float → ℝ → ℝ → ℝ };
+    /// The parts of the box.
+    ghost parts: { Self → Ivl → Ivl → Option (List types.Patch) };
+    /// What `read` promises.
+    ghost Reading: { Self → Ivl → Ivl → Point2 Float → Ivl → Type 0 };
+    ghost reading_law: { (f : Self) → (u v : Ivl) → (near : Point2 Float) → (r : Ivl) → Reading f u v near r → specs.Tame r × specs.HoldsFormula (formula f near) u v r };
+    ghost parts_law: { (f : Self) → (u v : Ivl) → specs.CutsBox u v (parts f u v) };
+
+    /// `patches(fc.surface(), u, v)`.
+    fn patches(self, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+        ensures { result ≡ parts self u v };
+
+    /// `integrand(&eval(fc, u, v, near)?, flux, false).at(0, 0)`.
+    fn read(self, u: Ivl, v: Ivl, near: Point2) -> Result<Ivl, Self::Fail>
+        ensures { elim result [ Ok r ↦ Reading self u v near r | Err _ ↦ Unit {0} ] };
+}
+
+/// The magnitude bound of `x` as an interval `[0, |x|]`'s top.
+#[total]
+fn mag(x: Ivl) -> Ivl
+    ensures { sum_specs.Covers x result }
+    ensures point { result.lo ≡ result.hi }
+{
+    Ivl::from(x.mag())
+}
+
+/// The place, the bound and the direction that `rim` finds.
+type Rim = (Point2, Ivl, bool);
+
+/// `Engine::rim`.
+#[total]
+pub fn rim<level l, F: Face>(fc: F, place: (Ivl, Ivl), rate: (Ivl, Ivl), size: (Ivl, Ivl)) -> Result<(Ivl, Option<Rim>), F::Fail>
+where
+    l >= 1,
+    logic l,
+    ensures { (r : Ivl × Option (Point2 Float × Ivl × Bool)) → result ≡ Ok r → specs.HoldsCell (F-Face.formula fc) (F-Face.parts fc place.0 place.1) place.0 place.1 rate.0 rate.1 size.0 size.1 r.0 }
+    ensures moved { (r : Ivl × Option (Point2 Float × Ivl × Bool)) → result ≡ Ok r → specs.HoldsRim (F-Face.formula fc) (F-Face.parts fc place.0 place.1) place.0 place.1 rate.0 rate.1 size.0 size.1 r.1 }
+{
+    let (u, v) = place;
+    let (du, long) = rate;
+    let (dt, ds) = size;
+    let Some(parts) = fc.patches(u, v) else {
+        return Ok((Ivl::whole(), None));
+    };
+    let mut g: Option<Ivl> = None;
+    for q in &parts {
+        let r = fc.read(q.u, q.v, q.near())?;
+        g = Some(g.map_or(r, |x| x.hull(r)));
+    }
+    let Some(g) = g.filter(|g| g.is_finite()) else {
+        return Ok((Ivl::whole(), None));
+    };
+    let all = g * (du * dt) * (long * ds);
+    let holds = |x: Ivl, m: Real| x.lo <= m && m <= x.hi;
+    let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
+    let Some(own) = own else {
+        return Ok((all, None));
+    };
+    // How far `x` passes the part `of` it on the patch.
+    let past = |x: Ivl, of: Ivl| {
+        (Ivl::from(x.hi) - Ivl::from(of.hi)) + (Ivl::from(of.lo) - Ivl::from(x.lo))
+    };
+    let (ru, rv) = (past(u, own.u), past(v, own.v));
+    let small = |r: Ivl, x: Ivl| r.hi <= RIM * mag(x).hi.max(ONE);
+    if !(small(ru, u) && small(rv, v)) {
+        return Ok((all, None));
+    }
+    let near = own.near();
+    let both = g.hull(fc.read(u, v, near)?);
+    let run = mag(du) * dt;
+    let turns = du.lo < ZERO && ZERO < du.hi;
+    let ru = if turns || run.hi < ru.hi { run } else { ru };
+    let (by_u, by_v) = (ru * mag(long) * ds, rv * run);
+    let (area, whole) = (by_u + by_v, run * mag(long) * ds);
+    let out = (Ivl::from(both.hi) - Ivl::from(both.lo)) * area;
+    let kept = out.is_finite() && area.hi < whole.hi;
+    Ok((all, kept.then_some((near, out, by_u.hi >= by_v.hi))))
+}
