@@ -25,8 +25,6 @@ SEARCH_METHODS = {
     "Hunt": ("new", "reached", "is_broken", "know"),
 }
 
-PART = "a `Part` keeps its numbers as `f64`, so that `total_cmp` sees their bits, and Rattle reads them with `MaybeNan::new`"
-
 UNIT = Unit(
     name="placement_chain",
     generic=True,
@@ -43,6 +41,23 @@ UNIT = Unit(
         ("search_rt", "<Part as PartialOrd>::partial_cmp"): "search",
         ("search_rt", "<Part as Ord>::cmp"): "search",
         **{("search_rt", f"{owner}::{name}"): "search" for owner, names in SEARCH_METHODS.items() for name in names},
+        ("lib", "Chain::read"): "chain",
+        ("lib", "Chain::effects"): "chain",
+        ("lib", "Chain::range"): "chain",
+        ("lib", "Chain::verdict"): "chain",
+        ("search_rt", "Work::read"): "search",
+        ("search_rt", "Hunt::bound"): "search",
+        ("search_rt", "Hunt::is_kept"): "search",
+        ("search_rt", "Hunt::extreme"): "search",
+        ("search_rt", "Found::verdict"): "search",
+        ("search_rt", "Found::range"): "search",
+        ("search_rt", "Hunt::keep"): "search",
+        ("search_rt", "Hunt::is_done"): "search",
+        ("search_rt", "Hunt::bounded"): "search",
+        ("search_rt", "Hunt::start"): "search",
+        ("search_rt", "Hunt::divide"): "search",
+        ("search_rt", "Found::hunt"): "search",
+        ("search_rt", "Ask::run"): "search",
     },
     imports={
         "chain": {
@@ -114,44 +129,12 @@ UNIT = Unit(
         " fn signum(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).signum()) } }",
     },
     different={
-        ("lib", "Chain::read"): (
-            "chain",
-            "Rust makes `steps` with `.map(..).collect()`, and the closure writes to `end`. In Rattle, `collect` does"
-            " not say what is in `end` after it. Rattle has a `for` loop with the same body",
-        ),
-        ("lib", "Chain::effects"): ("chain", "it is the same, and it calls `Chain::read`"),
-        ("lib", "Chain::range"): ("chain", "it is the same, and it calls `Ask::run` and `Found::range`"),
-        ("lib", "Chain::verdict"): ("chain", "it is the same, and it calls `Ask::run` and `Found::verdict`"),
-        ("search_rt", "Work::read"): ("search", "it is the same, and it calls `Chain::read`"),
-        ("search_rt", "Hunt::bound"): ("search", PART),
-        ("search_rt", "Hunt::is_kept"): ("search", "it is the same, and it calls `Hunt::bound`"),
-        ("search_rt", "Hunt::is_done"): ("search", PART),
-        ("search_rt", "Hunt::start"): ("search", "it is the same, and it calls `Hunt::bounded`"),
-        ("search_rt", "Hunt::divide"): (
-            "search",
-            f"{PART}. Rust has `work.read(..).and_then(|over| self.bounded(..))`. In Rattle, no fact says that `self` stays"
-            " the same when `and_then` does not call the closure, so Rattle has a `match`",
-        ),
-        ("search_rt", "Hunt::keep"): ("search", PART),
-        ("search_rt", "Hunt::bounded"): (
-            "search",
-            "a `Part` keeps its numbers as `f64`, so that `total_cmp` sees their bits, and Rattle writes them with `plain`."
-            " Rattle also has `ZERO` for `0.0`",
-        ),
-        ("search_rt", "Hunt::extreme"): ("search", "it is the same, and it calls `Hunt::bound`"),
-        ("search_rt", "Found::hunt"): ("search", "it is the same, and it calls `Work::read` and `Hunt::divide`"),
-        ("search_rt", "Ask::run"): ("search", "it is the same, and it calls `Found::hunt`"),
-        ("search_rt", "Found::range"): ("search", "it is the same, and it calls `Hunt::extreme`"),
-        ("search_rt", "Found::verdict"): ("search", "it is the same, and it calls `Hunt::is_kept`"),
     },
     left_out={
         "chain": (
             "<ChainError as fmt::Display>",
             "<ChainError as core::error::Error>",
         ),
-    },
-    helpers={
-        ("search_rt", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
     },
     complete=("chain", "search"),
     not_proved=(

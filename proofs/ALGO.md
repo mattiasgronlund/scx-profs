@@ -36,7 +36,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 | Module | Crate | State |
 |---|---|---|
-| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution; open: a bound for their rounding errors |
+| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution. The exact product of the matrix and a finite result is near the right side: within 48 units of rounding of the largest possible size of a row, for entries up to 2^1020. For entries from 2^-400 to 2^400, a result is finite |
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
@@ -47,7 +47,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, adds at most `most` points, and keeps the mesh locally Delaunay. When it ends before `most`, each triangle that it had to improve passes the test of the angle, or has one of four causes to stay: no circumcentre, an area below `least_area`, a refused circumcentre, or a circumcentre that is already a point of the mesh. For exact numbers, the test gives the angle of the rule. `InsertionCache::build` gives the same mesh and the same use of the budget as the insertions without a cache, and the new cache is true again. No caller must show anything for this. An error is the first error of the insertions without a cache, and the cache stays as it was. `new_cached` has each promise of `new`. Open: a rounding limit for the test of the angle, that `new_cached` and `new` give the same result, and a walk of `locate_from` that ends with `Lost` |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -56,14 +56,16 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
 | `geom/cylinder_circle` | `cylinder_circle` | proved: the number of the hits is that of the exact line and cylinder outside a margin, and each hit is near the exact line. The limits are for numbers up to 2^490. Open: such limits for `plane_circle`, `round_side`, `plane_pair_line`, `three_planes_meet` and `Arc::at` |
 | `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
-| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. Theorems with premises limit the width of the interval, for coordinates up to 2^247. The premises are the formulas of the ends of the interval operations; the contracts of `interval` do not have them yet |
+| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. The contracts also limit the width of the interval, for coordinates up to 2^247. The high end is at most `4e-14 m + 1e-60` above the distance to the nearest edge, where `m` is a limit of the distance from the point to a corner. For a triangle that is not almost flat, the two ends are near the exact distance. Open: the low end for a triangle smaller than 2^-100 or a point more than 2^100 away |
 | `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^240, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
-| `geom/{endpoint_incidence, fit, plane_gap, align_321}` | same names | proved |
+| `geom/{endpoint_incidence, plane_gap}` | same names | proved |
+| `geom/fit` | `fit` | proved: limits for the centroid and the scatter matrix against the exact ones, and for the reported gaps of the center, the line and the plane against the largest exact distance of the points. Open: the direction of the line and the normal of the plane against the exact least-squares ones |
+| `geom/align_321` | `align_321` | proved: the motion is near an exact rigid motion that carries an exact frame near the source frame to one near the target frame. Open: the source frame against that of exact arithmetic |
 | `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for `plane_at_angle`, `plane_onto_line`, `centroid` and the x axis of `plane_new`; what `path_directions` does after its last item |
 | `geom/chain` | `chain` | proved: `Chain::place` gives a part from 0 to 1, if the length of the chain is at most 2^970 and no coordinate is above 2^508. The bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/paper_line` | `paper_line` | proved |
 | `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. Open: the distance from the frames of `placements` to the exact ones, and the slopes of `effects` |
-| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
+| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. The frame of each step is near the exact one. Open: one limit for the whole chain of the seats |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
@@ -79,8 +81,11 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Scoped` calls an item a second time if `n` + the number of workers is more than 2^64. This has no practical effect.
 - `Triangle::on_face` and `crossing_x`: the promises are for finite inputs only.
 - `Extent1d` has no invariant in its type: a caller must carry the fact that it is valid.
-- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has the repair.
+- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has a repair of the main cause.
+  The review of SCX PR #880 found that a few aimed quartics still break the contract with this repair: 8 of 200 million near a triple or a quadruple
+  critical point. The next version of SCX has a further repair.
 - `solve_linear_system` can give infinities for a matrix that is regular.
+- `solve4` and `inverse4` can give a finite result that is wrong when an entry is above 2^1021: the elimination overflows, and the result is an `Ok`.
 - `elevate` stopped the program for very large degrees. The branch `algo-proofs` of SCX has the repair.
 - `unit2` rounded incorrectly at the midpoint below the least normal number. The branch `algo-proofs` of SCX has the repair.
 - `Chain::of` calls itself one time for each piece: 60,000 pieces overflow a stack of 8 MiB.

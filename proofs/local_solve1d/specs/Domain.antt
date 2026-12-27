@@ -11,6 +11,7 @@ from Rattle.ranges.specs.Formulas use contains, length, one, wrapped, zero as no
 from Rattle.ranges.types use Extent1d, ParamDomain
 from RattleFloats.Ieee use Float, binary64, fits, is_nan, lt
 from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -58,42 +59,72 @@ Factor g = (lt g nought ≡ false) × (lt one g ≡ false)
 abbrev pub stepped : Extent1d → (a d g : Float) → Float
 stepped e a d g = Ops.◌+◌ a (Ops.◌*◌ (limited d e) g)
 
+-- A finite double.
+abbrev pub Good : Float → Type 0
+Good x = IsFinite x × T (fits binary64 x)
+
+-- The ends are doubles, and two times an end is not an overflow. Without this, `0.5 * (a + b)` can be infinite.
+-- Two runs of the Rust code show that the condition is necessary:
+-- - In [1e308, 1.7e308], Newton's method can oscillate. Then `0.5 * (a + b)` is infinite, and the result is `Best(inf)`.
+-- - In [-1e308, 1e308], the length is infinite. After an error of the first call, the next parameter is `-inf`.
+-- The module `HalfLine` has the promise for a half line, and the module `Periodic` has it for a periodic domain.
+abbrev pub Roomy : Extent1d → Type 0
+Roomy e = T (fits binary64 e.min) × T (fits binary64 e.max) × IsFinite (Ops.◌+◌ e.min e.min) × IsFinite (Ops.◌+◌ e.max e.max)
+
+-- What a solve in a bounded domain needs, so that no parameter is a NaN: the guess is not a NaN, `desired` is above 0, the interval is
+-- `Roomy`, and each value and each derivative that the function gives is a finite double. An error of the function is permitted.
+abbrev pub Sound {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → (desired guess : Float) → Type ℓ
+Sound {State} {E} post bounds desired guess =
+    Lift {0, ℓ} ((is_nan guess ≡ false) × (lt nought desired ≡ true) × ((e : Extent1d) × (bounds ≡ Walls.Clamp e) × Roomy e))
+    × ((before : State) (t v d : Float) (after : State) → post before t (Ok (v, d)) after → Good v × Good d)
+
 -- The parameters that Newton's method uses, for valid walls. A parameter is a double in the domain, or an end of it, or a NaN; or `wrap` gave it
 -- from one step, of not more than 8% of the period and 1e-12, from one of these parameters; or
 -- it is the second guess, one `nudge` below the first guess; or it is a part `g` of the way between two of these parameters,
 -- with `g` not below 0 and not above 0.99; or it is the middle of two of them, in one of the two forms of the code. Thus only
 -- the rounding or an overflow in one of these formulas can give a parameter outside the domain.
-pub data Placed (bounds : Walls) : Float → Type 0 where
-  inside : (t : Float) → T (fits binary64 t) → Within bounds t → Placed bounds t
-  at_end : (t : Float) → End bounds t → Placed bounds t
-  no_number : (t : Float) → is_nan t ≡ true → Placed bounds t
-  wraps : (e : Extent1d) (a d g : Float) → bounds ≡ Walls.Wrap e → Placed bounds a → Factor g → Placed bounds (wrapped e.min e.max (stepped e a d g))
-  nudged : (e : Extent1d) (t : Float) → T (fits binary64 t) → interval_of bounds ≡ Some e → Within bounds t ⊎ (is_nan t ≡ true)
-      → contains e (Ops.◌+◌ t (nudge e)) nought ≡ false → Placed bounds (Ops.◌-◌ t (nudge e))
-  part_way : (a b g : Float) → Placed bounds a → Placed bounds b → lt g nought ≡ false → lt hair g ≡ false
-      → Placed bounds (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
-  half_way : (a b : Float) → Placed bounds a → Placed bounds b → Placed bounds (Ops.◌*◌ half (Ops.◌+◌ a b))
-  middle : (a b : Float) → Placed bounds a → Placed bounds b → Placed bounds (Ops.◌/◌ (Ops.◌+◌ a b) two)
+-- When `S` holds, no parameter and no part is a NaN. `S` is `Sound` for a solve.
+pub data Placed {ℓ} (S : Type ℓ) (bounds : Walls) : Float → Type ℓ where
+  inside : (t : Float) → T (fits binary64 t) → Within bounds t → Placed S bounds t
+  at_end : (t : Float) → End bounds t → Placed S bounds t
+  no_number : (t : Float) → is_nan t ≡ true → ¬ S → Placed S bounds t
+  wraps : (e : Extent1d) (a d g : Float) → bounds ≡ Walls.Wrap e → Placed S bounds a → Factor g → Placed S bounds (wrapped e.min e.max (stepped e a d g))
+  nudged : (e : Extent1d) (t : Float) → T (fits binary64 t) → interval_of bounds ≡ Some e → Within bounds t ⊎ ((is_nan t ≡ true) × ¬ S)
+      → contains e (Ops.◌+◌ t (nudge e)) nought ≡ false → Placed S bounds (Ops.◌-◌ t (nudge e))
+  part_way : (a b g : Float) → Placed S bounds a → Placed S bounds b → lt g nought ≡ false → lt hair g ≡ false → (S → is_nan g ≡ false)
+      → Placed S bounds (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+  half_way : (a b : Float) → Placed S bounds a → Placed S bounds b → Placed S bounds (Ops.◌*◌ half (Ops.◌+◌ a b))
+  middle : (a b : Float) → Placed S bounds a → Placed S bounds b → Placed S bounds (Ops.◌/◌ (Ops.◌+◌ a b) two)
 
 -- The promise for a parameter. It is for Newton's method: with a goal, the search with Brent's method can go over the ends by
 -- a small step.
-abbrev pub Allowed : Walls → SolverAlgorithm → Float → Type 0
-Allowed bounds algorithm t = goal_of algorithm ≡ None → ValidWalls bounds → Placed bounds t
+abbrev pub Allowed {ℓ} : (S : Type ℓ) → Walls → SolverAlgorithm → Float → Type ℓ
+Allowed S bounds algorithm t = goal_of algorithm ≡ None → ValidWalls bounds → Placed S bounds t
+
+-- The promise for each call of a solve of `post`, and for the parameter of its result.
+abbrev pub Meets {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → SolverAlgorithm
+    → (desired guess : Float) → Float → Type ℓ
+Meets post bounds algorithm desired guess = Allowed (Sound post bounds desired guess) bounds algorithm
 
 -- The calls of `post`, with the property `P` for each parameter.
-abbrev pub placing {ℓ} : {State Out : Type 0} (post : State → Float → Out → State → Type ℓ) (P : Float → Type 0)
-    → State → Float → Out → State → Type ℓ
-placing post P before t answer after = post before t answer after × Lift {0, ℓ} (P t)
+abbrev pub placing {ℓ p} : {State Out : Type 0} (post : State → Float → Out → State → Type ℓ) (P : Float → Type p)
+    → State → Float → Out → State → Type (ℓ ⊔ p)
+placing post P before t answer after = post before t answer after × Lift {p, ℓ} (P t)
 
 -- Each parameter of the samples has the property `P`.
-abbrev pub Sampled : (P : Float → Type 0) → List (Float × Float) → Type 0
+abbrev pub Sampled {ℓ} : (P : Float → Type ℓ) → List (Float × Float) → Type ℓ
 Sampled P start = (t v : Float) → Among (λ sample. sample ≡ (t, v)) start → P t
 
-abbrev pub Ending : {E : Type 0} (P : Float → Type 0) → Result (Outcome Float) (solve-SolveError E) → Type 0
+-- When `S` holds, the value of each sample is a finite double.
+abbrev pub Valued {ℓ} : (S : Type ℓ) → List (Float × Float) → Type ℓ
+Valued S start = S → (t v : Float) → Among (λ sample. sample ≡ (t, v)) start → Good v
+
+abbrev pub Ending {ℓ} : {E : Type 0} (P : Float → Type ℓ) → Result (Outcome Float) (solve-SolveError E) → Type ℓ
 Ending P (Ok (Outcome.Root t)) = P t
 Ending P (Ok (Outcome.Best t)) = P t
-Ending P (Err _) = Unit {0}
+Ending P (Err _) = Unit {ℓ}
 
--- The result of a solve in `domain` has the promise of `Allowed`.
-abbrev pub Lands : {E : Type 0} → ParamDomain → SolverAlgorithm → Result (Outcome Float) (solve-SolveError E) → Type 0
-Lands domain algorithm result = Ending (Allowed (walls domain) algorithm) result
+-- The result of a solve in `domain` has the promise of `Meets`.
+abbrev pub Lands {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → ParamDomain → SolverAlgorithm
+    → (desired guess : Float) → Result (Outcome Float) (solve-SolveError E) → Type ℓ
+Lands post domain algorithm desired guess result = Ending (Meets post (walls domain) algorithm desired guess) result

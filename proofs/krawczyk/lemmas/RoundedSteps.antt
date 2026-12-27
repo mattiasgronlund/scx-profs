@@ -1,0 +1,290 @@
+-- One step of the elimination and one of the back substitution, in rounded numbers: the size of the result and its error.
+--
+-- `u` is 2^-53 and `tiny` is 2^-1075, the errors of a rounding. A limit `M` that is itself a float keeps a rounded number
+-- below it, so an entry of the elimination has the size 2 M after a step, with nothing to add for the rounding.
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.krawczyk.specs.Elimination use minus
+from Rattle.vectors.specs.Lemmas.Finite use finite_difference, finite_product, made_val
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, div, fin, inf, mul, nan, sub
+from RattleFloats.Proofs.ErrorFree use Good, Held-two^, div-fits, in_range, mul-fits, sub-fits
+from RattleFloats.Proofs.FloatOps use InRange, div_made, div_val, mul_made, mul_val, sub_made, sub_val
+from RattleFloats.Proofs.Held use Held, fl_stays
+from RattleFloats.Proofs.Exact use fl_scaled
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_of_result
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-add, abs-≤, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub u : ℚ
+u = 1 // (2 ^ 53)
+
+abbrev pub tiny : ℚ
+tiny = 1 // (2 ^ 1075)
+
+-- A float with at most the size `M`
+abbrev pub Fine : (M : ℚ) → Float → Type 0
+Fine M x = Good x × (abs (val x) ≤ M)
+
+-- `2 ^ c` times the value of a float is held too.
+pub held_power : (x : Float) (c : ℕ) → Good x → Held binary64 (nat (2 ^ c) * val x)
+held_power x c X = fl_scaled binary64 x X.1 X.0 c
+
+-- A size up to 2^1023 does not overflow.
+pub wide_range : (q : ℚ) → abs q ≤ nat (2 ^ 1023) → InRange binary64 q
+wide_range q h =
+    lin (h & ≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt
+
+-- ---- An entry of the elimination: v - m y
+
+-- |m| ≤ 1
+pub small_product : (m y M : ℚ) → abs m ≤ 𝟙 → abs y ≤ M → abs (m * y) ≤ M
+small_product m y M small size =
+    let is = abs-mul ℚ_algebra m y in
+    let some = abs_nonneg ℚ_algebra y in
+    lin (is & some ✕ small & size) (reify atom) unfold follows in tt
+
+pub plain_sum : (v p M : ℚ) → abs v ≤ M → abs p ≤ M → abs (v - p) ≤ nat 2 * M
+plain_sum v p M V P =
+    abs-≤ ℚ_algebra _ _
+      (lin (V & P & ≤-abs ℚ_algebra v & neg-≤-abs ℚ_algebra v & ≤-abs ℚ_algebra p & neg-≤-abs ℚ_algebra p) (reify atom) unfold follows in tt)
+      (lin (V & P & ≤-abs ℚ_algebra v & neg-≤-abs ℚ_algebra v & ≤-abs ℚ_algebra p & neg-≤-abs ℚ_algebra p) (reify atom) unfold follows in tt)
+
+-- The errors of the two roundings
+entry_error : (v q p r M u t : ℚ) → 𝟘 ≤ u → abs p ≤ M → abs r ≤ nat 2 * M
+    → (p ≤ q + (u * abs p + t)) → (q ≤ p + (u * abs p + t)) → (r ≤ v - p + (u * abs r + t)) → (v - p ≤ r + (u * abs r + t))
+    → abs (v - r - q) ≤ nat 3 * u * M + nat 2 * t
+entry_error v q p r M u t U P R p₁ p₂ r₁ r₂ =
+    abs-≤ ℚ_algebra _ _
+      (lin (U ✕ P & U ✕ R & p₁ & p₂ & r₁ & r₂) (reify atom) unfold follows in tt)
+      (lin (U ✕ P & U ✕ R & p₁ & p₂ & r₁ & r₂) (reify atom) unfold follows in tt)
+
+pub entry_step : (v m y : Float) (M : ℚ) → Held binary64 M → Held binary64 (nat 2 * M) → nat 2 * M ≤ nat (2 ^ 1023)
+    → Fine M v → Fine M y → Good m → abs (val m) ≤ 𝟙
+    → Fine (nat 2 * M) (sub binary64 v (mul binary64 m y))
+      × (abs (val v - val (sub binary64 v (mul binary64 m y)) - val m * val y) ≤ nat 3 * u * M + nat 2 * tiny)
+entry_step v m y M held held₂ range (V, V_M) (Y, Y_M) M_good small =
+    let q = val m * val y in
+    let q_M = small_product (val m) (val y) M small Y_M in
+    let some = abs_nonneg ℚ_algebra (val v) in
+    let (P₀, p_is) = mul_val binary64 m y M_good.0 Y.0 (wide_range q (lin (q_M & range & V_M & some) (reify atom) unfold follows in tt)) in
+    let P : Good (mul binary64 m y) = (P₀, mul-fits binary64 m y) in
+    let p = mul binary64 m y in
+    let p_M : abs (val p) ≤ M = subst (λ x. abs x ≤ M) (sym p_is) (fl_stays binary64 M q held q_M) in
+    let d_M = plain_sum (val v) (val p) M V_M p_M in
+    let (R₀, r_is) = sub_val binary64 v p V.0 P.0 (wide_range _ (lin (d_M & range) (reify atom) unfold follows in tt)) in
+    let R : Good (sub binary64 v p) = (R₀, sub-fits binary64 v p) in
+    let r_M : abs (val (sub binary64 v p)) ≤ nat 2 * M = subst (λ x. abs x ≤ nat 2 * M) (sym r_is) (fl_stays binary64 (nat 2 * M) _ held₂ d_M) in
+    let (p₁, p₂) = near q (val p) p_is in
+    let (r₁, r₂) = near (val v - val p) (val (sub binary64 v p)) r_is in
+    ((R, r_M), entry_error (val v) q (val p) (val (sub binary64 v p)) M u tiny (//_nonneg 1 (2 ^ 53)) p_M r_M p₁ p₂ r₁ r₂)
+  where
+    near : (q r : ℚ) → r ≡ fl binary64 q → (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))
+    near q r is = subst (λ r. (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))) (sym is) (fl_error_of_result binary64 q)
+
+-- ---- The multiplier
+
+-- A quotient with a numerator that is not the larger one
+quotient_small : (x y i : ℚ) → y * i ≡ 𝟙 → abs x ≤ abs y → abs (x * i) ≤ 𝟙
+quotient_small x y i unit less =
+    let some = abs_nonneg ℚ_algebra i in
+    let one : abs y * abs i ≡ 𝟙 = sym (abs-mul ℚ_algebra y i) ∙ ap abs unit ∙ abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1) in
+    lin (abs-mul ℚ_algebra x i & some ✕ less & one) (reify atom) unfold follows in tt
+
+multiplier_error : (x y i m u t : ℚ) → y * i ≡ 𝟙 → 𝟘 ≤ u → abs m ≤ 𝟙 → t ≤ u
+    → (m ≤ x * i + (u * abs m + t)) → (x * i ≤ m + (u * abs m + t)) → abs (x - m * y) ≤ nat 2 * u * abs y
+multiplier_error x y i m u t unit U small T m₁ m₂ =
+    let some = abs_nonneg ℚ_algebra y in
+    let d = x * i - m in
+    let size : abs d ≤ nat 2 * u = abs-≤ ℚ_algebra d _ (lin (U ✕ small & T & m₁ & m₂) (reify atom) unfold follows in tt)
+          (lin (U ✕ small & T & m₁ & m₂) (reify atom) unfold follows in tt) in
+    let is : x - m * y ≡ d * y = lin (multiple x unit) (reify atom) unfold follows in tt in
+    lin (ap abs is & abs-mul ℚ_algebra d y & some ✕ size) (reify atom) unfold follows in tt
+
+pub multiplier : (x y : Float) → Good x → Good y → ¬ (val y ≡ 𝟘) → abs (val x) ≤ abs (val y)
+    → Good (div binary64 x y) × (abs (val (div binary64 x y)) ≤ 𝟙)
+      × (abs (val x - val (div binary64 x y) * val y) ≤ nat 2 * u * abs (val y))
+multiplier x y X Y some less =
+    let unit = mul-inv (val y) some in
+    let q = val x / val y in
+    let q_1 = quotient_small (val x) (val y) (inv (val y)) unit less in
+    let (finite, is) = div_val binary64 x y X.0 Y.0 some (in_range q (lin (q_1 & //_nonneg 1 1) (reify atom) unfold follows in tt)) in
+    let m_1 : abs (val (div binary64 x y)) ≤ 𝟙 = subst (λ m. abs m ≤ 𝟙) (sym is) (fl_stays binary64 𝟙 q (Held-two^ 0) q_1) in
+    let (m₁, m₂) = subst (λ r. (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))) (sym is) (fl_error_of_result binary64 q) in
+    ((finite, div-fits binary64 x y), m_1,
+      multiplier_error (val x) (val y) (inv (val y)) (val (div binary64 x y)) u tiny unit (//_nonneg 1 (2 ^ 53)) m_1
+        (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) m₁ m₂)
+
+-- ---- The back substitution: w = v - x₀ y₀ - x₁ y₁ - …, then w / d
+
+-- x₀ y₀ + x₁ y₁ + …
+abbrev pub products : (row y : List Float) → ℚ
+products [] _ = 𝟘
+products (_ ∷ _) [] = 𝟘
+products (x ∷ row) (b ∷ y) = val x * val b + products row y
+
+-- |y₀| + |y₁| + …, one for each entry of the row
+abbrev pub weight : (row y : List Float) → ℚ
+weight [] _ = 𝟘
+weight (_ ∷ _) [] = 𝟘
+weight (_ ∷ row) (b ∷ y) = abs (val b) + weight row y
+
+abbrev pub AllFine : (M : ℚ) (row : List Float) → Type 0
+AllFine M [] = Unit {0}
+AllFine M (x ∷ row) = Fine M x × AllFine M row
+
+abbrev pub count : List Float → ℚ
+count [] = 𝟘
+count (_ ∷ row) = count row + 𝟙
+
+-- `u` and a part in 2^40 more, for the terms of the second order
+abbrev pub u⁺ : ℚ
+u⁺ = 1 // (2 ^ 53) + 1 // (2 ^ 93)
+
+abbrev pub u⁺⁺ : ℚ
+u⁺⁺ = 1 // (2 ^ 53) + 1 // (2 ^ 92)
+
+pub weight_nonneg : (row y : List Float) → 𝟘 ≤ weight row y
+weight_nonneg [] y = //_nonneg 0 1
+weight_nonneg (x ∷ row) [] = //_nonneg 0 1
+weight_nonneg (x ∷ row) (b ∷ y) =
+    lin (weight_nonneg row y & abs_nonneg ℚ_algebra (val b)) (reify atom) unfold follows in tt
+
+pub count_nonneg : (row : List Float) → 𝟘 ≤ count row
+count_nonneg [] = //_nonneg 0 1
+count_nonneg (x ∷ row) = lin (count_nonneg row & //_nonneg 1 1) (reify atom) unfold follows in tt
+
+products_size : (M : ℚ) (row y : List Float) → AllFine M row → abs (products row y) ≤ M * weight row y
+products_size M [] y fine = lin (abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1)) (reify atom) unfold follows in tt
+products_size M (x ∷ row) [] fine = lin (abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1)) (reify atom) unfold follows in tt
+products_size M (x ∷ row) (b ∷ y) ((_, size), fine) =
+    let some = abs_nonneg ℚ_algebra (val b) in
+    lin (abs-add ℚ_algebra (val x * val b) (products row y) & abs-mul ℚ_algebra (val x) (val b) & some ✕ size & products_size M row y fine)
+      (reify atom) unfold follows in tt
+
+minus_finite : (v : Float) (row y : List Float) → IsFinite (minus v row y) → IsFinite v
+minus_finite v [] y fine = fine
+minus_finite v (x ∷ row) [] fine = fine
+minus_finite v (x ∷ row) (b ∷ y) fine = (finite_difference v (mul binary64 x b) (minus_finite (sub binary64 v (mul binary64 x b)) row y fine)).0
+
+minus_error : (v q p v₁ d w W Y k t : ℚ) → 𝟘 ≤ t → 𝟘 ≤ k → k ≤ nat 2 → 𝟘 ≤ Y → abs q ≤ Y
+    → abs w + abs d ≤ W
+    → p ≤ q + (1 // (2 ^ 53) * abs q + t) → q ≤ p + (1 // (2 ^ 53) * abs q + t)
+    → v₁ ≤ v - p + (1 // (2 ^ 53) * abs v₁ + t) → v - p ≤ v₁ + (1 // (2 ^ 53) * abs v₁ + t)
+    → abs (v₁ - d - w) ≤ k * u⁺ * W + nat 3 * k * t
+    → abs (v - (q + d) - w) ≤ (k + 𝟙) * u⁺ * (W + Y) + nat 3 * (k + 𝟙) * t
+minus_error v q p v₁ d w W Y k t T K K₂ some_Y Q sizes p₁ p₂ r₁ r₂ before =
+    let e = v₁ - d - w in
+    let some_W : 𝟘 ≤ W = lin (sizes & abs_nonneg ℚ_algebra w & abs_nonneg ℚ_algebra d) (reify atom) unfold follows in tt in
+    let v₁_size : abs v₁ ≤ W + (k * u⁺ * W + nat 3 * k * t) = abs-≤ ℚ_algebra v₁ _
+          (lin (≤-abs ℚ_algebra e & ≤-abs ℚ_algebra d & ≤-abs ℚ_algebra w & before & sizes) (reify atom) unfold follows in tt)
+          (lin (neg-≤-abs ℚ_algebra e & neg-≤-abs ℚ_algebra d & neg-≤-abs ℚ_algebra w & before & sizes) (reify atom) unfold follows in tt) in
+    let kW : k * W ≤ nat 2 * W = lin (some_W ✕ K₂) (reify atom) unfold follows in tt in
+    let kt : k * t ≤ nat 2 * t = lin (T ✕ K₂) (reify atom) unfold follows in tt in
+    abs-≤ ℚ_algebra _ _
+      (lin (≤-abs ℚ_algebra e & before & p₁ & p₂ & r₁ & r₂ & v₁_size & kW & kt & K ✕ some_Y & some_Y & some_W & T & Q) (reify atom) unfold follows in tt)
+      (lin (neg-≤-abs ℚ_algebra e & before & p₁ & p₂ & r₁ & r₂ & v₁_size & kW & kt & K ✕ some_Y & some_Y & some_W & T & Q) (reify atom) unfold follows in tt)
+
+pub minus_near : (v : Float) (row y : List Float) (M : ℚ) → AllFine M row → count row ≤ nat 3 → IsFinite (minus v row y)
+    → abs (val v - products row y - val (minus v row y))
+      ≤ count row * u⁺ * (abs (val (minus v row y)) + M * weight row y) + nat 3 * count row * tiny
+minus_near v [] y M fine few finite = nothing (val v) (abs (val v)) M tiny (abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1))
+  where
+    nothing : (v a M t : ℚ) → abs 𝟘 ≡ 𝟘 → abs (v - 𝟘 - v) ≤ 𝟘 * u⁺ * (a + M * 𝟘) + nat 3 * 𝟘 * t
+    nothing v a M t none =
+        let is : v - 𝟘 - v ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        lin (ap abs is & none) (reify atom) unfold follows in tt
+minus_near v (x ∷ row) [] M (_, fine) few finite =
+    nothing (val v) (abs (val v)) M tiny (count row) (abs_nonneg ℚ_algebra (val v)) (count_nonneg row) (//_nonneg 1 (2 ^ 1075)) (abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1))
+  where
+    nothing : (v a M t k : ℚ) → 𝟘 ≤ a → 𝟘 ≤ k → 𝟘 ≤ t → abs 𝟘 ≡ 𝟘 → abs (v - 𝟘 - v) ≤ (k + 𝟙) * u⁺ * (a + M * 𝟘) + nat 3 * (k + 𝟙) * t
+    nothing v a M t k A K T none =
+        let is : v - 𝟘 - v ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        lin (ap abs is & none & A ✕ K & A & T ✕ K & T) (reify atom) unfold follows in tt
+minus_near v (x ∷ row) (b ∷ y) M ((X, size), fine) few finite =
+    let p = mul binary64 x b in
+    let v₁ = sub binary64 v p in
+    let v₁_fin = minus_finite v₁ row y finite in
+    let (V, P) = finite_difference v p v₁_fin in
+    let B = (finite_product x b P).1 in
+    let q = val x * val b in
+    let (p₁, p₂) = subst (λ r. (r ≤ q + (u * abs q + tiny)) × (q ≤ r + (u * abs q + tiny))) (sym (made_val p q (mul_made binary64 x b X.0 B) P)) (fl_error binary64 q) in
+    let e = val v - val p in
+    let (r₁, r₂) = subst (λ r. (r ≤ e + (u * abs r + tiny)) × (e ≤ r + (u * abs r + tiny))) (sym (made_val v₁ e (sub_made binary64 v p V P) v₁_fin)) (fl_error_of_result binary64 e) in
+    let some = abs_nonneg ℚ_algebra (val b) in
+    let M_some : 𝟘 ≤ M = lin (size & abs_nonneg ℚ_algebra (val x)) (reify atom) unfold follows in tt in
+    let whole = minus_error (val v) q (val p) (val v₁) (products row y) (val (minus v₁ row y))
+          (abs (val (minus v₁ row y)) + M * weight row y) (M * abs (val b)) (count row) tiny (//_nonneg 1 (2 ^ 1075)) (count_nonneg row)
+          (lin few (reify atom) unfold follows in tt) (lin (M_some ✕ some) (reify atom) unfold follows in tt)
+          (lin (abs-mul ℚ_algebra (val x) (val b) & some ✕ size) (reify atom) unfold follows in tt)
+          (lin (products_size M row y fine) (reify atom) unfold follows in tt)
+          p₁ p₂ r₁ r₂ (minus_near v₁ row y M fine (lin (few & //_nonneg 1 1) (reify atom) unfold follows in tt) finite) in
+    subst (λ W. abs (val v - products (x ∷ row) (b ∷ y) - val (minus v₁ row y)) ≤ (count row + 𝟙) * u⁺ * W + nat 3 * (count row + 𝟙) * tiny)
+      (sums (abs (val (minus v₁ row y))) M (weight row y) (abs (val b))) whole
+  where
+    sums : (a M s b : ℚ) → a + M * s + M * b ≡ a + M * (b + s)
+    sums a M s b = ring (reify atom) unfold alike in tt
+
+finite_numerator : (x y : Float) → IsFinite y → IsFinite (div binary64 x y) → IsFinite x
+finite_numerator (fin _ _ _) y Y h = tt
+finite_numerator (nan _ _ _) y Y h = absurd h
+finite_numerator (inf _) (nan _ _ _) Y h = absurd h
+finite_numerator (inf _) (inf _) Y h = absurd h
+finite_numerator (inf _) (fin _ _ _) Y h = absurd h
+
+last_error : (d i y w v q W M k t : ℚ) → 𝟘 ≤ t → 𝟘 ≤ k → k ≤ nat 3 → 𝟘 ≤ W → d * i ≡ 𝟙 → abs d ≤ M
+    → y ≤ w * i + (1 // (2 ^ 53) * abs y + t) → w * i ≤ y + (1 // (2 ^ 53) * abs y + t)
+    → abs (v - q - w) ≤ k * u⁺ * (abs w + M * W) + nat 3 * k * t
+    → abs (d * y + q - v) ≤ (k + 𝟙) * u⁺⁺ * M * (abs y + W) + nat 2 * M * t + nat 3 * k * t
+last_error d i y w v q W M k t T K K₃ some_W unit size y₁ y₂ before =
+    let e = y - w * i in
+    let b = 1 // (2 ^ 53) * abs y + t in
+    let e_size : abs e ≤ b = abs-≤ ℚ_algebra e b (lin y₁ (reify atom) unfold follows in tt) (lin y₂ (reify atom) unfold follows in tt) in
+    let is : d * y - w ≡ d * e = lin (multiple w unit) (reify atom) unfold follows in tt in
+    let f_size : abs (d * y - w) ≤ M * b =
+          lin (ap abs is & abs-mul ℚ_algebra d e & abs_nonneg ℚ_algebra e ✕ size & (some_M ✕ e_size)) (reify atom) unfold follows in tt in
+    let w_size : abs w ≤ M * abs y + M * b =
+          let f = d * y - w in
+          let dy : abs (d * y) ≤ M * abs y = lin (abs-mul ℚ_algebra d y & abs_nonneg ℚ_algebra y ✕ size) (reify atom) unfold follows in tt in
+          abs-≤ ℚ_algebra w _ (lin (neg-≤-abs ℚ_algebra f & f_size & ≤-abs ℚ_algebra (d * y) & dy) (reify atom) unfold follows in tt)
+            (lin (≤-abs ℚ_algebra f & f_size & neg-≤-abs ℚ_algebra (d * y) & dy) (reify atom) unfold follows in tt) in
+    let MY = some_M ✕ abs_nonneg ℚ_algebra y in
+    let MW = some_M ✕ some_W in
+    let Mt = some_M ✕ T in
+    let first : abs (d * y + q - v) ≤ abs (d * y - w) + abs (v - q - w) =
+          abs-≤ ℚ_algebra _ _ (lin (≤-abs ℚ_algebra (d * y - w) & neg-≤-abs ℚ_algebra (v - q - w)) (reify atom) unfold follows in tt)
+            (lin (neg-≤-abs ℚ_algebra (d * y - w) & ≤-abs ℚ_algebra (v - q - w)) (reify atom) unfold follows in tt) in
+    lin (flat (abs (d * y + q - v)) (abs (d * y - w)) (abs (v - q - w)) (abs w) (M * abs y) (M * W) (M * t) k t K K₃
+        (lin MY (reify atom) unfold follows in tt) (lin MW (reify atom) unfold follows in tt) (lin Mt (reify atom) unfold follows in tt)
+        first (lin f_size (reify atom) unfold follows in tt) before (lin w_size (reify atom) unfold follows in tt))
+      (reify atom) unfold follows in tt
+  where
+    some_M : 𝟘 ≤ M
+    some_M = lin (size & abs_nonneg ℚ_algebra d) (reify atom) unfold follows in tt
+
+    flat : (g f h a A B C k t : ℚ) → 𝟘 ≤ k → k ≤ nat 3 → 𝟘 ≤ A → 𝟘 ≤ B → 𝟘 ≤ C
+        → g ≤ f + h → f ≤ 1 // (2 ^ 53) * A + C → h ≤ k * u⁺ * (a + B) + nat 3 * k * t → a ≤ A + 1 // (2 ^ 53) * A + C
+        → g ≤ (k + 𝟙) * u⁺⁺ * (A + B) + nat 2 * C + nat 3 * k * t
+    flat g f h a A B C k t K K₃ some_A some_B some_C g_is f_is h_is a_is =
+        let kC : k * C ≤ nat 3 * C = lin (some_C ✕ K₃) (reify atom) unfold follows in tt in
+        lin (g_is & f_is & h_is & K ✕ a_is & kC & K ✕ some_A & K ✕ some_B & some_A & some_B & some_C) (reify atom) unfold follows in tt
+
+-- One row of the back substitution: d y₀ + x₁ y₁ + … is near v.
+pub row_near : (v d : Float) (row y : List Float) (M : ℚ) → AllFine M row → count row ≤ nat 3 → Fine M d → ¬ (val d ≡ 𝟘)
+    → let y₀ = div binary64 (minus v row y) d in
+      IsFinite y₀
+      → abs (val d * val y₀ + products row y - val v)
+        ≤ (count row + 𝟙) * u⁺⁺ * M * (abs (val y₀) + weight row y) + nat 2 * M * tiny + nat 3 * count row * tiny
+row_near v d row y M fine few (D, size) some finite =
+    let w = minus v row y in
+    let W = finite_numerator w d D.0 finite in
+    let q = val w / val d in
+    let y₀ = div binary64 w d in
+    let (y₁, y₂) = subst (λ r. (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))) (sym (made_val y₀ q (div_made binary64 w d W D.0 some) finite)) (fl_error_of_result binary64 q) in
+    last_error (val d) (inv (val d)) (val y₀) (val w) (val v) (products row y) (weight row y) M (count row) tiny
+      (//_nonneg 1 (2 ^ 1075)) (count_nonneg row) few (weight_nonneg row y) (mul-inv (val d) some) size y₁ y₂
+      (minus_near v row y M fine few W)

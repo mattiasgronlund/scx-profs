@@ -8,6 +8,7 @@ from Rattle.errors.types use solve-SolveError
 from Rattle.local_solve1d.crate.proofs.Search use Log
 from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Known
 from Rattle.local_solve1d.specs.Formulas use better, cut, nearer, tight
+from Rattle.local_solve1d.specs.Narrowed use Cuts, Stopped, more_known
 from Rattle.local_solve1d.specs.Solver use Firsts
 from Rattle.local_solve1d.types use Sample
 from Rattle.ranges.specs.Formulas use zero as nought
@@ -17,7 +18,7 @@ from native.List use length, length-append
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use Lift
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 raise {ℓ} : {A : Type 0} → A → Lift {0, ℓ} A
 raise x = record { lower = x }
@@ -45,34 +46,77 @@ LastError {E} passes log e =
 mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
     (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) where
 
-  abbrev pub Course : (most : ℕ) (before : State) (result : Result Sample (solve-SolveError E)) (after : State) → Type ℓ
-  Course most before result after =
+  abbrev pub Course : (most : ℕ) (lo hi : Sample) (before : State) (result : Result Sample (solve-SolveError E)) (after : State) → Type ℓ
+  Course most lo hi before result after =
       (log : Log E) × Calls post before log after
       × Lift {0, ℓ} ((length log ≤ most) × ((e : solve-SolveError E) → result ≡ Err e → LastError passes log e))
+      × ((s : Sample) → result ≡ Ok s → Stopped says (λ t v. Known {E = E} t v log) most lo hi s)
 
-  none : (most : ℕ) (before after : State) (s : Sample) (result : Result Sample (solve-SolveError E))
-      → result ≡ Ok s → after ≡ before → Course most before result after
-  none most before after s result is same =
-      ([], raise same, raise ((let few : 0 ≤ most = grind_qf in few), λ e not. grind only (is, not)))
+  not_both : (result : Result Sample (solve-SolveError E)) (s : Sample) (e : solve-SolveError E) → result ≡ Ok s → result ≡ Err e → ⊥
+  not_both result s e is not = grind only (is, not)
 
-  one_more : (most : ℕ) (before now after : State) (t : Float) (answer : Result (Float × Float) E) (result : Result Sample (solve-SolveError E))
-      → post before t answer now → Course most now result after → Course (suc most) before result after
-  one_more most before now after t answer result call (log, calls, ends) =
+  same_result : (result : Result Sample (solve-SolveError E)) (s s' : Sample) → result ≡ Ok s → result ≡ Ok s' → s' ≡ s
+  same_result result s s' is is' = grind only (is, is')
+
+  -- The bisection ends with no call.
+  none : (most : ℕ) (lo hi : Sample) (before after : State) (s : Sample) (result : Result Sample (solve-SolveError E))
+      → result ≡ Ok s → after ≡ before → Stopped says (λ t v. Known {E = E} t v []) most lo hi s → Course most lo hi before result after
+  none most lo hi before after s result is same stop =
+      ( [], raise same, raise ((let few : 0 ≤ most = grind_qf in few), λ e not. absurd (not_both result s e is not))
+      , λ s' is'. subst⁻¹ (Stopped says (λ t v. Known {E = E} t v []) most lo hi) (same_result result s s' is is') stop )
+
+  -- One more step before a bisection.
+  abbrev Next : (most : ℕ) (log : Log E) (lo hi lo' hi' : Sample) (t : Float) (answer : Result (Float × Float) E) → Type ℓ
+  Next most log lo hi lo' hi' t answer =
+      (s : Sample) → Stopped says (λ t v. Known {E = E} t v log) most lo' hi' s
+          → Stopped says (λ u v. Known {E = E} u v (log ++ ((t, answer) ∷ []))) (suc most) lo hi s
+
+  one_more : (most : ℕ) (lo hi lo' hi' : Sample) (before now after : State) (t : Float) (answer : Result (Float × Float) E) (result : Result Sample (solve-SolveError E))
+      → post before t answer now → ((log : Log E) → Next most log lo hi lo' hi' t answer) → Course most lo' hi' now result after → Course (suc most) lo hi before result after
+  one_more most lo hi lo' hi' before now after t answer result call next (log, calls, ends, stop) =
       ( log ++ ((t, answer) ∷ [])
       , calls_join post before now after ((t, answer) ∷ []) log (before, raise refl, call) calls
       , raise ( (let few : length (log ++ ((t, answer) ∷ [])) ≤ suc most = grind only (length-append log ((t, answer) ∷ []), ends.lower.0) in few)
               , λ e is. let (u, cause, earlier, whole, operation, why) = ends.lower.1 e is in
-                    (u, cause, earlier ++ ((t, answer) ∷ []), ap (λ l. l ++ ((t, answer) ∷ [])) whole, operation, why) ) )
+                    (u, cause, earlier ++ ((t, answer) ∷ []), ap (λ l. l ++ ((t, answer) ∷ [])) whole, operation, why) )
+      , λ s is. next log s (stop s is) )
 
-  -- All calls of a bisection.
-  pub halves_logged : (most : ℕ) (lo hi : Sample) (before : State) (result : Result Sample (solve-SolveError E)) (after : State)
-      → Bisects (Firsts post) passes says most lo hi before result after → Course most before result after
-  halves_logged zero lo hi before result after course = none 0 before after (better lo hi) result course.lower.0 course.lower.1
-  halves_logged (suc most) lo hi before result after course =
-      by_end (λ lo' hi' now. halves_logged most lo' hi' now result after) (tight lo hi (cut lo hi)) course
+  -- The ends after the first step, as the ends of the whole.
+  abbrev Step : (n : ℕ) (log : Log E) (lo hi : Sample) (v : Float) (above : Bool) (a b : Sample) → Type 0
+  Step n log lo hi v above a b =
+      cond above (Cuts (λ t v. Known {E = E} t v log) n lo (record { t = cut lo hi; f = v }) a b) (Cuts (λ t v. Known {E = E} t v log) n (record { t = cut lo hi; f = v }) hi a b)
+
+  next_step : (most : ℕ) (log : Log E) (lo hi lo' hi' : Sample) (v d : Float)
+      → ((n : ℕ) (a b : Sample) → Cuts (λ t v. Known {E = E} t v log) n lo' hi' a b → Step n log lo hi v (lt nought v) a b)
+      → Next most log lo hi lo' hi' (cut lo hi) (Ok (v, d))
+  next_step most log lo hi lo' hi' v d side s (inl (call, said)) = inl (raise (known_sooner s.t s.f _ log call.lower), said)
+  next_step most log lo hi lo' hi' v d side s (inr stop) = inr (raise (elim stop.lower [
+        | inl (call, is) ↦ inl (known_sooner s.t s.f _ log call, is)
+        | inr (n, a, b, cuts, way) ↦ inr
+            ( suc n, a, b
+            , (v, known_later (cut lo hi) v ((cut lo hi, Ok (v, d)) ∷ []) log (inl (d, refl)), wider n a b (lt nought v) (side n a b cuts))
+            , elim way [ | inl (all, same) ↦ inl (ap suc all, same) | inr held ↦ inr held ] )
+      ]))
     where
-      by_end : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most now result after)
-          → (ends : Bool) → cond ends
+      Later : Float → Float → Type 0
+      Later u w = Known u w (log ++ ((cut lo hi, Ok (v, d)) ∷ []))
+      more : (n : ℕ) (lo' hi' a b : Sample) → Cuts (λ t v. Known {E = E} t v log) n lo' hi' a b → Cuts Later n lo' hi' a b
+      more = more_known (λ t v. Known {E = E} t v log) Later (λ u w call. known_sooner u w ((cut lo hi, Ok (v, d)) ∷ []) log call)
+      wider : (n : ℕ) (a b : Sample) (above : Bool) → Step n log lo hi v above a b
+          → cond above (Cuts Later n lo (record { t = cut lo hi; f = v }) a b) (Cuts Later n (record { t = cut lo hi; f = v }) hi a b)
+      wider n a b true cuts = more n lo _ a b cuts
+      wider n a b false cuts = more n _ hi a b cuts
+
+  -- All calls of a bisection, and its end.
+  pub halves_logged : (most : ℕ) (lo hi : Sample) (before : State) (result : Result Sample (solve-SolveError E)) (after : State)
+      → Bisects (Firsts post) passes says most lo hi before result after → Course most lo hi before result after
+  halves_logged zero lo hi before result after course =
+      none 0 lo hi before after (better lo hi) result course.lower.0 course.lower.1 (inr (raise (inr (0, lo, hi, (refl, refl), inl (refl, refl)))))
+  halves_logged (suc most) lo hi before result after course =
+      by_end (λ lo' hi' now. halves_logged most lo' hi' now result after) _ refl course
+    where
+      by_end : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most lo' hi' now result after)
+          → (ends : Bool) → tight lo hi (cut lo hi) ≡ ends → cond ends
             (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
             ((answer : Result Float E) × (now : State) × Firsts post before (cut lo hi) answer now
                 × elim answer [
@@ -83,27 +127,42 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
                             (cond (lt nought v)
                                 (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) now result after)
                                 (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi now result after))
-                ]) → Course (suc most) before result after
-      by_end again true course = none (suc most) before after (nearer lo hi) result course.lower.0 course.lower.1
-      by_end again false (Err e, now, call, rest) =
+                ]) → Course (suc most) lo hi before result after
+      by_end again true ends course =
+          none (suc most) lo hi before after (nearer lo hi) result course.lower.0 course.lower.1 (inr (raise (inr (0, lo, hi, (refl, refl), inr (ends, refl)))))
+      by_end again false _ (Err e, now, call, rest) =
           let (operation, is, same) = rest.lower in
-          subst (Course (suc most) before result) (sym same)
+          subst (Course (suc most) lo hi before result) (sym same)
             ( (cut lo hi, Err e) ∷ [], (before, raise refl, call)
             , raise ( (let few : 1 ≤ suc most = grind_qf in few)
-                    , λ e' not. (cut lo hi, e, [], refl, operation, (let why : e' ≡ called passes operation e = grind only (is, not) in why)) ) )
-      by_end again false (Ok v, now, (d, call), (solved, said, rest)) =
-          one_more most before now after (cut lo hi) (Ok (v, d)) result call (by_value again (solved || eq v nought) (lt nought v) rest)
+                    , λ e' not. (cut lo hi, e, [], refl, operation, (let why : e' ≡ called passes operation e = grind only (is, not) in why)) )
+            , λ s is'. absurd (not_both result s _ is' is) )
+      by_end again false _ (Ok v, now, (d, call), (solved, said, rest)) = by_value again _ refl _ refl rest
         where
-          by_value : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most now result after)
-              → (done above : Bool) → cond done
+          mid : Sample
+          mid = record { t = cut lo hi; f = v }
+          log : Log E
+          log = (cut lo hi, Ok (v, d)) ∷ []
+          stopped : (solved : Bool) → says (cut lo hi) v solved → (solved || eq v nought) ≡ true → Stopped says (λ t v. Known {E = E} t v log) (suc most) lo hi mid
+          stopped true said _ = inl (raise (inl (d, refl)), said)
+          stopped false _ is = inr (raise (inl (inl (d, refl), is)))
+          by_value : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most lo' hi' now result after)
+              → (done : Bool) → (solved || eq v nought) ≡ done → (above : Bool) → lt nought v ≡ above → cond done
                 (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
                 (cond above
                     (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) now result after)
                     (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi now result after))
-              → Course most now result after
-          by_value again true _ rest = none most now after (record { t = cut lo hi; f = v }) result rest.lower.0 rest.lower.1
-          by_value again false true rest = again lo (record { t = cut lo hi; f = v }) now rest
-          by_value again false false rest = again (record { t = cut lo hi; f = v }) hi now rest
+              → Course (suc most) lo hi before result after
+          by_value again true done _ _ rest =
+              ( log, (before, raise refl, subst⁻¹ (post before (cut lo hi) (Ok (v, d))) rest.lower.1 call)
+              , raise ((let few : 1 ≤ suc most = grind_qf in few), λ e not. absurd (not_both result mid e rest.lower.0 not))
+              , λ s' is'. subst⁻¹ (Stopped says (λ t v. Known {E = E} t v log) (suc most) lo hi) (same_result result mid s' rest.lower.0 is') (stopped solved said done) )
+          by_value again false _ true above rest =
+              one_more most lo hi lo mid before now after (cut lo hi) (Ok (v, d)) result call
+                (λ log. next_step most log lo hi lo mid v d (λ n a b cuts. subst⁻¹ (λ above. Step n log lo hi v above a b) above cuts)) (again lo mid now rest)
+          by_value again false _ false above rest =
+              one_more most lo hi mid hi before now after (cut lo hi) (Ok (v, d)) result call
+                (λ log. next_step most log lo hi mid hi v d (λ n a b cuts. subst⁻¹ (λ above. Step n log lo hi v above a b) above cuts)) (again mid hi now rest)
 
   -- The course through a state that holds the function, as the course of the function.
   mod _ {Held : Type 0} (post' : Held → Float → Result Float E → Held → Type ℓ) {Kept : Type 0} (old : Held → State) (new : Held → Kept)

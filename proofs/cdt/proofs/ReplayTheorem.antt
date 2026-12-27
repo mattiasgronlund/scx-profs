@@ -6,14 +6,15 @@ from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤�
 from Rattle.budget.specs use WORD_MAX, spent
 from Rattle.budget.types use Budget
 from Rattle.cdt.crate.proofs.Repoints use low?, same?
-from Rattle.cdt.crate.proofs.ReplayLockstep use Both, Given, row_run
+from Rattle.cdt.crate.proofs.ReplayLockstep use Both, Given, every_map, row_run
+from Rattle.cdt.crate.proofs.ReplayValid use row_lands
 from Rattle.cdt.crate.proofs.ReplayOne use row_one
 from Rattle.cdt.crate.proofs.ReplayTwins use Touched, every_in
 from Rattle.cdt.specs.Mesh use point, slot
-from Rattle.cdt.specs.Replay use Every, Fits, Kept, Stable, replayed, rewritten
+from Rattle.cdt.specs.Replay use Beyond, Every, Fits, Kept, Stable, replayed, rewritten
 from Rattle.cdt.specs.ReplayRuns use
     Changes, Clean, Finds, In, Records, Replays, Row, blind, charges, jots, mute, traces
-from Rattle.cdt.specs.Steps use written
+from Rattle.cdt.specs.Steps use Misses, Together, written
 from Rattle.cdt.types use Cdt, Tri, replay-Block as Block, replay-Trace as Trace
 from Rattle.core.specs.Lemmas.Unsafe.Elements use
     at_back, at_bound, at_front, at_set_other, at_set_same, has_some, same_elements
@@ -98,15 +99,16 @@ written_size : (ws : List (ℕ × ℕ)) (l : List ℕ) → length (written ws l)
 written_size [] l = refl
 written_size (x ∷ ws) l = written_size ws (set l (slot x.0) x.1) ∙ length-set l (slot x.0) x.1
 
-finds_in : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (l : List ℕ) → Finds vs at ws → length l ≡ length at
+-- The two lists can have different lengths: each place that is written is in both.
+finds_in : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (l : List ℕ) → Finds vs at ws → ((v : ℕ) → In v vs → slot v < length l)
     → (j : ℕ) → ((v : ℕ) × In v vs × (slot v ≡ j)) ⊎ (get_elem? l j ≡ get_elem? at j)
     → get_elem? (written ws l) j ≡ get_elem? at j
-finds_in [] at ws l is size j (inl (v, (n, has), _)) = absurd (grind only (has))
-finds_in [] at ws l is size j (inr done) = subst (λ ws. get_elem? (written ws l) j ≡ get_elem? at j) (sym is) done
-finds_in (v ∷ vs) at ws l (t, there, ws', ws_is, rest) size j which =
+finds_in [] at ws l is low j (inl (v, (n, has), _)) = absurd (grind only (has))
+finds_in [] at ws l is low j (inr done) = subst (λ ws. get_elem? (written ws l) j ≡ get_elem? at j) (sym is) done
+finds_in (v ∷ vs) at ws l (t, there, ws', ws_is, rest) low j which =
     let l' = set l (slot v) t in
     let here : get_elem? l' (slot v) ≡ get_elem? at (slot v) =
-      at_set_same l (slot v) t (omega only (at_bound at (slot v) there, size)) ∙ sym there in
+      at_set_same l (slot v) t (low v (0, refl)) ∙ sym there in
     let which' : ((v : ℕ) × In v vs × (slot v ≡ j)) ⊎ (get_elem? l' j ≡ get_elem? at j) = elim (same? j (slot v)) [
         | inl is ↦ inr (subst (λ j. get_elem? l' j ≡ get_elem? at j) (sym is) here)
         | inr other ↦ elim which [
@@ -117,7 +119,7 @@ finds_in (v ∷ vs) at ws l (t, there, ws', ws_is, rest) size j which =
         ]
       ] in
     subst (λ ws. get_elem? (written ws l) j ≡ get_elem? at j) (sym ws_is)
-      (finds_in vs at ws' l' rest (length-set l (slot v) t ∙ size) j which')
+      (finds_in vs at ws' l' rest (λ x (n, is). subst (slot x <◌) (sym (length-set l (slot v) t)) (low x (suc n, is))) j which')
 
 finds_out : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (l : List ℕ) → Finds vs at ws
     → (j : ℕ) → ((v : ℕ) → In v vs → slot v ≢ j) → get_elem? (written ws l) j ≡ get_elem? l j
@@ -126,6 +128,23 @@ finds_out (v ∷ vs) at ws l (t, there, ws', ws_is, rest) j never =
     subst (λ ws. get_elem? (written ws l) j ≡ get_elem? l j) (sym ws_is)
       (finds_out vs at ws' (set l (slot v) t) rest j (λ x (n, is). never x (suc n, is))
         ∙ at_set_other l (slot v) j t (λ is. never v (0, refl) (sym is)))
+
+-- ---- The state has each place that a block writes.
+changes_low : (es : List (ℕ × Tri)) (tris : List Tri) (ws : List (ℕ × Tri)) (n : ℕ) → Changes es tris ws → ((i : ℕ) (x : Tri) → In (i, x) es → i < n)
+    → Beyond ws n → ⊥
+changes_low [] tris ws n is low far = subst (λ ws. Beyond ws n) is far
+changes_low (e ∷ es) tris ws n (now, _, inl (_, rest)) low far = changes_low es tris ws n rest (λ i x (m, has). low i x (suc m, has)) far
+changes_low (e ∷ es) tris ws n (now, _, inr (ws', is, rest)) low far = elim (subst (λ ws. Beyond ws n) is far) [
+  | inl high ↦ omega only (high, low e.0 e.1 (0, refl))
+  | inr more ↦ changes_low es tris ws' n rest (λ i x (m, has). low i x (suc m, has)) more
+]
+
+finds_low : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (n : ℕ) → Finds vs at ws → ((v : ℕ) → In v vs → slot v < n) → Misses ws n → ⊥
+finds_low [] at ws n is low far = subst (λ ws. Misses ws n) is far
+finds_low (v ∷ vs) at ws n (t, _, ws', is, rest) low far = elim (subst (λ ws. Misses ws n) is far) [
+  | inl high ↦ omega only (high, low v (0, refl))
+  | inr more ↦ finds_low vs at ws' n rest (λ x (m, has). low x (suc m, has)) more
+]
 
 -- ---- The work
 charges_are : (k : ℕ) (b : Budget) → b.used ≤ WORD_MAX → charges k b ≡ spent k b
@@ -146,7 +165,7 @@ mark? marks i base low =
     elim (same? mark base) [ inl same ↦ inl (is ∙ ap some same) | inr other ↦ inr λ has. other (grind only (has, is)) ]
 
 pub replays : Replays
-replays b order same g h w after used left clean row records calm g' used' small fits size places points =
+replays b order same g h w after used left clean row records calm g' used' small fits size points =
     let base = length g.tris in
     let fresh_ : (i : ℕ) → get_elem? w.seen i ≡ some base → ⊥ = λ i has. clean.seen i base has (sym clean.base) in
     let fresh_at : (i : ℕ) → get_elem? w.anchored i ≡ some base → ⊥ = λ i has. clean.anchored i base has (sym clean.base) in
@@ -166,11 +185,12 @@ replays b order same g h w after used left clean row records calm g' used' small
           every = λ i _ has. absurd (fresh_ i has);
         };
         ends = record {
-          mark = clean.base; room = clean.places; size = sym places; span = refl;
+          mark = clean.base; room = clean.places; span = refl; span' = refl;
           same = λ j has. absurd (fresh_at j has);
           kept = λ j _. (refl, refl);
           noted = λ v has. absurd (none_vertices v has);
           every = λ j has. absurd (fresh_at j has);
+          low = λ j has. absurd (fresh_at j has);
         };
         last = sym records.start ∙ sym fits.start;
         points = refl; points' = refl; count = refl;
@@ -204,17 +224,18 @@ replays b order same g h w after used left clean row records calm g' used' small
               ∙ sym (changes_out after.before h.tris b.changed g'.tris records.changed i (λ x is. let (_, has, _) = twins.noted i x is in never has)) ∙ sym there
         ]
       ] in
+    -- Each place with a mark is in the two lists, because the anchor of the block is there.
+    let low_at : (v : ℕ) → In v after.vertices → slot v < length g'.at = λ v is.
+      ends.low (slot v) (ends.noted v is) in
+    let mute_at : (j : ℕ) → (get_elem? after.anchored j ≡ some base → ⊥) → get_elem? h'.at j ≡ get_elem? (written b.anchors g'.at) j = λ j never.
+      (ends.kept j never).1 ∙ sym (finds_out after.vertices h.at b.anchors g'.at records.anchors j
+        (λ v is eq. never (subst (λ j. get_elem? after.anchored j ≡ some base) eq (ends.noted v is)))) in
     let at_is : (j : ℕ) → get_elem? h'.at j ≡ get_elem? (written b.anchors g'.at) j = λ j. elim (low? j (length after.anchored)) [
-        | inr high ↦
-          get_elem?-eq-none h'.at (omega only (high, ends.room, ends.size))
-          ∙ sym (get_elem?-eq-none (written b.anchors g'.at)
-            (omega only (high, ends.room, ends.size, written_size b.anchors g'.at, places, ends.span)))
+        | inr high ↦ mute_at j (λ has. omega only (high, at_bound after.anchored j has))
         | inl low ↦ elim (mark? after.anchored j base low) [
           | inl has ↦
-            sym (ends.same j has) ∙ sym (finds_in after.vertices h.at b.anchors g'.at records.anchors (omega only (places, ends.span)) j (inl (ends.every j has)))
-          | inr never ↦
-            (ends.kept j never).1 ∙ sym (finds_out after.vertices h.at b.anchors g'.at records.anchors j
-              (λ v is eq. never (subst (λ j. get_elem? after.anchored j ≡ some base) eq (ends.noted v is))))
+            sym (ends.same j has) ∙ sym (finds_in after.vertices h.at b.anchors g'.at records.anchors low_at j (inl (ends.every j has)))
+          | inr never ↦ mute_at j never
         ]
       ] in
     let state : h' ≡ replayed b g' = λ i. record {
@@ -232,8 +253,16 @@ replays b order same g h w after used left clean row records calm g' used' small
       subst (λ left'. Row blind mute g' order tt used' (replayed b g') tt left')
         (charges_are k used' small ∙ ap (λ k. spent k used') k_is)
         (subst (λ h. Row blind mute g' order tt used' h tt (charges k used')) state run) in
-    (end, λ h' left' run'. row_one g' order tt tt used' h' (replayed b g') left' (spent b.work used') run' end)
+    (end, (λ h' left' run'. row_one g' order tt tt used' h' (replayed b g') left' (spent b.work used') run' end),
+      (λ valid. let landed = row_lands g' order used' (replayed b g') (spent b.work used') end valid
+        (every_map (Stable same) (λ v. slot v < g'.n + 3) order (λ v one. omega only ((points v one).2, valid.sized.places)) fits.points) in
+      (landed.valid, landed.longer)),
+      λ strays. elim strays [
+        | inl far ↦ changes_low after.before h.tris b.changed (length g'.tris) records.changed (λ i x has. at_bound g'.tris i (given i x has).0) far
+        | inr far ↦ finds_low after.vertices h.at b.anchors (length g'.at) records.anchors low_at far
+      ])
   where
-  stable_good : (l : List ℕ) → Every (Stable same) l → Every (λ v. point g.p v ≡ point g'.p v) l
+  stable_good : (l : List ℕ) → Every (Stable same) l
+      → Every (λ v. Together (point g.p v) (point g'.p v) × (slot v < length g.at) × (slot v < length g'.at)) l
   stable_good [] _ = tt
   stable_good (v ∷ l) (one, rest) = (points v one, stable_good l rest)

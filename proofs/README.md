@@ -122,7 +122,8 @@ and an inverse with one result for each argument. Before this return the code do
 - a root that the test does not find. The promise is only about a result `Some`;
 - that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
 - "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
-- the exact numbers of the 4x4 elimination: `eliminate4`, `solve4` and `inverse4`.
+- the distance from a result of `solve4` or `inverse4` to the exact solution. The promise is about the residual: the exact
+  product of the matrix and the result is near the right side.
 
 ## Change a proved function
 

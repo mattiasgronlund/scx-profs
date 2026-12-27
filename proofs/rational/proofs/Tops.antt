@@ -1,0 +1,131 @@
+-- `to_f64_with_shift`: the highest 64 bits of a number.
+from RattleGenerated.Prelude use ThisTarget
+mod Tops ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.rational.crate.proofs.Forms use joined
+from Rattle.rational.crate.proofs.Orderings use few_bits, top_bits
+from Rattle.rational.crate.proofs.Shifts use cut_words, trichotomy, two_shifts
+from Rattle.rational.specs.Contracts use HasBits
+from Rattle.rational.specs.Scaling use IsTop
+from Rattle.rational.specs.Value use AreLimbs, Sound, amount, whole
+from Rattle.rational.types use BigUint
+from RattleFloats.Ieee use Float, binary64, fits, round
+from RattleFloats.Proofs.FloatOps use round_gives
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use fl, largest
+from RattleIntegers.Integer use pos
+from RattleOwnership.References use RefValue
+from native.List use drop, drop-length, get_elem?, get_or, length
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, pow-add, pow-le-pow_right
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from reals.Rational.Rat use nat, neg, ℚ, 𝟘, ◌≤◌ as ◌≼◌
+from reals.Rational.RatLaws use nat_mono
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub limb : List ℕ → ℕ → ℕ
+limb l i = get_or l i 0
+
+found : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → limb l i ≡ x
+found [] i x is = grind is
+found (y ∷ l) zero x is = grind is
+found (y ∷ l) (suc i) x is = found l i x is
+
+beyond : (l : List ℕ) (w : ℕ) → length l < w → drop w l ≡ []
+beyond [] zero _ = refl
+beyond [] (suc w) _ = refl
+beyond (x ∷ l) zero h = absurd (omega only h)
+beyond (x ∷ l) (suc w) h = beyond l w (omega only h)
+
+past : (l : List ℕ) (i : ℕ) → (i < length l → ⊥) → limb l i ≡ 0
+past [] i _ = refl
+past (x ∷ l) zero so = absurd (so omega)
+past (x ∷ l) (suc i) so = past l i (λ h. so (omega only h))
+
+-- `l.get(i).copied().unwrap_or(0)`
+pub read : (l l' : List ℕ) (i : ℕ) (o : Option (RefValue ℕ)) (c : Option ℕ) (r : ℕ) → l' ≡ l
+    → Gets (i < length l') (λ x. get_elem? l' i ≡ some x.now) o
+    → c ≡ elim o [ | some x ↦ some x.now | none ↦ none ] → r ≡ elim c [ | some x ↦ x | none ↦ 0 ] → r ≡ limb l i
+read l l' i (some x) c r same (_, at) copied chosen =
+    chosen ∙ (λ t. elim (copied t) [ | some x ↦ x | none ↦ 0 ]) ∙ sym (found l' i x.now at) ∙ ap (λ l. limb l i) same
+read l l' i none c r same out copied chosen =
+    chosen ∙ (λ t. elim (copied t) [ | some x ↦ x | none ↦ 0 ]) ∙ sym (past l' i out) ∙ ap (λ l. limb l i) same
+
+two : (l : List ℕ) (w : ℕ) → amount (drop w l) ≡ limb l w + 2 ^ 64 * (limb l (suc w) + 2 ^ 64 * amount (drop (suc (suc w)) l))
+two [] zero = refl
+two [] (suc w) = refl
+two (x ∷ []) zero = omega
+two (x ∷ y ∷ l) zero = omega
+two (x ∷ l) (suc w) = two l w
+
+weight : (k : ℕ) → 0 < 2 ^ k
+weight k = pow-le-pow_right {n = 2} (omega only) {i = 0} {j = k} (omega only)
+
+-- The limb above the two is 0, if the number fits.
+low_two : (lo hi above b : ℕ) → b < 64 → (lo + 2 ^ 64 * (hi + 2 ^ 64 * above)) / 2 ^ b < 2 ^ 64
+    → (lo + 18446744073709551616 * hi) / 2 ^ b % 2 ^ 64 ≡ (lo + 2 ^ 64 * (hi + 2 ^ 64 * above)) / 2 ^ b
+low_two lo hi above b small fit =
+    let under = (div-lt_iff_lt-mul (weight b)).0 fit in
+    let P : 2 ^ b ≤ 2 ^ 64 = pow-le-pow_right {n = 2} (omega only) {i = b} {j = 64} (omega only small) in
+    let none_ : above ≡ 0 = omega only (under, P) in
+    let same : lo + 18446744073709551616 * hi ≡ lo + 2 ^ 64 * (hi + 2 ^ 64 * above) = omega only none_ in
+    ap (λ n. n / 2 ^ b % 2 ^ 64) same ∙ mod-eq_of_lt fit
+
+pub top_of_limbs : (l : List ℕ) (s lo hi v : ℕ) → AreLimbs l → amount l / 2 ^ s < 2 ^ 64
+    → lo ≡ limb l (s / 64) → hi ≡ limb l (suc (s / 64)) → lo < 2 ^ 64 → hi < 2 ^ 64
+    → v ≡ bit_or lo (hi * 2 ^ 64 % 2 ^ 128) / 2 ^ (s % 64) % 18446744073709551616 → v ≡ amount l / 2 ^ s
+top_of_limbs l s lo hi v fit small lo_is hi_is lo_fit hi_fit is =
+    let w = s / 64 in
+    let above = amount (drop (suc (suc w)) l) in
+    let cut : amount (drop w l) ≡ amount l / 2 ^ (64 * w) = by_size (trichotomy w (length l)) in
+    let parts : lo + 2 ^ 64 * (hi + 2 ^ 64 * above) ≡ amount l / 2 ^ (64 * w) =
+      omega only (two l w, lo_is, hi_is, cut) in
+    let all = ap (λ n. n / 2 ^ (s % 64)) parts ∙ two_shifts (amount l) s in
+    is ∙ ap (λ n. n / 2 ^ (s % 64) % 18446744073709551616) (joined lo hi lo_fit hi_fit)
+      ∙ low_two lo hi above (s % 64) (omega only) (subst (λ n. n < 2 ^ 64) (sym all) small) ∙ all
+  where
+    by_size : (s / 64 ≤ length l) ⊎ (length l < s / 64) → amount (drop (s / 64) l) ≡ amount l / 2 ^ (64 * (s / 64))
+    by_size (inl h) = cut_words l (s / 64) (s / 64) fit (omega only h)
+    by_size (inr h) =
+        ap amount (beyond l (s / 64) h ∙ sym (drop-length l))
+        ∙ cut_words l (s / 64) (length l) fit (omega only h)
+
+pub is_top : (r : BigUint) (m s v : ℕ) (x : Float) → Sound r → HasBits (whole r) m → s ≡ m - 64
+    → v ≡ whole r / 2 ^ s → v < 2 ^ 64 → x ≡ round binary64 false v 1 → T (fits binary64 x) → IsTop (whole r) x (pos s)
+is_top r m s v x sound bits s_is v_is small x_is held =
+    let n = whole r in
+    let few = few_bits r m sound bits in
+    let made = round_gives binary64 false v 1 omega (inl (in_range v small)) in
+    record {
+      shift = s;
+      shift_is = refl;
+      few = omega only (few, s_is);
+      top = v;
+      rest = n % 2 ^ s;
+      whole = omega only (div-add-mod n (2 ^ s), ap (λ k. 2 ^ s * k) v_is);
+      less = mod-lt n (weight s);
+      fits = small;
+      full = high m s bits s_is v_is;
+      good = (subst (λ z. RattleFloats.Value.IsFinite z) (sym x_is) made.0, held);
+      value = ap RattleFloats.Value.val x_is ∙ made.1;
+    }
+  where
+    in_range : (v : ℕ) → v < 2 ^ 64 → (neg (largest binary64) ≼ nat v) × (nat v ≼ largest binary64)
+    in_range v small =
+        let a = nat_mono v (2 ^ 64) (omega only small) in
+        let b = nat_mono 0 v omega in
+        (lin b (reify atom) unfold follows in tt, lin a (reify atom) unfold follows in tt)
+    high : (m s : ℕ) → HasBits (whole r) m → s ≡ m - 64 → v ≡ whole r / 2 ^ s → (s ≡ 0) ⊎ (2 ^ 63 ≤ v)
+    high m zero _ _ _ = inl refl
+    high zero (suc s) _ is _ = absurd (omega only is)
+    high (suc k) (suc s) bits is v_is =
+        let sum : 63 + suc s ≡ k = omega only is in
+        let W : 2 ^ 63 * 2 ^ suc s ≤ whole r = subst (λ p. p ≤ whole r) (ap (λ j. 2 ^ j) (sym sum) ∙ pow-add 2 63 (suc s)) (bits.top k refl) in
+        elim (trichotomy (2 ^ 63) v) [
+          | inl h ↦ inr h
+          | inr h ↦ absurd (omega only (W, (div-lt_iff_lt-mul (weight (suc s))).0 (subst (λ z. z < 2 ^ 63) v_is h)))
+        ]

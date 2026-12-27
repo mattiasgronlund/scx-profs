@@ -1,0 +1,66 @@
+-- How many calls a bisection makes.
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+from Rattle.errors.specs use Name, called
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.specs.Calls use Bisects, Calls
+from Rattle.local_solve1d.specs.Formulas use cut, nearer, tight
+from Rattle.local_solve1d.types use Sample
+from Rattle.ranges.specs.Formulas use zero as nought
+from RattleFloats.Ieee use Float, eq, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+-- The calls take the function from `before` to `after`, and there are at most `most` of them.
+abbrev pub AtMost {ℓ} : {State E : Type 0} (post : State → Float → Result Float E → State → Type ℓ)
+    → (most : ℕ) (before after : State) → Type ℓ
+AtMost {E = E} post most before after =
+    (log : List (Float × Result Float E)) × Calls post before log after × Lift {0, ℓ} (length log ≤ most)
+
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result Float E → State → Type ℓ)
+    (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) where
+
+  join : (before now after : State) (first then : List (Float × Result Float E)) → Calls post before first now → Calls post now then after
+      → Calls post before (then ++ first) after
+  join before now after first [] calls same = subst⁻¹ (Calls post before first) same.lower calls
+  join before now after first (call ∷ then) calls (last, calls', at) = (last, join before now last first then calls calls', at)
+
+  no_call : (most : ℕ) (before after : State) → after ≡ before → AtMost post most before after
+  no_call most before after same = ([], record { lower = same }, record { lower = (let few : 0 ≤ most = grind_qf in few) })
+
+  one_call : (most : ℕ) (before now after : State) (t : Float) (answer : Result Float E) → post before t answer now
+      → AtMost post most now after → AtMost post (suc most) before after
+  one_call most before now after t answer call (log, calls, few) =
+      ( log ++ ((t, answer) ∷ []), join before now after ((t, answer) ∷ []) log (before, record { lower = refl }, call) calls
+      , record { lower = (let less : length (log ++ ((t, answer) ∷ [])) ≤ suc most = grind only (length-append log ((t, answer) ∷ []), few.lower) in less) } )
+
+  -- A bisection with `most` steps makes at most `most` calls.
+  pub few_calls : (most : ℕ) (lo hi : Sample) (before : State) (result : Result Sample (solve-SolveError E)) (after : State)
+      → Bisects post passes says most lo hi before result after → AtMost post most before after
+  few_calls zero lo hi before result after course = no_call 0 before after course.lower.1
+  few_calls (suc most) lo hi before result after course = by_end (λ lo' hi' now. few_calls most lo' hi' now result after) (tight lo hi (cut lo hi)) course
+    where
+      Rest : (v : Float) (now : State) (done above : Bool) → Type ℓ
+      Rest v now done above =
+          cond done (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+              (cond above (Bisects post passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                  (Bisects post passes says most (record { t = cut lo hi; f = v }) hi now result after))
+      by_value : ((lo' hi' : Sample) (now : State) → Bisects post passes says most lo' hi' now result after → AtMost post most now after)
+          → (v : Float) (now : State) (done above : Bool) → Rest v now done above → AtMost post most now after
+      by_value again v now true above rest = no_call most now after rest.lower.1
+      by_value again v now false true rest = again _ _ now rest
+      by_value again v now false false rest = again _ _ now rest
+      by_end : ((lo' hi' : Sample) (now : State) → Bisects post passes says most lo' hi' now result after → AtMost post most now after)
+          → (ends : Bool) → cond ends
+            (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
+            ((answer : Result Float E) × (now : State) × post before (cut lo hi) answer now
+                × elim answer [
+                    | Err e ↦ Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (after ≡ now))
+                    | Ok v ↦ (solved : Bool) × says (cut lo hi) v solved × Rest v now (solved || eq v nought) (lt nought v)
+                ]) → AtMost post (suc most) before after
+      by_end again true rest = no_call (suc most) before after rest.lower.1
+      by_end again false (Err e, now, call, rest) = one_call most before now after (cut lo hi) (Err e) call (no_call most now after rest.lower.2)
+      by_end again false (Ok v, now, call, (solved, said, rest)) = one_call most before now after (cut lo hi) (Ok v) call (by_value again v now _ _ rest)

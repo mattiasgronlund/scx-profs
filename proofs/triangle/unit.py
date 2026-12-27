@@ -32,4 +32,7 @@ UNIT = Unit(
         ("lib", "crossing_x"): ("triangle", "Rust gives `clear` a function `fn(Point3) -> f64`, and Rattle gives it the number of the axis"),
     },
     complete=("triangle",),
+    not_proved=(
+        "`segment_distance` and `distance`: how near the low end is for a segment shorter than `2^-200`, for a triangle smaller than `2^-100`, and for a point more than `2^100` away from a triangle; runs of the Rust code show that the low end is still near in a part of these ranges",
+    ),
 )

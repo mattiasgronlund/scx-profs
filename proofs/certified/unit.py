@@ -32,7 +32,7 @@ UNIT = Unit(
     complete=("certified",),
     not_proved=(
         "`quotient_error`: that it is an upper limit is false when a product or a quotient underflows; `specs/Quotients.antt` has the true form, with 2^-1000 more and a least size for `w_min - err`",
-        "`scaled`: that the exact product is within the bound; `specs/Scaled.antt` has it with a bound that is larger by the part 2^-51 and by 2^-1073",
+        "`scaled`: that the exact product is within the bound is false for some products of size 2^-970 or less; `specs/Scaled.antt` has it for a product of size 2^-968 or more, and for all products with a bound that is larger by the part 2^-51 and by 2^-1073",
         "`distance` and `cross_length`: `specs/Lengths.antt` and `specs/Crosses.antt` say it with squares, and for a sum of squares that does not overflow",
         "`unit` and `unit_error_of`: `specs/Units.antt` and `specs/Turns.antt` say it for all numbers near the exact length, because that length is a root. `unit_error_of` has its promise for the length that `Vec3::length` gives",
         "`dot`, `one_minus_dot` and `cross_length`: `specs/Dots.antt` and `specs/Crosses.antt` need exact vectors of length 1 or less",
