@@ -25,6 +25,8 @@ const FOUR: Real = 4.0;
 const SIX: Real = 6.0;
 const EIGHT: Real = 8.0;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 const EFF_ZERO_SQRT: Real = 1.0e-6;
 
 /// `2^-26`.
@@ -1145,7 +1147,7 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
     ensures exact { specs.IsFound c.now.hi c.now.lo lo hi rising finish result }
     // an exact root of `p` is near the result, where the slope of the exact `p` is not near 0
     ensures near { specs.IsReturned c.now.hi c.now.lo finish result }
-    // the result meets the module contract, when the ends have sure signs (or are infinite) and `start` is clear of the sample of an outer search
+    // the result meets the module contract, when the ends have sure signs (or are infinite)
     ensures met { specs.AreFit (λ f y. F-Fn.post f tt y) beyond → specs.IsArrived c.now.hi c.now.lo lo hi rising finish start result }
 {
     let g = gamma::<N>();
@@ -1205,16 +1207,15 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
 /// halves the least value or the bracket (or doubles the distance from its finite end), and
 /// the sum of these steps is below [`SEARCH_STEPS`].
 ///
-/// The root can be an end of the bracket, thus a sample. Two searches that share a sample do
-/// not both give it: `p` would have two roots within half a unit in the last place of it, and
-/// at most `6 u^2 S` there, which is too small for the sure sign of a sample.
+/// The root can be an end of the bracket, thus a sample. If the two searches that share this
+/// sample both give it, [`Roots::push_distinct`] keeps it once.
 #[total]
 #[inline(never)]
 fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: Real) -> Real
     requires { specs.HasDegree N }
     ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 8192 bracket x }
     ensures exact { specs.IsPolished c.now.hi c.now.lo bracket result }
-    // the result meets the module contract, when the ends have sure signs (or are infinite) and `x` is clear of the limits
+    // the result meets the module contract, when the ends have sure signs (or are infinite)
     ensures met { specs.IsMet c.now.hi c.now.lo bracket x result }
 {
     let g = gamma::<N>();
@@ -1246,8 +1247,7 @@ impl Bracket {
     /// The bracket shrunk to `x` (where `p` is `p`, its sign sure) and the next point with
     /// the step's length: Newton's from `x`, or, when that leaves the bracket, its midpoint
     /// (or, with an infinite end, twice the distance from the finite one: `true`, for such a
-    /// step says nothing of how near the root is). `None` when the step does not move `x`:
-    /// also for `x` at the finite end, where twice the distance is no distance.
+    /// step says nothing of how near the root is). `None` when Newton's step does not move `x`.
     #[total]
     fn step(&mut self, x: Real, p: Real, d: Real) -> Option<(Real, Real, bool)>
         ensures bracket { self.new ≡ specs.shrunk self.old x p }
@@ -1265,15 +1265,14 @@ impl Bracket {
         }
         if !(next > self.a && next < self.b) {
             (next, outward) = self.halfway(x);
-            if outward && next == x {
-                return None;
-            }
         }
         Some((next, (next - x).abs(), outward))
     }
 
     /// The midpoint, or, with an infinite end, the point twice as far from the finite one
-    /// as `x` (and `true`).
+    /// as `x` (and `true`). An outer search can start at its finite end, or one unit in the
+    /// last place from it, where twice the distance rounds to `x`. Thus there is a least
+    /// distance, and the next point is always further out than `x`. A NaN stays a NaN.
     #[total]
     fn halfway(&self, x: Real) -> (Real, bool)
         ensures { result ≡ (specs.halfway self.now x, specs.is_open self.now) }
@@ -1281,8 +1280,16 @@ impl Bracket {
         if self.a.is_finite() && self.b.is_finite() {
             (self.a + HALF * (self.b - self.a), false)
         } else {
-            let end = if self.a.is_finite() { self.lo } else { self.hi };
-            (end + TWO * (x - end), true)
+            let (end, way) = if self.a.is_finite() {
+                (self.lo, ONE)
+            } else {
+                (self.hi, -ONE)
+            };
+            let least = (FOUR * EPSILON * x.abs()).max(MIN_POSITIVE);
+            // Not `max`, which loses a NaN: a search that is not finite must stay so.
+            let twice = TWO * (x - end).abs();
+            let far = if twice < least { least } else { twice };
+            (end + way * far, true)
         }
     }
 }
