@@ -1,0 +1,113 @@
+//! `unit2` of solidcorex's `fmath`: the unit vector of a pair of floats.
+//!
+//! The functions follow `fmath/root.rs`, `fmath/dd.rs` and `fmath/accurate.rs` of the Rust crate line by line.
+//! `Real` is an `f64` whose operations need no proof that they give no NaN. `specs/Promises.antt` has the promises.
+
+mod accurate;
+
+use core::num::MaybeNan;
+use fmath_dd::{add, div, exponent, pow2, round_ball, rounds_to_hi, scale, sqrt, two_prod};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+ghost {
+    from std.Option use none, some
+};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO_54: Real = 18_014_398_509_481_984.0;
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+
+const UNIT_ERR: Real = 3.155_443_620_884_047_2e-30; // 2^-98
+
+/// The rounded `hi + lo` when every real within `r |hi|` of it rounds the same way, else
+/// `accurate()`.
+#[total]
+#[inline]
+fn round_or<F: FnOnce() -> Real + Drop>(hi: Real, lo: Real, r: Real, accurate: F) -> Real
+    requires { F-FnOnce.pre accurate tt }
+    ensures {
+        ((v : Float) → specs.model.round_if hi lo r ≡ some v → result ≡ v)
+        × (specs.model.round_if hi lo r ≡ none → F-FnOnce.post accurate tt result)
+    }
+{
+    if rounds_to_hi(hi, lo, ONE + r * TWO_54) {
+        return hi;
+    }
+    ball_or(hi, lo, r * hi.abs(), accurate)
+}
+
+/// [`round_ball`], else `accurate()`.
+#[total]
+#[inline(never)]
+fn ball_or<F: FnOnce() -> Real + Drop>(hi: Real, lo: Real, err: Real, accurate: F) -> Real
+    requires { F-FnOnce.pre accurate tt }
+    ensures {
+        ((v : Float) → specs.model.round_ball hi lo err ≡ some v → result ≡ v)
+        × (specs.model.round_ball hi lo err ≡ none → F-FnOnce.post accurate tt result)
+    }
+{
+    round_ball(hi, lo, err).unwrap_or_else(accurate)
+}
+
+/// The unit vector `(x, y) / sqrt(x^2 + y^2)`, for finite `x` and `y` not both zero; any
+/// magnitude (no overflow or underflow on the way).
+#[total]
+pub fn unit2(x: Real, y: Real) -> (Real, Real)
+    requires { specs.HasDirection x y }
+    ensures { specs.IsUnitOf x y result }
+{
+    let (a, b) = (x.abs(), y.abs());
+    let x_larger = a >= b;
+    let (mx, mn) = if x_larger { (a, b) } else { (b, a) };
+    let (big, small) = if mn <= mx * pow2(-60) {
+        let t = mn / mx;
+        let small = if t < MIN_POSITIVE
+            && t > 0.0
+            && accurate::is_midpoint_ratio(
+                f64::from_bits(mn.to_bits()),
+                f64::from_bits(mx.to_bits()),
+                f64::from_bits(t.to_bits()),
+            ) {
+            // t is a midpoint, rounded to even; the true value lies just below it.
+            Real::new(accurate::below_midpoint(
+                f64::from_bits(mn.to_bits()),
+                f64::from_bits(mx.to_bits()),
+                f64::from_bits(t.to_bits()),
+            ))
+        } else {
+            t
+        };
+        (ONE, small)
+    } else {
+        let k = -exponent(mx);
+        let (sx, sn) = (scale(mx, k), scale(mn, k));
+        let sum = add(two_prod(sx, sx), two_prod(sn, sn));
+        let root = sqrt(sum);
+        let comp = |c: Real| -> Real
+            requires { specs.IsScaledSide sx.now sn.now c × specs.IsRootOf sx.now sn.now root.now }
+            ensures { specs.IsComponent sx.now sn.now c result }
+        {
+            let (qh, ql) = div((c, ZERO), root);
+            round_or(qh, ql, UNIT_ERR, || -> Real
+                requires { specs.IsFinite c.now × specs.IsFinite sx.now × specs.IsFinite sn.now × specs.IsPlus qh.now }
+                ensures { specs.IsStepped (specs.start qh.now) 4 result }
+            {
+                Real::new(accurate::unit_exact(
+                    f64::from_bits(c.to_bits()),
+                    f64::from_bits(sx.to_bits()),
+                    f64::from_bits(sn.to_bits()),
+                    f64::from_bits(qh.to_bits()),
+                ))
+            })
+        };
+        (comp(sx), comp(sn))
+    };
+    let (ux, uy) = if x_larger { (big, small) } else { (small, big) };
+    (ux.copysign(f64::from_bits(x.to_bits())), uy.copysign(f64::from_bits(y.to_bits())))
+}
