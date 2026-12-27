@@ -671,6 +671,67 @@ impl Sample {
     }
 }
 
+/// A start for the root of a polynomial beyond `x` in direction `dir` (`-1` or `1`), from
+/// its Taylor form there: the nearest of the distances at which one term cancels the value.
+#[total]
+fn outer_start<const N: usize>(x: Real, taylor: &[Real; N], dir: Real) -> Real
+    ensures { specs.IsOuterStart x dir taylor.now result }
+{
+    let value = taylor.first().copied().unwrap_or(ZERO);
+    let mut distance = INFINITY;
+    let mut dir_k = ONE;
+    for (k, &t) in taylor.iter().enumerate().skip(1) {
+        dir_k *= dir;
+        if t * dir_k * value < 0.0 {
+            let r = (value / t).abs();
+            let d = match k {
+                1 => r,
+                2 => r.sqrt(),
+                3 => cbrt_estimate(r),
+                _ => r.sqrt().sqrt(),
+            };
+            distance = distance.min(d);
+        }
+    }
+    if !distance.is_finite() {
+        // unreachable: the leading term always pushes towards zero beyond the samples
+        distance = x.abs().max(1.0);
+    }
+    x + dir * distance
+}
+
+#[total]
+fn deflated_roots<const N: usize, I: Iterator<Item = Real> + Drop + Unconditional>(
+    c: &[Real; N],
+    found: I,
+) -> Option<(Real, Real)>
+    requires { (1 ≤ N) × (I-Iterator.remaining.at_most found < N) }
+    ensures { specs.IsDeflated I-Iterator.next_gives found c.now result }
+{
+    let mut q = *c;
+    let mut degree = N - 1;
+    for r in found {
+        // the quotient's coefficients replace the lowest (zeros above stay zero); the
+        // remainder is dropped
+        let mut acc = ZERO;
+        for v in q.iter_mut().rev() {
+            let next = *v + r * acc;
+            *v = acc;
+            acc = next;
+        }
+        degree -= 1;
+    }
+    let (Some(&q0), Some(&q1), Some(&q2), 2) = (q.first(), q.get(1), q.get(2), degree) else {
+        return None;
+    };
+    let disc = q1 * q1 - FOUR * q2 * q0;
+    if disc.is_nan() || disc < 0.0 {
+        return None;
+    }
+    let t = -HALF * (q1 + disc.sqrt().copysign(f64::from_bits(q1.to_bits())));
+    Some((t / q2, q0 / t))
+}
+
 /// The root of a monotone cubic from its Taylor form `taylor` at the inflection point `x`,
 /// `v + t1 d + t3 d^3` (no `d^2` term): `d = k u` with `k = sqrt(t1 / t3)` and
 /// `u + u^3 = -v / (t1 k)`, in plain arithmetic.
