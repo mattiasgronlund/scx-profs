@@ -8,15 +8,17 @@ from Rattle.nurbs_parts.specs.Pieces use PiecesOf
 from Rattle.nurbs_parts.specs.Together use Adds, All, Closed, Has, Kept
 from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
 from Rattle.ranges.specs.Contracts use Positive
-from Rattle.ranges.specs.Domains use IsPart, is_out
+from Rattle.ranges.specs.Domains use IsPart, TurnsOf, Wrapped, is_out
+from Rattle.ranges.specs.Formulas use one
+from Rattle.ranges.types use ParamDomain
 from RattleFloats.Ieee use Float, eq, le
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Option, Some
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
-from reals.Field.CompleteField use rat
+from reals.Field.CompleteField use rat, ◌*◌ as ◌*ℝ◌, ◌-◌ as ◌-ℝ◌
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Logic use Lift, ◌⊎◌
 from std.Option use some
 from std.Path use ◌≡◌
@@ -26,6 +28,11 @@ abbrev pub ValueAt : {T : Type 0} → (ℝ → Type 0) → (ℝ → T → ℝ �
 ValueAt {T} Place holds clips t from to r =
     (moved : T) × clips moved to to r
     × ((x : ℝ) → Place x → IsFinite from → IsFinite to → holds x t (rat (val from)) → holds x moved (rat (val to)))
+
+-- `m` is `t` less `k` periods.
+abbrev pub MovedAt : {T : Type 0} → (ℝ → Type 0) → (ℝ → T → ℝ → Type 1) → (p : Float) → T → (k : Float) → T → Type 1
+MovedAt Place holds p t k m =
+    (x r : ℝ) → Place x → IsFinite k → IsFinite p → holds x t r → holds x m (r -ℝ rat (val k) *ℝ rat (val p))
 
 abbrev pub half : Float
 half = lit 0x3FE0000000000000
@@ -72,23 +79,44 @@ mod _ {T : Type 0} (has_ends : T → Float × Float → Type 0) (clips : T → F
     abbrev pub Reads : T → Type 1
     Reads u = Lift {0, 1} (Part p u) ⊎ ((x y : Float) × IsPlace x × IsPlace y × Between x y u)
 
+  -- The range moved by `k` periods: `out` has its pieces if it meets the part.
+  abbrev pub Copy : (moved : Float → T → Type 1) → List (ℕ × T) → Float → Float × Float → Type 1
+  Copy moved out k part =
+      (m : T) × (e : Float × Float) × moved k m × has_ends m e
+      × (le e.0 part.1 ≡ true → le part.0 e.1 ≡ true → (u : T) × clips m part.0 part.1 u × Includes out u)
+
+  -- Each part has its copy in `out`, or it is one of those that are left.
+  abbrev pub CopiesSoFar : (moved : Float → T → Type 1) → (counts : List Float) → (parts : List (Float × Float))
+      → (counts_left : List Float) → (parts_left : List (Float × Float)) → List (ℕ × T) → Type 1
+  CopiesSoFar moved counts parts counts_left parts_left out =
+      (i : ℕ) (n : Float) (part : Float × Float) → HasAt counts i n → HasAt parts i part
+      → Copy moved out n part ⊎ ((j : ℕ) × HasAt counts_left j n × HasAt parts_left j part)
+
+  -- Each part that `wrapped` gives, with the count of its periods: `turns` for the first one, and one more for the second one
+  abbrev pub Copies : (moved : Float → T → Type 1) → (p lo hi : Float) → List (ℕ × T) → Type 1
+  Copies moved p lo hi out =
+      (k : Float) × (parts : List (Float × Float)) × TurnsOf (ParamDomain.Periodic p kv.domain.min) lo (Some k)
+      × Wrapped (ParamDomain.Periodic p kv.domain.min) lo hi (Some parts)
+      × ((i : ℕ) (n : Float) (part : Float × Float) → HasAt (k ∷ (k + one) ∷ []) i n → HasAt parts i part → Copy moved out n part)
+
   -- For a range that is not in the period: the whole domain, or what is from the place of the low end to that of the high end
-  abbrev pub Long : (p lo hi from to : Float) → List (ℕ × T) → Type 1
-  Long p lo hi from to out =
+  abbrev pub Long : (moved : Float → T → Type 1) → (p lo hi from to : Float) → List (ℕ × T) → Type 1
+  Long moved p lo hi from to out =
       Comes (Reads p from to) out
       × ( ((le p (hi - lo) ≡ true) × ((u : T) × Between kv.domain.min kv.domain.max u × Includes out u))
         ⊎ ((le p (hi - lo) ≡ false) × (on_one p lo hi from to ≡ true) × ((u : T) × Between from to u × Includes out u))
         ⊎ ((le p (hi - lo) ≡ false) × (on_one p lo hi from to ≡ false)
           × ((u : T) × Between from kv.domain.max u × Includes out u) × ((u : T) × Between kv.domain.min to u × Includes out u)) )
+      × (le p (hi - lo) ≡ false → Copies moved p lo hi out)
 
 -- The parts of the period that are left. A part with an end that is a NaN meets no range.
 abbrev pub PartsLeft : KnotVector → Float → List (Float × Float) → Type 0
 PartsLeft kv p parts = (i : ℕ) (part : Float × Float) → HasAt parts i part → IsPart kv.domain.min (kv.domain.min + p) part
 
 abbrev pub PartsOf : {T : Type 0} → (T → Float × Float → Type 0) → (T → Float → Float → T → Type 0) → (T → T → T → Type 0)
-    → (T → Float → Float → T → Type 1) → NurbsSurface → ParamAxis → T → Approach → Option (List (ℕ × T)) → Type 1
-PartsOf _ _ _ _ _ _ _ _ None = Unit {1}
-PartsOf {T} has_ends clips joined moves s axis t side (Some out) =
+    → (T → Float → Float → T → Type 1) → (Float → T → Float → T → Type 1) → NurbsSurface → ParamAxis → T → Approach → Option (List (ℕ × T)) → Type 1
+PartsOf _ _ _ _ _ _ _ _ _ None = Unit {1}
+PartsOf {T} has_ends clips joined moves copied s axis t side (Some out) =
     let kv = along s axis in
     let Whole = λ (u : T). PiecesOf has_ends clips kv.degree kv.knots kv.domain u side (some out) in
     ((period_of s axis ≡ None) × Whole t)
@@ -97,7 +125,7 @@ PartsOf {T} has_ends clips joined moves s axis t side (Some out) =
         ⊎ ((eq e.0 e.1 ≡ true) × (eq (home s axis e.0 side).0 e.0 ≡ false) × ((u : T) × moves t e.0 (home s axis e.0 side).0 u × Whole u))
         ⊎ ((eq e.0 e.1 ≡ false) × ((in_place s axis e.0 e.1 ≡ true) ⊎ (is_out p kv.domain.min e.0 e.1 ≡ false)) × Whole t)
         ⊎ ((eq e.0 e.1 ≡ false) × (in_place s axis e.0 e.1 ≡ false) × (is_out p kv.domain.min e.0 e.1 ≡ true) × Near s axis e.0
-          × Long has_ends clips joined (moves t e.0) kv side p e.0 e.1 (home s axis e.0 side).0 (home s axis e.1 side).0 out) ))
+          × Long has_ends clips joined (moves t e.0) kv side (copied p t) p e.0 e.1 (home s axis e.0 side).0 (home s axis e.1 side).0 out) ))
 
 -- What the constructors give: the period is the rounded length of the domain, and it is finite and above 0.
 abbrev pub IsPeriod : KnotVector → Option Float → Type 0
