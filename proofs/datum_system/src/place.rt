@@ -1,0 +1,436 @@
+//! Exact places: `crates/scx-algo/src/geom/datum_system/place.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. A sum of [`Expansion`]s has no end to its exponents in Rust; here
+//! each function asks for terms from 2^-100000 to 2^100000, which each caller has by far.
+
+use core::num::MaybeNan;
+
+use expansion::Expansion;
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const DIRECTION_ROUNDING: Real = MaybeNan::new(2.0 * f64::EPSILON);
+
+const LEAST: Real = MaybeNan::new(f64::from_bits(1));
+
+#[derive(Clone, Drop)]
+pub(crate) struct Way([Expansion; 3]);
+
+impl Way {
+    // The three fields, exactly.
+    #[total]
+    pub(crate) fn of(v: Vec3) -> Self
+        requires { specs.FiniteV v }
+        ensures { specs.exact3 result ≡ specs.of_vector v }
+        ensures range { specs.Sized3 1100 result }
+    {
+        Self(v.to_array().map(Expansion::of))
+    }
+
+    // The dot product, exactly.
+    #[total]
+    fn dot(&self, other: &Self) -> Expansion
+        requires { specs.Wide3 self.now × specs.Wide3 other.now }
+        ensures { specs.exactly result ≡ specs.dot3 (specs.exact3 self.now) (specs.exact3 other.now) }
+        ensures range { (m n : specs.ℕ) → specs.Sized3 m self.now → specs.Sized3 n other.now → specs.Sized (m + n + 5) result }
+    {
+        let [x, y, z] = &self.0;
+        let [a, b, c] = &other.0;
+        x.mul(a).add(&y.mul(b)).add(&z.mul(c))
+    }
+
+    // The cross product, exactly.
+    #[total]
+    pub(crate) fn cross(&self, other: &Self) -> Self
+        requires { specs.Wide3 self.now × specs.Wide3 other.now }
+        ensures { specs.exact3 result ≡ specs.cross3 (specs.exact3 self.now) (specs.exact3 other.now) }
+        ensures range { (m n : specs.ℕ) → specs.Sized3 m self.now → specs.Sized3 n other.now → specs.Sized3 (m + n + 3) result }
+    {
+        let [x, y, z] = &self.0;
+        let [a, b, c] = &other.0;
+        Self([
+            y.mul(c).sub(&z.mul(b)),
+            z.mul(a).sub(&x.mul(c)),
+            x.mul(b).sub(&y.mul(a)),
+        ])
+    }
+
+    // Each part times the number, exactly.
+    #[total]
+    fn scaled(&self, by: &Expansion) -> Self
+        requires { specs.Wide3 self.now × specs.Wide by.now }
+        ensures { specs.exact3 result ≡ specs.scaled3 (specs.exact3 self.now) (specs.exactly by.now) }
+        ensures range { (m n : specs.ℕ) → specs.Sized3 m self.now → specs.Sized n by.now → specs.Sized3 (m + n + 1) result }
+    {
+        Self([0, 1, 2].map(|i| self.part(i).mul(by)))
+    }
+
+    // The difference, exactly.
+    #[total]
+    fn sub(&self, other: &Self) -> Self
+        requires { specs.Wide3 self.now × specs.Wide3 other.now }
+        ensures { specs.exact3 result ≡ specs.minus3 (specs.exact3 self.now) (specs.exact3 other.now) }
+        ensures range { (n : specs.ℕ) → specs.Sized3 n self.now → specs.Sized3 n other.now → specs.Sized3 (n + 2) result }
+    {
+        Self([0, 1, 2].map(|i| self.part(i).sub(other.part(i))))
+    }
+
+    // self (other · other) - other (self · other), exactly.
+    #[total]
+    pub(crate) fn square_to(&self, other: &Self) -> Self
+        requires { specs.Roomy3 self.now × specs.Roomy3 other.now }
+        ensures { specs.exact3 result ≡ specs.square_to3 (specs.exact3 self.now) (specs.exact3 other.now) }
+        ensures range { (m n : specs.ℕ) → specs.Sized3 m self.now → specs.Sized3 n other.now → specs.Sized3 (m + 2 * n + 8) result }
+    {
+        self.scaled(&other.dot(other))
+            .sub(&other.scaled(&self.dot(other)))
+    }
+
+    // Each field is the one rounding of `Expansion::quotient`; 0 for a zero divisor.
+    #[total]
+    fn over(&self, by: &Expansion) -> Vec3
+        requires { specs.Vast3 self.now × specs.Vast by.now }
+        ensures { specs.IsOver self.now by.now result }
+    {
+        Vec3::from_array([0, 1, 2].map(|i| self.part(i).quotient(by)))
+    }
+
+    // |x| + |y| + |z|, exactly.
+    #[total]
+    fn size(&self) -> Expansion
+        requires { specs.Wide3 self.now }
+        ensures { specs.exactly result ≡ specs.size3 (specs.exact3 self.now) }
+        ensures range { (n : specs.ℕ) → 1100 ≤ n → specs.Sized3 n self.now → specs.Sized (n + 6) result }
+    {
+        let zero = Expansion::of(0.0);
+        self.0.iter().fold(zero, |sum, x| sum.add(&magnitude(x)))
+    }
+
+    // The unit direction of the way over its size; a way of length 0 has none.
+    #[total]
+    pub(crate) fn unit(&self) -> Option<UnitVec3>
+        requires { specs.Wide3 self.now }
+        ensures { specs.IsUnitOf self.now result }
+        ensures zero { specs.exact3 self.now ≡ specs.none3 → result ≡ None }
+        ensures finite_fields { (u : _) → result ≡ Some u → specs.FiniteV u.field-0 }
+    {
+        let (_, unit) = self.over(&self.size()).length_and_unit()?;
+        Some(unit)
+    }
+
+    // The size times the length in floats of the way over its size.
+    #[total]
+    pub(crate) fn length(&self) -> Expansion
+        requires { specs.Wide3 self.now }
+        ensures { specs.IsLengthOf self.now result }
+        ensures zero { specs.exact3 self.now ≡ specs.none3 → specs.exactly result ≡ specs.𝟘 }
+        ensures range { (n : specs.ℕ) → 1100 ≤ n → specs.Sized3 n self.now → specs.Sized (n + 1107) result }
+    {
+        let size = self.size();
+        // between 1/√3 and 1, or 0
+        size.mul(&finite_or_zero(self.over(&size).length()))
+    }
+
+    // |self · v| over the length.
+    #[total]
+    pub(crate) fn cosine(&self, v: UnitVec3) -> Share
+        requires { specs.Roomy3 self.now × specs.FiniteV v.field-0 }
+        ensures { specs.IsCosineOf self.now v result }
+        ensures range { (n : specs.ℕ) → 1100 ≤ n → specs.Sized3 n self.now → specs.SizedShare (n + 1107) result }
+    {
+        Share {
+            part: magnitude(&self.dot(&Self::of(*v))),
+            whole: self.length(),
+        }
+    }
+
+    // The length of self × v over the length.
+    #[total]
+    pub(crate) fn sine(&self, v: UnitVec3) -> Share
+        requires { specs.Roomy3 self.now × specs.FiniteV v.field-0 }
+        ensures { specs.IsSineOf self.now v result }
+        ensures range { (n : specs.ℕ) → 1100 ≤ n → specs.Sized3 n self.now → specs.SizedShare (n + 2210) result }
+    {
+        Share {
+            part: self.cross(&Self::of(*v)).length(),
+            whole: self.length(),
+        }
+    }
+
+    // The part with this number.
+    #[total]
+    fn part(&self, i: usize) -> &Expansion
+        requires { i < 3 }
+        ensures { result.now ≡ specs.part_at self.now i }
+    {
+        &self.0[i]
+    }
+}
+
+// The size, exactly.
+#[total]
+fn magnitude(x: &Expansion) -> Expansion
+    requires { specs.Formed x.now }
+    ensures { specs.exactly result ≡ specs.abs (specs.exactly x.now) }
+    ensures range { (n : specs.ℕ) → specs.Sized n x.now → specs.Sized n result }
+{
+    if x.sign() < 0 { x.neg() } else { x.clone() }
+}
+
+// a > b, exactly.
+#[total]
+pub(crate) fn exceeds(a: &Expansion, b: &Expansion) -> bool
+    requires { specs.Wide a.now × specs.Wide b.now }
+    ensures { result ≡ true ↔ specs.Below (specs.exactly b.now) (specs.exactly a.now) }
+{
+    a.sub(b).sign() > 0
+}
+
+// Rust has `Expansion::of` here. `Expansion::quotient` promises a value near the quotient only for
+// parts that are not much larger than their sum, and `Expansion` does not promise this for its sums.
+// Thus the length is not proved finite.
+#[total]
+fn finite_or_zero(x: Real) -> Expansion
+    ensures { specs.exactly result ≡ specs.value_or_zero x }
+    ensures range { specs.Sized 1100 result }
+{
+    if x.is_finite() { Expansion::of(x) } else { Expansion::of(0.0) }
+}
+
+#[derive(Drop)]
+pub(crate) struct Share {
+    part: Expansion,
+    whole: Expansion,
+}
+
+impl Share {
+    // part > whole · bound, exactly.
+    #[total]
+    pub(crate) fn exceeds(&self, bound: Real) -> bool
+        requires { specs.FitsShare self.now × specs.IsFinite bound }
+        ensures { result ≡ true ↔ specs.IsOverBound self.now bound }
+    {
+        exceeds(&self.part, &self.whole.mul(&Expansion::of(bound)))
+    }
+
+    // part · extent ≤ whole · linear, exactly.
+    #[total]
+    pub(crate) fn is_within(&self, linear: &Expansion, extent: &Expansion) -> bool
+        requires { specs.FitsShare self.now × specs.Roomy linear.now × specs.Roomy extent.now }
+        ensures { result ≡ true ↔ specs.IsWithin self.now linear.now extent.now }
+    {
+        !exceeds(&self.part.mul(extent), &self.whole.mul(linear))
+    }
+}
+
+#[derive(Drop)]
+pub(crate) struct Offset {
+    way: Way,
+    over: Expansion,
+}
+
+impl Offset {
+    // Each field is the one rounding of `Expansion::quotient`.
+    #[total]
+    pub(crate) fn converted(&self) -> Vec3
+        requires { specs.FitsOffset self.now }
+        ensures { specs.IsOver self.now.way self.now.over result }
+    {
+        self.way.over(&self.over)
+    }
+
+    // The length of the way > |over| · linear.
+    #[total]
+    pub(crate) fn is_past(&self, linear: &Expansion) -> bool
+        requires { specs.FitsOffset self.now × specs.Roomy linear.now }
+        ensures { specs.IsPast self.now linear.now result }
+    {
+        exceeds(&self.way.length(), &magnitude(&self.over).mul(linear))
+    }
+
+    // The unit direction of the way, turned round for a negative divisor.
+    #[total]
+    pub(crate) fn unit(&self) -> Option<UnitVec3>
+        requires { specs.FitsOffset self.now }
+        ensures { specs.IsUnitOfOffset self.now result }
+        ensures zero { specs.exact3 self.now.way ≡ specs.none3 → result ≡ None }
+        ensures finite_fields { (u : _) → result ≡ Some u → specs.FiniteV u.field-0 }
+    {
+        let unit = self.way.unit()?;
+        Some(if self.over.sign() < 0 { -unit } else { unit })
+    }
+}
+
+#[derive(Clone, Drop)]
+pub(crate) struct Place {
+    from: Way,
+    over: Expansion,
+}
+
+impl Place {
+    // (point - base) / 1, exactly.
+    #[total]
+    pub(crate) fn seen(point: Point3, base: Point3) -> Self
+        requires { specs.FiniteP point × specs.FiniteP base }
+        ensures { specs.exact3 result.from ≡ specs.gap3 point base }
+        ensures over { specs.exactly result.over ≡ specs.𝟙 }
+        ensures range { specs.SizedPlace 1100 result }
+    {
+        let (p, b) = (point.to_vec(), base.to_vec());
+        Self {
+            from: Way([
+                Expansion::difference(p.x, b.x),
+                Expansion::difference(p.y, b.y),
+                Expansion::difference(p.z, b.z),
+            ]),
+            over: Expansion::of(1.0),
+        }
+    }
+
+    // (from + base · over) / over: the sum is exact, and each field has one rounding.
+    #[total]
+    pub(crate) fn in_world(&self, base: Point3) -> Point3
+        requires { specs.FitsPlace self.now × specs.FiniteP base }
+        ensures { specs.IsInWorld self.now base result }
+    {
+        let whole = Way::of(base.to_vec()).scaled(&self.over);
+        let sum = Way([0, 1, 2].map(|i| self.from.part(i).add(whole.part(i))));
+        sum.over(&self.over).to_point()
+    }
+
+    // self.from · other.over - other.from · self.over, exactly.
+    #[total]
+    pub(crate) fn way_from(&self, other: &Self) -> Way
+        requires { specs.FitsPlace self.now × specs.FitsPlace other.now }
+        ensures { specs.exact3 result ≡ specs.way_from (specs.exactly_at self.now) (specs.exactly_at other.now) }
+        ensures range { (m n : specs.ℕ) → specs.SizedPlace m self.now → specs.SizedPlace n other.now → specs.Sized3 (m + n + 3) result }
+    {
+        self.from
+            .scaled(&other.over)
+            .sub(&other.from.scaled(&self.over))
+    }
+
+    // The same way, over both divisors, exactly.
+    #[total]
+    pub(crate) fn from(&self, other: &Self) -> Offset
+        requires { specs.FitsPlace self.now × specs.FitsPlace other.now }
+        ensures { specs.exact3 result.way ≡ specs.way_from (specs.exactly_at self.now) (specs.exactly_at other.now) }
+        ensures over { specs.exactly result.over ≡ specs.times (specs.exactly self.now.over) (specs.exactly other.now.over) }
+        ensures range { (m n : specs.ℕ) → specs.SizedPlace m self.now → specs.SizedPlace n other.now → specs.SizedOffset (m + n + 3) result }
+    {
+        Offset {
+            way: self.way_from(other),
+            over: self.over.mul(&other.over),
+        }
+    }
+
+    // The crossing of a line and a plane, exactly; `None` exactly for way · normal = 0.
+    #[total]
+    pub(crate) fn crossing(&self, way: &Way, at: &Self, normal: &Way) -> Option<Self>
+        requires { specs.FitsPlace self.now × specs.Fits3 way.now × specs.FitsPlace at.now × specs.Fits3 normal.now }
+        ensures {
+            specs.IsCrossing (specs.exactly_at self.now) (specs.exact3 way.now) (specs.exactly_at at.now)
+              (specs.exact3 normal.now) result
+        }
+        ensures range {
+            (s w a n : specs.ℕ) → specs.SizedPlace s self.now → specs.Sized3 w way.now → specs.SizedPlace a at.now
+            → specs.Sized3 n normal.now → (p : _) → result ≡ Some p → specs.SizedPlace (s + w + a + n + 11) p
+        }
+    {
+        let rate = way.dot(normal);
+        if rate.sign() == 0 {
+            return None;
+        }
+        let own = at.over.mul(&rate);
+        let run = way.scaled(&at.way_from(self).dot(normal));
+        Some(Self {
+            from: Way([0, 1, 2].map(|i| self.from.part(i).mul(&own).add(run.part(i)))),
+            over: self.over.mul(&own),
+        })
+    }
+
+    // The crossing with the plane through `at` that is square to the way.
+    #[total]
+    pub(crate) fn foot(&self, way: &Way, at: &Self) -> Option<Self>
+        requires { specs.FitsPlace self.now × specs.Fits3 way.now × specs.FitsPlace at.now }
+        ensures {
+            specs.IsCrossing (specs.exactly_at self.now) (specs.exact3 way.now) (specs.exactly_at at.now)
+              (specs.exact3 way.now) result
+        }
+        ensures range {
+            (s w a : specs.ℕ) → specs.SizedPlace s self.now → specs.Sized3 w way.now → specs.SizedPlace a at.now
+            → (p : _) → result ≡ Some p → specs.SizedPlace (s + w + a + w + 11) p
+        }
+    {
+        self.crossing(way, at, way)
+    }
+
+    // The part of the way from `on` that is square to `way`, exactly.
+    #[total]
+    pub(crate) fn off(&self, on: &Self, way: &Way) -> Offset
+        requires { specs.FitsPlace self.now × specs.FitsPlace on.now × specs.Fits3 way.now }
+        ensures {
+            specs.exact3 result.way
+            ≡ specs.square_to3 (specs.way_from (specs.exactly_at self.now) (specs.exactly_at on.now)) (specs.exact3 way.now)
+        }
+        ensures over {
+            specs.exactly result.over
+            ≡ specs.times (specs.times (specs.exactly self.now.over) (specs.exactly on.now.over))
+                (specs.dot3 (specs.exact3 way.now) (specs.exact3 way.now))
+        }
+        ensures range {
+            (s o w : specs.ℕ) → specs.SizedPlace s self.now → specs.SizedPlace o on.now → specs.Sized3 w way.now
+            → specs.SizedOffset (s + o + 2 * w + 11) result
+        }
+    {
+        Offset {
+            way: self.way_from(on).square_to(way),
+            over: self.over.mul(&on.over).mul(&way.dot(way)),
+        }
+    }
+
+    // The length of the way from `other`.
+    #[total]
+    pub(crate) fn apart(&self, other: &Self) -> Expansion
+        requires { specs.FitsPlace self.now × specs.FitsPlace other.now }
+        ensures { specs.IsApart self.now other.now result }
+        ensures range { (n : specs.ℕ) → 1100 ≤ n → specs.SizedPlace n self.now → specs.SizedPlace n other.now → specs.Sized (2 * n + 1110) result }
+    {
+        self.way_from(other).length()
+    }
+
+    // Exactly: |over| · linear is less than the sum of |way_i| (size_i · 2^-51 + 2^-1074), for
+    // each field that is not 0, 1 or -1.
+    #[total]
+    pub(crate) fn is_lost(
+        &self,
+        at: &Self,
+        direction: UnitVec3,
+        is_normal: bool,
+        linear: &Expansion,
+    ) -> bool
+        requires {
+            specs.FitsPlace self.now × specs.FitsPlace at.now × specs.FiniteV direction.field-0 × specs.Fits linear.now
+        }
+        ensures {
+            result ≡ true ↔ specs.IsLost (specs.exactly_at self.now) (specs.exactly_at at.now) direction.field-0 is_normal
+              (specs.exactly linear.now)
+        }
+    {
+        let Offset { way, over } = self.from(at);
+        let mut off = Expansion::of(0.0);
+        for (way, d) in way.0.iter().zip(direction.to_array()) {
+            if d != 0.0 && d.abs() != 1.0 {
+                // multiplied exactly: in `f64` the product of a small part may be 0
+                let part = Expansion::of(if is_normal { d.abs() } else { 1.0 });
+                let by = part.mul(&Expansion::of(DIRECTION_ROUNDING));
+                off = off.add(&magnitude(way).mul(&by.add(&Expansion::of(LEAST))));
+            }
+        }
+        exceeds(&off, &magnitude(&over).mul(linear))
+    }
+}
+
+pub(crate) const TILT_ROUNDING: Real = MaybeNan::new(2.0 * (2.0 * f64::EPSILON));
