@@ -188,7 +188,9 @@ UNIT = Unit(
         "`InsertionCache::build`: the new cache is true again (`Sound`). The caller must know that the old cache is true. An empty cache is true",
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
         "`refine_kept`, `refine_kept_observing`: a limit for the rounding error in the test of the angle. `specs/RefineAngles.antt` gives the cause"
-        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` gives the angle for exact numbers",
+        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` and `specs/RefineReal.antt` give the angle for exact numbers",
+        "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
+        " They are the triangles with a new point, and the triangles of the first region that did not change",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
         "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is not at the place of an end of that side. The proof says that it is on the line and not past an end",
         "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
