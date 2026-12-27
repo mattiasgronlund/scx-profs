@@ -37,7 +37,10 @@ remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`
 
 Base for the `fmath` parts: `main` at the tag `slow-2`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
 `fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
-The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `interval` and `triangle` now.
+The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `triangle` now.
+
+After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
+with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
 
 ## Differences between doc comments and code
 
