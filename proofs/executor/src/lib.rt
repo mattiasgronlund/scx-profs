@@ -2,13 +2,14 @@
 //!
 //! The types and the functions follow the Rust file line by line.
 
+#![never_panics]
 #![targets("x86_64-linux")]
 
 ghost { from native.List use get_elem? };
 
 mod tickets;
 
-pub use tickets::{Ticket, Tickets};
+pub use tickets::{Log, Logs, Ticket, Tickets};
 
 use core::num::NonZeroUsize;
 use std::cell::{HasKey, Seen};
@@ -22,7 +23,9 @@ pub trait Executor: Sync {
 pub struct Serial;
 
 impl Executor for Serial {
-    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync))
+        panics_only_if { Unit {0} }
+    {
         Self::each(n, &mut &*f);
     }
 }
@@ -66,7 +69,9 @@ impl Scoped {
 }
 
 impl Executor for Scoped {
-    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync))
+        panics_only_if { Unit {0} }
+    {
         self.run(n, &f);
     }
 }
@@ -82,8 +87,8 @@ impl Scoped {
             Serial::each(n, &mut &*f);
             return;
         }
-        let next = Tickets::new();
-        Self::share(threads, n, &next, &|i, _ticket: Ticket|
+        let (next, logs) = Tickets::new(n, threads);
+        Self::share(threads, n, &next, logs, &|i, _ticket: Ticket|
             requires { F-Fn.pre f.now i }
             panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
         {
@@ -92,42 +97,64 @@ impl Scoped {
     }
 
     /// The threads of `Scoped::scope`. Each call of `f` takes a ticket, and no two tickets are the same. Thus
-    /// two calls cannot have the same `i`, unless the counter goes all the way round.
-    fn share<F: Fn(usize, Ticket) + Sync>(threads: usize, n: usize, next: &Tickets, f: &F)
-        requires {
-            (i : ℕ) (ticket : _) → i < n → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
-              F-Fn.pre f.now (i, ticket)
-        }
+    /// two calls cannot have the same `i`, unless the counter goes all the way round. It does not go round if
+    /// `n + threads <= 2^64`: a worker stops after its first ticket that is not an item.
+    fn share<F: Fn(usize, Ticket) + Sync>(threads: usize, n: usize, next: &Tickets, logs: Logs, f: &F)
+        requires { (i : ℕ) (ticket : _) → i < n → specs.IsFor next.now i ticket → F-Fn.pre f.now (i, ticket) }
+        requires counter { (next.now.items ≡ n) × (next.now.lanes ≡ threads) × 0 < threads }
+        requires logs { logs ≡ record { name = next.now.name; given = 0 } }
         panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
     {
-        let work = ||
+        let work = |log: Log|
             requires {
-                (i : ℕ) (ticket : _) → i < n.now → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
-                  F-Fn.pre f.now (i, ticket)
+                (i : ℕ) (ticket : _) → i < n.now → specs.IsFor next.now i ticket → F-Fn.pre f.now (i, ticket)
             }
+            requires counter { next.now.items ≡ n.now }
+            requires log { (log.name ≡ next.now.name) × log.lane < next.now.lanes × (log.turns ≡ specs.number 0) }
             panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
         {
+            let mut log = log;
             loop {
-                let (i, ticket) = next.next();
+                let (i, ticket, longer) = next.next(log);
                 if i >= n {
                     break;
                 }
                 f(i, ticket);
+                log = longer;
             }
         };
         std::thread::scope(|s|
             requires {
-                (i : ℕ) (ticket : _) → i < work.now.n.now → ticket.name ≡ work.now.next.now →
-                  i ≡ ticket.turn % 2 ^ usize_bits → F-Fn.pre work.now.f.now (i, ticket)
+                (i : ℕ) (ticket : _) → i < work.now.n.now → specs.IsFor work.now.next.now i ticket →
+                  F-Fn.pre work.now.f.now (i, ticket)
             }
+            requires counter {
+                (work.now.next.now.items ≡ work.now.n.now) × (work.now.next.now.lanes ≡ threads.now) × 0 < threads.now
+            }
+            requires logs { logs ≡ record { name = work.now.next.now.name; given = 0 } }
             panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
         {
+            let (log, mut spare) = logs.give();
             for _ in 1..threads {
-                if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                let (log, rest) = spare.give();
+                spare = rest;
+                if std::thread::Builder::new().spawn_scoped(s, move ||
+                    requires {
+                        (i : ℕ) (ticket : _) → i < work.n.now → specs.IsFor work.next.now i ticket →
+                          F-Fn.pre work.f.now (i, ticket)
+                    }
+                    requires counter { work.next.now.items ≡ work.n.now }
+                    requires log {
+                        (log.name ≡ work.next.now.name) × log.lane < work.next.now.lanes × (log.turns ≡ specs.number 0)
+                    }
+                    panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+                {
+                    work(log)
+                }).is_err() {
                     break;
                 }
             }
-            work();
+            work(log);
         });
     }
 }
@@ -144,6 +171,7 @@ impl Runner<'_> {
     /// `executor.scope(n, f)`. Each item is called, and each call is complete at the return.
     fn scope<F: Fn(usize) + Unconditional + Drop + Sync>(&self, n: usize, f: &F)
         ensures { specs.calls_all self.now → (i : ℕ) → i < n → F-Fn.post f.now i tt }
+        panics_only_if { Unit {0} }
     {
         match self {
             Runner::Known(_) => Serial::each(n, &mut &*f),
@@ -163,6 +191,7 @@ pub fn map<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
 ) -> Option<Vec<T>>
     requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
     ensures { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
+    panics_only_if { Unit {0} }
 {
     map_on(Runner::Any(executor), n, f)
 }
@@ -176,10 +205,12 @@ fn map_on<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
     requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
     ensures gives { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
     ensures complete { specs.calls_all executor → result ≡ None → ⊥ }
+    panics_only_if { Unit {0} }
 {
     let slots: Slots<'_, T, F> = Slots { f: &f, all: (0..n).map(|i| Slot::new(i, &f)).collect() };
     executor.scope(n, &|i|
         ensures { (slot : _) → get_elem? slots.now.all i ≡ Some slot → slot.cell.first.filled.1.new.1 ≡ true }
+        panics_only_if { Unit {0} }
     {
         if let Some(slot) = slots.get(i) {
             slot.set(slots.call(i)).ok();
@@ -228,6 +259,7 @@ impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
     fn call(&self, i: usize) -> T
         requires { i < length self.now.all }
         ensures { F-Fn.post self.now.f.now i result }
+        panics_only_if { Unit {0} }
     {
         (self.f)(i)
     }
@@ -287,12 +319,14 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     fn set(&self, value: T) -> Result<(), T>
         requires { F-Gives.gives self.now.cell.first.f.now self.now.cell.first.index value }
         ensures { self.now.cell.first.filled.1.new.1 ≡ true }
+        panics_only_if { Unit {0} }
     {
         self.cell.with(|held|
             requires { F-Gives.gives held.old.f.now held.old.index value }
             ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
             ensures flags { held.new.filled ≡ held.old.filled }
             ensures filled { held.old.filled.1.new.1 ≡ true }
+            panics_only_if { Unit {0} }
         {
             if held.value.is_some() {
                 return Err(value);
@@ -309,12 +343,14 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     fn into_inner(self) -> Option<T>
         ensures right { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
         ensures filled { self.cell.first.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
+        panics_only_if { Unit {0} }
     {
         self.cell.with(|held|
             ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
             ensures flags { held.new.filled ≡ held.old.filled }
             ensures right { (it : T) → result ≡ Some it → F-Gives.gives held.old.f.now held.old.index it }
             ensures filled { held.old.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
+            panics_only_if { Unit {0} }
         {
             let value = held.value.take();
             if value.is_none() {

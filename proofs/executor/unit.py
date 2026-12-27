@@ -27,11 +27,11 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] mod tickets;'
-        " pub use tickets::{Ticket, Tickets}; use core::num::NonZeroUsize; use std::cell::HasKey;"
+        "lib": '#![never_panics] #![targets("x86_64-linux")] mod tickets;'
+        " pub use tickets::{Log, Logs, Ticket, Tickets}; use core::num::NonZeroUsize; use std::cell::{HasKey, Seen};"
         " use std::sync::KeyedMutex; impl Serial {} impl Scoped {} impl Scoped {}",
         "tickets": "use std::marker::Owns; use std::sync::atomic::{AtomicUsize, Ordering};"
-        " impl Ticket {} impl Tickets {}",
+        " impl Ticket {} impl Logs {} impl Tickets {}",
     },
     structs={("lib", n): "executor" for n in ("Serial", "Scoped")},
     traits={("lib", "Executor"): ("executor", ("scope",), ())},
@@ -60,7 +60,8 @@ UNIT = Unit(
     ),
     not_proved=(
         "`Scoped::scope`: each item is called at least one time",
-        "`Scoped::scope`: the counter does not go all the way round, thus no item is called again",
+        "`Scoped::scope`: no item is called again if `n + min(workers, n) > 2^64` (this is false: the counter goes"
+        " all the way round)",
         "`Scoped::scope`: all calls are complete at the return, and the function ends",
         "`map`: the result is not `None` for `Serial` and `Scoped` (for `Serial`, `map_on` promises it, but `map` does not:"
         " it takes a `&dyn Executor`)",
