@@ -9,6 +9,8 @@ UNIT = Unit(
         "extent3d": "crates/scx-num/src/extent3d.rs",
         "extent2d": "crates/scx-num/src/extent2d.rs",
         "math": "crates/scx-num/src/math.rs",
+        "tol": "crates/scx-num/src/tol.rs",
+        "domain": "crates/scx-num/src/domain.rs",
     },
     rattle={"lib": "proofs/extents/src/lib.rt"},
     functions={
@@ -35,6 +37,8 @@ UNIT = Unit(
         ("lib", "Extent3d::max_distance_squared"): "extent3d",
         ("lib", "Extent3d::min_distance_squared"): "extent3d",
         ("lib", "Extent3d::expanded"): "extent3d",
+        ("lib", "Extent3d::expanded_relative"): "extent3d",
+        ("lib", "<Extent3d as ScaledZero>::scaled_zero"): "tol",
         ("lib", "Extent3d::corners"): "extent3d",
         ("lib", "Extent3d::x_length"): "extent3d",
         ("lib", "Extent3d::y_length"): "extent3d",
@@ -105,7 +109,10 @@ UNIT = Unit(
         ("lib", "Extent2d::contains_point_dist"): "extent2d",
         ("lib", "Extent2d::evaluate"): "extent2d",
         ("lib", "Extent2d::expanded"): "extent2d",
+        ("lib", "Extent2d::expanded_relative"): "extent2d",
         ("lib", "Extent2d::expanded_vec"): "extent2d",
+        ("lib", "Extent2d::contains_periodic_point"): "extent2d",
+        ("lib", "<Extent2d as ScaledZero>::scaled_zero"): "extent2d",
         ("lib", "Extent2d::from_extent3d"): "extent2d",
         ("lib", "Extent2d::hull"): "extent2d",
         ("lib", "Extent2d::intersect"): "extent2d",
@@ -152,6 +159,12 @@ UNIT = Unit(
             **{n: "crate::vector2d" for n in ("Point2", "Vec2")},
             "sqrt": "crate::vector3d",
         },
+        "tol": {"Extent3d": "crate::extent3d"},
+        "domain": {
+            "Extent2d": "crate::extent2d",
+            "Extent3d": "crate::extent3d",
+            "Point3": "crate::math",
+        },
     },
     known={
         "extent3d": {
@@ -162,15 +175,29 @@ UNIT = Unit(
         "extent2d": {
             **{n: "crate::tol" for n in ("ScaledZero", "scaled_zero")},
         },
+        "tol": {
+            **{n: "crate::math" for n in ("EFF_ZERO", "EFF_ZERO_PARAM", "EFF_ZERO_RAD", "EFF_ZERO_SQ", "EFF_ZERO_SQRT", "Vec3")},
+            **{n: "crate::units" for n in ("Accuracy", "Length", "ParamTol", "Resolution", "coincident")},
+            "Extent1d": "crate::extent1d",
+            "Vec2": "crate::vector2d",
+            "gamma": "crate::certified",
+        },
+        "domain": {
+            "EPS_REL": "crate::consts",
+            "Extent1d": "crate::extent1d",
+            "Ivl": "crate::interval",
+            "Point2": "crate::vector2d",
+        },
     },
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
-        " use errors::{Invalid, NumError, Result}; use ranges::{Extent1d, FloatTests, Hull1d};"
-        " use vectors::{Axis, Point2, Point3, Vec3, sqrt}; use interval::{Ivl, norm3_upper};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; const HALF: Real = 0.5;"
-        " const INFINITY: Real = MaybeNan::new(f64::INFINITY);"
-        " impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
+        " use errors::{Invalid, NumError, NumFailure, Result}; use interval::{Ivl, norm3_upper};"
+        " use ranges::{ Clamp, Extent1d, ExtentPointType, FloatTests, Hull1d, Reach, ScaledZero, UvDomain, are_same,"
+        " are_same_to_tol, is_zero_to_tol, scaled_zero, };"
+        " use vectors::{Axis, Point2, Point3, Vec2, Vec3, sqrt};"
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
+        " impl LineHit {} impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
     },
     structs={
         ("lib", "SphereBound"): "extent3d",
@@ -185,10 +212,18 @@ UNIT = Unit(
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
         ("lib", "<Hull2d as FromIterator<Point2>>"): ("extent2d", ()),
         ("lib", "<Extent2d as From<Extent3d>>"): ("extent2d", ()),
+        ("lib", "<Extent2d as ScaledZero>"): ("extent2d", ()),
+        ("lib", "<Extent3d as ScaledZero>"): ("tol", ()),
     },
     # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
     rattle_only={
         ("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }",
+        ("lib", "Largest"): "trait Largest: Copy { fn max_dimension(self) -> f64; }",
+        ("lib", "<Point2 as Largest>"): "impl Largest for Point2 { fn max_dimension(self) -> f64"
+        " { if self.x.abs() > self.y.abs() { self.x.abs() } else { self.y.abs() } } }",
+        ("lib", "Working"): "trait Working { fn working(&self, u: Clamp, v: Clamp) -> Extent2d; }",
+        ("lib", "<UvDomain as Working>"): "impl Working for UvDomain { fn working(&self, u: Clamp, v: Clamp) -> Extent2d"
+        " { Extent2d::from_intervals(self.u.working(u), self.v.working(v)) } }",
         ("lib", "Neighbour"): "trait Neighbour: Copy { fn next_down(self) -> Self; }",
         ("lib", "<f64 as Neighbour>"): "impl Neighbour for f64"
         " { fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
@@ -196,12 +231,8 @@ UNIT = Unit(
     left_out={
         "extent3d": (
             "fn Extent3d::cone_bound_to",
-            "fn Extent3d::expanded_relative",
         ),
         "extent2d": (
-            "<Extent2d as ScaledZero>",
-            "fn Extent2d::contains_periodic_point",
-            "fn Extent2d::expanded_relative",
         ),
         "math": (
             "<ArcRefusal as core::fmt::Display>",
@@ -219,6 +250,13 @@ UNIT = Unit(
             "extent2d",
             "`v * r` stands for `r * v`, because `vectors` has no `f64 * Vec2`. Rust computes `v.x * r` in the two",
         ),
+    },
+    helpers={
+        ("lib", "const TWO"): "`Reach::covering` uses it for `2.0`",
+        ("lib", "const HALF"): "no function uses it",
+        ("lib", "trait Covering"): "it stands for `Reach::covering`, because `Reach` is a type of `ranges`",
+        ("lib", "impl for <Reach as Covering>"): "it stands for `Reach::covering`, because `Reach` is a type of `ranges`",
+        ("lib", "fn <Reach as Covering>::covering"): "it is `Reach::covering`. `TWO` stands for `2.0`, and the closure has its types and its contract",
     },
     closures={
         ("lib", "Extent2d::centred_within"): ("positive = |v: Vec2| -> bool",),
@@ -252,6 +290,7 @@ UNIT = Unit(
         "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
         "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",
+        "`Reach::covering`: that the reach holds the whole box from each origin is not proved. The contract gives the formula",
         "`Extent2d::centred_within`: that the box fits inside `limit` is false for a limit so much smaller than the size that the factor is below the smallest normal number. `specs/Planar.antt` has the formula",
         "`Extent2d::contains_point_dist`: that the second result is the distance is false: an axis that is outside by not more than `tol` does not count, and the squares can underflow and overflow",
         "`Extent2d::inversion` and `point_map_to_domain`: that the result has the normalised coordinates is false for a side shorter than 1e-6, where the coordinate is 1, and for a side whose length overflows",
