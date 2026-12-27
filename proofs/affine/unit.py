@@ -11,6 +11,7 @@ FRAME = (
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
 REST = (
     "reflection", "into_plane_frame", "inverse", "uniform_scaling", "apply_line", "apply_axis", "pivot_displacement",
+    "axis_lengths", "keeps_sizes", "plane_motion", "rigid_plane_axes", "rigid_plane_through",
 )
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
 
@@ -93,10 +94,11 @@ UNIT = Unit(
             "struct Frame2",
         ),
     },
-    different={("lib", "Affine::is_regular"): ("math", "`src.iter().flatten().fold(..)` is one fold in another here")},
+    different={("lib", "Affine::is_regular"): ("math", "`src.iter().flatten().fold(..)` is one fold in another here"),
+               ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`")},
     complete=("frame",),
     not_proved=(
-        "`math`: the functions of `Affine` that are not in the crate yet",
+        "`math`: `Affine::recentred_pair`, `Affine::transformed_box` and `Affine::finite_box`",
         "`Affine::is_regular`: only its formula is proved here, not yet that `Yes` and `No` are true",
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",

@@ -12,7 +12,7 @@ pub mod certified;
 
 use certified::{Bounded, Verdict, gamma};
 use errors::{ErrorKind, Invalid, NumError};
-use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+use vectors::{FloatTests, Point3, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
 
@@ -37,11 +37,17 @@ const ONE: Real = 1.0;
 
 const TWO: Real = 2.0;
 
+const SIXTEEN: Real = 16.0;
+
 const UNITS: Real = 256.0;
 
 const LEAST_ENTRY: Real = 1e-100;
 
 const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+const TURN_ROUNDINGS: Real = MaybeNan::new(4.0 * f64::EPSILON);
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 
@@ -305,6 +311,14 @@ impl Affine {
     }
 
     #[total]
+    pub fn axis_lengths(&self) -> [Real; 3]
+        ensures formula { result ≡ specs.lengths_of self.now }
+    {
+        self.axes
+            .map(|a| (a.x * a.x + a.y * a.y + a.z * a.z).sqrt())
+    }
+
+    #[total]
     pub fn is_regular(&self, ratio: Real) -> Verdict
         // The verdict of the formulas, for the entries times one power of two.
         ensures formula { specs.Regular self.now ratio result }
@@ -418,6 +432,123 @@ impl Affine {
             && a.dot(b).abs() < axis_tol
             && b.dot(c).abs() < axis_tol
             && c.dot(a).abs() < axis_tol
+    }
+
+    pub fn keeps_sizes(&self) -> bool
+        ensures formula { result ≡ specs.keeps_sizes self.now }
+    {
+        let entries = |v: &Vec3| [v.x, v.y, v.z];
+        let along = |v: &Vec3| entries(v).iter().filter(|&&x| x != 0.0).count() == 1;
+        let close = SIXTEEN * EPSILON;
+        let similar = self.axes.iter().enumerate().all(|(i, p)| {
+            self.axes.iter().skip(i + 1).all(|q| {
+                let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
+                (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
+            })
+        });
+        if !similar {
+            return false;
+        }
+        if self.axes.iter().all(along) {
+            let one = |x: Real| x == 0.0 || x.abs() == 1.0;
+            return self.axes.iter().all(|v| entries(v).into_iter().all(one));
+        }
+        let mean = self.axes.iter().map(|v| v.length()).fold(ZERO, |sum: Real, v| sum + v) / 3.0;
+        (mean - 1.0).abs() <= TURN_ROUNDINGS
+    }
+
+    #[total]
+    pub fn plane_motion(
+        &self,
+        origin: Point3,
+        x: Vec3,
+        y: Vec3,
+        tol: Real,
+        identity_tol: Real,
+    ) -> Option<([[Real; 2]; 2], Vec2)>
+        ensures formula { result ≡ specs.plane_motion self.now origin x y tol identity_tol }
+    {
+        let near_identity = || {
+            let id = Self::IDENTITY;
+            self.axes
+                .into_iter()
+                .chain([self.shift])
+                .zip(id.axes.into_iter().chain([id.shift]))
+                .all(|(a, b)| {
+                    let d = a - b;
+                    d.x.abs() < identity_tol && d.y.abs() < identity_tol && d.z.abs() < identity_tol
+                })
+        };
+        if !(tol.is_finite()
+            && tol > 0.0
+            && identity_tol.is_finite()
+            && identity_tol > 0.0
+            && origin.is_finite()
+            && x.is_finite()
+            && y.is_finite()
+            && self.is_finite())
+            || near_identity()
+        {
+            return None;
+        }
+        let n = x.cross(y);
+        if (self.apply_vec(n) - n).length() > tol {
+            return None;
+        }
+        let (rx, ry) = (self.apply_vec(x), self.apply_vec(y));
+        let shift = self.apply(origin) - origin;
+        let a = [[rx.dot(x), ry.dot(x)], [rx.dot(y), ry.dot(y)]];
+        let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+        let b = Vec2::new(shift.dot(x), shift.dot(y));
+        ((det - 1.0).abs() < tol && b.x.is_finite() && b.y.is_finite()).then_some((a, b))
+    }
+
+    #[total]
+    pub fn rigid_plane_axes(&self, u: Vec3, v: Vec3) -> errors::Result<[Vec3; 2]>
+        // The images, or the turned pair with the lengths before the move; or the reason of the first test that fails.
+        ensures formula { specs.MovesAxes self.now u v result }
+    {
+        let (a, b) = (u.length(), v.length());
+        if !(u.is_finite()
+            && v.is_finite()
+            && a > 0.0
+            && b > 0.0
+            && (a * b).is_finite()
+            && self.is_finite())
+        {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::PlaneAxesOrMotion));
+        }
+        let (mu, mv) = (self.apply_vec(u), self.apply_vec(v));
+        if !(mu.is_finite() && mv.is_finite()) {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::Overflows));
+        }
+        if u.dot(v).abs() > gamma(3) * a * b {
+            return Ok([mu, mv]);
+        }
+        mv.normalized()
+            .ok_or(NumError::invalid_input(OP_MAPS, Invalid::ZeroLength))?;
+        let [x, y, _] = mu.make_unit_ortho_vectors(Some(mv))?;
+        Ok([x * a, y * b])
+    }
+
+    #[total]
+    pub fn rigid_plane_through(
+        &self,
+        origin: Point3,
+        u: Point3,
+        v: Point3,
+    ) -> errors::Result<(Point3, [Vec3; 2])>
+        ensures formula { specs.MovesPlane self.now origin u v result }
+    {
+        let axes = self.rigid_plane_axes(u - origin, v - origin)?;
+        let origin = self.apply(origin);
+        if !origin.is_finite() {
+            return Err(NumError::invalid_input(
+                OP_MAPS,
+                Invalid::NotFinite,
+            ));
+        }
+        Ok((origin, axes))
     }
 
     #[total]
