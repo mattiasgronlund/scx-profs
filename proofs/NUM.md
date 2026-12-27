@@ -47,7 +47,8 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 |---|---|---|
 | `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
 | `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
-| `num-dense3` | `08a894d3` | #899, its second step (the scale of the columns) |
+| `num-dense4` | in work | #899 landed on 2026-12-27 without the scale of the columns, so `num-dense3` is obsolete but for `unit_scale`. The base is `algo-land901` (`2c0e8acb`) |
+| `num-ordered2` | in work | #899 (`ordered_solve`), the same base. `Affine::axis_lengths` comes after these two |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
