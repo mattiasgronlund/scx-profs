@@ -1,0 +1,246 @@
+-- The functions with a cosine, a sine or an angle, and the walk along a path.
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit
+from RattleIeee.Convert use of_int
+from Rattle.core.specs.Numbers.F64.Methods use binary64
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.affine.types use Frame
+from Rattle.datum.types use DatumError, Line, Tolerances
+from Rattle.datum.specs.Formulas use Answer, along, checked, extent, frame, next, no_vector, normal, tilt_within, unit_or_no_direction
+from Rattle.fmath_angle.specs use Within465
+from Rattle.geom.specs use finite_point, order_of
+from Rattle.vectors.specs use
+    IsCos, IsSin, cross, direction, dot, gap, half, has_direction, length, minus, moved, one, plus, reversed, rotated, unit_or_z, zero
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌<◌, ◌≤◌
+from native.List use length as count
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, map, [], ◌∷◌, ◌++◌
+from std.Logic use Lift
+from std.Path use ◌≡◌
+
+-- ---- `plane_at_angle`
+
+-- `w` is `v` turned about `d`, for a cosine and a sine within 465 / 1000 of a last place.
+abbrev pub Turned : Vec3 Float → Float → Vec3 Float → Vec3 Float → Type 0
+Turned d angle v w = (c : Float) × (s : Float) × IsCos angle c × IsSin angle s × (w ≡ rotated v (unit_or_z d) c s)
+
+-- The normal, then the x axis, turned with the origin `o`.
+abbrev pub TurnedX : Frame → Line → Float → Point3 Float → UnitVec3 → Answer Frame → Type 0
+TurnedX p axis angle o n result =
+    (x : Vec3 Float) × Turned (along axis) angle p.x.field-0 x
+    × (result ≡ next (unit_or_no_direction x) λ x. frame o n x)
+
+abbrev pub TurnedFrame : Frame → Line → Float → Answer Frame → Type 0
+TurnedFrame p axis angle result =
+    (o : Vec3 Float) × Turned (along axis) angle (gap p.origin axis.origin) o
+    × (n : Vec3 Float) × Turned (along axis) angle (normal p) n
+    × elim (unit_or_no_direction n) [
+        | Ok n ↦ TurnedX p axis angle (moved axis.origin o) n result
+        | Err e ↦ result ≡ Err e
+      ]
+
+-- `NotFinite` exactly for an angle or an origin of the axis that is not finite.
+abbrev pub PlaneAtAngle : Frame → Line → Float → Answer Frame → Type 0
+PlaneAtAngle p axis angle result =
+    elim (finite angle && finite_point axis.origin) [
+      | true ↦ TurnedFrame p axis angle result
+      | false ↦ result ≡ Err DatumError.NotFinite
+    ]
+
+-- ---- `path_directions`
+
+-- A parameter with the unit direction there.
+abbrev pub Read : Type 0
+Read = Float × UnitVec3
+
+-- A call of `direction_at`: the parameter and the answer.
+abbrev pub Called : Type 0
+Called = Float × Option (Vec3 Float)
+
+-- What the function keeps of a call: nothing for no answer or for a vector without a direction.
+abbrev pub read_of : Called → Option Read
+read_of (s, None) = None
+read_of (s, Some v) = cond (has_direction v) (Some (s, record { field-0 = direction v })) None
+
+abbrev pub if_some : {A : Type 0} → Option A → List A → List A
+if_some None rest = rest
+if_some (Some a) rest = a ∷ rest
+
+abbrev pub reads_of : List Called → List Read
+reads_of [] = []
+reads_of (c ∷ rest) = if_some (read_of c) (reads_of rest)
+
+abbrev pub sixteenth : ℕ → Float
+sixteenth k = of_int binary64 (pos k) / of_int binary64 (pos 16)
+
+abbrev pub parameters_from : ℕ → ℕ → List Float
+parameters_from nothing k = []
+parameters_from (suc n) k = sixteenth k ∷ parameters_from n (suc k)
+
+-- 0/16, 1/16, ..., 16/16.
+abbrev pub even_parameters : List Float
+even_parameters = parameters_from 17 0
+
+abbrev pub narrowest : Float
+narrowest = lit 4517329193108106637
+
+-- Whether the step from `a` to `b` is read again at its middle after `n` calls.
+abbrev pub asks : ℕ → Read → Read → Type 0
+asks n a b = (n < 256) × (lt narrowest (b.0 - a.0) ≡ true)
+
+abbrev pub middle : Read → Read → Float
+middle a b = half * (a.0 + b.0)
+
+-- A right angle or more on a side of the middle.
+abbrev pub is_sharp : Read → Read → Read → Bool
+is_sharp a m b = le (dot a.1.field-0 m.1.field-0) zero || le (dot m.1.field-0 b.1.field-0) zero
+
+abbrev pub first_direction : List Read → List UnitVec3
+first_direction [] = []
+first_direction (r ∷ _) = r.1 ∷ []
+
+abbrev pub stretches : List Read → List (Read × Read)
+stretches [] = []
+stretches (a ∷ []) = []
+stretches (a ∷ b ∷ rest) = (a, b) ∷ stretches (b ∷ rest)
+
+-- From `from`, after `n` calls, with the reads `ahead` (the next one first) and then the stretches `later`: these calls
+-- come next, and these directions are kept.
+pub data Walk : ℕ → Read → List Read → List (Read × Read) → List Called → List UnitVec3 → Type 0 where
+  ends : (n : ℕ) (from : Read) → Walk n from [] [] [] []
+  starts : (n : ℕ) (from a b : Read) (later : List (Read × Read)) (calls : List Called) (kept : List UnitVec3)
+      → Walk n a (b ∷ []) later calls kept → Walk n from [] ((a, b) ∷ later) calls kept
+  steps : (n : ℕ) (from to : Read) (ahead : List Read) (later : List (Read × Read)) (calls : List Called) (kept : List UnitVec3)
+      → (asks n from to → ⊥) → Walk n to ahead later calls kept → Walk n from (to ∷ ahead) later calls (to.1 ∷ kept)
+  blind : (n : ℕ) (from to : Read) (ahead : List Read) (later : List (Read × Read)) (answer : Option (Vec3 Float))
+      (calls : List Called) (kept : List UnitVec3)
+      → asks n from to → read_of (middle from to, answer) ≡ None → Walk (suc n) to ahead later calls kept
+      → Walk n from (to ∷ ahead) later ((middle from to, answer) ∷ calls) (to.1 ∷ kept)
+  bends : (n : ℕ) (from to m : Read) (ahead : List Read) (later : List (Read × Read)) (answer : Option (Vec3 Float))
+      (calls : List Called) (kept : List UnitVec3)
+      → asks n from to → read_of (middle from to, answer) ≡ Some m → is_sharp from m to ≡ true
+      → Walk (suc n) from (m ∷ to ∷ ahead) later calls kept
+      → Walk n from (to ∷ ahead) later ((middle from to, answer) ∷ calls) kept
+  passes : (n : ℕ) (from to m : Read) (ahead : List Read) (later : List (Read × Read)) (answer : Option (Vec3 Float))
+      (calls : List Called) (kept : List UnitVec3)
+      → asks n from to → read_of (middle from to, answer) ≡ Some m → is_sharp from m to ≡ false
+      → Walk (suc n) to ahead later calls kept
+      → Walk n from (to ∷ ahead) later ((middle from to, answer) ∷ calls) (m.1 ∷ to.1 ∷ kept)
+
+-- These calls, in this order, lead from the state `f` of the closure to the state `g`.
+abbrev pub Calls {ℓ} : {F : Type 0} → (F → Float → Option (Vec3 Float) → F → Type ℓ) → F → List Called → F → Type ℓ
+Calls post f [] g = Lift {0, ℓ} (f ≡ g)
+Calls {F = F} post f (c ∷ rest) g = (h : F) × post f c.0 c.1 h × Calls post h rest g
+
+-- The first 17 calls are at the even parameters, and the other calls are the middles of the walk. The result has the first
+-- direction, then the directions that the walk keeps. There are at most 256 calls.
+abbrev pub PathOf : List Called → List UnitVec3 → Type 0
+PathOf calls result =
+    (even later : List Called) × (kept : List UnitVec3) × (calls ≡ even ++ later) × (map (λ c. c.0) even ≡ even_parameters)
+    × ((from : Read) → Walk 17 from [] (stretches (reads_of even)) later kept)
+    × (result ≡ first_direction (reads_of even) ++ kept)
+    × (count calls ≤ 256)
+
+-- ---- `plane_along_path`
+
+-- The turn between two neighbours: the cross product and the dot product.
+abbrev pub Turn : Type 0
+Turn = Vec3 Float × Float
+
+abbrev pub turns_of : List UnitVec3 → List Turn
+turns_of [] = []
+turns_of (a ∷ []) = []
+turns_of (a ∷ b ∷ rest) = (cross a.field-0 b.field-0, dot a.field-0 b.field-0) ∷ turns_of (b ∷ rest)
+
+-- `new` replaces `best` unless `best` is above it: of equal ones the last one stays.
+abbrev pub is_above : Ordering → Bool
+is_above Ordering.Greater = true
+is_above _ = false
+
+abbrev pub widest_from : Vec3 Float → List Turn → Vec3 Float
+widest_from best [] = best
+widest_from best (t ∷ rest) = widest_from (cond (is_above (order_of (length best) (length t.0))) best t.0) rest
+
+-- The longest cross product, and the zero vector for no turns.
+abbrev pub widest : List Turn → Vec3 Float
+widest [] = no_vector
+widest (t ∷ rest) = widest_from t.0 rest
+
+-- The sum of the cross products, each one the same way round as `w`.
+abbrev pub spanned_from : Vec3 Float → Vec3 Float → List Turn → Vec3 Float
+spanned_from w s [] = s
+spanned_from w s (t ∷ rest) = spanned_from w (cond (lt (dot t.0 w) zero) (minus s t.0) (plus s t.0)) rest
+
+abbrev pub spanned : List Turn → Vec3 Float
+spanned turns = spanned_from (widest turns) no_vector turns
+
+-- The unit tangent and the axis of the turns.
+abbrev pub path_axis : Point3 Float → Vec3 Float → List UnitVec3 → Tolerances → Answer (UnitVec3 × UnitVec3)
+path_axis o tangent directions tol =
+    checked (o ∷ []) (tangent ∷ [])
+      (next (unit_or_no_direction tangent) λ t.
+        cond (tilt_within (length (spanned (turns_of directions))) (extent (o ∷ []) tol) tol) (Err DatumError.NoDirection)
+          (next (unit_or_no_direction (spanned (turns_of directions))) λ a. Ok (t, a)))
+
+-- `r` is `atan2(y, x)` within 465 / 1000 of a last place.
+abbrev pub IsAtan2 : Float → Float → Float → Type 0
+IsAtan2 y x r = Within465 (elementary.atan2 y x) r
+
+-- The angle of each turn about the axis.
+abbrev pub Angles : Vec3 Float → List Turn → List Float → Type 0
+Angles axis [] [] = Unit {0}
+Angles axis (t ∷ turns) (a ∷ angles) = IsAtan2 (dot t.0 axis) t.1 a × Angles axis turns angles
+Angles axis _ _ = ⊥
+
+abbrev pub minus_zero : Float
+minus_zero = lit 9223372036854775808
+
+abbrev pub total_from : Float → List Float → Float
+total_from s [] = s
+total_from s (a ∷ rest) = total_from (s + a) rest
+
+-- The first angle that is a turn over the extent, else 1.
+abbrev pub first_bend : List Float → Float → Tolerances → Float
+first_bend [] ext tol = one
+first_bend (a ∷ rest) ext tol = cond (tilt_within a ext tol) (first_bend rest ext tol) a
+
+abbrev pub sense_of : List Float → Float → Tolerances → Float
+sense_of angles ext tol =
+    cond (tilt_within (total_from minus_zero angles) ext tol) (first_bend angles ext tol) (total_from minus_zero angles)
+
+abbrev pub up_of : Vec3 Float → Float → Vec3 Float
+up_of axis sense = cond (lt sense zero) (reversed axis) axis
+
+-- The cosines of the walls that are near the normal, either way.
+abbrev pub near_walls : Vec3 Float → List (Vec3 Float) → List Float
+near_walls n [] = []
+near_walls n (w ∷ rest) =
+    cond (has_direction w && le half (abs (dot (direction w) n))) (dot (direction w) n ∷ near_walls n rest) (near_walls n rest)
+
+abbrev pub nearest_wall_from : Float → List Float → Float
+nearest_wall_from best [] = best
+nearest_wall_from best (c ∷ rest) = nearest_wall_from (cond (is_above (order_of (abs best) (abs c))) best c) rest
+
+abbrev pub facing : Vec3 Float → List Float → Vec3 Float
+facing n [] = n
+facing n (c ∷ rest) = cond (lt (nearest_wall_from c rest) zero) (reversed n) n
+
+-- The frame after the angles are known.
+abbrev pub along_path : Point3 Float → List (Vec3 Float) → Float → Tolerances → UnitVec3 → Vec3 Float → Answer Frame
+along_path o walls ext tol tangent up =
+    cond (tilt_within (length (cross tangent.field-0 up)) ext tol) (Err DatumError.LineSquareToPlane)
+      (next (unit_or_no_direction (cross tangent.field-0 up)) λ n.
+        next (unit_or_no_direction (facing n.field-0 (near_walls n.field-0 walls))) λ n. frame o n tangent)
+
+abbrev pub PlaneAlongPath : Point3 Float → Vec3 Float → List (Vec3 Float) → List UnitVec3 → Tolerances → Answer Frame → Type 0
+PlaneAlongPath o tangent walls directions tol result =
+    elim (path_axis o tangent directions tol) [
+      | Err e ↦ result ≡ Err e
+      | Ok found ↦ (angles : List Float) × Angles found.1.field-0 (turns_of directions) angles
+          × (result ≡ along_path o walls (extent (o ∷ []) tol) tol found.0
+              (up_of found.1.field-0 (sense_of angles (extent (o ∷ []) tol) tol)))
+    ]

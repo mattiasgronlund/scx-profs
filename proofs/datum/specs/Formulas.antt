@@ -1,0 +1,370 @@
+-- The answer of each function of `datum.rs` as a formula of its arguments: the float operations and the tests in the order
+-- of the code. The first test that fails gives the error.
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.affine.specs use axes_error, makes_frame, unit_x, x_toward
+from Rattle.affine.types use Frame, FrameError
+from Rattle.datum.types use DatumError, Line, Tolerances, units-Length as Length, units-Resolution as Resolution, units-SmallTopoType as SmallTopoType
+from Rattle.errors.types use ErrorKind
+from Rattle.geom.specs use cramer, finite_point, given, line_distance, to_point, to_vec, two_lines, unit_of
+from Rattle.vectors.specs use
+    cross, direction, dot, gap, half, has_direction, has_unit, is_finite, length, midpoint, minus, moved, one, plus, reversed, scaled, third,
+    triple_product, unit, unit_or_z, unit_z, zero
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from Prim.Native.Nat use ℕ, suc
+from RattleIntegers.Integer use pos
+from RattleIeee.Convert use of_int
+from RattleFloats.Ieee use binary64
+from native.Bool use ltb
+from native.List use length as count
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- ---- Errors
+
+abbrev pub Answer : Type 0 → Type 0
+Answer T = Result T DatumError
+
+-- The next step, only after a step that gives a value.
+abbrev pub next : {A B : Type 0} → Answer A → (A → Answer B) → Answer B
+next (Ok a) f = f a
+next (Err e) _ = Err e
+
+-- The value, or this error.
+abbrev pub or_error : {A : Type 0} → DatumError → Option A → Answer A
+or_error _ (Some a) = Ok a
+or_error e None = Err e
+
+-- `Unsupported` for a length that cannot be certified, else `Refused`.
+abbrev pub kind_of : DatumError → ErrorKind
+kind_of (DatumError.LengthBelowFloor _ _) = ErrorKind.Unsupported
+kind_of (DatumError.LengthNotEnclosed _) = ErrorKind.Unsupported
+kind_of DatumError.ArcLengthNotSolved = ErrorKind.Unsupported
+kind_of _ = ErrorKind.Refused
+
+-- ---- `units.rs` and `tol.rs`
+
+abbrev pub times : Float → Float → Float
+times a b = a * b
+
+abbrev pub thousand : Float
+thousand = lit 4652007308841189376
+
+abbrev pub is_small_type : SmallTopoType → Bool
+is_small_type SmallTopoType.SmallSize = true
+is_small_type SmallTopoType.ForceSmallSize = true
+is_small_type _ = false
+
+abbrev pub topology_zone : Resolution → SmallTopoType → Length
+topology_zone r t = cond (is_small_type t) (record { field-0 = r.field-0.field-0 * thousand }) r.field-0
+
+abbrev pub of_model : Resolution → Length → Tolerances
+of_model r size = record { linear = topology_zone r SmallTopoType.NormalSize; reach = size }
+
+-- ---- Tests
+
+abbrev pub linear_of : Tolerances → Float
+linear_of tol = tol.linear.field-0
+
+abbrev pub finite_points : List (Point3 Float) → Bool
+finite_points [] = true
+finite_points (p ∷ rest) = finite_point p && finite_points rest
+
+abbrev pub finite_vectors : List (Vec3 Float) → Bool
+finite_vectors [] = true
+finite_vectors (v ∷ rest) = is_finite v && finite_vectors rest
+
+abbrev pub all_numbers : List (Point3 Float) → List (Vec3 Float) → Bool
+all_numbers ps vs = finite_points ps && finite_vectors vs
+
+-- The answer after `check_finite`.
+abbrev pub checked : {A : Type 0} → List (Point3 Float) → List (Vec3 Float) → Answer A → Answer A
+checked ps vs answer = cond (all_numbers ps vs) answer (Err DatumError.NotFinite)
+
+-- The box of the points: its low corner and its high corner.
+abbrev pub grown : Point3 Float × Point3 Float → Point3 Float → Point3 Float × Point3 Float
+grown box p =
+    (record { x = least box.0.x p.x; y = least box.0.y p.y; z = least box.0.z p.z },
+     record { x = greatest box.1.x p.x; y = greatest box.1.y p.y; z = greatest box.1.z p.z })
+
+abbrev pub box_from : Point3 Float × Point3 Float → List (Point3 Float) → Point3 Float × Point3 Float
+box_from box [] = box
+box_from box (p ∷ rest) = box_from (grown box p) rest
+
+-- The diagonal of the box, and 0 for no points.
+abbrev pub diagonal : List (Point3 Float) → Float
+diagonal [] = zero
+diagonal (p ∷ rest) = length (gap (box_from (p, p) rest).1 (box_from (p, p) rest).0)
+
+abbrev pub extent : List (Point3 Float) → Tolerances → Float
+extent points tol = greatest (diagonal points) (linear_of tol) + tol.reach.field-0
+
+abbrev pub tilt_within : Float → Float → Tolerances → Bool
+tilt_within sine ext tol = le (abs sine * ext) (linear_of tol)
+
+abbrev pub parallel : Vec3 Float → Vec3 Float → Float → Tolerances → Bool
+parallel u v ext tol = tilt_within (length (cross u v)) ext tol
+
+-- ---- Directions and frames
+
+abbrev pub unit_or_no_direction : Vec3 Float → Answer UnitVec3
+unit_or_no_direction v = cond (has_direction v) (Ok (record { field-0 = direction v })) (Err DatumError.NoDirection)
+
+abbrev pub line_new : Point3 Float → Vec3 Float → Answer Line
+line_new o v = checked (o ∷ []) (v ∷ []) (next (unit_or_no_direction v) λ d. Ok (record { origin = o; direction = d }))
+
+-- The frame of `Frame::new` for a normal and a hint for the x axis.
+abbrev pub frame_toward : Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
+frame_toward o n hint =
+    cond (makes_frame o n hint)
+        (Ok (record { origin = o; x = record { field-0 = x_toward n hint }; z = record { field-0 = unit n } }))
+        (Err DatumError.NoDirection)
+
+abbrev pub frame : Point3 Float → UnitVec3 → UnitVec3 → Answer Frame
+frame o n x = frame_toward o n.field-0 x.field-0
+
+abbrev pub moved_or_error : Frame → Point3 Float → Option FrameError → Answer Frame
+moved_or_error base o None = Ok (record { origin = o; x = base.x; z = base.z })
+moved_or_error _ _ (Some _) = Err DatumError.NotFinite
+
+-- The axes stay as they are. `NotFinite` for each error of `Frame::from_axes`.
+abbrev pub moved_to : Frame → Point3 Float → Answer Frame
+moved_to base o = moved_or_error base o (axes_error o base.x.field-0 base.z.field-0)
+
+abbrev pub plane_from_axes : Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
+plane_from_axes o x y =
+    checked (o ∷ []) (x ∷ y ∷ [])
+      (next (unit_or_no_direction x) λ x. next (unit_or_no_direction (cross x.field-0 y)) λ n. frame o n x)
+
+-- The second axis of `make_unit_ortho_vectors(None)`.
+abbrev pub second_axis : Vec3 Float → Vec3 Float
+second_axis n = unit_or_z (cross (third (unit n)) (unit n))
+
+abbrev pub own_axes : Point3 Float → UnitVec3 → Answer Frame
+own_axes o n = cond (has_unit n.field-0) (frame o n (record { field-0 = second_axis n.field-0 })) (Err DatumError.NoDirection)
+
+abbrev pub plane_from_normal : Point3 Float → Vec3 Float → Answer Frame
+plane_from_normal o n = checked (o ∷ []) (n ∷ []) (next (unit_or_no_direction n) (own_axes o))
+
+abbrev pub level : Float
+level = lit 4606281698874543309
+
+abbrev pub sketch_hint : Vec3 Float → Vec3 Float
+sketch_hint n = cond (lt level (abs n.z)) unit_x (cross unit_z n)
+
+abbrev pub sketch_plane : Point3 Float → Vec3 Float → Answer Frame
+sketch_plane o n =
+    checked (o ∷ []) (n ∷ [])
+      (cond (has_unit n) (frame_toward o (unit n) (sketch_hint (unit n))) (Err DatumError.NoDirection))
+
+abbrev pub squared_to : Vec3 Float → Vec3 Float → Vec3 Float
+squared_to n x = minus x (scaled n (dot n x))
+
+abbrev pub plane_new : Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
+plane_new o n x =
+    checked (o ∷ []) (n ∷ x ∷ [])
+      (next (unit_or_no_direction n) λ n. next (unit_or_no_direction (squared_to n.field-0 x)) λ x. frame o n x)
+
+-- ---- Lines and planes that meet
+
+abbrev pub off_line : Point3 Float → Vec3 Float → Point3 Float → Answer Float
+off_line o v p = next (or_error DatumError.NoDirection (line_distance o v p)) λ r. Ok r.0
+
+abbrev pub line_through_points : Point3 Float → Point3 Float → Tolerances → Answer Line
+line_through_points a b tol =
+    checked (a ∷ b ∷ []) []
+      (cond (le (length (gap a b)) (linear_of tol)) (Err DatumError.CoincidentPoints)
+        (next (unit_or_no_direction (gap b a)) λ d. Ok (record { origin = a; direction = d })))
+
+abbrev pub normal : Frame → Vec3 Float
+normal f = f.z.field-0
+
+abbrev pub plane_of : Frame → Point3 Float × Vec3 Float
+plane_of f = (f.origin, f.z.field-0)
+
+abbrev pub determinant : List (Point3 Float × Vec3 Float) → Float
+determinant (a ∷ b ∷ c ∷ []) = triple_product a.1 b.1 c.1
+determinant _ = zero
+
+-- `None` for a determinant that is 0 or not finite, and for a point that is not finite.
+abbrev pub three_plane_point : List (Point3 Float × Vec3 Float) → Option (Point3 Float)
+three_plane_point planes =
+    cond (eq (determinant planes) zero || not (finite (determinant planes))) None (cramer planes (determinant planes))
+
+abbrev pub planes_meet : Frame → Frame → Tolerances → Answer Line
+planes_meet a b tol =
+    cond (parallel (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (Err DatumError.ParallelPlanes)
+      (next (unit_or_no_direction (cross (normal a) (normal b))) λ d.
+        next (or_error DatumError.ParallelPlanes
+            (three_plane_point (plane_of a ∷ plane_of b ∷ (midpoint a.origin b.origin, d.field-0) ∷ [])))
+          λ o. Ok (record { origin = o; direction = d }))
+
+abbrev pub two_parallel : Frame → Frame → Frame → Float → Tolerances → Bool
+two_parallel a b c ext tol =
+    parallel (normal a) (normal b) ext tol || parallel (normal a) (normal c) ext tol || parallel (normal b) (normal c) ext tol
+
+abbrev pub extent3 : Frame → Frame → Frame → Tolerances → Float
+extent3 a b c tol = extent (a.origin ∷ b.origin ∷ c.origin ∷ []) tol
+
+abbrev pub three_planes : Frame → Frame → Frame → Tolerances → Answer (Point3 Float)
+three_planes a b c tol =
+    cond (two_parallel a b c (extent3 a b c tol) tol) (Err DatumError.ParallelPlanes)
+      (next (planes_meet a b tol) λ l.
+        cond (tilt_within (dot l.direction.field-0 (normal c)) (extent3 a b c tol) tol) (Err DatumError.ParallelLines)
+          (or_error DatumError.ParallelLines (three_plane_point (plane_of a ∷ plane_of b ∷ plane_of c ∷ []))))
+
+-- The point of a line at the parameter `t`.
+abbrev pub at_parameter : Line → Float → Point3 Float
+at_parameter l t = moved l.origin (scaled l.direction.field-0 t)
+
+abbrev pub line_meets_plane : Line → Frame → Tolerances → Answer (Point3 Float)
+line_meets_plane l p tol =
+    checked (l.origin ∷ []) []
+      (cond
+        (tilt_within (dot l.direction.field-0 (normal p)) (extent (l.origin ∷ p.origin ∷ []) tol) tol
+          || eq (dot l.direction.field-0 (normal p)) zero)
+        (Err DatumError.LineParallelToPlane)
+        (Ok (at_parameter l (dot (gap p.origin l.origin) (normal p) / dot l.direction.field-0 (normal p)))))
+
+abbrev pub along : Line → Vec3 Float
+along l = l.direction.field-0
+
+abbrev pub lines_parallel : Line → Line → Tolerances → Bool
+lines_parallel a b tol = parallel (along a) (along b) (extent (a.origin ∷ b.origin ∷ []) tol) tol
+
+abbrev pub lines_closest : Line → Line → Tolerances → Answer (Point3 Float × Float)
+lines_closest a b tol =
+    checked (a.origin ∷ b.origin ∷ []) []
+      (cond (lines_parallel a b tol) (Err DatumError.ParallelLines)
+        (next (or_error DatumError.ParallelLines (two_lines a.origin (along a) b.origin (along b))) λ t.
+          Ok (midpoint (at_parameter a t.0) (at_parameter b t.1), length (gap (at_parameter a t.0) (at_parameter b t.1)))))
+
+-- The normal of the plane that holds two lines.
+abbrev pub common_normal : Line → Line → Tolerances → Answer (Vec3 Float)
+common_normal a b tol =
+    cond (lines_parallel a b tol)
+      (next (off_line a.origin (along a) b.origin) λ off.
+        cond (le off (linear_of tol)) (Err DatumError.CollinearPoints) (Ok (cross (along a) (gap b.origin a.origin))))
+      (next (lines_closest a b tol) λ r.
+        cond (lt (linear_of tol) r.1) (Err DatumError.NotCoplanar) (Ok (cross (along a) (along b))))
+
+abbrev pub plane_through_lines : Line → Line → Tolerances → Answer Frame
+plane_through_lines a b tol =
+    checked (a.origin ∷ b.origin ∷ []) []
+      (next (common_normal a b tol) λ n. next (unit_or_no_direction n) λ n. frame a.origin n a.direction)
+
+abbrev pub plane_through_points : Point3 Float → Point3 Float → Point3 Float → Tolerances → Answer Frame
+plane_through_points a b c tol =
+    checked (a ∷ b ∷ c ∷ []) []
+      (cond (le (length (gap a b)) (linear_of tol) || le (length (gap b c)) (linear_of tol) || le (length (gap a c)) (linear_of tol))
+        (Err DatumError.CoincidentPoints)
+        (next (off_line a (gap b a) c) λ off.
+          cond (le off (linear_of tol)) (Err DatumError.CollinearPoints)
+            (next (unit_or_no_direction (cross (gap b a) (gap c a))) λ n.
+              next (unit_or_no_direction (gap b a)) λ x. frame a n x)))
+
+abbrev pub plane_through_line_and_point : Line → Point3 Float → Tolerances → Answer Frame
+plane_through_line_and_point l p tol =
+    checked (l.origin ∷ p ∷ []) []
+      (next (off_line l.origin (along l) p) λ off.
+        cond (le off (linear_of tol)) (Err DatumError.PointOnAxis)
+          (next (unit_or_no_direction (cross (along l) (gap p l.origin))) λ n. frame l.origin n l.direction))
+
+abbrev pub minus_one : Float
+minus_one = neg one
+
+-- Half way along the normal of `a`.
+abbrev pub half_way : Frame → Frame → Point3 Float
+half_way a b = moved a.origin (scaled (normal a) (dot (gap b.origin a.origin) (normal a) * half))
+
+-- The sign of the dot product of the normals, -1 for 0 and for a NaN.
+abbrev pub side_of : Frame → Frame → Float
+side_of a b = cond (lt zero (dot (normal a) (normal b))) one minus_one
+
+abbrev pub midplane : Frame → Frame → Tolerances → Answer Frame
+midplane a b tol =
+    cond (parallel (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (moved_to a (half_way a b))
+      (next (planes_meet a b tol) λ l.
+        next (unit_or_no_direction (plus (normal a) (scaled (normal b) (side_of a b)))) λ n. frame l.origin n l.direction)
+
+abbrev pub plane_perpendicular_through_line : Frame → Line → Tolerances → Answer Frame
+plane_perpendicular_through_line p l tol =
+    checked (l.origin ∷ []) []
+      (cond (parallel (along l) (normal p) (extent (l.origin ∷ p.origin ∷ []) tol) tol) (Err DatumError.LineSquareToPlane)
+        (next (unit_or_no_direction (cross (along l) (normal p))) λ n. frame l.origin n l.direction))
+
+-- The foot of `p` on the line through the origin along the normal.
+abbrev pub foot : Frame → Point3 Float → Point3 Float
+foot base p = moved base.origin (scaled (normal base) (dot (gap p base.origin) (normal base)))
+
+abbrev pub plane_through_point : Frame → Point3 Float → Answer Frame
+plane_through_point base p = checked (p ∷ []) [] (moved_to base (foot base p))
+
+-- ---- `plane_onto_line`
+
+abbrev pub square_sin : Float
+square_sin = lit 4517329193108106637
+
+-- The part of the normal that is square to the line, the new origin, and the axis of the turn before it is made unit.
+abbrev pub flattened : Frame → Vec3 Float → Vec3 Float
+flattened base d = minus (normal base) (scaled d (dot d (normal base)))
+
+abbrev pub origin_onto : Frame → Point3 Float → UnitVec3 → Point3 Float
+origin_onto base at to =
+    record {
+        x = base.origin.x - to.field-0.x * dot to.field-0 (gap base.origin at);
+        y = base.origin.y - to.field-0.y * dot to.field-0 (gap base.origin at);
+        z = base.origin.z - to.field-0.z * dot to.field-0 (gap base.origin at);
+    }
+
+abbrev pub tilted : Vec3 Float → Float → Float → Vec3 Float → Vec3 Float
+tilted k s c v = plus (plus (scaled v c) (scaled (cross k v) s)) (scaled k (dot k v * (one - c)))
+
+abbrev pub tilted_onto : Frame → Point3 Float → UnitVec3 → Answer Frame
+tilted_onto base o to =
+    let k = cross (normal base) to.field-0 in
+    let turn = tilted (unit k) (length k) (dot (normal base) to.field-0) in
+    cond (has_unit k && lt zero (length k))
+      (next (unit_or_no_direction (turn (normal base))) λ n.
+        next (unit_or_no_direction (turn base.x.field-0)) λ x. frame o n x)
+      (moved_to base o)
+
+abbrev pub plane_onto_line : Frame → Point3 Float → UnitVec3 → Answer Frame
+plane_onto_line base at d =
+    checked (at ∷ []) []
+      (cond (le (length (flattened base d.field-0)) square_sin) (Err DatumError.LineSquareToPlane)
+        (next (unit_or_no_direction (flattened base d.field-0)) λ to. tilted_onto base (origin_onto base at to) to))
+
+-- ---- Points
+
+abbrev pub sum_from : Vec3 Float → List (Point3 Float) → Vec3 Float
+sum_from s [] = s
+sum_from s (p ∷ rest) = sum_from (plus s (to_vec p)) rest
+
+abbrev pub no_vector : Vec3 Float
+no_vector = record { x = zero; y = zero; z = zero }
+
+-- The sum times `1 / count`, for the float `count` of the number of points.
+abbrev pub mean : List (Point3 Float) → Float → Point3 Float
+mean points count = to_point (scaled (sum_from no_vector points) (one / count))
+
+-- The place and the distance of the nearest point: the first one with the least distance.
+abbrev pub nearer : ℕ × Float → Option (ℕ × Float) → Option (ℕ × Float)
+nearer new None = Some new
+nearer new (Some best) = cond (lt new.1 best.1) (Some new) (Some best)
+
+abbrev pub nearest_from : Point3 Float → ℕ → Option (ℕ × Float) → List (Point3 Float) → Option (ℕ × Float)
+nearest_from p i best [] = best
+nearest_from p i best (q ∷ rest) = nearest_from p (suc i) (nearer (i, length (gap q p)) best) rest
+
+abbrev pub nearest_point : List (Point3 Float) → Point3 Float → Answer (ℕ × Float)
+nearest_point [] p = Err DatumError.NoPoints
+nearest_point (q ∷ rest) p =
+    checked (q ∷ rest) [] (checked (p ∷ []) [] (or_error DatumError.NoPoints (nearest_from p 0 None (q ∷ rest))))
+
+abbrev pub centroid : List (Point3 Float) → Answer (Point3 Float)
+centroid points =
+    cond (ltb (count points) 2) (Err DatumError.TooFewPoints)
+      (checked points [] (Ok (mean points (of_int binary64 (pos (count points))))))
