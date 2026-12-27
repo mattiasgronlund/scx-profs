@@ -2,7 +2,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.bernstein.specs.ExactDeterminants use Means
 from Rattle.bernstein.specs.ExactProducts use Exact
-from Rattle.bernstein.specs.Extremes use smallest
+from Rattle.bernstein.specs.Extremes use largest, smallest
 from Rattle.bernstein.specs.Lemmas.ExactOperations use AllGood, Sized
 from Rattle.bernstein.specs.Lemmas.Meaning use bounded_proved_means, bounded_refuted_means
 from Rattle.bernstein.specs.Lemmas.Scales use inside_table
@@ -16,10 +16,10 @@ use Rattle.core.specs.Numbers.F64.Plain as Plain
 from RattleFloats.Ieee use Float, fin, inf, is_nan, lt, nan
 from RattleFloats.Proofs.Bounds use true_of_T
 from RattleFloats.Proofs.Compare use lt_iff
-from RattleFloats.Proofs.Real use rat_mono, rat_reflects, ◌<◌ as ◌<ᴿ◌
+from RattleFloats.Proofs.Real use rat-add, rat_mono, rat_reflects, ◌<◌ as ◌<ᴿ◌
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
 use RattleFloats.Solve.Real as SR
-from RattleFloats.Solve.Real use ◌✕◌
+from RattleFloats.Solve.Real use alike, ◌✕◌
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use ThisTarget, usize_bits
@@ -130,9 +130,84 @@ positive_exactly b A m sized all fe less x y in_x in_y =
     let above = floor_exactly b A m sized all fe x y in_x in_y in
     SR.lin (above & rat_strict _ _ less) (reify atom) unfold follows in tt
 
+-- ---- The same from above, with the greatest coefficient
+
+greatest_step : (m x : Float) → IsFinite m → IsFinite x
+    → IsFinite (Plain.greatest m x) × (val m Q.≤ val (Plain.greatest m x)) × (val x Q.≤ val (Plain.greatest m x))
+greatest_step m x fm fx = pick (lt x m || is_nan x) refl
+  where
+    number : (z : Float) → IsFinite z → is_nan z ≡ false
+    number (fin _ _ _) _ = refl
+    number (inf _) h = absurd h
+    number (nan _ _ _) h = absurd h
+
+    pick : (t : Bool) → (lt x m || is_nan x) ≡ t
+        → let r = cond t m x in IsFinite r × (val m Q.≤ val r) × (val x Q.≤ val r)
+    pick true less = (fm, lin tt (reify atom) unfold follows in tt,
+      ℚ_algebra.stable _ _ λ no. (lt_iff x m fx fm).0 (grind only (less, number x fx)) (total _ _ no))
+    pick false not_less = (fx,
+      ℚ_algebra.stable _ _ (λ no. grind only (not_less, true_of_T _ ((lt_iff x m fx fm).1 no))),
+      lin tt (reify atom) unfold follows in tt)
+
+greatest_fold : (c : List Float) (m : Float) → IsFinite m → ((k : ℕ) → k < length c → IsFinite (get_or c k nought))
+    → let r = foldl Plain.greatest m c in
+      IsFinite r × (val m Q.≤ val r) × ((k : ℕ) → k < length c → val (get_or c k nought) Q.≤ val r)
+greatest_fold [] m fm _ = (fm, lin tt (reify atom) unfold follows in tt, λ k inside. absurd (omega only (inside)))
+greatest_fold (x ∷ c) m fm all =
+    let (f, on_m, on_x) = greatest_step m x fm (all 0 (omega)) in
+    let (g, on, rest) = greatest_fold c (Plain.greatest m x) f (λ k inside. all (suc k) (omega only (inside))) in
+    (g, ≤_trans _ _ _ on_m on,
+      elim [ zero ↦ λ _. ≤_trans _ _ _ on_x on | suc k ↦ λ inside. rest k (omega only (inside)) ])
+
+first_greatest : (x : Float) → IsFinite x → Plain.greatest (inf true) x ≡ x
+first_greatest (fin _ _ _) _ = refl
+first_greatest (inf _) h = absurd h
+first_greatest (nan _ _ _) h = absurd h
+
+pub largest_over : (c : List Float) → ((k : ℕ) → k < length c → IsFinite (get_or c k nought))
+    → (k : ℕ) → k < length c → val (get_or c k nought) Q.≤ val (largest c)
+largest_over [] _ = λ k inside. absurd (omega only (inside))
+largest_over (x ∷ c) all =
+    let fx = all 0 (omega) in
+    let (_, on, rest) = greatest_fold c x fx (λ k inside. all (suc k) (omega only (inside))) in
+    subst (λ m. (k : ℕ) → k < length (x ∷ c) → val (get_or (x ∷ c) k nought) Q.≤ val (foldl Plain.greatest m c)) (sym (first_greatest x fx))
+      (elim [ zero ↦ λ _. on | suc k ↦ λ inside. rest k (omega only (inside)) ])
+
+value_below : (n : ℕ) (t a : ℝ) (f : ℕ → ℝ) → Inside t → ((i : ℕ) → i ≤ n → f i R.≤ a) → value n t f R.≤ a
+unfolding value
+value_below zero t a f _ under = under 0 (omega)
+value_below (suc n) t a f in_t under =
+    let x = value_below n t a f in_t λ i less. under i (omega only (less)) in
+    let y = value_below n t a (λ i. f (suc i)) in_t λ i less. under (suc i) (omega only (less)) in
+    let (up, down) = in_t in
+    SR.lin (up ✕ y & down ✕ x) (reify atom) unfold follows in tt
+
+-- The exact polynomial is nowhere on the square above the greatest computed coefficient and the bound.
+pub ceiling_exactly : (b : Bounded) (A : Exact) → Means b A → Sized b
+    → ((k : ℕ) → k < length b.f.c → IsFinite (get_or b.f.c k nought)) → IsFinite b.err
+    → (x y : ℝ) → Inside x → Inside y → surface A.du A.dv A.at x y R.≤ rat (val (largest b.f.c)) R.+ rat (val b.err)
+ceiling_exactly b A m sized all fe x y in_x in_y =
+    moved_surface (λ s. s R.≤ rat (val (largest b.f.c)) R.+ rat (val b.err)) A b.f.du b.f.dv m.in_u m.in_v x y
+      (value_below b.f.du x _ _ in_x λ i in_u. value_below b.f.dv y _ (A.at i) in_y λ j in_v.
+        let place = i * (b.f.dv + 1) + j in
+        let inside = subst (λ n. place < n) (sym sized) (inside_table (b.f.du + 1) (b.f.dv + 1) i j (omega only (in_u)) (omega only (in_v))) in
+        let close = m.near i j in_u in_v (all place inside) fe in
+        SR.lin (close.1 & rat_mono _ _ (largest_over b.f.c all place inside)) (reify atom) unfold follows in tt)
+
+-- Where the greatest coefficient is below minus the bound, the exact polynomial is below 0 on the square.
+pub negative_exactly : (b : Bounded) (A : Exact) → Means b A → Sized b
+    → ((k : ℕ) → k < length b.f.c → IsFinite (get_or b.f.c k nought)) → IsFinite b.err
+    → Q.◌<◌ (val (largest b.f.c)) (Q.neg (val b.err))
+    → (x y : ℝ) → Inside x → Inside y → surface A.du A.dv A.at x y <ᴿ 0ᴿ
+negative_exactly b A m sized all fe less x y in_x in_y =
+    let under = ceiling_exactly b A m sized all fe x y in_x in_y in
+    let sum : Q.◌<◌ (val (largest b.f.c) Q.+ val b.err) 𝟘 = lin less (reify atom) unfold follows in tt in
+    let sum_real = subst (λ z. z <ᴿ 0ᴿ) (rat-add _ _) (rat_strict _ _ sum) in
+    SR.lin (under & sum_real) (reify atom) unfold follows in tt
+
 -- ---- `bernstein_roots`: coefficients that keep one sign
 
--- Coefficients of one sign, one of them not 0, give no root strictly inside.
+-- Coefficients that are not negative, one of them not 0, give no root strictly inside.
 pub one_sign : (n : ℕ) (f : ℕ → ℝ) (t : ℝ) → 0ᴿ <ᴿ t → t <ᴿ 1ᴿ → ((i : ℕ) → i ≤ n → 0ᴿ R.≤ f i)
     → (k : ℕ) → k ≤ n → 0ᴿ <ᴿ f k → 0ᴿ <ᴿ value n t f
 unfolding value
@@ -153,3 +228,18 @@ one_sign (suc n) f t up down all k in_n some =
   where
     at_most : (n k : ℕ) → k ≤ suc n → (k ≤ n) ⊎ (k ≡ suc n)
     at_most n k h = elim (ℕ_discrete k (suc n)) [ yes same ↦ inr same | no other ↦ inl (omega only (h, other)) ]
+
+value_neg : (n : ℕ) (f : ℕ → ℝ) (t : ℝ) → value n t (λ i. R.neg (f i)) ≡ R.neg (value n t f)
+unfolding value
+value_neg zero f t = refl
+value_neg (suc n) f t =
+    ap₂ (λ x y. (1ᴿ R.- t) R.* x R.+ t R.* y) (value_neg n f t) (value_neg n (λ i. f (suc i)) t) ∙ SR.ring (reify atom) (unfold alike in tt)
+
+-- The same for coefficients that are not positive
+pub other_sign : (n : ℕ) (f : ℕ → ℝ) (t : ℝ) → 0ᴿ <ᴿ t → t <ᴿ 1ᴿ → ((i : ℕ) → i ≤ n → f i R.≤ 0ᴿ)
+    → (k : ℕ) → k ≤ n → f k <ᴿ 0ᴿ → value n t f <ᴿ 0ᴿ
+other_sign n f t up down all k in_n some =
+    let opposite = subst (λ v. 0ᴿ <ᴿ v) (value_neg n f t)
+      (one_sign n (λ i. R.neg (f i)) t up down (λ i less. SR.lin (all i less) (reify atom) unfold follows in tt) k in_n
+        (SR.lin some (reify atom) unfold follows in tt)) in
+    SR.lin opposite (reify atom) unfold follows in tt
