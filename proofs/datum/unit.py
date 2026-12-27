@@ -87,7 +87,7 @@ UNIT = Unit(
         ("lib", "PATH_READS_MAX"): "datum",
         ("lib", "PATH_STEP_NARROWEST"): "datum",
         ("lib", "PATH_WALL_COS"): "datum",
-        **{("lib", n): "datum" for n in ("MADE_UNIT", "HELD_UNIT", "DIFFERENCE", "CROSS", "LEAST", "LEAST_OF_UNIT", "CLEAR")},
+        **{("lib", n): "datum" for n in ("MADE_UNIT", "HELD_UNIT", "DIFFERENCE", "CROSS", "LEAST", "LEAST_OF_UNIT")},
     },
     impls={("rt_units", "<Length as Mul<f64>>"): ("units", ())},
     # Rust derives these also, and Rattle has no copy.
