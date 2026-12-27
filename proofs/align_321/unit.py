@@ -38,9 +38,10 @@ UNIT = Unit(
     not_proved=(
         "The distance of the motion from the exact rigid motion for origins above 2^498, or for a target frame whose axes are not"
         " within 11 / 2^52 of unit and square (`specs/Distance.antt` has the limits for the other frames).",
-        "The distance from exact arithmetic for a secondary way with a field above 2^599 or a length below 2^-900, or for a sine of the"
-        " angle between this way and the normal below 2^-32. For fitted points the exact normal is that of the fitted plane: the"
-        " distance from the exact least-squares plane is a subject of `fit`.",
+        "The distance from exact arithmetic for a secondary way with a field above 2^599 or a length below 2^-900. Between these limits and"
+        " those of `IsSteady` (2^499 and 2^-450), the caller must give the limit for the angle between this way and the normal.",
+        "For fitted points, the distance of the normal from that of the exact least-squares plane: this is a subject of `fit`. The exact"
+        " source frame here has the normal of the fitted plane.",
         "That `rms` is finite: it can be infinite for finite points.",
         "The text of the errors (`Display`).",
     ),
