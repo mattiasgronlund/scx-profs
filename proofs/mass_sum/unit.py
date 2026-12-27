@@ -1,8 +1,4 @@
-"""The unit of `proofs/mass_sum` for `compare.py`: the signs, the bounds and the sum of `enclose.rs`.
-
-The name is not `unit.py`: `compare.py` accepts only the paths of `scx-num` and `scx-algo`, and it stops for all units at a path of
-`scx-mass`. Give this file the name `unit.py` when `compare.py` accepts `crates/scx-mass`.
-"""
+"""The unit of `proofs/mass_sum` for `compare.py`: the signs, the bounds and the sum of `enclose.rs`."""
 from units import Unit
 
 NAMES = (
