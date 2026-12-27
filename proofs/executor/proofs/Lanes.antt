@@ -1,0 +1,337 @@
+-- The goals of `Lane::work`, `Scoped::spawn` and `Scoped::share`: each item is in the log of a worker, and each
+-- item in a log is done.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Lanes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Target use address_space
+from Rattle.executor.crate.needs use
+    impl-Lane-a-F-work-f-allowed-goal, impl-Lane-a-F-work-loop-i-preserved-goal,
+    impl-Lane-a-F-work-returns-clause-past-goal, impl-Scoped-2-run-returns-then-threads-le1-goal,
+    impl-Scoped-2-share-loop-lanes-init-goal, impl-Scoped-2-share-loop-lanes-preserved-goal,
+    impl-Scoped-2-share-loop-spare-preserved-goal, impl-Scoped-2-share-returns-goal,
+    impl-Scoped-2-spawn-spawn-requires-clause-all_ready-goal, impl-Scoped-2-spawn-spawn_scoped-allowed-goal,
+    impl-Scoped-2-spawn-spawn_scoped-requires-goal
+from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept, LendsFirst
+from Rattle.executor.crate.proofs.Runners use each_done
+from Rattle.executor.specs use IsLane, Log, LogKey, log_at, log_key, number, pair, took
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, length, take
+from native.Nat use mod-eq_of_lt, mod-le
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+mod _ {A : Type 0} where
+  unsome : A → Option A → A
+  unsome other none = other
+  unsome _ (some it) = it
+
+  some_is : {a b : A} → some a ≡ some b → a ≡ b
+  unfolding unsome
+  some_is {a} e = ap (unsome a) e
+
+  below : (xs : List A) (k : ℕ) (x : A) → get_elem? xs k ≡ some x → k < length xs
+  below [] _ _ is = absurd (grind only is)
+  below (_ ∷ _) zero _ _ = omega
+  below (_ ∷ xs) (suc k) x is = let later = below xs k x is in omega only later
+
+  pushed : (xs : List A) (last : A) (k : ℕ) (x : A) → get_elem? (xs ++ [ last ]) k ≡ some x
+      → (get_elem? xs k ≡ some x) ⊎ ((k ≡ length xs) × (x ≡ last))
+  pushed [] last zero x is = inr (refl, sym (some_is is))
+  pushed [] last (suc k) x is = absurd (grind only is)
+  pushed (_ ∷ xs) last zero x is = inl is
+  pushed (_ ∷ xs) last (suc k) x is = elim (pushed xs last k x is) [
+    | inl old ↦ inl old
+    | inr (at, new) ↦ inr (ap suc at, new)
+  ]
+
+  long : (xs : List A) (last : A) → length (xs ++ [ last ]) ≡ length xs + 1
+  long [] last = refl
+  long (_ ∷ xs) last = let later = long xs last in omega only later
+
+  taken : (m : ℕ) (xs : List A) (k : ℕ) (x : A) → get_elem? (take m xs) k ≡ some x → get_elem? xs k ≡ some x
+  taken zero xs k x is = absurd (grind only is)
+  taken (suc m) [] k x is = absurd (grind only is)
+  taken (suc m) (_ ∷ xs) zero x is = is
+  taken (suc m) (_ ∷ xs) (suc k) x is = taken m xs k x is
+
+  short : (m : ℕ) (xs : List A) → m ≤ length xs → length (take m xs) ≡ m
+  short zero xs _ = refl
+  short (suc m) [] h = absurd (omega only h)
+  short (suc m) (_ ∷ xs) h = let later = short m xs (omega only h) in omega only later
+
+  mapped : {B : Type 0} (f : A → B) (xs : List A) (k : ℕ) (x : A)
+      → get_elem? xs k ≡ some x → get_elem? (map f xs) k ≡ some (f x)
+  mapped f [] _ _ is = absurd (grind only is)
+  mapped f (_ ∷ _) zero _ is = ap some (ap f (some_is is))
+  mapped f (_ ∷ xs) (suc k) x is = mapped f xs k x is
+
+unmapped : {A B : Type 0} (f : A → B) (xs : List A) (k : ℕ) (y : B)
+    → get_elem? (map f xs) k ≡ some y → (x : A) × (get_elem? xs k ≡ some x) × (f x ≡ y)
+unmapped f [] _ _ is = absurd (grind only is)
+unmapped f (x ∷ _) zero y is = (x, refl, some_is is)
+unmapped f (_ ∷ xs) (suc k) y is = unmapped f xs k y is
+
+-- ---- The key of a log
+
+-- A log with a key is there, and it has the name and the number of the key.
+there : (log : Option Log) (name lane : ℕ) (it : Log)
+    → log_key log ≡ record { name = name; lane = lane; there = true }
+    → log ≡ some it
+    → (it.name ≡ name) × (it.lane ≡ lane)
+there log name lane it key is =
+    let same = ap log_key (sym is) ∙ key in
+    (ap (λ (k : LogKey). k.name) same, ap (λ (k : LogKey). k.lane) same)
+
+not_none : (log : Option Log) (name lane : ℕ)
+    → log_key log ≡ record { name = name; lane = lane; there = true }
+    → log ≡ none
+    → ⊥
+not_none log name lane key is =
+    let e : false ≡ true = ap (λ (k : LogKey). k.there) (ap log_key (sym is) ∙ key) in
+    absurd cc
+
+-- ---- `Lane::work`
+
+pub impl-Lane-a-F-work-f-allowed {𝓁} : impl-Lane-a-F-work-f-allowed-goal {𝓁}
+impl-Lane-a-F-work-f-allowed generics known = λ does.
+    (record { now = known.args.self.old.f.now }, known.next-i.result.0, known.next-i.result.1, does)
+
+pub impl-Lane-a-F-work-loop-i-preserved {𝓁} : impl-Lane-a-F-work-loop-i-preserved-goal {𝓁}
+impl-Lane-a-F-work-loop-i-preserved generics known =
+    let old = known.loop-i.log in
+    let inv = known.loop-i.invariant in
+    let counter = known.args.next.now in
+    let lane = known.args.self.old in
+    let i = known.next-i.result.0 in
+    let ticket = known.next-i.result.1 in
+    let same_items = known.requires.1 in
+    let is_item = known.if-i-items.is in
+    let in_range = known.ranges.self-items in
+    let width = known.target-width in
+    let Holds : Log → Type _ = λ log.
+      (log_key (some log) ≡ log_key lane.log)
+      × (log.name ≡ counter.name)
+      × log.lane < counter.lanes
+      × (counter.items + counter.lanes ≤ 2 ^ usize_bits → (turn : ℕ) → took log.turns turn → turn < counter.items)
+      × ((turn : ℕ) → took log.turns turn → turn < lane.items →
+          (ticket : _) × generics.F-Fn.post lane.f.now (turn, ticket) tt) in
+    subst Holds (sym known.next-i.ensures.log)
+      (inv.0, inv.1, inv.2,
+        (λ fits turn has. elim has [
+          | inl last ↦ let e = known.next-i.ensures.no_wrap fits in omega only (last, e, same_items, is_item)
+          | inr before ↦ inv.3 fits turn before
+        ]),
+        λ turn has less. elim has [
+          | inl last ↦
+              let small : ticket.turn % 2 ^ usize_bits ≡ ticket.turn =
+                mod-eq_of_lt (omega only (last, less, in_range, width)) in
+              let e : i ≡ turn = known.next-i.ensures.ticket.1 ∙ small ∙ sym last in
+              (ticket, subst (λ j. generics.F-Fn.post lane.f.now (j, ticket) tt) e known.f.ensures.value)
+          | inr before ↦ inv.4 turn before less
+        ])
+
+pub impl-Lane-a-F-work-returns-clause-past {𝓁} : impl-Lane-a-F-work-returns-clause-past-goal {𝓁}
+impl-Lane-a-F-work-returns-clause-past generics known = λ log is.
+    let turn = known.next-i.result.1.turn in
+    let longer = known.next-i.result.2 in
+    let ended = known.if-i-items.is in
+    let wraps = known.next-i.ensures.ticket.1 in
+    let less = mod-le turn (2 ^ usize_bits) in
+    let items : known.args.self.new.items ≡ known.args.self.old.items = ap (λ it. it.items) known.end-self in
+    let same : log ≡ longer = some_is (sym is ∙ ap (λ it. it.log) known.end-self) in
+    (turn,
+      subst (λ (it : Log). took it.turns turn) (sym (same ∙ known.next-i.ensures.log)) (inl refl),
+      omega only (items, ended, wraps, less))
+
+-- ---- `Scoped::spawn`
+
+pub impl-Scoped-2-spawn-spawn_scoped-requires {𝓁} : impl-Scoped-2-spawn-spawn_scoped-requires-goal {𝓁}
+impl-Scoped-2-spawn-spawn_scoped-requires generics known =
+    let lanes = known.args.lanes in
+    let gets = subst (GetsOr (0 < length lanes.old)
+          (λ it. LendsFirst (record { old = lanes.old; new = known.borrow-split_first_mut.new }) it.0 it.1)
+          (IsKept (record { old = lanes.old; new = known.borrow-split_first_mut.new })))
+        known.in-Some.is known.split_first_mut-entry.ensures.value in
+    record {
+      lower = known.requires.all_ready 0 known.new-lane.result
+        (ap (λ all. get_elem? all 0) gets.1.0 ∙ ap some (sym known.new-lane.ensures.value));
+    }
+
+pub impl-Scoped-2-spawn-spawn-requires-clause-all_ready {𝓁} : impl-Scoped-2-spawn-spawn-requires-clause-all_ready-goal {𝓁}
+impl-Scoped-2-spawn-spawn-requires-clause-all_ready generics known = λ k entry is.
+    let lanes = known.args.lanes in
+    let gets = subst (GetsOr (0 < length lanes.old)
+          (λ it. LendsFirst (record { old = lanes.old; new = known.borrow-split_first_mut.new }) it.0 it.1)
+          (IsKept (record { old = lanes.old; new = known.borrow-split_first_mut.new })))
+        known.in-Some.is known.split_first_mut-entry.ensures.value in
+    known.requires.all_ready (suc k) entry (ap (λ all. get_elem? all (suc k)) gets.1.0 ∙ is)
+
+pub impl-Scoped-2-spawn-spawn_scoped-allowed {𝓁} : impl-Scoped-2-spawn-spawn_scoped-allowed-goal {𝓁}
+impl-Scoped-2-spawn-spawn_scoped-allowed generics known h = elim h [
+  | inl (inl calls) ↦ calls.lower
+  | inl (inr never) ↦ absurd never.1.lower
+  | inr (_, inl (inl (g, (it, called)))) ↦ (g, it.0, it.1, called)
+  | inr (_, inl (inr never)) ↦ absurd never.lower
+  | inr (_, inr never) ↦ absurd never.lower
+]
+
+-- ---- `Scoped::run`
+
+pub impl-Scoped-2-run-returns-then-threads-le1 {𝓁} : impl-Scoped-2-run-returns-then-threads-le1-goal {𝓁}
+impl-Scoped-2-run-returns-then-threads-le1 generics known = λ i less.
+    let (_, call) = each_done (λ it i after. generics.F-Fn.post it.now i tt × (after ≡ it)) (λ _ _ _ gave. gave.1) _ 0 known.args.n _
+          known.each.ensures.value i less in
+    subst (λ j. generics.F-Fn.post known.args.f.now j tt) (let e : 0 + i ≡ i = omega in e) call.0
+
+-- ---- `Scoped::share`
+
+pub impl-Scoped-2-share-loop-spare-preserved {𝓁} : impl-Scoped-2-share-loop-spare-preserved-goal {𝓁}
+impl-Scoped-2-share-loop-spare-preserved generics known =
+    let inv = known.loop-spare.invariant in
+    let next = known.args.next in
+    let c = known.loop-spare.for-counter in
+    let lanes = known.loop-spare.lanes in
+    let test = known.loop-spare-test.is in
+    let most = known.ranges.threads in
+    let small : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt (omega only (test, most)) in
+    let count = inv.1 in
+    let more = ap length known.push.ensures.value ∙ long lanes known.new.result in
+    (known.give-log-2.ensures.rest
+        ∙ ap (λ it. record { name = it.name; given = it.given + 1 }) inv.0
+        ∙ ap (λ given. record { name = next.name; given = given }) (sym small),
+      omega only (more, count, small),
+      λ k entry is.
+        elim (pushed lanes known.new.result k entry (sym (ap (λ all. get_elem? all k) known.push.ensures.value) ∙ is)) [
+          | inl old ↦ let (less, same) = inv.2 k entry old in (omega only (less, more), same)
+          | inr (at, new) ↦
+              let lane : c ≡ k + 1 = omega only (count, at) in
+              (omega only (at, more),
+                ap (λ it. it.value) new ∙ known.new.ensures.value.0
+                ∙ ap (λ log. record { f = known.args.f; items = known.args.n; log = some log })
+                    (known.give-log-2.ensures.log
+                      ∙ ap (λ it. record { name = it.name; lane = it.given; turns = number 0 }) inv.0
+                      ∙ ap (λ lane. record { name = next.name; lane = lane; turns = number 0 }) lane))
+        ])
+
+pub impl-Scoped-2-share-returns {𝓁} : impl-Scoped-2-share-returns-goal {𝓁}
+impl-Scoped-2-share-returns generics known = λ i less.
+    let inv = known.loop-lanes.invariant in
+    let empty = known.pop.ensures.some known.in-None-pop.is in
+    let (lane, is_lane, has) = inv.3 i less in
+    inv.4 lane i is_lane (elim lane as (λ lane. (lane ≡ 0) ⊎ (length known.loop-lanes.lanes < lane)) [
+      | zero ↦ inl refl
+      | suc _ ↦ inr (omega only empty)
+    ]) has less
+
+pub impl-Scoped-2-share-loop-lanes-init {𝓁} : impl-Scoped-2-share-loop-lanes-init-goal {𝓁}
+impl-Scoped-2-share-loop-lanes-init generics known =
+    let next = known.args.next in
+    let n = known.args.n in
+    let threads = known.args.threads in
+    let made = known.loop-spare.invariant in
+    let test = known.loop-spare-test.is in
+    let count = made.1 in
+    let closed = known.close-closed.result in
+    let start = known.deref_mut.result.old in
+    let end = known.deref_mut.result.new in
+    let own = known.start-own.result in
+    let own_key = known.start-own.ensures.same.2
+        ∙ ap (λ log. log_key (some log)) (known.give-log.ensures.log
+          ∙ ap (λ it. record { name = it.name; lane = it.given; turns = number 0 }) known.requires.logs) in
+    let (log, is, is_closed, agrees) : (log : Log) × (own.log ≡ some log) × (known.after-match-log.closed ≡ closed)
+          × (log_at closed.logs log.lane ≡ log.turns) =
+      elim known.after-match-log.branch [
+        | inl way ↦ (way.in-Some.field-0, way.in-Some.is,
+            way.closed-is ∙ ap (λ it. it.0) way.agree-same.ensures.same, way.agree-same.ensures.agrees)
+        | inr way ↦ absurd (not_none own.log next.name 0 own_key way.in-None.is)
+      ] in
+    let (_, first_lane) = there own.log next.name 0 log own_key is in
+    let first_log : log_at closed.logs 0 ≡ log.turns = ap (log_at closed.logs) (sym first_lane) ∙ agrees in
+    let lanes_are : closed.lanes ≡ threads = known.close-closed.ensures.same.1 ∙ known.requires.counter.1 in
+    let some_lane = known.requires.counter.2 in
+    let (turn, has_turn, is_past) = known.start-own.ensures.past log is in
+    let items_are : own.items ≡ n = known.start-own.ensures.same.1 in
+    let given = known.close-closed.ensures.past 0 turn (omega only (lanes_are, some_lane))
+          (subst (λ turns. took turns turn) (sym first_log) has_turn) in
+    let same_length = known.deref_mut.range-last_length in
+    let start_length = ap length known.deref_mut.ensures.before in
+    let end_length = ap length known.deref_mut.ensures.after in
+    (ap (λ it. it.name) is_closed ∙ known.close-closed.ensures.same.0,
+      ap (λ it. it.lanes) is_closed ∙ lanes_are,
+      (λ k entry has.
+        let has_first = mapped (λ entry. entry.first) end k entry
+              (ap (λ all. get_elem? all k) known.deref_mut.ensures.after ∙ has) in
+        let (old, has_old, same_first) = unmapped (λ entry. entry.first) start k entry.first
+              (ap (λ all. get_elem? all k) (sym known.start-own.ensures.firsts) ∙ has_first) in
+        let (less, is_value) = made.2 k old (ap (λ all. get_elem? all k) (sym known.deref_mut.ensures.before) ∙ has_old) in
+        let key = known.deref_mut.range-items-invariant k old has_old in
+        (omega only (less, count, known.loop-spare.is-between),
+          subst (λ first. IsLane known.args.f.now n next.name (k + 1) first.1.f.now first.1.items first.1.log) same_first
+            (sym (ap (λ it. it.0) key.has_its_key) ∙ ap (λ it. it.f.now) is_value,
+              sym (ap (λ it. it.1) key.has_its_key) ∙ ap (λ it. it.items) is_value,
+              sym (ap (λ it. it.2) key.has_its_key) ∙ ap (λ it. log_key it.log) is_value))),
+      (λ i less.
+        let (lane, is_lane, has) = known.close-closed.ensures.taken i
+              (omega only (less, given, is_past, items_are)) in
+        (lane, omega only (is_lane, lanes_are),
+          subst (λ it. took (log_at it.logs lane) i) (sym is_closed) has)),
+      λ lane turn is_lane which has less. elim which [
+        | inl zero_is ↦
+            let mine = subst (λ turns. took turns turn)
+                  (ap (λ it. log_at it.logs lane) is_closed ∙ ap (log_at closed.logs) zero_is ∙ first_log) has in
+            subst (λ f. (ticket : _) × generics.F-Fn.post f (turn, ticket) tt) known.start-own.ensures.same.0
+              (known.start-own.range-invariant.done log is turn mine (omega only (less, items_are)))
+        | inr after ↦ absurd (omega only (after, is_lane, same_length, start_length, end_length, count, test))
+      ])
+
+pub impl-Scoped-2-share-loop-lanes-preserved {𝓁} : impl-Scoped-2-share-loop-lanes-preserved-goal {𝓁}
+impl-Scoped-2-share-loop-lanes-preserved generics known =
+    let next = known.args.next in
+    let n = known.args.n in
+    let inv = known.loop-lanes.invariant in
+    let lanes = known.loop-lanes.lanes in
+    let closed = known.loop-lanes.closed in
+    let entry = known.in-Some-pop.field-0 in
+    let last = length lanes - 1 in
+    let has_last = sym known.pop.ensures.last ∙ known.in-Some-pop.is in
+    let inside = below lanes last entry has_last in
+    let is_lane = (inv.2 last entry has_last).1 in
+    let key = known.ranges-value-field-0.entry-invariant.has_its_key in
+    let its_key = ap (λ it. it.2) key ∙ is_lane.2 in
+    let its_f = ap (λ it. it.0) key ∙ is_lane.0 in
+    let its_items = ap (λ it. it.1) key ∙ is_lane.1 in
+    let (log, is, is_closed, agrees) : (log : Log) × (entry.value.log ≡ some log)
+          × (known.after-match-log-in-Some.closed ≡ closed) × (log_at closed.logs log.lane ≡ log.turns) =
+      elim known.after-match-log-in-Some.branch [
+        | inl way ↦ (way.in-Some-log.field-0, way.in-Some-log.is,
+            way.closed-is ∙ ap (λ it. it.0) way.agree-same-in-Some.ensures.same, way.agree-same-in-Some.ensures.agrees)
+        | inr way ↦ absurd (not_none entry.value.log next.name (last + 1) its_key way.in-None-log.is)
+      ] in
+    let (_, number_is) = there entry.value.log next.name (last + 1) log its_key is in
+    let fewer = ap length known.pop.ensures.rest ∙ short last lanes (omega only inside) in
+    (ap (λ it. it.name) is_closed ∙ inv.0,
+      ap (λ it. it.lanes) is_closed ∙ inv.1,
+      (λ k other has. inv.2 k other (taken last lanes k other (ap (λ all. get_elem? all k) (sym known.pop.ensures.rest) ∙ has))),
+      (λ i less.
+        let (lane, in_threads, has) = inv.3 i less in
+        (lane, in_threads, subst (λ it. took (log_at it.logs lane) i) (sym is_closed) has)),
+      λ lane turn in_threads which has less.
+        let had = subst (λ it. took (log_at it.logs lane) turn) is_closed has in
+        elim which [
+          | inl zero_is ↦ inv.4 lane turn in_threads (inl zero_is) had less
+          | inr after ↦ elim (ℕ_discrete lane (length lanes)) [
+              | no differs ↦ inv.4 lane turn in_threads (inr (omega only (differs, after, fewer, inside))) had less
+              | yes same ↦
+                  let at : lane ≡ log.lane = omega only (same, number_is, inside) in
+                  let mine = subst (λ turns. took turns turn) (ap (log_at closed.logs) at ∙ agrees) had in
+                  subst (λ f. (ticket : _) × generics.F-Fn.post f (turn, ticket) tt) its_f
+                    (known.ranges-value-field-0.entry-value-invariant.done log is turn mine
+                      (omega only (less, its_items)))
+            ]
+        ])

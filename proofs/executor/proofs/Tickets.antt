@@ -89,7 +89,7 @@ from Rattle.core.specs.Lemmas.Threads.AtomicTypes {𝓁} use is_usize
 from Rattle.core.specs.Lemmas.Threads.Threadless {𝓁} use in_shared_under
 from Rattle.executor.specs.Tickets use
     Counter, Log, Turn, counter_of, gave, log_cell, log_cells, log_definition, log_of, logs_definition,
-    logs_of, numbers_below, ticket_definition, tickets_definition, took, turn_of, word_kind
+    logs_of, closed_definition, closed_of, log_at, numbers_below, ticket_definition, tickets_definition, took, turn_of, word_kind
 from Rattle.executor.crate.proofs.Logs {𝓁} use
     fair_start, fair_step, few_turns, first_log, new_names, same_log, write_log, written
 from RattleContracts.Threads.Keys {𝓁} use key, keys_differ, keys_except, take_key
@@ -159,6 +159,20 @@ word_space : (size : PointerSize)
     → 2 ^ width (unsigned_word (of_size size)) ≡ address_space (of_size size)
 word_space bits32 = refl
 word_space bits64 = refl
+
+abbrev closed_type : Concrete
+closed_type = concrete_of (types.tickets-Closed-name)
+
+-- The first `n` logs, as a model.
+all_logs : (logs : ℕ → Model) (n : ℕ) → Model
+all_logs logs zero = nil
+all_logs logs (suc n) = pair (logs 0) (all_logs (λ k. logs (suc k)) n)
+
+logs_there : (n : ℕ) (logs : ℕ → Model) (lane : ℕ) → lane < n → log_at (all_logs logs n) lane ≡ logs lane
+unfolding all_logs
+logs_there zero logs lane less = absurd (omega only less)
+logs_there (suc n) logs zero less = refl
+logs_there (suc n) logs (suc lane) less = logs_there n (λ k. logs (suc k)) lane (omega only less)
 
 not_below : (n k : ℕ) → n ≤ k → is_among (numbers_below n) k ≡ false
 not_below zero k h = refl
@@ -580,3 +594,152 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
                     refl
                 ⨾ tuple_in Result 2 (from_uses (fields_use (as_tuple Result 2)) refl) all _
                 ⨾ with_clause λ _. record { different = differ; same = refl }))
+
+  pub tickets-Closed-impl-Drop-drop-by_hand : goals.tickets-Closed-impl-Drop-drop
+  tickets-Closed-impl-Drop-drop-by_hand G B x uses _ _ =
+      let all = goals.tickets-Closed-impl-Drop-drop-uses in
+      let has = use_among G B.callees all uses in
+      let K = known_by G B.callees all uses in
+      let source = unsigned_source (unsigned_word S.declarations.target) in
+      implementing_plain src.tickets-Closed-impl-Drop-drop []
+        contracts.tickets-Closed-impl-Drop-drop-contract none B x K refl refl
+        λ no_limit g τ t _ suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let p = nth_pointer g.0.values 0
+          let only = known_variant {types = [ atomic_type ]} K closed_type 0 refl
+          v ←
+              obtain "pre" (
+                first _ ⨾ first _
+                ⨾ unpinned _ _ _ p (has contracts.tickets-Closed-ownership refl) λ _. refl)
+          typed ← learn [ "pre" ] (first _ ⨾ points_typed _ _ _ v)
+          is_place ← learn [ "pre" ] (first _ ⨾ points_place _ _ _ v)
+          let field =
+              struct_fields (known_struct {types = [ atomic_type ]} K closed_type refl) typed
+          have [ "pre" ] [ "word", "padding" ] (
+              first _
+              ⨾ along (points closed_type whole p) (sym field.1)
+              ⨾ points_fields whole p only (field.0.0, tt))
+          addressing refl is_place
+          let w = witness_of _ (to_args [ usize_type ])
+          let q = field_pointer closed_type 0 0 p
+          _ ←
+              invoking τ t
+                (drops_atomic G B source w all uses (record { lower = (refl, refl) }) (refl, refl))
+                (passing_in [] [ nil ] [ ptr q ]) [ "word" ] "word" refl (⊑_meet ⊑_static ⊑_static)
+                (passed_on B t _ suits) (calls_down B 2)
+                (atomic_to_drop G B source w q field.0.0
+                  (has core.sync-atomic-plain-Atomic-ownership refl) refl)
+          _ ← obtain "word" itself
+          have [ "word", "padding" ] [ "room" ]
+              (mono (first _ ⨾ first _) itself ⨾ rooms_room p only)
+          returning refl
+          leaving [ "room" ] refl (
+              choosing _ nil
+                (alone ⨾ mono itself (scalar_owned G _ Value.unit) ⨾ with_clause λ _. tt))
+
+  pub tickets-impl-Closed-agree-by_hand : goals.tickets-impl-Closed-agree
+  tickets-impl-Closed-agree-by_hand G B generics uses _ _ =
+      let K = known_by G B.callees goals.tickets-impl-Closed-agree-uses uses in
+      let from_uses = use_among G B.callees goals.tickets-impl-Closed-agree-uses uses in
+      implementing_plain src.tickets-impl-Closed-agree []
+        contracts.tickets-impl-Closed-agree-contract none B generics K refl refl
+        λ no_limit g τ t _ suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let Result =
+              ((contracts.tickets-impl-Closed-agree-contract.at_generics S.declarations
+                  generics).callable.stated
+                g.0.ghost).result
+          let closed_means =
+              without_parameters types.tickets-Closed-head (λ _. closed_definition)
+                (from_uses contracts.tickets-Closed-ownership refl)
+          let log_means =
+              without_parameters types.tickets-Log-head (λ _. log_definition)
+                (from_uses contracts.tickets-Log-ownership refl)
+          let one = left_of g.0.models
+          let two = left_of (right_of g.0.models)
+          let v = first_value g.0.values
+          let w = first_value (other_values g.0.values)
+          let all = variant 0 [ one, two ]
+          let closed = closed_of one
+          let log = log_of two
+          have [ "pre" ] [ "self", "log", "requires" ] (
+              mono
+                (mono (owned_out closed_means closed_type one v)
+                  (first _ ⨾ owned_out log_means log_type two w))
+                itself
+              ⨾ assoc _ _ _)
+          facts ← learn [ "requires" ] (asked_possible _)
+          let asked = facts.1.0
+          z ← obtain "self" itself
+          have [ "log" ] [ "log" ] (
+              along (λ n. mean (log_cell n log.lane log.turns)) asked.mine.0)
+          same ← learn [ "self", "log" ] (same_log closed.name log.lane z.0 log.turns)
+          have [ "self" ] [ "self" ] (choosing _ z itself ⨾ owned_in closed_means closed_type one v)
+          have [ "log" ] [ "log" ] (
+              along (λ n. mean (log_cell n log.lane log.turns)) (sym asked.mine.0)
+              ⨾ owned_in log_means log_type two w)
+          past_copies refl
+          assigning refl
+          past_copies refl
+          returning refl
+          leaving [ "self", "log" ] refl (
+              choosing _ all (
+                mono itself alone
+                ⨾ data_in ⦃B = G.runtime.builtins⦄
+                    (structure_in (as_tuple Result 2) S.declarations (tuple_parts Result).1) all
+                    (aggregate (concrete_of Result) 0 (to_values [ v, w ]))
+                    refl
+                ⨾ tuple_in Result 2 (from_uses (fields_use (as_tuple Result 2)) refl) all _
+                ⨾ with_clause λ _. record { same = refl; agrees = z.1 log.lane asked.mine.1 ∙ same }))
+
+  pub tickets-impl-Tickets-2-close-by_hand : goals.tickets-impl-Tickets-2-close
+  tickets-impl-Tickets-2-close-by_hand G B generics uses _ _ =
+      let K = known_by G B.callees goals.tickets-impl-Tickets-2-close-uses uses in
+      let from_uses = use_among G B.callees goals.tickets-impl-Tickets-2-close-uses uses in
+      implementing_plain src.tickets-impl-Tickets-2-close []
+        contracts.tickets-impl-Tickets-2-close-contract none B generics K refl refl
+        λ no_limit g τ t _ suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let counter_means =
+              without_parameters types.tickets-Tickets-head tickets_definition
+                (from_uses contracts.tickets-Tickets-ownership refl)
+          let closed_means =
+              without_parameters types.tickets-Closed-head (λ _. closed_definition)
+                (from_uses contracts.tickets-Closed-ownership refl)
+          let m = left_of g.0.models
+          let v = first_value g.0.values
+          let counter = counter_of m
+          have [ "pre" ] [ "self" ] (first _ ⨾ first _ ⨾ owned_out counter_means counter_type m v)
+          layout ← obtain "self" itself
+          typed ← typing 0 refl
+          let field = struct_fields (known_struct {types = [ atomic_type ]} K counter_type refl) typed
+          rewriting 0 refl (sym field.1)
+          have [ "self" ] [ "self", "_" ] itself
+          z ← obtain "self" itself
+          have [ "self" ] [ "keys", "logs" ] itself
+          let turns = z.0
+          let logs = z.1
+          let list = all_logs logs counter.lanes
+          let it = pair (number counter.name) (pair (number counter.lanes) (pair (number turns) list))
+          let agrees = logs_there counter.lanes logs
+          past_copies refl
+          assigning refl
+          assigning refl
+          past_copies refl
+          returning refl
+          leaving [ "logs" ] refl (
+              choosing _ it (
+                choosing _ (logs, agrees) itself
+                ⨾ owned_in closed_means closed_type it _
+                ⨾ with_clause λ _. record {
+                    same = (refl, refl);
+                    taken = λ turn less.
+                      let (lane, has) = z.3.taken turn less in
+                      let is_lane = z.3.is_worker lane turn has in
+                      (lane, is_lane, subst (λ x. took x turn) (sym (agrees lane is_lane)) has);
+                    past = λ lane turn is_lane has.
+                      z.3.is_past lane turn (subst (λ x. took x turn) (agrees lane is_lane) has);
+                  }))
