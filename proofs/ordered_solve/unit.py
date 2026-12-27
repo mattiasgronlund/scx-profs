@@ -48,11 +48,11 @@ UNIT = Unit(
     complete=("ordered_solve",),
     not_proved=(
         "The `Display` and `Debug` impls and the tests have no copy.",
-        "`BlockNormal::solve`: the contract gives the formulas of the elimination, the shared system and the back"
-        " substitution on doubles, with the places that the code has. It does not say what the place of a coordinate in"
-        " its patch is: Rattle does not tell that `interior` stays the same when `and_then` drops its closure.",
-        "`specs/Exact.antt` has the law of the elimination on exact numbers. No law connects it to the formulas of"
-        " `specs/Blocks.antt`: that the answer solves the system of the entries is not proved.",
+        "`BlockNormal::solve`: the law of `specs/Whole.antt` needs symmetric entries. The code reads the entry of an"
+        " interior row and a shared column, and drops its mirror. The text of `Normal::add` in Rust asks"
+        " the callers for both halves, and no contract does.",
+        "`Normal::solve` has no such law for the whole call: the contracts of `Band` and of `cholesky` give the formulas,"
+        " and `specs/Exact.antt` has the laws of these formulas.",
         "The laws on exact numbers use the formulas of the contracts. There is no limit for the rounding error.",
     ),
 )

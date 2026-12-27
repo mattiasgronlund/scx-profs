@@ -1,0 +1,183 @@
+-- The width of the results of the operations of `interval`, from the formulas for the bits of their ends.
+--
+-- `Within i q e`: the two ends of `i` are finite, and each one is within `e` of the exact number `q`. Then `hi - lo` is at
+-- most 2 e. Each theorem goes from the operands to the result. An interval with the ends x and y has a `q` = x and an `e` = y - x.
+--
+-- The contract of `*` has its formula (`Multiplies`). The contracts of `+`, `-`, `/`, `sqrt`, `square` and `difference` do not
+-- have theirs: the line [-inf, inf] satisfies them too. Thus the formulas are premises here, with names that end in `Bits`.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌
+from Rattle.interval.specs.Contracts use mig, sqrt
+from Rattle.interval.specs.Neighbours use IsAbove, IsUnder, Ordered
+from Rattle.interval.specs.Rounded use GeneralProduct, Grown, cmax, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.types use Ivl
+from Rattle.triangle.specs.Lemmas.WidthBase use
+    Close, by_size, cmax_one, cmin_one, difference_val, down_less, number, out, out_close, own, own_near, product_val, size_by, sizes,
+    sum_val, up_more
+from RattleFloats.Ieee use Float, binary64, le, lt
+from RattleFloats.Proofs.ErrorFree use add-fits, sub-fits
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from reals.Rational.Rat use abs, nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev pub Within : Ivl → ℚ → ℚ → Type 0
+Within i q e = Close i.lo q e × Close i.hi q e
+
+-- An interval is near its middle. With this `q` and `e`, a limit for `Within` of a result is one for its width, and nothing is lost.
+pub middle_within : (i : Ivl) → Ordered i.lo i.hi
+    → Within i (1 // 2 * (val i.lo + val i.hi)) (1 // 2 * (val i.hi - val i.lo))
+middle_within i (f, g, order) =
+    ( (f, lin order (reify atom) unfold follows in tt)
+    , (g, lin order (reify atom) unfold follows in tt) )
+
+pub width : (i : Ivl) (q e : ℚ) → Within i q e → val i.hi - val i.lo ≤ e + e
+width i q e (low, high) = lin (low.1.0 & high.1.1) (reify atom) unfold follows in tt
+
+-- ---- The formulas
+
+abbrev pub SumBits : (a b r : Ivl) → Type 0
+SumBits a b r = Grown (a.lo +ᶠ b.lo) (a.hi +ᶠ b.hi) r
+
+abbrev pub DifferenceBits : (a b r : Ivl) → Type 0
+DifferenceBits a b r = Grown (a.lo -ᶠ b.hi) (a.hi -ᶠ b.lo) r
+
+-- `Ivl::mag`
+abbrev pub mag : Ivl → Float
+mag a = cmax (size_of a.lo) (size_of a.hi)
+
+abbrev pub SquareBits : (a r : Ivl) → Type 0
+SquareBits a r = Ordered a.lo a.hi
+    → (s : Ivl) × Grown (mig a *ᶠ mig a) (mag a *ᶠ mag a) s × (r.lo ≡ greatest s.lo (lit 0)) × (r.hi ≡ s.hi)
+
+abbrev pub RootBits : (a r : Ivl) → Type 0
+RootBits a r = le (lit 0) a.hi ≡ true → Grown (sqrt (cmax a.lo (lit 0))) (sqrt a.hi) r
+
+-- For a divisor above 0
+abbrev pub QuotientBits : (a b r : Ivl) → Type 0
+QuotientBits a b r = lt (lit 0) b.lo ≡ true
+    → (s : Ivl) × Grown (lit 0x3ff0000000000000 /ᶠ b.hi) (lit 0x3ff0000000000000 /ᶠ b.lo) s × GeneralProduct a s r
+
+-- `Ivl::difference` of two floats: the rounded difference, and the next double on the side of the error
+abbrev pub DeltaBits : (x y : Float) (r : Ivl) → Type 0
+DeltaBits x y r = IsFinite x → IsFinite y → abs (val x) ≤ nat (2 ^ 1000) → abs (val y) ≤ nat (2 ^ 1000)
+    → ((r.lo ≡ x -ᶠ y) ⊎ IsUnder (x -ᶠ y) r.lo) × ((r.hi ≡ x -ᶠ y) ⊎ IsAbove (x -ᶠ y) r.hi)
+
+-- ---- Sums, differences and products
+
+-- `x` rounds a number that is within `e` of `q`.
+abbrev pub Rounds : Float → ℚ → ℚ → Type 0
+Rounds x q e = (z : ℚ) × HasVal x (fl binary64 z) × (z - q ≤± e)
+
+-- Each result of `checked` has this limit. `a` is a limit of the size of `q`.
+pub grown_within : (x y : Float) (r : Ivl) (q a e : ℚ) → Rounds x q e → Rounds y q e → abs q ≤ a → a + e ≤ nat (2 ^ 1000)
+    → Grown x y r → Within r q (e + out (a + e))
+grown_within x y r q a e (z, x_is, zq) (w, y_is, wq) size small grown =
+    let s = by_size q a size in
+    let (r_lo, r_hi) = grown (number x x_is.0) (number y y_is.0) in
+    let ((f, l), _) = out_close x z (a + e) x_is
+      (size_by _ _ (lin (zq.0 & zq.1 & s.0 & s.1) (reify atom) unfold follows in tt)) small in
+    let (_, (g, h)) = out_close y w (a + e) y_is
+      (size_by _ _ (lin (wq.0 & wq.1 & s.0 & s.1) (reify atom) unfold follows in tt)) small in
+    ( subst (λ v. Close v q _) (sym r_lo)
+        (f, lin (l.0 & l.1 & zq.0 & zq.1) (reify atom) unfold follows in tt)
+    , subst (λ v. Close v q _) (sym r_hi)
+        (g, lin (h.0 & h.1 & wq.0 & wq.1) (reify atom) unfold follows in tt) )
+
+mod _ (a b r : Ivl) (p q e f s : ℚ) (A : Within a p e) (B : Within b q f) (small : s + (e + f) ≤ nat (2 ^ 1000)) where
+  pub sum_within : abs (p + q) ≤ s → SumBits a b r → Within r (p + q) (e + f + out (s + (e + f)))
+  sum_within size =
+      let t = by_size _ _ size in
+      grown_within _ _ r (p + q) s (e + f)
+        (_, sum_val _ _ _ _ (A.0.0, refl) (B.0.0, refl)
+          (size_by _ _ (lin (A.0.1 & B.0.1 & t.0 & t.1 & small) (reify atom) unfold follows in tt))
+          , lin (A.0.1 & B.0.1) (reify atom) unfold follows in tt)
+        (_, sum_val _ _ _ _ (A.1.0, refl) (B.1.0, refl)
+          (size_by _ _ (lin (A.1.1 & B.1.1 & t.0 & t.1 & small) (reify atom) unfold follows in tt))
+          , lin (A.1.1 & B.1.1) (reify atom) unfold follows in tt)
+        size small
+
+  pub difference_within : abs (p - q) ≤ s → DifferenceBits a b r → Within r (p - q) (e + f + out (s + (e + f)))
+  difference_within size =
+      let t = by_size _ _ size in
+      grown_within _ _ r (p - q) s (e + f)
+        (_, difference_val _ _ _ _ (A.0.0, refl) (B.1.0, refl)
+          (size_by _ _ (lin (A.0.1 & B.1.1 & t.0 & t.1 & small) (reify atom) unfold follows in tt))
+          , lin (A.0.1 & B.1.1) (reify atom) unfold follows in tt)
+        (_, difference_val _ _ _ _ (A.1.0, refl) (B.0.0, refl)
+          (size_by _ _ (lin (A.1.1 & B.0.1 & t.0 & t.1 & small) (reify atom) unfold follows in tt))
+          , lin (A.1.1 & B.0.1) (reify atom) unfold follows in tt)
+        size small
+
+pub times_size : (u v a b : ℚ) → u ≤± a → v ≤± b → u * v ≤± a * b
+times_size u v a b h k = lin (h.0 ✕ k.0 & h.1 ✕ k.1 & h.0 ✕ k.1 & h.1 ✕ k.0) (reify atom) unfold follows in tt
+
+-- The error of a product: `m` and `n` are limits of the sizes of `p` and `q`.
+pub product_error : (x y p q m n e f : ℚ) → x - p ≤± e → y - q ≤± f → abs p ≤ m → abs q ≤ n
+    → x * y - p * q ≤± m * f + n * e + e * f
+product_error x y p q m n e f h k P Q =
+    let one = times_size (x - p) (y - q) e f h k in
+    let two = times_size p (y - q) m f (by_size p m P) k in
+    let three = times_size q (x - p) n e (by_size q n Q) h in
+    lin (one.0 & one.1 & two.0 & two.1 & three.0 & three.1) (reify atom) unfold follows in tt
+
+pub product_rounds : (x y : Float) (p q m n e f : ℚ) → Close x p e → Close y q f → abs p ≤ m → abs q ≤ n
+    → abs (p * q) ≤ m * n → m * n + (m * f + n * e + e * f) ≤ nat (2 ^ 1000)
+    → Rounds (x *ᶠ y) (p * q) (m * f + n * e + e * f)
+product_rounds x y p q m n e f (fx, h) (fy, k) P Q size small =
+    let near = product_error (val x) (val y) p q m n e f h k P Q in
+    let t = by_size _ _ size in
+    ( val x * val y
+    , product_val _ _ _ _ (fx, refl) (fy, refl)
+        (size_by _ _ (lin (near.0 & near.1 & t.0 & t.1 & small) (reify atom) unfold follows in tt))
+    , near )
+
+pub product_within : (a b r : Ivl) (p q m n e f : ℚ) → Within a p e → Within b q f → abs p ≤ m → abs q ≤ n
+    → m * n + (m * f + n * e + e * f) ≤ nat (2 ^ 1000) → GeneralProduct a b r
+    → Within r (p * q) (m * f + n * e + e * f + out (m * n + (m * f + n * e + e * f)))
+product_within a b r p q m n e f A B P Q small (_, _, _, _, grown) =
+    let u = times_size p q m n (by_size p m P) (by_size q n Q) in
+    let size : abs (p * q) ≤ m * n = size_by _ _ u in
+    let d = m * f + n * e + e * f in
+    let R : Float → Type 0 = λ x. Rounds x (p * q) d in
+    let one = product_rounds a.lo b.lo p q m n e f A.0 B.0 P Q size small in
+    let two = product_rounds a.lo b.hi p q m n e f A.0 B.1 P Q size small in
+    let three = product_rounds a.hi b.lo p q m n e f A.1 B.0 P Q size small in
+    let four = product_rounds a.hi b.hi p q m n e f A.1 B.1 P Q size small in
+    grown_within _ _ r (p * q) (m * n) d
+      (cmin_one R _ _ (cmin_one R _ _ (cmin_one R _ _ one two) three) four)
+      (cmax_one R _ _ (cmax_one R _ _ (cmax_one R _ _ one two) three) four)
+      size small
+      λ _ _. grown (number _ one.1.0) (number _ two.1.0) (number _ three.1.0) (number _ four.1.0)
+
+-- ---- The difference of two floats
+
+pub delta_within : (x y : Float) (r : Ivl) (s : ℚ) → IsFinite x → IsFinite y
+    → abs (val x) ≤ nat (2 ^ 990) → abs (val y) ≤ nat (2 ^ 990) → abs (val x - val y) ≤ s → s ≤ nat (2 ^ 1000)
+    → DeltaBits x y r → Within r (val x - val y) (out s)
+delta_within x y r s X Y small_x small_y size small bits =
+    let v = x -ᶠ y in
+    let q = val x - val y in
+    let (lo, hi) = bits X Y (lin small_x (reify atom) unfold follows in tt) (lin small_y (reify atom) unfold follows in tt) in
+    let is = difference_val x y _ _ (X, refl) (Y, refl)
+      (≤_trans _ _ _ size (lin small (reify atom) unfold follows in tt)) in
+    let ((f, d), (g, u)) = out_close v q s is size small in
+    let fits : abs (val v) ≤ nat (2 ^ 1001) = own v q s is size small in
+    let dl = down_less v is.0 fits in
+    let um = up_more v is.0 fits in
+    let e = own_near v q s is size in
+    ( elim lo [
+      | inl same ↦ subst (λ z. Close z q (out s)) (sym same) (is.0, e)
+      | inr under ↦
+          let (h, above) = under.greatest (grown_down v) (f, sub-fits binary64 v (direct_widening (size_of v))) dl in
+          (h, lin (above & under.under h & d.0 & e.1) (reify atom) unfold follows in tt) ]
+    , elim hi [
+      | inl same ↦ subst (λ z. Close z q (out s)) (sym same) (is.0, e)
+      | inr over ↦
+          let (h, below) = over.least (grown_up v) (g, add-fits binary64 v (direct_widening (size_of v))) um in
+          (h, lin (below & over.above h & u.1 & e.0) (reify atom) unfold follows in tt) ] )

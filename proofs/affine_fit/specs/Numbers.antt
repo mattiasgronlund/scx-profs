@@ -1,0 +1,128 @@
+-- The pick of `farthest`. It is always one of the pairs. If no distance is a NaN, it is the one of a function.
+from Rattle.affine_fit.specs.Contracts use Answers, Fits, Follows, Picked
+from Rattle.affine_fit.specs.Formulas use
+    Chosen, Farthest, Measure, Pair, Picks, and_then, asks_fourth, asks_third, asks_turned, course, distance, farthest, farthest_from,
+    further, is_above
+from Rattle.affine_fit.types use Fit
+from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
+from Rattle.core.specs.Traits.Cmp use Ordering
+from RattleFloats.Ieee use is_nan
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Among : Pair → List Pair → Type 0
+Among _ [] = ⊥
+Among p (q ∷ rest) = (p ≡ q) ⊎ Among p rest
+
+chosen_among : (measure : Measure) (best : Pair) (pairs : List Pair) (result : Pair) → Chosen measure best pairs result
+    → Among result (best ∷ pairs)
+chosen_among measure best [] result is = inl is
+chosen_among measure best (new ∷ rest) result (order, _, more) = by_test (is_above order) (chosen_among measure _ rest result more)
+  where
+    by_test : (b : Bool) → Among result (cond b best new ∷ rest) → Among result (best ∷ new ∷ rest)
+    by_test true (inl is) = inl is
+    by_test true (inr later) = inr (inr later)
+    by_test false among = inr among
+
+-- For each place of a NaN, the pick is one of the pairs.
+pub farthest_among : (measure : Measure) (pairs : List Pair) (result : Pair) → Farthest measure pairs (Some result) → Among result pairs
+farthest_among measure [] result is = absurd (grind only is)
+farthest_among measure (p ∷ rest) result (q, chosen, is) =
+    let same : result ≡ q = ap (λ o. elim o [ | None ↦ result | Some z ↦ z ]) is in
+    subst (λ r. Among r (p ∷ rest)) (sym same) (chosen_among measure p rest q chosen)
+
+-- A list with a pair has a farthest pair.
+pub farthest_some : (measure : Measure) (p : Pair) (rest : List Pair) → Farthest measure (p ∷ rest) None → ⊥
+farthest_some measure p rest (q, _, is) = grind only is
+
+-- No distance is a NaN.
+abbrev pub Numbered : Measure → List Pair → Type 0
+Numbered _ [] = Unit {0}
+Numbered measure (p ∷ rest) = (is_nan (measure p.0) ≡ false) × Numbered measure rest
+
+chosen_of_numbers : (measure : Measure) (best : Pair) (pairs : List Pair) (result : Pair) → is_nan (measure best.0) ≡ false
+    → Numbered measure pairs → Chosen measure best pairs result → result ≡ farthest_from measure best pairs
+chosen_of_numbers measure best [] result _ _ is = is
+chosen_of_numbers measure best (new ∷ rest) result number (one, more) (order, compares, chosen) =
+    chosen_of_numbers measure (further measure best new) rest result
+      (by_test (is_above (total_cmp binary64 (measure best.0) (measure new.0)))) more
+      (subst (λ o. Chosen measure (cond (is_above o) best new) rest result) (compares number one) chosen)
+  where
+    by_test : (b : Bool) → is_nan (measure (cond b best new).0) ≡ false
+    by_test true = number
+    by_test false = one
+
+-- If no distance is a NaN, the pick is that of the function `farthest`.
+pub farthest_of_numbers : (measure : Measure) (pairs : List Pair) (result : Option Pair)
+    → Numbered measure pairs → Farthest measure pairs result → result ≡ farthest measure pairs
+farthest_of_numbers measure [] result _ is = is
+farthest_of_numbers measure (p ∷ rest) result (one, more) (q, chosen, is) =
+    is ∙ ap (λ q. Some q) (chosen_of_numbers measure p rest q one more chosen)
+
+-- ---- `between`
+
+-- The pick of the function for a distance, and none if there is no distance
+abbrev pub pick_by : List Pair → Option Measure → Option Pair
+pick_by pairs ask = and_then ask λ measure. farthest measure pairs
+
+abbrev pub NumberedBy : List Pair → Option Measure → Type 0
+NumberedBy _ None = Unit {0}
+NumberedBy pairs (Some measure) = Numbered measure pairs
+
+-- The four picks of the function `farthest`
+abbrev pub usual : List Pair → Picks
+usual [] = record { second = None; turned = None; third = None; fourth = None }
+usual (p ∷ rest) =
+    let pairs = p ∷ rest in
+    let second = farthest (λ q. distance q p.0) pairs in
+    let third = pick_by pairs (asks_third p.0 second) in
+    record {
+      second = second;
+      turned = pick_by pairs (asks_turned p.0 second);
+      third = third;
+      fourth = pick_by pairs (asks_fourth p.0 second third);
+    }
+
+-- No measured distance is a NaN.
+abbrev pub AllNumbered : List Pair → Type 0
+AllNumbered [] = Unit {0}
+AllNumbered (p ∷ rest) =
+    let pairs = p ∷ rest in
+    let picks = usual pairs in
+    Numbered (λ q. distance q p.0) pairs
+    × NumberedBy pairs (asks_turned p.0 picks.second)
+    × NumberedBy pairs (asks_third p.0 picks.second)
+    × NumberedBy pairs (asks_fourth p.0 picks.second picks.third)
+
+answer_of_numbers : (pairs : List Pair) (ask : Option Measure) (pick : Option Pair) → NumberedBy pairs ask → Answers pairs ask pick
+    → pick ≡ pick_by pairs ask
+answer_of_numbers pairs None pick _ is = is
+answer_of_numbers pairs (Some measure) pick numbers is = farthest_of_numbers measure pairs pick numbers is
+
+same_picks : (p q : Picks) → p.second ≡ q.second → p.turned ≡ q.turned → p.third ≡ q.third → p.fourth ≡ q.fourth → p ≡ q
+same_picks p q a b c d = λ i. record { second = a i; turned = b i; third = c i; fourth = d i }
+
+picks_of_numbers : (picks : Picks) (p : Pair) (rest : List Pair) → AllNumbered (p ∷ rest)
+    → Picked (p ∷ rest) picks → picks ≡ usual (p ∷ rest)
+picks_of_numbers picks p rest (n1, n2, n3, n4) (s, t, u, v) =
+    let pairs = p ∷ rest in
+    let q = usual pairs in
+    let s_is = farthest_of_numbers (λ q. distance q p.0) pairs picks.second n1 s in
+    let t_is = answer_of_numbers pairs (asks_turned p.0 q.second) picks.turned n2
+      (subst (λ o. Answers pairs (asks_turned p.0 o) picks.turned) s_is t) in
+    let u_is = answer_of_numbers pairs (asks_third p.0 q.second) picks.third n3
+      (subst (λ o. Answers pairs (asks_third p.0 o) picks.third) s_is u) in
+    let v_is = answer_of_numbers pairs (asks_fourth p.0 q.second q.third) picks.fourth n4
+      (subst (λ o. Answers pairs (asks_fourth p.0 q.second o) picks.fourth) u_is
+        (subst (λ o. Answers pairs (asks_fourth p.0 o picks.third) picks.fourth) s_is v)) in
+    same_picks picks q s_is t_is u_is v_is
+
+-- If no measured distance is a NaN, the answer of `between` is that of one formula.
+pub fits_of_numbers : (pairs : List Pair) (result : Option Fit) → AllNumbered pairs → Fits pairs result
+    → Follows pairs (course (usual pairs) pairs) result
+fits_of_numbers [] result _ (_, _, is) = is
+fits_of_numbers (p ∷ rest) result numbers (picks, picked, is) =
+    subst (λ q. Follows (p ∷ rest) (course q (p ∷ rest)) result) (picks_of_numbers picks p rest numbers picked) is

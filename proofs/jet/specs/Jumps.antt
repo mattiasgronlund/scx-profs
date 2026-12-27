@@ -1,0 +1,293 @@
+-- The bound of `vector_bound_kinked` for the length of a curve whose first derivative jumps between its pieces.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.interval.specs use AtMost, Holds
+from Rattle.interval.types use Ivl
+from Rattle.jet.specs.Bends use Bend, below_bent, bend_joined, bend_smooth
+from Rattle.jet.specs.Bounds use eighth, half, quarter
+from Rattle.jet.specs.Boxes use IsLength, plus_squares
+from Rattle.jet.specs.Curves use Coordinate, Moves, Within, cancel, product_within, product_within_any, shadow, squares_mono, total, total_nonneg
+from Rattle.jet.specs.Derivatives use Twice
+from Rattle.jet.specs.Slopes use HeldAt, at, box_at
+from Rattle.jet.specs.VectorBounds use JetBox, KinkedLaw, Triple, plus_seconds, seconds, values
+from Rattle.jet.specs.Triples use two
+from Rattle.jet.specs.VectorCurves use SafeJets, all_bends, bent, box_seconds, square_moves, triples, within_limit
+from Rattle.jet.types use Jet2
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, to_≡, ◌&◌, ◌✕◌
+from reals.Analysis.Continuous use HasDeriv
+from reals.Analysis.Rules use HasDeriv-same
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_≤_of_<, mul-pos, mul_nonneg, not-lt_of_≤, ≤_antisymm, ≤_of_<, ≤_of_not-lt, ≤_refl, ≤_stable, ≤_trans
+from reals.Field.Size use square_nonneg
+from reals.Field.Stable use by_cases
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The coordinates `cs` of a piece have the functions `fs` of the curve.
+unfoldable pub Named : List (ℝ → ℝ) → List Coordinate → Type 1
+Named [] [] = Unit {1}
+Named (f ∷ fs) (c ∷ cs) = (c.0 ≡ f) × Named fs cs
+Named _ _ = Lift ⊥
+
+-- The jump of the first derivative at `m`, from one piece to the next
+unfoldable pub jumps : ℝ → List Coordinate → List Coordinate → List ℝ
+jumps m (c ∷ cs) (c' ∷ cs') = (c'.1 m - c.1 m) ∷ jumps m cs cs'
+jumps _ _ _ = []
+
+-- A piece from `a` to `b`: each coordinate has two derivatives there, and the jets hold them.
+abbrev pub Piece : (d : List Jet2) (fs : List (ℝ → ℝ)) (a b : ℝ) (cs : List Coordinate) → Type 1
+Piece d fs a b cs = (a ≤ b) × Named fs cs × Moves a b cs × ((t : ℝ) → In a b t → JetBox d (triples t cs))
+
+-- The curve from `a` to `b`: the piece `cs`, and then for each `(m, cs')` the piece `cs'` from `m`. `j` is the sum of the lengths of
+-- the jumps.
+unfoldable pub Broken : (d : List Jet2) (fs : List (ℝ → ℝ)) (a b : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate)) (j : ℝ) → Type 1
+Broken d fs a b cs [] j = Piece d fs a b cs × (j ≡ 𝟘)
+Broken d fs a b cs ((m, cs') ∷ more) j =
+    Piece d fs a m cs × ((l k : ℝ) × IsLength (jumps m cs cs') l × Broken d fs m b cs' more k × (j ≡ l + k))
+
+-- ---- Sums over the functions
+
+unfoldable over : ((ℝ → ℝ) → ℝ) → List (ℝ → ℝ) → ℝ
+over e [] = 𝟘
+over e (f ∷ fs) = e f + over e fs
+
+named_total : (e : (ℝ → ℝ) → ℝ) (fs : List (ℝ → ℝ)) (cs : List Coordinate) → Named fs cs → total (λ c. e c.0) cs ≡ over e fs
+unfolding Named total over
+named_total e [] [] _ = refl
+named_total e [] (_ ∷ _) never = absurd never.lower
+named_total e (_ ∷ _) [] never = absurd never.lower
+named_total e (f ∷ fs) (c ∷ cs) (is, others) = same _ _ _ _ (ap e is) (named_total e fs cs others)
+  where
+    same : (u v p q : ℝ) → u ≡ v → p ≡ q → u + p ≡ v + q
+    same u v p q h k = to_≡ (lin (of_≡ h & of_≡ k) (reify atom) unfold follows in tt)
+
+length_over : (t k : ℝ) (fs : List (ℝ → ℝ)) → plus_squares k (at t fs) ≡ k + over (λ f. f t * f t) fs
+unfolding plus_squares over
+length_over t k [] = to_≡ (lin tt (reify atom) unfold follows in tt)
+length_over t k (f ∷ fs) = length_over t (k + f t * f t) fs ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+all_lengths : (t : ℝ) (fs : List (ℝ → ℝ)) → plus_squares 𝟘 (at t fs) ≡ over (λ f. f t * f t) fs
+all_lengths t fs = length_over t 𝟘 fs ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- The length at `t` is a limit for the coordinates of a piece.
+within_named : (t n w : ℝ) (fs : List (ℝ → ℝ)) (cs : List Coordinate) → Named fs cs → IsLength (at t fs) n → n ≤ w → Within (λ c. c.0 t) cs w
+within_named t n w fs cs named (n₊, is) h =
+    subst (λ z. z ≤ w * w) (is ∙ all_lengths t fs ∙ sym (named_total (λ f. f t * f t) fs cs named)) (squares_mono n w n₊ h)
+
+-- For each `e`: the difference of two sums of slopes is a sum of jumps.
+Jumped : (e : (ℝ → ℝ) → ℝ) (m : ℝ) (fs : List (ℝ → ℝ)) (cs cs' : List Coordinate) → Type 1
+Jumped e m fs cs cs' = (qs : List Coordinate)
+    × (total (λ c. e c.0 * c.1 m) cs - total (λ c. e c.0 * c.1 m) cs' ≡ total (λ q. e q.0 * q.1 m) qs)
+    × ((k : ℝ) → plus_squares k (jumps m cs cs') ≡ k + total (λ q. q.1 m * q.1 m) qs)
+    × Named fs qs
+
+jumped : (e : (ℝ → ℝ) → ℝ) (m : ℝ) (fs : List (ℝ → ℝ)) (cs cs' : List Coordinate) → Named fs cs → Named fs cs' → Jumped e m fs cs cs'
+unfolding Jumped Named total plus_squares jumps
+jumped e m [] [] [] _ _ = ([], to_≡ (lin tt (reify atom) unfold follows in tt), (λ k. to_≡ (lin tt (reify atom) unfold follows in tt)), tt)
+jumped e m [] (_ ∷ _) _ never _ = absurd never.lower
+jumped e m [] [] (_ ∷ _) _ never = absurd never.lower
+jumped e m (_ ∷ _) [] _ never _ = absurd never.lower
+jumped e m (_ ∷ _) (_ ∷ _) [] _ never = absurd never.lower
+jumped e m (f ∷ fs) (c ∷ cs) (c' ∷ cs') (is, named) (is', named') =
+    let (qs, sum, squares, all) = jumped e m fs cs cs' named named' in
+    ( (f, (λ t. c.1 t - c'.1 t), λ _. 𝟘) ∷ qs
+    , first _ _ _ _ _ _ _ _ (ap e is) (ap e is') sum
+    , (λ k. squares (k + (c'.1 m - c.1 m) * (c'.1 m - c.1 m)) ∙ second k (c.1 m) (c'.1 m) _)
+    , (refl, all) )
+  where
+    first : (u v w p q s t r : ℝ) → u ≡ w → v ≡ w → s - t ≡ r → u * p + s - (v * q + t) ≡ w * (p - q) + r
+    first u v w p q s t r h h' k =
+        let P : u * p ≡ w * p = ap (λ z. z * p) h in
+        let Q : v * q ≡ w * q = ap (λ z. z * q) h' in
+        to_≡ (lin (of_≡ P & of_≡ Q & of_≡ k) (reify atom) unfold follows in tt)
+    second : (k p q r : ℝ) → k + (q - p) * (q - p) + r ≡ k + ((p - q) * (p - q) + r)
+    second k p q r = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- The jump of `e . D'` is at most the limit `n` of `e` times the length `l` of the jump.
+jump_under : (e : (ℝ → ℝ) → ℝ) (m n l : ℝ) (fs : List (ℝ → ℝ)) (cs cs' : List Coordinate) → Named fs cs → Named fs cs'
+    → IsLength (jumps m cs cs') l → 𝟘 ≤ n → over (λ f. e f * e f) fs ≤ n * n
+    → total (λ c. e c.0 * c.1 m) cs ≤ total (λ c. e c.0 * c.1 m) cs' + n * l
+unfolding Jumped
+jump_under e m n l fs cs cs' named named' (l₊, is) n₊ small =
+    let (qs, sum, squares, all) = jumped e m fs cs cs' named named' in
+    let own = subst (λ z. z ≤ n * n) (sym (named_total (λ f. e f * e f) fs qs all)) small in
+    let size = subst (λ z. z ≤ l * l) (is ∙ squares 𝟘 ∙ plain _) (≤_refl _) in
+    end _ _ _ _ sum (product_within_any (λ q. e q.0) (λ q. q.1 m) n l qs n₊ l₊ own size)
+  where
+    plain : (v : ℝ) → 𝟘 + v ≡ v
+    plain v = to_≡ (lin tt (reify atom) unfold follows in tt)
+    end : (s t r u : ℝ) → s - t ≡ r → r ≤ u → s ≤ t + u
+    end s t r u h k = lin (of_≡ h & k) (reify atom) unfold follows in tt
+
+-- ---- One function of a broken curve
+
+jump_sum : (d : List Jet2) (fs : List (ℝ → ℝ)) (a b j : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate)) → Broken d fs a b cs more j → (a ≤ b) × (𝟘 ≤ j)
+unfolding Broken
+jump_sum d fs a b j cs [] (piece, none) = (piece.0, subst (λ v. 𝟘 ≤ v) (sym none) (≤_refl _))
+jump_sum d fs a b j cs ((c, cs') ∷ more) (piece, (l, k, long, rest, is)) =
+    let (cb, k₊) = jump_sum d fs c b k cs' more rest in
+    (≤_trans _ _ _ piece.0 cb, subst (λ v. 𝟘 ≤ v) (sym is) (lin (long.0 & k₊) (reify atom) unfold follows in tt))
+
+-- `g` has the slope `s cs` and the second derivative `s2 cs` on a piece `cs`, and its slope falls by at most `f` times the jump.
+mod _ (d : List Jet2) (fs : List (ℝ → ℝ)) (g : ℝ → ℝ) (s s2 : List Coordinate → ℝ → ℝ) (p z m f top : ℝ) (f₊ : 𝟘 ≤ f)
+    (twice : (a b : ℝ) (cs : List Coordinate) → Piece d fs a b cs → Twice a b g (s cs) (s2 cs))
+    (low : (a b : ℝ) (cs : List Coordinate) → p ≤ a → b ≤ z → Piece d fs a b cs → (t : ℝ) → In a b t → neg m ≤ s2 cs t)
+    (falls : (c l : ℝ) (cs cs' : List Coordinate) → In p z c → Named fs cs → Named fs cs' → IsLength (jumps c cs cs') l → l ≤ top
+      → s cs c ≤ s cs' c + f * l) where
+  bent_all : (a b j : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate)) → p ≤ a → b ≤ z → j ≤ top → Broken d fs a b cs more j
+      → (e : ℝ) × Bend m g a b (s cs a) e (f * j)
+  unfolding Broken
+  bent_all a b j cs [] pa bz _ (piece, none) =
+      ( s cs b, subst (λ v. Bend m g a b (s cs a) (s cs b) v) (nothing j none)
+          (bend_smooth a b m g (s cs) (s2 cs) (twice a b cs piece) (low a b cs pa bz piece) piece.0) )
+    where
+      nothing : (j : ℝ) → j ≡ 𝟘 → 𝟘 ≡ f * j
+      nothing j is = to_≡ (lin (of_≡ (ap (λ v. f * v) is)) (reify atom) unfold follows in tt)
+  bent_all a b j cs ((c, cs') ∷ more) pa bz jt (piece, (l, k, long, rest, is)) =
+      let (cb, k₊) = jump_sum d fs c b k cs' more rest in
+      let ac = piece.0 in
+      let kt : k ≤ top = lin (of_≡ is & long.0 & jt) (reify atom) unfold follows in tt in
+      let lt' : l ≤ top = lin (of_≡ is & k₊ & jt) (reify atom) unfold follows in tt in
+      let (e, others) = bent_all c b k cs' more (≤_trans _ _ _ pa ac) bz kt rest in
+      let one = bend_smooth a c m g (s cs) (s2 cs) (twice a c cs piece) (low a c cs pa (≤_trans _ _ _ cb bz) piece) ac in
+      let named' = first_named c b k cs' more rest in
+      ( e, subst (λ v. Bend m g a b (s cs a) e v) (whole j l k is)
+          (bend_joined m g a c b (s cs a) (s cs c) (s cs' c) e 𝟘 (f * k) (f * l) ac cb (mul_nonneg _ _ f₊ long.0)
+            (falls c l cs cs' (≤_trans _ _ _ pa ac, ≤_trans _ _ _ cb bz) piece.1 named' long lt') one others) )
+    where
+      whole : (j l k : ℝ) → j ≡ l + k → 𝟘 + (f * l + f * k) ≡ f * j
+      whole j l k is = to_≡ (lin (of_≡ (ap (λ v. f * v) is)) (reify atom) unfold follows in tt)
+      first_named : (a b j : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate)) → Broken d fs a b cs more j → Named fs cs
+      first_named a b j cs [] (piece, _) = piece.1
+      first_named a b j cs (_ ∷ _) (piece, _) = piece.1
+
+both_ways : (t : ℝ) (cs : List Coordinate) → total (λ c. c.1 t * c.0 t + c.0 t * c.1 t) cs ≡ two * total (λ c. c.0 t * c.1 t) cs
+unfolding total
+both_ways t [] = to_≡ (lin tt (reify atom) unfold follows two in tt)
+both_ways t (c ∷ cs) = one _ _ _ _ (both_ways t cs)
+  where
+    one : (u v p q : ℝ) → p ≡ two * q → v * u + u * v + p ≡ two * (u * v + q)
+    one u v p q is = to_≡ (lin (of_≡ is) (reify atom) unfold follows two in tt)
+
+-- ---- The two functions: `D(x) . D(t)`, and `|D(t)|^2`
+
+abbrev toward : List (ℝ → ℝ) → ℝ → ℝ → ℝ
+toward fs x t = over (λ f. f x * f t) fs
+
+abbrev square : List (ℝ → ℝ) → ℝ → ℝ
+square fs t = over (λ f. f t * f t) fs
+
+mod _ (d : List Jet2) (fs : List (ℝ → ℝ)) (a b j : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate))
+    (curve : Broken d fs a b cs more j) (safe : SafeJets d) (wide : a < b)
+    (w k : ℝ) (k₊ : 𝟘 ≤ k) (p q : ℝ) (is_p : IsLength (at a fs) p) (is_q : IsLength (at b fs) q) (pw : p ≤ w) (qw : q ≤ w)
+    (x n : ℝ) (X : In a b x) (is : IsLength (at x fs) n) where
+  one_piece : Named fs cs
+  unfolding Broken
+  one_piece = go more curve
+    where
+      go : (more : List (ℝ × List Coordinate)) → Broken d fs a b cs more j → Named fs cs
+      go [] (piece, _) = piece.1
+      go (_ ∷ _) (piece, _) = piece.1
+
+  j₊ : 𝟘 ≤ j
+  j₊ = (jump_sum d fs a b j cs more curve).1
+
+  -- `k` limits the length of the second derivative.
+  pub broken_length : ((ys : List ℝ) (v : ℝ) → Rattle.jet.specs.Boxes.Box (seconds d) ys → IsLength ys v → v ≤ k)
+      → n ≤ w + (b - a) * j * quarter + (b - a) * (b - a) * k * eighth
+  broken_length limit = ≤_of_not-lt _ _ λ far.
+      let n₊ = <_of_≤_of_< _ _ _ room far in
+      let same = is.1 ∙ all_lengths x fs in
+      let own = λ (cs : List Coordinate) (named : Named fs cs). within_named x n n fs cs named is (≤_refl n) in
+      let w₊ = ≤_trans _ _ _ is_p.0 pw in
+      let end = λ (t v : ℝ) (made : IsLength (at t fs) v) (h : v ≤ w).
+        subst (λ z. z ≤ n * w) (named_total (λ f. f x * f t) fs cs one_piece)
+          (product_within (λ c. c.0 x) (λ c. c.0 t) n w cs n₊ w₊ (own cs one_piece) (within_named t v w fs cs one_piece made h)) in
+      let (e, bend) = bent_all d fs (toward fs x) (λ cs t. total (λ c. c.0 x * c.1 t) cs) (λ cs t. total (λ c. c.0 x * c.2 t) cs) a b (n * k) n j (≤_of_< _ _ n₊)
+        (λ u v cs piece. let made = shadow u v piece.0 (λ c. c.0 x) cs piece.2 in
+          (HasDeriv-same u v _ _ _ _ (λ t _. named_total (λ f. f x * f t) fs cs piece.1) (λ _ _. refl) made.0, made.1))
+        (λ u v cs _ _ piece t T. under x (λ c. c.2 t) n k cs n₊ k₊ (own cs piece.1)
+          (within_limit (λ c. c.2 t) cs (seconds d) k (box_seconds t d cs safe (piece.3 t T)) limit))
+        (λ c l cs cs' _ named named' long _. jump_under (λ f. f x) c n l fs cs cs' named named' long (≤_of_< _ _ n₊) (subst (λ z. z ≤ n * n) same (≤_refl _)))
+        a b j cs more (≤_refl a) (≤_refl b) (≤_refl j) curve in
+      let bound = below_bent (n * k) (toward fs x) a b _ e (n * j) bend wide (mul_nonneg _ _ (≤_of_< _ _ n₊) k₊) (mul_nonneg _ _ (≤_of_< _ _ n₊) j₊)
+        (n * w) (end a p is_p pw) (end b q is_q qw) x X in
+      not-lt_of_≤ _ _ (cancel _ _ n n₊ (shared (subst (λ z. z ≤ n * w + (b - a) * (n * j) * quarter + (b - a) * (b - a) * (n * k) * eighth) (sym same) bound))) far
+    where
+      gap : (u v : ℝ) → u ≤ v → 𝟘 ≤ v - u
+      gap u v h = lin h (reify atom) unfold follows in tt
+      room : 𝟘 ≤ w + (b - a) * j * quarter + (b - a) * (b - a) * k * eighth
+      room = lin (≤_trans _ _ _ is_p.0 pw & mul_nonneg _ _ (gap a b (≤_of_< _ _ wide)) j₊ & mul_nonneg _ _ (square_nonneg (b - a)) k₊)
+        (reify atom) unfold follows quarter eighth in tt
+      shared : n * n ≤ n * w + (b - a) * (n * j) * quarter + (b - a) * (b - a) * (n * k) * eighth
+          → n * n ≤ (w + (b - a) * j * quarter + (b - a) * (b - a) * k * eighth) * n
+      shared h = lin h (reify atom) unfold follows quarter eighth in tt
+      back : (u v : ℝ) → neg u ≤ v → neg v ≤ u
+      back u v h = lin h (reify atom) unfold follows in tt
+      under : (x : ℝ) (v : Coordinate → ℝ) (n k : ℝ) (cs : List Coordinate) → 𝟘 < n → 𝟘 ≤ k → Within (λ c. c.0 x) cs n → Within v cs k
+          → neg (n * k) ≤ total (λ c. c.0 x * v c) cs
+      under x v n k cs n₊ k₊ U V = back _ _ (subst (λ z. z ≤ n * k) (Rattle.jet.specs.Curves.negated (λ c. c.0 x) v cs)
+        (product_within (λ c. neg (c.0 x)) v n k cs n₊ k₊
+          (subst (λ z. z ≤ n * n) (sym (Rattle.jet.specs.Curves.negated_size (λ c. c.0 x) cs)) U) V))
+
+  -- `k` limits the second derivative of the square of the length, and where there is a jump `s` limits the length.
+  pub broken_square : (s : ℝ) → 𝟘 ≤ s → ((ts : List Triple) → JetBox d ts → neg k ≤ plus_seconds 𝟘 ts)
+      → (¬ (j ≤ 𝟘) → (t v : ℝ) → In a b t → IsLength (at t fs) v → v ≤ s)
+      → n * n ≤ w * w + (b - a) * (b - a) * k * eighth + (b - a) * s * j * half
+  broken_square s s₊ limit size =
+      let (e, bend) = bent_all d fs (square fs) (λ cs t. total (λ c. c.1 t * c.0 t + c.0 t * c.1 t) cs) (λ cs t. total (bent t) cs) a b k (two * s) j
+        (lin s₊ (reify atom) unfold follows two in tt)
+        (λ u v cs piece. let made = square_moves u v piece.0 cs piece.2 in
+          (HasDeriv-same u v _ _ _ _ (λ t _. named_total (λ f. f t * f t) fs cs piece.1) (λ _ _. refl) made.0, made.1))
+        (λ u v cs _ _ piece t T. subst (λ z. neg k ≤ z) (all_bends t cs) (limit (triples t cs) (piece.3 t T)))
+        (λ c l cs cs' C named named' long lt'.
+          let all = over (λ f. f c * f c) fs in
+          let all₊ : 𝟘 ≤ all = subst (λ z. 𝟘 ≤ z) (named_total (λ f. f c * f c) fs cs named) (total_nonneg (λ c'. c'.0 c) cs) in
+          let v = sqrt all in
+          let v₊ : 𝟘 ≤ v = sqrt_nonneg all in
+          let root : v * v ≡ all = sqrt-mul-sqrt_of_nonneg all all₊ in
+          let jump = jump_under (λ f. f c) c v l fs cs cs' named named' long v₊ (subst (λ z. z ≤ v * v) root (≤_refl _)) in
+          let less : v * l ≤ s * l = by_cases (j ≤ 𝟘) (≤_stable _ _)
+            (λ none. let zero : l ≡ 𝟘 = ≤_antisymm l 𝟘 (≤_trans _ _ _ lt' none) long.0 in
+              subst (λ z. v * z ≤ s * z) (sym zero) (nothing v))
+            λ some. times _ _ _ long.0 (size some c v C (v₊, root ∙ sym (all_lengths c fs))) in
+          doubled_sum _ _ _ _ _ _ (both_ways c cs) (both_ways c cs') jump less)
+        a b j cs more (≤_refl a) (≤_refl b) (≤_refl j) curve in
+      let end = λ (t v : ℝ) (made : IsLength (at t fs) v) (h : v ≤ w).
+        subst (λ z. z ≤ w * w) (made.1 ∙ all_lengths t fs) (squares_mono v w made.0 h) in
+      let bound = below_bent k (square fs) a b _ e (two * s * j) bend wide k₊ (lin (s₊ ✕ j₊) (reify atom) unfold follows two in tt)
+        (w * w) (end a p is_p pw) (end b q is_q qw) x X in
+      last _ (subst (λ z. z ≤ w * w + (b - a) * (two * s * j) * quarter + (b - a) * (b - a) * k * eighth) (sym (is.1 ∙ all_lengths x fs)) bound)
+    where
+      nothing : (v : ℝ) → v * 𝟘 ≤ s * 𝟘
+      nothing v = lin tt (reify atom) unfold follows in tt
+      times : (u v e : ℝ) → 𝟘 ≤ e → u ≤ v → u * e ≤ v * e
+      times u v e e₊ h = lin (h ✕ e₊) (reify atom) unfold follows in tt
+      doubled_sum : (u v u' v' r l : ℝ) → u ≡ two * u' → v ≡ two * v' → u' ≤ v' + r → r ≤ s * l → u ≤ v + two * s * l
+      doubled_sum u v u' v' r l h h' k k' = lin (of_≡ h & of_≡ h' & k & k') (reify atom) unfold follows two in tt
+      last : (u : ℝ) → u ≤ w * w + (b - a) * (two * s * j) * quarter + (b - a) * (b - a) * k * eighth
+          → u ≤ w * w + (b - a) * (b - a) * k * eighth + (b - a) * s * j * half
+      last u h = lin h (reify atom) unfold follows two quarter half in tt
+
+-- `d` holds the two derivatives of each piece and the values of the curve, `h` is not below the length from `a` to `b`, `kink` is not
+-- below the sum of the lengths of the jumps, and `ends` holds the lengths at the two ends. Then `r` is a limit for the length at each
+-- `x`. No premise speaks of the chord.
+pub kinked_of_curve : (d : List Jet2) (ends : Ivl × Ivl) (h kink r : Float) → KinkedLaw d ends h kink r → SafeJets d
+    → (fs : List (ℝ → ℝ)) (a b j : ℝ) (cs : List Coordinate) (more : List (ℝ × List Coordinate)) → Broken d fs a b cs more j
+    → ((t : ℝ) → In a b t → HeldAt t d fs)
+    → a < b → AtMost h (b - a) → AtMost kink j
+    → (p q : ℝ) → IsLength (at a fs) p → IsLength (at b fs) q → Holds ends.0 p → Holds ends.1 q
+    → (x n : ℝ) → In a b x → IsLength (at x fs) n
+    → AtMost r n
+kinked_of_curve d ends h kink r law safe fs a b j cs more curve held wide long most p q is_p is_q P Q x n X is =
+    law p q (b - a) j n (at x fs) P Q is_p.0 (gap a b (≤_of_< _ _ wide)) long (jump_sum d fs a b j cs more curve).1 most (box_at x d fs (held x X)) is
+      (λ w k pw qw k₊ limit. broken_length d fs a b j cs more curve safe wide w k k₊ p q is_p is_q pw qw x n X is limit)
+      λ w k s pw qw k₊ s₊ limit size. broken_square d fs a b j cs more curve safe wide w k k₊ p q is_p is_q pw qw x n X is s s₊
+        (λ ts box. (limit ts box).0) λ some t v T made. size some (at t fs) v (box_at t d fs (held t T)) made
+  where
+    gap : (u v : ℝ) → u ≤ v → 𝟘 ≤ v - u
+    gap u v h = lin h (reify atom) unfold follows in tt

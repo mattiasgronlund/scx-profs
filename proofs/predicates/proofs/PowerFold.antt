@@ -7,11 +7,16 @@ from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
 from Rattle.core.specs.Traits.Iterator use Folds, Lifted, YieldsFirstRef
 from Rattle.core.specs.Traits.Iterator.Results use Combines
 from Rattle.predicates.crate.closures use scale_of-closure-1-FnMut-members, scale_of-closure-1-Value
-from Rattle.predicates.crate.needs use scale_of-overflow_sub-result-goal, scale_of-returns-goal
-from Rattle.predicates.crate.proofs.PowerBits use field, masked, power_is, under_is
-from Rattle.predicates.specs.Contracts use AllUnder, IsScale
+from Rattle.predicates.crate.needs use scale_of-overflow_sub-result-goal, scale_of-returns-clause-below-goal, scale_of-returns-clause-greatest-goal, scale_of-returns-goal
+from Rattle.predicates.crate.proofs.PowerBits use below_is, field, masked, power_is, scale_is
+from Rattle.predicates.crate.proofs.PowerGreatest use no_greater
+from Rattle.predicates.specs.Contracts use AllBelow, AllSmall, AllUnder, IsScale
 from RattleFloats.Ieee use Float, binary64, canonicalize, of_bits
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use max
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ◌//◌
 from RattleOwnership.References use RefValue
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -95,13 +100,18 @@ scale_of-overflow_sub-result known =
       folded (closure {𝓁}) _ _ _ max_taken known.fold-most.ensures.value in
     omega only (is, hi)
 
--- A bound for all fields of the list gives the bound of `AllUnder`.
-all_under : (e E : ℕ) (all : e + E ≡ 2105) (lo : 1 ≤ E) (hi : E ≤ 2046) (m : ℕ) → m ≡ e * 2 ^ 52
-    → (xs : List Float) → Covers m xs → AllUnder (canonicalize (of_bits binary64 (E * 2 ^ 52))) xs
-unfolding AllUnder
-all_under e E all lo hi m is [] _ = tt
-all_under e E all lo hi m is (x ∷ xs) ((b, made, few, below), others) =
-    (under_is e E all lo hi x b made few (omega only (below, is)), all_under e E all lo hi m is xs others)
+-- A bound for all fields of the list gives the bound of `AllSmall`.
+all_small : (e E : ℕ) (all : e + E ≡ 2105) (lo : 1 ≤ E) (hi : E ≤ 2046) (m : ℕ) → m ≡ e * 2 ^ 52
+    → (xs : List Float) → Covers m xs → AllSmall (canonicalize (of_bits binary64 (E * 2 ^ 52))) xs
+unfolding AllSmall
+all_small e E all lo hi m is [] _ = tt
+all_small e E all lo hi m is (x ∷ xs) ((b, made, few, below), others) =
+    (below_is e E all lo hi x b made few (omega only (below, is)), all_small e E all lo hi m is xs others)
+
+all_under : (s : Float) (xs : List Float) → AllSmall s xs → AllUnder s xs
+unfolding AllSmall AllUnder
+all_under s [] _ = tt
+all_under s (x ∷ xs) (small, others) = ((λ finite. lin (small finite) (reify atom) unfold follows in tt), all_under s xs others)
 
 pub scale_of-returns {𝓁} : scale_of-returns-goal {𝓁}
 scale_of-returns known =
@@ -115,4 +125,73 @@ scale_of-returns known =
     let below : 2105 - e ≤ 2046 = omega only lo in
     subst (IsScale known.args.v.now) made
       (power_is e (2105 - e) all above below,
-        all_under e (2105 - e) all above below _ is _ (subst (Covers known.fold-most.result) known.iter.ensures.value covers))
+        all_under _ _ (all_small e (2105 - e) all above below _ is _ (subst (Covers known.fold-most.result) known.iter.ensures.value covers)))
+
+pub scale_of-returns-clause-below {𝓁} : scale_of-returns-clause-below-goal {𝓁}
+scale_of-returns-clause-below known =
+    let ((e, lo, hi, is), covers) =
+      folded (closure {𝓁}) _ _ _ max_taken known.fold-most.ensures.value in
+    let bits_are : (2 * 1023 + 59) * 2 ^ 52 - known.fold-most.result ≡ (2105 - e) * 2 ^ 52 = omega only (is, hi) in
+    let made : canonicalize (of_bits binary64 ((2105 - e) * 2 ^ 52)) ≡ known.new.result =
+      sym (known.new.ensures.value ∙ ap canonicalize (known.from_bits.ensures.value ∙ ap (of_bits binary64) bits_are)) in
+    let all : e + (2105 - e) ≡ 2105 = omega only hi in
+    let above : 1 ≤ 2105 - e = omega only hi in
+    let below : 2105 - e ≤ 2046 = omega only lo in
+    subst (λ s. AllSmall s known.args.v.now) made
+      (all_small e (2105 - e) all above below _ is _ (subst (Covers known.fold-most.result) known.iter.ensures.value covers))
+
+-- ---- No greater power keeps each value below 2 ^ 60.
+
+-- The fold's value is its start, or the field of a finite item that t keeps below 2 ^ 60.
+abbrev Reached : Float → ℕ → Type 0
+Reached t m = (m ≡ 59 * 2 ^ 52)
+    ⊎ ((x : Float) × (b : ℕ) × IsFinite x × (abs (val x) Q.* val t Q.< nat (2 ^ 60))
+        × (canonicalize (of_bits binary64 b) ≡ x) × (b < 2 ^ 64) × (field b * 2 ^ 52 ≡ m))
+
+reach_turn : (t : Float) (rest after : List Float) (m next b : ℕ) (x : Float)
+    → rest ≡ x ∷ after
+    → canonicalize (of_bits binary64 b) ≡ x
+    → b < 2 ^ 64
+    → next ≡ max m (bit_and b (2047 * 2 ^ 52))
+    → AllBelow t rest × Reached t m
+    → AllBelow t after × Reached t next
+unfolding AllBelow
+reach_turn t rest after m next b x step made few next_is (all, reached) =
+    let ((X, small), others) = subst (AllBelow t) step all in
+    let larger : next ≡ max m (field b * 2 ^ 52) = next_is ∙ ap (max m) (masked b) in
+    let ways : (next ≡ m) ⊎ (next ≡ field b * 2 ^ 52) = grind_qf only (larger) in
+    (others, elim ways [
+      | inl same ↦ subst (Reached t) (sym same) reached
+      | inr new ↦ inr (x, b, X, small, made, few, sym new)
+    ])
+
+reached {ℓ} : {F : Type 0} (post : F → ℕ × RefValue Float → ℕ → F → Type ℓ) (f : F) (all : List Float) (result : ℕ) (t : Float)
+    → ((f g : F) (m : ℕ) (x : RefValue Float) (next : ℕ) → post f (m, x) next g → Takes_max m x.now next)
+    → Folds (Lifted {ℓ} YieldsFirstRef) (Combines post) all f (59 * 2 ^ 52) result
+    → AllBelow t all
+    → Reached t result
+reached post f all result t takes (rest, _, runs, after, ended) below =
+    (runs_keep _ _ _ _ _ (λ rest _ m. AllBelow t rest × Reached t m) (below, inl refl)
+        (λ rest f m x after g next holds step turned.
+          let (b, made, few, next_is) = takes f g m x next turned in
+          reach_turn t rest after m next b x.now step.lower made few next_is holds)
+        runs).1
+
+pub scale_of-returns-clause-greatest {𝓁} : scale_of-returns-clause-greatest-goal {𝓁}
+scale_of-returns-clause-greatest known = λ t P below.
+    let ((e, lo, hi, is), _) =
+      folded (closure {𝓁}) _ _ _ max_taken known.fold-most.ensures.value in
+    let top = reached (closure {𝓁}) _ _ _ t max_taken known.fold-most.ensures.value (subst (AllBelow t) (sym known.iter.ensures.value) below) in
+    let bits_are : (2 * 1023 + 59) * 2 ^ 52 - known.fold-most.result ≡ (2105 - e) * 2 ^ 52 = omega only (is, hi) in
+    let made : canonicalize (of_bits binary64 ((2105 - e) * 2 ^ 52)) ≡ known.new.result =
+      sym (known.new.ensures.value ∙ ap canonicalize (known.from_bits.ensures.value ∙ ap (of_bits binary64) bits_are)) in
+    let all : e + (2105 - e) ≡ 2105 = omega only hi in
+    let above : 1 ≤ 2105 - e = omega only hi in
+    let under : 2105 - e ≤ 2046 = omega only lo in
+    let value : val known.new.result ≡ (2 ^ (2105 - e)) // (2 ^ 1023) =
+      ap val (sym made) ∙ (scale_is e (2105 - e) all above under).1 in
+    subst (λ z. val t Q.≤ z) (sym value) (elim top [
+      | inl start ↦ no_greater t t 0 e (2105 - e) all hi P (inl (omega only (is, start)))
+      | inr (x, b, X, small, x_made, few, at_m) ↦
+          no_greater t x b e (2105 - e) all hi P (inr (X, small, x_made, few, omega only (is, at_m)))
+    ])
