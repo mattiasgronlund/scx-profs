@@ -47,6 +47,7 @@ UNIT = Unit(
                 "map_voxel_index_to_bbox",
                 "find_point_items",
                 "place",
+                "add",
             ),
         }.items()
         for name in names
@@ -77,7 +78,6 @@ UNIT = Unit(
             "HashTable::remove",
             "FindPairsOptions",
             "CoincidentPairs",
-            "ObjsInVoxels::add",
             "ObjsInVoxels::remove",
             "ObjsInVoxels::find_coincident_pairs",
         )
