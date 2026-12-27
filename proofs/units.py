@@ -11,6 +11,7 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs")  # Files whose `pub use` the rule 56 follows.
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
     "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
@@ -37,10 +38,11 @@ class Unit:
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     part: bool = False  # Whether the Rattle files have more than the functions here.
-    # For a unit with traits and generic functions (the rules 22 to 45 of `compare.py`):
+    # For a unit with traits and generic functions (the rules 22 to 63 of `compare.py`):
     generic: bool = False
     enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
-    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each constant `S::N` that is a `struct S`.
+    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for the constants of the rules 45 and 49.
+    types: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each `type` of a file (rule 54).
     traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
     impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
     rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
@@ -50,12 +52,17 @@ class Unit:
     plain: dict = dataclasses.field(default_factory=dict)  # The path of each Rust file of `defaults`.
     defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
     partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
+    underived: dict = None  # If it is there: each type, with what Rust derives and Rattle does not (not `Debug`).
+    defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
+    different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
         """With the texts of the files. The Rust files are those of the checkout `scx`."""
         paths = {k: ROOT / p for k, p in {**self.rattle, **self.others}.items()}
         paths |= {k: scx / p for k, p in {**self.rust, **self.plain}.items()}
+        if self.generic:
+            paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
         return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
 
     def changed(self, file, text):
