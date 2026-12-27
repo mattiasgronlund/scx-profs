@@ -17,7 +17,9 @@ use exact_signs::{incircle, orient2d};
 use ranges::FloatTests;
 use vectors::Point2;
 
+ghost { from Prim.Native.Nat use ◌-◌ };
 ghost { from native.List use get_elem? };
+ghost { from std.List use map };
 
 type Real = MaybeNan<f64>;
 
@@ -176,4 +178,121 @@ struct Round {
     t: u32,
     i: usize,
     v: [u32; 3],
+}
+
+impl Cdt {
+    #[total]
+    fn next_id(&self, ahead: usize) -> Result<u32, CdtError>
+        requires { ahead < 4294967296 × length self.now.tris ≤ 4294967295 }
+        ensures made { (t : ℕ) → result ≡ Ok t → (t ≡ length self.now.tris + ahead) × (t < specs.NONE) }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        u32::try_from(self.tris.len() + ahead)
+            .ok()
+            .filter(|&t| t != NONE)
+            .ok_or(CdtError::Lost)
+    }
+
+    #[total]
+    fn grow(&mut self, points: &[Point2]) -> Result<(), CdtError>
+        requires { self.old.n + length points.now < 4294967292 }
+        ensures ends { result ≡ Ok tt }
+        ensures points { self.new.p ≡ self.old.p ++ map specs.plain points.now }
+        ensures count { self.new.n ≡ self.old.n + length points.now }
+        ensures places {
+            length self.old.at ≤ length self.new.p → self.new.at ≡ self.old.at ++ specs.replicate (length self.new.p - length self.old.at) specs.NONE
+        }
+        ensures others { (self.new.tris ≡ self.old.tris) × (self.new.last ≡ self.old.last) }
+    {
+        let k = u32::try_from(points.len()).map_err(|_| CdtError::Lost)?;
+        self.p
+            .extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
+        self.n += k;
+        self.at.resize(self.p.len(), NONE);
+        Ok(())
+    }
+
+    #[total]
+    fn pt(&self, v: u32) -> Result<Point2, CdtError>
+        ensures { result ≡ specs.point_at self.now.p v }
+    {
+        self.p.get(slot(v)).copied().ok_or(CdtError::Lost)
+    }
+
+    #[total]
+    fn tri(&self, t: u32) -> Result<Tri, CdtError>
+        ensures { result ≡ specs.tri_at self.now.tris t }
+    {
+        self.tris.get(t as usize).copied().ok_or(CdtError::Lost)
+    }
+
+    #[total]
+    fn tri_mut(&mut self, t: u32) -> Result<&mut Tri, CdtError>
+        ensures { specs.LendsTri t self.old self.new result }
+    {
+        self.tris.get_mut(t as usize).ok_or(CdtError::Lost)
+    }
+
+    #[total]
+    fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, CdtError>
+        requires { specs.Finite self.now.p }
+        ensures signs { (s : specs.Ordering) → result ≡ Ok s → specs.IsSign (specs.turn2 (specs.point self.now.p a) (specs.point self.now.p b) (specs.point self.now.p c)) s }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) × ((specs.slot a < length self.now.p) → (specs.slot b < length self.now.p) → (specs.slot c < length self.now.p) → ⊥)
+        }
+    {
+        Ok(orient2d(self.pt(a)?, self.pt(b)?, self.pt(c)?))
+    }
+
+    #[total]
+    fn facing(&self, t: u32, u: u32) -> Result<(Tri, usize), CdtError>
+        ensures { specs.FacesTo self.now.tris t u result }
+    {
+        let ut = self.tri(u)?;
+        let j = ut.n.iter().position(|&x| x == t).ok_or(CdtError::Lost)?;
+        Ok((ut.turned(j), j))
+    }
+
+    #[total]
+    fn repoint(
+        &mut self,
+        of: u32,
+        old: u32,
+        new: u32,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError>
+        ensures ends { result ≡ Ok tt → self.new ≡ record { p = self.old.p; n = self.old.n; tris = specs.repointed of old new self.old.tris; at = self.old.at; last = self.old.last } }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (of ≢ specs.NONE) × (length self.old.tris ≤ of) }
+    {
+        if of == NONE {
+            return Ok(());
+        }
+        watch.read(of, self.tri(of)?);
+        for x in self.tri_mut(of)?.n.iter_mut() {
+            if *x == old {
+                *x = new;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn anchor<const N: usize>(
+        &mut self,
+        at: [(u32, u32); N],
+        last: u32,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError>
+        ensures ends { result ≡ Ok tt → self.new ≡ record { p = self.old.p; n = self.old.n; tris = self.old.tris; at = specs.written at self.old.at; last = last } }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × specs.Misses at (length self.old.at) }
+    {
+        for (v, t) in at {
+            watch.write(v);
+            *self.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = t;
+        }
+        self.last = last;
+        Ok(())
+    }
 }
