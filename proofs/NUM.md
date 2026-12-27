@@ -41,8 +41,9 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the rest of `frame.rs` (lane `frame`), `same`, `count_u8`, `count_str` and the rest of `line.rs` (lane `cones`), and the exact end
-formulas of `Ivl` (lane `width`). `cone_bound_to` is proved.
+In work: the rest of `frame.rs` (lane `frame`), the exact end formulas of `Ivl` (lane `width`), the bounds of the exact paths of `arcs2d` (lane
+`arcs5`), and the new texts of the SCX pull requests #898 and #899 (lanes `crossing` and `dense3`; they wait for the landing). `cone_bound_to`,
+`same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
 `compare.py` stops with an error.
@@ -200,6 +201,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `is_degenerate`: "true when `v` is shorter than `tol`" is false: the zero vector gives `false` for the tolerance 1e-170, and `true` for -1.
   - `map_to_1d`: a derivative that is a NaN gives a NaN, and the tolerance 1e300 with the derivative 1e-12 gives infinity.
 - `are_perpendicular` has the faults of `angle_between` for long or very unlike vectors.
+- `Extent3d::cone_bound_to`, "the cone holds each direction": from the point 0, the box (8e153, -8e153, 0) to (2.4e154, 8e153, 0) gives the angle 0.0, but a corner is at
+  45 degrees. By rounding, the box (9, -43, 0) to (19, -5, 0) gives an angle one ulp below pi/4, and its corner (19, -5, 0) is at exactly pi/4.
+- `line::in_range` is not sufficient for `angle_between`, which also squares the dot product. `segment_point_angle_to_perp` for the line 0 to (s, 0, 0) and the
+  point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
+- `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
 
 ## Functions with no proof that they end
 
@@ -213,17 +219,17 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Open: that `turned_back` and
   `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
-- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `Extent3d::cone_bound_to` (it needs `vector3d::asin`, now in `vectors`). Many
-  contracts are formulas on doubles. Open: that `Reach::covering` holds the box on exact numbers, and laws for `ray_entry`, `distance_to_plane` and `planes`.
-  A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
-  Open: `radius_upper` is not below the exact radius (it needs the clause of `Ivl::sub_ulp` about NaN ends).
+- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
+  `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps`, `evaluate`, `cone_bound_to` (`cone_holds`, with explicit error terms),
+  `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Open: that `Reach::covering` holds the box on
+  exact numbers, a law for `ray_entry`, and that `radius_upper` is not a NaN for finite input (it needs a promise of `norm3_upper` in `interval`).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
 - `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
-  Open: the exact claim of `scaled`. It is proved with the bound times 1 + 2^-51 and 2^-1073 more; 60000 random cases gave no counterexample.
+  `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
   the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
