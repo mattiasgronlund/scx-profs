@@ -85,10 +85,97 @@ impl Step {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Branches;
 
+#[partial]
+pub fn tangent_chain_order<F>(
+    curves: &[CurveEnds],
+    i: usize,
+    cos: Real,
+    tolerance: F,
+) -> Result<Option<Vec<Step>>, Branches>
+where
+    F: Fn(Point3) -> Real + Drop,
+    requires { (p : _) → F-Fn.pre tolerance p }
+{
+    if i >= curves.len() {
+        return Ok(None);
+    }
+    // The walk on from the far end of `first`, to where nothing goes on or it comes round to a
+    // curve it has walked. Each step takes a curve, so it ends.
+    let walk = |first: Step| -> Result<Vec<Step>, Branches> {
+        let mut taken = vec![false; curves.len()];
+        // Marks a curve taken; false for one that was.
+        let mut take = |k: usize| {
+            taken
+                .get_mut(k)
+                .is_some_and(|t| !core::mem::replace(t, true))
+        };
+        take(first.index);
+        let mut last = first;
+        let mut out = Vec::new();
+        while let Some(c) = curves.get(last.index) {
+            let [_, at] = last.walked([c.start, c.end]);
+            let dir = if last.reversed {
+                -at.tangent
+            } else {
+                at.tangent
+            };
+            let near = |p: Point3| p.distance(at.point) <= tolerance(at.point);
+            let mut on = curves.iter().enumerate().filter_map(|(k, c)| {
+                // Not back over the end just reached.
+                let back = |reversed: bool| k == last.index && reversed != last.reversed;
+                if !back(false) && near(c.start.point) && c.start.tangent.dot(*dir) >= cos {
+                    Some(Step::along(k))
+                } else if !back(true) && near(c.end.point) && (-c.end.tangent).dot(*dir) >= cos {
+                    Some(Step::against(k))
+                } else {
+                    None
+                }
+            });
+            match (on.next(), on.next()) {
+                (Some(_), Some(_)) => return Err(Branches),
+                (Some(step), None) if take(step.index) => {
+                    out.push(step);
+                    last = step;
+                }
+                // Nothing goes on, or the chain has come round to a curve already walked.
+                _ => break,
+            }
+        }
+        Ok(out)
+    };
+    // Each way whole, whatever the other took: a tail leaving a closed chain goes on from it one
+    // way round only, and may lie on the way the first walk did not go.
+    let ahead = walk(Step::along(i))?;
+    let mut behind = walk(Step::against(i))?;
+    // Where the chain is closed both walks go round it: it is listed once, ahead.
+    if let Some(met) = behind
+        .iter()
+        .position(|b| ahead.iter().any(|a| a.index == b.index))
+    {
+        behind.truncate(met);
+    }
+    if ahead.is_empty() && behind.is_empty() {
+        return Ok(None);
+    }
+    let turned = |s: Step| Step {
+        index: s.index,
+        reversed: !s.reversed,
+    };
+    let mut order: Vec<Step> = behind.into_iter().rev().map(turned).collect();
+    order.push(Step::along(i));
+    order.extend(ahead);
+    Ok(Some(order))
+}
+
 #[total]
 pub fn stretch_count(ends: &[[Point3; 2]], reach: Real) -> usize
+    ensures { result ≤ length ends.now }
 {
-    fn root(up: &[usize], mut i: usize) -> usize {
+    fn root(up: &[usize], mut i: usize) -> usize
+        total_if { specs.Falls up.now }
+        panics_only_if { ⊥ }
+        ensures { (specs.Falls up.now → result ≤ i) × specs.IsRoot up.now result }
+    {
         while let Some(&next) = up.get(i) {
             if next == i {
                 break;
@@ -109,7 +196,13 @@ pub fn stretch_count(ends: &[[Point3; 2]], reach: Real) -> usize
             }
         }
     }
-    (0..ends.len()).filter(|&i| root(&up, i) == i).count()
+    let mut count = 0;
+    for i in 0..ends.len() {
+        if root(&up, i) == i {
+            count += 1;
+        }
+    }
+    count
 }
 
 #[total]
@@ -211,7 +304,187 @@ fn total(terms: &mut [Real]) -> Real
     terms.iter().fold(-0.0, |sum, x| sum + *x)
 }
 
+#[derive(Drop)]
+struct Best {
+    path: VecDeque<Step>,
+    gap: Real,
+    next: Option<Real>,
+}
+
+#[derive(Drop)]
+struct Fit<'a> {
+    pieces: &'a [Piece],
+    reach: Real,
+    any_short: bool,
+    gaps: Vec<Real>,
+    best: Option<Best>,
+}
+
+impl Fit<'_> {
+    #[total]
+    fn walked(&self, step: Step) -> Option<[Point3; 2]>
+        ensures { result ≡ specs.piece_ends self.now.pieces.now step }
+    {
+        self.pieces.get(step.index).map(|p| step.walked(p.ends))
+    }
+
+    #[total]
+    fn rounding(&self, gap: Real) -> Real
+        ensures { result ≡ specs.rounding (length self.now.pieces.now) gap }
+    {
+        let n = u32::try_from(self.pieces.len()).map_or(INFINITY, |n| Real::new(f64::from(n)));
+        EPSILON * n * gap
+    }
+
+    #[total]
+    fn as_close(&self, gap: Real, best: Real) -> bool
+        ensures { result ≡ specs.is_as_close (length self.now.pieces.now) gap best }
+    {
+        gap <= best + Real::new(8.0) * self.rounding(best)
+    }
+
+    #[partial]
+    fn grow(&mut self, path: &mut VecDeque<Step>, left: &mut Vec<usize>, gap: Real, onward: bool) {
+        // No gap is below 0, so what comes of it is no closer. `gap` is summed as the path grows;
+        // less its rounding it is no more than the path's total.
+        let least = gap - self.rounding(gap);
+        if let Some(best) = &self.best
+            && !self.as_close(least, best.gap)
+        {
+            return;
+        }
+        let first = path.front().and_then(|&s| self.walked(s));
+        let last = path.back().and_then(|&s| self.walked(s));
+        let Some(([start, _], [_, end])) = first.zip(last) else {
+            return;
+        };
+        if left.is_empty() {
+            self.settle(path, [start, end]);
+            return;
+        }
+        let mut went_on = false;
+        for at in 0..left.len() {
+            let Some(&index) = left.get(at) else { continue };
+            for step in [Step::along(index), Step::against(index)] {
+                let Some([from, to]) = self.walked(step) else {
+                    continue;
+                };
+                let (p, q) = if onward { (end, from) } else { (to, start) };
+                if !meet(p, q, self.reach) {
+                    continue;
+                }
+                went_on = true;
+                left.remove(at);
+                let apart = p.distance(q);
+                self.gaps.push(apart);
+                if onward {
+                    path.push_back(step);
+                    self.grow(path, left, gap + apart, onward);
+                    path.pop_back();
+                } else {
+                    path.push_front(step);
+                    self.grow(path, left, gap + apart, onward);
+                    path.pop_front();
+                }
+                self.gaps.pop();
+                left.insert(at, index);
+            }
+        }
+        // The path's end stays as it is, and it goes back from its start. With no short piece at
+        // most one goes on from an end, so where one does there is no other way.
+        if onward && (self.any_short || !went_on) {
+            self.grow(path, left, gap, false);
+        }
+    }
+
+    #[total]
+    fn settle(&mut self, path: &VecDeque<Step>, [start, end]: [Point3; 2]) {
+        let closed = path.len() > 1 && meet(start, end, self.reach);
+        // A closed path is found from each of its pieces: it starts with the first.
+        if closed && path.front().is_some_and(|s| s.index != 0) {
+            return;
+        }
+        let mut gaps = self.gaps.clone();
+        gaps.push(if closed {
+            start.distance(end)
+        } else {
+            self.reach
+        });
+        let gap = total(&mut gaps);
+        match &mut self.best {
+            Some(best) if gap >= best.gap => {
+                best.next = Some(best.next.map_or(gap, |next| next.min(gap)));
+            }
+            best => {
+                let next = best.as_ref().map(|b| b.gap);
+                *best = Some(Best {
+                    path: path.clone(),
+                    gap,
+                    next,
+                });
+            }
+        }
+    }
+}
+
 impl Chain {
+    #[partial]
+    pub fn of(pieces: &[Piece], reach: Real) -> Result<Self, NotOnePath> {
+        if pieces.is_empty() {
+            return Err(NotOnePath::Empty);
+        }
+        let measured = |p: &Piece| {
+            p.ends.iter().all(|e| e.is_finite()) && p.length.is_finite() && p.length > 0.0
+        };
+        if let Some(i) = pieces.iter().position(|p| !measured(p)) {
+            return Err(NotOnePath::Unmeasured(i));
+        }
+        let long = |p: &&Piece| p.length > reach;
+        let there = |e: Point3| {
+            let ends = pieces.iter().filter(long).flat_map(|p| p.ends);
+            ends.filter(|&q| meet(e, q, reach)).count()
+        };
+        let forks = |p: &Piece| long(&p) && p.ends.iter().any(|&e| there(e) > 2);
+        if let Some(i) = pieces.iter().position(forks) {
+            return Err(NotOnePath::Branch(i));
+        }
+        let short = pieces.iter().filter(|p| !long(p)).count();
+        if short > MAX_SHORT {
+            return Err(NotOnePath::Ambiguous);
+        }
+        let mut fit = Fit {
+            pieces,
+            reach,
+            any_short: short > 0,
+            gaps: Vec::with_capacity(pieces.len()),
+            best: None,
+        };
+        let mut left: Vec<usize> = (1..pieces.len()).collect();
+        fit.grow(&mut VecDeque::from([Step::along(0)]), &mut left, 0.0, true);
+        let Some(Best { path, gap, next }) = fit.best.take() else {
+            return Err(NotOnePath::Gap);
+        };
+        if next.is_some_and(|next| fit.as_close(next, gap)) {
+            return Err(NotOnePath::Ambiguous);
+        }
+        let walked = |s: &Step| pieces.get(s.index).map(|p| s.walked(p.ends));
+        let first = path.front().and_then(walked);
+        let last = path.back().and_then(walked);
+        let Some(([start, _], [_, end])) = first.zip(last) else {
+            return Err(NotOnePath::Empty);
+        };
+        let ends = [start, end];
+        let link = |step: Step| {
+            let length = pieces.get(step.index)?.length;
+            Some(Link { step, length })
+        };
+        Ok(Self {
+            links: path.into_iter().filter_map(link).collect(),
+            length: total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>()),
+            ends,
+        })
+    }
+
     #[total]
     pub fn links(&self) -> &[Link]
         ensures { result.now ≡ self.now.links }
