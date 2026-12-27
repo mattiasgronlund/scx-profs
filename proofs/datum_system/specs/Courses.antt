@@ -5,22 +5,25 @@
 from Rattle.affine.types use Frame
 from Rattle.datum.specs use frame, plane_from_axes, plane_from_normal
 from Rattle.datum.types use DatumError, Line, Tolerances
-from Rattle.datum_system.specs.Chains use Seats, first as first_seat, next as next_seat
+from Rattle.datum_system.specs.Chains use Answers, AreGiven, Comes, IsAnswer, IsLast, Seats, first as first_seat, next as next_seat
 from Rattle.datum_system.specs.Choices use
     IsAside, IsAxes, IsFar, IsFixed, IsLostAt, IsMet, IsNear, IsOff, IsParallel, IsSeated, IsSquare, IsSlid, IsTaken, IsTurn, TakesAt, TakesByDirection, TakesByPlace, TakesFirst, TakesNear, Answer, TakesNext, TakesOnAxis, TakesOnPlane,
     TakesOnPoint, TakesOnShift, TakesOnTurn, Then, When, goes, stops, with_beside, with_way
-from Rattle.datum_system.specs.Distance use Directs, Follows, frame_made, frame_near, near_opposite, offset_near, opposite, square_opposite, square_way, near_of
+from Rattle.datum_system.specs.Distance use Directs, Follows, NearOrigin, frame_made, last_near, frame_near, near_opposite, offset_near, opposite, square_opposite, square_way, near_of
 from Rattle.datum_system.specs.Exact use Below, IsNearUnitOf, IsUnitOfOffset, P3, Q3, cross3, crossed, dot3, exact3, exactly, exactly_at, of_vector, q3, square_to3, times, turned, way_from
 from Rattle.datum_system.specs.Nearby use NearExact, frame_again, normal_near, one_is_less
 from Rattle.datum_system.specs.Rows use along
 from Rattle.datum_system.specs.Seats use IsSeat, along_x, along_y, here
-from Rattle.datum_system.types use DatumReference, Free, Given, Over, Seated, place-Offset as Offset, place-Place as Place, place-Way as Way
+from Rattle.datum_system.specs.Sets use given_point
+from Rattle.datum_system.specs.Systems use first_error
+from Rattle.datum_system.types use DatumReference, DatumSystem, DatumSystemError, Free, Given, Over, Seated, place-Offset as Offset, place-Place as Place, place-Way as Way
 from Rattle.expansion.types use Expansion
 from Rattle.fit.specs.Lemmas.Directed use unit_directed
 from Rattle.vectors.specs use half, has_unit, unit
 from Rattle.vectors.specs.Lemmas.Finite use unit_fine
 from Rattle.vectors.specs.Lemmas.Size use each_near
 from Rattle.vectors.types use Axis, Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float
 from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌
 from RattleFloats.Value use val
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -28,7 +31,7 @@ from reals.Rational.Rat use inv, ℚ, 𝟘, 𝟙, ◌*◌
 from reals.Rational.RatLaws use mul-inv
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use Lift, inl, inr, ◌↔◌, ◌⊎◌
+from std.Logic use Empty, Lift, inl, inr, ◌↔◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 mod _ where
@@ -173,7 +176,7 @@ Slides list s none = Settled list × ((on : P3) (free : Free) → AxesOf list on
 Slides list s (some b) = Lift (Settled list × IsBesideOf list s b)
 
 abbrev pub IsAlone : List Given → Seated → Type 0
-IsAlone list s = (g : Given) × (list ≡ g ∷ []) × ((q : Point3 _) × (g.reference ≡ DatumReference.Point q)) × (s.origin ≡ g.at)
+IsAlone list s = (g : Given) × (list ≡ g ∷ []) × ((q : Point3 Float) × (g.reference ≡ DatumReference.Point q)) × (s.origin ≡ g.at)
 
 abbrev pub After : List Given → Seated → Free → Type 1
 After list s Free.Plane = Starts list s
@@ -480,7 +483,7 @@ forward : {back : Bool} {o : ℚ} {p : Q3} {u : UnitVec3} → (back ≡ true ↔
 forward {back = false} sign never h = h
 forward {back = true} sign never h = absurd (never (sign.0 refl))
 
-on_point : (q0 : Point3 _) (o at : Place) (r : DatumReference) (over : Over) (t : Seated) → exactly o.over ≡ 𝟙 → exactly at.over ≡ 𝟙
+on_point : (q0 : Point3 Float) (o at : Place) (r : DatumReference) (over : Over) (t : Seated) → exactly o.over ≡ 𝟙 → exactly at.over ≡ 𝟙
     → TakesOnPoint o (given r at) over (Ok (some t)) → Course (given (DatumReference.Point q0) o ∷ given r at ∷ []) t
 on_point q0 o at (DatumReference.Plane f) over t o1 at1 turn =
     turned_course turn (one_not_none (exactly o.over) o1) (as_given (given (DatumReference.Plane f) at) (inr (inl refl)) refl refl tt) tt refl
@@ -702,3 +705,53 @@ course _ _ ones (next_seat before g over s t seats _ h) =
     let (ones', at1) = ones_before before g ones in
     let c = course before s ones' seats in
     step s.free before s g over t c.after c.over (λ x is. one_of before x ones' is) at1 h
+
+-- ---- The whole answer
+-- How near the frame of an answer is to the exact one, for the given places and the last seat s:
+-- - the divisor of the exact origin is not 0, and each field of the origin is one rounding from the exact one,
+-- - the axes are those of the seat, and `AxesOf` says how near they are to the exact axes.
+abbrev pub IsNearFrame : Point3 Float → List Given → Seated → Frame → Type 1
+IsNearFrame base given s f =
+    (¬ (exactly s.origin.over ≡ 𝟘)) × NearOrigin s.origin base f.origin
+    × (f.x ≡ s.axes.x) × (f.z ≡ s.axes.z) × AxesOf given (exactly_at s.origin) s.free s.axes
+
+abbrev pub IsNearDatum : List DatumReference → Tolerances → DatumSystem → Type 1
+IsNearDatum [] tol d = Empty
+IsNearDatum (r ∷ rs) tol d =
+    (given : List Given) × AreGiven (given_point r) (r ∷ rs) given
+    × ((s : Seated) × Seats tol given s × IsNearFrame (given_point r) given s d.frame)
+
+-- An error says nothing about a frame.
+abbrev pub IsNearAnswer : List DatumReference → Tolerances → Result DatumSystem DatumSystemError → Type 1
+IsNearAnswer refs tol (Ok d) = IsNearDatum refs tol d
+IsNearAnswer refs tol (Err _) = Unit
+
+all_one : (base : Point3 Float) (rs : List DatumReference) (gs : List Given) → AreGiven base rs gs → AllOne gs
+all_one base [] [] h = tt
+all_one base [] (_ ∷ _) h = absurd h
+all_one base (_ ∷ _) [] h = absurd h
+all_one base (r ∷ rs) (g ∷ gs) (own, rest) = (own.3, all_one base rs gs rest)
+
+near_datum : (tol : Tolerances) (base : Point3 Float) (given : List Given) (s : Seated) (d : DatumSystem) → AllOne given → Seats tol given s → IsLast base s d
+    → IsNearFrame base given s d.frame
+near_datum tol base given s d ones seats last =
+    let c = course given s ones seats in
+    let (origin, x, z) = last_near base s d last c.over in
+    (c.over, origin, x, z, c.axes)
+
+from_places : (r : DatumReference) (rs : List DatumReference) (tol : Tolerances) (given : List Given) (result : Result DatumSystem DatumSystemError)
+    → AreGiven (given_point r) (r ∷ rs) given → Answers tol (given_point r) given result → IsNearAnswer (r ∷ rs) tol result
+from_places r rs tol given _ places (Answers.seated s d seats _ last) = (given, places, (s, seats, near_datum tol (given_point r) given s d (all_one (given_point r) (r ∷ rs) given places) seats last))
+from_places r rs tol given (Err _) places _ = tt
+
+from_first : (refs : List DatumReference) (tol : Tolerances) (result : Result DatumSystem DatumSystemError) (e : Option DatumSystemError)
+    → elim e [ | some e ↦ result ≡ Err e | none ↦ Comes refs tol result ] → IsNearAnswer refs tol result
+from_first refs tol (Err _) e h = tt
+from_first refs tol (Ok d) (some e) h = absurd (grind only (h))
+from_first [] tol (Ok d) none h = absurd h
+from_first (r ∷ rs) tol (Ok d) none (inl (_, _, is)) = absurd (grind only (is))
+from_first (r ∷ rs) tol (Ok d) none (inr (given, places, answers)) = from_places r rs tol given (Ok d) places answers
+
+-- This follows from the chain of the seats alone.
+pub near_answer : (refs : List DatumReference) (tol : Tolerances) (result : Result DatumSystem DatumSystemError) → IsAnswer refs tol result → IsNearAnswer refs tol result
+near_answer refs tol result h = from_first refs tol result (first_error refs tol) h

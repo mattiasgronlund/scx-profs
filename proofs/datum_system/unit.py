@@ -97,9 +97,7 @@ UNIT = Unit(
     },
     complete=("place",),
     not_proved=(
-        "one limit for the whole chain of seats: `specs/Distance.antt` has a limit for the frame of each step and for the last origin. Two"
-        " conditions of these theorems are not proved from `Seats`: the way of the seat before has the direction of its z axis (`Follows`), and the"
-        " divisor of the last origin is not 0",
-        "a limit for two frames whose z axis has two roundings: the frame of `plane_from_normal`, and the frame of `stop_shift` for a parallel axis beside the z axis",
+        "a lower limit for the size of the divisor of the exact origin: `specs/Courses.antt` proves only that it is not 0. The limit for the"
+        " origin does not need more, because it is relative to the exact quotient",
     ),
 )
