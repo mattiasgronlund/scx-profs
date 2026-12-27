@@ -1,0 +1,138 @@
+-- The test of `Affine::is_regular`, operation by operation. A matrix is the list of its rows, and each row of the code is the
+-- image of an axis.
+from Prim.Native.Nat use ℕ, ◌/◌ as ◌/ℕ◌, ◌<◌, ◌^◌
+from Rattle.affine.specs.Certified use above, gamma
+from Rattle.affine.specs.Formulas use all_finite
+from Rattle.affine.types use Affine, certified-Verdict
+from Rattle.core.specs.Numbers.F64 use abs, sqrt
+use Rattle.core.specs.Numbers.F64.Plain as plain
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit
+from Rattle.fmath_powi.specs use IsPowi
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.small_matrix.specs.Formulas use at, entry
+from Rattle.vectors.specs use one, zero
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, binary64, canonicalize, eq, is_nan, lt, of_bits
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌-ℤ◌
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub entries_of : Vec3 Float → List Float
+entries_of v = v.x ∷ v.y ∷ v.z ∷ []
+
+abbrev pub rows_of : Affine → List (List Float)
+rows_of m = map entries_of m.axes
+
+-- The largest size of an entry
+abbrev pub larger_of : Float → Float → Float
+larger_of b v = plain.greatest b (abs v)
+
+abbrev pub larger_in : Float → List Float → Float
+larger_in b row = foldl larger_of b row
+
+abbrev pub largest_of : List (List Float) → Float
+largest_of rows = foldl larger_in zero rows
+
+abbrev pub normal_least : Float
+normal_least = lit 4503599627370496
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+-- 1, or the power of `fmath` for 2 ^ 600 if the largest entry is subnormal
+abbrev pub IsPre : (big pre : Float) → Type 0
+IsPre big pre = (lt big normal_least ≡ true → IsPowi two (pos 600) pre) × (lt big normal_least ≡ false → pre ≡ one)
+
+-- The exponent, from the bits of a positive double
+abbrev pub exponent_of : ℕ → ℤ
+exponent_of bits = pos (bits /ℕ 2 ^ 52) -ℤ pos 1023
+
+-- The power of `fmath` for 2 to minus the exponent of `x`
+abbrev pub IsScale : (x scale : Float) → Type 0
+IsScale x scale =
+    (bits : ℕ) × (canonicalize (of_bits binary64 bits) ≡ x) × (bits < 2 ^ 64) × IsPowi two (neg_ℤ (exponent_of bits)) scale
+
+abbrev pub scaled_entry : (pre scale : Float) → Float → Float
+scaled_entry pre scale v = (v * pre) * scale
+
+abbrev pub least_entry : Float
+least_entry = lit 3110860544497550640
+
+-- An entry that is not 0 and is below 1e-100 after the scale
+abbrev pub is_tiny : (pre scale : Float) → Float → Bool
+is_tiny pre scale v = not (eq v zero) && lt (abs (v * pre)) (least_entry / scale)
+
+abbrev pub some_tiny : (pre scale : Float) → List (List Float) → Bool
+some_tiny pre scale rows = foldl (λ t row. foldl (λ t v. t || is_tiny pre scale v) t row) false rows
+
+-- The square of the length of a row
+abbrev pub square_in : List Float → Float
+square_in row = let a = at float row in a 0 * a 0 + a 1 * a 1 + a 2 * a 2
+
+mod _ (m : List (List Float)) where
+  abbrev pub det : Float
+  det =
+      let a = entry float m in
+      a 0 0 * (a 1 1 * a 2 2 - a 2 1 * a 1 2) - a 1 0 * (a 0 1 * a 2 2 - a 2 1 * a 0 2)
+      + a 2 0 * (a 0 1 * a 1 2 - a 1 1 * a 0 2)
+
+  abbrev pub size : Float
+  size =
+      let a = entry float m in
+      abs (a 0 0) * (abs (a 1 1 * a 2 2) + abs (a 2 1 * a 1 2)) + abs (a 1 0) * (abs (a 0 1 * a 2 2) + abs (a 2 1 * a 0 2))
+      + abs (a 2 0) * (abs (a 0 1 * a 1 2) + abs (a 1 1 * a 0 2))
+
+  abbrev pub square_of : ℕ → Float
+  square_of i = square_in (get_or m i [])
+
+  abbrev pub squares : Float
+  squares = square_of 0 + square_of 1 + square_of 2
+
+  abbrev pub square_pairs : Float
+  square_pairs = square_of 0 * square_of 1 + square_of 0 * square_of 2 + square_of 1 * square_of 2
+
+  mod _ (tiny : Bool) (ratio : Float) where
+    abbrev pub floor_of : Float
+    floor_of = ratio * sqrt (squares * square_pairs)
+
+    -- The bound on the rounding of `|det| - floor`
+    abbrev pub slack : Float
+    slack =
+        gamma 5 * size * (one + gamma 8) + gamma 15 * floor_of + ratio * lit 2362753625475748981
+        + gamma 1 * abs (abs det - floor_of) + cond tiny (lit 256) zero
+
+    abbrev pub is_flat : Bool
+    is_flat = eq size zero && not tiny
+
+    abbrev pub is_thin : Bool
+    is_thin =
+        let q_min = plain.least (plain.least (square_of 0) (square_of 1)) (square_of 2) in
+        let q_max = plain.greatest (plain.greatest (square_of 0) (square_of 1)) (square_of 2) in
+        lt (q_min * (one + gamma 4) + lit 2024) (ratio * ratio * q_max * (one - gamma 8) - lit 2024)
+
+    abbrev pub decided : certified-Verdict
+    decided =
+        elim (above (abs det - floor_of) slack zero) [
+          | certified-Verdict.Yes ↦ certified-Verdict.Yes
+          | certified-Verdict.No ↦ cond (is_flat || is_thin) certified-Verdict.No certified-Verdict.Undecided
+          | certified-Verdict.Undecided ↦ cond (is_flat || is_thin) certified-Verdict.No certified-Verdict.Undecided
+        ]
+
+abbrev pub is_infinite : Float → Bool
+is_infinite x = eq (abs x) (lit 9218868437227405312)
+
+-- The entries are finite and the ratio is a finite number from 0 on.
+abbrev pub is_question : Affine → Float → Bool
+is_question m ratio = all_finite m && not (is_nan ratio) && not (lt ratio zero) && not (is_infinite ratio)
+
+-- The verdict of the code: `No` for a map or a ratio that is no question and for a linear part of zeros. Else the
+-- entries are taken times one power of two, and `decided` answers.
+abbrev pub Regular : Affine → Float → certified-Verdict → Type 0
+Regular m ratio verdict =
+    ((is_question m ratio && not (eq (largest_of (rows_of m)) zero)) ≡ false → verdict ≡ certified-Verdict.No)
+    × ((is_question m ratio && not (eq (largest_of (rows_of m)) zero)) ≡ true
+      → (pre : Float) × (scale : Float) × IsPre (largest_of (rows_of m)) pre
+        × IsScale (largest_of (rows_of m) * pre) scale
+        × (verdict ≡ decided (map (map (scaled_entry pre scale)) (rows_of m)) (some_tiny pre scale (rows_of m)) ratio))
