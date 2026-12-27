@@ -39,6 +39,23 @@ pub enum Outcome<T> {
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Residual;
 
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+
+/// `SolveError::call(operation)(e)` of `crates/scx-algo/src/error.rs`. The closure that `//errors` gives has no
+/// `Drop`, so a caller cannot lose it.
+#[total]
+fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>
+    ensures { result ≡ specs.called E-EvalError.passes operation e }
+{
+    if e.passes_through() {
+        SolveError::Eval(e)
+    } else {
+        SolveError::CallFailed { operation, cause: e }
+    }
+}
+
 const ZEPS: Real = 1.0e-12;
 
 #[inline(never)]
@@ -290,7 +307,7 @@ const MAX_BOUNDARY_HITS: u64 = 2;
 
 const QUEUE_SLOTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Drop, Clone, Copy, PartialEq)]
 pub struct LocalSolve1d<C = Residual> {
     pub domain: ParamDomain,
     pub algorithm: SolverAlgorithm,
@@ -354,6 +371,286 @@ impl LocalSolve1d {
             acceptable_accuracy: EFF_ZERO,
             max_iter: 100,
             converged: Residual,
+        }
+    }
+}
+
+impl<C: Drop> LocalSolve1d<C> {
+    #[must_use]
+    #[total]
+    pub fn with_convergence<D: Converged1d>(self, converged: D) -> LocalSolve1d<D>
+        ensures {
+            result ≡ record {
+                domain = self.domain;
+                algorithm = self.algorithm;
+                desired_accuracy = self.desired_accuracy;
+                acceptable_accuracy = self.acceptable_accuracy;
+                max_iter = self.max_iter;
+                converged = converged;
+            }
+        }
+    {
+        LocalSolve1d {
+            domain: self.domain,
+            algorithm: self.algorithm,
+            desired_accuracy: self.desired_accuracy,
+            acceptable_accuracy: self.acceptable_accuracy,
+            max_iter: self.max_iter,
+            converged,
+        }
+    }
+
+    #[total]
+    pub fn solve_by_brent<E, F>(
+        &self,
+        mut f: F,
+        bracket: Bracket3,
+        tol: Real,
+        goal: Goal,
+    ) -> Result<Sample, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.now.max_iter + 1 < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Searched F-FnMut.post E-EvalError.passes goal self.now.max_iter bracket.b f result after
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_brent";
+        let mut eval = |t: Real| -> Result<(Real, Real), SolveError<E>>
+            ensures { specs.Evaluates F-FnMut.post E-EvalError.passes goal.now f.old t result after.f.old }
+        {
+            let (v, d) = f(t).map_err(|e| call_failed(OP, e))?;
+            Ok(match goal {
+                Goal::Minimize => (v, d),
+                Goal::Maximize => (-v, -d),
+            })
+        };
+        let sample = |t: Real, fx: Real| -> Sample
+            ensures { result ≡ record { t = t; f = specs.flipped goal.now fx } }
+        {
+            Sample {
+                t,
+                f: match goal {
+                    Goal::Minimize => fx,
+                    Goal::Maximize => -fx,
+                },
+            }
+        };
+        let Bracket3 {
+            a: ax,
+            b: bx,
+            c: cx,
+        } = bracket;
+        let mut bracket_min = if ax < cx { ax } else { cx };
+        let mut bracket_max = if ax > cx { ax } else { cx };
+
+        let mut u: Real;
+        let mut fu: Real;
+        let mut du: Real;
+        let mut x = bx;
+        let mut v = bx;
+        let mut fv: Real = 0.0;
+        let mut dv: Real = 0.0;
+        let mut w = bx;
+        let mut fw: Real = 0.0;
+        let mut dw: Real = 0.0;
+
+        let mut delta_x: Real = 0.0;
+        let mut e: Real = 0.0;
+
+        let (mut fx, mut dx) = eval(x)?;
+
+        let mut iter = 1;
+        while iter <= self.max_iter {
+            let tol1 = tol * x.abs() + ZEPS;
+            let tol2 = TWO * tol1;
+            let mut secant_ok = false;
+            if e.abs() > tol1 {
+                let mut d1 = TWO * (bracket_max - bracket_min);
+                let mut d2 = d1;
+                if dw != dx && w != x {
+                    d1 = (w - x) * dx / (dx - dw);
+                }
+                if dv != dx && v != x {
+                    d2 = (v - x) * dx / (dx - dv);
+                }
+                let u1 = x + d1;
+                let u2 = x + d2;
+                let ok1 = (bracket_min - u1) * (u1 - bracket_max) > 0.0 && dx * d1 <= 0.0;
+                let ok2 = (bracket_min - u2) * (u2 - bracket_max) > 0.0 && dx * d2 <= 0.0;
+
+                let olde = e;
+                e = delta_x;
+
+                if ok1 || ok2 {
+                    let step = if ok1 && ok2 {
+                        if d1.abs() < d2.abs() { d1 } else { d2 }
+                    } else if ok1 {
+                        d1
+                    } else {
+                        d2
+                    };
+                    if step.abs() <= (HALF * olde).abs() {
+                        secant_ok = true;
+                        delta_x = step;
+                        let u = x + delta_x;
+                        if u - bracket_min < tol2 || bracket_max - u < tol2 {
+                            delta_x = sign(tol1, delta_x);
+                        }
+                    }
+                }
+            }
+            if !secant_ok {
+                e = if dx >= 0.0 {
+                    bracket_min - x
+                } else {
+                    bracket_max - x
+                };
+                delta_x = HALF * e;
+            }
+            if delta_x.abs() >= tol1 {
+                u = x + delta_x;
+                if u == x {
+                    return Ok(sample(x, fx));
+                }
+                (fu, du) = eval(u)?;
+            } else {
+                u = x + sign(tol1, delta_x);
+                if u <= bracket_min {
+                    u = (x + bracket_min) / 2.0;
+                }
+                if u >= bracket_max {
+                    u = (x + bracket_max) / 2.0;
+                }
+                (fu, du) = eval(u)?;
+                if u == x || fu >= fx {
+                    return Ok(sample(x, fx));
+                }
+            }
+            if fu <= fx {
+                if u >= x {
+                    bracket_min = x;
+                } else {
+                    bracket_max = x;
+                }
+                (v, fv, dv) = (w, fw, dw);
+                (w, fw, dw) = (x, fx, dx);
+                (x, fx, dx) = (u, fu, du);
+            } else {
+                if u < x {
+                    bracket_min = u;
+                } else {
+                    bracket_max = u;
+                }
+                if fu <= fw || w == x {
+                    (v, fv, dv) = (w, fw, dw);
+                    (w, fw, dw) = (u, fu, du);
+                } else if fu < fv || v == x || v == w {
+                    (v, fv, dv) = (u, fu, du);
+                }
+            }
+            iter += 1;
+        }
+        Err(SolveError::Failed {
+            operation: OP,
+            failure: SolveFailure::BrentDidNotConverge {
+                iterations: self.max_iter,
+                at: x,
+                bracket: [bracket_min, bracket_max],
+            },
+        })
+    }
+}
+
+impl<C: Converged1d> LocalSolve1d<C> {
+    #[allow(clippy::manual_clamp)]
+    #[total]
+    pub fn solve_by_bisection<E, F>(
+        &self,
+        mut f: F,
+        lower: Sample,
+        upper: Sample,
+        max_division_level: u64,
+    ) -> Result<Sample, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<Real, E> + Drop + Unconditional,
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Bisects F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged)
+                max_division_level lower upper f result after
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_bisection";
+        let Sample {
+            t: mut lower_t,
+            f: mut lower_f,
+        } = lower;
+        let Sample {
+            t: mut upper_t,
+            f: mut upper_f,
+        } = upper;
+        let mut level = max_division_level;
+        loop {
+            if level == 0 {
+                return Ok(if lower_f + upper_f >= 0.0 {
+                    Sample {
+                        t: lower_t,
+                        f: lower_f,
+                    }
+                } else {
+                    Sample {
+                        t: upper_t,
+                        f: upper_f,
+                    }
+                });
+            }
+
+            let mut frac = -lower_f / (upper_f - lower_f);
+            if frac < 0.15 {
+                frac = 0.15;
+            }
+            if frac > 0.85 {
+                frac = 0.85;
+            }
+            let mid_t = lower_t + frac * (upper_t - lower_t);
+
+            let scale = ONE * mid_t.abs();
+            if (mid_t - upper_t).abs() < EFF_ZERO_SQ * scale
+                || (mid_t - lower_t).abs() < EFF_ZERO_SQ * scale
+            {
+                return Ok(if lower_f.abs() < upper_f.abs() {
+                    Sample {
+                        t: lower_t,
+                        f: lower_f,
+                    }
+                } else if upper_f.abs() < lower_f.abs() {
+                    Sample {
+                        t: upper_t,
+                        f: upper_f,
+                    }
+                } else {
+                    Sample {
+                        t: (lower_t + upper_t) / 2.0,
+                        f: (lower_f + upper_f) / 2.0,
+                    }
+                });
+            }
+
+            let mid_f = f(mid_t).map_err(|e| call_failed(OP, e))?;
+            if self.converged.converged(mid_t, mid_f) || mid_f == 0.0 {
+                return Ok(Sample { t: mid_t, f: mid_f });
+            }
+            if mid_f > 0.0 {
+                upper_t = mid_t;
+                upper_f = mid_f;
+            } else {
+                lower_t = mid_t;
+                lower_f = mid_f;
+            }
+            level -= 1;
         }
     }
 }
