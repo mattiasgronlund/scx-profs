@@ -1,0 +1,147 @@
+-- The list of the seats behind the answer of `datum_system`: one seat for each reference, and the cause of each error.
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from Rattle.affine.specs.Formulas use vector_of
+from Rattle.affine.types use Frame
+from Rattle.datum.specs.Formulas use moved_to
+from Rattle.datum.types use DatumError, Tolerances
+from Rattle.datum_system.specs.Choices use IsLostAt, TakesFirst, TakesNext, When
+from Rattle.datum_system.specs.Exact use Below, IsApart, IsInWorld, exact3, exactly, gap3
+from Rattle.datum_system.specs.Seats use not_finite
+from Rattle.datum_system.specs.Sets use Among, free_list, given_point, has
+from Rattle.datum_system.specs.Systems use first_error
+from Rattle.datum_system.types use DatumReference, DatumSystem, DatumSystemError, Given, Motion, Over, Seated, place-Place as Place
+from Rattle.expansion.types use Expansion
+from Rattle.vectors.specs.Contracts use FiniteP, FiniteV
+from Rattle.vectors.specs.Formulas use minus
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length
+from reals.Rational.Rat use ℚ, 𝟙, ◌+◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use true
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+mod _ where
+
+-- ---- The given places
+-- The base is the given point of the first reference.
+-- The code can read a reference when its point is finite, and when the computed way from the base to it is finite.
+abbrev pub IsReadable : Point3 Float → DatumReference → Type 0
+IsReadable base r = FiniteP (given_point r) × FiniteV (minus (vector_of (given_point r)) (vector_of base))
+
+-- The place of a reference is the exact way from the base to its point.
+abbrev pub IsGiven : Point3 Float → DatumReference → Given → Type 0
+IsGiven base r g =
+    (g.reference ≡ r) × IsReadable base r × (exact3 g.at.from ≡ gap3 (given_point r) base) × (exactly g.at.over ≡ 𝟙)
+
+-- One place for each reference, in the same order
+abbrev pub AreGiven : Point3 Float → List DatumReference → List Given → Type 0
+AreGiven base [] [] = Unit
+AreGiven base (r ∷ rs) (g ∷ gs) = IsGiven base r g × AreGiven base rs gs
+AreGiven base _ _ = ⊥
+
+-- The reference at this place of the list is the first that the code cannot read.
+abbrev pub IsFirstUnread : Point3 Float → List DatumReference → ℕ → Type 0
+IsFirstUnread base [] at = ⊥
+IsFirstUnread base (r ∷ rs) zero = ¬ IsReadable base r
+IsFirstUnread base (r ∷ rs) (suc at) = IsReadable base r × IsFirstUnread base rs at
+
+-- ---- The tolerances of a step
+-- The larger of two lengths: the first one when they are equal.
+abbrev pub IsLarger : Expansion → Expansion → Expansion → Type 0
+IsLarger a b r = When (Below (exactly a) (exactly b)) (r ≡ b) (r ≡ a)
+
+-- `m` is the largest of `start` and of the computed distances from the place of g to each place of the list.
+abbrev pub IsFarthest : Given → List Given → Expansion → Expansion → Type 0
+IsFarthest g [] start m = start ≡ m
+IsFarthest g (h ∷ hs) start m = (far next : Expansion) × IsApart g.at h.at far × IsLarger start far next × IsFarthest g hs next m
+
+-- `m` is the largest of `start` and of the computed distances between each two places of the list.
+abbrev pub IsWidest : List Given → Expansion → Expansion → Type 0
+IsWidest [] start m = start ≡ m
+IsWidest (g ∷ gs) start m = (next : Expansion) × IsFarthest g gs start next × IsWidest gs next m
+
+-- The extent of a list: the reach, and the largest of the linear tolerance and of the distances between two places.
+abbrev pub IsExtent : Tolerances → List Given → Expansion → Type 0
+IsExtent tol list extent = (start m : Expansion) × (exactly start ≡ val tol.linear.field-0) × IsWidest list start m
+    × (exactly extent ≡ exactly m + val tol.reach.field-0)
+
+-- A step is read over the extent of the references up to its own one. The linear tolerance is exact.
+abbrev pub IsOverFor : Tolerances → List Given → Over → Type 0
+IsOverFor tol list over = IsExtent tol list over.extent × (exactly over.linear ≡ val tol.linear.field-0)
+
+-- ---- The seats
+
+-- The seats of a list of references, one after the other: `Seats tol list last` says that `last` is the seat after the
+-- last reference of the list. `seat_first` gives the first seat, and `seat_next` gives each next one.
+pub data Seats (tol : Tolerances) : List Given → Seated → Type 0 where
+  first : (g : Given) (s : Seated) → TakesFirst g (Ok s) → Seats tol (g ∷ []) s
+  next : (before : List Given) (g : Given) (over : Over) (s t : Seated)
+      → Seats tol before s → IsOverFor tol (before ++ g ∷ []) over → TakesNext s g over (Ok (some t)) → Seats tol (before ++ g ∷ []) t
+
+-- ---- The direction of each reference is sure at the last origin
+abbrev pub NoneLost : List Given → Place → ℚ → Type 0
+NoneLost [] place linear = Unit
+NoneLost (g ∷ gs) place linear = ¬ IsLostAt g place linear × NoneLost gs place linear
+
+-- The reference at this place of the list is the first whose direction is lost.
+abbrev pub IsFirstLost : List Given → Place → ℚ → ℕ → Type 0
+IsFirstLost [] place linear at = ⊥
+IsFirstLost (g ∷ gs) place linear zero = IsLostAt g place linear
+IsFirstLost (g ∷ gs) place linear (suc at) = ¬ IsLostAt g place linear × IsFirstLost gs place linear at
+
+abbrev pub IsLoss : List Given → Place → ℚ → DatumSystemError → Type 0
+IsLoss list place linear e = (at : ℕ) × IsFirstLost list place linear at × (e ≡ DatumSystemError.Reference at DatumError.PlaceLost)
+
+-- ---- The answer
+-- The frame is the last seat, moved to its origin in the world. What is left is what is free at the last seat.
+pub record IsLast (base : Point3 Float) (s : Seated) (d : DatumSystem) : Type 0 where
+  pub origin : Point3 Float
+  pub origin_is : IsInWorld s.origin base origin
+  pub frame_is : moved_to s.axes origin ≡ Ok d.frame
+  pub left_is : (m : Motion) → (has d.left.field-0 m ≡ true) ↔ Among m (free_list s.free)
+
+-- Each way to an answer, from the given places. An error has the place in the list of the reference that is its cause.
+pub data Answers (tol : Tolerances) (base : Point3 Float) (given : List Given) : Result DatumSystem DatumSystemError → Type 0 where
+  -- Each reference takes something, each direction is sure, and the frame is that of the last seat.
+  seated : (s : Seated) (d : DatumSystem) → Seats tol given s → NoneLost given s.origin (val tol.linear.field-0) → IsLast base s d
+      → Answers tol base given (Ok d)
+  -- `seat_first` gives an error for the first reference.
+  first_fails : (g : Given) (rest : List Given) (cause : DatumError) → given ≡ g ∷ rest → TakesFirst g (Err cause)
+      → Answers tol base given (Err (DatumSystemError.Reference 0 cause))
+  -- The references before this one have seats, and `seat_next` gives an error for this one.
+  next_fails : (before : List Given) (g : Given) (rest : List Given) (s : Seated) (over : Over) (cause : DatumError)
+      → given ≡ before ++ g ∷ rest → Seats tol before s → IsOverFor tol (before ++ g ∷ []) over → TakesNext s g over (Err cause)
+      → Answers tol base given (Err (DatumSystemError.Reference (length before) cause))
+  -- `seat_next` gives no seat for this reference, and each direction before it is sure.
+  takes_nothing : (before : List Given) (g : Given) (rest : List Given) (s : Seated) (over : Over)
+      → given ≡ before ++ g ∷ rest → Seats tol before s → IsOverFor tol (before ++ g ∷ []) over → TakesNext s g over (Ok none)
+      → NoneLost before s.origin (val tol.linear.field-0)
+      → Answers tol base given (Err (DatumSystemError.TakesNothing (length before)))
+  -- `seat_next` gives no seat for a reference, but a direction before it is lost: the error names the lost one.
+  lost_before : (before : List Given) (g : Given) (rest : List Given) (s : Seated) (over : Over) (e : DatumSystemError)
+      → given ≡ before ++ g ∷ rest → Seats tol before s → IsOverFor tol (before ++ g ∷ []) over → TakesNext s g over (Ok none)
+      → IsLoss before s.origin (val tol.linear.field-0) e
+      → Answers tol base given (Err e)
+  -- Each reference takes something, and a direction is lost.
+  lost_after : (s : Seated) (e : DatumSystemError) → Seats tol given s → IsLoss given s.origin (val tol.linear.field-0) e
+      → Answers tol base given (Err e)
+  -- The origin in the world, or a direction of the last seat, is not finite: the error names the last reference.
+  not_moved : (s : Seated) (origin : Point3 Float) (cause : DatumError) → Seats tol given s
+      → NoneLost given s.origin (val tol.linear.field-0) → IsInWorld s.origin base origin → moved_to s.axes origin ≡ Err cause
+      → Answers tol base given (Err (DatumSystemError.Reference (length given - 1) cause))
+
+-- What `datum_system` gives, when the tolerances and the number of the references are good.
+abbrev pub Comes : List DatumReference → Tolerances → Result DatumSystem DatumSystemError → Type 0
+Comes [] tol result = ⊥
+Comes (r ∷ rs) tol result =
+    -- a reference that the code cannot read
+    ((at : ℕ) × IsFirstUnread (given_point r) (r ∷ rs) at × (result ≡ Err (DatumSystemError.Reference at not_finite)))
+    -- or an answer from the given places
+    ⊎ ((given : List Given) × AreGiven (given_point r) (r ∷ rs) given × Answers tol (given_point r) given result)
+
+abbrev pub IsAnswer : List DatumReference → Tolerances → Result DatumSystem DatumSystemError → Type 0
+IsAnswer refs tol result = elim (first_error refs tol) [ | some e ↦ result ≡ Err e | none ↦ Comes refs tol result ]

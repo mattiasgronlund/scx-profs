@@ -1,0 +1,240 @@
+-- The lists that the adapters of `iter` give: an inclusive range, `flat_map` and `filter_map`.
+from RattleGenerated.Prelude use ThisTarget
+mod Walking {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.core.contracts use ops-range-RangeInclusive-Value as RangeInclusive
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from, runs_keep
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists, lists_keep
+from Rattle.core.specs.Traits.Iterator use
+    Answers, Compares, CountsThrough, Drains, Flattening, Flattens, Follows, Fuses, Lifted, Mapping, Refills, Runs, SeeksMapped, Steps
+from Rattle.jet_surface.crate.proofs.Mapped use Each
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The numbers of an inclusive range (as in `datum`)
+
+abbrev pub Range : Type 0
+Range = RangeInclusive ℕ
+
+abbrev pub Through : Steps {0} Range ℕ
+Through before it after =
+    CountsThrough Compares Follows before.start before.end before.is_exhausted it after.start after.end after.is_exhausted
+
+abbrev pub left_of : Range → List ℕ
+left_of r = cond r.is_exhausted [] (count_from r.start (r.end + 1 - r.start))
+
+pub nothing_left : (b : Bool) (start : ℕ) → cond b [] (count_from start 0) ≡ []
+nothing_left true _ = refl
+nothing_left false _ = refl
+
+abbrev pub through {ℓ} : (r : Range) → Lists (Lifted {ℓ} Through) (λ x. x) r (left_of r)
+through r = record {
+  Has = λ r left. left ≡ left_of r;
+  starts = refl;
+  gives = λ before left x after has step.
+      let (fresh, within, is, far, how) = step.lower in
+      let more : before.end + 1 - before.start ≡ suc (before.end - before.start) = omega only within in
+      let now : left_of before ≡ before.start ∷ count_from (before.start + 1) (before.end - before.start) =
+        ap (λ b. cond b [] (count_from before.start (before.end + 1 - before.start))) fresh ∙ ap (count_from before.start) more in
+      let rest : count_from (before.start + 1) (before.end - before.start) ≡ left_of after =
+        elim how [
+          | inl (below, next, still) ↦
+              ap₂ count_from (sym next) (omega only (next, far, within))
+              ∙ sym (ap (λ b. cond b [] (count_from after.start (after.end + 1 - after.start))) still)
+          | inr (above, _, over) ↦
+              let none_left : before.end - before.start ≡ 0 = omega only above in
+              ap (count_from (before.start + 1)) none_left
+              ∙ sym (ap (λ b. cond b [] (count_from after.start (after.end + 1 - after.start))) over)
+        ] in
+      (left_of after, refl, has ∙ now ∙ ap₂ (λ y l. y ∷ l) (sym is) rest);
+  ends = λ before left after has step.
+      has ∙ elim step.lower.0 [
+        | inl over ↦ ap (λ b. cond b [] (count_from before.start (before.end + 1 - before.start))) over
+        | inr above ↦
+            let none_left : before.end + 1 - before.start ≡ 0 = omega only above in
+            ap (λ n. cond before.is_exhausted [] (count_from before.start n)) none_left
+            ∙ nothing_left before.is_exhausted before.start
+      ];
+}
+
+-- ---- `flat_map` (as in `geom`)
+
+abbrev pub spread : {A B : Type 0} → (A → List B) → List A → List B
+spread f [] = []
+spread f (x ∷ xs) = f x ++ spread f xs
+
+mod _ {C I S A B D : Type 0} (inner : Steps {𝓁} I A) (becomes : C → I → Type 0) (outer : Steps {𝓁} S C)
+    (view : A → B) (items : D → List B)
+    (InHas : I → List B → Type 0) (OutHas : S → List D → Type 0)
+    (in_gives : (i : I) (left : List B) (x : A) (after : I) → InHas i left → inner i (some x) after
+      → (rest : List B) × InHas after rest × (left ≡ view x ∷ rest))
+    (in_ends : (i : I) (left : List B) (after : I) → InHas i left → inner i none after → left ≡ [])
+    (out_gives : (s : S) (left : List D) (c : C) (after : S) → OutHas s left → outer s (some c) after
+      → (d : D) × (rest : List D) × OutHas after rest × (left ≡ d ∷ rest) × ((i : I) → becomes c i → InHas i (items d)))
+    (out_ends : (s : S) (left : List D) (after : S) → OutHas s left → outer s none after → left ≡ []) where
+
+  Front : Option I → List B → Type 0
+  Front none now = now ≡ []
+  Front (some i) now = InHas i now
+
+  Source : Option S → List D → Type 0
+  Source none later = later ≡ []
+  Source (some s) later = OutHas s later
+
+  Both : Option S → Option I → List B → Type 0
+  Both source front left =
+      (now : List B) × (later : List D) × Front front now × Source source later × (left ≡ now ++ spread items later)
+
+  abbrev Holding : Flattening S I → List B → Type 0
+  Holding at left = Both at.source at.front left × (at.back ≡ none)
+
+  front_gives : (front : Option I) (now : List B) (x : A) (after : Option I) → Front front now → Fuses inner front (some x) after
+      → (rest : List B) × Front after rest × (now ≡ view x ∷ rest)
+  unfolding Front
+  front_gives none now x after has step = absurd (grind only step.lower.0)
+  front_gives (some i) now x after has (next, step, is) =
+      let (rest, still, parts) = in_gives i now x next has step in
+      (rest, subst (λ f. Front f rest) (sym is) still, parts)
+
+  front_ends : (front : Option I) (now : List B) (after : Option I) → Front front now → Fuses inner front none after → now ≡ []
+  unfolding Front
+  front_ends none now after has step = has
+  front_ends (some i) now after has (next, step, _) = in_ends i now next has step
+
+  source_ends : (source : Option S) (later : List D) (after : Option S) → Source source later → Fuses outer source none after → later ≡ []
+  unfolding Source
+  source_ends none later after has step = has
+  source_ends (some s) later after has (next, step, _) = out_ends s later next has step
+
+  one_turn : (left : List B) (source : Option S) (front : Option I) (c : C) (after : Option S) (next : Option I)
+      → Both source front left → Fuses outer source (some c) after → Refills inner becomes tt front c next tt
+      → Both after next left
+  unfolding Both Front Source
+  one_turn left none front c after next _ step _ = absurd (grind only step.lower.0)
+  one_turn left (some s) front c after next (now, later, has, source, parts) (s', step, is) ((_, ended), made, opened, next_is) =
+      let (d, rest, still, first, opens) = out_gives s later c s' source step in
+      (items d, rest, subst (λ f. Front f (items d)) (sym next_is) (opens made opened),
+        subst (λ s. Source s rest) (sym is) still,
+        parts ∙ ap₂ (λ n l. n ++ spread items l) (front_ends front now _ has ended) first)
+
+  flat_gives : (before : Flattening S I) (left : List B) (x : A) (after : Flattening S I)
+      → Holding before left → Flattens inner becomes outer before (some x) after
+      → (rest : List B) × Holding after rest × (left ≡ view x ∷ rest)
+  unfolding Both
+  flat_gives before left x after (has, back) (rest, kept, runs, which) =
+      let (now, later, front, source, parts) =
+        runs_keep _ _ _ _ _ (λ s _ k. Both s k left) has (λ s _ k c after _ next so_far step turned. one_turn left s k c after next so_far step turned) runs in
+      elim which [
+        | inl (_, step, source_is, back_is) ↦
+            let (now', still, first) = front_gives kept now x after.front front step in
+            (now' ++ spread items later,
+              ((now', later, still, subst (λ s. Source s later) (sym source_is) source, refl), back_is ∙ back),
+              parts ∙ ap (λ n. n ++ spread items later) first)
+        | inr (_, _, last) ↦ absurd (grind only (subst (λ f. Fuses inner f (some x) after.back) back last).lower.0)
+      ]
+
+  flat_ends : (before : Flattening S I) (left : List B) (after : Flattening S I)
+      → Holding before left → Flattens inner becomes outer before none after → left ≡ []
+  unfolding Both
+  flat_ends before left after (has, back) (rest, kept, runs, which) =
+      let (now, later, front, source, parts) =
+        runs_keep _ _ _ _ _ (λ s _ k. Both s k left) has (λ s _ k c after _ next so_far step turned. one_turn left s k c after next so_far step turned) runs in
+      elim which [
+        | inl (some_, _, _, _) ↦ absurd (some_ refl)
+        | inr (ended, over, _) ↦
+            parts ∙ ap₂ (λ n l. n ++ spread items l) (front_ends kept now _ front ended) (source_ends rest later _ source over)
+      ]
+
+  pub flattened : (it : S) (list : List D) → OutHas it list
+      → Lists (Flattens inner becomes outer) view (record { source = some it; front = none; back = none }) (spread items list)
+  unfolding Both Front Source
+  flattened it list has = record {
+    Has = Holding;
+    starts = (([], list, refl, has, refl), refl);
+    gives = flat_gives;
+    ends = flat_ends;
+  }
+
+-- ---- `filter_map` with a function that picks each item
+
+mod _ {At V : Type 0} (part : At → Option V) (Good : At → Type 0) where
+  abbrev pub Ok : At × V → Type 0
+  Ok item = Good item.0 × (part item.0 ≡ some item.1)
+
+  pub with_values : ((at : At) → Good at → (v : V) × (part at ≡ some v)) → (places : List At) → Each Good places
+      → (items : List (At × V)) × Each Ok items × (map (λ item. item.0) items ≡ places) × (map (λ item. some item.1) items ≡ map part places)
+  with_values _ [] _ = ([], tt, refl, refl)
+  with_values all (at ∷ places) (good, goods) =
+      let (v, is) = all at good in
+      let (items, ok, same, values) = with_values all places goods in
+      ((at, v) ∷ items, ((good, is), ok), ap (λ l. at ∷ l) same, ap₂ (λ x l. x ∷ l) (sym is) values)
+
+  split : (x : At) (others : List At) (left : List (At × V)) → Each Ok left → x ∷ others ≡ map (λ item. item.0) left
+      → (v : V) × (rest : List (At × V)) × (left ≡ (x, v) ∷ rest) × Ok (x, v) × Each Ok rest × (others ≡ map (λ item. item.0) rest)
+  split _ _ [] _ never = absurd (grind only never)
+  split x others ((y, v) ∷ rest) (ok, oks) same =
+      let is : y ≡ x = grind only same in
+      (v, rest, ap (λ y. (y, v) ∷ rest) is, subst (λ y. Ok (y, v)) is ok, oks, grind only same)
+
+  mod _ {S F : Type 0} {steps : Steps {𝓁} S At} {source : S} {function : F} (post : F → At → Option (At × V) → F → Type 𝓁)
+      (acts : (x : At) (v : V) (r : Option (At × V)) (g : F) → Ok (x, v) → post function x r g → (g ≡ function) × (r ≡ some (x, v))) where
+    pub picks : (items : List (At × V)) → Each Ok items → Lists steps (λ x. x) source (map (λ item. item.0) items)
+        → Lists (SeeksMapped steps post) (λ x. x) (record { source = source; function = function }) items
+    picks items oks lists =
+        let passed =
+          λ (before : Mapping S F) (left : List (At × V)) (same : before.function ≡ function) (has : lists.Has before.source (map (λ item. item.0) left))
+            (ok : Each Ok left) (rest : S) (f : F) (runs : Runs steps (Answers post none) before.source before.function tt rest f tt).
+            lists_keep lists (λ later g _. (g ≡ function) × (later ≡ map (λ item. item.0) left)) has (same, refl)
+              (λ x later f _ g _ held turned.
+                let (v, _, _, is_ok, _, _) = split x later left ok held.1 in
+                let never = (acts x v none g is_ok (subst (λ f. post f x none g) held.0 turned)).1 in
+                absurd (grind only never))
+              runs in
+        record {
+          Has = λ at left. (at.function ≡ function) × lists.Has at.source (map (λ item. item.0) left) × Each Ok left;
+          starts = (refl, lists.starts, oks);
+          gives = λ before left y after (same, has, ok) (rest, f, _, runs, how).
+              let (later, has_later, (still, is)) = passed before left same has ok rest f runs in
+              elim how [
+                | inl ended ↦ absurd (grind only ended.1.lower.0)
+                | inr (x, step, (_, turned)) ↦
+                    let (others, has_others, parts) = lists.gives rest later x after.source has_later step in
+                    let (v, less, first, is_ok, oks, same) = split x others left ok (sym parts ∙ is) in
+                    let (keeps, hit) = acts x v (some y) after.function is_ok (subst (λ f. post f x (some y) after.function) still turned) in
+                    let shown : (x, v) ≡ y = grind only hit in
+                    (less, (keeps, subst (lists.Has after.source) same has_others, oks), first ∙ ap (λ y. y ∷ less) shown)
+              ];
+          ends = λ before left after (same, has, ok) (rest, f, _, runs, how).
+              let (later, has_later, (_, is)) = passed before left same has ok rest f runs in
+              elim how [
+                | inl ended ↦ empties left (sym is ∙ lists.ends rest later after.source has_later ended.0)
+                | inr found ↦ absurd (found.2.0 refl)
+              ];
+        }
+      where
+        empties : (left : List (At × V)) → map (λ item. item.0) left ≡ [] → left ≡ []
+        empties [] _ = refl
+        empties (_ ∷ _) never = absurd (grind only never)
+
+pub yields_list : {S A : Type 0} {steps : Steps {𝓁} S A} {source : S} {list : List A}
+    → Lists steps (λ x. x) source list → (xs : List A) → Drains steps source xs → xs ≡ list
+yields_list {S} {A} {steps} {source} {list} lists = go source list lists.starts
+  where
+    go : (before : S) (left : List A) → lists.Has before left → (xs : List A) → Drains steps before xs → xs ≡ left
+    go before left has [] (after, ended) = sym (lists.ends before left after has ended)
+    go before left has (x ∷ xs) (next, step, others) =
+        let (rest, has_rest, parts) = lists.gives before left x next has step in
+        ap (λ it. x ∷ it) (go next rest has_rest xs others) ∙ sym parts
+
+pub other_list : {S A B : Type 0} {steps : Steps {𝓁} S A} {view : A → B} {source : S} {list list' : List B}
+    → list ≡ list' → Lists steps view source list → Lists steps view source list'
+other_list {steps} {view} {source} is lists = subst (Lists steps view source) is lists
+
+pub other_start : {S A B : Type 0} {steps : Steps {𝓁} S A} {view : A → B} {source source' : S} {list : List B}
+    → source ≡ source' → Lists steps view source list → Lists steps view source' list
+other_start {steps} {view} {list} is lists = subst (λ s. Lists steps view s list) is lists

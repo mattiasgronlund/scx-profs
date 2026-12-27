@@ -1,0 +1,378 @@
+-- The second pass of `distance_to_point`, for numbers so large that the first pass overflows: the box and the point times 2^-600, and
+-- the result times 2^600.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.extents.specs.Formulas use all_three
+from Rattle.pseudo_box.specs.Contracts use Regular
+from Rattle.pseudo_box.specs.Flats use Exact, size
+from Rattle.pseudo_box.specs.Formulas use
+    distance, down, finite_point, from_shrunk, gap_from, interval0, interval1, interval2, not_a_number, shrunk, shrunk_point, scaled_interval, three,
+    to_vec, up, vector0, vector1, vector2, with_basis
+from Rattle.pseudo_box.specs.Gaps use GoodEnd, GoodEnds, UnitLengths
+from Rattle.pseudo_box.specs.Nearest use Inside, held, held_inside, held_where
+from Rattle.pseudo_box.specs.Outward use finite_is
+from Rattle.pseudo_box.specs.Past use below
+from Rattle.pseudo_box.specs.Range use DistanceWithin, EndsIn, Firm, InBox, Limit, broad_of, finite_is_point, offset, offset_size, unit_fields
+from Rattle.pseudo_box.specs.Rough use In
+from Rattle.pseudo_box.specs.Search use distance_finite, distance_within, gap_finite
+from Rattle.pseudo_box.specs.Solved use All, Solid, times
+from Rattle.pseudo_box.specs.Wide use Apart, op, shift, ulp
+from Rattle.pseudo_box.types use PseudoBox
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.specs.Contracts use FiniteP
+from Rattle.vectors.types use Point3
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use Good, in_range
+from RattleFloats.Proofs.FloatOps use lt_iff, mul_made, mul_val
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Fits use mul-fits
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub part : ℚ
+part = 1 // (2 ^ 600)
+
+abbrev pub back : ℚ
+back = nat (2 ^ 600)
+
+down_raw : val down ≡ 1 // (2 ^ 600)
+unfolding val
+down_raw = refl
+
+down_is : IsFinite down × (val down ≡ part)
+down_is = (tt, (lin down_raw (reify atom) unfold follows in tt))
+
+up_raw : val up ≡ (2 ^ 600) // 1
+unfolding val
+up_raw = refl
+
+up_is : IsFinite up × (val up ≡ back)
+up_is = (tt, (lin up_raw (reify atom) unfold follows in tt))
+
+-- The limit for the numbers in this pass
+abbrev pub Large : ℚ → Type 0
+Large M = (nat (2 ^ 120) ≤ M) × (M ≤ nat (2 ^ 980))
+
+-- The size of the numbers after the scaling
+abbrev pub less_ : ℚ → ℚ
+less_ M = 101 // 100 * (part * M)
+
+-- The error of one scaled number
+abbrev pub slip : ℚ → ℚ
+slip M = ulp * (part * M)
+
+-- A float number near a part of the float number `x`
+abbrev pub Shrinks : ℚ → Float → Float → Type 0
+Shrinks M x y = Good y × In (val y) (less_ M) × In (val y - part * val x) (slip M)
+
+pub shrinks : (x : Float) (M : ℚ) → Large M → IsFinite x → In (val x) M → Shrinks M x (Ops.◌*◌ x down)
+shrinks x M (low, high) X (a, b) =
+    let q : val x * val down ≡ part * val x = lin (ap (λ t. val x * t) down_is.1) (reify atom) unfold follows in tt in
+    let (h, e) = op (Ops.◌*◌ x down) (val x * val down) (part * M) (mul_made binary64 x down X down_is.0) (lin (low & high) (reify atom) unfold follows in tt, lin (low & high) (reify atom) unfold follows in tt) (lin (q & a & b) (reify atom) unfold follows in tt, lin (q & a & b) (reify atom) unfold follows in tt) in
+    ((h, mul-fits binary64 x down), (lin (q & e & a & b & low) (reify atom) unfold follows in tt, lin (q & e & a & b & low) (reify atom) unfold follows in tt), (lin (q & e) (reify atom) unfold follows in tt, lin (q & e) (reify atom) unfold follows in tt))
+
+-- The interval that `scaled` gives
+abbrev pub EndsShrink : ℚ → Extent1d → Extent1d → Type 0
+EndsShrink M e f =
+    GoodEnd f × EndsIn f (less_ M) × In (val f.min - part * val e.min) (slip M) × In (val f.max - part * val e.max) (slip M)
+
+abbrev pub Shrunk1 : ℚ → Extent1d → Type 0
+Shrunk1 M e = (f : Extent1d) × (scaled_interval e down ≡ Some f) × EndsShrink M e f
+
+pub shrunk_interval : (e : Extent1d) (M : ℚ) → Large M → GoodEnd e → EndsIn e M → Shrunk1 M e
+shrunk_interval e M large (L, H) (lows, highs, order) = go (lt b a) refl
+  where
+    a : Float
+    a = Ops.◌*◌ e.min down
+
+    b : Float
+    b = Ops.◌*◌ e.max down
+
+    A : Shrinks M e.min a
+    A = shrinks e.min M large L.0 lows
+
+    B : Shrinks M e.max b
+    B = shrinks e.max M large H.0 highs
+
+    opened : (x y t : Bool) (i j : Extent1d) → x ≡ true → y ≡ true → cond (x && y) (Some (cond t i j)) None ≡ Some (cond t i j)
+    opened true true _ _ _ _ _ = refl
+    opened false _ _ _ _ h _ = absurd (false≢true h)
+    opened true false _ _ _ _ h = absurd (false≢true h)
+
+    low_high : Extent1d
+    low_high = record { min = a; max = b }
+
+    high_low : Extent1d
+    high_low = record { min = b; max = a }
+
+    is : (t : Bool) → lt b a ≡ t → scaled_interval e down ≡ Some (cond t high_low low_high)
+    is t test = opened (F.finite a) (F.finite b) (lt b a) high_low low_high (finite_is a A.0.0) (finite_is b B.0.0) ∙ ap (λ u. Some (cond u high_low low_high)) test
+
+    go : (t : Bool) → lt b a ≡ t → Shrunk1 M e
+    go false test =
+        let up_ : val a ≤ val b = elim (≤_dec (val a) (val b)) [
+              | inl h ↦ h
+              | inr h ↦ absurd (false≢true (sym test ∙ true_of_T (lt b a) ((lt_iff b a B.0.0 A.0.0).1 h)))
+            ] in
+        (low_high, is false test, ((A.0, B.0), (A.1, B.1, up_), A.2, B.2))
+    go true test =
+        let down_ : ¬ (val a ≤ val b) = (lt_iff b a B.0.0 A.0.0).0 (T_of_true (lt b a) test) in
+        (high_low, is true test, ((B.0, A.0), (B.1, A.1, (lin down_ (reify atom) unfold follows in tt)), (lin (A.2 & B.2 & down_ & order) (reify atom) unfold follows in tt, lin (A.2 & B.2 & down_ & order) (reify atom) unfold follows in tt), (lin (A.2 & B.2 & down_ & order) (reify atom) unfold follows in tt, lin (A.2 & B.2 & down_ & order) (reify atom) unfold follows in tt)))
+
+-- ---- The points of the two boxes
+
+-- For a point of the box there is a point of the small box near it, and the other way.
+there : (e f : Extent1d) (M c : ℚ) → 𝟘 ≤ M → EndsShrink M e f → Inside e c → In (held f (part * c) - part * c) (slip M)
+there e f M c M0 (_, _, lows, highs) (low, high) = elim (held_where f (part * c)) [
+      | inl (out, is) ↦ (lin (out & is & lows & low & M0) (reify atom) unfold follows in tt, lin (out & is & lows & low & M0) (reify atom) unfold follows in tt)
+      | inr (inl (out, is)) ↦ (lin (out & is & highs & high & M0) (reify atom) unfold follows in tt, lin (out & is & highs & high & M0) (reify atom) unfold follows in tt)
+      | inr (inr (_, _, is)) ↦ (lin (is & M0) (reify atom) unfold follows in tt, lin (is & M0) (reify atom) unfold follows in tt)
+    ]
+
+back_there : (e f : Extent1d) (M c : ℚ) → 𝟘 ≤ M → EndsShrink M e f → Inside f c → In (c - part * held e (back * c)) (slip M)
+back_there e f M c M0 (_, _, lows, highs) (low, high) = elim (held_where e (back * c)) [
+      | inl (out, is) ↦ (lin (out & is & lows & low & M0) (reify atom) unfold follows in tt, lin (out & is & lows & low & M0) (reify atom) unfold follows in tt)
+      | inr (inl (out, is)) ↦ (lin (out & is & highs & high & M0) (reify atom) unfold follows in tt, lin (out & is & highs & high & M0) (reify atom) unfold follows in tt)
+      | inr (inr (_, _, is)) ↦ (lin (is & M0) (reify atom) unfold follows in tt, lin (is & M0) (reify atom) unfold follows in tt)
+    ]
+
+-- One field of the vector from a point of the box
+one_field : (M x y v0 v1 v2 a0 a1 a2 c0 c1 c2 : ℚ) → 𝟘 ≤ M → In (y - part * x) (slip M) → In v0 (101 // 100) → In v1 (101 // 100) → In v2 (101 // 100)
+    → In (c0 - part * a0) (slip M) → In (c1 - part * a1) (slip M) → In (c2 - part * a2) (slip M)
+    → In (y - (c0 * v0 + c1 * v1 + c2 * v2) - part * (x - (a0 * v0 + a1 * v1 + a2 * v2))) (nat 5 * slip M)
+one_field M x y v0 v1 v2 a0 a1 a2 c0 c1 c2 M0 h V0 V1 V2 A0 A1 A2 =
+    let t0 = times _ _ _ _ A0 V0 in
+    let t1 = times _ _ _ _ A1 V1 in
+    let t2 = times _ _ _ _ A2 V2 in
+    (lin (h & t0 & t1 & t2 & M0) (reify atom) unfold follows in tt, lin (h & t0 & t1 & t2 & M0) (reify atom) unfold follows in tt)
+
+-- The vector `w` times 2^-600
+abbrev tiny_part : Exact → Exact
+tiny_part w = (part * w.0, part * w.1, part * w.2)
+
+past_ : (s a b : ℚ) → 𝟘 ≤ a → a ≤ b → s ≤ a * a → s ≤ b * b
+past_ s a b a0 ab h =
+    let b0 : 𝟘 ≤ b = lin (a0 & ab) (reify atom) unfold follows in tt in
+    (lin (h & ab ✕ a0 & ab ✕ b0) (reify atom) unfold follows in tt)
+
+mod _ (b : PseudoBox) (p : Point3 Float) (M k err : ℚ) (reg : Regular b.basis) (solid : Solid b.basis) (lengths : UnitLengths b.basis)
+    (large : Large M) (point : FiniteP p × All (to_vec p) M) (good : GoodEnds b)
+    (ends : EndsIn (interval0 b) M × EndsIn (interval1 b) M × EndsIn (interval2 b) M)
+    (firm : Firm b.basis k) (k_low : 1 // (10 ^ 4) ≤ k) (k_high : k ≤ 𝟙) (room : M ≤ nat (10 ^ 8) * (k * k * k * err)) where
+  M0 : 𝟘 ≤ M
+  M0 = lin (large.0 & //_nonneg (2 ^ 120) 1) (reify atom) unfold follows in tt
+
+  s0 : Shrunk1 M (interval0 b)
+  s0 = shrunk_interval (interval0 b) M large good.0 ends.0
+
+  s1 : Shrunk1 M (interval1 b)
+  s1 = shrunk_interval (interval1 b) M large good.1 ends.1
+
+  s2 : Shrunk1 M (interval2 b)
+  s2 = shrunk_interval (interval2 b) M large good.2 ends.2
+
+  abbrev small : PseudoBox
+  small = record { basis = b.basis; intervals = three s0.0 s1.0 s2.0 }
+
+  small_is : shrunk b ≡ Some small
+  small_is = all _ _ _ s0.1 s1.1 s2.1
+    where
+      all : (x y z : Option Extent1d) → x ≡ Some s0.0 → y ≡ Some s1.0 → z ≡ Some s2.0 → with_basis b.basis (all_three three x y z) ≡ Some small
+      all x y z ex ey ez = ap (λ t. with_basis b.basis (all_three three t y z)) ex ∙ ap (λ t. with_basis b.basis (all_three three (Some s0.0) t z)) ey
+          ∙ ap (λ t. with_basis b.basis (all_three three (Some s0.0) (Some s1.0) t)) ez
+
+  px : Shrinks M p.x (shrunk_point p).x
+  px = shrinks p.x M large point.0.0 point.1.0
+
+  py : Shrinks M p.y (shrunk_point p).y
+  py = shrinks p.y M large point.0.1 point.1.1
+
+  pz : Shrinks M p.z (shrunk_point p).z
+  pz = shrinks p.z M large point.0.2 point.1.2
+
+  limit : Limit small (shrunk_point p) (less_ M)
+  limit = ((lin (large.0 & large.1) (reify atom) unfold follows in tt, lin (large.0 & large.1) (reify atom) unfold follows in tt), ((px.0.0, py.0.0, pz.0.0), (px.1, py.1, pz.1)), (s0.2.0, s1.2.0, s2.2.0), (s0.2.1, s1.2.1, s2.2.1))
+
+  k0 : 𝟘 ≤ k
+  k0 = lin (k_low & //_nonneg 1 (10 ^ 4)) (reify atom) unfold follows in tt
+
+  cube_low : 1 // (10 ^ 12) ≤ k * k * k
+  cube_low =
+      let kk : 1 // (10 ^ 8) ≤ k * k = lin (k_low ✕ k_low & k_low) (reify atom) unfold follows in tt in
+      (lin (kk ✕ k_low & kk & k_low) (reify atom) unfold follows in tt)
+
+  kk0 : 𝟘 ≤ k * k * k
+  kk0 = lin (cube_low & //_nonneg 1 (10 ^ 12)) (reify atom) unfold follows in tt
+
+  cube_high : k * k * k ≤ 𝟙
+  cube_high =
+      let kk : k * k ≤ 𝟙 = lin (k_high ✕ k0 & k_high) (reify atom) unfold follows in tt in
+      (lin (kk ✕ k0 & k_high) (reify atom) unfold follows in tt)
+
+  err0 : 𝟘 ≤ err
+  err0 = elim (≤_dec 𝟘 err) [
+      | inl h ↦ h
+      | inr h ↦
+          let e : err ≤ 𝟘 = lin h (reify atom) unfold follows in tt in
+          let ke : k * k * k * err ≤ 1 // (10 ^ 12) * err = lin (cube_low ✕ e) (reify atom) unfold follows in tt in
+          absurd (h (lin (ke & room & M0) (reify atom) unfold follows in tt))
+    ]
+
+  err_low : M ≤ nat (10 ^ 8) * err
+  err_low = lin (room & cube_high ✕ err0) (reify atom) unfold follows in tt
+
+  -- The distance in the small box, with a coarse error and with a fine error
+  abbrev gap : Float
+  gap = gap_from small (shrunk_point p)
+
+  L0 : 𝟘 ≤ less_ M
+  L0 = lin M0 (reify atom) unfold follows in tt
+
+  coarse_room : less_ M ≤ nat (10 ^ 9) * (k * k * k * (nat 1000 * less_ M))
+  coarse_room = lin (cube_low ✕ L0) (reify atom) unfold follows in tt
+
+  gap_good : IsFinite gap
+  gap_good = gap_finite small (shrunk_point p) (less_ M) k reg solid lengths limit firm k_low k_high
+
+  gap_is : distance small (shrunk_point p) ≡ gap
+  gap_is =
+      subst⁻¹ (λ t. cond t (cond (F.finite gap) gap (from_shrunk gap (shrunk_point p) (shrunk small))) not_a_number ≡ gap) (finite_is_point (shrunk_point p) limit.1.0)
+        (subst⁻¹ (λ t. cond t gap (from_shrunk gap (shrunk_point p) (shrunk small)) ≡ gap) (finite_is gap gap_good) refl)
+
+  coarse : DistanceWithin small (shrunk_point p) gap (nat 1000 * less_ M)
+  coarse = subst (λ g. DistanceWithin small (shrunk_point p) g (nat 1000 * less_ M)) gap_is
+      (distance_within small (shrunk_point p) (less_ M) k (nat 1000 * less_ M) reg solid lengths limit firm k_low k_high coarse_room)
+
+  fine : DistanceWithin small (shrunk_point p) gap (part * (1 // 2 * err))
+  fine = subst (λ g. DistanceWithin small (shrunk_point p) g (part * (1 // 2 * err))) gap_is
+      (distance_within small (shrunk_point p) (less_ M) k (part * (1 // 2 * err)) reg solid lengths limit firm k_low k_high (lin (room & M0) (reify atom) unfold follows in tt))
+
+  gap_size : val gap ≤ nat 1020 * (part * M)
+  gap_size =
+      let q : Exact = (val s0.0.min, val s1.0.min, val s2.0.min) in
+      let inside : InBox small q = (((lin tt (reify atom) unfold follows in tt), s0.2.1.2), ((lin tt (reify atom) unfold follows in tt), s1.2.1.2), ((lin tt (reify atom) unfold follows in tt), s2.2.1.2)) in
+      (lin (coarse.2 q inside (nat 8 * less_ M) (lin L0 (reify atom) unfold follows in tt) (offset_size small (shrunk_point p) (less_ M) reg lengths (broad_of small (shrunk_point p) (less_ M) limit) q inside) & M0) (reify atom) unfold follows in tt)
+
+  -- The scaling back
+  abbrev big : Float
+  big = Ops.◌*◌ gap up
+
+  scaled_back : IsFinite big × In (val big - back * val gap) (nat 2000 * ulp * M)
+  scaled_back =
+      let g0 = coarse.1 in
+      let q : val gap * val up ≡ back * val gap = lin (ap (λ t. val gap * t) up_is.1) (reify atom) unfold follows in tt in
+      let (h, e) = op big (val gap * val up) (nat 2000 * M) (mul_made binary64 gap up gap_good up_is.0) (lin (large.0 & large.1) (reify atom) unfold follows in tt, lin (large.0 & large.1) (reify atom) unfold follows in tt) (lin (q & g0 & gap_size & M0) (reify atom) unfold follows in tt, lin (q & g0 & gap_size & M0) (reify atom) unfold follows in tt) in
+      (h, (lin (q & e) (reify atom) unfold follows in tt, lin (q & e) (reify atom) unfold follows in tt))
+
+  ux : All (vector0 b.basis) (101 // 100)
+  ux = unit_fields (vector0 b.basis) lengths.0
+
+  vx : All (vector1 b.basis) (101 // 100)
+  vx = unit_fields (vector1 b.basis) lengths.1
+
+  wx : All (vector2 b.basis) (101 // 100)
+  wx = unit_fields (vector2 b.basis) lengths.2
+
+  apart : (q c : Exact) → In (c.0 - part * q.0) (slip M) → In (c.1 - part * q.1) (slip M) → In (c.2 - part * q.2) (slip M)
+      → Apart (offset b.basis (shrunk_point p) c) (tiny_part (offset b.basis p q)) (nat 5 * slip M)
+  apart q c h0 h1 h2 =
+      ( one_field M _ _ _ _ _ _ _ _ _ _ _ M0 px.2 ux.0 vx.0 wx.0 h0 h1 h2
+      , one_field M _ _ _ _ _ _ _ _ _ _ _ M0 py.2 ux.1 vx.1 wx.1 h0 h1 h2
+      , one_field M _ _ _ _ _ _ _ _ _ _ _ M0 pz.2 ux.2 vx.2 wx.2 h0 h1 h2 )
+
+  flip : (x y : Exact) (e : ℚ) → Apart x y e → Apart y x e
+  flip x y e (f, g, h) = ((lin f (reify atom) unfold follows in tt, lin f (reify atom) unfold follows in tt), (lin g (reify atom) unfold follows in tt, lin g (reify atom) unfold follows in tt), (lin h (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt))
+
+  slip0 : 𝟘 ≤ nat 5 * slip M
+  slip0 = lin M0 (reify atom) unfold follows in tt
+
+  upper : (q : Exact) → InBox b q → (m : ℚ) → 𝟘 ≤ m → size (offset b.basis p q) ≤ m * m → val big ≤ m + err
+  upper q (i0, i1, i2) m m0 h =
+      let c : Exact = (held s0.0 (part * q.0), held s1.0 (part * q.1), held s2.0 (part * q.2)) in
+      let near = apart q c (there (interval0 b) s0.0 M q.0 M0 s0.2 i0) (there (interval1 b) s1.0 M q.1 M0 s1.2 i1) (there (interval2 b) s2.0 M q.2 M0 s2.2 i2) in
+      let first : size (tiny_part (offset b.basis p q)) ≤ (part * m) * (part * m) = lin h (reify atom) unfold follows in tt in
+      let moved = shift (tiny_part (offset b.basis p q)) (offset b.basis (shrunk_point p) c) (part * m) (nat 5 * slip M) (lin m0 (reify atom) unfold follows in tt) slip0 near first in
+      let inside : InBox small c = (held_inside s0.0 _ s0.2.1.2, held_inside s1.0 _ s1.2.1.2, held_inside s2.0 _ s2.2.1.2) in
+      let f = fine.2 c inside (part * m + nat 2 * (nat 5 * slip M)) (lin (m0 & M0) (reify atom) unfold follows in tt) moved in
+      (lin (f & scaled_back.1 & err_low & M0) (reify atom) unfold follows in tt)
+
+  lower : (q : Exact) × InBox b q × (size (offset b.basis p q) ≤ (val big + err) * (val big + err))
+  lower =
+      let (c, (i0, i1, i2), h) = fine.3 in
+      let q : Exact = (held (interval0 b) (back * c.0), held (interval1 b) (back * c.1), held (interval2 b) (back * c.2)) in
+      let near = apart q c (back_there (interval0 b) s0.0 M c.0 M0 s0.2 i0) (back_there (interval1 b) s1.0 M c.1 M0 s1.2 i1) (back_there (interval2 b) s2.0 M c.2 M0 s2.2 i2) in
+      let g0 = coarse.1 in
+      let r : ℚ = val gap + part * (1 // 2 * err) in
+      let r0 : 𝟘 ≤ r = lin (g0 & err0) (reify atom) unfold follows in tt in
+      let moved = shift (offset b.basis (shrunk_point p) c) (tiny_part (offset b.basis p q)) r (nat 5 * slip M) r0 slip0 (flip _ _ _ near) h in
+      let t : ℚ = back * (r + nat 2 * (nat 5 * slip M)) in
+      let whole : size (offset b.basis p q) ≤ t * t = lin moved (reify atom) unfold follows in tt in
+      (q, (held_inside (interval0 b) _ ends.0.2, held_inside (interval1 b) _ ends.1.2, held_inside (interval2 b) _ ends.2.2),
+        past_ _ t (val big + err) (lin (r0 & M0) (reify atom) unfold follows in tt) (lin (scaled_back.1 & err_low & M0) (reify atom) unfold follows in tt) whole)
+
+  big0 : 𝟘 ≤ val big
+  big0 =
+      let g0 = coarse.1 in
+      let q : val gap * val up ≡ back * val gap = lin (ap (λ t. val gap * t) up_is.1) (reify atom) unfold follows in tt in
+      let q0 : 𝟘 ≤ val gap * val up = lin (q & g0) (reify atom) unfold follows in tt in
+      let small_ : In (val gap * val up) (nat (2 ^ 1020)) = (lin (q & g0 & gap_size & large.1 & M0) (reify atom) unfold follows in tt, lin (q & g0 & gap_size & large.1 & M0) (reify atom) unfold follows in tt) in
+      let (_, v) = mul_val binary64 gap up gap_good up_is.0 (in_range _ (below _ _ small_)) in
+      subst⁻¹ (λ t. 𝟘 ≤ t) v (fl_nonneg binary64 _ q0)
+
+  within_large : F.finite (gap_from b p) ≡ false → DistanceWithin b p (distance b p) err
+  within_large over = subst⁻¹ (λ g. DistanceWithin b p g err) is (scaled_back.0, big0, upper, lower)
+    where
+      is : distance b p ≡ big
+      is =
+          subst⁻¹ (λ t. cond t (cond (F.finite (gap_from b p)) (gap_from b p) (from_shrunk (gap_from b p) p (shrunk b))) not_a_number ≡ big) (finite_is_point p point.0)
+            (subst⁻¹ (λ t. cond t (gap_from b p) (from_shrunk (gap_from b p) p (shrunk b)) ≡ big) over
+              (subst⁻¹ (λ s. from_shrunk (gap_from b p) p s ≡ big) small_is refl))
+
+-- The number that `distance_to_point` gives for large numbers is within `err` of the distance to the nearest point of the box.
+-- `M` and `k` are as in `distance_within`, and the limit for `err` is ten times as large. When the first pass overflows, the code
+-- scales the box and the point by 2^-600. When the first pass is finite, `distance_finite` gives the limit. That statement holds
+-- for numbers of at most 2^940, because the lemmas on one step of the search have this limit. For larger numbers, the premise is
+-- that the first pass overflows.
+pub distance_large : (b : PseudoBox) (p : Point3 Float) (M k err : ℚ) → Regular b.basis → Solid b.basis → UnitLengths b.basis → Large M
+    → FiniteP p × All (to_vec p) M → GoodEnds b → EndsIn (interval0 b) M × EndsIn (interval1 b) M × EndsIn (interval2 b) M
+    → Firm b.basis k → 1 // (10 ^ 4) ≤ k → k ≤ 𝟙 → M ≤ nat (10 ^ 8) * (k * k * k * err)
+    → (M ≤ nat (2 ^ 940)) ⊎ (F.finite (gap_from b p) ≡ false) → DistanceWithin b p (distance b p) err
+distance_large b p M k err reg solid lengths large point good ends firm k0 k1 room which = go (F.finite (gap_from b p)) refl
+  where
+    M0 : 𝟘 ≤ M
+    M0 = lin (large.0 & //_nonneg (2 ^ 120) 1) (reify atom) unfold follows in tt
+
+    finite_of : (x : Float) → F.finite x ≡ true → IsFinite x
+    finite_of (F.fin _ _ _) _ = tt
+    finite_of (F.inf _) h = absurd (false≢true h)
+    finite_of (F.nan _ _ _) h = absurd (false≢true h)
+
+    go : (t : Bool) → F.finite (gap_from b p) ≡ t → DistanceWithin b p (distance b p) err
+    go false over = within_large b p M k err reg solid lengths large point good ends firm k0 k1 room over
+    go true is = elim which [
+        | inl top ↦
+            let low : 1 // (2 ^ 480) ≤ nat (2 ^ 120) = lin tt (reify atom) unfold follows in tt in
+            distance_finite b p M k err reg solid lengths (((lin (low & large.0) (reify atom) unfold follows in tt), top), point, good, ends) firm k0 k1 (lin (room & M0) (reify atom) unfold follows in tt) (finite_of _ is)
+        | inr over ↦ absurd (false≢true (sym over ∙ is))
+      ]
+
+-- The promise of `distance_to_point` for large numbers: `d` is within `err` of the distance to the nearest point of the box.
+abbrev pub LargeNearest : PseudoBox → Point3 Float → Float → Type 0
+LargeNearest b p d =
+    (M k err : ℚ) → Regular b.basis → Solid b.basis → UnitLengths b.basis → Large M
+    → FiniteP p × All (to_vec p) M → GoodEnds b → EndsIn (interval0 b) M × EndsIn (interval1 b) M × EndsIn (interval2 b) M
+    → Firm b.basis k → 1 // (10 ^ 4) ≤ k → k ≤ 𝟙 → M ≤ nat (10 ^ 8) * (k * k * k * err)
+    → (M ≤ nat (2 ^ 940)) ⊎ (F.finite (gap_from b p) ≡ false) → DistanceWithin b p d err
+
+pub large_nearest : (b : PseudoBox) (p : Point3 Float) → LargeNearest b p (distance b p)
+large_nearest b p M k err = distance_large b p M k err
