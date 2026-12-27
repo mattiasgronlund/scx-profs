@@ -7,7 +7,7 @@
 //! For `x < 0`, `2 - erfc |x|`.
 
 use super::accurate;
-use super::dd::{self, round_or, round_scaled_or};
+use super::dd;
 use super::exp::exp_core;
 use super::tables::{ERF, ERF_TAIL, ERFCX};
 use crate::eft::two_prod;
@@ -39,44 +39,62 @@ const REFLECTED_ERR: f64 = 6.776263578034403e-21; // 2^-67
 
 /// `erfc x`.
 pub(super) fn erfc(x: f64) -> f64 {
+    match erfc_phases(x) {
+        Some(r) => r,
+        None => accurate::erfc(x),
+    }
+}
+
+/// [`erfc`], with `None` where it needs the multi-precision phase.
+#[inline]
+fn erfc_phases(x: f64) -> Option<f64> {
     if x.is_nan() {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     if x > ZERO {
-        return 0.0;
+        return Some(0.0);
     }
     if x < TWO {
-        return 2.0;
+        return Some(2.0);
     }
     let a = x.abs();
     if a <= TINY {
-        return 1.0;
+        return Some(1.0);
     }
     if a < SERIES {
         let (h, l) = dd::mul(erf_ratio(a), (-x, 0.0));
         let (h, l) = dd::add((1.0, 0.0), (h, l));
-        return round_or(h, l, SERIES_ERR, || accurate::erfc(x));
+        return dd::round_if(h, l, SERIES_ERR);
     }
     let (p, e) = two_prod(a, a);
     let (gauss, m) = exp_core(-p, -e);
     let (h, l) = dd::mul(gauss, scaled(a));
     if x > 0.0 {
-        return round_scaled_or(h, l, TAIL_ERR, m, || accurate::erfc(x));
+        return dd::round_scaled_if(h, l, TAIL_ERR, m);
     }
     // a <= 6, so e^(-a^2) > 2^-52.
     let s = dd::pow2(m);
     let (h, l) = dd::add((2.0, 0.0), (-h * s, -l * s));
-    round_or(h, l, REFLECTED_ERR, || accurate::erfc(x))
+    dd::round_if(h, l, REFLECTED_ERR)
 }
 
 /// `erf(a) / a` for `0 < a <= 1/2`: the terms to `a^8` in double-double, those to `a^28` in
 /// doubles.
 fn erf_ratio(a: f64) -> (f64, f64) {
     let t = two_prod(a, a);
-    let tail = ERF_TAIL.iter().rev().fold(0.0, |s, c| c + t.0 * s);
-    ERF.iter()
-        .rev()
-        .fold((tail, 0.0), |s, &c| dd::add(c, dd::mul(s, t)))
+    let mut tail = 0.0;
+    let mut k = ERF_TAIL.len();
+    while k > 0 {
+        k -= 1;
+        tail = ERF_TAIL[k] + t.0 * tail;
+    }
+    let mut s = (tail, 0.0);
+    let mut k = ERF.len();
+    while k > 0 {
+        k -= 1;
+        s = dd::add(ERF[k], dd::mul(s, t));
+    }
+    s
 }
 
 /// `G(a) = e^(a^2) erfc a` for `1/2 <= a < 28`, within `2^-68.93` of itself.
@@ -99,10 +117,19 @@ fn scaled(a: f64) -> (f64, f64) {
     let Some((lead, tail)) = ERFCX.get((quarter as usize).wrapping_sub(4 * 1022)) else {
         return (f64::NAN, 0.0);
     };
-    let tail = tail.iter().rev().fold(0.0, |s, g| g + h * s);
-    lead.iter()
-        .rev()
-        .fold((tail, 0.0), |s, &g| dd::add(g, dd::mul(s, (h, 0.0))))
+    let mut low = 0.0;
+    let mut k = tail.len();
+    while k > 0 {
+        k -= 1;
+        low = tail[k] + h * low;
+    }
+    let mut s = (low, 0.0);
+    let mut k = lead.len();
+    while k > 0 {
+        k -= 1;
+        s = dd::add(lead[k], dd::mul(s, (h, 0.0)));
+    }
+    s
 }
 
 #[cfg(test)]

@@ -768,9 +768,10 @@ pub(super) fn pow(x: f64, y: f64) -> f64 {
 /// smaller than the double-double path's once `1 - erf x` or the sum of logarithms cancels.
 const FROM_192: [usize; 2] = [3, LADDER[1]];
 
-/// The error constant of [`erfc`]. Its budget is below `2^13` units; `1 - erf x` turns that
-/// into an absolute error of a value that is at least `erfc 6 > 2^-56`, so below `2^69`
-/// units of the result, 3 bits inside the constant.
+/// The error constant of [`erfc`]. The proof gives an error of [`erf_series`] below 30000 units.
+/// `1 - erf x` turns that into an absolute error of a value that is at least `erfc 6 > 2^-56`.
+/// So the error is below `30000 * 2^56 < 2^71 - 1` units of the result, which is just inside
+/// the constant.
 const ERFC_C: i64 = C + 24;
 
 /// Above this, `erfc` takes its continued fraction; below, `1 - erf`.
