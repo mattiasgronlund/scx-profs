@@ -1,0 +1,425 @@
+-- `third_by_radius_exact`: how near to the nearest one the selected middle is.
+-- The code compares the rounded distances of the rounded points. A tie or a rounding can select a middle that is farther.
+-- `ExactNearest` gives the limit of this. It says nothing on a try with an infinite distance, or on a try that gives no point.
+-- There are counterexamples to the exact promise for each of these conditions.
+from Prim use ⊥
+from Prim.Native.Nat use ◌^◌
+from Rattle.arcs2d.specs.Bisector use Half
+from Rattle.arcs2d.specs.Circle use Within, at, no_answer, size
+from Rattle.arcs2d.specs.Holds use Near, real
+from Rattle.arcs2d.specs.LinesLaws use gap_number, rounds_number
+from Rattle.arcs2d.specs.Points use IsLength, sub_2d
+from Rattle.arcs2d.specs.Radius use Compares, IsExactRadius, IsNearer, kept
+from Rattle.arcs2d.specs.RadiusChoice use Distances
+from Rattle.arcs2d.specs.RadiusLaws use Across, Run, Spared, Turn, extent, reach, real_abs, tries_near
+from Rattle.arcs2d.specs.RadiusLaws.Turn use far_left, far_right, near_left, near_right
+from Rattle.arcs2d.specs.RadiusParts use spare
+from Rattle.arcs2d.specs.RadiusRooms use part, unsquare
+from Rattle.arcs2d.specs.Ranks use flips, placed, ranked
+from Rattle.arcs2d.specs.Rooms use t, u
+from Rattle.arcs2d.specs.SweepAngle use T_kept
+from Rattle.arcs2d.types use ArcPoint2
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary use Nearest64, hypot
+from Rattle.core.specs.Numbers.F64.Methods use is_nan, rank, total_cmp
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, int_cmp
+from Rattle.predicates.specs.Lemmas.CircleRounds use difference_is, near_result
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, le, lt, nan
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_reflects
+use RattleFloats.Proofs.Real as P
+from RattleFloats.Proofs.RoundRat use round_rat-fits, round_rat_mono, val-round_rat
+from RattleFloats.Proofs.Rounds use Rounds-unique
+from RattleFloats.Rounds use Rounds, round_rat
+from RattleFloats.Proofs.Rounding use fl_nonneg
+use RattleFloats.Solve.Rat as QS
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleGenerated.Prelude use Ok
+from RattleIntegers.Integer use ℤ
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Size use abs-≤, square_nonneg, ≤±-abs
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- A rounded length
+abbrev Ends : ℝ → Float → Type 0
+Ends y r = (lo : ℚ) × (hi : ℚ) × (real lo ≤ y) × (y ≤ real hi) × (round_rat binary64 lo ≡ r) × (round_rat binary64 hi ≡ r)
+
+-- A length is a finite float that is not negative, or it is +∞.
+data Length (r : Float) : Type 0 where
+  short : Good r → Length r
+  long : r ≡ inf false → Length r
+
+not_minus : (y : ℝ) (r : Float) → 𝟘 ≤ y → Rounds binary64 y r → r ≡ inf true → ⊥
+unfolding Rounds round_rat Q.◌//◌
+not_minus y r y₊ h is = h λ (lo, hi, _, up, _, at_hi).
+    let hi₊ : Q.◌≤◌ Q.𝟘 hi = rat_reflects _ _ (lin (y₊ & up) (reify atom) unfold follows in tt) in
+    subst (λ z. T (le (round_rat binary64 Q.𝟘) z)) (at_hi ∙ is) (round_rat_mono binary64 Q.𝟘 hi hi₊)
+
+rounded_fits : (y : ℝ) (r : Float) → Rounds binary64 y r → T (fits binary64 r)
+unfolding Rounds
+rounded_fits y r h = T_kept _ λ never. h λ (lo, _, _, _, is, _). never (subst (λ z. T (fits binary64 z)) is (round_rat-fits binary64 lo))
+
+rounded_number : (y : ℝ) (r : Float) → Rounds binary64 y r → is_nan r ≡ false
+rounded_number = rounds_number
+
+length_of : (y : ℝ) (r : Float) → 𝟘 ≤ y → Rounds binary64 y r → Length r
+length_of y (fin s m e) _ h = short (tt, rounded_fits y (fin s m e) h)
+length_of y (inf false) _ _ = long refl
+length_of y (inf true) y₊ h = absurd (not_minus y (inf true) y₊ h refl)
+length_of y (nan s q p) _ h = absurd (false≢true (sym (rounded_number y (nan s q p) h)))
+
+-- The error of a finite length
+length_near : (y : ℝ) (r : Float) → IsFinite r → Rounds binary64 y r → Near (val r) (Q.◌+◌ (Q.◌*◌ u (Q.abs (val r))) t) y
+unfolding Rounds
+length_near y r fine h =
+    ( P.stable _ _ (λ never. h λ (lo, _, low, _, is, _).
+        let (a, _) = near_result (val r) lo (value lo is) in
+        never (lin (low & rat_mono _ _ a & of_≡ (rat-sub (val r) lo)) (reify atom) unfold follows in tt))
+    , P.stable _ _ (λ never. h λ (_, hi, _, up, _, is).
+        let (_, b) = near_result (val r) hi (value hi is) in
+        never (lin (up & rat_mono _ _ (low_side (val r) hi _ b) & of_≡ (rat-sub hi (val r))) (reify atom) unfold follows in tt)) )
+  where
+    value : (q : ℚ) → round_rat binary64 q ≡ r → val r ≡ fl binary64 q
+    value q is = ap val (sym is) ∙ val-round_rat binary64 q (subst IsFinite (sym is) fine)
+    low_side : (a q e : ℚ) → Q.◌≤◌ (Q.neg (Q.◌-◌ a q)) e → Q.◌≤◌ (Q.◌-◌ q a) e
+    low_side a q e h = QS.lin h (reify QS.atom) unfold QS.follows in tt
+
+-- ---- The comparison of two lengths
+-- x is not longer than y, when y is finite.
+abbrev Below : Float → Float → Type 0
+Below x y = IsFinite y → IsFinite x × Q.◌≤◌ (val x) (val y)
+
+-- `total_cmp` does not say "greater".
+below_first : (x y : Float) → Length x → Length y → ¬ (total_cmp binary64 x y ≡ Greater) → Below x y
+unfolding fits
+below_first x y (short X) (short Y) never _ = (X.0, QL.stable _ _ λ more. never (placed y x Y X more).1)
+below_first x y (long x_is) (short Y) never _ =
+    absurd (never (flips (rank binary64 y) (rank binary64 x) (ranked y x Y.1 (subst (λ z. T (fits binary64 z)) (sym x_is) tt) (subst (λ z. T (lt y z)) (sym x_is) (under_top y Y.0)))))
+  where
+    under_top : (y : Float) → IsFinite y → T (lt y (inf false))
+    under_top (fin _ _ _) _ = tt
+    under_top (inf _) h = absurd h
+    under_top (nan _ _ _) h = absurd h
+below_first x y _ (long y_is) _ fine = absurd (subst IsFinite y_is fine)
+
+-- `total_cmp` says "greater".
+below_second : (x y : Float) → Length x → Length y → total_cmp binary64 x y ≡ Greater → Below y x
+below_second x y X Y is = below_first y x Y X λ back.
+    not_both (rank binary64 x) (rank binary64 y) is back
+  where
+    not_both : (a b : ℤ) → int_cmp a b ≡ Greater → int_cmp b a ≡ Greater → ⊥
+    not_both a b h k = grind_qf only (h, k)
+
+-- ---- The length of a computed difference
+root₊ : (x y : ℝ) → 𝟘 ≤ sqrt (size x y)
+root₊ x y = sqrt_nonneg (size x y)
+
+data Hypot (x y r : Float) : Type 0 where
+  whole : IsFinite x → IsFinite y → Rounds binary64 (sqrt (size (at x) (at y))) r → Hypot x y r
+  over : r ≡ inf false → Hypot x y r
+
+hypot_of : (x y r : Float) → is_nan x ≡ false → is_nan y ≡ false → Nearest64 (hypot x y) r → Hypot x y r
+hypot_of (fin _ _ _) (fin _ _ _) r _ _ is = whole tt tt is
+hypot_of (inf _) y r _ _ is = over is
+hypot_of (fin _ _ _) (inf _) r _ _ is = over is
+hypot_of (nan _ _ _) y r h _ _ = absurd (false≢true (sym h))
+hypot_of (fin _ _ _) (nan _ _ _) r _ h _ = absurd (false≢true (sym h))
+
+one_hypot : (x y r s : Float) → is_nan x ≡ false → is_nan y ≡ false → Nearest64 (hypot x y) r → Nearest64 (hypot x y) s → r ≡ s
+one_hypot (fin _ _ _) (fin _ _ _) r s _ _ a b = Rounds-unique binary64 _ r s a b
+one_hypot (inf _) y r s _ _ a b = a ∙ sym b
+one_hypot (fin _ _ _) (inf _) r s _ _ a b = a ∙ sym b
+one_hypot (nan _ _ _) y _ _ h _ _ _ = absurd (false≢true (sym h))
+one_hypot (fin _ _ _) (nan _ _ _) _ _ _ h _ _ = absurd (false≢true (sym h))
+
+hypot_length : (x y r : Float) → Hypot x y r → Length r
+hypot_length x y r (whole _ _ is) = length_of _ r (root₊ (at x) (at y)) is
+hypot_length x y r (over is) = long is
+
+-- ---- The triangle on the plane
+-- Two points that are near in each coordinate have lengths that are near.
+triangle : (a b x y d e m n : ℝ) → 𝟘 ≤ m → 𝟘 ≤ n → m * m ≡ size a b → n * n ≡ size x y
+    → 𝟘 ≤ d → 𝟘 ≤ e → a - x ≤ d → x - a ≤ d → b - y ≤ e → y - b ≤ e → n ≤ m + (d + e)
+triangle a b x y d e m n m₊ n₊ mm nn d₊ e₊ x1 x2 y1 y2 =
+    let a1 : a ≤ m = unsquare a m m₊ (lin (of_≡ mm & square_nonneg b) (reify atom) unfold follows in tt) in
+    let a2 : neg a ≤ m = unsquare (neg a) m m₊ (lin (of_≡ mm & square_nonneg b) (reify atom) unfold follows in tt) in
+    let b1 : b ≤ m = unsquare b m m₊ (lin (of_≡ mm & square_nonneg a) (reify atom) unfold follows in tt) in
+    let b2 : neg b ≤ m = unsquare (neg b) m m₊ (lin (of_≡ mm & square_nonneg a) (reify atom) unfold follows in tt) in
+    let p = one a x d a1 a2 x1 x2 in
+    let q = one b y e b1 b2 y1 y2 in
+    unsquare n (m + (d + e)) (lin (m₊ & d₊ & e₊) (reify atom) unfold follows in tt)
+      (lin (p & q & of_≡ mm & of_≡ nn & d₊ ✕ e₊) (reify atom) unfold follows in tt)
+  where
+    one : (a x d : ℝ) → a ≤ m → neg a ≤ m → a - x ≤ d → x - a ≤ d → x * x ≤ a * a + (𝟙 + 𝟙) * (m * d) + d * d
+    one a x d a1 a2 h k =
+        let s1 : 𝟘 ≤ m - a = lin a1 (reify atom) unfold follows in tt in
+        let s2 : 𝟘 ≤ m + a = lin a2 (reify atom) unfold follows in tt in
+        let s3 : 𝟘 ≤ d + (x - a) = lin h (reify atom) unfold follows in tt in
+        let s4 : 𝟘 ≤ d - (x - a) = lin k (reify atom) unfold follows in tt in
+        lin (s1 ✕ s3 & s2 ✕ s4 & s3 ✕ s4) (reify atom) unfold follows in tt
+
+-- ---- The computed distance of one try
+-- 2 b + 4 u r + 16 t
+abbrev wobble : (b r : ℝ) → ℝ
+wobble b r = part 2 1 * b + part 4 1 * (real u * r) + part 16 1 * real t
+
+length₊ : (y : ℝ) (r : Float) → 𝟘 ≤ y → IsFinite r → Rounds binary64 y r → Q.◌≤◌ Q.𝟘 (val r)
+unfolding Rounds
+length₊ y r y₊ fine h = QL.stable _ _ λ never. h λ (_, hi, _, up, _, is).
+    let hi₊ : Q.◌≤◌ Q.𝟘 hi = rat_reflects _ _ (lin (y₊ & up) (reify atom) unfold follows in tt) in
+    never (subst (Q.◌≤◌ Q.𝟘) (sym (ap val (sym is) ∙ val-round_rat binary64 hi (subst IsFinite (sym is) fine))) (fl_nonneg binary64 hi hi₊))
+
+-- D is the exact distance from (hx, hy) to the exact middle (x, y), and r is the computed distance.
+distance_near : (hx hy vx vy b r : Float) (x y D : ℝ) → IsFinite r
+    → Hypot (Ops.◌-◌ vx hx) (Ops.◌-◌ vy hy) r
+    → Near (val vx) (Q.◌+◌ (val b) spare) x → Near (val vy) (Q.◌+◌ (val b) spare) y
+    → 𝟘 ≤ D → D * D ≡ size (x - at hx) (y - at hy)
+    → (𝟘 ≤ at r) × (at r ≤ D + wobble (at b) (at r)) × (D ≤ at r + wobble (at b) (at r))
+distance_near hx hy vx vy b r x y D r_fin (over is) _ _ _ _ = absurd (subst IsFinite is r_fin)
+distance_near hx hy vx vy b r x y D r_fin (whole dx_fin dy_fin rounds) near_x near_y D₊ DD =
+    let dx = Ops.◌-◌ vx hx in
+    let dy = Ops.◌-◌ vy hy in
+    let m = sqrt (size (at dx) (at dy)) in
+    let m₊ = root₊ (at dx) (at dy) in
+    let mm : m * m ≡ size (at dx) (at dy) =
+      sqrt-mul-sqrt_of_nonneg _ (lin (square_nonneg (at dx) & square_nonneg (at dy)) (reify atom) unfold follows in tt) in
+    let (r1, r2) = length_near m r r_fin rounds in
+    let r₊ = length₊ m r m₊ r_fin rounds in
+    let r_is = of_≡ (ap real (abs_of_nonneg ℚ_algebra (val r) r₊)) in
+    let r₊' : 𝟘 ≤ at r = rat_mono Q.𝟘 _ r₊ in
+    let e_is = of_≡ (error_is (val r)) in
+    let mx = size_most (at dx) (at dy) m m₊ mm in
+    let my = size_most (at dy) (at dx) m m₊ (mm ∙ swap _ _) in
+    let X = coordinate vx hx b x m dx_fin mx near_x in
+    let Y = coordinate vy hy b y m dy_fin my near_y in
+    let e = at b + part 4 1 * real t + (real u * m + real t) in
+    let e₊ : 𝟘 ≤ e = lin (X.0 & X.1) (reify atom) unfold follows in tt in
+    let up = triangle (at dx) (at dy) (x - at hx) (y - at hy) e e m D m₊ D₊ mm DD e₊ e₊ X.0 X.1 Y.0 Y.1 in
+    let down = triangle (x - at hx) (y - at hy) (at dx) (at dy) e e D m D₊ m₊ DD mm e₊ e₊ X.1 X.0 Y.1 Y.0 in
+    ( r₊'
+    , lin (down & r1 & r2 & r_is & e_is & r₊') (reify atom) unfold follows in tt
+    , lin (up & r1 & r2 & r_is & e_is & r₊') (reify atom) unfold follows in tt )
+  where
+    swap : (a b : ℝ) → a + b ≡ b + a
+    swap a b = ring (reify atom) unfold alike in tt
+    error_is : (q : ℚ) → real (Q.◌+◌ (Q.◌*◌ u (Q.abs q)) t) ≡ real u * real (Q.abs q) + real t
+    error_is q = rat-add _ _ ∙ ap (λ z. z + real t) (rat-mul _ _)
+    size_most : (a b m : ℝ) → 𝟘 ≤ m → m * m ≡ size a b → abs a ≤ m
+    size_most a b m m₊ mm = abs-≤ a m
+      ( lin (unsquare (neg a) m m₊ (lin (of_≡ mm & square_nonneg b) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt
+      , unsquare a m m₊ (lin (of_≡ mm & square_nonneg b) (reify atom) unfold follows in tt) )
+    coordinate : (v h b : Float) (x m : ℝ) → IsFinite (Ops.◌-◌ v h) → abs (at (Ops.◌-◌ v h)) ≤ m → Near (val v) (Q.◌+◌ (val b) spare) x
+        → let e = at b + part 4 1 * real t + (real u * m + real t) in (at (Ops.◌-◌ v h) - (x - at h) ≤ e) × ((x - at h) - at (Ops.◌-◌ v h) ≤ e)
+    coordinate v h b x m d_fin most (n1, n2) =
+        let d = val (Ops.◌-◌ v h) in
+        let (a, c) = near_result d (Q.◌-◌ (val v) (val h)) (difference_is v h d_fin) in
+        let c' : Q.◌≤◌ (Q.◌-◌ (Q.◌-◌ (val v) (val h)) d) (Q.◌+◌ (Q.◌*◌ u (Q.abs d)) t) = QS.lin c (reify QS.atom) unfold QS.follows in tt in
+        let e1 = of_≡ (rat-sub d (Q.◌-◌ (val v) (val h))) in
+        let e2 = of_≡ (rat-sub (Q.◌-◌ (val v) (val h)) d) in
+        let e3 = of_≡ (rat-sub (val v) (val h)) in
+        let e4 = of_≡ (error_is d) in
+        let e5 = of_≡ (real_abs d) in
+        let e6 = of_≡ (rat-add (val b) spare) in
+        let e7 = of_≡ (rat-mul (Q.nat 4) t) in
+        ( lin (n1 & rat_mono _ _ a & e1 & e3 & e4 & e5 & e6 & e7 & most) (reify atom) unfold follows in tt
+        , lin (n2 & rat_mono _ _ c' & e2 & e3 & e4 & e5 & e6 & e7 & most) (reify atom) unfold follows in tt )
+
+-- ---- The selection
+-- A point with two finite coordinates
+abbrev Plain : ArcPoint2 → Type 0
+Plain q = (vx vy : Float) × (q.point ≡ vx ∷ vy ∷ []) × IsFinite vx × IsFinite vy
+
+mod _ (hx hy : Float) (hx_fin : IsFinite hx) (hy_fin : IsFinite hy) where
+  abbrev IsFar : ArcPoint2 → Float → Type 0
+  IsFar q r = IsLength (sub_2d q.point (hx ∷ hy ∷ [])) r
+
+  far_of : (q : ArcPoint2) (r : Float) (a : Plain q) → IsFar q r → Hypot (Ops.◌-◌ a.0 hx) (Ops.◌-◌ a.1 hy) r
+  far_of q r (vx, vy, is, x_fin, y_fin) h =
+      hypot_of _ _ r (gap_number vx hx x_fin hx_fin) (gap_number vy hy y_fin hy_fin) (subst (λ z. IsLength (sub_2d z (hx ∷ hy ∷ [])) r) is h)
+
+  one_far : (q : ArcPoint2) (r s : Float) → Plain q → IsFar q r → IsFar q s → r ≡ s
+  one_far q r s (vx, vy, is, x_fin, y_fin) h k =
+      one_hypot _ _ r s (gap_number vx hx x_fin hx_fin) (gap_number vy hy y_fin hy_fin)
+        (subst (λ z. IsLength (sub_2d z (hx ∷ hy ∷ [])) r) is h) (subst (λ z. IsLength (sub_2d z (hx ∷ hy ∷ [])) s) is k)
+
+  far_length : (q : ArcPoint2) (r : Float) → Plain q → IsFar q r → Length r
+  far_length q r a h = hypot_length _ _ r (far_of q r a h)
+
+  -- p is not farther than q.
+  abbrev Beats : (p q : ArcPoint2) → Type 0
+  Beats p q = (x y : Float) × IsFar p x × IsFar q y × Below x y
+
+  beats_twice : (p q r : ArcPoint2) → Plain q → Beats p q → Beats q r → Beats p r
+  beats_twice p q r Q_ (x, y, X, Y, a) (y', z, Y', Z, b) =
+      ( x, z, X, Z
+      , λ fine.
+          let (y_fin, yz) = b fine in
+          let same = one_far q y' y Q_ Y' Y in
+          let (x_fin, xy) = a (subst IsFinite same y_fin) in
+          (x_fin, QS.lin (xy QS.& subst (λ v. Q.◌≤◌ (val v) (val z)) same yz) (reify QS.atom) unfold QS.follows in tt) )
+
+  abbrev Leads : (p q : ArcPoint2) → Type 0
+  Leads p q = (p ≡ q) ⊎ Beats p q
+
+  leads_on : (p q r : ArcPoint2) → Plain q → Beats p q → Leads q r → Leads p r
+  leads_on p q r _ a (inl is) = inr (subst (Beats p) is a)
+  leads_on p q r Q_ a (inr b) = inr (beats_twice p q r Q_ a b)
+
+  mod _ (tries : Turn → Option ArcPoint2) (plain : (w : Turn) (q : ArcPoint2) → tries w ≡ some q → Plain q) where
+    -- o is the best of the tries for which I holds.
+    data Best (I : Turn → Type 0) (o : Option ArcPoint2) : Type 0 where
+      nothing : o ≡ none → ((v : Turn) → I v → tries v ≡ none) → Best I o
+      best : (p : ArcPoint2) (w : Turn) → o ≡ some p → tries w ≡ some p
+        → ((v : Turn) (q : ArcPoint2) → I v → tries v ≡ some q → Leads p q) → Best I o
+
+    abbrev More : (Turn → Type 0) → Turn → Turn → Type 0
+    More I w v = I v ⊎ (v ≡ w)
+
+    same_point : (a b : ArcPoint2) → some a ≡ some b → a ≡ b
+    same_point a b is = std.Option.some-injective _ _ is
+
+    compared : (I : Turn → Type 0) (w x : Turn) (a b p : ArcPoint2) (r : Option ArcPoint2) → tries w ≡ some b
+        → some a ≡ some p → tries x ≡ some p → ((v : Turn) (q : ArcPoint2) → I v → tries v ≡ some q → Leads p q)
+        → IsNearer (hx ∷ hy ∷ []) (some a) (some b) r → Best (More I w) r
+    compared I w x a b p r w_is a_is x_is wins (la, lb, A, B, o, order, r_is) =
+        let a_plain = plain x a (x_is ∙ sym a_is) in
+        let b_plain = plain w b w_is in
+        let LA = far_length a la a_plain A in
+        let LB = far_length b lb b_plain B in
+        let o_is = order (number la LA) (number lb LB) in
+        pick o r_is o_is LA LB
+      where
+        number : (r : Float) → Length r → is_nan r ≡ false
+        number (fin _ _ _) _ = refl
+        number (inf _) _ = refl
+        number (nan _ _ _) (short h) = absurd h.0
+        number (nan s q p) (long is) = ap is_nan is
+        first : r ≡ some a → ¬ (total_cmp binary64 la lb ≡ Greater) → Length la → Length lb → Best (More I w) r
+        first is never LA LB =
+            best p x (is ∙ a_is) x_is λ v q side v_is. elim side [
+              | inl old ↦ wins v q old v_is
+              | inr last ↦
+                  let q_is : b ≡ q = same_point b q (sym w_is ∙ ap tries (sym last) ∙ v_is) in
+                  inr (subst₂ Beats (same_point a p a_is) q_is (la, lb, A, B, below_first la lb LA LB never)) ]
+        pick : (o : Ordering) → r ≡ kept o a b → o ≡ total_cmp binary64 la lb → Length la → Length lb → Best (More I w) r
+        pick Less is o_is LA LB = first is (λ h. grind_qf only (o_is, h)) LA LB
+        pick Equal is o_is LA LB = first is (λ h. grind_qf only (o_is, h)) LA LB
+        pick Greater is o_is LA LB =
+            let over : Beats b a = (lb, la, B, A, below_second la lb LA LB (sym o_is)) in
+            best b w is w_is λ v q side v_is. elim side [
+              | inl old ↦ leads_on b p q (plain x p x_is) (subst (Beats b) (same_point a p a_is) over) (wins v q old v_is)
+              | inr last ↦ inl (same_point b q (sym w_is ∙ ap tries (sym last) ∙ v_is)) ]
+
+    step : (I : Turn → Type 0) (w : Turn) (a b r : Option ArcPoint2) → tries w ≡ b → Best I a → IsNearer (hx ∷ hy ∷ []) a b r → Best (More I w) r
+    step I w none none r w_is (nothing _ empty) is =
+        nothing is λ v side. elim side [ | inl old ↦ empty v old | inr last ↦ ap tries last ∙ w_is ]
+    step I w none (some b) r w_is (nothing _ empty) is =
+        best b w is w_is λ v q side v_is. elim side [
+          | inl old ↦ absurd (no_answer q (sym (empty v old) ∙ v_is))
+          | inr last ↦ inl (same_point b q (sym w_is ∙ ap tries (sym last) ∙ v_is)) ]
+    step I w none b r _ (best p _ is _ _) _ = absurd (no_answer p is)
+    step I w (some a) b r _ (nothing is _) _ = absurd (no_answer a (sym is))
+    step I w (some a) none r w_is (best p x a_is x_is wins) is =
+        best p x (is ∙ a_is) x_is λ v q side v_is. elim side [
+          | inl old ↦ wins v q old v_is
+          | inr last ↦ absurd (no_answer q (sym w_is ∙ ap tries (sym last) ∙ v_is)) ]
+    step I w (some a) (some b) r w_is (best p x a_is x_is wins) is = compared I w x a b p r w_is a_is x_is wins is
+
+-- ---- The four turns
+abbrev Only : Turn → Type 0
+Only v = v ≡ far_left
+abbrev Two : Turn → Type 0
+Two v = Only v ⊎ (v ≡ near_left)
+abbrev Three : Turn → Type 0
+Three v = Two v ⊎ (v ≡ near_right)
+abbrev Four : Turn → Type 0
+Four v = Three v ⊎ (v ≡ far_right)
+every : (v : Turn) → Four v
+every far_left = inl (inl (inl refl))
+every near_left = inl (inl (inr refl))
+every near_right = inl (inr refl)
+every far_right = inr refl
+
+-- ---- The promise
+-- How much farther than another middle, at the distance d, the selected middle can be. b and c are the bounds of the two answers.
+-- 2 b + 2 c + 9 u (d + 2 c) + 33 t, with u = 2^-53 and t = 2^-1075
+abbrev pub extra : (b c d : ℝ) → ℝ
+extra b c d = part 2 1 * b + part 2 1 * c + part 9 1 * (real u * (d + part 2 1 * c)) + part 33 1 * real t
+
+-- What a run C with the answer p gives. `C.tries` has the tries of the code: a try is `none` only when a number of it is not finite.
+-- p is the try for the middle `turn`. `dist` is the exact distance from the hint to each exact middle.
+pub record ExactNearest (s e : List Float) (r : Float) (h : List Float) (p : ArcPoint2) (C : Run s e h r p) (sx sy ex ey R K nx ny : ℝ) (dist : Turn → ℝ) : Type 0 where
+  pub near : (w : Turn) (q : ArcPoint2) → C.tries w ≡ some q → Spared q ((sx + ex) * Half + nx * reach R K w) ((sy + ey) * Half + ny * reach R K w) (extent R K w)
+  pub turn : Turn
+  pub is : C.tries turn ≡ some p
+  -- Another try q can be nearer only by `extra`, when its computed distance x is finite.
+  pub nearest : (w : Turn) (q : ArcPoint2) (x : Float) → C.tries w ≡ some q → IsLength (sub_2d q.point h) x → IsFinite x
+    → dist turn ≤ dist w + extra (at p.bound) (at q.bound) (dist w)
+
+-- `run_of` gives the run C from the contract of `third_by_radius_exact`.
+pub exact_radius_nearest : (sx sy ex ey hx hy r : Float) (L K nx ny : ℝ) (dist : Turn → ℝ) (p : ArcPoint2)
+    → IsFinite hx → IsFinite hy → Good r → Q.◌≤◌ Q.𝟘 (val r)
+    → Across (at sx) (at sy) (at ex) (at ey) (at r) L K nx ny
+    → Distances (at sx) (at sy) (at ex) (at ey) (at hx) (at hy) (at r) K nx ny dist
+    → (C : Run (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) (hx ∷ hy ∷ []) r p)
+    → ExactNearest (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) r (hx ∷ hy ∷ []) p C (at sx) (at sy) (at ex) (at ey) (at r) K nx ny dist
+exact_radius_nearest sx sy ex ey hx hy r L K nx ny dist p hx_fin hy_fin R_good r₊ A Far C =
+    let next = step hx hy hx_fin hy_fin C.tries plain in
+    let b1 = start C.tries plain (C.tries far_left) refl in
+    let b2 = next Only near_left _ _ _ refl b1 C.first in
+    let b3 = next Two near_right _ _ _ refl b2 C.second in
+    let b4 = next Three far_right _ _ _ refl b3 C.third in
+    finish b4
+  where
+    near : (w : Turn) (q : ArcPoint2) → C.tries w ≡ some q
+        → Spared q ((at sx + at ex) * Half + nx * reach (at r) K w) ((at sy + at ey) * Half + ny * reach (at r) K w) (extent (at r) K w)
+    near = tries_near sx sy ex ey r R_good r₊ L K nx ny A (hx ∷ hy ∷ []) p C
+    plain : (w : Turn) (q : ArcPoint2) → C.tries w ≡ some q → Plain q
+    plain w q i = let s = near w q i in (s.vx, s.vy, s.point_is, s.x_fin, s.y_fin)
+    start : (f : Turn → Option ArcPoint2) (plain : (w : Turn) (q : ArcPoint2) → f w ≡ some q → Plain q) (o : Option ArcPoint2) → f far_left ≡ o
+        → Best hx hy hx_fin hy_fin f plain Only o
+    start f plain none i = nothing refl λ v v_is. ap f v_is ∙ i
+    start f plain (some a) i = best a far_left refl i λ v q v_is q_is. inl (std.Option.some-injective _ _ (sym i ∙ ap f (sym v_is) ∙ q_is))
+    measured : (w : Turn) (q : ArcPoint2) (i : C.tries w ≡ some q) (x : Float) → IsFinite x → IsFar hx hy hx_fin hy_fin q x
+        → (𝟘 ≤ at x) × (at x ≤ dist w + wobble (at q.bound) (at x)) × (dist w ≤ at x + wobble (at q.bound) (at x))
+    measured w q i x x_fin far =
+        let s = near w q i in
+        distance_near hx hy s.vx s.vy q.bound x _ _ (dist w) x_fin
+          (far_of hx hy hx_fin hy_fin q x (s.vx, s.vy, s.point_is, s.x_fin, s.y_fin) far) s.x_near s.y_near (Far.dist₊ w) (Far.square w)
+    finish : Best hx hy hx_fin hy_fin C.tries plain Four (some p)
+        → ExactNearest (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) r (hx ∷ hy ∷ []) p C (at sx) (at sy) (at ex) (at ey) (at r) K nx ny dist
+    finish (nothing never _) = absurd (no_answer p (sym never))
+    finish (best p' w p_is w_is wins) =
+        let same : p' ≡ p = std.Option.some-injective _ _ (sym p_is) in
+        let turn_is : C.tries w ≡ some p = w_is ∙ ap some same in
+        record {
+          near = near;
+          turn = w;
+          is = turn_is;
+          nearest = λ v q y v_is far y_fin.
+            let (y₊, y_low, _) = measured v q v_is y y_fin far in
+            let both : (x : Float) × IsFar hx hy hx_fin hy_fin p x × IsFinite x × Q.◌≤◌ (val x) (val y) = elim (wins v q (every v) v_is) [
+              | inl one ↦ (y, subst (λ z. IsFar hx hy hx_fin hy_fin z y) (sym one ∙ same) far, y_fin, QS.lin tt (reify QS.atom) unfold QS.follows in tt)
+              | inr (x, z, X, Z, below) ↦
+                  let z_is = one_far hx hy hx_fin hy_fin q z y (plain v q v_is) Z far in
+                  let (x_fin, order) = below (subst IsFinite (sym z_is) y_fin) in
+                  (x, subst (λ k. IsFar hx hy hx_fin hy_fin k x) same X, x_fin, subst (λ k. Q.◌≤◌ (val x) (val k)) z_is order) ] in
+            let (x, X, x_fin, order) = both in
+            let (x₊, _, x_high) = measured w p turn_is x x_fin X in
+            lin (y₊ & y_low & x_high & rat_mono _ _ order) (reify atom) unfold follows in tt;
+        }

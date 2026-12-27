@@ -26,7 +26,11 @@ UNIT = Unit(
         ("lib", "tangent_chain_order"): "chain",
         ("lib", "Fit::rounding"): "chain",
         ("lib", "Fit::as_close"): "chain",
+        ("lib", "Fit::reached"): "chain",
+        ("lib", "Fit::next_fit"): "chain",
+        ("lib", "gap_probe"): "chain",
         ("lib", "Fit::grow"): "chain",
+        ("lib", "Chain::of"): "chain",
     },
     imports={
         "chain": {
@@ -53,6 +57,7 @@ UNIT = Unit(
         ("lib", "Link"): "chain",
         ("lib", "Chain"): "chain",
         ("lib", "Best"): "chain",
+        ("lib", "Grown"): "chain",
         ("lib", "Fit"): "chain",
     },
     enums={
@@ -64,15 +69,8 @@ UNIT = Unit(
         ("lib", "tangent_chain_order"): ("walk = |first: Step| -> Result<Vec<Step>, Branches>",),
     },
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
-    different={
-        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`. `Iterator::min_by` of Rattle ends only for a finite"
-            " count of items, and `flat_map` takes its count from the ghost value `weighs` of the outer iterator. The `Map` of the library gives no `weighs`"),
-        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`. The cause is the same as in `gap_probe`:"
-            " the `IntoIterator` of an array by value does not promise its count in `sized.largest`. The loops add with `saturating_add`: Rattle does not"
-            " know that two times the number of the pieces is less than 2^64"),
-    },
     rattle_only={
-        # Rust has the inherent `f64::total_cmp`. Only functions of `different` call it.
+        # Rust has the inherent `f64::total_cmp`. The value here is the value of `f64::total_cmp` for the same bits.
         ("lib", "TotalCmp"): "trait TotalCmp { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as TotalCmp>"): "impl TotalCmp for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
@@ -81,5 +79,14 @@ UNIT = Unit(
         ("lib", "MAX_SHORT"): "chain",
         ("lib", "LEAST_SHARE"): "chain",
     },
+    not_proved=(
+        "`Chain::of`: which path is the closest one, for a reach whose square is not a finite number, for a reach below 0, and for 2^32 pieces or"
+        " more. For the first the promise is false: with gaps of 1e200 the totals are infinite, and `Chain::of` gives the first path that it finds",
+        "`Chain::of`: that it gives a chain for each order of the pieces where it gives one for one order. `same_answer` in `proofs/Listing.antt`"
+        " says that two chains for two orders of the same pieces are the same path, but for the direction and for the start of a loop, for a reach of"
+        " 2^-600 or more. The contracts do not exclude `Ambiguous` or `TooLong` for the other order, where a rounded sum is at the border",
+        "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
+        " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
+    ),
     complete=("chain",),
 )

@@ -105,5 +105,9 @@ UNIT = Unit(
     complete=("datum",),
     not_proved=(
         "the contract of `path_directions`: that the calls after the 17 even steps start from the state of the closure after those steps",
+        "`parallel` and `off_line`: a limit against the exact numbers for a vector that is not near unit",
+        "`plane_onto_line`: a limit for the x axis of the frame against the exact vectors",
+        "`plane_at_angle`: a limit for the x axis of the frame against the exact turned x axis; the contract gives the float formula, and"
+        " an x axis that is near unit and near square to the normal",
     ),
 )

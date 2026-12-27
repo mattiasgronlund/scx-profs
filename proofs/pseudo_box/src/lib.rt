@@ -33,6 +33,8 @@ const ZERO: Real = 0.0;
 const HALF: Real = 0.5;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
+const THIRTY_TWO: Real = 32.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 const MINUS_TWO: Real = -2.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,11 +55,13 @@ impl BoxBasis {
     // `None` exactly for a determinant that is a NaN or below 1e-12, and for unit vectors whose determinant is within
     // 1e-12 or not finite. `regular`: each vector has a length from 1/2 to 2, and the flag is the three tests. The length
     // is not always near 1: the square of a vector near 1e-162 is subnormal, and has only some bits.
+    // `solid`: the field `det` is the determinant of the vectors, and it is at least 9e-13 in size.
     #[total]
     pub fn new(b0: Vec3, b1: Vec3, b2: Vec3) -> Option<Self>
         ensures { result ≡ specs.basis_of b0 b1 b2 }
         ensures checked { specs.IfSome specs.Checked result }
         ensures regular { specs.IfSome specs.Regular result }
+        ensures solid { specs.IfSome specs.Solid result }
     {
         // Basis vectors must be linearly independent; a NaN determinant is refused too
         // (an infinite one is judged once unitised).
@@ -422,9 +426,11 @@ impl PseudoBox {
     // box and the point times 2^-600, times 2^600.
     // The clause `near`: the result is within a limit of the distance to the nearest point of the box, also for a skew basis. The
     // limit is `M / (10^9 k^3)` for numbers of at most `M` in size and a determinant of at least `k` in size. See
-    // `distance_within` in `specs/Search.antt`, and `skew_box_nearest` in `specs/Least.antt` for exact numbers.
+    // `distance_within` in `specs/Search.antt`. `skew_box_nearest` in `specs/Least.antt` is for vectors of the exact length 1.
     // `k` is from 10^-4 to 1. The limit is coarse: for `k` below 10^-3 it is more than `M`. For a basis with two almost parallel
     // vectors, the result is not near the exact distance: with a determinant of 10^-5 and `M = 10`, it can be 1.8e-5 for 1e-9.
+    // For `M = 100`, the limit is 1e-7 for `k = 1`, 8e-7 for `k = 1/2`, 1e-4 for `k = 1/10` and 0.1 for `k = 1/100`. Thus the
+    // clause is useful for `k` from about 1/10. `specs/Witness.antt` has a cube, a skew box and a large box for the premises.
     // The clause `near` is for numbers of at most 2^490 in size: the first value is always finite there. The clause `large` is for
     // numbers from 2^120 to 2^940 in size, with the limit `M / (10^8 k^3)`. It holds for a finite first value and for the value of
     // the scaled box. If the first value is not finite, it holds to 2^980. See `distance_large` in `specs/Shrunk.antt`.
@@ -719,41 +725,105 @@ impl PseudoBox {
         })
     }
 
-    // True exactly when one plane passes the float test for all corners.
+    // The rounded ends of `n · x` over the points `x` of the box.
     #[total]
-    fn some_plane_separates(planes: &[Plane; 6], corners: &[Point3; 8]) -> bool
-        ensures { result ≡ specs.separated planes.now corners.now }
+    fn span_along(&self, n: Vec3) -> (Real, Real)
+        ensures { result ≡ specs.span_along self.now n }
     {
-        planes.iter().any(|pl| -> bool
-            ensures { result ≡ specs.all_outside pl.now corners.now }
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        let ends = |b: Vec3, i: &Extent1d| -> (Real, Real)
+            ensures { result ≡ specs.ends n.now b i.now }
         {
-            let d = pl.point.to_vec().dot(*pl.normal);
-            corners
-                .iter()
-                .all(|c| -> bool ensures { result ≡ specs.is_past pl.now c.now d.now } {
-                    pl.normal.dot(c.to_vec()) - d >= EFF_ZERO
-                })
+            let h = n.dot(b);
+            let (p, q) = (i.min() * h, i.max() * h);
+            if p < q { (p, q) } else { (q, p) }
+        };
+        let (l0, h0) = ends(b0, i0);
+        let (l1, h1) = ends(b1, i1);
+        let (l2, h2) = ends(b2, i2);
+        (l0 + l1 + l2, h0 + h1 + h2)
+    }
+
+    // The sum of the largest coordinates of the box.
+    #[total]
+    fn reach(&self) -> Real
+        ensures { result ≡ specs.reach self.now }
+    {
+        let [i0, i1, i2] = &self.intervals;
+        i0.max_dimension() + i1.max_dimension() + i2.max_dimension()
+    }
+
+    // True exactly when the rounded spans along one of the three face normals pass the test for the limit.
+    #[total]
+    fn face_normal_separates(&self, other: &Self, limit: Real) -> bool
+        ensures { result ≡ specs.face_splits self.now other.now limit }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        [(b1, b2), (b2, b0), (b0, b1)].into_iter().any(|q|
+            ensures { result ≡ specs.splits self.now other.now limit.now (specs.cross q.0 q.1) }
+        {
+            let (u, v) = q;
+            let n = u.cross(v);
+            let (lo, hi) = self.span_along(n);
+            let (other_lo, other_hi) = other.span_along(n);
+            let gap = (other_lo - hi).max(lo - other_hi);
+            // `n` is not a unit vector, thus the limit has its length. An infinite gap is an
+            // overflow and proves nothing. A NaN fails the two comparisons.
+            gap < INFINITY && gap >= limit * sqrt(n.length_squared())
         })
     }
 
-    // True exactly when a face plane of one box passes the float test for all corners of the other box.
+    // True exactly when a face normal of one of the two boxes passes the test. `no_common`: after `true`, no point is in the two
+    // exact boxes. `specs.exact_point b t` is `t.0 b0 + t.1 b1 + t.2 b2` without rounding, for the exact values of the basis vectors.
+    // `specs.Sound` is true for each box that this crate makes.
+    // `apart`: there is a direction, and along it each point of one box is before each point of the other box by at least 4/5 of the
+    // limit. The limit is not less than 1e-12, and not less than `64 u m` but for a very small part (`u` is 2^-53, `m` is the exact sum
+    // of the two reaches). `apart_unit`: 9/10 of the limit, when the length of each basis vector is 1 within 1e-12. `distance`: the same
+    // for the distance between two points. A caller with rounded boxes can use the lemma `specs.rounded_apart`.
+    // `ideal`: the two boxes can be rounded forms of ideal boxes, with an error of `8 u` in the length of each basis vector and an error
+    // of `16 u` times the reach of the box itself in each end. Then no point is in the two ideal boxes.
     #[total]
     pub fn are_disjoint(&self, other: &Self) -> bool
         ensures { result ≡ specs.disjoint self.now other.now }
-        ensures parted { result ≡ true → specs.Parted self.now other.now ⊎ specs.Parted other.now self.now }
+        ensures no_common {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now
+            → (s t : specs.Exact) → specs.InBox self.now s → specs.InBox other.now t
+            → ¬ (specs.exact_point self.now s ≡ specs.exact_point other.now t)
+        }
+        ensures apart {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now → specs.Clear self.now other.now specs.four_fifths
+        }
+        ensures apart_unit {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now
+            → specs.UnitLengths self.now.basis → specs.UnitLengths other.now.basis → specs.Clear self.now other.now specs.nine_tenths
+        }
+        ensures distance {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now
+            → specs.Distant self.now other.now (specs.part_of_limit specs.four_fifths self.now other.now)
+        }
+        ensures ideal {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now
+            → specs.UnitLengths self.now.basis → specs.UnitLengths other.now.basis → specs.IdealsApart self.now other.now
+        }
     {
-        // all of other's corners outside one of this box's planes
-        Self::some_plane_separates(&self.planes(), &other.corners())
-            // and the other way round
-            || Self::some_plane_separates(&other.planes(), &self.corners())
+        // 64 u = 32 EPSILON; upstream's limit applies where it is larger
+        let limit = EFF_ZERO.max(THIRTY_TWO * EPSILON * (self.reach() + other.reach()));
+        self.face_normal_separates(other, limit) || other.face_normal_separates(self, limit)
     }
 
-    // True exactly when the two projections succeed and `are_disjoint` is true for them.
+    // True exactly when the two projections succeed and `are_disjoint` is true for them. `apart` and `no_common`: the promises of
+    // `are_disjoint` hold for the two projected boxes, and no condition is necessary. The exact projections of the two boxes can
+    // have a common point: for two segments that cross at the origin and the plane point (4e4, -3e4, 0), the result can be `true`.
+    // `shadows` gives the condition that excludes this: the exact projections are near the projected boxes, within 4/5 of the limit.
+    // For a parallel or a perspective projection, it is sufficient to know this for the 8 corners (`straight_near`).
     #[total]
     pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool
         ensures { result ≡ specs.both_disjoint (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
-        ensures parted {
-            result ≡ true → specs.BothParted (specs.projected self.now proj.now) (specs.projected other.now proj.now)
+        ensures no_common { result ≡ true → specs.NoCommon (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
+        ensures apart { result ≡ true → specs.BothClear (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
+        ensures shadows {
+            result ≡ true → specs.ShadowsApart self.now other.now (specs.projected self.now proj.now) (specs.projected other.now proj.now)
         }
     {
         match (self.project_to_plane(proj), other.project_to_plane(proj)) {
@@ -903,7 +973,8 @@ impl PseudoBox {
     // `Ok` exactly when `projected` gives a box: the corners are finite and not on two sides of the eye, the projected
     // vectors are finite, there is a frame, and each interval has finite ends. `corners` and `holds`: the box holds each
     // projected corner, and for a rotation the points of the turned edges too. `cast`: the box is the smallest one of its
-    // basis that holds them, and its first axis runs along the longest projected edge, or its basis is `AXES`.
+    // basis that holds them, and its first axis runs along the longest projected edge, or its basis is `AXES`. `sound`: the box
+    // has the properties that the promises of `are_disjoint` need.
     #[total]
     pub fn project_to_plane(&self, proj: &Projection) -> Result<Self>
         ensures {
@@ -913,6 +984,7 @@ impl PseudoBox {
             ]
         }
         ensures valid { elim result [ | Ok b ↦ specs.ValidBox b | Err _ ↦ Unit ] }
+        ensures sound { elim result [ | Ok b ↦ specs.Sound b | Err _ ↦ Unit ] }
         ensures corners { elim result [ | Ok b ↦ specs.HoldsAll b (specs.shadows self.now proj.now) | Err _ ↦ Unit ] }
         ensures holds { elim result [ | Ok b ↦ specs.HoldsAll b (specs.cast_points self.now proj.now b.basis) | Err _ ↦ Unit ] }
         ensures cast { elim result [ | Ok b ↦ specs.CastBox self.now proj.now b | Err _ ↦ Unit ] }

@@ -33,6 +33,9 @@ UNIT = Unit(
             ("lib", "Walls::bound"): "local",
             ("lib", "Solve1dState::at"): "local",
             ("lib", "LocalSolve1d::new"): "local",
+            ("lib", "LocalSolve1d::run"): "local",
+            ("lib", "LocalSolve1d::solve"): "local",
+            ("lib", "LocalSolve1d::solve_traced"): "local",
             ("lib", "LocalSolve1d::with_convergence"): "local",
             ("lib", "LocalSolve1d::solve_by_brent"): "local",
             ("lib", "LocalSolve1d::solve_by_bisection"): "local",
@@ -109,9 +112,13 @@ UNIT = Unit(
         " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<f64, E>;"
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
-    different={
-        ("lib", "LocalSolve1d::run"): ("local", "it is the same, and it calls `LocalSolveNd::solve`"),
-        ("lib", "LocalSolve1d::solve"): ("local", "it is the same, and it calls `LocalSolve1d::run`"),
-        ("lib", "LocalSolve1d::solve_traced"): ("local", "it is the same, and it calls `LocalSolve1d::run`"),
-    },
+    not_proved=(
+        "with `Minimize` or `Maximize`, that no call is at a NaN when `max_iter * desired_accuracy` is 1 or more and `max_iter` is large: the clause"
+        " `step_by_step` of `solve` and `solve_traced` needs `size * 4^max_iter` of at most 2^1002, where `size` is 1 or more and is a limit for the"
+        " sizes in the domain. For a size of 1, this is true up to 501 iterations. The accuracy must be finite, and its product with that number must"
+        " be at most 2^1008",
+        "on a half line and in the unbounded domain, that no call is at a NaN after a step to a parameter above 2^1000 in size: the clause"
+        " `step_by_step` of `solve` and `solve_traced` needs shorter steps in the run. The promise is false for steps without a limit: with the"
+        " constant answer (1e300, 1e-11) the Rust code has calls at `-inf`",
+    ),
 )

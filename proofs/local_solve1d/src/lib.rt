@@ -172,6 +172,8 @@ impl IterQueue1d {
         Self::with_slots(vec![0.0; size.get()])
     }
 
+    /// A queue has at most 2^27 slots of eight bytes each. For a smaller size the answer can be an error too, because the
+    /// allocator can refuse the memory. The library does not say when it does this.
     #[total]
     pub fn try_new(size: NonZeroUsize) -> Result<Self, NumError>
         ensures {
@@ -180,6 +182,7 @@ impl IterQueue1d {
                 | Err e ↦ (at : _) × (e ≡ specs.exhausted at size)
             ]
         }
+        ensures small { (queue : _) → result ≡ Ok queue → size * 8 ≤ specs.MAX_ALLOC_BYTES }
     {
         let count = size.get();
         let steps = try_filled::<Real>(count, 0.0).ok_or(NumError::Exhausted {
@@ -414,7 +417,12 @@ impl<C: Drop> LocalSolve1d<C> {
         requires fits { self.now.max_iter + 1 < 2 ^ 64 }
         ensures {
             (after : F) × F-Drop.dropped after
-            × specs.Searched (specs.placing F-FnMut.post (specs.Looked bracket tol self.now.max_iter)) E-EvalError.passes goal self.now.max_iter f result after
+            × specs.Searched (specs.placing F-FnMut.post (specs.Looked bracket tol self.now.max_iter)) E-EvalError.passes goal bracket tol self.now.max_iter f result after
+        }
+        // For a sample, also the length of the last step: see `EndsNear`.
+        ensures last_step {
+            (after : F) × F-Drop.dropped after
+            × specs.EndsNear (specs.placing F-FnMut.post (specs.Looked bracket tol self.now.max_iter)) E-EvalError.passes goal bracket tol self.now.max_iter f result after
         }
     {
         const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_brent";
@@ -581,6 +589,7 @@ impl<C: Converged1d + Drop> LocalSolve1d<C> {
             (after : F) × F-Drop.dropped after
             × specs.Bisects F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged)
                 max_division_level lower upper f result after
+            × specs.AtMost F-FnMut.post max_division_level f after
         }
     {
         const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_bisection";
@@ -662,11 +671,27 @@ impl<C: Converged1d + Drop> LocalSolve1d<C> {
         requires fits { self.now.max_iter + 273 < 2 ^ 64 }
         ensures {
             (after : F) × F-Drop.dropped after
-            × (solved : specs.Solves (specs.placing F-FnMut.post (specs.Allowed (specs.walls self.now.domain) self.now.algorithm)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+            × (solved : specs.Solves (specs.placing F-FnMut.post (specs.Meets F-FnMut.post (specs.walls self.now.domain) self.now.algorithm self.now.desired_accuracy self.now.max_iter guess)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
                 self.now.desired_accuracy self.now.acceptable_accuracy specs.nothing self.now.max_iter (2 * self.now.max_iter + 326)
                 [] f result after)
             × specs.Enters self.now.domain guess solved.0
-            × specs.Lands self.now.domain self.now.algorithm result
+            × specs.Lands F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess result
+        }
+        // No call and no result is at a NaN, when the function is regular where the parameters can be. See `NoNan` for each condition.
+        ensures no_nan {
+            (after : F) × F-Drop.dropped after
+            × specs.NoNan F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy guess f result after
+        }
+        // The same with `Minimize` and `Maximize`, when the function is regular where the parameters can be. See `NoNanSearch` for each condition.
+        ensures no_nan_search {
+            (after : F) × F-Drop.dropped after
+            × specs.NoNanSearch F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess f result after
+        }
+        // The same step by step: each call is at a finite parameter if the answers of the calls before it are finite and no step is too long. The
+        // condition is for the values of this run only, and thus it is also for `t - 0.5`. See `Stepwise` for each condition.
+        ensures step_by_step {
+            (after : F) × F-Drop.dropped after
+            × specs.Stepwise F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess f result after
         }
     {
         self.run(&mut f, guess).map(|(outcome, _)| outcome)
@@ -683,12 +708,28 @@ impl<C: Converged1d + Drop> LocalSolve1d<C> {
         requires fits { self.now.max_iter + 273 < 2 ^ 64 }
         ensures {
             (after : F) × F-Drop.dropped after
-            × (solved : specs.Solves (specs.placing F-FnMut.post (specs.Allowed (specs.walls self.now.domain) self.now.algorithm)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+            × (solved : specs.Solves (specs.placing F-FnMut.post (specs.Meets F-FnMut.post (specs.walls self.now.domain) self.now.algorithm self.now.desired_accuracy self.now.max_iter guess)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
                 self.now.desired_accuracy self.now.acceptable_accuracy
                 (specs.LeavesPair (C-Converged1d.says self.now.converged) self.now.algorithm self.now.desired_accuracy self.now.acceptable_accuracy result)
                 self.now.max_iter (2 * self.now.max_iter + 326) [] f (specs.outcomes result) after)
             × specs.Enters self.now.domain guess solved.0
-            × specs.Lands self.now.domain self.now.algorithm (specs.outcomes result)
+            × specs.Lands F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess (specs.outcomes result)
+        }
+        // No call and no result is at a NaN, when the function is regular where the parameters can be. See `NoNan` for each condition.
+        ensures no_nan {
+            (after : F) × F-Drop.dropped after
+            × specs.NoNan F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy guess f (specs.outcomes result) after
+        }
+        // The same with `Minimize` and `Maximize`, when the function is regular where the parameters can be. See `NoNanSearch` for each condition.
+        ensures no_nan_search {
+            (after : F) × F-Drop.dropped after
+            × specs.NoNanSearch F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess f (specs.outcomes result) after
+        }
+        // The same step by step: each call is at a finite parameter if the answers of the calls before it are finite and no step is too long. The
+        // condition is for the values of this run only, and thus it is also for `t - 0.5`. See `Stepwise` for each condition.
+        ensures step_by_step {
+            (after : F) × F-Drop.dropped after
+            × specs.Stepwise F-FnMut.post self.now.domain self.now.algorithm self.now.desired_accuracy self.now.max_iter guess f (specs.outcomes result) after
         }
     {
         self.run(&mut f, guess)
@@ -704,12 +745,16 @@ impl<C: Converged1d + Drop> LocalSolve1d<C> {
         F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
         requires fits { self.now.max_iter + 273 < 2 ^ 64 }
         ensures {
-            (solved : specs.Solves (specs.placing F-FnMut.post (specs.Allowed (specs.walls self.now.domain) self.now.algorithm)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+            specs.Paced F-FnMut.post
+                (λ frame roster. specs.From guess frame)
+                (λ frame roster. specs.MeetsIn (specs.noted F-FnMut.post roster) (specs.walls self.now.domain) self.now.algorithm self.now.desired_accuracy self.now.max_iter frame)
+                (λ frame roster. (solved : specs.Solves (specs.placing (specs.noted F-FnMut.post roster) (specs.MeetsIn (specs.noted F-FnMut.post roster) (specs.walls self.now.domain) self.now.algorithm self.now.desired_accuracy self.now.max_iter frame)) E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
                 self.now.desired_accuracy self.now.acceptable_accuracy
                 (specs.LeavesPair (C-Converged1d.says self.now.converged) self.now.algorithm self.now.desired_accuracy self.now.acceptable_accuracy result)
                 self.now.max_iter (2 * self.now.max_iter + 326) [] f.old (specs.outcomes result) f.new)
             × specs.Enters self.now.domain guess solved.0
-            × specs.Lands self.now.domain self.now.algorithm (specs.outcomes result)
+            × specs.Ending (specs.MeetsIn (specs.noted F-FnMut.post roster) (specs.walls self.now.domain) self.now.algorithm self.now.desired_accuracy self.now.max_iter frame) (specs.outcomes result))
+                f.old f.new
         }
     {
         const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_it";
@@ -826,17 +871,19 @@ impl<C: Converged1d + Drop> Run<'_, C> {
         F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
         requires fits { self.old.o.now.max_iter + 1 < 2 ^ 64 }
         // The solve gives samples: `curr` and `prev1` are on one side of 0 if one of the brackets is not there.
+        // With `TrustedIn` for `guess`, each value of a sample is a finite double.
         ensures {
-            specs.IfSome (λ s. specs.lt s.f specs.nought ≡ true) self.old.st.lower
-            → specs.IfSome (λ s. specs.lt specs.nought s.f ≡ true) self.old.st.upper
-            → (((lo : _) × (hi : _) × (self.old.st.lower ≡ Some lo) × (self.old.st.upper ≡ Some hi)) ⊎ specs.SameSide prev1.f self.old.st.curr.f)
-            → specs.Sampled (specs.Allowed self.old.walls self.old.o.now.algorithm) (specs.samples self.old.st prev1)
-            → specs.Solves (specs.placing F-FnMut.post (specs.Allowed self.old.walls self.old.o.now.algorithm)) E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
+            specs.Paced F-FnMut.post
+                (λ guess roster. specs.Swinging (specs.noted F-FnMut.post roster) self.old.walls self.old.st prev1 self.old.o.now.desired_accuracy guess)
+                (λ guess roster. specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess)
+                (λ guess roster. specs.Solves (specs.placing (specs.noted F-FnMut.post roster) (specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess)) E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
                 self.old.o.now.desired_accuracy self.old.o.now.acceptable_accuracy
                 (specs.Leaves (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm self.old.o.now.desired_accuracy
                     self.old.o.now.acceptable_accuracy self.old.st self.new.st)
                 self.old.o.now.max_iter (self.old.o.now.max_iter + 51)
                 (specs.samples self.old.st prev1) f.old result f.new
+              × specs.Ending (specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess) result)
+                f.old f.new
         }
     {
         const GUESSES: [Real; 8] = [0.25, 0.75, 0.13, 0.38, 0.82, 0.87, 0.01, 0.99];
@@ -947,13 +994,16 @@ impl<C: Converged1d + Drop> Run<'_, C> {
         requires lower_hits { self.old.st.lower_bound_hits + 1 < 2 ^ 64 }
         requires upper_hits { self.old.st.upper_bound_hits + 1 < 2 ^ 64 }
         ensures {
-            (self.old.st.lower ≡ None) → (self.old.st.upper ≡ None) → (self.old.st.prev1 ≡ None)
-            → specs.Sampled (specs.Allowed self.old.walls self.old.o.now.algorithm) ((self.old.st.curr.t, self.old.st.curr.f) ∷ [])
-            → specs.Solves (specs.placing F-FnMut.post (specs.Allowed self.old.walls self.old.o.now.algorithm)) E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
+            specs.Paced F-FnMut.post
+                (λ guess roster. specs.Fresh (specs.noted F-FnMut.post roster) self.old.walls self.old.st self.old.o.now.desired_accuracy guess)
+                (λ guess roster. specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess)
+                (λ guess roster. specs.Solves (specs.placing (specs.noted F-FnMut.post roster) (specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess)) E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
                 self.old.o.now.desired_accuracy self.old.o.now.acceptable_accuracy
                 (specs.Leaves (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm self.old.o.now.desired_accuracy
                     self.old.o.now.acceptable_accuracy self.old.st self.new.st)
                 self.old.o.now.max_iter (2 * self.old.o.now.max_iter + 324) ((self.old.st.curr.t, self.old.st.curr.f) ∷ []) f.old result f.new
+              × specs.Ending (specs.MeetsIn (specs.noted F-FnMut.post roster) self.old.walls self.old.o.now.algorithm self.old.o.now.desired_accuracy self.old.o.now.max_iter guess) result)
+                f.old f.new
         }
     {
         const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_it";

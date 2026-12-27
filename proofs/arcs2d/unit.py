@@ -182,4 +182,15 @@ UNIT = Unit(
         ("three", "SWEEP_BOUND"): "math",
         ("radius", "ROUNDED_ONCE"): "math",
     },
+    not_proved=(
+        "`arc_third_point_2d`: no law connects the tangent that it uses to the exact tangent of a quarter of the sweep. `Tan` in `specs/SweepLaws.antt` asks that"
+        " the exact tangent is within `tan_error` of the computed one, and no law shows this for the result of `fmath_trig::tan`",
+        "`circle_filtered` and `bisector_filtered`: the bounds are proved if each coordinate is zero or at least 2^-917 in size (`circle_input`, `bisector_input`;"
+        " for the bisector only the two ends). Smaller coordinates that are not zero are open in the second tries",
+        "`third_by_radius_exact`: that it selects the nearest middle, and the first one on a tie, is false. `specs/RadiusNearest.antt` has the true part:"
+        " no other try with a finite computed distance is nearer by more than `extra`. The law says nothing on a try with no point or with an infinite distance",
+        "`third_by_radius_exact`: that the bound covers the error is false for an answer below 2^-1023 near the middle of the chord (`Spared` and `Large` in `specs/RadiusLaws.antt`)."
+        " With no condition, the error is at most the bound plus 2^-1073",
+        "`third_by_radius_exact`: no law gives a range of the input for which each of the four tries has a point",
+    ),
 )

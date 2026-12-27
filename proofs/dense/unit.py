@@ -6,14 +6,12 @@ UNIT = Unit(
     generic=True,
     rust={"dense": "crates/scx-num/src/dense.rs"},
     rattle={"lib": "proofs/dense/src/lib.rt"},
-    functions={("lib", n): "dense" for n in ("reflect", "finite")},
-    imports={"dense": {"Matrix": "crate::matrix"}},
+    functions={("lib", n): "dense" for n in ("reflect", "finite", "columns_of", "least_squares", "in_plain_range", "unit_scale")},
+    imports={"dense": {"Matrix": "crate::matrix", "fits": "crate::limits"}},
     fixed={},
     different={
         ("lib", "affine_solutions"): ("dense", "the function `solved` of the crate stands for the closure `solved`"),
         ("lib", "triangular_factor"): ("dense", "ranges of slices (`get_mut(i + 1..)`, `get(i + 1..)`) stand for `skip(i + 1)`"),
-        ("lib", "columns_of"): ("dense", "a `for` loop with `push` stands for `map(..).collect()`"),
-        ("lib", "least_squares"): ("dense", "it is the same, and it calls `columns_of`"),
     },
     signatures=(("lib", "affine_solutions"),),
     unlike={("lib", "struct AffineSolutions"): ("dense", "Rust derives `Clone` and `PartialEq` for it, and Rattle does not")},
@@ -30,11 +28,11 @@ UNIT = Unit(
     },
     not_proved=(
         "The rounding: the contracts give the formulas on floats, and the laws are for the same formulas on exact numbers",
-        "`affine_solutions`: a finite result. A `Some` can have infinite numbers or NaNs for finite input",
+        "`affine_solutions`: which finite input with a solution in the range gives `None` because a step leaves the range",
         "`affine_solutions`: a bound for the miss in the scale of `A`. The bounds are for the scaled rows after the elimination",
         "`least_squares`, `triangular_factor`: the laws take an exact root of each sum of squares as a hypothesis",
     ),
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use matrix::Matrix; use vectors::FloatTests; type Real = MaybeNan<f64>;',
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::limits::fits; use matrix::Matrix; use vectors::FloatTests; type Real = MaybeNan<f64>;',
     },
 )

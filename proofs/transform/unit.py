@@ -6,7 +6,8 @@ METHODS = (
     "to_z_axis", "to_disp", "with_affine_column", "with_to_origin", "with_to_x_axis", "with_to_y_axis",
     "with_to_z_axis", "with_to_disp", "transform_vector", "then",
     "scaled", "mirrored", "evaluate_simple", "is_bounded_simple",
-    "is_curve_in_param_domain_simple", "from_matrix",
+    "is_curve_in_param_domain_simple", "from_matrix", "inv_transform_point", "inv_transform_vector",
+    "inv_evaluate_guess_point_simple", "inverted",
 )
 
 UNIT = Unit(
@@ -42,12 +43,6 @@ UNIT = Unit(
         ("lib", "<[[f64; 4]; 4] as From<Transform>>"): ("transform", ()),
     },
     partial=(("lib", "Transform::approx_eq"), ("lib", "Transform::mirrored")),
-    different={
-        ("lib", "Transform::inv_transform_point"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
-        ("lib", "Transform::inv_transform_vector"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
-        ("lib", "Transform::inverted"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
-        ("lib", "Transform::inv_evaluate_guess_point_simple"): ("transform", "it is the same, and it calls `Transform::inv_transform_point`"),
-    },
     consts={
         ("lib", "Transform::IDENTITY"): "transform",
     },

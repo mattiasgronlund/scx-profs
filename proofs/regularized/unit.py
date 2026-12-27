@@ -6,22 +6,16 @@ UNIT = Unit(
     generic=True,
     rust={"regularized": "crates/scx-num/src/regularized.rs"},
     rattle={"lib": "proofs/regularized/src/lib.rt"},
-    functions={("lib", n): "regularized" for n in ("dot", "RegularizedError::kind", "RegularizedError::name")},
+    functions={("lib", n): "regularized" for n in ("dot", "damped_least_squares", "RegularizedError::kind", "RegularizedError::name")},
     enums={("lib", "RegularizedError"): "regularized"},
     imports={"regularized": {"fmt": "core", "ErrorKind": "crate::error"}},
     fixed={},
-    different={
-        ("lib", "damped_least_squares"): ("regularized", "one `any` for each list stands for `chain(..).flatten()`"),
-    },
     consts={
         ("lib", "MAX_COLUMNS"): "regularized",
         ("lib", "MAX_ROWS"): "regularized",
         ("lib", "PIVOT_FLOOR"): "regularized",
     },
-    helpers={
-        ("lib", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
-        ("lib", "const NAN"): "a name for `MaybeNan :: new ( f64 :: NAN )`: only a function of `different` uses it",
-    },
+    helpers={("lib", "const ZERO"): "a name for `0.0`: no function uses it"},
     not_proved=(
         "The rounding: the contract gives the formulas on floats, and the laws are for the same formulas on exact numbers",
         "the laws take an exact root of each pivot, and no pivot that is zero, as a hypothesis",

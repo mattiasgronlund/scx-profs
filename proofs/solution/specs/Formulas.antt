@@ -1,16 +1,20 @@
 -- What the solutions promise. The formulas are float operations in the order of the code.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, abs, lit
 from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, length as width, one, zero as nought
 from Rattle.ranges.types use Extent1d
 from Rattle.solution.types use Contact, End-Type, EndClass, Pairing, Prefer, Solution, SolutionEnd, SolutionKind, SortKey
 from Rattle.split_tree.types use NodeId
-from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Ieee use Float, eq, le, lt
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Option, Some, ⊤
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, get_or, replicate, take
+from native.List use get_elem?, get_or, length as count, replicate, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], map, ◌∷◌
+from reals.Rational.Rat use nat, 𝟙, ◌//◌
+use reals.Rational.Rat as Q
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 
 -- An object takes at most 3 parameters.
@@ -186,12 +190,31 @@ part_of v = lit 4547007122018943789 ⊛ width v
 abbrev pub hundred : Float
 hundred = lit 4636737291354636288
 
--- The order by the parameters: the first one that differs by more than about 1e-6 decides.
+-- The band of a held number: two numbers that are nearer than this tie.
+abbrev pub band : Float → Float
+band o = (one ⊕ abs o) ⊛ eff_zero_sqrt
+
+-- The order by the parameters: the first one that differs by more than the band decides.
 abbrev pub later : ℕ → List Float → List Float → Bool
 later (suc n) (o ∷ os) (w ∷ ws) =
-    let scale = (one ⊕ o) ⊛ eff_zero_sqrt in
+    let scale = band o in
     cond (lt (w ⊕ scale) o) true (cond (lt o (w ⊖ scale)) false (later n os ws))
 later _ _ _ = false
+
+-- `x` and `y` are the same number, or they differ by a little more than the exact band of `x`: 1.000001e-6 times 1 + |x|.
+abbrev pub Clear : Float → Float → Type 0
+Clear x y =
+    IsFinite x × IsFinite y × (Q.abs (val x) Q.≤ nat (2 ^ 988)) × (Q.abs (val y) Q.≤ nat (2 ^ 988))
+    × ((val x ≡ val y) ⊎ (1000001 // (10 ^ 12) Q.* (𝟙 Q.+ Q.abs (val x)) Q.≤ Q.abs (val x Q.- val y)))
+
+-- The first `n` parameters
+abbrev pub ClearAll : ℕ → List Float → List Float → Type 0
+ClearAll (suc n) (x ∷ xs) (y ∷ ys) = Clear x y × ClearAll n xs ys
+ClearAll _ _ _ = ⊤
+
+abbrev pub EachOf : {A : Type 0} → (A → Type 0) → List A → Type 0
+EachOf P [] = ⊤
+EachOf P (x ∷ xs) = P x × EachOf P xs
 
 mod _ {O : Type 0} where
   -- Whether `old` stands after `new` in the order of the key.
@@ -201,14 +224,30 @@ mod _ {O : Type 0} where
   after SortKey.ByFirstTwoParameters old new =
       let o = param old.start 0 in
       let n = param new.start 0 in
-      let scale = (one ⊕ o) ⊛ eff_zero_sqrt in
+      let scale = band o in
       lt (n ⊕ scale) o || (lt (abs (o ⊖ n)) scale && lt (param new.start 1) (param old.start 1))
   after SortKey.ByValueWithParameter old new =
       let o = old.start.value in
       let n = new.start.value in
-      cond (lt ((one ⊕ o) ⊛ eff_zero_sqrt) (abs (o ⊖ n))) (lt n o)
+      cond (lt (band o) (abs (o ⊖ n))) (lt n o)
           (later old.variables old.start.params new.start.params)
   after SortKey.ByAllParameters old new = later old.variables old.start.params new.start.params
+
+  -- Two solutions whose numbers do not come near each other. A key without a band asks for nothing.
+  abbrev pub ClearFor : SortKey → Solution O ℕ → Solution O ℕ → Type 0
+  ClearFor SortKey.BySolutionValue _ _ = ⊤
+  ClearFor SortKey.ByFirstParameter _ _ = ⊤
+  ClearFor SortKey.ByFirstTwoParameters a b = Clear (param a.start 0) (param b.start 0)
+  ClearFor SortKey.ByValueWithParameter a b =
+      Clear a.start.value b.start.value × ClearAll a.variables a.start.params b.start.params
+  ClearFor SortKey.ByAllParameters a b = ClearAll a.variables a.start.params b.start.params
+
+  -- Each two solutions of the list, in both directions.
+  abbrev pub AllClear : SortKey → List (Solution O ℕ) → Type 0
+  AllClear key l = EachOf (λ a. EachOf (λ b. ClearFor key a b) l) l
+
+  abbrev pub ClearWith : SortKey → Solution O ℕ → List (Solution O ℕ) → Type 0
+  ClearWith key new l = AllClear key (new ∷ l)
 
   -- The solution is not after one of the list.
   abbrev pub NotAfter : SortKey → Solution O ℕ → List (Solution O ℕ) → Type 0
@@ -356,3 +395,22 @@ mod _ {O : Type 0} where
     place _ _ i [] = Some i
     place key new i (old ∷ rest) =
         cond (equal old new) None (cond (after key old new) (Some i) (place key new (suc i) rest))
+
+    -- The solutions of a list that is before the place of the new one: not equal to it, and not after it.
+    abbrev pub Passed : SortKey → Solution O ℕ → List (Solution O ℕ) → Type 0
+    Passed key new l = EachOf (λ s. (equal s new ≡ false) × (after key s new ≡ false)) l
+
+    -- The list starts with a solution that is after the new one and is not equal to it, or it is empty.
+    abbrev pub Follows : SortKey → Solution O ℕ → List (Solution O ℕ) → Type 0
+    Follows _ _ [] = ⊤
+    Follows key new (s ∷ _) = (equal s new ≡ false) × (after key s new ≡ true)
+
+    -- The new solution goes in at the index `i`, before the first one that the key puts after it. Nothing else changes.
+    -- Or it is a duplicate: the joined solution has the place of the held one, which is the first equal one.
+    abbrev pub Put : SortKey → Solution O ℕ → Option ℕ → (before now : List (Solution O ℕ)) → Type 0
+    Put key new (Some i) before now =
+        (xs : List (Solution O ℕ)) × (ys : List (Solution O ℕ)) × (before ≡ xs ++ ys) × (now ≡ xs ++ new ∷ ys) × (count xs ≡ i)
+        × Passed key new xs × Follows key new ys
+    Put key new None before now =
+        (xs : List (Solution O ℕ)) × (held : Solution O ℕ) × (ys : List (Solution O ℕ)) × (before ≡ xs ++ held ∷ ys)
+        × (now ≡ xs ++ joined held new ∷ ys) × Passed key new xs × (equal held new ≡ true)

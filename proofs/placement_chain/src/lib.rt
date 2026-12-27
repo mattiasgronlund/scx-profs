@@ -158,6 +158,7 @@ impl Extreme {
     pub fn gap<level l>(&self) -> Real
     where l >= 1, logic l,
         ensures { specs.IsGap self.now result }
+        ensures exact { result ≡ specs.gap_of self.now }
     {
         let Some(Reached { value, .. }) = &self.reached else {
             return INFINITY;
@@ -218,6 +219,8 @@ impl Turned {
     fn about<level l>(k: Vec3<Ivl>, sin: Ivl, cos: Ivl) -> Self
     where l >= 1, logic l,
         ensures { specs.HoldsTurning k sin cos result }
+        // Each entry is from -1 to 1, for operands in this range that hold a unit vector and the sine and cosine of one angle.
+        ensures sized { specs.TurnSized k sin cos result }
     {
         let one = Ivl::from(ONE);
         let versed = one - cos;
@@ -237,6 +240,8 @@ impl Turned {
         // A matrix with only 0, 1 and -1 stays as it is.
         ensures whole { specs.all_whole x y z ≡ true → result ≡ specs.columns_of x y z }
         ensures near { specs.all_whole x y z ≡ false → specs.HoldsNearest x y z result }
+        // Each entry is from -1 to 1 for a matrix near a rigid one.
+        ensures sized { specs.all_whole x y z ≡ false → specs.NearestSized x y z result }
     {
         let columns = [x, y, z].map(enclosed);
         let whole = |c: Real| c == 0.0 || c.abs() == 1.0;
@@ -266,6 +271,7 @@ impl Turned {
     fn apply<level l>(&self, v: Vec3<Ivl>) -> Vec3<Ivl>
     where l >= 1, logic l,
         ensures { specs.HoldsSpun self.now v result }
+        ensures sized { specs.SpinSized self.now v result }
     {
         self.x * v.x + self.y * v.y + self.z * v.z
     }
@@ -274,6 +280,7 @@ impl Turned {
     fn undo<level l>(&self, v: Vec3<Ivl>) -> Vec3<Ivl>
     where l >= 1, logic l,
         ensures { specs.HoldsUnspun self.now v result }
+        ensures sized { specs.SpinSized self.now v result }
     {
         Vec3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v))
     }
@@ -362,6 +369,12 @@ fn enclosed(v: Vec3) -> Vec3<Ivl>
 fn direction<level l>(v: Vec3) -> Option<Vec3<Ivl>>
 where l >= 1, logic l,
     ensures { elim result [ Some r ↦ specs.FiniteV v → specs.HoldsAxis v r | None ↦ Unit {1} ] }
+    ensures long { elim result [ Some _ ↦ specs.has_unit v ≡ true | None ↦ Unit ] }
+    // A vector along x, y or z with a length has a direction.
+    ensures none { elim result [ Some _ ↦ Unit | None ↦ specs.HasNoAxis v ] }
+    // A finite vector with a length from 1e-12 to 2^497 has a direction.
+    ensures found { elim result [ Some _ ↦ Unit | None ↦ specs.HasLength v → ⊥ ] }
+    ensures sized { elim result [ Some r ↦ specs.AxisSized v r | None ↦ Unit ] }
 {
     v.normalized()?;
     let along = |a: Real, b: Real, c: Real| a != 0.0 && b == 0.0 && c == 0.0;
@@ -376,6 +389,7 @@ where l >= 1, logic l,
 fn unit_or_any<level l>(v: Vec3<Ivl>) -> Vec3<Ivl>
 where l >= 1, logic l,
     ensures { specs.HoldsDirection v result }
+    ensures sized { specs.UnitSized v result }
 {
     let part = |x: Ivl, a: Ivl, b: Ivl| {
         let rest = a.square() + b.square();
@@ -399,6 +413,8 @@ where l >= 1, logic l,
 fn length<level k>(v: Vec3<Ivl>) -> Ivl
 where k >= 1, logic k,
     ensures { specs.HoldsLength v result }
+    ensures bits { specs.LengthBits v result }
+    ensures sized { specs.LengthSized v result }
 {
     let l = numbered(v.norm());
     Ivl::new(cmax(0.0, l.lo), l.hi)
@@ -408,6 +424,7 @@ where k >= 1, logic k,
 fn triple<level l>(g: Vec3<Ivl>, axis: Vec3<Ivl>, v: Vec3<Ivl>) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsTriple g axis v result }
+    ensures sized { specs.TripleSized g axis v result }
 {
     both(
         numbered(g.dot(axis.cross(v))),
@@ -419,6 +436,8 @@ where l >= 1, logic l,
 fn angle<level l>(sin: Ivl, cos: Ivl) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsAngle sin cos result }
+    // The ends are finite for all operands: `Trig::atan2` gives an angle from -4 to 4.
+    ensures sized { specs.AngleSized result }
 {
     let half_turn = Ivl::new(PI, PI.next_up());
     let turned = if cos.hi < 0.0 {
@@ -434,6 +453,8 @@ impl Measure {
     fn question<level l>(&self) -> Result<Question, ChainError>
     where l >= 1, logic l,
         ensures { elim result [ Ok q ↦ specs.Asks self.now q | Err _ ↦ Unit {1} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.MeasureFails self.now e ] }
+        ensures sized { elim result [ Ok q ↦ specs.QuestionSized self.now q | Err _ ↦ Unit ] }
     {
         let unit = |v: Vec3| {
             if v.is_finite() {
@@ -510,6 +531,7 @@ impl Sight {
     fn read<level l>(&self, end: Vec3<Ivl>) -> Seen
     where l >= 1, logic l,
         ensures { specs.Reads self.now end result }
+        ensures sized { specs.SeenSized self.now end result }
     {
         match *self {
             Self::Along { start, direction } => Seen {
@@ -565,6 +587,7 @@ impl Sight {
     fn through<level l>(&self, step: &Step) -> Self
     where l >= 1, logic l,
         ensures { specs.SeesThrough self.now step.now result }
+        ensures sized { specs.ThroughSized self.now step.now result }
     {
         let direction = |v| step.turn.map_or(v, |turn| turn.undo(v));
         let place = |p| direction(step.shift.map_or(p, |shift| p - shift));
@@ -598,6 +621,7 @@ impl Seen {
     fn effect_of_turn<level l>(&self, axis: Vec3<Ivl>, end: Vec3<Ivl>) -> Ivl
     where l >= 1, logic l,
         ensures { specs.HoldsRate self.now axis end result }
+        ensures sized { specs.RateSized self.now axis end result }
     {
         let mut effect = triple(self.gradient, axis, end);
         if let Some(Base { place, pull }) = self.base {
@@ -618,6 +642,12 @@ impl Ready {
         ensures exact { elim result [ Ok r ↦ specs.Prepares inputs link.now r | Err _ ↦ Unit {1} ] }
         // An exact link exists. For a fixed placement, this is a rigid motion nearest to it.
         ensures stands { elim result [ Ok r ↦ specs.Stands link.now r | Err _ ↦ Unit {1} ] }
+        // A fixed placement is finite and near rigid, and an axis has a unit vector.
+        ensures sound { elim result [ Ok _ ↦ specs.IsSound link.now | Err _ ↦ Unit ] }
+        // Each entry is from -1 to 1. An axis must be along x, y or z, or have no coordinate above 2^497.
+        ensures plain { elim result [ Ok r ↦ specs.LinkSized inputs link.now r | Err _ ↦ Unit ] }
+        // The first test that the link does not pass gives the error.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.LinkFails inputs index link.now e ] }
     {
         let check = |axis: Vec3, input: usize| {
             if input >= inputs {
@@ -657,6 +687,7 @@ impl Ready {
     fn step<level l>(&self, inputs: &[Ivl], after: Vec3<Ivl>, is_direction: bool) -> Step
     where l >= 1, logic l,
         ensures { specs.Steps self.now inputs.now after is_direction result × (result.after ≡ after) }
+        ensures sized { specs.StepSized self.now inputs.now after result }
     {
         let of = |input: usize| inputs.get(input).copied().unwrap_or(Ivl::whole());
         let (turn, shift, moved) = match *self {
@@ -689,11 +720,19 @@ impl Chain {
     #[total]
     pub fn new<level l>(links: Vec<Link>, inputs: usize) -> Result<Self, ChainError>
     where l >= 1, logic l,
+        // The clause `cause` says for which links there is an error, and which one. The other clauses are for a result `Ok`.
+        // `placements_witness` in `proofs/Witness.antt` has a chain for which all the premises of the other methods are true.
         ensures { elim result [ Ok c ↦ specs.IsChainOf links inputs c | Err _ ↦ Unit {0} ] }
         ensures ready { elim result [ Ok c ↦ specs.ArePrepared inputs links c.ready | Err _ ↦ Unit {0} ] }
         ensures exact { elim result [ Ok c ↦ specs.Paired (specs.Prepares inputs) links c.ready | Err _ ↦ Unit {1} ] }
         ensures well { elim result [ Ok c ↦ specs.IsWell c | Err _ ↦ Unit {1} ] }
         ensures stands { elim result [ Ok c ↦ specs.HasExact c | Err _ ↦ Unit {1} ] }
+        // `placements` is near the exact frames for this chain.
+        ensures placeable { elim result [ Ok c ↦ specs.IsPlaceable c | Err _ ↦ Unit ] }
+        // The sizes of the prepared links, for the clause `enough` of `effects`: see `plain_reach` in `proofs/Plain.antt`.
+        ensures plain { elim result [ Ok c ↦ specs.Paired (specs.LinkSized inputs) links c.ready | Err _ ↦ Unit ] }
+        // More than 256 links, more than 64 inputs, or the first link that does not pass a test of `Ready::new`
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotMade links inputs e ] }
     {
         if links.len() > MAX_LINKS {
             return Err(ChainError::TooManyLinks { links: links.len() });
@@ -728,7 +767,48 @@ impl Chain {
     }
 
     #[total]
-    pub fn placements(&self, values: &[Real]) -> Result<Vec<Affine>, ChainError> {
+    pub fn placements<level l>(&self, values: &[Real]) -> Result<Vec<Affine>, ChainError>
+    where l >= 1, logic l,
+        // The frames are near the exact products of the steps of the links. In `steps` each axis is the exact unit vector,
+        // each turn has the exact cosine and sine, and a fixed placement is the map that its doubles give. After k links,
+        // each entry of the matrix is within k / 2^44. If no translation of a fixed placement and no input of a shift is
+        // above M in size, each coordinate of the translation is within k^2 (M / 2^44 + 2^-900).
+        ensures near {
+            specs.IsPlaceable self.now →
+            elim result [
+                | Ok it ↦ (steps : specs.List specs.ExactLink) → specs.AreStepsOf self.now.links steps → specs.ArePlacements self.now values.now it steps
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // The frames also agree with `read`. In `links` a fixed placement is the rigid motion nearest to its doubles, as in
+        // `read`. Take a place at a distance of at most r from the origin. The frame after k links carries it to within
+        // k r / 2^24 + k^2 (M / 2^24 + 2^-899) of its exact place after the first k links. For the last frame, this is the
+        // exact place whose measure `read` holds in its value. The tolerance of `Ready::new` for a fixed placement gives
+        // nearly all of this distance, and rounding gives the small rest.
+        ensures places {
+            specs.IsPlaceable self.now →
+            elim result [
+                | Ok it ↦ (links : specs.List specs.ExactLink) → specs.AreLinksOf self.now.links links → specs.ArePlaces self.now values.now it links
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Such exact steps exist.
+        ensures real {
+            specs.IsPlaceable self.now →
+            elim result [
+                | Ok it ↦ (steps : specs.List specs.ExactLink) × specs.AreStepsOf self.now.links steps × specs.ArePlacements self.now values.now it steps
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Each frame is the rounded product of the frame before it and the motion of the link, and it is finite.
+        ensures frames { elim result [ Ok it ↦ specs.AreFrames self.now values.now it | Err _ ↦ Unit {0} ] }
+        // The error is the wrong count of the values, the first value that is not finite, or `TooLarge`. `TooLarge` occurs
+        // only when a link has no finite frame: the rounded product is not finite, or `Affine::rotation` refuses the turn.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotPlaced self.now values.now e ] }
+        // There is no error for a chain of `Chain::new` when no coordinate of the translation of a fixed placement and no
+        // input of a shift is above 2^480 = 3.1e144 in size. The input of a turn can be each finite number.
+        ensures enough { specs.HasRoom self.now values.now → elim result [ Ok _ ↦ Unit | Err _ ↦ ⊥ ] }
+    {
         self.points(values)?;
         let of = |input: usize| values.get(input).copied().unwrap_or(NAN);
         let mut frame = Affine::IDENTITY;
@@ -755,7 +835,11 @@ impl Chain {
     #[total]
     pub fn effects<level l>(&self, measure: Measure, values: &[Real]) -> Result<Effects, ChainError>
     where l >= 1, logic l,
-        // For each exact chain and measure that the inputs stand for, the value holds the exact result at the inputs.
+        // For each exact chain and measure that the inputs stand for, the value holds the exact result at the inputs. The
+        // effects hold the slopes of the exact result there: for each input, the partial derivative by this input. Each
+        // interval in `by_input` thus holds one real D, and all the D together are the derivative of the exact result. The
+        // step of the result to each other point of the inputs is the sum of D times the step of the input. The error is at
+        // most a limit times the sum of the squares of the steps. The limit does not depend on the other point.
         ensures exact {
             specs.IsWell self.now →
             elim result [
@@ -772,6 +856,23 @@ impl Chain {
                 | Err _ ↦ Unit {1}
             ]
         }
+        // The value and the effects have finite ends in order, and the value does not reach a kink of the measure. No clause
+        // says how wide they are: `Trig::sin_cos` promises only an enclosure, thus there is no formula for the reading.
+        ensures tests {
+            elim result [
+                | Ok it ↦ specs.Ordered it.value.lo it.value.hi × (specs.is_kink measure it.value ≡ false) × specs.AllOrdered it.by_input
+                | Err _ ↦ Unit {0}
+            ]
+        }
+        // The error is one of the measure, one of the values, or one of the reading. `TooLarge` occurs only when the value or
+        // an effect of the reading does not have finite ends in order. For the measures, links and values of `enough`, no
+        // reading is such, thus `TooLarge` does not occur: `too_large_refuses` in `proofs/Refuted.antt`. For the others, the
+        // clause does not refuse a wrong `TooLarge`. `NoSlope` occurs only when the finite value reaches a kink of the
+        // measure. The clause does not say how wide the value is, thus it does not refuse a wrong `NoSlope`.
+        ensures cause { elim result [ Ok _ ↦ Unit {1} | Err e ↦ specs.NoEffects self.now measure values.now e ] }
+        // For the measure `Along` with a usual direction, modest links and modest values, there is no error. For `Distance`,
+        // `Angle` and `AxisOffset` with usual directions and modest numbers, `NoSlope` is the only possible error.
+        ensures enough { specs.IsInReach self.now measure values.now → elim result [ Ok _ ↦ Unit | Err e ↦ specs.CanFail measure e ] }
     {
         let question = measure.question()?;
         let Reading { value, by_input } = self.read(&question, &self.points(values)?);
@@ -797,7 +898,9 @@ impl Chain {
         stop: &Stop,
     ) -> Result<Range, ChainError>
     where l >= 1, logic l,
-        // Without a limit on the work, the count of the parts must stay below 2^64.
+        // Without a limit on the work, the count of the parts must stay below 2^64. Each double of a range counts as one cell,
+        // and the premise permits 2^63 cells. Two inputs from 9.99 to 10.01 have more: see `two_inputs_are_many` in
+        // `proofs/Witness.antt`. A budget with a limit below 2^64 - 1 has no such condition.
         requires { specs.Countable self.now.inputs inputs.now budget.old }
         ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
         ensures checked {
@@ -821,7 +924,11 @@ impl Chain {
             ]
         }
         // Why the search stopped
-        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now gap budget.new it | Err _ ↦ Unit {0} ] }
+        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now measure inputs.now gap budget.new it | Err _ ↦ Unit {1} ] }
+        // The error is one of the measure, the first range that fails, the gap or `Stopped`. `Stopped` occurs only when all
+        // these tests pass and the budget still has work, thus the budget is never its cause. It occurs only if some thread
+        // calls `stop.set()`: `asked` is the last value of the flag.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoRange self.now measure inputs.now gap budget.new stop.now e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -847,7 +954,9 @@ impl Chain {
         stop: &Stop,
     ) -> Result<Verdict, ChainError>
     where l >= 1, logic l,
-        // Without a limit on the work, the count of the parts must stay below 2^64.
+        // Without a limit on the work, the count of the parts must stay below 2^64. Each double of a range counts as one cell,
+        // and the premise permits 2^63 cells. Two inputs from 9.99 to 10.01 have more: see `two_inputs_are_many` in
+        // `proofs/Witness.antt`. A budget with a limit below 2^64 - 1 has no such condition.
         requires { specs.Countable self.now.inputs inputs.now budget.old }
         ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
         ensures checked {
@@ -874,7 +983,11 @@ impl Chain {
             ]
         }
         // Why the search stopped. This says which limit gives `Undecided`.
-        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure limits gap budget.new it | Err _ ↦ Unit {1} ] }
+        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure inputs.now limits gap budget.new it | Err _ ↦ Unit {1} ] }
+        // The error is one of the measure, the first range that fails, the limits, the gap or `Stopped`. `Stopped` occurs
+        // only when all these tests pass and the budget still has work, thus the budget is never its cause. It occurs only
+        // if some thread calls `stop.set()`: `asked` is the last value of the flag.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoVerdict self.now measure inputs.now limits gap budget.new stop.now e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -918,6 +1031,7 @@ impl Chain {
     #[total]
     fn points(&self, values: &[Real]) -> Result<Vec<Ivl>, ChainError>
         ensures { elim result [ Ok r ↦ specs.ArePoints self.now.inputs values.now r | Err _ ↦ Unit {0} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotPoints self.now.inputs values.now e ] }
     {
         self.check_count(values.len())?;
         match values.iter().position(|v| !v.is_finite()) {
@@ -929,6 +1043,7 @@ impl Chain {
     #[total]
     fn check_ranges(&self, inputs: &[Ivl]) -> Result<(), ChainError>
         ensures { elim result [ Ok _ ↦ specs.IsBox self.now.inputs inputs.now | Err _ ↦ Unit {0} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotRanges self.now.inputs inputs.now e ] }
     {
         self.check_count(inputs.len())?;
         for (input, range) in inputs.iter().enumerate() {
@@ -946,6 +1061,7 @@ impl Chain {
     fn read<level l>(&self, question: &Question, inputs: &[Ivl]) -> Reading
     where l >= 1, logic l,
         ensures { specs.ReadsWell self.now question.now inputs.now result }
+        ensures sized { specs.ReadingSized self.now question.now inputs.now result }
     {
         let mut end = question.followed;
         // Rust: `.map(..).collect()` with the same body. In Rattle, `collect` does not say what is in `end` after it.

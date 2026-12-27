@@ -1,0 +1,166 @@
+-- The relations of `Exact` fix the result for `Ivl`, bit for bit: two results of the same arguments are equal. Thus a clause
+-- with one of these relations refuses each other result.
+from Prim.Native.Nat use suc, ℕ
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use AddsQ, Grown, Multiplies, NanEnds, SubsQ, WholeEnds, general_same, grown_up, point
+from Rattle.interval.types use Ivl
+from Rattle.krawczyk.specs.Contracts use point_box
+from Rattle.krawczyk.specs.Exact use
+    DeltaAt, Deltas, LessAt, LessColumn, LessRow, LessRows, NormFrom, OperatorSteps, PlusAt, PlusRow, PlusRows, RowSize, ScaledBits,
+    UnitAt, UnitLess, naught, size_or_nan, unit_float, worse
+from RattleFloats.Ieee use Float, add, binary64, is_nan
+from RattleFloats.Support.Numbers use T
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Fixes : {A B R : Type 0} (gives : A → B → R → Type 0) → Type 0
+Fixes {A} {B} {R} gives = (a : A) (b : B) (r s : R) → gives a b r → gives a b s → r ≡ s
+
+ends_same : (r s : Ivl) → r.lo ≡ s.lo → r.hi ≡ s.hi → r ≡ s
+ends_same r s low high = λ i. record { lo = low i; hi = high i }
+
+look : {A : Type 0} → (t : Bool) → {u : Bool} → t ≡ u → (T u → A) → ((T u → ⊥) → A) → A
+look true is f _ = f (subst T is tt)
+look false is _ g = g (λ h. subst T (sym is) h)
+
+-- Where a rounded end is a NaN the result is the line; if not, the ends are formulas.
+two_same : (a b : Float) (r s : Ivl) → Grown a b r → NanEnds a b r → Grown a b s → NanEnds a b s → r ≡ s
+two_same a b r s grown (one, other) grown' (one', other') =
+    look (is_nan a) refl (λ h. whole (one h) (one' h)) λ na.
+      look (is_nan b) refl (λ h. whole (other h) (other' h)) λ nb.
+        let (l, h) = grown na nb in
+        let (l', h') = grown' na nb in
+        ends_same r s (l ∙ sym l') (h ∙ sym h')
+  where
+    whole : WholeEnds r → WholeEnds s → r ≡ s
+    whole (l, h) (l', h') = ends_same r s (l ∙ sym l') (h ∙ sym h')
+
+pub adds_fixed : Fixes AddsQ
+unfolding Rattle.interval.specs.Bits.SumBits Rattle.interval.specs.Bits.SumNan
+adds_fixed a b r s (_, _, _, bits, nans) (_, _, _, bits', nans') = two_same _ _ r s bits nans bits' nans'
+
+pub subs_fixed : Fixes SubsQ
+unfolding Rattle.interval.specs.Bits.DifferenceBits Rattle.interval.specs.Bits.DifferenceNan
+subs_fixed a b r s (_, (_, _, bits, nans, _)) (_, (_, _, bits', nans', _)) = two_same _ _ r s bits nans bits' nans'
+
+pub muls_fixed : Fixes Multiplies
+muls_fixed a b r s (_, (_, (_, bits), _)) (_, (_, (_, bits'), _)) =
+    let (l, h) = general_same a b r s bits bits' in
+    ends_same r s l h
+
+pub scaled_fixed : Fixes ScaledBits
+scaled_fixed a y r s (_, bits) (_, bits') = muls_fixed _ _ r s bits bits'
+
+-- Two lists of the same length with the same entries
+pub one_only : {A : Type 0} (o : Option A) (x y : A) → o ≡ some x → o ≡ some y → x ≡ y
+one_only o x y p q = grind only (p, q)
+
+pub lists_same : {A : Type 0} (n : ℕ) (one other : List A) → length one ≡ n → length other ≡ n
+    → ((i : ℕ) (x y : A) → HasAt one i x → HasAt other i y → x ≡ y) → one ≡ other
+lists_same n [] [] p q same = refl
+lists_same n [] (_ ∷ _) p q same = absurd (omega only (p, q))
+lists_same n (_ ∷ _) [] p q same = absurd (omega only (p, q))
+lists_same n (x ∷ one) (y ∷ other) p q same =
+    λ i. same 0 x y refl refl i ∷ lists_same (length one) one other refl (omega only (p, q)) (λ i. same (suc i)) i
+
+mod _ {T : Type 0} (scaled : T → Float → T → Type 0) (minus : T → T → T → Type 0) (scales : Fixes scaled) (subs : Fixes minus) where
+  pub row_fixed : (c : T) (y : List Float) (g : List T) (r s : T) → LessRow scaled minus c y g r → LessRow scaled minus c y g s → r ≡ s
+  row_fixed c [] _ r s made made' = made ∙ sym made'
+  row_fixed c (_ ∷ _) [] r s made made' = made ∙ sym made'
+  row_fixed c (v ∷ y) (t ∷ g) r s (p, next, product, less, more) (p', next', product', less', more') =
+      let same = scales t v p p' product product' in
+      let after = subs c p next next' less (subst (λ p. minus c p next') (sym same) less') in
+      row_fixed next y g r s more (subst (λ c. LessRow scaled minus c y g s) (sym after) more')
+
+  pub less_fixed : (n : ℕ) (start : List T) (y : List (List Float)) (g r s : List T)
+      → LessRows scaled minus n start y g r → LessRows scaled minus n start y g s → r ≡ s
+  less_fixed n start y g r s (len, made) (len', made') = lists_same n r s len len' (λ i a b at at'. entry i a b (made i a at) (made' i b at'))
+    where
+      entry : (i : ℕ) (a b : T) → LessAt scaled minus start y g i a → LessAt scaled minus start y g i b → a ≡ b
+      entry i a b (c, row, at_c, at_y, steps) (c', row', at_c', at_y', steps') =
+          let same = one_only _ c c' at_c at_c' in
+          let other = one_only _ row row' at_y at_y' in
+          row_fixed c row g a b steps
+            (subst (λ c. LessRow scaled minus c row g b) (sym same) (subst (λ row. LessRow scaled minus c' row g b) (sym other) steps'))
+
+  pub column_fixed : (j : ℕ) (c : T) (y : List Float) (jac : List (List T)) (r s : T)
+      → LessColumn scaled minus j c y jac r → LessColumn scaled minus j c y jac s → r ≡ s
+  column_fixed j c [] _ r s made made' = made ∙ sym made'
+  column_fixed j c (_ ∷ _) [] r s made made' = made ∙ sym made'
+  column_fixed j c (v ∷ y) (row ∷ jac) r s (t, p, next, at, product, less, more) (t', p', next', at', product', less', more') =
+      let entry = one_only _ t t' at at' in
+      let same = scales t v p p' product (subst (λ t. scaled t v p') (sym entry) product') in
+      let after = subs c p next next' less (subst (λ p. minus c p next') (sym same) less') in
+      column_fixed j next y jac r s more (subst (λ c. LessColumn scaled minus j c y jac s) (sym after) more')
+
+  -- The matrix, where `lifted` gives one value for each number
+  pub unit_fixed : (lifted : Float → T → Type 0) → ((d : Float) (r s : T) → lifted d r → lifted d s → r ≡ s)
+      → (n : ℕ) (y : List (List Float)) (jac r s : List (List T))
+      → UnitLess scaled minus lifted n y jac r → UnitLess scaled minus lifted n y jac s → r ≡ s
+  unit_fixed lifted lifts n y jac r s (len, made) (len', made') =
+      lists_same n r s len len' λ i a b at at'.
+        let (wide, entries) = made i a at in
+        let (wide', entries') = made' i b at' in
+        lists_same n a b wide wide' (λ j o o' at at'. entry i j o o' (entries j o at) (entries' j o' at'))
+    where
+      entry : (i j : ℕ) (a b : T) → UnitAt scaled minus lifted y jac i j a → UnitAt scaled minus lifted y jac i j b → a ≡ b
+      entry i j a b (c, row, begun, at, steps) (c', row', begun', at', steps') =
+          let same = lifts (unit_float i j) c c' begun begun' in
+          let other = one_only _ row row' at at' in
+          column_fixed j c row jac a b steps
+            (subst (λ c. LessColumn scaled minus j c row jac b) (sym same) (subst (λ row. LessColumn scaled minus j c' row jac b) (sym other) steps'))
+
+mod _ {T : Type 0} (times plus : T → T → T → Type 0) (muls : Fixes times) (adds : Fixes plus) where
+  pub sum_fixed : (c : T) (row delta : List T) (r s : T) → PlusRow times plus c row delta r → PlusRow times plus c row delta s → r ≡ s
+  sum_fixed c [] _ r s made made' = made ∙ sym made'
+  sum_fixed c (_ ∷ _) [] r s made made' = made ∙ sym made'
+  sum_fixed c (t ∷ row) (d ∷ delta) r s (p, next, product, more, rest) (p', next', product', more', rest') =
+      let same = muls t d p p' product product' in
+      let after = adds c p next next' more (subst (λ p. plus c p next') (sym same) more') in
+      sum_fixed next row delta r s rest (subst (λ c. PlusRow times plus c row delta s) (sym after) rest')
+
+  pub plus_fixed : (n : ℕ) (start : List T) (c : List (List T)) (delta r s : List T)
+      → PlusRows times plus n start c delta r → PlusRows times plus n start c delta s → r ≡ s
+  plus_fixed n start c delta r s (len, made) (len', made') = lists_same n r s len len' (λ i a b at at'. entry i a b (made i a at) (made' i b at'))
+    where
+      entry : (i : ℕ) (a b : T) → PlusAt times plus start c delta i a → PlusAt times plus start c delta i b → a ≡ b
+      entry i a b (v, row, at_v, at_c, steps) (v', row', at_v', at_c', steps') =
+          let same = one_only _ v v' at_v at_v' in
+          let other = one_only _ row row' at_c at_c' in
+          sum_fixed v row delta a b steps
+            (subst (λ v. PlusRow times plus v row delta b) (sym same) (subst (λ row. PlusRow times plus v' row delta b) (sym other) steps'))
+
+mod _ {T : Type 0} (hull : T → Ivl → Type 0) (hulls : (t : T) (r s : Ivl) → hull t r → hull t s → r ≡ s) where
+  pub size_fixed : (ci : List T) (q r s : Float) → RowSize hull q ci r → RowSize hull q ci s → r ≡ s
+  size_fixed [] q r s made made' = made ∙ sym made'
+  size_fixed (t ∷ ci) q r s (h, has, more) (h', has', more') =
+      size_fixed ci _ r s more (subst (λ h. RowSize hull (grown_up (add binary64 q (size_or_nan h))) ci s)
+        (sym (hulls t h h' has has')) more')
+
+  pub norm_fixed : (cm : List (List T)) (q r s : Float) → NormFrom hull q cm r → NormFrom hull q cm s → r ≡ s
+  norm_fixed [] q r s made made' = made ∙ sym made'
+  norm_fixed (ci ∷ cm) q r s (row, sized, more) (row', sized', more') =
+      norm_fixed cm _ r s more (subst (λ row. NormFrom hull (worse q row) cm s) (sym (size_fixed ci naught row row' sized sized')) more')
+
+pub deltas_fixed : (n : ℕ) (x : List Ivl) (mid : List Float) (r s : List Ivl) → Deltas n x mid r → Deltas n x mid s → r ≡ s
+deltas_fixed n x mid r s (len, made) (len', made') = lists_same n r s len len' (λ i a b at at'. entry i a b (made i a at) (made' i b at'))
+  where
+    entry : (i : ℕ) (a b : Ivl) → DeltaAt x mid i a → DeltaAt x mid i b → a ≡ b
+    entry i a b (v, m, at_v, at_m, less) (v', m', at_v', at_m', less') =
+        let same = one_only _ v v' at_v at_v' in
+        let other = one_only _ m m' at_m at_m' in
+        subs_fixed v (point m) a b less
+          (subst (λ v. SubsQ v (point m) b) (sym same) (subst (λ m. SubsQ v' (point m) b) (sym other) less'))
+
+-- The operator gives one box for its arguments.
+pub operator_fixed : (n : ℕ) (mid : List Float) (y : List (List Float)) (g : List Ivl) (c : List (List Ivl)) (x r s : List Ivl)
+    → OperatorSteps n mid y g c x r → OperatorSteps n mid y g c x s → r ≡ s
+operator_fixed n mid y g c x r s (less, delta, begun, moved, summed) (less', delta', begun', moved', summed') =
+    let one = less_fixed ScaledBits SubsQ scaled_fixed subs_fixed n _ _ _ _ _ begun begun' in
+    let other = deltas_fixed n x mid _ _ moved moved' in
+    plus_fixed Multiplies AddsQ muls_fixed adds_fixed n less c delta r s summed
+      (subst (λ l. PlusRows Multiplies AddsQ n l c delta s) (sym one)
+        (subst (λ d. PlusRows Multiplies AddsQ n less' c d s) (sym other) summed'))

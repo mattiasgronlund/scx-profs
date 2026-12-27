@@ -23,18 +23,16 @@ UNIT = Unit(
         **{("shapes", f"Matrix::{n}"): "matrix" for n in SHAPES},
         ("transpose", "Matrix::transpose"): "matrix",
         **{("svd", n): "matrix" for n in ("pythag", "vget", "vset", )},
-    },
+        ("lib", "Matrix::solve_linear_system"): "matrix",
+    }
+    | {("lib", n): "matrix" for n in ("Matrix::make_identity", "Matrix::jacobi", "Matrix::compute_3x3_eigen_vectors",)}
+    | {("eigen", n): "matrix" for n in ("Matrix::eigen_system_jacobi",)}
+    | {("svd", n): "matrix" for n in ("Matrix::sv_decompose",)},
     structs={
         **{("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
         ("eigen", "EigenSystem"): "matrix",
     },
     different={
-        ("lib", "Matrix::solve_linear_system"): ("matrix", "Rattle has the body of the closure of `NumError::call(OP)` for that call"),
-        ("lib", "Matrix::make_identity"): ("matrix", "a `while` with the index `at` stands for `iter_mut().step_by(step)`"),
-        ("lib", "Matrix::jacobi"): ("matrix", "it is the same, and it calls `Matrix::make_identity`"),
-        ("lib", "Matrix::compute_3x3_eigen_vectors"): ("matrix", "it is the same, and it calls `Matrix::jacobi`"),
-        ("eigen", "Matrix::eigen_system_jacobi"): ("matrix", "it is the same, and it calls `Matrix::jacobi`"),
-        ("svd", "Matrix::sv_decompose"): ("matrix", "the texts have `let (mut c, mut f, mut h, mut s);` with no value, and no rule covers a `let` of a pair with no value"),
     },
     imports={
         "matrix": {
@@ -89,13 +87,12 @@ UNIT = Unit(
         ("svd", "SVD_MAX_ITERATIONS"): "matrix",
     },
     helpers={
-        ("lib", "const TWO"): "`Matrix::jacobi` uses it for `2.0`",
-        ("lib", "const FIFTH"): "`Matrix::jacobi` uses it for `0.2`",
-        ("lib", "const HUNDRED"): "`Matrix::jacobi` uses it for `100.0`",
     },
     complete=("matrix",),
     not_proved=(
+        "`Matrix::jacobi`: that the solver converges in its 50 sweeps. `fit` depends on this (`NeverSettled`).",
         "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
-        " `proofs/Rotations.antt` has the bound of one turned pair of the Jacobi solver, but not of a sweep.",
+        " For the Jacobi solver and a matrix of 3 rows, `lemmas/JacobiResult.antt` has a bound (`Accurate3`)."
+        " After the third sweep it has the hypothesis `Gentle`, which the contract does not give.",
     ),
 )

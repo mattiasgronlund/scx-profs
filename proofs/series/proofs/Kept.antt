@@ -1,0 +1,359 @@
+-- `InvSqrtSeries::update`: the coefficients that some calls computed are those of `inv_sqrt`, up to a relation that
+-- the operations keep. The condition: a call computes a coefficient only when each lower one is computed before or with it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.series.crate.proofs.Meaning use Agrees, ReadsBelow, chosen, plus_reads, valued_reads_below
+from Rattle.series.crate.proofs.MeaningRoot use by_zero, unit_reads
+from Rattle.series.specs use
+    AreFull, Full, Gives, Held, IsConstant, IsSet, Kept, KeptPower, Made, Repeats, Table, Takes, Updated, at, bit, computes, next_binomial
+from Rattle.series.specs.Formulas use Numbers, Series, binomial, made, partial, power, reduced, rooted, unit, valued
+from Rattle.series.types use Trunc
+from RattleFloats.Ieee use Float
+from native.Bits use test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A set of coefficients
+abbrev pub Set : Type 1
+Set = ℕ → ℕ → Type 0
+
+-- The coefficients of D, and those that `tr` computes
+abbrev pub With : Trunc → Set → Set
+With tr D i k = D i k ⊎ (computes tr i k ≡ true)
+
+-- Each coefficient below one that `tr` computes is in D, or `tr` computes it also.
+abbrev pub Ready : Trunc → Set → Type 0
+Ready tr D = (i k i1 k1 : ℕ) → computes tr i k ≡ true → i1 ≤ i → k1 ≤ k → With tr D i1 k1
+
+-- Each coefficient that `tr` computes, `all` computes.
+abbrev pub Within : (tr all : Trunc) → Type 0
+Within tr all = (i k : ℕ) → computes tr i k ≡ true → computes all i k ≡ true
+
+few : (tr : Trunc) (i k : ℕ) → computes tr i k ≡ true → i + k ≤ tr.s + tr.e
+few tr i k d = grind only d
+
+-- A caller that skips only coefficients of D is ready.
+pub skips_known : (tr : Trunc) (D : Set) → ((i k : ℕ) → i ≤ tr.s → k ≤ tr.e → test_bit tr.skip (bit i k) ≡ true → D i k) → Ready tr D
+skips_known tr D known i k i1 k1 d p r = split (test_bit tr.skip (bit i1 k1)) refl
+  where
+    split : (b : Bool) → test_bit tr.skip (bit i1 k1) ≡ b → With tr D i1 k1
+    split true is = inl (known i1 k1 (grind only (d, p)) (grind only (d, r)) is)
+    split false is = inr (grind only (d, p, r, is))
+
+mod _ {T : Type 0} (add mul div : Gives T) (lifted : Float → T) (root : T → T → Type 0) {S : Type 0} (table : S → Table T) where
+  abbrev Nought : T
+  Nought = lifted (lit 0)
+  abbrev One : T
+  One = lifted (lit 0x3ff0000000000000)
+
+  mod _ {ℓ} {A : Type ℓ} (R : T → A → Type 0) (N : Numbers A) (c : ℕ → A)
+      (zeros : R Nought N.nought) (ones : R One N.one) (adds : Agrees R add N.plus) (muls : Agrees R mul N.times)
+      (all : Trunc) (numbers : (m : ℕ) → m ≤ all.s + all.e → R (lifted (binomial m)) (c m))
+      (x' : Series A) (w v : A) where
+    abbrev z' : Series A
+    z' = reduced N all x' w
+
+    abbrev P : ℕ → Series A
+    P = power N all z'
+
+    abbrev Y : Series A
+    Y = rooted N all c x' w v
+
+    abbrev ReadsOn : Set → Table T → Series A → Type 0
+    ReadsOn D t a = (i k : ℕ) → D i k → R (at Nought t i k) (a i k)
+
+    -- What the kept powers hold: `Known m` is the set where the power m is computed.
+    pub record Powers (D : Set) (Known : ℕ → Set) (pow : List S) : Type ℓ where
+      pub full : (m : ℕ) (s : S) → get_elem? pow m ≡ some s → Full (table s)
+      pub first : (s : S) → get_elem? pow 0 ≡ some s → (i k : ℕ) → R (at Nought (table s) i k) (unit N i k)
+      pub known : (m : ℕ) (s : S) → get_elem? pow m ≡ some s → ReadsOn (Known m) (table s) (P m)
+      -- z^m is zero below the degree m, also where no call computed it.
+      pub low : (m : ℕ) (s : S) → get_elem? pow m ≡ some s → (i k : ℕ) → i + k < m → R (at Nought (table s) i k) N.nought
+      pub gone : (m : ℕ) → get_elem? pow m ≡ none → (i k : ℕ) → D i k → i + k < m
+
+    -- What an `InvSqrtSeries` holds after some calls that computed the coefficients of D
+    pub record Holding (D : Set) (z : Table T) (pow : List S) (out : Table T) : Type ℓ where
+      pub on_z : ReadsOn D z z'
+      pub powers : Powers D (λ _. D) pow
+      pub on_out : ReadsOn D out Y
+
+    -- ---- The formulas
+
+    low_power : (m i k : ℕ) → i + k < m → P m i k ≡ N.nought
+    low_power zero i k low = absurd (omega only low)
+    low_power (suc m) i k low = cases (computes all i k) (ltb (i + k) (m + 1)) (grind only low)
+      where
+        cases : (p q : Bool) {t : A} → q ≡ true → cond p (cond q N.nought t) N.nought ≡ N.nought
+        cases true true _ = refl
+        cases true false no_ = absurd (grind only no_)
+        cases false q _ = refl
+
+    -- The orders above the degree add nothing.
+    stays : (n i k : ℕ) → i + k ≤ n → partial N all c z' n i k ≡ partial N all c z' (i + k) i k
+    stays n i k low = by_steps n (n - (i + k)) omega
+      where
+        skip_ : (m : ℕ) → i + k ≤ m → (p q : Bool) → leb (suc m) (i + k) ≡ q → {s t : A} → cond (p && q) s t ≡ t
+        skip_ m low true true is = absurd (grind only (low, is))
+        skip_ m low true false _ = refl
+        skip_ m low false q _ = refl
+        by_steps : (n d : ℕ) → n ≡ d + (i + k) → partial N all c z' n i k ≡ partial N all c z' (i + k) i k
+        by_steps n zero is = ap (λ n. partial N all c z' n i k) (omega only is)
+        by_steps zero (suc d) is = absurd (omega only is)
+        by_steps (suc n) (suc d) is =
+            skip_ n (omega only is) (computes all i k) (leb (suc n) (i + k)) refl ∙ by_steps n d (omega only is)
+
+    -- ---- One call
+
+    mod _ (tr : Trunc) (inside : Within tr all) (D : Set) (ready : Ready tr D) where
+      -- After the order n of this call, the power m is known at the old coefficients, and at the new ones for m ≤ n.
+      abbrev Now : ℕ → ℕ → Set
+      Now n m i k = (D i k × (computes tr i k ≡ false)) ⊎ ((m ≤ n) × (computes tr i k ≡ true))
+
+      now : (n i k : ℕ) → With tr D i k → Now n n i k
+      now n i k is = split (computes tr i k) refl is
+        where
+          split : (b : Bool) → computes tr i k ≡ b → With tr D i k → Now n n i k
+          split true d _ = inr (omega, d)
+          split false d (inl old) = inl (old, d)
+          split false d (inr e) = absurd (grind only (d, e))
+
+      -- A power that is not there yet is zero.
+      before_reads : (n : ℕ) (pow : List S) (t : Table T) → Powers D (Now n) pow
+          → Held add mul div lifted root tr table pow (suc n) t
+          → Full t × ((i k : ℕ) → D i k → computes tr i k ≡ false → R (at Nought t i k) (P (suc n) i k))
+            × ((i k : ℕ) → i + k < suc n → R (at Nought t i k) N.nought)
+      before_reads n pow t it = split (get_elem? pow (suc n)) refl
+        where
+          split : (o : Option S) → get_elem? pow (suc n) ≡ o
+              → elim o [ | some s ↦ t ≡ table s | none ↦ IsConstant Nought Nought t ]
+              → Full t × ((i k : ℕ) → D i k → computes tr i k ≡ false → R (at Nought t i k) (P (suc n) i k))
+                × ((i k : ℕ) → i + k < suc n → R (at Nought t i k) N.nought)
+          split (some s) is same =
+              ( subst Full (sym same) (it.full _ s is)
+              , (λ i k d e. subst (λ t. R (at Nought t i k) (P (suc n) i k)) (sym same) (it.known _ s is i k (inl (d, e))))
+              , (λ i k low. subst (λ t. R (at Nought t i k) N.nought) (sym same) (it.low _ s is i k low)) )
+          split none is flat =
+              ( flat.0
+              , (λ i k d _. subst (R (at Nought t i k)) (sym (low_power (suc n) i k (it.gone _ is i k d))) (nothing flat i k))
+              , (λ i k _. nothing flat i k) )
+            where
+              nothing : IsConstant Nought Nought t → (i k : ℕ) → R (at Nought t i k) N.nought
+              nothing (_, first, others) i k =
+                  subst (λ r. R r N.nought) (sym (at_all (i + k) refl)) zeros
+                where
+                  at_all : (n : ℕ) → i + k ≡ n → at Nought t i k ≡ Nought
+                  at_all zero e = ap (λ i. at Nought t i k) (omega only e) ∙ ap (at Nought t 0) (omega only e) ∙ first
+                  at_all (suc n) e = others i k (omega only e)
+
+      mod _ (z : Table T) (is_z : ReadsOn (With tr D) z z') where
+        -- The kept powers, the sum at the new coefficients, and the binomial number, after n orders
+        abbrev After : ℕ → Kept add mul div lifted root tr table → Type ℓ
+        After n (pow, sum, binom) =
+            Powers D (Now n) pow × ((m : ℕ) → m ≤ n → get_elem? pow m ≡ none → ⊥) × Full sum
+            × ReadsOn (λ i k. computes tr i k ≡ true) sum (partial N all c z' n) × (binom ≡ binomial n)
+
+        one_power : (n : ℕ) → suc n ≤ all.s + all.e → (before after : Kept add mul div lifted root tr table)
+            → KeptPower add mul div lifted root tr table z n before after → After n before → After (suc n) after
+        one_power n few_ (pow, sum, binom) (pow', sum', binom')
+            (next, last, here, new, old, is_last, (_, product), held, takes, is_here, others, sums) (it, there, full, is_sum, is_b) =
+            ( record { full = full'; first = first'; known = known'; low = low'; gone = gone' }
+            , (λ m low e. split_at m (λ same. some_none here (sym is_here ∙ ap (get_elem? pow') (sym same) ∙ e))
+                  (λ other. there m (omega only (low, other)) (sym (others m other) ∙ e)))
+            , (sums full).0
+            , sum_reads_
+            , number )
+          where
+            some_none : (s : S) → some s ≡ none → ⊥
+            some_none s e = subst (λ (o : Option S). elim o [ | some _ ↦ Unit | none ↦ ⊥ ]) e tt
+            some_same : (s t : S) → some s ≡ some t → s ≡ t
+            some_same s t e = ap (λ (o : Option S). elim o [ | some r ↦ r | none ↦ s ]) e
+            split_at : {X : Type 0} (m : ℕ) → (m ≡ suc n → X) → ((m ≡ suc n → ⊥) → X) → X
+            split_at {X = X} m new_ other = by (eqb m (suc n)) refl
+              where
+                by : (b : Bool) → eqb m (suc n) ≡ b → X
+                by true e = new_ (grind only e)
+                by false e = other (λ q. grind only (e, q))
+            old_ : Full old × ((i k : ℕ) → D i k → computes tr i k ≡ false → R (at Nought old i k) (P (suc n) i k))
+                × ((i k : ℕ) → i + k < suc n → R (at Nought old i k) N.nought)
+            old_ = before_reads n pow old it held
+            taken : Full (table here) × ((i k : ℕ) → (computes tr i k ≡ true → at Nought (table here) i k ≡ at Nought new i k)
+                × (computes tr i k ≡ false → at Nought (table here) i k ≡ at Nought old i k))
+            taken = takes old_.0
+            number : binom' ≡ binomial (suc n)
+            number = next ∙ ap (next_binomial n) is_b
+            -- The new coefficients of the power n + 1
+            fresh : (i k : ℕ) → computes tr i k ≡ true → R (at Nought new i k) (P (suc n) i k)
+            fresh i k d =
+                subst (λ b. R (at Nought new i k) (cond b (valued N n 1 (P n) z' i k) N.nought)) (sym (inside i k d))
+                  (valued_reads_below R N add mul Nought zeros adds muls (table last) z n 1 (P n) z' i k
+                    (λ i1 k1 p q. it.known n last is_last i1 k1 (now n i1 k1 (ready i k i1 k1 d p q)))
+                    (λ i1 k1 p q. is_z i1 k1 (ready i k i1 k1 d p q))
+                    _ ((product i k).0 d))
+            here_known : (i k : ℕ) → Now (suc n) (suc n) i k → R (at Nought (table here) i k) (P (suc n) i k)
+            here_known i k (inl (d, e)) =
+                subst (λ r. R r (P (suc n) i k)) (sym ((taken.1 i k).1 e)) (old_.1 i k d e)
+            here_known i k (inr (_, d)) = subst (λ r. R r (P (suc n) i k)) (sym ((taken.1 i k).0 d)) (fresh i k d)
+            here_low : (i k : ℕ) → i + k < suc n → R (at Nought (table here) i k) N.nought
+            here_low i k low = by (computes tr i k) refl
+              where
+                by : (b : Bool) → computes tr i k ≡ b → R (at Nought (table here) i k) N.nought
+                by true d = subst (λ r. R r N.nought) (sym ((taken.1 i k).0 d ∙ ((product i k).0 d).0 (omega only low))) zeros
+                by false d = subst (λ r. R r N.nought) (sym ((taken.1 i k).1 d)) (old_.2 i k low)
+            -- The power m is the new one, or it is as before.
+            is_new : (m : ℕ) (s : S) → get_elem? pow' m ≡ some s → m ≡ suc n → here ≡ s
+            is_new m s e same = some_same here s (sym is_here ∙ ap (get_elem? pow') (sym same) ∙ e)
+            full' : (m : ℕ) (s : S) → get_elem? pow' m ≡ some s → Full (table s)
+            full' m s e = split_at m
+                (λ same. subst (λ s. Full (table s)) (is_new m s e same) taken.0)
+                (λ other. it.full m s (sym (others m other) ∙ e))
+            first' : (s : S) → get_elem? pow' 0 ≡ some s → (i k : ℕ) → R (at Nought (table s) i k) (unit N i k)
+            first' s e = it.first s (sym (others 0 (λ q. omega only q)) ∙ e)
+            known' : (m : ℕ) (s : S) → get_elem? pow' m ≡ some s → ReadsOn (Now (suc n) m) (table s) (P m)
+            known' m s e i k is = split_at m
+                (λ same. subst (λ s. R (at Nought (table s) i k) (P m i k)) (is_new m s e same)
+                    (subst (λ m. R (at Nought (table here) i k) (P m i k)) (sym same)
+                      (here_known i k (subst (λ m. Now (suc n) m i k) same is))))
+                (λ other. it.known m s (sym (others m other) ∙ e) i k (elim is [
+                    | inl old ↦ inl old
+                    | inr (low, d) ↦ inr (omega only (low, other), d)
+                  ]))
+            low' : (m : ℕ) (s : S) → get_elem? pow' m ≡ some s → (i k : ℕ) → i + k < m → R (at Nought (table s) i k) N.nought
+            low' m s e i k low = split_at m
+                (λ same. subst (λ s. R (at Nought (table s) i k) N.nought) (is_new m s e same) (here_low i k (omega only (low, same))))
+                (λ other. it.low m s (sym (others m other) ∙ e) i k low)
+            gone' : (m : ℕ) → get_elem? pow' m ≡ none → (i k : ℕ) → D i k → i + k < m
+            gone' m e = split_at m
+                (λ same. absurd (some_none here (sym is_here ∙ ap (get_elem? pow') (sym same) ∙ e)))
+                (λ other. it.gone m (sym (others m other) ∙ e))
+            sum_reads_ : ReadsOn (λ i k. computes tr i k ≡ true) sum' (partial N all c z' (suc n))
+            sum_reads_ i k d =
+                let (add_, keep) = ((sums full).1 i k).0 d in
+                chosen (R (at Nought sum' i k)) _ _ (computes all i k) (leb (suc n) (i + k))
+                  (λ _ q. plus_reads R N add mul adds muls _ _ _ _ _ _ _ (add_ (grind only q)) (here_known i k (inr (omega, d)))
+                      (subst (λ b. R (lifted b) (c (suc n))) (sym number) (numbers (suc n) few_)) (is_sum i k d))
+                  (λ no_. subst (λ r. R r (partial N all c z' n i k)) (sym (keep (at_least no_))) (is_sum i k d))
+              where
+                at_least : (computes all i k ≡ true → leb (suc n) (i + k) ≡ true → ⊥) → i + k < suc n
+                at_least no_ = by (leb (suc n) (i + k)) refl
+                  where
+                    by : (b : Bool) → leb (suc n) (i + k) ≡ b → i + k < suc n
+                    by true e = absurd (no_ (inside i k d) e)
+                    by false e = grind only e
+
+        orders : (n : ℕ) → n ≤ all.s + all.e → (first last : Kept add mul div lifted root tr table)
+            → Repeats (KeptPower add mul div lifted root tr table z) n first last → After 0 first → After n last
+        orders zero _ first last same it = subst (After 0) (sym same) it
+        orders (suc n) few_ first last (s, before, one) it =
+            one_power n few_ s last one (orders n (omega only few_) first s before it)
+
+      -- A call adds the coefficients that it computes. `x` can be a new series, and only these coefficients of it count.
+      pub update_holds : tr.s + tr.e ≤ all.s + all.e
+          → (x z : Table T) (pow : List S) (sum out z1 : Table T) (pow1 : List S) (sum1 out1 : Table T)
+          → AreFull pow table z sum out → Holding D z pow out
+          → ReadsOn (λ i k. computes tr i k ≡ true) x x'
+          → ((r : T) → div One (at Nought x 0 0) r → R r w)
+          → ((s r : T) → root (at Nought x 0 0) s → div One s r → R r v)
+          → Updated add mul div lifted root tr table x z pow sum out z1 pow1 sum1 out1
+          → Holding (With tr D) z1 pow1 out1
+      update_holds small x z pow sum out z1 pow1 sum1 out1 (some_, full_z, full_pow, full_sum, full_out) it is_x inverse unscaled
+          (j, is_j, scaled, mixed, (_, is_scaled), mixes, (_, first, others), flat, start, is_flat, starts, binom, turns_,
+           new, (r, h, is_r, is_h, (_, is_new)), takes) =
+          record {
+            on_z = is_z1;
+            powers = record {
+              full = last_.0.full;
+              first = last_.0.first;
+              known = λ m s e i k d. known_ m s e i k d;
+              low = last_.0.low;
+              gone = λ m e i k d. elim d [
+                | inl old ↦ last_.0.gone m e i k old
+                | inr d ↦ high m e i k (few tr i k d)
+              ];
+            };
+            on_out = λ i k d. out_ i k d (computes tr i k) refl;
+          }
+        where
+          is_z1 : ReadsOn (With tr D) z1 z'
+          is_z1 i k is = by_zero (R (at Nought z1 i k)) _ _ (i + k)
+              (λ e. subst (λ r. R r N.nought)
+                  (sym (ap (λ a. at Nought z1 a k) (omega only e) ∙ ap (at Nought z1 0) (omega only e) ∙ first (mixes full_z).0 omega omega)) zeros)
+              (λ more. subst (λ r. R r (made N all (λ i k. N.times (x' i k) w) i k))
+                  (sym (others i k (λ e f. absurd (omega only (e, f, more))))) (mixed_ more (computes tr i k) refl is))
+            where
+              past : 0 < i + k → z' i k ≡ made N all (λ i k. N.times (x' i k) w) i k
+              past more = by (eqb (i + k) 0) refl
+                where
+                  by : (b : Bool) → eqb (i + k) 0 ≡ b → {s t : A} → cond b s t ≡ t
+                  by true e = absurd (grind only (e, more))
+                  by false _ = refl
+              mixed_ : 0 < i + k → (b : Bool) → computes tr i k ≡ b → With tr D i k
+                  → R (at Nought mixed i k) (made N all (λ i k. N.times (x' i k) w) i k)
+              mixed_ _ true d _ =
+                  subst (λ r. R r (made N all (λ i k. N.times (x' i k) w) i k)) (sym (((mixes full_z).1 i k).0 d))
+                    (subst (λ b. R (at Nought scaled i k) (cond b (N.times (x' i k) w) N.nought)) (sym (inside i k d))
+                      (muls _ _ _ ((is_scaled i k).0 d) _ _ (is_x i k d) (inverse j is_j)))
+              mixed_ more false e (inl d) =
+                  subst (λ r. R r (made N all (λ i k. N.times (x' i k) w) i k)) (sym (((mixes full_z).1 i k).1 e))
+                    (subst (R (at Nought z i k)) (past more) (it.on_z i k d))
+              mixed_ _ false e (inr d) = absurd (grind only (e, d))
+          begin : After z1 is_z1 0 (pow, start, lit 0x3ff0000000000000)
+          begin =
+              ( record {
+                  full = full_pow;
+                  first = it.powers.first;
+                  known = λ m s e i k is. elim is [
+                    | inl (d, _) ↦ it.powers.known m s e i k d
+                    | inr (low, _) ↦
+                        let none_ : m ≡ 0 = omega only low in
+                        subst (λ m. R (at Nought (table s) i k) (P m i k)) (sym none_)
+                          (it.powers.first s (ap (get_elem? pow) (sym none_) ∙ e) i k)
+                  ];
+                  low = it.powers.low;
+                  gone = it.powers.gone;
+                }
+              , (λ m low e. present pow some_ (ap (get_elem? pow) (omega only low) ∙ e))
+              , (starts full_sum).0
+              , (λ i k d. subst (λ r. R r (unit N i k)) (sym (((starts full_sum).1 i k).0 d))
+                  (unit_reads R N Nought One flat zeros ones is_flat i k))
+              , refl )
+            where
+              present : (pow : List S) → 0 < native.List.length pow → get_elem? pow 0 ≡ none → ⊥
+              present [] some_ _ = absurd (omega only some_)
+              present (s ∷ _) _ e = subst (λ (o : Option S). elim o [ | some _ ↦ Unit | none ↦ ⊥ ]) e tt
+          last_ : After z1 is_z1 (tr.s + tr.e) (pow1, sum1, binom)
+          last_ = orders z1 is_z1 (tr.s + tr.e) small _ _ turns_ begin
+          high : (m : ℕ) → get_elem? pow1 m ≡ none → (i k : ℕ) → i + k ≤ tr.s + tr.e → i + k < m
+          high m e i k low = by (leb m (tr.s + tr.e)) refl
+            where
+              by : (b : Bool) → leb m (tr.s + tr.e) ≡ b → i + k < m
+              by true h = absurd (last_.1 m (grind only h) e)
+              by false h = grind only (h, low)
+          known_ : (m : ℕ) (s : S) → get_elem? pow1 m ≡ some s → ReadsOn (With tr D) (table s) (P m)
+          known_ m s e i k is = by (computes tr i k) refl is
+            where
+              by : (b : Bool) → computes tr i k ≡ b → With tr D i k → R (at Nought (table s) i k) (P m i k)
+              by false d (inl old) = last_.0.known m s e i k (inl (old, d))
+              by false d (inr d') = absurd (grind only (d, d'))
+              by true d _ = order (leb m (tr.s + tr.e)) refl
+                where
+                  -- This call does not change the powers above its order. They are zero at its coefficients.
+                  order : (b : Bool) → leb m (tr.s + tr.e) ≡ b → R (at Nought (table s) i k) (P m i k)
+                  order true h = last_.0.known m s e i k (inr (grind only h, d))
+                  order false h =
+                      let under : i + k < m = grind only (h, few tr i k d) in
+                      subst (R (at Nought (table s) i k)) (sym (low_power m i k under)) (last_.0.low m s e i k under)
+          out_ : (i k : ℕ) → With tr D i k → (b : Bool) → computes tr i k ≡ b → R (at Nought out1 i k) (Y i k)
+          out_ i k _ true d =
+              subst (λ r. R r (Y i k)) (sym (((takes full_out).1 i k).0 d))
+                (subst (λ b. R (at Nought new i k) (cond b (N.times (partial N all c z' (all.s + all.e) i k) v) N.nought)) (sym (inside i k d))
+                  (subst (λ a. R (at Nought new i k) (N.times a v))
+                    (stays (tr.s + tr.e) i k (few tr i k d) ∙ sym (stays (all.s + all.e) i k (few all i k (inside i k d))))
+                    (muls _ _ _ ((is_new i k).0 d) _ _ (last_.3 i k d) (unscaled r h is_r is_h))))
+          out_ i k (inl old) false e =
+              subst (λ r. R r (Y i k)) (sym (((takes full_out).1 i k).1 e)) (it.on_out i k old)
+          out_ i k (inr d) false e = absurd (grind only (d, e))

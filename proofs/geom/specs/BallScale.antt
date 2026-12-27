@@ -1,0 +1,142 @@
+-- The scale of `ball.rs`: when the code uses it, which power of two it takes, and what it does to points and balls.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.fmath_dd.specs.Promises use power
+from Rattle.geom.specs.Ball use HoldsRest, IsEnclosing, covers
+from Rattle.geom.types use ball-Ball as Ball
+from Rattle.rational.specs.Scaling use IsScaledBy
+from Rattle.vectors.specs use FiniteP, finite, largest, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fits as is_fit, le
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, least_normal, val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌≤ℤ◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌//◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, Perm, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- 1e-60 and 1e60 as floats, by their bits.
+abbrev pub least_plain : Float
+least_plain = lit 3709195899275879974
+
+abbrev pub most_plain : Float
+most_plain = lit 5504500338876674884
+
+-- The size needs no scale: it is from 1e-60 to 1e60, or not above 0, or not a finite number.
+abbrev pub is_plain : Float → Bool
+is_plain size = ((le least_plain size && le size most_plain) || le size zero) || not (finite size)
+
+-- 2 ^ e is the power of two next to the size, and not above it. For a subnormal size `e` is -1023, so 2 ^ e is above it.
+pub record IsRaised (size : Float) (e : ℤ) : Type 0 where
+  pub finite : IsFinite size
+  pub some : ¬ (e ≡ pos 0)
+  pub least : negsuc 1022 ≤ℤ e
+  pub most : e ≤ℤ pos 1023
+  pub above : val size < nat 2 * power e
+  pub normal : least_normal binary64 ≤ val size → power e ≤ val size
+  pub subnormal : val size < least_normal binary64 → e ≡ negsuc 1022
+
+-- `e` is 0 exactly for a size that needs no scale.
+abbrev pub IsExponent : Float → ℤ → Type 0
+IsExponent size e = (is_plain size ≡ true → e ≡ pos 0) × (is_plain size ≡ false → IsRaised size e)
+
+abbrev pub IsScaledPoint : Point3 Float → ℤ → Point3 Float → Type 0
+IsScaledPoint p e q = IsScaledBy p.x e q.x × IsScaledBy p.y e q.y × IsScaledBy p.z e q.z
+
+abbrev pub IsScaledBall : Ball → ℤ → Ball → Type 0
+IsScaledBall b e c = IsScaledPoint b.center e c.center × IsScaledBy b.radius e c.radius
+
+-- Each point of the second list is the point of the first one at the same place, times 2 ^ e.
+abbrev pub EachScaled : ℤ → List (Point3 Float) → List (Point3 Float) → Type 0
+EachScaled e [] [] = Unit {0}
+EachScaled e (p ∷ ps) (q ∷ qs) = IsScaledPoint p e q × EachScaled e ps qs
+EachScaled e _ _ = ⊥
+
+abbrev pub point_size : Point3 Float → Float
+point_size p = largest p.x p.y p.z
+
+-- The largest coordinate of the points, from `most` on.
+abbrev pub widest : Float → List (Point3 Float) → Float
+widest most [] = most
+widest most (p ∷ rest) = widest (greatest most (point_size p)) rest
+
+abbrev pub IsFiniteBall : Ball → Type 0
+IsFiniteBall b = FiniteP b.center × IsFinite b.radius
+
+-- The ball times 2 ^ e, or `None` if a part of it is too large for a double.
+abbrev pub IsBack : ℤ → Option Ball → Option Ball → Type 0
+IsBack e None result = result ≡ None
+IsBack e (Some b) result =
+    (c : Ball) × IsScaledBall b e c × ((IsFiniteBall c × (result ≡ Some c)) ⊎ ((¬ IsFiniteBall c) × (result ≡ None)))
+
+-- What `enclosing` gives for finite points. Points that need no scale go to the loops as they are. Other points go to
+-- them times 2 ^ -e, and the ball comes back times 2 ^ e.
+abbrev pub IsScaledEnclosing : List (Point3 Float) → Option Ball → Type 0
+IsScaledEnclosing ps result =
+    (e : ℤ) × IsExponent (widest zero ps) e
+    × (e ≡ pos 0 → IsEnclosing ps result)
+    × (¬ (e ≡ pos 0) → (qs : List (Point3 Float)) × EachScaled (neg_ℤ e) ps qs
+      × (inner : Option Ball) × IsEnclosing qs inner × IsBack e inner result)
+
+-- What the ball of `enclosing` holds, for finite points: for some order of the points, `HoldsRest` tells it. For points
+-- that need the scale this is true for the points times 2 ^ -e and the ball of the loops, and `b` is that ball times 2 ^ e.
+abbrev pub HoldsMost : List (Point3 Float) → Ball → Type 0
+HoldsMost ps b =
+    (e : ℤ) × IsExponent (widest zero ps) e
+    × (e ≡ pos 0 → (order : List (Point3 Float)) × Perm order ps × HoldsRest order b)
+    × (¬ (e ≡ pos 0) → (qs : List (Point3 Float)) × EachScaled (neg_ℤ e) ps qs × (c : Ball) × IsScaledBall c e b
+      × (order : List (Point3 Float)) × Perm order qs × HoldsRest order c)
+
+-- The points need the scale, and the ball of the scaled points, times 2 ^ e, has a part that is not finite.
+abbrev pub IsTooLarge : List (Point3 Float) → Type 0
+IsTooLarge ps =
+    (e : ℤ) × IsExponent (widest zero ps) e × (¬ (e ≡ pos 0)) × (qs : List (Point3 Float)) × EachScaled (neg_ℤ e) ps qs
+    × (inner : Ball) × IsEnclosing qs (Some inner) × (c : Ball) × IsScaledBall inner e c × (¬ IsFiniteBall c)
+
+-- There is no ball for no points. With points there is one, or the points need the scale and the ball is too large.
+abbrev pub NoBall : List (Point3 Float) → Option Ball → Type 0
+NoBall ps result =
+    (ps ≡ [] → result ≡ None) × (result ≡ None → (ps ≡ []) ⊎ ((is_plain (widest zero ps) ≡ false) × IsTooLarge ps))
+
+abbrev pub two_size : Ball → Point3 Float → Float
+two_size b p = greatest (greatest (point_size p) (point_size b.center)) b.radius
+
+-- What `holds` gives: the test of `covers`, for the ball and the point or for the two times 2 ^ -e.
+abbrev pub Holds : Ball → Point3 Float → Bool → Type 0
+Holds b p result =
+    (e : ℤ) × IsExponent (two_size b p) e
+    × (e ≡ pos 0 → result ≡ covers b p)
+    × (¬ (e ≡ pos 0) → (c : Ball) × (q : Point3 Float) × IsScaledBall b (neg_ℤ e) c × IsScaledPoint p (neg_ℤ e) q
+      × (result ≡ covers c q))
+
+-- ---- When the scale changes no answer
+
+-- `x` and `x` times 2 ^ e are 0 or have a size from 2 ^ -450 to 2 ^ 500. Then the scale of `x` is exact, and no product
+-- of `covers` overflows or becomes subnormal. With this for the ball and the point, `holds` gives the answer of `covers`
+-- for the ball and the point as they are: `holds_same` in `proofs/BallScaleSame.antt`. An exact scale alone is not
+-- sufficient: if each coordinate is below 2 ^ -539, the square of each difference is 0, and `covers` without the scale
+-- holds each point.
+pub record HasRoom (e : ℤ) (x : Float) : Type 0 where
+  pub finite : IsFinite x
+  pub fits : T (is_fit binary64 x)
+  pub low : (val x ≡ 𝟘) ⊎ ((1 // (2 ^ 450) ≤ abs (val x)) × (1 // (2 ^ 450) ≤ abs (val x * power e)))
+  pub high : abs (val x) ≤ nat (2 ^ 500)
+  pub high_scaled : abs (val x * power e) ≤ nat (2 ^ 500)
+
+abbrev pub HasRoomPoint : ℤ → Point3 Float → Type 0
+HasRoomPoint e p = HasRoom e p.x × HasRoom e p.y × HasRoom e p.z
+
+-- The radius is not below 0.
+abbrev pub HasRoomBall : ℤ → Ball → Type 0
+HasRoomBall e b = HasRoomPoint e b.center × HasRoom e b.radius × (𝟘 ≤ val b.radius)
+
+-- `y` is `x` times 2 ^ e, with no error.
+abbrev pub IsTimes : Float → ℤ → Float → Type 0
+IsTimes x e y = IsFinite y × (val y ≡ val x * power e)
+
+abbrev pub IsTimesPoint : Point3 Float → ℤ → Point3 Float → Type 0
+IsTimesPoint p e q = IsTimes p.x e q.x × IsTimes p.y e q.y × IsTimes p.z e q.z

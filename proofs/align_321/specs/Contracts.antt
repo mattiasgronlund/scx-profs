@@ -1,27 +1,29 @@
 -- What the functions promise.
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use ◌-◌ as ◌∸◌, ℕ, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.affine.specs.Contracts use FiniteA, FrameOf, GoodFrame
 from Rattle.affine.specs.Formulas use x_toward
 from Rattle.affine.types use Affine, Frame
 from Rattle.align_321.specs.Formulas use
-    max_of, motion, on_plane, point_fine, points_fine, rms_of, signed_gap, source_error, tolerance_fine, vector_fine, x_of, z_of
+    max_of, motion, on_plane, point_fine, points_fine, rms_of, signed_gap, source_error, spread_of, squares_from, tolerance_fine, vector_fine, x_of, z_of
 from Rattle.align_321.types use Align321Error, Aligned, Primary, PrimaryFit, Secondary
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs
 from Rattle.errors.types use ErrorKind, NumError
-from Rattle.fit.specs use Axes, BestPlane, plane_gap_at, vector, direction_of as unit_or_z
+from Rattle.fit.specs use Axes, BestPlane, Sums, fit_of, no_sums, plane_gap_at, sums_from, vector, direction_of as unit_or_z
+from Rattle.fit.specs.Best use WhenSettled, fit_error
+from Rattle.fit.specs.Distance use Cloud
 from Rattle.fit.types use PlaneFit, PointSetType
 from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit, has_unit, unit, zero
 from Rattle.vectors.specs.Promises use UnitWithin
-from Rattle.vectors.types use Point3, Vec3
-from RattleFloats.Ieee use Float, is_nan, le
-from RattleFloats.Value use IsFinite, val
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, binary64, finite, is_nan, le
+from RattleFloats.Value use IsFinite, largest, val
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from native.List use length
 use reals.Rational.Rat as Q
 from reals.Rational.Rat use ◌//◌
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
+from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use ◌≡◌
 
 abbrev pub Refused : ErrorKind
@@ -45,16 +47,28 @@ CanFit points = (3 ≤ length points) × (points_fine points ≡ true)
 abbrev pub AlongLeast : List (Point3 Float) → Point3 Float → Vec3 Float → Type 0
 AlongLeast points c n = (vectors : List (Vec3 Float)) × Axes points c vectors × (n ≡ unit_or_z (vector vectors 0))
 
+-- The sum of the squares of the distances of the points from the point of the plane is a finite number.
+abbrev pub HasSpread : List (Point3 Float) → Point3 Float → Bool → Type 0
+HasSpread points c is = finite (spread_of c points) ≡ is
+
+-- `x` is finite, and its size is at most `s`.
+abbrev pub InSpread : Float → Float → Type 0
+InSpread s x = IsFinite x × (Q.abs (val x) Q.≤ val s)
+
+abbrev pub IsInSpread : Float → Sums → Type 0
+IsInSpread s t = InSpread s t.xx × InSpread s t.xy × InSpread s t.xz × InSpread s t.yy × InSpread s t.yz × InSpread s t.zz
+
 -- The plane is the one of `best_fit_plane`, and its numbers are the formulas for all points.
 abbrev pub FittedTo : List (Point3 Float) → Float → PrimaryFit → Type 0
 FittedTo points tol fit =
     (plane : PlaneFit) × BestPlane points tol (Ok plane) × IsPlane plane.set_type
     × (plane.direction ≡ Some fit.normal) × (fit.origin ≡ plane.point) × (fit.samples ≡ length points)
     × (fit.rms ≡ rms_of fit.origin fit.normal.field-0 points) × (fit.max ≡ max_of fit.origin fit.normal.field-0 points)
-    × (fit.planar ≡ le fit.max tol) × AlongLeast points fit.origin fit.normal.field-0
+    × (fit.planar ≡ le fit.max tol) × AlongLeast points fit.origin fit.normal.field-0 × HasSpread points fit.origin true
 
 -- The test of `fit_primary` that fails, in the order of the code. `best_fit_plane` has an error exactly when a sum of the
--- scatter matrix is not finite: this can occur for finite points, and the error is `NotFinite` then also.
+-- scatter matrix is not finite: this can occur for finite points, and the error is `NotFinite` then also. The next test is the
+-- one of the spread, and the error is `NotFinite` for this one too.
 abbrev pub PrimaryFails : List (Point3 Float) → Float → Align321Error → Type 0
 PrimaryFails points tol e =
     ((e ≡ Align321Error.Tolerance) × (tolerance_fine tol ≡ false))
@@ -62,8 +76,10 @@ PrimaryFails points tol e =
     ⊎ ((e ≡ Align321Error.NotFinite) × (tolerance_fine tol ≡ true) × (3 ≤ length points) × (points_fine points ≡ false))
     ⊎ ((e ≡ Align321Error.NotFinite) × (tolerance_fine tol ≡ true) × CanFit points
         × ((cause : NumError) × BestPlane points tol (Err cause)))
+    ⊎ ((e ≡ Align321Error.NotFinite) × (tolerance_fine tol ≡ true) × CanFit points
+        × ((plane : PlaneFit) × BestPlane points tol (Ok plane) × HasSpread points plane.point false))
     ⊎ ((e ≡ Align321Error.CollinearPoints) × (tolerance_fine tol ≡ true) × CanFit points
-        × ((plane : PlaneFit) × BestPlane points tol (Ok plane) × IsLinear plane.set_type))
+        × ((plane : PlaneFit) × BestPlane points tol (Ok plane) × IsLinear plane.set_type × HasSpread points plane.point true))
 
 abbrev pub PrimaryOf : List (Point3 Float) → Float → Result PrimaryFit Align321Error → Type 0
 PrimaryOf points tol (Ok fit) = (tolerance_fine tol ≡ true) × CanFit points × FittedTo points tol fit
@@ -82,14 +98,64 @@ Attained f m (p ∷ rest) = (m ≡ f p) ⊎ Attained f m rest
 abbrev pub IsNumber : Float → Type 0
 IsNumber x = is_nan x ≡ false
 
+-- For at most 2^39 points: the spread and the exact sum of the three float numbers on the diagonal of the scatter matrix differ
+-- by at most `3 (n + 2) / 2^52` of the spread, and 2^-900. The two are not always equal: the additions have a different order.
+-- The trace can thus be larger than the spread, and it can be above the largest float when the spread is finite.
+abbrev pub IsNearTrace : List (Point3 Float) → Point3 Float → Type 0
+IsNearTrace points c = length points ≤ 2 ^ 39 →
+    let s = val (spread_of c points) in
+    let t = sums_from c no_sums points in
+    Q.abs (s Q.- (val t.xx Q.+ val t.yy Q.+ val t.zz)) Q.≤ (Q.nat (length points) Q.+ Q.nat 2) Q.* (3 // (2 ^ 52)) Q.* s Q.+ 1 // (2 ^ 900)
+
+-- The square of `x` is at most the spread `s`, but for a part of 2^-46 and 2^-900.
+abbrev pub IsUnderSpread : Float → Float → Type 0
+IsUnderSpread s x = val x Q.* val x Q.≤ val s Q.+ (1 // (2 ^ 46) Q.* val s Q.+ 1 // (2 ^ 900))
+
+-- For at most 2^32 points: `x` is finite when the spread is at most 2^1024 - 2^1007. The largest float is 2^1024 - 2^971.
+abbrev pub IsMostlyFinite : List (Point3 Float) → Point3 Float → Float → Type 0
+IsMostlyFinite points c x = length points ≤ 2 ^ 32 → val (spread_of c points) Q.≤ Q.nat (2 ^ 1024 ∸ 2 ^ 1007) → IsFinite x
+
+-- For `n` points and the spread `s`: `s`, and a part for the roundings. This part is 2^-46 + 3 (n + 2) / 2^52 of `s`, and 2^-900.
+abbrev pub with_roundings : ℕ → Q.ℚ → Q.ℚ
+with_roundings n s = s Q.+ ((1 // (2 ^ 46) Q.+ (Q.nat n Q.+ Q.nat 2) Q.* (3 // (2 ^ 52))) Q.* s Q.+ 1 // (2 ^ 900))
+
+-- For at most 2^39 points: the float sum of the squares of the distances from the plane is at most the spread and the part for the
+-- roundings. If this limit is at most the largest float, the sum is finite, and `rms` is finite.
+abbrev pub IsSummedUnder : List (Point3 Float) → Point3 Float → Vec3 Float → Float → Type 0
+IsSummedUnder points c n rms = length points ≤ 2 ^ 39 →
+    let sum = squares_from (plane_gap_at c n) zero points in
+    let most = with_roundings (length points) (val (spread_of c points)) in
+    (IsFinite sum → val sum Q.≤ most) × (most Q.≤ largest binary64 → IsFinite sum × IsFinite rms)
+
+-- The same without a part for the roundings. This needs a good fit: the solver settles, its rotations are safe (`SolverGentle` in `fit`),
+-- the coordinates are at most 2^200, and the error of the fit is at most half of the spread. The spread is then not less than 2^-800,
+-- unless the last sum of the solver is negative, and `fit` does not say that it is not.
+abbrev pub IsBelowSpread : List (Point3 Float) → Point3 Float → UnitVec3 → Type 0
+IsBelowSpread points c n = WhenSettled points c λ i last. (M : Q.ℚ) → Cloud M points → M Q.≤ Q.nat (2 ^ 200) →
+    let s = val (spread_of c points) in
+    let sum = squares_from (plane_gap_at c n.field-0) zero points in
+    fit_error points M i last Q.≤ 1 // 2 Q.* s → 1 // (2 ^ 800) Q.≤ s → IsFinite sum → val sum Q.≤ s
+
 -- The origin and the normal are finite, the normal has the length 1 within rounding, `max` is finite and the largest distance,
--- and `rms` is not a NaN. `rms` can be infinite: the squares of distances above 1e153 can overflow.
+-- and its square is at most the spread, but for a small part. `rms` is not a NaN. The sum of the squares is at most the spread, but
+-- for the roundings, and `rms` is finite if the spread with this part is at most the largest float.
 abbrev pub GoodFit : List (Point3 Float) → PrimaryFit → Type 0
 GoodFit points fit =
     FiniteP fit.origin × FiniteV fit.normal.field-0 × IsNearUnit fit.normal.field-0 × IsFinite fit.max
     × Bounded (plane_gap_at fit.origin fit.normal.field-0) fit.max points
     × Attained (plane_gap_at fit.origin fit.normal.field-0) fit.max points
     × IsNumber fit.rms
+    × IsUnderSpread (spread_of fit.origin points) fit.max × IsMostlyFinite points fit.origin fit.rms
+    × IsInSpread (spread_of fit.origin points) (sums_from fit.origin no_sums points) × IsNearTrace points fit.origin
+    × IsSummedUnder points fit.origin fit.normal.field-0 fit.rms
+
+-- For a good tolerance and at least 3 finite points, the error is `NotFinite` exactly when the spread about the center of the
+-- points is not finite. Then the test of `best_fit_plane` gives no other refusal.
+abbrev pub IsRefusedBySpread : List (Point3 Float) → Float → Result PrimaryFit Align321Error → Type 0
+IsRefusedBySpread points tol result =
+    tolerance_fine tol ≡ true → CanFit points →
+      ((result ≡ Err Align321Error.NotFinite) × HasSpread points (fit_of points tol).center false)
+      ⊎ ((result ≢ Err Align321Error.NotFinite) × HasSpread points (fit_of points tol).center true)
 
 -- The frame has its origin on the plane, `z` along the normal and `x` toward the direction; `off` is the distance.
 abbrev pub SourceOf : PrimaryFit → Secondary → Point3 Float → List Bool → Frame → Float → Type 0

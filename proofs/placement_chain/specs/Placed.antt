@@ -1,0 +1,78 @@
+-- What `Chain::placements` computes, link by link, and where the first frame that is not finite is.
+from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from Rattle.affine.specs use FiniteA
+from Rattle.affine.specs.Contracts use IsTurn, RotationFails
+from Rattle.affine.specs.Formulas use all_finite, composed, identity, no_vector, translation
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.errors.types use NumError
+from Rattle.placement_chain.specs.Contracts use AllFinite, ArePrepared
+from Rattle.placement_chain.specs.Frames use EachLink, FitsIn, IsPlaceable
+from Rattle.placement_chain.types use Chain, Link
+from Rattle.vectors.specs use has_unit, scaled, unit
+from Rattle.vectors.specs.Formulas use zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use IsFinite
+from native.List use length
+from reals.Rational.Rat use nat
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- `Point3::ORIGIN`
+abbrev pub centre : Point3 Float
+centre = record { x = zero; y = zero; z = zero }
+
+-- `w` is the input i of the list. After the end of the list, it is a NaN.
+abbrev pub IsInput : List Float → ℕ → Float → Type 0
+IsInput values i w = HasAt values i w ⊎ ((length values ≤ i) × (¬ IsFinite w))
+
+-- `s` is the motion that the code computes for the link. A shift without a direction does not move.
+abbrev pub IsMotionOf : List Float → Link → Affine → Type 0
+IsMotionOf values (Link.Fixed p) s = s ≡ p
+IsMotionOf values (Link.Shift v i) s =
+    ((has_unit v ≡ true) × (w : Float) × IsInput values i w × (s ≡ translation (scaled (unit v) w)))
+    ⊎ ((has_unit v ≡ false) × (s ≡ translation no_vector))
+IsMotionOf values (Link.Turn v i) s = (w : Float) × IsInput values i w × IsTurn centre v w s × FiniteA s
+
+-- `r` is the frame after the link, from the frame `f`: the rounded product of `f` and the motion. It is finite.
+abbrev pub IsNext : List Float → Link → Affine → Affine → Type 0
+IsNext values l f r = FiniteA r × ((s : Affine) × IsMotionOf values l s × (r ≡ composed f s))
+
+-- One frame after each link, from the frame `f`
+abbrev pub AreNext : List Float → List Link → Affine → List Affine → Type 0
+AreNext values [] f [] = Unit
+AreNext values (l ∷ ls) f (r ∷ rs) = IsNext values l f r × AreNext values ls r rs
+AreNext values _ f _ = ⊥
+
+-- `Affine::rotation` refuses the turn of the link.
+abbrev pub NoTurn : List Float → Link → Type 0
+NoTurn values (Link.Turn v i) = (w : Float) × (e : NumError) × IsInput values i w × RotationFails centre v w e
+NoTurn values _ = ⊥
+
+-- There is no finite frame after the link, from the frame `f`: the turn is refused, or the rounded product is not finite.
+abbrev pub Breaks : List Float → Link → Affine → Type 0
+Breaks values l f = NoTurn values l ⊎ ((s : Affine) × IsMotionOf values l s × (all_finite (composed f s) ≡ false))
+
+-- One link of the list has no finite frame, and each link before it has one.
+abbrev pub SomeBreaks : List Float → List Link → Affine → Type 0
+SomeBreaks values [] f = ⊥
+SomeBreaks values (l ∷ ls) f = Breaks values l f ⊎ ((r : Affine) × IsNext values l f r × SomeBreaks values ls r)
+
+-- The frames of `placements` for these values
+abbrev pub AreFrames : Chain → List Float → List Affine → Type 0
+AreFrames c values = AreNext values c.links identity
+
+abbrev pub NoFrame : Chain → List Float → Type 0
+NoFrame c values = SomeBreaks values c.links identity
+
+-- The chain is one of `Chain::new`, there is one finite value for each input, and no coordinate of the translation of a
+-- fixed placement and no input of a shift is above 2^480 = 3.1e144 in size. The input of a turn has no limit.
+pub record HasRoom (c : Chain) (values : List Float) : Type 0 where
+  pub placeable : IsPlaceable c
+  pub prepared : ArePrepared c.inputs c.links c.ready
+  pub count : length values ≡ c.inputs
+  pub numbers : AllFinite values
+  pub sizes : EachLink (FitsIn (nat (2 ^ 480)) values) c.links

@@ -274,21 +274,22 @@ UNIT = Unit(
     ),
     complete=("extent3d", "extent2d"),
     not_proved=(
+        "`Extent3d::can_meet_ray`: only the safe direction is proved: `false` means that the ray misses the points. The contract accepts the answer `true` for each input",
+        "`Extent3d::separation_lower`: only the safe direction is proved: the result is not above the exact distance. The contract accepts the result 0 for each input",
         "`Extent3d::sphere_bound`: that the sphere holds the box is false by the rounding; `specs/Spheres.antt` has the true form, with a larger radius and for a radius that does not overflow",
         "`Extent3d::cone_bound_to`: that the cone holds each direction is false: the rounding can make the angle too small by"
         " about 1e-16, and an axis whose squared length overflows gives the angle 0 or a NaN. The contract gives the formulas."
         " `specs/Cones.antt` has the true form for finite squares: the sine is at most `cone_reach / |axis|`",
-        "`Extent3d::intersect_line`: that a miss means that the exact line is outside the box. `specs/Lines.antt` says what `enter` and `exit` are for the axes that the code divides by; it says nothing of an axis that the code takes as parallel, and nothing for a quotient that overflows",
+        "`Extent3d::intersect_line`: that a miss means that the exact line is outside the box is false for a part of the direction from 0 to 1e-12, and for a quotient that overflows. `specs/Missed.antt` has the true part: no point of the line with a parameter up to 1e20 is deep in the box",
         "`Extent3d::max_distance_squared`: that it is the largest squared distance is false; `specs/Distances.antt` has an upper bound",
         "`Extent3d::min_distance_squared`: `specs/Distances.antt` has the bounds for a result that does not overflow",
-        "`Extent3d::ray_entry` and `meets_ray`: that an exact hit gives `Some` with a distance that is not after the hit is false: a very small direction gives a distance that is too large, and from coordinates of 2^46 the walk can lose a hit. `specs/Boxes.antt` has the float walk",
-        "`Extent3d::radius_upper`: the result is not below the exact radius. That it is not a NaN for finite boxes and centres is"
-        " open: the contract of `norm3_upper` in `interval` does not say so",
+        "`Extent3d::ray_entry` and `meets_ray`: that an exact hit gives `Some` with a distance that is not after the hit is false: a very small direction gives a distance that is too large, and far from the box the walk can lose a hit. `specs/Entry.antt` and `specs/Answers.antt` have the true part, for coordinates up to 2^50 and 2^41 paddings",
+        "`Extent3d::radius_upper`: the result is not below the exact radius, and it is a number. It can be infinite for a coordinate larger than 2^1017 (`specs/Radius.antt`)",
         "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk, and `specs/Nearest.antt` has the true part: 0, 1e20 or the distance of a corner, and no corner has a smaller computed distance",
         "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
         "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",
-        "`Reach::covering`: that the reach holds the whole box from each origin is not proved. The contract gives the formula",
+        "`Reach::covering`: that `None` means a distance of zero or a distance that is not finite is false: the squares can underflow and overflow. A reach that it gives holds the whole box (`specs/Covered.antt`)",
         "`Extent2d::centred_within`: that the box fits inside `limit` is false for a limit so much smaller than the size that the factor is below the smallest normal number. `specs/Planar.antt` has the formula",
         "`Extent2d::contains_point_dist`: that the second result is the distance is false: an axis that is outside by not more than `tol` does not count, and the squares can underflow and overflow",
         "`Extent2d::inversion` and `point_map_to_domain`: that the result has the normalised coordinates is false for a side shorter than 1e-6, where the coordinate is 1, and for a side whose length overflows",

@@ -8,9 +8,10 @@ from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from RattleFloats.Support.Numbers use T, eqb, leb
 from RattleFloats.Value use IsFinite
 use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, neg, to_bits, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, lit, neg, to_bits, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
 from RattleIeee.Compare use eq, le, lt
 from RattleIntegers.Integer use ℤ, negsuc, pos, ◌+ℤ◌, ◌≤ℤ◌
+from RattleLanguage.Options use pair_up
 from native.List use drop, get_or, length, replicate, take
 from std.Bool use Bool, beq, cond, not, true, false, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌, map
@@ -132,11 +133,17 @@ stepped now x p d =
           (now.lo +ᶠ model.two *ᶠ (x -ᶠ now.lo))
           (now.hi +ᶠ model.two *ᶠ (x -ᶠ now.hi))))
 
--- There is a next point exactly when Newton's step moves x.
-abbrev pub next : (now : Bracket) (x p d : Float) → Option (Float × Float)
+-- Newton's point is not in the open bracket, and one end is infinite. Then the next point is twice as far from the other end.
+abbrev pub is_outward : (now : Bracket) (x p d : Float) → Bool
+is_outward now x p d =
+    let next = x -ᶠ p /ᶠ d in
+    not (lt now.a next && lt next now.b) && not (model.is_finite now.a && model.is_finite now.b)
+
+-- There is a next point exactly when Newton's step moves x. The result is the point, the length of the step, and `is_outward`.
+abbrev pub next : (now : Bracket) (x p d : Float) → Option (Float × Float × Bool)
 next now x p d =
     cond (eq (x -ᶠ p /ᶠ d) x) none
-      (let y = stepped now x p d in some (y, abs (y -ᶠ x)))
+      (let y = stepped now x p d in some (y, abs (y -ᶠ x), is_outward now x p d))
 
 -- `gamma`: there is a coefficient, and `2 n - 1` is exact as a float.
 abbrev pub HasDegree : ℕ → Type 0
@@ -221,10 +228,63 @@ IsWide t = lt t model.infinity ≡ false
 abbrev pub IsSteered : (hi lo : List Float) (x y : Float) → Type 0
 IsSteered hi lo x y = (n : ℕ) × (y ≡ model.steered_by hi lo n x)
 
+-- `classify`: the size of the computed slope at x, with the error bound of compensated Horner for it
+abbrev pub slope_bound : (hi lo : List Float) (x : Float) → Float
+slope_bound hi lo x =
+    let s = (model.pair_sum x (model.slope_terms hi lo)).0 in
+    abs s +ᶠ model.compensated_bound (model.gamma (length hi)) s (model.magnitudes x hi).1
+
+-- `classify`: 1 + 8 u, which covers the roundings of a distance
+abbrev pub margin : Float
+margin = model.one +ᶠ lit 0x4020000000000000 *ᶠ lit 0x3ca0000000000000
+
+-- `classify`: the least size that (j + 1) t can have, for the Taylor coefficient t of the place j + 1 and the sum e of its sizes
+abbrev pub least_part : (g : Float) (j : ℕ) (t e : Float) → Float
+least_part g j t e = model.of_ℤ (pos (j + 1)) *ᶠ (abs t -ᶠ model.two *ᶠ g *ᶠ e)
+
+-- When x is not below 0, r is not below 0. A NaN is not below 0.
+abbrev pub StaysUp : (x r : Float) → Type 0
+StaysUp x r = lt x model.nought ≡ false → lt r model.nought ≡ false
+
+-- `classify`: d is the root j of r, for j up to 2. For a larger j, d is a cube root, and here only its sign is known.
+abbrev pub IsRoot : (j : ℕ) (r d : Float) → Type 0
+IsRoot j r d = cond (eqb j 1) (d ≡ r) (cond (eqb j 2) (d ≡ Ops.sqrt r) (StaysUp r d))
+
+-- `classify`: the distance for each place j in the list, and the least of these. The number b is the binomial coefficient
+-- of the place before. The coefficients t of the Taylor series have the sums e of the sizes, and s is the size of the
+-- slope. The distance for j is the root j of C(m, j) s / l, where l is the least size of (j + 1) t_(j+1). A place where l
+-- is not above 0 gives no distance.
+unfoldable pub Reaches : (m : ℕ) (g s : Float) (t e : List Float) → List ℕ → (b delta out : Float) → Type 0
+Reaches m g s t e [] b delta out = out ≡ delta
+Reaches m g s t e (j ∷ js) b delta out =
+    let b' = b *ᶠ model.of_ℤ (pos (m + 1 - j)) /ᶠ model.of_ℤ (pos j) in
+    let l = least_part g j (get_or t (j + 1) model.nought) (get_or e (j + 1) model.nought) in
+    cond (lt model.nought l)
+      ((d : Float) × IsRoot j (b' *ᶠ s /ᶠ l) d × Reaches m g s t e js b' (least delta (d *ᶠ margin)) out)
+      (Reaches m g s t e js b' delta out)
+
+-- `classify`: the tolerance goes up by (|t| + 2 g e) delta^k for each Taylor coefficient t in the list.
+unfoldable pub widened : (g delta : Float) → List (Float × Float) → (power tol : Float) → Float
+widened g delta [] power tol = tol
+widened g delta (p ∷ rest) power tol =
+    widened g delta rest (power *ᶠ delta) (tol +ᶠ (abs p.0 +ᶠ model.two *ᶠ g *ᶠ p.1) *ᶠ (power *ᶠ delta))
+
+-- `classify`: the tolerance at an extremum x with the value v. It is the error bound of compensated Horner, and then
+-- s delta and the size of each later term of the Taylor series at the distance delta.
+abbrev pub IsReached : (hi lo : List Float) (x v tol : Float) → Type 0
+IsReached hi lo x v tol =
+    let g = model.gamma (length hi) in
+    let t = model.taylor x hi in
+    let e = model.taylor (abs x) (map abs hi) in
+    let s = slope_bound hi lo x in
+    (delta : Float) × Reaches (length hi - 2) g s t e (model.counted_up (length hi - 2) 1) model.one model.infinity delta
+    × (tol ≡ widened g delta (drop 2 (pair_up {C = Float × Float} (λ x y. (x, y)) t e)) delta
+        (model.compensated_bound g v (model.magnitudes x hi).0 +ᶠ s *ᶠ delta))
+
 -- `classify` after the plain test: only an extremum moves. The value is that of compensated Horner at the point, and it
 -- has its sign only if it clears a bound. An extremum moves only by Newton steps on p'. This is the error bound of compensated Horner, except at an extremum: there
 -- it is not below that error bound, for three to five coefficients. When the sum of the sizes overflows, the bound is
--- infinite or a NaN, and the sign is 0.
+-- infinite or a NaN, and the sign is 0. At an extremum, `IsReached` gives the bound.
 abbrev pub IsSettled : (hi lo : List Float) (x : Float) (extremum : Bool) → Sample → Type 0
 IsSettled hi lo x extremum r =
     (extremum ≡ false → r.x ≡ x) × (r.value ≡ (model.compensated r.x hi lo).0)
@@ -233,6 +293,7 @@ IsSettled hi lo x extremum r =
     × (3 ≤ length hi → length hi ≤ 5 → lt tol (model.compensated_bound (model.gamma (length hi)) r.value (model.magnitudes r.x hi).0) ≡ false)
     × (r.sign ≡ cond (lt tol (abs r.value)) (model.sign_of r.value) (pos 0))
     × IsSteered hi lo x r.x
+    × (extremum ≡ true → IsReached hi lo r.x r.value tol)
 
 -- `classify`: a value that clears Horner's bound has its own sign.
 abbrev pub IsClassified : (hi lo : List Float) (x : Float) (extremum : Bool) → Sample → Type 0
@@ -242,10 +303,22 @@ IsClassified hi lo x extremum r =
       (r ≡ record { x = x; sign = model.sign_of value; value = value })
       (IsSettled hi lo x extremum r)
 
--- `classify`: the place y does not pass a limit that x does not pass. A NaN is no limit. An x that is not finite stays.
-abbrev pub StaysWith : (below above x y : Float) → Type 0
-StaysWith below above x y = (T (le below x) → T (le below y)) × (T (le x above) → T (le y above)) × (IsFinite y ⊎ (y ≡ x)) × ((IsFinite x → ⊥) → y ≡ x)
+-- `classify`: the size of the computed slope at x
+abbrev pub steepness : (hi lo : List Float) (x : Float) → Float
+steepness hi lo x = abs (model.pair_sum x (model.slope_terms hi lo)).0
 
--- When x is not below 0, r is not below 0. A NaN is not below 0.
-abbrev pub StaysUp : (x r : Float) → Type 0
-StaysUp x r = lt x model.nought ≡ false → lt r model.nought ≡ false
+-- The computed slope at y is smaller than that at x, or y is x. It can also be a NaN: then the steps end at y.
+abbrev pub IsCalmer : (hi lo : List Float) (x y : Float) → Type 0
+IsCalmer hi lo x y =
+    (y ≡ x) ⊎ ((lt (steepness hi lo y) (steepness hi lo x) ≡ true) ⊎ (is_nan (steepness hi lo y) ≡ true))
+
+-- `classify`: the steps go from x to y, and the slope at y is smaller. The result r is y, or it is one step after y. This step is
+-- at most 2^-51 |r|, and the code does not look at the slope at r.
+abbrev pub IsCalmed : (hi lo : List Float) (x r : Float) → Type 0
+IsCalmed hi lo x r =
+    (y : Float) × IsSteered hi lo x y × IsCalmer hi lo x y
+    × ((r ≡ y) ⊎ ((r ≡ model.steered hi lo y) × (le (abs (r -ᶠ y)) (lit 0x3cc0000000000000 *ᶠ abs r) ≡ true)))
+
+-- `classify`: the place y is finite, or it is x. An x that is not finite stays.
+abbrev pub StaysFinite : (x y : Float) → Type 0
+StaysFinite x y = (IsFinite y ⊎ (y ≡ x)) × ((IsFinite x → ⊥) → y ≡ x)
