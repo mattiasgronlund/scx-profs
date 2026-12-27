@@ -1292,6 +1292,8 @@ ERF = Unit(
         "rt_tables": "proofs/fmath_erf/src/tables.rt",
     },
     functions={
+        ("lib", "erfc"): "erf",
+        ("lib", "erfc_phases"): "erf",
         ("lib", "erf_ratio"): "erf",
         ("lib", "scaled"): "erf",
     },
@@ -1310,8 +1312,9 @@ ERF = Unit(
     },
     fixed={},
     heads={
-        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul, two_prod};"
-        " use tables::{ERF, ERF_TAIL, ERFCX}; type Real = MaybeNan<f64>;",
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, mul, pow2, round_if, round_scaled_if, two_prod}; use fmath_erf_last as accurate;"
+        " use fmath_exp_rare::exp_core; use tables::{ERF, ERF_TAIL, ERFCX}; type Real = MaybeNan<f64>;",
         "rt_tables": "type ErfcxRow = ([(f64, f64); 6], [f64; 17]);",
     },
     taken={("lib", "ERF"): "rt_tables", ("lib", "ERF_TAIL"): "rt_tables", ("lib", "ERFCX"): "rt_tables"},

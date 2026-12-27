@@ -6,12 +6,76 @@
 mod tables;
 
 use core::num::MaybeNan;
-use fmath_dd::{add, mul, two_prod};
+use fmath_dd::{add, mul, pow2, round_if, round_scaled_if, two_prod};
+use fmath_erf_last as accurate;
+use fmath_exp_rare::exp_core;
 use tables::{ERF, ERF_TAIL, ERFCX};
 
 type Real = MaybeNan<f64>;
 
-const ZERO: Real = 0.0;
+const NOTHING: Real = 0.0;
+/// Up to this magnitude `erfc x = 1 - 1.13 x + ...` rounds to 1.
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3c80_0000_0000_0000));
+/// Below this, `erf`'s series; from here on, the exponential.
+const SERIES: Real = 0.5;
+/// Below this, `erfc x = 2 - erfc |x|` rounds to 2.
+const TWO: Real = -6.0;
+/// Above this, `erfc x < 2^-1080`, which rounds to 0. The value is 27.3.
+const ZERO: Real = MaybeNan::new(f64::from_bits(0x403b_4ccc_cccc_cccd));
+
+/// The rounding test's error radii: `2^-70`, `2^-66` and `2^-67`, each at least twice its bound.
+const SERIES_ERR: Real = MaybeNan::new(f64::from_bits(0x3b90_0000_0000_0000));
+const TAIL_ERR: Real = MaybeNan::new(f64::from_bits(0x3bd0_0000_0000_0000));
+const REFLECTED_ERR: Real = MaybeNan::new(f64::from_bits(0x3bc0_0000_0000_0000));
+
+/// `erfc x`: the nearest `f64` of a rational that is within a part in `2^441` of `erfc x`. So it is
+/// the nearest `f64` of `erfc x`, but for a value within a part in `2^441` of a tie. A NaN gives a
+/// NaN, and the infinities give 0 and 2.
+#[total]
+pub fn erfc(x: f64) -> f64
+    ensures { specs.promises.Within441 (specs.promises.erfc_of x) result }
+{
+    match erfc_phases(Real::new(x)) {
+        Some(r) => f64::from_bits(r.to_bits()),
+        None => accurate::erfc(x),
+    }
+}
+
+/// [`erfc`], the nearest `f64`, or `None` where it needs the multi-precision phase.
+#[total]
+#[inline]
+fn erfc_phases(x: Real) -> Option<Real>
+    ensures { specs.promises.Settled (specs.promises.IsErfcArgument x) (specs.promises.erfc_of x) result }
+{
+    if x.is_nan() {
+        return Some(MaybeNan::new(f64::NAN));
+    }
+    if x > ZERO {
+        return Some(0.0);
+    }
+    if x < TWO {
+        return Some(2.0);
+    }
+    let a = x.abs();
+    if a <= TINY {
+        return Some(1.0);
+    }
+    if a < SERIES {
+        let (h, l) = mul(erf_ratio(a), (-x, 0.0));
+        let (h, l) = add((1.0, 0.0), (h, l));
+        return round_if(h, l, SERIES_ERR);
+    }
+    let (p, e) = two_prod(a, a);
+    let (gauss, m) = exp_core(-p, -e);
+    let (h, l) = mul(gauss, scaled(a));
+    if x > 0.0 {
+        return round_scaled_if(h, l, TAIL_ERR, m);
+    }
+    // a <= 6, so e^(-a^2) > 2^-52.
+    let s = pow2(m);
+    let (h, l) = add((2.0, 0.0), (-h * s, -l * s));
+    round_if(h, l, REFLECTED_ERR)
+}
 
 /// `erf(a) / a` for `0 < a <= 1/2`: the terms to `a^8` in double-double, those to `a^28` in
 /// doubles.
@@ -20,14 +84,14 @@ fn erf_ratio(a: Real) -> (Real, Real)
     ensures { result ≡ specs.model.erf_ratio a }
 {
     let t = two_prod(a, a);
-    let mut tail = ZERO;
+    let mut tail = NOTHING;
     let mut k = ERF_TAIL.len();
     while k > 0 {
         k -= 1;
         let c = ERF_TAIL[k];
         tail = Real::new(c) + t.0 * tail;
     }
-    let mut s = (tail, ZERO);
+    let mut s = (tail, NOTHING);
     let mut k = ERF.len();
     while k > 0 {
         k -= 1;
@@ -49,21 +113,21 @@ fn scaled(a: Real) -> (Real, Real)
     let h = a - c;
     // 1/2 is quarter 0: its biased exponent is 1022.
     let Some((lead, tail)) = ERFCX.get((quarter as usize).wrapping_sub(4 * 1022)) else {
-        return (MaybeNan::new(f64::NAN), ZERO);
+        return (MaybeNan::new(f64::NAN), NOTHING);
     };
-    let mut low = ZERO;
+    let mut low = NOTHING;
     let mut k = tail.len();
     while k > 0 {
         k -= 1;
         let g = tail[k];
         low = Real::new(g) + h * low;
     }
-    let mut s = (low, ZERO);
+    let mut s = (low, NOTHING);
     let mut k = lead.len();
     while k > 0 {
         k -= 1;
         let (g, d) = lead[k];
-        s = add((Real::new(g), Real::new(d)), mul(s, (h, ZERO)));
+        s = add((Real::new(g), Real::new(d)), mul(s, (h, NOTHING)));
     }
     s
 }
