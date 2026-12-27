@@ -28,14 +28,17 @@ UNIT = Unit(
         " f64::from_bits(x.to_bits())).to_bits(),)) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ FloatTests, Point2, UnitVec2,'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ EFF_ZERO_SQ, FloatTests, Point2, UnitVec2,'
         " Vec2 }; type Real = MaybeNan<f64>; impl Rigid2 {} impl Similarity2 {}",
     },
     structs={("lib", "Rigid2"): "motion2", ("lib", "Similarity2"): "motion2"},
     unlike={("lib", "const Rigid2::IDENTITY"): ("motion2", "`NOUGHT`, which is `Vec2::new(0.0, 0.0)`, stands for `Vec2::ZERO`")},
     impls={("lib", "<Similarity2 as From<Rigid2>>"): ("motion2", ())},
-    left_out={"motion2": ("fn Rigid2::onto",)},
     different={
+        ("lib", "Rigid2::onto"): (
+            "motion2",
+            "`normalized` of the trait `PlaneVec` gives a `Vec2`, thus `f.dot(t)` stands for `f.dot(*t)`: only `//vectors` can make a `UnitVec2`",
+        ),
         ("lib", "Rigid2::point"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
         ("lib", "Rigid2::then"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
         ("lib", "Rigid2::shifted"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
@@ -54,5 +57,8 @@ UNIT = Unit(
         ("lib", "impl for <Point2 as PlanePoint>"): "it has the function of `Point2` that `//vectors` does not have",
     },
     complete=("motion2",),
-    not_proved=("`Rigid2::onto`: it has no copy in Rattle (`fmath_unit` proves `fmath::unit2`, which it calls)",),
+    not_proved=(
+        "`Rigid2::onto`: that `point` puts `from` exactly on `to` is false for doubles. The contract gives the limit 2^-52 times the"
+        " sum of the sizes of the shift and of `to`, in each coordinate",
+    ),
 )

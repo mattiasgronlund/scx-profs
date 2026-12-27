@@ -26,6 +26,12 @@ UNIT = Unit(
         ("lib", "NumError::call"): "error",
         ("lib", "NumError::kind"): "error",
         ("lib", "NumError::name"): "error",
+        ("lib", "NumError::operation"): "error",
+        ("lib", "NumError::failure"): "error",
+        ("lib", "NumError::limit"): "error",
+        ("lib", "NumError::cause"): "error",
+        ("limits_rt", "exceeds_coordinate_bound"): "limits",
+        ("limits_rt", "try_reserve_total"): "limits",
         ("limits_rt", "fits"): "limits",
         ("limits_rt", "try_filled"): "limits",
         ("solve_rt", "StepControlFailure::reason"): "solve",
@@ -41,7 +47,7 @@ UNIT = Unit(
         ("solve_rt", "SolveFailure"): ("PartialEq",),
         ("solve_rt", "SolveError"): ("PartialEq",),
     },
-    consts={("limits_rt", "MAX_ALLOC_BYTES"): "limits"},
+    consts={("limits_rt", "MAX_ALLOC_BYTES"): "limits", ("limits_rt", "MAX_COORDINATE_MAGNITUDE"): "limits"},
     types={("lib", "Result"): "error"},
     imports={
         "error": {"fmt": "core"},
@@ -52,7 +58,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; mod limits; mod solve;'
         " type Real = MaybeNan<f64>;"
         " impl ErrorKind {} impl NumFailure {} impl Limit {} impl Invalid {} impl NumError {}",
-        "limits_rt": "",
+        "limits_rt": "use core::num::MaybeNan; type Real = MaybeNan<f64>;",
         "solve_rt": "use core::num::MaybeNan; use crate::{ErrorKind, NumError}; type Real = MaybeNan<f64>;"
         " impl StepControlFailure {} impl SolveFailure {} impl<E: EvalError> SolveError<E> {}",
     },
@@ -71,16 +77,18 @@ UNIT = Unit(
             "<NumError as fmt::Display>",
             "<NumError as std::error::Error>",
             "<Chain<'_> as fmt::Display>",
-            *(f"fn NumError::{n}" for n in ("cause", "failure", "limit", "operation")),
             "fn chain",
             "struct Chain",
         ),
-        "limits": ("fn exceeds_coordinate_bound", "fn try_reserve_total"),
         "solve": (
             "<SolveFailure as fmt::Display>",
             "<SolveError<E> as fmt::Display>",
             "<SolveError<E> as std::error::Error>",
         ),
     },
+    not_proved=(
+        "`<NumError as Error>::source`, `chain` and `Chain`: they are for the texts for people, which have no copy here. The trait"
+        " `Error` of the library needs these texts, and its `source` promises nothing. `NumError::cause` has the promise.",
+    ),
     complete=("error", "limits", "solve"),
 )
