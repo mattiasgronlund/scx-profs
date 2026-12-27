@@ -1,0 +1,246 @@
+-- The neighbours of a double inside `[0, 1]`. The first part, up to `below_top`, is that of
+-- `interval/proofs/OutwardOrder.antt` and `interval/proofs/OutwardNext.antt`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use native.Nat as Nat
+from Rattle.bernstein.specs.Pascal use nought, one
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp, rank
+from RattleFloats.Ieee use Float, binary64, eq, fin, fits, inf, is_sign_negative, lt, nan, neg, of_fields, to_bits, with_sign
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue, val-zero
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T, pow_mono, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, signed, val
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌+ℤ◌
+from RattleSep.Proofs.Ieee.Class use is_sign_negative-with_sign
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Fields use fields_of, to_bits-of_fields
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use 𝟘, ◌//◌
+from reals.Rational.RatLaws use //_nonneg, ≤_antisymm
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The fields of a pattern
+
+-- The number of least steps in the size, from the field of the exponent and the digits
+abbrev pub steps_of : (e t : ℕ) → ℕ
+steps_of zero t = t * 2 ^ 0
+steps_of (suc k) t = (2 ^ 52 + t) * 2 ^ k
+
+abbrev pub place : (e t : ℕ) → ℕ
+place e t = e * 2 ^ 52 + t
+
+under_next : (t k : ℕ) → t < 2 ^ 52 → (2 ^ 52 + t) * 2 ^ k < 2 ^ 52 * 2 ^ suc k
+under_next t k short =
+    let more : (2 ^ 52 + t) * 2 ^ k < (2 ^ 52 * 2) * 2 ^ k = Nat.mul-lt-mul_of_pos_right omega (pow_pos k) in
+    omega only (more, Nat.pow-suc 2 k)
+
+lead_most : (u k : ℕ) → 2 ^ 52 * 2 ^ k ≤ (2 ^ 52 + u) * 2 ^ k
+lead_most u k = Nat.mul-le-mul_right (2 ^ k) omega
+
+-- A higher place has a larger size.
+steps_up : (e t d u : ℕ) → t < 2 ^ 52 → u < 2 ^ 52 → place e t < place d u → steps_of e t < steps_of d u
+steps_up zero t zero u _ _ order = omega
+steps_up zero t (suc k) u short _ _ =
+    let one : 0 < 2 ^ k = pow_pos k in
+    let least : 2 ^ 52 * 1 ≤ 2 ^ 52 * 2 ^ k = Nat.mul-le-mul_left (2 ^ 52) one in
+    omega only (least, lead_most u k, short)
+steps_up (suc j) t zero u _ short order = absurd omega
+steps_up (suc j) t (suc k) u short low order =
+    let cases : ((j ≡ k) × (t < u)) ⊎ (suc j ≤ k) = omega in
+    elim cases [
+      | inl (same, less) ↦ rw same (Nat.mul-lt-mul_of_pos_right omega (pow_pos k))
+      | inr below ↦
+          let up : 2 ^ 52 * 2 ^ suc j ≤ 2 ^ 52 * 2 ^ k = Nat.mul-le-mul_left (2 ^ 52) (pow_mono below) in
+          omega only (under_next t j short, up, lead_most u k)
+    ]
+
+sign_of_fields : (s : Bool) (e t : ℕ) → is_sign_negative (of_fields binary64 s e t) ≡ s
+sign_of_fields s e t =
+    let same : with_sign s (of_fields binary64 s e t) ≡ of_fields binary64 s e t = grind_qf only in
+    subst (λ x. is_sign_negative x ≡ s) same (is_sign_negative-with_sign s (of_fields binary64 s e t))
+
+low_part : (s : Bool) (e t : ℕ) → e ≤ 2047 → t < 2 ^ 52 → (cond s (2 ^ 63) 0 + (e * 2 ^ 52 + t)) % 2 ^ 63 ≡ place e t
+low_part false e t few short = omega
+low_part true e t few short = omega
+
+abbrev pub spot : Bool → ℕ → ℤ
+spot s n = cond s (negsuc n) (pos n)
+
+-- What the three fields say about a double, also about one that is not finite
+pub record Read (x : Float) : Type 0 where
+  pub negative : Bool
+  pub exponent : ℕ
+  pub digits : ℕ
+  pub few : exponent ≤ 2047
+  pub short : digits < 2 ^ 52
+  pub ranked : rank binary64 x ≡ spot negative (place exponent digits)
+  pub value : exponent < 2047 → HasVal x (signed negative (steps_of exponent digits // (2 ^ 1074)))
+  pub full : exponent ≡ 2047 → ¬ IsFinite x
+
+field_value : (s : Bool) (e t : ℕ) → e < 2047 → HasValue (of_fields binary64 s e t) s (steps_of e t) (2 ^ 1074)
+field_value s zero t _ = odd_sign 53 s t 0 1074
+field_value s (suc k) t under =
+    let is = odd_sign 53 s (2 ^ 52 + t) k 1074 in grind_qf only (is, under)
+
+special : (s : Bool) (e t : ℕ) → e ≡ 2047 → ¬ IsFinite (of_fields binary64 s e t)
+special s e t is =
+    subst (λ n. ¬ IsFinite (of_fields binary64 s n t)) (sym is) (ends t)
+  where
+    ends : (t : ℕ) → ¬ IsFinite (of_fields binary64 s 2047 t)
+    ends zero never = never
+    ends (suc t) never = grind_qf
+
+pub read : (x : Float) → T (fits binary64 x) → Read x
+read x held =
+    let (s, e, t, within, is) = fields_of binary64 x held in
+    let bits : to_bits binary64 x ≡ cond s (2 ^ 63) 0 + (e * 2 ^ 52 + t) =
+      ap (to_bits binary64) (sym is) ∙ to_bits-of_fields binary64 s e t within in
+    let size : to_bits binary64 x % 2 ^ 63 ≡ place e t = ap (λ n. n % 2 ^ 63) bits ∙ low_part s e t within.0 within.1 in
+    let sign : is_sign_negative x ≡ s = ap is_sign_negative (sym is) ∙ sign_of_fields s e t in
+    record {
+      negative = s;
+      exponent = e;
+      digits = t;
+      few = within.0;
+      short = within.1;
+      ranked = λ i. cond (sign i) (negsuc (size i)) (pos (size i));
+      value = λ under.
+        subst (λ y. HasVal y (signed s (steps_of e t // (2 ^ 1074)))) is
+          (HasVal-of_HasValue _ s _ _ (pow_pos 1074) (field_value s e t under));
+      full = λ top. subst (λ y. ¬ IsFinite y) is (special s e t top);
+    }
+
+-- ---- The order
+
+pub size_up : (e t d u : ℕ) → t < 2 ^ 52 → u < 2 ^ 52
+    → place e t < place d u → Q.◌<◌ (steps_of e t // (2 ^ 1074)) (steps_of d u // (2 ^ 1074))
+size_up e t d u short low order back =
+    let one = pow_pos 1074 in
+    let less = steps_up e t d u short low order in
+    let turned = (//_le_iff (steps_of d u) (2 ^ 1074) (steps_of e t) (2 ^ 1074) one one).0 back in
+    Nat.not-le_of_lt (Nat.mul-lt-mul_of_pos_right less one) turned
+
+-- The size, and the number with its sign
+abbrev pub worth : (s : Bool) (e t : ℕ) → Q.ℚ
+worth s e t = signed s (steps_of e t // (2 ^ 1074))
+
+-- One place up: away from zero on the high side, towards zero on the low side, and from -0 to +0.
+abbrev pub Steps : (s r : Bool) (p m : ℕ) → Type 0
+Steps false false p m = m ≡ suc p
+Steps true true p m = p ≡ suc m
+Steps true false p m = (p ≡ 0) × (m ≡ 0)
+Steps false true p m = ⊥
+
+pub one_up : (s r : Bool) (p m : ℕ) → spot r m ≡ spot s p +ℤ pos 1 → Steps s r p m
+one_up false false p m is = grind_qf
+one_up true true p m is = grind_qf
+one_up true false p m is = grind_qf
+one_up false true p m is = grind_qf
+
+one_worth : (s r : Bool) (e t d u : ℕ) → t < 2 ^ 52 → u < 2 ^ 52
+    → spot r (place d u) ≡ spot s (place e t) +ℤ pos 1
+    → (s ≡ true → ¬ (worth s e t ≡ 𝟘))
+    → Q.◌<◌ (worth s e t) (worth r d u)
+one_worth false false e t d u short low step _ =
+    size_up e t d u short low (omega only (one_up false false (place e t) (place d u) step))
+one_worth true true e t d u short low step _ =
+    lin (size_up d u e t low short (omega only (one_up true true (place e t) (place d u) step))) (reify atom)
+      unfold follows in tt
+one_worth true false e t d u _ _ _ some =
+    λ back. some refl (≤_antisymm _ _ (lin (//_nonneg (steps_of e t) (2 ^ 1074)) (reify atom) unfold follows in tt)
+      (lin (back & //_nonneg (steps_of d u) (2 ^ 1074)) (reify atom) unfold follows in tt))
+one_worth false true e t d u _ _ step _ = absurd (one_up false true (place e t) (place d u) step)
+
+below_top : (x : Float) (a : Read x) → IsFinite x → a.exponent < 2047
+below_top x a X =
+    let cases : (a.exponent ≡ 2047) ⊎ (a.exponent < 2047) = omega only a.few in
+    elim cases [ | inl top ↦ absurd (a.full top X) | inr under ↦ under ]
+
+-- ---- The neighbours
+
+not_highest : (x : Float) → Good x → ¬ (rank binary64 (inf false) +ℤ pos 1 ≡ rank binary64 x)
+not_highest x X step =
+    let a = read x X.1 in
+    let under = below_top x a X.0 in
+    high a.negative a.exponent a.digits under a.short (step ∙ a.ranked)
+  where
+    high : (r : Bool) (e t : ℕ) → e < 2047 → t < 2 ^ 52 → ¬ (rank binary64 (inf false) +ℤ pos 1 ≡ spot r (place e t))
+    high false e t under short is =
+        let one : 2047 * 2 ^ 52 + 1 ≡ place e t = grind_qf only is in omega only (one, under, short)
+    high true e t under short is = grind_qf only is
+
+not_lowest : (x : Float) → Good x → ¬ (rank binary64 (inf true) ≡ rank binary64 x +ℤ pos 1)
+not_lowest x X step =
+    let a = read x X.1 in
+    let under = below_top x a X.0 in
+    low a.negative a.exponent a.digits under a.short (step ∙ ap (λ i. i +ℤ pos 1) a.ranked)
+  where
+    low : (r : Bool) (e t : ℕ) → e < 2047 → t < 2 ^ 52 → ¬ (rank binary64 (inf true) ≡ spot r (place e t) +ℤ pos 1)
+    low true e t under short is =
+        let one = one_up true true (place e t) (2047 * 2 ^ 52) is in omega only (one, under, short)
+    low false e t under short is = one_up false true (place e t) (2047 * 2 ^ 52) is
+
+step_over : (x n : Float) → Good x → Good n → rank binary64 n ≡ rank binary64 x +ℤ pos 1 → ¬ (val x ≡ 𝟘) → Q.◌<◌ (val x) (val n)
+step_over x n X N step some =
+    let a = read x X.1 in
+    let b = read n N.1 in
+    let x_is = (a.value (below_top x a X.0)).1 in
+    let n_is = (b.value (below_top n b N.0)).1 in
+    subst₂ Q.◌<◌ (sym x_is) (sym n_is)
+      (one_worth _ _ _ _ _ _ a.short b.short (sym b.ranked ∙ step ∙ ap (λ i. i +ℤ pos 1) a.ranked) λ _ none. some (x_is ∙ none))
+
+pub nought_is : val nought ≡ 𝟘
+nought_is = val-zero false (pos 0)
+
+above : (n : Float) → IsFinite n → lt nought n ≡ true → Q.◌<◌ 𝟘 (val n)
+above n fn is = subst (λ z. Q.◌<◌ z (val n)) nought_is ((lt_iff nought n tt fn).0 (subst T (sym is) tt))
+
+-- A neighbour below that is above 0
+pub down_inside : (x n : Float) → Good x → T (fits binary64 n) → IsNextDown binary64 x n → lt nought n ≡ true
+    → IsFinite n × Q.◌<◌ (val n) (val x)
+unfolding fits
+down_inside (fin s m e) n X held next some = by_zero (eq (fin s m e) nought) refl next
+  where
+    by_step : (y : Float) → Good y → val y ≡ val (fin s m e) → (n : Float) → T (fits binary64 n) → lt nought n ≡ true
+        → rank binary64 n +ℤ pos 1 ≡ rank binary64 y → IsFinite n × Q.◌<◌ (val n) (val (fin s m e))
+    by_step y Y same (fin r k d) held some step =
+        let up = above (fin r k d) tt some in
+        (tt, subst (Q.◌<◌ (val (fin r k d))) same
+          (step_over (fin r k d) y (tt, held) Y (sym step) λ is. lin (up & is) (reify atom) unfold follows in tt))
+    by_step y Y same (inf false) held some step = absurd (not_highest y Y step)
+    by_step y Y same (inf true) held some step = grind_qf only some
+    by_step y Y same (nan _ _ _) held some step = grind_qf only some
+
+    by_zero : (t : Bool) → eq (fin s m e) nought ≡ t → rank binary64 n +ℤ pos 1 ≡ rank binary64 (cond t (neg nought) (fin s m e))
+        → IsFinite n × Q.◌<◌ (val n) (val (fin s m e))
+    by_zero false _ step = by_step (fin s m e) X refl n held some step
+    by_zero true is step =
+        by_step (neg nought) (tt, tt) (val-zero true (pos 0) ∙ sym ((eq_iff (fin s m e) nought tt tt).0 (subst T (sym is) tt) ∙ nought_is)) n held some step
+down_inside (inf _) _ X _ _ _ = absurd X.0
+down_inside (nan _ _ _) _ X _ _ _ = absurd X.0
+
+-- A neighbour above that is below 1
+pub up_inside : (x n : Float) → Good x → T (fits binary64 n) → IsNextUp binary64 x n → Q.◌<◌ 𝟘 (val x) → lt n one ≡ true
+    → IsFinite n × Q.◌<◌ (val x) (val n)
+up_inside (fin s m e) n X held next up some = by_zero (eq (fin s m e) nought) refl next
+  where
+    by_step : (n : Float) → T (fits binary64 n) → lt n one ≡ true
+        → rank binary64 n ≡ rank binary64 (fin s m e) +ℤ pos 1 → IsFinite n × Q.◌<◌ (val (fin s m e)) (val n)
+    by_step (fin r k d) held some step =
+        (tt, step_over (fin s m e) (fin r k d) X (tt, held) step λ is. lin (up & is) (reify atom) unfold follows in tt)
+    by_step (inf true) held some step = absurd (not_lowest (fin s m e) X step)
+    by_step (inf false) held some step = grind_qf only some
+    by_step (nan _ _ _) held some step = grind_qf only some
+
+    by_zero : (t : Bool) → eq (fin s m e) nought ≡ t → rank binary64 n ≡ rank binary64 (cond t nought (fin s m e)) +ℤ pos 1
+        → IsFinite n × Q.◌<◌ (val (fin s m e)) (val n)
+    by_zero false _ step = by_step n held some step
+    by_zero true is _ =
+        let none = (eq_iff (fin s m e) nought tt tt).0 (subst T (sym is) tt) ∙ nought_is in
+        absurd (lin (up & none) (reify atom) unfold follows in tt)
+up_inside (inf _) _ X _ _ _ _ = absurd X.0
+up_inside (nan _ _ _) _ X _ _ _ _ = absurd X.0
