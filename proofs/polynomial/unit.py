@@ -136,7 +136,7 @@ UNIT = Unit(
         " in size, and the root is `IsRoomy` (for the balanced coefficients, this is true from 2^-75 to 2^75 in size)."
         " `IsAssured` names one exception: a sample at an extremum with the sign 0 is a root, and `IsNear` gives an other limit for |p| there."
         " Open: this exception, the searches with no `finish`, and one clause for the coefficients of the caller"
-        " (`IsCarried` gives the factor between the two polynomials, and `IsStretching` gives the factor between the two roots)",
+        " (`IsCarried` gives the factor between the two polynomials when no coefficient loses a bit, and `IsStretching` gives the factor between the two roots)",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
         " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
     ),
