@@ -14,9 +14,11 @@ SCX does not contain or build these proofs. It can name a revision of this repos
 
 ## What is proved
 
-All functions of `fmath` except `erfc` and `ln_gamma`, from the first test to the last phase:
+All functions of `fmath` except `erfc`, from the first test to the last phase:
 
 - `cbrt` and `hypot` return the double nearest to the true value.
+- `ln_gamma` returns the double nearest to the true value `y`, or the rounding of a number within `2^-467 (1 + |y|)`
+  of `y`. This limit is absolute where `y` is near 0. The proof does not say that such a result is the nearest double.
 - The other functions return the rounding of a number within a part in `2^465` of the true value. This is the nearest
   double, unless the true value is that near the middle between two doubles.
 
@@ -25,7 +27,7 @@ These promises also hold on wasm32, which has no fused multiply-add. The proofs 
 ## What is not proved
 
 - The rules of `compare.py`, which connect the Rust text to the proved text.
-- `erfc` and `ln_gamma`.
+- `erfc`.
 
 [`proofs/README.md`](proofs/README.md#what-the-proofs-do-not-cover) has the full list.
 
@@ -90,6 +92,7 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    | `exp`, `exp2`, `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1`, `asinh`, `acosh`, `atanh` (needs `slow-log`) | `slow-exp` | `slow-1` |
    | `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd`, `sincosd` | `slow-trig` | `slow-1` |
    | `atan`, `atan2`, `asin`, `acos` | `slow-inverse` | `slow-1` |
+   | `ln_gamma`, with its fast path (needs `slow-last` and `slow-log`) | `gamma` | `gamma-1` |
 
    From the tag `slow-2`, the proofs also cover the products without a fused multiply-add, for wasm32. The Rust text of
    `fmath` is the same in the two tags. In `eft.rs`, `two_prod_err` now has the text of SCX for the targets without an

@@ -807,19 +807,16 @@ DD = Unit(
     },
     imports={"dd": {"fast_two_sum": "crate::eft", "two_prod": "crate::eft", "two_sum": "crate::eft"}},
     fixed={
-        ("dd", "cold"): "fn cold(accurate: impl FnOnce() -> f64) -> f64 { accurate() }",
         ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
         " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
-        ("dd", "round_ball_or"): "fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64)"
-        " -> f64 { match round_ball(hi, lo, err) { Some(v) => v, None => cold(accurate), } }",
         ("dd", "round_scaled_or"): "fn round_scaled_or( hi: f64, lo: f64, r: f64, k: i32,"
         " accurate: impl FnOnce() -> f64, ) -> f64"
         " { match round_scaled_if(hi, lo, r, k) { Some(v) => v, None => accurate(), } }",
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "of `round_or`, `round_ball_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
-        " are about `round_if`, `round_ball` and `round_scaled_if`, which these three call)",
+        "of `round_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
+        " are about `round_if` and `round_scaled_if`, which these two call)",
     ),
 )
 
@@ -1252,7 +1249,6 @@ GAMMA = Unit(
         "gamma": {
             "accurate": "super",
             "self": "super::dd",
-            "round_ball_or": "super::dd",
             "round_if": "super::dd",
             "round_scaled_if": "super::dd",
             "LN_1P_ERR": "super::log",
@@ -1271,7 +1267,7 @@ GAMMA = Unit(
 
 GAMMA_LAST = Unit(
     name="gamma_last",
-    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
+    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs", "big": f"{FMATH}/big.rs"},
     rattle={"lib": "proofs/fmath_gamma_last/src/lib.rt"},
     functions={
         ("lib", "ln_gamma"): "accurate",
@@ -1507,6 +1503,8 @@ GAMMA_NEAR = Unit(
         "rt_tables": "proofs/fmath_gamma_near/src/tables.rt",
     },
     functions={
+        ("lib", "ln_gamma"): "gamma",
+        ("lib", "stirling"): "gamma",
         ("lib", "series"): "gamma",
         ("lib", "with_term"): "gamma",
         ("lib", "near_2"): "gamma",
@@ -1530,7 +1528,6 @@ GAMMA_NEAR = Unit(
     known={
         "gamma": {
             "accurate": "super",
-            "round_ball_or": "super::dd",
             "round_if": "super::dd",
             "round_scaled_if": "super::dd",
             "HALF_LN_2PI_LESS_HALF": "super::tables",
@@ -1543,14 +1540,13 @@ GAMMA_NEAR = Unit(
         " { (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low))) }",
     },
     heads={
-        "lib": "mod tables; mod whole; use core::num::MaybeNan; use fmath_dd::{add, mul};"
+        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul, round_ball}; use fmath_gamma::stirling_phase; use fmath_gamma_last as accurate;"
         " use fmath_log_rare::{ln_1p_dd, ln_dd, ln_radius}; use tables::{LN_GAMMA_2, LN_GAMMA_2_TAIL};"
         " type Real = MaybeNan<f64>;",
         "rt_tables": "",
     },
     tables=("LN_GAMMA_2", "LN_GAMMA_2_TAIL"),
     table_files=("tables", "rt_tables"),
-    not_proved=("`ln_gamma` and `stirling`: `fmath_gamma_near/src/whole.rt` has a copy with a proof, where the last phase is an argument",),
 )
 
 UNITS = (
@@ -1647,4 +1643,6 @@ PARTS = {
     "slow-exp": (EXP, EXP_RARE, LOG_RARE),
     "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
     "slow-inverse": (ANGLE, ANGLE_RARE),
+    # `ln_gamma` with all of its phases. `dd.rs` is there because it loses `round_ball_or`.
+    "gamma": (GAMMA, GAMMA_LAST, GAMMA_NEAR, DD),
 }

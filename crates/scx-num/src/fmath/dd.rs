@@ -266,22 +266,6 @@ fn round_ball_far(hi: f64, lo: f64, err: f64) -> Option<f64> {
     round_ball(hi, lo, err)
 }
 
-/// [`round_ball`], else `accurate()`, for an error stated absolutely (`err` at least twice
-/// the bound).
-#[inline]
-pub(super) fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64) -> f64 {
-    match round_ball(hi, lo, err) {
-        Some(v) => v,
-        None => cold(accurate),
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn cold(accurate: impl FnOnce() -> f64) -> f64 {
-    accurate()
-}
-
 /// [`round_or`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
 /// overflows (the test is on the unscaled pair; [`round_ball_scaled`] then rounds the
 /// ends as scaled reals).

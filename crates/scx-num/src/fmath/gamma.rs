@@ -9,7 +9,7 @@
 //! (some hundred times slower).
 
 use super::accurate;
-use super::dd::{self, at, round_ball_or, round_if, round_scaled_if};
+use super::dd::{self, at, round_if, round_scaled_if};
 use super::log::{LN_1P_ERR, ln_1p_dd, ln_dd, ln_radius};
 use super::tables::{HALF_LN_2PI_LESS_HALF, LN_GAMMA_2, LN_GAMMA_2_TAIL};
 use crate::eft::two_sum;
@@ -74,7 +74,10 @@ pub(super) fn ln_gamma(x: f64) -> f64 {
     }
     if x > -0.5 {
         let (h, l, err) = below_16(x);
-        return round_ball_or(h, l, err, || accurate::ln_gamma(x));
+        return match dd::round_ball(h, l, err) {
+            Some(v) => v,
+            None => accurate::ln_gamma(x),
+        };
     }
     accurate::ln_gamma(x)
 }

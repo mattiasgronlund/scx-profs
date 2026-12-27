@@ -11,6 +11,12 @@ proofs are for the full path of the Rust code, from the first test to the last p
 - The other functions have the promise `Within465` of `fmath_shared/specs/Complete.antt`: the result is the rounding
   of a rational within a part in `2^465` of the true value, because the last phase stops at 512 bits. Thus it is the
   nearest double, but for a value that is so near a tie. A NaN, an infinity or a zero with a sign is exact.
+- `ln_gamma` has the promise `RoundsAbsolute 467` of `fmath_gamma_last/specs/Rounded.antt`: the result is the double
+  nearest to the true value `y`, or the rounding of a rational within `2^-467 (1 + |y|)` of `y`. The second case is only
+  for a value that both rounding tests of the last phase refuse. The limit is absolute, because `y` is 0 at 1, at 2 and
+  between the poles below -2. No lower limit of `|y|` next to these zeros is proved, so the promise does not say how
+  many places are correct there in the second case. The result is `+inf` at 0, at the negative integers and at the two
+  infinities, and `+0` at 1 and at 2.
 - `exp2` of each whole number has no such limit. A power that is a double is exact in `powf` and `powi`. For a power
   that is a midpoint of two doubles, only the last phase has the promise "ties to even"
   (`fmath_power_last/specs/Promises.antt`). The contracts of `powf` and `powi` do not repeat it.
@@ -40,6 +46,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `powf` | `fmath_power/` | all: the fast path, with those of `ln` and `exp`, and the rare path of `fmath_power_rare/` |
 | `powi` | `fmath_powi/` | all: the fast path, and the rare path of `fmath_power_rare/` |
 | `sind`, `cosd`, `sincosd` | `fmath_trig/` | all of the three: the fast paths, with the table of `sin`, and the rare paths of `fmath_degrees_rare/` |
+| `ln_gamma` | `fmath_gamma_near/` | all: the phase below 16, the Stirling phase of `fmath_gamma/`, and the last phase of `fmath_gamma_last/`, which has the reflection for each `x` from -1/2 down |
 | none (the rare paths of `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`: `sinh_rare`, `sinh_dd` and so on) | `fmath_exp_rare/` | all of the second phase, with all special values: a value that it gives is the nearest double. Without a value, the argument is in the domain of the last phase of `fmath_exp_last/`, which `sinh_rare` and so on call. Of `powf`, the bound of `exp_core` |
 | none (the double-double helpers of `fmath/dd.rs`) | `fmath_dd/` | an error bound for each operation; the rounding tests accept only the nearest double; one rounding in the scaled functions |
 
@@ -66,7 +73,11 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_power_last/` | the last phase of `powf` and `powi` in `fmath/accurate.rs`: the result is the rounding of a number within a part in `2^465` of the power of the size of `x`. If the power is a double or a midpoint of two doubles, the check for exact powers finds it, and the result is the nearest double. `specs/Ties.antt` proves that the check covers each double and each midpoint |
 | `fmath_degrees_rare/` | `fmath/degrees.rs`, the rare paths of `sind`, `cosd` and `sincosd` with all phases: the reduction is exact, and a result that is not exact is the rounding of a number within a part in `2^465` of the true value |
 | `fmath_power_rare/` | the rare paths of `powf` and `powi` in `fmath/pow.rs`: the special values, the sign, and the double-double phases, where each value that a phase gives is the nearest double. If a phase gives no value, `fmath_power_last` has the last phase. `fmath_power` and `fmath_powi` call it |
-| `fmath_gamma_near/` | `ln_gamma` of `fmath/gamma.rs`: all special values, and `below_16`, the double-double phase below 16. Each value of that phase is the nearest double. In `src/whole.rt`, the last phase is an argument of `ln_gamma_by`. The proof there has the contract of the last phase as a hypothesis, so `compare.py` does not read this file |
+| `fmath_gamma_near/` | `ln_gamma` of `fmath/gamma.rs`: all special values, and `below_16`, the double-double phase below 16. Each value of that phase is the nearest double |
+| `fmath_gamma/` | the double-double phase of `ln_gamma` from 16 on, `stirling_phase` of `fmath/gamma.rs`: each value that it gives is the nearest double. `specs/Gamma.antt` has the definition of `ln_gamma` by the limit of Gauss, and `specs/Everywhere.antt` has the function for each double |
+| `fmath_gamma_last/` | the last phase of `ln_gamma` in `fmath/accurate.rs`. `specs/LastPhase.antt` has its promise |
+| `fmath_gamma_series/` | the mathematics of `ln_gamma` near 2 and below 0: its Taylor series, and the reflection formula. It has no code |
+| `fmath_analysis/` | real analysis for `ln_gamma` and `erfc`: Stirling's formula, the product of the sine, and the error function. It has no code |
 | `fmath_*/src/` | the copy of the code |
 | `fmath_*/specs/` | what each function promises |
 | `fmath_*/proofs/` | the proofs; `Lib.antt` lists them |
@@ -98,14 +109,14 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in `round_or`, `round_ball_or` and `round_scaled_or`. The proofs are about the tests that
-  these three call.
+- **The closure call** in `round_or` and `round_scaled_or`. The proofs are about the tests that these two call.
 - **`sin_cos_terms` and `unit2`.** `fmath_trig_last` proves the terms that `sin_cos_terms` returns, but not
   that function. `unit2` has no copy in Rattle.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.
-- **`erfc` and `ln_gamma`.** They have no copy in Rattle.
+- **`erfc`.** It has no copy in Rattle.
+- **How near to 0 `ln_gamma` is** for the doubles next to its zeros. A test in SCX finds the least size, `5.6e-17`.
 
 Tests cover these parts.
 
