@@ -81,7 +81,9 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Scoped` calls an item a second time if `n` + the number of workers is more than 2^64. This has no practical effect.
 - `Triangle::on_face` and `crossing_x`: the promises are for finite inputs only.
 - `Extent1d` has no invariant in its type: a caller must carry the fact that it is valid.
-- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has the repair.
+- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has a repair of the main cause.
+  The review of SCX PR #880 found that a few aimed quartics still break the contract with this repair: 8 of 200 million near a triple or a quadruple
+  critical point. The next version of SCX has a further repair.
 - `solve_linear_system` can give infinities for a matrix that is regular.
 - `solve4` and `inverse4` can give a finite result that is wrong when an entry is above 2^1021: the elimination overflows, and the result is an `Ok`.
 - `elevate` stopped the program for very large degrees. The branch `algo-proofs` of SCX has the repair.
