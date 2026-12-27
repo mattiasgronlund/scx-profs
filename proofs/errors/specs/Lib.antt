@@ -1,0 +1,75 @@
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from Rattle.errors.types use ErrorKind, NumError, NumFailure, Invalid, solve-SolveError, solve-SolveFailure
+from Rattle.core.specs.Traits.Clone use Appends, Relation, or_itself
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from native.List use length, replicate
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, []
+from std.Path use ◌≡◌
+
+-- The value of a `&str`.
+abbrev pub Name : Type 0
+Name = RefValue (List ℕ)
+
+-- What the caller can do about a failure: it changes the input, except where the failure is a fault of the kernel.
+abbrev pub failure_kind : NumFailure → ErrorKind
+failure_kind (NumFailure.JacobiDidNotConverge _ _) = ErrorKind.Defect
+failure_kind (NumFailure.Defect _) = ErrorKind.Defect
+failure_kind _ = ErrorKind.Refused
+
+-- The kind of an error is that of its cause, at the end of all `Call` frames.
+abbrev pub error_kind : NumError → ErrorKind
+error_kind (NumError.InvalidInput _ _) = ErrorKind.Refused
+error_kind (NumError.Exhausted _ _) = ErrorKind.Exhausted
+error_kind (NumError.Failed _ failure) = failure_kind failure
+error_kind (NumError.Call _ cause) = error_kind cause
+
+abbrev pub solve_kind : solve-SolveFailure → ErrorKind
+solve_kind solve-SolveFailure.IntegrandNotFinite = ErrorKind.Refused
+solve_kind (solve-SolveFailure.BranchesExhausted _) = ErrorKind.Exhausted
+solve_kind solve-SolveFailure.Cancelled = ErrorKind.Cancelled
+solve_kind _ = ErrorKind.Unsupported
+
+abbrev pub is_stop : ErrorKind → Bool
+is_stop ErrorKind.Exhausted = true
+is_stop ErrorKind.Cancelled = true
+is_stop _ = false
+
+-- Whether a solver can skip the step that gave this error: not after a budget or a cancel, and not if the evaluator forbids it.
+abbrev pub ignorable : {E : Type 0} (never : E → Bool) → solve-SolveError E → Bool
+ignorable never (solve-SolveError.Eval e) = not (never e)
+ignorable _ (solve-SolveError.Failed _ failure) = not (is_stop (solve_kind failure))
+ignorable _ _ = true
+
+abbrev pub ignored : {T E : Type 0} (never : E → Bool)
+    → Result T (solve-SolveError E) → Result (Option T) (solve-SolveError E)
+ignored _ (Ok v) = Ok (Some v)
+ignored never (Err e) = cond (ignorable never e) (Ok None) (Err e)
+
+-- The answer says whether `len` values of some size, one byte or more, stay in the limit.
+abbrev pub Fits : (len limit : ℕ) (result : Bool) → Type 0
+Fits len limit result = (size : ℕ) × (0 < size) × (result ≡ leb (len * size) limit)
+
+-- `len` values, and each one is `value` or a clone of it.
+abbrev pub Filled : {T : Type 0} (is_clone : Relation T) (len : ℕ) (value : T) (all : List T) → Type 0
+Filled is_clone len value all = (length all ≡ len) × Appends (or_itself is_clone) [] (replicate len value) all
+
+-- The error of a call: one that passes through stays as it is, and any other one gets the name of the operation.
+abbrev pub called : {E : Type 0} (passes : E → Bool) → Name → E → solve-SolveError E
+called passes operation e = cond (passes e) (solve-SolveError.Eval e) (solve-SolveError.CallFailed operation e)
+
+abbrev pub wrapped : Name → NumError → NumError
+wrapped operation cause = NumError.Call operation cause
+
+abbrev pub invalid : Name → Invalid → NumError
+invalid operation reason = NumError.InvalidInput operation reason
+
+abbrev pub failed : Name → NumFailure → NumError
+failed operation failure = NumError.Failed operation failure
+
+-- The number of `Call` frames around an error.
+abbrev pub depth : NumError → ℕ
+depth (NumError.Call _ cause) = suc (depth cause)
+depth _ = 0

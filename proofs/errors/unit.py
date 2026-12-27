@@ -1,0 +1,68 @@
+# Written for solidcorex. Apache-2.0.
+"""What `compare.py` compares for the crate `errors`."""
+from units import Unit
+
+UNIT = Unit(
+    name="errors",
+    generic=True,
+    rust={
+        "error": "crates/scx-num/src/error.rs",
+        "limits": "crates/scx-num/src/limits.rs",
+        "solve": "crates/scx-algo/src/error.rs",
+    },
+    rattle={
+        "lib": "proofs/errors/src/lib.rt",
+        "limits_rt": "proofs/errors/src/limits.rt",
+        "solve_rt": "proofs/errors/src/solve.rt",
+    },
+    functions={
+        ("lib", "NumFailure::kind"): "error",
+        ("lib", "NumError::invalid_input"): "error",
+        ("lib", "NumError::failed"): "error",
+        ("lib", "NumError::call"): "error",
+        ("lib", "NumError::kind"): "error",
+        ("limits_rt", "fits"): "limits",
+        ("limits_rt", "try_filled"): "limits",
+        ("solve_rt", "StepControlFailure::reason"): "solve",
+        ("solve_rt", "SolveFailure::kind"): "solve",
+        ("solve_rt", "SolveError::call"): "solve",
+        ("solve_rt", "SolveError::is_ignorable"): "solve",
+        ("solve_rt", "<SolveError<E> as From<NumError>>::from"): "solve",
+        ("solve_rt", "ignored"): "solve",
+    },
+    imports={
+        "error": {"fmt": "core"},
+        "solve": {"fmt": "core", "NumError": "scx_num", "ErrorKind": "scx_num::error"},
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; pub mod limits; pub mod solve;'
+        " type Real = MaybeNan<f64>; pub type Result<T, E = NumError> = core::result::Result<T, E>;"
+        " impl NumFailure {} impl NumError {}",
+        "limits_rt": "",
+        "solve_rt": "use core::num::MaybeNan; use crate::{ErrorKind, NumError}; type Real = MaybeNan<f64>;"
+        " impl StepControlFailure {} impl SolveFailure {} impl<E: EvalError> SolveError<E> {}",
+    },
+    enums={
+        **{("lib", n): "error" for n in ("ErrorKind", "NumFailure", "Limit", "Invalid", "NumError")},
+        **{("solve_rt", n): "solve" for n in ("SolveFailure", "StepControlFailure", "SolveError")},
+    },
+    traits={("solve_rt", "EvalError"): ("solve", ("ends_solve", "passes_through", "never_ignored"), ())},
+    impls={("solve_rt", "<SolveError<E> as From<NumError>>"): ("solve", ())},
+    left_out={
+        "error": (
+            "<ErrorKind as fmt::Display>",
+            "<NumFailure as fmt::Display>",
+            "<Limit as fmt::Display>",
+            "<Invalid as fmt::Display>",
+            "<NumError as fmt::Display>",
+            "<NumError as std::error::Error>",
+            "<Chain<'_> as fmt::Display>",
+        ),
+        "solve": (
+            "<SolveFailure as fmt::Display>",
+            "<SolveError<E> as fmt::Display>",
+            "<SolveError<E> as std::error::Error>",
+        ),
+    },
+)
