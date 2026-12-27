@@ -25,7 +25,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved, with `onto`; the text agrees |
 | `motion3.rs` | 7 | 112 | motion | proved; the text agrees |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text agrees |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 875 to 1326, `rad_to_deg` and `det3` are proved (crate `plane_frames`) in the text of SCX PR #884; `compare.py` needs a rule for `(1u64 << 20) as f64` in the constant `HEIGHT_KEPT` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text agrees |
 | `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text agrees |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text agrees |
@@ -45,18 +45,18 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 
 | Branch | Commit | SCX pull request |
 |---|---|---|
-| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
-| `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
+| `num-crossing`, `num-land1` | merged | #898 is on `main` (`b7851c5d88`): `mesh_edit`, `eft`, `polygon` and `periodic_extent1d` are here since 2026-12-27. The `qp` part of `num-land1` (`cc328390`, `f9ba564e`) waits for #894: take it with `num-qp3` |
 | `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
-| `num-knots1` | in work | `KnotVector` and `pieces`, the base for the proof of `NurbsSurface::parts` (#1011) |
-| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
+| `num-knots1` | `30823593` | complete: `KnotVector::new`, `span`, `span_of` and `pieces`; the units stay `unit_pending.py` until `compare.py` can read `scx-nurbs` |
+| `num-parts1` | in work | `NurbsSurface::parts` of the SCX branch `num-parts-home` (`e9999d01f2`, on top of #1011): a range also holds the places that `home` gives |
+| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`). The maintainers replace the scaled rows and columns: plain doubles for entries from 2^-128 to 2^128, exponents without a limit for all others. This branch does not agree with that text: a new lane starts at the landing, and only the first part can use this proof |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
 | `num-qp3` | `05b15131` | #976, on top of #894 (`dual_qp`; contains `num-qp2` and `num-land1`). The maintainers add more corrections: move it to the landed text |
 | `num-wrap` | `682d9041` | #997 (`Extent1d::periodic_wrap`; changes `ranges` and `local_solve1d`) |
-| `num-frame-small` | `4259bc08` | `Frame::transformed` at small scales (the SCX branch has the same name); `num-frames3` adds the bound for the direction of the axes, then the pull request goes out |
+| `num-frames3` | `707b92c1` | #1026 (`Frame::transformed` at each scale; contains `num-frame-small`); small conflicts in `affine` `Lib.antt` and `unit.py` |
 | `num-spans2` | `efb75e00` | #1011 (`ParamDomain::wrapped`; contains `num-wrap`, so it needs #997 too) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
@@ -248,6 +248,17 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
     `Frame::new` refuses a normal shorter than 1e-12, and the normal has the size k^2. A product of 38 turns with the scale 2^-20 also gives `None`.
 - `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
 
+### `triangle_point_distance_2d` (`line.rs`)
+The doc says that the function gives the distance to the triangle. This is false for very small and very large numbers:
+- The square of a side overflows from about 1e154. The point (1e154, -1) at the triangle (0, 0), (1.5e154, 0), (0, 1.5e154) gets 5e153. The correct distance is 1.
+- When all three distances are NaN, the answer is infinity, also for a point in the triangle: (0, 0) in (-1e155, -1e155), (1e155, -1e155), (0, 1e155).
+- A point with a NaN gets infinity. A corner with a NaN is passed over.
+- Below about 1e-162 a point outside can get 0.
+
+`near_conic` of `scx-planar` can get this infinity from a finite conic at 1e155. It then says that a point on the curve is not near.
+Proved: the test for "inside" (exact numbers, and doubles of 2^500 at most), and that the result is the least distance and never a NaN.
+Open: the error of an answer that is not 0.
+
 ## Functions with no proof that they end
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
@@ -310,7 +321,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
 - `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
   limit the sum of the jumps. `SurfaceJet::map` does not promise that it drops `f`.
-- SCX repairs that are not on `main` yet: see the table of the branches that wait, and PR #884 (`plane_frames`).
+- SCX repairs that are not on `main` yet: see the table of the branches that wait.
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved on the exact entries of the map (`regular_yes`, `regular_no`, `specs/RegularMap.antt`), for each finite map and
   each finite ratio from 0 on. The scale is an exact power of two (`specs/ScaleExact.antt`). An entry that the scale flushes to 0 has room in the term of 256 units.
@@ -327,6 +338,5 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   pivot is not usable. `Method.antt`, `Frame.antt` and `Minimum.antt` do not depend on the text of the code; the other modules must follow the landed text.
   Open: the contracts of `solve` and `dual_qp` do not carry the steps, there is no bound on the error of the doubles, `path` says nothing for `Infeasible`, and
   there is no proof that the method ends before the step limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
-- SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
-  `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
+- SCX PR #884 is on `main`, and `plane_frames` follows it: the side is the exact sign, a cursor on the line gives no rectangle, and `height * length` is within `2^-28` of the exact cross product. The doc of `HEIGHT_KEPT` says "some `2^-30`" for one branch; the proof gives `2^-29`. A height can round to 0 for a cursor that is not on the line: `a = (0, 0)`, `b = (1, 5e-324)`, `h = (0.25, 0)`.
 - The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
