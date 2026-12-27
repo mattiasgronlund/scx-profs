@@ -89,7 +89,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
-        "`BoxTree::groups`: the state before its first loop, its last loop and the returned groups are open",
+        "`BoxTree::groups`: the state before its first loop and the step of its last loop are open, so its promise is open",
         "`BoxTree::new`: that it gives a tree (the goal `returns-clause-tree` is open, so the queries are proved only"
         " for a tree that has the invariant)",
         "`Build::subtree`, `Build::split`, `Build::union_in_order`: which box and which order they give (proved: they end,"
