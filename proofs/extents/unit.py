@@ -275,6 +275,9 @@ UNIT = Unit(
     complete=("extent3d", "extent2d"),
     not_proved=(
         "`Extent3d::sphere_bound`: that the sphere holds the box is false by the rounding; `specs/Spheres.antt` has the true form, with a larger radius and for a radius that does not overflow",
+        "`Extent3d::cone_bound_to`: that the cone holds each direction is false: the rounding can make the angle too small by"
+        " about 1e-16, and an axis whose squared length overflows gives the angle 0 or a NaN. The contract gives the formulas."
+        " `specs/Cones.antt` has the true form for finite squares: the sine is at most `cone_reach / |axis|`",
         "`Extent3d::intersect_line`: that a miss means that the exact line is outside the box. `specs/Lines.antt` says what `enter` and `exit` are for the axes that the code divides by; it says nothing of an axis that the code takes as parallel, and nothing for a quotient that overflows",
         "`Extent3d::max_distance_squared`: that it is the largest squared distance is false; `specs/Distances.antt` has an upper bound",
         "`Extent3d::min_distance_squared`: `specs/Distances.antt` has the bounds for a result that does not overflow",
