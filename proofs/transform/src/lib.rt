@@ -1,0 +1,535 @@
+//! A general linear map of space: `crates/scx-num/src/transform.rs`.
+//!
+//! The functions follow the Rust file line by line. A map is a matrix of four rows, and a point is a row
+//! to the left of it. `specs/Formulas.antt` has the formulas for any numbers, the contracts take them on
+//! doubles, and `specs/Exact.antt` proves what they are on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use errors::{Invalid, Limit, NumError, Result};
+use ranges::{ParamDomain, is_zero};
+use small_matrix::{inverse_3x3, inverse_4x4, mult_4x4};
+use vectors::{FloatTests, Point3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+
+/// `GW_MAX_DERIV`: the highest derivative `EvaluateSimple` accepts.
+pub const MAX_DERIV: usize = 5;
+
+/// A general linear transform, the 4x4 matrix `T` of `SmTransform`, mapping a
+/// parameter-space point `[u v w 1]` to the projection-space point `[u v w 1] * T`.
+///
+/// Rows 0..2 hold the images of the `u`, `v`, `w` unit vectors (the "to" axes),
+/// row 3 the image of the origin (the displacement); column 3 is the projective
+/// part, `(0, 0, 0, 1)` for affine transforms.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Transform {
+    m: [[Real; 4]; 4],
+}
+
+impl Default for Transform {
+    ghost is_default = { λ it. it.m ≡ specs.identity };
+
+    /// The identity transform (`SmTransform()`).
+    #[total]
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    /// The identity transform (`SmTransform()` / `Init`).
+    pub const IDENTITY: Self = Self {
+        m: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    };
+
+    /// The transform taking the parameter axes to `x_axis`, `y_axis`, `z_axis`
+    /// (`x_axis × y_axis` when `None`) and the parameter origin to `origin`
+    /// (`SmTransform(cpContext, ToOrigin, ToXAxis, ToYAxis, cpToZAxis)`, `SetCanonical`).
+    /// Non-unit or non-orthogonal axes add scaling or shear.
+    #[must_use]
+    #[total]
+    pub fn new(origin: Point3, x_axis: Vec3, y_axis: Vec3, z_axis: Option<Vec3>) -> Self
+        ensures { result.m ≡ specs.placed origin x_axis y_axis z_axis }
+    {
+        // SetCanonical: every entry is written, so the start value does not matter.
+        let z = z_axis.unwrap_or_else(|| x_axis.cross(y_axis));
+        Self::IDENTITY
+            .with_to_origin(origin)
+            .with_to_x_axis(x_axis)
+            .with_to_y_axis(y_axis)
+            .with_to_z_axis(z)
+            .with_affine_column()
+    }
+
+    /// The 4x4 matrix `m_adT[row][col]`.
+    #[must_use]
+    #[total]
+    pub const fn matrix(&self) -> &[[Real; 4]; 4]
+        ensures { result.now ≡ self.now.m }
+    {
+        &self.m
+    }
+
+    #[total]
+    fn get_row(&self, i: usize) -> Vec3
+        ensures { result ≡ specs.row specs.float self.now.m i }
+    {
+        self.m
+            .get(i)
+            .map_or(Vec3::ZERO, |r| Vec3::new(r[0], r[1], r[2]))
+    }
+
+    #[total]
+    fn with_row(mut self, i: usize, v: Vec3) -> Self
+        ensures { result.m ≡ specs.with_row self.m i v }
+    {
+        if let Some(r) = self.m.get_mut(i) {
+            r[0] = v.x;
+            r[1] = v.y;
+            r[2] = v.z;
+        }
+        self
+    }
+
+    /// Tolerant equality of every matrix entry (`SM_IS_ZERO(a - b)`): the
+    /// transform-specific part of `operator==`.
+    #[must_use]
+    #[total]
+    pub fn approx_eq(&self, other: &Self) -> bool
+        ensures { result ≡ specs.near self.now.m other.now.m }
+    {
+        self.m
+            .iter()
+            .flatten()
+            .zip(other.m.iter().flatten())
+            .all(|(a, b)| is_zero(a - b))
+    }
+
+    /// The parameter domain: no end in any direction (`GetNaturalParamDomain`, whose
+    /// extent marks every end with `SM_INFINITE_PARAMETER`).
+    #[must_use]
+    #[total]
+    pub const fn natural_param_domain(&self) -> [ParamDomain; 3]
+        ensures { result ≡ specs.no_ends }
+    {
+        [ParamDomain::Unbounded; 3]
+    }
+
+    /// The image of the parameter origin, row 3 (`GetToOrigin`).
+    #[must_use]
+    #[total]
+    pub fn to_origin(&self) -> Point3
+        ensures { result ≡ specs.as_point (specs.row specs.float self.now.m 3) }
+    {
+        self.get_row(3).to_point()
+    }
+
+    /// The image of the `u` unit vector, row 0 (`GetToXAxis`).
+    #[must_use]
+    #[total]
+    pub fn to_x_axis(&self) -> Vec3
+        ensures { result ≡ specs.row specs.float self.now.m 0 }
+    {
+        self.get_row(0)
+    }
+
+    /// The image of the `v` unit vector, row 1 (`GetToYAxis`).
+    #[must_use]
+    #[total]
+    pub fn to_y_axis(&self) -> Vec3
+        ensures { result ≡ specs.row specs.float self.now.m 1 }
+    {
+        self.get_row(1)
+    }
+
+    /// The image of the `w` unit vector, row 2 (`GetToZAxis`).
+    #[must_use]
+    #[total]
+    pub fn to_z_axis(&self) -> Vec3
+        ensures { result ≡ specs.row specs.float self.now.m 2 }
+    {
+        self.get_row(2)
+    }
+
+    /// The displacement, row 3 as a vector: [`Transform::to_origin`] less the origin
+    /// (`GetToDisp`).
+    #[must_use]
+    #[total]
+    pub fn to_disp(&self) -> Vec3
+        ensures { result ≡ specs.row specs.float self.now.m 3 }
+    {
+        self.get_row(3)
+    }
+
+    /// This transform with the projective column set to `(0, 0, 0, 1)` (`InitExt`).
+    #[must_use]
+    #[total]
+    pub const fn with_affine_column(mut self) -> Self
+        ensures { result.m ≡ specs.affine specs.float specs.one self.m }
+    {
+        self.m[0][3] = 0.0;
+        self.m[2][3] = 0.0;
+        self.m[1][3] = 0.0;
+        self.m[3][3] = 1.0;
+        self
+    }
+
+    /// This transform with row 3 set to `origin` (`SetToOrigin`).
+    #[must_use]
+    #[total]
+    pub fn with_to_origin(self, origin: Point3) -> Self
+        ensures { result.m ≡ specs.with_row self.m 3 (specs.as_vector origin) }
+    {
+        self.with_row(3, origin.to_vec())
+    }
+
+    /// This transform with row 0 set to `v` (`SetToXAxis`).
+    #[must_use]
+    #[total]
+    pub fn with_to_x_axis(self, v: Vec3) -> Self
+        ensures { result.m ≡ specs.with_row self.m 0 v }
+    {
+        self.with_row(0, v)
+    }
+
+    /// This transform with row 1 set to `v` (`SetToYAxis`).
+    #[must_use]
+    #[total]
+    pub fn with_to_y_axis(self, v: Vec3) -> Self
+        ensures { result.m ≡ specs.with_row self.m 1 v }
+    {
+        self.with_row(1, v)
+    }
+
+    /// This transform with row 2 set to `v` (`SetToZAxis`).
+    #[must_use]
+    #[total]
+    pub fn with_to_z_axis(self, v: Vec3) -> Self
+        ensures { result.m ≡ specs.with_row self.m 2 v }
+    {
+        self.with_row(2, v)
+    }
+
+    /// This transform with the displacement, row 3, set to `v` (`SetToDisp`).
+    #[must_use]
+    #[total]
+    pub fn with_to_disp(self, v: Vec3) -> Self
+        ensures { result.m ≡ specs.with_row self.m 3 v }
+    {
+        self.with_row(3, v)
+    }
+
+    /// Maps a parameter-space vector to projection space, ignoring the displacement
+    /// (`TransformVector`).
+    #[must_use]
+    #[total]
+    pub fn transform_vector(&self, v: Vec3) -> Vec3
+        ensures { result ≡ specs.vector specs.float self.now.m v }
+    {
+        let x = self.to_x_axis();
+        let y = self.to_y_axis();
+        let z = self.to_z_axis();
+        Vec3::new(
+            v.x * x.x + v.y * y.x + v.z * z.x,
+            v.x * x.y + v.y * y.y + v.z * z.y,
+            v.x * x.z + v.y * y.z + v.z * z.z,
+        )
+    }
+
+    /// Maps a projection-space point back to parameter space (`InvTransformPoint`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` when the axes sub-matrix is singular.
+    #[total]
+    pub fn inv_transform_point(&self, p: Point3) -> Result<Point3>
+        ensures { result ≡ specs.inverse_point self.now.m p }
+    {
+        let mid = p - self.to_origin();
+        self.inv_transform_vector(mid)
+            .map(Vec3::to_point)
+            .map_err(|e: NumError| -> NumError
+                ensures { result ≡ specs.wrapped (record { now = specs.point_name }) e }
+            {
+                NumError::Call {
+                    operation: "geom::transform::Transform::inv_transform_point",
+                    cause: Box::new(e),
+                }
+            })
+    }
+
+    /// Maps a projection-space vector back to parameter space through the inverse
+    /// of the axes sub-matrix (`InvTransformVector`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` when the axes sub-matrix is singular (`smgu_3x3Inverse` fails).
+    #[total]
+    pub fn inv_transform_vector(&self, v: Vec3) -> Result<Vec3>
+        ensures { result ≡ specs.inverse_vector self.now.m v }
+    {
+        let inv = inverse_3x3(
+            &self.to_x_axis().to_array(),
+            &self.to_y_axis().to_array(),
+            &self.to_z_axis().to_array(),
+        )
+        .map_err(|e: NumError| -> NumError
+                ensures { result ≡ specs.wrapped (record { now = specs.vector_name }) e }
+            {
+                NumError::Call {
+                    operation: "geom::transform::Transform::inv_transform_vector",
+                    cause: Box::new(e),
+                }
+            })?;
+        let [i0, i1, i2] = inv.map(Vec3::from_array);
+        let t_inv = Self::new(Point3::ORIGIN, i0, i1, Some(i2));
+        Ok(t_inv.transform_vector(v))
+    }
+
+    /// This transform followed by `other`: the matrix product `self * other`
+    /// (`ConcatTransform`).
+    #[must_use]
+    #[total]
+    pub fn then(&self, other: &Self) -> Self
+        ensures { result.m ≡ specs.product specs.float self.now.m other.now.m }
+    {
+        Self {
+            m: mult_4x4(&self.m, &other.m),
+        }
+    }
+
+    /// This transform with the projection space scaled by `scale` per coordinate, about
+    /// `center` (the origin when `None`) (`ScaleSimple`).
+    #[must_use]
+    #[total]
+    pub fn scaled(&self, scale: Vec3, center: Option<Point3>) -> Self
+        ensures { result.m ≡ specs.scaled specs.float self.now.m scale center }
+    {
+        let mut x = self.to_x_axis();
+        let mut y = self.to_y_axis();
+        let mut z = self.to_z_axis();
+        let mut d = self.to_disp();
+
+        x.x *= scale.x;
+        y.x *= scale.x;
+        z.x *= scale.x;
+
+        x.y *= scale.y;
+        y.y *= scale.y;
+        z.y *= scale.y;
+
+        x.z *= scale.z;
+        y.z *= scale.z;
+        z.z *= scale.z;
+
+        if let Some(c) = center {
+            d.x += -x.x * c.x - y.x * c.y - z.x * c.z;
+            d.y += -x.y * c.x - y.y * c.y - z.y * c.z;
+            d.z += -x.z * c.x - y.z * c.y - z.z * c.z;
+        }
+
+        self.with_to_x_axis(x)
+            .with_to_y_axis(y)
+            .with_to_z_axis(z)
+            .with_to_disp(d)
+    }
+
+    /// This transform followed by the mirror about the plane through `plane_pt` with
+    /// normal `plane_normal` (projection space) (`MirrorSimple`).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a normal with no direction ([`Vec3::normalized`] is `None`:
+    /// upstream's `SER` on `Unitize`, and here also a normal not finite), or a mirrored
+    /// transform with an entry not finite (a plane far enough out that the displacement
+    /// overflows; upstream answers it).
+    #[total]
+    pub fn mirrored(&self, plane_pt: Point3, plane_normal: Vec3) -> Result<Self>
+        ensures { specs.mapped (λ t. t.m) result ≡ specs.mirrored self.now.m plane_pt plane_normal }
+    {
+        // unitize Plane Normal
+        let n = plane_normal.normalized().ok_or(NumError::InvalidInput {
+            operation: "geom::transform::Transform::mirror_simple",
+            reason: Invalid::NoDirection,
+        })?;
+
+        // Build mirror transform            = [1-2NxNx  -2NxNy  -2NxNz  0]
+        //                                     [ -2NyNy 1-2NyNy  -2NyNz  0]
+        //  with D = crPlanePt.Dot(pNormal) ;  [ -2NzNx  -2NzNy 1-2NzNz  0]
+        //                                     [  2D*Nx   2D*Ny   2D*Nz  1]
+        // The plane's offset; a partial sum past `f64::MAX` is taken at an eighth (exact).
+        let d = plane_pt.to_vec().dot(*n);
+        let d = if d.is_finite() {
+            d
+        } else {
+            (plane_pt.to_vec() * 0.125).dot(*n) * 8.0
+        };
+        let mirror = Self::IDENTITY
+            .with_to_x_axis(Vec3::new(
+                ONE - TWO * n.x * n.x,
+                -TWO * n.x * n.y,
+                -TWO * n.x * n.z,
+            ))
+            .with_to_y_axis(Vec3::new(
+                -TWO * n.y * n.x,
+                ONE - TWO * n.y * n.y,
+                -TWO * n.y * n.z,
+            ))
+            .with_to_z_axis(Vec3::new(
+                -TWO * n.z * n.x,
+                -TWO * n.z * n.y,
+                ONE - TWO * n.z * n.z,
+            ))
+            // `(d n) 2`, not `(2 d) n`: a plane near `f64::MAX` would overflow on `2 d`.
+            .with_to_disp(*n * d * 2.0);
+
+        // Mirror current transform; a mirror whose numbers overflow (a plane far enough out
+        // that its displacement is too large to represent) is refused.
+        let mirrored = self.then(&mirror);
+        if !mirrored.m.iter().flatten().all(|v| v.is_finite()) {
+            return Err(NumError::InvalidInput {
+                operation: "geom::transform::Transform::mirror_simple",
+                reason: Invalid::Unrepresentable,
+            });
+        }
+        Ok(mirrored)
+    }
+
+    /// The inverse of the 4x4 matrix (`InvertSimple`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` when the matrix is singular.
+    #[total]
+    pub fn inverted(&self) -> Result<Self>
+        ensures { specs.mapped (λ t. t.m) result ≡ specs.inverted self.now.m }
+    {
+        let m = inverse_4x4(&self.m)
+            .map_err(|e: NumError| -> NumError
+                ensures { result ≡ specs.wrapped (record { now = specs.invert_name }) e }
+            {
+                NumError::Call {
+                    operation: "geom::transform::Transform::invert_simple",
+                    cause: Box::new(e),
+                }
+            })?;
+        Ok(Self { m })
+    }
+
+    /// Position and partial derivatives at `param_point` up to order
+    /// `highest_deriv`, as the `(n+1)^3` array `D[u][v][w]` (index
+    /// `(u*(n+1)+v)*(n+1)+w`, `n = highest_deriv`). Only the position and the three
+    /// first derivatives (the axes) are non-zero (`EvaluateSimple`).
+    ///
+    /// # Errors
+    ///
+    /// [`NumError::Exhausted`] ([`Limit::DerivativeOrder`]) when `highest_deriv >
+    /// MAX_DERIV` (upstream `SM_ERR_INVALID_INPUT`).
+    #[total]
+    pub fn evaluate_simple(&self, param_point: Point3, highest_deriv: usize) -> Result<Vec<Vec3>>
+        ensures { result ≡ specs.evaluated self.now.m param_point highest_deriv }
+    {
+        if highest_deriv > MAX_DERIV {
+            return Err(NumError::Exhausted {
+                operation: "geom::transform::Transform::evaluate_simple",
+                limit: Limit::DerivativeOrder {
+                    order: highest_deriv,
+                    limit: MAX_DERIV,
+                },
+            });
+        }
+        let n1 = highest_deriv + 1;
+        let mut ders = vec![Vec3::ZERO; n1 * n1 * n1];
+        let sv = |u: usize, v: usize, w: usize| (u * n1 + v) * n1 + w;
+
+        let x = self.to_x_axis();
+        let y = self.to_y_axis();
+        let z = self.to_z_axis();
+        let d = self.to_disp();
+
+        if let Some(p) = ders.get_mut(0) {
+            *p = d + param_point.x * x + param_point.y * y + param_point.z * z;
+        }
+        if highest_deriv >= 1 {
+            for (idx, axis) in [(sv(1, 0, 0), x), (sv(0, 1, 0), y), (sv(0, 0, 1), z)] {
+                if let Some(slot) = ders.get_mut(idx) {
+                    *slot = axis;
+                }
+            }
+        }
+        Ok(ders)
+    }
+
+    /// The parameter point mapping to `proj_point`, as the single guess of the
+    /// Newton solvers (`InvEvaluateGuessPointSimple`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` when the axes sub-matrix is singular.
+    #[total]
+    pub fn inv_evaluate_guess_point_simple(&self, proj_point: Point3) -> Result<Vec<Point3>>
+        ensures { result ≡ specs.mapped (λ q. [ q ]) (specs.inverse_point self.now.m proj_point) }
+    {
+        Ok(vec![self.inv_transform_point(proj_point)?])
+    }
+
+    /// A transform is never bounded (`IsBoundedSimple`).
+    #[must_use]
+    #[total]
+    pub const fn is_bounded_simple(&self) -> bool
+        ensures { result ≡ false }
+    {
+        false
+    }
+
+    /// Every curve lies in the (unbounded) parameter domain
+    /// (`IsCurveInParamDomainSimple`).
+    #[must_use]
+    #[total]
+    pub const fn is_curve_in_param_domain_simple(&self) -> bool
+        ensures { result ≡ true }
+    {
+        true
+    }
+
+    /// The transform with matrix `m` (not upstream: solidcore's `ReadFromDB` fills the
+    /// matrix it reads into one).
+    #[must_use]
+    #[total]
+    pub const fn from_matrix(m: [[Real; 4]; 4]) -> Self
+        ensures { result.m ≡ m }
+    {
+        Self { m }
+    }
+}
+
+impl From<[[Real; 4]; 4]> for Transform {
+    ghost from_gives = { λ m t. t.m ≡ m };
+
+    /// [`Transform::from_matrix`].
+    #[total]
+    fn from(m: [[Real; 4]; 4]) -> Self {
+        Self::from_matrix(m)
+    }
+}
+
+impl From<Transform> for [[Real; 4]; 4] {
+    ghost from_gives = { λ t m. m ≡ t.m };
+
+    /// The matrix `m_adT[row][col]` ([`Transform::matrix`]).
+    #[total]
+    fn from(t: Transform) -> Self {
+        t.m
+    }
+}
