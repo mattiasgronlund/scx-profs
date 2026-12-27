@@ -110,8 +110,8 @@ UNIT = Unit(
     },
     complete=("cdt",),
     not_proved=(
-        "`insert`, `insert_recording`: a result that is Delaunay",
-        "`legalize` without `all`: the sides that end at the new point are locally Delaunay",
+        "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
+        "a triangulation with sides that are locally Delaunay has empty circles",
         "the triangles cover the enclosing triangle and do not overlap",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
