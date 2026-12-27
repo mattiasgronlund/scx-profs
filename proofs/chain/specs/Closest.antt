@@ -1,0 +1,141 @@
+-- What it means that a path is the closest one of all the paths through the pieces.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.chain.specs.Contracts use sum_of
+from Rattle.chain.specs.Findings use CanCome, ComesOf
+from Rattle.chain.specs.Grows use far_from
+from Rattle.chain.specs.Joins use Runs, from_of, indices, to_of
+from Rattle.chain.specs.Settles use IsPath, IsSettled, comes_back, last_gap, runs_of, starts_late
+from Rattle.chain.specs.Totals use IsTerm, exact_sum, out_by
+from Rattle.chain.specs.Ways use is_as_close, rounding
+from Rattle.chain.specs.Wholes use HasEnds, IsWhole, short_count
+from Rattle.chain.types use Best, Grown, NotOnePath, Piece, Step
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌-◌
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, le
+from RattleFloats.Value use IsFinite, val
+from native.List use length
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, 𝟙, ◌//◌
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, Perm, Permᴰ, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The gap from the end of a step to the start of the next one.
+abbrev pub gap_between : Runs → Step → Step → Float
+gap_between runs s t = elim (far_from (to_of runs s) (from_of runs t)) [ | some far ↦ far | none ↦ lit 0 ]
+
+abbrev pub gaps_on : Runs → Step → List Step → List Float
+gaps_on _ _ [] = []
+gaps_on runs s (t ∷ rest) = gap_between runs s t ∷ gaps_on runs t rest
+
+-- The gaps between the steps of a path. A path of n steps has n - 1 of them.
+abbrev pub gaps_of : Runs → List Step → List Float
+gaps_of _ [] = []
+gaps_of runs (s ∷ rest) = gaps_on runs s rest
+
+-- The number is the total of a path: the float sum, in some order, of its gaps and of the gap that closes it. An open path has
+-- the reach in place of the last one.
+abbrev pub IsTotal : Float → List Piece → List Step → Float → Type 0
+IsTotal reach pieces path t =
+    (ends : List (Point3 Float)) × (terms : List Float) × HasEnds pieces path ends
+    × Perm (gaps_of (runs_of pieces) path ++ last_gap reach path ends ∷ []) terms × (t ≡ sum_of terms)
+
+-- The paths that are compared: those through each piece one time that go along the first piece. A path that shuts starts with
+-- the first piece. Thus the same loop does not count again from another piece, and no path counts again the other way round.
+abbrev pub IsWay : Float → List Piece → List Step → Type 0
+IsWay reach pieces path =
+    IsWhole reach pieces path
+    × ((ends : List (Point3 Float)) → HasEnds pieces path ends → (comes_back reach path ends && starts_late path) ≡ false)
+
+-- The reach is a double that is not below 0, its square does not overflow, and there are fewer than 2^32 pieces.
+abbrev pub IsUsual : Float → List Piece → Type 0
+IsUsual reach pieces = IsTerm reach × IsFinite (reach * reach) × (length pieces < 2 ^ 32)
+
+-- A total of fewer than 2^32 distances: a double that is not below 0, and far from the largest one.
+abbrev pub IsSmallTotal : Float → Type 0
+IsSmallTotal t = IsTerm t × (val t Q.≤ nat (2 ^ 640))
+
+-- A total is not below the next best one, or not as close as the best one.
+abbrev pub NotCloser : ℕ → Best → Float → Type 0
+NotCloser n best u = ((next : Float) × (best.next ≡ some next) × (le next u ≡ true)) ⊎ (is_as_close n u best.gap ≡ false)
+
+-- The search took the path into account: it is the best one, or its total is not closer.
+abbrev pub Counted : Float → List Piece → List Step → Option Best → Type 0
+Counted _ _ _ none = ⊥
+Counted reach pieces path (some best) =
+    (best.path ≡ path) ⊎ ((u : Float) × IsTotal reach pieces path u × IsSmallTotal u × NotCloser (length pieces) best u)
+
+-- The gap of the best path is its total, and it is not above the next best one.
+abbrev pub HasGap : Float → List Piece → Option Best → Type 0
+HasGap _ _ none = Unit
+HasGap reach pieces (some best) =
+    IsTotal reach pieces best.path best.gap × IsSmallTotal best.gap
+    × ((next : Float) → best.next ≡ some next → IsSmallTotal next × (le best.gap next ≡ true))
+
+-- Why `reached` gives no entry for the stack. The gap less its rounding is not as close as the best one. Or the path is full, and
+-- `settle` has it. Or the path has no ends.
+abbrev pub IsEnded : Float → List Piece → List Step → List ℕ → Float → List Float → (before after : Option Best) → Option Grown → Type 0
+IsEnded _ _ _ _ _ _ before after (some _) = after ≡ before
+IsEnded reach pieces path left gap gaps before after none =
+    ((best : Best) × (before ≡ some best) × (is_as_close (length pieces) (gap - rounding (length pieces) gap) best.gap ≡ false) × (after ≡ before))
+    ⊎ (((ends : List (Point3 Float)) × HasEnds pieces path ends × (left ≡ []) × IsSettled reach path ends gaps before after)
+    ⊎ (((ends : List (Point3 Float)) → HasEnds pieces path ends → ⊥) × (after ≡ before)))
+
+-- The search starts with no best path and with a path without gaps. Then it takes each path into account that comes of its start.
+abbrev pub FindsClosest : Float → List Piece → Bool → List Step → List ℕ → List Float → (before after : Option Best) → Type 0
+FindsClosest reach pieces any_short path left gaps before after =
+    IsUsual reach pieces → IsPath reach pieces path → length path + length left ≡ length pieces
+    → gaps_of (runs_of pieces) path ≡ [] → gaps ≡ [] → before ≡ none
+    → HasGap reach pieces after
+      × ((whole front behind : List Step) → CanCome reach pieces any_short whole → ComesOf reach pieces whole path left front behind
+          → length whole ≡ length pieces → Counted reach pieces whole after)
+
+-- The exact sum of the gaps of a path and of the gap that closes it. An open path has the reach in place of the last one.
+abbrev pub IsExactTotal : Float → List Piece → List Step → ℚ → Type 0
+IsExactTotal reach pieces path s =
+    (ends : List (Point3 Float)) × HasEnds pieces path ends × (s ≡ exact_sum (gaps_of (runs_of pieces) path ++ last_gap reach path ends ∷ []))
+
+-- The exact sum `p` is not above `w`, but for the rounding of the two float sums. Where the reach is not below 2^-600, it is not
+-- above `w` at all.
+abbrev pub NotAbove : Float → ℕ → (p w : ℚ) → Type 0
+NotAbove reach n p w =
+    ((𝟙 Q.- out_by n) Q.* p Q.≤ (𝟙 Q.+ out_by n Q.* (𝟙 Q.+ nat 2 Q.* out_by n)) Q.* w) × (1 // (2 ^ 600) Q.≤ val reach → p Q.≤ w)
+
+-- The path is the closest one. Each other way through the pieces has a total that is not as close, and an exact sum that is not
+-- below that of the path.
+abbrev pub IsClosest : Float → List Piece → List Step → Type 0
+IsClosest reach pieces path =
+    IsUsual reach pieces → (t : Float) × IsTotal reach pieces path t
+    × ((other : List Step) → IsWay reach pieces other
+        → (path ≡ other) ⊎ ((u : Float) × IsTotal reach pieces other u × (le t u ≡ true) × (is_as_close (length pieces) u t ≡ false)
+            × ((p w : ℚ) → IsExactTotal reach pieces path p → IsExactTotal reach pieces other w → NotAbove reach (length pieces) p w)))
+
+-- The best path is a way through the pieces, and the next best total is that of another way.
+abbrev pub IsSecond : Float → List Piece → Best → Type 0
+IsSecond reach pieces best =
+    IsWay reach pieces best.path
+    × ((next : Float) → best.next ≡ some next → (other : List Step) × (best.path ≢ other) × IsWay reach pieces other × IsTotal reach pieces other next)
+
+-- The search starts with no best path and with a path without gaps that has, with the pieces that are left, each piece one time.
+-- Then the next best total is that of another way than the best path.
+abbrev pub FindsSecond : Float → List Piece → List Step → List ℕ → List Float → (before after : Option Best) → Type 0
+FindsSecond reach pieces path left gaps before after =
+    IsUsual reach pieces → IsPath reach pieces path → Permᴰ (indices path ++ left) (count_from 0 (length pieces))
+    → gaps_of (runs_of pieces) path ≡ [] → gaps ≡ [] → before ≡ none
+    → (best : Best) → after ≡ some best → IsSecond reach pieces best
+
+-- There are two different ways through the pieces. No way has a total below that of the first one, and the total of the second one is as
+-- close as that of the first one.
+abbrev pub IsDoubled : Float → List Piece → Type 0
+IsDoubled reach pieces =
+    IsUsual reach pieces → (path : List Step) × (other : List Step) × (path ≢ other) × IsWay reach pieces path × IsWay reach pieces other
+    × (t : Float) × (u : Float) × IsTotal reach pieces path t × IsTotal reach pieces other u × (le t u ≡ true) × (is_as_close (length pieces) u t ≡ true)
+    × ((each : List Step) → IsWay reach pieces each → (path ≡ each) ⊎ ((v : Float) × IsTotal reach pieces each v × (le t v ≡ true)))
+
+-- `Ambiguous` with at most six short pieces occurs only where there are two such ways. With more short pieces, the search does not run.
+abbrev pub IsAmbiguous : Float → List Piece → NotOnePath → Type 0
+IsAmbiguous reach pieces NotOnePath.Ambiguous = short_count reach pieces ≤ 6 → IsDoubled reach pieces
+IsAmbiguous _ _ _ = Unit
