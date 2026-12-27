@@ -17,7 +17,8 @@ Rust text, only one more thing has no effect: the last comma before a closing br
 Before the comparison, the Rattle text changes by these fixed rules (the numbers of the same rules in `compare.py` are in parentheses):
 
  1. A contract has no effect: `requires { .. }` and `ensures { .. }`, also with a name, and `prove! { .. };`. An attribute has no effect.
- 2. The level of the logic has no effect: `level l`, `l >= 1`, `logic l`, and `T: X<l>` is `T: X` (25, 92).
+ 2. The level of the logic has no effect: `level l`, `l >= 1`, `logic l`, and `T: X<l>` is `T: X`, all
+    before the body of a function (25, 92).
  3. `Real` is `f64`. `Real::new(E)` and `MaybeNan::new(E)` are `E`, with parentheses if the text needs them (1).
  4. A constant of the type `Real` whose value is one literal or one path is that value (2). The value is from the Rattle file.
 
@@ -26,7 +27,8 @@ differences of a function in their order, each at one place. A difference that i
 two texts must be the same tokens.
 
 `pairs.py` can also compare a part of a Rust function with a Rattle function. The output then says how many of the Rust tokens the parts
-have. A constant with a name in the two texts needs a pair too: without one, the name is an error.
+have. A `Cut` is a long Rust text that the Rattle function does not have, or that has its own pair: `pairs.py` tells which. The program
+compares all its tokens with a digest. A constant with a name in the two texts needs a pair too: without one, the name is an error.
 
 Each function of the Rattle files must have a pair, or `own` in `pairs.py` must name it with the reason. The output has these reasons: no Rust
 text is compared with such a function.
@@ -288,11 +290,20 @@ def no_last_comma(t):
 
 def compared(t):
     """The places of the tokens of a Rattle text that are not a contract, an attribute or the level of the logic (rules 1 and 2)."""
-    keep, i = [], 0
+    keep, i, head = [], 0, True
     while i < len(t):
         j = after_contract(t, i)
         if j != i:
             i = j
+        elif not head:
+            if t[i] == "#" and t[i + 1 : i + 2] == ["["]:
+                i = close(t, i + 1) + 1
+            else:
+                keep.append(i)
+                i += 1
+        elif t[i] == "{":
+            # The first brace that is not of a contract starts the body: the level is only before it.
+            head = False
         elif t[i] == "#" and t[i + 1 : i + 2] == ["["]:
             i = close(t, i + 1) + 1
         elif t[i : i + 3] == ["<", "level", "l"]:
@@ -416,14 +427,18 @@ class Unit:
         self.name, self.crate = name, crate
         self.rust = {k: File(p, read(crate.commit, p)) for k, p in crate.rust.items()}
         self.rattle = {k: File(p, (HERE / name / p).read_text()) for k, p in crate.rattle.items()}
-        self.named = {c.name for c in crate.consts}
-        self.values = values(self.rattle.values(), self.named)
+        self.named = {c.name.split("::")[-1] for c in crate.consts}
+        self.values = values(self.own_files().values(), self.named)
+
+    def own_files(self):
+        """The Rattle files of this crate. A pair can also name a file `../other/src/lib.rt`."""
+        return {k: f for k, f in self.rattle.items() if not f.name.startswith("..")}
 
     def right(self, t):
         return no_last_comma(plain([t[k] for k in compared(t)], self.values))
 
     def side(self, t):
-        return self.right(tokens(t))
+        return no_last_comma(plain(tokens(t), self.values))
 
     def texts(self, p):
         a = part(self.rust[p.file].item(p.name), p.rust_part, f"`{p.name}` of {p.file}")
@@ -443,7 +458,7 @@ class Unit:
     def without_pair(self):
         """The Rattle functions that neither a pair nor `own` names, and the names of `own` with no such function."""
         named, used, out = {(p.at, p.copy) for p in self.crate.pairs}, set(), []
-        for at, f in self.rattle.items():
+        for at, f in self.own_files().items():
             for name, spots in f.items.items():
                 if (at, name) in named or f.tokens[spots[0][0]] != "fn":
                     continue
@@ -469,7 +484,7 @@ class Unit:
         right = self.rattle[c.at].item(c.name)
         right = plain([right[k] for k in compared(right)], self.values)
         if c.rust is None:
-            left = self.rust[c.file].item(c.name)
+            left = self.rust[c.file].item(c.name if c.name in self.rust[c.file].items else c.name.split("::")[-1])
         else:
             left, all_of = tokens(c.rust), self.rust[c.file].tokens
             if sum(all_of[i : i + len(left)] == left for i in range(len(all_of))) != 1:
@@ -520,7 +535,9 @@ def report(unit, show):
             continue
         n["listed" if p.diffs else "equal"] += 1
         n["diffs"] += len(p.diffs)
-        print(f"  equal      {what}" + (f", with {len(p.diffs)} listed difference{'s' * (len(p.diffs) != 1)}" if p.diffs else ""))
+        cut = sum(len(unit.cut(p, d.rust)) for d in p.diffs if isinstance(d.rust, Cut))
+        cut = f" ({cut} of its {len(a)} Rust tokens are in a `Cut`)" if cut else ""
+        print(f"  equal      {what}" + (f", with {len(p.diffs)} listed difference{'s' * (len(p.diffs) != 1)}{cut}" if p.diffs else ""))
         for d in p.diffs if show else ():
             rust = f"{d.rust.first} .. {d.rust.last}" if isinstance(d.rust, Cut) else d.rust
             print(f"               `{' '.join(rust.split()) or '(nothing)'}` is `{' '.join(d.rattle.split()) or '(nothing)'}`: {d.why}")
