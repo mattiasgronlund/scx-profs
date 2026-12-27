@@ -8,8 +8,13 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
-use interval::Ivl;
-use mass_joins::knots::KnotVector;
+use interval::{Ivl, Ring};
+use mass_joins::centre_in;
+use mass_joins::knots::{Approach, KnotVector};
+use mass_patch::{basis, horner};
+use mass_series::{Capacity, Ser};
+
+ghost { from RattleFloats.Value use IsFinite };
 
 type Real = MaybeNan<f64>;
 
@@ -63,6 +68,77 @@ impl NurbsCurve {
     {
         &self.points
     }
+}
+
+/// `row[k] += b[k] v`: a block of `centred_in`.
+#[total]
+fn add_scaled(row: &mut Vec<Ivl>, b: &[Ivl], val: Ivl)
+    requires { length row.old ≡ length b.now }
+    ensures { specs.AddsScaled row.old b.now val row.new }
+{
+    for (slot, &x) in row.iter_mut().zip(b) {
+        *slot = *slot + x * val;
+    }
+}
+
+/// The closure `less` of `centred_in` for a curve without weights: `w` and `oc` are 0.
+#[total]
+fn less(x: Real) -> Ivl
+    ensures { IsFinite x → specs.HoldsQ result (specs.val x) }
+{
+    let w = Ivl::from(ZERO);
+    Ivl::from(x) - w * Ivl::from(ZERO)
+}
+
+/// The loop of `centred_in`: the coefficients of the span's formula in the powers of the distance from the place that `nb` is about.
+#[total]
+fn power_form(points: &[Point2], first: usize, nb: &[Vec<Ivl>]) -> Option<(Vec<Ivl>, Vec<Ivl>)>
+    requires { first + length nb.now < 2 ^ 64 }
+    requires { (r : ℕ) → r < length nb.now → length (specs.get_or nb.now r []) ≡ length nb.now }
+    ensures { elim result [ Some (x, y) ↦ specs.PowerForm points.now first nb.now x y | None ↦ ⊤ ] }
+{
+    let zero = Ivl::from(ZERO);
+    let mut cx = vec![zero; nb.len()];
+    let mut cy = vec![zero; nb.len()];
+    for (a, b) in nb.iter().enumerate() {
+        let pt = *points.get(first + a)?;
+        add_scaled(&mut cx, b, less(pt.x));
+        add_scaled(&mut cy, b, less(pt.y));
+    }
+    Some((cx, cy))
+}
+
+/// [`curve_centred`] in series of capacity `L` (`n` at most its degree).
+#[total]
+fn centred_in<level l, const L: usize>(c: &NurbsCurve, t: Ivl, n: usize) -> Option<Vec<Box2>>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { specs.CurveWell c.now }
+    ensures holds { (out : _) → result ≡ Some out → specs.Inside c.now t → specs.HoldsOver c.now t n out }
+{
+    let (lo, hi) = (t.lo, t.hi);
+    if n > Ser::<L>::TOP() {
+        return None;
+    }
+    let kv = c.knot_vector();
+    // `mass_joins` has the tests on the range, `knot_inside` and `short_of`. Its span is the one that the next line but one finds.
+    let (m, _) = centre_in(kv, lo, hi)?;
+    let knots = kv.knots();
+    let p = kv.degree();
+    let span = kv.span(m, Approach::Above).ok()?;
+    let nb = basis(knots, p, span, m).ok()?;
+    let first = span.checked_sub(p)?;
+    let points = c.points();
+    let (cx, cy) = power_form(points, first, &nb)?;
+    let d = Ser::<L>::var_t(t - Ivl::from(m), n);
+    let (sx, sy) = (horner(&cx, &d), horner(&cy, &d));
+    let mut out = Vec::new();
+    for k in 0..=n {
+        out.push(Box2 { x: sx.at(k, 0), y: sy.at(k, 0) });
+    }
+    Some(out)
 }
 
 /// `*x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`: a block of `spans`.
