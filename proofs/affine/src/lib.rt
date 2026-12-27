@@ -12,7 +12,9 @@ pub mod certified;
 
 use certified::{Bounded, Verdict, gamma};
 use errors::{ErrorKind, Invalid, NumError};
+use extents::Extent3d;
 use interval::{Ivl, norm3_upper, round_up};
+use ranges::Extent1d;
 use vectors::{FloatTests, Point3, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
@@ -51,6 +53,8 @@ const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 const TURN_ROUNDINGS: Real = MaybeNan::new(4.0 * f64::EPSILON);
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 
 /// `is_infinite` of `f64`, which `MaybeNan<f64>` does not have.
 trait InfiniteTest: Copy {
@@ -552,6 +556,54 @@ impl Affine {
         Ok((origin, axes))
     }
 
+    #[total]
+    pub fn transformed_box(&self, b: Extent3d) -> Option<Extent3d>
+        ensures formula { result ≡ specs.transformed_box self.now b }
+    {
+        let (lo, hi) = (b.min(), b.max());
+        let ([tx, ty, tz], td) = (self.axes, self.shift);
+        let g = gamma(5);
+        let mut min = Point3::new(INFINITY, INFINITY, INFINITY);
+        let mut max = Point3::new(NEG_INFINITY, NEG_INFINITY, NEG_INFINITY);
+        for i in 0..8 {
+            let corner = Point3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let p = self.apply(corner);
+            let size = |t: Real, a: Real, b: Real, c: Real| {
+                g * (t.abs() + (corner.x * a).abs() + (corner.y * b).abs() + (corner.z * c).abs())
+                    + MIN_POSITIVE
+            };
+            let e = Vec3::new(
+                size(td.x, tx.x, ty.x, tz.x),
+                size(td.y, tx.y, ty.y, tz.y),
+                size(td.z, tx.z, ty.z, tz.z),
+            );
+            let (down, up) = ((p - e).map(step_down), (p + e).map(step_up));
+            min = Point3::new(min.x.min(down.x), min.y.min(down.y), min.z.min(down.z));
+            max = Point3::new(max.x.max(up.x), max.y.max(up.y), max.z.max(up.z));
+        }
+        Some(Extent3d::from_intervals(
+            Extent1d::new(min.x, max.x)?,
+            Extent1d::new(min.y, max.y)?,
+            Extent1d::new(min.z, max.z)?,
+        ))
+    }
+
+    #[total]
+    pub fn finite_box(&self, b: Extent3d) -> errors::Result<Extent3d>
+        ensures formula { specs.FiniteBox self.now b result }
+    {
+        let not_finite =
+            || NumError::invalid_input(OP_MAPS, Invalid::NotFinite);
+        if !self.is_finite() {
+            return Err(not_finite());
+        }
+        self.transformed_box(b).ok_or_else(not_finite)
+    }
+
     /// The bound itself has no promise here: `Ivl::sub_ulp` does not say that its ends are numbers.
     #[total]
     pub fn recentred_pair(a: &Self, b: &Self) -> errors::Result<([Self; 2], Real)>
@@ -893,4 +945,30 @@ fn powi(x: Real, n: i32) -> Real
     ensures { specs.IsPowi x n result }
 {
     MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits()))
+}
+
+/// `step_up` of `crates/scx-num/src/math.rs`
+#[total]
+#[inline]
+fn step_up(x: Real) -> Real
+    ensures formula { result ≡ specs.step_up x }
+{
+    if x.is_nan() || x == INFINITY {
+        x
+    } else if x == 0.0 {
+        MaybeNan::new(f64::from_bits(1))
+    } else if x > 0.0 {
+        MaybeNan::new(f64::from_bits(x.to_bits() + 1))
+    } else {
+        MaybeNan::new(f64::from_bits(x.to_bits() - 1))
+    }
+}
+
+/// `step_down` of `crates/scx-num/src/math.rs`
+#[total]
+#[inline]
+fn step_down(x: Real) -> Real
+    ensures formula { result ≡ specs.step_down x }
+{
+    if x.is_nan() { x } else { -step_up(-x) }
 }

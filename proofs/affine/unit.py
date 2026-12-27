@@ -12,6 +12,7 @@ FRAME = (
 REST = (
     "reflection", "into_plane_frame", "inverse", "uniform_scaling", "apply_line", "apply_axis", "pivot_displacement",
     "axis_lengths", "keeps_sizes", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
+    "transformed_box", "finite_box",
 )
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
 
@@ -31,6 +32,8 @@ UNIT = Unit(
         **{("lib", f"Affine::{n}"): "math" for n in REST},
         **{("rt_certified", n): "certified" for n in CERTIFIED},
         ("lib", "far_dot"): "math",
+        ("lib", "step_up"): "math",
+        ("lib", "step_down"): "math",
         ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>::try_from"): "math",
         ("lib", "<[[f64; 4]; 4] as From<Affine>>::from"): "math",
     },
@@ -55,8 +58,9 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; pub mod certified;'
-        " use certified::{Bounded, Verdict, gamma}; use errors::{ErrorKind, Invalid, NumError};"
-        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+        " use certified::{Bounded, Verdict, gamma}; use errors::{ErrorKind, Invalid, NumError}; use extents::Extent3d;"
+        " use interval::{Ivl, norm3_upper, round_up};"
+        " use ranges::Extent1d; use vectors::{FloatTests, Point3, UnitVec3, Vec2, Vec3}; type Real = MaybeNan<f64>;",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
     },
@@ -98,7 +102,7 @@ UNIT = Unit(
                ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`")},
     complete=("frame",),
     not_proved=(
-        "`math`: `Affine::transformed_box` and `Affine::finite_box`",
+        "`Affine::transformed_box`: only its formula is proved here, not yet that the box holds the exact images",
         "`Affine::recentred_pair`: not that the bound is one, only that it is finite",
         "`Affine::is_regular`: only its formula is proved here, not yet that `Yes` and `No` are true",
         "`math`: all items that are not of `Affine`",
