@@ -51,6 +51,7 @@ UNIT = Unit(
         ("lib", "Vec3::normalized_overflowing"): "vector3d",
         ("lib", "Vec3::unit_or_z"): "vector3d",
         ("lib", "Vec3::length_and_unit"): "vector3d",
+        ("lib", "Vec2::length_and_unit"): "vector2d",
         ("lib", "Vec3::unitize_nonzero"): "vector3d",
         ("lib", "Vec3::triple_product"): "vector3d",
         ("lib", "Vec3::max_dimension"): "vector3d",
@@ -357,7 +358,6 @@ UNIT = Unit(
     },
     different={
         ("lib", "UnitVec3::checked"): ("vector3d", "it is the same, and it calls `crate::frame::AXIS_TOLERANCE`, which no rule reads as the constant of the crate"),
-        ("lib", "Vec2::length_and_unit"): ("vector2d", "it is the same, and it calls `unit2`"),
     },
     complete=("vector3d", "vector2d"),
     not_proved=(

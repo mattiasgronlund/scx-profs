@@ -9,7 +9,8 @@ UNIT = Unit(
     generic=True,
     rust={"align_321": "crates/scx-algo/src/geom/align_321.rs"},
     rattle={"lib": "proofs/align_321/src/lib.rt"},
-    functions={("lib", n): "align_321" for n in FUNCTIONS},
+    functions={("lib", n): "align_321" for n in FUNCTIONS}
+    | {("lib", n): "align_321" for n in ("fit_primary", "align_321",)},
     enums={("lib", n): "align_321" for n in ("Primary", "Secondary", "Align321Error")},
     structs={("lib", n): "align_321" for n in ("PrimaryFit", "Aligned")},
     consts={("lib", "DEFAULT_TOL"): "align_321"},
@@ -31,8 +32,6 @@ UNIT = Unit(
     underived={("lib", n): ("PartialEq",) for n in ("Primary", "Secondary", "PrimaryFit", "Aligned")},
     left_out={"align_321": ("<Align321Error as fmt::Display>", "<Align321Error as std::error::Error>")},
     different={
-        ("lib", "fit_primary"): ("align_321", "it is the same, and it calls `best_fit_plane`"),
-        ("lib", "align_321"): ("align_321", "it is the same, and it calls `fit_primary`"),
     },
     complete=("align_321",),
     not_proved=(

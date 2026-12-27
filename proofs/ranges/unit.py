@@ -34,7 +34,8 @@ UNIT = Unit(
         ("lib", "Reach::get"): "domain",
         ("lib", "Clamp::half_width"): "domain",
         ("lib", "sqrt_down"): "domain",
-        **{("lib", f"ParamDomain::{n}"): "domain" for n in ("periodic", "at_least", "at_most", "holds", "period", "working", "negated")},
+        **{("lib", f"ParamDomain::{n}"): "domain" for n in ("periodic", "at_least", "at_most", "holds", "period", "working", "negated", "up_to_cut", "turns", "turned_back", "wrapped", "turned_to")},
+        ("lib", "cut_rounding"): "domain",
         **{("lib", n): "domain" for n in ("UvDomain::new", "UvDomain::held")},
         **{
             ("lib", n): "tol"
@@ -85,14 +86,12 @@ UNIT = Unit(
     consts={
         ("lib", "Hull1d::EMPTY"): "extent1d",
         ("lib", "Clamp::SAMPLE_HALF_WIDTH"): "domain",
+        ("lib", "EPS_REL"): "consts",
         **{("lib", n): "math" for n in ("EFF_ZERO_SQRT", "EFF_ZERO_DEG", "BIG_DOUBLE")},
         **{("lib", n): "tol" for n in ("MODEL_SIZE_ESTIMATE", "LARGE_SMALL_SIZE_RATIO")},
     },
     traits={("lib", "ScaledZero"): ("tol", ("scaled_zero",), ())},
     impls={("lib", "<Hull1d as FromIterator<f64>>"): ("extent1d", ()), ("lib", "<Hull1d as Default>"): ("extent1d", ()), ("lib", "<f64 as ScaledZero>"): ("tol", ()), **{("lib", f"<{t} as ScaledZero>"): ("tol", ()) for t in ("Extent1d", "Vec2", "Vec3")}},
-    unlike={
-        ("lib", "const EPS_REL"): ("consts", "Rust has the path `crate::math::EFF_ZERO`, and the constant is in this module here"),
-    },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn clamp(self, min: Self, max: Self) -> Self; }",
         ("lib", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; fn next_down(self) -> Self; }",
@@ -104,25 +103,14 @@ UNIT = Unit(
         " { if self < min { min } else if self > max { max } else { self } } }",
     },
     helpers={
-        ("lib", "const FOUR"): "a name for `4.0`: only `cut_rounding` uses it",
-        ("lib", "const EPSILON"): "a name for `f64::EPSILON`: only `cut_rounding` uses it",
         ("lib", "fn <Hull1d as FromIterator<f64>>::start_collecting"): "`collect` of Rattle starts with it",
         ("lib", "fn <Hull1d as FromIterator<f64>>::collect_one"): "`collect` of Rattle calls it for each item",
-    },
-    different={
-        ("lib", "cut_rounding"): ("domain", "it names `EPS_REL`, which is in `unlike`. The text is the same"),
-        ("lib", "ParamDomain::up_to_cut"): ("domain", "it calls `cut_rounding`, which is in this table. The text is the same"),
-        **{
-            ("lib", f"ParamDomain::{n}"): ("domain", "the argument `out` of `shift` is `Real::next_down` or `Real::next_up` for `f64::next_down` or `f64::next_up`")
-            for n in ("turns", "turned_back", "wrapped")
-        },
-        ("lib", "ParamDomain::turned_to"): ("domain", "the closure `|x| x` has its types and its contract"),
     },
     left_out={
         "tol": ("<Extent3d as ScaledZero>",),
     },
     partial=(("lib", "<Hull1d as FromIterator<f64>>::from_iter"), ("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
-    closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
+    closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::turned_to"): ("shift(|x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(
         "`ParamDomain::turned_back`, `ParamDomain::wrapped`: that the parts hold each moved value is not proved. The contract gives the value of each end: the exact products and sums, with their rounding and one more step out",
