@@ -5,15 +5,17 @@ from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
 from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits, to_bits
+from Rattle.core.specs.Traits.Cmp use Ordering, and_then, nat_cmp
 from Rattle.errors.specs use Filled
 from Rattle.errors.types use ErrorKind
 from Rattle.fmath_powi.specs use IsPowi
 from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward, less, pivot
 from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
+from Rattle.std.specs.Collections.BTree use altered, lookup
 from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, get_or, length, replicate
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from native.List use get_elem?, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, []
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
@@ -192,3 +194,98 @@ Dense a b n (Err e) =
     ⊎ ((n ≤ 18000) × Fits a b n × (e ≡ SolveError.PatchNonFinite)
         × ((l : List Float) × Lower a l n n
             × ((x : List Float) × Answer l n b x × ((r : ℕ) × (r < n) × (finite (at x r) ≡ false)))))
+
+-- ---- The matrix in its three forms
+
+abbrev pub Key : Type 0
+Key = ℕ × ℕ
+
+abbrev pub key_cmp : Key → Key → Ordering
+key_cmp a b = and_then (nat_cmp a.0 b.0) (nat_cmp a.1 b.1)
+
+abbrev pub in_range : (n r s : ℕ) → Bool
+in_range n r s = ltb r n && ltb s n
+
+-- The patch that a coordinate has. A coordinate past the end has none.
+abbrev pub owner_of : List (Option ℕ) → ℕ → Option ℕ
+owner_of owner x = get_or owner x None
+
+-- What `BlockNormal::new` promises, and `add` keeps
+abbrev pub Held : BlockNormal → Type 0
+Held m = (length m.owner ≤ 18000) × ((x p : ℕ) → owner_of m.owner x ≡ Some p → p < 18000)
+
+-- What `Normal::new` and `Normal::blocks` promise, and `add` keeps
+abbrev pub SoundIn : Storage → Type 0
+SoundIn (Storage.Band m) = IsSized m.n m.bw m.a
+SoundIn (Storage.Dense a n) = (n ≤ 18000) × (length a ≡ n * n)
+SoundIn (Storage.Blocks m) = Held m
+
+abbrev pub Sound : Normal → Type 0
+Sound m = SoundIn m.field-0
+
+abbrev pub StartsIn : (n bw : ℕ) → Storage → Type 0
+StartsIn n bw (Storage.Band m) = (4 * bw < n) × BandStarts n bw (Ok m)
+StartsIn n bw (Storage.Dense a n') = (n ≤ 4 * bw) × (bw ≤ 18000) × (n ≤ 18000) × (n' ≡ n) × (a ≡ replicate (n * n) zero)
+StartsIn n bw (Storage.Blocks _) = ⊥
+
+abbrev pub Starts : (n bw : ℕ) → Result Normal SolveError → Type 0
+Starts n bw (Ok m) = StartsIn n bw m.field-0
+Starts n bw (Err e) = BandStarts n bw (Err e)
+
+-- The sum for the entry (r, s) starts at `0.0`, and all other entries stay. An entry out of range sets the mark, also
+-- for `v = 0`.
+abbrev pub option_or : Option Float → Float → Float
+option_or None other = other
+option_or (Some x) _ = x
+
+abbrev pub BlockAdds : (r s : ℕ) (v : Float) (a b : BlockNormal) → Type 0
+BlockAdds r s v a b =
+    (b.owner ≡ a.owner)
+    × (b.invalid_shape ≡ (a.invalid_shape || not (in_range (length a.owner) r s)))
+    × ((in_range (length a.owner) r s && not (eq v zero)) ≡ false → b.entries ≡ a.entries)
+    × ((in_range (length a.owner) r s && not (eq v zero)) ≡ true →
+        let sum = option_or (lookup (key_cmp (r, s)) a.entries) zero ⊞ v in
+        b.entries ≡ altered (key_cmp (r, s)) (Some ((r, s), sum)) (Some sum) a.entries)
+
+-- One cell of the dense form gets `v`, and its mirror does not. Out of range, `v` is lost.
+abbrev pub DenseAdds : (r s : ℕ) (v : Float) (n : ℕ) (a b : List Float) → Type 0
+DenseAdds r s v n a b =
+    (in_range n r s ≡ false → b ≡ a)
+    × (in_range n r s ≡ true → b ≡ set a (r * n + s) (tall a n r s ⊞ v))
+
+abbrev pub AddsIn : (r s : ℕ) (v : Float) (a b : Storage) → Type 0
+AddsIn r s v (Storage.Band a) (Storage.Band b) = BandAdds r s v a b
+AddsIn r s v (Storage.Dense a n) (Storage.Dense b n') = (n' ≡ n) × DenseAdds r s v n a b
+AddsIn r s v (Storage.Blocks a) (Storage.Blocks b) = BlockAdds r s v a b
+AddsIn _ _ _ _ _ = ⊥
+
+abbrev pub Adds : (r s : ℕ) (v : Float) (a b : Normal) → Type 0
+Adds r s v a b = AddsIn r s v a.field-0 b.field-0
+
+abbrev pub BlockStarts : (owner : List (Option ℕ)) → Result BlockNormal SolveError → Type 0
+BlockStarts owner (Ok m) = Held m × (m.owner ≡ owner) × (m.entries ≡ []) × (m.invalid_shape ≡ false)
+BlockStarts owner (Err e) =
+    ((18000 < length owner) × (e ≡ SolveError.TooLarge))
+    ⊎ ((length owner ≤ 18000) × (e ≡ SolveError.InvalidShape)
+        × ((x : ℕ) × (p : ℕ) × (owner_of owner x ≡ Some p) × (18000 ≤ p)))
+
+abbrev pub BlocksStartIn : (owner : List (Option ℕ)) → Storage → Type 0
+BlocksStartIn owner (Storage.Blocks m) = BlockStarts owner (Ok m)
+BlocksStartIn owner _ = ⊥
+
+abbrev pub BlocksStart : (owner : List (Option ℕ)) → Result Normal SolveError → Type 0
+BlocksStart owner (Ok m) = BlocksStartIn owner m.field-0
+BlocksStart owner (Err e) = BlockStarts owner (Err e)
+
+-- The solve by patches: the sizes, finite answers and the shape error. The contract does not say that `x` solves the system.
+abbrev pub BlockSolves : (m : BlockNormal) (b : List Float) → Result (List Float) SolveError → Type 0
+BlockSolves m b (Ok x) = (m.invalid_shape ≡ false) × (length b ≡ length m.owner) × (length x ≡ length m.owner) × Finite x
+BlockSolves m b (Err e) = (m.invalid_shape ≡ true) ⊎ (length b ≡ length m.owner → ⊥) → e ≡ SolveError.InvalidShape
+
+abbrev pub AnswersIn : (m : Storage) (b : List Float) → Result (List Float) SolveError → Type 0
+AnswersIn (Storage.Band m) b result = Solves m b result
+AnswersIn (Storage.Dense a n) b result = Dense a b n result
+AnswersIn (Storage.Blocks m) b result = BlockSolves m b result
+
+abbrev pub Answers : (m : Normal) (b : List Float) → Result (List Float) SolveError → Type 0
+Answers m b result = AnswersIn m.field-0 b result
