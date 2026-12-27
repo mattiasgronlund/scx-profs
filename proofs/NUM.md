@@ -41,8 +41,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the accuracy of the Jacobi solver (lane `jacobi2`), the bounds of the exact paths of `arcs2d` (lane
-`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
+In work: the accuracy of the Jacobi solver (lane `jacobi2`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
 `svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -252,10 +251,12 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
-  Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
-- `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
-  (`rounded_once_bound`), `SWEEP_BOUND`, and that an answer of `third_by_sweep_filtered` or `third_by_radius_filtered` is within its bound: their contracts
-  give only the formulas. About 36000 measured answers of the functions without a radius path were all in their bounds.
+- `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
+  `RadiusLaws`, `UnitLaws`). Open: that the selected middle of the two radius functions is the exact nearest one (the laws say "one of the four exact
+  middles"), and the bound of `third_by_radius_exact` for sizes between about 2^-1023 and 2^-1019.
+- `arcs2d`, false promise (repeated with the real Rust code): the bound of `third_by_radius_exact` is too small for sizes below about 2^-1023. In units of
+  2^-1074, s = (1,0), e = (1,4), h = (40,-40), r = 3 give (4,2) with the bound 2; the nearest exact middle is 2.236 units away. Proved in its place: the error
+  is at most the bound plus 2^-1073.
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
