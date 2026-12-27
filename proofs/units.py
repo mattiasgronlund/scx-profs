@@ -832,19 +832,13 @@ DD = Unit(
     },
     imports={"dd": {"fast_two_sum": "crate::eft", "two_prod": "crate::eft", "two_sum": "crate::eft"}},
     fixed={
-        ("dd", "cold"): "fn cold(accurate: impl FnOnce() -> f64) -> f64 { accurate() }",
         ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
         " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
-        ("dd", "round_ball_or"): "fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64)"
-        " -> f64 { match round_ball(hi, lo, err) { Some(v) => v, None => cold(accurate), } }",
-        ("dd", "round_scaled_or"): "fn round_scaled_or( hi: f64, lo: f64, r: f64, k: i32,"
-        " accurate: impl FnOnce() -> f64, ) -> f64"
-        " { match round_scaled_if(hi, lo, r, k) { Some(v) => v, None => accurate(), } }",
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "of `round_or`, `round_ball_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
-        " are about `round_if`, `round_ball` and `round_scaled_if`, which these three call)",
+        "of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
+        " only `unit2` uses `round_or`)",
     ),
 )
 
@@ -1263,6 +1257,67 @@ ANGLE_LAST = Unit(
     heads={"lib": "use fmath_base::{negligible, one, ziv}; use fmath_big::Big;"},
 )
 
+# The Stirling part of the double-double phase of `ln_gamma`.
+GAMMA = Unit(
+    name="gamma",
+    rust={"gamma": f"{FMATH}/gamma.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_gamma/src/lib.rt"},
+    functions={
+        ("lib", "stirling_large"): "gamma",
+        ("lib", "stirling_phase"): "gamma",
+        ("lib", "stirling_sum"): "gamma",
+    },
+    imports={
+        "gamma": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+            "LN_1P_ERR": "super::log",
+            "ln_1p_dd": "super::log",
+            "ln_dd": "super::log",
+            "ln_radius": "super::log",
+            "HALF_LN_2PI_LESS_HALF": "super::tables",
+            "LN_GAMMA_2": "super::tables",
+            "LN_GAMMA_2_TAIL": "super::tables",
+            "two_sum": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; use fmath_dd::{add, mul, pow2, recip, round_if, round_scaled_if, two_sum}; use fmath_log_rare::ln_dd; type Real = MaybeNan<f64>;"},
+)
+
+GAMMA_LAST = Unit(
+    name="gamma_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs", "big": f"{FMATH}/big.rs"},
+    rattle={"lib": "proofs/fmath_gamma_last/src/lib.rt"},
+    functions={
+        ("lib", "ln_gamma"): "accurate",
+        ("lib", "ln_gamma_big"): "accurate",
+        ("lib", "ln_gamma_positive"): "accurate",
+        ("lib", "raised"): "accurate",
+        ("lib", "stirling_series"): "accurate",
+        ("lib", "stirling_term"): "accurate",
+        ("lib", "tangent_numbers"): "accurate",
+        ("lib", "tangent_pass"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv_abs": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use fmath_base::{negligible, one, ziv_abs, LADDER}; use fmath_big::Big; use fmath_log_last::ln_of;"
+        " use fmath_trig_last::{cos_series, sin_series};",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
+)
+
 POWER_LAST = Unit(
     name="power_last",
     rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs"},
@@ -1295,6 +1350,73 @@ POWER_LAST = Unit(
     },
     others={"rt_base": "proofs/fmath_base/src/lib.rt"},
     taken={("lib", "LADDER"): "rt_base"},
+)
+
+ERF_LAST = Unit(
+    name="erf_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_erf_last/src/lib.rt"},
+    functions={
+        ("lib", "gauss"): "accurate",
+        ("lib", "erf_series"): "accurate",
+        ("lib", "erfc_tail"): "accurate",
+        ("lib", "erfc_big"): "accurate",
+        ("lib", "erfc"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv_on": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use fmath_base::{exp_parts, negligible, one, ziv_on, LADDER}; use fmath_big::Big;",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
+)
+
+ERF = Unit(
+    name="erf",
+    rust={
+        "erf": f"{FMATH}/erf.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_erf/src/lib.rt",
+        "rt_tables": "proofs/fmath_erf/src/tables.rt",
+    },
+    functions={
+        ("lib", "erfc"): "erf",
+        ("lib", "erfc_phases"): "erf",
+        ("lib", "erf_ratio"): "erf",
+        ("lib", "scaled"): "erf",
+    },
+    imports={
+        "erf": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+            "exp_core": "super::exp",
+            "ERF": "super::tables",
+            "ERF_TAIL": "super::tables",
+            "ERFCX": "super::tables",
+            "two_prod": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, mul, pow2, round_if, round_scaled_if, two_prod}; use fmath_erf_last as accurate;"
+        " use fmath_exp_rare::exp_core; use tables::{ERF, ERF_TAIL, ERFCX}; type Real = MaybeNan<f64>;",
+        "rt_tables": "type ErfcxRow = ([(f64, f64); 6], [f64; 17]);",
+    },
+    taken={("lib", "ERF"): "rt_tables", ("lib", "ERF_TAIL"): "rt_tables", ("lib", "ERFCX"): "rt_tables"},
 )
 
 DEGREES_RARE = Unit(
@@ -1836,6 +1958,66 @@ EXACT_DD = dataclasses.replace(
 # The exact signs. They are not in `UNITS`, because this repository has no copy of their Rust files.
 EXACT = (PREDICATES, EXPANSION, EXACT_SIGNS)
 
+# The part of `ln_gamma` below 16: the series at 2, and the logarithms of the factors.
+GAMMA_NEAR = Unit(
+    name="gamma_near",
+    rust={
+        "gamma": f"{FMATH}/gamma.rs",
+        "log": f"{FMATH}/log.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_gamma_near/src/lib.rt",
+        "rt_tables": "proofs/fmath_gamma_near/src/tables.rt",
+    },
+    functions={
+        ("lib", "ln_gamma"): "gamma",
+        ("lib", "stirling"): "gamma",
+        ("lib", "series"): "gamma",
+        ("lib", "with_term"): "gamma",
+        ("lib", "near_2"): "gamma",
+        ("lib", "below_16"): "gamma",
+        ("lib", "lowered"): "gamma",
+        ("lib", "joined"): "gamma",
+        ("lib", "neg"): "gamma",
+    },
+    imports={
+        "gamma": {
+            "self": "super::dd",
+            "at": "super::dd",
+            "LN_1P_ERR": "super::log",
+            "ln_1p_dd": "super::log",
+            "ln_dd": "super::log",
+            "ln_radius": "super::log",
+            "LN_GAMMA_2": "super::tables",
+            "LN_GAMMA_2_TAIL": "super::tables",
+        },
+    },
+    known={
+        "gamma": {
+            "accurate": "super",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+            "HALF_LN_2PI_LESS_HALF": "super::tables",
+            "two_sum": "crate::eft",
+        },
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low))) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul, round_ball}; use fmath_gamma::stirling_phase; use fmath_gamma_last as accurate;"
+        " use fmath_log_rare::{ln_1p_dd, ln_dd, ln_radius}; use tables::{LN_GAMMA_2, LN_GAMMA_2_TAIL};"
+        " type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("LN_GAMMA_2", "LN_GAMMA_2_TAIL"),
+    table_files=("tables", "rt_tables"),
+)
+
 UNITS = (
     EXP,
     ROOTS,
@@ -1856,11 +2038,16 @@ UNITS = (
     LOG_RARE,
     LOG_LAST,
     ANGLE_LAST,
+    GAMMA,
+    GAMMA_LAST,
     POWER_LAST,
+    ERF_LAST,
+    ERF,
     DEGREES_RARE,
     POWER_RARE,
     INTERVAL,
     KRAWCZYK,
+    GAMMA_NEAR,
 )
 
 # `powi`, for the SCX change that brings only its fast path. That change has all functions of `POWI`, but its slow path is older.
@@ -1906,6 +2093,16 @@ LOG_RARE_PART = dataclasses.replace(
     part=True,
 )
 
+# The double-double exponential alone, which `erfc` calls.
+EXP_CORE_PART = dataclasses.replace(
+    EXP_RARE,
+    name="exp_core_part",
+    rust={k: f for k, f in EXP_RARE.rust.items() if k != "hyper"},
+    functions={("lib", "exp_reduced"): "exp", ("lib", "exp_core"): "exp"},
+    imports={"exp": EXP_RARE.imports["exp"]},
+    part=True,
+)
+
 PARTS = {
     "exp": (EXP_PART,),
     "trig": (TRIG_PART,),
@@ -1930,6 +2127,9 @@ PARTS = {
     "slow-exp": (EXP, EXP_RARE, LOG_RARE),
     "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
     "slow-inverse": (ANGLE, ANGLE_RARE),
+    # `ln_gamma` with all of its phases, and the double-double logarithms that it calls.
+    "gamma": (GAMMA, GAMMA_LAST, GAMMA_NEAR, DD, LOG_RARE_PART),
+    "erfc": (ERF, ERF_LAST, EXP_CORE_PART),
 }
 
 
