@@ -3,11 +3,13 @@ from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.fit.specs use Axes, BestLine, BestPlane, Directed, FitsLine, LineFound, as_float, direction_of, fit_of, mean, scatter_of, unit_z, vector, within
 from Rattle.fit.specs.Best use BestLineIsGood, BestPlaneIsGood, Exact, GoodLine, GoodPlane, LineIsGood, LineWithin, NeverSettled, PlaneWithin, SolverGentle, WhenSettled, along, at_point, fit_error, inner, leftover, line_squares, plane_squares, spread_of
+from Rattle.fit.specs.Directions use BestLineIsNear, BestPlaneIsNear, LineAngle, LineIsNear, PlaneAngle
 from Rattle.fit.specs.Distance use Cloud, NearMean, counted, mean_limit, mean_near
 from Rattle.fit.specs.Gaps use center_is
 from Rattle.fit.specs.Lemmas.Fitted use Framed, form_minus, framed, minus
 from Rattle.fit.specs.Lemmas.Settling use Finite3
 from Rattle.fit.specs.Lemmas.Solver use EigenQ, Follows, FramePart, almost_most_rat, follows_unit
+from Rattle.fit.specs.Lemmas.Spreads use angle, line_top, line_under, plane_top, plane_under
 from Rattle.fit.specs.Lemmas.Squares use Entries, NearCenter, about, center_of, form, line_high, line_low, plane_high, plane_low, trace
 from Rattle.fit.specs.Lemmas.Totals use count, count_low
 from Rattle.errors.types use NumError
@@ -78,7 +80,7 @@ axes_framed points tol vectors (m, values, made, _, fine, way) = elim way [
   | inr (e, starts, turned, rotations, sum, (busy, _, _, _, _), columns) ↦ inl (m, e, made, starts, busy)
 ]
 
-pub when : (points : List (Point3 Float)) (c : Point3 Float) (P Q : ℕ → Float → Type 0) → ((i : ℕ) (sum : Float) → P i sum → Q i sum) → WhenSettled points c P → WhenSettled points c Q
+pub when {𝓁} : (points : List (Point3 Float)) (c : Point3 Float) (P : ℕ → Float → Type 0) (Q : ℕ → Float → Type 𝓁) → ((i : ℕ) (sum : Float) → P i sum → Q i sum) → WhenSettled points c P → WhenSettled points c Q
 when points c P Q f (inl never) = inl never
 when points c P Q f (inr (i, sum, few, below, holds)) = inr (i, sum, few, below, λ gentle. f i sum (holds gentle))
 
@@ -185,23 +187,71 @@ solved_axes points tol line three (_, _, inl (_, none)) = absurd (grind only (no
 solved_axes points tol line three (_, _, inr (other, found, _, (_, axes, _, _, _))) =
     axes_framed points tol three (subst (Axes points (fit_of points tol).center) (sym (some-injective three other found)) axes)
 
-one_plane : (points : List (Point3 Float)) (tol : Float) (plane : PlaneFit) → BestPlane points tol (Ok plane) → (d : UnitVec3) → plane.direction ≡ Some d
-    → (plane.set_type ≡ PointSetType.Linear → GoodLine points plane.point d) × (plane.set_type ≢ PointSetType.Linear → GoodPlane points plane.point d)
-one_plane points tol plane (line, vectors, fits, at, _, inl (kind, way, _, why)) d is =
+-- A fitted plane is a fitted line with the type `Linear`, or its direction is the normal from the first vector of the solver.
+one_plane {𝓁} : (points : List (Point3 Float)) (tol : Float) (plane : PlaneFit) (P Q : Point3 Float → UnitVec3 → Type 𝓁)
+    → ((line : LineFit) (vectors : Option (List (Vec3 Float))) → FitsLine points tol line vectors → (d : UnitVec3) → line.direction ≡ Some d → P line.point d)
+    → ((three : List (Vec3 Float)) (d : UnitVec3) → d.field-0 ≡ direction_of (vector three 0) → WhenSettled points (fit_of points tol).center (Framing points three)
+        → Q (fit_of points tol).center d)
+    → BestPlane points tol (Ok plane) → (d : UnitVec3) → plane.direction ≡ Some d
+    → (plane.set_type ≡ PointSetType.Linear → P plane.point d) × (plane.set_type ≢ PointSetType.Linear → Q plane.point d)
+one_plane points tol plane P Q lines planes (line, vectors, fits, at, _, inl (kind, way, _, why)) d is =
     let toward : line.direction ≡ Some d = sym way ∙ is in
     let (three, found, sort, _, _, _) = lined points tol line vectors fits d toward in
     let far : line.set_type ≢ PointSetType.Scattered = elim why [ | inl h ↦ h | inr none ↦ absurd (grind only (none, found)) ] in
     let linear : plane.set_type ≡ PointSetType.Linear =
       kind ∙ sort ∙ one_kind line.max_line_gap tol PointSetType.Linear (λ h. far (sort ∙ h)) in
-    (λ _. subst (λ (c : Point3 Float). GoodLine points c d) (sym at) (line_is_good points tol line vectors fits d toward), λ other. absurd (other linear))
-one_plane points tol plane (line, vectors, fits, at, _, inr (three, found, _, (e, same, made, _), _, kind)) d is =
+    (λ _. subst (λ (c : Point3 Float). P c d) (sym at) (lines line vectors fits d toward), λ other. absurd (other linear))
+one_plane points tol plane P Q lines planes (line, vectors, fits, at, _, inr (three, found, _, (e, same, made, _), _, kind)) d is =
     let solver = solved_axes points tol line three (subst (FitsLine points tol line) found fits) in
     let center : plane.point ≡ (fit_of points tol).center = at ∙ fits.0 in
     let normal : d.field-0 ≡ direction_of (vector three 0) = ap (λ (u : UnitVec3). u.field-0) (some-injective d e (sym is ∙ same)) ∙ made in
     (λ linear. absurd (planar_apart plane.max_plane_gap tol (sym kind ∙ linear)),
-      λ _. subst (λ (c : Point3 Float). GoodPlane points c d) (sym center) (when points (fit_of points tol).center _ _ (plane_within points tol three d normal) solver))
+      λ _. subst (λ (c : Point3 Float). Q c d) (sym center) (planes three d normal solver))
 
 pub plane_is_good : (points : List (Point3 Float)) (tol : Float) (r : Result PlaneFit NumError) → BestPlane points tol r → BestPlaneIsGood points r
 unfolding BestPlaneIsGood
-plane_is_good points tol (Ok plane) h = one_plane points tol plane h
+plane_is_good points tol (Ok plane) h = one_plane points tol plane (GoodLine points) (GoodPlane points) (line_is_good points tol)
+    (λ three d made solver. when points (fit_of points tol).center _ _ (plane_within points tol three d made) solver) h
 plane_is_good points tol (Err _) h = tt
+
+-- ---- The direction itself
+
+line_turn : (points : List (Point3 Float)) (vectors : List (Vec3 Float)) (d : UnitVec3) → d.field-0 ≡ direction_of (vector vectors 2)
+    → (i : ℕ) (sum : Float) → Framing points vectors i sum → LineAngle points d i sum
+line_turn points vectors d made i sum framing M cloud M1 u g least clear wide =
+    let (values, turned, frame, _, is) = framing M cloud M1 in
+    let E = frame.largest in
+    let near = keeps (vector vectors 2) (column turned 2) d made is (column_fine values turned 2 omega frame.finite) (unit_long _ (along (column turned 2)) E.e_high E.ones.2) in
+    angle _ (leftover points M i sum) _ (about points (center_of points)) _ _ _ _ _ _ E (along d.field-0) near u g
+      (line_top points (center_of points) u least) (line_under points (center_of points) u g least.0 clear) wide
+
+plane_turn : (points : List (Point3 Float)) (vectors : List (Vec3 Float)) (d : UnitVec3) → d.field-0 ≡ direction_of (vector vectors 0)
+    → (i : ℕ) (sum : Float) → Framing points vectors i sum → PlaneAngle points d i sum
+plane_turn points vectors d made i sum framing M cloud M1 u g least clear wide =
+    let (values, turned, frame, is, _) = framing M cloud M1 in
+    let E = frame.smallest in
+    let near = keeps (vector vectors 0) (column turned 0) d made is (column_fine values turned 0 omega frame.finite) (unit_long _ (along (column turned 0)) E.e_high E.ones.2) in
+    angle _ (leftover points M i sum) _ (minus (about points (center_of points))) _ _ _ _ _ _ E (along d.field-0) near u g
+      (plane_top points (center_of points) u least) (plane_under points (center_of points) u g clear) wide
+
+line_is_near : (points : List (Point3 Float)) (tol : Float) (line : LineFit) (vectors : Option (List (Vec3 Float))) → FitsLine points tol line vectors
+    → (d : UnitVec3) → line.direction ≡ Some d → WhenSettled points line.point (LineAngle points d)
+line_is_near points tol line vectors fits d is =
+    let (three, _, _, at, made, solver) = lined points tol line vectors fits d is in
+    subst (λ (c : Point3 Float). WhenSettled points c (LineAngle points d)) (sym at) (when points (fit_of points tol).center _ _ (line_turn points three d made) solver)
+
+pub found_is_near : (points : List (Point3 Float)) (tol : Float) (r : Result (LineFit × Option (List (Vec3 Float))) NumError) → LineFound points tol r → LineIsNear points r
+unfolding LineIsNear
+found_is_near points tol (Ok found) h = line_is_near points tol found.0 found.1 h
+found_is_near points tol (Err _) h = tt
+
+pub best_is_near : (points : List (Point3 Float)) (tol : Float) (r : Result LineFit NumError) → BestLine points tol r → BestLineIsNear points r
+unfolding BestLineIsNear
+best_is_near points tol (Ok line) (vectors, h) = line_is_near points tol line vectors h
+best_is_near points tol (Err _) h = tt
+
+pub plane_is_near : (points : List (Point3 Float)) (tol : Float) (r : Result PlaneFit NumError) → BestPlane points tol r → BestPlaneIsNear points r
+unfolding BestPlaneIsNear
+plane_is_near points tol (Ok plane) h = one_plane points tol plane (λ c d. WhenSettled points c (LineAngle points d)) (λ c d. WhenSettled points c (PlaneAngle points d))
+    (line_is_near points tol) (λ three d made solver. when points (fit_of points tol).center _ _ (plane_turn points three d made) solver) h
+plane_is_near points tol (Err _) h = tt
