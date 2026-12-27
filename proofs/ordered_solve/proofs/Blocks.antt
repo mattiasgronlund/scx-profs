@@ -9,6 +9,7 @@ from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists, lists_keep
 from Rattle.core.specs.Traits.Iterator.Results use greater, Selects
 from Rattle.core.specs.Lemmas.Traits.Listing.Results use collects_as
 from Rattle.core.specs.Sequences.Slice use Gets, GetsOr
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
 from Rattle.core.specs.Traits.Clone use AreClones
 from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp, Ordering
 from Rattle.core.specs.Traits.Iterator.Drained use kept
@@ -16,7 +17,7 @@ from Rattle.core.specs.Traits.Iterator.Counted use WhileExact
 from Rattle.std.specs.Collections.Walking use Reads
 from Rattle.std.specs.Collections.Entries use Gives, IsFor, map_of
 from Rattle.core.specs.Traits.Iterator use Enumerates, Lending, Lifted, Steps, YieldsFirst, YieldsFirstBy, YieldsFirstMut, Zipping, Zips
-from Rattle.ordered_solve.specs.Blocks use All, deal, dealing, Dealt, enter, file, gather, is_none
+from Rattle.ordered_solve.specs.Blocks use All, deal, dealing, Dealt, enter, file, gather, is_none, Places, settle, settled
 from Rattle.ordered_solve.crate.needs use
     impl-BlockNormal-solve-loop-i-init-goal, impl-BlockNormal-solve-loop-i-preserved-goal, impl-BlockNormal-solve-loop-j-preserved-goal,
     impl-BlockNormal-solve-loop-owner-preserved-goal, impl-BlockNormal-solve-loop-r-2-init-goal, impl-BlockNormal-solve-loop-r-2-preserved-goal,
@@ -141,15 +142,35 @@ impl-BlockNormal-solve-loop-i-preserved known =
         (waits_next known.borrow-deref_mut-2.new known.loop-i.place _ _ item.1.now item.0 step.lower (omega only (here, small)) waits)
     , numbered_next step.lower here (omega only next) written ∙ whole )
 
-pub has_owner {ℓ} : {A : Type 0} (P : ℕ → Type ℓ) (D : Type ℓ) (o : Option ℕ) (r : Option A) (x : A)
-    → elim o [ | Some v ↦ P v | None ↦ (r ≡ None) × D ] → r ≡ Some x → (p : ℕ) × (o ≡ Some p)
-has_owner P D (Some p) r x _ _ = (p, refl)
-has_owner P D None r x (none, _) is = absurd (grind only (none, is))
+chosen_in : {T : Type 0} (p n : ℕ) (a b : T) → p < n → a ≡ cond (ltb p n) a b
+chosen_in p n a b low = λ i. cond (sym ((ltb-eq-true_iff p n).1 low) i) a b
+
+chosen_out : {T : Type 0} (p n : ℕ) (a b : T) → (p < n → ⊥) → b ≡ cond (ltb p n) a b
+chosen_out p n a b out = λ i. cond (sym ((ltb-eq-false_iff p n).1 (omega only out)) i) a b
+
+-- A coordinate without an owner keeps its place.
+pub settle_kept : (owner : List (Option ℕ)) (o : Option ℕ) (x : ℕ) (s : Places) → owner_of owner x ≡ o → (y : ℕ) → owner_of owner y ≡ None
+    → get_or (settle x o s).0 y 0 ≡ get_or s.0 y 0
+settle_kept owner None x s is y none = refl
+settle_kept owner (Some p) x s is y none =
+    kept_in (ltb p (length s.1)) (set_other s.0 x y (length (get_or s.1 p [])) 0 (λ same. grind only (none, is, ap (owner_of owner) same)))
+  where
+    kept_in : (t : Bool) → get_or (set s.0 x (length (get_or s.1 p []))) y 0 ≡ get_or s.0 y 0
+        → get_or (cond t (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ []))) s).0 y 0 ≡ get_or s.0 y 0
+    kept_in true is = is
+    kept_in false is = refl
+
+-- One coordinate and its owner: `settle`
+pub settled_next : (o : Option ℕ) (l l' : List (Option ℕ)) (x c c' : ℕ) (s s' : Places)
+    → l ≡ o ∷ l' → x ≡ c → c' ≡ suc c → s' ≡ settle x o s → settled l' c' s' ≡ settled l c s
+settled_next o l l' x c c' s s' first here next is =
+    let next' : c' ≡ c + 1 = omega only next in
+    (λ i. settled l' (next' i) (is i)) ∙ (λ i. settled l' (c + 1) (settle (here i) o s)) ∙ ap (λ l. settled l c s) (sym first)
 
 pub impl-BlockNormal-solve-loop-x-preserved {𝓁} : impl-BlockNormal-solve-loop-x-preserved-goal {𝓁}
 impl-BlockNormal-solve-loop-x-preserved known = 
     let (step, here, sum) = subst (λ o. Enumerates (Lifted {𝓁} (YieldsFirstBy (λ (r : RefValue (Option ℕ)). r.now))) known.loop-x.x-iterator o known.borrow-next-4.new) known.in-Some-next-3.is known.next-4.ensures.value in
-    let (left, places, whole) = known.loop-x.invariant in
+    let (left, places, whole, exact) = known.loop-x.invariant in
     let item = known.in-Some-next-3.field-0 in
     let owner = known.borrow-deref_mut-2.new in
     let cut = sym step.lower ∙ left in
@@ -157,30 +178,39 @@ impl-BlockNormal-solve-loop-x-preserved known =
     let next : known.borrow-next-4.new.count ≡ suc known.loop-x.x-iterator.count =
       grind only (sum, low, ap length known.deref-5.ensures.value, known.deref-5.range-length, sym known.target-width ∙ known.wide_words.address_space) in
     let (at, later) = first_left owner known.loop-x.x-iterator.count item.1.now known.borrow-next-4.new.source None cut in
+    let old : Places = (known.loop-x.place, known.loop-x.interior) in
+    let settles : (known.after-match-o.place, known.after-match-o.interior) ≡ settle item.0 item.1.now old = elim known.after-match-o.branch [
+        | inl way ↦
+            let p = way.in-Some-o.field-0 in
+            let mine = get_or known.loop-x.interior p [] in
+            let put : Places = (set known.loop-x.place item.0 (length mine), set known.loop-x.interior p (mine ++ (item.0 ∷ []))) in
+            let owned' : settle item.0 (Some p) old ≡ settle item.0 item.1.now old = ap (λ o. settle item.0 o old) (sym way.in-Some-o.is) in
+            elim way.after-match-get_mut-in-Some.branch [
+              | inl more ↦
+                  let list = more.in-Some-get_mut-4.field-0 in
+                  let (_, (at', _)) = subst (GetsOr _ _ _) more.in-Some-get_mut-4.is way.get_mut-in-Some.ensures.value in
+                  let (small, same) = found _ p list.old [] (ap (λ l. get_elem? l p) (sym way.deref_mut-in-Some.ensures.before) ∙ at') in
+                  let written = wrote known.loop-x.place _ item.0 (length mine) more.deref_mut-in-Some-2.result more.get_mut-in-Some-2.result more.deref_mut-in-Some-2.ensures.before more.deref_mut-in-Some-2.ensures.after more.get_mut-in-Some-2.ensures.value
+                    (elim more.after-match-get_mut-in-Some-2.branch [
+                      | inl slot ↦ inl (slot.in-Some-get_mut-5.field-0, slot.in-Some-get_mut-5.is, slot.end-slot ∙ slot.len-slot.ensures.value ∙ ap length (sym same))
+                      | inr slot ↦ inr slot.in-None-get_mut-4.is
+                    ]) in
+                  let filled = wrote known.loop-x.interior _ p (mine ++ (item.0 ∷ [])) way.deref_mut-in-Some.result way.get_mut-in-Some.result way.deref_mut-in-Some.ensures.before way.deref_mut-in-Some.ensures.after way.get_mut-in-Some.ensures.value
+                    (inl (list, more.in-Some-get_mut-4.is, more.push.ensures.value ∙ ap (λ l. l ++ (item.0 ∷ [])) (sym same))) in
+                  (λ i. ((way.place-is ∙ more.place-is ∙ written) i, (way.interior-is ∙ filled) i)) ∙ chosen_in p (length known.loop-x.interior) put old small ∙ owned'
+              | inr more ↦
+                  let (out, same) = subst (GetsOr _ _ _) more.in-None-get_mut-3.is way.get_mut-in-Some.ensures.value in
+                  (λ i. ((way.place-is ∙ more.place-is) i, (way.interior-is ∙ sym way.deref_mut-in-Some.ensures.after ∙ same ∙ way.deref_mut-in-Some.ensures.before) i))
+                  ∙ chosen_out p (length known.loop-x.interior) put old (λ small. out (subst (λ l. p < length l) (sym way.deref_mut-in-Some.ensures.before) small)) ∙ owned'
+            ]
+        | inr way ↦ (λ i. (way.place-is i, way.interior-is i)) ∙ ap (λ o. settle item.0 o old) (sym way.in-None-o.is)
+      ] in
+    let kept' = settle_kept owner item.1.now item.0 old (ap (owner_of owner) here ∙ at) in
+    let place : known.after-match-o.place ≡ (settle item.0 item.1.now old).0 = ap (λ s. s.0) settles in
     ( later ∙ sym (ap (λ c. drop c owner) next)
-    , elim known.after-match-and_then.branch [
-        | inl way ↦
-            let (p, mine) = has_owner _ _ item.1.now known.and_then.result way.in-Some-and_then.field-0 known.and_then.ensures.value way.in-Some-and_then.is in
-            let written = wrote known.loop-x.place _ item.0 (length way.in-Some-and_then.field-0.old) way.deref_mut-in-Some.result way.get_mut-in-Some.result way.deref_mut-in-Some.ensures.before way.deref_mut-in-Some.ensures.after way.get_mut-in-Some.ensures.value
-              (elim way.after-match-get_mut-in-Some.branch [
-                | inl more ↦ inl (more.in-Some-get_mut-4.field-0, more.in-Some-get_mut-4.is, more.end-slot ∙ more.len-slot.ensures.value)
-                | inr more ↦ inr more.in-None-get_mut-3.is
-              ]) in
-            subst (Placed owner) (sym (way.place-is ∙ written)) (placed_other owner known.loop-x.place item.0 p _ (ap (owner_of owner) here ∙ at ∙ mine) places)
-        | inr way ↦ subst (Placed owner) (sym way.place-is) places
-      ]
-    , (λ y none. elim known.after-match-and_then.branch [
-        | inl way ↦
-            let (p, mine) = has_owner _ _ item.1.now known.and_then.result way.in-Some-and_then.field-0 known.and_then.ensures.value way.in-Some-and_then.is in
-            let written = wrote known.loop-x.place _ item.0 (length way.in-Some-and_then.field-0.old) way.deref_mut-in-Some.result way.get_mut-in-Some.result way.deref_mut-in-Some.ensures.before way.deref_mut-in-Some.ensures.after way.get_mut-in-Some.ensures.value
-              (elim way.after-match-get_mut-in-Some.branch [
-                | inl more ↦ inl (more.in-Some-get_mut-4.field-0, more.in-Some-get_mut-4.is, more.end-slot ∙ more.len-slot.ensures.value)
-                | inr more ↦ inr more.in-None-get_mut-3.is
-              ]) in
-            ap (λ l. get_or l y 0) (way.place-is ∙ written)
-            ∙ set_other known.loop-x.place item.0 y _ 0 (λ same. grind only (none, ap (owner_of owner) same, ap (owner_of owner) here, at, mine)) ∙ whole y none
-        | inr way ↦ ap (λ l. get_or l y 0) way.place-is ∙ whole y none
-      ]) )
+    , (λ y none. subst (λ v. v ≤ 4000) (sym (ap (λ l. get_or l y 0) place ∙ kept' y none)) (places y none))
+    , (λ y none. ap (λ l. get_or l y 0) place ∙ kept' y none ∙ whole y none)
+    , settled_next item.1.now _ _ item.0 _ _ old _ step.lower here next settles ∙ exact )
 
 pub impl-BlockNormal-solve-overflow_mul-pr {𝓁} : impl-BlockNormal-solve-overflow_mul-pr-goal {𝓁}
 impl-BlockNormal-solve-overflow_mul-pr known =
@@ -247,8 +277,8 @@ impl-BlockNormal-solve-loop-r-2-preserved known =
             | inl more ↦
                 (λ i. ((way.s_mat-is ∙ more.s_mat-is ∙ bumped known.loop-r-2.s_mat _ (key.0 * known.len-m.result + key.1) zero (λ s. doubles.plus s e.1) _ _
                     more.deref_mut-in-None.ensures.before more.deref_mut-in-None.ensures.after more.get_mut-in-None.ensures.value (elim more.after-match-get_mut-in-None.branch [
-                      | inl put ↦ inl (put.in-Some-get_mut-5.field-0, put.in-Some-get_mut-5.is, put.end-x)
-                      | inr put ↦ inr put.in-None-get_mut-4.is
+                      | inl put ↦ inl (put.in-Some-get_mut-6.field-0, put.in-Some-get_mut-6.is, put.end-x)
+                      | inr put ↦ inr put.in-None-get_mut-5.is
                     ])) i, way.blocks-is i, way.couple-is i))
                 ∙ (λ i. dealing doubles known.len-m.result (sym way.in-None-2.is i) (sym more.in-None-3.is i) key e.1 now)
             | inr more ↦
@@ -258,22 +288,22 @@ impl-BlockNormal-solve-loop-r-2-preserved known =
         | inr way ↦ elim way.match-in-Some.branch [
             | inl more ↦
                 (λ i. (way.s_mat-is i, (way.blocks-is ∙ more.blocks-is ∙ bumped known.loop-r-2.blocks _ way.in-Some-3.field-0 [] (gather doubles key e.1) _ _
-                    more.deref_mut-in-Some-2.ensures.before more.deref_mut-in-Some-2.ensures.after more.get_mut-in-Some-2.ensures.value (elim more.after-match-get_mut-in-Some-2.branch [
-                      | inl put ↦ inl (put.in-Some-get_mut-6.field-0, put.in-Some-get_mut-6.is,
-                          given key_cmp key (λ x. x ≡ zero) zero (λ s. doubles.plus s e.1) put.in-Some-get_mut-6.field-0 put.or_insert.result
+                    more.deref_mut-in-Some-3.ensures.before more.deref_mut-in-Some-3.ensures.after more.get_mut-in-Some-3.ensures.value (elim more.after-match-get_mut-in-Some-3.branch [
+                      | inl put ↦ inl (put.in-Some-get_mut-7.field-0, put.in-Some-get_mut-7.is,
+                          given key_cmp key (λ x. x ≡ zero) zero (λ s. doubles.plus s e.1) put.in-Some-get_mut-7.field-0 put.or_insert.result
                             (subst (λ map. Gives key_cmp key (λ x. x ≡ zero) map put.or_insert.result) put.entry.ensures.lends (put.or_insert.ensures.value key put.entry.ensures.is_for))
                             (λ x is. is) put.end-value-2)
-                      | inr put ↦ inr put.in-None-get_mut-5.is
+                      | inr put ↦ inr put.in-None-get_mut-6.is
                     ])) i, (way.couple-is ∙ more.couple-is) i))
                 ∙ (λ i. dealing doubles known.len-m.result (sym way.in-Some-3.is i) (sym more.in-Some-4.is i) key e.1 now)
             | inr more ↦
                 (λ i. (way.s_mat-is i, (way.blocks-is ∙ more.blocks-is) i, (way.couple-is ∙ more.couple-is ∙ bumped known.loop-r-2.couple _ way.in-Some-3.field-0 [] (gather doubles key e.1) _ _
                     more.deref_mut-in-None-2.ensures.before more.deref_mut-in-None-2.ensures.after more.get_mut-in-None-2.ensures.value (elim more.after-match-get_mut-in-None-2.branch [
-                      | inl put ↦ inl (put.in-Some-get_mut-7.field-0, put.in-Some-get_mut-7.is,
-                          given key_cmp key (λ x. x ≡ zero) zero (λ s. doubles.plus s e.1) put.in-Some-get_mut-7.field-0 put.or_insert-in-Some.result
+                      | inl put ↦ inl (put.in-Some-get_mut-8.field-0, put.in-Some-get_mut-8.is,
+                          given key_cmp key (λ x. x ≡ zero) zero (λ s. doubles.plus s e.1) put.in-Some-get_mut-8.field-0 put.or_insert-in-Some.result
                             (subst (λ map. Gives key_cmp key (λ x. x ≡ zero) map put.or_insert-in-Some.result) put.entry-in-Some.ensures.lends (put.or_insert-in-Some.ensures.value key put.entry-in-Some.ensures.is_for))
                             (λ x is. is) put.end-value-2)
-                      | inr put ↦ inr put.in-None-get_mut-6.is
+                      | inr put ↦ inr put.in-None-get_mut-7.is
                     ])) i))
                 ∙ (λ i. dealing doubles known.len-m.result (sym way.in-Some-3.is i) (sym more.in-None-4.is i) key e.1 now)
           ]
@@ -284,10 +314,10 @@ impl-BlockNormal-solve-loop-r-2-preserved known =
           | inl more ↦ subst Sides (sym more.couple-is) sides
           | inr more ↦ subst Sides (sym (more.couple-is)) (elim more.after-match-get_mut-in-None-2.branch [
               | inl put ↦
-                  let m = put.in-Some-get_mut-7.field-0 in
+                  let m = put.in-Some-get_mut-8.field-0 in
                   let written = wrote known.loop-r-2.couple _ way.in-Some-3.field-0 m.new _ _ more.deref_mut-in-None-2.ensures.before more.deref_mut-in-None-2.ensures.after
-                    more.get_mut-in-None-2.ensures.value (inl (m, put.in-Some-get_mut-7.is, refl)) in
-                  let (_, lent) = subst (GetsOr _ _ _) put.in-Some-get_mut-7.is more.get_mut-in-None-2.ensures.value in
+                    more.get_mut-in-None-2.ensures.value (inl (m, put.in-Some-get_mut-8.is, refl)) in
+                  let (_, lent) = subst (GetsOr _ _ _) put.in-Some-get_mut-8.is more.get_mut-in-None-2.ensures.value in
                   let gives = subst (λ map. Gives key_cmp (known.unwrap_or.result, known.unwrap_or-2.result) (λ x. x ≡ zero) map put.or_insert-in-Some.result) put.entry-in-Some.ensures.lends
                     (put.or_insert-in-Some.ensures.value (known.unwrap_or.result, known.unwrap_or-2.result) put.entry-in-Some.ensures.is_for) in
                   let before : Side m.old = subst Side ((found _ way.in-Some-3.field-0 m.old [] lent.0).1) (subst Sides (sym more.deref_mut-in-None-2.ensures.before) sides way.in-Some-3.field-0) in
@@ -299,7 +329,7 @@ impl-BlockNormal-solve-loop-r-2-preserved known =
                   subst Sides (sym written) (sides_set known.loop-r-2.couple way.in-Some-3.field-0 m.new sides
                     (subst Side (sym gives.alters.1) (altered_each (λ k. k.1 ≤ 4000) (key_cmp (known.unwrap_or.result, known.unwrap_or-2.result)) (Some ((known.unwrap_or.result, known.unwrap_or-2.result), put.or_insert-in-Some.result.new)) (Some put.or_insert-in-Some.result.new) m.old few before)))
               | inr none ↦ subst Sides (sym (wrote known.loop-r-2.couple _ way.in-Some-3.field-0 [] _ _ more.deref_mut-in-None-2.ensures.before more.deref_mut-in-None-2.ensures.after
-                    more.get_mut-in-None-2.ensures.value (inr none.in-None-get_mut-6.is))) (sides_set known.loop-r-2.couple way.in-Some-3.field-0 [] sides tt)
+                    more.get_mut-in-None-2.ensures.value (inr none.in-None-get_mut-7.is))) (sides_set known.loop-r-2.couple way.in-Some-3.field-0 [] sides tt)
             ])
         ])
     ]
@@ -368,13 +398,13 @@ impl-BlockNormal-solve-loop-r-in-Some-preserved known =
           subst Low (sym kept) columns
     ] in
     let item = known.in-Some-next-6.field-0 in
-    let ended : (c : MutValue (List Float)) → known.get_mut-in-Some-3.result ≡ Some c → c.new ≡ set c.old item.0.now.0 (doubles.plus (get_or c.old item.0.now.0 zero) item.1.now) =
+    let ended : (c : MutValue (List Float)) → known.get_mut-in-Some-4.result ≡ Some c → c.new ≡ set c.old item.0.now.0 (doubles.plus (get_or c.old item.0.now.0 zero) item.1.now) =
       λ c is.
-        let h = called _ _ known.and_then-in-Some.result known.get_mut-in-Some-3.result c known.and_then-in-Some.ensures.value is in
+        let h = called _ _ known.and_then.result known.get_mut-in-Some-4.result c known.and_then.ensures.value is in
         bumped c.old c.new item.0.now.0 zero (λ s. doubles.plus s item.1.now) h.lower.deref_mut.result h.lower.get_mut.result h.lower.deref_mut.ensures.before h.lower.deref_mut.ensures.after
-          h.lower.get_mut.ensures (elim known.after-match-and_then-in-Some.branch [
-            | inl way ↦ inl (way.in-Some-and_then-2.field-0, sym h.lower.self-returns ∙ way.in-Some-and_then-2.is, way.end-cell)
-            | inr way ↦ inr (sym h.lower.self-returns ∙ way.in-None-and_then-2.is)
+          h.lower.get_mut.ensures (elim known.after-match-and_then.branch [
+            | inl way ↦ inl (way.in-Some-and_then.field-0, sym h.lower.self-returns ∙ way.in-Some-and_then.is, way.end-cell)
+            | inr way ↦ inr (sym h.lower.self-returns ∙ way.in-None-and_then.is)
           ]) in
     let made : known.borrow-get_mut.new ≡ enter doubles known.len-k.result known.loop-r-in-Some.columns (item.0.now, item.1.now) = elim known.after-match-entry.branch [
       | inl way ↦
@@ -384,19 +414,19 @@ impl-BlockNormal-solve-loop-r-in-Some-preserved known =
           let gives = subst (λ map. Gives nat_cmp vacant.key (λ x. x ≡ way.in_ok-filled.field-0) map way.insert.result) lends way.insert.ensures.gives in
           let none : lookup (nat_cmp j) known.loop-r-in-Some.columns ≡ None = ap (λ m. lookup (nat_cmp j) m.old) (sym lends) ∙ fresh.1 in
           let is : way.insert.result.new ≡ way.in_ok-filled.field-0 = way.end-value-2 ∙ gives.if_absent (ap (λ k. lookup (nat_cmp k) known.loop-r-in-Some.columns) fresh.0 ∙ none) in
-          entered known.len-k.result j item.0.now.0 item.1.now way.in_ok-filled.field-0 known.loop-r-in-Some.columns known.borrow-entry-in-Some-2.new known.borrow-get_mut.new known.get_mut-in-Some-3.result
+          entered known.len-k.result j item.0.now.0 item.1.now way.in_ok-filled.field-0 known.loop-r-in-Some.columns known.borrow-entry-in-Some-2.new known.borrow-get_mut.new known.get_mut-in-Some-4.result
             (inl (all_blank (subst (Fills _ _ _) way.in_ok-filled.is way.filled.ensures.value).1, none, gives.alters.1 ∙ (λ i. altered (nat_cmp (fresh.0 i)) (Some (fresh.0 i, is i)) (Some (is i)) known.loop-r-in-Some.columns)))
-            (self_equal j) known.get_mut-in-Some-3.ensures.value ended
+            (self_equal j) known.get_mut-in-Some-4.ensures.value ended
       | inr way ↦
           let taken = way.in-Occupied.field-0 in
           let lends : taken.map ≡ record { old = known.loop-r-in-Some.columns; new = known.borrow-entry-in-Some-2.new } = sym (ap map_of way.in-Occupied.is) ∙ known.entry-in-Some-2.ensures.lends in
           let (e, at, same) = subst (IsFor nat_cmp j) way.in-Occupied.is known.entry-in-Some-2.ensures.is_for in
           let kept = subst (λ map. map.new ≡ map.old) known.entry-in-Some-2.ensures.lends way.drop-value-2.lower in
-          entered known.len-k.result j item.0.now.0 item.1.now [] known.loop-r-in-Some.columns known.borrow-entry-in-Some-2.new known.borrow-get_mut.new known.get_mut-in-Some-3.result
+          entered known.len-k.result j item.0.now.0 item.1.now [] known.loop-r-in-Some.columns known.borrow-entry-in-Some-2.new known.borrow-get_mut.new known.get_mut-in-Some-4.result
             (inr (kept, there j known.loop-r-in-Some.columns taken.index e valid.ascends (ap (λ m. get_elem? m.old taken.index) (sym lends) ∙ at) same))
-            (self_equal j) known.get_mut-in-Some-3.ensures.value ended
+            (self_equal j) known.get_mut-in-Some-4.ensures.value ended
     ] in
-    (lent_low _ _ known.get_mut-in-Some-3.result known.get_mut-in-Some-3.ensures.value low, later, lent_valid _ _ known.get_mut-in-Some-3.result known.get_mut-in-Some-3.ensures.value (elim known.after-match-entry.branch [
+    (lent_low _ _ known.get_mut-in-Some-4.result known.get_mut-in-Some-4.ensures.value low, later, lent_valid _ _ known.get_mut-in-Some-4.result known.get_mut-in-Some-4.ensures.value (elim known.after-match-entry.branch [
       | inl way ↦
           let vacant = way.in-Vacant.field-0 in
           let lends : vacant.map ≡ _ = sym (ap map_of way.in-Vacant.is) ∙ known.entry-in-Some-2.ensures.lends in
