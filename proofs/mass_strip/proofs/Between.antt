@@ -1,0 +1,299 @@
+-- The numbers that the results of `seams` hold: a bound of the area between the two sides of all the lines of a closed net.
+from Prim.Native.Nat use ℕ
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Ends use WholeEnds
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ
+from Rattle.interval.specs.Rounded use Multiplies, Whole
+from Rattle.interval.specs.Shapes use hull_first, hull_second
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.crate.proofs.Base use from_point, point
+from Rattle.mass_strip.crate.proofs.Carrying use carry_add, carry_mul
+from Rattle.mass_strip.crate.proofs.Ends use holds_zero
+from Rattle.mass_strip.crate.proofs.Total use Fast, faster, join_num, larger, of_real, swamp_left, swamp_right, to_real, whole_far
+from Rattle.mass_strip.specs.Passed use Point, Runs, Taylor, nil
+from Rattle.mass_strip.specs.Seams use Crossed, IsSpeeds, OfBox, OnLine, OnPair, OnSide, Quickens, Slits, Sweep, ends_of, in_order, pairs, starts
+from Rattle.mass_strip.specs.Vectors use Size, Vector, size_more
+from Rattle.mass_strip.types use past-Patch as Patch, past-Point2 as Point2
+from Rattle.mass_sum.specs.Bounds use Pads
+from RattleFloats.Ieee use Float, eq, fin, inf, is_nan, nan
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from native.List use length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Rational.Rat use nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- Two times the pad, as the code has it
+abbrev pub twice : Float → Float
+twice x = lit 0x4000000000000000 *ᶠ x
+
+add_left : (x y z : ℚ) → x + y + z ≡ x + (y + z)
+add_left x y z = ring (reify atom) unfold alike in tt
+
+same_sum : (x : ℚ) → x ≡ x + 𝟘
+same_sum x = ring (reify atom) unfold alike in tt
+
+-- ---- A number that a joined interval holds
+
+-- A NaN end of a factor gives the whole line.
+nan_mul : (x y : Float) → T (is_nan x) → T (is_nan (x *ᶠ y))
+nan_mul (nan _ _ _) _ _ = tt
+nan_mul (fin _ _ _) _ never = absurd never
+nan_mul (inf _) _ never = absurd never
+
+whole_ends : (r : Ivl) → WholeEnds r → Whole r
+unfolding AtLeastQ AtMostQ
+whole_ends r (l, h) q = (subst (λ f. AtLeastQ f q) (sym l) tt, subst (λ f. AtMostQ f q) (sym h) tt)
+
+is_nan? : (x : Float) → T (is_nan x) ⊎ ¬ T (is_nan x)
+is_nan? (nan _ _ _) = inl tt
+is_nan? (fin _ _ _) = inr λ h. h
+is_nan? (inf _) = inr λ h. h
+
+-- The largest gap so far. Where the gap is lost by a NaN end, the product with it is the whole line.
+widest_num : (a gap c slow sheet : Ivl) (x y : ℚ) → Joins a gap c → HoldsQ a x → HoldsQ gap y → Multiplies gap slow sheet
+    → ((g : ℚ) × (x ≤ g) × (y ≤ g) × HoldsQ c g) ⊎ Whole sheet
+widest_num a gap c slow sheet x y joins ha hg made = elim (is_nan? gap.lo) [
+    | inl lost ↦ inr (whole_ends sheet (made.1.1.1.0 (nan_mul gap.lo slow.lo lost)))
+    | inr low ↦ elim (is_nan? gap.hi) [
+        | inl lost ↦ inr (whole_ends sheet (made.1.1.1.2 (nan_mul gap.hi slow.lo lost)))
+        | inr high ↦
+            let kept = of_real c x (hull_first a gap c joins (rat x) (to_real a x ha)) in
+            let other = of_real c y (hull_second a gap c joins low high (rat y) (to_real gap y hg)) in
+            let (g, xg, yg, which) = larger x y in
+            inl (g, xg, yg, elim which [ | inl e ↦ subst (HoldsQ c) (sym e) kept | inr e ↦ subst (HoldsQ c) (sym e) other ]) ] ]
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (b : ℚ) (b₊ : 𝟘 ≤ b) where
+  -- ---- `speeds`
+
+  -- No formula of the parts of the box is faster than `f` along u and `l` along v, for lengths up to `b`.
+  abbrev pub AllQuick : (u v : Ivl) → List Patch → (f l : ℚ) → Type 1
+  AllQuick u v [] _ _ = Lift (Unit {0})
+  AllQuick u v (q ∷ qs) f l = Fast (OfBox F u v q 1 0) b f × Fast (OfBox F u v q 0 1) b l × AllQuick u v qs f l
+
+  -- Where the parts cannot be read, the two numbers are `b`.
+  abbrev pub Quick : (u v : Ivl) (f l : ℚ) → Type 1
+  Quick u v f l = ((parts : List Patch) × Parts u v parts × AllQuick u v parts f l) ⊎ Lift {0, 1} ((b ≤ f) × (b ≤ l))
+
+  quick_num : (u v : Ivl) (s t : Ivl × Ivl) (qs : List Patch) (x y : ℚ) → Runs (Quickens F u v) s qs t → HoldsQ s.0 x → HoldsQ s.1 y
+      → (f : ℚ) × (l : ℚ) × (x ≤ f) × (y ≤ l) × AllQuick u v qs f l × HoldsQ t.0 f × HoldsQ t.1 l
+  quick_num u v s t [] x y is hx hy =
+      (x, y, ≤_refl ℚ_algebra _, ≤_refl ℚ_algebra _, record { lower = tt }, subst (λ (z : Ivl × Ivl). HoldsQ z.0 x) is.lower hx, subst (λ (z : Ivl × Ivl). HoldsQ z.1 y) is.lower hy)
+  quick_num u v s t (q ∷ qs) x y (k, ((ru, long_u, joins_u), (rv, long_v, joins_v)), rest) hx hy =
+      let (au, up_u, held_u, fast_u) = join_num _ s.0 ru k.0 b x joins_u hx long_u in
+      let (av, up_v, held_v, fast_v) = join_num _ s.1 rv k.1 b y joins_v hy long_v in
+      let (f, l, lu, lv, all, hf, hl) = quick_num u v k t qs au av rest held_u held_v in
+      (f, l, ≤_trans _ _ _ up_u lu, ≤_trans _ _ _ up_v lv, (faster _ _ _ _ lu fast_u, faster _ _ _ _ lv fast_v, all), hf, hl)
+
+  pub speeds_num : (u v p q : Ivl) → IsSpeeds F Parts (u ∷ v ∷ []) (p ∷ q ∷ []) → (f : ℚ) × (l : ℚ) × (𝟘 ≤ f) × (𝟘 ≤ l) × Quick u v f l × HoldsQ p f × HoldsQ q l
+  speeds_num u v p q (inl far) = (b, b, b₊, b₊, inr (record { lower = (≤_refl ℚ_algebra _, ≤_refl ℚ_algebra _) }), far.lower.0 b, far.lower.1 b)
+  speeds_num u v p q (inr (parts, are, runs)) =
+      let zero_ = holds_zero nil refl refl in
+      let (f, l, f₊, l₊, all, hf, hl) = quick_num u v (nil, nil) (p, q) parts 𝟘 𝟘 runs zero_ zero_ in
+      (f, l, f₊, l₊, inl (parts, are, all), hf, hl)
+
+  -- ---- One piece of a slit
+
+  -- The two speeds over a piece: `f` across the line, thus the slit is `2 pad f` wide at most, and `l` along it
+  abbrev pub Piece : (first : Bool) (pad c a e : Float) (f l : ℚ) → Type 1
+  Piece first pad c a e f l = (line : Ivl) × (across : Ivl) × (along : Ivl) × Point c line × Pads line pad across × ((along.lo ≡ a) × (along.hi ≡ e))
+      × cond first (Quick across along f l) (Quick along across l f)
+
+  -- `t` is the area of the pieces, and no slit is wider than `g`.
+  abbrev pub Pieced : (first : Bool) (pad c : Float) → List (List Float) → (t g : ℚ) → Type 1
+  Pieced first pad c [] t g = Lift (t ≡ 𝟘)
+  Pieced first pad c ((a ∷ e ∷ []) ∷ ps) t g = (f : ℚ) × (l : ℚ) × (t' : ℚ) × (𝟘 ≤ f) × (𝟘 ≤ l) × Piece first pad c a e f l × (val (twice pad) * f ≤ g)
+      × (t ≡ val (twice pad) * f * l * (val e - val a) + t') × Pieced first pad c ps t' g
+  Pieced first pad c (_ ∷ ps) t g = Pieced first pad c ps t g
+
+  abbrev pub Lined : (first : Bool) (pad : Float) (ends : List Float) → List Float → (t g : ℚ) → Type 1
+  Lined first pad ends [] t g = Lift (t ≡ 𝟘)
+  Lined first pad ends (c ∷ cs) t g = (t0 : ℚ) × (t1 : ℚ) × Pieced first pad c (pairs ends) t0 g × Lined first pad ends cs t1 g × (t ≡ t0 + t1)
+
+  -- A pad of 0: the two sides are one.
+  abbrev pub Sided : (first : Bool) (pad : Float) (across along : List Float) (range : Float × Float) (t g : ℚ) → Type 1
+  Sided first pad across along range t g = cond (eq pad (lit 0)) (Lift (t ≡ 𝟘)) (Lined first pad (ends_of along range.0 range.1) across t g)
+
+  pieced_more : (first : Bool) (pad c : Float) (ps : List (List Float)) (t g h : ℚ) → g ≤ h → Pieced first pad c ps t g → Pieced first pad c ps t h
+  pieced_more first pad c [] t g h up is = is
+  pieced_more first pad c ((a ∷ e ∷ []) ∷ ps) t g h up (f, l, t', f₊, l₊, piece, under, is, rest) =
+      (f, l, t', f₊, l₊, piece, ≤_trans _ _ _ under up, is, pieced_more first pad c ps t' g h up rest)
+  pieced_more first pad c ([] ∷ ps) t g h up is = pieced_more first pad c ps t g h up is
+  pieced_more first pad c ((_ ∷ []) ∷ ps) t g h up is = pieced_more first pad c ps t g h up is
+  pieced_more first pad c ((_ ∷ _ ∷ _ ∷ _) ∷ ps) t g h up is = pieced_more first pad c ps t g h up is
+
+  lined_more : (first : Bool) (pad : Float) (ends cs : List Float) (t g h : ℚ) → g ≤ h → Lined first pad ends cs t g → Lined first pad ends cs t h
+  lined_more first pad ends [] t g h up is = is
+  lined_more first pad ends (c ∷ cs) t g h up (t0, t1, one, rest, is) = (t0, t1, pieced_more first pad c (pairs ends) t0 g h up one, lined_more first pad ends cs t1 g h up rest, is)
+
+  -- ---- The state of the loops
+
+  -- The largest gap in the direction, and the one in the other direction
+  abbrev pub gap_of : Bool → Sweep → Ivl
+  gap_of first s = cond first s.wide_u s.wide_v
+
+  abbrev Held : (first : Bool) (s : Sweep) (q g h : ℚ) → Type 0
+  Held first s q g h = HoldsQ s.area q × HoldsQ (gap_of first s) g × HoldsQ (cond first s.wide_v s.wide_u) h
+
+  speeds_at : (first : Bool) (x y p r : Ivl) → IsSpeeds F Parts (in_order first x y) (in_order first p r)
+      → (f : ℚ) × (l : ℚ) × (𝟘 ≤ f) × (𝟘 ≤ l) × cond first (Quick x y f l) (Quick y x l f) × HoldsQ p f × HoldsQ r l
+  speeds_at true x y p r h = speeds_num x y p r h
+  speeds_at false x y p r h = let (f, l, f₊, l₊, quick, hf, hl) = speeds_num y x r p h in (l, f, l₊, f₊, quick, hl, hf)
+
+  at_point : (x : Float) (i : Ivl) → Point x i → IsFinite x → HoldsQ i (val x)
+  at_point x i p fx = let (l, h) = point x fx in from_point i x (val x) p.0 p.1 (l, h)
+
+  part_num : (first : Bool) (pad c a e : Float) (s t : Sweep) → IsFinite (twice pad) → IsFinite a → IsFinite e → (is : Slits F Parts first pad c a e s t)
+      → (f : ℚ) × (l : ℚ) × (𝟘 ≤ f) × (𝟘 ≤ l) × Piece first pad c a e f l × HoldsQ is.gap (val (twice pad) * f) × HoldsQ is.part (val (twice pad) * f * l * (val e - val a))
+  part_num first pad c a e s t fine fa fe is =
+      let (f, l, f₊, l₊, quick, hf, hl) = speeds_at first is.across is.along is.fast is.slow is.speeds in
+      let (k, k_is, made) = is.gap_is in
+      let gap_held = made.0 _ _ (at_point _ k k_is fine) hf in
+      let run_held = is.run_is.0 _ _ (at_point e is.to is.ends_at fe) (at_point a is.from_ is.begins_at fa) in
+      (f, l, f₊, l₊, (is.line, is.across, is.along, is.at, is.pads, is.between, quick), gap_held, is.part_is.0 _ _ (is.sheet_is.0 _ _ gap_held hl) run_held)
+
+  wide_at : (first : Bool) (s t : Sweep) (gap : Ivl) → cond first (Joins s.wide_u gap t.wide_u × (t.wide_v ≡ s.wide_v)) (Joins s.wide_v gap t.wide_v × (t.wide_u ≡ s.wide_u))
+      → Joins (gap_of first s) gap (gap_of first t) × (cond first t.wide_v t.wide_u ≡ cond first s.wide_v s.wide_u)
+  wide_at true s t gap h = h
+  wide_at false s t gap h = h
+
+  -- The area is the whole line.
+  abbrev Lost : (first : Bool) → Sweep → Type 0
+  Lost first t = Whole t.area × ((g : ℚ) × (h : ℚ) × HoldsQ (gap_of first t) g × HoldsQ (cond first t.wide_v t.wide_u) h)
+
+  piece_lost : (first : Bool) (pad c a e : Float) (s t : Sweep) → IsFinite (twice pad) → IsFinite a → IsFinite e → Slits F Parts first pad c a e s t → Lost first s → Lost first t
+  piece_lost first pad c a e s t fine fa fe is (w, (g, h, hg, hh)) =
+      let (_, _, _, _, _, _, held) = part_num first pad c a e s t fine fa fe is in
+      let (joins, kept) = wide_at first s t is.gap is.wide in
+      ( swamp_left s.area is.part t.area _ is.area w (inl held)
+      , (g, h, of_real _ g (hull_first _ is.gap _ joins (rat g) (to_real _ g hg)), subst (λ i. HoldsQ i h) (sym kept) hh) )
+
+  piece_num : (first : Bool) (pad c a e : Float) (s t : Sweep) (q g h : ℚ) → IsFinite (twice pad) → IsFinite a → IsFinite e → Slits F Parts first pad c a e s t
+      → Held first s q g h
+      → ((f : ℚ) × (l : ℚ) × (g' : ℚ) × (𝟘 ≤ f) × (𝟘 ≤ l) × Piece first pad c a e f l × (val (twice pad) * f ≤ g') × (g ≤ g')
+          × Held first t (q + val (twice pad) * f * l * (val e - val a)) g' h) ⊎ Lift {0, 1} (Lost first t)
+  piece_num first pad c a e s t q g h fine fa fe is (hq, hg, hh) =
+      let (f, l, f₊, l₊, piece, gap_held, part_held) = part_num first pad c a e s t fine fa fe is in
+      let (joins, kept) = wide_at first s t is.gap is.wide in
+      elim (widest_num _ is.gap _ is.slow is.sheet g _ joins hg gap_held is.sheet_is) [
+        | inl (g', up, under, held) ↦ inl (f, l, g', f₊, l₊, piece, under, up, (is.area.0 _ _ hq part_held, held, subst (λ i. HoldsQ i h) (sym kept) hh))
+        | inr lost ↦ let (l0, h0) = whole_far is.sheet lost in inr (record { lower = (swamp_right s.area is.part t.area q is.area (inl hq) (is.part_is.1.0 l0 h0)
+            , (g, h, of_real _ g (hull_first _ is.gap _ joins (rat g) (to_real _ g hg)), subst (λ i. HoldsQ i h) (sym kept) hh)) }) ]
+
+  abbrev pub AllFinite : List Float → Type 0
+  AllFinite [] = Unit {0}
+  AllFinite (x ∷ l) = IsFinite x × AllFinite l
+
+  abbrev Ended : List (List Float) → Type 0
+  Ended [] = Unit {0}
+  Ended (x ∷ l) = AllFinite x × Ended l
+
+  -- Once the area is the whole line, it stays.
+  pieces_lost : (first : Bool) (pad c : Float) (ps : List (List Float)) (s t : Sweep) → IsFinite (twice pad) → Ended ps → Runs (OnPair F Parts first pad c) s ps t → Lost first s → Lost first t
+  pieces_lost first pad c [] s t fine fin_ is w = subst (λ (z : Sweep). Lost first z) is.lower w
+  pieces_lost first pad c ((a ∷ e ∷ []) ∷ ps) s t fine ((fa, (fe, _)), more) (k, one, rest) w =
+      pieces_lost first pad c ps k t fine more rest (piece_lost first pad c a e s k fine fa fe one w)
+  pieces_lost first pad c ([] ∷ ps) s t fine (_, more) (k, one, rest) w = pieces_lost first pad c ps k t fine more rest (subst (λ (z : Sweep). Lost first z) one.lower w)
+  pieces_lost first pad c ((_ ∷ []) ∷ ps) s t fine (_, more) (k, one, rest) w = pieces_lost first pad c ps k t fine more rest (subst (λ (z : Sweep). Lost first z) one.lower w)
+  pieces_lost first pad c ((_ ∷ _ ∷ _ ∷ _) ∷ ps) s t fine (_, more) (k, one, rest) w = pieces_lost first pad c ps k t fine more rest (subst (λ (z : Sweep). Lost first z) one.lower w)
+
+  abbrev Summed : (Sums : (t g : ℚ) → Type 1) (first : Bool) (t : Sweep) (q g h : ℚ) → Type 1
+  Summed Sums first t q g h = ((x : ℚ) × (g' : ℚ) × (g ≤ g') × Sums x g' × Held first t (q + x) g' h) ⊎ Lift {0, 1} (Lost first t)
+
+  pieces_num : (first : Bool) (pad c : Float) (ps : List (List Float)) (s t : Sweep) (q g h : ℚ) → IsFinite (twice pad) → Ended ps → Runs (OnPair F Parts first pad c) s ps t
+      → Held first s q g h → Summed (Pieced first pad c ps) first t q g h
+  pieces_num first pad c [] s t q g h fine fin_ is held =
+      inl (𝟘, g, ≤_refl ℚ_algebra _, record { lower = refl }, subst₂ (λ (z : Sweep) q. Held first z q g h) is.lower (same_sum q) held)
+  pieces_num first pad c ((a ∷ e ∷ []) ∷ ps) s t q g h fine ((fa, (fe, _)), more) (k, one, rest) held = elim (piece_num first pad c a e s k q g h fine fa fe one held) [
+      | inr lost ↦ inr (record { lower = pieces_lost first pad c ps k t fine more rest lost.lower })
+      | inl (f, l, g', f₊, l₊, piece, under, up, held') ↦ elim (pieces_num first pad c ps k t _ g' h fine more rest held') [
+          | inr lost ↦ inr lost
+          | inl (x, g2, up2, sums, held2) ↦
+              inl (val (twice pad) * f * l * (val e - val a) + x, g2, ≤_trans _ _ _ up up2, (f, l, x, f₊, l₊, piece, ≤_trans _ _ _ under up2, refl, sums)
+                , subst (λ q. Held first t q g2 h) (add_left _ _ _) held2) ] ]
+  pieces_num first pad c ([] ∷ ps) s t q g h fine (_, more) (k, one, rest) held = pieces_num first pad c ps k t q g h fine more rest (subst (λ (z : Sweep). Held first z q g h) one.lower held)
+  pieces_num first pad c ((_ ∷ []) ∷ ps) s t q g h fine (_, more) (k, one, rest) held = pieces_num first pad c ps k t q g h fine more rest (subst (λ (z : Sweep). Held first z q g h) one.lower held)
+  pieces_num first pad c ((_ ∷ _ ∷ _ ∷ _) ∷ ps) s t q g h fine (_, more) (k, one, rest) held = pieces_num first pad c ps k t q g h fine more rest (subst (λ (z : Sweep). Held first z q g h) one.lower held)
+
+  -- ---- The lines of one direction
+
+  pairs_ended : (l : List Float) → AllFinite l → Ended (pairs l)
+  pairs_ended [] _ = tt
+  pairs_ended (_ ∷ []) _ = tt
+  pairs_ended (x ∷ y ∷ l) (fx, (fy, more)) = ((fx, (fy, tt)), pairs_ended (y ∷ l) (fy, more))
+
+  lines_lost : (first : Bool) (pad : Float) (ends cs : List Float) (s t : Sweep) → IsFinite (twice pad) → AllFinite ends → Runs (OnLine F Parts first pad ends) s cs t → Lost first s → Lost first t
+  lines_lost first pad ends [] s t fine fin_ is w = subst (λ (z : Sweep). Lost first z) is.lower w
+  lines_lost first pad ends (c ∷ cs) s t fine fin_ (k, one, rest) w =
+      lines_lost first pad ends cs k t fine fin_ rest (pieces_lost first pad c (pairs ends) s k fine (pairs_ended ends fin_) one w)
+
+  lines_num : (first : Bool) (pad : Float) (ends cs : List Float) (s t : Sweep) (q g h : ℚ) → IsFinite (twice pad) → AllFinite ends → Runs (OnLine F Parts first pad ends) s cs t
+      → Held first s q g h → Summed (Lined first pad ends cs) first t q g h
+  lines_num first pad ends [] s t q g h fine fin_ is held =
+      inl (𝟘, g, ≤_refl ℚ_algebra _, record { lower = refl }, subst₂ (λ (z : Sweep) q. Held first z q g h) is.lower (same_sum q) held)
+  lines_num first pad ends (c ∷ cs) s t q g h fine fin_ (k, one, rest) held = elim (pieces_num first pad c (pairs ends) s k q g h fine (pairs_ended ends fin_) one held) [
+      | inr lost ↦ inr (record { lower = lines_lost first pad ends cs k t fine fin_ rest lost.lower })
+      | inl (x, g', up, sums, held') ↦ elim (lines_num first pad ends cs k t _ g' h fine fin_ rest held') [
+          | inr lost ↦ inr lost
+          | inl (y, g2, up2, more, held2) ↦
+              inl (x + y, g2, ≤_trans _ _ _ up up2, (x, y, pieced_more first pad c (pairs ends) x g' g2 up2 sums, more, refl), subst (λ q. Held first t q g2 h) (add_left _ _ _) held2) ] ]
+
+  side_num : (first : Bool) (pad : Float) (across along : List Float) (range : Float × Float) (s t : Sweep) (q g h : ℚ) → IsFinite (twice pad) → AllFinite (ends_of along range.0 range.1)
+      → OnSide F Parts first pad across along range s t → Held first s q g h → Summed (Sided first pad across along range) first t q g h
+  side_num first pad across along range s t q g h fine fin_ is held = go (eq pad (lit 0)) is
+    where
+      go : (z : Bool) → cond z (Lift (s ≡ t)) (Runs (OnLine F Parts first pad (ends_of along range.0 range.1)) s across t)
+          → Summed (λ t g. cond z (Lift (t ≡ 𝟘)) (Lined first pad (ends_of along range.0 range.1) across t g)) first t q g h
+      go true same = inl (𝟘, g, ≤_refl ℚ_algebra _, record { lower = refl }, subst₂ (λ (z : Sweep) q. Held first z q g h) same.lower (same_sum q) held)
+      go false runs = lines_num first pad (ends_of along range.0 range.1) across s t q g h fine fin_ runs held
+
+  side_lost : (first : Bool) (pad : Float) (across along : List Float) (range : Float × Float) (s t : Sweep) → IsFinite (twice pad) → AllFinite (ends_of along range.0 range.1)
+      → OnSide F Parts first pad across along range s t → Lost first s → Lost first t
+  side_lost first pad across along range s t fine fin_ is w = go (eq pad (lit 0)) is
+    where
+      go : (z : Bool) → cond z (Lift (s ≡ t)) (Runs (OnLine F Parts first pad (ends_of along range.0 range.1)) s across t) → Lost first t
+      go true same = subst (λ (z : Sweep). Lost first z) same.lower w
+      go false runs = lines_lost first pad (ends_of along range.0 range.1) across s t fine fin_ runs w
+
+  side_more : (first : Bool) (pad : Float) (across along : List Float) (range : Float × Float) (t g h : ℚ) → g ≤ h → Sided first pad across along range t g → Sided first pad across along range t h
+  side_more first pad across along range t g h up is = go (eq pad (lit 0)) is
+    where
+      go : (z : Bool) → cond z (Lift (t ≡ 𝟘)) (Lined first pad (ends_of along range.0 range.1) across t g) → cond z (Lift (t ≡ 𝟘)) (Lined first pad (ends_of along range.0 range.1) across t h)
+      go true same = same
+      go false runs = lined_more first pad (ends_of along range.0 range.1) across t g h up runs
+
+  -- THE LAW OF `seams`. The area holds the areas of the slits of all lines that the face reaches, `x` along the lines of u and `y` along those of
+  -- v, and `(gu + gv) ^ 2` for each crossing. No slit is wider than `gu` or `gv`, and these are in the reach. `slit_law` and `hole_law`
+  -- (specs/Slit.antt) turn these areas into bounds of the fluxes. The other case is an area that is the whole line.
+  pub seams_law : (pad_u pad_v : Float) (lu lv : List Float) (us vs : Float × Float) (m last : Sweep) (area : Ivl) → IsFinite (twice pad_u) → IsFinite (twice pad_v)
+      → AllFinite (ends_of lv vs.0 vs.1) → AllFinite (ends_of lu us.0 us.1)
+      → OnSide F Parts true pad_u lu lv vs starts m → OnSide F Parts false pad_v lv lu us m last → Crossed (N.◌*◌ (length lu) (length lv)) last area
+      → ((x : ℚ) × (y : ℚ) × (gu : ℚ) × (gv : ℚ) × (𝟘 ≤ gu) × (𝟘 ≤ gv) × Sided true pad_u lu lv vs x gu × Sided false pad_v lv lu us y gv
+          × HoldsQ last.wide_u gu × HoldsQ last.wide_v gv × HoldsQ area (x + y + (gu + gv) * (gu + gv) * nat (N.◌*◌ (length lu) (length lv)))) ⊎ Lift {0, 1} (Whole area)
+  seams_law pad_u pad_v lu lv us vs m last area fine_u fine_v fin_v fin_u over_u over_v crossed =
+      let zero_ = holds_zero nil refl refl in
+      elim (side_num true pad_u lu lv vs starts m 𝟘 𝟘 𝟘 fine_u fin_v over_u (zero_, zero_, zero_)) [
+        | inr lost ↦ inr (record { lower = drowned (side_lost false pad_v lv lu us m last fine_v fin_u over_v (turned m lost.lower)) })
+        | inl (x, gu, gu₊, sums, (hx, hg, hh)) ↦ elim (side_num false pad_v lv lu us m last (𝟘 + x) 𝟘 gu fine_v fin_u over_v (hx, hh, hg)) [
+            | inr lost ↦ inr (record { lower = drowned lost.lower })
+            | inl (y, gv, gv₊, more, (hy, hv, hu)) ↦ inl (x, y, gu, gv, gu₊, gv₊, sums, more, hu, hv
+                , subst (HoldsQ area) (go x y _) (crossed.all.0 _ _ hy (crossed.part_is.0 _ _ (crossed.cap gu gv hu hv) crossed.count_is))) ] ]
+    where
+      go : (x y z : ℚ) → 𝟘 + x + y + z ≡ x + y + z
+      go x y z = ring (reify atom) unfold alike in tt
+      turned : (s : Sweep) → Lost true s → Lost false s
+      turned s (w, (g, h, hg, hh)) = (w, (h, g, hh, hg))
+      drowned : Lost false last → Whole area
+      drowned (w, (g, h, hg, hh)) = swamp_left last.area crossed.part area _ crossed.all w (inl (crossed.part_is.0 _ _ (crossed.cap h g hh hg) crossed.count_is))

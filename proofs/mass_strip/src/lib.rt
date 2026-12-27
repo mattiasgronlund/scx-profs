@@ -30,6 +30,15 @@ trait FloatTests: Copy {
 
     fn is_finite(self) -> bool
         ensures { result ≡ true ↔ Finite self };
+
+    ghost Up: { Self → Self → Type 0 };
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
 }
 
 impl FloatTests for Real {
@@ -39,6 +48,19 @@ impl FloatTests for Real {
     #[inline]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
+    }
+
+    ghost Up = { specs.NextUp };
+    ghost Down = { specs.NextDown };
+
+    #[total]
+    fn next_up(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[total]
+    fn next_down(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
     }
 }
 
@@ -56,12 +78,21 @@ pub fn apart(off: Ivl, turn: Ivl, most: Ivl, run: Ivl, r: Ivl) -> Ivl
 pub fn strays(off: Ivl, turn: Ivl, step: Ivl, most: Ivl, run: Ivl, r: Ivl, len: Ivl) -> Ivl
     ensures { specs.HoldsStrays off turn step most run r len result }
 {
-    let smooth = apart(off, turn, most, run, r) * len;
     if step.hi == ZERO {
-        smooth
+        apart(off, turn, most, run, r) * len
     } else {
-        Ivl::from(TWO) * (smooth + r * most * step)
+        // past its first line the path can be `off` from the formula already
+        let most = most + off;
+        Ivl::from(TWO) * (apart(off, turn, most, run, r) * len + r * most * step)
     }
+}
+
+/// The intersection of two enclosures of the same value (the second when they miss, which
+/// only rounding past both could cause).
+pub fn intersect(a: Ivl, b: Ivl) -> Ivl
+    ensures { result ≡ specs.meeting a b }
+{
+    a.meet(b).unwrap_or(b)
 }
 
 /// Every number up to the top of `x |w|`, either way.
@@ -221,7 +252,7 @@ pub mod past {
     use interval::{Ivl, round_down, round_up};
     use mass_series::{Capacity, Ser};
 
-    use super::{ONE, Real, TWO, ZERO, either_way, grown, strays};
+    use super::{ONE, Real, TWO, ZERO, either_way, grown, intersect, strays};
 
     const SMALL: usize = 21;
 
@@ -276,7 +307,8 @@ pub mod past {
             ensures { elim result [ Some it ↦ Parts self.now u v it | None ↦ ⊤ ] };
 
         fn formula(&self, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
-            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (partials self.now near a b) };
+            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (partials self.now near a b) }
+            ensures first { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (partials self.now near a b) };
     }
 
     fn patches<level l, Surface: Evaluated<l>>(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
@@ -293,6 +325,7 @@ pub mod past {
         pub fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
         where l >= 1, logic l,
             ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (Surface-Evaluated.partials s.now near a b) }
+            ensures first { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (Surface-Evaluated.partials s.now near a b) }
         {
             s.formula(x, y, near)
         }
@@ -436,6 +469,20 @@ pub mod past {
         within(far * (gap * (cp + d1) + d0 * step))
     }
 
+    /// The part of `strip_value` that bounds the strip to the formula of one patch, and meets the bound with the flux integrated.
+    pub fn formula_value<level l>(reach: Real, gap: Ivl, cp: Ivl, slope: Ivl, ruled: Ivl, w: Real) -> Ivl
+    where l >= 1, logic l,
+        ensures { specs.HoldsFormula reach gap cp slope ruled w result }
+    {
+        let within = |x: Ivl| either_way(x, w);
+        let bound = within(Ivl::from(reach) * gap * (cp + slope));
+        if ruled.is_finite() {
+            intersect(bound, ruled)
+        } else {
+            bound
+        }
+    }
+
     /// The part of `strip_value` that adds the pad: `value` is of the strip to the formula.
     pub fn past_value<level l>(value: Ivl, past: &Past, reach: Real, cp: Ivl, slope: Ivl, most: Ivl, ends: (Real, Real), w: Real) -> Ivl
     where l >= 1, logic l,
@@ -451,5 +498,262 @@ pub mod past {
             value = value + either_way(off, w);
         }
         value
+    }
+
+    /// The slits of a closed net: `seams` and what it calls.
+    pub mod seam {
+        use core::num::MaybeNan;
+        use core::num::casts::FloatCast;
+
+        use interval::Ivl;
+        use mass_series::{Capacity, Ser};
+        use ranges::ParamDomain;
+
+        use super::{Evaluated, PatchFail, norm, padded, patch::eval, patches};
+        use super::super::{Dir, FloatTests, INFINITY, ParamAxis, Real, TWO, ZERO};
+
+        const SMALL: usize = 21;
+        const HALF: Real = 0.5;
+
+        /// The box of a face in the parameters.
+        #[derive(Clone, Copy)]
+        pub struct Extent2d {
+            lo: (Real, Real),
+            hi: (Real, Real),
+        }
+
+        impl Extent2d {
+            fn x_min(&self) -> Real
+                ensures { result ≡ self.now.lo.0 }
+            {
+                self.lo.0
+            }
+
+            fn y_min(&self) -> Real
+                ensures { result ≡ self.now.lo.1 }
+            {
+                self.lo.1
+            }
+
+            fn x_max(&self) -> Real
+                ensures { result ≡ self.now.hi.0 }
+            {
+                self.hi.0
+            }
+
+            fn y_max(&self) -> Real
+                ensures { result ≡ self.now.hi.1 }
+            {
+                self.hi.1
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        pub enum Axis {
+            X,
+            Y,
+            Z,
+        }
+
+        #[derive(Clone, Copy)]
+        pub struct Point3 {
+            x: Real,
+            y: Real,
+            z: Real,
+        }
+
+        /// The box of a surface in space.
+        #[derive(Clone, Copy)]
+        pub struct Extent3d {
+            lo: Point3,
+            hi: Point3,
+        }
+
+        impl Extent3d {
+            fn min(&self) -> Point3
+                ensures { result ≡ self.now.lo }
+            {
+                self.lo
+            }
+
+            fn max(&self) -> Point3
+                ensures { result ≡ self.now.hi }
+            {
+                self.hi
+            }
+        }
+
+        /// The field `x_axis - at` along `axis`.
+        #[derive(Clone, Copy)]
+        pub struct Flux {
+            axis: Axis,
+            at: Real,
+        }
+
+        impl Flux {
+            fn coord(self, p: Point3) -> Real
+                ensures { result ≡ specs.coord self.axis p }
+            {
+                match self.axis {
+                    Axis::X => p.x,
+                    Axis::Y => p.y,
+                    Axis::Z => p.z,
+                }
+            }
+        }
+
+        fn up(x: Real) -> Real
+            ensures { interval_specs.Above x result }
+        {
+            Ivl::checked(x, x).hi
+        }
+
+        /// `max |z - z0|` over a box.
+        fn reach(b: &Extent3d, flux: Flux) -> Real
+            ensures { specs.HoldsReach b.now flux result }
+        {
+            let (lo, hi) = (flux.coord(b.min()), flux.coord(b.max()));
+            up((hi - flux.at).abs().max((lo - flux.at).abs()))
+        }
+
+        /// What `seams` reads of a face and of its surface.
+        pub trait Seamed<level l>: Evaluated<l>
+        where l >= 1, logic l,
+        {
+            ghost Lines: { Self → types.Dir → specs.Float → specs.Float → List specs.Float → Type 0 };
+            ghost Slips: { Self → types.Dir → specs.Float × specs.Float → specs.Float → Type 0 };
+            ghost Covers: { Self → types.past-seam-Extent2d → Type 0 };
+            ghost Tall: { Self → types.past-seam-Extent2d → types.past-seam-Extent3d → Type 0 };
+            ghost domain: { Self → types.ParamAxis → specs.ParamDomain };
+
+            fn surface(&self) -> &Self
+                ensures { result.now ≡ self.now };
+
+            fn domain_of(&self, axis: ParamAxis) -> ParamDomain
+                ensures { result ≡ domain self.now axis };
+
+            fn uv_cover(&self) -> Option<Extent2d>
+                ensures { elim result [ Some uv ↦ Covers self.now uv | None ↦ ⊤ ] };
+
+            fn slip_of(&self, dir: Dir, ends: (Real, Real)) -> Real
+                ensures { Slips self.now dir ends result };
+
+            /// `box_over` of the box `within_ends`.
+            fn box_within(&self, uv: Extent2d) -> Option<Extent3d>
+                ensures { elim result [ Some far ↦ Tall self.now uv far | None ↦ ⊤ ] };
+
+            fn lines(&self, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+                ensures { Lines self.now dir lo hi result }
+                ensures few { specs.Few result };
+        }
+
+        mod patch {
+            use super::{ParamAxis, ParamDomain, Seamed};
+
+            pub fn copies<level l, Surface: Seamed<l>>(s: &Surface, axis: ParamAxis) -> ParamDomain
+            where l >= 1, logic l,
+                ensures { result ≡ Surface-Seamed.domain s.now axis }
+            {
+                s.domain_of(axis)
+            }
+        }
+
+        fn slip<level l, Surface: Seamed<l>>(s: &Surface, dir: Dir, ends: (Real, Real)) -> Real
+        where l >= 1, logic l,
+            ensures { Surface-Seamed.Slips s.now dir ends result }
+        {
+            s.slip_of(dir, ends)
+        }
+
+        fn rough<level l, Surface: Seamed<l>>(s: &Surface, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+        where l >= 1, logic l,
+            ensures { Surface-Seamed.Lines s.now dir lo hi result }
+            ensures few { specs.Few result }
+        {
+            s.lines(dir, lo, hi)
+        }
+
+        /// The slip of the lines that `face` reaches along `u` and along `v`, a bound on the area
+        /// between the two sides of all of them, and the largest `|z - z0|` there.
+        fn seams<level l, Surface: Seamed<l>>(face: &Surface, flux: Flux) -> Result<([Real; 2], Ivl, Real), PatchFail>
+        where l >= 1, logic l,
+            ensures { (out : _) → result ≡ Ok out → specs.IsSeams (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) (Surface-Seamed.domain face.now) (Surface-Seamed.Covers face.now) (Surface-Seamed.Slips face.now) (Surface-Seamed.Tall face.now) (Surface-Seamed.Lines face.now) flux out }
+        {
+            let s = face.surface();
+            let none = ([ZERO; 2], Ivl::from(ZERO), ZERO);
+            if [ParamAxis::U, ParamAxis::V].map(|x| patch::copies(s, x).period()) == [None; 2] {
+                return Ok(none);
+            }
+            let whole = ([INFINITY; 2], Ivl::whole(), INFINITY);
+            let Some(uv) = face.uv_cover() else {
+                return Ok(whole);
+            };
+            let (us, vs) = ((uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max()));
+            let slips = [slip(s, Dir::U, us), slip(s, Dir::V, vs)];
+            if slips == [ZERO; 2] {
+                return Ok(none);
+            }
+            let Some(far) = s.box_within(uv) else {
+                return Ok(whole);
+            };
+            let (mut area, mut widest) = (Ivl::from(ZERO), [Ivl::from(ZERO); 2]);
+            let lines = [(Dir::U, us), (Dir::V, vs)]
+                .map(|(dir, (lo, hi))| rough(s, dir, lo.next_down(), hi.next_up()));
+            let [lu, lv] = &lines;
+            for (k, (across, along, (lo, hi))) in [(lu, lv, vs), (lv, lu, us)].into_iter().enumerate() {
+                let pad = slips.get(k).copied().unwrap_or(INFINITY);
+                if pad == ZERO {
+                    continue;
+                }
+                let mut ends = vec![lo];
+                ends.extend(along.iter().filter(|&&x| lo < x && x < hi));
+                ends.push(hi);
+                for &c in across {
+                    for w in ends.windows(2) {
+                        let [a, b] = *w else { continue };
+                        let (x, y) = (padded(Ivl::from(c), pad), Ivl::new(a, b));
+                        let [fast, slow] = speeds(face, if k == 0 { [x, y] } else { [y, x] })?;
+                        let (fast, slow) = if k == 0 { (fast, slow) } else { (slow, fast) };
+                        let gap = Ivl::from(TWO * pad) * fast;
+                        area = area + gap * slow * (Ivl::from(b) - Ivl::from(a));
+                        if let Some(w) = widest.get_mut(k) {
+                            *w = w.hull(gap);
+                        }
+                    }
+                }
+            }
+            let [gu, gv] = widest;
+            let corner = cap_area(Ivl::from(TWO) * (gu + gv));
+            area = area + corner * Ivl::from(Real::new((lu.len() * lv.len()) as f64));
+            Ok((slips, area, reach(&far, flux) + gu.hi + gv.hi))
+        }
+
+        /// The largest speeds of `face`'s surface along `u` and `v` over the box `[u] x [v]`, the formula
+        /// of each patch it meets read over all of it.
+        fn speeds<level l, Surface: Evaluated<l>>(face: &Surface, at: [Ivl; 2]) -> Result<[Ivl; 2], PatchFail>
+        where l >= 1, logic l,
+            ensures { (out : _) → result ≡ Ok out → specs.IsSpeeds (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) at out }
+        {
+            let [u, v] = at;
+            let Some(parts) = patches(face, u, v) else {
+                return Ok([Ivl::whole(); 2]);
+            };
+            let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+            let mut out = [Ivl::from(ZERO); 2];
+            for q in &parts {
+                let p = eval(face, &us, &vs, q.near())?;
+                out[0] = out[0].hull(norm(p.map(|c| c.at(1, 0))));
+                out[1] = out[1].hull(norm(p.map(|c| c.at(0, 1))));
+            }
+            Ok(out)
+        }
+
+        /// A bound on the area of a surface spanning a closed curve of length `perimeter`.
+        fn cap_area(perimeter: Ivl) -> Ivl
+            ensures { (p : specs.ℚ) → specs.HoldsQ perimeter (specs.twice_of p) → specs.HoldsQ result (specs.square_of p) }
+        {
+            let half = perimeter * Ivl::from(HALF);
+            half * half
+        }
     }
 }
