@@ -164,7 +164,52 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     module `m` is never `T::f`.
 75. A function of a trait can have a body in Rust and none in Rattle, where the trait has no parameters. Then the text of `f` in
     an `impl T for S` of Rattle is that body, if the `impl` of Rust does not have `f`. One `impl` or more must
-    show the body like this. `functions` names the file of the trait.
+    show the body like this, but see the rule 88. `functions` names the file of the trait.
+76. A Rust body can start with `use crate::m::{f, g};`, also with `scx_num` in place of `crate`. Then `f` is `crate::m::f`, which
+    rule 55 compares. The names have no `as`, and nothing in the body binds one of them.
+77. In Rattle, `c::m::f` is `f`, where `c` is a crate of a generic unit. The full name must be the one of the compared item.
+78. A field `ghost p: { .. }` of a `struct` of Rattle has no effect: it is a fact for the proof, and the program does not have it.
+79. `<S as FloatCast<T>>::cast(E)`, `FloatCast::<T>::cast(E)` and `f64::from(E)` are `E as T` and `E as f64`, with parentheses where
+    the text needs them. `E` has a name whose type its use does not decide. `let n: T = FloatCast::cast(E);` is
+    `let n = E as T;`, and `FloatCast::cast(E)` with no type has the type of the Rust text at the same place: if Rattle takes
+    another type there, its text does not compile, or the type is in the text. `a / (x as T)` is `a / x as T`.
+80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, in a unit with no `f32` in the Rust file.
+81. `.fold(-0.0, |s, x| s + x)` and `.sum::<f64>()` are `.sum()`: the sum of `f64` in Rust starts at `-0.0`, and adds each item in turn.
+82. `.iter().all(|r| r.iter().all(|x| E))` is `.iter().flatten().all(|x| E)`, where `E` does not have `r`.
+83. The argument `|e| T::f(e)` is `T::f`.
+84. The argument `|p| { let (a, b) = p; E }` of Rattle is `|(a, b)| E`, where `E` does not have `p`.
+85. `fn g<I: Iterator<Item = T>>(v: I)` is `fn g(v: impl Iterator<Item = T>)`, also for `IntoIterator`, with the limits of rule 64.
+86. A function `f` of Rattle whose fixed text only gives its arguments to `fmath_x::f`, and gives back the same bits, stands for
+    `fmath::f` of Rust. Its text can also be `S::new(x, y).m()`, where `vectors` in `units.py` names the Rust file of `S`,
+    `new` only makes `S { x, y }`, and `m` only gives `self.x` and `self.y` to `fmath::f`.
+87. A parameter `impl IntoIterator<Item = T>` of Rust can be `[T; n]` in Rattle. The proof is then only for that type, and the
+    `into_iter` of an array gives its items in turn.
+88. A body that a trait of Rust gives to `f`, and that no `impl` of Rattle shows (rule 75), is `the body of f` in the third part
+    of `traits` in `units.py`. The proof says nothing of it, and `Not proved` has its name.
+89. A constant `N: [f64; n]` has the values of its expressions. In a constant, `N[k]` is its value `k`.
+90. In rule 65, `v` can also be `self.a.b`, an array literal, or a `let` whose value has only names with such a type. After it, there can be
+    calls of `ADAPTS`, which keep the type. An integer literal, a call `f(..)`, a path or a method of `GUESSED` shows no type.
+91. `S::default()` can be in the two texts, where the two languages derive `Default` for the compared `S`. The types of its fields are
+    integers, `bool`, `Vec` or `Option`: the two languages give the same values.
+92. The head of a trait or of an `impl T for S` of Rattle can have the level `l` of the logic: `T<level l> .. where l >= 1, logic l`. As in
+    rule 25, it has no other use.
+93. Where `units.py` fixes `call_failed` with the text `CALL_FAILED`, `|e| call_failed(N, e)` is `SolveError::call(N)`, and
+    `call_failed(N, x)` is `SolveError::call(N)(x)`. The text is the body of the closure that `SolveError::call` gives.
+94. The first argument `S { f: &mut *f }` or `S { f }`, where `S` and its `FnMut` have a text of `LENT` in `rattle_only`, is the closure of
+    `LENT` for that text: `&mut *f`, or `|t| f(t).map(|(v, _)| v)`.
+95. In the head of an `impl` of Rattle, `F: Fn<(A, B), Output = R> + Unconditional` is `F: Fn(A, B) -> R`, also for `FnMut` and `FnOnce`.
+96. A compared Rust function can have the attribute `#[cfg(any(test, feature = "trace"))]`, and no other attribute with `cfg`, if no
+    function of the Rust files of the unit names it. A program without the feature does not have the function.
+97. `f::<f64>(.., 0.0, ..)` is `f(.., 0.0, ..)`, where the type of that parameter is the one type parameter of `f`, and the Rust
+    file has no `f32`: the type of the literal is then `f64`. `others` in `units.py` names the file of `f`.
+98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl` (rule 60 says what `Drop` means).
+    A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`.
+
+Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
+`f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
+a `match` can come after a lint attribute. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. Rule 58: `Vec`, `Option` and `HashMap` are
+empty. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` is a value, and
+a body can have the path. Rule 72: `MaybeNan::min` is `Real::min`, and `Real::abs` is `f64::abs`.
 
 `#[cfg(doc)] use ..;` has no effect on a program.
 An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
@@ -5197,6 +5242,298 @@ PATHS_METHODS = (
     ("type Target = One;", "type Target = [One; 2];"),
 )
 
+LATER_RUST = """
+use scx_num::limits::try_filled;
+use scx_num::tol::in_tol;
+use crate::error::{EvalError, SolveError};
+const STEPS: [f64; 3] = [0.5, -0.25, 1.5];
+const LAST: f64 = STEPS[2] * 2.0;
+const OP: &str = "later";
+pub struct Span { pub lo: f64, pub hi: f64 }
+#[derive(Clone, Copy, Default)]
+pub struct Count { n: usize, done: bool }
+impl Count { pub fn of() -> Count { Count::default() } }
+pub trait Grid: Copy { fn scaled(self, k: f64) -> Self; fn twice(self) -> Self { self.scaled(2.0) } }
+impl Grid for f64 { fn scaled(self, k: f64) -> Self { self * k } }
+pub trait Elem: Copy { fn size(self) -> usize; }
+impl Elem for Count { fn size(self) -> usize { self.n } }
+pub trait Test { fn test(&self, a: f64, b: f64) -> bool; }
+impl<F: Fn(f64, f64) -> bool> Test for F { fn test(&self, a: f64, b: f64) -> bool { self(a, b) } }
+pub fn last(x: f64) -> f64 { x * LAST }
+pub fn small(x: f64) -> bool { use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5) && is_zero(x) }
+pub fn near(x: f64) -> bool { scx_num::tol::in_tol(x, 0.25) }
+pub fn mean(v: &[f64], n: u32) -> f64 { let mut s = 0.0; for x in v { s += *x; } s / v.len() as f64 + f64::from(n) }
+pub fn total(v: &[f64]) -> f64 { v.iter().sum::<f64>() }
+pub fn all_small(v: &[[f64; 2]]) -> bool { v.iter().flatten().all(|x| *x < 1.0) }
+pub fn first_big(v: &[f64]) -> Option<usize> { v.iter().enumerate().find(|(_, x)| **x > 1.0).map(|(n, _)| n) }
+pub fn sizes(v: Option<Count>) -> Option<usize> { v.map(Elem::size) }
+pub fn longest(v: impl Iterator<Item = u64>) -> u64 { let mut n = 0; for x in v { n = x.max(n); } n }
+pub fn wave(x: f64) -> f64 { scx_num::fmath::cos(x) }
+pub fn highest(v: impl IntoIterator<Item = f64>) -> f64 { let mut n = 0.0; for x in v { n = x.max(n); } n }
+pub fn pairs<T: Copy>(v: &[T]) -> impl Iterator<Item = T> + '_ { v.iter().copied() }
+pub fn run<E: EvalError>(r: Result<f64, E>) -> Result<f64, SolveError<E>> { r.map_err(SolveError::call(OP)) }
+pub fn fails<E: EvalError>(e: E) -> SolveError<E> { SolveError::call(OP)(e) }
+pub fn sought<E>(mut f: impl FnMut(f64) -> Result<(f64, f64), E>, x: f64) -> Result<f64, E> { solved(|t| f(t).map(|(v, _)| v), x) }
+pub fn solved<E>(mut f: impl FnMut(f64) -> Result<f64, E>, x: f64) -> Result<f64, E> { f(x) }
+pub fn tried<E>(mut f: impl FnMut(f64) -> Result<(f64, f64), E>, x: f64) -> Result<(f64, f64), E> { f(x) }
+pub fn twice_tried<E>(mut f: impl FnMut(f64) -> Result<(f64, f64), E>, x: f64) -> Result<(f64, f64), E> { tried(&mut *f, x)?; f(x) }
+pub struct Bag { list: Vec<f64> }
+impl Bag { pub fn fits(&self) -> bool { self.list.iter().rev().all(|c| *c < 2.0) } }
+pub fn both(x: f64, y: f64) -> bool { [x, y].iter().all(|c| *c > 3.0) }
+pub fn far(x: f64, y: f64) -> f64 { scx_num::fmath::hypot(x, y) }
+pub fn room(n: usize) -> Option<Vec<f64>> { try_filled(n, 0.0) }
+#[cfg(any(test, feature = "trace"))]
+pub fn traced(x: u64) -> u64 { x + 1 }
+"""
+LATER_RATTLE = """
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use errors::limits::try_filled;
+use errors::solve::{EvalError, SolveError};
+use flat::Flat;
+use ranges::{in_tol, is_zero};
+type Real = MaybeNan<f64>;
+const LAST: Real = 3.0;
+const OP: &'static str = "later";
+pub struct Span { pub lo: Real, pub hi: Real, ghost ordered: { specs.le lo hi }, }
+#[derive(Clone, Copy, Default)]
+pub struct Count { n: usize, done: bool }
+impl Count { #[total] pub fn of() -> Count { Count::default() } }
+pub trait Grid: Copy { fn scaled(self, k: Real) -> Self; fn twice(self) -> Self; }
+pub trait Elem<level l>: Copy where l >= 1, logic l { fn size(self) -> usize; }
+impl<level l> Elem<l> for Count where l >= 1, logic l { #[total] fn size(self) -> usize { self.n } }
+pub trait Test<level m> { ghost says: { Self → Type m }; fn test(&self, a: Real, b: Real) -> bool; }
+impl<level m, F: Fn<m, (Real, Real), Output = bool> + Unconditional> Test<m> for F
+{ ghost says = { λ it. F-Fn.post it }; #[total] fn test(&self, a: Real, b: Real) -> bool { self(a, b) } }
+#[total]
+pub fn last(x: Real) -> Real { x * LAST }
+#[total]
+pub fn small(x: Real) -> bool { in_tol(x, 0.5) && is_zero(x) }
+#[total]
+pub fn near(x: Real) -> bool { ranges::in_tol(x, 0.25) }
+#[total]
+pub fn mean(v: &[Real], n: u32) -> Real
+{ let mut s: Real = 0.0; for x in v { s += *x; } s / <usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n) }
+#[total]
+pub fn total(v: &[Real]) -> Real { v.iter().fold(-0.0, |s, x| s + x) }
+#[total]
+pub fn all_small(v: &[[Real; 2]]) -> bool { v.iter().all(|r| r.iter().all(|x| *x < 1.0)) }
+#[total]
+pub fn first_big(v: &[Real]) -> Option<usize> { v.iter().enumerate().find(|(_, x)| **x > 1.0).map(|p| { let (n, _) = p; n }) }
+#[total]
+pub fn sizes(v: Option<Count>) -> Option<usize> { v.map(|e| Elem::size(e)) }
+#[total]
+pub fn longest<I: Iterator<Item = u64> + Drop>(v: I) -> u64 { let mut n = 0; for x in v { n = x.max(n); } n }
+fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }
+#[total]
+pub fn wave(x: Real) -> Real { cos(x) }
+#[total]
+pub fn highest(v: [Real; 3]) -> Real { let mut n = 0.0; for x in v { n = x.max(n); } n }
+#[total]
+pub fn pairs<T: Copy + Drop + Unconditional>(v: &[T]) -> impl Iterator<Item = T> + Drop + '_ { v.iter().copied() }
+fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>
+{ if e.passes_through() { SolveError::Eval(e) } else { SolveError::CallFailed { operation, cause: e } } }
+#[total]
+pub fn run<E: EvalError>(r: Result<Real, E>) -> Result<Real, SolveError<E>> { r.map_err(|e| call_failed(OP, e)) }
+#[total]
+pub fn fails<E: EvalError>(e: E) -> SolveError<E> { call_failed(OP, e) }
+struct Values<'f, F> { f: &'f mut F }
+impl<'f, E, F> FnMut<(Real,)> for Values<'f, F> where F: FnMut<(Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{ type Output = Result<Real, E>; #[partial] fn call_mut(&mut self, t: (Real,)) -> Result<Real, E> { (self.f)(t.0).map(|(v, _)| v) } }
+#[partial]
+pub fn sought<E, F: FnMut(Real) -> Result<(Real, Real), E>>(mut f: F, x: Real) -> Result<Real, E> { solved(Values { f: &mut *f }, x) }
+#[partial]
+pub fn solved<E, F: FnMut(Real) -> Result<Real, E>>(mut f: F, x: Real) -> Result<Real, E> { f(x) }
+struct Lent<'f, F> { f: &'f mut F }
+impl<'f, E, F> FnMut<(Real,)> for Lent<'f, F> where F: FnMut<(Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{ type Output = Result<(Real, Real), E>; #[partial] fn call_mut(&mut self, t: (Real,)) -> Result<(Real, Real), E> { (self.f)(t.0) } }
+#[partial]
+pub fn tried<E, F: FnMut(Real) -> Result<(Real, Real), E>>(mut f: F, x: Real) -> Result<(Real, Real), E> { f(x) }
+#[partial]
+pub fn twice_tried<E, F: FnMut(Real) -> Result<(Real, Real), E>>(mut f: F, x: Real) -> Result<(Real, Real), E> { tried(Lent { f: &mut *f }, x)?; f(x) }
+pub struct Bag { list: Vec<Real> }
+impl Bag { #[total] pub fn fits(&self) -> bool { self.list.iter().rev().all(|c: &Real| -> bool ensures { ⊤ } { *c < 2.0 }) } }
+#[total]
+pub fn both(x: Real, y: Real) -> bool { [x, y].iter().all(|c: &Real| -> bool { *c > 3.0 }) }
+fn hypot(x: Real, y: Real) -> Real { Flat::new(x, y).length() }
+#[total]
+pub fn far(x: Real, y: Real) -> Real { hypot(x, y) }
+#[total]
+pub fn room(n: usize) -> Option<Vec<Real>> { try_filled::<Real>(n, 0.0) }
+#[total]
+pub fn traced(x: u64) -> u64 { x + 1 }
+"""
+FLAT_RUST = """
+pub struct Flat { x: f64, y: f64 }
+impl Flat {
+    pub fn new(x: f64, y: f64) -> Self { Self { x, y } }
+    pub fn length(self) -> f64 { crate::fmath::hypot(self.x, self.y) }
+}
+"""
+FLAT_RATTLE = """
+use core::num::MaybeNan;
+type Real = MaybeNan<f64>;
+fn hypot(x: Real, y: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_root::hypot(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits())).to_bits())) }
+pub struct Flat { x: Real, y: Real }
+impl Flat {
+    #[total]
+    pub fn new(x: Real, y: Real) -> Self { Self { x, y } }
+    #[total]
+    pub fn length(self) -> Real { hypot(self.x, self.y) }
+}
+"""
+LENDER_RATTLE = """
+pub fn try_filled<T: Clone + Drop>(len: usize, value: T) -> Option<Vec<T>> { None }
+"""
+LATER = Unit(
+    name="later",
+    generic=True,
+    rust={"later": "crates/scx-algo/src/later.rs", "flat": "crates/scx-num/src/flat.rs"},
+    rattle={"lib": "proofs/later/src/lib.rt", "plane": "proofs/flat/src/lib.rt"},
+    vectors="flat",
+    others={"limits": "proofs/errors/src/limits.rt"},
+    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
+    imports={"later": {"try_filled": "scx_num::limits", "in_tol": "scx_num::tol", "EvalError": "crate::error", "SolveError": "crate::error"}},
+    fixed={
+        ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
+        ("lib", "hypot"): "fn hypot(x: Real, y: Real) -> Real { Flat::new(x, y).length() }",
+        ("plane", "hypot"): "fn hypot(x: Real, y: Real) -> Real"
+        " { MaybeNan::new(f64::from_bits(fmath_root::hypot(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits())).to_bits())) }",
+        ("lib", "call_failed"): "fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>"
+        " { if e.passes_through() { SolveError::Eval(e) } else { SolveError::CallFailed { operation, cause: e } } }",
+    },
+    heads={"plane": "use core::num::MaybeNan; type Real = MaybeNan<f64>; impl Flat {}", "lib": "use core::marker::Unconditional; use core::num::MaybeNan; use core::num::casts::FloatCast; use errors::limits::try_filled;"
+    " use errors::solve::{EvalError, SolveError}; use flat::Flat; use ranges::{in_tol, is_zero}; type Real = MaybeNan<f64>; impl Count {} impl Bag {}"},
+    closures={("lib", "Bag::fits"): ("all(|c: &Real| -> bool",), ("lib", "both"): ("all(|c: &Real| -> bool",)},
+    structs={("plane", "Flat"): "flat", ("lib", "Bag"): "later", ("lib", "Span"): "later", ("lib", "Count"): "later"},
+    traits={("lib", "Grid"): ("later", ("scaled", "twice"), ("the body of twice",)), ("lib", "Elem"): ("later", ("size",), ()), ("lib", "Test"): ("later", ("test",), ())},
+    impls={("lib", "<Count as Elem>"): ("later", ()), ("lib", "<F as Test>"): ("later", ())},
+    left_out={"later": ("<f64 as Grid>",)},
+    consts={("lib", "OP"): "later"},
+    partial=(("lib", "sought"), ("lib", "solved"), ("lib", "tried"), ("lib", "twice_tried"), *(("lib", f"<{n}<'f, F> as FnMut<(f64,)>>::call_mut") for n in ("Values", "Lent"))),
+    rattle_only={
+        ("lib", "Values"): "struct Values<'f, F> { f: &'f mut F }",
+        ("lib", "<Values<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Values<'f, F>"
+        " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<f64, E>;"
+        " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
+        ("lib", "Lent"): "struct Lent<'f, F> { f: &'f mut F }",
+        ("lib", "<Lent<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Lent<'f, F>"
+        " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<(f64, f64), E>;"
+        " fn call_mut(&mut self, t: (f64,)) -> Result<(f64, f64), E> { (self.f)(t.0) } }",
+    },
+    text={"later": LATER_RUST, "flat": FLAT_RUST, "lib": LATER_RATTLE, "plane": FLAT_RATTLE, "limits": LENDER_RATTLE},
+)
+LATER_FINE = (
+    (76, "later", ("use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5)", "use scx_num::tol::in_tol; use scx_num::tol::is_zero; in_tol(x, 0.5)")),
+    (79, "later", ("f64::from(n)", "(n as f64)")),
+    (79, "later", ("s / v.len() as f64", "s / (v.len() as f64)")),
+    (79, "lib", ("FloatCast::<Real>::cast(n)", "FloatCast::cast(n)")),
+    (80, "lib", ("let mut s: Real = 0.0;", "let mut s = 0.0;")),
+    (81, "later", (".sum::<f64>()", ".sum()")),
+    (83, "lib", ("|e| Elem::size(e)", "|e| { Elem::size(e) }")),
+    (84, "lib", ("|p| { let (n, _) = p; n }", "|(n, _)| n")),
+    (89, "later", ("STEPS[2] * 2.0", "STEPS[0] * 6.0")),
+    (90, "*", ("self.list.iter().rev().all(", "self.list.iter().all(")),
+    (90, "*", ("[x, y].iter().all(", "[x, 1.0].iter().all(")),
+    (94, "lib", ("Values { f: &mut *f }", "Values { f }")),
+    (98, "lib", ("T: Copy + Drop + Unconditional", "T: Copy + Unconditional")),
+    (98, "lib", ("Item = T> + Drop + '_", "Item = T> + '_")),
+)
+LATER_WRONG = (
+    (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::{in_tol, is_zero_squared as is_zero};", "an import that no rule covers"),
+    (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::*;", "an import that no rule covers"),
+    (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::in_tol; use scx_num::other::is_zero;", "`is_zero`"),
+    (76, "later", "is_zero}; in_tol(x, 0.5)", "is_zero}; let is_zero = near; in_tol(x, 0.5)", "another meaning"),
+    (76, "later", "use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5)", "in_tol(x, 0.5)", "`is_zero`"),
+    (77, "lib", "ranges::in_tol(x, 0.25)", "errors::in_tol(x, 0.25)", "errors::in_tol in Rattle"),
+    (77, "lib", "ranges::in_tol(x, 0.25)", "ranges::is_zero(x, 0.25)", "the bodies"),
+    (77, "later", "scx_num::tol::in_tol(x, 0.25)", "crate::tol::in_tol(x, 0.25)", "`in_tol`"),
+    (77, "lib", "pub fn near", "mod ranges { } pub fn near", "later::ranges::in_tol in Rattle"),
+    (78, "lib", "ghost ordered: { specs.le lo hi }", "ordered: bool", "the types are not"),
+    (78, "later", "pub hi: f64 }", "pub hi: f64, ghost ordered: { u64 } }", "the types are not"),
+    (78, "lib", "ghost ordered: { specs.le lo hi }", "ghost ordered: u64", "a `ghost` field"),
+    (79, "lib", "<usize as FloatCast<Real>>::cast(v.len())", "<usize as FloatCast<Real>>::cast(v.len() + 1)", "the bodies"),
+    (79, "lib", "FloatCast::<Real>::cast(n)", "FloatCast::<f32>::cast(n)", "the bodies"),
+    (79, "lib", "FloatCast::<Real>::cast(n)", "FloatCast::<Real>::cast(5)", "the bodies"),
+    (79, "lib", "s / <usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n)", "s / (<usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n))", "the bodies"),
+    (79, "later", "f64::from(n)", "f64::from(5)", "the bodies"),
+    (79, "later", "f64::from(n)", "f32::from(n)", "the bodies"),
+    (79, "later", "f64::from(n)", "n.pow(2) as f64", "the bodies"),
+    (79, "later", "v.len() as f64", "(v.len() as f32)", "the bodies"),
+    (80, "lib", "let mut s: Real = 0.0;", "let mut s: Real = 0.5;", "the bodies"),
+    (80, "lib", "let mut s: Real = 0.0;", "let mut s: f32 = 0.0;", "the bodies"),
+    (80, "later", "pub fn total", "pub fn less(x: f32) -> f32 { x } pub fn total", "the bodies"),
+    (81, "lib", "fold(-0.0,", "fold(0.0,", "the bodies"),
+    (81, "lib", "|s, x| s + x", "|s, x| x + s", "the bodies"),
+    (81, "lib", "|s, x| s + x", "|s, x| s - x", "the bodies"),
+    (81, "later", ".sum::<f64>()", ".sum::<f32>()", "the bodies"),
+    (81, "later", ".sum::<f64>()", ".product::<f64>()", "the bodies"),
+    (82, "lib", "r.iter().all(|x| *x < 1.0)", "r.iter().any(|x| *x < 1.0)", "the bodies"),
+    (82, "lib", "r.iter().all(|x| *x < 1.0)", "r.iter().all(|x| *x < r[0])", "the bodies"),
+    (82, "lib", "r.iter().all(|x| *x < 1.0)", "r.iter().rev().all(|x| *x < 1.0)", "the bodies"),
+    (82, "later", ".flatten().all(", ".flatten().any(", "the bodies"),
+    (83, "lib", "|e| Elem::size(e)", "|e| Elem::size(e) + 1", "the bodies"),
+    (83, "lib", "|e| Elem::size(e)", "|e| Elem::size(&e)", "the bodies"),
+    (83, "lib", "|e| Elem::size(e)", "|_e| Elem::size(e)", "the bodies"),
+    (84, "lib", "let (n, _) = p; n", "let (_, n) = p; n", "the bodies"),
+    (84, "lib", "let (n, _) = p; n", "let (n, _) = p; p.0", "the bodies"),
+    (84, "lib", "let (n, _) = p; n", "let (n, _) = q; n", "the bodies"),
+    (85, "lib", "longest<I: Iterator<Item = u64> + Drop>(v: I)", "longest<I: Iterator<Item = u32> + Drop>(v: I)", "the types of the parameters"),
+    (85, "lib", "longest<I: Iterator<Item = u64> + Drop>(v: I)", "longest<I: DoubleEndedIterator<Item = u64> + Drop>(v: I)", "the type parameters"),
+    (85, "lib", "longest<I: Iterator<Item = u64> + Drop>(v: I) -> u64 {", "longest<I: Iterator<Item = u64> + Drop>(v: I) -> u64 { let w: Option<I> = None;", "the type parameters"),
+    (86, "lib", "fmath_trig::cos(f64", "fmath_trig::sin(f64", "the text must be the one"),
+    (86, "later", "scx_num::fmath::cos(x)", "scx_num::fmath::sin(x)", "the bodies"),
+    (86, "later", "scx_num::fmath::cos(x)", "x.cos()", "the bodies"),
+    (86, "later", "scx_num::fmath::hypot(x, y)", "scx_num::fmath::hypot(y, x)", "the bodies"),
+    (86, "lib", "Flat::new(x, y).length()", "Flat::new(y, x).length()", "the text must be the one"),
+    (86, "flat", "Self { x, y }", "Self { x: y, y: x }", "the bodies"),
+    (86, "flat", "crate::fmath::hypot(self.x, self.y)", "crate::fmath::hypot(self.y, self.x)", "the bodies"),
+    (87, "lib", "highest(v: [Real; 3])", "highest(v: [u64; 3])", "the types of the parameters"),
+    (87, "lib", "highest(v: [Real; 3])", "highest(v: &[Real])", "the types of the parameters"),
+    (87, "later", "highest(v: impl IntoIterator<Item = f64>)", "highest(v: impl Iterator<Item = f64>)", "the types of the parameters"),
+    (88, "later", "fn twice(self) -> Self { self.scaled(2.0) }", "fn twice(self) -> Self;", "the body of twice"),
+    (88, "lib", "fn twice(self) -> Self;", "", "twice"),
+    (89, "later", "[0.5, -0.25, 1.5]", "[0.5, 1.5, -0.25]", "the bodies"),
+    (89, "later", "[0.5, -0.25, 1.5]", "[0.5, 1.5]", "does not have 3 values"),
+    (89, "later", "STEPS[2]", "STEPS[3]", "not understood"),
+    (89, "later", "[0.5, -0.25, 1.5]", "[0.5, -0.25, LAST]", "uses itself"),
+    (90, "lib", "|c: &Real| -> bool ensures { ⊤ } { *c < 2.0 }", "|c: &f32| -> bool ensures { ⊤ } { *c < 2.0 }", "`closures` in `units.py`"),
+    (90, "lib", "|c: &Real| -> bool ensures { ⊤ } { *c < 2.0 }", "|c: &Real| -> bool ensures { ⊤ } { *c <= 2.0 }", "the bodies"),
+    (90, "*", "self.list.iter().rev().all(", "self.list.iter().map(Into::into).all(", "shows what"),
+    (90, "*", "[x, y].iter().all(", "[1, 2].iter().all(", "shows what"),
+    (90, "*", "[x, y].iter().all(", "[x, near(x)].iter().all(", "shows what"),
+    (91, "lib", "#[derive(Clone, Copy, Default)]", "#[derive(Clone, Copy)]", "no unit compares"),
+    (91, "lib", "impl Count {", "impl Default for Count { #[total] fn default() -> Count { Count { n: 1, done: false } } } impl Count {", "is not compared with anything"),
+    (91, "*", "done: bool }", "done: Span }", "no unit compares"),
+    (92, "lib", "pub trait Elem<level l>: Copy where l >= 1, logic l {", "pub trait Elem<level l>: Clone where l >= 1, logic l {", "the heads"),
+    (92, "lib", "pub trait Elem<level l>: Copy where l >= 1, logic l {", "pub trait Elem<level l>: Copy where l >= 1, logic l, Self: Sized {", "the heads"),
+    (92, "lib", "impl<level l> Elem<l> for Count", "impl<level l> Elem<l> for Span", "0 items"),
+    (92, "lib", "pub trait Elem<level l>: Copy", "pub trait Elem<level l, level m>: Copy", "the level of a trait"),
+    (93, "lib", "run<E: EvalError>(r: Result<Real, E>) -> Result<Real, SolveError<E>> { r.map_err(|e| call_failed(OP, e)) }", "run<E: EvalError>(r: Result<Real, E>) -> Result<Real, SolveError<E>> { r.map_err(|e| call_failed(e, OP)) }", "the bodies"),
+    (93, "later", "r.map_err(SolveError::call(OP))", "r.map_err(SolveError::Eval)", "the bodies"),
+    (93, "later", "SolveError::call(OP)(e)", "SolveError::call(\"other\")(e)", "the bodies"),
+    (93, "lib", "if e.passes_through() {", "if !e.passes_through() {", "the text must be the one"),
+    (94, "lib", "(self.f)(t.0).map(|(v, _)| v)", "(self.f)(t.0).map(|(_, v)| v)", "the text must be the one"),
+    (94, "later", "f(t).map(|(v, _)| v)", "f(t).map(|(_, v)| v)", "the bodies"),
+    (94, "later", "f(t).map(|(v, _)| v)", "f(-t).map(|(v, _)| v)", "the bodies"),
+    (94, "later", "tried(&mut *f, x)", "tried(f, x)", "the bodies"),
+    (94, "lib", "{ (self.f)(t.0) }", "{ (self.f)(-t.0) }", "the text must be the one"),
+    (94, "lib", "Values { f: &mut *f }", "Values { f: &mut *g }", "the bodies"),
+    (95, "lib", "(Real, Real), Output = bool>", "(Real, Real), Output = u64>", "the heads"),
+    (95, "lib", "F: Fn<m, (Real, Real)", "F: FnMut<m, (Real, Real)", "the heads"),
+    (95, "lib", "(Real, Real), Output = bool>", "(Real,), Output = bool>", "the heads"),
+    (96, "later", "any(test, feature = \"trace\")", "any(test, unix)", "an attribute"),
+    (96, "later", "any(test, feature = \"trace\")", "test", "0 items"),
+    (96, "later", "pub fn room", "pub fn uses(x: u64) -> u64 { traced(x) } pub fn room", "an attribute"),
+    (97, "lib", "try_filled::<Real>(n, 0.0)", "try_filled::<Real>(n, 0.5)", "the bodies"),
+    (97, "lib", "try_filled::<Real>(n, 0.0)", "try_filled::<f32>(n, 0.0)", "the bodies"),
+    (97, "limits", "try_filled<T: Clone + Drop>(len: usize, value: T)", "try_filled<T: Clone + Drop>(len: usize, value: Real)", "the bodies"),
+    (98, "lib", "T: Copy + Drop + Unconditional", "T: Clone + Drop + Unconditional", "the type parameters"),
+    (98, "lib", "T: Copy + Drop + Unconditional", "T: Unconditional + Copy", "a place that no rule covers"),
+    (98, "lib", "Item = T> + Drop + '_", "Item = T> + Clone + '_", "the types of the results"),
+)
+
 
 def examples():
     every = (
@@ -5206,6 +5543,7 @@ def examples():
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
+        ("76 to 98", LATER, LATER_FINE, LATER_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
