@@ -1,18 +1,22 @@
 -- How far the rounded results are from the exact geometry. `M` is a limit for the size of the coordinates.
 from Prim.Native.Nat use ◌^◌
 from Rattle.affine.specs.Formulas use point_of
+from Rattle.affine.specs.Contracts use GoodFrame
 from Rattle.affine.types use Frame
-from Rattle.flat_face.specs.Contracts use Fine
-from Rattle.flat_face.specs.Formulas use anchor, facing_side
-from Rattle.flat_face.types use FaceOntoPlane, FlatOutline, FlushTarget
+from Rattle.extents.types use Extent2d
+from Rattle.flat_face.specs.Contracts use Any, Each, Fine
+from Rattle.flat_face.specs.Formulas use anchor, facing_side, flush_target
+from Rattle.flat_face.types use FaceOntoPlane, FlatOutline, FlushTarget, Rim
 from Rattle.vectors.specs.Contracts use FiniteP
 from Rattle.vectors.specs.Formulas use cross, dot, scaled_length
+from Rattle.vectors.specs.Promises use Reaches
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
 from RattleFloats.Ieee use Float
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Option, Some
 from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 
@@ -108,3 +112,109 @@ NearMotion at n t (Some (FaceOntoPlane.Turn _ axis _ translate)) =
 
 abbrev pub MovesNear : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
 MovesNear at n t result = FiniteP at → Fine n.field-0 → Fine t.z.field-0 → NearMotion at n t result
+
+-- ---- The plane of an outline
+
+-- The normal of the plane times `L` is the normal of the outline, and `L` is the length of that normal: the two directions
+-- are the same within the part 2^-50 of each component.
+abbrev pub SameDirection : Vec3 Float → Vec3 Float → Type 0
+SameDirection z n =
+    (L : ℚ) × (𝟘 ≤ L) × (abs (L * L - exact_dot n n) ≤ 1 // (2 ^ 47) * exact_dot n n)
+    × Reaches (1 // (2 ^ 50)) (1 // (2 ^ 980) * L) z L n
+
+abbrev pub NearPlane : FlatOutline → Option Frame → Type 0
+NearPlane o None = Unit {0}
+NearPlane o (Some f) = SameDirection f.z.field-0 o.normal.field-0
+
+-- ---- The moved outline
+
+-- Each finite coordinate is the exact sum, within the part 2^-53 of it.
+abbrev pub MovedNear : Vec3 Float → Point3 Float → Point3 Float → Type 0
+MovedNear by p q =
+    (IsFinite q.x → abs (val q.x - (val p.x + val by.x)) ≤ 1 // (2 ^ 53) * abs (val p.x + val by.x) + 1 // (2 ^ 1000))
+    × (IsFinite q.y → abs (val q.y - (val p.y + val by.y)) ≤ 1 // (2 ^ 53) * abs (val p.y + val by.y) + 1 // (2 ^ 1000))
+    × (IsFinite q.z → abs (val q.z - (val p.z + val by.z)) ≤ 1 // (2 ^ 53) * abs (val p.z + val by.z) + 1 // (2 ^ 1000))
+
+-- The two lists have the same length, and each pair has the property.
+abbrev pub Pairs : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Pairs R [] [] = Unit {0}
+Pairs R (a ∷ rest) (b ∷ bs) = R a b × Pairs R rest bs
+Pairs R [] (_ ∷ _) = ⊥
+Pairs R (_ ∷ _) [] = ⊥
+
+abbrev pub NearMoved : FlatOutline → Vec3 Float → FlatOutline → Type 0
+NearMoved o by m =
+    (m.normal ≡ o.normal) × Pairs (MovedNear by) o.points m.points
+    × Pairs (λ r s. MovedNear by r.centre s.centre × (s.radius ≡ r.radius)) o.rims m.rims
+
+-- ---- The shadow
+
+-- The exact second coordinate of a point in a frame. The second axis is the exact cross product of the third and the first.
+abbrev pub across : Frame → Point3 Float → ℚ
+across f p =
+    let z = f.z.field-0 in
+    let x = f.x.field-0 in
+    cross_x z x * (val p.x - val f.origin.x) + cross_y z x * (val p.y - val f.origin.y) + cross_z z x * (val p.z - val f.origin.z)
+
+-- The exact points that the box is made from: each point, and the two corners of the square about each rim.
+abbrev pub exact_corners : Frame → List Rim → List (ℚ × ℚ)
+exact_corners f [] = []
+exact_corners f (r ∷ rs) =
+    let u = height f.x.field-0 f.origin r.centre in
+    let v = across f r.centre in
+    (u - val r.radius, v - val r.radius) ∷ (u + val r.radius, v + val r.radius) ∷ exact_corners f rs
+
+abbrev pub exact_cover : Frame → List (Point3 Float) → List Rim → List (ℚ × ℚ)
+exact_cover f [] rs = exact_corners f rs
+exact_cover f (p ∷ ps) rs = (height f.x.field-0 f.origin p, across f p) ∷ exact_cover f ps rs
+
+abbrev pub shadow_error : ℚ → ℚ
+shadow_error M = 1 // (2 ^ 45) * M + 1 // (2 ^ 990)
+
+-- The box of the exact points: it holds all of them, and each side is the coordinate of one of them, within `e`.
+abbrev pub TightNear : ℚ → List (ℚ × ℚ) → Extent2d → Type 0
+TightNear e qs b =
+    Each (λ q. (val b.min.x - e ≤ q.0) × (q.0 ≤ val b.max.x + e) × (val b.min.y - e ≤ q.1) × (q.1 ≤ val b.max.y + e)) qs
+    × Any (λ q. abs (val b.min.x - q.0) ≤ e) qs × Any (λ q. abs (val b.max.x - q.0) ≤ e) qs
+    × Any (λ q. abs (val b.min.y - q.1) ≤ e) qs × Any (λ q. abs (val b.max.y - q.1) ≤ e) qs
+
+abbrev pub SizedRim : ℚ → Rim → Type 0
+SizedRim M r = Sized M r.centre × IsFinite r.radius × (abs (val r.radius) ≤ M)
+
+abbrev pub SizedOutline : ℚ → FlatOutline → Type 0
+SizedOutline M o = Each (Sized M) o.points × Each (SizedRim M) o.rims
+
+-- Such an outline has a shadow if it has a point or a rim, and the shadow is the exact box within the error.
+abbrev pub NearShadow : FlatOutline → Frame → Option Extent2d → Type 0
+NearShadow o f None = (M : ℚ) → M ≤ most → GoodFrame f → Sized M f.origin → SizedOutline M o → (o.points ≡ []) × (o.rims ≡ [])
+NearShadow o f (Some b) =
+    (M : ℚ) → M ≤ most → GoodFrame f → Sized M f.origin → SizedOutline M o → TightNear (shadow_error M) (exact_cover f o.points o.rims) b
+
+-- The plane and the shadow of a target are near the exact ones.
+abbrev pub NearTarget : FlatOutline → Option FlushTarget → Type 0
+NearTarget o None = Unit {0}
+NearTarget o (Some t) = NearPlane o (Some t.plane) × NearShadow o t.plane (Some t.shadow)
+
+-- ---- The centre
+
+abbrev pub SizedBox : ℚ → Extent2d → Type 0
+SizedBox M b = (abs (val b.min.x) ≤ M) × (abs (val b.min.y) ≤ M) × (abs (val b.max.x) ≤ M) × (abs (val b.max.y) ≤ M)
+
+-- The point `p` is the exact middle of the box in the plane of the frame, within `e`.
+abbrev pub IsMiddle : ℚ → FlushTarget → Point3 Float → Type 0
+IsMiddle e t p =
+    let o = t.plane.origin in
+    let x = t.plane.x.field-0 in
+    let z = t.plane.z.field-0 in
+    let u = 1 // 2 * (val t.shadow.min.x + val t.shadow.max.x) in
+    let v = 1 // 2 * (val t.shadow.min.y + val t.shadow.max.y) in
+    (abs (val p.x - (val o.x + (val x.x * u + cross_x z x * v))) ≤ e)
+    × (abs (val p.y - (val o.y + (val x.y * u + cross_y z x * v))) ≤ e)
+    × (abs (val p.z - (val o.z + (val x.z * u + cross_z z x * v))) ≤ e)
+
+-- An outline whose target is not too large has a centre.
+abbrev pub NearCentre : FlatOutline → Option (Point3 Float) → Type 0
+NearCentre o None = (t : FlushTarget) (M : ℚ) → flush_target o ≡ Some t → M ≤ most → Sized M t.plane.origin → SizedBox M t.shadow → ⊥
+NearCentre o (Some p) =
+    (t : FlushTarget) (M : ℚ) → flush_target o ≡ Some t → M ≤ most → Sized M t.plane.origin → SizedBox M t.shadow
+    → IsMiddle (height_error M) t p

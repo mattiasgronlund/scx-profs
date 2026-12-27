@@ -49,8 +49,8 @@ UNIT = Unit(
     },
     complete=("flat_face",),
     not_proved=(
-        "The distance of `FlatOutline::plane`, `shadow`, `moved` and `centre` from the exact geometry: these promises are on the"
-        " rounded numbers.",
+        "`FlatOutline::plane`: the distance of the first axis from the exact axis of `sketch_plane`. The promises say only that the"
+        " axes are near unit and near square, and that the normal has the exact direction.",
         "The distance from the exact geometry for coordinates above 2^988, and for normals that are not unit vectors. For 1e308 and"
         " -1e308 the difference is infinite.",
     ),
