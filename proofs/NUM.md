@@ -30,7 +30,10 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `qp.rs` | 17 | 388 | - | not started |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
-| `matrix.rs` | 33 | 795 | - | not started |
+| `matrix.rs` | 33 | 795 | - | the part of `scx-algo` is proved; the rest is not started |
+
+Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_system_jacobi`, the singular value decomposition, `transpose`,
+`pythag`, `vget`, `vset`, `from_row_major`, `num_rows`, `num_columns`, `as_slice`, `row`, `row_mut`, `set_size`.
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
 remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`, `round_ball_or`, `round_scaled_or`).
