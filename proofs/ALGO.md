@@ -43,7 +43,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | lane |
 | `global_solve`, `solution` | same names | proved |
-| `local_solve_nd` | `local_solve_nd` | lane |
+| `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | part: `path_runs_inside` and the end of `simplify` are a lane |
 | `geom/{cylinder_circle, flat_face}` | same names | proved |
