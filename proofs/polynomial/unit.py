@@ -139,8 +139,6 @@ UNIT = Unit(
         " (`IsCarried` gives the factor between the two polynomials, and `IsStretching` gives the factor between the two roots)",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
         " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
-        "that two searches on the two sides of one sample do not both return the place of this sample. `push_distinct` then drops one of them."
-        " It is proved that finite roots are distinct",
     ),
     left_out={
         "math": (
