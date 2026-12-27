@@ -1,7 +1,8 @@
 //! The integral of the volume integrand over a rectangle of `(u, v)` in closed form: `crates/scx-mass/src/closed.rs`, with
 //! `Flux::{turn, coord}` and `axis_of` of `crates/scx-mass/src/flux.rs`.
 //!
-//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no proof that they give no
+//! The functions follow the text of the Rust files after the repair of issue #953: SCX main 3c5dafa1b9 still takes the cross
+//! products of the axes as the axes themselves, and that is false for axes that are square only within roundings. `Real` is an `f64` whose operations need no proof that they give no
 //! NaN. `specs/Formulas.antt` has the closed form over the reals, and `specs/Primitive.antt` proves that its mixed
 //! derivative is the integrand.
 
@@ -146,8 +147,10 @@ struct Kind {
     a: Ivl,
     b: Ivl,
     c: Ivl,
-    /// `1` or `-1`: the sense's flip of the world normal.
-    det: Real,
+    /// The world `z` of the cross products `y x z`, `z x x` and `x x y` of those axes.
+    na: Ivl,
+    nb: Ivl,
+    nc: Ivl,
     /// The span of one quarter arc of `u` (`period / 4`).
     u_span: Real,
     /// What `v` is.
@@ -178,6 +181,14 @@ fn i(x: Real) -> Ivl
     ensures { (result.lo ≡ x) × (result.hi ≡ x) }
 {
     Ivl::from(x)
+}
+
+/// The last component of `p x q`.
+#[total]
+fn cross_last(p: [Real; 3], q: [Real; 3]) -> Ivl
+    ensures { specs.HoldsCross p q result }
+{
+    i(p[0]) * i(q[1]) - i(p[1]) * i(q[0])
 }
 
 impl Kind {
@@ -226,15 +237,19 @@ impl Kind {
             Shape::Cone { .. } => (QUARTER, VAxis::Height),
             Shape::Torus { .. } => (QUARTER, VAxis::Turn),
         };
-        let pick = |v: [Real; 3]| flux.turn(v)[2];
+        let x = flux.turn(frame.x().to_array());
+        let y = flux.turn(frame.y().to_array());
+        let z = flux.turn(frame.z().to_array());
         let h = i(flux.coord(frame.origin())) - i(flux.at);
         Some(Self {
             shape,
             h,
-            a: i(pick(frame.x().to_array())),
-            b: i(pick(frame.y().to_array())),
-            c: i(pick(frame.z().to_array())) * i(det),
-            det,
+            a: i(x[2]),
+            b: i(y[2]),
+            c: i(z[2]) * i(det),
+            na: cross_last(y, z) * i(det),
+            nb: cross_last(z, x) * i(det),
+            nc: cross_last(x, y),
             u_span,
             v,
         })
@@ -286,16 +301,19 @@ impl Kind {
     {
         let (su, cu) = u.sin_cos();
         let s2u = i(2.0) * su * cu;
-        let (a, b) = (self.a, self.b);
+        let (a, b, na, nb) = (self.a, self.b, self.na, self.nb);
         let a1 = a * su - b * cu;
-        let a2 = (a * a + b * b) * u * i(0.5) + (a * a - b * b) * s2u * i(0.25) + a * b * su * su;
-        let (g0, g1, g2) = self.g(v);
-        i(self.det) * (u * g0 + a1 * g1 + a2 * g2)
+        let m1 = na * su - nb * cu;
+        let a2 = (a * na + b * nb) * u * i(0.5)
+            + (a * na - b * nb) * s2u * i(0.25)
+            + (a * nb + b * na) * su * su * i(0.5);
+        let (g0, g1, h1, g2) = self.g(v);
+        self.nc * (u * g0 + a1 * g1) + m1 * h1 + a2 * g2
     }
 
-    /// `(G0, G1, G2)(v)`, the integrals of `g0, g1, g2`.
+    /// `(G0, G1, H1, G2)(v)`, the integrals of `g0, g1, n1, g2`.
     #[total]
-    fn g<level l>(&self, v: Ivl) -> (Ivl, Ivl, Ivl)
+    fn g<level l>(&self, v: Ivl) -> (Ivl, Ivl, Ivl, Ivl)
     where l >= 1, logic l,
         ensures { specs.HoldsG self.now v result }
     {
@@ -303,40 +321,37 @@ impl Kind {
         match self.shape {
             Shape::Cylinder { r } => {
                 let r = i(r);
-                let g1 = -r * (h * v + c * v * v * i(0.5));
-                (i(0.0), g1, -r * r * v)
+                let h1 = -r * (h * v + c * v * v * i(0.5));
+                (i(0.0), i(0.0), h1, -r * r * v)
             }
             Shape::Cone { r0, k } => {
                 let (r0, k) = (i(r0), i(k));
                 let (v2, v3) = (v * v * i(0.5), v * v * v * (i(1.0) / i(3.0)));
-                let g0 = c * k * (r0 * h * v + (r0 * c + k * h) * v2 + k * c * v3);
-                let alpha = h - c * k * r0;
-                let beta = c * (i(1.0) - k * k);
-                let g1 = -(r0 * alpha * v + (r0 * beta + k * alpha) * v2 + k * beta * v3);
-                let g2 = -(r0 * r0 * v + r0 * k * (v * v) + k * k * v3);
-                (g0, g1, g2)
+                // `rho' = k eta'`, so `g0 = -k n1` and `g1 = -k g2`.
+                let p = r0 * h * v + (r0 * c + k * h) * v2 + k * c * v3;
+                let q = r0 * r0 * v + r0 * k * (v * v) + k * k * v3;
+                (k * p, k * q, -p, -q)
             }
             Shape::Sphere { r } => {
                 let r = i(r);
                 let t = Trigs::of(v);
                 let rr = -(r * r);
-                let g0 = rr * (h * c * t.s1 + r * c * c * t.m);
-                let g1 = rr * (h * t.c2 + i(2.0) * r * c * t.sc2);
+                let g0 = rr * (h * t.s1 + r * c * t.m);
+                let g1 = rr * (r * t.sc2);
+                let h1 = rr * (h * t.c2 + r * c * t.sc2);
                 let g2 = rr * (r * t.c3);
-                (g0, g1, g2)
+                (g0, g1, h1, g2)
             }
             Shape::Torus { big, small } => {
                 let (rb, r) = (i(big), i(small));
                 let t = Trigs::of(v);
-                let g0 = -(r * c)
+                let g0 = -r
                     * (-(rb * h) * t.cos + rb * c * r * t.sin2 + r * h * t.s1 + c * r * r * t.m);
-                let g1 = -r
-                    * (rb * h * t.sin - rb * rb * c * t.cos
-                        + i(3.0) * rb * c * r * t.s1
-                        + r * h * t.c2
-                        + i(2.0) * c * r * r * t.sc2);
+                let g1 = -r * (-(rb * rb) * t.cos + i(2.0) * rb * r * t.s1 + r * r * t.sc2);
+                let h1 = -r
+                    * (rb * h * t.sin + rb * c * r * t.s1 + r * h * t.c2 + c * r * r * t.sc2);
                 let g2 = -r * (rb * rb * t.sin + i(2.0) * rb * r * t.c2 + r * r * t.c3);
-                (g0, g1, g2)
+                (g0, g1, h1, g2)
             }
         }
     }
