@@ -1,0 +1,203 @@
+//! Knot vectors: the parts of `crates/scx-nurbs/src/knots.rs` that the pieces of a surface over a range need.
+//!
+//! The types and the functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Knots.antt` says what a knot vector is, and what a span of it is.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use ranges::{Extent1d, FloatTests};
+
+ghost { from Rattle.knots.types use Approach };
+
+type Real = MaybeNan<f64>;
+
+/// `NurbsError` of `crates/scx-nurbs/src/error.rs`: why a knot vector cannot be built or read.
+#[derive(Clone, Copy)]
+pub enum NurbsError {
+    Degree {
+        degree: usize,
+        max: usize,
+    },
+    TooFewKnots {
+        count: usize,
+        needed: usize,
+    },
+    KnotNotFinite {
+        index: usize,
+    },
+    KnotsDecrease {
+        index: usize,
+    },
+    Multiplicity {
+        knot: Real,
+        multiplicity: usize,
+        max: usize,
+    },
+    EmptyDomain {
+        at: Real,
+    },
+    PointCount {
+        count: usize,
+        expected: usize,
+    },
+    WeightCount {
+        count: usize,
+        expected: usize,
+    },
+    PointNotFinite {
+        index: usize,
+    },
+    Weight {
+        index: usize,
+        weight: Real,
+    },
+    ParameterNotFinite {
+        parameter: Real,
+    },
+    ParameterOutside {
+        parameter: Real,
+        domain: [Real; 2],
+    },
+    InsertionMultiplicity {
+        knot: Real,
+        multiplicity: usize,
+        times: usize,
+        degree: usize,
+    },
+    RemovalMultiplicity {
+        knot: Real,
+        multiplicity: usize,
+        times: usize,
+    },
+    DerivativeOrder {
+        order: usize,
+        max: usize,
+    },
+    Unclamped,
+    NotContained,
+    Degenerate {
+        parameter: Real,
+    },
+    Unstable,
+    NoCurves,
+    Rational,
+    EndsApart {
+        distance: Real,
+        gap: Real,
+    },
+    Tolerance {
+        value: Real,
+    },
+    ZeroTangent {
+        parameter: Real,
+    },
+    WeightZeroNearDomain {
+        at: Real,
+        distance: Real,
+        step: Real,
+    },
+    Defect {
+        why: &'static str,
+    },
+}
+
+pub type Result<T> = core::result::Result<T, NurbsError>;
+
+/// Which of the two pieces meeting at a knot a parameter on it belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Approach {
+    /// The span that ends at the parameter: the limit from below.
+    Below,
+    /// The span that starts at the parameter: the limit from above.
+    Above,
+}
+
+/// A non-decreasing knot vector `U[0..=m]` of a degree `p`, with its domain `[U[p], U[m-p]]`.
+#[derive(Clone, PartialEq, Drop)]
+#[total]
+pub struct KnotVector {
+    degree: usize,
+    knots: Vec<Real>,
+    /// `[U[p], U[m-p]]`.
+    domain: Extent1d,
+    ghost sound: { specs.IsKnots degree knots domain },
+}
+
+impl KnotVector {
+    /// The degree `p`.
+    #[must_use]
+    #[total]
+    pub const fn degree(&self) -> usize
+        ensures { result ≡ self.now.degree }
+    {
+        self.degree
+    }
+
+    /// The knots `U[0..=m]`.
+    #[must_use]
+    #[total]
+    pub fn knots(&self) -> &[Real]
+        ensures { result.now ≡ self.now.knots }
+        ensures sound { specs.IsKnots self.now.degree self.now.knots self.now.domain }
+    {
+        &self.knots
+    }
+
+    /// The domain `[U[p], U[m-p]]`.
+    #[must_use]
+    #[total]
+    pub const fn domain(&self) -> Extent1d
+        ensures { result ≡ self.now.domain }
+    {
+        self.domain
+    }
+
+    /// The domain's ends, `(U[p], U[m-p])`.
+    #[must_use]
+    #[total]
+    pub const fn ends(&self) -> (Real, Real)
+        ensures { result ≡ (self.now.domain.min, self.now.domain.max) }
+    {
+        (self.domain.min(), self.domain.max())
+    }
+
+    /// The index `i` of the knot span `[U[i], U[i+1]]` that `u` lies in, with `p <= i < m - p`
+    /// and `U[i] < U[i+1]`.
+    #[total]
+    pub fn span(&self, u: Real, side: Approach) -> Result<usize>
+        ensures { specs.Spans self.now.degree self.now.knots self.now.domain u side result }
+    {
+        if !u.is_finite() {
+            return Err(NurbsError::ParameterNotFinite { parameter: u });
+        }
+        Ok(self.span_of(u, side))
+    }
+
+    /// [`KnotVector::span`] for a finite `u`.
+    #[total]
+    pub fn span_of(&self, u: Real, side: Approach) -> usize
+        // For a NaN the last branch counts no knot, and `count - 1` is below 0.
+        requires { specs.IsFinite u }
+        ensures { specs.IsSpanOf self.now.degree self.now.knots self.now.domain u side result }
+    {
+        let (low, high) = (self.domain.min(), self.domain.max());
+        // Each count below is at least p + 1 (U[p] = low <= the bound) and at most m - p
+        // (U[m-p] = high > the bound), so the span is in p..m-p.
+        let count = if u <= low && (side == Approach::Below || u < low) {
+            // The first non-empty span: the last knot equal to the low end.
+            self.knots.partition_point(|&k| k <= low)
+        } else if u >= high && (side == Approach::Above || u > high) {
+            // The last non-empty span: the last knot below the high end.
+            self.knots.partition_point(|&k| k < high)
+        } else {
+            match side {
+                Approach::Above => self.knots.partition_point(|&k| k <= u),
+                Approach::Below => self.knots.partition_point(|&k| k < u),
+            }
+        };
+        count - 1
+    }
+}
