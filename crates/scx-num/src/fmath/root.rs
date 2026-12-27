@@ -121,7 +121,8 @@ const UP: f64 = f64::from_bits(0x6570_0000_0000_0000);
 const DOWN: f64 = f64::from_bits(0x1a70_0000_0000_0000);
 
 /// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-66` of it relative,
-/// for `0 <= short <= long` and `long` in `[2^-90, 2^300]`. Fushimi's `hypot_dd` without its
+/// for `0 <= short <= long` and `long` in `[2^-400, 2^300]`, and up to `2^510` where `short` is
+/// at least `2^-100`: [`hypot_rare`] scales to these sizes. Fushimi's `hypot_dd` without its
 /// scaling, and with the last step of Rattle's `estimate::hypot` (`NOTICE`).
 #[inline]
 fn diagonal(long: f64, short: f64) -> (f64, f64) {
