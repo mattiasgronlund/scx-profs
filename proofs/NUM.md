@@ -10,7 +10,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
-| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text agrees |
+| `rational.rs` | 53 | 639 | rational | proved; the text agrees |
 | `units.rs` | 22 | 69 | cert | proved; the text agrees |
 | `invert.rs` | 4 | 16 | cert | proved; the text agrees |
 | `cert.rs` | 22 | 130 | cert | proved; the text agrees |
@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `small_matrix.rs` | 8 | 124 | small | proved; the text agrees |
 | `polygon.rs` | 3 | 26 | small | proved; the text agrees |
 | `exact_sum.rs` | 6 | 26 | small | proved; the text agrees |
-| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text agrees |
+| `series.rs` | 43 | 340 | series | proved; bit equality of `update` with `inv_sqrt` is open on `Ivl`; the text agrees |
 | `transform.rs` | 32 | 224 | place | proved; the text agrees |
 | `motion2.rs` | 21 | 129 | motion | proved, with `onto`; the text agrees |
 | `motion3.rs` | 7 | 112 | motion | proved; the text agrees |
@@ -41,8 +41,20 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: a repair of the tangent in `Matrix::jacobi` (lane `jacobi3`, SCX branch `num-jacobi-small-turn`, local), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
-`svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
+Complete, but not merged here, because the SCX text is not on SCX `main` yet:
+
+| Branch | Commit | SCX pull request |
+|---|---|---|
+| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
+| `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
+| `num-dense3` | `08a894d3` | #899, its second step (the scale of the columns) |
+| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
+| `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
+| `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
+| `num-qp2` | `2d399322` | #976, on top of #894 (`dual_qp`; contains `num-land1`) |
+| `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
+
+ After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
@@ -231,25 +243,32 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 
 ## Open parts
 
-- `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Open: that `turned_back` and
-  `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
+- `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Laws on exact numbers: `turned_back` holds each value moved by whole periods (`turned_back_holds`).
+  `turns` and `wrapped` keep their promise for at most 2^51 periods, with explicit margins at the ends (`turns_found`, `wrapped_holds`). The end of a negated
+  period is finite for each base but `-f64::MAX` (`negated_exactly`). False promises (repeated with the real Rust code): for t = 1e18 and `TURN`, `turns` is more
+  than 13 periods out (`turns_far`), and `wrapped(1e19, 1e19)` gives `[(0, 0)]`, but the remainder is 4.588. An end of `turned_back` is not always exact where
+  the difference is a double (`moved_example`). In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
 - `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
   `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps`, `evaluate`, `cone_bound_to` (`cone_holds`, with explicit error terms),
   `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Open: that `Reach::covering` holds the box on
   exact numbers, a law for `ray_entry`, and that `radius_upper` is not a NaN for finite input (it needs a promise of `norm3_upper` in `interval`).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
-- `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
-  A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
-- `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
-- `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
+- `rational`: `scale_by_pow2` is exact in the normal range. Below it, the error is at most 3/4 of 2^-1074, and the result is the nearest double for
+  `exp >= -1022`, or for `abs(x) >= 1` and `exp >= -2044`. In other cases the code can round two times, as its doc comment says: 1.375 * 2^-51 with -1023
+  gives 2 units, and 1 unit is the nearest.
+- `rational`: `to_f64_approx` has a relative error of at most 3/2^53 + 1/2^63 + 1/2^100 in the normal range. A quotient with 3.00097 * 2^-53 is known.
+- `rational`: an operation refuses only for a number of 2^128 or more, or for a power of two at the end of `i32` (`LargeProduct`, `LargeQuotient`, `LargeSum`,
+  `LargeCross`). `try_div` refuses each divisor with `exp2 = i32::MIN`, also when the quotient is 1.
+- `series`: calls of `InvSqrtSeries::update` by rising degree give the coefficients of `inv_sqrt`, bit for bit on `f64` (`calls_on_doubles`). On `Ivl` they
+  hold one real series with y * y * x = 1 (`calls_enclose`). Open: bit equality on `Ivl`.
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
   `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
-  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
+  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false: `outside_counterexample`), and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
-- `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
-  The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
+- `sv_decompose`: on `num-svd950`, the contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give `A = U diag(w) V^T` with
+  orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence. The present text here is the one before #950.
 - `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
