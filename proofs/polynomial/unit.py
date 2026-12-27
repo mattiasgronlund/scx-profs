@@ -33,18 +33,21 @@ UNIT = Unit(
             "two_sum": "scx_num::eft",
             "EFF_ZERO_SQRT": "scx_num::math",
             "sqrt": "scx_num::vector3d",
+            "cbrt": "scx_num::vector3d",
         },
     },
-    known={"polynomial": {"cbrt": "scx_num::vector3d", "Deref": "core::ops"}},
+    known={"polynomial": {"Deref": "core::ops"}},
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
-        " use core::num::casts::FloatCast;"
+        " use core::num::casts::FloatCast; use core::ops::DerefSlice;"
         " use fmath_dd::{two_prod, two_sum}; type Real = MaybeNan<f64>; impl Roots { } impl Bracket { }"
         " impl Sample { } impl<const N: usize> Poly<N> { }",
     },
-    # `f64` has these two functions in Rust.
+    # `f64` has the first two functions in Rust. The last is `Deref` in Rust, with the same body.
     rattle_only={
+        ("lib", "<Roots as DerefSlice>"): "impl DerefSlice for Roots"
+        " { type Elem = Real; fn deref(&self) -> &[Real] { self.as_slice() } }",
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
