@@ -9,8 +9,22 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
 use errors::{Invalid, Limit, NumError, Result};
+use extents::Extent3d;
+use vectors::Point3;
 
 type Real = MaybeNan<f64>;
+
+#[total]
+fn voxel_along(offset: Real, step: Real, n: usize) -> usize
+    requires { 0 < n }
+    ensures { result < n }
+{
+    if offset.is_nan() || offset < 0.0 {
+        0
+    } else {
+        <Real as FloatCast<usize>>::cast(offset / step.abs()).min(n - 1)
+    }
+}
 
 #[total]
 fn add_unique(list: &mut Vec<usize>, v: usize)
@@ -207,5 +221,214 @@ impl HashTable {
         }
         self.bucket_items.push(rec);
         Ok(())
+    }
+}
+
+#[derive(Drop, Clone, Copy)]
+pub struct PointItem<T> {
+    pub item: T,
+    pub placed: Option<Placed>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Placed {
+    pub point: Point3,
+    pub zone_tol: Real,
+}
+
+#[derive(Drop, Clone)]
+pub struct ObjsInVoxels<T> {
+    hash: HashTable,
+    x_cnt: usize,
+    y_cnt: usize,
+    z_cnt: usize,
+    bbox: Option<Extent3d>,
+    removed_point_item_count: usize,
+    point_items: Vec<PointItem<T>>,
+    point_capacity: usize,
+    ghost tidy: { specs.Tidy hash },
+}
+
+impl<T> Default for ObjsInVoxels<T> {
+    #[total]
+    fn default() -> Self {
+        Self {
+            hash: HashTable::default(),
+            x_cnt: 0,
+            y_cnt: 0,
+            z_cnt: 0,
+            bbox: None,
+            removed_point_item_count: 0,
+            point_items: Vec::new(),
+            point_capacity: 0,
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> ObjsInVoxels<T> {
+    #[total]
+    pub fn new(
+        x_cnt: usize,
+        y_cnt: usize,
+        z_cnt: usize,
+        bbox: Option<&Extent3d>,
+        item_estimate: usize,
+    ) -> Result<Self>
+        ensures { specs.Models x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate result }
+    {
+        let mut v = Self {
+            hash: HashTable::default(),
+            x_cnt: 0,
+            y_cnt: 0,
+            z_cnt: 0,
+            bbox: None,
+            removed_point_item_count: 0,
+            point_items: Vec::new(),
+            point_capacity: 0,
+        };
+        v.set_size(x_cnt, y_cnt, z_cnt, bbox, item_estimate)?;
+        Ok(v)
+    }
+
+    #[total]
+    fn voxel_count(&self) -> usize
+        ensures { result ≡ self.now.x_cnt * self.now.y_cnt * self.now.z_cnt % 2 ^ 64 }
+    {
+        self.x_cnt.wrapping_mul(self.y_cnt).wrapping_mul(self.z_cnt)
+    }
+
+    #[total]
+    pub fn set_size(
+        &mut self,
+        x_cnt: usize,
+        y_cnt: usize,
+        z_cnt: usize,
+        bbox: Option<&Extent3d>,
+        item_estimate: usize,
+    ) -> Result<()>
+        ensures { specs.Sizes self.old x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate self.new result }
+    {
+        let voxel_count = if x_cnt == 0 || y_cnt == 0 || z_cnt == 0 {
+            0
+        } else {
+            x_cnt
+                .checked_mul(y_cnt)
+                .and_then(|xy| xy.checked_mul(z_cnt))
+                .ok_or(NumError::InvalidInput {
+                    operation: "geom::hash_table::ObjsInVoxels::set_size",
+                    reason: Invalid::Overflows,
+                })?
+        };
+        self.x_cnt = x_cnt;
+        self.y_cnt = y_cnt;
+        self.z_cnt = z_cnt;
+        self.bbox = bbox.copied();
+        self.hash.init_size(item_estimate, voxel_count)?;
+        self.point_items.clear();
+        self.point_capacity = 0;
+        if item_estimate > 0 {
+            self.point_capacity = self.hash.capacity();
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn inc_max_item_count(&mut self)
+        ensures {
+            self.new
+                ≡ record self.old {
+                    hash = record self.old.hash { capacity = self.new.hash.capacity };
+                    point_capacity = self.new.hash.capacity
+                }
+        }
+        ensures larger { specs.Grown self.old.hash.capacity self.new.hash.capacity }
+    {
+        self.hash.inc_max_item_count();
+        self.point_capacity = self.hash.capacity();
+    }
+
+    #[total]
+    pub fn point_items(&self) -> &[PointItem<T>]
+        ensures { result.now ≡ self.now.point_items }
+    {
+        &self.point_items
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.point_items }
+    {
+        self.point_items.len()
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ self.now.point_items ≡ [] }
+    {
+        self.point_items.is_empty()
+    }
+
+    #[total]
+    pub fn hash_table(&self) -> &HashTable
+        ensures { result.now ≡ self.now.hash }
+        ensures tidy { specs.Tidy result.now }
+    {
+        &self.hash
+    }
+
+    #[total]
+    pub fn counts(&self) -> (usize, usize, usize)
+        ensures { result ≡ (self.now.x_cnt, self.now.y_cnt, self.now.z_cnt) }
+    {
+        (self.x_cnt, self.y_cnt, self.z_cnt)
+    }
+
+    #[total]
+    pub const fn bbox(&self) -> Option<Extent3d>
+        ensures { result ≡ self.now.bbox }
+    {
+        self.bbox
+    }
+
+    #[total]
+    pub fn removed_point_item_count(&self) -> usize
+        ensures { result ≡ self.now.removed_point_item_count }
+    {
+        self.removed_point_item_count
+    }
+
+    #[total]
+    pub fn point_capacity(&self) -> usize
+        ensures { result ≡ self.now.point_capacity }
+    {
+        self.point_capacity
+    }
+
+    #[total]
+    pub fn map_indices_to_voxel_index(&self, ix: usize, iy: usize, iz: usize) -> usize
+        ensures { specs.Indexes self.now.x_cnt self.now.y_cnt self.now.z_cnt ix iy iz result }
+    {
+        iz.wrapping_mul(self.x_cnt.wrapping_mul(self.y_cnt))
+            .wrapping_add(iy.wrapping_mul(self.x_cnt))
+            .wrapping_add(ix)
+    }
+
+    #[total]
+    pub fn map_voxel_index_to_indices(&self, index: usize) -> Result<(usize, usize, usize)>
+        ensures { specs.Splits self.now.x_cnt self.now.y_cnt index result }
+    {
+        let xy = self.x_cnt.wrapping_mul(self.y_cnt);
+        if xy == 0 {
+            return Err(NumError::InvalidInput {
+                operation: "geom::hash_table::ObjsInVoxels::map_voxel_index_to_indices",
+                reason: Invalid::NoVoxels,
+            });
+        }
+        let iz = index / xy;
+        let iy = index.wrapping_sub(iz.wrapping_mul(xy)) / self.x_cnt;
+        let ix = index
+            .wrapping_sub(iz.wrapping_mul(xy))
+            .wrapping_sub(iy.wrapping_mul(self.x_cnt));
+        Ok((ix, iy, iz))
     }
 }
