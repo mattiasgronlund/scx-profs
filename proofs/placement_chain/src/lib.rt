@@ -362,6 +362,7 @@ fn enclosed(v: Vec3) -> Vec3<Ivl>
 fn direction<level l>(v: Vec3) -> Option<Vec3<Ivl>>
 where l >= 1, logic l,
     ensures { elim result [ Some r ↦ specs.FiniteV v → specs.HoldsAxis v r | None ↦ Unit {1} ] }
+    ensures long { elim result [ Some _ ↦ specs.has_unit v ≡ true | None ↦ Unit ] }
 {
     v.normalized()?;
     let along = |a: Real, b: Real, c: Real| a != 0.0 && b == 0.0 && c == 0.0;
@@ -618,6 +619,8 @@ impl Ready {
         ensures exact { elim result [ Ok r ↦ specs.Prepares inputs link.now r | Err _ ↦ Unit {1} ] }
         // An exact link exists. For a fixed placement, this is a rigid motion nearest to it.
         ensures stands { elim result [ Ok r ↦ specs.Stands link.now r | Err _ ↦ Unit {1} ] }
+        // A fixed placement is finite and near rigid, and an axis has a unit vector.
+        ensures sound { elim result [ Ok _ ↦ specs.IsSound link.now | Err _ ↦ Unit ] }
     {
         let check = |axis: Vec3, input: usize| {
             if input >= inputs {
@@ -694,6 +697,8 @@ impl Chain {
         ensures exact { elim result [ Ok c ↦ specs.Paired (specs.Prepares inputs) links c.ready | Err _ ↦ Unit {1} ] }
         ensures well { elim result [ Ok c ↦ specs.IsWell c | Err _ ↦ Unit {1} ] }
         ensures stands { elim result [ Ok c ↦ specs.HasExact c | Err _ ↦ Unit {1} ] }
+        // `placements` is near the exact frames for this chain.
+        ensures placeable { elim result [ Ok c ↦ specs.IsPlaceable c | Err _ ↦ Unit ] }
     {
         if links.len() > MAX_LINKS {
             return Err(ChainError::TooManyLinks { links: links.len() });
@@ -728,7 +733,28 @@ impl Chain {
     }
 
     #[total]
-    pub fn placements(&self, values: &[Real]) -> Result<Vec<Affine>, ChainError> {
+    pub fn placements<level l>(&self, values: &[Real]) -> Result<Vec<Affine>, ChainError>
+    where l >= 1, logic l,
+        // The frames are near the exact products of the steps of the links. In `steps` each axis is the exact unit vector,
+        // each turn has the exact cosine and sine, and a fixed placement is the map that its doubles give. After k links,
+        // each entry of the matrix is within k / 2^44. If no translation of a fixed placement and no input of a shift is
+        // above M in size, each coordinate of the translation is within k^2 (M / 2^44 + 2^-900).
+        ensures near {
+            specs.IsPlaceable self.now →
+            elim result [
+                | Ok it ↦ (steps : specs.List specs.ExactLink) → specs.AreStepsOf self.now.links steps → specs.ArePlacements self.now values.now it steps
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Such exact steps exist.
+        ensures real {
+            specs.IsPlaceable self.now →
+            elim result [
+                | Ok it ↦ (steps : specs.List specs.ExactLink) × specs.AreStepsOf self.now.links steps × specs.ArePlacements self.now values.now it steps
+                | Err _ ↦ Unit {1}
+            ]
+        }
+    {
         self.points(values)?;
         let of = |input: usize| values.get(input).copied().unwrap_or(NAN);
         let mut frame = Affine::IDENTITY;
