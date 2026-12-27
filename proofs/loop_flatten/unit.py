@@ -26,11 +26,11 @@ UNIT = Unit(
         }
     },
     fixed={
-        ("lib", "TotalCmp::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
+        ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
-        ("lib", "Flattened::default"): "fn default() -> Self { Self { flattened: 0, left: 0 } }",
-        ("lib", "Places::default"): "fn default() -> Self"
-        " { Self { index: HashMap::with_hasher(FixedState), at: Vec::new() } }",
+        ("lib", "<Flattened as Default>::default"): "fn default() -> Self { Self { flattened: 0, left: 0 } }",
+        ("lib", "<Places as Default>::default"): "fn default() -> Self"
+        " { Self { index: HashMap::with_hasher(FixedState), at: Vec::new(), } }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
@@ -44,12 +44,6 @@ UNIT = Unit(
         ("lib", "LoopPlane"): "loop_flatten",
         ("lib", "Places"): "loop_flatten",
         ("lib", "Flat"): "loop_flatten",
-    },
-    consts={
-        ("lib", "PLANAR_RESIDUAL"): "loop_flatten",
-        ("lib", "ROUNDS"): "loop_flatten",
-        ("lib", "SETTLED"): "loop_flatten",
-        ("lib", "LEAST_NORMAL"): "loop_flatten",
     },
     partial=(("lib", "flatten_closed_loops"),),
     complete=("loop_flatten",),

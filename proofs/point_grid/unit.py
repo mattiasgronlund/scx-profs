@@ -14,7 +14,7 @@ UNIT = Unit(
     },
     imports={"point_grid": {"BTreeMap": "std::collections", "Point3": "scx_num::vector3d"}},
     fixed={
-        ("lib", "IsFinite::is_finite"): "fn is_finite(self) -> bool { self.abs() < INFINITY }",
+        ("lib", "<f64 as IsFinite>::is_finite"): "fn is_finite(self) -> bool { self.abs() < INFINITY }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
@@ -22,7 +22,6 @@ UNIT = Unit(
         " trait IsFinite {} impl IsFinite for Real {} impl PointGrid {}"
     },
     structs={("lib", "PointGrid"): "point_grid"},
-    consts={("lib", "EXACT"): "point_grid"},
     partial=(("lib", "PointGrid::near"),),
     complete=("point_grid",),
 )
