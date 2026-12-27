@@ -104,7 +104,7 @@ UNIT = Unit(
     not_proved=(
         "`Affine::transformed_box`: only its formula is proved here, not yet that the box holds the exact images",
         "`Affine::recentred_pair`: not that the bound is one, only that it is finite",
-        "`Affine::is_regular`: only its formula is proved here, not yet that `Yes` and `No` are true",
+        "`Affine::is_regular`: its formula and the argument on exact numbers (`specs/Conditioning.antt`) are proved here, not yet the rounding between them",
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
     ),
