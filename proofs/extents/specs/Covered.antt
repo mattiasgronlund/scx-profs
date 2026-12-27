@@ -1,0 +1,215 @@
+-- `Reach::covering`: when it gives a reach, no point of the exact box is farther from the origin.
+-- The factor 2 of the code is larger than all roundings, also when the squares underflow.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌*◌ as ◌*ᶠ◌, abs as abs_float
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.extents.specs.Apart use Doubles, Doubles3
+from Rattle.extents.specs.Boxes use vector3
+from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.specs.Distances use Exact, In3, apart_squared
+from Rattle.extents.specs.Entry use made_fits, made_number
+from Rattle.extents.specs.Missed use two_value
+from Rattle.extents.specs.Formulas use x_side, y_side, z_side
+from Rattle.extents.specs.Order use Good, finite_number, greatest_left, greatest_right
+from Rattle.extents.specs.Parts use covering, farther_end
+from Rattle.extents.specs.Rays use exact
+from Rattle.extents.specs.Spheres use root_above
+from Rattle.extents.specs.Squares use difference_error, sides_finite, square_of, sum_near, unit_up, zero_value
+from Rattle.extents.types use Extent3d
+from Rattle.ranges.specs.Formulas use two, zero
+from RattleSep.Proofs.Ieee.Class use NotNan
+from Rattle.ranges.specs.Rounded use finite_product, finite_sum, near_up, product_is, tiny, unit
+from Rattle.ranges.types use Extent1d, Reach
+from Rattle.vectors.specs.Formulas use length_squared, root
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-fl, zero_or_step
+from RattleFloats.Proofs.FloatOps use abs_val, add_made, le_iff, lt_iff, sub_made
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Option, Some
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
+from reals.Solver.Order use abs_of_nonneg, square_nonneg, ≤_of_squares, ≤-abs
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use refl, subst, subst⁻¹, sym, ◌≡◌
+
+-- ---- The float square of a length, with the exact loss of the underflow
+
+least : ℚ
+least = 1 // (2 ^ 1074)
+
+-- The two sums lose nothing when they underflow. Only the three products do, each at most half of the smallest double.
+square_fine : (v : Vec3 Float) → IsFinite (length_squared v)
+    → square_of v ≤ val (length_squared v) + 1 // (2 ^ 50) * square_of v + nat 2 * least
+unfolding least
+square_fine v finite =
+    let xx = v.x *ᶠ v.x in
+    let yy = v.y *ᶠ v.y in
+    let zz = v.z *ᶠ v.z in
+    let (xy, z) = finite_sum (xx +ᶠ yy) zz finite in
+    let (x, y) = finite_sum xx yy xy in
+    let X = square_nonneg ℚ_algebra (val v.x) in
+    let Y = square_nonneg ℚ_algebra (val v.y) in
+    let Z = square_nonneg ℚ_algebra (val v.z) in
+    let x_is = product_is v.x v.x x in
+    let y_is = product_is v.y v.y y in
+    let z_is = product_is v.z v.z z in
+    let (a0, a1, a2) = near_up _ X in
+    let (b0, b1, b2) = near_up _ Y in
+    let (c0, c1, c2) = near_up _ Z in
+    let mx = subst⁻¹ (Multiple binary64 0) x_is (Multiple-fl binary64 _) in
+    let my = subst⁻¹ (Multiple binary64 0) y_is (Multiple-fl binary64 _) in
+    let mz = subst⁻¹ (Multiple binary64 0) z_is (Multiple-fl binary64 _) in
+    let x0 : 𝟘 ≤ val xx = lin (a0 & x_is) (reify atom) unfold follows in tt in
+    let y0 : 𝟘 ≤ val yy = lin (b0 & y_is) (reify atom) unfold follows in tt in
+    let z0 : 𝟘 ≤ val zz = lin (c0 & z_is) (reify atom) unfold follows in tt in
+    let one = sum_near xx yy xy x0 y0 mx my in
+    let one_is = Rattle.ranges.specs.Rounded.sum_is xx yy xy in
+    let s0 : 𝟘 ≤ val (xx +ᶠ yy) = lin (one & x0 & y0) (reify atom) unfold follows in tt in
+    let two = sum_near (xx +ᶠ yy) zz finite s0 z0 (subst⁻¹ (Multiple binary64 0) one_is (Multiple-fl binary64 _)) mz in
+    lin (one & two & a1 & a2 & b1 & b2 & c1 & c2 & x_is & y_is & z_is & X & Y & Z & x0 & y0 & z0) (reify atom) unfold follows in tt
+
+-- ---- One axis
+
+abs_number : (x : Float) → is_nan x ≡ false → is_nan (abs_float x) ≡ false
+abs_number (fin _ _ _) _ = grind_qf
+abs_number (inf _) _ = grind_qf
+abs_number (nan _ _ _) never = grind_qf only never
+
+greatest_numbers : (x y : Float) → is_nan x ≡ false → is_nan y ≡ false → T (le x (greatest x y)) × T (le y (greatest x y))
+greatest_numbers x y X Y = (greatest_left x y (number x X) (number y Y), greatest_right x y (number x X) (number y Y))
+  where
+    number : (z : Float) → is_nan z ≡ false → NotNan z
+    number (fin _ _ _) _ = tt
+    number (inf _) _ = tt
+    number (nan _ _ _) never = absurd (grind_qf only never)
+
+bounded : (x f : Float) → is_nan x ≡ false → T (le (abs_float x) f) → IsFinite f → IsFinite x × (val x ≤ val f)
+bounded (fin s m e) f _ below F =
+    let x = fin s m e in
+    let (A, is) = abs_val x tt in
+    (tt, lin ((le_iff (abs_float x) f A F).0 below & is & ≤-abs ℚ_algebra (val x)) (reify atom) unfold follows in tt)
+bounded (inf s) (fin _ _ _) _ never _ = absurd never
+bounded (inf _) (inf _) _ _ never = absurd never
+bounded (inf _) (nan _ _ _) _ _ never = absurd never
+bounded (nan _ _ _) _ never _ _ = absurd (grind_qf only never)
+
+-- The farther end is not nearer than a point `q` of the interval, up to one rounding.
+axis_far : (i : Extent1d) (o : Float) (q : ℚ) → Doubles i → Good o → IsFinite i.min → IsFinite i.max → IsFinite (farther_end i.min i.max o)
+    → val i.min ≤ q → q ≤ val i.max
+    → let f = val (farther_end i.min i.max o) in
+      (val o - q) * (val o - q) ≤ f * f + 1 // (2 ^ 51) * (f * f)
+axis_far i o q D O L H finite from to = close (farther_end i.min i.max o) finite both.0 both.1
+  where
+    a : Float
+    a = o -ᶠ i.min
+
+    b : Float
+    b = i.max -ᶠ o
+
+    both : (IsFinite a × (val a ≤ val (farther_end i.min i.max o))) × (IsFinite b × (val b ≤ val (farther_end i.min i.max o)))
+    both =
+        let A = made_number a _ (sub_made binary64 o i.min O.0 L) in
+        let B = made_number b _ (sub_made binary64 i.max o H O.0) in
+        let (l, r) = greatest_numbers (abs_float a) (abs_float b) (abs_number a A) (abs_number b B) in
+        (bounded a _ A l finite, bounded b _ B r finite)
+
+    close : (f : Float) → IsFinite f → (IsFinite a × (val a ≤ val f)) → (IsFinite b × (val b ≤ val f))
+        → (val o - q) * (val o - q) ≤ val f * val f + 1 // (2 ^ 51) * (val f * val f)
+    close f F (A, a_in) (B, b_in) = elim (≤_dec 𝟘 (val o - q)) [
+        | inl h ↦
+            let up : 𝟘 ≤ val o - val i.min = lin (h & from) (reify atom) unfold follows in tt in
+            let e = difference_error o i.min O (L, D.0) A in
+            let same = abs_of_nonneg ℚ_algebra _ up in
+            squared (val o - q) (val f) h (lin (e & same & a_in & from & up) (reify atom) unfold follows in tt)
+        | inr h ↦
+            let k : 𝟘 ≤ q - val o = lin h (reify atom) unfold follows in tt in
+            let up : 𝟘 ≤ val i.max - val o = lin (k & to) (reify atom) unfold follows in tt in
+            let e = difference_error i.max o (H, D.1) O B in
+            let same = abs_of_nonneg ℚ_algebra _ up in
+            lin (squared (q - val o) (val f) k (lin (e & same & b_in & to & up) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt
+      ]
+      where
+        squared : (d f : ℚ) → 𝟘 ≤ d → d - unit * d ≤ f → d * d ≤ f * f + 1 // (2 ^ 51) * (f * f)
+        squared d f d0 low =
+            let s0 : 𝟘 ≤ d - unit * d = lin d0 (reify atom) unfold follows in tt in
+            let f0 : 𝟘 ≤ f = lin (s0 & low) (reify atom) unfold follows in tt in
+            lin (low ✕ s0 & low ✕ f0 & d0 ✕ d0) (reify atom) unfold follows in tt
+
+-- ---- The law
+
+-- For numbers that are doubles, each exact point of the box is at most the reach from the origin.
+abbrev pub CoversBox : Extent3d → Point3 Float → Reach → Type 0
+CoversBox e o r =
+    Valid3 e → Doubles3 e → Good o.x × Good o.y × Good o.z → (q : Exact) → In3 e q → apart_squared (exact o) q ≤ val r.field-0 * val r.field-0
+
+-- A root whose double is above 0 comes from a finite number above 0.
+root_source : (s : Float) → IsFinite (root s) → T (lt zero (two *ᶠ root s)) → IsFinite s × T (lt zero s)
+root_source s finite above = split (le s zero) refl
+  where
+    split : (b : Bool) → le s zero ≡ b → IsFinite s × T (lt zero s)
+    split true low =
+        let none : root s ≡ zero = grind_qf only low in
+        absurd (subst (λ r. T (lt zero (two *ᶠ r))) none above)
+    split false high = on s refl
+      where
+        on : (x : Float) → s ≡ x → IsFinite s × T (lt zero s)
+        on (fin _ _ _) is = (subst⁻¹ IsFinite is tt, grind_qf only (high, is))
+        on (inf true) is = absurd (grind_qf only (high, is))
+        on (inf false) is = absurd (subst (λ x. IsFinite (root x)) is finite)
+        on (nan _ _ _) is = absurd (subst (λ x. IsFinite (root x)) is finite)
+
+-- The reach against the float square `s` of the length: 3 * s is at most the square of the reach.
+doubled : (s : Float) → IsFinite s × T (fits binary64 s) → T (lt zero s) → IsFinite (two *ᶠ root s)
+    → (least ≤ val s) × (nat 3 * val s + 1 // (2 ^ 40) * val s ≤ val (two *ᶠ root s) * val (two *ᶠ root s))
+unfolding least
+doubled s S above finite =
+    let up : 𝟘 < val s = lin ((lt_iff zero s tt S.0).0 above & zero_value) (reify atom) unfold follows in tt in
+    let up0 : 𝟘 ≤ val s = lin up (reify atom) unfold follows in tt in
+    let small : 1 // (2 ^ 1074) ≤ val s = elim (zero_or_step binary64 0 (val s) (subst (Multiple binary64 0) (RattleFloats.Proofs.Exact.fl-val binary64 s S.1 S.0) (Multiple-fl binary64 (val s)))) [
+        | inl none ↦ absurd (lin (none & up) (reify atom) unfold follows in tt)
+        | inr some ↦ subst (λ x. 1 // (2 ^ 1074) ≤ x) (abs_of_nonneg ℚ_algebra (val s) up0) some
+      ] in
+    let l = val (root s) in
+    let (l0, square) = root_above s S up0 in
+    let w = l + 3 // 1 * unit * l + 1 // (2 ^ 1000) in
+    let w0 : 𝟘 ≤ w = lin l0 (reify atom) unfold follows in tt in
+    let w_least : 1 // (2 ^ 537) ≤ w = ≤_of_squares ℚ_algebra (1 // (2 ^ 537)) w w0 (lin (small & square) (reify atom) unfold follows in tt) in
+    let (_, _, n) = near_up (val two * l) (lin (l0 & multiple l two_value) (reify atom) unfold follows in tt) in
+    let is = product_is two (root s) finite in
+    let r = val (two *ᶠ root s) in
+    let wide : 19 // 10 * w ≤ r = lin (n & is & multiple l two_value & l0 & w_least) (reify atom) unfold follows in tt in
+    let r0 : 𝟘 ≤ r = lin (wide & w0) (reify atom) unfold follows in tt in
+    (small, lin (square & wide ✕ w0 & wide ✕ r0 & w0 ✕ w0 & up0) (reify atom) unfold follows in tt)
+
+pub covers : (e : Extent3d) (o : Point3 Float) (r : Reach) → covering e o ≡ Some r → CoversBox e o r
+covers e o r is E D O q Q =
+    let d = vector3 (farther_end e.min.x e.max.x o.x) (farther_end e.min.y e.max.y o.y) (farther_end e.min.z e.max.z o.z) in
+    let s = length_squared d in
+    let R = two *ᶠ root s in
+    let (F, above, same) : IsFinite R × T (lt zero R) × (r.field-0 ≡ R) = grind_qf only is in
+    let L = (finite_product two (root s) F).1 in
+    let (S, positive) = root_source s L above in
+    let (P, Z) = finite_sum (d.x *ᶠ d.x +ᶠ d.y *ᶠ d.y) (d.z *ᶠ d.z) S in
+    let fit = made_fits s _ (add_made binary64 (d.x *ᶠ d.x +ᶠ d.y *ᶠ d.y) (d.z *ᶠ d.z) P Z) in
+    let (small, wide) = doubled s (S, fit) positive F in
+    let G = sides_finite d S in
+    let x = axis_far (x_side e) o.x q.x D.0 O.0 E.0.0 E.0.1 G.0 Q.0.0 Q.0.1 in
+    let y = axis_far (y_side e) o.y q.y D.1 O.1 E.1.0 E.1.1 G.1 Q.1.0 Q.1.1 in
+    let z = axis_far (z_side e) o.z q.z D.2 O.2 E.2.0 E.2.1 G.2 Q.2.0 Q.2.1 in
+    let sizes = square_nonneg ℚ_algebra (val d.x) & square_nonneg ℚ_algebra (val d.y) & square_nonneg ℚ_algebra (val d.z) in
+    let whole = sum_all d S small in
+    subst⁻¹ (λ f. apart_squared (exact o) q ≤ val f * val f) same
+      (lin (x & y & z & whole & wide & sizes & small) (reify atom) unfold follows in tt)
+  where
+    sum_all : (v : Vec3 Float) → IsFinite (length_squared v) → least ≤ val (length_squared v)
+        → square_of v ≤ nat 3 * val (length_squared v) + 1 // (2 ^ 50) * square_of v
+    sum_all v S small = lin (square_fine v S & small) (reify atom) unfold follows in tt
+
+pub if_covers : (e : Extent3d) (o : Point3 Float) (answer : Option Reach) → answer ≡ covering e o
+    → Rattle.ranges.specs.Contracts.IfSome (CoversBox e o) answer
+if_covers e o None _ = tt
+if_covers e o (Some r) is = covers e o r (sym is)
