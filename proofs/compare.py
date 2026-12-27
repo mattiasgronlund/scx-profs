@@ -530,7 +530,7 @@ def provided(unit, file, kind, name):  # rule 75
         if (x.kind, x.name) == ("fn", f"{made[1]}::{made[2]}"):
             head = next(i for i in range(len(x.ts)) if x.ts[i] == P["{"] and end(x.ts, i) == len(x.ts))
             ts = x.ts if kind == "fn" else [*x.ts[:head], P[";"]]
-            out.append(Item(kind, name, ts, x.span))
+            out.append(Item(kind, name, ts, x.span if kind == "fn" else (x.span[0], x.span[0] + head)))
             out[-1].odd, out[-1].total = x.odd, False
     return out
 
@@ -3210,7 +3210,8 @@ def changes(unit, used):
             item = plain_item(unit, file, kind, name)
         else:
             every = items(text, file in unit.rattle or file in unit.others, unit.generic)
-            item = next(x for x in every if (x.kind, x.name) == (kind, name))
+            more = [] if file in unit.rattle or file in unit.others else provided(unit, file, kind, name)
+            item = next(x for x in (*every, *more) if (x.kind, x.name) == (kind, name))
         lo, hi = item.span
         skip = set()
         i = lo
