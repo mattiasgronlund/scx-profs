@@ -120,7 +120,9 @@ UNIT = Unit(
         " For a quartic this is open. It needs samples that ascend, and searches for the critical points that end at a sure change of the sign",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
-        "the distance from a returned root to an exact root of p",
+        "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
+        " Open: a limit for the value of the code at the point before the last step, the searches with no `finish`,"
+        " and a search where each of the 100 steps of `polish` moved the point more",
     ),
     left_out={
         "math": (
