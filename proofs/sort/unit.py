@@ -13,9 +13,10 @@ UNIT = Unit(
         ("lib", "sorted_indices"): "sort",
         ("lib", "insert_sorted"): "sort",
     },
-    imports={"sort": {"Ordering": "std::cmp"}},
+    imports={"sort": {"Ordering": "core::cmp"}},
     fixed={},
     heads={"lib": '#![targets("x86_64-linux")] use std::cmp::Ordering; impl Order {}'},
     enums={("lib", "Order"): "sort"},
+    closures={("lib", "sorted_indices"): ("sort_by(|a: &usize, b: &usize| -> Ordering",)},
     complete=("sort",),
 )
