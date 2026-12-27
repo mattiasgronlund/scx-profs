@@ -9,7 +9,7 @@ from Rattle.datum.types use DatumError, Line, Tolerances, units-Length as Length
 from Rattle.errors.types use ErrorKind
 from Rattle.geom.specs use cramer, finite_point, given, line_distance, to_point, to_vec, two_lines, unit_of
 from Rattle.vectors.specs use
-    cross, direction, dot, gap, half, has_direction, has_unit, is_finite, length, midpoint, minus, moved, one, plus, reversed, scaled, third,
+    cross, direction, dot, gap, half, has_direction, has_unit, is_finite, length, length_squared, midpoint, minus, moved, one, plus, reversed, scaled, third,
     triple_product, unit, unit_or_z, unit_z, zero
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
@@ -20,6 +20,7 @@ from RattleFloats.Ieee use binary64
 from native.Bool use ltb
 from native.List use get_elem?, length as count
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use ◌⊎◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 from text.TextBytes use bytes
@@ -138,6 +139,15 @@ tilt_within sine ext tol = le (abs sine * ext) (linear_of tol)
 abbrev pub parallel : Vec3 Float → Vec3 Float → Float → Tolerances → Bool
 parallel u v ext tol = tilt_within (length (cross u v)) ext tol
 
+-- `told` says whether the cross product is longer than its rounding.
+abbrev pub spans_nothing : (told : Bool) → Vec3 Float → Vec3 Float → Float → Tolerances → Bool
+spans_nothing told u v ext tol = parallel u v ext tol || not told
+
+-- `Q n` holds for a value `n` that the code made with the promise `P`. In the other case the code makes no such value, and `Q n` holds
+-- for each `n`: the answer does not depend on it.
+abbrev pub ForMade : {N : Type 0} (P Q : N → Type 0) → Type 0
+ForMade {N} P Q = ((n : N) × P n × Q n) ⊎ ((n : N) → Q n)
+
 -- ---- Directions and frames
 
 abbrev pub unit_or_no_direction : Vec3 Float → Answer UnitVec3
@@ -164,10 +174,11 @@ moved_or_error _ _ (Some _) = Err DatumError.NotFinite
 abbrev pub moved_to : Frame → Point3 Float → Answer Frame
 moved_to base o = moved_or_error base o (axes_error o base.x.field-0 base.z.field-0)
 
-abbrev pub plane_from_axes : Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
-plane_from_axes o x y =
+-- `m` is the normal that `clear_cross` or `turn` gives.
+abbrev pub plane_from_axes : (m : Option (Vec3 Float)) → Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
+plane_from_axes m o x y =
     checked (o ∷ []) (x ∷ y ∷ [])
-      (next (unit_or_no_direction x) λ x. next (unit_or_no_direction (cross x.field-0 y)) λ n. frame o n x)
+      (next (unit_or_no_direction x) λ x. next (or_error DatumError.NoDirection m) λ w. next (unit_or_no_direction w) λ n. frame o n x)
 
 -- The second axis of `make_unit_ortho_vectors(None)`.
 abbrev pub second_axis : Vec3 Float → Vec3 Float
@@ -193,10 +204,11 @@ sketch_plane o n =
 abbrev pub squared_to : Vec3 Float → Vec3 Float → Vec3 Float
 squared_to n x = minus x (scaled n (dot n x))
 
-abbrev pub plane_new : Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
-plane_new o n x =
+-- `m` is the part of `x` that is square to the normal.
+abbrev pub plane_new : (m : Option (Vec3 Float)) → Point3 Float → Vec3 Float → Vec3 Float → Answer Frame
+plane_new m o n x =
     checked (o ∷ []) (n ∷ x ∷ [])
-      (next (unit_or_no_direction n) λ n. next (unit_or_no_direction (squared_to n.field-0 x)) λ x. frame o n x)
+      (next (unit_or_no_direction n) λ n. next (or_error DatumError.NoDirection m) λ w. next (unit_or_no_direction w) λ x. frame o n x)
 
 -- ---- Lines and planes that meet
 
@@ -224,25 +236,27 @@ abbrev pub three_plane_point : List (Point3 Float × Vec3 Float) → Option (Poi
 three_plane_point planes =
     cond (eq (determinant planes) zero || not (finite (determinant planes))) None (cramer planes (determinant planes))
 
-abbrev pub planes_meet : Frame → Frame → Tolerances → Answer Line
-planes_meet a b tol =
-    cond (parallel (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (Err DatumError.ParallelPlanes)
+abbrev pub planes_meet : (told : Bool) → Frame → Frame → Tolerances → Answer Line
+planes_meet told a b tol =
+    cond (spans_nothing told (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (Err DatumError.ParallelPlanes)
       (next (unit_or_no_direction (cross (normal a) (normal b))) λ d.
         next (or_error DatumError.ParallelPlanes
             (three_plane_point (plane_of a ∷ plane_of b ∷ (midpoint a.origin b.origin, d.field-0) ∷ [])))
           λ o. Ok (record { origin = o; direction = d }))
 
-abbrev pub two_parallel : Frame → Frame → Frame → Float → Tolerances → Bool
-two_parallel a b c ext tol =
-    parallel (normal a) (normal b) ext tol || parallel (normal a) (normal c) ext tol || parallel (normal b) (normal c) ext tol
+-- `ab`, `ac` and `bc` say for each pair of planes whether the cross product of the normals is longer than its rounding.
+abbrev pub two_parallel : (ab ac bc : Bool) → Frame → Frame → Frame → Float → Tolerances → Bool
+two_parallel ab ac bc a b c ext tol =
+    spans_nothing ab (normal a) (normal b) ext tol || spans_nothing ac (normal a) (normal c) ext tol
+      || spans_nothing bc (normal b) (normal c) ext tol
 
 abbrev pub extent3 : Frame → Frame → Frame → Tolerances → Float
 extent3 a b c tol = extent (a.origin ∷ b.origin ∷ c.origin ∷ []) tol
 
-abbrev pub three_planes : Frame → Frame → Frame → Tolerances → Answer (Point3 Float)
-three_planes a b c tol =
-    cond (two_parallel a b c (extent3 a b c tol) tol) (Err DatumError.ParallelPlanes)
-      (next (planes_meet a b tol) λ l.
+abbrev pub three_planes : (ab ac bc told : Bool) → Frame → Frame → Frame → Tolerances → Answer (Point3 Float)
+three_planes ab ac bc told a b c tol =
+    cond (two_parallel ab ac bc a b c (extent3 a b c tol) tol) (Err DatumError.ParallelPlanes)
+      (next (planes_meet told a b tol) λ l.
         cond (tilt_within (dot l.direction.field-0 (normal c)) (extent3 a b c tol) tol) (Err DatumError.ParallelLines)
           (or_error DatumError.ParallelLines (three_plane_point (plane_of a ∷ plane_of b ∷ plane_of c ∷ []))))
 
@@ -265,43 +279,45 @@ along l = l.direction.field-0
 abbrev pub lines_parallel : Line → Line → Tolerances → Bool
 lines_parallel a b tol = parallel (along a) (along b) (extent (a.origin ∷ b.origin ∷ []) tol) tol
 
-abbrev pub lines_closest : Line → Line → Tolerances → Answer (Point3 Float × Float)
-lines_closest a b tol =
+abbrev pub lines_closest : (told : Bool) → Line → Line → Tolerances → Answer (Point3 Float × Float)
+lines_closest told a b tol =
     checked (a.origin ∷ b.origin ∷ []) []
-      (cond (lines_parallel a b tol) (Err DatumError.ParallelLines)
+      (cond (lines_parallel a b tol || not told) (Err DatumError.ParallelLines)
         (next (or_error DatumError.ParallelLines (two_lines a.origin (along a) b.origin (along b))) λ t.
           Ok (midpoint (at_parameter a t.0) (at_parameter b t.1), length (gap (at_parameter a t.0) (at_parameter b t.1)))))
 
--- The normal of the plane that holds two lines.
-abbrev pub common_normal : Line → Line → Tolerances → Answer (Vec3 Float)
-common_normal a b tol =
+-- The normal of the plane that holds two lines. `m` is what `turn_off_line` gives for parallel lines, and `told` is for other lines.
+abbrev pub common_normal : (m : Option (Vec3 Float)) (told : Bool) → Line → Line → Tolerances → Answer (Vec3 Float)
+common_normal m told a b tol =
     cond (lines_parallel a b tol)
       (next (off_line a.origin (along a) b.origin) λ off.
-        cond (le off (linear_of tol)) (Err DatumError.CollinearPoints) (Ok (cross (along a) (gap b.origin a.origin))))
-      (next (lines_closest a b tol) λ r.
+        cond (le off (linear_of tol)) (Err DatumError.CollinearPoints) (or_error DatumError.CollinearPoints m))
+      (next (lines_closest told a b tol) λ r.
         cond (lt (linear_of tol) r.1) (Err DatumError.NotCoplanar) (Ok (cross (along a) (along b))))
 
-abbrev pub plane_through_lines : Line → Line → Tolerances → Answer Frame
-plane_through_lines a b tol =
+abbrev pub plane_through_lines : (m : Option (Vec3 Float)) (told : Bool) → Line → Line → Tolerances → Answer Frame
+plane_through_lines m told a b tol =
     checked (a.origin ∷ b.origin ∷ []) []
-      (next (common_normal a b tol) λ n. next (unit_or_no_direction n) λ n. frame a.origin n a.direction)
+      (next (common_normal m told a b tol) λ n. next (unit_or_no_direction n) λ n. frame a.origin n a.direction)
 
-abbrev pub plane_through_points : Point3 Float → Point3 Float → Point3 Float → Tolerances → Answer Frame
-plane_through_points a b c tol =
+-- `m` is the normal that `clear_cross` or `turn` gives.
+abbrev pub plane_through_points : (m : Option (Vec3 Float)) → Point3 Float → Point3 Float → Point3 Float → Tolerances → Answer Frame
+plane_through_points m a b c tol =
     checked (a ∷ b ∷ c ∷ []) []
       (cond (le (length (gap a b)) (linear_of tol) || le (length (gap b c)) (linear_of tol) || le (length (gap a c)) (linear_of tol))
         (Err DatumError.CoincidentPoints)
         (next (off_line a (gap b a) c) λ off.
           cond (le off (linear_of tol)) (Err DatumError.CollinearPoints)
-            (next (unit_or_no_direction (cross (gap b a) (gap c a))) λ n.
+            (next (or_error DatumError.CollinearPoints m) λ w. next (unit_or_no_direction w) λ n.
               next (unit_or_no_direction (gap b a)) λ x. frame a n x)))
 
-abbrev pub plane_through_line_and_point : Line → Point3 Float → Tolerances → Answer Frame
-plane_through_line_and_point l p tol =
+-- `m` is the normal that `turn_off_line` gives.
+abbrev pub plane_through_line_and_point : (m : Option (Vec3 Float)) → Line → Point3 Float → Tolerances → Answer Frame
+plane_through_line_and_point m l p tol =
     checked (l.origin ∷ p ∷ []) []
       (next (off_line l.origin (along l) p) λ off.
         cond (le off (linear_of tol)) (Err DatumError.PointOnAxis)
-          (next (unit_or_no_direction (cross (along l) (gap p l.origin))) λ n. frame l.origin n l.direction))
+          (next (or_error DatumError.PointOnAxis m) λ w. next (unit_or_no_direction w) λ n. frame l.origin n l.direction))
 
 abbrev pub minus_one : Float
 minus_one = neg one
@@ -314,16 +330,31 @@ half_way a b = moved a.origin (scaled (normal a) (dot (gap b.origin a.origin) (n
 abbrev pub side_of : Frame → Frame → Float
 side_of a b = cond (lt zero (dot (normal a) (normal b))) one minus_one
 
-abbrev pub midplane : Frame → Frame → Tolerances → Answer Frame
-midplane a b tol =
-    cond (parallel (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (moved_to a (half_way a b))
-      (next (planes_meet a b tol) λ l.
-        next (unit_or_no_direction (plus (normal a) (scaled (normal b) (side_of a b)))) λ n. frame l.origin n l.direction)
+-- The sum of the normals, or their difference where they are on opposite sides
+abbrev pub sum_of_normals : Frame → Frame → Vec3 Float
+sum_of_normals a b = plus (normal a) (scaled (normal b) (side_of a b))
 
-abbrev pub plane_perpendicular_through_line : Frame → Line → Tolerances → Answer Frame
-plane_perpendicular_through_line p l tol =
+-- The point nearest the middle of the two origins that is at the same distance from the two planes
+abbrev pub off_middle : Frame → Frame → Float
+off_middle a b =
+    dot (gap a.origin (midpoint a.origin b.origin)) (normal a) + dot (gap b.origin (midpoint a.origin b.origin)) (normal b) * side_of a b
+
+abbrev pub between_planes : Frame → Frame → Point3 Float
+between_planes a b =
+    moved (midpoint a.origin b.origin) (scaled (sum_of_normals a b) (off_middle a b / length_squared (sum_of_normals a b)))
+
+-- `clear` says whether rounding leaves the direction of the cross product of the normals, and `told` is for `planes_meet`.
+abbrev pub midplane : (clear told : Bool) → Frame → Frame → Tolerances → Answer Frame
+midplane clear told a b tol =
+    cond (parallel (normal a) (normal b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) (moved_to a (half_way a b))
+      (cond clear
+        (next (planes_meet told a b tol) λ l. next (unit_or_no_direction (sum_of_normals a b)) λ n. frame l.origin n l.direction)
+        (next (unit_or_no_direction (sum_of_normals a b)) λ n. frame (between_planes a b) n a.x))
+
+abbrev pub plane_perpendicular_through_line : (told : Bool) → Frame → Line → Tolerances → Answer Frame
+plane_perpendicular_through_line told p l tol =
     checked (l.origin ∷ []) []
-      (cond (parallel (along l) (normal p) (extent (l.origin ∷ p.origin ∷ []) tol) tol) (Err DatumError.LineSquareToPlane)
+      (cond (spans_nothing told (along l) (normal p) (extent (l.origin ∷ p.origin ∷ []) tol) tol) (Err DatumError.LineSquareToPlane)
         (next (unit_or_no_direction (cross (along l) (normal p))) λ n. frame l.origin n l.direction))
 
 -- The foot of `p` on the line through the origin along the normal.
