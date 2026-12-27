@@ -211,9 +211,12 @@ UNIT = Unit(
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
             "<[[f64; 4]; 4] as From<Affine>>",
+            "struct Affine",
+            "struct Dw",
         ),
     },
     closures={
+        ("lib", "Extent3d::intersect_line"): ("all(|c| -> bool",),
         ("lib", "Extent3d::spanning"): ("sorted = |a: Real, b: Real| -> (Real, Real)",),
         ("lib", "Extent3d::min_distance_squared"): ("gap = |lo: Real, hi: Real, other_lo: Real, other_hi: Real| -> Real",),
         ("lib", "Extent3d::is_point_on_boundary"): ("axis = |pc: Real, lo: Real, hi: Real, on: &mut bool| -> Real",),
