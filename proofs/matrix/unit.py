@@ -55,10 +55,17 @@ UNIT = Unit(
         **{("svd", n): "lib" for n in ("ZERO", "ONE", "TWO")},
     },
     heads={
+        "shapes": "use core::num::MaybeNan; use errors::{ Invalid, NumError, Result }; use crate::Matrix; type Real ="
+        " MaybeNan<f64>; impl Matrix {}",
+        "eigen": "use core::num::MaybeNan; use errors::{ NumError, NumFailure, Result }; use crate::{"
+        " JACOBI_MAX_SWEEPS, Matrix }; type Real = MaybeNan<f64>; impl Matrix {}",
+        "transpose": "use errors::Result; use crate::Matrix; impl Matrix {}",
+        "svd": "use core::num::MaybeNan; use errors::{ NumError, NumFailure, Result }; use vectors::sqrt; use"
+        " crate::{ Matrix, ONE, TWO, ZERO, out_of_range }; type Real = MaybeNan<f64>; impl Matrix {}",
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use errors::{'
         " Invalid, Limit, NumError, NumFailure, Result }; use ranges::is_zero; use vectors::{ FloatTests,"
-        " Vec3, sqrt }; ghost { from Rattle.errors.types use Invalid, NumFailure }; type Real = MaybeNan<f64>;"
-        " impl Matrix {}",
+        " Vec3, sqrt }; mod eigen; mod shapes; mod svd; mod transpose; use eigen::EigenSystem; ghost { from"
+        " Rattle.errors.types use Invalid, NumFailure }; type Real = MaybeNan<f64>; impl Matrix {}",
     },
     # `scx-algo` does not call the functions of `matrix.rs` that are here.
     left_out={
@@ -79,6 +86,7 @@ UNIT = Unit(
     consts={
         ("lib", "MAX_MATRIX_SIZE"): "matrix",
         ("lib", "JACOBI_MAX_SWEEPS"): "matrix",
+        ("svd", "SVD_MAX_ITERATIONS"): "matrix",
     },
     helpers={
         ("lib", "const TWO"): "`Matrix::jacobi` uses it for `2.0`",

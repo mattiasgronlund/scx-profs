@@ -251,7 +251,7 @@ A function of `different` in `units.py` has another text in Rattle, and no rule 
 that the bodies are not the same. It gives the reason in `Not proved`. No compared function can call that function. The text of the caller
 must show it for each function with the same name: another type `S`, another trait or a module in `S::f`, another type in the head `x: S` for `x.f(..)`, another number of arguments, `x: impl T` or `x: P` for a type parameter `P`,
 a closure as an argument of the type `f64`, `Self` or `&T`, a type parameter `S` in `S::f` for a function of `impl T`,
-a type (or a trait of the file of its `impl`) that no module that the caller names can give (only with a checkout of SCX, which has all the modules), or a private function (or one with `pub(super)`) that the module of the caller cannot name:
+a type (or a trait of the file of its `impl`) that no module that the caller names can give (only with a checkout of SCX, which has all the modules; without one, `NOT_CALLED` in `units.py` names these functions), or a private function (or one with `pub(super)`) that the module of the caller cannot name:
 a function that calls it is in `different` too. `signatures` names each such function whose signature, or the head of whose `impl`,
 is also another one. An item of `unlike` is the same thing for a `struct`, an `enum`, a trait, an `impl T for S` or a constant: the program
 checks that the two texts have an item with that name and that they differ. A compared function cannot name it.
@@ -288,7 +288,7 @@ import re
 import struct
 import sys
 
-from units import EXACT, FMATH, LOADED, PARTS, PASSES_ON, ROOT, TREE, UNITS, Unit
+from units import EXACT, FMATH, LOADED, NOT_CALLED, PARTS, PASSES_ON, ROOT, TREE, UNITS, Unit
 
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
 # Attributes with no effect on a result.
@@ -3639,6 +3639,8 @@ def other_function(unit, ts, file, name):
             last, text = word(n.split("::")[-1]), u.text.get(f, LOADED.get(u.rust[f], ""))
             if last not in ts or not here.startswith(seen_in(text, u.rust[f], n)):
                 continue
+            if not text and TREE.get("root") == ROOT and n in NOT_CALLED.get(unit.rust[file], ()):
+                continue
             made = re.fullmatch(r"<.* as (\w+)(?:<.*>)?>::\w+", n)
             if "::" in n and (made is None or made[1] in traits_of(text)) and not can_have(unit.rust[file], u.rust[f]):
                 continue  # The caller cannot name the type, or the trait of the same file.
@@ -3648,6 +3650,9 @@ def other_function(unit, ts, file, name):
                 before = ts_at(ts, i - 1)
                 if t != last or before != P["::"] and (before != P["."] or not owner or ts_at(ts, i + 1) not in (P["("], P["::"])):
                     continue
+                if ts[max(i - 5, 0) : i - 3] in ([word("core")], [ts[i - 5], word("core")]) and ts_at(ts, i - 5) != P["::"] and ts[i - 3] == before == P["::"]:
+                    if "core" not in found_in(unit, file):
+                        continue  # `core::m::f`
                 if before == P["::"] and ts_at(ts, i - 3) != P["::"]:
                     of = full(ts[i - 2], traits_of)  # `T::f` is a function of the trait `T`.
                     if of and (made[1] if made else owner_name(n)) != of.split("::")[-1]:

@@ -32,7 +32,9 @@ UNIT = Unit(
             ("lib", "farthest_may_beat"): "global_solve",
             ("lib", "projected_extreme"): "global_solve",
             ("lib", "directed"): "global_solve",
-        },
+        ("lib", "goes_before"): "global_solve",
+        ("lib", "combine"): "global_solve",
+    },
     imports={
         "global_solve": {
             "fmt": "core",
@@ -79,13 +81,13 @@ UNIT = Unit(
         ("lib", "impl for <SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", "Rattle has the bound `O: Drop`"),
     },
     closures={
-        ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
-        ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
         ("lib", "search"): (
             "invalid = |reason: &'static str| -> SolveError<S::Error>",
             "stopped = |failure: SolveFailure| -> SolveError<S::Error>",
         ),
+        ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
+        ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
     },
     left_out={
         "global_solve": (
@@ -115,8 +117,6 @@ UNIT = Unit(
         ("lib", "split_choice"): ("global_solve", "`match` stands for `and_then`, `map` and `is_some_and`; the functions `middle` and `diagonal_squared` stand for the functions of `Extent3d` and `Node`"),
         ("lib", "may_contain"): ("global_solve", "it is the same, and it calls `may_contain_two`"),
         ("lib", "projected_intersect"): ("global_solve", "it is the same, and it calls `unit_or_z`"),
-        ("lib", "goes_before"): ("global_solve", "`x.kind()` is `Solution::kind`, but no rule shows that it is not `ArcRefusal::kind` of `math.rs`"),
-        ("lib", "combine"): ("global_solve", "`x.kind()` is `Solution::kind`, but no rule shows that it is not `ArcRefusal::kind` of `math.rs`"),
     },
     signatures=(
         ("lib", "solve"),
