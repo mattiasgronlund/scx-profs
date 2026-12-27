@@ -89,14 +89,15 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `datum`: parallel directions often give an `Ok` with an axis that is only rounding noise (`plane_new`, `plane_from_axes`).
 - `pseudo_box`: `project_to_plane` with `Projection::Rotation` uses the wrong plane, `add_rotated_edge_extrema` gives the coefficients of its
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
-- `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel.
+- `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel. A pair across the corner of a voxel is lost, also for a small tolerance.
 - `TmN::recip` can give a coefficient that holds no number; the remainder then has no limit in all cases that were found.
 - `flat_face`: `shadow` leaves out a local coordinate that is a NaN; `flush_gap` with `facing` 0 can refuse an exactly opposite normal, because of rounding;
   `face_onto_plane` near 1.7e308 can give an infinite offset or a turn with a NaN.
 - `bernstein_roots` can miss two roots that are very near to each other, and the answer still says `isolated: true`. The cause is the rounding of the halves.
 - `local_solve1d`: `Root` can be a point where the function is not near 0: `-|2|t|-1|^(1/4)` from the guess 1.0 gives `Root(1.0)`, and the value there is -1.
-  A very large domain can give `Root(-inf)`.
+  A very large domain can give `Root(-inf)`, or a call of the function at a point that is not finite.
 - `global_solve::may_contain` with `AtDistance` adds the tolerance on the wrong side: distance 1 with tolerance 1e-3 refuses a box with the distances 0.9995 and 1.0005.
+  `PerspectiveIntersect` can refuse a true intersection. The directed forms do not use the tolerance. `Rayfire` needs a unit direction.
 - `plane_gap::nearest_of` gives a corner in place of the nearest point when the difference of two heights overflows.
 - `solve_quadratic` gives `[0, 0]` for `[5e-324, -5.94e-8, 1.78e308]`: `2 * c2` overflows.
 - `expansion.rs` says that products of any degree are exact. The exponent has the type `i32`, so this is false after 22 squarings of 2^1000.
@@ -110,6 +111,18 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `local_solve_nd`: `Best` is not always the best point, and `Root` can hold an infinity or a NaN.
 - `sv_decompose` can give a wrong result with `Ok` for a matrix that is not regular. Only tests call it.
 - `Affine::inverse` can give a map that is not finite. A rotation about a very short or very long axis is not about that axis.
+- `best_fit_line` and `best_fit_plane` can give a wrong direction with `Ok` for a small set of points, for example points 1e-7 apart.
+  `eigen_system_jacobi` stops at the absolute limit 1e-12, and the numbers of its matrix have the unit length squared. It can also
+  fail for a symmetric matrix near the identity.
+- `newton_back`: the early return for a round does not test that the iterate is finite. The start `[inf, 0]` can give `Ok(Some([inf, 10.0]))`.
+- `Ivl::meet` gives `None` when the two intervals have a NaN at the same end. Its doc comment says that such an end sets no bound.
+- `TripleProducts` gives a sign and a volume that look valid after a point that is not finite. Its doc comment demands finite points.
+- `polyline::point_at` can leave its piece when two lengths differ by a factor of approximately 2^53.
+- `Chain::of` accepts pieces whose total length overflows. `Chain::point` then gives the last point for each parameter.
+- `line_line_closest_point` also gives `None` for some directions that are not parallel, because its test depends on the size of a direction.
+- `degree_two` of `endpoint_incidence` can miss an edge in the last 1/1024 of the tolerance.
+- `scale` of `polynomial` gives a wrong number for exponents from 2049. No wrong result of a public function was found.
+- `BoxBasis::new` does not give a unit vector for a vector of approximately 1e-162. `bounding` also gives `None` for an infinite coordinate.
 - `Verdict::Undecided` of the chain search also occurs when no part can be divided. Its doc comment does not say this.
 
 A proof does not say all about the Rust code:
