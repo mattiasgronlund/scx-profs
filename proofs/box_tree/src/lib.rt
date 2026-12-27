@@ -20,6 +20,9 @@ ghost {
 ghost {
     from RattleOwnership.References use RefValue
 };
+ghost {
+    from Rattle.core.types use ops-flow-ControlFlow as ops_flow_ControlFlow
+};
 
 type Real = MaybeNan<f64>;
 
@@ -630,6 +633,34 @@ fn try_for_each<I: Iterator + Drop, T: Drop, F: FnMut(I::Item) -> ControlFlow<T>
     ControlFlow::Continue(())
 }
 
+/// The visit of [`BoxTree::walk`], in Rust the closure `|i, _| { found.push(i); ControlFlow::Continue(()) }`. The
+/// contract of a closure does not say what its end leaves in `found`.
+struct Finding<'f> {
+    found: &'f mut Vec<usize>,
+}
+
+impl<'f, level m> Drop<m> for Finding<'f> {
+    ghost dropped = { λ it. Lift {0, m} (it.found.new ≡ it.found.old) };
+
+    fn drop(&mut self);
+}
+
+impl<'f, level m, T: Copy> FnMut<m, (usize, T)> for Finding<'f> {
+    type Output = ControlFlow<()>;
+
+    // The index goes to the end of `found`.
+    ghost post = {
+        λ it x result after.
+            Lift {0, m} ((result ≡ ops_flow_ControlFlow.Continue tt) × (after.found.old ≡ it.found.old ++ [ x.0 ]) × (after.found.new ≡ it.found.new))
+    };
+
+    #[total]
+    fn call_mut(&mut self, x: (usize, T)) -> ControlFlow<()> {
+        self.found.push(x.0);
+        ControlFlow::Continue(())
+    }
+}
+
 /// The working space of repeated [`BoxTree::overlapping_in`] queries: the walk's stack and
 /// the answer, kept between queries. It holds no state a query reads: each query clears
 /// it first, so any space gives the same answer.
@@ -886,10 +917,7 @@ impl<B: Bounds> BoxTree<B> {
         let Overlaps { stack, found } = space;
         found.clear();
         // the visit never breaks, so the walk reads every overlap
-        match self.descend(q, tol, stack, |i, _| {
-            found.push(i);
-            ControlFlow::Continue(())
-        }) {
+        match self.descend(q, tol, stack, Finding { found }) {
             ControlFlow::Continue(()) | ControlFlow::Break(()) => {}
         }
         found.sort_unstable();
