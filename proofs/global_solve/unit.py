@@ -29,6 +29,9 @@ UNIT = Unit(
             ("lib", "by_all_parameters"): "global_solve",
             ("lib", "record_nodes"): "global_solve",
             ("lib", "max_projected_radius_sq"): "global_solve",
+            ("lib", "rounding_size"): "global_solve",
+            ("lib", "pair_size"): "global_solve",
+            ("lib", "enclosing_sphere"): "global_solve",
             ("lib", "nearest_may_beat"): "global_solve",
             ("lib", "farthest_may_beat"): "global_solve",
             ("lib", "projected_extreme"): "global_solve",
@@ -63,7 +66,7 @@ UNIT = Unit(
             },
             **{n: "crate::split_tree" for n in ("Node", "NodeId", "SplitTree")},
             **{n: "scx_num::budget" for n in ("Budget", "Stop")},
-            "Extent3d": "scx_num::extent3d",
+            **{n: "scx_num::extent3d" for n in ("Extent3d", "SphereBound")},
             **{n: "scx_num::math" for n in ("EFF_ZERO", "EFF_ZERO_SQRT")},
             "is_zero": "scx_num::tol",
             **{n: "scx_num::vector3d" for n in ("Point3", "UnitVec3", "Vec3", "sqrt")},
@@ -72,7 +75,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use budget::{ Budget, Stop }; use'
-        " errors::solve::{ SolveError, SolveFailure }; use extents::Extent3d; use"
+        " errors::solve::{ SolveError, SolveFailure }; use extents::{ Extent3d, SphereBound }; use"
         " geom::plane::point_project_to_plane; use ranges::{ FloatTests, is_zero }; use solution::{ End,"
         " EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject, SortKey, identical,"
         " }; use split_tree::{ Node, NodeId, SplitTree }; use vectors::{ Point3, UnitVec3, Vec3, sqrt }; type"
@@ -84,6 +87,10 @@ UNIT = Unit(
     consts={
         ("lib", "OP"): "global_solve",
         ("lib", "EFF_ZERO"): "math",
+        **{
+            ("lib", n): "global_solve"
+            for n in ("RADIUS_PAD", "DIRECTED_PAD", "LINE_PAD", "AXIS_PAD", "LEAST_SIZE", "LARGEST_SIZE")
+        },
     },
     traits={
         ("lib", "BranchSolver"): (
@@ -123,22 +130,10 @@ UNIT = Unit(
         "`global_solve`: what the hooks of the caller promise: `solve` and `search` take the promises of `BranchSolver` as true",
         "`may_contain` with `PerspectiveIntersect`: the answer is that of the formula, and there is no promise that a pair is kept."
         " The test can refuse two boxes with a common projected point: `proofs/Eye.antt` has an example, and Rust gives the same answer",
-        "`may_contain` with `Rayfire` and a direction that is not a unit vector (within 2^-49 for the square of the length): there"
-        " is no promise. With a shorter direction, the test can refuse a box that holds the start of the ray: `proofs/Limits.antt`"
-        " has an example, and Rust gives the same answer. With"
-        " a unit direction, a point is kept if it is in the tolerance of the ray, in front of the start, and nearer than the sum"
-        " of the best distance and the tolerance, each with the margin of `specs/Reaches.antt`",
-        "`may_contain` with `DirectedMinimize`, `SignedDirectedMinimize` and `DirectedMaximize`: the answer does not depend on the"
-        " tolerance (`proofs/Limits.antt`). For two unit vectors with a computed cross product of length 1 (each within 2^-49 for"
-        " the square), a pair is kept if it is better than the best one by the margin of"
-        " `specs/Reaches.antt`, which is 2^-45 of the largest coordinate M (2^-44 for the signed distance), and if its distance `off` from the"
-        " plane of the normal and the direction is small: 5000000 * off * M + (M / 4600)^2 <= 1. There is no promise for a"
-        " pair that is worse than the best one, or farther out of this plane, by less than the tolerance",
-        "`may_contain`: that the operations with a direction keep a pair of points when the tolerance is less than 2^-46 of the largest"
-        " coordinate (2^-45 for `SignedPivotMinimize` and `RotatedProjectedIntersect`): the clause `reaches` has this margin, so with the"
-        " tolerance 1e-9 it says nothing for coordinates from 70377 on (35188 for these two): `specs/Examples.antt`",
-        "`may_contain`: that `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize` keep a pair when a coordinate is above 4600:"
-        " this is false for large coordinates, where the fixed margin 1e-6 of the code is less than the rounding of a square. Rust refuses"
-        " two boxes with a common corner and the largest coordinate 18023.03",
+        "`may_contain` with `Rayfire` and a direction that is shorter than a unit vector: the test can refuse a box that holds the"
+        " start of the ray: `proofs/Limits.antt` has an example, and Rust gives the same answer",
+        "`may_contain` with `Signed3dDirectedMinimize`, `Rayfire`, `SignedPivotMinimize`, `RotatedProjectedIntersect`,"
+        " `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`: that a pair of points in the tolerance keeps the boxes."
+        " The margins of the code are new, and the clause `reaches` has a promise only for the three operations with one projection",
     ),
 )
