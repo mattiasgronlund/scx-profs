@@ -1,0 +1,153 @@
+//! The fixed hash and the random numbers: `crates/scx-num/src/hash.rs`.
+//!
+//! The functions follow the Rust file line by line, except `write`. Its loops have another form,
+//! and it leaves out the word of the length after exactly 4 or 8 bytes.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::hash::{BuildHasher, Hasher};
+use core::num::MaybeNan;
+
+pub mod maps;
+
+type Real = MaybeNan<f64>;
+
+const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+#[total]
+pub const fn finalize(z: u64) -> u64
+    ensures { result ≡ specs.finalize z }
+{
+    let z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[total]
+pub fn mix(words: &[u64]) -> u64
+    ensures { result ≡ specs.mix words.now 0 }
+{
+    let mut h = 0;
+    for &w in words {
+        h = finalize((h ^ w).wrapping_add(GAMMA));
+    }
+    h
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FixedHasher {
+    state: u64,
+}
+
+impl Default for FixedHasher {
+    ghost is_default = { λ it. it.state ≡ 0 };
+
+    #[total]
+    fn default() -> Self {
+        Self { state: 0 }
+    }
+}
+
+impl Hasher for FixedHasher {
+    ghost state = { λ it. specs.holding it.state };
+    ghost digest = { specs.its_word };
+
+    #[total]
+    fn finish(&self) -> u64 {
+        self.state
+    }
+
+    #[total]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while let Some((c, after)) = rest.split_first_chunk::<8>() {
+            self.write_u64(u64::from_le_bytes(*c));
+            rest = after;
+        }
+        if !rest.is_empty() {
+            let mut w = [0u8; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(w));
+        }
+        if bytes.len() != 4 && bytes.len() != 8 {
+            self.write_u64(bytes.len() as u64);
+        }
+    }
+
+    #[total]
+    fn write_u64(&mut self, w: u64) {
+        self.state = finalize((self.state ^ w).wrapping_add(GAMMA));
+    }
+
+    #[total]
+    fn write_usize(&mut self, w: usize) {
+        self.write_u64(w as u64);
+    }
+
+    #[total]
+    fn write_u32(&mut self, w: u32) {
+        self.write_u64(u64::from(w));
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct FixedState;
+
+impl BuildHasher for FixedState {
+    type Hasher = FixedHasher;
+
+    ghost starts = { specs.Starts };
+
+    #[total]
+    fn build_hasher(&self) -> FixedHasher {
+        FixedHasher::default()
+    }
+
+    #[total]
+    fn is_fixed(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    pub const DEFAULT_SEED: u64 = 0x5EED_5EED_5EED_5EED;
+
+    #[total]
+    pub const fn new(seed: u64) -> Self
+        ensures { result.state ≡ seed }
+    {
+        Self { state: seed }
+    }
+
+    #[total]
+    pub fn next_u64(&mut self) -> u64
+        ensures steps { self.new.state ≡ specs.step self.old.state }
+        ensures draws { result ≡ specs.draw self.old.state }
+        ensures bounds { result < 2 ^ 64 }
+    {
+        self.state = self.state.wrapping_add(GAMMA);
+        finalize(self.state)
+    }
+
+    #[total]
+    pub fn next_f64(&mut self) -> Real
+        ensures steps { self.new.state ≡ specs.step self.old.state }
+        ensures draws { specs.IsUnit (specs.draw self.old.state) result }
+    {
+        Real::new((self.next_u64() >> 11) as f64) * (Real::new(1.0) / Real::new((1u64 << 53) as f64))
+    }
+
+    #[total]
+    pub fn next_signed_unit(&mut self) -> Real
+        ensures steps { self.new.state ≡ specs.step self.old.state }
+        ensures draws { specs.IsSignedUnit (specs.draw self.old.state) result }
+    {
+        Real::new(2.0) * self.next_f64() - Real::new(1.0)
+    }
+}

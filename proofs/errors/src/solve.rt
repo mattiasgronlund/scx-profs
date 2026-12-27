@@ -1,0 +1,164 @@
+//! The errors of the solvers: `crates/scx-algo/src/error.rs`.
+
+use core::num::MaybeNan;
+
+use crate::{ErrorKind, NumError};
+
+type Real = MaybeNan<f64>;
+
+pub trait EvalError {
+    ghost ends: { Self → Bool };
+    ghost passes: { Self → Bool };
+    ghost never: { Self → Bool };
+    ghost ends_pass: { (e : Self) → ends e ≡ true → passes e ≡ true };
+    ghost passes_never: { (e : Self) → passes e ≡ true → never e ≡ true };
+
+    fn ends_solve(&self) -> bool
+        ensures { result ≡ ends self.now };
+
+    fn passes_through(&self) -> bool
+        ensures { result ≡ passes self.now };
+
+    fn never_ignored(&self) -> bool
+        ensures { result ≡ never self.now };
+}
+
+#[derive(Clone, Copy)]
+pub enum SolveFailure {
+    BrentDidNotConverge {
+        iterations: u64,
+        at: Real,
+        bracket: [Real; 2],
+    },
+    ZeroDifferenceStep {
+        parameter: usize,
+        at: Real,
+    },
+    NoNodeToSubdivide {
+        trees: usize,
+    },
+    StepControl(StepControlFailure),
+    IntegrandNotFinite,
+    BranchesExhausted {
+        limit: u64,
+    },
+    Cancelled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StepControlFailure {
+    Unachievable,
+    BelowMinimumStep,
+    StepsExhausted,
+    RetriesExhausted,
+    StepUnderflow,
+    ErrorOwed,
+    Overflow,
+}
+
+impl StepControlFailure {
+    #[total]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Unachievable => "the accuracy is below the rounding of the error estimate",
+            Self::BelowMinimumStep => "the next step is below the minimum step",
+            Self::StepsExhausted => "the step budget ran out",
+            Self::RetriesExhausted => "a step was retried the most times allowed",
+            Self::StepUnderflow => "a retried step shrank to nothing",
+            Self::ErrorOwed => "the errors owed below the rounding floor exceed the accuracy",
+            Self::Overflow => "the step or the values overflowed",
+        }
+    }
+}
+
+impl SolveFailure {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.solve_kind self.now }
+    {
+        match self {
+            Self::BrentDidNotConverge { .. }
+            | Self::ZeroDifferenceStep { .. }
+            | Self::NoNodeToSubdivide { .. }
+            | Self::StepControl(_) => ErrorKind::Unsupported,
+            Self::IntegrandNotFinite => ErrorKind::Refused,
+            Self::BranchesExhausted { .. } => ErrorKind::Exhausted,
+            Self::Cancelled => ErrorKind::Cancelled,
+        }
+    }
+}
+
+#[derive(Drop, Clone)]
+pub enum SolveError<E> {
+    InvalidInput {
+        operation: &'static str,
+        reason: &'static str,
+    },
+    Failed {
+        operation: &'static str,
+        failure: SolveFailure,
+    },
+    Num(NumError),
+    CallFailed {
+        operation: &'static str,
+        cause: E,
+    },
+    Eval(E),
+}
+
+impl<E: EvalError> SolveError<E> {
+    #[total]
+    pub fn call(operation: &'static str) -> impl Fn(E) -> Self
+        ensures ready { (e : E) → result-Fn.pre result e }
+        ensures wraps { (e : E) (made : _) → result-Fn.post result e made → made ≡ specs.called E-EvalError.passes operation e }
+    {
+        move |e: E| -> Self
+            ensures { result ≡ specs.called E-EvalError.passes operation e }
+        {
+            if e.passes_through() {
+                Self::Eval(e)
+            } else {
+                Self::CallFailed {
+                    operation,
+                    cause: e,
+                }
+            }
+        }
+    }
+
+    #[total]
+    pub fn is_ignorable(&self) -> bool
+        ensures { result ≡ specs.ignorable E-EvalError.never self.now }
+    {
+        match self {
+            Self::Eval(e) => !e.never_ignored(),
+            Self::Failed { failure, .. } => {
+                !matches!(failure.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+            }
+            _ => true,
+        }
+    }
+}
+
+impl<E> From<NumError> for SolveError<E> {
+    ghost from_gives = { λ e made. made ≡ types.solve-SolveError.Num e };
+
+    #[total]
+    fn from(e: NumError) -> Self {
+        Self::Num(e)
+    }
+}
+
+/// `Some` on success, `None` on an error that a solver may skip, and the error otherwise.
+#[total]
+pub fn ignored<T, E: EvalError + Drop>(
+    r: Result<T, SolveError<E>>,
+) -> Result<Option<T>, SolveError<E>>
+    ensures { result ≡ specs.ignored E-EvalError.never r }
+{
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if !e.is_ignorable() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
