@@ -51,11 +51,13 @@ impl BoxBasis {
     };
 
     // `None` exactly for a determinant that is a NaN or below 1e-12, and for unit vectors whose determinant is within
-    // 1e-12 or not finite.
+    // 1e-12 or not finite. `regular`: each vector has a length from 1/2 to 2, and the flag is the three tests. The length
+    // is not always near 1: the square of a vector near 1e-162 is subnormal, and has only some bits.
     #[total]
     pub fn new(b0: Vec3, b1: Vec3, b2: Vec3) -> Option<Self>
         ensures { result ≡ specs.basis_of b0 b1 b2 }
         ensures checked { specs.IfSome specs.Checked result }
+        ensures regular { specs.IfSome specs.Regular result }
     {
         // Basis vectors must be linearly independent; a NaN determinant is refused too
         // (an infinite one is judged once unitised).
@@ -308,6 +310,8 @@ impl PseudoBox {
 
     // The iterator gives the points `items`, in that order, and then it ends. The intervals hold the float coordinates
     // of each point, but not a NaN. `None` exactly when an interval has no finite ends in order.
+    // `bounding_tight` and `bounding_smallest` in `specs/Reached.antt`: each end is the coordinate of one of the points, so
+    // each box of this basis that holds the points also holds this one.
     pub fn bounding<I: IntoIterator<Item = Point3>>(basis: BoxBasis, points: I) -> Option<Self>
     where
         I::IntoIter: Drop,
@@ -363,6 +367,8 @@ impl PseudoBox {
         ensures { result ≡ specs.bounding basis (specs.corners self.now ++ specs.corners other.now) }
         ensures valid { specs.IfSome specs.ValidBox result }
         ensures holds { specs.IfSome (λ b. specs.HoldsAll b (specs.corners self.now ++ specs.corners other.now)) result }
+        ensures tight { specs.IfSome (λ b. specs.Tight b (specs.corners self.now ++ specs.corners other.now)) result }
+        ensures smallest { specs.IfSome (λ b. specs.Smallest b (specs.corners self.now ++ specs.corners other.now)) result }
     {
         Self::bounding(basis, self.corners().into_iter().chain(other.corners()))
     }
@@ -414,6 +420,8 @@ impl PseudoBox {
 
     // A NaN for a point that is not finite. Else `gap_from`, or for a value of it that is not finite, the value for the
     // box and the point times 2^-600, times 2^600.
+    // `distance_is_nearest` in `specs/Gaps.antt`: for the flag `orthogonal`, the result is near the distance to the nearest
+    // point. `flats_are_nearest` in `specs/Skew.antt`: in exact numbers, this is also correct for the flats of a skew basis.
     #[total]
     pub fn distance_to_point(&self, p: Point3) -> Real
         ensures { result ≡ specs.distance self.now p }
@@ -724,6 +732,7 @@ impl PseudoBox {
     #[total]
     pub fn are_disjoint(&self, other: &Self) -> bool
         ensures { result ≡ specs.disjoint self.now other.now }
+        ensures parted { result ≡ true → specs.Parted self.now other.now ⊎ specs.Parted other.now self.now }
     {
         // all of other's corners outside one of this box's planes
         Self::some_plane_separates(&self.planes(), &other.corners())
@@ -735,6 +744,9 @@ impl PseudoBox {
     #[total]
     pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool
         ensures { result ≡ specs.both_disjoint (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
+        ensures parted {
+            result ≡ true → specs.BothParted (specs.projected self.now proj.now) (specs.projected other.now proj.now)
+        }
     {
         match (self.project_to_plane(proj), other.project_to_plane(proj)) {
             (Ok(this), Ok(that)) => this.are_disjoint(&that),
@@ -817,6 +829,7 @@ impl PseudoBox {
     #[total]
     pub fn axis_map(&self) -> Option<[SignedAxis; 3]>
         ensures { result ≡ specs.axis_map self.now }
+        ensures different { specs.Regular self.now.basis → specs.IfSome specs.Different result }
     {
         if !self.basis.orthogonal {
             return None;
@@ -827,6 +840,9 @@ impl PseudoBox {
     #[total]
     pub fn alignment_with(&self, other: &Self) -> Option<[SignedAxis; 3]>
         ensures { result ≡ specs.alignment self.now other.now }
+        ensures different {
+            specs.Regular self.now.basis → specs.Regular other.now.basis → specs.IfSome specs.Different result
+        }
     {
         if !self.basis.orthogonal {
             return None;
@@ -877,7 +893,9 @@ impl PseudoBox {
     }
 
     // `Ok` exactly when `projected` gives a box: the corners are finite and not on two sides of the eye, the projected
-    // vectors are finite, there is a frame, and each interval has finite ends.
+    // vectors are finite, there is a frame, and each interval has finite ends. `corners` and `holds`: the box holds each
+    // projected corner, and for a rotation the points of the turned edges too. `cast`: the box is the smallest one of its
+    // basis that holds them, and its first axis runs along the longest projected edge, or its basis is `AXES`.
     #[total]
     pub fn project_to_plane(&self, proj: &Projection) -> Result<Self>
         ensures {
@@ -887,6 +905,9 @@ impl PseudoBox {
             ]
         }
         ensures valid { elim result [ | Ok b ↦ specs.ValidBox b | Err _ ↦ Unit ] }
+        ensures corners { elim result [ | Ok b ↦ specs.HoldsAll b (specs.shadows self.now proj.now) | Err _ ↦ Unit ] }
+        ensures holds { elim result [ | Ok b ↦ specs.HoldsAll b (specs.cast_points self.now proj.now b.basis) | Err _ ↦ Unit ] }
+        ensures cast { elim result [ | Ok b ↦ specs.CastBox self.now proj.now b | Err _ ↦ Unit ] }
     {
         const OP: &str = "pseudo_box::PseudoBox::project_to_plane";
         let proj_point = proj.point();
@@ -1047,6 +1068,7 @@ impl PseudoBox {
     pub fn circumscribing_extent(&self) -> Option<Extent3d>
         ensures { result ≡ specs.circumscribed self.now }
         ensures valid { specs.ValidBox self.now → specs.IfSome specs.Valid3 result }
+        ensures one_each { specs.Regular self.now.basis → specs.OneEach self.now result }
     {
         if let Some(map) = self.axis_map() {
             // basis `ii` runs along axis `m.axis`: its interval belongs there, negated when

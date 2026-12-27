@@ -1,0 +1,100 @@
+-- A loop `for ((c, a), b) in out.iter_mut().zip(..).zip(..)` that writes each item of `out` or returns early
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Both lists have the same length, and Q is true for each pair.
+unfoldable pub Pairs : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Pairs Q [] [] = Unit {0}
+Pairs Q (a ∷ xs) (b ∷ ys) = Q a b × Pairs Q xs ys
+Pairs Q [] (_ ∷ _) = ⊥
+Pairs Q (_ ∷ _) [] = ⊥
+
+-- R is true for each pair and its result.
+unfoldable pub Filled : {A B C : Type 0} → (A → B → C → Type 0) → List A → List B → List C → Type 0
+Filled R [] [] [] = Unit {0}
+Filled R (a ∷ xs) (b ∷ ys) (c ∷ zs) = R a b c × Filled R xs ys zs
+Filled R [] [] (_ ∷ _) = ⊥
+Filled R [] (_ ∷ _) _ = ⊥
+Filled R (_ ∷ _) [] _ = ⊥
+Filled R (_ ∷ _) (_ ∷ _) [] = ⊥
+
+-- S is true for one pair.
+unfoldable pub Has : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Has S (a ∷ xs) (b ∷ ys) = S a b ⊎ Has S xs ys
+Has S [] _ = ⊥
+Has S (_ ∷ _) [] = ⊥
+
+mod _ {A B C : Type 0} where
+  abbrev pub State : Type 0
+  State = Zipping (Zipping (Lending C) (List A)) (List B)
+
+  -- What is left to do gives what the loop does in all.
+  abbrev pub Goes : (Q : A → B → Type 0) (R : A → B → C → Type 0) (S : A → B → Type 0) → (first now : State) → Type 0
+  Goes Q R S first now =
+      Pairs Q now.left.right now.right
+        × (length now.left.left.rest.old ≡ length now.left.right)
+        × (Filled R now.left.right now.right now.left.left.rest.new → Filled R first.left.right first.right first.left.left.rest.new)
+        × (Has S now.left.right now.right → Has S first.left.right first.right)
+
+  abbrev pub Next {ℓ} : State → Option ((MutValue C × RefValue A) × RefValue B) → State → Type ℓ
+  Next = Zips {ℓ} (Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)
+
+  pub goes_first : (Q : A → B → Type 0) (R : A → B → C → Type 0) (S : A → B → Type 0) (first : State)
+      → Pairs Q first.left.right first.right → length first.left.left.rest.old ≡ length first.left.right → Goes Q R S first first
+  goes_first Q R S first pairs same = (pairs, same, (λ h. h), (λ h. h))
+
+  mod _ {ℓ} (Q : A → B → Type 0) (R : A → B → C → Type 0) (S : A → B → Type 0) (first now after : State)
+      (result : Option ((MutValue C × RefValue A) × RefValue B)) (goes : Goes Q R S first now) (step : Next {ℓ} now result after) where
+
+    pub pair_at : (item : (MutValue C × RefValue A) × RefValue B) → result ≡ some item → Q item.0.1.now item.1.now
+    unfolding Pairs
+    pair_at item is =
+        let ((m, r), s) = subst (λ x. Next now x after) is step in
+        (subst (λ xs. Pairs Q xs (item.1.now ∷ after.right)) r.lower (subst (λ ys. Pairs Q now.left.right ys) s.lower goes.0)).0
+
+    pub goes_on : (item : (MutValue C × RefValue A) × RefValue B) → result ≡ some item
+        → R item.0.1.now item.1.now item.0.0.new → Goes Q R S first after
+    unfolding Pairs Filled Has
+    goes_on item is writes =
+        let ((m, r), s) = subst (λ x. Next now x after) is step in
+        let (pairs, same, done, bad) = goes in
+        ( (subst (λ xs. Pairs Q xs (item.1.now ∷ after.right)) r.lower (subst (λ ys. Pairs Q now.left.right ys) s.lower pairs)).1
+        , omega only (same, ap length m.lower.0, ap length r.lower)
+        , (λ rest. done (subst (λ zs. Filled R now.left.right now.right zs) (sym m.lower.1)
+            (subst (λ ys. Filled R now.left.right ys (item.0.0.new ∷ after.left.left.rest.new)) (sym s.lower)
+              (subst (λ xs. Filled R xs (item.1.now ∷ after.right) (item.0.0.new ∷ after.left.left.rest.new)) (sym r.lower) (writes, rest)))))
+        , (λ rest. bad (subst (λ ys. Has S now.left.right ys) (sym s.lower)
+              (subst (λ xs. Has S xs (item.1.now ∷ after.right)) (sym r.lower) (inr rest)))) )
+
+    pub goes_wrong : (item : (MutValue C × RefValue A) × RefValue B) → result ≡ some item
+        → S item.0.1.now item.1.now → Has S first.left.right first.right
+    unfolding Has
+    goes_wrong item is wrong =
+        let ((m, r), s) = subst (λ x. Next now x after) is step in
+        goes.3 (subst (λ ys. Has S now.left.right ys) (sym s.lower)
+            (subst (λ xs. Has S xs (item.1.now ∷ after.right)) (sym r.lower) (inl wrong)))
+
+    empty : (xs : List A) (ys : List B) (zs : List C) → length xs ≡ 0 → zs ≡ [] → Pairs Q xs ys → Filled R xs ys zs
+    unfolding Pairs Filled
+    empty [] [] _ _ is _ = subst (λ zs. Filled R [] [] zs) (sym is) tt
+    empty [] (_ ∷ _) _ _ _ p = absurd p
+    empty (_ ∷ _) _ _ n _ _ = grind only (n)
+
+    lone : (xs : List A) (ys : List B) (a : A) (rest : List A) → xs ≡ a ∷ rest → ys ≡ [] → Pairs Q xs ys → ⊥
+    unfolding Pairs
+    lone xs ys a rest some_as no_bs p = subst (λ xs. Pairs Q xs []) some_as (subst (λ ys. Pairs Q xs ys) no_bs p)
+
+    pub goes_end : result ≡ none → Filled R first.left.right first.right first.left.left.rest.new
+    goes_end is = goes.2 (last (subst (λ x. Next now x after) is step))
+      where
+        last : Next {ℓ} now none after → Filled R now.left.right now.right now.left.left.rest.new
+        last (inl (inl (m, _), _)) =
+            empty now.left.right now.right now.left.left.rest.new (sym goes.1 ∙ ap length m.lower.0.0) m.lower.1.0 goes.0
+        last (inl (inr (_, m, r), _)) = absurd (omega only (goes.1, ap length m.lower.0, ap length r.lower.0))
+        last (inr (_, (_, r), s)) = absurd (lone now.left.right now.right _ _ r.lower s.lower.0 goes.0)
