@@ -18,6 +18,11 @@ The Rust text is that of SCX commit `3c5dafa1b9`, with one exception: `mass_clos
 `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`. `DIR` is an SCX checkout. The script does not read a
 `unit_pending.py`: it has no rules for these texts yet. So for the last four crates, only a review connects the Rust text to the proved text.
 
+The crate `mass_joins` is about SCX commit `2734e06d2c`, which is not in SCX `main` yet. It has copies of `joins` and `curve_joins` of `breaks.rs`,
+of `short_of` and `knot_inside` of `patch.rs`, of `KnotVector::span`, and of `within`, `middle`, `Engine::joins` and parts of `piece_ends`, `build`,
+`slivers` and `span` of `enclose.rs`. `specs/Runs.antt` has the theorem: no corner of a trim is inside a run of a cell. The comparison
+script is not in this repository, thus `compare.py` does not read this crate.
+
 ## Where the Rust code does not do what it promises
 
 [SCX issue 953](https://github.com/tangency-labs/scx/issues/953) describes ranges that do not hold the exact volume, with their causes and
