@@ -156,13 +156,100 @@ pub enum Lenient {
     Yes,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Triangulation {
     t: Cdt,
     lenient: Lenient,
 }
 
 impl Triangulation {
+    pub fn new(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Self, CdtError>
+        requires few { length points.now < 536870911 }
+        ensures built {
+            (out : types.Triangulation) → result ≡ Ok out → specs.Built points.now segments.now lenient out.t × (out.lenient ≡ lenient)
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Rejects points.now segments.now lenient budget.old.limit e }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        Self::build(points, segments, lenient, budget)
+    }
+
+    // The Rust function also has a `cache`. This is its text for `None`.
+    fn build(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Self, CdtError>
+        requires few { length points.now < 536870911 }
+        ensures built {
+            (out : types.Triangulation) → result ≡ Ok out → specs.Built points.now segments.now lenient out.t × (out.lenient ≡ lenient)
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Rejects points.now segments.now lenient budget.old.limit e }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        check_size(points.len())?;
+        if let Some(point) = (0..)
+            .zip(points)
+            .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
+        {
+            return Err(CdtError::NotFinite { point });
+        }
+        if let Some(segment) = segments
+            .iter()
+            .position(|s| s.iter().any(|&v| v as usize >= points.len()))
+        {
+            return Err(CdtError::NoSuchPoint { segment });
+        }
+        let mut t = Cdt::new(points)?;
+        let pts = t.p.get(3..).ok_or(CdtError::Lost)?;
+        let order = hilbert_order(pts);
+        for w in order.windows(2) {
+            if let [i, j] = *w
+                && pts.get(i as usize) == pts.get(j as usize)
+            {
+                return Err(CdtError::Duplicate {
+                    first: i.min(j),
+                    second: i.max(j),
+                });
+            }
+        }
+        t.check_enclosed()?;
+        let mut todo = Vec::new();
+        for &i in &order {
+            budget.charge(1)?;
+            t.insert(i, &mut todo, budget)?;
+        }
+        let mut rank = vec![0_u32; order.len()];
+        for (r, &i) in (0..).zip(&order) {
+            if let Some(slot) = rank.get_mut(i as usize) {
+                *slot = r;
+            }
+        }
+        let mut segs = Vec::with_capacity(segments.len());
+        for &[a, b] in segments {
+            let (Some(&ra), Some(&rb)) = (rank.get(a as usize), rank.get(b as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            if a != b {
+                segs.push([ra.min(rb), ra.max(rb)]);
+            }
+        }
+        segs.sort_unstable();
+        for [ra, rb] in segs {
+            let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            t.constrain(a, b, lenient, budget)?;
+        }
+        Ok(Self { t, lenient })
+    }
+
     #[must_use]
     #[total]
     pub fn len(&self) -> usize
@@ -249,7 +336,7 @@ fn check_size(total: usize) -> Result<(), CdtError>
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Cdt {
     p: Vec<Point2>,
     n: u32,
