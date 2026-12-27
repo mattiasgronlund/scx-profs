@@ -5,6 +5,7 @@ mod Walk {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.box_tree.crate.needs {𝓁} as needs
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.box_tree.specs.Queries use Answers, Offers, Passes, all, broken, met
+from Rattle.box_tree.crate.proofs.Walking use some_or_apart
 from Rattle.box_tree.specs.Tree use IsTree
 from Rattle.core.specs.Lemmas.Lists use moves_to
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
@@ -15,7 +16,7 @@ from RattleOwnership.References use RefValue
 from native.List use length
 from std.Bool use Bool, cond, false, true
 from std.List use List, Permᴰ, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌, ◌↔◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌, ◌↔◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 use std.List.Permᴰ as Permᴰ
@@ -24,14 +25,161 @@ use std.List.Permᴰ as Permᴰ
 abbrev Distinct : List ℕ → Type 0
 Distinct list = (i j x : ℕ) → HasAt list i x → HasAt list j x → i ≡ j
 
+abbrev swapped : ℕ → ℕ
+swapped zero = 1
+swapped (suc zero) = 0
+swapped (suc (suc i)) = suc (suc i)
+
+swapped_twice : (i : ℕ) → swapped (swapped i) ≡ i
+swapped_twice zero = refl
+swapped_twice (suc zero) = refl
+swapped_twice (suc (suc _)) = refl
+
+swaps : {a b c d : ℕ} (list : List ℕ) → a ≡ c → b ≡ d → (i x : ℕ) → HasAt (d ∷ c ∷ list) i x
+    → HasAt (a ∷ b ∷ list) (swapped i) x
+swaps _ down up zero x at = ap some up ∙ at
+swaps _ down up (suc zero) x at = ap some down ∙ at
+swaps _ down up (suc (suc i)) x at = at
+
+distinct_cons : (list : List ℕ) (y : ℕ) → Distinct list → ((j : ℕ) → HasAt list j y → ⊥) → Distinct (y ∷ list)
+distinct_cons _ _ _ _ zero zero _ _ _ = refl
+distinct_cons list y _ absent zero (suc j) x at_i at_j =
+    absurd (absent j (at_j ∙ sym at_i))
+distinct_cons list y _ absent (suc i) zero x at_i at_j =
+    absurd (absent i (at_i ∙ sym at_j))
+distinct_cons _ _ tails _ (suc i) (suc j) x at_i at_j = ap suc (tails i j x at_i at_j)
+
 still_distinct : {old new : List ℕ} → Permᴰ old new → Distinct old → Distinct new
 still_distinct Permᴰ.nil _ = λ i j x at_i _. absurd (grind only at_i)
-still_distinct {x ∷ old} {y ∷ new} (Permᴰ.cons same rest) once =
-    let tails = still_distinct rest (λ i j v at_i at_j. omega only (once (suc i) (suc j) v at_i at_j)) in
-    let absent : (j : ℕ) → HasAt new j y → ⊥ = λ j at_j.
-      let (k, at_k) = moves_to (Permᴰ.symm rest) j y at_j in
-      omega only (once 0 (suc k) x refl (at_k ∙ ap some (sym same))) in
-    λ i j v at_i at_j. distinct_cons new y tails absent i j v at_i at_j
-still_distinct {a ∷ b ∷ old} (Permᴰ.swap down up) once = λ i j v at_i at_j.
-    omega only (once (swapped i) (swapped j) v (swaps _ _ _ _ _ i v at_i) (swaps _ _ _ _ _ j v at_j))
+still_distinct {old = x ∷ old} {new = y ∷ new} (Permᴰ.cons same rest) once =
+    distinct_cons new y (still_distinct rest (λ i j v at_i at_j. omega only (once (suc i) (suc j) v at_i at_j)))
+      λ j at_j.
+        let (k, at_k) = moves_to (Permᴰ.symm rest) j y at_j in
+        omega only (once 0 (suc k) x refl (at_k ∙ ap some (sym same)))
+still_distinct {old = a ∷ b ∷ old} (Permᴰ.swap down up) once = λ i j v at_i at_j.
+    sym (swapped_twice i)
+    ∙ ap swapped (once (swapped i) (swapped j) v (swaps old down up i v at_i) (swaps old down up j v at_j))
+    ∙ swapped_twice j
 still_distinct (Permᴰ.trans one two) once = still_distinct two (still_distinct one once)
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (q : B) (tol : Float) where
+  -- The indices of the items that are met.
+  abbrev ids : List ℕ → List B → List ℕ
+  ids order boxes = map (λ x. x.0) (met apart order boxes q tol)
+
+  ids_first : (i : ℕ) (order : List ℕ) (b : B) (boxes : List B)
+      → ((j x : ℕ) → HasAt (ids order boxes) j x
+        → (p : ℕ) × (b : B) × HasAt order p x × HasAt boxes p b × (apart b q tol ≡ false))
+      → (is : Bool) → apart b q tol ≡ is → (j x : ℕ) → HasAt (ids (i ∷ order) (b ∷ boxes)) j x
+      → (p : ℕ) × (a : B) × HasAt (i ∷ order) p x × HasAt (b ∷ boxes) p a × (apart a q tol ≡ false)
+  ids_first i order b boxes later true is j x at =
+      let (p, a, at_x, at_a, meets) = later j x (grind only (at, is)) in (suc p, a, at_x, at_a, meets)
+  ids_first i order b boxes later false is zero x at = (0, b, grind only (at, is), refl, is)
+  ids_first i order b boxes later false is (suc j) x at =
+      let (p, a, at_x, at_a, meets) = later j x (grind only (at, is)) in (suc p, a, at_x, at_a, meets)
+
+  ids_later : (i : ℕ) (order : List ℕ) (a : B) (boxes : List B) (is : Bool) → apart a q tol ≡ is
+      → (j x : ℕ) → HasAt (ids order boxes) j x → (k : ℕ) × HasAt (ids (i ∷ order) (a ∷ boxes)) k x
+  ids_later i order a boxes true is j x at = (j, grind only (at, is))
+  ids_later i order a boxes false is j x at = (suc j, grind only (at, is))
+
+  ids_from : (order : List ℕ) (boxes : List B) (j x : ℕ) → HasAt (ids order boxes) j x
+      → (p : ℕ) × (b : B) × HasAt order p x × HasAt boxes p b × (apart b q tol ≡ false)
+  ids_from [] _ _ _ at = absurd (grind only at)
+  ids_from (_ ∷ _) [] _ _ at = absurd (grind only at)
+  ids_from (i ∷ order) (b ∷ boxes) j x at = ids_first i order b boxes (ids_from order boxes) (apart b q tol) refl j x at
+
+  ids_to : (order : List ℕ) (boxes : List B) (p x : ℕ) (b : B) → HasAt order p x → HasAt boxes p b
+      → apart b q tol ≡ false → (j : ℕ) × HasAt (ids order boxes) j x
+  ids_to [] _ _ _ _ at _ _ = absurd (grind only at)
+  ids_to (_ ∷ _) [] _ _ _ _ at _ = absurd (grind only at)
+  ids_to (i ∷ order) (a ∷ boxes) zero x b at_x at_b meets = (0, grind only (at_x, at_b, meets))
+  ids_to (i ∷ order) (a ∷ boxes) (suc p) x b at_x at_b meets =
+      let (j, at_j) = ids_to order boxes p x b at_x at_b meets in
+      ids_later i order a boxes (apart a q tol) refl j x at_j
+
+  ids_distinct : (order : List ℕ) (boxes : List B) → Distinct order → Distinct (ids order boxes)
+  ids_distinct [] _ _ = λ i j x at_i _. absurd (grind only at_i)
+  ids_distinct (_ ∷ _) [] _ = λ i j x at_i _. absurd (grind only at_i)
+  ids_distinct (i ∷ order) (b ∷ boxes) once =
+      let tails = ids_distinct order boxes (λ i j v at_i at_j. omega only (once (suc i) (suc j) v at_i at_j)) in
+      elim (some_or_apart (apart b q tol)) [
+        | inl away ↦
+            let is : ids (i ∷ order) (b ∷ boxes) ≡ ids order boxes = grind only (away) in subst Distinct (sym is) tails
+        | inr meets ↦
+            let is : ids (i ∷ order) (b ∷ boxes) ≡ i ∷ ids order boxes = grind only (meets) in
+            subst Distinct (sym is) (distinct_cons (ids order boxes) i tails λ j at_j.
+              let (p, _, at_p, _, _) = ids_from order boxes j i at_j in omega only (once 0 (suc p) i refl at_p))
+      ]
+
+never_breaks : {F A : Type 0} {post : F → A → ops-flow-ControlFlow Unit Unit → F → Type 𝓁} {f g : F} {xs : List A}
+    {result : ops-flow-ControlFlow Unit Unit}
+    → Offers post f xs result g
+    → ((f : F) (x : A) (stop : Unit) (g : F) → post f x (ops-flow-ControlFlow.Break stop) g → ⊥)
+    → Passes post f xs g
+never_breaks (all passes _) _ = passes
+never_breaks (broken _ _ x h stop _ _ breaks _) never = absurd (never h x stop _ breaks)
+
+-- Each call adds one index to `see f`.
+pushes : {F A : Type 0} {post : F → A → ops-flow-ControlFlow Unit Unit → F → Type 𝓁} (see : F → List ℕ) (id : A → ℕ)
+    (xs : List A) (f g : F) → Passes post f xs g
+    → ((f g : F) (x : A) (result : _) → post f x result g → see g ≡ see f ++ [ id x ])
+    → see g ≡ see f ++ map id xs
+pushes see id [] f g passes _ = ap see passes.lower ∙ sym (append-nil _)
+pushes see id (x ∷ xs) f g (h, first, rest) each =
+    pushes see id xs h g rest each ∙ ap (λ it. it ++ map id xs) (each f h x _ first)
+    ∙ append_assoc (see f) [ id x ] (map id xs)
+
+stays : {F A C : Type 0} {post : F → A → ops-flow-ControlFlow Unit Unit → F → Type 𝓁} (see : F → C)
+    (xs : List A) (f g : F) → Passes post f xs g
+    → ((f g : F) (x : A) (result : _) → post f x result g → see g ≡ see f) → see g ≡ see f
+stays see [] f g passes _ = ap see passes.lower
+stays see (x ∷ xs) f g (h, first, rest) each = stays see xs h g rest each ∙ each f h x _ first
+
+filled : {F A C : Type 0} {post : F → A → ops-flow-ControlFlow Unit Unit → F → Type 𝓁} {f g : F} {xs : List A}
+    {result : ops-flow-ControlFlow Unit Unit} (see : F → List ℕ) (keeps : F → C) (id : A → ℕ)
+    → Offers post f xs result g
+    → ((f g : F) (x : A) (result : _) → post f x result g
+      → (result ≡ ops-flow-ControlFlow.Continue tt) × (see g ≡ see f ++ [ id x ]) × (keeps g ≡ keeps f))
+    → (see g ≡ see f ++ map id xs) × (keeps g ≡ keeps f)
+filled {post = post} {f = f} {g = g} {xs = xs} see keeps id offers each =
+    let passes = never_breaks offers (λ f x stop g called. grind only ((each f g x _ called).0)) in
+    ( pushes {post = post} see id xs f g passes (λ f g x result called. (each f g x result called).1)
+    , stays {post = post} keeps xs f g passes (λ f g x result called. (each f g x result called).2) )
+
+pub impl-BoxTree-B-walk-returns-in-Continue : needs.impl-BoxTree-B-walk-returns-in-Continue-goal
+impl-BoxTree-B-walk-returns-in-Continue generics known = λ items tree.
+    let self = known.args.self.now in
+    let apart = generics.B-Bounds.apart in
+    let q = known.args.q.now in
+    let tol = known.args.tol in
+    let (after, dropped, offers) = known.descend.ensures.value in
+    let list = met apart self.order self.boxes q tol in
+    let wanted = ids apart q tol self.order self.boxes in
+    let (old_end, new_end) = filled (λ f. f.found.old) (λ f. f.found.new) (λ x. x.0) offers (λ f g x result called. called.lower) in
+    let found : known.borrow-descend.new ≡ wanted =
+      sym new_end ∙ dropped.lower ∙ old_end ∙ ap (λ it. it ++ wanted) known.clear.ensures.empties in
+    let before : known.deref_mut.result.old ≡ wanted = grind only (known.deref_mut.ensures.before, found) in
+    let now : known.args.space.new.found ≡ known.deref_mut.result.new =
+      grind only (known.deref_mut.ensures.after, known.end-space) in
+    let moves : Permᴰ wanted known.deref_mut.result.new =
+      subst (λ it. Permᴰ it known.deref_mut.result.new) before known.sort_unstable.ensures.moves in
+    let once : Distinct known.deref_mut.result.new =
+      still_distinct moves (ids_distinct apart q tol self.order self.boxes (λ i j x at_i at_j. tree.shuffles.once i j x at_i at_j)) in
+    subst (Answers apart items q tol) (sym now) (record {
+      ascending = λ i j x y less at_i at_j.
+        let most = known.sort_unstable.ensures.sorts i j x y less at_i at_j in
+        let differ : x ≢ y = λ e. omega only (less, once i j y (at_i ∙ ap some e) at_j) in
+        grind only (most, differ);
+      exact = λ x.
+        ( (λ (i, at_i).
+            let (j, at_j) = moves_to (Permᴰ.symm moves) i x at_i in
+            let (p, b, at_x, at_b, meets) = ids_from apart q tol self.order self.boxes j x at_j in
+            (b, tree.held p x b at_x at_b, meets))
+        , (λ (b, at_b, meets).
+            let (p, at_p) = tree.shuffles.each x (at_bound items x at_b) in
+            let (c, at_c) = has_some self.boxes p (omega only (tree.lengths, at_bound self.order p at_p)) in
+            let same : c ≡ b = grind only (tree.held p x c at_p at_c, at_b) in
+            let (j, at_j) = ids_to apart q tol self.order self.boxes p x c at_p at_c (ap (λ it. apart it q tol) same ∙ meets) in
+            moves_to moves j x at_j) );
+    })
