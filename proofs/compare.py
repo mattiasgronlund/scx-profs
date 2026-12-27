@@ -300,6 +300,13 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     operand: a name or an expression in `(` and `)`, with its calls and fields. `None => None` shows that `E` is an `Option`, and this is the text of its `and_then`.
 135. `if c { if let P = E { B } }` is `if c && let P = E { B }`, where no `if` has an `else`. `c` only has names, fields, integers, comparisons and `&&`: thus it makes no
     value that a `drop` could see, and `c && let ..` has the same parts.
+136. `capacities` in `units.py` names a trait `C` of Rattle for a Rust `struct S<const L: usize>` that only its crate can use: `trait C<const L: usize>` and each
+    `impl C<7> for ()` have only `ghost` items. `where (): C<L>` on an `impl` for `S<L>` then has no effect on a value: it limits the proof to the
+    numbers that have an `impl`. The program reads each file of the crate, finds each number that Rust can give to `L`, and refuses a number without an `impl`. A
+    function, a type or an `impl` that gives its own `const` parameter to `S` gets the same check, and its head can use that parameter only
+    for this: then no array and no other type can give a number to `L`. `Not proved` names the numbers.
+137. For a constant `S::N` of `consts`, Rattle can have `const fn N() -> T { E }` in the `impl` in place of `const N: T = E;`, and `Self::N()` in place of
+    `Self::N`. The function is `#[total]`, has no parameter, and `E` is one expression, so each call gives the value of the constant.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -5273,6 +5280,9 @@ def gaps(unit):
             names = sorted(a - b - ({"Default"} if (file, n) in unit.defaulted else set()))
             if names:
                 out.append(f"of `{kind} {n}` in `{f}.rs`, what Rust derives: {', '.join(f'`{x}`' for x in names)}")
+    for (file, trait), (_, struct) in unit.capacities.items():  # rule 136
+        numbers = without_capacity(unit, file, trait, struct)[1]
+        out.append(f"`{struct}<L>` of `{unit.name}` for another `L` than {' and '.join(map(str, numbers))}. Rust uses no other number")
     least = [n for (r, n) in unit.functions if takes_least(one(unit, r, "fn", n).ts)]
     if least:
         out.append(f"of `{unit.name}`, the sign of the zero that `min` or `max` gives for `0.0` and `-0.0`: {', '.join(f'`{n}`' for n in least)}")
@@ -5451,10 +5461,295 @@ def lift(unit, file, outer, name, head):
     return text[: at[lo][0]] + made + text[last : at[hi - 1][1]] + f"\n{head} {body_text}\n" + text[at[hi - 1][1] :]
 
 
+def cut_out(text, at, spans):
+    """`text` without the tokens of each span `(i, j)`. `at` has the place of each token."""
+    out, last = "", 0
+    for i, j in sorted(spans):
+        out, last = out + text[last : at[i][0]] + " ", at[j - 1][1]
+    return out + text[last:]
+
+
+def without_capacity(unit, file, trait, struct):  # rule 136
+    """The Rattle text without `trait`, its `impl`s and its bounds, and the numbers that have an `impl`."""
+    text = unit.text[file]
+    ts, at = lex(text, True)
+    ts, spans, numbers = list(ts), [], []
+
+    def need(fine, why):
+        if not fine:
+            raise Differs(f"`trait {trait}` of `capacities` {why}")
+
+    for i, t in enumerate(ts):
+        if t != word(trait):
+            continue
+        if ts_at(ts, i - 1) in (word("trait"), word("impl")):
+            is_trait, first = ts[i - 1] == word("trait"), i - 1
+            n = ts_at(ts, i + 3 if is_trait else i + 2)
+            need(n and n[0] == ("id" if is_trait else "i"), "has a form that no rule covers")
+            head = toks(f"trait {trait}<const {n[1]}: usize> {{" if is_trait else f"impl {trait}<{n[1]}> for () {{")
+            need(ts[first : first + len(head)] == head, "has a form that no rule covers")
+            first -= ts_at(ts, first - 1) == word("pub")
+            need(ts_at(ts, first - 1) in (None, P["}"], P[";"]), "has an attribute or another word before it")
+            k = i - 2 + len(head)
+            j = end(ts, k)
+            k += 1
+            while k < j - 1:
+                need(ts[k] == word("ghost"), "has an item that is not `ghost`")
+                k = ghost(ts, k)[0]
+            spans.append((first, j))
+            numbers += [] if is_trait else [n[1]]
+            continue
+        first = i - 3
+        need(first > 0 and ts[first:i] == toks("():") and ts_at(ts, i + 1) == ("p", "<") and ts_at(ts, i + 3) == ("p", ">"), "has another use")
+        n, j = ts[i + 2], i + 4
+        k = next((k for k in range(first - 1, -1, -1) if ts[k] in (P[";"], P["{"], P["}"])), -1) + 1
+        need(ts[k] == word("impl") and word("where") in ts[k:first], "has a bound that is not on an `impl`")
+        w = ts.index(word("where"), k)
+        need(starts(ts[k:w], w - k - 4, f"{struct}<{n[1]}>") and any(starts(ts, m, f"const {n[1]}: usize") for m in range(k, w)), f"has a bound on an `impl` that is not for `{struct}<{n[1]}>`")
+        need(ts_at(ts, first - 1) in (word("where"), P[","]) and ts_at(ts, j) in (P[","], P["{"]), "has a bound that is not alone")
+        j += ts[j] == P[","]
+        spans.append((first - (first - 1 == w and ts_at(ts, j) == P["{"]), j))
+    need(numbers and len(set(numbers)) == len(numbers), "has no `impl`, or one two times")
+    return cut_out(text, at, spans), sorted(numbers)
+
+
+def crate_of(unit, file):  # rule 136
+    """The text of each file of the crate of the Rust file `file`. An example has only its own files."""
+    path = unit.rust[file]
+    if path not in LOADED:
+        return {p: unit.text[f] for f, p in unit.rust.items()}
+    folder = TREE["root"] / path.split("/src/")[0]
+    if not (folder / "Cargo.toml").is_file():
+        raise Differs(f"`capacities` needs each file of the crate `{folder.name}`: use `--scx`")
+    return {str(p.relative_to(TREE["root"])): p.read_text() for p in sorted((folder / "src").rglob("*.rs"))}
+
+
+def whole_number(ts, constants, functions, values=None):  # rule 136
+    """The value of a Rust constant expression of `usize` with `+`, `-`, `*`, `/`, constants, and calls of functions that are such an expression."""
+    values, i = values or {}, 0
+
+    def one_():
+        nonlocal i
+        t, i = ts_at(ts, i), i + 1
+        if t == P["("]:
+            x = sum_()
+            i += 1
+            if ts_at(ts, i - 1) != P[")"]:
+                raise Differs("a constant is not understood")
+            return x
+        if t and t[0] == "i":
+            return t[1]
+        if t in values:
+            return values[t]
+        if t in functions and ts_at(ts, i) == P["("]:
+            j = end(ts, i)
+            (param, body), given, i = functions[t], ts[i + 1 : j - 1], j
+            return whole_number(body, constants, functions, {param: whole_number(given, constants, functions, values)})
+        if t in constants and ts_at(ts, i) not in (P["("], P["::"]):
+            return whole_number(constants[t], constants, functions)
+        raise Differs(f"a constant is not understood: {show(ts)}")
+
+    def part(next_, signs):
+        nonlocal i
+        x = next_()
+        while (sign := ts_at(ts, i)) in signs:
+            i += 1
+            y = next_()
+            if sign == ("p", "/") and y == 0 or sign == ("p", "-") and y > x:
+                raise Differs(f"a constant has no value: {show(ts)}")
+            x = {"+": x + y, "-": x - y, "*": x * y, "/": x // (y or 1)}[sign[1]]
+        return x
+
+    def product():
+        return part(one_, (("p", "*"), ("p", "/")))
+
+    def sum_():
+        return part(product, (("p", "+"), ("p", "-")))
+
+    x = sum_()
+    if i != len(ts) or x >= 2**64:
+        raise Differs(f"a constant is not understood: {show(ts)}")
+    return x
+
+
+def numbers_of(texts, home, struct):  # rule 136
+    """Each number that the crate `texts` can give to the `const` parameter of `struct`, which is in the file `home`, with a file that gives it."""
+    files = {p: without_tests(list(lex(x, True)[0])) for p, x in texts.items()}
+    own, found = files[home], {}
+
+    def need(fine, why, p=home):
+        if not fine:
+            raise Differs(f"the numbers of `{struct}` are not known: {why} ({p.split('/')[-1]})")
+
+    def closed(ts, i):
+        """The tokens in the `<` and `>` at `i`, and the place after them. A `>>` can also close the type around it."""
+        inside, depth, k = [], 1, i + 1
+        while depth > 0 and k < len(ts):
+            j = end(ts, k) if ts[k] in CLOSE else k + 1
+            for t in [("p", ">")] * 2 if ts[k] == ("p", ">>") else ts[k:j]:
+                depth += 0 if j > k + 1 else ANGLES.get(t, 0)
+                inside += [t] if depth > 0 else []
+            k = j
+        return inside, k
+
+    def parts(ts, i):
+        """The generic parameters or arguments in the `<` and `>` at `i`, without lifetimes."""
+        return [x for x in type_split(closed(ts, i)[0], P[","]) if x and not str(x[0][1]).startswith("'")]
+
+    declared = []  # The file, the span, the end of the head, the name, the `const` parameters, and whether it is `pub`.
+    for p, ts in files.items():
+        for i, t in enumerate(ts):
+            named = t in map(word, ("fn", "struct", "enum", "union", "type", "trait"))
+            k = i + 1 + named
+            if not named and t != word("impl") or ts_at(ts, k) != ("p", "<") or named and ts[i + 1][0] != "id":
+                continue
+            of = [(n, x[1], x) for n, x in enumerate(parts(ts, k)) if x[0] == word("const")]
+            stop = find(ts, (P[";"], P["{"]), closed(ts, k)[1])
+            last = end(ts, stop) if ts[stop] == P["{"] else stop + 1
+            head = last if t in map(word, ("struct", "enum", "union", "type", "trait")) else stop
+            before = i - 1
+            while ts_at(ts, before) in map(word, ("const", "unsafe", "async")):
+                before -= 1
+            if of:
+                declared.append((p, i, last, closed(ts, k)[1], head, ts[i + 1] if named else None, of, named and ts_at(ts, before) == word("pub")))
+    roots = [x for x in declared if x[5] == word(struct) and x[0] == home]
+    need(len(roots) == 1 and len(roots[0][6]) == 1 and own[roots[0][1]] == word("struct"), "it has no `struct` with one `const` parameter")
+    _, i, last, after, _, name, of, public = roots[0]
+    need(not public and word("pub") not in own[after:last] and own[after] == P["{"], "it is `pub`, or it has a field that is `pub`, or it has no fields")
+    given = {name: of[0]}  # Each item that gives its parameter to `struct`, with that parameter.
+    seen, changed = {(*roots[0][:2], of[0][1])}, True
+
+    def uses(p, i, stop):
+        """The place of each name of `given` in the span, and the argument that it gives, or None."""
+        ts = files[p]
+        for k in range(i, stop):
+            if ts[k] in given and ts_at(ts, k - 1) not in map(word, ("fn", "struct", "enum", "union", "type", "trait")):
+                j = k + 1 + (ts_at(ts, k + 1) == P["::"])
+                takes = ts_at(ts, j) == ("p", "<") and (ts[j - 1] == P["::"] or ts[k][1][0].isupper())  # `f < x` compares.
+                n, args = given[ts[k]][0], parts(ts, j) if takes else []
+                yield k, args[n] if n < len(args) else None
+
+    while changed:  # Each item with a `const` parameter that is an argument of an item of `given`.
+        changed = False
+        for p, i, last, _, _, name, of, _ in declared:
+            for n, x, whole in of:
+                if (p, i, x) in seen or not any(a == [x] for _, a in uses(p, i, last)):
+                    continue
+                need(name is None or name not in given or given[name][:2] == (n, x), f"two items have the name `{show([name or x])}`", p)
+                need(name is None or name[1][0].isupper() == (files[p][i] != word("fn")), f"`{show([name or x])}` is not a usual name", p)
+                seen.add((p, i, x))
+                if name:
+                    given.setdefault(name, (n, x, whole))
+                changed = True
+    for p, i, last, after, head, name, of, public in declared:
+        ts = files[p]
+        for n, x, whole in of:
+            if (p, i, x) not in seen or (p, i) == roots[0][:2]:
+                need(name not in given or any((p, i, y) in seen for _, y, _ in of), f"two items have the name `{show([name or x])}`", p)
+                continue
+            places = sum(ts[k] == x for k in range(after, head))
+            need(places == sum(a == [x] for _, a in uses(p, after, head)), f"the head of `{show(ts[i : i + 2])}` has another use of `{x[1]}`", p)
+            need(not public, f"`{show(ts[i : i + 2])}` is `pub`", p)
+            need(name is None or given[name] == (n, x, whole), f"two items have the name `{show([name or x])}`", p)
+            k = head + 1  # What an `impl` has is not a part of its head: `Ser::from([x; 7])` could give a number.
+            while name is None and k < last - 1:
+                if ts[k] == word("fn"):
+                    stop = find(ts, (P[";"], P["{"]), k)
+                    need(sum(t == x for t in ts[k:stop]) == sum(a == [x] for _, a in uses(p, k, stop)), f"the head of `{show(ts[k : k + 2])}` has another use of `{x[1]}`", p)
+                    k = stop
+                elif ts[k] in map(word, ("const", "type")) and ts[k + 1] != word("fn"):
+                    stop = find(ts, (P[";"],), k)
+                    if x in ts[k : ts.index(P["="], k, stop) if ts[k] == word("const") else stop]:  # The type: only it can give a number to `x`.
+                        other = [q for q, y in files.items() for m, t in enumerate(y) if t == ts[k + 1] and (q, m) != (p, k + 1) and y[m - 2 : m] != toks("Self::")]
+                        need(not other, f"`{ts[k + 1][1]}` has a use that is not `Self::{ts[k + 1][1]}`", p)
+                    k = stop
+                k = end(ts, k) if ts[k] in CLOSE else k + 1
+
+    def value(p, x, k):
+        """The number of the argument `x` at the place `k`. None: a parameter of an item in `declared`, or `_`."""
+        if x[0][0] == "i":
+            return x[0][1]
+        need(len(x) == 1 and x[0][0] == "id", f"the argument `{show(x)}` has a form that no rule covers", p)
+        if x == [word("_")] or any(q == p and i <= k < last and any(x == [y] for _, y, _ in of) for q, i, last, _, _, _, of, _ in declared):
+            return None
+        ts = files[p]
+        if p != home:
+            taken = [ts[i : find(ts, (P[";"],), i)] for i in range(len(ts)) if starts(ts, i, f"use crate::{module(home).split('::')[-1]}::")]
+            need(any(x[0] in u and word("as") not in u for u in taken), f"`{x[0][1]}` is not a constant of the file of `{struct}`", p)
+            need(not any(starts(ts, i, f"const {x[0][1]}:") for i in range(len(ts))), f"two constants have the name `{x[0][1]}`", p)
+        return whole_number(x, constants, functions)
+
+    constants, functions = {}, {}
+    for i in range(len(own)):
+        if own[i] == word("const") and starts(own, i + 2, ": usize =") and ts_at(own, i - 1) not in (("p", "<"), P[","]):
+            need(own[i + 1] not in constants, f"two constants have the name `{own[i + 1][1]}`")
+            constants[own[i + 1]] = own[i + 5 : find(own, (P[";"],), i)]
+        if starts(own, i, "const fn") and starts(own, i + 5, ": usize) -> usize {"):
+            functions[own[i + 2]] = (own[i + 4], own[i + 11 : end(own, i + 10) - 1])
+    macros = {ts[i + 2] for ts in files.values() for i in range(len(ts)) if starts(ts, i, "macro_rules!")}
+    for p, ts in files.items():
+        for i, t in enumerate(ts):
+            if t in macros and ts_at(ts, i + 1) == ("p", "!") or starts(ts, i, "macro_rules!"):
+                k = i + 2 + (t not in macros)
+                need(not any(x in given for x in ts[k : end(ts, k)]), "a macro has it", p)
+        for k, x in uses(p, 0, len(ts)):
+            need(ts_at(ts, k + 1) != word("as"), f"`{ts[k][1]}` gets another name", p)
+            need(p != home or any(q == p and i <= k < head for q, i, _, _, head, _, _, _ in declared), "its file has a use that is not in the head of an item", p)
+            n = x if x is not None else (toks(show(d)) if (d := given[ts[k]][2][5:]) else None)
+            if n is not None and (v := value(p if x is not None else home, n, k if x is not None else -1)) is not None:
+                found.setdefault(v, p)
+    return found
+
+
+def capacities(unit):  # rule 136
+    """The unit without the traits of `capacities`. Each number that Rust gives to the parameter must have an `impl`."""
+    for (file, trait), (rust_file, struct) in unit.capacities.items():
+        text, numbers = without_capacity(unit, file, trait, struct)
+        for n, p in numbers_of(crate_of(unit, rust_file), unit.rust[rust_file], struct).items():
+            if n not in numbers:
+                raise Differs(f"`{p}` uses `{struct}<{n}>`, and Rattle has no `impl {trait}<{n}> for ()`")
+        unit = unit.changed(file, text)
+    return dataclasses.replace(unit, capacities={})
+
+
+def without_calls(unit):  # rule 137
+    """The unit, where each `const fn N() -> T { E }` in an `impl` of Rattle is `const N: T = E;` if `consts` has `S::N`."""
+    for file, name in [x for x in unit.consts if "::" in x[1]] if unit.generic else ():
+        text = unit.text[file]
+        made = [x for x in items(text, True, True) if (x.kind, x.name) == ("fn", name)]
+        if not made:
+            continue
+        (ts, at), (owner, last) = lex(text, True), name.split("::")
+        ts, item, (i, j) = list(ts), made[0], made[0].span
+        g = Generic(item, True)
+        fine = len(made) == 1 and item.total and not item.odd and starts(ts, i, f"const fn {last}() ->") and not g.where and g.body
+        fine = fine and len(split(g.body, P[";"])) == 1 and not {word("return"), word("let")} & {*g.body}
+        k = next(k for k in range(i + 6, j) if ts[k] == P["{"] or ts[k] in CONTRACT)
+        b = j - 1 - len(g.body) - 1
+        if not fine or ts[b] != P["{"] or end(ts, b) != j:
+            raise Differs(f"`const fn {name}` cannot be a constant: it must be `#[total]`, without a parameter, and with one expression")
+        first = i - (ts[i - 1] == word("pub"))
+        if ts[first - 4 : first] != toks("#[total]"):
+            raise Differs(f"`const fn {name}` has a form that no rule covers")
+        new = f"const {last}: {text[at[i + 6][0] : at[k - 1][1]]} = {text[at[b + 1][0] : at[j - 2][1]]};"
+        cut = [(at[first - 4][0], at[j - 1][1], new)]
+        for n, t in enumerate(ts):
+            if t != word(last) or i <= n < j:
+                continue
+            if ts[n - 1] != P["::"] or ts[n - 2] not in (word("Self"), word(owner)) or ts[n + 1 : n + 3] != toks("()"):
+                raise Differs(f"`const fn {name}` has a use that is not `Self::{last}()`")
+            cut.append((at[n + 1][0], at[n + 2][1], ""))
+        made, start = "", 0
+        for a, z, x in sorted(cut):
+            made, start = made + text[start:a] + x, z
+        unit = unit.changed(file, made + text[start:])
+    return unit
+
+
 def compare(unit):
     """Raises [`Differs`] with all differences; else gives the constants that the functions use."""
     errors, used = [], set()
-    unit = lifted(unit)
+    unit = without_calls(capacities(lifted(unit)))
 
     def check(what, f):
         try:
@@ -8406,6 +8701,110 @@ SPELT_WRONG = (
     (57, "lib", ", 2)", ", 2.0)", "the bodies"),
 )
 
+
+SIZED_RUST = """
+const TOP_: usize = 3;
+pub(crate) const LONG: usize = len(TOP_);
+pub(crate) const SHORT: usize = len(1);
+pub(crate) const fn len(n: usize) -> usize { (n + 1) * (n + 2) / 2 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Row<const L: usize = LONG> { n: usize, c: [f64; L] }
+impl<const L: usize> Row<L> {
+    pub(crate) const TOP: usize = L - 1;
+    const ZEROS: [usize; L] = [0; L];
+    pub(crate) fn of(x: f64) -> Self { Self { n: Self::TOP, c: [x; L] } }
+    pub(crate) fn first(&self) -> usize { let z = &Self::ZEROS; z[0] + self.n }
+}
+"""
+SIZED_USER = """
+use crate::sized::{LONG, Row, SHORT};
+type Pair<const L: usize = LONG> = (Row<L>, Row<L>);
+struct Held<const L: usize> { row: Row<L> }
+fn kept(p: &Pair) -> usize { p.1.first() }
+fn both<const D: usize, const L: usize>(p: &Pair<L>, x: [f64; D]) -> usize { p.0.first() + D }
+pub fn used(x: f64) -> usize { let held = Held { row: Row::<SHORT>::of(x) }; both::<2, LONG>(&(Row::of(x), Row::of(x)), [x; 2]) + held.row.first() }
+"""
+SIZED_RATTLE = """
+const TOP_: usize = 3;
+pub const LONG: usize = len(TOP_);
+pub const SHORT: usize = len(1);
+#[total]
+pub const fn len(n: usize) -> usize { (n + 1) * (n + 2) / 2 }
+pub trait Capacity<const L: usize> { ghost few: { 1 ≤ L }; }
+impl Capacity<10> for () { ghost few = { specs.few_long }; }
+impl Capacity<3> for () { ghost few = { specs.few_short }; }
+#[derive(Clone, Copy)]
+pub struct Row<const L: usize = LONG> { n: usize, c: [Real; L] }
+impl<const L: usize> Row<L>
+where
+    (): Capacity<L>,
+{
+    #[total]
+    pub const fn TOP() -> usize ensures { result ≡ L - 1 } { L - 1 }
+    #[total]
+    const fn ZEROS() -> [usize; L] { [0; L] }
+    #[total]
+    pub fn of(x: Real) -> Self { Self { n: Self::TOP(), c: [x; L] } }
+    #[total]
+    pub fn first(&self) -> usize { let z = &Self::ZEROS(); z[0] + self.n }
+}
+"""
+SIZED = Unit(
+    name="sized",
+    generic=True,
+    rust={"sized": "crates/scx-num/src/sized.rs", "user": "crates/scx-num/src/user.rs"},
+    rattle={"lib": "proofs/sized/src/lib.rt"},
+    functions={("lib", n): "sized" for n in ("len", "Row::of", "Row::first")},
+    imports={},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>; impl<const L: usize> Row<L> {}"},
+    structs={("lib", "Row"): "sized"},
+    consts={("lib", n): "sized" for n in ("TOP_", "LONG", "SHORT", "Row::TOP", "Row::ZEROS")},
+    capacities={("lib", "Capacity"): ("sized", "Row")},
+    text={"sized": SIZED_RUST, "user": SIZED_USER, "lib": "use core::num::MaybeNan;\ntype Real = MaybeNan<f64>;" + SIZED_RATTLE},
+)
+SIZED_FINE = (
+    (136, "user", ("Row::<SHORT>::of", "Row::<3>::of")),  # The same number.
+    (136, "user", ("[x; 2]) + held", "[x; 2]) + usize::from(LONG < SHORT) + held")),
+    (136, "lib", ("where\n    (): Capacity<L>,\n", "where (): Capacity<L>\n")),
+    (136, "lib", ("impl Capacity<3> for ()", "impl Capacity<7> for () { ghost few = { specs.few_7 }; }\nimpl Capacity<3> for ()")),
+    (137, "lib", ("pub const fn TOP() -> usize ensures { result ≡ L - 1 } { L - 1 }", "pub const fn TOP() -> usize { L - 1 }")),
+)
+SIZED_WRONG = (
+    (136, "lib", "impl Capacity<3> for () { ghost few = { specs.few_short }; }", "", "Rattle has no `impl Capacity<3>"),
+    (136, "user", "Row::<SHORT>::of", "Row::<7>::of", "Rattle has no `impl Capacity<7>"),
+    (136, "user", "Row::<SHORT>::of", "Row::<{ SHORT + 1 }>::of", "has a form that no rule covers"),
+    (136, "user", "both::<2, LONG>", "both::<2, 4>", "Rattle has no `impl Capacity<4>"),
+    (136, "user", "Pair<const L: usize = LONG>", "Pair<const L: usize = 5>", "Rattle has no `impl Capacity<5>"),
+    (136, "user", "x: [f64; D]", "x: [f64; L]", "has another use of `L`"),  # An array gives the number.
+    (136, "user", "{ row: Row<L> }", "{ row: Row<L>, x: [f64; L] }", "has another use of `L`"),
+    (136, "user", "fn both<", "pub fn both<", "is `pub`"),
+    (136, "user", "LONG, Row, SHORT}", "LONG, Row as Line, SHORT}", "gets another name"),
+    (136, "user", "LONG, Row, SHORT};", "LONG, Row}; const SHORT: usize = 3;", "is not a constant of the file"),
+    (136, "user", "pub fn used", "macro_rules! row { ($n:tt) => { Row::<$n>::of(0.0) } }\npub fn used", "a macro has it"),
+    (136, "sized", "pub(crate) struct Row", "pub struct Row", "it is `pub`"),
+    (136, "sized", "{ n: usize, c: [f64; L] }", "{ n: usize, pub(crate) c: [f64; L] }", "it is `pub`"),
+    (136, "sized", "fn first(&self)", "fn first(&self, x: [u8; L])", "has another use of `L`"),
+    (136, "sized", "let z = &Self::ZEROS;", "let z = &Self::ZEROS; let r = Row { n: 0, c: [0.0; 7] };", "not in the head of an item"),
+    (136, "sized", "(n + 1) * (n + 2) / 2", "(n + 1) * (n + 2)", "Rattle has no `impl Capacity<20>"),
+    (136, "user", "Row::<SHORT>::of(x)", "Row::<SHORT>::of(Row::<SHORT>::ZEROS[0] as f64)", "a use that is not `Self::ZEROS`"),
+    (136, "lib", "{ ghost few: { 1 ≤ L }; }", "{ ghost few: { 1 ≤ L }; fn first(&self) -> usize { 0 } }", "not `ghost`"),
+    (136, "lib", "Capacity<3> for () {", "Capacity<3> for () { fn first(&self) -> usize { 0 }", "not `ghost`"),
+    (136, "lib", "Capacity<3> for ()", "Capacity<3> for u8", "has a form that no rule covers"),
+    (136, "lib", "Capacity<3> for ()", "Capacity<10> for ()", "one two times"),
+    (136, "lib", "    (): Capacity<L>,\n", "    (): Capacity<LONG>,\n", "not for `Row<LONG>`"),
+    (136, "lib", "    (): Capacity<L>,\n", "    u8: Capacity<L>,\n", "has another use"),
+    (136, "lib", "pub fn first(&self) -> usize {", "pub fn first(&self) -> usize where (): Capacity<L> {", "is not on an `impl`"),
+    (137, "lib", "{ L - 1 }\n", "{ L - 2 }\n", "Row::TOP"),
+    (137, "lib", "{ [0; L] }", "{ [1; L] }", "Row::ZEROS"),
+    (137, "lib", "{ [0; L] }", "{ let x = 0; [x; L] }", "one expression"),
+    (137, "lib", "#[total]\n    const fn ZEROS", "const fn ZEROS", "`#[total]`"),
+    (137, "lib", "const fn ZEROS()", "fn ZEROS()", "one expression"),
+    (137, "lib", "&Self::ZEROS();", "&Self::ZEROS;", "a use that is not `Self::ZEROS()`"),
+    (137, "lib", "&Self::ZEROS();", "&Row::<3>::ZEROS();", "a use that is not `Self::ZEROS()`"),
+    (137, "lib", "Self::TOP()", "Self::ZEROS()[0]", "Row::of"),
+)
+
 def sorts():  # rule 130
     """Whether `sort_floats` can have this text in `fixed`, or an `impl` this text in `rattle_only`."""
     fixed_, impl = ("lib", "sort_floats"), ("lib", "<f64 as Order>")
@@ -8526,6 +8925,7 @@ def examples():
         ("126 and 127", SUMS, SUMS_FINE, SUMS_WRONG),
         ("128 and 130", ROOTS, ROOTS_FINE, ROOTS_WRONG),
         ("57, 81, and 131 to 135", SPELT, SPELT_FINE, SPELT_WRONG),
+        ("136 and 137", SIZED, SIZED_FINE, SIZED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
