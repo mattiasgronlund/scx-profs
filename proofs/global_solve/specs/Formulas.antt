@@ -1,12 +1,19 @@
 -- What the global solver promises. The formulas are float operations in the order of the code.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, ◌/◌, abs, lit, neg
-from Rattle.extents.specs.Formulas use infinity
+from Rattle.extents.specs.Formulas use apart3, expanded3, far_squared, infinity, near_squared, spanned3, sphere
+from Rattle.extents.types use Extent3d, SphereBound
+from Rattle.geom.specs.NumLine use closest
+from Rattle.geom.specs.Plane use projected
 from Rattle.global_solve.types use Accumulator, Goal, Join, Operation, SolveOptions
 from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, one, two, within, zero as nought
 from Rattle.solution.specs.Formulas use absorbed, classified, hundred, is_point, is_range, param, tolerance_of, touches
 from Rattle.solution.types use Contact, End-Type, EndClass, Solution, SolutionEnd, SolutionKind, SortKey
-from Rattle.vectors.specs.Formulas use larger, root
+from Rattle.vectors.specs.Formulas use
+    cross, dot, gap, has_unit, larger, length_squared, moved, moved_back, perspective, perspective_point, reversed, root,
+    rotate_project_point, scaled, unit, unit_z
+from Rattle.vectors.specs.Formulas use length as size
+from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, finite, le, lt
 from RattleGenerated.Prelude use None, Option, Some
 from native.Bool use ltb
@@ -244,3 +251,196 @@ mod _ {O : Type 0} where
           ]
         | None ↦ l
       ]
+
+-- ---- The box tests
+
+-- The parameter of the point of a line that is nearest to a point, or 0 for a line without a direction.
+abbrev pub closest_t : Point3 Float → Vec3 Float → Point3 Float → Float
+closest_t p v q = elim (closest p v q) [ Some t ↦ t | None ↦ nought ]
+
+abbrev pub unit_else_z : Vec3 Float → Vec3 Float
+unit_else_z v = cond (has_unit v) (unit v) unit_z
+
+abbrev pub between : Point3 Float → Point3 Float → Float
+between p q = root (length_squared (gap p q))
+
+-- The two directions and their opposites, at the length of the radius.
+abbrev pub offsets : List (Vec3 Float) → Float → List (Vec3 Float)
+offsets (a ∷ b ∷ _) r = scaled a r ∷ scaled (reversed a) r ∷ scaled b r ∷ scaled (reversed b) r ∷ []
+offsets _ _ = []
+
+-- The largest square of the projected offsets, or `most`. The view is a point of the plane, its normal and the eye.
+abbrev pub widest : Point3 Float → Point3 Float × Vec3 Float × Point3 Float → List (Vec3 Float) → (most : Float) → Float
+widest _ _ [] most = most
+widest c view (v ∷ rest) most =
+    let square = length_squared (perspective v c view.0 view.1 view.2) in
+    widest c view rest (cond (lt most square) square most)
+
+abbrev pub nearest_may_beat : (tol best : Float) → Extent3d → Extent3d → Bool
+nearest_may_beat tol best a b =
+    not (lt best (near_squared a b) && lt (root best) (root (near_squared a b) ⊖ tol))
+
+abbrev pub farthest_may_beat : (tol best : Float) → Extent3d → Extent3d → Bool
+farthest_may_beat tol best a b =
+    not (lt (far_squared a b) best && lt (root (far_squared a b) ⊕ tol) (root best))
+
+abbrev pub meets : Extent3d → Extent3d → Bool
+meets a b = not (apart3 a b nought)
+
+abbrev pub meets_all : Extent3d → List Extent3d → Bool
+meets_all _ [] = true
+meets_all a (b ∷ rest) = meets a b && meets_all a rest
+
+-- Each box, grown by the tolerance, meets all the later ones. A box that has no finite growth meets all.
+abbrev pub all_meet : Float → List Extent3d → Bool
+all_meet _ [] = true
+all_meet tol (b ∷ rest) = elim (expanded3 b tol) [ Some grown ↦ meets_all grown rest | None ↦ true ] && all_meet tol rest
+
+abbrev pub may_be_at : (d tol : Float) → Extent3d → Extent3d → Bool
+may_be_at d tol a b =
+    not (lt (far_squared a b) (d ⊛ d) && lt (root (far_squared a b) ⊖ tol) (root (d ⊛ d)))
+    && not (lt (d ⊛ d) (near_squared a b) && lt (root (d ⊛ d)) (root (near_squared a b) ⊕ tol))
+
+-- The length of a vector, with a minus sign when it goes against the direction.
+abbrev pub signed_size : Vec3 Float → (direction : Vec3 Float) → Float
+signed_size v d = cond (lt (dot v d) nought) (neg (size v)) (size v)
+
+-- The square of the value with its sign is not above the best one.
+abbrev pub signed_may_beat : (best v : Float) → Bool
+signed_may_beat best v = not (lt best (v ⊛ abs v))
+
+-- The bound of the projected distance is not worse than the best one. A bound that is not finite tells nothing.
+abbrev pub bound_may_beat : Bool → (best bound : Float) → Bool
+bound_may_beat largest best x =
+    not (finite x) || not (cond largest (lt (x ⊛ x) best) (lt nought x && lt best (x ⊛ x)))
+
+abbrev pub extreme_bound : Bool → (scale tol centers r1 r2 : Float) → Float
+extreme_bound largest scale tol centers r1 r2 =
+    cond largest
+        (((centers ⊛ scale) ⊕ ((r1 ⊛ scale) ⊕ tol)) ⊕ (r2 ⊛ scale))
+        (((centers ⊛ scale) ⊖ ((r1 ⊛ scale) ⊕ tol)) ⊖ (r2 ⊛ scale))
+
+abbrev pub projected_extreme : Bool → Vec3 Float → (tol best : Float) → SphereBound → SphereBound → Bool
+projected_extreme largest normal tol best a b =
+    let scale = dot normal normal in
+    cond (le scale nought || not (finite scale)) true
+        (elim (projected b.center a.center normal) [
+            | Some p ↦ bound_may_beat largest best (extreme_bound largest scale tol (between a.center p) a.radius b.radius)
+            | None ↦ true
+        ])
+
+-- The two circles in the plane of the projection meet.
+abbrev pub circles_meet : Point3 Float → Point3 Float → (r1 r2 : Float) → Bool
+circles_meet p q r1 r2 = not (lt nought ((between p q ⊖ r1) ⊖ r2))
+
+-- The two directions across the view of a point: one across the normal, and one across the first.
+abbrev pub across : (eye : Point3 Float) (normal : Vec3 Float) → Point3 Float → List (Vec3 Float)
+across eye n c =
+    let first = unit_else_z (cross (gap c eye) n) in
+    first ∷ unit_else_z (cross first (gap c eye)) ∷ []
+
+-- The radius of the largest projected offset of a sphere.
+abbrev pub seen_radius : Point3 Float × Vec3 Float × Point3 Float → Point3 Float → Float → Float
+seen_radius view c r = root (widest c view (offsets (across view.2 view.1 c) r) nought)
+
+abbrev pub projected_intersect : Operation → (tol : Float) → SphereBound → SphereBound → Bool
+projected_intersect (Operation.RotatedProjectedIntersect p axis x_axis) tol a b =
+    circles_meet (rotate_project_point a.center p axis.field-0 x_axis.field-0)
+        (rotate_project_point b.center p axis.field-0 x_axis.field-0) (a.radius ⊕ tol) b.radius
+projected_intersect (Operation.PerspectiveIntersect p normal eye) tol a b =
+    let view : Point3 Float × Vec3 Float × Point3 Float = (p, normal.field-0, eye) in
+    circles_meet (perspective_point a.center p normal.field-0 eye) (perspective_point b.center p normal.field-0 eye)
+        (seen_radius view a.center ((a.radius ⊕ tol) ⊖ tol) ⊕ tol) (seen_radius view b.center b.radius)
+projected_intersect (Operation.ProjectedIntersect normal) tol a b =
+    elim (projected b.center a.center normal.field-0) [
+      | Some q ↦ circles_meet a.center q (a.radius ⊕ tol) b.radius
+      | None ↦ true
+    ]
+projected_intersect _ _ _ _ = true
+
+-- The test of the point `q` of the second sphere in the plane through the first center.
+abbrev pub directed_at : Operation → Vec3 Float → (best : Float) → SphereBound → Float → Point3 Float → Bool
+directed_at (Operation.SignedDirectedMinimize _ _) direction best a r q =
+    signed_may_beat best ((signed_size (gap q a.center) direction ⊖ a.radius) ⊖ r)
+directed_at (Operation.DirectedMinimize _ _) _ best a r q =
+    let least = (between q a.center ⊖ a.radius) ⊖ r in
+    not (lt nought least && lt best (least ⊛ least))
+directed_at (Operation.DirectedMaximize _ _) _ best a r q =
+    let most = (between q a.center ⊕ a.radius) ⊕ r in
+    not (lt (most ⊛ most) best)
+directed_at _ _ _ _ _ _ = true
+
+mod _ (project : Point3 Float → Point3 Float → Vec3 Float → Option (Point3 Float)) where
+  abbrev pub directed_by : Operation → (normal direction : Vec3 Float) → (best : Float) → SphereBound → SphereBound → Bool
+  directed_by op normal direction best a b =
+      elim (project b.center a.center (cross direction normal)) [
+        | Some p ↦
+            let sum = a.radius ⊕ b.radius in
+            not (lt ((sum ⊛ sum) ⊕ eff_zero_sqrt) (length_squared (gap p b.center)))
+            && elim (project p a.center normal) [ Some q ↦ directed_at op direction best a b.radius q | None ↦ true ]
+        | None ↦ true
+      ]
+
+-- First to the plane across the direction: there the spheres must meet. Then to the plane of the normal.
+abbrev pub directed : Operation → (normal direction : Vec3 Float) → (best : Float) → SphereBound → SphereBound → Bool
+directed op normal direction best a b = directed_by projected op normal direction best a b
+
+abbrev pub ray_box : Point3 Float → Vec3 Float → (tol reach : Float) → Option Extent3d
+ray_box start direction tol reach =
+    elim (spanned3 (moved_back start (scaled direction reach)) (moved start (scaled direction reach))) [
+      | Some e ↦ expanded3 e tol
+      | None ↦ None
+    ]
+
+abbrev pub rayfire : (direction : Vec3 Float) → (tol best : Float) → (start : Point3 Float) → Extent3d → Bool
+rayfire direction tol best start b =
+    let s = sphere b in
+    let t = closest_t start direction s.center in
+    let nearest = (t ⊖ s.radius) ⊖ tol in
+    not (lt (s.radius ⊕ tol) (between (moved start (scaled direction t)) s.center))
+    && not (lt (t ⊕ s.radius) nought) && not (lt nought nearest && lt best (nearest ⊛ nearest))
+    && elim (ray_box start direction tol (two ⊛ (abs t ⊕ s.radius))) [ Some e ↦ meets e b | None ↦ true ]
+
+-- The distance of a point from the axis through the pivot, times the square of the length of the axis.
+abbrev pub off_pivot : (axis : Vec3 Float) (pivot : Point3 Float) → Point3 Float → Float
+off_pivot axis pivot c = size (cross (cross axis (gap c pivot)) axis)
+
+abbrev pub pivot_may_meet : (axis : Vec3 Float) (pivot : Point3 Float) → (tol : Float) → SphereBound → SphereBound → Bool
+pivot_may_meet axis pivot tol a b =
+    not (lt (a.radius ⊕ b.radius) (abs (off_pivot axis pivot a.center ⊖ off_pivot axis pivot b.center) ⊖ tol))
+
+abbrev pub along_may_beat : (direction : Vec3 Float) → (tol best : Float) → SphereBound → SphereBound → Bool
+along_may_beat direction tol best a b =
+    let near = moved a.center (scaled direction (closest_t a.center direction b.center)) in
+    not (lt ((a.radius ⊕ b.radius) ⊕ tol) (between near b.center))
+    && signed_may_beat best (((signed_size (gap near a.center) direction ⊖ a.radius) ⊖ b.radius) ⊖ tol)
+
+abbrev pub two_may_contain : Operation → (tol best : Float) → List Extent3d → Extent3d → Extent3d → Bool
+two_may_contain Operation.Intersect tol _ all _ _ = all_meet tol all
+two_may_contain Operation.IntersectionTest tol _ all _ _ = all_meet tol all
+two_may_contain Operation.Minimize tol best _ a b = nearest_may_beat tol best a b
+two_may_contain Operation.Maximize tol best _ a b = farthest_may_beat tol best a b
+two_may_contain (Operation.AtDistance d) tol _ _ a b = may_be_at d tol a b
+two_may_contain (Operation.ProjectedMinimize n) tol best _ a b = projected_extreme false n tol best (sphere a) (sphere b)
+two_may_contain (Operation.ProjectedMaximize n) tol best _ a b = projected_extreme true n tol best (sphere a) (sphere b)
+two_may_contain (Operation.ProjectedIntersect n) tol _ _ a b =
+    projected_intersect (Operation.ProjectedIntersect n) tol (sphere a) (sphere b)
+two_may_contain (Operation.RotatedProjectedIntersect p x y) tol _ _ a b =
+    projected_intersect (Operation.RotatedProjectedIntersect p x y) tol (sphere a) (sphere b)
+two_may_contain (Operation.PerspectiveIntersect p n eye) tol _ _ a b =
+    projected_intersect (Operation.PerspectiveIntersect p n eye) tol (sphere a) (sphere b)
+two_may_contain (Operation.DirectedMinimize n d) _ best _ a b =
+    directed (Operation.DirectedMinimize n d) n d best (sphere a) (sphere b)
+two_may_contain (Operation.SignedDirectedMinimize n d) _ best _ a b =
+    directed (Operation.SignedDirectedMinimize n d) n d best (sphere a) (sphere b)
+two_may_contain (Operation.DirectedMaximize n d) _ best _ a b =
+    directed (Operation.DirectedMaximize n d) n d best (sphere a) (sphere b)
+two_may_contain (Operation.SignedPivotMinimize axis pivot) tol _ _ a b = pivot_may_meet axis pivot tol (sphere a) (sphere b)
+two_may_contain (Operation.Rayfire d) tol best _ a b = rayfire d tol best a.min b
+two_may_contain (Operation.Signed3dDirectedMinimize d) tol best _ a b = along_may_beat d tol best (sphere a) (sphere b)
+two_may_contain _ _ _ _ _ _ = true
+
+-- Fewer than two boxes have no test.
+abbrev pub may_contain : Operation → (tol best : Float) → List Extent3d → Bool
+may_contain op tol best (a ∷ b ∷ rest) = two_may_contain op tol best (a ∷ b ∷ rest) a b
+may_contain _ _ _ _ = true
