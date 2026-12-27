@@ -55,6 +55,9 @@ in a body, a trait or `impl T for S`, a macro in place of an item, an import of 
 `imports`, a local name `at`, `fma`, `row` or `dd` that is called, a cast of rule 1 or 12 after a unary operator,
 `return` or `?` in the closure of rule 6, and a carriage return inside a line.
 
+Contracts are not compared, but for `two_prod_err` and `two_prod`: each copy has the contract that `fmath_links`
+proves for `fmath_split`, the branch for wasm32.
+
 `units.py` lists the files and the functions. A new function needs an entry there, and a rule here
 only if its texts differ in a new way. Some helpers, such as `at`, `fma` and `row`, must have the
 text that `units.py` gives, because the rules use it.
@@ -78,7 +81,6 @@ PLAIN_CFG = (
     'cfg_attr(target_feature = "avx2", inline(never))',
     f"cfg_attr({FMA}, allow(dead_code))",
 )
-NOT_PROVED = ("for wasm32: that the calls of `two_prod_err` in `cbrt` and `hypot` have factors that `fmath_split` permits",)
 
 
 class Differs(Exception):
@@ -938,6 +940,35 @@ def linked():
 LINKED = linked()
 
 
+def links(proofs):
+    """`fmath_links` proves that `fmath_split`, the code for wasm32, has the contract of each copy of
+    `two_prod_err` and `two_prod`. Its functions must have the same contracts as the copies."""
+    bodies = {
+        "two_prod_err": ("    a.mul_add(b, -p)\n", "fmath_split::two_prod_err(a, b, p)"),
+        "two_prod": ("    let p = a * b;\n    let e = a.mul_add(b, -p);\n    (p, e)\n", "fmath_split::two_prod(a, b)"),
+    }
+    want = {}
+    for path in sorted(proofs.glob("*/src/**/*.rt")):
+        crate, text = path.relative_to(proofs).parts[0], path.read_text()
+        if crate in ("fmath_split", "fmath_links"):
+            continue
+        for f in re.findall(r"\bfn\s+(two_prod_err|two_prod)\b", text):
+            own, split = bodies[f]
+            found, name = re.findall(rf"\bfn {f}(\(.*?\n){{\n(.*?)}}\n", text, re.S), crate.removeprefix("fmath_")
+            if len(found) != 1 or found[0][1] != own or name in want:
+                raise Differs(f"the copy of `{f}` in {crate} has a form that no rule covers")
+            want[name] = f"{found[0][0].replace('specs.', f'specs.{name}.')}{{\n    {split}\n}}\n"
+    text = (proofs / "fmath_links/src/lib.rt").read_text()
+    got = dict(re.findall(r"^pub fn (\w+)(\(.*?^}\n)", text, re.M | re.S))
+    names = (proofs / "fmath_links/specs/Lib.antt").read_text().splitlines()
+    for name in sorted(want.keys() | got.keys()):
+        if want.get(name) != got.get(name):
+            raise Differs(f"`{name}` of fmath_links does not have the contract of the copy in fmath_{name}")
+        if f"pub use Rattle.fmath_{name}.specs as {name}" not in names:
+            raise Differs(f"`specs.{name}` of fmath_links is not the specs of fmath_{name}")
+    return len(want)
+
+
 @functools.lru_cache(maxsize=64)
 def scope(text, path, rattle):
     """The items of a file and its imports: the name, and then the full name of what it is. Modules are apart."""
@@ -1324,6 +1355,12 @@ def main():
     except Differs as e:
         print(f"the modules of the Rust files:\n{e}")
         good = False
+    try:
+        count = links(ROOT / "proofs")
+        print(f"links: the contracts of {count} copies of `two_prod_err` and `two_prod` agree.")
+    except (Differs, OSError) as e:
+        print(f"links: the contracts do not agree:\n{e}")
+        good = False
     for u in units:
         try:
             used = compare(u)
@@ -1336,7 +1373,7 @@ def main():
     if not good:
         return 1
     print("Not proved:")
-    for n in (*(n for u in units for n in u.not_proved), *NOT_PROVED):
+    for n in (n for u in units for n in u.not_proved):
         print(f"  - {n}")
     if a.self_test is None:
         return 0

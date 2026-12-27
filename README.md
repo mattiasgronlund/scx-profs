@@ -20,10 +20,10 @@ All functions of `fmath` except `erfc` and `ln_gamma`, from the first test to th
 - The other functions return the rounding of a number within a part in `2^465` of the true value. This is the nearest
   double, unless the true value is that near the middle between two doubles.
 
+These promises also hold on wasm32, which has no fused multiply-add. The proofs cover the products that it uses instead.
+
 ## What is not proved
 
-- `cbrt` and `hypot` without a fused multiply-add, for the wasm32 build. Tests cover them. For the other functions,
-  the proofs also cover the products that wasm32 uses.
 - The rules of `compare.py`, which connect the Rust text to the proved text.
 - `erfc` and `ln_gamma`.
 
