@@ -1,0 +1,169 @@
+//! The constraints of `crates/scx-algo/src/cdt.rs`: the triangles round a point, the sides, and the segments.
+//!
+//! `specs/Fans.antt` has the turn round a point, `specs/Walks.antt` has the marks and the walk along a segment.
+
+use std::collections::VecDeque;
+
+use core::cmp::Ordering;
+
+use budget::Budget;
+
+use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn};
+
+enum Walk {
+    Hit(u32),
+    Crossed(Vec<(u32, u32)>),
+}
+
+/// `|r| out.push(r)`. The contract of a closure does not say what its end leaves in a captured borrow.
+struct Pushes<'a> {
+    out: &'a mut Vec<Round>,
+}
+
+impl<'a, level m> Drop<m> for Pushes<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.out.new ≡ it.out.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Pushes<'a> {
+    type Output = ();
+
+    ghost post = {
+        λ it r _ after. Lift {0, m} ((after.out.old ≡ it.out.old ++ r ∷ []) × (after.out.new ≡ it.out.new))
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        self.out.push(r.0)
+    }
+}
+
+/// `|r| if side.is_none() && r.v[1] == y { side = Some((r.t, (r.i + 2) % 3)); }`: the side from the pivot to y
+struct Leaves<'a> {
+    side: &'a mut Option<(u32, usize)>,
+    y: u32,
+}
+
+impl<'a, level m> Drop<m> for Leaves<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.side.new ≡ it.side.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Leaves<'a> {
+    type Output = ();
+
+    ghost pre = { λ _ r. Lift {0, m} (r.i < 3) };
+    ghost post = {
+        λ it r _ after. Lift {0, m} (
+            (after.side.old ≡ specs.first_leaving it.y it.side.old r) × (after.side.new ≡ it.side.new) × (after.y ≡ it.y)
+        )
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        let r = r.0;
+        if self.side.is_none() && r.v[1] == self.y {
+            *self.side = Some((r.t, (r.i + 2) % 3));
+        }
+    }
+}
+
+/// `|r| if side.is_none() && r.v[2] == x { side = Some((r.t, (r.i + 1) % 3)); }`: the side from x to the pivot
+struct Comes<'a> {
+    side: &'a mut Option<(u32, usize)>,
+    x: u32,
+}
+
+impl<'a, level m> Drop<m> for Comes<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.side.new ≡ it.side.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Comes<'a> {
+    type Output = ();
+
+    ghost pre = { λ _ r. Lift {0, m} (r.i < 3) };
+    ghost post = {
+        λ it r _ after. Lift {0, m} (
+            (after.side.old ≡ specs.first_coming it.x it.side.old r) × (after.side.new ≡ it.side.new) × (after.x ≡ it.x)
+        )
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        let r = r.0;
+        if self.side.is_none() && r.v[2] == self.x {
+            *self.side = Some((r.t, (r.i + 1) % 3));
+        }
+    }
+}
+
+impl Cdt {
+    fn visit_fan<F: FnMut(Round) + Drop>(&self, v: u32, mut visit: F) -> Result<(), CdtError>
+        total_if { ((state : _) (r : _) → F-FnMut.call_mut-total_if this-call state r) × ((state : _) → F-Drop.drop-total_if this-call state) }
+        panics_only_if {
+            ((state : _) × (r : _) × F-FnMut.call_mut-allows this-call state r panic) ⊎ ((state : _) × F-Drop.drop-allows this-call state panic)
+        }
+        requires valid { specs.Valid self.now }
+        requires accepts { (state : F) (r : types.Round) → r.i < 3 → F-FnMut.pre state r }
+        ensures ends {
+            result ≡ Ok tt
+            → (start : ℕ) × (rounds : List types.Round) × (after : F)
+              × specs.FullTurn self.now v start rounds
+              × specs.Called F-FnMut.post visit rounds after × F-Drop.dropped after
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now v → ⊥) }
+    {
+        let start = *self.at.get(slot(v)).ok_or(CdtError::Lost)?;
+        let mut t = start;
+        for _ in 0..=self.tris.len() {
+            let tri = self.tri(t)?;
+            let i = tri.v.iter().position(|x| panics_only_if { ⊥ } { *x == v }).ok_or(CdtError::Lost)?;
+            visit(Round {
+                t,
+                i,
+                v: turn(tri.v, i),
+            });
+            t = nth(tri.n, (i + 1) % 3);
+            if t == start {
+                return Ok(());
+            }
+            if t == NONE {
+                return Err(CdtError::Lost);
+            }
+        }
+        Err(CdtError::Lost)
+    }
+
+    #[total]
+    fn fan(&self, v: u32) -> Result<Vec<Round>, CdtError>
+        requires valid { specs.Valid self.now }
+        ensures ends { (rounds : List types.Round) → result ≡ Ok rounds → (start : ℕ) × specs.FullTurn self.now v start rounds }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now v → ⊥) }
+    {
+        let mut out = Vec::new();
+        self.visit_fan(v, Pushes { out: &mut out })?;
+        Ok(out)
+    }
+
+    #[total]
+    fn side(&self, x: u32, y: u32) -> Result<Option<(u32, usize)>, CdtError>
+        requires valid { specs.Valid self.now }
+        ensures ends { (o : Option (ℕ × ℕ)) → result ≡ Ok o → specs.SideOf self.now x y o }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now (specs.pivot self.now x y) → ⊥) }
+    {
+        let mut side = None;
+        if x < self.n {
+            self.visit_fan(x, Leaves { side: &mut side, y })?;
+        } else {
+            self.visit_fan(y, Comes { side: &mut side, x })?;
+        }
+        Ok(side)
+    }
+}
