@@ -15,7 +15,7 @@ UNIT = Unit(
     generic=True,
     rust={"matrix": "crates/scx-num/src/matrix.rs", "math": "crates/scx-num/src/math.rs"},
     rattle={"lib": "proofs/matrix/src/lib.rt", "shapes": "proofs/matrix/src/shapes.rt", "eigen": "proofs/matrix/src/eigen.rt",
-            "transpose": "proofs/matrix/src/transpose.rt"},
+            "transpose": "proofs/matrix/src/transpose.rt", "svd": "proofs/matrix/src/svd.rt"},
     functions={
         ("lib", "out_of_range"): "matrix",
         ("lib", "sort_eigen_system"): "matrix",
@@ -23,6 +23,7 @@ UNIT = Unit(
         **{("shapes", f"Matrix::{n}"): "matrix" for n in SHAPES},
         ("eigen", "Matrix::eigen_system_jacobi"): "matrix",
         ("transpose", "Matrix::transpose"): "matrix",
+        **{("svd", n): "matrix" for n in ("pythag", "vget", "vset", "Matrix::sv_decompose")},
     },
     structs={
         **{("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
@@ -42,7 +43,10 @@ UNIT = Unit(
         },
     },
     fixed={},
-    taken={("eigen", "JACOBI_MAX_SWEEPS"): "lib"},
+    taken={
+        ("eigen", "JACOBI_MAX_SWEEPS"): "lib",
+        **{("svd", n): "lib" for n in ("ZERO", "ONE", "TWO")},
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use errors::{Invalid, Limit, NumError, NumFailure, Result}; use ranges::is_zero;"
@@ -57,17 +61,6 @@ UNIT = Unit(
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
             "<[[f64; 4]; 4] as From<Affine>>",
-        ),
-        "matrix": (
-            "fn pythag",
-            "fn vget",
-            "fn vset",
-            *(
-                f"fn Matrix::{n}"
-                for n in (
-                    "sv_decompose",
-                )
-            ),
         ),
     },
     closures={("lib", "Matrix::compute_3x3_eigen_vectors"): ("col = |c: usize| -> Result<Vec3>",)},
