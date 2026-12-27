@@ -12,6 +12,8 @@ UNIT = Unit(
         ("lib", "on_face"): "triangle",
         ("lib", "crossing_x"): "triangle",
         ("lib", "gap"): "triangle",
+        ("lib", "delta"): "triangle",
+        ("lib", "segment_distance"): "triangle",
     },
     imports={"triangle": {
         "Ordering": "std::cmp", "Equal": "std::cmp::Ordering",
@@ -21,12 +23,12 @@ UNIT = Unit(
     }},
     fixed={},
     heads={"lib": '#![targets("x86_64-linux")] use core::cmp::Ordering::{self, Equal}; use core::num::MaybeNan;'
-           " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use vectors::{Point2, Point3};"
+           " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use vectors::{Point2, Point3, Vec3};"
            " type Real = MaybeNan<f64>;"},
     enums={("lib", "Crossing"): "triangle"},
     not_proved=(
-        "`delta`, `segment_distance` and `distance`: they need the operations of `Ivl` and `Vec3<Ivl>` for a vector",
+        "`distance`: `Ivl::mag` and `/` promise too little for an interval with a NaN end",
     ),
-    left_out={"triangle": ("fn delta", "fn segment_distance", "fn distance", "struct TriangleDistance")},
+    left_out={"triangle": ("fn distance",)},
     complete=("triangle",),
 )
