@@ -1,0 +1,63 @@
+# Written for solidcorex. Apache-2.0.
+"""The unit of `proofs/point_set` for `compare.py`."""
+from units import Unit
+
+VECTOR3 = "scx_num::vector3d"
+FIT = "crate::geom::fit"
+BOX = "crate::pseudo_box"
+
+SET = (
+    "new", "with_normal", "with_frame", "points", "tol_3d", "set_type", "centroid", "frame", "normal", "deviations", "bbox",
+    "pbox", "tight_pbox", "tight_pbox_about", "tighten",
+)
+LOOP = ("new", "set", "area", "quadrant", "containment")
+
+UNIT = Unit(
+    name="point_set",
+    generic=True,
+    rust={"point_set": "crates/scx-algo/src/point_set.rs"},
+    rattle={"lib": "proofs/point_set/src/lib.rt"},
+    functions={
+        **{("lib", n): "point_set" for n in ("frame_of", "box_of", "convex_hull")},
+        **{("lib", f"PointSet::{n}"): "point_set" for n in SET},
+        **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
+    },
+    different={
+        ("lib", "least_area_direction"): (
+            "point_set",
+            "`dyn Fn` has no contract in Rattle. Each of the three calls of the closure `arg` is its body `(1..m).fold(..)`,"
+            " with the key in its place. No rule accepts that",
+        ),
+    },
+    imports={
+        "point_set": {
+            "Result": "scx_num::error",
+            "Extent3d": "scx_num::extent3d",
+            "Point3": VECTOR3,
+            "UnitVec3": VECTOR3,
+            **{n: FIT for n in ("PointSetType", "best_fit_plane", "best_fit_point")},
+            "segment_point_distance": "crate::geom::line",
+            "polygon_area": "crate::geom::polygon",
+            **{n: BOX for n in ("BoxBasis", "PseudoBox")},
+        },
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
+        " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
+        " use geom::num_line::segment_point_distance; use geom::polygon::polygon_area; use pseudo_box::{BoxBasis, PseudoBox};"
+        " use vectors::{FloatTests, Point3, UnitVec3}; type Real = MaybeNan<f64>;",
+    },
+    structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
+    enums={("lib", "PointContainment"): "point_set"},
+    # `f64::total_cmp` for `Real`, which has none. `plain` gives each NaN the bits of `f64::NAN`.
+    rattle_only={
+        ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
+        " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
+    },
+    underived={
+        ("lib", "PointContainment"): ("Eq", "Hash"),
+    },
+    complete=("point_set",),
+)
