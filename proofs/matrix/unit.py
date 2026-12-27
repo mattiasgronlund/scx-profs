@@ -14,14 +14,20 @@ UNIT = Unit(
     name="matrix",
     generic=True,
     rust={"matrix": "crates/scx-num/src/matrix.rs", "math": "crates/scx-num/src/math.rs"},
-    rattle={"lib": "proofs/matrix/src/lib.rt", "shapes": "proofs/matrix/src/shapes.rt"},
+    rattle={"lib": "proofs/matrix/src/lib.rt", "shapes": "proofs/matrix/src/shapes.rt", "eigen": "proofs/matrix/src/eigen.rt",
+            "transpose": "proofs/matrix/src/transpose.rt"},
     functions={
         ("lib", "out_of_range"): "matrix",
         ("lib", "sort_eigen_system"): "matrix",
         **{("lib", f"Matrix::{n}"): "matrix" for n in METHODS},
         **{("shapes", f"Matrix::{n}"): "matrix" for n in SHAPES},
+        ("eigen", "Matrix::eigen_system_jacobi"): "matrix",
+        ("transpose", "Matrix::transpose"): "matrix",
     },
-    structs={("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
+    structs={
+        **{("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
+        ("eigen", "EigenSystem"): "matrix",
+    },
     imports={
         "matrix": {
             "NumFailure": "crate::error",
@@ -36,6 +42,7 @@ UNIT = Unit(
         },
     },
     fixed={},
+    taken={("eigen", "JACOBI_MAX_SWEEPS"): "lib"},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use errors::{Invalid, Limit, NumError, NumFailure, Result}; use ranges::is_zero;"
@@ -52,15 +59,12 @@ UNIT = Unit(
             "<[[f64; 4]; 4] as From<Affine>>",
         ),
         "matrix": (
-            "struct EigenSystem",
             "fn pythag",
             "fn vget",
             "fn vset",
             *(
                 f"fn Matrix::{n}"
                 for n in (
-                    "eigen_system_jacobi",
-                    "transpose",
                     "sv_decompose",
                 )
             ),
@@ -71,6 +75,7 @@ UNIT = Unit(
         ("lib", "Matrix"): ("PartialEq",),
         ("lib", "LuDecomposition"): ("Eq", "PartialEq"),
         ("lib", "LinearSolution"): ("PartialEq",),
+        ("eigen", "EigenSystem"): ("PartialEq",),
     },
     complete=("matrix",),
     not_proved=("The error bounds of the solvers: how near a solution or an eigenvector is to the exact one.",),
