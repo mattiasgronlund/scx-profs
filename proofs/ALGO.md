@@ -141,11 +141,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 75 of the 76 units agree with the text of the first
-paragraph. The unit `affine` still has the text of `Affine::axis_lengths` before SCX PR #899, thus the command with `--part algo` ends with exit
-code 1. The proof for the new text is in work.
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 76 units agree with the text of the first
+paragraph, and the command with `--part algo` ends with exit code 0.
 
-The 75 units have 2187 functions whose text the program accepts, and 46 functions in `different`. A function
+The units have 2257 functions whose text the program accepts, and 48 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
 
