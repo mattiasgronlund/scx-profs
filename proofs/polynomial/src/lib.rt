@@ -35,12 +35,17 @@ const FIT_4: Real = 0.211_289_159_249_565_65;
 const FIT_5: Real = 0.303_350_715_091_017_7;
 const FIT_6: Real = 0.232_047_409_306_649_58;
 
-/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+/// `is_finite` and `is_infinite` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
 
     fn is_finite(self) -> bool
         ensures { result ≡ true ↔ Finite self };
+
+    ghost infinite: { Self → Bool };
+
+    fn is_infinite(self) -> bool
+        ensures { result ≡ infinite self };
 }
 
 impl FloatTests for Real {
@@ -50,6 +55,14 @@ impl FloatTests for Real {
     #[inline]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
+    }
+
+    ghost infinite = { specs.model.is_infinite };
+
+    #[total]
+    #[inline]
+    fn is_infinite(self) -> bool {
+        self.abs() == INFINITY
     }
 }
 
@@ -377,6 +390,81 @@ struct Bracket {
     a: Real,
     b: Real,
     rising: bool,
+}
+
+/// The root of `c` in `(lo, hi)` (one end may be infinite), where `p` rises through the
+/// root if `rising`, from `start`: Newton's method, kept inside a bracket (see
+/// [`Bracket::step`]). Plain steps until the step is small; then, with `finish`,
+/// compensated ones ([`polish`]). A plain value within its error bound also goes on to
+/// compensated steps, unless the root is well conditioned and `finish` is not asked.
+///
+/// An outer search (one end infinite) takes `beyond`, a start past the root (as a rule):
+/// when `start` turns out short of the root (its sign sure) and its Newton step lands
+/// further out than `beyond`, the search goes on from `beyond` instead. From short of an
+/// outer root, near the critical point where the slope vanishes, a Newton step can land
+/// far past the root, where the steps back are each only a fraction `1 / n` of the way.
+#[total]
+fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
+    c: &Poly<N>,
+    lo: Real,
+    hi: Real,
+    rising: bool,
+    start: Real,
+    finish: bool,
+    mut beyond: Option<F>,
+) -> Real
+    requires { specs.HasDegree N }
+    ensures {
+        specs.search.Knows (λ f y. F-Fn.post f tt y) beyond (λ far.
+            result ≡ specs.search.newton (specs.model.gamma N) c.now.hi c.now.lo lo hi finish 8192
+                (specs.search.whole lo hi rising) start far)
+    }
+{
+    let g = gamma::<N>();
+    let mut bracket = Bracket {
+        lo,
+        hi,
+        a: lo,
+        b: hi,
+        rising,
+    };
+    let mut x = start;
+    for _ in 0..PLAIN_STEPS {
+        let (p, d, size) = horner(&c.hi, x);
+        if p.abs() <= g * size {
+            // The sign is noise. Without `finish`, a root this well conditioned (the
+            // noise's reach, `γ S / |p'|`, below a plain step) is close enough already.
+            if !finish && g * size <= PLAIN_STEP * x.abs() * d.abs() {
+                return x;
+            }
+            return polish(c, bracket, x);
+        }
+        let Some((mut next, mut step)) = bracket.step(x, p, d) else {
+            break;
+        };
+        if let Some(beyond) = beyond.take() {
+            // short of the root (`a`, rightwards, or `b`, leftwards, moved to `x`), and
+            // stepping further than `x` is from the sample, the search's finite end
+            let (short, end) = if hi.is_infinite() {
+                (bracket.a == x, lo)
+            } else {
+                (bracket.b == x, hi)
+            };
+            if short && step > (x - end).abs() {
+                let far = beyond();
+                if (hi.is_infinite() && x < far && far < next)
+                    || (lo.is_infinite() && next < far && far < x)
+                {
+                    (next, step) = (far, (far - x).abs());
+                }
+            }
+        }
+        x = next;
+        if step <= PLAIN_STEP * x.abs() {
+            break;
+        }
+    }
+    if finish { polish(c, bracket, x) } else { x }
 }
 
 /// Compensated Newton steps from `x` within `bracket`, until the step is within two units

@@ -6,9 +6,9 @@ from Rattle.polynomial.specs.Contracts use next, shrunk
 from Rattle.polynomial.types use Bracket
 from RattleFloats.Ieee use Float
 from RattleIeee.Compare use eq, le, lt
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 
 -- 2^-51, a step of two units in the last place
@@ -43,3 +43,60 @@ polish_step g hi lo (b, x) = polished g b x (model.compensated x hi lo)
 
 abbrev pub polish : (g : Float) (hi lo : List Float) → ℕ → Bracket → Float → Float
 polish g hi lo n b x = searched (polish_step g hi lo) (λ s. s.1) n (b, x)
+
+-- The bracket of a search that begins
+abbrev pub whole : (lo hi : Float) → Bool → Bracket
+whole low high up = record { lo = low; hi = high; a = low; b = high; rising = up }
+
+-- What holds for the value of a function that is called one time at most: for the value that it
+-- gave; or for each value, when there was no call.
+abbrev pub Knows {ℓ} : {F : Type 0} (post : F → Float → Type ℓ) → Option F → (Option Float → Type 0) → Type ℓ
+Knows post none Q = Lift (Q none)
+Knows post (some f) Q = ((y : Float) × post f y × Q (some y)) ⊎ ((y : Float) → Q (some y))
+
+-- The first step of a search that is short of the root, and that goes past `far`, goes to `far`.
+abbrev pub is_short : (lo hi : Float) (b : Bracket) (x step : Float) → Bool
+is_short lo hi b x step =
+    cond (model.is_infinite hi) (eq b.a x && lt (abs (x - lo)) step) (eq b.b x && lt (abs (x - hi)) step)
+
+abbrev pub is_past : (lo hi x next far : Float) → Bool
+is_past lo hi x next far =
+    (model.is_infinite hi && lt x far && lt far next) || (model.is_infinite lo && lt next far && lt far x)
+
+abbrev pub landed : (lo hi : Float) (b : Bracket) (x : Float) → Option Float → Float × Float → Float × Float
+landed lo hi b x none (y, step) = (y, step)
+landed lo hi b x (some far) (y, step) =
+    cond (is_short lo hi b x step && is_past lo hi x y far) (far, abs (far - x)) (y, step)
+
+abbrev pub Seeking : Type 0
+Seeking = Bracket × Float × Option Float
+
+-- What `newton` gives at the end of its plain steps
+abbrev pub ended : (g : Float) (hi lo : List Float) (finish : Bool) → Bracket → Float → Float
+ended g hi lo finish b x = cond finish (polish g hi lo 100 b x) x
+
+-- A small step is the last one.
+abbrev pub sought : (g : Float) (hi lo : List Float) (finish : Bool) → Bracket → Float × Float → Float ⊎ Seeking
+sought g hi lo finish b (y, step) =
+    cond (le step (model.plain_step * abs y)) (inl (ended g hi lo finish b y)) (inr (b, y, none))
+
+abbrev pub moved_on : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool)
+    → Bracket → Float → Option Float → Option (Float × Float) → Float ⊎ Seeking
+moved_on g hi lo low high finish b x far none = inl (ended g hi lo finish b x)
+moved_on g hi lo low high finish b x far (some f) = sought g hi lo finish b (landed low high b x far f)
+
+-- One plain step, with the value, the slope and the sum of sizes at x. A value within its bound
+-- ends the plain steps; without `finish`, a well conditioned root is then good enough.
+abbrev pub tried : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool) → Seeking → Float × Float × Float → Float ⊎ Seeking
+tried g hi lo low high finish (b, x, far) (p, d, size) =
+    cond (le (abs p) (g * size))
+      (inl (cond (not finish && le (g * size) (model.plain_step * abs x * abs d)) x (polish g hi lo 100 b x)))
+      (moved_on g hi lo low high finish (shrunk b x p) x far (next (shrunk b x p) x p d))
+
+abbrev pub newton_step : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool) → Seeking → Float ⊎ Seeking
+newton_step g hi lo low high finish s = tried g hi lo low high finish s (model.horner s.1 hi)
+
+-- `newton`: at most n plain steps, each in the bracket or to `far`, and then `polish`.
+abbrev pub newton : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool) → ℕ → Bracket → Float → Option Float → Float
+newton g hi lo low high finish n b x far =
+    searched (newton_step g hi lo low high finish) (λ s. ended g hi lo finish s.0 s.1) n (b, x, far)
