@@ -7,7 +7,7 @@ FIT = "crate::geom::fit"
 BOX = "crate::pseudo_box"
 
 SET = (
-    "new", "with_normal", "with_frame", "points", "tol_3d", "set_type", "centroid", "frame", "normal", "deviations", "bbox",
+    "with_normal", "with_frame", "points", "tol_3d", "set_type", "centroid", "frame", "normal", "deviations", "bbox",
     "pbox",
 )
 LOOP = ("new", "set", "area", "quadrant", "containment")
@@ -31,6 +31,7 @@ UNIT = Unit(
         ("lib", "PointSet::tighten"): ("point_set", "it is the same, and it calls `least_area_direction`"),
         ("lib", "PointSet::tight_pbox"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
         ("lib", "PointSet::tight_pbox_about"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
+        ("lib", "PointSet::new"): ("point_set", "it is the same, and it calls `best_fit_plane`"),
     },
     imports={
         "point_set": {
