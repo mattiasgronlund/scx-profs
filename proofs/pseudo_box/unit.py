@@ -103,4 +103,10 @@ UNIT = Unit(
         ("lib", "PseudoBox::project_to_plane"): ("unit = |v: Vec3| -> Vec3",),
     },
     complete=("pseudo_box",),
+    not_proved=(
+        "`are_project_disjoint` can give `true` for two boxes with a common point, because no part of its limit is for the rounding error"
+        " of the projection. The clause `shadows` gives the condition that excludes this, but there is no proof of when it is true.",
+        "The clauses `apart_unit` and `ideal` of `are_disjoint` need basis vectors with a length near 1. `BoxBasis::new` does not give"
+        " them for a vector with a length near 1e-162, because the square of the length is not exact there.",
+    ),
 )
