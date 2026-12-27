@@ -5,7 +5,7 @@ from units import Unit
 POLY = (
     "new", "new_wide", "new_within", "constant", "degrees", "coefficients", "rows", "min_coefficient",
     "max_coefficient", "max_abs_coefficient", "scale", "deriv_u", "deriv_v", "transpose_uv", "flip_v",
-    "one_minus_v", "div_v1", "transpose",
+    "one_minus_v", "div_v1", "transpose", "eval",
 )  # fmt: skip
 BOUNDED = (
     "exact", "is_finite", "mul_bounded", "scale", "deriv_u", "deriv_v", "halving_error", "transpose_uv", "flip_v",
