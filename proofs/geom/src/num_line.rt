@@ -1,0 +1,199 @@
+//! Distances to lines and segments: `crates/scx-num/src/line.rs`.
+//!
+//! `segment_point_angle_to_perp` and `in_range` have no copy: `vectors` has no `angle_between`.
+
+use core::num::MaybeNan;
+
+use ranges::FloatTests;
+use vectors::{EFF_ZERO_SQ, Point2, Point3, Vec2, Vec3};
+
+use crate::{INFINITY, NAN, ZERO};
+
+type Real = MaybeNan<f64>;
+
+// The parameter of the closest point, or `None` for a direction that is too short or not finite, and for a parameter
+// that is not finite. The first test changes only the speed.
+#[total]
+#[inline]
+fn param_along(d: Vec3, v: Vec3) -> Option<Real>
+    ensures { result ≡ specs.param_along d v }
+    ensures finite { specs.IfSome specs.IsFinite result }
+{
+    let len_sq = v.length_squared();
+    // the common case first: a length in range and a finite answer (the
+    // same answer as the general path below, which takes everything else)
+    let t = d.dot(v) / len_sq;
+    if (EFF_ZERO_SQ..INFINITY).contains(&len_sq) && t.is_finite() {
+        return Some(t);
+    }
+    param_along_general(d, v, len_sq)
+}
+
+#[total]
+#[cold]
+#[inline(never)]
+fn param_along_general(d: Vec3, v: Vec3, len_sq: Real) -> Option<Real>
+    ensures { result ≡ specs.param_general d v len_sq }
+    ensures finite { specs.IfSome specs.IsFinite result }
+{
+    // a NaN length has no direction either
+    if len_sq.is_nan() || len_sq < EFF_ZERO_SQ {
+        return None;
+    }
+    let t = if len_sq.is_finite() {
+        d.dot(v) / len_sq
+    } else {
+        let scale = v.max_dimension();
+        if !scale.is_finite() {
+            return None;
+        }
+        let w = v / scale;
+        d.dot(w) / w.length_squared() / scale
+    };
+    t.is_finite().then_some(t)
+}
+
+// The length, scaled when its square overflows.
+#[total]
+fn length(v: Vec3) -> Real
+    ensures { result ≡ specs.safe_length v }
+{
+    let len = v.length();
+    if len.is_finite() || !v.is_finite() {
+        return len;
+    }
+    v.length_and_unit().map_or(len, |(len, _)| len)
+}
+
+#[total]
+#[inline]
+pub fn line_closest_point(line_pnt: Point3, line_vec: Vec3, test_point: Point3) -> Option<Real>
+    ensures { result ≡ specs.closest line_pnt line_vec test_point }
+    ensures finite { specs.IfSome specs.IsFinite result }
+{
+    param_along(test_point - line_pnt, line_vec)
+}
+
+// The distance and the parameter, exactly when the two are finite.
+#[total]
+pub fn line_point_distance(
+    line_pnt: Point3,
+    line_vec: Vec3,
+    test_point: Point3,
+) -> Option<(Real, Real)>
+    ensures { result ≡ specs.line_distance line_pnt line_vec test_point }
+    ensures finite { specs.IfSome (λ r. specs.IsFinite r.0 × specs.IsFinite r.1) result }
+{
+    let param = param_along(test_point - line_pnt, line_vec)?;
+    let pnt = line_pnt + param * line_vec;
+    let distance = length(pnt - test_point);
+    distance.is_finite().then_some((distance, param))
+}
+
+#[total]
+fn line_param(line_start: Point3, line_vec: Vec3, test_point: Point3) -> Real
+    ensures { result ≡ specs.line_param line_start line_vec test_point }
+{
+    match line_closest_point(line_start, line_vec, test_point) {
+        Some(t) => t,
+        // a point is a fine segment: its start
+        None if line_vec.is_finite() && line_vec.length_squared() < EFF_ZERO_SQ => 0.0,
+        None => NAN,
+    }
+}
+
+// A NaN, or from 0 to 1.
+#[total]
+fn segment_param(line_start: Point3, line_vec: Vec3, test_point: Point3) -> Real
+    ensures { result ≡ specs.segment_param line_start line_vec test_point }
+    ensures part { specs.Part result }
+{
+    // `clamp` keeps a NaN, as upstream's two `if`s do.
+    line_param(line_start, line_vec, test_point).clamp(0.0, 1.0)
+}
+
+// The distance to the point at the parameter, and the parameter: a NaN, or from 0 to 1.
+#[total]
+pub fn segment_point_distance(
+    line_start: Point3,
+    line_end: Point3,
+    test_point: Point3,
+) -> (Real, Real)
+    ensures { result ≡ specs.segment_distance line_start line_end test_point }
+    ensures part { specs.Part result.1 }
+{
+    let line_vec = line_end - line_start;
+    let param = segment_param(line_start, line_vec, test_point);
+    let found_pnt = line_start + param * line_vec;
+    (length(found_pnt - test_point), param)
+}
+
+// The point at the parameter, and the parameter: a NaN, or from 0 to 1.
+#[total]
+#[inline]
+pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, Real)
+    ensures { result ≡ specs.nearest p a b }
+    ensures part { specs.Part result.1 }
+{
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        ZERO
+    };
+    (a + along * t, t)
+}
+
+// The point at the parameter, and the parameter: a NaN, or from 0 to 1.
+#[total]
+#[inline]
+pub fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, Real)
+    ensures { result ≡ specs.nearest2 p a b }
+    ensures part { specs.Part result.1 }
+{
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        ZERO
+    };
+    (a + along * t, t)
+}
+
+#[total]
+pub fn line_point_distance_2d(
+    line_pnt: Point2,
+    line_vec: Vec2,
+    test_point: Point2,
+) -> Option<(Real, Real)>
+    ensures {
+        result ≡ specs.line_distance (specs.lift line_pnt) (specs.lift_vector line_vec) (specs.lift test_point)
+    }
+{
+    line_point_distance(
+        lift(line_pnt),
+        Vec3::new(line_vec.x, line_vec.y, 0.0),
+        lift(test_point),
+    )
+}
+
+#[total]
+pub fn segment_point_distance_2d(
+    line_start: Point2,
+    line_end: Point2,
+    test_point: Point2,
+) -> (Real, Real)
+    ensures { result ≡ specs.segment_distance (specs.lift line_start) (specs.lift line_end) (specs.lift test_point) }
+    ensures part { specs.Part result.1 }
+{
+    segment_point_distance(lift(line_start), lift(line_end), lift(test_point))
+}
+
+#[total]
+const fn lift(p: Point2) -> Point3
+    ensures { result ≡ specs.lift p }
+{
+    Point3::new(p.x, p.y, 0.0)
+}

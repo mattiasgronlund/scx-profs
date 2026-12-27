@@ -115,12 +115,6 @@ UNIT = Unit(
     impls={
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
     },
-    # `vectors` does not have `Point2::midpoint` of `vector2d.rs`.
-    rattle_only={
-        ("lib", "Midpoint"): "trait Midpoint: Copy { fn midpoint(self, q: Self) -> Self; }",
-        ("lib", "<Point2 as Midpoint>"): "impl Midpoint for Point2"
-        " { fn midpoint(self, q: Self) -> Self { Self::new((self.x + q.x) * 0.5, (self.y + q.y) * 0.5) } }",
-    },
     left_out={
         "extent3d": (
             "fn Extent3d::can_meet_ray",
@@ -211,9 +205,12 @@ UNIT = Unit(
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
             "<[[f64; 4]; 4] as From<Affine>>",
+            "struct Affine",
+            "struct Dw",
         ),
     },
     closures={
+        ("lib", "Extent3d::intersect_line"): ("all(|c| -> bool",),
         ("lib", "Extent3d::spanning"): ("sorted = |a: Real, b: Real| -> (Real, Real)",),
         ("lib", "Extent3d::min_distance_squared"): ("gap = |lo: Real, hi: Real, other_lo: Real, other_hi: Real| -> Real",),
         ("lib", "Extent3d::is_point_on_boundary"): ("axis = |pc: Real, lo: Real, hi: Real, on: &mut bool| -> Real",),

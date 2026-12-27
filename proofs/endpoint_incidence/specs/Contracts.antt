@@ -1,0 +1,106 @@
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Traits.Cmp use int_cmp, is_eq
+from Rattle.std.specs.Collections.Hashed use Map, lookup
+from Rattle.endpoint_incidence.types use EndpointIncidence2
+from Rattle.core.specs.Numbers.Int use saturated
+from RattleIntegers.Integer use negsuc, pos, ◌+ℤ◌
+from RattleFloats.Ieee use le
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, ◌/◌
+from RattleFloats.Ieee use Float
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from RattleIeee.Arithmetic use to_whole, toward_negative
+from RattleFloats.Ieee use binary64
+from RattleIntegers.Integer use ℤ
+from Rattle.vectors.types use Point2
+
+-- The double nearest to the length of the vector (x, y).
+abbrev pub IsHypot : Float → Float → Float → Type 0
+IsHypot x y r = elementary.Nearest64 (elementary.hypot x y) r
+
+-- The number of the cell of one coordinate: the quotient rounded down, then the nearest `i64`; a NaN gives 0.
+abbrev pub cell_of : Float → Float → ℤ
+cell_of tolerance x = float_as_signed 64 (to_whole toward_negative binary64 (x / tolerance))
+
+abbrev pub cell : Float → Point2 Float → ℤ × ℤ
+cell tolerance p = (cell_of tolerance p.x, cell_of tolerance p.y)
+
+-- A station: the label of an edge, and one of the two ends of that edge.
+abbrev pub Station : Type 0
+Station = ℕ × Point2 Float
+
+-- The test of the map for two cells.
+abbrev pub same : ℤ × ℤ → ℤ × ℤ → Bool
+same a b = is_eq (int_cmp a.0 b.0) && (is_eq (int_cmp a.1 b.1) && true)
+
+-- The two ends of each edge, in the order of the edges.
+abbrev pub ends_of : ℕ → List (Point2 Float) → List Station
+ends_of _ [] = []
+ends_of edge (p ∷ rest) = (edge, p) ∷ ends_of edge rest
+
+abbrev pub stations : List (ℕ × List (Point2 Float)) → List Station
+stations [] = []
+stations (edge ∷ rest) = ends_of edge.0 edge.1 ++ stations rest
+
+-- The stations that lie in one cell, in their order.
+abbrev pub in_cell : Float → ℤ × ℤ → List Station → List Station
+in_cell _ _ [] = []
+in_cell tolerance key (s ∷ rest) =
+    cond (same key (cell tolerance s.1)) (s ∷ in_cell tolerance key rest) (in_cell tolerance key rest)
+
+abbrev pub found : Option (List Station) → List Station
+found none = []
+found (some list) = list
+
+-- The map gives for each cell the stations that lie in it, in their order.
+abbrev pub Files : Float → List Station → Map (ℤ × ℤ) (List Station) → Type 0
+Files tolerance all map = (key : ℤ × ℤ) → found (lookup map (same key)) ≡ in_cell tolerance key all
+
+-- The index holds these stations, with this tolerance.
+abbrev pub Indexes : Float → List Station → EndpointIncidence2 → Type 0
+Indexes tolerance all it = (it.tolerance ≡ tolerance) × Files tolerance all it.stations
+
+-- The cells around a cell, in the order of the query. At an end of `i64` a cell can come again.
+abbrev pub around : ℤ × ℤ → List (ℤ × ℤ)
+around c =
+    let at : ℤ → ℤ → ℤ × ℤ = λ dx dy. (saturated 64 (c.0 +ℤ dx), saturated 64 (c.1 +ℤ dy)) in
+    let row : ℤ → List (ℤ × ℤ) = λ dx. at dx (negsuc 0) ∷ at dx (pos 0) ∷ at dx (pos 1) ∷ [] in
+    row (negsuc 0) ++ row (pos 0) ++ row (pos 1)
+
+abbrev pub in_cells : Float → List (ℤ × ℤ) → List Station → List Station
+in_cells _ [] _ = []
+in_cells tolerance (key ∷ rest) all = in_cell tolerance key all ++ in_cells tolerance rest all
+
+-- The rounded distance from `p` to `q` compared with the tolerance gives `near`.
+abbrev pub IsNear : Float → Point2 Float → Point2 Float → Bool → Type 0
+IsNear tolerance p q near = (r : Float) × IsHypot (q.x - p.x) (q.y - p.y) r × (le r tolerance ≡ near)
+
+abbrev pub has : List ℕ → ℕ → Bool
+has [] _ = false
+has (x ∷ rest) y = eqb x y || has rest y
+
+-- `hits` are the labels of the near stations of `seen`, each one time, in the order of their first near station.
+abbrev pub Hits : Float → Point2 Float → (seen : List Station) → (before hits : List ℕ) → Type 0
+Hits _ _ [] before hits = hits ≡ before
+Hits tolerance p (s ∷ rest) before hits =
+    (near : Bool) × IsNear tolerance p s.1 near
+    × Hits tolerance p rest (cond (near && not (has before s.0)) (before ++ [ s.0 ]) before) hits
+
+abbrev pub pair_of : List ℕ → Option (List ℕ)
+pair_of (one ∷ two ∷ []) = some (one ∷ two ∷ [])
+pair_of _ = none
+
+-- The answer of a query at `p` that reads `candidates` in order: the labels of the near ones when there are two,
+-- and `none` for each other number. The third label ends the reading.
+abbrev pub Answers : Float → Point2 Float → List Station → Option (List ℕ) → Type 0
+Answers tolerance p candidates result =
+    (seen : List Station) × (later : List Station) × (hits : List ℕ)
+    × (candidates ≡ seen ++ later) × Hits tolerance p seen [] hits
+    × (((length hits ≡ 3) × (result ≡ none)) ⊎ ((later ≡ []) × (result ≡ pair_of hits)))

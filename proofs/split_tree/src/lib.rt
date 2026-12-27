@@ -1,0 +1,224 @@
+//! The subdivision tree of `crates/scx-algo/src/split_tree.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+use std::marker::Model;
+
+use extents::Extent3d;
+use vectors::Point3;
+
+ghost { from std.List use map };
+
+type Real = MaybeNan<f64>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    #[total]
+    pub const fn index(self) -> usize
+        ensures { result ≡ self.field-0 }
+    {
+        self.0 as usize
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct Node<T> {
+    bbox: Extent3d,
+    children: Option<[NodeId; 2]>,
+    height: u32,
+    item: T,
+    diagonal_sq: Real,
+    middle: Point3,
+}
+
+impl<T> Node<T> {
+    #[total]
+    fn new(bbox: Extent3d, children: Option<[NodeId; 2]>, height: u32, item: T) -> Self
+        ensures { result ≡ specs.node bbox children height item }
+    {
+        Self {
+            diagonal_sq: (bbox.max() - bbox.min()).length_squared(),
+            middle: bbox.evaluate(0.5, 0.5, 0.5),
+            bbox,
+            children,
+            height,
+            item,
+        }
+    }
+
+    #[total]
+    pub(crate) const fn diagonal_squared(&self) -> Real
+        ensures { result ≡ self.now.diagonal_sq }
+    {
+        self.diagonal_sq
+    }
+
+    #[total]
+    pub(crate) const fn middle(&self) -> Point3
+        ensures { result ≡ self.now.middle }
+    {
+        self.middle
+    }
+
+    #[total]
+    pub const fn bbox(&self) -> &Extent3d
+        ensures { result.now ≡ self.now.bbox }
+    {
+        &self.bbox
+    }
+
+    #[total]
+    pub const fn children(&self) -> Option<[NodeId; 2]>
+        ensures { result ≡ self.now.children }
+    {
+        self.children
+    }
+
+    #[total]
+    pub const fn is_leaf(&self) -> bool
+        ensures { result ≡ specs.is_leaf self.now }
+    {
+        self.children.is_none()
+    }
+
+    #[total]
+    pub const fn height(&self) -> u32
+        ensures { result ≡ self.now.height }
+    {
+        self.height
+    }
+
+    #[total]
+    pub const fn item(&self) -> &T
+        ensures { result.now ≡ self.now.item }
+    {
+        &self.item
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct SplitTree<T> {
+    nodes: Vec<Node<T>>,
+    ghost wired: { specs.Wired nodes },
+}
+
+/// A contract sees a tree as the list of its nodes.
+impl<T> Model for SplitTree<T> {
+    ghost Value = { List (types.Node T) };
+    ghost SplitTree = { λ nodes. nodes };
+}
+
+impl<T> Default for SplitTree<T> {
+    #[total]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> SplitTree<T> {
+    #[total]
+    pub const fn new() -> Self
+        ensures { result ≡ [] }
+        ensures wired { specs.Wired result }
+    {
+        Self { nodes: Vec::new() }
+    }
+
+    #[total]
+    pub fn with_capacity(n: usize) -> Self
+        ensures { result ≡ [] }
+        ensures wired { specs.Wired result }
+    {
+        Self {
+            nodes: Vec::with_capacity(n),
+        }
+    }
+
+    #[total]
+    fn push(&mut self, node: Node<T>) -> Option<NodeId>
+    where
+        T: Drop,
+        requires {
+            length self.old < 2 ^ 32
+            → specs.Linked (map specs.links self.old) (length self.old) (specs.links node) × node.height ≤ length self.old
+        }
+        ensures { specs.Pushed self.old node self.new result }
+        ensures wired { specs.Wired self.new }
+    {
+        let id = NodeId(u32::try_from(self.nodes.len()).ok()?);
+        self.nodes.push(node);
+        Some(id)
+    }
+
+    #[total]
+    pub fn leaf(&mut self, bbox: Extent3d, item: T) -> Option<NodeId>
+    where
+        T: Drop,
+        ensures { specs.Pushed self.old (specs.node bbox None 0 item) self.new result }
+        ensures wired { specs.Wired self.new }
+    {
+        self.push(Node::new(bbox, None, 0, item))
+    }
+
+    #[total]
+    pub fn split(&mut self, bbox: Extent3d, item: T, children: [NodeId; 2]) -> Option<NodeId>
+    where
+        T: Drop,
+        ensures { specs.Split self.old bbox item children self.new result }
+        ensures wired { specs.Wired self.new }
+    {
+        let [a, b] = children;
+        let ha = self.nodes.get(a.index())?.height;
+        let hb = self.nodes.get(b.index())?.height;
+        self.push(Node::new(
+            bbox,
+            Some(children),
+            ha.max(hb).saturating_add(1),
+            item,
+        ))
+    }
+
+    #[total]
+    pub fn get(&self, id: NodeId) -> Option<&Node<T>>
+        ensures { specs.Finds self.now id.field-0 result }
+        ensures wired { specs.Wired self.now }
+    {
+        self.nodes.get(id.index())
+    }
+
+    #[total]
+    pub fn root(&self) -> Option<NodeId>
+        ensures { specs.IsRoot self.now result }
+        ensures wired { specs.Wired self.now }
+    {
+        self.nodes.len().checked_sub(1).map(|i| NodeId(i as u32))
+    }
+
+    #[total]
+    pub fn nodes(&self) -> &[Node<T>]
+        ensures { result.now ≡ self.now }
+        ensures wired { specs.Wired self.now }
+    {
+        &self.nodes
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.nodes.len()
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now) 0 }
+    {
+        self.nodes.is_empty()
+    }
+}

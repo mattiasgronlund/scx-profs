@@ -1,0 +1,87 @@
+//! Contact of a segment and a band about a segment: `crates/scx-algo/src/geom/segment_band.rs`.
+
+use core::num::MaybeNan;
+
+use ranges::FloatTests;
+use vectors::{Point2, Vec2};
+
+use crate::{FloatOrder, ONE, ZERO};
+
+type Real = MaybeNan<f64>;
+
+// `None` for input that is not usable. Else the trace has three spans, cut in order where the nearest point of the axis
+// reaches an end. The result is the point of the first span with the least depth, exactly when that depth is at most 0.
+#[total]
+pub fn contact(trace_ends: [Point2; 2], axis_ends: [Point2; 2], radii: [Real; 2]) -> Option<Point2>
+    ensures refuses { specs.Refuses trace_ends axis_ends radii result }
+    ensures finds { specs.Finds trace_ends axis_ends radii result }
+{
+    let [from, to] = trace_ends;
+    let [a, b] = axis_ends;
+    let [r0, r1] = radii;
+    if ![from, to, a, b]
+        .into_iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+        || ![r0, r1].into_iter().all(|r| r.is_finite() && r >= 0.0)
+    {
+        return None;
+    }
+    let trace = to - from;
+    let axis = b - a;
+    let length_squared = axis.length_squared();
+    let (at, speed) = if length_squared > 0.0 {
+        (
+            (from - a).dot(axis) / length_squared,
+            trace.dot(axis) / length_squared,
+        )
+    } else {
+        (ZERO, ZERO)
+    };
+
+    // The nearest point runs along the axis between the caps. Split where it reaches either
+    // end so that both the offset and the radius are linear on each span.
+    if !at.is_finite() || !speed.is_finite() {
+        return None;
+    }
+    let [first, second] = if speed == 0.0 {
+        [ZERO, ONE]
+    } else {
+        let mut cuts = [ZERO, ONE].map(|end| ((end - at) / speed).clamp(0.0, 1.0));
+        cuts.sort_unstable_by(Real::total_cmp);
+        cuts
+    };
+    let sample = |t: Real| {
+        let axis_t = (at + t * speed).clamp(0.0, 1.0);
+        (
+            (from + trace * t) - (a + axis * axis_t),
+            r0 + (r1 - r0) * axis_t,
+        )
+    };
+    let gap = |(offset, radius): (Vec2, Real)| offset.length_squared() - radius * radius;
+    let mut best = None;
+    for span in [ZERO, first, second, ONE].windows(2) {
+        let &[start, end] = span else { continue };
+        if start == end {
+            continue;
+        }
+        let (offset, radius) = sample(start);
+        let (end_offset, end_radius) = sample(end);
+        let step = end_offset - offset;
+        let radius_step = end_radius - radius;
+        // Minimise the squared distance less the squared radius over the span.
+        let curvature = step.length_squared() - radius_step * radius_step;
+        let t = if curvature > 0.0 {
+            let slope = offset.dot(step) - radius * radius_step;
+            start + (end - start) * (-slope / curvature).clamp(0.0, 1.0)
+        } else if gap((offset, radius)) <= gap((end_offset, end_radius)) {
+            start
+        } else {
+            end
+        };
+        let distance = gap(sample(t));
+        if distance <= 0.0 && best.is_none_or(|(old, _)| distance < old) {
+            best = Some((distance, t));
+        }
+    }
+    best.map(|(_, t)| from + trace * t)
+}

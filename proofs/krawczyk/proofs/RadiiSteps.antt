@@ -1,0 +1,401 @@
+-- The radii: a solution of x = b + C x is within rho / gap of 0, in the units of the weights.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Sequences.Array use Steps
+from Rattle.interval.specs use Above, IsFinite, cmax
+from Rattle.interval.specs.Holding use AtMost, AtMostQ
+from Rattle.interval.specs.Reals use from_above
+from Rattle.krawczyk.crate.proofs.MatrixSizes use cmax_limits, raised, worst_real
+from Rattle.krawczyk.crate.proofs.ScaledSums use above_made, above_product, quotient_is
+from Rattle.krawczyk.specs.Scaled use Positive, Positives, Radii
+from Rattle.krawczyk.specs.Vectors use Matrix, Points
+from Rattle.krawczyk.specs.Contracts use ValuesOf
+from Rattle.krawczyk_real.specs.ContractionSums use sum-same
+use Prim.Native.Nat as Nat
+from RattleFloats.Ieee use Float, binary64, div, down, up, fin, finite, inf, is_nan, is_sign_negative, lt, mul, nan, round
+from RattleFloats.Proofs.FloatOps use Made, div_made, round_gives
+from RattleFloats.Proofs.Shapes use Shape, Shape-round
+from RattleFloats.Tracking use tests
+from RattleFloats.Proofs.Real use rat-mul, rat_nonneg, rat_reflects, ℝ_algebra, ≤_refl
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use largest, signed, val
+from RattleIntegers.Integer use pos
+from native.List use get_elem?, length, replicate
+from std.Option use Option, none, some, some_inj
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from native.Decide use ℕ_discrete
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg
+from reals.Field.Size use abs-≤, ≤±-abs, ≤±-add, ≤±-mul, ≤±_more, ≤±_of_abs-≤
+from reals.Field.Sum use sum, sum-scale, ≤±-sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use inv, ℚ
+from reals.Rational.RatLaws use //_nonneg
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, cond, false, false≢true, true
+from std.HLevel use ⊥_prop
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One of finitely many reals is the largest.
+top : (n : ℕ) (u : ℕ → ℝ) → 0 < n → ¬ ¬ ((i : ℕ) × (i < n) × ((j : ℕ) → j < n → u j ≤ u i))
+top zero u l _ = absurd (omega only l)
+top (suc zero) u _ stop = stop (0, omega, λ j l. subst (λ j. u j ≤ u 0) omega (≤_refl _))
+top (suc (suc n)) u _ stop =
+    top (suc n) u omega λ (i, below, most).
+      let last : ¬ (u (suc n) ≤ u i) = λ less.
+            stop (i, omega, λ j l. elim (ℕ_discrete j (suc n)) [
+              | yes e ↦ subst (λ j. u j ≤ u i) (sym e) less
+              | no e ↦ most j omega
+            ]) in
+      stop (suc n, omega, λ j l. elim (ℕ_discrete j (suc n)) [
+        | yes e ↦ subst (λ j. u j ≤ u (suc n)) (sym e) (≤_refl _)
+        | no e ↦ lin (most j omega & ℝ_algebra.total _ _ last) (reify atom) unfold follows in tt
+      ])
+
+-- `W i` is 1 / D i.
+abbrev pub Inverses : (n : ℕ) (D W : Points) → Type 1
+Inverses n D W = (i : ℕ) → i < n → (𝟘 ≤ D i) × (𝟘 ≤ W i) × (D i * W i ≡ 𝟙)
+
+mod _ (n : ℕ) (x b D W : Points) (C : Matrix) (q g h ρ : ℝ) (units : Inverses n D W)
+    (h₊ : 𝟘 ≤ h) (over : g * h ≡ 𝟙) (gap : g ≤ 𝟙 - q)
+    (starts : (i : ℕ) → i < n → abs (b i) ≤ ρ * D i)
+    (rows : (i : ℕ) → i < n → sum (λ j. abs (C i j) * D j) n ≤ q * D i)
+    (fixed : (i : ℕ) → i < n → x i ≡ b i + sum (λ j. C i j * x j) n) where
+  -- The largest weighed size `t` meets t ≤ rho + q t.
+  at_top : (i : ℕ) → i < n → ((j : ℕ) → j < n → abs (x j) * W j ≤ abs (x i) * W i) → abs (x i) * W i ≤ ρ * h
+  at_top i below most =
+      let (D₊, W₊, unit) = units i below in
+      let t₊ : 𝟘 ≤ t = mul_nonneg _ _ (abs_nonneg ℝ_algebra (x i)) W₊ in
+      let sums : sum (λ j. C i j * x j) n ≤± t * (q * D i) =
+            ≤±_more _ _ _
+              (≤±-sum (λ j. C i j * x j) (λ j. abs (C i j) * (t * D j)) n
+                λ j l. ≤±-mul _ _ _ _ (≤±-abs (C i j)) (≤±_of_abs-≤ _ _ (near j l)))
+              (lin (of_≡ regroup & t₊ ✕ rows i below) (reify atom) unfold follows in tt) in
+      let size : abs (x i) ≤ ρ * D i + t * (q * D i) =
+            abs-≤ _ _ (subst (λ y. y ≤± ρ * D i + t * (q * D i)) (sym (fixed i below))
+              (≤±-add _ _ _ _ (≤±_of_abs-≤ _ _ (starts i below)) sums)) in
+      let turn : t ≤ ρ + t * q =
+            lin (size ✕ W₊ & multiple ρ (of_≡ unit) & multiple (t * q) (of_≡ unit)) (reify atom) unfold follows in tt in
+      let small : g * t ≤ ρ = lin (gap ✕ t₊ & turn) (reify atom) unfold follows in tt in
+      lin (small ✕ h₊ & multiple t (of_≡ over)) (reify atom) unfold follows in tt
+    where
+      t : ℝ
+      t = abs (x i) * W i
+      near : (j : ℕ) → j < n → abs (x j) ≤ t * D j
+      near j l =
+          let (D₊, _, unit) = units j l in
+          lin (most j l ✕ D₊ & multiple (abs (x j)) (of_≡ unit)) (reify atom) unfold follows in tt
+      regroup : sum (λ j. abs (C i j) * (t * D j)) n ≡ t * sum (λ j. abs (C i j) * D j) n
+      regroup =
+          sum-same _ (λ j. t * (abs (C i j) * D j)) n
+            (λ j _. to_≡ (lin tt (reify atom) unfold follows in tt))
+          ∙ sum-scale t (λ j. abs (C i j) * D j) n
+
+  pub solution_within : (j : ℕ) → j < n → abs (x j) * W j ≤ ρ * h
+  solution_within j l =
+      ℝ_algebra.stable _ _ λ stop. top n (λ i. abs (x i) * W i) omega λ (i, below, most).
+        stop (lin (most j l & at_top i below most) (reify atom) unfold follows in tt)
+
+-- ---- The numbers of the machine
+
+pub lower_real : (r : Float) (y z : ℝ) → AtMost r z → y ≤ z → AtMost r y
+lower_real r y z held less =
+    from_above r y λ stop. ∥∥₁_elim (raised r z held) ⊥_prop λ (h, H, over).
+      stop (h, H, lin (over & less) (reify atom) unfold follows in tt)
+
+-- The quotient of a number that is not finite is not finite.
+div_wild : (a c : Float) → (IsFinite a → ⊥) → IsFinite c → IsFinite (div binary64 a c) → ⊥
+div_wild (fin _ _ _) _ wild _ _ = wild tt
+div_wild (inf _) (fin _ _ _) _ _ bad = bad
+div_wild (nan _ _ _) (fin _ _ _) _ _ bad = bad
+div_wild _ (inf _) _ bad _ = bad
+div_wild _ (nan _ _ _) _ bad _ = bad
+
+no_limit : (a r : Float) → (IsFinite a → ⊥) → Above a r → (y : ℝ) → AtMost r y
+unfolding AtMost
+no_limit a r wild above y =
+    from_above r y λ stop. ∥∥₁_elim (raised (inf false) y tt) ⊥_prop λ (h, _, over).
+      stop (h, above h (λ f. absurd (wild f)), over)
+
+finite_real : (a : Float) (y : ℝ) → IsFinite a → AtMost a y → y ≤ rat (val a)
+unfolding AtMost
+finite_real (fin _ _ _) y _ held = held
+finite_real (inf _) _ bad _ = absurd bad
+finite_real (nan _ _ _) _ bad _ = absurd bad
+
+at_itself : (a : Float) → IsFinite a → AtMost a (rat (val a))
+unfolding AtMost
+at_itself (fin _ _ _) _ = ≤_refl _
+at_itself (inf _) bad = absurd bad
+at_itself (nan _ _ _) bad = absurd bad
+
+-- The quotient by a positive number, moved up, limits the same quotient of each real that its numerator limits.
+pub above_over : (a c r : Float) → Above (div binary64 a c) r → Positive c → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w
+    → AtMost a y → AtMost r (y * w)
+above_over a c r above (c_fin, c₊) y w unit w₊ held = go (finite a) refl
+  where
+    go : (is_finite : Bool) → finite a ≡ is_finite → AtMost r (y * w)
+    go false infinite = no_limit _ r (div_wild a c (λ f. subst T infinite f) c_fin) above _
+    go true is_so =
+        let f : IsFinite a = subst T (sym is_so) tt in
+        from_above r _ λ stop. stop (val a Q./ val c
+          , above_made _ r _ (λ _. div_made binary64 a c f c_fin (λ e. c₊ (S.lin e (reify S.atom) unfold S.follows in tt))) above
+          , subst (λ m. y * w ≤ m) (quotient_is (val a) (val c) c₊ w unit)
+              (lin (finite_real a y f held ✕ w₊) (reify atom) unfold follows in tt))
+
+-- The larger of two numbers is a number.
+pub cmax_number : (a b : Float) → is_nan a ≡ false → is_nan b ≡ false → is_nan (cmax a b) ≡ false
+cmax_number a b p q = go (lt a b)
+  where
+    go : (c : Bool) → is_nan (cond c b a) ≡ false
+    go true = q
+    go false = p
+
+mod _ (b : List Float) where
+  -- `rho` limits what one of the first `k` numbers of the list limits.
+  abbrev pub Limits : (rho : Float) (k : ℕ) → Type 1
+  Limits rho k = ((i : ℕ) (v : Float) → HasAt b i v → is_nan v ≡ false)
+      → (is_nan rho ≡ false) × ((i : ℕ) (v : Float) → i < k → HasAt b i v → (z : ℝ) → AtMost v z → AtMost rho z)
+
+  pub limits_none : Limits (fin false 0 (pos 0)) 0
+  limits_none _ = (refl, λ i v below. absurd (omega only below))
+
+  pub limits_next : (rho v r : Float) (k : ℕ) → HasAt b k v → r ≡ cmax rho v → Limits rho k → Limits r (suc k)
+  limits_next rho v r k at is before numbers =
+      let (number, limits) = before numbers in
+      let v_number = numbers k v at in
+      let worst = worst_real rho v _ (cmax_limits rho v number v_number) in
+      subst (λ r. (is_nan r ≡ false) × ((i : ℕ) (v : Float) → i < suc k → HasAt b i v → (z : ℝ) → AtMost v z → AtMost r z))
+        (sym is)
+        ( cmax_number rho v number v_number
+        , λ i u less at_u z held.
+            let cases : (i < k) ⊎ (i ≡ k) = omega in
+            elim cases [
+              | inl l ↦ worst z (inl (limits i u l at_u z held))
+              | inr e ↦ worst z (inr (subst (λ u. AtMost u z) (one u (subst (λ i. HasAt b i u) e at_u)) held))
+            ] )
+    where
+      one : (u : Float) → HasAt b k u → u ≡ v
+      one u at_u = cc
+
+-- rho / gap, moved up, limits each weighed size of the solution.
+pub radius_limits : (n : ℕ) (x b D W : Points) (C : Matrix) (q : ℝ) (rho gap s : Float) → Inverses n D W → Positive gap
+    → rat (val gap) ≤ 𝟙 - q
+    → ((i : ℕ) → i < n → AtMost rho (abs (b i) * W i))
+    → ((i : ℕ) → i < n → sum (λ j. abs (C i j) * D j) n ≤ q * D i)
+    → ((i : ℕ) → i < n → x i ≡ b i + sum (λ j. C i j * x j) n)
+    → Above (div binary64 rho gap) s
+    → (j : ℕ) → j < n → AtMost s (abs (x j) * W j)
+radius_limits n x b D W C q rho gap s units (g_fin, g₊) most sizes rows fixed above j below = go (finite rho) refl
+  where
+    h : ℝ
+    h = rat (inv (val gap))
+    h₊ : 𝟘 ≤ h
+    h₊ = rat_nonneg _ (S.lin (inv-pos (val gap) g₊) (reify S.atom) unfold S.follows in tt)
+    over : rat (val gap) * h ≡ 𝟙
+    over = sym (rat-mul (val gap) (inv (val gap))) ∙ ap rat (mul-inv_of_pos (val gap) g₊)
+    go : (is_finite : Bool) → finite rho ≡ is_finite → AtMost s (abs (x j) * W j)
+    go false infinite = no_limit _ s (div_wild rho gap (λ f. subst T infinite f) g_fin) above _
+    go true is_so =
+        let f : IsFinite rho = subst T (sym is_so) tt in
+        let starts : (i : ℕ) → i < n → abs (b i) ≤ rat (val rho) * D i = λ i l.
+              let (D₊, _, unit) = units i l in
+              lin (finite_real rho _ f (sizes i l) ✕ D₊ & multiple (abs (b i)) (of_≡ unit)) (reify atom)
+                unfold follows in tt in
+        lower_real s _ _
+          (above_over rho gap s above (g_fin, g₊) (rat (val rho)) h over h₊ (at_itself rho f))
+          (solution_within n x b D W C q (rat (val gap)) h (rat (val rho)) units h₊ over most starts rows fixed j below)
+
+-- The radii of the maximum norm
+pub plain_radii : (n k : ℕ) (mags : List Float) (rho gap s : Float) → length mags ≡ n → n ≤ℕ k → Limits mags rho k → Above (div binary64 rho gap) s
+    → (r : List Float) → ((j : ℕ) (v : Float) → HasAt r j v → (j < n) × (v ≡ s)) → Radii n mags gap none r
+plain_radii n k mags rho gap s long most_done limits above r all x b D C q ones sizes gap₊ most rows fixed j v at =
+    let (below, is) = all j v at in
+    let (_, limit) = limits (λ i v at. (sizes i v at).0) in
+    let units : Inverses n D (λ _. 𝟙) = λ i _.
+          (subst (λ d. 𝟘 ≤ d) (sym (ones i)) one₊, one₊, to_≡ (lin (of_≡ (ones i)) (reify atom) unfold follows in tt)) in
+    let starts : (i : ℕ) → i < n → AtMost rho (abs (b i) * 𝟙) = λ i l.
+          let (u, at_u) = has_some mags i omega in
+          lower_real rho _ (abs (b i)) (limit i u (omega (l, most_done)) at_u _ (sizes i u at_u).1) (lin tt (reify atom) unfold follows in tt) in
+    subst (λ v. AtMost v (abs (x j))) (sym is)
+      (lower_real s _ (abs (x j) * 𝟙)
+        (radius_limits n x b D (λ _. 𝟙) C q rho gap s units gap₊ most starts rows fixed above j below)
+        (lin tt (reify atom) unfold follows in tt))
+  where
+    one₊ : 𝟘 ≤ 𝟙 {R = ℝ}
+    one₊ = lin tt (reify atom) unfold follows in tt
+
+pub each_same : {A : Type 0} (n : ℕ) (s : A) (j : ℕ) (v : A) → HasAt (replicate n s) j v → (j < n) × (v ≡ s)
+unfolding replicate
+each_same zero s j v at = absurd (grind only at)
+each_same (suc n) s zero v at = (omega, sym (some_inj.0 at))
+each_same (suc n) s (suc j) v at = let (l, e) = each_same n s j v at in (omega only l, e)
+
+-- ---- The radii with scales
+
+shape_number : (r : Float) (s : _) (g : _) → Shape binary64 r s g → is_nan r ≡ false
+shape_number (fin _ _ _) _ _ _ = refl
+shape_number (inf _) _ _ _ = refl
+shape_number (nan _ _ _) _ _ shape = absurd shape.number
+
+largest_nonneg : Q.𝟘 Q.≤ largest binary64
+unfolding tests
+largest_nonneg = tt
+
+-- The rounding of a number that is not negative is a number, and it is not -inf.
+made_number : (r : Float) (q : ℚ) → Made binary64 r q → Q.𝟘 Q.≤ q → (is_nan r ≡ false) × (¬ (r ≡ inf true))
+made_number r q (s, a, c, C, is, e) q₊ =
+    (subst (λ r. is_nan r ≡ false) (sym is) (shape_number _ _ _ (Shape-round binary64 s a c)), under s is e)
+  where
+    under : (s : Bool) → r ≡ round binary64 s a c → q ≡ signed s (a Q.// c) → ¬ (r ≡ inf true)
+    under false is e bad =
+        false≢true (sym (ap is_sign_negative is ∙ (Shape-round binary64 false a c).sign) ∙ ap is_sign_negative bad)
+    under true is e bad =
+        let high : signed true (a Q.// c) Q.≤ largest binary64 =
+          S.lin (largest_nonneg S.& //_nonneg a c) (reify S.atom) unfold S.follows in tt in
+        let low : Q.neg (largest binary64) Q.≤ signed true (a Q.// c) =
+          S.lin (largest_nonneg S.& q₊ S.& e) (reify S.atom) unfold S.follows in tt in
+        subst (λ z. IsFinite z) (sym is ∙ bad) (round_gives binary64 true a c C (inl (low, high))).0
+
+infinite_over : (c : Float) → Positive c → (is_nan (div binary64 (inf false) c) ≡ false) × (¬ (div binary64 (inf false) c ≡ inf true))
+unfolding val
+infinite_over (fin false m e) _ = (refl, λ bad. false≢true (ap is_sign_negative bad))
+infinite_over (fin true m e) (_, c₊) =
+    absurd (c₊ (S.lin (//_nonneg (Nat.◌*◌ m (up e)) (down e)) (reify S.atom) unfold S.follows in tt))
+infinite_over (inf _) (bad, _) = absurd bad
+infinite_over (nan _ _ _) (bad, _) = absurd bad
+
+-- A size over a scale is a number, and it is not -inf.
+pub quotient_number : (v c : Float) → is_nan v ≡ false → Positive c → (z : ℝ) → 𝟘 ≤ z → AtMost v z
+    → (is_nan (div binary64 v c) ≡ false) × (¬ (div binary64 v c ≡ inf true))
+unfolding AtMost
+quotient_number (fin s m e) c _ (c_fin, c₊) z z₊ held =
+    let v = fin s m e in
+    let v₊ : Q.𝟘 Q.≤ val v = rat_reflects _ _ (lin (z₊ & held) (reify atom) unfold follows in tt) in
+    made_number _ (val v Q./ val c)
+      (div_made binary64 v c tt c_fin (λ e. c₊ (S.lin e (reify S.atom) unfold S.follows in tt)))
+      (quotient_nonneg (val v) (val c) v₊ c₊)
+  where
+    quotient_nonneg : (a c : ℚ) → Q.𝟘 Q.≤ a → 0 Q.// 1 Q.< c → Q.𝟘 Q.≤ a Q./ c
+    quotient_nonneg a c a₊ c₊ = S.lin (a₊ S.✕ inv-pos c c₊) (reify S.atom) unfold S.follows in tt
+quotient_number (inf false) c _ positive _ _ _ = infinite_over c positive
+quotient_number (inf true) _ _ _ _ _ held = absurd held
+quotient_number (nan _ _ _) _ is _ _ _ _ = absurd (false≢true (sym is))
+
+-- A number moved up is a number, but for -inf.
+kept_number : (x u : Float) → ((T (is_nan x) → ⊥) → T (is_nan u) → x ≡ inf true)
+    → is_nan x ≡ false → ¬ (x ≡ inf true) → is_nan u ≡ false
+kept_number x u lost is above = refused (is_nan u) (λ h. above (lost (λ t. subst T is t) h))
+  where
+    refused : (b : Bool) → (T b → ⊥) → b ≡ false
+    refused true never = absurd (never tt)
+    refused false _ = refl
+
+mod _ (b d : List Float) where
+  -- Each number of the list limits a size.
+  abbrev pub Sizes : Type 1
+  Sizes = (i : ℕ) (v : Float) → HasAt b i v → (is_nan v ≡ false) × ((z : ℝ) × (𝟘 ≤ z) × AtMost v z)
+
+  -- `rho` limits each of the first `k` sizes over its scale.
+  abbrev pub LimitsOver : (rho : Float) (k : ℕ) → Type 1
+  LimitsOver rho k = Positives d → Sizes
+      → (is_nan rho ≡ false) × ((i : ℕ) (v c : Float) → i < k → HasAt b i v → HasAt d i c
+          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → AtMost v y → AtMost rho (y * w))
+
+  pub over_none : LimitsOver (fin false 0 (pos 0)) 0
+  over_none _ _ = (refl, λ i v c below. absurd (omega only below))
+
+  pub over_next : (rho v c u r : Float) (k : ℕ) → HasAt b k v → HasAt d k c → Above (div binary64 v c) u
+      → ((T (is_nan (div binary64 v c)) → ⊥) → T (is_nan u) → div binary64 v c ≡ inf true)
+      → r ≡ cmax rho u → LimitsOver rho k → LimitsOver r (suc k)
+  over_next rho v c u r k at at_c above keeps is before positives sizes =
+      let (number, limits) = before positives sizes in
+      let (v_number, (z, z₊, held)) = sizes k v at in
+      let c₊ = positives k c at_c in
+      let (q_number, above_low) = quotient_number v c v_number c₊ z z₊ held in
+      let u_number = kept_number _ u keeps q_number above_low in
+      let worst = worst_real rho u _ (cmax_limits rho u number u_number) in
+      subst (λ r. (is_nan r ≡ false) × ((i : ℕ) (v c : Float) → i < suc k → HasAt b i v → HasAt d i c
+          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → AtMost v y → AtMost r (y * w)))
+        (sym is)
+        ( cmax_number rho u number u_number
+        , λ i a e less at_a at_e y w unit w₊ held.
+            let cases : (i < k) ⊎ (i ≡ k) = omega in
+            elim cases [
+              | inl l ↦ worst (y * w) (inl (limits i a e l at_a at_e y w unit w₊ held))
+              | inr same ↦
+                  let a_is : a ≡ v = one b k a v (subst (λ i. HasAt b i a) same at_a) at in
+                  let e_is : e ≡ c = one d k e c (subst (λ i. HasAt d i e) same at_e) at_c in
+                  worst (y * w) (inr (above_over v c u above c₊ y w (subst (λ e. rat (val e) * w ≡ 𝟙) e_is unit) w₊
+                    (subst (λ a. AtMost a y) a_is held)))
+            ] )
+    where
+      one : (l : List Float) (k : ℕ) (u v : Float) → HasAt l k u → HasAt l k v → u ≡ v
+      one l k u v at at_v = cc
+
+-- The item that gave the result `i` of a `map` whose closure does not change
+pub mapped_same {ℓ} : {S A B : Type 0} (gives : S → A → B → S → Type ℓ) (state : S)
+    → ((a : A) (b : B) (after : S) → gives state a b after → after ≡ state)
+    → (items : List A) (results : List B) → Steps gives state items results → (i : ℕ) (t : B) → HasAt results i t
+    → (item : A) × HasAt items i item × ((after : S) × gives state item t after)
+mapped_same gives state same [] [] _ i t at = absurd (grind only at)
+mapped_same gives state same [] (_ ∷ _) bad _ _ _ = absurd bad.lower
+mapped_same gives state same (_ ∷ _) [] bad _ _ _ = absurd bad.lower
+mapped_same gives state same (item ∷ items) (result ∷ results) (next, made, more) zero t at =
+    (item, refl, (next, subst (λ r. gives state item r next) (some_inj.0 at) made))
+mapped_same gives state same (item ∷ items) (result ∷ results) (next, made, more) (suc i) t at =
+    mapped_same gives state same items results
+      (subst (λ s. Steps gives s items results) (same item result next made) more) i t at
+
+-- The inverse of a scale
+abbrev weight : Option Float → ℝ
+weight none = 𝟘
+weight (some u) = rat (inv (val u))
+
+-- The radii with scales
+pub scaled_radii : (n k : ℕ) (mags d : List Float) (rho gap s : Float) → length mags ≡ n → length d ≡ n → n ≤ℕ k
+    → LimitsOver mags d rho k → Above (div binary64 rho gap) s
+    → (r : List Float)
+    → ((j : ℕ) (v : Float) → HasAt r j v → (c : Float) × HasAt d j c × Above (mul binary64 s c) v)
+    → ((j : ℕ) (v : Float) → HasAt r j v → j < n)
+    → Radii n mags gap (some d) r
+scaled_radii n k mags d rho gap s long long_d most_done limits above r all inside x b D C q (positives, values) sizes gap₊ most rows fixed j v at =
+    let (c, at_c, moved) = all j v at in
+    let below = inside j v at in
+    let (_, limit) = limits positives (λ i v at.
+          let (number, held) = sizes i v at in (number, (abs (b i), abs_nonneg ℝ_algebra (b i), held))) in
+    let units : Inverses n D W = λ i l.
+          let (u, at_u) = has_some d i omega in
+          (nonneg i u at_u, W₊ i u at_u, ap (λ x. x * W i) (values i u at_u) ∙ unit_of i u at_u) in
+    let starts : (i : ℕ) → i < n → AtMost rho (abs (b i) * W i) = λ i l.
+          let (a, at_a) = has_some mags i omega in
+          let (u, at_u) = has_some d i omega in
+          limit i a u (omega (l, most_done)) at_a at_u (abs (b i)) (W i) (unit_of i u at_u) (W₊ i u at_u) (sizes i a at_a).1 in
+    let t = radius_limits n x b D W C q rho gap s units gap₊ most starts rows fixed above j below in
+    let (_, W_j, unit) = units j below in
+    let t₊ : 𝟘 ≤ abs (x j) * W j = mul_nonneg _ _ (abs_nonneg ℝ_algebra (x j)) W_j in
+    let scale : AtMost c (D j) =
+          subst (AtMost c) (sym (values j c at_c)) (at_itself c (positives j c at_c).0) in
+    lower_real v _ _ (above_product s c v moved (abs (x j) * W j) (D j) t₊ (nonneg j c at_c) t scale)
+      (lin (multiple (abs (x j)) (of_≡ unit)) (reify atom) unfold follows in tt)
+  where
+    W : Points
+    W i = weight (get_elem? d i)
+    W_is : (i : ℕ) (u : Float) → HasAt d i u → W i ≡ rat (inv (val u))
+    W_is i u at_u = ap weight at_u
+    W₊ : (i : ℕ) (u : Float) → HasAt d i u → 𝟘 ≤ W i
+    W₊ i u at_u = subst (λ y. 𝟘 ≤ y) (sym (W_is i u at_u))
+      (rat_nonneg _ (S.lin (inv-pos (val u) (positives i u at_u).1) (reify S.atom) unfold S.follows in tt))
+    nonneg : (i : ℕ) (u : Float) → HasAt d i u → 𝟘 ≤ D i
+    nonneg i u at_u = subst (λ y. 𝟘 ≤ y) (sym (values i u at_u))
+      (rat_nonneg _ (S.lin (positives i u at_u).1 (reify S.atom) unfold S.follows in tt))
+    unit_of : (i : ℕ) (u : Float) → HasAt d i u → rat (val u) * W i ≡ 𝟙
+    unit_of i u at_u = ap (λ y. rat (val u) * y) (W_is i u at_u) ∙ sym (rat-mul (val u) (inv (val u)))
+      ∙ ap rat (mul-inv_of_pos (val u) (positives i u at_u).1)

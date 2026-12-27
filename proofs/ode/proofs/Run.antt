@@ -1,0 +1,235 @@
+-- The main loop of `integrate`: each turn adds one accepted step to the chain.
+from RattleGenerated.Prelude use ThisTarget
+mod Run ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌
+from Rattle.errors.types use solve-SolveError
+from Rattle.ode.crate.needs use
+    impl-OdeIntegrator-N-integrate-loop-f-init-goal, impl-OdeIntegrator-N-integrate-loop-f-preserved-goal,
+    impl-OdeIntegrator-N-integrate-returns-then-x-ZERO-goal
+from Rattle.ode.specs use Accepts, Continues, first_step, added, affordable, lent_bounds, own_scale, raised, scales, sized, Trial, Turn, Turns, all_of, int
+from Rattle.ode.specs.Contracts use if_true, ◌⊕◌, ◌⊖◌, ◌⊗◌
+from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
+from Rattle.ode.crate.proofs.Steps use ended, passes
+from Rattle.ode.crate.proofs.Accept use no_length
+from Rattle.ode.types use Accepted, OdeIntegrator, StepControl
+from RattleFloats.Ieee use Float, finite, le, lt, neg
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from Rattle.core.specs.Traits.Iterator use Enumerates, Lending, Zipping, Lifted, YieldsFirstMut, YieldsFirstRef, Zips
+from native.List use length
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `map_err` gives `Ok` only for the `Ok` of the call.
+pub not_mapped {ℓ} : {A E G : Type 0} {D : Type ℓ} (P : E → G → Type ℓ) (got : Result A E) (out : Result A G) (a : A)
+    → elim got [
+        | Ok value ↦ (out ≡ Ok value) × D
+        | Err error ↦ (mapped : G) × (out ≡ Err mapped) × P error mapped
+      ] → out ≡ Ok a → got ≡ Ok a
+not_mapped P (Ok b) out a (is, _) good = grind only (is, good)
+not_mapped P (Err e) out a (_, is, _) good = absurd (grind only (is, good))
+
+one_more : (c : ℕ) → c + 1 ≡ suc c
+one_more c = grind
+
+longer {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (c n : ℕ) (x0 plan0 : Float) (y0 debt0 : List Float) (f0 : F) (x plan : Float) (y debt : List Float) (f : F)
+    → Turns post self size x1 x2 start c x0 plan0 y0 debt0 f0 → Continues self x1 x2 c x0 plan0 → Turn post self x1 x2 x0 plan0 y0 f0 debt0 x plan y debt f
+    → n ≡ c + 1 → Turns post self size x1 x2 start n x plan y debt f
+longer post self size x1 x2 start c n x0 plan0 y0 debt0 f0 x plan y debt f before goes turn is =
+    subst (λ k. Turns post self size x1 x2 start k x plan y debt f) (sym (is ∙ one_more c)) (x0, plan0, y0, debt0, f0, before, goes, turn)
+
+continues : (self : OdeIntegrator) (x1 x2 : Float) (c n : ℕ) (x plan : Float) → n ≡ c + 1
+    → le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ false → le (abs plan) self.minimum_step ≡ false → Continues self x1 x2 n x plan
+continues self x1 x2 c n x plan is before long = subst (λ k. Continues self x1 x2 k x plan) (sym (is ∙ one_more c)) (before, long)
+
+past : (x1 x2 x plan h end : Float) → lt (int 0) ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1)) ≡ true → h ≡ x2 ⊖ x → end ≡ x2 → Trial x1 x2 x plan h end
+past x1 x2 x plan h end is a b = subst (λ t. if_true t ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan))) (sym is) (a, b)
+
+inside : (x1 x2 x plan h end : Float) → lt (int 0) ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1)) ≡ false → h ≡ plan → end ≡ x ⊕ plan → Trial x1 x2 x plan h end
+inside x1 x2 x plan h end is a b = subst (λ t. if_true t ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan))) (sym is) (a, b)
+
+-- The facts of one turn, in the form that the text gives them.
+one_turn {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (x1 x2 x plan : Float) (y dydx : List Float) (f f1 f' : F) (h end : Float) (scale : List Float)
+    (control : StepControl) (step : Accepted) (debt debt' : List Float)
+    (got : Result (List Float) E) (tried : Result Accepted (solve-SolveError E))
+    → post f (x, record { now = y }) got f1 → got ≡ Ok dydx → all_of finite dydx ≡ true → Trial x1 x2 x plan h end
+    → Accepts post y dydx x h end self.accuracy scale control f' tried → tried ≡ Ok step
+    → control.estimate ≡ self.estimate → control.rate ≡ self.rate → control.rounding ≡ lent_bounds self.rounding → scale ≡ scales self plan y dydx → debt' ≡ added debt step.owed
+    → Turn post self x1 x2 x plan y f debt step.x step.next step.values debt' f'
+one_turn post self x1 x2 x plan y dydx f f1 f' h end scale control step debt debt' got tried call good all trial accepted taken estimate rate bounds sizes owed =
+    ( dydx, f1, h, end, step, scale, control
+    , subst (λ r. post f (x, record { now = y }) r f1) good call, all, trial
+    , subst (Accepts post y dydx x h end self.accuracy scale control f') taken accepted, estimate, rate, bounds, sizes, refl, refl, refl, owed )
+
+first_is : (self : OdeIntegrator) (x1 x2 h : Float) {b : Bool} → le (int 0) (x2 ⊖ x1) ≡ b
+    → h ≡ cond b (abs self.initial_step) (forget_nan_bits (neg (abs self.initial_step))) → h ≡ first_step self x1 x2
+first_is self x1 x2 h is so = so ∙ sym (ap (λ b. cond b (abs self.initial_step) (forget_nan_bits (neg (abs self.initial_step)))) is)
+
+bounds_are : (r : Option (List Float)) (out : Option (RefValue (List Float)))
+    → r ≡ elim out [ | none ↦ none | some v ↦ some v.now ] → out ≡ lent_bounds r
+bounds_are r none is = sym (ap lent_bounds is)
+bounds_are r (some v) is = sym (ap lent_bounds is)
+
+three_end {ℓ} : (before after : Zipping (Zipping (Lending Float) (List Float)) (List Float))
+    → Zips (Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef) before none after
+    → length before.left.left.rest.old ≡ length before.left.right → length before.left.left.rest.old ≡ length before.right
+    → (before.left.left.rest.old ≡ []) × (before.left.left.rest.new ≡ [])
+three_end before after (inl (inl (left, _), _)) a b = (left.lower.0.0, left.lower.1.0)
+three_end before after (inl (inr (x, left, right), _)) a b =
+    let some_left = left.lower.0 in let none_right = right.lower.0 in absurd (grind only (some_left, none_right, a))
+three_end before after (inr (x, (left, _), right)) a b =
+    let some_left = left.lower.0 in let none_right = right.lower.0 in absurd (grind only (some_left, none_right, b))
+
+none_own : (r : Option Float) (tiny plan : Float) (ys ds : List Float) → 0 ≡ length ys → own_scale r tiny plan ys ds ≡ []
+none_own none tiny plan [] ds _ = refl
+none_own (some r) tiny plan [] ds _ = refl
+none_own _ tiny plan (y ∷ ys) ds is = absurd (grind only (is))
+
+pub impl-OdeIntegrator-N-integrate-loop-f-init {𝓁} : impl-OdeIntegrator-N-integrate-loop-f-init-goal {𝓁}
+impl-OdeIntegrator-N-integrate-loop-f-init generics known = (grind only (known.default-counts.ensures.value), known.if-max_steps-gt1000000.is, record { lower = (refl, 
+      elim known.if-x2-ZERO.branch [
+        | inl way ↦ first_is known.args.self.now known.args.x1 known.args.x2 _ way.if-x2-ZERO.is (way.h-is ∙ way.abs-h.ensures.value)
+        | inr way ↦ first_is known.args.self.now known.args.x1 known.args.x2 _ way.if-x2-ZERO.is (way.h-is ∙ way.h.is ∙ ap (λ a. forget_nan_bits (neg a)) way.abs.ensures.value)
+      ], refl, refl, refl) }, _)
+
+pub impl-OdeIntegrator-N-integrate-loop-f-preserved {𝓁} : impl-OdeIntegrator-N-integrate-loop-f-preserved-goal {𝓁}
+impl-OdeIntegrator-N-integrate-loop-f-preserved generics known =
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let ends = ap (λ e. lt (int 0) ((e ⊖ known.args.x2) ⊗ (e ⊖ known.args.x1))) (sym known.end.is) in
+    let (same, back) = known.loop-total.invariant.lower in
+    let (no_old, no_new, no_value) = ended {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) known.loop-total.total-iterator r known.borrow-next-2.new)
+            known.in-None-next-3.is known.next-2.ensures.value) same in
+    let lent = known.iter_mut-2.ensures.value.0 in
+    let paid : known.borrow-iter_mut-2.new ≡ added known.loop-f.debt known.in_ok-step.field-0.owed =
+          sym (ap (λ z. z.rest.new) known.zip-3.ensures.left ∙ ap (λ z. z.new) lent)
+          ∙ back (no_new ∙ sym (ap (λ l. added l known.loop-total.total-iterator.right) no_old))
+          ∙ ap₂ added (ap (λ z. z.rest.old) known.zip-3.ensures.left ∙ ap (λ z. z.old) lent) known.zip-3.ensures.right in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let turn = one_turn generics.F-FnMut.post known.args.self.now known.args.x1 known.args.x2 known.loop-f.x known.loop-f.h _ _ _ _ _ _ _ _ _ _ known.loop-f.debt known.borrow-iter_mut-2.new _ _
+          known.f.ensures.value
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is)
+          (passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is))
+          (elim known.if-end-ZERO.branch [
+            | inl way ↦ past _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) (way.h-is ∙ way.h.is) way.end-is
+            | inr way ↦ inside _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) way.h-is (way.end-is ∙ known.end.is)
+          ])
+          known.step_in.ensures.value
+          (not_mapped _ _ _ _ known.map_err-step.ensures.value known.in_ok-step.is) refl refl (bounds_are _ _ known.as_ref.ensures.value) sizes paid in
+    let next : (known.loop-f.for-counter + 1) % 4294967296 ≡ known.loop-f.for-counter + 1 = grind only (bound, known.loop-f-test.is) in
+    let sum : known.if-taken-h.counts-good + known.if-taken-h.counts-reduced ≡ known.loop-f.for-counter + 1 =
+          elim known.if-taken-h.branch [
+            | inl way ↦ grind only (way.counts-good-is, way.counts-reduced-is, counted)
+            | inr way ↦ grind only (way.counts-good-is, way.counts-reduced-is, counted)
+          ] in
+    (sum ∙ sym next, bound, longer generics.F-FnMut.post known.args.self.now _ _ _ _ _ _ _ _ _ _ _
+        known.in_ok-step.field-0.x known.in_ok-step.field-0.next known.in_ok-step.field-0.values known.borrow-iter_mut-2.new known.borrow-step_in.new before goes turn next
+      , continues known.args.self.now known.args.x1 known.args.x2 _ _ known.in_ok-step.field-0.x known.in_ok-step.field-0.next next known.if-x-ZERO.is
+          (ap (λ a. le a known.args.self.now.minimum_step) (sym known.abs-2.ensures.value) ∙ known.if-abs-minimum_step.is))
+
+refs_end {ℓ} : (before after : Zipping (List Float) (List Float))
+    → Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef) before none after
+    → length before.left ≡ length before.right → before.left ≡ []
+refs_end before after (inl (left, _)) same = left.lower.0
+refs_end before after (inr (x, left, right)) same = no_length _ (sym (same ∙ ap length right.lower.0))
+
+pub impl-OdeIntegrator-N-integrate-returns-then-x-ZERO {𝓁} : impl-OdeIntegrator-N-integrate-returns-then-x-ZERO-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-then-x-ZERO generics known =
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let ends = ap (λ e. lt (int 0) ((e ⊖ known.args.x2) ⊗ (e ⊖ known.args.x1))) (sym known.end.is) in
+    let (same, back) = known.loop-total.invariant.lower in
+    let (no_old, no_new, no_value) = ended {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) known.loop-total.total-iterator r known.borrow-next-2.new)
+            known.in-None-next-3.is known.next-2.ensures.value) same in
+    let lent = known.iter_mut-2.ensures.value.0 in
+    let paid : known.borrow-iter_mut-2.new ≡ added known.loop-f.debt known.in_ok-step.field-0.owed =
+          sym (ap (λ z. z.rest.new) known.zip-3.ensures.left ∙ ap (λ z. z.new) lent)
+          ∙ back (no_new ∙ sym (ap (λ l. added l known.loop-total.total-iterator.right) no_old))
+          ∙ ap₂ added (ap (λ z. z.rest.old) known.zip-3.ensures.left ∙ ap (λ z. z.old) lent) known.zip-3.ensures.right in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let turn = one_turn generics.F-FnMut.post known.args.self.now known.args.x1 known.args.x2 known.loop-f.x known.loop-f.h _ _ _ _ _ _ _ _ _ _ known.loop-f.debt known.borrow-iter_mut-2.new _ _
+          known.f.ensures.value
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is)
+          (passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is))
+          (elim known.if-end-ZERO.branch [
+            | inl way ↦ past _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) (way.h-is ∙ way.h.is) way.end-is
+            | inr way ↦ inside _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) way.h-is (way.end-is ∙ known.end.is)
+          ])
+          known.step_in.ensures.value
+          (not_mapped _ _ _ _ known.map_err-step.ensures.value known.in_ok-step.is) refl refl (bounds_are _ _ known.as_ref.ensures.value) sizes paid in
+    let next : (known.loop-f.for-counter + 1) % 4294967296 ≡ known.loop-f.for-counter + 1 = grind only (bound, known.loop-f-test.is) in
+    let sum : known.if-taken-h.counts-good + known.if-taken-h.counts-reduced ≡ known.loop-f.for-counter + 1 =
+          elim known.if-taken-h.branch [
+            | inl way ↦ grind only (way.counts-good-is, way.counts-reduced-is, counted)
+            | inr way ↦ grind only (way.counts-good-is, way.counts-reduced-is, counted)
+          ] in
+    let (even, _, tested) = known.loop-i.invariant.lower in
+    let last = subst (λ r. Enumerates (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-i.i-iterator r known.borrow-next-then-x-ZERO.new)
+          known.in-None-next-4.is known.next-then-x-ZERO.ensures.value in
+    let no_debt = refs_end {1 ⊔ 𝓁} _ _ last.0 even in
+    let all = ap (λ e. e.source) known.enumerate.ensures.value in
+    let from_debt = ap (λ z. z.left) all ∙ known.zip-then-x-ZERO.ensures.left ∙ known.iter-then-x-ZERO.ensures.value in
+    let from_values = ap (λ z. z.right) all ∙ known.zip-then-x-ZERO.ensures.right in
+    inr (known.loop-f.for-counter + 1, known.in_ok-step.field-0.x, known.in_ok-step.field-0.next, known.borrow-iter_mut-2.new, known.borrow-step_in.new
+      , longer generics.F-FnMut.post known.args.self.now _ _ _ _ _ _ _ _ _ _ _
+        known.in_ok-step.field-0.x known.in_ok-step.field-0.next known.in_ok-step.field-0.values known.borrow-iter_mut-2.new known.borrow-step_in.new before goes turn refl
+      , ap₂ (affordable known.args.self.now known.args.x1 known.args.x2 0) (sym from_debt) (sym from_values) ∙ sym tested
+        ∙ ap (λ l. affordable known.args.self.now known.args.x1 known.args.x2 known.loop-i.i-iterator.count l known.loop-i.i-iterator.source.right) no_debt
+      , known.if-x-ZERO.is, sum, grind, grind only (known.loop-f-test.is), bound)

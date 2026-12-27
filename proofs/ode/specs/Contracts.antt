@@ -1,0 +1,335 @@
+-- What the functions of `ode.rs` promise. Each formula is the one that the text calculates, with rounded operations.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+pub from RattleFloats.Ieee use finite
+from RattleFloats.Ieee use Float, add, binary64, div, eq, is_nan, le, lt, mul, neg, of_bits, of_int, sub
+from RattleIntegers.Integer use pos
+
+from Rattle.errors.specs use Name
+from Rattle.ode.types use Accepted, OdeStep, CashKarp, OdeIntegrator, Quadrature-Type, StepControl, StepEstimate
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.fmath_power.specs use Within465
+from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
+from Rattle.ode.specs.Names use many_components, operation, operation_integrand, operation_step_control
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use leb
+from native.List use get_elem?, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from RattleOwnership.References use RefValue
+from std.Option use Option, none, some
+from std.Logic use Lift
+from std.Path use ◌≡◌
+
+infixl 60 ◌⊕◌
+infixl 60 ◌⊖◌
+infixl 70 ◌⊗◌
+infixl 70 ◌⊘◌
+abbrev pub ◌⊕◌ : Float → Float → Float
+x ⊕ y = add binary64 x y
+abbrev pub ◌⊖◌ : Float → Float → Float
+x ⊖ y = sub binary64 x y
+abbrev pub ◌⊗◌ : Float → Float → Float
+x ⊗ y = mul binary64 x y
+abbrev pub ◌⊘◌ : Float → Float → Float
+x ⊘ y = div binary64 x y
+
+-- The float with these bits: 0, 1, 2^-53, 1e-12
+abbrev pub zero : Float
+zero = of_bits binary64 0
+abbrev pub one : Float
+one = of_bits binary64 (1023 * 2 ^ 52)
+abbrev pub unit : Float
+unit = of_bits binary64 (970 * 2 ^ 52)
+abbrev pub eff_zero : Float
+eff_zero = of_bits binary64 4427486594234968593
+
+-- n u / (1 - n u), rounded
+abbrev pub nu : ℕ → Float
+nu n = of_int binary64 (pos n) ⊗ unit
+abbrev pub gamma : ℕ → Float
+gamma n = nu n ⊘ (one ⊖ nu n)
+
+-- h Σ w g: the products, their sum from the left, which starts at -0, and the product with h
+abbrev pub sum_from : Float → List Float → List Float → Float
+sum_from s (w ∷ ws) (g ∷ gs) = sum_from (s ⊕ w ⊗ g) ws gs
+sum_from s _ _ = s
+
+abbrev pub weighted : List Float → Float → List Float → Float
+weighted ws h gs = h ⊗ sum_from (neg zero) ws gs
+
+-- The bound: (1 + γ16) |h| Σ |w| (δ + γ11 |g|)
+abbrev pub widened : Float → Float → Float
+widened δ g = δ ⊕ gamma 11 ⊗ abs g
+
+abbrev pub estimate_rounding : List Float → Float → Float → List Float → Float
+estimate_rounding ws h δ gs = (one ⊕ gamma 16) ⊗ weighted (map abs ws) (abs h) (map (widened δ) gs)
+
+abbrev pub floored : Float → Float → Float
+floored s floor = cond (lt zero floor) (greatest s floor) s
+
+-- Whether a value is a number of the size of `tol` at most
+abbrev pub in_tol : (value tol : Float) → Bool
+in_tol value tol = le (abs value) tol
+
+abbrev pub largest : Float → List Float → Float
+largest m [] = m
+largest m (x ∷ xs) = largest (greatest m (abs x)) xs
+
+-- 1e-12 (1 + the larger size)
+abbrev pub scaled_zero : List Float → Float
+scaled_zero xs = eff_zero ⊗ (one ⊕ largest zero xs)
+
+abbrev pub are_same : Float → Float → Bool
+are_same a b = in_tol (a ⊖ b) (scaled_zero (a ∷ b ∷ []))
+
+-- ---- Errors and checks of inputs
+
+abbrev pub step_control_failed : {E : Type 0} → solve-StepControlFailure → solve-SolveError E
+step_control_failed why = solve-SolveError.Failed operation_step_control (solve-SolveFailure.StepControl why)
+
+abbrev pub integrand_failed : {E : Type 0} → solve-SolveError E
+integrand_failed = solve-SolveError.Failed operation_integrand solve-SolveFailure.IntegrandNotFinite
+
+abbrev pub invalid : {E : Type 0} → (reason : Name) → solve-SolveError E
+invalid reason = solve-SolveError.InvalidInput operation reason
+
+-- Nothing if the check is good, and this error if it is not
+abbrev pub checked : {E : Type 0} → Bool → solve-SolveError E → Result (Unit {0}) (solve-SolveError E)
+checked good e = cond good (Ok tt) (Err e)
+
+abbrev pub all_of : (Float → Bool) → List Float → Bool
+all_of p [] = true
+all_of p (x ∷ xs) = p x && all_of p xs
+
+abbrev pub any_of : (Float → Bool) → List Float → Bool
+any_of p [] = false
+any_of p (x ∷ xs) = p x || any_of p xs
+
+-- At most `most` values, and no NaN
+abbrev pub scale_is_good : (most : ℕ) → List Float → Bool
+scale_is_good most scale = leb (length scale) most && not (any_of is_nan scale)
+
+-- Finite, and not negative
+abbrev pub good_bound : Float → Bool
+good_bound x = finite x && le zero x
+
+-- At most `most` values, and all are finite
+abbrev pub validate : {E : Type 0} → (most : ℕ) → List Float → Result (Unit {0}) (solve-SolveError E)
+validate most values = cond (leb (length values) most) (checked (all_of finite values) integrand_failed) (Err (invalid many_components))
+
+-- This value if it is finite, and this error if it is not
+abbrev pub finite_or : {E : Type 0} → Float → solve-SolveError E → Result Float (solve-SolveError E)
+finite_or x e = cond (finite x) (Ok x) (Err e)
+
+-- ---- The weights of the error estimates, by their bits
+
+-- The fifth-order weights less the fourth-order weights
+abbrev pub embedded_weights : List Float
+embedded_weights =
+    of_bits binary64 13794972444313147760 ∷ of_bits binary64 0 ∷ of_bits binary64 4581038075000477200
+    ∷ of_bits binary64 13808455116006028048 ∷ of_bits binary64 13804598441730974866 ∷ of_bits binary64 4585796042252199296 ∷ []
+
+-- The weights of the error on a polynomial of degree 5
+abbrev pub quadrature_weights : List Float
+quadrature_weights =
+    of_bits binary64 4584926534927191782 ∷ of_bits binary64 13821227556426504319 ∷ of_bits binary64 4598851743712903040
+    ∷ of_bits binary64 13817278693116871097 ∷ of_bits binary64 13808894286018392259 ∷ of_bits binary64 4591094053106894687 ∷ []
+
+-- The bound of the sample at a place, if the accuracy is above 0 and there are bounds
+abbrev pub sample_rounding : Float → Option (RefValue (List Float)) → ℕ → Option Float
+sample_rounding accuracy (some rounding) i = cond (lt zero accuracy) (get_elem? rounding.now i) none
+sample_rounding _ none _ = none
+
+-- ---- The stages
+
+-- Each value of the result is what `Gives` relates to the value of `y` and the six samples of its component.
+abbrev pub Staged {ℓ} : (Gives : Float → List Float → Float → Type ℓ) → List Float → List (List Float) → List Float → Type ℓ
+Staged Gives [] [] [] = Unit {_}
+Staged Gives (y ∷ ys) (s ∷ ss) (t ∷ ts) = Gives y s t × Staged Gives ys ss ts
+Staged _ _ _ _ = Lift ⊥
+
+-- Each row has this value at the place `j`, and is as before at each other place.
+abbrev pub Placed : (j : ℕ) → List (List Float) → List Float → List (List Float) → Type 0
+Placed j [] [] [] = Unit {0}
+Placed j (s ∷ ss) (a ∷ bs) (t ∷ ts) = (t ≡ set s j a) × Placed j ss bs ts
+Placed _ _ _ _ = ⊥
+
+-- What one evaluation gives: the error of the callback, or an error if a value is not finite, or the samples of stage `j`
+abbrev pub Sampled : {E : Type 0} (j : ℕ) → (before after : List (List Float)) → Result (List Float) E
+    → Result (Unit {0}) (solve-SolveError E) → Type 0
+Sampled j before after (Err e) result = (result ≡ Err (solve-SolveError.Eval e)) × (after ≡ before)
+Sampled j before after (Ok bs) result =
+    (result ≡ checked (all_of finite bs) integrand_failed)
+    × (all_of finite bs ≡ true → Placed j before bs after) × (all_of finite bs ≡ false → after ≡ before)
+
+-- ---- One step of Cash and Karp. `at s i` is the sample of stage i + 1.
+
+abbrev pub int : ℕ → Float
+int n = of_int binary64 (pos n)
+abbrev pub ratio : ℕ → ℕ → Float
+ratio a b = int a ⊘ int b
+abbrev pub at : List Float → ℕ → Float
+at s i = get_or s i zero
+
+-- The state at each stage, from the start `y` of a component and its samples
+abbrev pub stage_2 : (h y : Float) → List Float → Float
+stage_2 h y s = y ⊕ ratio 1 5 ⊗ h ⊗ at s 0
+abbrev pub stage_3 : (h y : Float) → List Float → Float
+stage_3 h y s = y ⊕ h ⊗ (ratio 3 40 ⊗ at s 0 ⊕ ratio 9 40 ⊗ at s 1)
+abbrev pub stage_4 : (h y : Float) → List Float → Float
+stage_4 h y s = y ⊕ h ⊗ (ratio 3 10 ⊗ at s 0 ⊖ ratio 9 10 ⊗ at s 1 ⊕ ratio 6 5 ⊗ at s 2)
+abbrev pub stage_5 : (h y : Float) → List Float → Float
+stage_5 h y s =
+    y ⊕ h ⊗ ((neg (int 11) ⊘ int 54) ⊗ at s 0 ⊕ ratio 5 2 ⊗ at s 1 ⊕ (neg (int 70) ⊘ int 27) ⊗ at s 2 ⊕ ratio 35 27 ⊗ at s 3)
+abbrev pub stage_6 : (h y : Float) → List Float → Float
+stage_6 h y s =
+    y ⊕ h ⊗ (ratio 1631 55296 ⊗ at s 0 ⊕ ratio 175 512 ⊗ at s 1 ⊕ ratio 575 13824 ⊗ at s 2 ⊕ ratio 44275 110592 ⊗ at s 3
+      ⊕ ratio 253 4096 ⊗ at s 4)
+-- The result of order 5
+abbrev pub fifth : (h y : Float) → List Float → Float
+fifth h y s = y ⊕ h ⊗ (ratio 37 378 ⊗ at s 0 ⊕ ratio 250 621 ⊗ at s 2 ⊕ ratio 125 594 ⊗ at s 3 ⊕ ratio 512 1771 ⊗ at s 5)
+
+-- The place of a stage: x + c h, but never outside the range from x to `end`
+abbrev pub node : (x h end c : Float) → Float
+node x h end c = cond (le zero h) (least (greatest (x ⊕ c ⊗ h) x) end) (greatest (least (x ⊕ c ⊗ h) x) end)
+
+-- One value for each component
+abbrev pub staged : (Float → List Float → Float) → List Float → List (List Float) → List Float
+staged g (y ∷ ys) (s ∷ ss) = g y s ∷ staged g ys ss
+staged g _ _ = []
+
+-- One evaluation: the callback gets the place and the state of the stage, and its values, all finite, go to place j.
+abbrev pub Evaluated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (g : Float → List Float → Float) (j : ℕ) (place : Float) (y : List Float) (s s' : List (List Float)) (f f' : F) → Type ℓ
+Evaluated post g j place y s s' f f' =
+    (a : List Float) × post f (place, record { now = staged g y s }) (Ok a) f' × (all_of finite a ≡ true) × Placed j s a s'
+
+-- A step that ends has five evaluations, in this order. All values and errors are finite.
+abbrev pub Estimated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x h end : Float) (f f' : F) → Result CashKarp (solve-SolveError E) → Type ℓ
+Estimated post y dydx x h end f f' (Err _) = Unit {_}
+Estimated {F} post y dydx x h end f f' (Ok ck) =
+    (s1 : List (List Float)) × (s2 : List (List Float)) × (s3 : List (List Float)) × (s4 : List (List Float)) × (s5 : List (List Float))
+    × (f1 : F) × (f2 : F) × (f3 : F) × (f4 : F)
+    × Placed 0 (replicate (length dydx) (replicate 6 zero)) dydx s1
+    × Evaluated post (stage_2 h) 1 (node x h end (ratio 1 5)) y s1 s2 f f1
+    × Evaluated post (stage_3 h) 2 (node x h end (ratio 3 10)) y s2 s3 f1 f2
+    × Evaluated post (stage_4 h) 3 (node x h end (ratio 3 5)) y s3 s4 f2 f3
+    × Evaluated post (stage_5 h) 4 end y s4 s5 f3 f4
+    × Evaluated post (stage_6 h) 5 (node x h end (ratio 7 8)) y s5 ck.samples f4 f'
+    × (ck.values ≡ staged (fifth h) y ck.samples) × (all_of finite ck.values ≡ true)
+    × (ck.errors ≡ map (weighted embedded_weights h) ck.samples) × (all_of finite ck.errors ≡ true)
+
+-- The result of `powf`: within a part in `2^465` of the power, before the one rounding. `a` and `b` are `x` and `y`,
+-- where a NaN can have other bits.
+abbrev pub IsPower : Float → Float → Float → Type 0
+IsPower x y result = (a : Float) × (b : Float) × (r : Float)
+    × (forget_nan_bits a ≡ x) × (forget_nan_bits b ≡ y) × Within465 (elementary.powf a b) r × (result ≡ forget_nan_bits r)
+
+-- The controls that a caller gets from the two `new`: no floor of the scale, no rounding, no rate.
+abbrev pub integrator : Float → Float → Float → OdeIntegrator
+integrator accuracy initial_step minimum_step = record {
+  accuracy = accuracy; initial_step = initial_step; minimum_step = minimum_step;
+  scale = none; estimate = StepEstimate.Embedded; rounding = none; rate = none;
+  max_steps = 10000; tiny = of_bits binary64 4247835366853742247 }
+abbrev pub quadrature : Float → Quadrature-Type
+quadrature accuracy = record { accuracy = accuracy; rounding = none; rate = none }
+
+abbrev pub if_true {ℓ} : Bool → Type ℓ → Type ℓ → Type ℓ
+if_true true A B = A
+if_true false A B = B
+
+-- The size of the scale in the test: at least `1e-12`, and with a rate at least the share of this step.
+abbrev pub floor_of : Float → Float
+floor_of s = cond (lt (abs s) eff_zero) eff_zero s
+abbrev pub scale_of : Option Float → (h s value y : Float) → Float
+scale_of none h s value y = floor_of s
+scale_of (some rate) h s value y = greatest (floor_of s) (abs h ⊗ rate ⊕ abs (value ⊖ y))
+
+-- The bound of the rounding of one estimate, or 0 without a bound of the samples.
+abbrev pub bound_of : List Float → Float → Option Float → List Float → Float
+bound_of ws h none gs = zero
+bound_of ws h (some delta) gs = estimate_rounding ws h delta gs
+
+-- An estimate of the error against the scale, which is not below the rounding of the estimate over the accuracy.
+abbrev pub ratio_of : (error s bound accuracy : Float) → Float
+ratio_of error s bound accuracy = abs (error ⊘ floored s (bound ⊘ accuracy))
+
+-- What the test of one component gives: the ratio of the embedded estimate, the larger of the ratios, and the owed error.
+abbrev pub component : StepEstimate → (rate : Option Float) (accuracy h : Float) (delta : Option Float) (s value y error : Float) (gs : List Float)
+    → Float × Float × Float
+component StepEstimate.Embedded rate accuracy h delta s value y error gs =
+    let size = scale_of rate h s value y in
+    let bound = bound_of embedded_weights h delta gs in
+    let ratio = ratio_of error size bound accuracy in
+    (ratio, ratio, cond (lt accuracy (abs (error ⊘ size))) (int 2 ⊗ bound) zero)
+component StepEstimate.Quadrature rate accuracy h delta s value y error gs =
+    let size = scale_of rate h s value y in
+    let bound = bound_of embedded_weights h delta gs in
+    let ratio = ratio_of error size bound accuracy in
+    let error' = weighted quadrature_weights h gs in
+    let bound' = bound_of quadrature_weights h delta gs in
+    ( ratio, greatest ratio (ratio_of error' size bound' accuracy)
+    , cond (lt accuracy (greatest (abs (error ⊘ size)) (abs (error' ⊘ size)))) (int 2 ⊗ greatest bound bound') zero )
+
+-- The controls of the test, in one value.
+abbrev pub Rule : Type 0
+Rule = StepEstimate × Option Float × Float × Option (RefValue (List Float)) × Float
+
+abbrev pub tested : Rule → ℕ → (s value y error : Float) (gs : List Float) → Float × Float × Float
+tested (estimate, rate, accuracy, rounding, h) i s value y error gs =
+    component estimate rate accuracy h (sample_rounding accuracy rounding i) s value y error gs
+
+-- The largest ratios of the components from `i` on: of the embedded estimates, and of all.
+abbrev pub ratios : Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → Float × Float → Float × Float
+ratios rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) (embedded, largest) =
+    let (t, r, _) = tested rule i s v y e g in
+    ratios rule (i + 1) ss vs ys es gs (greatest embedded t, greatest largest r)
+ratios rule i _ _ _ _ _ so_far = so_far
+
+-- The owed errors of the components from `i` on.
+abbrev pub owed_errors : Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → List Float
+owed_errors rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) =
+    (tested rule i s v y e g).2 ∷ owed_errors rule (i + 1) ss vs ys es gs
+owed_errors rule i _ _ _ _ _ = []
+
+-- The next trial step after a step `h` with the largest error ratio `errmax`: five times `h`, or less for a larger error.
+abbrev pub Next : Float → Float → Float → Type 0
+Next h errmax next = if_true (lt (of_bits binary64 4551104893276692675) errmax)
+    ((p : Float) × IsPower errmax (neg (ratio 1 5)) p × (next ≡ ratio 9 10 ⊗ h ⊗ p))
+    (next ≡ int 5 ⊗ h)
+
+-- An accepted step is one `cash_karp` of the length `taken` whose largest error ratio is at most the accuracy. It ends at
+-- `end`, or at the rounded `x + taken` if a larger trial step failed first. The sizes `sizes` of the scale are those of
+-- the caller, where one below `1e-12` can be `1e-12`.
+abbrev pub Accepts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f' : F)
+    → Result Accepted (solve-SolveError E) → Type ℓ
+Accepts post y dydx x htry end accuracy scale control f' (Err _) = Unit {_}
+Accepts {F} post y dydx x htry end accuracy scale control f' (Ok step) =
+    (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
+    × Estimated post y dydx x step.taken step.x before f' (Ok ck)
+    × (step.values ≡ ck.values)
+    × (step.x ≡ cond (eq step.taken htry) end (x ⊕ step.taken))
+    × (finite step.taken ≡ true)
+    × (map floor_of sizes ≡ map floor_of scale)
+    × ((embedded, largest) ≡ ratios (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
+        sizes ck.values y ck.errors ck.samples (zero, zero))
+    × (step.owed ≡ owed_errors (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
+        sizes ck.values y ck.errors ck.samples)
+    × (le accuracy (embedded ⊗ eff_zero) ≡ false)
+    × (le (largest ⊘ accuracy) (int 1) ≡ true)
+    × Next step.taken (largest ⊘ accuracy) step.next
+
+-- A single step is an accepted step from `x` to the rounded `x + htry`, with the embedded estimate alone and without a
+-- rounding bound and a rate.
+abbrev pub Stepped {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry accuracy : Float) (scale : List Float) → Result OdeStep (solve-SolveError E) → Type ℓ
+Stepped post y dydx x htry accuracy scale (Err _) = Unit {_}
+Stepped {F} post y dydx x htry accuracy scale (Ok step) =
+    (f' : F) × (accepted : Accepted)
+    × Accepts post y dydx x htry (x ⊕ htry) accuracy scale
+        (record { estimate = StepEstimate.Embedded; rounding = none; rate = none }) f' (Ok accepted)
+    × (step.values ≡ accepted.values) × (step.x ≡ accepted.x) × (step.taken ≡ accepted.taken) × (step.next ≡ accepted.next)
