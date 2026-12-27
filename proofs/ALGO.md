@@ -63,7 +63,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
-**A known fault for a NaN:** the crates `affine_fit`, `datum`, `geom`, `point_set` and `polynomial` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
+**A known fault for a NaN:** the crates `affine_fit` and `polynomial` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
 a NaN with the sign bit first. So a contract that needs this order can be false for the Rust code when a compared number is a NaN. Where no
 compared number is a NaN, this fault has no effect. A repair is in work.
 
@@ -116,6 +116,8 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `newton_back`: the early return for a round does not test that the iterate is finite. The start `[inf, 0]` can give `Ok(Some([inf, 10.0]))`.
 - `Ivl::meet` gives `None` when the two intervals have a NaN at the same end. Its doc comment says that such an end sets no bound.
 - `TripleProducts` gives a sign and a volume that look valid after a point that is not finite. Its doc comment demands finite points.
+- `simplify` of `polyline` keeps the point that is farthest from the start of a loop. If a distance is a NaN, for example from two infinite
+  coordinates, it can keep another point.
 - `polyline::point_at` can leave its piece when two lengths differ by a factor of approximately 2^53.
 - `Chain::of` accepts pieces whose total length overflows. `Chain::point` then gives the last point for each parameter.
 - `line_line_closest_point` also gives `None` for some directions that are not parallel, because its test depends on the size of a direction.
