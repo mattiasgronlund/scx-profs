@@ -1,0 +1,77 @@
+-- The pcurve at a moved parameter. The curve is read at `s * stretch - by` for the parameter `s` of the pcurve. Its corner is where this
+-- number is a knot. That place is a rational, and in general no float is there.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ⁿ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.interval.specs use HoldsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_joins.specs.Joins use IsKnot, Join, JoinsOf, KnotsWell, smoothness
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.types use cells-Curve2, cells-OnChart, knots-KnotVector, moved-Curve, moved-NurbsCurve, moved-ParamShift
+from RattleFloats.Ieee use Float, binary64, eq, fits, is_nan, lt
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleOwnership.References use RefValue
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- `shift == ParamShift::NONE`
+abbrev pub still : moved-ParamShift → Bool
+still s = eq s.by (lit 0) && eq s.stretch (lit 0x3ff0000000000000)
+
+-- What `ParamShift::try_affine` makes sure of. The stretch is above 0.
+abbrev pub ShiftWell : moved-ParamShift → Type 0
+ShiftWell s = IsFinite s.by × IsFinite s.stretch × (𝟘 < val s.stretch)
+
+-- The knots of the 3-D curve of a pcurve, and its shift, if the parameter is moved
+abbrev pub moved_of : cells-Curve2 → Option (knots-KnotVector × moved-ParamShift)
+moved_of (cells-Curve2.OnChart o) = elim o.curve [ moved-Curve.Nurbs n ↦ cond (still o.shift) none (some (n.knots, o.shift)) | moved-Curve.Smooth ↦ none ]
+moved_of _ = none
+
+abbrev pub CurveWell : cells-Curve2 → Type 0
+CurveWell c = elim (moved_of c) [ none ↦ Unit {0} | some (kv, s) ↦ KnotsWell kv × ShiftWell s ]
+
+-- The items of a list strictly between two numbers
+abbrev pub strictly : (a b : Float) → List Float → List Float
+strictly a b [] = []
+strictly a b (c ∷ l) = cond (lt a c && lt c b) (c ∷ strictly a b l) (strictly a b l)
+
+abbrev pub MovedOf : cells-Curve2 → Option (RefValue (List Float) × ℕ × moved-ParamShift) → Type 0
+MovedOf c none = moved_of c ≡ none
+MovedOf c (some (l, p, s)) =
+    (kv : knots-KnotVector) × (moved_of c ≡ some (kv, s)) × (l.now ≡ strictly kv.domain.min kv.domain.max kv.knots) × (p ≡ kv.degree)
+
+-- The parameter of the curve for the parameter `s` of the pcurve, without a rounding
+abbrev pub own_place : moved-ParamShift → ℚ → ℚ
+own_place m s = s * val m.stretch - val m.by
+
+-- The interval holds the parameter of the curve for each place of the range. A NaN end is so far out that no float is beyond it.
+abbrev pub Unmoved : moved-ParamShift → (lo hi : Float) → Ivl → Type 0
+Unmoved m lo hi r = ShiftWell m → IsFinite lo → IsFinite hi → val lo ≤ val hi
+    → ((s : ℚ) → HoldsQ (record { lo = lo; hi = hi }) s → HoldsQ r (own_place m s))
+    × (T (is_nan r.lo) → (k : Float) → IsFinite k → T (fits binary64 k) → val k ≤ own_place m (val lo))
+    × (T (is_nan r.hi) → (k : Float) → IsFinite k → T (fits binary64 k) → own_place m (val hi) ≤ val k)
+
+-- NO TRUE CORNER is strictly inside [lo, hi]: at no rational place of the open range does the curve pass a knot of its domain across which
+-- it is less than `n` times smooth.
+-- Each `f64` is a float that fits.
+abbrev pub NoTrueOn : Option (knots-KnotVector × moved-ParamShift) → (lo hi : Float) (n : ℕ) → Type 0
+NoTrueOn none lo hi n = Unit {0}
+NoTrueOn (some (kv, m)) lo hi n =
+    (x : Float) → IsKnot kv.knots x → T (fits binary64 x) → val kv.domain.min < val x → val x < val kv.domain.max → smoothness kv.knots kv.degree x <ⁿ n
+    → (s : ℚ) → val lo < s → s < val hi → own_place m s ≡ val x → ⊥
+
+abbrev pub NoTrueCorner : cells-Curve2 → (lo hi : Float) (n : ℕ) → Type 0
+NoTrueCorner c = NoTrueOn (moved_of c)
+
+-- What `knots` of a pcurve on a chart gives
+abbrev pub chart_knots : cells-OnChart → Option (List Float × ℕ)
+chart_knots o = elim o.curve [ moved-Curve.Nurbs n ↦ some (cond (still o.shift) n.knots.knots o.rounded, n.knots.degree) | moved-Curve.Smooth ↦ none ]
+
+abbrev pub ChartKnots : cells-OnChart → Option (RefValue (List Float) × ℕ) → Type 0
+ChartKnots o r = elim r [ none ↦ chart_knots o ≡ none | some (l, p) ↦ chart_knots o ≡ some (l.now, p) ]
+
+abbrev pub EdgeJoins : moved-Curve → (lo hi : Float) → List Join → Type 0
+EdgeJoins c lo hi l = elim c [ moved-Curve.Nurbs n ↦ (Rising n.knots.knots → JoinsOf n.knots.knots n.knots.degree lo hi l) | moved-Curve.Smooth ↦ l ≡ [] ]
