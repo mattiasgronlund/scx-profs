@@ -1,0 +1,134 @@
+-- The box of a list of points: its intervals are the hulls of the three coordinates.
+from RattleFloats.Ieee use Float, finite, is_nan, le
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.pseudo_box.crate.proofs.Order use greatest_left, greatest_right, least_left, least_right, le_same, le_trans
+from Rattle.extents.specs.Formulas use empty
+from Rattle.pseudo_box.specs.Contracts use Every, HoldsAll, HoldsEach, HoldsNumber
+from Rattle.pseudo_box.specs.Formulas use bounding, coordinates, finished, sized, sized_all, started
+from Rattle.pseudo_box.types use BoxBasis, PseudoBox, Sizer
+from Rattle.ranges.specs.Contracts use IfSome
+from Rattle.ranges.specs.Formulas use checked, grown
+from Rattle.ranges.types use Extent1d, Hull1d
+from Rattle.vectors.types use Point3
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, false, true
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- One coordinate
+
+abbrev pub Numbers : Hull1d → Type 0
+Numbers h = NotNan h.min × NotNan h.max
+
+is_number : (x : Float) → is_nan x ≡ false → NotNan x
+is_number _ no_nan = grind_qf only no_nan
+
+grown_numbers : (h : Hull1d) (x : Float) → Numbers h → Numbers (grown h x)
+grown_numbers _ x ok = grind_qf only ok
+
+low_stays : (a x : Float) → NotNan a → T (le (least a x) a)
+low_stays a x ok = elim (is_nan x) as (λ t. is_nan x ≡ t → T (le (least a x) a)) [
+    | true ↦ λ is. subst⁻¹ (λ y. T (le y a)) (grind_qf only is) (le_same a ok)
+    | false ↦ λ is. least_left a x ok (is_number x is)
+  ] refl
+
+high_stays : (a x : Float) → NotNan a → T (le a (greatest a x))
+high_stays a x ok = elim (is_nan x) as (λ t. is_nan x ≡ t → T (le a (greatest a x))) [
+    | true ↦ λ is. subst⁻¹ (λ y. T (le a y)) (grind_qf only is) (le_same a ok)
+    | false ↦ λ is. greatest_left a x ok (is_number x is)
+  ] refl
+
+-- The hull only grows.
+hull_stays : (xs : List Float) (h : Hull1d) → Numbers h
+    → T (le (foldl grown h xs).min h.min) × T (le h.max (foldl grown h xs).max)
+hull_stays [] h ok = (le_same h.min ok.0, le_same h.max ok.1)
+hull_stays (x ∷ xs) h ok =
+    let later = hull_stays xs (grown h x) (grown_numbers h x ok) in
+    let last = foldl grown (grown h x) xs in
+    ( le_trans last.min (least h.min x) h.min later.0 (low_stays h.min x ok.0)
+    , le_trans h.max (greatest h.max x) last.max (high_stays h.max x ok.1) later.1 )
+
+abbrev pub Around : Hull1d → Float → Type 0
+Around h x = is_nan x ≡ false → T (le h.min x) × T (le x h.max)
+
+hull_holds : (xs : List Float) (h : Hull1d) → Numbers h → Every (Around (foldl grown h xs)) xs
+hull_holds [] _ _ = tt
+hull_holds (x ∷ xs) h ok =
+    let later = hull_stays xs (grown h x) (grown_numbers h x ok) in
+    let last = foldl grown (grown h x) xs in
+    ( λ no_nan. ( le_trans last.min (least h.min x) x later.0 (least_right h.min x ok.0 (is_number x no_nan))
+        , le_trans x (greatest h.max x) last.max (greatest_right h.max x ok.1 (is_number x no_nan)) later.1 )
+    , hull_holds xs (grown h x) (grown_numbers h x ok) )
+
+-- ---- The three coordinates
+
+abbrev line : List Float → Float
+line [] = Rattle.pseudo_box.specs.Formulas.zero
+line (x ∷ _) = x
+
+abbrev second : List Float → Float
+second [] = Rattle.pseudo_box.specs.Formulas.zero
+second (_ ∷ xs) = line xs
+
+abbrev third : List Float → Float
+third [] = Rattle.pseudo_box.specs.Formulas.zero
+third (_ ∷ xs) = second xs
+
+abbrev Three : (b : BoxBasis) (h0 h1 h2 : Hull1d) → Sizer
+Three b h0 h1 h2 = record { basis = b; hulls = h0 ∷ h1 ∷ h2 ∷ [] }
+
+mod _ (b : BoxBasis) where
+  abbrev c0 : Point3 Float → Float
+  c0 p = line (coordinates b p)
+
+  abbrev c1 : Point3 Float → Float
+  c1 p = second (coordinates b p)
+
+  abbrev c2 : Point3 Float → Float
+  c2 p = third (coordinates b p)
+
+  apart : (ps : List (Point3 Float)) (h0 h1 h2 : Hull1d)
+      → foldl sized (Three b h0 h1 h2) ps
+        ≡ Three b (foldl grown h0 (map c0 ps)) (foldl grown h1 (map c1 ps)) (foldl grown h2 (map c2 ps))
+  apart [] _ _ _ = refl
+  apart (p ∷ ps) h0 h1 h2 = apart ps (grown h0 (c0 p)) (grown h1 (c1 p)) (grown h2 (c2 p))
+
+  joined : (e0 e1 e2 : Extent1d) (h0 h1 h2 : Hull1d) (ps : List (Point3 Float))
+      → (e0.min ≡ h0.min) × (e0.max ≡ h0.max) → (e1.min ≡ h1.min) × (e1.max ≡ h1.max) → (e2.min ≡ h2.min) × (e2.max ≡ h2.max)
+      → Every (Around h0) (map c0 ps) → Every (Around h1) (map c1 ps) → Every (Around h2) (map c2 ps)
+      → HoldsAll (record { basis = b; intervals = e0 ∷ e1 ∷ e2 ∷ [] }) ps
+  joined _ _ _ _ _ _ [] _ _ _ _ _ _ = tt
+  joined e0 e1 e2 h0 h1 h2 (p ∷ ps) s0 s1 s2 (a0, r0) (a1, r1) (a2, r2) =
+      ((one s0 a0, one s1 a1, one s2 a2), joined e0 e1 e2 h0 h1 h2 ps s0 s1 s2 r0 r1 r2)
+    where
+      one : {e : Extent1d} {h : Hull1d} {x : Float} → (e.min ≡ h.min) × (e.max ≡ h.max) → Around h x → HoldsNumber e x
+      one {x = x} same around no_nan =
+          ( is_true _ (subst⁻¹ (λ m. T (le m x)) same.0 (around no_nan).0)
+          , is_true _ (subst⁻¹ (λ m. T (le x m)) same.1 (around no_nan).1) )
+
+  closed : (h0 h1 h2 : Hull1d) (ps : List (Point3 Float))
+      → Every (Around h0) (map c0 ps) → Every (Around h1) (map c1 ps) → Every (Around h2) (map c2 ps)
+      → IfSome (λ box. HoldsAll box ps) (finished (Three b h0 h1 h2))
+  closed h0 h1 h2 ps a0 a1 a2 = pick _ _ _ refl refl refl
+    where
+      ends : {h : Hull1d} {e : Extent1d} → checked h.min h.max ≡ Some e → (e.min ≡ h.min) × (e.max ≡ h.max)
+      ends is = grind_qf only is
+
+      pick : (o0 o1 o2 : Option Extent1d) → checked h0.min h0.max ≡ o0 → checked h1.min h1.max ≡ o1 → checked h2.min h2.max ≡ o2
+          → IfSome (λ box. HoldsAll box ps) (finished (Three b h0 h1 h2))
+      pick (Some e0) (Some e1) (Some e2) i0 i1 i2 =
+          subst⁻¹ (IfSome (λ box. HoldsAll box ps)) {y = Some (record { basis = b; intervals = e0 ∷ e1 ∷ e2 ∷ [] })} (grind only (i0, i1, i2))
+            (joined e0 e1 e2 h0 h1 h2 ps (ends i0) (ends i1) (ends i2) a0 a1 a2)
+      pick None o1 o2 i0 i1 i2 = subst⁻¹ (IfSome (λ box. HoldsAll box ps)) {y = None} (grind only (i0)) tt
+      pick (Some _) None o2 i0 i1 i2 = subst⁻¹ (IfSome (λ box. HoldsAll box ps)) {y = None} (grind only (i0, i1)) tt
+      pick (Some _) (Some _) None i0 i1 i2 = subst⁻¹ (IfSome (λ box. HoldsAll box ps)) {y = None} (grind only (i0, i1, i2)) tt
+
+  -- The box of `bounding` holds the float coordinates of each point.
+  pub bounding_holds : (ps : List (Point3 Float)) → IfSome (λ box. HoldsAll box ps) (bounding b ps)
+  bounding_holds ps =
+      subst⁻¹ (λ s. IfSome (λ box. HoldsAll box ps) (finished s)) (apart ps empty empty empty)
+        (closed _ _ _ ps (hull_holds (map c0 ps) empty (tt, tt)) (hull_holds (map c1 ps) empty (tt, tt)) (hull_holds (map c2 ps) empty (tt, tt)))

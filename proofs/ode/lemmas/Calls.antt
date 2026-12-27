@@ -1,0 +1,173 @@
+-- How often the functions call the callback.
+--
+-- `Called post n f f'` says that `n` calls lead from the state `f` of the callback to `f'`. The bounds come from the two
+-- limits of the code: 1024 trial steps of five calls each, and `max_steps` turns with one more call each.
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.errors.types use solve-SolveError
+from Rattle.ode.specs.Contracts use
+    Accepts, Estimated, Evaluated, Fails, Refused, Stage, Stepped, Stops, Tried, plain, stages, ◌⊕◌
+from Rattle.ode.specs.Names use bad_budget, many_components
+from Rattle.ode.specs.Run use Continues, Ends, Integrated, Integrand, Quadrated, Turn, Turns, budget_inputs, quadrature_system
+from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, OdeSolution, OdeStep, Quadrature-Type, StepControl
+from RattleFloats.Ieee use Float, finite
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+from_none : (b : ℕ) → b ≡ zero + b
+from_none b = grind
+
+from_more : (a b : ℕ) → suc (a + b) ≡ suc a + b
+from_more a b = grind
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) where
+  abbrev pub Called : ℕ → F → F → Type ℓ
+  Called zero f f' = Lift (f' ≡ f)
+  Called (suc n) f f' =
+      (at : Float × RefValue (List Float)) × (got : Result (List Float) E) × (f1 : F) × post f at got f1 × Called n f1 f'
+
+  abbrev pub AtMost : ℕ → F → F → Type ℓ
+  AtMost most f f' = (n : ℕ) × (n ≤ most) × Called n f f'
+
+  chain : (a b : ℕ) (f g h : F) → Called a f g → Called b g h → Called (a + b) f h
+  chain zero b f g h same after = subst (λ n. Called n f h) (from_none b) (subst (λ g. Called b g h) same.lower after)
+  chain (suc a) b f g h (at, got, f1, called, before) after =
+      subst (λ n. Called n f h) (from_more a b) (at, got, f1, called, chain a b f1 g h before after)
+
+  join : (a b most : ℕ) (f g h : F) → a + b ≤ most → AtMost a f g → AtMost b g h → AtMost most f h
+  join a b most f g h room (m, few, before) (n, few', after) = (m + n, grind only (room, few, few'), chain m n f g h before after)
+
+  no_call : (most : ℕ) (f f' : F) → f' ≡ f → AtMost most f f'
+  no_call most f f' same = (0, grind, record { lower = same })
+
+  one : (f f1 : F) (at : Float × RefValue (List Float)) (got : Result (List Float) E) → post f at got f1 → AtMost 1 f f1
+  one f f1 at got called = (1, grind, (at, got, f1, called, record { lower = refl }))
+
+  -- ---- One step
+
+  evaluated : (g : Float → List Float → Float) (j : ℕ) (place : Float) (y : List Float) (s s' : List (List Float)) (f f' : F)
+      → Evaluated post g j place y s s' f f' → AtMost 1 f f'
+  evaluated g j place y s s' f f' (a, called, _, _) = one f f' _ _ called
+
+  fails : (h : Float) (y : List Float) (all : List Stage) (s : List (List Float)) (f f' : F) (e : solve-SolveError E)
+      → Fails post h y all s f f' e → AtMost (length all) f f'
+  fails h y [] s f f' e last = no_call 0 f f' last.lower.0
+  fails h y ((j, place, g) ∷ rest) s f f' e (inl (got, called, _)) =
+      join 1 0 _ f f' f' grind (one f f' _ got called) (no_call 0 f' f' refl)
+  fails h y ((j, place, g) ∷ rest) s f f' e (inr (s1, f1, first, later)) =
+      join 1 (length rest) _ f f1 f' grind (evaluated g j place y s s1 f f1 first) (fails h y rest s1 f1 f' e later)
+
+  -- `cash_karp` calls at most five times, also when it gives an error.
+  pub estimated : (y dydx : List Float) (x h end : Float) (f f' : F) (result : Result CashKarp (solve-SolveError E))
+      → Estimated post y dydx x h end f f' result → AtMost 5 f f'
+  estimated y dydx x h end f f' (Err e) (s1, _, why) = fails h y (stages x h end) s1 f f' e why
+  estimated y dydx x h end f f' (Ok ck) (s1, s2, s3, s4, s5, f1, f2, f3, f4, _, e1, e2, e3, e4, e5, _, _, _, _) =
+      join 1 4 5 f f1 f' grind (evaluated _ _ _ _ _ _ f f1 e1)
+        (join 1 3 4 f1 f2 f' grind (evaluated _ _ _ _ _ _ f1 f2 e2)
+          (join 1 2 3 f2 f3 f' grind (evaluated _ _ _ _ _ _ f2 f3 e3)
+            (join 1 1 2 f3 f4 f' grind (evaluated _ _ _ _ _ _ f3 f4 e4) (evaluated _ _ _ _ _ _ f4 f' e5))))
+
+  mod _ (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) where
+    tried : (h : Float) (f f' : F) (ck : CashKarp) (sizes : List Float) (embedded largest : Float)
+        → Tried post y dydx x htry end accuracy scale control h f f' ck sizes embedded largest → AtMost 5 f f'
+    tried h f f' ck sizes embedded largest (estimate, _, _) = estimated y dydx x h _ f f' (Ok ck) estimate
+
+    refused : (start : F) (n : ℕ) (h : Float) (f : F) → Refused post y dydx x htry end accuracy scale control start n h f → AtMost (5 * n) start f
+    refused start zero h f same = no_call _ start f same.lower.1
+    refused start (suc n) h f (h0, f0, ck, sizes, embedded, largest, before, last, _, _, _, _, _) =
+        join (5 * n) 5 _ start f0 f grind (refused start n h0 f0 before) (tried h0 f0 f ck sizes embedded largest last)
+
+    stops : (h : Float) (f f' : F) (e : solve-SolveError E) → Stops post y dydx x htry end accuracy scale control h f f' e → AtMost 5 f f'
+    stops h f f' e (inl failed) = estimated y dydx x h _ f f' (Err e) failed
+    stops h f f' e (inr (inl (ck, estimate, _, _, _))) = estimated y dydx x h _ f f' (Ok ck) estimate
+    stops h f f' e (inr (inr (ck, sizes, embedded, largest, last, _))) = tried h f f' ck sizes embedded largest last
+
+    -- `step_in` calls at most 5120 times: 1024 trial steps with five calls.
+    pub accepts : (f f' : F) (result : Result Accepted (solve-SolveError E))
+        → Accepts post y dydx x htry end accuracy scale control f f' result → AtMost 5120 f f'
+    accepts f f' (Err e) (inl refused_) = no_call _ f f' refused_.lower.1
+    accepts f f' (Err e) (inr (_, inl (h, all, _))) = refused f 1024 h f' all
+    accepts f f' (Err e) (inr (_, inr (n, h, before, few, some_, last))) =
+        join (5 * n) 5 5120 f before f' (grind only (few)) (refused f n h before some_) (stops h before f' e last)
+    accepts f f' (Ok step) (n, before, ck, sizes, embedded, largest, _, few, some_, last, _, _, _, _, _, _, _) =
+        join (5 * n) 5 5120 f before f' (grind only (few)) (refused f n step.taken before some_) (tried step.taken before f' ck sizes embedded largest last)
+
+  -- `step` calls at most 5120 times.
+  pub stepped : (y dydx : List Float) (x htry accuracy : Float) (scale : List Float) (f : F) (result : Result OdeStep (solve-SolveError E))
+      → Stepped post y dydx x htry accuracy scale f result → (last : F) × AtMost 5120 f last
+  stepped y dydx x htry accuracy scale f (Err e) (last, it) = (last, accepts y dydx x htry (x ⊕ htry) accuracy scale plain f last (Err e) it)
+  stepped y dydx x htry accuracy scale f (Ok step) (last, accepted, it, _, _, _, _) = (last, accepts y dydx x htry (x ⊕ htry) accuracy scale plain f last (Ok accepted) it)
+
+  -- ---- The whole range
+
+  mod _ (passes : E → Bool) (self : OdeIntegrator) (x1 x2 : Float) where
+    turn : (x plan : Float) (y : List Float) (f : F) (debt : List Float) (x' plan' : Float) (y' debt' : List Float) (f' : F)
+        → Turn post self x1 x2 x plan y f debt x' plan' y' debt' f' → AtMost 5121 f f'
+    turn x plan y f debt x' plan' y' debt' f' (dydx, f1, h, end, step, scale, control, called, _, _, accepted, _, _, _, _, _, _, _, _) =
+        join 1 5120 5121 f f1 f' grind (one f f1 _ _ called) (accepts _ _ _ _ _ _ _ _ f1 f' (Ok step) accepted)
+
+    ends : (x plan : Float) (y : List Float) (f : F) (debt : List Float) (e : solve-SolveError E)
+        → Ends post passes self x1 x2 x plan y f debt e → (last : F) × AtMost 5121 f last
+    ends x plan y f debt e (inl (a, f1, called, _)) = (f1, join 1 0 5121 f f1 f1 grind (one f f1 _ _ called) (no_call 0 f1 f1 refl))
+    ends x plan y f debt e (inr (inl (dydx, f1, called, _, _))) =
+        (f1, join 1 0 5121 f f1 f1 grind (one f f1 _ _ called) (no_call 0 f1 f1 refl))
+    ends x plan y f debt e (inr (inr (inl (dydx, f1, called, _, _, _)))) =
+        (f1, join 1 0 5121 f f1 f1 grind (one f f1 _ _ called) (no_call 0 f1 f1 refl))
+    ends x plan y f debt e (inr (inr (inr (inl (dydx, f1, h, end, f', e', called, _, _, _, failed, _))))) =
+        (f', join 1 5120 5121 f f1 f' grind (one f f1 _ _ called) (accepts _ _ _ _ _ _ _ _ f1 f' (Err e') failed))
+    ends x plan y f debt e (inr (inr (inr (inr (x', plan', y', debt', f', last, _))))) = (f', turn x plan y f debt x' plan' y' debt' f' last)
+
+    turns : (size : ℕ) (start : F) (n : ℕ) (x plan : Float) (y debt : List Float) (f : F)
+        → Turns post self size x1 x2 start n x plan y debt f → AtMost (5121 * n) start f
+    turns size start zero x plan y debt f same = no_call _ start f same.lower.4
+    turns size start (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
+        join (5121 * n) 5121 _ start f0 f grind (turns size start n x0 plan0 y0 debt0 f0 before) (turn x0 plan0 y0 f0 debt0 x plan y debt f last)
+
+    limited : (size : ℕ) → budget_inputs {E = E} self size ≡ Ok tt → self.max_steps ≤ 1000000
+    limited size good = grind only (good)
+
+    -- `integrate` calls at most 5121 times for each step of its budget, and at most 5121 million times for all inputs.
+    pub integrated : (size : ℕ) (start : F) (result : Result OdeSolution (solve-SolveError E))
+        → Integrated post passes self size x1 x2 start result
+        → (last : F) × (most : ℕ) × (most ≤ 5121 * self.max_steps) × (most ≤ 5121000000) × AtMost most start last
+    integrated size start (Err e) (inl refused_) = (start, 0, grind, grind, no_call 0 start start refl)
+    integrated size start (Err e) (inr (n, x, plan, y, debt, f, good, _, _, before, _, inl all)) =
+        let all = all.lower.0 in
+        let few = limited size good in
+        (f, 5121 * n, grind only (all), grind only (all, few), turns size start n x plan y debt f before)
+    integrated size start (Err e) (inr (n, x, plan, y, debt, f, good, _, _, before, _, inr (more, last))) =
+        let few = limited size good in
+        let (f', calls) = ends x plan y f debt e last in
+        ( f', 5121 * n + 5121, grind only (more), grind only (more, few)
+        , join (5121 * n) 5121 _ start f f' grind (turns size start n x plan y debt f before) calls )
+    integrated size start (Ok solution) (inl nothing) = (start, 0, grind, grind, no_call 0 start start refl)
+    integrated size start (Ok solution) (inr (n, x, plan, debt, last, before, _, _, _, _, few, limit)) =
+        (last, 5121 * n, grind only (few), grind only (few, limit), turns size start n x plan solution.values debt last before)
+
+-- A callback that counts its own calls has counted `n` more after `n` calls. So the bounds above are bounds of all calls.
+pub counts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) (count : F → ℕ)
+    → ((f f' : F) (at : Float × RefValue (List Float)) (got : Result (List Float) E) → post f at got f' → count f' ≡ count f + 1)
+    → (n : ℕ) (f f' : F) → Called post n f f' → count f' ≡ count f + n
+counts post count each zero f f' same = ap count same.lower ∙ grind
+counts post count each (suc n) f f' (at, got, f1, called, later) =
+    let first = each f f1 at got called in
+    let rest = counts post count each n f1 f' later in
+    grind only (first, rest)
+
+-- `Quadrature::integrate` has the step budget 10000 of `new`: at most 51210000 calls of the integrand.
+pub quadrated {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (result : Result Float (solve-SolveError E))
+    → Quadrated post passes self a b start result
+    → (last : F) × (most : ℕ) × (most ≤ 51210000) × AtMost (Integrand post) most start last
+quadrated post passes self a b start (Err e) (_, it) =
+    let (last, most, few, _, calls) = integrated (Integrand post) passes (quadrature_system self a b) a b 1 start (Err e) it in
+    (last, most, few, calls)
+quadrated post passes self a b start (Ok value) (inl nothing) = (start, 0, grind, no_call (Integrand post) 0 start start refl)
+quadrated post passes self a b start (Ok value) (inr (solution, it, _)) =
+    let (last, most, few, _, calls) = integrated (Integrand post) passes (quadrature_system self a b) a b 1 start (Ok solution) it in
+    (last, most, few, calls)

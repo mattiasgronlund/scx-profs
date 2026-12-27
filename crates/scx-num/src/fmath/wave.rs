@@ -360,10 +360,14 @@ mod tests {
         }
         println!("sind: {failed} of {} go to the slow path", n.div_ceil(4));
         assert!(failed < n / 200 + 10);
-        // The exact values, at a multiple of 30 or 90, do not go to the slow path.
+        // The exact values, at a multiple of 30 or 90, do not go to the slow path. The fast path has
+        // no value for 0: `sind` and `cosd` return at once there.
         for i in -3000..=3000 {
             let x = f64::from(i) * 0.5;
             one(x);
+            if i == 0 {
+                continue;
+            }
             assert!(
                 i % 180 != 0 || fast_sind(x).is_some() && fast_cosd(x).is_some(),
                 "{x}"

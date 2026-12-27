@@ -13,7 +13,7 @@
 //! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
 //! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
+//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
 //! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
 //! the inverse trigonometric functions first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a
@@ -23,10 +23,11 @@
 //! double-double for under 2%.
 //! `cbrt` and `hypot` end in an exact search (`exact_root`) that decides every input; the other
 //! functions stop at 512 bits, so their time has a fixed limit. `proofs/` holds a proof of each
-//! function but `erfc` and `ln_gamma`, for all its phases: `cbrt` and `hypot` give the nearest
-//! double, and the result of the others is the rounding of a number within a part in `2^465` of the
-//! true value. `proofs/README.md` says what the proofs do not cover, such as the product without a
-//! fused multiply-add in [`crate::eft`], which wasm uses.
+//! function, for all its phases: `cbrt` and `hypot` give the nearest double, and the result of the
+//! others is the rounding of a number within a part in `2^465` of the true value. For `erfc` the part
+//! is `2^441`, and for `ln_gamma` the limit is `2^-467 (1 + |y|)`, absolute. The proofs also hold for
+//! the products without a fused multiply-add in [`crate::eft`], which wasm uses. `proofs/README.md`
+//! says what the proofs do not cover.
 //! `docs/research/70-fmath-correct-rounding.md` holds the design and the bounds.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
