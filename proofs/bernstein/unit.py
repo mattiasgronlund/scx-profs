@@ -58,10 +58,6 @@ UNIT = Unit(
     impls={("lib", f"<{t} as Algebra>"): ("bernstein", ()) for t in ("Bernstein2", "Bounded")},
     left_out={"bernstein": ("<RootLimits as Default>",)},
     closures={
-        ("lib", "pascal_rows"): ("map(|w| -> Real",),
-        ("lib", "bernstein_halves"): ("map(|w| -> Real",),
-        ("lib", "Bernstein2::deriv_v"): ("map(|w| -> Real",),
-        ("lib", "Bernstein2::eval"): ("map(|r| -> Real",),
         ("lib", "Bernstein2::mul_within"): ("scaled = |f: &Self| -> Vec<Real>",),
     },
     imports={},
