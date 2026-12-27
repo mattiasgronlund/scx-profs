@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 73 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 74 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY`,
     `f64::MAX` and `f64::MIN` can be in a constant.
@@ -157,6 +157,9 @@ The rules 22 to 73 are only for the units with `generic` in `units.py`. There, r
     which of the two is the result, and Rattle does. `Not proved` has the functions with `min` or `max`.
 73. The `FromIterator` of Rattle has two more functions, and `collect` calls these in place of `from_iter`. `start_collecting` gives
     `Self::EMPTY`, and `collect_one` calls `add` for each item. That is what `from_iter` of Rust does, whose body must be `COLLECTS`.
+74. A call `x.f(..)` can have the name of a function `T::f` of a trait that no unit compares, if `x` is a parameter of the type
+    `f64` and `f` is in `OF_F64`: Rust takes a method of `impl f64` before the one of a trait. The path `crate::m::f` of a
+    module `m` is never `T::f`.
 
 `#[cfg(doc)] use ..;` has no effect on a program.
 An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
@@ -2432,6 +2435,9 @@ def numbers_only(f):
     return out
 
 
+OF_F64 = {"abs", "sqrt", "floor", "ceil", "mul_add", "is_nan", "is_finite", "to_bits"}  # Functions of `impl f64` in Rust.
+
+
 def no_method(unit, owner, f):  # rule 67
     """Whether the Rattle texts have no method `f` for a value of the compared type `owner`."""
     if owner not in {n for _, n in (*unit.structs, *unit.enums)} or f in OF_VALUES:
@@ -2492,8 +2498,14 @@ def methods(unit, ts, file, name):
             if x.kind in ("fn", "signature") and "::" in x.name and x.name[0] != "<" and (unit.rust[f], x.name) not in compared:
                 g = one_of(x)
                 others.setdefault(x.name.split("::")[-1], []).append((x.name, len(g.params), g.params[:1] and g.params[0][0] == word("self")))
+    found = [x for x in items(unit.text[file], False, True) if (x.kind, x.name) == ("fn", name)]
+    floats = [p for p, of in one_of(found[0]).params if of == [word("f64")]] if len(found) == 1 else []
+    floats = [p for p in floats if not any(p in n for n in bindings(ts))]
+    direct = {p[0] for p in (of_item(unit, file, ts, i) for i in range(len(ts))) if p and p[1] == p[0] + 1 and ts[p[0]][1].islower()}
     for i, t in enumerate(ts):
         before = ts_at(ts, i - 1)
+        if i in direct or t[1] in OF_F64 and before == P["."] and ts_at(ts, i - 2) in floats and ts_at(ts, i - 3) not in (P["."], P["::"], P["&"]):  # rule 74
+            continue
         if t[0] != "id" or t[1] not in others or before not in (P["."], P["::"]) or t[1] in only_real:  # rule 29
             continue
         if before == P["."] and ts_at(ts, i + 1) not in (P["("], P["::"]):
@@ -4186,6 +4198,8 @@ pub fn sorted(v: &[u64]) -> Vec<usize> {
 }
 pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|&x| x < n); v }
 pub const fn shifted(x: u64) -> u64 { x + 1 }
+pub fn root(x: f64) -> f64 { x.sqrt() }
+pub fn longer(x: f64) -> f64 { crate::paths::root(x) }
 pub fn below(x: f64) -> bool { let w = [x, 1.0]; w.iter().all(|c| *c < 2.0) }
 impl One { const EMPTY: One = One { x: 0 }; pub fn add(&mut self, n: u64) { self.x = self.x.max(n); } }
 impl FromIterator<u64> for One {
@@ -4199,6 +4213,7 @@ pub fn edges<T: Copy>(n: u64, [a, b]: [T; 2]) -> (T, T) { if n.wrapping_add(1) =
 FAR_RUST = """
 struct Far { x: u64 }
 impl Far { fn wrapping_add(self, n: u64) -> Far { Far { x: self.x + n } } }
+trait Roots { fn sqrt(self) -> Self; fn root(x: f64) -> f64; }
 """
 PATHS_RATTLE = """
 use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}, num::MaybeNan};
@@ -4244,6 +4259,10 @@ pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|x: &u64| -> bool en
 #[total]
 pub fn shifted(x: u64) -> u64 { x + 1 }
 #[total]
+pub fn root(x: Real) -> Real { x.sqrt() }
+#[total]
+pub fn longer(x: Real) -> Real { root(x) }
+#[total]
 pub fn below(x: Real) -> bool { let w = [x, 1.0]; w.iter().all(|c| -> bool ensures { result ≡ c.now <? 2.0 } { *c < 2.0 }) }
 impl One { const EMPTY: One = One { x: 0 }; #[total] pub fn add(&mut self, n: u64) { self.x = self.x.max(n); } }
 impl FromIterator<u64> for One {
@@ -4284,9 +4303,9 @@ PATHS = Unit(
     name="paths",
     generic=True,
     rust={"paths": "crates/scx-num/src/paths.rs", "far": "crates/scx-num/src/far.rs"},
-    left_out={"far": ("struct Far",)},
+    left_out={"far": ("struct Far", "Roots")},
     rattle={"lib": "proofs/paths/src/lib.rt"},
-    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "turn", "first", "minus", "same", "each", "sorted", "kept", "most", "twice", "shifted", "least", "edges", "below", "One::add", "<One as FromIterator<u64>>::from_iter")},
+    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "turn", "first", "minus", "same", "each", "sorted", "kept", "most", "twice", "shifted", "least", "edges", "root", "longer", "below", "One::add", "<One as FromIterator<u64>>::from_iter")},
     imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Deref": "core::ops", "Minus": "core::ops::Neg as Minus"}},
     fixed={},
     heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}, num::MaybeNan}; type Real = MaybeNan<f64>; impl One {} impl One {}"},
@@ -4393,6 +4412,12 @@ PATHS_WRONG = (
     (73, "lib", "collected.add(item); true", "collected.add(item); false", "`ONLY_IN_RATTLE`"),
     (73, "lib", "collected.add(item); true", "true", "`ONLY_IN_RATTLE`"),
     (73, "*", "{ h.add(p); } h }", "{ h.add(p); h.add(p); } h }", "Rust does not have"),
+    (74, "*", "{ x.sqrt() }", "{ (x + 1.0).sqrt() }", "`sqrt` can be `Roots::sqrt`"),
+    (74, "*", "{ x.sqrt() }", "{ let x = x + 1.0; x.sqrt() }", "`sqrt` can be `Roots::sqrt`"),
+    (74, "paths", "root(x: f64) -> f64 { x.sqrt() }", "root(x: &f64) -> f64 { x.sqrt() }", "the types of the parameters"),
+    (74, "paths", "{ x.sqrt() }", "{ f64::sqrt(x) }", "the bodies"),
+    (74, "paths", "crate::paths::root(x)", "crate::far::root(x)", "no unit compares"),
+    (74, "paths", "crate::paths::root(x)", "crate::far::Roots::root(x)", "the bodies"),
     (68, "paths", "const HALF_TURN", "mod core { } const HALF_TURN", "the constants are not"),
 )
 
@@ -4417,7 +4442,7 @@ def examples():
         ("47", SHAPES, SHAPES_FINE, SHAPES_WRONG),
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
-        ("64 to 73", PATHS, PATHS_FINE, PATHS_WRONG),
+        ("64 to 74", PATHS, PATHS_FINE, PATHS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
