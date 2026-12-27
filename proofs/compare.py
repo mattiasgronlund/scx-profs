@@ -2017,6 +2017,8 @@ class Generic:
     def bounds(self):  # rule 26
         """Takes out the bounds of a closure that say how the proof can use it, and the last bound `Drop` of a type."""
         names = [x[0] for x in self.types]
+        if any(x.count(word("Drop")) > 1 for x in (*self.types, *self.where)):
+            raise Differs(f"`{self.name}` has `Drop` in a place that no rule covers")
         for n, x in enumerate(self.types):  # rule 60
             more = [y for y in self.where if y[:2] == [*x, P[":"]] and y[-2:] == toks("+ Drop")]
             if len(x) == len(more) == 1:  # `<I> .. where I: B + Drop` is `<I: B + Drop>`.
@@ -2025,7 +2027,7 @@ class Generic:
             if x[1:2] == [P[":"]] and x[-1] == word("Drop") and x[-2] in (P[":"], ("p", "+")):
                 self.types[n] = x[:-2]
         own = type_names(self.block)
-        if own:  # rule 77
+        if own:  # rule 98
             names += [x[0] for x in own]
             self.block = [*self.block[:2], *sum(([P[","], *self.unbound(x)] for x in own), [])[1:], *self.block[angles(self.block, 1) - 1 :]]
         self.types = [self.unbound(x) for x in self.types]
@@ -2042,7 +2044,7 @@ class Generic:
             raise Differs(f"`{self.name}` has `Drop` or `Unconditional` in a place that no rule covers")
 
     @staticmethod
-    def unbound(x):  # rule 77
+    def unbound(x):  # rule 98
         """`T: B + Drop + Unconditional` is `T: B`, and `T: Drop` is `T`."""
         for last in (word("Unconditional"), word("Drop")):
             if x[1:2] == [P[":"]] and x[-1] == last and x[-2] in (P[":"], ("p", "+")):
@@ -2050,7 +2052,7 @@ class Generic:
         return x
 
     @staticmethod
-    def unbound_result(ts):  # rule 77
+    def unbound_result(ts):  # rule 98
         """`-> impl Iterator<..> + Drop + '_` is `-> impl Iterator<..> + '_`."""
         if not starts(ts, 0, "-> impl Iterator<"):
             return ts
@@ -2283,7 +2285,7 @@ class Generic:
             index = ts_at(ts, n - 1) == P["["] and ts_at(ts, n + 1) in (P["]"], ("p", "..")) and has_operand(ts, n - 1)
             if t[0] == "i" and not (of_range or after or index) or t in (BAR, ("p", "||"), P["{"], P["::"]) or t[0] == "id" and t[1] in GUESSED:
                 return False
-            if t[0] == "id" and not after and t != word("self") and ts_at(ts, n + 1) != P["("] and not self.known_type(t, seen, body):
+            if t[0] == "id" and not after and t != word("self") and not self.known_type(t, seen, body):
                 return False
         return True
 
@@ -4169,7 +4171,7 @@ WRONG = (
     (25, "lib", "l >= 1", "l >= 2", "the level of"),
     (25, "lib", "logic l,", "", "the level of"),
     (25, "lib", "logic l,", "logic l, F: Copy,", "the bounds after"),
-    (25, "lib", "match f(start", "let l = 0; match f(start", "another use of that name"),
+    (25, "lib", "match f(start", "let l = 0; match f(start", "the bodies"),
     (26, "lib", "+ Drop + Unconditional", "+ Copy + Unconditional", "the bounds after"),
     (26, "lib", "+ Drop + Unconditional", "+ Drop + Drop + Unconditional", "a place that no rule covers"),
     (60, "lib", "T: Scale, F,", "T: Drop + Scale, F,", "a place that no rule covers"),
@@ -4183,7 +4185,7 @@ WRONG = (
     (27, "example", "+ Div<Output = Self> {", "{", "Rattle does not have"),
     (27, "example", "fn half(self) -> Self { self }", "", "Rattle does not have"),
     (27, "example", "fn half(self) -> Self { self }", "fn half(self) -> Self { self } fn more(self) -> Self { self }", "Rattle does not have"),
-    (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> Self { Self::lift(x) }", "has a body in Rust"),
+    (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> Self { Self::lift(x) }", "the body of lift"),
     (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> f64;", "the types of the results"),
     (27, "lib", "Add<Output = Self> {\n    ghost", "Add<Output = Self> + Sized {\n    ghost", "the heads"),
     (27, "lib", "ghost holds: { Self → ℝ → Type 0 };", "ghost holds: { Self → ℝ → Type 0 }; fn more(self) -> Self;", "Rust does not have"),
@@ -4741,7 +4743,7 @@ BODIES_WRONG = (
     (51, "lib", "    #[total]\n    fn at<P>", "    fn at<P>", "is not `#[total]`, or has an attribute"),
     (51, "bodies", "const TURNS", "fn at(k: usize) -> usize { k } const TURNS", "the name of an item"),
     (51, "bodies", "const TURNS", "struct P; const TURNS", "the name of an item"),
-    (51, "bodies", "match k { 0 => x, _ => y } }", "use core::cmp; match k { 0 => x, _ => y } }", "has an item"),
+    (51, "bodies", "match k { 0 => x, _ => y } }", "use core::cmp; match k { 0 => x, _ => y } }", "has an import that no rule covers"),
     (52, "bodies", "std::mem::size_of", "std::ptr::size_of", "the bodies"),
     (52, "bodies", "std::mem::size_of", "alloc::mem::size_of", "the bodies"),
     (52, "bodies", "const TURNS", "mod std {} const TURNS", "another meaning to std"),
@@ -5077,6 +5079,7 @@ PATHS_FINE = (
     (64, "lib", ("U + Drop>", "U>")),
     (65, "paths", ("|&a, &b| v.get(a).cmp(&v.get(b))", "|a, b| { v.get(*a).cmp(&v.get(*b)) }")),
     (65, "paths", ("|&x| x < n", "|x| *x < n")),
+    (60, "lib", ("where I: IntoIterator<Item = u64> + Drop, I", "where I: IntoIterator<Item = u64>, I")),
     (66, "lib", ("(n: u64, p: [T; 2]) -> (T, T) ensures { specs.Edges p result } {\n    let [a, b] = p;", "(n: u64, [a, b]: [T; 2]) -> (T, T) {")),
 )
 PATHS_WRONG = (
@@ -5134,7 +5137,7 @@ PATHS_WRONG = (
     (69, "paths", "#[cfg(doc)]", "#[cfg(not(doc))]", "an import with the attribute"),
     (69, "paths", "#[cfg(doc)]", "", "takes `Name` from"),
     (69, "paths", "#[cfg(doc)]\nuse crate::other::Name;", "#[cfg(doc)] pub struct One { x: u32 }", "2 items"),
-    (60, "lib", "where I::IntoIter: Drop", "where I::IntoIter: Copy", "the bounds after"),
+    (60, "lib", "where I::IntoIter: Drop", "where I::IntoIter: Copy", "the type parameters"),
     (60, "lib", "where I::IntoIter: Drop", "where u64: Drop", "`Drop`"),
     (60, "lib", "where I::IntoIter: Drop", "where I::Item: Drop", "`Drop`"),
     (69, "lib", "|m: u64, x| total_if", "|m: u32, x| total_if", "the bodies"),
@@ -5154,14 +5157,13 @@ PATHS_WRONG = (
     (72, "lib", "Real::min)", "Real::minimum)", "the bodies"),
     (72, "lib", "Real::min)", "u64::min)", "the bodies"),
     (65, "lib", "let w = [x, 1.0]", "let w = f(x)", "shows what"),
-    (65, "lib", "|c| -> bool", "|c: &Real| -> bool", "shows what"),
+    (65, "lib", "|c| -> bool", "|c: &Real| -> bool", "`closures` in `units.py`"),
     (65, "lib", "c.now <? 2.0 } { *c < 2.0 }", "c.now <? 2.0 } { *c <= 2.0 }", "the bodies"),
-    (65, "lib", "w.iter().all(|c|", "w.iter().rev().all(|c|", "shows what"),
+    (65, "lib", "w.iter().all(|c|", "w.iter().rev().all(|c|", "the bodies"),
     (34, "lib", "    #[partial]\n", "    #[partial] #[cold2]\n", "an attribute"),
     (34, "lib", "    #[partial]\n", "    #[total]\n", "must not be in `partial`"),
     (34, "lib", "#[total]\npub fn below", "#[partial]\npub fn below", "is not `#[total]`"),
-    (60, "lib", "where I: IntoIterator<Item = u64> + Drop, I", "where I: IntoIterator<Item = u32> + Drop, I", "the type parameters"),
-    (60, "lib", "where I: IntoIterator<Item = u64> + Drop, I", "where I: IntoIterator<Item = u64>, I", "`Drop`"),
+    (60, "lib", "where I: IntoIterator<Item = u64> + Drop, I", "where I: IntoIterator<Item = u32> + Drop, I", "the types of the parameters"),
     (73, "lib", "Some(Self::EMPTY)", "None", "`ONLY_IN_RATTLE`"),
     (73, "lib", "collected.add(item); true", "collected.add(item); false", "`ONLY_IN_RATTLE`"),
     (73, "lib", "collected.add(item); true", "true", "`ONLY_IN_RATTLE`"),
