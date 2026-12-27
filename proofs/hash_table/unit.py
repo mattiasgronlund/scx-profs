@@ -51,6 +51,7 @@ UNIT = Unit(
                 "place",
                 "add",
                 "remove",
+                "find_coincident_pairs",
             ),
         }.items()
         for name in names
@@ -71,14 +72,7 @@ UNIT = Unit(
         " use errors::{Invalid, Limit, NumError, Result}; use extents::Extent3d; use ranges::FloatTests; use vectors::Point3;"
         " type Real = MaybeNan<f64>; impl BucketItem {} impl HashTable {} impl ObjsInVoxels {}"
     },
-    structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "ObjsInVoxels")},
+    structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "FindPairsOptions", "CoincidentPairs", "ObjsInVoxels")},
     impls={("lib", "<ObjsInVoxels as Default>"): ("hash_table", ())},
-    left_out={
-        "hash_table": (
-            "FindPairsOptions",
-            "CoincidentPairs",
-            "ObjsInVoxels::find_coincident_pairs",
-        )
-    },
     complete=("hash_table",),
 )
