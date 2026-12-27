@@ -115,12 +115,6 @@ UNIT = Unit(
     impls={
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
     },
-    # `vectors` does not have `Point2::midpoint` of `vector2d.rs`.
-    rattle_only={
-        ("lib", "Midpoint"): "trait Midpoint: Copy { fn midpoint(self, q: Self) -> Self; }",
-        ("lib", "<Point2 as Midpoint>"): "impl Midpoint for Point2"
-        " { fn midpoint(self, q: Self) -> Self { Self::new((self.x + q.x) * 0.5, (self.y + q.y) * 0.5) } }",
-    },
     left_out={
         "extent3d": (
             "fn Extent3d::can_meet_ray",
