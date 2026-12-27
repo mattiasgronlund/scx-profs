@@ -13,6 +13,7 @@ FILTERED = (
 )
 
 SQUARE = ("square_exact", "is_square_to_radius_2d")
+CIRCLE = ("circle_checks",)
 UNITS = ("unit_2d", "unit_between_2d", "left_normal_between_2d")
 
 UNIT = Unit(
@@ -20,13 +21,15 @@ UNIT = Unit(
     generic=True,
     rust={"math": "crates/scx-num/src/math.rs"},
     rattle={"lib": "proofs/arcs2d/src/lib.rt", "filter": "proofs/arcs2d/src/filter.rt", "filtered": "proofs/arcs2d/src/filtered.rt",
-            "units": "proofs/arcs2d/src/units.rt", "square": "proofs/arcs2d/src/square.rt"},
+            "units": "proofs/arcs2d/src/units.rt", "square": "proofs/arcs2d/src/square.rt",
+            "circle": "proofs/arcs2d/src/circle.rt"},
     functions={
         **{("lib", n): "math" for n in LIB},
         **{("filter", n): "math" for n in (*FE, *DW, "dw_takes")},
         **{("filtered", n): "math" for n in FILTERED},
         **{("units", n): "math" for n in UNITS},
         **{("square", n): "math" for n in SQUARE},
+        **{("circle", n): "math" for n in CIRCLE},
     },
     structs={
         **{("lib", n): "math" for n in ("ArcPoint2", "ArcCircle2", "ThreePointArc2")},
@@ -46,7 +49,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
-        " use expansion::Expansion; use expansion::Expansion as X; use vectors::FloatTests; pub mod filter; mod filtered; pub mod square; pub mod units;"
+        " use expansion::Expansion; use expansion::Expansion as X; use vectors::FloatTests; mod circle; pub mod filter; mod filtered; pub mod square; pub mod units;"
         " type Real = MaybeNan<f64>;",
         "filter": "use core::num::MaybeNan; use fmath_dd::{two_prod, two_sum}; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
@@ -55,6 +58,7 @@ UNIT = Unit(
         "square": "use core::num::MaybeNan; use expansion::Expansion as X; use vectors::FloatTests;"
         " use crate::filtered::{SQUARE_TOL, square_filtered}; use crate::{ArcRefusal, arc_finite, exact_len2, exact_sub_2d};"
         " type Real = MaybeNan<f64>;",
+        "circle": "use core::num::MaybeNan; use crate::{ArcRefusal, arc_finite}; type Real = MaybeNan<f64>;",
         "units": "use core::num::MaybeNan; use vectors::FloatTests;"
         " use crate::{ArcRefusal, arc_finite, left_2d, length_2d, sub_2d}; type Real = MaybeNan<f64>;",
     },
