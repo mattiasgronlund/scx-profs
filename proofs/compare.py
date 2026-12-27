@@ -121,7 +121,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 55. In Rust, `crate::m::f` is `f`, where Rattle has an item or an import `f` that a unit compares with it, and where the
     body does not bind `f`. `crate::fmath::f` is `fmath_x::f` of Rattle. `self::f` can be in the two texts.
 56. The name of a Rust item is the one after each `pub use` of the files in `PASSES_ON`. A function `crate::fmath::f` whose
-    text `units.py` fixes as `m::g(..)`, with the same parameters, is `crate::fmath::m::g`.
+    text `units.py` fixes as `m::g(..)`, with the same parameters, is `crate::fmath::m::g`. A Rattle path to a name that a
+    module of another crate takes with `use crate::` is the item that this `use` names.
 57. `MaybeNan::new(f64::from_bits(fmath_x::f(E, ..).to_bits()))` is `fmath::f(A, ..)`, where each `E` is
     `f64::from_bits(A.to_bits())`: the functions of `fmath_x` have the type `f64`, and these conversions keep the bits.
 58. For a compared `struct S { f: T, .. }` that derives `Default` in Rust, Rattle can have `impl Default for S`, which gives
@@ -175,6 +176,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     literal: then only the compared types and signatures decide the type. `a / (x as T)` is `a / x as T`.
 80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, in a unit with no `f32` in the Rust file.
 81. `.fold(-0.0, |s, x| s + x)` and `.sum::<f64>()` are `.sum()`: the sum of `f64` in Rust starts at `-0.0`, and adds each item in turn.
+    The pattern can be `&x`: the sum of `&f64` adds the same numbers.
 82. `.iter().all(|r| r.iter().all(|x| E))` is `.iter().flatten().all(|x| E)`, where `E` does not have `r`.
 83. The argument `|e| T::f(e)` is `T::f`.
 84. The argument `|p| { let (a, b) = p; E }` of Rattle is `|(a, b)| E`, where `E` does not have `p`.
@@ -1753,6 +1755,13 @@ def origin(unit, name):  # rule 56
     raise Differs(f"the path `{name}` has no end")
 
 
+GIVEN = {}  # rule 56: the name that a `use` in a head of Rattle gives to its module, and the full name of its item.
+for _u in ALL:
+    for _f, _text in _u.heads.items() if _u.generic else ():
+        _uses = " ".join(re.findall(r"\buse crate::[^;]*;", _text))
+        GIVEN |= {f"{module(_u.rattle[_f])}::{_n}": _full for _n, _full in scope(_uses, _u.rattle[_f], True, True)[0].items()}
+
+
 def agree(unit, file, rust_file, name, a, b, used):
     """The names `a` of the Rust text and `b` of the Rattle text, from [`meaning`], are the same items."""
     values_ = {f"{module({**unit.rust, **unit.rattle, **unit.others}[f])}::{n}" for f, n in used}
@@ -1761,6 +1770,7 @@ def agree(unit, file, rust_file, name, a, b, used):
     for n in sorted({*a, *b}):
         x, y = a.get(n), b.get(n)
         x = origin(unit, x) if x and unit.generic else x
+        y = GIVEN.get(y, y)
         if x in values_ and (y in values_ or not y) or not x and y in values_:
             continue  # The comparison has their values.
         if (x, y) in LINKED or x == y and x.startswith(("core::", "std::") if unit.generic else "core::"):
@@ -2397,7 +2407,8 @@ class Generic:
             fine = fine and c[0] == word("const") and c[3][1] in WHOLE and c[5][1] <= WHOLE[c[3][1]]
             stop = find(self.body, (P[";"],), 0)
             value = self.body[3:stop]
-            if c[1][0] != "id" or c[2] != P[":"] or not re.fullmatch(r"[A-Z][A-Z0-9_]+", c[1][1]) or item_words(value):
+            short = len(c[1][1]) == 1 and (not fine or any(c[1] in x[:2] for x in self.types))  # `T` can be a type.
+            if c[1][0] != "id" or c[2] != P[":"] or not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(c[1][1])) or short or item_words(value):
                 raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(c)}")
             name, self.body = c[1], self.body[stop + 1 :]
             near = [t for i, t in enumerate(self.body) if ts_at(self.body, i - 1) in (P["."], P["::"]) or ts_at(self.body, i + 1) == P["::"]]
@@ -2914,15 +2925,17 @@ MINUS_ZERO = ("f", 1 << 63)
 
 
 def sums(ts, i):  # rule 81
-    """`.fold(-0.0, |s, x| { s + x })` and `.sum::<f64>()` are `.sum()`."""
+    """`.fold(-0.0, |s, x| { s + x })`, also with `&x`, and `.sum::<f64>()` are `.sum()`."""
     if starts(ts, i, ".sum::<f64>()"):
         return toks(".sum()"), i + 8
     if not starts(ts, i, ".fold(") or ts_at(ts, i + 3) != MINUS_ZERO:
         return None
     j = end(ts, i + 2)
-    rest = [t for n, t in enumerate(ts[i + 4 : j - 1])]
+    rest = ts[i + 4 : j - 1]
     if starts(rest, 3, ": f64"):
         del rest[3:5]
+    if ts_at(rest, 4) == P["&"]:
+        del rest[4]
     if len(rest) < 5 or rest[2][0] != "id" or rest[4][0] != "id" or rest[2] == rest[4]:
         return None
     a, b = rest[2], rest[4]
