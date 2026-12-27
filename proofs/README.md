@@ -94,7 +94,9 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 ## Pilot: the Krawczyk test
 
 This part is not about `fmath`. It is a copy of the Krawczyk test of `crates/scx-algo/src/krawczyk.rs`, and of the
-interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `ab25196efe`.
+interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `c17f2a3c4e`. The `main` of SCX has later changes in
+both files: `newton_until` also stops when its steps go round, and `Ivl` has `meet` and `narrowed`. `ALGO.md` has the state of
+the proofs for the other files of `scx-algo`, and `NUM.md` that for `scx-num`.
 
 **What is proved:** if `krawczyk_region_refined`, `krawczyk_region`, `krawczyk_by_component` or `krawczyk` returns a
 root, then the box that passed the test holds exactly one zero of the system, and this zero is in the returned root.
@@ -102,11 +104,11 @@ The proof includes each rounding, overflow, infinity and NaN.
 
 | Folder | What |
 |---|---|
-| `interval/` | `Ivl` with `+`, `-` and `*`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end |
+| `interval/` | `Ivl` with `+`, `-`, `*`, `/`, `square` and `sqrt`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end |
 | `krawczyk_real/` | the mathematics, with real numbers and without code: `one_root` in `specs/Theorem.antt`. `specs/Statement.antt` has the statement |
 | `krawczyk/` | the code of the test, for all sizes `N`. `specs/Contracts.antt` has the promises. `OneRoot` is the main one |
 
-**What the caller must give:** `value` returns intervals that hold the system at each point of its box. `jacobian`
+**What the caller must give:** `value` returns intervals that hold the system at the middle of the box. `jacobian`
 returns a matrix of intervals. For each two points of the box, this matrix must hold a real matrix that takes the step
 between the points to the step of the system. By the mean value theorem, an enclosure of all derivatives on the box is
 sufficient. The proof does not contain this last step. `refine` must keep this property.
@@ -116,7 +118,7 @@ sufficient. The proof does not contain this last step. `refine` must keep this p
 - a root that the test does not find. The promise is only about a result `Some`;
 - that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
 - "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
-- the rest of the three Rust files, for example division, `sqrt`, `TmN` and `newton`.
+- the exact numbers of the 4x4 elimination: `eliminate4`, `solve4` and `inverse4`.
 
 ## Change a proved function
 
