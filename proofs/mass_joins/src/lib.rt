@@ -1,0 +1,100 @@
+//! The corners of a trim curve: `joins` and `curve_joins` of `crates/scx-mass/src/breaks.rs`, `within`, `middle`, `Engine::joins` and a part
+//! of `build` and of `Engine::span` of `crates/scx-mass/src/enclose.rs`, `knot_inside`, `short_of` and the start of `centred_in` of
+//! `crates/scx-mass/src/patch.rs`, and `KnotVector::span` of `crates/scx-nurbs/src/knots.rs`.
+//!
+//! The functions follow the Rust files line by line, at SCX commit 2734e06d2c. `specs/Runs.antt` has the theorem: a run of a cell has no
+//! corner of the trim inside it.
+
+#![targets("x86_64-linux")]
+
+pub mod knots;
+
+use core::num::MaybeNan;
+
+use knots::{Approach, KnotVector};
+use vectors::FloatTests;
+
+ghost { from RattleIeee.Float use Float };
+ghost { from RattleFloats.Value use IsFinite };
+
+type Real = MaybeNan<f64>;
+
+const TWO: Real = 2.0;
+const HALF: Real = 0.5;
+
+/// A trim's knots, each with how smooth the trim is across it.
+type Joins = Vec<(Real, usize)>;
+
+/// The distinct values of the sorted `knots` of a degree-`p` curve strictly inside
+/// `(lo, hi)`, each with `p` less its multiplicity (at least `0`).
+#[total]
+pub fn joins(knots: &[Real], p: usize, lo: Real, hi: Real) -> Vec<(Real, usize)>
+    ensures { specs.Rising knots.now → specs.JoinsOf knots.now p lo hi result }
+{
+    let mut out: Vec<(Real, usize)> = Vec::new();
+    for &k in knots {
+        if !(lo < k && k < hi) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((l, c)) if *l == k => *c = c.saturating_sub(1),
+            _ => out.push((k, p.saturating_sub(1))),
+        }
+    }
+    out
+}
+
+/// The joins of `joins` strictly inside `(t0, t1)`.
+#[total]
+pub fn within(joins: &[(Real, usize)], t0: Real, t1: Real) -> &[(Real, usize)]
+    ensures { IsFinite t0 → IsFinite t1 → specs.InOrder joins.now → result.now ≡ specs.inner t0 t1 joins.now }
+{
+    let a = joins.partition_point(|j| j.0 <= t0);
+    let b = joins.partition_point(|j| j.0 < t1).max(a);
+    joins.get(a..b).unwrap_or(&[])
+}
+
+/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
+/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+#[total]
+pub fn short_of(m: Real, lo: Real, hi: Real) -> Real
+    ensures { result ≡ specs.short m lo hi }
+{
+    if m < hi { m } else { lo }
+}
+
+/// The place in `[t0, t1]` that a run's Taylor form is taken about ([`short_of`]).
+#[total]
+pub fn middle(t0: Real, t1: Real) -> Real
+    ensures { specs.Apart t0 t1 → specs.FromLow t0 t1 result }
+{
+    short_of(t0 + (t1 - t0) / TWO, t0, t1)
+}
+
+/// Whether a knot of the nondecreasing `knots` lies strictly between `lo` and `hi` (a
+/// binary search: a traced curve has tens of thousands of knots).
+#[total]
+pub fn knot_inside(knots: &[Real], lo: Real, hi: Real) -> bool
+    ensures { IsFinite lo → IsFinite hi → specs.Rising knots.now → result ≡ true ↔ specs.SomeInside knots.now lo hi }
+{
+    let i = knots.partition_point(|&k| k <= lo);
+    knots.get(i).is_some_and(|&k| k < hi)
+}
+
+/// The start of `centred_in`: the place that the power form is taken about, and its span.
+#[total]
+pub fn centre_in(kv: &KnotVector, lo: Real, hi: Real) -> Option<(Real, usize)>
+    requires { specs.KnotsWell kv.now }
+    ensures { specs.Centred kv.now lo hi result }
+{
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let knots = kv.knots();
+    if knot_inside(knots, lo, hi) {
+        return None;
+    }
+    let m = short_of(HALF * lo + HALF * hi, lo, hi);
+    let span = kv.span(m, Approach::Above).ok()?;
+    Some((m, span))
+}
