@@ -20,9 +20,9 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine | the arc filters are proved (crate `arcs2d`); the other circles and arcs (from line 1864) and the rest of `Affine` in work; lines 869 to 1280, `rad_to_deg` and `det3` in work (crate `plane_frames`) |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the other circles and arcs (from line 1864) in work; lines 869 to 1280, `rad_to_deg` and `det3` in work (crate `plane_frames`) |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | - | not started |
+| `affine_fit.rs` | 12 | 154 | fits | text and proofs in work |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
 | `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, but `affine_solutions` promises only sizes (in work); the text waits for rules in `compare.py` |
@@ -30,7 +30,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `qp.rs` | 17 | 388 | qp | text and proofs in work |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
-| `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | - | not started |
+| `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | text and proofs in work |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
@@ -91,6 +91,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   `less_product(0, 2^-500, 2^-500)` gives (-2^-1000, 2^-1022). The enclosure is correct for all doubles.
 - `eft::exact_product` gives `true` for (inf, 0, 0) and (NaN, 0, 0), and `false` for the exact product (0, 1, 0). For finite factors, `true` is correct.
 - `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
+- `Affine::axis_lengths`: "each within `gamma_4` of exact, relatively" is false where the squares underflow or overflow: the scale 1e-170 gives 0, and 1e155 gives inf.
+  `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
 
 ## Functions with no proof that they end
 
@@ -119,3 +121,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   `least_squares` and `triangular_factor`: the law on exact numbers is for one reflection, not for all together.
 - `regularized`: no law on exact numbers for the damped normal equations.
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
+- `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
+  has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
+- `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
+- `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
