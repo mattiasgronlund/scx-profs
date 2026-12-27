@@ -1,0 +1,253 @@
+-- The plane along a path: the wall that the normal faces, and the tangent in the plane.
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some, ThisTarget
+mod Path ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use at_most_itself, at_most_trans, flipped, int_total, total_on
+from Rattle.core.specs.Numbers.F64 use abs as magnitude
+from Rattle.core.specs.Numbers.F64.Methods use binary64, rank
+from Rattle.core.specs.Traits.Cmp use IsAtMost, IsTotalOrder, Ordering
+from Rattle.affine.specs use x_toward
+from Rattle.affine.types use Frame
+use Rattle.datum.crate.needs as needs
+from Rattle.datum.crate.proofs.Along use plane_along_path-returns
+from Rattle.datum.crate.proofs.Holds use Held, framed, given, if_cond, if_next, if_unit, out, refused
+from Rattle.datum.specs use
+    AfterAxis, AlongPath, Answer, EachWall, Faces, HoldsBoth, HoldsTangent, IfOk, NotAbove, PlaneAlongPath, Sides, SomeWall, along_path, cosine, exact, extent,
+    facing, frame_toward, is_above, is_wall_near, near_walls, nearest_wall_from, path_axis, sense_of, spanned, squares, tilt_within, tiny, turns_of, up_of
+from Rattle.datum.specs.Lemmas.Finite use direction_finite, direction_of
+from Rattle.datum.specs.Lemmas.Normal use Small, Times, both_square, factor, fourfold, near, product, scaled_vector, sides, size, small, turned_dot, turned_near
+from Rattle.datum.specs.Lemmas.Size use direction_near
+from Rattle.datum.types use DatumError, Tolerances
+from Rattle.geom.specs use order_of, plain
+from Rattle.vectors.specs use cross, direction, has_direction, length, reversed, unit, zero
+from Rattle.vectors.specs.Contracts use FiniteV, IsNearUnit
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from Prim.Native.Nat use ◌^◌
+from RattleFloats.Ieee use Float, fin, inf, lt, nan
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The nearest wall
+
+by_size : IsTotalOrder λ x y. order_of (magnitude x) (magnitude y)
+by_size = total_on (λ x. plain (magnitude x)) (total_on (rank binary64) int_total)
+
+-- The size of `a` is at most the size of `b`.
+abbrev Under : Float → Float → Type 0
+Under a b = IsAtMost order_of (magnitude a) (magnitude b)
+
+itself : (a : Float) → Under a a
+itself a = at_most_itself by_size a
+
+through : (a b c : Float) → Under a b → Under b c → Under a c
+through a b c h k = at_most_trans by_size a b c h k
+
+abbrev EachOf : (Float → Type 0) → List Float → Type 0
+EachOf P [] = Unit {0}
+EachOf P (c ∷ rest) = P c × EachOf P rest
+
+abbrev SomeOf : (Float → Type 0) → List Float → Type 0
+SomeOf P [] = ⊥
+SomeOf P (c ∷ rest) = P c ⊎ SomeOf P rest
+
+-- `r` is one of the numbers, and no number has a larger size.
+abbrev Largest : Float → List Float → Float → Type 0
+Largest best cs r = Under best r × EachOf (λ c. Under c r) cs × ((r ≡ best) ⊎ SomeOf (λ c. r ≡ c) cs)
+
+abbrev AllLargest : List Float → Type 0
+AllLargest cs = (b : Float) → Largest b cs (nearest_wall_from b cs)
+
+largest_is : (best : Float) (cs : List Float) → Largest best cs (nearest_wall_from best cs)
+largest_is best [] = (itself best, tt, inl refl)
+largest_is best (c ∷ rest) = step (λ b. largest_is b rest) (order_of (magnitude best) (magnitude c)) refl
+  where
+    replaced : AllLargest rest → Under best c → Largest best (c ∷ rest) (nearest_wall_from c rest)
+    replaced go h =
+        let (k, each, which) = go c in
+        (through best c _ h k, (k, each), inr which)
+
+    step : AllLargest rest → (o : Ordering) → order_of (magnitude best) (magnitude c) ≡ o
+        → Largest best (c ∷ rest) (nearest_wall_from (cond (is_above o) best c) rest)
+    step go Ordering.Greater is =
+        let (k, each, which) = go best in
+        let below : Under c best = λ e. absurd (not_both (sym is ∙ by_size.antisymm best c) e) in
+        (k, (through c best _ below k, each), elim which [ | inl same ↦ inl same | inr some ↦ inr (inr some) ])
+      where
+        not_both : {o : Ordering} → Ordering.Greater ≡ Rattle.core.specs.Traits.Cmp.reversed o → o ≡ Ordering.Greater → ⊥
+        not_both h k = grind only (h, k)
+    step go Ordering.Less is = replaced go λ e. absurd (grind only (is, e))
+    step go Ordering.Equal is = replaced go λ e. absurd (grind only (is, e))
+
+each_wall : (P : Float → Type 0) (n : Vec3 Float) (walls : List (Vec3 Float)) → EachOf P (near_walls n walls)
+    → EachWall (λ v. is_wall_near n v ≡ true → P (cosine n v)) walls
+each_wall P n [] _ = tt
+each_wall P n (w ∷ rest) h = by_test (is_wall_near n w) (each_wall P n rest) h
+  where
+    by_test : (b : Bool) → (EachOf P (near_walls n rest) → EachWall (λ v. is_wall_near n v ≡ true → P (cosine n v)) rest)
+        → EachOf P (cond b (cosine n w ∷ near_walls n rest) (near_walls n rest))
+        → (b ≡ true → P (cosine n w)) × EachWall (λ v. is_wall_near n v ≡ true → P (cosine n v)) rest
+    by_test true go (h, k) = (λ _. h, go k)
+    by_test false go k = (λ no. absurd (true≢false (sym no)), go k)
+
+some_wall : (P : Float → Type 0) (n : Vec3 Float) (walls : List (Vec3 Float)) → SomeOf P (near_walls n walls)
+    → SomeWall (λ v. (is_wall_near n v ≡ true) × P (cosine n v)) walls
+some_wall P n [] h = h
+some_wall P n (w ∷ rest) h = by_test (is_wall_near n w) (some_wall P n rest) h
+  where
+    by_test : (b : Bool) → (SomeOf P (near_walls n rest) → SomeWall (λ v. (is_wall_near n v ≡ true) × P (cosine n v)) rest)
+        → SomeOf P (cond b (cosine n w ∷ near_walls n rest) (near_walls n rest))
+        → ((b ≡ true) × P (cosine n w)) ⊎ SomeWall (λ v. (is_wall_near n v ≡ true) × P (cosine n v)) rest
+    by_test true go (inl h) = inl (refl, h)
+    by_test true go (inr h) = inr (go h)
+    by_test false go h = inr (go h)
+
+no_wall : (n : Vec3 Float) (walls : List (Vec3 Float)) → near_walls n walls ≡ [] → EachWall (λ w. is_wall_near n w ≡ false) walls
+no_wall n [] _ = tt
+no_wall n (w ∷ rest) h = by_test (is_wall_near n w) (no_wall n rest) h
+  where
+    by_test : (b : Bool) → (near_walls n rest ≡ [] → EachWall (λ w. is_wall_near n w ≡ false) rest)
+        → cond b (cosine n w ∷ near_walls n rest) (near_walls n rest) ≡ []
+        → (b ≡ false) × EachWall (λ w. is_wall_near n w ≡ false) rest
+    by_test true go is = absurd (grind only is)
+    by_test false go is = (refl, go is)
+
+each_some : {P Q : Vec3 Float → Type 0} (walls : List (Vec3 Float)) → ((w : Vec3 Float) → P w → Q w) → SomeWall P walls → SomeWall Q walls
+each_some [] f h = h
+each_some (w ∷ rest) f (inl h) = inl (f w h)
+each_some (w ∷ rest) f (inr h) = inr (each_some rest f h)
+
+pub faces : (n : Vec3 Float) (walls : List (Vec3 Float)) → Faces n walls (facing n (near_walls n walls))
+faces n walls = by_list (near_walls n walls) refl
+  where
+    by_list : (cs : List Float) → near_walls n walls ≡ cs → Faces n walls (facing n cs)
+    by_list [] is = inl (no_wall n walls is, refl)
+    by_list (c ∷ rest) is =
+        let r = nearest_wall_from c rest in
+        let (first, each, which) = largest_is c rest in
+        let all = each_wall (λ c. Under c r) n walls (subst (EachOf λ c. Under c r) (sym is) (first, each)) in
+        inr (each_some walls (λ w h. ((h.0, subst (λ r. EachWall (λ v. is_wall_near n v ≡ true → Under (cosine n v) r) walls) h.1 all),
+              ap (λ c. cond (lt c zero) (reversed n) n) h.1))
+          (some_wall (λ c. r ≡ c) n walls (subst (SomeOf λ c. r ≡ c) (sym is) which)))
+
+-- ---- The tangent in the plane
+
+-- A limit for the sides of a near unit vector.
+abbrev A : ℚ
+A = 𝟙 + 1 // (2 ^ 40)
+
+-- The normal `z` is the unit vector of `m`, and `m` is square to `t`: the error of the last division comes on top.
+last_unit : (z m t : Vec3 Float) (K L : ℚ) → Times K m z fourfold → IsNearUnit z → IsNearUnit m → IsNearUnit t → 𝟘 ≤ L
+    → abs (exact m t) * L ≤ 13 // (2 ^ 53) * ((𝟙 + 1 // (2 ^ 40)) * (L + (𝟙 + 1 // (2 ^ 40)) * (𝟙 + 1 // (2 ^ 40)))) + tiny * (𝟙 + 1 // (2 ^ 40))
+    → abs (exact z t) * L ≤ 27 // (2 ^ 53) * (L + 𝟙) + 1 // (2 ^ 900)
+last_unit z m t K L times fine_z fine_m fine_t l0 square =
+    let (k0, x, y, z_is) = times in
+    let (tx, ty, tz) = sides t fine_t in
+    let f0 : 𝟘 ≤ fourfold = lin (//_nonneg 1 1) (reify atom) unfold follows in tt in
+    let (_, low) = near m fine_m in
+    let bound = factor K (𝟙 - 1 // (2 ^ 41)) m z times fine_z (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+          (lin low (reify atom) unfold follows in tt) in
+    let most : K ≤ 𝟙 + 1 // (2 ^ 38) = lin (bound & k0) (reify atom) unfold follows in tt in
+    let near_sum = size _ _ (sum K (val z.x, val z.y, val z.z) (val m.x, val m.y, val m.z) (val t.x, val t.y, val t.z)
+          (product _ _ fourfold _ x tx f0) (product _ _ fourfold _ y ty f0) (product _ _ fourfold _ z_is tz f0)) in
+    let split = parted (exact z t) (exact m t) K k0 in
+    let low_part = lin (split & near_sum) (reify atom) unfold follows in tt in
+    whole (abs (exact z t)) (abs (exact m t)) K L k0 l0 (Order.abs_nonneg ℚ_algebra _) most low_part square
+  where
+    sum : (K : ℚ) (z m t : ℚ × ℚ × ℚ) → Small ((z.0 - K * m.0) * t.0) (fourfold * A) → Small ((z.1 - K * m.1) * t.1) (fourfold * A)
+        → Small ((z.2 - K * m.2) * t.2) (fourfold * A)
+        → Small ((z.0 * t.0 + z.1 * t.1 + z.2 * t.2) - K * (m.0 * t.0 + m.1 * t.1 + m.2 * t.2)) (nat 3 * (fourfold * A))
+    sum K z m t (a, b) (c, d) (e, f) =
+        (lin (a & c & e) (reify atom) unfold follows in tt, lin (b & d & f) (reify atom) unfold follows in tt)
+
+    parted : (p q K : ℚ) → 𝟘 ≤ K → abs p ≤ abs (p - K * q) + K * abs q
+    parted p q K k0 =
+        let one = small (p - K * q) (abs (p - K * q)) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) in
+        let other = small q (abs q) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) in
+        size _ _ (lin (one.0 & k0 ✕ other.0) (reify atom) unfold follows in tt, lin (one.1 & k0 ✕ other.1) (reify atom) unfold follows in tt)
+
+    whole : (p q K L : ℚ) → 𝟘 ≤ K → 𝟘 ≤ L → 𝟘 ≤ q → K ≤ 𝟙 + 1 // (2 ^ 38) → p ≤ nat 3 * (fourfold * A) + K * q
+        → q * L ≤ 13 // (2 ^ 53) * (A * (L + A * A)) + tiny * A
+        → p * L ≤ 27 // (2 ^ 53) * (L + 𝟙) + 1 // (2 ^ 900)
+    whole p q K L k0 l0 q0 most h k =
+        let ql : 𝟘 ≤ q * L = lin (q0 ✕ l0) (reify atom) unfold follows in tt in
+        let one : p * L ≤ nat 3 * (fourfold * A) * L + K * (q * L) = lin (h ✕ l0) (reify atom) unfold follows in tt in
+        let two : K * (q * L) ≤ (𝟙 + 1 // (2 ^ 38)) * (q * L) = lin (most ✕ ql) (reify atom) unfold follows in tt in
+        lin (one & two & k & l0) (reify atom) unfold follows in tt
+
+-- ---- The frame
+
+facing_kinds : (n : Vec3 Float) (cs : List Float) → (facing n cs ≡ n) ⊎ (facing n cs ≡ reversed n)
+facing_kinds n [] = inl refl
+facing_kinds n (c ∷ rest) = by_test (lt (nearest_wall_from c rest) zero)
+  where
+    by_test : (b : Bool) → (cond b (reversed n) n ≡ n) ⊎ (cond b (reversed n) n ≡ reversed n)
+    by_test true = inr refl
+    by_test false = inl refl
+
+along_frame : (o : Point3 Float) (tangent : Vec3 Float) (walls : List (Vec3 Float)) (ext : Float) (tol : Tolerances) (up : Vec3 Float)
+    → has_direction tangent ≡ true → IsNearUnit up
+    → Held (AlongPath o tangent walls) (along_path o walls ext tol (record { field-0 = direction tangent }) up)
+along_frame o tangent walls ext tol up some fine_up =
+    let P = AlongPath o tangent walls in
+    let t = direction tangent in
+    let w = cross t up in
+    let n = direction w in
+    let m = facing n (near_walls n walls) in
+    let fine_t = direction_near tangent some in
+    if_cond P (tilt_within (length w) ext tol) _ _ (λ _. refused) λ _. if_unit P w _ λ some_w. if_unit P m _ λ some_m.
+      let fine_n = direction_near w some_w in
+      let finite_n = direction_finite w (direction_of w some_w) in
+      let (k, times_n) = scaled_vector w some_w in
+      let (square, _) = both_square n t up k (direction_of w some_w).0 times_n fine_n in
+      let (fine_m, same) : IsNearUnit m × (abs (exact m t) ≡ abs (exact n t)) =
+        elim (facing_kinds n (near_walls n walls)) [
+          | inl is ↦ (subst IsNearUnit (sym is) fine_n, ap (λ m. abs (exact m t)) is)
+          | inr is ↦ (subst IsNearUnit (sym is) (turned_near n finite_n fine_n), ap (λ m. abs (exact m t)) is ∙ turned_dot n t finite_n)
+        ] in
+      framed P o m t some_m λ K finite times fine.
+        (some, fine_t, refl, (up, fine_up, (m, faces n walls, refl, refl, λ L under.
+          last_unit (unit (direction m)) m t K L times fine fine_m fine_t under.0
+            (subst (λ s. s * L ≤ 13 // (2 ^ 53) * (A * (L + A * A)) + tiny * A) (sym same) (square _ _ L (sides t fine_t) (sides up fine_up) under)))))
+
+-- The unit tangent and the axis of the turns are near unit.
+abbrev NearUnits : Vec3 Float → UnitVec3 × UnitVec3 → Type 0
+NearUnits tangent found =
+    (has_direction tangent ≡ true) × (found.0 ≡ record { field-0 = direction tangent }) × FiniteV found.1.field-0 × IsNearUnit found.1.field-0
+
+axis_near : (o : Point3 Float) (tangent : Vec3 Float) (d : List UnitVec3) (tol : Tolerances) → Held (NearUnits tangent) (path_axis o tangent d tol)
+axis_near o tangent d tol =
+    let P = NearUnits tangent in
+    let v = spanned (turns_of d) in
+    if_cond P _ _ _ (λ _. if_unit P tangent _ λ some. if_cond P _ _ _ (λ _. refused) λ _. if_unit P v _ λ some_v.
+      given (some, refl, direction_finite v (direction_of v some_v), direction_near v some_v)) (λ _. refused)
+
+up_near : (a : Vec3 Float) (s : Float) → FiniteV a → IsNearUnit a → IsNearUnit (up_of a s)
+up_near a s finite fine = by_test (lt s zero)
+  where
+    by_test : (b : Bool) → IsNearUnit (cond b (reversed a) a)
+    by_test true = turned_near a finite fine
+    by_test false = fine
+
+pub path_held : (o : Point3 Float) (tangent : Vec3 Float) (walls : List (Vec3 Float)) (d : List UnitVec3) (tol : Tolerances) (r : Answer Frame)
+    → PlaneAlongPath o tangent walls d tol r → IfOk (AlongPath o tangent walls) r
+path_held o tangent walls d tol r = by_axis (path_axis o tangent d tol) (out _ _ (axis_near o tangent d tol))
+  where
+    by_axis : (a : Answer (UnitVec3 × UnitVec3)) → IfOk (NearUnits tangent) a → AfterAxis o walls d tol r a → IfOk (AlongPath o tangent walls) r
+    by_axis (Err e) _ is = subst (IfOk (AlongPath o tangent walls)) (sym is) tt
+    by_axis (Ok (t, a)) (some, t_is, finite, fine) (angles, _, is) =
+        subst (IfOk (AlongPath o tangent walls)) (sym (is ∙ ap (λ t. along_path o walls (extent (o ∷ []) tol) tol t (up_of a.field-0 (sense_of angles (extent (o ∷ []) tol) tol))) t_is))
+          (out _ _ (along_frame o tangent walls (extent (o ∷ []) tol) tol (up_of a.field-0 (sense_of angles (extent (o ∷ []) tol) tol)) some
+            (up_near a.field-0 (sense_of angles (extent (o ∷ []) tol) tol) finite fine)))
+
+pub plane_along_path-returns-clause-faces {𝓁} : needs.plane_along_path-returns-clause-faces-goal {𝓁}
+plane_along_path-returns-clause-faces it =
+    path_held it.args.origin it.args.tangent it.args.walls.now it.args.directions.now it.args.tol.now it.frame.result (plane_along_path-returns it)
