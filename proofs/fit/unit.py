@@ -43,9 +43,9 @@ UNIT = Unit(
     not_proved=(
         "How near the fitted line and plane are to the best ones when the solver makes its 50 sweeps and no sum above the diagonal is below 1e-12"
         " (`NeverSettled`): the solver then does not sort its values, and `matrix` has no limit for the last sum",
-        "A limit that is relative to the spread for a set that is far from the origin: the parts of `leftover` for the rounding of the centroid"
-        " and of the scatter matrix (`scatter_limit`) are relative to the square of the largest coordinate. They also have an absolute part of"
-        " 2^-900, thus the limits say nothing for a set of a size below about 2^-450",
+        "A limit that is only relative to the spread for a set that is far from the origin: the rounding of the centroid adds n (2^-52 n M)² to"
+        " the limits `leftover` and `fit_error`, for `n` points and the largest coordinate `M`. The limits also have an absolute part of about"
+        " 2^-900, thus they say nothing for a set of a size below about 2^-450",
         "The angle of the direction is a lemma from the contracts (`best_is_near` and `plane_is_near` in `specs/BestFits.antt`), and not a clause:"
         " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. No proof says that an"
         " exact best direction exists",
