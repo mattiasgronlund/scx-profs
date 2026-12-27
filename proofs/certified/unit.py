@@ -25,7 +25,6 @@ UNIT = Unit(
     },
     structs={("lib", "Bounded"): "certified"},
     enums={("lib", "Verdict"): "certified"},
-    consts={("lib", n): "certified" for n in ("UNIT", "UNDERFLOW_ROOT", "SQUARES_ROUND_BY_SHARE")},
     rattle_only={
         ("lib", "Coordinates"): "trait Coordinates: Copy { fn to_array(self) -> [f64; 3]; }",
         ("lib", "<Point3 as Coordinates>"): "impl Coordinates for Point3 { fn to_array(self) -> [f64; 3] { [self.x, self.y, self.z] } }",
