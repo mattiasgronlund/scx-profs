@@ -86,6 +86,7 @@ pub fn cmax(a: Real, b: Real) -> Real
 pub fn round_down(x: Real) -> Real
     ensures { specs.Below x result }
     ensures lost { specs.IsNumber x → specs.LostLow x result }
+    ensures direct { result ≡ specs.grown_down x }
 {
     x - widening(x)
 }
@@ -96,6 +97,7 @@ pub fn round_up(x: Real) -> Real
     ensures { specs.Above x result }
     ensures sign { specs.NotNegative x → specs.NotNegative result }
     ensures lost { specs.IsNumber x → specs.LostHigh x result }
+    ensures direct { result ≡ specs.grown_up x }
 {
     x + widening(x)
 }
@@ -117,6 +119,7 @@ const WIDEN_TINY: Real = 9.0e-293;
 #[inline]
 fn widening(x: Real) -> Real
     ensures { specs.Widens x result }
+    ensures direct { result ≡ specs.direct_widening (specs.size_of x) }
 {
     let a = x.abs();
     if a > ZERO && a < WIDEN_TINY {
@@ -154,6 +157,7 @@ const TWO_52: Real = pow2(52);
 #[inline]
 fn integer_of(p: Real, x: Real, y: Real) -> Real
     ensures { specs.WholeNear p result }
+    ensures nearest { specs.RoundsProduct p x y result }
 {
     let n = (p + TWO_52) - TWO_52;
     if (p - n).abs() == HALF {
@@ -168,6 +172,7 @@ fn integer_of(p: Real, x: Real, y: Real) -> Real
 #[inline(never)]
 fn tie_of(p: Real, n: Real, x: Real, y: Real) -> Real
     ensures { specs.TieOf p n result }
+    ensures turned { specs.Turned p n x y result }
 {
     let (_, e) = two_prod(x, y);
     if e > ZERO {
@@ -184,6 +189,7 @@ fn tie_of(p: Real, n: Real, x: Real, y: Real) -> Real
 fn widening_scaled(a: Real) -> Real
     requires { specs.IsTiny a }
     ensures { specs.Widens a result }
+    ensures direct { result ≡ specs.direct_widening a }
 {
     let x = a * TWO_600;
     let n = integer_of(x * WIDEN_REL_S, x, WIDEN_REL_S);
@@ -194,6 +200,7 @@ fn widening_scaled(a: Real) -> Real
 #[inline]
 fn product(a: Real, b: Real) -> Real
     ensures { specs.Near a b result }
+    ensures exact { specs.IsProduct a b result }
 {
     let (ba, bb) = (a.to_bits(), b.to_bits());
     let (ea, eb) = ((ba >> 52) & 0x7ff, (bb >> 52) & 0x7ff);
@@ -209,6 +216,7 @@ fn product(a: Real, b: Real) -> Real
 fn product_subnormal(a: Real, b: Real) -> Option<Real>
     requires { specs.IsLow a b }
     ensures { elim result [ Some r ↦ specs.Near a b r | None ↦ Unit {0} ] }
+    ensures exact { elim result [ Some r ↦ specs.IsProduct a b r | None ↦ Unit {0} ] }
 {
     let (x, y) = (a.abs() * TWO_300, b.abs() * TWO_300);
     let units = (x * y) * TWO_474;
@@ -262,6 +270,7 @@ impl Ivl {
         ensures { specs.Below a result.lo × specs.Above b result.hi }
         ensures lost { specs.LostLow a result.lo × specs.LostHigh b result.hi }
         ensures nothing { specs.NanEnds a b result }
+        ensures direct { specs.Grown a b result }
     {
         if a.abs() >= WIDEN_TINY && b.abs() >= WIDEN_TINY {
             return Self::new(a - direct_widening(a.abs()), b + direct_widening(b.abs()));
@@ -275,6 +284,7 @@ impl Ivl {
         ensures { specs.Below a result.lo × specs.Above b result.hi }
         ensures lost { specs.LostLow a result.lo × specs.LostHigh b result.hi }
         ensures nothing { specs.NanEnds a b result }
+        ensures direct { specs.Grown a b result }
     {
         if a.is_nan() || b.is_nan() {
             Self::whole()
@@ -308,6 +318,7 @@ impl Ivl {
         ensures { specs.Squares self result }
         ensures sign { specs.Ordered self.lo self.hi → specs.NotNegative result.lo }
         ensures nothing { (specs.Ordered self.lo self.hi → ⊥) → specs.Whole result }
+        ensures ends { (specs.Ordered self.lo self.hi → ⊥) → specs.WholeEnds result }
     {
         if !self.is_finite() {
             return Self::whole();
@@ -322,6 +333,7 @@ impl Ivl {
     pub fn mag(self) -> Real
         ensures { specs.Magnitude self result }
         ensures ends { specs.MagnitudeEnds self result }
+        ensures either { specs.MagnitudeOf self result }
         ensures sign { specs.NotNegative result }
     {
         cmax(self.lo.abs(), self.hi.abs())
@@ -418,6 +430,7 @@ impl Ivl {
     pub fn outward_ulp(lo: Real, hi: Real) -> Self
         ensures { specs.Outward lo hi result }
         ensures near { specs.HoldsBetween lo hi result }
+        ensures steps { specs.OneStep lo hi result }
     {
         if lo.is_finite() && hi.is_finite() && lo <= hi {
             Self::new(-(-lo).next_up(), hi.next_up())
@@ -429,6 +442,8 @@ impl Ivl {
     #[total]
     pub fn add_ulp(self, b: Self) -> Self
         ensures { specs.AddsLaw self b result }
+        ensures steps { specs.AddsSteps self b result }
+        ensures numbers { specs.NumberEnds result }
     {
         if !self.is_finite() || !b.is_finite() {
             Self::whole()
@@ -444,6 +459,8 @@ impl Ivl {
     #[total]
     pub fn sub_ulp(self, b: Self) -> Self
         ensures { specs.SubsLaw self b result }
+        ensures steps { specs.SubsSteps self b result }
+        ensures numbers { specs.NumberEnds result }
     {
         if !self.is_finite() || !b.is_finite() {
             Self::whole()
@@ -459,6 +476,8 @@ impl Ivl {
     #[total]
     pub fn mul_ulp(self, b: Self) -> Self
         ensures { specs.MulsQ self b result }
+        ensures steps { specs.MulsSteps self b result }
+        ensures numbers { specs.NumberEnds result }
     {
         if !self.is_finite() || !b.is_finite() {
             return Self::whole();
@@ -488,6 +507,8 @@ impl Ivl {
     #[total]
     pub fn div_ulp(self, b: Self) -> Self
         ensures { specs.DividesLaw self b result }
+        ensures steps { specs.DividesSteps self b result }
+        ensures numbers { specs.NumberEnds result }
     {
         let excludes_zero = b.lo > ZERO || b.hi < ZERO;
         if !self.is_finite() || !b.is_finite() || !excludes_zero {
@@ -514,6 +535,8 @@ impl Ivl {
     #[total]
     pub fn sqrt_ulp(self) -> Self
         ensures { specs.Roots self result }
+        ensures steps { specs.RootsSteps self result }
+        ensures numbers { specs.NumberEnds result }
     {
         if !self.is_finite() || self.hi < ZERO {
             return Self::whole();
@@ -611,6 +634,7 @@ impl Ivl {
     #[inline]
     pub fn times_point(self, c: Real) -> Self
         ensures { specs.PointTimes self c result }
+        ensures general { specs.GeneralProduct self (specs.point c) result }
     {
         point_times(self, c)
     }
@@ -622,6 +646,7 @@ impl Ivl {
         ensures nothing { specs.NotFinite self.lo → specs.NotFinite self.hi → specs.Whole result }
         ensures far { specs.ProductEnds self b result }
         ensures second { specs.NotFinite b.lo → specs.NotFinite b.hi → specs.Whole result }
+        ensures general { specs.GeneralProduct self b result }
     {
         self.signed_product(b)
             .unwrap_or_else(|| self.four_products(b))
@@ -635,6 +660,7 @@ impl Ivl {
         ensures nothing { specs.NotFinite self.lo → specs.NotFinite self.hi → specs.Whole result }
         ensures far { specs.ProductEnds self b result }
         ensures second { specs.NotFinite b.lo → specs.NotFinite b.hi → specs.Whole result }
+        ensures general { specs.GeneralProduct self b result }
     {
         let p0 = product(self.lo, b.lo);
         let rest = [
@@ -658,6 +684,7 @@ impl Ivl {
     #[inline]
     fn signed_product(self, b: Self) -> Option<Self>
         ensures { elim result [ Some r ↦ specs.MulsQ self b r × specs.IsFinite self.lo × specs.ProductEnds self b r × specs.IsFinite b.lo | None ↦ Unit {0} ] }
+        ensures general { elim result [ Some r ↦ specs.GeneralProduct self b r | None ↦ Unit {0} ] }
     {
         let a = self;
         let finite = a.lo > NEG_INFINITY
@@ -702,6 +729,7 @@ impl Ivl {
 fn point_times(x: Ivl, c: Real) -> Ivl
     ensures { specs.PointTimes x c result }
     ensures far { specs.PointEnds x c result }
+    ensures general { specs.GeneralProduct x (specs.point c) result }
 {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
     if p0.is_nan() || p1.is_nan() {
@@ -808,6 +836,7 @@ const WIDE_REL: Real = 1.0e-15;
 #[total]
 pub fn wide(a: Real, b: Real) -> Ivl
     ensures { specs.WidensEnds a b result }
+    ensures direct { specs.WidensTo a b result }
 {
     if a.is_nan() || b.is_nan() {
         return Ivl::whole();

@@ -24,7 +24,7 @@ UNIT = Unit(
         " use errors::{NumError, NumFailure, Result}; use ranges::is_zero; type Real = MaybeNan<f64>;",
     },
     different={
-        ("lib", "minor_3x3"): ("small_matrix", "two iterators with `next` stand for the two `zip` with a filtered iterator"),
+        ("lib", "minor_3x3"): ("small_matrix", "two iterators with `next` stand for the two `zip` with a filtered iterator: `Zip::next` is total only when `count` of its parts is, and `Filter::count` is partial"),
         ("lib", "inverse_4x4"): ("small_matrix", "it is the same, and it calls `minor_3x3`"),
     },
     complete=("small_matrix",),

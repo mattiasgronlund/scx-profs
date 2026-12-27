@@ -5,6 +5,7 @@ A crate for a module of `crates/scx-algo` or `crates/scx-num` has its unit in it
 `from units import Unit`, and then `UNIT = Unit(..)`. `--part algo` compares all of them.
 """
 import dataclasses
+import functools
 import importlib.util
 import pathlib
 
@@ -15,7 +16,6 @@ PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/
 # Functions of `different` that a Rust file does not call, though it has a call with the same name. The Rust text of these functions
 # is not in this repository. A run with a checkout of SCX does not use this list: there the texts show it.
 NOT_CALLED = {
-    "crates/scx-num/src/interval.rs": ("Rigid2::then",),
     "crates/scx-algo/src/krawczyk.rs": ("<Bounded as Algebra>::scale", "Bounded::scale", "Found::range", "Poly3::dot", "Poly3::scale", "Poly3::cross", "Ser::scale", "VSer::cross", "VSer::dot"),
 }
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
@@ -27,6 +27,13 @@ AT_TEXT = (
 
 LOADED = {}  # The text of each Rust file that a unit has read.
 TREE = {}  # `root` is the checkout with those files.
+EXPANDS = {}  # `expanded` is the function of `compare.py` for the rule 116.
+
+
+@functools.lru_cache
+def reader(folder):
+    """What gives the text of a file that `include!` names."""
+    return lambda name: (folder / name).read_bytes().decode()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,6 +78,7 @@ class Unit:
     unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
+    macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -80,6 +88,8 @@ class Unit:
         if self.generic:
             paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
         text = {k: p.read_bytes().decode() for k, p in paths.items()}
+        for k, names in self.macros.items():
+            text[k] = EXPANDS["expanded"](text[k], tuple(names), reader((scx / self.rust[k]).parent))
         LOADED.update({p: text[k] for k, p in self.rust.items()})
         TREE["root"] = scx
         return dataclasses.replace(self, text=text)
@@ -1716,7 +1726,7 @@ KRAWCZYK = Unit(
         "interval": "crates/scx-num/src/interval.rs",
         "ring": "crates/scx-num/src/ring.rs",
     },
-    rattle={"lib": "proofs/krawczyk/src/lib.rt"},
+    rattle={"lib": "proofs/krawczyk/src/lib.rt", "elimination": "proofs/krawczyk/src/elimination.rt"},
     functions={
         ("lib", "<Ivl as KNumber>::scaled"): "krawczyk",
         ("lib", "<Ivl as KNumber>::hull"): "krawczyk",
@@ -1747,10 +1757,10 @@ KRAWCZYK = Unit(
         ("lib", "newton_in_systems"): "krawczyk",
         ("lib", "newton_back"): "krawczyk",
         ("lib", "smax"): "krawczyk",
-        ("lib", "eliminate4"): "krawczyk",
+        ("elimination", "eliminate4"): "krawczyk",
         ("lib", "back4"): "krawczyk",
         ("lib", "solve4"): "krawczyk",
-        ("lib", "inverse4"): "krawczyk",
+        ("elimination", "inverse4"): "krawczyk",
         ("lib", "<[[f64; 0]; 0] as Invert>::inverse_of_columns"): "krawczyk",
         ("lib", "<[[f64; 1]; 1] as Invert>::inverse_of_columns"): "krawczyk",
         ("lib", "<[[f64; 2]; 2] as Invert>::inverse_of_columns"): "krawczyk",
@@ -1779,7 +1789,11 @@ KRAWCZYK = Unit(
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional;'
         " use core::num::MaybeNan; use errors::{NumError, NumFailure}; use interval::{Ivl, Ring, cmax, round_up};"
         " use taylor::TmN; use vectors::Vec3; ghost { from Rattle.krawczyk.types use Residual };"
-        " ghost { from RattleFloats.Ieee use Float }; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleFloats.Ieee use Float }; ghost { from reals.Dedekind use ℝ }; mod elimination; "
+        " use elimination::{eliminate4, inverse4};"
+        " type Real = MaybeNan<f64>;",
+        "elimination": "use core::iter::{Enumerate, Zip}; use core::num::MaybeNan; use core::slice::{Iter, IterMut}; use errors::{NumError, NumFailure};"
+        " use crate::{OP, back4, smax}; type Real = MaybeNan<f64>;",
     },
     structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
     enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk", ("lib", "Settle"): "krawczyk"},
@@ -1808,9 +1822,45 @@ KRAWCZYK = Unit(
         " fn is_normal(self) -> bool { self.abs() < f64::INFINITY && self.abs() >= 2.2250738585072014e-308 }"
         " fn total_cmp(&self, other: &f64) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        # `eliminate4` and `inverse4` take the `iter_mut`, `skip`, `zip` and `enumerate` of these traits, and not those of
+        # `core`: the contracts of `core::iter::Skip` and `core::iter::Zip` do not say that the items that they drop keep
+        # their values. The effect is the same.
+        ("elimination", "All"): "struct All<'a, T> { rest: &'a mut [T] }",
+        ("elimination", "AllPairs"): "struct AllPairs<'a, 'b, T, U> { rest: &'a mut [T], others: &'b [U] }",
+        ("elimination", "IterMutOf"): "trait IterMutOf<T> { fn iter_mut(&mut self) -> All<'_, T>; }",
+        ("elimination", "<[T; N] as IterMutOf<T>>"): "impl<T, const N: usize> IterMutOf<T> for [T; N]"
+        " { fn iter_mut(&mut self) -> All<'_, T> { All { rest: self } } }",
+        ("elimination", "SkipOf"): "trait SkipOf<'a, T> { fn skip(self, n: usize) -> IterMut<'a, T>; }",
+        ("elimination", "<All<'a, T> as SkipOf<'a, T>>"): "impl<'a, T> SkipOf<'a, T> for All<'a, T>"
+        " { fn skip(self, n: usize) -> IterMut<'a, T> { let All { rest } = self;"
+        " let n = if n < rest.len() { n } else { rest.len() }; let (_, rest) = rest.split_at_mut(n); rest.iter_mut() } }",
+        ("elimination", "ZipOf"): "trait ZipOf<'a, T>"
+        " { fn zip<'b, U>(self, others: &'b [U]) -> AllPairs<'a, 'b, T, U>; }",
+        ("elimination", "<All<'a, T> as ZipOf<'a, T>>"): "impl<'a, T> ZipOf<'a, T> for All<'a, T>"
+        " { fn zip<'b, U>(self, others: &'b [U]) -> AllPairs<'a, 'b, T, U>"
+        " { let All { rest } = self; AllPairs { rest, others } } }",
+        ("elimination", "SkipPairs"): "trait SkipPairs<'a, 'b, T, U>"
+        " { fn skip(self, n: usize) -> Zip<IterMut<'a, T>, Iter<'b, U>>; }",
+        ("elimination", "<AllPairs<'a, 'b, T, U> as SkipPairs<'a, 'b, T, U>>"): "impl<'a, 'b, T, U> SkipPairs<'a, 'b, T, U>"
+        " for AllPairs<'a, 'b, T, U> { fn skip(self, n: usize) -> Zip<IterMut<'a, T>, Iter<'b, U>>"
+        " { let AllPairs { rest, others } = self; let rest = All { rest };"
+        " rest.skip(n).zip(others.get(n..).unwrap_or_default()) } }",
+        ("elimination", "<AllPairs<'a, 'b, T, U> as IntoIterator>"): "impl<'a, 'b, T, U> IntoIterator for AllPairs<'a, 'b, T, U>"
+        " { type Item = (&'a mut T, &'b U); type IntoIter = Zip<IterMut<'a, T>, Iter<'b, U>>;"
+        " fn into_iter(self) -> Zip<IterMut<'a, T>, Iter<'b, U>> { let AllPairs { rest, others } = self;"
+        " let n = if others.len() < rest.len() { others.len() } else { rest.len() };"
+        " let (rest, _) = rest.split_at_mut(n); rest.iter_mut().zip(others) } }",
+        ("elimination", "EnumerateOf"): "trait EnumerateOf<'a, 'b, T, U>"
+        " { fn enumerate(self) -> Enumerate<Zip<IterMut<'a, T>, Iter<'b, U>>>; }",
+        ("elimination", "<AllPairs<'a, 'b, T, U> as EnumerateOf<'a, 'b, T, U>>"): "impl<'a, 'b, T, U> EnumerateOf<'a, 'b, T, U>"
+        " for AllPairs<'a, 'b, T, U> { fn enumerate(self) -> Enumerate<Zip<IterMut<'a, T>, Iter<'b, U>>>"
+        " { self.into_iter().enumerate() } }",
     },
     not_proved=(
         "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
+        "`eliminate4` and `inverse4` with the `skip` and `zip` of `core`: the proof has its own `iter_mut`, `skip`, `zip` and"
+        " `enumerate` for the rows and the entries."
+        " They have the same effect, and the comparison does not see that they are not those of `core`",
     ),
     complete=("krawczyk",),
 )

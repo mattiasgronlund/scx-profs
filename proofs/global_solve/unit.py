@@ -8,6 +8,7 @@ UNIT = Unit(
     rust={"global_solve": "crates/scx-algo/src/global_solve.rs", "math": "crates/scx-num/src/math.rs"},
     rattle={"lib": "proofs/global_solve/src/lib.rt"},
     functions={
+        ("lib", "<SolveError<E> as From<Unfinished<O, E>>>::from"): "global_solve",
             ("lib", "Operation::maximizes"): "global_solve",
             ("lib", "Operation::goal"): "global_solve",
             ("lib", "Operation::is_projected"): "global_solve",
@@ -34,6 +35,21 @@ UNIT = Unit(
             ("lib", "directed"): "global_solve",
         ("lib", "goes_before"): "global_solve",
         ("lib", "combine"): "global_solve",
+        ("lib", "Accumulator::trim_to_best"): "global_solve",
+        ("lib", "Branch::new"): "global_solve",
+        ("lib", "Branch::boxes"): "global_solve",
+        ("lib", "unit_or_z"): "global_solve",
+        ("lib", "projected_intersect"): "global_solve",
+        ("lib", "Accumulator::join_ranges"): "global_solve",
+        ("lib", "Accumulator::add_sorted"): "global_solve",
+        ("lib", "Accumulator::add_sorted_by"): "global_solve",
+        ("lib", "closest_t"): "global_solve",
+        ("lib", "may_contain_two"): "global_solve",
+        ("lib", "rayfire"): "global_solve",
+        ("lib", "split_choice"): "global_solve",
+        ("lib", "may_contain"): "global_solve",
+        ("lib", "search"): "global_solve",
+        ("lib", "solve"): "global_solve",
     },
     imports={
         "global_solve": {
@@ -63,7 +79,7 @@ UNIT = Unit(
         " Real = MaybeNan<f64>; impl Operation {} impl SolveOptions {} impl<O: SolutionObject> Accumulator<O>"
         " {} impl<'a, T, const N: usize> Branch<'a, T, N> {}",
     },
-    structs={("lib", n): "global_solve" for n in ("SolveOptions", "Accumulator", "Branch", "Split")},
+    structs={("lib", n): "global_solve" for n in ("SolveOptions", "Accumulator", "Branch", "Split", "Unfinished")},
     enums={("lib", n): "global_solve" for n in ("Operation", "Goal", "Keep", "Join", "ChildOrder", "Next")},
     consts={
         ("lib", "OP"): "global_solve",
@@ -76,17 +92,11 @@ UNIT = Unit(
             ("the body of may_contain", "the body of is_ready", "the body of split_choice"),
         )
     },
-    unlike={
-        ("lib", "struct Unfinished"): ("global_solve", "it has `Clone` and `PartialEq` only in Rust"),
-        ("lib", "impl for <SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", "Rattle has the bound `O: Drop`"),
-    },
+    impls={("lib", "<SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", ())},
     closures={
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
-        ("lib", "search"): (
-            "invalid = |reason: &'static str| -> SolveError<S::Error>",
-            "stopped = |failure: SolveFailure| -> SolveError<S::Error>",
-        ),
         ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
+        ("lib", "Accumulator::add_sorted_by"): ("position(|held: &Solution<O>| -> bool",),
         ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
     },
     left_out={
@@ -102,34 +112,11 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Accumulator::add_sorted"): ("global_solve", "the closures have types and contracts"),
-        ("lib", "Accumulator::add_sorted_by"): ("global_solve", "the closures have types and contracts"),
-        ("lib", "Accumulator::trim_to_best"): ("global_solve", "the closures have types and contracts"),
-        ("lib", "Accumulator::join_ranges"): ("global_solve", "`while!` has a message, and Rust has `while`"),
-        ("lib", "Branch::new"): ("global_solve", "`trees_left.next()` and `ids_left.next()` stand for the two `zip`"),
-        ("lib", "Branch::boxes"): ("global_solve", "the closure of `map` has types and a contract"),
-        ("lib", "solve"): ("global_solve", "the type parameter for the function has `?Sized` only in Rust"),
-        ("lib", "search"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust, and the closures `invalid`, `stopped`, and those of `any` and `map` have types and contracts"),
-        ("lib", "closest_t"): ("global_solve", "`geom` is a module of an import in Rust and a crate in Rattle, and no rule covers `geom::line::line_closest_point`"),
-        ("lib", "unit_or_z"): ("global_solve", "the closure of `map_or` has no type that a rule can read"),
-        ("lib", "may_contain_two"): ("global_solve", "the closure of `any` has no type that a rule can read"),
-        ("lib", "rayfire"): ("global_solve", "the closure of `and_then` has no type that a rule can read"),
-        ("lib", "split_choice"): ("global_solve", "`match` stands for `and_then`, `map` and `is_some_and`; the functions `middle` and `diagonal_squared` stand for the functions of `Extent3d` and `Node`"),
-        ("lib", "may_contain"): ("global_solve", "it is the same, and it calls `may_contain_two`"),
-        ("lib", "projected_intersect"): ("global_solve", "it is the same, and it calls `unit_or_z`"),
     },
-    signatures=(
-        ("lib", "solve"),
-        ("lib", "search"),
-    ),
     helpers={
         ("lib", "fn boxes_may_contain"): "it is the body that `BranchSolver::may_contain` has in Rust",
         ("lib", "fn all_leaves"): "it is the body that `BranchSolver::is_ready` has in Rust",
         ("lib", "fn split_largest"): "it is the body that `BranchSolver::split_choice` has in Rust",
-        ("lib", "fn diagonal_squared"): "it stands for `Node::diagonal_squared`, which is not public in the crate `split_tree`",
-        ("lib", "fn middle"): "it stands for `Node::middle`, which is not public in the crate `split_tree`",
-        ("lib", "fn <SolveError<E> as From<Unfinished<O, E>>>::from"): "the `impl` is in `unlike`",
-        ("lib", "const TWO"): "a name for `2.0`: only a function of `different` uses it",
     },
     complete=("global_solve",),
     not_proved=(

@@ -6,8 +6,7 @@ of SCX, which is not public. It contains the public `main` up to `d9d18e1004`. I
 - `scx-algo`: `bernstein.rs`, `box_tree.rs`, `cdt.rs` and `polynomial.rs`. The changes are faster code and three repairs.
 - `scx-num`: `expansion.rs`, `predicates.rs` and `fmath`.
 
-All other files of the two crates have the text of `d9d18e1004`. One text is not up to date: `stretch_count` of `geom/chain.rs` calls
-`union_find` there, and `proofs/chain` has the text before that change.
+All other files of the two crates have the text of `d9d18e1004`.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py`.
 `python3 proofs/compare.py` alone needs no other repository.
@@ -37,7 +36,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 | Module | Crate | State |
 |---|---|---|
-| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause; open: the exact numbers of `eliminate4`, `solve4` and `inverse4` |
+| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution; open: a bound for their rounding errors |
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
@@ -48,7 +47,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code |
-| `cdt` | `cdt` | part: the mesh, the location, the insertion, the end of the flips and `cdt/replay` are proved; the constraints, the order and the whole triangulation are in work |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. Open: the empty circles after more than one insertion, the refinement, and the cache of the insertions |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -60,13 +59,9 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/placement_chain/search` | `chain_search` | proved, with a law for the readings of a chain that each implementation must give; an unlimited budget needs a box of at most 2^63 cells |
 | `geom/placement_chain` | `placement_chain` | proved for the rigid motion that is nearest to each placement; not proved: such a motion exists |
-| `geom/datum_system` | `datum_system` | part: the geometry of the seats is in work, and the function `datum_system` has no copy yet |
+| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
-
-**A known fault for a NaN:** the crates `datum`, `geom` and `point_set` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
-a NaN with the sign bit first. So a contract that needs this order can be false for the Rust code when a compared number is a NaN. Where no
-compared number is a NaN, this fault has no effect. A repair is in work.
 
 ## Results that a reader must know
 
@@ -89,14 +84,15 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `datum`: parallel directions often give an `Ok` with an axis that is only rounding noise (`plane_new`, `plane_from_axes`).
 - `pseudo_box`: `project_to_plane` with `Projection::Rotation` uses the wrong plane, `add_rotated_edge_extrema` gives the coefficients of its
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
-- `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel.
+- `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel. A pair across the corner of a voxel is lost, also for a small tolerance.
 - `TmN::recip` can give a coefficient that holds no number; the remainder then has no limit in all cases that were found.
 - `flat_face`: `shadow` leaves out a local coordinate that is a NaN; `flush_gap` with `facing` 0 can refuse an exactly opposite normal, because of rounding;
   `face_onto_plane` near 1.7e308 can give an infinite offset or a turn with a NaN.
 - `bernstein_roots` can miss two roots that are very near to each other, and the answer still says `isolated: true`. The cause is the rounding of the halves.
 - `local_solve1d`: `Root` can be a point where the function is not near 0: `-|2|t|-1|^(1/4)` from the guess 1.0 gives `Root(1.0)`, and the value there is -1.
-  A very large domain can give `Root(-inf)`.
+  A very large domain can give `Root(-inf)`, or a call of the function at a point that is not finite.
 - `global_solve::may_contain` with `AtDistance` adds the tolerance on the wrong side: distance 1 with tolerance 1e-3 refuses a box with the distances 0.9995 and 1.0005.
+  `PerspectiveIntersect` can refuse a true intersection. The directed forms do not use the tolerance. `Rayfire` needs a unit direction.
 - `plane_gap::nearest_of` gives a corner in place of the nearest point when the difference of two heights overflows.
 - `solve_quadratic` gives `[0, 0]` for `[5e-324, -5.94e-8, 1.78e308]`: `2 * c2` overflows.
 - `expansion.rs` says that products of any degree are exact. The exponent has the type `i32`, so this is false after 22 squarings of 2^1000.
@@ -110,6 +106,20 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `local_solve_nd`: `Best` is not always the best point, and `Root` can hold an infinity or a NaN.
 - `sv_decompose` can give a wrong result with `Ok` for a matrix that is not regular. Only tests call it.
 - `Affine::inverse` can give a map that is not finite. A rotation about a very short or very long axis is not about that axis.
+- `best_fit_line` and `best_fit_plane` can give a wrong direction with `Ok` for a small set of points, for example points 1e-7 apart.
+  `eigen_system_jacobi` stops at the absolute limit 1e-12, and the numbers of its matrix have the unit length squared. It can also
+  fail for a symmetric matrix near the identity.
+- `newton_back`: the early return for a round does not test that the iterate is finite. The start `[inf, 0]` can give `Ok(Some([inf, 10.0]))`.
+- `Ivl::meet` gives `None` when the two intervals have a NaN at the same end. Its doc comment says that such an end sets no bound.
+- `TripleProducts` gives a sign and a volume that look valid after a point that is not finite. Its doc comment demands finite points.
+- `simplify` of `polyline` keeps the point that is farthest from the start of a loop. If a distance is a NaN, for example from two infinite
+  coordinates, it can keep another point.
+- `polyline::point_at` can leave its piece when two lengths differ by a factor of approximately 2^53.
+- `Chain::of` accepts pieces whose total length overflows. `Chain::point` then gives the last point for each parameter.
+- `line_line_closest_point` also gives `None` for some directions that are not parallel, because its test depends on the size of a direction.
+- `degree_two` of `endpoint_incidence` can miss an edge in the last 1/1024 of the tolerance.
+- `scale` of `polynomial` gives a wrong number for exponents from 2049. No wrong result of a public function was found.
+- `BoxBasis::new` does not give a unit vector for a vector of approximately 1e-162. `bounding` also gives `None` for an infinite coordinate.
 - `Verdict::Undecided` of the chain search also occurs when no part can be divided. Its doc comment does not say this.
 
 A proof does not say all about the Rust code:

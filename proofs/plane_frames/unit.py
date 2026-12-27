@@ -6,6 +6,7 @@ FUNCTIONS = (
     "rect_of_aspect", "fit_aspect", "rectangle_corner",
     "plane_offset_square_to",
     "centroid_and_mean_radius",
+    "own_direction", "box_extent_along", "axis_along_own_axes",
 )
 
 UNIT = Unit(
@@ -35,13 +36,9 @@ UNIT = Unit(
         ("lib", "rectangle_frame"): ("math", "`hypot` of the crate stands for `fmath::hypot`"),
         ("lib", "rectangle_three_point_dimensions"): ("math", "it is the same, and it calls `rectangle_frame`"),
         ("lib", "rectangle_three_point"): ("math", "it is the same, and it calls `rectangle_frame`"),
-        ("lib", "own_direction"): ("math", "it is the same, and it calls `Affine::inverse`"),
-        ("lib", "box_extent_along"): ("math", "it is the same, and it calls `own_direction`"),
-        ("lib", "axis_along_own_axes"): ("math", "it is the same, and it calls `own_direction`"),
     },
     helpers={
         ("lib", "const MINUS_ONE"): "a name for `- 1.0`: only a function of `different` uses it",
-        ("lib", "const BILLIONTH"): "a name for `1e-09`: only a function of `different` uses it",
     },
     not_proved=(
         "`math`: all items outside the lines 865 to 1285, apart from `rad_to_deg` and `det3`",

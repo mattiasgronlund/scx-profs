@@ -3,7 +3,7 @@ from units import Unit
 
 MAP = (
     "translation", "from_axes", "about", "rotation", "represented", "x_axis", "y_axis", "z_axis", "translation_part",
-    "is_finite", "is_rigid", "apply", "apply_vec",
+    "is_finite", "is_rigid", "apply", "apply_vec", "is_regular", "inverse", "transformed_box", "finite_box",
 )
 FRAME = (
     "new", "from_axes", "origin", "x", "y", "z", "to_world", "dir_to_world", "to_local", "dir_to_local", "to_affine",
@@ -75,7 +75,8 @@ UNIT = Unit(
     impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as core::ops::Mul>"): ("math", ()),
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
     closures={("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",),
-              ("lib", "Affine::reflection"): ("column = |e: Vec3, ni: Real| -> Vec3",)},
+              ("lib", "Affine::reflection"): ("column = |e: Vec3, ni: Real| -> Vec3",),
+              ("lib", "Affine::is_regular"): ("fold(|b: Real, row| -> Real", "q = |c: &[Real; 3]| -> Real")},
     left_out={
         "frame": (
             "<FrameError as fmt::Display>",
@@ -97,22 +98,12 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Affine::is_regular"): ("math", "`src.iter().flatten().fold(..)` is one fold in another here"),
-        ("lib", "Affine::inverse"): ("math", "it is the same, and it calls `Affine::is_regular`"),
         ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
-        ("lib", "Affine::inverse"): ("math", "it is the same, and it calls `Affine::is_regular`"),
-        ("lib", "Affine::transformed_box"): ("math", "the constants `INFINITY`, `NEG_INFINITY` and `MIN_POSITIVE` of the crate stand for those of `f64`"),
-        ("lib", "Affine::finite_box"): ("math", "it is the same, and it calls `Affine::transformed_box`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
-        ("lib", "const ZERO"): "`Affine::is_regular` uses it for `0.0`",
-        ("lib", "const UNITS"): "`Affine::is_regular` uses it for `256.0`",
-        ("lib", "const LEAST_ENTRY"): "`Affine::is_regular` uses it for `1e-100`",
-        ("lib", "const MIN_POSITIVE"): "`Affine::is_regular` uses it for `f64::MIN_POSITIVE`",
         ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
         ("lib", "const EPSILON"): "`Affine::keeps_sizes` uses it for `f64::EPSILON`",
-        ("lib", "const NEG_INFINITY"): "`Affine::transformed_box` uses it for `f64::NEG_INFINITY`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",

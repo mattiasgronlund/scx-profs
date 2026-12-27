@@ -13,10 +13,9 @@ UNIT = Unit(
     },
     functions={
         ("lib", name): "executor"
-        for name in ("Scoped::new", "Scoped::workers")
+        for name in ("<Serial as Executor>::scope", "Scoped::new", "Scoped::workers")
     },
     different={
-        ("lib", "<Serial as Executor>::scope"): ("executor", "its loop is in `Serial::each`, which `Scoped::run` also calls"),
         ("lib", "<Scoped as Executor>::scope"): (
             "executor",
             "its text is in `Scoped::run` and `Scoped::share`, and `Tickets` takes the place of `AtomicUsize`",
@@ -46,7 +45,8 @@ UNIT = Unit(
     },
     structs={("lib", n): "executor" for n in ("Serial", "Scoped")},
     helpers={
-        **{("lib", f"fn {n}"): "`scope` of `Serial` and `Scoped` calls it" for n in ("Serial::each", "Scoped::run", "Scoped::share")},
+        ("lib", "fn Serial::each"): "it is the loop of `Serial::scope` with a contract: `Scoped::run` and `Runner::scope` call it for `Serial.scope`",
+        **{("lib", f"fn {n}"): "`scope` of `Scoped` calls it" for n in ("Scoped::run", "Scoped::share")},
         **{("lib", n): "`map` uses it in place of `OnceLock`" for n in ("trait Gives", "struct Slots", "struct Slot", "struct Held")},
         ("lib", "impl for <F as Gives<T>>"): "`map` uses it in place of `OnceLock`",
         ("lib", "impl for <Held<'a, T, F> as HasKey>"): "`map` uses it in place of `OnceLock`",

@@ -22,6 +22,11 @@ UNIT = Unit(
         ("lib", "Chain::point"): "chain",
         ("lib", "Chain::place"): "chain",
         ("lib", "shared"): "chain",
+        ("lib", "stretch_count"): "chain",
+        ("lib", "tangent_chain_order"): "chain",
+        ("lib", "Fit::rounding"): "chain",
+        ("lib", "Fit::as_close"): "chain",
+        ("lib", "Fit::grow"): "chain",
     },
     imports={
         "chain": {
@@ -29,13 +34,14 @@ UNIT = Unit(
             "Point3": "scx_num::vector3d",
             "UnitVec3": "scx_num::vector3d",
             "Vec3": "scx_num::vector3d",
+            "union_find": "scx_num",
         }
     },
     fixed={
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::cmp::Ordering; use'
-        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use vectors::{"
+        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use union_find; use vectors::{"
         " FloatTests, Point3, UnitVec3, Vec3 }; type Real = MaybeNan<f64>; impl Step {} impl Fit<'_> {} impl"
         " Chain {}"},
     structs={
@@ -59,19 +65,10 @@ UNIT = Unit(
     },
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     different={
-        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`, and `quarter` is a name for the first quotient"),
-        ("lib", "Fit::rounding"): ("chain", "the closure `|n| Real::new(n as f64)` stands for `f64::from` as the argument of `map_or`"),
-        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`"),
-        ("lib", "stretch_count"): ("chain", "the nested function `root` has a `total_if` and no `#[total]`"),
-        ("lib", "tangent_chain_order"): ("chain", "the closure `pick` has the type parameter `F` in place of `impl Fn`, with `Drop + Unconditional`"),
-        ("lib", "Fit::as_close"): ("chain", "it is the same, and it calls `Fit::rounding`"),
-        ("lib", "Fit::grow"): ("chain", "it is the same, and it calls `Fit::rounding`"),
-    },
-    signatures=(
-        ("lib", "tangent_chain_order"),
-    ),
-    helpers={
-        ("lib", "const EPSILON"): "`Fit::rounding` uses it for `f64::EPSILON`",
+        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`: the library of Rattle has no bound for the items of this"
+            " `flat_map`, so the end of `min_by` has no proof"),
+        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`, which has the same cause as in `gap_probe`. The"
+            " loops add with `saturating_add`: Rattle does not know that two times the number of the pieces is less than 2^64"),
     },
     rattle_only={
         # Rust has the inherent `f64::total_cmp`. Only functions of `different` call it.

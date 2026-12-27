@@ -1,0 +1,419 @@
+//! A value and its first two derivatives in one variable, each enclosed over an interval:
+//! `crates/scx-num/src/jet/interval.rs`, with proofs that no true value is lost.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/` says what a jet holds and what each function promises.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+use interval::{Ivl, Ring, round_down, round_up};
+use trig::{Ranged, Trig};
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from reals.Dedekind use ℝ };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Jet2 {
+    pub f: Ivl,
+    pub d1: Ivl,
+    pub d2: Ivl,
+}
+
+impl Jet2 {
+    #[total]
+    pub const fn new(f: Ivl, d1: Ivl, d2: Ivl) -> Self
+        ensures { (result.f ≡ f) × (result.d1 ≡ d1) × (result.d2 ≡ d2) }
+    {
+        Self { f, d1, d2 }
+    }
+
+    #[total]
+    pub fn variable(t: Ivl) -> Self
+        ensures { specs.VariableJet t result }
+    {
+        Self::new(t, Ivl::from(ONE), Ivl::from(ZERO))
+    }
+
+    #[total]
+    pub fn hull(self, o: Self) -> Self
+        ensures { specs.JoinsJets self o result }
+    {
+        Self::new(self.f.hull(o.f), self.d1.hull(o.d1), self.d2.hull(o.d2))
+    }
+
+    #[total]
+    pub fn lift_ivl(f: Ivl) -> Self
+        ensures { specs.ConstantJet f result }
+    {
+        Self::new(f, Ivl::from(ZERO), Ivl::from(ZERO))
+    }
+
+    #[total]
+    pub fn scale(self, k: Real) -> Self
+        ensures { specs.ScaledJet self k result }
+    {
+        let k = Ivl::from(k);
+        Self::new(self.f * k, self.d1 * k, self.d2 * k)
+    }
+
+    #[total]
+    pub fn sqrt(self) -> Self
+        ensures { specs.RootJet self result }
+    {
+        let s = self.f.sqrt();
+        let two_s = Ivl::from(TWO) * s;
+        let d1 = self.d1 / two_s;
+        let d2 = (self.d2 - Ivl::from(TWO) * d1 * d1) / two_s;
+        Self::new(s, d1, d2)
+    }
+}
+
+impl Add for Jet2 {
+    type Output = Self;
+
+    ghost gives = { specs.SumJet };
+
+    #[total]
+    fn add(self, b: Self) -> Self {
+        Self::new(self.f + b.f, self.d1 + b.d1, self.d2 + b.d2)
+    }
+}
+
+impl Sub for Jet2 {
+    type Output = Self;
+
+    ghost gives = { specs.DifferenceJet };
+
+    #[total]
+    fn sub(self, b: Self) -> Self {
+        Self::new(self.f - b.f, self.d1 - b.d1, self.d2 - b.d2)
+    }
+}
+
+impl Mul for Jet2 {
+    type Output = Self;
+
+    ghost gives = { specs.ProductJet };
+
+    #[total]
+    fn mul(self, b: Self) -> Self {
+        let two = Ivl::from(TWO);
+        Self::new(
+            self.f * b.f,
+            self.d1 * b.f + self.f * b.d1,
+            self.d2 * b.f + two * self.d1 * b.d1 + self.f * b.d2,
+        )
+    }
+}
+
+impl Div for Jet2 {
+    type Output = Self;
+
+    ghost gives = { specs.QuotientJet };
+
+    #[total]
+    fn div(self, b: Self) -> Self {
+        let q = self.f / b.f;
+        let d1 = (self.d1 - q * b.d1) / b.f;
+        let d2 = (self.d2 - Ivl::from(TWO) * d1 * b.d1 - q * b.d2) / b.f;
+        Self::new(q, d1, d2)
+    }
+}
+
+impl Neg for Jet2 {
+    type Output = Self;
+
+    ghost gives = { specs.NegativeJet };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self::new(-self.f, -self.d1, -self.d2)
+    }
+}
+
+impl<level l> Ring<l> for Jet2
+where l >= 1,
+{
+    ghost Place = { specs.AnyPlace };
+    ghost holds = { specs.HoldsValue };
+    ghost adds = { specs.adds_at };
+    ghost subs = { specs.subs_at };
+    ghost muls = { specs.muls_at };
+    ghost Divided = { specs.AnyDivision };
+    ghost divs = { specs.divs_at };
+    ghost ranges = { specs.NoEnds };
+    ghost joins = { specs.StaysJet };
+
+    #[total]
+    fn lift(d: Real) -> Self {
+        Self::new(Ivl::from(d), Ivl::from(ZERO), Ivl::from(ZERO))
+    }
+
+    #[total]
+    fn range_ends(self) -> Option<(Real, Real)> {
+        None
+    }
+
+    #[total]
+    fn join_padded(self, _other: Self, _pad: Real) -> Self {
+        self
+    }
+
+    #[total]
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        (self / d, other / d)
+    }
+}
+
+impl<level l> Ranged<l> for Jet2
+where l >= 1,
+{
+    ghost has_ends = { specs.HasValueEnds };
+    ghost clips = { specs.ClipsJet };
+    ghost joined = { specs.JoinsJets };
+    ghost anything = { specs.WholeJet };
+    ghost gaps = { specs.GapJet };
+    ghost squares = { specs.SquareJet };
+    ghost is_ivl = { specs.MayBeConstant };
+    ghost sound = { specs.SoundValue };
+    ghost ends_law = { specs.jet_ends_at };
+    ghost clips_law = { specs.jet_clips_at };
+    ghost joins_law = { specs.jet_joins_at };
+    ghost undefined_law = { specs.jet_undefined_at };
+    ghost gaps_law = { specs.jet_gaps_at };
+    ghost squares_law = { specs.jet_squares_at };
+    ghost from_law = { specs.jet_from_at };
+
+    #[total]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        let _ = x;
+        None
+    }
+
+    #[total]
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self::lift_ivl(x))
+    }
+
+    #[total]
+    fn ends(self) -> (Real, Real) {
+        self.f.ends()
+    }
+
+    #[total]
+    fn clip(self, lo: Real, hi: Real) -> Self {
+        Self::new(self.f.clip(lo, hi), self.d1, self.d2)
+    }
+
+    #[total]
+    fn join(self, other: Self) -> Self {
+        self.hull(other)
+    }
+
+    #[total]
+    fn undefined() -> Self {
+        Self::new(Ivl::whole(), Ivl::whole(), Ivl::whole())
+    }
+
+    #[total]
+    fn gap(_right: Self, _left: Self, high: Real, low: Real) -> Self {
+        Self::lift_ivl(Ivl::from(high) - Ivl::from(low))
+    }
+
+    #[total]
+    fn sqr(self) -> Self {
+        let two = Ivl::from(TWO);
+        Self::new(
+            self.f.sqr(),
+            two * self.f * self.d1,
+            two * (self.d1.sqr() + self.f * self.d2),
+        )
+    }
+}
+
+/// The bodies of `impl Trig for Jet2`. The contract of `Trig` speaks of one real number, so it can say only what the value
+/// holds. These functions also say what the two derivatives hold.
+impl Jet2 {
+    #[total]
+    fn sin_cos_jets<level l>(self) -> (Self, Self)
+    where l >= 1, logic l,
+        ensures { specs.SinesJets self result }
+    {
+        let (s, c) = self.f.sin_cos();
+        let d1s = self.d1.sqr();
+        let sin = Self::new(s, c * self.d1, c * self.d2 - s * d1s);
+        let cos = Self::new(c, -(s * self.d1), -(s * self.d2) - c * d1s);
+        (sin, cos)
+    }
+
+    #[total]
+    fn sinh_cosh_jets<level l>(self) -> (Self, Self)
+    where l >= 1, logic l,
+        ensures { specs.HyperbolicJets self result }
+    {
+        let (s, c) = self.f.sinh_cosh();
+        let d1s = self.d1.sqr();
+        let sinh = Self::new(s, c * self.d1, c * self.d2 + s * d1s);
+        let cosh = Self::new(c, s * self.d1, s * self.d2 + c * d1s);
+        (sinh, cosh)
+    }
+
+    #[total]
+    fn atan2_jet<level l>(y: Self, x: Self) -> Self
+    where l >= 1, logic l,
+        ensures { specs.AngleJet y x result }
+    {
+        let f = <Ivl as Trig>::atan2(y.f, x.f);
+        let r2 = x.f.sqr() + y.f.sqr();
+        let cross = x.f * y.d1 - y.f * x.d1;
+        let d1 = cross / r2;
+        let cross1 = x.f * y.d2 - y.f * x.d2;
+        let d2 = (cross1 - d1 * Ivl::from(TWO) * (x.f * x.d1 + y.f * y.d1)) / r2;
+        Self::new(f, d1, d2)
+    }
+}
+
+impl<level l> Trig<l> for Jet2
+where l >= 1,
+{
+    ghost divided = { λ _ _ _ _ _. tt };
+    ghost sine_limits = { specs.SineJetLimits };
+    ghost cosh_limits = { specs.CoshJetLimits };
+    ghost turn_limits = { specs.TurnJetLimits };
+
+    #[total]
+    fn sin_cos(self) -> (Self, Self) {
+        let (s, c) = self.f.sin_cos();
+        let d1s = self.d1.sqr();
+        let sin = Self::new(s, c * self.d1, c * self.d2 - s * d1s);
+        let cos = Self::new(c, -(s * self.d1), -(s * self.d2) - c * d1s);
+        (sin, cos)
+    }
+
+    #[total]
+    fn sinh_cosh(self) -> (Self, Self) {
+        let (s, c) = self.f.sinh_cosh();
+        let d1s = self.d1.sqr();
+        let sinh = Self::new(s, c * self.d1, c * self.d2 + s * d1s);
+        let cosh = Self::new(c, s * self.d1, s * self.d2 + c * d1s);
+        (sinh, cosh)
+    }
+
+    #[total]
+    fn sqrt(self) -> Self {
+        Self::sqrt(self)
+    }
+
+    #[total]
+    fn atan2(y: Self, x: Self) -> Self {
+        let f = <Ivl as Trig>::atan2(y.f, x.f);
+        let r2 = x.f.sqr() + y.f.sqr();
+        let cross = x.f * y.d1 - y.f * x.d1;
+        let d1 = cross / r2;
+        let cross1 = x.f * y.d2 - y.f * x.d2;
+        let d2 = (cross1 - d1 * Ivl::from(TWO) * (x.f * x.d1 + y.f * y.d1)) / r2;
+        Self::new(f, d1, d2)
+    }
+}
+
+// ---- The bounds of `|g|` over a piece
+
+const EIGHT: Real = 8.0;
+const FOUR: Real = 4.0;
+
+#[total]
+pub fn square(x: Ivl) -> Ivl
+    ensures { specs.SquareOf x result }
+{
+    let (m, g) = (x.mig(), x.mag());
+    Ivl::new(round_down(m * m).max(ZERO), round_up(g * g))
+}
+
+#[total]
+pub fn norm<const D: usize>(v: [Ivl; D]) -> Ivl
+    ensures { specs.NormOf v result }
+{
+    v.into_iter()
+        .map(square)
+        .reduce(|a, b| a + b)
+        .unwrap_or_else(|| Ivl::from(ZERO))
+        .sqrt()
+}
+
+#[total]
+pub fn chord<level l>(ends: (Ivl, Ivl), d2: Real, over: Ivl, h: Real) -> Real
+where l >= 1, logic l,
+    ensures { specs.ChordBound ends d2 over h result }
+{
+    let ends = ends.0.mag().max(ends.1.mag());
+    let bound = round_up(ends + round_up(round_up(h * h) * d2 / EIGHT));
+    let direct = over.mag();
+    let b = bound.min(direct);
+    if b.is_nan() { INFINITY } else { b }
+}
+
+#[total]
+pub fn vector_bound<level l, const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: Real) -> Real
+where l >= 1, logic l,
+    ensures { specs.VectorBound d ends h result }
+{
+    vector_bound_kinked(d, ends, h, ZERO)
+}
+
+#[total]
+pub fn vector_bound_kinked<level l, const D: usize>(
+    d: [Jet2; D],
+    ends: (Ivl, Ivl),
+    h: Real,
+    kink: Real,
+) -> Real
+where l >= 1, logic l,
+    ensures { specs.KinkedBound d ends h kink result }
+{
+    let natural = norm(d.map(|j| j.f));
+    let end = ends.0.mag().max(ends.1.mag());
+    let padded = if kink > ZERO {
+        let e = Ivl::from(round_up(end + round_up(h * kink / FOUR)));
+        (e, e)
+    } else {
+        ends
+    };
+    let by_d = chord(padded, norm(d.map(|j| j.d2)).mag(), natural, h);
+    let q = d
+        .into_iter()
+        .map(|j| j * j)
+        .reduce(|a, b| a + b)
+        .unwrap_or_else(|| Jet2::lift(ZERO));
+    let qb = round_up(round_up(end * end) + round_up(round_up(h * h) * q.d2.mag() / EIGHT));
+    let qb = if kink > ZERO {
+        round_up(qb + round_up(round_up(h * natural.mag()) * kink / TWO))
+    } else {
+        qb
+    };
+    let by_q = round_up(qb.sqrt());
+    if by_q.is_nan() { by_d } else { by_d.min(by_q) }
+}
+
+#[total]
+pub fn vector_bound_lipschitz<level l, const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: Real) -> Real
+where l >= 1, logic l,
+    ensures { specs.LipschitzBound d ends h result }
+{
+    let end = ends.0.mag().max(ends.1.mag());
+    let w = norm(d.map(|j| Ivl::new(ZERO, round_up(j.d1.hi - j.d1.lo)))).mag();
+    let by_slope = round_up(end + round_up(round_up(h * w) / FOUR));
+    let b = by_slope.min(norm(d.map(|j| j.f)).mag());
+    if b.is_nan() { INFINITY } else { b }
+}
