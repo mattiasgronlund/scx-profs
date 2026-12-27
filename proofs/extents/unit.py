@@ -57,6 +57,7 @@ UNIT = Unit(
         ("lib", "Extent2d::from_intervals"): "extent2d",
         ("lib", "Extent2d::min"): "extent2d",
         ("lib", "Extent2d::max"): "extent2d",
+        ("lib", "Extent2d::mid"): "extent2d",
         ("lib", "Extent2d::x_min"): "extent2d",
         ("lib", "Extent2d::x_max"): "extent2d",
         ("lib", "Extent2d::y_min"): "extent2d",
@@ -113,6 +114,12 @@ UNIT = Unit(
     consts={("lib", "Hull3d::EMPTY"): "extent3d", ("lib", "Hull2d::EMPTY"): "extent2d"},
     impls={
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
+    },
+    # `vectors` does not have `Point2::midpoint` of `vector2d.rs`.
+    rattle_only={
+        ("lib", "Midpoint"): "trait Midpoint: Copy { fn midpoint(self, q: Self) -> Self; }",
+        ("lib", "<Point2 as Midpoint>"): "impl Midpoint for Point2"
+        " { fn midpoint(self, q: Self) -> Self { Self::new((self.x + q.x) * 0.5, (self.y + q.y) * 0.5) } }",
     },
     left_out={
         "extent3d": (
@@ -178,7 +185,6 @@ UNIT = Unit(
             "fn Extent2d::is_point_on_boundary",
             "fn Extent2d::max_boundary_dist",
             "fn Extent2d::max_dimension",
-            "fn Extent2d::mid",
             "fn Extent2d::overlaps",
             "fn Extent2d::point_boundaries",
             "fn Extent2d::point_map_to_domain",
