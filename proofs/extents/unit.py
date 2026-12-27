@@ -44,6 +44,33 @@ UNIT = Unit(
         ("lib", "Extent3d::contains_point"): "extent3d",
         ("lib", "Extent3d::is_point_on_boundary"): "extent3d",
         ("lib", "Extent3d::intersect_line"): "extent3d",
+        ("lib", "Extent3d::can_meet_ray"): "extent3d",
+        ("lib", "Extent3d::contains_line_seg"): "extent3d",
+        ("lib", "Extent3d::intersect"): "extent3d",
+        ("lib", "Extent3d::is_contained_by"): "extent3d",
+        ("lib", "Extent3d::is_point_sized"): "extent3d",
+        ("lib", "Extent3d::max_dimension"): "extent3d",
+        ("lib", "Extent3d::max_distance"): "extent3d",
+        ("lib", "Extent3d::max_distance_to_point"): "extent3d",
+        ("lib", "Extent3d::max_length"): "extent3d",
+        ("lib", "Extent3d::meets_ray"): "extent3d",
+        ("lib", "Extent3d::min_distance"): "extent3d",
+        ("lib", "Extent3d::planes"): "extent3d",
+        ("lib", "Extent3d::ray_entry"): "extent3d",
+        ("lib", "Extent3d::separation_lower"): "extent3d",
+        ("lib", "Extent3d::shrunk"): "extent3d",
+        ("lib", "Extent3d::size"): "extent3d",
+        ("lib", "Extent3d::with_x_interval"): "extent3d",
+        ("lib", "Extent3d::with_y_interval"): "extent3d",
+        ("lib", "Extent3d::with_z_interval"): "extent3d",
+        ("lib", "Extent3d::x_max"): "extent3d",
+        ("lib", "Extent3d::x_min"): "extent3d",
+        ("lib", "Extent3d::y_max"): "extent3d",
+        ("lib", "Extent3d::y_min"): "extent3d",
+        ("lib", "Extent3d::z_max"): "extent3d",
+        ("lib", "Extent3d::z_min"): "extent3d",
+        ("lib", "Extent3d::min_distance_to_point"): "extent3d",
+        ("lib", "LineHit::count"): "extent3d",
         ("lib", "Hull2d::add"): "extent2d",
         ("lib", "Hull2d::add_extent"): "extent2d",
         ("lib", "Hull2d::union"): "extent2d",
@@ -71,6 +98,7 @@ UNIT = Unit(
             **{n: "crate::extent1d" for n in ("Extent1d", "Hull1d")},
             **{n: "crate::math" for n in ("BIG_DOUBLE", "EFF_ZERO", "EFF_ZERO_SQ", "Point3", "Vec3")},
             **{n: "crate::vector3d" for n in ("Axis", "sqrt")},
+            "Ivl": "crate::interval",
         },
         "extent2d": {
             **{n: "crate::extent1d" for n in ("Extent1d", "Hull1d")},
@@ -79,7 +107,6 @@ UNIT = Unit(
     },
     known={
         "extent3d": {
-            "Ivl": "crate::interval",
             "PI": "crate::math",
             "UnitVec3": "crate::vector3d",
             "asin": "crate::vector3d",
@@ -98,8 +125,9 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, Result}; use ranges::{Extent1d, FloatTests, Hull1d};"
-        " use vectors::{Axis, Point2, Point3, Vec3, sqrt};"
+        " use vectors::{Axis, Point2, Point3, Vec3, sqrt}; use interval::{Ivl, norm3_upper};"
         " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; const HALF: Real = 0.5;"
+        " const INFINITY: Real = MaybeNan::new(f64::INFINITY);"
         " impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
     },
     structs={
@@ -115,42 +143,19 @@ UNIT = Unit(
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
     },
     # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
-    rattle_only={("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }"},
+    rattle_only={
+        ("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }",
+        ("lib", "Neighbour"): "trait Neighbour: Copy { fn next_down(self) -> Self; }",
+        ("lib", "<f64 as Neighbour>"): "impl Neighbour for f64"
+        " { fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
+    },
     left_out={
         "extent3d": (
-            "fn Extent3d::can_meet_ray",
             "fn Extent3d::cone_bound_to",
-            "fn Extent3d::contains_line_seg",
             "fn Extent3d::distance_to_plane",
             "fn Extent3d::edges",
             "fn Extent3d::expanded_relative",
-            "fn Extent3d::intersect",
-            "fn Extent3d::is_contained_by",
-            "fn Extent3d::is_point_sized",
-            "fn Extent3d::max_dimension",
-            "fn Extent3d::max_distance",
-            "fn Extent3d::max_distance_to_point",
-            "fn Extent3d::max_length",
-            "fn Extent3d::meets_ray",
-            "fn Extent3d::min_distance",
-            "fn Extent3d::min_distance_to_point",
-            "fn Extent3d::planes",
-            "fn Extent3d::radius_upper",
-            "fn Extent3d::ray_entry",
-            "fn Extent3d::separation_lower",
-            "fn Extent3d::shrunk",
-            "fn Extent3d::size",
             "fn Extent3d::span_along",
-            "fn Extent3d::with_x_interval",
-            "fn Extent3d::with_y_interval",
-            "fn Extent3d::with_z_interval",
-            "fn Extent3d::x_max",
-            "fn Extent3d::x_min",
-            "fn Extent3d::y_max",
-            "fn Extent3d::y_min",
-            "fn Extent3d::z_max",
-            "fn Extent3d::z_min",
-            "fn LineHit::count",
         ),
         "extent2d": (
             "<Extent2d as From<Extent3d>>",
@@ -210,14 +215,28 @@ UNIT = Unit(
     different={
         ("lib", n): ("extent3d", "it was written before `proofs/vectors` had `Index`: it has a `match` on the axis, and Rust has `[axis]`")
         for n in ("Extent3d::min_at", "Extent3d::max_at")
+    }
+    | {
+        ("lib", "Extent3d::radius_upper"): (
+            "extent3d",
+            "the text is the same. Its closure states the result type `Real`, which Rust infers, and `Ivl::from` stands in it",
+        ),
     },
     closures={
+        ("lib", "Extent3d::min_distance_to_point"): ("out = |lo: Real, hi: Real, x: Real| -> Real",),
+        ("lib", "Extent3d::separation_lower"): ("gap = |x: Real, lo: Real, hi: Real| -> Real",),
+        ("lib", "Extent3d::max_distance_to_point"): ("far = |lo: Real, hi: Real, x: Real| -> Real",),
         ("lib", "Extent3d::intersect_line"): ("all(|c| -> bool",),
         ("lib", "Extent3d::spanning"): ("sorted = |a: Real, b: Real| -> (Real, Real)",),
         ("lib", "Extent3d::min_distance_squared"): ("gap = |lo: Real, hi: Real, other_lo: Real, other_hi: Real| -> Real",),
         ("lib", "Extent3d::is_point_on_boundary"): ("axis = |pc: Real, lo: Real, hi: Real, on: &mut bool| -> Real",),
     },
-    partial=(("lib", "Extent3d::hull"), ("lib", "<Hull3d as FromIterator<Point3>>::from_iter")),
+    # `min_distance_to_point` ends (`total_if { ⊤ }`), but it can panic in `clamp`, as in Rust, so it is not `#[total]`.
+    partial=(
+        ("lib", "Extent3d::hull"),
+        ("lib", "<Hull3d as FromIterator<Point3>>::from_iter"),
+        ("lib", "Extent3d::min_distance_to_point"),
+    ),
     complete=("extent3d", "extent2d"),
     not_proved=(
         "`Extent3d::sphere_bound`: that the sphere holds the box is false by the rounding; `specs/Spheres.antt` has the true form, with a larger radius and for a radius that does not overflow",

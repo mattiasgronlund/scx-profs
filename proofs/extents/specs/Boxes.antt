@@ -1,0 +1,110 @@
+-- The formulas of the other functions of `extent3d.rs`, in the order of the code.
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float, eq, finite, is_nan, le, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Formulas use all_three, apart3, box3, finite3, infinity, point3, x_side, y_side, z_side
+from Rattle.extents.types use Extent3d, LineHit
+from Rattle.ranges.specs.Formulas use clamped, one, zero
+use Rattle.ranges.specs.Formulas as line
+from Rattle.vectors.specs.Formulas use gap, is_finite, length
+from Rattle.vectors.types use Point3, Vec3
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub places : LineHit → ℕ
+places LineHit.Miss = 0
+places (LineHit.Touch _) = 1
+places (LineHit.Through _ _) = 2
+
+abbrev pub vector3 : Float → Float → Float → Vec3 Float
+vector3 a b c = record { x = a; y = b; z = c }
+
+abbrev pub vector_length : Vec3 Float → Float
+vector_length = length
+
+abbrev pub longest : Extent3d → Float
+longest e = greatest (greatest (line.length (x_side e)) (line.length (y_side e))) (line.length (z_side e))
+
+abbrev pub largest3 : Extent3d → Float
+largest3 e =
+    greatest (greatest (greatest (abs e.max.x) (abs e.min.x)) (greatest (abs e.max.y) (abs e.min.y)))
+        (greatest (abs e.max.z) (abs e.min.z))
+
+abbrev pub shared3 : Extent3d → Extent3d → Option Extent3d
+shared3 a b = cond (apart3 a b zero) None (Some (record {
+    min = point3 (greatest a.min.x b.min.x) (greatest a.min.y b.min.y) (greatest a.min.z b.min.z);
+    max = point3 (least a.max.x b.max.x) (least a.max.y b.max.y) (least a.max.z b.max.z);
+  }))
+
+abbrev pub shrunk3 : Extent3d → Float → Option Extent3d
+shrunk3 e d =
+    all_three box3 (line.widened (x_side e) (neg d)) (line.widened (y_side e) (neg d)) (line.widened (z_side e) (neg d))
+
+-- The way from `x` to the end of the interval that is farther, and to the nearest point of the interval.
+abbrev pub farther : (lo hi x : Float) → Float
+farther lo hi x = cond (le (abs (hi - x)) (abs (x - lo))) (x - lo) (hi - x)
+
+abbrev pub beyond : (lo hi x : Float) → Float
+beyond lo hi x = x - clamped x lo hi
+
+abbrev pub farthest : Extent3d → Point3 Float → Vec3 Float
+farthest e p = vector3 (farther e.min.x e.max.x p.x) (farther e.min.y e.max.y p.y) (farther e.min.z e.max.z p.z)
+
+abbrev pub outside : Extent3d → Point3 Float → Vec3 Float
+outside e p = vector3 (beyond e.min.x e.max.x p.x) (beyond e.min.y e.max.y p.y) (beyond e.min.z e.max.z p.z)
+
+abbrev pub planes : Extent3d → List (Point3 Float) × List (Vec3 Float)
+planes e =
+    ( e.min ∷ e.min ∷ e.min ∷ e.max ∷ e.max ∷ e.max ∷ []
+    , vector3 one zero zero ∷ vector3 zero one zero ∷ vector3 zero zero one
+      ∷ vector3 (neg one) zero zero ∷ vector3 zero (neg one) zero ∷ vector3 zero zero (neg one) ∷ [] )
+
+-- A NaN is not outside, as in `contains3`.
+abbrev pub inside3 : Extent3d → Extent3d → Float → Bool
+inside3 a b tol =
+    not (lt a.min.x (b.min.x - tol) || lt a.min.y (b.min.y - tol) || lt a.min.z (b.min.z - tol)
+        || lt (b.max.x + tol) a.max.x || lt (b.max.y + tol) a.max.y || lt (b.max.z + tol) a.max.z)
+
+abbrev pub small3 : Extent3d → Float → Bool
+small3 e tol =
+    not (lt tol (abs (e.max.x - e.min.x)) || lt tol (abs (e.max.y - e.min.y)) || lt tol (abs (e.max.z - e.min.z)))
+
+-- ---- `ray_entry`
+
+-- Origin, direction and the two bounds on one axis.
+abbrev pub Slab : Type 0
+Slab = Float × Float × Float × Float
+
+unfoldable pub clip : (size lo hi : Float) → List Slab → Option Float
+clip size lo hi [] = Some (cond (finite (lo * size)) (lo * size) zero)
+clip size lo hi ((o, d, a, b) ∷ rest) =
+    cond (eq d zero) (cond (le a o && le o b) (clip size lo hi rest) None)
+      (cond (is_nan ((a - o) / d) || is_nan ((b - o) / d)) (Some zero)
+        (cond (lt (least hi (greatest ((a - o) / d) ((b - o) / d))) (greatest lo (least ((a - o) / d) ((b - o) / d)))) None
+          (clip size (greatest lo (least ((a - o) / d) ((b - o) / d))) (least hi (greatest ((a - o) / d) ((b - o) / d))) rest)))
+
+abbrev pub padding : Extent3d → Float → Float
+padding e tol =
+    greatest (greatest (length (gap e.max e.min) * lit 0x3eb0c6f7a0b5ed8d)
+      (cond (finite tol && lt zero tol) (tol * lit 0x4024000000000000) zero)) (lit 0x3f1a36e2eb1c432d)
+
+abbrev pub widened3 : Extent3d → Float → Vec3 Float × Vec3 Float
+widened3 e pad =
+    ( vector3 (e.min.x - pad) (e.min.y - pad) (e.min.z - pad)
+    , vector3 (e.max.x + pad) (e.max.y + pad) (e.max.z + pad) )
+
+abbrev pub entry : Extent3d → Point3 Float → Vec3 Float → Float → Option Float
+entry e p v tol =
+    let pad = padding e tol in
+    let (lo, hi) = widened3 e pad in
+    cond (not (finite3 p && is_finite v)) (Some zero)
+      (cond (not (finite pad)) (Some zero)
+        (cond (not (is_finite lo && is_finite hi)) (Some zero)
+          (clip (length v) zero infinity
+            ((p.x, v.x, lo.x, hi.x) ∷ (p.y, v.y, lo.y, hi.y) ∷ (p.z, v.z, lo.z, hi.z) ∷ []))))
+
+-- On each axis the ends are in order. `clamp` panics on an axis where they are not.
+abbrev pub ordered3 : Extent3d → Bool
+ordered3 e = le e.min.x e.max.x && le e.min.y e.max.y && le e.min.z e.max.z
