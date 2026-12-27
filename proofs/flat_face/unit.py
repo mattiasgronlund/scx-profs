@@ -30,7 +30,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use affine::Frame; use datum::sketch_plane;'
         " use extents::{Extent2d, Hull2d}; use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec2, Vec3};"
-        " type Real = MaybeNan<f64>;",
+        " type Real = MaybeNan<f64>; impl FlatOutline {}",
     },
     underived={("lib", n): ("PartialEq",) for n in ("Rim", "FlatOutline", "FlushTarget", "FaceOntoPlane")},
     closures={
