@@ -4,7 +4,7 @@ from Rattle.affine.specs.Contracts use FiniteA, FrameOf, GoodFrame
 from Rattle.affine.specs.Formulas use x_toward
 from Rattle.affine.types use Affine, Frame
 from Rattle.align_321.specs.Formulas use
-    max_of, motion, on_plane, point_fine, points_fine, rms_of, signed_gap, source_error, spread_of, tolerance_fine, vector_fine, x_of, z_of
+    max_of, motion, on_plane, point_fine, points_fine, rms_of, signed_gap, source_error, spread_of, squares_from, tolerance_fine, vector_fine, x_of, z_of
 from Rattle.align_321.types use Align321Error, Aligned, Primary, PrimaryFit, Secondary
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs
 from Rattle.errors.types use ErrorKind, NumError
@@ -13,8 +13,8 @@ from Rattle.fit.types use PlaneFit, PointSetType
 from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit, has_unit, unit, zero
 from Rattle.vectors.specs.Promises use UnitWithin
 from Rattle.vectors.types use Point3, Vec3
-from RattleFloats.Ieee use Float, finite, is_nan, le
-from RattleFloats.Value use IsFinite, val
+from RattleFloats.Ieee use Float, binary64, finite, is_nan, le
+from RattleFloats.Value use IsFinite, largest, val
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from native.List use length
 use reals.Rational.Rat as Q
@@ -96,11 +96,11 @@ Attained f m (p ∷ rest) = (m ≡ f p) ⊎ Attained f m rest
 abbrev pub IsNumber : Float → Type 0
 IsNumber x = is_nan x ≡ false
 
--- For at most 2^32 points: the spread and the exact sum of the three float numbers on the diagonal of the scatter matrix differ
+-- For at most 2^39 points: the spread and the exact sum of the three float numbers on the diagonal of the scatter matrix differ
 -- by at most `3 (n + 2) / 2^52` of the spread, and 2^-900. The two are not always equal: the additions have a different order.
 -- The trace can thus be larger than the spread, and it can be above the largest float when the spread is finite.
 abbrev pub IsNearTrace : List (Point3 Float) → Point3 Float → Type 0
-IsNearTrace points c = length points ≤ 2 ^ 32 →
+IsNearTrace points c = length points ≤ 2 ^ 39 →
     let s = val (spread_of c points) in
     let t = sums_from c no_sums points in
     Q.abs (s Q.- (val t.xx Q.+ val t.yy Q.+ val t.zz)) Q.≤ (Q.nat (length points) Q.+ Q.nat 2) Q.* (3 // (2 ^ 52)) Q.* s Q.+ 1 // (2 ^ 900)
@@ -113,9 +113,21 @@ IsUnderSpread s x = val x Q.* val x Q.≤ val s Q.+ (1 // (2 ^ 46) Q.* val s Q.+
 abbrev pub IsMostlyFinite : List (Point3 Float) → Point3 Float → Float → Type 0
 IsMostlyFinite points c x = length points ≤ 2 ^ 32 → val (spread_of c points) Q.≤ Q.nat (2 ^ 1024 ∸ 2 ^ 1007) → IsFinite x
 
+-- For `n` points and the spread `s`: `s`, and a part for the roundings. This part is 2^-46 + 3 (n + 2) / 2^52 of `s`, and 2^-900.
+abbrev pub with_roundings : ℕ → Q.ℚ → Q.ℚ
+with_roundings n s = s Q.+ ((1 // (2 ^ 46) Q.+ (Q.nat n Q.+ Q.nat 2) Q.* (3 // (2 ^ 52))) Q.* s Q.+ 1 // (2 ^ 900))
+
+-- For at most 2^39 points: the float sum of the squares of the distances from the plane is at most the spread and the part for the
+-- roundings. If this limit is at most the largest float, the sum is finite, and `rms` is finite.
+abbrev pub IsSummedUnder : List (Point3 Float) → Point3 Float → Vec3 Float → Float → Type 0
+IsSummedUnder points c n rms = length points ≤ 2 ^ 39 →
+    let sum = squares_from (plane_gap_at c n) zero points in
+    let most = with_roundings (length points) (val (spread_of c points)) in
+    (IsFinite sum → val sum Q.≤ most) × (most Q.≤ largest binary64 → IsFinite sum × IsFinite rms)
+
 -- The origin and the normal are finite, the normal has the length 1 within rounding, `max` is finite and the largest distance,
--- and its square is at most the spread, but for a small part. `rms` is not a NaN, and it is finite, but for a spread in the last
--- 2^-17 of the range below 2^1024, or for more than 2^32 points.
+-- and its square is at most the spread, but for a small part. `rms` is not a NaN. The sum of the squares is at most the spread, but
+-- for the roundings, and `rms` is finite if the spread with this part is at most the largest float.
 abbrev pub GoodFit : List (Point3 Float) → PrimaryFit → Type 0
 GoodFit points fit =
     FiniteP fit.origin × FiniteV fit.normal.field-0 × IsNearUnit fit.normal.field-0 × IsFinite fit.max
@@ -124,6 +136,7 @@ GoodFit points fit =
     × IsNumber fit.rms
     × IsUnderSpread (spread_of fit.origin points) fit.max × IsMostlyFinite points fit.origin fit.rms
     × IsInSpread (spread_of fit.origin points) (sums_from fit.origin no_sums points) × IsNearTrace points fit.origin
+    × IsSummedUnder points fit.origin fit.normal.field-0 fit.rms
 
 -- For a good tolerance and at least 3 finite points, the error is `NotFinite` exactly when the spread about the center of the
 -- points is not finite. Then the test of `best_fit_plane` gives no other refusal.

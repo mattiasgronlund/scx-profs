@@ -41,10 +41,14 @@ UNIT = Unit(
         " those of `IsSteady` (2^499 and 2^-450), the caller must give the limit for the angle between this way and the normal.",
         "For fitted points, the distance of the normal from that of the exact least-squares plane: this is a subject of `fit`. The exact"
         " source frame here has the normal of the fitted plane.",
-        "That `rms` is finite when the sum of the squares of the distances from the center is above 2^1024 - 2^1007, or when there are"
-        " more than 2^32 points. No case is known where it is infinite.",
-        "That the sum of the squares of the distances from the plane is not above `spread`, as a comment in `fit_primary` says. The comment"
-        " says the same for the eigenvalues of the matrix of the fit, and there it is false by some roundings.",
+        "That `rms` is finite when the float `spread` with the part for the roundings (`with_roundings`: 2^-46 + 3 (n + 2) / 2^52 of the"
+        " spread for `n` points, and 2^-900) is above the largest float, or when there are more than 2^39 points. No case is known where it"
+        " is infinite. The missing fact is a limit for the error of the Jacobi solver for sums near the largest float: `matrix` has one only"
+        " for entries of at most 2^437.",
+        "That the sum of the squares of the distances from the plane is not above `spread`, as a comment in `fit_primary` says. The clause"
+        " `numbers` has this limit with the part for the roundings, for at most 2^39 points and each normal of the solver. No case is known"
+        " where the sum is above `spread`: in 20000000 random fits it was at most 0.3334 of it. The comment says the same for the eigenvalues"
+        " of the matrix of the fit, and there it is false by some roundings.",
         "The text of the errors (`Display`).",
     ),
 )
