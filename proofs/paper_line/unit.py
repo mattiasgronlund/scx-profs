@@ -8,7 +8,9 @@ UNIT = Unit(
     rattle={"lib": "proofs/paper_line/src/lib.rt"},
     functions={
         ("lib", "nearest_on_polylines"): "paper_line",
-        ("lib", "off_unrolled_chord"): "paper_line",
+    },
+    different={
+        ("lib", "off_unrolled_chord"): ("paper_line", "Rattle has `Vec2::new(dx, dy).length()`, which calls `fmath::hypot(dx, dy)`, for `fmath::hypot(dx, dy)`"),
     },
     imports={"paper_line": {"fmath": "scx_num", "Point2": "scx_num::vector2d", "UnitVec2": "scx_num::vector2d", "Vec2": "scx_num::vector2d"}},
     fixed={},

@@ -221,6 +221,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 103. `fn g<F: Fn(A) -> R>(f: &F)` is `fn g(f: impl Fn(A) -> R)`, where `F` has no other use and the body only calls `f`: a `&F` is
     also such a function, and a call of it is a call of `F`.
 104. The argument `|x| { E }` is `|x| E`, where `E` has no `;` and does not start with a block, an attribute or a statement.
+105. `for p in v.iter().flat_map(|l| E) { B }` is `for l in v { for p in E { B } }`, where `v` is a parameter `&[T]`. `B` has no `break`,
+    no label and no `l`, and `E` has no `return`, no `?` and no block. The two take the items in the same order.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2749,6 +2751,27 @@ def folded(f, ts):  # rule 63
     return [*toks("let mut"), a, P["="], parts[0][0], *toks("; for &"), x, word("in"), v, P["{"], a, P["="], *value, *toks("; }"), a]
 
 
+def two_loops(f, body, ts, i):  # rule 105
+    """`for p in v.iter().flat_map(|l| E) { B }` as `for l in v { for p in E { B } }`."""
+    if ts[i] != word("for"):
+        return None
+    k = find(ts, (word("in"),), i)
+    v, l = ts_at(ts, k + 1), ts_at(ts, k + 10)
+    if not v or not starts(ts, k + 2, ".iter().flat_map(|") or ts_at(ts, k + 11) != BAR or l[0] != "id":
+        return None
+    j = end(ts, k + 8)
+    value, pattern = ts[k + 12 : j - 1], ts[i + 1 : k]
+    kinds = [t for p, t in f.params if p == v]
+    slice_ = len(kinds) == 1 and kinds[0][:2] == toks("&[") and end(kinds[0], 1) == len(kinds[0]) and P[";"] not in split_all(kinds[0][2:-1])
+    if not slice_ or any(v in x for x in bindings(body)) or ts_at(ts, j) != P["{"] or not value or P["{"] in value or P[","] in split_all(value):
+        return None
+    inner = ts[j : end(ts, j)]
+    leaves = {word("return"), ("p", "?")} & set(value) or word("break") in inner or any(str(t[1]).startswith("'") for t in inner)
+    if leaves or l in inner or l in pattern or l == v:
+        return None
+    return [ts[i], l, word("in"), v, P["{"], ts[i], *pattern, word("in"), *value, *inner, P["}"]], end(ts, j)
+
+
 def split_all(ts):
     """The tokens of `ts` outside all brackets."""
     out, i = [], 0
@@ -3130,6 +3153,7 @@ def generic_text(unit, file, ts, used, body=None):
         if (file, "pow2") in unit.fixed:
             ts = scan(ts, powers)
         ts = folded(body, ts)
+        ts = scan(ts, functools.partial(two_loops, body, ts))
     if rattle:
         ts = scan(ts, functools.partial(of_f64, unit, file))
     ts = scan(values(unit, file, ts, used), functools.partial(without_path, unit, file))
@@ -5535,6 +5559,7 @@ pub fn asked(x: u64, f: impl Fn(u64) -> u64) -> u64 { f(f(x)) }
 pub fn first_or(v: Option<f64>, k: f64) -> f64 { v.map_or_else(|| k, |x| x * k) }
 pub fn six(x: usize) -> usize { const P: usize = 6; x + P }
 pub fn bits(a: bool, b: bool) -> bool { Some(a | { b == a }) == Some(b) }
+pub fn repeated(v: &[Vec<u64>]) -> u64 { let mut n = 0; for (&a, &b) in v.iter().flat_map(|l| l.iter().zip(l.iter().skip(1))) { if a == b { continue; } n = a; } n }
 pub fn measured<T: Elem>(x: T) -> usize { x.size() }
 pub fn positive(x: f64) -> Option<f64> { if x > 0.0 { Some(x * 2.0) } else { None } }
 pub fn apart(a: &[f64], b: [f64; 2]) -> bool { a.iter().zip(b).any(|(&h, n)| h != n) }
@@ -5623,6 +5648,8 @@ pub fn first_or(v: Option<Real>, k: Real) -> Real { v.map_or_else(|| requires { 
 pub fn six(x: usize) -> usize { const P: usize = 6; x + P }
 #[total]
 pub fn bits(a: bool, b: bool) -> bool { Some(a | { b == a }) == Some(b) }
+#[total]
+pub fn repeated(v: &[Vec<u64>]) -> u64 { let mut n = 0; for l in v { for (&a, &b) in l.iter().zip(l.iter().skip(1)) { if a == b { continue; } n = a; } } n }
 #[total]
 pub fn measured<level l, T: Elem<l>>(x: T) -> usize where l >= 1, logic l { x.size() }
 #[total]
@@ -5742,7 +5769,7 @@ LATER = Unit(
         ("later", "checked", "check"): "fn check(x: f64) -> Result<(), u64>",
     },
     others={"limits": "proofs/errors/src/limits.rt"},
-    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "adds", "thrice", "asked", "first_or", "six", "bits", "measured", "positive", "apart", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far", "each_of", "at_zero", "staged", "stage", "checked", "check", "owing")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
+    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "adds", "thrice", "asked", "first_or", "six", "bits", "repeated", "measured", "positive", "apart", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far", "each_of", "at_zero", "staged", "stage", "checked", "check", "owing")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
     imports={"later": {"try_filled": "scx_num::limits", "in_tol": "scx_num::tol", "EvalError": "crate::error", "SolveError": "crate::error"}},
     fixed={
         ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
@@ -5801,6 +5828,12 @@ LATER_FINE = (
     (98, "lib", ("Item = T> + Drop + '_", "Item = T> + '_")),
 )
 LATER_WRONG = (
+    (105, "*", "{ continue; } n = a; }", "{ break; } n = a; }", "repeated (later): the bodies"),
+    (105, "later", "v.iter().flat_map(|l| l.iter()", "v.iter().rev().flat_map(|l| l.iter()", "repeated (later): the bodies"),
+    (105, "lib", "for l in v {", "for l in v.iter().rev() {", "repeated (later): the bodies"),
+    (105, "lib", "l.iter().zip(l.iter().skip(1))", "l.iter().zip(l.iter().skip(2))", "repeated (later): the bodies"),
+    (105, "lib", "n = a; } } n }", "n = a; } n = 0; } n }", "repeated (later): the bodies"),
+    (105, "*", "u64 { let mut n = 0; for", "u64 { let mut n = 0; let v = v; for", "repeated (later): the bodies"),
     (25, "lib", "measured<level l, T: Elem<l>>", "measured<level l, T: Elem<T>>", "measured (later)"),
     (25, "lib", "measured<level l, T: Elem<l>>(x: T)", "measured<level l, T: Elem<l>>(x: Elem<l>)", "measured (later)"),
     (25, "later", "measured<T: Elem>", "measured<T: Elem<u64>>", "measured (later)"),
@@ -5976,7 +6009,7 @@ def examples():
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
-        ("76 to 104", LATER, LATER_FINE, LATER_WRONG),
+        ("76 to 105", LATER, LATER_FINE, LATER_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
