@@ -1,12 +1,12 @@
 # Proofs of `scx-algo`: state
 
 The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-proofs`
-of SCX, which is not public. It contains the public `main` up to `d9d18e1004`. It changes these files:
+of SCX, which is not public. It contains the public `main` up to `b135c540ef`. It changes these files, and the changes are only faster code:
 
-- `scx-algo`: `bernstein.rs`, `box_tree.rs`, `cdt.rs` and `polynomial.rs`. The changes are faster code and three repairs.
-- `scx-num`: `expansion.rs`, `predicates.rs` and `fmath`.
+- `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
+- `scx-num`: `expansion.rs` and `predicates.rs` (SCX PR #877 is a draft with this part).
 
-All other files of the two crates have the text of `d9d18e1004`.
+All other files of the two crates have the text of `b135c540ef`.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py`.
 `python3 proofs/compare.py` alone needs no other repository.
@@ -30,7 +30,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds. `NUM.md` has the state of the other functions |
 | `certified` | in `bernstein` | proved |
 | `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25 |
-| `fmath::unit2` | `fmath_unit` | proved: each component is the nearest float |
+| `fmath::unit2`, `round_or`, `round_ball_or`, `round_scaled_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. The three others give the rounded value where the fast test settles it, or else the value of the slow path |
 
 ## Modules of `scx-algo`
 
@@ -40,31 +40,31 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
-| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions. For a quadratic of moderate size, no root is lost: this is a theorem about the exact polynomial at all rational places. For a cubic and a quartic, the critical points of the exact cubic are near the computed ones, and no root between two clear critical points is lost. An exact root is near a finished search result, with a limit from the least size of the slope. Open: the other parts of the line for a cubic, a quartic (for the present text, "no lost root" is false), and searches that are not finished |
+| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions. For a quadratic of moderate size, no root is lost: this is a theorem about the exact polynomial at all rational places. For a cubic and a quartic, the critical points of the exact cubic are near the computed ones, and no root between two clear critical points is lost. An exact root is near a finished search result, with a limit from the least size of the slope. Open: the other parts of the line for a cubic, a quartic (for the present text, "no lost root" is false: see below), and searches that are not finished |
 | `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
 | `ode` | `ode` | proved, for the target `x86_64-linux` |
-| `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value. The two last samples of a bisection are near its result. Newton's method makes no call at a NaN: for finite values in a bounded or periodic domain, and for values up to 2^900 on a half line and in the unbounded domain. The last call of `solve_by_brent` is at most one stride from the result, when `b` is between `a` and `c`. Open: that no call is at a NaN with `Minimize` or `Maximize` |
+| `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value. The two last samples of a bisection are near its result. Newton's method makes no call at a NaN: for finite values in a bounded or periodic domain, and for values of at most 2^900 at each parameter of at most 2^1000 on a half line and in the unbounded domain. The clause `no_nan_search` says the same for `Minimize` and `Maximize`, if `max_iter * desired_accuracy` is below 1. The last call of `solve_by_brent` is at most one stride from the result, when `b` is between `a` and `c`. Open: that no call is at a NaN with `Minimize` or `Maximize` and a larger product, and for a function without a limit on a half line or in the unbounded domain |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
-| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, adds at most `most` points, and keeps the mesh locally Delaunay. When it ends before `most`, each triangle that it had to improve passes the test of the angle, or has one of four causes to stay: no circumcentre, an area below `least_area`, a refused circumcentre, or a circumcentre that is already a point of the mesh. The test of the angle has a limit for the rounding error. The triangles with one of these causes are exactly the region of the last mesh. No new point is at the place of an old one. `InsertionCache::build` gives the same mesh and the same use of the budget as the insertions without a cache, and the new cache is true again. No caller must show anything for this. An error is the first error of the insertions without a cache, and the cache stays as it was. `new_cached` has each promise of `new`. Open: that `new_cached` and `new` give the same result, and a walk of `locate_from` that ends with `Lost` |
+| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant k of the basis (from 10^-4 to 1). The limit grows with 1/k^3, so it is useful from about k = 0.1 |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, adds at most `most` points, and keeps the mesh locally Delaunay. When it ends before `most`, each triangle that it had to improve passes the test of the angle, or has one of four causes to stay: no circumcentre, an area below `least_area`, a refused circumcentre, or a circumcentre that is already a point of the mesh. The test of the angle has a limit for the rounding error. The triangles with one of these causes are exactly the region of the last mesh. No new point is at the place of an old one. `InsertionCache::build` gives the same mesh and the same use of the budget as the insertions without a cache, and the new cache is true again. No caller must show anything for this. An error is the first error of the insertions without a cache, and the cache stays as it was. `new_cached` has each promise of `new`. `new` gives `TooFar` only for a coordinate above 7e306. Without segments, no function gives `Lost`. Open: that `new_cached` and `new` give the same result, and the cause of `Lost` when there are segments |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis. The library of Rattle does not have two laws for `zip` that this needs |
 | `point_set` | `point_set` | proved |
-| `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
+| `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption. `may_contain` keeps each pair of points that satisfies the operation, with a margin of 2^-40 of the largest coordinate. Thus the promise says nothing for the tolerance 1e-9 and coordinates from 1100 on. For the three operations with a normal and a direction, the coordinates must be at most 128 |
 | `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
 | `geom/cylinder_circle` | `cylinder_circle` | proved: the number of the hits is that of the exact line and cylinder outside a margin, and each hit is near the exact line. The limits are for numbers up to 2^490. The arcs of `arc_toward` and `circle_arc_through` are also near the exact points. `arc_toward` takes the way with the higher exact middle, when the two heights differ by more than 2^-40 times the size of the coordinates. Open: a limit for the distance between the middle of an arc and the middle of the arc to the exact direction of `b` |
 | `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
-| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. The contracts also limit the width of the interval, for coordinates up to 2^247. The high end is at most `4e-14 m + 1e-60` above the distance to the nearest edge, where `m` is a limit of the distance from the point to a corner. For a triangle that is not almost flat, the two ends are near the exact distance. Open: the low end for a triangle smaller than 2^-100 or a point more than 2^100 away |
-| `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^240, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
+| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. The contracts also limit the width of the interval, for coordinates up to 2^247. The high end is at most `4e-14 m + 1e-60` above the distance to the nearest edge, where `m` is a limit of the distance from the point to a corner. For a triangle that is not almost flat and has a size of 2^-216 or more, the two ends are near the exact distance. For a segment, the low end has a limit for each length. For each finite input, the low end is a finite number, 0 or more, and not above the distance. Open: how near the low end is for smaller triangles (the limit is false from 2^-229 down), and for coordinates above 2^247 |
+| `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^488, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
 | `geom/{endpoint_incidence, plane_gap}` | same names | proved |
-| `geom/fit` | `fit` | proved: limits for the centroid and the scatter matrix against the exact ones, and for the reported gaps of the center, the line and the plane against the largest exact distance of the points. No line and no plane has a smaller sum of squared distances, but for an explicit error. For a clear best direction, this gives a limit for the angle. The two need a condition: that the rotations of the eigen solver are safe. Open: that condition, a solver that does not converge in 50 sweeps, and a useful limit for small point sets |
+| `geom/fit` | `fit` | proved: limits for the centroid and the scatter matrix against the exact ones, and for the reported gaps of the center, the line and the plane against the largest exact distance of the points. No line and no plane has a smaller sum of squared distances, but for an explicit error. For a clear best direction, this gives a limit for the angle. The two need a condition: that the rotations of the eigen solver are safe. Open: that condition, a solver that does not converge in 50 sweeps, and a useful limit for small point sets. The limit is also weak for sets of about 100 mm |
 | `geom/align_321` | `align_321` | proved: the motion is near an exact rigid motion that carries an exact frame near the source frame to one near the target frame. The source frame and the motion are also near those of exact arithmetic for the same features, with a limit from the angle between the secondary way and the normal. Open: secondary ways that are extremely short or long. The limit for the normal of a fitted plane is in `fit` |
-| `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for the x axis of `plane_onto_line`, and for `parallel` and `off_line` with vectors that are not near unit; what `path_directions` does after its last item |
-| `geom/chain` | `chain` | proved: `Chain::place` gives a part from 0 to 1, if the length of the chain is at most 2^970 and no coordinate is above 2^508. The bound of the closure of `tangent_chain_order` is `Unconditional` |
+| `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for the x axis of `plane_onto_line` and of `plane_at_angle`, and for `parallel` and `off_line` with vectors that are not near unit; what `path_directions` does after its last item |
+| `geom/chain` | `chain` | proved: a tangent chain goes on until no curve continues it, and `tangent_chain_order` gives no order only where no other curve goes on. `Chain::of` gives a path through each piece one time, with no gap above the reach. `Chain::place` gives a part from 0 to 1, if no coordinate is above 2^508. `Chain::of` refuses a path whose length overflows, and it does not call itself. The bound of the closure of `tangent_chain_order` is `Unconditional`. Open: that the path is the closest one, and that a second path is as close where the ways are `Ambiguous` |
 | `geom/paper_line` | `paper_line` | proved |
-| `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. The frames of `placements` are near the exact ones, with a limit from the number of the links and the size of the translations. `effects` holds the partial derivatives of the exact result |
+| `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. The frames of `placements` are near the exact ones, with a limit from the number of the links and the size of the translations. `effects` holds the partial derivatives of the exact result. Each error has a cause. Open: for which finite values `TooLarge` and `NoSlope` occur, that `Stopped` occurs only when `stop` asks for it, and which directions that are not along x, y or z have no unit vector |
 | `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. The frame of each `Ok` result is near the exact one: one limit for the whole chain of the seats. Open: a lower limit for the size of the divisor of the origin |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
@@ -81,16 +81,12 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Scoped` calls an item a second time if `n` + the number of workers is more than 2^64. This has no practical effect.
 - `Triangle::on_face` and `crossing_x`: the promises are for finite inputs only.
 - `Extent1d` has no invariant in its type: a caller must carry the fact that it is valid.
-- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has a repair of the main cause.
-  The review of SCX PR #880 found that a few aimed quartics still break the contract with this repair: 8 of 200 million near a triple or a quadruple
-  critical point. The next version of SCX has a further repair. One breach stays with it: the coefficients with the bits `400fffffffffffde`,
-  `402ffffffffffff5`, `4038000000000000`, `4030000000000000`, `400ffffffffffff6` have the root -1, and the result has -0.9999997646178469.
+- `solve_quartic`: the root that the search `polish` gives can be too far from the exact root, although the contract gives a limit. Two quartics with the
+  exact root -1 show this. The coefficients with the bits `400fffffffffffde`, `402ffffffffffff5`, `4038000000000000`, `4030000000000000`,
+  `400ffffffffffff6` give an error of 2.4e-7, and `3ff0000000008001`, `4010000000006002`, `4018000000006001`, `4010000000001fff`, `3feffffffffffffe`
+  give 3.0e-7. The limits are 2.9e-11 and 7.3e-12. A repair is in work.
 - `solve_linear_system` can give infinities for a matrix that is regular.
 - `solve4` and `inverse4` can give a finite result that is wrong when an entry is above 2^1021: the elimination overflows, and the result is an `Ok`.
-- `elevate` stopped the program for very large degrees. The branch `algo-proofs` of SCX has the repair.
-- `unit2` rounded incorrectly at the midpoint below the least normal number. The branch `algo-proofs` of SCX has the repair.
-- `Chain::of` calls itself one time for each piece: 60,000 pieces overflow a stack of 8 MiB.
-- `align_321` refuses finite points at 1e155, and `rms` can be infinite in an `Ok`.
 - `datum`: parallel directions often give an `Ok` with an axis that is only rounding noise (`plane_new`, `plane_from_axes`).
 - `pseudo_box`: `distance_to_point` is not exact when two vectors of the basis are almost parallel. For an angle of 1e-5 and a point at the distance 1e-9,
   the result is 1.8e-5.
@@ -98,22 +94,21 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
 - `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel. A pair across the corner of a voxel is lost, also for a small tolerance.
 - `TmN::recip` can give a coefficient that holds no number; the remainder then has no limit in all cases that were found.
-- `flat_face`: `shadow` leaves out a local coordinate that is a NaN; `flush_gap` with `facing` 0 can refuse an exactly opposite normal, because of rounding;
-  `face_onto_plane` near 1.7e308 can give an infinite offset or a turn with a NaN.
 - `bernstein_roots` can miss two roots that are very near to each other, and the answer still says `isolated: true`. The cause is the rounding of the halves.
 - `local_solve1d`: `Root` can be a point where the function is not near 0: `-|2|t|-1|^(1/4)` from the guess 1.0 gives `Root(1.0)`, and the value there is -1.
   `solve` can give `Best` for a point that the test of the caller accepts, when the bisection after the loop finds it.
   A very large domain can give `Root(-inf)`, or a call of the function at a point that is not finite.
-- `global_solve::may_contain` with `AtDistance` adds the tolerance on the wrong side: distance 1 with tolerance 1e-3 refuses a box with the distances 0.9995 and 1.0005.
-  `PerspectiveIntersect` can refuse a true intersection. The directed forms do not use the tolerance. `Rayfire` needs a unit direction.
-- `plane_gap::nearest_of` gives a corner in place of the nearest point when the difference of two heights overflows.
+- `global_solve::may_contain`: `PerspectiveIntersect` can refuse a true intersection. The three operations with a normal and a direction do not use the
+  tolerance. They have a fixed margin of 1e-6 for a square, which is less than the rounding for coordinates of about 1e5: there, a test refused 9,144 of 600,000
+  pairs of boxes with a common corner. `Rayfire` needs a unit direction.
 - `solve_quadratic` gives `[0, 0]` for `[5e-324, -5.94e-8, 1.78e308]`: `2 * c2` overflows.
 - `expansion.rs` says that products of any degree are exact. The exponent has the type `i32`, so this is false after 22 squarings of 2^1000.
 - `Triangle::distance` gives an interval that starts at 0 for a flat triangle, also when the distance is not 0. The interval holds the distance.
-- `solution::add_sorted` does not always keep the order that its doc comment gives.
-- `Ball::enclosing` does not always hold every finite point, and it is not always the smallest ball. Both are rare below 1e75.
-- `flatten_closed_loops` counts a loop that is not flat as flattened for a very large tolerance, and a side of 1e155 gives a NaN.
-- `cdt`: the count of uses of an edge stops at 255, so 256 or more uses give a false parity. `circumcentre` can be `None` for points
+- `solution::add_sorted` keeps a full order only for the two keys that compare the numbers as they are. Its doc comment says this now.
+- `Ball::enclosing` does not always hold every finite point, and it is not always the smallest ball. Both are rare.
+- `cdt`: `Triangulation::insert` and `Triangulation::split` can give `Lost` for correct input when the mesh has segments, because the walk to the new point
+  can go round for ever. An example has 6 points and 12 segments. A repair is in work.
+  The count of uses of an edge stops at 255, so 256 or more uses give a false parity. `circumcentre` can be `None` for points
   that are not in a line, and can be `Some` for three points in a line.
   `Triangulation::split` with a new point that is not near its segment can leave a side that is not locally Delaunay.
   A second call of `refine_kept` with the same rule can add a point, because `encroaches` rounds. The documentation does not promise that it adds none.
@@ -131,7 +126,6 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `simplify` of `polyline` keeps the point that is farthest from the start of a loop. If a distance is a NaN, for example from two infinite
   coordinates, it can keep another point.
 - `polyline::point_at` can leave its piece when two lengths differ by a factor of approximately 2^53.
-- `Chain::of` accepts pieces whose total length overflows. `Chain::point` then gives the last point for each parameter.
 - `line_line_closest_point` also gives `None` for some directions that are not parallel, because its test depends on the size of a direction.
 - `degree_two` of `endpoint_incidence` can miss an edge in the last 1/1024 of the tolerance.
 - `scale` of `polynomial` gives a wrong number for exponents from 2049. No wrong result of a public function was found.
@@ -147,10 +141,12 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 76 units agree, and the command with
-`--part algo` ends with exit code 0. The units have 2221 functions whose text the program accepts, and 66 functions in `different`. A function
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 76 units agree with the text of the first
+paragraph, and the command with `--part algo` ends with exit code 0.
+
+The units have 2271 functions whose text the program accepts, and 34 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
-these functions have the same text, but they call a function of `different`. The crates with the most of them are `polynomial` (18) and `cdt` (13).
+these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
 
 `core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
 `compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many

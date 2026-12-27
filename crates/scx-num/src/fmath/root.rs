@@ -1,9 +1,28 @@
 // Written for solidcorex. Apache-2.0.
 //! `cbrt` and `hypot`.
+//!
+//! `hypot` has a fast path of its own ([`diagonal`]). MEASURED 2026-12-26, off the repository:
+//! 19 ns before and 11 ns now for sides from -10 to 10 (wasm32: 30 ns and 16 ns), on a Ryzen 9
+//! 3900X.
+//!
+//! `cbrt` has a fast path of its own also ([`cube_root`]). Measured in the same way, from -10 to
+//! 10: 15 ns before and 13 ns now (wasm32: 26 ns and 17 ns).
+//!
+//! Where a fast path gives no result, the exact search of [`exact_root`] decides, for 1 argument
+//! in 2,000. Such a call takes 37 to 44 ns (wasm32: about 82 ns). Research note 70, section 4.5,
+//! has all the times.
 
 use super::dd;
 use super::{accurate, exact_root};
 use crate::eft::{fast_two_sum, two_prod, two_prod_err};
+
+// `cbrt`, from `LEAST` to `cbrt_rare` below, follows a version with a proof (research note 70,
+// section 4.5, says where it is and what it covers): the result is the root rounded to nearest,
+// for each argument. The fit in `cube_start` is that of the earlier `cbrt` of this file. The split
+// of the exponent, the reciprocal, the cube of the start with its error, and the test of the start
+// come from `fast_cbrt` and `cbrt_step` of Fushimi (https://github.com/mattiasgronlund/fushimi,
+// commit 2a14f1be, `src/dyadic/root.rs`), which follow CORE-MATH's `cbrt`. The rounding test has
+// the form of Rattle's `estimate` module (`NOTICE`).
 
 /// `2^-290` and `2^800`, the sizes that [`cube_root`] takes.
 const LEAST: f64 = f64::from_bits(0x2dd0_0000_0000_0000);
@@ -15,8 +34,6 @@ const ROOT_OF_RAISE: f64 = f64::from_bits(0x52b0_0000_0000_0000);
 const ROOT_OF_LOWER: f64 = f64::from_bits(0x2d30_0000_0000_0000);
 /// `3 2^-16`: where the start's cube is farther from `a`, relative, [`cbrt`] does not use it.
 const GAP: f64 = f64::from_bits(0x3f08_0000_0000_0000);
-/// `1 + 129 2^-18`, the margin of both rounding tests, for a relative error of `2^-65`.
-const CLEAR: f64 = f64::from_bits(0x3ff0_0204_0000_0000);
 
 /// A start for the cube root of `a`, within `2^-16.2` of it relative for a normal `a`. The
 /// proof uses nothing about it: [`cube_root`] measures how good it is.
@@ -42,6 +59,8 @@ fn cube_start(a: f64) -> f64 {
 /// rounded, for the start `y`. With `y^3 = a (1 + g)`, the root is `y (1 + g)^(-1/3)`, by four
 /// terms of its series. Where `|g| <= 3 2^-16` ([`GAP`]), the relative error is at most `2^-65`:
 /// the series leaves `2^-74`, and the roundings a few units of `2^-53 |g| / 3`.
+///
+/// `y` is between `2^-97` and `2^267`, so the factors are in the range of [`two_prod_err`].
 #[inline]
 fn cube_root(a: f64) -> (f64, f64, f64) {
     let y = cube_start(a);
@@ -65,7 +84,7 @@ fn cube_root(a: f64) -> (f64, f64, f64) {
 #[inline]
 #[expect(
     clippy::manual_range_contains,
-    reason = "the two comparisons stay as in the copy that is proved"
+    reason = "the two comparisons stay as in the version with a proof"
 )]
 pub(super) fn cbrt(x: f64) -> f64 {
     let a = x.abs();
@@ -78,8 +97,8 @@ pub(super) fn cbrt(x: f64) -> f64 {
     cbrt_rare(x)
 }
 
-/// [`cbrt`] where its rounding test fails and outside its range: the exact search. No cube root
-/// is a tie.
+/// [`cbrt`] where its rounding test fails and outside its range, special values included: the
+/// exact search. No cube root is a tie.
 #[cold]
 #[inline(never)]
 fn cbrt_rare(x: f64) -> f64 {
@@ -107,23 +126,36 @@ fn cbrt_rare(x: f64) -> f64 {
     f64::from_bits(exact_root::cube(a.to_bits() * 2, guess)).copysign(x)
 }
 
+// `hypot`, from `diagonal` to `hypot_rare` below, follows a version with a proof (research note
+// 70, section 4.5, says where it is and what it covers): the result is the root rounded to
+// nearest, ties to even, for each pair. `diagonal` is `hypot_dd` of Fushimi
+// (https://github.com/mattiasgronlund/fushimi, commit 2a14f1be, `src/dyadic/root.rs`) without
+// its scaling. Its last step and the rounding test have the form of Rattle's `estimate`
+// module; that step comes from CORE-MATH's `hypot` (`NOTICE`).
+
 /// `2^-90` and `2^300`, the longer sides that [`diagonal`] takes.
 const SHORTEST: f64 = f64::from_bits(0x3a50_0000_0000_0000);
 const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
 /// `2^-60`: a shorter side of at most this part of the longer one changes nothing. [`hypot_rare`]
 /// returns the longer side for it at once.
 const SLIGHT: f64 = f64::from_bits(0x3c30_0000_0000_0000);
-/// `2^-1000`: from here up, the root times [`DOWN`] is a normal number, and so exact.
-const LOWEST: f64 = f64::from_bits(0x0170_0000_0000_0000);
+/// `1 + 129 2^-18`, the margin of the rounding tests in [`cbrt`] and [`hypot`]. It is good for
+/// a relative error of `2^-65` ([`dd::rounds_to_hi`]).
+const CLEAR: f64 = f64::from_bits(0x3ff0_0204_0000_0000);
 /// `2^600` and `2^-600`: times one of them, any other side has a square clear of overflow and
 /// of underflow.
 const UP: f64 = f64::from_bits(0x6570_0000_0000_0000);
 const DOWN: f64 = f64::from_bits(0x1a70_0000_0000_0000);
+/// `2^-1000`: from here up, the root times [`DOWN`] is a normal number, and so exact.
+const LOWEST: f64 = f64::from_bits(0x0170_0000_0000_0000);
 
-/// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-66` of it relative,
-/// for `0 <= short <= long` and `long` in `[2^-400, 2^300]`, and up to `2^510` where `short` is
-/// at least `2^-100`: [`hypot_rare`] scales to these sizes. Fushimi's `hypot_dd` without its
-/// scaling, and with the last step of Rattle's `estimate::hypot` (`NOTICE`).
+/// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-65` of it relative,
+/// for `0 <= short <= long` and `long` from `2^-90` to `2^300`, and also for the sizes that
+/// [`hypot_rare`] scales to: `long` from `2^-400` to `2^510`, with `short` above `2^-60 long`.
+///
+/// `long` and `root` are in the range of [`two_prod_err`], as `long^2 >= 2^-800`. A small
+/// `short` is not: below about `2^-484`, the error of its square is not exact, with an FMA or
+/// without. But it is then within a few `2^-1074`, and so far below the bound.
 #[inline]
 fn diagonal(long: f64, short: f64) -> (f64, f64) {
     let a = long * long;
@@ -140,12 +172,12 @@ fn diagonal(long: f64, short: f64) -> (f64, f64) {
     fast_two_sum(root, rest * (0.5 / root))
 }
 
-/// `sqrt(x^2 + y^2)` without overflow or underflow on the way, correctly rounded: the
-/// double-double root of [`diagonal`] when its rounding test passes, else [`hypot_rare`].
+/// `sqrt(x^2 + y^2)` without overflow or underflow on the way, correctly rounded: the root of
+/// [`diagonal`] when its rounding test passes, else [`hypot_rare`].
 #[inline]
 #[expect(
     clippy::manual_range_contains,
-    reason = "the two comparisons stay as in the copy that is proved"
+    reason = "the two comparisons stay as in the version with a proof"
 )]
 pub(super) fn hypot(x: f64, y: f64) -> f64 {
     let (a, b) = (x.abs(), y.abs());
@@ -165,8 +197,8 @@ pub(super) fn hypot(x: f64, y: f64) -> f64 {
     hypot_rare(a, b)
 }
 
-/// [`hypot`] of the sizes `a` and `b`, where its rounding test fails and outside its range: the
-/// exact search, which also decides ties.
+/// [`hypot`] of the sizes `a` and `b`, where its rounding test fails and outside its range,
+/// special values included: the exact search, which also decides ties.
 #[cold]
 #[inline(never)]
 fn hypot_rare(a: f64, b: f64) -> f64 {
@@ -210,14 +242,15 @@ fn hypot_rare(a: f64, b: f64) -> f64 {
 ///   true components are `sign 1 / sqrt(1 + t^2)`, within `2^-121` below 1 (and 1 rounds
 ///   them: the half-gap below 1 is `2^-54`), and `sign t (1 - e)` with `0 <= e <= 2^-121`.
 ///   The second is `t` correctly rounded (one division) unless a midpoint lies in
-///   `(t (1 - e), t]`: for a normal result none can (a quotient of two 53-bit significands
-///   that is not a midpoint lies at least `2^-108` relative from one, and none is one, a
-///   midpoint having 54 significant bits); for a subnormal one the gap from a midpoint to
-///   any other such quotient is at least `2^-1128`, above `t e < 2^-1143`, so only `t`
-///   equal to a midpoint matters, decided exactly ([`accurate::is_midpoint_ratio`]), and
-///   rounds toward zero (the true value lies just below it).
+///   `(t (1 - e), t]`: for a result above the least normal none can (a quotient of two 53-bit
+///   significands that is not a midpoint lies at least `2^-108` relative from one, and none
+///   is one, a midpoint having 54 significant bits); for a subnormal one, or the least normal,
+///   the gap from a midpoint to any other such quotient is at least `2^-1128`, above
+///   `t e < 2^-1143`, so only a quotient equal to a midpoint matters, decided exactly
+///   ([`accurate::is_midpoint_ratio`]), and rounds toward zero (the true value lies just
+///   below it).
 /// - otherwise, scaled by `2^-exponent(mx)` (exact: both scaled values are normal), the
-///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot`]), and each
+///   double-double root `(h, l)` of the sum of the exact squares, and each
 ///   component `c / (h + l)` in double-double, rounded once when its test ([`UNIT_ERR`])
 ///   passes. When it fails (within about `2^-98` of a midpoint), the exact search
 ///   ([`accurate::unit_exact`]) compares `c^2` with `mid^2 (x^2 + y^2)` for the midpoints
@@ -228,7 +261,8 @@ pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {
     let (mx, mn) = if x_larger { (a, b) } else { (b, a) };
     let (big, small) = if mn <= mx * dd::pow2(-60) {
         let t = mn / mx;
-        let small = if t < f64::MIN_POSITIVE && t > 0.0 && accurate::is_midpoint_ratio(mn, mx, t) {
+        // The midpoint below the least normal rounds up to it, so `t` can be that number too.
+        let small = if t <= f64::MIN_POSITIVE && t > 0.0 && accurate::is_midpoint_ratio(mn, mx, t) {
             // t is a midpoint, rounded to even; the true value lies just below it.
             accurate::below_midpoint(mn, mx, t)
         } else {
@@ -261,33 +295,11 @@ const UNIT_ERR: f64 = 3.155_443_620_884_047_2e-30; // 2^-98
 
 #[cfg(test)]
 mod tests {
-    use super::super::fast_check::{count, hard_cases, log_uniform, ulps};
+    use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
     use crate::hash::Rng;
 
-    /// `cbrt` against the exact reference, bit for bit. Its start must be good on all of its
-    /// range, or the exact search would take the common inputs.
-    fn check(x: f64, rare: &mut u64) {
-        let got = cbrt(x);
-        if x.is_nan() || x == 0.0 || x.is_infinite() {
-            assert_eq!(
-                got.to_bits(),
-                if x.is_nan() { f64::NAN } else { x }.to_bits()
-            );
-            return;
-        }
-        let a = x.abs();
-        let want = accurate::cbrt_exact(a, got.abs()).copysign(x);
-        assert_eq!(got.to_bits(), want.to_bits(), "cbrt({x:e})");
-        if (LEAST..=MOST).contains(&a) {
-            let (h, l, d) = cube_root(a);
-            assert!(d.abs() <= a * GAP, "the start at {x:e} leaves {d:e}");
-            *rare += u64::from(h + l * CLEAR != h);
-        }
-    }
-
     fn run(n: u64) {
-        let mut rare = 0;
         let mut r = Rng::new(0x2195_CB27);
         for i in 0..n {
             let x = match i % 4 {
@@ -312,18 +324,124 @@ mod tests {
                     ulps(dd::pow2(e), (r.next_u64() % 64) as i64 - 32)
                 }
             };
-            check(x, &mut rare);
+            check_cbrt(x);
         }
-        println!("cbrt: the rounding test failed for {rare} of {n}");
-        assert!(rare < n / 200 + 10);
         for x in hard_cases("cbrt") {
-            check(x, &mut rare);
+            check_cbrt(x);
         }
     }
 
     #[test]
     fn cbrt_rounds_correctly() {
         run(count(20_000));
+    }
+
+    /// Whether `cbrt(x)` leaves its fast path. Checks `cbrt` bit for bit against its exact search,
+    /// also from the two doubles beside the result, and against `cbrt_exact`, the search in `Big`
+    /// that decided before. Where the fast path leaves `x`, the test kit's `mp::cbrt` is a
+    /// reference that shares no code with them.
+    fn check_cbrt(x: f64) -> bool {
+        let got = cbrt(x);
+        let same = |want: f64, by: &str| {
+            assert_eq!(got.to_bits(), want.to_bits(), "cbrt({x:e}) by {by}");
+        };
+        same(cbrt_rare(x), "the rare path");
+        let a = x.abs();
+        if a > 0.0 && a.is_finite() {
+            same(
+                accurate::cbrt_exact(a, got.abs()).copysign(x),
+                "the search in Big",
+            );
+            for k in -1..=1 {
+                let guess = ulps(got.abs(), k).to_bits();
+                let last = f64::from_bits(exact_root::cube(a.to_bits() * 2, guess));
+                same(last.copysign(x), "the exact search");
+            }
+        }
+        let near = (LEAST..=MOST).contains(&a) && {
+            let (h, l, d) = cube_root(a);
+            // The start is good on all of the range, or usual arguments would be slow.
+            assert!(d.abs() <= a * GAP, "the start at {x:e} leaves {d:e}");
+            h + l * CLEAR == h
+        };
+        if !near && let Some(want) = scx_testkit::mp::cbrt(x) {
+            same(want, "the reference");
+        }
+        !near
+    }
+
+    /// Random arguments for the fast path and for all its limits: the doubles beside [`LEAST`]
+    /// and [`MOST`], beside each power of two (where the start changes its parts) and beside
+    /// exact cubes, the sizes outside the range, and the special values.
+    fn run_cbrt(n: u64) {
+        let mut r = Rng::new(0xcb27_fa57);
+        let left = (0..n)
+            .filter(|_| check_cbrt(uniform(&mut r, -10.0, 10.0)))
+            .count() as u64;
+        println!("cbrt: {left} of {n} arguments left the fast path");
+        // The test fails for 1 argument in 2,000.
+        assert!(left < n / 500 + 10);
+        for _ in 0..n / 4 {
+            check_cbrt(log_uniform(&mut r, -290.0, 800.0));
+            assert!(check_cbrt(log_uniform(&mut r, -1074.0, -290.0)));
+            assert!(check_cbrt(log_uniform(&mut r, 800.0, 1024.0)));
+            // The cube of a double that is itself a double: the test always passes it.
+            let k = (r.next_u64() % (1 << 17)) as f64 + 1.0;
+            let cube = dd::scale(k * k * k, 3 * ((r.next_u64() % 340) as i32 - 96));
+            assert!(!check_cbrt(cube), "{cube:e}");
+            check_cbrt(ulps(cube, (r.next_u64() % 9) as i64 - 4));
+        }
+        for e in -1022..=1023 {
+            for k in -3..=3 {
+                check_cbrt(ulps(dd::pow2(e), k));
+            }
+        }
+        for end in [LEAST, MOST] {
+            for k in -200..=200 {
+                check_cbrt(ulps(end, k));
+                check_cbrt(-ulps(end, k));
+            }
+        }
+        for x in [
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            assert!(check_cbrt(x));
+            assert!(check_cbrt(-x));
+        }
+    }
+
+    #[test]
+    fn cbrt_fast_path_changes_no_bit() {
+        run_cbrt(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn cbrt_fast_path_changes_no_bit_long() {
+        run_cbrt(count(100_000_000));
+    }
+
+    /// The vendored worst cases of CORE-MATH. 954 of the 1,000 are exact cubes, and stay on the
+    /// fast path. The 26 whose root is beside a midpoint leave it.
+    #[test]
+    fn the_worst_cases_of_cbrt_change_no_bit() {
+        let text = include_str!("../../tests/data/core-math/cbrt.wc");
+        let (mut n, mut left) = (0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let x = scx_testkit::mp::parse_f64(line).expect("a hex float");
+            n += 1;
+            left += u32::from(check_cbrt(x));
+        }
+        println!("cbrt: {left} of {n} worst cases left the fast path");
+        assert!(left > 20, "{left} of {n}");
     }
 
     /// `hypot` against the reference, bit for bit: random pairs over the exponent range
@@ -356,6 +474,122 @@ mod tests {
             check(a, b);
             check(dd::scale(3.0, e), dd::scale(4.0, e));
         }
+    }
+
+    /// Whether `hypot(x, y)` leaves its fast path. Checks `hypot` bit for bit against its exact
+    /// search, also from the two doubles beside the result, and against `hypot_exact`, the search
+    /// in `Big` that decided before. Where the fast path leaves a pair, the test kit's `mp::hypot`
+    /// is a reference that shares no code with them.
+    fn check_hypot(x: f64, y: f64) -> bool {
+        let got = hypot(x, y);
+        let same = |want: f64, by: &str| {
+            assert_eq!(got.to_bits(), want.to_bits(), "hypot({x:e}, {y:e}) by {by}");
+        };
+        let (a, b) = (x.abs(), y.abs());
+        same(hypot_rare(a, b), "the rare path");
+        let (long, short) = if a > b { (a, b) } else { (b, a) };
+        // (a NaN beside a number comes out as `short`; the search takes finite sizes only)
+        if long.is_finite() && long > 0.0 && !short.is_nan() {
+            for k in [-1, 0, 1] {
+                let guess = got.to_bits().saturating_add_signed(k);
+                let marks = (long.to_bits() * 2, short.to_bits() * 2);
+                let last = exact_root::diagonal(marks.0, marks.1, guess);
+                same(f64::from_bits(last), "the exact search");
+            }
+            // The numbers of `Big` hold the sum of the squares when the sides are near.
+            if short > long * dd::pow2(-60) {
+                same(accurate::hypot_exact(a, b, got), "the search in Big");
+            }
+        }
+        let near = (SHORTEST..=LONGEST).contains(&long) && {
+            let (h, l) = diagonal(long, short);
+            h + l * CLEAR == h
+        };
+        if !near && let Some(want) = scx_testkit::mp::hypot(x, y) {
+            same(want, "the reference");
+        }
+        !near
+    }
+
+    /// Random pairs for the fast path and for all its limits: the longer side beside
+    /// [`SHORTEST`] and [`LONGEST`], a shorter side whose square underflows or that is a few
+    /// binades from the last place of the longer one, the ties, and the special values.
+    fn run_hypot(n: u64) {
+        let mut r = Rng::new(0x4790_fa57);
+        let left = (0..n)
+            .filter(|_| {
+                let (x, y) = (uniform(&mut r, -10.0, 10.0), uniform(&mut r, -10.0, 10.0));
+                check_hypot(x, y)
+            })
+            .count() as u64;
+        println!("hypot: {left} of {n} pairs left the fast path");
+        // The test fails for 1 pair in 2,000.
+        assert!(left < n / 500 + 10);
+        for _ in 0..n / 4 {
+            let a = log_uniform(&mut r, -90.0, 300.0);
+            check_hypot(a, a * log_uniform(&mut r, -62.0, 0.0));
+            check_hypot(log_uniform(&mut r, -1074.0, -900.0), a);
+            check_hypot(a, log_uniform(&mut r, -560.0, -480.0));
+            // k odd with 5k in [2^53, 2^54): 3k and 4k are doubles, 5k a midpoint.
+            let k = ((r.next_u64() % (1 << 50)) | 1) as f64 + 1_801_439_850_948_198.0;
+            let e = (r.next_u64() % 330) as i32 - 140;
+            assert!(check_hypot(dd::scale(3.0 * k, e), dd::scale(4.0 * k, e)));
+        }
+        for end in [SHORTEST, LONGEST] {
+            for k in -200..=200 {
+                let long = ulps(end, k);
+                for part in [1.0, 0.75, dd::pow2(-26), dd::pow2(-53), dd::pow2(-61), 0.0] {
+                    check_hypot(long, -long * part);
+                }
+                check_hypot(f64::from_bits(1), long);
+            }
+        }
+        let special = [
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1.0,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for x in special {
+            for y in special {
+                check_hypot(x, y);
+                check_hypot(-x, y);
+                check_hypot(x, -y);
+            }
+        }
+    }
+
+    #[test]
+    fn hypot_fast_path_changes_no_bit() {
+        run_hypot(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn hypot_fast_path_changes_no_bit_long() {
+        run_hypot(count(100_000_000));
+    }
+
+    /// The vendored worst cases of CORE-MATH: many of them leave the fast path, and the last
+    /// phase gives the result that the function had before.
+    #[test]
+    fn the_worst_cases_of_hypot_change_no_bit() {
+        let text = include_str!("../../tests/data/core-math/hypot.wc");
+        let (mut n, mut left) = (0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (x, y) = line.split_once(',').expect("two numbers");
+            let number = |s| scx_testkit::mp::parse_f64(s).expect("a hex float");
+            n += 1;
+            left += u32::from(check_hypot(number(x), number(y)));
+        }
+        println!("hypot: {left} of {n} worst cases left the fast path");
+        assert!(left > 500, "{left} of {n}");
     }
 
     /// `unit2` against the exact reference, bit for bit, component by component: random
@@ -402,6 +636,27 @@ mod tests {
         ] {
             check(a, b);
             check(b, a);
+        }
+    }
+
+    /// The quotient is the midpoint `2^-1022 - 2^-1075`, which rounds to `f64::MIN_POSITIVE`. The
+    /// component lies just below it, so it is the largest subnormal.
+    #[test]
+    fn unit2_rounds_down_from_the_midpoint_below_the_least_normal() {
+        let largest = f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1);
+        for k in 1..=1023 {
+            // (2^53 - 1) 2^(k - 1075), exact also where it is near the subnormals
+            let mx = dd::pow2(k);
+            let mn = f64::from_bits(((k as u64) << 52) | ((1 << 52) - 1));
+            assert_eq!(unit2(mx, mn), (1.0, largest), "k = {k}");
+            assert_eq!(unit2(-mn, mx), (-largest, 1.0), "k = {k}");
+            let want = scx_testkit::mp::unit_component(mn, mx, mn).unwrap();
+            assert_eq!(want.to_bits(), largest.to_bits(), "k = {k}");
+            // The two quotients beside the midpoint
+            for near in [mn.next_down(), mn.next_up()] {
+                let want = scx_testkit::mp::unit_component(near, mx, near).unwrap();
+                assert_eq!(unit2(mx, near).1.to_bits(), want.to_bits(), "k = {k}");
+            }
         }
     }
 

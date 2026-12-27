@@ -1,0 +1,235 @@
+-- What callers of `in_plain_range` and `unit_scale` need: sums that start with the first square, as `a.x * a.x + ..`,
+-- the squares that underflow, and the squares of values that `unit_scale` took into its range.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use sqrt, ◌*◌ as ◌✕ᶠ◌, ◌+◌ as ◌⊞◌
+from Rattle.dense.specs.Contracts use float
+from Rattle.dense.specs.Formulas use squares_from
+from Rattle.dense.specs.Lengths use IsRootOf, root_of
+from Rattle.dense.specs.Scale use IsPowerOfTwo, UnitScale
+from Rattle.dense.specs.Squares use InRange, Near, count, count_some, next, of_add, of_mul, settled, squared, squares, start-zero, u
+from Rattle.fmath_shared.specs.Steps use of_abs, rounded_to, tiny, to_abs, ◌≤±◌
+from RattleFloats.Ieee use Float, binary64, fits
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, add_good, mul_good
+from RattleFloats.Proofs.Powers use mul_power_exact
+from RattleFloats.Proofs.Rounding use fl-fl, fl_mono, fl_nonneg
+from RattleFloats.Proofs.Exact use //_pos
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Proofs.Scaling use fl_error_scaled
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, least_normal, root, val
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec, ≤_trans
+from reals.Solver.Order use abs-mul, abs_of_nonneg, abs-≤, neg-≤-abs, ≤-abs
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Each : (Float → Type 0) → List Float → Type 0
+Each P [] = Unit {0}
+Each P (x ∷ xs) = P x × Each P xs
+
+abbrev pub Any : (Float → Type 0) → List Float → Type 0
+Any P [] = ⊥
+Any P (x ∷ xs) = P x ⊎ Any P xs
+
+-- ---- The squares that underflow
+-- The exact sum of the exact squares that are below the least normal double
+abbrev pub lost : List Float → ℚ
+lost [] = 𝟘
+lost (x ∷ xs) = elim (≤_dec (least_normal binary64) (val x * val x)) [ | inl _ ↦ 𝟘 | inr _ ↦ val x * val x ] + lost xs
+
+few_lost : (xs : List Float) → lost xs ≤ count xs * least_normal binary64
+few_lost [] = lin tt (reify atom) unfold follows in tt
+few_lost (x ∷ xs) =
+    let q = val x * val x in
+    elim (≤_dec (least_normal binary64) q) as (λ d. elim d as (λ _. ℚ) [ | inl _ ↦ 𝟘 | inr _ ↦ q ] + lost xs ≤ (𝟙 + count xs) * least_normal binary64) [
+      | inl _ ↦ lin (few_lost xs) (reify atom) unfold follows in tt
+      | inr less ↦ lin (few_lost xs & less) (reify atom) unfold follows in tt
+    ]
+
+-- All the squares that underflow are together below n 2^-894 of a sum of n squares that passes the test.
+pub lost_small : (xs : List Float) → InRange (squares xs) → lost xs ≤ count xs * 1 // (2 ^ 894) * val (squares xs)
+lost_small xs (_, least, _) =
+    lin (few_lost xs & count_some xs ✕ least & count_some xs) (reify atom) unfold follows in tt
+
+-- ---- Three squares, with no start
+abbrev pub three_squares : (x y z : Float) → Float
+three_squares x y z = x ✕ᶠ x ⊞ y ✕ᶠ y ⊞ z ✕ᶠ z
+
+abbrev pub exact_three : (x y z : Float) → ℚ
+exact_three x y z = val x * val x + val y * val y + val z * val z
+
+-- A sum in the range: the entries are finite, the sum is within 3 u + 16 u² of the exact one, relatively, and its rounded root is
+-- finite and is within 4 u, which is below gamma_4, of the exact length.
+pub length_in_range : (x y z : Float) → let s = three_squares x y z in InRange s
+    → IsFinite x × IsFinite y × IsFinite z
+      × (val s - exact_three x y z ≤± (nat 3 * u + nat 16 * u * u) * exact_three x y z)
+      × IsFinite (sqrt s) × IsRootOf (exact_three x y z) (val (sqrt s))
+length_in_range x y z room =
+    let (H, least, most) = room in
+    let s = three_squares x y z in
+    let q = exact_three x y z in
+    let (A, C) = of_add (x ✕ᶠ x ⊞ y ✕ᶠ y) (z ✕ᶠ z) H in
+    let (P, B) = of_add (x ✕ᶠ x) (y ✕ᶠ y) A in
+    let X = (of_mul x x P).0 in
+    let Y = (of_mul y y B).0 in
+    let Z = (of_mul z z C).0 in
+    let two_ = next 𝟘 (x ✕ᶠ x) y (val x * val x) (begin x X P) P Y B A in
+    let three_ = next (𝟘 + 𝟙) (x ✕ᶠ x ⊞ y ✕ᶠ y) z (val x * val x + val y * val y) two_ A Z C H in
+    let (a, b) = settled (𝟘 + 𝟙 + 𝟙) s q (lin tt (reify atom) unfold follows in tt) three_ least in
+    let sum = square (val x) & square (val y) & square (val z) in
+    let near : val s - q ≤± (nat 3 * u + nat 16 * u * u) * q =
+      (lin (a & b & sum & least) (reify atom) unfold follows in tt, lin (a & b & sum & least) (reify atom) unfold follows in tt) in
+    let (R, root_is) = root_of s room q (lin sum (reify atom) unfold follows in tt) near in
+    (X, Y, Z, near, R, root_is)
+  where
+    begin : (x : Float) → IsFinite x → IsFinite (x ✕ᶠ x) → Near 𝟘 (x ✕ᶠ x) (val x * val x)
+    begin x X P =
+        let (v, up, near) = squared x X P in
+        record {
+          p = val (x ✕ᶠ x);
+          some = lin tt (reify atom) unfold follows in tt;
+          up = up;
+          held = ap (fl binary64) v ∙ fl-fl binary64 _ ∙ sym v;
+          adds = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+          products = (lin near.0 (reify atom) unfold follows in tt, lin near.1 (reify atom) unfold follows in tt);
+        }
+
+-- ---- One value times the scale
+-- The result is the exact product, or it is a subnormal number within half of the least double above 0 of it.
+abbrev pub Lands : (x r : Float) → Type 0
+Lands x r =
+    let q = val x * val r in
+    Good (x ✕ᶠ r) × (abs (val (x ✕ᶠ r)) ≤ nat 5) × (abs (val (x ✕ᶠ r) - q) ≤ tiny)
+    × (least_normal binary64 ≤ abs q → val (x ✕ᶠ r) ≡ q)
+
+pub entry_lands : (x r : Float) → Good x → IsPowerOfTwo r → abs (val x * val r) ≤ nat 4 → Lands x r
+entry_lands x r X (k, _, _, R, r-is) few =
+    let q = val x * val r in
+    let (G, v) = mul_good x r X R (lin few (reify atom) unfold follows in tt) in
+    let near = subst (λ w. abs (fl binary64 (val x * w) - val x * w) ≤ tiny) (sym r-is)
+        (let (a, b) = fl_error_scaled binary64 x k 1023 X.1 X.0 in
+          to_abs _ _ (lin b (reify atom) unfold follows in tt, lin a (reify atom) unfold follows in tt)) in
+    let close : abs (val (x ✕ᶠ r) - q) ≤ tiny = subst (λ w. abs (w - q) ≤ tiny) (sym v) near in
+    let (lo, hi) = of_abs _ _ close in
+    ( G
+    , to_abs _ _ (lin (lo & few & neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt, lin (hi & few & ≤-abs ℚ_algebra q) (reify atom) unfold follows in tt)
+    , close
+    , λ normal. (mul_power_exact x r 1023 k X R r-is normal (lin few (reify atom) unfold follows in tt)).1 )
+
+-- `m` is the largest size of the entries.
+abbrev pub IsLargest : Float → List Float → Type 0
+IsLargest m xs = Each (λ x. Good x × (abs (val x) ≤ val m)) xs × Any (λ x. abs (val x) ≡ val m) xs
+
+size_of : (x r : Float) → 𝟘 < val r → abs (val x * val r) ≡ abs (val x) * val r
+size_of x r up = abs-mul ℚ_algebra (val x) (val r) ∙ ap (λ k. abs (val x) * k) (abs_of_nonneg ℚ_algebra (val r) (lin up (reify atom) unfold follows in tt))
+
+positive : (r : Float) → IsPowerOfTwo r → 𝟘 < val r
+positive r (k, _, _, _, is) = lin (is & //_pos (2 ^ k) (2 ^ 1023) (pow_pos k) (pow_pos 1023)) (reify atom) unfold follows in tt
+
+lands : (m r x : Float) → UnitScale m r → IsFinite m → 𝟘 < val m → Good x → abs (val x) ≤ val m → Lands x r
+lands m r x (P, to) M some_ X few =
+    let up = positive r P in
+    entry_lands x r X P (lin (few ✕ up & (to M some_).1 & size_of x r up) (reify atom) unfold follows in tt)
+
+-- The square of a scaled value is at most 26, and that of the largest one is at least 2^-103.
+square_lands : (x r : Float) → Lands x r
+    → let y = x ✕ᶠ r in Good (y ✕ᶠ y) × (𝟘 ≤ val (y ✕ᶠ y)) × (val (y ✕ᶠ y) ≤ nat 26)
+      × (1 // (2 ^ 51) ≤ abs (val x * val r) → 1 // (2 ^ 103) ≤ val (y ✕ᶠ y))
+square_lands x r (Y, most, close, _) =
+    let y = x ✕ᶠ r in
+    let v = val y in
+    let q = val x * val r in
+    let (a, b) = of_abs _ _ most in
+    let top : v * v ≤ nat 25 = lin (a ✕ b) (reify atom) unfold follows in tt in
+    let size = abs_of_nonneg ℚ_algebra (v * v) (square v) in
+    let (G, _) = mul_good y y Y Y (lin (size & top) (reify atom) unfold follows in tt) in
+    let (_, up, (c, d)) = squared y Y.0 G.0 in
+    (G, up, lin (c & d & top & up) (reify atom) unfold follows in tt, λ large.
+      let far : 1 // (2 ^ 51) - tiny ≤ abs v = lin (large & triangle v q & close) (reify atom) unfold follows in tt in
+      let own : abs v * abs v ≡ v * v = abs_square v in
+      let away : 𝟘 ≤ 1 // (2 ^ 51) - tiny = lin tt (reify atom) unfold follows in tt in
+      lin (c & d & own & far ✕ far & far ✕ away & far & up) (reify atom) unfold follows in tt)
+  where
+    triangle : (v q : ℚ) → abs q ≤ abs v + abs (v - q)
+    triangle v q = abs-≤ ℚ_algebra q _
+        (lin (≤-abs ℚ_algebra v & neg-≤-abs ℚ_algebra (v - q)) (reify atom) unfold follows in tt)
+        (lin (neg-≤-abs ℚ_algebra v & ≤-abs ℚ_algebra (v - q)) (reify atom) unfold follows in tt)
+    abs_square : (v : ℚ) → abs v * abs v ≡ v * v
+    abs_square v = sym (abs-mul ℚ_algebra v v) ∙ abs_of_nonneg ℚ_algebra (v * v) (square v)
+
+-- ---- The sum of the squares of scaled values
+-- `s` is a sum of not more than `c` squares.
+abbrev Sum : ℚ → Float → Type 0
+Sum c s = Good s × (𝟘 ≤ val s) × (val s ≤ nat 32 * c)
+
+plus : (c : ℚ) (s t : Float) → 𝟘 ≤ c → c ≤ nat (2 ^ 40) → Sum c s → Good t → 𝟘 ≤ val t → val t ≤ nat 26
+    → Sum (c + 𝟙) (s ⊞ t) × (val s ≤ val (s ⊞ t)) × (val t ≤ val (s ⊞ t))
+plus c s t some_ few (S, up, most) T_ up' most' =
+    let e = val s + val t in
+    let E : 𝟘 ≤ e = lin (up & up') (reify atom) unfold follows in tt in
+    let (G, v) = add_good s t S T_ (lin (abs_of_nonneg ℚ_algebra e E & most & most' & few) (reify atom) unfold follows in tt) in
+    let (a, b) = rounded_to e in
+    let F = fl_nonneg binary64 e E in
+    let size = abs_of_nonneg ℚ_algebra _ F in
+    let left = fl_mono binary64 (val s) e (lin up' (reify atom) unfold follows in tt) in
+    let right = fl_mono binary64 (val t) e (lin up (reify atom) unfold follows in tt) in
+    ( (G, lin (v & F) (reify atom) unfold follows in tt, lin (v & a & b & multiple u size & most & most' & few & F & some_) (reify atom) unfold follows in tt)
+    , lin (left & v & Held-val s S) (reify atom) unfold follows in tt
+    , lin (right & v & Held-val t T_) (reify atom) unfold follows in tt )
+
+in_range : (c : ℚ) (s : Float) → c ≤ nat (2 ^ 41) → Sum c s → 1 // (2 ^ 103) ≤ val s → InRange s
+in_range c s few (S, _, most) large =
+    (S.0, lin large (reify atom) unfold follows in tt, lin (most & few) (reify atom) unfold follows in tt)
+
+-- From a sum `s` on: the last sum is not below `s`, and it is at least 2^-103 if one of the values is the largest.
+total : (m r : Float) → UnitScale m r → IsFinite m → 𝟘 < val m → (xs : List Float) (c : ℚ) (s : Float)
+    → 𝟘 ≤ c → c + count xs ≤ nat (2 ^ 40) → Sum c s → Each (λ x. Good x × (abs (val x) ≤ val m)) xs
+    → let t = squares_from float s (map (λ x. x ✕ᶠ r) xs) in
+      Sum (c + count xs) t × (val s ≤ val t) × (Any (λ x. abs (val x) ≡ val m) xs → 1 // (2 ^ 103) ≤ val t)
+total m r to M some_ [] c s C few S _ =
+    (subst (λ k. Sum k s) (lin tt (reify atom) unfold follows in tt) S, lin tt (reify atom) unfold follows in tt, λ never. absurd never)
+total m r to M some_ (x ∷ xs) c s C few S ((X, below), rest) =
+    let land = lands m r x to M some_ X below in
+    let (Y, up, most, large) = square_lands x r land in
+    let y = x ✕ᶠ r in
+    let (N, a, b) = plus c s (y ✕ᶠ y) C (lin (few & count_some xs) (reify atom) unfold follows in tt) S Y up most in
+    let (F, g, later) = total m r to M some_ xs (c + 𝟙) (s ⊞ y ✕ᶠ y) (lin C (reify atom) unfold follows in tt) (lin few (reify atom) unfold follows in tt) N rest in
+    ( subst (λ k. Sum k (squares_from float (s ⊞ y ✕ᶠ y) (map (λ x. x ✕ᶠ r) xs))) (lin tt (reify atom) unfold follows in tt) F
+    , lin (a & g) (reify atom) unfold follows in tt
+    , λ any. elim any [
+        | inl here ↦
+            let R = positive r to.0 in
+            let far : 1 // (2 ^ 51) ≤ abs (val x * val r) = lin ((to.1 M some_).0 & size_of x r R & multiple (val r) here) (reify atom) unfold follows in tt in
+            lin (large far & b & g) (reify atom) unfold follows in tt
+        | inr there ↦ later there
+      ] )
+
+start_good : Good float.start
+unfolding fits
+start_good = (tt, tt)
+
+-- After `unit_scale` of the largest size, the rounded sum of the squares of up to 2^40 scaled values passes `in_plain_range`.
+pub scaled_in_range : (xs : List Float) (m r : Float) → IsFinite m → 𝟘 < val m → IsLargest m xs → UnitScale m r → count xs ≤ nat (2 ^ 40)
+    → InRange (squares (map (λ x. x ✕ᶠ r) xs))
+scaled_in_range xs m r M some_ (each, any) to few =
+    let none_ : Sum 𝟘 float.start = (start_good, lin start-zero (reify atom) unfold follows in tt, lin start-zero (reify atom) unfold follows in tt) in
+    let (S, _, large) = total m r to M some_ xs 𝟘 float.start (lin tt (reify atom) unfold follows in tt) (lin few (reify atom) unfold follows in tt) none_ each in
+    in_range (𝟘 + count xs) _ (lin few (reify atom) unfold follows in tt) S (large any)
+
+-- The same for three values, with no start
+pub three_scaled_in_range : (x y z m r : Float) → IsFinite m → 𝟘 < val m → IsLargest m (x ∷ y ∷ z ∷ []) → UnitScale m r
+    → InRange (three_squares (x ✕ᶠ r) (y ✕ᶠ r) (z ✕ᶠ r))
+three_scaled_in_range x y z m r M some_ (((X, below), rest), any) to =
+    let (Y, up, most, large) = square_lands x r (lands m r x to M some_ X below) in
+    let p = x ✕ᶠ r in
+    let one_ : Sum 𝟙 (p ✕ᶠ p) = (Y, up, lin most (reify atom) unfold follows in tt) in
+    let (S, g, later) = total m r to M some_ (y ∷ z ∷ []) 𝟙 (p ✕ᶠ p) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) one_ rest in
+    in_range (𝟙 + count (y ∷ z ∷ [])) _ (lin tt (reify atom) unfold follows in tt) S (elim any [
+      | inl here ↦
+          let R = positive r to.0 in
+          let far : 1 // (2 ^ 51) ≤ abs (val x * val r) = lin ((to.1 M some_).0 & size_of x r R & multiple (val r) here) (reify atom) unfold follows in tt in
+          lin (large far & g) (reify atom) unfold follows in tt
+      | inr there ↦ later there
+    ])

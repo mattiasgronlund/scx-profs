@@ -9,7 +9,9 @@ UNIT = Unit(
     rattle={"lib": "proofs/fmath_unit/src/lib.rt", "rt_accurate": "proofs/fmath_unit/src/accurate.rt"},
     functions={
         ("lib", "round_or"): "dd",
-        ("lib", "ball_or"): "dd",
+        ("lib", "round_ball_or"): "dd",
+        ("lib", "cold"): "dd",
+        ("lib", "round_scaled_or"): "dd",
         ("rt_accurate", "below_midpoint"): "accurate",
         ("rt_accurate", "midpoint"): "accurate",
         ("rt_accurate", "nearest_root"): "accurate",
@@ -43,9 +45,9 @@ UNIT = Unit(
         ("rt_accurate", "is_midpoint_ratio"): ("any(|up: bool| -> bool",),
     },
     heads={
-        "lib": "mod accurate; use core::num::MaybeNan; use fmath_dd::{ add, div, exponent, pow2, round_ball,"
-        " rounds_to_hi, scale, sqrt, two_prod }; ghost { from RattleIeee.Float use Float }; ghost { from"
-        " std.Option use none, some }; type Real = MaybeNan<f64>;",
+        "lib": "mod accurate; use core::num::MaybeNan; use fmath_dd::{ add, div, exponent, pow2, round_ball, round_if, round_scaled_if,"
+        " scale, sqrt, two_prod }; ghost { from RattleIeee.Float use Float }; ghost { from"
+        " std.Option use none, some }; ghost { from std.Logic use ◌⊎◌ }; type Real = MaybeNan<f64>;",
         "rt_accurate": "use fmath_big::Big; ghost { from RattleIeee.Float use Float }; ghost { from std.Bool use Bool };",
     },
     consts={
