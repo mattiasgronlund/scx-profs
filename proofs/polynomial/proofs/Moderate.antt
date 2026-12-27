@@ -1,0 +1,415 @@
+-- With moderate coefficients the points of a cubic are finite and far below the overflow.
+from Prim.Native.Nat use ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use mul_add, neg as negᶠ, sqrt, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌, abs as absᶠ
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.fmath_dd.specs.Model use two_prod, two_sum
+from Rattle.polynomial.crate.proofs.Bracketed use if_
+from Rattle.polynomial.crate.proofs.Middle use half_is, two_is
+from Rattle.polynomial.specs.Contracts use pushed
+from Rattle.polynomial.specs.Model use cubic_points, derivative_discriminant, half, has_extrema, nought, quadratic_point, signed, three, two, two_roots
+from Rattle.polynomial.specs.Order use IsMild, IsModerate, Spaced, Under
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, fits, inf, is_nan, is_sign_negative, le, lt, nan, with_sign
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, canonicalize_finite, Held-two^, add_good, div-fits, in_range, mul_add_good, mul_good, sqrt-fits, sub_good, with_sign-fits
+from RattleFloats.Proofs.Exact use //_same, Multiple, Multiple-fl, fl-val, zero_or_step
+from RattleFloats.Proofs.FloatOps use abs_val, div_val, le_iff, lt_iff, neg_val, sqrt_val
+from RattleFloats.Proofs.Fractions use nat-mul-//
+from RattleFloats.Proofs.Held use Held, Held-power
+from RattleFloats.Proofs.Rounding use abs-fl, fl_mono
+from RattleFloats.Proofs.Sqrt use root_nonneg, root_squares, root_to_round_near
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow-add, pow_mono, pow_pos
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, root, root_to_round, step, val
+from RattleIeee.Compare use eq
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, nat-mul, nat_mono, total, ℚ_algebra, ≤_antisymm, ≤_dec, ≤_trans
+from reals.Solver.Order use abs-add, abs-mul, abs-neg, abs-≤, abs_nonneg, abs_of_nonneg, mul_cancel, neg-≤-abs, ≤-abs, ≤_of_squares
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Powers of two
+
+abbrev p : ℕ → ℚ
+p n = nat (2 ^ n)
+
+p-add : (a b : ℕ) → p (N.◌+◌ a b) ≡ p a * p b
+p-add a b = ap nat (pow-add 2 a b) ∙ nat-mul (2 ^ a) (2 ^ b)
+
+p_mono : (a b : ℕ) → N.◌≤◌ a b → p a ≤ p b
+p_mono a b h = nat_mono (2 ^ a) (2 ^ b) (pow_mono h)
+
+p_one : (a : ℕ) → 𝟙 ≤ p a
+p_one a = p_mono 0 a omega
+
+p_up : (a : ℕ) → 𝟘 ≤ p a
+p_up a = //_nonneg _ _
+
+back : (b : ℕ) → p b * (1 // 2 ^ b) ≡ 𝟙
+back b = nat-mul-// (2 ^ b) 1 (2 ^ b) ∙ //_same _ _ _ _ (pow_pos b) omega omega
+
+-- ---- One rounding
+
+most : (q : ℚ) (n : ℕ) → abs q ≤ p n → abs (fl binary64 q) ≤ p n
+most q n h = subst (λ z. z ≤ p n) (sym (abs-fl binary64 q)) (subst (λ z. fl binary64 (abs q) ≤ z) (Held-two^ n) (fl_mono binary64 _ _ h))
+
+at_least : (q w : ℚ) → Held binary64 w → w ≤ abs q → w ≤ abs (fl binary64 q)
+at_least q w held h = subst (λ z. w ≤ z) (sym (abs-fl binary64 q)) (subst (λ z. z ≤ fl binary64 (abs q)) held (fl_mono binary64 _ _ h))
+
+near : (q : ℚ) (n : ℕ) → N.◌≤◌ n 1020 → abs q ≤ p n → abs q ≤ p 1020
+near q n few h = ≤_trans _ _ _ h (p_mono n 1020 few)
+
+under : (n : ℕ) (r : Float) (q : ℚ) → Good r → val r ≡ fl binary64 q → abs q ≤ p n → Under n r
+unfolding Under
+under n r q R is h = (R, subst (λ z. abs z ≤ p n) (sym is) (most q n h))
+
+both : (a b : ℕ) (x y : ℚ) → abs x ≤ p a → abs y ≤ p b → abs (x + y) ≤ p (N.◌+◌ (N.◌+◌ a b) 1)
+both a b x y h k =
+    let a' = p_mono a (N.◌+◌ a b) omega in
+    let b' = p_mono b (N.◌+◌ a b) omega in
+    lin (abs-add ℚ_algebra x y & h & k & a' & b' & p-add (N.◌+◌ a b) 1) (reify atom) unfold follows in tt
+
+-- The size is far from the best one, but it is easy to add up.
+sum : {a b : ℕ} {x y : Float} → N.◌≤◌ (N.◌+◌ (N.◌+◌ a b) 1) 1020 → Under a x → Under b y → Under (N.◌+◌ (N.◌+◌ a b) 1) (x +ᶠ y)
+unfolding Under
+sum {a} {b} {x} {y} few (X, h) (Y, k) =
+    let size = both a b (val x) (val y) h k in
+    let (R, is) = add_good x y X Y (near _ _ few size) in
+    under _ _ _ R is size
+
+-- The same for two numbers with one limit
+even : {n : ℕ} {x y : Float} → N.◌≤◌ (N.◌+◌ n 1) 1020 → Under n x → Under n y → Under (N.◌+◌ n 1) (x +ᶠ y)
+unfolding Under
+even {n} {x} {y} few (X, h) (Y, k) =
+    let size : abs (val x + val y) ≤ p (N.◌+◌ n 1) = lin (abs-add ℚ_algebra (val x) (val y) & h & k & p-add n 1) (reify atom) unfold follows in tt in
+    let (R, is) = add_good x y X Y (near _ _ few size) in
+    under _ _ _ R is size
+
+good : {n : ℕ} {x : Float} → Under n x → Good x
+unfolding Under
+good (X, _) = X
+
+raised : {n : ℕ} {x : Float} (m : ℕ) → N.◌≤◌ n m → Under n x → Under m x
+unfolding Under
+raised {n} m few (X, h) = (X, ≤_trans _ _ _ h (p_mono n m few))
+
+difference : {a b : ℕ} {x y : Float} → N.◌≤◌ (N.◌+◌ (N.◌+◌ a b) 1) 1020 → Under a x → Under b y → Under (N.◌+◌ (N.◌+◌ a b) 1) (x -ᶠ y)
+unfolding Under
+difference {a} {b} {x} {y} few (X, h) (Y, k) =
+    let size = both a b (val x) (neg (val y)) h (subst (λ z. z ≤ p b) (sym (abs-neg ℚ_algebra (val y))) k) in
+    let size' : abs (val x - val y) ≤ p (N.◌+◌ (N.◌+◌ a b) 1) = subst (λ z. abs z ≤ p (N.◌+◌ (N.◌+◌ a b) 1)) (ring (reify atom) unfold alike in tt) size in
+    let (R, is) = sub_good x y X Y (near _ _ few size') in
+    under _ _ _ R is size'
+
+times_size : (a b : ℕ) (x y : ℚ) → abs x ≤ p a → abs y ≤ p b → abs (x * y) ≤ p (N.◌+◌ a b)
+times_size a b x y h k =
+    lin (abs-mul ℚ_algebra x y & abs_nonneg ℚ_algebra x ✕ k & p_up b ✕ h & p-add a b) (reify atom) unfold follows in tt
+
+product : {a b : ℕ} {x y : Float} → N.◌≤◌ (N.◌+◌ a b) 1020 → Under a x → Under b y → Under (N.◌+◌ a b) (x *ᶠ y)
+unfolding Under
+product {a} {b} {x} {y} few (X, h) (Y, k) =
+    let size = times_size a b (val x) (val y) h k in
+    let (R, is) = mul_good x y X Y (near _ _ few size) in
+    under _ _ _ R is size
+
+fused : {a b c : ℕ} {x y z : Float} → N.◌≤◌ (N.◌+◌ (N.◌+◌ (N.◌+◌ a b) c) 1) 1020 → Under a x → Under b y → Under c z
+    → Under (N.◌+◌ (N.◌+◌ (N.◌+◌ a b) c) 1) (mul_add x y z)
+unfolding Under
+fused {a} {b} {c} {x} {y} {z} few (X, h) (Y, k) (Z, l) =
+    let size = both (N.◌+◌ a b) c (val x * val y) (val z) (times_size a b (val x) (val y) h k) l in
+    let (R, is) = mul_add_good x y z X Y Z (near _ _ few size) in
+    under _ _ _ R is size
+
+negative : {a : ℕ} {x : Float} → Under a x → Under a (negᶠ x)
+unfolding Under
+negative {a} {x} (X, h) = let (R, is) = Good-neg x X in subst (Under a) (sym (canonicalize_finite (F.neg x) R.0)) (R, subst (λ z. abs z ≤ p a) (sym is) (subst (λ z. z ≤ p a) (sym (abs-neg ℚ_algebra (val x))) h))
+
+three_is : Under 2 three × (val three ≡ nat 3)
+unfolding Under tests val
+three_is = (((tt, tt), tt), ≤_antisymm _ _ tt tt)
+
+two_under : Under 1 two
+unfolding Under tests val
+two_under = ((tt, tt), tt)
+
+-- ---- The discriminant
+
+pub discriminant_finite : (c1 c2 c3 l1 l2 l3 : Float) → Under 3 c1 → Under 3 c2 → Under 3 c3 → Under 3 l1 → Under 3 l2 → Under 3 l3
+    → Under 170 (derivative_discriminant c1 c2 c3 l1 l2 l3)
+discriminant_finite c1 c2 c3 l1 l2 l3 A B C D E F' =
+    let a = product omega B B in
+    let b = product omega C A in
+    if_ (Under 170) _
+      (λ _. raised 170 omega (difference omega a (product omega three_is.0 b)))
+      (λ _.
+        let p1 = fused omega B B (negative a) in
+        let q1 = fused omega C A (negative b) in
+        let (s0, s1) = pair _ _ _ _ omega a (negative b) in
+        let (t0, t1) = pair _ _ _ _ omega s0 (negative b) in
+        let (u0, u1) = pair _ _ _ _ omega t0 (negative b) in
+        let low = difference omega (product omega (product omega two_under B) E) (product omega three_is.0 (sum omega (product omega C D) (product omega F' A))) in
+        raised 170 omega (even omega (raised 164 omega u0) (even omega (even omega (even omega (even omega (raised 160 omega s1) (raised 160 omega t1)) (raised 161 omega u1)) (raised 162 omega (difference omega p1 (product omega three_is.0 q1)))) (raised 163 omega low))))
+  where
+    pair : (a b : ℕ) (x y : Float) → N.◌≤◌ (N.◌+◌ (N.◌*◌ 6 a) (N.◌*◌ 4 b)) 900 → Under a x → Under b y
+        → Under (N.◌+◌ (N.◌+◌ a b) 1) (two_sum x y).0 × Under (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 a) (N.◌*◌ 4 b)) 9) (two_sum x y).1
+    pair a b x y few X Y =
+        let s = sum omega X Y in
+        let bb = difference omega s X in
+        let whole = sum omega (difference omega X (difference omega s bb)) (difference omega Y bb) in
+        (s, raised _ omega whole)
+
+-- ---- The root of the discriminant
+
+-- 2^-k, for a k that `omega` can use
+step_is : (k j : ℕ) → N.◌+◌ k j ≡ 1074 → 1 // 2 ^ k ≡ step binary64 j
+step_is k j is = //_same _ _ _ _ (pow_pos k) (pow_pos 1074) (Nat_one ∙ ap (λ n. 2 ^ n) (sym is) ∙ pow-add 2 k j ∙ commuted (2 ^ k) (2 ^ j))
+  where
+    Nat_one : N.◌*◌ 1 (2 ^ 1074) ≡ 2 ^ 1074
+    Nat_one = omega
+    commuted : (a b : ℕ) → N.◌*◌ a b ≡ N.◌*◌ b a
+    commuted a b = grind
+
+small_held : (k j : ℕ) → N.◌+◌ k j ≡ 1074 → Held binary64 (1 // 2 ^ k)
+small_held k j is = subst (Held binary64) (lin (step_is k j is) (reify atom) unfold follows in tt) (Held-power binary64 0 j)
+
+least_size : (x : Float) → Good x → 𝟘 ≤ val x → (val x ≡ 𝟘 → ⊥) → 1 // 2 ^ 1074 ≤ val x
+least_size x X up off =
+    elim (zero_or_step binary64 0 (val x) (subst (Multiple binary64 0) (fl-val binary64 x X.1 X.0) (Multiple-fl binary64 (val x)))) [
+      | inl none ↦ absurd (off none)
+      | inr some ↦ lin (some & abs_of_nonneg ℚ_algebra (val x) up & step_is 1074 0 refl) (reify atom) unfold follows in tt
+    ]
+
+root_squared : 1 // 2 ^ 537 * (1 // 2 ^ 537) ≤ 1 // 2 ^ 1074
+root_squared = unfold Q.computes in tt
+
+root_room : 1 // 2 ^ 538 + root_slack ≤ 1 // 2 ^ 537
+root_room = unfold Q.computes in tt
+
+slack_low : 𝟘 ≤ root_slack
+slack_low = //_nonneg 1 (2 ^ 2271)
+
+slack_high : root_slack ≤ 𝟙
+slack_high = unfold Q.computes in tt
+
+root_sizes : (v : ℚ) → 1 // 2 ^ 1074 ≤ v → (1 // 2 ^ 538 ≤ root_to_round v) × (root_to_round v ≤ v + nat 2)
+root_sizes v h =
+    let v_up : 𝟘 ≤ v = ≤_trans _ _ _ (//_nonneg 1 (2 ^ 1074)) h in
+    let r_up = root_nonneg v in
+    let (low, high) = root_squares v v_up in
+    let (over, below) = root_to_round_near v in
+    let far = ≤_of_squares ℚ_algebra (1 // 2 ^ 537) (root v + root_slack) (lin (r_up & slack_low) (reify atom) unfold follows in tt)
+      (≤_trans _ _ _ root_squared (≤_trans _ _ _ h high)) in
+    let top : root v ≤ v + 𝟙 = ≤_of_squares ℚ_algebra (root v) (v + 𝟙) (lin v_up (reify atom) unfold follows in tt)
+      (lin (low & v_up ✕ v_up & v_up) (reify atom) unfold follows in tt) in
+    (lin (far & over & root_room) (reify atom) unfold follows in tt, lin (top & below & slack_high) (reify atom) unfold follows in tt)
+
+zero_is : IsFinite nought × (val nought ≡ 𝟘)
+unfolding tests val
+zero_is = (tt, ≤_antisymm _ _ tt tt)
+
+root_good : (n : ℕ) (d : Float) → N.◌≤◌ n 1000 → Under n d → T (lt nought d) → Under (N.◌+◌ n 2) (sqrt d) × (1 // 2 ^ 538 ≤ abs (val (sqrt d)))
+unfolding Under
+root_good n d few (D, h) some =
+    let positive : ¬ (val d ≤ 𝟘) = λ k. (lt_iff nought d zero_is.0 D.0).0 some (lin (k & zero_is.1) (reify atom) unfold follows in tt) in
+    let v_up = total _ _ positive in
+    let least = least_size d D v_up (λ is. positive (lin is (reify atom) unfold follows in tt)) in
+    let (low, high) = root_sizes (val d) least in
+    let r = root_to_round (val d) in
+    let size : abs r ≤ p (N.◌+◌ n 2) =
+      lin (abs_of_nonneg ℚ_algebra r (lin (low & //_nonneg 1 (2 ^ 538)) (reify atom) unfold follows in tt) & high & h & ≤-abs ℚ_algebra (val d) & p-add n 2 & p_one n)
+        (reify atom) unfold follows in tt in
+    let (finite, is) = sqrt_val binary64 d D.0 v_up (in_range _ (near _ _ omega size)) in
+    let R : Good (sqrt d) = (finite, sqrt-fits binary64 d) in
+    (under _ _ _ R is size,
+      subst (λ z. 1 // 2 ^ 538 ≤ abs z) (sym is) (at_least r _ (small_held 538 536 refl) (≤_trans _ _ _ low (≤-abs ℚ_algebra r))))
+
+-- ---- The sum of two numbers with one sign
+
+signed_size : (c a : Float) → IsFinite c → IsFinite a
+    → (val (with_sign (is_sign_negative c) a) ≡ abs (val a)) × (𝟘 ≤ val c) ⊎ (val (with_sign (is_sign_negative c) a) ≡ neg (abs (val a))) × (val c ≤ 𝟘)
+signed_size (fin false m e) (fin s n d) C A =
+    inl ((abs_val (fin s n d) A).1, subst (λ z. 𝟘 ≤ z) (sym (abs_val (fin false m e) C).1) (abs_nonneg ℚ_algebra _))
+signed_size (fin true m e) (fin s n d) C A =
+    inr ( (neg_val (fin false n d) tt).1 ∙ ap neg (abs_val (fin s n d) A).1
+        , lin ((neg_val (fin false m e) tt).1 & (abs_val (fin false m e) tt).1 & abs_nonneg ℚ_algebra (val (fin false m e))) (reify atom) unfold follows in tt )
+signed_size (inf _) _ C _ = absurd C
+signed_size (nan _ _ _) _ C _ = absurd C
+signed_size (fin _ _ _) (inf _) _ A = absurd A
+signed_size (fin _ _ _) (nan _ _ _) _ A = absurd A
+
+signed_good : (c a : Float) → Good a → Good (with_sign (is_sign_negative c) a)
+signed_good c a (A, fit) = (finite (is_sign_negative c) a A, with_sign-fits binary64 _ a fit)
+  where
+    finite : (s : Bool) (a : Float) → IsFinite a → IsFinite (with_sign s a)
+    finite s (fin _ _ _) _ = tt
+    finite s (inf _) never = absurd never
+    finite s (nan _ _ _) never = absurd never
+
+-- The sum is not less in size than the second number.
+grows : {a b : ℕ} {c x : Float} (w : ℚ) → N.◌≤◌ (N.◌+◌ (N.◌+◌ a b) 1) 1020 → Held binary64 w → Under a c → Under b x → w ≤ abs (val x)
+    → let r = with_sign (is_sign_negative c) x in Under (N.◌+◌ (N.◌+◌ a b) 1) (c +ᶠ r) × (w ≤ abs (val (c +ᶠ r)))
+unfolding Under
+grows {a} {b} {c} {x} w few held (C, h) (X, k) low =
+    let r = with_sign (is_sign_negative c) x in
+    let R = signed_good c x X in
+    let (r_size, far) : (abs (val r) ≤ p b) × (w ≤ abs (val c + val r)) = elim (signed_size c x C.0 X.0) [
+      | inl (is, up) ↦
+          ( abs-≤ ℚ_algebra _ _ (lin (is & k) (reify atom) unfold follows in tt) (lin (is & k & abs_nonneg ℚ_algebra (val x)) (reify atom) unfold follows in tt)
+          , lin (is & up & low & ≤-abs ℚ_algebra (val c + val r)) (reify atom) unfold follows in tt )
+      | inr (is, down) ↦
+          ( abs-≤ ℚ_algebra _ _ (lin (is & k & abs_nonneg ℚ_algebra (val x)) (reify atom) unfold follows in tt) (lin (is & k) (reify atom) unfold follows in tt)
+          , lin (is & down & low & neg-≤-abs ℚ_algebra (val c + val r)) (reify atom) unfold follows in tt )
+    ] in
+    let size = both a b (val c) (val r) h r_size in
+    let (S, is) = add_good c r C R (near _ _ few size) in
+    (under _ _ _ S is size, subst (λ z. w ≤ abs z) (sym is) (at_least _ w held far))
+
+-- ---- Quotients
+
+quotient : {a b : ℕ} {x y : Float} → N.◌≤◌ (N.◌+◌ a b) 1020 → Under a x → Good y → 1 // 2 ^ b ≤ abs (val y) → Under (N.◌+◌ a b) (x /ᶠ y)
+unfolding Under
+quotient {a} {b} {x} {y} few (X, h) Y low =
+    let positive : ¬ (1 // 2 ^ b ≤ 𝟘) = λ k. lin (p_up b ✕ k & back b) (reify atom) unfold follows in tt in
+    let some : ¬ (abs (val y) ≤ 𝟘) = λ k. positive (≤_trans _ _ _ low k) in
+    let nonzero : ¬ (val y ≡ 𝟘) = λ is. some (subst (λ z. abs z ≤ 𝟘) (sym is) (abs-≤ ℚ_algebra 𝟘 𝟘 (//_nonneg 0 1) (lin tt (reify atom) unfold follows in tt))) in
+    let z = val x / val y in
+    let whole : z * val y ≡ val x = lin (multiple (val x) (mul-inv (val y) nonzero)) (reify atom) unfold follows in tt in
+    let sizes : abs z * abs (val y) ≡ abs (val x) = sym (abs-mul ℚ_algebra z (val y)) ∙ ap abs whole in
+    let size : abs z ≤ p (N.◌+◌ a b) = mul_cancel ℚ_algebra (abs z) (p (N.◌+◌ a b)) (abs (val y)) some
+      (lin (sizes & h & p_up (N.◌+◌ a b) ✕ low & multiple (abs (val y)) (p-add a b) & multiple (1 // 2 ^ b) (p-add a b) & multiple (p a) (back b)) (reify atom) unfold follows in tt) in
+    let (finite, is) = div_val binary64 x y X.0 Y.0 nonzero (in_range _ (near _ _ few size)) in
+    under _ _ _ (finite, div-fits binary64 x y) is size
+
+-- Three times the leading coefficient
+tripled : (c : Float) → Under 3 c → 1 // 2 ^ 140 ≤ abs (val c) → Under 5 (three *ᶠ c) × (1 // 2 ^ 140 ≤ abs (val (three *ᶠ c)))
+unfolding Under
+tripled c (C, h) low =
+    let T3 = three_is.0 in
+    let size = times_size 2 3 (val three) (val c) T3.1 h in
+    let (R, is) = mul_good three c T3.0 C (near _ 5 omega size) in
+    let far : 1 // 2 ^ 140 ≤ abs (val three * val c) =
+      lin (abs-mul ℚ_algebra (val three) (val c) & multiple (abs (val c)) (ap abs three_is.1 ∙ abs_of_nonneg ℚ_algebra (nat 3) (//_nonneg 3 1)) & low & abs_nonneg ℚ_algebra (val c)) (reify atom) unfold follows in tt in
+    (under 5 _ _ R is size, subst (λ z. 1 // 2 ^ 140 ≤ abs z) (sym is) (at_least _ _ (small_held 140 934 refl) far))
+
+-- ---- The points
+
+half_under : Under 1 half
+unfolding Under tests val
+half_under = ((tt, tt), tt)
+
+two_points : (x y : Float) → Under 541 x → Under 541 y → T (le x y) → Spaced (x ∷ y ∷ [])
+unfolding Spaced
+two_points x y X Y up =
+    let middle : Under 543 (half *ᶠ (x +ᶠ y)) = product {b = 542} omega half_under (even omega X Y) in
+    ((good X).0, up, (good middle).0, (good Y).0)
+
+le_of_off : (x y : Float) → IsFinite x → IsFinite y → lt x y ≡ false → T (le y x)
+le_of_off x y X Y off = grind_qf only (X, Y, off)
+
+le_of_on : (x y : Float) → lt x y ≡ true → T (le x y)
+le_of_on x y on = grind_qf only on
+
+le_same : (x : Float) → IsFinite x → T (le x x)
+le_same x X = grind_qf only X
+
+ordered : (x y : Float) → Under 541 x → Under 541 y → Spaced (least x y ∷ greatest x y ∷ [])
+ordered x y X Y =
+    if_ (λ a. Spaced (a ∷ greatest x y ∷ [])) (lt x y || is_nan y)
+      (λ on. if_ (λ b. Spaced (x ∷ b ∷ [])) (lt y x || is_nan y)
+        (λ _. two_points x x X X (le_same x (good X).0))
+        (λ _. two_points x y X Y (le_of_on x y (fewer (lt x y) on))))
+      (λ off. if_ (λ b. Spaced (y ∷ b ∷ [])) (lt y x || is_nan y)
+        (λ _. two_points y x Y X (le_of_off x y (good X).0 (good Y).0 (neither (lt x y) off)))
+        (λ _. two_points y y Y Y (le_same y (good Y).0)))
+  where
+    number : is_nan y ≡ false
+    number = finite_number y (good Y).0
+      where
+        finite_number : (y : Float) → IsFinite y → is_nan y ≡ false
+        finite_number (fin _ _ _) _ = refl
+        finite_number (inf _) _ = refl
+        finite_number (nan _ _ _) never = absurd never
+    fewer : (b : Bool) → b || is_nan y ≡ true → b ≡ true
+    fewer true _ = refl
+    fewer false is = sym number ∙ is
+    neither : (b : Bool) → b || is_nan y ≡ false → b ≡ false
+    neither true is = is
+    neither false _ = refl
+
+first : (x y : Float) → Spaced (x ∷ y ∷ []) → Spaced (x ∷ [])
+unfolding Spaced
+first x y (X, _, _, _) = X
+
+points_spaced : (c1 c2 c3 disc : Float) → Under 3 c1 → Under 3 c2 → Under 3 c3 → 1 // 2 ^ 140 ≤ abs (val c3) → Under 170 disc → T (lt nought disc)
+    → Spaced (two_roots (three *ᶠ c3) c1 (negᶠ (c2 +ᶠ signed c2 (sqrt disc))))
+points_spaced c1 c2 c3 disc A B C low D some =
+    let (S, s_low) = root_good 170 disc omega D some in
+    let r = with_sign (is_sign_negative c2) (sqrt disc) in
+    let plain : signed c2 (sqrt disc) ≡ r = canonicalize_finite r (signed_good c2 (sqrt disc) (good S)).0 in
+    let (Q, q_low) = grows (1 // 2 ^ 538) omega (small_held 538 536 refl) B S s_low in
+    let s = c2 +ᶠ r in
+    let far : 1 // 2 ^ 538 ≤ abs (val (negᶠ s)) = subst (λ z. 1 // 2 ^ 538 ≤ z) (sym (same_size s (good Q))) q_low in
+    let (T3, t_low) = tripled c3 C low in
+    let N = negative Q in
+    let r1 : Under 541 (negᶠ s /ᶠ (three *ᶠ c3)) = raised 541 omega (quotient {b = 140} omega N (good T3) t_low) in
+    let r2 : Under 541 (c1 /ᶠ negᶠ s) = quotient {b = 538} omega A (good N) far in
+    subst (λ r. Spaced (two_roots (three *ᶠ c3) c1 (negᶠ (c2 +ᶠ r)))) (sym plain)
+      (shorter (eq (negᶠ s /ᶠ (three *ᶠ c3)) (c1 /ᶠ negᶠ s)) _ _ (ordered _ _ r1 r2))
+  where
+    same_size : (s : Float) → Good s → abs (val (negᶠ s)) ≡ abs (val s)
+    same_size s S =
+        let (R, is) = Good-neg s S in
+        ap (λ z. abs (val z)) (canonicalize_finite (F.neg s) R.0) ∙ ap abs is ∙ abs-neg ℚ_algebra (val s)
+    shorter : (b : Bool) (x y : Float) → Spaced (x ∷ y ∷ []) → Spaced (x ∷ cond b [] (y ∷ []))
+    shorter true x y all = first x y all
+    shorter false x y all = all
+
+one_point : (c2 c3 : Float) → Under 3 c2 → Under 3 c3 → 1 // 2 ^ 140 ≤ abs (val c3) → Spaced (negᶠ c2 /ᶠ (three *ᶠ c3) ∷ [])
+unfolding Spaced
+one_point c2 c3 B C low =
+    let (T3, t_low) = tripled c3 C low in
+    (good (quotient {a = 3} {b = 140} omega (negative B) (good T3) t_low)).0
+
+-- With moderate coefficients, the points of a cubic are finite and do not descend.
+pub moderate_spaced : (hi lo : List Float) → IsModerate hi lo → Spaced (cubic_points hi lo)
+moderate_spaced hi lo (A, B, C, low, D, E, F') =
+    let disc = discriminant_finite _ _ _ _ _ _ A B C D E F' in
+    if_ (λ points. Spaced points) (has_extrema hi lo)
+      (λ on. points_spaced _ _ _ _ A B C low disc (on_true on))
+      (λ _. one_point _ _ B C low)
+  where
+    on_true : {b : Bool} → b ≡ true → T b
+    on_true is = subst T (sym is) tt
+
+-- The bits of a finite number keep its sign.
+pub same_signed : (c2 s a : Float) → IsFinite c2 → canonicalize s ≡ c2 → signed s a ≡ signed c2 a
+same_signed c2 (fin _ _ _) a C is = ap (λ c. signed c a) is
+same_signed c2 (inf _) a C is = ap (λ c. signed c a) is
+same_signed c2 (nan _ _ _) a C is = absurd (subst IsFinite (sym is) C)
+
+pub second_finite : (hi lo : List Float) → IsModerate hi lo → IsFinite (get_or hi 2 nought)
+second_finite hi lo (_, B, _, _, _, _, _) = (good B).0
+
+doubled : (c : Float) → Under 3 c → 1 // 2 ^ 140 ≤ abs (val c) → 1 // 2 ^ 140 ≤ abs (val (two *ᶠ c))
+unfolding Under
+doubled c (C, h) low =
+    let T2 = two_under.0 in
+    let size = times_size 1 3 (val two) (val c) two_under.1 h in
+    let is = (mul_good two c T2 C (near _ 4 omega size)).1 in
+    let far : 1 // 2 ^ 140 ≤ abs (val two * val c) =
+      lin (abs-mul ℚ_algebra (val two) (val c) & multiple (abs (val c)) (ap abs two_is.1 ∙ abs_of_nonneg ℚ_algebra (nat 2) (//_nonneg 2 1)) & low & abs_nonneg ℚ_algebra (val c)) (reify atom) unfold follows in tt in
+    subst (λ z. 1 // 2 ^ 140 ≤ abs z) (sym is) (at_least _ _ (small_held 140 934 refl) far)
+
+-- The critical point of a mild quadratic is finite.
+pub mild_finite : (c : List Float) → IsMild c → Spaced (quadratic_point c ∷ [])
+unfolding Spaced
+mild_finite c (B, A, low) =
+    let double : Under 4 (two *ᶠ get_or c 2 nought) = product {a = 1} {b = 3} omega two_under A in
+    let far : 1 // 2 ^ 140 ≤ abs (val (two *ᶠ get_or c 2 nought)) = doubled _ A low in
+    (good (quotient {a = 3} {b = 140} omega (negative B) (good double) far)).0

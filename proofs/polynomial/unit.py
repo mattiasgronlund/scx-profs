@@ -78,8 +78,11 @@ UNIT = Unit(
     },
     not_proved=(
         "`merged` when an input is a NaN: it promises nothing then, and `total_cmp` can differ",
-        "the order of the roots of `solve_cubic` and `solve_quartic`: `solve` promises it only when the critical points"
-        " are finite and do not descend, and the sum of two neighbours does not overflow",
+        "the order of the roots of a quartic with no condition: `quartic_roots` promises it only when the roots of the"
+        " derivative are finite and do not descend, and the sum of two neighbours does not overflow. No proof limits"
+        " the steps of Newton's method in a room with one infinite end",
+        "the order of the roots of `solve_cubic` and `solve_quartic`: `cubic` promises it for moderate coefficients,"
+        " and no proof says yet that the balanced coefficients are moderate",
     ),
     left_out={
         "math": (
