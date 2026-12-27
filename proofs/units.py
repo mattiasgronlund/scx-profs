@@ -57,6 +57,8 @@ class Unit:
     vectors: str = ""  # The Rust file of `S::new` and `S::m`, for the function `S::new(x, y).m()` of rule 86.
     defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
     different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
+    signatures: tuple = ()  # The functions of `different` whose signature, or the head of whose `impl`, is also another one.
+    unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
     text: dict = dataclasses.field(default_factory=dict)

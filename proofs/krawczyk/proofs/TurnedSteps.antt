@@ -1,0 +1,124 @@
+-- The columns of a matrix become its rows, from the facts that the loops keep.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use GetsOr, HasAt, LendsAt
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.krawczyk.specs.Elimination use IsTurned, entry, nth, row_at
+from Rattle.krawczyk.specs.Inverses use zero_float
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, get_elem?-eq-none, length, replicate, set, set_of_length-le
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Entry `j` of each row comes from the column.
+abbrev pub put : (j : ℕ) → List (List Float) → List Float → List (List Float)
+put j [] _ = []
+put j (row ∷ rows) [] = row ∷ rows
+put j (row ∷ rows) (x ∷ col) = set row j x ∷ put j rows col
+
+nth_set : (row : List Float) (j : ℕ) (x : Float) → j < length row → nth (set row j x) j ≡ x
+nth_set [] j x less = absurd (omega only (less))
+nth_set (y ∷ row) zero x _ = refl
+nth_set (y ∷ row) (suc j) x less = nth_set row j x (omega only (less))
+
+nth_other : (row : List Float) (j l : ℕ) (x : Float) → j ≢ l → nth (set row j x) l ≡ nth row l
+nth_other [] j l x _ = refl
+nth_other (y ∷ row) zero zero x other = absurd (other refl)
+nth_other (y ∷ row) zero (suc l) x _ = refl
+nth_other (y ∷ row) (suc j) zero x _ = refl
+nth_other (y ∷ row) (suc j) (suc l) x other = nth_other row j l x (λ is. other (ap suc is))
+
+abbrev pub Wide : ℕ → List (List Float) → Type 0
+Wide n rows = (i : ℕ) (row : List Float) → get_elem? rows i ≡ some row → length row ≡ n
+
+put_at : (j n : ℕ) (rows : List (List Float)) (col : List Float) → length rows ≡ length col → Wide n rows → j < n
+    → (i : ℕ) → entry (put j rows col) i j ≡ nth col i
+put_at j n [] [] _ _ _ i = refl
+put_at j n [] (_ ∷ _) same _ _ i = absurd (omega only (same))
+put_at j n (_ ∷ _) [] same _ _ i = absurd (omega only (same))
+put_at j n (row ∷ rows) (x ∷ col) same wide less zero = nth_set row j x (omega only (wide 0 row refl, less))
+put_at j n (row ∷ rows) (x ∷ col) same wide less (suc i) = put_at j n rows col (omega only (same)) (λ i. wide (suc i)) less i
+
+put_other : (j l : ℕ) (rows : List (List Float)) (col : List Float) → j ≢ l → (i : ℕ) → entry (put j rows col) i l ≡ entry rows i l
+put_other j l [] _ _ i = refl
+put_other j l (_ ∷ _) [] _ i = refl
+put_other j l (row ∷ rows) (x ∷ col) other zero = nth_other row j l x other
+put_other j l (row ∷ rows) (x ∷ col) other (suc i) = put_other j l rows col other i
+
+-- The columns before `c` are done.
+abbrev pub SoFar : (columns rows : List (List Float)) (c : ℕ) → Type 0
+SoFar columns rows c = (i j : ℕ) → j < c → entry rows i j ≡ entry columns j i
+
+pub one_column : (n c : ℕ) (columns rows new : List (List Float)) (col : List Float) (rest : List (List Float))
+    → length rows ≡ n → Wide n rows → length col ≡ n → c < n → col ∷ rest ≡ drop c columns
+    → SoFar columns rows c → new ≡ put c rows col → SoFar columns new (suc c)
+one_column n c columns rows new col rest long wide tall less at so_far is i j below =
+    ap (λ rows. entry rows i j) is ∙ elim (split j c below) [
+      | inl here ↦ ap (λ l. entry (put c rows col) i l) here ∙ put_at c n rows col (long ∙ sym tall) wide less i
+          ∙ ap (λ row. nth row i) (first_of c columns at) ∙ sym (ap (λ l. entry columns l i) here)
+      | inr (other, before) ↦ put_other c j rows col other i ∙ so_far i j before
+    ]
+  where
+    split : (j c : ℕ) → j < suc c → (j ≡ c) ⊎ ((c ≢ j) × (j < c))
+    split j c less = omega only (less)
+    first_of : (c : ℕ) (columns : List (List Float)) → col ∷ rest ≡ drop c columns → col ≡ row_at columns c
+    first_of zero [] is = absurd (grind only (is))
+    first_of zero (_ ∷ _) is = grind only (is)
+    first_of (suc c) [] is = absurd (grind only (is))
+    first_of (suc c) (_ ∷ columns) is = first_of c columns is
+
+-- All the columns are done.
+pub turned : (n c : ℕ) (columns rows : List (List Float)) → length rows ≡ n → Wide n rows → length columns ≡ n → n ≤ c
+    → SoFar columns rows c → IsTurned n columns rows
+turned n c columns rows long wide tall all so_far = (long, wide, λ i j. elim (split j c) [
+      | inl less ↦ so_far i j less
+      | inr over ↦ past i j (omega only (over, all)) ∙ sym (ap (λ row. nth row i) (outside columns j (omega only (over, all, tall))))
+    ])
+  where
+    split : (j c : ℕ) → (j < c) ⊎ (c ≤ j)
+    split j c = omega
+    outside : (rows : List (List Float)) (j : ℕ) → length rows ≤ j → row_at rows j ≡ []
+    outside rows j over = ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) (get_elem?-eq-none rows over)
+    nothing : (row : List Float) (j : ℕ) → length row ≤ j → nth row j ≡ zero_float
+    nothing row j over = ap (λ o. elim o [ some v ↦ v | none ↦ zero_float ]) (get_elem?-eq-none row over)
+    past : (i j : ℕ) → n ≤ j → entry rows i j ≡ zero_float
+    past i j over = go (get_elem? rows i) refl
+      where
+        go : (o : Option (List Float)) → get_elem? rows i ≡ o → nth (elim o [ some row ↦ row | none ↦ [] ]) j ≡ zero_float
+        go none _ = refl
+        go (some row) at = nothing row j (omega only (wide i row at, over))
+
+pub drop_next : {A : Type 0} (c : ℕ) (list : List A) (x : A) (rest : List A) → x ∷ rest ≡ drop c list → rest ≡ drop (suc c) list
+drop_next zero [] x rest is = absurd (grind only (is))
+drop_next zero (_ ∷ _) x rest is = grind only (is)
+drop_next (suc c) [] x rest is = absurd (grind only (is))
+drop_next (suc c) (_ ∷ list) x rest is = drop_next c list x rest is
+
+-- One entry is written, or the row is too short.
+pub put_one : (row new : List Float) (j : ℕ) (x : Float) (r : Option (MutValue Float))
+    → GetsOr (j < length row) (LendsAt (record { old = row; new = new }) j) (new ≡ row) r
+    → ((part : MutValue Float) × (r ≡ some part) × (part.new ≡ x)) ⊎ (r ≡ none)
+    → new ≡ set row j x
+put_one row new j x none (out, kept) _ = kept ∙ sym (set_of_length-le row j x (omega only (out)))
+put_one row new j x (some part) (_, (_, all)) (inl (part', is, ends)) = all ∙ ap (λ p. set row j p.new) (some_inj.0 is) ∙ ap (set row j) ends
+put_one row new j x (some part) _ (inr bad) = absurd (grind only (bad))
+
+pub put_next {ℓ} : (j : ℕ) (it after : Zipping (Lending (List Float)) (List Float)) (x : MutValue (List Float) × RefValue Float) (W : Type 0)
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) it (some x) after
+    → x.0.new ≡ set x.0.old j x.1.now
+    → (it.left.rest.new ≡ put j it.left.rest.old it.right → W)
+    → after.left.rest.new ≡ put j after.left.rest.old after.right → W
+put_next j it after x W (l, r) is back rest =
+    back (l.lower.1 ∙ ap₂ (λ a b. a ∷ b) is rest ∙ sym (ap₂ (put j) l.lower.0 r.lower))
+
+pub put_end {ℓ} : (j : ℕ) (it after : Zipping (Lending (List Float)) (List Float)) (result : Option (MutValue (List Float) × RefValue Float))
+    → length it.left.rest.old ≡ length it.right
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) it result after → result ≡ none
+    → it.left.rest.new ≡ put j it.left.rest.old it.right
+put_end j it after result same stop is =
+    elim (subst (λ x. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) it x after) is stop) [
+      | inl (e, _) ↦ e.lower.1.0 ∙ sym (ap (λ o. put j o it.right) e.lower.0.0)
+      | inr (_, e, e') ↦ absurd (grind only (e.lower.0, e'.lower.0, same))
+    ]

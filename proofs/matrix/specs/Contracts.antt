@@ -5,6 +5,9 @@ from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, �
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, Limit, NumError, NumFailure
 from Rattle.matrix.specs.Entries use IsZeros, Same, SameSize, Written, cell, heavy, inside, near, peak, tiny
+from Rattle.matrix.specs.Elimination use Reduces, reduced
+from Rattle.matrix.specs.Solution use solution
+from Rattle.matrix.specs.Sweeps use Unsettled, after, off_after, vectors_after
 from Rattle.matrix.types use JacobiState, LinearSolution, LuDecomposition, Matrix
 from Rattle.vectors.specs.Formulas use eff_zero, one, zero
 from Rattle.vectors.types use Vec3
@@ -35,7 +38,9 @@ Stored a r c x b (Err e) = (inside a r c ≡ false) × Same a b × Refused Inval
 abbrev pub Added : Matrix → ℕ → ℕ → Float → Matrix → Result (Unit {0}) NumError → Type 0
 Added a r c x b result = Stored a r c (cell a r c ⊞ x) b result
 
--- A matrix of zeros. A refusal: the number of entries has no `usize`, or the memory is not there.
+-- A matrix of zeros. A refusal: the number of entries is not below 2^64, or `errors::limits::try_filled` gives nothing.
+-- That is so for more than `MAX_ALLOC_BYTES` bytes, and it can be so for each smaller size, when the allocator has no memory.
+-- Thus the contract cannot promise an answer for a small size.
 abbrev pub Built : ℕ → ℕ → Result Matrix NumError → Type 0
 Built rows cols (Ok m) = IsZeros rows cols m
 Built rows cols (Err e) =
@@ -66,9 +71,10 @@ Decomposed n b lu =
 abbrev pub FirstLight : Matrix → ℕ → Type 0
 FirstLight a r = (r < a.rows) × (lt (peak a r a.cols) eff_zero ≡ true) × ((k : ℕ) → k < r → heavy a k)
 
--- The decomposition is done exactly for a square matrix where each row has an entry of 1e-12 or more.
+-- The decomposition is done exactly for a square matrix where each row has an entry of 1e-12 or more. Its entries are those of
+-- the float elimination `reduced`. An error leaves the matrix as it was: it is not square, or a row has no entry of 1e-12 or more.
 abbrev pub Decomposes : Matrix → Matrix → Result LuDecomposition NumError → Type 0
-Decomposes a b (Ok lu) = (a.rows ≡ a.cols) × ((r : ℕ) → r < a.rows → heavy a r) × Decomposed a.rows b lu
+Decomposes a b (Ok lu) = (a.rows ≡ a.cols) × ((r : ℕ) → r < a.rows → heavy a r) × Decomposed a.rows b lu × Reduces a b lu
 Decomposes a b (Err e) =
     Same a b
     × (((a.rows ≢ a.cols) × Refused (Invalid.MatrixNotSquare a.rows a.cols) e)
@@ -81,12 +87,13 @@ RowsValid n index = (i r : ℕ) → i < n → get_elem? index i ≡ Some r → r
 abbrev pub LastTiny : Matrix → ℕ → Type 0
 LastTiny m i = (i < m.rows) × (tiny (cell m i i) ≡ true) × ((k : ℕ) → i < k → k < m.rows → tiny (cell m k k) ≡ false)
 
--- The answer has the length of `rhs`, and its entries past the matrix are those of `rhs`.
+-- The answer is the result of the float substitutions `solution`. Its entries past the matrix are those of `rhs`.
 abbrev pub SolvesWith : Matrix → List ℕ → List Float → Result (List Float) NumError → Type 0
 SolvesWith m index rhs (Ok x) =
     (m.rows ≤ length index) × (m.rows ≤ length rhs) × RowsValid m.rows index
     × ((i : ℕ) → i < m.rows → tiny (cell m i i) ≡ false)
     × (length x ≡ length rhs) × ((k : ℕ) → m.rows ≤ k → get_elem? x k ≡ get_elem? rhs k)
+    × (x ≡ solution m.cols m.rows m.«data» index rhs)
 SolvesWith m index rhs (Err e) =
     (Refused Invalid.SizeMismatch e
         × ((length index < m.rows) ⊎ (length rhs < m.rows)
@@ -94,11 +101,14 @@ SolvesWith m index rhs (Err e) =
     ⊎ ((i : ℕ) × LastTiny m i × FailedBy (NumFailure.Singular (cell m i i)) e)
     ⊎ ((m.rows ≢ m.cols) × Refused Invalid.IndexOutside e)
 
+-- The answer is the one of the substitutions `solution` on the decomposition `reduced`, and `near_singular` is its mark.
 -- The refusals come in this order. The last one needs a pivot from above its place: all sizes in its column were NaN.
 abbrev pub Solves : Matrix → List Float → Result LinearSolution NumError → Type 0
 Solves m rhs (Ok s) =
     (m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (m.rows ≤ 1000) × ((r : ℕ) → r < m.rows → heavy m r)
     × (length s.x ≡ m.rows)
+    × (let lu = reduced m m.rows in
+        (s.x ≡ solution m.rows m.rows lu.cells lu.index rhs) × (s.near_singular ≡ lu.near_singular))
 Solves m rhs (Err e) =
     ((m.rows ≢ m.cols) × Refused (Invalid.MatrixNotSquare m.rows m.cols) e)
     ⊎ ((m.rows ≡ m.cols) × (length rhs ≢ m.rows) × Refused (Invalid.RhsSize m.rows (length rhs)) e)
@@ -108,18 +118,19 @@ Solves m rhs (Err e) =
         × (r : ℕ) × FirstLight m r × (operation : Name) × (cause : NumError)
         × FailedBy (NumFailure.Singular (peak m r m.cols)) cause × (e ≡ NumError.Call operation cause))
     ⊎ ((m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (m.rows ≤ 1000) × ((r : ℕ) → r < m.rows → heavy m r)
-        × (b : Matrix) × (lu : LuDecomposition) × Decomposed m.rows b lu
+        × (b : Matrix) × (lu : LuDecomposition) × Decomposed m.rows b lu × Reduces m b lu
         × (i : ℕ) × LastTiny b i × FailedBy (NumFailure.Singular (cell b i i)) e
         × ((k : ℕ) × (r : ℕ) × (get_elem? lu.index k ≡ Some r) × (r < k)))
 
--- The two entries are turned by the angle of `s` and `tau`, first the one of `ij`.
+-- The two entries are turned by the angle of `s` and `tau`, first the one of `ij`. After a refusal the matrix is as before.
 abbrev pub Rotated : Matrix → Float → Float → ℕ × ℕ → ℕ × ℕ → Matrix → Result (Unit {0}) NumError → Type 0
 Rotated a s tau ij kl b (Ok _) =
     (inside a ij.0 ij.1 ≡ true) × (inside a kl.0 kl.1 ≡ true)
     × (m : Matrix)
     × Written a ij.0 ij.1 (cell a ij.0 ij.1 ⊟ s ✕ (cell a kl.0 kl.1 ⊞ cell a ij.0 ij.1 ✕ tau)) m
     × Written m kl.0 kl.1 (cell a kl.0 kl.1 ⊞ s ✕ (cell a ij.0 ij.1 ⊟ cell a kl.0 kl.1 ✕ tau)) b
-Rotated a s tau ij kl b (Err e) = (inside a ij.0 ij.1 ≡ false) ⊎ (inside a kl.0 kl.1 ≡ false)
+Rotated a s tau ij kl b (Err e) =
+    ((inside a ij.0 ij.1 ≡ false) ⊎ (inside a kl.0 kl.1 ≡ false)) × Same a b × Refused Invalid.IndexOutside e
 
 -- No later value is below an earlier one. Without a NaN, the values ascend.
 abbrev pub Ordered : List Float → Type 0
@@ -145,6 +156,23 @@ Sorts d v e w =
     × (((length d ≡ v.rows) × (length d ≡ v.cols) × Moves d v e w × Ordered e)
         ⊎ (((length d ≢ v.rows) ⊎ (length d ≢ v.cols)) × (e ≡ d) × Same v w))
 
+-- The square identity matrix with the rows of `a`: the vectors before the first sweep
+abbrev pub Starts : Matrix → Matrix → Type 0
+Starts a e = (e.rows ≡ a.rows) × (e.cols ≡ a.rows) × IsIdentity e e
+
+-- The solver stops before the sweep `i`, the first one whose sum above the diagonal is below 1e-12.
+-- The values and the vectors are those of the state `after` the sweeps, moved together.
+abbrev pub Settles : Matrix → Matrix → ℕ → List Float → Matrix → ℕ → Float → Type 0
+Settles a e i values vectors rotations sum =
+    (i < 50) × Unsettled a e i × (sum ≡ off_after a e i) × (lt sum eff_zero ≡ true) × (rotations ≡ (after a e i).rotations)
+    × (v : Matrix) × vectors_after a e i v × Moves (after a e i).d v values vectors
+
+-- The sum is not below 1e-12 before each of the 50 sweeps. The values and the vectors are those `after` the last one.
+abbrev pub RunsOut : Matrix → Matrix → List Float → Matrix → ℕ → Float → Type 0
+RunsOut a e values vectors rotations sum =
+    Unsettled a e 50 × (sum ≡ off_after a e 49) × (rotations ≡ (after a e 50).rotations)
+    × (values ≡ (after a e 50).d) × vectors_after a e 50 vectors
+
 -- The state at the end. It is converged exactly when the off-diagonal sum is below 1e-12; then the values are in order, and
 -- the entries above the diagonal are those below it. The entries on and below the diagonal never change.
 abbrev pub Swept : Matrix → Matrix → JacobiState → Type 0
@@ -153,6 +181,9 @@ Swept a b st =
     × (st.converged ≡ lt st.off_diagonal eff_zero)
     × ((r c : ℕ) → c ≤ r → r < a.rows → cell b r c ≡ cell a r c)
     × (st.converged ≡ true → Ordered st.values × ((r c : ℕ) → r < c → c < a.rows → cell b r c ≡ cell a c r))
+    × (e : Matrix) × Starts a e
+    × (((st.converged ≡ true) × (i : ℕ) × Settles a e i st.values st.vectors st.rotations st.off_diagonal)
+        ⊎ ((st.converged ≡ false) × RunsOut a e st.values st.vectors st.rotations st.off_diagonal))
 
 abbrev pub Diagonalized : Matrix → Matrix → Result (Option JacobiState) NumError → Type 0
 Diagonalized a b (Ok None) = (¬ Symmetric a) × Same a b

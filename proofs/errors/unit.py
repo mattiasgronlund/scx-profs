@@ -16,11 +16,16 @@ UNIT = Unit(
         "solve_rt": "proofs/errors/src/solve.rt",
     },
     functions={
+        ("lib", "ErrorKind::name"): "error",
+        ("lib", "NumFailure::name"): "error",
         ("lib", "NumFailure::kind"): "error",
+        ("lib", "Limit::name"): "error",
+        ("lib", "Invalid::name"): "error",
         ("lib", "NumError::invalid_input"): "error",
         ("lib", "NumError::failed"): "error",
         ("lib", "NumError::call"): "error",
         ("lib", "NumError::kind"): "error",
+        ("lib", "NumError::name"): "error",
         ("limits_rt", "fits"): "limits",
         ("limits_rt", "try_filled"): "limits",
         ("solve_rt", "StepControlFailure::reason"): "solve",
@@ -46,7 +51,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; mod limits; mod solve;'
         " type Real = MaybeNan<f64>;"
-        " impl NumFailure {} impl NumError {}",
+        " impl ErrorKind {} impl NumFailure {} impl Limit {} impl Invalid {} impl NumError {}",
         "limits_rt": "",
         "solve_rt": "use core::num::MaybeNan; use crate::{ErrorKind, NumError}; type Real = MaybeNan<f64>;"
         " impl StepControlFailure {} impl SolveFailure {} impl<E: EvalError> SolveError<E> {}",
@@ -66,7 +71,6 @@ UNIT = Unit(
             "<NumError as fmt::Display>",
             "<NumError as std::error::Error>",
             "<Chain<'_> as fmt::Display>",
-            *(f"fn {t}::name" for t in ("ErrorKind", "Invalid", "Limit", "NumError", "NumFailure")),
             *(f"fn NumError::{n}" for n in ("cause", "failure", "limit", "operation")),
             "fn chain",
             "struct Chain",

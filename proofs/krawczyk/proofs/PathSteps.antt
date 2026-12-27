@@ -1,0 +1,172 @@
+-- One step of the path of Newton's iteration, from the facts that the loops keep.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirst, YieldsFirstMut, Zipping, Zips
+from Rattle.krawczyk.crate.proofs.MatrixLoops use NextLent
+from Rattle.krawczyk.crate.proofs.NewtonSteps use kept_if
+from Rattle.krawczyk.specs.Inverses use all_finite
+from Rattle.krawczyk.specs.NewtonPath use
+    After, Compared, ErrorAt, GoesOn, Halved, Iterate, Lost, NoRootAt, RootAt, Steps, Stops, halfway, halved, moved
+from Rattle.krawczyk.specs.Newton use step
+from RattleFloats.Ieee use Float, binary64, inf, sub
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length
+from native.Bool use eqb
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each case below the number of halvings had no value.
+pub one_more {ℓ} : (P : ℕ → Type ℓ) (c : ℕ) → ((l : ℕ) → l < c → P l) → P c → (l : ℕ) → l < suc c → P l
+one_more P c before now l less = elim (split l c less) [ inl l₁ ↦ before l l₁ | inr is ↦ subst P (sym is) now ]
+  where
+    split : (l c : ℕ) → l < suc c → (l < c) ⊎ (l ≡ c)
+    split l c less = omega only (less)
+
+pub not_some : {A : Type 0} (r : Bool) (o : Option A) → r ≡ elim o [ some _ ↦ true | none ↦ false ] → r ≡ false → o ≡ none
+not_some r none _ _ = refl
+not_some r (some _) is bad = absurd (grind only (is, bad))
+
+pub not_none : {A : Type 0} (r : Bool) (o : Option A) → r ≡ elim o [ some _ ↦ true | none ↦ false ] → r ≡ true → o ≡ none → ⊥
+not_none r none is yes_ _ = grind only (is, yes_)
+not_none r (some _) is _ bad = grind only (bad)
+
+differs : (a b : ℕ) (r : Bool) → r ≡ not (eqb a b) → ((r ≡ false → a ≡ b) × (r ≡ true → a ≢ b))
+differs a b r is = (λ e. grind (is, e), λ e same. grind (is, e, same))
+
+-- What the test of the system decides
+pub compared {ℓ} : (post : ℕ → Bool → Type ℓ) (other : Type ℓ) (i : Iterate) (now : ℕ) (last last_f : Float) (changed : Bool)
+    → ((w : ℕ) → post w changed → changed ≡ not (eqb w now))
+    → elim i.system [ some w ↦ post w changed | none ↦ (changed ≡ false) × other ]
+    → ((changed ≡ true) × (last ≡ inf false) × (last_f ≡ inf false))
+      ⊎ ((changed ≡ false) × (last ≡ i.last) × (last_f ≡ i.last_f))
+    → Compared i now last last_f
+compared post other i now last last_f changed law fact way = go i.system refl fact way
+  where
+    go : (o : Option ℕ) → i.system ≡ o → elim o [ some w ↦ post w changed | none ↦ (changed ≡ false) × other ]
+        → ((changed ≡ true) × (last ≡ inf false) × (last_f ≡ inf false))
+          ⊎ ((changed ≡ false) × (last ≡ i.last) × (last_f ≡ i.last_f))
+        → Compared i now last last_f
+    go (some w) at turn (inl (is, a, b)) = inr (w, at, (differs w now changed (law w turn)).1 is, a, b)
+    go (some w) at turn (inr (is, a, b)) =
+        inl ((λ was at'. some_inj.0 (sym at' ∙ at) ∙ (differs w now changed (law w turn)).0 is), a, b)
+    go none at (no_change, _) (inl (is, _, _)) = absurd (grind only (no_change, is))
+    go none at _ (inr (_, a, b)) = inl ((λ was at'. absurd (grind only (at, at'))), a, b)
+
+-- The counter of the loop does not wrap.
+pub counted {ℓ} : (P : ℕ → Type ℓ) (n m : ℕ) → m ≡ suc n → P (suc n) → P m
+counted P n m is h = subst P (sym is) h
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) (no_value : List Float → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) (both : Type 0) (halvings : ℕ) where
+  -- All the ends had no value.
+  pub lost : (i : Iterate) (b y : List Float) (c : ℕ) → i.before ≡ some b → halvings ≤ c
+      → ((l : ℕ) → l < c → no_value (halved l b i.y)) → y ≡ halved c b i.y → no_value y
+      → Lost gives no_value inverse both halvings i
+  lost i b y c is all before at none_ = inr (b, is, λ l less.
+      one_more (λ l. no_value (halved l b i.y)) c before (subst no_value at none_) l (omega only (all, less)))
+
+  -- After all the steps
+  pub all_steps : (start : List Float) (n : ℕ) (i : Iterate) (b : Bool) (result : Option (List Float))
+      → After gives no_value inverse both halvings start n i → 40 ≤ n → n ≤ 40 → b ≡ all_finite i.y
+      → result ≡ kept_if b i.y
+      → elim result [
+          | some y ↦ RootAt gives no_value inverse both halvings start y
+          | none ↦ NoRootAt gives no_value inverse both halvings start
+        ]
+  all_steps start n i b result path many few is what =
+      let at_end = subst (λ n. After gives no_value inverse both halvings start n i) (exact n many few) path in
+      subst (λ r. elim r [
+          | some y ↦ RootAt gives no_value inverse both halvings start y
+          | none ↦ NoRootAt gives no_value inverse both halvings start
+        ]) (sym what) (go b is at_end)
+    where
+      exact : (n : ℕ) → 40 ≤ n → n ≤ 40 → n ≡ 40
+      exact n a b = omega only (a, b)
+      go : (b : Bool) → b ≡ all_finite i.y → After gives no_value inverse both halvings start 40 i
+          → elim (kept_if b i.y) [
+              | some y ↦ RootAt gives no_value inverse both halvings start y
+              | none ↦ NoRootAt gives no_value inverse both halvings start
+            ]
+      go true is path = inr (i, path, refl, sym is)
+      go false is path = inr (i, path, sym is)
+
+-- One more row of the step is written.
+pub moved_next : (f : List Float) (it after : Zipping (Lending Float) (List (List Float))) (W : Type 0) (o n s : Float) (row : List Float)
+    → it.left.rest.old ≡ o ∷ after.left.rest.old → it.left.rest.new ≡ n ∷ after.left.rest.new → it.right ≡ row ∷ after.right
+    → n ≡ sub binary64 o s → s ≡ step row f
+    → (it.left.rest.new ≡ moved f it.right it.left.rest.old → W)
+    → after.left.rest.new ≡ moved f after.right after.left.rest.old → W
+moved_next f it after W o n s row olds news rows is step_ back rest =
+    back (news ∙ ap₂ (λ a b. a ∷ b) (is ∙ ap (sub binary64 o) step_) rest
+      ∙ sym (ap₂ (moved f) rows olds))
+
+-- Every row of the step is written.
+pub moved_end {ℓ} : (f : List Float) (it after : Zipping (Lending Float) (List (List Float)))
+    (result : Option (MutValue Float × RefValue (List Float)))
+    → length it.left.rest.old ≡ length it.right → NextLent {ℓ} it result after → result ≡ none
+    → it.left.rest.new ≡ moved f it.right it.left.rest.old
+moved_end f it after result same stop is = elim (subst (λ x. NextLent it x after) is stop) [
+    | inl (e, _) ↦ e.lower.1.0 ∙ sym (ap (moved f it.right) e.lower.0.0)
+    | inr (_, e, e') ↦ absurd (grind only (e.lower.0, e'.lower.0, same))
+  ]
+
+-- Every entry of the middle is written.
+pub half_end {ℓ} : (it after : Zipping (Lending Float) (List Float)) (result : Option (MutValue Float × Float))
+    → length it.left.rest.old ≡ length it.right
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirst) it result after → result ≡ none
+    → it.left.rest.new ≡ halfway it.left.rest.old it.right
+half_end it after result same stop is =
+    elim (subst (λ x. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirst) it x after) is stop) [
+      | inl (e, _) ↦ e.lower.1.0 ∙ sym (ap (λ o. halfway o it.right) e.lower.0.0)
+      | inr (_, e, e') ↦ absurd (grind only (e.lower.0, e'.lower.0, same))
+    ]
+
+-- The same path for another function that gives as much
+mod _ {ℓ} (gives gives' : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) (no_value no_value' : List Float → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) (both both' : Type 0) (halvings : ℕ)
+    (into : (y f : List Float) (j : List (List Float)) (now : ℕ) → gives y f j now → gives' y f j now)
+    (none_into : (y : List Float) → no_value y → no_value' y) (to : both → both') (back : both' → both) where
+  same_halved : (i : Iterate) (y : List Float) → Halved gives no_value inverse both halvings i y
+      → Halved gives' no_value' inverse both' halvings i y
+  same_halved i y (inl it) = inl it
+  same_halved i y (inr (b, k, at, few, is, all)) = inr (b, k, at, few, is, λ l less. none_into (halved l b i.y) (all l less))
+
+  same_lost : (i : Iterate) → Lost gives no_value inverse both halvings i → Lost gives' no_value' inverse both' halvings i
+  same_lost i (inl (is, none_)) = inl (is, none_into i.y none_)
+  same_lost i (inr (b, at, all)) = inr (b, at, λ l few. none_into (halved l b i.y) (all l few))
+
+  same_steps : (i : Iterate) (y : List Float) (now : ℕ) (size residual last last_f : Float) (next : List Float)
+      → Steps gives no_value inverse both halvings i y now size residual last last_f next
+      → Steps gives' no_value' inverse both' halvings i y now size residual last last_f next
+  same_steps i y now size residual last last_f next (h, f, j, c, given_, r₁, r₂, r₃, r₄, r₅, r₆) =
+      (same_halved i y h, f, j, c, into y f j now given_, r₁, r₂, r₃, r₄, r₅, r₆)
+
+  same_after : (start : List Float) (n : ℕ) (i : Iterate) → After gives no_value inverse both halvings start n i
+      → After gives' no_value' inverse both' halvings start n i
+  same_after start zero i it = it
+  same_after start (suc n) i (from_, path, y, now, last, last_f, made, (moves, more), at, sys) =
+      (from_, same_after start n from_ path, y, now, last, last_f, same_steps from_ y now i.last i.last_f last last_f i.y made
+        , (moves, elim more [ inl less ↦ inl less | inr (b, less) ↦ inr (to b, less) ]), at, sys)
+
+  pub same_root_at : (start y : List Float) → RootAt gives no_value inverse both halvings start y
+      → RootAt gives' no_value' inverse both' halvings start y
+  same_root_at start y (inr (i, path, at, fin_)) = inr (i, same_after start 40 i path, at, fin_)
+  same_root_at start y (inl (n, few, i, path, now, size, residual, last, last_f, next, made, stops)) =
+      inl (n, few, i, same_after start n i path, now, size, residual, last, last_f, next
+        , same_steps i y now size residual last last_f next made
+        , elim stops [ inl zero_ ↦ inl zero_ | inr (less, all) ↦ inr (less, λ b. all (back b)) ])
+
+  pub same_no_root_at : (start : List Float) → NoRootAt gives no_value inverse both halvings start
+      → NoRootAt gives' no_value' inverse both' halvings start
+  same_no_root_at start (inr (i, path, rest)) = inr (i, same_after start 40 i path, rest)
+  same_no_root_at start (inl (n, few, i, path, why)) = inl (n, few, i, same_after start n i path, elim why [
+      | inl gone ↦ inl (same_lost i gone)
+      | inr (y, h, f, j, now, given_, rest) ↦ inr (y, same_halved i y h, f, j, now, into y f j now given_, rest)
+    ])
+
+  pub same_error_at : (fails fails' : List Float → Type ℓ) → ((y : List Float) → fails y → fails' y) → (start : List Float)
+      → ErrorAt gives no_value inverse both halvings fails start → ErrorAt gives' no_value' inverse both' halvings fails' start
+  same_error_at fails fails' fail_into start (n, few, i, path, y, h, bad) =
+      (n, few, i, same_after start n i path, y, same_halved i y h, fail_into y bad)
