@@ -180,6 +180,8 @@ UNIT = Unit(
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
-        "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
+        "`locate_from`, `locate_recording`: in a mesh where a side is locally Delaunay only because of its segments, `Lost` is a possible answer."
+        " In a mesh where each side is locally Delaunay without the segments, a walk from a triangle of the mesh finds each finite point that is"
+        " strictly inside the enclosing triangle (`Adrift` in `specs/Locates.antt`)",
     ),
 )
