@@ -8,7 +8,8 @@ UNIT = Unit(
     name="cdt",
     generic=True,
     rust={"cdt": CDT, "replay": "crates/scx-algo/src/cdt/replay.rs"},
-    rattle={"lib": "proofs/cdt/src/lib.rt", "watch": "proofs/cdt/src/replay.rt"},
+    rattle={"lib": "proofs/cdt/src/lib.rt", "watch": "proofs/cdt/src/replay.rt"}
+    | {name: f"proofs/cdt/src/{name}.rt" for name in ("constrain", "order", "start", "inside")},
     functions={
         ("lib", name): "cdt"
         for name in (
@@ -40,6 +41,13 @@ UNIT = Unit(
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
+    | {
+        ("constrain", f"Cdt::{name}"): "cdt"
+        for name in ("visit_fan", "fan", "side", "mark", "unmark", "ahead", "crossed", "clear", "constrain")
+    }
+    | {("inside", f"Cdt::{name}"): "cdt" for name in ("parity", "inside", "sides", "sees", "takes")}
+    | {("order", name): "cdt" for name in ("hilbert_order", "hilbert_keys")}
+    | {("start", name): "cdt" for name in ("Cdt::new", "Cdt::check_enclosed", "circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")},
     imports={
@@ -68,18 +76,50 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; use core::cmp::Ordering; use core::num::MaybeNan;'
+        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; mod constrain; mod order; mod start; mod inside; use core::cmp::Ordering; use core::num::MaybeNan;'
         " use budget::{Budget, Exhausted}; use errors::ErrorKind; use exact_signs::{incircle, orient2d};"
         " use ranges::FloatTests; use vectors::Point2; type Real = MaybeNan<f64>;"
         " impl CdtError {} impl Tri {} impl Triangulation {} impl Cdt {}",
         "watch": "use crate::{Cdt, CdtError, Tri, slot}; use budget::Budget; use std::sync::Arc; use vectors::Point2;"
         " impl Block {} impl InsertionCache {}",
+        "constrain": "use std::collections::VecDeque; use core::cmp::Ordering; use budget::Budget;"
+        " use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn}; impl Cdt {}",
+        "order": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
+        " use crate::{MAX, MIN, Real}; use vectors::Point2;",
+        "start": "use core::cmp::Ordering; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
+        " use exact_signs::orient2d; use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
+        "inside": "use core::cmp::Ordering; use exact_signs::{incircle, orient2d}; use vectors::Point2;"
+        " use crate::start::encroaches; use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER}; impl Cdt {}",
     },
     structs={("lib", n): "cdt" for n in ("Tri", "Cdt", "Round", "Triangulation")}
     | {("watch", n): "replay" for n in ("Block", "InsertionCache", "Trace")},
-    enums={("lib", n): "cdt" for n in ("CdtError", "Lenient", "Found")},
+    enums={("lib", n): "cdt" for n in ("CdtError", "Lenient", "Found")} | {("constrain", "Walk"): "cdt"},
     impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ()), ("watch", "<Trace as Watch>"): ("replay", ())},
     traits={("watch", "Watch"): ("replay", ("read", "write"), ())},
+    rattle_only={
+        # `total_cmp` of `f64`, which `Real` does not have.
+        ("order", "TotalOrder"): "trait TotalOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("order", "<f64 as TotalOrder>"): "impl TotalOrder for f64 { fn total_cmp(&self, other: &f64) -> Ordering {"
+        " f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        # The closures of `fan` and `side`: the contract of a closure does not say what its end leaves in a borrow.
+        ("constrain", "<Pushes<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Pushes<'a> { fn drop(&mut self); }",
+        ("constrain", "<Pushes<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Pushes<'a> {"
+        " type Output = (); fn call_mut(&mut self, r: (Round,)) { self.out.push(r.0) } }",
+        ("constrain", "<Leaves<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Leaves<'a> { fn drop(&mut self); }",
+        ("constrain", "<Leaves<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Leaves<'a> {"
+        " type Output = (); fn call_mut(&mut self, r: (Round,)) { let r = r.0;"
+        " if self.side.is_none() && r.v[1] == self.y { *self.side = Some((r.t, (r.i + 2) % 3)); } } }",
+        ("constrain", "<Comes<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Comes<'a> { fn drop(&mut self); }",
+        ("constrain", "<Comes<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Comes<'a> {"
+        " type Output = (); fn call_mut(&mut self, r: (Round,)) { let r = r.0;"
+        " if self.side.is_none() && r.v[2] == self.x { *self.side = Some((r.t, (r.i + 1) % 3)); } } }",
+    },
+    closures={
+        ("order", "hilbert_order"): ("at = |v: u64| -> (Real, Real)",),
+        ("order", "hilbert_keys"): ("cell = |v: Real, lo: Real, hi: Real| -> u32",),
+        ("inside", "Cdt::takes"): ("is_inner = |t: u32| -> bool",),
+    },
+    partial=(("constrain", "Cdt::visit_fan"), ("constrain", "Cdt::constrain")),
     left_out={
         "cdt": (
             "<CdtError as fmt::Display>",
@@ -96,27 +136,6 @@ UNIT = Unit(
             "fn Triangulation::refine_kept",
             "fn Triangulation::refine_kept_observing",
             "struct Refine",
-            "fn circumcentre",
-            "fn encroaches",
-            "fn hilbert_order",
-            "fn hilbert_keys",
-            "fn Cdt::new",
-            "fn Cdt::check_enclosed",
-            "fn Cdt::visit_fan",
-            "fn Cdt::fan",
-            "fn Cdt::side",
-            "fn Cdt::ahead",
-            "fn Cdt::mark",
-            "fn Cdt::unmark",
-            "fn Cdt::constrain",
-            "fn Cdt::crossed",
-            "fn Cdt::clear",
-            "fn Cdt::sides",
-            "fn Cdt::takes",
-            "fn Cdt::sees",
-            "fn Cdt::parity",
-            "fn Cdt::inside",
-            "enum Walk",
         ),
         "replay": ("fn InsertionCache::build",),
     },
@@ -124,6 +143,8 @@ UNIT = Unit(
     not_proved=(
         "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
+        "`Cdt::constrain`: that its loop ends, and that each walk along a segment ends",
+        "`Cdt::visit_fan`, `Cdt::fan`, `Cdt::side`: that all triangles at a point are in one turn; it is a condition, which each step keeps",
         "a triangulation with sides that are locally Delaunay has empty circles",
         "the triangles cover the enclosing triangle and do not overlap",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
