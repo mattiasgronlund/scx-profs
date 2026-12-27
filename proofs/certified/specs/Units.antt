@@ -1,7 +1,7 @@
 -- The bound of `unit`: each component is within `unit_error` of the one of the exact unit vector.
 -- The exact length is a root, so each number `D` below it and `D + e` above it stands for it.
 from Prim.Native.Nat use ◌^◌
-from Rattle.certified.specs.Constants use gamma_6
+from Rattle.certified.specs.Constants use gamma_6, largest_most
 from Rattle.certified.specs.Formulas use unit_error
 use Rattle.certified.specs.Formulas as formulas
 from Rattle.certified.specs.Lengths use root_squared, same_square, square_up
@@ -12,8 +12,11 @@ from Rattle.vectors.specs.Formulas use direction, eff_zero_sq, has_direction, ha
 use Rattle.vectors.specs.Formulas as V
 from Rattle.vectors.specs.Lemmas.Finite use finite_of, long_enough
 from Rattle.vectors.specs.Lemmas.Long use unitized_reaches
+from Rattle.vectors.specs.Lemmas.Size use sizes
 from Rattle.vectors.types use Vec3
 from RattleFloats.Ieee use Float, binary64, finite, le
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Patterns use Good_in_range
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Option, Some
@@ -107,8 +110,18 @@ one_part r x d D e w some D0 e0 over under low high wide side near =
       (lin (both & m1 & up & near & x2 & under & D0 & e0) (reify atom) unfold follows in tt)
       (lin (both & m2 & down & near & x2 & under & D0 & e0) (reify atom) unfold follows in tt)
 
-unitized_sound : (v : Vec3 Float) → IsFinite (length_squared v) → IsLong v → Units v (unitized v (length_squared v))
-unitized_sound v fine long D e (D0, e0, low, high) =
+-- The same with the exact part 6 u, and the size of the rounded length.
+abbrev pub Closer : ℚ → ℚ → Float → Float → Type 0
+Closer D e r x = abs (val r * D - val x) ≤ 6 // 1 * unit * D + 2 // 1 * e
+
+abbrev pub Reached : Vec3 Float → Vec3 Float → Type 0
+Reached v r = IsFinite (V.length v) × (val (V.length v) ≤ nat (2 ^ 600)) × ((D e : ℚ) → Between D e v
+    → (Closer D e r.x v.x × Closer D e r.y v.y × Closer D e r.z v.z)
+      × (1 // (2 ^ 42) ≤ val (V.length v)) × (val (V.length v) ≤ (𝟙 + 28 // 10 * unit) * (D + e)))
+
+unitized_near : (v : Vec3 Float) → IsFinite (length_squared v) → IsLong v → Reached v (unitized v (length_squared v))
+unitized_near v fine long = ((sizes v fine long).3, size, λ D e between.
+    let (D0, e0, low, high) = between in
     let s = length_squared v in
     let some = long_enough v fine long in
     let near = square_exact v fine in
@@ -131,16 +144,22 @@ unitized_sound v fine long D e (D0, e0, low, high) =
     let gx = square_up (val v.x) in
     let gy = square_up (val v.y) in
     let gz = square_up (val v.z) in
-    let last : (a : ℚ) → a ≤ 6 // 1 * unit * D + 2 // 1 * e → a ≤ val unit_error * D + 2 // 1 * e =
-      λ a h. lin (h & gamma_6 ✕ D0) (reify atom) unfold follows in tt in
     let r = unitized v s in
-    ( last _ (one_part (val r.x) (val v.x) d D e w d_low D0 e0 over under low high wide (lin (gy & gz) (reify atom) unfold follows in tt) reach.0)
-    , last _ (one_part (val r.y) (val v.y) d D e w d_low D0 e0 over under low high wide (lin (gx & gz) (reify atom) unfold follows in tt) reach.1)
-    , last _ (one_part (val r.z) (val v.z) d D e w d_low D0 e0 over under low high wide (lin (gx & gy) (reify atom) unfold follows in tt) reach.2) )
+    ((one_part (val r.x) (val v.x) d D e w d_low D0 e0 over under low high wide (lin (gy & gz) (reify atom) unfold follows in tt) reach.0
+    , one_part (val r.y) (val v.y) d D e w d_low D0 e0 over under low high wide (lin (gx & gz) (reify atom) unfold follows in tt) reach.1
+    , one_part (val r.z) (val v.z) d D e w d_low D0 e0 over under low high wide (lin (gx & gy) (reify atom) unfold follows in tt) reach.2), d_low, under))
+  where
+    size : val (V.length v) ≤ nat (2 ^ 600)
+    size =
+        let S : Good (length_squared v) = (fine, add-fits binary64 (v.x *ᶠ v.x +ᶠ v.y *ᶠ v.y) (v.z *ᶠ v.z)) in
+        let rooted = root_squared (length_squared v) S (square_exact v fine).0 in
+        let most = (Good_in_range (length_squared v) S).1 in
+        ≤_of_squares ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt)
+          (lin (rooted.1.0 & most & largest_most) (reify atom) unfold follows in tt)
 
 -- What an answer promises. `None` promises nothing.
 abbrev pub Answer : Vec3 Float → Option (Vec3 Float) → Type 0
-Answer v o = elim o [ | Some r ↦ Units v r | None ↦ Unit {0} ]
+Answer v o = elim o [ | Some r ↦ Reached v r | None ↦ Unit {0} ]
 
 chosen : (v : Vec3 Float) (a b : Bool) → finite (length_squared v) ≡ a → has_unit v ≡ b
     → Answer v (cond (a && b) (Some (V.unit v)) None)
@@ -149,10 +168,17 @@ chosen v true true f h =
     let long : IsLong v = sym (ap (λ (c : Bool). cond c (le eff_zero_sq (length_squared v)) (has_direction v)) f) ∙ h in
     let same : V.unit v ≡ unitized v (length_squared v) =
       ap (λ (c : Bool). cond c (unitized v (length_squared v)) (direction v)) f in
-    subst (Units v) (sym same) (unitized_sound v fine long)
+    subst (Reached v) (sym same) (unitized_near v fine long)
 chosen v true false _ _ = tt
 chosen v false _ _ _ = tt
 
+pub unit_reached : (v r : Vec3 Float) → formulas.unit v ≡ Some r → Reached v r
+unit_reached v r is = subst (Answer v) is (chosen v (finite (length_squared v)) (has_unit v) refl refl)
+
 -- For each vector whose answer is `Some`: no other condition.
 pub unit_sound : (v r : Vec3 Float) → formulas.unit v ≡ Some r → Units v r
-unit_sound v r is = subst (Answer v) is (chosen v (finite (length_squared v)) (has_unit v) refl refl)
+unit_sound v r is D e between =
+    let (x, y, z) = ((unit_reached v r is).2 D e between).0 in
+    let last : (a : ℚ) → a ≤ 6 // 1 * unit * D + 2 // 1 * e → a ≤ val unit_error * D + 2 // 1 * e =
+      λ a h. lin (h & gamma_6 ✕ between.0) (reify atom) unfold follows in tt in
+    (last _ x, last _ y, last _ z)
