@@ -1,0 +1,64 @@
+-- What the grid of voxels promises.
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], length, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, NumError
+from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.types use Extent3d
+from Rattle.hash_table.specs.Contracts use Fresh, NoRoom
+from Rattle.hash_table.types use HashTable, ObjsInVoxels, VoxelHit
+from RattleOwnership.References use RefValue
+
+-- The index of the voxel (ix, iy, iz), without the limit of `usize`.
+abbrev pub cell : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+cell nx ny ix iy iz = iz * (nx * ny) + iy * nx + ix
+
+-- The index is right for each voxel of a grid whose number of voxels is a `usize`.
+abbrev pub Indexes : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Indexes nx ny nz ix iy iz result =
+    (result ≡ cell nx ny ix iy iz % 2 ^ 64)
+    × (ix < nx → iy < ny → iz < nz → nz * (nx * ny) < 2 ^ 64 → (result ≡ cell nx ny ix iy iz) × result < nz * (nx * ny))
+
+-- The three indices give the index of the voxel again.
+abbrev pub Splits : ℕ → ℕ → ℕ → Result (ℕ × ℕ × ℕ) NumError → Type 0
+Splits nx ny index (Ok (ix, iy, iz)) =
+    (nx * ny % 2 ^ 64 ≡ 0 → ⊥) × ix < nx × (index ≡ iz * (nx * ny % 2 ^ 64) + iy * nx + ix)
+    × (nx * ny < 2 ^ 64 → iy < ny × (index ≡ cell nx ny ix iy iz) × ((nz : ℕ) → index < nz * (nx * ny) → iz < nz))
+Splits nx ny _ (Err e) =
+    (nx * ny % 2 ^ 64 ≡ 0) × ((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.NoVoxels))
+
+-- The value behind an optional reference.
+abbrev pub taken : {A : Type 0} → Option (RefValue A) → Option A
+taken o = elim o [ None ↦ None | Some r ↦ Some r.now ]
+
+-- An empty model with the given voxels. The number of the removed items stays.
+abbrev pub Empty : {T : Type 0} → ℕ → ℕ → ℕ → Option Extent3d → ℕ → ℕ → ObjsInVoxels T → Type 0
+Empty x y z bbox estimate removed m =
+    (m.x_cnt ≡ x) × (m.y_cnt ≡ y) × (m.z_cnt ≡ z) × (m.bbox ≡ bbox) × (m.point_items ≡ [])
+    × (m.removed_point_item_count ≡ removed) × Fresh estimate (x * y * z) m.hash × (m.point_capacity ≡ m.hash.capacity)
+
+-- The number of the voxels is not a `usize`.
+abbrev pub TooMany : ℕ → ℕ → ℕ → NumError → Type 0
+TooMany x y z e = 2 ^ 64 ≤ x * y * z × ((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.Overflows))
+
+abbrev pub Sizes : {T : Type 0} → ObjsInVoxels T → ℕ → ℕ → ℕ → Option Extent3d → ℕ → ObjsInVoxels T → Result ⊤ NumError → Type 0
+Sizes old x y z bbox estimate new (Ok _) = Empty x y z bbox estimate old.removed_point_item_count new
+Sizes old x y z bbox _ new (Err e) =
+    (TooMany x y z e × (new ≡ old))
+    ⊎ (NoRoom (x * y * z) e
+      × (new ≡ record old { hash = record old.hash { buckets = []; used_buckets = None }; x_cnt = x; y_cnt = y; z_cnt = z; bbox = bbox }))
+
+abbrev pub Models : {T : Type 0} → ℕ → ℕ → ℕ → Option Extent3d → ℕ → Result (ObjsInVoxels T) NumError → Type 0
+Models x y z bbox estimate (Ok m) = Empty x y z bbox estimate 0 m
+Models x y z _ _ (Err e) = TooMany x y z e ⊎ NoRoom (x * y * z) e
+
+-- The table has one bucket for each voxel, or it lost its buckets in an `Err` of `init_size`. The number of voxels is a `usize`.
+abbrev pub Sized : ℕ → HashTable → Type 0
+Sized voxels t = voxels < 2 ^ 64 × ((length t.buckets ≡ voxels) ⊎ (t.buckets ≡ []))
+
+-- A hit is a voxel of the grid, with its index and a valid box.
+abbrev pub Hits : {T : Type 0} → ObjsInVoxels T → Option VoxelHit → Type 0
+Hits _ None = ⊤
+Hits m (Some hit) =
+    hit.ix < m.x_cnt × hit.iy < m.y_cnt × hit.iz < m.z_cnt × (hit.index ≡ cell m.x_cnt m.y_cnt hit.ix hit.iy hit.iz)
+    × hit.index < m.x_cnt * m.y_cnt * m.z_cnt × Valid3 hit.extent × ((e : Extent3d) × (m.bbox ≡ Some e))

@@ -1,0 +1,207 @@
+-- What the functions promise.
+from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌, ℕ
+use Rattle.fmath_dd.specs.Promises as Powers
+use Rattle.polynomial.specs.Model as model
+from Rattle.polynomial.types use Bracket, Roots, Sample
+from RattleFloats.Ieee use Float, canonicalize, finite, is_nan
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from RattleFloats.Support.Numbers use eqb, leb
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, neg, to_bits, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from RattleIeee.Compare use eq, le, lt
+from RattleIntegers.Integer use ℤ, negsuc, pos, ◌+ℤ◌, ◌≤ℤ◌
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, beq, cond, not, true, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The roots that a `Roots` holds.
+abbrev pub listed : Roots → List Float
+listed r = take r.len r.values
+
+-- `push`: x comes last. Four roots stay as they are.
+abbrev pub pushed : List Float → Float → List Float
+pushed xs x = cond (leb 4 (length xs)) xs (xs ++ (x ∷ []))
+
+-- `times`: each root times the factor.
+abbrev pub scaled_by : Float → List Float → List Float
+scaled_by k = map (λ x. x *ᶠ k)
+
+-- `push_distinct`: a root that equals the last one is not added.
+abbrev pub same_last : List Float → Float → Bool
+same_last xs x = cond (leb 1 (length xs)) (eq (get_or xs (length xs - 1) x) x) false
+
+abbrev pub pushed_distinct : List Float → Float → List Float
+pushed_distinct xs x = cond (same_last xs x) xs (pushed xs x)
+
+-- `solve_quadratic`: the roots are those of the formula, rounded at each operation.
+abbrev pub IsQuadratic : (coefficients : List Float) (tol : Float) → List Float → Type 0
+IsQuadratic list tol roots = (c b a : Float) → list ≡ c ∷ b ∷ a ∷ [] → roots ≡ model.quadratic c b a tol
+
+-- `exponent`: 2^e ≤ |v| < 2^(e+1), for a finite v that is not zero, with -1074 ≤ e ≤ 1023.
+abbrev pub HasExponent : Float → ℤ → Type 0
+HasExponent v e = Powers.HasExponent v e × (negsuc 1073 ≤ℤ e) × (e ≤ℤ pos 1024)
+
+-- `exponent` stops with a panic at a zero: `ilog2` has no value there.
+abbrev pub IsNotZero : Float → Type 0
+IsNotZero v = eq v model.nought ≡ false
+
+-- `pow2`: the sum of the exponent and its bias has room.
+abbrev pub HasRoom : ℤ → Type 0
+HasRoom k = k ≤ℤ pos 2147482624
+
+-- `scale`: the shifts for which no sum of the code leaves the 32 bits.
+abbrev pub ScalesBy : ℤ → Type 0
+ScalesBy s = (negsuc 2147483595 ≤ℤ s) × (s ≤ℤ pos 2147481600)
+
+-- The bits of v. Those of a NaN are not fixed.
+abbrev pub HasBits : Float → ℕ → Type 0
+HasBits v b = (b < 2 ^ 64) × (from_bits b ≡ v)
+
+-- `scale_far`: up to the least normal binade in two steps, and the rest in one.
+abbrev pub ScalesFar : (v : Float) (s : ℤ) (result : Float) → Type 0
+ScalesFar v s r = (e : ℤ) × HasExponent v e × (r ≡ model.scale_far v s e)
+
+abbrev pub field : ℕ → ℕ
+field b = b / 2 ^ 52 % 2048
+
+-- The shift moves the exponent's field of b: the old and the new field are those of normal floats.
+abbrev pub IsMove : (b : ℕ) (s : ℤ) → Type 0
+IsMove b s = (1 ≤ field b) × (pos 1 ≤ℤ pos (field b) +ℤ s) × (pos (field b) +ℤ s ≤ℤ pos 2046)
+
+-- `scale`: a zero stays, the field moves, or the product is that of `scale_far`. The code reads the bits two times: b and c.
+abbrev pub ScalesTo : (v : Float) (s : ℤ) (result : Float) → Type 0
+ScalesTo v s r =
+    ((eq v model.nought ≡ true) × (r ≡ v))
+    ⊎ ((eq v model.nought ≡ false) × ((b : ℕ) × HasBits v b
+      × ((IsMove b s × ((c : ℕ) × HasBits v c × (r ≡ from_bits (model.moved c s)))) ⊎ ((IsMove b s → ⊥) × ScalesFar v s r))))
+
+-- `scalar_newton`: the result of at most n steps of Newton's method from t, where `f` gives the value and the slope.
+abbrev pub IsNewton {ℓ} : (Float → Float × Float → Type ℓ) → ℕ → Float → Float → Type ℓ
+IsNewton f n t r =
+    (g : Float → Float × Float) → ((x : Float) (y : Float × Float) → f x y → y ≡ g x) → r ≡ model.newton g n t
+
+-- `cbrt_estimate`: a third of the bits plus a constant. The bits of a NaN are not fixed.
+abbrev pub IsEstimate : Float → Float → Type 0
+IsEstimate r result = (b : ℕ) × HasBits r b × (result ≡ from_bits (b / 3 + 0x2a9f789300000000))
+
+-- `smooth_outer`: Newton's method from the smaller of a square root and an estimate of a cube root.
+abbrev pub IsOuter : Float → Float → Type 0
+IsOuter q r = (u : Float) × IsEstimate (model.half *ᶠ q) u
+    × (r ≡ model.newton (model.outer_at q) 8 (least (Ops.sqrt (q /ᶠ model.three)) u))
+
+-- `Bracket::step`: the end that the sign of p names moves to x.
+abbrev pub shrunk : (old : Bracket) (x p : Float) → Bracket
+shrunk old x p =
+    cond (beq (lt model.nought p) old.rising) (record old { b = x }) (record old { a = x })
+
+-- The next point: Newton's in the open bracket; or the middle; or, with an infinite end, twice as far from the other.
+abbrev pub stepped : (now : Bracket) (x p d : Float) → Float
+stepped now x p d =
+    let next = x -ᶠ p /ᶠ d in
+    cond (lt now.a next && lt next now.b) next
+      (cond (model.is_finite now.a && model.is_finite now.b)
+        (now.a +ᶠ model.half *ᶠ (now.b -ᶠ now.a))
+        (cond (model.is_finite now.a)
+          (now.lo +ᶠ model.two *ᶠ (x -ᶠ now.lo))
+          (now.hi +ᶠ model.two *ᶠ (x -ᶠ now.hi))))
+
+-- There is a next point exactly when Newton's step moves x.
+abbrev pub next : (now : Bracket) (x p d : Float) → Option (Float × Float)
+next now x p d =
+    cond (eq (x -ᶠ p /ᶠ d) x) none
+      (let y = stepped now x p d in some (y, abs (y -ᶠ x)))
+
+-- `gamma`: there is a coefficient, and `2 n - 1` is exact as a float.
+abbrev pub HasDegree : ℕ → Type 0
+HasDegree n = (1 ≤ n) × (n ≤ 2 ^ 52)
+
+-- r is a float of the size of a with the sign of v. The sign of a NaN is not fixed.
+abbrev pub IsSigned : (v a r : Float) → Type 0
+IsSigned v a r = (b : ℕ) × HasBits v b × (r ≡ model.signed_as b a)
+
+-- `monotone_start` for the coefficients v, t1 and t3: a cube root, or Newton's method on u + u^3.
+abbrev pub IsMonotone : (x v t1 t3 r : Float) → Type 0
+IsMonotone x v t1 t3 r = (u : Float) × (d : Float) × (r ≡ x +ᶠ d)
+    × cond (lt model.nought t1 && lt model.nought t3)
+      (let k = Ops.sqrt (t1 /ᶠ t3) in
+       let q = abs (v /ᶠ (t1 *ᶠ k)) in
+       IsEstimate q u × IsSigned (neg v) (k *ᶠ model.newton (model.monotone_at q) 8 (least q u)) d)
+      (IsEstimate (abs (v /ᶠ t3)) u × IsSigned (neg v) u d)
+
+-- No start for fewer than four coefficients.
+abbrev pub IsMonotoneStart : (x : Float) → List Float → Option Float → Type 0
+IsMonotoneStart x c none = length c < 4
+IsMonotoneStart x c (some r) =
+    (4 ≤ length c) × IsMonotone x (get_or c 0 model.nought) (get_or c 1 model.nought) (get_or c 3 model.nought) r
+
+-- `Poly::exact`: nothing is dropped.
+abbrev pub zeros : ℕ → List Float
+zeros n = replicate n model.nought
+
+-- `Roots::scaled`: each root in its order, scaled; a result that is not finite is left out.
+abbrev pub kept : List Float → Float → List Float
+kept out y = cond (finite y) (pushed_distinct out y) out
+
+abbrev pub AreScaled : (j : ℤ) (roots out result : List Float) → Type 0
+AreScaled j [] out r = r ≡ out
+AreScaled j (x ∷ xs) out r = (y : Float) × ScalesTo x j y × AreScaled j xs (kept out y) r
+
+-- An iterator gives these items, and then no more.
+unfoldable pub Yields {ℓ} : {S A : Type 0} (steps : S → Option A → S → Type ℓ) → S → List A → Type ℓ
+Yields {S = S} steps it [] = (after : S) × steps it none after
+Yields {S = S} steps it (a ∷ rest) = (after : S) × steps it (some a) after × Yields steps after rest
+
+-- The function `compensated`: the sum of the pairs that the iterator gives.
+abbrev pub IsPairSum {ℓ} : {S : Type 0} (steps : S → Option (Float × Float) → S → Type ℓ) (it : S) (x : Float) → Float × Float → Type ℓ
+IsPairSum steps it x r = (items : List (Float × Float)) × Yields steps it items × (r ≡ model.pair_sum x items)
+
+-- `outer_start`: the distance for the term k, where r is the size of the value over the coefficient.
+abbrev pub IsDistance : (k : ℕ) (r d : Float) → Type 0
+IsDistance k r d =
+    cond (eqb k 3) (IsEstimate r d) (d ≡ cond (eqb k 1) r (cond (eqb k 2) (Ops.sqrt r) (Ops.sqrt (Ops.sqrt r))))
+
+-- The least distance of these terms, each with its place, that push towards zero; w is the power of `dir`.
+unfoldable pub Nearest : (dir value : Float) → List (ℕ × Float) → (near w out : Float) → Type 0
+Nearest dir value [] near w out = out ≡ near
+Nearest dir value ((k, t) ∷ rest) near w out =
+    cond (lt (t *ᶠ (w *ᶠ dir) *ᶠ value) model.nought)
+      ((d : Float) × IsDistance k (abs (value /ᶠ t)) d × Nearest dir value rest (least near d) (w *ᶠ dir) out)
+      (Nearest dir value rest near (w *ᶠ dir) out)
+
+abbrev pub IsOuterStart : (x dir : Float) → List Float → Float → Type 0
+IsOuterStart x dir t r =
+    (near : Float) × Nearest dir (get_or t 0 model.nought) (drop 1 (model.numbered 0 t)) model.infinity model.one near
+    × (r ≡ x +ᶠ dir *ᶠ cond (finite near) near (greatest (abs x) model.one))
+
+-- `deflated_roots`: a quadratic with real roots is left, and the results are its roots.
+abbrev pub IsPair : List Float → Option (Float × Float) → Type 0
+IsPair q none = (q0 q1 q2 : Float) → (rest : List Float) → q ≡ q0 ∷ q1 ∷ q2 ∷ rest
+    → is_nan (model.discriminant q0 q1 q2) || lt (model.discriminant q0 q1 q2) model.nought ≡ true
+IsPair q (some r) = (q0 : Float) × (q1 : Float) × (q2 : Float) × (rest : List Float) × (root : Float) × (q ≡ q0 ∷ q1 ∷ q2 ∷ rest)
+    × (is_nan (model.discriminant q0 q1 q2) || lt (model.discriminant q0 q1 q2) model.nought ≡ false)
+    × IsSigned q1 (Ops.sqrt (model.discriminant q0 q1 q2)) root × (r ≡ model.quadratic_pair root q0 q1 q2)
+
+-- The iterator gives the roots that are found. No result without exactly two roots left.
+abbrev pub IsDeflated {ℓ} : {S : Type 0} (steps : S → Option Float → S → Type ℓ) (found : S) → List Float → Option (Float × Float) → Type ℓ
+IsDeflated steps found c r = (roots : List Float) × Yields steps found roots
+    × cond (eqb (length c - 1) (length roots + 2)) (IsPair (model.run_on model.quotient c roots) r) (r ≡ none)
+
+-- `classify` after the plain test: only an extremum moves. The value is that of compensated Horner at the point, and it
+-- has its sign only if it clears a bound. This is the error bound of compensated Horner, except at an extremum: there
+-- the contract does not fix it.
+abbrev pub IsSettled : (hi lo : List Float) (x : Float) (extremum : Bool) → Sample → Type 0
+IsSettled hi lo x extremum r =
+    (extremum ≡ false → r.x ≡ x) × (r.value ≡ (model.compensated r.x hi lo).0)
+    × (tol : Float) × (extremum ≡ false → tol ≡ model.compensated_bound (model.gamma (length hi)) r.value (model.magnitudes r.x hi).0)
+    × (r.sign ≡ cond (lt tol (abs r.value)) (model.sign_of r.value) (pos 0))
+
+-- `classify`: a value that clears Horner's bound has its own sign.
+abbrev pub IsClassified : (hi lo : List Float) (x : Float) (extremum : Bool) → Sample → Type 0
+IsClassified hi lo x extremum r =
+    let (value, _, size) = model.horner x hi in
+    cond (lt (model.gamma (length hi) *ᶠ size) (abs value))
+      (r ≡ record { x = x; sign = model.sign_of value; value = value })
+      (IsSettled hi lo x extremum r)

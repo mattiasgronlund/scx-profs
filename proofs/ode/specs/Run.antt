@@ -1,0 +1,128 @@
+-- What the main loop of `integrate` promises: a chain of accepted steps.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
+from Rattle.ode.specs.Contracts use Accepts, all_of, are_same, if_true, int, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+from Rattle.ode.types use Accepted, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl, StepEstimate
+from Rattle.errors.types use solve-SolveError
+from RattleFloats.Ieee use Float, binary64, finite, le, lt, neg, of_bits
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, replicate
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- A trial step from `x` with the planned length `plan`: the planned step, or what is left to `x2` if the planned end is
+-- past `x2`. The step that is left ends exactly at `x2`.
+abbrev pub Trial : (x1 x2 x plan h end : Float) → Type 0
+Trial x1 x2 x plan h end =
+    if_true (lt (int 0) ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1))) ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan))
+
+-- The first planned length: that of the caller, in the direction from `x1` to `x2`.
+abbrev pub first_step : OdeIntegrator → (x1 x2 : Float) → Float
+first_step self x1 x2 = cond (le (int 0) (x2 ⊖ x1)) (abs self.initial_step) (forget_nan_bits (neg (abs self.initial_step)))
+
+-- The debt after a step: each component adds what the step owes.
+abbrev pub added : List Float → List Float → List Float
+added (d ∷ ds) (o ∷ os) = (d ⊕ o) ∷ added ds os
+added _ _ = []
+
+-- The bounds of the samples, as `step_in` reads them.
+abbrev pub lent_bounds : Option (List Float) → Option (RefValue (List Float))
+lent_bounds none = none
+lent_bounds (some bounds) = some (record { now = bounds })
+
+-- The scale of a step: `tiny` with a rate, or the size of the component and of its planned change; not below the scale of the caller.
+abbrev pub own_scale : Option Float → (tiny plan : Float) → (y dydx : List Float) → List Float
+own_scale none tiny plan (y ∷ ys) (d ∷ ds) = (abs y ⊕ abs (d ⊗ plan) ⊕ tiny) ∷ own_scale none tiny plan ys ds
+own_scale (some rate) tiny plan (y ∷ ys) (d ∷ ds) = tiny ∷ own_scale (some rate) tiny plan ys ds
+own_scale _ tiny plan _ _ = []
+
+abbrev pub raised : List Float → List Float → List Float
+raised (s ∷ ss) (l ∷ ls) = greatest s l ∷ raised ss ls
+raised _ _ = []
+
+abbrev pub sized : Option (List Float) → List Float → List Float
+sized none own = own
+sized (some lower) own = raised own lower
+
+abbrev pub scales : OdeIntegrator → (plan : Float) → (y dydx : List Float) → List Float
+scales self plan y dydx = sized self.scale (own_scale self.rate self.tiny plan y dydx)
+
+-- One turn of `integrate`: the callback at the start of the step, then an accepted step, which plans the next one.
+abbrev pub Turn {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (self : OdeIntegrator) (x1 x2 x plan : Float) (y : List Float) (f : F) (debt : List Float) (x' plan' : Float) (y' debt' : List Float) (f' : F) → Type ℓ
+Turn {E} {F} post self x1 x2 x plan y f debt x' plan' y' debt' f' =
+    (dydx : List Float) × (f1 : F) × (h : Float) × (end : Float) × (step : Accepted) × (scale : List Float) × (control : StepControl)
+    × post f (x, record { now = y }) (Ok dydx) f1 × (all_of finite dydx ≡ true)
+    × Trial x1 x2 x plan h end × Accepts post y dydx x h end self.accuracy scale control f' (Ok step)
+    × (control.estimate ≡ self.estimate) × (control.rate ≡ self.rate) × (control.rounding ≡ lent_bounds self.rounding) × (scale ≡ scales self plan y dydx)
+    × (x' ≡ step.x) × (plan' ≡ step.next) × (y' ≡ step.values) × (debt' ≡ added debt step.owed)
+
+-- Why another turn follows `n` turns: `x` is before `x2`, and the planned length is above the minimum. The first turn needs no reason.
+abbrev pub Continues : OdeIntegrator → (x1 x2 : Float) → ℕ → (x plan : Float) → Type 0
+Continues self x1 x2 zero x plan = Unit {_}
+Continues self x1 x2 (suc _) x plan = (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ false) × (le (abs plan) self.minimum_step ≡ false)
+
+-- `n` turns lead from the zeros at `x1` to `y` at `x`. Each turn starts where the turn before it ended, with the length that it planned.
+abbrev pub Turns {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) → ℕ → (x plan : Float) (y debt : List Float) (f : F) → Type ℓ
+Turns post self size x1 x2 start zero x plan y debt f =
+    Lift ((x ≡ x1) × (plan ≡ first_step self x1 x2) × (y ≡ replicate size (int 0)) × (debt ≡ replicate size (int 0)) × (f ≡ start))
+Turns {E} {F} post self size x1 x2 start (suc n) x plan y debt f =
+    (x0 : Float) × (plan0 : Float) × (y0 : List Float) × (debt0 : List Float) × (f0 : F) × Turns post self size x1 x2 start n x0 plan0 y0 debt0 f0
+    × Continues self x1 x2 n x0 plan0 × Turn post self x1 x2 x0 plan0 y0 f0 debt0 x plan y debt f
+
+-- The size of a component of the result that the owed error is measured against.
+abbrev pub size_at : OdeIntegrator → (x1 x2 : Float) → ℕ → Float → Float
+size_at self x1 x2 i y =
+    let size : Float = elim self.rate [ | none ↦ abs y | some rate ↦ abs y ⊕ rate ⊗ abs (x2 ⊖ x1) ] in
+    elim self.scale [
+      | none ↦ size
+      | some lower ↦ elim (get_elem? lower i) [ | none ↦ size | some l ↦ greatest size l ]
+    ]
+
+-- No component from `i` on owes more than the accuracy times its size.
+abbrev pub affordable : OdeIntegrator → (x1 x2 : Float) → ℕ → (debt ys : List Float) → Bool
+affordable self x1 x2 i (d ∷ ds) (y ∷ ys) = not (lt (self.accuracy ⊗ size_at self x1 x2 i y) d) && affordable self x1 x2 (i + 1) ds ys
+affordable self x1 x2 i _ _ = true
+
+-- A result is the zeros for a range or a first step without a length, or the end of `n` accepted steps. Then `x` is not
+-- before `x2`, and `n` is from 1 to `max_steps`.
+abbrev pub Integrated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) → Result OdeSolution (solve-SolveError E) → Type ℓ
+Integrated post self size x1 x2 start (Err _) = Unit {_}
+Integrated {F} post self size x1 x2 start (Ok solution) =
+    ((are_same x1 x2 || are_same self.initial_step (of_bits binary64 4427486594234968593) ≡ true)
+      × (solution.values ≡ replicate size (int 0)) × (solution.counts.good + solution.counts.reduced ≡ 0))
+    ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (debt : List Float) × (last : F) × Turns post self size x1 x2 start n x plan solution.values debt last × (affordable self x1 x2 0 debt solution.values ≡ true)
+      × (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ true)
+      × (solution.counts.good + solution.counts.reduced ≡ n) × (1 ≤ n) × (n ≤ self.max_steps) × (self.max_steps ≤ 1000000))
+
+-- The callback of a quadrature as a system of one component: it reads the place alone.
+abbrev pub Integrand {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
+    → F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ
+Integrand post g (t, _) (Err e) g' = post g t (Err e) g'
+Integrand post g (t, _) (Ok values) g' = (value : Float) × post g t (Ok value) g' × (values ≡ value ∷ [])
+
+abbrev pub one_item : Option Float → Option (List Float)
+one_item none = none
+one_item (some r) = some (r ∷ [])
+
+-- The system that `Quadrature::integrate` gives to `integrate`.
+abbrev pub quadrature_system : Quadrature-Type → (a b : Float) → OdeIntegrator
+quadrature_system self a b = record {
+  accuracy = self.accuracy; initial_step = (b ⊖ a) ⊘ int 10; minimum_step = (b ⊖ a) ⊘ int 100000000;
+  scale = none; estimate = StepEstimate.Quadrature; rounding = one_item self.rounding; rate = self.rate;
+  max_steps = 10000; tiny = of_bits binary64 4247835366853742247 }
+
+-- An integral is zero for a range shorter than `1e-12`, or the one component of a result of `integrate`.
+abbrev pub Quadrated {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
+    → (self : Quadrature-Type) (a b : Float) (start : F) → Result Float (solve-SolveError E) → Type ℓ
+Quadrated post self a b start (Err _) = Unit {_}
+Quadrated post self a b start (Ok value) =
+    ((lt (abs (a ⊖ b)) (of_bits binary64 4427486594234968593) ≡ true) × (value ≡ int 0))
+    ⊎ ((solution : OdeSolution) × Integrated (Integrand post) (quadrature_system self a b) 1 a b start (Ok solution) × (solution.values ≡ value ∷ []))

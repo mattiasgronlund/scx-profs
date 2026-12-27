@@ -11,6 +11,7 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs")  # Files whose `pub use` the rule 56 follows.
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
     "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
@@ -36,11 +37,13 @@ class Unit:
     others: dict = dataclasses.field(default_factory=dict)  # The path of each Rattle file of another crate.
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
+    without_fma: bool = False  # Whether `two_prod` and `two_prod_err` are their branches for wasm32.
     part: bool = False  # Whether the Rattle files have more than the functions here.
-    # For a unit with traits and generic functions (the rules 22 to 45 of `compare.py`):
+    # For a unit with traits and generic functions (the rules 22 to 63 of `compare.py`):
     generic: bool = False
     enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
-    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each constant `S::N` that is a `struct S`.
+    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for the constants of the rules 45 and 49.
+    types: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each `type` of a file (rule 54).
     traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
     impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
     rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
@@ -50,12 +53,17 @@ class Unit:
     plain: dict = dataclasses.field(default_factory=dict)  # The path of each Rust file of `defaults`.
     defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
     partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
+    underived: dict = None  # If it is there: each type, with what Rust derives and Rattle does not (not `Debug`).
+    defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
+    different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
         """With the texts of the files. The Rust files are those of the checkout `scx`."""
         paths = {k: ROOT / p for k, p in {**self.rattle, **self.others}.items()}
         paths |= {k: scx / p for k, p in {**self.rust, **self.plain}.items()}
+        if self.generic:
+            paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
         return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
 
     def changed(self, file, text):
@@ -835,10 +843,28 @@ DD = Unit(
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "`two_prod` without an FMA (`split_is_exact` and `two_prod_split` in `eft.rs`), which wasm32 uses",
         "of `round_or`, `round_ball_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
         " are about `round_if`, `round_ball` and `round_scaled_if`, which these three call)",
     ),
+)
+
+# The two products without an FMA, which wasm32 uses.
+SPLIT = Unit(
+    name="split",
+    rust={"eft": EFT},
+    rattle={"lib": "proofs/fmath_split/src/lib.rt"},
+    functions={
+        ("lib", "split_is_exact"): "eft",
+        ("lib", "split"): "eft",
+        ("lib", "two_prod_split"): "eft",
+        ("lib", "two_prod_fma"): "eft",
+        ("lib", "two_prod"): "eft",
+        ("lib", "two_prod_err"): "eft",
+    },
+    imports={"eft": {}},
+    fixed={("eft", "fma"): FMA_TEXT},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    without_fma=True,
 )
 
 BASE = Unit(
@@ -1553,6 +1579,27 @@ KRAWCZYK = Unit(
         ("lib", "attempt"): "krawczyk",
         ("lib", "grown"): "krawczyk",
         ("lib", "inflate"): "krawczyk",
+        ("lib", "column_scales"): "krawczyk",
+        ("lib", "scaled_contraction"): "krawczyk",
+        ("lib", "contraction_in"): "krawczyk",
+        ("lib", "radii_in"): "krawczyk",
+        ("lib", "inverse3"): "krawczyk",
+        ("lib", "gauss_jordan"): "krawczyk",
+        ("lib", "newton"): "krawczyk",
+        ("lib", "newton_until"): "krawczyk",
+        ("lib", "newton_in_systems"): "krawczyk",
+        ("lib", "newton_back"): "krawczyk",
+        ("lib", "smax"): "krawczyk",
+        ("lib", "eliminate4"): "krawczyk",
+        ("lib", "back4"): "krawczyk",
+        ("lib", "solve4"): "krawczyk",
+        ("lib", "inverse4"): "krawczyk",
+        ("lib", "<[[f64; 0]; 0] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 1]; 1] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 2]; 2] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 3]; 3] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 4]; 4] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 6]; 6] as Invert>::inverse_of_columns"): "krawczyk",
     },
     imports={
         "krawczyk": {
@@ -1560,62 +1607,53 @@ KRAWCZYK = Unit(
             "cmax": "scx_num::interval",
             "round_up": "scx_num::interval",
             "Ring": "scx_num::ring",
+            "Vec3": "scx_num::vector3d",
+            "NumError": "scx_num",
+            "NumFailure": "scx_num",
         },
     },
     known={
         "krawczyk": {
             "TmN": "scx_num::taylor_model",
-            "Vec3": "scx_num::vector3d",
-            "NumError": "scx_num",
-            "NumFailure": "scx_num",
         }
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
-        " use interval::{Ivl, Ring, cmax, round_up}; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional;'
+        " use core::num::MaybeNan; use errors::{NumError, NumFailure}; use interval::{Ivl, Ring, cmax, round_up};"
+        " use vectors::Vec3; ghost { from Rattle.krawczyk.types use Residual };"
+        " ghost { from RattleFloats.Ieee use Float }; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
     },
     structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
-    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk"},
-    traits={("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ())},
-    impls={("lib", "<Ivl as KNumber>"): ("krawczyk", ())},
+    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk", ("lib", "Settle"): "krawczyk"},
+    traits={
+        ("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ()),
+        ("lib", "Invert"): ("krawczyk", ("inverse_of_columns",), ()),
+    },
+    impls={
+        ("lib", "<Ivl as KNumber>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 0]; 0] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 1]; 1] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 2]; 2] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 3]; 3] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 4]; 4] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 6]; 6] as Invert>"): ("krawczyk", ()),
+    },
     # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
     rattle_only={
-        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn is_normal(self) -> bool;"
+        " fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
-        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn is_normal(self) -> bool { self.abs() < f64::INFINITY && self.abs() >= 2.2250738585072014e-308 }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
-    left_out={
-        "krawczyk": (
-            "<TmN<M> as KNumber>",
-            "Invert",
-            "<[[f64; 0]; 0] as Invert>",
-            "<[[f64; 1]; 1] as Invert>",
-            "<[[f64; 2]; 2] as Invert>",
-            "<[[f64; 3]; 3] as Invert>",
-            "<[[f64; 4]; 4] as Invert>",
-            "<[[f64; 6]; 6] as Invert>",
-        ),
-    },
-    partial=tuple(
-        ("lib", n)
-        for n in (
-            "contraction",
-            "mag_or_nan",
-            "worst",
-            "start_minus_y",
-            "plus_c_times",
-            "k_operator",
-            "krawczyk",
-            "krawczyk_region",
-            "krawczyk_region_refined",
-            "first_radius",
-            "krawczyk_by_component",
-            "attempt",
-            "grown",
-            "inflate",
-        )
+    left_out={"krawczyk": ("<TmN<M> as KNumber>",)},
+    not_proved=(
+        "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
     ),
+    complete=("krawczyk",),
 )
 
 PREDICATES = Unit(
@@ -1640,10 +1678,8 @@ PREDICATES = Unit(
     fixed={},
     heads={
         "lib": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
-        " type Real = MaybeNan<f64>;",
+        " use vectors::{Point2, Point3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector2d": "crates/scx-num/src/vector2d.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Point2"): ("vector2d", ()), ("lib", "Point3"): ("vector3d", ())},
     complete=("predicates",),
     closures={
         ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
@@ -1698,7 +1734,11 @@ EXPANSION = Unit(
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
-    rattle_only=KRAWCZYK.rattle_only,
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
     complete=("expansion",),
     not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
 )
@@ -1736,11 +1776,9 @@ EXACT_SIGNS = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use expansion::Expansion as X; use fmath_dd::two_sum;"
-        " use predicates::{Point2, Point3, incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
-        " type Real = MaybeNan<f64>; impl Vec3 {}",
+        " use predicates::{incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
+        " use vectors::{Point2, Point3, Vec3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Vec3"): ("vector3d", ("new",))},
     # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
     # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
     # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.
@@ -1809,6 +1847,7 @@ UNITS = (
     POWI,
     BIG,
     DD,
+    SPLIT,
     BASE,
     EXP_RARE,
     EXP_LAST,
@@ -1857,6 +1896,16 @@ POWF_PART = dataclasses.replace(
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
+# The rare paths of the logarithms alone, for the SCX change that does not bring `hyper.rs`.
+LOG_RARE_PART = dataclasses.replace(
+    LOG_RARE,
+    name="log_rare_part",
+    rust={k: f for k, f in LOG_RARE.rust.items() if k != "hyper"},
+    functions={k: f for k, f in LOG_RARE.functions.items() if f != "hyper"},
+    imports={"log": LOG_RARE.imports["log"]},
+    part=True,
+)
+
 PARTS = {
     "exp": (EXP_PART,),
     "trig": (TRIG_PART,),
@@ -1874,6 +1923,13 @@ PARTS = {
     "hyper": (HYPER_PART,),
     "log1p": (LOG1P_PART,),
     "exact": (*EXACT, EXACT_DD, INTERVAL),
+    # The SCX changes that bring the slow paths. These compare all of the functions, not only the fast paths.
+    "slow-roots": (ROOTS,),
+    "slow-last": (ROOTS, BIG, DD, BASE, EXP_LAST, TRIG_LAST, LOG_LAST, ANGLE_LAST, POWER_LAST),
+    "slow-log": (LOG, LOG_RARE_PART, POWER, POWER_RARE, POWI),
+    "slow-exp": (EXP, EXP_RARE, LOG_RARE),
+    "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
+    "slow-inverse": (ANGLE, ANGLE_RARE),
 }
 
 

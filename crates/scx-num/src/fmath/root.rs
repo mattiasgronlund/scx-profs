@@ -98,7 +98,11 @@ fn cbrt_rare(x: f64) -> f64 {
     } else {
         (1.0, 1.0)
     };
-    let (h, _, _) = cube_root(a * scale);
+    let near = a * scale;
+    let (h, l, d) = cube_root(near);
+    if d.abs() <= near * GAP && h + l * CLEAR == h {
+        return (h * back).copysign(x);
+    }
     let guess = (h * back).to_bits();
     f64::from_bits(exact_root::cube(a.to_bits() * 2, guess)).copysign(x)
 }
@@ -109,13 +113,16 @@ const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
 /// `2^-60`: a shorter side of at most this part of the longer one changes nothing. [`hypot_rare`]
 /// returns the longer side for it at once.
 const SLIGHT: f64 = f64::from_bits(0x3c30_0000_0000_0000);
+/// `2^-1000`: from here up, the root times [`DOWN`] is a normal number, and so exact.
+const LOWEST: f64 = f64::from_bits(0x0170_0000_0000_0000);
 /// `2^600` and `2^-600`: times one of them, any other side has a square clear of overflow and
 /// of underflow.
 const UP: f64 = f64::from_bits(0x6570_0000_0000_0000);
 const DOWN: f64 = f64::from_bits(0x1a70_0000_0000_0000);
 
 /// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-66` of it relative,
-/// for `0 <= short <= long` and `long` in `[2^-90, 2^300]`. Fushimi's `hypot_dd` without its
+/// for `0 <= short <= long` and `long` in `[2^-400, 2^300]`, and up to `2^510` where `short` is
+/// at least `2^-100`: [`hypot_rare`] scales to these sizes. Fushimi's `hypot_dd` without its
 /// scaling, and with the last step of Rattle's `estimate::hypot` (`NOTICE`).
 #[inline]
 fn diagonal(long: f64, short: f64) -> (f64, f64) {
@@ -170,8 +177,8 @@ fn hypot_rare(a: f64, b: f64) -> f64 {
         return f64::NAN;
     }
     let (long, short) = if a > b { (a, b) } else { (b, a) };
-    if long == 0.0 {
-        return 0.0;
+    if short <= long * SLIGHT {
+        return long;
     }
     // The guess is within a double or two. The search is right from any guess, but from a far
     // one it does not end in any useful time.
@@ -182,7 +189,10 @@ fn hypot_rare(a: f64, b: f64) -> f64 {
     } else {
         (1.0, 1.0)
     };
-    let (h, _) = diagonal(long * up, short * up);
+    let (h, l) = diagonal(long * up, short * up);
+    if long >= LOWEST && h + l * CLEAR == h {
+        return h * down;
+    }
     let guess = (h * down).to_bits();
     f64::from_bits(exact_root::diagonal(
         long.to_bits() * 2,
