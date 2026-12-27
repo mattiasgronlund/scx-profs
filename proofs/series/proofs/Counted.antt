@@ -1,0 +1,105 @@
+-- The loops over an inclusive range, and the bits of a mask.
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Compares, CountsThrough, Follows
+from Rattle.series.specs use bit, computes, mask_of
+from Rattle.series.types use Trunc
+from native.Bits use bit_and-two-pow, test_bit, test_bit-bit_or, test_bit-two-pow, two-pow-lt-two-pow, two-pow-pos, zero-test_bit
+from native.Bool use eqb, ltb
+from native.Nat use mod-eq_of_lt, one-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The next number is `j`, and the last is `top`.
+abbrev pub Through : (start end : ℕ) (done : Bool) (j top : ℕ) → Type 0
+Through start end done j top =
+    (end ≡ top) × (((done ≡ false) × (start ≡ j)) ⊎ ((done ≡ true) × (j ≡ suc top)))
+
+abbrev pub Turns : (start end : ℕ) (done : Bool) → Option ℕ → (start' end' : ℕ) (done' : Bool) → Type 0
+Turns = CountsThrough Compares Follows
+
+step_next : (start end start' end' : ℕ) (done done' : Bool) (j top x : ℕ)
+    → Through start end done j top → Turns start end done (some x) start' end' done'
+    → (x ≡ j) × j ≤ top × Through start' end' done' (suc j) top
+step_next start end start' end' done done' j top x (last, inr (is, _)) (going, _, _, _, _) = absurd (grind only (is, going))
+step_next start end start' end' done done' j top x (last, inl (_, at)) (_, within, is, same, inl (_, next, going)) =
+    (is ∙ at, omega only (within, at, last), (same ∙ last, inl (going, omega only (next, at))))
+step_next start end start' end' done done' j top x (last, inl (_, at)) (_, within, is, same, inr (over, _, ended)) =
+    (is ∙ at, omega only (within, at, last), (same ∙ last, inr (ended, omega only (over, within, at, last))))
+
+step_end : (start end start' end' : ℕ) (done done' : Bool) (j top : ℕ)
+    → Through start end done j top → Turns start end done none start' end' done' → top < j
+step_end start end start' end' done done' j top (last, inr (_, is)) _ = omega only is
+step_end start end start' end' done done' j top (last, inl (going, at)) (inl over, _, _, _) = absurd (grind only (going, over))
+step_end start end start' end' done done' j top (last, inl (going, at)) (inr over, _, _, _) = omega only (over, at, last)
+
+mod _ {start end start' end' : ℕ} {done done' : Bool} {j top : ℕ} (result : Option ℕ)
+    (through : Through start end done j top) (turn : Turns start end done result start' end' done') where
+  pub through_next : {x : ℕ} → result ≡ some x → (x ≡ j) × j ≤ top × Through start' end' done' (suc j) top
+  through_next is = step_next _ _ _ _ _ _ _ _ _ through (subst (λ r. Turns start end done r start' end' done') is turn)
+
+  pub through_end : result ≡ none → top < j
+  through_end is = step_end _ _ _ _ _ _ _ _ through (subst (λ r. Turns start end done r start' end' done') is turn)
+
+-- ---- One bit
+
+pub one_bit : (n : ℕ) → n < 64 → (1 * 2 ^ n) % 2 ^ 64 ≡ 2 ^ n
+one_bit n few = ap (λ x. x % 2 ^ 64) (one-mul _) ∙ mod-eq_of_lt (two-pow-lt-two-pow n 64 few)
+
+pub bit_free : (s m n : ℕ) → m ≡ 2 ^ n → bit_and s m ≡ 0 → test_bit s n ≡ false
+bit_free s m n is none_ = by_bool (test_bit s n) (sym (bit_and-two-pow n s) ∙ ap (bit_and s) (sym is) ∙ none_)
+  where
+    by_bool : (b : Bool) → cond b (2 ^ n) 0 ≡ 0 → b ≡ false
+    by_bool false _ = refl
+    by_bool true e = absurd (omega (two-pow-pos n, e))
+
+pub bit_taken : (s m n : ℕ) → m ≡ 2 ^ n → ¬ (bit_and s m ≡ 0) → test_bit s n ≡ true
+bit_taken s m n is some_ = by_bool (test_bit s n) (λ e. some_ (ap (bit_and s) is ∙ bit_and-two-pow n s ∙ e))
+  where
+    by_bool : (b : Bool) → ¬ (cond b (2 ^ n) 0 ≡ 0) → b ≡ true
+    by_bool false e = absurd (e refl)
+    by_bool true _ = refl
+
+-- ---- The mask
+
+-- `m` has the bits of the coefficients of the rows below `i` that are computed.
+abbrev pub RowsDone : Trunc → (i m : ℕ) → Type 0
+RowsDone tr i m = (a b : ℕ) → b < 6 → test_bit m (bit a b) ≡ (ltb a i && computes tr a b)
+
+-- And of the row `i` those before the column `k`
+abbrev pub CellsDone : Trunc → (i k m : ℕ) → Type 0
+CellsDone tr i k m = (a b : ℕ) → b < 6 → test_bit m (bit a b) ≡ ((ltb a i || (eqb a i && ltb b k)) && computes tr a b)
+
+pub mask_none : (tr : Trunc) → RowsDone tr 0 0
+mask_none tr a b _ = zero-test_bit (bit a b) ∙ grind_qf
+
+pub mask_row : (tr : Trunc) (i j m : ℕ) → i ≡ j → RowsDone tr j m → CellsDone tr i 0 m
+mask_row tr i j m same done a b few = grind (done a b few, same)
+
+pub mask_rows : (tr : Trunc) (i j k m : ℕ) → i ≡ j → tr.e < k → CellsDone tr i k m → RowsDone tr (suc j) m
+mask_rows tr i j k m same past done a b few = grind (done a b few, same, past)
+
+pub mask_all : (tr : Trunc) (i m : ℕ) → tr.s < i → RowsDone tr i m → mask_of tr m
+mask_all tr i m past done a b few = grind (done a b few, past)
+
+pub mask_skip : (tr : Trunc) (i k l m : ℕ) → k ≡ l → computes tr i k ≡ false → CellsDone tr i l m → CellsDone tr i (suc l) m
+mask_skip tr i k l m same no_ done a b few = grind (done a b few, same, no_)
+
+pub mask_add : (tr : Trunc) (i k l m n : ℕ) → k ≡ l → k < 6 → computes tr i k ≡ true
+    → n ≡ bit_or m (2 ^ bit i k) → CellsDone tr i l m → CellsDone tr i (suc l) n
+mask_add tr i k l m n same small yes_ is done a b few =
+    ap (λ x. test_bit x (bit a b)) is ∙ test_bit-bit_or m (2 ^ bit i k) (bit a b)
+    ∙ ap (λ x. test_bit m (bit a b) || x) (test_bit-two-pow (bit i k) (bit a b)) ∙ added
+  where
+    added : (test_bit m (bit a b) || eqb (bit a b) (bit i k)) ≡ ((ltb a i || (eqb a i && ltb b (suc l))) && computes tr a b)
+    added = elim (eq-dec) [
+        | inl here ↦
+            let one : a ≡ i = omega only (here, few, small) in
+            let two : b ≡ k = omega only (here, few, small) in
+            grind (one, two, same, yes_, done a b few)
+        | inr apart ↦ grind (done a b few, same, apart)
+      ]
+      where
+        eq-dec : (bit a b ≡ bit i k) ⊎ ¬ (bit a b ≡ bit i k)
+        eq-dec = omega
