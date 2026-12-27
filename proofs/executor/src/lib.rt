@@ -6,10 +6,13 @@
 
 ghost { from native.List use get_elem? };
 
+mod tickets;
+
+pub use tickets::{Ticket, Tickets};
+
 use core::num::NonZeroUsize;
 use std::cell::HasKey;
 use std::sync::KeyedMutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub trait Executor: Sync {
     fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync));
@@ -79,22 +82,45 @@ impl Scoped {
             Serial::each(n, &mut &*f);
             return;
         }
-        let next = AtomicUsize::new(0);
-        let work = ||
-            requires { (i : ℕ) → i < n.now → F-Fn.pre f.now i }
+        let next = Tickets::new();
+        Self::share(threads, n, &next, &|i, _ticket: Ticket|
+            requires { F-Fn.pre f.now i }
             panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
         {
+            f(i)
+        });
+    }
+
+    /// The threads of `Scoped::scope`. Each call of `f` takes a ticket, and no two tickets are the same. Thus
+    /// two calls cannot have the same `i`, unless the counter goes all the way round.
+    fn share<F: Fn(usize, Ticket) + Sync>(threads: usize, n: usize, next: &Tickets, f: &F)
+        requires {
+            (i : ℕ) (ticket : _) → i < n → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
+              F-Fn.pre f.now (i, ticket)
+        }
+        panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+    {
+        let work = ||
+            requires {
+                (i : ℕ) (ticket : _) → i < n.now → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
+                  F-Fn.pre f.now (i, ticket)
+            }
+            panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+        {
             loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
+                let (i, ticket) = next.next();
                 if i >= n {
                     break;
                 }
-                f(i);
+                f(i, ticket);
             }
         };
         std::thread::scope(|s|
-            requires { (i : ℕ) → i < work.now.n.now → F-Fn.pre work.now.f.now i }
-            panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
+            requires {
+                (i : ℕ) (ticket : _) → i < work.now.n.now → ticket.name ≡ work.now.next.now →
+                  i ≡ ticket.turn % 2 ^ usize_bits → F-Fn.pre work.now.f.now (i, ticket)
+            }
+            panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
         {
             for _ in 1..threads {
                 if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
