@@ -29,8 +29,8 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text agrees |
 | `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text agrees |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text agrees |
-| `ordered_solve.rs` | 20 | 436 | ordered, normal2 | proved, with a law on exact numbers for the full answer of `BlockNormal::solve`; the text agrees but for five functions |
-| `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text agrees |
+| `ordered_solve.rs` | 20 | 447 | ordered, normal2, ordered2 | proved for the text of #899, with a law on exact numbers for the full answer of `BlockNormal::solve` and a law for the mark `outside`; the text agrees (19 functions; `Display` has no copy) |
+| `dense.rs` | 8 | 168 | solve, dense2, dense4 | proved for the text of #899, with laws on exact numbers; the text of 6 functions agrees; `affine_solutions` and `triangular_factor` were compared by reading only |
 | `banded.rs` | 5 | 124 | solve | proved; the text agrees |
 | `qp.rs` | 17 | 388 | qp | proved, with laws on exact numbers for the start; no promise that the answer is the minimum; the text agrees |
 | `jet/interval.rs` | 29 | 158 | jet | proved, with laws of analysis; the text agrees |
@@ -60,7 +60,7 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-spans2` | `efb75e00` | #1011 (`ParamDomain::wrapped`; contains `num-wrap`, so it needs #997 too) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
- After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
+ All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
@@ -104,9 +104,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `Matrix::sv_decompose` gives a wrong decomposition with `Ok`. For [[0,1,0],[0,1,1],[0,0,0]] the values are 0, 1.785 and 0.560, and `U W V^T` is
   wrong by 0.207. 416 of the 729 matrices 3x3 with a zero first column and entries -1, 0, 1 are wrong. The cancellation step has no
   `rv1[i1] = c * rv1[i1]`. A finite input can also give `IndexOutside` ([[1e308],[1e308]]), a value of NaN, or a negative value (at 1e153). Only tests call it.
-- `ordered_solve`: an infinite pivot is refused in the dense form (`PatchSingular`), but the band form gives `Ok([0.0])`. An entry outside the band
-  is lost with no error: for the diagonal 4 and one entry 1 outside the band, n = 4 and n = 5 give different answers. `Band` reads the upper half only,
-  the dense form the lower half only. `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
+- `ordered_solve`: #899 repaired the infinite pivot of the band form and the entry outside the band that was lost (run again on the landed code: `FitSingular`
+  and `InvalidShape`). `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
 - `math.rs`, steps of the arc filters: `Dw::mul` can give an error limit that is too small, because `16.0 * DW_U2 * |a.hi|` underflows before the
   product with `|b.hi|` (|a.hi| = 5.2e-306, |b.hi| = 7.1e75: limit 8e-323, error 7.9e-263). `Fe::div` and `Fe::scale` have such cases near 1e-308 too.
   No wrong answer of a complete filter is known: about 300000 answers in a Python model were all in their limits.
@@ -152,10 +151,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   part of the direction and for a quotient that overflows. Only tests call it.
 - `Reach::covering` gives `None` for the box [0, 1e-162]^3 (the squares underflow) and for [0, 1e154]^3 (they overflow), with the origin 0. The doc comment
   permits `None` only for a distance that is zero or not finite. Only tests call it.
-- `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
-  for the input: [1e-10] x = [1e300] gives `Some` with an infinite `origin`.
-- `dense::least_squares`: [1e200] and [1e-200] give `None`, although the column is independent, and [1e-150] x = [1e200] gives `Some([inf])`.
-  `dense::triangular_factor`: [1e-200] gives [0], and [1e200] gives [-inf].
+- `dense`: #899 repaired the panic of `affine_solutions` for 0 rows, and the answers that were not finite (run again on the landed code). The doc comments of
+  `least_squares` and `triangular_factor` now say that the squares must stay in the range. [1e200] and [1e-200] still give `None`, and `triangular_factor`
+  of [1e-200] still gives [0]. The doc comment of `affine_solutions` does not name one cause of `None`: a step that leaves the range. [[a, a], [a, -a]] with
+  a = 1e-300 and b = [2e8, 0] gives `None`, but the solution is (1e308, 1e308).
 - `regularized::damped_least_squares`: the damping 1e-6 is lost against 1e10, so a repeated constraint gives `IllConditioned`.
   `banded::solve_banded`: `NoDiagonal` has other cases than its doc comment says.
 - `eft::less_product`: "`err` is 0 where `x` is exact" and "at most about an ulp of `x`" are false for |c w| below 2^-968:
@@ -284,7 +283,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: on `num-svd950`, the contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give `A = U diag(w) V^T` with
   orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence. The present text here is the one before #950.
-- `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
+- `ordered_solve`: the two storages refuse the same entries (`Marks.antt`). Open: that they have a solution for the same matrices, as the doc comment of `Dense`
+  says; 2,000,000 random cases show no difference. `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
 - `arcs2d`, filters: `tangent_arc_filtered` is within its bounds for all finite inputs (`TangentSafe`). `circle_filtered` and `bisector_filtered` are within
@@ -300,16 +300,15 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - The bound can be too small below 2^-1023. In units of 2^-1074, (1,0), (1,4), (40,-40), 3 give (4,2) with the bound 2; the nearest exact middle is 2.236
     units away. The bound is correct if a coordinate of the answer is above 2^-1023 in size, or if the exact distance from the middle of the chord is at least
     2^-1024 + 2^-1073. With no condition, the error is at most the bound plus 2^-1073.
-- `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
-  results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
+- `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding,
+  a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
 - `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
   square root is exact and that no pivot is zero. The rounding has no limit.
 - `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
 - `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
   limit the sum of the jumps. `SurfaceJet::map` does not promise that it drops `f`.
-- SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
-  (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
+- SCX repairs that are not on `main` yet: see the table of the branches that wait, and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved on the exact entries of the map (`regular_yes`, `regular_no`, `specs/RegularMap.antt`), for each finite map and
   each finite ratio from 0 on. The scale is an exact power of two (`specs/ScaleExact.antt`). An entry that the scale flushes to 0 has room in the term of 256 units.
@@ -321,8 +320,6 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   most 1 + 2^-40 (`about_lands`). Open: larger entries.
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
-- The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
-  `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
 - `qp`: on `num-qp3`, the contract `path` of `State::run` gives each step on doubles (`specs/Steps.antt`). On exact numbers, the same steps keep `J' G J = I`,
   `J' N = [R; 0]` and `G y + g = N u` with `u >= 0`. If all rows hold at the end, `y` is the minimum (`ReadingLaw`). Conditions: exact roots, `tol` 0, and only a zero
   pivot is not usable. `Method.antt`, `Frame.antt` and `Minimum.antt` do not depend on the text of the code; the other modules must follow the landed text.
