@@ -1,0 +1,166 @@
+-- The goals of `rigid`: each early answer is that of the formula, and the last map is the motion.
+from RattleGenerated.Prelude use Option, ThisTarget, ℕ
+mod Rigid ⦃this_target : ThisTarget⦄ where
+
+use Rattle.affine_fit.crate.needs as needs
+from Rattle.affine_fit.crate.closures use rigid-closure-2-FnMut-members
+from Rattle.affine.specs.Formulas use columns, vector_of
+from Rattle.affine.specs.Shapes use less
+from Rattle.affine.types use Affine
+from Rattle.affine_fit.crate.proofs.Running use next_none, next_some, some_same
+from Rattle.affine_fit.specs.Formulas use and_then, as_affine, farthest, fit_pairs, frame_vector, motion, off_line, rigid, unit
+from Rattle.affine_fit.specs.Yielding use Gives
+from Rattle.affine_fit.specs.Shapes use carried, joined, placed
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌
+from Rattle.core.specs.Sequences.Array use Steps
+from Rattle.core.specs.Traits.Iterator.Ending use RunsOut
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.vectors.specs use cross, gap, length_squared, one, unit_y, unit_z, zero
+from Rattle.vectors.specs.Laws use Adds, Muls, Subs, cross_is, same_vector
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float
+from native.List use get_elem?
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A difference of two points, from its three fields
+pub gap_is : (p a : Point3 Float) (r : Vec3 Float) → (Subs p.x a.x r.x) × (Subs p.y a.y r.y) × (Subs p.z a.z r.z) → r ≡ gap p a
+gap_is p a r (x, y, z) = same_vector r (gap p a) x y z
+
+-- The images of the items of an array, for a closure that does not change
+steps_are {𝓁} : {F A B : Type 0} {post : F → A → B → F → Type 𝓁} (h : A → B) (f : F) (list : List A) (result : List B)
+    → Steps post f list result
+    → ((x : A) (y : B) (g : F) → post f x y g → (g ≡ f) × (y ≡ h x)) → result ≡ map h list
+steps_are h f [] [] _ calls = refl
+steps_are h f [] (r ∷ results) bad calls = absurd bad.lower
+steps_are h f (x ∷ rest) [] bad calls = absurd bad.lower
+steps_are {post = post} h f (x ∷ rest) (r ∷ results) (g, called, more) calls =
+    let (same, is) = calls x r g called in
+    ap₂ (λ a b. a ∷ b) is (steps_are h f rest results (subst (λ g. Steps post g rest results) same more) calls)
+
+abbrev unit_x : Vec3 Float
+unit_x = record { x = one; y = zero; z = zero }
+
+-- `u q.x + v q.y + w q.z`, from the parts of the sum
+abbrev Times : Vec3 Float → Float → Vec3 Float → Type 0
+Times u d r = Muls u.x d r.x × Muls u.y d r.y × Muls u.z d r.z
+
+abbrev Plus : Vec3 Float → Vec3 Float → Vec3 Float → Type 0
+Plus u v r = Adds u.x v.x r.x × Adds u.y v.y r.y × Adds u.z v.z r.z
+
+joined_is : (u v w q a b c d r : Vec3 Float) → Times u q.x a → Times v q.y b → Plus a b c → Times w q.z d → Plus c d r
+    → r ≡ joined float u v w q.x q.y q.z
+joined_is u v w q a b c d r (a1, a2, a3) (b1, b2, b3) (c1, c2, c3) (d1, d2, d3) (r1, r2, r3) =
+    same_vector r (joined float u v w q.x q.y q.z)
+      (r1 ∙ ap₂ (λ s t. s + t) (c1 ∙ ap₂ (λ s t. s + t) a1 b1) d1)
+      (r2 ∙ ap₂ (λ s t. s + t) (c2 ∙ ap₂ (λ s t. s + t) a2 b2) d2)
+      (r3 ∙ ap₂ (λ s t. s + t) (c3 ∙ ap₂ (λ s t. s + t) a3 b3) d3)
+
+-- The map of `placed`, from its columns
+placed_is : (f : Vec3 Float → Vec3 Float) (a b : Point3 Float) (x y z v : Vec3 Float) (s : Point3 Float) (m : Affine)
+    → m ≡ columns x y z (vector_of s) → x ≡ f unit_x → y ≡ f unit_y → z ≡ f unit_z → v ≡ f (vector_of a)
+    → Subs b.x v.x s.x × Subs b.y v.y s.y × Subs b.z v.z s.z
+    → m ≡ as_affine (placed float one f (vector_of a) (vector_of b))
+placed_is f a b x y z v s m is x_is y_is z_is v_is (s1, s2, s3) =
+    is ∙ ap₂ (λ x y. columns x y z (vector_of s)) x_is y_is ∙ ap₂ (columns (f unit_x) (f unit_y)) z_is
+      (same_vector (vector_of s) (less float (vector_of b) (f (vector_of a)))
+        (s1 ∙ ap (λ v. b.x - v.x) v_is) (s2 ∙ ap (λ v. b.y - v.y) v_is) (s3 ∙ ap (λ v. b.z - v.z) v_is))
+
+pub rigid-farthest-third_from-ends {𝓁} : needs.rigid-farthest-third_from-ends-goal {𝓁}
+rigid-farthest-third_from-ends generics known (ends, clones, drops) =
+    (subst (RunsOut generics.impl-Iterator-Iterator.remaining (generics.impl-Iterator-Iterator.next-total_if known.this-call)) (sym (generics.impl-Iterator-Clone-exact (Unit {𝓁}) _ _ known.clone.ensures.value)) ends,
+      drops, (λ _ _. record { lower = tt }), (λ _. tt))
+
+pub rigid-returns-in_err-third_from {𝓁} : needs.rigid-returns-in_err-third_from-goal {𝓁}
+rigid-returns-in_err-third_from generics known list gives =
+    let x_is = sym known.unit-x.ensures.value ∙ known.in_ok-x.is in
+    let given = subst (Gives _ list) (sym (generics.impl-Iterator-Clone-exact (Unit {𝓁}) _ _ known.clone.ensures.value)) gives in
+    let third = known.farthest-third_from.ensures.value (off_line known.args.a known.in_ok-x.field-0) list
+      (λ p r called. let c = called.lower in
+        c.self-returns ∙ c.length_squared.ensures
+          ∙ ap length_squared (cross_is c.sub.result known.in_ok-x.field-0 c.cross.result c.cross.ensures
+            ∙ ap (λ g. cross g known.in_ok-x.field-0) (gap_is p known.args.a c.sub.result c.sub.ensures))) given in
+    sym (next_some _ _ _ x_is ∙ next_none _ _ (sym third ∙ known.in_err-third_from.is))
+
+pub rigid-returns-in_err-z {𝓁} : needs.rigid-returns-in_err-z-goal {𝓁}
+rigid-returns-in_err-z generics known list gives =
+    let x_is = sym known.unit-x.ensures.value ∙ known.in_ok-x.is in
+    let given = subst (Gives _ list) (sym (generics.impl-Iterator-Clone-exact (Unit {𝓁}) _ _ known.clone.ensures.value)) gives in
+    let third = known.farthest-third_from.ensures.value (off_line known.args.a known.in_ok-x.field-0) list
+      (λ p r called. let c = called.lower in
+        c.self-returns ∙ c.length_squared.ensures
+          ∙ ap length_squared (cross_is c.sub.result known.in_ok-x.field-0 c.cross.result c.cross.ensures
+            ∙ ap (λ g. cross g known.in_ok-x.field-0) (gap_is p known.args.a c.sub.result c.sub.ensures))) given in
+    let third_is = sym third ∙ known.in_ok-third_from.is in
+    let e2_is = cross_is known.in_ok-x.field-0 known.sub-e2.result known.cross.result known.cross.ensures.value
+      ∙ ap (cross known.in_ok-x.field-0) (gap_is known.in_ok-third_from.field-0.0 known.args.a known.sub-e2.result known.sub-e2.ensures.value) in
+    let start = next_some _ _ _ x_is ∙ next_some _ _ _ third_is in
+    sym (start ∙ next_none _ _ (sym (known.unit-z.ensures.value ∙ ap unit e2_is) ∙ known.in_err-z.is))
+
+pub rigid-returns-in_err-w {𝓁} : needs.rigid-returns-in_err-w-goal {𝓁}
+rigid-returns-in_err-w generics known list gives =
+    let x_is = sym known.unit-x.ensures.value ∙ known.in_ok-x.is in
+    let given = subst (Gives _ list) (sym (generics.impl-Iterator-Clone-exact (Unit {𝓁}) _ _ known.clone.ensures.value)) gives in
+    let third = known.farthest-third_from.ensures.value (off_line known.args.a known.in_ok-x.field-0) list
+      (λ p r called. let c = called.lower in
+        c.self-returns ∙ c.length_squared.ensures
+          ∙ ap length_squared (cross_is c.sub.result known.in_ok-x.field-0 c.cross.result c.cross.ensures
+            ∙ ap (λ g. cross g known.in_ok-x.field-0) (gap_is p known.args.a c.sub.result c.sub.ensures))) given in
+    let third_is = sym third ∙ known.in_ok-third_from.is in
+    let e2_is = cross_is known.in_ok-x.field-0 known.sub-e2.result known.cross.result known.cross.ensures.value
+      ∙ ap (cross known.in_ok-x.field-0) (gap_is known.in_ok-third_from.field-0.0 known.args.a known.sub-e2.result known.sub-e2.ensures.value) in
+    let start = next_some _ _ _ x_is ∙ next_some _ _ _ third_is in
+    let z_is = sym (known.unit-z.ensures.value ∙ ap unit e2_is) ∙ known.in_ok-z.is in
+    let u_is = sym known.unit-u.ensures.value ∙ known.in_ok-u.is in
+    let d2_is = cross_is known.in_ok-u.field-0 known.sub-d2.result known.cross-2.result known.cross-2.ensures.value
+      ∙ ap (cross known.in_ok-u.field-0) (gap_is known.in_ok-third_from.field-0.1 known.args.b known.sub-d2.result known.sub-d2.ensures.value) in
+    let middle = start ∙ next_some _ _ _ z_is ∙ next_some _ _ _ u_is in
+    sym (middle ∙ next_none _ _ (sym (known.unit-w.ensures.value ∙ ap unit d2_is) ∙ known.in_err-w.is))
+
+pub rigid-returns {𝓁} : needs.rigid-returns-goal {𝓁}
+rigid-returns generics known list gives =
+    let x_is = sym known.unit-x.ensures.value ∙ known.in_ok-x.is in
+    let given = subst (Gives _ list) (sym (generics.impl-Iterator-Clone-exact (Unit {𝓁}) _ _ known.clone.ensures.value)) gives in
+    let third = known.farthest-third_from.ensures.value (off_line known.args.a known.in_ok-x.field-0) list
+      (λ p r called. let c = called.lower in
+        c.self-returns ∙ c.length_squared.ensures
+          ∙ ap length_squared (cross_is c.sub.result known.in_ok-x.field-0 c.cross.result c.cross.ensures
+            ∙ ap (λ g. cross g known.in_ok-x.field-0) (gap_is p known.args.a c.sub.result c.sub.ensures))) given in
+    let third_is = sym third ∙ known.in_ok-third_from.is in
+    let e2_is = cross_is known.in_ok-x.field-0 known.sub-e2.result known.cross.result known.cross.ensures.value
+      ∙ ap (cross known.in_ok-x.field-0) (gap_is known.in_ok-third_from.field-0.0 known.args.a known.sub-e2.result known.sub-e2.ensures.value) in
+    let start = next_some _ _ _ x_is ∙ next_some _ _ _ third_is in
+    let z_is = sym (known.unit-z.ensures.value ∙ ap unit e2_is) ∙ known.in_ok-z.is in
+    let u_is = sym known.unit-u.ensures.value ∙ known.in_ok-u.is in
+    let d2_is = cross_is known.in_ok-u.field-0 known.sub-d2.result known.cross-2.result known.cross-2.ensures.value
+      ∙ ap (cross known.in_ok-u.field-0) (gap_is known.in_ok-third_from.field-0.1 known.args.b known.sub-d2.result known.sub-d2.ensures.value) in
+    let middle = start ∙ next_some _ _ _ z_is ∙ next_some _ _ _ u_is in
+    let w_is = sym (known.unit-w.ensures.value ∙ ap unit d2_is) ∙ known.in_ok-w.is in
+    let x = known.in_ok-x.field-0 in
+    let z = known.in_ok-z.field-0 in
+    let u = known.in_ok-u.field-0 in
+    let w = known.in_ok-w.field-0 in
+    let turn_by = λ (m : Vec3 Float) (v : Vec3 Float) (p : Vec3 Float). let q = frame_vector (x ∷ m ∷ z ∷ []) p in joined float u v w q.x q.y q.z in
+    let m_is = cross_is z x known.cross-3.result known.cross-3.ensures.value in
+    let v_is = cross_is w u known.cross-v.result known.cross-v.ensures.value in
+    let turn = turn_by known.cross-3.result known.cross-v.result in
+    let turns_is : turn ≡ carried float x (cross z x) z u (cross w u) w = ap₂ turn_by m_is v_is in
+    let images = steps_are {post = (rigid-closure-2-FnMut-members generics.impl-Iterator.Value generics.impl-Iterator-Iterator
+        generics.impl-Iterator-Clone generics.impl-Iterator-ExactClone generics.impl-Iterator-Drop (record { })).post}
+      turn _ (unit_x ∷ unit_y ∷ unit_z ∷ []) known.map-x.result known.map-x.ensures.value
+      (λ p r g called. let o = called.lower in let c = o.call.ensures.lower in (o.end-value, o.self-returns ∙ c.self-returns ∙ joined_is u known.cross-v.result w c.frame_vector-q.result c.mul.result c.mul-2.result c.add.result c.mul-3.result
+        c.add-2.result c.mul.ensures c.mul-2.ensures c.add.ensures c.mul-3.ensures c.add-2.ensures
+        ∙ ap (λ q. joined float u known.cross-v.result w q.x q.y q.z) c.frame_vector-q.ensures)) in
+    let c = known.rotate.ensures.value.lower in
+    let at_a = c.self-returns ∙ joined_is u known.cross-v.result w c.frame_vector-q.result c.mul.result c.mul-2.result c.add.result c.mul-3.result
+        c.add-2.result c.mul.ensures c.mul-2.ensures c.add.ensures c.mul-3.ensures c.add-2.ensures
+        ∙ ap (λ q. joined float u known.cross-v.result w q.x q.y q.z) c.frame_vector-q.ensures in
+    
+    
+    let item = λ (i : ℕ). ap (λ (l : List (Vec3 Float)). get_elem? l i) images in
+    let a_is = at_a ∙ ap turn (same_vector _ (vector_of known.args.a) known.to_vec.ensures.value.0 known.to_vec.ensures.value.1 known.to_vec.ensures.value.2) in
+    let map_is = placed_is turn known.args.a known.args.b _ _ _ known.rotate.result known.sub.result known.from_axes.result known.from_axes.ensures.value
+      (some_same (sym known.element-value.is ∙ item 0)) (some_same (sym known.element-value-2.is ∙ item 1)) (some_same (sym known.element-value-3.is ∙ item 2))
+      a_is known.sub.ensures.value in
+    let known_map = map_is ∙ ap (λ f. as_affine (placed float one f (vector_of known.args.a) (vector_of known.args.b))) turns_is in
+    sym (middle ∙ next_some _ _ _ w_is ∙ sym (known.fit_pairs.ensures.value list gives ∙ ap (fit_pairs list) known_map))
