@@ -185,8 +185,7 @@ UNIT = Unit(
         "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
-        " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result."
-        " `InsertionCache::build` can also give `Lost` for a reason of its own, as far as the proofs say",
+        " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
         "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
         " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
         "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
