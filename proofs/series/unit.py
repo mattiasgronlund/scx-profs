@@ -27,7 +27,15 @@ UNIT = Unit(
         }
     },
     fixed={},
-    structs={"lib": {"Trunc": "series", "Ser": "series", "InvSqrtSeries": "series", "VSer": "series"}},
+    structs={("lib", n): "series" for n in ("Trunc", "Ser", "InvSqrtSeries", "VSer")},
+    traits={
+        ("lib", "GnScalar"): ("series", ("of", "is_positive", "sqrt"), ()),
+        ("lib", "SeriesStorage"): ("series", ("filled", "rows", "rows_mut"), ()),
+    },
+    impls={
+        ("lib", "<Real as GnScalar>"): ("series", ()),
+        ("lib", "<Ivl as GnScalar>"): ("series", ()),
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use core::ops::{Add, Div, Mul, Sub}; use errors::{Limit, NumError, NumFailure, Result}; use interval::Ivl;"
