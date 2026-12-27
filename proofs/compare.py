@@ -233,7 +233,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     function: then `units.py` fixes its text.
 108. At the start of a Rust body, `const { assert!(..) };` has no effect: the compiler evaluates it, and a program that it refuses does not run.
 109. `let x: T = E;` is `let x = E;`, also for a pattern `(a, b)`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays. `E` then has the
-    type `T` without that help: it has no function of `GUESSED`, no `new` and no `None`, and the Rust file has no `f32`.
+    type `T` without that help: when `T` is `[X; N]` and `E` writes lists, one list has `N` items, it has no function of `GUESSED`, no `new` and no `None`, and the Rust file has no `f32`.
 110. `let mut l = X; for p in I { let Some(q) = l.next() else { break }; B }` is `for (p, q) in I.zip(X) { B }`, where `I` ends with
     `.iter()` or `.iter_mut()`, `l` has no other use, and `X` and `I` have no closure, `?` or macro. `zip` also asks `I` first, and then `X`.
     `X` can be `v.into_iter()` for `v`: `zip` calls that function. The rest of `X` can live longer in Rattle, which has no effect
@@ -423,8 +423,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 187. `let q = self.a.iter().copied().zip(self.b).enumerate().skip(1);` and then `q.rev().map(..)` in Rust is `let p = self.a[1..].iter().copied().rev().zip(self.b[1..].iter().copied().rev());`,
     `let q = (1..N).rev().zip(p);` and then `q.map(..)`. `a` and `b` are fields with the type `[f64; N]` of the `struct S<const N: usize>` of the method, which has `&self`. `p` and `q` have one binding and one use each.
     The two texts give `(i, (a[i], b[i]))` for `i` from `N - 1` to 1. Rattle proves that the index `1..` is in bounds. Rule 84 is then also for a closure with a contract.
-188. `g(v)` is `v.is_sorted_by(|a, b| a.x <= b.x)` or `v.sort_by(|a, b| a.x.total_cmp(&b.x))`, where `v` is a name, by the text of `g` in `fixed`. The first text gives `false` for the first two neighbours without
-    `a.x <= b.x`, and `true` if there are none. The second one sorts with `FloatTests::total_cmp` or with `NumberOrder::total_cmp`, and `rattle_only` shows that each of them is `f64::total_cmp`, as in rule 130.
+188. `g(v)` is `v.is_sorted_by(|a, b| a.x <= b.x)` or `v.sort_by(|a, b| a.x.total_cmp(&b.x))`, where `v` is a name, by the text of `g` in `fixed`. The parameter of `g` is a slice of a compared `struct`.
+    The first text gives `false` for the first two neighbours without `a.x <= b.x`, and `true` if there are none. The second one sorts with `FloatTests::total_cmp` or with `NumberOrder::total_cmp`, and
+    `rattle_only` shows that each of them is `f64::total_cmp`, as in rule 130.
 189. `let l = g(&v);` goes away, `l.len()` is `v.iter().flatten().count()`, and `l.iter().copied()` is `v.iter().flatten().copied()`. The text shows that `v` is an array of `N` items, where `N` is a literal. `fixed` has the
     text of `g`: it pushes each number of `v` in its order into a new list. The `struct` of the list is `{ values: [f64; N], len: usize }`, and `new`, `push`, `as_slice` and `deref` have the texts that `HOLDS` has. So it
     has room for each number. Between the `let` and the last use of `l`, nothing names `v`. `l` has one binding and only these uses. No text of the unit has `size_hint`, which could tell the two iterators apart.
@@ -4013,12 +4014,27 @@ def of_counter(ts, i):  # rule 132
     return [*ts[i : i + 6], word("for"), P["("], n, P[","], *ts[j:m], P[")"], *ts[m:k], *toks(".enumerate() {"), *text, P["}"]], e
 
 
+def is_kind(t):
+    """Whether `t` is the text of a type with only `f64`, `bool`, `Vec`, tuples, slices and arrays."""
+    if len(t) == 1:
+        return t[0] in (word("f64"), word("bool"))
+    if t[:2] == toks("Vec<"):
+        return angles(t, 1) == len(t) and is_kind(t[2:-1])
+    if not t or t[0] not in (P["("], P["["]) or end(t, 0) != len(t):
+        return False
+    if t[0] == P["("]:
+        return all(is_kind(x) for x in type_split(t[1:-1], P[","]))
+    x = split(t[1:-1], P[";"])
+    return is_kind(x[0]) and (len(x) == 1 or len(x) == 2 and len(x[1]) == 1 and x[1][0][0] == "i")
+
+
 def of_floats(ts, i):  # rule 109
     """`let x: T = E;` is `let x = E;`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays."""
     n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
     if ts[i] != word("let") or ts_at(ts, n) is None or ts[n][0] != "id" and ts[n] != P["("]:
         return None
-    n = end(ts, n) if ts[n] == P["("] else n + 1
+    k, n = n, end(ts, n) if ts[n] == P["("] else n + 1
+    names = ts[k + 1 : n - 1]  # Those of a tuple pattern.
     if ts_at(ts, n) != P[":"]:
         return None
     j = find(ts, (P["="], P[";"]), n)
@@ -4028,8 +4044,14 @@ def of_floats(ts, i):  # rule 109
     marks = [*toks("()[],;<>"), word("f64"), word("bool"), word("Vec")]
     if not all(t in marks or t[0] == "i" for t in kind) or not {word("f64"), word("bool")} & {*kind}:
         return None
-    if any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
+    if not is_kind(kind) or any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
         return None
+    if names and (kind[0] != P["("] or len(split(kind[1:-1], P[","])) != len(split(names, P[","]))):
+        return None
+    if kind[0] == P["["] and kind[-2][0] == "i":  # The lists that `value` writes: one of them has this number of items.
+        lists = [split(value[m + 1 : end(value, m) - 1], P[","]) for m, t in enumerate(value) if t == P["["] and not has_operand(value, m)]
+        if lists and kind[-2][1] not in [x[0][-1][1] if x[0][-2:-1] == [P[";"]] else len([y for y in x if y]) for x in lists]:
+            return None
     return ts[i:n], j
 
 
@@ -5029,6 +5051,8 @@ def of_min_by(f, ts, i):  # rule 161
     if not of or of[5] != names[0] or len({*of}) != 7 or not {of[1], of[3]} <= {*slices(f)}:
         return None
     a, e, b, p, y, least, x = of
+    if ts[i + 6 : k - 1] != [P["("], *slices(f)[e], P[","], *slices(f)[p], P[")"]]:
+        return None
     k += 3 + len(toks("for &_1 in _2 { for &_3 in _4 { let _5 = (_1, _3); _6 = match _6 { Some(_7) if"))
     j = next((m for m in range(k, len(ts)) if starts(ts, m, "!= Ordering::Greater =>")), None)
     test = ts[k:j] if j else []
@@ -5311,7 +5335,7 @@ def in_places(unit, file, f, rust, ts, i):  # rule 188
         out = holes_in(".sort_by(|a, b| { a._1.total_cmp(&b._1) })", found[1:2])
     else:
         return None
-    return ([ts[i + 2], *out], i + 4) if has_part(rust, [ts[i + 2], *out]) else None
+    return ([ts[i + 2], *out], i + 4) if (file, found[0][1]) in unit.structs and has_part(rust, [ts[i + 2], *out]) else None
 
 
 def holes_in(text, given):
@@ -9094,7 +9118,7 @@ pub fn owing(v: &[f64; 2]) -> f64 {
     debt[0] + debt[1]
 }
 pub fn at_zero(f: impl Fn(u64) -> u64 + Sync) -> u64 { f(0) }
-pub fn ordered(v: &mut [f64], x: f64) { let far = x * 2.0; let (a, b) = if far > x { (x, far) } else { (far, x) }; v.sort_by(f64::total_cmp); v[0] = a + b; }
+pub fn ordered(v: &mut [f64], x: f64) { let far = x * 2.0; let (a, b) = if far > x { (x, far) } else { (far, x) }; v.sort_by(f64::total_cmp); v[0] = a + b; let ends = [a, b]; v[1] = ends[0]; }
 pub fn within<const N: usize>(v: [f64; N]) -> f64 { const { assert!(N <= 8, "at most 8") }; v[0] }
 pub fn copied(v: &mut [f64], w: [f64; 2]) { for (a, b) in v.iter_mut().zip(w) { *a = b; } }
 pub struct Held { list: Vec<f64> }
@@ -9233,7 +9257,7 @@ pub fn each_of(n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) { fo
 #[partial]
 pub fn at_zero<F: Fn<0>(u64) -> u64 + Sync + Drop>(f: F) -> u64 { f(0) }
 #[partial]
-pub fn ordered(v: &mut [Real], x: Real) { let far: Real = x * 2.0; let (a, b): (Real, Real) = if far > x { (x, far) } else { (far, x) }; v.sort_by(Real::total_cmp); v[0] = a + b; }
+pub fn ordered(v: &mut [Real], x: Real) { let far: Real = x * 2.0; let (a, b): (Real, Real) = if far > x { (x, far) } else { (far, x) }; v.sort_by(Real::total_cmp); v[0] = a + b; let ends: [Real; 2] = [a, b]; v[1] = ends[0]; }
 #[partial]
 pub fn within<const N: usize>(v: [Real; N]) -> Real { v[0] }
 #[partial]
@@ -9355,6 +9379,7 @@ LATER_FINE = (
     (108, "later", ('const { assert!(N <= 8, "at most 8") };', "")),
     (109, "lib", ("let far: Real =", "let far =")),
     (109, "later", ("let far =", "let far: f64 =")),
+    (109, "lib", ("let ends: [Real; 2] = [a, b];", "let ends = [a, b];")),
     (110, "lib", ("else { break }; *a = b;", "else { break; }; *a = b;")),
     (0, "*", ("pub struct Count { n: usize, done: bool }", "pub struct Count { n: usize, done: bool, summed: u64 }")),
     (111, "later", ("pub struct Count", "#[repr(align(32))] pub struct Count")),
@@ -9539,6 +9564,10 @@ LATER_WRONG = (
     (108, "lib", "{ v[0] }", "{ const { assert!(N <= 8) }; v[0] }", "a constant that no rule covers"),
     (108, "later", 'assert!(N <= 8, "at most 8") };', "assert!(N <= 8); v[1] };", "a constant that no rule covers"),
     (109, "lib", "let far: Real =", "let far: usize =", "the bodies"),
+    (109, "lib", "let (a, b): (Real, Real) =", "let (a, b): (Real Real) =", "the bodies"),
+    (109, "lib", "let (a, b): (Real, Real) =", "let (a, b): (Real, Real, Real) =", "the bodies"),
+    (109, "lib", "let ends: [Real; 2] =", "let ends: [Real; 3] =", "the bodies"),
+    (109, "lib", "let ends: [Real; 2] =", "let ends: [Real 2] =", "the bodies"),
     (0, "*", "{ c.count(2) +", "{ c.n.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let c = near(1.0); c.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let t = summed; c.count(2) +", "`summed` is"),
@@ -11073,12 +11102,12 @@ def of_units():
     orders = [total_orders(u, "lib", x) for u, x in (
         (STARTED, both), (STARTED, ("FloatTests", "Other")), (with_("rattle_only", "self.to_bits()", "other.to_bits()"), both), (with_("rattle_only", "total_cmp(&f64", "partial_cmp(&f64"), both))]
     sorted_, call = toks("spots.sort_by(|a, b| { a.x.total_cmp(&b.x) })"), toks("{ sort_spots(spots); }")
-    places = [in_places(u, "lib", f, sorted_, call, 1) for u in (STARTED, with_("rattle_only", "self.to_bits()", "other.to_bits()"), with_("fixed", "&a.x, &b.x", "&b.x, &a.x"))]
+    places = [in_places(u, "lib", f, sorted_, call, 1) for u in (STARTED, with_("rattle_only", "self.to_bits()", "other.to_bits()"), with_("fixed", "&a.x, &b.x", "&b.x, &a.x"), with_("fixed", "&mut [Spot]", "&mut [Other]"))]
     lists = [holds(u, "lib", few, n) for u, n in ((STARTED, size), (STARTED, ("i", 5)), (with_("rattle_only", "self.as_slice()", "&self.values"), size), (dataclasses.replace(STARTED, rattle_only={}), size))]
     (made,) = STARTED.chosen.values()
     arms = [by_size(made.replace(a, b), "solve") for a, b in (
         ("", ""), ("both(&[a, b])", "both(&[b, a])"), ("[a, b, d] => third(&[a, b, d])", "[a, d] => third(&[a, d])"), ("[a, b] =>", "[a, b] if up =>"), ("*c.as_slice()", "*other(c)"), ("both(&[a, b])", "-both(&[a, b])"))]
-    return [gives == [([word("None")], 6), None, None], orders == [True, False, False, False] and places == [(sorted_, 5), None, None], lists == [True, False, False, False], [x is not None for x in arms] == [True] + [False] * 5]
+    return [gives == [([word("None")], 6), None, None], orders == [True, False, False, False] and places == [(sorted_, 5), None, None, None], lists == [True, False, False, False], [x is not None for x in arms] == [True] + [False] * 5]
 
 
 def only_known():  # rule 129
@@ -12386,6 +12415,7 @@ TAKING_WRONG = (
     (161, "lib", "!= Ordering::Greater", "== Ordering::Less", "the bodies"),
     (161, "lib", "!= Ordering::Greater => Some(x), _ => Some(y)", "!= Ordering::Greater => Some(y), _ => Some(x)", "the bodies"),
     (161, "lib", "Option<(u64, u64)> = None", "Option<(u64, u64)> = Some((k, k))", "the bodies"),
+    (161, "lib", "Option<(u64, u64)> = None", "Option<(u64, u32)> = None", "the bodies"),
     (161, "lib", "for &a in ends", "for &a in &ends[1..]", "the bodies"),
     (161, "lib", "let y = (a, b);", "let y = (b, a);", "the bodies"),
     (161, "lib", "for &a in ends {\n        for &b in past {", "for &b in past {\n        for &a in ends {", "the bodies"),
