@@ -1,0 +1,87 @@
+//! The order of the insertions: along a Hilbert curve over the box of the points.
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::{MAX, MIN, Real};
+use vectors::Point2;
+
+const SIDE: u32 = 1 << 16;
+
+const ZERO: Real = 0.0;
+
+/// `total_cmp` of `f64`, which `MaybeNan<f64>` does not have. The bits of a NaN are not known.
+trait TotalOrder: Copy {
+    ghost Ranks: { Self → Self → specs.Ordering → Type 0 };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { Ranks self.now other.now result };
+}
+
+impl TotalOrder for Real {
+    ghost Ranks = { specs.Ranks };
+
+    #[total]
+    fn total_cmp(&self, other: &Real) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+#[total]
+pub(super) fn hilbert_order(p: &[Point2]) -> Vec<u32>
+    ensures each { length p.now ≤ 4294967296 → specs.Perm (specs.count_from 0 (length p.now)) result }
+    ensures moves { length p.now ≤ 4294967296 → specs.Reordered (specs.count_from 0 (length p.now)) result }
+    ensures sorted { length p.now ≤ 4294967296 → specs.Numbered p.now → specs.AlongCurve p.now result }
+{
+    let mut keyed: Vec<u64> = (0..u64::MAX)
+        .zip(hilbert_keys(p))
+        .map(|(i, k): (u64, u32)| u64::from(k) << 32 | i)
+        .collect();
+    keyed.sort_unstable();
+    let at = |v: u64| -> (Real, Real)
+        ensures { result ≡ specs.place_of p.now v }
+    { p.get((v % (1 << 32)) as usize).map_or((ZERO, ZERO), |q| (q.x, q.y)) };
+    for cell in keyed.chunk_by_mut(|a, b| *a >> 32 == *b >> 32) {
+        cell.sort_by(|&a, &b| {
+            let ((ax, ay), (bx, by)) = (at(a), at(b));
+            ax.total_cmp(&bx).then(ay.total_cmp(&by))
+        });
+    }
+    keyed.into_iter().map(|v| (v % (1 << 32)) as u32).collect()
+}
+
+#[total]
+pub(super) fn hilbert_keys(p: &[Point2]) -> Vec<u32>
+    ensures { result ≡ specs.keys p.now }
+{
+    let (mut lo, mut hi) = (Point2::new(MAX, MAX), Point2::new(MIN, MIN));
+    for q in p {
+        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let cell = |v: Real, lo: Real, hi: Real| -> u32
+        ensures { result ≡ specs.cell v lo hi }
+    {
+        let w = hi - lo;
+        if w > 0.0 {
+            let n: u32 = FloatCast::cast((v - lo) / w * Real::new(f64::from(SIDE)));
+            n.min(SIDE - 1)
+        } else {
+            0
+        }
+    };
+    let mut x: Vec<u32> = p.iter().map(|q| cell(q.x, lo.x, hi.x)).collect();
+    let mut y: Vec<u32> = p.iter().map(|q| cell(q.y, lo.y, hi.y)).collect();
+    let mut d = vec![0_u32; p.len()];
+    for level in (0..SIDE.ilog2()).rev() {
+        for ((x, y), d) in x.iter_mut().zip(y.iter_mut()).zip(d.iter_mut()) {
+            let (rx, ry) = (*x >> level & 1, *y >> level & 1);
+            *d = *d << 2 | ((3 * rx) ^ ry);
+            let turn = if (rx, ry) == (1, 0) { SIDE - 1 } else { 0 };
+            let (a, b) = (*x ^ turn, *y ^ turn);
+            (*x, *y) = if ry == 0 { (b, a) } else { (a, b) };
+        }
+    }
+    d
+}

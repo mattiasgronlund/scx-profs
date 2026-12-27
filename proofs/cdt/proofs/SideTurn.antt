@@ -1,0 +1,137 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SideTurn ⦃this_target : ThisTarget⦄ where
+
+-- The goal of `side`: the first round with the side, if there is one
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.contracts use constrain-Comes-Value as Comes, constrain-Leaves-Value as Leaves
+use Rattle.cdt.contracts as contracts
+from Rattle.cdt.crate.needs use constrain-impl-Cdt-side-returns-clause-ends-goal
+from Rattle.cdt.crate.proofs.FanTurn use Step, all_in, comes_once, ends_of, leaves_once, step_of
+from Rattle.cdt.specs.Fans use At, Called, FullTurn, Met, OneTurn, SideOf, Walked, first_coming, first_leaving, pivot
+from Rattle.cdt.specs.Mesh use Corner, Has, Valid, turned
+from Rattle.cdt.types use Cdt, Round, Tri
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+folded : (f : Option (ℕ × ℕ) → Round → Option (ℕ × ℕ)) → Option (ℕ × ℕ) → List Round → Option (ℕ × ℕ)
+folded f o [] = o
+folded f o (r ∷ rs) = folded f (f o r) rs
+
+-- The calls of a visitor are a fold.
+folds {ℓ} : {F : Type 0} (post : F → Round → Unit {0} → F → Type ℓ) (now end : F → Option (ℕ × ℕ)) (key : F → ℕ)
+    (f : ℕ → Option (ℕ × ℕ) → Round → Option (ℕ × ℕ))
+    → ((it : F) (r : Round) (after : F) → post it r tt after
+      → (now after ≡ f (key it) (now it) r) × (end after ≡ end it) × (key after ≡ key it))
+    → (it : F) (rounds : List Round) (after : F) → Called post it rounds after
+    → (now after ≡ folded (f (key it)) (now it) rounds) × (end after ≡ end it)
+unfolding folded
+folds post now end key f gives it [] after same = (ap now same.lower, ap end same.lower)
+folds post now end key f gives it (r ∷ rs) after (next, first, rest) =
+    let (one, still, same) = gives it r next first in
+    let (all, still') = folds post now end key f gives next rs after rest in
+    (all ∙ ap (λ k. folded (f k) (now next) rs) same ∙ ap (λ o. folded (f (key it)) o rs) one, still' ∙ still)
+
+-- Entry e of the corners of a round is y.
+abbrev Hits : (e y : ℕ) → Round → Type 0
+Hits e y r = get_elem? r.v e ≡ some y
+
+-- One call: the first round that hits y stays, with the place d corners after r.i.
+abbrev Takes : (e d y : ℕ) → (Option (ℕ × ℕ) → Round → Option (ℕ × ℕ)) → Type 0
+Takes e d y f =
+    ((o : ℕ × ℕ) (r : Round) → f (some o) r ≡ some o)
+    × ((r : Round) → f none r ≡ elim (get_elem? r.v e) [ some w ↦ cond (eqb w y) (some (r.t, (r.i + d) % 3)) none | none ↦ none ])
+
+abbrev Result : (e d y : ℕ) (tris : List Tri) (v : ℕ) (rs : List Round) → Option (ℕ × ℕ) → Type 0
+Result e d y tris v rs (some (t, k)) = (r : Round) × (w : ℕ) × At tris v r w × (r.t ≡ t) × (k ≡ (r.i + d) % 3) × Hits e y r
+Result e d y tris v rs none = (t : ℕ) → Met t rs → (r : Round) × (w : ℕ) × At tris v r w × (r.t ≡ t) × (Hits e y r → ⊥)
+
+stays_some : (e d y : ℕ) (f : Option (ℕ × ℕ) → Round → Option (ℕ × ℕ)) → Takes e d y f → (o : ℕ × ℕ) (rs : List Round) → folded f (some o) rs ≡ some o
+unfolding folded
+stays_some e d y f takes o [] = refl
+stays_some e d y f takes o (r ∷ rs) = ap (λ o. folded f o rs) (takes.0 o r) ∙ stays_some e d y f takes o rs
+
+hit? : (e y : ℕ) (r : Round) → Hits e y r ⊎ (Hits e y r → ⊥)
+hit? e y r = elim (get_elem? r.v e) as (λ o. (o ≡ some y) ⊎ (o ≡ some y → ⊥)) [
+  | none ↦ inr λ h. absurd (grind only (h))
+  | some w ↦ elim (eqb w y) as (λ b. eqb w y ≡ b → (some w ≡ some y) ⊎ (some w ≡ some y → ⊥))
+      [ true ↦ λ h. inl (grind only (h)) | false ↦ λ h. inr λ is. absurd (grind only (h, is)) ] refl
+]
+
+result_of : (e d y : ℕ) (f : Option (ℕ × ℕ) → Round → Option (ℕ × ℕ)) → Takes e d y f
+    → (tris : List Tri) (v s : ℕ) (rs : List Round) (t : ℕ) → Walked tris v s rs t → Result e d y tris v rs (folded f none rs)
+unfolding folded
+result_of e d y f takes tris v s [] t _ = λ t met. absurd met
+result_of e d y f takes tris v s (r ∷ rs) t (is, (w, one, rest)) = elim (hit? e y r) [
+  | inl hit ↦
+    let first : f none r ≡ some (r.t, (r.i + d) % 3) = grind only (takes.1 r, hit) in
+    subst (Result e d y tris v (r ∷ rs)) (sym (ap (λ o. folded f o rs) first ∙ stays_some e d y f takes (r.t, (r.i + d) % 3) rs))
+      (r, w, one, refl, refl, hit)
+  | inr miss ↦
+    let first : f none r ≡ none = grind (takes.1 r, miss) in
+    subst (Result e d y tris v (r ∷ rs)) (sym (ap (λ o. folded f o rs) first))
+      (elim (folded f none rs) as (λ o. Result e d y tris v rs o → Result e d y tris v (r ∷ rs) o) [
+        | some (t', k) ↦ λ h. h
+        | none ↦ λ h t' met. elim met [ inl is' ↦ (r, w, one, sym is', miss) | inr m ↦ h t' m ]
+      ] (result_of e d y f takes tris v w rs t rest))
+]
+
+mod _ (g : Cdt) (valid : Valid g) (x y s : ℕ) (rs : List Round) where
+
+  -- The pivot is x: the side leaves it.
+  leaving : (o : Option (ℕ × ℕ)) → FullTurn g x s rs → pivot g x y ≡ x → Result 1 2 y g.tris x rs o → SideOf g x y o
+  leaving (some (t, k)) _ _ (r, w, at, is, where', hit) =
+      let s' = step_of g valid x r w at in
+      let same : s'.y ≡ y = grind only (hit, s'.round) in
+      (s'.tri, s'.z, subst (λ t. get_elem? g.tris t ≡ some s'.tri) is s'.at, omega only where',
+        subst (λ k. (turned s'.tri k).v ≡ s'.z ∷ x ∷ y ∷ []) (sym where') (subst (λ y. (turned s'.tri ((r.i + 2) % 3)).v ≡ s'.z ∷ x ∷ y ∷ []) same s'.before))
+  leaving none (_, _, some_round, closed, _) is misses = λ one t tri w m at has.
+      let met = all_in g valid x (subst (OneTurn g) is one) s rs some_round closed t tri at (ends_of g valid t tri at x y w m has).0 in
+      let (r, u, at', same, miss) = misses t met in
+      let s' = step_of g valid x r u at' in
+      let (w', n, out) = s'.ahead in
+      let here : tri ≡ s'.tri = grind only (at, s'.at, same) in
+      let is' = (leaves_once g valid x r.t s'.tri s'.at s'.y y w' n w m out (subst (λ tri. Has tri x y w m) here has)).0 in
+      miss (grind only (s'.round, is'))
+
+  -- The pivot is y: the side comes to it.
+  coming : (o : Option (ℕ × ℕ)) → FullTurn g y s rs → pivot g x y ≡ y → Result 2 1 x g.tris y rs o → SideOf g x y o
+  coming (some (t, k)) _ _ (r, w, at, is, where', hit) =
+      let s' = step_of g valid y r w at in
+      let same : s'.z ≡ x = grind only (hit, s'.round) in
+      (s'.tri, s'.y, subst (λ t. get_elem? g.tris t ≡ some s'.tri) is s'.at, omega only where',
+        subst (λ k. (turned s'.tri k).v ≡ s'.y ∷ x ∷ y ∷ []) (sym where') (subst (λ z. (turned s'.tri ((r.i + 1) % 3)).v ≡ s'.y ∷ z ∷ y ∷ []) same s'.after))
+  coming none (_, _, some_round, closed, _) is misses = λ one t tri w m at has.
+      let met = all_in g valid y (subst (OneTurn g) is one) s rs some_round closed t tri at (ends_of g valid t tri at x y w m has).1 in
+      let (r, u, at', same, miss) = misses t met in
+      let s' = step_of g valid y r u at' in
+      let here : tri ≡ s'.tri = grind only (at, s'.at, same) in
+      let is' = (comes_once g valid y r.t s'.tri s'.at s'.z x u s'.m w m s'.back (subst (λ tri. Has tri x y w m) here has)).0 in
+      miss (grind only (s'.round, is'))
+
+pub constrain-impl-Cdt-side-returns-clause-ends {𝓁} : constrain-impl-Cdt-side-returns-clause-ends-goal {𝓁}
+constrain-impl-Cdt-side-returns-clause-ends known o is =
+    let g = known.args.self.now in
+    let x = known.args.x in
+    let y = known.args.y in
+    let is' : known.if-x-n.side ≡ o = grind only is in
+    elim known.if-x-n.branch [
+      | inl way ↦
+        let (s, rs, after, turn, calls, gone) = way.visit_fan.ensures.ends (grind only (way.in_ok-visit_fan.is)) in
+        let (all, still) = folds (contracts.constrain-impl-FnMut-Round-for-Leaves-a-members {𝓁, 𝓁}).post (λ (it : Leaves). it.side.old) (λ it. it.side.new) (λ it. it.y)
+            first_leaving (λ it r after h. h.lower) _ rs after calls in
+        let same : folded (first_leaving y) none rs ≡ o = grind only (is', way.side-is, gone.lower, all, still) in
+        leaving g known.requires.valid x y s rs o turn (grind only (way.if-x-n.is))
+          (subst (Result 1 2 y g.tris x rs) same (result_of 1 2 y (first_leaving y) (λ _ _. refl, λ _. refl) g.tris x s rs s turn.3))
+      | inr way ↦
+        let (s, rs, after, turn, calls, gone) = way.visit_fan-else-x-n.ensures.ends (grind only (way.in_ok-visit_fan-2.is)) in
+        let (all, still) = folds (contracts.constrain-impl-FnMut-Round-for-Comes-a-members {𝓁, 𝓁}).post (λ (it : Comes). it.side.old) (λ it. it.side.new) (λ it. it.x)
+            first_coming (λ it r after h. h.lower) _ rs after calls in
+        let same : folded (first_coming x) none rs ≡ o = grind only (is', way.side-is, gone.lower, all, still) in
+        coming g known.requires.valid x y s rs o turn (grind only (way.if-x-n.is))
+          (subst (Result 2 1 x g.tris y rs) same (result_of 2 1 x (first_coming x) (λ _ _. refl, λ _. refl) g.tris y s rs s turn.3))
+    ]

@@ -1,0 +1,200 @@
+-- The marks of the segments, and the walk along a segment.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.cdt.specs.Fans use SideOf
+from Rattle.cdt.specs.Mesh use Has, Valid, point, turn, turned
+from Rattle.cdt.specs.Steps use Convex, Faces, Flips, Pair, Quad, flipped
+from Rattle.cdt.types use Cdt, Lenient, Tri
+use Rattle.cdt.types as T
+from Rattle.predicates.specs.Determinants use turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Value use val
+from native.Bool use eqb
+from native.List use get_elem?, length
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌-◌
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- ---- Counts
+-- One more use of a side; the count stops at 255.
+abbrev pub once_more : ℕ → ℕ
+once_more m = min (m + 1) 255
+
+abbrev pub no_use : ℕ → ℕ
+no_use m = 0
+
+-- The count of a side of the triangle s with w across it, after a change f of the side between t and u
+abbrev pub count_after : (f : ℕ → ℕ) (t u s w m : ℕ) → ℕ
+count_after f t u s w m = cond (eqb s t) (cond (eqb w u) (f m) m) (cond (eqb s u) (cond (eqb w t) (f m) m) m)
+
+-- In each triangle the corners and the neighbours stay. The side between t and u gets a new count, on its two triangles; no other count changes.
+abbrev pub Counts : (f : ℕ → ℕ) (t u : ℕ) (old new : List Tri) → Type 0
+Counts f t u old new =
+    (s : ℕ) (tri : Tri) → get_elem? old s ≡ some tri
+    → (now : Tri) × (get_elem? new s ≡ some now) × (now.v ≡ tri.v) × (now.n ≡ tri.n)
+      × ((x y w m : ℕ) → Has tri x y w m → Has now x y w (count_after f t u s w m))
+
+-- The side k of t and the same side in the triangle across it get the count f m. Nothing else changes.
+abbrev pub Recounted : (f : ℕ → ℕ) (t k : ℕ) (old new : Cdt) → Type 0
+Recounted f t k old new =
+    (q : Quad) × Pair old.tris t k q
+    × (new.p ≡ old.p) × (new.n ≡ old.n) × (new.at ≡ old.at) × (new.last ≡ old.last) × (length new.tris ≡ length old.tris)
+    × Counts f t q.u old.tris new.tris
+
+-- m segments use the side k of t.
+abbrev pub Uses : List Tri → (t k m : ℕ) → Type 0
+Uses tris t k m = (tri : Tri) × (get_elem? tris t ≡ some tri) × (get_elem? (turn tri.c k) 0 ≡ some m)
+
+-- A triangle has the side from x to y, and m segments use it.
+abbrev pub Used : List Tri → (x y m : ℕ) → Type 0
+Used tris x y m = (t : ℕ) × (tri : Tri) × (w : ℕ) × (get_elem? tris t ≡ some tri) × Has tri x y w m
+
+-- What `unmark` does: a side with uses gets the count 0. If there is no such side, or no segment uses it, nothing changes.
+abbrev pub Unmarked : (x y uses : ℕ) (old new : Cdt) → Type 0
+Unmarked x y uses old new =
+    ((0 < uses) × ((t k : ℕ) × SideOf old x y (some (t, k)) × Uses old.tris t k uses × Recounted no_use t k old new))
+    ⊎ ((uses ≡ 0) × (new ≡ old) × (SideOf old x y none ⊎ ((t k : ℕ) × SideOf old x y (some (t, k)) × Uses old.tris t k 0)))
+
+-- ---- The ray from a through b
+abbrev pub Differ : (a b : Point2) → Type 0
+Differ a b = (val a.x ≢ val b.x) ⊎ (val a.y ≢ val b.y)
+
+-- The product of the steps from a to w and from a to b
+abbrev pub along : (a b w : Point2) → ℚ
+along a b w = (val w.x - val a.x) * (val b.x - val a.x) Q.+ (val w.y - val a.y) * (val b.y - val a.y)
+
+-- The answer of `ahead` for w on the line through a and b: `true` if w is on the side of b, `false` if it is on the other side.
+abbrev pub OnRay : (a b w : Point2) → Bool → Type 0
+OnRay a b w true = 𝟘 Q.< along a b w
+OnRay a b w false = along a b w Q.< 𝟘
+
+-- The three points are on one line, and a is not at the place of b or w.
+abbrev pub Sees : (a b w : Point2) → Bool → Type 0
+Sees a b w r = turn2 a b w ≡ 𝟘 → Differ a b → Differ a w → OnRay a b w r
+
+-- ---- The triangles along the segment from a to b
+-- The triangle t has w at its corner k, and the side from x to y is opposite w.
+abbrev pub Facing : List Tri → (t k w x y : ℕ) → Type 0
+Facing tris t k w x y = (tri : Tri) × (get_elem? tris t ≡ some tri) × (k < 3) × ((turned tri k).v ≡ w ∷ x ∷ y ∷ [])
+
+-- The side from r to l crosses the line from a to b strictly: r is at the right, l is at the left.
+abbrev pub Astride : Cdt → (a b r l : ℕ) → Type 0
+Astride g a b r l =
+    (turn2 (point g.p a) (point g.p b) (point g.p r) Q.< 𝟘) × (𝟘 Q.< turn2 (point g.p a) (point g.p b) (point g.p l))
+
+-- The triangle u is across the side k of t, and w is its corner that is not on this side; j is the place of w.
+abbrev pub Beyond : List Tri → (t k u j w : ℕ) → Type 0
+Beyond tris t k u j w =
+    (tri other : Tri) × (get_elem? tris t ≡ some tri) × (get_elem? (turn tri.n k) 0 ≡ some u)
+    × Faces tris t u other j × (get_elem? (turn other.v j) 0 ≡ some w)
+
+-- The walk from a crossed the sides of the list, in this order. The next side is the side k of t; it goes from r to l.
+-- No segment uses a side of the list.
+pub data Strip (g : Cdt) (a b : ℕ) : List (ℕ × ℕ) → (t k r l : ℕ) → Type 0 where
+  first : (t k r l : ℕ) → Facing g.tris t k a r l → Astride g a b r l → Strip g a b [] t k r l
+  left : (sides : List (ℕ × ℕ)) (t k r l u j w : ℕ) → Strip g a b sides t k r l → Uses g.tris t k 0 → Beyond g.tris t k u j w
+    → Facing g.tris u ((j + 1) % 3) l r w → Astride g a b r w → Strip g a b (sides ++ (r, l) ∷ []) u ((j + 1) % 3) r w
+  right : (sides : List (ℕ × ℕ)) (t k r l u j w : ℕ) → Strip g a b sides t k r l → Uses g.tris t k 0 → Beyond g.tris t k u j w
+    → Facing g.tris u ((j + 2) % 3) r w l → Astride g a b w l → Strip g a b (sides ++ (r, l) ∷ []) u ((j + 2) % 3) w l
+
+-- The walk crossed all the sides, and the next triangle has b as its corner.
+abbrev pub Reaches : Cdt → (a b : ℕ) → List (ℕ × ℕ) → Type 0
+Reaches g a b sides =
+    (before : List (ℕ × ℕ)) × (t k r l u j : ℕ) × Strip g a b before t k r l × (sides ≡ before ++ (r, l) ∷ [])
+    × Uses g.tris t k 0 × Beyond g.tris t k u j b
+
+-- The point w is on the line from a to b. It is a neighbour of a, in the direction of b, or the walk comes to it through crossed sides.
+abbrev pub Touches : Cdt → (a b w : ℕ) → Type 0
+Touches g a b w =
+    (turn2 (point g.p a) (point g.p b) (point g.p w) ≡ 𝟘)
+    × (((t k x y : ℕ) × Facing g.tris t k a x y × ((w ≡ x) ⊎ (w ≡ y))
+        × (Differ (point g.p a) (point g.p b) → OnRay (point g.p a) (point g.p b) (point g.p w) true))
+      ⊎ ((sides : List (ℕ × ℕ)) × (t k r l u j : ℕ) × Strip g a b sides t k r l × Uses g.tris t k 0 × Beyond g.tris t k u j w × (w ≢ b)))
+
+-- The walk comes to a side that a segment uses, and crosses it strictly.
+abbrev pub Blocked : Cdt → (a b : ℕ) → Type 0
+Blocked g a b = (sides : List (ℕ × ℕ)) × (t k r l m : ℕ) × Strip g a b sides t k r l × (0 < m) × Uses g.tris t k m
+
+-- ---- Sides and their counts
+-- Two triangles with the same side in the same direction give it the same count. In a mesh that covers each place one time, there is one such triangle.
+abbrev pub Lone : List Tri → Type 0
+Lone tris = (x y m n : ℕ) → Used tris x y m → Used tris x y n → m ≡ n
+
+-- The meshes that strictly convex flips and marks make from g
+pub data Reach (g : Cdt) : Cdt → Type 0 where
+  here : Reach g g
+  flip : (h : Cdt) (t k : ℕ) (q : Quad) → Reach g h → Pair h.tris t k q → Convex h.p q → Reach g (flipped h t q)
+  mark : (h next : Cdt) (t k : ℕ) → Reach g h → Recounted once_more t k h next → Reach g next
+
+-- `Lone` for all meshes that flips and marks can make. `Valid` does not give this.
+abbrev pub Steady : Cdt → Type 0
+Steady g = (h : Cdt) → Reach g h → Lone h.tris
+
+-- No segment uses the side between x and y, in the two directions.
+abbrev pub Unused : List Tri → (x y : ℕ) → Type 0
+Unused tris x y = ((m : ℕ) → Used tris x y m → m ≡ 0) × ((m : ℕ) → Used tris y x m → m ≡ 0)
+
+abbrev pub Idle : List Tri → List (ℕ × ℕ) → Type 0
+Idle tris [] = Unit {0}
+Idle tris (s ∷ sides) = Unused tris s.0 s.1 × Idle tris sides
+
+-- ---- The flips that clear the segment from a to b
+-- One of x and y is strictly at the right of the line from a to b, and the other is strictly at the left.
+abbrev pub Parted : List Point2 → (a b x y : ℕ) → Type 0
+Parted p a b x y =
+    (turn2 (point p a) (point p b) (point p x) Q.< 𝟘 × 𝟘 Q.< turn2 (point p a) (point p b) (point p y))
+    ⊎ (𝟘 Q.< turn2 (point p a) (point p b) (point p x) × turn2 (point p a) (point p b) (point p y) Q.< 𝟘)
+
+abbrev pub AllParted : List Point2 → (a b : ℕ) → List (ℕ × ℕ) → Type 0
+AllParted p a b [] = Unit {0}
+AllParted p a b (s ∷ sides) = Parted p a b s.0 s.1 × AllParted p a b sides
+
+-- Flips one after the other. Each flip takes a side that crosses the line, in a strictly convex quadrilateral.
+-- The list holds the new sides that do not cross the line, in the order of the flips. If `Free`, no segment uses a flipped side.
+pub data Clears (g : Cdt) (a b : ℕ) (Free : Type 0) : Cdt → List (ℕ × ℕ) → Type 0 where
+  start : Clears g a b Free g []
+  crosses : (h : Cdt) (made : List (ℕ × ℕ)) (t k : ℕ) (q : Quad) → Clears g a b Free h made → Pair h.tris t k q → Convex h.p q → (Free → q.m ≡ 0)
+    → Parted h.p a b q.b q.c → Parted h.p a b q.a q.d → Clears g a b Free (flipped h t q) made
+  clear : (h : Cdt) (made : List (ℕ × ℕ)) (t k : ℕ) (q : Quad) → Clears g a b Free h made → Pair h.tris t k q → Convex h.p q → (Free → q.m ≡ 0)
+    → Parted h.p a b q.b q.c → (Parted h.p a b q.a q.d → ⊥) → Clears g a b Free (flipped h t q) (made ++ (q.a, q.d) ∷ [])
+
+-- ---- The segment from a to b
+-- How the mesh g becomes h when the segment from a to b is laid.
+-- `marked`: the segment is a side, and it gets one more use.
+-- `skipped`: the segment crosses a segment, and `lenient` leaves it out.
+-- `through`: a point w is on the line; first the part from a to w is laid, then the part from w to b.
+-- `opened`: flips clear the segment, it gets one more use, and then only sides that no segment uses are flipped.
+pub data Lays (lenient : Lenient) : Cdt → Cdt → (a b : ℕ) → Type 0 where
+  marked : (g h : Cdt) (a b t k : ℕ) → SideOf g a b (some (t, k)) → Recounted once_more t k g h → Valid h → Lays lenient g h a b
+  skipped : (g : Cdt) (a b : ℕ) → lenient ≡ T.Yes → Blocked g a b → Lays lenient g g a b
+  through : (g mid h : Cdt) (a b w : ℕ) → Touches g a b w → Lays lenient g mid a w → Lays lenient mid h w b → Lays lenient g h a b
+  opened : (g cut lined h : Cdt) (a b t k : ℕ) (sides made : List (ℕ × ℕ)) → Reaches g a b sides → Clears g a b (Steady g × Idle g.tris sides) cut made
+    → SideOf cut a b (some (t, k)) → Recounted once_more t k cut lined → Valid lined → Flips lined h → Lays lenient g h a b
+
+-- ---- The segment as sides with marks
+-- The side between x and y, in one of the two directions, is in the list.
+abbrev pub Among : (x y : ℕ) → List (ℕ × ℕ) → Type 0
+Among x y [] = ⊥
+Among x y (s ∷ list) = (((x ≡ s.0) × (y ≡ s.1)) ⊎ ((x ≡ s.1) × (y ≡ s.0))) ⊎ Among x y list
+
+-- A segment uses the side from x to y.
+abbrev pub Marked : Cdt → (x y : ℕ) → Type 0
+Marked g x y = (m : ℕ) × (0 < m) × Used g.tris x y m
+
+-- The segment from a to b is a chain of sides with marks, in this order. Two sides next to each other have a point on the line in common.
+-- A lenient call can leave out a part of the chain.
+pub data Drawn (lenient : Lenient) (g : Cdt) : (a b : ℕ) → List (ℕ × ℕ) → Type 0 where
+  side : (a b : ℕ) → Marked g a b → Drawn lenient g a b ((a, b) ∷ [])
+  skipped : (a b : ℕ) → lenient ≡ T.Yes → Drawn lenient g a b []
+  through : (a b w : ℕ) (before after : List (ℕ × ℕ)) → turn2 (point g.p a) (point g.p b) (point g.p w) ≡ 𝟘
+    → Drawn lenient g a w before → Drawn lenient g w b after → Drawn lenient g a b (before ++ after)
+
+-- Each used side of the old mesh is a side with the same count in the new mesh, or it is in the list and is still used.
+-- Each used side of the new mesh was a side with the same count, or it is in the list.
+abbrev pub Draws : List (ℕ × ℕ) → (old new : Cdt) → Type 0
+Draws list old new =
+    ((x y m : ℕ) → 0 < m → Used old.tris x y m → Used new.tris x y m ⊎ (Among x y list × Marked new x y))
+    × ((x y m : ℕ) → 0 < m → Used new.tris x y m → Used old.tris x y m ⊎ Among x y list)

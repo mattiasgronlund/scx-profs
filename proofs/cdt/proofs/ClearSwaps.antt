@@ -1,0 +1,184 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ClearSwaps ⦃this_target : ThisTarget⦄ where
+
+-- The sides of the triangles before and after a flip, with their counts
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.Flips use Facts, facts, full_all, full_of
+from Rattle.cdt.crate.proofs.Repoints use low?, repointed_length, same?
+from Rattle.cdt.crate.proofs.Retile use Full
+from Rattle.cdt.specs.Mesh use Has, NONE, Valid
+from Rattle.cdt.specs.Steps use Pair, Quad, aimed, flipped, redirect, repointed, tri3
+from Rattle.cdt.specs.Walks use Used
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some
+from native.Bool use eqb
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The two triangles have the same corners and the same counts; the neighbours can differ.
+abbrev Near : (one other : Tri) → Type 0
+Near one other = (other.v ≡ one.v) × (other.c ≡ one.c) × (length other.n ≡ length one.n)
+
+triple : (l : List ℕ) → length l ≡ 3 → (a b c : ℕ) × (l ≡ a ∷ b ∷ c ∷ [])
+triple [] h = absurd (omega only (h))
+triple (a ∷ []) h = absurd (omega only (h))
+triple (a ∷ b ∷ []) h = absurd (omega only (h))
+triple (a ∷ b ∷ c ∷ []) h = (a, b, c, refl)
+triple (a ∷ b ∷ c ∷ d ∷ l) h = absurd (omega only (h))
+
+near_has : (one other : Tri) → Full one → Near one other → (x y w m : ℕ) → Has one x y w m → (w' : ℕ) × Has other x y w' m
+near_has one other (a, b, c, na, nb, nc, ca, cb, cc, is) near x y w m has =
+    let (v-is, c-is, n-is) = near in
+    let (na', nb', nc', n-is') = triple other.n (n-is ∙ ap (λ (tri : Tri). length tri.n) is) in
+    let now : other ≡ tri3 a b c na' nb' nc' ca cb cc = grind (v-is, c-is, n-is', is) in
+    elim (subst (λ (tri : Tri). Has tri x y w m) is has) [
+      | inl (ex, ey, _, em) ↦ (na', subst (λ (tri : Tri). Has tri x y na' m) (sym now) (inl (ex, ey, refl, em)))
+      | inr (inl (ex, ey, _, em)) ↦ (nb', subst (λ (tri : Tri). Has tri x y nb' m) (sym now) (inr (inl (ex, ey, refl, em))))
+      | inr (inr (ex, ey, _, em)) ↦ (nc', subst (λ (tri : Tri). Has tri x y nc' m) (sym now) (inr (inr (ex, ey, refl, em))))
+    ]
+
+redirect_length : (old new : ℕ) (l : List ℕ) → length (redirect old new l) ≡ length l
+redirect_length old new [] = refl
+redirect_length old new (x ∷ l) =
+    elim (eqb x old) as (λ b. length (cond b (new ∷ l) (x ∷ redirect old new l)) ≡ suc (length l)) [
+      | true ↦ refl
+      | false ↦ ap suc (redirect_length old new l)
+    ]
+
+abbrev At : List Tri → (i : ℕ) → Tri → Type 0
+At tris i tri = (now : Tri) × (get_elem? tris i ≡ some now) × Near tri now
+
+near_same : (tri : Tri) → Near tri tri
+near_same tri = (refl, refl, refl)
+
+pub repointed_at : (w old new : ℕ) (tris : List Tri) (i : ℕ) (tri : Tri) → get_elem? tris i ≡ some tri → At (repointed w old new tris) i tri
+repointed_at w old new tris i tri at = pick (eqb w NONE) (get_elem? tris w) refl where
+    pick : (b : Bool) (o : Option Tri) → get_elem? tris w ≡ o
+        → At (cond b tris (elim o [ some was ↦ set tris w (aimed old new was) | none ↦ tris ])) i tri
+    pick true o e = (tri, at, near_same tri)
+    pick false none e = (tri, at, near_same tri)
+    pick false (some was) e = elim (same? i w) [
+      | inl is ↦
+        let same : was ≡ tri = grind only (e, at, is) in
+        (aimed old new was, ap (get_elem? (set tris w (aimed old new was))) is ∙ at_set_same tris w (aimed old new was) (at_bound tris w e),
+          (ap (λ (t : Tri). t.v) same, ap (λ (t : Tri). t.c) same, redirect_length old new was.n ∙ ap (λ (t : Tri). length t.n) same))
+      | inr other ↦ (tri, at_set_other tris w i (aimed old new was) other ∙ at, near_same tri)
+    ]
+
+-- The mesh with the two new triangles, before the writes to their neighbours
+abbrev pub base : Cdt → ℕ → Quad → List Tri
+base g t q = set (set g.tris t (tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc)) q.u (tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0)
+
+flipped_at : (g : Cdt) (t : ℕ) (q : Quad) (i : ℕ) (tri : Tri) → Full tri → get_elem? (base g t q) i ≡ some tri
+    → (x y w m : ℕ) → Has tri x y w m → Used (flipped g t q).tris x y m
+flipped_at g t q i tri full at x y w m has =
+    let (one, at₁, near₁) = repointed_at q.mc q.u t (base g t q) i tri at in
+    let (two, at₂, near₂) = repointed_at q.nb t q.u (repointed q.mc q.u t (base g t q)) i one at₁ in
+    let (w', has') = near_has tri two full (near₂.0 ∙ near₁.0, near₂.1 ∙ near₁.1, near₂.2 ∙ near₁.2) x y w m has in
+    (i, two, w', at₂, has')
+
+-- A side of a triangle stays with its count, if it is not the side that is flipped.
+pub side_stays : (g : Cdt) → Valid g → (t k : ℕ) (q : Quad) → Pair g.tris t k q → (x y m : ℕ) → Used g.tris x y m
+    → ((m ≡ q.m) × (((x ≡ q.b) × (y ≡ q.c)) ⊎ ((x ≡ q.c) × (y ≡ q.b)))) ⊎ Used (flipped g t q).tris x y m
+side_stays g valid t k q pair x y m (i, tri, w, at, has) =
+    let f = facts g valid t k q pair in
+    let one : Tri = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc in
+    let two : Tri = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0 in
+    let at-t : get_elem? (base g t q) t ≡ some one = at_set_other (set g.tris t one) q.u t two f.split ∙ at_set_same g.tris t one f.low in
+    let at-u : get_elem? (base g t q) q.u ≡ some two = at_set_same (set g.tris t one) q.u two (omega only (f.low', length-set g.tris t one)) in
+    let in-t = flipped_at g t q t one (_, _, _, _, _, _, _, _, _, refl) at-t in
+    let in-u = flipped_at g t q q.u two (_, _, _, _, _, _, _, _, _, refl) at-u in
+    elim (same? i t) [
+      | inl is ↦
+        let same : tri ≡ f.tri = grind only (at, is, f.at) in
+        elim (f.one.to x y w m (subst (λ (s : Tri). Has s x y w m) same has)) [
+          | inl (ex, ey, _, em) ↦ inl (em, inl (ex, ey))
+          | inr (inl (ex, ey, _, em)) ↦ inr (in-u x y q.nb m (inr (inl (ex, ey, refl, em))))
+          | inr (inr (ex, ey, _, em)) ↦ inr (in-t x y q.nc m (inr (inr (ex, ey, refl, em))))
+        ]
+      | inr not-t ↦ elim (same? i q.u) [
+        | inl is ↦
+          let same : tri ≡ f.other = grind only (at, is, f.at') in
+          elim (f.two.to x y w m (subst (λ (s : Tri). Has s x y w m) same has)) [
+            | inl (ex, ey, _, em) ↦ inl (em, inr (ex, ey))
+            | inr (inl (ex, ey, _, em)) ↦ inr (in-t x y q.mc m (inl (ex, ey, refl, em)))
+            | inr (inr (ex, ey, _, em)) ↦ inr (in-u x y q.mb m (inl (ex, ey, refl, em)))
+          ]
+        | inr not-u ↦ inr (flipped_at g t q i tri (full_all g valid i tri at)
+            (at_set_other (set g.tris t one) q.u i two not-u ∙ at_set_other g.tris t i one not-t ∙ at) x y w m has)
+      ]
+    ]
+
+near_full : (one other : Tri) → Full one → Near one other → Full other
+near_full one other (a, b, c, na, nb, nc, ca, cb, cc, is) (v-is, c-is, n-is) =
+    let (na', nb', nc', n-is') = triple other.n (n-is ∙ ap (λ (tri : Tri). length tri.n) is) in
+    (a, b, c, na', nb', nc', ca, cb, cc, grind (v-is, c-is, n-is', is))
+
+-- Each side of a new triangle was a side with the same count, or it is the new side, that no segment uses.
+pub side_was : (g : Cdt) → Valid g → (t k : ℕ) (q : Quad) → Pair g.tris t k q → (x y m : ℕ) → Used (flipped g t q).tris x y m
+    → ((m ≡ 0) × (((x ≡ q.a) × (y ≡ q.d)) ⊎ ((x ≡ q.d) × (y ≡ q.a)))) ⊎ Used g.tris x y m
+side_was g valid t k q pair x y m (i, now, w, at, has) =
+    let f = facts g valid t k q pair in
+    let one : Tri = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc in
+    let two : Tri = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0 in
+    let at-t : get_elem? (base g t q) t ≡ some one = at_set_other (set g.tris t one) q.u t two f.split ∙ at_set_same g.tris t one f.low in
+    let at-u : get_elem? (base g t q) q.u ≡ some two = at_set_same (set g.tris t one) q.u two (omega only (f.low', length-set g.tris t one)) in
+    let sizes : (length (flipped g t q).tris ≡ length (base g t q)) × (length (base g t q) ≡ length g.tris) =
+      (repointed_length q.nb t q.u (repointed q.mc q.u t (base g t q)) ∙ repointed_length q.mc q.u t (base g t q),
+        length-set (set g.tris t one) q.u two ∙ length-set g.tris t one) in
+    let small = at_bound (flipped g t q).tris i at in
+    let (tri, at₀) = has_some (base g t q) i (omega only (small, sizes)) in
+    let (mid, at₁, near₁) = repointed_at q.mc q.u t (base g t q) i tri at₀ in
+    let (end, at₂, near₂) = repointed_at q.nb t q.u (repointed q.mc q.u t (base g t q)) i mid at₁ in
+    let same : end ≡ now = grind only (at₂, at) in
+    let near : Near tri now = subst (Near tri) same (near₂.0 ∙ near₁.0, near₂.1 ∙ near₁.1, near₂.2 ∙ near₁.2) in
+    let back : Full tri → (w' : ℕ) × Has tri x y w' m =
+      λ full. near_has now tri (near_full tri now full near) (sym near.0, sym near.1, sym near.2) x y w m has in
+    elim (same? i t) [
+      | inl is ↦
+        let same : tri ≡ one = grind only (at₀, is, at-t) in
+        let (w', had) = back (_, _, _, _, _, _, _, _, _, same) in
+        elim (subst (λ (s : Tri). Has s x y w' m) same had) [
+          | inl (ex, ey, _, em) ↦ inr (q.u, f.other, q.mc, f.at', f.two.back x y q.mc m (inr (inl (ex, ey, refl, em))))
+          | inr (inl (ex, ey, _, em)) ↦ inl (em, inr (ex, ey))
+          | inr (inr (ex, ey, _, em)) ↦ inr (t, f.tri, q.nc, f.at, f.one.back x y q.nc m (inr (inr (ex, ey, refl, em))))
+        ]
+      | inr not-t ↦ elim (same? i q.u) [
+        | inl is ↦
+          let same : tri ≡ two = grind only (at₀, is, at-u) in
+          let (w', had) = back (_, _, _, _, _, _, _, _, _, same) in
+          elim (subst (λ (s : Tri). Has s x y w' m) same had) [
+            | inl (ex, ey, _, em) ↦ inr (q.u, f.other, q.mb, f.at', f.two.back x y q.mb m (inr (inr (ex, ey, refl, em))))
+            | inr (inl (ex, ey, _, em)) ↦ inr (t, f.tri, q.nb, f.at, f.one.back x y q.nb m (inr (inl (ex, ey, refl, em))))
+            | inr (inr (ex, ey, _, em)) ↦ inl (em, inl (ex, ey))
+          ]
+        | inr not-u ↦
+          let was : get_elem? g.tris i ≡ some tri =
+            sym (at_set_other (set g.tris t one) q.u i two not-u ∙ at_set_other g.tris t i one not-t) ∙ at₀ in
+          let (w', had) = back (full_all g valid i tri was) in
+          inr (i, tri, w', was, had)
+      ]
+    ]
+
+-- The new side is in the new mesh, in the two directions.
+pub side_new : (g : Cdt) → Valid g → (t k : ℕ) (q : Quad) → Pair g.tris t k q
+    → Used (flipped g t q).tris q.a q.d 0 × Used (flipped g t q).tris q.d q.a 0
+side_new g valid t k q pair =
+    let f = facts g valid t k q pair in
+    let one : Tri = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc in
+    let two : Tri = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0 in
+    let at-t : get_elem? (base g t q) t ≡ some one = at_set_other (set g.tris t one) q.u t two f.split ∙ at_set_same g.tris t one f.low in
+    let at-u : get_elem? (base g t q) q.u ≡ some two = at_set_same (set g.tris t one) q.u two (omega only (f.low', length-set g.tris t one)) in
+    (flipped_at g t q q.u two (_, _, _, _, _, _, _, _, _, refl) at-u q.a q.d t 0 (inr (inr (refl, refl, refl, refl))),
+      flipped_at g t q t one (_, _, _, _, _, _, _, _, _, refl) at-t q.d q.a q.u 0 (inr (inl (refl, refl, refl, refl))))
+
+-- The flipped side, in the two directions
+pub side_flips : (g : Cdt) → Valid g → (t k : ℕ) (q : Quad) → Pair g.tris t k q → Used g.tris q.b q.c q.m × Used g.tris q.c q.b q.m
+side_flips g valid t k q pair =
+    let f = facts g valid t k q pair in
+    ((t, f.tri, q.u, f.at, f.one.back q.b q.c q.u q.m (inl (refl, refl, refl, refl))),
+      (q.u, f.other, t, f.at', f.two.back q.c q.b t q.m (inl (refl, refl, refl, refl))))

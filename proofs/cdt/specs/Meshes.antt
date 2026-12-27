@@ -1,0 +1,133 @@
+-- The triangulation as a whole: which points it holds, and what the public functions promise.
+from Prim.Native.Nat use max, min, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.specs.Fans use OneTurns
+from Rattle.cdt.specs.Mesh use NONE, Valid, Within, point, slot
+from Rattle.cdt.specs.Regions use InsideOf, NoInside, first
+from Rattle.cdt.specs.Steps use Flips, Split, Together, plain
+from Rattle.cdt.specs.Walks use Drawn, Steady, Unmarked
+from Rattle.cdt.types use Cdt, CdtError, Lenient
+use Rattle.cdt.types as T
+from Rattle.exact_signs.specs.Contracts use Finite2
+from Rattle.predicates.specs.Points use Point2
+from native.List use get_elem?, length
+from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The point v has a triangle in `at`, or it has none yet.
+abbrev pub Seats : Cdt → (v : ℕ) → Type 0
+Seats g v = (s : ℕ) × (get_elem? g.at (slot v) ≡ some s) × (s ≢ NONE)
+
+abbrev pub Bare : Cdt → (v : ℕ) → Type 0
+Bare g v = get_elem? g.at (slot v) ≡ some NONE
+
+-- The insertion of the point e: two triangles more, e has a triangle, and nothing changes for the other points.
+pub record Grows (e : ℕ) (old new : Cdt) : Type 0 where
+  pub longer : length new.tris ≡ length old.tris + 2
+  pub seats : (v : ℕ) → Seats old v → Seats new v
+  pub put : Seats new e
+  pub bares : (v : ℕ) → v < 4294967296 → v ≢ e → Bare old v → Bare new v
+
+-- The insertion of a list of points: they are the last points, in their order, and each one has a triangle.
+pub record Joins (points : List Point2) (old new : Cdt) : Type 0 where
+  pub places : new.p ≡ old.p ++ map plain points
+  pub count : new.n ≡ old.n + length points
+  pub longer : length new.tris ≡ length old.tris + 2 * length points
+  pub turns : OneTurns old → OneTurns new
+  pub seats : (v : ℕ) → v < old.n → Seats old v → Seats new v
+  pub put : (v : ℕ) → old.n ≤ v → v < new.n → Seats new v
+
+-- Two different input points have the same place, and the error names them, the first one first.
+abbrev pub Pressed : (p : List Point2) (n a b : ℕ) → Type 0
+Pressed p n a b = (a < b) × (b < n) × Together (point p a) (point p b)
+
+-- Why `insert` stops. `Lost` has no cause here: it says that a walk or a write did not find its triangle.
+abbrev pub Declines : (old : Cdt) (points : List Point2) (limit : ℕ) → CdtError → Type 0
+Declines old points limit (T.NotFinite i) = (j : ℕ) × (q : Point2) × (i ≡ old.n + j) × (get_elem? points j ≡ some q) × (Finite2 q → ⊥)
+Declines old points limit (T.TooLarge total) = (total ≡ old.n + length points) × (4294967292 ≤ total)
+Declines old points limit (T.NoSuchPoint _) = ⊥
+Declines old points limit (T.Duplicate a b) = Pressed (old.p ++ map plain points) (old.n + length points) a b
+Declines old points limit T.Crossing = ⊥
+Declines old points limit (T.Outside i) = (j : ℕ) × (q : Point2) × (i ≡ old.n + j) × (get_elem? points j ≡ some q) × (Within old.p (plain q) → ⊥)
+Declines old points limit T.Lost = Unit {0}
+Declines old points limit T.Parity = ⊥
+Declines old points limit (T.Exhausted e) = e.limit ≡ limit
+
+-- The lists have the same items, in some order.
+abbrev pub Reordered : (old new : List ℕ) → Type 0
+Reordered old new = Permᴰ old new
+
+-- ---- The public constructors
+-- The meshes that one insertion after the other makes from g: a split at a point, and then strictly convex flips.
+pub data Planted (g : Cdt) : Cdt → Type 0 where
+  start : Planted g g
+  next : (h cut after : Cdt) (e : ℕ) → Planted g h → Split h e cut → Flips cut after → Planted g after
+
+-- The segment from a to b is a chain of sides with marks, in one of its two directions.
+abbrev pub Lined : (lenient : Lenient) (g : Cdt) (a b : ℕ) → Type 0
+Lined lenient g a b = (parts : List (ℕ × ℕ)) × (Drawn lenient g a b parts ⊎ Drawn lenient g b a parts)
+
+-- The triangulation of the points with the segments. `base` is the mesh after the insertions and before the segments.
+-- `lines` needs `Steady base`: a side has one count in all meshes that flips and marks make from `base`.
+pub record Built (points : List Point2) (segments : List (List ℕ)) (lenient : Lenient) (t : Cdt) : Type 0 where
+  pub valid : Valid t
+  pub turns : OneTurns t
+  pub places : t.p ≡ (first points).p
+  pub count : t.n ≡ length points
+  pub longer : length t.tris ≡ 1 + 2 * length points
+  pub base : Cdt
+  pub sound : Valid base
+  pub planted : Planted (first points) base
+  pub seats : (v : ℕ) → v < length points → Seats base v
+  pub lines : Steady base → (i a b : ℕ) → get_elem? segments i ≡ some (a ∷ b ∷ []) → a ≢ b → Lined lenient t a b
+
+-- Why `build` stops. `Lost` has no cause here.
+abbrev pub Refused : (points : List Point2) (segments : List (List ℕ)) (lenient : Lenient) (limit : ℕ) → CdtError → Type 0
+Refused points segments lenient limit (T.NotFinite i) = (q : Point2) × (get_elem? points i ≡ some q) × (Finite2 q → ⊥)
+Refused points segments lenient limit (T.TooLarge total) = (total ≡ length points) × (4294967292 ≤ total)
+Refused points segments lenient limit (T.NoSuchPoint s) = (a b : ℕ) × (get_elem? segments s ≡ some (a ∷ b ∷ [])) × ((length points ≤ a) ⊎ (length points ≤ b))
+Refused points segments lenient limit (T.Duplicate a b) = Pressed (first points).p (length points) a b
+Refused points segments lenient limit T.Crossing = lenient ≡ T.No
+Refused points segments lenient limit (T.Outside _) = ⊥
+Refused points segments lenient limit T.Lost = Unit {0}
+Refused points segments lenient limit T.Parity = ⊥
+Refused points segments lenient limit (T.Exhausted e) = e.limit ≡ limit
+
+-- The triangles of the result: those of odd parity with input points as corners, in the triangulation of the points with the segments.
+abbrev pub Filled : (points : List Point2) (segments : List (List ℕ)) (lenient : Lenient) (out : List (List ℕ)) → Type 0
+Filled points segments lenient out = (t : Cdt) × Built points segments lenient t × InsideOf t.n t.tris t.at lenient out
+
+-- The triangulation has no result, or its triangles have none.
+abbrev pub Unfilled : (points : List Point2) (segments : List (List ℕ)) (lenient : Lenient) (limit : ℕ) → CdtError → Type 0
+Unfilled points segments lenient limit e =
+    Refused points segments lenient limit e ⊎ ((t : Cdt) × Built points segments lenient t × NoInside t.n t.tris t.at lenient e)
+
+-- ---- The split of the segment from a to b at a new point
+-- `cut` is the mesh without the marks of the side from a to b, `joined` has the new point too, and `uses` segments used the side.
+-- If there are none, `joined` is the result. If not, the segments from a to the new point and from there to b are chains of sides with marks.
+pub record Halved (a b : ℕ) (at : Point2) (lenient : Lenient) (old new : Cdt) : Type 0 where
+  pub uses : ℕ
+  pub cut : Cdt
+  pub freed : ((a ≡ b) × (uses ≡ 0) × (cut ≡ old)) ⊎ ((a ≢ b) × Unmarked a b uses old cut)
+  pub joined : Cdt
+  pub sound : Valid joined
+  pub joins : Joins (at ∷ []) cut joined
+  pub places : new.p ≡ old.p ++ plain at ∷ []
+  pub count : new.n ≡ old.n + 1
+  pub longer : length new.tris ≡ length old.tris + 2
+  pub turns : OneTurns old → OneTurns new
+  pub unused : uses ≡ 0 → new ≡ joined
+  pub lines : Steady joined → 0 < uses → ((parts : List (ℕ × ℕ)) × Drawn lenient new a old.n parts) × ((parts : List (ℕ × ℕ)) × Drawn lenient new old.n b parts)
+
+-- Why `split` stops. `Lost` has no cause here.
+abbrev pub Whole : (a b : ℕ) (at : Point2) (lenient : Lenient) (limit : ℕ) (old : Cdt) → CdtError → Type 0
+Whole a b at lenient limit old (T.NotFinite i) = (i ≡ old.n) × (Finite2 at → ⊥)
+Whole a b at lenient limit old (T.TooLarge total) = (total ≡ old.n + 1) × (4294967292 ≤ total)
+Whole a b at lenient limit old (T.NoSuchPoint s) = (s ≡ 0) × ((old.n ≤ a) ⊎ (old.n ≤ b))
+Whole a b at lenient limit old (T.Duplicate i j) = Pressed (old.p ++ plain at ∷ []) (old.n + 1) i j
+Whole a b at lenient limit old T.Crossing = lenient ≡ T.No
+Whole a b at lenient limit old (T.Outside i) = (i ≡ old.n) × (Within old.p (plain at) → ⊥)
+Whole a b at lenient limit old T.Lost = Unit {0}
+Whole a b at lenient limit old T.Parity = ⊥
+Whole a b at lenient limit old (T.Exhausted e) = e.limit ≡ limit

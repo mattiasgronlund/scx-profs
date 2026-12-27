@@ -1,0 +1,119 @@
+-- The lists of sorted numbers: one cell after the other, and the numbers that hold a key above an index
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use bit_or
+from Rattle.cdt.specs.Orders use high, keyed, low
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, has_some
+from Rattle.core.specs.Sequences.Slice use HasAt
+from native.Bits use mul-two-pow-bit_or
+from native.Decide use dec_lt
+from native.List use get_elem?, length
+use std.List.Permᴰ
+from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two parts of a list
+pub side_of : {A : Type 0} (front back : List A) (i : ℕ) {x : A} → HasAt (front ++ back) i x
+    → (i < length front × HasAt front i x) ⊎ ((j : ℕ) × (i ≡ length front + j) × HasAt back j x)
+side_of front back i has = elim (dec_lt i (length front)) [
+  | yes less ↦ inl (less, sym (at_front front back i less) ∙ has)
+  | no not_less ↦
+      let is : i ≡ length front + (i - length front) = omega only not_less in
+      inr (i - length front, is, sym (at_back front back i (i - length front) is) ∙ has)
+]
+
+pub in_front : {A : Type 0} (front back : List A) (i : ℕ) {x : A} → HasAt front i x → HasAt (front ++ back) i x
+in_front front back i has = at_front front back i (at_bound front i has) ∙ has
+
+pub in_back : {A : Type 0} (front back : List A) (j : ℕ) {x : A} → HasAt back j x → HasAt (front ++ back) (length front + j) x
+in_back front back j has = at_back front back (length front + j) j refl ∙ has
+
+-- ---- One cell
+-- Up to the index n, each number has the high part of the next.
+abbrev pub Level : List ℕ → ℕ → Type 0
+Level list n = (i x y : ℕ) → i < n → HasAt list i x → HasAt list (suc i) y → high x ≡ high y
+
+pub level_all : (list : List ℕ) (n z : ℕ) → Level list n → HasAt list 0 z
+    → (i x : ℕ) → i ≤ n → HasAt list i x → high x ≡ high z
+level_all list n z level first zero x _ has = let is : some x ≡ some z = sym has ∙ first in ap high (grind only is)
+level_all list n z level first (suc i) x le has =
+    let (w, at) = has_some list i (omega only (at_bound list (suc i) has)) in
+    sym (level i w x (omega only le) at has) ∙ level_all list n z level first i w (omega only le) at
+
+-- ---- The key above the index
+pub keyed_is : (k i : ℕ) → k < 4294967296 → i < 4294967296 → keyed k i ≡ k * 4294967296 + i
+keyed_is k i kb ib =
+    let fits : k * 2 ^ 32 % 2 ^ 64 ≡ k * 2 ^ 32 = omega only kb in
+    ap (λ n. bit_or n i) fits ∙ mul-two-pow-bit_or 32 k i ib
+
+pub high_is : (k i : ℕ) → k < 4294967296 → i < 4294967296 → high (keyed k i) ≡ k
+high_is k i kb ib = ap high (keyed_is k i kb ib) ∙ omega only ib
+
+pub low_is : (k i : ℕ) → k < 4294967296 → i < 4294967296 → low (keyed k i) ≡ i
+low_is k i kb ib = ap low (keyed_is k i kb ib) ∙ omega only ib
+
+-- The keys with their indices, from the index i on
+abbrev pub tagged : ℕ → List ℕ → List ℕ
+tagged i [] = []
+tagged i (k ∷ ks) = keyed k i ∷ tagged (i + 1) ks
+
+pub tagged_at : (start : ℕ) (ks : List ℕ) (i v : ℕ) → HasAt (tagged start ks) i v
+    → (k : ℕ) × HasAt ks i k × (v ≡ keyed k (start + i))
+tagged_at start [] i v has = absurd (grind only has)
+tagged_at start (k ∷ ks) zero v has = (k, refl, grind only has)
+tagged_at start (k ∷ ks) (suc i) v has =
+    let (l, at, is) = tagged_at (start + 1) ks i v has in
+    (l, at, is ∙ ap (keyed l) (omega))
+
+pub tagged_first : (ks : List ℕ) (i v : ℕ) → HasAt (tagged 0 ks) i v → (k : ℕ) × HasAt ks i k × (v ≡ keyed k i)
+tagged_first ks i v has = let (k, at, is) = tagged_at 0 ks i v has in (k, at, is ∙ ap (keyed k) (omega))
+
+pub tagged_low : (start : ℕ) (ks : List ℕ) → ((i k : ℕ) → HasAt ks i k → k < 4294967296)
+    → start + length ks ≤ 4294967296 → map low (tagged start ks) ≡ count_from start (length ks)
+tagged_low start [] _ _ = refl
+tagged_low start (k ∷ ks) small fits =
+    λ i. low_is k start (small 0 k refl) (omega only fits) i
+      ∷ tagged_low (start + 1) ks (λ j. small (suc j)) (omega only fits) i
+
+-- ---- No index twice
+pub count_at : (start count i x : ℕ) → HasAt (count_from start count) i x → (x ≡ start + i) × i < count
+count_at _ zero _ _ e = absurd (grind only e)
+count_at start (suc count) zero x e = (grind only e, omega)
+count_at start (suc count) (suc i) x e =
+    let rest = count_at (start + 1) count i x e in (omega only rest.0, omega only rest.1)
+
+abbrev pub Distinct : List ℕ → Type 0
+Distinct [] = Unit {0}
+Distinct (x ∷ list) = ((i : ℕ) → HasAt list i x → ⊥) × Distinct list
+
+pub counts_once : (start count : ℕ) → Distinct (count_from start count)
+counts_once _ zero = tt
+counts_once start (suc count) =
+    (λ i has. omega only ((count_at (start + 1) count i start has).0), counts_once (start + 1) count)
+
+pub still_distinct : {old new : List ℕ} → Permᴰ old new → Distinct old → Distinct new
+still_distinct Permᴰ.nil _ = tt
+still_distinct (Permᴰ.cons {a} {b} {l₁} {l₂} same moves) (missing, rest) =
+    (λ i has. let (j, at) = moves_to (Permᴰ.symm moves) i b has in missing j (at ∙ ap some (sym same)), still_distinct moves rest)
+still_distinct (Permᴰ.swap {a} {b} {a'} {b'} {l} one two) (missing, (absent, rest)) =
+    (λ i. elim i as (λ i. HasAt (b' ∷ l) i a' → ⊥) [
+        | zero ↦ λ has. missing 0 (grind only (has, one, two))
+        | suc i ↦ λ has. absent i (has ∙ ap some (sym two))
+      ],
+      (λ i has. missing (suc i) (has ∙ ap some (sym one)), rest))
+still_distinct (Permᴰ.trans one two) once = still_distinct two (still_distinct one once)
+
+pub differ : (list : List ℕ) → Distinct list → (i j x y : ℕ) → i < j → HasAt list i x → HasAt list j y → x ≢ y
+differ [] _ i j x y _ has _ = absurd (grind only has)
+differ (z ∷ list) _ i zero x y less _ _ = absurd (omega only less)
+differ (z ∷ list) (missing, _) zero (suc j) x y _ has_x has_y = λ same. missing j (has_y ∙ ap some (sym same) ∙ sym has_x)
+differ (z ∷ list) (_, once) (suc i) (suc j) x y less has_x has_y = differ list once i j x y (omega only less) has_x has_y
+
+pub at_map : {A B : Type 0} (f : A → B) (list : List A) (i : ℕ) (y : B) → HasAt (map f list) i y
+    → (x : A) × HasAt list i x × (y ≡ f x)
+at_map f [] i y has = absurd (grind only has)
+at_map f (x ∷ list) zero y has = (x, refl, grind only has)
+at_map f (x ∷ list) (suc i) y has = at_map f list i y has
