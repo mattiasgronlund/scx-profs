@@ -50,6 +50,8 @@ UNIT = Unit(
     | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
     | {("constrain", n): "cdt" for n in ("Cdt::clear", "Cdt::constrain", "Cdt::fan", "Cdt::side", "Cdt::unmark", "Cdt::crossed",)}
     | {("inside", n): "cdt" for n in ("Cdt::parity", "Cdt::inside", "Cdt::sides",)}
+    | {("order", "hilbert_order"): "cdt"}
+    | {("order", "hilbert_keys"): "cdt"}
     | {("start", n): "cdt" for n in ("Cdt::new",)},
     imports={
         "replay": {
@@ -93,7 +95,7 @@ UNIT = Unit(
         "constrain": "use std::collections::VecDeque; use core::cmp::Ordering; use budget::Budget;"
         " use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn}; impl Cdt {}",
         "order": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
-        " use crate::{MAX, MIN, Real}; use vectors::Point2;",
+        " use crate::{MAX, MIN}; use vectors::Point2; type Real = MaybeNan<f64>;",
         "start": "use core::num::MaybeNan; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
         " use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
         "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
@@ -144,8 +146,6 @@ UNIT = Unit(
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..NONE` stands for `n..`, and it calls `hilbert_order`"),
         ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
-        ("order", "hilbert_order"): ("cdt", "the range `0..u64::MAX` stands for `0..`, `v % (1 << 32)` stands for `v as u32`, `*a >> 32` stands for `a >> 32` with `a: &u64`, and the result of the closure `at` has a type here"),
-        ("order", "hilbert_keys"): ("cdt", "the result of the closure `cell` has a type here, `FloatCast::cast` with a `let` stands for the cast to `u32` before `.min(..)`, and `y.iter_mut()` stands for `&mut y`"),
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
         ("watch", "InsertionCache::build"): ("replay", "`writer.vertices.clear()` comes after the `collect` of the anchors: `drain(..)` leaves an empty list, but the contract of `collect` in Rattle does not say it"),
         ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`, the struct `Takes` stands for the closure of `visit_fan`, `HALF` stands for `0.5`, and it calls `Cdt::takes`"),
@@ -166,7 +166,6 @@ UNIT = Unit(
         ("refine", "impl for <Takes<'a> as FnMut<(Round,)>>"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
         ("refine", "struct Takes"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
         ("refine", "const HALF"): "a name for `0.5`: only a function of `different` uses it",
-        ("order", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
     },
     complete=("cdt", "replay"),
     not_proved=(

@@ -459,6 +459,14 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     use of `c` is a call after its `let`, with such a closure as its first argument.
 199. `const _: T = E;` in Rust gives no name, and the compiler only runs `E`. So it can stop a build, and it has no other effect. `E` has no `impl`, no attribute, no `unsafe`, and no macro but `assert!`, `debug_assert!` and `matches!`: an `impl` in it is one of
     the whole program. A unit that compares the file still names it (rule 108), or it is in `Not proved`.
+200. `(E % (1 << 32)) as u32` is `E as u32`, where `E` is one operand, as in rule 120. The number is 2^32, and the cast of Rust takes the value modulo 2^32. Rattle has only a cast that keeps the number.
+201. `= (0..u64::MAX).zip(g(..)).map(|(i, k): (u64, u32)|` is `= (0..).zip(g(..)).map(|(i, k): (u64, u32)|`: the type of the closure shows that the range has the type `u64` in the two texts. `g` is a compared
+    function of the same Rust file that gives a `Vec` of numbers, and the function has no other meaning for its name. Such a `Vec` has less than 2^63 items, because each item has one byte or more. So `zip` ends before the
+    range does, and Rust adds 1 to a number below 2^63 only.
+202. `.zip(y.iter_mut())` is `.zip(&mut y)`, where the last `let` of `y` before it is `let mut y: Vec<T> = ..` or `let mut y = vec![..]`, in a block that is open there. `zip` calls `into_iter`, and for a `&mut Vec<T>` this function
+    is `iter_mut`.
+203. `let n = E;` gives `n` its meaning in the rest of its block, and not the function `n` of the file. The body has no other binding of `n`, and each other `n` comes after this `let` in the same block. It is not a call, a path
+    or a macro. The two bodies have the same tokens, so this is true in the two texts.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2743,14 +2751,19 @@ def as_array(ts):  # rule 124
     return out, done
 
 
-def low_bits(ts, i):  # rule 120
-    """`(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, where `E` is one operand with no operator outside brackets."""
+LOW_BITS = {"u64": [("i", 1 << 64)], "u32": toks("(1 << 32)")}  # The number of values of each type
+
+
+def low_bits(ts, i):  # rules 120 and 200
+    """`(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, and `(E % (1 << 32)) as u32` is `E as u32`, where `E` is one operand with no operator outside brackets."""
     k = end(ts, i) if ts[i] == P["("] else 0
-    if not k or ts[k - 3 : k + 2] != [("p", "%"), ("i", 1 << 64), P[")"], word("as"), word("u64")]:
+    to = ts_at(ts, k + 1)
+    size = LOW_BITS.get(to[1]) if k and to and to[0] == "id" and ts[k] == word("as") else None
+    if not size or ts[k - 2 - len(size) : k] != [("p", "%"), *size, P[")"]]:
         return None
     if ts_at(ts, i - 1) not in (None, P["("], P["["], P["{"], P[","], P[";"], P["="], ("p", "=>")):
         return None
-    e, n = ts[i + 1 : k - 3], 0
+    e, n = ts[i + 1 : k - 2 - len(size)], 0
     while n < len(e):  # Each part comes after `.` or `::`, or it is a call or an index.
         t = e[n]
         name = t[0] in ("id", "local") and t not in NO_CALL and ts_at(e, n - 1) in (None, P["."], P["::"])
@@ -2758,7 +2771,7 @@ def low_bits(ts, i):  # rule 120
         if not (name or group or t in (P["."], P["::"]) and n):
             return None
         n = end(e, n) if group else n + 1
-    return ([*scan(e, low_bits), word("as"), word("u64")], k + 2) if e else None
+    return ([*scan(e, low_bits), word("as"), to], k + 2) if e else None
 
 
 def of_match(ts):
@@ -4406,7 +4419,7 @@ def same_names(unit, file, rust_file, name, rust, rattle, used, params=(), stars
     own = {p for p, _ in params if p[0] == "id"}
     for f, rs in ((rust_file, False), (file, True)):
         own &= {word(x.name) for x in items(unit.text[f], rs, True) if x.kind == "fn"}
-    own |= {*stars}  # rule 155
+    own |= {*stars}  # rules 155 and 203
     if own:
         before, after = (P["::"], P["."]), (P["::"], ("p", "!"))
         rust, rattle = (
@@ -5926,6 +5939,63 @@ def of_closure(unit, file, ts, i):  # rule 153
     return [BAR, r, BAR, *(out if simple else [P["{"], *out, P["}"]])], end(ts, i + 1)
 
 
+def last_binding(ts, i, v):
+    """The place of the last `let`, `for` or closure before `i` that has the name `v`, if its block is open at `i`, or None."""
+    made = [k for k, m in binding_spans(ts) if k < i and v in ts[k:m] and not (ts[k] == word("for") and i < find(ts, (P["{"],), m))]
+    return made[-1] if made and is_open(ts, made[-1], i) else None
+
+
+def is_list(ts, i, v):
+    """Whether the text shows that `v` is a `Vec` at `i`: `let mut v: Vec<T> = ..` or `let mut v = vec![..]`."""
+    k = last_binding(ts, i, v)
+    return k is not None and any(starts(ts, k, x) for x in (f"let mut {v[1]}: Vec<", f"let mut {v[1]} = vec!["))
+
+
+def has_sizes(unit, rust_file, f, name):
+    """Whether the compared function `name` gives a `Vec` of numbers, and `f` has no other meaning for this name."""
+    if name[0] != "id" or bound_times(f, name) or rust_file not in {u for (_, n), u in unit.functions.items() if n == name[1]}:
+        return False
+    result = Generic(one(unit, rust_file, "fn", name[1]), False).result
+    return len(result) == 5 and result[:3] == toks("-> Vec<") and result[3][1] in NUMBERS - {"Vec"} and result[4] == ("p", ">")
+
+
+def with_let(ts):  # rule 203
+    """The names that one `let n = E;` binds, and that have each other place after it in its block, not as a call or a path."""
+    spans, out = [*binding_spans(ts)], set()
+    for i, j in spans:
+        n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
+        name = ts_at(ts, n)
+        if ts[i] != word("let") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]) or name[0] != "id" or name in KEYWORDS or ts_at(ts, n + 1) not in (P["="], P[":"]) or ts_at(ts, j) != P["="]:
+            continue
+        stop = find(ts, (P[";"],), j)
+        uses = [k for k, t in enumerate(ts) if t == name and k != n and ts_at(ts, k - 1) not in (P["."], P["::"])]
+        alone = sum(name in ts[a:b] for a, b in spans) == 1
+        if alone and all(k > stop and is_open(ts, i, k) and ts_at(ts, k + 1) not in (P["("], P["::"], ("p", "!")) for k in uses):
+            out.add(name)
+    return out
+
+
+def of_all_numbers(unit, rust_file, f, rust, ts, i):  # rule 201
+    """`(0..u64::MAX).zip(g(..)).map(|(a, b): (u64, u32)|` is `(0..).zip(g(..)).map(|(a, b): (u64, u32)|`, where `g` gives a `Vec` of numbers."""
+    k = i + 10
+    if not starts(ts, i, "(0..u64::MAX).zip(") or ts_at(ts, i - 1) != P["="] or ts_at(ts, k + 1) != P["("] or end(ts, k + 1) != end(ts, k - 1) - 1:
+        return None
+    last = end(ts, k - 1)
+    head = holes(ts, last, ".map(|(_1, _2): (u64, u32)|")
+    out = [*toks("(0..).zip("), *ts[k : last + 16]]
+    if not head or head[0] == head[1] or not has_sizes(unit, rust_file, f, ts[k]) or not has_part(rust, out):
+        return None
+    return toks("(0..).zip("), k
+
+
+def of_lent_list(rust, ts, i):  # rule 202
+    """`.zip(y.iter_mut())` is `.zip(&mut y)`, where the text shows that `y` is a `Vec`."""
+    found = holes(ts, i, ".zip(_1.iter_mut())")
+    if not found or not is_list(ts, i, found[0]) or not has_part(rust, out := [*toks(".zip(&mut"), found[0], P[")"]]):
+        return None
+    return out, i + 9
+
+
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -6069,6 +6139,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_flattened, unit, file, b, a.body))
             b.body = scan(b.body, functools.partial(of_fold, a.body))
             b.body = scan(b.body, functools.partial(of_two_loops, b, a.body))
+        if not {"Vec", "vec"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec":
+            b.body = scan(b.body, functools.partial(of_all_numbers, unit, rust_file, b, a.body))
+            b.body = scan(b.body, functools.partial(of_lent_list, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
@@ -6116,7 +6189,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         raise Differs("`ExactClone` is not the one of `core`")
     if "Drop" in of_rattle or of_rattle.get("Unconditional", UNCONDITIONAL) != UNCONDITIONAL:  # rule 26
         raise Differs("`Drop` or `Unconditional` is not the one of `core`")
-    same_names(unit, file, rust_file, name, a.every(), b.every(), used, a.params, with_star(a.body or []))
+    same_names(unit, file, rust_file, name, a.every(), b.every(), used, a.params, with_star(a.body or []) | with_let(a.body or []))
     methods(unit, [*listed(a.kept), *(a.body or [])], rust_file, name)
 
 
