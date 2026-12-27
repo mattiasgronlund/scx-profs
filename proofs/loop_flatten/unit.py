@@ -60,8 +60,8 @@ UNIT = Unit(
         " kept loop, and two points with one key at such a corner stay equal",
         "`flatten_closed_loops`: that the residual at the end says something about the exact distance to the plane. It is"
         " the rounded height of the settled places. `f64::max` drops a NaN height, so a loop with only NaN heights passes",
-        "`settle`: what the places are after the call (only their number is proved)",
-        "`LoopPlane::of`: that the plane is the plane of the ring. It is false if the square of the normal overflows",
+        "`LoopPlane::of`: that the plane is near the exact plane of the ring. The promise is the formula of the code on"
+        " the rounded numbers. It is false if the square of the normal overflows",
         "`flatten_closed_loops`: that a line which `left` counts is not flat within `tol`, or did not settle",
     ),
 )
