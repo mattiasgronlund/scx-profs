@@ -50,6 +50,8 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
 | `num-knots1` | `30823593` | complete: `KnotVector::new`, `span`, `span_of` and `pieces`; the units stay `unit_pending.py` until `compare.py` can read `scx-nurbs` |
+| `num-plane884` | in work | `plane_frames` for the landed text of #884 |
+| `num-line1` | in work | `triangle_point_distance_2d` of `line.rs`, new on `main` |
 | `num-parts1` | in work | `NurbsSurface::parts` of the SCX branch `num-parts-home` (`e9999d01f2`, on top of #1011): a range also holds the places that `home` gives |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`). The maintainers replace the scaled rows and columns: plain doubles for entries from 2^-128 to 2^128, exponents without a limit for all others. This branch does not agree with that text: a new lane starts at the landing, and only the first part can use this proof |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
