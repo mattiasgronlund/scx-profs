@@ -55,8 +55,22 @@ UNIT = Unit(
             "EFF_ZERO_SQ": "scx_num::math",
             "are_same": "scx_num::tol",
         },
+        "tol": {"EFF_ZERO": "crate::math"},
     },
-    fixed={},
+    known={
+        "tol": {
+            **{n: "crate::math" for n in ("EFF_ZERO_SQ", "EFF_ZERO_PARAM", "EFF_ZERO_RAD", "EFF_ZERO_SQRT", "Vec3")},
+            **{n: "crate::units" for n in ("Accuracy", "Length", "ParamTol", "Resolution", "coincident")},
+            "Extent1d": "crate::extent1d",
+            "Extent3d": "crate::extent3d",
+            "Vec2": "crate::vector2d",
+            "gamma": "crate::certified",
+        },
+    },
+    fixed={
+        ("lib", "powf"): "fn powf(x: Real, y: Real) -> Real"
+        " { Real::new(fmath_power::powf(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits()))) }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
         " use core::num::casts::FloatCast; use errors::solve::{EvalError, SolveError, SolveFailure, StepControlFailure};"
@@ -74,14 +88,11 @@ UNIT = Unit(
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
     # Each of them calls the callback, which need not end.
-    partial=(
-        "OdeIntegrator::integrate",
-        "step",
-        "step_in",
-        "sample",
-        "cash_karp",
-        "Quadrature::integrate",
+    partial=tuple(
+        ("lib", name)
+        for name in ("OdeIntegrator::integrate", "step", "step_in", "cash_karp", "Quadrature::integrate")
     ),
+    consts={("lib", n): "ode" for n in ("OP_STEP_CONTROL", "OP_INTEGRAND", "OP", "UNACHIEVABLE", "OdeIntegrator::DEFAULT_MAX_STEPS")},
     left_out={
         "math": (
             "<Affine as TryFrom<[[f64; 4]; 4]>>",

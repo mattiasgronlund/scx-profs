@@ -7,7 +7,7 @@ UNIT = Unit(
     generic=True,
     rust={"hash_table": "crates/scx-algo/src/hash_table.rs"},
     rattle={"lib": "proofs/hash_table/src/lib.rt"},
-    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity", "MAX_ITEMS_PER_ADD")}
+    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity")}
     | {
         ("lib", f"{owner}::{name}"): "hash_table"
         for owner, names in {
@@ -27,7 +27,7 @@ UNIT = Unit(
                 "removed_bucket_item_count",
                 "add",
             ),
-            "<ObjsInVoxels as Default>": ("default",),
+            "<ObjsInVoxels<T> as Default>": ("default",),
             "ObjsInVoxels": (
                 "new",
                 "voxel_count",
@@ -68,19 +68,19 @@ UNIT = Unit(
         " type Real = MaybeNan<f64>; impl BucketItem {} impl HashTable {} impl ObjsInVoxels {}"
     },
     structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "ObjsInVoxels")},
-    impls={("lib", "<ObjsInVoxels as Default>"): ("hash_table", ())},
+    impls={("lib", "<ObjsInVoxels<T> as Default>"): ("hash_table", ())},
     left_out={
         "hash_table": (
-            "GAP_HISTOGRAM_BUCKETS",
-            "gap_histogram_index",
-            "HashTable::rec",
-            "HashTable::remove",
-            "FindPairsOptions",
-            "CoincidentPairs",
-            "ObjsInVoxels::add",
-            "ObjsInVoxels::remove",
-            "ObjsInVoxels::find_coincident_pairs",
+            "fn gap_histogram_index",
+            "fn HashTable::rec",
+            "fn HashTable::remove",
+            "struct FindPairsOptions",
+            "struct CoincidentPairs",
+            "fn ObjsInVoxels::add",
+            "fn ObjsInVoxels::remove",
+            "fn ObjsInVoxels::find_coincident_pairs",
         )
     },
+    closures={("lib", "ObjsInVoxels::map_voxel_index_to_bbox"): ("end = |lo: Real, hi: Real, i: usize, n: usize| -> Real",)},
     complete=("hash_table",),
 )

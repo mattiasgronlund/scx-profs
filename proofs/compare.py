@@ -729,6 +729,12 @@ def power(ts, i):  # rule 23
 PI = ("f", 0x400921FB54442D18)  # The `f64` that is nearest to pi.
 
 
+def table_size(kind):
+    """`n` for the type `: [f64; n]`, and None for another type."""
+    fine = len(kind) == 6 and kind[4][0] == "i" and kind[2] in (word("f64"), word("Real"))
+    return kind[4][1] if fine and [*kind[:2], kind[3], kind[5]] == toks(": [;]") else None
+
+
 class GenericValue(Value):
     """[`Value`] with the forms of the rules 22 to 24, for the generic units."""
 
@@ -753,9 +759,27 @@ class GenericValue(Value):
             if value != [*toks("(1 <<"), *n, *toks(") - 1")] or n[0][0] != "i" or n[0][1] > 126:
                 raise Differs(f"the constant {name} is not understood: {show(ts)}")
             return ("k", (1 << n[0][1]) - 1, "i128")
+        if table_size(kind) is not None:  # rule 89
+            found = self.entries(name, file, kind, value)
+            return ("c", f"[f64; {len(found)}] = [{', '.join(repr(real(b)) for _, b in found)}]")
         if len(kind) == 2 and kind[1][1] in STRUCTS:  # rule 24
             return self.struct(name, file, kind[1], value)
         return super().constant(name)
+
+    def entries(self, name, file, kind, value):  # rule 89
+        """The values of the constant `name: [f64; n]`."""
+        parts = split(value[1:-1], P[","]) if value[:1] == [P["["]] and end(value, 0) == len(value) else []
+        parts = parts[:-1] if parts[-1:] == [[]] else parts
+        found = []
+        for part in parts:
+            inner = type(self)(self.unit, file, (*self.seen, name))
+            inner.ts, inner.i, inner.type = part, 0, "f64"
+            found.append(inner.sum())
+            if inner.i != len(part) or found[-1][0] != "f":
+                raise Differs(f"the constant {name} is not understood: {show(part)}")
+        if len(found) != table_size(kind):
+            raise Differs(f"the constant {name} does not have {table_size(kind)} values: {show(value)}")
+        return found
 
     def struct(self, name, file, kind, value):
         """`S::new(a, b)` as one token, with the name that `S` has in Rust."""
@@ -776,6 +800,17 @@ class GenericValue(Value):
         return ("c", f"{pairs[0][0]}::new({', '.join(found)})")
 
     def atom(self):
+        t, i = self.ts[self.i : self.i + 4], self.i
+        if len(t) == 4 and t[0][0] == "id" and t[2][0] == "i" and [t[1], t[3]] == [P["["], P["]"]]:  # rule 89
+            if t[0][1] in self.seen:
+                raise Differs(f"the constant {t[0][1]} uses itself")
+            file = home(self.unit, self.file, t[0][1])
+            ts = one(self.unit, file, "const", t[0][1]).ts
+            eq = find(ts, (P["="],), 0)
+            if table_size(ts[2:eq]) is None or t[2][1] >= table_size(ts[2:eq]):
+                raise Differs(f"a constant is not understood at `{show(t)}`")
+            self.i = i + 4
+            return self.entries(t[0][1], file, ts[2:eq], ts[eq + 1 : -1])[t[2][1]]
         if "core" not in found_in(self.unit, self.file) and self.take("core::f64::consts::PI"):  # rule 68
             return PI
         for n in ("NEG_INFINITY", "MAX", "MIN"):  # rule 22
@@ -1612,6 +1647,8 @@ def agree(unit, file, rust_file, name, a, b, used):
         if y and (file, n) in unit.fixed and y == f"{here}::{n}":
             if not x or x.startswith(module(unit.rust[rust_file]) + "::") or n in unit.imports.get(rust_file, {}):
                 continue  # `row`, or a function that stands for the Rust one.
+        if unit.generic and both_default(unit, file, rust_file, x, y):
+            continue  # Rule 91.
         if not y and any(x == f"{module(unit.rust[f])}::{n}" for f, m in unit.fixed if m == n and f in unit.rust):
             continue  # `at` and `fma`.
         if not x and y.removesuffix("::new") in ("core::num::MaybeNan", f"{here}::Real"):
@@ -1627,6 +1664,25 @@ def agree(unit, file, rust_file, name, a, b, used):
         if not y and name in ("two_prod", "two_prod_err"):
             continue  # Rules 14 and 15 have the only names that are possible.
         raise Differs(f"`{n}` is {x or 'nothing'} in Rust and {y or 'nothing'} in Rattle, and no unit compares the two")
+
+
+def both_default(unit, file, rust_file, x, y):  # rule 91
+    """Whether `x` and `y` are the functions `S::default` that the two languages derive for a compared `struct S`."""
+    name = y.split("::")[-2] if y and y.endswith("::default") and y.count("::") == 2 else ""
+    if unit.structs.get((file, name)) != rust_file or not name:
+        return False
+    if [x, y] != [f"{module(p)}::{name}::default" for p in (unit.rust[rust_file], unit.rattle[file])]:
+        return False
+    for f in (rust_file, file):
+        every = items(unit.text[f], f == file, True)
+        item = next(z for z in every if (z.kind, z.name) == ("struct", name))
+        if "Default" not in derived(item) or any(z.name == f"{name}::default" for z in every) or item.ts[2] != P["{"]:
+            return False
+        names = {n for z in every for n in [z.name] if z.kind in ("struct", "enum", "type")} | set(found_in(unit, f))
+        for z in type_split([t for t in item.ts[3:-1] if t != word("pub")], P[","]):
+            if z and (z[1] != P[":"] or z[2] not in ZEROS and (z[2] not in EMPTY or z[2][1] in names - {"Vec", "Option"})):
+                return False
+    return True
 
 
 def fixed_meaning(unit, file, name):
@@ -1703,6 +1759,38 @@ BAR = ("p", "|")
 # The methods of rule 65, with the type that their closure gives, or None where the closure itself has that type.
 TAKES = {n: "bool" for n in ("all", "any", "filter", "find", "partition_point", "position", "retain", "take_while", "skip_while")}
 TAKES |= {"sort_by": "Ordering", "sort_unstable_by": "Ordering", "map": None, "map_or": None, "and_then": None, "filter_map": None, "fold": None}
+
+
+ADAPTS = {"iter", "into_iter", "copied", "cloned", "rev", "flatten", "as_ref", "enumerate"}  # Their result has the type that the value gives.
+
+
+def typed_cast(ts, n):
+    """Whether `cast` at `n` is a part of `<S as FloatCast<T>>::cast`, which shows the two types."""
+    return ts[n] == word("cast") and n > 7 and starts(ts, n - 6, "as FloatCast<") and starts(ts, n - 2, ">>::")
+
+
+def of_use(ts, n):
+    """Whether `n` is the place of an integer whose type its use decides. The `0` of `t.0` and the length `3` of `[T; 3]` are not."""
+    return ts[n][0] == "i" and ts_at(ts, n - 1) != P["."] and not (ts_at(ts, n - 1) == P[";"] and ts_at(ts, n + 1) == P["]"])
+
+
+def in_scope(ts, i):
+    """The text before `i` without the text of each block that ends there, and the text after `i`."""
+    out, n = [], 0
+    while n < i:
+        if ts[n] == P["{"] and end(ts, n) <= i:
+            n = end(ts, n)
+            out += toks("{}")
+        else:
+            out.append(ts[n])
+            n += 1
+    return [*out, *ts[i:]]
+
+
+def has_operand(ts, i):
+    """Whether the bracket at `i` comes after an operand: then it is an index or a call."""
+    t = ts_at(ts, i - 1)
+    return t is not None and (t in (P[")"], P["]"], ("p", "?")) or t[0] in ("local", "s") or t[0] == "id" and t not in KEYWORDS)
 
 
 def closure(ts, i):
@@ -1783,6 +1871,7 @@ class Generic:
             self.block, self.types, self.where = mark(self.block), [mark(x) for x in self.types], [mark(x) for x in self.where]
             self.params, self.result = [(p, mark(t)) for p, t in self.params], mark(self.result)
             self.body = mark(self.body) if self.body is not None else None
+        self.types = [self.stated_type(x) for x in self.types]
         self.heads, self.guesses, self.local, self.kept, self.inner, self.inside, self.pending = [], [], {}, [], set(), set(), []
         if not rattle:
             self.imported()
@@ -1853,6 +1942,14 @@ class Generic:
         if level[1] in sum([self.block, *self.types, *(t for _, t in self.params), self.result, *self.where], []):  # In a body, it is a value.
             raise Differs(f"`{self.name}` has a level with the name `{level[1][1]}`, and also another use of that name")
 
+    def stated_type(self, x):  # rule 60
+        """`<T> .. where T: B` is `<T: B>`, where `T` has no other bound there, and `B` is not `FnMut(..)`."""
+        more = [y for y in self.where if y[:1] == x and y[1:2] == [P[":"]]]
+        if len(x) != 1 or len(more) != 1 or any(starts(more[0], 2, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
+            return x
+        self.where = [y for y in self.where if y is not more[0]]
+        return more[0]
+
     def bounds(self):  # rule 26
         """Takes out the bounds of a closure that say how the proof can use it, and the last bound `Drop` of a type."""
         names = [x[0] for x in self.types]
@@ -1915,7 +2012,7 @@ class Generic:
         if m == k or ts_at(ts, m) != P[")" if given else ";"]:
             raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[i:j + 1])}")
         body = ts[k + 1 : m - 1]
-        guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED]
+        guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED and not typed_cast(body, n)]
         if ("p", "?") in body and body[:2] != toks("Some("):
             guess.append(("p", "?"))
         if guess:
@@ -2033,6 +2130,8 @@ class Generic:
         c, stop = i + 3, end(ts, i + 2) - 1
         if m[1] in ("map_or", "fold"):
             c = find(ts, (P[","],), c) + 1
+        moves = ts_at(ts, c) == word("move")  # In the two texts.
+        c += moves
         if ts_at(ts, c) != BAR or BAR not in ts[c + 1 : stop]:
             return None
         d = ts.index(BAR, c + 1)
@@ -2048,10 +2147,11 @@ class Generic:
             typed = [t for p, t in self.params if p == v] if not bound else [n for n in bound if len(bound) == 1 and self.typed(n, v)]
             if at != i - 1 and TAKES[m[1]] and len(bound) == len(array) == 1 and all(len(x) == 1 for x in parts):
                 typed = [self.body[array[0] + 3 : end(self.body, array[0] + 3)]]  # `.iter()` of an array gives no other `m`.
-            if m[1] == "fold" or ts_at(ts, at - 1) in (P["."], P["::"], P["&"], ("p", "*")) or len(typed) != 1 or word("_") in typed[0]:
+            old = m[1] != "fold" and ts_at(ts, at - 1) not in (P["."], P["::"], P["&"], ("p", "*")) and len(typed) == 1 and word("_") not in typed[0]
+            if not old and not self.receiver(ts, i):
                 raise Differs(f"no type in `{self.name}` shows what `{m[1]}` gives to its closure")
             k = find(ts, (*CONTRACT, P["{"]), k)
-            self.heads.append([m, P["("], *ts[c:k]])
+            self.heads.append([m, P["("], *ts[c - moves : k]])
             result = ts[d + 2 : k]
             while ts[k] in CONTRACT:
                 clause = next((n for n in (k + 1, k + 2) if of_contract(ts, n, True)), 0)
@@ -2063,7 +2163,7 @@ class Generic:
             if TAKES[m[1]] and result != [word(TAKES[m[1]])]:
                 raise Differs(f"the closure of `{m[1]}` in `{self.name}` must give `{TAKES[m[1]]}`")
             body = ts[k + 1 : stop - 1]
-            guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED or t == ("p", "?")]
+            guess = [t for n, t in enumerate(body) if of_use(body, n) or t[0] == "id" and t[1] in GUESSED and not typed_cast(body, n) or t == ("p", "?")]
             if guess and not TAKES[m[1]]:
                 self.guesses.append((self.heads[-1], guess[:1]))
             parts = [x if len(x) == 1 else x[: self.colon(x)] for x in parts]
@@ -2078,6 +2178,50 @@ class Generic:
                 x = [P["&"], *x]
             names += [*x, P[","]]
         return [*ts[i:c], BAR, *names[:-1], BAR, P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], stop
+
+    def receiver(self, ts, i):  # rule 90
+        """Whether the text shows the type of the value before `.m(..)` at `i`: no literal and no `collect` decides it."""
+        body = self.body if ts is not self.body else in_scope(ts, i)
+        while ts_at(ts, i - 1) == P[")"] and ts_at(ts, i - 2) == P["("] and ts_at(ts, i - 4) == P["."] and ts[i - 3][1] in ADAPTS:
+            i -= 4
+        if ts_at(ts, i - 1) == P["]"]:
+            j = next((j for j in range(i - 1) if ts[j] == P["["] and end(ts, j) == i), None)
+            fine = j is not None and not has_operand(ts, j)
+            return fine and self.decided(ts[j + 1 : i - 1], (), body)
+        j = i - 1
+        while ts_at(ts, j - 1) == P["."] and ts_at(ts, j)[0] == "id" and j > 1:
+            j -= 2
+        fine = ts_at(ts, j) is not None and ts[j][0] == "id" and (j == i - 1 or ts[j] == word("self"))
+        return fine and ts_at(ts, j - 1) not in (P["."], P["::"], P["&"], ("p", "*")) and (ts[j] == word("self") or self.known_type(ts[j], (), body))
+
+    def known_type(self, name, seen, body):
+        """Whether a parameter `name`, or its one `let`, has a type that no literal decides."""
+        found = [n for n in bindings(body) if name in n]
+        if not found:
+            return name in [p for p, t in self.params if word("impl") not in t]
+        head = [t for t in found[0] if t != word("mut")]
+        if len(found) != 1 or name in seen or name in [p for p, _ in self.params] or head[:1] != [word("let")]:
+            return False
+        k = end(head, 1) if ts_at(head, 1) in CLOSE else 2
+        if ts_at(head, k) == P[":"]:
+            return word("_") not in head[k:]
+        at = [n for n in range(len(body)) if body[n : n + len(found[0])] == found[0]]
+        if head != [word("let"), name] or len(at) != 1:
+            return False
+        value = body[at[0] + len(found[0]) + 1 : find(body, (P[";"],), at[0])]
+        return self.decided(value, (*seen, name), body)
+
+    def decided(self, ts, seen, body):
+        """Whether `ts` has no literal, no closure and no function that can take its type from its use."""
+        for n, t in enumerate(ts):
+            of_range = t[0] == "i" and ts_at(ts, n + 1) == ("p", "..") and ts_at(ts, n + 2)[0] == "local"
+            after = [ts_at(ts, n - 1)] == [P["."]]
+            index = ts_at(ts, n - 1) == P["["] and ts_at(ts, n + 1) in (P["]"], ("p", "..")) and has_operand(ts, n - 1)
+            if t[0] == "i" and not (of_range or after or index) or t in (BAR, ("p", "||"), P["{"], P["::"]) or t[0] == "id" and t[1] in GUESSED:
+                return False
+            if t[0] == "id" and not after and t != word("self") and ts_at(ts, n + 1) != P["("] and not self.known_type(t, seen, body):
+                return False
+        return True
 
     @staticmethod
     def colon(part):
@@ -2279,10 +2423,10 @@ def of_f64(unit, file, ts, i):  # rule 57
     return [*call[:4], *given, P[")"]], j
 
 
-def of_fmath(unit, file, bound, ts, i):  # rule 86
+def of_fmath(unit, file, paths, ts, i):  # rule 86
     """`f(..)` is `fmath_x::f(..)`, where the text of `f` in `fixed` only gives its arguments to `fmath_x::f`."""
     f = ts[i]
-    if f[0] != "id" or ts_at(ts, i + 1) != P["("] or f in bound or ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
+    if f[0] != "id" or ts_at(ts, i + 1) != P["("] or f not in paths or ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
         return None
     text = toks(unit.fixed.get((file, f[1]), ""))
     if text[:3] != [word("fn"), f, P["("]]:
@@ -2296,12 +2440,22 @@ def of_fmath(unit, file, bound, ts, i):  # rule 86
     args = ", ".join(f"{n[1]}: Real" for n in names)
     for result, body in (
         ("Real", f"{one_}{call}{two}"),
+        ("Real", f"Real::new({call})"),
         ("(Real, Real)", f"let (a, b) = {call}; ({one_}a{two}, {one_}b{two})"),
     ):
         want = toks(f"fn {f[1]}({args}) -> {result} {{ {body} }}")
         if len(want) == len(text) and renamed(want, text, k):
             return [path, P["::"], f], i + 1
-    return None
+    made = re.fullmatch(r"fn \w+ \( x : Real , y : Real \) -> Real \{ (\w+) :: new \( x , y \) \. (\w+) \( \) \}", show(text))
+    if not made or not unit.vectors:
+        return None
+    whole = {n: one(unit, unit.vectors, "fn", f"{made[1]}::{n}") for n in ("new", made[2])}
+    texts = [x.ts[x.ts.index(P["{"]) :] for x in whole.values()]
+    paths = {y for x, y in LINKED if y.startswith("fmath_") and y.endswith(f"::{f[1]}") and x.startswith("crate::fmath::")}
+    linked_too = all(any(x == f"{module(unit.rust[unit.vectors])}::{made[1]}::{n}" for x, _ in LINKED) for n in whole)
+    if texts != [toks("{ Self { x, y } }"), toks(f"{{ crate::fmath::{f[1]}(self.x, self.y) }}")] or len(paths) != 1 or not linked_too:
+        return None
+    return [word(paths.pop().split("::")[0]), P["::"], f], i + 1
 
 
 def renamed(want, text, k):
@@ -2579,14 +2733,22 @@ def of_rows(ts, i):  # rule 82
 
 def only_call(ts, i):  # rule 83
     """The argument `|e| { T::f(e) }` is `T::f`."""
-    if ts[i] != BAR or ts_at(ts, i + 2) != BAR or ts_at(ts, i + 3) != P["{"] or ts_at(ts, i - 1) not in (P["("], P[","]):
+    if ts[i] != BAR or ts_at(ts, i + 2) != BAR or ts_at(ts, i - 1) not in (P["("], P[","]):
+        return None
+    if ts_at(ts, i + 3) != P["{"]:
+        k = next((k for k in range(i + 3, len(ts)) if ts[k] != P["::"] and ts[k][0] != "id"), len(ts))
+        ts = [*ts[: i + 3], P["{"], *ts[i + 3 : k + 3], P["}"], *ts[k + 3 :]] if ts[k : k + 3] == [P["("], ts[i + 1], P[")"]] else ts
+        less = 2
+    else:
+        less = 0
+    if ts_at(ts, i + 3) != P["{"]:
         return None
     j, e = end(ts, i + 3), ts[i + 1]
     path = ts[i + 4 : j - 4]
     fine = len(path) > 2 and len(path) % 2 and all(t == P["::"] if n % 2 else t[0] == "id" for n, t in enumerate(path))
     if not fine or e[0] != "id" or e in path or ts[j - 4 : j] != [P["("], e, P[")"], P["}"]] or ts_at(ts, j) not in (P[")"], P[","]):
         return None
-    return path, j
+    return path, j - less
 
 
 def in_core(unit, file, ts, i):  # rule 42
@@ -2742,7 +2904,8 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             raise Differs(f"a constant or a function in the body has the name of an item: {', '.join(sorted(hidden))}")
         x.body = x.body and scan(x.body, functools.partial(in_core, unit, f))
     if a.body and b.body:
-        b.body = scan(b.body, functools.partial(of_fmath, unit, file, {*b.bound(), *sum(bindings(b.body), [])}))
+        paths = {t for n, t in enumerate(a.body) if a.body[n - 2 : n] == toks("fmath::")}
+        b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
         a.body = scan(a.body, functools.partial(empty, unit, rust_file))
         without_types(unit, rust_file, a, b)
 
@@ -2970,11 +3133,11 @@ def text_constant(unit, file, name, used):  # rule 49
         if x.ts[2] != P[":"] or item_words(x.ts[1:]):
             raise Differs(f"`{name}` has a form that no rule covers: {show(x.ts)}")
     equal("the heads of the `impl` blocks are not the same", *(generic_text(unit, f, x.block, used) for f, x in ((rust_file, a), (file, b))))
-    rust = a.ts[2:]
+    rust, theirs = ([*x.ts[2:4], *x.ts[4 + (x.ts[3:5] == [("p", "&"), ("p", "'static")]) :]] for x in (a, b))  # A constant has no other lifetime.
     if rust == toks(": f64 = core::f64::consts::PI;") and "core" not in found_in(unit, rust_file):  # rule 68
         rust = [P[":"], word("f64"), P["="], PI, P[";"]]
-    equal("the constants are not the same", *(generic_text(unit, f, x, used) for f, x in ((rust_file, rust), (file, b.ts[2:]))))
-    same_names(unit, file, rust_file, name, [*a.block, P[";"], *rust], [*b.block, P[";"], *b.ts[2:]], used)
+    equal("the constants are not the same", *(generic_text(unit, f, x, used) for f, x in ((rust_file, rust), (file, theirs))))
+    same_names(unit, file, rust_file, name, [*a.block, P[";"], *rust], [*b.block, P[";"], *theirs], used)
     methods(unit, rust, rust_file, name)
 
 
@@ -3193,10 +3356,27 @@ def only_rattle(unit, file, name, text, used):  # rule 29
             raise Differs(f"`{x.name}` is not `#[total]`, or has an attribute that no rule covers")
         ts += Generic(x, True).plain() if x.kind in ("fn", "signature") else x.ts
     ts = [word("f64") if t == word("Real") else t for t in [*ts, P["}"]]]  # The rest of rule 1 is not for this text.
-    equal("the text must be the one in `units.py`", values(unit, file, ts, used), values(unit, file, toks(text), set()))
+    ts, want = ([t for n, t in enumerate(x) if t != P[","] or ts_at(x, n + 1) != P["}"]] for x in (ts, toks(text)))
+    equal("the text must be the one in `units.py`", values(unit, file, ts, used), values(unit, file, want, set()))
 
 
 ZEROS = {**{word(n): "0" for n in ("u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize")}, word("bool"): "false"}
+
+
+EMPTY = {word("Vec"): "Vec::new()", word("Option"): "None"}
+
+
+def empty_field(unit, rust_file, x):  # rules 58 and 91
+    """The value of `Default` for the type of the field `x`, or None."""
+    if len(x) == 3 and x[1] == P[":"] and x[2] in ZEROS:
+        return ZEROS[x[2]]
+    known = unit.imports.get(rust_file, {})
+    whole = len(x) > 4 and x[1] == P[":"] and x[3] == ("p", "<") and angles(x, 3) == len(x)
+    if whole and x[2] in EMPTY and x[2][1] not in found_in(unit, rust_file):
+        return EMPTY[x[2]]
+    parts = type_split(x[4:-1], P[","]) if whole else []
+    fixed = [known.get("HashMap"), known.get("FixedState")] == ["std::collections", "scx_num::hash"]
+    return "HashMap::with_hasher(FixedState)" if fixed and x[2] == word("HashMap") and parts[2:] == [[word("FixedState")]] else None
 
 
 def derived_default(unit, file, name, used):  # rule 58
@@ -3211,10 +3391,10 @@ def derived_default(unit, file, name, used):  # rule 58
     if item.ts[2] != P["{"]:
         raise Differs(f"`struct {name}` has a form that no rule covers")
     made = []
-    for x in split([t for t in item.ts[3:-1] if t != word("pub")], P[","]):
-        if x and (len(x) != 3 or x[1] != P[":"] or x[2] not in ZEROS):
+    for x in type_split([t for t in item.ts[3:-1] if t != word("pub")], P[","]):
+        if x and not empty_field(unit, rust_file, x):
             raise Differs(f"`struct {name}` has a field that no rule covers: {show(x)}")
-        made += [f"{x[0][1]}: {ZEROS[x[2]]}"] if x else []
+        made += [f"{x[0][1]}: {empty_field(unit, rust_file, x)}"] if x else []
     text = f"impl Default for {name} {{ fn default() -> Self {{ Self {{ {', '.join(made)} }} }} }}"
     only_rattle(unit, file, f"<{name} as Default>", text, used)
 

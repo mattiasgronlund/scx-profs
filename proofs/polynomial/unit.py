@@ -53,6 +53,7 @@ UNIT = Unit(
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
         " fn is_infinite(self) -> bool { self.abs() == f64::INFINITY } }",
     },
+    closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     # The upper searches have no copy yet.
     left_out={
         "math": (

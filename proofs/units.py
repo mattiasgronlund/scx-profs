@@ -54,6 +54,7 @@ class Unit:
     defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
     partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
     underived: dict = None  # If it is there: each type, with what Rust derives and Rattle does not (not `Debug`).
+    vectors: str = ""  # The Rust file of `S::new` and `S::m`, for the function `S::new(x, y).m()` of rule 86.
     defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
     different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
     text: dict = dataclasses.field(default_factory=dict)

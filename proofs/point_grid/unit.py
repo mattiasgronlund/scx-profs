@@ -22,6 +22,12 @@ UNIT = Unit(
         " trait IsFinite {} impl IsFinite for Real {} impl PointGrid {}"
     },
     structs={("lib", "PointGrid"): "point_grid"},
-    partial=(("lib", "PointGrid::near"),),
+    closures={
+        ("lib", "PointGrid::near"): (
+            "filter_map(move |k: [i64; 3]| -> Option<&Vec<usize>>",
+            "and_then(|c: &BTreeMap<[i64; 3], Vec<usize>>| -> Option<&Vec<usize>>",
+        )
+    },
+    partial=(("lib", "PointGrid::new"), ("lib", "PointGrid::near")),
     complete=("point_grid",),
 )
