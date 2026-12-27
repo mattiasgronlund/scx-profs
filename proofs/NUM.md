@@ -147,3 +147,6 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
 - `qp`: not proved: that `Solved(y)` is the minimum, that `y` is finite, or anything about `J`, `R` and `u` after a step of `run` except their lengths.
   A wrong sign in the rotation of `J` in `run` passes the proof. No proof that `SectorRows` (`scx-blend`) meets the conditions of the trait.
+- SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
+  `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
+- The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
