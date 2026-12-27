@@ -211,7 +211,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 97. `f::<f64>(.., 0.0, ..)` is `f(.., 0.0, ..)`, where the type of that parameter is the one type parameter of `f`, and the Rust
     file has no `f32`: the type of the literal is then `f64`. `others` in `units.py` names the file of `f`.
 98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl S` or `impl T for S` (rule 60 says what `Drop` means).
-    A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`, and `impl Iterator<..> + Clone + Drop` is `impl Iterator<..> + Clone`.
+    A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`.
     The type `impl Fn(A) -> R` of a parameter can also have these last bounds.
 99. In the type of a parameter of Rattle, `dyn Fn(A) + Unconditional + Drop` is `dyn Fn(A)`, and `F: Fn<0>(A)` is `F: Fn(A)`, also for `FnMut` and
     `FnOnce`: these are the bounds of the rules 26 and 60, and the level `0` of the logic. In rule 64, `R` can have `+ Send` or `+ Sync` after it.
@@ -285,6 +285,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 129. `rattle_only` can have a function for `f64` only if its text is in `REPLACED` of `replaced/known.py`. In Rust, a call of that name is the function of `f64`, and
     the comparison sees only the name. The program `replaced/check.py` compares each text of `REPLACED` with the function of Rust for many
     numbers. This is not a proof. The check is for an `impl` of each type that can be `f64`, and for a function that a trait gives such a type.
+    A type of a different crate is not `f64` if the Rattle text of that crate has a `struct` or an `enum` with its name.
 130. `sort_floats(&mut v);` or `sort_floats(v);` is `v.sort_by(f64::total_cmp);`, where `sort_floats` is a function of a Rattle file whose text is in `fixed` of a unit. The
     text is the one of [`SORT_FLOATS`]: two branches with `xs.sort_by(A::total_cmp)` and `xs.sort_by(B::total_cmp)`. `A` and `B` are traits of the same
     file in `rattle_only`, and the text of `total_cmp` that they give to `f64` is the one of `REPLACED`: it is `f64::total_cmp`. So the two branches do the same, and
@@ -321,10 +322,6 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 143. `try_for_each(E, &mut f)` is `E.try_for_each(&mut f)`, where `fixed` has the text of the function: a loop that stops at the first `Break`. The last expression
     `E.try_for_each(f)` of a function is the same with `&mut f`, for a closure `f` without `move` of the body: nothing can use `f` after it. `Finding { found }` is
     `|i, _| { found.push(i); ControlFlow::Continue(()) }`, where the `struct` and its two `impl`s have the texts in `FINDING`.
-144. In an `impl T for S`, `x.x_min()` of Rust can be `x.min().x` for `self` and for each parameter `&Self`. The program reads the file of `S`: `x_min` is `{ self.min.x }`, and exactly
-    one method is `{ self.min }`. The rule applies only if the Rattle body does not have the name `x_min`.
-145. `v.fold(x, |u: B, b: &B| total_if { .. } { E })` is `v.fold(x, |u, b| E)`, where `x` is a name and `B` is a type parameter. The type of `x` decides `B` in the two texts: no
-    literal can have such a type.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2603,7 +2600,6 @@ class Generic:
         self.body, self.arrays = as_array(self.body or []) if self.body else (self.body, False)
         if rattle:
             self.levels()
-            self.body = self.body and scan(self.body, self.fold_of_type)
             self.bounds()
         if rattle:
             self.clauses()
@@ -2729,12 +2725,10 @@ class Generic:
 
     @staticmethod
     def unbound_result(ts):  # rule 98
-        """`-> impl Iterator<..> + Drop + '_` is `-> impl Iterator<..> + '_`, and `+ Clone + Drop` at the end is `+ Clone`."""
+        """`-> impl Iterator<..> + Drop + '_` is `-> impl Iterator<..> + '_`."""
         if not starts(ts, 0, "-> impl Iterator<"):
             return ts
         j = angles(ts, 3)
-        if ts[j:] == toks("+ Clone + Drop"):
-            return ts[: j + 2]
         return [*ts[:j], *ts[j + 2 :]] if ts[j : j + 2] == toks("+ Drop") else ts
 
     @staticmethod
@@ -2784,21 +2778,6 @@ class Generic:
         if guess:
             self.guesses.append((self.heads[-1], guess[:1]))
         return [*ts[i:j], P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], m
-
-    def fold_of_type(self, ts, i):  # rule 145
-        """`.fold(x, |u: B, b: &B| total_if { .. } { E })` is `.fold(x, |u, b| { E })`, where `B` is a type parameter."""
-        if not starts(ts, i, ".fold(") or ts[i + 3][0] != "id" or not starts(ts, i + 4, ", |"):
-            return None
-        kinds, stop, bar = [x[0] for x in (*self.types, *type_names(self.block)) if x[0][0] == "id"], end(ts, i + 2), ts.index(BAR, i + 6)
-        params = type_split(ts[i + 6 : bar], P[","])
-        if len(params) != 2 or any(len(x) < 3 or x[0][0] != "id" or x[1] != P[":"] or x[2 + (x[2] == P["&"]) :] not in [[k] for k in kinds] for x in params):
-            return None
-        k = bar + 1
-        while clause := ts[k] in CONTRACT and next((n for n in (k + 1, k + 2) if of_contract(ts, n, True)), 0):
-            k = end(ts, clause)
-        if ts[k] != P["{"] or end(ts, k) != stop - 1:
-            return None
-        return [*ts[i : i + 6], params[0][0], P[","], params[1][0], BAR, *ts[k:stop]], stop
 
     @staticmethod
     def constructor(ts, i):  # rule 119
@@ -4085,11 +4064,6 @@ def gives(ts, item):  # rule 102
     return parts[:1] == [item] and len(size) == 1 and len(size[0]) == 1 and size[0][0][0] == "i"
 
 
-def bound_in(g):
-    """Each token of a pattern of the parameters or the body of a [`Generic`]."""
-    return {*g.bound(), *sum(bindings(g.body or []), [])}
-
-
 def of_signs(unit, file, rust_file, g):  # rule 139
     """`(b.cast_signed() >> 63).cast_unsigned()` is `((b as i64 >> 63) as u64)`, after `let b = x.to_bits();` of an `f64`."""
     ts = g.body
@@ -4237,34 +4211,6 @@ def last_visit(g):  # rule 143
     return [*ts[:-2], *toks("&mut"), *ts[-2:]] if len(made) == 1 and alone else ts
 
 
-def of_sides(unit, rust_file, name, g, theirs):  # rule 144
-    """`x.x_min()` is `x.min().x` for `x: &Self`, where the Rust type has `x_min(&self) -> f64 { self.min.x }` and `min(&self) -> P { self.min }`."""
-    of = re.fullmatch(r"<(\w+) as \w+>::\w+", name)
-    full = found_in(unit, rust_file).get(of[1], "").split("::") if of else []
-    if len(full) != 3 or full[0] not in ("crate", "scx_num"):
-        return g.body
-    path = f"crates/scx-num/src/{full[1]}.rs"
-    text = next((unit.text[f] for f, p in unit.rust.items() if p == path), LOADED.get(path))
-    sides, whole = {}, {}
-    for x in items(text, False, True) if text else ():
-        ts = x.ts[x.ts[0] == word("const") :]
-        if x.kind != "fn" or not x.name.startswith(f"{of[1]}::") or not starts(ts, 2, "(&self) ->"):
-            continue
-        if starts(ts, 7, "f64 { self.") and len(ts) == 15 and ts[12] == P["."]:
-            sides[ts[1]] = (ts[11], ts[13])
-        if starts(ts, 8, "{ self.") and len(ts) == 13 and ts[7][0] == "id":
-            whole.setdefault(ts[11], []).append(ts[1])
-    same = {p for p, t in g.params if t in (toks("&self"), toks("self"), toks("&Self"), toks("Self"))} - set(sum(bindings(g.body or []), []))
-
-    def rule(ts, i):
-        if ts[i] not in same or ts_at(ts, i - 1) in (P["."], P["::"]) or ts_at(ts, i + 1) != P["."] or not starts(ts, i + 3, "()"):
-            return None
-        field, side = sides.get(ts[i + 2], (None, None)) if ts[i + 2] not in theirs else (None, None)
-        return ([ts[i], P["."], whole[field][0], *toks("()."), side], i + 5) if len(whole.get(field, [])) == 1 else None
-
-    return scan(g.body or [], rule)
-
-
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -4353,7 +4299,6 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         b.body = of_visit(unit, file, of_low_half(unit, file, of_signs(unit, file, rust_file, b)))
         a.body = last_visit(a)
         a.body, b.body = (loops(x.body, x.result) for x in (a, b))
-        a.body = of_sides(unit, rust_file, name, a, b.body)
         if word("sort_floats") in b.body and word("sort_floats") not in {*b.bound(), *sum(bindings(b.body), [])} and sorts_floats(unit, file):
             b.body = scan(b.body, sort_call)
         b.body = scan(scan(b.body, functools.partial(lent, unit, file)), functools.partial(turbofish, unit, file, rust_file))
@@ -5227,21 +5172,30 @@ def only_rattle(unit, file, name, text, used):  # rule 29
             raise Differs(f"`{x[1][1]}` is a function for `f64` that only Rattle has, and `replaced/known.py` does not have its text: {show(x)}")
 
 
-def can_be_f64(unit, item):  # rule 129
-    """Whether the type of an `impl` can be `f64`: not an array, a `Vec`, an integer, or a type of the unit. A type parameter can be."""
+@functools.lru_cache(None)
+def types_in_crate(crate):  # rule 129
+    """The names of the `struct`s and `enum`s of `proofs/CRATE/src/lib.rt`."""
+    path = ROOT / "proofs" / crate / "src/lib.rt"
+    return {x.name for x in items(path.read_text(), True, True) if x.kind in ("struct", "enum")} if re.fullmatch(r"\w+", crate) and path.is_file() else set()
+
+
+def can_be_f64(unit, file, item):  # rule 129
+    """Whether the type of an `impl` can be `f64`: not an array, a `Vec`, an integer, or a type of the unit or of [`types_in_crate`]. A type parameter can be."""
     first = re.match(r"[\[\w]*", item.name[1:])[0]
     own = {x.name for f in unit.rattle for x in items(unit.text[f], True, True) if x.kind in ("struct", "enum")}
     parameters = item.ts[1 : angles(item.ts, 1)] if ts_at(item.ts, 1) == ("p", "<") else []
+    full = found_in(unit, file).get(first, "").split("::")
+    own |= {first} if len(full) == 2 and full[1] in types_in_crate(full[0]) else set()
     return word(first) in parameters or first[:1] != "[" and first not in own and word(first) not in {*ZEROS, word("Vec")}
 
 
 def for_f64(unit, file, kind, name):  # rule 129
     """The text of each function that an item of `rattle_only` gives to `f64`, with the values of the constants. `replaced/check.py` also calls this."""
-    every = [one(unit, file, kind, name)]
+    every = [(file, one(unit, file, kind, name))]
     if kind == "trait":  # A function with a body in the trait: each type of an `impl` takes it.
-        every = [x for f in unit.rattle for x in items(unit.text[f], True, True) if x.kind == "impl for"]
-        every = [x for x in every if re.sub(r"<.*", "", x.name[1:-1].rpartition(" as ")[2]).split("::")[-1] == name]
-    if not any(can_be_f64(unit, x) for x in every):
+        every = [(f, x) for f in unit.rattle for x in items(unit.text[f], True, True) if x.kind == "impl for"]
+        every = [(f, x) for f, x in every if re.sub(r"<.*", "", x.name[1:-1].rpartition(" as ")[2]).split("::")[-1] == name]
+    if not any(can_be_f64(unit, f, x) for f, x in every):
         return []
     return [values(unit, file, Generic(x, True).plain(), set()) for x in members(unit, file, name) if x.kind == "fn"]
 
@@ -9109,8 +9063,6 @@ pub struct Pair { x: f64, y: f64 }
 #[derive(Clone, Copy)]
 pub struct Span3 { min: Pair, max: Pair }
 impl Span3 {
-    pub const fn min(&self) -> Pair { self.min }
-    pub const fn max(&self) -> Pair { self.max }
     pub const fn x_min(&self) -> f64 { self.min.x }
     pub const fn y_min(&self) -> f64 { self.min.y }
 }
@@ -9123,12 +9075,12 @@ pub struct Pair { x: Real, y: Real }
 pub struct Span3 { min: Pair, max: Pair }
 impl Span3 {
     #[total]
-    pub const fn min(&self) -> Pair { self.min }
+    pub const fn x_min(&self) -> Real { self.min.x }
     #[total]
-    pub const fn max(&self) -> Pair { self.max }
+    pub const fn y_min(&self) -> Real { self.min.y }
 }
 pub trait Bounds: Copy { type Axis: Copy + 'static; ghost axes: { List Self-Axis }; fn axes() -> &'static [Self::Axis] ensures { result.now ≡ axes }; fn lo(&self, axis: Self::Axis) -> Real; fn union(&self, other: &Self) -> Self; }
-impl Bounds for Span3 { type Axis = usize; ghost axes = { specs.axes }; #[total] #[inline] fn axes() -> &'static [usize] { &[0, 1] } #[total] fn lo(&self, axis: usize) -> Real { if axis == 0 { self.min().x } else { self.min().y } } #[total] fn union(&self, other: &Self) -> Self { if self.min().x < other.min().x { *self } else { *other } } }
+impl Bounds for Span3 { type Axis = usize; ghost axes = { specs.axes }; #[total] #[inline] fn axes() -> &'static [usize] { &[0, 1] } #[total] fn lo(&self, axis: usize) -> Real { if axis == 0 { self.x_min() } else { self.y_min() } } #[total] fn union(&self, other: &Self) -> Self { if self.x_min() < other.x_min() { *self } else { *other } } }
 #[total]
 pub fn has_nan<B: Bounds>(b: &B) -> bool { B::axes().iter().any(|&a| b.lo(a).is_nan()) }
 #[total]
@@ -9140,9 +9092,9 @@ pub fn index_of(key: u128) -> usize { let i = low_half(key); i }
 #[total]
 pub fn width(ends: &(f64, f64)) -> Real { let (lo, hi) = ends; Real::new(*hi) - Real::new(*lo) }
 #[total]
-pub fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -> Option<B> { let first = *boxes.next()?; Some(boxes.fold(first, |u: B, b: &B| total_if { B-Drop.drop-total_if this-call u } { u.union(b) })) }
+pub fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -> Option<B> { let first = *boxes.next()?; Some(boxes.fold(first, |u, b| total_if { B-Bounds.union-total_if this-call u b } { u.union(b) })) }
 #[total]
-pub fn at(v: &[Real]) -> impl Iterator<Item = &Real> + Clone + Drop { v.iter() }
+pub fn at(v: &[Real]) -> impl Iterator<Item = &Real> + Drop + Clone { v.iter() }
 #[total]
 pub fn asked<E: Drop, F: FnMut() -> Result<(), E> + Unconditional>(n: usize, go_on: &mut F) -> Result<usize, E> { go_on()?; Ok(n) }
 #[total]
@@ -9177,7 +9129,7 @@ PLACED = Unit(
     rattle={"lib": "proofs/placed/src/lib.rt"},
     functions={("lib", n): "placed" for n in (
         "<Span3 as Bounds>::lo", "<Span3 as Bounds>::union", "has_nan", "key", "index_of", "width", "union_of", "at", "asked", "copied", "shown", "same", "other", "visit", "walk", "each",
-    )} | {("lib", f"Span3::{n}"): "span3" for n in ("min", "max")},
+    )} | {("lib", f"Span3::{n}"): "span3" for n in ("x_min", "y_min")},
     structs={("lib", n): "span3" for n in ("Pair", "Span3")},
     imports={"placed": {"ControlFlow": "core::ops", "Span3": "scx_num::span3"}},
     fixed={
@@ -9240,14 +9192,7 @@ PLACED_WRONG = (
     (143, "lib", "Finding<'f> { found: &'f mut Vec<usize>, }", "Finding<'f> { found: &'f mut Vec<usize>, n: usize }", "the bodies"),
     (143, "placed", "{ found.push(i); ControlFlow", "{ found.insert(0, i); ControlFlow", "the bodies"),
     (143, "placed", "{ found.push(i); ControlFlow::Continue(()) }", "{ found.push(i); ControlFlow::Break(()) }", "the bodies"),
-    (144, "span3", "x_min(&self) -> f64 { self.min.x }", "x_min(&self) -> f64 { self.max.x }", "the bodies"),
-    (144, "span3", "x_min(&self) -> f64 { self.min.x }", "x_min(&self) -> f64 { self.min.y }", "the bodies"),
-    (144, "span3", "min(&self) -> Pair { self.min }", "min(&self) -> Pair { self.max }", "the bodies"),
-    (144, "lib", "self.min().x < other", "self.max().x < other", "the bodies"),
-    (145, "lib", "{ u.union(b) }", "{ b.union(&u) }", "the bodies"),
-    (145, "lib", "|u: B, b: &B|", "|u: Span3, b: &Span3|", "union_of"),
     (64, "lib", "FnMut() -> Result<(), E> + Unconditional", "FnMut() -> Result<usize, E> + Unconditional", "the types of the parameters"),
-    (98, "lib", "impl Iterator<Item = &Real> + Clone + Drop", "impl Iterator<Item = &Real> + Drop", "the types of the results"),
 )
 
 def sorts():  # rule 130
@@ -9286,6 +9231,10 @@ def only_known():  # rule 129
         (trait, "Pair", of_t.replace("T", "Pair").replace("Pairests", "Tests"), "", True),  # Here, `Pair` is a type parameter.
         (f"trait Tests: Copy {{ {fine.replace('<', '>')} }}", "f64", "impl Tests for f64 { }", "", True),
         (f"trait Tests: Copy {{ {fine.replace('<', '>')} }}", "Pair", "impl Tests for Pair { }", "", False),
+        (trait, "Vec3", f"impl Tests for Vec3 {{ {fine.replace('<', '>')} }}", "use vectors::Vec3;", False),
+        (trait, "Vec3", f"impl Tests for Vec3 {{ {fine.replace('<', '>')} }}", "", True),
+        (trait, "Scalar", f"impl Tests for Scalar {{ {fine.replace('<', '>')} }}", "use vectors::Scalar;", True),  # Not a `struct` of `vectors`.
+        (trait, "Vec3", of_t.replace("T", "Vec3").replace("Vec3ests", "Tests"), "use vectors::Vec3;", True),  # Here, `Vec3` is a type parameter.
     )
     for trait, of, block, more, wrong in texts:
         names = {("lib", "Tests"): trait, ("lib", f"<{of} as Tests>"): block}
@@ -9371,7 +9320,7 @@ def examples():
         ("128 and 130", ROOTS, ROOTS_FINE, ROOTS_WRONG),
         ("57, 81, and 131 to 135", SPELT, SPELT_FINE, SPELT_WRONG),
         ("136 and 137", SIZED, SIZED_FINE, SIZED_WRONG),
-        ("64, 98, and 138 to 145", PLACED, PLACED_FINE, PLACED_WRONG),
+        ("64, and 138 to 143", PLACED, PLACED_FINE, PLACED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -9392,7 +9341,7 @@ def examples():
     methods_ += sorts()
     print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += only_known()
-    print(f"self-test of `replaced/known.py`: 10 texts, {methods_[-10:].count(False)} errors")
+    print(f"self-test of `replaced/known.py`: 14 texts, {methods_[-14:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
     methods_ += [sorted(q[7:-3] for q in seen[f"crates/{p}.rs"]) == sorted(want) for p, want in SEES.items()]
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")
