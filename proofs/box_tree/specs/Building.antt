@@ -1,0 +1,110 @@
+-- What the build makes of a part of the places: the nodes of a subtree, and the items at its places.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.specs.Order use Inside
+from Rattle.box_tree.specs.Tree use Clean
+from Rattle.box_tree.types use Build, Item, Node
+from Rattle.core.specs.Sequences.Slice use HasAt, between
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use List, Option, Some
+from native.List use get_elem?, length
+from std.List use Permᴰ, map, ◌++◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- No value stands at two places.
+abbrev pub Distinct : List ℕ → Type 0
+Distinct list = (i j x : ℕ) → HasAt list i x → HasAt list j x → i ≡ j
+
+abbrev pub numbers : List Item → List ℕ
+numbers = map (λ t. t.index)
+
+-- The items of the places from `s` to `e`. The build keeps them in `order` for a leaf, and else in `items`.
+abbrev pub Chosen : List Item → List ℕ → (s e : ℕ) → List ℕ → Type 0
+Chosen items order s e list =
+    (e - s ≤ 4 → list ≡ between order s e) × (4 < e - s → list ≡ numbers (between items s e))
+
+abbrev pub SameOutside : {A : Type 0} → (s e : ℕ) → (old new : List A) → Type 0
+SameOutside s e old new = (p : ℕ) → (p < s) ⊎ (e ≤ p) → get_elem? new p ≡ get_elem? old p
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  -- `i` is an item, and its box has no NaN.
+  abbrev pub CleanAt : List B → ℕ → Type 0
+  CleanAt boxes i = (i < length boxes) × ((b : B) → HasAt boxes i b → Clean low high b)
+
+  abbrev pub Holds : (boxes : List B) (list : List ℕ) → B → Type 0
+  Holds boxes list c = (p i : ℕ) (b : B) → HasAt list p i → HasAt boxes i b → Inside low high b c
+
+  -- `u` is the smallest box with the boxes of the listed items inside.
+  pub record IsLeast (boxes : List B) (list : List ℕ) (u : B) : Type 0 where
+    pub clean : Clean low high u
+    pub holds : Holds boxes list u
+    pub least : (c : B) → Holds boxes list c → Inside low high u c
+
+  -- Node `k` holds the places from `s` to `e`, and the nodes below it are the nodes from `first` to `last`.
+  pub data Sub (nodes : List (Node B)) (boxes : List B) (order : List ℕ) :
+      (k first last s e : ℕ) → B → Type 0 where
+    leaf : (k first s e : ℕ) (u : B)
+        → HasAt nodes k (record { bounds = u; start = s; end = e; left = 0 })
+        → s < e → e ≤ s + 4 → IsLeast boxes (between order s e) u → Sub nodes boxes order k first first s e u
+    fork : (k first middle last s m e : ℕ) (u v w : B)
+        → HasAt nodes k (record { bounds = w; start = s; end = e; left = first })
+        → k < first → 4 < e - s → m ≡ s + (e - s) / 2
+        → Sub nodes boxes order first (first + 2) middle s m u
+        → Sub nodes boxes order (first + 1) middle last m e v
+        → IsLeast boxes (between order s e) w
+        → Sub nodes boxes order k first last s e w
+
+  -- Node `k` waits for its subtree, for the items `list`.
+  pub record IsReady (build : Build B) (k : ℕ) (n : Node B) (list : List ℕ) : Type 0 where
+    pub at : HasAt build.nodes k n
+    pub no_child : n.left ≡ 0
+    pub some_place : n.start < n.end
+    pub fits : n.end ≤ length build.items
+    pub as_many : length build.order ≡ length build.items
+    pub chosen : Chosen build.items build.order n.start n.end list
+    pub once : Distinct list
+    pub clean : (p i : ℕ) → HasAt list p i → CleanAt build.boxes.now i
+
+  pub record IsFinished (old new : Build B) (k s e : ℕ) (list : List ℕ) (u : B) : Type 0 where
+    pub same_boxes : new.boxes ≡ old.boxes
+    pub sub : Sub new.nodes old.boxes.now new.order k (length old.nodes) (length new.nodes) s e u
+    pub others : (j : ℕ) → j < length old.nodes → j ≢ k → get_elem? new.nodes j ≡ get_elem? old.nodes j
+    pub item_count : length new.items ≡ length old.items
+    pub order_count : length new.order ≡ length old.order
+    pub items_outside : SameOutside s e old.items new.items
+    pub items_inside : Permᴰ (numbers (between old.items s e)) (numbers (between new.items s e))
+    -- The library does not say that the place `e` stays. No leaf stands there yet if the node is no leaf.
+    pub order_outside : SameOutside s (suc e) old.order new.order
+    pub order_leaf : e - s ≤ 4 → new.order ≡ old.order
+    pub moves : Permᴰ list (between new.order s e)
+
+  abbrev pub Builds : (old new : Build B) (k : ℕ) → Option B → Type 0
+  Builds old new k result =
+      (n : Node B) (list : List ℕ) → IsReady old k n list
+      → (u : B) × (result ≡ Some u) × IsFinished old new k n.start n.end list u
+
+  -- The two halves of the items stand at the two halves of the places.
+  pub record IsSplit (old new : Build B) (s m e : ℕ) (list : List ℕ) : Type 0 where
+    pub middle : m ≡ s + (e - s) / 2
+    pub one : List ℕ
+    pub two : List ℕ
+    pub moves : Permᴰ list (one ++ two)
+    pub chosen_one : Chosen new.items new.order s m one
+    pub chosen_two : Chosen new.items new.order m e two
+    pub item_count : length new.items ≡ length old.items
+    pub order_count : length new.order ≡ length old.order
+    pub items_outside : SameOutside s e old.items new.items
+    pub items_inside : Permᴰ (numbers (between old.items s e)) (numbers (between new.items s e))
+    pub order_outside : SameOutside s (suc e) old.order new.order
+
+  abbrev pub HalvesItems : (old new : Build B) (s e : ℕ) → Option (ℕ × ℕ) → Type 0
+  HalvesItems old new s e result =
+      4 < e - s → e ≤ length old.items → length old.order ≡ length old.items
+      → Distinct (numbers (between old.items s e))
+      → (mid axis : ℕ) × (result ≡ Some (mid, axis)) × IsSplit old new s mid e (numbers (between old.items s e))
+
+  abbrev pub GivesLeast : (build : Build B) (s e : ℕ) → Option B → Type 0
+  GivesLeast build s e result =
+      s < e → e ≤ length build.items
+      → ((p i : ℕ) → HasAt (numbers (between build.items s e)) p i → CleanAt build.boxes.now i)
+      → (u : B) × (result ≡ Some u) × IsLeast build.boxes.now (numbers (between build.items s e)) u
