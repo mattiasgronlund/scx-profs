@@ -17,12 +17,16 @@ ghost { from Rattle.vectors.types use Point2 };
 ghost { from RattleIeee.Float use Float };
 ghost { from reals.Dedekind use ℝ };
 ghost { use Rattle.mass_sum.specs as sum_specs };
+ghost { from native.List use length };
+ghost { from std.Logic use ◌⊎◌ };
 
 type Real = MaybeNan<f64>;
 
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
 const ZERO: Real = 0.0;
+const FOUR: Real = 4.0;
+const TINY: Real = 1e-9;
 /// `256.0 * f64::EPSILON`.
 const RIM: Real = MaybeNan::new(256.0 * f64::EPSILON);
 
@@ -186,4 +190,58 @@ where
     let near = one.map_or_else(|| Point2::new(u.mid(), vr.mid()), |x| x.0);
     let value = fc.series(near)? * Ivl::from(sw) + sliver;
     Ok(if value.is_finite() { value } else { Ivl::whole() })
+}
+
+/// A cell's enclosure: the one field of `Cell` that the sum reads.
+#[derive(Clone, Copy)]
+#[total]
+struct Cell {
+    value: Ivl,
+}
+
+/// The fields of `Engine` that the sum reads and writes. `mass_sum` has the same text with a proof of the sums.
+#[derive(Drop)]
+#[total]
+struct Engine {
+    cells: Vec<Cell>,
+    lo: Real,
+    hi: Real,
+    /// A bound of the rounding `lo` and `hi` have taken on.
+    drift: Real,
+}
+
+impl Engine {
+    /// `lo` and `hi` summed afresh from the cells.
+    #[total]
+    fn resum(&mut self)
+        ensures { (self.new.cells ≡ self.old.cells) × (self.new.drift ≡ sum_specs.nought) }
+    {
+        let (mut lo, mut hi) = (ZERO, ZERO);
+        for c in &self.cells {
+            if c.value.is_finite() {
+                lo += c.value.lo;
+                hi += c.value.hi;
+            }
+        }
+        (self.lo, self.hi, self.drift) = (lo, hi, ZERO);
+    }
+
+    /// The first step of the loop of `run_unless`: when the sums are made new. The cells stay, so the range that `total` makes of them does
+    /// too. Where the condition is false, nothing changes.
+    #[total]
+    fn renew(&mut self, next_resum: usize) -> usize
+        ensures { self.new.cells ≡ self.old.cells }
+        ensures only { ((self.new ≡ self.old) × (result ≡ next_resum)) ⊎ ((self.new.drift ≡ sum_specs.nought) × (next_resum ≤ length self.old.cells) × (length self.old.cells < result)) }
+    {
+        let mut next_resum = next_resum;
+        // Also where it could hide that the enclosure is as narrow as asked.
+        if (self.drift > TINY * (ONE + self.lo.abs().max(self.hi.abs()))
+            || FOUR * self.drift > self.hi - self.lo)
+            && self.cells.len() >= next_resum
+        {
+            self.resum();
+            next_resum = self.cells.len() + self.cells.len() / 8 + 1;
+        }
+        next_resum
+    }
 }
