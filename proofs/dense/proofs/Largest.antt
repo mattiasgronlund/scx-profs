@@ -1,0 +1,163 @@
+-- The search for a pivot finds the first one of the largest entries.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.dense.specs.Affine use Before, Largest, double
+from Rattle.dense.specs.Elimination use entry, look, pick, searched, seen
+from RattleFloats.Ieee use Float, le, lt
+from RattleSep.Proofs.Ieee.Chain use lt_of_lt_of_le
+from RattleTriples.Tests use T
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The order of the sizes
+
+passes : (b : Bool) → b ≡ true → T b
+passes b is = subst T (sym is) tt
+
+holds : (b : Bool) → T b → b ≡ true
+holds true t = refl
+holds false t = absurd t
+
+fails : (b : Bool) → (T b → ⊥) → b ≡ false
+fails true out = absurd (out tt)
+fails false out = refl
+
+lt_self : (x : Float) → T (lt x x) → ⊥
+lt_self (Float.fin s m e) below = grind_qf
+lt_self (Float.inf s) below = grind_qf
+lt_self (Float.nan _ _ _) below = grind_qf
+
+le_of_lt : (x y : Float) → T (lt x y) → T (le x y)
+le_of_lt _ _ below = grind_qf
+
+below_next : (best x y : Float) → lt best x ≡ true → lt best y ≡ false → le x y ≡ false
+below_next best x y larger least = fails _ (λ most. absurd (grind only (least, holds _ (lt_of_lt_of_le best x y (passes _ larger) most))))
+
+still_least : (best x y : Float) → lt best x ≡ true → lt best y ≡ false → lt x y ≡ false
+still_least best x y larger least = fails _ (λ below. absurd (grind only (below_next best x y larger least, holds _ (le_of_lt x y below))))
+
+last_or : (k n : ℕ) → k < suc n → (k < n) ⊎ (k ≡ n)
+last_or k n low = omega
+
+self_after : (p q i j : ℕ) → p ≡ i → q ≡ j → Before p q i j → ⊥
+self_after p q i j pi qj (inl low) = omega only (pi, low)
+self_after p q i j pi qj (inr (_, low)) = omega only (qj, low)
+
+up_row : (p q i j n k : ℕ) → n ≤ j → k ≤ q → q < n → Before p q (suc i) k → Before p q i j
+up_row p q i j n k whole kq qn (inl low) = elim (last_or p i low) [ | inl less ↦ inl less | inr same ↦ inr (same, omega only (qn, whole)) ]
+up_row p q i j n k whole kq qn (inr (_, low)) = absurd (omega only (kq, low))
+
+mod _ (rows : List (List Float)) (n k : ℕ) where
+  abbrev size_at : ℕ → ℕ → Float
+  size_at p q = abs (entry double rows p q)
+
+  -- The best of the places before (i, j) in the search
+  abbrev Held : (i j : ℕ) → Float × Option (ℕ × ℕ) → Type 0
+  Held i j (best, none) = (best ≡ double.floor)
+      × ((p q : ℕ) → k ≤ p → k ≤ q → q < n → Before p q i j → lt double.floor (size_at p q) ≡ false)
+  Held i j (best, some at) = (best ≡ size_at at.0 at.1) × (lt double.floor best ≡ true)
+      × (k ≤ at.0) × (k ≤ at.1) × (at.1 < n) × Before at.0 at.1 i j
+      × ((p q : ℕ) → k ≤ p → k ≤ q → q < n → Before p q i j
+          → (lt best (size_at p q) ≡ false) × (Before p q at.0 at.1 → le best (size_at p q) ≡ false))
+
+  before_next : (p q i j : ℕ) → Before p q i (suc j) → Before p q i j ⊎ ((p ≡ i) × (q ≡ j))
+  before_next p q i j (inl low) = inl (inl low)
+  before_next p q i j (inr (same, low)) = elim (last_or q j low) [ | inl less ↦ inl (inr (same, less)) | inr here ↦ inr (same, here) ]
+
+  before_later : (p q i j : ℕ) → Before p q i j → Before p q i (suc j)
+  before_later p q i j (inl low) = inl low
+  before_later p q i j (inr (same, low)) = inr (same, omega only low)
+
+  not_after : (p q i j a b : ℕ) → Before a b i j → p ≡ i → q ≡ j → Before p q a b → ⊥
+  not_after p q i j a b (inl low) pi qj (inl far) = omega only (low, pi, far)
+  not_after p q i j a b (inl low) pi qj (inr (same, far)) = omega only (low, pi, same)
+  not_after p q i j a b (inr (is, low)) pi qj (inl far) = omega only (is, pi, far)
+  not_after p q i j a b (inr (is, low)) pi qj (inr (same, far)) = omega only (low, qj, far)
+
+  same_size : (p q i j : ℕ) → p ≡ i → q ≡ j → size_at i j ≡ size_at p q
+  same_size p q i j pi qj = λ t. size_at (sym pi t) (sym qj t)
+
+  look_held : (i j : ℕ) (best : Float × Option (ℕ × ℕ)) (b : Bool) → k ≤ i → k ≤ j → j < n → lt best.0 (size_at i j) ≡ b
+      → Held i j best → Held i (suc j) (cond b (size_at i j, some (i, j)) best)
+  look_held i j (best, none) true ki kj jn larger (floor_is, least) =
+      let above : lt double.floor (size_at i j) ≡ true = ap (λ f. lt f (size_at i j)) (sym floor_is) ∙ larger in
+      ( refl, above, ki, kj, jn, inr (refl, omega)
+      , λ p q kp kq qn at. elim (before_next p q i j at) [
+          | inl old ↦ (still_least double.floor (size_at i j) (size_at p q) above (least p q kp kq qn old), λ _. below_next double.floor (size_at i j) (size_at p q) above (least p q kp kq qn old))
+          | inr (pi, qj) ↦ ( ap (lt (size_at i j)) (sym (same_size p q i j pi qj)) ∙ fails _ (lt_self (size_at i j))
+              , λ low. absurd (self_after p q i j pi qj low) )
+        ] )
+  look_held i j (best, none) false ki kj jn smaller (floor_is, least) =
+      ( floor_is
+      , λ p q kp kq qn at. elim (before_next p q i j at) [
+          | inl old ↦ least p q kp kq qn old
+          | inr (pi, qj) ↦ (λ t. lt (sym floor_is t) (sym (same_size p q i j pi qj) t)) ∙ smaller
+        ] )
+  look_held i j (best, some at) true ki kj jn larger (best_is, above, _, _, _, _, least) =
+      ( refl, holds _ (lt_of_lt_of_le double.floor best (size_at i j) (passes _ above) (le_of_lt best (size_at i j) (passes _ larger))), ki, kj, jn, inr (refl, omega)
+      , λ p q kp kq qn at. elim (before_next p q i j at) [
+          | inl old ↦ (still_least best (size_at i j) (size_at p q) larger ((least p q kp kq qn old).0), λ _. below_next best (size_at i j) (size_at p q) larger ((least p q kp kq qn old).0))
+          | inr (pi, qj) ↦ ( ap (lt (size_at i j)) (sym (same_size p q i j pi qj)) ∙ fails _ (lt_self (size_at i j))
+              , λ low. absurd (self_after p q i j pi qj low) )
+        ] )
+  look_held i j (best, some at) false ki kj jn smaller (best_is, above, k0, k1, at_n, at_before, least) =
+      ( best_is, above, k0, k1, at_n, before_later _ _ _ _ at_before
+      , λ p q kp kq qn before. elim (before_next p q i j before) [
+          | inl old ↦ least p q kp kq qn old
+          | inr (pi, qj) ↦ ( ap (lt best) (sym (same_size p q i j pi qj)) ∙ smaller
+              , λ low. absurd (not_after p q i j at.0 at.1 at_before pi qj low) )
+        ] )
+
+  seen_held : (i c : ℕ) (best : Float × Option (ℕ × ℕ)) → k ≤ i → k + c ≤ n → Held i k best → Held i (k + c) (seen double rows i k c best)
+  seen_held i zero best ki few held = subst (λ j. Held i j best) {x = k} {y = k + 0} (omega) held
+  seen_held i (suc c) best ki few held =
+      subst (λ j. Held i j (seen double rows i k (suc c) best)) {x = suc (k + c)} {y = k + suc c} (omega)
+        (look_held i (k + c) (seen double rows i k c best) _ ki (omega) (omega only few) refl (seen_held i c best ki (omega only few) held))
+
+  -- The end of a row is the start of the next one.
+  row_end : (i : ℕ) (best : Float × Option (ℕ × ℕ)) (j : ℕ) → n ≤ j → Held i j best → Held (suc i) k best
+  row_end i (best, none) j whole (floor_is, least) = (floor_is, λ p q kp kq qn at. least p q kp kq qn (up_row p q i j n k whole kq qn at))
+  row_end i (best, some at) j whole (best_is, above, k0, k1, at_n, at_before, least) =
+      ( best_is, above, k0, k1, at_n, elim at_before [ | inl low ↦ inl (omega only low) | inr (same, _) ↦ inl (omega only same) ]
+      , λ p q kp kq qn before. least p q kp kq qn (up_row p q i j n k whole kq qn before) )
+
+  searched_held : (c : ℕ) → k ≤ n → Held (k + c) k (searched double rows n k c)
+  searched_held zero few = (refl, λ p q kp kq qn at. absurd (elim at [ | inl low ↦ omega only (low, kp) | inr (_, low) ↦ omega only (low, kq) ]))
+  searched_held (suc c) few =
+      subst (λ i. Held i k (searched double rows n k (suc c))) {x = suc (k + c)} {y = k + suc c} (omega)
+        (row_end (k + c) _ (k + (n - k)) (omega only few) (seen_held (k + c) (n - k) _ (omega) (omega only few) (searched_held c few)))
+
+largest_of : (rows : List (List Float)) (n k : ℕ) (best : Float × Option (ℕ × ℕ)) → Held rows n k (length rows) k best → Largest rows n k best.1
+largest_of rows n k (best, none) (_, least) = λ p q kp pr kq qn. least p q kp kq qn (inl pr)
+largest_of rows n k (best, some at) (best_is, above, k0, k1, at_n, at_before, least) =
+    ( k0, elim at_before [ | inl low ↦ low | inr (_, low) ↦ absurd (omega only (low, k1)) ], k1, at_n, ap (lt double.floor) (sym best_is) ∙ above
+    , λ p q kp pr kq qn. let (a, b) = least p q kp kq qn (inl pr) in
+        ( ap (λ s. lt s (abs (entry double rows p q))) (sym best_is) ∙ a
+        , λ low. ap (λ s. le s (abs (entry double rows p q))) (sym best_is) ∙ b low ) )
+
+cases : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+cases a b = omega
+
+none_seen : (rows : List (List Float)) (n k c : ℕ) → n - k ≡ 0 → searched double rows n k c ≡ (double.floor, none)
+none_seen rows n k zero no_column = refl
+none_seen rows n k (suc c) no_column =
+    ap (λ w. seen double rows (k + c) k w (searched double rows n k c)) no_column ∙ none_seen rows n k c no_column
+
+-- The search gives the place that the contract names.
+pub pick_largest : (rows : List (List Float)) (n k : ℕ) → Largest rows n k (pick double rows n k)
+pick_largest rows n k = elim (cases k n) [
+  | inr out ↦ subst (λ b. Largest rows n k b.1) (sym (none_seen rows n k (length rows - k) (omega only out)))
+      (λ p q kp pr kq qn. absurd (omega only (out, kq, qn)))
+  | inl kn ↦ elim (cases k (length rows)) [
+      | inr out ↦ subst (λ c. Largest rows n k ((searched double rows n k c).1)) {x = 0} {y = length rows - k} (omega only out)
+          (λ p q kp pr kq qn. absurd (omega only (out, kp, pr)))
+      | inl kr ↦ largest_of rows n k (searched double rows n k (length rows - k))
+          (subst (λ i. Held rows n k i k (searched double rows n k (length rows - k))) {x = k + (length rows - k)} {y = length rows} (omega only kr)
+            (searched_held rows n k (length rows - k) kn))
+    ]
+]
