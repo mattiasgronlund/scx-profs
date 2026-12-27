@@ -9,6 +9,7 @@
 
 use core::num::MaybeNan;
 
+use affine::Affine;
 use expansion::Expansion;
 use vectors::{FloatTests, PI, Point2, Point3, UnitVec3, Vec2, Vec3};
 
@@ -25,6 +26,8 @@ const MINUS_ONE: Real = -1.0;
 const HALF_TURN: Real = 180.0;
 
 const MILLIONTH: Real = 1e-6;
+
+const ALONG: Real = MaybeNan::new(1.0 - 1e-9);
 
 #[total]
 pub fn rad_to_deg(a: Real) -> Real
@@ -355,4 +358,96 @@ pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> O
         && far_a != a
         && far_b != far_a)
         .then_some(corners)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisRefusal {
+    NotFinite,
+    ZeroAxis,
+    FlatMap,
+}
+
+#[total]
+fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal>
+    // `NotFinite` for the arguments comes first, then `FlatMap`, then the errors of `own_by` for the inverse.
+    ensures { specs.OwnOf placement.now axis result }
+{
+    if !placement.is_finite() || !axis.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let inverse = placement.inverse().ok_or(AxisRefusal::FlatMap)?;
+    let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?;
+    let own = inverse.apply_vec(*axis);
+    if !own.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    own.normalized()
+        .map(UnitVec3::as_vec)
+        .ok_or(AxisRefusal::ZeroAxis)
+}
+
+#[total]
+pub fn box_extent_along(
+    min: Point3,
+    max: Point3,
+    placement: &Affine,
+    axis: Vec3,
+) -> Result<Real, AxisRefusal>
+    // The errors of the own direction come first, then `NotFinite` for the box or for the extent.
+    ensures {
+        (own : specs.Own) × specs.OwnOf placement.now axis own × (result ≡ specs.after own (specs.extent_by min max))
+    }
+{
+    let own = own_direction(placement, axis)?;
+    if !min.is_finite() || !max.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let size = max - min;
+    let extent = (size.x * own.x).abs() + (size.y * own.y).abs() + (size.z * own.z).abs();
+    if extent.is_finite() {
+        Ok(extent)
+    } else {
+        Err(AxisRefusal::NotFinite)
+    }
+}
+
+#[total]
+pub fn axis_along_own_axes(placement: &Affine, axis: Vec3) -> Result<bool, AxisRefusal>
+    // An error exactly when there is no own direction.
+    ensures {
+        (own : specs.Own) × specs.OwnOf placement.now axis own × (result ≡ specs.after own (λ d. Ok (specs.is_along d)))
+    }
+{
+    let own = own_direction(placement, axis)?;
+    Ok([own.x, own.y, own.z].iter().any(|c| c.abs() >= ALONG))
+}
+
+#[total]
+pub fn plane_offset_square_to(
+    placement: &Affine,
+    origin: Point3,
+    normal: Vec3,
+    axis: Vec3,
+) -> Result<Option<Real>, AxisRefusal>
+    ensures { result ≡ specs.plane_offset placement.now origin normal axis }
+{
+    if !placement.is_finite() || !axis.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?.as_vec();
+    if !origin.is_finite() || !normal.is_finite() {
+        return Ok(None);
+    }
+    let Some(placed) = normal
+        .normalized()
+        .and_then(|n| placement.apply_vec(*n).normalized())
+    else {
+        return Ok(None);
+    };
+    if placed.cross(axis).length() > 1e-9 {
+        return Ok(None);
+    }
+    Ok(Some(
+        placement.apply(origin).distance_along(Point3::ORIGIN, axis),
+    ))
 }
