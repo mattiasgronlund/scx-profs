@@ -1,0 +1,110 @@
+-- How far the rounded results are from the exact geometry. `M` is a limit for the size of the coordinates.
+from Prim.Native.Nat use ◌^◌
+from Rattle.affine.specs.Formulas use point_of
+from Rattle.affine.types use Frame
+from Rattle.flat_face.specs.Contracts use Fine
+from Rattle.flat_face.specs.Formulas use anchor, facing_side
+from Rattle.flat_face.types use FaceOntoPlane, FlatOutline, FlushTarget
+from Rattle.vectors.specs.Contracts use FiniteP
+from Rattle.vectors.specs.Formulas use cross, dot, scaled_length
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Option, Some
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The coordinates are finite, and their size is at most `M`.
+abbrev pub Sized : ℚ → Point3 Float → Type 0
+Sized M p = FiniteP p × (abs (val p.x) ≤ M) × (abs (val p.y) ≤ M) × (abs (val p.z) ≤ M)
+
+-- For coordinates up to this size nothing overflows. Above about 2^1023 the difference of two coordinates can be infinite:
+-- for 1e308 and -1e308 it is.
+abbrev pub most : ℚ
+most = nat (2 ^ 988)
+
+abbrev pub exact_dot : Vec3 Float → Vec3 Float → ℚ
+exact_dot a b = val a.x * val b.x + val a.y * val b.y + val a.z * val b.z
+
+-- The exact height of `p` over the plane through `o` with the normal `u`, times the exact length of `u`. That length is 1
+-- within 2^-49 for a `Fine` vector.
+abbrev pub height : Vec3 Float → Point3 Float → Point3 Float → ℚ
+height u o p = val u.x * (val p.x - val o.x) + val u.y * (val p.y - val o.y) + val u.z * (val p.z - val o.z)
+
+-- The error of a computed height.
+abbrev pub height_error : ℚ → ℚ
+height_error M = 1 // (2 ^ 47) * M + 1 // (2 ^ 990)
+
+-- The error of the computed cosine of two `Fine` vectors.
+abbrev pub cosine_error : ℚ
+cosine_error = 1 // (2 ^ 50)
+
+-- ---- The gap of two faces
+
+-- The gap is the exact height of the moved anchor over the plane of the target.
+abbrev pub NearGap : FlatOutline → Vec3 Float → FlushTarget → Option Float → Type 0
+NearGap o by t None = Unit {0}
+NearGap o by t (Some d) =
+    let n = t.plane.z.field-0 in
+    (M : ℚ) (p : Point3 Float) → M ≤ most → Fine n → anchor o ≡ Some p
+    → Sized M p → Sized M (point_of by) → Sized M t.plane.origin
+    → abs (val d - (height n t.plane.origin p + exact_dot n by)) ≤ 3 // (2 ^ 48) * M + 1 // (2 ^ 990)
+
+-- ---- The test of a point and a normal
+
+-- The exact cosine is above the limit and the exact height is not above its limit, within the two errors. For `false` one of
+-- the two is not so.
+abbrev pub Looks : Vec3 Float → Vec3 Float → ℚ → Float → Float → ℚ → Bool → Type 0
+Looks n z h least_cos highest e true = (val least_cos - cosine_error < exact_dot n z) × (abs h ≤ val highest + e)
+Looks n z h least_cos highest e false = (exact_dot n z ≤ val least_cos + cosine_error) ⊎ (val highest - e < abs h)
+
+abbrev pub NearLooks : Frame → Point3 Float → UnitVec3 → Float → Float → Bool → Type 0
+NearLooks f p n least_cos highest result =
+    (M : ℚ) → M ≤ most → Fine n.field-0 → Fine f.z.field-0 → Sized M p → Sized M f.origin → IsFinite least_cos → IsFinite highest
+    → Looks n.field-0 f.z.field-0 (height f.z.field-0 f.origin p) least_cos highest (height_error M) result
+
+-- ---- The motion
+
+-- The exact cross product of `a` and `b`, one component each.
+abbrev pub cross_x : Vec3 Float → Vec3 Float → ℚ
+cross_x a b = val a.y * val b.z - val a.z * val b.y
+
+abbrev pub cross_y : Vec3 Float → Vec3 Float → ℚ
+cross_y a b = val a.z * val b.x - val a.x * val b.z
+
+abbrev pub cross_z : Vec3 Float → Vec3 Float → ℚ
+cross_z a b = val a.x * val b.y - val a.y * val b.x
+
+-- The vector `u` times `L` is the exact cross product of `a` and `b`, and `L` is its length. As `L` is at least 2^-15, `u` is
+-- within 2^-34 of the exact unit vector.
+abbrev pub IsAxis : Vec3 Float → ℚ → Vec3 Float → Vec3 Float → Type 0
+IsAxis u L a b =
+    (1 // (2 ^ 15) ≤ L)
+    × (abs (L * L - (cross_x a b * cross_x a b + cross_y a b * cross_y a b + cross_z a b * cross_z a b)) ≤ 1 // (2 ^ 48))
+    × (abs (val u.x * L - cross_x a b) ≤ 1 // (2 ^ 49)) × (abs (val u.y * L - cross_y a b) ≤ 1 // (2 ^ 49))
+    × (abs (val u.z * L - cross_z a b) ≤ 1 // (2 ^ 49))
+
+-- An offset is the exact height of the target over the face, and the exact cosine of the two normals is within 1e-9 of 1 or
+-- -1. For a turn the exact cosine is not that near, the side of the target is the one that the face looks to, and the move is
+-- along the normal of the target, by the exact height of the target. All numbers are within the rounding errors. The clause
+-- `IsAtan2` of `Onto` ties the angle to the same length and to the computed cosine.
+abbrev pub NearMotion : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+NearMotion at n t None = ⊥
+NearMotion at n t (Some (FaceOntoPlane.Offset d)) =
+    (𝟙 - 1 // (10 ^ 9) - 1 // (2 ^ 49) ≤ abs (exact_dot n.field-0 t.z.field-0))
+    × ((M : ℚ) → M ≤ most → Sized M at → Sized M t.origin
+      → abs (val d - height n.field-0 at t.origin) ≤ height_error M)
+NearMotion at n t (Some (FaceOntoPlane.Turn _ axis _ translate)) =
+    let to = facing_side n.field-0 t.z.field-0 in
+    (abs (exact_dot n.field-0 t.z.field-0) ≤ 𝟙 - 1 // (10 ^ 9) + 1 // (2 ^ 49)) × (neg (1 // (2 ^ 50)) ≤ exact_dot n.field-0 to)
+    × (abs (val (dot n.field-0 to) - exact_dot n.field-0 to) ≤ 1 // (2 ^ 50))
+    × IsAxis axis.field-0 (val (scaled_length (cross n.field-0 to))) n.field-0 to
+    × ((M : ℚ) → M ≤ most → Sized M at → Sized M t.origin
+      → (abs (val translate.x - val to.x * height to at t.origin) ≤ nat 2 * height_error M)
+        × (abs (val translate.y - val to.y * height to at t.origin) ≤ nat 2 * height_error M)
+        × (abs (val translate.z - val to.z * height to at t.origin) ≤ nat 2 * height_error M))
+
+abbrev pub MovesNear : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+MovesNear at n t result = FiniteP at → Fine n.field-0 → Fine t.z.field-0 → NearMotion at n t result
