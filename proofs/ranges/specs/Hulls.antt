@@ -1,0 +1,323 @@
+-- The interval of a hull holds each number that was added, and it is the smallest one.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.ranges.specs.Contracts use Holds, Valid
+from Rattle.ranges.specs.Formulas use checked, grown, grown_over, hull_of, is_some
+from Rattle.ranges.specs.Order use
+    finite_number, greatest_left, greatest_right, le_trans, least_left, least_right
+from Rattle.ranges.types use Extent1d, Hull1d
+from RattleFloats.Ieee use Float, fin, finite, inf, le, nan
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A set of numbers: those that were added to a hull.
+abbrev pub Added : Type 1
+Added = Float → Type 0
+
+abbrev pub Nothing : Added
+Nothing _ = ⊥
+
+abbrev pub With : Added → Float → Added
+With P v w = P w ⊎ (w ≡ v)
+
+abbrev pub Either : Added → Added → Added
+Either P Q w = P w ⊎ Q w
+
+abbrev pub Among : Float → List Float → Type 0
+Among _ [] = ⊥
+Among v (x ∷ xs) = (v ≡ x) ⊎ Among v xs
+
+-- The ends pass over a NaN, are around each other number of `P`, and are numbers of `P` or still the infinities of the empty hull.
+pub record Spans (h : Hull1d) (P : Added) : Type 0 where
+  pub low_number : NotNan h.min
+  pub high_number : NotNan h.max
+  pub low : (v : Float) → P v → NotNan v → T (le h.min v)
+  pub high : (v : Float) → P v → NotNan v → T (le v h.max)
+  pub low_from : (h.min ≡ inf false) ⊎ P h.min
+  pub high_from : (h.max ≡ inf true) ⊎ P h.max
+
+abbrev pub empty : Hull1d
+empty = record { min = lit 9218868437227405312; max = neg (lit 9218868437227405312) }
+
+pub spans_empty : Spans empty Nothing
+spans_empty = record {
+  low_number = tt;
+  high_number = tt;
+  low = λ _ never _. absurd never;
+  high = λ _ never _. absurd never;
+  low_from = inl refl;
+  high_from = inl refl;
+}
+
+-- ---- One step
+
+chosen : (t : Bool) (x y : Float) → (cond t x y ≡ x) ⊎ (cond t x y ≡ y)
+chosen true _ _ = inl refl
+chosen false _ _ = inr refl
+
+least_number : (x y : Float) → NotNan x → NotNan (least x y)
+least_number x y p = grind_qf only p
+
+greatest_number : (x y : Float) → NotNan x → NotNan (greatest x y)
+greatest_number x y p = grind_qf only p
+
+-- The least of two numbers is not above the first, also when the second is a NaN.
+least_first : (x y : Float) → NotNan x → T (le (least x y) x)
+least_first x (nan s q p) X = grind_qf only (X, Rattle.ranges.specs.Order.le_same x X)
+least_first x (inf s) X = least_left x (inf s) X tt
+least_first x (fin s m e) X = least_left x (fin s m e) X tt
+
+greatest_first : (x y : Float) → NotNan x → T (le x (greatest x y))
+greatest_first x (nan s q p) X = grind_qf only (X, Rattle.ranges.specs.Order.le_same x X)
+greatest_first x (inf s) X = greatest_left x (inf s) X tt
+greatest_first x (fin s m e) X = greatest_left x (fin s m e) X tt
+
+mod _ (h k : Hull1d) (P Q : Added) (H : Spans h P) (K : Spans k Q) where
+  -- The union of two hulls spans what each of them spans.
+  pub spans_union : Spans (hull_of h k) (Either P Q)
+  spans_union = record {
+    low_number = least_number h.min k.min H.low_number;
+    high_number = greatest_number h.max k.max H.high_number;
+    low = λ v from V. below v V from;
+    high = λ v from V. above v V from;
+    low_from = low_end (chosen _ h.min k.min);
+    high_from = high_end (chosen _ h.max k.max);
+  }
+    where
+      below : (v : Float) → NotNan v → P v ⊎ Q v → T (le (least h.min k.min) v)
+      below v V (inl p) = le_trans _ h.min v (least_left h.min k.min H.low_number K.low_number) (H.low v p V)
+      below v V (inr q) = le_trans _ k.min v (least_right h.min k.min H.low_number K.low_number) (K.low v q V)
+
+      above : (v : Float) → NotNan v → P v ⊎ Q v → T (le v (greatest h.max k.max))
+      above v V (inl p) = le_trans v h.max _ (H.high v p V) (greatest_left h.max k.max H.high_number K.high_number)
+      above v V (inr q) = le_trans v k.max _ (K.high v q V) (greatest_right h.max k.max H.high_number K.high_number)
+
+      from_either : (R S : Added) (x y r e : Float) → (x ≡ e) ⊎ R x → (y ≡ e) ⊎ S y → (r ≡ x) ⊎ (r ≡ y)
+          → (r ≡ e) ⊎ (R r ⊎ S r)
+      from_either R S x y r e (inl is) _ (inl same) = inl (same ∙ is)
+      from_either R S x y r e (inr p) _ (inl same) = inr (inl (subst⁻¹ R same p))
+      from_either R S x y r e _ (inl is) (inr same) = inl (same ∙ is)
+      from_either R S x y r e _ (inr q) (inr same) = inr (inr (subst⁻¹ S same q))
+
+      low_end : (least h.min k.min ≡ h.min) ⊎ (least h.min k.min ≡ k.min)
+          → (least h.min k.min ≡ inf false) ⊎ Either P Q (least h.min k.min)
+      low_end = from_either P Q h.min k.min (least h.min k.min) (inf false) H.low_from K.low_from
+
+      high_end : (greatest h.max k.max ≡ h.max) ⊎ (greatest h.max k.max ≡ k.max)
+          → (greatest h.max k.max ≡ inf true) ⊎ Either P Q (greatest h.max k.max)
+      high_end = from_either P Q h.max k.max (greatest h.max k.max) (inf true) H.high_from K.high_from
+
+least_past : (x y : Float) → (NotNan y → ⊥) → least x y ≡ x
+least_past x (nan _ _ _) _ = grind_qf
+least_past _ (inf _) never = absurd (never tt)
+least_past _ (fin _ _ _) never = absurd (never tt)
+
+greatest_past : (x y : Float) → (NotNan y → ⊥) → greatest x y ≡ x
+greatest_past x (nan _ _ _) _ = grind_qf
+greatest_past _ (inf _) never = absurd (never tt)
+greatest_past _ (fin _ _ _) never = absurd (never tt)
+
+is_number : (v : Float) → NotNan v ⊎ (NotNan v → ⊥)
+is_number (fin _ _ _) = inl tt
+is_number (inf _) = inl tt
+is_number (nan _ _ _) = inr (λ never. never)
+
+mod _ (h : Hull1d) (P : Added) (H : Spans h P) where
+  -- One number more. A NaN changes nothing.
+  pub spans_grown : (v : Float) → Spans (grown h v) (With P v)
+  spans_grown v = record {
+    low_number = least_number h.min v H.low_number;
+    high_number = greatest_number h.max v H.high_number;
+    low = λ w from W. below w W from;
+    high = λ w from W. above w W from;
+    low_from = low_end (chosen _ h.min v);
+    high_from = high_end (chosen _ h.max v);
+  }
+    where
+      below : (w : Float) → NotNan w → With P v w → T (le (least h.min v) w)
+      below w W (inl p) = le_trans _ h.min w (least_first h.min v H.low_number) (H.low w p W)
+      below w W (inr is) = subst⁻¹ (λ u. T (le (least h.min v) u)) is (least_right h.min v H.low_number (subst NotNan is W))
+
+      above : (w : Float) → NotNan w → With P v w → T (le w (greatest h.max v))
+      above w W (inl p) = le_trans w h.max _ (H.high w p W) (greatest_first h.max v H.high_number)
+      above w W (inr is) = subst⁻¹ (λ u. T (le u (greatest h.max v))) is (greatest_right h.max v H.high_number (subst NotNan is W))
+
+      from_one : (x r e : Float) → (x ≡ e) ⊎ P x → (r ≡ x) ⊎ (r ≡ v) → (r ≡ e) ⊎ With P v r
+      from_one x r e (inl is) (inl same) = inl (same ∙ is)
+      from_one x r e (inr p) (inl same) = inr (inl (subst⁻¹ P same p))
+      from_one x r e _ (inr same) = inr (inr same)
+
+      low_end : (least h.min v ≡ h.min) ⊎ (least h.min v ≡ v) → (least h.min v ≡ inf false) ⊎ With P v (least h.min v)
+      low_end = from_one h.min (least h.min v) (inf false) H.low_from
+
+      high_end : (greatest h.max v ≡ h.max) ⊎ (greatest h.max v ≡ v)
+          → (greatest h.max v ≡ inf true) ⊎ With P v (greatest h.max v)
+      high_end = from_one h.max (greatest h.max v) (inf true) H.high_from
+
+-- The two ends of an interval.
+abbrev pub Ends : Extent1d → Added
+Ends e w = (w ≡ e.min) ⊎ (w ≡ e.max)
+
+pub spans_interval : (e : Extent1d) → Valid e → Spans (record { min = e.min; max = e.max }) (Ends e)
+spans_interval e (low, high, order) = record {
+  low_number = finite_number e.min low;
+  high_number = finite_number e.max high;
+  low = λ w from _. below w from;
+  high = λ w from _. above w from;
+  low_from = inr (inl refl);
+  high_from = inr (inr refl);
+}
+  where
+    up : T (le e.min e.max)
+    up = subst⁻¹ T order tt
+
+    below : (w : Float) → Ends e w → T (le e.min w)
+    below w (inl is) = subst⁻¹ (λ u. T (le e.min u)) is (Rattle.ranges.specs.Order.le_same e.min (finite_number e.min low))
+    below w (inr is) = subst⁻¹ (λ u. T (le e.min u)) is up
+
+    above : (w : Float) → Ends e w → T (le w e.max)
+    above w (inl is) = subst⁻¹ (λ u. T (le u e.max)) is up
+    above w (inr is) = subst⁻¹ (λ u. T (le u e.max)) is (Rattle.ranges.specs.Order.le_same e.max (finite_number e.max high))
+
+-- `add_extent` adds the two ends.
+pub spans_extent : (h : Hull1d) (P : Added) → Spans h P → (e : Extent1d) → Valid e → Spans (grown_over h e) (Either P (Ends e))
+spans_extent h P H e E = spans_union h (record { min = e.min; max = e.max }) P (Ends e) H (spans_interval e E)
+
+-- A list of numbers.
+pub spans_list : (vs : List Float) (h : Hull1d) (P : Added) → Spans h P
+    → Spans (foldl grown h vs) (Either P (λ w. Among w vs))
+spans_list [] h P H = record {
+  low_number = H.low_number;
+  high_number = H.high_number;
+  low = λ w from W. H.low w (old w from) W;
+  high = λ w from W. H.high w (old w from) W;
+  low_from = kept h.min _ H.low_from;
+  high_from = kept h.max _ H.high_from;
+}
+  where
+    old : (w : Float) → P w ⊎ ⊥ → P w
+    old _ (inl p) = p
+    old _ (inr never) = absurd never
+
+    kept : (x e : Float) → (x ≡ e) ⊎ P x → (x ≡ e) ⊎ (P x ⊎ ⊥)
+    kept _ _ (inl is) = inl is
+    kept _ _ (inr p) = inr (inl p)
+spans_list (v ∷ vs) h P H = moved (spans_list vs (grown h v) (With P v) (spans_grown h P H v))
+  where
+    all : Added
+    all w = P w ⊎ Among w (v ∷ vs)
+
+    to : (w : Float) → With P v w ⊎ Among w vs → all w
+    to _ (inl (inl p)) = inl p
+    to _ (inl (inr is)) = inr (inl is)
+    to _ (inr a) = inr (inr a)
+
+    back : (w : Float) → all w → With P v w ⊎ Among w vs
+    back _ (inl p) = inl (inl p)
+    back _ (inr (inl is)) = inl (inr is)
+    back _ (inr (inr a)) = inr a
+
+    ended : (x e : Float) → (x ≡ e) ⊎ (With P v x ⊎ Among x vs) → (x ≡ e) ⊎ all x
+    ended _ _ (inl is) = inl is
+    ended x _ (inr p) = inr (to x p)
+
+    moved : Spans (foldl grown (grown h v) vs) (Either (With P v) (λ w. Among w vs)) → Spans (foldl grown h (v ∷ vs)) all
+    moved S = record {
+      low_number = S.low_number;
+      high_number = S.high_number;
+      low = λ w from W. S.low w (back w from) W;
+      high = λ w from W. S.high w (back w from) W;
+      low_from = ended _ _ S.low_from;
+      high_from = ended _ _ S.high_from;
+    }
+
+-- ---- The answer of `finish`
+
+-- An interval that `finish` gives for the numbers of `P`: it holds each of them that is not a NaN, and its ends are two of them.
+pub record Smallest (e : Extent1d) (P : Added) : Type 0 where
+  pub valid : Valid e
+  pub holds : (v : Float) → P v → NotNan v → Holds e v
+  pub low_in : P e.min
+  pub high_in : P e.max
+
+-- At least one finite number, and no infinity. A NaN does not count.
+abbrev pub HasBox : Added → Type 0
+HasBox P = ((v : Float) × P v × IsFinite v) × ((v : Float) → P v → NotNan v → IsFinite v)
+
+tests : (a b c : Bool) → a ≡ true → b ≡ true → c ≡ true → std.Bool.◌&&◌ (std.Bool.◌&&◌ a b) c ≡ true
+tests a b c p q r = grind_qf only (p, q, r)
+
+mod _ (h : Hull1d) (P : Added) (H : Spans h P) where
+  smallest_of : IsFinite h.min → IsFinite h.max → T (le h.min h.max) → Smallest (record { min = h.min; max = h.max }) P
+  smallest_of A B order = record {
+    valid = (A, B, is_true _ order);
+    holds = λ v p V. (is_true _ (H.low v p V), is_true _ (H.high v p V));
+    low_in = real h.min (inf false) A (λ never. never) H.low_from;
+    high_in = real h.max (inf true) B (λ never. never) H.high_from;
+  }
+    where
+      real : (x e : Float) → IsFinite x → (IsFinite e → ⊥) → (x ≡ e) ⊎ P x → P x
+      real x e X never (inl is) = absurd (never (subst IsFinite is X))
+      real _ _ _ _ (inr p) = p
+
+  -- What `Some` says.
+  pub finish_smallest : (e : Extent1d) → checked h.min h.max ≡ Some e → Smallest e P
+  finish_smallest e is = opened (finite h.min) (finite h.max) (le h.min h.max) refl refl refl is
+    where
+      none : None ≡ Some e → ⊥
+      none same = subst (λ o. T (std.Bool.not (is_some o))) same tt
+
+      opened : (a b c : Bool) → finite h.min ≡ a → finite h.max ≡ b → le h.min h.max ≡ c
+          → cond (std.Bool.◌&&◌ (std.Bool.◌&&◌ a b) c) (Some (record { min = h.min; max = h.max })) None ≡ Some e → Smallest e P
+      opened true true true a b c same =
+          subst (λ o. held o) same
+            (smallest_of (subst⁻¹ T a tt) (subst⁻¹ T b tt) (subst⁻¹ T c tt))
+        where
+          held : Option Extent1d → Type 0
+          held (Some r) = Smallest r P
+          held None = ⊥
+      opened true true false _ _ _ never = absurd (none never)
+      opened true false _ _ _ _ never = absurd (none never)
+      opened false _ _ _ _ _ never = absurd (none never)
+
+  -- When the answer is `Some`.
+  pub finish_some : HasBox P → is_some (checked h.min h.max) ≡ true
+  finish_some ((v, p, V), all) =
+      let low = H.low v p (finite_number v V) in
+      let high = H.high v p (finite_number v V) in
+      let A = low_finite h.min v V low H.low_from (λ q. all h.min q H.low_number) in
+      let B = high_finite h.max v V high H.high_from (λ q. all h.max q H.high_number) in
+      let order = le_trans h.min v h.max low high in
+      grind_qf only (A, B, order)
+    where
+      low_finite : (x v : Float) → IsFinite v → T (le x v) → (x ≡ inf false) ⊎ P x → (P x → IsFinite x) → IsFinite x
+      low_finite x v V below (inl is) _ = absurd (grind_qf only (V, subst (λ u. T (le u v)) is below))
+      low_finite _ _ _ _ (inr q) give = give q
+
+      high_finite : (x v : Float) → IsFinite v → T (le v x) → (x ≡ inf true) ⊎ P x → (P x → IsFinite x) → IsFinite x
+      high_finite x v V above (inl is) _ = absurd (grind_qf only (V, subst (λ u. T (le v u)) is above))
+      high_finite _ _ _ _ (inr q) give = give q
+
+-- The ends of an interval that holds a number bound that number.
+between : (e : Extent1d) (v : Float) → Valid e → Holds e v → IsFinite v
+between e v (a, b, _) (p, q) = grind_qf only (a, b, p, q)
+
+pub smallest_box : (e : Extent1d) (P : Added) → Smallest e P → HasBox P
+smallest_box e P S =
+    ((e.min, S.low_in, S.valid.0), λ v p V. between e v S.valid (S.holds v p V))
+
+-- An interval that holds each number of `P` holds the whole answer.
+pub smallest_least : (e : Extent1d) (P : Added) → Smallest e P → (b : Extent1d)
+    → ((v : Float) → P v → NotNan v → Holds b v) → (v : Float) → Holds e v → Holds b v
+smallest_least e P S b all v (p, q) =
+    let low = all e.min S.low_in (finite_number e.min S.valid.0) in
+    let high = all e.max S.high_in (finite_number e.max S.valid.1) in
+    ( is_true _ (le_trans b.min e.min v (subst⁻¹ T low.0 tt) (subst⁻¹ T p tt))
+    , is_true _ (le_trans v e.max b.max (subst⁻¹ T q tt) (subst⁻¹ T high.1 tt)) )
