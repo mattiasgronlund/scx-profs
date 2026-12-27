@@ -7,7 +7,7 @@ from Rattle.ode.specs.Contracts use
     Accepts, all_of, and_then, any_of, are_same, checked, good_bound, if_true, int, integrand_failed, invalid, scale_is_good, step_control_failed, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
 from Rattle.ode.types use Accepted, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl, StepEstimate
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
-from RattleFloats.Ieee use Float, binary64, finite, is_nan, le, lt, neg, of_bits
+from RattleFloats.Ieee use Float, binary64, eq, finite, is_nan, le, lt, neg, of_bits
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
 from native.Bool use leb
@@ -79,6 +79,22 @@ Turns post self size x1 x2 start zero x plan y debt f =
 Turns {E} {F} post self size x1 x2 start (suc n) x plan y debt f =
     (x0 : Float) × (plan0 : Float) × (y0 : List Float) × (debt0 : List Float) × (f0 : F) × Turns post self size x1 x2 start n x0 plan0 y0 debt0 f0
     × Continues self x1 x2 n x0 plan0 × Turn post self x1 x2 x0 plan0 y0 f0 debt0 x plan y debt f
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) where
+  -- Whether the last of the turns took the length that it tried first. If not, a longer trial step failed.
+  abbrev pub in_full : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start (suc n) x plan y debt f → Bool
+  in_full n x plan y debt f (_, _, _, _, _, _, _, last) = eq last.4.taken last.2
+
+  -- The number of turns that took the length that they tried first, and the number of the other turns.
+  abbrev pub full_steps : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f → ℕ
+  full_steps zero x plan y debt f _ = 0
+  full_steps (suc n) x plan y debt f all =
+      full_steps n all.0 all.1 all.2 all.3 all.4 all.5 + cond (in_full n x plan y debt f all) 1 0
+  abbrev pub reduced_steps : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f → ℕ
+  reduced_steps zero x plan y debt f _ = 0
+  reduced_steps (suc n) x plan y debt f all =
+      reduced_steps n all.0 all.1 all.2 all.3 all.4 all.5 + cond (in_full n x plan y debt f all) 0 1
 
 -- The size of a component of the result that the owed error is measured against.
 abbrev pub size_at : OdeIntegrator → (x1 x2 : Float) → ℕ → Float → Float
@@ -162,7 +178,8 @@ Ends {E} {F} post passes self x1 x2 x plan y f debt e =
               × (e ≡ step_control_failed solve-StepControlFailure.BelowMinimumStep))))
 
 -- A result is the zeros for a range or a first step without a length, or the end of `n` accepted steps. Then `x` is not
--- before `x2`, and `n` is from 1 to `max_steps`. An error is that of the checks, or `max_steps` turns do not reach `x2`,
+-- before `x2`, and `n` is from 1 to `max_steps`. `good` counts the steps with the length that they tried first, and
+-- `reduced` counts the others. An error is that of the checks, or `max_steps` turns do not reach `x2`,
 -- or a turn after fewer ends the run.
 abbrev pub Integrated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) (passes : E → Bool)
     → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) → Result OdeSolution (solve-SolveError E) → Type ℓ
@@ -177,9 +194,12 @@ Integrated {E} {F} post passes self size x1 x2 start (Err e) =
 Integrated {F} post passes self size x1 x2 start (Ok solution) =
     ((no_range self x1 x2 ≡ true)
       × (solution.values ≡ replicate size (int 0)) × (solution.counts.good + solution.counts.reduced ≡ 0))
-    ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (debt : List Float) × (last : F) × Turns post self size x1 x2 start n x plan solution.values debt last × (affordable self x1 x2 0 debt solution.values ≡ true)
+    ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (debt : List Float) × (last : F)
+      × (all : Turns post self size x1 x2 start n x plan solution.values debt last) × (affordable self x1 x2 0 debt solution.values ≡ true)
       × (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ true)
-      × (solution.counts.good + solution.counts.reduced ≡ n) × (1 ≤ n) × (n ≤ self.max_steps) × (self.max_steps ≤ 1000000))
+      × (solution.counts.good + solution.counts.reduced ≡ n) × (1 ≤ n) × (n ≤ self.max_steps) × (self.max_steps ≤ 1000000)
+      × (solution.counts.good ≡ full_steps post self size x1 x2 start n x plan solution.values debt last all)
+      × (solution.counts.reduced ≡ reduced_steps post self size x1 x2 start n x plan solution.values debt last all))
 
 -- The callback of a quadrature as a system of one component: it reads the place alone.
 abbrev pub Integrand {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
