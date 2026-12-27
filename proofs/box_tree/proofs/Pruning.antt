@@ -1,0 +1,427 @@
+-- The goals of `visit_pruned`.
+from RattleGenerated.Prelude use ThisTarget
+mod Pruning {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.box_tree.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Counting use option_cases
+from Rattle.box_tree.crate.proofs.Crossing use ItemSteps, child_fits, stops, takes
+from Rattle.box_tree.crate.proofs.Pairing {𝓁} use child_places, got_none, got_some, inner_node, splits_of
+from Rattle.box_tree.crate.proofs.Reaching use Reached, at_most_once, cost, cost_at, cost_none, costs, costs_less, costs_popped, costs_pushed, extends_two, first_place, inside_itself, no_place, place_at, place_none, place_of, reached_asks, reached_none, reached_offers, reached_refuses, reached_turns, sees_all, shares, waiting, waiting_none, waiting_popped, waiting_pushed
+from Rattle.box_tree.specs.Covering use Items, size, within
+from Rattle.box_tree.specs.Tree use IsNode, IsTree, Splits
+from Rattle.box_tree.specs.Order use Inside
+from Rattle.box_tree.specs.Pruned use Event, Walks, asked, asks, begins, offered, offers
+from Rattle.box_tree.types use BoxTree, Node
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst
+from Rattle.alloc.specs.Lists use Extends
+from Rattle.core.types use ops-flow-ControlFlow
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use ⊤, Bool, List, None, Option, Some, false, true
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, length, take
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The top of the stack
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) (tree : BoxTree B) (items : List B) (one : IsTree low high items tree)
+    (stack rest : List ℕ) (k : ℕ) (last : get_elem? stack (length stack - 1) ≡ Some k)
+    (is_rest : rest ≡ take (length stack - 1) stack) where
+  popped : (p : ℕ) → waiting tree.nodes stack p ≡ waiting tree.nodes rest p + place_of tree.nodes k p
+  popped p = waiting_popped tree.nodes stack k last p ∙ ap (λ s. waiting tree.nodes s p + place_of tree.nodes k p) (sym is_rest)
+
+  popped_cost : costs tree.nodes stack ≡ costs tree.nodes rest + cost tree.nodes k
+  popped_cost = costs_popped tree.nodes stack k last ∙ ap (λ s. costs tree.nodes s + cost tree.nodes k) (sym is_rest)
+
+  no_node : get_elem? tree.nodes k ≡ None → {X : ℕ → ℕ} {calls : List (Event B)}
+      → Reached low high tree (λ p. waiting tree.nodes stack p + X p) calls
+      → Reached low high tree (λ p. waiting tree.nodes rest p + X p) calls
+  no_node none = reached_turns low high tree (λ p. omega only (popped p, place_none tree.nodes k none p))
+
+  no_node_less : get_elem? tree.nodes k ≡ None → costs tree.nodes rest < costs tree.nodes stack
+  no_node_less none = omega only (popped_cost, cost_none tree.nodes k none)
+
+  mod _ (n : Node B) (at : HasAt tree.nodes k n) where
+    here : IsNode low high tree.nodes tree.boxes tree.placed k n
+    here = one.shape.node k n at
+
+    opens : {X : ℕ → ℕ} {calls : List (Event B)}
+        → Reached low high tree (λ p. waiting tree.nodes stack p + X p) calls
+        → Reached low high tree (λ p. within n.start n.end p + (waiting tree.nodes rest p + X p)) calls
+    opens = reached_turns low high tree (λ p. omega only (popped p, place_at tree.nodes k n at p))
+
+    node_less : costs tree.nodes rest < costs tree.nodes stack
+    node_less = omega only (popped_cost, cost_at tree.nodes k n at, here.some_place)
+
+    refused : {X : ℕ → ℕ} {calls : List (Event B)}
+        → Reached low high tree (λ p. waiting tree.nodes stack p + X p) calls
+        → Reached low high tree (λ p. waiting tree.nodes rest p + X p) (asked n.bounds false ∷ calls)
+    refused is = reached_refuses low high tree n.bounds n.start n.end here.in_placed here.union.0 (opens is)
+
+    mod _ (inner : n.left ≢ 0) (new : List ℕ)
+        (is_new : (new ≡ (rest ++ [ n.left ]) ++ [ n.left + 1 ]) ⊎ (new ≡ (rest ++ [ n.left + 1 ]) ++ [ n.left ])) where
+      s : Splits low high tree.nodes k n
+      s = splits_of one at inner
+
+      some_first : s.first.start < s.first.end
+      some_first = (one.shape.node n.left s.first s.at_first).some_place
+
+      some_second : s.second.start < s.second.end
+      some_second = (one.shape.node (n.left + 1) s.second s.at_second).some_place
+
+      all_new : (p : ℕ) → waiting tree.nodes new p
+          ≡ waiting tree.nodes rest p + place_of tree.nodes n.left p + place_of tree.nodes (n.left + 1) p
+      all_new p = elim is_new [
+        | inl is ↦ ap (λ l. waiting tree.nodes l p) is ∙ waiting_pushed tree.nodes rest n.left (n.left + 1) p
+        | inr is ↦ ap (λ l. waiting tree.nodes l p) is ∙ waiting_pushed tree.nodes rest (n.left + 1) n.left p ∙ omega
+      ]
+
+      new_costs : costs tree.nodes new ≡ costs tree.nodes rest + cost tree.nodes n.left + cost tree.nodes (n.left + 1)
+      new_costs = elim is_new [
+        | inl is ↦ ap (costs tree.nodes) is ∙ costs_pushed tree.nodes rest n.left (n.left + 1)
+        | inr is ↦ ap (costs tree.nodes) is ∙ costs_pushed tree.nodes rest (n.left + 1) n.left ∙ omega
+      ]
+
+      descends : {X : ℕ → ℕ} {calls : List (Event B)}
+          → Reached low high tree (λ p. waiting tree.nodes stack p + X p) calls
+          → Reached low high tree (λ p. waiting tree.nodes new p + X p) (asked n.bounds true ∷ calls)
+      descends is = reached_asks low high tree n.bounds true
+          (reached_turns low high tree
+            (λ p. omega only (popped p, place_at tree.nodes k n at p, all_new p, shares low high tree k n at s some_first some_second p)) is)
+
+      new_less : costs tree.nodes new < costs tree.nodes stack
+      new_less = omega only (popped_cost, cost_at tree.nodes k n at, new_costs, costs_less low high tree k n at s some_first some_second)
+
+-- ---- The calls
+
+mod _ {ℓ} {B S T K V : Type 0} (keep_post : K → MutValue S × RefValue B → ops-flow-ControlFlow T Bool → K → Type ℓ)
+    (visit_post : V → MutValue S × ℕ → ops-flow-ControlFlow T ⊤ → V → Type ℓ) where
+  asks_more : {keep : K} {visit : V} {state : S} {calls : List (Event B)} {k k' : K} {v : V} {s s' : S} {box : RefValue B} {answer truth : Bool}
+      {r : ops-flow-ControlFlow T Bool}
+      → r ≡ ops-flow-ControlFlow.Continue answer → answer ≡ truth → keep_post k (record { old = s; new = s' }, box) r k'
+      → Walks keep_post visit_post keep visit state calls k v s
+      → Walks keep_post visit_post keep visit state (asked box.now truth ∷ calls) k' v s'
+  asks_more {calls = calls} {k} {k'} {v} {s} {s'} {box} {answer} {truth} is same posted walks =
+      asks calls k k' v s s' box.now truth walks
+        (subst (λ r. keep_post k (record { old = s; new = s' }, box) r k') (is ∙ ap ops-flow-ControlFlow.Continue same) posted)
+
+  offers_more : {keep : K} {visit : V} {state : S} {calls : List (Event B)} {k : K} {v v' : V} {s s' : S} {i : ℕ} {t : ⊤}
+      {r : ops-flow-ControlFlow T ⊤}
+      → r ≡ ops-flow-ControlFlow.Continue t → visit_post v (record { old = s; new = s' }, i) r v'
+      → Walks keep_post visit_post keep visit state calls k v s
+      → Walks keep_post visit_post keep visit state (offered i ∷ calls) k v' s'
+  offers_more {calls = calls} {k} {v} {v'} {s} {s'} {i} is posted walks =
+      offers calls k v v' s s' i walks (subst (λ r. visit_post v (record { old = s; new = s' }, i) r v') is posted)
+
+  broke_keep : {k k' : K} {s s' new : S} {box : RefValue B} {stop : T} {r : ops-flow-ControlFlow T Bool}
+      → r ≡ ops-flow-ControlFlow.Break stop → new ≡ s' → keep_post k (record { old = s; new = s' }, box) r k'
+      → keep_post k (record { old = s; new = new }, box) (ops-flow-ControlFlow.Break stop) k'
+  broke_keep {k} {k'} {s} {box = box} {stop = stop} is same posted =
+      subst (λ n. keep_post k (record { old = s; new = n }, box) (ops-flow-ControlFlow.Break stop) k') (sym same)
+        (subst (λ r. keep_post k (record { old = s; new = _ }, box) r k') is posted)
+
+  broke_visit : {v v' : V} {s s' new : S} {i : ℕ} {stop : T} {r : ops-flow-ControlFlow T ⊤}
+      → r ≡ ops-flow-ControlFlow.Break stop → new ≡ s' → visit_post v (record { old = s; new = s' }, i) r v'
+      → visit_post v (record { old = s; new = new }, i) (ops-flow-ControlFlow.Break stop) v'
+  broke_visit {v} {v'} {s} {i = i} {stop = stop} is same posted =
+      subst (λ n. visit_post v (record { old = s; new = n }, i) (ops-flow-ControlFlow.Break stop) v') (sym same)
+        (subst (λ r. visit_post v (record { old = s; new = _ }, i) r v') is posted)
+
+-- ---- The loop over the stack
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-init : needs.impl-BoxTree-B-visit_pruned-loop-stack-init-goal
+impl-BoxTree-B-visit_pruned-loop-stack-init generics known =
+    let self = known.args.self.now in
+    let (ones, one) = known.requires.tree in
+    let low = generics.B-Bounds.low in
+    let high = generics.B-Bounds.high in
+    let behind : ℕ → ℕ = λ p. within self.placed (length self.order) p in
+    let whole : (p : ℕ) → p < length self.order → within 0 self.placed p + behind p ≡ 1 = λ p below. all_places self.placed (length self.order) p below in
+    let start : (p : ℕ) → waiting self.nodes (0 ∷ []) p ≡ within 0 self.placed p = λ p. elim one.shape.root [
+        | inl (no_nodes, no_places) ↦
+            let none = place_none self.nodes 0 (ap (λ l. get_elem? l 0) no_nodes) p in
+            omega only (none, no_place 0 self.placed p (omega only no_places))
+        | inr (r, at, starts, ends) ↦
+            let same : within r.start r.end p ≡ within 0 self.placed p = λ i. within (starts i) (ends i) p in
+            omega only (place_at self.nodes 0 r at p, same)
+      ] in
+    ([], begins,
+      subst (λ s. Reached low high self (λ p. waiting self.nodes s p + behind p) []) (sym known.vec!from_array-stack.ensures.value)
+        (reached_none low high self (λ p. waiting self.nodes (0 ∷ []) p + behind p) (λ p below. omega only (start p, whole p below))))
+  where
+    all_places : (m e p : ℕ) → p < e → within 0 m p + within m e p ≡ 1
+    all_places m e p below = grind only below
+
+mod _ (generics : _) (known : needs.impl-BoxTree-B-visit_pruned-at-loop-stack-preserved generics) where
+  gone : get_elem? known.args.self.now.nodes known.in-Some.field-0 ≡ None
+  gone = got_none _ _ known.deref.ensures.value known.get-n.ensures.value known.in-None-get.is
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-preserved : needs.impl-BoxTree-B-visit_pruned-loop-stack-preserved-goal
+impl-BoxTree-B-visit_pruned-loop-stack-preserved generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, is) = known.loop-stack.invariant in
+    (calls, walks, no_node generics.B-Bounds.low generics.B-Bounds.high known.args.self.now ones one known.loop-stack.stack known.borrow-pop.new
+      known.in-Some.field-0 (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest (gone generics known) is)
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-smaller : needs.impl-BoxTree-B-visit_pruned-loop-stack-smaller-goal
+impl-BoxTree-B-visit_pruned-loop-stack-smaller generics known =
+    let (ones, one) = known.requires.tree in
+    no_node_less generics.B-Bounds.low generics.B-Bounds.high known.args.self.now ones one known.loop-stack.stack known.borrow-pop.new
+      known.in-Some.field-0 (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest (gone generics known)
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-preserved-2 : needs.impl-BoxTree-B-visit_pruned-loop-stack-preserved-2-goal
+impl-BoxTree-B-visit_pruned-loop-stack-preserved-2 generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, is) = known.loop-stack.invariant in
+    let at = got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is in
+    ( asked known.in-Some-get.field-0.now.bounds false ∷ calls
+    , asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep.is known.if-not-keep.is known.keep.ensures.value walks
+    , refused generics.B-Bounds.low generics.B-Bounds.high known.args.self.now ones one known.loop-stack.stack known.borrow-pop.new
+        known.in-Some.field-0 (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest known.in-Some-get.field-0.now at is )
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-smaller-2 : needs.impl-BoxTree-B-visit_pruned-loop-stack-smaller-2-goal
+impl-BoxTree-B-visit_pruned-loop-stack-smaller-2 generics known =
+    let (ones, one) = known.requires.tree in
+    let at = got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is in
+    node_less generics.B-Bounds.low generics.B-Bounds.high known.args.self.now ones one known.loop-stack.stack known.borrow-pop.new
+      known.in-Some.field-0 (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest known.in-Some-get.field-0.now at
+
+pub impl-BoxTree-B-visit_pruned-children-requires : needs.impl-BoxTree-B-visit_pruned-children-requires-goal
+impl-BoxTree-B-visit_pruned-children-requires generics known =
+    let (ones, one) = known.requires.tree in
+    child_fits one (got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is)
+
+-- ---- The items of a leaf
+
+pub impl-BoxTree-B-visit_pruned-loop-i-init : needs.impl-BoxTree-B-visit_pruned-loop-i-init-goal
+impl-BoxTree-B-visit_pruned-loop-i-init generics known =
+    let self = known.args.self.now in
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, is) = known.loop-stack.invariant in
+    let n = known.in-Some-get.field-0.now in
+    let at = got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is in
+    let here = one.shape.node _ n at in
+    let below : n.start ≤ n.end = omega only here.some_place in
+    let fits : n.end ≤ length self.order = omega only (here.in_placed, one.in_order) in
+    ( asked n.bounds true ∷ calls
+    , asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep.is known.if-not-keep.is known.keep.ensures.value walks
+    , n.start, (known.items.ensures.left below fits, known.items.ensures.right below (omega only (fits, one.lengths)))
+    , reached_asks generics.B-Bounds.low generics.B-Bounds.high self n.bounds true
+        (opens generics.B-Bounds.low generics.B-Bounds.high self ones one known.loop-stack.stack known.borrow-pop.new
+          known.in-Some.field-0 (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest n at is) )
+
+pub impl-BoxTree-B-visit_pruned-loop-i-preserved : needs.impl-BoxTree-B-visit_pruned-loop-i-preserved-goal
+impl-BoxTree-B-visit_pruned-loop-i-preserved generics known =
+    let self = known.args.self.now in
+    let low = generics.B-Bounds.low in
+    let high = generics.B-Bounds.high in
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, items, is) = known.loop-i.invariant in
+    let n = known.in-Some-get.field-0.now in
+    let at = got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is in
+    let here = one.shape.node _ n at in
+    let step = subst (λ r. ItemSteps known.loop-i.i-iterator r known.borrow-next.new) known.in-Some-next.is known.next.ensures.value in
+    let (at_i, at_b, below, more) = takes self s n.end _ _ items _ step in
+    let b = known.in-Some-next.field-0.1.now in
+    let X : ℕ → ℕ = λ p. waiting self.nodes known.borrow-pop.new p + within self.placed (length self.order) p in
+    let cell : Reached low high self (λ p. within s (suc s) p + (within (suc s) n.end p + X p)) calls =
+      reached_turns low high self (λ p. omega only (first_place s n.end p below)) is in
+    let State = λ (calls : List (Event generics.B.Value)) (v : generics.V.Value) (t : generics.S.Value).
+      Walks generics.K-FnMut.post generics.V-FnMut.post known.args.keep known.args.visit known.args.state.old calls known.borrow-keep-else-children.new v t in
+    elim known.if-keep.branch [
+      | inl w ↦
+          ( offered known.in-Some-next.field-0.0 ∷ asked b true ∷ calls
+          , subst (λ v. State (offered known.in-Some-next.field-0.0 ∷ asked b true ∷ calls) v known.if-keep.state) (sym w.visit-is)
+              (subst (λ t. State (offered known.in-Some-next.field-0.0 ∷ asked b true ∷ calls) w.borrow-visit.new t) (sym w.state-is)
+                (offers_more generics.K-FnMut.post generics.V-FnMut.post w.in_ok-visit.is w.visit.ensures.value
+                  (asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep-2.is w.if-keep.is known.keep-else-children.ensures.value walks)))
+          , suc s, more
+          , reached_offers low high self one.shuffles.once s known.in-Some-next.field-0.0 at_i
+              (λ _ c at_c. (0, (let same : c ≡ b = grind only (at_c, at_b) in ap (λ c. Some (asked c true)) (sym same))))
+              (reached_asks low high self b true cell) )
+      | inr w ↦
+          ( asked b false ∷ calls
+          , subst (λ v. State (asked b false ∷ calls) v known.if-keep.state) (sym w.visit-is)
+              (subst (λ t. State (asked b false ∷ calls) known.loop-i.visit t) (sym w.state-is)
+                (asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep-2.is w.if-keep.is known.keep-else-children.ensures.value walks))
+          , suc s, more
+          , reached_refuses low high self b s (suc s) (omega only (below, here.in_placed))
+              (λ p c from_s to_s at_c.
+                let place : p ≡ s = omega only (from_s, to_s) in
+                let same : c ≡ b = (let at_c' = subst (λ q. HasAt self.boxes q c) place at_c in grind only (at_c', at_b)) in
+                subst (λ c. Inside low high c b) (sym same) (inside_itself low high b (one.clean s b at_b (omega only (below, here.in_placed)))))
+              cell )
+    ]
+
+-- ---- After a node
+
+mod _ (generics : _) (known : needs.impl-BoxTree-B-visit_pruned-at-loop-stack-preserved-3 generics) where
+  abbrev top : Node generics.B.Value
+  top = known.in-Some-get.field-0.now
+
+  top_at : HasAt known.args.self.now.nodes known.in-Some.field-0 top
+  top_at = got_some known.deref.ensures.value known.get-n.ensures.value known.in-Some-get.is
+
+  top_last : get_elem? known.loop-stack.stack (length known.loop-stack.stack - 1) ≡ Some known.in-Some.field-0
+  top_last = sym known.pop.ensures.last ∙ known.in-Some.is
+
+  abbrev Pushed : Type 0
+  Pushed = (known.after-match-children.stack ≡ (known.borrow-pop.new ++ [ top.left ]) ++ [ top.left + 1 ])
+      ⊎ (known.after-match-children.stack ≡ (known.borrow-pop.new ++ [ top.left + 1 ]) ++ [ top.left ])
+
+  -- The stack has the two children in one of the two orders, or it is what the leaf left.
+  mod _ (is_inner : known.children.result ≢ None) where
+    pushed_two : (top.left ≢ 0) × Pushed
+    pushed_two = elim known.after-match-children.branch [
+      | inl w ↦
+          let inner = inner_node known.children.ensures.leaf w.in-Some-children.is in
+          let places = child_places known.children.ensures.inner w.in-Some-children.is inner in
+          let first : w.in-Some-children.field-0.0 ≡ top.left = ap (λ x. x.0) places in
+          let second : w.in-Some-children.field-0.1 ≡ top.left + 1 = ap (λ x. x.1) places in
+          let (made, same, adds) = w.extend.ensures.value in
+          let two : (x y : ℕ) → w.if-reverse.value ≡ x ∷ y ∷ [] → w.borrow-extend.new ≡ (known.borrow-pop.new ++ [ x ]) ++ [ y ] =
+            λ x y is. extends_two x y known.borrow-pop.new w.borrow-extend.new
+              (subst (λ l. Extends (Lifted YieldsFirst) (λ x. x) l known.borrow-pop.new w.borrow-extend.new) (same ∙ is) adds) in
+          (inner, elim w.if-reverse.branch [
+            | inl v ↦ inl (w.stack-is ∙ two _ _ v.value-is ∙ (λ i. (known.borrow-pop.new ++ [ first i ]) ++ [ second i ]))
+            | inr v ↦ inr (w.stack-is ∙ two _ _ v.value-is ∙ (λ i. (known.borrow-pop.new ++ [ second i ]) ++ [ first i ]))
+          ])
+      | inr w ↦ absurd (is_inner w.in-None-children.is)
+    ]
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-preserved-3 : needs.impl-BoxTree-B-visit_pruned-loop-stack-preserved-3-goal
+impl-BoxTree-B-visit_pruned-loop-stack-preserved-3 generics known =
+    let self = known.args.self.now in
+    let low = generics.B-Bounds.low in
+    let high = generics.B-Bounds.high in
+    let (ones, one) = known.requires.tree in
+    let n = top generics known in
+    let at = top_at generics known in
+    let here = one.shape.node _ n at in
+    let State = λ (calls : List (Event generics.B.Value)) (k : generics.K.Value) (v : generics.V.Value) (t : generics.S.Value).
+      Walks generics.K-FnMut.post generics.V-FnMut.post known.args.keep known.args.visit known.args.state.old calls k v t in
+    elim known.after-match-children.branch [
+      | inl w ↦
+          let (calls, walks, is) = known.loop-stack.invariant in
+          let now_walks = asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep.is known.if-not-keep.is known.keep.ensures.value walks in
+          ( asked n.bounds true ∷ calls
+          , subst (λ k. State (asked n.bounds true ∷ calls) k known.after-match-children.visit known.after-match-children.state) (sym w.keep-is)
+              (subst (λ v. State (asked n.bounds true ∷ calls) known.borrow-keep.new v known.after-match-children.state) (sym w.visit-is)
+                (subst (λ t. State (asked n.bounds true ∷ calls) known.borrow-keep.new known.loop-stack.visit t) (sym w.state-is) now_walks))
+          , (let (inner, new) = pushed_two generics known (λ none. absurd (let some = w.in-Some-children.is in grind only (none, some))) in
+              descends low high self ones one known.loop-stack.stack known.borrow-pop.new known.in-Some.field-0 (top_last generics known)
+                known.pop.ensures.rest n at inner known.after-match-children.stack new is) )
+      | inr w ↦
+          let (calls, walks, s, rest, is) = w.loop-i.invariant in
+          let step = subst (λ r. ItemSteps w.loop-i.i-iterator r w.borrow-next.new) w.in-None-next.is w.next.ensures.value in
+          let ended = stops self s n.end _ _ rest step (omega only (here.in_placed, one.in_order)) one.lengths in
+          ( calls
+          , subst (λ k. State calls k known.after-match-children.visit known.after-match-children.state) (sym w.keep-is)
+              (subst (λ v. State calls w.loop-i.keep v known.after-match-children.state) (sym w.visit-is)
+                (subst (λ t. State calls w.loop-i.keep w.loop-i.visit t) (sym w.state-is) walks))
+          , subst (λ l. Reached low high self (λ p. waiting self.nodes l p + within self.placed (length self.order) p) calls) (sym w.stack-is)
+              (reached_turns low high self (λ p. omega only (no_place s n.end p ended)) is) )
+    ]
+
+pub impl-BoxTree-B-visit_pruned-loop-stack-smaller-3 : needs.impl-BoxTree-B-visit_pruned-loop-stack-smaller-3-goal
+impl-BoxTree-B-visit_pruned-loop-stack-smaller-3 generics known =
+    let self = known.args.self.now in
+    let (ones, one) = known.requires.tree in
+    elim known.after-match-children.branch [
+      | inl w ↦
+          let (inner, new) = pushed_two generics known (λ none. absurd (let some = w.in-Some-children.is in grind only (none, some))) in
+          new_less generics.B-Bounds.low generics.B-Bounds.high self ones one known.loop-stack.stack known.borrow-pop.new known.in-Some.field-0
+            (top_last generics known) known.pop.ensures.rest (top generics known) (top_at generics known) inner known.after-match-children.stack new
+      | inr w ↦ subst (λ l. costs self.nodes l < costs self.nodes known.loop-stack.stack) (sym w.stack-is)
+          (node_less generics.B-Bounds.low generics.B-Bounds.high self ones one known.loop-stack.stack known.borrow-pop.new known.in-Some.field-0
+            (top_last generics known) known.pop.ensures.rest (top generics known) (top_at generics known))
+    ]
+
+-- ---- The items behind the tree
+
+pub impl-BoxTree-B-visit_pruned-loop-i-2-init : needs.impl-BoxTree-B-visit_pruned-loop-i-2-init-goal
+impl-BoxTree-B-visit_pruned-loop-i-2-init generics known =
+    let self = known.args.self.now in
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, is) = known.loop-stack.invariant in
+    let empty = known.pop.ensures.some known.in-None.is in
+    ( calls, walks, self.placed, omega
+    , (known.unplaced.ensures.left one.in_order, known.unplaced.ensures.right one.in_order (sym one.lengths))
+    , reached_turns generics.B-Bounds.low generics.B-Bounds.high self (λ p. omega only (waiting_none self.nodes known.loop-stack.stack empty p)) is )
+
+pub impl-BoxTree-B-visit_pruned-loop-i-2-preserved : needs.impl-BoxTree-B-visit_pruned-loop-i-2-preserved-goal
+impl-BoxTree-B-visit_pruned-loop-i-2-preserved generics known =
+    let self = known.args.self.now in
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, behind, items, is) = known.loop-i-2.invariant in
+    let step = subst (λ r. ItemSteps known.loop-i-2.i-iterator r known.borrow-next-2.new) known.in-Some-next-2.is known.next-2.ensures.value in
+    let (at_i, at_b, below, more) = takes self s (length self.order) _ _ items _ step in
+    ( offered known.in-Some-next-2.field-0.0 ∷ calls
+    , offers_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-visit-2.is known.visit-2.ensures.value walks
+    , suc s, omega only behind, more
+    , reached_offers generics.B-Bounds.low generics.B-Bounds.high self one.shuffles.once s known.in-Some-next-2.field-0.0 at_i
+        (λ before _ _. absurd (omega only (before, behind)))
+        (reached_turns generics.B-Bounds.low generics.B-Bounds.high self (λ p. first_place s (length self.order) p below) is) )
+
+-- ---- The end
+
+pub impl-BoxTree-B-visit_pruned-returns : needs.impl-BoxTree-B-visit_pruned-returns-goal
+impl-BoxTree-B-visit_pruned-returns generics known =
+    let self = known.args.self.now in
+    let low = generics.B-Bounds.low in
+    let high = generics.B-Bounds.high in
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, behind, items, is) = known.loop-i-2.invariant in
+    let step = subst (λ r. ItemSteps known.loop-i-2.i-iterator r known.borrow-next-2.new) known.in-None-next-2.is known.next-2.ensures.value in
+    let ended = stops self s (length self.order) _ _ items step omega one.lengths in
+    ( calls, known.loop-stack.keep, known.loop-i-2.visit
+    , subst (λ t. Walks generics.K-FnMut.post generics.V-FnMut.post known.args.keep known.args.visit known.args.state.old calls known.loop-stack.keep known.loop-i-2.visit t)
+        (sym known.end-state) walks
+    , record { lower = (at_most_once low high self one.lengths is, sees_all low high self (λ p. no_place s (length self.order) p ended) is) } )
+
+pub impl-BoxTree-B-visit_pruned-returns-in_err-keep : needs.impl-BoxTree-B-visit_pruned-returns-in_err-keep-goal
+impl-BoxTree-B-visit_pruned-returns-in_err-keep generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, is) = known.loop-stack.invariant in
+    ( calls, known.loop-stack.keep, known.loop-stack.visit, known.loop-stack.state, known.borrow-keep.new, known.loop-stack.visit, walks
+    , inl (known.in-Some-get.field-0.now.bounds
+        , broke_keep generics.K-FnMut.post generics.V-FnMut.post known.in_err-keep.is known.end-state known.keep.ensures.value
+        , record { lower = refl })
+    , record { lower = at_most_once generics.B-Bounds.low generics.B-Bounds.high known.args.self.now one.lengths is } )
+
+pub impl-BoxTree-B-visit_pruned-returns-in_err-keep-2 : needs.impl-BoxTree-B-visit_pruned-returns-in_err-keep-2-goal
+impl-BoxTree-B-visit_pruned-returns-in_err-keep-2 generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, items, is) = known.loop-i.invariant in
+    ( calls, known.loop-i.keep, known.loop-i.visit, known.loop-i.state, known.borrow-keep-else-children.new, known.loop-i.visit, walks
+    , inl (known.in-Some-next.field-0.1.now
+        , broke_keep generics.K-FnMut.post generics.V-FnMut.post known.in_err-keep-2.is known.end-state known.keep-else-children.ensures.value
+        , record { lower = refl })
+    , record { lower = at_most_once generics.B-Bounds.low generics.B-Bounds.high known.args.self.now one.lengths is } )
+
+pub impl-BoxTree-B-visit_pruned-returns-in_err-visit : needs.impl-BoxTree-B-visit_pruned-returns-in_err-visit-goal
+impl-BoxTree-B-visit_pruned-returns-in_err-visit generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, items, is) = known.loop-i.invariant in
+    let b = known.in-Some-next.field-0.1.now in
+    ( asked b true ∷ calls, known.borrow-keep-else-children.new, known.loop-i.visit, known.borrow-keep-else-children-2.new
+    , known.borrow-keep-else-children.new, known.borrow-visit.new
+    , asks_more generics.K-FnMut.post generics.V-FnMut.post known.in_ok-keep-2.is known.if-keep.is known.keep-else-children.ensures.value walks
+    , inr (known.in-Some-next.field-0.0
+        , broke_visit generics.K-FnMut.post generics.V-FnMut.post known.in_err-visit.is known.end-state known.visit.ensures.value
+        , record { lower = refl })
+    , record { lower = at_most_once generics.B-Bounds.low generics.B-Bounds.high known.args.self.now one.lengths
+        (reached_asks generics.B-Bounds.low generics.B-Bounds.high known.args.self.now b true is) } )
+
+pub impl-BoxTree-B-visit_pruned-returns-in_err-visit-2 : needs.impl-BoxTree-B-visit_pruned-returns-in_err-visit-2-goal
+impl-BoxTree-B-visit_pruned-returns-in_err-visit-2 generics known =
+    let (ones, one) = known.requires.tree in
+    let (calls, walks, s, behind, items, is) = known.loop-i-2.invariant in
+    ( calls, known.loop-stack.keep, known.loop-i-2.visit, known.loop-i-2.state, known.loop-stack.keep, known.borrow-visit-2.new, walks
+    , inr (known.in-Some-next-2.field-0.0
+        , broke_visit generics.K-FnMut.post generics.V-FnMut.post known.in_err-visit-2.is known.end-state known.visit-2.ensures.value
+        , record { lower = refl })
+    , record { lower = at_most_once generics.B-Bounds.low generics.B-Bounds.high known.args.self.now one.lengths is } )

@@ -1,0 +1,777 @@
+-- The steps of the join of a tree with itself, for the count that it keeps. No goal of the crate is cited here.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Counting use all_found, bool_cases, finds, goes_on, option_cases
+from Rattle.box_tree.crate.proofs.Crossing use ItemSteps, stops, takes
+from Rattle.box_tree.crate.proofs.Regions use first_row, popped_weight, some_product, some_weight, split_square, weight_at
+from Rattle.box_tree.specs.Covering use AllAside, IsAsideEntry, Items, RowBehind, SelfLeft, behind_from, box, cross, entry_weight, self_entries, self_entry, self_name, size, weight
+from Rattle.box_tree.specs.Tree use IsNode, IsTree, Splits
+from Rattle.box_tree.specs.Order use Parts
+from Rattle.box_tree.specs.Pairs use Asked, Asks, AsksSoFar, IsEarlier, IsPairs, MeetsAbove, Pushes, again, couple, never
+from Rattle.box_tree.types use BoxTree, Node
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, with_last
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Chaining, Chains, Fuses, IfPresent, Steps, Zipping
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use ⊤, Bool, Err, List, None, Ok, Option, Result, Some, cond, false, true
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, take
+from std.List use Permᴰ, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The list after `push_self_pair`.
+abbrev pub with_pair : List (ℕ × ℕ) → Option (ℕ × ℕ) → List (ℕ × ℕ)
+with_pair out None = out
+with_pair out (Some x) = out ++ [ x ]
+
+-- ---- Crosses of places
+
+pub cross_rows : (s e c d p q : ℕ) → s < e → cross s e c d p q ≡ cross s (suc s) c d p q + cross (suc s) e c d p q
+cross_rows s e c d p q some = grind
+
+pub cross_split : (a m b c d p q : ℕ) → a ≤ m → m ≤ b → cross a b c d p q ≡ cross a m c d p q + cross m b c d p q
+cross_split a m b c d p q low high = grind
+
+pub cross_split_right : (a b c m d p q : ℕ) → c ≤ m → m ≤ d → cross a b c d p q ≡ cross a b c m p q + cross a b m d p q
+cross_split_right a b c m d p q low high = grind
+
+pub cross_none : (a b c d p q : ℕ) → b ≤ a → cross a b c d p q ≡ 0
+cross_none a b c d p q none = grind
+
+pub cross_none_right : (a b c d p q : ℕ) → d ≤ c → cross a b c d p q ≡ 0
+cross_none_right a b c d p q none = grind
+
+pub square_none : (a b p q : ℕ) → b ≤ a → box a b a b p q ≡ 0
+square_none a b p q none = grind
+
+pub cross_turns : (a b c d p q : ℕ) → cross a b c d p q ≡ cross c d a b p q
+cross_turns a b c d p q = omega
+
+-- The cell of two different places, in the order `p < q`.
+pub one_cross : (s t p q : ℕ) → p < q
+    → (((p ≡ s) × (q ≡ t)) ⊎ ((p ≡ t) × (q ≡ s))) ⊎ (cross s (suc s) t (suc t) p q ≡ 0)
+one_cross s t p q below =
+    let ways : (((p ≡ s) × (q ≡ t)) ⊎ ((p ≡ t) × (q ≡ s))) ⊎ (((p ≢ s) ⊎ (q ≢ t)) × ((p ≢ t) ⊎ (q ≢ s))) = omega in
+    elim ways [
+      | inl here ↦ inl here
+      | inr away ↦ inr (grind only away)
+    ]
+
+pub cell_low : (s t : ℕ) → s < t → cross s (suc s) t (suc t) s t ≡ 1
+cell_low s t below = grind
+
+pub cell_high : (s t : ℕ) → t < s → cross s (suc s) t (suc t) t s ≡ 1
+cell_high s t below = grind
+
+pub covered_cross : (a b c d p q : ℕ) → cross a b c d p q ≢ 0
+    → ((a ≤ p) × (p < b) × (c ≤ q) × (q < d)) ⊎ ((c ≤ p) × (p < d) × (a ≤ q) × (q < b))
+covered_cross a b c d p q some =
+    let ways : (((a ≤ p) × (p < b) × (c ≤ q) × (q < d)) ⊎ ((c ≤ p) × (p < d) × (a ≤ q) × (q < b)))
+        ⊎ (((p < a) ⊎ (b ≤ p) ⊎ (q < c) ⊎ (d ≤ q)) × ((p < c) ⊎ (d ≤ p) ⊎ (q < a) ⊎ (b ≤ q))) = omega in
+    elim ways [
+      | inl here ↦ here
+      | inr away ↦ absurd (some (grind only away))
+    ]
+
+-- ---- The stack
+
+mod _ {B : Type 0} (nodes : List (Node B)) where
+  self_append : (list : List (ℕ × ℕ)) (x : ℕ × ℕ) (p q : ℕ)
+      → self_entries nodes (list ++ [ x ]) p q ≡ self_entries nodes list p q + self_entry nodes x p q
+  self_append [] x p q = omega
+  self_append (y ∷ list) x p q = omega only (self_append list x p q)
+
+  weight_append : (list : List (ℕ × ℕ)) (x : ℕ × ℕ)
+      → weight nodes nodes (list ++ [ x ]) ≡ weight nodes nodes list + entry_weight nodes nodes x
+  weight_append [] x = omega
+  weight_append (y ∷ list) x = omega only (weight_append list x)
+
+  pub self_popped : (stack : List (ℕ × ℕ)) (x : ℕ × ℕ) → get_elem? stack (length stack - 1) ≡ Some x → (p q : ℕ)
+      → self_entries nodes stack p q ≡ self_entries nodes (take (length stack - 1) stack) p q + self_entry nodes x p q
+  self_popped stack x at p q =
+      ap (λ s. self_entries nodes s p q) (with_last stack (length stack - 1) omega at) ∙ self_append (take (length stack - 1) stack) x p q
+
+  pub no_entries : (stack : List (ℕ × ℕ)) → length stack ≡ 0 → (p q : ℕ) → self_entries nodes stack p q ≡ 0
+  no_entries [] _ p q = refl
+  no_entries (_ ∷ _) some p q = absurd (omega only some)
+
+  pub self_pushed_two : (list : List (ℕ × ℕ)) (x y : ℕ × ℕ) (p q : ℕ)
+      → self_entries nodes ((list ++ [ x ]) ++ [ y ]) p q
+        ≡ self_entries nodes list p q + self_entry nodes x p q + self_entry nodes y p q
+  self_pushed_two list x y p q = omega only (self_append (list ++ [ x ]) y p q, self_append list x p q)
+
+  pub self_pushed_three : (list : List (ℕ × ℕ)) (x y z : ℕ × ℕ) (p q : ℕ)
+      → self_entries nodes (((list ++ [ x ]) ++ [ y ]) ++ [ z ]) p q
+        ≡ self_entries nodes list p q + self_entry nodes x p q + self_entry nodes y p q + self_entry nodes z p q
+  self_pushed_three list x y z p q = omega only (self_append ((list ++ [ x ]) ++ [ y ]) z p q, self_pushed_two list x y p q)
+
+  pub pushed_three_weight : (list : List (ℕ × ℕ)) (x y z : ℕ × ℕ)
+      → weight nodes nodes (((list ++ [ x ]) ++ [ y ]) ++ [ z ])
+        ≡ weight nodes nodes list + entry_weight nodes nodes x + entry_weight nodes nodes y + entry_weight nodes nodes z
+  pushed_three_weight list x y z =
+      omega only (weight_append ((list ++ [ x ]) ++ [ y ]) z, weight_append (list ++ [ x ]) y, weight_append list x)
+
+  pub self_same : (k : ℕ) (n : Node B) → HasAt nodes k n → (p q : ℕ)
+      → self_entry nodes (k, k) p q ≡ box n.start n.end n.start n.end p q
+  self_same k n at p q = grind only at
+
+  pub self_two : (ka kb : ℕ) (na nb : Node B) → HasAt nodes ka na → HasAt nodes kb nb → ka ≢ kb → (p q : ℕ)
+      → self_entry nodes (ka, kb) p q ≡ cross na.start na.end nb.start nb.end p q
+  self_two ka kb na nb at_a at_b apart p q = grind only (at_a, at_b, apart)
+
+  pub self_none : (ka kb : ℕ) → (get_elem? nodes ka ≡ None) ⊎ (get_elem? nodes kb ≡ None) → (p q : ℕ)
+      → self_entry nodes (ka, kb) p q ≡ 0
+  self_none ka kb (inl none) p q = grind only none
+  self_none ka kb (inr none) p q = elim (option_cases (get_elem? nodes ka)) [
+    | inl neither ↦ grind only neither
+    | inr (_, some) ↦ grind only (some, none)
+  ]
+
+  -- ---- The entries of two nodes without a common place
+
+  pub aside_append : (list : List (ℕ × ℕ)) (x : ℕ × ℕ) → AllAside nodes list → IsAsideEntry nodes x → AllAside nodes (list ++ [ x ])
+  aside_append [] x all one = (one, tt)
+  aside_append (y ∷ list) x all one = (all.0, aside_append list x all.1 one)
+
+  aside_parts : (list : List (ℕ × ℕ)) (x : ℕ × ℕ) → AllAside nodes (list ++ [ x ]) → AllAside nodes list × IsAsideEntry nodes x
+  aside_parts [] x all = (tt, all.0)
+  aside_parts (y ∷ list) x all = let more = aside_parts list x all.1 in ((all.0, more.0), more.1)
+
+  pub aside_popped : (stack : List (ℕ × ℕ)) (x : ℕ × ℕ) → get_elem? stack (length stack - 1) ≡ Some x → AllAside nodes stack
+      → AllAside nodes (take (length stack - 1) stack) × IsAsideEntry nodes x
+  aside_popped stack x at all =
+      aside_parts _ x (subst (AllAside nodes) (with_last stack (length stack - 1) omega at) all)
+
+-- ---- The pair that two places stand for
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) where
+  -- Two different items give the same pair in either order.
+  pub couple_turns : (i j : ℕ) (a b : B) → i ≢ j → couple apart tol i a j b ≡ couple apart tol j b i a
+  couple_turns i j a b apart_too =
+      let ways : (i < j) ⊎ (j < i) = omega only apart_too in
+      elim ways [ inl below ↦ grind | inr above ↦ grind ]
+
+  -- The items of the pair, the lower one first.
+  pub couple_is : (i j : ℕ) (a b : B) (x : ℕ × ℕ) → couple apart tol i a j b ≡ Some x
+      → ((x ≡ (i, j)) × (i < j) × (apart a b tol ≡ false)) ⊎ ((x ≡ (j, i)) × (j ≤ i) × (apart b a tol ≡ false))
+  couple_is i j a b x is =
+      let ways : (i < j) ⊎ (j ≤ i) = omega in
+      elim ways [
+        | inl below ↦ elim (bool_cases (apart a b tol)) [
+            | inl away ↦ absurd (grind only (is, below, away))
+            | inr meets ↦ inl ((let same : Some (i, j) ≡ Some x = grind only (is, below, meets) in grind only same), below, meets)
+          ]
+        | inr above ↦ elim (bool_cases (apart b a tol)) [
+            | inl away ↦ absurd (grind only (is, above, away))
+            | inr meets ↦ inr ((let same : Some (j, i) ≡ Some x = grind only (is, above, meets) in grind only same), above, meets)
+          ]
+      ]
+
+  mod _ (order : List ℕ) (boxes : List B) where
+    pub self_named_at : (p q i j : ℕ) (a b : B) → p < q
+        → HasAt order p i → HasAt boxes p a → HasAt order q j → HasAt boxes q b
+        → self_name apart tol order boxes p q ≡ couple apart tol i a j b
+    self_named_at p q i j a b below at_i at_a at_j at_b = grind only (below, at_i, at_a, at_j, at_b)
+
+    pub record IsCoupled (p q : ℕ) (x : ℕ × ℕ) : Type 0 where
+      pub below : p < q
+      pub i : ℕ
+      pub j : ℕ
+      pub a : B
+      pub b : B
+      pub at_i : HasAt order p i
+      pub at_a : HasAt boxes p a
+      pub at_j : HasAt order q j
+      pub at_b : HasAt boxes q b
+      pub is : couple apart tol i a j b ≡ Some x
+
+    pub coupled_by : (p q : ℕ) (x : ℕ × ℕ) → self_name apart tol order boxes p q ≡ Some x → IsCoupled p q x
+    coupled_by p q x named =
+        let ways : (p < q) ⊎ (q ≤ p) = omega in
+        elim ways [
+          | inr above ↦ absurd (grind only (named, above))
+          | inl below ↦ elim (option_cases (get_elem? order p)) [
+              | inl none ↦ absurd (grind only (named, below, none))
+              | inr (i, at_i) ↦ elim (option_cases (get_elem? boxes p)) [
+                  | inl none ↦ absurd (grind only (named, below, at_i, none))
+                  | inr (a, at_a) ↦ elim (option_cases (get_elem? order q)) [
+                      | inl none ↦ absurd (grind only (named, below, at_i, at_a, none))
+                      | inr (j, at_j) ↦ elim (option_cases (get_elem? boxes q)) [
+                          | inl none ↦ absurd (grind only (named, below, at_i, at_a, at_j, none))
+                          | inr (b, at_b) ↦ record {
+                              below = below; i = i; j = j; a = a; b = b;
+                              at_i = at_i; at_a = at_a; at_j = at_j; at_b = at_b;
+                              is = sym (self_named_at p q i j a b below at_i at_a at_j at_b) ∙ named;
+                            }
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+-- ---- The count
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) (tree : BoxTree B) {out : List (ℕ × ℕ)} where
+  -- The same count in another form, for places in order.
+  pub turns_to : {left later : ℕ → ℕ → ℕ} → ((p q : ℕ) → p < q → left p q ≡ later p q)
+      → SelfLeft apart tol tree left out → SelfLeft apart tol tree later out
+  turns_to same = goes_on λ p q x named. same p q (coupled_by apart tol tree.order tree.boxes p q x named).below
+
+  mod _ (one : (p q i : ℕ) → HasAt tree.order p i → HasAt tree.order q i → p ≡ q) where
+    one_self : (p q k l : ℕ) (x : ℕ × ℕ)
+        → self_name apart tol tree.order tree.boxes p q ≡ Some x
+        → self_name apart tol tree.order tree.boxes k l ≡ Some x
+        → (p ≡ k) × (q ≡ l)
+    one_self p q k l x named also =
+        let n = coupled_by apart tol tree.order tree.boxes p q x named in
+        let m = coupled_by apart tol tree.order tree.boxes k l x also in
+        let same : (u v i j : ℕ) → i ≡ j → HasAt tree.order u i → HasAt tree.order v j → u ≡ v =
+          λ u v i j is at_u at_v. one u v j (subst (HasAt tree.order u) is at_u) at_v in
+        elim (couple_is apart tol n.i n.j n.a n.b x n.is) [
+          | inl (x_n, _, _) ↦ elim (couple_is apart tol m.i m.j m.a m.b x m.is) [
+              | inl (x_m, _, _) ↦
+                  let is = sym x_n ∙ x_m in
+                  ( same p k n.i m.i (ap (λ y. y.0) is) n.at_i m.at_i
+                  , same q l n.j m.j (ap (λ y. y.1) is) n.at_j m.at_j )
+              | inr (x_m, _, _) ↦
+                  let is = sym x_n ∙ x_m in
+                  let first = same p l n.i m.j (ap (λ y. y.0) is) n.at_i m.at_j in
+                  let second = same q k n.j m.i (ap (λ y. y.1) is) n.at_j m.at_i in
+                  absurd (omega only (first, second, n.below, m.below))
+            ]
+          | inr (x_n, _, _) ↦ elim (couple_is apart tol m.i m.j m.a m.b x m.is) [
+              | inl (x_m, _, _) ↦
+                  let is = sym x_n ∙ x_m in
+                  let first = same q k n.j m.i (ap (λ y. y.0) is) n.at_j m.at_i in
+                  let second = same p l n.i m.j (ap (λ y. y.1) is) n.at_i m.at_j in
+                  absurd (omega only (first, second, n.below, m.below))
+              | inr (x_m, _, _) ↦
+                  let is = sym x_n ∙ x_m in
+                  ( same p k n.i m.i (ap (λ y. y.1) is) n.at_i m.at_i
+                  , same q l n.j m.j (ap (λ y. y.0) is) n.at_j m.at_j )
+            ]
+        ]
+
+    -- A pair of places in order is tested: `x` is what it stands for.
+    tested_low : (s t : ℕ) (r : Option (ℕ × ℕ)) {left later : ℕ → ℕ → ℕ}
+        → self_name apart tol tree.order tree.boxes s t ≡ r
+        → left s t ≡ suc (later s t)
+        → ((p q : ℕ) → p < q → ((p ≡ s) × (q ≡ t)) ⊎ (left p q ≡ later p q))
+        → SelfLeft apart tol tree left out
+        → SelfLeft apart tol tree later (with_pair out r)
+    tested_low s t (Some x) named here others is =
+        finds one_self s t x named here
+          (λ p q y also. others p q (coupled_by apart tol tree.order tree.boxes p q y also).below) is
+    tested_low s t None none here others is = goes_on
+        (λ p q y also. elim (others p q (coupled_by apart tol tree.order tree.boxes p q y also).below) [
+          | inl (is_p, is_q) ↦
+              let at_st : self_name apart tol tree.order tree.boxes s t ≡ Some y =
+                subst (λ k. self_name apart tol tree.order tree.boxes k t ≡ Some y) is_p
+                  (subst (λ l. self_name apart tol tree.order tree.boxes p l ≡ Some y) is_q also) in
+              absurd (grind only (at_st, none))
+          | inr same ↦ same
+        ]) is
+
+    -- Two different places are tested, in either order.
+    pub self_tested : (s t i j : ℕ) (a b : B) {left later : ℕ → ℕ → ℕ}
+        → HasAt tree.order s i → HasAt tree.boxes s a → HasAt tree.order t j → HasAt tree.boxes t b
+        → s ≢ t
+        → ((p q : ℕ) → p < q → left p q ≡ cross s (suc s) t (suc t) p q + later p q)
+        → SelfLeft apart tol tree left out
+        → SelfLeft apart tol tree later (with_pair out (couple apart tol i a j b))
+    self_tested s t i j a b {left} {later} at_i at_a at_j at_b other_place split is =
+        let ways : (s < t) ⊎ (t < s) = omega only other_place in
+        elim ways [
+          | inl below ↦ tested_low s t _ (self_named_at apart tol tree.order tree.boxes s t i j a b below at_i at_a at_j at_b)
+              (omega only (split s t below, cell_low s t below))
+              (λ p q p_q. elim (one_cross s t p q p_q) [
+                | inl (inl here) ↦ inl here
+                | inl (inr (is_p, is_q)) ↦ absurd (omega only (is_p, is_q, p_q, below))
+                | inr away ↦ inr (omega only (split p q p_q, away))
+              ]) is
+          | inr above ↦
+              let other_item : i ≢ j = λ same.
+                absurd (other_place (one s t j (subst (HasAt tree.order s) same at_i) at_j)) in
+              tested_low t s _
+                (self_named_at apart tol tree.order tree.boxes t s j i b a above at_j at_b at_i at_a
+                  ∙ sym (couple_turns apart tol i j a b other_item))
+                (omega only (split t s above, cell_high s t above))
+                (λ p q p_q. elim (one_cross s t p q p_q) [
+                  | inl (inr here) ↦ inl here
+                  | inl (inl (is_p, is_q)) ↦ absurd (omega only (is_p, is_q, p_q, above))
+                  | inr away ↦ inr (omega only (split p q p_q, away))
+                ]) is
+        ]
+
+-- ---- The steps
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) (apart : B → B → Float → Bool) (tol : Float)
+    (tree : BoxTree B) (items : List B) (is_tree : IsTree low high items tree) where
+  abbrev nodes : List (Node B)
+  nodes = tree.nodes
+
+  pub self_starts : (stack : List (ℕ × ℕ))
+      → ((stack ≡ []) × (length tree.nodes ≡ 0)) ⊎ ((stack ≡ (0, 0) ∷ []) × (length tree.nodes ≢ 0))
+      → SelfLeft apart tol tree (λ p q. self_entries tree.nodes stack p q + behind_from tree tree.placed p q) []
+        × AllAside tree.nodes stack
+  self_starts stack way =
+      let covers : (p q : ℕ) → self_entries tree.nodes stack p q ≡ box 0 tree.placed 0 tree.placed p q = λ p q. elim way [
+          | inl (is, none) ↦
+              let nothing : self_entries tree.nodes stack p q ≡ 0 = ap (λ s. self_entries tree.nodes s p q) is in
+              elim is_tree.shape.root [
+                | inl (_, no_places) ↦
+                    omega only (nothing, square_none 0 tree.placed p q (omega only no_places))
+                | inr (_, at, _, _) ↦ absurd (omega only (at_bound tree.nodes 0 at, none))
+              ]
+          | inr (is, some) ↦ elim is_tree.shape.root [
+              | inl (no_nodes, _) ↦ absurd (some (ap (λ l. length l) no_nodes))
+              | inr (r, at, starts, ends) ↦
+                  let one : self_entries tree.nodes stack p q ≡ self_entry tree.nodes (0, 0) p q + 0 =
+                    ap (λ s. self_entries tree.nodes s p q) is in
+                  let same : box r.start r.end r.start r.end p q ≡ box 0 tree.placed 0 tree.placed p q =
+                    λ i. box (starts i) (ends i) (starts i) (ends i) p q in
+                  omega only (one, self_same tree.nodes 0 r at p q, same)
+            ]
+        ] in
+      ( record {
+          once = λ p q x named.
+              let n = coupled_by apart tol tree.order tree.boxes p q x named in
+              let below = at_bound tree.order q n.at_j in
+              let whole : box 0 (length tree.order) 0 (length tree.order) p q ≡ 1 =
+                (let first : p < length tree.order = omega only (n.below, below) in grind only (first, below)) in
+              omega only (covers p q, whole,
+                split_square 0 tree.placed (length tree.order) p q omega is_tree.in_order n.below,
+                cross_split 0 tree.placed tree.placed tree.placed (length tree.order) p q omega omega);
+          named = λ x some. absurd (omega only some);
+        }
+      , elim way [
+          | inl (is, _) ↦ subst (AllAside tree.nodes) (sym is) tt
+          | inr (is, _) ↦ subst (AllAside tree.nodes) (sym is) ((λ differ. absurd (differ refl)), tt)
+        ] )
+
+  mod _ (stack : List (ℕ × ℕ)) (ka kb : ℕ) (at : get_elem? stack (length stack - 1) ≡ Some (ka, kb)) {X : ℕ → ℕ → ℕ}
+      {out : List (ℕ × ℕ)}
+      (is : SelfLeft apart tol tree (λ p q. self_entries tree.nodes stack p q + X p q) out) where
+    abbrev rest : List (ℕ × ℕ)
+    rest = take (length stack - 1) stack
+
+    -- One of the two nodes does not exist.
+    pub self_skips : (get_elem? tree.nodes ka ≡ None) ⊎ (get_elem? tree.nodes kb ≡ None)
+        → SelfLeft apart tol tree (λ p q. self_entries tree.nodes (take (length stack - 1) stack) p q + X p q) out
+    self_skips none = turns_to apart tol tree (λ p q _.
+        omega only (self_popped tree.nodes stack (ka, kb) at p q, self_none tree.nodes ka kb none p q)) is
+
+    mod _ (na nb : Node B) (at_a : HasAt tree.nodes ka na) (at_b : HasAt tree.nodes kb nb) where
+      here : IsNode low high tree.nodes tree.boxes tree.placed ka na
+      here = is_tree.shape.node ka na at_a
+
+      there : IsNode low high tree.nodes tree.boxes tree.placed kb nb
+      there = is_tree.shape.node kb nb at_b
+
+      -- A node against itself.
+      mod _ (same : ka ≡ kb) where
+        pub opens_one : SelfLeft apart tol tree
+            (λ p q. box na.start na.end na.start na.end p q
+              + (self_entries tree.nodes (take (length stack - 1) stack) p q + X p q)) out
+        opens_one = turns_to apart tol tree (λ p q _.
+            let turned : self_entry tree.nodes (ka, kb) p q ≡ self_entry tree.nodes (ka, ka) p q =
+              ap (λ k. self_entry tree.nodes (ka, k) p q) (sym same) in
+            omega only (self_popped tree.nodes stack (ka, kb) at p q, turned, self_same tree.nodes ka na at_a p q)) is
+
+        pub prunes_one : Parts low high apart → apart na.bounds na.bounds tol ≡ true
+            → SelfLeft apart tol tree (λ p q. self_entries tree.nodes (take (length stack - 1) stack) p q + X p q) out
+        prunes_one parts is_apart = goes_on (λ p q x named.
+            let n = coupled_by apart tol tree.order tree.boxes p q x named in
+            let ways : (box na.start na.end na.start na.end p q ≡ 0)
+                ⊎ ((na.start ≤ p) × (p < na.end) × (na.start ≤ q) × (q < na.end)) = square_or p q in
+            elim ways [
+              | inl none ↦ omega only none
+              | inr (low_p, high_p, low_q, high_q) ↦
+                  let in_a = here.union.0 p n.a low_p high_p n.at_a in
+                  let in_b = here.union.0 q n.b low_q high_q n.at_b in
+                  let one = parts n.a na.bounds n.b na.bounds tol in_a in_b is_apart in
+                  let two = parts n.b na.bounds n.a na.bounds tol in_b in_a is_apart in
+                  absurd (elim (couple_is apart tol n.i n.j n.a n.b x n.is) [
+                    | inl (_, _, meets) ↦ grind only (one, meets)
+                    | inr (_, _, meets) ↦ grind only (two, meets)
+                  ])
+            ]) opens_one
+          where
+            square_or : (p q : ℕ) → (box na.start na.end na.start na.end p q ≡ 0)
+                ⊎ ((na.start ≤ p) × (p < na.end) × (na.start ≤ q) × (q < na.end))
+            square_or p q =
+                let ways : ((na.start ≤ p) × (p < na.end) × (na.start ≤ q) × (q < na.end))
+                    ⊎ ((p < na.start) ⊎ (na.end ≤ p) ⊎ (q < na.start) ⊎ (na.end ≤ q)) = omega in
+                elim ways [ inl inside ↦ inr inside | inr away ↦ inl (grind only away) ]
+
+        pub down_one : (s : Splits low high tree.nodes ka na)
+            → SelfLeft apart tol tree
+                (λ p q. self_entries tree.nodes
+                  (((take (length stack - 1) stack ++ [ (na.left, na.left + 1) ]) ++ [ (na.left + 1, na.left + 1) ])
+                    ++ [ (na.left, na.left) ]) p q + X p q) out
+        down_one s = turns_to apart tol tree (λ p q below.
+            let one = is_tree.shape.node na.left s.first s.at_first in
+            let two = is_tree.shape.node (na.left + 1) s.second s.at_second in
+            let split = split_square na.start s.first.end na.end p q
+              (omega only (one.some_place, s.starts)) (omega only (two.some_place, s.meets, s.ends)) below in
+            let near : box s.first.start s.first.end s.first.start s.first.end p q ≡ box na.start s.first.end na.start s.first.end p q =
+              λ i. box (s.starts i) s.first.end (s.starts i) s.first.end p q in
+            let far : box s.second.start s.second.end s.second.start s.second.end p q ≡ box s.first.end na.end s.first.end na.end p q =
+              λ i. box (sym s.meets i) (s.ends i) (sym s.meets i) (s.ends i) p q in
+            let between : cross s.first.start s.first.end s.second.start s.second.end p q ≡ cross na.start s.first.end s.first.end na.end p q =
+              λ i. cross (s.starts i) s.first.end (sym s.meets i) (s.ends i) p q in
+            omega only (split, near, far, between,
+              self_pushed_three tree.nodes rest (na.left, na.left + 1) (na.left + 1, na.left + 1) (na.left, na.left) p q,
+              self_same tree.nodes na.left s.first s.at_first p q,
+              self_same tree.nodes (na.left + 1) s.second s.at_second p q,
+              self_two tree.nodes na.left (na.left + 1) s.first s.second s.at_first s.at_second omega p q)) opens_one
+
+        pub aside_one : AllAside tree.nodes stack → Splits low high tree.nodes ka na
+            → AllAside tree.nodes (((take (length stack - 1) stack ++ [ (na.left, na.left + 1) ]) ++ [ (na.left + 1, na.left + 1) ])
+                    ++ [ (na.left, na.left) ])
+        aside_one all s =
+            aside_append tree.nodes _ _
+              (aside_append tree.nodes _ _
+                (aside_append tree.nodes rest (na.left, na.left + 1) (aside_popped tree.nodes stack (ka, kb) at all).0
+                  (λ _ n m at_n at_m. inl (grind only (s.at_first, s.at_second, at_n, at_m, s.meets))))
+                (λ differ. absurd (differ refl)))
+              (λ differ. absurd (differ refl))
+
+      -- Two nodes without a common place.
+      mod _ (differ : ka ≢ kb) where
+        pub opens_two : SelfLeft apart tol tree
+            (λ p q. cross na.start na.end nb.start nb.end p q
+              + (self_entries tree.nodes (take (length stack - 1) stack) p q + X p q)) out
+        opens_two = turns_to apart tol tree (λ p q _.
+            omega only (self_popped tree.nodes stack (ka, kb) at p q, self_two tree.nodes ka kb na nb at_a at_b differ p q)) is
+
+        pub prunes_two : Parts low high apart → apart na.bounds nb.bounds tol ≡ true → apart nb.bounds na.bounds tol ≡ true
+            → SelfLeft apart tol tree (λ p q. self_entries tree.nodes (take (length stack - 1) stack) p q + X p q) out
+        prunes_two parts a_b b_a = goes_on (λ p q x named.
+            let n = coupled_by apart tol tree.order tree.boxes p q x named in
+            let ways : (cross na.start na.end nb.start nb.end p q ≡ 0) ⊎ (cross na.start na.end nb.start nb.end p q ≢ 0) = omega in
+            let never : (apart n.a n.b tol ≡ true) → (apart n.b n.a tol ≡ true) → ⊥ = λ one two.
+              elim (couple_is apart tol n.i n.j n.a n.b x n.is) [
+                | inl (_, _, meets) ↦ absurd (grind only (one, meets))
+                | inr (_, _, meets) ↦ absurd (grind only (two, meets))
+              ] in
+            elim ways [
+              | inl none ↦ omega only none
+              | inr some ↦ elim (covered_cross na.start na.end nb.start nb.end p q some) [
+                  | inl (low_p, high_p, low_q, high_q) ↦
+                      let in_a = here.union.0 p n.a low_p high_p n.at_a in
+                      let in_b = there.union.0 q n.b low_q high_q n.at_b in
+                      absurd (never (parts n.a na.bounds n.b nb.bounds tol in_a in_b a_b) (parts n.b nb.bounds n.a na.bounds tol in_b in_a b_a))
+                  | inr (low_p, high_p, low_q, high_q) ↦
+                      let in_a = there.union.0 p n.a low_p high_p n.at_a in
+                      let in_b = here.union.0 q n.b low_q high_q n.at_b in
+                      absurd (never (parts n.a nb.bounds n.b na.bounds tol in_a in_b b_a) (parts n.b na.bounds n.a nb.bounds tol in_b in_a a_b))
+                ]
+            ]) opens_two
+
+        mod _ (all : AllAside tree.nodes stack) where
+          aside : (na.end ≤ nb.start) ⊎ (nb.end ≤ na.start)
+          aside = (aside_popped tree.nodes stack (ka, kb) at all).1 differ na nb at_a at_b
+
+          -- A node with places of `na` only is not `kb`, and has no place of `kb`.
+          part_a : (k : ℕ) (n : Node B) → HasAt tree.nodes k n → na.start ≤ n.start → n.end ≤ na.end
+              → (k ≢ kb) × IsAsideEntry tree.nodes (k, kb)
+          part_a k n at_n low_n high_n =
+              let some = (is_tree.shape.node k n at_n).some_place in
+              ( (λ same.
+                  let is_b : n ≡ nb = grind only (at_n, at_b, same) in
+                  let starts : n.start ≡ nb.start = ap (λ n. n.start) is_b in
+                  let ends : n.end ≡ nb.end = ap (λ n. n.end) is_b in
+                  absurd (omega only (aside, some, low_n, high_n, starts, ends)))
+              , λ _ n' m at_n' at_m.
+                  let one : n' ≡ n = grind only (at_n, at_n') in
+                  let two : m ≡ nb = grind only (at_b, at_m) in
+                  let starts : n'.start ≡ n.start = ap (λ n. n.start) one in
+                  let ends : n'.end ≡ n.end = ap (λ n. n.end) one in
+                  let starts' : m.start ≡ nb.start = ap (λ n. n.start) two in
+                  let ends' : m.end ≡ nb.end = ap (λ n. n.end) two in
+                  omega only (aside, low_n, high_n, starts, ends, starts', ends') )
+
+          part_b : (k : ℕ) (n : Node B) → HasAt tree.nodes k n → nb.start ≤ n.start → n.end ≤ nb.end
+              → (ka ≢ k) × IsAsideEntry tree.nodes (ka, k)
+          part_b k n at_n low_n high_n =
+              let some = (is_tree.shape.node k n at_n).some_place in
+              ( (λ same.
+                  let is_a : n ≡ na = grind only (at_n, at_a, same) in
+                  let starts : n.start ≡ na.start = ap (λ n. n.start) is_a in
+                  let ends : n.end ≡ na.end = ap (λ n. n.end) is_a in
+                  absurd (omega only (aside, some, low_n, high_n, starts, ends)))
+              , λ _ m n' at_m at_n'.
+                  let one : n' ≡ n = grind only (at_n, at_n') in
+                  let two : m ≡ na = grind only (at_a, at_m) in
+                  let starts : n'.start ≡ n.start = ap (λ n. n.start) one in
+                  let ends : n'.end ≡ n.end = ap (λ n. n.end) one in
+                  let starts' : m.start ≡ na.start = ap (λ n. n.start) two in
+                  let ends' : m.end ≡ na.end = ap (λ n. n.end) two in
+                  omega only (aside, low_n, high_n, starts, ends, starts', ends') )
+
+          pub down_a : (s : Splits low high tree.nodes ka na)
+              → SelfLeft apart tol tree
+                  (λ p q. self_entries tree.nodes
+                    ((take (length stack - 1) stack ++ [ (na.left + 1, kb) ]) ++ [ (na.left, kb) ]) p q + X p q) out
+                × AllAside tree.nodes ((take (length stack - 1) stack ++ [ (na.left + 1, kb) ]) ++ [ (na.left, kb) ])
+          down_a s =
+              let one = is_tree.shape.node na.left s.first s.at_first in
+              let two = is_tree.shape.node (na.left + 1) s.second s.at_second in
+              let first = part_a na.left s.first s.at_first (omega only s.starts) (omega only (two.some_place, s.meets, s.ends)) in
+              let second = part_a (na.left + 1) s.second s.at_second (omega only (one.some_place, s.meets, s.starts)) (omega only s.ends) in
+              ( turns_to apart tol tree (λ p q _.
+                  let split = cross_split na.start s.first.end na.end nb.start nb.end p q
+                    (omega only (one.some_place, s.starts)) (omega only (two.some_place, s.meets, s.ends)) in
+                  let near : cross s.first.start s.first.end nb.start nb.end p q ≡ cross na.start s.first.end nb.start nb.end p q =
+                    λ i. cross (s.starts i) s.first.end nb.start nb.end p q in
+                  let far : cross s.second.start s.second.end nb.start nb.end p q ≡ cross s.first.end na.end nb.start nb.end p q =
+                    λ i. cross (sym s.meets i) (s.ends i) nb.start nb.end p q in
+                  omega only (split, near, far, self_pushed_two tree.nodes rest (na.left + 1, kb) (na.left, kb) p q,
+                    self_two tree.nodes na.left kb s.first nb s.at_first at_b first.0 p q,
+                    self_two tree.nodes (na.left + 1) kb s.second nb s.at_second at_b second.0 p q)) opens_two
+              , aside_append tree.nodes _ (na.left, kb)
+                  (aside_append tree.nodes rest (na.left + 1, kb) (aside_popped tree.nodes stack (ka, kb) at all).0 second.1) first.1 )
+
+          pub down_b : (s : Splits low high tree.nodes kb nb)
+              → SelfLeft apart tol tree
+                  (λ p q. self_entries tree.nodes
+                    ((take (length stack - 1) stack ++ [ (ka, nb.left + 1) ]) ++ [ (ka, nb.left) ]) p q + X p q) out
+                × AllAside tree.nodes ((take (length stack - 1) stack ++ [ (ka, nb.left + 1) ]) ++ [ (ka, nb.left) ])
+          down_b s =
+              let one = is_tree.shape.node nb.left s.first s.at_first in
+              let two = is_tree.shape.node (nb.left + 1) s.second s.at_second in
+              let first = part_b nb.left s.first s.at_first (omega only s.starts) (omega only (two.some_place, s.meets, s.ends)) in
+              let second = part_b (nb.left + 1) s.second s.at_second (omega only (one.some_place, s.meets, s.starts)) (omega only s.ends) in
+              ( turns_to apart tol tree (λ p q _.
+                  let split = cross_split_right na.start na.end nb.start s.first.end nb.end p q
+                    (omega only (one.some_place, s.starts)) (omega only (two.some_place, s.meets, s.ends)) in
+                  let near : cross na.start na.end s.first.start s.first.end p q ≡ cross na.start na.end nb.start s.first.end p q =
+                    λ i. cross na.start na.end (s.starts i) s.first.end p q in
+                  let far : cross na.start na.end s.second.start s.second.end p q ≡ cross na.start na.end s.first.end nb.end p q =
+                    λ i. cross na.start na.end (sym s.meets i) (s.ends i) p q in
+                  omega only (split, near, far, self_pushed_two tree.nodes rest (ka, nb.left + 1) (ka, nb.left) p q,
+                    self_two tree.nodes ka nb.left na s.first at_a s.at_first first.0 p q,
+                    self_two tree.nodes ka (nb.left + 1) na s.second at_a s.at_second second.0 p q)) opens_two
+              , aside_append tree.nodes _ (ka, nb.left)
+                  (aside_append tree.nodes rest (ka, nb.left + 1) (aside_popped tree.nodes stack (ka, kb) at all).0 second.1) first.1 )
+
+  square_of_sum : (a b : ℕ) → (a + b) * (a + b) ≡ a * a + 2 * (a * b) + b * b
+  square_of_sum a b = omega
+
+  pub one_lighter : (stack : List (ℕ × ℕ)) (ka kb : ℕ) → get_elem? stack (length stack - 1) ≡ Some (ka, kb)
+      → (na : Node B) → HasAt tree.nodes ka na → ka ≡ kb → Splits low high tree.nodes ka na
+      → weight tree.nodes tree.nodes
+          (((take (length stack - 1) stack ++ [ (na.left, na.left + 1) ]) ++ [ (na.left + 1, na.left + 1) ]) ++ [ (na.left, na.left) ])
+        < weight tree.nodes tree.nodes stack
+  one_lighter stack ka kb at na at_a same s =
+      let one = is_tree.shape.node na.left s.first s.at_first in
+      let two = is_tree.shape.node (na.left + 1) s.second s.at_second in
+      let a = size s.first in
+      let b = size s.second in
+      let sum : size na ≡ a + b = omega only (one.some_place, two.some_place, s.starts, s.meets, s.ends) in
+      let some_a : 0 < a = omega only one.some_place in
+      let some_b : 0 < b = omega only two.some_place in
+      let whole : size na * size na ≡ a * a + 2 * (a * b) + b * b = ap (λ n. n * n) sum ∙ square_of_sum a b in
+      let turned : entry_weight tree.nodes tree.nodes (ka, kb) ≡ entry_weight tree.nodes tree.nodes (ka, ka) =
+        ap (λ k. entry_weight tree.nodes tree.nodes (ka, k)) (sym same) in
+      omega only (whole, turned, some_product a a some_a some_a, some_product a b some_a some_b, some_product b b some_b some_b,
+        popped_weight tree.nodes tree.nodes stack (ka, kb) at,
+        pushed_three_weight tree.nodes (take (length stack - 1) stack) (na.left, na.left + 1) (na.left + 1, na.left + 1) (na.left, na.left),
+        weight_at tree.nodes tree.nodes ka ka na na at_a at_a,
+        weight_at tree.nodes tree.nodes na.left na.left s.first s.first s.at_first s.at_first,
+        weight_at tree.nodes tree.nodes na.left (na.left + 1) s.first s.second s.at_first s.at_second,
+        weight_at tree.nodes tree.nodes (na.left + 1) (na.left + 1) s.second s.second s.at_second s.at_second)
+
+  -- ---- The end
+
+  item_at : (p i : ℕ) (a b : B) → HasAt tree.order p i → HasAt tree.boxes p a → HasAt items i b → a ≡ b
+  item_at p i a b at at_a at_b = grind only (is_tree.held p i a at at_a, at_b)
+
+  pub means_self : (i j : ℕ) → ((p q : ℕ) × (self_name apart tol tree.order tree.boxes p q ≡ Some (i, j)))
+      ↔ MeetsAbove apart items tol i j
+  means_self i j = (
+    (λ (p, q, named).
+      let n = coupled_by apart tol tree.order tree.boxes p q (i, j) named in
+      let at_a = is_tree.held p n.i n.a n.at_i n.at_a in
+      let at_b = is_tree.held q n.j n.b n.at_j n.at_b in
+      let other_item : n.i ≢ n.j = λ same.
+        absurd (omega only (n.below, is_tree.shuffles.once p q n.j (subst (HasAt tree.order p) same n.at_i) n.at_j)) in
+      elim (couple_is apart tol n.i n.j n.a n.b (i, j) n.is) [
+        | inl (is, above, meets) ↦
+            let is_i : n.i ≡ i = sym (ap (λ x. x.0) is) in
+            let is_j : n.j ≡ j = sym (ap (λ x. x.1) is) in
+            ( omega only (is_i, is_j, above)
+            , (n.a, n.b, subst (λ k. HasAt items k n.a) is_i at_a, subst (λ k. HasAt items k n.b) is_j at_b, meets) )
+        | inr (is, above, meets) ↦
+            let is_i : n.j ≡ i = sym (ap (λ x. x.0) is) in
+            let is_j : n.i ≡ j = sym (ap (λ x. x.1) is) in
+            ( omega only (is_i, is_j, above, other_item)
+            , (n.b, n.a, subst (λ k. HasAt items k n.b) is_i at_b, subst (λ k. HasAt items k n.a) is_j at_a, meets) )
+      ]),
+    (λ (above, (a, b, at_a, at_b, meets)).
+      let (p, at_i) = is_tree.shuffles.each i (at_bound items i at_a) in
+      let (q, at_j) = is_tree.shuffles.each j (at_bound items j at_b) in
+      let (a', at_a') = has_some tree.boxes p (omega only (at_bound tree.order p at_i, is_tree.lengths)) in
+      let (b', at_b') = has_some tree.boxes q (omega only (at_bound tree.order q at_j, is_tree.lengths)) in
+      let same_a = item_at p i a' a at_i at_a' at_a in
+      let same_b = item_at q j b' b at_j at_b' at_b in
+      let there : couple apart tol i a' j b' ≡ Some (i, j) =
+        ap (λ a. couple apart tol i a j b') same_a ∙ ap (λ b. couple apart tol i a j b) same_b ∙ grind only (above, meets) in
+      let other_place : p ≢ q = λ same.
+        absurd (let is : i ≡ j = grind only (at_i, at_j, same) in omega only (is, above)) in
+      let ways : (p < q) ⊎ (q < p) = omega only other_place in
+      elim ways [
+        | inl below ↦ (p, q, self_named_at apart tol tree.order tree.boxes p q i j a' b' below at_i at_a' at_j at_b' ∙ there)
+        | inr behind ↦
+            ( q, p
+            , self_named_at apart tol tree.order tree.boxes q p j i b' a' behind at_j at_b' at_i at_a'
+              ∙ sym (couple_turns apart tol i j a' b' (omega only above)) ∙ there )
+      ]))
+
+  pub self_ends : {out sorted : List (ℕ × ℕ)} {left : ℕ → ℕ → ℕ}
+      → ((p q : ℕ) → left p q ≡ 0)
+      → SelfLeft apart tol tree left out
+      → Permᴰ out sorted
+      → ((p q : ℕ) (x y : ℕ × ℕ) → p < q → HasAt sorted p x → HasAt sorted q y → (x ≡ y) ⊎ IsEarlier x y)
+      → IsPairs (MeetsAbove apart items tol) sorted
+  self_ends none = all_found (λ p q _ _. none p q) means_self
+
+-- ---- What `go_on` was asked
+
+push_length : (list : List (ℕ × ℕ)) (x : ℕ × ℕ) → length (list ++ [ x ]) ≡ suc (length list)
+push_length [] x = refl
+push_length (_ ∷ list) x = ap suc (push_length list x)
+
+mod _ {ℓ} {F E : Type 0} (post : F → ⊤ → Result ⊤ E → F → Type ℓ) {f : F} where
+  pub asks_none : AsksSoFar post f f []
+  asks_none = (0, never, omega)
+
+  pub asks_ok : {g h : F} {out : List (ℕ × ℕ)} {r : Result ⊤ E} {t : ⊤} → r ≡ Ok t → post g tt r h → AsksSoFar post f g out → AsksSoFar post f h out
+  asks_ok {g} {h} {t = t} is did (count, asked, some) =
+      (suc count, again count g h asked (subst (λ r. post g tt r h) is did), omega only some.lower)
+
+  pub asks_err : {dropped : F → Type ℓ} {g h : F} {out : List (ℕ × ℕ)} {r : Result ⊤ E} {e : E} → r ≡ Err e → post g tt r h → dropped h
+      → AsksSoFar post f g out → Asks post dropped f (Err e)
+  asks_err {g = g} {h = h} is did gone (count, asked, _) = (count, g, h, asked, subst (λ r. post g tt r h) is did, gone)
+
+  pub pair_ok : (c : Option (ℕ × ℕ)) {g h : F} {out after : List (ℕ × ℕ)} {r : Result ⊤ E} {t : ⊤} → r ≡ Ok t
+      → Pushes post c (record { old = out; new = after; }) (record { old = g; new = h; }) r
+      → AsksSoFar post f g out → AsksSoFar post f h after × (with_pair out c ≡ after)
+  pair_ok None {out = out} {after = after} is did (count, asked, some) =
+      ( ( count, subst (λ g. Asked post f count g) (sym did.lower.2) asked
+        , (let same : length after ≡ length out = ap (λ l. length l) did.lower.1 in omega only (same, some.lower)) )
+      , sym did.lower.1 )
+  pair_ok (Some x) {g} {h} {out} {after} is did (count, asked, some) =
+      let done : post g tt (Ok tt) h × Lift (after ≡ out ++ [ x ]) =
+        subst (λ r. Pushes post (Some x) (record { old = out; new = after; }) (record { old = g; new = h; }) r) is did in
+      ( ( suc count, again count g h asked done.0
+        , (let longer : length after ≡ suc (length out) = ap (λ l. length l) done.1.lower ∙ push_length out x in omega only (some.lower, longer)) )
+      , sym done.1.lower )
+
+  pub pair_err : {dropped : F → Type ℓ} (c : Option (ℕ × ℕ)) {g h : F} {out after : List (ℕ × ℕ)} {r : Result ⊤ E} {e : E} → r ≡ Err e
+      → Pushes post c (record { old = out; new = after; }) (record { old = g; new = h; }) r
+      → dropped h → AsksSoFar post f g out → Asks post dropped f (Err e)
+  pair_err None is did gone before = absurd (let same = sym is ∙ did.lower.0 in grind only same)
+  pair_err (Some x) {g} {h} {out} {after} is did gone (count, asked, _) =
+      let done = subst (λ r. Pushes post (Some x) (record { old = out; new = after; }) (record { old = g; new = h; }) r) is did in
+      (count, g, h, asked, done.0, gone)
+
+-- ---- The rows
+
+pub cell_first : (s t e : ℕ) {X : ℕ → ℕ → ℕ} → t < e → (p q : ℕ) → p < q
+    → cross s (suc s) t e p q + X p q ≡ cross s (suc s) t (suc t) p q + (cross s (suc s) (suc t) e p q + X p q)
+cell_first s t e below p q _ = omega only (cross_split_right s (suc s) t (suc t) e p q omega below)
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) (tree : BoxTree B) {out : List (ℕ × ℕ)} where
+  -- The row of `s` in a square: its later places.
+  pub row_of_square : (s e : ℕ) {X : ℕ → ℕ → ℕ} → s < e
+      → SelfLeft apart tol tree (λ p q. box s e s e p q + X p q) out
+      → SelfLeft apart tol tree (λ p q. cross s (suc s) (suc s) e p q + (box (suc s) e (suc s) e p q + X p q)) out
+  row_of_square s e some = turns_to apart tol tree (λ p q below. omega only (first_row s e p q some below))
+
+  pub row_of_cross : (s e c d : ℕ) {X : ℕ → ℕ → ℕ} → s < e
+      → SelfLeft apart tol tree (λ p q. cross s e c d p q + X p q) out
+      → SelfLeft apart tol tree (λ p q. cross s (suc s) c d p q + (cross (suc s) e c d p q + X p q)) out
+  row_of_cross s e c d some = turns_to apart tol tree (λ p q _. omega only (cross_rows s e c d p q some))
+
+  pub row_done : (s t e : ℕ) {X : ℕ → ℕ → ℕ} → e ≤ t
+      → SelfLeft apart tol tree (λ p q. cross s (suc s) t e p q + X p q) out → SelfLeft apart tol tree X out
+  row_done s t e ended = turns_to apart tol tree (λ p q _. omega only (cross_none_right s (suc s) t e p q ended))
+
+  pub square_done : (s e : ℕ) {X : ℕ → ℕ → ℕ} → e ≤ s
+      → SelfLeft apart tol tree (λ p q. box s e s e p q + X p q) out → SelfLeft apart tol tree X out
+  square_done s e ended = turns_to apart tol tree (λ p q _. omega only (square_none s e p q ended))
+
+  pub cross_done : (s e c d : ℕ) {X : ℕ → ℕ → ℕ} → e ≤ s
+      → SelfLeft apart tol tree (λ p q. cross s e c d p q + X p q) out → SelfLeft apart tol tree X out
+  cross_done s e c d ended = turns_to apart tol tree (λ p q _. omega only (cross_none s e c d p q ended))
+
+  -- The row of the place `s` behind the tree: first the places of the tree, then the later places.
+  pub row_behind : (s : ℕ) → s < length tree.order → tree.placed ≤ s
+      → SelfLeft apart tol tree (behind_from tree s) out
+      → SelfLeft apart tol tree (λ p q. cross s (suc s) 0 tree.placed p q
+          + (cross s (suc s) (suc s) (length tree.order) p q + behind_from tree (suc s) p q)) out
+  row_behind s some high = turns_to apart tol tree (λ p q below.
+      omega only (first_row s (length tree.order) p q some below,
+        cross_split_right 0 tree.placed s (suc s) (length tree.order) p q omega some,
+        cross_turns 0 tree.placed s (suc s) p q))
+
+  mod _ {ℓ} (s : ℕ) (it after : Chaining (Zipping (List ℕ) (List B)) (Zipping (List ℕ) (List B)))
+      (high : tree.placed ≤ s) (in_order : tree.placed ≤ length tree.order) (lengths : length tree.boxes ≡ length tree.order) where
+    abbrev RowSteps : Steps {ℓ} (Chaining (Zipping (List ℕ) (List B)) (Zipping (List ℕ) (List B))) (ℕ × RefValue B)
+    RowSteps = Chains ItemSteps ItemSteps
+
+    -- The place of the item that the chain gives, and what is left then.
+    abbrev TakenBehind : (ℕ × RefValue B) → Type 0
+    TakenBehind x =
+        (t : ℕ) × (later : ℕ → ℕ → ℕ) × HasAt tree.order t x.0 × HasAt tree.boxes t x.1.now × (s ≢ t)
+        × SelfLeft apart tol tree (λ p q. cross s (suc s) t (suc t) p q + later p q) out
+        × ((found : List (ℕ × ℕ)) → SelfLeft apart tol tree later found → RowBehind tree s after (λ left. SelfLeft apart tol tree left found))
+
+    from_later : (x : ℕ × RefValue B) (g : Zipping (List ℕ) (List B)) (t : ℕ) → s < t → Items tree t (length tree.order) g
+        → SelfLeft apart tol tree (λ p q. cross s (suc s) t (length tree.order) p q + behind_from tree (suc s) p q) out
+        → IfPresent {ℓ} ItemSteps (Some g) (Some x) after.second → after.first ≡ None
+        → TakenBehind x
+    from_later x g t above items left (next, step, is) none =
+        let (at_j, at_b, below, more) = takes tree t (length tree.order) g next items x step in
+        ( t, (λ p q. cross s (suc s) (suc t) (length tree.order) p q + behind_from tree (suc s) p q)
+        , at_j, at_b, omega only above
+        , turns_to apart tol tree (cell_first s t (length tree.order) below) left
+        , (λ found later. inr (next, none, is, suc t, omega only above, more, later)) )
+
+    pub row_takes : (x : ℕ × RefValue B) → RowBehind tree s it (λ left. SelfLeft apart tol tree left out) → RowSteps it (Some x) after → TakenBehind x
+    row_takes x (inl (f, g, is_f, is_g, t, near, far, left)) (inl (_, step, same)) =
+        let (next, stepped, is) = subst (λ o. Fuses {ℓ} ItemSteps o (Some x) after.first) is_f step in
+        let (at_j, at_b, below, more) = takes tree t tree.placed f next near x stepped in
+        ( t, (λ p q. cross s (suc s) (suc t) tree.placed p q
+            + (cross s (suc s) (suc s) (length tree.order) p q + behind_from tree (suc s) p q))
+        , at_j, at_b, omega only (below, high)
+        , turns_to apart tol tree (cell_first s t tree.placed below) left
+        , (λ found later. inl (next, g, is, same ∙ is_g, suc t, more, far, later)) )
+    row_takes x (inl (f, g, is_f, is_g, t, near, far, left)) (inr (step, step')) =
+        let (next, stepped, is) = subst (λ o. Fuses {ℓ} ItemSteps o None after.first) is_f step in
+        let ended = stops tree t tree.placed f next near stepped in_order lengths in
+        from_later x g (suc s) omega far (row_done s t tree.placed ended left)
+          (subst (λ o. IfPresent {ℓ} ItemSteps o (Some x) after.second) is_g step') is
+    row_takes x (inr (g, is_f, is_g, t, above, far, left)) (inl (_, step, _)) =
+        absurd (let none = (subst (λ o. Fuses {ℓ} ItemSteps o (Some x) after.first) is_f step).lower.0 in grind only none)
+    row_takes x (inr (g, is_f, is_g, t, above, far, left)) (inr (step, step')) =
+        from_later x g t above far left
+          (subst (λ o. IfPresent {ℓ} ItemSteps o (Some x) after.second) is_g step')
+          (subst (λ o. Fuses {ℓ} ItemSteps o None after.first) is_f step).lower.1
+
+    pub row_stops : RowBehind tree s it (λ left. SelfLeft apart tol tree left out) → RowSteps it None after
+        → SelfLeft apart tol tree (behind_from tree (suc s)) out
+    row_stops _ (inl (some, _, _)) = absurd (some refl)
+    row_stops (inl (f, g, is_f, is_g, t, near, far, left)) (inr (step, step')) =
+        let (next, stepped, is) = subst (λ o. Fuses {ℓ} ItemSteps o None after.first) is_f step in
+        let ended = stops tree t tree.placed f next near stepped in_order lengths in
+        let (next', stepped', _) = subst (λ o. IfPresent {ℓ} ItemSteps o None after.second) is_g step' in
+        let ended' = stops tree (suc s) (length tree.order) g next' far stepped' omega lengths in
+        row_done s (suc s) (length tree.order) ended' (row_done s t tree.placed ended left)
+    row_stops (inr (g, is_f, is_g, t, above, far, left)) (inr (step, step')) =
+        let (next', stepped', _) = subst (λ o. IfPresent {ℓ} ItemSteps o None after.second) is_g step' in
+        let ended' = stops tree t (length tree.order) g next' far stepped' omega lengths in
+        row_done s t (length tree.order) ended' left

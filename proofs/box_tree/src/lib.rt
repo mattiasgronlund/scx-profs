@@ -261,6 +261,108 @@ struct Links {
     item: Vec<(usize, usize)>,
 }
 
+/// The union-find of [`BoxTree::groups`] and the nodes known to lie in one group.
+#[derive(Drop)]
+struct Groups {
+    /// Each item's parent; a root is its own, and the smaller of two roots is kept.
+    parent: Vec<usize>,
+    /// Each node: every item known to be in one group.
+    one: Vec<bool>,
+    /// The joins of two groups so far (at most one fewer than the items).
+    joins: usize,
+    /// Each node: the count of joins when it was last found not in one group, so it is not
+    /// read again until a join.
+    seen: Vec<usize>,
+}
+
+impl Groups {
+    #[total]
+    fn root(&mut self, mut x: usize) -> usize
+        requires labels { (label : ℕ → ℕ) × specs.Labels self.old.parent label }
+        ensures labels {
+            (label : ℕ → ℕ) → specs.Labels self.old.parent label
+            → specs.Labels self.new.parent label × (result ≡ label x)
+        }
+        ensures is_root { x < length self.old.parent → specs.HasAt self.new.parent result result }
+        ensures same_roots { specs.roots 0 self.new.parent ≡ specs.roots 0 self.old.parent }
+        ensures same_length { length self.new.parent ≡ length self.old.parent }
+        ensures same_one { self.new.one ≡ self.old.one }
+        ensures same_joins { self.new.joins ≡ self.old.joins }
+        ensures same_seen { self.new.seen ≡ self.old.seen }
+    {
+        while let Some(&p) = self.parent.get(x) {
+            if p == x {
+                break;
+            }
+            let gp = self.parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = p;
+        }
+        x
+    }
+
+    #[total]
+    fn join(&mut self, i: usize, j: usize)
+        requires labels { (label : ℕ → ℕ) × specs.Labels self.old.parent label }
+        requires few { self.old.joins + specs.roots 0 self.old.parent ≤ length self.old.parent }
+        requires first { i < length self.old.parent }
+        requires second { j < length self.old.parent }
+        ensures labels {
+            (label : ℕ → ℕ) → specs.Labels self.old.parent label
+            → specs.Labels self.new.parent (specs.merged label (label i) (label j))
+        }
+        ensures few { self.new.joins + specs.roots 0 self.new.parent ≤ length self.new.parent }
+        ensures same_length { length self.new.parent ≡ length self.old.parent }
+        ensures same_one { self.new.one ≡ self.old.one }
+    {
+        let (ri, rj) = (self.root(i), self.root(j));
+        if ri != rj
+            && let Some(p) = self.parent.get_mut(ri.max(rj))
+        {
+            *p = ri.min(rj);
+            self.joins += 1;
+        }
+    }
+}
+
+impl Links {
+    #[total]
+    fn of<B>(nodes: &[Node<B>], order: &[usize]) -> Self
+        requires few { length nodes.now + 1 < 2 ^ 64 }
+        requires inside { (k : ℕ) (n : types.Node B) → specs.HasAt nodes.now k n → n.left + 1 < 2 ^ 64 }
+        ensures {
+            (placed : ℕ) → specs.IsFrame nodes.now placed → specs.Shuffles order.now (length order.now)
+            → placed ≤ length order.now → specs.IsLinked nodes.now order.now placed result
+        }
+    {
+        let mut parent = vec![NONE; nodes.len()];
+        let mut item = vec![(NONE, NONE); order.len()];
+        for (p, &i) in order.iter().enumerate() {
+            if let Some(at) = item.get_mut(i) {
+                at.0 = p;
+            }
+        }
+        for (k, n) in nodes.iter().enumerate() {
+            if let Some((a, b)) = n.children() {
+                for c in [a, b] {
+                    if let Some(p) = parent.get_mut(c) {
+                        *p = k;
+                    }
+                }
+            } else {
+                for &i in order.get(n.start..n.end).unwrap_or(&[]) {
+                    if let Some(at) = item.get_mut(i) {
+                        at.1 = k;
+                    }
+                }
+            }
+        }
+        Self { parent, item }
+    }
+}
+
 
 #[total]
 fn has_nan<B: Bounds>(b: &B) -> bool
@@ -323,6 +425,7 @@ impl Item {
     #[total]
     fn new<B: Bounds>(index: usize, b: &B) -> Self
         ensures index { result.index ≡ index }
+        ensures centre { specs.IsCentre B-Bounds.low B-Bounds.high B-Bounds.axes b.now result.centre }
     {
         // Rust has here: const { assert!(B::AXES.len() <= DIMS) };
         let mut c = [0.0; DIMS];
@@ -351,7 +454,9 @@ impl Item {
 /// The axis, of the first `dims`, on which the centres spread most (max minus min), the
 /// first of the widest.
 #[total]
-fn widest(items: &[Item], dims: usize) -> usize {
+fn widest(items: &[Item], dims: usize) -> usize
+    ensures { result ≡ specs.widest_of items.now dims }
+{
     let mut ends = [(f64::INFINITY, f64::NEG_INFINITY); DIMS];
     for item in items {
         for ((lo, hi), &c) in ends.iter_mut().zip(&item.centre) {
@@ -701,6 +806,65 @@ impl<B: Bounds> BoxTree<B> {
         self.nodes.first().map(|n| n.bounds)
     }
 
+    /// Replaces item `item`'s box by `b`, keeping the tree's shape: its leaf's box and every
+    /// ancestor's are taken again, so the contract holds for the new boxes (an answer is
+    /// exact; only the work to find it depends on how far boxes moved from where the tree
+    /// was built). It stops at the first ancestor whose box does not change, as no box above
+    /// it can: at most O(depth) a refit, after one O(n) pass on the first.
+    ///
+    /// Returns `false`, changing nothing, when `item` is not an item or `b` has a NaN bound
+    /// (which no extent holds; a union cannot hold it).
+    #[total]
+    #[must_use]
+    pub fn refit(&mut self, item: usize, b: B) -> bool
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.old }
+        ensures refused { result ≡ false → self.new ≡ self.old }
+        ensures answer {
+            (result ≡ true) ↔ (specs.Clean B-Bounds.low B-Bounds.high b × (item < length self.old.boxes))
+        }
+        ensures tree {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.old → result ≡ true
+            → specs.IsTree B-Bounds.low B-Bounds.high (specs.set items item b) self.new
+        }
+        ensures shape { specs.SameShape self.old.nodes self.new.nodes }
+        ensures order { self.new.order ≡ self.old.order }
+        ensures placed { self.new.placed ≡ self.old.placed }
+    {
+        if has_nan(&b) {
+            return false;
+        }
+        if item >= self.boxes.len() {
+            return false;
+        }
+        let links = self
+            .links
+            .get_or_insert_with(|| Links::of(&self.nodes, &self.order));
+        let (place, mut k) = links.item.get(item).copied().unwrap_or((NONE, NONE));
+        if let Some(slot) = self.boxes.get_mut(place) {
+            *slot = b;
+        }
+        while let Some(n) = self.nodes.get(k) {
+            let bounds = match n.children() {
+                Some((a, c)) => match (self.nodes.get(a), self.nodes.get(c)) {
+                    (Some(x), Some(y)) => Some(x.bounds.union(&y.bounds)),
+                    _ => None,
+                },
+                None => union_of(self.boxes.get(n.start..n.end).unwrap_or(&[]).iter()),
+            };
+            if let (Some(bounds), Some(n)) = (bounds, self.nodes.get_mut(k)) {
+                if B::axes()
+                    .iter()
+                    .all(|&a| n.bounds.lo(a) == bounds.lo(a) && n.bounds.hi(a) == bounds.hi(a))
+                {
+                    break;
+                }
+                n.bounds = bounds;
+            }
+            k = links.parent.get(k).copied().unwrap_or(NONE);
+        }
+        true
+    }
+
     /// The items at the places `start..end`, each with its box.
     #[total]
     fn at(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &B)> + Clone + Drop
@@ -815,6 +979,62 @@ impl<B: Bounds> BoxTree<B> {
         self.descend(q, tol, &mut space.stack, visit)
     }
 
+    /// Visit candidates with a changing cut-off. Before entering each node or
+    /// item, `keep` sees its bounds and the current state. Rejecting a node
+    /// rejects all its items, so only reject when the box excludes every one.
+    /// The second child is tested *after* visiting the first. `right_first`
+    /// is only a traversal hint and need not be conservative.
+    ///
+    /// Either callback can break the walk. Unplaced items (NaN bounds) are
+    /// always offered to `visit` at the end, without a call to `keep`.
+    #[total]
+    pub fn visit_pruned<
+        S,
+        T: Drop,
+        R: Fn(&B, &B) -> bool + Drop + Unconditional,
+        K: FnMut(&mut S, &B) -> ControlFlow<T, bool> + Drop + Unconditional,
+        V: FnMut(&mut S, usize) -> ControlFlow<T> + Drop + Unconditional,
+    >(
+        &self,
+        state: &mut S,
+        right_first: R,
+        mut keep: K,
+        mut visit: V,
+    ) -> ControlFlow<T>
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        ensures {
+            specs.VisitsPruned B-Bounds.low B-Bounds.high K-FnMut.post V-FnMut.post self.now keep visit state result
+        }
+    {
+        let mut stack = vec![0];
+        while let Some(k) = stack.pop() {
+            let Some(n) = self.nodes.get(k) else {
+                continue;
+            };
+            if !keep(state, &n.bounds)? {
+                continue;
+            }
+            if let Some((a, b)) = n.children() {
+                let reverse = self
+                    .nodes
+                    .get(a)
+                    .zip(self.nodes.get(b))
+                    .is_some_and(|(l, r)| right_first(&l.bounds, &r.bounds));
+                stack.extend(if reverse { [a, b] } else { [b, a] });
+            } else {
+                for (i, bounds) in self.items(n) {
+                    if keep(state, bounds)? {
+                        visit(state, i)?;
+                    }
+                }
+            }
+        }
+        for (i, _) in self.unplaced() {
+            visit(state, i)?;
+        }
+        ControlFlow::Continue(())
+    }
+
     /// The one descent behind every query of a box.
     #[total]
     fn descend<T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop + Unconditional>(
@@ -863,6 +1083,431 @@ impl<B: Bounds> BoxTree<B> {
         }
         try_for_each(self.unplaced(), &mut offer)
     }
+
+    /// The pairs `(i, j)` of an item of `self` and an item of `other` whose boxes are not
+    /// disjoint within `tol` (`self`'s box tested against `other`'s), ascending.
+    #[total]
+    #[must_use]
+    pub fn pairs(&self, other: &Self, tol: Real) -> Vec<(usize, usize)>
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        requires other { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items other.now }
+        ensures {
+            (ones others : List B)
+            → specs.IsTree B-Bounds.low B-Bounds.high ones self.now
+            → specs.IsTree B-Bounds.low B-Bounds.high others other.now
+            → specs.IsPairs (specs.Meets B-Bounds.apart ones others tol) result
+        }
+    {
+        let mut out = Vec::new();
+        let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() || other.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0, 0)]
+        };
+        while let Some((ka, kb)) = stack.pop() {
+            let (Some(na), Some(nb)) = (self.nodes.get(ka), other.nodes.get(kb)) else {
+                continue;
+            };
+            if na.bounds.are_disjoint(&nb.bounds, tol) {
+                continue;
+            }
+            let descend_self = match (na.children(), nb.children()) {
+                (None, None) => {
+                    for (i, a) in self.items(na) {
+                        for (j, b) in other.items(nb) {
+                            if !a.are_disjoint(b, tol) {
+                                out.push((i, j));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                // Descend the side with more items.
+                (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
+            };
+            if descend_self {
+                if let Some((a0, a1)) = na.children() {
+                    stack.push((a1, kb));
+                    stack.push((a0, kb));
+                }
+            } else if let Some((b0, b1)) = nb.children() {
+                stack.push((ka, b1));
+                stack.push((ka, b0));
+            }
+        }
+        // Pairs with an unplaced item on either side, one by one.
+        let mut offer = |(i, a): (usize, &B), (j, b): (usize, &B)| {
+            if !a.are_disjoint(b, tol) {
+                out.push((i, j));
+            }
+        };
+        for x in self.unplaced() {
+            // Rust has here: other.at(0, other.len()).for_each(|y| offer(x, y));
+            for y in other.at(0, other.len()) {
+                offer(x, y);
+            }
+        }
+        if other.placed < other.len() {
+            for x in self.at(0, self.placed) {
+                // Rust has here: other.unplaced().for_each(|y| offer(x, y));
+                for y in other.unplaced() {
+                    offer(x, y);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The pairs `i < j` of items whose boxes are not disjoint within `tol` (`boxes[i]`
+    /// tested against `boxes[j]`), ascending.
+    ///
+    /// A self-join: each unordered pair is reached once. A node against itself goes to its
+    /// children against themselves and to its two children against each other, whose items
+    /// are distinct.
+    #[total]
+    #[must_use]
+    pub fn self_pairs(&self, tol: Real) -> Vec<(usize, usize)>
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        ensures {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → specs.IsPairs (specs.MeetsAbove B-Bounds.apart items tol) result
+        }
+    {
+        match self.self_pairs_until(tol, || Ok::<(), core::convert::Infallible>(())) {
+            Ok(pairs) => pairs,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`self_pairs`](Self::self_pairs), given up where `go_on` fails: it is asked before each
+    /// step of the join, which finds no more pairs than two leaves hold, and once for each pair
+    /// found, so a caller that counts its calls bounds the pairs held.
+    ///
+    /// # Errors
+    ///
+    /// What `go_on` fails with.
+    #[total]
+    pub fn self_pairs_until<E: Drop, F: FnMut() -> Result<(), E> + Drop + Unconditional>(
+        &self,
+        tol: Real,
+        mut go_on: F,
+    ) -> Result<Vec<(usize, usize)>, E>
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        ensures found {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → (found : List (ℕ × ℕ)) → result ≡ Ok found
+            → specs.IsPairs (specs.MeetsAbove B-Bounds.apart items tol) found
+        }
+        ensures asked { specs.Asks F-FnMut.post F-Drop.dropped go_on result }
+    {
+        let mut out = Vec::new();
+        // `(k, k)` is node `k` against itself; `(ka, kb)` with `ka != kb`, two disjoint sets.
+        let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0, 0)]
+        };
+        while let Some((ka, kb)) = stack.pop() {
+            go_on()?;
+            let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
+                continue;
+            };
+            if ka == kb {
+                // Both items of a pair lie in the node's box, so a box disjoint from itself
+                // holds no pair.
+                if na.bounds.are_disjoint(&na.bounds, tol) {
+                    continue;
+                }
+                if let Some((a, b)) = na.children() {
+                    stack.push((a, b));
+                    stack.push((b, b));
+                    stack.push((a, a));
+                } else {
+                    let mut items = self.items(na);
+                    while let Some(x) = items.next() {
+                        for y in items.clone() {
+                            push_self_pair(&mut out, x, y, tol, &mut go_on)?;
+                        }
+                    }
+                }
+                continue;
+            }
+            // A pair is tested lower index first, and that item may be on either side, so
+            // the nodes are skipped only when disjoint in both orders.
+            if na.bounds.are_disjoint(&nb.bounds, tol) && nb.bounds.are_disjoint(&na.bounds, tol) {
+                continue;
+            }
+            let descend_a = match (na.children(), nb.children()) {
+                (None, None) => {
+                    for x in self.items(na) {
+                        for y in self.items(nb) {
+                            push_self_pair(&mut out, x, y, tol, &mut go_on)?;
+                        }
+                    }
+                    continue;
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                // Descend the side with more items.
+                (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
+            };
+            if descend_a {
+                if let Some((a0, a1)) = na.children() {
+                    stack.push((a1, kb));
+                    stack.push((a0, kb));
+                }
+            } else if let Some((b0, b1)) = nb.children() {
+                stack.push((ka, b1));
+                stack.push((ka, b0));
+            }
+        }
+        // Pairs with an unplaced item, one by one.
+        let mut unplaced = self.unplaced();
+        while let Some(x) = unplaced.next() {
+            go_on()?;
+            for y in self.at(0, self.placed).chain(unplaced.clone()) {
+                push_self_pair(&mut out, x, y, tol, &mut go_on)?;
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// The groups of items joined by chains of the pairs [`BoxTree::self_pairs`] reports
+    /// (two items whose boxes are not disjoint within `tol` are in one group, and so on through
+    /// every chain of such pairs), each ascending, the groups in the order of their first
+    /// members: the connected parts of the self-join, the same groups as a union over every
+    /// pair of [`BoxTree::self_pairs`].
+    ///
+    /// The pairs are not listed. The self-join runs as in [`BoxTree::self_pairs`], each pair
+    /// found joining its two groups at once, and a pair of nodes whose items are all in one
+    /// group already is not descended, since no pair under it can join anything. So the memory
+    /// is linear in the items, and a cluster of `n` boxes that all meet (`n (n - 1) / 2`
+    /// pairs) is joined in about `n log n` node visits: row PF2340, where 107,264 node
+    /// squares of a trace near a vanishing end listed pairs past 6 GB.
+    #[total]
+    #[must_use]
+    pub fn groups(&self, tol: Real) -> Vec<Vec<usize>>
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        ensures {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → specs.IsGroups (length items) (specs.MeetsAbove B-Bounds.apart items tol) result
+        }
+    {
+        let mut g = Groups {
+            parent: (0..self.boxes.len()).collect(),
+            one: vec![false; self.nodes.len()],
+            joins: 0,
+            seen: vec![usize::MAX; self.nodes.len()],
+        };
+        let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0, 0)]
+        };
+        while let Some((ka, kb)) = stack.pop() {
+            let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
+                continue;
+            };
+            if na.bounds.are_disjoint(&nb.bounds, tol) && nb.bounds.are_disjoint(&na.bounds, tol) {
+                continue;
+            }
+            // Every item of both nodes in one group: nothing under the pair can join more.
+            if self.joined(ka, &mut g)
+                && self.joined(kb, &mut g)
+                && g.root(self.first(na)) == g.root(self.first(nb))
+            {
+                continue;
+            }
+            if ka == kb {
+                if let Some((a, b)) = na.children() {
+                    stack.push((a, b));
+                    stack.push((b, b));
+                    stack.push((a, a));
+                } else {
+                    let mut items = self.items(na);
+                    while let Some(x) = items.next() {
+                        for y in items.clone() {
+                            join_if_met(&mut g, x, y, tol);
+                        }
+                    }
+                }
+                continue;
+            }
+            let descend_a = match (na.children(), nb.children()) {
+                (None, None) => {
+                    for x in self.items(na) {
+                        for y in self.items(nb) {
+                            join_if_met(&mut g, x, y, tol);
+                        }
+                    }
+                    continue;
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
+            };
+            if descend_a {
+                if let Some((a0, a1)) = na.children() {
+                    stack.push((a1, kb));
+                    stack.push((a0, kb));
+                }
+            } else if let Some((b0, b1)) = nb.children() {
+                stack.push((ka, b1));
+                stack.push((ka, b0));
+            }
+        }
+        // Pairs with an unplaced item, one by one.
+        let mut unplaced = self.unplaced();
+        while let Some(x) = unplaced.next() {
+            for y in self.at(0, self.placed).chain(unplaced.clone()) {
+                join_if_met(&mut g, x, y, tol);
+            }
+        }
+        // A union keeps the smaller root, so each group's root is its first member.
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut at = vec![usize::MAX; self.boxes.len()];
+        for k in 0..self.boxes.len() {
+            let r = g.root(k);
+            match at.get(r).copied() {
+                Some(slot) if slot != usize::MAX => {
+                    if let Some(group) = out.get_mut(slot) {
+                        group.push(k);
+                    }
+                }
+                _ => {
+                    if let Some(slot) = at.get_mut(r) {
+                        *slot = out.len();
+                    }
+                    out.push(vec![k]);
+                }
+            }
+        }
+        out
+    }
+
+    /// A node's first item (a placed node holds at least one).
+    #[total]
+    fn first(&self, n: &Node<B>) -> usize
+        ensures {
+            n.now.start < length self.now.order → specs.HasAt self.now.order n.now.start result
+        }
+    {
+        self.order.get(n.start).copied().unwrap_or(NONE)
+    }
+
+    /// Whether every item of node `k` is in one group, read from the leaves up and kept
+    /// once true (groups only ever join): a child known joined is not read again, and a
+    /// node found not joined is not read again until two groups join.
+    #[total]
+    fn joined(&self, k: usize, g: &mut Groups) -> bool
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        requires labels { (label : ℕ → ℕ) × specs.Labels g.old.parent label }
+        requires flags { length g.old.one ≡ length self.now.nodes }
+        ensures labels { (label : ℕ → ℕ) → specs.Labels g.old.parent label → specs.Labels g.new.parent label }
+        ensures memo {
+            (label : ℕ → ℕ) → specs.Labels g.old.parent label
+            → specs.IsMemo self.now label g.old.one
+            → specs.IsMemo self.now label g.new.one × (result ≡ true → specs.InOne self.now label k)
+        }
+        ensures same_roots { specs.roots 0 g.new.parent ≡ specs.roots 0 g.old.parent }
+        ensures same_length { length g.new.parent ≡ length g.old.parent }
+        ensures same_flags { length g.new.one ≡ length g.old.one }
+        ensures same_joins { g.new.joins ≡ g.old.joins }
+    {
+        if g.one.get(k).copied().unwrap_or(true) || g.seen.get(k) == Some(&g.joins) {
+            return g.one.get(k).copied().unwrap_or(true);
+        }
+        let Some(n) = self.nodes.get(k) else {
+            return true;
+        };
+        let one = if let Some((a, b)) = n.children() {
+            self.joined(a, g)
+                && self.joined(b, g)
+                && self
+                    .nodes
+                    .get(a)
+                    .zip(self.nodes.get(b))
+                    .is_some_and(|(na, nb)| g.root(self.first(na)) == g.root(self.first(nb)))
+        } else {
+            let r = g.root(self.first(n));
+            // Rust has here: self.items(n).all(|(i, _)| g.root(i) == r)
+            let mut one = true;
+            for (i, _) in self.items(n) {
+                if g.root(i) != r {
+                    one = false;
+                    break;
+                }
+            }
+            one
+        };
+        if one {
+            if let Some(slot) = g.one.get_mut(k) {
+                *slot = true;
+            }
+        } else if let Some(slot) = g.seen.get_mut(k) {
+            *slot = g.joins;
+        }
+        one
+    }
+}
+
+/// Whether the boxes of two distinct items are not disjoint, the lower item's tested
+/// against the higher's ([`BoxTree::self_pairs`]'s test); the pair `(lower, higher)` if so.
+#[total]
+fn met<B: Bounds>(x: (usize, &B), y: (usize, &B), tol: Real) -> Option<(usize, usize)>
+    ensures { result ≡ specs.couple B-Bounds.apart tol x.0 x.1.now y.0 y.1.now }
+{
+    let ((i, a), (j, b)) = if x.0 < y.0 { (x, y) } else { (y, x) };
+    (!a.are_disjoint(b, tol)).then_some((i, j))
+}
+
+/// Joins the groups of two distinct items if their boxes are not disjoint ([`met`]).
+#[total]
+fn join_if_met<B: Bounds>(g: &mut Groups, x: (usize, &B), y: (usize, &B), tol: Real)
+    requires labels { (label : ℕ → ℕ) × specs.Labels g.old.parent label }
+    requires few { g.old.joins + specs.roots 0 g.old.parent ≤ length g.old.parent }
+    requires first { x.0 < length g.old.parent }
+    requires second { y.0 < length g.old.parent }
+    ensures apart {
+        specs.couple B-Bounds.apart tol x.0 x.1.now y.0 y.1.now ≡ None → g.new ≡ g.old
+    }
+    ensures labels {
+        (i j : ℕ) → specs.couple B-Bounds.apart tol x.0 x.1.now y.0 y.1.now ≡ Some (i, j)
+        → (label : ℕ → ℕ) → specs.Labels g.old.parent label
+        → specs.Labels g.new.parent (specs.merged label (label i) (label j))
+    }
+    ensures few { g.new.joins + specs.roots 0 g.new.parent ≤ length g.new.parent }
+    ensures same_length { length g.new.parent ≡ length g.old.parent }
+    ensures same_one { g.new.one ≡ g.old.one }
+{
+    if let Some((i, j)) = met(x, y, tol) {
+        g.join(i, j);
+    }
+}
+
+/// Pushes the pair of two distinct items if their boxes are not disjoint ([`met`]), `go_on`
+/// asked first.
+#[total]
+fn push_self_pair<B: Bounds, E: Drop, F: FnMut() -> Result<(), E> + Unconditional>(
+    out: &mut Vec<(usize, usize)>,
+    x: (usize, &B),
+    y: (usize, &B),
+    tol: Real,
+    go_on: &mut F,
+) -> Result<(), E>
+    ensures {
+        specs.Pushes F-FnMut.post (specs.couple B-Bounds.apart tol x.0 x.1.now y.0 y.1.now) out go_on result
+    }
+{
+    if let Some(pair) = met(x, y, tol) {
+        go_on()?;
+        out.push(pair);
+    }
+    Ok(())
 }
 
 /// Only a theorem, not in the Rust file: the query of a new tree gives the boxes that are not disjoint from `q`,

@@ -1,0 +1,162 @@
+-- The laws of the labels while `groups` joins the items. No goal of the crate is cited here.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Counting use bool_cases, tally_append
+from Rattle.box_tree.crate.proofs.Regions use covered
+from Rattle.box_tree.crate.proofs.Selfing use IsCoupled, couple_is, coupled_by, covered_cross
+from Rattle.box_tree.specs.Covering use IsHalfway, box, cross, same_pair, self_name, tally
+from Rattle.box_tree.specs.Unions use Chained, InOne, merged
+from Rattle.box_tree.types use BoxTree, Node
+from Rattle.core.specs.Sequences.Slice use HasAt
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use Bool, List, Option, Some, cond, false, max, min, true
+from native.Bool use eqb
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Chains
+
+mod _ {R : ℕ → ℕ → Type 0} where
+  pub chain_then : {i j k : ℕ} → Chained R i j → Chained R j k → Chained R i k
+  chain_then one Chained.alone = one
+  chain_then one (Chained.further j k rest step) = Chained.further j k (chain_then one rest) step
+
+  turned : {i j : ℕ} → R i j ⊎ R j i → R j i ⊎ R i j
+  turned (inl is) = inr is
+  turned (inr is) = inl is
+
+  pub chain_one : {i j : ℕ} → R i j ⊎ R j i → Chained R i j
+  chain_one {i} {j} step = Chained.further i j Chained.alone step
+
+  pub chain_back : {i j : ℕ} → Chained R i j → Chained R j i
+  chain_back Chained.alone = Chained.alone
+  chain_back (Chained.further j k rest step) = chain_then (chain_one (turned step)) (chain_back rest)
+
+  -- Labels that agree on each pair of `R` agree on each chain.
+  pub chain_label : {label : ℕ → ℕ} → ((i j : ℕ) → R i j → label i ≡ label j) → {i j : ℕ} → Chained R i j → label i ≡ label j
+  chain_label agrees Chained.alone = refl
+  chain_label agrees (Chained.further j k rest (inl step)) = chain_label agrees rest ∙ agrees j k step
+  chain_label agrees (Chained.further j k rest (inr step)) = chain_label agrees rest ∙ sym (agrees k j step)
+
+  -- Two items with one label have a chain.
+  pub label_chain : {label : ℕ → ℕ} → ((i : ℕ) → Chained R i (label i)) → (i j : ℕ) → label i ≡ label j → Chained R i j
+  label_chain chains i j same = chain_then (subst (Chained R i) same (chains i)) (chain_back (chains j))
+
+-- ---- One union
+
+-- Equal labels stay equal.
+pub merged_keeps : (label : ℕ → ℕ) (r s i j : ℕ) → label i ≡ label j → merged label r s i ≡ merged label r s j
+merged_keeps label r s i j same = ap (λ l. cond (eqb l (max r s)) (min r s) l) same
+
+-- The two items of the pair get one label.
+pub merged_joins : (label : ℕ → ℕ) (i j : ℕ) → merged label (label i) (label j) i ≡ merged label (label i) (label j) j
+merged_joins label i j =
+    let ways : (label i ≤ label j) ⊎ (label j < label i) = omega in
+    elim ways [ | inl low ↦ grind only low | inr high ↦ grind only high ]
+
+pub merged_chains : {R : ℕ → ℕ → Type 0} (label : ℕ → ℕ) (i j : ℕ) → R i j ⊎ R j i
+    → ((k : ℕ) → Chained R k (label k)) → (k : ℕ) → Chained R k (merged label (label i) (label j) k)
+merged_chains {R} label i j step chains k =
+    let across : Chained R (label i) (label j) = chain_then (chain_back (chains i)) (chain_then (chain_one step) (chains j)) in
+    let ways : (merged label (label i) (label j) k ≡ label k)
+        ⊎ ((label k ≡ label i) × (merged label (label i) (label j) k ≡ label j))
+        ⊎ ((label k ≡ label j) × (merged label (label i) (label j) k ≡ label i)) =
+      let order : (label i ≤ label j) ⊎ (label j < label i) = omega in
+      elim order [ | inl low ↦ grind only low | inr high ↦ grind only high ] in
+    elim ways [
+      | inl same ↦ subst (Chained R k) (sym same) (chains k)
+      | inr (inl (at_i, now)) ↦ subst (Chained R k) (sym now) (chain_then (subst (Chained R k) at_i (chains k)) across)
+      | inr (inr (at_j, now)) ↦ subst (Chained R k) (sym now) (chain_then (subst (Chained R k) at_j (chains k)) (chain_back across))
+    ]
+
+-- ---- The pairs that are done
+
+-- The pairs in `out` and the pairs of places in `extra` have one label at their two items.
+pub record IsDone (name : ℕ → ℕ → Option (ℕ × ℕ)) (label : ℕ → ℕ) (extra : ℕ → ℕ → ℕ) (out : List (ℕ × ℕ)) : Type 0 where
+  pub found : (x : ℕ × ℕ) → 0 < tally x out → label x.0 ≡ label x.1
+  pub pruned : (p q : ℕ) (x : ℕ × ℕ) → name p q ≡ Some x → extra p q ≢ 0 → label x.0 ≡ label x.1
+
+mod _ {name : ℕ → ℕ → Option (ℕ × ℕ)} {label : ℕ → ℕ} {extra : ℕ → ℕ → ℕ} {out : List (ℕ × ℕ)} where
+  -- A region in one group goes to `extra`.
+  pub done_more : (region : ℕ → ℕ → ℕ)
+      → ((p q : ℕ) (x : ℕ × ℕ) → name p q ≡ Some x → region p q ≢ 0 → label x.0 ≡ label x.1)
+      → IsDone name label extra out → IsDone name label (λ p q. region p q + extra p q) out
+  done_more region one is = record {
+      found = is.found;
+      pruned = λ p q x named some.
+        let ways : (region p q ≢ 0) ⊎ (extra p q ≢ 0) = omega only some in
+        elim ways [ | inl here ↦ one p q x named here | inr there ↦ is.pruned p q x named there ];
+    }
+
+  pub done_merged : (r s : ℕ) → IsDone name label extra out → IsDone name (merged label r s) extra out
+  done_merged r s is = record {
+      found = λ x some. merged_keeps label r s x.0 x.1 (is.found x some);
+      pruned = λ p q x named some. merged_keeps label r s x.0 x.1 (is.pruned p q x named some);
+    }
+
+  -- With no other place left, each accepted pair has one label.
+  pub done_all : IsHalfway name extra out → IsDone name label extra out
+      → (p q : ℕ) (x : ℕ × ℕ) → name p q ≡ Some x → label x.0 ≡ label x.1
+  done_all half is p q x named =
+      let count = half.once p q x named in
+      let ways : (0 < tally x out) ⊎ (extra p q ≢ 0) = omega only count in
+      elim ways [ | inl some ↦ is.found x some | inr some ↦ is.pruned p q x named some ]
+
+  -- The pair `(i, j)` is found, and its union is made.
+  pub done_push : (i j : ℕ) → IsDone name label extra out
+      → IsDone name (merged label (label i) (label j)) extra (out ++ [ (i, j) ])
+  done_push i j is =
+      let now = done_merged (label i) (label j) is in
+      record {
+        found = λ x some. elim (bool_cases (same_pair x (i, j))) [
+          | inl same ↦
+              let is_i : x.0 ≡ i = grind only same in
+              let is_j : x.1 ≡ j = grind only same in
+              let new = merged label (label i) (label j) in
+              ap new is_i ∙ merged_joins label i j ∙ sym (ap new is_j)
+          | inr other ↦
+              let none : tally x [ (i, j) ] ≡ 0 = grind only (tally, other) in
+              now.found x (omega only (some, tally_append x out [ (i, j) ], none))
+        ];
+        pruned = now.pruned;
+      }
+
+-- ---- Nodes in one group
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) (tree : BoxTree B) (label : ℕ → ℕ) where
+  -- The items at two places have one label, so the pair of the places has one label.
+  pair_label : (p q : ℕ) (x : ℕ × ℕ) → self_name apart tol tree.order tree.boxes p q ≡ Some x
+      → ((i j : ℕ) → HasAt tree.order p i → HasAt tree.order q j → label i ≡ label j) → label x.0 ≡ label x.1
+  pair_label p q x named same =
+      let n = coupled_by apart tol tree.order tree.boxes p q x named in
+      let one = same n.i n.j n.at_i n.at_j in
+      elim (couple_is apart tol n.i n.j n.a n.b x n.is) [
+        | inl (is, _, _) ↦ subst (λ y. label y.0 ≡ label y.1) (sym is) one
+        | inr (is, _, _) ↦ subst (λ y. label y.0 ≡ label y.1) (sym is) (sym one)
+      ]
+
+  pub one_square : (k : ℕ) (n : Node B) → HasAt tree.nodes k n → InOne tree label k
+      → (p q : ℕ) (x : ℕ × ℕ) → self_name apart tol tree.order tree.boxes p q ≡ Some x
+      → box n.start n.end n.start n.end p q ≢ 0 → label x.0 ≡ label x.1
+  one_square k n at one p q x named some =
+      let (low_p, high_p, low_q, high_q) = covered n.start n.end n.start n.end p q some in
+      pair_label p q x named (λ i j at_i at_j. one n p q i j at low_p high_p low_q high_q at_i at_j)
+
+  -- Two nodes, each in one group, with one label at their first items `u` and `v`.
+  pub one_cross_label : (ka kb : ℕ) (na nb : Node B) → HasAt tree.nodes ka na → HasAt tree.nodes kb nb
+      → InOne tree label ka → InOne tree label kb
+      → na.start < na.end → nb.start < nb.end
+      → (u v : ℕ) → HasAt tree.order na.start u → HasAt tree.order nb.start v → label u ≡ label v
+      → (p q : ℕ) (x : ℕ × ℕ) → self_name apart tol tree.order tree.boxes p q ≡ Some x
+      → cross na.start na.end nb.start nb.end p q ≢ 0 → label x.0 ≡ label x.1
+  one_cross_label ka kb na nb at_a at_b one_a one_b some_a some_b u v at_u at_v same p q x named some =
+      let in_a : (r i : ℕ) → na.start ≤ r → r < na.end → HasAt tree.order r i → label i ≡ label u =
+        λ r i low high at_i. one_a na r na.start i u at_a low high (omega) some_a at_i at_u in
+      let in_b : (r i : ℕ) → nb.start ≤ r → r < nb.end → HasAt tree.order r i → label i ≡ label v =
+        λ r i low high at_i. one_b nb r nb.start i v at_b low high (omega) some_b at_i at_v in
+      pair_label p q x named (elim (covered_cross na.start na.end nb.start nb.end p q some) [
+        | inl (low_p, high_p, low_q, high_q) ↦ λ i j at_i at_j.
+            in_a p i low_p high_p at_i ∙ same ∙ sym (in_b q j low_q high_q at_j)
+        | inr (low_p, high_p, low_q, high_q) ↦ λ i j at_i at_j.
+            in_b p i low_p high_p at_i ∙ sym same ∙ sym (in_a q j low_q high_q at_j)
+      ])
