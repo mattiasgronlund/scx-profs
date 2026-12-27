@@ -8,6 +8,7 @@ from Rattle.core.specs.Numbers.F64.Methods use binary64
 from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.affine.types use Frame
 from Rattle.datum.types use DatumError, Line, Tolerances
+from Rattle.datum.specs.Clear use IsTold, cross_rounding, least_added, spans_nothing
 from Rattle.datum.specs.Formulas use Answer, along, checked, extent, frame, next, no_vector, normal, tilt_within, unit_or_no_direction
 from Rattle.fmath_angle.specs use Within465
 from Rattle.geom.specs use finite_point, order_of
@@ -179,12 +180,31 @@ spanned_from w s (t ∷ rest) = spanned_from w (cond (lt (dot t.0 w) zero) (minu
 abbrev pub spanned : List Turn → Vec3 Float
 spanned turns = spanned_from (widest turns) no_vector turns
 
+-- Equal directions in a row are one direction, and they turn nothing.
+abbrev pub is_equal : (a b : UnitVec3) → Bool
+is_equal a b = eq a.field-0.x b.field-0.x && (eq a.field-0.y b.field-0.y && eq a.field-0.z b.field-0.z)
+
+-- The rounding of the cross product of two neighbours
+abbrev pub turn_rounding : (a b : UnitVec3) → Float
+turn_rounding a b = cross_rounding a.field-0 b.field-0 9 least_added
+
+abbrev pub roundings_from : Float → List UnitVec3 → Float
+roundings_from s [] = s
+roundings_from s (a ∷ []) = s
+roundings_from s (a ∷ b ∷ rest) = roundings_from (cond (is_equal a b) s (s + turn_rounding a b)) (b ∷ rest)
+
+-- The path is straight when the sum of its turns is within the tolerance, or is not longer than the sum of the roundings.
+abbrev pub is_straight : List UnitVec3 → Float → Tolerances → Bool
+is_straight directions ext tol =
+    tilt_within (length (spanned (turns_of directions))) ext tol
+    || le (length (spanned (turns_of directions))) (roundings_from (lit 9223372036854775808) directions)
+
 -- The unit tangent and the axis of the turns.
 abbrev pub path_axis : Point3 Float → Vec3 Float → List UnitVec3 → Tolerances → Answer (UnitVec3 × UnitVec3)
 path_axis o tangent directions tol =
     checked (o ∷ []) (tangent ∷ [])
       (next (unit_or_no_direction tangent) λ t.
-        cond (tilt_within (length (spanned (turns_of directions))) (extent (o ∷ []) tol) tol) (Err DatumError.NoDirection)
+        cond (is_straight directions (extent (o ∷ []) tol) tol) (Err DatumError.NoDirection)
           (next (unit_or_no_direction (spanned (turns_of directions))) λ a. Ok (t, a)))
 
 -- `r` is the rounding of a value within a part in 2 ^ 465 of `atan2(y, x)`.
@@ -231,19 +251,25 @@ facing n [] = n
 facing n (c ∷ rest) = cond (lt (nearest_wall_from c rest) zero) (reversed n) n
 
 -- The frame after the angles are known.
-abbrev pub along_path : Point3 Float → List (Vec3 Float) → Float → Tolerances → UnitVec3 → Vec3 Float → Answer Frame
-along_path o walls ext tol tangent up =
-    cond (tilt_within (length (cross tangent.field-0 up)) ext tol) (Err DatumError.LineSquareToPlane)
+-- `told` says whether the cross product of the tangent and the axis is longer than its rounding.
+abbrev pub along_path : (told : Bool) → Point3 Float → List (Vec3 Float) → Float → Tolerances → UnitVec3 → Vec3 Float → Answer Frame
+along_path told o walls ext tol tangent up =
+    cond (spans_nothing told tangent.field-0 up ext tol) (Err DatumError.LineSquareToPlane)
       (next (unit_or_no_direction (cross tangent.field-0 up)) λ n.
         next (unit_or_no_direction (facing n.field-0 (near_walls n.field-0 walls))) λ n. frame o n tangent)
+
+-- The axis of the turns `d`, pointing up: the turns go anticlockwise about it in all, or the first turn does so for a path that turns
+-- as much each way.
+abbrev pub IsUp : Point3 Float → List UnitVec3 → Tolerances → (axis up : Vec3 Float) → Type 0
+IsUp o directions tol axis up =
+    (angles : List Float) × Angles axis (turns_of directions) angles × (up ≡ up_of axis (sense_of angles (extent (o ∷ []) tol) tol))
 
 -- What follows the unit tangent and the axis.
 abbrev pub AfterAxis : Point3 Float → List (Vec3 Float) → List UnitVec3 → Tolerances → Answer Frame → Answer (UnitVec3 × UnitVec3) → Type 0
 AfterAxis o walls directions tol result (Err e) = result ≡ Err e
 AfterAxis o walls directions tol result (Ok found) =
-    (angles : List Float) × Angles found.1.field-0 (turns_of directions) angles
-    × (result ≡ along_path o walls (extent (o ∷ []) tol) tol found.0
-        (up_of found.1.field-0 (sense_of angles (extent (o ∷ []) tol) tol)))
+    (up : Vec3 Float) × IsUp o directions tol found.1.field-0 up × ((told : Bool) × IsTold found.0.field-0 up told
+      × (result ≡ along_path told o walls (extent (o ∷ []) tol) tol found.0 up))
 
 abbrev pub PlaneAlongPath : Point3 Float → Vec3 Float → List (Vec3 Float) → List UnitVec3 → Tolerances → Answer Frame → Type 0
 PlaneAlongPath o tangent walls directions tol result =
