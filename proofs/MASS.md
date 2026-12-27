@@ -18,10 +18,17 @@ The Rust text is that of SCX commit `3c5dafa1b9`, with one exception: `mass_clos
 `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`. `DIR` is an SCX checkout. The script does not read a
 `unit_pending.py`: it has no rules for these texts yet. So for the last four crates, only a review connects the Rust text to the proved text.
 
-The crate `mass_joins` is about SCX commit `2734e06d2c`, which is not in SCX `main` yet. It has copies of `joins` and `curve_joins` of `breaks.rs`,
-of `short_of` and `knot_inside` of `patch.rs`, of `KnotVector::span`, and of `within`, `middle`, `Engine::joins` and parts of `piece_ends`, `build`,
-`slivers` and `span` of `enclose.rs`. `specs/Runs.antt` has the theorem: no corner of a trim is inside a run of a cell. The comparison
-script is not in this repository, thus `compare.py` does not read this crate.
+The crate `mass_joins` is about SCX commit `3b3fa5c5fd`, which is not in SCX `main` yet. The first lines of `src/lib.rt` have the list of the
+copied functions. The comparison script is not in this repository, thus `compare.py` does not read this crate. The theorems:
+
+- `specs/Runs.antt`: no corner of a trim is inside a run of a span cell, where the parameter of the trim is not moved.
+- `specs/Moved.antt`: `loose` is false only if no true corner of a moved pcurve is inside the run. The true corner is the exact place, which in
+  general is not a float. The proof does not use the places that `sure_joins` gives.
+- `specs/Summed.antt`: a run of a strip cell has no corner of the pcurve or of the edge inside, or it takes the coarse bound. If each run has a
+  bound that holds its flux, the value of the cell holds the flux over the cell.
+- `specs/Corners.antt`: a run with a corner inside needs only a range that holds the first derivative on both sides of the corner.
+
+The bound of one run (`Engine::strip_value`, `Engine::series_part`) is a premise. No proof connects these functions to `specs/Corners.antt`.
 
 ## Where the Rust code does not do what it promises
 
