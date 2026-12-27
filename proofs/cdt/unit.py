@@ -193,7 +193,8 @@ UNIT = Unit(
         " They are the triangles with a new point, and the triangles of the first region that did not change",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
         "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is not at the place of an end of that side. The proof says that it is on the line and not past an end",
-        "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
+        "`encroaches`: the answer when a coordinate is above 2^400, or when each difference of the coordinates is below 2^-400. For the other points,"
+        " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
