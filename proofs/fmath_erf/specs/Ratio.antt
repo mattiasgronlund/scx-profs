@@ -1,0 +1,272 @@
+-- `erf_ratio`: its value times a is erf a, to within a part in 2 ^ 72 of a.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Lemmas.Numbers.Elementary.LogSeries use twice
+use Rattle.fmath_dd.specs.Model as DD
+from Rattle.fmath_dd.specs.Promises use Pair, unit, value
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.fmath_analysis.specs.Gauss use gauss_sum, gauss_term, sign
+from Rattle.fmath_erf.specs.Horner use Close, ClosePair, Passed, bounds, fine, good_zero, horner_near, pair_bounds, pair_values, pairs_fine, pairs_near, plain, poly, q, values
+from Rattle.fmath_erf.specs.Little use gauss_near
+from Rattle.fmath_erf.specs.Model use erf_ratio, floats, horner
+from Rattle.fmath_erf.specs.Root use above_root, root, root_within
+from Rattle.fmath_erf.specs.Tables use erf_lead, erf_tail
+from Rattle.fmath_erf_last.specs.Erf use area, erf, erf-is, over_root_pi
+from Rattle.fmath_log_rare.specs.Inner use product_pair
+from Rattle.fmath_shared.specs.Rows use all
+from Rattle.fmath_shared.specs.Steps use of_abs, to_abs, ◌≤±◌
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono
+use RattleFloats.Solve.Rat as Rat
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, square, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Analysis.Series use factorial
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as C
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌≤±◌ as ◌≤±ᵣ◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+use reals.Rational.RatLaws as QL
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two polynomials with near coefficients
+abbrev pub apart : ℚ → List ℚ → List ℚ → ℚ
+apart T [] [] = Q.𝟘
+apart T [] (_ ∷ _) = nat 1000
+apart T (_ ∷ _) [] = nat 1000
+apart T (p ∷ ps) (q ∷ qs) = abs (p - q) + T * apart T ps qs
+
+abbrev pub Alike : List ℚ → List ℚ → Type 0
+Alike [] [] = Unit
+Alike [] (_ ∷ _) = ⊥
+Alike (_ ∷ _) [] = ⊥
+Alike (_ ∷ ps) (_ ∷ qs) = Alike ps qs
+
+pub poly_apart : (t T : ℚ) (ps qs : List ℚ) → t ≤± T → Alike ps qs → poly t Q.𝟘 ps - poly t Q.𝟘 qs ≤± apart T ps qs
+poly_apart t T [] [] h _ = Rat.lin tt (reify Rat.atom) unfold Rat.follows in tt
+poly_apart t T [] (_ ∷ _) h never = absurd never
+poly_apart t T (_ ∷ _) [] h never = absurd never
+poly_apart t T (p ∷ ps) (q ∷ qs) h same =
+    let k = poly_apart t T ps qs h same in
+    Rat.lin (size (p - q) Rat.& h.0 Rat.✕ k.0 Rat.& h.0 Rat.✕ k.1 Rat.& h.1 Rat.✕ k.0 Rat.& h.1 Rat.✕ k.1) (reify Rat.atom) unfold Rat.follows in tt
+
+-- ---- The coefficients of the integral: (-1) ^ k / (k! (2 k + 1))
+abbrev pub sign_of : ℕ → ℚ
+sign_of zero = Q.𝟙
+sign_of (suc k) = Q.neg (sign_of k)
+
+abbrev pub coefficient : ℕ → ℚ
+coefficient k = sign_of k * 1 // N.◌*◌ (factorial k) (suc (twice k))
+
+abbrev pub snoc : List ℚ → ℚ → List ℚ
+snoc [] c = c ∷ []
+snoc (x ∷ xs) c = x ∷ snoc xs c
+
+abbrev pub coefficients : ℕ → List ℚ
+coefficients zero = []
+coefficients (suc n) = snoc (coefficients n) (coefficient n)
+
+pub poly-snoc : (t s c : ℚ) (xs : List ℚ) → poly t s (snoc xs c) ≡ poly t (c + t * s) xs
+poly-snoc t s c [] = refl
+poly-snoc t s c (x ∷ xs) = ap (λ z. x + t * z) (poly-snoc t s c xs)
+
+sign-rat : (k : ℕ) → rat {R = ℝ} (sign_of k) ≡ sign k
+sign-rat zero = refl
+sign-rat (suc k) = to_≡ (lin (of_≡ (rat-sub Q.𝟘 (sign_of k)) & of_≡ (sign-rat k)
+    & of_≡ (ap (rat {R = ℝ}) {x = Q.neg (sign_of k)} {y = Q.𝟘 - sign_of k} (Rat.lin tt (reify Rat.atom) unfold Rat.follows in tt))) (reify atom) unfold follows in tt)
+
+pub sum_is : (n : ℕ) (x s : ℚ)
+    → rat x C.* rat (poly (x * x) s (coefficients n)) ≡ gauss_sum n (rat x) C.+ rat s C.* rat x C.^ suc (twice n)
+sum_is zero x s = to_≡ (lin tt (reify atom) unfold follows in tt)
+sum_is (suc n) x s =
+    let c = coefficient n in
+    let f = 1 // N.◌*◌ (factorial n) (suc (twice n)) in
+    let more = sum_is n x (c + x * x * s) in
+    ap (λ (z : ℚ). rat x C.* rat z) (poly-snoc (x * x) s c (coefficients n)) ∙ more
+      ∙ to_≡ (lin (multiple (rat x C.^ suc (twice n)) (of_≡ (rat-add c (x * x * s) ))
+          & multiple (rat x C.^ suc (twice n)) (of_≡ (rat-mul (x * x) s))
+          & multiple (rat x C.^ suc (twice n) C.* rat s) (of_≡ (rat-mul x x))
+          & multiple (rat x C.^ suc (twice n)) (of_≡ (rat-mul (sign_of n) f))
+          & multiple (rat x C.^ suc (twice n) C.* rat f) (of_≡ (sign-rat n)))
+        (reify atom) unfold follows in tt)
+
+-- ---- The numbers
+quarter : ℚ
+quarter = 1 // 4
+
+-- 2 / sqrt π times the coefficients
+abbrev pub times_all : ℚ → List ℚ → List ℚ
+times_all c [] = []
+times_all c (x ∷ xs) = c * x ∷ times_all c xs
+
+pub poly-times : (t c : ℚ) (xs : List ℚ) → poly t Q.𝟘 (times_all c xs) ≡ c * poly t Q.𝟘 xs
+poly-times t c [] = Rat.lin tt (reify Rat.atom) unfold Rat.follows in tt
+poly-times t c (x ∷ xs) = Rat.lin (Rat.multiple t (poly-times t c xs)) (reify Rat.atom) unfold Rat.follows in tt
+
+abbrev pub join : List ℚ → List ℚ → List ℚ
+join [] ys = ys
+join (x ∷ xs) ys = x ∷ join xs ys
+
+pub poly-join : (t : ℚ) (xs ys : List ℚ) → poly t Q.𝟘 (join xs ys) ≡ poly t (poly t Q.𝟘 ys) xs
+poly-join t [] ys = refl
+poly-join t (x ∷ xs) ys = ap (λ z. x + t * z) (poly-join t xs ys)
+
+abbrev tail_bounds : ℕ × ℕ
+tail_bounds = bounds 5 40 erf_tail
+
+abbrev all_values : List ℚ
+all_values = join (pair_values erf_lead) (values erf_tail)
+
+abbrev ideal : List ℚ
+ideal = times_all (nat 2 * root) (coefficients 15)
+
+pass₁ : Passed (all (fine 5 40 erf_tail))
+unfolding tests
+pass₁ = tt
+
+pass₂ : Passed (all (pairs_fine 4 tail_bounds erf_lead))
+unfolding tests
+pass₂ = tt
+
+numbers : (q (pair_bounds 4 tail_bounds erf_lead).1 ≤ 9 // (2 ^ 76)) × (apart (1 // 4) all_values ideal ≤ 4 // (2 ^ 76))
+    × (q (pair_bounds 4 tail_bounds erf_lead).0 ≤ nat 2)
+unfolding tests factorial
+numbers = (tt, tt, tt)
+
+-- 1 / (15! 31), with 2 / sqrt π and 2 ^ -30
+last : (Q.𝟘 ≤ above_root) × (nat 2 * above_root * ((1 // N.◌*◌ (factorial 15) 31) * 1 // (2 ^ 30)) ≤ 2 // (2 ^ 76))
+    × (above_root - root ≤ 1 // (2 ^ 299)) × (above_root ≤ nat 1) × (Q.𝟘 ≤ root) × (Q.𝟘 ≤ 1 // N.◌*◌ (factorial 15) 31)
+    × (apart (1 // 4) (coefficients 15) (times_all Q.𝟘 (coefficients 15)) ≤ nat 2) × Alike (coefficients 15) (times_all Q.𝟘 (coefficients 15))
+    × (1 // N.◌*◌ (factorial 15) 31 ≤ Q.𝟙)
+unfolding tests factorial
+last = (tt, tt, tt, tt, tt, tt, tt, tt, tt)
+
+same_length : Alike all_values ideal
+unfolding factorial
+same_length = tt
+
+-- The rational part: erf_ratio is near 2 / sqrt π times the polynomial of the integral.
+pub rational : (a : Float) → Good a → 1 // (2 ^ 60) ≤ val a → val a ≤ 1 // 2
+    → let x = val a in
+      Pair (erf_ratio a) × (value (erf_ratio a) ≤± nat 2)
+        × (value (erf_ratio a) - nat 2 * root * poly (x * x) Q.𝟘 (coefficients 15) ≤± 13 // (2 ^ 76))
+rational a A lo hi =
+    let x = val a in
+    let square_low : 1 // (2 ^ 968) ≤ x * x = Rat.lin (lo Rat.✕ lo Rat.& lo) (reify Rat.atom) unfold Rat.follows in tt in
+    let x₀ : Q.𝟘 ≤ x = Rat.lin lo (reify Rat.atom) unfold Rat.follows in tt in
+    let square_high : x * x ≤ 1 // 4 = Rat.lin (hi Rat.✕ hi Rat.& x₀ Rat.✕ hi) (reify Rat.atom) unfold Rat.follows in tt in
+    let (P, is) = product_pair a a A A (Rat.lin (square_low Rat.& size (x * x)) (reify Rat.atom) unfold Rat.follows in tt)
+      (to_abs _ _ (Rat.lin (square_low Rat.& square_high) (reify Rat.atom) unfold Rat.follows in tt)) in
+    let t = DD.two_prod a a in
+    let H = size (val t.0) in
+    let L = size (val t.1) in
+    let high : abs (val t.0) ≤ 5 // 16 =
+      Rat.lin (to_abs (val t.0) (1 // 4 + unit * abs (val t.0)) (Rat.lin (is Rat.& P.low Rat.& L Rat.& square_high Rat.& square_low Rat.& H) (reify Rat.atom) unfold Rat.follows in tt) Rat.& H)
+        (reify Rat.atom) unfold Rat.follows in tt in
+    let first = horner_near t.0 (x * x) 5 40 erf_tail P.good.0 (Rat.lin (high Rat.& H) (reify Rat.atom) unfold Rat.follows in tt)
+      (Rat.lin (is Rat.& P.low Rat.& L Rat.& high) (reify Rat.atom) unfold Rat.follows in tt) pass₁ in
+    let z = good_zero.1 in
+    let start : ClosePair (horner t.0 (floats erf_tail), lit 0) (poly (x * x) Q.𝟘 (values erf_tail)) (q tail_bounds.0) (q tail_bounds.1) =
+      record {
+        pair = record {
+          good = (first.good, good_zero.0);
+          low = Rat.lin (to_abs (val (lit 0)) Q.𝟘 (Rat.lin z (reify Rat.atom) unfold Rat.follows in tt) Rat.& size (val (horner t.0 (floats erf_tail)))) (reify Rat.atom) unfold Rat.follows in tt;
+        };
+        most = Rat.lin (first.most Rat.& z) (reify Rat.atom) unfold Rat.follows in tt;
+        near = Rat.lin (first.near Rat.& z) (reify Rat.atom) unfold Rat.follows in tt;
+      } in
+    let all_near = pairs_near t _ _ 4 tail_bounds erf_lead P (Rat.lin (is Rat.& square_low Rat.& square_high) (reify Rat.atom) unfold Rat.follows in tt)
+      (Rat.lin tt (reify Rat.atom) unfold Rat.follows in tt) start pass₂ in
+    let whole_sum : poly (value t) (poly (x * x) Q.𝟘 (values erf_tail)) (pair_values erf_lead) ≡ poly (x * x) Q.𝟘 all_values =
+      ap (λ y. poly y (poly (x * x) Q.𝟘 (values erf_tail)) (pair_values erf_lead)) is ∙ sym (poly-join (x * x) (pair_values erf_lead) (values erf_tail)) in
+    let near = poly_apart (x * x) (1 // 4) all_values ideal (Rat.lin (square_low Rat.& square_high) (reify Rat.atom) unfold Rat.follows in tt) same_length in
+    let (n₁, n₂, n₃) = numbers in
+    (all_near.pair, Rat.lin (all_near.most Rat.& n₃) (reify Rat.atom) unfold Rat.follows in tt,
+      Rat.lin (all_near.near Rat.& whole_sum Rat.& near Rat.& n₁ Rat.& n₂ Rat.& poly-times (x * x) (nat 2 * root) (coefficients 15))
+        (reify Rat.atom) unfold Rat.follows in tt)
+
+-- x ^ 31 / (15! 31) for x up to 1/2
+last_term : (x : ℝ) → 𝟘 C.≤ x → x C.≤ rat (1 // 2)
+    → C.neg (gauss_term 15 x) ≤±ᵣ x C.* (rat (1 // N.◌*◌ (factorial 15) 31) C.* rat (1 // (2 ^ 30)))
+last_term x X h =
+    let f = rat {R = ℝ} (1 // N.◌*◌ (factorial 15) 31) in
+    let F₀ : 𝟘 {R = ℝ} C.≤ f = rat_mono _ _ last.5 in
+    let y = x C.* x in
+    let y₁ : (𝟘 C.≤ y) × (y C.≤ rat (1 // 4)) = (square x, lin (X ✕ h & h ✕ h) (reify atom) unfold follows in tt) in
+    let y₂ : (𝟘 C.≤ y C.* y) × (y C.* y C.≤ rat (1 // 16)) = (square y, lin (y₁.0 ✕ y₁.1 & y₁.1 ✕ y₁.1) (reify atom) unfold follows in tt) in
+    let z = y C.* y in
+    let y₄ : (𝟘 C.≤ z C.* z) × (z C.* z C.≤ rat (1 // 256)) = (square z, lin (y₂.0 ✕ y₂.1 & y₂.1 ✕ y₂.1) (reify atom) unfold follows in tt) in
+    let v = z C.* z in
+    let y₈ : (𝟘 C.≤ v C.* v) × (v C.* v C.≤ rat (1 // 65536)) = (square v, lin (y₄.0 ✕ y₄.1 & y₄.1 ✕ y₄.1) (reify atom) unfold follows in tt) in
+    let p₁ : (𝟘 C.≤ y C.* z) × (y C.* z C.≤ rat (1 // 64)) = (lin (y₁.0 ✕ y₂.0) (reify atom) unfold follows in tt, lin (y₁.0 ✕ y₂.1 & y₁.1) (reify atom) unfold follows in tt) in
+    let s = v C.* v in
+    let p₂ : (𝟘 C.≤ v C.* s) × (v C.* s C.≤ rat (1 // (2 ^ 24))) = (lin (y₄.0 ✕ y₈.0) (reify atom) unfold follows in tt, lin (y₄.0 ✕ y₈.1 & y₄.1) (reify atom) unfold follows in tt) in
+    let m = y C.* z in
+    let k = v C.* s in
+    let p₃ : (𝟘 C.≤ m C.* k) × (m C.* k C.≤ rat (1 // (2 ^ 30))) = (lin (p₁.0 ✕ p₂.0) (reify atom) unfold follows in tt, lin (p₁.0 ✕ p₂.1 & p₁.1) (reify atom) unfold follows in tt) in
+    let g = m C.* k in
+    let xf : 𝟘 {R = ℝ} C.≤ x C.* f = lin (X ✕ F₀) (reify atom) unfold follows in tt in
+    lin (xf ✕ p₃.0 & xf ✕ p₃.1) (reify atom) unfold follows in tt
+
+-- The value times a is erf a, to within a part in 2 ^ 72 of a.
+pub ratio_near : (a : Float) → Good a → 1 // (2 ^ 60) ≤ val a → val a ≤ 1 // 2
+    → rat (value (erf_ratio a)) C.* rat (val a) C.- erf (rat (val a)) ≤±ᵣ rat (val a) C.* rat (1 // (2 ^ 72))
+ratio_near a A lo hi =
+    let x = val a in
+    let X₁ : rat {R = ℝ} (1 // (2 ^ 60)) C.≤ rat x = rat_mono _ _ lo in
+    let X : 𝟘 {R = ℝ} C.≤ rat x = rat_mono _ _ (Rat.lin lo (reify Rat.atom) unfold Rat.follows in tt) in
+    let X₂ : rat {R = ℝ} x C.≤ rat (1 // 2) = rat_mono _ _ hi in
+    let (_, _, near) = rational a A lo hi in
+    let v = value (erf_ratio a) in
+    let p = poly (x * x) Q.𝟘 (coefficients 15) in
+    let up : rat {R = ℝ} v C.≤ rat (nat 2 * root * p + 13 // (2 ^ 76)) = rat_mono _ _ (Rat.lin near (reify Rat.atom) unfold Rat.follows in tt) in
+    let down : rat {R = ℝ} (nat 2 * root * p - 13 // (2 ^ 76)) C.≤ rat v = rat_mono _ _ (Rat.lin near (reify Rat.atom) unfold Rat.follows in tt) in
+    let parts = of_≡ (rat-add (nat 2 * root * p) (13 // (2 ^ 76))) & of_≡ (rat-sub (nat 2 * root * p) (13 // (2 ^ 76)))
+      & of_≡ (rat-mul (nat 2 * root) p) & multiple (rat p) (of_≡ (rat-mul (nat 2) root)) in
+    let near' : rat {R = ℝ} v C.- whole 2 C.* rat root C.* rat p ≤±ᵣ rat (13 // (2 ^ 76)) = lin (up & down & parts) (reify atom) unfold follows in tt in
+    let sum = sum_is 15 x Q.𝟘 in
+    let G = gauss_sum 15 (rat x) in
+    let sum' : rat {R = ℝ} x C.* rat p ≡ G = to_≡ (lin (of_≡ sum) (reify atom) unfold follows in tt) in
+    let rest = last_term (rat x) X X₂ in
+    let far = gauss_near (rat x) X in
+    let (r₁, r₂) = root_within in
+    let gap' : rat {R = ℝ} (above_root - root) C.≤ rat (1 // (2 ^ 299)) = rat_mono _ _ last.2 in
+    let gap : rat {R = ℝ} above_root C.- rat root C.≤ rat (1 // (2 ^ 299)) = lin (gap' & of_≡ (rat-sub above_root root)) (reify atom) unfold follows in tt in
+    let f = 1 // N.◌*◌ (factorial 15) 31 in
+    let small : rat {R = ℝ} (nat 2 * above_root * (f * 1 // (2 ^ 30))) C.≤ rat (2 // (2 ^ 76)) = rat_mono _ _ last.1 in
+    let small' : whole 2 C.* rat {R = ℝ} above_root C.* (rat f C.* rat (1 // (2 ^ 30))) C.≤ rat (2 // (2 ^ 76)) =
+      lin (small & of_≡ (rat-mul (nat 2 * above_root) (f * 1 // (2 ^ 30)))
+          & multiple (rat (f * 1 // (2 ^ 30))) (of_≡ (rat-mul (nat 2) above_root))
+          & multiple (whole 2 C.* rat above_root) (of_≡ (rat-mul f (1 // (2 ^ 30))))) (reify atom) unfold follows in tt in
+    let low : 1 // (2 ^ 968) ≤ x * x = Rat.lin (lo Rat.✕ lo Rat.& lo) (reify Rat.atom) unfold Rat.follows in tt in
+    let x₀ : Q.𝟘 ≤ x = Rat.lin lo (reify Rat.atom) unfold Rat.follows in tt in
+    let few = poly_apart (x * x) (1 // 4) (coefficients 15) (times_all Q.𝟘 (coefficients 15))
+      (Rat.lin (low Rat.& hi Rat.✕ hi Rat.& x₀ Rat.✕ hi) (reify Rat.atom) unfold Rat.follows in tt) last.7 in
+    let zero = poly-times (x * x) Q.𝟘 (coefficients 15) in
+    let p₁ : rat {R = ℝ} p C.≤ whole 2 = rat_mono _ _ (Rat.lin (few Rat.& zero Rat.& last.6) (reify Rat.atom) unfold Rat.follows in tt) in
+    let p₂ : rat {R = ℝ} (Q.neg (nat 2)) C.≤ rat p = rat_mono _ _ (Rat.lin (few Rat.& zero Rat.& last.6) (reify Rat.atom) unfold Rat.follows in tt) in
+    let F₀ : 𝟘 {R = ℝ} C.≤ rat f = rat_mono _ _ last.5 in
+    let R₀ : 𝟘 {R = ℝ} C.≤ rat root = rat_mono _ _ last.4 in
+    let ρ = over_root_pi in
+    let F₁ : rat {R = ℝ} f C.≤ 𝟙 = rat_mono _ _ last.8 in
+    let xf : 𝟘 {R = ℝ} C.≤ rat x C.* (rat f C.* rat (1 // (2 ^ 30))) = lin (X ✕ F₀) (reify atom) unfold follows in tt in
+    let r₃ : rat {R = ℝ} root C.≤ rat above_root = lin (r₁ & r₂) (reify atom) unfold follows in tt in
+    -- 2 root (area - G)
+    let e₁ : whole 2 C.* rat {R = ℝ} root C.* (area (rat x) C.- G) ≤±ᵣ rat x C.* rat (2 // (2 ^ 76)) =
+      lin (R₀ ✕ far.0 & R₀ ✕ far.1 & R₀ ✕ rest.0 & R₀ ✕ rest.1 & r₃ ✕ xf & X ✕ small')
+        (reify atom) unfold follows in tt in
+    let d : (𝟘 {R = ℝ} C.≤ ρ C.- rat root) × (ρ C.- rat root C.≤ rat (1 // (2 ^ 299))) =
+      (lin r₁ (reify atom) unfold follows in tt, lin (r₂ & gap) (reify atom) unfold follows in tt) in
+    let area₁ : area (rat x) C.≤ whole 3 C.* rat x =
+      lin (far & rest & of_≡ sum' & X ✕ p₁ & X ✕ F₁) (reify atom) unfold follows in tt in
+    let area₂ : C.neg (whole 3 C.* rat x) C.≤ area (rat x) =
+      lin (far & rest & of_≡ sum' & X ✕ p₂ & X ✕ F₁) (reify atom) unfold follows in tt in
+    let e₂ : whole 2 C.* (ρ C.- rat root) C.* area (rat x) ≤±ᵣ rat x C.* rat (1 // (2 ^ 200)) =
+      lin (d.0 ✕ area₁ & d.0 ✕ area₂ & d.1 ✕ X) (reify atom) unfold follows in tt in
+    lin (X ✕ near'.0 & X ✕ near'.1 & multiple (whole 2 C.* rat root) (of_≡ sum') & e₁ & e₂ & of_≡ (erf-is (rat x)) & X)
+      (reify atom) unfold follows in tt

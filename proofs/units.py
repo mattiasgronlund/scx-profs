@@ -809,14 +809,11 @@ DD = Unit(
     fixed={
         ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
         " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
-        ("dd", "round_scaled_or"): "fn round_scaled_or( hi: f64, lo: f64, r: f64, k: i32,"
-        " accurate: impl FnOnce() -> f64, ) -> f64"
-        " { match round_scaled_if(hi, lo, r, k) { Some(v) => v, None => accurate(), } }",
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "of `round_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
-        " are about `round_if` and `round_scaled_if`, which these two call)",
+        "of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
+        " only `unit2` uses `round_or`)",
     ),
 )
 
@@ -1330,6 +1327,73 @@ POWER_LAST = Unit(
     taken={("lib", "LADDER"): "rt_base"},
 )
 
+ERF_LAST = Unit(
+    name="erf_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_erf_last/src/lib.rt"},
+    functions={
+        ("lib", "gauss"): "accurate",
+        ("lib", "erf_series"): "accurate",
+        ("lib", "erfc_tail"): "accurate",
+        ("lib", "erfc_big"): "accurate",
+        ("lib", "erfc"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv_on": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use fmath_base::{exp_parts, negligible, one, ziv_on, LADDER}; use fmath_big::Big;",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
+)
+
+ERF = Unit(
+    name="erf",
+    rust={
+        "erf": f"{FMATH}/erf.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_erf/src/lib.rt",
+        "rt_tables": "proofs/fmath_erf/src/tables.rt",
+    },
+    functions={
+        ("lib", "erfc"): "erf",
+        ("lib", "erfc_phases"): "erf",
+        ("lib", "erf_ratio"): "erf",
+        ("lib", "scaled"): "erf",
+    },
+    imports={
+        "erf": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+            "exp_core": "super::exp",
+            "ERF": "super::tables",
+            "ERF_TAIL": "super::tables",
+            "ERFCX": "super::tables",
+            "two_prod": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan;"
+        " use fmath_dd::{add, mul, pow2, round_if, round_scaled_if, two_prod}; use fmath_erf_last as accurate;"
+        " use fmath_exp_rare::exp_core; use tables::{ERF, ERF_TAIL, ERFCX}; type Real = MaybeNan<f64>;",
+        "rt_tables": "type ErfcxRow = ([(f64, f64); 6], [f64; 17]);",
+    },
+    taken={("lib", "ERF"): "rt_tables", ("lib", "ERF_TAIL"): "rt_tables", ("lib", "ERFCX"): "rt_tables"},
+)
+
 DEGREES_RARE = Unit(
     name="degrees_rare",
     rust={"degrees": f"{FMATH}/degrees.rs", "trig": f"{FMATH}/trig.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1572,6 +1636,8 @@ UNITS = (
     GAMMA,
     GAMMA_LAST,
     POWER_LAST,
+    ERF_LAST,
+    ERF,
     DEGREES_RARE,
     POWER_RARE,
     GAMMA_NEAR,
@@ -1620,6 +1686,16 @@ LOG_RARE_PART = dataclasses.replace(
     part=True,
 )
 
+# The double-double exponential alone, which `erfc` calls.
+EXP_CORE_PART = dataclasses.replace(
+    EXP_RARE,
+    name="exp_core_part",
+    rust={k: f for k, f in EXP_RARE.rust.items() if k != "hyper"},
+    functions={("lib", "exp_reduced"): "exp", ("lib", "exp_core"): "exp"},
+    imports={"exp": EXP_RARE.imports["exp"]},
+    part=True,
+)
+
 PARTS = {
     "exp": (EXP_PART,),
     "trig": (TRIG_PART,),
@@ -1643,6 +1719,7 @@ PARTS = {
     "slow-exp": (EXP, EXP_RARE, LOG_RARE),
     "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
     "slow-inverse": (ANGLE, ANGLE_RARE),
-    # `ln_gamma` with all of its phases. `dd.rs` is there because it loses `round_ball_or`.
-    "gamma": (GAMMA, GAMMA_LAST, GAMMA_NEAR, DD),
+    # `ln_gamma` with all of its phases, and the double-double logarithms that it calls.
+    "gamma": (GAMMA, GAMMA_LAST, GAMMA_NEAR, DD, LOG_RARE_PART),
+    "erfc": (ERF, ERF_LAST, EXP_CORE_PART),
 }

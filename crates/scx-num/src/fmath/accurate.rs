@@ -764,13 +764,10 @@ pub(super) fn pow(x: f64, y: f64) -> f64 {
     ziv_on(&[3, LADDER[1]], C + 12, |p| pow_big(a, y, p))
 }
 
-/// The precisions of `erfc` and `ln_gamma`: from 192 bits, as 128 would leave a ball no
-/// smaller than the double-double path's once `1 - erf x` or the sum of logarithms cancels.
-const FROM_192: [usize; 2] = [3, LADDER[1]];
-
-/// The error constant of [`erfc`]. Its budget is below `2^13` units; `1 - erf x` turns that
-/// into an absolute error of a value that is at least `erfc 6 > 2^-56`, so below `2^69`
-/// units of the result, 3 bits inside the constant.
+/// The error constant of [`erfc`]. The proof gives an error of [`erf_series`] below 30000 units.
+/// `1 - erf x` turns that into an absolute error of a value that is at least `erfc 6 > 2^-56`.
+/// So the error is below `30000 * 2^56 < 2^71 - 1` units of the result, which is just inside
+/// the constant.
 const ERFC_C: i64 = C + 24;
 
 /// Above this, `erfc` takes its continued fraction; below, `1 - erf`.
@@ -780,7 +777,9 @@ const ERFC_TAIL: f64 = 6.0;
 #[cold]
 #[inline(never)]
 pub(super) fn erfc(x: f64) -> f64 {
-    ziv_on(&FROM_192, ERFC_C, |p| erfc_big(x, p))
+    // From 192 bits: 128 would leave a ball no smaller than that of the double-double path,
+    // where `1 - erf x` cancels.
+    ziv_on(&[3, LADDER[1]], ERFC_C, |p| erfc_big(x, p))
 }
 
 /// `erfc x` at precision `p`, within the error of [`ERFC_C`], for a finite nonzero `x < 28`.
@@ -885,7 +884,8 @@ const STIRLING_TERMS: usize = 51;
 #[cold]
 #[inline(never)]
 pub(super) fn ln_gamma(x: f64) -> f64 {
-    // These are the precisions of `FROM_192`.
+    // From 192 bits: 128 would leave a ball no smaller than that of the double-double path,
+    // where the sum of logarithms cancels.
     ziv_abs(&[3, LADDER[1]], C, |p| ln_gamma_big(x, p))
 }
 
@@ -939,6 +939,10 @@ fn raised(x: Big, least: Big, p: usize) -> (Big, Big, u64) {
 
 /// `1/(12 y) - 1/(360 y^3) + ...`, `terms` terms: the `k`-th is `B_2k / (2k (2k - 1) y^(2k - 1))`
 /// `= ±T_k / ((2k - 1) 4^k (4^k - 1) y^(2k - 1))`, with `T_k` the tangent numbers 1, 2, 16, 272.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the loop stays as in the version with a proof, which covers each index"
+)]
 fn stirling_series(y: Big, terms: usize, p: usize) -> Big {
     let tangent = tangent_numbers(terms, p);
     let y1 = y.recip();
@@ -971,6 +975,10 @@ fn stirling_term(t: Big, power: Big, i: usize, p: usize) -> Big {
 /// The first `terms` tangent numbers, by the recurrence of R. P. Brent and D. Harvey, "Fast
 /// computation of Bernoulli, tangent and secant numbers" (2013), which adds positive terms
 /// only: eight units a step, along at most `2 terms` steps.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the loops stay as in the version with a proof, which covers each index"
+)]
 fn tangent_numbers(terms: usize, p: usize) -> [Big; STIRLING_TERMS] {
     let mut tangent = [one(p); STIRLING_TERMS];
     let mut k = 1;
@@ -987,6 +995,10 @@ fn tangent_numbers(terms: usize, p: usize) -> [Big; STIRLING_TERMS] {
 }
 
 /// One pass of the recurrence, from place `k` on.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the loop stays as in the version with a proof, which covers each index"
+)]
 fn tangent_pass(tangent: &mut [Big; STIRLING_TERMS], k: usize, terms: usize, p: usize) {
     let mut before = Big::zero(p);
     let mut j = k;

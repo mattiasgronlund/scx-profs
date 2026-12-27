@@ -17,6 +17,8 @@ proofs are for the full path of the Rust code, from the first test to the last p
   between the poles below -2. No lower limit of `|y|` next to these zeros is proved, so the promise does not say how
   many places are correct there in the second case. The result is `+inf` at 0, at the negative integers and at the two
   infinities, and `+0` at 1 and at 2.
+- `erfc` has the promise `Within465` with `2^441` in place of `2^465` (`Within441` of `fmath_erf/specs/Promises.antt`).
+  Below 6, its last phase is `1 - erf x`. `erfc 6` is only `2^-55.4`, so the subtraction takes that many bits.
 - `exp2` of each whole number has no such limit. A power that is a double is exact in `powf` and `powi`. For a power
   that is a midpoint of two doubles, only the last phase has the promise "ties to even"
   (`fmath_power_last/specs/Promises.antt`). The contracts of `powf` and `powi` do not repeat it.
@@ -47,6 +49,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `powi` | `fmath_powi/` | all: the fast path, and the rare path of `fmath_power_rare/` |
 | `sind`, `cosd`, `sincosd` | `fmath_trig/` | all of the three: the fast paths, with the table of `sin`, and the rare paths of `fmath_degrees_rare/` |
 | `ln_gamma` | `fmath_gamma_near/` | all: the phase below 16, the Stirling phase of `fmath_gamma/`, and the last phase of `fmath_gamma_last/`, which has the reflection for each `x` from -1/2 down |
+| `erfc` | `fmath_erf/` | all: the special values, the double-double phase with its table and its three rounding tests, and the last phase of `fmath_erf_last/` |
 | none (the rare paths of `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`: `sinh_rare`, `sinh_dd` and so on) | `fmath_exp_rare/` | all of the second phase, with all special values: a value that it gives is the nearest double. Without a value, the argument is in the domain of the last phase of `fmath_exp_last/`, which `sinh_rare` and so on call. Of `powf`, the bound of `exp_core` |
 | none (the double-double helpers of `fmath/dd.rs`) | `fmath_dd/` | an error bound for each operation; the rounding tests accept only the nearest double; one rounding in the scaled functions |
 
@@ -78,6 +81,8 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_gamma_last/` | the last phase of `ln_gamma` in `fmath/accurate.rs`. `specs/LastPhase.antt` has its promise |
 | `fmath_gamma_series/` | the mathematics of `ln_gamma` near 2 and below 0: its Taylor series, and the reflection formula. It has no code |
 | `fmath_analysis/` | real analysis for `ln_gamma` and `erfc`: Stirling's formula, the product of the sine, and the error function. It has no code |
+| `fmath_erf/` | `fmath/erf.rs`. Its `gen_tables.py` writes its tables. Its `rows.py` writes `specs/Fractions.antt`: bounds of `sqrt(pi) e^(x^2) erfc x` at the centre and at the lower end of each interval of the table. The proof checks these bounds |
+| `fmath_erf_last/` | the last phase of `erfc` in `fmath/accurate.rs`: `1 - erf x` below 6, and Laplace's continued fraction from 6. The result is the rounding of a number within a part in `2^441` of the true value. `specs/Fraction.antt` proves that the convergents lie on alternating sides of the true value |
 | `fmath_*/src/` | the copy of the code |
 | `fmath_*/specs/` | what each function promises |
 | `fmath_*/proofs/` | the proofs; `Lib.antt` lists them |
@@ -88,7 +93,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 1. Change the Rust code.
 2. Run `python3 proofs/compare.py`. If the texts agree, stop here.
 3. If a table changed, run `python3 proofs/gen_tables.py`, and then the `gen_tables.py` of `fmath_log_rare`,
-   `fmath_trig_rare` and `fmath_series`. The tables of `fmath_exp_rare` and `fmath_angle_rare` have no script.
+   `fmath_trig_rare`, `fmath_series` and `fmath_erf`. The tables of `fmath_exp_rare` and `fmath_angle_rare` have no script.
 4. Make the same change in the Rattle copy.
 5. Run `proofs/check.sh RATTLE`, and correct the proofs until it passes.
 
@@ -109,13 +114,12 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in `round_or` and `round_scaled_or`. The proofs are about the tests that these two call.
+- **The closure call** in `round_or`. The proof is about `round_if`, which `round_or` calls. Only `unit2` uses it.
 - **`sin_cos_terms` and `unit2`.** `fmath_trig_last` proves the terms that `sin_cos_terms` returns, but not
   that function. `unit2` has no copy in Rattle.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.
-- **`erfc`.** It has no copy in Rattle.
 - **How near to 0 `ln_gamma` is** for the doubles next to its zeros. A test in SCX finds the least size, `5.6e-17`.
 
 Tests cover these parts.

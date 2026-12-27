@@ -236,13 +236,12 @@ pub(super) fn rounds_to_hi(hi: f64, lo: f64, e: f64) -> bool {
 
 /// The rounded `hi + lo` when every real within `r |hi|` of it rounds the same way, else
 /// `accurate()`. For a normalised pair with a finite nonzero `hi`, a normal result, and
-/// `r` at least twice the pair's proven relative error bound (the margin absorbs the
-/// tests' own roundings below), `r <= 2^-56`.
+/// `r` above the pair's proven relative error bound by the margin below, `r <= 2^-56`.
 ///
 /// First [`rounds_to_hi`] with `e = 1 + 2^54 r`, whose `eps = 2^-54 (1 - (1 + 2^-53)/e)`
-/// is above `r (1 - 2^54 r) - 2^-107`, so above half of `r` and the bound: three
-/// operations. When it fails, [`round_ball`] (whether the ends' bits agree, a little
-/// sharper), then the accurate phase.
+/// is above `r (1 - 2^54 r) - 2^-107`. The bound must be below that: half of `r` always is,
+/// and for a smaller `r` nearly all of it. Three operations. When it fails, [`round_ball`]
+/// (whether the ends' bits agree, a little sharper), then the accurate phase.
 #[inline]
 pub(super) fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64 {
     match round_if(hi, lo, r) {
@@ -266,26 +265,10 @@ fn round_ball_far(hi: f64, lo: f64, err: f64) -> Option<f64> {
     round_ball(hi, lo, err)
 }
 
-/// [`round_or`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
+/// [`round_if`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
 /// overflows (the test is on the unscaled pair; [`round_ball_scaled`] then rounds the
 /// ends as scaled reals).
 #[allow(clippy::inline_always)] // `#[inline]` left it out of line in `powf` (7 instructions a call)
-#[inline(always)]
-pub(super) fn round_scaled_or(
-    hi: f64,
-    lo: f64,
-    r: f64,
-    k: i32,
-    accurate: impl FnOnce() -> f64,
-) -> f64 {
-    match round_scaled_if(hi, lo, r, k) {
-        Some(v) => v,
-        None => accurate(),
-    }
-}
-
-/// [`round_scaled_or`], with `None` where it needs `accurate()`.
-#[allow(clippy::inline_always)] // As `round_scaled_or`.
 #[inline(always)]
 pub(super) fn round_scaled_if(hi: f64, lo: f64, r: f64, k: i32) -> Option<f64> {
     if rounds_to_hi(hi, lo, 1.0 + r * TWO_54)
@@ -304,8 +287,8 @@ const TWO_54: f64 = 18_014_398_509_481_984.0;
 ///
 /// Rounding is monotone, so it suffices that the two ends round alike. The ends are
 /// computed: `lo -/+ err` is rounded once (by at most `2^-53 (|lo| + err)`, below `2^-104
-/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (each
-/// constant is at least twice its bound), so the computed ends lie outside the exact
+/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (the
+/// proofs check it), so the computed ends lie outside the exact
 /// ones; `hi + (lo -/+ err)` then rounds them as the reals they are.
 #[inline]
 pub(super) fn round_ball(hi: f64, lo: f64, err: f64) -> Option<f64> {
