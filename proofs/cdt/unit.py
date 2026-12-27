@@ -189,8 +189,8 @@ UNIT = Unit(
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
         " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
-        "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
-        " They are the triangles with a new point, and the triangles of the first region that did not change",
+        "`refine_kept`, `refine_kept_observing`: each triangle at the first outer corner of the first mesh has a path from the first triangle of the outside."
+        " `Matched` in `specs/LastRegion.antt` has this as the condition `Around`. With it, the triangles that have a cause are the region of the last mesh",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
         "`encroaches`: the answer when a coordinate is above 2^400, or when each difference of the coordinates is below 2^-400. For the other points,"
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
