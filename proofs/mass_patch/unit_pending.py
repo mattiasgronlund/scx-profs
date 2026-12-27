@@ -6,7 +6,7 @@ UNIT = Unit(
     generic=True,
     rust={"patch": "crates/scx-mass/src/patch.rs"},
     rattle={"lib": "proofs/mass_patch/src/lib.rt"},
-    functions={("lib", n): "patch" for n in ("own_copy", "basis", "horner", "bounds")},
+    functions={("lib", n): "patch" for n in ("own_copy", "copy_start", "basis", "horner", "bounds")},
     imports={"patch": {"Curve": "scx_curve", "Ivl": "scx_num::interval", "Ring": "scx_num::ring", "Ser": "crate::tseries"}},
     fixed={},
     heads={
@@ -23,8 +23,6 @@ UNIT = Unit(
     # `compare.py` wants the full text of each item here. These are reasons only: `nurbs` is in blocks, and no rule compares it.
     rattle_only={
         ("lib", "lift"): "`Ser::lift` with a promise on all coefficients",
-        ("lib", "cut_rounding"): "`cut_rounding` of `scx_curve::seam`",
-        ("lib", "up_to_cut"): "`ParamDomain::up_to_cut` of `scx_curve::seam`",
         ("lib", "entry"): "`ControlNet::get`: a net is a list of rows",
         **{
             ("lib", n): "a block of `nurbs`"
