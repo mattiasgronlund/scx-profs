@@ -392,6 +392,10 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     function, `w` is `self.f` with the type `[T; N]` in the struct `S<N>` of the function, and `B` does not have `i`. So the three arrays have `N` items, and `zip` gives the same `N` steps.
 175. In the head of an `impl` of Rattle, `F: for<'a, 'b> Fn<(&'a A, &'b B), Output = R>` is `F: Fn(&A, &B) -> R`, which has a new lifetime for each `&` of its parameters. Each lifetime of
     `for<..>` is at one `&`, in the same order, no `&` of the parameters is without one, and there is no other lifetime in the bound.
+176. `match m.entry(K) { Entry::Occupied(e) => e.into_mut(), Entry::Vacant(e) => e.insert(V) }` is `m.entry(K).or_insert_with(|| V)`, where `Entry` is the one of `std::collections::hash_map`:
+    this is the text of `or_insert_with` in Rust. `V` does not have `e`, `?`, a loop or a jump.
+177. `sqrt(v.dot(v))` is `v.dot(v).sqrt()`, where `v` is a name and `sqrt` is a compared function with the text `if x <= 0.0 { 0.0 } else { x.sqrt() }`. Each compared method `dot` that gives an `f64` is
+    `self.x * o.x + self.y * o.y`, or that with `z`. So `v.dot(v)` is a sum of squares: it is a NaN, or it is 0 or more, and it is not -0.0. `x.sqrt()` of `f64` gives 0.0 for 0.0, so the two agree.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -4839,6 +4843,51 @@ def of_arrays(unit, file, name, whole, ts, i):  # rule 174
     return [*head, *body, P["}"]], last
 
 
+def by_entry(ts, i):  # rule 176
+    """`match m.entry(K) { .. }` as `m.entry(K).or_insert_with(|| V)`."""
+    at = i + 1
+    brace = chain_end(ts, at) if ts[i] == word("match") else 0
+    head = "{ Entry::Occupied(_1) => _1.into_mut(), Entry::Vacant(_2) => _2.insert("
+    of = holes(ts, brace, head) if brace > at + 4 else None
+    if not of or ts[brace - 1] != P[")"]:
+        return None
+    given, k = ts[at:brace], brace + len(toks(head)) - 1
+    call = next((m for m in range(len(given)) if ts_at(given, m) == P["("] and end(given, m) == len(given)), None)
+    last = end(ts, k)
+    value = ts[k + 1 : last - 1]
+    if not call or given[call - 2 : call] != toks(".entry") or not value or {of[1], *LEAVES} & {*value}:
+        return None
+    stop = last + (ts_at(ts, last) == P[","])
+    return ([*given, *toks(".or_insert_with(||"), *value, P[")"]], stop + 1) if ts_at(ts, stop) == P["}"] else None
+
+
+def root_of_dot(unit, file, ts):  # rule 177
+    """`sqrt(v.dot(v))` as `v.dot(v).sqrt()`."""
+    full = found_in(unit, file).get("sqrt")
+    every, fine = {u.name: u for u in (*ALL, unit)}.values(), False
+    for u in every if full else ():
+        for (r, n), f in u.functions.items():
+            text = (u.text.get(f) or LOADED.get(u.rust.get(f), "")) if n == "sqrt" and r in u.rattle and full == f"{module(u.rattle[r])}::sqrt" else ""
+            fine |= bool(text) and rust_body(text, n) == toks("if x <= 0.0 { 0.0 } else { x.sqrt() }")
+    if not fine or word("dot") not in ts or any(word("sqrt") in x for x in bindings(ts)):
+        return ts
+    of = {tuple(toks(x)) for x in ("(self.x * o.x) + (self.y * o.y)", "(self.x * o.x) + (self.y * o.y) + (self.z * o.z)")}
+    for u in every:
+        for (r, n), f in u.functions.items():
+            text = (u.text.get(f) or LOADED.get(u.rust.get(f), "")) if n.endswith("::dot") else ""
+            for x in items(text, False, True) if text else ():
+                if (x.kind, x.name) == ("fn", n) and (g := Generic(x, False)).result in (toks("-> f64"), toks("-> T")) and tuple(g.body) not in of:
+                    return ts
+
+    def rule(ts, i):
+        found = holes(ts, i, "sqrt(_1.dot(_1))")
+        if not found or ts_at(ts, i - 1) in (P["."], P["::"]):
+            return None
+        return [found[0], *toks(".dot("), found[0], *toks(").sqrt()")], i + 9
+
+    return scan(ts, rule)
+
+
 def rust_shape(unit, rust_file, file, name, types, result, used):  # rule 156
     """Whether the last parameter of the Rust function `name` is `fn(A, B) -> R` with these types of Rattle."""
     found = [x for x in items(unit.text[rust_file], False, True) if (x.kind, x.name) == ("fn", name)]
@@ -5295,6 +5344,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if not {"Some", "None", "Option"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(match_option, a.body))
         b.body = scan(less_one(b.body), functools.partial(of_steps, a.body))
+        if found_in(unit, file).get("Entry") == "std::collections::hash_map::Entry":
+            b.body = scan(b.body, by_entry)
+        b.body = root_of_dot(unit, file, b.body)
         b.body = scan(b.body, functools.partial(of_arrays, unit, file, name, b.body))
         b.body = scan(scan(b.body, functools.partial(chained, b)), functools.partial(largest_pair, unit, rust_file, b, a.body))
         if not {"Vec"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec":
@@ -10718,12 +10770,14 @@ RANGED_WRONG = (
     (166, "lib", "k == last", "last == k", "the bodies"),
     (166, "lib", "k == last)", "k == last - 1)", "the bodies"),
 )
-# The same for the rules 167 to 175, and for the types of rule 35 that a call or a parameter shows.
+# The same for the rules 167 to 177, and for the types of rule 35 that a call or a parameter shows.
 STEPPED_ROOT = """
 pub(crate) const FAINT: f64 = 1e-12;
 pub(crate) const WIDE: f64 = 2.0;
+pub fn sqrt(x: f64) -> f64 { if x <= 0.0 { 0.0 } else { x.sqrt() } }
 """
 STEPPED_RUST = """
+use std::collections::HashMap;
 pub const SMALL: f64 = crate::root::FAINT;
 pub struct Mark { pub at: f64, pub key: u64 }
 pub fn cleared(xs: &mut Vec<f64>, n: usize) {
@@ -10781,10 +10835,29 @@ impl<const N: usize> Grid<N> {
     }
 }
 pub trait Judge<const N: usize> { fn good(&self, x: &[f64; N], y: &[f64; N]) -> bool; }
+#[derive(Clone, Copy)]
+pub struct Way { pub x: f64, pub y: f64 }
+impl Way { pub fn dot(self, o: Self) -> f64 { (self.x * o.x) + (self.y * o.y) } }
+pub fn long(v: Way) -> f64 { let n = v.dot(v).sqrt(); n + v.x }
+pub struct Names { of: HashMap<u64, u64>, all: Vec<u64> }
+impl Names {
+    pub fn add(&mut self, k: u64) -> u64 {
+        *self.of.entry(part(k)).or_insert_with(|| { self.all.push(k); k ^ 1 })
+    }
+}
 impl<const N: usize, F: Fn(&[f64; N], &[f64; N]) -> bool> Judge<N> for F { fn good(&self, x: &[f64; N], y: &[f64; N]) -> bool { self(x, y) } }
+"""
+STEPPED_ROOTS = """use core::num::MaybeNan;
+type Real = MaybeNan<f64>;
+#[total]
+pub fn sqrt(x: Real) -> Real { if x <= 0.0 { 0.0 } else { x.sqrt() } }
 """
 STEPPED_RATTLE = """use core::marker::Unconditional;
 use core::num::MaybeNan;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+mod roots;
+use roots::sqrt;
 type Real = MaybeNan<f64>;
 trait Steps: Copy { fn next_down(self) -> Self; }
 impl Steps for f64 { #[total] fn next_down(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }
@@ -10873,21 +10946,39 @@ impl<const N: usize> Grid<N> {
     }
 }
 pub trait Judge<level m, const N: usize> { fn good(&self, x: &[Real; N], y: &[Real; N]) -> bool; }
+#[derive(Clone, Copy)]
+pub struct Way { pub x: Real, pub y: Real }
+impl Way {
+    #[total]
+    pub fn dot(self, o: Self) -> Real { (self.x * o.x) + (self.y * o.y) }
+}
+#[total]
+pub fn long(v: Way) -> Real { let n = sqrt(v.dot(v)); n + v.x }
+pub struct Names { of: HashMap<u64, u64>, all: Vec<u64> }
+impl Names {
+    #[total]
+    pub fn add(&mut self, k: u64) -> u64 {
+        *match self.of.entry(part(k)) {
+            Entry::Occupied(at) => at.into_mut(),
+            Entry::Vacant(at) => at.insert({ self.all.push(k); k ^ 1 }),
+        }
+    }
+}
 impl<level m, const N: usize, F: for<'a, 'b> Fn<m, (&'a [Real; N], &'b [Real; N]), Output = bool> + Unconditional> Judge<m, N> for F {
     #[total]
     fn good(&self, x: &[Real; N], y: &[Real; N]) -> bool { self(x, y) }
 }
 """
-STEPPED_ALL = ("cleared", "picked", "size", "half", "halves", "next", "part", "chosen", "below", "more", "between", "widest", "list", "wrong", "Grid::hits", "<F as Judge<N>>::good")
+STEPPED_ALL = ("cleared", "picked", "size", "half", "halves", "next", "part", "chosen", "below", "more", "between", "widest", "list", "wrong", "Grid::hits", "Way::dot", "long", "Names::add", "<F as Judge<N>>::good")
 STEPPED = Unit(
     name="stepped",
     generic=True,
     rust={"root": "crates/scx-num/src/root.rs", "stepped": "crates/scx-num/src/stepped.rs"},
-    rattle={"lib": "proofs/stepped/src/lib.rt"},
-    functions={("lib", n): "stepped" for n in STEPPED_ALL},
-    imports={"stepped": {}, "root": {}},
+    rattle={"lib": "proofs/stepped/src/lib.rt", "rt_roots": "proofs/stepped/src/roots.rt"},
+    functions={("rt_roots", "sqrt"): "root", **{("lib", n): "stepped" for n in STEPPED_ALL}},
+    imports={"stepped": {"HashMap": "std::collections"}, "root": {}},
     fixed={("lib", "moved"): "fn moved(x: Real, of: impl Fn(Real) -> Real) -> Real { of(x) }"},
-    structs={("lib", "Mark"): "stepped", ("lib", "Grid"): "stepped"},
+    structs={("lib", n): "stepped" for n in ("Mark", "Grid", "Way", "Names")},
     traits={("lib", "Judge"): ("stepped", ("good",), ())},
     impls={("lib", "<F as Judge<N>>"): ("stepped", ())},
     consts={("lib", "SMALL"): "stepped"},
@@ -10896,8 +10987,12 @@ STEPPED = Unit(
         ("lib", "Steps"): "trait Steps: Copy { fn next_down(self) -> Self; }",
         ("lib", "<f64 as Steps>"): "impl Steps for f64 { fn next_down(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
     },
-    heads={"lib": "use core::marker::Unconditional; use core::num::MaybeNan; type Real = MaybeNan<f64>; impl<const N: usize> Grid<N> {}"},
-    text={"root": STEPPED_ROOT, "stepped": STEPPED_RUST, "lib": STEPPED_RATTLE},
+    heads={
+        "lib": "use core::marker::Unconditional; use core::num::MaybeNan; use std::collections::HashMap; use std::collections::hash_map::Entry; mod roots; use roots::sqrt;"
+        " type Real = MaybeNan<f64>; impl<const N: usize> Grid<N> {} impl Way {} impl Names {}",
+        "rt_roots": "use core::num::MaybeNan; type Real = MaybeNan<f64>;",
+    },
+    text={"root": STEPPED_ROOT, "stepped": STEPPED_RUST, "lib": STEPPED_RATTLE, "rt_roots": STEPPED_ROOTS},
 )
 STEPPED_FINE = (
     (167, "*", ("let step = n + 1;", "let step = n.min(4) + 1;")),
@@ -10909,6 +11004,9 @@ STEPPED_FINE = (
     (172, "*", ("size(xs, j)", "size(xs, 0)")),
     (173, "*", ("{ return true; }\n    false", "{ return false; }\n    true")),
     (174, "*", ("sum ^= *c ^ s;", "sum = s;")),
+    (176, "lib", ("k ^ 1 }),", "k ^ 1 })")),
+    (176, "*", ("self.all.push(k); k ^ 1", "self.all.push(k); k")),
+    (177, "*", ("n + v.x", "n * v.x")),
 )
 STEPPED_WRONG = (
     (35, "lib", "half(half(k, b)?, a) };", "Some(half(k, b)?) };", "the bodies"),
@@ -10975,6 +11073,20 @@ STEPPED_WRONG = (
     (174, "stepped", ".zip(&turn)", ".zip(turn.iter().rev())", "the bodies"),
     (174, "stepped", "seen.iter_mut().zip(", "seen.iter_mut().skip(1).zip(", "the bodies"),
     (175, "lib", "&'b [Real; N]", "&'a [Real; N]", "the heads"),
+    (176, "lib", "at.into_mut(),", "{ self.all.push(k); at.into_mut() }", "the bodies"),
+    (176, "lib", "self.all.push(k); k ^ 1", "self.all.push(k); k ^ 2", "the bodies"),
+    (176, "lib", "self.of.entry(part(k))", "self.of.entry(k)", "the bodies"),
+    (176, "lib", "Entry::Occupied(at) =>", "Entry::Vacant(at) =>", "the bodies"),
+    (176, "lib", "use std::collections::hash_map::Entry;", "use std::collections::btree_map::Entry;", "the bodies"),
+    (176, "stepped", "or_insert_with(|| { self", "or_insert_with(|| { return 1; self", "the bodies"),
+    (177, "lib", "sqrt(v.dot(v))", "sqrt(v.dot(v) + 1.0)", "the bodies"),
+    (177, "lib", "sqrt(v.dot(v))", "sqrt(v.dot(w))", "the bodies"),
+    (177, "stepped", "v.dot(v).sqrt()", "v.dot(v).cbrt()", "the bodies"),
+    (177, "stepped", "v.dot(v).sqrt()", "v.dot(v)", "the bodies"),
+    (177, "*", "(self.x * o.x) + (self.y * o.y)", "(self.x * o.x) - (self.y * o.y)", "the bodies"),
+    (177, "*", "{ (self.x * o.x) + (self.y * o.y) }", "{ -((self.x * o.x) + (self.y * o.y)) }", "the bodies"),
+    (177, "*", "if x <= 0.0 { 0.0 }", "if x <= 0.0 { 1.0 }", "the bodies"),
+    (177, "lib", "use roots::sqrt;", "use core::cbrt as sqrt;", "the bodies"),
     (175, "lib", "&'b [Real; N]", "[Real; N]", "the heads"),
     (175, "lib", "&'b [Real; N]", "&[Real; N]", "the heads"),
     (175, "lib", "for<'a, 'b> Fn", "for<'a, 'b> FnMut", "the heads"),
@@ -11259,7 +11371,7 @@ def examples():
         ("150 to 155", LOANED, LOANED_FINE, LOANED_WRONG),
         ("156 to 162", TAKING, TAKING_FINE, TAKING_WRONG),
         ("163 to 166", RANGED, RANGED_FINE, RANGED_WRONG),
-        ("167 to 175", STEPPED, STEPPED_FINE, STEPPED_WRONG),
+        ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
