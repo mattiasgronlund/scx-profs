@@ -4192,6 +4192,10 @@ def compare(unit):
 SWAP = {"+": "-", "-": "+", "*": "/", "/": "*", "<": "<=", "<=": "<", ">": ">=", ">=": ">", "&&": "||", "&": "|", ">>": "<<", "<<": ">>", "..=": ".."}
 
 
+def last_index(ts, t):
+    return len(ts) - 1 - ts[::-1].index(t)
+
+
 def no_effect(kind, ts, lo, hi):
     """For a generic unit: the last comma of a list outside a body, and the `pub` of a field."""
     if kind in ("struct", "enum"):
@@ -4212,6 +4216,11 @@ def no_effect(kind, ts, lo, hi):
             i = end(ts, i) if ts[i] == P["["] else i + 1
     if ts[lo] == word("const") and ts[lo + 1] == word("fn"):  # rule 70
         out.add(lo)
+    head = [ts[n] for n in range(lo, i)]
+    if P["->"] in head and starts(head, k := last_index(head, P["->"]) + 1, "core::iter::"):  # rule 102: the body gives the length.
+        out |= {lo + n for n in range(k, len(head)) if head[n][0] == "i"}
+    lent = {head[n] for n in range(len(head)) if starts(head, n + 1, ": Fn(")}
+    out |= {lo + n for n in range(len(head)) if head[n] == P["&"] and ts_at(head, n - 1) == P[":"] and ts_at(head, n + 1) in lent}  # rule 103
     return out | {lo + i for i in last_commas(list(ts[lo:hi]))}
 
 
