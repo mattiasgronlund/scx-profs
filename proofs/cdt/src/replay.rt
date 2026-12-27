@@ -1,15 +1,153 @@
-//! The trait of `crates/scx-algo/src/cdt/replay.rs` that sees the reads and the writes of an insertion.
+//! The checkpoints of the insertion walk: `crates/scx-algo/src/cdt/replay.rs`, without `InsertionCache::build`.
+//!
+//! The types and the functions follow the Rust file line by line. `specs/Replay.antt` says what a block does to a
+//! triangulation, and what the trace notes.
 
-use crate::Tri;
+use crate::{Cdt, CdtError, Tri, slot};
+use budget::Budget;
+use std::sync::Arc;
+use vectors::Point2;
+
+#[derive(Clone)]
+struct Block {
+    start: u32,
+    end: u32,
+    work: u64,
+    order: Vec<u32>,
+    before: Vec<(u32, Tri)>,
+    changed: Vec<(u32, Tri)>,
+    added: Vec<Tri>,
+    anchors: Vec<(u32, u32)>,
+}
+
+impl Block {
+    #[total]
+    fn apply(
+        &self,
+        t: &mut Cdt,
+        order: &[u32],
+        same: &[bool],
+        budget: &mut Budget,
+    ) -> Result<bool, CdtError>
+        ensures refuses { result ≡ Ok false → (t.new ≡ t.old) × (budget.new ≡ budget.old) × (specs.Fits self.now t.old order.now same.now budget.old → ⊥) }
+        ensures applies {
+            result ≡ Ok true
+            → specs.Fits self.now t.old order.now same.now budget.old × (t.new ≡ specs.replayed self.now t.old) × (budget.new ≡ specs.spent self.now.work budget.old)
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → specs.Fits self.now t.old order.now same.now budget.old
+              × (((e ≡ types.Lost) × specs.Strays self.now t.old)
+                ⊎ ((e ≡ types.Exhausted (record { limit = budget.old.limit })) × (self.now.work ≡ 0) × (budget.old.limit < budget.old.used)))
+        }
+    {
+        let stable = |v| same.get(slot(v)) == Some(&true);
+        if self.work > budget.remaining()
+            || t.last != self.start
+            || order != self.order
+            || !order.iter().copied().all(stable)
+            || !self.before.iter().all(|&(i, tri)| {
+                t.tris.get(i as usize) == Some(&tri) && tri.v.into_iter().all(stable)
+            })
+        {
+            return Ok(false);
+        }
+        budget.charge(self.work)?;
+        for &(i, tri) in &self.changed {
+            *t.tri_mut(i)? = tri;
+        }
+        t.tris.extend_from_slice(&self.added);
+        for &(v, i) in &self.anchors {
+            *t.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = i;
+        }
+        t.last = self.end;
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct InsertionCache {
+    points: Arc<[Point2]>,
+    blocks: Vec<Arc<Block>>,
+    reused: usize,
+}
+
+impl InsertionCache {
+    #[must_use]
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.points - 3 }
+    {
+        self.points.len().saturating_sub(3)
+    }
+
+    #[must_use]
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ length self.now.points ≤ 3 }
+    {
+        self.len() == 0
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn reused(&self) -> usize
+        ensures { result ≡ self.now.reused }
+    {
+        self.reused
+    }
+}
 
 pub(super) trait Watch {
-    fn read(&mut self, _i: u32, _tri: Tri) {}
-    fn write(&mut self, _v: u32) {}
+    ghost sees: { Self → ℕ → types.Tri → Self → Type 0 };
+    ghost notes: { Self → ℕ → Self → Type 0 };
+
+    fn read(&mut self, _i: u32, _tri: Tri)
+        ensures { sees self.old _i _tri self.new };
+    fn write(&mut self, _v: u32)
+        ensures { notes self.old _v self.new };
 }
 
 impl Watch for () {
+    ghost sees = { λ _ _ _ _. ⊤ };
+    ghost notes = { λ _ _ _. ⊤ };
+
     #[total]
     fn read(&mut self, _i: u32, _tri: Tri) {}
     #[total]
     fn write(&mut self, _v: u32) {}
+}
+
+#[derive(Default)]
+struct Trace {
+    base: usize,
+    seen: Vec<usize>,
+    anchored: Vec<usize>,
+    before: Vec<(u32, Tri)>,
+    vertices: Vec<u32>,
+}
+
+impl Watch for Trace {
+    ghost sees = { λ old i tri new. new ≡ specs.saw i tri old };
+    ghost notes = { λ old v new. new ≡ specs.noted v old };
+
+    #[total]
+    fn read(&mut self, i: u32, tri: Tri) {
+        if (i as usize) < self.base
+            && let Some(mark) = self.seen.get_mut(i as usize)
+            && *mark != self.base
+        {
+            *mark = self.base;
+            self.before.push((i, tri));
+        }
+    }
+    #[total]
+    fn write(&mut self, v: u32) {
+        if let Some(mark) = self.anchored.get_mut(slot(v))
+            && *mark != self.base
+        {
+            *mark = self.base;
+            self.vertices.push(v);
+        }
+    }
 }
