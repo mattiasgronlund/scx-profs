@@ -66,5 +66,10 @@ UNIT = Unit(
     not_proved=(
         "a model with `N = 0` loses its constant: the laws of `Ring for TmN` need `N` not 0",
         "a quotient whose reciprocal has a coefficient without a number, such as `1 / (1e-200 + 1e200 t^2)`: the law of `/` leaves it out",
+        "the width of a result. The contracts say which operations of `Ivl` make each coefficient and each remainder, in which order, and in which"
+        " case the result is a constant or the full line. The bits of the ends come from the contracts of these operations. No contract gives a"
+        " limit of the width; `specs/Witness.antt` has limits only for small examples with one coefficient",
+        "for which models the range is in [-1, 1] or in [0, pi/2]. `acos_s` and `sin_cos_s` have finite ends for such a range"
+        " (`angle_range` and `sines_range` in `specs/Witness.antt`), and the full line for a range outside",
     ),
 )
