@@ -1255,6 +1255,8 @@ GAMMA_LAST = Unit(
     rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
     rattle={"lib": "proofs/fmath_gamma_last/src/lib.rt"},
     functions={
+        ("lib", "ln_gamma"): "accurate",
+        ("lib", "ln_gamma_big"): "accurate",
         ("lib", "ln_gamma_positive"): "accurate",
         ("lib", "raised"): "accurate",
         ("lib", "stirling_series"): "accurate",
@@ -1265,11 +1267,18 @@ GAMMA_LAST = Unit(
     imports={
         "accurate": {
             "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv_abs": "super::big",
             "PIO2_BIG": "super::tables",
         },
     },
     fixed={},
-    heads={"lib": "use fmath_base::{negligible, one}; use fmath_big::Big; use fmath_log_last::ln_of;"},
+    heads={
+        "lib": "use fmath_base::{negligible, one, ziv_abs, LADDER}; use fmath_big::Big; use fmath_log_last::ln_of;"
+        " use fmath_trig_last::{cos_series, sin_series};",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
 )
 
 POWER_LAST = Unit(
