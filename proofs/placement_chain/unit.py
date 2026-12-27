@@ -142,8 +142,5 @@ UNIT = Unit(
         " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
         " `enough` gives a limit only for the measure `Along`. For the other three measures"
         " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
-        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
-        " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
-        " gives no fact on it",
     ),
 )
