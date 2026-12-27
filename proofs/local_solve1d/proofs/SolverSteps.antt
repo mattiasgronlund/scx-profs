@@ -13,6 +13,8 @@ from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Known, Searched
 from Rattle.local_solve1d.crate.proofs.Entering use starts_later
 from Rattle.local_solve1d.specs.Domain use Starts
 from Rattle.local_solve1d.specs.Formulas use goal_of
+from Rattle.local_solve1d.specs.Closing use Closes
+from Rattle.local_solve1d.specs.Narrowed use Stopped, closes, closes_more
 from Rattle.local_solve1d.specs.Solver use Also, BestBy, Crossed, ErrorBy, Firsts, Found, FoundBy, Halved, Opposite, RootBy, Seen, Solves, nothing
 from Rattle.local_solve1d.types use Goal, IterationValue, Lent, Outcome, Sample, SolverAlgorithm, Values
 from Rattle.ranges.specs.Contracts use IfSome
@@ -159,7 +161,7 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
     pub gone_halves : (steps count : ℕ) (lo hi : Sample) (before now after : State) (result : Result Sample (solve-SolveError E))
         → Gone post count before now → Bisects (Firsts post) passes says steps lo hi now result after → Gone post (count + steps) before after
     gone_halves steps count lo hi before now after result (log, calls, few) course =
-        let (log', calls', ends) = halves_logged post passes says steps lo hi now result after course in
+        let (log', calls', ends, stop) = halves_logged post passes says steps lo hi now result after course in
         ( log' ++ log, calls_join post before now after log log' calls calls'
         , raise (let less : length (log' ++ log) ≤ count + steps = grind only (length-append log' log, few.lower, ends.lower.0) in less) )
 
@@ -168,7 +170,7 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
         → Holding post start count before now t f lower upper → Bisects (Firsts post) passes says steps lo hi now result after
         → Holding post start (count + steps) before after t f lower upper
     holding_halves start steps count lo hi before now after t f lower upper result (log, calls, holds) course =
-        let (log', calls', ends) = halves_logged post passes says steps lo hi now result after course in
+        let (log', calls', ends, stop) = halves_logged post passes says steps lo hi now result after course in
         let (few, seen, under, over) = holds.lower in
         ( log' ++ log, calls_join post before now after log log' calls calls'
         , raise ( (let less : length (log' ++ log) ≤ count + steps = grind only (length-append log' log, few, ends.lower.0) in less)
@@ -203,7 +205,7 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
           → count + steps ≤ limit → Gone post count before now → Bisects (Firsts post) passes says steps lo hi now (Err e) after
           → Ends (Err e) after
       error_halves steps count lo hi now after e fits (log, calls, few) course =
-          let (log', calls', ends) = halves_logged post passes says steps lo hi now (Err e) after course in
+          let (log', calls', ends, stop) = halves_logged post passes says steps lo hi now (Err e) after course in
           let (t, cause, earlier, whole, operation, why) = ends.lower.1 e refl in
           ( log' ++ log, calls_join post before now after log log' calls calls'
           , raise (let less : length (log' ++ log) ≤ limit = grind only (length-append log' log, few.lower, ends.lower.0, fits) in less)
@@ -247,15 +249,20 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
           → length log ≤ limit → Calls post before log after → Seen start log t v → also (Seen start log) (Outcome.Best t) v → Ends (Ok (Outcome.Best t)) after
       best_sample log after t v few calls seen more = (log, calls, raise few, (v, inl (raise seen), more))
 
+      closes_here : (steps : ℕ) (lo hi s : Sample) (log log' : Log E) → ((s' : Sample) → ◌≡◌ {A = Result Sample (solve-SolveError E)} (Ok s) (Ok s') → Stopped says (λ t v. Known t v log') steps lo hi s')
+          → Closes says (Seen start (log' ++ log)) steps lo hi s
+      closes_here steps lo hi s log log' stop =
+          closes (λ t v. Known t v log') (Seen start (log' ++ log)) (λ t v call. inr (known_sooner t v log log' call)) says steps lo hi s (stop s refl)
+
       pub root_oscillating : (count : ℕ) (lo hi s : Sample) (now after : State)
           → count + 40 ≤ limit → (gone : Gone post count before now) → Crossed (Seen start gone.0) lo hi
           → Bisects (Firsts post) passes says 40 lo hi now (Ok s) after
           → ((log' : Log E) → also (Seen start (log' ++ gone.0)) (Outcome.Root s.t) s.f) → Ends (Ok (Outcome.Root s.t)) after
       root_oscillating count lo hi s now after fits (log, calls, few) crossed course more =
-          let (log', calls', ends) = halves_logged post passes says 40 lo hi now (Ok s) after course in
+          let (log', calls', ends, stop) = halves_logged post passes says 40 lo hi now (Ok s) after course in
           ( log' ++ log, calls_join post before now after log log' calls calls'
           , raise (let less : length (log' ++ log) ≤ limit = grind only (length-append log' log, few.lower, ends.lower.0, fits) in less)
-          , (s.f, inr (inr (inl (lo, hi, s, now, log, calls, course, raise (crossed, refl, refl)))), more log') )
+          , (s.f, inr (inr (inl (lo, hi, s, now, log, calls, course, raise (crossed, refl, refl), closes_here 40 lo hi s log log' stop))), more log') )
 
       pub halved : (count : ℕ) (lo hi s : Sample) (now after : State) (log : Log E)
           → count + 20 ≤ limit → length log ≤ count → Calls post before log now → Opposite start log lo hi
@@ -263,11 +270,11 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
           → ((lt (abs s.f) acceptable ≡ true) → ((log' : Log E) → also (Seen start (log' ++ log)) (Outcome.Root s.t) s.f) → Ends (Ok (Outcome.Root s.t)) after)
             × (((log' : Log E) → also (Seen start (log' ++ log)) (Outcome.Best s.t) s.f) → Ends (Ok (Outcome.Best s.t)) after)
       halved count lo hi s now after log fits few calls signs course =
-          let (log', calls', ends) = halves_logged post passes says 20 lo hi now (Ok s) after course in
+          let (log', calls', ends, stop) = halves_logged post passes says 20 lo hi now (Ok s) after course in
           let all = calls_join post before now after log log' calls calls' in
           let less : length (log' ++ log) ≤ limit = grind only (length-append log' log, few, ends.lower.0, fits) in
-          ( (λ small more. (log' ++ log, all, raise less, (s.f, inr (inr (inr (lo, hi, s, now, log, calls, course, raise (signs, refl, refl, small)))), more log')))
-          , (λ more. (log' ++ log, all, raise less, (s.f, inr (lo, hi, s, now, log, calls, course, raise (signs, refl, refl)), more log'))) )
+          ( (λ small more. (log' ++ log, all, raise less, (s.f, inr (inr (inr (lo, hi, s, now, log, calls, course, raise (signs, refl, refl, small), closes_here 20 lo hi s log log' stop))), more log')))
+          , (λ more. (log' ++ log, all, raise less, (s.f, inr (lo, hi, s, now, log, calls, course, raise (signs, refl, refl), closes_here 20 lo hi s log log' stop), more log'))) )
 
 -- The samples that the loop holds.
 mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (start : List (Float × Float))
@@ -394,19 +401,19 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
       | inr (inl one) ↦ inr (inl one)
       | inr (inr (inl one)) ↦ inr (inr (inl one))
       | inr (inr (inr (goal, is, found))) ↦ inr (inr (inr (goal, is, found_by_later goal desired t v log log' found))) ])))
-  root_too t v log' calls (inr (inr (inl (lo, hi, s, middle, earlier, calls', course, holds)))) =
+  root_too t v log' calls (inr (inr (inl (lo, hi, s, middle, earlier, calls', course, holds, ends)))) =
       inr (inr (inl (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course
-        , raise (crossed_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2))))
-  root_too t v log' calls (inr (inr (inr (lo, hi, s, middle, earlier, calls', course, holds)))) =
+        , raise (crossed_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2), closes_more (Seen start' log') (Seen start (log' ++ log)) (λ t v. seen_too t v log') says 40 lo hi s ends)))
+  root_too t v log' calls (inr (inr (inr (lo, hi, s, middle, earlier, calls', course, holds, ends)))) =
       inr (inr (inr (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course
-        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2, holds.lower.3))))
+        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2, holds.lower.3), closes_more (Seen start' log') (Seen start (log' ++ log)) (λ t v. seen_too t v log') says 20 lo hi s ends)))
 
   best_too : (t v : Float) (log' : Log E) → Calls post before log now
       → BestBy post passes says start' now log' after t v → BestBy post passes says start before (log' ++ log) after t v
   best_too t v log' calls (inl seen) = inl (raise (seen_too t _ log' seen.lower))
-  best_too t v log' calls (inr (lo, hi, s, middle, earlier, calls', course, holds)) =
+  best_too t v log' calls (inr (lo, hi, s, middle, earlier, calls', course, holds, ends)) =
       inr (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course
-        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2))
+        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2), closes_more (Seen start' log') (Seen start (log' ++ log)) (λ t v. seen_too t v log') says 20 lo hi s ends)
 
   error_too : (e : solve-SolveError E) (log' : Log E) → ErrorBy passes most log' e → ErrorBy passes most (log' ++ log) e
   error_too e log' (inl (t, cause, earlier, whole, why)) = inl (t, cause, earlier ++ log, ap (λ l. l ++ log) whole, why)
