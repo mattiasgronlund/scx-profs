@@ -1,13 +1,13 @@
 -- What `all` and `map` give for a closure that does not change
 from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
 from Rattle.core.specs.Sequences.Array use Steps as MapSteps
-from Rattle.core.specs.Traits.Iterator use Answers, Lifted, Reaches, YieldsFirstBy
+from Rattle.core.specs.Traits.Iterator use Answers, Folds, Lifted, Mapping, Maps, Reaches, Turn, YieldsFirstBy
 from Rattle.core.specs.Traits.Iterator.Results use Checks
 from std.Bool use Bool, false, not, true
 from std.List use List, [], map, ◌∷◌
 from std.Logic use Lift, inl, inr, ◌⊎◌
 from std.Option use Option
-from std.Path use ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub Every : {B : Type 0} → (B → Type 0) → List B → Type 0
 Every M [] = Unit {0}
@@ -45,6 +45,31 @@ mod _ {ℓ} {A B F : Type 0} (view : A → B) (post : F → A → Bool → F →
               (inl (subst (M (view x)) no (gives x result h (subst (λ g. post g x result h) same turn)).1))))
       ]
 
+  -- The same for `any`
+  pub found : (M : B → Bool → Type 0) (result : Bool) (after : List B)
+      → Checks steps post false source f result after
+      → ((x : A) (r : Bool) (g : F) → post f x r g → (g ≡ f) × M (view x) r)
+      → (result ≡ false → Every (λ b. M b false) source) × (result ≡ true → Some (λ b. M b true) source)
+  found M result after (rest, g, kept, runs, end) gives =
+      let Kept = λ (rest : List B) (g : F) (_ : Unit {0}).
+        (g ≡ f) × (Every (λ b. M b false) rest → Every (λ b. M b false) source)
+        × (Some (λ b. M b true) rest → Some (λ b. M b true) source) in
+      let (same, all, some) = runs_keep steps (Answers post false) source f tt Kept (refl, λ h. h, λ h. h)
+        (λ rest g _ x after h _ (same, all, some) step turn.
+          let (still, good) = gives x false h (subst (λ g. post g x false h) same turn) in
+          (still, λ others. all (subst (Every (λ b. M b false)) (sym step.lower) (good, others)),
+            λ other. some (subst (Some (λ b. M b true)) (sym step.lower) (inr other))))
+        runs in
+      elim end [
+        | inl (done, is) ↦
+          (λ _. all (subst (Every (λ b. M b false)) (sym done.lower.0) tt),
+            λ h. absurd (cc only (h, is.lower)))
+        | inr (x, step, (is, h, turn)) ↦
+          (λ no. absurd (cc only (no, is)),
+            λ yes. some (subst (Some (λ b. M b true)) (sym step.lower)
+              (inl (subst (M (view x)) yes (gives x result h (subst (λ g. post g x result h) same turn)).1))))
+      ]
+
   pub reached : (P : B → Type 0) (g : F) (x : A)
       → Reaches steps (Answers post true) source f tt g tt x
       → Every P source
@@ -65,3 +90,39 @@ mapped post f h gives (_ ∷ _) [] _ _ none = absurd none.lower
 mapped post f h gives (x ∷ xs) (y ∷ ys) g same (next, step, others) =
     let (still, is) = gives x y next (subst (λ g. post g x y next) same step) in
     ap₂ (λ a b. a ∷ b) is (mapped post f h gives xs ys next still others)
+
+-- What a `fold` over a `map` of a list keeps, for closures that do not change
+mod _ {ℓ} {A B G F K : Type 0} (post : G → A → B → G → Type ℓ) (turn : Turn {ℓ} F K B) (g : G) (f : F) (list : List A)
+    (start result : K) where
+  pub folded : (Inv : List A → K → Type 0) → Inv list start
+      → (source : Mapping (List A) G) → source ≡ record { source = list; function = g; }
+      → Folds (Maps (Lifted {ℓ} (YieldsFirstBy {A = A} {B = A} λ x. x)) post) turn source f start result
+      → ((x : A) (rest : List A) (y : B) (g' : G) (kept next : K) (h h' : F)
+        → Inv (x ∷ rest) kept → post g x y g' → turn h kept y next h' → (g' ≡ g) × Inv rest next)
+      → Inv [] result
+  folded Inv first source is (rest, _, runs, after, (ended, _)) keeps =
+      let (_, held) = runs_keep (Maps (Lifted {ℓ} (YieldsFirstBy {A = A} {B = A} λ x. x)) post) turn source f start
+        (λ m _ kept. (m.function ≡ g) × Inv m.source kept)
+        (ap (λ m. m.function) is, subst (λ m. Inv m.source start) (sym is) first)
+        (λ m h kept y after h' next (same, held) (x, step, gave) turned.
+          let (still, good) = keeps x after.source y after.function kept next h h' (subst (λ l. Inv l kept) step.lower held)
+            (subst (λ g. post g x y after.function) same gave) turned in
+          (still, good))
+        runs in
+      subst (λ l. Inv l result) ended.lower.0 held
+
+-- Each result of a `map` has a relation with its item.
+abbrev pub Pairwise : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Pairwise R [] [] = Unit {0}
+Pairwise R (x ∷ xs) (y ∷ ys) = R x y × Pairwise R xs ys
+Pairwise R _ _ = ⊥
+
+pub related {ℓ} : {F A B : Type 0} (post : F → A → B → F → Type ℓ) (f : F) (R : A → B → Type 0)
+    → ((x : A) (r : B) (g : F) → post f x r g → (g ≡ f) × R x r)
+    → (xs : List A) (ys : List B) (g : F) → g ≡ f → MapSteps post g xs ys → Pairwise R xs ys
+related post f R gives [] [] _ _ _ = tt
+related post f R gives [] (_ ∷ _) _ _ none = none.lower
+related post f R gives (_ ∷ _) [] _ _ none = none.lower
+related post f R gives (x ∷ xs) (y ∷ ys) g same (next, step, others) =
+    let (still, holds) = gives x y next (subst (λ g. post g x y next) same step) in
+    (holds, related post f R gives xs ys next still others)
