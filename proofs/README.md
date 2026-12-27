@@ -72,6 +72,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_trig_rare/` | `fmath/trig.rs`, the rare paths of `sin`, `cos`, `sin_cos` and `tan`: each value of the first two phases is the nearest double, and `fmath_trig_last` has the last phase. `fmath_trig` calls it. Its `gen_tables.py` writes its two table files |
 | `fmath_trig_last/` | the last phase of `sin`, `cos`, `tan` and the sine in degrees in `fmath/accurate.rs`: the reduction by the bits of `2/pi`, the two series and `ziv`. The result is the rounding of a number within a part in `2^465` of the true value. The three doubles of `sin_quadrant_terms` have a sum within `2^-159` of the sine |
 | `fmath_terms/` | `sin_cos_terms` of `fmath/mod.rs`: for a finite argument, the sum of each three doubles is within `2^-159` of the sine or the cosine |
+| `fmath_unit/` | `unit2` of `fmath/root.rs`: for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to even. Also `round_or`, `round_ball_or` and `round_scaled_or` of `fmath/dd.rs`, with the call of the closure |
 | `eft_products/` | `less_product` and `exact_product` of `eft.rs`. `specs/Promises.antt` has the promises. `compare.py` does not compare them yet |
 | `fmath_log_last/` | the last phase in `fmath/accurate.rs` of the logarithms and of `asinh`, `acosh` and `atanh`. `specs/Promises.antt` has the promise of `ln_big` |
 | `fmath_angle_rare/` | the rare paths `atan_rare`, `atan2_rare`, `asin_rare` and `acos_rare` of `fmath/inverse.rs`: all special values and two double-double phases, where each value is the nearest double, and then the last phase of `fmath_angle_last/` |
@@ -151,12 +152,6 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in the `round_or` of this repository. The proof in `fmath_dd/` is about `round_if`, which `round_or`
-  calls. Only `unit2` uses it. `fmath_unit/` proves another text of `round_or`, the one of SCX, with the closure call.
-- **`unit2` of this repository.** `fmath_unit/` proves the `unit2` of SCX, which `compare.py --part algo --scx DIR` compares:
-  for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to
-  even. The text in `fmath/root.rs` of this repository is older. If the quotient is the least normal number, it does not look
-  for a midpoint, and the proof does not cover it.
 - **The text of `less_product` and `exact_product`.** `eft_products/` has their proofs, but `compare.py` does not
   compare these two functions yet: it has no rule for the form of one constant and for one trait.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.

@@ -30,7 +30,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds. `NUM.md` has the state of the other functions |
 | `certified` | in `bernstein` | proved |
 | `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25 |
-| `fmath::unit2` | `fmath_unit` | proved: each component is the nearest float |
+| `fmath::unit2`, `round_or`, `round_ball_or`, `round_scaled_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. The three others give the rounded value where the fast test settles it, or else the value of the slow path |
 
 ## Modules of `scx-algo`
 
@@ -56,7 +56,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
 | `geom/cylinder_circle` | `cylinder_circle` | proved: the number of the hits is that of the exact line and cylinder outside a margin, and each hit is near the exact line. The limits are for numbers up to 2^490. The arcs of `arc_toward` and `circle_arc_through` are also near the exact points. `arc_toward` takes the way with the higher exact middle, when the two heights differ by more than 2^-40 times the size of the coordinates. Open: a limit for the distance between the middle of an arc and the middle of the arc to the exact direction of `b` |
 | `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
-| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. The contracts also limit the width of the interval, for coordinates up to 2^247. The high end is at most `4e-14 m + 1e-60` above the distance to the nearest edge, where `m` is a limit of the distance from the point to a corner. For a triangle that is not almost flat, the two ends are near the exact distance. Open: the low end for a triangle smaller than 2^-100 or a point more than 2^100 away |
+| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. The contracts also limit the width of the interval, for coordinates up to 2^247. The high end is at most `4e-14 m + 1e-60` above the distance to the nearest edge, where `m` is a limit of the distance from the point to a corner. For a triangle that is not almost flat and has a size of 2^-216 or more, the two ends are near the exact distance. For a segment, the low end has a limit for each length. For each finite input, the low end is a finite number, 0 or more, and not above the distance. Open: how near the low end is for smaller triangles (the limit is false from 2^-229 down), and for coordinates above 2^247 |
 | `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^488, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
 | `geom/{endpoint_incidence, plane_gap}` | same names | proved |
 | `geom/fit` | `fit` | proved: limits for the centroid and the scatter matrix against the exact ones, and for the reported gaps of the center, the line and the plane against the largest exact distance of the points. No line and no plane has a smaller sum of squared distances, but for an explicit error. For a clear best direction, this gives a limit for the angle. The two need a condition: that the rotations of the eigen solver are safe. Open: that condition, a solver that does not converge in 50 sweeps, and a useful limit for small point sets. The limit is also weak for sets of about 100 mm |
@@ -141,16 +141,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 72 of the 76 units agree with the text of the first
-paragraph. The other four still have the text before SCX PR #857, #861 and #899, thus the command with `--part algo` ends with exit code 1. The proofs
-for their new text are in work:
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 76 units agree with the text of the first
+paragraph, and the command with `--part algo` ends with exit code 0.
 
-- `fmath_unit`: `round_or` and `ball_or`.
-- `dense`: `reflect`, `finite` and `least_squares`.
-- `ordered_solve`: `Band`, `Normal` and `Storage`.
-- `affine`: `Affine::axis_lengths`.
-
-The 72 units have 2152 functions whose text the program accepts, and 44 functions in `different`. A function
+The units have 2257 functions whose text the program accepts, and 48 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
 

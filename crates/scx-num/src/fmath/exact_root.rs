@@ -6,8 +6,8 @@
 //! From Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`), the files `roots`
 //! and `marks` of `rattle/library/core/src/num/elementary/nearest/`. Changed for solidcorex:
 //! the root is not an enum, the contracts are left out, and Rattle's intrinsics are Rust's own
-//! functions. The functions keep Rattle's names, expressions and order of operations. The copy
-//! of this file in `proofs/` is proved, and `proofs/compare.py` keeps the two the same.
+//! functions. The functions keep Rattle's names, expressions and order of operations. They have
+//! a proof: research note 70, section 4.5, says where it is.
 //!
 //! A mark is twice the bits of a size, a float from 0 up. So an odd mark is the tie between a
 //! float and the next one. The powers of marks are compared exactly, in a few products.

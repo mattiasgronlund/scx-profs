@@ -1,5 +1,5 @@
 -- What the elimination with complete pivoting gives.
-from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
 from Rattle.core.specs.Numbers.F64 use abs
 from Rattle.core.specs.Numbers.F64.Plain use greatest
@@ -7,10 +7,12 @@ from Rattle.dense.specs.Contracts use finite, nought
 from Rattle.dense.specs.Elimination use
     Operations, Reduced, directions_of, eliminated, entry, finish, meets, pick, right_of, scaled_rows, solution_of, swapped, upto
 from Rattle.dense.types use AffineSolutions
+from Rattle.errors.types use limits-MAX_ALLOC_BYTES
 from Rattle.matrix.types use Matrix
 from RattleFloats.Ieee use Float, eq, le, lt
 from native.List use get_or, length
-from std.Bool use Bool, false, true
+from RattleLanguage.Options use all
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, Perm, [], map, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -116,19 +118,41 @@ mod _ (a : Matrix) (b : List Float) where
   abbrev pub final : Reduced Float
   final = finish double a.rows a.cols a.«data» b
 
-  -- `Some` exactly if the input is sound and each row without a pivot has a right-hand side of at most `tolerance`.
-  -- So the causes of `None` are bad input and an equation that misses by more (or by a NaN).
-  -- `Some` gives the formulas of `Elimination` for these rows: one solution, and one direction for each column without
-  -- a pivot. The unknowns of the columns are 0, .., n - 1 in some order. The numbers are not always finite.
+  -- The solutions that the formulas of `Elimination` give for these rows
+  abbrev pub origin : List Float
+  origin = solution_of double final.rows final.unknowns a.cols none final.rank
+
+  abbrev pub directions : List (List Float)
+  directions = directions_of double a.cols final (a.cols - final.rank)
+
+  -- The number of values in the directions, or in `origin` if there is no direction
+  abbrev pub stored : ℕ
+  stored = a.cols * max (a.cols - final.rank) 1
+
+  -- These values need more bytes than the limit. One value has a size of one byte or more: the contract of `fits` does not
+  -- give the size of an `f64`.
+  abbrev pub TooLarge : Type 0
+  TooLarge = (size : ℕ) × (0 < size) × (limits-MAX_ALLOC_BYTES < stored * size)
+
+  abbrev pub Storable : Type 0
+  Storable = (size : ℕ) × (0 < size) × (stored * size ≤ limits-MAX_ALLOC_BYTES)
+
+  -- `None` for a sound input has three causes, and no other one: an equation without a pivot misses by more than `tolerance`
+  -- (or by a NaN), the directions are too large to store, or a number of the solutions is not finite.
+  -- `Some` shows that no cause is there. It gives the formulas of `Elimination` for these rows: one solution, and one direction
+  -- for each column without a pivot, all of them finite. The unknowns of the columns are 0, .., n - 1 in some order.
   abbrev pub Found : Float → Option AffineSolutions → Type 0
-  Found tolerance none = Sound → meets double a.cols tolerance final ≡ false
+  Found tolerance none =
+      Sound → (meets double a.cols tolerance final ≡ false) ⊎ TooLarge ⊎ (finite origin && all finite directions ≡ false)
   Found tolerance (some s) =
       (0 < a.cols) × (length b ≡ a.rows) × (finite a.«data» ≡ true) × (finite b ≡ true)
       × (length s.origin ≡ a.cols) × Long a.cols s.directions
       × (rank : ℕ) × (rank ≤ a.rows) × (rank + length s.directions ≡ a.cols)
       × (rank ≡ final.rank)
       × (meets double a.cols tolerance final ≡ true)
-      × (s.origin ≡ solution_of double final.rows final.unknowns a.cols none final.rank)
-      × (s.directions ≡ directions_of double a.cols final (a.cols - final.rank))
+      × (s.origin ≡ origin)
+      × (s.directions ≡ directions)
       × Perm final.unknowns (upto a.cols)
       × Wider a.cols final.rows × (length final.rows ≡ a.rows)
+      × Storable
+      × (finite s.origin ≡ true) × (all finite s.directions ≡ true)

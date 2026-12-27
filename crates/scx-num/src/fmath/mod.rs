@@ -13,7 +13,7 @@
 //! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
 //! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
+//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
 //! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
 //! the inverse trigonometric functions first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a
@@ -21,14 +21,10 @@
 //! the halfway points (`powf`, `powi`) and rounds those exactly. On the
 //! inputs below the multi-precision path ran for under 0.04% of calls, the tighter
 //! double-double for under 2%.
-//! `cbrt` and `hypot` end in an exact search (`exact_root`) that decides every input; the other
-//! functions stop at 512 bits, so their time has a fixed limit. `proofs/` holds a proof of each
-//! function, for all its phases: `cbrt` and `hypot` give the nearest double, and the result of the
-//! others is the rounding of a number within a part in `2^465` of the true value. For `erfc` the part
-//! is `2^441`, and for `ln_gamma` the limit is `2^-467 (1 + |y|)`, absolute. The proofs also hold for
-//! the products without a fused multiply-add in [`crate::eft`], which wasm uses. `proofs/README.md`
-//! says what the proofs do not cover.
-//! `docs/research/70-fmath-correct-rounding.md` holds the design and the bounds.
+//! `cos`, `asin`, `acos`, `atan` and `atan2` keep a plain-double fast path ahead of the
+//! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
+//! and each bound's proof.
+//! `cbrt` and `hypot` have one fast root. After it, an exact search (`exact_root`) decides.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -102,63 +98,11 @@
 //! 294 to 305, `sinh` 215 to 238, `cosh` 199 to 216, `tanh` 224 to 244, `cbrt` 123 to
 //! 114, `hypot` 188 to 179, `powf` 444 to 466, `powi` 351 to 368.
 //!
-//! Some functions have new fast paths since. MEASURED 2026-12-25 and 2026-12-26 on a Ryzen 9
-//! 3900X, one core pinned, 4,096 random inputs in `[-10, 10]` (logarithms: `[0, 20]`; `asin`,
-//! `acos` and `atanh`: `[-1, 1]`; `acosh`: `[1, 20]`; `powf`:
-//! `x` in `[0, 10]`, `y` in `[-10, 10]`), best of 200 passes, in ns before and after, for calls that each wait
-//! for the one before and for independent calls. The targets are the default x86-64 one and
-//! `wasm32-wasip1` under wasmtime 49:
-//!
-//! | function | x86-64, waiting | x86-64, independent | wasm32, waiting | wasm32, independent |
-//! |---|---|---|---|---|
-//! | `exp` | 33.5 to 17.8 | 18.2 to 10.6 | 34.1 to 18.1 | 22.5 to 10.6 |
-//! | `exp2` | 29.9 to 20.4 | 15.6 to 12.9 | 36.3 to 21.4 | 24.2 to 16.0 |
-//! | `hypot` | 30.0 to 17.2 | 17.4 to 9.3 | 36.6 to 21.0 | 25.6 to 12.2 |
-//! | `cbrt` | 32.6 to 23.3 | 16.1 to 13.4 | 36.4 to 23.8 | 20.5 to 14.0 |
-//! | `ln` | 32.6 to 14.7 | 21.8 to 10.5 | 38.3 to 14.8 | 26.4 to 10.5 |
-//! | `log2` | 34.8 to 21.2 | 25.4 to 12.3 | 41.1 to 22.7 | 34.0 to 14.4 |
-//! | `log10` | 39.9 to 21.2 | 26.2 to 12.3 | 43.2 to 21.5 | 31.1 to 13.1 |
-//! | `ln_1p` | 36.5 to 21.3 | 25.1 to 13.2 | 51.3 to 27.0 | 39.4 to 17.7 |
-//! | `log` | 61.3 to 29.3 | 49.5 to 18.1 | 70.3 to 34.8 | 61.5 to 25.6 |
-//! | `atan` | 44.5 to 29.0 | 33.7 to 17.0 | 52.2 to 25.5 | 42.8 to 16.5 |
-//! | `atan2` | 45.8 to 38.0 | 40.1 to 28.1 | 59.4 to 33.3 | 52.8 to 25.0 |
-//! | `asin` | 60.9 to 39.5 | 50.1 to 28.5 | 81.1 to 42.5 | 68.1 to 30.2 |
-//! | `acos` | 42.9 to 41.0 | 35.2 to 29.3 | 52.5 to 41.4 | 46.8 to 29.4 |
-//! | `sin` | 32.8 to 18.3 | 28.0 to 11.0 | 46.0 to 18.1 | 40.9 to 11.6 |
-//! | `cos` | 30.3 to 17.2 | 25.8 to 10.3 | 43.2 to 17.4 | 38.0 to 11.0 |
-//! | `sin_cos` | 36.4 to 21.4 | 33.2 to 15.2 | 61.0 to 21.3 | 55.3 to 15.8 |
-//! | `tan` | 46.4 to 27.8 | 36.4 to 19.7 | 70.0 to 32.2 | 55.9 to 22.8 |
-//! | `sinh` | 49.5 to 29.6 | 35.6 to 18.1 | 59.8 to 35.0 | 44.9 to 25.2 |
-//! | `cosh` | 50.0 to 31.3 | 34.3 to 18.5 | 52.7 to 31.8 | 38.6 to 21.8 |
-//! | `sinh_cosh` | 52.2 to 31.6 | 44.3 to 25.5 | 62.1 to 34.7 | 51.7 to 27.4 |
-//! | `tanh` | 55.4 to 31.1 | 41.3 to 20.2 | 62.1 to 35.6 | 47.1 to 25.4 |
-//! | `exp_m1` | 37.8 to 22.9 | 25.2 to 13.5 | 41.9 to 22.7 | 27.7 to 15.5 |
-//! | `asinh` | 77.1 to 28.7 | 63.9 to 20.2 | 90.7 to 33.9 | 76.0 to 21.2 |
-//! | `acosh` | 61.5 to 25.9 | 49.7 to 18.1 | 74.8 to 34.5 | 60.3 to 22.4 |
-//! | `atanh` | 61.5 to 27.0 | 50.0 to 17.7 | 78.0 to 32.1 | 68.5 to 22.3 |
-//! | `powf` | 75.5 to 36.0 | 61.7 to 27.6 | 84.6 to 39.9 | 77.6 to 32.2 |
-//! | `powi`, `n` = 3 | 22.0 to 14.1 | 19.2 to 9.1 | 35.1 to 12.5 | 31.1 to 8.5 |
-//! | `powi`, `n` from -8 to 8 | 27.8 to 20.0 | 29.2 to 22.4 | 42.2 to 21.1 | 38.7 to 21.5 |
-//! | `sind` | 34.8 to 20.4 | 33.2 to 12.2 | 45.8 to 19.6 | 44.1 to 12.9 |
-//! | `cosd` | 33.3 to 20.2 | 28.6 to 12.1 | 43.6 to 19.4 | 38.2 to 12.6 |
-//! | `sincosd` | 53.7 to 24.6 | 47.5 to 18.3 | 74.0 to 25.1 | 69.6 to 19.6 |
-//!
-//! `sind`, `cosd` and `sincosd` have inputs in `[-360, 360]`. They are slower for tiny arguments,
-//! where the fast path gives no result: at `1e-9` degrees and below, a call costs 7 to 14 ns more on
-//! x86-64 and 5 to 20 ns more on wasm32. Above `2^17` degrees they cost the same on x86-64 and about
-//! 10% more on wasm32.
-//!
-//! Above 40 (`tanh`: above 20), `sinh` to `exp_m1` take their old paths. That costs the same as before on x86-64. On
-//! wasm32, `sinh` is slower there (34.9 to 46.7 waiting, 24.2 to 34.9 independent), and so is
-//! `exp_m1` (36.3 to 45.0, 24.1 to 34.5). The cause is not known. Below `2^-7`, `ln_1p` and
-//! `atanh` take their old paths, and the test for that costs up to 0.8 ns and 2.5 ns. `asinh`
-//! above `2^400` costs up to 1.7 ns more. `powf` is slower where its fast path gives nothing: by 8 to
-//! 10 ns for `x = 1` and for `y = 0` (1.4 to 10.2 and 1.7 to 10.6 on x86-64), and by 10 to 14 ns for an
-//! overflow or an underflow to 0 (22.3 to 32.7). For a subnormal result it is up to 18% slower. For `x < 0` it
-//! is the same on x86-64 and up to 11% slower on wasm32. `powi` is slower where `x^|n|` is outside `2^-900` to
-//! `2^900`, because it then takes both paths: `x^7` 30.5 to 40.1 waiting and 25.7 to 37.0
-//! independent on x86-64, and at worst (`x^-20`) 38.5 to 68.8 independent. Above `|n|` = 4,096
-//! it takes its old path, at up to 2 ns more.
+//! `exp` has had a fast path of its own since. MEASURED 2026-12-26, off the repository, on a
+//! Ryzen 9 3900X, one core pinned, 4,096 random inputs in `[-10, 10]`, before and after:
+//! independent calls 18.7 to 11.8 ns and dependent calls 32.4 to 17.7 ns on the default x86-64
+//! target, 27.1 to 15.1 ns and 37.0 to 21.9 ns on `wasm32-wasip1`. No call takes more than
+//! about 10 us on x86-64 and 33 us on wasm32 (research note 70, section 4.1).
 //!
 //! The default x86-64 target has no fused multiply-add instruction, so every
 //! [`crate::eft::two_prod`] is a call to a library `fma`: on `x86_64-unknown-linux-gnu`,
@@ -175,6 +119,7 @@
 
 mod accurate;
 mod angle;
+// Generated, as `tables`.
 #[rustfmt::skip]
 mod atan_table;
 mod big;
@@ -427,6 +372,7 @@ pub fn acosh(x: f64) -> f64 {
 pub fn atanh(x: f64) -> f64 {
     hyper_inverse::atanh(x)
 }
+
 /// `sqrt(x^2 + y^2)`, without overflow or underflow on the way.
 #[inline]
 #[must_use]

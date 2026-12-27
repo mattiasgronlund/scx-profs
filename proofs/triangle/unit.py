@@ -38,6 +38,8 @@ UNIT = Unit(
     enums={("lib", "Crossing"): "triangle"},
     complete=("triangle",),
     not_proved=(
-        "`segment_distance` and `distance`: how near the low end is for a segment shorter than `2^-200`, for a triangle smaller than `2^-100`, and for a point more than `2^100` away from a triangle; runs of the Rust code show that the low end is still near in a part of these ranges",
+        "`distance`: how near the low end is for a triangle smaller than `2^-216`; the limit of `NarrowFace` is false from `2^-229` down, and runs of the Rust code found no point outside it from `2^-228` to `2^-216`",
+        "`segment_distance` and `distance`: how near the ends are for a coordinate above `2^247`; runs of the Rust code show that the low end is then 0 for some points and near for other points",
+        "for these inputs, and for a segment with a length of about `3e-149` or less, the promise for the low end is: a finite number, 0 or more, and not above the exact distance",
     ),
 )
