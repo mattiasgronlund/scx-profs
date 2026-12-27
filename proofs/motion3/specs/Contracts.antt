@@ -1,0 +1,133 @@
+-- What the functions promise on doubles.
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.affine.specs.Formulas use all_finite, apply, columns, first, second, third, vector_of
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg, sqrt
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.fmath_shared.specs.Complete use Within465
+from Rattle.motion3.specs.Formulas use
+    Quat, Scalars, closeness, eased_part, mixed, nearer, part_way, quat, read, shift_to, x_image, y_image, z_image
+from Rattle.vectors.specs.Contracts use IsSin
+from Rattle.vectors.specs.Formulas use
+    direction, gap, has_direction, has_unit, is_finite, length_squared, moved, one, root, scaled, third as third_axis, unit,
+    unit_or_z, cross, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from std.Bool use Bool, cond, not, true, false, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub PointF : Type 0
+PointF = Point3 Float
+
+abbrev pub VecF : Type 0
+VecF = Vec3 Float
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+abbrev pub quarter : Float
+quarter = lit 4598175219545276416
+
+-- 0.9995
+abbrev pub nearly_equal : Float
+nearly_equal = lit 4607177915200390038
+
+abbrev pub float : Scalars Float
+float = record {
+  nought = zero;
+  one = one;
+  two = two;
+  quarter = quarter;
+  plus = λ a b. a + b;
+  minus = λ a b. a - b;
+  times = λ a b. a * b;
+  over = λ a b. a / b;
+  negated = neg;
+  below = lt;
+  root = sqrt;
+}
+
+abbrev pub IsAcos : Float → Float → Type 0
+IsAcos x r = Within465 (elementary.acos x) r
+
+-- ---- The turn about a line
+
+abbrev pub distance : PointF → PointF → Float
+distance p q = root (length_squared (gap p q))
+
+abbrev pub still : (from_ to : Affine) → Float → PointF → Bool
+still from_ to tol p = le (distance (apply from_ p) (apply to p)) tol
+
+-- `off_from` and `off_to` are the two images of the point beside the line.
+abbrev pub as_far : (from_ : Affine) → (off_from off_to : PointF) → Float → PointF → Bool
+as_far from_ off_from off_to tol p =
+    le (abs (distance off_from (apply from_ p) - distance off_to (apply from_ p))) tol
+
+-- The axis of the turn, and a direction square to it
+abbrev pub along : VecF → VecF
+along dir = unit (direction dir)
+
+abbrev pub side : VecF → VecF
+side dir = unit_or_z (cross (third_axis (along dir)) (along dir))
+
+abbrev pub reached : PointF → VecF → Float → PointF
+reached on dir reach = moved on (scaled dir reach)
+
+abbrev pub is_finite_point : PointF → Bool
+is_finite_point p = finite p.x && finite p.y && finite p.z
+
+abbrev pub same_place : PointF → PointF → Bool
+same_place p q = eq p.x q.x && eq p.y q.y && eq p.z q.z
+
+-- Whether the line, the reach and the tolerance name a question
+abbrev pub is_question : PointF → VecF → (reach tol : Float) → Bool
+is_question on dir reach tol =
+    has_direction dir && has_unit (direction dir) && finite tol && lt zero reach
+      && is_finite_point (reached on (along dir) reach) && is_finite_point (reached on (side dir) reach)
+      && not (same_place (reached on (along dir) reach) on) && not (same_place (reached on (side dir) reach) on)
+
+abbrev pub keeps_side : (from_ to : Affine) → Float → (off p : PointF) → Bool
+keeps_side from_ to tol off p = as_far from_ (apply from_ off) (apply to off) tol p
+
+abbrev pub turned_about : (from_ to : Affine) → PointF → VecF → (reach tol : Float) → Bool
+turned_about from_ to on dir reach tol =
+    is_question on dir reach tol && still from_ to tol on && still from_ to tol (reached on (along dir) reach)
+      && keeps_side from_ to tol (reached on (side dir) reach) on
+      && keeps_side from_ to tol (reached on (side dir) reach) (reached on (along dir) reach)
+
+-- ---- The way between two turns
+
+abbrev pub clamped : Float → Float
+clamped d = cond (lt d (neg one)) (neg one) (cond (lt one d) one d)
+
+-- `r` is `t` of the way from the quaternion `p` to the nearer one of `q` and its negative. The weights are 1 - t and t
+-- where the two are near, and else the quotients of sines.
+abbrev pub Towards : (p q : List Float) → Float → List Float → Type 0
+Towards p q t r = elim (lt nearly_equal (closeness float p q)) [
+  | true ↦ r ≡ mixed float p (nearer float p q) (one - t) t
+  | false ↦
+      (arc : Float) × (s : Float) × (a : Float) × (b : Float) × IsAcos (clamped (closeness float p q)) arc × IsSin arc s
+      × IsSin ((one - t) * arc) a × IsSin (t * arc) b × (r ≡ mixed float p (nearer float p q) (a / s) (b / s))
+]
+
+-- The pose with the turn `q` that puts the point `c` at `at`
+abbrev pub posed : Quat Float → (c at : VecF) → Affine
+posed q c at =
+    columns (x_image float q) (y_image float q) (z_image float q)
+      (shift_to float (x_image float q) (y_image float q) (z_image float q) c at)
+
+-- A NaN time is the time 0.
+abbrev pub part_at : Float → Float
+part_at t = eased_part float (greatest t zero)
+
+abbrev pub Eased : (from_ to : Affine) → PointF → Float → Affine → Type 0
+Eased from_ to centre t r = elim (le one t) [
+  | true ↦ r ≡ to
+  | false ↦
+      (q : List Float)
+      × Towards (read float (first from_) (second from_) (third from_)) (read float (first to) (second to) (third to))
+          (part_at t) q
+      × (r ≡ posed (quat float q) (vector_of centre)
+          (part_way float (vector_of (apply from_ centre)) (vector_of (apply to centre)) (part_at t)))
+]
