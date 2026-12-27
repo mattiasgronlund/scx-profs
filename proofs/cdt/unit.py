@@ -174,8 +174,8 @@ UNIT = Unit(
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
-        "`refine_kept`, `refine_kept_observing`: for the error `Lost`, the contracts give no cause. `takes` gives it when its walk has more than `4 * len + 8` steps"
-        " or finds no next triangle, and no promise says when this occurs. `Triangulation::new` does not give `Lost` (`Refused` in `specs/Meshes.antt`)."
+        "`refine_kept`, `refine_kept_observing`: for the error `Lost`, the contracts give no cause. `takes` does not give it if the triangles cover each place one time"
+        " (`Adrift` in `specs/Locates.antt`). `Triangulation::new` does not give `Lost` (`Refused` in `specs/Meshes.antt`)."
         " `Triangulation::split` does not give it if the triangles cover each place one time and the two ends have triangles (`Whole`)."
         " `Triangulation::insert` does not give it, with segments or without them, if there are names for the new triangles (`Declines`)",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
