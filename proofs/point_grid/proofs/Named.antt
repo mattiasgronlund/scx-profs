@@ -1,0 +1,383 @@
+-- Each point within the reach has its index in the list that `near` gives, and each index occurs one time.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_cmp_itself
+from Rattle.std.specs.Collections.BTree use is_some
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Equal, int_cmp, is_eq, list_cmp
+from Rattle.point_grid.crate.proofs.Lists use same_key
+from Rattle.point_grid.crate.proofs.Reach use cube_next, hair
+from Rattle.point_grid.specs use
+    Close, Doubles, In, InBall, Once, Reaches, Within, all_of, around, cell, cube_of, each_has_cell, finite, has_cell, in_cell, in_cells, indices, is_flat, near, near_cell, steps, three
+from Rattle.point_grid.specs.Contracts use number, square
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, le
+from RattleFloats.Proofs.FloatOps use le_iff
+from RattleFloats.Proofs.Whole use int, of_int_exact
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use length
+use native.Nat as NatL
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌//◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+in_left : {A : Type 0} (x : A) (xs ys : List A) → In x xs → In x (xs ++ ys)
+in_left _ [] _ never = absurd never
+in_left x (_ ∷ xs) ys (inl is) = inl is
+in_left x (_ ∷ xs) ys (inr more) = inr (in_left x xs ys more)
+
+in_right : {A : Type 0} (x : A) (xs ys : List A) → In x ys → In x (xs ++ ys)
+in_right _ [] _ it = it
+in_right x (_ ∷ xs) ys it = inr (in_right x xs ys it)
+
+in_parts : {A : Type 0} (x : A) (xs ys : List A) → In x (xs ++ ys) → In x xs ⊎ In x ys
+in_parts _ [] _ it = inr it
+in_parts x (_ ∷ xs) ys (inl is) = inl (inl is)
+in_parts x (_ ∷ xs) ys (inr more) = elim (in_parts x xs ys more) [ | inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+once_join : {A : Type 0} (xs ys : List A) → Once xs → Once ys → ((x : A) → In x xs → In x ys → ⊥) → Once (xs ++ ys)
+once_join [] _ _ two _ = two
+once_join (x ∷ xs) ys (new, one) two apart =
+    (λ it. elim (in_parts x xs ys it) [ | inl a ↦ new a | inr b ↦ apart x (inl refl) b ],
+      once_join xs ys one two λ y a b. apart y (inr a) b)
+
+-- ---- Whole numbers
+
+parts : (n : ℤ) → int n ≡ nat (positive_part n) - nat (negative_part n)
+parts (pos n) = lin tt (reify atom) unfold follows in tt
+parts (negsuc n) = lin tt (reify atom) unfold follows in tt
+
+below_two : (x z : ℤ) → Q.◌<◌ (int z) (Q.◌+◌ (int x) (nat 2))
+    → N.◌<◌ (positive_part z + negative_part x) (positive_part x + negative_part z + 2)
+below_two x z less =
+    let left = QL.nat-add (positive_part z) (negative_part x) in
+    let right = QL.nat-add (positive_part x + negative_part z) 2 in
+    let right' = QL.nat-add (positive_part x) (negative_part z) in
+    elim (NatL.eq-zero-or-pos (N.◌-◌ (positive_part x + negative_part z + 2) (positive_part z + negative_part x))) [
+      | inr it ↦ omega only it
+      | inl over ↦ absurd (less (lin (parts x & parts z & left & right & right' & QL.nat_mono (positive_part x + negative_part z + 2) (positive_part z + negative_part x) (omega only over)) (reify atom) unfold follows in tt))
+    ]
+
+abbrev Step : ℤ → Type 0
+Step d = (d ≡ negsuc 0) ⊎ ((d ≡ pos 0) ⊎ (d ≡ pos 1))
+
+next_to : (x z : ℤ) → Q.◌<◌ (int z) (Q.◌+◌ (int x) (nat 2)) → Q.◌<◌ (int x) (Q.◌+◌ (int z) (nat 2))
+    → (d : ℤ) × Step d × (z ≡ x +ℤ d)
+next_to x z up down =
+    let a = below_two x z up in
+    let b = below_two z x down in
+    let u = positive_part z + negative_part x in
+    let v = positive_part x + negative_part z in
+    elim (NatL.eq-zero-or-pos (N.◌-◌ v u)) [
+      | inr lower ↦ (negsuc 0, inl refl, omega only (a, b, lower, integers))
+      | inl least ↦ elim (NatL.eq-zero-or-pos (N.◌-◌ u v)) [
+          | inl most ↦ (pos 0, inr (inl refl), omega only (least, most, integers))
+          | inr higher ↦ (pos 1, inr (inr refl), omega only (a, b, higher, integers))
+        ]
+    ]
+
+-- ---- The walk over the neighbours
+
+in_steps : (key : List ℤ) (f : ℤ → List (List ℤ)) (d : ℤ) → Step d → In key (f d) → In key (steps f)
+in_steps key f d (inl is) it = in_left key (f (negsuc 0)) _ (subst (λ z. In key (f z)) is it)
+in_steps key f d (inr (inl is)) it =
+    in_right key (f (negsuc 0)) _ (in_left key (f (pos 0)) (f (pos 1)) (subst (λ z. In key (f z)) is it))
+in_steps key f d (inr (inr is)) it =
+    in_right key (f (negsuc 0)) _ (in_right key (f (pos 0)) (f (pos 1)) (subst (λ z. In key (f z)) is it))
+
+from_steps : (key : List ℤ) (f : ℤ → List (List ℤ)) → In key (steps f) → (d : ℤ) × In key (f d)
+from_steps key f it = elim (in_parts key (f (negsuc 0)) _ it) [
+    | inl a ↦ (negsuc 0, a)
+    | inr more ↦ elim (in_parts key (f (pos 0)) (f (pos 1)) more) [ | inl b ↦ (pos 0, b) | inr c ↦ (pos 1, c) ]
+  ]
+
+once_steps : (f : ℤ → List (List ℤ)) → ((d : ℤ) → Once (f d))
+    → ((key : List ℤ) (d e : ℤ) → In key (f d) → In key (f e) → d ≡ e) → Once (steps f)
+once_steps f each same =
+    once_join (f (negsuc 0)) _ (each _)
+      (once_join (f (pos 0)) (f (pos 1)) (each _) (each _) λ key a b. absurd (grind only (same key _ _ a b)))
+      λ key a rest. elim (in_parts key (f (pos 0)) (f (pos 1)) rest) [
+        | inl b ↦ absurd (grind only (same key _ _ a b))
+        | inr c ↦ absurd (grind only (same key _ _ a c))
+      ]
+
+abbrev cube : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → List ℤ
+cube x y z dx dy dz = (x +ℤ dx) ∷ (y +ℤ dy) ∷ (z +ℤ dz) ∷ []
+
+shift_same : (x d e : ℤ) → x +ℤ d ≡ x +ℤ e → d ≡ e
+shift_same x d e is = omega only (is, integers)
+
+head_same : (a b : ℤ) (xs ys : List ℤ) → a ∷ xs ≡ b ∷ ys → (a ≡ b) × (xs ≡ ys)
+head_same a b xs ys is = (grind only is, grind only is)
+
+around_has : (x y z a b c dx dy dz : ℤ) → Step dx → Step dy → Step dz → a ≡ x +ℤ dx → b ≡ y +ℤ dy → c ≡ z +ℤ dz
+    → In (a ∷ b ∷ c ∷ []) (around x y z)
+around_has x y z a b c dx dy dz X Y Z is_a is_b is_c =
+    let key = a ∷ b ∷ c ∷ [] in
+    let same : (x +ℤ dx) ∷ (y +ℤ dy) ∷ (z +ℤ dz) ∷ [] ≡ key = λ i. sym is_a i ∷ sym is_b i ∷ sym is_c i ∷ [] in
+    in_steps key (λ dx. steps (λ dy. steps (λ dz. cube x y z dx dy dz ∷ []))) dx X
+      (in_steps key (λ dy. steps (λ dz. cube x y z dx dy dz ∷ [])) dy Y
+        (in_steps key (λ dz. cube x y z dx dy dz ∷ []) dz Z (inl same)))
+
+cube_same : (x y z dx dy dz ex ey ez : ℤ) → cube x y z dx dy dz ≡ cube x y z ex ey ez → (dx ≡ ex) × (dy ≡ ey) × (dz ≡ ez)
+cube_same x y z dx dy dz ex ey ez is =
+    let (a, more) = head_same _ _ _ _ is in
+    let (b, last) = head_same _ _ _ _ more in
+    let (c, _) = head_same _ _ _ _ last in
+    (shift_same x dx ex a, shift_same y dy ey b, shift_same z dz ez c)
+
+one_key : (key other : List ℤ) → In key (other ∷ []) → other ≡ key
+one_key _ _ (inl is) = is
+one_key _ _ (inr never) = absurd never
+
+pub around_once : (x y z : ℤ) → Once (around x y z)
+around_once x y z =
+    let f : ℤ → ℤ → ℤ → List (List ℤ) = λ dx dy dz. cube x y z dx dy dz ∷ [] in
+    once_steps (λ dx. steps (λ dy. steps (f dx dy)))
+      (λ dx. once_steps (λ dy. steps (f dx dy))
+        (λ dy. once_steps (f dx dy) (λ dz. (λ never. never, tt))
+          λ key d e a b. (cube_same x y z dx dy d dx dy e (one_key key _ a ∙ sym (one_key key _ b))).2)
+        λ key d e a b.
+          let (k, a') = from_steps key (f dx d) a in
+          let (l, b') = from_steps key (f dx e) b in
+          (cube_same x y z dx d k dx e l (one_key key _ a' ∙ sym (one_key key _ b'))).1)
+      λ key d e a b.
+        let (j, a1) = from_steps key (λ dy. steps (f d dy)) a in
+        let (k, a2) = from_steps key (f d j) a1 in
+        let (l, b1) = from_steps key (λ dy. steps (f e dy)) b in
+        let (m, b2) = from_steps key (f e l) b1 in
+        (cube_same x y z d j k e l m (one_key key _ a2 ∙ sym (one_key key _ b2))).0
+
+-- ---- The indices in the cubes
+
+in_cell_named : (side : Float) (key : List ℤ) (j : ℕ) (items : List (Point3 Float)) (k : ℕ) (q : Point3 Float)
+    → HasAt items k q → has_cell (cell side q) key ≡ true → In (j + k) (in_cell side key j items)
+in_cell_named _ _ _ [] _ _ has _ = absurd (grind only has)
+in_cell_named side key j (p ∷ items) zero q has own =
+    let same : p ≡ q = grind only has in
+    subst (λ b. In (j + 0) (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items)))
+      (sym (ap (λ it. has_cell (cell side it) key) same ∙ own)) (inl omega)
+in_cell_named side key j (p ∷ items) (suc k) q has own =
+    let rest : In (j + suc k) (in_cell side key (suc j) items) =
+      subst (λ n. In n (in_cell side key (suc j) items)) omega (in_cell_named side key (suc j) items k q has own) in
+    by_bool (has_cell (cell side p) key)
+      (λ e. subst (λ b. In (j + suc k) (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) (sym e) (inr rest))
+      λ e. subst (λ b. In (j + suc k) (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) (sym e) rest
+
+abbrev Found : Float → List ℤ → ℕ → List (Point3 Float) → ℕ → Type 0
+Found side key j items i = (k : ℕ) × (i ≡ j + k) × (q : Point3 Float) × HasAt items k q × (has_cell (cell side q) key ≡ true)
+
+in_cell_from : (side : Float) (key : List ℤ) (j : ℕ) (items : List (Point3 Float)) (i : ℕ)
+    → In i (in_cell side key j items) → Found side key j items i
+in_cell_from _ _ _ [] _ never = absurd never
+in_cell_from side key j (p ∷ items) i it =
+    let later : In i (in_cell side key (suc j) items) → Found side key j (p ∷ items) i = λ rest.
+      let (k, is, q, has, own) = in_cell_from side key (suc j) items i rest in (suc k, omega only is, q, has, own) in
+    by_bool (has_cell (cell side p) key)
+      (λ e. elim (subst (λ b. In i (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) e it) [
+        | inl is ↦ (0, omega only is, p, refl, e)
+        | inr rest ↦ later rest
+      ])
+      λ e. later (subst (λ b. In i (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) e it)
+
+in_cell_once : (side : Float) (key : List ℤ) (j : ℕ) (items : List (Point3 Float)) → Once (in_cell side key j items)
+in_cell_once _ _ _ [] = tt
+in_cell_once side key j (p ∷ items) =
+    let rest = in_cell_once side key (suc j) items in
+    by_bool (has_cell (cell side p) key)
+      (λ e. subst (λ b. Once (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) (sym e)
+        (λ it. let (k, is, _, _, _) = in_cell_from side key (suc j) items j it in absurd (omega only is), rest))
+      λ e. subst (λ b. Once (cond b (j ∷ in_cell side key (suc j) items) (in_cell side key (suc j) items))) (sym e) rest
+
+in_cells_named : (side : Float) (keys : List (List ℤ)) (items : List (Point3 Float)) (key : List ℤ) (i : ℕ)
+    → In key keys → In i (in_cell side key 0 items) → In i (in_cells side keys items)
+in_cells_named _ [] _ _ _ never _ = absurd never
+in_cells_named side (k ∷ keys) items key i (inl is) it =
+    in_left i (in_cell side k 0 items) _ (subst (λ z. In i (in_cell side z 0 items)) (sym is) it)
+in_cells_named side (k ∷ keys) items key i (inr more) it =
+    in_right i (in_cell side k 0 items) _ (in_cells_named side keys items key i more it)
+
+in_cells_from : (side : Float) (keys : List (List ℤ)) (items : List (Point3 Float)) (i : ℕ)
+    → In i (in_cells side keys items) → (key : List ℤ) × In key keys × In i (in_cell side key 0 items)
+in_cells_from _ [] _ _ never = absurd never
+in_cells_from side (k ∷ keys) items i it = elim (in_parts i (in_cell side k 0 items) _ it) [
+    | inl here ↦ (k, inl refl, here)
+    | inr later ↦ let (key, has, there) = in_cells_from side keys items i later in (key, inr has, there)
+  ]
+
+same_owner : (own : Option (List ℤ)) (a b : List ℤ) → has_cell own a ≡ true → has_cell own b ≡ true → a ≡ b
+same_owner none _ _ e _ = absurd (false≢true e)
+same_owner (some own) a b e f = same_key a own e ∙ sym (same_key b own f)
+
+one_cell : (side : Float) (items : List (Point3 Float)) (a b : List ℤ) (i : ℕ)
+    → In i (in_cell side a 0 items) → In i (in_cell side b 0 items) → a ≡ b
+one_cell side items a b i one two =
+    let (k, is, q, has, own) = in_cell_from side a 0 items i one in
+    let (l, is', r, has', own') = in_cell_from side b 0 items i two in
+    let same : k ≡ l = omega only (is, is') in
+    let point : q ≡ r = grind only (has, has', same) in
+    same_owner (cell side q) a b own (ap (λ it. has_cell (cell side it) b) point ∙ own')
+
+in_cells_once : (side : Float) (keys : List (List ℤ)) (items : List (Point3 Float)) → Once keys → Once (in_cells side keys items)
+in_cells_once _ [] _ _ = tt
+in_cells_once side (k ∷ keys) items (new, others) =
+    once_join (in_cell side k 0 items) _ (in_cell_once side k 0 items) (in_cells_once side keys items others) λ i here there.
+      let (key, has, it) = in_cells_from side keys items i there in
+      new (subst (λ z. In z keys) (sym (one_cell side items k key i here it)) has)
+
+indices_named : (j n k : ℕ) → N.◌<◌ k n → In (j + k) (indices j n)
+indices_named _ zero _ less = absurd (omega only less)
+indices_named j (suc n) zero _ = inl omega
+indices_named j (suc n) (suc k) less =
+    inr (subst (λ z. In z (indices (suc j) n)) omega (indices_named (suc j) n k (omega only less)))
+
+indices_from : (j n i : ℕ) → In i (indices j n) → N.◌≤◌ j i
+indices_from _ zero _ never = absurd never
+indices_from j (suc n) i (inl is) = omega only is
+indices_from j (suc n) i (inr more) = omega only (indices_from (suc j) n i more)
+
+indices_once : (j n : ℕ) → Once (indices j n)
+indices_once _ zero = tt
+indices_once j (suc n) = (λ it. absurd (omega only (indices_from (suc j) n j it)), indices_once (suc j) n)
+
+at_inside : (items : List (Point3 Float)) (k : ℕ) (q : Point3 Float) → HasAt items k q → N.◌<◌ k (length items)
+at_inside [] _ _ has = absurd (grind only has)
+at_inside (_ ∷ _) zero _ _ = omega
+at_inside (_ ∷ items) (suc k) q has = omega only (at_inside items k q has)
+
+all_named : (items : List (Point3 Float)) (k : ℕ) (q : Point3 Float) → HasAt items k q → In k (all_of items)
+all_named items k q has = subst (λ z. In z (all_of items)) omega (indices_named 0 (length items) k (at_inside items k q has))
+
+-- ---- The cube of a point within the reach
+
+fine_side : (side : Float) → is_flat side ≡ false → IsFinite side × Q.◌<◌ 𝟘 (val side) × (finite side ≡ true)
+fine_side side e =
+    let (over, whole) : (le side (number (pos 0)) ≡ false) × (finite side ≡ true) = split _ _ e in
+    let S : IsFinite side = subst T (sym whole) tt in
+    let ((Z, _), z) = of_int_exact (pos 0) omega in
+    (S, λ low. subst T over ((le_iff side _ S Z).1 (subst (Q.◌≤◌ (val side)) (sym z) low)), whole)
+  where
+    split : (a b : Bool) → a || not b ≡ false → (a ≡ false) × (b ≡ true)
+    split true _ e = absurd (false≢true (sym e))
+    split false true _ = (refl, refl)
+    split false false e = absurd (false≢true (sym e))
+
+cube_near : (reach side c d : Float) (x z : ℤ) → IsFinite side → Q.◌<◌ 𝟘 (val side) → val side ≡ nat 2 * val reach
+    → Close reach c d → cube_of side c ≡ some x → cube_of side d ≡ some z → (e : ℤ) × Step e × (z ≡ x +ℤ e)
+cube_near reach side c d x z S more twice close has_x has_z =
+    let up = Ord.≤-abs ℚ_algebra (val d - val c) in
+    let down = Ord.neg-≤-abs ℚ_algebra (val d - val c) in
+    next_to x z
+      (cube_next side c d x z S more (lin (up & close & twice & more_of) (reify atom) unfold follows in tt) has_x has_z)
+      (cube_next side d c z x S more (lin (down & close & twice & more_of) (reify atom) unfold follows in tt) has_z has_x)
+  where
+    more_of : Q.◌≤◌ 𝟘 (val side)
+    more_of = elim (QL.≤_dec 𝟘 (val side)) [ | inl it ↦ it | inr low ↦ absurd (more (QL.total _ _ low)) ]
+
+pub in_ball : (reach : Float) (p q : Point3 Float) → InBall reach p q → Within reach p q
+in_ball reach p q (nonneg, ball) =
+    let x = val q.x - val p.x in
+    let y = val q.y - val p.y in
+    let z = val q.z - val p.z in
+    (one x (square y) (square z) (square_nonneg y) (square_nonneg z) (lin ball (reify atom) unfold follows in tt),
+      one y (square x) (square z) (square_nonneg x) (square_nonneg z) (lin ball (reify atom) unfold follows in tt),
+      one z (square x) (square y) (square_nonneg x) (square_nonneg y) (lin ball (reify atom) unfold follows in tt))
+  where
+    square_nonneg : (a : ℚ) → Q.◌≤◌ 𝟘 (square a)
+    square_nonneg a = Ord.square_nonneg ℚ_algebra a
+    one : (a b c : ℚ) → Q.◌≤◌ 𝟘 b → Q.◌≤◌ 𝟘 c → Q.◌≤◌ (Q.◌+◌ (Q.◌+◌ (square a) b) c) (square (val reach)) → Q.◌≤◌ (abs a) (val reach)
+    one a b c B C less =
+      Ord.≤_of_squares ℚ_algebra (abs a) (val reach) nonneg
+        (lin (B & C & less & Ord.abs-square ℚ_algebra a) (reify atom) unfold follows in tt)
+
+-- ---- The two promises
+
+each_cell : (side : Float) (items : List (Point3 Float)) (k : ℕ) (q : Point3 Float) → each_has_cell side items ≡ true
+    → HasAt items k q → (key : List ℤ) × (cell side q ≡ some key)
+each_cell _ [] _ _ _ has = absurd (grind only has)
+each_cell side (p ∷ items) k q all has =
+    let (here, later) = both (cell side p) (each_has_cell side items) all in at_k here (λ k. each_cell side items k q later) k has
+  where
+    both : (own : Option (List ℤ)) (b : Bool) → is_some own && b ≡ true → ((key : List ℤ) × (own ≡ some key)) × (b ≡ true)
+    both none _ e = absurd (false≢true e)
+    both (some key) _ e = ((key, refl), e)
+    at_k : ((key : List ℤ) × (cell side p ≡ some key))
+      → ((k : ℕ) → HasAt items k q → (key : List ℤ) × (cell side q ≡ some key)) → (k : ℕ) → HasAt (p ∷ items) k q
+      → (key : List ℤ) × (cell side q ≡ some key)
+    at_k (key, e) _ zero has = (key, ap (cell side) (grind only has) ∙ e)
+    at_k _ later (suc k) has = later k has
+
+-- The cell of a point is the list of its three cubes.
+cell_parts : (side : Float) (p : Point3 Float) (key : List ℤ) → cell side p ≡ some key
+    → (is_flat side ≡ false) × (x : ℤ) × (y : ℤ) × (z : ℤ) × (cube_of side p.x ≡ some x) × (cube_of side p.y ≡ some y)
+    × (cube_of side p.z ≡ some z) × (key ≡ x ∷ y ∷ z ∷ [])
+cell_parts side p key e = by_bool (is_flat side)
+    (λ flat. absurd (grind only (e, flat)))
+    λ fine. let (x, y, z, a, b, c, is) = parts_of (cube_of side p.x) (cube_of side p.y) (cube_of side p.z)
+      (sym (ap (λ b. cond b none (three (cube_of side p.x) (cube_of side p.y) (cube_of side p.z))) fine) ∙ e) in (fine, x, y, z, a, b, c, is)
+  where
+    parts_of : (a b c : Option ℤ) → three a b c ≡ some key
+      → (x : ℤ) × (y : ℤ) × (z : ℤ) × (a ≡ some x) × (b ≡ some y) × (c ≡ some z) × (key ≡ x ∷ y ∷ z ∷ [])
+    parts_of (some x) (some y) (some z) e = (x, y, z, refl, refl, refl, grind only e)
+    parts_of (some _) (some _) none e = absurd (grind only e)
+    parts_of (some _) none _ e = absurd (grind only e)
+    parts_of none _ _ e = absurd (grind only e)
+
+own_itself : (key : List ℤ) → has_cell (some key) key ≡ true
+own_itself key = ap is_eq (list_cmp_itself int_cmp key itself)
+  where
+    itself : (x : ℤ) → int_cmp x x ≡ Equal
+    itself (pos n) = grind only (NatL.lt_irrefl n)
+    itself (negsuc n) = grind only (NatL.lt_irrefl n)
+
+pub reaches : (side : Float) (items : List (Point3 Float)) (p : Point3 Float) → Reaches side items p (near side items p)
+reaches side items p reach twice i q has close =
+    let within : Within reach p q = elim close [ | inl it ↦ it | inr ball ↦ in_ball reach p q ball ] in
+    by_bool (each_has_cell side items)
+      (λ all. subst (λ b. In i (cond b (near_cell side items (cell side p)) (all_of items))) (sym all)
+        (let (key, own) = each_cell side items i q all has in by_own key own within (cell side p) refl))
+      λ e. subst (λ b. In i (cond b (near_cell side items (cell side p)) (all_of items))) (sym e) (all_named items i q has)
+  where
+    by_own : (key : List ℤ) → cell side q ≡ some key → Within reach p q → (mine : Option (List ℤ)) → cell side p ≡ mine
+      → In i (near_cell side items mine)
+    by_own _ _ _ none _ = all_named items i q has
+    by_own key own (close_x, close_y, close_z) (some mine) e =
+      let (fine, x, y, z, is_x, is_y, is_z, is) = cell_parts side p mine e in
+      let (_, a, b, c, is_a, is_b, is_c, is') = cell_parts side q key own in
+      let (S, more, whole) = fine_side side fine in
+      let (dx, X, to_x) = cube_near reach side p.x q.x x a S more (twice whole) close_x is_x is_a in
+      let (dy, Y, to_y) = cube_near reach side p.y q.y y b S more (twice whole) close_y is_y is_b in
+      let (dz, Z, to_z) = cube_near reach side p.z q.z z c S more (twice whole) close_z is_z is_c in
+      let there : In key (around x y z) = subst (λ k. In k (around x y z)) (sym is') (around_has x y z a b c dx dy dz X Y Z to_x to_y to_z) in
+      let mine_has : has_cell (cell side q) key ≡ true = ap (λ o. has_cell o key) own ∙ own_itself key in
+      subst (λ m. In i (near_cell side items (some m))) (sym is)
+        (in_cells_named side (around x y z) items key i there
+          (subst (λ n. In n (in_cell side key 0 items)) omega (in_cell_named side key 0 items i q has mine_has)))
+
+pub near_once : (side : Float) (items : List (Point3 Float)) (p : Point3 Float) → Once (near side items p)
+near_once side items p =
+    by_bool (each_has_cell side items)
+      (λ e. subst (λ b. Once (cond b (near_cell side items (cell side p)) (all_of items))) (sym e) (by_own (cell side p) refl))
+      λ e. subst (λ b. Once (cond b (near_cell side items (cell side p)) (all_of items))) (sym e) (indices_once 0 (length items))
+  where
+    by_own : (own : Option (List ℤ)) → cell side p ≡ own → Once (near_cell side items own)
+    by_own none _ = indices_once 0 (length items)
+    by_own (some own) e =
+      let (_, x, y, z, _, _, _, is) = cell_parts side p own e in
+      subst (λ m. Once (near_cell side items (some m))) (sym is) (in_cells_once side (around x y z) items (around_once x y z))

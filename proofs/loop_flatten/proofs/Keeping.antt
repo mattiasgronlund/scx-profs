@@ -1,0 +1,85 @@
+-- The kept loops and the lines that they come from.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.loop_flatten.specs use corners, closed_corners, EachLine, EachPoint, Kept, SameSizes, is_closed
+from Rattle.loop_flatten.types use Flat
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.List use drop, length, take
+from std.Bool use cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Line : Type 0
+Line = MutValue (List (Point3 Float))
+
+pub kept_skip : (loops : List Flat) (seen : List Line) (line : Line) → Kept loops seen → Kept loops (seen ++ [ line ])
+kept_skip _ [] _ is = inl is
+kept_skip loops (_ ∷ seen) line it = elim it [
+  | inl kept ↦ inl (kept_skip loops seen line kept)
+  | inr (l, others, is, closed, size, kept) ↦ inr (l, others, is, closed, size, kept_skip others seen line kept)
+]
+
+pub kept_add : (loops : List Flat) (seen : List Line) (line : Line) (l : Flat)
+    → is_closed line.old ≡ true → length line.old ≡ suc (length l.ring)
+    → Kept loops seen → Kept (loops ++ [ l ]) (seen ++ [ line ])
+kept_add _ [] _ l closed size is = inr (l, [], ap (λ it. it ++ [ l ]) is, closed, size, refl)
+kept_add loops (_ ∷ seen) line l closed size it = elim it [
+  | inl kept ↦ inl (kept_add loops seen line l closed size kept)
+  | inr (first, others, is, its_closed, its_size, kept) ↦
+      inr (first, others ++ [ l ], ap (λ it. it ++ [ l ]) is, its_closed, its_size, kept_add others seen line l closed size kept)
+]
+
+-- One loop goes away.
+pub kept_drop : (loops : List Flat) (i : ℕ) (lines : List Line) → Kept loops lines → Kept (take i loops ++ drop (i + 1) loops) lines
+unfolding take drop
+kept_drop loops i [] is = ap (λ it. take i it ++ drop (i + 1) it) is ∙ nothing i
+  where
+    nothing : (n : ℕ) → (let none : List Flat = [] in take n none ++ drop (n + 1) none) ≡ []
+    nothing zero = refl
+    nothing (suc n) =
+      let none : List Flat = [] in
+      ap (λ it. take (suc n) none ++ drop it none) (let next : suc n + 1 ≡ suc (suc n) = omega in next)
+kept_drop loops i (line ∷ lines) it = elim it [
+  | inl kept ↦ inl (kept_drop loops i lines kept)
+  | inr (l, others, is, closed, size, kept) ↦
+      subst (λ all. Kept (take i all ++ drop (i + 1) all) (line ∷ lines)) (sym is) (without i l others {line = line} {rest = lines} closed size kept (λ j. kept_drop others j lines kept))
+]
+  where
+    without : (n : ℕ) (l : Flat) (others : List Flat) {line : Line} {rest : List Line}
+        → is_closed line.old ≡ true → length line.old ≡ suc (length l.ring) → Kept others rest
+        → ((j : ℕ) → Kept (take j others ++ drop (j + 1) others) rest)
+        → Kept (take n (l ∷ others) ++ drop (n + 1) (l ∷ others)) (line ∷ rest)
+    without zero _ _ _ _ kept _ = inl kept
+    without (suc j) l others closed size _ fewer = inr (l, take j others ++ drop (j + 1) others,
+      ap (λ it. take (suc j) (l ∷ others) ++ drop it (l ∷ others)) (let next : suc j + 1 ≡ suc (j + 1) = omega in next),
+      closed, size, fewer j)
+
+points_size : (R : Point3 Float → Point3 Float → Type 0) (old new : List (Point3 Float)) → EachPoint R old new → length old ≡ length new
+points_size _ [] [] _ = refl
+points_size _ [] (_ ∷ _) never = absurd never
+points_size _ (_ ∷ _) [] never = absurd never
+points_size R (_ ∷ ps) (_ ∷ qs) (_, rest) = ap suc (points_size R ps qs rest)
+
+pub same_sizes : (R : Point3 Float → Point3 Float → Type 0) (old new : List Line) → EachLine R old new → SameSizes old new
+same_sizes _ [] [] _ = tt
+same_sizes _ [] (_ ∷ _) never = absurd never
+same_sizes _ (_ ∷ _) [] never = absurd never
+same_sizes R (x ∷ xs) (y ∷ ys) (first, rest) = (points_size R x.old y.old first, same_sizes R xs ys rest)
+
+pub sizes_itself : (lines : List Line) → SameSizes lines lines
+sizes_itself [] = tt
+sizes_itself (_ ∷ lines) = (refl, sizes_itself lines)
+
+-- The kept loops have no more corners than the closed lines.
+pub kept_corners : (loops : List Flat) (lines : List Line) → Kept loops lines → corners loops ≤ closed_corners lines
+kept_corners loops [] is = subst (λ it. corners it ≤ 0) (sym is) omega
+kept_corners loops (line ∷ lines) it = elim it [
+  | inl kept ↦ omega only (kept_corners loops lines kept)
+  | inr (l, others, is, closed, size, kept) ↦
+      let here : closed_corners (line ∷ lines) ≡ (length line.old - 1) + closed_corners lines =
+        ap (λ b. cond b (length line.old - 1) 0 + closed_corners lines) closed in
+      omega only (kept_corners others lines kept, ap corners is, size, here)
+]
