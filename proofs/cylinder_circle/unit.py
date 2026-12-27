@@ -44,5 +44,8 @@ UNIT = Unit(
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
+    not_proved=(
+        "`arc_toward`: that the choice between the two ways agrees with the exact middles. The contract gives it for the computed middles",
+    ),
     complete=("cylinder_circle",),
 )
