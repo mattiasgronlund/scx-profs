@@ -266,8 +266,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   `placement_chain` refuses `None` for each vector up to 2^497 with a unit vector.
 - Always an error: `dual_qp` (`Infeasible { proven: false }`) and `sv_decompose` (`Exhausted`). Five functions of `ordered_solve` accept always `Allocation`, because an
   allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
-- The full line as the result: the product, `sqrt_tm`, `from_poly` and `from_points` of `taylor` (lane `num-weak3`). `sqrt` of `Ivl` in `series` had this too and is
-  repaired (`RootEnds`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
+- The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
+  the coefficients and how the remainder is made; `specs/Witness.antt` refuses the full line for small examples) and for `sqrt` of `Ivl` in `series` (`RootEnds`).
+  No contract limits the width of a result. Open: `acos_s` and `sin_cos_s` for `Ivl` in `trig` accept the full line for each argument, thus also those of `TmN`. So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
 - `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
 - The source of the first group is `errors`: `Fits`, `Reserves` and `Refuses` have a free size.
