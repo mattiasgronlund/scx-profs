@@ -79,6 +79,17 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
    output of `--part` names them.
 
+   The next SCX changes bring the slow paths in the proved form. Their parts compare all of the functions:
+
+   | Slow paths | `--part` | Tag |
+   |---|---|---|
+   | `cbrt`, `hypot`, with the exact search | `slow-roots` | `slow-1` |
+   | the last phase of all functions (`accurate.rs`, `big.rs`, `dd.rs`) | `slow-last` | `slow-1` |
+   | `ln`, `log2`, `log10`, `ln_1p`, `log`, `powf`, `powi` | `slow-log` | `slow-1` |
+   | `exp`, `exp2`, `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1`, `asinh`, `acosh`, `atanh` (needs `slow-log`) | `slow-exp` | `slow-1` |
+   | `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd`, `sincosd` | `slow-trig` | `slow-1` |
+   | `atan`, `atan2`, `asin`, `acos` | `slow-inverse` | `slow-1` |
+
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:
 
