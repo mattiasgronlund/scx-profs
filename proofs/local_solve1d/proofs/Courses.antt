@@ -1,0 +1,186 @@
+-- The calls of a bisection and of a search, as calls of the caller's function, and lists of calls after each other.
+from RattleGenerated.Prelude use ThisTarget
+mod Courses ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.errors.specs use Name, called
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.crate.proofs.Search use Log
+from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Known
+from Rattle.local_solve1d.specs.Formulas use better, cut, nearer, tight
+from Rattle.local_solve1d.specs.Solver use Firsts
+from Rattle.local_solve1d.types use Sample
+from Rattle.ranges.specs.Formulas use zero as nought
+from RattleFloats.Ieee use Float, eq, lt
+from RattleGenerated.Prelude use Err, Ok, Result, inl, inr
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+raise {ℓ} : {A : Type 0} → A → Lift {0, ℓ} A
+raise x = record { lower = x }
+
+pub calls_join {ℓ} : {State In Out : Type 0} (post : State → In → Out → State → Type ℓ) (a b c : State) (first then : List (In × Out))
+    → Calls post a first b → Calls post b then c → Calls post a (then ++ first) c
+calls_join post a b c first [] one two = subst (Calls post a first) (sym two.lower) one
+calls_join post a b c first (call ∷ then) one (now, before, last) = (now, calls_join post a b now first then one before, last)
+
+pub known_later : {E : Type 0} (t v : Float) (first then : Log E) → Known t v first → Known t v (then ++ first)
+known_later _ _ _ [] known = known
+known_later t v first (_ ∷ then) known = inr (known_later t v first then known)
+
+pub known_sooner : {E : Type 0} (t v : Float) (first then : Log E) → Known t v then → Known t v (then ++ first)
+known_sooner _ _ _ [] known = absurd known.lower
+known_sooner t v first (_ ∷ then) (inl here) = inl here
+known_sooner t v first (_ ∷ then) (inr known) = inr (known_sooner t v first then known)
+
+-- An error is that of the last call.
+abbrev pub LastError : {E : Type 0} → (E → Bool) → Log E → solve-SolveError E → Type 0
+LastError {E} passes log e =
+    (t : Float) × (cause : E) × (before : Log E) × (log ≡ (t, Err cause) ∷ before)
+    × (operation : Name) × (e ≡ called passes operation cause)
+
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
+    (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) where
+
+  abbrev pub Course : (most : ℕ) (before : State) (result : Result Sample (solve-SolveError E)) (after : State) → Type ℓ
+  Course most before result after =
+      (log : Log E) × Calls post before log after
+      × Lift {0, ℓ} ((length log ≤ most) × ((e : solve-SolveError E) → result ≡ Err e → LastError passes log e))
+
+  none : (most : ℕ) (before after : State) (s : Sample) (result : Result Sample (solve-SolveError E))
+      → result ≡ Ok s → after ≡ before → Course most before result after
+  none most before after s result is same =
+      ([], raise same, raise ((let few : 0 ≤ most = grind_qf in few), λ e not. grind only (is, not)))
+
+  one_more : (most : ℕ) (before now after : State) (t : Float) (answer : Result (Float × Float) E) (result : Result Sample (solve-SolveError E))
+      → post before t answer now → Course most now result after → Course (suc most) before result after
+  one_more most before now after t answer result call (log, calls, ends) =
+      ( log ++ ((t, answer) ∷ [])
+      , calls_join post before now after ((t, answer) ∷ []) log (before, raise refl, call) calls
+      , raise ( (let few : length (log ++ ((t, answer) ∷ [])) ≤ suc most = grind only (length-append log ((t, answer) ∷ []), ends.lower.0) in few)
+              , λ e is. let (u, cause, earlier, whole, operation, why) = ends.lower.1 e is in
+                    (u, cause, earlier ++ ((t, answer) ∷ []), ap (λ l. l ++ ((t, answer) ∷ [])) whole, operation, why) ) )
+
+  -- All calls of a bisection.
+  pub halves_logged : (most : ℕ) (lo hi : Sample) (before : State) (result : Result Sample (solve-SolveError E)) (after : State)
+      → Bisects (Firsts post) passes says most lo hi before result after → Course most before result after
+  halves_logged zero lo hi before result after course = none 0 before after (better lo hi) result course.lower.0 course.lower.1
+  halves_logged (suc most) lo hi before result after course =
+      by_end (λ lo' hi' now. halves_logged most lo' hi' now result after) (tight lo hi (cut lo hi)) course
+    where
+      by_end : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most now result after)
+          → (ends : Bool) → cond ends
+            (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
+            ((answer : Result Float E) × (now : State) × Firsts post before (cut lo hi) answer now
+                × elim answer [
+                    | Err e ↦ Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (after ≡ now))
+                    | Ok v ↦ (solved : Bool) × says (cut lo hi) v solved
+                        × cond (solved || eq v nought)
+                            (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                            (cond (lt nought v)
+                                (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                                (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi now result after))
+                ]) → Course (suc most) before result after
+      by_end again true course = none (suc most) before after (nearer lo hi) result course.lower.0 course.lower.1
+      by_end again false (Err e, now, call, rest) =
+          let (operation, is, same) = rest.lower in
+          subst (Course (suc most) before result) (sym same)
+            ( (cut lo hi, Err e) ∷ [], (before, raise refl, call)
+            , raise ( (let few : 1 ≤ suc most = grind_qf in few)
+                    , λ e' not. (cut lo hi, e, [], refl, operation, (let why : e' ≡ called passes operation e = grind only (is, not) in why)) ) )
+      by_end again false (Ok v, now, (d, call), (solved, said, rest)) =
+          one_more most before now after (cut lo hi) (Ok (v, d)) result call (by_value again (solved || eq v nought) (lt nought v) rest)
+        where
+          by_value : ((lo' hi' : Sample) (now : State) → Bisects (Firsts post) passes says most lo' hi' now result after → Course most now result after)
+              → (done above : Bool) → cond done
+                (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                (cond above
+                    (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                    (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi now result after))
+              → Course most now result after
+          by_value again true _ rest = none most now after (record { t = cut lo hi; f = v }) result rest.lower.0 rest.lower.1
+          by_value again false true rest = again lo (record { t = cut lo hi; f = v }) now rest
+          by_value again false false rest = again (record { t = cut lo hi; f = v }) hi now rest
+
+  -- The course through a state that holds the function, as the course of the function.
+  mod _ {Held : Type 0} (post' : Held → Float → Result Float E → Held → Type ℓ) (old new : Held → State)
+      (each : (a : Held) (t : Float) (r : Result Float E) (b : Held) → post' a t r b
+          → Firsts post (old a) t r (old b) × Lift {0, ℓ} (new b ≡ new a)) where
+
+    pub halves_through : (most : ℕ) (lo hi : Sample) (before : Held) (result : Result Sample (solve-SolveError E)) (after : Held)
+        → Bisects post' passes says most lo hi before result after
+        → Bisects (Firsts post) passes says most lo hi (old before) result (old after) × Lift {0, ℓ} (new after ≡ new before)
+    halves_through zero lo hi before result after course =
+        (raise (course.lower.0, ap old course.lower.1), raise (ap new course.lower.1))
+    halves_through (suc most) lo hi before result after course =
+        by_end (λ lo' hi' now. halves_through most lo' hi' now result after) (tight lo hi (cut lo hi)) course
+      where
+        Rest : (now : Held) (answer : Result Float E) → Type ℓ
+        Rest now (Err e) = Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (after ≡ now))
+        Rest now (Ok v) = (solved : Bool) × says (cut lo hi) v solved
+                          × cond (solved || eq v nought)
+                              (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                              (cond (lt nought v)
+                                  (Bisects post' passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                                  (Bisects post' passes says most (record { t = cut lo hi; f = v }) hi now result after))
+        Rest' : (now : State) (answer : Result Float E) → Type ℓ
+        Rest' now (Err e) = Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (old after ≡ now))
+        Rest' now (Ok v) = (solved : Bool) × says (cut lo hi) v solved
+                          × cond (solved || eq v nought)
+                              (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (old after ≡ now)))
+                              (cond (lt nought v)
+                                  (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) now result (old after))
+                                  (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi now result (old after)))
+        rest_through : ((lo' hi' : Sample) (now : Held) → Bisects post' passes says most lo' hi' now result after
+              → Bisects (Firsts post) passes says most lo' hi' (old now) result (old after) × Lift {0, ℓ} (new after ≡ new now))
+            → (now : Held) (answer : Result Float E) → Rest now answer → Rest' (old now) answer × Lift {0, ℓ} (new after ≡ new now)
+        rest_through again now (Err e) rest =
+            (raise (rest.lower.0, rest.lower.1, ap old rest.lower.2), raise (ap new rest.lower.2))
+        rest_through again now (Ok v) (solved, said, rest) =
+            let (course, same) = by_value again (solved || eq v nought) (lt nought v) rest in ((solved, said, course), same)
+          where
+            by_value : ((lo' hi' : Sample) (now : Held) → Bisects post' passes says most lo' hi' now result after
+              → Bisects (Firsts post) passes says most lo' hi' (old now) result (old after) × Lift {0, ℓ} (new after ≡ new now))
+                → (done above : Bool) → cond done
+                  (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                  (cond above
+                      (Bisects post' passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                      (Bisects post' passes says most (record { t = cut lo hi; f = v }) hi now result after))
+                → cond done
+                  (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (old after ≡ old now)))
+                  (cond above
+                      (Bisects (Firsts post) passes says most lo (record { t = cut lo hi; f = v }) (old now) result (old after))
+                      (Bisects (Firsts post) passes says most (record { t = cut lo hi; f = v }) hi (old now) result (old after)))
+                  × Lift {0, ℓ} (new after ≡ new now)
+            by_value again true _ rest = (raise (rest.lower.0, ap old rest.lower.1), raise (ap new rest.lower.1))
+            by_value again false true rest = again lo (record { t = cut lo hi; f = v }) now rest
+            by_value again false false rest = again (record { t = cut lo hi; f = v }) hi now rest
+        by_end : ((lo' hi' : Sample) (now : Held) → Bisects post' passes says most lo' hi' now result after
+              → Bisects (Firsts post) passes says most lo' hi' (old now) result (old after) × Lift {0, ℓ} (new after ≡ new now))
+            → (ends : Bool) → cond ends
+              (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
+              ((answer : Result Float E) × (now : Held) × post' before (cut lo hi) answer now × Rest now answer)
+            → cond ends
+              (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (old after ≡ old before)))
+              ((answer : Result Float E) × (now : State) × Firsts post (old before) (cut lo hi) answer now × Rest' now answer)
+              × Lift {0, ℓ} (new after ≡ new before)
+        by_end again true course = (raise (course.lower.0, ap old course.lower.1), raise (ap new course.lower.1))
+        by_end again false (answer, now, call, rest) =
+            let (call', same) = each before (cut lo hi) answer now call in
+            let (rest', same') = rest_through again now answer rest in
+            ((answer, old now, call', rest'), raise (same'.lower ∙ same.lower))
+
+-- The same for a list of calls.
+pub calls_through {ℓ} : {State Held In Out : Type 0} (post : State → In → Out → State → Type ℓ) (post' : Held → In → Out → Held → Type ℓ)
+    (old new : Held → State)
+    (each : (a : Held) (t : In) (r : Out) (b : Held) → post' a t r b → post (old a) t r (old b) × Lift {0, ℓ} (new b ≡ new a))
+    (before : Held) (log : List (In × Out)) (after : Held) → Calls post' before log after
+    → Calls post (old before) log (old after) × Lift {0, ℓ} (new after ≡ new before)
+calls_through post post' old new each before [] after same = (raise (ap old same.lower), raise (ap new same.lower))
+calls_through post post' old new each before ((t, r) ∷ log) after (now, calls, call) =
+    let (calls', same) = calls_through post post' old new each before log now calls in
+    let (call', same') = each now t r after call in
+    ((old now, calls', call'), raise (same'.lower ∙ same.lower))
