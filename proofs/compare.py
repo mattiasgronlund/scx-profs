@@ -292,7 +292,8 @@ In a function, the name of a parameter is not the function of the file with that
 A function of `different` in `units.py` has another text in Rattle, and no rule accepts it. The program checks its signature, and
 that the bodies are not the same. It gives the reason in `Not proved`. No compared function can call that function. The text of the caller
 must show it for each function with the same name: another type `S`, another trait or a module in `S::f`, another type in the head `x: S` for `x.f(..)`, another type of the field `a` or of the result of `g` for `self.a.f(..)` and `self.g(..).f(..)`
-(the `struct` or the function is in the same file, and `g` takes `self` as the caller does), a comparison in parentheses for `(a < b).f(..)`, which is a `bool`, another number of arguments, `x: impl T` or `x: P` for a type parameter `P`,
+(the `struct` or the function is in the same file, and `g` takes `self` as the caller does), 
+another type `T` for `x.f(..)` in `p.iter().m(|x| ..)`, where the parameter `p` is `&[T]` and nothing else binds `x` or `p`, a comparison in parentheses for `(a < b).f(..)`, which is a `bool`, another number of arguments, `x: impl T` or `x: P` for a type parameter `P`,
 a closure as an argument of the type `f64`, `Self` or `&T`, a type parameter `S` in `S::f` for a function of `impl T`,
 a type (or a trait of the file of its `impl`) that no module that the caller names can give (only with a checkout of SCX, which has all the modules; without one, `NOT_CALLED` in `units.py` names these functions), or a private function (or one with `pub(super)`) that the module of the caller cannot name:
 a function that calls it is in `different` too. `signatures` names each such function whose signature, or the head of whose `impl`,
