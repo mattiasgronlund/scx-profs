@@ -1224,14 +1224,18 @@ GAMMA = Unit(
     name="gamma",
     rust={"gamma": f"{FMATH}/gamma.rs", "tables": f"{FMATH}/tables.rs"},
     rattle={"lib": "proofs/fmath_gamma/src/lib.rt"},
-    functions={("lib", "stirling_sum"): "gamma"},
+    functions={
+        ("lib", "stirling_large"): "gamma",
+        ("lib", "stirling_phase"): "gamma",
+        ("lib", "stirling_sum"): "gamma",
+    },
     imports={
         "gamma": {
             "accurate": "super",
             "self": "super::dd",
             "round_ball_or": "super::dd",
-            "round_or": "super::dd",
-            "round_scaled_or": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
             "LN_1P_ERR": "super::log",
             "ln_1p_dd": "super::log",
             "ln_dd": "super::log",
@@ -1243,7 +1247,7 @@ GAMMA = Unit(
         },
     },
     fixed={},
-    heads={"lib": "use core::num::MaybeNan; use fmath_dd::{add, mul, recip, two_sum}; use fmath_log_rare::ln_dd; type Real = MaybeNan<f64>;"},
+    heads={"lib": "use core::num::MaybeNan; use fmath_dd::{add, mul, pow2, recip, round_if, round_scaled_if, two_sum}; use fmath_log_rare::ln_dd; type Real = MaybeNan<f64>;"},
 )
 
 GAMMA_LAST = Unit(
