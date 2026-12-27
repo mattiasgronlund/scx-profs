@@ -32,6 +32,10 @@ UNIT = Unit(
             "Cdt::facing",
             "Cdt::anchor",
             "Cdt::look",
+            "Cdt::locate_recording",
+            "Cdt::locate_from",
+            "Cdt::insert_recording",
+            "Cdt::insert",
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
@@ -93,8 +97,8 @@ UNIT = Unit(
         "start": "use core::num::MaybeNan; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
         " use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
         "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
-        " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, Round, Triangulation,"
-        " check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
+        " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, NONE, Round,"
+        " Triangulation, check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
         "inside": "use core::cmp::Ordering; use exact_signs::{incircle, orient2d}; use vectors::Point2;"
         " use crate::start::encroaches; use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER}; impl Cdt {}",
     },
@@ -136,19 +140,15 @@ UNIT = Unit(
     different={
         ("lib", "Triangulation::new"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
         ("lib", "Triangulation::new_cached"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
-        ("lib", "Triangulation::build"): ("cdt", "the range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
+        ("lib", "Triangulation::build"): ("cdt", "the ranges `0..NONE` stand for `0..`, and it calls `hilbert_order`"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
-        ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
-        ("lib", "Cdt::locate_recording"): ("cdt", "the range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, and no triangle that has the point, `0..` goes out of its range in Rust"),
-        ("lib", "Cdt::locate_from"): ("cdt", "it is the same, and it calls `Cdt::locate_recording`"),
-        ("lib", "Cdt::insert_recording"): ("cdt", "it is the same, and it calls `Cdt::locate_recording`"),
-        ("lib", "Cdt::insert"): ("cdt", "it is the same, and it calls `Cdt::insert_recording`"),
+        ("lib", "Triangulation::insert"): ("cdt", "the range `n..NONE` stands for `n..`, and it calls `hilbert_order`"),
         ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
         ("order", "hilbert_order"): ("cdt", "the range `0..u64::MAX` stands for `0..`, `v % (1 << 32)` stands for `v as u32`, `*a >> 32` stands for `a >> 32` with `a: &u64`, and the result of the closure `at` has a type here"),
         ("order", "hilbert_keys"): ("cdt", "the result of the closure `cell` has a type here, `FloatCast::cast` with a `let` stands for the cast to `u32` before `.min(..)`, and `y.iter_mut()` stands for `&mut y`"),
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
         ("watch", "InsertionCache::build"): ("replay", "`writer.vertices.clear()` comes after the `collect` of the anchors: `drain(..)` leaves an empty list, but the contract of `collect` in Rattle does not say it"),
-        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust"),
+        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`, the struct `Takes` stands for the closure of `visit_fan`, `HALF` stands for `0.5`, and it calls `Cdt::takes`"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
         ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
     },
