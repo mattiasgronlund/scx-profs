@@ -28,6 +28,7 @@ UNIT = Unit(
         ("lib", "<Hull1d as Default>::default"): "extent1d",
         ("lib", "Inversion::is_success"): "extent1d",
         ("lib", "wrap"): "extent1d",
+        ("lib", "turned_in"): "extent1d",
         **{("lib", f"ExtentNd::{n}"): "extent1d" for n in ("new", "dimension", "get", "get_mut", "clamp_vector")},
         ("lib", "ordered"): "extent1d",
         ("lib", "Reach::new"): "domain",
@@ -118,7 +119,7 @@ UNIT = Unit(
         "`ParamDomain::turns`: that the value comes to the period is false for a large value: `turns_far` in `specs/Wraps.antt` has 13 periods. `turns_found` in `specs/Counts.antt` proves it for at most 2^51 periods, up to the rounding of the end. Nothing is proved between",
         "`ParamDomain::negated`: that the end of the new period is finite is false for the lowest double as base: `negated_counterexample` in `specs/Turnings.antt`, which also has the exact condition. That the negation is exact is false: the end of the old period is a rounded sum",
         "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
-        "`Extent1d::periodic_wrap`: `wrapped_inside` in `specs/Landed.antt` proves that the result is in the interval, up to 1e-12 and the rounding at the size of the ends, for sizes of at most 2^50 periods. It is false for a little more than 2^52 periods: `outside_counterexample` in `specs/Extremes.antt`. Nothing is proved between. For a length that overflows, a value outside gives a NaN",
+        "`Extent1d::periodic_wrap`: `wrapped_anywhere` in `specs/Distant.antt` proves for each finite value that the result is the value itself, when one period does not change it, or is in the interval, up to 1e-12 and the rounding at the size of the ends. The period is above 1e-12, and the sum of the sizes of the ends is at most 2^50 periods and 2^940. That the result is the value plus or minus whole periods is proved only for sizes of at most 2^50 periods (`wrapped_lands`). For a length that overflows, a value outside gives a NaN",
         "`Extent1d::evaluate`: nothing for a length that overflows",
     ),
 )
