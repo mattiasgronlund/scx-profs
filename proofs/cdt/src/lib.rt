@@ -1,0 +1,179 @@
+//! The triangulation of `crates/scx-algo/src/cdt.rs`: its state, the insertion of a point and the flips.
+//!
+//! The types and the functions follow the Rust file line by line. `specs/Mesh.antt` has the invariant `Valid` of
+//! a triangulation, in layers.
+
+#![targets("x86_64-linux")]
+
+mod replay;
+use replay::Watch;
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use budget::{Budget, Exhausted};
+use errors::ErrorKind;
+use exact_signs::{incircle, orient2d};
+use ranges::FloatTests;
+use vectors::Point2;
+
+ghost { from native.List use get_elem? };
+
+type Real = MaybeNan<f64>;
+
+const MAX: Real = MaybeNan::new(f64::MAX);
+const MIN: Real = MaybeNan::new(f64::MIN);
+
+const NONE: u32 = u32::MAX;
+
+const OUTER: [u32; 3] = [u32::MAX - 2, u32::MAX - 1, u32::MAX];
+
+#[total]
+const fn slot(v: u32) -> usize
+    ensures { result ≡ specs.slot v }
+{
+    v.wrapping_add(3) as usize
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CdtError {
+    NotFinite {
+        point: u32,
+    },
+    TooLarge {
+        points: usize,
+    },
+    NoSuchPoint {
+        segment: usize,
+    },
+    Duplicate {
+        first: u32,
+        second: u32,
+    },
+    Crossing,
+    Outside {
+        point: u32,
+    },
+    Lost,
+    Parity,
+    Exhausted(Exhausted),
+}
+
+impl CdtError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.kind_of self.now }
+    {
+        match self {
+            Self::NotFinite { .. }
+            | Self::TooLarge { .. }
+            | Self::NoSuchPoint { .. }
+            | Self::Duplicate { .. }
+            | Self::Crossing
+            | Self::Outside { .. } => ErrorKind::Refused,
+            Self::Lost | Self::Parity => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
+        }
+    }
+}
+
+impl From<Exhausted> for CdtError {
+    ghost from_gives = { λ e r. r ≡ types.Exhausted e };
+
+    #[total]
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Tri {
+    v: [u32; 3],
+    n: [u32; 3],
+    c: [u8; 3],
+}
+
+#[total]
+fn turn<T: Copy>(a: [T; 3], k: usize) -> [T; 3]
+    ensures { result ≡ specs.turn a k }
+{
+    let [x, y, z] = a;
+    match k {
+        0 => [x, y, z],
+        1 => [y, z, x],
+        _ => [z, x, y],
+    }
+}
+
+#[total]
+fn nth<T: Copy>(a: [T; 3], k: usize) -> T
+    ensures { get_elem? (specs.turn a k) 0 ≡ Some result }
+{
+    let [x, ..] = turn(a, k);
+    x
+}
+
+impl Tri {
+    #[total]
+    fn turned(self, k: usize) -> Self
+        ensures { result ≡ specs.turned self k }
+    {
+        Self {
+            v: turn(self.v, k),
+            n: turn(self.n, k),
+            c: turn(self.c, k),
+        }
+    }
+
+    #[total]
+    fn bump(&mut self, k: usize)
+        ensures { self.new ≡ specs.bumped self.old k }
+    {
+        let [a, b, c] = &mut self.c;
+        let c = match k % 3 {
+            0 => a,
+            1 => b,
+            _ => c,
+        };
+        *c = c.saturating_add(1);
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lenient {
+    #[default]
+    No,
+    Yes,
+}
+
+#[total]
+fn check_size(total: usize) -> Result<(), CdtError>
+    ensures fits { result ≡ Ok tt ↔ total < 4294967292 }
+    ensures refuses { 4294967292 ≤ total → result ≡ Err (types.TooLarge total) }
+{
+    if total >= (NONE - 3) as usize {
+        return Err(CdtError::TooLarge { points: total });
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Cdt {
+    p: Vec<Point2>,
+    n: u32,
+    tris: Vec<Tri>,
+    at: Vec<u32>,
+    last: u32,
+}
+
+enum Found {
+    Inside(u32),
+    OnSide(u32, usize),
+}
+
+#[derive(Clone, Copy)]
+struct Round {
+    t: u32,
+    i: usize,
+    v: [u32; 3],
+}
