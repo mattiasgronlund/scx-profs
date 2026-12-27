@@ -1,0 +1,280 @@
+-- The least and the largest of four rounded numbers, and what `outward_ulp` reads from them. No goal is cited here.
+from Prim.Native.Nat use suc, zero, ℕ
+use Prim.Native.Nat as N
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Traits.Iterator use Folds, Lifted, Turn, YieldsFirst
+from Rattle.interval.crate.proofs.OperationsBase use stable, total
+from Rattle.interval.crate.proofs.OperationsCorners use Over, Under, over_self, under_self
+from Rattle.interval.crate.proofs.ShapesBase use finite?
+from Rattle.interval.crate.proofs.UlpBase use exact_read
+from Rattle.interval.specs.Neighbours use Reads
+use RattleFloats.Ieee as F
+use RattleFloats.Proofs.FloatOps as FloatOps
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, lt, nan, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, Held-val
+from RattleFloats.Proofs.FloatOps use Made, lt_iff, round_gives
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, signed, val
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ≤_antisymm, ≤_dec, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- A fold with a function that `op` describes
+
+pub folded : {A K : Type 0} → (K → A → K) → K → List A → K
+folded _ k [] = k
+folded op k (x ∷ xs) = folded op (op k x) xs
+
+pub fold_is {ℓ} : {A F K : Type 0} {turn : Turn {ℓ} F K A} (op : K → A → K) {source : List A} {function : F} {start result : K}
+    → Folds (Lifted {ℓ} YieldsFirst) turn source function start result
+    → ((f : F) (k : K) (x : A) (next : K) (g : F) → turn f k x next g → next ≡ op k x)
+    → result ≡ folded op start source
+unfolding folded
+fold_is {turn} op {source} {function} {start} {result} (rest, f, runs, after, ends) says =
+    let kept = runs_keep (Lifted {ℓ} YieldsFirst) turn source function start
+      (λ rest _ k. folded op k rest ≡ folded op start source) refl
+      (λ rest f k x after g next same step turned.
+        ap (λ k. folded op k after) (says f k x next g turned) ∙ ap (folded op k) (sym step.lower) ∙ same)
+      runs in
+    ap (folded op result) (sym ends.lower.0) ∙ kept
+
+-- ---- The least and the largest of two floats that are not a NaN
+
+or_false : (x : Bool) → T (x || false) → T x
+or_false true _ = tt
+or_false false never = never
+
+or_true : (x : Bool) → T x → T (x || false)
+or_true true _ = tt
+or_true false never = absurd never
+
+over_least : (m : ℚ) (a b : Float) → ¬ T (is_nan a) → ¬ T (is_nan b) → Over m (least a b) → Over m a × Over m b
+over_least _ _ (nan _ _ _) _ number _ = absurd (number tt)
+over_least _ (nan _ _ _) _ number _ _ = absurd (number tt)
+over_least _ (inf false) (inf false) _ _ _ = (tt, tt)
+over_least _ (inf false) (inf true) _ _ h = absurd h
+over_least _ (inf false) (fin _ _ _) _ _ h = (tt, h)
+over_least _ (inf true) (inf false) _ _ h = absurd h
+over_least _ (inf true) (inf true) _ _ h = absurd h
+over_least _ (inf true) (fin _ _ _) _ _ h = absurd h
+over_least _ (fin _ _ _) (inf false) _ _ h = (h, tt)
+over_least _ (fin _ _ _) (inf true) _ _ h = absurd h
+over_least m (fin s n e) (fin t k d) _ _ h =
+    let a = fin s n e in let b = fin t k d in
+    cond_ind (λ c. Over m c → (m ≤ val a) × (m ≤ val b)) (lt a b || false) a b
+      (λ less h. (h, lin (h & total (val b) (val a) ((lt_iff _ _ tt tt).0 (or_false _ less))) (reify atom) unfold follows in tt))
+      (λ no_less h. (lin (h & stable (val b) (val a) λ no. no_less (or_true _ ((lt_iff _ _ tt tt).1 no))) (reify atom) unfold follows in tt, h)) h
+
+-- What holds for both holds for the one that is chosen.
+least_keeps : (P : Float → Type 0) (a b : Float) → P a → P b → P (least a b)
+least_keeps P a b p q = cond_ind P (lt a b || is_nan b) a b (λ _. p) (λ _. q)
+
+under_greatest : (m : ℚ) (a b : Float) → ¬ T (is_nan a) → ¬ T (is_nan b) → Under m (greatest a b) → Under m a × Under m b
+under_greatest _ _ (nan _ _ _) _ number _ = absurd (number tt)
+under_greatest _ (nan _ _ _) _ number _ _ = absurd (number tt)
+under_greatest _ (inf true) (inf true) _ _ _ = (tt, tt)
+under_greatest _ (inf true) (inf false) _ _ h = absurd h
+under_greatest _ (inf true) (fin _ _ _) _ _ h = (tt, h)
+under_greatest _ (inf false) (inf true) _ _ h = absurd h
+under_greatest _ (inf false) (inf false) _ _ h = absurd h
+under_greatest _ (inf false) (fin _ _ _) _ _ h = absurd h
+under_greatest _ (fin _ _ _) (inf true) _ _ h = (h, tt)
+under_greatest _ (fin _ _ _) (inf false) _ _ h = absurd h
+under_greatest m (fin s n e) (fin t k d) _ _ h =
+    let a = fin s n e in let b = fin t k d in
+    cond_ind (λ c. Under m c → (val a ≤ m) × (val b ≤ m)) (lt b a || false) a b
+      (λ less h. (h, lin (h & total (val a) (val b) ((lt_iff _ _ tt tt).0 (or_false _ less))) (reify atom) unfold follows in tt))
+      (λ no_less h. (lin (h & stable (val a) (val b) λ no. no_less (or_true _ ((lt_iff _ _ tt tt).1 no))) (reify atom) unfold follows in tt, h)) h
+
+-- What holds for both holds for the one that is chosen.
+greatest_keeps : (P : Float → Type 0) (a b : Float) → P a → P b → P (greatest a b)
+greatest_keeps P a b p q = cond_ind P (lt b a || is_nan b) a b (λ _. p) (λ _. q)
+
+-- ---- Rounded numbers
+
+abbrev pub Rounds : Float → ℚ → Type 0
+Rounds r x = Made binary64 r x × T (fits binary64 r)
+
+number : {r : Float} {x : ℚ} → Rounds r x → ¬ T (is_nan r)
+number ((t, a, b, _, result, _), _) h =
+    subst T (ap is_nan result ∙ is_nan-round binary64 t a b) h
+
+value : {r : Float} {x : ℚ} → Rounds r x → IsFinite r → val r ≡ fl binary64 x
+value ((t, a, b, positive, result, is), _) finite =
+    (subst₂ (FloatOps.Gives binary64) (sym result) (sym is) (round_gives binary64 t a b positive) (inr finite)).1
+
+clash : (s : Bool) (y : Float) → ¬ (inf s ≡ with_sign (not s) y)
+clash s y = grind_qf
+
+size : 𝟘 ≤ largest binary64
+size = //_nonneg _ 1
+
+-- A rounded number that is not past `c` was rounded from one that does not round to a number past `c`.
+low_made : (r c : Float) (x : ℚ) → Made binary64 r x → Good c → Over (val c) r → val c ≤ fl binary64 x
+low_made (fin s n e) c x (t, a, b, positive, result, value) _ h =
+    let gives = subst₂ (FloatOps.Gives binary64) (sym result) (sym value) (round_gives binary64 t a b positive) in
+    subst (λ z. val c ≤ z) (gives (inr tt)).1 h
+low_made (inf true) _ _ _ _ never = absurd never
+low_made (nan _ _ _) _ _ _ _ never = absurd never
+low_made (inf false) _ _ (true, a, b, _, result, _) _ _ =
+    absurd (clash false (F.round binary64 true a b) (result ∙ sym (with_sign-round true binary64 true a b)))
+low_made (inf false) c x (false, a, b, positive, result, value) (C, good) _ =
+    let gives = subst₂ (FloatOps.Gives binary64) (sym result) (sym value) (round_gives binary64 false a b positive) in
+    let x_sign : 𝟘 ≤ x = lin (value & //_nonneg a b) (reify atom) unfold follows in tt in
+    let past : ¬ (x ≤ largest binary64) = λ no.
+      (gives (inl ((lin (x_sign & size) (reify atom) unfold follows in tt), no))).0 in
+    let order : val c ≤ x = ≤_trans _ _ _ (Good_in_range c (C, good)).1 (total _ _ past) in
+    subst (λ z. z ≤ fl binary64 x) (Held-val c (C, good)) (fl_mono binary64 _ _ order)
+
+-- Where `c` is the least of the rounded numbers, one that is not above `z` gives a number that `c` is read from.
+pub low_read : (c : Float) (r1 r2 r3 r4 : Float) (x1 x2 x3 x4 z : ℚ)
+    → c ≡ folded least (inf false) (r1 ∷ r2 ∷ r3 ∷ r4 ∷ [])
+    → Rounds r1 x1 → Rounds r2 x2 → Rounds r3 x3 → Rounds r4 x4
+    → ((x1 ≤ z) ⊎ (x2 ≤ z) ⊎ (x3 ≤ z) ⊎ (x4 ≤ z))
+    → (p : ℚ) × Reads c p × (p ≤ z)
+unfolding folded
+low_read c r1 r2 r3 r4 x1 x2 x3 x4 z is m1 m2 m3 m4 corner =
+    elim (finite? c) [
+      | no no_c ↦ (z, (λ f. absurd (no_c f)), ≤_refl ℚ_algebra z)
+      | yes C ↦
+          let not_far : ¬ T (is_nan (inf false)) = λ h. h in
+          let n1 = number m1 in let n2 = number m2 in let n3 = number m3 in let n4 = number m4 in
+          let P = λ (f : Float). IsFinite f → T (fits binary64 f) × ((val f ≡ fl binary64 x1) ⊎ (val f ≡ fl binary64 x2) ⊎ (val f ≡ fl binary64 x3) ⊎ (val f ≡ fl binary64 x4)) in
+          let N = λ (f : Float). ¬ T (is_nan f) in
+          let k1 = least_keeps N (inf false) r1 (λ h. h) n1 in
+          let k2 = least_keeps N _ r2 k1 n2 in
+          let k3 = least_keeps N _ r3 k2 n3 in
+          let (good, some) = subst⁻¹ P is
+            (least_keeps P _ r4 (least_keeps P _ r3 (least_keeps P _ r2 (least_keeps P (inf false) r1 (λ h. absurd h)
+              (λ f. (m1.1, inl (value m1 f)))) (λ f. (m2.1, inr (inl (value m2 f)))))
+              (λ f. (m3.1, inr (inr (inl (value m3 f)))))) (λ f. (m4.1, inr (inr (inr (value m4 f)))))) C in
+          let (h3, o4) = over_least (val c) _ r4 k3 n4 (subst (Over (val c)) is (over_self c C)) in
+          let (h2, o3) = over_least (val c) _ r3 k2 n3 h3 in
+          let (h1, o2) = over_least (val c) _ r2 k1 n2 h2 in
+          let (_, o1) = over_least (val c) (inf false) r1 not_far n1 h1 in
+          let choose : (r : Float) (x : ℚ) → Rounds r x → Over (val c) r → x ≤ z → (p : ℚ) × Reads c p × (p ≤ z) =
+            λ r x m o below.
+              let bound = low_made r c x m.0 (C, good) o in
+              let pick : (w : ℚ) → val c ≡ fl binary64 w → (p : ℚ) × Reads c p × (p ≤ z) = λ w e.
+                elim (≤_dec w x) [
+                  | inl before ↦ (w, exact_read c w (λ _. e), ≤_trans _ _ _ before below)
+                  | inr after ↦ (x, exact_read c x (λ _. ≤_antisymm _ _ bound (subst (λ v. fl binary64 x ≤ v) (sym e) (fl_mono binary64 _ _ (total _ _ after)))), below)
+                ] in
+              elim some [
+                | inl e ↦ pick x1 e
+                | inr (inl e) ↦ pick x2 e
+                | inr (inr (inl e)) ↦ pick x3 e
+                | inr (inr (inr e)) ↦ pick x4 e
+              ] in
+          elim corner [
+            | inl h ↦ choose r1 x1 m1 o1 h
+            | inr (inl h) ↦ choose r2 x2 m2 o2 h
+            | inr (inr (inl h)) ↦ choose r3 x3 m3 o3 h
+            | inr (inr (inr h)) ↦ choose r4 x4 m4 o4 h
+          ]
+    ]
+
+-- A rounded number that is not past `c` was rounded from one that does not round to a number past `c`.
+high_made : (r c : Float) (x : ℚ) → Made binary64 r x → Good c → Under (val c) r → fl binary64 x ≤ val c
+high_made (fin s n e) c x (t, a, b, positive, result, value) _ h =
+    let gives = subst₂ (FloatOps.Gives binary64) (sym result) (sym value) (round_gives binary64 t a b positive) in
+    subst (λ z. z ≤ val c) (gives (inr tt)).1 h
+high_made (inf false) _ _ _ _ never = absurd never
+high_made (nan _ _ _) _ _ _ _ never = absurd never
+high_made (inf true) _ _ (false, a, b, _, result, _) _ _ =
+    absurd (clash true (F.round binary64 false a b) (result ∙ sym (with_sign-round false binary64 false a b)))
+high_made (inf true) c x (true, a, b, positive, result, value) (C, good) _ =
+    let gives = subst₂ (FloatOps.Gives binary64) (sym result) (sym value) (round_gives binary64 true a b positive) in
+    let x_sign : x ≤ 𝟘 = lin (value & //_nonneg a b) (reify atom) unfold follows in tt in
+    let past : ¬ (Q.neg (largest binary64) ≤ x) = λ no.
+      (gives (inl (no, (lin (x_sign & size) (reify atom) unfold follows in tt)))).0 in
+    let order : x ≤ val c = ≤_trans _ _ _ (total _ _ past) (Good_in_range c (C, good)).0 in
+    subst (λ z. fl binary64 x ≤ z) (Held-val c (C, good)) (fl_mono binary64 _ _ order)
+
+-- Where `c` is the largest of the rounded numbers, one that is not below `z` gives a number that `c` is read from.
+pub high_read : (c : Float) (r1 r2 r3 r4 : Float) (x1 x2 x3 x4 z : ℚ)
+    → c ≡ folded greatest (inf true) (r1 ∷ r2 ∷ r3 ∷ r4 ∷ [])
+    → Rounds r1 x1 → Rounds r2 x2 → Rounds r3 x3 → Rounds r4 x4
+    → ((z ≤ x1) ⊎ (z ≤ x2) ⊎ (z ≤ x3) ⊎ (z ≤ x4))
+    → (p : ℚ) × Reads c p × (z ≤ p)
+unfolding folded
+high_read c r1 r2 r3 r4 x1 x2 x3 x4 z is m1 m2 m3 m4 corner =
+    elim (finite? c) [
+      | no no_c ↦ (z, (λ f. absurd (no_c f)), ≤_refl ℚ_algebra z)
+      | yes C ↦
+          let not_far : ¬ T (is_nan (inf true)) = λ h. h in
+          let n1 = number m1 in let n2 = number m2 in let n3 = number m3 in let n4 = number m4 in
+          let P = λ (f : Float). IsFinite f → T (fits binary64 f) × ((val f ≡ fl binary64 x1) ⊎ (val f ≡ fl binary64 x2) ⊎ (val f ≡ fl binary64 x3) ⊎ (val f ≡ fl binary64 x4)) in
+          let N = λ (f : Float). ¬ T (is_nan f) in
+          let k1 = greatest_keeps N (inf true) r1 (λ h. h) n1 in
+          let k2 = greatest_keeps N _ r2 k1 n2 in
+          let k3 = greatest_keeps N _ r3 k2 n3 in
+          let (good, some) = subst⁻¹ P is
+            (greatest_keeps P _ r4 (greatest_keeps P _ r3 (greatest_keeps P _ r2 (greatest_keeps P (inf true) r1 (λ h. absurd h)
+              (λ f. (m1.1, inl (value m1 f)))) (λ f. (m2.1, inr (inl (value m2 f)))))
+              (λ f. (m3.1, inr (inr (inl (value m3 f)))))) (λ f. (m4.1, inr (inr (inr (value m4 f)))))) C in
+          let (h3, o4) = under_greatest (val c) _ r4 k3 n4 (subst (Under (val c)) is (under_self c C)) in
+          let (h2, o3) = under_greatest (val c) _ r3 k2 n3 h3 in
+          let (h1, o2) = under_greatest (val c) _ r2 k1 n2 h2 in
+          let (_, o1) = under_greatest (val c) (inf true) r1 not_far n1 h1 in
+          let choose : (r : Float) (x : ℚ) → Rounds r x → Under (val c) r → z ≤ x → (p : ℚ) × Reads c p × (z ≤ p) =
+            λ r x m o below.
+              let bound = high_made r c x m.0 (C, good) o in
+              let pick : (w : ℚ) → val c ≡ fl binary64 w → (p : ℚ) × Reads c p × (z ≤ p) = λ w e.
+                elim (≤_dec x w) [
+                  | inl before ↦ (w, exact_read c w (λ _. e), ≤_trans _ _ _ below before)
+                  | inr after ↦ (x, exact_read c x (λ _. ≤_antisymm _ _ (subst (λ v. v ≤ fl binary64 x) (sym e) (fl_mono binary64 _ _ (total _ _ after))) bound), below)
+                ] in
+              elim some [
+                | inl e ↦ pick x1 e
+                | inr (inl e) ↦ pick x2 e
+                | inr (inr (inl e)) ↦ pick x3 e
+                | inr (inr (inr e)) ↦ pick x4 e
+              ] in
+          elim corner [
+            | inl h ↦ choose r1 x1 m1 o1 h
+            | inr (inl h) ↦ choose r2 x2 m2 o2 h
+            | inr (inr (inl h)) ↦ choose r3 x3 m3 o3 h
+            | inr (inr (inr h)) ↦ choose r4 x4 m4 o4 h
+          ]
+    ]
+
+-- ---- One of the four corners is not above a product, and one is not below it
+
+pub corner_low : (x y l h l' h' : ℚ) → l ≤ x → x ≤ h → l' ≤ y → y ≤ h'
+    → (l * l' ≤ x * y) ⊎ (l * h' ≤ x * y) ⊎ (h * l' ≤ x * y) ⊎ (h * h' ≤ x * y)
+corner_low x y l h l' h' lx xh ly yh = elim (≤_dec 𝟘 y) [
+  | inl y₊ ↦ elim (≤_dec 𝟘 l) [
+      | inl l₊ ↦ inl (lin (lx ✕ y₊ & l₊ ✕ ly) (reify atom) unfold follows in tt)
+      | inr minus ↦ inr (inl (lin (lx ✕ y₊ & total _ _ minus ✕ yh) (reify atom) unfold follows in tt))
+    ]
+  | inr minus ↦ let y₋ = total _ _ minus in elim (≤_dec 𝟘 h) [
+      | inl h₊ ↦ inr (inr (inl (lin (xh ✕ y₋ & h₊ ✕ ly) (reify atom) unfold follows in tt)))
+      | inr minus ↦ inr (inr (inr (lin (xh ✕ y₋ & total _ _ minus ✕ yh) (reify atom) unfold follows in tt)))
+    ]
+]
+
+pub corner_high : (x y l h l' h' : ℚ) → l ≤ x → x ≤ h → l' ≤ y → y ≤ h'
+    → (x * y ≤ l * l') ⊎ (x * y ≤ l * h') ⊎ (x * y ≤ h * l') ⊎ (x * y ≤ h * h')
+corner_high x y l h l' h' lx xh ly yh = elim (≤_dec 𝟘 y) [
+  | inl y₊ ↦ elim (≤_dec 𝟘 h) [
+      | inl h₊ ↦ inr (inr (inr (lin (xh ✕ y₊ & h₊ ✕ yh) (reify atom) unfold follows in tt)))
+      | inr minus ↦ inr (inr (inl (lin (xh ✕ y₊ & total _ _ minus ✕ ly) (reify atom) unfold follows in tt)))
+    ]
+  | inr minus ↦ let y₋ = total _ _ minus in elim (≤_dec 𝟘 l) [
+      | inl l₊ ↦ inr (inl (lin (lx ✕ y₋ & l₊ ✕ yh) (reify atom) unfold follows in tt))
+      | inr minus ↦ inl (lin (lx ✕ y₋ & total _ _ minus ✕ ly) (reify atom) unfold follows in tt)
+    ]
+]
