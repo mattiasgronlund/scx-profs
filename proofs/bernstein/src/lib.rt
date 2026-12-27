@@ -20,6 +20,7 @@ const TWO: Real = 2.0;
 const HALF: Real = 0.5;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
 const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 
 pub const OP: &str = "offset::construction::bernstein";
@@ -428,12 +429,16 @@ impl Half {
     }
 }
 
-/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+/// `is_finite`, `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost value: { Self → specs.ieee.Float };
 
     fn is_finite(self) -> bool
         ensures { result ≡ specs.is_finite (value self) };
+
+    fn next_up(self) -> Self;
+
+    fn next_down(self) -> Self;
 }
 
 impl FloatTests for Real {
@@ -442,6 +447,16 @@ impl FloatTests for Real {
     #[total]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
+    }
+
+    #[total]
+    fn next_up(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[total]
+    fn next_down(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
     }
 }
 
@@ -643,4 +658,210 @@ fn bisect(c: &[Real], first: Real, mut a: Real, mut b: Real, scratch: &mut Vec<R
         }
     }
     HALF * (a + b)
+}
+
+/// How far `bernstein_roots` searches: the deepest halving, and the most halvings in all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RootLimits {
+    /// The most times a piece is halved.
+    pub depth: u32,
+    /// The most halvings in all.
+    pub subdivisions: usize,
+}
+
+impl RootLimits {
+    pub const DEFAULT: Self = Self {
+        depth: 48,
+        subdivisions: 4096,
+    };
+}
+
+/// The roots `bernstein_roots` found.
+#[derive(Clone)]
+#[total]
+pub struct Roots {
+    /// The roots, or the ends of the pieces left undecided.
+    pub places: Vec<Real>,
+    /// Whether every root was isolated.
+    pub isolated: bool,
+    /// The pieces left undecided.
+    pub undecided: Vec<[Real; 2]>,
+}
+
+/// The roots in `[lo, hi]` of the polynomial with Bernstein coefficients `c` there, within `limits`.
+#[total]
+pub fn bernstein_roots(c: &[Real], lo: Real, hi: Real, limits: RootLimits) -> Roots
+    ensures { (result.isolated ≡ true ↔ result.undecided ≡ []) × specs.Apart result.places }
+{
+    let mut found = Roots {
+        places: Vec::new(),
+        isolated: true,
+        undecided: Vec::new(),
+    };
+    let mut work = limits.subdivisions;
+    if c.first() == Some(&ZERO) {
+        push_new(&mut found.places, lo);
+    }
+    roots_in(c, [lo, hi], limits.depth, &mut work, &mut found);
+    if c.last() == Some(&ZERO) {
+        push_new(&mut found.places, hi);
+    }
+    found.isolated = found.undecided.is_empty();
+    found
+}
+
+/// `bernstein_roots` on one piece `[lo, hi]`, `work` the halvings left, the roots appended to `out`.
+#[total]
+fn roots_in(c: &[Real], piece: [Real; 2], depth: u32, work: &mut usize, out: &mut Roots)
+    ensures { specs.Apart out.old.places → specs.Apart out.new.places }
+{
+    let [lo, hi] = piece;
+    let (Some(&first), Some(&last)) = (c.first(), c.last()) else {
+        return;
+    };
+    let signs: Vec<bool> = c.iter().filter(|x| **x != ZERO).map(|x| *x > ZERO).collect();
+    let changes = signs
+        .windows(2)
+        .filter(|w| matches!(w, [x, y] if x != y))
+        .count();
+    if changes == 0 {
+        return;
+    }
+    if changes == 1 && first != ZERO && last != ZERO {
+        push_new(&mut out.places, lo + (hi - lo) * simple_root(c, first));
+        return;
+    }
+    if depth == 0 || *work == 0 {
+        push_new(&mut out.places, lo);
+        push_new(&mut out.places, hi);
+        out.undecided.push([lo, hi]);
+        return;
+    }
+    *work -= 1;
+    let mid = HALF * (lo + hi);
+    let (l, r) = bernstein_halves(c);
+    roots_in(&l, [lo, mid], depth - 1, work, out);
+    if l.last() == Some(&ZERO) {
+        push_new(&mut out.places, mid);
+    }
+    roots_in(&r, [mid, hi], depth - 1, work, out);
+}
+
+/// The most steps `newton_root` takes before it gives the root up to bisection.
+const NEWTON_STEPS: usize = 64;
+
+/// How many units in the last place on each side of the refined root the certificate looks for the
+/// sign change.
+const CERTIFICATE_ULPS: usize = 4;
+
+/// The one root in `[0, 1]` of the coefficients `c`, which change sign once.
+#[total]
+fn simple_root(c: &[Real], first: Real) -> Real
+    requires { 0 < length c.now }
+    ensures { specs.Bracketed c.now first specs.nought specs.one result }
+{
+    let mut scratch = Vec::with_capacity(c.len());
+    if let Some(x) = newton_root(c, first) {
+        let (mut a, mut b) = (x, x);
+        for _ in 0..CERTIFICATE_ULPS {
+            a = a.next_down().max(ZERO);
+            b = b.next_up().min(ONE);
+        }
+        let side = |v: Real| (v > ZERO) == (first > ZERO);
+        if side(eval_1d(c, a, &mut scratch)) && !side(eval_1d(c, b, &mut scratch)) {
+            return bisect(c, first, a, b, &mut scratch);
+        }
+    }
+    bisect(c, first, ZERO, ONE, &mut scratch)
+}
+
+/// The root of `c` by Newton's method kept inside a bracket.
+#[total]
+fn newton_root(c: &[Real], first: Real) -> Option<Real>
+    requires { 0 < length c.now }
+{
+    if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let side = |v: Real| (v > ZERO) == (first > ZERO);
+    let (mut a, mut b) = (ZERO, ONE);
+    let mut x = polygon_crossing(c, first).unwrap_or(HALF);
+    let mut step_before = ONE;
+    for _ in 0..NEWTON_STEPS {
+        let (v, d) = value_and_slope(c, x);
+        if v == ZERO {
+            return Some(x);
+        }
+        if side(v) {
+            a = x;
+        } else {
+            b = x;
+        }
+        let step = v / d;
+        let newton = x - step;
+        let next = if newton > a && newton < b && TWO * step.abs() <= step_before.abs() {
+            newton
+        } else {
+            HALF * (a + b)
+        };
+        if !(next > a && next < b) {
+            // `a` and `b` are adjacent
+            return Some(x);
+        }
+        step_before = next - x;
+        if step_before.abs() <= TWO * (next.next_up() - next) {
+            return Some(next);
+        }
+        x = next;
+    }
+    None
+}
+
+/// Where the control polygon of `c` first leaves the sign of `first`, if inside `(0, 1)`.
+#[total]
+fn polygon_crossing(c: &[Real], first: Real) -> Option<Real>
+    requires { 0 < length c.now }
+    ensures { specs.InsideUnit result }
+{
+    let n = <usize as FloatCast<Real>>::cast(c.len() - 1);
+    let side = |v: Real| (v > ZERO) == (first > ZERO);
+    let (i, w) = c
+        .windows(2)
+        .enumerate()
+        .find(|(_, w)| matches!(**w, [p, q] if side(p) && !side(q)))?;
+    let [p, q] = *w else {
+        return None;
+    };
+    let t = (<usize as FloatCast<Real>>::cast(i) + p / (p - q)) / n;
+    (t > ZERO && t < ONE).then_some(t)
+}
+
+/// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c`.
+#[total]
+fn value_and_slope(c: &[Real], t: Real) -> (Real, Real)
+    requires { 0 < length c.now }
+{
+    let n = c.len() - 1;
+    let s = ONE - t;
+    let rows = pascal();
+    let (Some(row), Some(row_d)) = (rows.get(n), n.checked_sub(1).and_then(|m| rows.get(m))) else {
+        return (NAN, NAN);
+    };
+    let mut v = c.first().copied().unwrap_or(ZERO);
+    let mut d = ZERO;
+    let mut tk = ONE;
+    for (k, ((w, &cn), &cd)) in c.windows(2).zip(row.iter().skip(1)).zip(row_d).enumerate() {
+        let [p, q] = *w else {
+            break;
+        };
+        // `tk` is t^k here: the derivative's term k, then the value's term k + 1
+        d = if k == 0 {
+            q - p
+        } else {
+            d * s + cd * tk * (q - p)
+        };
+        tk *= t;
+        v = v * s + cn * tk * q;
+    }
+    (v, <usize as FloatCast<Real>>::cast(n) * d)
 }
