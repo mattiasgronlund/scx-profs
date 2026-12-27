@@ -64,7 +64,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
-**A known fault for a NaN:** the crates `datum`, `geom` and `point_set` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
+**A known fault for a NaN:** the crates `affine_fit`, `datum`, `geom`, `point_set` and `polynomial` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
 a NaN with the sign bit first. So a contract that needs this order can be false for the Rust code when a compared number is a NaN. Where no
 compared number is a NaN, this fault has no effect. A repair is in work.
 
