@@ -3944,9 +3944,8 @@ def no_effect(kind, ts, lo, hi):
     """For a generic unit: the last comma of a list outside a body, and the `pub` of a field."""
     if kind in ("struct", "enum"):
         return {i for i in range(lo, hi) if ts[i] == word("pub") or ts[i] == P[","] and ts[i + 1] in CLOSE.values()}
-    if kind in ("trait", "impl for"):  # The last comma after `where`.
-        k = next(i for i in range(lo, hi) if ts[i] == P["{"])
-        return {k - 1} if ts[k - 1] == P[","] else set()
+    if kind in ("trait", "impl for"):  # The span ends before the body: the last comma after `where`.
+        return {hi - 1} if ts[hi - 1] == P[","] and ts[hi] == P["{"] else set()
     if kind not in ("fn", "signature"):
         return set()
     out, i = set(), lo
