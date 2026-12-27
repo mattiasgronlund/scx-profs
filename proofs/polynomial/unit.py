@@ -20,6 +20,7 @@ UNIT = Unit(
         **{("lib", n): "polynomial" for n in PLAIN},
         **{("lib", f"Roots::{n}"): "polynomial" for n in ("new", "as_slice", "push", "times", "scaled", "push_distinct")},
         ("lib", "Bracket::step"): "polynomial",
+        ("lib", "Bracket::halfway"): "polynomial",
         ("lib", "Poly::exact"): "polynomial",
         ("lib", "outer_start"): "polynomial",
         ("lib", "monotone_start"): "polynomial",
@@ -99,7 +100,7 @@ UNIT = Unit(
     consts={
         ("lib", "FINE_STEP"): "polynomial",
         ("lib", "MAX_STEPS"): "polynomial",
-        ("lib", "PLAIN_STEPS"): "polynomial",
+        ("lib", "SEARCH_STEPS"): "polynomial",
     },
     not_proved=(
         "`merged` when an input is a NaN: it promises only that one of the results is not finite. The place of a NaN is open",
@@ -115,11 +116,8 @@ UNIT = Unit(
         " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
         " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
         " Also open: that the interval of a search has only one exact root",
-        "that no root of a quartic is lost, as the module comment defines it. It is false for the landed text, and a test in Rust shows it."
-        " The coefficients have the bits 0x400fffffffffffde, 0x402ffffffffffff5, 0x4038000000000000, 0x4030000000000000 and 0x400ffffffffffff6."
-        " An exact root is -1. The nearest result is -0.9999997646178469, thus 2.4e-7 away, and the limit there is about 2.9e-11."
-        " The fault is in the search for an outer root. The computed slope there is only rounding,"
-        " and the steps of `polish` go from one side of the root to the other side until the limit of 100 steps",
+        "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
+        " `QuarticKept` and the entries below say what is proved and what is open",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
         " The exact p keeps this sign between them when the pair is as `IsJoined` says: the slopes and the bend at the samples are not too large for the sizes of p."
         " Open: that each pair of samples of `quartic_roots` is so, the parts of the line outside the samples, a sample that is not `IsClear`,"
@@ -131,7 +129,7 @@ UNIT = Unit(
         " With a finite tolerance, `IsNear` gives the limit",
         "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
         " Open: a limit for the value of the code at the point before a last step that is not a step of Newton's method, the searches with no `finish`,"
-        " and a search where each of the 100 steps of `polish` moved the point more",
+        " and a search where each of the 8192 steps of `polish` moved the point more",
     ),
     left_out={
         "math": (

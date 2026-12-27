@@ -693,11 +693,17 @@ const PLAIN_STEP: Real = 9.313225746154785e-10;
 /// `2^-51`.
 const FINE_STEP: Real = 4.440892098500626e-16;
 
-/// Newton steps per root at most, from near the root. A guard, not a budget.
+/// Newton steps per critical point at most, from near it. A guard, not a budget.
 const MAX_STEPS: usize = 100;
 
-/// Plain Newton steps per root at most, from its start.
-const PLAIN_STEPS: usize = 8192;
+/// Steps per root at most, plain or compensated, from its start. A start can be far from the
+/// root, past a group of `k` others around a point `z` (the coefficients' sizes put
+/// groups up to `2^128` apart without a [`split`]): there `p ~ (x - z)^k` and each step
+/// closes only `1 / k` of the way to `z` (at least `0.41` bits for `k <= 4`), and the
+/// distance can span the doubles' range (`2^2098`); bisection of a bracket that wide
+/// takes as many halvings. So a guard, again, that does not end a search still making
+/// progress.
+const SEARCH_STEPS: usize = 8192;
 
 /// The roots of a cubic with positive leading coefficient, ascending and distinct, and the
 /// points that separated them: its critical points (where the derivative's discriminant is
@@ -1148,7 +1154,7 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
         rising,
     };
     let mut x = start;
-    for _ in 0..PLAIN_STEPS {
+    for _ in 0..SEARCH_STEPS {
         let (p, d, size) = horner(&c.hi, x);
         if p.abs() <= g * size {
             // The sign is noise. Without `finish`, a root this well conditioned (the
@@ -1189,22 +1195,34 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
 /// Compensated Newton steps from `x` within `bracket`, until the step is within two units
 /// in the last place or the value is within its error bound. Not inlined: the products'
 /// calls (x86-64's `fma`) would otherwise spill the plain steps' registers too.
+///
+/// Near a triple or quadruple root the plain slope can be only rounding, and Newton's steps
+/// then go from side to side and do not come nearer. Thus each point must halve the least
+/// value before it. If it does not, the next point is [`Bracket::halfway`]. Each step then
+/// halves the least value or the bracket (or doubles the distance from its finite end), and
+/// the sum of these steps is below [`SEARCH_STEPS`].
 #[total]
 #[inline(never)]
 fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: Real) -> Real
     requires { specs.HasDegree N }
-    ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 100 bracket x }
+    ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 8192 bracket x }
     ensures exact { specs.IsPolished c.now.hi c.now.lo bracket result }
 {
     let g = gamma::<N>();
-    for _ in 0..MAX_STEPS {
+    let mut least = INFINITY;
+    for _ in 0..SEARCH_STEPS {
         let (p, d, size) = c.compensated(x);
         if p.abs() <= TWO * (U * p.abs() + g * g * size) {
             break;
         }
-        let Some((next, step, outward)) = bracket.step(x, p, d) else {
+        let Some((mut next, mut step, mut outward)) = bracket.step(x, p, d) else {
             break;
         };
+        if p.abs() > HALF * least {
+            (next, outward) = bracket.halfway(x);
+            step = (next - x).abs();
+        }
+        least = least.min(p.abs());
         x = next;
         if step <= FINE_STEP * x.abs() && !outward {
             break;
@@ -1234,15 +1252,23 @@ impl Bracket {
             return None;
         }
         if !(next > self.a && next < self.b) {
-            next = if self.a.is_finite() && self.b.is_finite() {
-                self.a + HALF * (self.b - self.a)
-            } else {
-                outward = true;
-                let end = if self.a.is_finite() { self.lo } else { self.hi };
-                end + TWO * (x - end)
-            };
+            (next, outward) = self.halfway(x);
         }
         Some((next, (next - x).abs(), outward))
+    }
+
+    /// The midpoint, or, with an infinite end, the point twice as far from the finite one
+    /// as `x` (and `true`).
+    #[total]
+    fn halfway(&self, x: Real) -> (Real, bool)
+        ensures { result ≡ (specs.halfway self.now x, specs.is_open self.now) }
+    {
+        if self.a.is_finite() && self.b.is_finite() {
+            (self.a + HALF * (self.b - self.a), false)
+        } else {
+            let end = if self.a.is_finite() { self.lo } else { self.hi };
+            (end + TWO * (x - end), true)
+        }
     }
 }
 

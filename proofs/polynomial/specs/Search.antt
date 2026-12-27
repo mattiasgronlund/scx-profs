@@ -2,7 +2,8 @@
 from Prim.Native.Nat use suc, zero, ℕ
 use Rattle.polynomial.specs.Model as model
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, lit, ◌*◌, ◌+◌, ◌-◌
-from Rattle.polynomial.specs.Contracts use next, shrunk
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.polynomial.specs.Contracts use halfway, is_open, next, shrunk
 from Rattle.polynomial.types use Bracket
 from RattleFloats.Ieee use Float
 from RattleIeee.Compare use eq, le, lt
@@ -28,21 +29,33 @@ unfoldable pub searched : {A R : Type 0} (step : A → R ⊎ A) (out : A → R) 
 searched step out zero s = out s
 searched step out (suc n) s = elim (step s) [ | inl r ↦ r | inr t ↦ searched step out n t ]
 
+-- The state of `polish`: the bracket, the point, and the least size of the values before the point
+abbrev pub Polishing : Type 0
+Polishing = Bracket × Float × Float
+
+-- A value p at x that does not halve the least value `low` before it: the next point is `halfway`, and not the point of `step`.
+abbrev pub guarded : (b : Bracket) (x low p : Float) → Option (Float × Float × Bool) → Option (Float × Float × Bool)
+guarded b x low p none = none
+guarded b x low p (some f) =
+    some (cond (lt (model.half * low) (abs p)) (halfway b x, abs (halfway b x - x), is_open b) f)
+
 -- A small step is the last one, but not when it goes outward (`is_outward`).
-abbrev pub settled : (bound : Float) → Bracket → Float → Option (Float × Float × Bool) → Float ⊎ (Bracket × Float)
-settled bound b x none = inl x
-settled bound b x (some (y, step, out)) = cond (le step (bound * abs y) && not out) (inl y) (inr (b, y))
+abbrev pub settled : (bound : Float) → Bracket → (low : Float) → Float → Option (Float × Float × Bool) → Float ⊎ Polishing
+settled bound b low x none = inl x
+settled bound b low x (some (y, step, out)) = cond (le step (bound * abs y) && not out) (inl y) (inr (b, y, low))
 
 -- One step of `polish` with the value, the slope and the sum of sizes at x. A value within its bound ends the search.
-abbrev pub polished : (g : Float) (b : Bracket) (x : Float) → Float × Float × Float → Float ⊎ (Bracket × Float)
-polished g b x (p, d, size) =
-    cond (le (abs p) (noise g p size)) (inl x) (settled fine_step (shrunk b x p) x (next (shrunk b x p) x p d))
+abbrev pub polished : (g : Float) (b : Bracket) (x low : Float) → Float × Float × Float → Float ⊎ Polishing
+polished g b x low (p, d, size) =
+    let t = shrunk b x p in
+    cond (le (abs p) (noise g p size)) (inl x) (settled fine_step t (least low (abs p)) x (guarded t x low p (next t x p d)))
 
-abbrev pub polish_step : (g : Float) (hi lo : List Float) → Bracket × Float → Float ⊎ (Bracket × Float)
-polish_step g hi lo (b, x) = polished g b x (model.compensated x hi lo)
+abbrev pub polish_step : (g : Float) (hi lo : List Float) → Polishing → Float ⊎ Polishing
+polish_step g hi lo (b, x, low) = polished g b x low (model.compensated x hi lo)
 
+-- `polish`: at most n steps. There is no value before the first point.
 abbrev pub polish : (g : Float) (hi lo : List Float) → ℕ → Bracket → Float → Float
-polish g hi lo n b x = searched (polish_step g hi lo) (λ s. s.1) n (b, x)
+polish g hi lo n b x = searched (polish_step g hi lo) (λ s. s.1) n (b, x, model.infinity)
 
 -- The bracket of a search that begins
 abbrev pub whole : (lo hi : Float) → Bool → Bracket
@@ -73,7 +86,7 @@ Seeking = Bracket × Float × Option Float
 
 -- What `newton` gives at the end of its plain steps
 abbrev pub ended : (g : Float) (hi lo : List Float) (finish : Bool) → Bracket → Float → Float
-ended g hi lo finish b x = cond finish (polish g hi lo 100 b x) x
+ended g hi lo finish b x = cond finish (polish g hi lo 8192 b x) x
 
 -- A small step is the last one, but not when Newton's step goes outward.
 abbrev pub sought : (g : Float) (hi lo : List Float) (finish : Bool) → Bracket → Float × Float → Bool → Float ⊎ Seeking
@@ -90,7 +103,7 @@ moved_on g hi lo low high finish b x far (some (y, step, out)) = sought g hi lo 
 abbrev pub tried : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool) → Seeking → Float × Float × Float → Float ⊎ Seeking
 tried g hi lo low high finish (b, x, far) (p, d, size) =
     cond (le (abs p) (g * size))
-      (inl (cond (not finish && le (g * size) (model.plain_step * abs x * abs d)) x (polish g hi lo 100 b x)))
+      (inl (cond (not finish && le (g * size) (model.plain_step * abs x * abs d)) x (polish g hi lo 8192 b x)))
       (moved_on g hi lo low high finish (shrunk b x p) x far (next (shrunk b x p) x p d))
 
 abbrev pub newton_step : (g : Float) (hi lo : List Float) (low high : Float) (finish : Bool) → Seeking → Float ⊎ Seeking
