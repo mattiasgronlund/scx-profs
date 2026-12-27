@@ -49,8 +49,6 @@ UNIT = Unit(
     },
     complete=("flat_face",),
     not_proved=(
-        "`face_onto_plane`: one limit for the distance of the angle from the exact angle. The angle is a rounding of `atan2` of the"
-        " computed sine and the computed cosine, and these two have limits.",
         "The distance from the exact geometry for coordinates above 2^988: for 1e308 and -1e308 the difference is infinite. Also the"
         " distance of the gap, the height test and the motion for normals that are not unit vectors.",
     ),
