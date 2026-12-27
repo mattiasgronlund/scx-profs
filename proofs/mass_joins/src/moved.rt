@@ -1,0 +1,128 @@
+//! The joins of a pcurve at a moved parameter and of an edge: `moved`, `unmoved`, `loose` and `edge_joins` of
+//! `crates/scx-mass/src/breaks.rs`, with the parts of `Curve`, `NurbsCurve` and `ParamShift` of `crates/scx-curve` and `crates/scx-nurbs` that
+//! they read.
+
+use super::{Joins, Real, joins};
+use super::cells::Curve2;
+use super::knots::KnotVector;
+use interval::Ivl;
+
+ghost { from RattleFloats.Value use IsFinite };
+
+/// How a transformed curve's parameter relates to the original's: the image of the point
+/// at `t` is at `(t + by) / stretch` on the image. `specs.ShiftWell` has what `ParamShift::try_affine` makes sure of.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct ParamShift {
+    by: Real,
+    stretch: Real,
+}
+
+impl ParamShift {
+    /// No shift.
+    pub const NONE: Self = Self {
+        by: 0.0,
+        stretch: 1.0,
+    };
+
+    /// The amount added to the parameter.
+    #[total]
+    pub const fn by(self) -> Real
+        ensures { result ≡ self.by }
+    {
+        self.by
+    }
+
+    /// What the shifted parameter is divided by: one but for a parabola's image.
+    #[total]
+    pub const fn stretch(self) -> Real
+        ensures { result ≡ self.stretch }
+    {
+        self.stretch
+    }
+}
+
+/// `NurbsCurve` of `scx_nurbs`: its knots only.
+pub struct NurbsCurve {
+    knots: KnotVector,
+}
+
+impl NurbsCurve {
+    #[total]
+    pub const fn knot_vector(&self) -> &KnotVector
+        ensures { result.now ≡ self.now.knots }
+    {
+        &self.knots
+    }
+
+    #[total]
+    pub fn knots(&self) -> &[Real]
+        ensures { result.now ≡ self.now.knots.knots }
+    {
+        self.knots.knots()
+    }
+
+    #[total]
+    pub const fn degree(&self) -> usize
+        ensures { result ≡ self.now.knots.degree }
+    {
+        self.knots.degree()
+    }
+}
+
+/// `Curve` of `scx_curve`: `Smooth` is each other kind.
+pub enum Curve {
+    Nurbs(NurbsCurve),
+    Smooth,
+}
+
+/// A pcurve of a NURBS curve at a moved parameter: the curve's knots strictly inside its domain,
+/// its degree and the shift. The join of such a knot lies between floats of the pcurve's
+/// parameter ([`scx_curve::OnChart::knots`] rounds it).
+#[total]
+pub fn moved(c: &Curve2) -> Option<(&[Real], usize, ParamShift)>
+    ensures { specs.CurveWell c.now → specs.MovedOf c.now result }
+{
+    let Curve2::OnChart(o) = c else { return None };
+    let Curve::Nurbs(n) = o.curve() else {
+        return None;
+    };
+    let (k, (low, high)) = (n.knots(), n.knot_vector().ends());
+    let inner = k.partition_point(|&k| k <= low)..k.partition_point(|&k| k < high);
+    (o.shift() != ParamShift::NONE).then_some((k.get(inner)?, n.degree(), o.shift()))
+}
+
+/// The curve's own parameter over `[lo, hi]` of a pcurve moved by `shift`, enclosed as the
+/// pcurve's evaluation takes it.
+#[total]
+pub fn unmoved(shift: ParamShift, lo: Real, hi: Real) -> Ivl
+    ensures { specs.Unmoved shift lo hi result }
+{
+    Ivl::new(lo, hi) * Ivl::from(shift.stretch()) - Ivl::from(shift.by())
+}
+
+/// Whether a join rougher than `C^n` of a moved pcurve may lie strictly inside `(lo, hi)`: no
+/// float says where, so only the derivatives' hull over the range holds both sides of it.
+#[total]
+pub fn loose(c: &Curve2, lo: Real, hi: Real, n: usize) -> bool
+    ensures { specs.CurveWell c.now → IsFinite lo → IsFinite hi → result ≡ false → specs.NoTrueCorner c.now lo hi n }
+{
+    moved(c).is_some_and(|(knots, p, shift)| {
+        let at = unmoved(shift, lo, hi);
+        let from = knots.partition_point(|&k| k <= at.lo);
+        let to = knots.partition_point(|&k| k < at.hi).max(from);
+        let inside = knots.get(from..to).unwrap_or(&[]);
+        joins(inside, p, at.lo, at.hi).iter().any(|j| j.1 < n)
+    })
+}
+
+/// [`curve_joins`] of an edge's curve.
+#[total]
+pub fn edge_joins(c: &Curve, lo: Real, hi: Real) -> Joins
+    ensures { specs.EdgeJoins c.now lo hi result }
+{
+    match c {
+        Curve::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
+        _ => Vec::new(),
+    }
+}
