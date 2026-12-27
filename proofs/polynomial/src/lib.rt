@@ -171,6 +171,69 @@ pub fn solve_quadratic(coefficients: &[Real; 3], zero_tol: Real) -> Roots
     roots
 }
 
+/// `floor(log2 |v|)` for `v` finite and nonzero, subnormals included.
+#[total]
+#[inline]
+fn exponent(v: Real) -> i32
+    requires { specs.IsNotZero v }
+    ensures { specs.HasExponent v result }
+{
+    let bits = v.to_bits() & !(1 << 63);
+    let field = (bits >> 52) as i32;
+    if field != 0 {
+        field - 1023
+    } else {
+        bits.ilog2() as i32 - 1074
+    }
+}
+
+/// `2^k` for `k` in `-1074..=1023`.
+#[total]
+fn pow2(k: i32) -> Real
+    requires { specs.HasRoom k }
+    ensures { result ≡ specs.model.pow2 k }
+{
+    if k >= -1022 {
+        MaybeNan::new(f64::from_bits(((k + 1023) as u64) << 52))
+    } else {
+        MaybeNan::new(f64::from_bits(1 << (k + 1074).max(0)))
+    }
+}
+
+/// `v 2^s`, rounded once: exact unless it is subnormal (or past the range, where it is
+/// zero or infinite).
+#[total]
+#[inline]
+fn scale(v: Real, s: i32) -> Real
+    requires { specs.ScalesBy s }
+    ensures { specs.ScalesTo v s result }
+{
+    let field = ((v.to_bits() >> 52) & 0x7ff) as i32;
+    if v == ZERO {
+        return v;
+    }
+    if field != 0 && (1..=2046).contains(&(field + s)) {
+        // add to the exponent field
+        return MaybeNan::new(f64::from_bits(v.to_bits().wrapping_add_signed(i64::from(s) << 52)));
+    }
+    scale_far(v, s)
+}
+
+/// [`scale`] where the input or the result is not normal.
+#[total]
+#[cold]
+fn scale_far(v: Real, s: i32) -> Real
+    requires { specs.IsNotZero v }
+    requires { specs.ScalesBy s }
+    ensures { specs.ScalesFar v s result }
+{
+    // as far as the result stays normal in two exact steps, then the rest at once
+    let exact = s.max(-1022 - exponent(v));
+    let half = exact / 2;
+    let x = v * pow2(half) * pow2(exact - half);
+    x * pow2((s - exact).max(-1074))
+}
+
 /// `-1`, `0` or `1`.
 #[total]
 fn sign_of(v: Real) -> i8
