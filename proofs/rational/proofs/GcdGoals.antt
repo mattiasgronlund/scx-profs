@@ -1,0 +1,237 @@
+-- `gcd_odd`: Stein's steps on limbs.
+from RattleGenerated.Prelude use ThisTarget
+mod GcdGoals ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.rational.crate.needs use
+    impl-BigUint-gcd_odd-loop-u-init-goal,
+    impl-BigUint-gcd_odd-loop-u-preserved-goal,
+    impl-BigUint-gcd_odd-loop-u-smaller-goal,
+    impl-BigUint-gcd_odd-returns-goal,
+    impl-BigUint-gcd_odd-returns-in-Equal-goal,
+    impl-BigUint-gcd_odd-returns-then-is_one-goal,
+    impl-BigUint-gcd_odd-sub_in_place-requires-goal,
+    impl-BigUint-gcd_odd-trailing_zeros-zeros-requires-goal
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.rational.crate.proofs.Amounts use amount-below, are_limbs
+from Rattle.rational.crate.proofs.Divisors use gcd_comm, gcd_one, gcd_self, odd_turn
+from Rattle.rational.crate.proofs.Rows use limbs_value
+from Rattle.rational.specs.Contracts use Always, CountsZeros, HasZeros, Is, IsLimbs, Orders
+from Rattle.rational.specs.Value use AreLimbs, Sound, Trim, amount, whole
+from Rattle.rational.types use Big, BigUint, Small
+from native.Bool use eqb
+from Rattle.core.specs.Traits.Iterator use Folds, Lifted, Runs, YieldsLastRef, begins, turns
+from Rattle.core.specs.Traits.Iterator.Results use Combines
+from Rattle.rational.crate.closures use impl-BigUint-gcd_odd-closure-1-FnMut-call_mut-post, impl-BigUint-gcd_odd-closure-1-early
+from native.Gcd use gcd
+from native.List use length, length-append
+from native.Bits use bit_or_comm
+from Rattle.rational.crate.proofs.Forms use joined
+from native.Nat use pow-le-pow_right
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Held : List ℕ → Type 0
+Held l = (Trim l × (length l ≤ 256)) × (amount l % 2 ≡ 1)
+
+-- The larger number is u, and v is the other one.
+abbrev Ready : (l r u v : List ℕ) → Type 0
+Ready l r u v = Held u × Held v × (amount v < amount u) × (gcd (amount u) (amount v) ≡ gcd (amount l) (amount r))
+    × (amount u + amount v ≡ amount l + amount r)
+
+limbs_held : (b : BigUint) (l : List ℕ) → Sound b → whole b % 2 ≡ 1 → IsLimbs b l → Held l
+limbs_held (Small v) l fit odd (is, t, long) = ((t, omega only long), ap (λ n. n % 2) is ∙ odd)
+limbs_held (Big k) l (_, long, t, _) odd is =
+    subst Held (sym is) ((t, long), odd)
+
+stays : (l r u v : List ℕ) → u ≡ l → v ≡ r → Held l → Held r → amount r < amount l → Ready l r u v
+stays l r u v a b hl hr less = subst (λ u. Ready l r u v) (sym a) (subst (λ v. Ready l r l v) (sym b) (hl, hr, less, refl, refl))
+
+swaps : (l r u v : List ℕ) → u ≡ r → v ≡ l → Held l → Held r → amount l < amount r → Ready l r u v
+swaps l r u v a b hl hr less = subst (λ u. Ready l r u v) (sym a) (subst (λ v. Ready l r r v) (sym b)
+    (hr, hl, less, gcd_comm (amount r) (amount l), omega only))
+
+ordered : (l r l' r' : List ℕ) (o : Ordering) → l' ≡ l → r' ≡ r → Orders (amount l') (amount r') o
+    → Orders (amount l) (amount r) o
+ordered l r l' r' o a b it = subst (λ l. Orders (amount l) (amount r) o) a (subst (λ r. Orders (amount l') (amount r) o) b it)
+
+always_of : (l : List ℕ) (g : ℕ) (r : Option BigUint) → AreLimbs l → length l ≤ 256 → amount l ≡ g
+    → elim r [ some r ↦ Is (amount l) r | none ↦ 2 ^ 16384 ≤ amount l ] → Always g r
+always_of l g none fit long is far = absurd (omega only (far, amount-below l fit,
+    pow-le-pow_right {n = 2} (omega only) {i = 64 * length l} {j = 16384} (omega only long)))
+always_of l g (some r) fit long is it = (it.0, it.1 ∙ is)
+
+turned : (l r u v s s' n : List ℕ) (z : ℕ) → Ready l r u v → length s ≡ length u → amount s + amount v ≡ amount u
+    → s' ≡ s → CountsZeros s' z → amount n ≡ amount s / 2 ^ z → Trim n → length n ≤ length s
+    → Held n × Held v × (gcd (amount n) (amount v) ≡ gcd (amount l) (amount r))
+      × (amount n + amount v < amount l + amount r)
+turned l r u v s s' n z (hu, hv, less, same, sum) long is copy zeros cut t short =
+    let (odd, g, small) = odd_turn (amount u) (amount v) (amount s) z (amount n) is less hv.1
+        (subst (λ l. amount l ≢ 0 → HasZeros (amount l) z) copy zeros.some) cut in
+    (((t, omega only (short, long, hu.0.1)), odd), hv, g ∙ same, omega only (small, sum))
+
+pub impl-BigUint-gcd_odd-returns-then-is_one {𝓁} : impl-BigUint-gcd_odd-returns-then-is_one-goal {𝓁}
+impl-BigUint-gcd_odd-returns-then-is_one known =
+    let a = whole known.args.a.now in
+    let b = whole known.args.b.now in
+    subst (λ g. Is g known.one.result) (elim known.after-if-is_one-2.branch [
+      | inl way ↦
+          let is : a ≡ 1 = grind only (way.if-is_one.is, known.is_one.ensures.value) in
+          sym (ap (λ a. gcd a b) is ∙ gcd_one b)
+      | inr way ↦
+          let is : b ≡ 1 = grind only (way.if-is_one-else-is_one.is, way.is_one-else-is_one.ensures.value) in
+          sym (ap (gcd a) is ∙ gcd_comm a 1 ∙ gcd_one a)
+    ]) known.one.ensures.value
+
+pub impl-BigUint-gcd_odd-loop-u-init {𝓁} : impl-BigUint-gcd_odd-loop-u-init-goal {𝓁}
+impl-BigUint-gcd_odd-loop-u-init known =
+    let u = limbs_held known.args.a.now known.limbs.result.now known.requires.unnamed-1.0 known.requires.unnamed-2.0 known.limbs.ensures.value in
+    let v = limbs_held known.args.b.now known.limbs-2.result.now known.requires.unnamed-1.1 known.requires.unnamed-2.1 known.limbs-2.ensures.value in
+    let c : known.to_vec.result ≡ known.limbs.result.now = all_equal same _ _ known.to_vec.ensures.value in
+    let d : known.to_vec-2.result ≡ known.limbs-2.result.now = all_equal same _ _ known.to_vec-2.ensures.value in
+    (subst Held (sym c) u, subst Held (sym d) v,
+      ap (λ l. gcd (amount l) (amount known.to_vec-2.result)) c
+      ∙ ap (λ l. gcd (amount known.limbs.result.now) (amount l)) d
+      ∙ ap (λ n. gcd n (amount known.limbs-2.result.now)) (limbs_value _ _ known.limbs.ensures.value)
+      ∙ ap (gcd (whole known.args.a.now)) (limbs_value _ _ known.limbs-2.ensures.value))
+
+pub impl-BigUint-gcd_odd-returns-in-Equal {𝓁} : impl-BigUint-gcd_odd-returns-in-Equal-goal {𝓁}
+impl-BigUint-gcd_odd-returns-in-Equal known =
+    let (hu, _, same) = known.loop-u.invariant in
+    let equal = ordered known.loop-u.u known.loop-u.v _ _ Equal known.deref.ensures.value known.deref-then-len-gt2.ensures.value
+        (subst (Orders (amount known.deref.result.now) (amount known.deref-then-len-gt2.result.now)) known.in-Equal.is
+          known.cmp_limbs.ensures.value) in
+    always_of known.loop-u.u _ known.of.result (are_limbs known.loop-u.u known.ranges-loop-u.u-facts.1) hu.0.1
+      (sym (gcd_self (amount known.loop-u.u)) ∙ ap (gcd (amount known.loop-u.u)) equal ∙ same) known.of.ensures.value
+
+pub impl-BigUint-gcd_odd-sub_in_place-requires {𝓁} : impl-BigUint-gcd_odd-sub_in_place-requires-goal {𝓁}
+impl-BigUint-gcd_odd-sub_in_place-requires known =
+    let (hu, hv, same) = known.loop-u.invariant in
+    let l = known.loop-u.u in
+    let r = known.loop-u.v in
+    let order = λ (o : Ordering) (is : known.cmp_limbs.result ≡ o).
+        ordered l r _ _ o known.deref.ensures.value known.deref-then-len-gt2.ensures.value
+          (subst (Orders (amount known.deref.result.now) (amount known.deref-then-len-gt2.result.now)) is
+            known.cmp_limbs.ensures.value) in
+    let ready : Ready l r known.match-cmp_limbs.u known.match-cmp_limbs.v = elim known.match-cmp_limbs.branch [
+      | inl way ↦ swaps l r _ _ (way.u-is ∙ way.swap.ensures.value) (way.v-is ∙ way.swap.ensures.unnamed-2) hu hv (order Less way.in-Less.is)
+      | inr way ↦ stays l r _ _ way.u-is way.v-is hu hv (order Greater way.in-Greater.is)
+    ] in
+    omega only (ready.2, ap amount known.deref_mut.ensures.before, ap amount known.deref-then-len-gt2-2.ensures.value)
+
+pub impl-BigUint-gcd_odd-trailing_zeros-zeros-requires {𝓁} : impl-BigUint-gcd_odd-trailing_zeros-zeros-requires-goal {𝓁}
+impl-BigUint-gcd_odd-trailing_zeros-zeros-requires known =
+    let (hu, hv, same) = known.loop-u.invariant in
+    let l = known.loop-u.u in
+    let r = known.loop-u.v in
+    let order = λ (o : Ordering) (is : known.cmp_limbs.result ≡ o).
+        ordered l r _ _ o known.deref.ensures.value known.deref-then-len-gt2.ensures.value
+          (subst (Orders (amount known.deref.result.now) (amount known.deref-then-len-gt2.result.now)) is
+            known.cmp_limbs.ensures.value) in
+    let ready : Ready l r known.match-cmp_limbs.u known.match-cmp_limbs.v = elim known.match-cmp_limbs.branch [
+      | inl way ↦ swaps l r _ _ (way.u-is ∙ way.swap.ensures.value) (way.v-is ∙ way.swap.ensures.unnamed-2) hu hv (order Less way.in-Less.is)
+      | inr way ↦ stays l r _ _ way.u-is way.v-is hu hv (order Greater way.in-Greater.is)
+    ] in
+    omega only (ready.0.0.1, ap length known.deref_mut.ensures.before, ap length known.deref_mut.ensures.after,
+      known.sub_in_place.ensures.value.0, ap length known.deref-then-len-gt2-3.ensures.value)
+
+pub impl-BigUint-gcd_odd-loop-u-preserved {𝓁} : impl-BigUint-gcd_odd-loop-u-preserved-goal {𝓁}
+impl-BigUint-gcd_odd-loop-u-preserved known =
+    let (hu, hv, same) = known.loop-u.invariant in
+    let l = known.loop-u.u in
+    let r = known.loop-u.v in
+    let order = λ (o : Ordering) (is : known.cmp_limbs.result ≡ o).
+        ordered l r _ _ o known.deref.ensures.value known.deref-then-len-gt2.ensures.value
+          (subst (Orders (amount known.deref.result.now) (amount known.deref-then-len-gt2.result.now)) is
+            known.cmp_limbs.ensures.value) in
+    let ready : Ready l r known.match-cmp_limbs.u known.match-cmp_limbs.v = elim known.match-cmp_limbs.branch [
+      | inl way ↦ swaps l r _ _ (way.u-is ∙ way.swap.ensures.value) (way.v-is ∙ way.swap.ensures.unnamed-2) hu hv (order Less way.in-Less.is)
+      | inr way ↦ stays l r _ _ way.u-is way.v-is hu hv (order Greater way.in-Greater.is)
+    ] in
+    let u = known.match-cmp_limbs.u in
+    let v = known.match-cmp_limbs.v in
+    let turn = turned l r u v known.borrow-deref_mut.new _ known.borrow-shr_in_place.new known.trailing_zeros-zeros.result ready
+        (omega only (ap length known.deref_mut.ensures.before, ap length known.deref_mut.ensures.after,
+          known.sub_in_place.ensures.value.0))
+        (omega only (ap amount known.deref_mut.ensures.before, ap amount known.deref_mut.ensures.after,
+          known.sub_in_place.ensures.value.1, ap amount known.deref-then-len-gt2-2.ensures.value))
+        known.deref-then-len-gt2-3.ensures.value known.trailing_zeros-zeros.ensures.value
+        known.shr_in_place.ensures.value.0 known.shr_in_place.ensures.value.1 known.shr_in_place.ensures.value.2 in
+    (turn.0, turn.1, turn.2 ∙ same)
+
+pub impl-BigUint-gcd_odd-loop-u-smaller {𝓁} : impl-BigUint-gcd_odd-loop-u-smaller-goal {𝓁}
+impl-BigUint-gcd_odd-loop-u-smaller known =
+    let (hu, hv, same) = known.loop-u.invariant in
+    let l = known.loop-u.u in
+    let r = known.loop-u.v in
+    let order = λ (o : Ordering) (is : known.cmp_limbs.result ≡ o).
+        ordered l r _ _ o known.deref.ensures.value known.deref-then-len-gt2.ensures.value
+          (subst (Orders (amount known.deref.result.now) (amount known.deref-then-len-gt2.result.now)) is
+            known.cmp_limbs.ensures.value) in
+    let ready : Ready l r known.match-cmp_limbs.u known.match-cmp_limbs.v = elim known.match-cmp_limbs.branch [
+      | inl way ↦ swaps l r _ _ (way.u-is ∙ way.swap.ensures.value) (way.v-is ∙ way.swap.ensures.unnamed-2) hu hv (order Less way.in-Less.is)
+      | inr way ↦ stays l r _ _ way.u-is way.v-is hu hv (order Greater way.in-Greater.is)
+    ] in
+    let u = known.match-cmp_limbs.u in
+    let v = known.match-cmp_limbs.v in
+    let turn = turned l r u v known.borrow-deref_mut.new _ known.borrow-shr_in_place.new known.trailing_zeros-zeros.result ready
+        (omega only (ap length known.deref_mut.ensures.before, ap length known.deref_mut.ensures.after,
+          known.sub_in_place.ensures.value.0))
+        (omega only (ap amount known.deref_mut.ensures.before, ap amount known.deref_mut.ensures.after,
+          known.sub_in_place.ensures.value.1, ap amount known.deref-then-len-gt2-2.ensures.value))
+        known.deref-then-len-gt2-3.ensures.value known.trailing_zeros-zeros.ensures.value
+        known.shr_in_place.ensures.value.0 known.shr_in_place.ensures.value.1 known.shr_in_place.ensures.value.2 in
+    turn.3
+
+limbs-back : (s t : List ℕ) → AreLimbs (s ++ t) → AreLimbs t
+limbs-back [] t fit = fit
+limbs-back (x ∷ s) t (_, fit) = limbs-back s t fit
+
+nothing_behind : (l : List ℕ) → l ++ [] ≡ l
+nothing_behind [] = refl
+nothing_behind (x ∷ l) = ap (λ l. x ∷ l) (nothing_behind l)
+
+-- The fold from the last limb gives the number, for two limbs or less.
+joins {𝓁} : (src : List ℕ) (f : impl-BigUint-gcd_odd-closure-1-early) (rest : List ℕ) (g : impl-BigUint-gcd_odd-closure-1-early) (kept : ℕ)
+    → AreLimbs src → length src ≤ 2
+    → Runs (Lifted {𝓁} (YieldsLastRef {A = ℕ})) (Combines (impl-BigUint-gcd_odd-closure-1-FnMut-call_mut-post {𝓁} record {})) src f 0 rest g kept
+    → (t : List ℕ) × (src ≡ rest ++ t) × (kept ≡ amount t)
+joins src f _ _ _ fit short begins = ([], sym (nothing_behind src), refl)
+joins src f _ _ _ fit short (turns rest h kept x after g next before step turn) =
+    let (t, is, k) = joins src f rest h kept fit short before in
+    let all : src ≡ after ++ (x.now ∷ t) = is ∙ ap (λ l. l ++ t) step.lower ∙ append_assoc after (x.now ∷ []) t in
+    let limbs : AreLimbs (x.now ∷ t) = limbs-back after (x.now ∷ t) (subst AreLimbs all fit) in
+    let few : length t ≤ 1 = omega only (short, ap length all, length-append after (x.now ∷ t)) in
+    let low : kept < 2 ^ 64 = omega only (k, amount-below t limbs.1,
+        pow-le-pow_right {n = 2} (omega only) {i = 64 * length t} {j = 64} (omega only few)) in
+    (x.now ∷ t, all,
+      turn.lower.self-returns ∙ bit_or_comm _ _ ∙ ap (λ y. bit_or y (kept * 2 ^ 64 % 2 ^ 128)) turn.lower.from.ensures
+      ∙ joined x.now kept limbs.0 low ∙ ap (λ k. x.now + 18446744073709551616 * k) k)
+
+join_value {𝓁} : (src : List ℕ) (kept : ℕ) → AreLimbs src → length src ≤ 2
+    → Folds (Lifted {𝓁} (YieldsLastRef {A = ℕ})) (Combines (impl-BigUint-gcd_odd-closure-1-FnMut-call_mut-post {𝓁} record {})) src record {} 0 kept
+    → kept ≡ amount src
+join_value src kept fit short (rest, g, runs, after, ends) =
+    let (t, is, k) = joins src record {} rest g kept fit short runs in
+    k ∙ sym (ap amount (is ∙ ap (λ l. l ++ t) ends.lower.0))
+
+pub impl-BigUint-gcd_odd-returns {𝓁} : impl-BigUint-gcd_odd-returns-goal {𝓁}
+impl-BigUint-gcd_odd-returns known =
+    let j = known.join.ensures.value.lower in
+    let k = known.join-2.ensures.value.lower in
+    let source : j.rev.result ≡ known.loop-u.u = j.rev.ensures ∙ j.iter.ensures ∙ known.deref-2.ensures.value in
+    let source' : k.rev.result ≡ known.loop-u.v = k.rev.ensures ∙ k.iter.ensures ∙ known.deref-3.ensures.value in
+    let u : known.join.result ≡ amount known.loop-u.u =
+        j.self-returns ∙ join_value known.loop-u.u _ (are_limbs _ known.ranges-loop-u.u-facts.1)
+          (omega only (known.if-len-gt2.is, known.len.ensures.value))
+          (subst (λ l. Folds (Lifted {𝓁} (YieldsLastRef {A = ℕ})) (Combines (impl-BigUint-gcd_odd-closure-1-FnMut-call_mut-post {𝓁} record {})) l record {} 0 j.fold.result) source j.fold.ensures) in
+    let v : known.join-2.result ≡ amount known.loop-u.v =
+        k.self-returns ∙ join_value known.loop-u.v _ (are_limbs _ known.ranges-loop-u.v-facts.1)
+          (omega only (known.if-len-gt2-else-len-gt2.is, known.len-else-len-gt2.ensures.value))
+          (subst (λ l. Folds (Lifted {𝓁} (YieldsLastRef {A = ℕ})) (Combines (impl-BigUint-gcd_odd-closure-1-FnMut-call_mut-post {𝓁} record {})) l record {} 0 k.fold.result) source' k.fold.ensures) in
+    (known.gcd_small-2.range,
+      known.gcd_small-2.ensures.value ∙ ap (λ u. gcd u known.join-2.result) u ∙ ap (gcd (amount known.loop-u.u)) v
+      ∙ known.loop-u.invariant.2)

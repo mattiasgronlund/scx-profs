@@ -1,0 +1,233 @@
+-- The rows of the long multiplication and of the exact division
+from RattleGenerated.Prelude use ThisTarget
+mod Products ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌∣◌
+from Rattle.core.specs.Traits.Iterator use
+    Chaining, Chains, IfPresent, Lending, Lifted, Repeats, Zipping, Zips, YieldsFirst, YieldsFirstMut, YieldsFirstRef
+from Rattle.core.specs.Traits.Clone use Equal
+from Rattle.rational.crate.proofs.Amounts use amount-append, amount-below, weight-add, weight-pos, weight-suc
+from Rattle.rational.crate.proofs.Forms use no_limb
+from Rattle.rational.crate.proofs.Rows use Near, ahead, near_ends, near_gives, never_ends, next_or_zero, pushed
+from Rattle.rational.crate.proofs.Shifts use limbs_take, trichotomy
+from Rattle.rational.specs.Contracts use bit
+from Rattle.rational.specs.Value use AreLimbs, amount
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, length, length-append, length-drop, length-take_of_le, take, take-append-drop
+from std.List use map
+from native.Nat use div-add-mod, mod-lt, mul-le-mul, mul-le-mul_left, pow-add, pow-le-pow_right
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- new is old + x * b + carry, if this fits in the limbs of b.
+abbrev pub Multiplies : (x carry : ℕ) (b old new : List ℕ) → Type 0
+Multiplies x carry b old new =
+    (length new ≡ length old)
+    × (length b ≤ length old → amount old + x * amount b + carry < 2 ^ (64 * length b)
+      → amount new ≡ amount old + x * amount b + carry)
+
+pub multiplies_more : (x carry hi y slot lo : ℕ) (b old new : List ℕ) → lo < 2 ^ 64
+    → lo + 2 ^ 64 * hi ≡ x * y + slot + carry
+    → Multiplies x hi b old new → Multiplies x carry (y ∷ b) (slot ∷ old) (lo ∷ new)
+multiplies_more x carry hi y slot lo b old new small sum (same, rest) =
+    (omega only same,
+     λ short fit. omega only (sum, rest (omega only short) (omega only (sum, small, fit, weight-suc (length b)))))
+
+pub multiplies_end : (x carry : ℕ) (b old new : List ℕ) → new ≡ old → b ≡ [] ⊎ (old ≡ []) → Multiplies x carry b old new
+multiplies_end x carry b old new same (inl gone) =
+    (ap length same, λ _ fit.
+      let small : amount old + x * amount b + carry < 1 =
+          subst (λ n. amount old + x * amount b + carry < 2 ^ (64 * n)) (ap length gone) fit in
+      omega only (ap amount same, small))
+multiplies_end x carry [] old new same (inr gone) =
+    (ap length same, λ _ fit. omega only (ap amount same, fit))
+multiplies_end x carry (y ∷ b) old new same (inr gone) =
+    (ap length same, λ short _. omega only (short, ap length gone))
+
+-- The limbs that a chain still has, if its second part is an iterator of references
+abbrev pub behind : Option (List (RefValue ℕ)) → List ℕ
+behind o = elim o [ some l ↦ map (λ r. r.now) l | none ↦ [] ]
+
+abbrev pub all_ahead : Chaining (List ℕ) (List (RefValue ℕ)) → List ℕ
+all_ahead c = ahead c ++ behind c.second
+
+mod _ {ℓ} where
+  behind_gives : (s s' : Option (List (RefValue ℕ))) (y : RefValue ℕ)
+      → IfPresent {ℓ} (Lifted YieldsFirst) s (some y) s' → behind s ≡ y.now ∷ behind s'
+  behind_gives none s' y step = absurd (grind only (step.lower))
+  behind_gives (some l) s' y (next, step, is) =
+      ap (map (λ r. r.now)) step.lower ∙ ap (λ o. y.now ∷ behind o) (sym is)
+
+  behind_ends : (s s' : Option (List (RefValue ℕ))) → IfPresent {ℓ} (Lifted YieldsFirst) s none s' → behind s ≡ []
+  behind_ends none s' step = refl
+  behind_ends (some l) s' (next, step, is) = ap (map (λ r. r.now)) step.lower.0
+
+  pub chain_gives : (c c' : Chaining (List ℕ) (List (RefValue ℕ))) (y : RefValue ℕ)
+      → Chains {ℓ} Near (Lifted YieldsFirst) c (some y) c' → all_ahead c ≡ y.now ∷ all_ahead c'
+  chain_gives c c' y (inl (_, step, same)) =
+      ap (λ l. l ++ behind c.second) (near_gives c.first c'.first y step)
+      ∙ ap (λ s. y.now ∷ (ahead c' ++ behind s)) (sym same)
+  chain_gives c c' y (inr (step, far)) =
+      let (gone, gone') = near_ends c.first c'.first step in
+      ap (λ l. l ++ behind c.second) gone ∙ behind_gives c.second c'.second y far
+      ∙ ap (λ l. y.now ∷ (l ++ behind c'.second)) (sym gone')
+
+  pub chain_ends : (c c' : Chaining (List ℕ) (List (RefValue ℕ)))
+      → Chains {ℓ} Near (Lifted YieldsFirst) c none c' → all_ahead c ≡ []
+  chain_ends c c' (inl (so, _, _)) = absurd (so refl)
+  chain_ends c c' (inr (step, far)) =
+      ap (λ l. l ++ behind c.second) (near_ends c.first c'.first step).0 ∙ behind_ends c.second c'.second far
+
+  abbrev pub Limbs : Chaining (List ℕ) (List (RefValue ℕ)) → Option (RefValue ℕ)
+      → Chaining (List ℕ) (List (RefValue ℕ)) → Type ℓ
+  Limbs = Chains Near (Lifted YieldsFirst)
+
+  -- One step of the row of a product
+  pub mul_step : (c c' : Chaining (List ℕ) (List (RefValue ℕ))) (l l' : Lending ℕ) (y : RefValue ℕ) (slot : MutValue ℕ)
+      (x carry hi : ℕ) → Limbs c (some y) c' → YieldsFirstMut l (some slot) l' → slot.new < 2 ^ 64
+      → slot.new + 2 ^ 64 * hi ≡ x * y.now + slot.old + carry
+      → Multiplies x hi (all_ahead c') l'.rest.old l'.rest.new → Multiplies x carry (all_ahead c) l.rest.old l.rest.new
+  mul_step c c' l l' y slot x carry hi far (old, new, _) small sum it =
+      let b = chain_gives c c' y far in
+      subst (λ b. Multiplies x carry b l.rest.old l.rest.new) (sym b)
+        (subst (λ s. Multiplies x carry (y.now ∷ all_ahead c') s l.rest.new) (sym old)
+          (subst (Multiplies x carry (y.now ∷ all_ahead c') (slot.old ∷ l'.rest.old)) (sym new)
+            (multiplies_more x carry hi y.now slot.old slot.new _ _ _ small sum it)))
+
+  -- The limbs of the number end, and the row stays as it is.
+  pub mul_stops : (c c' : Chaining (List ℕ) (List (RefValue ℕ))) (l l' : Lending ℕ) (slot : MutValue ℕ) (x carry : ℕ)
+      → Limbs c none c' → YieldsFirstMut l (some slot) l' → slot.new ≡ slot.old → l'.rest.new ≡ l'.rest.old
+      → Multiplies x carry (all_ahead c) l.rest.old l.rest.new
+  mul_stops c c' l l' slot x carry far (old, new, _) same rest =
+      multiplies_end x carry _ _ _ (new ∙ ap (λ s. s ∷ l'.rest.new) same ∙ ap (λ r. slot.old ∷ r) rest ∙ sym old)
+        (inl (chain_ends c c' far))
+
+-- One row in the product
+pub row : (out new part part' b : List ℕ) (i x rest all : ℕ) → AreLimbs out → AreLimbs b → x < 2 ^ 64
+    → (is_part : part ≡ drop i out) → i + length b < length out → new ≡ take i out ++ part'
+    → amount out < 2 ^ (64 * (i + length b))
+    → Multiplies x 0 (b ++ (0 ∷ [])) part part'
+    → amount out + 2 ^ (64 * i) * ((x + 2 ^ 64 * rest) * amount b) ≡ all
+    → (length new ≡ length out) × (amount new < 2 ^ (64 * (suc i + length b)))
+      × (amount new + 2 ^ (64 * suc i) * (rest * amount b) ≡ all)
+row out new part part' b i x rest all limbs fit small is_part cut new_is below (same, times) sum =
+    let front : amount out ≡ amount (take i out) + 2 ^ (64 * i) * amount part =
+        parts out part i is_part (omega only cut) in
+    let i_long : length (take i out) ≡ i = length_take i out (omega only cut) in
+    let new_value : amount new ≡ amount (take i out) + 2 ^ (64 * i) * amount part' =
+        ap amount new_is ∙ amount-append (take i out) part' ∙ ap (λ n. amount (take i out) + 2 ^ (64 * n) * amount part') i_long in
+    let P : 0 < 2 ^ (64 * i) = weight-pos i in
+    let W : 2 ^ (64 * (i + length b)) ≡ 2 ^ (64 * i) * 2 ^ (64 * length b) = weight-add i (length b) in
+    let part_small : amount part < 2 ^ (64 * length b) = mul-lt-cancel P (omega only (front, below, W)) in
+    let b_small : amount b < 2 ^ (64 * length b) = amount-below b fit in
+    let padded : amount (b ++ (0 ∷ [])) ≡ amount b = amount-append b (0 ∷ []) ∙ omega only in
+    let one_more : length (b ++ (0 ∷ [])) ≡ suc (length b) = length-append b (0 ∷ []) ∙ omega only in
+    let wide : 2 ^ (64 * suc (length b)) ≡ 2 ^ 64 * 2 ^ (64 * length b) = weight-suc (length b) in
+    let product : x * amount b ≤ 18446744073709551615 * amount b =
+        omega only (mul-le-mul_left {m = x} {n = 18446744073709551615} (amount b) (omega only small)) in
+    let fits : amount part + x * amount b < 2 ^ (64 * suc (length b)) = omega only (part_small, b_small, product, wide) in
+    let part_long : length part + i ≡ length out = omega only (ap length is_part, length-drop i out, cut) in
+    let value : amount part' ≡ amount part + x * amount b =
+        times (omega only (one_more, part_long, cut))
+          (subst (λ k. amount part + x * amount (b ++ (0 ∷ [])) + 0 < 2 ^ (64 * k)) (sym one_more)
+            (omega only (ap (λ n. x * n) padded, fits)))
+        ∙ omega only (ap (λ n. x * n) padded) in
+    let up : 2 ^ (64 * (suc i + length b)) ≡ 2 ^ (64 * i) * 2 ^ (64 * suc (length b)) =
+        ap (λ n. 2 ^ (64 * n)) (let e : suc i + length b ≡ i + suc (length b) = omega only in e) ∙ weight-add i (suc (length b)) in
+    let front_small : amount (take i out) < 2 ^ (64 * i) =
+        subst (λ n. amount (take i out) < 2 ^ (64 * n)) i_long (amount-below (take i out) (limbs_take i out limbs)) in
+    (ap length new_is ∙ length-append (take i out) part' ∙ omega only (i_long, same, part_long),
+      omega only (front_small, value, fits, new_value, up, mul-le-mul_left {m = amount part' + 1} {n = 2 ^ (64 * suc (length b))} (2 ^ (64 * i)) (omega only (value, fits))),
+      omega only (new_value, front, sum, ap (λ n. n * (rest * amount b)) (weight-suc i), ap (λ n. 2 ^ (64 * i) * n) value))
+  where
+    length_take : (i : ℕ) (l : List ℕ) → i ≤ length l → length (take i l) ≡ i
+    length_take i l le = length-take_of_le i l le
+    parts : (l p : List ℕ) (i : ℕ) → p ≡ drop i l → i ≤ length l → amount l ≡ amount (take i l) + 2 ^ (64 * i) * amount p
+    parts l p i is le =
+        ap amount (sym (take-append-drop i l)) ∙ amount-append (take i l) (drop i l)
+        ∙ ap (λ n. amount (take i l) + 2 ^ (64 * n) * amount (drop i l)) (length_take i l le)
+        ∙ ap (λ q. amount (take i l) + 2 ^ (64 * i) * amount q) (sym is)
+    mul-lt-cancel : {k m n : ℕ} → 0 < k → k * m < k * n → m < n
+    mul-lt-cancel {k} {m} {n} _ less = elim (trichotomy n m) [
+      | inl it ↦ absurd (omega only (less, mul-le-mul_left {m = n} {n = m} k it))
+      | inr it ↦ it
+    ]
+
+-- The refusals of the product
+pub big_times : (a b : ℕ) → 2 ^ 128 ≤ a → (2 ^ 128 ≤ a * b) ⊎ (a * b ≡ 0)
+big_times a zero _ = inr (omega only)
+big_times a (suc b) big = inl (omega only big)
+
+-- new is old - q * ys - carry - borrow, without a rest.
+abbrev pub Drains : (q carry : ℕ) (borrow : Bool) (ys old new : List ℕ) → Type 0
+Drains q carry borrow ys old new = amount new + q * amount ys + carry + bit borrow ≡ amount old
+
+pub drains_more : (q carry hi y x x' lo : ℕ) (b b' : Bool) (ys ys' old new : List ℕ) → amount ys ≡ y + 2 ^ 64 * amount ys'
+    → x' + lo + bit b ≡ x + 2 ^ 64 * bit b' → lo + 2 ^ 64 * hi ≡ q * y + carry
+    → Drains q hi b' ys' old new → Drains q carry b ys (x ∷ old) (x' ∷ new)
+drains_more q carry hi y x x' lo b b' ys ys' old new first sub product rest =
+    omega only (ap (λ n. q * n) first, sub, product, rest)
+
+-- One turn of the division: q * d comes off at limb i.
+pub drained : (rem new part part' quotient quotient' d : List ℕ) (i q all : ℕ) → part ≡ drop i rem → i ≤ length rem
+    → new ≡ take i rem ++ part' → length part' ≡ length part → length quotient ≡ i → quotient' ≡ quotient ++ (q ∷ [])
+    → Drains q 0 false d part part' → amount rem + amount quotient * amount d ≡ all
+    → (length new ≡ length rem) × (length quotient' ≡ suc i) × (amount new + amount quotient' * amount d ≡ all)
+drained rem new part part' quotient quotient' d i q all is_part cut new_is long count more drains sum =
+    let front : amount rem ≡ amount (take i rem) + 2 ^ (64 * i) * amount part = parts rem part i is_part cut in
+    let i_long : length (take i rem) ≡ i = length_take i rem cut in
+    let new_value : amount new ≡ amount (take i rem) + 2 ^ (64 * i) * amount part' =
+        ap amount new_is ∙ amount-append (take i rem) part' ∙ ap (λ n. amount (take i rem) + 2 ^ (64 * n) * amount part') i_long in
+    let last : amount quotient' ≡ amount quotient + 2 ^ (64 * i) * q =
+        (pushed quotient quotient' q more).0 ∙ ap (λ n. amount quotient + 2 ^ (64 * n) * q) count in
+    (omega only (ap length new_is, length-append (take i rem) part', i_long, long, ap length is_part, length-drop i rem, cut),
+      omega only (ap length more, length-append quotient (q ∷ []), count),
+      omega only (front, new_value, sum, ap (λ n. n * amount d) last, ap (λ n. 2 ^ (64 * i) * n) drains))
+  where
+    length_take : (i : ℕ) (l : List ℕ) → i ≤ length l → length (take i l) ≡ i
+    length_take i l le = length-take_of_le i l le
+    parts : (l p : List ℕ) (i : ℕ) → p ≡ drop i l → i ≤ length l → amount l ≡ amount (take i l) + 2 ^ (64 * i) * amount p
+    parts l p i is le =
+        ap amount (sym (take-append-drop i l)) ∙ amount-append (take i l) (drop i l)
+        ∙ ap (λ n. amount (take i l) + 2 ^ (64 * n) * amount (drop i l)) (length_take i l le)
+        ∙ ap (λ q. amount (take i l) + 2 ^ (64 * i) * amount q) (sym is)
+
+mod _ {ℓ} where
+  -- The limbs of a tail, each with a limb of the divisor or a zero
+  abbrev pub Rows : Zipping (Lending ℕ) (Chaining (List ℕ) (RefValue ℕ)) → Option (MutValue ℕ × RefValue ℕ)
+      → Zipping (Lending ℕ) (Chaining (List ℕ) (RefValue ℕ)) → Type ℓ
+  Rows = Zips (Lifted YieldsFirstMut) (Chains Near (Lifted (Repeats Equal)))
+
+  pub drain_step : (r r' : Zipping (Lending ℕ) (Chaining (List ℕ) (RefValue ℕ))) (slot : MutValue ℕ) (y : RefValue ℕ)
+      (q carry hi lo : ℕ) (b b' : Bool) → Rows r (some (slot, y)) r' → r.right.second ≡ some (record { now = 0 })
+      → length (ahead r.right) ≤ length r.left.rest.old
+      → slot.new + lo + bit b ≡ slot.old + 2 ^ 64 * bit b' → lo + 2 ^ 64 * hi ≡ q * y.now + carry
+      → (r'.right.second ≡ some (record { now = 0 })) × (length (ahead r'.right) ≤ length r'.left.rest.old)
+        × (Drains q hi b' (ahead r'.right) r'.left.rest.old r'.left.rest.new
+          → Drains q carry b (ahead r.right) r.left.rest.old r.left.rest.new)
+  drain_step r r' slot y q carry hi lo b b' (near, far) zeros short sub product =
+      let (old, new, _) = near.lower in
+      let (zeros', took) = next_or_zero r.right r'.right y zeros far in
+      let first : amount (ahead r.right) ≡ y.now + 2 ^ 64 * amount (ahead r'.right) = elim took [
+          | inl it ↦ ap amount it
+          | inr (gone, nought, gone') ↦ omega only (ap amount gone, nought, ap amount gone')
+        ] in
+      let less : length (ahead r'.right) ≤ length r'.left.rest.old = elim took [
+          | inl it ↦ omega only (short, ap length it, ap length old)
+          | inr (_, _, gone') ↦ omega only (ap length gone')
+        ] in
+      (zeros' ∙ zeros, less, λ it.
+        subst (λ s. Drains q carry b (ahead r.right) s r.left.rest.new) (sym old)
+          (subst (Drains q carry b (ahead r.right) (slot.old ∷ r'.left.rest.old)) (sym new)
+            (drains_more q carry hi y.now slot.old slot.new lo b b' (ahead r.right) (ahead r'.right) _ _ first sub product it)))
+
+  pub drain_end : (r r' : Zipping (Lending ℕ) (Chaining (List ℕ) (RefValue ℕ))) (q carry : ℕ) (b : Bool)
+      → Rows r none r' → r.right.second ≡ some (record { now = 0 }) → length (ahead r.right) ≤ length r.left.rest.old
+      → carry ≡ 0 → b ≡ false → Drains q carry b (ahead r.right) r.left.rest.old r.left.rest.new
+  drain_end r r' q carry b (inl (ended, _)) zeros short c is =
+      let ((old, _), (new, _), _) = ended.lower in
+      let gone : length (ahead r.right) ≡ 0 = omega only (short, ap length old) in
+      omega only (ap (λ n. q * n) (no_limb (ahead r.right) gone), ap amount new, ap amount old, c, ap bit is)
+  drain_end r r' q carry b (inr (_, _, never)) zeros short c is = absurd (never_ends r.right r'.right zeros never)
