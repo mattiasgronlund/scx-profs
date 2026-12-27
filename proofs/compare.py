@@ -245,10 +245,24 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 115. `.iter().fold(I, |a, r| { r.iter().fold(a, |b, x| E) })` is `.iter().flatten().fold(I, |b, x| E)`, where `I` is a float literal, `E` does not
     have `r` or `a`, and the Rust files have no `f32`. The two take the same items in the same order. The first closure can have the head
     `|a: Real, r| -> Real`: `I` shows that type.
+116. `macros` in `units.py` names each `macro_rules!` of a Rust file. The program does what the compiler does: it puts the text that each call
+    makes in place of the call, and the text of a file in place of `include!`. Then it compares the items that the calls make, as all
+    others. This is safe, because no item stays hidden: a macro that `macros` does not have, a call that stays in the text, and an item that no
+    unit compares in a file of `complete` are refused. The program knows only macros that it can read in one way. A parameter
+    is an `ident`, a `literal` or a `tt`. There is no `$crate`. The next token shows where a repetition ends. The first arm that
+    takes the whole text of the call gives the result. A call makes items outside all brackets, or it is the value of an arm `P => m!(..),`, which has
+    no operator, no comma and no local name. A name that a call gives is not a name that the text of the macro has: Rust keeps
+    such names apart. `#[doc = ..]` has no effect. `stringify!(A)` is `"A"`, and the length of a list of literals in an array type is its number.
+117. `self.f(|x| -> R ensures { .. } { E })` is `self.f(|x| E)`, where `f` is a compared function of the same `impl`, and its only other
+    parameter is `impl Fn(A) -> R`. That signature gives the closure the type `R` in the two languages. `closures` has the head.
+118. The body `match E { A => return X, .. }` of Rattle is `match E { A => X, .. }`: the `match` is the whole body, so its value is the result.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
-a `match` can come after a lint attribute. Rule 26: a parameter `impl Fn(A) -> R` can also have `+ Unconditional + Drop`.
+a `match` can come after a lint attribute. Rule 26: a parameter `impl Fn(A) -> R` can also have `+ Unconditional + Drop`, also with `for<'a>` before `Fn`.
+Rule 44: `left_out` also names each `mod m { .. }` in the file. Rule 65: `v` can also be `self.f()`, where the signature of `f` gives the type, and `.nth(1)` can come last.
+Rule 71: in a constant, the last comma of an array has no effect. Rule 84: `move` can come before the closure. Rule 108: `const _: () = assert!(E, "text");` can be
+in the two texts. `consts` names it as `_`, and `E` is compared. A `const _` gives no name.
 Rules 35 and 65: an integer literal that is an index, as in `v[0]`, does not take a type from `R`: `v` decides it. Rule 84: `|p, q| { let (a, b) = p; let (c, d) = q; E }`
 is `|(a, b), (c, d)| E`. No name of a pattern is another parameter. Rule 86: a parameter with an integer type goes to `fmath_x::f` as it is. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. Rule 58: `Vec`, `Option` and `HashMap` are
 empty, and an `AtomicBool` of `core::sync::atomic` is `AtomicBool::new(false)`: `core` says that for its `default`. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 6: in a generic unit, it is only for the last expression of a block. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` and `TAU` are values, and
@@ -277,7 +291,7 @@ A function whose text `units.py` fixes in the Rattle file can stand for the Rust
 
 These forms have no rule, because they can give a name or an operator another meaning: an item or an attribute
 in a body (but see the rules 30, 37, 47, 50 and 51), a trait or `impl T for S` outside the generic units, a macro (but see
-the rules 40, 46 and 53), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
+the rules 40, 46, 53 and 116), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
 a cast of rule 1 or 12 after a unary operator, `return` or `?` in the closure of rule 6, and a carriage return
 inside a line.
 
@@ -300,7 +314,7 @@ import re
 import struct
 import sys
 
-from units import EXACT, FMATH, LOADED, NOT_CALLED, PARTS, PASSES_ON, ROOT, TREE, UNITS, Unit
+from units import EXACT, EXPANDS, FMATH, LOADED, NOT_CALLED, PARTS, PASSES_ON, ROOT, TREE, UNITS, Unit
 
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
 # Attributes with no effect on a result.
@@ -474,6 +488,262 @@ def of_contract(ts, i, generic=False):
     if generic and ts[i - 1] == ("p", "*") and ts[i - 2] == word("ensures"):  # rule 112
         return ts[i] == P["{"]
     return ts[i] == P["{"] and (ts[i - 1] in CONTRACT or ts[i - 1][0] == "id" and ts[i - 2] in named[:2])
+
+
+# Rule 116: the program expands each macro of `macros`, and then compares the items that it makes.
+
+
+class OfCall(tuple):
+    """A token that a call gives to a macro. It is equal to the same token in the text of the macro."""
+
+
+def render(ts):
+    """Rust text with these tokens."""
+    text = " ".join(f"{t[1]}{t[2]}" if t[0] == "k" else repr(real(t[1])) if t[0] == "f" else str(t[1]) for t in ts)
+    if toks(text) != [tuple(t) for t in ts]:
+        raise Differs("the text of a macro is not understood")
+    return text
+
+
+def macro_nodes(ts, pattern):
+    """A pattern or a body of `macro_rules!`: ("one", token), ("var", name, kind) and ("many", nodes, separator, sign)."""
+    out, i = [], 0
+    while i < len(ts):
+        if ts[i] != ("p", "$"):
+            out.append(("one", ts[i]))
+            i += 1
+        elif ts_at(ts, i + 1) == P["("]:
+            j = end(ts, i + 1)
+            sep = [] if ts_at(ts, j) in MANY else ts[j : j + 1]
+            sign = ts_at(ts, j + len(sep))
+            if sign not in MANY or sep not in ([], [P[","]]) or sep and (pattern or sign == MANY[2]):
+                raise Differs(f"a macro has a repetition that no rule covers: {show(ts[i:j + 3])}")
+            out.append(("many", macro_nodes(ts[i + 2 : j - 1], pattern), sep, sign))
+            i = j + len(sep) + 1
+        elif i + 1 == len(ts) or ts[i + 1][0] != "id" or ts[i + 1] == word("crate"):
+            raise Differs(f"a macro has a form that no rule covers: {show(ts[i:i + 3])}")
+        elif not pattern:
+            out.append(("var", ts[i + 1][1], ""))
+            i += 2
+        elif ts_at(ts, i + 2) != P[":"] or ts_at(ts, i + 3) not in map(word, ("ident", "literal", "tt")):
+            raise Differs(f"a macro has a parameter that no rule covers: {show(ts[i:i + 4])}")
+        else:
+            out.append(("var", ts[i + 1][1], ts[i + 3][1]))
+            i += 4
+    return out
+
+
+MANY = (("p", "*"), ("p", "+"), ("p", "?"))
+
+
+def one_reading(nodes):
+    """Refuses a pattern where the end of a repetition is not clear from the next token."""
+    for n, x in enumerate(nodes):
+        if x[0] == "many":
+            after, first = nodes[n + 1] if n + 1 < len(nodes) else None, x[1][0]
+            clear = after is None or after[0] == "one" and (after[1] in CLOSE.values() or first[0] == "one" and first[1] != after[1])
+            if not clear:
+                raise Differs("a macro has a repetition whose end is not clear")
+            one_reading(x[1])
+
+
+def macro_match(nodes, ts, i):
+    """The place after the text that the pattern takes, with the values of its names, or None."""
+    env = {}
+    for x in nodes:
+        t = ts_at(ts, i)
+        if x[0] == "many":
+            rounds = []
+            while x[3] != MANY[2] or not rounds:
+                hit = macro_match(x[1], ts, i) if i < len(ts) else None
+                if hit is None or hit[0] == i:
+                    break
+                rounds.append(hit[1])
+                i = hit[0]
+            if x[3] == MANY[1] and not rounds:
+                return None
+            env |= {name: [e[name] for e in rounds] for name in names_of(x[1])}
+            continue
+        if t is None:
+            return None
+        if x[0] == "one":
+            if t != x[1]:
+                return None
+            i += 1
+            continue
+        if x[2] == "literal" and (t == P["-"] or t[0] == "p" and t[1][:1] == "'" or t in (word("true"), word("false"))):
+            raise Differs(f"a macro takes a literal that no rule covers: {show([t])}")
+        fits = {"ident": t[0] == "id" and t != word("_"), "literal": t[0] in ("s", "i", "k", "f"), "tt": t not in CLOSE.values()}
+        if not fits[x[2]]:
+            return None
+        j = end(ts, i) if x[2] == "tt" and t in CLOSE else i + 1
+        env[x[1]] = tuple(ts[i:j])
+        i = j
+    return i, env
+
+
+def names_of(nodes):
+    return {n for x in nodes for n in ([x[1]] if x[0] == "var" else names_of(x[1]) if x[0] == "many" else [])}
+
+
+def macro_body(nodes, env):
+    """The text that a macro gives."""
+    out = []
+    for x in nodes:
+        if x[0] == "one":
+            out.append(x[1])
+        elif x[0] == "var":
+            if not isinstance(env.get(x[1]), tuple):
+                raise Differs(f"a macro uses `${x[1]}` in a way that no rule covers")
+            out += env[x[1]]
+        else:
+            lists = {n: env[n] for n in names_of(x[1]) if isinstance(env.get(n), list)}
+            if len({len(v) for v in lists.values()}) != 1:
+                raise Differs("a repetition of a macro has no clear length")
+            for k in range(len(next(iter(lists.values())))):
+                out += [*x[2] * (k > 0), *macro_body(x[1], {**env, **{n: v[k] for n, v in lists.items()}})]
+    return out
+
+
+def macro_arms(ts):
+    """The arms of `macro_rules! NAME { (PATTERN) => { BODY }; .. }`."""
+    arms, i = [], 0
+    while i < len(ts):
+        j = end(ts, i)
+        if ts[i] not in CLOSE or ts_at(ts, j) != ("p", "=>") or ts_at(ts, j + 1) != P["{"]:
+            raise Differs(f"an arm of a macro is not understood: {show(ts[i:i + 6])}")
+        k = end(ts, j + 1)
+        pattern = macro_nodes(ts[i + 1 : j - 1], True)
+        one_reading(pattern)
+        arms.append((pattern, macro_nodes(ts[j + 2 : k - 1], False)))
+        if k < len(ts) and ts[k] != P[";"]:
+            raise Differs(f"an arm of a macro is not understood: {show(ts[k:k + 6])}")
+        i = k + 1
+    return arms
+
+
+def macro_call(macros, name, given):
+    """What `NAME!(given)` gives: the first arm that takes the whole text."""
+    for pattern, body in macros[name]:
+        hit = macro_match(pattern, given, 0)
+        if hit and hit[0] == len(given):
+            return macro_body(body, hit[1])
+    raise Differs(f"no arm of `{name}!` takes its text")
+
+
+def macro_items(macros, ts):
+    """The items that a text gives after each call of a macro of `macros`. No token `#[doc = ..]` stays."""
+    out, i, depth = [], 0, 0
+    while i < len(ts):
+        t = ts[i]
+        if ts[i : i + 4] == [P["#"], P["["], word("doc"), P["="]]:
+            i = end(ts, i + 1)
+        elif t[0] == "id" and t[1] in macros and ts_at(ts, i + 1) == ("p", "!"):
+            j = end(ts, i + 2)
+            before, after = out[-1] if out else None, ts_at(ts, j)
+            new = macro_call(macros, t[1], ts[i + 3 : j - 1])
+            if depth == 0 and before in (None, P["}"], P[";"]) and ts[i + 2] == P["{"]:
+                if any(x[0] == "id" and not isinstance(x, OfCall) for x in ts[i + 3 : j - 1]):  # The names of two macros are apart.
+                    raise Differs(f"`{t[1]}!` takes a name of another macro")
+                out += macro_items(macros, new)
+            elif before == ("p", "=>") and after == P[","]:
+                own = {x[1] for x in new if x[0] == "id" and not isinstance(x, OfCall) and not x[1][0].isupper()}
+                if own - {"true", "false"} or not new or {P[","], P[";"], ("p", "=>"), ("p", "!")} & set(new) or P["{"] in new:
+                    raise Differs(f"`{t[1]}!` gives an expression that no rule covers: {show(new)}")
+                out += new
+            else:
+                raise Differs(f"a call of `{t[1]}!` is in a place that no rule covers")
+            i = j
+        elif t == word("stringify") and ts_at(ts, i + 1) == ("p", "!"):
+            if ts[i + 2] != P["("] or ts[i + 3][0] != "id" or ts[i + 4] != P[")"]:
+                raise Differs(f"`stringify!` is not understood: {show(ts[i:i + 6])}")
+            out.append(OfCall(("s", f'"{ts[i + 3][1]}"')))
+            i += 5
+        else:
+            depth += (t in CLOSE) - (t in CLOSE.values())
+            out.append(t)
+            i += 1
+    return scan(out, length_of_names)
+
+
+def length_of_names(ts, i):
+    """The length `["a", "b"].len()` or `<[&str]>::len(&["a", "b"])` of an array type is its number."""
+    if i < 2 or ts[i - 1] != P[";"] or ts[i - 2] not in (word("Self"), word("str"), word("u8")):
+        return None
+    slice_ = starts(ts, i, "<[&str]>::len(&[")
+    at = i + len(toks("<[&str]>::len(&[")) - 1 if slice_ else i
+    if ts[at] != P["["]:
+        return None
+    j = end(ts, at)
+    parts = [x for x in split(ts[at + 1 : j - 1], P[","]) if x]
+    tail = toks(")]") if slice_ else toks(".len()]")
+    if ts[j : j + len(tail)] != tail or any(len(x) != 1 or x[0][0] not in ("s", "i") for x in parts):
+        return None
+    return [("i", len(parts))], j + len(tail) - 1
+
+
+def expanded(text, names, read):
+    """The text of a Rust file with the items that its macros make. `read` gives the text that `include!` takes."""
+    ts, at = lex(text, True)
+    ts, macros, i, out, last = list(ts), {}, 0, [], 0
+
+    def put(k, new):
+        nonlocal last
+        out.extend((text[last : at[i][0]], new))
+        last = at[k - 1][1]
+
+    def call(ts, i):
+        """The items of a call at `i`, and the place after it."""
+        if ts[i][1] not in macros or ts_at(ts, i + 2) != P["{"]:
+            raise Differs(f"a file has a call of a macro that no rule covers: {show(ts[i:i + 4])}")
+        j = end(ts, i + 2)
+        given = [OfCall(t) for t in ts[i + 3 : j - 1]]
+        made = macro_items(macros, macro_call(macros, ts[i][1], given))
+        theirs = {t for t in made if isinstance(t, OfCall) and t[0] == "id"}
+        if theirs & {t for t in made if not isinstance(t, OfCall)}:  # A macro keeps its own names apart from these.
+            raise Differs(f"a call of `{ts[i][1]}!` gives a name that the macro has too")
+        return render(made), j
+
+    while i < len(ts):
+        if ts[i] in CLOSE:
+            i = end(ts, i)
+            continue
+        if ts_at(ts, i + 1) != ("p", "!") or ts[i][0] != "id":
+            i += 1
+            continue
+        if ts[i] == word("macro_rules"):
+            name, j = ts[i + 2][1], end(ts, i + 3)
+            if name in macros or name not in names or ts_at(ts, i - 1) == P["]"] or ts[i + 3] != P["{"]:
+                raise Differs(f"`macros` in `units.py` does not have `{name}!` of a file, or it is there two times")
+            macros[name] = macro_arms(ts[i + 4 : j - 1])
+            put(j, "")
+        elif ts[i] == word("include"):
+            j = end(ts, i + 2)
+            if ts_at(ts, i - 1) == P["]"] or len(ts[i + 3 : j - 1]) != 1 or ts[i + 3][0] != "s" or "\\" in ts[i + 3][1] or ts_at(ts, j) != P[";"]:
+                raise Differs(f"an `include!` is not understood: {show(ts[i:j])}")
+            theirs, k, made = toks(read(ts[i + 3][1][1:-1])), 0, []
+            while k < len(theirs):
+                one_, k = call(theirs, k)
+                made.append(one_)
+            j += 1
+            put(j, "\n".join(made))
+        elif ts_at(ts, i - 1) in (None, P["}"], P[";"]):
+            new, j = call(ts, i)
+            put(j, new)
+        else:
+            i += 2
+            continue
+        i = j
+    if set(macros) != set(names):
+        raise Differs(f"`macros` in `units.py` names a macro that the file does not have: {', '.join(sorted(set(names) - set(macros)))}")
+    new = "".join((*out, text[last:]))
+    left = toks_of(new)
+    if any(t == word("macro_rules") or t[0] == "id" and t[1] in macros and ts_at(left, n + 1) == ("p", "!") for n, t in enumerate(left)):
+        raise Differs("a file has a call of a macro in a place that no rule covers")
+    return new
+
+
+EXPANDS["expanded"] = functools.lru_cache(maxsize=8)(expanded)
 
 
 @functools.lru_cache(maxsize=64)
@@ -1638,7 +1908,7 @@ def scope(text, path, rattle, generic=False):
             raise Differs(f"`{path}` has a trait, which no rule covers: {show(x.ts[:6])}")
         if x.kind == "mod":
             add(modules, x.name, f"{here}::{x.name}")
-        elif x.kind not in ("use", "impl") and "::" not in x.name:
+        elif x.kind not in ("use", "impl") and "::" not in x.name and (x.kind, x.name) != ("const", "_"):  # `const _` gives no name.
             add(found, x.name, f"{here}::{x.name}")
     for x, ts in ((x, ts[1:-1]) for x in every if x.kind == "use" for ts in (flat(x.ts) if generic else [x.ts])):
         if x.odd:
@@ -2086,7 +2356,7 @@ class Generic:
             self.body = mark(self.body) if self.body is not None else None
         self.types = [self.stated_type(x) for x in self.types]
         self.heads, self.guesses, self.local, self.kept, self.inner, self.inside, self.pending = [], [], {}, [], set(), set(), []
-        self.folds = []
+        self.folds, self.passed = [], []
         if not rattle:
             self.imported()
         self.nested(rattle)
@@ -2099,6 +2369,7 @@ class Generic:
         if rattle:
             self.body = self.body and scan(self.body, self.closure_pattern)
             self.first_pattern()
+            self.returns()
         self.moved(rattle)
         self.body = self.body and scan(self.body, functools.partial(self.stated, rattle))
         self.constants(rattle)
@@ -2221,7 +2492,8 @@ class Generic:
     def unbound_object(ts, i):  # rule 99
         """`&(dyn Fn(A) + Unconditional + Drop + ..)` is `&(dyn Fn(A) + ..)`, and `impl Fn(A) -> R + Drop` is `impl Fn(A) -> R`."""
         first = i == (ts[0] == word("mut")) and ts[i] == word("impl")
-        if first and any(starts(ts, i + 1, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
+        k = angles(ts, i + 2) if starts(ts, i + 1, "for<") else i + 1
+        if first and any(starts(ts, k, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
             last = next((b for b in (*BOUNDS, toks("+ Unconditional + Drop"), toks("+ Drop")) if ts[-len(b) :] == b), None)
             return (ts[i : len(ts) - len(last)], len(ts)) if last else None
         if first and starts(ts, i + 1, "Iterator<"):  # rule 114
@@ -2240,7 +2512,7 @@ class Generic:
 
     def stated(self, rattle, ts, i):  # rule 35
         """`let f = |..| -> R requires { .. } ensures { .. } { E }` is `let f = |..| { E }`. `heads` gets `f = |..| -> R`."""
-        if ts[i] == P["."] and (made := self.argument(rattle, ts, i)):
+        if ts[i] == P["."] and (made := self.argument(rattle, ts, i) or rattle and self.handed(ts, i)):
             return made
         given = starts(ts, i, ".then_with(||")  # The type of the result is the one in the signature of `then_with`.
         j = i + 4 if given else closure(ts, i)
@@ -2263,6 +2535,38 @@ class Generic:
         if guess:
             self.guesses.append((self.heads[-1], guess[:1]))
         return [*ts[i:j], P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], m
+
+    def handed(self, ts, i):  # rule 117
+        """`self.f(|x| -> R ensures { .. } { E })` is `self.f(|x| E)`. `passed` gets `f` and `R`: the signature of `f` must have the same `R`."""
+        call = i and starts(ts, i - 1, "self.") and ts_at(ts, i + 2) == P["("] and ts_at(ts, i + 3) == BAR and BAR in ts[i + 4 :]
+        j = ts.index(BAR, i + 4) + 1 if call else None
+        if not j or ts_at(ts, j) != P["->"]:
+            return None
+        k = find(ts, (*CONTRACT, P["{"]), j)
+        self.passed.append((ts[i + 1][1], ts[j + 1 : k]))
+        self.heads.append(ts[i + 1 : k])
+        while ts[k] in CONTRACT:
+            clause = next((n for n in (k + 1, k + 2) if of_contract(ts, n, True)), 0)
+            if not clause:
+                raise Differs(f"a contract of a closure of `{self.name}` is not understood: {show(ts[k:k + 6])}")
+            k = end(ts, clause)
+        if ts[k] != P["{"] or end(ts, k) != end(ts, i + 2) - 1 or any(t[0] != "id" and t not in (BAR, P[","]) for t in ts[i + 3 : j]):
+            raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[i:j + 1])}")
+        body = scan(ts[k + 1 : end(ts, k) - 1], functools.partial(self.stated, True))
+        whole = not body or P[";"] in body or body[0] in (P["{"], *map(word, ("if", "match", "let", "loop", "while", "for", "unsafe")))
+        return [*ts[i:j], *([P["{"], *body, P["}"]] if whole else body), P[")"]], end(ts, i + 2)
+
+    def returns(self):  # rule 118
+        """The body `match E { A => return X, .. }` is `match E { A => X, .. }`: the value of the `match` is the result of the function."""
+        ts = self.body or []
+        j = find(ts, (P["{"],), 1) if ts[:1] == [word("match")] else None
+        if j and end(ts, j) == len(ts):
+            deep, out = 0, []
+            for n, t in enumerate(ts):
+                deep += (t in CLOSE) - (t in CLOSE.values())
+                if not (t == word("return") and deep == 1 and n > j and ts[n - 1] == ("p", "=>") and ts_at(ts, n + 1) != P[","]):
+                    out.append(t)
+            self.body = out
 
     def clauses(self):  # rule 69
         """Takes out the contract of each closure that has no `-> R`: `|x| requires { .. } { E }` is `|x| { E }`."""
@@ -2332,7 +2636,7 @@ class Generic:
     @staticmethod
     def closure_pattern(ts, i):  # rule 84
         """`|p, q| { let (a, b) = p; let (c, d) = q; E }` is `|(a, b), (c, d)| { E }`, where `E` does not have `p` or `q`."""
-        if ts[i] != BAR or ts_at(ts, i - 1) not in (P["("], P[","]) or BAR not in ts[i + 1 :]:
+        if ts[i] != BAR or ts_at(ts, i - 1 - (ts_at(ts, i - 1) == word("move"))) not in (P["("], P[","]) or BAR not in ts[i + 1 :]:
             return None
         m = ts.index(BAR, i + 1)
         if not starts(ts, m + 1, "{ let") or any(t not in (P["("], P[")"], P[","]) and t[0] != "id" for t in ts[i + 1 : m]):
@@ -2445,8 +2749,12 @@ class Generic:
     def receiver(self, ts, i):  # rule 90
         """Whether the text shows the type of the value before `.m(..)` at `i`: no literal and no `collect` decides it."""
         body = self.body if ts is not self.body else in_scope(ts, i)
+        if starts(ts, i - 5, ".nth(") and ts[i - 2][0] == "i" and ts[i - 1] == P[")"]:  # It takes a `usize`, and gives an `Option` of an item.
+            i -= 5
         while ts_at(ts, i - 1) == P[")"] and ts_at(ts, i - 2) == P["("] and ts_at(ts, i - 4) == P["."] and ts[i - 3][1] in ADAPTS:
             i -= 4
+        if i > 4 and starts(ts, i - 5, "self.") and ts[i - 2 : i] == toks("()") and ts[i - 3][1] not in GUESSED:  # The signature gives the type.
+            return True
         if ts_at(ts, i - 1) == P["]"]:
             j = next((j for j in range(i - 1) if ts[j] == P["["] and end(ts, j) == i), None)
             fine = j is not None and not has_operand(ts, j)
@@ -3402,6 +3710,13 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     for head, guess in b.guesses:
         if generic_text(unit, file, head, used) not in typed:
             raise Differs(f"a closure of `{name}` has a type in Rattle that `{show(guess)}` can depend on")
+    for f, result in b.passed:  # rule 117
+        full = f"{name.split('::')[0]}::{f}"
+        if name[0] == "<" or (file, full) not in unit.functions:
+            raise Differs(f"no unit compares `{f}`, which takes a closure of `{name}`")
+        of = [t for p, t in Generic(one(unit, file, "fn", full), True).params if p != word("self")]
+        if len(of) != 1 or not starts(of[0], 0, "impl Fn(") or of[0][end(of[0], 2) :] != [P["->"], *result]:
+            raise Differs(f"the signature of `{f}` does not give the type `{show(result)}` to the closure of `{name}`")
     for first in b.folds:  # rule 115
         value = generic_text(unit, file, first, used)
         if len(value) != 1 or value[0][0] != "f" or has_f32(unit, file):
@@ -3904,6 +4219,9 @@ def text_constant(unit, file, name, used):  # rule 49
     rust, theirs = ([*x.ts[2:4], *x.ts[4 + (x.ts[3:5] == [("p", "&"), ("p", "'static")]) :]] for x in (a, b))  # A constant has no other lifetime.
     if rust == toks(": f64 = core::f64::consts::PI;") and "core" not in found_in(unit, rust_file):  # rule 68
         rust = [P[":"], word("f64"), P["="], PI, P[";"]]
+    rust, theirs = ([t for n, t in enumerate(ts) if t != P[","] or ts[n + 1] != P["]"]] for ts in (rust, theirs))  # rule 71
+    if name == "_" and all(starts(ts, 0, ": () = assert!(") and end(ts, 6) == len(ts) - 1 for ts in (rust, theirs)):  # rule 108
+        rust, theirs = ([*ts[:4], *ts[6:]] for ts in (rust, theirs))  # The two compilers check the same condition.
     equal("the constants are not the same", *(generic_text(unit, f, x, used) for f, x in ((rust_file, rust), (file, theirs))))
     same_names(unit, file, rust_file, name, [*a.block, P[";"], *rust], [*b.block, P[";"], *theirs], used)
     methods(unit, rust, rust_file, name)
@@ -4279,6 +4597,7 @@ def left_out(unit, file):
         more = [(x.kind, x.name) for x in more if (x.kind, x.name) not in same and x.name.split("::")[0] not in known]
         types = {n for k, n in more if k == "struct"}
         found += [f"{k} {n}" for k, n in more if n.split("::")[0] not in types or "::" not in n]
+        found += [f"mod {x.name}" for x in items(unit.text[file], False, True) if x.kind == "mod" and x.ts[2:3] == [P["{"]]]
     else:
         same = {n for u in ALL for (_, n), f in u.structs.items() if u.rust[f] == unit.rust[file]} | {n.split(" ", 1)[1] for n in apart}
         own = {f"struct {x.name}" for x in items(unit.text[file], False, True) if x.kind == "struct" and x.name not in same}
@@ -6725,6 +7044,188 @@ SEES = {  # The modules that can give each one a type.
 }
 
 
+MADE_RUST = """
+macro_rules! kinds {
+    ($( $name:ident = $code:literal, $word:literal, $class:ident $(($how:ident))?; )+) => {
+        /// The kinds.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Kind { $( #[doc = concat!("The kind ", stringify!($name))] $name, )+ }
+        impl Kind {
+            pub const ALL: [Self; [$( stringify!($name) ),+].len()] = [$( Self::$name ),+];
+            pub const fn name(self) -> &'static str { match self { $( Self::$name => stringify!($name), )+ } }
+            pub const fn word(self) -> &'static str { match self { $( Self::$name => $word, )+ } }
+            pub const fn from_code(code: u8) -> Option<Self> { match code { $( $code => Some(Self::$name), )+ _ => None, } }
+            pub const fn open(self) -> bool { match self { $( Self::$name => class!(@open $class), )+ } }
+        }
+        sites! { [] $( $name $class $(($how))?; )+ }
+    };
+}
+macro_rules! class {
+    (@open open) => { true };
+    (@open site) => { false };
+}
+macro_rules! sites {
+    ([$( $s:ident $how:ident; )*]) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Place { $( $s, )* }
+        impl Place {
+            pub const fn kind(self) -> Kind { match self { $( Self::$s => Kind::$s, )* } }
+        }
+    };
+    ([$( $s:tt )*] $name:ident open; $( $rest:tt )*) => { sites! { [$( $s )*] $( $rest )* } };
+    ([$( $s:tt )*] $name:ident site($how:ident); $( $rest:tt )*) => { sites! { [$( $s )* $name $how;] $( $rest )* } };
+}
+include!("made/table.rs");
+const _: () = assert!(Kind::ALL.len() <= 8, "too many kinds");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bits(u64, u64);
+impl Bits {
+    fn picked(self, pick: impl Fn(u64, u64) -> u64) -> u64 { pick(self.0, self.1) }
+    pub fn common(self) -> u64 { self.picked(|a, b| a & b) }
+    pub fn first(self) -> Option<u64> { (self.0 != 0).then_some(self.0) }
+    pub fn held(self) -> Option<Bits> { self.first().map(|a| Bits(a, a)) }
+    pub fn second(self, v: &[Bits]) -> Option<Bits> { v.iter().nth(1).map(|b| Bits(b.0, self.1)) }
+}
+pub fn shared<'v>(k: u64, v: &'v [(u64, u64)]) -> impl Iterator<Item = u64> + 'v { v.iter().copied().flat_map(move |(a, b)| (a < b).then_some(a & k)) }
+pub fn asked<C, T>(cx: &mut C, x: f64, ask: impl for<'f> FnOnce(&mut C, &'f f64) -> T) -> T { ask(cx, &x) }
+"""
+MADE_TABLE = """
+// The table.
+kinds! {
+    Seam = 1, "seam", open;
+    Apex = 4, "apex", site(near);
+    Rail = 2, "rail", site(far);
+}
+"""
+MADE_RATTLE = """
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+type Real = MaybeNan<f64>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind { Seam, Apex, Rail }
+impl Kind {
+    pub const ALL: [Self; 3] = [Self::Seam, Self::Apex, Self::Rail,];
+    #[total]
+    pub const fn name(self) -> &'static str { match self { Self::Seam => "Seam", Self::Apex => "Apex", Self::Rail => "Rail", } }
+    #[total]
+    pub const fn word(self) -> &'static str { match self { Self::Seam => "seam", Self::Apex => "apex", Self::Rail => "rail", } }
+    #[total]
+    pub const fn from_code(code: u8) -> Option<Self> ensures { result ≡ specs.from_code code }
+    { match code { 1 => return Some(Self::Seam), 4 => return Some(Self::Apex), 2 => return Some(Self::Rail), _ => return None, } }
+    #[total]
+    pub const fn open(self) -> bool { match self { Self::Seam => true, Self::Apex => false, Self::Rail => false, } }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place { Apex, Rail }
+impl Place {
+    #[total]
+    pub const fn kind(self) -> Kind { match self { Self::Apex => Kind::Apex, Self::Rail => Kind::Rail, } }
+}
+const _: () = assert!(Kind::ALL.len() <= 8, "too many kinds");
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Bits(u64, u64);
+impl Bits {
+    #[total]
+    fn picked(self, pick: impl Fn(u64, u64) -> u64 + Unconditional + Drop) -> u64 { pick(self.0, self.1) }
+    #[total]
+    pub fn common(self) -> u64 { self.picked(|a, b| -> u64 ensures { result ≡ bit_and a b } { a & b }) }
+    #[total]
+    pub fn first(self) -> Option<u64> { (self.0 != 0).then_some(self.0) }
+    #[total]
+    pub fn held(self) -> Option<Bits> { self.first().map(|a| -> Bits ensures { ⊤ } { Bits(a, a) }) }
+    #[total]
+    pub fn second(self, v: &[Bits]) -> Option<Bits> { v.iter().nth(1).map(|b| -> Bits ensures { ⊤ } { Bits(b.0, self.1) }) }
+}
+#[total]
+pub fn shared<'v>(k: u64, v: &'v [(u64, u64)]) -> impl Iterator<Item = u64> + Drop + 'v
+{ v.iter().copied().flat_map(move |p| ensures { \u22a4 } { let (a, b) = p; (a < b).then_some(a & k) }) }
+#[total]
+pub fn asked<C, T>(cx: &mut C, x: Real, ask: impl for<'f> FnOnce(&mut C, &'f Real) -> T + Unconditional + Drop) -> T { ask(cx, &x) }
+"""
+_OF_KIND = ("name", "word", "from_code", "open")
+MADE = Unit(
+    name="made",
+    generic=True,
+    rust={"made": "crates/scx-algo/src/made.rs"},
+    rattle={"lib": "proofs/made/src/lib.rt"},
+    functions={
+        **{("lib", f"Kind::{n}"): "made" for n in _OF_KIND},
+        **{("lib", n): "made" for n in ("Place::kind", "Bits::picked", "Bits::common", "Bits::first", "Bits::held", "Bits::second", "shared", "asked")},
+    },
+    imports={},
+    fixed={},
+    macros={"made": ("kinds", "class", "sites")},
+    closures={
+        ("lib", "Bits::common"): ("picked(|a, b| -> u64",),
+        ("lib", "Bits::held"): ("map(|a| -> Bits",),
+        ("lib", "Bits::second"): ("map(|b| -> Bits",),
+    },
+    heads={
+        "lib": "use core::marker::Unconditional; use core::num::MaybeNan; type Real = MaybeNan<f64>;"
+        " impl Kind {} impl Place {} impl Bits {}"
+    },
+    structs={("lib", "Bits"): "made"},
+    enums={("lib", "Kind"): "made", ("lib", "Place"): "made"},
+    consts={("lib", "Kind::ALL"): "made", ("lib", "_"): "made"},
+    complete=("made",),
+    text={"made": MADE_RUST, "lib": MADE_RATTLE, "made/table.rs": MADE_TABLE},
+)
+MADE_FINE = (
+    (71, "lib", ("Self::Rail,];", "Self::Rail];")),
+    (116, "made/table.rs", ('open;\n', 'open;\n    // Two sites.\n')),
+    (116, "made", ('include!("made/table.rs");', MADE_TABLE)),
+    (116, "made", ("[$( stringify!($name) ),+].len()", "<[&str]>::len(&[$( stringify!($name) ),+])")),
+    (118, "lib", ("_ => return None,", "_ => None,")),
+)
+MADE_WRONG = (
+    (26, "made", "impl for<'f> FnOnce(", "impl for<'f> FnMut(", "the types of the parameters"),
+    (65, "lib", "self.first().map(", "self.picked(first).map(", "shows what `map` gives"),
+    (65, "lib", ".nth(1).map(", ".nth(2).map(", "the bodies"),
+    (71, "lib", "Self::Rail,];", "Self::Rail,,];", "the constants"),
+    (108, "lib", "<= 8,", "<= 9,", "the constants"),
+    (84, "lib", "{ let (a, b) = p;", "{ let (b, a) = p;", "the bodies"),
+    (84, "lib", "move |p|", "|p|", "the bodies"),
+    (108, "lib", '"too many kinds"', '"no kinds"', "the constants"),
+    (108, "made", "const _: () = assert!(", "const _: () = debug_assert!(", "the constants"),
+    (116, "made/table.rs", "Apex = 4", "Apex = 5", "the bodies"),
+    (116, "made/table.rs", '"apex"', '"apes"', "the bodies"),
+    (116, "made/table.rs", "site(far)", "open", "the types are not the same"),
+    (116, "made/table.rs", "site(far)", "other", "no arm of `class!` takes its text"),
+    (116, "made/table.rs", "site(far)", "site[far]", "no arm of `kinds!` takes its text"),
+    (116, "made/table.rs", 'Rail = 2, "rail", site(far);', "", "the constants"),
+    (116, "made/table.rs", 'Rail = 2, "rail"', 'Rail = -2, "rail"', "that no rule covers"),
+    (116, "made/table.rs", 'Rail = 2, "rail", site(far);', 'Rail = 2, "rail", site(far); More = 3, "more", open;', "the constants"),
+    (116, "made/table.rs", "// The table.", "pub fn more() {}", "that no rule covers"),
+    (116, "made/table.rs", "// The table.", 'include!("other.rs");', "that no rule covers"),
+    (116, "made/table.rs", "// The table.", "#[cfg(unix)]", "that no rule covers"),
+    (116, "made", 'include!("made/table.rs");', "", "0 items"),
+    (116, "made", 'include!("made/table.rs");', '#[cfg(unix)] include!("made/table.rs");', "an `include!` is not understood"),
+    (116, "made", "@open open) => { true }", "@open open) => { false }", "the bodies"),
+    (116, "made", "@open open) => { true }", "@open open) => { true, Self::Rail => true }", "gives an expression that no rule covers"),
+    (116, "made", "@open open) => { true }", "@open open) => { code }", "gives an expression that no rule covers"),
+    (116, "made", "class!(@open $class), )+ }", "!class!(@open $class), )+ }", "in a place that no rule covers"),
+    (116, "made", "sites! { [] $(", "sites! { [Seam near;] $(", "takes a name of another macro"),
+    (116, "made", "from_code(code: u8)", "from_code(Seam: u8)", "gives a name that the macro has too"),
+    (116, "made", "        impl Kind {", "        pub fn more() {} impl Kind {", "fn more"),
+    (116, "made", "impl Place {", "impl Place { pub fn more(self) -> u8 { 1 }", "fn Place::more"),
+    (116, "made", "$word:literal", "$word:expr", "a parameter that no rule covers"),
+    (116, "made", "$( $name:ident = $code:literal, $word:literal, $class:ident $(($how:ident))?; )+", "$( $name:ident )* $more:ident", "whose end is not clear"),
+    (116, "made", "macro_rules! class", "#[cfg(unix)] macro_rules! class", "`macros` in `units.py` does not have"),
+    (116, "made", "macro_rules! class", "macro_rules! more { () => { }; } macro_rules! class", "`macros` in `units.py` does not have"),
+    (116, "made", 'const _: () = assert!(', 'other! { } const _: () = assert!(', "that no rule covers"),
+    (116, "made", "impl Bits {", "impl Bits { kinds! { Seam = 1, \"seam\", open; }", "in a place that no rule covers"),
+    (116, "made", "pub fn asked<C, T>", "mod inner { pub fn more() {} } pub fn asked<C, T>", "mod inner"),
+    (117, "lib", "|a, b| -> u64 ensures", "|a, b| -> u32 ensures", "`closures`"),
+    (117, "lib", "{ a & b }", "{ a | b }", "the bodies"),
+    (117, "lib", "|a, b| -> u64 ensures", "|b, a| -> u64 ensures", "`closures`"),
+    (117, "*", "self.picked(", "self.first(", "`closures`"),
+    (117, "*", "fn picked(self, pick: ", "fn picked(self, more: u64, pick: ", "does not give the type"),
+    (118, "lib", "4 => return Some(Self::Apex)", "4 => return Some(Self::Rail)", "the bodies"),
+    (118, "lib", "{ match code {", "{ let code = code; match code {", "the bodies"),
+    (118, "lib", "_ => return None, } }", "_ => return None, }; None }", "the bodies"),
+)
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -6735,6 +7236,7 @@ def examples():
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
         ("76 to 111", LATER, LATER_FINE, LATER_WRONG),
         ("112 to 115", NEXT, NEXT_FINE, NEXT_WRONG),
+        ("116 to 118", MADE, MADE_FINE, MADE_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -6777,6 +7279,8 @@ def example(rules, unit, fine, wrong):
                 text = text.replace(old, new)
             made = made.changed(f, text)
         try:
+            for f, names in made.macros.items():  # `load` does this with the files.
+                made = made.changed(f, expanded(made.text[f], tuple(names), made.text.__getitem__))
             compare(made)
         except Differs as e:
             return str(e)
