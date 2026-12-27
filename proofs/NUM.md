@@ -261,9 +261,9 @@ Open: the error of an answer that is not 0.
 
 ## Contracts that say less than they seem to (audit of 2026-12-27)
 The check: try to prove the contract for a wrong implementation. The main laws of all crates of `scx-num` have content. These contracts accept a wrong implementation:
-- Always `None`: `affine_solutions` (`dense`). It needs the size of an `f64` from `errors::fits` first. `triangular_factor` had the same fault and is repaired
-  (`none_refused` in `dense/specs/Witness.antt`). `Vec3::<Ivl>::unit` is repaired too: `NoUnitBox` has the bits of the length, and `box_is_bounded` in
-  `placement_chain` refuses `None` for each vector up to 2^497 with a unit vector.
+- Always `None`, now repaired: `triangular_factor` (`none_refused` in `dense/specs/Witness.antt`) and `affine_solutions` (`nothing_refused`, for each sound input whose
+  equations are met, whose solutions stay in the limit with 8 bytes for a double, and whose numbers are finite). `Vec3::<Ivl>::unit` is repaired too: `NoUnitBox`
+  has the bits of the length, and `box_is_bounded` in `placement_chain` refuses `None` for each vector up to 2^497 with a unit vector.
 - Always an error: `dual_qp` (`Infeasible { proven: false }`) and `sv_decompose` (`Exhausted`). Five functions of `ordered_solve` accept always `Allocation`, because an
   allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
 - The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
