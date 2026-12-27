@@ -174,10 +174,9 @@ UNIT = Unit(
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
-        "`refine_kept`, `refine_kept_observing`: for the error `Lost`, the contracts give no cause. `takes` does not give it if the triangles cover each place one time"
-        " (`Adrift` in `specs/Locates.antt`). `Triangulation::new` does not give `Lost` (`Refused` in `specs/Meshes.antt`)."
-        " `Triangulation::split` does not give it if the triangles cover each place one time and the two ends have triangles (`Whole`)."
-        " `Triangulation::insert` does not give it, with segments or without them, if there are names for the new triangles (`Declines`)",
+        "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
+        " the error `Lost`. `check_size` counts only the points. If there are names, and the triangles cover each place one time, `Lost` is impossible"
+        " (`Declines` in `specs/Meshes.antt`, `Halts` in `specs/Refine.antt`). `Triangulation::new` gives such a mesh, and the other functions keep it",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
         " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh, if `encroaches` has no rounding error."
