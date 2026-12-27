@@ -157,7 +157,7 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`IsLinkOf`: that each link has an exact link. For the placements that `Ready::new` accepts, the theorems `nearly_rigid` and"
-        " `nearest_exists` give the nearest rigid motion, but no contract uses them yet",
+        "`Chain::placements`: the distance of the frames from the exact ones",
+        "`Chain::effects`: that its bounds hold the exact values, as `Chain::range` promises for a box",
     ),
 )
