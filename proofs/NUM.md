@@ -25,7 +25,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved, with `onto`; the text agrees |
 | `motion3.rs` | 7 | 112 | motion | proved; the text agrees |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text agrees |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text agrees |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text agrees |
 | `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text agrees |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text agrees |
@@ -51,7 +51,7 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
-| `num-qp2` | `2d399322` | #976, on top of #894 (`dual_qp`; contains `num-land1`) |
+| `num-qp3` | `05b15131` | #976, on top of #894 (`dual_qp`; contains `num-qp2` and `num-land1`). The maintainers add more corrections: move it to the landed text |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
  After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
@@ -237,6 +237,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
     2^-400 and 2^-540.
   - "A scale by any positive number keeps the axes to the bit" is false: a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) gives `None` for e = -1023 to
     -359 and 516 to 1020. `scx-surface` (`edit.rs`) then says `MapFlattens`.
+  - The shear X to (k,0,0), Y to (0,k,0), Z to (k,0,k) on `WORLD` gives `None` for k = 9e-7 and a frame for k = 1e-6, and `is_regular(0.1)` is `Yes` for both.
+    `Frame::new` refuses a normal shorter than 1e-12, and the normal has the size k^2. A product of 38 turns with the scale 2^-20 also gives `None`.
 - `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
 
 ## Functions with no proof that they end
@@ -303,16 +305,23 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
   (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
-- `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
-  has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
-- `frame.rs`: that `turned` never gives `None` for a good frame and a finite angle, a range of scales that always gives a frame for `transformed`, and the branch of
-  `Affine::about` with the factor 0.125.
+- `Affine::is_regular`: `Yes` and `No` are proved on the exact entries of the map (`regular_yes`, `regular_no`, `specs/RegularMap.antt`), for each finite map and
+  each finite ratio from 0 on. The scale is an exact power of two (`specs/ScaleExact.antt`). An entry that the scale flushes to 0 has room in the term of 256 units.
+- `Frame::turned` always gives a frame for a finite angle, a finite origin, and axes `x` and `z` within 2^-7 of unit and of square (`turn_exists`). Open: a bound
+  between the old and the new z axis.
+- `Frame::transformed` gives a frame for each map that fulfils `IsFull a k` (`image_exists`); for a similarity, this is a scale from about 2^-18 to 2^240. Open: the
+  largest range. The code gives a frame for more maps.
+- `Affine::about`, branch with the factor 0.125: finite and within 3/2^50 * M + 2^-960 of the exact translation, if this is at most 2^1023 and the entries are at
+  most 1 + 2^-40 (`about_lands`). Open: larger entries.
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
 - The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
   `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
-- `qp`: not proved: that `Solved(y)` is the minimum, that `y` is finite, or anything about `J`, `R` and `u` after a step of `run` except their lengths.
-  A wrong sign in the rotation of `J` in `run` passes the proof. No proof that `SectorRows` (`scx-blend`) meets the conditions of the trait.
+- `qp`: on `num-qp3`, the contract `path` of `State::run` gives each step on doubles (`specs/Steps.antt`). On exact numbers, the same steps keep `J' G J = I`,
+  `J' N = [R; 0]` and `G y + g = N u` with `u >= 0`. If all rows hold at the end, `y` is the minimum (`ReadingLaw`). Conditions: exact roots, `tol` 0, and only a zero
+  pivot is not usable. `Method.antt`, `Frame.antt` and `Minimum.antt` do not depend on the text of the code; the other modules must follow the landed text.
+  Open: the contracts of `solve` and `dual_qp` do not carry the steps, there is no bound on the error of the doubles, `path` says nothing for `Infeasible`, and
+  there is no proof that the method ends before the step limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
 - SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
   `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
 - The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
