@@ -47,7 +47,7 @@ UNIT = Unit(
     },
     not_proved=(
         "the triple of the laws of `Trig`: the traits speak of one real number, so the triples are laws of `sin_cos_jets`, `sinh_cosh_jets` and `atan2_jet`",
-        "the step from a bounded second derivative to the distance from the chord is an assumption of the caller in the laws of `chord` and of the vector bounds",
+        "the analysis for the vector bounds: `chord_of_curve` proves the step from a limited second derivative to the distance from the chord for `chord` only; the laws of `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` have that step as a condition",
         "`vector_bound_lipschitz` for a first derivative with an end that is a NaN: the law leaves it out, and the bound can be too small",
     ),
 )
