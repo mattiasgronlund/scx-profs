@@ -1,0 +1,173 @@
+-- The float operations of `point_set.rs`, in the order of the code.
+use native.List
+use Rattle.pseudo_box.specs.Formulas as pseudo
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit, neg
+from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.extents.specs use contains3
+from Rattle.extents.types use Extent3d
+from Rattle.geom.specs use and_then, last_point, segment_distance
+from Rattle.point_set.types use PointContainment
+from Rattle.pseudo_box.specs use basis_of, bounding, xy_area
+from Rattle.pseudo_box.types use PseudoBox
+from Rattle.vectors.specs use closer_than, cross, dot, gap, plus, scaled
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, finite, is_nan, le, lt, with_sign
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use ℤ, negsuc, pos, ◌+ℤ◌, ◌-ℤ◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+
+-- The bits of `f64::NAN`.
+abbrev pub not_a_number : Float
+not_a_number = lit 9221120237041090560
+
+-- The float with one NaN, and `f64::total_cmp` of two such floats.
+abbrev pub plain : Float → Float
+plain x = cond (is_nan x) not_a_number x
+
+abbrev pub order_of : Float → Float → Ordering
+order_of x y = total_cmp binary64 (plain x) (plain y)
+
+abbrev pub origin : Float
+origin = lit 0
+
+-- `f64::abs`.
+abbrev pub size : Float → Float
+size x = with_sign false x
+
+-- ---- The set
+
+-- The box of the frame around the points, exactly when the frame is a basis and each interval has finite ends.
+abbrev pub box_over : List UnitVec3 → List (Point3 Float) → Option PseudoBox
+box_over (x ∷ y ∷ z ∷ []) points = and_then (basis_of x.field-0 y.field-0 z.field-0) (λ b. bounding b points)
+box_over _ _ = None
+
+-- ---- The loop
+
+-- The quadrant of `v` in the axes `x` and `y`. A NaN counts as not above 0.
+abbrev pub quadrant_of : Vec3 Float → Vec3 Float → Vec3 Float → ℤ
+quadrant_of x y v = cond (lt origin (dot v x)) (cond (lt origin (dot v y)) (pos 0) (pos 3)) (cond (lt origin (dot v y)) (pos 1) (pos 2))
+
+abbrev pub quadrant : List UnitVec3 → Point3 Float → Point3 Float → ℤ
+quadrant (x ∷ y ∷ _) from to = quadrant_of x.field-0 y.field-0 (gap to from)
+quadrant _ _ _ = pos 0
+
+-- The quarter turns for a change `d` of the quadrant that is not 0. `left`: a step of two quadrants is counter-clockwise.
+abbrev pub quarters : (d : ℤ) → (left : Bool) → ℤ
+quarters (pos (suc zero)) _ = pos 1
+quarters (pos (suc (suc (suc zero)))) _ = negsuc 0
+quarters (negsuc zero) _ = negsuc 0
+quarters (negsuc (suc (suc zero))) _ = pos 1
+quarters _ left = cond left (pos 2) (negsuc 1)
+
+-- The answer for the sum of the quarter turns.
+abbrev pub verdict : ℤ → PointContainment
+verdict (pos zero) = PointContainment.Outside
+verdict (pos (suc zero)) = PointContainment.Outside
+verdict (pos (suc (suc (suc zero)))) = PointContainment.Inside
+verdict (pos (suc (suc (suc (suc zero))))) = PointContainment.Inside
+verdict (pos (suc (suc (suc (suc (suc zero)))))) = PointContainment.Inside
+verdict (negsuc zero) = PointContainment.Outside
+verdict (negsuc (suc (suc zero))) = PointContainment.Inside
+verdict (negsuc (suc (suc (suc zero)))) = PointContainment.Inside
+verdict (negsuc (suc (suc (suc (suc zero))))) = PointContainment.Inside
+verdict _ = PointContainment.Unknown
+
+abbrev pub is_zero_step : ℤ → Bool
+is_zero_step (pos zero) = true
+is_zero_step _ = false
+
+-- The normal is on the side of `(a - c) × (b - c)`.
+abbrev pub is_left : Vec3 Float → Point3 Float → Point3 Float → Point3 Float → Bool
+is_left n c a b = lt origin (dot (cross (gap a c) (gap b c)) n)
+
+mod _ (tol : Float) (frame : List UnitVec3) (n : Vec3 Float) (c : Point3 Float) where
+  -- The walk along the loop from the point `a` in the quadrant `q`, with the sum `sum`. The first point near `c`, or the
+  -- first segment near `c` that changes the quadrant, ends it.
+  abbrev pub wound : (a : Point3 Float) (q sum : ℤ) → List (Point3 Float) → PointContainment
+  wound a q sum [] = verdict sum
+  wound a q sum (b ∷ rest) =
+      cond (closer_than b tol c) PointContainment.OnBoundary
+        (cond (is_zero_step (quadrant frame c b -ℤ q)) (wound b (quadrant frame c b) sum rest)
+          (cond (le (segment_distance a b c).0 tol) PointContainment.OnBoundary
+            (wound b (quadrant frame c b) (sum +ℤ quarters (quadrant frame c b -ℤ q) (is_left n c a b)) rest)))
+
+abbrev pub third_of : List UnitVec3 → Vec3 Float
+third_of (_ ∷ _ ∷ z ∷ _) = z.field-0
+third_of _ = record { x = origin; y = origin; z = origin }
+
+abbrev pub contained_by : (tol : Float) (frame : List UnitVec3) (box : Extent3d) (points : List (Point3 Float)) (c : Point3 Float) → PointContainment
+contained_by tol frame box [] c = PointContainment.Outside
+contained_by tol frame box (p ∷ ps) c =
+    cond (contains3 box c tol)
+      (wound tol frame (third_of frame) c (last_point p ps) (quadrant frame c (last_point p ps)) (pos 0) (p ∷ ps))
+      PointContainment.Outside
+
+abbrev pub contained : (tol : Float) (frame : List UnitVec3) → Option Extent3d → List (Point3 Float) → Point3 Float → PointContainment
+contained tol frame (Some box) points c = contained_by tol frame box points c
+contained _ _ None _ _ = PointContainment.Outside
+
+-- ---- Points in a plane, each as a list of its two numbers
+
+abbrev pub first : List Float → Float
+first (x ∷ _) = x
+first [] = origin
+
+abbrev pub second : List Float → Float
+second (_ ∷ y ∷ _) = y
+second _ = origin
+
+abbrev pub turn : List Float → List Float → List Float → Float
+turn o a b = (first a - first o) * (second b - second o) - (second a - second o) * (first b - first o)
+
+abbrev pub along : List Float → List Float → Float
+along a d = first a * first d + second a * second d
+
+-- The unit vector of `d`, turned by a right angle to the left.
+abbrev pub inward : List Float → List Float
+inward d = neg (second d) ∷ first d ∷ []
+
+-- ---- The least rectangle
+
+-- The point `i` of `m` points, counted round.
+abbrev pub at : List (List Float) → (m i : ℕ) → List Float
+at _ zero _ = origin ∷ origin ∷ []
+at hull (suc k) i = native.List.get_or hull (i % suc k) (origin ∷ origin ∷ [])
+
+-- The area of the rectangle along `e` on the vertex `i`, to the vertices `far` and `back` along `e` and to `top` across it.
+abbrev pub area_along : List (List Float) → (m i : ℕ) → List Float → (far top back : ℕ) → Float
+area_along hull m i e far top back =
+    (along (at hull m far) e - along (at hull m back) e) * (along (at hull m top) (inward e) - along (at hull m i) (inward e))
+
+-- ---- The tight box
+
+abbrev pub flat : Vec3 Float → Vec3 Float → Point3 Float → List Float
+flat x y p = dot (record { x = p.x; y = p.y; z = p.z }) x ∷ dot (record { x = p.x; y = p.y; z = p.z }) y ∷ []
+
+abbrev pub is_finite_pair : List Float → Bool
+is_finite_pair p = finite (first p) && finite (second p)
+
+-- The points in the plane of the first two vectors, without those that are not finite.
+abbrev pub flattened : PseudoBox → List (Point3 Float) → List (List Float)
+flattened b points = kept is_finite_pair (map (flat (pseudo.vector0 b.basis) (pseudo.vector1 b.basis)) points)
+
+-- The box with the smaller base; the start box if the two are equal or an area is a NaN.
+abbrev pub smaller : PseudoBox → Option PseudoBox → PseudoBox
+smaller start (Some b) = cond (lt (xy_area b) (xy_area start)) b start
+smaller start None = start
+
+-- The start box, turned about its third vector to the direction.
+abbrev pub turned : PseudoBox → List Float → List (Point3 Float) → Option PseudoBox
+turned b d points =
+    let x = pseudo.vector0 b.basis in
+    let y = pseudo.vector1 b.basis in
+    and_then
+      (basis_of (plus (scaled x (first d)) (scaled y (second d))) (plus (scaled x (neg (second d))) (scaled y (first d))) (pseudo.vector2 b.basis))
+      (λ basis. bounding basis points)
+
+abbrev pub tightened : PseudoBox → List (Point3 Float) → Option (List Float) → PseudoBox
+tightened start points (Some d) = smaller start (turned start d points)
+tightened start _ None = start
