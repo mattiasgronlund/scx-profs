@@ -7,7 +7,7 @@
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
-use core::ops::{Add, Sub};
+use core::ops::{Add, Mul, Sub};
 
 use interval::Ivl;
 
@@ -20,6 +20,10 @@ const ZERO_R: Real = 0.0;
 const ONE: Real = 1.0;
 
 const ZERO: Ivl = Ivl::new(ZERO_R, ZERO_R);
+
+/// The most coefficients that a product keeps.
+pub const TM_MAX: usize = 16;
+const FULL: usize = 2 * TM_MAX - 1;
 
 /// Whether an interval is exactly 0.
 #[total]
@@ -36,6 +40,7 @@ fn is_zero(x: Ivl) -> bool
 fn power_range<level l>(j: usize) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsPower j result }
+    ensures ends { specs.PowerEnds j result }
 {
     if j == 0 {
         Ivl::from(ONE)
@@ -98,6 +103,7 @@ where l >= 1, logic l,
 fn mul0<level l>(a: Ivl, b: Ivl) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsProduct a b result }
+    ensures made { specs.ProductMade a b result }
 {
     if is_zero(a) || is_zero(b) {
         ZERO
@@ -134,6 +140,7 @@ impl<const N: usize> TmN<N> {
     pub fn whole<level l>() -> Self
     where l >= 1, logic l,
         ensures { specs.HoldsAll result.c result.rem }
+        ensures made { specs.WholeTm N result.c result.rem }
     {
         Self {
             c: [ZERO; N],
@@ -158,6 +165,7 @@ impl<const N: usize> TmN<N> {
     pub fn poly_range<level l>(&self) -> Ivl
     where l >= 1, logic l,
         ensures { specs.HoldsPolynomial self.now.c result }
+        ensures made { specs.Terms 0 0 self.now.c specs.nil result }
     {
         let mut r = ZERO;
         for (j, &cj) in self.c.iter().enumerate() {
@@ -210,5 +218,45 @@ impl<const N: usize> Sub for TmN<N> {
             c,
             rem: sub0(self.rem, b.rem),
         }
+    }
+}
+
+impl<const N: usize> Mul for TmN<N> {
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.ProductTm N a.c a.rem b.c b.rem result.c result.rem };
+
+    #[total]
+    fn mul(self, b: Self) -> Self {
+        if N > TM_MAX {
+            return Self::whole();
+        }
+        let mut full = [ZERO; FULL];
+        for (i, &ai) in self.c.iter().enumerate() {
+            if is_zero(ai) {
+                continue;
+            }
+            for (j, &bj) in b.c.iter().enumerate() {
+                if let Some(f) = full.get_mut(i + j) {
+                    *f = add0(*f, mul0(ai, bj));
+                }
+            }
+        }
+        let mut c = [ZERO; N];
+        let mut rem = ZERO;
+        for (n, &fnn) in full.iter().enumerate().take((2 * N).saturating_sub(1)) {
+            match c.get_mut(n) {
+                Some(cn) => *cn = fnn,
+                None => rem = add0(rem, mul0(fnn, power_range(n))),
+            }
+        }
+        if !is_zero(self.rem) {
+            rem = add0(rem, mul0(self.rem, b.poly_range()));
+        }
+        if !is_zero(b.rem) {
+            rem = add0(rem, mul0(b.rem, self.poly_range()));
+        }
+        rem = add0(rem, mul0(self.rem, b.rem));
+        Self { c, rem }
     }
 }
