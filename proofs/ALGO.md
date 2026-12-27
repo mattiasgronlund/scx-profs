@@ -58,12 +58,14 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
 | `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. Theorems with premises limit the width of the interval, for coordinates up to 2^247. The premises are the formulas of the ends of the interval operations; the contracts of `interval` do not have them yet |
 | `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^240, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
-| `geom/{endpoint_incidence, fit, plane_gap, align_321}` | same names | proved |
+| `geom/{endpoint_incidence, plane_gap}` | same names | proved |
+| `geom/fit` | `fit` | proved: limits for the centroid and the scatter matrix against the exact ones, and for the reported gaps of the center, the line and the plane against the largest exact distance of the points. Open: the direction of the line and the normal of the plane against the exact least-squares ones |
+| `geom/align_321` | `align_321` | proved: the motion is near an exact rigid motion that carries an exact frame near the source frame to one near the target frame. Open: the source frame against that of exact arithmetic |
 | `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for `plane_at_angle`, `plane_onto_line`, `centroid` and the x axis of `plane_new`; what `path_directions` does after its last item |
 | `geom/chain` | `chain` | proved: `Chain::place` gives a part from 0 to 1, if the length of the chain is at most 2^970 and no coordinate is above 2^508. The bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/paper_line` | `paper_line` | proved |
 | `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. Open: the distance from the frames of `placements` to the exact ones, and the slopes of `effects` |
-| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
+| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. The frame of each step is near the exact one. Open: one limit for the whole chain of the seats |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
