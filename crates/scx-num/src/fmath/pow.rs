@@ -146,9 +146,13 @@ pub(super) fn fast_power(x: f64, y: f64) -> Option<f64> {
     None
 }
 
-/// `x^y`, with C99's special values: that of [`fast_power`], else [`powf_rare`].
+/// `x^y`, with C99's special values: 1 at once for `y = 0` and for `x = 1`, else that of
+/// [`fast_power`], else [`powf_rare`].
 #[inline]
 pub(super) fn powf(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0;
+    }
     if let Some(v) = fast_power(x, y) {
         return v;
     }

@@ -14,6 +14,11 @@ const TWO: f64 = 2.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
+/// `2^-27`: for an argument below it in size, the hyperbolic cosine rounds to 1, and the hyperbolic
+/// sine and tangent round to the argument.
+const TINY: f64 = 7.450_580_596_923_828e-9;
+/// `2^-54`: for an argument below it in size, `e^x - 1` rounds to the argument.
+const TINIEST: f64 = 5.551_115_123_125_783e-17;
 /// Below `1/32` the differences lose too many digits.
 const SMALLEST: f64 = 0.03125;
 /// The largest argument of the exponential: above it, the slow paths are as fast.
@@ -49,6 +54,9 @@ fn joined(a: f64, b: f64, c: f64, d: f64) -> (f64, f64) {
 )]
 pub(super) fn sinh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return x;
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
@@ -67,6 +75,9 @@ pub(super) fn sinh(x: f64) -> f64 {
 #[inline]
 pub(super) fn cosh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return ONE;
+    }
     if a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
         && e < FEW
@@ -88,6 +99,9 @@ pub(super) fn cosh(x: f64) -> f64 {
 )]
 pub(super) fn sinh_cosh(x: f64) -> (f64, f64) {
     let a = x.abs();
+    if a < TINY {
+        return (x, ONE);
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
@@ -108,6 +122,9 @@ pub(super) fn sinh_cosh(x: f64) -> (f64, f64) {
 #[inline]
 pub(super) fn tanh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return x;
+    }
     let b = TWO * a;
     if SMALLEST <= a
         && b <= LARGEST
@@ -132,6 +149,9 @@ pub(super) fn tanh(x: f64) -> f64 {
 )]
 pub(super) fn exp_m1(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINIEST {
+        return x;
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(x, ZERO)

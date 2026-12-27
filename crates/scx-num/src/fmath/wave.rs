@@ -26,7 +26,8 @@ const ONE: f64 = 1.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result, a little less than `2^-61`.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
-/// The largest argument of the fast paths, and `2^-27`, their smallest result.
+/// The largest argument of the fast paths, and `2^-27`, their smallest result. For an argument
+/// below `2^-27` in size, the sine and the tangent round to the argument, and the cosine to 1.
 const MOST: f64 = 2048.0;
 const LEAST: f64 = 7.450_580_596_923_828e-9;
 /// 32/45, 45/32, and `pi/180` in two parts.
@@ -103,6 +104,9 @@ fn cosine_drop(y: f64) -> f64 {
 /// The sine, correctly rounded: [`wave`] when its rounding test passes, else [`sin_rare`].
 #[inline]
 pub(super) fn sin(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return x;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         if LEAST <= h.abs() && h + l * CLEAR == h {
@@ -115,6 +119,9 @@ pub(super) fn sin(x: f64) -> f64 {
 /// The cosine, correctly rounded, as [`sin`].
 #[inline]
 pub(super) fn cos(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return ONE;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 64);
         if LEAST <= h.abs() && h + l * CLEAR == h {
@@ -127,6 +134,9 @@ pub(super) fn cos(x: f64) -> f64 {
 /// The sine and the cosine. The compiler joins the common part of the two calls.
 #[inline]
 pub(super) fn sin_cos(x: f64) -> (f64, f64) {
+    if x.abs() < LEAST {
+        return (x, ONE);
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         let (g, m) = wave(x, 64);
@@ -151,7 +161,7 @@ fn at_quarter(q: u64, zero: f64) -> f64 {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_sind(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter(j >> 6, ZERO.copysign(x));
@@ -173,7 +183,7 @@ fn fast_sind(x: f64) -> Option<f64> {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_cosd(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter((j >> 6) + 1, ZERO);
@@ -191,6 +201,9 @@ fn fast_cosd(x: f64) -> Option<f64> {
 /// The sine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn sind(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
     match fast_sind(x) {
         Some(sine) => sine,
         None => sind_rare(x),
@@ -200,6 +213,9 @@ pub(super) fn sind(x: f64) -> f64 {
 /// The cosine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn cosd(x: f64) -> f64 {
+    if x == 0.0 {
+        return ONE;
+    }
     match fast_cosd(x) {
         Some(cosine) => cosine,
         None => cosd_rare(x),
@@ -209,6 +225,9 @@ pub(super) fn cosd(x: f64) -> f64 {
 /// The two. The compiler joins the common part of the two calls.
 #[inline]
 pub(super) fn sincosd(x: f64) -> (f64, f64) {
+    if x == 0.0 {
+        return (x, ONE);
+    }
     match (fast_sind(x), fast_cosd(x)) {
         (Some(sine), Some(cosine)) => (sine, cosine),
         _ => sincosd_rare(x),
@@ -228,6 +247,9 @@ pub(super) fn quotient(h: f64, l: f64, g: f64, m: f64) -> (f64, f64) {
 /// The tangent, correctly rounded, as [`sin`].
 #[inline]
 pub(super) fn tan(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return x;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         let (g, m) = wave(x, 64);
