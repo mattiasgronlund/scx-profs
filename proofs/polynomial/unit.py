@@ -67,6 +67,8 @@ UNIT = Unit(
         ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
         ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
         ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
+        ("lib", "fn is_in_order"): "it stands for `samples.is_sorted_by(|a, b| a.x <= b.x)` in `roots_between`",
+        ("lib", "fn sort_samples"): "it stands for `samples.sort_by(|a, b| a.x.total_cmp(&b.x))` in `roots_between`",
         ("lib", "fn solve"): "it chooses the function that `scaled_roots` gets as a parameter in Rust",
         ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
     },
@@ -75,7 +77,7 @@ UNIT = Unit(
         ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
         ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
         ("lib", "split"): ("polynomial", "the closure of `find` has no type that a rule can read"),
-        ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip`, `found_in(&inner)` for `inner.iter().flatten()`, and the function `pick` for the closure"),
+        ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip` of the loop over the pairs, `found_in(&inner)` for `inner.iter().flatten()`, the function `pick` for the closure, `is_in_order` for the call of `is_sorted_by`, and `sort_samples` for the call of `sort_by`"),
         ("lib", "scaled_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
         ("lib", "exact_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
         ("lib", "solve_cubic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
@@ -113,11 +115,13 @@ UNIT = Unit(
         " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
         " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
         " Also open: that the interval of a search has only one exact root",
-        "that no root of a quartic is lost. It is false for the present text of `newton` and `classify`, and tests in Rust show it."
-        " A step of `classify` with a curvature that is only rounding can move a sample far from its critical point,"
-        " and a search for a critical point can stop before the change of the sign."
+        "that no root of a quartic is lost. It is false for the present text, and a test in Rust shows it."
+        " The search for a critical point can stop before the change of the sign, because the slope there is only rounding."
         " The sufficient condition has the name `AreKept`: between two samples with the same sign, that is not 0, the exact p keeps this sign."
         " For a quartic this is open. It needs samples that ascend, and searches for the critical points that end at a sure change of the sign",
+        "that a sample of `classify` is near its critical point. `IsCalmed` says only that the computed slope at the sample is smaller than at the start,"
+        " but for a last step of at most 2^-51 of the place. The code does not look at the slope after this last step."
+        " A slope that is not a number also ends the steps",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
         "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
