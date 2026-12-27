@@ -1,0 +1,341 @@
+-- What the solutions promise. The formulas are float operations in the order of the code.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, abs, lit
+from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, length as width, one, zero as nought
+from Rattle.ranges.types use Extent1d
+from Rattle.solution.types use Contact, End-Type, EndClass, Pairing, Prefer, Solution, SolutionEnd, SolutionKind, SortKey
+from Rattle.split_tree.types use NodeId
+from RattleFloats.Ieee use Float, le, lt
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, replicate, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+
+-- An object takes at most 3 parameters.
+abbrev pub AtMostThree : Option ℕ → Type 0
+AtMostThree (Some n) = n ≤ 3
+AtMostThree None = ⊤
+
+-- Two contacts of one kind keep the kind, but two crossings can be two contacts.
+abbrev pub merged : Contact → Contact → Contact
+merged Contact.Unclassified Contact.Unclassified = Contact.Unclassified
+merged Contact.Touching Contact.Touching = Contact.Touching
+merged _ _ = Contact.Undecided
+
+abbrev pub absorbed : Contact → Contact → Contact
+absorbed Contact.Unclassified Contact.Unclassified = Contact.Unclassified
+absorbed _ _ = Contact.Undecided
+
+-- The items of the second list take the first places of the first list.
+abbrev pub over : {A : Type 0} → List A → List A → List A
+over ys [] = ys
+over [] (_ ∷ _) = []
+over (_ ∷ ys) (x ∷ xs) = x ∷ over ys xs
+
+abbrev pub no_end : SolutionEnd
+no_end = record { value = nought; params = replicate 10 nought }
+
+-- The parameters, and 0 in the other places.
+abbrev pub end_of : Float → List Float → SolutionEnd
+end_of v xs = record { value = v; params = over (replicate 10 nought) xs }
+
+-- The parameter at an index, or 0.
+abbrev pub param : SolutionEnd → ℕ → Float
+param e i = get_or e.params i nought
+
+-- The end is at the start, inside, or at the end of a range.
+abbrev pub touches : EndClass → Bool
+touches EndClass.AtStart = true
+touches EndClass.Within = true
+touches EndClass.AtEnd = true
+touches _ = false
+
+-- The items in the first of 5 places, and `None` in the other places.
+abbrev pub slots : {A : Type 0} → List (Option A) → List (Option A)
+slots xs = over (replicate 5 None) xs
+
+abbrev pub all_some : {A : Type 0} → List A → List (Option A)
+all_some xs = map (λ x. Some x) xs
+
+-- Strictly up or strictly down.
+abbrev pub sequential : Float → Float → Float → Bool
+sequential a b c = (lt a b && lt b c) || (lt b a && lt c b)
+
+-- The greatest of three. A NaN fails each test: then a later one is the result.
+abbrev pub greatest_of : Float → Float → Float → Float
+greatest_of a b c = cond (lt b a) (cond (lt c a) a c) (cond (lt c b) b c)
+
+abbrev pub is_range : SolutionKind → Bool
+is_range SolutionKind.Range = true
+is_range _ = false
+
+abbrev pub is_point : SolutionKind → Bool
+is_point SolutionKind.Point = true
+is_point _ = false
+
+abbrev pub same_kind : SolutionKind → SolutionKind → Bool
+same_kind SolutionKind.Nodes SolutionKind.Nodes = true
+same_kind SolutionKind.Point SolutionKind.Point = true
+same_kind SolutionKind.Range SolutionKind.Range = true
+same_kind _ _ = false
+
+-- ---- Where an end lies
+
+-- One parameter of a point: near enough goes on, with `Within`. After a near one, a far one has no consistent answer.
+-- If the first parameter is far, it decides. So a NaN in the first parameter gives `AboveEnd`.
+abbrev pub near : Float → Float → Bool
+near s o = lt (abs (s ⊖ o)) (eff_zero ⊛ (one ⊕ abs s))
+
+abbrev pub is_within : EndClass → Bool
+is_within EndClass.Within = true
+is_within _ = false
+
+abbrev pub on_point : (below : Bool) → ℕ → List Float → List Float → EndClass → EndClass
+on_point below (suc n) (s ∷ ss) (o ∷ os) ret =
+    cond (near s o) (on_point below n ss os EndClass.Within)
+        (cond (is_within ret) EndClass.Inconsistent (cond below EndClass.BelowStart EndClass.AboveEnd))
+on_point _ _ _ _ ret = ret
+
+-- Before a far parameter, the answer is one of these two.
+abbrev pub is_early : EndClass → Bool
+is_early EndClass.Inconsistent = true
+is_early EndClass.Within = true
+is_early _ = false
+
+-- One parameter of a range. `None` is no consistent answer.
+-- At the start: after `Within` the answer stays, and after another place there is no answer.
+abbrev pub meets_start : (apart : Bool) → EndClass → Option EndClass
+meets_start _ EndClass.BelowStart = None
+meets_start _ EndClass.AboveEnd = None
+meets_start _ EndClass.AtEnd = None
+meets_start _ EndClass.Within = Some EndClass.Within
+meets_start apart EndClass.AtStart = cond apart None (Some EndClass.AtStart)
+meets_start apart EndClass.Inconsistent = cond apart None (Some EndClass.AtStart)
+
+abbrev pub meets_end : (apart : Bool) → EndClass → Option EndClass
+meets_end _ EndClass.BelowStart = None
+meets_end _ EndClass.AboveEnd = None
+meets_end _ EndClass.AtStart = None
+meets_end _ EndClass.Within = Some EndClass.Within
+meets_end apart EndClass.AtEnd = cond apart None (Some EndClass.AtEnd)
+meets_end apart EndClass.Inconsistent = cond apart None (Some EndClass.AtEnd)
+
+-- Not at an end: the answer must be the one of the parameters before it.
+abbrev pub lies : Float → Float → Float → Option EndClass
+lies s t o =
+    cond (sequential s o t) (Some EndClass.Within)
+        (cond (sequential o s t) (Some EndClass.BelowStart)
+            (cond (sequential s t o) (Some EndClass.AboveEnd) None))
+
+abbrev pub agrees : EndClass → EndClass → Option EndClass
+agrees EndClass.Inconsistent c = Some c
+agrees EndClass.BelowStart EndClass.BelowStart = Some EndClass.BelowStart
+agrees EndClass.AtStart EndClass.AtStart = Some EndClass.AtStart
+agrees EndClass.Within EndClass.Within = Some EndClass.Within
+agrees EndClass.AtEnd EndClass.AtEnd = Some EndClass.AtEnd
+agrees EndClass.AboveEnd EndClass.AboveEnd = Some EndClass.AboveEnd
+agrees _ _ = None
+
+abbrev pub agrees_with : EndClass → Option EndClass → Option EndClass
+agrees_with ret (Some c) = agrees ret c
+agrees_with _ None = None
+
+abbrev pub on_side : (from_start from_end : Bool) → Float → Float → Float → EndClass → Option EndClass
+on_side from_start from_end s t o ret =
+    let z = abs (one ⊕ abs o) ⊛ eff_zero in
+    cond (lt (abs (s ⊖ o)) z && lt (abs (t ⊖ o)) z) (Some ret)
+        (cond (lt (abs (s ⊖ o)) z) (meets_start from_start ret)
+            (cond (lt (abs (t ⊖ o)) z) (meets_end from_end ret) (agrees_with ret (lies s t o))))
+
+abbrev pub on_range : (from_start from_end : Bool) → ℕ → List Float → List Float → List Float → EndClass → EndClass
+on_range a b (suc n) (s ∷ ss) (t ∷ ts) (o ∷ os) ret =
+    elim (on_side a b s t o ret) [ Some next ↦ on_range a b n ss ts os next | None ↦ EndClass.Inconsistent ]
+on_range _ _ _ _ _ _ ret = ret
+
+-- The end that `classify_end` reads: a point has only its start.
+abbrev pub facing : SolutionKind → SolutionEnd → SolutionEnd → End-Type → SolutionEnd
+facing SolutionKind.Point start _ _ = start
+facing _ start _ End-Type.Start = start
+facing _ _ end End-Type.End = end
+
+abbrev pub apart : Float → Float → Bool
+apart a b = lt eff_zero_sqrt (abs (a ⊖ b))
+
+abbrev pub same_option : {O : Type 0} → (O → O → Bool) → Option O → Option O → Bool
+same_option eq (Some a) (Some b) = eq a b
+same_option _ None None = true
+same_option _ _ _ = false
+
+-- The two lists agree as far as both go.
+abbrev pub all_same : {O : Type 0} → (O → O → Bool) → List (Option O) → List (Option O) → Bool
+all_same eq (a ∷ xs) (b ∷ ys) = same_option eq a b && all_same eq xs ys
+all_same _ _ _ = true
+
+-- 1e-4 of an interval.
+abbrev pub part_of : Extent1d → Float
+part_of v = lit 4547007122018943789 ⊛ width v
+
+abbrev pub hundred : Float
+hundred = lit 4636737291354636288
+
+-- The order by the parameters: the first one that differs by more than about 1e-6 decides.
+abbrev pub later : ℕ → List Float → List Float → Bool
+later (suc n) (o ∷ os) (w ∷ ws) =
+    let scale = (one ⊕ o) ⊛ eff_zero_sqrt in
+    cond (lt (w ⊕ scale) o) true (cond (lt o (w ⊖ scale)) false (later n os ws))
+later _ _ _ = false
+
+mod _ {O : Type 0} where
+  -- Whether `old` stands after `new` in the order of the key.
+  abbrev pub after : SortKey → Solution O ℕ → Solution O ℕ → Bool
+  after SortKey.BySolutionValue old new = lt new.start.value old.start.value
+  after SortKey.ByFirstParameter old new = lt (param new.start 0) (param old.start 0)
+  after SortKey.ByFirstTwoParameters old new =
+      let o = param old.start 0 in
+      let n = param new.start 0 in
+      let scale = (one ⊕ o) ⊛ eff_zero_sqrt in
+      lt (n ⊕ scale) o || (lt (abs (o ⊖ n)) scale && lt (param new.start 1) (param old.start 1))
+  after SortKey.ByValueWithParameter old new =
+      let o = old.start.value in
+      let n = new.start.value in
+      cond (lt ((one ⊕ o) ⊛ eff_zero_sqrt) (abs (o ⊖ n))) (lt n o)
+          (later old.variables old.start.params new.start.params)
+  after SortKey.ByAllParameters old new = later old.variables old.start.params new.start.params
+
+  -- Two equal solutions become the one with the smaller size of the value. The contacts join, and the id goes away.
+  abbrev pub joined : Solution O ℕ → Solution O ℕ → Solution O ℕ
+  joined old new =
+      record (cond (lt (abs new.start.value) (abs old.start.value)) new old) {
+        contact = merged old.contact new.contact;
+        shared_contact = None;
+      }
+
+  abbrev pub blank : SolutionKind → ℕ → SolutionEnd → SolutionEnd → Solution O ℕ
+  blank kind variables start end =
+      record {
+        kind = kind;
+        variables = variables;
+        start = start;
+        end = end;
+        object_count = 0;
+        objects = replicate 5 None;
+        nodes = replicate 5 None;
+        contact = Contact.Unclassified;
+        unique = None;
+        shared_contact = None;
+      }
+
+  abbrev pub of_nodes : List NodeId → Solution O ℕ
+  of_nodes ids = record (blank SolutionKind.Nodes 0 no_end no_end) { nodes = slots (all_some ids) }
+
+  -- The objects that the solver gave. No constructor makes a count above 5.
+  abbrev pub named : Solution O ℕ → List (Option O)
+  named s = cond (leb s.object_count 5) (take s.object_count s.objects) []
+
+  mod _ (eq : O → O → Bool) where
+    abbrev pub comparable : Solution O ℕ → Solution O ℕ → Bool
+    comparable a b =
+        eqb a.variables b.variables && eqb a.object_count b.object_count && all_same eq (named a) (named b)
+
+    abbrev pub classified_end : Solution O ℕ → SolutionEnd → EndClass
+    classified_end a e =
+        cond (is_point a.kind)
+            (cond (apart a.start.value e.value) EndClass.Inconsistent
+                (on_point (lt (param e 0) (param a.start 0)) a.variables a.start.params e.params EndClass.Inconsistent))
+            (on_range (apart a.start.value e.value) (apart a.end.value e.value) a.variables a.start.params a.end.params
+                e.params EndClass.Inconsistent)
+
+    -- Where an end of `b` lies against `a`.
+    abbrev pub classified : Solution O ℕ → Solution O ℕ → End-Type → EndClass
+    classified a b which =
+        cond (comparable a b) (classified_end a (facing b.kind b.start b.end which)) EndClass.Inconsistent
+
+  -- The tolerance of an object, or 0 if there is none.
+  abbrev pub zone_of : (O → Float) → Option (Option O) → Float
+  zone_of zone (Some (Some o)) = zone o
+  zone_of _ _ = nought
+
+  abbrev pub tolerance_of : (O → Float) → Solution O ℕ → ℕ → Float
+  tolerance_of zone s i = zone_of zone (get_elem? (named s) i)
+
+  -- ---- The object of a parameter
+
+  mod _ (counts : O → Option ℕ) where
+    -- The first object that has more parameters than the index that is left, and that index.
+    -- A missing object, or one with no known count, ends the search.
+    abbrev pub holder : ℕ → ℕ → List (Option O) → Option (ℕ × ℕ)
+    holder _ _ [] = None
+    holder _ _ (None ∷ _) = None
+    holder i index (Some o ∷ rest) =
+        elim (counts o) [
+          | Some k ↦ cond (ltb index k) (Some (i, index)) (holder (suc i) (index - k) rest)
+          | None ↦ None
+        ]
+
+    abbrev pub object_for : Solution O ℕ → ℕ → Option (ℕ × ℕ)
+    object_for s index = cond (ltb index s.variables) (holder 0 index (named s)) None
+
+    mod _ (intervals : O → ℕ → Option Extent1d) where
+      abbrev pub interval_at : Option (Option O) → ℕ → Option Extent1d
+      interval_at (Some (Some o)) axis = intervals o axis
+      interval_at _ _ = None
+
+      abbrev pub interval_for : Solution O ℕ → ℕ → Option Extent1d
+      interval_for s index =
+          elim (object_for s index) [ Some (i, axis) ↦ interval_at (get_elem? (named s) i) axis | None ↦ None ]
+
+      -- 1e-4 of the interval of a parameter, or 0 if there is none.
+      abbrev pub slack : Solution O ℕ → ℕ → Float
+      slack s i = elim (interval_for s i) [ Some v ↦ part_of v | None ↦ nought ]
+
+      -- How far two values of parameter `i` can be apart: `factor` times 1e-12 with the size of the first value,
+      -- or the slack of one of the two solutions.
+      abbrev pub allowed : Solution O ℕ → Solution O ℕ → Float → ℕ → Float
+      allowed a b factor i =
+          greatest_of ((abs (one ⊕ abs (param a.start i)) ⊛ factor) ⊛ eff_zero) (slack a i) (slack b i)
+
+      abbrev pub agree_at : Solution O ℕ → Solution O ℕ → Float → ℕ → Bool
+      agree_at a b factor i =
+          not (lt (allowed a b factor i) (abs (param a.start i ⊖ param b.start i))
+              || (is_range a.kind && lt (allowed a b factor i) (abs (param a.end i ⊖ param b.end i))))
+
+      -- The parameters agree at `n` indices from `i`.
+      abbrev pub agree : Solution O ℕ → Solution O ℕ → Float → ℕ → ℕ → Bool
+      agree _ _ _ zero _ = true
+      agree a b factor (suc n) i = agree_at a b factor i && agree a b factor n (suc i)
+
+  -- ---- Equal solutions, and the sorted list
+
+  mod _ (eq : O → O → Bool) (counts : O → Option ℕ) (intervals : O → ℕ → Option Extent1d) where
+    abbrev pub equal : Solution O ℕ → Solution O ℕ → Bool
+    equal a b =
+        eqb a.object_count b.object_count && eqb a.variables b.variables && same_kind a.kind b.kind
+        && le (abs (a.start.value ⊖ b.start.value)) eff_zero_sqrt && all_same eq (named a) (named b)
+        && agree counts intervals a b one a.variables 0
+
+    abbrev pub paired : Solution O ℕ → Solution O ℕ → Bool → Pairing
+    paired a b larger =
+        cond (eqb a.object_count b.object_count && eqb a.variables b.variables && same_kind a.kind b.kind
+              && not (apart a.start.value b.start.value))
+            (cond (all_same eq (named a) (named b))
+                (cond (agree counts intervals a b hundred a.variables 0)
+                    (Pairing.Identical
+                        (cond (cond larger (lt b.start.value a.start.value) (lt a.start.value b.start.value)) Prefer.First
+                            Prefer.Second))
+                    Pairing.DifferentParameters)
+                Pairing.DifferentObjects)
+            Pairing.DifferentCounts
+
+    -- The new solution goes before the first one that is after it. If an equal one comes first, the two become one.
+    abbrev pub added : SortKey → Solution O ℕ → List (Solution O ℕ) → List (Solution O ℕ)
+    added key new [] = new ∷ []
+    added key new (old ∷ rest) =
+        cond (equal old new) (joined old new ∷ rest)
+            (cond (after key old new) (new ∷ old ∷ rest) (old ∷ added key new rest))
+
+    -- The index of the new solution, or `None` when it became one with an equal one.
+    abbrev pub place : SortKey → Solution O ℕ → ℕ → List (Solution O ℕ) → Option ℕ
+    place _ _ i [] = Some i
+    place key new i (old ∷ rest) =
+        cond (equal old new) None (cond (after key old new) (Some i) (place key new (suc i) rest))
