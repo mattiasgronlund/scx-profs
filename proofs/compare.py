@@ -434,7 +434,10 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
         if generic and (kind == "trait" or kind == "impl" and not own):  # rules 27 and 28
             if not braces:
                 raise Differs(f"a trait or an `impl` has no block: {show(ts[start:i])}")
-            top = without_level(ts[start:head]) if rattle else ts[start:head]
+            top = ts[start:head]
+            if rattle:
+                top = without_level(top)
+                top = scan(top, with_arrow) if name_of_closure(top) else top
             if kind == "impl":
                 kind, name = "impl for", of_trait(top)
             inner = items_from(ts, head + 1, i - 1, rattle, f"{owner}{name}::", generic)
@@ -486,6 +489,18 @@ def inherent(head):
     return head[i] if j == len(head) or head[j] == word("where") else None
 
 
+def with_arrow(ts, i):  # rule 95
+    """`Fn<(A, B), Output = R>` is `Fn(A, B) -> R`, also for `FnMut` and `FnOnce`. A bound `Unconditional` after it is the one of rule 26."""
+    if ts[i] not in map(word, ("Fn", "FnMut", "FnOnce")) or not starts(ts, i + 1, "<("):
+        return None
+    j, k = angles(ts, i + 1), end(ts, i + 2)
+    if not starts(ts, k, ", Output ="):
+        return None
+    given = ts[i + 3 : k - 2] if ts[k - 2] == P[","] else ts[i + 3 : k - 1]
+    k_ = j + 2 if starts(ts, j, "+ Unconditional") else j
+    return [ts[i], P["("], *given, P[")"], P["->"], *ts[k + 3 : j - 1]], k_
+
+
 def without_level(head):  # rule 92
     """The head of a trait or of an `impl T for S` without the level `l` of the logic: `T<level l> .. where l >= 1, logic l`."""
     i = 1 + (head[0] == word("trait"))
@@ -510,6 +525,11 @@ def without_level(head):  # rule 92
             raise Differs(f"the level of a trait or an `impl` is not understood: {show(head)}")
         out = [*out[: n - 1], *out[n + 2 :]] if out[n + 1] == ("p", ">") else [*out[:n], *out[n + 2 :]]
     return out
+
+
+def name_of_closure(head):
+    """Whether a head is not an `impl` of `FnMut` itself, whose text is fixed."""
+    return head[0] == word("impl") and not any(starts(head, i, f"{f}<") and ts_at(head, i - 1) == ("p", ">") for i in range(len(head)) for f in ("Fn", "FnMut", "FnOnce"))
 
 
 def of_trait(head):
@@ -572,6 +592,14 @@ def provided(unit, file, kind, name):  # rule 75
     return out
 
 
+def for_tests(unit, item):  # rule 96
+    """Whether only a test or the feature `trace` has a Rust function, and no function of the unit names it."""
+    if item.odd != [show(toks('cfg(any(test, feature = "trace"))'))] or item.kind != "fn":
+        return False
+    name = word(item.name.split("::")[-1])
+    return sum(x.ts.count(name) for f in unit.rust for x in items(unit.text[f], False, True) if x.kind == "fn") == 1
+
+
 def one(unit, file, kind, name):
     """The only item `name` of a file."""
     rattle = file in unit.rattle or file in unit.others
@@ -582,7 +610,7 @@ def one(unit, file, kind, name):
         found = provided(unit, file, kind, name)
     if len(found) != 1:
         raise Differs(f"{len(found)} items `{kind} {name}`, and there must be one")
-    if found[0].odd:
+    if found[0].odd and (rattle or not unit.generic or not for_tests(unit, found[0])):
         raise Differs(f"`{name}` has an attribute that no rule covers: {'; '.join(found[0].odd)}")
     return found[0]
 
@@ -1829,10 +1857,11 @@ def has_operand(ts, i):
 
 
 def closure(ts, i):
-    """The place after `let f = |..|`, or None."""
-    if ts[i] != word("let") or ts_at(ts, i + 2) != P["="] or ts_at(ts, i + 3) != BAR or BAR not in ts[i + 4 :]:
+    """The place after `let f = |..|` or `let mut f = |..|`, or None."""
+    n = i + (ts_at(ts, i + 1) == word("mut"))
+    if ts[i] != word("let") or ts_at(ts, n + 2) != P["="] or ts_at(ts, n + 3) != BAR or BAR not in ts[n + 4 :]:
         return None
-    return ts.index(BAR, i + 4) + 1
+    return ts.index(BAR, n + 4) + 1
 
 
 def in_braces(ts, i):  # rule 35
@@ -2497,12 +2526,74 @@ def of_fmath(unit, file, paths, ts, i):  # rule 86
     return [word(paths.pop().split("::")[0]), P["::"], f], i + 1
 
 
+CALL_FAILED = toks(
+    "fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>"
+    " { if e.passes_through() { SolveError::Eval(e) } else { SolveError::CallFailed { operation, cause: e } } }"
+)
+
+
+def failed_call(ts, i):  # rule 93
+    """`|e| call_failed(OP, e)` is `SolveError::call(OP)`, and `call_failed(OP, x)` is `SolveError::call(OP)(x)`."""
+    at = i + 3 if starts(ts, i, "|e|") else i
+    if not starts(ts, at, "call_failed(") or ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
+        return None
+    j = end(ts, at + 1)
+    parts = [x for x in split(ts[at + 2 : j - 1], P[","]) if x]
+    if len(parts) != 2 or len(parts[0]) != 1 or parts[0][0][0] not in ("id", "local"):
+        return None
+    made = [*toks("SolveError::call("), *parts[0], P[")"]]
+    if at == i:
+        return ([*made, P["("], *parts[1], P[")"]], j) if ts_at(ts, i - 1) != ("p", "|") else None
+    return (made, j) if parts[1] == [word("e")] and parts[0] != [word("e")] and ts_at(ts, i - 1) == P["("] and ts_at(ts, j) == P[")"] else None
+
+
+# The types of rule 94, with what the value `S { f }` does.
+LENT = {
+    "&mut *f": "impl<'f, E, F> FnMut<(Real,)> for {S}<'f, F> where F: FnMut<(Real,), Output = Result<(Real, Real), E>> + Unconditional,"
+    " {{ type Output = Result<(Real, Real), E>; fn call_mut(&mut self, t: (Real,)) -> Result<(Real, Real), E> {{ (self.f)(t.0) }} }}",
+    "|t| f(t).map(|(v, _)| { v })": "impl<'f, E, F> FnMut<(Real,)> for {S}<'f, F>"
+    " where F: FnMut<(Real,), Output = Result<(Real, Real), E>> + Unconditional,"
+    " {{ type Output = Result<Real, E>; fn call_mut(&mut self, t: (Real,)) -> Result<Real, E> {{ (self.f)(t.0).map(|(v, _)| {{ v }}) }} }}",
+}
+
+
+def lent(unit, file, ts, i):  # rule 94
+    """`S { f }` of a type of `rattle_only` is the closure that `S` stands for."""
+    name = ts[i][1]
+    given = next((x for x in ("{ f }", "{ f: &mut *f }") if starts(ts, i + 1, x)), None)
+    if (file, name) not in unit.rattle_only or not given or ts_at(ts, i - 1) != P["("] or ts_at(ts, i + 1 + len(toks(given))) != P[","]:
+        return None
+    texts = [toks(unit.rattle_only.get((file, n), "")) for n in (name, f"<{name}<'f, F> as FnMut<(f64,)>>")]
+    for made, text in LENT.items():
+        if texts == [toks(f"struct {name}<'f, F> {{ f: &'f mut F }}"), [word("f64") if t == word("Real") else t for t in toks(text.format(S=name))]]:
+            return toks(made), i + 1 + len(toks(given))
+    return None
+
+
 def renamed(want, text, k):
     """Whether the texts are the same, but for the names of the two parts of a pair."""
     names = {}
     if starts(text, k + 7, "let (") and starts(want, k + 7, "let ("):
         names = {want[k + 9]: text[k + 9], want[k + 11]: text[k + 11]}
     return [names.get(t, t) if n > k else t for n, t in enumerate(want)] == text and len(set(names.values())) == len(names)
+
+
+def turbofish(unit, file, rust_file, ts, i):  # rule 97
+    """`f::<f64>(.., 0.0, ..)` is `f(.., 0.0, ..)`, where the argument with the type parameter `T` of `f` is a literal, and Rust has no `f32`."""
+    if ts[i][0] != "id" or ts_at(ts, i + 1) != P["::"] or not (starts(ts, i + 2, "<f64>(") or starts(ts, i + 2, "<Real>(")):
+        return None
+    if ts_at(ts, i - 1) in (P["."], P["::"]) or re.search(r"\bf32\b", unit.text[rust_file]):
+        return None
+    every = [x for f in unit.others for x in items(unit.text[f], True, True) if (x.kind, x.name) == ("fn", ts[i][1])]
+    full = {f"{module(unit.others[f])}::{ts[i][1]}" for f in unit.others}
+    if len(every) != 1 or found_in(unit, file).get(ts[i][1]) not in full:
+        return None
+    f = Generic(every[0], True)
+    if len(f.types) != 1:
+        return None
+    args = [x for x in split(ts[i + 6 : end(ts, i + 5) - 1], P[","]) if x]
+    fine = len(args) == len(f.params) and any(t == f.types[0][:1] and len(x) == 1 and x[0][0] == "f" for (_, t), x in zip(f.params, args))
+    return ([ts[i]], i + 5) if fine else None
 
 
 def one_size(ts, i):  # rule 62
@@ -2811,14 +2902,14 @@ def empty(unit, file, ts, i):  # rule 39
 
 def without_types(unit, file, a, b):  # rule 35
     """Takes out the types of the parameters of each closure of the Rattle function `b` that has none in the Rust function `a`."""
-    mine, theirs = ([(i + 3, closure(f.body, i) - 1) for i in range(len(f.body)) if closure(f.body, i)] for f in (a, b))
+    mine, theirs = ([(f.body.index(BAR, i), closure(f.body, i) - 1) for i in range(len(f.body)) if closure(f.body, i)] for f in (a, b))
     if len(mine) != len(theirs):
         return  # The bodies are not the same.
     for (i, j), (k, l) in reversed([*zip(mine, theirs)]):
         x, y = split(a.body[i + 1 : j], P[","]), type_split(b.body[k + 1 : l], P[","])
         if any(len(n) != 1 or n[0][0] != "id" for n in x) or all(len(n) == 1 for n in y):
             continue
-        head = b.body[k - 2 : l + 1]
+        head = b.body[k - 2 - (b.body[k - 3] == word("mut")) : l + 1]
         if y != [[*n, *toks(": Real")] for n in x] or not any(h[: len(head)] == head for h in b.heads):
             raise Differs(f"`{show(head)}` has a type that Rust does not have, and that no rule covers")
         body = a.body[j + 1 : find(a.body, (P[";"],), j + 1)]
@@ -2945,6 +3036,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     if a.body and b.body:
         paths = {t for n, t in enumerate(a.body) if a.body[n - 2 : n] == toks("fmath::")}
         b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
+        if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
+            b.body = scan(b.body, failed_call)
+        b.body = scan(scan(b.body, functools.partial(lent, unit, file)), functools.partial(turbofish, unit, file, rust_file))
         a.body = scan(a.body, functools.partial(empty, unit, rust_file))
         without_types(unit, rust_file, a, b)
 
@@ -3016,8 +3110,8 @@ def numbers_only(f):
     """The full names of the traits of rule 29 that only types of numbers have, or that have no function `f`."""
     out = set()
     for u in ALL:
-        for r, n in u.rattle_only:
-            if n[0] == "<" or any(m.endswith(f" as {n}>") for _, m in u.impls):
+        for (r, n), text in u.rattle_only.items():
+            if n[0] == "<" or only_kind(n, text) == "struct" or any(m.endswith(f" as {n}>") for _, m in u.impls):
                 continue
             of = {m[1:].split(" as ")[0] for x, m in u.rattle_only if x == r and m.endswith(f" as {n}>")}
             if of <= {"f64", *WHOLE} or word(f) not in toks(u.rattle_only[r, n]):
@@ -3383,15 +3477,23 @@ def covers(unit, file, name, covered):
         raise Differs(f"the trait has {', '.join(found)}, and `units.py` says {', '.join(covered)}")
 
 
+def only_kind(name, text):
+    """The kind of an item of `rattle_only`."""
+    return "impl for" if name[0] == "<" else text.split()[0]
+
+
 def only_rattle(unit, file, name, text, used):  # rule 29
     """A trait or an `impl` that only Rattle has: its text is fixed."""
-    kind = "impl for" if name[0] == "<" else "trait"
+    kind = only_kind(name, text)
     head = one(unit, file, kind, name)
     if head.odd:
         raise Differs(f"`{name}` has an attribute that no rule covers")
+    if kind == "struct":
+        equal("the text must be the one in `units.py`", [t for n, t in enumerate(head.ts) if t != P[","] or ts_at(head.ts, n + 1) != P["}"]], toks(text))
+        return
     ts = [*head.ts, P["{"]]
     for x in members(unit, file, name):
-        if x.odd or x.kind == "fn" and not x.total:
+        if x.odd or x.kind == "fn" and x.total == ((file, x.name) in unit.partial):
             raise Differs(f"`{x.name}` is not `#[total]`, or has an attribute that no rule covers")
         ts += Generic(x, True).plain() if x.kind in ("fn", "signature") else x.ts
     ts = [word("f64") if t == word("Real") else t for t in [*ts, P["}"]]]  # The rest of rule 1 is not for this text.
@@ -3503,7 +3605,7 @@ def whole_generic(unit, file, used):
         | {f"{n}::{m}" for (f, n), (_, covered) in unit.defaults.items() if f == file for m in covered},
         "signature": {f"{n}::{m}" for (f, n), (_, covered, _) in unit.traits.items() if f == file for m in covered},
         "const": {n for f, n in (*used, *unit.consts) if f == file},
-        "struct": {n for f, n in (*unit.structs, *unit.defaults) if f == file},
+        "struct": {n for f, n in (*unit.structs, *unit.defaults, *unit.rattle_only) if f == file},
         "enum": {n for f, n in unit.enums if f == file},
         "trait": {n for f, n in (*unit.traits, *unit.rattle_only) if f == file},
         "impl for": {n for f, n in (*unit.impls, *only_there) if f == file},
@@ -3796,8 +3898,8 @@ def changes(unit, used):
         places += [(x, m.kind, m.name) for x in (f, file) for m in members(unit, file, n) if m.kind in ("type", "const")]
     for (file, n), (f, covered) in unit.defaults.items():
         places += [(x, kind, name) for x in (f, file) for kind, name in (("struct", n), *(("fn", f"{n}::{m}") for m in covered))]
-    for file, n in unit.rattle_only:
-        places.append((file, "impl for" if n[0] == "<" else "trait", n))
+    for (file, n), text in unit.rattle_only.items():
+        places.append((file, only_kind(n, text), n))
         places += [(file, m.kind, m.name) for m in members(unit, file, n)]
     for file, n in unit.defaulted:
         name = f"<{n} as Default>"

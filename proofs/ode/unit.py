@@ -70,6 +70,8 @@ UNIT = Unit(
     fixed={
         ("lib", "powf"): "fn powf(x: Real, y: Real) -> Real"
         " { Real::new(fmath_power::powf(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits()))) }",
+        ("lib", "call_failed"): "fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>"
+        " { if e.passes_through() { SolveError::Eval(e) } else { SolveError::CallFailed { operation, cause: e } } }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'

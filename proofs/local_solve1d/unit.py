@@ -7,7 +7,7 @@ SUBJECT = (
     " IterQueue1d::is_oscillating Walls::of Walls::interval Walls::bound Solve1dState::at LocalSolve1d::new"
     " LocalSolve1d::with_convergence LocalSolve1d::solve_by_brent LocalSolve1d::solve_by_bisection LocalSolve1d::solve"
     " LocalSolve1d::solve_traced LocalSolve1d::run Run::solve_oscillating Run::solve Run::reason_for"
-).split()
+).split() + ["<Residual as Converged1d>::converged", "<F as Converged1d>::converged", "<LocalSolve1d as Default>::default"]
 
 UNIT = Unit(
     name="local_solve1d",
@@ -18,7 +18,13 @@ UNIT = Unit(
         "math": "crates/scx-num/src/math.rs",
     },
     rattle={"lib": "proofs/local_solve1d/src/lib.rt"},
+    others={"limits": "proofs/errors/src/limits.rt", "ranges": "proofs/ranges/src/lib.rt"},
     functions={("lib", n): "local" for n in SUBJECT},
+    partial=tuple(("lib", f"<{n}<'f, F> as FnMut<(f64,)>>::call_mut") for n in ("Lent", "Values")),
+    taken={("lib", "EFF_ZERO"): "ranges", ("lib", "EFF_ZERO_SQ"): "ranges"},
+    consts={("lib", "QUEUE_SLOTS"): "local"},
+    closures={("lib", "LocalSolve1d::solve_by_brent"): ("mut eval = |t: Real| -> Result<(Real, Real), SolveError<E>>", "sample = |t: Real, fx: Real| -> Sample",)},
+    left_out={"nd": ("<F as ConvergedNd<N>>", "<LocalSolveNd<N> as Default>", "<Residual as ConvergedNd<N>>", "ConvergedNd", "struct LocalSolveNd")},
     imports={
         "local": {
             **{n: "crate::error" for n in ("EvalError", "SolveError", "SolveFailure", "ignored")},
@@ -45,7 +51,9 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::marker::Unconditional; use core::num::{MaybeNan, NonZeroUsize};'
         " use errors::limits::try_filled; use errors::solve::{EvalError, SolveError, SolveFailure, ignored};"
         " use errors::{Limit, NumError}; use ranges::{Clamp, EFF_ZERO, EFF_ZERO_SQ, Extent1d, ParamDomain, in_tol};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
+        " impl SolverAlgorithm {} impl IterQueue1d {} impl Walls {} impl Solve1dState {} impl LocalSolve1d {}"
+        " impl<C: Drop> LocalSolve1d<C> {} impl<C: Converged1d + Drop> LocalSolve1d<C> {} impl<C: Converged1d + Drop> Run<'_, C> {}",
     },
     structs={
         **{
@@ -68,15 +76,15 @@ UNIT = Unit(
     # The caller's function that a solver lends to a search: the contracts of `&mut F` and of a closure do not say
     # what the caller's function is after the call.
     rattle_only={
-        ("lib", "Lent"): "struct Lent<'f, F> { f: &'f mut F, }",
+        ("lib", "Lent"): "struct Lent<'f, F> { f: &'f mut F }",
         ("lib", "<Lent<'f, F> as Drop>"): "impl<'f, F> Drop for Lent<'f, F> { fn drop(&mut self); }",
-        ("lib", "<Lent<'f, F> as FnMut<(Real,)>>"): "impl<'f, E, F> FnMut<(Real,)> for Lent<'f, F>"
-        " where F: FnMut<(Real,), Output = Result<(Real, Real), E>>, { type Output = Result<(Real, Real), E>;"
-        " fn call_mut(&mut self, t: (Real,)) -> Result<(Real, Real), E> { (self.f)(t.0) } }",
-        ("lib", "Values"): "struct Values<'f, F> { f: &'f mut F, }",
+        ("lib", "<Lent<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Lent<'f, F>"
+        " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<(f64, f64), E>;"
+        " fn call_mut(&mut self, t: (f64,)) -> Result<(f64, f64), E> { (self.f)(t.0) } }",
+        ("lib", "Values"): "struct Values<'f, F> { f: &'f mut F }",
         ("lib", "<Values<'f, F> as Drop>"): "impl<'f, F> Drop for Values<'f, F> { fn drop(&mut self); }",
-        ("lib", "<Values<'f, F> as FnMut<(Real,)>>"): "impl<'f, E, F> FnMut<(Real,)> for Values<'f, F>"
-        " where F: FnMut<(Real,), Output = Result<(Real, Real), E>>, { type Output = Result<Real, E>;"
-        " fn call_mut(&mut self, t: (Real,)) -> Result<Real, E> { (self.f)(t.0).map(|(v, _)| v) } }",
+        ("lib", "<Values<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Values<'f, F>"
+        " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<f64, E>;"
+        " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
 )
