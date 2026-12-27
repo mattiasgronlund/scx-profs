@@ -1,14 +1,20 @@
--- Which chain `Chain::new` does not make, and which error it gives then.
+-- When there is an error, and which error it is.
+from RattleGenerated.Prelude use Err, Ok
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, suc
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
 from native.List use length
 from Rattle.affine.specs use FiniteA, first, is_rigid, second, third
 from Rattle.affine.types use Affine
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from Rattle.placement_chain.specs.Contracts use AllFinite, IsBox, checked_gap
 from Rattle.placement_chain.specs.Frames use IsSound
-from Rattle.placement_chain.types use ChainError, Link
+from Rattle.placement_chain.types use Chain, ChainError, Link, Measure
 from Rattle.vectors.specs use FiniteV, cross, dot, has_unit
-from Rattle.vectors.types use Vec3
-from RattleFloats.Ieee use Float, eq, le
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, eq, le, lt
+from RattleFloats.Value use IsFinite
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
@@ -58,3 +64,68 @@ NotMade links inputs e =
     ((256 < length links) × (e ≡ ChainError.TooManyLinks (length links)))
     ⊎ ((length links ≤ 256) × (64 < inputs) × (e ≡ ChainError.TooManyInputs inputs))
     ⊎ ((length links ≤ 256) × (inputs ≤ 64) × SomeFails inputs 0 links e)
+
+-- ---- The values, the ranges and the measure
+
+-- The count of the values is wrong, or `i` is the first value that is not finite.
+abbrev pub NotPoints : ℕ → List Float → ChainError → Type 0
+NotPoints inputs values e =
+    ((¬ length values ≡ inputs) × (e ≡ ChainError.InputCount inputs (length values)))
+    ⊎ ((length values ≡ inputs) × (i : ℕ) × (v : Float) × HasAt values i v × (¬ IsFinite v)
+      × ((j : ℕ) (w : Float) → j < i → HasAt values j w → IsFinite w) × (e ≡ ChainError.InputNotFinite i))
+
+abbrev pub RangeFails : (at : ℕ) → Ivl → ChainError → Type 0
+RangeFails at r e =
+    ((¬ (IsFinite r.lo × IsFinite r.hi)) × (e ≡ ChainError.InputNotFinite at))
+    ⊎ (IsFinite r.lo × IsFinite r.hi × (lt r.hi r.lo ≡ true) × (e ≡ ChainError.RangeReversed at))
+
+-- The error is the one of the first range that fails. `at` is the number of the first range of the list.
+abbrev pub SomeRangeFails : (at : ℕ) → List Ivl → ChainError → Type 0
+SomeRangeFails at [] e = ⊥
+SomeRangeFails at (r ∷ rs) e = RangeFails at r e ⊎ (Ordered r.lo r.hi × SomeRangeFails (suc at) rs e)
+
+abbrev pub NotRanges : ℕ → List Ivl → ChainError → Type 0
+NotRanges inputs box e =
+    ((¬ length box ≡ inputs) × (e ≡ ChainError.InputCount inputs (length box)))
+    ⊎ ((length box ≡ inputs) × SomeRangeFails 0 box e)
+
+abbrev pub DirectionFails : Vec3 Float → ChainError → Type 0
+DirectionFails v e = ((¬ FiniteV v) × (e ≡ ChainError.MeasureNotFinite)) ⊎ (FiniteV v × HasNoAxis v × (e ≡ ChainError.MeasureNoDirection))
+
+abbrev pub PlaceFails : Point3 Float → ChainError → Type 0
+PlaceFails p e = (¬ (IsFinite p.x × IsFinite p.y × IsFinite p.z)) × (e ≡ ChainError.MeasureNotFinite)
+
+-- A part of the measure that fails
+abbrev pub MeasureFails : Measure → ChainError → Type 0
+MeasureFails (Measure.Along v) e = DirectionFails v e
+MeasureFails Measure.Distance e = ⊥
+MeasureFails (Measure.Angle end start) e = DirectionFails start e ⊎ DirectionFails end e
+MeasureFails (Measure.AxisOffset end station start) e =
+    ((¬ IsFinite station) × (e ≡ ChainError.MeasureNotFinite))
+    ⊎ DirectionFails end.direction.field-0 e ⊎ PlaceFails start.origin e ⊎ DirectionFails start.direction.field-0 e ⊎ PlaceFails end.origin e
+
+-- ---- The four methods
+
+-- `TooLarge` has no condition here: a frame is not finite, or a turn fails.
+abbrev pub NotPlaced : Chain → List Float → ChainError → Type 0
+NotPlaced c values e = NotPoints c.inputs values e ⊎ ((length values ≡ c.inputs) × AllFinite values × (e ≡ ChainError.TooLarge))
+
+-- `TooLarge` and `NoSlope` have no condition here: they are about the interval that `Chain::read` finds.
+abbrev pub NoEffects : Chain → Measure → List Float → ChainError → Type 0
+NoEffects c m values e =
+    MeasureFails m e ⊎ NotPoints c.inputs values e
+    ⊎ ((length values ≡ c.inputs) × AllFinite values × ((e ≡ ChainError.TooLarge) ⊎ (e ≡ ChainError.NoSlope)))
+
+abbrev pub NoRange : Chain → Measure → List Ivl → (gap : Float) → ChainError → Type 0
+NoRange c m box gap e =
+    MeasureFails m e ⊎ NotRanges c.inputs box e
+    ⊎ (IsBox c.inputs box × ((checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × (e ≡ ChainError.Stopped))))
+
+abbrev pub NoVerdict : Chain → Measure → List Ivl → (limits : Ivl) → (gap : Float) → ChainError → Type 0
+NoVerdict c m box limits gap e =
+    MeasureFails m e ⊎ NotRanges c.inputs box e
+    ⊎ (IsBox c.inputs box × (((le limits.lo limits.hi ≡ false) × (e ≡ ChainError.Limits))
+      ⊎ (checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × (e ≡ ChainError.Stopped))))
+
+abbrev pub stopped : ChainError
+stopped = ChainError.Stopped

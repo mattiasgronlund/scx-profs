@@ -137,5 +137,8 @@ UNIT = Unit(
         ),
     },
     complete=("chain", "search"),
-    not_proved=("`placements`, `effects`, `range` and `verdict`: the cause of an error",),
+    not_proved=(
+        "`placements` and `effects`: for which finite values the errors `TooLarge` and `NoSlope` occur",
+        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it",
+    ),
 )
