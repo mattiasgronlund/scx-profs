@@ -23,7 +23,7 @@ UNIT = Unit(
         ("lib", "TmN::recip"): "taylor",
         **{("lib", f"TmN::{n}"): "taylor" for n in ("from_poly", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "sqrt_tm")},
         **{("lib", f"<TmN<N> as TayScalar>::{n}"): "taylor" for n in ("sqrt_s", "acos_s", "sin_cos_s")},
-        **{("lib", f"<TmN<N> as GnScalar>::{n}"): "taylor" for n in ("is_positive", "sqrt")},
+        **{("lib", f"<TmN<N> as GnScalar>::{n}"): "taylor" for n in ("of", "is_positive", "sqrt")},
         ("lib", "<TmN<N> as Add>::add"): "taylor",
         ("lib", "<TmN<N> as Sub>::sub"): "taylor",
         ("lib", "<TmN<N> as Mul>::mul"): "taylor",
@@ -57,9 +57,6 @@ UNIT = Unit(
         ("lib", "<TmN<N> as Ring>"): ("taylor", ()),
         ("lib", "<TmN<N> as TayScalar>"): ("taylor", ()),
         ("lib", "<TmN<N> as GnScalar>"): ("taylor", ()),
-    },
-    different={
-        ("lib", "<TmN<N> as GnScalar>::of"): ("taylor", "it has the body of `lift` in place of the call: the trait `Ring` promises what `lift` holds, and not which model it gives"),
     },
     complete=("taylor",),
     rattle_only={
