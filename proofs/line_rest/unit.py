@@ -34,10 +34,10 @@ UNIT = Unit(
         "`in_range`: that it is sufficient for `Vec3::angle_between` is false. It scales a vector only when its square overflows,"
         " but `angle_between` also takes the square of the product: from about 1e77 for the two lengths this square overflows."
         " The result for a point at 45 degrees is then that of a square angle",
-        "`triangle_point_distance_2d`, how far a point with the answer 0 can be from the triangle, on doubles. `specs/Rounded.antt`"
-        " proves only: the point is in the box of the corners, and no exact turn is on the wrong side by more than `slack`"
-        " (coordinates of 2^500 at most). A random test (237300 cases) measured 1.08 * (2^-53 * size + 2^-536) at most, where"
-        " `size` is the larger side of the box",
+        "`triangle_point_distance_2d`, the best limit for a point that the test for \"inside\" takes wrongly. `inside_close` in"
+        " `specs/Rounded.antt` proves 85 * 2^-53 * M + 17 * 2^-536 for the sum of the two differences to a point of the triangle"
+        " (coordinates of 2^500 at most, `M` is the larger side of the box). A random test (237300 cases) measured"
+        " 1.08 * (2^-53 * M + 2^-536) at most. An answer 0 that comes from the distances, not from the test, has no limit here",
         "`triangle_point_distance_2d`, the answer for a point in the triangle that is not `clearly_inside`: it can be more than 0."
         " A random test (71 such cases) measured 2.03 * (2^-53 * size + 2^-536) at most",
         "`triangle_point_distance_2d`, the error of an answer that is not 0: no law gives a limit. The laws of `specs/Reach.antt`"
