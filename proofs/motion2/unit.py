@@ -1,9 +1,9 @@
 """The unit of `proofs/motion2` for `compare.py`."""
 from units import Unit
 
-RIGID = ("new", "along", "then", "shifted", "inverse", "angle", "shift", "vector")
+RIGID = ("new", "along", "then", "shifted", "inverse", "angle", "shift", "vector", "point")
 SIMILARITY = (
-    "new", "scale", "angle", "mirrored", "shift", "vector", "direction_angle", "sweep", "preimage",
+    "new", "scale", "angle", "mirrored", "shift", "vector", "point", "direction_angle", "sweep", "preimage",
 )
 
 UNIT = Unit(
@@ -28,21 +28,25 @@ UNIT = Unit(
         " f64::from_bits(x.to_bits())).to_bits(),)) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ FloatTests, Point2, UnitVec2,'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ EFF_ZERO_SQ, FloatTests, Point2, UnitVec2,'
         " Vec2 }; type Real = MaybeNan<f64>; impl Rigid2 {} impl Similarity2 {}",
     },
     structs={("lib", "Rigid2"): "motion2", ("lib", "Similarity2"): "motion2"},
     consts={("lib", "Rigid2::IDENTITY"): "motion2"},
     impls={("lib", "<Similarity2 as From<Rigid2>>"): ("motion2", ())},
-    left_out={"motion2": ("fn Rigid2::onto",)},
     different={
-        ("lib", "Rigid2::point"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::to_point` of the crate, which no unit compares"),
-        ("lib", "Similarity2::point"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::to_point` of the crate, which no unit compares"),
+        ("lib", "Rigid2::onto"): (
+            "motion2",
+            "`normalized` of the trait `PlaneVec` gives a `Vec2`, thus `f.dot(t)` stands for `f.dot(*t)`: only `//vectors` can make a `UnitVec2`",
+        ),
     },
     helpers={
-        ("lib", "trait PlaneVec"): "it has the function `to_point` of `Vec2`, which `//vectors` does not have",
-        ("lib", "impl for <Vec2 as PlaneVec>"): "it has the function `to_point` of `Vec2`, which `//vectors` does not have",
+        ("lib", "trait PlaneVec"): "it has `normalized` with a `Vec2` as its result: only `//vectors` can make a `UnitVec2`",
+        ("lib", "impl for <Vec2 as PlaneVec>"): "it has `normalized` with a `Vec2` as its result: only `//vectors` can make a `UnitVec2`",
     },
     complete=("motion2",),
-    not_proved=("`Rigid2::onto`: it has no copy in Rattle (`fmath_unit` proves `fmath::unit2`, which it calls)",),
+    not_proved=(
+        "`Rigid2::onto`: that `point` puts `from` exactly on `to` is false for doubles. The contract gives the limit 2^-52 times the"
+        " sum of the sizes of the shift and of `to`, in each coordinate",
+    ),
 )
