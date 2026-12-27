@@ -1,0 +1,177 @@
+-- THE PROMISE OF `slivers`: the range `e` holds the flux of the cell over what is taken off, also where the trim has corners there.
+--
+-- The path `(U t, across)` of the cell is continuous. Between two corners it has a derivative, on each side its own. `Cornered` is the flux over a part with any number of corners at any
+-- places: the code does not know them. The premise on `Memo::coeffs` is `HoldsPath`: the first range holds the path, and the second one holds the derivative of each smooth
+-- piece of the path in the part, thus at a corner the derivative of the piece before it and that of the piece after it. specs/Curve.antt proves it for a NURBS curve.
+from Prim.Native.Nat use ℕ
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Rounded use IsNumber, Multiplies
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.interval.types use Ivl
+from Rattle.mass_cell.specs.Integrals use Iterated
+from Rattle.mass_joins.specs.Joins use Apart
+from Rattle.mass_joins.types use knots-KnotVector as KnotVector
+from Rattle.mass_slivers.specs.Spans use IsSpan
+from Rattle.mass_slivers.types use End, NurbsSurface, ParamAxis
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Value use IsFinite, val
+from reals.Analysis.Continuous use HasDeriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, rat, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.Rat use ◌≤◌ as ◌q≤◌
+from native.List use get_elem?
+from std.Bool use cond
+from std.Logic use Lift
+from std.Option use some
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub knots_along : NurbsSurface → ParamAxis → KnotVector
+knots_along n axis = elim axis [ ParamAxis.U ↦ n.u | ParamAxis.V ↦ n.v ]
+
+-- No result: no promise
+abbrev pub Nothing : Type 1
+Nothing = Unit
+
+abbrev pub at_ : Float → ℝ
+at_ f = rat (val f)
+
+-- ---- `span_range`: `y + s (z - y)` for `s` from `s0` to `s1`
+abbrev pub across : (y z s : ℝ) → ℝ
+across y z s = y + s * (z - y)
+
+-- What the code has for one `s`: at 0 and at 1 an end itself
+abbrev pub AtPlace : (va vb : Ivl) (s : Float) (r : Ivl) → Type 0
+AtPlace va vb s r = cond (eq s (lit 0)) (r ≡ va) (cond (eq s (lit 0x3ff0000000000000)) (r ≡ vb)
+    ((k : Ivl) × (d : Ivl) × (m : Ivl) × (k.lo ≡ s) × (k.hi ≡ s) × SubsQ vb va d × Multiplies k d m × AddsQ va m r))
+
+-- `Ivl::hull` loses a NaN end of its second operand. Such an end comes only from a sum that overflows, so `across_law` asks that `high` has none.
+pub record HoldsAcross (va vb : Ivl) (s0 s1 : Float) (result : Ivl) : Type 0 where
+  pub low : Ivl
+  pub high : Ivl
+  pub at_low : AtPlace va vb s0 low
+  pub at_high : AtPlace va vb s1 high
+  pub joined : Joins low high result
+
+-- ---- `net_range`
+
+-- The place `x` is on the closed span `i`.
+abbrev pub OnSpan : KnotVector → ℕ → ℝ → Type 0
+OnSpan kv i x = (a : Float) × (b : Float) × IsSpan kv i a b × In (at_ a) (at_ b) x
+
+-- The value `y` at the place (u, v) is that of the formula of a span on which the place is. On a line there are two such spans, and any of them is permitted.
+abbrev pub OnNet : (Spans : ℕ → ℕ → Ivl → Type 0) (ku kv : KnotVector) (u v y : ℝ) → Type 0
+OnNet Spans ku kv u v y = ¬ ¬ ((i : ℕ) × (j : ℕ) × OnSpan ku i u × OnSpan kv j v × ((g : Ivl) → Spans i j g → Holds g y))
+
+abbrev pub NetRange : (Spans : ℕ → ℕ → Ivl → Type 0) (ku kv : KnotVector) (u v g : Ivl) → Type 1
+NetRange Spans ku kv u v g = (x y w : ℝ) → Holds u x → Holds v y → OnNet Spans ku kv x y w → Holds g w
+
+-- ---- The flux over a part
+
+mod _ (s0 s1 : ℝ) (U y z : ℝ → ℝ) (w : ℝ → ℝ → ℝ) where
+  -- `w s t` is `(z0 - z) (x_u y_v - x_v y_u)` at the place. The integrand has the speed `U'` of the piece.
+  abbrev pub integrand : (U' : ℝ → ℝ) (s t : ℝ) → ℝ
+  integrand U' s t = w s t * (U' t * (z t - y t))
+
+  pub data Cornered (b : ℝ) : (a x : ℝ) → Type 1 where
+    smooth : {a : ℝ} (U' : ℝ → ℝ) (x : ℝ) → HasDeriv a b U U' → Iterated s0 s1 a b (integrand U') x → Cornered b a x
+    corner : {a : ℝ} (c : ℝ) (U' : ℝ → ℝ) (x x' : ℝ) → a < c → c < b → HasDeriv a c U U' → Iterated s0 s1 a c (integrand U') x → Cornered b c x' → Cornered b a (x + x')
+
+abbrev pub end_at : End → (V : ℝ → ℝ) → ℝ → ℝ
+end_at (End.Const c) V t = at_ c
+end_at End.Curve V t = V t
+
+abbrev pub end_fine : End → Type 0
+end_fine (End.Const c) = IsFinite c
+end_fine End.Curve = Unit {0}
+
+-- What the ranges of the trim over `[a, b]` hold: the place, and the derivative of each piece that is smooth and has a length.
+pub record HoldsPath (U V : ℝ → ℝ) (a b : Float) (c : List (List Ivl)) : Type 1 where
+  pub place : (u v : Ivl) → get_elem? c 0 ≡ some (u ∷ v ∷ []) → (t : ℝ) → In (at_ a) (at_ b) t → Holds u (U t) × Holds v (V t)
+  pub slope : (row : List Ivl) (du : Ivl) → get_elem? c 1 ≡ some row → get_elem? row 0 ≡ some du → (p q : ℝ) (U' : ℝ → ℝ) → at_ a ≤ p → p < q → q ≤ at_ b → HasDeriv p q U U'
+      → (t : ℝ) → In p q t → Holds du (U' t)
+
+abbrev pub PointOf : (i : Ivl) (f : Float) → Type 0
+PointOf i f = (i.lo ≡ f) × (i.hi ≡ f)
+
+-- The range of an end of the span
+abbrev pub EndRange : End → (vq r : Ivl) → Type 0
+EndRange (End.Const c) vq r = PointOf r c
+EndRange End.Curve vq r = r ≡ vq
+
+mod _ (Coeffs : Ivl → ℕ → List (List Ivl) → Type 0) (Spans : ℕ → ℕ → Ivl → Type 0) (net : NurbsSurface) (ends : End × End) (t0 t1 s0 s1 : Float) where
+  -- THE PREMISES on a cell
+  pub record Cell : Type 1 where
+    pub U : ℝ → ℝ
+    pub V : ℝ → ℝ
+    pub w : ℝ → ℝ → ℝ
+    pub ends_fine : end_fine ends.0 × end_fine ends.1
+    -- The range of `v` at the end `s1` of the cell has no NaN end: its two sums do not overflow.
+    pub numbers : (va vb high : Ivl) → AtPlace va vb s1 high → IsNumber high.lo × IsNumber high.hi
+    pub reads : (a b : Float) (c : List (List Ivl)) → Apart a b → val t0 q≤ val a → val b q≤ val t1 → Coeffs (record { lo = a; hi = b }) 1 c → HoldsPath U V a b c
+    pub on_net : (s t : ℝ) → In (at_ s0) (at_ s1) s → In (at_ t0) (at_ t1) t → OnNet Spans net.u net.v (U t) (across (end_at ends.0 V t) (end_at ends.1 V t) s) (w s t)
+
+  abbrev pub PartFlux : Cell → (a b : Float) → ℝ → Type 1
+  PartFlux c a b x = Cornered (at_ s0) (at_ s1) c.U (end_at ends.0 c.V) (end_at ends.1 c.V) c.w (at_ b) (at_ a) x
+
+  -- The rest [ta, tb] is in the cell, and `e` holds the flux of all that is not in it: `x` from t0 to ta and `y` from tb to t1. So `e` and a range of the rest hold the flux of the cell.
+  abbrev pub HoldsSlivers : Float × Float × Ivl → Type 1
+  HoldsSlivers (ta, tb, e) = Apart t0 t1 → IsFinite s0 → IsFinite s1 → val s0 q≤ val s1
+      → Apart ta tb × (val t0 q≤ val ta) × (val tb q≤ val t1)
+        × ((c : Cell) (x y : ℝ) → PartFlux c t0 ta x → PartFlux c tb t1 y → Holds e (x + y))
+
+  -- ---- What the loop of the code does with one part [a, b]
+  pub record AddsPart (s : Ivl) (part : Float × Float) (t : Ivl) : Type 1 where
+    pub c : List (List Ivl)
+    pub row : List Ivl
+    pub uq : Ivl
+    pub vq : Ivl
+    pub du : Ivl
+    pub va : Ivl
+    pub vb : Ivl
+    pub vr : Ivl
+    pub g : Ivl
+    pub b_ : Ivl
+    pub a_ : Ivl
+    pub one : Ivl
+    pub nought : Ivl
+    pub dt : Ivl
+    pub ds : Ivl
+    pub area : Ivl
+    pub long : Ivl
+    pub p1 : Ivl
+    pub p2 : Ivl
+    pub p3 : Ivl
+    pub coeffs : Coeffs (record { lo = part.0; hi = part.1 }) 1 c
+    pub first : get_elem? c 0 ≡ some (uq ∷ vq ∷ [])
+    pub second : get_elem? c 1 ≡ some row
+    pub speed : get_elem? row 0 ≡ some du
+    pub low_end : EndRange ends.0 vq va
+    pub high_end : EndRange ends.1 vq vb
+    pub across_ : HoldsAcross va vb s0 s1 vr
+    pub net_ : NetRange Spans net.u net.v uq vr g
+    pub b_is : PointOf b_ part.1
+    pub a_is : PointOf a_ part.0
+    pub one_is : PointOf one s1
+    pub nought_is : PointOf nought s0
+    pub dt_is : SubsQ b_ a_ dt
+    pub ds_is : SubsQ one nought ds
+    pub area_is : Multiplies dt ds area
+    pub long_is : SubsQ vb va long
+    pub p1_is : Multiplies area du p1
+    pub p2_is : Multiplies p1 long p2
+    pub p3_is : Multiplies p2 g p3
+    pub sum_is : AddsQ s p3 t
+
+  abbrev pub Runs : Ivl → List (Float × Float) → Ivl → Type 1
+  Runs s [] t = Lift (s ≡ t)
+  Runs s (p ∷ l) t = (k : Ivl) × AddsPart s p k × Runs k l t
+
+  -- The parts are what the rest [ta, tb] leaves of the cell.
+  pub data Left : (ta tb : Float) → List (Float × Float) → Type 0 where
+    low_part : {ta : Float} → Apart t0 ta → Left ta t1 ((t0, ta) ∷ [])
+    high_part : {tb : Float} → Apart tb t1 → Left t0 tb ((tb, t1) ∷ [])
+    both_parts : {ta tb : Float} → Apart t0 ta → Apart tb t1 → Left ta tb ((t0, ta) ∷ (tb, t1) ∷ [])
