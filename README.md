@@ -47,7 +47,7 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 SCX `main` at `b135c540ef` has the parts `slow-roots` and `slow-last` of the table below. In `fmath/`, all files here are
 the files of that commit, but for these: `accurate.rs`, `degrees.rs`, `erf.rs`, `exp.rs`, `gamma.rs`, `hyper.rs`,
 `inverse.rs`, `log.rs`, `pow.rs`, `tables.rs` and `trig.rs`. They have the proved text of changes that SCX does not have
-yet. In `accurate.rs`, only `erfc` and `ln_gamma` with their helpers differ.
+yet. In the code of `accurate.rs`, only `erfc` and `ln_gamma` with their helpers differ.
 
 ## Run the checks
 
