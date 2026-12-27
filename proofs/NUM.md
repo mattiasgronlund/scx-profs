@@ -24,10 +24,10 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | text and proofs in work |
-| `ordered_solve.rs` | 20 | 436 | ordered | text and proofs in work |
+| `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve | text and proofs in work |
 | `banded.rs` | 5 | 124 | solve | text and proofs in work |
-| `qp.rs` | 17 | 388 | - | not started |
+| `qp.rs` | 17 | 388 | qp | text and proofs in work |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
@@ -72,6 +72,9 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `Matrix::sv_decompose` gives a wrong decomposition with `Ok`. For [[0,1,0],[0,1,1],[0,0,0]] the values are 0, 1.785 and 0.560, and `U W V^T` is
   wrong by 0.207. 416 of the 729 matrices 3x3 with a zero first column and entries -1, 0, 1 are wrong. The cancellation step has no
   `rv1[i1] = c * rv1[i1]`. A finite input can also give `IndexOutside` ([[1e308],[1e308]]), a value of NaN, or a negative value (at 1e153). Only tests call it.
+- `ordered_solve`: an infinite pivot is refused in the dense form (`PatchSingular`), but the band form gives `Ok([0.0])`. An entry outside the band
+  is lost with no error: for the diagonal 4 and one entry 1 outside the band, n = 4 and n = 5 give different answers. `Band` reads the upper half only,
+  the dense form the lower half only. `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
 
 ## Functions with no proof that they end
 
@@ -92,3 +95,5 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   The rows of `matrix` (2, 3, 4, 35) go to that session, from the merge of the lane `svd`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
+- `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
+  but no invariant connects the formulas to the loops. A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
