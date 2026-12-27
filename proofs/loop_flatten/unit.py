@@ -62,6 +62,5 @@ UNIT = Unit(
         " the rounded height of the settled places. `f64::max` drops a NaN height, so a loop with only NaN heights passes",
         "`LoopPlane::of`: that the plane is near the exact plane of the ring. The promise is the formula of the code on"
         " the rounded numbers. It is false if the square of the normal overflows",
-        "`flatten_closed_loops`: that a line which `left` counts is not flat within `tol`, or did not settle",
     ),
 )

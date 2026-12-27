@@ -1,0 +1,263 @@
+-- The causes of the counts: the plane of a line, the loops of the lines, and the worst loop.
+from RattleGenerated.Prelude use ThisTarget
+mod Causes ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists, lists_keep
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.core.specs.Traits.Iterator use Reduces, Steps
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.core.specs.Traits.Iterator.Results use PicksBy, greater
+from Rattle.loop_flatten.crate.proofs.Sums use Each, numbered
+from Rattle.loop_flatten.specs use
+    Starts, fails, flat_plane, height, is_closed, is_unfit, limit, plane_of, present, residual, ring_of, settled, rounds, start_plane, tallest, too_high,
+    total_order, unfit, without, worse, worst, worst_from
+from Rattle.loop_flatten.specs.Causes use solved
+from Rattle.loop_flatten.types use Flat, LoopPlane
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, lt
+from RattleLanguage.Options use any
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Line : Type 0
+Line = MutValue (List (Point3 Float))
+
+-- ---- The lines
+
+pub ring_all : (ring : List (Point3 Float)) (last : Point3 Float) → ring_of (ring ++ [ last ]) ≡ ring
+ring_all [] _ = refl
+ring_all (_ ∷ []) _ = refl
+ring_all (p ∷ q ∷ rest) last = ap (λ it. p ∷ it) (ring_all (q ∷ rest) last)
+
+one_more : (b : Bool) (n : ℕ) → cond b (suc n) n ≡ n + cond b 1 0
+one_more true _ = omega
+one_more false _ = omega
+
+pub unfit_append : (tol : Float) (seen : List Line) (line : Line)
+    → unfit tol (seen ++ [ line ]) ≡ unfit tol seen + cond (is_unfit tol line.old) 1 0
+unfit_append tol [] line = one_more (is_unfit tol line.old) 0
+unfit_append tol (x ∷ seen) line =
+    let one = one_more (is_unfit tol x.old) (unfit tol (seen ++ [ line ])) in
+    let two = one_more (is_unfit tol x.old) (unfit tol seen) in
+    omega only (one, two, unfit_append tol seen line)
+
+unfit_with : (tol : Float) (seen : List Line) (line : Line) (b : Bool) → is_unfit tol line.old ≡ b
+    → unfit tol (seen ++ [ line ]) ≡ unfit tol seen + cond b 1 0
+unfit_with tol seen line b is = unfit_append tol seen line ∙ ap (λ it. unfit tol seen + cond it 1 0) is
+
+-- One more line that gives no loop.
+pub starts_skip : (tol : Float) (loops : List Flat) (seen : List Line) (line : Line)
+    → start_plane tol line.old ≡ none → Starts tol loops seen → Starts tol loops (seen ++ [ line ])
+starts_skip tol loops [] line bare is =
+    subst (λ (it : Option LoopPlane). elim it [
+        | some plane ↦ (l : Flat) × (others : List Flat) × (loops ≡ l ∷ others) × (l.plane ≡ plane)
+            × (length l.ring ≡ length (ring_of line.old)) × (others ≡ [])
+        | none ↦ loops ≡ []
+      ]) (sym bare) is
+starts_skip tol loops (x ∷ seen) line bare from = one (λ others. starts_skip tol others seen line bare) (start_plane tol x.old) from
+  where
+    one : ((others : List Flat) → Starts tol others seen → Starts tol others (seen ++ [ line ])) → (it : Option LoopPlane)
+        → elim it [
+            | some plane ↦ (l : Flat) × (others : List Flat) × (loops ≡ l ∷ others) × (l.plane ≡ plane)
+                × (length l.ring ≡ length (ring_of x.old)) × Starts tol others seen
+            | none ↦ Starts tol loops seen
+          ]
+        → elim it [
+            | some plane ↦ (l : Flat) × (others : List Flat) × (loops ≡ l ∷ others) × (l.plane ≡ plane)
+                × (length l.ring ≡ length (ring_of x.old)) × Starts tol others (seen ++ [ line ])
+            | none ↦ Starts tol loops (seen ++ [ line ])
+          ]
+    one more (some _) (l, others, is, its, size, rest) = (l, others, is, its, size, more others rest)
+    one more none rest = more loops rest
+
+-- One more line that gives a loop.
+pub starts_add : (tol : Float) (loops : List Flat) (seen : List Line) (line : Line) (l : Flat)
+    → start_plane tol line.old ≡ some l.plane → length l.ring ≡ length (ring_of line.old)
+    → Starts tol loops seen → Starts tol (loops ++ [ l ]) (seen ++ [ line ])
+starts_add tol loops [] line l has size is =
+    subst (λ (it : Option LoopPlane). elim it [
+        | some plane ↦ (one : Flat) × (others : List Flat) × (loops ++ [ l ] ≡ one ∷ others) × (one.plane ≡ plane)
+            × (length one.ring ≡ length (ring_of line.old)) × (others ≡ [])
+        | none ↦ loops ++ [ l ] ≡ []
+      ]) (sym has) (l, [], ap (λ it. it ++ [ l ]) is, refl, size, refl)
+starts_add tol loops (x ∷ seen) line l has size from = one (λ others. starts_add tol others seen line l has size) (start_plane tol x.old) from
+  where
+    one : ((others : List Flat) → Starts tol others seen → Starts tol (others ++ [ l ]) (seen ++ [ line ])) → (it : Option LoopPlane)
+        → elim it [
+            | some plane ↦ (first : Flat) × (others : List Flat) × (loops ≡ first ∷ others) × (first.plane ≡ plane)
+                × (length first.ring ≡ length (ring_of x.old)) × Starts tol others seen
+            | none ↦ Starts tol loops seen
+          ]
+        → elim it [
+            | some plane ↦ (first : Flat) × (others : List Flat) × (loops ++ [ l ] ≡ first ∷ others) × (first.plane ≡ plane)
+                × (length first.ring ≡ length (ring_of x.old)) × Starts tol others (seen ++ [ line ])
+            | none ↦ Starts tol (loops ++ [ l ]) (seen ++ [ line ])
+          ]
+    one more (some _) (first, others, is, its, much, rest) =
+        (first, others ++ [ l ], ap (λ it. it ++ [ l ]) is, its, much, more others rest)
+    one more none rest = more loops rest
+
+-- What the function does to the starts and to the count with a line that gives no loop.
+abbrev pub Told : Float → List Flat → ℕ → List Line → Type 0
+Told tol loops left seen = Starts tol loops seen × (left ≡ unfit tol seen)
+
+pub told_open : (tol : Float) (loops : List Flat) (left : ℕ) (seen : List Line) (line : Line)
+    → is_closed line.old ≡ false → Starts tol loops seen → left ≡ unfit tol seen → Told tol loops left (seen ++ [ line ])
+told_open tol loops left seen line opened from count =
+    (starts_skip tol loops seen line (ap (λ b. cond b (flat_plane tol (ring_of line.old)) none) opened) from,
+      let good : is_unfit tol line.old ≡ false = grind (opened) in
+      omega only (count, unfit_with tol seen line false good))
+
+pub told_unfit : (tol : Float) (loops : List Flat) (left : ℕ) (seen : List Line) (line : Line)
+    → is_closed line.old ≡ true → start_plane tol line.old ≡ none → Starts tol loops seen → left ≡ unfit tol seen
+    → Told tol loops (left + 1) (seen ++ [ line ])
+told_unfit tol loops left seen line closed bare from count =
+    (starts_skip tol loops seen line bare from,
+      let bad : is_unfit tol line.old ≡ true = grind (closed, bare) in
+      omega only (count, unfit_with tol seen line true bad))
+
+pub told_fit : (tol : Float) (loops : List Flat) (left : ℕ) (seen : List Line) (line : Line) (l : Flat)
+    → is_closed line.old ≡ true → start_plane tol line.old ≡ some l.plane → length l.ring ≡ length (ring_of line.old)
+    → Starts tol loops seen → left ≡ unfit tol seen → Told tol (loops ++ [ l ]) left (seen ++ [ line ])
+told_fit tol loops left seen line l closed has size from count =
+    (starts_add tol loops seen line l has size from,
+      let good : is_unfit tol line.old ≡ false = grind (closed, has) in
+      omega only (count, unfit_with tol seen line false good))
+
+-- What `filter` gives, if the function answers with the opposite of the test.
+pub filtered_by {ℓ} : (test : LoopPlane → Bool) (Post : RefValue LoopPlane → Bool → Type ℓ) (Gone : LoopPlane → Type ℓ) (Left : Type ℓ)
+    → ((plane : LoopPlane) (is_kept : Bool) → Post (record { now = plane }) is_kept → is_kept ≡ not (test plane))
+    → (found result : Option LoopPlane)
+    → elim found [
+        | some plane ↦ (is_kept : Bool) × Post (record { now = plane }) is_kept
+            × (result ≡ elim is_kept [ true ↦ some plane | false ↦ none ]) × (is_kept ≡ false → Gone plane)
+        | none ↦ (result ≡ none) × Left
+      ]
+    → result ≡ elim found [ some plane ↦ cond (test plane) none (some plane) | none ↦ none ]
+filtered_by _ _ _ _ _ none _ (is, _) = is
+filtered_by test _ _ _ answers (some plane) result (is_kept, called, is, _) = one (test plane) is_kept (answers plane is_kept called) is
+  where
+    one : (b k : Bool) → k ≡ not b → result ≡ elim k [ true ↦ some plane | false ↦ none ] → result ≡ cond b none (some plane)
+    one true true never _ = absurd (grind only never)
+    one true false _ is = is
+    one false true _ is = is
+    one false false never _ = absurd (grind only never)
+
+-- ---- The worst loop
+
+keeps_number : (x y : Float) → is_nan x ≡ false → is_nan (greatest x y) ≡ false
+keeps_number x y number = one (lt y x) (is_nan y) refl
+  where
+    one : (a b : Bool) → is_nan y ≡ b → is_nan (cond (a || b) x y) ≡ false
+    one true _ _ = number
+    one false true _ = number
+    one false false is = is
+
+tallest_number : (plane : LoopPlane) (most : Float) (ring : List (Point3 Float))
+    → is_nan most ≡ false → is_nan (tallest plane most ring) ≡ false
+tallest_number _ _ [] number = number
+tallest_number plane most (p ∷ rest) number =
+    tallest_number plane (greatest most (abs (height plane p))) rest (keeps_number most (abs (height plane p)) number)
+
+-- The residual of a loop is never a NaN.
+pub residual_number : (l : Flat) (places : List (Point3 Float)) → is_nan (residual l places) ≡ false
+residual_number l places = tallest_number l.plane _ (present places l.ring) refl
+
+abbrev best_of : Option (ℕ × Float) → List (ℕ × Float) → Option (ℕ × Float)
+best_of = foldl worse
+
+abbrev failing : ℕ → List (Point3 Float) → List Flat → List (ℕ × Float)
+failing from places loops = kept (λ it. fails it.1) (numbered from (map (λ l. residual l places) loops))
+
+-- The search over the failing loops is the search over all loops.
+best_is : (places : List (Point3 Float)) (from : ℕ) (best : Option (ℕ × Float)) (loops : List Flat)
+    → best_of best (failing from places loops) ≡ worst_from places from best loops
+best_is _ _ _ [] = refl
+best_is places from best (l ∷ loops) = one (λ kept. best_is places (from + 1) kept loops) (fails (residual l places))
+  where
+    one : ((kept : Option (ℕ × Float)) → best_of kept (failing (from + 1) places loops) ≡ worst_from places (from + 1) kept loops)
+        → (b : Bool) → best_of best (cond b ((from, residual l places) ∷ failing (from + 1) places loops) (failing (from + 1) places loops))
+        ≡ worst_from places (from + 1) (cond b (worse best (from, residual l places)) best) loops
+    one more true = more (worse best (from, residual l places))
+    one more false = more best
+
+abbrev Number : ℕ × Float → Type 0
+Number it = is_nan it.1 ≡ false
+
+failing_numbers : (places : List (Point3 Float)) (from : ℕ) (loops : List Flat) → Each Number (failing from places loops)
+failing_numbers _ _ [] = tt
+failing_numbers places from (l ∷ loops) = one (failing_numbers places (from + 1) loops) (fails (residual l places))
+  where
+    one : Each Number (failing (from + 1) places loops) → (b : Bool) → Each Number (cond b ((from, residual l places) ∷ failing (from + 1) places loops) (failing (from + 1) places loops))
+    one more true = (residual_number l places, more)
+    one more false = more
+
+-- `max_by` over numbers gives the best one of them.
+pub best_found {ℓ} : {S F : Type 0} {steps : Steps {ℓ} S (ℕ × Float)} {source : S} {list : List (ℕ × Float)}
+    {post : F → RefValue (ℕ × Float) × RefValue (ℕ × Float) → Ordering → F → Type ℓ} {f : F}
+    → Lists steps (λ it. (it.0, it.1)) source list → Each Number list
+    → ((a b : ℕ × Float) (order : Ordering) (g : F) → post f (record { now = a }, record { now = b }) order g
+        → (g ≡ f) × (Number a → Number b → order ≡ total_order a.1 b.1))
+    → (got : Option (ℕ × Float)) → Reduces steps (PicksBy greater post) source f got → got ≡ best_of none list
+best_found {source = source} {list = list} lists _ _ none (after, ended) =
+    ap (best_of none) (sym (lists.ends source list after lists.starts ended))
+best_found {source = source} {list = list} {post = post} {f = f} lists numbers judges (some best) (first, next, step, folds) =
+    let (rest, g, runs, after, ended) = folds in
+    let (later, has, parts) = lists.gives source list first next lists.starts step in
+    let (one, others) = subst (Each Number) parts numbers in
+    let (left, has_left, (_, number, same, _)) =
+      lists_keep lists (λ left h best. (h ≡ f) × Number best × (best_of (some best) left ≡ best_of (some first) later) × Each Number left)
+        has (refl, one, refl, others)
+        (λ x left h kept k into (still, good, so_far, (new, more)) (order, called, is).
+          let (keeps, how) = judges kept x order k (subst (λ at. post at (record { now = kept }, record { now = x }) order k) still called) in
+          let picked : into ≡ greater (total_order kept.1 x.1) kept x = is ∙ ap (λ o. greater o kept x) (how good new) in
+          (keeps, subst Number (sym is) (either order kept x good new), ap (λ it. best_of (some it) left) picked ∙ so_far, more))
+        runs in
+    ap (λ it. best_of (some best) it) (sym (lists.ends rest left after has_left ended)) ∙ same ∙ ap (best_of none) (sym parts)
+  where
+    either : (order : Ordering) (a b : _) → Number a → Number b → Number (greater order a b)
+    either Greater _ _ a _ = a
+    either Less _ _ _ b = b
+    either Equal _ _ _ b = b
+
+pub worst_found {ℓ} : {S F : Type 0} {steps : Steps {ℓ} S (ℕ × Float)} {source : S} (places : List (Point3 Float)) (loops : List Flat)
+    {post : F → RefValue (ℕ × Float) × RefValue (ℕ × Float) → Ordering → F → Type ℓ} {f : F}
+    → Lists steps (λ it. (it.0, it.1)) source (failing 0 places loops)
+    → ((a b : ℕ × Float) (order : Ordering) (g : F) → post f (record { now = a }, record { now = b }) order g
+        → (g ≡ f) × (is_nan a.1 ≡ false → is_nan b.1 ≡ false → order ≡ total_order a.1 b.1))
+    → (got : Option (ℕ × Float)) → Reduces steps (PicksBy greater post) source f got → got ≡ worst places loops
+worst_found places loops {post = post} lists judges got is =
+    best_found {post = post} lists (failing_numbers places 0 loops) judges got is ∙ best_is places 0 none loops
+
+-- ---- The loops that stay
+
+pub Solves : List (Point3 Float) → List Flat → List Flat → Type 0
+Solves start first loops = (n : ℕ) × (length loops ≤ n) × (solved n start loops ≡ solved (length first) start first)
+
+pub solves_starts : (start : List (Point3 Float)) (first : List Flat) → Solves start first first
+unfolding Solves
+solves_starts start first = (length first, omega, refl)
+
+pub solves_goes : (start : List (Point3 Float)) (first loops later : List Flat) (it : ℕ × Float)
+    → worst (settled rounds loops start) loops ≡ some it → later ≡ without it.0 loops → length loops ≡ length later + 1
+    → Solves start first loops → Solves start first later
+unfolding Solves solved
+solves_goes _ _ _ _ _ _ _ size (zero, few, _) = absurd (omega only (size, few))
+solves_goes start first loops later it found is size (suc n, few, same) =
+    (n, omega only (size, few),
+      ap (solved n start) is
+      ∙ ap (λ (it : Option (ℕ × Float)). elim it [ some at ↦ solved n start (without at.0 loops) | none ↦ loops ]) (sym found) ∙ same)
+
+pub solves_ends : (start : List (Point3 Float)) (first loops : List Flat)
+    → worst (settled rounds loops start) loops ≡ none → Solves start first loops → loops ≡ solved (length first) start first
+unfolding Solves solved
+solves_ends _ _ _ _ (zero, _, same) = same
+solves_ends start first loops done (suc n, _, same) =
+    ap (λ (it : Option (ℕ × Float)). elim it [ some at ↦ solved n start (without at.0 loops) | none ↦ loops ]) (sym done) ∙ same
