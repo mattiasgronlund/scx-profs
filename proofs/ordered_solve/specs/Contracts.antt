@@ -1,22 +1,25 @@
 -- What the functions promise on doubles.
-from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use max, suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from RattleFloats.Ieee use Float, eq, finite, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
 from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits, to_bits
 from Rattle.core.specs.Traits.Cmp use Equal, Ordering, and_then, nat_cmp
 from Rattle.errors.specs use Filled
 from Rattle.errors.types use ErrorKind
 from Rattle.fmath_powi.specs use IsPowi
+pub from Rattle.ordered_solve.specs.Blocks use Key, in_band, key_cmp, meets, owner_of
+from Rattle.ordered_solve.specs.Blocks use Answered, Part, Rules, Kept, Places, Shrunk, Solution, System, dealt, enter, own, patches, reach, run, shared
 from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward, less, pivot
 from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
-from Rattle.std.specs.Collections.BTree use altered, lookup
+from Rattle.std.specs.Collections.BTree use altered, keys, lookup
 from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, replicate, set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, []
+from RattleLanguage.Options use any
+from std.List use List, [], map
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 from text.TextBytes use bytes
@@ -39,10 +42,6 @@ Fills is_clone n value (Err e) =
 abbrev pub IsSized : (n bw : ℕ) → List Float → Type 0
 IsSized n bw a = (n ≤ 18000) × (bw ≤ 18000) × (length a ≡ n * (bw + 1))
 
--- The entry in row `r` and column `s` of the upper half, `r ≤ s`, is in the band.
-abbrev pub in_band : (n bw r s : ℕ) → Bool
-in_band n bw r s = leb r s && (ltb s n && leb s (r + bw))
-
 abbrev pub upper : (n bw : ℕ) → List Float → (r s : ℕ) → Float
 upper n bw a r s = cond (in_band n bw r s) (get_or a (r * (bw + 1) + (s - r)) zero) zero
 
@@ -57,10 +56,6 @@ place n bw r s =
 
 abbrev pub SameSize : Band-Type → Band-Type → Type 0
 SameSize a b = (b.n ≡ a.n) × (b.bw ≡ a.bw)
-
--- The place (p, q) is the place (r, s) or its mirror.
-abbrev pub meets : (r s p q : ℕ) → Bool
-meets r s p q = cond (leb p q) (eqb p r && eqb q s) (eqb q r && eqb p s)
 
 -- `v` goes to the entry (r, s) and to its mirror, for `r ≤ s` in the band. All other entries stay. For `s < r`, or
 -- outside the band, nothing changes, and `v` is lost.
@@ -197,18 +192,8 @@ Dense a b n (Err e) =
 
 -- ---- The matrix in its three forms
 
-abbrev pub Key : Type 0
-Key = ℕ × ℕ
-
-abbrev pub key_cmp : Key → Key → Ordering
-key_cmp a b = and_then (nat_cmp a.0 b.0) (and_then (nat_cmp a.1 b.1) Equal)
-
 abbrev pub in_range : (n r s : ℕ) → Bool
 in_range n r s = ltb r n && ltb s n
-
--- The patch that a coordinate has. A coordinate past the end has none.
-abbrev pub owner_of : List (Option ℕ) → ℕ → Option ℕ
-owner_of owner x = get_or owner x None
 
 -- What `BlockNormal::new` promises, and `add` keeps
 abbrev pub Held : BlockNormal → Type 0
@@ -277,10 +262,88 @@ abbrev pub BlocksStart : (owner : List (Option ℕ)) → Result Normal SolveErro
 BlocksStart owner (Ok m) = BlocksStartIn owner m.field-0
 BlocksStart owner (Err e) = BlockStarts owner (Err e)
 
--- The solve by patches: the sizes, finite answers and the shape error. The contract does not say that `x` solves the system.
-abbrev pub BlockSolves : (m : BlockNormal) (b : List Float) → Result (List Float) SolveError → Type 0
-BlockSolves m b (Ok x) = (m.invalid_shape ≡ false) × (length b ≡ length m.owner) × (length x ≡ length m.owner) × Finite x
-BlockSolves m b (Err e) = (m.invalid_shape ≡ true) ⊎ (length b ≡ length m.owner → ⊥) → e ≡ SolveError.InvalidShape
+-- ---- The solve by patches
+
+abbrev pub Positive : (n bw : ℕ) → (ℕ → ℕ → Float) → Type 0
+Positive n bw a = (k : ℕ) → k < n → lt zero (pivot float n bw a k) ≡ true
+
+-- The formulas of `specs/Blocks.antt` on doubles. A sum starts at `-0.0`.
+abbrev pub doubles : Rules Float
+doubles = record {
+  numbers = float;
+  plus = λ a b. a ⊞ b;
+  start = neg zero;
+  Sound = Positive;
+  Fine = Finite;
+  Whole = λ a b n x. Dense a b n (Ok x);
+}
+
+-- The solve of the band matrix `a` stops: a pivot is not positive, or an answer is not finite.
+abbrev pub Singular : (n bw : ℕ) (a : ℕ → ℕ → Float) → Type 0
+Singular n bw a =
+    (k : ℕ) × (k < n) × (lt zero (pivot float n bw a k) ≡ false)
+    × ((j : ℕ) → j < k → lt zero (pivot float n bw a j) ≡ true)
+
+abbrev pub Overflows : (n bw : ℕ) (a : ℕ → ℕ → Float) (b : List Float) → Type 0
+Overflows n bw a b = (x : List Float) × Answered doubles n bw a b x × ((r : ℕ) × (r < n) × (finite (at x r) ≡ false))
+
+-- Why the solve of a patch with `k` coordinates stops
+abbrev pub Stops : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0
+Stops k b blk couple e =
+    (e ≡ SolveError.Allocation)
+    ⊎ BandStarts (max k 1) (reach doubles blk) (Err e)
+    ⊎ ((0 < k) × (e ≡ SolveError.FitSingular) × Singular k (reach doubles blk) (own doubles k blk))
+    ⊎ ((0 < k) × (e ≡ SolveError.FitNonFinite) × Positive k (reach doubles blk) (own doubles k blk)
+        × (Overflows k (reach doubles blk) (own doubles k blk) b
+          ⊎ ((c : ℕ × List Float) × (i : ℕ) × (get_elem? (run (enter doubles k) [] couple) i ≡ Some c)
+              × Overflows k (reach doubles blk) (own doubles k blk) c.1)))
+
+-- The place of a coordinate before it has one: `usize::MAX`
+abbrev pub unplaced : ℕ
+unplaced = 18446744073709551615
+
+mod _ (m : BlockNormal) (b : List Float) where
+  abbrev outside : Bool
+  outside = any (λ k. not (in_range (length m.owner) k.0 k.1)) (keys m.entries)
+
+  abbrev pub InShape : Type 0
+  InShape = (m.invalid_shape ≡ false) × (length b ≡ length m.owner) × (outside ≡ false)
+
+  abbrev pub OffShape : Type 0
+  OffShape = (m.invalid_shape ≡ true) ⊎ (length b ≡ length m.owner → ⊥) ⊎ (outside ≡ true)
+
+  -- The number of shared unknowns
+  abbrev pub width : ℕ
+  width = length (shared doubles m.owner m.entries b unplaced)
+
+  -- With these places a patch, the shared system or an answer that is not finite stops the code.
+  abbrev pub StopsAt : Places → SolveError → Type 0
+  StopsAt spots e =
+      ((p : ℕ) × (p < patches doubles m.owner m.entries b unplaced)
+          × ((s : System doubles) × (parts : List (Part doubles)) × Shrunk doubles m.owner m.entries b unplaced spots p s parts)
+          × (let mine = get_or spots.1 p [] in
+              Stops (length mine) (map (at b) mine) (get_or (dealt doubles m.owner m.entries b unplaced spots).1 p [])
+                (get_or (dealt doubles m.owner m.entries b unplaced spots).2 p []) e))
+      ⊎ ((s : System doubles) × (parts : List (Part doubles))
+          × Shrunk doubles m.owner m.entries b unplaced spots (patches doubles m.owner m.entries b unplaced) s parts
+          × (0 < width) × Dense s.0 s.1 width (Err e))
+      ⊎ ((e ≡ SolveError.BlocksNonFinite)
+          × ((x : List Float) × Solution doubles m.owner m.entries b unplaced spots x × ((r : ℕ) × (r < length x) × (finite (at x r) ≡ false))))
+
+  -- The causes after the test of the shape: storage, too many shared unknowns, a patch, the shared system, or an answer
+  -- that is not finite
+  abbrev pub BlockStops : SolveError → Type 0
+  BlockStops e =
+      (e ≡ SolveError.Allocation)
+      ⊎ ((4000 < width) × (e ≡ SolveError.SharedLimit width))
+      ⊎ ((width ≤ 4000) × ((spots : Places) × Kept doubles m.owner m.entries b unplaced spots × StopsAt spots e))
+
+  -- `x` has the numbers of the formulas: the elimination of each patch, the shared system and the back substitution.
+  abbrev pub BlockSolves : Result (List Float) SolveError → Type 0
+  BlockSolves (Ok x) =
+      InShape × (width ≤ 4000) × ((spots : Places) × Kept doubles m.owner m.entries b unplaced spots × Solution doubles m.owner m.entries b unplaced spots x)
+      × (length x ≡ length m.owner) × Finite x
+  BlockSolves (Err e) = ((e ≡ SolveError.InvalidShape) × OffShape) ⊎ (InShape × BlockStops e)
 
 abbrev pub AnswersIn : (m : Storage) (b : List Float) → Result (List Float) SolveError → Type 0
 AnswersIn (Storage.Band m) b result = Solves m b result

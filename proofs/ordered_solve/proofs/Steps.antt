@@ -1,0 +1,147 @@
+-- The steps of the loops that go through a list, for the solve by patches
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget, usize_bits
+mod Steps ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌+◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, IsKept, LendsAt
+from Rattle.ordered_solve.crate.proofs.Lists use found
+from Rattle.ordered_solve.crate.proofs.Shared use over, set_length, wrote
+from Rattle.ordered_solve.specs.Blocks use differ, inner, joined, Key, mark, numbered, owner_of, Part, run, spread, taken
+from Rattle.ordered_solve.specs.Contracts use doubles, zero
+from Rattle.core.specs.Traits.Iterator use IsSum
+from Rattle.core.specs.Traits.Iterator.Counted use Counted, IsExact
+from Rattle.ordered_solve.types use Band-Type
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, not, true
+from std.List use foldl, List, map, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The rest of the loop gives the same as the whole loop.
+abbrev pub Onward : {S E : Type 0} (f : S → E → S) (now : S) (rest : List E) (start : S) (all : List E) → Type 0
+Onward f now rest start all = run f now rest ≡ run f start all
+
+mod _ {S E : Type 0} (f : S → E → S) where
+  pub onward : {s s' : S} {l rest : List E} (x : E) → l ≡ x ∷ rest → s' ≡ f s x → run f s' rest ≡ run f s l
+  onward {s} {rest = rest} x is step = ap (λ s. run f s rest) step ∙ sym (ap (run f s) is)
+
+  pub finished : {s start : S} {l all : List E} → l ≡ [] → Onward f s l start all → s ≡ run f start all
+  finished {s} is whole = sym (ap (run f s) is) ∙ whole
+
+-- The vectors of a patch, without its band
+abbrev pub parts : List (Band-Type × List Float × List (ℕ × List Float)) → List (List Float × List (ℕ × List Float))
+parts [] = []
+parts (e ∷ l) = (e.1, e.2) ∷ parts l
+
+pub parts_push : (l : List (Band-Type × List Float × List (ℕ × List Float))) (e : Band-Type × List Float × List (ℕ × List Float))
+    → parts (l ++ [ e ]) ≡ parts l ++ [ (e.1, e.2) ]
+parts_push [] e = refl
+parts_push (x ∷ l) e = ap (λ l. (x.1, x.2) ∷ l) (parts_push l e)
+
+-- ---- Steps on lists of numbers
+
+mod _ {A : Type 0} where
+  pub set_same : (l : List A) (i : ℕ) (d : A) → set l i (get_or l i d) ≡ l
+  set_same [] i d = refl
+  set_same (x ∷ l) nil d = refl
+  set_same (x ∷ l) (suc i) d = ap (λ l. x ∷ l) (set_same l i d)
+
+  -- `if let Some(x) = l.get_mut(i) { *x = f(*x) }`, for each `i`
+  pub bumped : (old new : List A) (i : ℕ) (d : A) (f : A → A) (lent : MutValue (List A)) (o : Option (MutValue A))
+      → lent.old ≡ old → lent.new ≡ new → GetsOr (i < length lent.old) (LendsAt lent i) (IsKept lent) o
+      → ((x : MutValue A) × (o ≡ Some x) × (x.new ≡ f x.old)) ⊎ (o ≡ None) → new ≡ set old i (f (get_or old i d))
+  bumped old new i d f lent o before after got (inl (x, is, ended)) =
+      let (_, (at, _)) = subst (GetsOr _ _ _) is got in
+      let was : get_or old i d ≡ x.old = sym (ap (λ l. get_or l i d) before) ∙ (found lent.old i x.old d at).1 in
+      wrote old new i _ lent o before after got (inl (x, is, ended ∙ sym (ap f was)))
+  bumped old new i d f lent o before after got (inr none) = wrote old new i _ lent o before after got (inr none)
+
+-- `l.get(i).copied().unwrap_or(d)`, for each `i`
+pub picked : {A : Type 0} (l : List A) (i : ℕ) (d : A) (o : Option (RefValue A)) (c : Option A) (r : A) (slice : List A) → slice ≡ l
+    → Gets (i < length slice) (λ x. get_elem? slice i ≡ Some x.now) o
+    → c ≡ elim o [ | Some x ↦ Some x.now | None ↦ None ] → r ≡ elim c [ | Some x ↦ x | None ↦ d ] → r ≡ get_or l i d
+picked l i d (Some x) c r slice same (_, at) copied chosen =
+    chosen ∙ (λ t. elim (copied t) [ | Some x ↦ x | None ↦ d ]) ∙ sym ((found slice i x.now d at).1) ∙ ap (λ l. get_or l i d) same
+picked l i d None c r slice same out copied chosen =
+    chosen ∙ (λ t. elim (copied t) [ | Some x ↦ x | None ↦ d ]) ∙ sym (over slice i d (omega only out)) ∙ ap (λ l. get_or l i d) same
+
+pub numbered_next : {l rest : List ℕ} {x i c c' : ℕ} {place place' : List ℕ} → l ≡ x ∷ rest → i ≡ c → c' ≡ c + 1 → place' ≡ set place x i
+    → numbered rest c' place' ≡ numbered l c place
+numbered_next {rest = rest} {x} {i} {c} {place = place} is here next put =
+    (λ t. numbered rest (next t) (put t)) ∙ (λ t. numbered rest (c + 1) (set place x (here t))) ∙ sym (ap (λ l. numbered l c place) is)
+
+pub marked_next : (owner : List (Option ℕ)) (l l1 l2 : List Bool) (k : Key) (a b : ℕ) → owner_of owner k.0 ≡ Some a → owner_of owner k.1 ≡ Some b
+    → (a ≡ b → ⊥) → l1 ≡ set l k.0 true → l2 ≡ set l1 k.1 true → l2 ≡ mark owner l k
+marked_next owner l l1 l2 k a b is is' other one two =
+    two ∙ ap (λ l. set l k.1 true) one
+    ∙ sym (ap (λ t. cond t (set (set l k.0 true) k.1 true) l) ((λ t. differ (is t) (is' t)) ∙ ap not ((eqb-eq-false_iff a b).1 other)))
+pub unmarked : (owner : List (Option ℕ)) (l : List Bool) (k : Key) → differ (owner_of owner k.0) (owner_of owner k.1) ≡ false → l ≡ mark owner l k
+unmarked owner l k same = sym (ap (λ t. cond t (set (set l k.0 true) k.1 true) l) same)
+
+pub alike : (o o' : Option ℕ) → (o ≡ None) ⊎ ((o' ≡ None) ⊎ (o ≡ o')) → differ o o' ≡ false
+alike o o' (inl is) = ap (λ o. differ o o') is
+alike None o' (inr (inl is)) = refl
+alike (Some a) o' (inr (inl is)) = ap (λ o. differ (Some a) o) is
+alike None o' (inr (inr is)) = ap (λ o. differ None o) (sym is)
+alike (Some a) o' (inr (inr is)) = ap (λ o. differ (Some a) o) (sym is) ∙ ap not ((eqb-eq-true_iff a a).1 refl)
+
+pub mark_length : (owner : List (Option ℕ)) (l : List Bool) (k : Key) → length (mark owner l k) ≡ length l
+mark_length owner l k = by (differ (owner_of owner k.0) (owner_of owner k.1))
+  where
+    by : (t : Bool) → length (cond t (set (set l k.0 true) k.1 true) l) ≡ length l
+    by true = set_length (set l k.0 true) k.1 true ∙ set_length l k.0 true
+    by false = refl
+
+-- `enumerate` counts one more. The whole list is shorter than the greatest `usize`.
+pub counted : {A : Type 0} {l rest : List A} {x : A} {c c' whole : ℕ} → IsSum c 1 c' → l ≡ x ∷ rest → c + length l ≡ whole → whole < 2 ^ usize_bits
+    → 2 ^ usize_bits ≡ 2 ^ 64 → (c' ≡ c + 1) × (c' + length rest ≡ whole)
+counted sum is same low wide =
+    let long = ap length is in
+    (grind only (sum, long, same, low, wide), grind only (sum, long, same, low, wide))
+
+mod _ (xs : List Float) where
+  pub spread_next : {l rest : List ℕ} {id i c c' : ℕ} {x x' : List Float} → l ≡ id ∷ rest → i ≡ c → c' ≡ c + 1 → x' ≡ set x id (get_or xs i zero)
+      → spread doubles xs rest c' x' ≡ spread doubles xs l c x
+  spread_next {rest = rest} {id} {i} {c} {x = x} is here next put =
+      (λ t. spread doubles xs rest (next t) (put t)) ∙ (λ t. spread doubles xs rest (c + 1) (set x id (get_or xs (here t) zero)))
+      ∙ sym (ap (λ l. spread doubles xs l c x) is)
+
+  pub inner_next : (part : Part doubles) {l rest : List ℕ} {id i c c' : ℕ} {x x' : List Float} → l ≡ id ∷ rest → i ≡ c → c' ≡ c + 1
+      → x' ≡ set x id (run (taken doubles i xs) (get_or part.0 i zero) part.1) → inner doubles part xs rest c' x' ≡ inner doubles part xs l c x
+  inner_next part {rest = rest} {id} {i} {c} {x = x} is here next put =
+      (λ t. inner doubles part xs rest (next t) (put t))
+      ∙ (λ t. inner doubles part xs rest (c + 1) (set x id (run (taken doubles (here t) xs) (get_or part.0 (here t) zero) part.1)))
+      ∙ sym (ap (λ l. inner doubles part xs l c x) is)
+
+  pub joined_next : (interior : List (List ℕ)) {l rest : List (Part doubles)} {part : Part doubles} {i c c' : ℕ} {x x' : List Float} → l ≡ part ∷ rest → i ≡ c → c' ≡ c + 1
+      → x' ≡ inner doubles part xs (get_or interior i []) 0 x → joined doubles interior xs rest c' x' ≡ joined doubles interior xs l c x
+  joined_next interior {rest = rest} {part} {i} {c} {x = x} is here next put =
+      (λ t. joined doubles interior xs rest (next t) (put t))
+      ∙ (λ t. joined doubles interior xs rest (c + 1) (inner doubles part xs (get_or interior (here t) []) 0 x))
+      ∙ sym (ap (λ l. joined doubles interior xs l c x) is)
+
+-- `interior.get(p).map_or(&[][..], Vec::as_slice)`
+pub ids_of {ℓ} : (l slice : List (List ℕ)) (i : ℕ) (P : RefValue (List ℕ) → Type ℓ) (D : Type ℓ) (o : Option (RefValue (List ℕ))) (d r : RefValue (List ℕ))
+    → ((x : RefValue (List ℕ)) → P x → r.now ≡ x.now) → d.now ≡ [] → slice ≡ l → Gets (i < length slice) (λ x. get_elem? slice i ≡ Some x.now) o
+    → elim o [ | Some x ↦ P x | None ↦ (r ≡ d) × D ] → r.now ≡ get_or l i []
+ids_of l slice i P D (Some x) d r gives blank same (_, at) h = gives x h ∙ sym ((found slice i x.now [] at).1) ∙ ap (λ l. get_or l i []) same
+ids_of l slice i P D None d r gives blank same out (h, _) = ap (λ r. r.now) h ∙ blank ∙ sym (over slice i [] (omega only out)) ∙ ap (λ l. get_or l i []) same
+
+pub summed : {E K V : Type 0} (h : K → V → K) (f : E → V) (l : List E) (s : K) → foldl h s (map f l) ≡ run (λ s e. h s (f e)) s l
+summed h f [] s = refl
+summed h f (e ∷ l) s = summed h f l (h s (f e))
+
+-- An iterator of a map that counts right is at its end when it gives nothing.
+pub at_end : {A : Type 0} (it : Counted A) → (it.len ≡ 0) ⊎ (it.left ≡ []) → IsExact it → it.left ≡ []
+at_end {A = A} it (inl none) exact = empty it.left (sym exact ∙ none)
+  where
+    empty : (l : List A) → length l ≡ 0 → l ≡ []
+    empty [] is = refl
+    empty (x ∷ l) is = absurd (omega only is)
+at_end it (inr none) exact = none
+
+pub fewer : {A : Type 0} (it later : Counted A) (x : A) → IsExact it → it.left ≡ x ∷ later.left → it.len ≡ later.len + 1 → IsExact later
+fewer it later x exact parts one = omega only (exact, ap length parts, one)

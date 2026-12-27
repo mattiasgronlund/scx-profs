@@ -1,0 +1,282 @@
+-- The nearest place is a number from 0 to 1 if no length is infinite.
+from Rattle.chain.specs.Lemmas.Parts use InPart, clamped_in, each_map, full_lines, holds, made_number, no_less, quotient_number, sum_over
+from Rattle.chain.specs.Lemmas.Places use chain_long, no_place, place_is, split_and
+from Rattle.chain.specs.Contracts use sum_of
+from Rattle.chain.specs.OnPath use EachOf, HasLong, IsFirstNearest, NoOverflow, all_nearest, nearest_on, up_to, way_along
+from Rattle.chain.specs.Places use away_from, clamped, distance, infinity, neighbours, part_of, place_of, points_of, shared
+from Rattle.chain.specs.Wholes use IsChain, finite_point, measured
+from Rattle.chain.types use Chain, Link, Piece
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.geom.specs.Lemmas.FloatSigns use
+    Held, NotBelow, finite_between, is_false, le_trans, less_twice, made_mono, never_below, not_less, sum_held, sum_number, sum_up, zero_held
+from Rattle.vectors.specs.Formulas use dot, gap, length_squared, moved, one, root, scaled, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.FloatOps use add_made, le_iff, mul_made, sub_made, val-zero
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Chain use lt_of_lt_of_le
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from Prim.Native.Nat use suc, zero as nothing, ℕ
+use reals.Rational.Rat as Q
+from native.List use get_elem?
+from RattleLanguage.Options use all
+from std.Bool use Bool, Bool-set, cond, false, false≢true, true, ◌&&◌
+from std.List use List, Permᴰ, [], foldl, map, ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Option use some
+from std.Logic use inl, inr, ◌≢◌, ∥∥₁_elim
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+finite_is : (x : Float) → finite x ≡ true → IsFinite x
+finite_is (fin _ _ _) _ = tt
+finite_is (inf _) h = absurd (false≢true h)
+finite_is (nan _ _ _) h = absurd (false≢true h)
+
+finite_number : (x : Float) → finite x ≡ true → is_nan x ≡ false
+finite_number (fin _ _ _) _ = refl
+finite_number (inf _) h = absurd (false≢true h)
+finite_number (nan _ _ _) h = absurd (false≢true h)
+
+above_not : (x : Float) → lt zero x ≡ true → NotBelow x
+above_not x up = is_false _ λ low. absurd (false≢true (sym (never_below zero) ∙ less_twice zero x zero up low))
+
+-- ---- A NaN stays a NaN
+
+nan_left : (x y : Float) → is_nan x ≡ true → is_nan (x + y) ≡ true
+nan_left (nan _ _ _) _ _ = refl
+nan_left (inf _) _ h = absurd (false≢true h)
+nan_left (fin _ _ _) _ h = absurd (false≢true h)
+
+nan_right : (x y : Float) → is_nan y ≡ true → is_nan (x + y) ≡ true
+nan_right (nan _ _ _) (nan _ _ _) _ = refl
+nan_right (inf _) (nan _ _ _) _ = refl
+nan_right (fin _ _ _) (nan _ _ _) _ = refl
+nan_right _ (inf _) h = absurd (false≢true h)
+nan_right _ (fin _ _ _) h = absurd (false≢true h)
+
+nan_less : (x y : Float) → is_nan x ≡ true → is_nan (x - y) ≡ true
+nan_less (nan _ _ _) _ _ = refl
+nan_less (inf _) _ h = absurd (false≢true h)
+nan_less (fin _ _ _) _ h = absurd (false≢true h)
+
+nan_times : (x y : Float) → is_nan y ≡ true → is_nan (x * y) ≡ true
+nan_times (nan _ _ _) (nan _ _ _) _ = refl
+nan_times (inf _) (nan _ _ _) _ = refl
+nan_times (fin _ _ _) (nan _ _ _) _ = refl
+nan_times _ (inf _) h = absurd (false≢true h)
+nan_times _ (fin _ _ _) h = absurd (false≢true h)
+
+nan_far : (x : Float) → is_nan x ≡ true → lt (root x) infinity ≡ false
+nan_far (nan _ _ _) _ = refl
+nan_far (inf _) h = absurd (false≢true h)
+nan_far (fin _ _ _) h = absurd (false≢true h)
+
+-- A part that is a NaN gives a distance that is not less than another.
+nan_away : (p a b : Point3 Float) (s : Float) → is_nan s ≡ true → lt (distance (moved a (scaled (gap b a) s)) p) infinity ≡ false
+nan_away p a b s s_is =
+    let g = gap (moved a (scaled (gap b a) s)) p in
+    let x_is : is_nan g.x ≡ true = nan_less (a.x + (b.x - a.x) * s) p.x (nan_right a.x ((b.x - a.x) * s) (nan_times (b.x - a.x) s s_is)) in
+    nan_far (length_squared g) (nan_left (g.x * g.x + g.y * g.y) (g.z * g.z) (nan_left (g.x * g.x) (g.y * g.y) (nan_times g.x g.x x_is)))
+
+-- A line whose distance is less than infinity has a part from 0 to 1.
+part_in : (p a b : Point3 Float) → lt (away_from p a b) infinity ≡ true → InPart (part_of p a b)
+part_in p a b = go (lt zero (length_squared (gap b a)))
+  where
+    x : Float
+    x = dot (gap p a) (gap b a) / length_squared (gap b a)
+    by_nan : (c : Bool) → is_nan (clamped x zero one) ≡ c → lt (distance (moved a (scaled (gap b a) (clamped x zero one))) p) infinity ≡ true → InPart (clamped x zero one)
+    by_nan true is near = absurd (false≢true (sym (nan_away p a b (clamped x zero one) is) ∙ near))
+    by_nan false is _ = clamped_in x is
+    go : (c : Bool) → lt (distance (moved a (scaled (gap b a) (cond c (clamped x zero one) zero))) p) infinity ≡ true → InPart (cond c (clamped x zero one) zero)
+    go true near = by_nan (is_nan (clamped x zero one)) refl near
+    go false _ = (refl, refl)
+
+-- ---- The length up to a place is a number
+
+finite_within : (low x high : Float) → IsFinite low → IsFinite high → le low x ≡ true → le x high ≡ true → IsFinite x
+finite_within _ (fin _ _ _) _ _ _ _ _ = tt
+finite_within (fin _ _ _) (inf true) _ _ _ h _ = absurd (false≢true h)
+finite_within (fin _ _ _) (inf false) (fin _ _ _) _ _ _ h = absurd (false≢true h)
+finite_within (fin _ _ _) (nan _ _ _) _ _ _ h _ = absurd (false≢true h)
+finite_within (inf _) _ _ never _ _ _ = absurd never
+finite_within (nan _ _ _) _ _ never _ _ _ = absurd never
+finite_within _ _ (inf _) _ never _ _ = absurd never
+finite_within _ _ (nan _ _ _) _ never _ _ = absurd never
+
+part_finite : (x : Float) → InPart x → IsFinite x
+part_finite x (up, low) = finite_between x one up low refl
+
+finite_plus : (x y : Float) → IsFinite x → is_nan y ≡ false → is_nan (x + y) ≡ false
+finite_plus (fin s m e) (fin t n d) _ _ = made_number _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+finite_plus (fin _ _ _) (inf _) _ _ = refl
+finite_plus _ (nan _ _ _) _ never = absurd (false≢true (sym never))
+finite_plus (inf _) _ never _ = absurd never
+finite_plus (nan _ _ _) _ never _ = absurd never
+
+times_long : (x y : Float) → is_nan x ≡ false → IsFinite y → lt zero y ≡ true → is_nan (x * y) ≡ false
+times_long (nan _ _ _) _ never _ _ = absurd (false≢true (sym never))
+times_long _ (inf _) _ never _ = absurd never
+times_long _ (nan _ _ _) _ never _ = absurd never
+times_long (fin s m e) (fin t n d) _ _ _ = made_number _ _ (mul_made binary64 (fin s m e) (fin t n d) tt tt)
+times_long (inf _) (fin _ (suc _) _) _ _ _ = grind
+times_long (inf _) (fin s nothing d) _ _ h = absurd (false≢true (sym (none s) ∙ h))
+  where
+    none : (s : Bool) → lt zero (fin s 0 d) ≡ false
+    none true = refl
+    none false = grind
+
+place_number : (from ta tb s length : Float) → IsFinite from → InPart ta → InPart tb → InPart s → IsFinite length → lt zero length ≡ true
+    → is_nan (from + (ta + (tb - ta) * s) * length) ≡ false
+place_number from ta tb s length from_fin a_in b_in s_in l_fin l_up =
+    let a_fin = part_finite ta a_in in
+    let b_fin = part_finite tb b_in in
+    let s_fin = part_finite s s_in in
+    let a_up = (le_iff zero ta tt a_fin).0 (holds _ a_in.0) in
+    let a_low = (le_iff ta one a_fin tt).0 (holds _ a_in.1) in
+    let b_up = (le_iff zero tb tt b_fin).0 (holds _ b_in.0) in
+    let b_low = (le_iff tb one b_fin tt).0 (holds _ b_in.1) in
+    let way = sub_made binary64 tb ta b_fin a_fin in
+    let low = is_true _ (made_mono (zero - one) (tb - ta) _ _ (sub_made binary64 zero one tt tt) way (lin (a_low & b_up) (reify atom) unfold follows in tt)) in
+    let high = is_true _ (made_mono (tb - ta) (one - zero) _ _ way (sub_made binary64 one zero tt tt) (lin (a_up & b_low) (reify atom) unfold follows in tt)) in
+    let way_fin = finite_within (zero - one) (tb - ta) (one - zero) tt tt low high in
+    let along = made_number ((tb - ta) * s) _ (mul_made binary64 (tb - ta) s way_fin s_fin) in
+    finite_plus from ((ta + (tb - ta) * s) * length) from_fin (times_long (ta + (tb - ta) * s) length (finite_plus ta ((tb - ta) * s) a_fin along) l_fin l_up)
+
+-- ---- The places of all the lines
+
+-- A line that can be the nearest one has a place that is a number.
+abbrev HasPlace : Float × Float → Type 0
+HasPlace q = lt q.0 infinity ≡ true → is_nan q.1 ≡ false
+
+-- The sum of the lengths does not fall.
+links_over : (from : Float) (links : List Link) → Held from → NotBelow from → HasLong links → is_nan (up_to from links) ≡ false
+    → (is_nan from ≡ false) × (le from (up_to from links) ≡ true)
+links_over from [] _ up _ is = (is, le_self from is)
+  where
+    le_self : (x : Float) → is_nan x ≡ false → le x x ≡ true
+    le_self x x_is = not_less x x x_is x_is (never_below x)
+links_over from (l ∷ later) held up ((_, l_up), long) is =
+    let l_not = above_not l.length l_up in
+    let (next_is, next_low) = links_over (from + l.length) later (sum_held from l.length) (sum_up from l.length up l_not) long is in
+    (sum_number from l.length next_is,
+      is_true _ (le_trans from (from + l.length) _ (holds _ (sum_over from l.length held up l_not next_is)) (holds _ next_low)))
+
+each_append : {A : Type 0} {P : A → Type 0} (xs ys : List A) → EachOf P xs → EachOf P ys → EachOf P (xs ++ ys)
+each_append [] ys _ h = h
+each_append {P} (x ∷ rest) ys (one, more) h = (one, each_append {P = P} rest ys more h)
+
+places_are : (paths : List (List (Point3 Float))) (p : Point3 Float) (from : Float) (links : List Link) → Held from → NotBelow from → HasLong links
+    → finite (up_to from links) ≡ true → EachOf (λ l. le infinity (way_along (points_of paths l.step)) ≡ false) links → EachOf HasPlace (all_nearest paths p from links)
+places_are paths p from [] _ _ _ _ _ = tt
+places_are paths p from (l ∷ later) held up ((l_is, l_up), long) all_is (short, shorts) =
+    let all = up_to from (l ∷ later) in
+    let (from_is, from_low) = links_over from (l ∷ later) held up ((l_is, l_up), long) (finite_number all all_is) in
+    let from_fin = finite_between from all (not_less from zero from_is refl up) from_low all_is in
+    let lines = neighbours (shared (points_of paths l.step)) in
+    each_append {P = HasPlace} (map (nearest_on p from l.length) lines) (all_nearest paths p (from + l.length) later)
+      (each_map {P = λ l. InPart l.0.1 × InPart l.1.1} {Q = HasPlace} (nearest_on p from l.length)
+        (λ ((a, ta), (b, tb)) (a_in, b_in) near. place_number from ta tb (part_of p a b) l.length from_fin a_in b_in (part_in p a b near) (finite_is l.length l_is) l_up)
+        lines (full_lines (points_of paths l.step) short))
+      (places_are paths p (from + l.length) later (sum_held from l.length) (sum_up from l.length up (above_not l.length l_up)) long all_is shorts)
+
+picked_one : {A : Type 0} {P : A → Type 0} (earlier : List A) (c : A) (later : List A) → EachOf P (earlier ++ c ∷ later) → P c
+picked_one [] c later (is, _) = is
+picked_one {P} (_ ∷ earlier) c later (_, more) = picked_one {P = P} earlier c later more
+
+-- The nearest place is a number from 0 to 1, if no length is infinite.
+pub place_in : (paths : List (List (Point3 Float))) (p : Point3 Float) (c : Chain) → HasLong c.links → lt zero c.length ≡ true → NoOverflow paths c
+    → InPart (place_of paths p c)
+place_in paths p c long up (length_is, all_is, shorts) =
+    let (at, first, _, same, range) = place_is paths p c in
+    let at_is = at_number at first in
+    range (same ∙ quotient_number at c.length at_is (finite_is c.length length_is) up)
+  where
+    each : EachOf HasPlace (all_nearest paths p zero c.links)
+    each = places_are paths p zero c.links zero_held refl long all_is shorts
+    at_number : (at : Float) → IsFirstNearest (all_nearest paths p zero c.links) at → is_nan at ≡ false
+    at_number at (inl (earlier, q, later, parts, at_is, near, _, _)) =
+        ap is_nan at_is ∙ picked_one {P = HasPlace} earlier q later (subst (EachOf HasPlace) parts each) near
+    at_number at (inr (is, _)) = ap is_nan is
+
+-- ---- The length of a chain from `Chain::of` is above zero
+
+abbrev IsLong : Float → Type 0
+IsLong x = IsFinite x × T (fits binary64 x) × (lt zero x ≡ true)
+
+-- The format holds the length of each piece. This is so for each `f64`.
+abbrev pub AreDoubles : List Piece → Type 0
+AreDoubles = EachOf (λ p. T (fits binary64 p.length))
+
+each_moves : {A : Type 0} {P : A → Type 0} {xs ys : List A} → Permᴰ xs ys → EachOf P xs → EachOf P ys
+each_moves Permᴰ.nil _ = tt
+each_moves {P} (Permᴰ.cons same moves) (one, more) = (subst P same one, each_moves {P = P} moves more)
+each_moves {P} (Permᴰ.swap down up) (one, (two, more)) = (subst P up two, (subst P down one, more))
+each_moves {P} (Permᴰ.trans first second) all = each_moves {P = P} second (each_moves {P = P} first all)
+
+-- The sum of two numbers that are not below 0 is a number.
+up_number : (x y : Float) → NotBelow x → NotBelow y → is_nan x ≡ false → is_nan y ≡ false → is_nan (x + y) ≡ false
+up_number (fin s m e) (fin t n d) _ _ _ _ = made_number _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+up_number (inf false) (inf false) _ _ _ _ = refl
+up_number (inf false) (fin _ _ _) _ _ _ _ = refl
+up_number (fin _ _ _) (inf false) _ _ _ _ = refl
+up_number (inf true) _ up _ _ _ = absurd (false≢true (sym up))
+up_number _ (inf true) _ up _ _ = absurd (false≢true (sym up))
+up_number (nan _ _ _) _ _ _ never _ = absurd (false≢true (sym never))
+up_number _ (nan _ _ _) _ _ _ never = absurd (false≢true (sym never))
+
+long_number : (x : Float) → IsLong x → is_nan x ≡ false
+long_number (fin _ _ _) _ = refl
+long_number (inf _) (never, _, _) = absurd never
+long_number (nan _ _ _) (never, _, _) = absurd never
+
+sum_long : (run : Float) (terms : List Float) → Held run → is_nan run ≡ false → lt zero run ≡ true → EachOf IsLong terms → lt zero (foldl ◌+◌ run terms) ≡ true
+sum_long run [] _ _ up _ = up
+sum_long run (x ∷ rest) held run_is up (x_long, more) =
+    let run_not = above_not run up in
+    let x_not = above_not x x_long.2 in
+    let next_is = up_number run x run_not x_not run_is (long_number x x_long) in
+    sum_long (run + x) rest (sum_held run x) next_is
+      (is_true _ (lt_of_lt_of_le zero run (run + x) (holds _ up) (holds _ (sum_over run x held run_not x_not next_is)))) more
+
+abbrev minus : Float
+minus = lit 9223372036854775808
+
+first_long : (x : Float) → IsLong x → (is_nan (minus + x) ≡ false) × (lt zero (minus + x) ≡ true)
+first_long (fin s m e) (_, held, up) =
+    let x = fin s m e in
+    let made = add_made binary64 minus x tt tt in
+    let is = made_number _ _ made in
+    let over = no_less x (minus + x) _ made tt held (lin (val-zero true (pos 0)) (reify atom) unfold follows in tt) (sum_up minus x refl (above_not x up)) is in
+    (is, is_true _ (lt_of_lt_of_le zero x (minus + x) (holds _ up) (holds _ over)))
+first_long (inf _) (never, _, _) = absurd never
+first_long (nan _ _ _) (never, _, _) = absurd never
+
+pub chain_up : (reach : Float) (pieces : List Piece) (c : Chain) → IsChain reach pieces c → AreDoubles pieces → lt zero c.length ≡ true
+chain_up reach pieces c made held =
+    let (terms, moves, is) = made.5 in
+    ap (lt zero) is ∙ ∥∥₁_elim moves (Bool-set (lt zero (sum_of terms)) true) (λ moved. all_long pieces made.0.0 (each_long pieces measured_at held) terms moved)
+  where
+    measured_at : (i : ℕ) (p : Piece) → get_elem? pieces i ≡ some p → measured p ≡ true
+    measured_at i p at = no_place measured 0 pieces made.0.1 i p at
+    each_long : (pieces : List Piece) → ((i : ℕ) (p : Piece) → get_elem? pieces i ≡ some p → measured p ≡ true) → AreDoubles pieces → EachOf IsLong (map (λ p. p.length) pieces)
+    each_long [] _ _ = tt
+    each_long (p ∷ rest) at (one, more) =
+        let (both, up) = split_and (all finite_point p.ends && finite p.length) (lt zero p.length) (at 0 p refl) in
+        ((finite_is p.length (split_and (all finite_point p.ends) (finite p.length) both).1, one, up), each_long rest (λ i. at (suc i)) more)
+    all_long : (pieces : List Piece) → pieces ≢ [] → EachOf IsLong (map (λ p. p.length) pieces) → (terms : List Float) → Permᴰ (map (λ p. p.length) pieces) terms
+        → lt zero (sum_of terms) ≡ true
+    all_long [] never _ _ _ = absurd (never refl)
+    all_long (_ ∷ _) _ _ [] moved = absurd (grind only (Permᴰ.length-eq moved))
+    all_long (p ∷ rest) _ long (x ∷ more) moved =
+        let (first, others) = each_moves {P = IsLong} moved long in
+        let (is, up) = first_long x first in
+        sum_long (minus + x) more (sum_held minus x) is up others
+
+-- The same for a chain from `Chain::of`.
+pub chain_place : (reach : Float) (pieces : List Piece) (c : Chain) → IsChain reach pieces c → AreDoubles pieces
+    → (paths : List (List (Point3 Float))) (p : Point3 Float) → NoOverflow paths c → InPart (place_of paths p c)
+chain_place reach pieces c made held paths p short = place_in paths p c (chain_long reach pieces c made) (chain_up reach pieces c made held) short

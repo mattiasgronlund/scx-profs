@@ -289,9 +289,7 @@ impl<O: SolutionObject> Accumulator<O> {
         ensures { self.new ≡ specs.added_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals O-SolutionObject.zone key join solution.now self.old }
     {
         let larger = self.options.operation.maximizes();
-        self.add_sorted_by(solution, key, join, |a: &Solution<O>, b: &Solution<O>| -> Pairing
-            ensures { result ≡ specs.paired O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals a.now b.now larger.now }
-        { identical(a, b, larger) });
+        self.add_sorted_by(solution, key, join, |a, b| identical(a, b, larger));
     }
 
     #[total]
@@ -419,9 +417,7 @@ impl<O: SolutionObject> Accumulator<O> {
             && self
                 .solutions
                 .last()
-                .is_some_and(|s: &Solution<O>| -> bool
-                    ensures { result ≡ specs.is_far first_value.now this_tol.now s.now }
-                { (first_value - s.value()).abs() > this_tol })
+                .is_some_and(|s| (first_value - s.value()).abs() > this_tol)
         {
             self.solutions.pop();
         }
@@ -617,12 +613,7 @@ impl<'a, T, const N: usize> Branch<'a, T, N> {
     {
         let first = trees.first()?.get(*ids.first()?)?;
         let mut nodes = [first; N];
-        let mut trees_left = trees.into_iter();
-        let mut ids_left = ids.into_iter();
-        for slot in nodes.iter_mut() {
-            let (Some(tree), Some(id)) = (trees_left.next(), ids_left.next()) else {
-                break;
-            };
+        for ((slot, tree), id) in nodes.iter_mut().zip(trees).zip(ids) {
             *slot = tree.get(id)?;
         }
         Some(Self { trees, ids, nodes })
@@ -658,9 +649,7 @@ impl<'a, T, const N: usize> Branch<'a, T, N> {
     pub fn boxes(&self) -> [Extent3d; N]
         ensures { result ≡ specs.boxes self.now.nodes }
     {
-        self.nodes.map(|n: &'a Node<T>| -> Extent3d
-            ensures { result ≡ n.now.bbox }
-        { *n.bbox() })
+        self.nodes.map(|n| *n.bbox())
     }
 }
 
@@ -780,7 +769,7 @@ pub fn split_largest<T, O: SolutionObject, E: Drop, const N: usize>(
     })
 }
 
-#[derive(Drop)]
+#[derive(Drop, Clone)]
 pub struct Unfinished<O, E> {
     pub error: SolveError<E>,
     pub found: Accumulator<O>,
@@ -854,38 +843,25 @@ where
     ensures covers { result ≡ Ok tt → specs.AllCovered (S-BranchSolver.settled hooks.new found.new) trees }
     ensures causes { (error : _) → result ≡ Err error → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new error }
 {
-    let invalid = |reason: &'static str| -> SolveError<S::Error> {
-        SolveError::InvalidInput {
-            operation: OP,
-            reason,
-        }
+    let invalid = |reason| SolveError::InvalidInput {
+        operation: OP,
+        reason,
     };
-    let stopped = |failure: SolveFailure| -> SolveError<S::Error> {
-        SolveError::Failed {
-            operation: OP,
-            failure,
-        }
+    let stopped = |failure| SolveError::Failed {
+        operation: OP,
+        failure,
     };
-    let mut root: [Option<NodeId>; N] = [None; N];
-    let mut trees_left = trees.into_iter();
-    for slot in root.iter_mut() {
-        let Some(tree) = trees_left.next() else {
-            break;
-        };
+    let mut root = [None; N];
+    for (slot, tree) in root.iter_mut().zip(trees) {
         *slot = tree.root();
     }
-    let Some(&Some(any)) = root.first() else {
+    let Some(&any) = root.iter().flatten().next() else {
         return Err(invalid("a tree is empty"));
     };
-    if root.iter().any(|r: &Option<NodeId>| -> bool
-        ensures { result ≡ elim r.now [ Some _ ↦ false | None ↦ true ] }
-    { r.is_none() }) {
+    if root.iter().any(Option::is_none) {
         return Err(invalid("a tree is empty"));
     }
-    let roots = root.map(|r: Option<NodeId>| -> NodeId
-        ensures { result ≡ elim r [ Some id ↦ id | None ↦ any.now ] }
-    { r.unwrap_or(any) });
-    let mut stack = vec![roots];
+    let mut stack = vec![root.map(|r| r.unwrap_or(any))];
     while let Some(ids) = stack.pop() {
         if budget.charge(1).is_err() {
             return Err(stopped(SolveFailure::BranchesExhausted {
@@ -895,9 +871,7 @@ where
         if stop.is_set() {
             return Err(stopped(SolveFailure::Cancelled));
         }
-        let Some(branch) = Branch::new(trees, ids) else {
-            return Err(invalid("a node is not in its tree"));
-        };
+        let branch = Branch::new(trees, ids).ok_or_else(|| invalid("a node is not in its tree"))?;
         // no answers in this branch
         if !hooks.may_contain(&branch, found)? {
             continue;
@@ -906,13 +880,11 @@ where
             continue;
         }
         let Split { tree, order } = hooks.split_choice(&branch, found)?;
-        let halves = match branch.nodes().get(tree) {
-            Some(n) => n.children(),
-            None => None,
-        };
-        let Some([a, b]) = halves else {
-            return Err(invalid("the split chosen is of a leaf or of no tree"));
-        };
+        let [a, b] = branch
+            .nodes()
+            .get(tree)
+            .and_then(|n| n.children())
+            .ok_or_else(|| invalid("the split chosen is of a leaf or of no tree"))?;
         let (first, second) = match order {
             ChildOrder::Given => (a, b),
             ChildOrder::Swapped => (b, a),
@@ -943,9 +915,7 @@ fn closest_t(p: Point3, v: Vec3, q: Point3) -> Real
 fn unit_or_z(v: Vec3) -> Vec3
     ensures { result ≡ specs.unit_else_z v }
 {
-    v.normalized().map_or(Vec3::Z, |u: UnitVec3| -> Vec3
-        ensures { result ≡ u.field-0 }
-    { *u })
+    v.normalized().map_or(Vec3::Z, |u| *u)
 }
 
 #[total]
@@ -1034,9 +1004,7 @@ fn may_contain_two(
                 if boxes
                     .iter()
                     .skip(i + 1)
-                    .any(|bj: &Extent3d| -> bool
-                        ensures { result ≡ specs.apart3 grown.now bj.now specs.nought }
-                    { grown.are_disjoint(bj, 0.0) })
+                    .any(|bj| grown.are_disjoint(bj, 0.0))
                 {
                     return false;
                 }
@@ -1284,28 +1252,8 @@ fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Re
     let length = TWO * (t.abs() + s.radius);
     // a ray box past the finite range misses nothing
     Extent3d::spanning(start - length * direction, start + length * direction)
-        .and_then(|b: Extent3d| -> Option<Extent3d>
-            ensures { result ≡ specs.expanded3 b tol.now }
-        { b.expanded(tol) })
-        .is_none_or(|ray_box: Extent3d| -> bool
-            ensures { result ≡ specs.meets ray_box b1.now }
-        { !ray_box.are_disjoint(b1, 0.0) })
-}
-
-/// `Node::diagonal_squared` of the crate `split_tree` is not public there: this is the same formula.
-#[total]
-fn diagonal_squared<T>(node: &Node<T>) -> Real
-    ensures { result ≡ specs.diagonal node.now }
-{
-    (node.bbox().max() - node.bbox().min()).length_squared()
-}
-
-/// `Node::middle` of the crate `split_tree` is not public there: this is the same formula.
-#[total]
-fn middle<T>(node: &Node<T>) -> Point3
-    ensures { result ≡ specs.middle node.now }
-{
-    node.bbox().evaluate(0.5, 0.5, 0.5)
+        .and_then(|b| b.expanded(tol))
+        .is_none_or(|ray_box| !ray_box.are_disjoint(b1, 0.0))
 }
 
 #[must_use]
@@ -1319,7 +1267,7 @@ pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>
         if node.is_leaf() {
             continue;
         }
-        let size = diagonal_squared(node);
+        let size = node.diagonal_squared();
         if size >= max_size {
             max_size = size;
             best = Some(i);
@@ -1328,56 +1276,40 @@ pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>
     let tree = best?;
     let nodes = branch.nodes();
     // the middles of the node's halves
-    let halves = match nodes.get(tree) {
-        Some(n) => match n.children() {
-            Some([a, b]) => match branch.trees().get(tree) {
-                Some(t) => match (t.get(a), t.get(b)) {
-                    (Some(x), Some(y)) => Some((middle(x), middle(y))),
-                    _ => None,
-                },
-                None => None,
-            },
-            None => None,
-        },
-        None => None,
-    };
+    let halves = nodes
+        .get(tree)
+        .and_then(|n| n.children())
+        .and_then(|[a, b]| {
+            let t = branch.trees().get(tree)?;
+            Some((t.get(a)?.middle(), t.get(b)?.middle()))
+        });
     // the other node of a two-tree ordering
     let other = if tree < 2 { nodes.get(1 - tree) } else { None };
     let swapped = match (op, halves) {
-        (Operation::Rayfire { direction }, Some((h1, h2))) => match nodes.first() {
-            Some(n) => {
-                let p = n.bbox().min();
+        (Operation::Rayfire { direction }, Some((h1, h2))) => {
+            let start = nodes.first().map(|n| n.bbox().min());
+            start.is_some_and(|p| closest_t(p, *direction, h2) < closest_t(p, *direction, h1))
+        }
+        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => {
+            other.is_some_and(|o| {
+                let p = o.middle();
                 closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
-            }
-            None => false,
-        },
-        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => match other {
-            Some(o) => {
-                let p = middle(o);
-                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
-            }
-            None => false,
-        },
+            })
+        }
         (
             Operation::Minimize
             | Operation::DirectedMinimize { .. }
             | Operation::SignedDirectedMinimize { .. }
             | Operation::ProjectedMinimize { .. },
             Some((h1, h2)),
-        ) => match other {
-            Some(o) => {
-                let p = middle(o);
-                (h2 - p).length_squared() < (h1 - p).length_squared()
-            }
-            None => false,
-        },
-        (_, Some((h1, h2))) if op.maximizes() => match other {
-            Some(o) => {
-                let p = middle(o);
-                (h2 - p).length_squared() > (h1 - p).length_squared()
-            }
-            None => false,
-        },
+        ) => other.is_some_and(|o| {
+            let p = o.middle();
+            (h2 - p).length_squared() < (h1 - p).length_squared()
+        }),
+        (_, Some((h1, h2))) if op.maximizes() => other.is_some_and(|o| {
+            let p = o.middle();
+            (h2 - p).length_squared() > (h1 - p).length_squared()
+        }),
         _ => false,
     };
     Some(Split {

@@ -114,7 +114,7 @@ UNIT = Unit(
     different={
         ("lib", "pascal"): ("bernstein", "Rust makes the table one time in a `static` `OnceLock`. Rattle makes it in each call"),
         ("lib", "pascal_wide"): ("bernstein", "Rust makes the table one time in a `static` `OnceLock`. Rattle makes it in each call"),
-        ("lib", "binomial"): ("bernstein", "it uses the constant `LOW`, a table of tables, which no rule compares"),
+        ("lib", "binomial"): ("bernstein", "it is the same, and it calls `tabled`"),
         ("lib", "eval_1d"): ("bernstein", "`|s| s.split_last_mut()` stands for `<[f64]>::split_last_mut` as the argument of `and_then`"),
         ("lib", "accumulate"): ("bernstein", "Rattle does not have `and_then(|s| <&mut [f64; N]>::try_from(s).ok())`: the loop after it uses the slice and not an array"),
         ("lib", "det3"): ("bernstein", "`let [x, y, z] = row;` in the body of `at` stands for the pattern in its head"),

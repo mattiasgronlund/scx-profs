@@ -11,6 +11,7 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use std::collections::VecDeque;
 
+use union_find;
 use vectors::{FloatTests, Point3, UnitVec3, Vec3};
 
 type Real = MaybeNan<f64>;
@@ -87,15 +88,13 @@ impl Step {
 pub struct Branches;
 
 #[total]
-pub fn tangent_chain_order<F>(
+pub fn tangent_chain_order(
     curves: &[CurveEnds],
     i: usize,
     cos: Real,
-    tolerance: F,
+    tolerance: impl Fn(Point3) -> Real + Drop + Unconditional,
 ) -> Result<Option<Vec<Step>>, Branches>
-where
-    F: Fn(Point3) -> Real + Drop + Unconditional,
-    ensures { specs.IsOrder (F-Fn.post tolerance) curves.now cos i result }
+    ensures { specs.IsOrder (impl-Fn-Fn.post tolerance) curves.now cos i result }
 {
     if i >= curves.len() {
         return Ok(None);
@@ -103,7 +102,7 @@ where
     // The walk on from the far end of `first`, to where nothing goes on or it comes round to a
     // curve it has walked. Each step takes a curve, so it ends.
     let walk = |first: Step| -> Result<Vec<Step>, Branches>
-        ensures { specs.IsWalk (F-Fn.post tolerance.now) curves.now cos.now first result }
+        ensures { specs.IsWalk (impl-Fn-Fn.post tolerance.now) curves.now cos.now first result }
     {
         let mut taken = vec![false; curves.len()];
         // Marks a curve taken; false for one that was.
@@ -124,7 +123,7 @@ where
             };
             let near = |p: Point3| p.distance(at.point) <= tolerance(at.point);
             let mut on = curves.iter().enumerate().filter_map(|item|
-                ensures { specs.IsOn (F-Fn.post near.now.tolerance.now) near.now.at-point.now dir.now.field-0 cos.now last-index.now last-reversed.now item.0 item.1.now result }
+                ensures { specs.IsOn (impl-Fn-Fn.post near.now.tolerance.now) near.now.at-point.now dir.now.field-0 cos.now last-index.now last-reversed.now item.0 item.1.now result }
             {
                 let (k, c) = item;
                 // Not back over the end just reached.
@@ -178,39 +177,18 @@ pub fn stretch_count(ends: &[[Point3; 2]], reach: Real) -> usize
     ensures { result ≤ length ends.now }
     ensures counts { specs.IsStretchCount reach ends.now result }
 {
-    fn root(up: &[usize], mut i: usize) -> usize
-        total_if { specs.Falls up.now }
-        panics_only_if { ⊥ }
-        ensures { (specs.Falls up.now → result ≤ i) × specs.IsRoot up.now result }
-        ensures leads { (r : ℕ) → specs.ToRoot up.now result r → specs.ToRoot up.now i r }
-    {
-        while let Some(&next) = up.get(i) {
-            if next == i {
-                break;
-            }
-            i = next;
-        }
-        i
-    }
     // Each curve's stretch: the lowest curve it is joined to, end to end.
     let mut up: Vec<usize> = (0..ends.len()).collect();
     for (i, a) in ends.iter().enumerate() {
         for (j, b) in ends.iter().enumerate().skip(i + 1) {
             if a.iter().any(|&p| b.iter().any(|&q| meet(p, q, reach))) {
-                let (ri, rj) = (root(&up, i), root(&up, j));
-                if let Some(slot) = up.get_mut(ri.max(rj)) {
-                    *slot = ri.min(rj);
-                }
+                union_find::join(&mut up, i, j);
             }
         }
     }
-    let mut count = 0;
-    for i in 0..ends.len() {
-        if root(&up, i) == i {
-            count += 1;
-        }
-    }
-    count
+    (0..ends.len())
+        .filter(|&i| union_find::root(&mut up, i) == i)
+        .count()
 }
 
 #[total]
@@ -236,8 +214,7 @@ pub fn gap_probe(ends: &[Point3], past: &[Point3], normal: Vec3, most: Real) -> 
         }
     }
     let (a, b) = least?;
-    let quarter: Real = apart(a, b) / 4.0;
-    Some(a.midpoint(b) - normal * quarter.min(most))
+    Some(a.midpoint(b) - normal * (apart(a, b) / Real::new(4.0)).min(most))
 }
 
 #[total]
@@ -350,8 +327,8 @@ impl Fit<'_> {
     fn rounding(&self, gap: Real) -> Real
         ensures { result ≡ specs.rounding (length self.now.pieces.now) gap }
     {
-        let n = u32::try_from(self.pieces.len()).map_or(INFINITY, |n| Real::new(f64::from(n)));
-        EPSILON * n * gap
+        let n = u32::try_from(self.pieces.len()).map_or(f64::INFINITY, f64::from);
+        EPSILON * Real::new(n) * gap
     }
 
     #[total]

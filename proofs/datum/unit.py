@@ -92,22 +92,21 @@ UNIT = Unit(
     },
     enums={("rt_units", "SmallTopoType"): "tol", ("lib", "DatumError"): "datum"},
     types={("lib", "Result"): "datum"},
-    # `f64::total_cmp` for `Real`, which has none. `plain` gives each NaN the bits of `f64::NAN`.
+    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
     rattle_only={
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
-        " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
+        " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     left_out={
         "datum": ("<DatumError as fmt::Display>", "<DatumError as std::error::Error>"),
     },
     different={
-        ("lib", "path_directions"): ("datum", "`k as u32 as f64 / 16 as u32 as f64` stands for `k as f64 / 16 as f64`, where `k` is less than 17"),
+        ("lib", "path_directions"): ("datum", "`Real::new(PATH_STEPS as f64)` stands for `f64::from(PATH_STEPS)`. No rule reads `Real::new(E as f64)` where `E` is a constant"),
         ("lib", "plane_along_path"): ("datum", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
     },
     helpers={
         ("lib", "const HALF"): "the functions of `different` use it for `0.5`",
-        ("lib", "fn plain"): "the `impl` of `FloatOrder` for `f64` calls it",
         ("lib", "const MINUS_ZERO"): "a name for `MaybeNan :: new ( - 0.0 )`: only a function of `different` uses it",
     },
     complete=("datum",),
