@@ -259,6 +259,15 @@ The doc says that the function gives the distance to the triangle. This is false
 Proved: the test for "inside" (exact numbers, and doubles of 2^500 at most), and that the result is the least distance and never a NaN.
 Open: the error of an answer that is not 0.
 
+## Contracts that say less than they seem to (audit of 2026-12-27)
+The check: try to prove the contract for a wrong implementation. The main laws of all crates of `scx-num` have content. These contracts accept a wrong implementation:
+- Always `None`: `affine_solutions`, `triangular_factor` (`dense`, lane `num-weak1`), and `Vec3::<Ivl>::unit` (`vectors`, repair in the scx-algo session).
+- Always an error: `dual_qp` (`Infeasible { proven: false }`), `sv_decompose` (`Exhausted`), and `Allocation` in five functions of `ordered_solve` (lane `num-weak1`).
+- The full line as the result: the product, `sqrt_tm`, `from_poly` and `from_points` of `taylor` (lane `num-weak3`), and `sqrt` of `Ivl` in `series` (lane `num-weak2`).
+- Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
+- `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
+- The source of the first group is `errors`: `Fits`, `Reserves` and `Refuses` have a free size.
+
 ## Functions with no proof that they end
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
@@ -304,8 +313,9 @@ Open: the error of an answer that is not 0.
   their bounds if each coordinate is zero, or at least 2^-917 in size (`CentreInput`, `CircleFilter.circle_input`, `BisectorInput`). For the bisector, only the
   coordinates of the two ends need this. Open: smaller coordinates that are not zero, in the second tries. A test of 357173 answers found no error above its bound.
 - `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
-  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). `third_by_radius_exact` selects a middle that
-  is almost the nearest: no other try with a finite computed distance is nearer by more than `extra` (`RadiusNearest`).
+  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). the answer of `third_by_radius_exact` is
+  near one of the four exact middles. That this middle is almost the nearest is open: `ExactNearest` does not connect its tries to the code (audit of 2026-12-27, lane `num-weak2`).
+  For a sweep, the exact value is the one for a tangent within `tan_error` of the computed tangent.
 - `arcs2d`, false promises of `third_by_radius_exact` (repeated with the real Rust code), with inputs s, e, h, r:
   - "The first on a tie": (-5,-2), (0,-5), (-20,7), 10 gives the third middle, not the second.
   - "The nearest", when the distances overflow: (1e308,1), (1e308,-1), (-1.2e308,0), 1e307 gives a farther middle.
