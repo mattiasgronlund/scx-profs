@@ -118,7 +118,8 @@ UNIT = Unit(
         "that no root of a cubic is lost in the cases that `CubicKept` leaves out. `CubicKept` is about two critical points next to each other:"
         " with the same sign, that is not 0, the exact p keeps this sign between them, and with different signs one search ran."
         " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
-        " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
+        " and coefficients c0 and c1 that are both zeros. When one of them is not a zero, the balanced coefficients of `scaled_roots` meet"
+        " the condition `IsHeavy`: see `cubic_keeps` in `lemmas/Caller.antt`."
         " Also open: that the interval of a search has only one exact root",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
