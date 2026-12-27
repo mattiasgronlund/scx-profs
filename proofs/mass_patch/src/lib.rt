@@ -353,6 +353,74 @@ fn coefficients(points: &[Vec<[Real; 3]>], weights: Option<&[Vec<Real>]>, o: &[R
     Ok((c, local_w))
 }
 
+/// `row -= d w`: a block of `nurbs`.
+#[total]
+fn less_scaled(row: &mut Vec<Ivl>, d: Real, wrow: &[Ivl])
+    requires { length row.old ≡ length wrow.now }
+    ensures { specs.LessScaled d row.old wrow.now row.new }
+{
+    for (x, &w) in row.iter_mut().zip(wrow) {
+        *x = *x - Ivl::from(d) * w;
+    }
+}
+
+/// One component less `d` times the weight: a block of `nurbs`.
+#[total]
+fn less_weight(cc: &mut Vec<Vec<Ivl>>, d: Real, cw: &[Vec<Ivl>])
+    requires { length cc.old ≡ length cw.now }
+    requires { (k : ℕ) → k < length cc.old → length (specs.get_or cc.old k []) ≡ length (specs.get_or cw.now k []) }
+    ensures { specs.LessWeight d cc.old cw.now cc.new }
+{
+    for (row, wrow) in cc.iter_mut().zip(cw) {
+        less_scaled(row, d, wrow);
+    }
+}
+
+/// The constant that `nurbs` takes from each component: any finite numbers are correct.
+#[total]
+fn centre(c: &[Vec<Vec<Ivl>>], w00: Real) -> [Real; 3]
+    ensures { specs.AllFinite result }
+{
+    let mut shift = [ZERO; 3];
+    for (k, sh) in shift.iter_mut().enumerate() {
+        let a00 = c
+            .get(k)
+            .and_then(|cc| cc.first())
+            .and_then(|r| r.first())
+            .map_or(ZERO, |x| x.mid());
+        let d = a00 / w00;
+        if d.is_finite() {
+            *sh = d;
+        }
+    }
+    shift
+}
+
+/// The table about the patch's own point at `(mu, mv)`, and the shift: a block of `nurbs`.
+#[total]
+fn recentre(c: &mut Vec<Vec<Vec<Ivl>>>) -> [Real; 3]
+    requires { (length c.old ≡ 3) ⊎ (length c.old ≡ 4) }
+    requires { (k : ℕ) → k < 3 → length c.old ≡ 4 → specs.SameShape (specs.get_or c.old k []) (specs.get_or c.old 3 []) }
+    ensures { specs.AllFinite result }
+    ensures table { specs.Recentred c.old result c.new }
+{
+    let mut shift = [ZERO; 3];
+    if let Some(cw) = c.get(3) {
+        let w00 = cw.first().and_then(|r| r.first()).map_or(ZERO, |x| x.mid());
+        if w00.is_finite() && w00 != ZERO {
+            shift = centre(c, w00);
+            let cw = cw.clone();
+            // The Rust code has `for (cc, &d) in c.iter_mut().zip(&shift)`. The contract of that zip does not say that a component past the shorter list keeps its value.
+            for (k, cc) in c.iter_mut().enumerate() {
+                if let Some(&d) = shift.get(k) {
+                    less_weight(cc, d, &cw);
+                }
+            }
+        }
+    }
+    shift
+}
+
 /// The powers 0 to `q` of `dv`: a block of `nurbs`.
 #[total]
 fn powers<level l, const L: usize>(dv: &Ser<L>, q: usize) -> Vec<Ser<L>>
