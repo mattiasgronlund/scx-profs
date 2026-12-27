@@ -1,0 +1,176 @@
+-- The float operations of the functions of `extent1d.rs` that know a period, in the order of the code.
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, ◌/◌, abs, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, NumError, NumFailure
+from Rattle.ranges.specs.Formulas use
+    common, contains, eff_zero, eff_zero_deg, is_some, same, same_to_tol, spanned, two, wrapped, zero
+from Rattle.ranges.types use AtSeam, Extent1d, PeriodicContainment
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- `Inversion::is_success`.
+abbrev pub succeeds : Rattle.ranges.types.Inversion → Bool
+succeeds i = i.contained && is_some i.parameter
+
+-- The two numbers, with the lower one first.
+abbrev pub ordered : Float → Float → Float × Float
+ordered a b = cond (lt b a) (b, a) (a, b)
+
+-- The length is the period, to the scaled zero. A period of zero does not count.
+abbrev pub closed : Extent1d → Float → Bool
+closed e p = not (eq p zero) && same (e.max - e.min) p
+
+-- ---- `contains_periodic_value`
+
+abbrev pub margin : Float → Float
+margin tol = cond (lt zero tol) tol eff_zero_deg
+
+-- Between the ends, moved out by `m`, and not on them.
+abbrev pub inside : Extent1d → (m x : Float) → Bool
+inside e m x = lt (e.min - m) x && lt x (e.max + m)
+
+-- The value `v` in the period that starts at the lower end.
+abbrev pub mapped : Extent1d → (m p v : Float) → Float
+mapped e m p v =
+    let ends = ordered e.min (e.min + p) in
+    cond (le (ends.0 - m) v && le v (ends.1 + m)) v (wrapped ends.0 ends.1 v)
+
+-- The value is at the top of the period, and one period down it is in the interval.
+abbrev pub goes_down : Extent1d → (m p x : Float) → Bool
+goes_down e m p x = not (inside e m x) && (same_to_tol x (ordered e.min (e.min + p)).1 m && inside e m (x - p))
+
+abbrev pub placed : Extent1d → (m p x : Float) → Float
+placed e m p x = cond (goes_down e m p x) (x - p) x
+
+-- A distance past the half of the period goes the other way round.
+abbrev pub shorter : (p d : Float) → Float
+shorter p d = cond (lt (p / two) d) (p - d) d
+
+-- What the function gives when the value is in the interval, or when there is no period.
+abbrev pub direct : Extent1d → (m v : Float) → PeriodicContainment
+direct e m v = record {
+  contained = contains e v m;
+  periodic_value = v;
+  dist_to_min = abs (v - e.min);
+  dist_to_max = abs (v - e.max);
+}
+
+-- `x` is `mapped e m p v`.
+abbrev pub turned_in : Extent1d → (m p v x : Float) → PeriodicContainment
+turned_in e m p v x =
+    let down = goes_down e m p x in
+    let held = inside e m x || down in
+    let y = placed e m p x in
+    record {
+      contained = held;
+      periodic_value =
+          cond (held && (lt (abs (v - e.min)) m || lt (abs (v - e.max)) m)) v
+              (cond (held && lt (e.max + m) y) (y - p) y);
+      dist_to_min = shorter p (cond down (abs (y - e.min)) (y - e.min));
+      dist_to_max = shorter p (abs (e.max - y));
+    }
+
+abbrev pub contained_periodic : Extent1d → (v p tol : Float) → PeriodicContainment
+contained_periodic e v p tol =
+    let m = margin tol in
+    cond (contains e v m || eq p zero) (direct e m v) (turned_in e m p v (mapped e m p v))
+
+abbrev pub clamped_periodic : Extent1d → (v p tol : Float) → Float
+clamped_periodic e v p tol =
+    let c = contained_periodic e v p tol in
+    cond c.contained c.periodic_value (cond (lt c.dist_to_min c.dist_to_max) e.min e.max)
+
+abbrev pub on_periodic_end : Extent1d → (v p tol : Float) → Bool × Float
+on_periodic_end e v p tol =
+    let c = contained_periodic e v p tol in
+    (lt c.dist_to_min tol || lt c.dist_to_max tol, least c.dist_to_min c.dist_to_max)
+
+-- No end of one interval is in the other one.
+abbrev pub apart_periodic : Extent1d → Extent1d → (p tol : Float) → Bool
+apart_periodic a b p tol =
+    not (contained_periodic a b.min p tol).contained && (not (contained_periodic a b.max p tol).contained
+        && (not (contained_periodic b a.min p tol).contained && not (contained_periodic b a.max p tol).contained))
+
+-- ---- `intersect_periodic`
+
+abbrev pub Pieces : Type 0
+Pieces = Option (List Extent1d)
+
+abbrev pub no_piece : Pieces
+no_piece = Some []
+
+-- `None` when an end of the piece is not finite.
+abbrev pub piece : Float → Float → Pieces
+piece a b = one_of (spanned a b)
+  where
+    one_of : Option Extent1d → Pieces
+    one_of (Some e) = Some (e ∷ [])
+    one_of None = None
+
+abbrev pub and_then : Pieces → Pieces → Pieces
+and_then (Some xs) (Some ys) = Some (xs ++ ys)
+and_then _ _ = None
+
+-- `low` and `high` are the ends of `b` in the period of `a`. First: `b` does not run over the end of the period.
+abbrev pub straight : (a b : Extent1d) → (p low high : Float) → Pieces
+straight a b p low high =
+    let from = greatest a.min low in
+    let to = least a.max high in
+    and_then
+        (cond (le a.min (high + eff_zero) && le (low - eff_zero) a.max) (piece from (cond (same from to) from to)) no_piece)
+        (cond (not (closed a p) && (not (closed b p) && same high (a.min + p))) (piece a.min a.min) no_piece)
+
+-- `b` runs over the end of the period.
+abbrev pub around : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
+around a b p low high seam =
+    cond (closed a p && joins seam) (Some (b ∷ []))
+        (and_then
+            (let to = cond (lt high a.min) a.min high in
+             cond (le a.min (high + eff_zero) && not (closed a p && same a.min to)) (piece a.min (least a.max to)) no_piece)
+            (let from = cond (lt a.max low) a.max low in
+             cond (le (low - eff_zero) a.max && not (closed a p && same a.max from)) (piece (greatest a.min from) a.max) no_piece))
+  where
+    joins : AtSeam → Bool
+    joins AtSeam.Join = true
+    joins AtSeam.Split = false
+
+-- `b` starts where it ends, and it covers the period.
+abbrev pub full : (a : Extent1d) → (low high : Float) → AtSeam → Pieces
+full a low high AtSeam.Split =
+    cond (contains a low (neg eff_zero)) (and_then (piece a.min high) (piece low a.max)) (Some (a ∷ []))
+full a _ _ AtSeam.Join = Some (a ∷ [])
+
+abbrev pub pieces : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
+pieces a b p low high seam =
+    cond (lt low (high - eff_zero)) (straight a b p low high)
+        (cond (lt (high + eff_zero) low) (around a b p low high seam)
+            (cond (closed b p) (full a low high seam)
+                (cond (le low a.max) (piece low low) no_piece)))
+
+abbrev pub common_periodic : (a b : Extent1d) → Float → AtSeam → Pieces
+common_periodic a b p seam =
+    let ends = ordered a.min (a.min + p) in
+    cond (finite p)
+        (cond (eq p zero) (single (common a b))
+            (pieces a b p (wrapped ends.0 ends.1 b.min) (wrapped ends.0 ends.1 b.max) seam))
+        None
+  where
+    single : Option Extent1d → Pieces
+    single (Some e) = Some (e ∷ [])
+    single None = None
+
+abbrev pub refusal : Name → (a b : Extent1d) → Float → NumError
+refusal operation a b p =
+    cond (finite p)
+        (cond (eq p zero)
+            (NumError.Failed operation (NumFailure.Disjoint (a.min ∷ a.max ∷ []) (b.min ∷ b.max ∷ [])))
+            (NumError.InvalidInput operation Invalid.Overflows))
+        (NumError.InvalidInput operation Invalid.NotFinite)
+
+abbrev pub Intersects : (a b : Extent1d) → Float → AtSeam → Result (List Extent1d) NumError → Type 0
+Intersects a b p seam (Ok found) = common_periodic a b p seam ≡ Some found
+Intersects a b p seam (Err e) = (common_periodic a b p seam ≡ None) × ((operation : Name) × (e ≡ refusal operation a b p))
