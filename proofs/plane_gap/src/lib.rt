@@ -1,0 +1,310 @@
+//! How near and how far a shape is from an endless plane: `crates/scx-algo/src/geom/plane_gap.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use errors::ErrorKind;
+use extents::Extent3d;
+use vectors::{FloatTests, Point3, UnitVec3};
+
+type Real = MaybeNan<f64>;
+
+const BEHIND: Real = 1e4;
+const STEPS: usize = 32;
+const LEVEL_REACHED: Real = 1e-9;
+const LEVEL_HELD: Real = 1e-6;
+const ON_BOTH: Real = 1e-7;
+const SAME_CUT: Real = 1e-9;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlaneGapError {
+    Empty,
+    NotFinite,
+}
+
+impl PlaneGapError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.refused }
+    {
+        ErrorKind::Refused
+    }
+
+    #[total]
+    pub const fn name(&self) -> &'static str
+        ensures { result.now ≡ specs.name_of self.now }
+    {
+        match self {
+            Self::Empty => "plane_gap_empty",
+            Self::NotFinite => "plane_gap_not_finite",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Endless {
+    pub point: Point3,
+    pub normal: UnitVec3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Stand {
+    pub distance: Real,
+    pub on_plane: Point3,
+    pub on_shape: Point3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Gap {
+    Above(Real),
+    Below(Real),
+    Meets,
+}
+
+#[total]
+pub fn gap_of_levels(low: Real, high: Real) -> Gap
+    ensures { result ≡ specs.gap_of_levels low high }
+{
+    if low > 0.0 {
+        Gap::Above(low)
+    } else if high < 0.0 {
+        Gap::Below(-high)
+    } else {
+        Gap::Meets
+    }
+}
+
+impl Endless {
+    #[total]
+    pub fn height(&self, p: Point3) -> Real
+        ensures { result ≡ specs.height self.now p }
+    {
+        p.distance_along(self.point, *self.normal)
+    }
+
+    #[total]
+    fn facing_back(&self, far: Real) -> Self
+        ensures { specs.IsFacingBack self.now far result }
+    {
+        Self {
+            point: self.point + self.normal * far,
+            normal: if far < 0.0 { self.normal } else { -self.normal },
+        }
+    }
+
+    #[total]
+    fn checked_height(&self, p: Point3) -> Result<Real, PlaneGapError>
+        ensures { result ≡ specs.checked (specs.height self.now p) }
+    {
+        let h = self.height(p);
+        h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
+    }
+
+    #[total]
+    fn wide_height(&self, p: Point3) -> Result<Real, PlaneGapError>
+        ensures { result ≡ specs.checked (specs.wide_height self.now p) }
+    {
+        let quarters = p.to_vec() * 0.25 - self.point.to_vec() * 0.25;
+        let h = quarters.dot(*self.normal) * 4.0;
+        h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
+    }
+
+    #[total]
+    fn stand(&self, h: Real, p: Point3) -> Result<Stand, PlaneGapError>
+        ensures { result ≡ specs.stand self.now h p }
+    {
+        let on_plane = p - self.normal * h;
+        if !(h.is_finite() && p.is_finite() && on_plane.is_finite()) {
+            return Err(PlaneGapError::NotFinite);
+        }
+        Ok(Stand {
+            distance: h.abs(),
+            on_plane,
+            on_shape: p,
+        })
+    }
+
+    pub fn nearest_of<I: IntoIterator<Item = [Point3; 3]> + Drop>(&self, triangles: I) -> Result<Stand, PlaneGapError>
+    where
+        I::IntoIter: Drop,
+        ensures {
+            (made : I-IntoIter) × I-IntoIterator.into_iter_gives triangles made
+            × specs.IsNearestOf self.now I-IntoIter-Iterator.next_gives made result
+        }
+        total_if {
+            I-IntoIterator.into_iter-total_if this-call triangles
+            × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives triangles made
+              → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+            × ((x : _) → I-IntoIter-Drop.drop-total_if this-call x)
+        }
+    {
+        let mut nearest: Option<(Real, Point3)> = None;
+        let mut crossing: Option<Point3> = None;
+        for [a, b, c] in triangles {
+            let a = (a, self.checked_height(a)?);
+            let b = (b, self.checked_height(b)?);
+            let c = (c, self.checked_height(c)?);
+            for (p, h) in [a, b, c] {
+                if nearest.is_none_or(|it| total_if { ⊤ } { let (best, _) = it; h.abs() < best.abs() }) {
+                    nearest = Some((h, p));
+                }
+            }
+            for ((p, hp), (q, hq)) in [(a, b), (b, c), (c, a)] {
+                if crossing.is_none() && ((hp < 0.0 && hq > 0.0) || (hp > 0.0 && hq < 0.0)) {
+                    crossing = Some(p + (q - p) * (hp / (hp - hq)));
+                }
+            }
+        }
+        let (h, p) = nearest.ok_or(PlaneGapError::Empty)?;
+        crossing.map_or_else(|| total_if { ⊤ } { self.stand(h, p) }, |x| total_if { ⊤ } { self.stand(0.0, x) })
+    }
+
+    pub fn farthest_of<I: IntoIterator<Item = Point3> + Drop>(&self, points: I) -> Result<Stand, PlaneGapError>
+    where
+        I::IntoIter: Drop,
+        ensures {
+            (made : I-IntoIter) × I-IntoIterator.into_iter_gives points made
+            × specs.IsFarthestOf self.now I-IntoIter-Iterator.next_gives made result
+        }
+        total_if {
+            I-IntoIterator.into_iter-total_if this-call points
+            × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives points made
+              → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+            × ((x : _) → I-IntoIter-Drop.drop-total_if this-call x)
+        }
+    {
+        let mut farthest: Option<(Real, Point3)> = None;
+        for p in points {
+            let h = self.wide_height(p)?;
+            if farthest.is_none_or(|it| total_if { ⊤ } { let (best, _) = it; h.abs() > best.abs() }) {
+                farthest = Some((h, p));
+            }
+        }
+        let (h, p) = farthest.ok_or(PlaneGapError::Empty)?;
+        self.stand(h, p)
+    }
+
+    pub fn farthest_in<F: Fn(Point3) -> Option<Point3> + Drop>(
+        &self,
+        bounds: &Extent3d,
+        low: Real,
+        high: Real,
+        closest: F,
+    ) -> Option<Stand>
+        ensures { specs.IsFarthestIn self.now bounds.now low high (F-Fn.post closest) result }
+        requires { (p : _) → F-Fn.pre closest p }
+        total_if { ((f : _) (p : _) → F-Fn.call-total_if this-call f p) × ((f : _) → F-Drop.drop-total_if this-call f) }
+        panics_only_if { ((f : _) × (p : _) × F-Fn.call-allows this-call f p panic) ⊎ ((f : _) × F-Drop.drop-allows this-call f panic) }
+    {
+        let far = if high.abs() >= low.abs() { high } else { low };
+        // The farthest point is the one nearest a plane through that level, looking back.
+        let p = self.facing_back(far).lowest_in(bounds, 0.0, closest)?;
+        // That plane's own point is rounded, by more than the level is held to where this
+        // one's lies far from the origin: the answer is held to the level asked for, by this one.
+        let h = self.height(p);
+        if (h - far).abs() > LEVEL_HELD {
+            return None;
+        }
+        self.stand(h, p).ok()
+    }
+
+    pub fn lowest_in<F: Fn(Point3) -> Option<Point3> + Drop>(
+        &self,
+        bounds: &Extent3d,
+        level: Real,
+        closest: F,
+    ) -> Option<Point3>
+        ensures { specs.IsLowestIn self.now bounds.now level (F-Fn.post closest) result }
+        requires { (p : _) → F-Fn.pre closest p }
+        total_if { ((f : _) (p : _) → F-Fn.call-total_if this-call f p) × ((f : _) → F-Drop.drop-total_if this-call f) }
+        panics_only_if { ((f : _) × (p : _) × F-Fn.call-allows this-call f p panic) ⊎ ((f : _) × F-Drop.drop-allows this-call f panic) }
+    {
+        starts(bounds).find_map(|seed| {
+            let start = closest(seed - self.normal * (self.height(seed) + BEHIND))?;
+            let p = self.step_down(start, level, &closest);
+            ((self.height(p) - level).abs() <= LEVEL_HELD).then_some(p)
+        })
+    }
+
+    fn step_down<F: Fn(Point3) -> Option<Point3>>(
+        &self,
+        start: Point3,
+        level: Real,
+        closest: &F,
+    ) -> Point3
+        ensures { specs.Descends self.now level (F-Fn.post closest.now) 32 start result }
+        requires { (p : _) → F-Fn.pre closest.now p }
+        total_if { (p : _) → F-Fn.call-total_if this-call closest p }
+        panics_only_if { (f : _) × (p : _) × F-Fn.call-allows this-call f p panic }
+    {
+        let mut p = start;
+        for _ in 0..STEPS {
+            let h = self.height(p);
+            if h - level <= LEVEL_REACHED {
+                break;
+            }
+            match closest(p - self.normal * (h + BEHIND)) {
+                Some(next) if self.height(next) < h => p = next,
+                _ => break,
+            }
+        }
+        p
+    }
+
+    pub fn meet_in<F: Fn(Point3) -> Option<Point3> + Drop>(
+        &self,
+        bounds: &Extent3d,
+        closest: F,
+    ) -> Option<Point3>
+        ensures { specs.IsMeetIn self.now bounds.now (F-Fn.post closest) result }
+        requires { (p : _) → F-Fn.pre closest p }
+        total_if { ((f : _) (p : _) → F-Fn.call-total_if this-call f p) × ((f : _) → F-Drop.drop-total_if this-call f) }
+        panics_only_if { ((f : _) × (p : _) × F-Fn.call-allows this-call f p panic) ⊎ ((f : _) × F-Drop.drop-allows this-call f panic) }
+    {
+        starts(bounds).find_map(|seed| self.step_together(seed, &closest))
+    }
+
+    fn step_together<F: Fn(Point3) -> Option<Point3>>(
+        &self,
+        start: Point3,
+        closest: &F,
+    ) -> Option<Point3>
+        ensures { specs.Closes self.now (F-Fn.post closest.now) 32 (specs.foot self.now (specs.height self.now start) start) result }
+        requires { (p : _) → F-Fn.pre closest.now p }
+        total_if { (p : _) → F-Fn.call-total_if this-call closest p }
+        panics_only_if { (f : _) × (p : _) × F-Fn.call-allows this-call f p panic }
+    {
+        let mut from = start - self.normal * self.height(start);
+        for _ in 0..STEPS {
+            let p = closest(from)?;
+            let h = self.height(p);
+            if h.abs() <= ON_BOTH {
+                return Some(p);
+            }
+            from = p - self.normal * h;
+        }
+        None
+    }
+
+    #[total]
+    pub fn is_same_cut(&self, other: &Self) -> bool
+        ensures { result ≡ specs.is_same_cut self.now other.now }
+    {
+        let far = |p: Point3| p.to_vec().length();
+        let tol = SAME_CUT * (Real::new(1.0) + far(self.point).max(far(other.point)));
+        self.point.distance(other.point) <= tol
+            && (*self.normal - *other.normal).length() <= SAME_CUT
+    }
+}
+
+#[total]
+fn starts(bounds: &Extent3d) -> core::iter::Chain<core::iter::Once<Point3>, core::array::IntoIter<Point3, 8>>
+    ensures { specs.IsStarts bounds.now result.first result.second }
+{
+    core::iter::once(bounds.mid()).chain(bounds.corners())
+}
