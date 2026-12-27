@@ -7,6 +7,8 @@
 
 use core::num::MaybeNan;
 
+use budget::{Budget, Stop};
+use errors::solve::{SolveError, SolveFailure};
 use extents::Extent3d;
 use geom::plane::point_project_to_plane;
 use ranges::{FloatTests, is_zero};
@@ -19,6 +21,7 @@ use vectors::{Point3, UnitVec3, Vec3, sqrt};
 
 type Real = MaybeNan<f64>;
 
+const OP: &str = "global_solve::solve";
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
@@ -680,6 +683,236 @@ pub struct Split {
 pub enum Next {
     Done,
     Split,
+}
+
+/// The three tests that a Rust hook gets without its own text are `boxes_may_contain`,
+/// `all_leaves` and `split_largest`.
+///
+/// `after hooks found n` is a state that can come after the visits to `n` branches.
+/// `settled hooks found nodes` is what is true of a branch when the search leaves it.
+pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
+    type Error;
+    ghost after: { Self → types.Accumulator O → ℕ → Type 0 };
+    ghost settled: { Self → types.Accumulator O → specs.Nodes T → Type 0 };
+
+    fn local_solve(
+        &mut self,
+        branch: &Branch<'_, T, N>,
+        found: &mut Accumulator<O>,
+        budget: &mut Budget,
+    ) -> Result<Next, SolveError<Self::Error>>
+        ensures counts { (n : ℕ) → after self.old found.old n → after self.new found.new n }
+        ensures pays { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures settles { result ≡ Ok types.Next.Done → settled self.new found.new branch.now.nodes }
+        ensures stays { (nodes : _) → settled self.old found.old nodes → settled self.new found.new nodes };
+
+    fn may_contain(
+        &mut self,
+        branch: &Branch<'_, T, N>,
+        found: &Accumulator<O>,
+    ) -> Result<bool, SolveError<Self::Error>>
+        ensures counts { (n : ℕ) → after self.old found.now n → after self.new found.now (n + 1) }
+        ensures settles { result ≡ Ok false → settled self.new found.now branch.now.nodes }
+        ensures stays { (nodes : _) → settled self.old found.now nodes → settled self.new found.now nodes };
+
+    fn is_ready(&self, branch: &Branch<'_, T, N>) -> bool;
+
+    fn split_choice(
+        &self,
+        branch: &Branch<'_, T, N>,
+        found: &Accumulator<O>,
+    ) -> Result<Split, SolveError<Self::Error>>;
+}
+
+#[total]
+pub fn boxes_may_contain<T, O: SolutionObject, E, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &Accumulator<O>,
+) -> Result<bool, SolveError<E>>
+    ensures {
+        result ≡ Ok (specs.may_contain found.now.options.operation found.now.options.tolerance found.now.best_sq (specs.boxes branch.now.nodes))
+    }
+{
+    let o = found.options();
+    Ok(may_contain(
+        &o.operation,
+        &branch.boxes(),
+        o.tolerance,
+        found.best_sq(),
+    ))
+}
+
+#[total]
+pub fn all_leaves<T, const N: usize>(branch: &Branch<'_, T, N>) -> bool
+    ensures { result ≡ specs.all_leaves branch.now.nodes }
+{
+    branch.nodes().iter().all(|n: &&Node<T>| -> bool
+        ensures { result ≡ specs.is_leaf n.now.now }
+    { n.is_leaf() })
+}
+
+#[total]
+pub fn split_largest<T, O: SolutionObject, E: Drop, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &Accumulator<O>,
+) -> Result<Split, SolveError<E>>
+    ensures {
+        elim (specs.split_choice found.now.options.operation branch.now.trees branch.now.nodes) [
+          | Some split ↦ result ≡ Ok split
+          | None ↦ specs.no_node N result
+        ]
+    }
+{
+    split_choice(&found.options().operation, branch).ok_or(SolveError::Failed {
+        operation: "global_solve::split_choice",
+        failure: SolveFailure::NoNodeToSubdivide { trees: N },
+    })
+}
+
+#[derive(Drop)]
+pub struct Unfinished<O, E> {
+    pub error: SolveError<E>,
+    pub found: Accumulator<O>,
+}
+
+impl<O: Drop, E> From<Unfinished<O, E>> for SolveError<E> {
+    ghost from_gives = { λ u made. made ≡ u.error };
+
+    #[total]
+    fn from(u: Unfinished<O, E>) -> Self {
+        u.error
+    }
+}
+
+#[total]
+pub fn record_nodes<T, O: SolutionObject, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &mut Accumulator<O>,
+) -> Next
+    requires { N ≤ specs.MAX_OBJECTS }
+    ensures { result ≡ types.Next.Done }
+    ensures adds { found.new ≡ record found.old { solutions = found.old.solutions ++ specs.of_nodes branch.now.ids ∷ [] } }
+{
+    found.push(Solution::nodes(*branch.ids()));
+    Next::Done
+}
+
+#[total]
+pub fn solve<T: Drop, O, S, const N: usize>(
+    trees: [&SplitTree<T>; N],
+    mut found: Accumulator<O>,
+    hooks: &mut S,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Accumulator<O>, Unfinished<O, S::Error>>
+where
+    O: SolutionObject,
+    S: BranchSolver<T, O, N>,
+    requires some { 0 < N }
+    requires fits { N ≤ specs.MAX_OBJECTS }
+    ensures visits {
+        specs.Visits (S-BranchSolver.after hooks.old found) (S-BranchSolver.after hooks.new (specs.found_of result)) budget.old budget.new
+    }
+    ensures covers { (all : _) → result ≡ Ok all → specs.AllCovered (S-BranchSolver.settled hooks.new all) trees }
+{
+    match search(trees, &mut found, hooks, budget, stop) {
+        Ok(()) => Ok(found),
+        Err(error) => Err(Unfinished { error, found }),
+    }
+}
+
+#[total]
+fn search<T: Drop, O, S, const N: usize>(
+    trees: [&SplitTree<T>; N],
+    found: &mut Accumulator<O>,
+    hooks: &mut S,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SolveError<S::Error>>
+where
+    O: SolutionObject,
+    S: BranchSolver<T, O, N>,
+    requires some { 0 < N }
+    requires fits { N ≤ specs.MAX_OBJECTS }
+    ensures visits {
+        specs.Visits (S-BranchSolver.after hooks.old found.old) (S-BranchSolver.after hooks.new found.new) budget.old budget.new
+    }
+    ensures covers { result ≡ Ok tt → specs.AllCovered (S-BranchSolver.settled hooks.new found.new) trees }
+{
+    let invalid = |reason: &'static str| -> SolveError<S::Error> {
+        SolveError::InvalidInput {
+            operation: OP,
+            reason,
+        }
+    };
+    let stopped = |failure: SolveFailure| -> SolveError<S::Error> {
+        SolveError::Failed {
+            operation: OP,
+            failure,
+        }
+    };
+    let mut root: [Option<NodeId>; N] = [None; N];
+    let mut trees_left = trees.into_iter();
+    for slot in root.iter_mut() {
+        let Some(tree) = trees_left.next() else {
+            break;
+        };
+        *slot = tree.root();
+    }
+    let Some(&Some(any)) = root.first() else {
+        return Err(invalid("a tree is empty"));
+    };
+    if root.iter().any(|r: &Option<NodeId>| -> bool
+        ensures { result ≡ elim r.now [ Some _ ↦ false | None ↦ true ] }
+    { r.is_none() }) {
+        return Err(invalid("a tree is empty"));
+    }
+    let roots = root.map(|r: Option<NodeId>| -> NodeId
+        ensures { result ≡ elim r [ Some id ↦ id | None ↦ any.now ] }
+    { r.unwrap_or(any) });
+    let mut stack = vec![roots];
+    while let Some(ids) = stack.pop() {
+        if budget.charge(1).is_err() {
+            return Err(stopped(SolveFailure::BranchesExhausted {
+                limit: budget.limit(),
+            }));
+        }
+        if stop.is_set() {
+            return Err(stopped(SolveFailure::Cancelled));
+        }
+        let Some(branch) = Branch::new(trees, ids) else {
+            return Err(invalid("a node is not in its tree"));
+        };
+        // no answers in this branch
+        if !hooks.may_contain(&branch, found)? {
+            continue;
+        }
+        if hooks.is_ready(&branch) && hooks.local_solve(&branch, found, budget)? == Next::Done {
+            continue;
+        }
+        let Split { tree, order } = hooks.split_choice(&branch, found)?;
+        let halves = match branch.nodes().get(tree) {
+            Some(n) => n.children(),
+            None => None,
+        };
+        let Some([a, b]) = halves else {
+            return Err(invalid("the split chosen is of a leaf or of no tree"));
+        };
+        let (first, second) = match order {
+            ChildOrder::Given => (a, b),
+            ChildOrder::Swapped => (b, a),
+        };
+        let mut first_ids = ids;
+        let mut second_ids = ids;
+        if let (Some(f), Some(s)) = (first_ids.get_mut(tree), second_ids.get_mut(tree)) {
+            *f = first;
+            *s = second;
+        }
+        // the first half is visited (all of it) first, as the recursion upstream
+        stack.push(second_ids);
+        stack.push(first_ids);
+    }
+    Ok(())
 }
 
 // ---- The box tests
