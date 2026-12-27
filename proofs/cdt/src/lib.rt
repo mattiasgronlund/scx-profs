@@ -156,6 +156,33 @@ pub enum Lenient {
     Yes,
 }
 
+pub fn triangulate(
+    points: &[Point2],
+    segments: &[[u32; 2]],
+    budget: &mut Budget,
+) -> Result<Vec<[u32; 3]>, CdtError>
+    requires few { length points.now < 536870911 }
+    ensures inside { (out : _) → result ≡ Ok out → specs.Filled points.now segments.now types.No out }
+    ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Unfilled points.now segments.now types.No budget.old.limit e }
+    ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+{
+    triangulate_as(points, segments, Lenient::No, budget)
+}
+
+pub fn triangulate_as(
+    points: &[Point2],
+    segments: &[[u32; 2]],
+    lenient: Lenient,
+    budget: &mut Budget,
+) -> Result<Vec<[u32; 3]>, CdtError>
+    requires few { length points.now < 536870911 }
+    ensures inside { (out : _) → result ≡ Ok out → specs.Filled points.now segments.now lenient out }
+    ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Unfilled points.now segments.now lenient budget.old.limit e }
+    ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+{
+    Triangulation::new(points, segments, lenient, budget)?.triangles()
+}
+
 #[derive(Clone, Drop)]
 pub struct Triangulation {
     t: Cdt,
@@ -313,6 +340,33 @@ impl Triangulation {
             self.t.insert(n + i, &mut todo, budget)?;
         }
         debug_assert_eq!(self.t.n, n + k);
+        Ok(())
+    }
+
+    // The Rust parameter is the pattern `[a, b]`.
+    pub fn split(&mut self, ends: [u32; 2], at: Point2, budget: &mut Budget) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old.t }
+        requires small { 16 * (length self.old.t.tris + 3) * (length self.old.t.tris + 3) + 64 < 18446744073709551616 }
+        ensures valid { specs.Valid self.new.t × (self.new.lenient ≡ self.old.lenient) }
+        ensures halves {
+            result ≡ Ok tt → (a b : ℕ) → ends ≡ a ∷ b ∷ [] → specs.Halved a b at self.old.lenient self.old.t self.new.t
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e → (a b : ℕ) → ends ≡ a ∷ b ∷ [] → specs.Whole a b at self.old.lenient budget.old.limit self.old.t e
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let [a, b] = ends;
+        let n = self.t.n;
+        if a >= n || b >= n {
+            return Err(CdtError::NoSuchPoint { segment: 0 });
+        }
+        let uses = if a == b { 0 } else { self.t.unmark(a, b)? };
+        self.insert(&[at], budget)?;
+        for _ in 0..uses {
+            self.t.constrain(a, n, self.lenient, budget)?;
+            self.t.constrain(n, b, self.lenient, budget)?;
+        }
         Ok(())
     }
 
