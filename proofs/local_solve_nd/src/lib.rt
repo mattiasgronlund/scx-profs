@@ -363,3 +363,294 @@ impl<const N: usize, C> LocalSolveNd<N, C> {
         c
     }
 }
+
+impl<const N: usize, C: ConvergedNd<N>> LocalSolveNd<N, C> {
+    #[total]
+    pub fn solve<E, F>(&self, mut f: F, guess: [Real; N]) -> Result<NdReport<N>, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(&[Real; N]) -> Result<([Real; N], [[Real; N]; N]), E> + Drop + Unconditional,
+        requires fits { N * self.now.max_iter < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Solves F-FnMut.post E-EvalError.ends (C-ConvergedNd.says self.now.converged) N self.now.domain
+                self.now.desired_accuracy self.now.acceptable_accuracy self.now.max_iter guess f result after
+        }
+    {
+        let report = |outcome, reason, iterations| NdReport {
+            outcome,
+            reason,
+            iterations,
+        };
+        let mut reason = TerminationReason::UnableToConverge;
+        let mut iteration: u64 = 0;
+        let mut x = guess;
+
+        let Some((mut values, mut jac)) = evaluated(f(&x))? else {
+            return Ok(report(
+                Outcome::Best(x),
+                TerminationReason::GuessUnevaluated,
+                iteration,
+            ));
+        };
+
+        if self.converged.solved(&x, &values) {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        let mut sum_f = sum_abs(&values);
+
+        if sum_f < self.desired_accuracy && self.converged.guess_converged(&x, &values) {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        let mut best_sum_f = sum_f;
+        let mut best_guess = guess;
+
+        let mut boundary_hits: u64 = 0;
+        let mut hit_all_bounds_count: u64 = 0;
+        let mut clamped = false;
+        let mut out_of_bounds_counts = [0u64; N];
+        let mut matrix = Matrix::try_new(N, N)?;
+
+        'iterations: while iteration < self.max_iter {
+            for (i, row) in jac.iter().enumerate() {
+                for (j, &v) in row.iter().enumerate() {
+                    matrix.set_at(i, j, v)?;
+                }
+            }
+            let rhs = values.map(|v| -v);
+            let mut step = [ZERO; N];
+            match matrix.solve_linear_system(&rhs) {
+                Ok(s) => {
+                    for (d, v) in step.iter_mut().zip(s.x) {
+                        *d = v;
+                    }
+                }
+                Err(e) if is_bad_jacobian(&e) => {
+                    reason = TerminationReason::BadJacobian;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+
+            let mut step_scale: Real = 1.0;
+            let next = loop {
+                let mut step_size: Real = 0.0;
+                let mut next_guess = x;
+                for (ng, &s) in next_guess.iter_mut().zip(&step) {
+                    let this_step = step_scale * s;
+                    step_size += this_step.abs();
+                    *ng += this_step;
+                }
+
+                if step_size < self.desired_accuracy * self.desired_accuracy {
+                    if sum_f < self.acceptable_accuracy {
+                        return Ok(report(
+                            Outcome::Root(x),
+                            TerminationReason::FoundAnswerClose,
+                            iteration,
+                        ));
+                    }
+                    let reason = if clamped {
+                        TerminationReason::OutOfBounds
+                    } else {
+                        TerminationReason::UnableToConverge
+                    };
+                    return Ok(report(Outcome::Best(x), reason, iteration));
+                }
+
+                let first_x = self.clamp_counting(next_guess, &mut out_of_bounds_counts);
+                clamped = first_x.any();
+
+                let first = evaluated(f(&first_x.x))?;
+                if first.is_none() {
+                    reason = TerminationReason::UnableToConverge;
+                    if !clamped {
+                        break 'iterations;
+                    }
+                }
+                let mut candidate = first.map(|(f, jac)| Candidate {
+                    x: first_x.x,
+                    sum: sum_abs(&f),
+                    f,
+                    jac,
+                });
+
+                if clamped {
+                    let mut scale_factor: Real = 1.0;
+                    for ((&ng, &ngc), &cur) in next_guess.iter().zip(&first_x.x).zip(&x) {
+                        let base_step = ng - cur;
+                        if base_step.abs() > EFF_ZERO {
+                            let this_scale = (ngc - cur) / base_step;
+                            if this_scale < scale_factor {
+                                scale_factor = this_scale;
+                            }
+                        }
+                    }
+
+                    if scale_factor < ONE - EFF_ZERO && scale_factor > 0.0 {
+                        let mut scaled = x;
+                        for (ncs, &s) in scaled.iter_mut().zip(&step) {
+                            let this_step = step_scale * s;
+                            *ncs += scale_factor * this_step;
+                        }
+                        let scaled = self.clamp_counting(scaled, &mut out_of_bounds_counts).x;
+
+                        if let Some((f2, jac2)) = evaluated(f(&scaled))? {
+                            let scaled_sum = sum_abs(&f2);
+                            if candidate.as_ref().is_none_or(|c| scaled_sum < c.sum) {
+                                candidate = Some(Candidate {
+                                    x: scaled,
+                                    f: f2,
+                                    jac: jac2,
+                                    sum: scaled_sum,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                let Some(c) = candidate else {
+                    break 'iterations;
+                };
+
+                if self.converged.solved(&c.x, &c.f) || c.sum < self.desired_accuracy {
+                    return Ok(report(
+                        Outcome::Root(c.x),
+                        TerminationReason::FoundAnswerConverged,
+                        iteration,
+                    ));
+                }
+
+                if c.sum >= sum_f
+                    && self.step_cutting
+                    && sum_f > self.acceptable_accuracy
+                    && step_scale.abs() > 0.0001
+                {
+                    step_scale /= 10.0;
+                    if step_scale > 0.0 && step_scale < 0.001 {
+                        step_scale = -1.0;
+                    }
+                    continue;
+                }
+                break c;
+            };
+            let next_sum_f = next.sum;
+            values = next.f;
+            jac = next.jac;
+
+            if iteration > 2 && next_sum_f >= sum_f && sum_f < self.acceptable_accuracy / 100.0 {
+                reason = TerminationReason::FoundAnswerClose;
+                break;
+            }
+
+            let change_factor: Real = 0.000001;
+            if iteration > 2
+                && (next_sum_f - sum_f).abs() < sum_f * change_factor
+                && sum_f > self.acceptable_accuracy / 100.0
+            {
+                reason = TerminationReason::UnableToConverge;
+                break;
+            }
+
+            if next_sum_f < best_sum_f {
+                best_sum_f = next_sum_f;
+                best_guess = next.x;
+            }
+
+            if next_sum_f > sum_f && sum_f < self.acceptable_accuracy && sum_f < best_sum_f {
+                best_sum_f = sum_f;
+                best_guess = x;
+            }
+
+            sum_f = next_sum_f;
+            let mut step_size: Real = 0.0;
+            for (cur, &ng) in x.iter().zip(&next.x) {
+                step_size += (cur - ng).abs();
+            }
+            x = next.x;
+
+            if step_size < EFF_ZERO_SQ {
+                reason = TerminationReason::UnableToConverge;
+                break;
+            }
+
+            if self.boundary_handler != BoundaryHandler::Ignore {
+                let mut hits_all_boundaries = true;
+                for i in 0..N {
+                    let count = &mut out_of_bounds_counts[i];
+                    let (dom, s) = (&self.domain[i], step[i]);
+                    if *count != 0 {
+                        *count = 0;
+                        if Walls::of(*dom)
+                            .interval()
+                            .is_some_and(|e| s.abs() > THOUSANDTH * e.length())
+                        {
+                            boundary_hits += 1;
+                        }
+                    } else {
+                        hits_all_boundaries = false;
+                        if self.boundary_handler == BoundaryHandler::HitsAllBoundaries {
+                            break;
+                        }
+                    }
+                }
+
+                if hits_all_boundaries && N != 0 {
+                    hit_all_bounds_count += 1;
+                }
+
+                let out = match self.boundary_handler {
+                    BoundaryHandler::TotalHits { max } => boundary_hits > max,
+                    BoundaryHandler::HitsAllBoundaries => hit_all_bounds_count > 2,
+                    BoundaryHandler::Ignore => false,
+                };
+                if out {
+                    reason = TerminationReason::OutOfBounds;
+                    break;
+                }
+            }
+
+            iteration += 1;
+        }
+
+        if sum_f > best_sum_f && best_sum_f.abs() < BIG_DOUBLE {
+            sum_f = best_sum_f;
+            x = best_guess;
+            if evaluated(f(&x))?.is_none() {
+                return Ok(report(
+                    Outcome::Best(x),
+                    TerminationReason::UnableToConverge,
+                    iteration,
+                ));
+            }
+        }
+
+        if sum_f < self.desired_accuracy {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        if sum_f < self.acceptable_accuracy {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerClose,
+                iteration,
+            ));
+        }
+
+        Ok(report(Outcome::Best(x), reason, iteration))
+    }
+}
