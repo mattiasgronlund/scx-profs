@@ -177,8 +177,6 @@ UNIT = Unit(
         ("lib", "LOW"): "bernstein",
     },
     helpers={
-        ("lib", "const MIN_POSITIVE"): "`rounded_up` uses it for `f64::MIN_POSITIVE`",
-        ("lib", "const TWO"): "a name for `2.0`: only a function of `different` uses it",
         ("lib", "const NAN"): "a name for `f64::NAN`: only a function of `different` uses it",
     },
 )
