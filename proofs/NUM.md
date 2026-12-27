@@ -30,19 +30,21 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `qp.rs` | 17 | 388 | qp | text and proofs in work |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
+| `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | - | not started |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions of `fmath` and `eft`: `sin_cos_terms`, `exact_product` and `less_product` are proved on the branch `num-terms` (`6e7405f`, from
-`gamma-1`), in the crates `fmath_terms` and `eft_products`. They come to `num-proofs` with `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
+remaining functions of `fmath` and `eft`: `sin_cos_terms`, `exact_product` and `less_product` are proved in
+the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved in `fmath_unit`.
 `Rigid2::onto` can now use `fmath_unit`.
 
-Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
-A trial merge of `gamma-1` into `num-proofs` has one conflict, in `proofs/units.py`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
-`fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
+`num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
+`compare.py` stops with an error.
 
 After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
 with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
+
+The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintainers about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`.
 
 ## Differences between doc comments and code
 
