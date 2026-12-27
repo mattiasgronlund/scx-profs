@@ -141,8 +141,16 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 76 units agree, and the command with
-`--part algo` ends with exit code 0. The units have 2221 functions whose text the program accepts, and 66 functions in `different`. A function
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 72 of the 76 units agree with the text of the first
+paragraph. The other four still have the text before SCX PR #857, #861 and #899, thus the command with `--part algo` ends with exit code 1. The proofs
+for their new text are in work:
+
+- `fmath_unit`: `round_or` and `ball_or`.
+- `dense`: `reflect`, `finite` and `least_squares`.
+- `ordered_solve`: `Band`, `Normal` and `Storage`.
+- `affine`: `Affine::axis_lengths`.
+
+The 72 units have 2130 functions whose text the program accepts, and 64 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crates with the most of them are `polynomial` (18) and `cdt` (13).
 
