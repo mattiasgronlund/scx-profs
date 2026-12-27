@@ -1,0 +1,128 @@
+-- The scale about a point, the images of a line and of an axis, the move of a pivot, and the 4x4 matrix.
+from Rattle.affine.specs.Contracts use Refuses
+from Rattle.affine.specs.Formulas use about, apply, apply_vec, columns, eight, eighth, first, second, third, vector_of
+from Rattle.affine.specs.Regularity use entries_of, larger_in
+from Rattle.affine.specs.Shapes use Map, image, less, linear
+from Rattle.affine.specs.Exact use same_vec, vec
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌-◌, ◌/◌, lit, neg
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.errors.types use Invalid, NumError
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.small_matrix.specs.Exact use exact
+from Rattle.small_matrix.specs.Formulas use entry
+from Rattle.vectors.specs use is_finite, length, minus, one, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleLanguage.Options use find
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌-◌ as ◌-ℚ◌
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+-- ---- The scale
+
+abbrev pub can_scale : Point3 Float → Float → Bool
+can_scale c f = (is_finite (vector_of c) && finite f) && not (eq f zero)
+
+abbrev pub scaling : Point3 Float → Float → Affine
+scaling c f =
+    about c (record { x = f; y = zero; z = zero }) (record { x = zero; y = f; z = zero }) (record { x = zero; y = zero; z = f })
+
+-- The formula, or the one reason of an error. No test looks at the translation: it is not finite when it overflows.
+abbrev pub Scales : Point3 Float → Float → Result Affine NumError → Type 0
+Scales c f result = elim result [
+  | Ok m ↦ (can_scale c f ≡ true) × (m ≡ scaling c f)
+  | Err e ↦ Refuses Invalid.ScaleFactor e × (can_scale c f ≡ false)
+]
+
+abbrev pub scalingQ : Vec3 ℚ → ℚ → Map ℚ
+scalingQ c f = record {
+  x = vec f 𝟘 𝟘; y = vec 𝟘 f 𝟘; z = vec 𝟘 𝟘 f;
+  shift = less exact c (vec (f *ℚ c.x) (f *ℚ c.y) (f *ℚ c.z));
+}
+
+-- On exact numbers, a point goes to the centre plus `f` times its offset from the centre: the centre stays.
+pub scales_offsets : (c p : Vec3 ℚ) (f : ℚ)
+    → less exact (image exact (scalingQ c f) p) c
+      ≡ vec (f *ℚ (p.x -ℚ c.x)) (f *ℚ (p.y -ℚ c.y)) (f *ℚ (p.z -ℚ c.z))
+scales_offsets c p f =
+    same_vec (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- ---- An axis
+
+abbrev pub over : Vec3 Float → Float → Vec3 Float
+over v d = record { x = v.x / d; y = v.y / d; z = v.z / d }
+
+abbrev pub negated : Vec3 Float → Vec3 Float
+negated v = record { x = neg v.x; y = neg v.y; z = neg v.z }
+
+-- A coordinate that is within a relative 1e-9 of the largest size
+abbrev pub is_large : Float → Float → Bool
+is_large largest c = le (largest * (one - lit 4472406533629990549)) (abs c)
+
+abbrev pub leading : Vec3 Float → Option Float
+leading v = find (is_large (larger_in zero (entries_of v))) (entries_of v)
+
+abbrev pub oriented : Vec3 Float → Vec3 Float
+oriented v = elim (leading v) [ | Some c ↦ cond (lt c zero) (negated v) v | None ↦ v ]
+
+-- 1e-9
+abbrev pub least_length : Float
+least_length = lit 4472406533629990549
+
+abbrev pub has_axis : Affine → Point3 Float → Vec3 Float → Bool
+has_axis m p v =
+    let l = length (apply_vec m v) in
+    is_finite (vector_of (apply m p)) && finite l && not (le l least_length)
+
+-- The formula, or the one reason of an error. The length is the rounded one: it is not finite for an image that is finite and
+-- whose square overflows, and that image has the error too.
+abbrev pub MovesAxis : Affine → Point3 Float → Vec3 Float → Result (Point3 Float × Vec3 Float) NumError → Type 0
+MovesAxis m p v result = elim result [
+  | Ok r ↦ (has_axis m p v ≡ true) × (r.0 ≡ apply m p) × (r.1 ≡ oriented (over (apply_vec m v) (length (apply_vec m v))))
+  | Err e ↦ Refuses Invalid.NoFiniteAxis e × (has_axis m p v ≡ false)
+]
+
+-- ---- The move of a pivot
+
+abbrev pub pivot_move : Affine → Vec3 Float → Vec3 Float
+pivot_move m p = minus p (apply_vec m p)
+
+-- On exact numbers, the linear part and then this move keep the pivot.
+pub pivot_stays : (m : Map ℚ) (p : Vec3 ℚ)
+    → image exact (record { x = m.x; y = m.y; z = m.z; shift = less exact p (linear exact m p) }) p ≡ p
+pivot_stays m p =
+    same_vec (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- ---- The 4x4 matrix: the rows 0 to 2 are the images of the axes, and the row 3 is the translation.
+
+abbrev pub row_with : Vec3 Float → Float → List Float
+row_with v w = v.x ∷ v.y ∷ v.z ∷ w ∷ []
+
+abbrev pub matrix_of : Affine → List (List Float)
+matrix_of m = row_with (first m) zero ∷ row_with (second m) zero ∷ row_with (third m) zero ∷ row_with m.shift one ∷ []
+
+abbrev pub is_affine : List (List Float) → Bool
+is_affine a = let e = entry float a in eq (e 0 3) zero && eq (e 1 3) zero && eq (e 2 3) zero && eq (e 3 3) one
+
+abbrev pub row_vector : List (List Float) → ℕ → Vec3 Float
+row_vector a i = let e = entry float a i in record { x = e 0; y = e 1; z = e 2 }
+
+abbrev pub read_matrix : List (List Float) → Affine
+read_matrix a = columns (row_vector a 0) (row_vector a 1) (row_vector a 2) (row_vector a 3)
+
+abbrev pub ReadsMatrix : List (List Float) → Result Affine NumError → Type 0
+ReadsMatrix a result = elim result [
+  | Ok m ↦ (is_affine a ≡ true) × (m ≡ read_matrix a)
+  | Err e ↦ Refuses Invalid.Projective e × (is_affine a ≡ false)
+]
+
+-- What is written is read back as it was, bit for bit, for each map of three images.
+pub written_and_read : (x y z t : Vec3 Float)
+    → (is_affine (matrix_of (columns x y z t)) ≡ true) × (read_matrix (matrix_of (columns x y z t)) ≡ columns x y z t)
+written_and_read x y z t = (refl, refl)

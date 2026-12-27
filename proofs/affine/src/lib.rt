@@ -62,6 +62,34 @@ impl InfiniteTest for Real {
     }
 }
 
+/// `Vec3::canonical_axis_direction` of `crates/scx-num/src/vector3d.rs`, which `vectors` does not have.
+trait AxisDirection: Copy {
+    ghost oriented: { Self → Self };
+
+    fn canonical_axis_direction(self) -> Self
+        ensures { result ≡ oriented self };
+}
+
+impl AxisDirection for Vec3 {
+    ghost oriented = { specs.oriented };
+
+    #[total]
+    fn canonical_axis_direction(self) -> Self
+    {
+        let coordinates = self.to_array();
+        let largest = coordinates
+            .iter()
+            .fold(ZERO, |size: Real, coordinate| size.max(coordinate.abs()));
+        match coordinates
+            .iter()
+            .find(|coordinate| coordinate.abs() >= largest * (ONE - 1e-9))
+        {
+            Some(coordinate) if *coordinate < 0.0 => -self,
+            _ => self,
+        }
+    }
+}
+
 const OP_MAPS: &str = "math::Affine";
 
 impl Affine {
@@ -136,6 +164,22 @@ impl Affine {
             Vec3::new(x * z * v + y * s, y * z * v - x * s, c + z * z * v),
         )
         .represented()
+    }
+
+    #[total]
+    pub fn uniform_scaling(centre: Point3, factor: Real) -> errors::Result<Self>
+        // The formula, or the error exactly for a number that is not finite or a factor of 0.
+        ensures formula { specs.Scales centre factor result }
+    {
+        if !(centre.is_finite() && factor.is_finite()) || factor == 0.0 {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::ScaleFactor));
+        }
+        Ok(Self::about(
+            centre,
+            Vec3::new(factor, 0.0, 0.0),
+            Vec3::new(0.0, factor, 0.0),
+            Vec3::new(0.0, 0.0, factor),
+        ))
     }
 
     #[total]
@@ -399,6 +443,36 @@ impl Affine {
             v.x * tx.z + v.y * ty.z + v.z * tz.z,
         )
     }
+
+    #[total]
+    pub fn apply_line(&self, point: Point3, direction: Vec3) -> (Point3, Vec3)
+        ensures formula { result ≡ (specs.apply self.now point, specs.apply_vec self.now direction) }
+    {
+        (self.apply(point), self.apply_vec(direction))
+    }
+
+    #[total]
+    pub fn apply_axis(&self, point: Point3, direction: Vec3) -> errors::Result<(Point3, Vec3)>
+        // The image and the oriented unit direction, or the error exactly when one of the tests fails.
+        ensures formula { specs.MovesAxis self.now point direction result }
+    {
+        let (point, direction) = self.apply_line(point, direction);
+        let length = direction.length();
+        if !point.is_finite() || !length.is_finite() || length <= 1e-9 {
+            return Err(NumError::InvalidInput {
+                operation: OP_MAPS,
+                reason: Invalid::NoFiniteAxis,
+            });
+        }
+        Ok((point, (direction / length).canonical_axis_direction()))
+    }
+
+    #[total]
+    pub fn pivot_displacement(&self, pivot: Vec3) -> Vec3
+        ensures formula { result ≡ specs.pivot_move self.now pivot }
+    {
+        pivot - self.apply_vec(pivot)
+    }
 }
 
 impl core::ops::Mul for Affine {
@@ -412,6 +486,36 @@ impl core::ops::Mul for Affine {
             axes: inner.axes.map(|a| self.apply_vec(a)),
             shift: self.apply_vec(inner.shift) + self.shift,
         }
+    }
+}
+
+impl TryFrom<[[Real; 4]; 4]> for Affine {
+    type Error = NumError;
+
+    ghost try_from_gives = { specs.ReadsMatrix };
+
+    #[total]
+    fn try_from(m: [[Real; 4]; 4]) -> Result<Self, Self::Error> {
+        let [x, y, z, t] = m;
+        if !(x[3] == 0.0 && y[3] == 0.0 && z[3] == 0.0 && t[3] == 1.0) {
+            return Err(NumError::invalid_input(
+                OP_MAPS,
+                Invalid::Projective,
+            ));
+        }
+        let v = |r: [Real; 4]| Vec3::new(r[0], r[1], r[2]);
+        Ok(Self::from_axes(v(x), v(y), v(z), v(t).to_point()))
+    }
+}
+
+impl From<Affine> for [[Real; 4]; 4] {
+    ghost from_gives = { λ a m. m ≡ specs.matrix_of a };
+
+    #[total]
+    fn from(a: Affine) -> Self {
+        let r = |v: Vec3, w: Real| [v.x, v.y, v.z, w];
+        let [x, y, z] = a.axes;
+        [r(x, 0.0), r(y, 0.0), r(z, 0.0), r(a.shift, 1.0)]
     }
 }
 
