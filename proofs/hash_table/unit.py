@@ -50,6 +50,7 @@ UNIT = Unit(
                 "find_point_items",
                 "place",
                 "add",
+                "remove",
             ),
         }.items()
         for name in names
@@ -76,7 +77,6 @@ UNIT = Unit(
         "hash_table": (
             "FindPairsOptions",
             "CoincidentPairs",
-            "ObjsInVoxels::remove",
             "ObjsInVoxels::find_coincident_pairs",
         )
     },
