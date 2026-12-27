@@ -443,7 +443,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     read `m` or `d`, `E` does not read `n`, and `E'` does not read `m` if `x` is another name. `F` and `E` have no block, no closure, no `;`, no `?` and no other jump. Rust gives `x` the type `f64`.
 194. `for p in a { B } for p in b { B }` is `for p in a.chain(b) { B }`: `chain` gives the items of `a`, and then those of `b`. The two patterns and the two bodies have the same tokens, and `a` and `b` are different names.
     Each of them has one binding `let a = x.y.iter().map(..);` or `let a = x.y.iter().flat_map(..);`, and the loop is its only use. `B` has no `break` and no label, because a `break` ends only one of the two loops. It can have
-    `continue` and `return`.
+    `continue` and `return`. The items of `a` and `b` have the same type: without it, `chain` does not compile (E0271).
     The rules 192 to 194 are only for two files without an own function that has the name of a function of `OWN_WALKS`, and without an own item `Vec`, `Option`, `Some` or `None`.
 195. `S::default` of another Rattle crate is the function `S::default` that Rust derives for a `struct S` of another module. The Rattle text is `fn default() -> Self { Self::N }`. Some unit compares the two `struct` and the two
     constants `S::N`. The Rust constant is `Self { a: T::M, .. }` with each field `a: T` in the order of the `struct`, and the Rust file of `T` has `impl Default for T` with the text `fn default() -> Self { Self::M }`. The
