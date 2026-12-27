@@ -1,0 +1,277 @@
+//! `crates/scx-num/src/certified.rs`: a computed number with a bound on its rounding, and the answer of a comparison
+//! with a tolerance.
+//!
+//! The types and the functions follow the Rust file line by line. `Real` is an `f64` whose operations need no proof
+//! that they give no NaN. The contracts say what the operations on doubles are. The other files in `specs` say what
+//! the bounds are worth on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use extents::Extent3d;
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+ghost {
+    from std.List use List
+};
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const FOUR: Real = 4.0;
+
+pub const UNIT: Real = MaybeNan::new(f64::EPSILON * 0.5);
+
+#[must_use]
+#[total]
+pub fn gamma(n: usize) -> Real
+    ensures { result ≡ specs.gamma n }
+{
+    let nu = <usize as FloatCast<Real>>::cast(n) * UNIT;
+    nu / (ONE - nu)
+}
+
+#[must_use]
+#[total]
+pub fn above(a: Real, b: Real) -> bool
+    ensures { result ≡ specs.lt b a }
+{
+    a > b
+}
+
+#[total]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Yes,
+    No,
+    Undecided,
+}
+
+impl Verdict {
+    #[must_use]
+    #[total]
+    pub const fn and(self, other: Self) -> Self
+        ensures { result ≡ specs.both_hold self other }
+    {
+        match (self, other) {
+            (Self::No, _) | (_, Self::No) => Self::No,
+            (Self::Yes, Self::Yes) => Self::Yes,
+            _ => Self::Undecided,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn is_yes(self) -> bool
+        ensures { result ≡ true ↔ self ≡ types.Verdict.Yes }
+    {
+        self == Self::Yes
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Bounded {
+    pub value: Real,
+    pub bound: Real,
+}
+
+impl Bounded {
+    #[must_use]
+    #[total]
+    pub fn at_most(self, tol: Real) -> Verdict
+        ensures formula { result ≡ specs.at_most self tol }
+    {
+        if !(self.value.is_finite() && self.bound.is_finite() && self.bound >= 0.0) {
+            Verdict::Undecided
+        } else if self.value + self.bound < tol || (self.bound == 0.0 && self.value <= tol) {
+            Verdict::Yes
+        } else if self.value - self.bound > tol {
+            Verdict::No
+        } else {
+            Verdict::Undecided
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn above(self, tol: Real) -> Verdict
+        ensures formula { result ≡ specs.is_above self tol }
+    {
+        match self.at_most(tol) {
+            Verdict::Yes => Verdict::No,
+            Verdict::No => Verdict::Yes,
+            Verdict::Undecided => Verdict::Undecided,
+        }
+    }
+}
+
+pub const UNDERFLOW_ROOT: Real = 1e-161;
+
+#[must_use]
+#[total]
+pub fn distance(a: Point3, b: Point3) -> Bounded
+    ensures formula { result ≡ specs.distance a b }
+{
+    let value = (a - b).length();
+    Bounded {
+        value,
+        bound: gamma(5) * value + UNDERFLOW_ROOT,
+    }
+}
+
+#[must_use]
+#[total]
+pub fn difference(a: Real, b: Real) -> Bounded
+    ensures formula { result ≡ specs.difference a b }
+{
+    let value = (a - b).abs();
+    Bounded {
+        value,
+        bound: gamma(1) * value,
+    }
+}
+
+#[must_use]
+#[total]
+pub fn unit(v: Vec3) -> Option<Vec3>
+    ensures formula { result ≡ specs.unit v }
+{
+    if !v.length_squared().is_finite() {
+        return None;
+    }
+    v.normalized().map(UnitVec3::as_vec)
+}
+
+#[must_use]
+#[total]
+pub fn unit_error() -> Real
+    ensures { result ≡ specs.unit_error }
+{
+    gamma(6)
+}
+
+#[must_use]
+#[total]
+pub fn unit_error_of(ec: Real, c_length: Real) -> Real
+    ensures { result ≡ specs.unit_error_of ec c_length }
+{
+    FOUR * ec / (c_length * (ONE - gamma(5))) + gamma(6)
+}
+
+#[must_use]
+#[total]
+pub fn dot_error(ea: Real, eb: Real) -> Real
+    ensures { result ≡ specs.dot_error ea eb }
+{
+    TWO * (ea + eb) + FOUR * ea * eb + gamma(3) * (ONE + TWO * ea) * (ONE + TWO * eb)
+}
+
+#[must_use]
+#[total]
+pub fn dot(a: Vec3, b: Vec3, ea: Real, eb: Real) -> Bounded
+    ensures formula { result ≡ specs.bounded_dot a b ea eb }
+{
+    Bounded {
+        value: a.dot(b),
+        bound: dot_error(ea, eb),
+    }
+}
+
+#[must_use]
+#[total]
+pub fn one_minus_dot(a: Vec3, b: Vec3, ea: Real, eb: Real) -> Bounded
+    ensures formula { result ≡ specs.one_minus_dot a b ea eb }
+{
+    let value = ONE - a.dot(b);
+    Bounded {
+        value,
+        bound: dot_error(ea, eb) * (ONE + gamma(1)) + gamma(1) * value.abs(),
+    }
+}
+
+#[must_use]
+#[total]
+pub fn cross_length(a: Vec3, b: Vec3, ea: Real, eb: Real) -> Bounded
+    ensures formula { result ≡ specs.cross_length a b ea eb }
+{
+    let value = a.cross(b).length();
+    let input = TWO * (ea + eb) + FOUR * ea * eb;
+    let rounding = FOUR * gamma(2) * (ONE + TWO * ea) * (ONE + TWO * eb);
+    Bounded {
+        value,
+        bound: (input + rounding) * (ONE + gamma(4)) + gamma(4) * value,
+    }
+}
+
+#[must_use]
+#[total]
+pub fn scaled(x: Bounded, s: Real) -> Bounded
+    ensures formula { result ≡ specs.scaled x s }
+{
+    let value = x.value * s;
+    Bounded {
+        value,
+        bound: x.bound * s * (ONE + gamma(1)) + gamma(1) * value.abs() + MaybeNan::new(f64::from_bits(1)),
+    }
+}
+
+#[must_use]
+#[total]
+pub fn quotient_error(err: Real, w_min: Real, size: Real) -> Option<Real>
+    ensures formula { result ≡ specs.quotient_error err w_min size }
+{
+    above(w_min - err, 0.0)
+        .then(|| (err * (ONE + size) / (w_min - err) + gamma(2) * size) * (ONE + gamma(8)))
+}
+
+/// `Point3::to_array` of `vector3d.rs`, which `vectors` does not have.
+trait Coordinates: Copy {
+    ghost Three: { Self → List Float → Type 0 };
+
+    fn to_array(self) -> [Real; 3]
+        ensures { Three self result };
+}
+
+impl Coordinates for Point3 {
+    ghost Three = { λ p a. a ≡ [ p.x, p.y, p.z ] };
+
+    #[total]
+    fn to_array(self) -> [Real; 3] {
+        [self.x, self.y, self.z]
+    }
+}
+
+const SQUARES_ROUND_BY_SHARE: Real = MaybeNan::new(f64::MIN_POSITIVE / f64::EPSILON);
+
+#[must_use]
+#[total]
+pub fn boxes_apart(a: &Extent3d, b: &Extent3d) -> Real
+    ensures formula { result ≡ specs.boxes_apart a.now b.now }
+{
+    let (al, ah, bl, bh) = (
+        a.min().to_array(),
+        a.max().to_array(),
+        b.min().to_array(),
+        b.max().to_array(),
+    );
+    let mut sum: Real = 0.0;
+    let mut widest: Real = 0.0;
+    for (((x0, x1), y0), y1) in al.into_iter().zip(ah).zip(bl).zip(bh) {
+        let gap = (y0 - x1).max(x0 - y1).max(0.0);
+        let gap = (gap - gamma(1) * (x0.abs() + x1.abs() + y0.abs() + y1.abs())).max(0.0);
+        widest = widest.max(gap);
+        sum += gap * gap;
+    }
+    if sum.is_finite() && sum >= SQUARES_ROUND_BY_SHARE {
+        sum.sqrt() * (ONE - gamma(5))
+    } else {
+        widest
+    }
+}

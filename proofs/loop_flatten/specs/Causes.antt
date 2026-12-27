@@ -1,0 +1,106 @@
+-- The causes of the two counts: which closed lines become a loop, and which loops the function removes later.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
+pub from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.core.specs.Traits.Iterator.Results use greater
+from Rattle.loop_flatten.specs.Contracts use AllFlat, EachLine, Kept, Lands, height, limit, residual
+from Rattle.loop_flatten.specs.Counts use is_closed
+from Rattle.loop_flatten.specs.Exact use AllClose
+from Rattle.loop_flatten.specs.Moves use plane_of, rounds, settled
+from Rattle.loop_flatten.types use Flat, Flattened, LoopPlane
+from Rattle.std.specs.Collections.Hashed use Map
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, lt
+from RattleOwnership.References use MutValue
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleLanguage.Options use any
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The points of a line but the last one, which is the first one again.
+abbrev pub ring_of : List (Point3 Float) → List (Point3 Float)
+ring_of [] = []
+ring_of (_ ∷ []) = []
+ring_of (p ∷ q ∷ rest) = p ∷ ring_of (q ∷ rest)
+
+-- A height that is NaN is not too high.
+abbrev pub too_high : Float → LoopPlane → Point3 Float → Bool
+too_high tol plane p = lt tol (abs (height plane p))
+
+-- The plane of a ring, if the ring has one and no corner is too high over it.
+abbrev pub flat_plane : Float → List (Point3 Float) → Option LoopPlane
+flat_plane tol ring = elim (plane_of ring) [ some plane ↦ cond (any (too_high tol plane) ring) none (some plane) | none ↦ none ]
+
+-- The plane of a line that becomes a loop.
+abbrev pub start_plane : Float → List (Point3 Float) → Option LoopPlane
+start_plane tol line = cond (is_closed line) (flat_plane tol (ring_of line)) none
+
+abbrev pub is_unfit : Float → List (Point3 Float) → Bool
+is_unfit tol line = cond (is_closed line) (elim (flat_plane tol (ring_of line)) [ some _ ↦ false | none ↦ true ]) false
+
+-- The number of the closed lines whose ring has no plane, or a corner that is too high over it.
+abbrev pub unfit : Float → List (MutValue (List (Point3 Float))) → ℕ
+unfit _ [] = 0
+unfit tol (line ∷ rest) = cond (is_unfit tol line.old) (suc (unfit tol rest)) (unfit tol rest)
+
+-- One loop for each other closed line, in the order of the lines, with the plane of the ring and one corner for each of its points.
+abbrev pub Starts : Float → List Flat → List (MutValue (List (Point3 Float))) → Type 0
+Starts _ loops [] = loops ≡ []
+Starts tol loops (line ∷ rest) = elim (start_plane tol line.old) [
+    | some plane ↦ (l : Flat) × (others : List Flat) × (loops ≡ l ∷ others) × (l.plane ≡ plane)
+        × (length l.ring ≡ length (ring_of line.old)) × Starts tol others rest
+    | none ↦ Starts tol loops rest
+  ]
+
+-- ---- The loops that the function removes
+
+-- The order of `f64::total_cmp`. For two numbers that differ in size it is the order of `<`.
+abbrev pub total_order : Float → Float → Ordering
+total_order = total_cmp binary64
+
+-- What the comparison gives if neither number is a NaN. The bits of a NaN are open, and so is its order.
+abbrev pub Compares : Float → Float → Ordering → Type 0
+Compares x y order = is_nan x ≡ false → is_nan y ≡ false → order ≡ total_order x y
+
+-- The test for a loop that did not settle.
+abbrev pub fails : Float → Bool
+fails r = is_nan r || lt limit r
+
+-- The better one of two numbered residuals: the larger one, and the later one if they are equal.
+abbrev pub worse : Option (ℕ × Float) → ℕ × Float → Option (ℕ × Float)
+worse none x = some x
+worse (some kept) x = some (greater (total_order kept.1 x.1) kept x)
+
+abbrev pub worst_from : List (Point3 Float) → (i : ℕ) → Option (ℕ × Float) → List Flat → Option (ℕ × Float)
+worst_from _ _ best [] = best
+worst_from places i best (l ∷ loops) =
+    worst_from places (i + 1) (cond (fails (residual l places)) (worse best (i, residual l places)) best) loops
+
+-- The index and the residual of the loop with the largest residual above the limit, if there is one.
+abbrev pub worst : List (Point3 Float) → List Flat → Option (ℕ × Float)
+worst places loops = worst_from places 0 none loops
+
+abbrev pub without : ℕ → List Flat → List Flat
+without i loops = take i loops ++ drop (i + 1) loops
+
+-- The loops that stay: each time, all loops settle, and the worst one goes. It stops when no loop fails, or after `n` loops.
+unfoldable pub solved : (n : ℕ) → List (Point3 Float) → List Flat → List Flat
+solved zero _ loops = loops
+solved (suc n) start loops =
+    elim (worst (settled rounds loops start) loops) [ some it ↦ solved n start (without it.0 loops) | none ↦ loops ]
+
+-- The whole result. One map of the keys and one list of the places of the corners explain it.
+-- `left` counts the closed lines that are not flat, and the loops that go because they did not settle.
+-- `flattened` counts the loops that stay.
+abbrev pub Settles : Float → Flattened → (old new : List (MutValue (List (Point3 Float)))) → Type 0
+Settles tol done old new =
+    (index : Map (List ℕ) ℕ) × (start : List (Point3 Float)) × (first loops : List Flat) × (places : List (Point3 Float))
+    × Starts tol first old
+    × (loops ≡ solved (length first) start first)
+    × (places ≡ settled rounds loops start)
+    × (done.flattened ≡ length loops)
+    × (done.left + length loops ≡ unfit tol old + length first)
+    × Kept loops old × AllFlat places loops × AllClose places loops × EachLine (Lands index loops places) old new

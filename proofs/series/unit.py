@@ -82,6 +82,7 @@ UNIT = Unit(
     consts={
         ("lib", "TAYLOR"): "series",
         ("lib", "MAX_K"): "series",
+        ("lib", "STORE_E"): "series",
     },
     complete=("series",),
 )

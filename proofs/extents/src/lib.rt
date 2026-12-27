@@ -13,8 +13,10 @@ use core::num::MaybeNan;
 
 use errors::{Invalid, NumError, NumFailure, Result};
 use interval::{Ivl, norm3_upper};
-use ranges::{Extent1d, ExtentPointType, FloatTests, Hull1d, are_same, are_same_to_tol, is_zero_to_tol};
-use vectors::{Axis, Point2, Point3, Vec2, Vec3, sqrt};
+use ranges::{
+    Clamp, Extent1d, ExtentPointType, FloatTests, Hull1d, Reach, ScaledZero, UvDomain, are_same, are_same_to_tol, is_zero_to_tol, scaled_zero,
+};
+use vectors::{Axis, PI, Point2, Point3, UnitVec3, Vec2, Vec3, asin, sqrt};
 
 ghost {
     from RattleIeee.Float use Float
@@ -24,6 +26,7 @@ type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+const TWO: Real = 2.0;
 const HALF: Real = 0.5;
 
 pub const EFF_ZERO: Real = 1.0e-12;
@@ -633,6 +636,21 @@ impl Extent3d {
     }
 
     #[total]
+    pub fn expanded_relative(self, factor: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded_by_part3 self factor }
+        ensures valid { specs.Valid3 self → specs.IfSome specs.Valid3 result }
+        ensures holds {
+            specs.Valid3 self → specs.IfSome (λ e. (p : _) → specs.Holds3 self p → specs.Holds3 e p) result
+        }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().expanded_relative(factor)?,
+            self.y_interval().expanded_relative(factor)?,
+            self.z_interval().expanded_relative(factor)?,
+        ))
+    }
+
+    #[total]
     pub fn expanded(self, d: Real) -> Option<Self>
         ensures { result ≡ specs.expanded3 self d }
         ensures valid { specs.Valid3 self → specs.IfSome specs.Valid3 result }
@@ -800,6 +818,35 @@ impl Extent3d {
             center,
             radius,
             min_radius: d.min(dz),
+        }
+    }
+
+    #[total]
+    pub fn cone_bound_to(&self, other: &Self) -> Result<(Vec3, Real)>
+        // There is no error. The formulas on doubles: `specs/Cones.antt` says what the cone holds.
+        ensures { elim result [ | Ok r ↦ specs.IsCone self.now other.now r.0 r.1 | Err _ ↦ ⊥ ] }
+    {
+        let size = self.size();
+        let half = Vec3::new(size.x / 2.0, size.y / 2.0, size.z / 2.0);
+        let temp = Self {
+            min: other.min - half,
+            max: other.max + half,
+        };
+        let sphere = temp.sphere_bound();
+        let (sph_cent, sph_rad) = (sphere.center, sphere.radius);
+        let this_cent = self.evaluate(0.5, 0.5, 0.5);
+        let vec = sph_cent - this_cent;
+        let dist = vec.length();
+        let scale = ONE + sph_cent.max_dimension();
+        if dist < sph_rad + EFF_ZERO * scale {
+            let axis = if vec.length_squared() > EFF_ZERO_SQ * scale * scale {
+                vec.normalized().map_or(Vec3::Z, UnitVec3::as_vec)
+            } else {
+                Vec3::new(ZERO, ZERO, ONE)
+            };
+            Ok((axis, PI))
+        } else {
+            Ok((vec, asin(sph_rad / dist)))
         }
     }
 
@@ -1397,6 +1444,20 @@ impl Extent2d {
     }
 
     #[total]
+    pub fn expanded_relative(self, factor: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded_by_part2 self factor }
+        ensures valid { specs.Valid2 self → specs.IfSome specs.Valid2 result }
+        ensures holds {
+            specs.Valid2 self → specs.IfSome (λ e. (p : _) → specs.Holds2 self p → specs.Holds2 e p) result
+        }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().expanded_relative(factor)?,
+            self.y_interval().expanded_relative(factor)?,
+        ))
+    }
+
+    #[total]
     pub fn expanded(self, d: Real) -> Option<Self>
         ensures { result ≡ specs.expanded2 self d d }
         ensures valid { specs.Valid2 self → specs.IfSome specs.Valid2 result }
@@ -1649,6 +1710,30 @@ impl Extent2d {
     }
 
     #[total]
+    pub fn contains_periodic_point(
+        &self,
+        p: Point2,
+        u_period: Real,
+        v_period: Real,
+        tol: Real,
+    ) -> (bool, Point2)
+        ensures { result ≡ specs.contained_periodic2 self.now p u_period v_period tol }
+        // The point of a `true` is in the box, up to the tolerance.
+        ensures near { specs.Valid2 self.now → result.0 ≡ true → specs.near2 self.now result.1 (specs.margin tol) ≡ true }
+    {
+        let u = self
+            .x_interval()
+            .contains_periodic_value(p.x, u_period, tol);
+        let v = self
+            .y_interval()
+            .contains_periodic_value(p.y, v_period, tol);
+        (
+            u.contained && v.contained,
+            Point2::new(u.periodic_value, v.periodic_value),
+        )
+    }
+
+    #[total]
     pub fn evaluate(&self, nx: Real, ny: Real) -> Point2
         ensures { result ≡ specs.at2 self.now nx ny }
         // The result is in the box, but for a NaN.
@@ -1855,5 +1940,74 @@ impl Extent2d {
         } else {
             other.evaluate(n.x, n.y)
         })
+    }
+}
+
+// ---- `tol.rs`
+
+impl ScaledZero for Extent3d {
+    ghost zero_of = { λ e. specs.scaled_zero (specs.largest3 e ∷ []) };
+
+    #[total]
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([self.max_dimension()])
+    }
+}
+
+impl ScaledZero for Extent2d {
+    ghost zero_of = {
+        λ e. specs.scaled_zero (specs.farther_side e.min ∷ specs.farther_side e.max ∷ [])
+    };
+
+    #[total]
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([self.min.max_dimension(), self.max.max_dimension()])
+    }
+}
+
+// ---- `domain.rs`: the functions of `Reach` and `UvDomain` that need a box.
+
+/// `Reach::covering`. `Reach` is a type of `ranges`, which does not know the boxes.
+pub trait Covering: Copy {
+    ghost Covers: { specs.Extent3d → specs.Point3 Float → Option Self → Type 0 };
+
+    fn covering(model: &Extent3d, origin: Point3) -> Option<Self>
+        ensures { Covers model.now origin result };
+}
+
+impl Covering for Reach {
+    ghost Covers = { λ e o r. (r ≡ specs.covering e o) × specs.IfSome specs.ValidReach r };
+
+    #[total]
+    fn covering(model: &Extent3d, origin: Point3) -> Option<Self> {
+        let far = |lo: Real, hi: Real, o: Real| -> Real
+            ensures { result ≡ specs.farther_end lo hi o }
+        {
+            (o - lo).abs().max((hi - o).abs())
+        };
+        let (lo, hi) = (model.min(), model.max());
+        let d = Vec3::new(
+            far(lo.x, hi.x, origin.x),
+            far(lo.y, hi.y, origin.y),
+            far(lo.z, hi.z, origin.z),
+        );
+        Self::new(TWO * d.length())
+    }
+}
+
+/// `UvDomain::working`. `UvDomain` is a type of `ranges`, which does not know the boxes.
+pub trait Working {
+    ghost Works: { Self → specs.Clamp → specs.Clamp → specs.Extent2d → Type 0 };
+
+    fn working(&self, u: Clamp, v: Clamp) -> Extent2d
+        ensures { Works self.now u v result };
+}
+
+impl Working for UvDomain {
+    ghost Works = { specs.Works };
+
+    #[total]
+    fn working(&self, u: Clamp, v: Clamp) -> Extent2d {
+        Extent2d::from_intervals(self.u.working(u), self.v.working(v))
     }
 }

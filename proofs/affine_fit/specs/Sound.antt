@@ -6,15 +6,14 @@ from Rattle.affine.specs.Shapes use Map
 from Rattle.affine.types use Affine, certified-Verdict
 from Rattle.affine_fit.specs.Contracts use Above, Accepts, Fits, Follows
 from Rattle.affine_fit.specs.Formulas use
-    Course, Pair, all_of, and_then, as_stretch, candidate, course, determinant_floor, distance, farthest, fit_pairs,
-    is_finite_pair, lands, motion, moves_by, off_first, off_line, or_test, rigid, tested, unit
+    Course, Pair, Picks, all_of, and_then, as_stretch, candidate, course, determinant_floor, fit_pairs,
+    is_finite_pair, lands, motion, moves_by, off_first, or_test, rigid, tested, unit
 from Rattle.affine_fit.specs.Shapes use spun
 from Rattle.affine_fit.types use Fit
 from Rattle.small_matrix.specs.Contracts use float
 from Rattle.vectors.specs use cross, gap, one
 from Rattle.vectors.types use Point3, Vec3
-from RattleFloats.Ieee use Float, fin
-from RattleIntegers.Integer use negsuc, pos
+from RattleFloats.Ieee use Float
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -54,13 +53,14 @@ through : {A : Type 0} (pairs : List Pair) (o : Option A) (f : A → Option Affi
 through pairs None f each = tt
 through pairs (Some x) f each = each x
 
-rigid_lands : (pairs : List Pair) (a b : Point3 Float) (e1 d1 : Vec3 Float) → LandsAll pairs (rigid pairs a b e1 d1)
-rigid_lands pairs a b e1 d1 =
+rigid_lands : (far : Option Pair) (pairs : List Pair) (a b : Point3 Float) (e1 d1 : Vec3 Float)
+    → LandsAll pairs (rigid far pairs a b e1 d1)
+rigid_lands far pairs a b e1 d1 =
     through pairs (unit e1) _ λ x.
-    through pairs (farthest (off_line a x) pairs) _ λ far.
-    through pairs (unit (cross x (gap far.0 a))) _ λ z.
+    through pairs far _ λ third.
+    through pairs (unit (cross x (gap third.0 a))) _ λ z.
     through pairs (unit d1) _ λ u.
-    through pairs (unit (cross u (gap far.1 b))) _ λ w.
+    through pairs (unit (cross u (gap third.1 b))) _ λ w.
     fit_lands pairs (motion a b x z u w)
 
 abbrev Good : List Pair → Course → Type 0
@@ -76,26 +76,26 @@ or_good : (pairs : List Pair) (o c : Option Affine) → LandsAll pairs o → Goo
 or_good pairs None c h = tested_good pairs c
 or_good pairs (Some m) c h = inl h
 
-off_good : (pairs : List Pair) (a b : Point3 Float) (o : Option Pair) → Good pairs (off_first pairs a b o)
-off_good pairs a b None = tt
-off_good pairs a b (Some (p, q)) =
-    or_good pairs (rigid pairs a b (gap p a) (gap q b)) (candidate pairs a b (gap p a) (gap q b))
-      (rigid_lands pairs a b (gap p a) (gap q b))
+off_good : (picks : Picks) (pairs : List Pair) (a b : Point3 Float) (o : Option Pair) → Good pairs (off_first picks pairs a b o)
+off_good picks pairs a b None = tt
+off_good picks pairs a b (Some (p, q)) =
+    or_good pairs (rigid picks.turned pairs a b (gap p a) (gap q b)) (candidate picks.third picks.fourth a b (gap p a) (gap q b))
+      (rigid_lands picks.turned pairs a b (gap p a) (gap q b))
 
 choice : (pairs : List Pair) (b : Bool) (x y : Course) → (b ≡ true → Good pairs x) → Good pairs y → Good pairs (cond b x y)
 choice pairs true x y yes_ no_ = yes_ refl
 choice pairs false x y yes_ no_ = no_
 
-course_good : (pairs : List Pair) → Good pairs (course pairs)
-course_good [] = tt
-course_good ((a, b) ∷ rest) =
+course_good : (picks : Picks) (pairs : List Pair) → Good pairs (course picks pairs)
+course_good picks [] = tt
+course_good picks ((a, b) ∷ rest) =
     let pairs = (a, b) ∷ rest in
-    let far = farthest (λ p. distance p a) pairs in
+    let off = off_first picks pairs a b picks.second in
     choice pairs (all_of is_finite_pair pairs)
-      (cond (all_of (moves_by (gap b a)) pairs) (Course.Ends (Some (Fit.Rigid (translation (gap b a))))) (off_first pairs a b far))
+      (cond (all_of (moves_by (gap b a)) pairs) (Course.Ends (Some (Fit.Rigid (translation (gap b a))))) off)
       (Course.Ends None)
       (λ _. choice pairs (all_of (moves_by (gap b a)) pairs) (Course.Ends (Some (Fit.Rigid (translation (gap b a)))))
-        (off_first pairs a b far) (λ all_. inr (gap b a, refl, all_)) (off_good pairs a b far))
+        off (λ all_. inr (gap b a, refl, all_)) (off_good picks pairs a b picks.second))
       tt
 
 same : {A : Type 0} (x y : A) → Some x ≡ Some y → x ≡ y
@@ -129,33 +129,16 @@ followed pairs (Course.Ends None) fit good is = absurd (some_none is)
 followed pairs (Course.Ends (Some other)) fit good is = subst (Proven pairs) (sym (same _ _ is)) good
 followed pairs (Course.Tests m) fit good is = accepted pairs m fit is
 
--- Each fit of the contract of `between` passes the test for each pair.
+-- Each fit of the contract of `between` passes the test for each pair, also if a distance is a NaN.
 pub sound : (pairs : List Pair) (fit : Fit) → Fits pairs (Some fit) → Proven pairs fit
-sound pairs fit is = followed pairs (course pairs) fit (course_good pairs) is
+sound pairs fit (picks, _, is) = followed pairs (course picks pairs) fit (course_good picks pairs) is
 
 -- No pair, no fit
 pub no_pairs : (result : Option Fit) → Fits [] result → result ≡ None
-no_pairs result is = is
+no_pairs result (_, _, is) = is
 
 -- The linear part of the turn of `Affine::rotation` is the turn of `specs/Exact.antt`, on doubles.
 pub turn_is_spun : (p : Point3 Float) (k : Vec3 Float) (c s : Float)
     → (first (turn p k c s) ≡ (spun float one k c s).x) × (second (turn p k c s) ≡ (spun float one k c s).y)
       × (third (turn p k c s) ≡ (spun float one k c s).z)
 turn_is_spun p k c s = (refl, refl, refl)
-
--- Three finite pairs with a distance that is a NaN: `(e, e, 0) × (e, e, 0)` has `inf - inf`, for `e = 2 ^ 900`. Each
--- point goes to its double. With the NaN last, there is no fit. The Rust code on x86-64 puts this NaN first, and gives the
--- affine map with the factor 2.
-pub far_corner : List Pair
-far_corner =
-    let o = fin false 0 (pos 0) in
-    let e = fin false 1 (pos 900) in
-    let f = fin false 1 (pos 901) in
-    let t = fin false 1 (negsuc 559) in
-    let u = fin false 1 (negsuc 558) in
-    let at = λ (x y z : Float). let p : Point3 Float = record { x = x; y = y; z = z } in p in
-    (at o o o, at o o o) ∷ (at e e o, at f f o) ∷ (at o o t, at o o u) ∷ []
-
-pub far_corner_ends : course far_corner ≡ Course.Ends None
-unfolding far_corner
-far_corner_ends = refl
