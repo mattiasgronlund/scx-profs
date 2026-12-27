@@ -282,6 +282,65 @@ impl<O: SolutionObject> Accumulator<O> {
     }
 
     #[total]
+    pub fn add_sorted(&mut self, solution: &Solution<O>, key: SortKey, join: Join)
+        ensures { self.new ≡ specs.added_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals O-SolutionObject.zone key join solution.now self.old }
+    {
+        let larger = self.options.operation.maximizes();
+        self.add_sorted_by(solution, key, join, |a: &Solution<O>, b: &Solution<O>| -> Pairing
+            ensures { result ≡ specs.paired O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals a.now b.now larger.now }
+        { identical(a, b, larger) });
+    }
+
+    #[total]
+    pub fn add_sorted_by<F: Fn(&Solution<O>, &Solution<O>) -> Pairing + Drop>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: F,
+    )
+        requires { (pair : _) → F-Fn.pre same pair }
+        ensures {
+            (test : _) → ((a b : _) (r : _) → F-Fn.post same (a, b) r → r ≡ test a.now b.now)
+            → self.new ≡ specs.added_by O-PartialEq.eq O-SolutionObject.zone test key join solution.now self.old
+        }
+    {
+        let op = self.options.operation;
+        let tol = self.options.tolerance;
+        if !self.track_best(solution.value()) {
+            return;
+        }
+        // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
+        for held in &mut self.solutions {
+            if let Pairing::Identical(prefer) = same(solution, held) {
+                let mut kept = match prefer {
+                    Prefer::First => *solution,
+                    Prefer::Second => *held,
+                };
+                kept.contact = held.contact.merged(solution.contact);
+                kept.shared_contact = None;
+                *held = kept;
+                return;
+            }
+        }
+        let at = self
+            .solutions
+            .iter()
+            .position(|held: &Solution<O>| -> bool
+                ensures { result ≡ specs.goes_before (specs.maximizes op.now) key.now solution.now held.now }
+            { goes_before(op.maximizes(), key, solution, held) })
+            .unwrap_or(self.solutions.len());
+        self.solutions.insert(at, *solution);
+        self.join_ranges(join);
+        if self.options.keep == Keep::Best {
+            self.solutions.truncate(1);
+        }
+        if op.trims_to_best() {
+            self.trim_to_best(tol);
+        }
+    }
+
+    #[total]
     fn track_best(&mut self, v: Real) -> bool
         ensures kept { result ≡ specs.keeps self.old.options self.old.best_sq v }
         ensures tracked { self.new ≡ record self.old { best_sq = specs.next_best self.old.options.operation self.old.best_sq v } }
@@ -310,6 +369,33 @@ impl<O: SolutionObject> Accumulator<O> {
             return false;
         }
         true
+    }
+
+    #[total]
+    fn join_ranges(&mut self, join: Join)
+        ensures { self.new ≡ record self.old { solutions = specs.all_joined O-PartialEq.eq self.old.options.operation join self.old.solutions } }
+    {
+        let op = self.options.operation;
+        let mut done = false;
+        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
+            done = true;
+            'outer: for k in 0..self.solutions.len() {
+                for j in k + 1..self.solutions.len() {
+                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                        break;
+                    };
+                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                        break;
+                    };
+                    if let Some(combined) = combine(op, min, max, join) {
+                        *min = combined;
+                        self.solutions.remove(j);
+                        done = false;
+                        break 'outer;
+                    }
+                }
+            }
+        }
     }
 
     #[total]
@@ -509,6 +595,91 @@ fn combine<O: SolutionObject>(
         return Some(ranged(*max));
     }
     None
+}
+
+/// `placed`: each node is the one that its tree has at its id.
+#[derive(Drop)]
+pub struct Branch<'a, T, const N: usize> {
+    trees: [&'a SplitTree<T>; N],
+    ids: [NodeId; N],
+    nodes: [&'a Node<T>; N],
+    ghost placed: { specs.Placed trees ids nodes },
+}
+
+impl<'a, T, const N: usize> Branch<'a, T, N> {
+    #[must_use]
+    #[total]
+    pub fn new(trees: [&'a SplitTree<T>; N], ids: [NodeId; N]) -> Option<Self>
+        ensures { specs.Branches trees ids result }
+    {
+        let first = trees.first()?.get(*ids.first()?)?;
+        let mut nodes = [first; N];
+        let mut trees_left = trees.into_iter();
+        let mut ids_left = ids.into_iter();
+        for slot in nodes.iter_mut() {
+            let (Some(tree), Some(id)) = (trees_left.next(), ids_left.next()) else {
+                break;
+            };
+            *slot = tree.get(id)?;
+        }
+        Some(Self { trees, ids, nodes })
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn trees(&self) -> &[&'a SplitTree<T>; N]
+        ensures { result.now ≡ self.now.trees }
+    {
+        &self.trees
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn ids(&self) -> &[NodeId; N]
+        ensures { result.now ≡ self.now.ids }
+    {
+        &self.ids
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn nodes(&self) -> &[&'a Node<T>; N]
+        ensures { result.now ≡ self.now.nodes }
+        ensures placed { specs.Placed self.now.trees self.now.ids result.now }
+    {
+        &self.nodes
+    }
+
+    #[must_use]
+    #[total]
+    pub fn boxes(&self) -> [Extent3d; N]
+        ensures { result ≡ specs.boxes self.now.nodes }
+    {
+        self.nodes.map(|n: &'a Node<T>| -> Extent3d
+            ensures { result ≡ n.now.bbox }
+        { *n.bbox() })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum ChildOrder {
+    Given,
+    Swapped,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub struct Split {
+    pub tree: usize,
+    pub order: ChildOrder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Next {
+    Done,
+    Split,
 }
 
 // ---- The box tests
@@ -866,4 +1037,102 @@ fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Re
         .is_none_or(|ray_box: Extent3d| -> bool
             ensures { result ≡ specs.meets ray_box b1.now }
         { !ray_box.are_disjoint(b1, 0.0) })
+}
+
+/// `Node::diagonal_squared` of the crate `split_tree` is not public there: this is the same formula.
+#[total]
+fn diagonal_squared<T>(node: &Node<T>) -> Real
+    ensures { result ≡ specs.diagonal node.now }
+{
+    (node.bbox().max() - node.bbox().min()).length_squared()
+}
+
+/// `Node::middle` of the crate `split_tree` is not public there: this is the same formula.
+#[total]
+fn middle<T>(node: &Node<T>) -> Point3
+    ensures { result ≡ specs.middle node.now }
+{
+    node.bbox().evaluate(0.5, 0.5, 0.5)
+}
+
+#[must_use]
+#[total]
+pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>) -> Option<Split>
+    ensures { result ≡ specs.split_choice op.now branch.now.trees branch.now.nodes }
+{
+    let mut best = None;
+    let mut max_size = ZERO;
+    for (i, node) in branch.nodes().iter().enumerate() {
+        if node.is_leaf() {
+            continue;
+        }
+        let size = diagonal_squared(node);
+        if size >= max_size {
+            max_size = size;
+            best = Some(i);
+        }
+    }
+    let tree = best?;
+    let nodes = branch.nodes();
+    // the middles of the node's halves
+    let halves = match nodes.get(tree) {
+        Some(n) => match n.children() {
+            Some([a, b]) => match branch.trees().get(tree) {
+                Some(t) => match (t.get(a), t.get(b)) {
+                    (Some(x), Some(y)) => Some((middle(x), middle(y))),
+                    _ => None,
+                },
+                None => None,
+            },
+            None => None,
+        },
+        None => None,
+    };
+    // the other node of a two-tree ordering
+    let other = if tree < 2 { nodes.get(1 - tree) } else { None };
+    let swapped = match (op, halves) {
+        (Operation::Rayfire { direction }, Some((h1, h2))) => match nodes.first() {
+            Some(n) => {
+                let p = n.bbox().min();
+                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
+            }
+            None => false,
+        },
+        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => match other {
+            Some(o) => {
+                let p = middle(o);
+                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
+            }
+            None => false,
+        },
+        (
+            Operation::Minimize
+            | Operation::DirectedMinimize { .. }
+            | Operation::SignedDirectedMinimize { .. }
+            | Operation::ProjectedMinimize { .. },
+            Some((h1, h2)),
+        ) => match other {
+            Some(o) => {
+                let p = middle(o);
+                (h2 - p).length_squared() < (h1 - p).length_squared()
+            }
+            None => false,
+        },
+        (_, Some((h1, h2))) if op.maximizes() => match other {
+            Some(o) => {
+                let p = middle(o);
+                (h2 - p).length_squared() > (h1 - p).length_squared()
+            }
+            None => false,
+        },
+        _ => false,
+    };
+    Some(Split {
+        tree,
+        order: if swapped {
+            ChildOrder::Swapped
+        } else {
+            ChildOrder::Given
+        },
+    })
 }

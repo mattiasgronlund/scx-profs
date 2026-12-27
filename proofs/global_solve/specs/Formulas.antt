@@ -1,25 +1,30 @@
 -- What the global solver promises. The formulas are float operations in the order of the code.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, ◌/◌, abs, lit, neg
-from Rattle.extents.specs.Formulas use apart3, expanded3, far_squared, infinity, near_squared, spanned3, sphere
+from Rattle.extents.specs.Formulas use apart3, at3, expanded3, far_squared, infinity, near_squared, spanned3, sphere
 from Rattle.extents.types use Extent3d, SphereBound
 from Rattle.geom.specs.NumLine use closest
 from Rattle.geom.specs.Plane use projected
-from Rattle.global_solve.types use Accumulator, Goal, Join, Operation, SolveOptions
+from Rattle.global_solve.types use Accumulator, Branch, ChildOrder, Goal, Join, Keep, Operation, SolveOptions, Split-Type
 from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, one, two, within, zero as nought
-from Rattle.solution.specs.Formulas use absorbed, classified, hundred, is_point, is_range, param, tolerance_of, touches
-from Rattle.solution.types use Contact, End-Type, EndClass, Solution, SolutionEnd, SolutionKind, SortKey
+from Rattle.ranges.types use Extent1d
+from Rattle.solution.specs.Formulas use absorbed, classified, hundred, is_point, is_range, merged, paired, param, tolerance_of, touches
+from Rattle.solution.types use Contact, End-Type, EndClass, Pairing, Prefer, Solution, SolutionEnd, SolutionKind, SortKey
+from Rattle.split_tree.specs.Contracts use Wired, is_leaf
+from Rattle.split_tree.types use Node, NodeId
 from Rattle.vectors.specs.Formulas use
-    cross, dot, gap, has_unit, larger, length_squared, moved, moved_back, perspective, perspective_point, reversed, root,
+    cross, dot, gap, half, has_unit, larger, length_squared, moved, moved_back, perspective, perspective_point, reversed, root,
     rotate_project_point, scaled, unit, unit_z
 from Rattle.vectors.specs.Formulas use length as size
 from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, finite, le, lt
-from RattleGenerated.Prelude use None, Option, Some
+from RattleGenerated.Prelude use None, Option, Some, ⊤
 from native.Bool use ltb
-from native.List use get_elem?, length
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, length, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
 
 -- ---- The operations
 
@@ -252,11 +257,189 @@ mod _ {O : Type 0} where
         | None ↦ l
       ]
 
--- ---- The box tests
+  -- ---- The joins of a list
+
+  abbrev pub without : ℕ → List (Solution O ℕ) → List (Solution O ℕ)
+  without j l = take j l ++ drop (suc j) l
+
+  -- The pair (k, j) and the later pairs of k, for `n` values of j. `true` when two of them became one: then the walk stops.
+  abbrev pub try_row : (O → O → Bool) → Operation → Join → (n k j : ℕ) → List (Solution O ℕ) → Bool × List (Solution O ℕ)
+  try_row _ _ _ zero _ _ l = (false, l)
+  try_row eq op join (suc n) k j l =
+      elim (get_elem? l k) [
+        | Some a ↦ elim (get_elem? l j) [
+            | Some b ↦
+                let made = combined eq op join a b in
+                elim made.2 [
+                  | Some one ↦ (true, without j (set (set l j made.1) k one))
+                  | None ↦ try_row eq op join n k (suc j) (set (set l j made.1) k made.0)
+                ]
+            | None ↦ (false, l)
+          ]
+        | None ↦ (false, l)
+      ]
+
+  -- The rows of `n` values of k.
+  abbrev pub try_rows : (O → O → Bool) → Operation → Join → (n k : ℕ) → List (Solution O ℕ) → Bool × List (Solution O ℕ)
+  try_rows _ _ _ zero _ l = (false, l)
+  try_rows eq op join (suc n) k l =
+      let row = try_row eq op join (length l - suc k) k (suc k) l in
+      cond row.0 row (try_rows eq op join n (suc k) row.1)
+
+  -- The walks go on until one of them joins nothing, or until the list has 100 solutions.
+  abbrev pub walks : (O → O → Bool) → Operation → Join → (n : ℕ) → List (Solution O ℕ) → List (Solution O ℕ)
+  walks _ _ _ zero l = l
+  walks eq op join (suc n) l =
+      let walk = try_rows eq op join (length l) 0 l in
+      cond (ltb (length l) 100) (cond walk.0 (walks eq op join n walk.1) walk.1) l
+
+  abbrev pub all_joined : (O → O → Bool) → Operation → Join → List (Solution O ℕ) → List (Solution O ℕ)
+  all_joined eq op join l = walks eq op join (length l) l
+
+  -- ---- One more solution
+
+  -- The held solution that the new one is identical to becomes the preferred one, with the contact of the two.
+  abbrev pub kept : Prefer → (new held : Solution O ℕ) → Solution O ℕ
+  kept Prefer.First new held = record new { contact = merged held.contact new.contact; shared_contact = None }
+  kept Prefer.Second new held = record held { contact = merged held.contact new.contact; shared_contact = None }
+
+  -- The first held solution that is identical changes. `None` when there is none.
+  abbrev pub replaced : (Solution O ℕ → Solution O ℕ → Pairing) → Solution O ℕ → List (Solution O ℕ) → Option (List (Solution O ℕ))
+  replaced _ _ [] = None
+  replaced test new (held ∷ rest) =
+      elim (test new held) [
+        | Pairing.Identical prefer ↦ Some (kept prefer new held ∷ rest)
+        | _ ↦ elim (replaced test new rest) [ Some others ↦ Some (held ∷ others) | None ↦ None ]
+      ]
+
+  -- The new solution goes before the first held one that it must go before, or to the end.
+  abbrev pub inserted : (Solution O ℕ → Bool) → Solution O ℕ → List (Solution O ℕ) → List (Solution O ℕ)
+  inserted _ new [] = new ∷ []
+  inserted before new (held ∷ rest) = cond (before held) (new ∷ held ∷ rest) (held ∷ inserted before new rest)
+
+  abbrev pub is_best : Keep → Bool
+  is_best Keep.Best = true
+  is_best _ = false
+
+  -- Only the first solution for `Keep::Best`. Then the far solutions at the end go away, if the operation looks for a best one.
+  abbrev pub finished : (O → Float) → SolveOptions → List (Solution O ℕ) → List (Solution O ℕ)
+  finished zone o l =
+      let first = cond (is_best o.keep) (take 1 l) l in
+      cond (trims_to_best o.operation) (trimmed zone o.operation o.tolerance first) first
+
+  -- A solution that is too far from the best one changes nothing but the best value.
+  abbrev pub added_by : (O → O → Bool) → (O → Float) → (Solution O ℕ → Solution O ℕ → Pairing) → SortKey → Join → Solution O ℕ
+      → Accumulator O → Accumulator O
+  added_by eq zone test key join new a =
+      let o = a.options in
+      record a {
+        best_sq = next_best o.operation a.best_sq new.start.value;
+        solutions = cond (keeps o a.best_sq new.start.value)
+            (elim (replaced test new a.solutions) [
+              | Some others ↦ others
+              | None ↦ finished zone o (all_joined eq o.operation join (inserted (goes_before (maximizes o.operation) key new) new a.solutions))
+            ])
+            a.solutions;
+      }
+
+  -- The same with the test `identical`.
+  abbrev pub added_sorted : (O → O → Bool) → (O → Option ℕ) → (O → ℕ → Option Extent1d) → (O → Float) → SortKey → Join → Solution O ℕ
+      → Accumulator O → Accumulator O
+  added_sorted eq counts intervals zone key join new a =
+      added_by eq zone (λ x y. paired eq counts intervals x y (maximizes a.options.operation)) key join new a
+
+-- ---- The branches
 
 -- The parameter of the point of a line that is nearest to a point, or 0 for a line without a direction.
 abbrev pub closest_t : Point3 Float → Vec3 Float → Point3 Float → Float
 closest_t p v q = elim (closest p v q) [ Some t ↦ t | None ↦ nought ]
+
+mod _ {T : Type 0} where
+  -- Each node is the one that its tree has at its id, and the links of the trees are in order.
+  abbrev pub Placed : List (RefValue (List (Node T))) → List NodeId → List (RefValue (Node T)) → Type 0
+  Placed [] [] [] = ⊤
+  Placed (t ∷ trees) (id ∷ ids) (n ∷ nodes) = (get_elem? t.now id.field-0 ≡ Some n.now) × Wired t.now × Placed trees ids nodes
+  Placed _ _ _ = ⊥
+
+  -- The branch of the ids, or `None` when there is no tree or when an id is not in its tree.
+  abbrev pub Branches : List (RefValue (List (Node T))) → List NodeId → Option (Branch T) → Type 0
+  Branches trees ids (Some b) = (b.trees ≡ trees) × (b.ids ≡ ids) × Placed trees ids b.nodes
+  Branches trees ids None = (nodes : List (RefValue (Node T))) → 0 < length trees → Placed trees ids nodes → ⊥
+
+  abbrev pub boxes : List (RefValue (Node T)) → List Extent3d
+  boxes nodes = map (λ n. n.now.bbox) nodes
+
+  abbrev pub diagonal : Node T → Float
+  diagonal n = length_squared (gap n.bbox.max n.bbox.min)
+
+  abbrev pub middle : Node T → Point3 Float
+  middle n = at3 n.bbox half half half
+
+  -- The last node with children that has the largest diagonal. A diagonal that is NaN is never the largest.
+  abbrev pub largest : List (RefValue (Node T)) → (i : ℕ) → (best : Option ℕ) → (size : Float) → Option ℕ
+  largest [] _ best _ = best
+  largest (n ∷ rest) i best size =
+      cond (is_leaf n.now) (largest rest (suc i) best size)
+          (cond (le size (diagonal n.now)) (largest rest (suc i) (Some i) (diagonal n.now)) (largest rest (suc i) best size))
+
+  -- The middles of the two halves of the node.
+  abbrev pub halves : List (RefValue (List (Node T))) → List (RefValue (Node T)) → ℕ → Option (Point3 Float × Point3 Float)
+  halves trees nodes i =
+      elim (get_elem? nodes i) [
+        | Some n ↦ elim n.now.children [
+            | Some (a ∷ b ∷ []) ↦ elim (get_elem? trees i) [
+                | Some t ↦ elim (get_elem? t.now a.field-0) [
+                    | Some x ↦ elim (get_elem? t.now b.field-0) [ Some y ↦ Some (middle x, middle y) | None ↦ None ]
+                    | None ↦ None
+                  ]
+                | None ↦ None
+              ]
+            | _ ↦ None
+          ]
+        | None ↦ None
+      ]
+
+  -- The other node, for the first two trees.
+  abbrev pub other_node : List (RefValue (Node T)) → ℕ → Option (Node T)
+  other_node nodes i = cond (ltb i 2) (elim (get_elem? nodes (1 - i)) [ Some n ↦ Some n.now | None ↦ None ]) None
+
+  abbrev pub sooner : (direction : Vec3 Float) → (h1 h2 : Point3 Float) → Point3 Float → Bool
+  sooner d h1 h2 p = lt (closest_t p d h2) (closest_t p d h1)
+
+  abbrev pub nearer : (h1 h2 : Point3 Float) → Point3 Float → Bool
+  nearer h1 h2 p = lt (length_squared (gap h2 p)) (length_squared (gap h1 p))
+
+  abbrev pub from_other : Option (Node T) → (Point3 Float → Bool) → Bool
+  from_other (Some n) test = test (middle n)
+  from_other None _ = false
+
+  -- Whether the second half goes first: it is nearer for a minimum, farther for a maximum, and sooner on the ray for a ray.
+  abbrev pub swapped : Operation → (first other : Option (Node T)) → (h1 h2 : Point3 Float) → Bool
+  swapped (Operation.Rayfire d) first _ h1 h2 = elim first [ Some n ↦ sooner d h1 h2 n.bbox.min | None ↦ false ]
+  swapped (Operation.Signed3dDirectedMinimize d) _ other h1 h2 = from_other other (sooner d h1 h2)
+  swapped Operation.Minimize _ other h1 h2 = from_other other (nearer h1 h2)
+  swapped (Operation.DirectedMinimize _ _) _ other h1 h2 = from_other other (nearer h1 h2)
+  swapped (Operation.SignedDirectedMinimize _ _) _ other h1 h2 = from_other other (nearer h1 h2)
+  swapped (Operation.ProjectedMinimize _) _ other h1 h2 = from_other other (nearer h1 h2)
+  swapped Operation.Maximize _ other h1 h2 = from_other other (nearer h2 h1)
+  swapped (Operation.DirectedMaximize _ _) _ other h1 h2 = from_other other (nearer h2 h1)
+  swapped (Operation.ProjectedMaximize _) _ other h1 h2 = from_other other (nearer h2 h1)
+  swapped _ _ _ _ _ = false
+
+  abbrev pub split_choice : Operation → List (RefValue (List (Node T))) → List (RefValue (Node T)) → Option Split-Type
+  split_choice op trees nodes =
+      elim (largest nodes 0 None nought) [
+        | Some i ↦ Some (record {
+            tree = i;
+            order = cond (elim (halves trees nodes i) [
+                | Some (h1, h2) ↦ swapped op (elim (get_elem? nodes 0) [ Some n ↦ Some n.now | None ↦ None ]) (other_node nodes i) h1 h2
+                | None ↦ false
+              ]) ChildOrder.Swapped ChildOrder.Given;
+          })
+        | None ↦ None
+      ]
+
+-- ---- The box tests
 
 abbrev pub unit_else_z : Vec3 Float → Vec3 Float
 unit_else_z v = cond (has_unit v) (unit v) unit_z
