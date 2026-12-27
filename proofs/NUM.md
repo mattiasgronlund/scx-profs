@@ -41,9 +41,9 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the exact end formulas of `Ivl` (`num-width`, complete, waits for two edits in `triangle` and `placement_chain`), the bounds of the exact paths of `arcs2d` (lane
-`arcs5`), and the new texts of the SCX pull requests #898 and #899 (lanes `crossing` and `dense3`) and #950 (lanes `inv950` and `svd950`). These four wait for
-the landing. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
+In work: the accuracy of the Jacobi solver (lane `jacobi2`), the bounds of the exact paths of `arcs2d` (lane
+`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (lanes `inv950` and
+`svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
