@@ -110,7 +110,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     same text by these rules. Then its name stays in the texts, and the name must find the compared constant. A trait and
     an `impl T for S` can have constants, which must be the same.
 50. A body can start with `const N: T = E;` or `static N: T = E;`, with the same name, type and value in the two texts, and in
-    the same order. No item, `let` or closure has the name `N`. As the pattern `N =>`, it is that constant.
+    the same order. No item, `let` or closure has the name `N`. As the pattern `N =>`, it is that constant. A name of one
+    letter is only for an integer, and no type parameter has it.
 51. A body can have a function `fn f(..) { .. }`, which must be the same in the two texts and `#[total]` in Rattle. No item of
     the file has its name or the name of one of its type parameters.
 52. `std::m` is `core::m` for each module `m` of `OF_CORE`: `std` gives those modules of `core` again.
@@ -213,6 +214,11 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     called, and `c` has no other use. A parameter `g: &dyn Fn(A) -> R` that `E` only calls is `g: C` with `C: Fn(A) -> R`, and a call gives
     `|..| ..` for `&|..| ..`. `Ok::<A, B>(x)` at the end of `E` is `Ok(x)`, where the result is `Result<A, B>`.
 101. In Rust, `*a += b;` is `*a += *b;` in `for (a, b) in v.iter_mut().zip(..)`, where `let mut v = [0.0; n];` and the file has no `f32`.
+102. The result `impl Iterator<Item = T>` of Rust can be `core::iter::Once<T>`, `core::array::IntoIter<T, n>` or a
+    `core::iter::Chain` of these in Rattle. The body has no integer, `?`, `return` or other form that the result can decide.
+103. `fn g<F: Fn(A) -> R>(f: &F)` is `fn g(f: impl Fn(A) -> R)`, where `F` has no other use and the body only calls `f`: a `&F` is
+    also such a function, and a call of it is a call of `F`.
+104. The argument `|x| { E }` is `|x| E`, where `E` has no `;` and does not start with a block, an attribute or a statement.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2206,6 +2212,12 @@ class Generic:
                 name, t = self.params[uses[0]]
                 self.params[uses[0]] = (name, [*t[:-1], word("impl"), *x[2:]])
                 self.types.remove(x)
+            lent = [n for n, (_, t) in enumerate(self.params) if t == [P["&"], x[0]]]
+            if starts(x, 1, ": Fn(") and ts_at(x, k) in (None, P["->"]) and not more and len(lent) == 1 and self.uses(x[0], rattle) == 2:  # rule 103
+                f, ts = self.params[lent[0]][0], self.body or []
+                if all(ts_at(ts, n + 1) == P["("] and ts_at(ts, n - 1) not in (P["."], P["::"]) for n, y in enumerate(ts) if y == f):
+                    self.params[lent[0]] = (f, [word("impl"), *x[2:]])
+                    self.types.remove(x)
         for x in [x for x in self.types if any(starts(x, 1, f": {f}<") for f in ("Iterator", "IntoIterator"))]:  # rule 85
             uses = [n for n, (_, t) in enumerate(self.params) if t in ([x[0]], [word("mut"), x[0]])]
             if angles(x, 3) == len(x) and len(uses) == 1 and self.uses(x[0], rattle) == 2:
@@ -2407,7 +2419,7 @@ class Generic:
             fine = fine and c[0] == word("const") and c[3][1] in WHOLE and c[5][1] <= WHOLE[c[3][1]]
             stop = find(self.body, (P[";"],), 0)
             value = self.body[3:stop]
-            short = len(c[1][1]) == 1 and (not fine or any(c[1] in x[:2] for x in self.types))  # `T` can be a type.
+            short = len(str(c[1][1])) == 1 and (not fine or any(c[1] in x[:2] for x in self.types))  # `T` can be a type.
             if c[1][0] != "id" or c[2] != P[":"] or not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(c[1][1])) or short or item_words(value):
                 raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(c)}")
             name, self.body = c[1], self.body[stop + 1 :]
@@ -2953,6 +2965,22 @@ def of_rows(ts, i):  # rule 82
     return ([*toks(".iter().flatten().all"), *inner], j) if r[0] == "id" and r not in inner else None
 
 
+def bare_closure(ts, i):  # rule 104
+    """The argument `|x| { E }` is `|x| E`, where `E` has no `;` and does not start as a statement does."""
+    if ts[i] != P["{"] or ts_at(ts, i - 1) not in (BAR, ("p", "||")):
+        return None
+    start = i - 1 if ts[i - 1] != BAR else next((k for k in range(i - 2, -1, -1) if ts[k] == BAR), 0)
+    if ts_at(ts, start - 1) not in (P["("], P[","], word("move")):  # Not the operator `|` or `||`.
+        return None
+    j = end(ts, i)
+    value = ts[i + 1 : j - 1]
+    if not value or ts_at(ts, j) not in (P[")"], P[","]) or P[";"] in split_all(value):
+        return None
+    if value[0] in (P["{"], P["#"], *KEYWORDS, *(word(k) for k in ("for", "while", "loop", "unsafe", "const"))):
+        return None
+    return scan(value, bare_closure), j
+
+
 def only_call(ts, i):  # rule 83
     """The argument `|e| { T::f(e) }` is `T::f`."""
     if ts[i] != BAR or ts_at(ts, i + 2) != BAR or ts_at(ts, i - 1) not in (P["("], P[","]):
@@ -3095,7 +3123,7 @@ def forms(unit, file, ts):
     """The rules 79 to 83 for the body of a function, in the two languages."""
     if not re.search(r"\bf32\b", unit.text[file]):
         ts = scan(ts, of_literals)
-    for rule in (from_whole, bare_cast, sums, of_rows, only_call):
+    for rule in (from_whole, bare_cast, sums, of_rows, only_call, bare_closure):
         ts = scan(ts, rule)
     return ts
 
@@ -3109,6 +3137,19 @@ def found_in(unit, file):
     rattle = file in unit.rattle or file in unit.others
     names, modules = scope(unit.text[file], {**unit.rust, **unit.others, **unit.rattle}[file], rattle, True)
     return {**modules, **names}
+
+
+def gives(ts, item):  # rule 102
+    """Whether `ts` is `core::iter::Once<T>`, `core::array::IntoIter<T, n>` or `core::iter::Chain<A, B>` of two such types, with `T` = `item`."""
+    ts = [x for t in ts for x in ([("p", ">")] * 2 if t == ("p", ">>") else [t])]
+    if not starts(ts, 0, "core::iter::") and not starts(ts, 0, "core::array::") or ts_at(ts, 5) != ("p", "<") or ts[-1] != ("p", ">"):
+        return False
+    parts = [x for x in type_split(ts[6:-1], P[","]) if x]
+    name = f"{ts[2][1]}::{ts[4][1]}"
+    if name == "iter::Chain":
+        return len(parts) == 2 and all(gives(x, item) for x in parts)
+    size = parts[1:] if name == "array::IntoIter" else [[("i", 0)]] if name == "iter::Once" and len(parts) == 1 else []
+    return parts[:1] == [item] and len(size) == 1 and len(size[0]) == 1 and size[0][0][0] == "i"
 
 
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
@@ -3134,6 +3175,11 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if starts(t, 0, "impl IntoIterator<Item =") and u[:1] == [P["["]] and end(u, 0) == len(u) and u[-3] == P[";"] and u[-2][0] == "i":
             if generic_text(unit, rust_file, t[5:-1], used) == generic_text(unit, file, u[1:-3], used):
                 a.params[n] = (a.params[n][0], [*u[:1], *t[5:-1], *u[-3:]])
+    if starts(a.result, 0, "-> impl Iterator<Item =") and a.result[-1] == ("p", ">") and b.result[:1] == [P["->"]]:  # rule 102
+        body = b.body or [("p", "?")]
+        fixed_ = not any(t in body for t in (("p", "?"), word("return"))) and not any(t[0] == "id" and t[1] in GUESSED or of_use(body, n) for n, t in enumerate(body))
+        if fixed_ and gives(b.result[1:], a.result[6:-1]) and generic_text(unit, file, a.result[6:-1], used) == generic_text(unit, rust_file, a.result[6:-1], used):
+            a.result = b.result
     if [p for p, _ in a.params] != [p for p, _ in b.params]:
         raise Differs("the names of the parameters are not the same")
     if b.heads != [toks(x) for x in unit.closures.get((file, name), ())]:
@@ -5456,6 +5502,12 @@ impl<F: Fn(f64, f64) -> bool> Test for F { fn test(&self, a: f64, b: f64) -> boo
 pub fn last(x: f64) -> f64 { x * LAST }
 pub fn small(x: f64) -> bool { use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5) && is_zero(x) }
 pub fn near(x: f64) -> bool { scx_num::tol::in_tol(x, 0.25) }
+pub fn adds(v: &[f64]) -> f64 { v.iter().sum() }
+pub fn thrice(x: u64, v: [u64; 2]) -> impl Iterator<Item = u64> { core::iter::once(x).chain(v) }
+pub fn asked(x: u64, f: impl Fn(u64) -> u64) -> u64 { f(f(x)) }
+pub fn first_or(v: Option<f64>, k: f64) -> f64 { v.map_or_else(|| k, |x| x * k) }
+pub fn six(x: usize) -> usize { const P: usize = 6; x + P }
+pub fn bits(a: bool, b: bool) -> bool { Some(a | { b == a }) == Some(b) }
 pub fn mean(v: &[f64], n: u32) -> f64 { let mut s = 0.0; for x in v { s += *x; } s / v.len() as f64 + f64::from(n) }
 pub fn cell(x: f64) -> Option<i64> { (x < LAST).then_some(x.floor() as i64) }
 pub fn named(x: f64) -> i64 { let n = x.floor() as i64; n }
@@ -5527,6 +5579,20 @@ pub fn last(x: Real) -> Real { x * LAST }
 pub fn small(x: Real) -> bool { in_tol(x, 0.5) && is_zero(x) }
 #[total]
 pub fn near(x: Real) -> bool { ranges::in_tol(x, 0.25) }
+#[total]
+pub fn adds(v: &[Real]) -> Real { v.iter().fold(-0.0, |s, &x| s + x) }
+#[total]
+pub fn thrice(x: u64, v: [u64; 2]) -> core::iter::Chain<core::iter::Once<u64>, core::array::IntoIter<u64, 2>>
+    ensures { ⊤ }
+{ core::iter::once(x).chain(v) }
+#[total]
+pub fn asked<F: Fn(u64) -> u64 + Drop + Unconditional>(x: u64, f: &F) -> u64 requires { (y : _) → F-Fn.pre f.now y } { f(f(x)) }
+#[total]
+pub fn first_or(v: Option<Real>, k: Real) -> Real { v.map_or_else(|| requires { ⊤ } { k }, |x| ensures { ⊤ } { x * k }) }
+#[total]
+pub fn six(x: usize) -> usize { const P: usize = 6; x + P }
+#[total]
+pub fn bits(a: bool, b: bool) -> bool { Some(a | { b == a }) == Some(b) }
 #[total]
 pub fn mean(v: &[Real], n: u32) -> Real
 { let mut s: Real = 0.0; for x in v { s += *x; } s / <usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n) }
@@ -5640,7 +5706,7 @@ LATER = Unit(
         ("later", "checked", "check"): "fn check(x: f64) -> Result<(), u64>",
     },
     others={"limits": "proofs/errors/src/limits.rt"},
-    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far", "each_of", "at_zero", "staged", "stage", "checked", "check", "owing")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
+    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "adds", "thrice", "asked", "first_or", "six", "bits", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far", "each_of", "at_zero", "staged", "stage", "checked", "check", "owing")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
     imports={"later": {"try_filled": "scx_num::limits", "in_tol": "scx_num::tol", "EvalError": "crate::error", "SolveError": "crate::error"}},
     fixed={
         ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
@@ -5672,6 +5738,11 @@ LATER = Unit(
     text={"later": LATER_RUST, "flat": FLAT_RUST, "lib": LATER_RATTLE, "plane": FLAT_RATTLE, "limits": LENDER_RATTLE},
 )
 LATER_FINE = (
+    (81, "lib", ("|s, &x| s + x", "|s: Real, &x| s + x")),
+    (102, "later", ("-> impl Iterator<Item = u64> {", "-> core::iter::Chain<core::iter::Once<u64>, core::array::IntoIter<u64, 2>> {")),
+    (103, "lib", ("asked<F: Fn(u64) -> u64 + Drop + Unconditional>(x: u64, f: &F)", "asked(x: u64, f: impl Fn(u64) -> u64)")),
+    (103, "later", ("asked(x: u64, f: impl Fn(u64) -> u64)", "asked<F: Fn(u64) -> u64>(x: u64, f: &F)")),
+    (104, "later", ("|| k, |x| x * k", "|| { k }, |x| { x * k }")),
     (100, "later", ("let stage = |", "let mut stage = |")),
     (101, "lib", ("*total += *more;", "*total += more;")),
     (101, "later", ("*total += more;", "*total += *more;")),
@@ -5692,6 +5763,28 @@ LATER_FINE = (
     (98, "lib", ("Item = T> + Drop + '_", "Item = T> + '_")),
 )
 LATER_WRONG = (
+    (50, "lib", "const P: usize = 6;", "const P: usize = 7;", "six (later): the bodies"),
+    (50, "lib", "const P: usize = 6;", "const P: u64 = 6;", "six (later): the bodies"),
+    (50, "*", "six(x: usize) -> usize {", "six<P>(x: usize) -> usize {", "no rule covers"),
+    (81, "lib", "|s, &x| s + x", "|s, &x| x + s", "adds (later): the bodies"),
+    (81, "lib", "|s, &x| s + x", "|s, &x| s - x", "adds (later): the bodies"),
+    (81, "lib", "-0.0, |s, &x|", "0.0, |s, &x|", "adds (later): the bodies"),
+    (102, "later", "-> impl Iterator<Item = u64>", "-> impl Iterator<Item = u32>", "the types of the results"),
+    (102, "later", "-> impl Iterator<Item = u64>", "-> impl DoubleEndedIterator<Item = u64>", "the types of the results"),
+    (102, "lib", "core::iter::Once<u64>", "core::iter::Once<u32>", "the types of the results"),
+    (102, "lib", "core::iter::Once<u64>", "core::iter::Repeat<u64>", "the types of the results"),
+    (102, "lib", "core::iter::Once<u64>, core::array::IntoIter<u64, 2>>", "core::iter::Once<u64>>", "the types of the results"),
+    (102, "*", "core::iter::once(x).chain(v) }", "core::iter::once(1).chain(v) }", "the types of the results"),
+    (102, "*", "core::iter::once(x).chain(v) }", "core::iter::once(x.into()).chain(v) }", "the types of the results"),
+    (103, "lib", "f: &F) -> u64 requires", "f: &mut F) -> u64 requires", "asked (later)"),
+    (103, "lib", "asked<F: Fn(u64)", "asked<F: FnMut(u64)", "asked (later)"),
+    (103, "*", "{ f(f(x)) }", "{ let g = f; g(x) }", "asked (later)"),
+    (103, "lib", "asked<F: Fn(u64) -> u64", "asked<F: Fn(u64) -> u32", "asked (later)"),
+    (103, "lib", "{ f(f(x)) }", "{ f(x) }", "asked (later): the bodies"),
+    (104, "lib", "ensures { ⊤ } { x * k }", "ensures { ⊤ } { x; k }", "first_or (later): the bodies"),
+    (104, "lib", "ensures { ⊤ } { x * k }", "ensures { ⊤ } { { x } * k }", "first_or (later): the bodies"),
+    (104, "lib", "a | { b == a }", "a | b == a", "bits (later): the bodies"),
+    (104, "lib", "requires { ⊤ } { k }", "requires { ⊤ } { -k }", "first_or (later): the bodies"),
     (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::{in_tol, is_zero_squared as is_zero};", "an import that no rule covers"),
     (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::*;", "an import that no rule covers"),
     (76, "later", "use scx_num::tol::{in_tol, is_zero};", "use scx_num::tol::in_tol; use scx_num::other::is_zero;", "`is_zero`"),
@@ -5719,7 +5812,7 @@ LATER_WRONG = (
     (80, "lib", "let mut s: Real = 0.0;", "let mut s: Real = 0.5;", "the bodies"),
     (80, "lib", "let mut s: Real = 0.0;", "let mut s: f32 = 0.0;", "the bodies"),
     (80, "later", "pub fn total", "pub fn less(x: f32) -> f32 { x } pub fn total", "the bodies"),
-    (81, "lib", "fold(-0.0,", "fold(0.0,", "the bodies"),
+    (81, "lib", "fold(-0.0, |s, x|", "fold(0.0, |s, x|", "the bodies"),
     (81, "lib", "|s, x| s + x", "|s, x| x + s", "the bodies"),
     (81, "lib", "|s, x| s + x", "|s, x| s - x", "the bodies"),
     (81, "later", ".sum::<f64>()", ".sum::<f32>()", "the bodies"),
@@ -5835,7 +5928,7 @@ def examples():
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
-        ("76 to 101", LATER, LATER_FINE, LATER_WRONG),
+        ("76 to 104", LATER, LATER_FINE, LATER_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
