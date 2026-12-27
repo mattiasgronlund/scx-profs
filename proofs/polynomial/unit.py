@@ -47,7 +47,7 @@ UNIT = Unit(
     # `f64` has the first two functions in Rust. The last is `Deref` in Rust, with the same body.
     rattle_only={
         ("lib", "<Roots as DerefSlice>"): "impl DerefSlice for Roots"
-        " { type Elem = Real; fn deref(&self) -> &[Real] { self.as_slice() } }",
+        " { type Elem = f64; fn deref(&self) -> &[f64] { self.as_slice() } }",
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
