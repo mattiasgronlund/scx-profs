@@ -1579,6 +1579,27 @@ KRAWCZYK = Unit(
         ("lib", "attempt"): "krawczyk",
         ("lib", "grown"): "krawczyk",
         ("lib", "inflate"): "krawczyk",
+        ("lib", "column_scales"): "krawczyk",
+        ("lib", "scaled_contraction"): "krawczyk",
+        ("lib", "contraction_in"): "krawczyk",
+        ("lib", "radii_in"): "krawczyk",
+        ("lib", "inverse3"): "krawczyk",
+        ("lib", "gauss_jordan"): "krawczyk",
+        ("lib", "newton"): "krawczyk",
+        ("lib", "newton_until"): "krawczyk",
+        ("lib", "newton_in_systems"): "krawczyk",
+        ("lib", "newton_back"): "krawczyk",
+        ("lib", "smax"): "krawczyk",
+        ("lib", "eliminate4"): "krawczyk",
+        ("lib", "back4"): "krawczyk",
+        ("lib", "solve4"): "krawczyk",
+        ("lib", "inverse4"): "krawczyk",
+        ("lib", "<[[f64; 0]; 0] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 1]; 1] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 2]; 2] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 3]; 3] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 4]; 4] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 6]; 6] as Invert>::inverse_of_columns"): "krawczyk",
     },
     imports={
         "krawczyk": {
@@ -1586,62 +1607,50 @@ KRAWCZYK = Unit(
             "cmax": "scx_num::interval",
             "round_up": "scx_num::interval",
             "Ring": "scx_num::ring",
+            "Vec3": "scx_num::vector3d",
+            "NumError": "scx_num",
+            "NumFailure": "scx_num",
         },
     },
     known={
         "krawczyk": {
             "TmN": "scx_num::taylor_model",
-            "Vec3": "scx_num::vector3d",
-            "NumError": "scx_num",
-            "NumFailure": "scx_num",
         }
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
-        " use interval::{Ivl, Ring, cmax, round_up}; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional;'
+        " use core::num::MaybeNan; use errors::{NumError, NumFailure}; use interval::{Ivl, Ring, cmax, round_up};"
+        " use vectors::Vec3; ghost { from Rattle.krawczyk.types use Residual };"
+        " ghost { from RattleFloats.Ieee use Float }; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
     },
     structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
-    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk"},
-    traits={("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ())},
-    impls={("lib", "<Ivl as KNumber>"): ("krawczyk", ())},
+    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk", ("lib", "Settle"): "krawczyk"},
+    traits={
+        ("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ()),
+        ("lib", "Invert"): ("krawczyk", ("inverse_of_columns",), ()),
+    },
+    impls={
+        ("lib", "<Ivl as KNumber>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 0]; 0] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 1]; 1] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 2]; 2] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 3]; 3] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 4]; 4] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 6]; 6] as Invert>"): ("krawczyk", ()),
+    },
     # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
-    left_out={
-        "krawczyk": (
-            "<TmN<M> as KNumber>",
-            "Invert",
-            "<[[f64; 0]; 0] as Invert>",
-            "<[[f64; 1]; 1] as Invert>",
-            "<[[f64; 2]; 2] as Invert>",
-            "<[[f64; 3]; 3] as Invert>",
-            "<[[f64; 4]; 4] as Invert>",
-            "<[[f64; 6]; 6] as Invert>",
-        ),
-    },
-    partial=tuple(
-        ("lib", n)
-        for n in (
-            "contraction",
-            "mag_or_nan",
-            "worst",
-            "start_minus_y",
-            "plus_c_times",
-            "k_operator",
-            "krawczyk",
-            "krawczyk_region",
-            "krawczyk_region_refined",
-            "first_radius",
-            "krawczyk_by_component",
-            "attempt",
-            "grown",
-            "inflate",
-        )
+    left_out={"krawczyk": ("<TmN<M> as KNumber>",)},
+    not_proved=(
+        "`radii_in` with scales: only that it ends. `round_up` does not say that its result is a number",
+        "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
     ),
+    complete=("krawczyk",),
 )
 
 PREDICATES = Unit(
