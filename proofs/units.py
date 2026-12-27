@@ -1440,7 +1440,8 @@ POWER_RARE = Unit(
 INTERVAL = Unit(
     name="interval",
     generic=True,
-    rust={"interval": "crates/scx-num/src/interval.rs", "ring": "crates/scx-num/src/ring.rs"},
+    rust={"interval": "crates/scx-num/src/interval.rs", "ring": "crates/scx-num/src/ring.rs",
+          "trig": "crates/scx-num/src/trig.rs"},
     rattle={"lib": "proofs/interval/src/lib.rt"},
     functions={
         ("lib", "cmin"): "interval",
@@ -1448,6 +1449,7 @@ INTERVAL = Unit(
         ("lib", "round_down"): "interval",
         ("lib", "round_up"): "interval",
         ("lib", "widening"): "interval",
+        ("lib", "direct_widening"): "interval",
         ("lib", "integer_of"): "interval",
         ("lib", "tie_of"): "interval",
         ("lib", "widening_scaled"): "interval",
@@ -1457,8 +1459,28 @@ INTERVAL = Unit(
         ("lib", "Ivl::new"): "interval",
         ("lib", "Ivl::whole"): "interval",
         ("lib", "Ivl::checked"): "interval",
+        ("lib", "Ivl::checked_slow"): "interval",
         ("lib", "Ivl::mag"): "interval",
+        ("lib", "Ivl::is_positive"): "interval",
+        ("lib", "Ivl::sqrt"): "interval",
+        ("lib", "Ivl::square"): "interval",
+        ("lib", "Ivl::mig"): "interval",
+        ("lib", "Ivl::mid"): "interval",
+        ("lib", "Ivl::hull"): "interval",
+        ("lib", "Ivl::difference"): "interval",
+        ("lib", "Ivl::pointwise_min"): "interval",
+        ("lib", "Ivl::is_finite"): "interval",
         ("lib", "Ivl::outward_ulp"): "interval",
+        ("lib", "Ivl::add_ulp"): "interval",
+        ("lib", "Ivl::sub_ulp"): "interval",
+        ("lib", "Ivl::mul_ulp"): "interval",
+        ("lib", "Ivl::div_ulp"): "interval",
+        ("lib", "Ivl::sqrt_ulp"): "interval",
+        ("lib", "Ivl::times_point"): "interval",
+        ("lib", "norm3_upper"): "interval",
+        ("lib", "wide"): "ring",
+        ("lib", "<Ivl as Div>::div"): "interval",
+        ("lib", "<Ivl as Neg>::neg"): "trig",
         ("lib", "<Ivl as Add>::add"): "interval",
         ("lib", "<Ivl as Sub>::sub"): "interval",
         ("lib", "<Ivl as Mul>::mul"): "interval",
@@ -1480,28 +1502,34 @@ INTERVAL = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use core::ops::{Add, Mul, Sub}; use fmath_dd::two_prod; ghost { from reals.Dedekind use ℝ };"
+        " use core::ops::{Add, Div, Mul, Neg, Sub}; use fmath_dd::{two_prod, two_sum}; ghost { from reals.Dedekind use ℝ };"
         " type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
     },
     structs={("lib", "Ivl"): "interval"},
-    traits={("lib", "Ring"): ("ring", ("lift",), ("Div<Output = Self>", "range_ends", "join_padded", "div_pair"))},
+    traits={("lib", "Ring"): ("ring", ("lift",), ("range_ends", "join_padded", "div_pair"))},
     impls={
         ("lib", "<Ivl as From<f64>>"): ("interval", ()),
         ("lib", "<Ivl as Add>"): ("interval", ()),
         ("lib", "<Ivl as Sub>"): ("interval", ()),
         ("lib", "<Ivl as Mul>"): ("interval", ()),
+        ("lib", "<Ivl as Div>"): ("interval", ()),
+        ("lib", "<Ivl as Neg>"): ("trig", ()),
         ("lib", "<Ivl as Ring>"): ("ring", ("range_ends", "join_padded")),
     },
     left_out={
-        "interval": ("<Ivl as Div>",),
         "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
+        "trig": (
+            "<Ivl as Ranged>", "<Ivl as Trig>", "<T as Elem>", "<f64 as Ranged>", "<f64 as Trig>", "Elem", "Ranged", "Trig",
+        ),
     },
     # `next_up` gives the result of Rust for each input that is not a NaN. Only `outward_ulp` calls it, with two finite ends.
     rattle_only={
-        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self; }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
+        " fn next_down(self) -> Self; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
-        " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
+        " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
+        " fn next_down(self) -> f64 { -(-self).next_up() } }",
     },
     not_proved=("`interval` and `krawczyk` for a target that is not `x86_64-linux`",),
 )
@@ -1568,6 +1596,7 @@ KRAWCZYK = Unit(
         "krawczyk": (
             "<TmN<M> as KNumber>",
             "Invert",
+            "<[[f64; 0]; 0] as Invert>",
             "<[[f64; 1]; 1] as Invert>",
             "<[[f64; 2]; 2] as Invert>",
             "<[[f64; 3]; 3] as Invert>",
@@ -1618,10 +1647,8 @@ PREDICATES = Unit(
     fixed={},
     heads={
         "lib": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
-        " type Real = MaybeNan<f64>;",
+        " use vectors::{Point2, Point3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector2d": "crates/scx-num/src/vector2d.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Point2"): ("vector2d", ()), ("lib", "Point3"): ("vector3d", ())},
     complete=("predicates",),
     closures={
         ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
@@ -1714,11 +1741,9 @@ EXACT_SIGNS = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use expansion::Expansion as X; use fmath_dd::two_sum;"
-        " use predicates::{Point2, Point3, incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
-        " type Real = MaybeNan<f64>; impl Vec3 {}",
+        " use predicates::{incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
+        " use vectors::{Point2, Point3, Vec3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Vec3"): ("vector3d", ("new",))},
     # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
     # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
     # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.

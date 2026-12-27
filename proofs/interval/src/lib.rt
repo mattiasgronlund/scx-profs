@@ -8,9 +8,9 @@
 
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
-use core::ops::{Add, Mul, Sub};
+use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use fmath_dd::two_prod;
+use fmath_dd::{two_prod, two_sum};
 
 ghost { from reals.Dedekind use ℝ };
 
@@ -18,24 +18,32 @@ type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const MAX: Real = MaybeNan::new(f64::from_bits(0x7fef_ffff_ffff_ffff));
+const MIN: Real = MaybeNan::new(f64::from_bits(0xffef_ffff_ffff_ffff));
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 
-/// `is_finite` and `next_up` of `f64`, which `MaybeNan<f64>` does not have.
+/// `is_finite`, `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
     ghost Next: { Self → Self → Type 0 };
+    ghost Previous: { Self → Self → Type 0 };
 
     fn is_finite(self) -> bool
         ensures { result ≡ true ↔ Finite self };
 
     fn next_up(self) -> Self
         ensures { Finite self → Next self result };
+
+    fn next_down(self) -> Self
+        ensures { Finite self → Previous self result };
 }
 
 impl FloatTests for Real {
     ghost Finite = { specs.IsFinite };
     ghost Next = { specs.IsAbove };
+    ghost Previous = { specs.IsUnder };
 
     #[total]
     #[inline]
@@ -47,6 +55,12 @@ impl FloatTests for Real {
     #[inline]
     fn next_up(self) -> Real {
         MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[total]
+    #[inline]
+    fn next_down(self) -> Real {
+        -(-self).next_up()
     }
 }
 
@@ -83,6 +97,15 @@ pub fn round_up(x: Real) -> Real
     x + widening(x)
 }
 
+/// `sqrt` of `crates/scx-num/src/vector3d.rs`
+#[total]
+#[inline]
+pub fn sqrt(x: Real) -> Real
+    ensures { result ≡ specs.sqrt x }
+{
+    if x <= ZERO { ZERO } else { x.sqrt() }
+}
+
 const WIDEN_REL: Real = 2.3e-16;
 const WIDEN_ABS: Real = 1.0e-300;
 const WIDEN_TINY: Real = 9.0e-293;
@@ -96,8 +119,16 @@ fn widening(x: Real) -> Real
     if a > ZERO && a < WIDEN_TINY {
         widening_scaled(a)
     } else {
-        a * WIDEN_REL + WIDEN_ABS
+        direct_widening(a)
     }
+}
+
+#[total]
+#[inline]
+fn direct_widening(a: Real) -> Real
+    ensures { result ≡ specs.direct_widening a }
+{
+    a * WIDEN_REL + WIDEN_ABS
 }
 
 const fn pow2(n: i64) -> Real
@@ -189,7 +220,8 @@ fn product_subnormal(a: Real, b: Real) -> Option<Real>
 const LEAST_ORDINARY: u64 = ((1023 - 480) as u64) << 52;
 const MOST_ORDINARY: u64 = ((1023 + 480) as u64) << 52;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
+#[total]
 pub struct Ivl {
     pub lo: Real,
     pub hi: Real,
@@ -225,6 +257,17 @@ impl Ivl {
     pub fn checked(a: Real, b: Real) -> Self
         ensures { specs.Below a result.lo × specs.Above b result.hi }
     {
+        if a.abs() >= WIDEN_TINY && b.abs() >= WIDEN_TINY {
+            return Self::new(a - direct_widening(a.abs()), b + direct_widening(b.abs()));
+        }
+        Self::checked_slow(a, b)
+    }
+
+    #[total]
+    #[inline(never)]
+    fn checked_slow(a: Real, b: Real) -> Self
+        ensures { specs.Below a result.lo × specs.Above b result.hi }
+    {
         if a.is_nan() || b.is_nan() {
             Self::whole()
         } else {
@@ -233,11 +276,102 @@ impl Ivl {
     }
 
     #[total]
+    pub fn is_positive(self) -> bool
+        ensures { result ≡ specs.is_positive self }
+    {
+        self.lo > ZERO
+    }
+
+    #[total]
+    pub fn sqrt(self) -> Self
+        ensures { specs.Roots self result }
+    {
+        // !(x.hi >= 0.0): a NaN end fails it too
+        let has_non_negative = self.hi >= ZERO;
+        if !has_non_negative {
+            return Self::whole();
+        }
+        Self::checked(sqrt(cmax(self.lo, ZERO)), sqrt(self.hi))
+    }
+
+    #[total]
+    #[inline]
+    pub fn square(self) -> Self
+        ensures { specs.Squares self result }
+        ensures sign { specs.Ordered self.lo self.hi → specs.NotNegative result.lo }
+    {
+        if !self.is_finite() {
+            return Self::whole();
+        }
+        let (least, most) = (self.mig(), self.mag());
+        let s = Self::checked(product(least, least), product(most, most));
+        // (`f64::max`: a least square past the largest double leaves a NaN there, and 0 bounds it)
+        Self::new(s.lo.max(ZERO), s.hi)
+    }
+
+    #[total]
     pub fn mag(self) -> Real
         ensures { specs.Magnitude self result }
         ensures sign { specs.NotNegative result }
     {
         cmax(self.lo.abs(), self.hi.abs())
+    }
+
+    #[total]
+    pub fn mig(self) -> Real
+        ensures { result ≡ specs.mig self }
+    {
+        if self.lo > ZERO {
+            self.lo
+        } else if self.hi < ZERO {
+            -self.hi
+        } else {
+            ZERO
+        }
+    }
+
+    #[total]
+    pub fn mid(self) -> Real
+        ensures { result ≡ specs.mid self }
+    {
+        HALF * (self.lo + self.hi)
+    }
+
+    #[total]
+    pub fn hull(self, b: Self) -> Self
+        ensures { specs.Joins self b result }
+    {
+        Self::new(cmin(self.lo, b.lo), cmax(self.hi, b.hi))
+    }
+
+    #[total]
+    pub fn difference(x: Real, y: Real) -> Self
+        ensures { specs.Differs x y result }
+    {
+        let (v, r) = two_sum(x, -y);
+        if !v.is_finite() || !r.is_finite() {
+            Self::whole()
+        } else if r == ZERO {
+            Self::from(v)
+        } else if r < ZERO {
+            Self::new(v.next_down(), v)
+        } else {
+            Self::new(v, v.next_up())
+        }
+    }
+
+    #[total]
+    pub fn pointwise_min(self, b: Self) -> Self
+        ensures { specs.LeastOfEach self b result }
+    {
+        Self::new(cmin(self.lo, b.lo), cmin(self.hi, b.hi))
+    }
+
+    #[total]
+    pub fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ specs.Ordered self.lo self.hi }
+    {
+        self.lo.is_finite() && self.hi.is_finite() && self.lo <= self.hi
     }
 
     /// `[lo, hi]` moved outward by one ulp at each end, or the whole line unless both
@@ -262,6 +396,129 @@ impl Ivl {
             Self::whole()
         }
     }
+
+    #[total]
+    pub fn add_ulp(self, b: Self) -> Self
+        ensures { specs.AddsQ self b result }
+    {
+        if !self.is_finite() || !b.is_finite() {
+            Self::whole()
+        } else if self == Self::from(ZERO) {
+            b
+        } else if b == Self::from(ZERO) {
+            self
+        } else {
+            Self::outward_ulp(self.lo + b.lo, self.hi + b.hi)
+        }
+    }
+
+    #[total]
+    pub fn sub_ulp(self, b: Self) -> Self
+        ensures { specs.SubsQ self b result }
+    {
+        if !self.is_finite() || !b.is_finite() {
+            Self::whole()
+        } else if self.lo == self.hi && self == b {
+            Self::from(ZERO)
+        } else if b == Self::from(ZERO) {
+            self
+        } else {
+            Self::outward_ulp(self.lo - b.hi, self.hi - b.lo)
+        }
+    }
+
+    #[total]
+    pub fn mul_ulp(self, b: Self) -> Self
+        ensures { specs.MulsQ self b result }
+    {
+        if !self.is_finite() || !b.is_finite() {
+            return Self::whole();
+        }
+        if self == Self::from(ZERO) || b == Self::from(ZERO) {
+            return Self::from(ZERO);
+        }
+        if self == Self::from(ONE) {
+            return b;
+        }
+        if b == Self::from(ONE) {
+            return self;
+        }
+        // Finite operands: a product overflows to infinity but is never NaN.
+        let products = [
+            self.lo * b.lo,
+            self.lo * b.hi,
+            self.hi * b.lo,
+            self.hi * b.hi,
+        ];
+        Self::outward_ulp(
+            products.into_iter().fold(INFINITY, Real::min),
+            products.into_iter().fold(NEG_INFINITY, Real::max),
+        )
+    }
+
+    #[total]
+    pub fn div_ulp(self, b: Self) -> Self
+        ensures { specs.DividesQ self b result }
+    {
+        let excludes_zero = b.lo > ZERO || b.hi < ZERO;
+        if !self.is_finite() || !b.is_finite() || !excludes_zero {
+            return Self::whole();
+        }
+        if self == Self::from(ZERO) || b == Self::from(ONE) {
+            return self;
+        }
+        if self.lo == self.hi && self == b {
+            return Self::from(ONE);
+        }
+        let quotients = [
+            self.lo / b.lo,
+            self.lo / b.hi,
+            self.hi / b.lo,
+            self.hi / b.hi,
+        ];
+        Self::outward_ulp(
+            quotients.into_iter().fold(INFINITY, Real::min),
+            quotients.into_iter().fold(NEG_INFINITY, Real::max),
+        )
+    }
+
+    #[total]
+    pub fn sqrt_ulp(self) -> Self
+        ensures { specs.Roots self result }
+    {
+        if !self.is_finite() || self.hi < ZERO {
+            return Self::whole();
+        }
+        if self.hi == ZERO {
+            return Self::from(ZERO);
+        }
+        let root = Self::outward_ulp(sqrt(self.lo), sqrt(self.hi));
+        Self::new(root.lo.max(ZERO), root.hi)
+    }
+}
+
+#[total]
+pub fn norm3_upper(v: [Real; 3]) -> Real
+    ensures { specs.BoundsNorm v result }
+{
+    if !v.iter().all(|x| x.is_finite()) {
+        return INFINITY;
+    }
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if m == ZERO {
+        return ZERO;
+    }
+    let scale = Ivl::from(m);
+    let squared = |x: Real| {
+        let t = Ivl::from(x.abs()).div_ulp(scale);
+        t.mul_ulp(t)
+    };
+    squared(v[0])
+        .add_ulp(squared(v[1]))
+        .add_ulp(squared(v[2]))
+        .sqrt_ulp()
+        .mul_ulp(scale)
+        .hi
 }
 
 impl Add for Ivl {
@@ -321,6 +578,14 @@ impl Mul for Ivl {
 }
 
 impl Ivl {
+    #[total]
+    #[inline]
+    pub fn times_point(self, c: Real) -> Self
+        ensures { specs.PointTimes self c result }
+    {
+        point_times(self, c)
+    }
+
     #[total]
     #[inline]
     fn general_product(self, b: Self) -> Self
@@ -411,12 +676,40 @@ fn point_times(x: Ivl, c: Real) -> Ivl
     Ivl::new(round_down(cmin(p0, p1)), round_up(cmax(p0, p1)))
 }
 
-pub trait Ring: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> {
+impl Div for Ivl {
+    type Output = Self;
+
+    ghost gives = { specs.DividesQ };
+
+    #[total]
+    #[inline]
+    fn div(self, b: Self) -> Self {
+        let excludes_zero = b.lo > ZERO || b.hi < ZERO;
+        if !excludes_zero {
+            return Self::whole();
+        }
+        self * Self::checked(ONE / b.hi, ONE / b.lo)
+    }
+}
+
+impl Neg for Ivl {
+    type Output = Self;
+
+    ghost gives = { specs.NegatesQ };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self::new(-self.hi, -self.lo)
+    }
+}
+
+pub trait Ring: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> {
     /// It holds this real number.
     ghost holds: { Self → ℝ → Type 0 };
     ghost adds: { specs.AddsR Self-Add.gives holds };
     ghost subs: { specs.SubsR Self-Sub.gives holds };
     ghost muls: { specs.MulsR Self-Mul.gives holds };
+    ghost divs: { specs.DividesR Self-Div.gives holds };
 
     fn lift(d: Real) -> Self
         ensures { specs.Lifts holds d result };
@@ -427,9 +720,33 @@ impl Ring for Ivl {
     ghost adds = { specs.adds };
     ghost subs = { specs.subs };
     ghost muls = { specs.muls };
+    ghost divs = { specs.divs };
 
     #[total]
     fn lift(d: Real) -> Self {
         Ivl::from(d)
     }
+}
+
+const WIDE_REL: Real = 1.0e-15;
+
+#[total]
+pub fn wide(a: Real, b: Real) -> Ivl
+    ensures { specs.WidensEnds a b result }
+{
+    if a.is_nan() || b.is_nan() {
+        return Ivl::whole();
+    }
+    // A true value past the largest double rounds to an infinity: there the end is MAX (or MIN).
+    let lo = if a == INFINITY {
+        MAX
+    } else {
+        a - (a.abs() * WIDE_REL + WIDEN_ABS)
+    };
+    let hi = if b == NEG_INFINITY {
+        MIN
+    } else {
+        b + (b.abs() * WIDE_REL + WIDEN_ABS)
+    };
+    Ivl::new(lo, hi)
 }
