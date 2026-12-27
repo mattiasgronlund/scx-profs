@@ -1,0 +1,166 @@
+-- Float operations on numbers of a usual size: each rounding is off by at most 2^-45 when the exact result is at most 128.
+from Prim.Native.Nat use ℕ, ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.vectors.specs.Contracts use FiniteV
+from Rattle.vectors.specs.Formulas use dot, eff_zero, length_squared, one, root, zero
+from Rattle.vectors.types use Vec3
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, fin, inf, le, lt, nan
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite, in_range
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use
+    Gives, Made, abs_val, add_made, div_made, le_iff, lt_iff, mul_made, root_nonneg, root_squares, root_to_round_near,
+    round_gives, sqrt_val, sub_made
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, root_to_round, val
+use RattleFloats.Value as V
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- `x` is at most `p` in size.
+abbrev pub In : ℚ → ℚ → Type 0
+In x p = (x ≤ p) × (neg x ≤ p)
+
+abbrev pub bit : ℚ
+bit = 1 // (2 ^ 45)
+
+rounded : (q : ℚ) → In q (nat 128) → In (fl binary64 q - q) bit
+rounded q size =
+    let small : abs q ≤ nat 128 = Order.abs-≤ ℚ_algebra q (nat 128) size.0 size.1 in
+    let (up, down) = fl_error binary64 q in
+    (lin (up & small) (reify atom) unfold follows in tt, lin (down & small) (reify atom) unfold follows in tt)
+
+near : (r : Float) (q : ℚ) → Made binary64 r q → In q (nat 128) → IsFinite r × In (val r - q) bit
+near r q (s, a, c, positive, result, value) size =
+    let gives : Gives binary64 r q = subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive) in
+    let small : abs q ≤ nat 128 = Order.abs-≤ ℚ_algebra q (nat 128) size.0 size.1 in
+    let (finite, is) = gives (inl (in_range q (lin small (reify atom) unfold follows in tt))) in
+    (finite, subst⁻¹ (λ v. In (v - q) bit) is (rounded q size))
+
+mod _ (x y : Float) (X : IsFinite x) (Y : IsFinite y) where
+  pub add_near : In (val x + val y) (nat 128) → IsFinite (x +ᶠ y) × In (val (x +ᶠ y) - (val x + val y)) bit
+  add_near = near _ _ (add_made binary64 x y X Y)
+
+  pub sub_near : In (val x - val y) (nat 128) → IsFinite (x -ᶠ y) × In (val (x -ᶠ y) - (val x - val y)) bit
+  sub_near = near _ _ (sub_made binary64 x y X Y)
+
+  pub mul_near : In (val x * val y) (nat 128) → IsFinite (x *ᶠ y) × In (val (x *ᶠ y) - val x * val y) bit
+  mul_near = near _ _ (mul_made binary64 x y X Y)
+
+  pub div_near : ¬ (val y ≡ 𝟘) → In (val x * inv (val y)) (nat 128)
+      → IsFinite (x /ᶠ y) × In (val (x /ᶠ y) - val x * inv (val y)) bit
+  div_near nonzero = near _ _ (div_made binary64 x y X Y nonzero)
+
+-- Each field is at most 3 in size.
+abbrev pub Low : Vec3 Float → Type 0
+Low v = In (val v.x) (nat 3) × In (val v.y) (nat 3) × In (val v.z) (nat 3)
+
+-- The exact dot product
+abbrev pub inner : Vec3 Float → Vec3 Float → ℚ
+inner a b = val a.x * val b.x + val a.y * val b.y + val a.z * val b.z
+
+product_low : (x y : ℚ) → In x (nat 3) → In y (nat 3) → In (x * y) (nat 9)
+product_low x y (a, b) (c, d) =
+    ( lin (a ✕ d & b ✕ c) (reify atom) unfold follows in tt
+    , lin (a ✕ c & b ✕ d) (reify atom) unfold follows in tt )
+
+pub dot_near : (a b : Vec3 Float) → FiniteV a → FiniteV b → Low a → Low b
+    → IsFinite (dot a b) × In (val (dot a b) - inner a b) (1 // (2 ^ 42))
+dot_near a b (ax, ay, az) (bx, by, bz) (lx, ly, lz) (kx, ky, kz) =
+    let px = product_low _ _ lx kx in
+    let py = product_low _ _ ly ky in
+    let pz = product_low _ _ lz kz in
+    let (X, x) = mul_near a.x b.x ax bx (wide px) in
+    let (Y, y) = mul_near a.y b.y ay by (wide py) in
+    let (Z, z) = mul_near a.z b.z az bz (wide pz) in
+    let (S, s) = add_near (a.x *ᶠ b.x) (a.y *ᶠ b.y) X Y
+          (lin (px & py & x & y) (reify atom) unfold follows in tt, lin (px & py & x & y) (reify atom) unfold follows in tt) in
+    let (T, t) = add_near (a.x *ᶠ b.x +ᶠ a.y *ᶠ b.y) (a.z *ᶠ b.z) S Z
+          (lin (px & py & pz & x & y & z & s) (reify atom) unfold follows in tt, lin (px & py & pz & x & y & z & s) (reify atom) unfold follows in tt) in
+    (T, (lin (x & y & z & s & t) (reify atom) unfold follows in tt, lin (x & y & z & s & t) (reify atom) unfold follows in tt))
+  where
+    wide : {q : ℚ} → In q (nat 9) → In q (nat 128)
+    wide (a, b) = (lin a (reify atom) unfold follows in tt, lin b (reify atom) unfold follows in tt)
+
+-- ---- Sizes, tests and constants
+
+pub in_abs : (q b : ℚ) → In q b → abs q ≤ b
+in_abs q b (up, down) = Order.abs-≤ ℚ_algebra q b up down
+
+pub abs_in : (q b : ℚ) → abs q ≤ b → In q b
+abs_in q b h =
+    ( lin (h & Order.≤-abs ℚ_algebra q) (reify atom) unfold follows in tt
+    , lin (h & Order.neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt )
+
+pub abs_is : (x : Float) → IsFinite x → IsFinite (Ops.abs x) × (val (Ops.abs x) ≡ abs (val x))
+abs_is x X =
+    let p = abs_val x X in
+    let same = canonicalize_finite _ p.0 in
+    (subst⁻¹ IsFinite same p.0, ap val same ∙ p.1)
+
+pub finite_of : (x : Float) → F.finite x ≡ true → IsFinite x
+finite_of (fin _ _ _) _ = tt
+finite_of (inf _) h = absurd (false≢true h)
+finite_of (nan _ _ _) h = absurd (false≢true h)
+
+pub below : (x y : Float) → IsFinite x → IsFinite y → lt x y ≡ true → val x < val y
+below x y X Y h = (lt_iff x y X Y).0 (T_of_true _ h)
+
+pub at_most : (x y : Float) → IsFinite x → IsFinite y → le x y ≡ true → val x ≤ val y
+at_most x y X Y h = (le_iff x y X Y).0 (T_of_true _ h)
+
+pub one_is : IsFinite one × (val one ≡ 𝟙)
+unfolding val
+one_is = (tt, refl)
+
+pub zero_is : IsFinite zero × (val zero ≡ 𝟘)
+unfolding val
+zero_is = (tt, refl)
+
+pub eff_zero_is : IsFinite eff_zero × (val eff_zero ≡ 4951760157141521 // 4951760157141521099596496896)
+unfolding val
+eff_zero_is = (tt, refl)
+
+-- ---- The root
+
+-- What `root` gives for a number of a usual size: the square of it is the number, within 2^-38.
+abbrev pub IsRoot : ℚ → Float → Type 0
+IsRoot s d = IsFinite d × (1 // 4 ≤ val d) × (val d ≤ nat 5) × In (val d * val d - s) (1 // (2 ^ 38))
+
+pub root_near : (x : Float) → IsFinite x → 1 // 8 ≤ val x → val x ≤ nat 16 → IsRoot (val x) (root x)
+root_near x X low high =
+    let s = val x in
+    let s0 : 𝟘 ≤ s = lin low (reify atom) unfold follows in tt in
+    let r = V.root s in
+    let r0 : 𝟘 ≤ r = root_nonneg s in
+    let (under, over) = root_squares s s0 in
+    let (after, before) = root_to_round_near s in
+    let much : 1 // 3 ≤ r + root_slack =
+      Order.≤_of_squares ℚ_algebra (1 // 3) (r + root_slack) (lin (r0 & //_nonneg 1 (2 ^ 2271)) (reify atom) unfold follows in tt)
+        (lin (over & low) (reify atom) unfold follows in tt) in
+    let most : r ≤ nat 4 = Order.≤_of_squares ℚ_algebra r (nat 4) (//_nonneg 4 1) (lin (under & high) (reify atom) unfold follows in tt) in
+    let small : In (root_to_round s) (nat 128) =
+      (lin (before & most) (reify atom) unfold follows in tt, lin (after & r0) (reify atom) unfold follows in tt) in
+    let (finite, is) = sqrt_val binary64 x X s0 (in_range _ (lin (in_abs _ _ small) (reify atom) unfold follows in tt)) in
+    let (up, down) = subst⁻¹ (λ v. In (v - root_to_round s) bit) is (rounded _ small) in
+    let up2 : val (Ops.sqrt x) ≤ r + 1 // (2 ^ 44) = lin (up & before) (reify atom) unfold follows in tt in
+    let down2 : r ≤ val (Ops.sqrt x) + 1 // (2 ^ 44) = lin (down & after) (reify atom) unfold follows in tt in
+    let d0 : 1 // 4 ≤ val (Ops.sqrt x) = lin (much & down2) (reify atom) unfold follows in tt in
+    let d5 : val (Ops.sqrt x) ≤ nat 5 = lin (most & up2) (reify atom) unfold follows in tt in
+    subst⁻¹ (IsRoot s) same (finite, d0, d5,
+      (lin (up2 ✕ d0 & up2 ✕ r0 & up2 & d5 & d0 & under & most) (reify atom) unfold follows in tt,
+        lin (down2 ✕ d0 & down2 ✕ r0 & down2 & d5 & d0 & over & most) (reify atom) unfold follows in tt))
+  where
+    positive : le x zero ≡ true → ⊥
+    positive h = lin (at_most x zero X zero_is.0 h & zero_is.1 & low) (reify atom) unfold follows in tt
+
+    same : root x ≡ Ops.sqrt x
+    same = cond_ind (λ d. d ≡ Ops.sqrt x) (le x zero) _ _ (λ h. absurd (positive (true_of_T _ h))) (λ _. refl)
