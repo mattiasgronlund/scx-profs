@@ -11,7 +11,7 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
-PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs")  # Files whose `pub use` the rule 56 follows.
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs")  # Files whose `pub use` the rule 56 follows.
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
     "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
@@ -1509,6 +1509,9 @@ INTERVAL = Unit(
         ("lib", "Ivl::signed_product"): "interval",
         ("lib", "point_times"): "interval",
         ("lib", "<Ivl as Ring>::lift"): "ring",
+        ("lib", "<Ivl as Ring>::range_ends"): "ring",
+        ("lib", "<Ivl as Ring>::join_padded"): "ring",
+        ("lib", "<Ivl as Ring>::div_pair"): "ring",
     },
     imports={
         "interval": {"Add": "core::ops", "Mul": "core::ops", "Sub": "core::ops", "two_prod": "crate::eft"},
@@ -1522,11 +1525,17 @@ INTERVAL = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use core::ops::{Add, Div, Mul, Neg, Sub}; use fmath_dd::{two_prod, two_sum}; ghost { from reals.Dedekind use ℝ };"
-        " type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
+        " use core::ops::{Add, Div, Mul, Neg, Sub}; use fmath_dd::{two_prod, two_sum}; ghost { from RattleIeee.Float use Float };"
+        " ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
     },
     structs={("lib", "Ivl"): "interval"},
-    traits={("lib", "Ring"): ("ring", ("lift",), ("range_ends", "join_padded", "div_pair"))},
+    traits={
+        ("lib", "Ring"): (
+            "ring",
+            ("lift", "range_ends", "join_padded", "div_pair"),
+            ("the body of range_ends", "the body of join_padded"),
+        ),
+    },
     impls={
         ("lib", "<Ivl as From<f64>>"): ("interval", ()),
         ("lib", "<Ivl as Add>"): ("interval", ()),
@@ -1534,7 +1543,7 @@ INTERVAL = Unit(
         ("lib", "<Ivl as Mul>"): ("interval", ()),
         ("lib", "<Ivl as Div>"): ("interval", ()),
         ("lib", "<Ivl as Neg>"): ("trig", ()),
-        ("lib", "<Ivl as Ring>"): ("ring", ("range_ends", "join_padded")),
+        ("lib", "<Ivl as Ring>"): ("ring", ()),
     },
     left_out={
         "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
@@ -1551,7 +1560,10 @@ INTERVAL = Unit(
         " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
         " fn next_down(self) -> f64 { -(-self).next_up() } }",
     },
-    not_proved=("`interval` and `krawczyk` for a target that is not `x86_64-linux`",),
+    not_proved=(
+        "`interval` and `krawczyk` for a target that is not `x86_64-linux`",
+        "the bodies that `trait Ring` gives to `range_ends` and `join_padded`: `Ivl` has its own, and `f64` takes them",
+    ),
 )
 
 KRAWCZYK = Unit(
@@ -1627,9 +1639,11 @@ KRAWCZYK = Unit(
     },
     structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
     enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk", ("lib", "Settle"): "krawczyk"},
+    types={("lib", "Linearised"): "krawczyk"},
+    consts={("lib", "OP"): "krawczyk"},
     traits={
         ("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ()),
-        ("lib", "Invert"): ("krawczyk", ("inverse_of_columns",), ()),
+        ("lib", "Invert"): ("krawczyk", ("inverse_of_columns",), ("Sized",)),
     },
     impls={
         ("lib", "<Ivl as KNumber>"): ("krawczyk", ()),

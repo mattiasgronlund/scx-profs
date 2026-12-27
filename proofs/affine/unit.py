@@ -39,11 +39,12 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::{ErrorKind, Invalid, NumError};'
-        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;"
+        " impl Affine {} impl FrameError {} impl Frame {}",
     },
     structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame"},
-    consts={("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame"},
+    consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame"},
     impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as core::ops::Mul>"): ("math", ())},
     closures={("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",)},
     left_out={
