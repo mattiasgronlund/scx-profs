@@ -36,7 +36,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 | Module | Crate | State |
 |---|---|---|
-| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution; open: a bound for their rounding errors |
+| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution. The exact product of the matrix and a finite result is near the right side: within 48 units of rounding of the largest possible size of a row, for entries up to 2^1020. For entries from 2^-400 to 2^400, a result is finite |
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
@@ -81,6 +81,7 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Extent1d` has no invariant in its type: a caller must carry the fact that it is valid.
 - `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has the repair.
 - `solve_linear_system` can give infinities for a matrix that is regular.
+- `solve4` and `inverse4` can give a finite result that is wrong when an entry is above 2^1021: the elimination overflows, and the result is an `Ok`.
 - `elevate` stopped the program for very large degrees. The branch `algo-proofs` of SCX has the repair.
 - `unit2` rounded incorrectly at the midpoint below the least normal number. The branch `algo-proofs` of SCX has the repair.
 - `Chain::of` calls itself one time for each piece: 60,000 pieces overflow a stack of 8 MiB.
