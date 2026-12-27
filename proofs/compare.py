@@ -434,10 +434,11 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
         if generic and (kind == "trait" or kind == "impl" and not own):  # rules 27 and 28
             if not braces:
                 raise Differs(f"a trait or an `impl` has no block: {show(ts[start:i])}")
+            top = without_level(ts[start:head]) if rattle else ts[start:head]
             if kind == "impl":
-                kind, name = "impl for", of_trait(ts[start:head])
+                kind, name = "impl for", of_trait(top)
             inner = items_from(ts, head + 1, i - 1, rattle, f"{owner}{name}::", generic)
-            out.append(Item(kind, f"{owner}{name}", ts[start:head], (start, head)))
+            out.append(Item(kind, f"{owner}{name}", top, (start, head)))
         elif generic and kind == "fn" and not braces:
             out.append(Item("signature", f"{owner}{name}", ts[start:i], (start, i)))
         elif own:  # rule 16
@@ -485,15 +486,42 @@ def inherent(head):
     return head[i] if j == len(head) or head[j] == word("where") else None
 
 
+def without_level(head):  # rule 92
+    """The head of a trait or of an `impl T for S` without the level `l` of the logic: `T<level l> .. where l >= 1, logic l`."""
+    i = 1 + (head[0] == word("trait"))
+    if ts_at(head, i) != ("p", "<") or word("level") not in head:
+        return head
+    j = angles(head, i)
+    parts = type_split(single(head[i:j])[1:-1], P[","])
+    level = [x[1] for x in parts if x[0] == word("level") and len(x) == 2 and x[1][0] == "id"]
+    at = head.index(word("where")) if word("where") in head else len(head)
+    facts = [x for x in type_split(head[at + 1 :], P[","]) if x]
+    if len(level) != 1 or head.count(word("level")) != 1:
+        raise Differs(f"the level of a trait or an `impl` is not understood: {show(head)}")
+    (one_,) = level
+    facts = [x for x in facts if x not in ([one_, ("p", ">="), ("i", 1)], [word("logic"), one_])]
+    kept = [x for x in parts if x != [word("level"), one_]]
+    out = [*head[:i], *([("p", "<"), *sum(([*x, P[","]] for x in kept), [])[:-1], ("p", ">")] if kept else []), *single(head[j:at])]
+    if facts:
+        out += [word("where"), *sum(([*x, P[","]] for x in facts), [])]
+    while one_ in out:
+        n = out.index(one_)
+        if out[n - 1] != ("p", "<") or ts_at(out, n + 1) not in (P[","], ("p", ">")):
+            raise Differs(f"the level of a trait or an `impl` is not understood: {show(head)}")
+        out = [*out[: n - 1], *out[n + 2 :]] if out[n + 1] == ("p", ">") else [*out[:n], *out[n + 2 :]]
+    return out
+
+
 def of_trait(head):
-    """The name of `impl T for S`: `<S as T>`, where `Real` is `f64`."""
+    """The name of `impl T for S`: `<S as T>`, where `Real` is `f64`. The name does not have the bounds after `where`."""
+    head = head[: head.index(word("where"))] if word("where") in head else head
     start = angles(head, 1) if head[1] == ("p", "<") else 1
     ts = [word("f64") if t == word("Real") else t for t in head[start:]]
     places, i = [], 0
     while i < len(ts):  # `for<'a>` can be inside `<` and `>`.
         places += [i] if ts[i] == word("for") else []
         i = angles(ts, i) if ts[i] == ("p", "<") else i + 1
-    if len(places) != 1 or word("where") in ts:
+    if len(places) != 1:
         raise Differs(f"an `impl` has a form that no rule covers: {show(head)}")
     k = places[0]
     return f"<{spell(ts[k + 1:])} as {spell(ts[:k])}>"
@@ -547,6 +575,8 @@ def provided(unit, file, kind, name):  # rule 75
 def one(unit, file, kind, name):
     """The only item `name` of a file."""
     rattle = file in unit.rattle or file in unit.others
+    if file not in unit.text:
+        raise Differs(f"`{name}` is in `{file}`, and the unit does not have that file")
     found = [x for x in items(unit.text[file], rattle, unit.generic) if (x.kind, x.name) == (kind, name)]
     if not found and unit.generic and not rattle:
         found = provided(unit, file, kind, name)
@@ -706,7 +736,7 @@ class Value:
 
 
 INFINITY = 0x7FF0 << 48
-LIMITS = {"INFINITY": INFINITY, "NEG_INFINITY": INFINITY | 1 << 63, "MIN_POSITIVE": 1 << 52, "MAX": INFINITY - 1, "MIN": INFINITY - 1 | 1 << 63}
+LIMITS = {"INFINITY": INFINITY, "NEG_INFINITY": INFINITY | 1 << 63, "MIN_POSITIVE": 1 << 52, "MAX": INFINITY - 1, "MIN": INFINITY - 1 | 1 << 63, "EPSILON": 0x3CB << 52}
 KEYWORDS = {word(k) for k in ("return", "if", "else", "in", "match", "let")}
 NAN = ("n", "f64::NAN")  # Its bits are not a part of any promise, so it is not a value like the others.
 
@@ -727,6 +757,7 @@ def power(ts, i):  # rule 23
 
 
 PI = ("f", 0x400921FB54442D18)  # The `f64` that is nearest to pi.
+PIS = {"PI": PI, "FRAC_PI_2": ("f", 0x3FF921FB54442D18)}
 
 
 def table_size(kind):
@@ -811,8 +842,9 @@ class GenericValue(Value):
                 raise Differs(f"a constant is not understood at `{show(t)}`")
             self.i = i + 4
             return self.entries(t[0][1], file, ts[2:eq], ts[eq + 1 : -1])[t[2][1]]
-        if "core" not in found_in(self.unit, self.file) and self.take("core::f64::consts::PI"):  # rule 68
-            return PI
+        for n in PIS:  # rule 68
+            if "core" not in found_in(self.unit, self.file) and self.take(f"core::f64::consts::{n}"):
+                return PIS[n]
         for n in ("NEG_INFINITY", "MAX", "MIN"):  # rule 22
             if self.take(f"f64::{n}"):
                 return ("f", LIMITS[n])
@@ -857,6 +889,9 @@ def values(unit, file, ts, used):
         if unit.generic and t == word("NAN") and out[-2:] == toks("f64::"):  # rule 22
             del out[-2:]
             t = NAN
+        if unit.generic and t[1] in PIS and out[-6:] == toks("core::f64::consts::") and "core" not in found_in(unit, file):  # rule 68
+            del out[-6:]
+            t = PIS[t[1]]
         if t[0] == "id" and t[1] in LIMITS and out[-2:] == toks("f64::"):
             del out[-2:]
             t = ("f", LIMITS[t[1]])
@@ -1371,7 +1406,7 @@ def linked_consts(units):  # rule 49
 
 
 # The self-test adds the unit of the examples.
-ALL = [*UNITS, *EXACT, *(u for u in PARTS["algo"] if u.name not in {x.name for x in (*UNITS, *EXACT, *PARTS["exact"])})]
+ALL = [*UNITS, *EXACT, *(u for u in PARTS["algo"] if not any(u is x for x in (*UNITS, *EXACT, *PARTS["exact"])))]
 LINKED = linked(ALL)
 CONSTS = linked_consts(ALL)
 ENUMS = linked_enums(ALL)
@@ -2341,7 +2376,7 @@ LINTS = {
 
 
 def lints(ts, i):  # rule 30
-    """`#[allow(clippy::a, clippy::b)] let` is `let`, where `a` and `b` are of [`LINTS`]. `for`, `if` and `(` are like `let`."""
+    """`#[allow(clippy::a, clippy::b)] let` is `let`, where `a` and `b` are of [`LINTS`]. `for`, `if`, `match` and `(` are like `let`."""
     if ts[i] != P["#"] or ts_at(ts, i + 1) != P["["]:
         return None
     j = end(ts, i + 1)
@@ -2349,7 +2384,7 @@ def lints(ts, i):  # rule 30
     if len(names) > 1 and names[-1][:2] == toks("reason =") and [t[0] for t in names[-1][2:]] == ["s"]:
         names.pop()
     fine = ts[i + 2] in (word("allow"), word("expect")) and ts[i + 3] == P["("] and end(ts, i + 3) == j - 1
-    fine = fine and names and ts_at(ts, j) in (*map(word, ("let", "for", "if")), P["("]) and ts_at(ts, i - 1) in (None, P["{"], P["}"], P[";"])
+    fine = fine and names and ts_at(ts, j) in (*map(word, ("let", "for", "if", "match")), P["("]) and ts_at(ts, i - 1) in (None, P["{"], P["}"], P[";"])
     if not fine or any(len(n) != 3 or n[:2] != toks("clippy::") or n[2] not in LINTS for n in names):
         return None
     return [], j
@@ -2425,8 +2460,12 @@ def of_f64(unit, file, ts, i):  # rule 57
 
 def of_fmath(unit, file, paths, ts, i):  # rule 86
     """`f(..)` is `fmath_x::f(..)`, where the text of `f` in `fixed` only gives its arguments to `fmath_x::f`."""
-    f = ts[i]
-    if f[0] != "id" or ts_at(ts, i + 1) != P["("] or f not in paths or ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
+    if starts(ts, i, "crate::fmath::") and "fmath" in unit.rattle and ts_at(ts, i - 1) != P["::"]:  # The module of this crate.
+        file, i = "fmath", i + 4
+    f = ts_at(ts, i)
+    if not f or f[0] != "id" or ts_at(ts, i + 1) != P["("] or f not in paths:
+        return None
+    if file != "fmath" and ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
         return None
     text = toks(unit.fixed.get((file, f[1]), ""))
     if text[:3] != [word("fn"), f, P["("]]:
@@ -3481,7 +3520,9 @@ def whole_generic(unit, file, used):
         if x.kind == "type" and (file, x.name) in unit.types:
             continue
         if x.kind in known:
-            if x.name not in known[x.kind]:
+            if x.kind == "const" and x.name not in known[x.kind] and f"const {x.name}:" in unit.heads[file] and not x.odd:
+                head += x.ts  # No compared text has this constant: `heads` has its text.
+            elif x.name not in known[x.kind]:
                 raise Differs(f"`{x.kind} {x.name}` is not compared with anything")
         else:
             if x.odd:

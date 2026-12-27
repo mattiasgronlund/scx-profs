@@ -13,13 +13,15 @@ UNIT = Unit(
         ("lib", "cell"): "point_grid",
     },
     imports={"point_grid": {"BTreeMap": "std::collections", "Point3": "scx_num::vector3d"}},
-    fixed={
-        ("lib", "<f64 as IsFinite>::is_finite"): "fn is_finite(self) -> bool { self.abs() < INFINITY }",
+    fixed={},
+    rattle_only={
+        ("lib", "IsFinite"): "trait IsFinite { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as IsFinite>"): "impl IsFinite for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use std::collections::BTreeMap; use vectors::Point3; type Real = MaybeNan<f64>;"
-        " trait IsFinite {} impl IsFinite for Real {} impl PointGrid {}"
+        " use std::collections::BTreeMap; use vectors::Point3; ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
+        " impl PointGrid {}"
     },
     structs={("lib", "PointGrid"): "point_grid"},
     closures={

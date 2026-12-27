@@ -99,7 +99,8 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, Result}; use ranges::{Extent1d, FloatTests, Hull1d};"
         " use vectors::{Axis, Point2, Point3, Vec3, sqrt};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; const HALF: Real = 0.5;"
+        " impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
     },
     structs={
         ("lib", "SphereBound"): "extent3d",
@@ -113,6 +114,8 @@ UNIT = Unit(
     impls={
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
     },
+    # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
+    rattle_only={("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }"},
     left_out={
         "extent3d": (
             "fn Extent3d::can_meet_ray",

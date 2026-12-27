@@ -15,6 +15,7 @@ UNIT = Unit(
     rust={
         "local": "crates/scx-algo/src/local_solve1d.rs",
         "nd": "crates/scx-algo/src/local_solve_nd.rs",
+        "math": "crates/scx-num/src/math.rs",
     },
     rattle={"lib": "proofs/local_solve1d/src/lib.rt"},
     functions={("lib", n): "local" for n in SUBJECT},

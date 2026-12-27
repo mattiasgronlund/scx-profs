@@ -1548,9 +1548,6 @@ INTERVAL = Unit(
     },
     left_out={
         "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
-        "trig": (
-            "<Ivl as Ranged>", "<Ivl as Trig>", "<T as Elem>", "<f64 as Ranged>", "<f64 as Trig>", "Elem", "Ranged", "Trig",
-        ),
     },
     # `next_up` gives the result of Rust for each input that is not a NaN. Only `outward_ulp` calls it, with two finite ends.
     rattle_only={
