@@ -36,9 +36,6 @@ UNIT = Unit(
     },
     fixed={},
     closures={("lib", "unit2"): ("comp = |c: Real| -> Real",)},
-    not_proved=(
-        "correct rounding of `unit2`: the promise is near the unit vector (relative 2^-48 on the squares)",
-    ),
     heads={
         "lib": "mod accurate; use core::num::MaybeNan;"
         " use fmath_dd::{add, div, exponent, pow2, round_ball, rounds_to_hi, scale, sqrt, two_prod};"
