@@ -1,0 +1,39 @@
+"""The text comparison of `crates/scx-algo/src/geom/align_321.rs`."""
+
+from units import Unit
+
+FUNCTIONS = ("finite", "fit_primary", "in_plane", "source_frame", "frame_motion", "align_321", "Align321Error::kind")
+
+UNIT = Unit(
+    name="align_321",
+    generic=True,
+    rust={"align_321": "crates/scx-algo/src/geom/align_321.rs"},
+    rattle={"lib": "proofs/align_321/src/lib.rt"},
+    functions={("lib", n): "align_321" for n in FUNCTIONS},
+    enums={("lib", n): "align_321" for n in ("Primary", "Secondary", "Align321Error")},
+    structs={("lib", n): "align_321" for n in ("PrimaryFit", "Aligned")},
+    consts={("lib", "DEFAULT_TOL"): "align_321"},
+    imports={
+        "align_321": {
+            "fmt": "core",
+            "ErrorKind": "scx_num::error",
+            "Frame": "scx_num::frame",
+            **{n: "scx_num::math" for n in ("Affine", "Point3", "UnitVec3", "Vec3")},
+            **{n: "crate::geom::fit" for n in ("PointSetType", "best_fit_plane")},
+        },
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        " use affine::{Affine, Frame}; use errors::ErrorKind; use fit::{PointSetType, best_fit_plane};"
+        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+    },
+    underived={("lib", n): ("PartialEq",) for n in ("Primary", "Secondary", "PrimaryFit", "Aligned")},
+    left_out={"align_321": ("<Align321Error as fmt::Display>", "<Align321Error as std::error::Error>")},
+    complete=("align_321",),
+    not_proved=(
+        "The distance of the motion from the exact rigid motion.",
+        "That `rms` is finite: it can be infinite for finite points.",
+        "The text of the errors (`Display`).",
+    ),
+)
