@@ -34,8 +34,11 @@ UNIT = Unit(
     complete=("ordered_solve",),
     not_proved=(
         "The `Display` and `Debug` impls and the tests have no copy.",
-        "`BlockNormal::solve`: the contract gives the sizes and finite numbers, not that the answer solves the system."
-        " `specs/Exact.antt` has the law of the elimination, but no contract connects it to the loops.",
+        "`BlockNormal::solve`: the contract gives the formulas of the elimination, the shared system and the back"
+        " substitution on doubles, with the places that the code has. It does not say what the place of a coordinate in"
+        " its patch is: Rattle does not tell that `interior` stays the same when `and_then` drops its closure.",
+        "`specs/Exact.antt` has the law of the elimination on exact numbers. No law connects it to the formulas of"
+        " `specs/Blocks.antt`: that the answer solves the system of the entries is not proved.",
         "The laws on exact numbers use the formulas of the contracts. There is no limit for the rounding error.",
     ),
 )

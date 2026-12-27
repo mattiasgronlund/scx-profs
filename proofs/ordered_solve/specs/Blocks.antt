@@ -1,0 +1,281 @@
+-- `BlockNormal::solve` for any kind of number: the lists that the loops compute, in the order of the code.
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering, and_then, nat_cmp
+from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward
+from Rattle.std.specs.Collections.BTree use altered, keys, lookup
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub Key : Type 0
+Key = ℕ × ℕ
+
+abbrev pub key_cmp : Key → Key → Ordering
+key_cmp a b = and_then (nat_cmp a.0 b.0) (and_then (nat_cmp a.1 b.1) Equal)
+
+-- The entry in row `r` and column `s` of the upper half, `r ≤ s`, is in the band.
+abbrev pub in_band : (n bw r s : ℕ) → Bool
+in_band n bw r s = leb r s && (ltb s n && leb s (r + bw))
+
+-- The place (p, q) is the place (r, s) or its mirror.
+abbrev pub meets : (r s p q : ℕ) → Bool
+meets r s p q = cond (leb p q) (eqb p r && eqb q s) (eqb q r && eqb p s)
+
+-- One step for each item of the list, from the first
+abbrev pub run : {S E : Type 0} → (S → E → S) → S → List E → S
+run f s [] = s
+run f s (e ∷ l) = run f (f s e) l
+
+abbrev pub or_else : {V : Type 0} → Option V → V → V
+or_else None d = d
+or_else (Some v) _ = v
+
+-- The value of the key `k` becomes `f` of it. A key that is not there has the value `d` before.
+abbrev pub amend : {K V : Type 0} (cmp : K → K → Ordering) (k : K) (d : V) (f : V → V) → List (K × V) → List (K × V)
+amend cmp k d f l =
+    let v = f (or_else (lookup (cmp k) l) d) in
+    altered (cmp k) (Some (k, v)) (Some v) l
+
+-- ---- The owners and the places
+
+-- The patch that a coordinate has. A coordinate past the end has none.
+abbrev pub owner_of : List (Option ℕ) → ℕ → Option ℕ
+owner_of owner x = get_or owner x None
+
+abbrev pub differ : Option ℕ → Option ℕ → Bool
+differ None _ = false
+differ (Some _) None = false
+differ (Some a) (Some b) = not (eqb a b)
+
+-- An entry between two owners marks its row and its column.
+abbrev pub mark : List (Option ℕ) → List Bool → Key → List Bool
+mark owner l k = cond (differ (owner_of owner k.0) (owner_of owner k.1)) (set (set l k.0 true) k.1 true) l
+
+abbrev pub gate : Option ℕ → Bool → Option ℕ
+gate _ true = None
+gate o false = o
+
+abbrev pub is_none : Option ℕ → Bool
+is_none None = true
+is_none (Some _) = false
+
+-- The coordinates from `x` that have no owner
+abbrev pub free : List (Option ℕ) → ℕ → List ℕ
+free [] x = []
+free (o ∷ l) x = cond (is_none o) (x ∷ free l (x + 1)) (free l (x + 1))
+
+abbrev pub somes : {T : Type 0} → List (Option T) → List T
+somes [] = []
+somes (None ∷ rest) = somes rest
+somes (Some x ∷ rest) = x ∷ somes rest
+
+abbrev pub biggest : List ℕ → Option ℕ
+biggest [] = None
+biggest (x ∷ l) = Some (run max x l)
+
+abbrev pub count_of : Option ℕ → ℕ
+count_of None = 0
+count_of (Some p) = p + 1
+
+-- Each item is an index, and gets its number in the list.
+abbrev pub numbered : List ℕ → ℕ → List ℕ → List ℕ
+numbered [] i place = place
+numbered (x ∷ l) i place = numbered l (i + 1) (set place x i)
+
+-- The place of each coordinate, and the coordinates of each patch
+abbrev pub Places : Type 0
+Places = List ℕ × List (List ℕ)
+
+-- ---- The numbers
+
+-- The numbers, the sum, and what a solve of a patch and of the shared system must be. A fold starts at `start`.
+pub record Rules (A : Type 0) : Type 1 where
+  pub numbers : Numbers A
+  pub plus : A → A → A
+  pub start : A
+  -- The pivots of a band matrix are good.
+  pub Sound : (n bw : ℕ) → (ℕ → ℕ → A) → Type 0
+  pub Fine : List A → Type 0
+  -- `Whole a b n x`: `x` is the answer of the dense solve.
+  pub Whole : (a b : List A) → ℕ → List A → Type 0
+
+abbrev pub gap : Key → ℕ
+gap k = (k.0 - k.1) + (k.1 - k.0)
+
+mod _ {A : Type 0} (R : Rules A) where
+  abbrev N : Numbers A
+  N = R.numbers
+
+  abbrev pub item : List A → ℕ → A
+  item l i = get_or l i N.nought
+
+  abbrev pub Map : Type 0
+  Map = List (Key × A)
+
+  -- `*map.entry(k).or_insert(0.0) += v`
+  abbrev pub gather : Key → A → Map → Map
+  gather k v l = amend key_cmp k N.nought (λ s. R.plus s v) l
+
+  -- The shared matrix, and for each patch its block and its coupling
+  abbrev pub Dealt : Type 0
+  Dealt = List A × List Map × List Map
+
+  abbrev pub dealing : (m : ℕ) → Option ℕ → Option ℕ → Key → A → Dealt → Dealt
+  dealing m None None k v s = (set s.0 (k.0 * m + k.1) (R.plus (item s.0 (k.0 * m + k.1)) v), s.1, s.2)
+  dealing m None (Some _) k v s = s
+  dealing m (Some p) None k v s = (s.0, s.1, set s.2 p (gather k v (get_or s.2 p [])))
+  dealing m (Some p) (Some _) k v s = (s.0, set s.1 p (gather k v (get_or s.1 p [])), s.2)
+
+  abbrev pub deal : (owner : List (Option ℕ)) (place : List ℕ) (m : ℕ) → Dealt → Key × A → Dealt
+  deal owner place m s e =
+      dealing m (owner_of owner e.0.0) (owner_of owner e.0.1) (get_or place e.0.0 0, get_or place e.0.1 0) e.1 s
+
+  -- ---- One patch
+
+  -- The half-bandwidth of a block
+  abbrev pub reach : Map → ℕ
+  reach blk = or_else (biggest (map gap (keys blk))) 0
+
+  -- `Band::add` for each entry
+  abbrev pub load : (n bw : ℕ) → (ℕ → ℕ → A) → Key × A → ℕ → ℕ → A
+  load n bw f e p q = cond (in_band n bw e.0.0 e.0.1 && meets e.0.0 e.0.1 p q) (R.plus (f e.0.0 e.0.1) e.1) (f p q)
+
+  abbrev pub bounded : (n bw : ℕ) → (ℕ → ℕ → A) → ℕ → ℕ → A
+  bounded n bw f r s = cond (in_band n bw r s) (f r s) N.nought
+
+  abbrev pub mirrored : (ℕ → ℕ → A) → ℕ → ℕ → A
+  mirrored f r s = cond (leb r s) (f r s) (f s r)
+
+  abbrev pub nothing : ℕ → ℕ → A
+  nothing _ _ = N.nought
+
+  -- The band matrix of a block
+  abbrev pub own : (n : ℕ) → Map → ℕ → ℕ → A
+  own n blk = bounded n (reach blk) (run (load n (reach blk)) nothing blk)
+
+  -- `x` is the answer of the two substitutions with the factor of the band matrix `a`.
+  abbrev pub Answered : (n bw : ℕ) (a : ℕ → ℕ → A) (b x : List A) → Type 0
+  Answered n bw a b x =
+      let u = mirrored (bounded n bw (factored N n bw a n)) in
+      (y : List A) × (length y ≡ n) × (length x ≡ n)
+      × ((r : ℕ) → r < n → item y r ≡ forward N n bw u (item b) (item y) r)
+      × ((r : ℕ) → r < n → item x r ≡ backward N n bw u (item y) (item x) r)
+
+  -- Some numbered columns
+  abbrev pub Table : Type 0
+  Table = List (ℕ × List A)
+
+  -- The columns of the coupling of a patch with `k` coordinates
+  abbrev pub enter : (k : ℕ) → Table → Key × A → Table
+  enter k l e = amend nat_cmp e.0.1 (replicate k N.nought) (λ c. set c e.0.0 (R.plus (item c e.0.0) e.1)) l
+
+  -- The rows and the numbers of the coupling, for each column
+  abbrev pub Sides : Type 0
+  Sides = List (ℕ × List (ℕ × A))
+
+  abbrev pub file : Sides → Key × A → Sides
+  file l e = amend nat_cmp e.0.1 [] (λ c. c ++ ((e.0.0, e.1) ∷ [])) l
+
+  -- Each column of `z` is the answer for the column of `cols` with the same number.
+  abbrev pub All : (List A → List A → Type 0) → (cols z : Table) → Type 0
+  All P [] [] = Unit {0}
+  All P [] (_ ∷ _) = ⊥
+  All P (_ ∷ _) [] = ⊥
+  All P (c ∷ cols) (a ∷ z) = (a.0 ≡ c.0) × P c.1 a.1 × All P cols z
+
+  abbrev pub dotted : List (ℕ × A) → List A → A
+  dotted l w = run (λ s (e : ℕ × A). R.plus s (N.times e.1 (item w e.0))) R.start l
+
+  -- The shared matrix and the shared right side
+  abbrev pub System : Type 0
+  System = List A × List A
+
+  abbrev pub lower_cell : (m i : ℕ) (l : List (ℕ × A)) → List A → ℕ × List A → List A
+  lower_cell m i l s zj = set s (i * m + zj.0) (N.minus (item s (i * m + zj.0)) (dotted l zj.1))
+
+  abbrev pub lower : (m : ℕ) (g : List A) (z : Table) → System → ℕ × List (ℕ × A) → System
+  lower m g z s e = (run (lower_cell m e.0 e.1) s.0 z, set s.1 e.0 (N.minus (item s.1 e.0) (dotted e.1 g)))
+
+  -- `g` and `z` of a patch
+  abbrev pub Part : Type 0
+  Part = List A × Table
+
+  -- The solve of a patch with `k` coordinates, and what it takes from the shared system
+  abbrev pub Eliminated : (m k : ℕ) (b : List A) (blk couple : Map) (part : Part) (before after : System) → Type 0
+  Eliminated m zero b blk couple part before after = (part ≡ ([], [])) × (after ≡ before)
+  Eliminated m (suc k) b blk couple part before after =
+      R.Sound (suc k) (reach blk) (own (suc k) blk)
+      × (Answered (suc k) (reach blk) (own (suc k) blk) b part.0 × R.Fine part.0)
+      × All (λ c a. Answered (suc k) (reach blk) (own (suc k) blk) c a × R.Fine a) (run (enter (suc k)) [] couple) part.1
+      × (after ≡ run (lower m part.0 part.1) before (run file [] couple))
+
+  -- ---- The answer
+
+  -- Coordinate `shared[i]` gets `xs[i]`.
+  abbrev pub spread : (xs : List A) → List ℕ → ℕ → List A → List A
+  spread xs [] i x = x
+  spread xs (id ∷ l) i x = spread xs l (i + 1) (set x id (item xs i))
+
+  -- The back substitution: `g` less each column times its shared unknown
+  abbrev pub taken : (r : ℕ) (xs : List A) → A → ℕ × List A → A
+  taken r xs v e = N.minus v (N.times (item e.1 r) (item xs e.0))
+
+  abbrev pub inner : (part : Part) (xs : List A) → List ℕ → ℕ → List A → List A
+  inner part xs [] r x = x
+  inner part xs (id ∷ l) r x = inner part xs l (r + 1) (set x id (run (taken r xs) (item part.0 r) part.1))
+
+  abbrev pub joined : (interior : List (List ℕ)) (xs : List A) → List Part → ℕ → List A → List A
+  joined interior xs [] p x = x
+  joined interior xs (part ∷ l) p x = joined interior xs l (p + 1) (inner part xs (get_or interior p []) 0 x)
+
+  -- The shared system and the parts after the first `p` patches
+  mod _ (b : List A) (m : ℕ) (start : System) (interior : List (List ℕ)) (blocks couple : List Map) where
+    abbrev pub Reduced : ℕ → System → List Part → Type 0
+    Reduced zero s parts = (s ≡ start) × (parts ≡ [])
+    Reduced (suc p) s parts =
+        (before : System) × (old : List Part) × (part : Part) × Reduced p before old
+        × Eliminated m (length (get_or interior p [])) (map (item b) (get_or interior p [])) (get_or blocks p []) (get_or couple p []) part before s
+        × (parts ≡ old ++ (part ∷ []))
+
+  abbrev pub Center : ℕ → System → List A → Type 0
+  Center zero s xs = xs ≡ []
+  Center (suc m) s xs = R.Whole s.0 s.1 (suc m) xs
+
+  -- ---- The whole solve. `top` is the place of a coordinate before it has one.
+
+  mod _ (owner : List (Option ℕ)) (entries : Map) (b : List A) (top : ℕ) where
+    abbrev pub owners : List (Option ℕ)
+    owners = zip_with gate owner (run (mark owner) (replicate (length owner) false) (keys entries))
+
+    abbrev pub shared : List ℕ
+    shared = free owners 0
+
+    abbrev pub patches : ℕ
+    patches = count_of (biggest (somes owners))
+
+    -- The numbers of the shared coordinates
+    abbrev pub begun : List ℕ
+    begun = numbered shared 0 (replicate (length owner) top)
+
+    -- The formulas use the places that the code has. Each shared coordinate has its number in `shared`. The contract does
+    -- not say what the places in a patch are: the code gives them through a closure, and Rattle does not tell that
+    -- `interior` stays the same when a coordinate has no owner and the closure does not run.
+    mod _ (spots : Places) where
+      abbrev pub Kept : Type 0
+      Kept = (x : ℕ) → owner_of owners x ≡ None → get_or spots.0 x 0 ≡ get_or begun x 0
+
+      abbrev pub dealt : Dealt
+      dealt =
+          run (deal owners spots.0 (length shared))
+            (replicate (length shared * length shared) N.nought, replicate patches [], replicate patches []) entries
+
+      abbrev pub Shrunk : ℕ → System → List Part → Type 0
+      Shrunk = Reduced b (length shared) (dealt.0, map (item b) shared) spots.1 dealt.1 dealt.2
+
+      abbrev pub Solution : List A → Type 0
+      Solution x =
+          (s : System) × (parts : List Part) × (xs : List A) × Shrunk patches s parts × Center (length shared) s xs
+          × (x ≡ joined spots.1 xs parts 0 (spread xs shared 0 (replicate (length owner) N.nought)))
