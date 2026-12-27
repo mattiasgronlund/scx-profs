@@ -140,6 +140,8 @@ UNIT = Unit(
     not_proved=(
         "`Chain::new` and the measures: which vectors that are not along x, y or z have no direction",
         "`placements` and `effects`: for which finite values the errors `TooLarge` and `NoSlope` occur",
-        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it",
+        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
+        " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
+        " gives no fact on it",
     ),
 )
