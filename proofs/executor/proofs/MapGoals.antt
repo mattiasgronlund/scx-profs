@@ -6,22 +6,70 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌-◌
 from Rattle.alloc.specs.Lemmas.Collecting use from_range
 from Rattle.core.specs.Lemmas.Traits.Draining use from_first
 from Rattle.core.specs.Lemmas.Traits.Iterator use collects_all, count_from, length-count_from
-from Rattle.executor.crate.needs use map-invariant_of-slots-goal, map-returns-goal
-from Rattle.executor.crate.proofs.Collect use collects_some, count_at, maps_pairs
-from native.List use get_elem?, length
-from std.List use List, map
+from Rattle.executor.crate.needs use map-invariant_of-slots-goal, map-known-1, map-returns-goal
+from Rattle.executor.crate.proofs.Collect use collects_some, count_at, map_id, maps_pairs, some_at
+from Rattle.core.contracts use iter-step-integers-impl-Step-for-usize-members as Step
+from Rattle.core.crate.declarations use ops-range-Range-Value as Range
+from Rattle.core.specs.Traits.Iterator use AddsSome, Collects, CountsUp, Lifted, Maps, Pushes, StartsAs, Steps, YieldsFirst
+from Rattle.executor.contracts use Slot-Value, map-contract
+from Rattle.executor.crate.closures use map-closure-1-FnMut-call_mut-post, map-closure-3-FnMut-members
+from native.List use get_elem?, length, length-map
+from std.List use List, [], map
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub map-invariant_of-slots {𝓁} : map-invariant_of-slots-goal {𝓁}
-map-invariant_of-slots generics known =
-    let drains = collects_all _ known.map.result known.collect.result known.collect.ensures.value in
-    let (xs, rest, same, at) = maps_pairs _ _
+-- There are `n` slots, and the slot at `i` is for `f` and `i`.
+slots_made {𝓁} : (generics : (map-contract {𝓁}).Generics) (known : map-known-1 {𝓁} generics)
+    → (length known.collect.result ≡ known.args.n)
+      × ((i : ℕ) (slot : _) → get_elem? known.collect.result i ≡ some slot
+        → (slot.cell.first.index ≡ i) × (slot.cell.first.f.now ≡ known.args.f))
+slots_made generics known =
+    let made : known.map.result.source ≡ record { start = 0; end = known.args.n } = grind only known.map.ensures.value in
+    let owner : known.map.result.function.f.now ≡ known.args.f = grind only known.map.ensures.value in
+    let steps : Steps {𝓁} (Range ℕ) ℕ =
+        Lifted λ before it after. CountsUp (Step {𝓁}).is_before_gives (Step {𝓁}).follows before.start before.end it after.start after.end in
+    let post = map-closure-1-FnMut-call_mut-post _ _ generics.T-Drop generics.F-Fn generics.F-Drop record {} in
+    let drains = collects_all (Maps steps post) known.map.result known.collect.result known.collect.ensures.value in
+    let (xs, rest, (same, at)) = maps_pairs steps post
           (λ c. c.f.now ≡ known.args.f)
           (λ i slot. (slot.cell.first.index ≡ i) × (slot.cell.first.f.now ≡ known.args.f))
-          (λ c i slot after holds called. ?)
-          known.map.result known.collect.result ? drains in
-    ?
+          known.map.result known.collect.result drains owner
+          (λ c i slot after holds called. grind only (holds, called)) in
+    let (range, _) = from_range known.map.result.source xs rest in
+    let items : xs ≡ count_from 0 known.args.n = range ∙ ap (λ r. count_from r.start (r.end - r.start)) made ∙ ap (count_from 0) (grind) in
+    let long : length known.collect.result ≡ known.args.n = same ∙ ap length items ∙ length-count_from 0 known.args.n in
+    (long, λ i slot is.
+        let (x, found, (index, f)) = at i slot is in
+        let start : x ≡ 0 + i = count_at 0 known.args.n i x (subst (λ l. get_elem? l i ≡ some x) items found) in
+        (omega only (index, start), f))
+
+pub map-invariant_of-slots {𝓁} : map-invariant_of-slots-goal {𝓁}
+map-invariant_of-slots generics known =
+    let (long, keyed) = slots_made generics known in
+    record {
+      keyed = keyed;
+      accepts = λ i below. known.requires.accepts i (subst (λ m. i < m) long below);
+    }
 
 pub map-returns {𝓁} : map-returns-goal {𝓁}
-map-returns generics known items is = ?
+map-returns generics known items is =
+    let steps : Steps {𝓁} (List (Slot-Value generics.T.Value generics.F.Value)) (Slot-Value generics.T.Value generics.F.Value) =
+        Lifted YieldsFirst in
+    let post = (map-closure-3-FnMut-members _ _ generics.T-Drop generics.F-Fn generics.F-Drop record {}).post in
+    let drains = collects_some (Maps steps post) known.map-2.result items
+          (subst (λ r. Collects (AddsSome Pushes) (Maps steps post) (StartsAs some (λ it. it ≡ some [])) known.map-2.result r) is known.collect-2.ensures.value) in
+    let (xs, rest, (same, at)) = maps_pairs steps post
+          (λ _. Unit {0})
+          (λ slot it. (v : _) → it ≡ some v → generics.F-Fn.post slot.cell.first.f.now slot.cell.first.index v)
+          known.map-2.result (map some items) drains tt
+          (λ c slot it after _ called. (tt, called.lower)) in
+    let (all, _) = from_first (λ x. x) known.map-2.result.source xs rest in
+    let (long, keyed) = slots_made generics known.at-invariant_of-slots in
+    let source : known.map-2.result.source ≡ known.collect.result = grind only (known.into_iter.ensures.value, known.map-2.ensures.value) in
+    let slots : xs ≡ known.collect.result = sym (map_id xs) ∙ sym all ∙ source in
+    (sym (length-map items some) ∙ same ∙ ap length slots ∙ long,
+      λ i it found.
+        let (slot, place, gives) = at i (some it) (some_at items i it found) in
+        let (index, f) = keyed i slot (subst (λ l. get_elem? l i ≡ some slot) slots place) in
+        subst (λ g. generics.F-Fn.post g i it) f
+          (subst (λ j. generics.F-Fn.post slot.cell.first.f.now j it) index (gives it refl)))
