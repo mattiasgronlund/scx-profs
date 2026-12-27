@@ -19,18 +19,34 @@ UNIT = Unit(
         ("lib", "TmN::poly_range"): "taylor",
         ("lib", "TmN::range"): "taylor",
     },
-    imports={},
+    imports={
+        "taylor": {
+            **{n: "core::ops" for n in ("Add", "Div", "Mul", "Sub")},
+            "Ivl": "crate::interval",
+            "Ring": "crate::ring",
+            "TayScalar": "crate::ring",
+            "GnScalar": "crate::series",
+        },
+    },
     fixed={},
-    heads={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use interval::Ivl;'
+        " ghost { from Rattle.interval.types use Ivl }; type Real = MaybeNan<f64>; impl<const N: usize> TmN<N> {}",
+    },
+    structs={("lib", "TmN"): "taylor"},
     traits={},
     impls={},
     left_out={
         "taylor": (
-            "TmN::from_poly", "TmN::from_points", "TmN::mid_poly", "TmN::with_rem",
-            "TmN::add_ivl", "TmN::at", "TmN::recip", "TmN::sqrt_tm", "TmN::sin_cos_s", "TmN::acos_s",
-            "<TmN as Add>", "<TmN as Sub>", "<TmN as Mul>", "<TmN as Div>", "<TmN as Ring>",
+            *(f"<TmN<N> as {t}>" for t in ("Add", "Sub", "Mul", "Div", "Ring", "TayScalar", "GnScalar")),
+            *(
+                f"fn TmN::{f}"
+                for f in ("from_poly", "points", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "middles", "recip", "sqrt_tm")
+            ),
+            "type Tm",
         ),
     },
+    complete=("taylor",),
     rattle_only={},
     not_proved=(
         "the operators of `TmN`, `recip` and `Ring for TmN`: not written yet",

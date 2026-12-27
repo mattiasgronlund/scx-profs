@@ -413,7 +413,7 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
                 out.append(Item(kind, owner + name, ts[start:i], (start, i)))
                 out[-1].odd, out[-1].total = [show(a) for a in attributes], False
                 continue
-        i = find(ts, (P[";"],) if generic and kind == "const" else (P[";"], P["{"]), i)
+        i = find(ts, (P[";"],) if generic and kind in ("const", "type") else (P[";"], P["{"]), i)
         if kind == "fn" and rattle:
             while of_contract(ts, i, generic):
                 i = find(ts, (P["{"], P[";"]) if generic else (P["{"],), end(ts, i))
