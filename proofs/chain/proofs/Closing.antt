@@ -1,0 +1,268 @@
+-- The gaps of a path, its total, and what `settle` keeps of the totals that it saw.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.chain.crate.proofs.Finding use has_ends, linked_back, near_meets, no_steps, same_point, same_step
+from Rattle.chain.specs use CanCome, ComesOf, Counted, GoesOn, HasEnds, HasGap, IsEnded, IsSettled, IsSmallTotal, IsTerm, IsTotal, IsUsual, Linked, NotCloser, Runs, better, comes_back, far_from, first_of, from_of, gap_between, gaps_of, gaps_on, is_as_close, last_gap, last_of, meet, next_gap, onto, rounding, runs_of, starts_late, sum_of, times, to_of
+from Rattle.chain.specs.Lemmas.Gaps use meets_gap, reach_low
+from Rattle.chain.specs.Lemmas.Totals use AreGaps, AreLow, IsGap, IsLow, far_above, gap_terms, gaps_are_low, gaps_both, gaps_move, least_low, low_both, moved_length, not_as_close, total_modest, zero_is
+from Rattle.chain.types use Best, Grown, Piece, Step
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌+◌ as ◌+ᶠ◌, ◌-◌
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.vectors.specs.Formulas use gap, length_squared, root
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, is_nan, le, lt
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from Rattle.geom.specs.Lemmas.FloatSigns use holds, is_true, le_trans
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, Perm, Permᴰ, [], append-nil, append_assoc, foldl, ◌++◌, ◌∷◌
+use std.List.Perm
+use std.List.Permᴰ
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The gaps of a path
+
+gap_is : (runs : Runs) (s t : Step) (p q : Point3 Float) → to_of runs s ≡ some p → from_of runs t ≡ some q → gap_between runs s t ≡ root (length_squared (gap p q))
+gap_is runs s t p q to from =
+    ap (λ o. elim (far_from o (from_of runs t)) [ | some far ↦ far | none ↦ lit 0 ]) to ∙ ap (λ o. elim (far_from (some p) o) [ | some far ↦ far | none ↦ lit 0 ]) from
+
+pub linked_gaps : (reach : Float) (runs : Runs) (path : List Step) → IsFinite (reach * reach) → Linked reach runs path → AreGaps (gaps_of runs path)
+linked_gaps reach runs [] _ _ = tt
+linked_gaps reach runs (s ∷ path) finite linked = on s path linked
+  where
+    on : (s : Step) (path : List Step) → Linked reach runs (s ∷ path) → AreGaps (gaps_on runs s path)
+    on s [] _ = tt
+    on s (t ∷ rest) ((p, q, to, from, near), more) =
+        (subst IsGap (sym (gap_is runs s t p q to from)) (meets_gap reach p q finite (near_meets reach p q near)), on t rest more)
+
+pub gaps_size : (runs : Runs) (s : Step) (path : List Step) → length (gaps_of runs (s ∷ path)) ≡ length path
+gaps_size runs s [] = refl
+gaps_size runs s (t ∷ rest) = ap suc (gaps_size runs t rest)
+
+-- The gaps of a longer path are those of the path, and others.
+gaps_front : (runs : Runs) (s : Step) (path after : List Step) → (more : List Float) × (gaps_of runs (s ∷ path ++ after) ≡ gaps_of runs (s ∷ path) ++ more)
+gaps_front runs s [] after = (gaps_of runs (s ∷ after), refl)
+gaps_front runs s (t ∷ rest) after = let (more, is) = gaps_front runs t rest after in (more, ap (λ l. gap_between runs s t ∷ l) is)
+
+pub gaps_back : (runs : Runs) (path : List Step) (t s : Step) → last_of path ≡ some t → gaps_of runs (path ++ s ∷ []) ≡ gaps_of runs path ++ gap_between runs t s ∷ []
+gaps_back runs [] t s is = absurd (grind only is)
+gaps_back runs (x ∷ []) t s is = ap (λ x. gap_between runs x s ∷ []) (same_step refl is)
+gaps_back runs (x ∷ y ∷ rest) t s is = ap (λ l. gap_between runs x y ∷ l) (gaps_back runs (y ∷ rest) t s is)
+
+gaps_onto : (runs : Runs) (before : List Step) (s : Step) (path : List Step) → (more : List Float) × Permᴰ (gaps_of runs (s ∷ path) ++ more) (gaps_of runs (onto before (s ∷ path)))
+gaps_onto runs [] s path = ([], Permᴰ.append-nil _)
+gaps_onto runs (x ∷ before) s path =
+    let (more, moves) = gaps_onto runs before x (s ∷ path) in
+    (gap_between runs x s ∷ more, Permᴰ.trans (Permᴰ.middle (gap_between runs x s) (gaps_of runs (s ∷ path)) more) moves)
+
+pub gaps_whole : (runs : Runs) (before path after : List Step) → path ≢ [] → (more : List Float) × Permᴰ (gaps_of runs path ++ more) (gaps_of runs (onto before (path ++ after)))
+gaps_whole runs before [] after some_there = absurd (some_there refl)
+gaps_whole runs before (s ∷ path) after _ =
+    let (one, is) = gaps_front runs s path after in let (other, moves) = gaps_onto runs before s (path ++ after) in
+    (one ++ other, subst (λ l. Permᴰ l (gaps_of runs (onto before (s ∷ path ++ after)))) (ap (λ l. l ++ other) is ∙ append_assoc (gaps_of runs (s ∷ path)) one other) moves)
+
+-- ---- The total of a path
+
+both_true : (a b : Bool) → (a && b) ≡ true → b ≡ true
+both_true true b is = is
+both_true false b is = absurd (grind only is)
+
+last_low : (reach : Float) (path : List Step) (ends : List (Point3 Float)) → IsTerm reach → IsFinite (reach * reach) → IsLow (last_gap reach path ends)
+last_low reach path [] is finite = (is, reach_low reach is finite)
+last_low reach path (_ ∷ []) is finite = (is, reach_low reach is finite)
+last_low reach path (_ ∷ _ ∷ _ ∷ _) is finite = (is, reach_low reach is finite)
+last_low reach path (start ∷ end ∷ []) is finite = of_that (comes_back reach path (start ∷ end ∷ [])) refl
+  where
+    of_that : (b : Bool) → comes_back reach path (start ∷ end ∷ []) ≡ b → IsLow (cond b (root (length_squared (gap start end))) reach)
+    of_that true back = let g = meets_gap reach start end finite (both_true _ _ back) in (g.0, g.1)
+    of_that false _ = (is, reach_low reach is finite)
+
+pub is_small : (reach : Float) (pieces : List Piece) (path : List Step) (t : Float) → IsUsual reach pieces → Linked reach (runs_of pieces) path → path ≢ [] → length path ≡ length pieces
+    → IsTotal reach pieces path t → IsSmallTotal t
+is_small reach pieces [] t _ _ some_there _ _ = absurd (some_there refl)
+is_small reach pieces (s ∷ path) t (is, finite, few) linked _ full (ends, terms, _, moves, t_is) =
+    let gaps = gaps_of (runs_of pieces) (s ∷ path) in let last = last_gap reach (s ∷ path) ends in
+    let size : length (gaps ++ last ∷ []) ≡ length pieces =
+      let a = length-append gaps (last ∷ []) in let b = gaps_size (runs_of pieces) s path in omega only (a, b, full) in
+    subst IsSmallTotal (sym t_is)
+      (total_modest (gaps ++ last ∷ []) terms (subst (λ k. k < 2 ^ 32) (sym size) few)
+        (low_both gaps (last ∷ []) (gaps_are_low gaps (linked_gaps reach (runs_of pieces) (s ∷ path) finite linked)) (last_low reach (s ∷ path) ends is finite, tt)) moves)
+
+-- A path that `reached` drops: no whole path that comes of it has a total that is as close as the best one.
+pub dropped : (reach : Float) (pieces : List Piece) (path before after : List Step) (gaps : List Float) (gap best : Float) (ends : List (Point3 Float))
+    → IsUsual reach pieces → path ≢ [] → let whole = onto before (path ++ after) in Linked reach (runs_of pieces) whole → length whole ≡ length pieces
+    → HasEnds pieces whole ends → Permᴰ (gaps_of (runs_of pieces) path) gaps → gap ≡ foldl ◌+ᶠ◌ (lit 0) gaps
+    → is_as_close (length pieces) (gap - rounding (length pieces) gap) best ≡ false
+    → (u : Float) × IsTotal reach pieces whole u × (is_as_close (length pieces) u best ≡ false)
+dropped reach pieces path before after gaps gap best ends (is, finite, few) some_there linked full has moves gap_is far =
+    let runs = runs_of pieces in let n = length pieces in let whole = onto before (path ++ after) in
+    let last = last_gap reach whole ends in let terms = gaps_of runs whole ++ last ∷ [] in
+    let (more, parts) = gaps_whole runs before path after some_there in
+    let part_of : Linked reach runs (path ++ after) = linked_back reach runs before (path ++ after) linked in
+    let all = linked_gaps reach runs whole finite linked in
+    let (firsts, others) = gaps_apart (gaps_of runs path) more (gaps_move (Permᴰ.symm parts) all) in
+    let whole_moves : Permᴰ (gaps ++ (more ++ last ∷ [])) terms =
+      Permᴰ.trans (subst (λ l. Permᴰ (gaps ++ (more ++ last ∷ [])) l) (sym (append_assoc (gaps_of runs path) more (last ∷ []))) (Permᴰ.append_right (more ++ last ∷ []) (Permᴰ.symm moves)))
+        (Permᴰ.append_right (last ∷ []) parts) in
+    let size : length terms ≡ n = whole_size whole last full (longer_there path before after some_there) in
+    let fewer : length gaps < n =
+      let a = moved_length whole_moves in let b = length-append gaps (more ++ last ∷ []) in let c = length-append more (last ∷ []) in omega only (a, b, c, size) in
+    (sum_of terms, (ends, terms, has, ∣ Permᴰ.refl terms ∣₁, refl),
+      not_as_close n (gap - rounding n gap) (sum_of terms) best
+        (subst (λ g. le (g - rounding n g) (sum_of terms) ≡ true) (sym gap_is)
+          (least_low n gaps (more ++ last ∷ []) terms few fewer size (gaps_move moves firsts) (low_both more (last ∷ []) (gaps_are_low more others) (last_low reach whole ends is finite, tt)) whole_moves)) far)
+  where
+    gaps_apart : (xs ys : List Float) → AreGaps (xs ++ ys) → AreGaps xs × AreGaps ys
+    gaps_apart [] ys all = (tt, all)
+    gaps_apart (x ∷ xs) ys (one, more) = let (a, b) = gaps_apart xs ys more in ((one, a), b)
+    longer_there : (path before after : List Step) → path ≢ [] → onto before (path ++ after) ≢ []
+    longer_there [] before after some_there = absurd (some_there refl)
+    longer_there (s ∷ path) [] after _ = λ no. grind only no
+    longer_there (s ∷ path) (x ∷ before) after _ = longer_there (x ∷ s ∷ path) before after (λ no. grind only no)
+    whole_size : (whole : List Step) (last : Float) → length whole ≡ length pieces → whole ≢ [] → length (gaps_of (runs_of pieces) whole ++ last ∷ []) ≡ length pieces
+    whole_size [] last _ some_there = absurd (some_there refl)
+    whole_size (s ∷ path) last full _ =
+        let a = length-append (gaps_of (runs_of pieces) (s ∷ path)) (last ∷ []) in let b = gaps_size (runs_of pieces) s path in omega only (a, b, full)
+
+-- ---- What a new total does to the best path
+
+le_same : (x : Float) → IsFinite x → le x x ≡ true
+le_same x is = is_true _ (le_of_not-lt x x (grind_qf only is) (grind_qf only is) (grind_qf only is))
+
+other_way : (x y : Float) → IsFinite x → IsFinite y → le x y ≡ false → le y x ≡ true
+other_way x y a b not_so = grind_qf only (a, b, not_so)
+
+least_there : (x y : Float) → IsFinite x → IsFinite y → ((least x y ≡ x) × (le x y ≡ true)) ⊎ ((least x y ≡ y) × (le y x ≡ true))
+least_there x y a b = of_that (lt x y || is_nan y) refl
+  where
+    of_that : (c : Bool) → (lt x y || is_nan y) ≡ c → ((least x y ≡ x) × (le x y ≡ true)) ⊎ ((least x y ≡ y) × (le y x ≡ true))
+    of_that true is = inl (ap (λ c. cond c x y) is, grind_qf only (a, b, is))
+    of_that false is = inr (ap (λ c. cond c x y) is, grind_qf only (a, b, is))
+
+no_next : {x : Float} → ◌≡◌ {A = Option Float} none (some x) → ⊥
+no_next is = grind only is
+
+one_next : {x y : Float} → some x ≡ some y → x ≡ y
+one_next is = grind only is
+
+below_all : (x y z : Float) → le x y ≡ true → le y z ≡ true → le x z ≡ true
+below_all x y z one other = is_true _ (le_trans x y z (holds _ one) (holds _ other))
+
+mod _ (reach : Float) (pieces : List Piece) (usual : IsUsual reach pieces) where
+  -- The next best total, after one more.
+  next_is : (best : Best) → HasGap reach pieces (some best) → (t : Float) → IsSmallTotal t → le best.gap t ≡ true
+      → IsSmallTotal (next_gap t best.next) × (le best.gap (next_gap t best.next) ≡ true) × (le (next_gap t best.next) t ≡ true)
+        × ((next : Float) → best.next ≡ some next → le (next_gap t best.next) next ≡ true)
+  next_is best (_, _, nexts) t small over = of_that best.next refl
+    where
+      of_that : (o : Option Float) → best.next ≡ o → IsSmallTotal (next_gap t o) × (le best.gap (next_gap t o) ≡ true) × (le (next_gap t o) t ≡ true)
+          × ((next : Float) → o ≡ some next → le (next_gap t o) next ≡ true)
+      of_that none _ = (small, over, le_same t small.0.0, λ next is. absurd (no_next is))
+      of_that (some old) is =
+          let (old_small, old_over) = nexts old is in
+          elim (least_there old t old_small.0.0 small.0.0) [
+          | inl (it, low) ↦ subst (λ x. IsSmallTotal x × (le best.gap x ≡ true) × (le x t ≡ true) × ((next : Float) → some old ≡ some next → le x next ≡ true)) (sym it)
+              (old_small, old_over, low, λ next same. subst (λ x. le old x ≡ true) (one_next same) (le_same old old_small.0.0))
+          | inr (it, low) ↦ subst (λ x. IsSmallTotal x × (le best.gap x ≡ true) × (le x t ≡ true) × ((next : Float) → some old ≡ some next → le x next ≡ true)) (sym it)
+              (small, over, le_same t small.0.0, λ next same. subst (λ x. le t x ≡ true) (one_next same) low) ]
+
+  pub settled_new : (path : List Step) (t : Float) (before : Option Best) → IsTotal reach pieces path t → IsSmallTotal t → HasGap reach pieces before
+      → HasGap reach pieces (some (better path t before)) × Counted reach pieces path (some (better path t before))
+  settled_new path t none total small _ = ((total, small, λ next is. absurd (no_next is)), inl refl)
+  settled_new path t (some best) total small has = of_that (le best.gap t) refl
+    where
+      of_that : (b : Bool) → le best.gap t ≡ b
+          → let now : Best = cond b (record { path = best.path; gap = best.gap; next = some (next_gap t best.next) }) (record { path = path; gap = t; next = some best.gap }) in
+            HasGap reach pieces (some now) × Counted reach pieces path (some now)
+      of_that true over =
+          let (next_small, next_over, low, _) = next_is best has t small over in
+          ((has.0, has.1, λ next is. subst (λ x. IsSmallTotal x × (le best.gap x ≡ true)) (one_next is) (next_small, next_over)),
+            inr (t, total, small, inl (next_gap t best.next, refl, low)))
+      of_that false under =
+          ((total, small, λ next is. subst (λ x. IsSmallTotal x × (le t x ≡ true)) (one_next is) (has.1, other_way best.gap t has.1.0.0 small.0.0 under)), inl refl)
+
+  -- What was taken into account stays so.
+  pub settled_old : (whole path : List Step) (t : Float) (before : Option Best) → IsSmallTotal t → HasGap reach pieces before
+      → Counted reach pieces whole before → Counted reach pieces whole (some (better path t before))
+  settled_old whole path t none _ _ had = absurd had
+  settled_old whole path t (some best) small has had = of_that (le best.gap t) refl had
+    where
+      of_that : (b : Bool) → le best.gap t ≡ b → Counted reach pieces whole (some best)
+          → Counted reach pieces whole (some (cond b (record { path = best.path; gap = best.gap; next = some (next_gap t best.next) }) (record { path = path; gap = t; next = some best.gap })))
+      of_that true over (inl same) = inl same
+      of_that true over (inr (u, total, u_small, inr far)) = inr (u, total, u_small, inr far)
+      of_that true over (inr (u, total, u_small, inl (next, is, low))) =
+          let (_, _, _, less) = next_is best has t small over in
+          inr (u, total, u_small, inl (next_gap t best.next, refl, below_all (next_gap t best.next) next u (less next is) low))
+      of_that false under (inl same) =
+          inr (best.gap, subst (λ p. IsTotal reach pieces p best.gap) same has.0, has.1, inl (best.gap, refl, le_same best.gap has.1.0.0))
+      of_that false under (inr (u, total, u_small, inl (next, is, low))) = inr (u, total, u_small, inl (best.gap, refl, below_all best.gap next u (has.2 next is).1 low))
+      of_that false under (inr (u, total, u_small, inr far)) =
+          inr (u, total, u_small, inl (best.gap, refl, far_above (length pieces) u best.gap usual.2 u_small.0 has.1.0 has.1.1 far))
+
+  -- What a call of `reached` does to the best path.
+  pub ended : (any_short : Bool) (path : List Step) (left : List ℕ) (gap : Float) (gaps : List Float) (before after : Option Best) (next : Option Grown)
+      → Linked reach (runs_of pieces) path → length path + length left ≡ length pieces → Permᴰ (gaps_of (runs_of pieces) path) gaps → gap ≡ foldl ◌+ᶠ◌ (lit 0) gaps
+      → IsEnded reach pieces path left gap gaps before after next → HasGap reach pieces before
+      → HasGap reach pieces after × ((whole : List Step) → Counted reach pieces whole before → Counted reach pieces whole after)
+        × (next ≡ none → (whole front behind : List Step) → CanCome reach pieces any_short whole → ComesOf reach pieces whole path left front behind → length whole ≡ length pieces
+            → Counted reach pieces whole after)
+  ended any_short path left gap gaps before after (some g) linked size moves gap_is same has =
+      (subst (HasGap reach pieces) (sym same) has, λ whole. subst (Counted reach pieces whole) (sym same), λ is. absurd (grind only is))
+  ended any_short path left gap gaps before after none linked size moves gap_is (inl (best, is, far, same)) has =
+      (subst (HasGap reach pieces) (sym same) has, (λ whole. subst (Counted reach pieces whole) (sym same)),
+        λ _ whole front behind can comes full.
+          let (ends, there) = has_ends reach pieces any_short whole can whole [] [] (sym (append-nil whole)) (some_steps whole path front behind comes) in
+          let linked_whole = subst (Linked reach (runs_of pieces)) comes.0 can.0 in
+          let full_whole = ap length (sym comes.0) ∙ full in
+          let (u, total, far_u) = dropped reach pieces path front behind gaps gap best.gap ends usual comes.1 linked_whole full_whole (subst (λ w. HasEnds pieces w ends) comes.0 there) moves gap_is far in
+          subst (Counted reach pieces whole) (sym (same ∙ is))
+            (inr (u, subst (λ w. IsTotal reach pieces w u) (sym comes.0) total,
+              is_small reach pieces (onto front (path ++ behind)) u usual linked_whole (λ no_steps_there. some_steps whole path front behind comes (comes.0 ∙ no_steps_there)) full_whole total, inr far_u)))
+    where
+      some_steps : (whole path front behind : List Step) → ComesOf reach pieces whole path left front behind → whole ≢ []
+      some_steps whole path front behind (is, some_there, _, _) nothing = never path front behind some_there (sym is ∙ nothing)
+        where
+          never : (path front behind : List Step) → path ≢ [] → onto front (path ++ behind) ≡ [] → ⊥
+          never [] _ _ some_there _ = some_there refl
+          never (s ∷ path) [] behind _ no_more = grind only no_more
+          never (s ∷ path) (x ∷ front) behind _ no_more = never (x ∷ s ∷ path) front behind (λ no_steps_there. grind only no_steps_there) no_more
+  ended any_short path left gap gaps before after none linked size moves gap_is (inr (inr (no_ends, same))) has =
+      (subst (HasGap reach pieces) (sym same) has, (λ whole. subst (Counted reach pieces whole) (sym same)),
+        λ _ whole front behind can (is, some_there, _, _) _.
+          let (ends, there) = has_ends reach pieces any_short whole can path front behind is some_there in absurd (no_ends ends there))
+  ended any_short path left gap gaps before after none linked size moves gap_is (inr (inl (ends, there, left_is, settled))) has =
+      of_that (comes_back reach path ends && starts_late path) refl settled
+    where
+      Now : Type 0
+      Now = HasGap reach pieces after × ((whole : List Step) → Counted reach pieces whole before → Counted reach pieces whole after)
+        × (◌≡◌ {A = Option Grown} none none → (whole front behind : List Step) → CanCome reach pieces any_short whole → ComesOf reach pieces whole path left front behind → length whole ≡ length pieces
+            → Counted reach pieces whole after)
+      it_is : (whole front behind : List Step) → ComesOf reach pieces whole path left front behind → whole ≡ path
+      it_is whole front behind (is, _, counts, _) =
+          let (no_front, no_behind) = no_steps reach pieces any_short whole front behind (λ k. counts k ∙ ap (times k) left_is) in
+          is ∙ ap (λ l. onto l (path ++ behind)) no_front ∙ ap (λ l. path ++ l) no_behind ∙ append-nil path
+      some_steps : (path : List Step) → HasEnds pieces path ends → path ≢ []
+      some_steps [] (_, _, _, _, first, _, _, _, _) _ = grind only first
+      some_steps (x ∷ path) _ is = grind only is
+      of_that : (b : Bool) → (comes_back reach path ends && starts_late path) ≡ b
+          → cond b (after ≡ before) ((terms : List Float) × Perm (gaps ++ last_gap reach path ends ∷ []) terms × (after ≡ some (better path (sum_of terms) before))) → Now
+      of_that true late same =
+          (subst (HasGap reach pieces) (sym same) has, (λ whole. subst (Counted reach pieces whole) (sym same)),
+            λ _ whole front behind can comes _.
+              let all = it_is whole front behind comes in
+              let counted = subst (λ l. (comes_back reach l ends && starts_late l) ≡ false) all (can.3 ends (subst (λ l. HasEnds pieces l ends) (sym all) there)) in
+              absurd (grind only (late, counted)))
+      of_that false _ (terms, others, after_is) =
+          let total : IsTotal reach pieces path (sum_of terms) =
+            (ends, terms, there, std.List.Perm.trans ∣ Permᴰ.append_right (last_gap reach path ends ∷ []) moves ∣₁ others, refl) in
+          let full : length path ≡ length pieces = let none_left = ap length left_is in omega only (size, none_left) in
+          let small = is_small reach pieces path (sum_of terms) usual linked (some_steps path there) full total in
+          let (gap_now, here) = settled_new path (sum_of terms) before total small has in
+          (subst (HasGap reach pieces) (sym after_is) gap_now, (λ whole had. subst (Counted reach pieces whole) (sym after_is) (settled_old whole path (sum_of terms) before small has had)),
+            λ _ whole front behind _ comes _. subst (Counted reach pieces whole) (sym after_is)
+              (subst (λ w. Counted reach pieces w (some (better path (sum_of terms) before))) (sym (it_is whole front behind comes)) here))

@@ -1,0 +1,271 @@
+-- The closest path of the search: the sums of the gaps on the stack, and that each path is taken into account.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌
+from Rattle.chain.crate.proofs.Closing use ended, gaps_back
+from Rattle.chain.crate.proofs.Finding use Open, same_point, same_step
+from Rattle.chain.crate.proofs.Stacks use Levels, Stands, levels_path, levels_perm, longer, up
+from Rattle.chain.crate.proofs.Taking use take_back
+from Rattle.chain.crate.proofs.Trails use Follows, Trail, begins, put_there, trail_off, way_off, way_on
+from Rattle.chain.crate.proofs.Turns use Reached, TakesBack, Top, taken_back
+from Rattle.chain.specs use CanCome, ComesOf, Counted, HasEnds, HasGap, IsEnded, IsNextFit, IsNextGap, IsPath, IsReached, IsUsual, Runs, far_from, from_of, gap_between, gaps_of, indices, last_end, first_end, last_of, runs_of, to_of
+from Rattle.chain.types use Best, Fit, Grown, Piece, Step
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌
+from Rattle.core.specs.Traits.Iterator use listed
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from native.List use drop, length, length-append, take
+from std.Bool use Bool, false, true
+from std.List use List, Permᴰ, [], append-nil, foldl, ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+sum_more : (z : Float) (gaps : List Float) (apart : Float) → foldl ◌+ᶠ◌ z (gaps ++ apart ∷ []) ≡ foldl ◌+ᶠ◌ z gaps +ᶠ apart
+sum_more z [] apart = refl
+sum_more z (x ∷ rest) apart = sum_more (z +ᶠ x) rest apart
+
+there_is : (runs : Runs) (s t : Step) (apart : Float) → far_from (to_of runs s) (from_of runs t) ≡ some apart → gap_between runs s t ≡ apart
+there_is runs s t apart is = ap (λ o. elim o [ | some far ↦ far | none ↦ lit 0 ]) is
+
+perm_size : {a b : List ℕ} → Permᴰ a b → length a ≡ length b
+perm_size Permᴰ.nil = refl
+perm_size (Permᴰ.cons _ moves) = ap suc (perm_size moves)
+perm_size (Permᴰ.swap _ _) = refl
+perm_size (Permᴰ.trans one other) = perm_size one ∙ perm_size other
+
+indices_size : (path : List Step) → length (indices path) ≡ length path
+indices_size [] = refl
+indices_size (_ ∷ rest) = ap suc (indices_size rest)
+
+mod _ (reach : Float) (pieces : List Piece) (path0 : List Step) (left0 : List ℕ) (gaps0 : List Float) where
+  -- The number is the sum of the gaps as the path grew, and they are the gaps of the path.
+  abbrev pub IsSum : Float → List Step → List Float → Type 0
+  IsSum gap path gaps = (gap ≡ foldl ◌+ᶠ◌ (lit 0) gaps) × Permᴰ (gaps_of (runs_of pieces) path) gaps
+
+  -- Each entry has the sum for its own path.
+  abbrev pub Weighs : List Grown → List Step → List ℕ → List Float → Type 0
+  Weighs [] _ _ _ = Unit
+  Weighs (e ∷ below) path left gaps =
+      (P : List Step) × (L : List ℕ) × (G : List Float) × Top reach pieces path0 left0 gaps0 e P L G path left gaps × HasEnds pieces P e.ends
+      × IsSum e.gap P G × Weighs below P L G
+
+  abbrev pub Weighed : List Grown → List Step → List ℕ → List Float → Type 0
+  Weighed stack path left gaps = (s : List Grown) × (stack ≡ up s) × Weighs s path left gaps
+
+  pub weigh_new : (s : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) (gap : Float) (onward : Bool) (next : Option Grown) (stack stack' : List Grown)
+      → stack ≡ up s → stack' ≡ stack ++ listed next → IsReached pieces path left gap onward next → IsSum gap path gaps → Weighs s path left gaps → Weighed stack' path left gaps
+  weigh_new s path left gaps gap onward none stack stack' is more _ _ weighs = (s, more ∙ append-nil stack ∙ is, weighs)
+  weigh_new s path left gaps gap onward (some g) stack stack' is more (ends, _, gap_is, _, _, _, put) sum weighs =
+      (g ∷ s, more ∙ ap (λ l. l ++ g ∷ []) is, (path, left, gaps, inr (put, refl, refl, refl), ends, (gap_is ∙ sum.0, sum.1), weighs))
+
+  -- The piece of the last entry goes back.
+  pub weigh_back : (e : Grown) (below : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) (path' : List Step) (left' : List ℕ) (gaps' : List Float)
+      → Weighs (e ∷ below) path left gaps → TakesBack reach pieces path0 left0 gaps0 e path left gaps path' left' gaps' → IsSum e.gap path' gaps' × Weighs below path' left' gaps'
+  weigh_back e below path left gaps path' left' gaps' (P, L, G, top, _, sum, weighs) takes =
+      let (path_is, left_is, gaps_is) = taken_back reach pieces path0 left0 gaps0 e P L G path left gaps path' left' gaps' top takes in
+      let there : IsSum e.gap P G × Weighs below P L G = (sum, weighs) in
+      subst (λ p. IsSum e.gap p gaps' × Weighs below p left' gaps') (sym path_is)
+        (subst (λ l. IsSum e.gap P gaps' × Weighs below P l gaps') (sym left_is)
+          (subst (λ g. IsSum e.gap P g × Weighs below P L g) (sym gaps_is) there))
+
+  -- A way is taken: its gap is the last one.
+  more_gaps : (onward : Bool) (P : List Step) (G : List Float) (ends : List (Point3 Float)) (step : Step) (apart : Float) (e : Grown) → e.onward ≡ onward → e.ends ≡ ends
+      → HasEnds pieces P ends → IsNextGap pieces e (some (0, step, apart)) → Permᴰ (gaps_of (runs_of pieces) P) G → Permᴰ (gaps_of (runs_of pieces) (longer onward P step)) (G ++ apart ∷ [])
+  more_gaps true P G ends step apart e on same (s, t, a, b, _, last, _, to, is) far moves =
+      let runs = runs_of pieces in
+      let far0 : far_from (last_end (some ends)) (from_of runs step) ≡ some apart = subst (λ l. far_from (last_end (some l)) (from_of runs step) ≡ some apart) same (gap_onward e on far) in
+      let far1 : far_from (some b) (from_of runs step) ≡ some apart = subst (λ l. far_from (last_end (some l)) (from_of runs step) ≡ some apart) is far0 in
+      let gap_is = there_is runs t step apart (subst (λ o. far_from o (from_of runs step) ≡ some apart) (sym to) far1) in
+      subst (λ l. Permᴰ l (G ++ apart ∷ [])) (sym (gaps_back runs P t step last ∙ ap (λ x. gaps_of runs P ++ x ∷ []) gap_is)) (Permᴰ.append_right (apart ∷ []) moves)
+    where
+      gap_onward : (e : Grown) → e.onward ≡ true → IsNextGap pieces e (some (0, step, apart)) → far_from (last_end (some e.ends)) (from_of (runs_of pieces) step) ≡ some apart
+      gap_onward e on far = grind only (on, far)
+  more_gaps false [] G ends step apart e on same (_, _, _, _, first, _, _, _, _) far moves = absurd (grind only first)
+  more_gaps false (x ∷ P) G ends step apart e on same (s, t, a, b, first, _, from, _, is) far moves =
+      let runs = runs_of pieces in
+      let far0 : far_from (to_of runs step) (first_end (some ends)) ≡ some apart = subst (λ l. far_from (to_of runs step) (first_end (some l)) ≡ some apart) same (gap_back e on far) in
+      let far1 : far_from (to_of runs step) (some a) ≡ some apart = subst (λ l. far_from (to_of runs step) (first_end (some l)) ≡ some apart) is far0 in
+      let from_x : from_of runs x ≡ some a = ap (from_of runs) (same_step refl first) ∙ from in
+      let gap_is = there_is runs step x apart (subst (λ o. far_from (to_of runs step) o ≡ some apart) (sym from_x) far1) in
+      subst (λ g. Permᴰ (g ∷ gaps_of runs (x ∷ P)) (G ++ apart ∷ [])) (sym gap_is)
+        (Permᴰ.symm (Permᴰ.trans (Permᴰ.middle apart G []) (Permᴰ.cons refl (Permᴰ.trans (Permᴰ.append-nil G) (Permᴰ.symm moves)))))
+    where
+      gap_back : (e : Grown) → e.onward ≡ false → IsNextGap pieces e (some (0, step, apart)) → far_from (to_of (runs_of pieces) step) (first_end (some e.ends)) ≡ some apart
+      gap_back e on far = grind only (on, far)
+
+  pub weigh_on : (e e' f : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (G : List Float) (at : ℕ) (step : Step) (apart : Float) (path : List Step) (left : List ℕ) (gaps : List Float)
+      → HasEnds pieces P e.ends → IsSum e.gap P G → Weighs below P L G
+      → IsNextFit reach pieces L (record e { put = none }) e' (some (at, step, apart)) → IsNextGap pieces (record e { put = none }) (some (at, step, apart))
+      → f ≡ record e' { put = some (at, step.index) } → left ≡ take at L ++ drop (at + 1) L → path ≡ longer e'.onward P step → gaps ≡ G ++ apart ∷ []
+      → IsSum (e'.gap +ᶠ apart) path gaps × Weighs (f ∷ below) path left gaps
+  weigh_on e e' f below P L G at step apart path left gaps ends (sum, moves) weighs next_fits far f_is left_is path_is gaps_is =
+      let (_, e_gap, e_on, _) = next_fits.0 in
+      let (adds, f_ends) = put_there reach pieces true path0 left0 gaps0 [] e e' f P L G at step apart path left gaps ends next_fits f_is left_is path_is gaps_is in
+      let more = more_gaps e.onward P G e.ends step apart (record e { put = none }) refl refl ends far moves in
+      ((ap (λ x. x +ᶠ apart) (e_gap ∙ sum) ∙ sym (sum_more (lit 0) G apart) ∙ ap (foldl ◌+ᶠ◌ (lit 0)) (sym gaps_is),
+          subst (λ p. Permᴰ (gaps_of (runs_of pieces) p) gaps) (sym (path_is ∙ ap (λ b. longer b P step) e_on))
+            (subst (Permᴰ (gaps_of (runs_of pieces) (longer e.onward P step))) (sym gaps_is) more)),
+        (P, L, G, inl adds, f_ends, (ap (λ it. it.gap) f_is ∙ e_gap ∙ sum, moves), weighs))
+
+  -- The path of the stack is linked, and with the pieces that are left it has as many pieces as at the call.
+  pub stands_so : (s : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) → Stands reach pieces path0 left0 gaps0 s path left gaps → IsPath reach pieces path0
+      → IsPath reach pieces path × (length path + length left ≡ length path0 + length left0)
+  stands_so s path left gaps (inl levels) is = levels_so s path left gaps levels is
+    where
+      levels_so : (s : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) → Levels reach pieces path0 left0 gaps0 s path left gaps → IsPath reach pieces path0
+          → IsPath reach pieces path × (length path + length left ≡ length path0 + length left0)
+      levels_so s path left gaps levels is =
+          let size = perm_size (levels_perm reach pieces path0 left0 gaps0 s path left gaps levels) in
+          let a = length-append (indices path) left in let b = length-append (indices path0) left0 in let c = indices_size path in let d = indices_size path0 in
+          (levels_path reach pieces path0 left0 gaps0 s path left gaps levels is, omega only (size, a, b, c, d))
+  stands_so [] path left gaps (inr never) is = absurd never
+  stands_so (e ∷ below) path left gaps (inr (_, _, levels)) is = stands_so below path left gaps (inl levels) is
+
+-- ---- One turn of the loop
+
+mod _ (fit0 : Fit) (path0 : List Step) (left0 : List ℕ) where
+  abbrev reach0 : Float
+  reach0 = fit0.reach
+  abbrev pieces0 : List Piece
+  pieces0 = fit0.pieces.now
+  abbrev n0 : ℕ
+  n0 = length pieces0
+
+  abbrev Same : Fit → Type 0
+  Same fit = (fit.pieces ≡ fit0.pieces) × (fit.reach ≡ fit0.reach) × (fit.any_short ≡ fit0.any_short)
+
+  -- The search starts from a path without gaps, and with no best path.
+  abbrev pub Fair : Type 0
+  Fair = IsUsual reach0 pieces0 × IsPath reach0 pieces0 path0 × (length path0 + length left0 ≡ length pieces0) × (gaps_of (runs_of pieces0) path0 ≡ []) × (fit0.gaps ≡ []) × (fit0.best ≡ none)
+
+  abbrev pub Goes : List Step → List Grown → List Step → List ℕ → List Float → Option Best → Type 0
+  Goes whole stack path left gaps best = Follows reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole stack path left gaps ⊎ Counted reach0 pieces0 whole best
+
+  -- What the loop keeps: the sums on the stack, the total of the best path, and each path that the search can find is taken into
+  -- account, or an entry of the stack still has the way to it.
+  abbrev pub Closes : List Grown → List Step → List ℕ → Fit → Type 0
+  Closes stack path left fit = Fair →
+      Weighed reach0 pieces0 path0 left0 fit0.gaps stack path left fit.gaps × HasGap reach0 pieces0 fit.best
+      × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+          → Goes whole stack path left fit.gaps fit.best)
+
+  -- What `reached` promises of the best path.
+  abbrev pub Ended : Fit → List Step → List ℕ → Float → Fit → Option Grown → Type 0
+  Ended fit path left gap fit' next = IsEnded fit.reach fit.pieces.now path left gap fit.gaps fit.best fit'.best next
+
+  ended_there : (fit : Fit) (path : List Step) (left : List ℕ) (gap : Float) (fit' : Fit) (next : Option Grown) → Same fit → Ended fit path left gap fit' next
+      → IsEnded reach0 pieces0 path left gap fit.gaps fit.best fit'.best next
+  ended_there fit path left gap fit' next (p_is, r_is, _) is =
+      subst (λ it. IsEnded reach0 it.now path left gap fit.gaps fit.best fit'.best next) p_is (subst (λ it. IsEnded it fit.pieces.now path left gap fit.gaps fit.best fit'.best next) r_is is)
+
+  fits_there : (fit : Fit) (L : List ℕ) (e e' : Grown) (o : Option (ℕ × Step × Float)) → Same fit → IsNextFit fit.reach fit.pieces.now L e e' o → IsNextFit reach0 pieces0 L e e' o
+  fits_there fit L e e' o (p_is, r_is, _) fits =
+      subst (λ it. IsNextFit reach0 it.now L e e' o) p_is (subst (λ it. IsNextFit it fit.pieces.now L e e' o) r_is fits)
+
+  pub first_closes : (fit' : Fit) (gap : Float) (next : Option Grown) (stack stack' : List Grown) → stack ≡ [] → stack' ≡ stack ++ listed next → gap ≡ lit 0
+      → Reached fit0 path0 left0 fit0 path0 left0 gap true fit' next → Ended fit0 path0 left0 gap fit' next → Closes stack' path0 left0 fit'
+  first_closes fit' gap next stack stack' is more gap_is ((_, _, _, d), _, _, reached, _) end (usual, here, size, no_gaps, none_now, nothing) =
+      let sum : IsSum reach0 pieces0 path0 left0 fit0.gaps gap path0 fit0.gaps =
+        (gap_is ∙ ap (foldl ◌+ᶠ◌ (lit 0)) (sym none_now), subst (λ l. Permᴰ l fit0.gaps) (sym no_gaps) (subst (Permᴰ []) (sym none_now) Permᴰ.nil)) in
+      let (now, _, caught) = ended reach0 pieces0 usual fit0.any_short path0 left0 gap fit0.gaps fit0.best fit'.best next here.0 size sum.1 sum.0 end
+            (subst (HasGap reach0 pieces0) (sym nothing) tt) in
+      subst (λ g. Weighed reach0 pieces0 path0 left0 fit0.gaps stack' path0 left0 g × HasGap reach0 pieces0 fit'.best
+          × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+              → Goes whole stack' path0 left0 g fit'.best)) (sym d)
+        (weigh_new reach0 pieces0 path0 left0 fit0.gaps [] path0 left0 fit0.gaps gap true next stack stack' is more reached sum tt, now,
+          λ whole front behind can comes full. of_next next refl reached (λ no_entry. caught no_entry whole front behind can comes full) whole front behind can comes)
+    where
+      of_next : (o : Option Grown) → next ≡ o → IsReached pieces0 path0 left0 gap true next → {caught : Type 0} → (next ≡ none → caught)
+          → (whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind
+          → Follows reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole stack' path0 left0 fit0.gaps ⊎ caught
+      of_next none no_entry _ caught _ _ _ _ _ = inr (caught no_entry)
+      of_next (some g) it reached _ whole front behind can comes =
+          inl (begins reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole [] path0 left0 fit0.gaps gap true next stack stack' is more reached (λ no_entry. absurd (grind only (no_entry, it))) can front behind comes
+            (λ off. absurd (grind only off)))
+
+  abbrev Has : List Step → Grown → List Grown → List Step → List ℕ → List Float → Type 0
+  Has whole e below P L gaps =
+      HasEnds pieces0 P e.ends × (Open reach0 pieces0 fit0.any_short whole e P L ⊎ Trail reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole below P L gaps)
+
+  -- The paths of the search are still on the stack, after the last piece went back, or are taken into account.
+  abbrev pub Holds : Grown → List Grown → List Step → List ℕ → Fit → Type 0
+  Holds e below P L fit = (whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+      → Has whole e below P L fit.gaps ⊎ Counted reach0 pieces0 whole fit.best
+
+  pub closes_on : (e e' f : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (at : ℕ) (step : Step) (apart gap : Float) (fit mid fit' : Fit)
+      (path : List Step) (left : List ℕ) (next : Option Grown) (stack1 stack2 : List Grown)
+      → stack1 ≡ up (f ∷ below) → stack2 ≡ stack1 ++ listed next → Same fit
+      → IsNextFit fit.reach fit.pieces.now L (record e { put = none }) e' (some (at, step, apart)) → IsNextGap fit.pieces.now (record e { put = none }) (some (at, step, apart))
+      → f ≡ record e' { put = some (at, step.index) }
+      → left ≡ take at L ++ drop (at + 1) L → path ≡ longer e'.onward P step → mid ≡ record fit { gaps = fit.gaps ++ apart ∷ [] } → gap ≡ e'.gap +ᶠ apart
+      → Reached fit0 path0 left0 mid path left gap e'.onward fit' next → Ended mid path left gap fit' next
+      → Fair → IsPath reach0 pieces0 path × (length path + length left ≡ length path0 + length left0)
+      → HasEnds pieces0 P e.ends → IsSum reach0 pieces0 path0 left0 fit0.gaps e.gap P fit.gaps → Weighs reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps
+      → HasGap reach0 pieces0 fit.best → Holds e below P L fit
+      → Weighed reach0 pieces0 path0 left0 fit0.gaps stack2 path left fit'.gaps × HasGap reach0 pieces0 fit'.best
+        × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+            → Goes whole stack2 path left fit'.gaps fit'.best)
+  closes_on e e' f below P L at step apart gap fit mid fit' path left next stack1 stack2 is1 is2 same fits far f_is left_is path_is mid_is gap_is ((_, _, _, d), _, _, reached, _) end
+      (usual, _, size0, _, _, _) (here, size) ends sum weighs has holds =
+      let same_mid : Same mid = (ap (λ it. it.pieces) mid_is ∙ same.0, ap (λ it. it.reach) mid_is ∙ same.1, ap (λ it. it.any_short) mid_is ∙ same.2) in
+      let fits0 = fits_there fit L (record e { put = none }) e' (some (at, step, apart)) same fits in
+      let far0 : IsNextGap pieces0 (record e { put = none }) (some (at, step, apart)) = subst (λ it. IsNextGap it.now (record e { put = none }) (some (at, step, apart))) same.0 far in
+      let reached0 : IsReached pieces0 path left gap e'.onward next = subst (λ it. IsReached it.now path left gap e'.onward next) same_mid.0 reached in
+      let gaps_is = ap (λ it. it.gaps) mid_is in
+      let (sum1, weighs1) = weigh_on reach0 pieces0 path0 left0 fit0.gaps e e' f below P L fit.gaps at step apart path left mid.gaps ends sum weighs fits0 far0 f_is left_is path_is gaps_is in
+      let sum2 : IsSum reach0 pieces0 path0 left0 fit0.gaps gap path mid.gaps = (gap_is ∙ sum1.0, sum1.1) in
+      let has_mid : HasGap reach0 pieces0 mid.best = subst (HasGap reach0 pieces0) (sym (ap (λ it. it.best) mid_is)) has in
+      let (now, kept, caught) = ended reach0 pieces0 usual fit0.any_short path left gap mid.gaps mid.best fit'.best next here.0 (size ∙ size0) sum2.1 sum2.0 (ended_there mid path left gap fit' next same_mid end) has_mid in
+      subst (λ g. Weighed reach0 pieces0 path0 left0 fit0.gaps stack2 path left g × HasGap reach0 pieces0 fit'.best
+          × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+              → Goes whole stack2 path left g fit'.best)) (sym d)
+        (weigh_new reach0 pieces0 path0 left0 fit0.gaps (f ∷ below) path left mid.gaps gap e'.onward next stack1 stack2 is1 is2 reached0 sum2 weighs1, now,
+          λ whole front behind can comes full. elim (holds whole front behind can comes full) [
+            | inl (_, there) ↦ elim (way_on reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole can e e' f below P L fit.gaps at step apart gap path left mid.gaps next stack1 stack2 is1 is2 ends there
+                  fits0 f_is left_is path_is gaps_is reached0) [
+                | inl follows ↦ inl follows
+                | inr (no_entry, front', behind', comes', _) ↦ inr (caught no_entry whole front' behind' can comes' full) ]
+            | inr counted ↦ inr (kept whole (subst (Counted reach0 pieces0 whole) (sym (ap (λ it. it.best) mid_is)) counted)) ])
+
+  pub closes_off : (e e' : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (gap : Float) (fit fit' : Fit)
+      (next : Option Grown) (stack1 stack2 stack3 : List Grown)
+      → stack1 ≡ up (e' ∷ below) → stack2 ≡ take (length stack1 - 1) stack1 → stack3 ≡ stack2 ++ listed next → Same fit
+      → IsNextFit fit.reach fit.pieces.now L (record e { put = none }) e' none → gap ≡ e'.gap
+      → (Reached fit0 path0 left0 fit P L gap false fit' next × Ended fit P L gap fit' next)
+        ⊎ ((fit' ≡ fit) × (next ≡ none) × ((e.onward ≡ true) → (fit.any_short ≡ false → e'.went_on ≡ false) → ⊥))
+      → Fair → IsPath reach0 pieces0 P × (length P + length L ≡ length path0 + length left0)
+      → HasEnds pieces0 P e.ends → IsSum reach0 pieces0 path0 left0 fit0.gaps e.gap P fit.gaps → Weighs reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps
+      → HasGap reach0 pieces0 fit.best → Holds e below P L fit
+      → Weighed reach0 pieces0 path0 left0 fit0.gaps stack3 P L fit'.gaps × HasGap reach0 pieces0 fit'.best
+        × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+            → Goes whole stack3 P L fit'.gaps fit'.best)
+  closes_off e e' below P L gap fit fit' next stack1 stack2 stack3 is1 is2 is3 same fits gap_is (inl (((_, _, _, d), _, _, reached, _), end)) (usual, _, size0, _, _, _) (here, size) ends sum weighs has holds =
+      let fits0 = fits_there fit L (record e { put = none }) e' none same fits in
+      let reached0 : IsReached pieces0 P L gap false next = subst (λ it. IsReached it.now P L gap false next) same.0 reached in
+      let sum2 : IsSum reach0 pieces0 path0 left0 fit0.gaps gap P fit.gaps = (gap_is ∙ fits0.0.1 ∙ sum.0, sum.1) in
+      let (now, kept, caught) = ended reach0 pieces0 usual fit0.any_short P L gap fit.gaps fit.best fit'.best next here.0 (size ∙ size0) sum2.1 sum2.0 (ended_there fit P L gap fit' next same end) has in
+      let below_is : stack2 ≡ up below = is2 ∙ ap (λ l. take (length l - 1) l) is1 ∙ take_back (up below) e' in
+      subst (λ g. Weighed reach0 pieces0 path0 left0 fit0.gaps stack3 P L g × HasGap reach0 pieces0 fit'.best
+          × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+              → Goes whole stack3 P L g fit'.best)) (sym d)
+        (weigh_new reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps gap false next stack2 stack3 below_is is3 reached0 sum2 weighs, now,
+          λ whole front behind can comes full. elim (holds whole front behind can comes full) [
+            | inl (_, there) ↦ elim (way_off reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole can e e' below P L fit.gaps gap next stack1 stack2 stack3 is1 is2 is3 ends there fits0 (inl reached0)) [
+                | inl follows ↦ inl follows
+                | inr (no_entry, front', comes') ↦ inr (caught no_entry whole front' [] can comes' full) ]
+            | inr counted ↦ inr (kept whole counted) ])
+  closes_off e e' below P L gap fit fit' next stack1 stack2 stack3 is1 is2 is3 same fits gap_is (inr (fit_is, next_is, never)) (usual, _, size0, _, _, _) _ ends sum weighs has holds =
+      let fits0 = fits_there fit L (record e { put = none }) e' none same fits in
+      let below_is : stack2 ≡ up below = is2 ∙ ap (λ l. take (length l - 1) l) is1 ∙ take_back (up below) e' in
+      let stack_is : stack3 ≡ up below = is3 ∙ ap (λ o. stack2 ++ listed o) next_is ∙ append-nil stack2 ∙ below_is in
+      let never0 : (e.onward ≡ true) → (fit0.any_short ≡ false → e'.went_on ≡ false) → ⊥ = λ on not_yet. never on (λ long_all. not_yet (sym same.2 ∙ long_all)) in
+      subst (λ it. Weighed reach0 pieces0 path0 left0 fit0.gaps stack3 P L it.gaps × HasGap reach0 pieces0 it.best
+          × ((whole front behind : List Step) → CanCome reach0 pieces0 fit0.any_short whole → ComesOf reach0 pieces0 whole path0 left0 front behind → length whole ≡ length pieces0
+              → Goes whole stack3 P L it.gaps it.best)) (sym fit_is)
+        ((below, stack_is, weighs), has,
+          λ whole front behind can comes full. elim (holds whole front behind can comes full) [
+            | inl (_, there) ↦ elim there [
+                | inl open_now ↦ inl (trail_off reach0 pieces0 fit0.any_short path0 left0 fit0.gaps whole can e e' below P L fit.gaps gap next stack1 stack2 stack3 is1 is2 is3 ends (inl open_now) fits0 (inr (next_is, never0)))
+                | inr lower ↦ inl (below, stack_is, lower) ]
+            | inr counted ↦ inr counted ])
