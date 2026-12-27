@@ -69,7 +69,7 @@ UNIT = Unit(
         "the width of a result. The contracts say which operations of `Ivl` make each coefficient and each remainder, in which order, and in which"
         " case the result is a constant or the full line. The bits of the ends come from the contracts of these operations. No contract gives a"
         " limit of the width; `specs/Witness.antt` has limits only for small examples with one coefficient",
-        "`acos_s` and `sin_cos_s`: the contracts give the constant of a result that `ArcLimits` or `QuarterLimits` of `trig` allows for the range."
-        " These two accept the full line also where the code gives finite ends",
+        "for which models the range is in [-1, 1] or in [0, pi/2]. `acos_s` and `sin_cos_s` have finite ends for such a range"
+        " (`angle_range` and `sines_range` in `specs/Witness.antt`), and the full line for a range outside",
     ),
 )
