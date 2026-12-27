@@ -49,7 +49,7 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
 | `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
-| `num-axis1` | in work | `Affine::axis_lengths` of #899, on top of `num-dense4` |
+| `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
 | `num-knots1` | in work | `KnotVector` and `pieces`, the base for the proof of `NurbsSurface::parts` (#1011) |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
@@ -161,7 +161,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   `less_product(0, 2^-500, 2^-500)` gives (-2^-1000, 2^-1022). The enclosure is correct for all doubles.
 - `eft::exact_product` gives `true` for (inf, 0, 0) and (NaN, 0, 0), and `false` for the exact product (0, 1, 0). For finite factors, `true` is correct.
 - `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
-- `Affine::axis_lengths`: "each within `gamma_4` of exact, relatively" is false where the squares underflow or overflow: the scale 1e-170 gives 0, and 1e155 gives inf.
+- `Affine::axis_lengths`: #899 repaired the squares that underflow or overflow, and the bound is proved at each scale (`specs/AxisLengths.antt`,
+  `specs/AxisPromises.antt`). "A length past `f64::MAX` is infinite" is true only within the same `gamma_4`: the image (0x1.3648511eb034fp+1022,
+  0x1.6aea5a0a056f1p+1019, 0x1.e766e99ac3499p+1023) has an exact length that rounds to infinity, and the answer is `f64::MAX`. The opposite case exists too.
   `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
 - `Vec3::rotate_vec_about_axis` gives the vector back without a turn if its part square to the axis is shorter than 1e-12: (1e-13, 0, 0) about Z by 90 degrees
   stays (1e-13, 0, 0). The doc comment does not say this. The absolute error is at most 2e-12.
