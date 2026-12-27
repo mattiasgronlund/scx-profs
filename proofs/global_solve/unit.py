@@ -8,6 +8,7 @@ UNIT = Unit(
     rust={"global_solve": "crates/scx-algo/src/global_solve.rs", "math": "crates/scx-num/src/math.rs"},
     rattle={"lib": "proofs/global_solve/src/lib.rt"},
     functions={
+        ("lib", "<SolveError<E> as From<Unfinished<O, E>>>::from"): "global_solve",
             ("lib", "Operation::maximizes"): "global_solve",
             ("lib", "Operation::goal"): "global_solve",
             ("lib", "Operation::is_projected"): "global_solve",
@@ -91,9 +92,7 @@ UNIT = Unit(
             ("the body of may_contain", "the body of is_ready", "the body of split_choice"),
         )
     },
-    unlike={
-        ("lib", "impl for <SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", "Rattle has the bound `O: Drop`, and rule 98 does not read the head of an `impl` of a trait"),
-    },
+    impls={("lib", "<SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", ())},
     closures={
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
         ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
@@ -118,7 +117,6 @@ UNIT = Unit(
         ("lib", "fn boxes_may_contain"): "it is the body that `BranchSolver::may_contain` has in Rust",
         ("lib", "fn all_leaves"): "it is the body that `BranchSolver::is_ready` has in Rust",
         ("lib", "fn split_largest"): "it is the body that `BranchSolver::split_choice` has in Rust",
-        ("lib", "fn <SolveError<E> as From<Unfinished<O, E>>>::from"): "the `impl` is in `unlike`",
     },
     complete=("global_solve",),
     not_proved=(

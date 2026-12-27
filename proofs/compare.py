@@ -209,7 +209,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     function of the Rust files of the unit names it. A program without the feature does not have the function.
 97. `f::<f64>(.., 0.0, ..)` is `f(.., 0.0, ..)`, where the type of that parameter is the one type parameter of `f`, and the Rust
     file has no `f32`: the type of the literal is then `f64`. `others` in `units.py` names the file of `f`.
-98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl` (rule 60 says what `Drop` means).
+98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl S` or `impl T for S` (rule 60 says what `Drop` means).
     A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`.
     The type `impl Fn(A) -> R` of a parameter can also have these last bounds.
 99. In the type of a parameter of Rattle, `dyn Fn(A) + Unconditional + Drop` is `dyn Fn(A)`, and `F: Fn<0>(A)` is `F: Fn(A)`, also for `FnMut` and
@@ -4603,6 +4603,9 @@ def block(unit, file, name, used, kind, rust_file, left_out):  # rules 27 and 28
     a, b = one(unit, rust_file, kind, name), one(unit, file, kind, name)
     rust, rattle = generic_text(unit, rust_file, a.ts, used), generic_text(unit, file, b.ts, used)
     missing = []
+    if kind == "impl for" and rattle[1:2] == [("p", "<")]:  # rule 98
+        rust, rattle = single(rust), single(rattle)
+        rattle = [*rattle[:2], *sum(([P[","], *Generic.unbound(x)] for x in type_names(rattle)), [])[1:], *rattle[angles(rattle, 1) - 1 :]]
     if kind == "trait" and rattle[-2:] == toks("+ Drop") and rattle.count(word("Drop")) == 1:  # rule 60
         rattle = rattle[:-2]
     k = angles(rust, 2) if ts_at(rust, 2) == ("p", "<") else 2  # `trait T<A>: B` has its type parameters first.
@@ -7544,6 +7547,8 @@ impl<const N: u64> Grows<N> for Step { fn grown(self) -> Self { Step { by: self.
 pub struct Lent<'a> { v: &'a [u64] }
 pub trait Rows { fn rows(&self) -> usize; fn half(&self) -> usize { self.rows() / 2 } }
 impl Rows for Lent<'_> { fn rows(&self) -> usize { self.v.len() } }
+pub struct Pair<T> { a: T, b: u64 }
+impl<T, const N: usize> From<[Pair<T>; N]> for Wrap { fn from(p: [Pair<T>; N]) -> Self { Wrap(3) } }
 """
 KNOWN_RATTLE = """
 use core::cmp::Ordering;
@@ -7652,12 +7657,17 @@ impl Rows for Lent<'_> {
     #[total]
     fn half(&self) -> usize { self.rows() / 2 }
 }
+pub struct Pair<T> { a: T, b: u64 }
+impl<T: Drop, const N: usize> From<[Pair<T>; N]> for Wrap {
+    #[total]
+    fn from(p: [Pair<T>; N]) -> Self { Wrap(3) }
+}
 """
 _LINE = "pub struct Mark { k: u64 } impl Mark { pub fn of(k: u64) -> u64 { k & 7 } pub fn off(k: u64) -> u64 { k & 8 } } pub fn cut(k: u64) -> u64 { k ^ 1 } pub fn flip(k: u64) -> u64 { k ^ 2 }"
 _OF_KNOWN = (
     "<bool as Asks>::then", "Step::then", "Held::next", "Held::range", "Held::field", "Held::result", "Held::whole", "sign", "seat", "put", "wrapped",
     "single", "wave", "<Step as Grows<N>>::grown", "<Step as Grows<N>>::twice", "<Lent<'_> as Rows>::rows", "<Lent<'_> as Rows>::half",
-    "low", "halved", "asks", "asked", "doubled", "rows", "table", "grown", "ended", "filled", "placed", "share", "filed", "renamed", "level", "scaled",
+    "<Wrap as From<[Pair<T>; N]>>::from", "low", "halved", "asks", "asked", "doubled", "rows", "table", "grown", "ended", "filled", "placed", "share", "filed", "renamed", "level", "scaled",
 )
 KNOWN = Unit(
     name="known",
@@ -7673,13 +7683,13 @@ KNOWN = Unit(
     heads={"lib": "use core::cmp::Ordering; use core::num::MaybeNan; use geom::line::Mark as M; use crate::far::FAR; type Real = MaybeNan<f64>; impl Span {} impl Step {} impl Held {}", "geom": "impl Mark {}", "far": ""},
     different={("lib", f"Span::{n}"): ("known", "this is an example") for n in ("then", "once", "cos")},
     closures={("lib", "put"): ("map(|x: u64| -> Option<u64>",)},
-    structs={**{("lib", n): "known" for n in ("Span", "Step", "Held", "Wrap", "Lent")}, ("geom", "Mark"): "line"},
+    structs={**{("lib", n): "known" for n in ("Span", "Step", "Held", "Wrap", "Lent", "Pair")}, ("geom", "Mark"): "line"},
     traits={
         ("lib", "Asks"): ("known", ("then",), ()),
         ("lib", "Grows"): ("known", ("grown", "twice"), ("Clone",)),
         ("lib", "Rows"): ("known", ("rows", "half"), ()),
     },
-    impls={("lib", f"<{n}>"): ("known", ()) for n in ("bool as Asks", "Step as Grows<N>", "Lent<'_> as Rows")},
+    impls={("lib", f"<{n}>"): ("known", ()) for n in ("bool as Asks", "Step as Grows<N>", "Lent<'_> as Rows", "Wrap as From<[Pair<T>; N]>")},
     text={"known": KNOWN_RUST, "fmath": "pub fn cos(x: f64) -> f64 { x }", "lib": KNOWN_RATTLE, "line": _LINE, "geom": _LINE.replace("pub fn", "#[total] pub fn"), "far": "pub(crate) const FAR: u64 = 64;"},
 )
 KNOWN_FINE = (
@@ -7750,6 +7760,10 @@ KNOWN_WRONG = (
     (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = -(a % 0x1_0000_0000_0000_0000) as u64;", "the bodies"),
     (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = b(a % 0x1_0000_0000_0000_0000) as u64;", "the bodies"),
     (122, "known", "|| rows(3)", "|| rows(4)", "the bodies"),
+    (98, "lib", "impl<T: Drop, const N", "impl<T: Copy, const N", "the heads are not the same"),
+    (98, "lib", "impl<T: Drop, const N", "impl<T: Drop + Copy, const N", "the heads are not the same"),
+    (98, "known", "impl<T, const N: usize> From", "impl<T: Copy, const N: usize> From", "the heads are not the same"),
+    (98, "known", "impl<T, const N: usize> From", "impl<T: Drop, const N: usize> From", "the heads are not the same"),
     (1, "lib", "Real::new(16 as f64)", "Real::new(17 as f64)", "the bodies"),
     (1, "lib", "Real::new(STEPS as f64)", "-Real::new(STEPS as f64)", "the bodies"),
     (1, "lib", "Real::new(STEPS as f64)", "Real::new(STEPS as f32)", "the bodies"),
