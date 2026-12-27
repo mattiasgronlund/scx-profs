@@ -1412,6 +1412,66 @@ POWER_RARE = Unit(
     },
 )
 
+# The part of `ln_gamma` below 16: the series at 2, and the logarithms of the factors.
+GAMMA_NEAR = Unit(
+    name="gamma_near",
+    rust={
+        "gamma": f"{FMATH}/gamma.rs",
+        "log": f"{FMATH}/log.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_gamma_near/src/lib.rt",
+        "rt_tables": "proofs/fmath_gamma_near/src/tables.rt",
+    },
+    functions={
+        ("lib", "series"): "gamma",
+        ("lib", "with_term"): "gamma",
+        ("lib", "near_2"): "gamma",
+        ("lib", "below_16"): "gamma",
+        ("lib", "lowered"): "gamma",
+        ("lib", "joined"): "gamma",
+        ("lib", "neg"): "gamma",
+    },
+    imports={
+        "gamma": {
+            "self": "super::dd",
+            "at": "super::dd",
+            "LN_1P_ERR": "super::log",
+            "ln_1p_dd": "super::log",
+            "ln_dd": "super::log",
+            "ln_radius": "super::log",
+            "LN_GAMMA_2": "super::tables",
+            "LN_GAMMA_2_TAIL": "super::tables",
+        },
+    },
+    known={
+        "gamma": {
+            "accurate": "super",
+            "round_ball_or": "super::dd",
+            "round_or": "super::dd",
+            "round_scaled_or": "super::dd",
+            "HALF_LN_2PI_LESS_HALF": "super::tables",
+            "two_sum": "crate::eft",
+        },
+    },
+    fixed={
+        ("dd", "at"): AT_TEXT,
+        ("lib", "row"): "fn row(high: u64, low: u64) -> (Real, Real)"
+        " { (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low))) }",
+    },
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul};"
+        " use fmath_log_rare::{ln_1p_dd, ln_dd, ln_radius}; use tables::{LN_GAMMA_2, LN_GAMMA_2_TAIL};"
+        " type Real = MaybeNan<f64>;",
+        "rt_tables": "",
+    },
+    tables=("LN_GAMMA_2", "LN_GAMMA_2_TAIL"),
+    table_files=("tables", "rt_tables"),
+    not_proved=("`ln_gamma` itself, `stirling`, `stirling_sum` and `accurate::ln_gamma`",),
+)
+
 UNITS = (
     EXP,
     ROOTS,
@@ -1434,6 +1494,7 @@ UNITS = (
     POWER_LAST,
     DEGREES_RARE,
     POWER_RARE,
+    GAMMA_NEAR,
 )
 
 # `powi`, for the SCX change that brings only its fast path. That change has all functions of `POWI`, but its slow path is older.
