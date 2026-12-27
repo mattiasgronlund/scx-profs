@@ -1,0 +1,340 @@
+//! The circles and the rulings of a cylinder: `crates/scx-algo/src/geom/cylinder_circle.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/` has the formulas of float operations.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+use std::vec::Vec;
+
+use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes};
+use geom::FloatOrder;
+use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt};
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const TAU: Real = 6.283185307179586;
+
+/// `fmath::cos` for a `Real`.
+#[total]
+fn cos(x: Real) -> Real
+    ensures { specs.IsCos x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// `fmath::sin` for a `Real`.
+#[total]
+fn sin(x: Real) -> Real
+    ensures { specs.IsSin x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// `fmath::atan2` for a `Real`.
+#[total]
+fn atan2(y: Real, x: Real) -> Real
+    ensures { specs.IsAngle y x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_angle::atan2(f64::from_bits(y.to_bits()), f64::from_bits(x.to_bits())).to_bits()))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Cylinder {
+    pub origin: Point3,
+    pub axis: UnitVec3,
+    pub radius: Real,
+}
+
+impl Cylinder {
+    #[total]
+    pub fn height(&self, p: Point3) -> Real
+        ensures { result ≡ specs.height self.now p }
+    {
+        (p - self.origin).dot(*self.axis)
+    }
+
+    #[total]
+    pub fn centre_at(&self, p: Point3) -> Point3
+        ensures { result ≡ specs.centre_at self.now p }
+    {
+        self.origin + *self.axis * self.height(p)
+    }
+
+    // `None` exactly when one of the two vectors has no unit vector.
+    #[total]
+    pub fn frame_at(&self, p: Point3) -> Option<(UnitVec3, UnitVec3)>
+        ensures { result ≡ specs.frame_at self.now p }
+    {
+        let x_axis = (p - self.centre_at(p)).normalized()?;
+        let y_axis = self.axis.cross(*x_axis).normalized()?;
+        Some((x_axis, y_axis))
+    }
+
+    #[total]
+    pub fn on_circle(&self, p: Point3, height: Real, tol: Real) -> bool
+        ensures { result ≡ specs.on_circle self.now p height tol }
+    {
+        (self.height(p) - height).abs() <= tol && self.on_wall(p, tol)
+    }
+
+    #[total]
+    pub fn is_circle_at(
+        &self,
+        origin: Point3,
+        frame: (Vec3, Vec3),
+        radius: Real,
+        height: Real,
+        tol: Real,
+    ) -> bool
+        ensures { result ≡ specs.is_circle_at self.now origin frame.0 frame.1 radius height tol }
+    {
+        let (x_axis, y_axis) = frame;
+        x_axis.cross(y_axis).cross(*self.axis).length() <= tol / radius.max(1.0)
+            && origin.distance(self.centre_at(origin)) <= tol
+            && (self.height(origin) - height).abs() <= tol
+            && (radius - self.radius).abs() <= tol
+    }
+
+    #[total]
+    pub fn same_circle(&self, p: Point3, q: Point3, tol: Real) -> bool
+        ensures { result ≡ specs.same_circle self.now p q tol }
+    {
+        (self.height(p) - self.height(q)).abs() <= tol
+    }
+
+    #[total]
+    pub fn is_ruling(&self, start: Point3, end: Point3, tol: Real) -> bool
+        ensures { result ≡ specs.is_ruling self.now start end tol }
+    {
+        (end - start).cross(*self.axis).length() <= tol
+    }
+
+    // `None` exactly when the plane is not square to the axis, or an end is not on the circle.
+    #[total]
+    pub fn plane_circle(
+        &self,
+        normal: Vec3,
+        d: Real,
+        ends: (Point3, Point3),
+        tol: Real,
+    ) -> Option<Point3>
+        ensures { result ≡ specs.plane_circle self.now normal d ends.0 ends.1 tol }
+    {
+        let across = normal.dot(*self.axis);
+        if normal.cross(*self.axis).length() * self.radius > tol || across == 0.0 {
+            return None;
+        }
+        let c = self.origin + *self.axis * ((d - normal.dot(self.origin.to_vec())) / across);
+        let on = |p: Point3| {
+            (p.distance(c) - self.radius).abs() <= tol && (normal.dot(p.to_vec()) - d).abs() <= tol
+        };
+        (on(ends.0) && on(ends.1)).then_some(c)
+    }
+
+    #[total]
+    pub fn same_cylinder(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.same_cylinder self.now other.now tol }
+    {
+        let across = other.origin - self.origin;
+        (self.radius - other.radius).abs() <= tol
+            && self.axis.cross(*other.axis).length() * self.radius <= tol
+            && (across - *self.axis * across.dot(*self.axis)).length() <= tol
+    }
+
+    #[total]
+    pub fn on_wall(&self, p: Point3, tol: Real) -> bool
+        ensures { result ≡ specs.on_wall self.now p tol }
+    {
+        (p.distance(self.centre_at(p)) - self.radius).abs() <= tol
+    }
+
+    // Empty for a line along the axis, else the points at the parameters of the circle, in the order of `total_cmp`.
+    #[total]
+    pub fn line_hits(&self, p0: Point3, u: UnitVec3, tol: Real) -> Vec<Point3>
+        ensures { specs.LineHits self.now p0 u.field-0 tol result }
+    {
+        let u = *u;
+        if (u - *self.axis * u.dot(*self.axis)).length() * self.radius <= tol {
+            return Vec::new();
+        }
+        // The line and the cylinder's circle, both seen along the axis.
+        let mut ts = line_coplanar_circle_hits(p0, u, self.origin, *self.axis, self.radius, tol);
+        ts.sort_by(Real::total_cmp);
+        ts.into_iter().map(|t| p0 + u * t).collect()
+    }
+
+    // `None` exactly when there is no sample, or a sample or `b` is not on the circle of `a`.
+    #[total]
+    pub fn round_side(
+        &self,
+        pts: &[Point3],
+        a: Point3,
+        b: Point3,
+        tol: Real,
+    ) -> Option<(Point3, Vec3)>
+        ensures { result ≡ specs.round_side self.now pts.now a b tol }
+    {
+        let h = self.height(a);
+        let on = |p: Point3| self.on_circle(p, h, tol);
+        let mid = *pts.get(pts.len() / 2)?;
+        (pts.iter().all(|p| on(*p)) && (self.height(b) - h).abs() <= tol)
+            .then(|| (self.centre_at(a), mid - a.midpoint(b)))
+    }
+}
+
+// The parameters of no point, one point or two points, by the tests of the code.
+#[total]
+fn line_coplanar_circle_hits(
+    line_pnt: Point3,
+    line_vec: Vec3,
+    centre: Point3,
+    normal: Vec3,
+    radius: Real,
+    tol: Real,
+) -> Vec<Real>
+    ensures { result ≡ specs.circle_hits line_pnt line_vec centre normal radius tol }
+{
+    let line_pnt = line_pnt.project_point_to_plane(centre, normal);
+    let along = line_vec.project_to_plane(normal);
+    let scale = along.length();
+    if scale.is_nan() || scale < EFF_ZERO * radius || scale == 0.0 {
+        return Vec::new();
+    }
+    let dir = along * (ONE / scale);
+    let t = (centre - line_pnt).dot(dir);
+    let foot = line_pnt + dir * t;
+    let off = foot.distance(centre);
+    if off > radius + tol {
+        return Vec::new();
+    }
+    if off >= radius {
+        return vec![t / scale];
+    }
+    let half = sqrt((radius + off) * (radius - off));
+    if off <= radius - tol {
+        return vec![(t - half) / scale, (t + half) / scale];
+    }
+    if half * 2.0 <= tol {
+        return vec![t / scale];
+    }
+    // Within the band: one touch or two crossings, whichever lands nearer the circle.
+    let (t0, t1) = (t - half, t + half);
+    let at0 = (line_pnt + dir * t0).distance(centre);
+    if (radius - off).abs() < (radius - at0).abs() {
+        vec![t / scale]
+    } else {
+        vec![t0 / scale, t1 / scale]
+    }
+}
+
+// `None` exactly for a small sine, for parallel planes, and when `intersect_two_planes` gives nothing.
+#[total]
+pub fn plane_pair_line(
+    n1: UnitVec3,
+    d1: Real,
+    n2: UnitVec3,
+    d2: Real,
+    parallel_sine: Real,
+) -> Option<(Point3, UnitVec3)>
+    ensures { result ≡ specs.plane_pair_line n1 d1 n2 d2 parallel_sine }
+{
+    if n1.cross(*n2).length() <= parallel_sine {
+        return None;
+    }
+    let a = Plane::new((*n1 * d1).to_point(), n1);
+    let b = Plane::new((*n2 * d2).to_point(), n2);
+    match intersect_two_planes(&a, &b)? {
+        PlanesIntersection::Line { point, direction } => Some((point, direction)),
+        PlanesIntersection::Parallel { .. } => None,
+    }
+}
+
+const DEPENDENT: Real = 1.0e-9;
+
+// `None` exactly for a triple product below 1e-9, and when `intersect_three_planes` gives nothing.
+#[total]
+pub fn three_planes_meet(planes: [(UnitVec3, Real); 3]) -> Option<Point3>
+    ensures { result ≡ specs.three_planes_meet planes }
+{
+    let [a, b, c] = planes.map(|(n, d)| Plane::new((*n * d).to_point(), n));
+    if a.normal.triple_product(*b.normal, *c.normal).abs() < DEPENDENT {
+        return None;
+    }
+    intersect_three_planes(&a, &b, &c)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Arc {
+    pub x_axis: Vec3,
+    pub y_axis: Vec3,
+    pub radius: Real,
+    pub sweep: Real,
+}
+
+impl Arc {
+    #[total]
+    pub fn at(&self, centre: Point3, fraction: Real) -> Point3
+        ensures { specs.IsAt self.now centre fraction result }
+    {
+        let a = self.sweep * fraction;
+        centre + (self.x_axis * cos(a) + self.y_axis * sin(a)) * self.radius
+    }
+}
+
+// `None` exactly for a radius that is a NaN or at most `tol`, and when the middle of each way is too low.
+#[total]
+pub fn arc_toward(
+    a: Point3,
+    b: Point3,
+    centre: Point3,
+    axis: UnitVec3,
+    out: Vec3,
+    tol: Real,
+) -> Option<Arc>
+    ensures { specs.ArcToward a b centre axis.field-0 out tol result }
+{
+    let radius = a.distance(centre);
+    if radius.is_nan() || radius <= tol {
+        return None;
+    }
+    let x_axis = (a - centre) * (ONE / radius);
+    let chord = a.midpoint(b);
+    let side = out * (ONE / out.length());
+    let way = |n: Vec3| {
+        let y_axis = n.cross(x_axis);
+        let mut sweep = atan2((b - centre).dot(y_axis), (b - centre).dot(x_axis));
+        // An arc length, not an angle, against the length tolerance.
+        if sweep * radius <= tol {
+            sweep += TAU;
+        }
+        let arc = Arc {
+            x_axis,
+            y_axis,
+            radius,
+            sweep,
+        };
+        let side = (arc.at(centre, 0.5) - chord).dot(side);
+        (arc, side)
+    };
+    let (one, s1) = way(*axis);
+    let (other, s2) = way(-*axis);
+    (s1.max(s2) > tol).then_some(if s1 >= s2 { one } else { other })
+}
+
+#[total]
+pub fn circle_arc_through(
+    ends: (Point3, Point3),
+    mid: Point3,
+    centre: Point3,
+    axis: UnitVec3,
+    tol: Real,
+) -> Option<Arc>
+    ensures { specs.ArcToward ends.0 ends.1 centre axis.field-0 (specs.gap mid (specs.midpoint ends.0 ends.1)) tol result }
+{
+    let (a, b) = ends;
+    arc_toward(a, b, centre, axis, mid - a.midpoint(b), tol)
+}

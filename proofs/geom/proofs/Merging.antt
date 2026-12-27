@@ -1,0 +1,97 @@
+-- The loop of `simplify` in `polyline.rt`: the points that stay so far, and the indices that wait.
+from RattleGenerated.Prelude use None, Option, Some
+mod Merging where
+
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Mapping, Peeking
+from Rattle.geom.crate.closures use polyline-simplify-closure-2-Value
+from Rattle.geom.crate.proofs.Thinning use AllPass
+from Rattle.geom.specs use IsIn, IsThinner, KeepsTurn, Thinned, Thins, loop_turn, nth
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub join : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+join [] b c = refl
+join (x ∷ a) b c = ap (x ∷◌) (join a b c)
+
+pub no_more : {A : Type 0} (l : List A) → l ++ [] ≡ l
+no_more [] = refl
+no_more (x ∷ l) = ap (x ∷◌) (no_more l)
+
+pub map_join : {A B : Type 0} (f : A → B) (a b : List A) → map f (a ++ b) ≡ map f a ++ map f b
+map_join f [] b = refl
+map_join f (x ∷ a) b = ap (f x ∷◌) (map_join f a b)
+
+abbrev pub Vertex : Type 0
+Vertex = ℕ × Point3 Float
+
+abbrev pub Getter : Type 0
+Getter = polyline-simplify-closure-2-Value (RefValue (List (Point3 Float)))
+
+abbrev pub Vertices : Type 0
+Vertices = Peeking (Mapping (List ℕ) Getter) Vertex
+
+abbrev pub Getting : List (Point3 Float) → Getter
+Getting points = record { points = record { now = points } }
+
+-- The indices that `vertices` still yields.
+abbrev pub Queue : List (Point3 Float) → Option (Option Vertex) → List ℕ → List ℕ → Type 0
+Queue points None source left = left ≡ source
+Queue points (Some None) source left = left ≡ []
+Queue points (Some (Some v)) source left = (left ≡ v.0 ∷ source) × (v.1 ≡ nth points v.0)
+
+-- What stays so far goes with each thin list after the previous index.
+abbrev pub Fits : List (Point3 Float) → Float → List ℕ → ℕ → Type 0
+Fits points tol done at = (later : List ℕ) → Thins points tol at later → Thinned points tol (done ++ later)
+
+abbrev pub State : List (Point3 Float) → Float → Option ℕ → Vertices → ℕ → Point3 Float → List (Point3 Float) → List ℕ → List ℕ → Type 0
+State points tol turn vertices at previous simplified done left =
+    (vertices.source.function ≡ Getting points) × Queue points vertices.peeked vertices.source.source left
+    × (simplified ≡ map (nth points) done) × (previous ≡ nth points at) × Fits points tol done at
+    × Thins points tol at left × KeepsTurn points turn (done ++ left)
+
+pub inside : (points : List (Point3 Float)) (tol : Float) (a : ℕ) (l : List ℕ) → Thins points tol a l → a < length points
+inside points tol a [] thin = omega only thin
+inside points tol a (b ∷ l) (less, _, more) = omega only (less, inside points tol b l more)
+
+-- `index` stays.
+pub fits_more : (points : List (Point3 Float)) (tol : Float) (done : List ℕ) (at index : ℕ) → Fits points tol done at → at < index → AllPass points tol at index
+    → Fits points tol (done ++ [ index ]) index
+fits_more points tol done at index fits less pass = λ later thin.
+    subst (Thinned points tol) (sym (join done [ index ] later)) (fits (index ∷ later) (less, pass, thin))
+
+fits_first : (points : List (Point3 Float)) (tol : Float) → Fits points tol [ 0 ] 0
+fits_first points tol = λ later thin. (refl, thin)
+
+pub begins : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (js : List ℕ) (index : ℕ) (rest : List ℕ)
+    → Thinned points tol js → KeepsTurn points turn js → js ≡ index ∷ rest
+    → Fits points tol [ index ] index × Thins points tol index rest × KeepsTurn points turn ([ index ] ++ rest)
+begins points tol turn js index rest thin keeps is =
+    let (first, more) = subst (Thinned points tol) is thin in
+    (subst (λ i. Fits points tol [ i ] i) (sym first) (fits_first points tol), more, subst (KeepsTurn points turn) is keeps)
+
+still_in : (t index : ℕ) (done later : List ℕ) → (t ≡ index → ⊥) → IsIn t (done ++ index ∷ later) → IsIn t (done ++ later)
+still_in t index [] later other (inl is) = absurd (other is)
+still_in t index [] later other (inr found) = found
+still_in t index (d ∷ done) later other (inl is) = inl is
+still_in t index (d ∷ done) later other (inr found) = inr (still_in t index done later other found)
+
+-- `index` goes away, and it is not the turn.
+pub turn_later : (points : List (Point3 Float)) (turn : Option ℕ) (index : ℕ) (done later : List ℕ) → (turn ≡ Some index → ⊥)
+    → KeepsTurn points turn (done ++ index ∷ later) → KeepsTurn points turn (done ++ later)
+turn_later points None index done later other keeps = tt
+turn_later points (Some t) index done later other keeps = λ less.
+    still_in t index done later (λ is. other (ap Some is)) (keeps less)
+
+pub ends_thin : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (done : List ℕ) (at : ℕ) (simplified : List (Point3 Float))
+    → turn ≡ loop_turn points → simplified ≡ map (nth points) done → Fits points tol done at → Thins points tol at [] → KeepsTurn points turn (done ++ [])
+    → IsThinner points tol simplified
+ends_thin points tol turn done at simplified turns is fits last keeps =
+    (done, subst (Thinned points tol) (no_more done) (fits [] last),
+      subst (λ t. KeepsTurn points t done) turns (subst (KeepsTurn points turn) (no_more done) keeps), is)
