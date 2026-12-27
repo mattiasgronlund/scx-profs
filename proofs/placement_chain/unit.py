@@ -139,9 +139,8 @@ UNIT = Unit(
     complete=("chain", "search"),
     not_proved=(
         "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
-        " values of the clause `enough`: `Along`, `Distance` and `AxisOffset`, with a limit of the sizes. For `Angle` and"
-        " for larger numbers, the contract accepts `TooLarge` for each value, also where the ends of the true reading are"
-        " finite",
+        " values of the clause `enough`: usual directions and a limit of the sizes. For larger numbers, the contract accepts"
+        " `TooLarge` for each value, also where the ends of the true reading are finite",
         "`effects`, the width of the reading: the contract accepts a value and effects that are finite and too wide, if they"
         " hold the exact result and its slopes. Thus it also accepts a wrong `NoSlope`, where a too wide value reaches the"
         " kink of the measure. `Trig::sin_cos` promises only an enclosure, thus there is no formula for the reading",
