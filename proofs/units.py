@@ -1641,13 +1641,16 @@ KRAWCZYK = Unit(
     },
     # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
     rattle_only={
-        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn is_normal(self) -> bool;"
+        " fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
-        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn is_normal(self) -> bool { self.abs() < f64::INFINITY && self.abs() >= 2.2250738585072014e-308 }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     left_out={"krawczyk": ("<TmN<M> as KNumber>",)},
     not_proved=(
-        "`radii_in` with scales: only that it ends. `round_up` does not say that its result is a number",
         "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
     ),
     complete=("krawczyk",),
@@ -1731,7 +1734,11 @@ EXPANSION = Unit(
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
-    rattle_only=KRAWCZYK.rattle_only,
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
     complete=("expansion",),
     not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
 )
