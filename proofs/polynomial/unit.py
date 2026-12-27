@@ -125,8 +125,9 @@ UNIT = Unit(
         " Open: that each cubic with two critical points meets `AreAside`,"
         " a sample that is not `IsClear`, a critical point with the sign 0,"
         " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
-        " With `finish`, no critical point with the sign 0, and returned roots that are `IsRoomy`, each change of the sign of the exact p is near a returned root"
-        " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with 2^-79 S in place of 2^-90 S",
+        " With `finish`, no critical point with the sign 0, and returned roots below about 2^300 in size, each change of the sign of the exact p is near a returned root"
+        " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S."
+        " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
