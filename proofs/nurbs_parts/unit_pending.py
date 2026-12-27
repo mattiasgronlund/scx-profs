@@ -80,12 +80,18 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl NurbsSurface {}"
     },
-    # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt`. These are open:
-    # the place of a double in a range below a period that `wrapped` moves and that does not meet `Margin`: one with an error above
-    # 3/8 of a period, or one over the end of the domain that is shorter than a period by less than `amiss`.
-    # `specs/Exact.antt`: a piece holds each number of a range in the period, and an exact copy `v - m * p` of any other range is in
-    # a part that `wrapped` gives. Open: that a piece holds this copy (`Ring for Ivl` leaves `lifted` at its default, thus no contract
-    # tells which interval `lift` gives, and its ends can be NaN); and the copies in the margin at the cut.
+    # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Exact.antt`:
+    # a piece holds the place of each double of the range, and each exact copy `v - n * p` that is in a part that `wrapped` gives.
+    # These points of the promise are open:
+    # - Places outside `Margin`. This is a range below a period that `wrapped` moves, and one of these two is true. Its places are
+    #   on one copy with an error above 3/8 of a period. Or it goes over the end of the domain and is shorter than a period by less
+    #   than `amiss`.
+    # - Values above 2^1000. There a sum can overflow, and `parts` can then give `None` for a range that has a copy.
+    # - The high limit of a piece. It is `max(b, fl(a + p))`, not the high end `b` of the domain: `a + p` can round above `b`.
+    # - `None`. `PartsOf` tells nothing for it. Thus an implementation that always gives `None` meets the contract.
+    # - A range over two cuts, about 2^50 periods out. Only the moved parts hold its places, and `Margin` does not include it. An
+    #   example is a = 0.5, b = 6, p = 5.5, from 6192449487634427 to 6192449487634432, with the side `Above`.
+    # - Exact copies at the cut, in the margin between two parts, and exact copies for a range of a period or longer.
     not_proved=(
         *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
         *("about", "moved", "tensor", "join"),
