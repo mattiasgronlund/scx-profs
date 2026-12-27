@@ -1,0 +1,171 @@
+-- The order of the floats is total, and what it gives for lists.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use Chains, backward, chains, flipped, int_total, total_on
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_take
+from Rattle.core.specs.Numbers.F64.Methods use binary64, rank, zero as nought
+from Rattle.core.specs.Sequences.Sort use Sorts
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Sequences.Search use AllBefore, AllFrom
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsSorted, IsTotalOrder, Less, Ordering, is_eq, nat_cmp, rank as order_rank, reversed
+from Rattle.sort.specs.Contracts use Compares, IndexSorted, pairs, runs, total
+from Rattle.sort.types use Decreasing, Increasing, Order
+from RattleIeee.Float use Float
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, length-take_of_le, take
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub total_order : IsTotalOrder total
+total_order = total_on (rank binary64) int_total
+
+pub runs_order : (order : Order) → IsTotalOrder (runs order)
+runs_order Increasing = total_order
+runs_order Decreasing = backward total_order
+
+pub pairs_order : {T : Type 0} (order : Order) → IsTotalOrder (pairs {T = T} order)
+pairs_order order = total_on (λ x. x.0) (runs_order order)
+
+passes_at : (r s t : Ordering) → Chains r s t → r ≢ Greater → s ≢ Greater → t ≢ Greater
+passes_at Less Less t c _ _ e = grind only (c, e)
+passes_at Less Equal t c _ _ e = grind only (c, e)
+passes_at Less Greater _ _ _ q _ = absurd (q refl)
+passes_at Equal s t c _ q e = q (sym c ∙ e)
+passes_at Greater _ _ _ p _ _ = absurd (p refl)
+
+at_drops : {A : Type 0} (list : List A) (n i : ℕ) → n ≤ i → get_elem? (drop n list) (i - n) ≡ get_elem? list i
+at_drops list zero i _ = let same : i - 0 ≡ i = omega in ap (get_elem? list) same
+at_drops [] (suc _) _ _ = refl
+at_drops (_ ∷ rest) (suc _) zero le = absurd (omega only le)
+at_drops (_ ∷ rest) (suc n) (suc i) le = ap (get_elem? (drop n rest)) omega ∙ at_drops rest n i (omega only le)
+
+mod _ {A : Type 0} {cmp : A → A → Ordering} (order : IsTotalOrder cmp) where
+  -- "Not greater" goes from x to y to z.
+  pub passes : (x y z : A) → cmp x y ≢ Greater → cmp y z ≢ Greater → cmp x z ≢ Greater
+  passes x y z = passes_at (cmp x y) (cmp y z) (cmp x z) (chains order x y z)
+
+  other_way : (x y : A) → cmp x y ≡ Greater → cmp y x ≢ Greater
+  other_way x y e back = grind only (flipped order e, back)
+
+  -- Where an element of the new list comes from
+  source : (list : List A) (at : ℕ) (new : A) (i : ℕ) (x : A)
+      → at ≤ length list
+      → HasAt (take at list ++ new ∷ drop at list) i x
+      → (i < at × HasAt list i x) ⊎ ((i ≡ at) × (x ≡ new)) ⊎ ((j : ℕ) × (i ≡ suc j) × at ≤ j × HasAt list j x)
+  source list at new i x fits has =
+      let front = length-take_of_le at list fits in
+      let cases : (i < at) ⊎ ((i ≡ at) ⊎ (at < i)) = omega in
+      elim cases [
+        | inl low ↦
+            inl (low, sym (at_front (take at list) (new ∷ drop at list) i (omega only (front, low)) ∙ at_take list at i low)
+              ∙ has)
+        | inr (inl here) ↦
+            let is : some new ≡ some x =
+              sym (at_back (take at list) (new ∷ drop at list) i 0 (omega only (front, here))) ∙ has in
+            inr (inl (here, grind only is))
+        | inr (inr high) ↦
+            let j = i - 1 in
+            let after = at_back (take at list) (new ∷ drop at list) i (suc (j - at)) (omega only (front, high)) in
+            inr (inr (j, omega only high, omega only high, sym (at_drops list at j (omega only high)) ∙ sym after ∙ has))
+      ]
+
+  -- A list stays in order with a new element behind all that are not greater.
+  pub inserted : (list : List A) (at : ℕ) (new : A)
+      → at ≤ length list
+      → IsSorted cmp list
+      → AllBefore list at (λ x. cmp x new ≢ Greater)
+      → AllFrom list at (λ x. cmp x new ≡ Greater)
+      → IsSorted cmp (take at list ++ new ∷ drop at list)
+  inserted list at new fits sorted before behind i j x y less has_x has_y =
+      elim (source list at new i x fits has_x) [
+        | inl (low, old_x) ↦ elim (source list at new j y fits has_y) [
+            | inl (_, old_y) ↦ sorted i j x y less old_x old_y
+            | inr (inl (_, same)) ↦ subst (λ it. cmp x it ≢ Greater) (sym same) (before i x low old_x)
+            | inr (inr (k, is, high, old_y)) ↦ sorted i k x y (omega only (low, high)) old_x old_y
+          ]
+        | inr (inl (here, same)) ↦ elim (source list at new j y fits has_y) [
+            | inl (low, _) ↦ absurd (omega only (low, here, less))
+            | inr (inl (there, _)) ↦ absurd (omega only (there, here, less))
+            | inr (inr (k, is, high, old_y)) ↦
+                subst (λ it. cmp it y ≢ Greater) (sym same) (other_way y new (behind k y high old_y))
+          ]
+        | inr (inr (h, is_h, high, old_x)) ↦ elim (source list at new j y fits has_y) [
+            | inl (low, _) ↦ absurd (omega only (low, is_h, high, less))
+            | inr (inl (there, _)) ↦ absurd (omega only (there, is_h, high, less))
+            | inr (inr (k, is_k, _, old_y)) ↦ sorted h k x y (omega only (is_h, is_k, less)) old_x old_y
+          ]
+      ]
+
+pub count_at : (start count i x : ℕ) → HasAt (count_from start count) i x → (x ≡ start + i) × i < count
+count_at _ zero _ _ e = absurd (grind only e)
+count_at start (suc count) zero x e = (grind only e, omega)
+count_at start (suc count) (suc i) x e =
+    let rest = count_at (start + 1) count i x e in (omega only rest.0, omega only rest.1)
+
+-- With the values behind the indices
+abbrev pub value_at : List Float → ℕ → Float
+value_at values p = get_or values p nought
+
+pub is_value : (values : List Float) (p : ℕ) {x : Float} → HasAt values p x → value_at values p ≡ x
+is_value values p {x} has =
+    let there : some (value_at values p) ≡ some x =
+        sym (get_elem?-eq-get_or values nought (at_bound values p has)) ∙ has in
+    grind only there
+
+abbrev pub by_values : List Float → ℕ → ℕ → Ordering
+by_values values p q = total (value_at values p) (value_at values q)
+
+pub values_order : (values : List Float) → IsTotalOrder (by_values values)
+values_order values = total_on (value_at values) total_order
+
+-- A stable sort of 0, 1, .. by the values gives the order of the contract.
+pub indices_sorted : (values : List Float) (items : MutValue (List ℕ))
+    → items.old ≡ count_from 0 (length values)
+    → Sorts (by_values values) items
+    → IndexSorted values items.new
+indices_sorted values items start (sorted, stable) i j p q x y less has_p has_q has_x has_y =
+    let (source, from, keeps) = stable in
+    let same : by_values values p q ≡ total x y =
+      λ k. total (is_value values p has_x k) (is_value values q has_y k) in
+    let one = count_at 0 (length values) (source i) p (subst (λ it. HasAt it (source i) p) start (from i p has_p)) in
+    let two = count_at 0 (length values) (source j) q (subst (λ it. HasAt it (source j) q) start (from j q has_q)) in
+    (λ e. sorted i j p q less has_p has_q (same ∙ e),
+      λ e. omega only (one.0, two.0, keeps i j p q less has_p has_q (same ∙ e)))
+
+-- The test of `insert_sorted`
+abbrev pub not_past : Ordering → Bool
+not_past Less = true
+not_past Equal = true
+not_past Greater = false
+
+pub passed : (r : Ordering) → not_past r ≡ true → r ≢ Greater
+passed Less _ e = grind only e
+passed Equal _ e = grind only e
+passed Greater p _ = grind only p
+
+pub failed : (r : Ordering) → not_past r ≡ false → r ≡ Greater
+failed Less p = absurd (grind only p)
+failed Equal p = absurd (grind only p)
+failed Greater _ = refl
+
+pub not_greater : (r : Ordering) → r ≢ Greater → not_past r ≡ true
+not_greater Less _ = refl
+not_greater Equal _ = refl
+not_greater Greater p = absurd (p refl)
+
+pub tested : (r : Ordering) → not (is_eq (nat_cmp (order_rank r) 2)) ≡ not_past r
+tested Less = refl
+tested Equal = refl
+tested Greater = refl
+
+-- The order of two indices is that of their values.
+pub compared : (values : List Float) (p q : ℕ) (r : Ordering)
+    → Compares values p q r
+    → (r ≡ Less) ↔ (by_values values p q ≡ Less)
+compared values p q r (x, y, has_x, has_y, is) =
+    let same : r ≡ by_values values p q = is ∙ λ k. total (sym (is_value values p has_x) k) (sym (is_value values q has_y) k) in
+    (λ e. sym same ∙ e, λ e. same ∙ e)

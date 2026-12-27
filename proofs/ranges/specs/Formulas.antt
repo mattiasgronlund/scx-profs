@@ -1,0 +1,203 @@
+-- The float operations of each function, in the order of the code.
+from RattleFloats.Ieee use Float, eq, finite, le, lt, toward_positive
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg, to_whole
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.ranges.types use Extent1d, ExtentPointType, Hull1d, ParamDomain, Reach
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌∷◌
+
+-- The constants, by their bits.
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub one : Float
+one = lit 4607182418800017408
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+-- `EFF_ZERO`, 1e-12.
+abbrev pub eff_zero : Float
+eff_zero = lit 4427486594234968593
+
+-- `EFF_ZERO_SQ`, 1e-24.
+abbrev pub eff_zero_sq : Float
+eff_zero_sq = lit 4247835366853742247
+
+-- `EFF_ZERO_SQRT`, 1e-6.
+abbrev pub eff_zero_sqrt : Float
+eff_zero_sqrt = lit 4517329193108106637
+
+-- `BIG_DOUBLE`, 1e20.
+abbrev pub big_double : Float
+big_double = lit 4906019910204099648
+
+-- `f64::MAX`.
+abbrev pub largest : Float
+largest = lit 9218868437227405311
+
+-- `Clamp::SAMPLE_HALF_WIDTH`, 33.
+abbrev pub sample_half_width : Float
+sample_half_width = lit 4629841154425225216
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some (Some _) = true
+is_some None = false
+
+-- The value if the test is true.
+abbrev pub given : {A : Type 0} → Bool → A → Option A
+given t a = cond t (Some a) None
+
+-- ---- `extent1d.rs`
+
+abbrev pub interval : Float → Float → Extent1d
+interval a b = record { min = a; max = b }
+
+-- `Some` exactly when the two ends are finite and in order.
+abbrev pub checked : Float → Float → Option Extent1d
+checked a b = given (finite a && finite b && le a b) (interval a b)
+
+-- The two ends change places when the first is above the second. A NaN is not above a number, but then there is no interval.
+abbrev pub spanned : Float → Float → Option Extent1d
+spanned a b = given (finite a && finite b) (cond (lt b a) (interval b a) (interval a b))
+
+-- `least` and `greatest` pass over a NaN. Of two zeros they give the second.
+abbrev pub grown : Hull1d → Float → Hull1d
+grown h v = record { min = least h.min v; max = greatest h.max v }
+
+abbrev pub grown_over : Hull1d → Extent1d → Hull1d
+grown_over h e = record { min = least h.min e.min; max = greatest h.max e.max }
+
+abbrev pub hull_of : Hull1d → Hull1d → Hull1d
+hull_of h k = record { min = least h.min k.min; max = greatest h.max k.max }
+
+abbrev pub joined : Extent1d → Extent1d → Extent1d
+joined a b = interval (least a.min b.min) (greatest a.max b.max)
+
+abbrev pub reversed : Extent1d → Extent1d
+reversed e = interval (neg e.max) (neg e.min)
+
+abbrev pub translated : Extent1d → Float → Option Extent1d
+translated e v = checked (e.min + v) (e.max + v)
+
+abbrev pub scaled : Extent1d → Float → Option Extent1d
+scaled e s = spanned (e.min * s) (e.max * s)
+
+abbrev pub length : Extent1d → Float
+length e = e.max - e.min
+
+abbrev pub middle : Extent1d → Float
+middle e = (e.max + e.min) / two
+
+-- The value in the interval that is nearest to `v`. A NaN stays.
+abbrev pub clamped : Float → Float → Float → Float
+clamped v a b = cond (lt v a) a (cond (lt b v) b v)
+
+-- The point at the part `t` of the interval, with the two ends exact.
+abbrev pub at : Extent1d → Float → Float
+at e t = cond (eq t zero) e.min (cond (eq t one) e.max (e.min + t * (e.max - e.min)))
+
+abbrev pub widened : Extent1d → Float → Option Extent1d
+widened e d = checked (e.min - d) (e.max + d)
+
+abbrev pub expanded : Extent1d → Float → Option Extent1d
+expanded e d = cond (lt zero d) (widened e d) (Some e)
+
+abbrev pub apart : Extent1d → Extent1d → Float → Bool
+apart a b tol = lt (b.max - tol) a.min || lt a.max (b.min + tol)
+
+abbrev pub contains : Extent1d → Float → Float → Bool
+contains e v tol = le (e.min - tol) v && le v (e.max + tol)
+
+-- The size is at most the tolerance. It is false when one of the two is a NaN.
+abbrev pub within : Float → Float → Bool
+within x tol = le (abs x) tol
+
+abbrev pub classified : Extent1d → Float → Float → ExtentPointType
+classified e v tol =
+    cond (within (v - e.min) tol && within (v - e.max) tol) ExtentPointType.Both
+        (cond (within (v - e.min) tol) ExtentPointType.Start
+            (cond (within (v - e.max) tol) ExtentPointType.End
+                (cond (le zero (v - e.min) && le zero (e.max - v)) ExtentPointType.Inside ExtentPointType.Outside)))
+
+-- ---- `wrap`
+
+-- `v` becomes `end` when it is nearer than 1e-12 to it.
+abbrev pub near_end : Float → Float → Float
+near_end end v = cond (lt (abs (v - end)) eff_zero) end v
+
+-- First the lower end, then the upper end.
+abbrev pub snapped : Float → Float → Float → Float
+snapped a b v = near_end b (near_end a v)
+
+-- The number of periods for the distance `d`: rounded up, and one less if `enough` says so.
+abbrev pub count : (d p : Float) (enough : Float → Bool) → Float
+count d p enough =
+    let k = to_whole toward_positive (d / p) in
+    cond (lt one k && enough (k - one)) (k - one) k
+
+-- A value outside the interval moves by whole periods.
+abbrev pub moved : (a b p v : Float) → Float
+moved a b p v =
+    cond (lt v a) (v + count (a - v) p (λ k. le (a - eff_zero) (v + k * p)) * p)
+        (cond (lt b v) (v - count (v - b) p (λ k. le (v - k * p) (b + eff_zero)) * p) v)
+
+-- One more period, for a rounding of the product.
+abbrev pub corrected : (a b p v : Float) → Float
+corrected a b p v = cond (lt v (a - eff_zero)) (v + p) (cond (lt (b + eff_zero) v) (v - p) v)
+
+abbrev pub turned : (a b p v : Float) → Float
+turned a b p v = cond (eq (v + p) v) v (snapped a b (corrected a b p (moved a b p v)))
+
+abbrev pub wrapped : (a b v : Float) → Float
+wrapped a b v = cond (le (b - a) eff_zero) v (turned a b (b - a) (snapped a b v))
+
+-- ---- `domain.rs`
+
+abbrev pub reach : Float → Option Reach
+reach r = given (finite r && lt zero r) (record { field-0 = r })
+
+abbrev pub periodic : Float → Float → Option ParamDomain
+periodic p b = given (finite p && lt zero p && finite b && finite (b + p)) (ParamDomain.Periodic p b)
+
+abbrev pub at_least : Float → Option ParamDomain
+at_least x = given (finite x) (ParamDomain.AtLeast x)
+
+abbrev pub at_most : Float → Option ParamDomain
+at_most x = given (finite x) (ParamDomain.AtMost x)
+
+abbrev pub in_domain : ParamDomain → Float → Bool
+in_domain (ParamDomain.Bounded e) x = le e.min x && le x e.max
+in_domain (ParamDomain.AtLeast from) x = le from x
+in_domain (ParamDomain.AtMost to) x = le x to
+in_domain _ _ = true
+
+abbrev pub period : ParamDomain → Option Float
+period (ParamDomain.Periodic p _) = Some p
+period _ = None
+
+-- The nearest value from `-f64::MAX` to `f64::MAX`.
+abbrev pub saturated : Float → Float
+saturated x = clamped x (neg largest) largest
+
+abbrev pub working : (h : Float) → ParamDomain → Extent1d
+working _ (ParamDomain.Bounded e) = e
+working _ (ParamDomain.Periodic p b) = interval b (b + p)
+working h (ParamDomain.AtLeast from) =
+    cond (lt (neg h) from) (interval from (saturated (from + two * h))) (interval (neg h) h)
+working h (ParamDomain.AtMost to) =
+    cond (lt to h) (interval (saturated (to - two * h)) to) (interval (neg h) h)
+working h ParamDomain.Unbounded = interval (neg h) h
+
+-- ---- `tol.rs`
+
+-- 1e-12, times one more than the largest size. A NaN in the list is passed over.
+abbrev pub scaled_zero : List Float → Float
+scaled_zero xs = eff_zero * (one + foldl (λ m x. greatest m (abs x)) zero xs)
+
+abbrev pub same : Float → Float → Bool
+same a b = within (a - b) (scaled_zero (a ∷ b ∷ []))
+
+abbrev pub same_to_tol : Float → Float → Float → Bool
+same_to_tol a b tol = within (a - b) (abs tol)

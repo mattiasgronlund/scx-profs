@@ -1,0 +1,599 @@
+//! Ranges and tolerances: the parts of `crates/scx-num/src/extent1d.rs`, `crates/scx-num/src/domain.rs`,
+//! `crates/scx-num/src/tol.rs` and `crates/scx-num/src/math.rs` that `crates/scx-algo` uses.
+//!
+//! The types and the functions follow the Rust files line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the formulas of float operations.
+//! An `Extent1d` has no invariant of its type, because `then_some` makes the value before the test. Thus each
+//! constructor promises `specs.Valid`: the two ends are finite, and the first is not above the second.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const MAX: Real = MaybeNan::new(f64::MAX);
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+
+pub const EFF_ZERO: Real = 1.0e-12;
+pub const EFF_ZERO_SQ: Real = 1.0e-24;
+pub const EFF_ZERO_SQRT: Real = 1.0e-6;
+pub const BIG_DOUBLE: Real = 1.0e20;
+
+/// `is_finite` and `clamp` of `f64`, which `MaybeNan<f64>` does not have.
+pub trait FloatTests: Copy {
+    ghost finite_bits: { Self → Bool };
+    ghost clamped: { Self → Self → Self → Self };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ finite_bits self };
+
+    fn clamp(self, min: Self, max: Self) -> Self
+        ensures { result ≡ clamped self min max };
+}
+
+impl FloatTests for Real {
+    ghost finite_bits = { specs.finite };
+    ghost clamped = { specs.clamped };
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+
+    /// The Rust function panics when `min <= max` is false. The only call here has two constants.
+    #[inline]
+    fn clamp(self, min: Self, max: Self) -> Self {
+        if self < min {
+            min
+        } else if self > max {
+            max
+        } else {
+            self
+        }
+    }
+}
+
+// ---- `extent1d.rs`
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExtentPointType {
+    Start,
+    Inside,
+    End,
+    Both,
+    Outside,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Extent1d {
+    min: Real,
+    max: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Hull1d {
+    min: Real,
+    max: Real,
+}
+
+impl Hull1d {
+    pub const EMPTY: Self = Self {
+        min: INFINITY,
+        max: NEG_INFINITY,
+    };
+
+    #[inline]
+    pub fn add(&mut self, v: Real)
+        ensures { self.new ≡ specs.grown self.old v }
+    {
+        self.min = self.min.min(v);
+        self.max = self.max.max(v);
+    }
+
+    #[inline]
+    pub fn add_extent(&mut self, e: Extent1d)
+        ensures { self.new ≡ specs.grown_over self.old e }
+    {
+        self.min = self.min.min(e.min);
+        self.max = self.max.max(e.max);
+    }
+
+    pub fn union(self, other: Self) -> Self
+        ensures { result ≡ specs.hull_of self other }
+    {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    pub fn finish(self) -> Option<Extent1d>
+        ensures { result ≡ specs.checked self.min self.max }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Extent1d::new(self.min, self.max)
+    }
+}
+
+impl Extent1d {
+    #[inline]
+    pub fn new(min: Real, max: Real) -> Option<Self>
+        ensures { result ≡ specs.checked min max }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        (min.is_finite() && max.is_finite() && min <= max).then_some(Self { min, max })
+    }
+
+    pub fn point(v: Real) -> Option<Self>
+        ensures { result ≡ specs.checked v v }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        if v.is_finite() {
+            Some(Self { min: v, max: v })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn spanning(a: Real, b: Real) -> Option<Self>
+        ensures { result ≡ specs.spanned a b }
+        ensures valid { specs.IfSome specs.Valid result }
+        // It fails exactly when an end is an infinity or a NaN.
+        ensures made { specs.is_some result ≡ (specs.finite a && specs.finite b) }
+        ensures holds { specs.IfSome (λ e. specs.Holds e a × specs.Holds e b) result }
+    {
+        let (min, max) = if a > b { (b, a) } else { (a, b) };
+        // `&`, not `&&`: both checks run, so the test compiles without a branch.
+        (a.is_finite() & b.is_finite()).then_some(Self { min, max })
+    }
+
+    pub(crate) const fn from_ordered(min: Real, max: Real) -> Self
+        ensures { result ≡ record { min = min; max = max } }
+    {
+        Self { min, max }
+    }
+
+    pub fn with_min(self, min: Real) -> Option<Self>
+        ensures { result ≡ specs.checked min self.max }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Self::new(min, self.max)
+    }
+
+    pub fn with_max(self, max: Real) -> Option<Self>
+        ensures { result ≡ specs.checked self.min max }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Self::new(self.min, max)
+    }
+
+    pub fn negated(self) -> Self
+        ensures { result ≡ specs.reversed self }
+        ensures valid { specs.Valid self → specs.Valid result }
+    {
+        Self {
+            min: -self.max,
+            max: -self.min,
+        }
+    }
+
+    #[inline]
+    pub fn translated(self, v: Real) -> Option<Self>
+        ensures { result ≡ specs.translated self v }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Self::new(self.min + v, self.max + v)
+    }
+
+    pub const fn min(&self) -> Real
+        ensures { result ≡ self.now.min }
+    {
+        self.min
+    }
+
+    pub const fn max(&self) -> Real
+        ensures { result ≡ self.now.max }
+    {
+        self.max
+    }
+
+    pub fn mid(&self) -> Real
+        ensures { result ≡ specs.middle self.now }
+    {
+        (self.max + self.min) / 2.0
+    }
+
+    pub fn length(&self) -> Real
+        ensures { result ≡ specs.length self.now }
+    {
+        self.max - self.min
+    }
+
+    pub fn max_dimension(&self) -> Real
+        ensures { result ≡ specs.greatest (specs.abs self.now.max) (specs.abs self.now.min) }
+    {
+        self.max.abs().max(self.min.abs())
+    }
+
+    pub fn clamp_value(&self, v: Real) -> Real
+        ensures { result ≡ specs.clamped v self.now.min self.now.max }
+        // A NaN stays a NaN. Each other value goes into the interval.
+        ensures holds { specs.Valid self.now → specs.is_nan v ≡ false → specs.Holds self.now result }
+    {
+        if v < self.min {
+            self.min
+        } else if v > self.max {
+            self.max
+        } else {
+            v
+        }
+    }
+
+    pub fn evaluate(&self, t: Real) -> Real
+        ensures { result ≡ specs.at self.now t }
+    {
+        if t == 0.0 {
+            return self.min;
+        }
+        if t == 1.0 {
+            return self.max;
+        }
+        self.min + t * (self.max - self.min)
+    }
+
+    pub fn union(self, other: Self) -> Self
+        ensures { result ≡ specs.joined self other }
+        ensures valid { specs.Valid self → specs.Valid other → specs.Valid result }
+        ensures holds {
+            specs.Valid self → specs.Valid other
+            → (v : _) → specs.Holds self v ⊎ specs.Holds other v → specs.Holds result v
+        }
+    {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    #[inline]
+    fn moved_out(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.widened self d }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Self::new(self.min - d, self.max + d)
+    }
+
+    #[inline]
+    pub fn expanded(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded self d }
+        ensures valid { specs.Valid self → specs.IfSome specs.Valid result }
+    {
+        if d > 0.0 {
+            self.moved_out(d)
+        } else {
+            Some(self)
+        }
+    }
+
+    pub fn shrunk(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.widened self (specs.neg d) }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        self.moved_out(-d)
+    }
+
+    #[inline]
+    pub fn scaled(self, s: Real) -> Option<Self>
+        ensures { result ≡ specs.scaled self s }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        Self::spanning(self.min * s, self.max * s)
+    }
+
+    pub fn are_disjoint(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.apart self.now other.now tol }
+    {
+        (self.min > other.max - tol) || (self.max < other.min + tol)
+    }
+
+    pub fn contains_value(&self, v: Real, tol: Real) -> bool
+        ensures { result ≡ specs.contains self.now v tol }
+    {
+        v >= self.min - tol && v <= self.max + tol
+    }
+
+    pub fn classify_point(&self, v: Real, tol: Real) -> ExtentPointType
+        ensures { result ≡ specs.classified self.now v tol }
+    {
+        if (v - self.min).abs() <= tol && (v - self.max).abs() <= tol {
+            ExtentPointType::Both
+        } else if (v - self.min).abs() <= tol {
+            ExtentPointType::Start
+        } else if (v - self.max).abs() <= tol {
+            ExtentPointType::End
+        } else if v - self.min >= 0.0 && self.max - v >= 0.0 {
+            ExtentPointType::Inside
+        } else {
+            ExtentPointType::Outside
+        }
+    }
+
+    pub fn periodic_wrap(&self, v: Real) -> Real
+        ensures { result ≡ specs.wrapped self.now.min self.now.max v }
+    {
+        wrap(self.min, self.max, v)
+    }
+}
+
+fn wrap(min: Real, max: Real, v: Real) -> Real
+    ensures { result ≡ specs.wrapped min max v }
+{
+    let period = max - min;
+    if period <= EFF_ZERO {
+        return v;
+    }
+    let mut v = v;
+    if (v - min).abs() < EFF_ZERO {
+        v = min;
+    }
+    if (v - max).abs() < EFF_ZERO {
+        v = max;
+    }
+    if v + period == v {
+        return v;
+    }
+    if v < min {
+        let mut k = ((min - v) / period).ceil();
+        if k > 1.0 && v + (k - 1.0) * period >= min - EFF_ZERO {
+            k -= 1.0;
+        }
+        v += k * period;
+    } else if v > max {
+        let mut k = ((v - max) / period).ceil();
+        if k > 1.0 && v - (k - 1.0) * period <= max + EFF_ZERO {
+            k -= 1.0;
+        }
+        v -= k * period;
+    }
+    // The product's rounding can leave `v` just past an end: one period more at most.
+    if v < min - EFF_ZERO {
+        v += period;
+    } else if v > max + EFF_ZERO {
+        v -= period;
+    }
+    if (v - min).abs() < EFF_ZERO {
+        v = min;
+    }
+    if (v - max).abs() < EFF_ZERO {
+        v = max;
+    }
+    v
+}
+
+// ---- `domain.rs`
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Reach(Real);
+
+impl Reach {
+    pub fn new(r: Real) -> Option<Self>
+        ensures { result ≡ specs.reach r }
+        ensures valid { specs.IfSome specs.ValidReach result }
+    {
+        (r.is_finite() && r > 0.0).then_some(Self(r))
+    }
+
+    pub const fn get(self) -> Real
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Clamp {
+    Sample,
+    Linear(Reach),
+    Squared(Reach),
+}
+
+impl Clamp {
+    pub const SAMPLE_HALF_WIDTH: Real = 33.0;
+
+    pub fn half_width(self) -> Real
+        ensures { specs.HalfWidth self result }
+        ensures valid { specs.ValidClamp self → specs.Positive result }
+    {
+        match self {
+            Self::Sample => Self::SAMPLE_HALF_WIDTH,
+            Self::Linear(r) => r.get(),
+            Self::Squared(r) => sqrt_down(r.get()),
+        }
+    }
+}
+
+fn sqrt_down(r: Real) -> Real
+    ensures { specs.RootDown r result }
+{
+    let mut h = r.sqrt();
+    while h > 0.0 && h * h > r {
+        h = MaybeNan::new(f64::from_bits(h.to_bits() - 1));
+    }
+    h
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ParamDomain {
+    Periodic {
+        period: Real,
+        base: Real,
+    },
+    Bounded(Extent1d),
+    AtLeast {
+        from: Real,
+    },
+    AtMost {
+        to: Real,
+    },
+    Unbounded,
+}
+
+impl ParamDomain {
+    pub fn periodic(period: Real, base: Real) -> Option<Self>
+        ensures { result ≡ specs.periodic period base }
+        ensures valid { specs.IfSome specs.ValidDomain result }
+    {
+        let ok =
+            period.is_finite() && period > 0.0 && base.is_finite() && (base + period).is_finite();
+        ok.then_some(Self::Periodic { period, base })
+    }
+
+    pub fn at_least(from: Real) -> Option<Self>
+        ensures { result ≡ specs.at_least from }
+        ensures valid { specs.IfSome specs.ValidDomain result }
+    {
+        from.is_finite().then_some(Self::AtLeast { from })
+    }
+
+    pub fn at_most(to: Real) -> Option<Self>
+        ensures { result ≡ specs.at_most to }
+        ensures valid { specs.IfSome specs.ValidDomain result }
+    {
+        to.is_finite().then_some(Self::AtMost { to })
+    }
+
+    pub fn holds(&self, x: Real) -> bool
+        ensures { result ≡ specs.in_domain self.now x }
+    {
+        match *self {
+            Self::Bounded(e) => e.min() <= x && x <= e.max(),
+            Self::AtLeast { from } => x >= from,
+            Self::AtMost { to } => x <= to,
+            Self::Periodic { .. } | Self::Unbounded => true,
+        }
+    }
+
+    pub fn period(&self) -> Option<Real>
+        ensures { result ≡ specs.period self.now }
+    {
+        match *self {
+            Self::Periodic { period, .. } => Some(period),
+            _ => None,
+        }
+    }
+
+    pub fn working(&self, rule: Clamp) -> Extent1d
+        ensures { (h : _) × specs.HalfWidth rule h × (result ≡ specs.working h self.now) }
+        ensures valid { specs.ValidClamp rule → specs.ValidDomain self.now → specs.Valid result }
+    {
+        let h = rule.half_width();
+        let sat = |x: Real| -> Real
+            ensures { result ≡ specs.saturated x }
+        {
+            x.clamp(-MAX, MAX)
+        };
+        let (min, max) = match *self {
+            Self::Bounded(e) => return e,
+            Self::Periodic { period, base } => (base, base + period),
+            Self::AtLeast { from } if from > -h => (from, sat(from + TWO * h)),
+            Self::AtMost { to } if to < h => (sat(to - TWO * h), to),
+            Self::Unbounded | Self::AtLeast { .. } | Self::AtMost { .. } => (-h, h),
+        };
+        Extent1d::from_ordered(min, max)
+    }
+}
+
+// ---- `tol.rs`
+
+pub fn in_tol(val: Real, tol: Real) -> bool
+    ensures { result ≡ specs.within val tol }
+{
+    val.abs() <= tol
+}
+
+pub fn is_zero(a: Real) -> bool
+    ensures { result ≡ specs.within a specs.eff_zero }
+{
+    in_tol(a, EFF_ZERO)
+}
+
+pub fn is_zero_squared(a: Real) -> bool
+    ensures { result ≡ specs.within a specs.eff_zero_sq }
+{
+    in_tol(a, EFF_ZERO_SQ)
+}
+
+pub fn is_zero_to_tol(a: Real, tol: Real) -> bool
+    ensures { result ≡ specs.within a (specs.abs tol) }
+{
+    in_tol(a, tol.abs())
+}
+
+pub fn are_same(a: Real, b: Real) -> bool
+    ensures { result ≡ specs.same a b }
+{
+    in_tol(a - b, scaled_zero([a, b]))
+}
+
+pub fn are_same_to_tol(a: Real, b: Real, tol: Real) -> bool
+    ensures { result ≡ specs.same_to_tol a b tol }
+{
+    in_tol(a - b, tol.abs())
+}
+
+/// The iterator gives the values `items`, in that order, and then it ends.
+#[inline]
+pub fn scaled_zero<I: IntoIterator<Item = Real> + Drop>(magnitudes: I) -> Real
+where
+    I::IntoIter: Drop,
+    ensures {
+        (made : I-IntoIter) × I-IntoIterator.into_iter_gives magnitudes made
+        × (items : List Float) × specs.Drains I-IntoIter-Iterator.next_gives made items
+        × (result ≡ specs.scaled_zero items)
+    }
+    total_if {
+        I-IntoIterator.into_iter-total_if this-call magnitudes
+        × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives magnitudes made
+          → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+        × ((x : _) → I-IntoIter-Drop.drop-total_if this-call x)
+    }
+{
+    EFF_ZERO * (ONE + magnitudes.into_iter().fold(ZERO, |m: Real, x| m.max(x.abs())))
+}
+
+pub trait ScaledZero {
+    ghost zero_of: { Self → Float };
+
+    fn scaled_zero(&self) -> Real
+        ensures { result ≡ zero_of self.now };
+}
+
+impl ScaledZero for Real {
+    ghost zero_of = { λ x. specs.scaled_zero (x ∷ []) };
+
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([*self])
+    }
+}
+
+impl ScaledZero for Extent1d {
+    ghost zero_of = {
+        λ e. specs.scaled_zero (specs.greatest (specs.abs e.max) (specs.abs e.min) ∷ [])
+    };
+
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([self.max_dimension()])
+    }
+}

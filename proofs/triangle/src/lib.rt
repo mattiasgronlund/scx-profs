@@ -1,0 +1,151 @@
+//! The classification of a ray against a triangle of `crates/scx-algo/src/geom/triangle.rs`, with its proof.
+//!
+//! The functions follow the Rust file line by line. The distances are not here.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering::{self, Equal};
+use core::num::MaybeNan;
+
+use exact_signs::{orient2d, orient2d_perturbed, orient3d};
+use interval::Ivl;
+use predicates::{Point2, Point3};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `Point2::new` of the Rust file.
+trait FromCoordinates {
+    ghost Holds: { specs.Float → specs.Float → Self → Type 0 };
+    fn new(x: Real, y: Real) -> Self
+        ensures { Holds x y result };
+}
+
+impl FromCoordinates for Point2 {
+    ghost Holds = { λ x y result. result ≡ record { x = x; y = y; } };
+
+    #[total]
+    fn new(x: Real, y: Real) -> Self
+    {
+        Self { x, y }
+    }
+}
+
+#[total]
+fn edges<T: Copy>(corners: [T; 3]) -> [(T, T); 3]
+    ensures { result ≡ specs.sides corners }
+{
+    let [a, b, c] = corners;
+    [(a, b), (b, c), (c, a)]
+}
+
+// Coplanarity already proved. Any nondegenerate projection preserves membership.
+#[total]
+fn on_face(face: [Point3; 3], p: Point3) -> bool
+    requires { specs.FiniteFace face × specs.Finite3 p }
+    ensures { specs.side face p ≡ specs.𝟘 → (result ≡ true ↔ specs.OnTriangle face p) }
+{
+    for projection in 0..3usize {
+        let project = |q: Point3| -> Point2
+            ensures { result ≡ specs.onto projection.now q }
+        {
+            match projection {
+                0 => Point2::new(q.y, q.z),
+                1 => Point2::new(q.z, q.x),
+                _ => Point2::new(q.x, q.y),
+            }
+        };
+        let [a, b, c] = face.map(project);
+        let winding = orient2d(a, b, c);
+        if winding != Equal {
+            return edges([a, b, c])
+                .iter()
+                .all(|&(u, v)| orient2d(u, v, project(p)) != winding.reverse());
+        }
+    }
+    false
+}
+
+/// A positive X ray's contribution to winding around the query point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// The query lies on the closed triangle, including its edges.
+    Boundary,
+    /// The ray crosses toward the normal (`Greater`) or against it (`Less`).
+    Hit(Ordering),
+    /// No forward crossing.
+    Miss,
+}
+
+/// Classify the point before breaking ties on shared edges by the same
+/// infinitesimal shift of every ray's YZ projection. A triangle with no area
+/// contributes no winding. Callers requiring a surface must reject it separately.
+#[total]
+pub fn crossing_x(p: Point3, face: [Point3; 3]) -> Crossing
+    requires { specs.Finite3 p × specs.FiniteFace face }
+    ensures on { result ≡ specs.Boundary ↔ specs.OnTriangle face p }
+    ensures through { (o : specs.Ordering) → result ≡ specs.Hit o ↔ specs.RayMeets face p o }
+{
+    // perf: a face whose closed box the ray does not meet is missed without a determinant.
+    let clear = |number: usize, ahead_counts: bool| -> bool
+        requires { specs.FiniteFace face.now × specs.Finite3 p.now }
+        ensures { result ≡ true → specs.IsClear face.now p.now number ahead_counts }
+    {
+        let axis = |q: Point3| -> Real
+            ensures { result ≡ specs.coordinate number.now q }
+        {
+            match number {
+                0 => q.x,
+                1 => q.y,
+                _ => q.z,
+            }
+        };
+        let (q, ends) = (axis(p), face.map(axis));
+        ends.iter().all(|&e| e < q) || (!ahead_counts && ends.iter().all(|&e| e > q))
+    };
+    if clear(0, true) || clear(1, false) || clear(2, false) {
+        return Crossing::Miss;
+    }
+    let [a, b, c] = face;
+    let side = orient3d(a, b, c, p);
+    if side == Equal {
+        return if on_face(face, p) {
+            Crossing::Boundary
+        } else {
+            Crossing::Miss
+        };
+    }
+    let yz = |u: Point3| -> Point2
+        ensures { result ≡ specs.onto 0 u }
+    {
+        Point2::new(u.y, u.z)
+    };
+    let projected = face.map(yz);
+    let [a, b, c] = projected;
+    let turn = orient2d(a, b, c);
+    if side == turn
+        && edges(projected)
+            .into_iter()
+            .all(|(u, v)| orient2d_perturbed(u, v, yz(p)) == turn)
+    {
+        Crossing::Hit(turn)
+    } else {
+        Crossing::Miss
+    }
+}
+
+#[total]
+fn gap(lo: Real, hi: Real) -> Ivl
+    ensures { (result.lo, result.hi) ≡ specs.gap lo hi }
+    ensures keeps {
+        (q : specs.ℚ) → specs.𝟘 specs.≤ q → specs.AtLeastQ lo q → specs.AtMostQ hi q
+        → specs.AtLeastQ result.lo q × specs.AtMostQ result.hi q
+    }
+{
+    if hi.is_nan() || lo > hi || hi < ZERO {
+        return Ivl::new(ZERO, INFINITY);
+    }
+    Ivl::new(lo.max(ZERO), hi)
+}
