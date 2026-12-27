@@ -52,9 +52,9 @@ UNIT = Unit(
         # `key as usize`.
         ("lib", "low_half"): "fn low_half(key: u128) -> usize { (key % (1 << 64)) as usize }",
         # Two theorems, as calls: a new tree needs no condition on the caller.
-        ("lib", "overlapping_of_new"): "pub fn overlapping_of_new<B: Bounds>(boxes: &[B], q: &B, tol: Real)"
+        ("lib", "overlapping_of_new"): "fn overlapping_of_new<B: Bounds>(boxes: &[B], q: &B, tol: Real)"
         " -> Vec<usize> { BoxTree::new(boxes).overlapping(q, tol) }",
-        ("lib", "visit_of_new"): "pub fn visit_of_new<B: Bounds, T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop"
+        ("lib", "visit_of_new"): "fn visit_of_new<B: Bounds, T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop"
         " + Unconditional>( boxes: &[B], q: &B, tol: Real, space: &mut Overlaps, visit: F, ) -> ControlFlow<T>"
         " { BoxTree::new(boxes).visit(q, tol, space, visit) }",
         # `items.try_for_each(f)`: the contract in `core` does not say in which state `f` ends.
@@ -82,7 +82,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
-        "`Build::zero_tie`, `widest`, `centre`, `Item::new`, `has_negative_zero`: which value they give",
+        "`Build::zero_tie`, `widest`: which value they give, and `Item::new`: which centre",
     ),
     left_out={
         "box_tree": (
