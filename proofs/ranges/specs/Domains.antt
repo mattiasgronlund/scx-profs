@@ -1,0 +1,140 @@
+-- The formulas of `domain.rs` that need the next double, and what they promise.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg, to_whole
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
+use Rattle.fmath_dd.specs.Model as sums
+use Rattle.fmath_split.specs.Model as products
+from Rattle.interval.types use Ivl
+from Rattle.ranges.specs.Contracts use Positive, Valid
+from Rattle.ranges.specs.Formulas use clamped, eff_zero, one, reversed, zero
+from Rattle.ranges.types use Extent1d, ParamDomain, UvDomain
+from RattleFloats.Ieee use Float, binary64, canonicalize, eq, finite, le, lt, toward_negative
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- A step from a double to a double.
+abbrev pub Step : Type 1
+Step = Float → Float → Type 0
+
+-- r is the next double above x. A NaN and infinity stay.
+abbrev pub StepUp : Step
+StepUp x r = (n : Float) × IsNextUp binary64 x n × (r ≡ canonicalize n)
+
+-- r is the next double below x. A NaN and -infinity stay.
+abbrev pub StepDown : Step
+StepDown x r = (n : Float) × IsNextDown binary64 x n × (r ≡ canonicalize n)
+
+-- r is x.
+abbrev pub Stay : Step
+Stay x r = r ≡ x
+
+-- `EPS_REL`, 1e-12.
+abbrev pub eps_rel : Float
+eps_rel = eff_zero
+
+abbrev pub four : Float
+four = lit 0x4010000000000000
+
+-- `f64::EPSILON`, 2^-52.
+abbrev pub epsilon : Float
+epsilon = lit 0x3CB0000000000000
+
+abbrev pub cut_rounding : (p at : Float) → Float
+cut_rounding p at = eps_rel * p + four * epsilon * abs at
+
+-- The rounded product k * p with its error, and the rounded difference of x and the product with its error.
+abbrev pub product : (k p : Float) → Float × Float
+product k p = products.two_prod_fma k p
+
+abbrev pub rest : (x k p : Float) → Float × Float
+rest x k p = sums.two_sum x (neg (product k p).0)
+
+-- The two errors are zero.
+abbrev pub no_error : (x k p : Float) → Bool
+no_error x k p = eq (product k p).1 zero && eq (rest x k p).1 zero
+
+-- r is the difference if the two errors are zero, and else two steps from the difference with the errors added.
+abbrev pub Shifted {𝓁} : (Float → Float → Type 𝓁) → (x k p r : Float) → Type 𝓁
+Shifted Out x k p r =
+    (no_error x k p ≡ true → r ≡ (rest x k p).0)
+    × (no_error x k p ≡ false
+      → (h : Float) × Out ((rest x k p).0 + ((rest x k p).1 - (product k p).1)) h × Out h r)
+
+-- The quotient, rounded down.
+abbrev pub turn_count : (p b t : Float) → Float
+turn_count p b t = to_whole toward_negative ((t - b) / p)
+
+-- One step where the place `at` is out of the period.
+abbrev pub turn_fixed : (p b k at : Float) → Float
+turn_fixed p b k at = cond (lt at b) (k - one) (cond (le (b + p) at) (k + one) k)
+
+-- The whole periods from t to the base period, as the code finds them.
+abbrev pub CountsTurns : (p b t k : Float) → Type 0
+CountsTurns p b t k =
+    (at : Float) × Shifted StepDown t (turn_count p b t) p at × (k ≡ turn_fixed p b (turn_count p b t) at)
+
+-- There is a count exactly for a periodic direction and a finite t.
+abbrev pub TurnsOf : ParamDomain → Float → Option Float → Type 0
+TurnsOf (ParamDomain.Periodic p b) t (Some k) = (finite t ≡ true) × CountsTurns p b t k
+TurnsOf (ParamDomain.Periodic _ _) t None = finite t ≡ false
+TurnsOf _ _ r = r ≡ None
+
+-- The two ends moved, the low end down and the high end up. The whole line if one is not finite.
+abbrev pub TurnedBack : ParamDomain → Ivl → Float → Ivl → Type 0
+TurnedBack (ParamDomain.Periodic p _) x k r =
+    (eq k zero ≡ true → r ≡ x)
+    × (eq k zero ≡ false
+      → (lo hi : Float) × Shifted StepDown x.lo k p lo × Shifted StepUp x.hi k p hi
+        × (r ≡ cond (finite lo && finite hi) (record { lo = lo; hi = hi })
+            (record { lo = lit 0xFFF0000000000000; hi = lit 0x7FF0000000000000 })))
+TurnedBack _ x _ r = r ≡ x
+
+abbrev pub TurnedTo : ParamDomain → (t k r : Float) → Type 0
+TurnedTo (ParamDomain.Periodic p _) t k r = (eq k zero ≡ true → r ≡ t) × (eq k zero ≡ false → Shifted Stay t k p r)
+TurnedTo _ t _ r = r ≡ t
+
+abbrev pub Parts : Type 0
+Parts = List (Float × Float)
+
+-- The range is finite and is not in the period.
+abbrev pub is_out : (p b lo hi : Float) → Bool
+is_out p b lo hi = finite lo && finite hi && cond (le b lo) (cond (le hi (b + p)) false true) true
+
+-- The moved range: one part if it ends in the period, and else the part to the end and the part from the base.
+abbrev pub Moved : (p b lo hi : Float) → Parts → Type 0
+Moved p b lo hi parts =
+    (k a u : Float) × CountsTurns p b lo k × Shifted StepDown lo k p a × Shifted StepUp hi k p u
+    × (let low = clamped a b (b + p) in
+      (le u (b + p) ≡ true → parts ≡ (low, Rattle.core.specs.Numbers.F64.Plain.greatest u low) ∷ [])
+      × (le u (b + p) ≡ false
+        → (v : Float) × Shifted StepUp u one p v × (parts ≡ (low, b + p) ∷ (b, clamped v b (b + p)) ∷ [])))
+
+-- `None` exactly for a direction with no period, a range in the period and a range that is not finite.
+-- The whole period if the range is as long as a period.
+abbrev pub Wrapped : ParamDomain → (lo hi : Float) → Option Parts → Type 0
+Wrapped (ParamDomain.Periodic p b) lo hi None = is_out p b lo hi ≡ false
+Wrapped (ParamDomain.Periodic p b) lo hi (Some parts) =
+    (is_out p b lo hi ≡ true)
+    × (le p (hi - lo) ≡ true → parts ≡ (b, b + p) ∷ [])
+    × (le p (hi - lo) ≡ false → Moved p b lo hi parts)
+Wrapped _ _ _ r = r ≡ None
+
+-- The cut if x is past it by the rounding or less, and else x.
+abbrev pub at_cut : (p cut past x : Float) → Float
+at_cut p cut past x = cond (lt zero past && le past (cut_rounding p cut)) cut x
+
+abbrev pub up_to_cut : ParamDomain → (lo hi : Float) → Float × Float
+up_to_cut (ParamDomain.Periodic p b) lo hi = (at_cut p b (b - lo) lo, at_cut p (b + p) (hi - (b + p)) hi)
+up_to_cut _ lo hi = (lo, hi)
+
+abbrev pub negated : ParamDomain → ParamDomain
+negated (ParamDomain.Periodic p b) = ParamDomain.Periodic p (neg (b + p))
+negated (ParamDomain.Bounded e) = ParamDomain.Bounded (reversed e)
+negated (ParamDomain.AtLeast from) = ParamDomain.AtMost (neg from)
+negated (ParamDomain.AtMost to) = ParamDomain.AtLeast (neg to)
+negated ParamDomain.Unbounded = ParamDomain.Unbounded
+
+abbrev pub held_in : ParamDomain → Float → Float
+held_in (ParamDomain.Bounded e) x = clamped x e.min e.max
+held_in _ x = x

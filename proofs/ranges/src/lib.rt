@@ -12,6 +12,10 @@
 use core::num::MaybeNan;
 
 use errors::{Invalid, NumError, NumFailure, Result};
+use fmath_dd::two_sum;
+use fmath_split::two_prod;
+use interval::Ivl;
+use vectors::Point2;
 
 ghost {
     from RattleIeee.Float use Float
@@ -25,8 +29,12 @@ const MAX: Real = MaybeNan::new(f64::MAX);
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
+const FOUR: Real = 4.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 
 pub const EFF_ZERO: Real = 1.0e-12;
+/// `EPS_REL` of `consts.rs`.
+const EPS_REL: Real = EFF_ZERO;
 pub const EFF_ZERO_SQ: Real = 1.0e-24;
 pub const EFF_ZERO_SQRT: Real = 1.0e-6;
 pub const EFF_ZERO_DEG: Real = 1.0e-4;
@@ -65,6 +73,35 @@ impl FloatTests for Real {
         } else {
             self
         }
+    }
+}
+
+/// `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait Steps: Copy {
+    ghost Up: { Self → Self → Type 0 };
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
+}
+
+impl Steps for Real {
+    ghost Up = { specs.StepUp };
+    ghost Down = { specs.StepDown };
+
+    #[inline]
+    #[total]
+    fn next_up(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[inline]
+    #[total]
+    fn next_down(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
     }
 }
 
@@ -992,6 +1029,23 @@ impl ParamDomain {
         }
     }
 
+    // Each end negated, and the sides changed over.
+    #[total]
+    pub fn negated(self) -> Self
+        ensures { result ≡ specs.negated self }
+    {
+        match self {
+            Self::Periodic { period, base } => Self::Periodic {
+                period,
+                base: -(base + period),
+            },
+            Self::Bounded(e) => Self::Bounded(e.negated()),
+            Self::AtLeast { from } => Self::AtMost { to: -from },
+            Self::AtMost { to } => Self::AtLeast { from: -to },
+            Self::Unbounded => Self::Unbounded,
+        }
+    }
+
     #[total]
     pub fn period(&self) -> Option<Real>
         ensures { result ≡ specs.period self.now }
@@ -1000,6 +1054,113 @@ impl ParamDomain {
             Self::Periodic { period, .. } => Some(period),
             _ => None,
         }
+    }
+
+    // The whole periods from `t` to the base period, for a periodic direction and a finite `t` only.
+    #[total]
+    pub fn turns(&self, t: Real) -> Option<Real>
+        ensures { specs.TurnsOf self.now t result }
+    {
+        let Self::Periodic { period, base } = *self else {
+            return None;
+        };
+        if !t.is_finite() {
+            return None;
+        }
+        let k = ((t - base) / period).floor();
+        let at = shift(t, k, period, Real::next_down);
+        Some(if at < base {
+            k - 1.0
+        } else if at >= base + period {
+            k + 1.0
+        } else {
+            k
+        })
+    }
+
+    // The low end moved and rounded down, the high end moved and rounded up. The whole line for an end that is not finite.
+    #[total]
+    pub fn turned_back(&self, x: Ivl, turns: Real) -> Ivl
+        ensures { specs.TurnedBack self.now x turns result }
+    {
+        let Self::Periodic { period, .. } = *self else {
+            return x;
+        };
+        if turns == 0.0 {
+            return x;
+        }
+        let lo = shift(x.lo, turns, period, Real::next_down);
+        let hi = shift(x.hi, turns, period, Real::next_up);
+        if lo.is_finite() && hi.is_finite() {
+            Ivl::new(lo, hi)
+        } else {
+            Ivl::whole()
+        }
+    }
+
+    // `t` moved by `turns` periods, with the errors of the product and of the difference added.
+    #[total]
+    pub fn turned_to(&self, t: Real, turns: Real) -> Real
+        ensures { specs.TurnedTo self.now t turns result }
+    {
+        match *self {
+            Self::Periodic { period, .. } if turns != 0.0 => shift(t, turns, period, |x: Real| -> Real ensures { specs.Stay x result } { x }),
+            _ => t,
+        }
+    }
+
+    // The range moved into the period, in one part or in two.
+    // It cannot panic for a valid direction: the period then has its ends in order.
+    pub fn wrapped(&self, lo: Real, hi: Real) -> Option<Vec<(Real, Real)>>
+        ensures { specs.Wrapped self.now lo hi result }
+        total_if { ⊤ }
+        panics_only_if { specs.ValidDomain self.now → ⊥ }
+    {
+        let Self::Periodic { period, base } = *self else {
+            return None;
+        };
+        let end = base + period;
+        if !(lo.is_finite() && hi.is_finite()) || (base <= lo && hi <= end) {
+            return None;
+        }
+        if hi - lo >= period {
+            return Some(vec![(base, end)]);
+        }
+        let k = self.turns(lo)?;
+        let (a, b) = (
+            shift(lo, k, period, Real::next_down),
+            shift(hi, k, period, Real::next_up),
+        );
+        let a = a.clamp(base, end);
+        Some(if b <= end {
+            vec![(a, b.max(a))]
+        } else {
+            vec![
+                (a, end),
+                (base, shift(b, 1.0, period, Real::next_up).clamp(base, end)),
+            ]
+        })
+    }
+
+    // An end that is past the cut by the rounding or less is the cut. All else stays.
+    #[total]
+    pub fn up_to_cut(&self, lo: Real, hi: Real) -> (Real, Real)
+        ensures { result ≡ specs.up_to_cut self.now lo hi }
+    {
+        let Self::Periodic { period, base } = *self else {
+            return (lo, hi);
+        };
+        let end = base + period;
+        let at = |cut: Real, past: Real, x: Real| -> Real
+            ensures { result ≡ specs.at_cut period.now cut past x }
+        {
+            if ZERO < past && past <= cut_rounding(period, cut) {
+                cut
+            } else {
+                x
+            }
+        };
+        (at(base, base - lo, lo), at(end, hi - end, hi))
     }
 
     #[total]
@@ -1021,6 +1182,68 @@ impl ParamDomain {
             Self::Unbounded | Self::AtLeast { .. } | Self::AtMost { .. } => (-h, h),
         };
         Extent1d::from_ordered(min, max)
+    }
+}
+
+/// A share of the period, and four roundings of the parameter.
+#[total]
+pub fn cut_rounding(period: Real, at: Real) -> Real
+    ensures { result ≡ specs.cut_rounding period at }
+{
+    EPS_REL * period + FOUR * EPSILON * at.abs()
+}
+
+/// `x - k * period`: the rounded difference if it and the product are exact, and else two steps `out` from the
+/// difference with the two errors added.
+#[partial]
+#[never_panics]
+fn shift<F: Fn(Real) -> Real + Drop + Unconditional>(x: Real, k: Real, period: Real, out: F) -> Real
+    ensures { specs.Shifted (F-Fn.post out) x k period result }
+    total_if {
+        ((g : _) (x : _) → F-Fn.call-total_if this-call g x)
+        × ((g : _) → F-Drop.drop-total_if this-call g)
+    }
+{
+    let (kp, e1) = two_prod(k, period);
+    let (s, e2) = two_sum(x, -kp);
+    if e1 == 0.0 && e2 == 0.0 {
+        s
+    } else {
+        out(out(s + (e2 - e1)))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct UvDomain {
+    pub u: ParamDomain,
+    pub v: ParamDomain,
+}
+
+impl UvDomain {
+    #[total]
+    pub const fn new(u: ParamDomain, v: ParamDomain) -> Self
+        ensures { (result.u ≡ u) × (result.v ≡ v) }
+    {
+        Self { u, v }
+    }
+
+    // Each coordinate held in the two ends of a bounded direction. It cannot panic for two valid directions.
+    pub fn held(&self, uv: Point2) -> Point2
+        ensures { (result.x ≡ specs.held_in self.now.u uv.x) × (result.y ≡ specs.held_in self.now.v uv.y) }
+        total_if { ⊤ }
+        panics_only_if { specs.ValidDomain self.now.u × specs.ValidDomain self.now.v → ⊥ }
+    {
+        let hold = |d: &ParamDomain, x: Real| -> Real
+            ensures { result ≡ specs.held_in d.now x }
+            total_if { ⊤ }
+            panics_only_if { specs.ValidDomain d.now → ⊥ }
+        {
+            match d {
+                ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+                _ => x,
+            }
+        };
+        Point2::new(hold(&self.u, uv.x), hold(&self.v, uv.y))
     }
 }
 
