@@ -45,7 +45,8 @@ UNIT = Unit(
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
     not_proved=(
-        "`arc_toward`: that the choice between the two ways agrees with the exact middles. The contract gives it for the computed middles",
+        "`arc_toward`: a limit for the distance between the middle of an arc and the middle of the arc to the exact direction of `b`. The"
+        " clause `choice` compares the exact middles of the two arcs with the axes, the radius and the sweep that the function computes",
     ),
     complete=("cylinder_circle",),
 )

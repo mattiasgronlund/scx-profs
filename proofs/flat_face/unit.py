@@ -38,14 +38,25 @@ UNIT = Unit(
         ("lib", "FlatOutline::moved"): ("rim = |r: &Rim| -> Rim",),
     },
     different={
-        ("lib", "FlatOutline::shadow"): ("flat_face", "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two"),
+        ("lib", "FlatOutline::shadow"): (
+            "flat_face",
+            "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two. Also,"
+            " Rust has one loop over `points.chain(rims)`. Rattle has the same loop over `points` and then over `rims`, because the library does"
+            " not promise that a `chain` with a `flat_map` ends",
+        ),
         ("lib", "FlatOutline::flush_target"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "flush_gap"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "FlatOutline::centre"): ("flat_face", "it is the same, and it calls `FlatOutline::flush_target`"),
     },
+    helpers={
+        ("lib", "const COS_ROUNDING"): "`flush_gap` uses it. It has the value `MaybeNan::new(6.0 * f64::EPSILON)`",
+    },
     complete=("flat_face",),
     not_proved=(
         "The distance from the exact geometry for coordinates above 2^988: for 1e308 and -1e308 the difference is infinite. Also the"
-        " distance of the gap, the height test and the motion for normals that are not unit vectors.",
+        " distance of the gap, the height test and the motion for a `UnitVec3` whose exact square is more than 2^-48 from 1."
+        " `UnitVec3::checked` takes no such vector (`checked` in `proofs/Facing.antt`).",
+        "The test of `flush_gap` for a `facing` that is not 0: the formula is proved, and not the exact angle. For a `facing` of 0 the exact"
+        " angle is proved for each length from 1e-12 to about 1e154.",
     ),
 )

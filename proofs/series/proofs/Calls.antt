@@ -1,0 +1,217 @@
+-- `InvSqrtSeries`: what a sequence of calls of `update` gives, from the new value on.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.interval.specs.Contracts use Roots
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.types use Ivl
+from Rattle.series.crate.proofs.Enclosures use binomials_hold, doubles, ones_hold, real_numbers, zeros
+from Rattle.series.crate.proofs.IntervalLaws use Added, Divided, Multiplied, added, divided, multiplied, rooted as root_holds
+from Rattle.series.crate.proofs.Inverse use Computed
+from Rattle.series.crate.proofs.InverseReals use binomials, inverse_root_on_reals, real_laws
+from Rattle.series.crate.proofs.Convolution use times_swap
+from Rattle.series.crate.proofs.Kept use Holding, Ready, Set, With, Within, skips_known, update_holds
+from Rattle.series.crate.proofs.Meaning use Agrees, Reads
+from Rattle.series.crate.proofs.MeaningRoot use rooted_reads, unit_reads
+from Rattle.series.crate.proofs.Substitution use Down
+from Rattle.series.specs use AreFull, Full, Gives, IsConstant, Rooted, Table, Updated, at, bit, computes, mask_of, point, root as root_of
+from Rattle.series.specs.Formulas use Numbers, Series, binomial, cauchy, rooted, unit
+from Rattle.series.types use Trunc
+from RattleFloats.Ieee use Float
+from native.Bits use test_bit
+from native.List use get_elem?, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌*◌, ◌≤◌ as ◌≤ᴿ◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- No coefficient
+abbrev pub Nothing : Set
+Nothing _ _ = ⊥
+
+-- A call skips only coefficients that the call before it computed: the mask of that call.
+pub masked_ready : (before tr : Trunc) (D : Set) → tr.e ≤ 5 → ((i k : ℕ) → computes before i k ≡ true → D i k)
+    → mask_of before tr.skip → Ready tr D
+masked_ready before tr D few known is = skips_known tr D (λ i k _ q e. known i k (sym (is i k (omega only (q, few))) ∙ e))
+
+-- A call with no mask computes also all lower coefficients.
+pub plain_ready : (tr : Trunc) (D : Set) → tr.skip ≡ 0 → Ready tr D
+unfolding test_bit
+plain_ready tr D none_ = skips_known tr D (λ i k _ _ e. absurd (zero_bits (bit i k) (sym (ap (λ m. test_bit m (bit i k)) none_) ∙ e)))
+  where
+    zero_bits : (j : ℕ) → test_bit 0 j ≡ true → ⊥
+    zero_bits j e = grind
+
+mod _ {T : Type 0} (add mul div : Gives T) (lifted : Float → T) (root : T → T → Type 0) {S : Type 0} (table : S → Table T) where
+  abbrev Nought : T
+  Nought = lifted (lit 0)
+  abbrev One : T
+  One = lifted (lit 0x3ff0000000000000)
+
+  -- The tables z, the powers, the sum and the result
+  abbrev pub State : Type 0
+  State = Table T × List S × Table T × Table T
+
+  abbrev pub IsNew : State → Type 0
+  IsNew (z, pow, sum, out) =
+      (length pow ≡ 1) × ((j : ℕ) (s : S) → get_elem? pow j ≡ some s → (j ≡ 0) × IsConstant Nought One (table s))
+
+  -- The calls, one after the other, each with its series and its truncation
+  abbrev pub Calls : List (Trunc × Table T) → State → State → Type 0
+  Calls [] first last = last ≡ first
+  Calls ((tr, x) ∷ more) (z, pow, sum, out) last =
+      AreFull pow table z sum out
+      × (next : State) × Updated add mul div lifted root tr table x z pow sum out next.0 next.1 next.2 next.3
+      × Calls more next last
+
+  -- The coefficients that the calls compute, and those of D
+  abbrev pub Reached : List (Trunc × Table T) → Set → Set
+  Reached [] D = D
+  Reached ((tr, _) ∷ more) D = Reached more (With tr D)
+
+  mod _ {ℓ} {A : Type ℓ} (R : T → A → Type 0) (N : Numbers A) (c : ℕ → A) (all : Trunc) (x' : Series A) (w v : A) where
+    -- What the calls need. Each call has the same series at the coefficients that it computes.
+    abbrev pub Rising : List (Trunc × Table T) → Set → Type 0
+    Rising [] D = Unit
+    Rising ((tr, x) ∷ more) D =
+        Within tr all × (tr.s + tr.e ≤ all.s + all.e) × Ready tr D
+        × ((i k : ℕ) → computes tr i k ≡ true → R (at Nought x i k) (x' i k))
+        × ((r : T) → div One (at Nought x 0 0) r → R r w)
+        × ((s r : T) → root (at Nought x 0 0) s → div One s r → R r v)
+        × Rising more (With tr D)
+
+    pub reached_within : (calls : List (Trunc × Table T)) (D : Set) → Rising calls D → ((i k : ℕ) → D i k → computes all i k ≡ true)
+        → (i k : ℕ) → Reached calls D i k → computes all i k ≡ true
+    reached_within [] D _ known = known
+    reached_within ((tr, x) ∷ more) D (inside, _, _, _, _, _, rest) known =
+        reached_within more (With tr D) rest (λ i k d. elim d [ | inl d ↦ known i k d | inr d ↦ inside i k d ])
+
+    mod _ (zeros : R Nought N.nought) (ones : R One N.one) (adds : Agrees R add N.plus) (muls : Agrees R mul N.times)
+        (numbers : (m : ℕ) → m ≤ all.s + all.e → R (lifted (binomial m)) (c m)) where
+      abbrev Holds_ : Set → State → Type ℓ
+      Holds_ D (z, pow, _, out) = Holding add mul div lifted root table R N c zeros ones adds muls all numbers x' w v D z pow out
+
+      new_holds : (s : State) → IsNew s → Holds_ Nothing s
+      new_holds (z, pow, sum, out) (one_, is) = record {
+          on_z = λ i k no_. absurd no_;
+          powers = record {
+            full = λ m s e. (is m s e).1.0;
+            first = λ s e. unit_reads R N Nought One (table s) zeros ones (is 0 s e).1;
+            known = λ m s e i k no_. absurd no_;
+            low = λ m s e i k low. absurd (omega only (low, (is m s e).0));
+            gone = λ m e i k no_. absurd no_;
+          };
+          on_out = λ i k no_. absurd no_;
+        }
+
+      calls_hold : (calls : List (Trunc × Table T)) (D : Set) (first last : State) → Rising calls D → Calls calls first last
+          → Holds_ D first → Holds_ (Reached calls D) last
+      calls_hold [] D first last _ same it = subst (Holds_ D) (sym same) it
+      calls_hold ((tr, x) ∷ more) D (z, pow, sum, out) last (inside, small, ready, is_x, is_w, is_v, rest) (full, next, one, after) it =
+          calls_hold more (With tr D) next last rest after
+            (update_holds add mul div lifted root table R N c zeros ones adds muls all numbers x' w v tr inside D ready small
+              x z pow sum out _ _ _ _ full it is_x is_w is_v one)
+
+      -- After the calls, each coefficient that one of them computed stands for that of the formula of `inv_sqrt`.
+      pub calls_read : (calls : List (Trunc × Table T)) (first last : State) → IsNew first → Rising calls Nothing → Calls calls first last
+          → (i k : ℕ) → Reached calls Nothing i k → R (at Nought last.3 i k) (rooted N all c x' w v i k)
+      calls_read calls first last new_ rising is =
+          (calls_hold calls Nothing first last rising is (new_holds first new_)).on_out
+
+  -- When the operations give one value each, the coefficients are those of `inv_sqrt`, bit for bit.
+  -- `x` is the series of the one call of `inv_sqrt`, and `all` its truncation.
+  pub same_as_inv_sqrt : (N : Numbers T) (quotient : T → T → T) (rootv : T → T) → N.nought ≡ Nought → N.one ≡ One
+      → ((x y r : T) → add x y r → r ≡ N.plus x y) → ((x y r : T) → mul x y r → r ≡ N.times x y)
+      → ((x y r : T) → div x y r → r ≡ quotient x y) → ((x r : T) → root x r → r ≡ rootv x)
+      → (all : Trunc) (x whole : Table T) → Rooted add mul div lifted root all x whole
+      → (calls : List (Trunc × Table T)) (first last : State) → IsNew first
+      → Rising (λ a b. a ≡ b) N (λ m. lifted (binomial m)) all (at Nought x)
+          (quotient One (at Nought x 0 0)) (quotient One (rootv (at Nought x 0 0))) calls Nothing
+      → Calls calls first last
+      → (i k : ℕ) → Reached calls Nothing i k → at Nought last.3 i k ≡ at Nought whole i k
+  same_as_inv_sqrt N quotient rootv n o plus_ times_ quotient_ root_ all x whole is_whole calls first last new_ rising is i k d =
+      calls_read (λ a b. a ≡ b) N (λ m. lifted (binomial m)) all (at Nought x) w v (sym n) (sym o) adds muls (λ _ _. refl)
+        calls first last new_ rising is i k d
+      ∙ sym (rooted_reads add mul div lifted root all (λ a b. a ≡ b) N (λ m. lifted (binomial m)) (sym n) (sym o) adds muls
+          x whole (at Nought x) w v (λ _ _. refl) (quotient_ _ _)
+          (λ s r e f. quotient_ _ _ r f ∙ ap (quotient One) (root_ _ s e)) (λ _ _. refl) is_whole i k)
+    where
+      w : T
+      w = quotient One (at Nought x 0 0)
+      v : T
+      v = quotient One (rootv (at Nought x 0 0))
+      adds : Agrees (λ a b. a ≡ b) add N.plus
+      adds x y r is a b p q = plus_ x y r is ∙ ap (λ x. N.plus x y) p ∙ ap (N.plus a) q
+      muls : Agrees (λ a b. a ≡ b) mul N.times
+      muls x y r is a b p q = times_ x y r is ∙ ap (λ x. N.times x y) p ∙ ap (N.times a) q
+
+-- ---- Doubles
+
+abbrev is_plus : Gives Float
+is_plus x y r = r ≡ x +ᶠ y
+abbrev is_times : Gives Float
+is_times x y r = r ≡ x *ᶠ y
+abbrev is_quotient : Gives Float
+is_quotient x y r = r ≡ x /ᶠ y
+abbrev is_root : Float → Float → Type 0
+is_root x r = r ≡ root_of x
+
+pub calls_on_doubles : {S : Type 0} (table : S → Table Float) (all : Trunc) (x whole : Table Float)
+    → Rooted is_plus is_times is_quotient (λ d. d) is_root all x whole
+    → (calls : List (Trunc × Table Float)) (first last : State is_plus is_times is_quotient (λ d. d) is_root table)
+    → IsNew is_plus is_times is_quotient (λ d. d) is_root table first
+    → Rising is_plus is_times is_quotient (λ d. d) is_root table (λ a b. a ≡ b) doubles binomial all (at (lit 0) x)
+        (lit 0x3ff0000000000000 /ᶠ at (lit 0) x 0 0) (lit 0x3ff0000000000000 /ᶠ root_of (at (lit 0) x 0 0)) calls Nothing
+    → Calls is_plus is_times is_quotient (λ d. d) is_root table calls first last
+    → (i k : ℕ) → Reached is_plus is_times is_quotient (λ d. d) is_root table calls Nothing i k
+    → at (lit 0) last.3 i k ≡ at (lit 0) whole i k
+calls_on_doubles table =
+    same_as_inv_sqrt is_plus is_times is_quotient (λ d. d) is_root table doubles ◌/ᶠ◌ root_of refl refl
+      (λ _ _ _ e. e) (λ _ _ _ e. e) (λ _ _ _ e. e) (λ _ _ e. e)
+
+-- ---- Intervals
+
+-- What the calls need: each series holds the real series at the coefficients that its call computes.
+abbrev pub Held_calls : {S : Type 0} (table : S → Table Ivl) (all : Trunc) (x' : Series ℝ) → List (Trunc × Table Ivl) → Set → Type 0
+Held_calls table all x' [] D = Unit
+Held_calls table all x' ((tr, x) ∷ more) D =
+    Within tr all × (tr.s + tr.e ≤ all.s + all.e) × Ready tr D
+    × ((i k : ℕ) → computes tr i k ≡ true → Holds (at (point (lit 0)) x i k) (x' i k))
+    × Holds (at (point (lit 0)) x 0 0) (x' 0 0)
+    × Held_calls table all x' more (With tr D)
+
+-- The result holds a series y with y y x = 1 at each coefficient that a call computed.
+
+pub calls_enclose : {S : Type 0} (table : S → Table Ivl) (all : Trunc) → all.s + all.e ≤ 12 → Down (Computed all)
+    → (x' : Series ℝ) (w s v : ℝ) → w * x' 0 0 ≡ real_numbers.one → 𝟘 ≤ᴿ s → s * s ≡ x' 0 0 → v * s ≡ real_numbers.one
+    → (calls : List (Trunc × Table Ivl)) (first last : State Added Multiplied Divided point Roots table)
+    → IsNew Added Multiplied Divided point Roots table first
+    → Held_calls table all x' calls Nothing
+    → Calls Added Multiplied Divided point Roots table calls first last
+    → (y : Series ℝ)
+      × ((i k : ℕ) → Reached Added Multiplied Divided point Roots table calls Nothing i k
+        → Holds (at (point (lit 0)) last.3 i k) (y i k)
+          × (cauchy real_numbers (cauchy real_numbers y y) x' i k ≡ unit real_numbers i k))
+calls_enclose table all small down x' w s v is_w above is_s is_v calls first last new_ held is =
+    ( rooted real_numbers all binomials x' w v
+    , λ i k d.
+      ( calls_read Added Multiplied Divided point Roots table Holds real_numbers binomials all x' w v zeros ones_hold added multiplied
+          (λ m low. binomials_hold m (omega only (low, small))) calls first last new_ rising is i k d
+      , inverse_root_on_reals all small down x' w v (real_laws.times_comm _ _ ∙ is_w)
+          (ap (λ a. v * v * a) (sym is_s) ∙ times_swap real_laws v v s s ∙ ap (λ a. a * a) is_v ∙ real_laws.one_times _) i k
+          (reached_within Added Multiplied Divided point Roots table Holds real_numbers binomials all x' w v calls Nothing rising
+            (λ _ _ no_. absurd no_) i k d) ) )
+  where
+    rises : (calls : List (Trunc × Table Ivl)) (D : Set) → Held_calls table all x' calls D
+        → Rising Added Multiplied Divided point Roots table Holds real_numbers binomials all x' w v calls D
+    rises [] D _ = tt
+    rises ((tr, x) ∷ more) D (inside, few, ready, is_x, is_x0, rest) =
+        ( inside, few, ready, is_x
+        , (λ r is. divided _ _ r is _ _ w ones_hold is_x0 is_w)
+        , (λ t r is_t is. divided _ _ r is _ _ v ones_hold (root_holds _ t is_t _ s is_x0 above is_s) is_v)
+        , rises more (With tr D) rest )
+    rising : Rising Added Multiplied Divided point Roots table Holds real_numbers binomials all x' w v calls Nothing
+    rising = rises calls Nothing held
