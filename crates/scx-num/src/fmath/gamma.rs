@@ -9,7 +9,7 @@
 //! (some hundred times slower).
 
 use super::accurate;
-use super::dd::{self, at, round_ball_or, round_or, round_scaled_or};
+use super::dd::{self, at, round_ball_or, round_if, round_scaled_if};
 use super::log::{LN_1P_ERR, ln_1p_dd, ln_dd, ln_radius};
 use super::tables::{HALF_LN_2PI_LESS_HALF, LN_GAMMA_2, LN_GAMMA_2_TAIL};
 use crate::eft::two_sum;
@@ -21,7 +21,7 @@ const HUGE: f64 = 3.511119404027961e305; // 2^1015
 const STIRLING: f64 = 16.0;
 
 /// From here [`stirling`] works on `x 2^-DOWN`, as its product may overflow.
-const LARGE: f64 = 8.452712498170644e270; // 2^900
+const LARGE: f64 = f64::from_bits(0x7830_0000_0000_0000); // 2^900
 const DOWN: i32 = 200;
 
 /// Below this, `ln(1 + x)` is within `2^-109` of `x`.
@@ -37,7 +37,7 @@ const PARTS_ERR: f64 = 2.524354896707238e-29; // 2^-95
 /// There the parts are, in units of `2^-76` of the value: `ln x`, within `2^-72.76`, gives 5.3,
 /// the first term left out gives 1.7, and the terms in doubles give 5.5 at most. Together they
 /// are below 14 units, which is 7/8 of the radius. The rounding test is safe up to that part.
-const STIRLING_ERR: f64 = 2.117582368135751e-22; // 2^-72
+const STIRLING_ERR: f64 = f64::from_bits(0x3b70_0000_0000_0000); // 2^-72
 
 /// `1/12` as a double-double.
 const TWELFTH: (f64, f64) = (
@@ -179,15 +179,29 @@ fn neg(v: (f64, f64)) -> (f64, f64) {
 
 /// `ln Gamma(x)` for `16 <= x < 2^1015`, rounded.
 fn stirling(x: f64) -> f64 {
-    let accurate = || accurate::ln_gamma(x);
+    match stirling_phase(x) {
+        Some(v) => v,
+        None => accurate::ln_gamma(x),
+    }
+}
+
+/// [`stirling`], with `None` where the rounding test needs the accurate phase.
+#[inline]
+fn stirling_phase(x: f64) -> Option<f64> {
     if x >= LARGE {
-        // The other terms are below 2^-890 of this one.
-        let u = dd::add(ln_dd(x), (-1.0, 0.0));
-        let (h, l) = dd::mul(u, (x * dd::pow2(-DOWN), 0.0));
-        return round_scaled_or(h, l, STIRLING_ERR, DOWN, accurate);
+        let (h, l) = stirling_large(x);
+        return round_scaled_if(h, l, STIRLING_ERR, DOWN);
     }
     let (h, l) = stirling_sum(x);
-    round_or(h, l, STIRLING_ERR, accurate)
+    round_if(h, l, STIRLING_ERR)
+}
+
+/// `x (ln x - 1) 2^-DOWN` for `x >= 2^900`. The other terms of `ln Gamma(x)` are below `2^-890`
+/// of this one.
+#[inline]
+fn stirling_large(x: f64) -> (f64, f64) {
+    let u = dd::add(ln_dd(x), (MINUS_ONE, ZERO));
+    dd::mul(u, (x * dd::pow2(-DOWN), ZERO))
 }
 
 /// `ln Gamma(x)` for `16 <= x < 2^900`, within 7/8 of [`STIRLING_ERR`]:
