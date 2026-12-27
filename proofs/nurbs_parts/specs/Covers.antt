@@ -1,0 +1,165 @@
+-- The pieces lose no parameter: each number of the range is in a span whose piece holds it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.knots.specs.Floats use
+    le_lt_trans, le_not_lt, lt_not_le, lt_trans, never_self, no_less, not_le, not_lt, same_le, trans, weaker
+from Rattle.knots.specs.Knots use After, Before, IsFinite, IsKnots, IsSpan, IsSpanOf, knot
+from Rattle.knots.types use Above, Approach, Below
+from Rattle.nurbs_parts.specs.Pieces use InOrder, IsPiece, Tells, Upto, high_limit, low_limit
+from Rattle.ranges.types use Extent1d
+from RattleFloats.Ieee use Float, inf, le, lt
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+is_or_not : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+is_or_not true = inl refl
+is_or_not false = inr refl
+
+clash : {A : Type 0} {b : Bool} → b ≡ true → b ≡ false → A
+clash yes_it no_it = absurd (grind only (yes_it, no_it))
+
+mod _ (degree : ℕ) (knots : List Float) (domain : Extent1d) (sound : IsKnots degree knots domain) where
+  abbrev U : ℕ → Float
+  U = knot knots
+
+  -- A knot of the domain is not below the low end, and not above the high end.
+  from_low : (i : ℕ) → degree ≤ i → i < length knots → le domain.min (U i) ≡ true
+  from_low i above inside = subst (λ x. le x (U i) ≡ true) (sym sound.5) (sound.4 degree i above inside)
+
+  to_high : (i : ℕ) → i + degree + 1 ≤ length knots → le (U i) domain.max ≡ true
+  to_high i below =
+      let size = sound.2 in
+      subst (λ x. le (U i) x ≡ true) (sym sound.6) (sound.4 i (length knots - 1 - degree) omega omega)
+
+  low_side : (side : Approach) (i : ℕ) (u : Float) → After side domain.min (U i) u → (le (U i) domain.min ≡ true) ⊎ (le (U i) u ≡ true)
+  low_side Below i u (inl it) = inl it
+  low_side Below i u (inr it) = inr (weaker (U i) u it)
+  low_side Above i u it = it
+
+  high_side : (side : Approach) (i : ℕ) (u : Float) → Before side domain.max (U i) u → (le domain.max (U i) ≡ true) ⊎ (le u (U i) ≡ true)
+  high_side Below i u it = it
+  high_side Above i u (inl it) = inl it
+  high_side Above i u (inr it) = inr (weaker u (U i) it)
+
+  mod _ (side : Approach) (lo hi : Float) (order : lt lo hi ≡ true) (first last : ℕ)
+      (at_lo : IsSpanOf degree knots domain lo side first) (at_hi : IsSpanOf degree knots domain hi side last) where
+    crossed : suc last ≤ first → (le (U first) domain.min ≡ true) ⊎ (le (U first) lo ≡ true)
+        → (le domain.max (U (suc last)) ≡ true) ⊎ (le hi (U (suc last)) ≡ true) → ⊥
+    crossed back (inl start) _ =
+        let one = trans (U (suc last)) (U first) domain.min (sound.4 (suc last) first back (omega only at_lo.0.1)) start in
+        clash (from_low last at_hi.0.0 (omega only at_hi.0.1))
+          (lt_not_le (U last) domain.min (lt_trans (U last) (U (suc last)) domain.min at_hi.0.2 one))
+    crossed back (inr _) (inl end) =
+        let one = trans domain.max (U (suc last)) (U first) end (sound.4 (suc last) first back (omega only at_lo.0.1)) in
+        clash (trans (U (suc first)) domain.max (U first) (to_high (suc first) (omega only at_lo.0.1)) one)
+          (lt_not_le (U first) (U (suc first)) at_lo.0.2)
+    crossed back (inr start) (inr end) =
+        clash (trans hi (U (suc last)) lo end
+            (trans (U (suc last)) (U first) lo (sound.4 (suc last) first back (omega only at_lo.0.1)) start))
+          (lt_not_le lo hi order)
+
+    -- The span of the low end is not after the span of the high end.
+    pub spans_ordered : first ≤ last
+    spans_ordered = elim (order_of last first) [
+        | inl back ↦ absurd (crossed back (low_side side first lo at_lo.1) (high_side side (suc last) hi at_hi.2))
+        | inr fine ↦ fine
+      ]
+      where
+        order_of : (a b : ℕ) → (suc a ≤ b) ⊎ (b ≤ a)
+        order_of a zero = inr omega
+        order_of zero (suc b) = inl omega
+        order_of (suc a) (suc b) = elim (order_of a b) [ | inl p ↦ inl (omega only p) | inr p ↦ inr (omega only p) ]
+
+    -- ---- The search for the span of a number
+
+    -- `Lo k` says that the number is not below `k`, and `Hi k` that it is not above `k`. A number and a knot are in
+    -- order: for a double and a rational this is a decision, and for a real it is not false.
+    mod _ (M : Type 0 → Type 0) (pure : (A : Type 0) → A → M A) (bind : (A B : Type 0) → M A → (A → M B) → M B)
+        (Lo Hi : Float → Type 0) (free_lo : Lo (inf true)) (free_hi : Hi (inf false))
+        (down : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → Lo b → Lo a)
+        (up : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → Hi a → Hi b)
+        (sides : (k : Float) → IsFinite k → M (Hi k ⊎ Lo k)) where
+      -- A span from `first` to `last` that is not empty, and whose limits hold the number
+      abbrev pub Found : Type 0
+      Found =
+          (i : ℕ) × (first ≤ i) × (i ≤ last) × (lt (U i) (U (suc i)) ≡ true)
+          × Lo (low_limit domain (U i)) × Hi (high_limit domain (U (suc i)))
+
+      low_any : (a : Float) → Lo a → Lo (low_limit domain a)
+      low_any a held = elim (is_or_not (le a domain.min)) [
+          | inl yes_it ↦ subst (λ t. Lo (cond t (inf true) a)) (sym yes_it) free_lo
+          | inr no_it ↦ subst (λ t. Lo (cond t (inf true) a)) (sym no_it) held
+        ]
+
+      high_any : (b : Float) → Hi b → Hi (high_limit domain b)
+      high_any b held = elim (is_or_not (le domain.max b)) [
+          | inl yes_it ↦ subst (λ t. Hi (cond t (inf false) b)) (sym yes_it) free_hi
+          | inr no_it ↦ subst (λ t. Hi (cond t (inf false) b)) (sym no_it) held
+        ]
+
+      high_free : (b : Float) → le domain.max b ≡ true → Hi (high_limit domain b)
+      high_free b past = subst (λ t. Hi (cond t (inf false) b)) (sym past) free_hi
+
+      low_free : (a : Float) → le a domain.min ≡ true → Lo (low_limit domain a)
+      low_free a before = subst (λ t. Lo (cond t (inf true) a)) (sym before) free_lo
+
+      -- The limit at a knot that is not above another one is not weaker.
+      high_drop : (b c : Float) → IsFinite b → IsFinite c → le b c ≡ true → Hi (high_limit domain b) → Hi (high_limit domain c)
+      high_drop b c p q order held = elim (is_or_not (le domain.max b)) [
+          | inl yes_it ↦ high_free c (trans domain.max b c yes_it order)
+          | inr no_it ↦ high_any c (up b c p q order (subst (λ t. Hi (cond t (inf false) b)) no_it held))
+        ]
+
+      fine : (i : ℕ) → i ≤ suc last → IsFinite (U i)
+      fine i within = sound.3 i (omega only (within, at_hi.0.1))
+
+      zero_first : first ≤ zero → zero ≡ first
+      zero_first above = omega only above
+
+      first_or_after : (j : ℕ) → first ≤ suc j → (first ≤ j) ⊎ (suc j ≡ first)
+      first_or_after j above = elim (order_of first j) [
+          | inl back ↦ inr (omega only (back, above))
+          | inr more ↦ inl more
+        ]
+        where
+          order_of : (a b : ℕ) → (suc b ≤ a) ⊎ (a ≤ b)
+          order_of zero b = inr omega
+          order_of (suc a) zero = inl omega
+          order_of (suc a) (suc b) = elim (order_of a b) [ | inl p ↦ inl (omega only p) | inr p ↦ inr (omega only p) ]
+
+      mod _ (start : Lo (low_limit domain (U first))) where
+        at_first : (j : ℕ) → j ≡ first → j ≤ last → Hi (high_limit domain (U (suc j))) → M Found
+        at_first j same within held =
+            pure Found (j, omega only same, within, subst (λ i. lt (U i) (U (suc i)) ≡ true) (sym same) at_lo.0.2,
+              subst (λ i. Lo (low_limit domain (U i))) (sym same) start, held)
+
+        search : (j : ℕ) → first ≤ j → j ≤ last → Hi (high_limit domain (U (suc j))) → M Found
+        search zero above within held = at_first zero (zero_first above) within held
+        search (suc j) above within held = elim (first_or_after j above) [
+            | inr same ↦ at_first (suc j) same within held
+            | inl more ↦ elim (is_or_not (lt (U (suc j)) (U (suc (suc j))))) [
+                | inl wide ↦ bind (Hi (U (suc j)) ⊎ Lo (U (suc j))) Found (sides (U (suc j)) (fine (suc j) (omega only within))) (λ side. elim side [
+                    | inl before ↦ search j more (omega only within) (high_any (U (suc j)) before)
+                    | inr after ↦ pure Found (suc j, above, within, wide, low_any (U (suc j)) after, held)
+                  ])
+                | inr empty ↦ search j more (omega only within)
+                    (high_drop (U (suc (suc j))) (U (suc j)) (fine (suc (suc j)) (omega only within)) (fine (suc j) (omega only within))
+                      (not_lt (U (suc j)) (U (suc (suc j))) (fine (suc j) (omega only within)) (fine (suc (suc j)) (omega only within)) empty) held)
+              ]
+          ]
+
+      -- A number of the range is in the limits of a span from `first` to `last`.
+      pub find : IsFinite lo → IsFinite hi → Lo lo → Hi hi → M Found
+      find p q above below =
+          let start : Lo (low_limit domain (U first)) = elim (low_side side first lo at_lo.1) [
+              | inl before ↦ low_free (U first) before
+              | inr less ↦ low_any (U first) (down (U first) lo (fine first (omega only spans_ordered)) p less above)
+            ] in
+          let end : Hi (high_limit domain (U (suc last))) = elim (high_side side (suc last) hi at_hi.2) [
+              | inl past ↦ high_free (U (suc last)) past
+              | inr less ↦ high_any (U (suc last)) (up hi (U (suc last)) q (fine (suc last) omega) less below)
+            ] in
+          search start last spans_ordered omega end
