@@ -1,0 +1,140 @@
+-- For a point outside a box, the least number of the flats exists, and it is the square of the distance to the nearest
+-- point of the box. The basis can be skew. The numbers are exact. The statement to read is `skew_box_nearest`.
+from Rattle.pseudo_box.specs.Flats use Exact, FlatGives, LeastOfFlats, PastEnd, Solves, Tried, along, hold
+from Rattle.pseudo_box.specs.Nearest use Inside, Three, norm
+from Rattle.pseudo_box.specs.Skew use UnitSkew, flats_are_nearest, from_point
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use None, Option, Some
+from reals.Rational.Rat use ℚ, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm, ≤_dec
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- ---- The least number with a property
+
+-- `Q` has a least number, or no number has the property `Q`.
+abbrev HasLeast : (ℚ → Type 0) → Type 0
+HasLeast Q = ((d : ℚ) × Q d × ((g : ℚ) → Q g → d ≤ g)) ⊎ ((g : ℚ) → ¬ Q g)
+
+least_of_two : {Q R : ℚ → Type 0} → HasLeast Q → HasLeast R → HasLeast (λ d. Q d ⊎ R d)
+least_of_two (inr n) (inr m) = inr (λ g h. elim h [ | inl q ↦ n g q | inr r ↦ m g r ])
+least_of_two (inl (d, q, low)) (inr m) = inl (d, inl q, λ g h. elim h [ | inl k ↦ low g k | inr r ↦ absurd (m g r) ])
+least_of_two (inr n) (inl (d, r, low)) = inl (d, inr r, λ g h. elim h [ | inl q ↦ absurd (n g q) | inr k ↦ low g k ])
+least_of_two (inl (d, q, low)) (inl (e, r, under)) = elim (≤_dec d e) [
+    | inl h ↦ inl (d, inl q, λ g k. elim k [ | inl x ↦ low g x | inr y ↦ lin (h & under g y) (reify atom) unfold follows in tt ])
+    | inr h ↦ inl (e, inr r, λ g k. elim k [ | inl x ↦ lin (h & low g x) (reify atom) unfold follows in tt | inr y ↦ under g y ])
+  ]
+
+-- The three states of one coordinate
+least_of_holds : {Q : Option Bool → ℚ → Type 0} → ((k : Option Bool) → HasLeast (Q k)) → HasLeast (λ d. (k : Option Bool) × Q k d)
+least_of_holds {Q} each = elim (least_of_two (each None) (least_of_two (each (Some false)) (each (Some true)))) [
+    | inl (d, one_, low) ↦ inl (d, named d one_, λ g (k, q). low g (placed g k q))
+    | inr n ↦ inr (λ g (k, q). n g (placed g k q))
+  ]
+  where
+    named : (d : ℚ) → Q None d ⊎ (Q (Some false) d ⊎ Q (Some true) d) → (k : Option Bool) × Q k d
+    named d (inl q) = (None, q)
+    named d (inr (inl q)) = (Some false, q)
+    named d (inr (inr q)) = (Some true, q)
+
+    placed : (d : ℚ) (k : Option Bool) → Q k d → Q None d ⊎ (Q (Some false) d ⊎ Q (Some true) d)
+    placed d None q = inl q
+    placed d (Some false) q = inr (inl q)
+    placed d (Some true) q = inr (inr q)
+
+-- ---- One flat
+
+decided_inside : (e : Extent1d) (x : ℚ) → Inside e x ⊎ ¬ (Inside e x)
+decided_inside e x = elim (≤_dec (val e.min) x) [
+    | inr n ↦ inr (λ h. n h.0)
+    | inl low ↦ elim (≤_dec x (val e.max)) [ | inl high ↦ inl (low, high) | inr n ↦ inr (λ h. n h.1) ]
+  ]
+
+at_most_same : (d g : ℚ) → d ≡ g → d ≤ g
+at_most_same d g is = lin is (reify atom) unfold follows in tt
+
+-- A flat gives one number, or none.
+flat_least : (r : Exact) (fs : List (Extent1d × Vec3 Float)) → HasLeast (Solves r fs)
+flat_least r [] = inl (_, refl, λ g is. at_most_same _ g (sym is))
+flat_least r ((e, v) ∷ []) = elim (decided_inside e (along r v)) [
+    | inl I ↦ inl (_, (I, refl), λ g (_, is). at_most_same _ g (sym is))
+    | inr n ↦ inr (λ _ (I, _). n I)
+  ]
+flat_least r ((e, u) ∷ (f, v) ∷ []) = elim (decided_inside e _) [
+    | inr n ↦ inr (λ _ (I, _, _). n I)
+    | inl I ↦ elim (decided_inside f _) [
+          | inr n ↦ inr (λ _ (_, J, _). n J)
+          | inl J ↦ inl (_, (I, J, refl), λ g (_, _, is). at_most_same _ g (sym is))
+        ]
+  ]
+flat_least r (_ ∷ _ ∷ _ ∷ _) = inr (λ _ h. h)
+
+decided_past : (e : Extent1d) (a : ℚ) (k : Option Bool) → PastEnd e a k ⊎ ¬ (PastEnd e a k)
+decided_past e a None = inr (λ h. h)
+decided_past e a (Some false) = elim (≤_dec (val e.min) a) [ | inl h ↦ inr (λ n. n h) | inr n ↦ inl n ]
+decided_past e a (Some true) = elim (≤_dec a (val e.max)) [ | inl h ↦ inr (λ n. n h) | inr n ↦ inl n ]
+
+decided_or : {P Q : Type 0} → P ⊎ ¬ P → Q ⊎ ¬ Q → (P ⊎ Q) ⊎ ¬ (P ⊎ Q)
+decided_or (inl p) _ = inl (inl p)
+decided_or (inr _) (inl q) = inl (inr q)
+decided_or (inr n) (inr m) = inr (λ h. elim h [ | inl p ↦ n p | inr q ↦ m q ])
+
+least_if : {P : Type 0} {Q : ℚ → Type 0} → P ⊎ ¬ P → HasLeast Q → HasLeast (λ d. P × Q d)
+least_if (inl p) (inl (d, q, low)) = inl (d, (p, q), λ g (_, k). low g k)
+least_if (inl _) (inr n) = inr (λ g (_, k). n g k)
+least_if (inr n) _ = inr (λ _ (p, _). n p)
+
+-- ---- The box
+
+-- `d` is the square of the distance to the nearest point of the box: one point of the box is at this distance, and no point
+-- of the box is nearer. The given point has the coordinates `a`, `b`, `c` for the basis `u`, `v`, `w`.
+abbrev pub SquareToNearest : (u v w : Vec3 Float) (e0 e1 e2 : Extent1d) (a b c d : ℚ) → Type 0
+SquareToNearest u v w e0 e1 e2 a b c d =
+    ((q : Exact) × Three e0 e1 e2 q.0 q.1 q.2 × (d ≡ norm u v w (a - q.0) (b - q.1) (c - q.2)))
+    × ((x y z : ℚ) → Three e0 e1 e2 x y z → d ≤ norm u v w (a - x) (b - y) (c - z))
+
+-- A point outside a box with a skew basis has a nearest point in the box, and the search over the 26 flats finds its
+-- distance: the least number `d` of the flats exists, and it is the square of the distance to the nearest point.
+pub skew_box_nearest : (u v w : Vec3 Float) (e0 e1 e2 : Extent1d) (a b c : ℚ) → UnitSkew u v w
+    → val e0.min ≤ val e0.max → val e1.min ≤ val e1.max → val e2.min ≤ val e2.max → ¬ (Three e0 e1 e2 a b c)
+    → (d : ℚ) × LeastOfFlats u v w e0 e1 e2 a b c d × SquareToNearest u v w e0 e1 e2 a b c d
+skew_box_nearest u v w e0 e1 e2 a b c basis O0 O1 O2 out = by all_flats
+  where
+    Flat : Option Bool → Option Bool → Option Bool → ℚ → Type 0
+    Flat = λ k0 k1 k2 d. Tried e0 e1 e2 a b c k0 k1 k2 × FlatGives u v w e0 e1 e2 a b c (hold e0 k0) (hold e1 k1) (hold e2 k2) d
+
+    all_flats : HasLeast (λ d. (k0 : Option Bool) × ((k1 : Option Bool) × ((k2 : Option Bool)
+        × (Tried e0 e1 e2 a b c k0 k1 k2 × FlatGives u v w e0 e1 e2 a b c (hold e0 k0) (hold e1 k1) (hold e2 k2) d))))
+    all_flats = least_of_holds λ k0. least_of_holds λ k1. least_of_holds λ k2.
+        least_if (decided_or (decided_past e0 a k0) (decided_or (decided_past e1 b k1) (decided_past e2 c k2))) (flat_least _ _)
+
+    by : HasLeast (λ d. (k0 : Option Bool) × ((k1 : Option Bool) × ((k2 : Option Bool)
+        × (Tried e0 e1 e2 a b c k0 k1 k2 × FlatGives u v w e0 e1 e2 a b c (hold e0 k0) (hold e1 k1) (hold e2 k2) d))))
+        → (d : ℚ) × LeastOfFlats u v w e0 e1 e2 a b c d × SquareToNearest u v w e0 e1 e2 a b c d
+    by (inl (d, (k0, (k1, (k2, (tried, gives)))), low)) =
+        let least_ : LeastOfFlats u v w e0 e1 e2 a b c d =
+              ((k0, k1, k2, tried, gives), λ m0 m1 m2 g t h. low g (m0, (m1, (m2, (t, h))))) in
+        (d, least_, flats_are_nearest u v w e0 e1 e2 a b c d basis O0 O1 O2 out least_)
+    by (inr none_) =
+        let same : (e : Extent1d) → val e.min ≤ val e.max → Inside e (val e.min) =
+              λ e order. (lin tt (reify atom) unfold follows in tt, order) in
+        let (k0, k1, k2, g, tried, gives, _) =
+              from_point u v w e0 e1 e2 a b c (norm u v w (a - val e0.min) (b - val e1.min) (c - val e2.min)) basis
+                (val e0.min) (val e1.min) (val e2.min) out (same e0 O0, same e1 O1, same e2 O2) (lin tt (reify atom) unfold follows in tt) in
+        absurd (none_ g (k0, (k1, (k2, (tried, gives)))))
+
+-- There is only one such number: the square of the distance to the nearest point is the least number of the flats.
+pub nearest_is_least : (u v w : Vec3 Float) (e0 e1 e2 : Extent1d) (a b c d : ℚ) → UnitSkew u v w
+    → val e0.min ≤ val e0.max → val e1.min ≤ val e1.max → val e2.min ≤ val e2.max → ¬ (Three e0 e1 e2 a b c)
+    → SquareToNearest u v w e0 e1 e2 a b c d → LeastOfFlats u v w e0 e1 e2 a b c d
+nearest_is_least u v w e0 e1 e2 a b c d basis O0 O1 O2 out ((q, Q, is), low) =
+    let (g, least_, ((k, K, at), under)) = skew_box_nearest u v w e0 e1 e2 a b c basis O0 O1 O2 out in
+    let p : g ≤ d = lin (under q.0 q.1 q.2 Q & is) (reify atom) unfold follows in tt in
+    let r : d ≤ g = lin (low k.0 k.1 k.2 K & at) (reify atom) unfold follows in tt in
+    subst (LeastOfFlats u v w e0 e1 e2 a b c) (≤_antisymm g d p r) least_
