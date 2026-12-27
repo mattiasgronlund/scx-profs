@@ -10,16 +10,6 @@ UNIT = Unit(
     functions={
         ("lib", n): "box_tree"
         for n in (
-            "BoxTree::at",
-            "BoxTree::items",
-            "BoxTree::unplaced",
-            "union_of",
-            "join_if_met",
-            "met",
-            "<Extent3d as Bounds>::are_disjoint",
-            "<Extent3d as Bounds>::hi",
-            "centre",
-            "<Extent3d as Bounds>::lo",
             "Overlaps::new",
             "Node::children",
             "BoxTree::len",
@@ -41,7 +31,46 @@ UNIT = Unit(
             ("lib", "<Extent2d as Bounds>::union"): "box_tree",
             ("lib", "<Extent2d as Bounds>::are_disjoint"): "box_tree",
             ("lib", "<Extent3d as Bounds>::union"): "box_tree",
-        },
+        }
+    | {
+        ("lib", n): "box_tree"
+        for n in (
+            "has_nan",
+            "has_negative_zero",
+            "Item::new",
+            "Build::zero_tie",
+            "Item::key",
+            "widest",
+            "Build::union_in_order",
+            "Build::split",
+            "union_of",
+            "BoxTree::at",
+            "BoxTree::items",
+            "BoxTree::unplaced",
+            "BoxTree::walk",
+            "BoxTree::descend",
+            "BoxTree::visit_pruned",
+            "BoxTree::pairs",
+            "BoxTree::joined",
+            "push_self_pair",
+            "BoxTree::refit",
+            "partition",
+            "Build::subtree",
+            "BoxTree::new",
+            "BoxTree::overlapping_in",
+            "BoxTree::visit",
+            "BoxTree::self_pairs_until",
+            "BoxTree::self_pairs",
+            "BoxTree::overlapping",
+            "<Extent3d as Bounds>::lo",
+            "<Extent3d as Bounds>::hi",
+            "<Extent3d as Bounds>::are_disjoint",
+            "centre",
+            "met",
+            "join_if_met",
+            "BoxTree::groups",
+        )
+    },
     imports={
         "box_tree": {
             "ControlFlow": "core::ops",
@@ -53,7 +82,7 @@ UNIT = Unit(
         }
     },
     fixed={
-        # `key as usize`.
+        # `key as usize` (rule 140).
         ("lib", "low_half"): "fn low_half(key: u128) -> usize { (key % (1 << 64)) as usize }",
         # Two theorems, as calls: a new tree needs no condition on the caller.
         ("lib", "overlapping_of_new"): "fn overlapping_of_new<B: Bounds>(boxes: &[B], q: &B, tol: Real)"
@@ -61,9 +90,9 @@ UNIT = Unit(
         ("lib", "visit_of_new"): "fn visit_of_new<B: Bounds, T>(boxes: &[B], q: &B, tol: Real,"
         " space: &mut Overlaps, visit: impl FnMut(usize, &B) -> ControlFlow<T>) -> ControlFlow<T>"
         " { BoxTree::new(boxes).visit(q, tol, space, visit) }",
-        # `items.try_for_each(f)`: the contract in `core` does not say in which state `f` ends.
-        ("lib", "try_for_each"): "fn try_for_each<I: Iterator, T, F: FnMut(I::Item) -> ControlFlow<T> >"
-        "(items: mut I, f: &mut F) -> ControlFlow<T> { while let Some(item) = items.next()"
+        # `items.try_for_each(f)`: the contract in `core` does not say in which state `f` ends (rule 143).
+        ("lib", "try_for_each"): "fn try_for_each<I: Iterator, T>"
+        "(items: mut I, f: &mut impl FnMut(I::Item) -> ControlFlow<T>) -> ControlFlow<T> { while let Some(item) = items.next()"
         " { if let ControlFlow::Break(stop) = f(item) { return ControlFlow::Break(stop); } } ControlFlow::Continue(()) }",
     },
     heads={
@@ -76,60 +105,27 @@ UNIT = Unit(
         " Overlaps {} impl<B: Bounds> BoxTree<B> {}",
     },
     structs={("lib", n): "box_tree" for n in ("Node", "BoxTree", "Links", "Item", "Build", "Overlaps", "Groups")},
-    # The closure of `walk` is a `struct` in Rattle, whose contract says what its end leaves in `found`.
+    # The closure of `walk` is a `struct` in Rattle, whose contract says what its end leaves in `found` (rule 143).
     rattle_only={
         ("lib", "<Finding<'f> as Drop>"): "impl<'f> Drop for Finding<'f> { fn drop(&mut self); }",
         ("lib", "<Finding<'f> as FnMut<(usize, T)>>"): "impl<'f, T: Copy> FnMut<(usize, T)> for Finding<'f>"
         " { type Output = ControlFlow<()>; fn call_mut(&mut self, x: (usize, T)) -> ControlFlow<()>"
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
-    different={
-        ("lib", "has_nan"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
-        ("lib", "has_negative_zero"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
-        ("lib", "Item::new"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
-        ("lib", "Build::zero_tie"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
-        ("lib", "Item::key"): ("box_tree", "`cast_signed` and `cast_unsigned` stand for `as i64` and `as u64`, which do the same to the bits"),
-        ("lib", "widest"): ("box_tree", "`Real::new(*hi - lo)` stands for `hi - lo`: the differences are of the type `f64` there"),
-        ("lib", "Build::union_in_order"): ("box_tree", "`low_half(key)`, which is `(key % 2^64) as usize`, stands for `key as usize`"),
-        ("lib", "Build::split"): ("box_tree", "`low_half(key)`, which is `(key % 2^64) as usize`, stands for `key as usize`, and `B::axes()` for `B::AXES`"),
-        ("lib", "BoxTree::walk"): ("box_tree", "the `struct` `Finding` stands for the closure that puts `i` in `found`"),
-        ("lib", "BoxTree::descend"): ("box_tree", "the function `try_for_each` of this file stands for the one of `Iterator`"),
-        ("lib", "BoxTree::visit_pruned"): ("box_tree", "a `for` loop with `?` stands for `try_for_each`"),
-        ("lib", "BoxTree::pairs"): ("box_tree", "two `for` loops stand for `for_each`"),
-        ("lib", "BoxTree::joined"): ("box_tree", "a `for` loop with `one` stands for `all`"),
-        ("lib", "push_self_pair"): ("box_tree", "the closure has the type parameter `F` in place of `impl FnMut`"),
-        ("lib", "BoxTree::refit"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
-        ("lib", "partition"): ("box_tree", "it is the same, and it calls `Item::key`"),
-        ("lib", "BoxTree::new"): ("box_tree", "it is the same, and it calls `Item::new`"),
-        ("lib", "BoxTree::overlapping_in"): ("box_tree", "it is the same, and it calls `BoxTree::walk`"),
-        ("lib", "BoxTree::visit"): ("box_tree", "it is the same, and it calls `BoxTree::descend`"),
-        ("lib", "BoxTree::self_pairs_until"): ("box_tree", "it is the same, and it calls `push_self_pair`"),
-        ("lib", "BoxTree::self_pairs"): ("box_tree", "it is the same, and it calls `BoxTree::self_pairs_until`"),
-        ("lib", "BoxTree::overlapping"): ("box_tree", "it is the same, and it calls `BoxTree::walk`"),
-        ("lib", "BoxTree::groups"): ("box_tree", "it is the same, and it calls `BoxTree::joined`"),
-        ("lib", "Build::subtree"): ("box_tree", "it is the same, and it calls `Build::zero_tie`"),
-    },
-    signatures=(
-        ("lib", "push_self_pair"),
-    ),
     consts={
         ("lib", "NONE"): "box_tree",
         ("lib", "LEAF"): "box_tree",
     },
-    traits={("lib", "Bounds"): ("box_tree", ("Axis", "axes", "lo", "hi", "union", "are_disjoint"), ("AXES",))},
+    trait_consts={("lib", "Bounds::axes"): "AXES"},
+    traits={("lib", "Bounds"): ("box_tree", ("Axis", "AXES", "lo", "hi", "union", "are_disjoint"), ())},
     impls={
-        ("lib", "<Extent1d as Bounds>"): ("box_tree", ("AXES",)),
-        ("lib", "<Extent2d as Bounds>"): ("box_tree", ("AXES",)),
-        ("lib", "<Extent3d as Bounds>"): ("box_tree", ("AXES",)),
+        ("lib", "<Extent1d as Bounds>"): ("box_tree", ()),
+        ("lib", "<Extent2d as Bounds>"): ("box_tree", ()),
+        ("lib", "<Extent3d as Bounds>"): ("box_tree", ()),
     },
     helpers={
-        ("lib", "signature Bounds::axes"): "it gives the constant `AXES` of Rust: a constant of a trait cannot have a contract",
-        ("lib", "fn <Extent1d as Bounds>::axes"): "it gives the constant `AXES` of Rust: a constant of a trait cannot have a contract",
-        ("lib", "fn <Extent2d as Bounds>::axes"): "it gives the constant `AXES` of Rust: a constant of a trait cannot have a contract",
-        ("lib", "fn <Extent3d as Bounds>::axes"): "it gives the constant `AXES` of Rust: a constant of a trait cannot have a contract",
-        ("lib", "const INFINITY"): "`widest` uses it for `f64::INFINITY`",
-        ("lib", "const NEG_INFINITY"): "`widest` uses it for `f64::NEG_INFINITY`",
-        ("lib", "struct Finding"): "`BoxTree::walk` uses it in place of a closure",
+        ("lib", "const INFINITY"): "no code uses it",
+        ("lib", "struct Finding"): "`BoxTree::walk` uses it in place of a closure (rule 143)",
     },
     partial=(
         ("lib", "union_of"),

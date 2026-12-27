@@ -1,0 +1,290 @@
+-- No overflow in `solve4` and `inverse4`: with numbers up to 2^400 and one entry of the matrix from 2^-400, a result is finite.
+--
+-- The entries have at most the size 8 s after the elimination, where s is the scale, and a pivot has more than 2^-44 s. So each
+-- number of the back substitution has at most 2^54 times the size of the one before it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+N◌, ◌<◌, ◌≤◌ as ◌≤N◌, ◌^◌
+from Rattle.krawczyk.specs.Elimination use back, columns, entry, minus, nth, row_at, tiny_pivot
+from Rattle.krawczyk.specs.Lemmas.Residuals use AllFinite, five_of, limit_right, rows_of
+from Rattle.krawczyk.specs.Lemmas.RoundedRows use Inv, IsLimit, column_step_above, columns_before, forward, limit, no_columns, stays, top_new
+from Rattle.krawczyk.specs.Lemmas.RoundedSteps use Fine, plain_sum, tiny, u, wide_range
+from RattleFloats.Ieee use Float, binary64, div, mul, sub
+from RattleFloats.Proofs.ErrorFree use Good, Held-two^, div-fits, sub-fits
+from RattleFloats.Proofs.FloatOps use div_val, mul_val, sub_val
+from RattleFloats.Proofs.Held use fl_stays
+from RattleFloats.Proofs.Rounding use fl_error_of_result
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Ok
+from native.List use length
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, nat-mul, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs_nonneg, abs_of_nonneg
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Powers of two
+
+abbrev two : ℕ → ℚ
+two E = nat (2 ^ E)
+
+two_more : (n E : ℕ) → two (n +N E) ≡ two n * two E
+two_more n E = ap nat (RattleFloats.Support.Numbers.pow-add 2 n E) ∙ nat-mul (2 ^ n) (2 ^ E)
+
+two_mono : (E F : ℕ) → E ≤N F → two E ≤ two F
+two_mono E F less = nat_mono _ _ (RattleFloats.Support.Numbers.pow_mono {i = E} {j = F} less)
+
+two_one : (E : ℕ) → 𝟙 ≤ two E
+two_one E = two_mono 0 E omega
+
+-- ---- v - x₀ y₀ - x₁ y₁ - …
+
+one_sub : (E : ℕ) → E ≤N 1020 → (v x b : Float) → Fine (two E) v → Good x → Good b → abs (val x * val b) ≤ two E
+    → Fine (two (suc E)) (sub binary64 v (mul binary64 x b))
+one_sub E less v x b (V, v_E) X B small =
+    let next : two (suc E) ≡ nat 2 * two E = ap (λ n. two n) {x = suc E} {y = 1 +N E} omega ∙ two_more 1 E in
+    let wide : two (suc E) ≤ nat (2 ^ 1023) = two_mono (suc E) 1023 omega in
+    let above_0 = two_one E in
+    let (P, p_is) = mul_val binary64 x b X.0 B.0 (wide_range _ (lin (small & next & wide & above_0) (reify atom) unfold follows in tt)) in
+    let p_E : abs (val (mul binary64 x b)) ≤ two E = subst (λ p. abs p ≤ two E) (sym p_is) (fl_stays binary64 (two E) _ (Held-two^ E) small) in
+    let d_E : abs (val v - val (mul binary64 x b)) ≤ two (suc E) =
+          lin (plain_sum (val v) (val (mul binary64 x b)) (two E) v_E p_E & next) (reify atom) unfold follows in tt in
+    let (R, r_is) = sub_val binary64 v (mul binary64 x b) V.0 P (wide_range _ (lin (d_E & wide) (reify atom) unfold follows in tt)) in
+    ((R, sub-fits binary64 v (mul binary64 x b)),
+      subst (λ r. abs r ≤ two (suc E)) (sym r_is) (fl_stays binary64 (two (suc E)) _ (Held-two^ (suc E)) d_E))
+
+-- Each product of the two rows has at most the size 2^F.
+abbrev Small : (F : ℕ) (row y : List Float) → Type 0
+Small F [] _ = Unit {0}
+Small F (_ ∷ _) [] = Unit {0}
+Small F (x ∷ row) (b ∷ y) = Good x × Good b × (abs (val x * val b) ≤ two F) × Small F row y
+
+minus_fine : (F n : ℕ) (v : Float) (row y : List Float) → n +N length row ≤N 3 → F ≤N 1000 → Fine (two (n +N F)) v → Small F row y
+    → Fine (two (3 +N F)) (minus v row y)
+minus_fine F n v [] y few less (V, size) small = (V, lin (size & two_mono (n +N F) (3 +N F) omega) (reify atom) unfold follows in tt)
+minus_fine F n v (x ∷ row) [] few less (V, size) small = (V, lin (size & two_mono (n +N F) (3 +N F) omega) (reify atom) unfold follows in tt)
+minus_fine F n v (x ∷ row) (b ∷ y) few less fine (X, B, first, small) =
+    minus_fine F (suc n) (sub binary64 v (mul binary64 x b)) row y omega less
+      (subst (λ E. Fine (two E) (sub binary64 v (mul binary64 x b))) {x = suc (n +N F)} {y = suc n +N F} omega
+        (one_sub (n +N F) omega v x b fine X B (lin (first & two_mono F (n +N F) omega) (reify atom) unfold follows in tt)))
+      small
+
+-- ---- The quotient by a pivot
+
+-- |q| |d| = |w|, 2^-44 s ≤ |d| and 2^-400 ≤ s
+quotient_size : (q d w s P : ℚ) → q * d ≡ w → abs w ≤ P → 1 // (2 ^ 44) * s ≤ abs d → s * abs q ≤ nat (2 ^ 44) * P
+quotient_size q d w s P is size above =
+    let same : abs q * abs d ≡ abs w = sym (abs-mul ℚ_algebra q d) ∙ ap abs is in
+    lin (same & size & abs_nonneg ℚ_algebra q ✕ above) (reify atom) unfold follows in tt
+
+quotient_plain : (q s P : ℚ) → s * abs q ≤ nat (2 ^ 44) * P → 1 // (2 ^ 400) ≤ s → abs q ≤ nat (2 ^ 444) * P
+quotient_plain q s P size low = lin (size & abs_nonneg ℚ_algebra q ✕ low) (reify atom) unfold follows in tt
+
+rounded_size : (q r s P : ℚ) → s * abs q ≤ nat (2 ^ 44) * P → 𝟘 ≤ s → s ≤ nat (2 ^ 400) → 𝟙 ≤ P
+    → r ≤ q + (u * abs r + tiny) → q ≤ r + (u * abs r + tiny) → s * abs r ≤ nat (2 ^ 48) * P
+rounded_size q r s P size low high one_ r₁ r₂ =
+    let close : abs r ≤ nat 2 * abs q + nat 2 * tiny =
+          let half : abs r ≤ abs q + (u * abs r + tiny) = reals.Solver.Order.abs-≤ ℚ_algebra r _
+                (lin (r₁ & reals.Solver.Order.≤-abs ℚ_algebra q) (reify atom) unfold follows in tt)
+                (lin (r₂ & reals.Solver.Order.neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt) in
+          lin (half & abs_nonneg ℚ_algebra r & abs_nonneg ℚ_algebra q) (reify atom) unfold follows in tt in
+    lin (low ✕ close & size & high & one_) (reify atom) unfold follows in tt
+
+not_nothing : ¬ (𝟙 ≤ 𝟘)
+unfolding ◌≤◌ reals.Rational.Rat.leb ◌//◌
+not_nothing h = h
+
+quotient_fine : (F : ℕ) → F ≤N 570 → (w d : Float) (s : ℚ) → 1 // (2 ^ 400) ≤ s → s ≤ nat (2 ^ 400) → Fine (two F) w → Good d
+    → 1 // (2 ^ 44) * s ≤ abs (val d) → Good (div binary64 w d) × (s * abs (val (div binary64 w d)) ≤ two (48 +N F))
+quotient_fine F less w d s low high (W, size) D above =
+    let some : ¬ (val d ≡ 𝟘) = λ nil. nothing s (val d) low above nil in
+    let q = val w * inv (val d) in
+    let q_is : q * val d ≡ val w = back_to (val w) (val d) (inv (val d)) (mul-inv (val d) some) in
+    let s_q = quotient_size q (val d) (val w) s (two F) q_is size above in
+    let wide : abs q ≤ nat (2 ^ 1023) =
+          top (abs q) (two F) (two (444 +N F)) (quotient_plain q s (two F) s_q low) (two_more 444 F) (two_mono (444 +N F) 1023 omega) in
+    let (finite, is) = div_val binary64 w d W.0 D.0 some (wide_range q wide) in
+    let (r₁, r₂) = subst (λ r. (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))) (sym is) (fl_error_of_result binary64 q) in
+    ((finite, div-fits binary64 w d),
+      subst (λ x. s * abs (val (div binary64 w d)) ≤ x) (sym (two_more 48 F))
+        (rounded_size q (val (div binary64 w d)) s (two F) s_q (lin (low & //_nonneg 1 (2 ^ 400)) (reify atom) unfold follows in tt) high (two_one F) r₁ r₂))
+  where
+    nothing : (s d : ℚ) → 1 // (2 ^ 400) ≤ s → 1 // (2 ^ 44) * s ≤ abs d → d ≡ 𝟘 → ⊥
+    nothing s d low above nil =
+        not_nothing (lin (low & above & ap abs nil & abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1)) (reify atom) unfold follows in tt)
+
+    back_to : (w d i : ℚ) → d * i ≡ 𝟙 → w * i * d ≡ w
+    back_to w d i unit = lin (multiple w unit) (reify atom) unfold follows in tt
+
+    top : (q P N : ℚ) → q ≤ nat (2 ^ 444) * P → N ≡ nat (2 ^ 444) * P → N ≤ nat (2 ^ 1023) → q ≤ nat (2 ^ 1023)
+    top q P N first is last = lin (first & is & last) (reify atom) unfold follows in tt
+
+-- ---- One row of the back substitution
+
+product_small : (x b s P : ℚ) → abs x ≤ nat 8 * s → s * abs b ≤ P → abs (x * b) ≤ nat 8 * P
+product_small x b s P size known =
+    lin (abs-mul ℚ_algebra x b & abs_nonneg ℚ_algebra b ✕ size & known) (reify atom) unfold follows in tt
+
+-- An entry with a size of at most 8 s, and a number that is known up to 2^E / s
+abbrev Known : (s : ℚ) (E : ℕ) → Float → Type 0
+Known s E b = Good b × (s * abs (val b) ≤ two E)
+
+abbrev Pairs : (s : ℚ) (E : ℕ) (row y : List Float) → Type 0
+Pairs s E [] _ = Unit {0}
+Pairs s E (_ ∷ _) [] = Unit {0}
+Pairs s E (x ∷ row) (b ∷ y) = Fine (nat 8 * s) x × Known s E b × Pairs s E row y
+
+pairs_small : (s : ℚ) (E : ℕ) (row y : List Float) → Pairs s E row y → Small (3 +N E) row y
+pairs_small s E [] y _ = tt
+pairs_small s E (x ∷ row) [] _ = tt
+pairs_small s E (x ∷ row) (b ∷ y) ((X, size), (B, known), others) =
+    (X, B, lin (product_small (val x) (val b) s (two E) size known & two_more 3 E) (reify atom) unfold follows in tt, pairs_small s E row y others)
+
+row_fine : (s : ℚ) (E : ℕ) (v d : Float) (row y : List Float) → 1 // (2 ^ 400) ≤ s → s ≤ nat (2 ^ 400) → E ≤N 564 → length row ≤N 3
+    → Fine (two (3 +N E)) v → Good d → 1 // (2 ^ 44) * s ≤ abs (val d) → Pairs s E row y
+    → Known s (54 +N E) (div binary64 (minus v row y) d)
+row_fine s E v d row y low high less few fine D above pairs =
+    let w = minus_fine (3 +N E) 0 v row y omega omega (subst (λ F. Fine (two F) v) {x = 3 +N E} {y = 0 +N (3 +N E)} omega fine) (pairs_small s E row y pairs) in
+    let (Q, size) = quotient_fine (3 +N (3 +N E)) omega (minus v row y) d s low high w D above in
+    (Q, subst (λ F. s * abs (val (div binary64 (minus v row y) d)) ≤ two F) {x = 48 +N (3 +N (3 +N E))} {y = 54 +N E} omega size)
+
+known_more : (s : ℚ) (E F : ℕ) (b : Float) → E ≤N F → Known s E b → Known s F b
+known_more s E F b less (B, size) = (B, lin (size & two_mono E F less) (reify atom) unfold follows in tt)
+
+-- ---- The four rows
+
+eight_times : (i : ℕ) (M x : ℚ) → i < 4 → 𝟘 ≤ M → abs x ≤ nat (2 ^ i) * M → abs x ≤ nat 8 * M
+eight_times i M x less above_0 size = lin (size & two_mono i 3 omega ✕ above_0) (reify atom) unfold follows in tt
+
+mod _ (k w : ℕ) (s B : ℚ) (low : 1 // (2 ^ 400) ≤ s) (high : s ≤ nat (2 ^ 400)) (B_limit : IsLimit B) (B_high : B ≤ nat (2 ^ 400)) where
+  s_0 : 𝟘 ≤ s
+  s_0 = lin (low & //_nonneg 1 (2 ^ 400)) (reify atom) unfold follows in tt
+
+  mod _ (x₀₀ x₀₁ x₀₂ x₀₃ x₁₀ x₁₁ x₁₂ x₁₃ x₂₀ x₂₁ x₂₂ x₂₃ x₃₀ x₃₁ x₃₂ x₃₃ : Float) (o₀ o₁ o₂ o₃ : List Float) where
+    abbrev M : List (List Float)
+    M = [ x₀₀ ∷ x₀₁ ∷ x₀₂ ∷ x₀₃ ∷ o₀, x₁₀ ∷ x₁₁ ∷ x₁₂ ∷ x₁₃ ∷ o₁, x₂₀ ∷ x₂₁ ∷ x₂₂ ∷ x₂₃ ∷ o₂, x₃₀ ∷ x₃₁ ∷ x₃₂ ∷ x₃₃ ∷ o₃ ]
+
+    finite_rows : Inv (4 +N k) w s B 4 M → ((c : ℕ) → c < 4 → 1 // (2 ^ 44) * s ≤ abs (val (entry M c c))) → AllFinite M k
+    unfolding back
+    finite_rows inv above =
+        let cell : (i j : ℕ) → i < 4 → i ≤N j → j < 4 → Fine (nat (2 ^ i) * limit s B j) (entry M i j) = λ i j i_4 le j_4. inv.closed i j i_4 i_4 le (inl j_4) in
+        let right : (i E : ℕ) → i < 4 → 400 ≤N E → Fine (two (3 +N E)) (entry M i (4 +N k)) = λ i E i_4 more.
+              let (V, size) = inv.closed i (4 +N k) i_4 i_4 omega (inr refl) in
+              (V, side (val (entry M i (4 +N k))) (two E) (two (3 +N E)) (two_more 3 E) (two_mono 400 E more)
+                (eight_times i B (val (entry M i (4 +N k))) i_4 B_limit.1
+                  (subst (λ L. abs (val (entry M i (4 +N k))) ≤ nat (2 ^ i) * L) (limit_right s B (4 +N k) omega) size))) in
+        let k₃ : Known s 454 (nth (back M k 4) 3) =
+              row_fine s 400 (entry M 3 (4 +N k)) x₃₃ [] [] low high omega omega (right 3 400 omega omega) (cell 3 3 omega omega omega).0 (above 3 omega) tt in
+        let k₂ : Known s 508 (nth (back M k 4) 2) =
+              row_fine s 454 (entry M 2 (4 +N k)) x₂₂ [ x₂₃ ] [ nth (back M k 4) 3 ] low high omega omega (right 2 454 omega omega) (cell 2 2 omega omega omega).0 (above 2 omega)
+                (sized 2 _ omega (cell 2 3 omega omega omega), k₃, tt) in
+        let k₁ : Known s 562 (nth (back M k 4) 1) =
+              row_fine s 508 (entry M 1 (4 +N k)) x₁₁ [ x₁₂, x₁₃ ] [ nth (back M k 4) 2, nth (back M k 4) 3 ] low high omega omega (right 1 508 omega omega)
+                (cell 1 1 omega omega omega).0 (above 1 omega)
+                (sized 1 _ omega (cell 1 2 omega omega omega), k₂, (sized 1 _ omega (cell 1 3 omega omega omega), known_more s 454 508 _ omega k₃, tt)) in
+        let k₀ : Known s 616 (nth (back M k 4) 0) =
+              row_fine s 562 (entry M 0 (4 +N k)) x₀₀ [ x₀₁, x₀₂, x₀₃ ] [ nth (back M k 4) 1, nth (back M k 4) 2, nth (back M k 4) 3 ] low high omega omega
+                (right 0 562 omega omega) (cell 0 0 omega omega omega).0 (above 0 omega)
+                (sized 0 _ omega (cell 0 1 omega omega omega), k₁, (sized 0 _ omega (cell 0 2 omega omega omega), known_more s 508 562 _ omega k₂,
+                  (sized 0 _ omega (cell 0 3 omega omega omega), known_more s 454 562 _ omega k₃, tt))) in
+        each k₀.0.0 k₁.0.0 k₂.0.0 k₃.0.0
+      where
+        side : (x P Q : ℚ) → Q ≡ nat (2 ^ 3) * P → nat (2 ^ 400) ≤ P → abs x ≤ nat 8 * B → abs x ≤ Q
+        side x P Q is more size = lin (is & more & size & B_high) (reify atom) unfold follows in tt
+
+        sized : (i : ℕ) (x : Float) → i < 4 → Fine (nat (2 ^ i) * s) x → Fine (nat 8 * s) x
+        sized i x less (X, size) = (X, eight_times i s (val x) less s_0 size)
+
+        each : IsFinite (nth (back M k 4) 0) → IsFinite (nth (back M k 4) 1) → IsFinite (nth (back M k 4) 2) → IsFinite (nth (back M k 4) 3) → AllFinite M k
+        each f₀ f₁ f₂ f₃ zero _ = f₀
+        each f₀ f₁ f₂ f₃ (suc zero) _ = f₁
+        each f₀ f₁ f₂ f₃ (suc (suc zero)) _ = f₂
+        each f₀ f₁ f₂ f₃ (suc (suc (suc zero))) _ = f₃
+        each f₀ f₁ f₂ f₃ (suc (suc (suc (suc j)))) less = absurd omega
+
+  finite_back : (m : List (List Float)) → 4 +N k < w → Inv (4 +N k) w s B 4 m
+      → ((c : ℕ) → c < 4 → 1 // (2 ^ 44) * s ≤ abs (val (entry m c c))) → AllFinite m k
+  finite_back m less inv above =
+      let (r₀, r₁, r₂, r₃, is) = rows_of m inv.rows in
+      let long : (i : ℕ) → i < 4 → 4 ≤N length (row_at m i) = λ i i_4. let same = inv.wide i i_4 in omega only (same, less) in
+      let (x₀₀, x₀₁, x₀₂, x₀₃, o₀, is₀) = five_of (row_at m 0) (long 0 omega) in
+      let (x₁₀, x₁₁, x₁₂, x₁₃, o₁, is₁) = five_of (row_at m 1) (long 1 omega) in
+      let (x₂₀, x₂₁, x₂₂, x₂₃, o₂, is₂) = five_of (row_at m 2) (long 2 omega) in
+      let (x₃₀, x₃₁, x₃₂, x₃₃, o₃, is₃) = five_of (row_at m 3) (long 3 omega) in
+      let all = is ∙ (λ i. [ (sym (ap (λ m. row_at m 0) is) ∙ is₀) i, (sym (ap (λ m. row_at m 1) is) ∙ is₁) i, (sym (ap (λ m. row_at m 2) is) ∙ is₂) i, (sym (ap (λ m. row_at m 3) is) ∙ is₃) i ]) in
+      subst (λ m. Inv (4 +N k) w s B 4 m → ((c : ℕ) → c < 4 → 1 // (2 ^ 44) * s ≤ abs (val (entry m c c))) → AllFinite m k) (sym all)
+        (finite_rows x₀₀ x₀₁ x₀₂ x₀₃ x₁₀ x₁₁ x₁₂ x₁₃ x₂₀ x₂₁ x₂₂ x₂₃ x₃₀ x₃₁ x₃₂ x₃₃ o₀ o₁ o₂ o₃) inv above
+
+-- ---- The four columns
+
+tiny_low : 3 // (2 ^ 45) ≤ val tiny_pivot
+unfolding val
+tiny_low = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+tiny_high : abs (val tiny_pivot) ≤ 𝟙
+unfolding val
+tiny_high = lin (abs_of_nonneg ℚ_algebra (val tiny_pivot) (//_nonneg _ _) & //_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The limit for a pivot is more than 2^-44 times the scale: 1e-13 is about 1.76 * 2^-44.
+floor_is : (s : Float) → Good s → 1 // (2 ^ 400) ≤ val s → val s ≤ nat (2 ^ 400) → 1 // (2 ^ 44) * val s ≤ val (mul binary64 tiny_pivot s)
+floor_is s S low high =
+    let factor = tiny_low in
+    let s_0 : 𝟘 ≤ val s = lin (low & //_nonneg 1 (2 ^ 400)) (reify atom) unfold follows in tt in
+    let q = val tiny_pivot * val s in
+    let size = tiny_high in
+    let plain : abs q ≤ nat (2 ^ 400) = Rattle.krawczyk.specs.Lemmas.RoundedSteps.small_product (val tiny_pivot) (val s) (nat (2 ^ 400)) size
+          (lin (abs_of_nonneg ℚ_algebra (val s) s_0 & high) (reify atom) unfold follows in tt) in
+    let (_, is) = mul_val binary64 tiny_pivot s tt S.0 (wide_range q (lin plain (reify atom) unfold follows in tt)) in
+    let (r₁, r₂) = subst (λ r. (r ≤ q + (u * abs r + tiny)) × (q ≤ r + (u * abs r + tiny))) (sym is) (fl_error_of_result binary64 q) in
+    let above_0 : 𝟘 ≤ val (mul binary64 tiny_pivot s) =
+          subst (λ x. 𝟘 ≤ x) (sym is) (RattleFloats.Proofs.Rounding.fl_nonneg binary64 q (lin (s_0 & factor ✕ s_0) (reify atom) unfold follows in tt)) in
+    close (val tiny_pivot) (val s) (val (mul binary64 tiny_pivot s)) low factor (abs_of_nonneg ℚ_algebra _ above_0) r₂
+  where
+    close : (p s r : ℚ) → 1 // (2 ^ 400) ≤ s → 3 // (2 ^ 45) ≤ p → abs r ≡ r → p * s ≤ r + (u * abs r + tiny) → 1 // (2 ^ 44) * s ≤ r
+    close p s r low factor same near =
+        let s_0 : 𝟘 ≤ s = lin (low & //_nonneg 1 (2 ^ 400)) (reify atom) unfold follows in tt in
+        lin (low & factor ✕ s_0 & same & near & s_0) (reify atom) unfold follows in tt
+
+mod _ (k w : ℕ) (B : ℚ) (k_w : 4 +N k < w) (s : Float) (S : Good s) (low : 1 // (2 ^ 400) ≤ val s) (high : val s ≤ nat (2 ^ 400))
+    (B_limit : IsLimit B) (B_high : B ≤ nat (2 ^ 400))
+    (test : IsFinite (mul binary64 tiny_pivot s)) (test_0 : 𝟘 ≤ val (mul binary64 tiny_pivot s)) where
+  s_limit : IsLimit (val s)
+  s_limit = (λ c. Rattle.krawczyk.specs.Lemmas.RoundedSteps.held_power s c S,
+    lin (low & //_nonneg 1 (2 ^ 400)) (reify atom) unfold follows in tt, lin (high & two_mono 400 1020 omega) (reify atom) unfold follows in tt)
+
+  abbrev Floor : List Float → ℕ → Type 0
+  Floor row c = 1 // (2 ^ 44) * val s ≤ abs (val (nth row c))
+
+  -- A column gives a pivot that is not too small, and it keeps the sizes and the rows above.
+  one : (c : ℕ) (a new : List (List Float)) → c < 4 → Inv (4 +N k) w (val s) B c a → Rattle.krawczyk.specs.Elimination.one_column s c a ≡ Ok new
+      → Inv (4 +N k) w (val s) B (suc c) new × Floor (row_at new c) c × ((i : ℕ) → i < c → row_at new i ≡ row_at a i)
+  one c a new less inv is =
+      let (step, above) = column_step_above s c a new less test test_0 (λ q from q_4. (inv.open_ q c from q_4 omega (inl less)).0.0) is in
+      ( forward (4 +N k) w (val s) B omega k_w s_limit B_limit c a new inv step,
+        subst (λ row. Floor row c) (sym (top_new w c a new inv.rows inv.wide step)) (lin (floor_is s S low high & above) (reify atom) unfold follows in tt),
+        stays w c a new inv.rows inv.wide step )
+
+  -- The four back substitutions do not overflow.
+  pub finite_system : (a m : List (List Float)) → columns s 4 a ≡ Ok m → Inv (4 +N k) w (val s) B 0 a → AllFinite m k
+  finite_system a m is inv₀ =
+      let (a₃, is₃, one₃) = columns_before s 3 a m is in
+      let (a₂, is₂, one₂) = columns_before s 2 a a₃ is₃ in
+      let (a₁, is₁, one₁) = columns_before s 1 a a₂ is₂ in
+      let (a₀, is₀, one₀) = columns_before s 0 a a₁ is₁ in
+      let (inv₁, d₀, _) = one 0 a₀ a₁ omega (subst (Inv (4 +N k) w (val s) B 0) (no_columns s a a₀ is₀) inv₀) one₀ in
+      let (inv₂, d₁, same₁) = one 1 a₁ a₂ omega inv₁ one₁ in
+      let (inv₃, d₂, same₂) = one 2 a₂ a₃ omega inv₂ one₂ in
+      let (inv₄, d₃, same₃) = one 3 a₃ m omega inv₃ one₃ in
+      finite_back k w (val s) B low high B_limit B_high m k_w inv₄
+        (each m (kept 0 _ _ (same₃ 0 omega ∙ same₂ 0 omega ∙ same₁ 0 omega) d₀) (kept 1 _ _ (same₃ 1 omega ∙ same₂ 1 omega) d₁) (kept 2 _ _ (same₃ 2 omega) d₂) d₃)
+    where
+      kept : (c : ℕ) (x y : List Float) → x ≡ y → Floor y c → Floor x c
+      kept c x y is h = subst (λ row. Floor row c) (sym is) h
+
+      each : (m : List (List Float)) → Floor (row_at m 0) 0 → Floor (row_at m 1) 1 → Floor (row_at m 2) 2 → Floor (row_at m 3) 3
+          → (c : ℕ) → c < 4 → 1 // (2 ^ 44) * val s ≤ abs (val (entry m c c))
+      each m f₀ f₁ f₂ f₃ zero _ = f₀
+      each m f₀ f₁ f₂ f₃ (suc zero) _ = f₁
+      each m f₀ f₁ f₂ f₃ (suc (suc zero)) _ = f₂
+      each m f₀ f₁ f₂ f₃ (suc (suc (suc zero))) _ = f₃
+      each m f₀ f₁ f₂ f₃ (suc (suc (suc (suc c)))) less = absurd omega
