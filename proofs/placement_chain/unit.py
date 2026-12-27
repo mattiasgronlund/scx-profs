@@ -138,9 +138,6 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`Chain::new` and the measures: that a vector that is not along x, y or z has a direction when its length is from 1e-12"
-        " to 2^497. The module `Reaching` proves that the interval of such a length is finite and above 0 (`box_is_bounded`)."
-        " But the promise of `Vec3::<Ivl>::unit` for `None` does not have the bits of its interval (`Norms`, not `NormBits`)",
         "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measures `Distance`,"
         " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
         " `enough` gives a limit only for the measure `Along` with a direction along x, y or z. For the other three measures"
