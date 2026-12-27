@@ -44,9 +44,5 @@ UNIT = Unit(
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
-    not_proved=(
-        "`arc_toward`: a limit for the distance between the middle of an arc and the middle of the arc to the exact direction of `b`. The"
-        " clause `choice` compares the exact middles of the two arcs with the axes, the radius and the sweep that the function computes",
-    ),
     complete=("cylinder_circle",),
 )

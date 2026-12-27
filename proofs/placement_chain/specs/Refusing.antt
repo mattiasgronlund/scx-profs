@@ -8,26 +8,33 @@ from Rattle.affine.types use Affine
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.interval.specs.Neighbours use Ordered
 from Rattle.interval.types use Ivl
-from Rattle.placement_chain.specs.Contracts use AllFinite, IsBox, checked_gap
+from Rattle.placement_chain.specs.Contracts use AllFinite, IsBox, checked_gap, enclosed, is_kink
+from Rattle.budget.types use Budget
 from Rattle.placement_chain.specs.Frames use IsSound
-from Rattle.placement_chain.types use Chain, ChainError, Link, Measure
-from Rattle.vectors.specs use FiniteV, cross, dot, has_unit
+from Rattle.placement_chain.specs.Hunts use HasWorkLeft
+from Rattle.placement_chain.specs.Placed use NoFrame
+from Rattle.placement_chain.types use Chain, ChainError, Link, Measure, Question, Reading
+from Rattle.placement_chain.specs.Prepared use Asks
+from Rattle.placement_chain.specs.Reading use ReadsWell
+from Rattle.placement_chain.specs.Statement use AllOrdered
+from Rattle.vectors.specs use FiniteV, NoUnitBox, cross, dot, has_unit
 from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, eq, le, lt
 from RattleFloats.Value use IsFinite
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use Lift, ◌⊎◌
 from std.Path use ◌≡◌
 
 -- Only x is not 0.
 abbrev pub is_alone : (x y z : Float) → Bool
 is_alone x y z = not (eq x (lit 0)) && eq y (lit 0) && eq z (lit 0)
 
--- The float square of the length is below 1e-24, or `v` is not along x, y or z. For the second case the clause does not say
--- which vectors `Vec3::<Ivl>::unit` refuses.
+-- The float square of the length is below 1e-24, or `v` is not along x, y or z and `Vec3::<Ivl>::unit` refuses it. The module
+-- `Reaching` has the limits of the length: `short_has_none` (below 1e-12), `long_has_unit` and `box_is_bounded`.
 abbrev pub HasNoAxis : Vec3 Float → Type 0
-HasNoAxis v = (has_unit v ≡ false) ⊎ ((is_alone v.x v.y v.z || is_alone v.y v.z v.x || is_alone v.z v.x v.y) ≡ false)
+HasNoAxis v = (has_unit v ≡ false)
+    ⊎ (((is_alone v.x v.y v.z || is_alone v.y v.z v.x || is_alone v.z v.x v.y) ≡ false) × NoUnitBox (enclosed v))
 
 -- The columns are not unit vectors square to each other within the tolerance 1e-9, or the determinant is not above 0.
 abbrev pub IsNotRigid : Affine → Type 0
@@ -106,26 +113,37 @@ MeasureFails (Measure.AxisOffset end station start) e =
 
 -- ---- The four methods
 
--- `TooLarge` has no condition here: a frame is not finite, or a turn fails.
+-- `TooLarge` occurs only when a link has no finite frame.
 abbrev pub NotPlaced : Chain → List Float → ChainError → Type 0
-NotPlaced c values e = NotPoints c.inputs values e ⊎ ((length values ≡ c.inputs) × AllFinite values × (e ≡ ChainError.TooLarge))
+NotPlaced c values e = NotPoints c.inputs values e ⊎ ((length values ≡ c.inputs) × AllFinite values × NoFrame c values × (e ≡ ChainError.TooLarge))
 
--- `TooLarge` and `NoSlope` have no condition here: they are about the interval that `Chain::read` finds.
-abbrev pub NoEffects : Chain → Measure → List Float → ChainError → Type 0
+-- What `effects` tests on the reading `r`, in this order: the value has finite ends in order, it does not reach a kink of the
+-- measure, and each effect has finite ends in order. A distance has its kink at 0. An angle has its kinks at 0 and at a half turn.
+abbrev pub ReadingFails : Measure → Reading → ChainError → Type 0
+ReadingFails m r e =
+    ((¬ Ordered r.value.lo r.value.hi) × (e ≡ ChainError.TooLarge))
+    ⊎ (Ordered r.value.lo r.value.hi × (is_kink m r.value ≡ true) × (e ≡ ChainError.NoSlope))
+    ⊎ (Ordered r.value.lo r.value.hi × (is_kink m r.value ≡ false) × (¬ AllOrdered r.by_input) × (e ≡ ChainError.TooLarge))
+
+-- After the tests of the measure and of the values, the error is the one of the reading. The value of this reading holds
+-- the exact result at the values, and its effects hold the slopes there: see `ReadsWell`.
+abbrev pub NoEffects : Chain → Measure → List Float → ChainError → Type 1
 NoEffects c m values e =
-    MeasureFails m e ⊎ NotPoints c.inputs values e
-    ⊎ ((length values ≡ c.inputs) × AllFinite values × ((e ≡ ChainError.TooLarge) ⊎ (e ≡ ChainError.NoSlope)))
+    Lift {0, 1} (MeasureFails m e ⊎ NotPoints c.inputs values e)
+    ⊎ ((length values ≡ c.inputs) × AllFinite values
+      × ((q : Question) × (r : Reading) × Asks m q × ReadsWell c q (map (λ v. record { lo = v; hi = v }) values) r × ReadingFails m r e))
 
-abbrev pub NoRange : Chain → Measure → List Ivl → (gap : Float) → ChainError → Type 0
-NoRange c m box gap e =
+-- `Stopped` is the last cause: all the other tests pass, and the budget after the search still has work.
+abbrev pub NoRange : Chain → Measure → List Ivl → (gap : Float) → Budget → ChainError → Type 0
+NoRange c m box gap budget e =
     MeasureFails m e ⊎ NotRanges c.inputs box e
-    ⊎ (IsBox c.inputs box × ((checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × (e ≡ ChainError.Stopped))))
+    ⊎ (IsBox c.inputs box × ((checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × HasWorkLeft budget × (e ≡ ChainError.Stopped))))
 
-abbrev pub NoVerdict : Chain → Measure → List Ivl → (limits : Ivl) → (gap : Float) → ChainError → Type 0
-NoVerdict c m box limits gap e =
+abbrev pub NoVerdict : Chain → Measure → List Ivl → (limits : Ivl) → (gap : Float) → Budget → ChainError → Type 0
+NoVerdict c m box limits gap budget e =
     MeasureFails m e ⊎ NotRanges c.inputs box e
     ⊎ (IsBox c.inputs box × (((le limits.lo limits.hi ≡ false) × (e ≡ ChainError.Limits))
-      ⊎ (checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × (e ≡ ChainError.Stopped))))
+      ⊎ (checked_gap gap ≡ Err e) ⊎ ((checked_gap gap ≡ Ok gap) × HasWorkLeft budget × (e ≡ ChainError.Stopped))))
 
 abbrev pub stopped : ChainError
 stopped = ChainError.Stopped
