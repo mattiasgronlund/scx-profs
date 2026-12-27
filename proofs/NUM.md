@@ -188,7 +188,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
-- `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
+- `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`Verdict` of `placement_chain` is another type.)
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
   the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.

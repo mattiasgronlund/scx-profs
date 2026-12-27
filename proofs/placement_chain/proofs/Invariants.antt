@@ -1,10 +1,32 @@
--- What the loops of `Chain::read` keep.
+-- What the loops of `Chain::read` and of the search keep.
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.placement_chain.crate.given use impl-Chain-check_ranges-given, impl-Chain-read-given
+from Rattle.placement_chain.crate.given use impl-Chain-check_ranges-given, impl-Chain-read-given, search-impl-Hunt-a-bounded-given, search-impl-Hunt-a-divide-given, search-impl-Found-hunt-given, search-impl-Found-hunt-loop-hunts-bound-given, search-impl-Found-verdict-given
 from Rattle.placement_chain.specs.Walking use Keeps, Prepared
-from Rattle.chain_search.specs use AllOrdered
-from std.List use reverse
+from Rattle.placement_chain.specs.Statement use AllOrdered, In, IsNumber, Points
+from std.List use reverse, List, Mem, Memᴰ, [], ◌∷◌
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.types use Budget
+from native.List use length
+from Rattle.placement_chain.specs.Contracts use IsBox
+from Rattle.placement_chain.specs.Hunts use Good, HuntHolds, IsBest, IsDone, IsPart, IsResult, Kept, Room, SameHunt, Spends, far_of, is_broken, measure, turned
+from Rattle.placement_chain.types use search-Ask as Ask, search-End as End, search-Found as Found, search-Hunt as Hunt, search-Part as Part, Reached, search-Work as Work
+from Rattle.budget.specs use WORD_MAX, left
+from Rattle.placement_chain.specs.Cells use load, owed
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use IsCounted
+from Rattle.interval.specs use AtMost, AddsQ, Multiplies, SubsQ
+from Rattle.interval.types use Ivl
+from RattleFloats.Ieee use Float, binary64, eq as float_eq, fits, le, lt
+from RattleFloats.Support.Numbers use T
+from Rattle.placement_chain.specs.Formulas use Signed
+from reals.Dedekind use ℝ
+from RattleOwnership.References use MutValue
+from std.Bool use Bool, cond, false, true
+from std.Logic use Lift, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 abbrev pub impl-Chain-read {𝓁} : impl-Chain-read-given {𝓁, 1}
 impl-Chain-read = record {
@@ -15,3 +37,192 @@ impl-Chain-read = record {
 -- What is left of the ranges decides.
 abbrev pub impl-Chain-check_ranges {𝓁} : impl-Chain-check_ranges-given {𝓁, _}
 impl-Chain-check_ranges = record { loop-input = λ now. AllOrdered now.input-iterator.source → AllOrdered now.args.inputs.now; }
+
+-- ---- The search
+
+-- The loop still has this item, or it left the item as it was, and `P` holds for it.
+abbrev pub Rest : {H : Type 0} (P : H → Type 0) (initial rest : List (MutValue H)) → Type 0
+Rest {H} P initial rest = ((m : MutValue H) → Memᴰ m initial → ((m.new ≡ m.old) × P m.old) ⊎ Memᴰ m rest)
+    × ((m : MutValue H) → Memᴰ m rest → Memᴰ m initial)
+
+-- The four ways to keep the best of a point: `settled`, `far`, a part, or a rest `R` that the loop still has.
+abbrev pub Case : (g : Points → ℝ) (parts : List Part) (settled far : Float) (R : Points → Type 1) (x : Points) → Type 1
+Case g parts settled far R x = AtMost settled (g x) ⊎ AtMost far (g x) ⊎ ((p : Part) × Mem p parts × Kept g p.inputs x) ⊎ R x
+
+-- `IsHunt`, but the points of `R` are not in a part yet.
+pub record Open (n : ℕ) (e : End) (f : Points → ℝ) (box : List Ivl) (parts : List Part) (settled : Float)
+    (best : Option (Float × Reached)) (R : Points → Type 1) : Type 1 where
+  pub sound : (p : Part) → Mem p parts → IsPart n box (λ x. turned e (f x)) p
+  pub number : IsNumber settled
+  pub reached : IsBest e f box best
+  pub covers : (x : Points) → In box x → ¬ ¬ Case (λ x. turned e (f x)) parts settled (far_of best) R x
+
+-- One of the two boxes of a split
+pub record IsHalf (n : ℕ) (box half : List Ivl) : Type 1 where
+  pub long : length half ≡ n
+  pub ordered : AllOrdered half
+  pub within : (x : Points) → In half x → In box x
+
+-- `Room`, while the boxes of `rest` still wait for their parts
+abbrev pub Halfroom : Ask → (made : ℕ) → (parts : List Part) → Budget → (rest : List (List Ivl)) → Type 0
+Halfroom ask made parts b rest = ((b.limit < WORD_MAX) × (made + left b ≤ WORD_MAX))
+    ⊎ (((p : Part) → Mem p parts → Good ask p) × ((half : List Ivl) → Mem half rest → IsBox ask.chain.now.inputs half)
+      × (made + (load parts + owed rest) ≤ WORD_MAX))
+
+-- `divide` took `part` from the hunt `old`. The boxes of `rest` still hold points that no part of `now` keeps.
+pub record Halfway (old : Hunt) (before : Budget) (part : Part) (now : Hunt) (after : Budget) (rest : List (List Ivl)) : Type 1 where
+  pub same : SameHunt old now
+  pub spends : Spends old.made now.made before after
+  pub falls : measure now < measure old
+  pub room : Halfroom old.ask.now now.made now.parts after rest
+  pub hunts : (f : Points → ℝ) → IsResult old.ask.now f → (box : List Ivl) → IsBox old.ask.now.chain.now.inputs box → HuntHolds f old.ask.now box old
+      → IsPart old.ask.now.chain.now.inputs box (λ x. turned old.end (f x)) part
+      × ((half : List Ivl) → Mem half rest → IsHalf old.ask.now.chain.now.inputs part.inputs half)
+      × Open old.ask.now.chain.now.inputs old.end f box now.parts now.settled now.best
+          (λ x. (half : List Ivl) × Mem half rest × Kept (λ x. turned old.end (f x)) half x)
+
+abbrev pub search-impl-Hunt-a-divide {𝓁} : search-impl-Hunt-a-divide-given {𝓁, 1}
+search-impl-Hunt-a-divide = record {
+  loop-half = λ now. (now.work.old.budget.new ≡ now.args.work.old.budget.new)
+    × Halfway now.args.self.old now.args.work.old.budget.old now.part
+        now.self.old now.work.old.budget.old now.half-iterator; }
+
+abbrev pub search-impl-Found-verdict {𝓁} : search-impl-Found-verdict-given {𝓁, 0}
+search-impl-Found-verdict = record { loop-hunt = λ now. Rest (λ h. is_broken h ≡ false) now.hunt-iterator-initial now.hunt-iterator; }
+
+-- ---- The loops of `Found::hunt`
+
+mod _ {A : Type 0} where
+  -- The two lists have the same length, and `R` holds for each pair.
+  pub data Each (R : A → A → Type 1) : (start items : List A) → Type 1 where
+    none_left : Each R [] []
+    one_more : {s m : A} {start items : List A} → R s m → Each R start items → Each R (s ∷ start) (m ∷ items)
+
+  -- The loop had the items of `start`, and leaves the list `final`. `rest` is what it has left, and `end` is what
+  -- that becomes. An item before `rest` is done.
+  pub data Walk (Ready Done : A → A → Type 1) : (start final rest end : List A) → Type 1 where
+    here : {start final rest end : List A} → Each Ready start rest → final ≡ end → Walk Ready Done start final rest end
+    past : {s m : A} {start final rest end : List A} → Done s m → Walk Ready Done start final rest end
+        → Walk Ready Done (s ∷ start) (m ∷ final) rest end
+
+-- The budget between the start of the function and now
+abbrev pub Paid : (start now : Work) → Type 0
+Paid start now = (now.budget.new ≡ start.budget.new) × (now.budget.old.limit ≡ start.budget.old.limit)
+    × (left now.budget.old ≤ left start.budget.old)
+
+abbrev pub Lent : Type 0
+Lent = MutValue Hunt
+
+-- What the steps of all these hunts can still use
+abbrev pub total : List Lent → ℕ
+total [] = 0
+total (m ∷ rest) = measure m.old + total rest
+
+-- The hunts of `it`, as the function borrowed them
+abbrev pub both : MutValue Found → (highest lowest : Hunt) → List Lent
+both it highest lowest = record { old = it.old.highest; new = highest } ∷ record { old = it.old.lowest; new = lowest } ∷ []
+
+-- No claim, and the claim that the hunt divides no more
+abbrev pub Any : (s m : Lent) → Type 1
+Any _ _ = Unit {1}
+
+abbrev pub AllDone : (s m : Lent) → Type 1
+AllDone _ m = Lift {0, 1} (IsDone m.old)
+
+-- No claim about the room, for a function that returns
+abbrev pub Free : Hunt → Type 0
+Free _ = Unit {0}
+
+-- Room in the budget `b`
+abbrev pub At : Budget → Hunt → Type 0
+At b h = Room h b
+
+mod _ (ask : Ask) (box : List Ivl) where
+  -- `m` is the hunt `s` after some steps, and it holds what a hunt must hold.
+  pub record Sound (P : Hunt → Type 0) (s m : MutValue Hunt) : Type 1 where
+    pub same : SameHunt s.old m.old
+    pub ending : m.new ≡ s.new
+    pub room : P m.old
+    pub holds : IsBox ask.chain.now.inputs box → s.old.ask.now ≡ ask → (f : Points → ℝ) → IsResult ask f → HuntHolds f ask box m.old
+
+  -- The hunt has no part and no point yet.
+  -- `Limited` says that the budget has a limit. Without it the hunt asks `ask`.
+  pub record New (Limited : Type 0) (s m : MutValue Hunt) : Type 1 where
+    pub sound : Sound Free s m
+    pub own : Limited ⊎ (m.old.ask.now ≡ ask)
+    pub none_made : m.old.made ≡ 0
+    pub empty : m.old.parts ≡ []
+    pub fresh : m.old.best ≡ none
+
+-- ---- The first loop of `bounded`
+
+-- An effect without a change of sign moves a range to one end. `set` records that some range moved.
+abbrev pub Drawn : (e : End) (set : Bool) (effect old new : Ivl) → Type 0
+Drawn e set effect old new = (new ≡ old) ⊎ ((set ≡ true) × (s : Ivl) × Signed e effect s
+    × ((T (le (lit 0) s.lo) × (new.lo ≡ old.hi) × (new.hi ≡ old.hi)) ⊎ (T (le s.hi (lit 0)) × (new.lo ≡ old.lo) × (new.hi ≡ old.lo))))
+
+-- The loop had the ranges `start`, and leaves `final`. It still has `rest`, which becomes `end`, and the effects `more`.
+pub data Cuts (e : End) (set : Bool) : (start final rest end effects more : List Ivl) → Type 0 where
+  here : {start final rest end effects more : List Ivl} → start ≡ rest → final ≡ end → effects ≡ more → Cuts e set start final rest end effects more
+  past : {effect old new : Ivl} {start final rest end effects more : List Ivl} → Drawn e set effect old new
+      → Cuts e set start final rest end effects more → Cuts e set (old ∷ start) (new ∷ final) rest end (effect ∷ effects) more
+
+-- ---- The second loop of `bounded`
+
+-- One term of the mean value form. A range with one value has no term.
+abbrev pub Adds : (e : End) (r : Ivl) (m : Float) (effect mean mean' : Ivl) → Type 0
+Adds e r m effect mean mean' = (T (float_eq r.lo r.hi) × (mean' ≡ mean))
+    ⊎ ((s d p c : Ivl) × Signed e effect s × ((c.lo ≡ m) × (c.hi ≡ m)) × SubsQ r c d × Multiplies s d p × AddsQ mean p mean')
+
+pub data Means (e : End) : (first mean : Ivl) (box rest : List Ivl) (at more : List Float) (effects others : List Ivl) → Type 0 where
+  here : {first mean : Ivl} {box rest : List Ivl} {at more : List Float} {effects others : List Ivl}
+      → first ≡ mean → box ≡ rest → at ≡ more → effects ≡ others → Means e first mean box rest at more effects others
+  past : {first next mean : Ivl} {r effect : Ivl} {m : Float} {box rest : List Ivl} {at more : List Float} {effects others : List Ivl}
+      → Adds e r m effect first next → Means e next mean box rest at more effects others
+      → Means e first mean (r ∷ box) rest (m ∷ at) more (effect ∷ effects) others
+
+-- The items of `rest` are the items of `all` from the place `n`.
+abbrev pub Ahead : {A : Type 0} (n : ℕ) (all rest : List A) → Type 0
+Ahead {A} n all rest = (j : ℕ) (x : A) → HasAt rest j x → HasAt all (n + j) x
+
+-- The input to halve has its middle strictly inside.
+abbrev pub Strict : (box : List Ivl) (at : List Float) (split : Option ℕ) → Type 0
+Strict box at split = (i : ℕ) → split ≡ some i → (r : Ivl) × (m : Float) × HasAt box i r × HasAt at i m
+    × T (fits binary64 m) × T (lt r.lo m) × T (lt m r.hi)
+
+abbrev pub search-impl-Hunt-a-bounded {𝓁} : search-impl-Hunt-a-bounded-given {𝓁, 0}
+search-impl-Hunt-a-bounded = record {
+  loop-range = λ now. IsCounted now.range-iterator.left
+    × Cuts now.args.self.old.end now.set now.args.inputs now.inputs now.range-iterator.left.rest.old now.range-iterator.left.rest.new
+        now.args.over.now.by_input now.range-iterator.right;
+  loop-i = λ now. Means now.args.self.old.end now.there now.mean now.inputs now.i-iterator.source.left.left now.at now.i-iterator.source.left.right now.over.now.by_input now.i-iterator.source.right
+    × (now.i-iterator.count + length now.i-iterator.source.left.left ≡ length now.inputs)
+    × Ahead now.i-iterator.count now.inputs now.i-iterator.source.left.left × Ahead now.i-iterator.count now.at now.i-iterator.source.left.right
+    × Strict now.inputs now.at now.split; }
+
+abbrev pub search-impl-Found-hunt {𝓁} : search-impl-Found-hunt-given {𝓁, 1}
+search-impl-Found-hunt = record {
+  loop-hunt = λ now.
+    let N = New now.ask.now now.inputs.now (now.args.work.old.budget.old.limit < WORD_MAX) in
+    IsCounted now.hunt-iterator
+    × Walk N N (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new;
+  loop-hunt-2 = λ now.
+    IsCounted now.hunt-iterator × Paid now.args.work.old now.work.old
+    × Walk (New now.ask.now now.inputs.now (now.args.work.old.budget.old.limit < WORD_MAX))
+        (Sound now.ask.now now.inputs.now (At now.work.old.budget.old))
+        (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new;
+  loop-hunts = λ now. Paid now.args.work.old now.work.old
+    × Each (Sound now.ask.now now.inputs.now (At now.work.old.budget.old))
+        (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts;
+  loop-hunts-measure = λ now. total now.hunts;
+  loop-hunt-3 = λ now.
+    let S = Sound now.ask.now now.inputs.now (At now.work.old.budget.old) in
+    IsCounted now.hunt-iterator × Paid now.args.work.old now.work.old
+    × Walk S S (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new
+    × (cond now.divided 1 0 + (total now.hunts + total now.hunt-iterator.rest.old)
+        ≤ total now.hunt-iterator-initial.rest.old + total now.hunt-iterator.rest.new)
+    × (now.divided ≡ false → Walk Any AllDone (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new); }
+
+-- More than the counts and the parts of two hunts
+abbrev pub search-impl-Found-hunt-loop-hunts-bound {𝓁} : search-impl-Found-hunt-loop-hunts-bound-given {𝓁}
+search-impl-Found-hunt-loop-hunts-bound = 2 ^ 70
