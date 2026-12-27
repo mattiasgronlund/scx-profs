@@ -40,13 +40,13 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use std::vec::Vec;'
-        " use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes}; use geom::FloatOrder;"
+        " use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes}; use geom::sort_floats;"
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
     different={
         ("lib", "line_coplanar_circle_hits"): ("cylinder_circle", "Rust has `f64::sqrt`, which gives a NaN for a negative number. Rattle has `sqrt` of `proofs/vectors`, which gives 0 for it. The argument is not negative at this point"),
-        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "it is the same, and it calls `line_coplanar_circle_hits`"),
+        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "`sort_floats(&mut ts)` of `proofs/geom` stands for `ts.sort_by(f64::total_cmp)`: it is that call. It also calls `line_coplanar_circle_hits`"),
     },
     complete=("cylinder_circle",),
 )
