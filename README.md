@@ -12,6 +12,11 @@ SCX does not contain or build these proofs. It can name a revision of this repos
 | `proofs/` | the Rattle copies, their proofs and the scripts. Read [`proofs/README.md`](proofs/README.md) first |
 | `crates/scx-num/src/` | the Rust files that the proofs are about, unchanged and at the same paths as in SCX |
 
+There are also proofs for the crate `scx-algo`, and for the parts of `scx-num` that it calls. They are work in progress.
+[`proofs/ALGO.md`](proofs/ALGO.md) has their state, and the places where the Rust code does not do what its comment says.
+All of these proofs build. But the script agrees for only a part of their texts, and most of those Rust files are not
+in this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
+
 ## What is proved
 
 All functions of `fmath`, from the first test to the last phase:
