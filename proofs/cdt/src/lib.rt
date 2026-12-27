@@ -295,6 +295,190 @@ impl Cdt {
         self.last = last;
         Ok(())
     }
+
+    #[total]
+    fn locate_from(&self, t: u32, q: Point2) -> Result<Found, CdtError>
+        requires valid { specs.Valid self.now }
+        requires finite { specs.Finite2 q }
+        ensures ends { (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        self.locate_recording(t, q, &mut ())
+    }
+
+    #[total]
+    fn locate_recording(
+        &self,
+        mut t: u32,
+        q: Point2,
+        watch: &mut impl Watch,
+    ) -> Result<Found, CdtError>
+        requires valid { specs.Valid self.now }
+        requires finite { specs.Finite2 q }
+        ensures ends { (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        for _ in 0..=4 * self.tris.len() + 8 {
+            let tri = self.tri(t)?;
+            watch.read(t, tri);
+            let mut on = None;
+            let mut next = None;
+            for k in 0..3 {
+                let [_, a, b] = turn(tri.v, k);
+                match orient2d(self.pt(a)?, self.pt(b)?, q) {
+                    Ordering::Less => {
+                        next = Some(nth(tri.n, k));
+                        break;
+                    }
+                    Ordering::Equal => on = Some(k),
+                    Ordering::Greater => {}
+                }
+            }
+            match next {
+                Some(NONE) => return Err(CdtError::Lost),
+                Some(u) => t = u,
+                None => {
+                    return Ok(match on {
+                        Some(k) => Found::OnSide(t, k),
+                        None => Found::Inside(t),
+                    });
+                }
+            }
+        }
+        Err(CdtError::Lost)
+    }
+
+    fn insert(
+        &mut self,
+        q: u32,
+        todo: &mut Vec<(u32, usize)>,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError>
+        total_if {
+            budget.old.limit < 18446744073709551615
+        }
+        requires valid { specs.Valid self.old }
+        requires empty { todo.old ≡ [] }
+        ensures ends { result ≡ Ok tt → (todo.new ≡ []) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new) }
+        ensures valid { specs.Valid self.new }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((self.new ≡ self.old) × ((e ≡ types.Lost) ⊎ specs.Twin self.old q e))
+              ⊎ ((e ≡ types.Exhausted (record { limit = budget.old.limit })) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new))
+        }
+        ensures points { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        self.insert_recording(q, todo, budget, &mut ())
+    }
+
+    fn insert_recording(
+        &mut self,
+        q: u32,
+        todo: &mut Vec<(u32, usize)>,
+        budget: &mut Budget,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError>
+        total_if {
+            (budget.old.limit < 18446744073709551615) × ((state : _) (i : _) (tri : _) → impl-Watch-Watch.read-total_if this-call state i tri)
+            × ((state : _) (v : _) → impl-Watch-Watch.write-total_if this-call state v)
+        }
+        requires valid { specs.Valid self.old }
+        requires empty { todo.old ≡ [] }
+        ensures ends { result ≡ Ok tt → (todo.new ≡ []) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new) }
+        ensures valid { specs.Valid self.new }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((self.new ≡ self.old) × ((e ≡ types.Lost) ⊎ specs.Twin self.old q e))
+              ⊎ ((e ≡ types.Exhausted (record { limit = budget.old.limit })) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new))
+        }
+        ensures points { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        debug_assert!(todo.is_empty());
+        match self.locate_recording(self.last, self.pt(q)?, watch)? {
+            Found::Inside(t) => {
+                let Tri {
+                    v: [a, b, c],
+                    n: [na, nb, nc],
+                    c: [ca, cb, cc],
+                } = self.tri(t)?;
+                let (t1, t2) = (self.next_id(0)?, self.next_id(1)?);
+                *self.tri_mut(t)? = Tri {
+                    v: [q, b, c],
+                    n: [na, t1, t2],
+                    c: [ca, 0, 0],
+                };
+                self.tris.push(Tri {
+                    v: [q, c, a],
+                    n: [nb, t2, t],
+                    c: [cb, 0, 0],
+                });
+                self.tris.push(Tri {
+                    v: [q, a, b],
+                    n: [nc, t, t1],
+                    c: [cc, 0, 0],
+                });
+                self.anchor([(c, t1), (q, t2), (a, t2), (b, t2)], t2, watch)?;
+                self.repoint(nb, t, t1, watch)?;
+                self.repoint(nc, t, t2, watch)?;
+                todo.extend([(t, 0), (t1, 0), (t2, 0)]);
+            }
+            Found::OnSide(t, k) => {
+                let at = self.pt(q)?;
+                for v in self.tri(t)?.v {
+                    let corner = self.pt(v)?;
+                    if corner.x == at.x && corner.y == at.y {
+                        return Err(CdtError::Duplicate {
+                            first: v.min(q),
+                            second: v.max(q),
+                        });
+                    }
+                }
+                let Tri {
+                    v: [a, b, c],
+                    n: [u, nb, nc],
+                    c: [m, cb, cc],
+                } = self.tri(t)?.turned(k);
+                if u == NONE {
+                    return Err(CdtError::Lost);
+                }
+                watch.read(u, self.tri(u)?);
+                let Tri {
+                    v: [d, ..],
+                    n: [_, mc, mb],
+                    c: [_, uc, ub],
+                } = self.facing(t, u)?.0;
+                let (t1, u1) = (self.next_id(0)?, self.next_id(1)?);
+                *self.tri_mut(t)? = Tri {
+                    v: [a, b, q],
+                    n: [u1, t1, nc],
+                    c: [m, 0, cc],
+                };
+                self.tris.push(Tri {
+                    v: [a, q, c],
+                    n: [u, nb, t],
+                    c: [m, cb, 0],
+                });
+                *self.tri_mut(u)? = Tri {
+                    v: [d, c, q],
+                    n: [t1, u1, mb],
+                    c: [m, 0, ub],
+                };
+                self.tris.push(Tri {
+                    v: [d, q, b],
+                    n: [t, mc, u],
+                    c: [m, uc, 0],
+                });
+                self.anchor([(a, t1), (c, u), (d, u1), (q, u1), (b, u1)], u1, watch)?;
+                self.repoint(nb, t, t1, watch)?;
+                self.repoint(mc, u, u1, watch)?;
+                todo.extend([(t, 2), (t1, 1), (u, 2), (u1, 1)]);
+            }
+        }
+        self.legalize(todo, false, budget, watch)
+    }
+
     #[total]
     fn flip(
         &mut self,
@@ -351,58 +535,6 @@ impl Cdt {
         self.repoint(nb, t, u, watch)?;
         Ok(u)
     }
-    #[total]
-    fn locate_from(&self, t: u32, q: Point2) -> Result<Found, CdtError>
-        requires valid { specs.Valid self.now }
-        requires finite { specs.Finite2 q }
-        ensures ends { (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
-    {
-        self.locate_recording(t, q, &mut ())
-    }
-
-    #[total]
-    fn locate_recording(
-        &self,
-        mut t: u32,
-        q: Point2,
-        watch: &mut impl Watch,
-    ) -> Result<Found, CdtError>
-        requires valid { specs.Valid self.now }
-        requires finite { specs.Finite2 q }
-        ensures ends { (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
-    {
-        for _ in 0..=4 * self.tris.len() + 8 {
-            let tri = self.tri(t)?;
-            watch.read(t, tri);
-            let mut on = None;
-            let mut next = None;
-            for k in 0..3 {
-                let [_, a, b] = turn(tri.v, k);
-                match orient2d(self.pt(a)?, self.pt(b)?, q) {
-                    Ordering::Less => {
-                        next = Some(nth(tri.n, k));
-                        break;
-                    }
-                    Ordering::Equal => on = Some(k),
-                    Ordering::Greater => {}
-                }
-            }
-            match next {
-                Some(NONE) => return Err(CdtError::Lost),
-                Some(u) => t = u,
-                None => {
-                    return Ok(match on {
-                        Some(k) => Found::OnSide(t, k),
-                        None => Found::Inside(t),
-                    });
-                }
-            }
-        }
-        Err(CdtError::Lost)
-    }
-
     fn legalize(
         &mut self,
         todo: &mut Vec<(u32, usize)>,
