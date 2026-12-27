@@ -1,0 +1,188 @@
+-- The product of two intervals with finite ends, by the signs of the ends.
+from Rattle.interval.crate.proofs.OperationsBase use least_mono, most_mono, total
+from Rattle.interval.crate.proofs.OperationsBoxes use high_end, low_end
+from Rattle.interval.crate.proofs.OperationsCorners use Falls, Rises, corner_far, corner_high, corner_low, far_product, min_far, over_min, under_max
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ
+from Rattle.interval.specs.Rounded use Above, Below, Near, cmax, cmin
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.FloatOps use le_iff, mul_made, val-zero
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, largest, val
+from RattleIntegers.Integer use ℤ
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_cases
+from std.Bool use false, false≢true, true
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from std.Path use ap, ◌∙◌, subst, sym, ◌≡◌
+
+-- ---- The tests of the code, as facts on rationals
+
+pub ends_finite : (lo hi : Float) → lt (inf true) lo ≡ true → lt hi (inf false) ≡ true → le lo hi ≡ true
+    → IsFinite lo × IsFinite hi
+ends_finite (fin _ _ _) (fin _ _ _) _ _ _ = (tt, tt)
+ends_finite (fin _ _ _) (inf false) _ h _ = absurd (false≢true h)
+ends_finite (fin _ _ _) (inf true) _ _ h = absurd (false≢true h)
+ends_finite (fin _ _ _) (nan _ _ _) _ h _ = absurd (false≢true h)
+ends_finite (inf true) _ h _ _ = absurd (false≢true h)
+ends_finite (inf false) (inf false) _ h _ = absurd (false≢true h)
+ends_finite (inf false) (inf true) _ _ h = absurd (false≢true h)
+ends_finite (inf false) (fin _ _ _) _ _ h = absurd (false≢true h)
+ends_finite (inf false) (nan _ _ _) _ _ h = absurd (false≢true h)
+ends_finite (nan _ _ _) _ h _ _ = absurd (false≢true h)
+
+pub tested : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → val a ≤ val b
+tested a b p q h = (le_iff a b p q).0 (subst T (sym h) tt)
+
+pub refused : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ false → val b ≤ val a
+refused a b p q h = total _ _ λ order. subst T h ((le_iff a b p q).1 order)
+
+mod _ (e : ℤ) (a : Float) (p : IsFinite a) where
+  pub from_zero : le (fin false 0 e) a ≡ true → 𝟘 ≤ val a
+  from_zero h = subst (λ z. z ≤ val a) (val-zero false e) (tested (fin false 0 e) a tt p h)
+
+  pub not_from_zero : le (fin false 0 e) a ≡ false → val a ≤ 𝟘
+  not_from_zero h = subst (λ z. val a ≤ z) (val-zero false e) (refused (fin false 0 e) a tt p h)
+
+  pub to_zero : le a (fin false 0 e) ≡ true → val a ≤ 𝟘
+  to_zero h = subst (λ z. val a ≤ z) (val-zero false e) (tested a (fin false 0 e) p tt h)
+
+  pub not_to_zero : le a (fin false 0 e) ≡ false → 𝟘 ≤ val a
+  not_to_zero h = subst (λ z. z ≤ val a) (val-zero false e) (refused a (fin false 0 e) p tt h)
+
+pub above_low : (a : Float) (x : ℚ) → IsFinite a → AtLeastQ a x → val a ≤ x
+unfolding AtLeastQ
+above_low (fin _ _ _) _ _ h = h
+above_low (inf _) _ never _ = absurd never
+above_low (nan _ _ _) _ never _ = absurd never
+
+pub below_high : (a : Float) (x : ℚ) → IsFinite a → AtMostQ a x → x ≤ val a
+unfolding AtMostQ
+below_high (fin _ _ _) _ _ h = h
+below_high (inf _) _ never _ = absurd never
+below_high (nan _ _ _) _ never _ = absurd never
+
+-- ---- What `checked p q` holds
+
+abbrev pub Covers : (p q : Float) → ℚ → Type 0
+Covers p q z = ((r : Float) → Below p r → AtLeastQ r z) × ((r : Float) → Above q r → AtMostQ r z) × (p ≡ inf false → largest binary64 ≤ z)
+
+pub carry : (p q p' q' : Float) (z : ℚ) → p ≡ p' → q ≡ q' → Covers p' q' z → Covers p q z
+carry p q p' q' z same same' h = subst (λ f. Covers f q z) (sym same) (subst (λ f. Covers p' f z) (sym same') h)
+
+pub covers : (a b p c d q : Float) (z : ℚ) → IsFinite a → IsFinite b → Near a b p → Near c d q
+    → (val a * val b ≤ z) × (z ≤ val c * val d) → Covers p q z
+covers a b p c d q z A B n k (low, high) =
+    ( λ r below. least_mono r _ z (below _ n.near) low, λ r above. most_mono r _ z (above _ k.near) high
+    , λ is. ≤_trans _ _ _ (far_product a b p A B n is) low )
+
+-- ---- The product by the signs. `l ≤ x ≤ h` and `l' ≤ y ≤ h'`.
+
+mod _ (x y l h l' h' : ℚ) (lx : l ≤ x) (xh : x ≤ h) (ly : l' ≤ y) (yh : y ≤ h') where
+  pub up_up : 𝟘 ≤ l → 𝟘 ≤ l' → (l * l' ≤ x * y) × (x * y ≤ h * h')
+  up_up p q =
+      let y₊ : 𝟘 ≤ y = ≤_trans _ _ _ q ly in
+      let h₊ : 𝟘 ≤ h = ≤_trans _ _ _ p (≤_trans _ _ _ lx xh) in
+      ( lin (lx ✕ y₊ & p ✕ ly) (reify atom) unfold follows in tt
+      , lin (xh ✕ y₊ & h₊ ✕ yh) (reify atom) unfold follows in tt )
+
+  pub up_down : 𝟘 ≤ l → h' ≤ 𝟘 → (h * l' ≤ x * y) × (x * y ≤ l * h')
+  up_down p q =
+      let y₋ : y ≤ 𝟘 = ≤_trans _ _ _ yh q in
+      let h₊ : 𝟘 ≤ h = ≤_trans _ _ _ p (≤_trans _ _ _ lx xh) in
+      ( lin (xh ✕ y₋ & h₊ ✕ ly) (reify atom) unfold follows in tt
+      , lin (lx ✕ y₋ & p ✕ yh) (reify atom) unfold follows in tt )
+
+  pub up_both : 𝟘 ≤ l → l' ≤ 𝟘 → 𝟘 ≤ h' → (h * l' ≤ x * y) × (x * y ≤ h * h')
+  up_both p q q' =
+      let x₊ : 𝟘 ≤ x = ≤_trans _ _ _ p lx in
+      ( lin (x₊ ✕ ly & xh ✕ q) (reify atom) unfold follows in tt
+      , lin (x₊ ✕ yh & xh ✕ q') (reify atom) unfold follows in tt )
+
+  pub down_up : h ≤ 𝟘 → 𝟘 ≤ l' → (l * h' ≤ x * y) × (x * y ≤ h * l')
+  down_up p q =
+      let y₊ : 𝟘 ≤ y = ≤_trans _ _ _ q ly in
+      let l₋ : l ≤ 𝟘 = ≤_trans _ _ _ (≤_trans _ _ _ lx xh) p in
+      ( lin (lx ✕ y₊ & l₋ ✕ yh) (reify atom) unfold follows in tt
+      , lin (xh ✕ y₊ & p ✕ ly) (reify atom) unfold follows in tt )
+
+  pub down_down : h ≤ 𝟘 → h' ≤ 𝟘 → (h * h' ≤ x * y) × (x * y ≤ l * l')
+  down_down p q =
+      let y₋ : y ≤ 𝟘 = ≤_trans _ _ _ yh q in
+      let l₋ : l ≤ 𝟘 = ≤_trans _ _ _ (≤_trans _ _ _ lx xh) p in
+      ( lin (xh ✕ y₋ & p ✕ yh) (reify atom) unfold follows in tt
+      , lin (lx ✕ y₋ & l₋ ✕ ly) (reify atom) unfold follows in tt )
+
+  pub down_both : h ≤ 𝟘 → l' ≤ 𝟘 → 𝟘 ≤ h' → (l * h' ≤ x * y) × (x * y ≤ l * l')
+  down_both p q q' =
+      let x₋ : x ≤ 𝟘 = ≤_trans _ _ _ xh p in
+      ( lin (x₋ ✕ yh & lx ✕ q') (reify atom) unfold follows in tt
+      , lin (x₋ ✕ ly & lx ✕ q) (reify atom) unfold follows in tt )
+
+  pub both_up : l ≤ 𝟘 → 𝟘 ≤ h → 𝟘 ≤ l' → (l * h' ≤ x * y) × (x * y ≤ h * h')
+  both_up p p' q =
+      let y₊ : 𝟘 ≤ y = ≤_trans _ _ _ q ly in
+      ( lin (lx ✕ y₊ & p ✕ yh) (reify atom) unfold follows in tt
+      , lin (xh ✕ y₊ & p' ✕ yh) (reify atom) unfold follows in tt )
+
+  pub both_down : l ≤ 𝟘 → 𝟘 ≤ h → h' ≤ 𝟘 → (h * l' ≤ x * y) × (x * y ≤ l * l')
+  both_down p p' q =
+      let y₋ : y ≤ 𝟘 = ≤_trans _ _ _ yh q in
+      ( lin (xh ✕ y₋ & p' ✕ ly) (reify atom) unfold follows in tt
+      , lin (lx ✕ y₋ & p ✕ ly) (reify atom) unfold follows in tt )
+
+  -- Both intervals can hold 0: two products can be the least, and two the largest.
+  pub both_low : (m : ℚ) → l ≤ 𝟘 → 𝟘 ≤ h → m ≤ h' * l → m ≤ l' * h → m ≤ x * y
+  both_low m p p' a b =
+      ≤_cases ℚ_algebra 𝟘 y
+        (λ y₊. lin (lx ✕ y₊ & p ✕ yh & a) (reify atom) unfold follows in tt)
+        (λ y₋. lin (xh ✕ y₋ & p' ✕ ly & b) (reify atom) unfold follows in tt)
+
+  pub both_high : (m : ℚ) → l ≤ 𝟘 → 𝟘 ≤ h → l' * l ≤ m → h' * h ≤ m → x * y ≤ m
+  both_high m p p' a b =
+      ≤_cases ℚ_algebra 𝟘 y
+        (λ y₊. lin (xh ✕ y₊ & p' ✕ yh & b) (reify atom) unfold follows in tt)
+        (λ y₋. lin (lx ✕ y₋ & p ✕ ly & a) (reify atom) unfold follows in tt)
+
+-- Two finite factors give no NaN.
+pub not_nan : (a b r : Float) → IsFinite a → IsFinite b → Near a b r → ¬ T (is_nan r)
+not_nan _ _ (fin _ _ _) _ _ _ never = never
+not_nan _ _ (inf _) _ _ _ never = never
+not_nan a b (nan s q n) p p' near _ =
+    let (t, c, d, _, result, _) = mul_made binary64 a b p p' in
+    false≢true (sym (is_nan-round binary64 t c d) ∙ ap is_nan (sym (near.far (λ never. never) ∙ result)))
+
+rises_at : (f : Float) (y m : ℚ) → IsFinite f → Rises f y m → m ≤ val f * y
+rises_at (fin _ _ _) _ _ _ h = h
+rises_at (inf _) _ _ never _ = absurd never
+rises_at (nan _ _ _) _ _ never _ = absurd never
+
+falls_at : (f : Float) (y m : ℚ) → IsFinite f → Falls f y m → val f * y ≤ m
+falls_at (fin _ _ _) _ _ _ h = h
+falls_at (inf _) _ _ never _ = absurd never
+falls_at (nan _ _ _) _ _ never _ = absurd never
+
+-- Both intervals can hold 0.
+pub covers_mixed : (l h l' h' p q r s : Float) (x y : ℚ)
+    → IsFinite l → IsFinite h → IsFinite l' → IsFinite h'
+    → Near l h' p → Near h l' q → Near l l' r → Near h h' s
+    → T (fits binary64 (cmin p q)) → T (fits binary64 (cmax r s))
+    → val l ≤ x → x ≤ val h → val l' ≤ y → y ≤ val h' → val l ≤ 𝟘 → 𝟘 ≤ val h
+    → Covers (cmin p q) (cmax r s) (x * y)
+covers_mixed l h l' h' p q r s x y fl fh fl' fh' np nq nr ns good good' lx xh ly yh l₋ h₊ =
+    ( (λ e below. low_end (cmin p q) e _ below good λ own small.
+        let (op, oq) = over_min _ p q (not_nan h l' q fh fl' nq) own in
+        both_low x y (val l) (val h) (val l') (val h') lx xh ly yh _ l₋ h₊
+          (rises_at h' _ _ fh' (corner_low l h' p (val (cmin p q)) fl np op small))
+          (rises_at l' _ _ fl' (corner_low h l' q (val (cmin p q)) fh nq oq small)))
+    , (λ e above. high_end (cmax r s) e _ above good' λ own small.
+        let (ur, us) = under_max _ r s (not_nan h h' s fh fh' ns) own in
+        both_high x y (val l) (val h) (val l') (val h') lx xh ly yh _ l₋ h₊
+          (falls_at l' _ _ fl' (corner_high l l' r (val (cmax r s)) fl nr ur small))
+          (falls_at h' _ _ fh' (corner_high h h' s (val (cmax r s)) fh ns us small)))
+    , (λ is.
+        let (P, Q) = min_far p q (not_nan h l' q fh fl' nq) is in
+        both_low x y (val l) (val h) (val l') (val h') lx xh ly yh _ l₋ h₊
+          (rises_at h' _ _ fh' (corner_far l h' p fl np P))
+          (rises_at l' _ _ fl' (corner_far h l' q fh nq Q))) )

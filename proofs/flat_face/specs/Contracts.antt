@@ -1,0 +1,149 @@
+-- What the functions promise that is not only a formula.
+from Rattle.affine.specs use GoodFrame, makes_frame
+from Rattle.affine.types use Frame
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌
+from Rattle.datum.specs use IsAtan2, sketch_hint
+from Rattle.extents.specs.Apart use Doubles2
+from Rattle.extents.specs.Contracts use Holds2, Valid2
+from Rattle.extents.types use Extent2d
+from Rattle.flat_face.specs.Formulas use
+    anchor, at_middle, cover, facing_side, finite_point, flush_target, is_level, local, moved_by, plane, shadow
+from Rattle.flat_face.types use FaceOntoPlane, FlatOutline, FlushTarget
+from Rattle.vectors.specs.Contracts use FiniteV, IsNearUnit
+from Rattle.vectors.specs.Formulas use
+    cross, direction, dot, gap, has_direction, has_unit, is_finite, one, scaled, scaled_length, unit, zero
+from Rattle.vectors.types use Point2, Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, binary64, finite, is_nan, le, lt, of_bits
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- `x` is between the two ends, or it is a NaN.
+abbrev pub Between : Float → Float → Float → Type 0
+Between a b x = (is_nan x ≡ true) ⊎ ((le a x ≡ true) × (le x b ≡ true))
+
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each P [] = Unit {0}
+Each P (x ∷ xs) = P x × Each P xs
+
+abbrev pub Any : {A : Type 0} → (A → Type 0) → List A → Type 0
+Any P [] = ⊥
+Any P (x ∷ xs) = P x ⊎ Any P xs
+
+-- The box holds all coordinates that are not a NaN, and each of its four sides is a coordinate of one of the points.
+abbrev pub Tight : List (Point2 Float) → Extent2d → Type 0
+Tight ps e =
+    Each (λ p. Between e.min.x e.max.x p.x × Between e.min.y e.max.y p.y) ps
+    × Any (λ p. e.min.x ≡ p.x) ps × Any (λ p. e.max.x ≡ p.x) ps
+    × Any (λ p. e.min.y ≡ p.y) ps × Any (λ p. e.max.y ≡ p.y) ps
+
+abbrev pub ValidTarget : FlushTarget → Type 0
+ValidTarget t = Valid2 t.shadow
+
+-- The motion of a finite point `at` with the normal `n`: an offset for a parallel target, else a turn and a move.
+-- There is no motion for a point that is not finite, and for a cross product that has no direction.
+abbrev pub Onto : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+Onto at n t None =
+    (finite_point at ≡ false)
+    ⊎ ((is_level n.field-0 t.z.field-0 ≡ false)
+      × (has_direction (cross n.field-0 (facing_side n.field-0 t.z.field-0)) ≡ false))
+Onto at n t (Some (FaceOntoPlane.Offset d)) =
+    (finite_point at ≡ true) × (is_level n.field-0 t.z.field-0 ≡ true) × (d ≡ dot (gap t.origin at) n.field-0)
+Onto at n t (Some (FaceOntoPlane.Turn origin axis angle translate)) =
+    let to = facing_side n.field-0 t.z.field-0 in
+    (finite_point at ≡ true) × (is_level n.field-0 t.z.field-0 ≡ false)
+    × (has_direction (cross n.field-0 to) ≡ true) × (origin ≡ at) × (axis.field-0 ≡ direction (cross n.field-0 to))
+    × IsAtan2 (scaled_length (cross n.field-0 to)) (dot n.field-0 to) angle
+    × (translate ≡ scaled to (dot (gap t.origin at) to))
+
+-- The fields are finite, and the exact square of the length is within 2^-49 of 1. Each constructor of `UnitVec3` that
+-- makes a length gives this.
+abbrev pub Fine : Vec3 Float → Type 0
+Fine v = FiniteV v × IsNearUnit v
+
+-- `FRAC_PI_2`.
+abbrev pub quarter_turn : Float
+quarter_turn = of_bits binary64 0x3ff921fb54442d18
+
+-- For two unit normals: there is no motion exactly when `at` is not finite, the turn starts and ends on the same side,
+-- and its angle is from 0 to a quarter turn.
+abbrev pub Motion : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+Motion at n t None = finite_point at ≡ false
+Motion at n t (Some (FaceOntoPlane.Offset _)) = finite_point at ≡ true
+Motion at n t (Some (FaceOntoPlane.Turn _ axis angle _)) =
+    (finite_point at ≡ true) × Fine axis.field-0 × (lt (dot n.field-0 (facing_side n.field-0 t.z.field-0)) zero ≡ false)
+    × (le zero angle ≡ true) × (le angle quarter_turn ≡ true)
+
+abbrev pub Moves : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+Moves at n t result = Fine n.field-0 → Fine t.z.field-0 → Motion at n t result
+
+-- The two normals are not opposite: the rounded cosine is above the rounded `facing - 1`.
+abbrev pub looks_away : FlatOutline → FlushTarget → Float → Bool
+looks_away o t facing = lt (facing - one) (dot o.normal.field-0 t.plane.z.field-0)
+
+abbrev pub NoneShared : Extent2d → Extent2d → Type 0
+NoneShared a b = (q : Point2 Float) → Holds2 a q → Holds2 b q → ⊥
+
+abbrev pub Shared : Extent2d → Extent2d → Type 0
+Shared a b = (q : Point2 Float) × Holds2 a q × Holds2 b q
+
+-- `m` is the moved outline. Its two shadows share a point, and the gap is the height of its anchor. For no gap, there is
+-- one of four reasons.
+abbrev pub Gap : FlatOutline → FlatOutline → FlushTarget → Float → Option Float → Type 0
+Gap o m t facing None =
+    (looks_away o t facing ≡ true)
+    ⊎ (shadow m t.plane ≡ None)
+    ⊎ ((e : Extent2d) × (shadow m t.plane ≡ Some e) × NoneShared e t.shadow)
+    ⊎ ((p : Point3 Float) × (anchor m ≡ Some p) × (finite (local t.plane p).z ≡ false))
+Gap o m t facing (Some d) =
+    (looks_away o t facing ≡ false)
+    × ((e : Extent2d) × (shadow m t.plane ≡ Some e) × Shared e t.shadow)
+    × ((p : Point3 Float) × (anchor m ≡ Some p) × (d ≡ (local t.plane p).z) × (finite d ≡ true))
+
+abbrev pub Flush : FlatOutline → Vec3 Float → FlushTarget → Float → Option Float → Type 0
+Flush o by t facing result = Valid2 t.shadow → Doubles2 t.shadow → Gap o (moved_by by o) t facing result
+
+-- ---- The cause of each `None`
+
+-- The outline has no point and no rim, or its anchor is not finite, or its normal gives no frame.
+abbrev pub PlaneFails : FlatOutline → Type 0
+PlaneFails o =
+    ((o.points ≡ []) × (o.rims ≡ []))
+    ⊎ ((p : Point3 Float) × (anchor o ≡ Some p)
+      × ((finite_point p ≡ false)
+        ⊎ (is_finite o.normal.field-0 ≡ false)
+        ⊎ (has_unit o.normal.field-0 ≡ false)
+        ⊎ (makes_frame p (unit o.normal.field-0) (sketch_hint (unit o.normal.field-0)) ≡ false)))
+
+-- The frame is good, and its origin is the anchor.
+abbrev pub PlaneOf : FlatOutline → Option Frame → Type 0
+PlaneOf o None = PlaneFails o
+PlaneOf o (Some f) = GoodFrame f × (anchor o ≡ Some f.origin)
+
+abbrev pub is_infinite : Float → Type 0
+is_infinite x = (finite x ≡ false) × (is_nan x ≡ false)
+
+-- One coordinate of the points has no range: each one is a NaN (also for no points), or one of them is infinite.
+abbrev pub NoRange : (Point2 Float → Float) → List (Point2 Float) → Type 0
+NoRange part ps = Each (λ p. is_nan (part p) ≡ true) ps ⊎ Any (λ p. is_infinite (part p)) ps
+
+abbrev pub ShadowFails : FlatOutline → Frame → Type 0
+ShadowFails o f = NoRange (λ p. p.x) (cover o f) ⊎ NoRange (λ p. p.y) (cover o f)
+
+abbrev pub ShadowOf : FlatOutline → Frame → Option Extent2d → Type 0
+ShadowOf o f None = ShadowFails o f
+ShadowOf o f (Some _) = Unit {0}
+
+abbrev pub TargetFails : FlatOutline → Type 0
+TargetFails o = PlaneFails o ⊎ ((f : Frame) × (plane o ≡ Some f) × ShadowFails o f)
+
+abbrev pub TargetOf : FlatOutline → Option FlushTarget → Type 0
+TargetOf o None = TargetFails o
+TargetOf o (Some t) = GoodFrame t.plane × (anchor o ≡ Some t.plane.origin)
+
+-- There is no target, or the middle of its box is not finite in the world.
+abbrev pub CentreOf : FlatOutline → Option (Point3 Float) → Type 0
+CentreOf o None = TargetFails o ⊎ ((t : FlushTarget) × (flush_target o ≡ Some t) × (finite_point (at_middle t) ≡ false))
+CentreOf o (Some p) = finite_point p ≡ true

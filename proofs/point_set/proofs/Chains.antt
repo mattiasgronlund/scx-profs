@@ -1,0 +1,240 @@
+-- The lists that the two passes of `convex_hull` make.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.point_set.specs use Chain, Every, HullOf, Round, origin, turn
+from RattleFloats.Ieee use Float, lt
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-reverse, length-take_of_le, take, take_left,
+    take_of_length-le
+from std.Bool use true
+from std.List use
+    List, Mem, [], append-nil, append_assoc, mem-cons_of_mem, mem-cons_self, reverse, reverse-cons,
+    ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Pt : Type 0
+Pt = List Float
+
+-- ---- `Every`
+
+pub every_append : {A : Type 0} {Q : A → Type 0} (xs ys : List A) → Every Q xs → Every Q ys → Every Q (xs ++ ys)
+every_append [] ys _ h = h
+every_append (x ∷ xs) ys (q, g) h = (q, every_append xs ys g h)
+
+pub every_take : {A : Type 0} {Q : A → Type 0} (n : ℕ) (xs : List A) → Every Q xs → Every Q (take n xs)
+every_take zero xs _ = tt
+every_take (suc n) [] _ = tt
+every_take (suc n) (x ∷ xs) (q, g) = (q, every_take n xs g)
+
+pub every_right : {A : Type 0} {Q : A → Type 0} (xs ys : List A) → Every Q (xs ++ ys) → Every Q ys
+every_right [] ys h = h
+every_right (x ∷ xs) ys h = every_right xs ys h.1
+
+pub every_all : {A : Type 0} {Q : A → Type 0} (xs : List A) → ((x : A) → Mem x xs → Q x) → Every Q xs
+every_all [] _ = tt
+every_all (x ∷ xs) f = (f x mem-cons_self, every_all xs λ y m. f y (mem-cons_of_mem x m))
+
+pub every_drop : {A : Type 0} {Q : A → Type 0} (n : ℕ) (xs : List A) → Every Q xs → Every Q (drop n xs)
+every_drop zero xs h = h
+every_drop (suc n) [] _ = tt
+every_drop (suc n) (x ∷ xs) (_, g) = every_drop n xs g
+
+pub every_reverse : {A : Type 0} {Q : A → Type 0} (xs : List A) → Every Q xs → Every Q (reverse xs)
+every_reverse [] _ = tt
+every_reverse {Q = Q} (x ∷ xs) (q, g) = subst (Every Q) (sym (reverse-cons x xs)) (every_append (reverse xs) [ x ] (every_reverse xs g) (q, tt))
+
+-- ---- Chains
+
+-- The test that lets a pass add `p`.
+abbrev pub Ready : List Pt → Pt → Type 0
+Ready h p = (length h < 2) ⊎ ((a : Pt) × (b : Pt) × (drop (length h - 2) h ≡ a ∷ b ∷ []) × (lt origin (turn a b p) ≡ true))
+
+pub chain_take : (n : ℕ) (l : List Pt) → Chain l → Chain (take n l)
+chain_take zero l _ = tt
+chain_take (suc n) [] _ = tt
+chain_take (suc n) (a ∷ []) _ = grind_qf
+chain_take (suc zero) (a ∷ b ∷ r) _ = tt
+chain_take (suc (suc n)) (a ∷ b ∷ []) _ = grind_qf
+chain_take (suc (suc zero)) (a ∷ b ∷ c ∷ r) _ = tt
+chain_take (suc (suc (suc n))) (a ∷ b ∷ c ∷ r) (t, g) = (t, chain_take (suc (suc n)) (b ∷ c ∷ r) g)
+
+shorter : (a b c : Pt) (r : List Pt) → drop (length (b ∷ c ∷ r) - 2) (b ∷ c ∷ r) ≡ drop (length (a ∷ b ∷ c ∷ r) - 2) (a ∷ b ∷ c ∷ r)
+shorter a b c r =
+    let one : length (b ∷ c ∷ r) - 2 ≡ length r = omega in
+    let two : length (a ∷ b ∷ c ∷ r) - 2 ≡ suc (length r) = omega in
+    ap (λ n. drop n (b ∷ c ∷ r)) one ∙ sym (ap (λ n. drop n (a ∷ b ∷ c ∷ r)) two)
+
+pub chain_push : (h : List Pt) (p : Pt) → Chain h → Ready h p → Chain (h ++ [ p ])
+chain_push [] p _ _ = tt
+chain_push (a ∷ []) p _ _ = tt
+chain_push (a ∷ b ∷ []) p _ (inl short) = absurd (omega only short)
+chain_push (a ∷ b ∷ []) p _ (inr (a', b', are, turns)) = (grind_qf only (are, turns), tt)
+chain_push (a ∷ b ∷ c ∷ r) p (t, g) (inl short) = absurd (omega only short)
+chain_push (a ∷ b ∷ c ∷ r) p (t, g) (inr (a', b', are, turns)) = (t, chain_push (b ∷ c ∷ r) p g (inr (a', b', shorter a b c r ∙ are, turns)))
+
+-- ---- What the inner loops leave
+
+-- `h` is a first part of `whole` with at least `base` points, or all of it.
+abbrev pub Cut : ℕ → List Pt → List Pt → Type 0
+Cut base whole h = (h ≡ take (length h) whole) × (length h ≤ length whole) × ((h ≡ whole) ⊎ (base ≤ length h))
+
+pub cut_none : (base : ℕ) (h : List Pt) → Cut base h h
+cut_none base h = (sym (take_of_length-le h (omega)), omega, inl refl)
+
+take_twice : (n : ℕ) (k : ℕ) (l : List Pt) → n ≤ k → take n (take k l) ≡ take n l
+take_twice zero k l _ = refl
+take_twice (suc n) zero l le = absurd (omega only le)
+take_twice (suc n) (suc k) [] _ = refl
+take_twice (suc n) (suc k) (x ∷ l) le = ap (λ t. x ∷ t) (take_twice n k l (omega only le))
+
+pub cut_more : (base : ℕ) (whole h less : List Pt) → Cut base whole h → base < length h → less ≡ take (length h - 1) h → Cut base whole less
+cut_more base whole h less (is, le, _) more made =
+    let size : length less ≡ length h - 1 = ap length made ∙ length-take_of_le (length h - 1) h (omega) in
+    (made ∙ ap (take (length h - 1)) is ∙ take_twice (length h - 1) (length h) whole (omega) ∙ ap (λ n. take n whole) (sym size),
+      omega only (size, le), inr (omega only (size, more)))
+
+-- ---- The first pass
+
+abbrev pub From : List Pt → List Pt → Type 0
+From points = Every (λ v. Mem v points)
+
+abbrev pub First : (points h rest : List Pt) → Type 0
+First points h rest =
+    Chain h × From points h × From points rest × (length h + length rest ≤ length points) × (take 1 (h ++ rest) ≡ take 1 points)
+    × ((2 ≤ length h) ⊎ (length h + length rest ≡ length points))
+
+same_start : (h0 h : List Pt) (p : Pt) (rest : List Pt) → Cut 1 h0 h → take 1 ((h ++ [ p ]) ++ rest) ≡ take 1 (h0 ++ (p ∷ rest))
+same_start [] [] p rest _ = refl
+same_start (x ∷ h0) [] p rest (_, _, inl is) = grind_qf only is
+same_start (x ∷ h0) [] p rest (_, _, inr more) = absurd (omega only more)
+same_start [] (y ∷ h) p rest (is, le, _) = absurd (omega only le)
+same_start (x ∷ h0) (y ∷ h) p rest (is, _, _) = grind_qf only is
+
+pub first_step : (points h0 h rest next : List Pt) (p : Pt) → First points h0 (p ∷ rest) → Cut 1 h0 h → Ready h p → next ≡ h ++ [ p ] → First points next rest
+first_step points h0 h rest next p (chain, among, (q, left), size, start, many) cut ready is =
+    let grown : length (h ++ [ p ]) ≡ length h + 1 = length-append h [ p ] in
+    subst (λ l. First points l rest) (sym is)
+      (chain_push h p (subst Chain (sym cut.0) (chain_take (length h) h0 chain)) ready,
+        every_append h [ p ] (subst (From points) (sym cut.0) (every_take (length h) h0 among)) (q, tt), left,
+        omega only (size, cut.1, grown), same_start h0 h p rest cut ∙ start,
+        elim cut.2 [
+          | inl same ↦ elim many [
+            | inl two ↦ inl (omega only (two, grown, ap length same))
+            | inr all ↦ inr (omega only (all, grown, ap length same)) ]
+          | inr one ↦ inl (omega only (one, grown)) ])
+
+-- ---- The second pass
+
+abbrev pub last_of : Pt → List Pt → Pt
+last_of z [] = z
+last_of z (x ∷ l) = last_of x l
+
+last_mid : (z : Pt) (xs : List Pt) (p : Pt) (rest : List Pt) → last_of z (xs ++ (p ∷ rest)) ≡ last_of p rest
+last_mid z [] p rest = refl
+last_mid z (x ∷ xs) p rest = last_mid x xs p rest
+
+split_last : (x : Pt) (l : List Pt) → (init : List Pt) × (x ∷ l ≡ init ++ [ last_of x l ]) × (suc (length init) ≡ length (x ∷ l))
+split_last x [] = ([], refl, refl)
+split_last x (y ∷ l) = let (init, is, size) = split_last y l in (x ∷ init, ap (λ t. x ∷ t) is, ap suc size)
+
+-- `low` is what the first pass left, and `z` is its last point.
+abbrev pub Back : (points low h rest : List Pt) → Type 0
+Back points low h rest =
+    (init : List Pt) × (z : Pt) × (upper : List Pt) × (h ≡ init ++ (z ∷ upper)) × (low ≡ init ++ [ z ]) × Chain (z ∷ upper)
+    × From points upper × From points rest × (length upper + length rest < length points)
+    × (take 1 points ≡ [ last_of z (upper ++ rest) ]) × ((1 ≤ length upper) ⊎ (1 ≤ length rest))
+
+pub back_start : (points low : List Pt) → First points low [] → 3 ≤ length points → Back points low low (drop 1 (reverse points))
+back_start points [] (_, _, _, _, _, inl two) _ = absurd (omega only two)
+back_start points [] (_, _, _, _, _, inr all) large = absurd (omega only (all, large))
+back_start [] (x ∷ l) _ large = absurd (omega only large)
+back_start (p0 ∷ more) (x ∷ l) first large =
+    let (init, is, _) = split_last x l in
+    let points = p0 ∷ more in
+    let whole : length (reverse points) ≡ length points = length-reverse points in
+    let rest = drop 1 (reverse points) in
+    let mine : From points points = every_all points (λ _ m. m) in
+    let turned : reverse points ≡ reverse more ++ [ p0 ] = reverse-cons p0 more in
+    let there : 1 ≤ length (reverse more) = omega only (length-reverse more, large) in
+    let parts : rest ≡ drop 1 (reverse more) ++ [ p0 ] = ap (drop 1) turned ∙ drop-append_of_le 1 (reverse more) [ p0 ] there in
+    let size : length rest + 1 ≡ length points = grind only (length-drop 1 (reverse points), whole, large) in
+    (init, last_of x l, [], is, is, tt, tt,
+      every_drop 1 (reverse points) (every_reverse points mine),
+      omega only size,
+      ap (λ q. [ q ]) (sym (ap (last_of (last_of x l)) parts ∙ last_mid (last_of x l) (drop 1 (reverse more)) p0 [])),
+      inr (omega only (size, large)))
+
+take_past : (init : List Pt) (n : ℕ) (l : List Pt) → take (length init + n) (init ++ l) ≡ init ++ take n l
+take_past [] n l = let is : length {A = Pt} [] + n ≡ n = omega in ap (λ k. take k l) is
+take_past (x ∷ init) n l =
+    let is : length (x ∷ init) + n ≡ suc (length init + n) = omega in
+    ap (λ k. take k (x ∷ (init ++ l))) is ∙ ap (λ t. x ∷ t) (take_past init n l)
+
+drop_past : (init : List Pt) (n : ℕ) (l : List Pt) → drop (length init + n) (init ++ l) ≡ drop n l
+drop_past [] n l = let is : length {A = Pt} [] + n ≡ n = omega in ap (λ k. drop k l) is
+drop_past (x ∷ init) n l =
+    let is : length (x ∷ init) + n ≡ suc (length init + n) = omega in
+    ap (λ k. drop k (x ∷ (init ++ l))) is ∙ drop_past init n l
+
+one_or_none : (k : ℕ) → (k ≡ 0) ⊎ (1 ≤ k)
+one_or_none zero = inl refl
+one_or_none (suc k) = inr (omega)
+
+pub back_step : (points low h0 h rest next : List Pt) (p : Pt) → Back points low h0 (p ∷ rest) → Cut (length low) h0 h
+    → (length h ≤ length low) ⊎ Ready h p → next ≡ h ++ [ p ] → Back points low next rest
+back_step points low h0 h rest next p (init, z, upper0, is0, is_low, chain, among, (q, left), size, start, _) cut ready is =
+    let low_size : length low ≡ length init + 1 = ap length is_low ∙ length-append init [ z ] in
+    let whole : length h0 ≡ length init + suc (length upper0) = ap length is0 ∙ length-append init (z ∷ upper0) in
+    let enough : length init + 1 ≤ length h = elim cut.2 [
+      | inl same ↦ omega only (whole, ap length same)
+      | inr base ↦ omega only (base, low_size) ] in
+    let k = length h - length init - 1 in
+    let upper = take k upper0 in
+    let count : length h ≡ length init + suc k = omega only enough in
+    let upper_size : length upper ≡ k = length-take_of_le k upper0 (omega only (count, whole, cut.1)) in
+    let is_h : h ≡ init ++ (z ∷ upper) =
+      cut.0 ∙ ap (λ n. take n h0) count ∙ ap (take (length init + suc k)) is0 ∙ take_past init (suc k) (z ∷ upper0) in
+    let at_two : 1 ≤ k → length h - 2 ≡ length init + (length (z ∷ upper) - 2) = λ one. omega only (one, count, upper_size) in
+    let ready_here : Ready (z ∷ upper) p = elim ready [
+      | inl short ↦ inl (omega only (short, low_size, count, upper_size))
+      | inr (inl short) ↦ inl (omega only (short, count, upper_size))
+      | inr (inr (a, b, are, turns)) ↦ elim (one_or_none k) [
+        | inl none ↦ inl (omega only (none, upper_size))
+        | inr one ↦ inr (a, b,
+            sym (ap (λ n. drop n h) (at_two one) ∙ ap (drop (length init + (length (z ∷ upper) - 2))) is_h
+              ∙ drop_past init (length (z ∷ upper) - 2) (z ∷ upper)) ∙ are, turns) ] ] in
+    (init, z, upper ++ [ p ], is ∙ ap (λ l. l ++ [ p ]) is_h ∙ append_assoc init (z ∷ upper) [ p ], is_low,
+      chain_push (z ∷ upper) p (chain_take (suc k) (z ∷ upper0) chain) ready_here,
+      every_append upper [ p ] (every_take k upper0 among) (q, tt), left,
+      omega only (size, length-append upper [ p ], upper_size, count, whole, cut.1),
+      start ∙ ap (λ q. [ q ]) (last_mid z upper0 p rest ∙ sym (last_mid z upper p rest) ∙ ap (last_of z) (sym (append_assoc upper [ p ] rest))),
+      inl (omega only (length-append upper [ p ])))
+
+-- ---- The hull
+
+pub hull_made : (points low h r : List Pt) → First points low [] → Back points low h [] → r ≡ take (length h - 1) h → 3 ≤ length points → HullOf points r
+hull_made points low h r first (init, z, [], _, _, _, _, _, _, _, inl one) is large = absurd (omega only one)
+hull_made points low h r first (init, z, [], _, _, _, _, _, _, _, inr one) is large = absurd (omega only one)
+hull_made points low h r (chain_low, among_low, _, size_low, start_low, many) (init, z, x ∷ up, is_h, is_low, chain, among, _, size, start, _) is large =
+    let (u, parts, u_size) = split_last x up in
+    let a = last_of x up in
+    let cut_at : length h - 1 ≡ length init + suc (length u) = omega only (ap length is_h, length-append init (z ∷ x ∷ up), u_size) in
+    let gone : r ≡ init ++ (z ∷ u) =
+      is ∙ ap (λ n. take n h) cut_at ∙ ap (take (length init + suc (length u))) is_h
+      ∙ take_past init (suc (length u)) (z ∷ x ∷ up) ∙ ap (λ l. init ++ (z ∷ take (length u) l)) parts
+      ∙ ap (λ l. init ++ (z ∷ l)) (take_left u [ a ]) in
+    let low_size : length low ≡ length init + 1 = ap length is_low ∙ length-append init [ z ] in
+    let r_size : length r ≡ length init + suc (length u) = ap length gone ∙ length-append init (z ∷ u) in
+    let two : 2 ≤ length low = elim many [ | inl two ↦ two | inr all ↦ omega only (all, large) ] in
+    let heads : take 1 low ≡ [ a ] = ap (take 1) (sym (append-nil low)) ∙ start_low ∙ start ∙ ap (λ l. [ last_of z l ]) (append-nil (x ∷ up)) in
+    (subst (From points) (sym (gone ∙ sym (append_assoc init [ z ] u) ∙ ap (λ l. l ++ u) (sym is_low)))
+        (every_append low u among_low (subst (From points) (ap (take (length u)) parts ∙ take_left u [ a ]) (every_take (length u) (x ∷ up) among))),
+      inr (omega only (r_size, low_size, size_low, size, u_size, append-nil (x ∷ up))),
+      inr (round init is_low heads gone two (subst (λ l. Chain (z ∷ l)) parts chain)))
+  where
+    round : (init : List Pt) → low ≡ init ++ [ z ] → take 1 low ≡ [ last_of x up ] → r ≡ init ++ (z ∷ (split_last x up).0)
+        → 2 ≤ length low → Chain (z ∷ ((split_last x up).0 ++ [ last_of x up ])) → Round r
+    round [] is_low _ _ two _ = absurd (omega only (two, ap length is_low))
+    round (b ∷ middle) is_low heads gone _ back =
+        let same : b ≡ last_of x up = grind_qf only (is_low, heads) in
+        (b, z, middle, (split_last x up).0, gone, subst Chain is_low chain_low, subst (λ q. Chain (z ∷ ((split_last x up).0 ++ [ q ]))) (sym same) back)

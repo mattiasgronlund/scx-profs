@@ -1,0 +1,161 @@
+-- What the voxel hash promises.
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, length, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, Limit, NumError
+from Rattle.hash_table.types use BucketItem, HashTable
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, set
+from std.Bool use cond
+from std.List use map
+
+-- The value is in the list.
+abbrev pub In : ℕ → List ℕ → Type 0
+In _ [] = ⊥
+In v (x ∷ rest) = (v ≡ x) ⊎ In v rest
+
+-- `v` comes last if the list does not have it. Otherwise the list stays.
+abbrev pub AddsUnique : List ℕ → ℕ → List ℕ → Type 0
+AddsUnique old v new = (In v old × (new ≡ old)) ⊎ ((In v old → ⊥) × (new ≡ old ++ v ∷ []))
+
+-- A larger capacity: at least 64 more, if that number is a `usize`.
+abbrev pub Grown : ℕ → ℕ → Type 0
+Grown n larger = (n + 64 < 2 ^ 64 → n + 64 ≤ larger) × (2 ^ 64 ≤ n + 64 → larger + 1 ≡ 2 ^ 64)
+
+abbrev pub is_removed : BucketItem → Bool
+is_removed r = elim r.bucket_index [ Some _ ↦ false | None ↦ true ]
+
+-- The number of the records that are in a bucket, and the number of the removed records.
+abbrev pub live : List BucketItem → ℕ
+live [] = 0
+live (r ∷ rest) = elim r.bucket_index [ Some _ ↦ 1 | None ↦ 0 ] + live rest
+
+abbrev pub gone : List BucketItem → ℕ
+gone [] = 0
+gone (r ∷ rest) = elim r.bucket_index [ Some _ ↦ 0 | None ↦ 1 ] + gone rest
+
+-- The records at the indices `l` are the walk from `start` along the link `next`. The walk ends.
+abbrev pub Chain : (BucketItem → Option ℕ) → List BucketItem → Option ℕ → List ℕ → Type 0
+Chain _ _ None [] = ⊤
+Chain next all (Some i) (j ∷ rest) =
+    (r : BucketItem) × (i ≡ j) × (get_elem? all i ≡ Some r) × Chain next all (next r) rest
+Chain _ _ None (_ ∷ _) = ⊥
+Chain _ _ (Some _) [] = ⊥
+
+abbrev pub in_bucket : BucketItem → Option ℕ
+in_bucket r = r.next_bucket_item
+
+abbrev pub in_used : BucketItem → Option ℕ
+in_used r = r.next_used_bucket
+
+-- The record i is in the bucket b.
+abbrev pub Held : List BucketItem → ℕ → ℕ → Type 0
+Held all b i = (r : BucketItem) × (get_elem? all i ≡ Some r) × (r.bucket_index ≡ Some b)
+
+-- The record i is the first of some bucket.
+abbrev pub Heads : List (Option ℕ) → ℕ → Type 0
+Heads buckets i = (b : ℕ) × (get_elem? buckets b ≡ Some (Some i))
+
+-- The walk from `start` has exactly the indices with `P`.
+abbrev pub Walks : (BucketItem → Option ℕ) → List BucketItem → Option ℕ → (ℕ → Type 0) → List ℕ → Type 0
+Walks next all start P l = Chain next all start l × ((i : ℕ) → In i l → P i) × ((i : ℕ) → P i → In i l)
+
+-- Each bucket has exactly its records, and the used list has exactly the first records of the buckets that are not empty.
+abbrev pub Linked : List (Option ℕ) → List BucketItem → Option ℕ → ℕ → Type 0
+Linked buckets all used count =
+    ((b : ℕ) (head : Option ℕ) → get_elem? buckets b ≡ Some head → (l : List ℕ) × Walks in_bucket all head (Held all b) l)
+    × ((l : List ℕ) × Walks in_used all used (Heads buckets) l × (count ≡ length l) × count ≤ length all)
+    × ((b i : ℕ) → Held all b i → b < length buckets)
+
+-- The counts are right and each walk ends. A table without buckets is also possible after an `Err` of `init_size`.
+abbrev pub Tidy : HashTable → Type 0
+Tidy t =
+    (Linked t.buckets t.bucket_items t.used_buckets t.used_bucket_count ⊎ ((t.buckets ≡ []) × (t.used_buckets ≡ None)))
+    × (t.removed_bucket_item_count ≡ gone t.bucket_items)
+
+-- A table of n empty buckets without records.
+abbrev pub Fresh : ℕ → ℕ → HashTable → Type 0
+Fresh estimate n t =
+    (length t.buckets ≡ n) × ((b : ℕ) → b < n → get_elem? t.buckets b ≡ Some None)
+    × (t.bucket_items ≡ []) × (t.used_buckets ≡ None) × (t.used_bucket_count ≡ 0) × (t.removed_bucket_item_count ≡ 0)
+    × ((estimate ≡ 0) → t.capacity ≡ 0) × (0 < estimate → Grown estimate t.capacity)
+
+-- There is no memory for n buckets.
+abbrev pub NoRoom : ℕ → NumError → Type 0
+NoRoom n e = (operation : Name) × (e ≡ NumError.Exhausted operation (Limit.Allocation n))
+
+abbrev pub Makes : ℕ → ℕ → Result HashTable NumError → Type 0
+Makes estimate n (Ok t) = Fresh estimate n t × Tidy t
+Makes _ n (Err e) = NoRoom n e
+
+-- An `Err` leaves no buckets, but it keeps the records and the counts.
+abbrev pub Resets : HashTable → ℕ → ℕ → HashTable → Result ⊤ NumError → Type 0
+Resets _ estimate n new (Ok _) = Fresh estimate n new
+Resets old _ n new (Err e) = NoRoom n e × (new ≡ record old { buckets = []; used_buckets = None })
+
+-- The first record stays first, and the new record comes after it.
+abbrev pub second : List ℕ → ℕ → List ℕ
+second [] n = n ∷ []
+second (h ∷ rest) n = h ∷ n ∷ rest
+
+-- What `add` does not change in a record.
+abbrev pub facts : BucketItem → Option ℕ × Option ℕ × ℕ
+facts r = (r.bucket_index, r.item, r.item_id)
+
+-- The records of the bucket b, in the order of the walk.
+abbrev pub Bucket : HashTable → ℕ → List ℕ → Type 0
+Bucket t b l = (head : Option ℕ) × (get_elem? t.buckets b ≡ Some head) × Chain in_bucket t.bucket_items head l
+
+-- The new record is the last one. It comes second in the bucket b, and the other buckets stay.
+abbrev pub Adds : HashTable → ℕ → ℕ → ℕ → HashTable → Result ⊤ NumError → Type 0
+Adds old _ b _ new (Err e) =
+    (length old.buckets ≤ b) × (new ≡ old) × ((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.IndexOutside))
+Adds old item b id new (Ok _) =
+    (b < length old.buckets) × (length new.buckets ≡ length old.buckets)
+    × (map facts new.bucket_items ≡ map facts old.bucket_items ++ (Some b, Some item, id) ∷ [])
+    × (Tidy old
+        → ((l : List ℕ) → Bucket old b l → Bucket new b (second l (length old.bucket_items)))
+        × ((c : ℕ) (l : List ℕ) → (c ≡ b → ⊥) → Bucket old c l → Bucket new c l))
+
+-- The caller gets the record i, and what it writes there is the only change. Without a record i nothing changes.
+abbrev pub Lends : HashTable → ℕ → HashTable → Option (MutValue BucketItem) → Type 0
+Lends old i new (Some found) =
+    (get_elem? old.bucket_items i ≡ Some found.old) × (new ≡ record old { bucket_items = set old.bucket_items i found.new })
+Lends old i new None = (length old.bucket_items ≤ i) × (new ≡ old)
+
+abbrev pub is_same : ℕ → ℕ → Bool
+is_same zero zero = true
+is_same (suc i) (suc j) = is_same i j
+is_same _ _ = false
+
+-- The list without the number i. The other numbers stay in their order.
+abbrev pub without : ℕ → List ℕ → List ℕ
+without _ [] = []
+without i (j ∷ l) = cond (is_same i j) (without i l) (j ∷ without i l)
+
+abbrev pub without_all : List ℕ → List ℕ → List ℕ
+without_all [] l = l
+without_all (i ∷ more) l = without_all more (without i l)
+
+abbrev pub member : ℕ → List ℕ → Bool
+member _ [] = false
+member i (j ∷ l) = cond (is_same i j) true (member i l)
+
+-- A removed record has no bucket. A table without buckets (after an `Err` of `init_size`) removes nothing.
+abbrev pub out : List (Option ℕ) → Option ℕ × Option ℕ × ℕ → Option ℕ × Option ℕ × ℕ
+out [] f = f
+out (_ ∷ _) f = (None, f.1, f.2)
+
+abbrev pub taken_out : List (Option ℕ) → List ℕ → ℕ → Option ℕ × Option ℕ × ℕ → Option ℕ × Option ℕ × ℕ
+taken_out buckets indices i f = cond (member i indices) (out buckets f) f
+
+-- Exactly the records at `indices` that are in a bucket are removed, and the result is their number.
+-- The other records keep their bucket, their item and their order.
+abbrev pub Removes : HashTable → List ℕ → HashTable → ℕ → Type 0
+Removes old indices new n =
+    (length new.buckets ≡ length old.buckets) × (length new.bucket_items ≡ length old.bucket_items) × (new.capacity ≡ old.capacity)
+    × ((i : ℕ) (r : BucketItem) → get_elem? old.bucket_items i ≡ Some r
+        → (s : BucketItem) × (get_elem? new.bucket_items i ≡ Some s) × (facts s ≡ taken_out old.buckets indices i (facts r)))
+    × (gone new.bucket_items ≡ gone old.bucket_items + n)
+    × ((b : ℕ) (l : List ℕ) → Bucket old b l → Bucket new b (without_all indices l))

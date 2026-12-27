@@ -1,0 +1,164 @@
+//! The proofs that a record owes: `crates/scx-num/src/cert/debts.rs`.
+
+use crate::Basis;
+use crate::owed::Owed;
+const WORDS: usize = 4;
+const _: () = assert!(Owed::ALL.len() <= WORDS * 64, "a kind has no bit in Debts");
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Debts {
+    lo: [u64; WORDS],
+    hi: [u64; WORDS],
+}
+
+impl Debts {
+    #[total]
+    pub fn of(basis: Basis) -> Self
+        ensures ways { (n : ℕ) → n < 256 → specs.way_at result n ≡ specs.basis_way basis n }
+    {
+        let (owed, lo, hi) = match basis {
+            Basis::Deferred { owed } => (owed, true, false),
+            Basis::Sampled { owed } => (owed, false, true),
+            Basis::Decided { owed } => (owed, true, true),
+            Basis::Several(several) => return several.debts(),
+            Basis::Measured | Basis::Certified(_) | Basis::Unproven(_) | Basis::Stated => {
+                return Self::default();
+            }
+        };
+        let mut out = Self::default();
+        let (word, bit) = (owed as usize / 64, 1u64 << (owed as usize % 64));
+        for (set, on) in [(&mut out.lo, lo), (&mut out.hi, hi)] {
+            if on && let Some(w) = set.get_mut(word) {
+                *w = bit;
+            }
+        }
+        out
+    }
+
+    #[total]
+    pub fn with(self, other: Self) -> Self
+        ensures ways { (n : ℕ) → n < 256 → specs.way_at result n ≡ specs.stronger (specs.way_at self n) (specs.way_at other n) }
+    {
+        let mut out = Self::default();
+        let words = (self.lo.iter().zip(&self.hi)).zip(other.lo.iter().zip(&other.hi));
+        for (((la, ha), (lb, hb)), (lo, hi)) in words.zip(out.lo.iter_mut().zip(out.hi.iter_mut()))
+        {
+            let decided = (la & ha) | (lb & hb);
+            *hi = ha | hb;
+            // a low bit alone is a deferral, which a Sampled debt of the kind replaces
+            *lo = decided | ((la | lb) & !*hi);
+        }
+        out
+    }
+
+    #[total]
+    pub fn less(self, settled: impl Fn(Owed) -> bool + Unconditional + Drop) -> Self
+        ensures ways { (k : _) → specs.Settles (impl-Fn-Fn.post settled k) (specs.way self k) (specs.way result k) }
+    {
+        let mut out = self;
+        for owed in Owed::ALL.iter().copied().filter(|&o| settled(o)) {
+            let (word, bit) = (owed as usize / 64, 1u64 << (owed as usize % 64));
+            for w in [out.lo.get_mut(word), out.hi.get_mut(word)]
+                .into_iter()
+                .flatten()
+            {
+                *w &= !bit;
+            }
+        }
+        out
+    }
+
+    #[total]
+    pub fn decided(self) -> impl Iterator<Item = Owed> + Drop
+        ensures { result ≡ record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None } }
+    {
+        self.kinds(|lo, hi| -> u64 ensures { result ≡ bit_and lo hi } { lo & hi })
+    }
+
+    #[total]
+    pub fn sampled(self) -> impl Iterator<Item = Owed> + Drop
+        ensures { result ≡ record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None } }
+    {
+        self.kinds(|lo, hi| -> u64 ensures { result ≡ bit_and hi (2 ^ 64 - 1 - lo) } { hi & !lo })
+    }
+
+    #[total]
+    pub fn deferred(self) -> impl Iterator<Item = Owed> + Drop
+        ensures { result ≡ record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None } }
+    {
+        self.kinds(|lo, hi| -> u64 ensures { result ≡ bit_and lo (2 ^ 64 - 1 - hi) } { lo & !hi })
+    }
+
+    #[total]
+    fn kinds(self, pick: impl Fn(u64, u64) -> u64 + Unconditional + Drop) -> impl Iterator<Item = Owed> + Drop
+        ensures { result ≡ record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = pick } }); front = None; back = None } }
+    {
+        let words = self.lo.into_iter().zip(self.hi).zip(Owed::ALL.chunks(64));
+        words.flat_map(move |words|
+            ensures word { impl-Fn-Fn.post pick (words.0.0, words.0.1) result.bits }
+            ensures table { result.kinds ≡ words.1 }
+            ensures keeps { after.pick ≡ pick }
+        {
+            let ((lo, hi), kinds) = words;
+            let mut bits = pick(lo, hi);
+            core::iter::from_fn(move ||
+                ensures item { (x : _) → result ≡ Some x → specs.picks bits kinds.now ≡ x ∷ specs.picks after.bits after.kinds.now }
+                ensures end { result ≡ None → specs.picks bits kinds.now ≡ [] }
+            {
+                let k = (bits != 0).then(|| bits.trailing_zeros() as usize)?;
+                bits &= bits - 1;
+                kinds.get(k).copied()
+            })
+        })
+    }
+
+    #[total]
+    pub fn is_empty(self) -> bool
+        ensures empty { result ≡ true → (n : ℕ) → specs.way_at self n ≡ specs.clear }
+        ensures all { ((n : ℕ) → n < 256 → specs.way_at self n ≡ specs.clear) → result ≡ true }
+    {
+        self == Self::default()
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Basis> + Drop
+        ensures { result ≡ record { first = Some (record { first = Some (record { source = record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None }; function = record {} }); second = Some (record { source = record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None }; function = record {} }) }); second = Some (record { source = record { source = Some (record { source = record { left = record { left = self.lo; right = self.hi }; right = record { rest = specs.all; size = 64 } }; function = record { pick = record {} } }); front = None; back = None }; function = record {} }) } }
+    {
+        let decided = self.decided().map(|owed| -> Basis ensures { result ≡ types.Basis.Decided owed } { Basis::Decided { owed } });
+        let sampled = self.sampled().map(|owed| -> Basis ensures { result ≡ types.Basis.Sampled owed } { Basis::Sampled { owed } });
+        let deferred = self.deferred().map(|owed| -> Basis ensures { result ≡ types.Basis.Deferred owed } { Basis::Deferred { owed } });
+        decided.chain(sampled).chain(deferred)
+    }
+
+    pub fn lead(self) -> Option<Basis>
+        ensures { result ≡ specs.lead_debt self }
+    {
+        self.iter().next()
+    }
+
+    pub fn basis(self) -> Option<Basis>
+        ensures { result ≡ specs.basis self }
+    {
+        match SeveralDebts::new(self) {
+            Some(several) => Some(Basis::Several(several)),
+            None => self.lead(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeveralDebts(Debts);
+
+impl SeveralDebts {
+    pub fn new(debts: Debts) -> Option<Self>
+        ensures { result ≡ specs.several debts }
+    {
+        debts.iter().nth(1).map(|_| -> Self ensures { result ≡ record { field-0 = debts.now } } { Self(debts) })
+    }
+
+    #[total]
+    pub const fn debts(self) -> Debts
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+}

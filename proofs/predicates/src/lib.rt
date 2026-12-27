@@ -1,0 +1,166 @@
+//! The second stage of `crates/scx-num/src/predicates.rs`: the sign of a determinant in whole
+//! numbers.
+//!
+//! The functions follow the Rust file line by line. The public predicates are not here: their last
+//! stage uses the expansions on the heap. `specs/Filters.antt` has what their first stage promises.
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use vectors::{Point2, Point3};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+const FILTER_FLOOR: Real = MaybeNan::new(f64::from_bits(0x0c06_e93f_5da2_824c));
+
+#[total]
+pub fn product_floor(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.floor_of a b c }
+{
+    FILTER_FLOOR * (ONE + a + b + c)
+}
+
+#[total]
+pub fn orient2d_whole(a: Point2, b: Point2, c: Point2) -> Option<Ordering>
+    ensures { specs.Decides (specs.turn2 a b c) result }
+{
+    let scale = scale_of(&[a.x, a.y, b.x, b.y, c.x, c.y]);
+    let at = |p: Point2| -> Option<(i64, i64)>
+        requires { specs.IsPower scale.now × specs.Under scale.now p.x × specs.Under scale.now p.y }
+        ensures {
+            (n : _) → result ≡ Some n → specs.IsWhole p.x scale.now n.0 × specs.IsWhole p.y scale.now n.1
+        }
+    {
+        Some((whole(p.x, scale)?, whole(p.y, scale)?))
+    };
+    let ((ax, ay), (bx, by), (cx, cy)) = (at(a)?, at(b)?, at(c)?);
+    Some(mul(ax - cx, by - cy).cmp(&mul(ay - cy, bx - cx)))
+}
+
+#[total]
+pub fn incircle_whole(a: Point2, b: Point2, c: Point2, d: Point2) -> Option<Ordering>
+    ensures { specs.Decides (specs.inside a b c d) result }
+{
+    let scale = scale_of(&[a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y]);
+    let (dx, dy) = (whole(d.x, scale)?, whole(d.y, scale)?);
+    let at = |p: Point2| -> Option<(i64, i64)>
+        requires { specs.IsPower scale.now × specs.Under scale.now p.x × specs.Under scale.now p.y }
+        requires { specs.AtMost 60 dx.now × specs.AtMost 60 dy.now }
+        ensures {
+            (n : _) → result ≡ Some n → specs.IsGap p.x scale.now dx.now n.0 × specs.IsGap p.y scale.now dy.now n.1
+        }
+    {
+        Some((whole(p.x, scale)? - dx, whole(p.y, scale)? - dy))
+    };
+    let ((ax, ay), (bx, by), (cx, cy)) = (at(a)?, at(b)?, at(c)?);
+    // `(x * x + y * y) * (p * q - r * s)` for one row, as
+    // `high * 2^124 + mid * 2^62 + low`.
+    let row = |x: i64, y: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128, i128)
+        requires { specs.AtMost 61 x × specs.AtMost 61 y }
+        requires { specs.AtMost 61 p × specs.AtMost 61 q × specs.AtMost 61 r × specs.AtMost 61 s }
+        ensures { specs.IsCircleRow x y p q r s result.0 result.1 result.2 }
+    {
+        let (l1, l0) = split(mul(x, x) + mul(y, y));
+        let (m1, m0) = split(mul(p, q) - mul(r, s));
+        (mul(l1, m1), mul(l1, m0) + mul(l0, m1), mul(l0, m0))
+    };
+    let (ah, am, al) = row(ax, ay, bx, cy, cx, by);
+    let (bh, bm, bl) = row(bx, by, cx, ay, ax, cy);
+    let (ch, cm, cl) = row(cx, cy, ax, by, bx, ay);
+    let low = al + bl + cl;
+    let mid = am + bm + cm + (low >> 62);
+    let high = ah + bh + ch + (mid >> 62);
+    Some(
+        high.cmp(&0)
+            .then((mid & LOW).cmp(&0))
+            .then((low & LOW).cmp(&0)),
+    )
+}
+
+#[total]
+pub fn orient3d_whole(a: Point3, b: Point3, c: Point3, d: Point3) -> Option<Ordering>
+    ensures { specs.Decides (specs.turn3 a b c d) result }
+{
+    let scale = scale_of(&[a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z]);
+    let (dx, dy, dz) = (whole(d.x, scale)?, whole(d.y, scale)?, whole(d.z, scale)?);
+    let at = |p: Point3| -> Option<(i64, i64, i64)>
+        requires { specs.IsPower scale.now × specs.Under scale.now p.x × specs.Under scale.now p.y × specs.Under scale.now p.z }
+        requires { specs.AtMost 60 dx.now × specs.AtMost 60 dy.now × specs.AtMost 60 dz.now }
+        ensures {
+            (n : _) → result ≡ Some n
+                → specs.IsGap p.x scale.now dx.now n.0 × specs.IsGap p.y scale.now dy.now n.1 × specs.IsGap p.z scale.now dz.now n.2
+        }
+    {
+        Some((
+            whole(p.x, scale)? - dx,
+            whole(p.y, scale)? - dy,
+            whole(p.z, scale)? - dz,
+        ))
+    };
+    let ((ax, ay, az), (bx, by, bz), (cx, cy, cz)) = (at(a)?, at(b)?, at(c)?);
+    // `z * (p * q - r * s)` for one row, as `high * 2^62 + low`.
+    let row = |z: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128)
+        requires { specs.AtMost 61 z }
+        requires { specs.AtMost 61 p × specs.AtMost 61 q × specs.AtMost 61 r × specs.AtMost 61 s }
+        ensures { specs.IsSpatialRow z p q r s result.0 result.1 }
+    {
+        let (m1, m0) = split(mul(p, q) - mul(r, s));
+        (mul(z, m1), mul(z, m0))
+    };
+    let (ah, al) = row(az, bx, cy, cx, by);
+    let (bh, bl) = row(bz, cx, ay, ax, cy);
+    let (ch, cl) = row(cz, ax, by, bx, ay);
+    let low = al + bl + cl;
+    let high = ah + bh + ch + (low >> 62);
+    Some(high.cmp(&0).then((low & LOW).cmp(&0)))
+}
+
+/// The power of two for [`whole`]: it brings the largest of `v` to a size from `2^59` up to
+/// `2^60`, or less where that is not possible with a finite power.
+#[total]
+pub fn scale_of(v: &[Real]) -> Real
+    ensures { specs.IsScale v.now result }
+{
+    const TOP: u64 = 59;
+    let most = v
+        .iter()
+        .fold(TOP << 52, |m, x| m.max(x.to_bits() & (0x7ff << 52)));
+    MaybeNan::new(f64::from_bits(((2 * 1023 + TOP) << 52) - most))
+}
+
+/// `x * scale` where it is a whole number, for a `scale` from [`scale_of`]: exact, and below
+/// `2^60` in size. A product that is not a whole number, that underflows or that is not finite
+/// gives `None`.
+#[total]
+pub fn whole(x: Real, scale: Real) -> Option<i64>
+    requires { specs.IsPower scale × specs.Under scale x }
+    ensures { (n : specs.ℤ) → result ≡ Some n → specs.IsWhole x scale n }
+{
+    let w = x * scale;
+    let n: i64 = FloatCast::cast(w);
+    (<i64 as FloatCast<Real>>::cast(n) == w && (n != 0 || x == ZERO)).then_some(n)
+}
+
+/// The 62 low bits.
+const LOW: i128 = (1 << 62) - 1;
+
+/// `(high, low)` with `m = high * 2^62 + low` and `0 <= low < 2^62`. In the whole-number
+/// stages `m` is a sum of two products of differences, below `2^123` in size.
+#[total]
+pub fn split(m: i128) -> (i64, i64)
+    requires { specs.AtMost 123 m }
+    ensures { specs.IsSplit m result.0 result.1 }
+{
+    ((m >> 62) as i64, (m & LOW) as i64)
+}
+
+#[total]
+pub fn mul(a: i64, b: i64) -> i128
+    ensures { result ≡ specs.product a b }
+{
+    i128::from(a) * i128::from(b)
+}

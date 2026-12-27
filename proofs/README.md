@@ -57,6 +57,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 |---|---|
 | `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (the table in the [README](../README.md) has the names): the slow paths are older texts there, and the proof does not cover them |
 | `units.py` | the files and the functions that `compare.py` compares |
+| `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. Only `compare.py --part exact --scx DIR` compares them, because this repository has no copy of these two Rust files |
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
 | `fmath_shared/` | lemmas that more than one proof uses; it has no code. `specs/Complete.antt` has the promise of a complete function, `Within465` |
@@ -90,6 +91,35 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_*/proofs/` | the proofs; `Lib.antt` lists them |
 | `print/` | a program that prints 200,000 results of each proved function; it builds only with complete proofs. Of `sind`, `cosd` and `sincosd`, it prints only the fast paths `fast_sind` and `fast_cosd` |
 
+## Pilot: the Krawczyk test
+
+This part is not about `fmath`. It is a copy of the Krawczyk test of `crates/scx-algo/src/krawczyk.rs`, and of the
+interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `c17f2a3c4e`. The `main` of SCX has later changes in
+both files: `newton_until` also stops when its steps go round, and `Ivl` has `meet` and `narrowed`. `ALGO.md` has the state of
+the proofs for the other files of `scx-algo`, and `NUM.md` that for `scx-num`.
+
+**What is proved:** if `krawczyk_region_refined`, `krawczyk_region`, `krawczyk_by_component` or `krawczyk` returns a
+root, then the box that passed the test holds exactly one zero of the system, and this zero is in the returned root.
+The proof includes each rounding, overflow, infinity and NaN.
+
+| Folder | What |
+|---|---|
+| `interval/` | `Ivl` with `+`, `-`, `*`, `/`, `square` and `sqrt`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end |
+| `krawczyk_real/` | the mathematics, with real numbers and without code: `one_root` in `specs/Theorem.antt`. `specs/Statement.antt` has the statement |
+| `krawczyk/` | the code of the test, for all sizes `N`. `specs/Contracts.antt` has the promises. `OneRoot` is the main one |
+
+**What the caller must give:** `value` returns intervals that hold the system at the middle of the box. `jacobian`
+returns a matrix of intervals. For each two points of the box, this matrix must hold a real matrix that takes the step
+between the points to the step of the system. By the mean value theorem, an enclosure of all derivatives on the box is
+sufficient. The proof does not contain this last step. `refine` must keep this property.
+
+**What the proof does not cover:**
+
+- a root that the test does not find. The promise is only about a result `Some`;
+- that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
+- "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
+- the exact numbers of the 4x4 elimination: `eliminate4`, `solve4` and `inverse4`.
+
 ## Change a proved function
 
 1. Change the Rust code.
@@ -116,8 +146,12 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in `round_or`. The proof is about `round_if`, which `round_or` calls. Only `unit2` uses it.
-- **`unit2`.** It has no copy in Rattle.
+- **The closure call** in the `round_or` of this repository. The proof in `fmath_dd/` is about `round_if`, which `round_or`
+  calls. Only `unit2` uses it. `fmath_unit/` proves another text of `round_or`, the one of SCX, with the closure call.
+- **`unit2` of this repository.** `fmath_unit/` proves the `unit2` of SCX, which `compare.py --part algo --scx DIR` compares:
+  for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to
+  even. The text in `fmath/root.rs` of this repository is older. If the quotient is the least normal number, it does not look
+  for a midpoint, and the proof does not cover it.
 - **The text of `less_product` and `exact_product`.** `eft_products/` has their proofs, but `compare.py` does not
   compare these two functions yet: it has no rule for the form of one constant and for one trait.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.

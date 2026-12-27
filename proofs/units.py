@@ -1,11 +1,17 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare.py` compares: one `Unit` for each proved crate of `proofs/`."""
+"""What `compare.py` compares: one `Unit` for each proved crate of `proofs/`.
+
+A crate for a module of `crates/scx-algo` or `crates/scx-num` has its unit in its own folder, in `unit.py`:
+`from units import Unit`, and then `UNIT = Unit(..)`. `--part algo` compares all of them.
+"""
 import dataclasses
+import importlib.util
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs")  # Files whose `pub use` the rule 56 follows.
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
     "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
@@ -33,16 +39,43 @@ class Unit:
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     without_fma: bool = False  # Whether `two_prod` and `two_prod_err` are their branches for wasm32.
     part: bool = False  # Whether the Rattle files have more than the functions here.
+    # For a unit with traits and generic functions (the rules 22 to 63 of `compare.py`):
+    generic: bool = False
+    enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
+    consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for the constants of the rules 45 and 49.
+    types: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for each `type` of a file (rule 54).
+    traits: dict = dataclasses.field(default_factory=dict)  # The Rust file, the functions, and what Rattle does not have.
+    impls: dict = dataclasses.field(default_factory=dict)  # For `<S as T>`: the Rust file, and what Rattle does not have.
+    rattle_only: dict = dataclasses.field(default_factory=dict)  # The text of each trait and `impl` that only Rattle has.
+    left_out: dict = dataclasses.field(default_factory=dict)  # A Rust file and its traits and `impl`s without a copy.
+    complete: tuple = ()  # The Rust files where `left_out` also names each function and type without a copy.
+    closures: dict = dataclasses.field(default_factory=dict)  # Each closure whose result has a type in Rattle, for each function.
+    plain: dict = dataclasses.field(default_factory=dict)  # The path of each Rust file of `defaults`.
+    defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
+    partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
+    underived: dict = None  # If it is there: each type, with what Rust derives and Rattle does not (not `Debug`).
+    vectors: str = ""  # The Rust file of `S::new` and `S::m`, for the function `S::new(x, y).m()` of rule 86.
+    defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
+    different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
+    signatures: tuple = ()  # The functions of `different` whose signature, or the head of whose `impl`, is also another one.
+    unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
+    helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
+    lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
         """With the texts of the files. The Rust files are those of the checkout `scx`."""
         paths = {k: ROOT / p for k, p in {**self.rattle, **self.others}.items()}
-        paths |= {k: scx / p for k, p in self.rust.items()}
+        paths |= {k: scx / p for k, p in {**self.rust, **self.plain}.items()}
+        if self.generic:
+            paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
         return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
 
     def changed(self, file, text):
         return dataclasses.replace(self, text={**self.text, file: text})
+
+    def without_lifted(self):
+        return dataclasses.replace(self, lifted={})
 
 
 EXP = Unit(
@@ -316,7 +349,7 @@ ROOTS = Unit(
             "fast_two_sum": "crate::eft",
             "two_prod_err": "crate::eft",
             "exact_root": "super",
-            "accurate": "super",  # Only `unit2` uses this one and the next two. It has no proof.
+            "accurate": "super",  # Only `unit2` uses this one and the next two. `fmath_unit` proves a later text of it.
             "dd": "super",
             "two_prod": "crate::eft",
         },
@@ -812,8 +845,8 @@ DD = Unit(
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
-        " only `unit2` uses `round_or`)",
+        "of this text of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
+        " only `unit2` uses `round_or`, and `fmath_unit` proves another text of the two, with the call)",
     ),
 )
 
@@ -1553,6 +1586,400 @@ POWER_RARE = Unit(
     },
 )
 
+INTERVAL = Unit(
+    name="interval",
+    generic=True,
+    rust={"interval": "crates/scx-num/src/interval.rs", "ring": "crates/scx-num/src/ring.rs",
+          "trig": "crates/scx-num/src/trig.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
+    rattle={"lib": "proofs/interval/src/lib.rt"},
+    functions={
+        ("lib", "sqrt"): "vector3d",
+        ("lib", "cmin"): "interval",
+        ("lib", "cmax"): "interval",
+        ("lib", "round_down"): "interval",
+        ("lib", "round_up"): "interval",
+        ("lib", "widening"): "interval",
+        ("lib", "direct_widening"): "interval",
+        ("lib", "integer_of"): "interval",
+        ("lib", "tie_of"): "interval",
+        ("lib", "widening_scaled"): "interval",
+        ("lib", "product"): "interval",
+        ("lib", "product_subnormal"): "interval",
+        ("lib", "<Ivl as From<f64>>::from"): "interval",
+        ("lib", "Ivl::new"): "interval",
+        ("lib", "Ivl::whole"): "interval",
+        ("lib", "Ivl::checked"): "interval",
+        ("lib", "Ivl::checked_slow"): "interval",
+        ("lib", "Ivl::mag"): "interval",
+        ("lib", "Ivl::is_positive"): "interval",
+        ("lib", "Ivl::sqrt"): "interval",
+        ("lib", "Ivl::square"): "interval",
+        ("lib", "Ivl::mig"): "interval",
+        ("lib", "Ivl::mid"): "interval",
+        ("lib", "Ivl::hull"): "interval",
+        ("lib", "Ivl::difference"): "interval",
+        ("lib", "Ivl::pointwise_min"): "interval",
+        ("lib", "Ivl::is_finite"): "interval",
+        ("lib", "Ivl::outward_ulp"): "interval",
+        ("lib", "Ivl::add_ulp"): "interval",
+        ("lib", "Ivl::sub_ulp"): "interval",
+        ("lib", "Ivl::mul_ulp"): "interval",
+        ("lib", "Ivl::div_ulp"): "interval",
+        ("lib", "Ivl::sqrt_ulp"): "interval",
+        ("lib", "Ivl::times_point"): "interval",
+        ("lib", "norm3_upper"): "interval",
+        ("lib", "wide"): "ring",
+        ("lib", "<Ivl as Div>::div"): "interval",
+        ("lib", "<Ivl as Neg>::neg"): "trig",
+        ("lib", "<Ivl as Add>::add"): "interval",
+        ("lib", "<Ivl as Sub>::sub"): "interval",
+        ("lib", "<Ivl as Mul>::mul"): "interval",
+        ("lib", "Ivl::general_product"): "interval",
+        ("lib", "Ivl::four_products"): "interval",
+        ("lib", "Ivl::signed_product"): "interval",
+        ("lib", "point_times"): "interval",
+        ("lib", "<Ivl as Ring>::lift"): "ring",
+        ("lib", "<Ivl as Ring>::range_ends"): "ring",
+        ("lib", "<Ivl as Ring>::join_padded"): "ring",
+        ("lib", "<Ivl as Ring>::div_pair"): "ring",
+    },
+    imports={
+        "interval": {"Add": "core::ops", "Mul": "core::ops", "Sub": "core::ops", "two_prod": "crate::eft"},
+        "ring": {"Add": "core::ops", "Mul": "core::ops", "Sub": "core::ops", "Ivl": "crate::interval"},
+    },
+    known={"interval": {"Div": "core::ops"}, "ring": {"Div": "core::ops"}},
+    fixed={
+        ("interval", "pow2"): "const fn pow2(n: i64) -> f64"
+        " { #[allow(clippy::cast_sign_loss)] f64::from_bits(((1023 + n) as u64) << 52) }",
+        ("lib", "pow2"): "const fn pow2(n: i64) -> Real { MaybeNan::new(f64::from_bits(((1023 + n) as u64) << 52)) }",
+    },
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        " use core::ops::{Add, Div, Mul, Neg, Sub}; use fmath_dd::{two_prod, two_sum}; ghost { from RattleIeee.Float use Float };"
+        " ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
+    },
+    structs={("lib", "Ivl"): "interval"},
+    traits={
+        ("lib", "Ring"): (
+            "ring",
+            ("lift", "range_ends", "join_padded", "div_pair"),
+            ("the body of range_ends", "the body of join_padded"),
+        ),
+    },
+    impls={
+        ("lib", "<Ivl as From<f64>>"): ("interval", ()),
+        ("lib", "<Ivl as Add>"): ("interval", ()),
+        ("lib", "<Ivl as Sub>"): ("interval", ()),
+        ("lib", "<Ivl as Mul>"): ("interval", ()),
+        ("lib", "<Ivl as Div>"): ("interval", ()),
+        ("lib", "<Ivl as Neg>"): ("trig", ()),
+        ("lib", "<Ivl as Ring>"): ("ring", ()),
+    },
+    left_out={
+        "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
+    },
+    # `next_up` gives the result of Rust for each input that is not a NaN. Only `outward_ulp` calls it, with two finite ends.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
+        " fn next_down(self) -> Self; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
+        " fn next_down(self) -> f64 { -(-self).next_up() } }",
+    },
+    not_proved=(
+        "`interval` and `krawczyk` for a target that is not `x86_64-linux`",
+        "the bodies that `trait Ring` gives to `range_ends` and `join_padded`: `Ivl` has its own, and `f64` takes them",
+    ),
+)
+
+KRAWCZYK = Unit(
+    name="krawczyk",
+    generic=True,
+    rust={
+        "krawczyk": "crates/scx-algo/src/krawczyk.rs",
+        "interval": "crates/scx-num/src/interval.rs",
+        "ring": "crates/scx-num/src/ring.rs",
+    },
+    rattle={"lib": "proofs/krawczyk/src/lib.rt"},
+    functions={
+        ("lib", "<Ivl as KNumber>::scaled"): "krawczyk",
+        ("lib", "<Ivl as KNumber>::hull"): "krawczyk",
+        ("lib", "<TmN<M> as KNumber>::scaled"): "krawczyk",
+        ("lib", "<TmN<M> as KNumber>::hull"): "krawczyk",
+        ("lib", "contraction"): "krawczyk",
+        ("lib", "mag_or_nan"): "krawczyk",
+        ("lib", "worst"): "krawczyk",
+        ("lib", "start_minus_y"): "krawczyk",
+        ("lib", "plus_c_times"): "krawczyk",
+        ("lib", "k_operator"): "krawczyk",
+        ("lib", "krawczyk"): "krawczyk",
+        ("lib", "krawczyk_region"): "krawczyk",
+        ("lib", "krawczyk_region_refined"): "krawczyk",
+        ("lib", "first_radius"): "krawczyk",
+        ("lib", "krawczyk_by_component"): "krawczyk",
+        ("lib", "attempt"): "krawczyk",
+        ("lib", "grown"): "krawczyk",
+        ("lib", "inflate"): "krawczyk",
+        ("lib", "column_scales"): "krawczyk",
+        ("lib", "scaled_contraction"): "krawczyk",
+        ("lib", "contraction_in"): "krawczyk",
+        ("lib", "radii_in"): "krawczyk",
+        ("lib", "inverse3"): "krawczyk",
+        ("lib", "gauss_jordan"): "krawczyk",
+        ("lib", "newton"): "krawczyk",
+        ("lib", "newton_until"): "krawczyk",
+        ("lib", "newton_in_systems"): "krawczyk",
+        ("lib", "newton_back"): "krawczyk",
+        ("lib", "smax"): "krawczyk",
+        ("lib", "eliminate4"): "krawczyk",
+        ("lib", "back4"): "krawczyk",
+        ("lib", "solve4"): "krawczyk",
+        ("lib", "inverse4"): "krawczyk",
+        ("lib", "<[[f64; 0]; 0] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 1]; 1] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 2]; 2] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 3]; 3] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 4]; 4] as Invert>::inverse_of_columns"): "krawczyk",
+        ("lib", "<[[f64; 6]; 6] as Invert>::inverse_of_columns"): "krawczyk",
+    },
+    imports={
+        "krawczyk": {
+            "Ivl": "scx_num::interval",
+            "cmax": "scx_num::interval",
+            "round_up": "scx_num::interval",
+            "Ring": "scx_num::ring",
+            "Vec3": "scx_num::vector3d",
+            "NumError": "scx_num",
+            "NumFailure": "scx_num",
+        },
+    },
+    known={
+        "krawczyk": {
+            "TmN": "scx_num::taylor_model",
+        }
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional;'
+        " use core::num::MaybeNan; use errors::{NumError, NumFailure}; use interval::{Ivl, Ring, cmax, round_up};"
+        " use taylor::TmN; use vectors::Vec3; ghost { from Rattle.krawczyk.types use Residual };"
+        " ghost { from RattleFloats.Ieee use Float }; ghost { from reals.Dedekind use ℝ }; type Real = MaybeNan<f64>;",
+    },
+    structs={("lib", "ProvedRoot"): "krawczyk", ("lib", "Enclosure"): "krawczyk"},
+    enums={("lib", "Attempt"): "krawczyk", ("lib", "Growth"): "krawczyk", ("lib", "Settle"): "krawczyk"},
+    types={("lib", "Linearised"): "krawczyk"},
+    consts={("lib", "OP"): "krawczyk"},
+    traits={
+        ("lib", "KNumber"): ("krawczyk", ("scaled", "hull"), ()),
+        ("lib", "Invert"): ("krawczyk", ("inverse_of_columns",), ("Sized",)),
+    },
+    impls={
+        ("lib", "<Ivl as KNumber>"): ("krawczyk", ()),
+        ("lib", "<TmN<M> as KNumber>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 0]; 0] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 1]; 1] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 2]; 2] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 3]; 3] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 4]; 4] as Invert>"): ("krawczyk", ()),
+        ("lib", "<[[f64; 6]; 6] as Invert>"): ("krawczyk", ()),
+    },
+    # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn is_normal(self) -> bool;"
+        " fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn is_normal(self) -> bool { self.abs() < f64::INFINITY && self.abs() >= 2.2250738585072014e-308 }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    not_proved=(
+        "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
+    ),
+    complete=("krawczyk",),
+)
+
+PREDICATES = Unit(
+    name="predicates",
+    generic=True,
+    rust={"predicates": "crates/scx-num/src/predicates.rs"},
+    rattle={"lib": "proofs/predicates/src/lib.rt"},
+    functions={
+        ("lib", "product_floor"): "predicates",
+        ("lib", "orient2d_whole"): "predicates",
+        ("lib", "incircle_whole"): "predicates",
+        ("lib", "orient3d_whole"): "predicates",
+        ("lib", "scale_of"): "predicates",
+        ("lib", "whole"): "predicates",
+        ("lib", "split"): "predicates",
+        ("lib", "mul"): "predicates",
+    },
+    imports={
+        "predicates": {"Ordering": "core::cmp", "Point2": "crate::vector2d", "Point3": "crate::vector3d"},
+    },
+    known={"predicates": {"two_sum": "crate::eft", "X": "crate::expansion::Expansion", "Vec3": "crate::vector3d"}},
+    fixed={},
+    heads={
+        "lib": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
+        " use vectors::{Point2, Point3}; type Real = MaybeNan<f64>;",
+    },
+    complete=("predicates",),
+    closures={
+        ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
+        ("lib", "incircle_whole"): (
+            "at = |p: Point2| -> Option<(i64, i64)>",
+            "row = |x: i64, y: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128, i128)",
+        ),
+        ("lib", "orient3d_whole"): (
+            "at = |p: Point3| -> Option<(i64, i64, i64)>",
+            "row = |z: i64, p: i64, q: i64, r: i64, s: i64| -> (i128, i128)",
+        ),
+    },
+)
+
+EXPANSION = Unit(
+    name="expansion",
+    generic=True,
+    rust={"expansion": "crates/scx-num/src/expansion.rs"},
+    rattle={"lib": "proofs/expansion/src/lib.rt"},
+    functions={
+        ("lib", "term"): "expansion",
+        ("lib", "Term::below"): "expansion",
+        ("lib", "two_sum"): "expansion",
+        ("lib", "two_prod"): "expansion",
+        ("lib", "Expansion::of"): "expansion",
+        ("lib", "Expansion::difference"): "expansion",
+        ("lib", "Expansion::add"): "expansion",
+        ("lib", "Expansion::combine"): "expansion",
+        ("lib", "Expansion::neg"): "expansion",
+        ("lib", "Expansion::sub"): "expansion",
+        ("lib", "Expansion::pow2"): "expansion",
+        ("lib", "Expansion::abs"): "expansion",
+        ("lib", "Expansion::scale"): "expansion",
+        ("lib", "Expansion::mul"): "expansion",
+        ("lib", "Expansion::sign"): "expansion",
+        ("lib", "Expansion::quotient"): "expansion",
+        ("lib", "Expansion::enclosure"): "expansion",
+        ("lib", "Expansion::exact_double"): "expansion",
+        ("lib", "Expansion::approx"): "expansion",
+        ("lib", "Approx::new"): "expansion",
+        ("lib", "Approx::mul"): "expansion",
+        ("lib", "Approx::div"): "expansion",
+        ("lib", "Approx::sqrt"): "expansion",
+        ("lib", "Approx::round"): "expansion",
+        ("lib", "Approx::together"): "expansion",
+    },
+    imports={"expansion": {"eft": "crate", "dd": "crate::fmath", "Ivl": "crate::interval"}},
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
+        " use fmath_dd as eft; use interval::Ivl; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
+    },
+    structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
+    consts={("lib", "Approx::ZERO"): "expansion"},
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
+    complete=("expansion",),
+    not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
+)
+
+EXACT_SIGNS = Unit(
+    name="exact_signs",
+    generic=True,
+    rust={"predicates": "crates/scx-num/src/predicates.rs", "expansion": "crates/scx-num/src/expansion.rs"},
+    rattle={"lib": "proofs/exact_signs/src/lib.rt"},
+    functions={
+        ("lib", "orient2d"): "predicates",
+        ("lib", "orient2d_perturbed"): "predicates",
+        ("lib", "orient2d_exact"): "predicates",
+        ("lib", "incircle"): "predicates",
+        ("lib", "incircle_exact"): "predicates",
+        ("lib", "orient3d"): "predicates",
+        ("lib", "orient3d_exact"): "predicates",
+        ("lib", "dot_sign"): "predicates",
+        ("lib", "angle_dot_sign"): "predicates",
+        ("lib", "homogeneous_angle_dot_sign"): "predicates",
+        ("lib", "cross_is_zero"): "predicates",
+        ("lib", "sign"): "predicates",
+    },
+    imports={
+        "predicates": {
+            "Ordering": "core::cmp",
+            "two_sum": "crate::eft",
+            "X": "crate::expansion::Expansion",
+            "Point2": "crate::vector2d",
+            "Point3": "crate::vector3d",
+            "Vec3": "crate::vector3d",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
+        " use expansion::Expansion as X; use fmath_dd::two_sum;"
+        " use predicates::{incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
+        " use vectors::{Point2, Point3, Vec3}; type Real = MaybeNan<f64>;",
+    },
+    # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
+    # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
+    # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy"
+        " { fn is_finite(self) -> bool; fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    not_proved=("`orient2d_perturbed` when an input is a NaN: its contract does not permit one, and `total_cmp` can differ",),
+    closures={
+        ("lib", "orient2d_perturbed"): ("then_with(|| -> Ordering",),
+        ("lib", "incircle"): ("paired = |w: Real, x: Real, y: Real, z: Real| -> bool",),
+        ("lib", "incircle_exact"): (
+            "diff = |p: Point2| -> (X, X)",
+            "lift = |x: &X, y: &X| -> X",
+            "cross = |px: &X, py: &X, qx: &X, qy: &X| -> X",
+        ),
+        ("lib", "orient3d_exact"): (
+            "diff = |p: Point3| -> (X, X, X)",
+            "cross = |px: &X, py: &X, qx: &X, qy: &X| -> X",
+        ),
+        ("lib", "dot_sign"): ("term = |q: Real, p: Real, w: Real| -> X",),
+        ("lib", "angle_dot_sign"): ("term = |o: Real, p: Real, q: Real| -> X",),
+        ("lib", "homogeneous_angle_dot_sign"): ("term = |o: Real, h: Real, q: Real| -> X",),
+        ("lib", "cross_is_zero"): ("at = |s: &[Real; 3], k: usize| -> Real",),
+    },
+)
+
+# The functions of `eft.rs` and `fmath/dd.rs` that `expansion.rs` calls and whose text is the one that `fmath_dd` proves, with
+# those that they call. `fmath/dd.rs` of that version is older: `not_proved` has the functions with another text.
+EXACT_DD = dataclasses.replace(
+    DD,
+    name="exact_dd",
+    functions={
+        (file, n): f
+        for (file, n), f in DD.functions.items()
+        if n in ("two_sum", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
+    },
+    fixed={},
+    not_proved=(
+        "`exponent`, `scale` (with `scale_normal` and `mantissa`) and `round_scaled` of `fmath/dd.rs` of this version:"
+        " `fmath_dd` proves a later text of them. In `expansion.rs`, `term`, `two_sum`, `Expansion::approx`, `Approx::new`,"
+        " `Approx::sqrt`, `Approx::round` and `Approx::together` call them",
+        "that the two texts of these functions give the same results. Tests found no difference: 150 million inputs of `scale`,"
+        " and 7.7 billion of `round_scaled` with a `hi` that `Approx::new` can give. `exponent` is different only for a zero,"
+        " which no caller in `expansion.rs` gives",
+        *DD.not_proved[:1],
+    ),
+    part=True,
+)
+
+# The exact signs. They are not in `UNITS`, because this repository has no copy of their Rust files.
+EXACT = (PREDICATES, EXPANSION, EXACT_SIGNS)
+
 # The part of `ln_gamma` below 16: the series at 2, and the logarithms of the factors.
 GAMMA_NEAR = Unit(
     name="gamma_near",
@@ -1651,6 +2078,8 @@ UNITS = (
     ERF,
     DEGREES_RARE,
     POWER_RARE,
+    INTERVAL,
+    KRAWCZYK,
     GAMMA_NEAR,
     TERMS,
 )
@@ -1724,6 +2153,7 @@ PARTS = {
     "powf": (POWF_PART, EXP_PART, LN_PART),
     "hyper": (HYPER_PART,),
     "log1p": (LOG1P_PART,),
+    "exact": (*EXACT, EXACT_DD, INTERVAL),
     # The SCX changes that bring the slow paths. These compare all of the functions, not only the fast paths.
     "slow-roots": (ROOTS,),
     "slow-last": (ROOTS, BIG, DD, BASE, EXP_LAST, TRIG_LAST, LOG_LAST, ANGLE_LAST, POWER_LAST),
@@ -1735,3 +2165,21 @@ PARTS = {
     "gamma": (GAMMA, GAMMA_LAST, GAMMA_NEAR, DD, LOG_RARE_PART),
     "erfc": (ERF, ERF_LAST, EXP_CORE_PART),
 }
+
+
+def crate_unit(path):
+    """The `UNIT` of the file `unit.py` of a crate."""
+    spec = importlib.util.spec_from_file_location(f"unit_{path.parent.name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.UNIT
+
+
+# The files import this module, so this must be its last statement.
+PARTS["algo"] = (
+    *EXACT,
+    EXACT_DD,
+    INTERVAL,
+    KRAWCZYK,
+    *(crate_unit(p) for p in sorted((ROOT / "proofs").glob("*/unit.py"))),
+)

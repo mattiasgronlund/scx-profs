@@ -1,0 +1,225 @@
+-- Loops that write the items of a slice from the items of two lists at the same place
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Entries use entry
+from Rattle.bernstein.crate.proofs.Rows use AtRow, IsRow, row_next, rows_end
+from Rattle.bernstein.crate.proofs.Written use
+    Written, WrittenRows, mut_row, rows_begin, rows_done, rows_go_on, written_end, written_on, written_start, written_was
+from Rattle.bernstein.crate.proofs.Zipped use entry_zip, length_zip, next_of, none_of, zip_with
+from Rattle.bernstein.specs.Pascal use binomial, nought
+from Rattle.bernstein.specs.Products use Grid
+from Rattle.core.specs.Sequences.Slice.Chunks use Cuts, CutsMut, Cutting, CuttingMut
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleFloats.Ieee use Float, binary64, mul
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_or, length
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers from two lists of numbers
+
+abbrev pub Slots : Type 0
+Slots = Zipping (Zipping (Lending Float) (List Float)) (List Float)
+
+abbrev pub NextSlot {ℓ} : Slots → Option ((MutValue Float × RefValue Float) × RefValue Float) → Slots → Type ℓ
+NextSlot = Zips {ℓ} (Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)
+
+-- What the number at `i` ends as
+abbrev pub SlotIs : (h : Float → Float → Float → Float) (first : Slots) → ℕ → Float → Type 0
+SlotIs h first i x = x ≡ h (entry first.left.left.rest.old i) (entry first.left.right i) (entry first.right i)
+
+pub record AtSlot (h : Float → Float → Float → Float) (first now : Slots) : Type 0 where
+  pub k : ℕ
+  pub slots : Written nought first.left.left.rest.old first.left.left.rest.new (SlotIs h first) k now.left.left
+  pub xs : now.left.right ≡ drop k first.left.right
+  pub ys : now.right ≡ drop k first.right
+  pub fits_x : length first.left.left.rest.old ≤ length first.left.right
+  pub fits_y : length first.left.left.rest.old ≤ length first.right
+
+pub slots_start : (h : Float → Float → Float → Float) (first : Slots)
+    → length first.left.left.rest.old ≤ length first.left.right → length first.left.left.rest.old ≤ length first.right
+    → AtSlot h first first
+slots_start h first fits_x fits_y =
+    record { k = 0; slots = written_start _ _ _ _ _ refl refl; xs = refl; ys = refl; fits_x = fits_x; fits_y = fits_y }
+
+pub slots_on {ℓ} : (h : Float → Float → Float → Float) (first now after : Slots)
+    (result : Option ((MutValue Float × RefValue Float) × RefValue Float)) (item : (MutValue Float × RefValue Float) × RefValue Float)
+    → AtSlot h first now → NextSlot {ℓ} now result after → result ≡ some item
+    → item.0.0.new ≡ h item.0.0.old item.0.1.now item.1.now
+    → AtSlot h first after
+slots_on h first now after result item at step is writes =
+    let ((p, q), r) = subst (λ x. NextSlot now x after) is step in
+    let (_, was) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+    let (_, x, xs) = next_of first.left.right at.k now.left.right item.0.1.now after.left.right nought at.xs q.lower in
+    let (_, y, ys) = next_of first.right at.k now.right item.1.now after.right nought at.ys r.lower in
+    record {
+      k = at.k + 1;
+      slots = written_on _ _ _ _ at.k _ _ _ at.slots p.lower
+        (writes ∙ ap (λ o. h o item.0.1.now item.1.now) was ∙ ap (λ o. h _ o item.1.now) x ∙ ap (h _ _) y);
+      xs = xs;
+      ys = ys;
+      fits_x = at.fits_x;
+      fits_y = at.fits_y;
+    }
+
+pub slots_end {ℓ} : (h : Float → Float → Float → Float) (first now after : Slots)
+    (result : Option ((MutValue Float × RefValue Float) × RefValue Float))
+    → AtSlot h first now → NextSlot {ℓ} now result after → result ≡ none
+    → (length first.left.left.rest.new ≡ length first.left.left.rest.old)
+      × ((i : ℕ) → i < length first.left.left.rest.old → SlotIs h first i (entry first.left.left.rest.new i))
+slots_end h first now after result at step is =
+    elim (subst (λ x. NextSlot now x after) is step) [
+      | inl (inl (p, _), _) ↦
+          let (past, all) = written_end _ _ _ _ at.k _ _ at.slots p.lower in
+          (omega only (past, all, at.slots.within_old), λ i less. at.slots.done i (omega only (less, past)))
+      | inl (inr (_, p, q), _) ↦
+          let (less, _) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+          absurd (omega only (less, at.fits_x, none_of first.left.right at.k now.left.right at.xs q.lower.0))
+      | inr (_, (p, _), q) ↦
+          let (less, _) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+          absurd (omega only (less, at.fits_y, none_of first.right at.k now.right at.ys q.lower.0))
+    ]
+
+-- ---- Rows from the rows of a table and a list
+
+abbrev pub RowSlots : Type 0
+RowSlots = Zipping (Zipping (Lending (List Float)) (Cutting Float)) (List Float)
+
+abbrev pub NextRowSlot {ℓ} : RowSlots → Option ((MutValue (List Float) × RefValue (List Float)) × RefValue Float) → RowSlots → Type ℓ
+NextRowSlot = Zips {ℓ} (Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} Cuts)) (Lifted {ℓ} YieldsFirstRef)
+
+pub record AtRowSlot (P : ℕ → List Float → Type 0) (c : List Float) (w : ℕ) (first now : RowSlots) : Type 0 where
+  pub k : ℕ
+  pub slots : Written [] first.left.left.rest.old first.left.left.rest.new P k now.left.left
+  pub place : AtRow c (length first.left.left.rest.old) w k now.left.right
+  pub ys : now.right ≡ drop k first.right
+  pub fits_y : length first.left.left.rest.old ≤ length first.right
+
+pub record IsRowSlot (c : List Float) (w : ℕ) (first after : RowSlots) (k : ℕ)
+    (item : (MutValue (List Float) × RefValue (List Float)) × RefValue Float) : Type 0 where
+  pub less : k < length first.left.left.rest.old
+  pub was : item.0.0.old ≡ get_or first.left.left.rest.old k []
+  pub is : IsRow c (length first.left.left.rest.old) w k item.0.1.now after.left.right
+  pub y : item.1.now ≡ entry first.right k
+
+mod _ (P : ℕ → List Float → Type 0) (c : List Float) (w : ℕ) (first : RowSlots) where
+  pub row_slots_was {ℓ} : (now after : RowSlots)
+      (result : Option ((MutValue (List Float) × RefValue (List Float)) × RefValue Float))
+      (item : (MutValue (List Float) × RefValue (List Float)) × RefValue Float)
+      (at : AtRowSlot P c w first now) → NextRowSlot {ℓ} now result after → result ≡ some item
+      → IsRowSlot c w first after at.k item
+  row_slots_was now after result item at step is =
+      let ((p, q), r) = subst (λ x. NextRowSlot now x after) is step in
+      let (less, was) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+      let (_, y, _) = next_of first.right at.k now.right item.1.now after.right nought at.ys r.lower in
+      record { less = less; was = was; is = row_next _ _ _ at.k _ _ item.0.1 at.place q.lower; y = y }
+
+  pub row_slots_on {ℓ} : (now after : RowSlots)
+      (result : Option ((MutValue (List Float) × RefValue (List Float)) × RefValue Float))
+      (item : (MutValue (List Float) × RefValue (List Float)) × RefValue Float)
+      (at : AtRowSlot P c w first now) → NextRowSlot {ℓ} now result after → result ≡ some item
+      → P at.k item.0.0.new
+      → AtRowSlot P c w first after
+  row_slots_on now after result item at step is holds =
+      let ((p, q), r) = subst (λ x. NextRowSlot now x after) is step in
+      let (_, _, ys) = next_of first.right at.k now.right item.1.now after.right nought at.ys r.lower in
+      record {
+        k = at.k + 1;
+        slots = written_on _ _ _ _ at.k _ _ _ at.slots p.lower holds;
+        place = (row_next _ _ _ at.k _ _ item.0.1 at.place q.lower).place;
+        ys = ys;
+        fits_y = at.fits_y;
+      }
+
+  pub row_slots_end {ℓ} : (now after : RowSlots)
+      (result : Option ((MutValue (List Float) × RefValue (List Float)) × RefValue Float))
+      → 0 < w → AtRowSlot P c w first now → NextRowSlot {ℓ} now result after → result ≡ none
+      → (i : ℕ) → i < length first.left.left.rest.old → P i (get_or first.left.left.rest.new i [])
+  row_slots_end now after result wide at step is i less_i =
+      elim (subst (λ x. NextRowSlot now x after) is step) [
+        | inl (inl (p, _), _) ↦
+            let (past, _) = written_end _ _ _ _ at.k _ _ at.slots p.lower in
+            at.slots.done i (omega only (less_i, past))
+        | inl (inr (_, p, q), _) ↦
+            let (less, _) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+            absurd (omega only (less, rows_end _ _ _ at.k _ _ wide at.place q.lower))
+        | inr (_, (p, _), q) ↦
+            let (less, _) = written_was _ _ _ _ at.k _ _ _ at.slots p.lower in
+            absurd (omega only (less, at.fits_y, none_of first.right at.k now.right at.ys q.lower.0))
+      ]
+
+-- Row `i` of a table, scaled: each number times `ys i`, and then times the number of `ys` in its column
+abbrev pub ScaledRow : (f : ℕ → ℕ → Float) (ys : List Float) (w i : ℕ) (row : List Float) → Type 0
+ScaledRow f ys w i row =
+    (length row ≡ w) × ((j : ℕ) → j < w → entry row j ≡ mul binary64 (mul binary64 (f i j) (entry ys i)) (entry ys j))
+
+-- ---- The rows of one table, each with a number of a list
+
+abbrev pub TableSlots : Type 0
+TableSlots = Zipping (CuttingMut Float) (List Float)
+
+abbrev pub NextTableRow {ℓ} : TableSlots → Option (MutValue (List Float) × RefValue Float) → TableSlots → Type ℓ
+NextTableRow = Zips {ℓ} (Lifted {ℓ} CutsMut) (Lifted {ℓ} YieldsFirstRef)
+
+-- The number of row `i` and column `j`, by the numbers of `ys` and `zs` there
+abbrev pub weighed : (h : Float → Float → Float → Float) (O ys zs : List Float) (w : ℕ) → ℕ → ℕ → Float
+weighed h O ys zs w i j = h (entry ys i) (entry O (i * w + j)) (entry zs j)
+
+pub record Weighs (h : Float → Float → Float → Float) (rows w : ℕ) (zs : List Float) (first now : TableSlots) : Type 0 where
+  pub k : ℕ
+  pub at : WrittenRows first.left.rest.old first.left.rest.new rows w (weighed h first.left.rest.old first.right zs w) k now.left
+  pub ys : now.right ≡ drop k first.right
+  pub fits : rows ≤ length first.right
+
+mod _ (h : Float → Float → Float → Float) (rows w : ℕ) (zs : List Float) (first : TableSlots) where
+  pub weighs_start : length first.left.rest.old ≡ rows * w → first.left.size ≡ w → rows ≤ length first.right
+      → Weighs h rows w zs first first
+  weighs_start size width fits =
+      record { k = 0; at = rows_begin _ _ rows w _ first.left size refl refl width; ys = refl; fits = fits }
+
+  pub weighs_size {ℓ} : (now after : TableSlots) (result : Option (MutValue (List Float) × RefValue Float))
+      (item : MutValue (List Float) × RefValue Float)
+      → Weighs h rows w zs first now → NextTableRow {ℓ} now result after → result ≡ some item
+      → length item.0.old ≡ w
+  weighs_size now after result item at step is =
+      let (p, _) = subst (λ x. NextTableRow now x after) is step in
+      (mut_row _ _ rows w _ at.k now.left after.left item.0 at.at p.lower).size
+
+  pub weighs_on {ℓ} : (now after : TableSlots) (result : Option (MutValue (List Float) × RefValue Float))
+      (item : MutValue (List Float) × RefValue Float)
+      → Weighs h rows w zs first now → NextTableRow {ℓ} now result after → result ≡ some item
+      → w ≤ length zs → item.0.new ≡ zip_with (h item.1.now) item.0.old zs
+      → Weighs h rows w zs first after
+  weighs_on now after result item at step is long writes =
+      let (p, q) = subst (λ x. NextTableRow now x after) is step in
+      let is_row = mut_row _ _ rows w _ at.k now.left after.left item.0 at.at p.lower in
+      let (_, y, ys) = next_of first.right at.k now.right item.1.now after.right nought at.ys q.lower in
+      record {
+        k = at.k + 1;
+        at = rows_go_on _ _ rows w _ at.k now.left after.left item.0 at.at p.lower
+          (ap length writes ∙ length_zip (h item.1.now) item.0.old zs ∙ is_row.size)
+          (λ j less.
+            ap (λ l. entry l j) writes
+            ∙ entry_zip (h item.1.now) item.0.old zs j nought nought (omega only (less, is_row.size)) (omega only (less, long))
+            ∙ ap₂ (λ a b. h a b (entry zs j)) y (is_row.at j less));
+        ys = ys;
+        fits = at.fits;
+      }
+
+  pub weighs_end {ℓ} : (now after : TableSlots) (result : Option (MutValue (List Float) × RefValue Float))
+      → 0 < w → Weighs h rows w zs first now → NextTableRow {ℓ} now result after → result ≡ none
+      → Grid rows w (weighed h first.left.rest.old first.right zs w) first.left.rest.new
+  weighs_end now after result wide at step is =
+      elim (subst (λ x. NextTableRow now x after) is step) [
+        | inl (p, _) ↦
+            let (all, size) = rows_done _ _ rows w _ at.k now.left after.left wide at.at p.lower in
+            (size, λ i j less_i less_j. at.at.done i j (omega only (less_i, all)) less_j)
+        | inr (_, p, q) ↦
+            let is_row = mut_row _ _ rows w _ at.k now.left after.left _ at.at p.lower in
+            absurd (omega only (is_row.less, at.fits, none_of first.right at.k now.right at.ys q.lower.0))
+      ]
+
+-- The numbers of a list, each times its binomial of the degree `n`
+abbrev pub single : (list : List Float) (n : ℕ) → ℕ → Float
+single list n k = mul binary64 (entry list k) (binomial n k)

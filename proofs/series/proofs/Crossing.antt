@@ -1,0 +1,153 @@
+-- The loops of a product: one list forward and the other one backward,
+-- `one.iter().take(n).zip(other.iter().take(n).rev())`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use
+    Counting, Lifted, Limits, LimitsBack, Steps, Yields, YieldsFirstRef, YieldsLastRef, Zipping, Zips
+from Rattle.series.crate.proofs.Cells use has_below
+from Rattle.series.specs use Repeats
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  -- `n` steps were made: the next one.
+  pub repeats_next : (step : ℕ → A → A → Type 0) (n m : ℕ) (first s last : A)
+      → Repeats step n first s → step n s last → m ≡ suc n → Repeats step m first last
+  repeats_next step n m first s last done next e = subst (λ m. Repeats step m first last) (sym e) (s, done, next)
+
+  -- The entries of `list` from `d` on; the loop takes `n` in all.
+  abbrev pub Front : (list : List A) (n d : ℕ) → Counting (List A) → Type 0
+  Front list n d it = ((k : ℕ) → get_elem? it.source k ≡ get_elem? list (d + k)) × (d + it.count ≡ n)
+
+  -- The entries of `list` below `e`, from the last one down
+  abbrev pub Back : (list : List A) (e : ℕ) → Counting (List A) → Type 0
+  Back list e it = (it.count ≡ e) × (e ≤ length it.source) × ((k : ℕ) → k < e → get_elem? it.source k ≡ get_elem? list k)
+
+  abbrev pub Forward {ℓ} : Steps {ℓ} (Counting (List A)) (RefValue A)
+  Forward = Limits (Lifted YieldsFirstRef)
+
+  abbrev pub Backward {ℓ} : Steps {ℓ} (Counting (List A)) (RefValue A)
+  Backward = LimitsBack (Lifted YieldsLastRef) (λ it len. len ≡ length it)
+
+  front_next {ℓ} : (list : List A) (n d : ℕ) (it after : Counting (List A)) (x : RefValue A)
+      → Front list n d it → Forward {ℓ} it (some x) after → HasAt list d x.now × Front list n (suc d) after
+  front_next list n d it after x (left, sum) (inl (_, no_, _)) = absurd (grind only no_)
+  front_next list n d it after x (left, sum) (inr (step, count)) =
+      ( ap (get_elem? list) omega ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) step.lower
+      , ( λ k. sym (ap (λ l. get_elem? l (suc k)) step.lower) ∙ left (suc k) ∙ ap (get_elem? list) omega
+        , omega only (sum, count) ) )
+
+  past_end : (l : List A) (i : ℕ) → get_elem? l i ≡ none → length l ≤ i
+  past_end [] _ _ = omega
+  past_end (_ ∷ _) zero found = absurd (grind only found)
+  past_end (_ ∷ l) (suc i) found = omega only (past_end l i found)
+
+  front_end {ℓ} : (list : List A) (n d : ℕ) (it after : Counting (List A))
+      → Front list n d it → Forward {ℓ} it none after → n ≤ length list → d ≡ n
+  front_end list n d it after (left, sum) (inl (over, _, _)) long = omega only (sum, over)
+  front_end list n d it after (left, sum) (inr (step, count)) long =
+      let gone = past_end list d
+          (sym (ap (get_elem? list) omega) ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) step.lower.0) in
+      omega only (sum, count, long, gone)
+
+  -- The steps from the back take away a last part.
+  keeps_start : (front : List A) (x : List A) (k : ℕ) → k < length front → get_elem? (front ++ x) k ≡ get_elem? front k
+  keeps_start [] x k low = absurd (omega only low)
+  keeps_start (y ∷ front) x zero low = refl
+  keeps_start (y ∷ front) x (suc k) low = keeps_start front x k (omega only low)
+
+  last_there : (front : List A) (x : A) → HasAt (front ++ [ x ]) (length front) x × (length (front ++ [ x ]) ≡ suc (length front))
+  last_there [] x = (refl, refl)
+  last_there (y ∷ front) x = let (here, long) = last_there front x in (here, ap suc long)
+
+  one_back : (before after : List A) (x : A) → before ≡ after ++ [ x ]
+      → HasAt before (length after) x × (length before ≡ suc (length after))
+        × ((k : ℕ) → k < length after → get_elem? after k ≡ get_elem? before k)
+  one_back before after x e =
+      let (here, long) = last_there after x in
+      ( ap (λ l. get_elem? l (length after)) e ∙ here
+      , ap length e ∙ long
+      , λ k low. sym (keeps_start after [ x ] k low) ∙ sym (ap (λ l. get_elem? l k) e) )
+
+  many_back {ℓ} : (before : List A) (xs : List (RefValue A)) (after : List A)
+      → Yields {ℓ} (Lifted YieldsLastRef) before xs after
+      → (length before ≡ length xs + length after) × ((k : ℕ) → k < length after → get_elem? after k ≡ get_elem? before k)
+  many_back before [] after same = (omega only (ap length same.lower), λ k _. sym (ap (λ l. get_elem? l k) same.lower))
+  many_back before (x ∷ xs) after (next, step, rest) =
+      let (_, long, start) = one_back before next x.now step.lower in
+      let (long', start') = many_back next xs after rest in
+      (omega only (long, long'), λ k low. start' k low ∙ start k (omega only (low, long')))
+
+  back_next {ℓ} : (list : List A) (e : ℕ) (it after : Counting (List A)) (x : RefValue A)
+      → Back list e it → Backward {ℓ} it (some x) after
+      → (f : ℕ) × (e ≡ suc f) × HasAt list f x.now × Back list f after
+  back_next list e it after x (count, long, same) (inl (_, no_, _)) = absurd (grind only no_)
+  back_next list e it after x (count, long, same) (inr (len, is_len, (xs, (next, skips, step), few), less)) =
+      let (sizes, start) = many_back it.source xs next skips in
+      let (here, size, start') = one_back next after.source x.now step.lower in
+      let at_f : length after.source ≡ after.count = omega only (sizes, size, is_len, few, less, count, long) in
+      ( after.count
+      , omega only (less, count)
+      , sym (same _ (omega only (less, count))) ∙ sym (start _ (omega only (size, at_f)))
+        ∙ sym (ap (get_elem? next) at_f) ∙ here
+      , ( refl
+        , omega only at_f
+        , λ k low. start' k (omega only (low, at_f)) ∙ start k (omega only (low, at_f, size)) ∙ same k (omega only (low, less, count)) ) )
+
+  back_end {ℓ} : (list : List A) (e : ℕ) (it after : Counting (List A))
+      → Back list e it → Backward {ℓ} it none after → e ≡ 0
+  back_end list e it after (count, long, same) (inl (over, _, _)) = omega only (over, count)
+  back_end list e it after (count, long, same) (inr (len, is_len, (xs, (next, skips, step), few), less)) =
+      let (sizes, _) = many_back it.source xs next skips in
+      let gone : length next ≡ 0 = ap length step.lower.0 in
+      omega only (sizes, gone, is_len, few, count, long, less)
+
+mod _ {A B : Type 0} where
+  abbrev pub Both : Type 0
+  Both = Zipping (Counting (List A)) (Counting (List B))
+
+  -- `d` pairs of `n` are done: the entry d of `one` meets the entry n - 1 - d of `other`.
+  abbrev pub Crossing : (one : List A) (other : List B) (n d : ℕ) → Both → Type 0
+  Crossing one other n d it = Front one n d it.left × ((e : ℕ) × (d + e ≡ n) × Back other e it.right)
+
+  abbrev pub Crosses {ℓ} : Steps {ℓ} Both (RefValue A × RefValue B)
+  Crosses = Zips Forward Backward
+
+  pub cross_start : (one : List A) (other : List B) (n : ℕ) (it : Both)
+      → it.left ≡ record { source = one; count = n } → it.right ≡ record { source = other; count = n }
+      → n ≤ length other → Crossing one other n 0 it
+  cross_start one other n it p q long =
+      ( ( λ k. ap (λ l. get_elem? l.source k) p ∙ ap (get_elem? one) omega, omega only (ap (λ l. l.count) p) )
+      , (n, omega, (ap (λ l. l.count) q, omega only (long, ap (λ l. length l.source) q), λ k _. ap (λ l. get_elem? l.source k) q)) )
+
+  pub cross_next {ℓ} : (one : List A) (other : List B) (n d : ℕ) (it after : Both)
+      (result : Option (RefValue A × RefValue B)) (item : RefValue A × RefValue B)
+      → Crossing one other n d it → Crosses {ℓ} it result after → result ≡ some item
+      → (d < n) × HasAt one d item.0.now × HasAt other (n - suc d) item.1.now × Crossing one other n (suc d) after
+  cross_next one other n d it after result item (front, (e, sum, back)) step is =
+      let (p, q) = subst (λ x. Crosses it x after) is step in
+      let (here, front') = front_next one n d it.left after.left item.0 front p in
+      let (f, less, there, back') = back_next other e it.right after.right item.1 back q in
+      ( omega only (sum, less)
+      , here
+      , subst (λ f. HasAt other f item.1.now) (omega only (sum, less)) there
+      , (front', (f, omega only (sum, less), back')) )
+
+  pub left_counts {ℓ} : (it after : Both) (item : RefValue A × RefValue B)
+      → Crosses {ℓ} it (some item) after → suc after.left.count ≡ it.left.count
+  left_counts it after item (inl (_, no_, _), _) = absurd (grind only no_)
+  left_counts it after item (inr (_, count), _) = omega only count
+
+  pub cross_end {ℓ} : (one : List A) (other : List B) (n d : ℕ) (it after : Both)
+      (result : Option (RefValue A × RefValue B))
+      → Crossing one other n d it → Crosses {ℓ} it result after → result ≡ none → n ≤ length one → d ≡ n
+  cross_end one other n d it after result (front, (e, sum, back)) step is long =
+      ends (subst (λ x. Crosses it x after) is step)
+    where
+      ends : Crosses {ℓ} it none after → d ≡ n
+      ends (inl (p, _)) = front_end one n d it.left after.left front p long
+      ends (inr (_, _, q)) = omega only (sum, back_end other e it.right after.right back q)

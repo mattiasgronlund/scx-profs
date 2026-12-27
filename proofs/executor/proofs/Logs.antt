@@ -1,0 +1,308 @@
+-- The logs of the workers: why the counter gives at most one turn too many to each worker.
+mod Logs {𝓁} where
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.executor.specs.Tickets use Fair, log_cell, log_cells, spare_cells, took
+from RattleAssertions.Assertion {𝓁} use Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Ghost {𝓁} use named, variable
+from RattleAssertions.Quantifiers use exists, truth
+from RattleAssertions.Shares use
+    Changes, Piece, Share, Splits, becomes, half, in_halves, stays, to_first, to_second, whole
+from RattleContracts.Threads.Keys {𝓁} use keys_except, row_agree, splits_when
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Model use Model, nil, number, pair
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Stored.World {𝓁} use ◌⇛◌
+from RattleSep.Ghost {𝓁} use named_change, named_join, named_split
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {𝓁} use
+    basic, begin, by, finish, have, update, ◌>>=◌, ◌>>◌
+from RattleSpecs.Thread {𝓁} use in_row
+from RattleTypes.Rules.Borrows {𝓁} use ghost
+from RattleTypes.Rules.Loans {𝓁} use new_variable
+from RattleTypes.Setting {𝓁} use ghost_variable
+from native.Bool use eqb, leb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The numbers
+
+-- The logs after the worker `lane` wrote `new`.
+abbrev pub written : (logs : ℕ → Model) (lane : ℕ) (new : Model) → ℕ → Model
+written logs lane new k = cond (eqb k lane) new (logs k)
+
+crowded : (n : ℕ) (box : ℕ → ℕ)
+    → ((i : ℕ) → i ≤ n → box i < n)
+    → ¬ ((i j : ℕ) → i < j → j ≤ n → ¬ (box i ≡ box j))
+crowded zero box few _ = omega only (few 0 omega)
+crowded (suc n) box few alone =
+    let last = λ (i : ℕ) (early : i ≤ n). alone i (suc n) (omega only early) omega in
+    crowded n (λ i. min (box i) (box (suc n)) + (box i - suc (box (suc n))))
+      (λ i early. omega only (last i early, few i (omega only early), few (suc n) omega))
+      λ i j less early same.
+        alone i j less (omega only early)
+          (omega only (same, last i (omega only (less, early)), last j early))
+
+pub fair_start : {Fits : Type 0} (items lanes : ℕ) → Fair Fits items lanes 0 λ _. nil
+fair_start items lanes = record {
+  taken = λ turn less. absurd (omega only less);
+  is_worker = λ _ _ none. absurd none;
+  is_past = λ _ _ none. absurd none;
+  one_last = λ _ _ _ _ none. absurd none;
+}
+
+mod _ {Fits : Type 0} (items lanes turns : ℕ) (logs : ℕ → Model) (lane : ℕ)
+    (fair : Fair Fits items lanes turns logs)
+    (is_lane : lane < lanes)
+    (goes_on : Fits → (turn : ℕ) → took (logs lane) turn → turn < items) where
+
+  -- A worker that has the turn, if some worker has it.
+  who : (turn : ℕ) → (k : ℕ) × (turn < turns → took (logs k) turn)
+  who turn = elim (dec_lt turn turns) [
+    | yes less ↦ let it = fair.taken turn less in (it.0, λ _. it.1)
+    | no more ↦ (0, λ less. absurd (more less))
+  ]
+
+  -- The worker of each turn that is not an item, and `lane` for the number `lanes`.
+  box : ℕ → ℕ
+  box i = cond (eqb i lanes) lane (who (items + i)).0
+
+  box_last : box lanes ≡ lane
+  unfolding box
+  box_last =
+      let same : eqb lanes lanes ≡ true = grind in
+      ap (λ b. cond b lane (who (items + lanes)).0) same
+
+  box_before : (i : ℕ) → i < lanes → box i ≡ (who (items + i)).0
+  unfolding box
+  box_before i less =
+      let differs : eqb i lanes ≡ false = grind in
+      ap (λ b. cond b lane (who (items + i)).0) differs
+
+  -- If there were more turns, two workers would have the same number.
+  pub few_turns : Fits → turns < items + lanes
+  few_turns fits = elim (dec_lt turns (items + lanes)) [
+    | yes less ↦ less
+    | no more ↦
+        let has : (i : ℕ) → i < lanes → took (logs (box i)) (items + i) =
+          λ i less. subst (λ k. took (logs k) (items + i)) (sym (box_before i less))
+            ((who (items + i)).1 (omega only (less, more))) in
+        let few : (i : ℕ) → i ≤ lanes → box i < lanes =
+          λ i near. elim (ℕ_discrete i lanes) [
+            | yes last ↦ subst (λ k. k < lanes) (sym (ap box last ∙ box_last)) is_lane
+            | no before ↦
+                fair.is_worker (box i) (items + i) (has i (omega only (near, before)))
+          ] in
+        let alone : (i j : ℕ) → i < j → j ≤ lanes → ¬ (box i ≡ box j) =
+          λ i j less near same.
+            let mine = has i (omega only (less, near)) in
+            elim (ℕ_discrete j lanes) [
+              | yes last ↦
+                  let turn_is_item = goes_on fits (items + i)
+                        (subst (λ k. took (logs k) (items + i)) (same ∙ ap box last ∙ box_last) mine) in
+                  omega only turn_is_item
+              | no before ↦
+                  let equal = fair.one_last fits (box j) (items + i) (items + j)
+                        (subst (λ k. took (logs k) (items + i)) same mine)
+                        (has j (omega only (near, before))) omega omega in
+                  omega only (equal, less)
+            ] in
+        absurd (crowded lanes box few alone)
+  ]
+
+  -- The log of the worker with one more turn.
+  abbrev longer : Model
+  longer = pair (number turns) (logs lane)
+
+  pub fair_step : Fair Fits items lanes (suc turns) (written logs lane longer)
+  fair_step =
+      let now = written logs lane longer in
+      let there : now lane ≡ longer =
+        let same : eqb lane lane ≡ true = grind in
+        ap (λ b. cond b longer (logs lane)) same in
+      let elsewhere : (k : ℕ) → ¬ (k ≡ lane) → now k ≡ logs k =
+        λ k differs.
+          let not_here : eqb k lane ≡ false = grind in
+          ap (λ b. cond b longer (logs k)) not_here in
+      let at_lane : (turn : ℕ) → took longer turn → took (now lane) turn =
+        λ turn has. subst (λ m. took m turn) (sym there) has in
+      -- A turn is in a new log if it is the last turn of `lane`, or if it was there before.
+      let origin : (k turn : ℕ) → took (now k) turn → ((k ≡ lane) × (turn ≡ turns)) ⊎ took (logs k) turn =
+        λ k turn has. elim (ℕ_discrete k lane) [
+          | yes here ↦
+              elim (subst (λ m. took m turn) (ap now here ∙ there) has) [
+                | inl last ↦ inl (here, last)
+                | inr old ↦ inr (subst (λ i. took (logs i) turn) (sym here) old)
+              ]
+          | no differs ↦ inr (subst (λ m. took m turn) (elsewhere k differs) has)
+        ] in
+      record {
+        taken = λ turn less. elim (ℕ_discrete turn turns) [
+          | yes last ↦ (lane, at_lane turn (inl last))
+          | no before ↦
+              let it = fair.taken turn (omega only (less, before)) in
+              elim (ℕ_discrete it.0 lane) [
+                | yes here ↦ (lane, at_lane turn (inr (subst (λ i. took (logs i) turn) here it.1)))
+                | no differs ↦
+                    (it.0, subst (λ m. took m turn) (sym (elsewhere it.0 differs)) it.1)
+              ]
+        ];
+        is_worker = λ k turn has. elim (origin k turn has) [
+          | inl new ↦ subst (λ i. i < lanes) (sym new.0) is_lane
+          | inr old ↦ fair.is_worker k turn old
+        ];
+        is_past = λ k turn has. elim (origin k turn has) [
+          | inl new ↦ omega only new.1
+          | inr old ↦ omega only (fair.is_past k turn old)
+        ];
+        one_last = λ fits k a b has_a has_b past_a past_b.
+          let before : (turn : ℕ) → k ≡ lane → took (logs k) turn → turn < items =
+            λ turn here old. goes_on fits turn (subst (λ i. took (logs i) turn) here old) in
+          elim (origin k a has_a) [
+            | inl new_a ↦ elim (origin k b has_b) [
+                | inl new_b ↦ new_a.1 ∙ sym new_b.1
+                | inr old_b ↦ let less = before b new_a.0 old_b in absurd (omega only (less, past_b))
+              ]
+            | inr old_a ↦ elim (origin k b has_b) [
+                | inl new_b ↦ let less = before a new_b.0 old_a in absurd (omega only (less, past_a))
+                | inr old_b ↦ fair.one_last fits k a b old_a old_b past_a past_b
+              ]
+          ];
+      }
+
+-- ---- The ghost cells
+
+abbrev part : Model → Piece Model
+part m = some (half whole, m)
+
+either : {x : Piece Model} (a b c : Bool)
+    → (a ≡ true → b ≡ false × c ≡ true)
+    → (a ≡ false → b ≡ c)
+    → Splits (cond c x none) (cond a x none) (cond b x none)
+either true false true _ _ = to_first
+either false true true _ _ = to_second
+either false false false _ _ = to_first
+either true true _ f _ = let e = f refl in absurd cc
+either true false false f _ = let e = f refl in absurd cc
+either false true false _ g = let e = g refl in absurd cc
+either false false true _ g = let e = g refl in absurd cc
+
+abbrev from_one : ℕ → ℕ → Piece Model
+from_one j _ = cond (eqb j 0) none (some (whole, nil))
+
+abbrev from_two : ℕ → ℕ → Piece Model
+from_two j _ = cond (eqb j 0) none (cond (eqb j 1) none (some (whole, nil)))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  splits_in : {t r s : ℕ → Piece Model} (row j k : ℕ)
+      → Splits (t k) (r k) (s k)
+      → Splits (in_row row t j k) (in_row row r j k) (in_row row s j k)
+  splits_in row j k h = splits_when (eqb j row) h
+
+  -- A worker's log is a half of its cell, and the counter has the other half.
+  pub same_log : (name lane : ℕ) (logs : ℕ → Model) (turns : Model)
+      → mean (log_cells name logs) ∗ mean (log_cell name lane turns) ⊢ truth (logs lane ≡ turns)
+  same_log name lane logs turns =
+      let same : eqb lane lane ≡ true = grind in
+      row_agree name 1 lane (λ k. part (logs k)) (λ k. cond (eqb k lane) (part turns) none) refl
+        (ap (λ b. cond {A = Piece Model} b (part turns) none) same)
+      ⨾ for_each λ h. give h.0
+
+  -- The first log that no worker has.
+  pub first_log : (name given : ℕ)
+      → mean (spare_cells name given)
+        ⊢ mean (log_cell name given nil) ∗ mean (spare_cells name (given + 1))
+  first_log name given =
+      named_split _ _ _ _ _
+        λ j k. splits_in {t = λ k. cond (leb given k) (part nil) none}
+          {r = λ k. cond (eqb k given) (part nil) none}
+          {s = λ k. cond (leb (given + 1) k) (part nil) none} 1 j k
+          (either {x = part nil} (eqb k given) (leb (given + 1) k) (leb given k) grind grind)
+
+  joined : (b : Bool) (m n : Model)
+      → (b ≡ true → m ≡ n)
+      → Splits (cond b (some (whole, m)) (part m)) (part m) (cond b (part n) none)
+  joined true m n h = subst (λ x. Splits (some (whole, m)) (part m) (part x)) (h refl) in_halves
+  joined false m n _ = to_first
+
+  pub write_log : (name lane : ℕ) (logs : ℕ → Model) (new : Model)
+      → mean (log_cells name logs) ∗ mean (log_cell name lane (logs lane))
+        ⇛ mean (log_cells name (written logs lane new)) ∗ mean (log_cell name lane new)
+  write_log name lane logs new =
+      let old : ℕ → Piece Model =
+        λ k. cond (eqb k lane) (some (whole, logs k)) (part (logs k)) in
+      let after : ℕ → Piece Model =
+        λ k. cond (eqb k lane) (some (whole, new)) (part (logs k)) in
+      by do
+        begin [ "all", "mine" ]
+        have [ "all", "mine" ] [ "cells" ] (
+            named_join _ _ (in_row 1 old) _ _
+              λ j k. splits_in {t = old} {r = λ k. part (logs k)}
+                {s = λ k. cond (eqb k lane) (part (logs lane)) none} 1 j k (joined (eqb k lane) (logs k) (logs lane) λ e. grind))
+        update [ "cells" ] [ "cells" ] (
+            basic (named_change _ _ _ (in_row 1 after) λ j k. changes (eqb j 1) (eqb k lane)))
+        finish [ "cells" ] (
+            named_split _ _ _ _ _
+              λ j k. splits_in {t = after} {r = λ k. part (written logs lane new k)}
+                {s = λ k. cond (eqb k lane) (part new) none} 1 j k (parted (eqb k lane)))
+    where
+      changes : {m n : Model} (a b : Bool)
+          → Changes {X = Model}
+              (cond a (cond b (some (whole, m)) (part m)) none)
+              (cond a (cond b (some (whole, n)) (part m)) none)
+      changes true true = becomes
+      changes true false = stays
+      changes false _ = stays
+
+      parted : {m n : Model} (b : Bool)
+          → Splits (cond b (some (whole, n)) (part m)) (part (cond b n m)) (cond b (part n) none)
+      parted true = in_halves
+      parted false = to_first
+
+  -- A new name, with all the keys and all the logs.
+  pub new_names :
+      emp
+      ⇛ exists λ name.
+          keys_except name 0 [] ∗ mean (log_cells name λ _. nil) ∗ mean (spare_cells name 0)
+  unfolding variable
+  new_names = by do
+      begin []
+      update [] [ "all" ] (ghost _ (new_variable nil))
+      name ← obtain "all" itself
+      have [ "all" ] [ "keys", "rest" ] (
+          named_split _ _ _ (in_row 0 λ _. some (whole, nil)) from_one λ j _. one_row (eqb j 0))
+      have [ "rest" ] [ "logs", "_" ] (
+          named_split _ _ _ (in_row 1 λ _. some (whole, nil)) from_two λ j _. two_rows (eqb j 0) (eqb j 1) grind)
+      have [ "logs" ] [ "counter", "workers" ] (
+          named_split _ _ _ (in_row 1 λ _. part nil) (in_row 1 λ k. cond (leb 0 k) (part nil) none)
+            λ j k. splits_in {t = λ _. some (whole, nil)} {r = λ _. part nil}
+              {s = λ k. cond (leb 0 k) (part nil) none} 1 j k (halves (leb 0 k) grind))
+      finish [ "keys", "counter", "workers" ] (choosing _ name itself)
+    where
+      one_row : (a : Bool)
+          → Splits {X = Model} (some (whole, nil)) (cond a (some (whole, nil)) none)
+              (cond a none (some (whole, nil)))
+      one_row true = to_first
+      one_row false = to_second
+
+      two_rows : (a b : Bool)
+          → (b ≡ true → a ≡ false)
+          → Splits {X = Model} (cond a none (some (whole, nil))) (cond b (some (whole, nil)) none)
+              (cond a none (cond b none (some (whole, nil))))
+      two_rows true true h = let e = h refl in absurd cc
+      two_rows true false _ = to_first
+      two_rows false true _ = to_first
+      two_rows false false _ = to_second
+
+      halves : (b : Bool)
+          → b ≡ true
+          → Splits {X = Model} (some (whole, nil)) (part nil) (cond b (part nil) none)
+      halves true _ = in_halves
+      halves false h = absurd cc

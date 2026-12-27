@@ -69,6 +69,7 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
    | `ln_1p`, `log` (and `ln`, `log2`, `log10`) | `log1p` | `log1p-1` |
    | `asinh`, `acosh`, `atanh` (and `ln`, `log2`, `log10`) | `ahyper` | `ahyper-1` |
    | `powf` (and `exp`, `ln`, `log2`, `log10`) | `powf` | `powf-2` |
+   | the exact signs of `predicates.rs`, and `expansion.rs` | `exact` | none |
 
    A higher number replaces a lower one. The new texts return at once, or go to the slow path at once, where the fast
    path cannot give a result, and the proof covers this:
@@ -81,6 +82,9 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
    These changes keep the slow paths of SCX, which are older texts. The proof does not cover them there, and the
    output of `--part` names them.
+
+   The part `exact` is not about `fmath`, and this repository has no copy of `predicates.rs` and `expansion.rs`. Thus the
+   run without `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
 
    The next SCX changes bring the slow paths in the proved form. Their parts compare all of the functions:
 

@@ -1,0 +1,113 @@
+-- The neighbours of a double hold each number that the double is read from.
+from Prim.Native.Nat use ◌^◌
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.fmath_shared.specs.Steps use of_abs, to_abs, ◌≤±◌
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
+from Rattle.interval.specs.Neighbours use IsAbove, IsUnder, Reads
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, fin, inf, nan
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, Held-val
+from RattleFloats.Proofs.Rounding use fl-neg, fl_mono
+from RattleFloats.Proofs.Twice use fl_near_Held
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleSep.Proofs.Ieee.Fits use neg-fits
+from reals.Rational.Rat use abs, neg, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Ends that give no limit
+
+pub at_least : (r : Float) (q : ℚ) → ¬ (r ≡ inf false) → (IsFinite r → val r ≤ q) → AtLeastQ r q
+unfolding AtLeastQ
+at_least (fin _ _ _) _ _ h = h tt
+at_least (inf true) _ _ _ = tt
+at_least (inf false) _ never _ = never refl
+at_least (nan _ _ _) _ _ _ = tt
+
+pub at_most : (r : Float) (q : ℚ) → ¬ (r ≡ inf true) → (IsFinite r → q ≤ val r) → AtMostQ r q
+unfolding AtMostQ
+at_most (fin _ _ _) _ _ h = h tt
+at_most (inf false) _ _ _ = tt
+at_most (inf true) _ never _ = never refl
+at_most (nan _ _ _) _ _ _ = tt
+
+-- The two infinities differ.
+pub apart : ¬ (inf true ≡ inf false)
+apart same = subst (λ x. T (F.is_sign_negative x)) same tt
+
+-- ---- The high end
+
+-- A number past n is far enough above n - 2 ^ -56 * |n|, which still rounds to n.
+over_read : (x r : Float) (q : ℚ) → IsAbove x r → IsFinite x → IsFinite r → Reads x q → q ≤ val r
+over_read x r q above X R reads =
+    elim (≤_dec q (val r)) [
+      | inl is ↦ is
+      | inr past ↦
+          let (w, is, close) = reads X in
+          let n = val r in
+          let part = 1 // (2 ^ 56) in
+          let u = n - part * abs n in
+          let grown : abs q ≤ abs n + (q - n) =
+            to_abs q (abs n + (q - n)) (lin (size n & past) (reify atom) unfold follows in tt) in
+          let low : u ≤ w = lin (of_abs _ _ close & grown & past) (reify atom) unfold follows in tt in
+          let small : abs (u - n) ≤ part * abs n =
+            to_abs (u - n) (part * abs n) (lin (size n) (reify atom) unfold follows in tt) in
+          let back : n ≤ val x =
+            subst₂ ◌≤◌ (fl_near_Held u n (Held-val r (R, above.held)) small) (sym is) (fl_mono binary64 u w low) in
+          absurd (above.above R back)
+    ]
+
+pub high_end : (x r : Float) (q s : ℚ) → IsAbove x r → IsFinite x → Reads x s → q ≤ s → AtMostQ r q
+high_end x r q s above X reads order =
+    at_most r q (λ is. apart (sym is ∙ above.end (subst (λ y. ¬ IsFinite y) (sym is) λ never. never)))
+      λ R. lin (over_read x r s above X R reads & order) (reify atom) unfold follows in tt
+
+-- ---- The low end is the high end of the negatives
+
+pub under_neg : (x r : Float) → Good x → IsAbove (F.neg x) r → IsUnder x (F.neg r)
+under_neg x r X above =
+    let minus = Good-neg x X in
+    let back : (y : Float) → F.neg (F.neg y) ≡ y = λ y. twice y in
+    let number : IsFinite (F.neg r) → IsFinite r = λ N.
+      subst IsFinite (back r) (Good-neg (F.neg r) (N, neg-fits binary64 r above.held)).0.0 in
+    record {
+      held = neg-fits binary64 r above.held;
+      under = λ N.
+        let R = number N in
+        lin (above.above R & (Good-neg r (R, above.held)).1 & minus.1) (reify atom) unfold follows in tt;
+      greatest = λ y Y less.
+        let other = Good-neg y Y in
+        let (R, most) = above.least (F.neg y) other.0 (lin (less & other.1 & minus.1) (reify atom) unfold follows in tt) in
+        let turned = Good-neg r (R, above.held) in
+        (turned.0.0, lin (most & other.1 & turned.1) (reify atom) unfold follows in tt);
+      end = λ never.
+        ap F.neg (above.end λ R. never (Good-neg r (R, above.held)).0.0);
+    }
+  where
+    twice : (y : Float) → F.neg (F.neg y) ≡ y
+    twice y = grind_qf
+
+reads_neg : (x : Float) (q : ℚ) → Good x → Reads x q → Reads (F.neg x) (neg q)
+reads_neg x q X reads _ =
+    let (w, is, close) = reads X.0 in
+    let same : abs (neg q) ≡ abs q = even q in
+    (neg w, (Good-neg x X).1 ∙ ap neg is ∙ sym (fl-neg binary64 w),
+      to_abs _ _ (lin (of_abs _ _ close & same) (reify atom) unfold follows in tt))
+  where
+    even : (q : ℚ) → abs (neg q) ≡ abs q
+    even q = reals.Solver.Order.abs-neg reals.Rational.RatLaws.ℚ_algebra q
+
+pub low_end : (x r : Float) (q s : ℚ) → Good x → IsAbove (F.neg x) r → Reads x s → s ≤ q → AtLeastQ (F.neg r) q
+low_end x r q s X above reads order =
+    let minus = Good-neg x X in
+    let is_under = under_neg x r X above in
+    at_least (F.neg r) q
+      (λ is. apart (sym (is_under.end (subst (λ y. ¬ IsFinite y) (sym is) λ never. never)) ∙ is))
+      λ N.
+        let R : IsFinite r = grind_qf only N in
+        let most = over_read (F.neg x) r (neg s) above minus.0.0 R (reads_neg x s X reads) in
+        lin (most & order & (Good-neg r (R, above.held)).1) (reify atom) unfold follows in tt

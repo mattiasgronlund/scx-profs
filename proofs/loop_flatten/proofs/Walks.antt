@@ -1,0 +1,240 @@
+-- The two loops over a `flat_map`: what is left of the iterator, and why the loops end.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Iterator use
+    Flattening, Flattens, Fuses, Lending, Lifted, Mapping, Maps, Refills, Runs, YieldsFirstMut, YieldsFirstRef, begins, turns
+from Rattle.loop_flatten.specs use EachLine, EachPoint, rings
+from Rattle.loop_flatten.types use Flat
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The corners
+
+abbrev pub in_part : Option (List ℕ) → List ℕ
+in_part none = []
+in_part (some it) = it
+
+mod _ {F : Type 0} where
+  abbrev pub in_loops : Option (Mapping (List Flat) F) → List ℕ
+  in_loops none = []
+  in_loops (some it) = rings it.source
+
+  abbrev pub loops_left : Option (Mapping (List Flat) F) → ℕ
+  loops_left none = 0
+  loops_left (some it) = length it.source
+
+  -- The corners that the iterator did not give yet.
+  abbrev pub corners_left : Flattening (Mapping (List Flat) F) (List ℕ) → List ℕ
+  corners_left it = in_part it.front ++ (in_loops it.source ++ in_part it.back)
+
+part_gives {ℓ} : (before : Option (List ℕ)) (x : RefValue ℕ) (after : Option (List ℕ))
+    → Fuses (Lifted {ℓ} YieldsFirstRef) before (some x) after → in_part before ≡ x.now ∷ in_part after
+part_gives none _ _ step = absurd (grind only step.lower.0)
+part_gives (some it) x after (next, step, is) = step.lower ∙ ap (λ it. x.now ∷ in_part it) (sym is)
+
+part_ends {ℓ} : (before after : Option (List ℕ))
+    → Fuses (Lifted {ℓ} YieldsFirstRef) before none after → (in_part before ≡ []) × (after ≡ none)
+part_ends none _ step = (refl, step.lower.1)
+part_ends (some it) _ (next, step, is) = (step.lower.0, is)
+
+mod _ {ℓ} {F : Type 0} (post : F → RefValue Flat → RefValue (List ℕ) → F → Type ℓ)
+    (gives_ring : (f : F) (l : RefValue Flat) (made : RefValue (List ℕ)) (g : F) → post f l made g → made.now ≡ l.now.ring) where
+  loop_gives : (before : Option (Mapping (List Flat) F)) (x : RefValue (List ℕ)) (after : Option (Mapping (List Flat) F))
+      → Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post) before (some x) after
+      → (in_loops before ≡ x.now ++ in_loops after) × (loops_left before ≡ suc (loops_left after))
+  loop_gives none _ _ step = absurd (grind only step.lower.0)
+  loop_gives (some it) x after (next, (l, step, called), is) =
+      (ap rings step.lower ∙ (λ i. sym (gives_ring _ l x _ called) i ++ rings next.source) ∙ ap (λ it. x.now ++ in_loops it) (sym is),
+        ap length step.lower ∙ ap (λ it. suc (loops_left it)) (sym is))
+
+  loop_ends : (before after : Option (Mapping (List Flat) F))
+      → Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post) before none after → (in_loops before ≡ []) × (after ≡ none)
+  loop_ends none _ step = (refl, step.lower.1)
+  loop_ends (some it) _ (next, (step, _), is) = (ap rings step.lower.0, is)
+
+  refilled : {source : Option (Mapping (List Flat) F)} {near : Option (List ℕ)}
+      {rest : Option (Mapping (List Flat) F)} {f : Unit {0}} {kept : Option (List ℕ)}
+      → Runs (Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post)) (Refills (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List ℕ)) made. made ≡ c.now))
+          source tt near rest f kept
+      → (in_part near ++ in_loops source ≡ in_part kept ++ in_loops rest) × (loops_left rest ≤ loops_left source)
+  refilled begins = (refl, omega)
+  refilled (turns rest f kept x after g next runs step (stopped, made, is_made, is_next)) =
+      let (same, fewer) = refilled runs in
+      let (parts, one) = loop_gives rest x after step in
+      (same ∙ (λ i. (part_ends kept stopped.0 stopped.1).0 i ++ parts i)
+          ∙ ap (λ it. it ++ in_loops after) (sym is_made) ∙ ap (λ it. in_part it ++ in_loops after) (sym is_next),
+        omega only (fewer, one))
+
+  abbrev pub Walk : Flattening (Mapping (List Flat) F) (List ℕ) → Option (RefValue ℕ) → Flattening (Mapping (List Flat) F) (List ℕ) → Type ℓ
+  Walk = Flattens (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List ℕ)) made. made ≡ c.now) (Maps (Lifted {ℓ} YieldsFirstRef) post)
+
+  pub corner_next : (before : Flattening (Mapping (List Flat) F) (List ℕ)) (x : RefValue ℕ) (after : Flattening (Mapping (List Flat) F) (List ℕ))
+      → Walk before (some x) after
+      → (corners_left before ≡ x.now ∷ corners_left after) × (loops_left after.source ≤ loops_left before.source)
+  corner_next before x after (rest, kept, runs, how) =
+      let (same, fewer) = refilled runs in
+      let whole : corners_left before ≡ in_part kept ++ (in_loops rest ++ in_part before.back) =
+        sym (append_assoc (in_part before.front) (in_loops before.source) (in_part before.back))
+          ∙ ap (λ it. it ++ in_part before.back) same ∙ append_assoc (in_part kept) (in_loops rest) (in_part before.back) in
+      elim how [
+        | inl (_, step, source_is, back_is) ↦
+            (whole ∙ (λ i. part_gives kept x after.front step i ++ (in_loops (sym source_is i) ++ in_part (sym back_is i))),
+              subst (λ it. loops_left it ≤ loops_left before.source) (sym source_is) fewer)
+        | inr (near, source, far) ↦
+            let (no_part, front_is) = part_ends kept after.front near in
+            let (no_loop, source_is) = loop_ends rest after.source source in
+            (whole ∙ (λ i. no_part i ++ (no_loop i ++ part_gives before.back x after.back far i))
+                ∙ (λ i. x.now ∷ (in_part (sym front_is i) ++ (in_loops (sym source_is i) ++ in_part after.back))),
+              subst (λ it. loops_left it ≤ loops_left before.source) (sym source_is) omega)
+      ]
+
+  pub corner_none : (before after : Flattening (Mapping (List Flat) F) (List ℕ)) → Walk before none after → corners_left before ≡ []
+  corner_none before after (rest, kept, runs, how) =
+      let (same, _) = refilled runs in
+      elim how [
+        | inl more ↦ absurd (more.0 refl)
+        | inr (near, source, far) ↦
+            sym (append_assoc (in_part before.front) (in_loops before.source) (in_part before.back))
+              ∙ ap (λ it. it ++ in_part before.back) same
+              ∙ (λ i. ((part_ends kept after.front near).0 i ++ (loop_ends rest after.source source).0 i) ++ (part_ends before.back after.back far).0 i)
+      ]
+
+-- ---- The points
+
+abbrev Line : Type 0
+Line = MutValue (List (Point3 Float))
+
+abbrev pub part_size : Option (Lending (Point3 Float)) → ℕ
+part_size none = 0
+part_size (some it) = length it.rest.old
+
+abbrev pub all_points : List Line → ℕ
+all_points [] = 0
+all_points (line ∷ rest) = length line.old + all_points rest
+
+mod _ {F : Type 0} where
+  abbrev pub lines_size : Option (Mapping (Lending Line) F) → ℕ
+  lines_size none = 0
+  lines_size (some it) = all_points it.source.rest.old
+
+  abbrev pub lines_left : Option (Mapping (Lending Line) F) → ℕ
+  lines_left none = 0
+  lines_left (some it) = length it.source.rest.old
+
+  -- The number of the points that the iterator did not give yet.
+  abbrev pub points_left : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)) → ℕ
+  points_left it = part_size it.front + lines_size it.source + part_size it.back
+
+mod _ (R : Point3 Float → Point3 Float → Type 0) where
+  abbrev GoodPart : Option (Lending (Point3 Float)) → Type 0
+  GoodPart none = Unit
+  GoodPart (some it) = EachPoint R it.rest.old it.rest.new
+
+  mod _ {F : Type 0} where
+    abbrev GoodLines : Option (Mapping (Lending Line) F) → Type 0
+    GoodLines none = Unit
+    GoodLines (some it) = EachLine R it.source.rest.old it.source.rest.new
+
+    -- Each point that the iterator did not give yet gets a value that `R` accepts.
+    abbrev pub Good : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)) → Type 0
+    Good it = GoodPart it.front × GoodLines it.source × GoodPart it.back
+
+  point_gives {ℓ} : (before : Option (Lending (Point3 Float))) (x : MutValue (Point3 Float)) (after : Option (Lending (Point3 Float)))
+      → Fuses (Lifted {ℓ} YieldsFirstMut) before (some x) after
+      → (R x.old x.new → GoodPart after → GoodPart before) × (part_size before ≡ suc (part_size after))
+  point_gives none _ _ step = absurd (grind only step.lower.0)
+  point_gives (some it) x after (next, step, is) =
+      let (olds, news, _) = step.lower in
+      (λ one good. subst (λ all. EachPoint R all it.rest.new) (sym olds) (subst (λ all. EachPoint R (x.old ∷ next.rest.old) all) (sym news)
+          (one, subst GoodPart is good)),
+        ap length olds ∙ ap (λ it. suc (part_size it)) (sym is))
+
+  point_ends {ℓ} : (before after : Option (Lending (Point3 Float)))
+      → Fuses (Lifted {ℓ} YieldsFirstMut) before none after → GoodPart before × (part_size before ≡ 0) × (after ≡ none)
+  point_ends none _ step = (tt, refl, step.lower.1)
+  point_ends (some it) _ (next, step, is) =
+      let (olds, news, _) = step.lower in
+      (subst (λ all. EachPoint R all it.rest.new) (sym olds.0) (subst (λ all. EachPoint R [] all) (sym news.0) tt), ap length olds.0, is)
+
+  mod _ {ℓ} {F : Type 0} (post : F → MutValue Line → Lending (Point3 Float) → F → Type ℓ)
+      (lends : (f : F) (x : MutValue Line) (made : Lending (Point3 Float)) (g : F) → post f x made g
+        → (made.rest.old ≡ x.old.old) × (made.rest.new ≡ x.new.old)) where
+    line_gives : (before : Option (Mapping (Lending Line) F)) (x : Lending (Point3 Float)) (after : Option (Mapping (Lending Line) F))
+        → Fuses (Maps (Lifted {ℓ} YieldsFirstMut) post) before (some x) after
+        → (EachPoint R x.rest.old x.rest.new → GoodLines after → GoodLines before)
+          × (lines_size before ≡ length x.rest.old + lines_size after) × (lines_left before ≡ suc (lines_left after))
+    line_gives none _ _ step = absurd (grind only step.lower.0)
+    line_gives (some it) x after (next, (line, step, called), is) =
+        let (olds, news, _) = step.lower in
+        let (first, last) = lends _ line x _ called in
+        (λ one good. subst (λ all. EachLine R all it.source.rest.new) (sym olds)
+            (subst (λ all. EachLine R (line.old ∷ next.source.rest.old) all) (sym news)
+              (subst (λ all. EachPoint R all line.new.old) first (subst (λ all. EachPoint R x.rest.old all) last one), subst GoodLines is good)),
+          ap all_points olds ∙ (λ i. length (sym first i) + lines_size (sym is i)),
+          ap length olds ∙ ap (λ it. suc (lines_left it)) (sym is))
+
+    line_ends : (before after : Option (Mapping (Lending Line) F))
+        → Fuses (Maps (Lifted {ℓ} YieldsFirstMut) post) before none after
+        → GoodLines before × (after ≡ none)
+    line_ends none _ step = (tt, step.lower.1)
+    line_ends (some it) _ (next, (step, _), is) =
+        let (olds, news, _) = step.lower in
+        (subst (λ all. EachLine R all it.source.rest.new) (sym olds.0) (subst (λ all. EachLine R [] all) (sym news.0) tt), is)
+
+    lines_refilled : {source : Option (Mapping (Lending Line) F)} {near : Option (Lending (Point3 Float))}
+        {rest : Option (Mapping (Lending Line) F)} {f : Unit {0}} {kept : Option (Lending (Point3 Float))}
+        → Runs (Fuses (Maps (Lifted {ℓ} YieldsFirstMut) post)) (Refills (Lifted {ℓ} YieldsFirstMut) (λ (c made : Lending (Point3 Float)). made ≡ c))
+            source tt near rest f kept
+        → (GoodPart kept → GoodLines rest → GoodPart near × GoodLines source)
+          × (part_size kept + lines_size rest ≤ part_size near + lines_size source) × (lines_left rest ≤ lines_left source)
+    lines_refilled begins = (λ one good. (one, good), omega, omega)
+    lines_refilled (turns rest f kept x after g next runs step (stopped, made, is_made, is_next)) =
+        let (good, less, fewer) = lines_refilled runs in
+        let (part, size, _) = point_ends kept stopped.0 stopped.1 in
+        let (line, more, one) = line_gives rest x after step in
+        let is : next ≡ some x = is_next ∙ ap some is_made in
+        (λ now later. good part (line (subst GoodPart is now) later),
+          omega only (less, size, more, ap part_size is), omega only (fewer, one))
+
+    abbrev pub WalkPoints : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)) → Option (MutValue (Point3 Float))
+        → Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)) → Type ℓ
+    WalkPoints = Flattens (Lifted {ℓ} YieldsFirstMut) (λ (c made : Lending (Point3 Float)). made ≡ c) (Maps (Lifted {ℓ} YieldsFirstMut) post)
+
+    pub point_next : (before : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float))) (x : MutValue (Point3 Float))
+        (after : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)))
+        → WalkPoints before (some x) after
+        → (R x.old x.new → Good after → Good before)
+          × (points_left after + 1 ≤ points_left before) × (lines_left after.source ≤ lines_left before.source)
+    point_next before x after (rest, kept, runs, how) =
+        let (good, less, fewer) = lines_refilled runs in
+        elim how [
+          | inl (_, step, source_is, back_is) ↦
+              let (part, size) = point_gives kept x after.front step in
+              (λ one (front, lines, back).
+                  let (near, source) = good (part one front) (subst GoodLines source_is lines) in
+                  (near, source, subst GoodPart back_is back),
+                omega only (less, size, ap lines_size source_is, ap part_size back_is), omega only (fewer, ap lines_left source_is))
+          | inr (near, source, far) ↦
+              let (part, size, front_is) = point_ends kept after.front near in
+              let (lines, source_is) = line_ends rest after.source source in
+              let (back, smaller) = point_gives before.back x after.back far in
+              (λ one (_, _, last). let (first, all) = good part lines in (first, all, back one last),
+                omega only (smaller, ap lines_size source_is, ap part_size front_is), omega only (ap lines_left source_is))
+        ]
+
+    pub point_none : (before after : Flattening (Mapping (Lending Line) F) (Lending (Point3 Float)))
+        → WalkPoints before none after → Good before
+    point_none before after (rest, kept, runs, how) =
+        let (good, _, _) = lines_refilled runs in
+        elim how [
+          | inl more ↦ absurd (more.0 refl)
+          | inr (near, source, far) ↦
+              let (first, all) = good (point_ends kept after.front near).0 (line_ends rest after.source source).0 in
+              (first, all, (point_ends before.back after.back far).0)
+        ]

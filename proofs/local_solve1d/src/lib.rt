@@ -1,0 +1,1162 @@
+//! One-dimensional local root finding and Brent search: `crates/scx-algo/src/local_solve1d.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. The caller's function is an `FnMut`: a contract
+//! speaks of the list of its calls (`specs.Calls`), the latest first.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Unconditional;
+use core::num::{MaybeNan, NonZeroUsize};
+use errors::limits::try_filled;
+use errors::solve::{EvalError, SolveError, SolveFailure, ignored};
+use errors::{Limit, NumError};
+use ranges::{Clamp, EFF_ZERO, EFF_ZERO_SQ, Extent1d, ParamDomain, in_tol};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+/// The types that `local_solve_nd.rs` gives to this module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TerminationReason {
+    FoundAnswerConverged,
+    FoundAnswerClose,
+    OutOfBounds,
+    BadJacobian,
+    UnableToConverge,
+    GuessUnevaluated,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome<T> {
+    Root(T),
+    Best(T),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Residual;
+
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+
+/// `SolveError::call(operation)(e)` of `crates/scx-algo/src/error.rs`. The closure that `//errors` gives has no
+/// `Drop`, so a caller cannot lose it.
+#[total]
+fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>
+    ensures { result ≡ specs.called E-EvalError.passes operation e }
+{
+    if e.passes_through() {
+        SolveError::Eval(e)
+    } else {
+        SolveError::CallFailed { operation, cause: e }
+    }
+}
+
+const ZEPS: Real = 1.0e-12;
+
+#[inline(never)]
+#[total]
+fn limit_step(delta_t: Real, ivl: Extent1d) -> Real
+    ensures { result ≡ specs.limited delta_t ivl }
+{
+    let mut step_limit = ivl.length() * 0.08 + EFF_ZERO;
+    if delta_t.abs() > step_limit {
+        step_limit *= 0.99;
+        if delta_t < 0.0 {
+            step_limit = -step_limit;
+        }
+        return step_limit;
+    }
+    delta_t
+}
+
+#[total]
+fn sign(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.signed a b }
+{
+    if b >= 0.0 { a.abs() } else { -a.abs() }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Goal {
+    Minimize,
+    Maximize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SolverAlgorithm {
+    #[default]
+    Newton,
+    Brent(Goal),
+}
+
+impl SolverAlgorithm {
+    #[must_use]
+    #[total]
+    pub const fn goal(self) -> Option<Goal>
+        ensures { result ≡ specs.goal_of self }
+    {
+        match self {
+            Self::Newton => None,
+            Self::Brent(g) => Some(g),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub t: Real,
+    pub f: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Bracket3 {
+    pub a: Real,
+    pub b: Real,
+    pub c: Real,
+}
+
+pub trait Converged1d<level m> {
+    ghost says: { Self → Float → Float → Bool → Type m };
+
+    fn converged(&self, t: Real, f: Real) -> bool
+        ensures { says self.now t f result };
+}
+
+impl<level m> Converged1d<m> for Residual {
+    ghost says = { λ _ _ _ result. Lift (result ≡ false) };
+
+    #[total]
+    fn converged(&self, _: Real, _: Real) -> bool {
+        false
+    }
+}
+
+impl<level m, F: Fn<m, (Real, Real), Output = bool> + Unconditional> Converged1d<m> for F {
+    ghost says = { λ it t f result. F-Fn.post it (t, f) result };
+
+    #[total]
+    fn converged(&self, t: Real, f: Real) -> bool {
+        self(t, f)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct IterationValue {
+    pub t: Real,
+    pub f: Real,
+    pub f_prime: Real,
+    pub prev_step: Real,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct IterQueue1d {
+    steps: Vec<Real>,
+    count: usize,
+    next_idx: usize,
+    full: bool,
+    ghost placed: { next_idx < length steps },
+    ghost counted: { count ≤ length steps },
+}
+
+impl IterQueue1d {
+    #[must_use]
+    #[total]
+    pub fn new(size: NonZeroUsize) -> Self
+        ensures { specs.Keeps size result [] }
+    {
+        Self::with_slots(vec![0.0; size.get()])
+    }
+
+    #[total]
+    pub fn try_new(size: NonZeroUsize) -> Result<Self, NumError>
+        ensures {
+            elim result [
+                | Ok queue ↦ specs.Keeps size queue []
+                | Err e ↦ (at : _) × (e ≡ specs.exhausted at size)
+            ]
+        }
+    {
+        let count = size.get();
+        let steps = try_filled::<Real>(count, 0.0).ok_or(NumError::Exhausted {
+            operation: "geom::local_solve1d::IterQueue1d::try_new",
+            limit: Limit::Allocation { count },
+        })?;
+        Ok(Self::with_slots(steps))
+    }
+
+    #[total]
+    const fn with_slots(steps: Vec<Real>) -> Self
+        requires { 0 < length steps }
+        ensures { specs.Keeps (length steps) result [] }
+    {
+        Self {
+            steps,
+            count: 0,
+            next_idx: 0,
+            full: false,
+        }
+    }
+
+    #[total]
+    pub fn add(&mut self, prev_step: Real)
+        ensures {
+            (size : ℕ) (history : List Float)
+            → specs.Keeps size self.old history → specs.Keeps size self.new (prev_step ∷ history)
+        }
+    {
+        let size = self.steps.len();
+        if let Some(slot) = self.steps.get_mut(self.next_idx) {
+            *slot = prev_step;
+        }
+        self.next_idx += 1;
+        if self.next_idx >= size {
+            self.next_idx = 0;
+            self.full = true;
+        }
+        if self.count < size {
+            self.count += 1;
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn is_oscillating(&self) -> bool
+        ensures { result ≡ specs.oscillating self.now }
+    {
+        const STEP: usize = 2;
+        if self.count < 3 * STEP {
+            return false;
+        }
+        let top = if self.full {
+            self.steps.len()
+        } else {
+            self.next_idx
+        };
+        let mut sum1: Real = 0.0;
+        let mut sum2: Real = 0.0;
+        for (i, &v) in self.steps.iter().enumerate().take(top) {
+            if i % STEP == 0 {
+                sum1 += v;
+            } else {
+                sum2 += v;
+            }
+        }
+        let sum_all = (sum1 + sum2).abs();
+        let sum_abs = sum1.abs() + sum2.abs();
+        sum_all < sum_abs / 100.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Walls {
+    Free,
+    Wrap(Extent1d),
+    Clamp(Extent1d),
+    Below(Real),
+    Above(Real),
+}
+
+impl Walls {
+    #[inline]
+    #[total]
+    pub fn of(domain: ParamDomain) -> Self
+        ensures { result ≡ specs.walls domain }
+        ensures valid { specs.ValidDomain domain → specs.ValidWalls result }
+    {
+        match domain {
+            ParamDomain::Bounded(e) => Self::Clamp(e),
+            ParamDomain::Periodic { .. } => Self::Wrap(domain.working(Clamp::Sample)),
+            ParamDomain::AtLeast { from, .. } => Self::Below(from),
+            ParamDomain::AtMost { to, .. } => Self::Above(to),
+            ParamDomain::Unbounded => Self::Free,
+        }
+    }
+
+    #[inline]
+    #[total]
+    pub const fn interval(self) -> Option<Extent1d>
+        ensures { result ≡ specs.interval_of self }
+    {
+        match self {
+            Self::Wrap(e) | Self::Clamp(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    #[total]
+    pub fn bound(self, v: Real) -> Real
+        ensures { result ≡ specs.bounded self v }
+        ensures holds { specs.ValidWalls self → specs.is_nan v ≡ false → specs.Between self result }
+    {
+        match self {
+            Self::Wrap(e) | Self::Clamp(e) => e.clamp_value(v),
+            Self::Below(a) if v < a => a,
+            Self::Above(b) if v > b => b,
+            _ => v,
+        }
+    }
+}
+
+const MAX_BOUNDARY_HITS: u64 = 2;
+
+const QUEUE_SLOTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
+
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub struct LocalSolve1d<C = Residual> {
+    pub domain: ParamDomain,
+    pub algorithm: SolverAlgorithm,
+    pub desired_accuracy: Real,
+    pub acceptable_accuracy: Real,
+    pub max_iter: u64,
+    pub converged: C,
+}
+
+impl Default for LocalSolve1d {
+    #[total]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Solve1dState {
+    pub lower: Option<Sample>,
+    pub upper: Option<Sample>,
+    pub prev2: Option<IterationValue>,
+    pub prev1: Option<IterationValue>,
+    pub curr: IterationValue,
+    pub iter: u64,
+    pub found_accuracy: Option<Real>,
+    pub lower_bound_hits: u64,
+    pub upper_bound_hits: u64,
+    pub termination_reason: TerminationReason,
+}
+
+impl Solve1dState {
+    #[total]
+    const fn at(curr: IterationValue) -> Self
+        ensures { result ≡ specs.state_at curr }
+    {
+        Self {
+            lower: None,
+            upper: None,
+            prev2: None,
+            prev1: None,
+            curr,
+            iter: 0,
+            found_accuracy: None,
+            lower_bound_hits: 0,
+            upper_bound_hits: 0,
+            termination_reason: TerminationReason::UnableToConverge,
+        }
+    }
+}
+
+impl LocalSolve1d {
+    #[must_use]
+    #[total]
+    pub const fn new() -> Self
+        ensures { result ≡ specs.defaults }
+    {
+        Self {
+            domain: ParamDomain::Unbounded,
+            algorithm: SolverAlgorithm::Newton,
+            desired_accuracy: EFF_ZERO,
+            acceptable_accuracy: EFF_ZERO,
+            max_iter: 100,
+            converged: Residual,
+        }
+    }
+}
+
+impl<C: Drop> LocalSolve1d<C> {
+    #[must_use]
+    #[total]
+    pub fn with_convergence<D: Converged1d>(self, converged: D) -> LocalSolve1d<D>
+        ensures {
+            result ≡ record {
+                domain = self.domain;
+                algorithm = self.algorithm;
+                desired_accuracy = self.desired_accuracy;
+                acceptable_accuracy = self.acceptable_accuracy;
+                max_iter = self.max_iter;
+                converged = converged;
+            }
+        }
+    {
+        LocalSolve1d {
+            domain: self.domain,
+            algorithm: self.algorithm,
+            desired_accuracy: self.desired_accuracy,
+            acceptable_accuracy: self.acceptable_accuracy,
+            max_iter: self.max_iter,
+            converged,
+        }
+    }
+
+    #[total]
+    pub fn solve_by_brent<E, F>(
+        &self,
+        mut f: F,
+        bracket: Bracket3,
+        tol: Real,
+        goal: Goal,
+    ) -> Result<Sample, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.now.max_iter + 1 < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Searched F-FnMut.post E-EvalError.passes goal self.now.max_iter f result after
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_brent";
+        let mut eval = |t: Real| -> Result<(Real, Real), SolveError<E>>
+            ensures { specs.Evaluates F-FnMut.post E-EvalError.passes goal.now f.old t result after.f.old × (after.f.new ≡ f.new) × (after.goal ≡ goal) }
+        {
+            let (v, d) = f(t).map_err(|e| call_failed(OP, e))?;
+            Ok(match goal {
+                Goal::Minimize => (v, d),
+                Goal::Maximize => (-v, -d),
+            })
+        };
+        let sample = |t: Real, fx: Real| -> Sample
+            ensures { result ≡ record { t = t; f = specs.flipped goal.now fx } }
+        {
+            Sample {
+                t,
+                f: match goal {
+                    Goal::Minimize => fx,
+                    Goal::Maximize => -fx,
+                },
+            }
+        };
+        let Bracket3 {
+            a: ax,
+            b: bx,
+            c: cx,
+        } = bracket;
+        let mut bracket_min = if ax < cx { ax } else { cx };
+        let mut bracket_max = if ax > cx { ax } else { cx };
+
+        let mut u: Real;
+        let mut fu: Real;
+        let mut du: Real;
+        let mut x = bx;
+        let mut v = bx;
+        let mut fv: Real = 0.0;
+        let mut dv: Real = 0.0;
+        let mut w = bx;
+        let mut fw: Real = 0.0;
+        let mut dw: Real = 0.0;
+
+        let mut delta_x: Real = 0.0;
+        let mut e: Real = 0.0;
+
+        let (mut fx, mut dx) = eval(x)?;
+
+        let mut iter = 1;
+        while iter <= self.max_iter {
+            let tol1 = tol * x.abs() + ZEPS;
+            let tol2 = TWO * tol1;
+            let mut secant_ok = false;
+            if e.abs() > tol1 {
+                let mut d1 = TWO * (bracket_max - bracket_min);
+                let mut d2 = d1;
+                if dw != dx && w != x {
+                    d1 = (w - x) * dx / (dx - dw);
+                }
+                if dv != dx && v != x {
+                    d2 = (v - x) * dx / (dx - dv);
+                }
+                let u1 = x + d1;
+                let u2 = x + d2;
+                let ok1 = (bracket_min - u1) * (u1 - bracket_max) > 0.0 && dx * d1 <= 0.0;
+                let ok2 = (bracket_min - u2) * (u2 - bracket_max) > 0.0 && dx * d2 <= 0.0;
+
+                let olde = e;
+                e = delta_x;
+
+                if ok1 || ok2 {
+                    let step = if ok1 && ok2 {
+                        if d1.abs() < d2.abs() { d1 } else { d2 }
+                    } else if ok1 {
+                        d1
+                    } else {
+                        d2
+                    };
+                    if step.abs() <= (HALF * olde).abs() {
+                        secant_ok = true;
+                        delta_x = step;
+                        let u = x + delta_x;
+                        if u - bracket_min < tol2 || bracket_max - u < tol2 {
+                            delta_x = sign(tol1, delta_x);
+                        }
+                    }
+                }
+            }
+            if !secant_ok {
+                e = if dx >= 0.0 {
+                    bracket_min - x
+                } else {
+                    bracket_max - x
+                };
+                delta_x = HALF * e;
+            }
+            if delta_x.abs() >= tol1 {
+                u = x + delta_x;
+                if u == x {
+                    return Ok(sample(x, fx));
+                }
+                (fu, du) = eval(u)?;
+            } else {
+                u = x + sign(tol1, delta_x);
+                if u <= bracket_min {
+                    u = (x + bracket_min) / 2.0;
+                }
+                if u >= bracket_max {
+                    u = (x + bracket_max) / 2.0;
+                }
+                (fu, du) = eval(u)?;
+                if u == x || fu >= fx {
+                    return Ok(sample(x, fx));
+                }
+            }
+            if fu <= fx {
+                if u >= x {
+                    bracket_min = x;
+                } else {
+                    bracket_max = x;
+                }
+                (v, fv, dv) = (w, fw, dw);
+                (w, fw, dw) = (x, fx, dx);
+                (x, fx, dx) = (u, fu, du);
+            } else {
+                if u < x {
+                    bracket_min = u;
+                } else {
+                    bracket_max = u;
+                }
+                if fu <= fw || w == x {
+                    (v, fv, dv) = (w, fw, dw);
+                    (w, fw, dw) = (u, fu, du);
+                } else if fu < fv || v == x || v == w {
+                    (v, fv, dv) = (u, fu, du);
+                }
+            }
+            iter += 1;
+        }
+        Err(SolveError::Failed {
+            operation: OP,
+            failure: SolveFailure::BrentDidNotConverge {
+                iterations: self.max_iter,
+                at: x,
+                bracket: [bracket_min, bracket_max],
+            },
+        })
+    }
+}
+
+impl<C: Converged1d + Drop> LocalSolve1d<C> {
+    #[allow(clippy::manual_clamp)]
+    #[total]
+    pub fn solve_by_bisection<E, F>(
+        &self,
+        mut f: F,
+        lower: Sample,
+        upper: Sample,
+        max_division_level: u64,
+    ) -> Result<Sample, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<Real, E> + Drop + Unconditional,
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Bisects F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged)
+                max_division_level lower upper f result after
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_by_bisection";
+        let Sample {
+            t: mut lower_t,
+            f: mut lower_f,
+        } = lower;
+        let Sample {
+            t: mut upper_t,
+            f: mut upper_f,
+        } = upper;
+        let mut level = max_division_level;
+        loop {
+            if level == 0 {
+                return Ok(if lower_f + upper_f >= 0.0 {
+                    Sample {
+                        t: lower_t,
+                        f: lower_f,
+                    }
+                } else {
+                    Sample {
+                        t: upper_t,
+                        f: upper_f,
+                    }
+                });
+            }
+
+            let mut frac = -lower_f / (upper_f - lower_f);
+            if frac < 0.15 {
+                frac = 0.15;
+            }
+            if frac > 0.85 {
+                frac = 0.85;
+            }
+            let mid_t = lower_t + frac * (upper_t - lower_t);
+
+            let scale = ONE * mid_t.abs();
+            if (mid_t - upper_t).abs() < EFF_ZERO_SQ * scale
+                || (mid_t - lower_t).abs() < EFF_ZERO_SQ * scale
+            {
+                return Ok(if lower_f.abs() < upper_f.abs() {
+                    Sample {
+                        t: lower_t,
+                        f: lower_f,
+                    }
+                } else if upper_f.abs() < lower_f.abs() {
+                    Sample {
+                        t: upper_t,
+                        f: upper_f,
+                    }
+                } else {
+                    Sample {
+                        t: (lower_t + upper_t) / 2.0,
+                        f: (lower_f + upper_f) / 2.0,
+                    }
+                });
+            }
+
+            let mid_f = f(mid_t).map_err(|e| call_failed(OP, e))?;
+            if self.converged.converged(mid_t, mid_f) || mid_f == 0.0 {
+                return Ok(Sample { t: mid_t, f: mid_f });
+            }
+            if mid_f > 0.0 {
+                upper_t = mid_t;
+                upper_f = mid_f;
+            } else {
+                lower_t = mid_t;
+                lower_f = mid_f;
+            }
+            level -= 1;
+        }
+    }
+
+#[total]
+    pub fn solve<E, F>(&self, mut f: F, guess: Real) -> Result<Outcome<Real>, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.now.max_iter + 273 < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × (solved : specs.Solves F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+                self.now.desired_accuracy self.now.acceptable_accuracy specs.nothing self.now.max_iter (2 * self.now.max_iter + 326)
+                [] f result after)
+            × specs.Enters self.now.domain guess solved.0
+        }
+    {
+        self.run(&mut f, guess).map(|(outcome, _)| outcome)
+    }
+    #[total]
+    pub fn solve_traced<E, F>(
+        &self,
+        mut f: F,
+        guess: Real,
+    ) -> Result<(Outcome<Real>, Solve1dState), SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.now.max_iter + 273 < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × (solved : specs.Solves F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+                self.now.desired_accuracy self.now.acceptable_accuracy
+                (specs.LeavesPair (C-Converged1d.says self.now.converged) self.now.algorithm self.now.desired_accuracy self.now.acceptable_accuracy result)
+                self.now.max_iter (2 * self.now.max_iter + 326) [] f (specs.outcomes result) after)
+            × specs.Enters self.now.domain guess solved.0
+        }
+    {
+        self.run(&mut f, guess)
+    }
+    #[total]
+    fn run<E, F>(
+        &self,
+        f: &mut F,
+        guess: Real,
+    ) -> Result<(Outcome<Real>, Solve1dState), SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.now.max_iter + 273 < 2 ^ 64 }
+        ensures {
+            (solved : specs.Solves F-FnMut.post E-EvalError.passes (C-Converged1d.says self.now.converged) self.now.algorithm
+                self.now.desired_accuracy self.now.acceptable_accuracy
+                (specs.LeavesPair (C-Converged1d.says self.now.converged) self.now.algorithm self.now.desired_accuracy self.now.acceptable_accuracy result)
+                self.now.max_iter (2 * self.now.max_iter + 326) [] f.old (specs.outcomes result) f.new)
+            × specs.Enters self.now.domain guess solved.0
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_it";
+        let mut guess_t = guess;
+        let walls = Walls::of(self.domain);
+        match walls {
+            Walls::Wrap(ivl) | Walls::Clamp(ivl) if !ivl.contains_value(guess_t, 0.0) => {
+                guess_t = ivl.clamp_value(guess_t);
+            }
+            Walls::Below(a) if guess_t < a => guess_t = a,
+            Walls::Above(b) if guess_t > b => guess_t = b,
+            _ => {}
+        }
+        let (t, (v, d)) = match f(guess_t) {
+            Ok(value) => (guess_t, value),
+            Err(e) if e.ends_solve() => return Err(SolveError::Eval(e)),
+            Err(e) => {
+                let Some(ivl) = walls.interval() else {
+                    return Err(SolveError::Eval(e));
+                };
+                let size = ivl.length();
+                let mut t = guess_t + size / 1000.0;
+                if !ivl.contains_value(t, 0.0) {
+                    t = guess_t - size / 1000.0;
+                }
+                (t, f(t).map_err(|e| call_failed(OP, e))?)
+            }
+        };
+
+        let mut run = Run {
+            o: self,
+            walls,
+            st: Solve1dState::at(IterationValue {
+                t,
+                f: v,
+                f_prime: d,
+                prev_step: 0.0,
+            }),
+        };
+        let outcome = run.solve(f, guess_t)?;
+        Ok((outcome, run.st))
+    }
+}
+/// The function of a caller that a solver lends to a search. The contract of `&mut F` as an `FnMut` does not say
+/// that the borrow stays the same, and the contract of a closure does not say what its end leaves.
+struct Lent<'f, F> {
+    f: &'f mut F,
+}
+
+impl<'f, level m, F> Drop<m> for Lent<'f, F> {
+    ghost dropped = { λ it. Lift {0, m} (it.f.new ≡ it.f.old) };
+
+    fn drop(&mut self);
+}
+
+impl<'f, level m, E, F> FnMut<m, (Real,)> for Lent<'f, F>
+where
+    F: FnMut<m, (Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{
+    type Output = Result<(Real, Real), E>;
+
+    ghost post = {
+        λ it t result after. F-FnMut.post it.f.old t result after.f.old × Lift {0, m} (after.f.new ≡ it.f.new)
+    };
+
+    fn call_mut(&mut self, t: (Real,)) -> Result<(Real, Real), E> {
+        (self.f)(t.0)
+    }
+}
+
+/// `|t| f(t).map(|(v, _)| v)`.
+struct Values<'f, F> {
+    f: &'f mut F,
+}
+
+impl<'f, level m, F> Drop<m> for Values<'f, F> {
+    ghost dropped = { λ it. Lift {0, m} (it.f.new ≡ it.f.old) };
+
+    fn drop(&mut self);
+}
+
+impl<'f, level m, E, F> FnMut<m, (Real,)> for Values<'f, F>
+where
+    F: FnMut<m, (Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{
+    type Output = Result<Real, E>;
+
+    ghost post = {
+        λ it t result after. specs.Firsts F-FnMut.post it.f.old t result after.f.old × Lift {0, m} (after.f.new ≡ it.f.new)
+    };
+
+    fn call_mut(&mut self, t: (Real,)) -> Result<Real, E> {
+        (self.f)(t.0).map(|(v, _)| v)
+    }
+}
+
+#[derive(Drop)]
+struct Run<'o, C> {
+    o: &'o LocalSolve1d<C>,
+    walls: Walls,
+    st: Solve1dState,
+}
+
+impl<C: Converged1d + Drop> Run<'_, C> {
+    #[total]
+    fn solve_oscillating<E, F>(
+        &mut self,
+        f: &mut F,
+        guess_t: Real,
+        prev1: IterationValue,
+    ) -> Result<Outcome<Real>, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.old.o.now.max_iter + 1 < 2 ^ 64 }
+        // The solve gives samples: `curr` and `prev1` are on one side of 0 if one of the brackets is not there.
+        ensures {
+            specs.IfSome (λ s. specs.lt s.f specs.nought ≡ true) self.old.st.lower
+            → specs.IfSome (λ s. specs.lt specs.nought s.f ≡ true) self.old.st.upper
+            → (((lo : _) × (hi : _) × (self.old.st.lower ≡ Some lo) × (self.old.st.upper ≡ Some hi)) ⊎ specs.SameSide prev1.f self.old.st.curr.f)
+            → specs.Solves F-FnMut.post E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
+                self.old.o.now.desired_accuracy self.old.o.now.acceptable_accuracy
+                (specs.Leaves (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm self.old.o.now.desired_accuracy
+                    self.old.o.now.acceptable_accuracy self.old.st self.new.st)
+                self.old.o.now.max_iter (self.old.o.now.max_iter + 51)
+                (specs.samples self.old.st prev1) f.old result f.new
+        }
+    {
+        const GUESSES: [Real; 8] = [0.25, 0.75, 0.13, 0.38, 0.82, 0.87, 0.01, 0.99];
+
+        let mid_t = HALF * (prev1.t + self.st.curr.t);
+        let (mid_f, _) = f(mid_t).map_err(|e| SolveError::Eval(e))?;
+        let mut best_interior = Sample { t: mid_t, f: mid_f };
+        if self.st.lower.is_none() || self.st.upper.is_none() {
+            let curr = self.st.curr;
+
+            let mut sign_change = None;
+            for g in GUESSES {
+                let mid_t = prev1.t + g * (curr.t - prev1.t);
+                let Some((mid_f, _)) = ignored(f(mid_t).map_err(|e| SolveError::Eval(e)))? else {
+                    continue;
+                };
+                if mid_f.abs() < best_interior.f.abs() {
+                    best_interior = Sample { t: mid_t, f: mid_f };
+                }
+                if mid_f * curr.f <= 0.0 {
+                    sign_change = Some(Sample { t: mid_t, f: mid_f });
+                    break;
+                }
+            }
+            if let Some(mid) = sign_change {
+                let pick_curr = if guess_t < mid.t {
+                    curr.t < prev1.t
+                } else {
+                    curr.t > prev1.t
+                };
+                let end = if pick_curr {
+                    Sample {
+                        t: curr.t,
+                        f: curr.f,
+                    }
+                } else {
+                    Sample {
+                        t: prev1.t,
+                        f: prev1.f,
+                    }
+                };
+                let (mut new_lo, mut new_hi) = if mid.f > 0.0 { (end, mid) } else { (mid, end) };
+                if let Some(lo) = self.st.lower
+                    && (lo.t - new_hi.t).abs() < (new_lo.t - new_hi.t).abs()
+                {
+                    new_lo = lo;
+                }
+                if let Some(hi) = self.st.upper
+                    && (hi.t - new_lo.t).abs() < (new_hi.t - new_lo.t).abs()
+                {
+                    new_hi = hi;
+                }
+                self.st.lower = Some(new_lo);
+                self.st.upper = Some(new_hi);
+            }
+        }
+        if let (Some(lo), Some(hi)) = (self.st.lower, self.st.upper) {
+            let r = self.o.solve_by_bisection(Values { f }, lo, hi, 40);
+            if let Some(s) = ignored(r)? {
+                self.st.curr.t = s.t;
+                self.st.curr.f = s.f;
+                self.st.found_accuracy = Some(s.f);
+                self.st.termination_reason = if s.f.abs() < self.o.desired_accuracy {
+                    TerminationReason::FoundAnswerConverged
+                } else {
+                    TerminationReason::FoundAnswerClose
+                };
+                return Ok(Outcome::Root(s.t));
+            }
+        }
+        let goal = self.o.algorithm.goal();
+        if let Some(goal) = goal {
+            let bracket = Bracket3 {
+                a: prev1.t,
+                b: best_interior.t,
+                c: self.st.curr.t,
+            };
+            let s = self
+                .o
+                .solve_by_brent(Lent { f }, bracket, self.o.desired_accuracy, goal)?;
+            self.st.curr.t = s.t;
+        } else if best_interior.f.abs() < self.st.curr.f.abs() {
+            self.st.curr.t = best_interior.t;
+        } else {
+            self.st.curr.t = HALF * (prev1.t + self.st.curr.t);
+        }
+        let (v, d) = f(self.st.curr.t).map_err(|e| SolveError::Eval(e))?;
+        self.st.curr.f = v;
+        self.st.curr.f_prime = d;
+
+        let c = self.st.curr;
+        let found = goal.is_some()
+            || self.o.converged.converged(c.t, c.f)
+            || c.f.abs() <= self.o.acceptable_accuracy;
+        Ok(if found {
+            Outcome::Root(c.t)
+        } else {
+            Outcome::Best(c.t)
+        })
+    }
+    #[allow(clippy::too_many_lines)]
+    #[total]
+    fn solve<E, F>(&mut self, f: &mut F, guess_t: Real) -> Result<Outcome<Real>, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<(Real, Real), E> + Drop + Unconditional,
+        requires fits { self.old.o.now.max_iter + 273 < 2 ^ 64 }
+        requires lower_hits { self.old.st.lower_bound_hits + 1 < 2 ^ 64 }
+        requires upper_hits { self.old.st.upper_bound_hits + 1 < 2 ^ 64 }
+        ensures {
+            (self.old.st.lower ≡ None) → (self.old.st.upper ≡ None) → (self.old.st.prev1 ≡ None)
+            → specs.Solves F-FnMut.post E-EvalError.passes (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm
+                self.old.o.now.desired_accuracy self.old.o.now.acceptable_accuracy
+                (specs.Leaves (C-Converged1d.says self.old.o.now.converged) self.old.o.now.algorithm self.old.o.now.desired_accuracy
+                    self.old.o.now.acceptable_accuracy self.old.st self.new.st)
+                self.old.o.now.max_iter (2 * self.old.o.now.max_iter + 324) ((self.old.st.curr.t, self.old.st.curr.f) ∷ []) f.old result f.new
+        }
+    {
+        const OP: &str = "geom::local_solve1d::LocalSolve1d::solve_it";
+        if self.o.converged.converged(self.st.curr.t, self.st.curr.f) {
+            self.st.found_accuracy = Some(self.st.curr.f);
+            self.st.termination_reason = TerminationReason::FoundAnswerConverged;
+            return Ok(Outcome::Root(self.st.curr.t));
+        }
+
+        let mut cut_factor: Real = 1.0;
+        let mut minimum = self.st.curr.f.abs();
+        let mut min_count: u64 = 0;
+        let mut queue = IterQueue1d::new(QUEUE_SLOTS);
+
+        self.st.iter = 0;
+        while self.st.iter < self.o.max_iter {
+            let here = Sample {
+                t: self.st.curr.t,
+                f: self.st.curr.f,
+            };
+            if here.f < 0.0 && self.st.lower.is_none_or(|b| here.f > b.f) {
+                self.st.lower = Some(here);
+            }
+            if here.f > 0.0 && self.st.upper.is_none_or(|b| here.f < b.f) {
+                self.st.upper = Some(here);
+            }
+            if self.st.curr.f.abs() < self.o.desired_accuracy {
+                self.st.found_accuracy = Some(self.st.curr.f);
+                self.st.termination_reason = TerminationReason::FoundAnswerConverged;
+                return Ok(Outcome::Root(self.st.curr.t));
+            }
+            if let (true, Some(prev1)) = (queue.is_oscillating(), self.st.prev1) {
+                return self.solve_oscillating(f, guess_t, prev1);
+            }
+            if in_tol(self.st.curr.f_prime, EFF_ZERO) {
+                self.st.curr.f_prime = if self.st.curr.f_prime < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+            let mut delta_t = -self.st.curr.f / self.st.curr.f_prime;
+            if let Some(ivl) = self.walls.interval() {
+                delta_t = limit_step(delta_t, ivl);
+            }
+            if self.st.iter > 20 && self.st.iter >= self.o.max_iter - 1 {
+                cut_factor *= 0.5;
+                if cut_factor > 0.0001 {
+                    self.st.iter -= 20;
+                }
+            }
+
+            delta_t *= cut_factor;
+            let mut new_t = self.st.curr.t + delta_t;
+            let hit = match self.walls {
+                Walls::Wrap(ivl) if !ivl.contains_value(new_t, 0.0) => {
+                    new_t = ivl.periodic_wrap(new_t);
+                    None
+                }
+                Walls::Clamp(ivl) if !ivl.contains_value(new_t, 0.0) => {
+                    if new_t < ivl.min() {
+                        new_t = ivl.min();
+                        Some(true)
+                    } else if new_t > ivl.max() {
+                        new_t = ivl.max();
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
+                Walls::Below(a) if new_t < a => {
+                    new_t = a;
+                    Some(true)
+                }
+                Walls::Above(b) if new_t > b => {
+                    new_t = b;
+                    Some(false)
+                }
+                _ => {
+                    self.st.lower_bound_hits = 0;
+                    self.st.upper_bound_hits = 0;
+                    None
+                }
+            };
+            if let Some(lower) = hit {
+                if lower {
+                    self.st.lower_bound_hits += 1;
+                    self.st.upper_bound_hits = 0;
+                } else {
+                    self.st.upper_bound_hits += 1;
+                    self.st.lower_bound_hits = 0;
+                }
+                if self.st.lower_bound_hits > MAX_BOUNDARY_HITS
+                    || self.st.upper_bound_hits > MAX_BOUNDARY_HITS
+                {
+                    self.st.termination_reason = TerminationReason::OutOfBounds;
+                    break;
+                }
+            }
+            self.st.curr.prev_step = match (self.st.iter > 0, self.st.prev1) {
+                (true, Some(p)) => self.st.curr.t - p.t,
+                _ => 0.0,
+            };
+            let prev2 = match (self.st.iter > 1, self.st.prev1) {
+                (true, Some(p)) => p,
+                _ => self.st.curr,
+            };
+            let prev1 = self.st.curr;
+            self.st.prev2 = Some(prev2);
+            self.st.prev1 = Some(prev1);
+            queue.add(prev1.prev_step);
+            let (v, d) = f(new_t).map_err(|e| call_failed(OP, e))?;
+            self.st.curr = IterationValue {
+                t: new_t,
+                f: v,
+                f_prime: d,
+                ..self.st.curr
+            };
+            let curr = self.st.curr;
+
+            if self.o.converged.converged(curr.t, curr.f) || curr.f.abs() < self.o.desired_accuracy
+            {
+                self.st.found_accuracy = Some(curr.f);
+                self.st.termination_reason = TerminationReason::FoundAnswerConverged;
+                return Ok(Outcome::Root(curr.t));
+            }
+            if curr.f.abs() >= minimum {
+                min_count += 1;
+                if min_count >= 4 && curr.f.abs() < self.o.acceptable_accuracy {
+                    break;
+                }
+            } else {
+                min_count = 0;
+                minimum = curr.f.abs();
+            }
+            if let (Some(goal), true) = (self.o.algorithm.goal(), self.st.iter > 1) {
+                let beats = |a: Real, b: Real| match goal {
+                    Goal::Maximize => a > b,
+                    Goal::Minimize => a < b,
+                };
+                if beats(curr.f, prev1.f) && beats(curr.f, prev2.f) {
+                    let bracketed = Extent1d::spanning(prev1.t, prev2.t)
+                        .is_some_and(|ext| ext.contains_value(curr.t, 0.0));
+                    if bracketed {
+                        let bracket = Bracket3 {
+                            a: prev1.t,
+                            b: curr.t,
+                            c: prev2.t,
+                        };
+                        let s = self.o.solve_by_brent(
+                            Lent { f: &mut *f },
+                            bracket,
+                            self.o.desired_accuracy,
+                            goal,
+                        )?;
+                        return Ok(Outcome::Root(s.t));
+                    }
+                }
+            }
+            if curr.f.abs() >= prev1.f.abs() && curr.f * prev1.f > 0.0 {
+                if curr.f != prev1.f
+                    && curr.t != prev1.t
+                    && self.st.lower.is_some()
+                    && self.st.upper.is_some()
+                {
+                    break;
+                }
+                if delta_t.abs() < EFF_ZERO {
+                    let f_mag = curr.f.abs();
+                    self.st.found_accuracy = Some(curr.f);
+                    self.st.termination_reason = self.reason_for(f_mag);
+                    return Ok(if f_mag < self.o.acceptable_accuracy {
+                        Outcome::Root(curr.t)
+                    } else {
+                        Outcome::Best(curr.t)
+                    });
+                }
+            }
+            self.st.iter += 1;
+        }
+        if let (Some(lo), Some(hi)) = (self.st.lower, self.st.upper) {
+            let r = self.o.solve_by_bisection(Values { f }, lo, hi, 20);
+            if let Some(s) = ignored(r)? {
+                self.st.curr.t = s.t;
+                self.st.curr.f = s.f;
+            }
+        }
+
+        let c = self.st.curr;
+        self.st.found_accuracy = Some(c.f);
+        if c.f.abs() < self.o.acceptable_accuracy {
+            self.st.termination_reason = self.reason_for(c.f.abs());
+            return Ok(Outcome::Root(c.t));
+        }
+        Ok(Outcome::Best(c.t))
+    }
+    #[total]
+    fn reason_for(&self, f_mag: Real) -> TerminationReason
+        ensures {
+            result ≡ specs.reason self.now.o.now.desired_accuracy self.now.o.now.acceptable_accuracy f_mag
+        }
+    {
+        if f_mag < self.o.desired_accuracy {
+            TerminationReason::FoundAnswerConverged
+        } else if f_mag < self.o.acceptable_accuracy {
+            TerminationReason::FoundAnswerClose
+        } else {
+            TerminationReason::UnableToConverge
+        }
+    }
+}

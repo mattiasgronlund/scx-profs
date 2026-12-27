@@ -1,0 +1,190 @@
+-- The states of the loops that add the terms of a product to a table
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Entries use entry, entry_back, entry_drop, entry_front, entry_take, inside_table, one_more
+from Rattle.bernstein.specs.Products use Grid, along, flat, meets, sums_from
+from Rattle.core.specs.Sequences.Slice use LendsBetween
+from RattleFloats.Ieee use Float, add, binary64, mul
+from RattleOwnership.References use MutValue
+from native.Bool use leb, ltb
+from native.Decide use dec_lt, ℕ_discrete
+from native.List use drop, get_or, length, length-append, length-drop, length-take, take
+from native.Nat use mul-le-mul_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+cond_same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+pub cond_yes : {A : Type 0} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond_yes b x y is = ap (λ c. cond c x y) is
+
+pub cond_no : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond_no b x y is = ap (λ c. cond c x y) is
+
+-- Whether row `i` is one of the `k` rows from `r` on
+abbrev pub among : (r k i : ℕ) → Bool
+among r k i = leb r i && ltb i (r + k)
+
+mod _ (f g : ℕ → ℕ → Float) (wa gu gv : ℕ) (s : ℕ → ℕ → Float) where
+  -- After `r` rows of `f`
+  abbrev pub before : (r i j : ℕ) → Float
+  before r i j = sums_from f g wa gu gv i j r (s i j)
+
+  -- After `r` rows of `f` and `c` numbers of the next one
+  abbrev pub during : (r c i j : ℕ) → Float
+  during r c i j = cond (meets r gu i) (along (f r) (g (i - r)) gv j c (before r i j)) (before r i j)
+
+  -- After that, and `k` rows of `g` times the next number of `f`
+  abbrev pub partly : (r c d k i j : ℕ) → Float
+  partly r c d k i j = cond (among r k i) (during r d i j) (during r c i j)
+
+  pub during_none : (r i j : ℕ) → before r i j ≡ during r 0 i j
+  during_none r i j = sym (cond_same (meets r gu i) (before r i j))
+
+  pub partly_none : (r c d i j : ℕ) → during r c i j ≡ partly r c d 0 i j
+  partly_none r c d i j = sym (cond_no (among r 0 i) (during r d i j) (during r c i j) (grind only))
+
+  pub partly_all : (r c d i j : ℕ) → partly r c d (gu + 1) i j ≡ during r d i j
+  partly_all r c d i j = by_cases (among r (gu + 1) i) refl
+    where
+      by_cases : (b : Bool) → among r (gu + 1) i ≡ b → partly r c d (gu + 1) i j ≡ during r d i j
+      by_cases true is = cond_yes (among r (gu + 1) i) (during r d i j) (during r c i j) is
+      by_cases false is =
+          let no : meets r gu i ≡ false = grind only (is) in
+          cond_no (among r (gu + 1) i) (during r d i j) (during r c i j) is
+          ∙ cond_no (meets r gu i) (along (f r) (g (i - r)) gv j c (before r i j)) (before r i j) no
+          ∙ sym (cond_no (meets r gu i) (along (f r) (g (i - r)) gv j d (before r i j)) (before r i j) no)
+
+  -- Another row does not change.
+  pub partly_other : (r c d k i j : ℕ) → (i ≡ r + k → ⊥) → partly r c d k i j ≡ partly r c d (k + 1) i j
+  partly_other r c d k i j other =
+      ap (λ b. cond b (during r d i j) (during r c i j)) {x = among r k i} {y = among r (k + 1) i} (grind only (other))
+
+  -- The row `r + k` before and after
+  pub partly_old : (r c d k j : ℕ) → k ≤ gu
+      → partly r c d k (r + k) j ≡ along (f r) (g k) gv j c (before r (r + k) j)
+  partly_old r c d k j within =
+      cond_no (among r k (r + k)) (during r d (r + k) j) (during r c (r + k) j) (grind only)
+      ∙ cond_yes (meets r gu (r + k)) (along (f r) (g (r + k - r)) gv j c (before r (r + k) j)) (before r (r + k) j) (grind only (within))
+      ∙ ap (λ n. along (f r) (g n) gv j c (before r (r + k) j)) {x = r + k - r} {y = k} (omega)
+
+  pub partly_new : (r c d k j : ℕ) → k ≤ gu
+      → partly r c d (k + 1) (r + k) j ≡ along (f r) (g k) gv j d (before r (r + k) j)
+  partly_new r c d k j within =
+      cond_yes (among r (k + 1) (r + k)) (during r d (r + k) j) (during r c (r + k) j) (grind only)
+      ∙ cond_yes (meets r gu (r + k)) (along (f r) (g (r + k - r)) gv j d (before r (r + k) j)) (before r (r + k) j) (grind only (within))
+      ∙ ap (λ n. along (f r) (g n) gv j d (before r (r + k) j)) {x = r + k - r} {y = k} (omega)
+
+-- The next number of a row meets the columns from `c` to `c + last`.
+pub along_adds : (xs ys : ℕ → Float) (last c l : ℕ) (s : Float) → l ≤ last
+    → along xs ys last (c + l) (suc c) s ≡ add binary64 (along xs ys last (c + l) c s) (mul binary64 (xs c) (ys l))
+along_adds xs ys last c l s within =
+    let before = along xs ys last (c + l) c s in
+    cond_yes (meets c last (c + l)) (add binary64 before (mul binary64 (xs c) (ys (c + l - c)))) before (grind only (within))
+    ∙ ap (λ n. add binary64 before (mul binary64 (xs c) (ys n))) {x = c + l - c} {y = l} (omega)
+
+pub along_keeps : (xs ys : ℕ → Float) (last c j : ℕ) (s : Float) → (j < c ⊎ c + last < j)
+    → along xs ys last j c s ≡ along xs ys last j (suc c) s
+along_keeps xs ys last c j s outside =
+    let before = along xs ys last j c s in
+    sym (cond_no (meets c last j) (add binary64 before (mul binary64 (xs c) (ys (j - c)))) before (grind only (outside)))
+
+-- Only the first `n` numbers of the one row count, and only the ones up to `last` of the other.
+pub along_agrees : (xs xs' ys ys' : ℕ → Float) (last j n : ℕ) (s : Float)
+    → ((c : ℕ) → c < n → xs c ≡ xs' c) → ((l : ℕ) → l ≤ last → ys l ≡ ys' l)
+    → along xs ys last j n s ≡ along xs' ys' last j n s
+along_agrees xs xs' ys ys' last j zero s _ _ = refl
+along_agrees xs xs' ys ys' last j (suc n) s left right =
+    let rest = along_agrees xs xs' ys ys' last j n s (λ c less. left c (omega only (less))) right in
+    let now = along xs ys last j n s in
+    let now' = along xs' ys' last j n s in
+    by_cases (meets n last j) refl rest
+  where
+    by_cases : (b : Bool) → meets n last j ≡ b → along xs ys last j n s ≡ along xs' ys' last j n s
+        → cond b (add binary64 (along xs ys last j n s) (mul binary64 (xs n) (ys (j - n)))) (along xs ys last j n s)
+          ≡ cond b (add binary64 (along xs' ys' last j n s) (mul binary64 (xs' n) (ys' (j - n)))) (along xs' ys' last j n s)
+    by_cases true is rest =
+        ap₂ (add binary64) rest (ap₂ (mul binary64) (left n (omega)) (right (j - n) (grind only (is))))
+    by_cases false _ rest = rest
+
+-- ---- A part of a list is written again.
+
+pub record Patched (old part new : List Float) (at : ℕ) : Type 0 where
+  pub size : length new ≡ length old
+  pub inside : (l : ℕ) → l < length part → entry new (at + l) ≡ entry part l
+  pub outside : (m : ℕ) → (m < at ⊎ at + length part ≤ m) → entry new m ≡ entry old m
+
+pub patched : (whole part : MutValue (List Float)) (at n : ℕ)
+    → at + n ≤ length whole.old → LendsBetween whole at (at + n) part → length part.new ≡ n
+    → Patched whole.old part.new whole.new at
+patched whole part at n fits (_, is) size =
+    let front = take at (take (at + n) whole.old) in
+    let back = drop (at + n) whole.old in
+    let front_size : length front ≡ at =
+      omega only (length-take at (take (at + n) whole.old), length-take (at + n) whole.old, fits) in
+    let both_size : length (front ++ part.new) ≡ at + n =
+      omega only (length-append front part.new, front_size, size) in
+    record {
+      size = omega only (ap length is, length-append (front ++ part.new) back, both_size,
+        length-drop (at + n) whole.old, fits);
+      inside = λ l less.
+          ap (λ list. entry list (at + l)) is
+          ∙ entry_front (front ++ part.new) back (at + l) (omega only (both_size, less, size))
+          ∙ ap (λ m. entry (front ++ part.new) (m + l)) (sym front_size)
+          ∙ entry_back front part.new l;
+      outside = λ m where_. ap (λ list. entry list m) is ∙ elim where_ [
+        | inl less ↦
+            entry_front (front ++ part.new) back m (omega only (both_size, less))
+            ∙ entry_front front part.new m (omega only (front_size, less))
+            ∙ entry_take (take (at + n) whole.old) at m less
+            ∙ entry_take whole.old (at + n) m (omega only (less))
+        | inr past ↦
+            ap (entry ((front ++ part.new) ++ back)) {x = m} {y = length (front ++ part.new) + (m - (at + n))}
+              (omega only (both_size, past, size))
+            ∙ entry_back (front ++ part.new) back (m - (at + n))
+            ∙ entry_drop whole.old (at + n) (m - (at + n))
+            ∙ ap (entry whole.old) {x = at + n + (m - (at + n))} {y = m} (omega only (past, size))
+      ];
+    }
+
+-- The columns from `c` on of row `r` of a table are written again.
+pub grid_patch : (rows w : ℕ) (F G : ℕ → ℕ → Float) (old part new : List Float) (r c n : ℕ)
+    → Grid rows w F old → r < rows → c + n ≤ w → Patched old part new (r * w + c) → length part ≡ n
+    → ((l : ℕ) → l < n → entry part l ≡ G r (c + l))
+    → ((i j : ℕ) → i < rows → j < w → ((i ≡ r → ⊥) ⊎ (j < c ⊎ c + n ≤ j)) → F i j ≡ G i j)
+    → Grid rows w G new
+grid_patch rows w F G old part new r c n (size, at) less fits patch part_size writes keeps =
+    (patch.size ∙ size, λ i j less_i less_j. elim (ℕ_discrete i r) [
+      | yes same ↦ elim (dec_lt j c) [
+          | yes left ↦ kept i j less_i less_j (inr (inl left)) (inl (omega only (ap (λ n. n * w) same, left)))
+          | no not_left ↦ elim (dec_lt j (c + n)) [
+              | yes within ↦
+                  let l = j - c in
+                  ap (entry new) {x = i * w + j} {y = r * w + c + l} (omega only (ap (λ n. n * w) same, not_left))
+                  ∙ patch.inside l (omega only (within, not_left, part_size))
+                  ∙ writes l (omega only (within, not_left))
+                  ∙ ap (G r) {x = c + l} {y = j} (omega only (not_left))
+                  ∙ ap (λ m. G m j) (sym same)
+              | no past ↦ kept i j less_i less_j (inr (inr (omega only (past))))
+                  (inr (omega only (ap (λ n. n * w) same, past, part_size)))
+            ]
+        ]
+      | no other ↦ elim (dec_lt i r) [
+          | yes above ↦ kept i j less_i less_j (inl other) (inl (omega only (inside_table r w i j above less_j)))
+          | no not_above ↦ kept i j less_i less_j (inl other)
+              (inr (omega only (mul-le-mul_right {m = r + 1} {n = i} w (omega only (not_above, other)), one_more r w, fits, part_size)))
+        ]
+    ])
+  where
+    kept : (i j : ℕ) → i < rows → j < w → ((i ≡ r → ⊥) ⊎ (j < c ⊎ c + n ≤ j))
+        → (i * w + j < r * w + c ⊎ r * w + c + length part ≤ i * w + j)
+        → flat new w i j ≡ G i j
+    kept i j less_i less_j where_ place =
+        patch.outside (i * w + j) place ∙ at i j less_i less_j ∙ keeps i j less_i less_j where_
+
+pub grid_same : (rows w : ℕ) (F G : ℕ → ℕ → Float) (list : List Float)
+    → Grid rows w F list → ((i j : ℕ) → F i j ≡ G i j) → Grid rows w G list
+grid_same rows w F G list (size, at) same = (size, λ i j less_i less_j. at i j less_i less_j ∙ same i j)

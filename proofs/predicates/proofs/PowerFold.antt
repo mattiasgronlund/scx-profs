@@ -1,0 +1,118 @@
+-- `scale_of`: the fold gives the largest field of the list, and the scale that follows from it.
+from RattleGenerated.Prelude use ThisTarget
+mod PowerFold ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Traits.Iterator use Folds, Lifted, YieldsFirstRef
+from Rattle.core.specs.Traits.Iterator.Results use Combines
+from Rattle.predicates.crate.closures use scale_of-closure-1-FnMut-members, scale_of-closure-1-Value
+from Rattle.predicates.crate.needs use scale_of-overflow_sub-result-goal, scale_of-returns-goal
+from Rattle.predicates.crate.proofs.PowerBits use field, masked, power_is, under_is
+from Rattle.predicates.specs.Contracts use AllUnder, IsScale
+from RattleFloats.Ieee use Float, binary64, canonicalize, of_bits
+from RattleGenerated.Prelude use max
+from RattleOwnership.References use RefValue
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Some bits of x have a field that is at most the field of m.
+abbrev Has : ℕ → Float → Type 0
+Has m x = (b : ℕ) × (canonicalize (of_bits binary64 b) ≡ x) × (b < 2 ^ 64) × (field b * 2 ^ 52 ≤ m)
+
+abbrev Covers : ℕ → List Float → Type 0
+Covers m [] = Unit {0}
+Covers m (x ∷ xs) = Has m x × Covers m xs
+
+-- The fold's value is a field from 59 to 2047, in its place.
+abbrev IsField : ℕ → Type 0
+IsField m = (e : ℕ) × (59 ≤ e) × (e ≤ 2047) × (m ≡ e * 2 ^ 52)
+
+-- What each turn of the fold keeps: a bound for the rest of the list is a bound for the whole list.
+abbrev Holds : List Float → List Float → ℕ → Type 0
+Holds all rest m = IsField m × ((n : ℕ) → m ≤ n → Covers n rest → Covers n all)
+
+-- One turn at the item x keeps `Holds`.
+one_turn : (all rest after : List Float) (m next b : ℕ) (x : Float)
+    → rest ≡ x ∷ after
+    → canonicalize (of_bits binary64 b) ≡ x
+    → b < 2 ^ 64
+    → next ≡ max m (bit_and b (2047 * 2 ^ 52))
+    → Holds all rest m
+    → Holds all after next
+one_turn all rest after m next b x step made few next_is ((e, lo, hi, m_is), covers) =
+    let larger : next ≡ max m (field b * 2 ^ 52) = next_is ∙ ap (max m) (masked b) in
+    let below : m ≤ next = grind_qf only (larger) in
+    let holds : field b * 2 ^ 52 ≤ next = grind_qf only (larger) in
+    (which e (field b) lo hi omega (larger ∙ ap (λ k. max k (field b * 2 ^ 52)) m_is),
+      λ n up others. covers n (omega only (below, up))
+        (subst (Covers n) (sym step) ((b, made, few, omega only (holds, up)), others)))
+  where
+    which : (e f : ℕ) → 59 ≤ e → e ≤ 2047 → f < 2048 → next ≡ max (e * 2 ^ 52) (f * 2 ^ 52) → IsField next
+    which e f lo hi small is =
+        let ways : (e ≤ f) ⊎ (f ≤ e) = omega in
+        elim ways [
+          | inl h ↦ (f, omega only (lo, h), omega only small, grind_qf only (is, h))
+          | inr h ↦ (e, lo, hi, grind_qf only (is, h))
+        ]
+
+-- What the closure does to the value m at the item x.
+abbrev Takes_max : (m : ℕ) (x : Float) (next : ℕ) → Type 0
+Takes_max m x next =
+    (b : ℕ) × (canonicalize (of_bits binary64 b) ≡ x) × (b < 2 ^ 64) × (next ≡ max m (bit_and b (2047 * 2 ^ 52)))
+
+-- The result of a fold with such a closure is a field, and it covers the list.
+folded {ℓ} : {F : Type 0} (post : F → ℕ × RefValue Float → ℕ → F → Type ℓ) (f : F) (all : List Float) (result : ℕ)
+    → ((f g : F) (m : ℕ) (x : RefValue Float) (next : ℕ) → post f (m, x) next g → Takes_max m x.now next)
+    → Folds (Lifted {ℓ} YieldsFirstRef) (Combines post) all f (59 * 2 ^ 52) result
+    → IsField result × Covers result all
+folded post f all result takes (rest, _, runs, after, ended) =
+    let (is, covers) =
+      runs_keep _ _ _ _ _ (λ rest _ m. Holds all rest m) ((59, omega, omega, refl), λ n _ c. c)
+        (λ rest f m x after g next holds step turned.
+          let (b, made, few, next_is) = takes f g m x next turned in
+          one_turn all rest after m next b x.now step.lower made few next_is holds)
+        runs in
+    (is, covers result omega (subst (Covers result) (sym ended.lower.0) tt))
+
+-- The contract of the closure
+abbrev closure {𝓁} : scale_of-closure-1-Value → ℕ × RefValue Float → ℕ → scale_of-closure-1-Value → Type 𝓁
+closure = (scale_of-closure-1-FnMut-members {𝓁} record { }).post
+
+-- The closure of `scale_of` takes the maximum.
+max_taken {𝓁} : (f g : scale_of-closure-1-Value) (m : ℕ) (x : RefValue Float) (next : ℕ)
+    → closure {𝓁} f (m, x) next g
+    → Takes_max m x.now next
+max_taken f g m x next turned =
+    let call = turned.lower in
+    (call.to_bits.result, call.to_bits.ensures, call.to_bits.range,
+      call.self-returns ∙ call.max.ensures)
+
+pub scale_of-overflow_sub-result {𝓁} : scale_of-overflow_sub-result-goal {𝓁}
+scale_of-overflow_sub-result known =
+    let ((e, lo, hi, is), _) =
+      folded (closure {𝓁}) _ _ _ max_taken known.fold-most.ensures.value in
+    omega only (is, hi)
+
+-- A bound for all fields of the list gives the bound of `AllUnder`.
+all_under : (e E : ℕ) (all : e + E ≡ 2105) (lo : 1 ≤ E) (hi : E ≤ 2046) (m : ℕ) → m ≡ e * 2 ^ 52
+    → (xs : List Float) → Covers m xs → AllUnder (canonicalize (of_bits binary64 (E * 2 ^ 52))) xs
+unfolding AllUnder
+all_under e E all lo hi m is [] _ = tt
+all_under e E all lo hi m is (x ∷ xs) ((b, made, few, below), others) =
+    (under_is e E all lo hi x b made few (omega only (below, is)), all_under e E all lo hi m is xs others)
+
+pub scale_of-returns {𝓁} : scale_of-returns-goal {𝓁}
+scale_of-returns known =
+    let ((e, lo, hi, is), covers) =
+      folded (closure {𝓁}) _ _ _ max_taken known.fold-most.ensures.value in
+    let bits_are : (2 * 1023 + 59) * 2 ^ 52 - known.fold-most.result ≡ (2105 - e) * 2 ^ 52 = omega only (is, hi) in
+    let made : canonicalize (of_bits binary64 ((2105 - e) * 2 ^ 52)) ≡ known.new.result =
+      sym (known.new.ensures.value ∙ ap canonicalize (known.from_bits.ensures.value ∙ ap (of_bits binary64) bits_are)) in
+    let all : e + (2105 - e) ≡ 2105 = omega only hi in
+    let above : 1 ≤ 2105 - e = omega only hi in
+    let below : 2105 - e ≤ 2046 = omega only lo in
+    subst (IsScale known.args.v.now) made
+      (power_is e (2105 - e) all above below,
+        all_under e (2105 - e) all above below _ is _ (subst (Covers known.fold-most.result) known.iter.ensures.value covers))

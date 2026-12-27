@@ -1,0 +1,230 @@
+-- One step of `remove`, and the records that are out after some steps.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, same_or_not
+from Rattle.hash_table.crate.proofs.Chains use inside, one_walk
+from Rattle.hash_table.crate.proofs.Paths use
+    Link, Path, in_without, look, look_at, look_back, look_other, look_same, not_same, same_self, to_chain, to_path, without_none
+from Rattle.hash_table.crate.proofs.Removing use Past, Sound, from_sound, owner, to_sound
+from Rattle.hash_table.specs.Contracts use
+    Bucket, Chain, Held, In, Linked, Removes, Tidy, facts, gone, in_bucket, in_used, is_same, member, out, taken_out, without, without_all
+from Rattle.hash_table.types use BucketItem, HashTable
+from native.List use get_elem?, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev Three : Type 0
+Three = Option ℕ × Option ℕ × ℕ
+
+-- The record i went out of its bucket, and nothing else changed.
+abbrev pub Drops : HashTable → ℕ → HashTable → Type 0
+Drops t i t' =
+    (length t'.buckets ≡ length t.buckets) × (length t'.bucket_items ≡ length t.bucket_items) × (t'.capacity ≡ t.capacity)
+    × ((k : ℕ) → k ≢ i → look facts t'.bucket_items k ≡ look facts t.bucket_items k)
+    × ((r : BucketItem) → get_elem? t.bucket_items i ≡ Some r → look facts t'.bucket_items i ≡ Some (None, r.item, r.item_id))
+    × (gone t'.bucket_items ≡ suc (gone t.bucket_items))
+    × ((c : ℕ) (l : List ℕ) → Bucket t c l → Bucket t' c (without i l))
+    × Tidy t'
+
+pub gone_low : (l : List BucketItem) → gone l ≤ length l
+gone_low [] = omega
+gone_low (r ∷ l) = omega (gone_low l, at_most (r.bucket_index))
+  where
+    at_most : (o : Option ℕ) → elim o [ Some _ ↦ 0 | None ↦ 1 ] ≤ 1
+    at_most (Some _) = omega
+    at_most None = omega
+
+abbrev one : Option ℕ → ℕ
+one o = elim o [ Some _ ↦ 0 | None ↦ 1 ]
+
+same_gone : (l m : List BucketItem) → length l ≡ length m → ((k : ℕ) → look facts l k ≡ look facts m k) → gone l ≡ gone m
+same_gone [] [] _ _ = refl
+same_gone (r ∷ l) (s ∷ m) long same =
+    let first : r.bucket_index ≡ s.bucket_index = ap (λ f. f.0) (some-injective (facts r) (facts s) (same 0)) in
+    omega (ap one first, same_gone l m omega (λ k. same (suc k)))
+same_gone [] (_ ∷ _) long _ = absurd omega
+same_gone (_ ∷ _) [] long _ = absurd omega
+
+one_gone : (l m : List BucketItem) (i c : ℕ) (x y : Option ℕ) (z w : ℕ) → length l ≡ length m
+    → ((k : ℕ) → k ≢ i → look facts l k ≡ look facts m k)
+    → look facts m i ≡ Some (Some c, x, z) → look facts l i ≡ Some (None, y, w) → gone l ≡ suc (gone m)
+one_gone (r ∷ l) (s ∷ m) zero c x y z w long same old new =
+    let was : s.bucket_index ≡ Some c = ap (λ f. f.0) (some-injective (facts s) (Some c, x, z) old) in
+    let is : r.bucket_index ≡ None = ap (λ f. f.0) (some-injective (facts r) (None, y, w) new) in
+    omega (ap one was, ap one is, same_gone l m omega (λ k. same (suc k) (λ e. omega only e)))
+one_gone (r ∷ l) (s ∷ m) (suc i) c x y z w long same old new =
+    let first : r.bucket_index ≡ s.bucket_index = ap (λ f. f.0) (some-injective (facts r) (facts s) (same 0 (λ e. omega only e))) in
+    omega (ap one first, one_gone l m i c x y z w omega (λ k differs. same (suc k) (λ e. differs omega)) old new)
+one_gone _ [] _ _ _ _ _ _ _ _ old _ = absurd (grind only old)
+one_gone [] (_ ∷ _) _ _ _ _ _ _ long _ _ _ = absurd omega
+
+abbrev see : {A : Type 0} → (BucketItem → A) → Option BucketItem → Option A
+see f o = elim o [ Some r ↦ Some (f r) | None ↦ None ]
+
+-- The value of `facts` gives the bucket.
+owner_of : (l m : List BucketItem) (k : ℕ) → look facts l k ≡ look facts m k → look owner l k ≡ look owner m k
+owner_of l m k same = by_parts (get_elem? l k) (get_elem? m k) same
+  where
+    by_parts : (o p : Option BucketItem) → see facts o ≡ see facts p → see owner o ≡ see owner p
+    by_parts (Some r) (Some s) is = ap (λ f. Some f.0) (some-injective (facts r) (facts s) is)
+    by_parts None None _ = refl
+    by_parts (Some _) None is = absurd (grind only is)
+    by_parts None (Some _) is = absurd (grind only is)
+
+pub drops : (t t2 t' : HashTable) (i b space : ℕ) (r : BucketItem) → Tidy t → get_elem? t.bucket_items i ≡ Some r → r.bucket_index ≡ Some b
+    → b < length t.buckets → Past t t2 i
+    → (r2 : BucketItem) → get_elem? t2.bucket_items i ≡ Some r2
+    → t'.buckets ≡ t2.buckets → t'.used_buckets ≡ t2.used_buckets → t'.used_bucket_count ≡ t2.used_bucket_count → t'.capacity ≡ t2.capacity
+    → t'.removed_bucket_item_count ≡ (t2.removed_bucket_item_count + 1) % space
+    → t'.bucket_items ≡ set t2.bucket_items i (record r2 { next_used_bucket = None; next_bucket_item = None; bucket_index = None })
+    → length t'.bucket_items < space
+    → Drops t i t'
+drops t t2 t' i b space r tidy at own low (wide, size, room, count, used, same, past) r2 at2 buckets firsts used_count cap removed items small =
+    let new = record r2 { next_used_bucket = None; next_bucket_item = None; bucket_index = None } in
+    let linked : Linked t.buckets t.bucket_items t.used_buckets t.used_bucket_count = elim tidy.0 [
+      | inl it ↦ it
+      | inr (none, _) ↦ absurd (omega (low, ap length none))
+    ] in
+    let all = t'.bucket_items in
+    let size' : length all ≡ length t.bucket_items = ap length items ∙ length-set t2.bucket_items i new ∙ size in
+    let facts_on : (k : ℕ) → k ≢ i → look facts all k ≡ look facts t.bucket_items k = λ k differs.
+          ap (λ m. look facts m k) items ∙ look_other facts t2.bucket_items i new k differs ∙ same k in
+    let r2_facts : facts r2 ≡ facts r = some-injective (facts r2) (facts r)
+          (sym (look_at facts t2.bucket_items i r2 at2) ∙ same i ∙ look_at facts t.bucket_items i r at) in
+    let facts_i : look facts all i ≡ Some (None, r.item, r.item_id) =
+          ap (λ m. look facts m i) items ∙ look_same facts t2.bucket_items i new r2 at2 ∙ ap (λ f. Some (None, f.1, f.2)) r2_facts in
+    let own_i : look owner all i ≡ Some None = ap (λ m. look owner m i) items ∙ look_same owner t2.bucket_items i new r2 at2 in
+    let own_on : (k : ℕ) → k ≢ i → look owner all k ≡ look owner t.bucket_items k = λ k differs. owner_of all t.bucket_items k (facts_on k differs) in
+    let (b2, f2, order) = past (look in_bucket all) (look in_used all) (look owner all)
+          (λ k differs. ap (λ m. look in_bucket m k) items ∙ look_other in_bucket t2.bucket_items i new k differs)
+          (λ k differs. ap (λ m. look in_used m k) items ∙ look_other in_used t2.bucket_items i new k differs) own_i own_on in
+    let mixed : HashTable = record t2 { bucket_items = all } in
+    let is : t' ≡ record mixed { removed_bucket_item_count = t'.removed_bucket_item_count } =
+          λ j. record { buckets = buckets j; bucket_items = all; capacity = cap j;
+            removed_bucket_item_count = t'.removed_bucket_item_count; used_buckets = firsts j; used_bucket_count = used_count j } in
+    let gone_is = one_gone all t.bucket_items i b r.item r.item r.item_id r.item_id size' facts_on
+          (look_at facts t.bucket_items i r at ∙ ap (λ o. Some (o, r.item, r.item_id)) own) facts_i in
+    let inside_all : (c k : ℕ) → look owner all k ≡ Some (Some c) → c < length mixed.buckets = λ c k k_own.
+          elim (same_or_not k i) [
+            | inl e ↦ absurd (grind only (sym k_own ∙ ap (look owner all) e ∙ own_i))
+            | inr differs ↦
+              let (s, s_at, s_is) = look_back owner t.bucket_items k (Some c) (sym (own_on k differs) ∙ k_own) in
+              omega (linked.2 c k (s, s_at, s_is), wide)
+          ] in
+    let good : Linked mixed.buckets all mixed.used_buckets mixed.used_bucket_count =
+          from_sound mixed (omega (used, linked.1.3, size')) inside_all (b2, f2) in
+    (ap length buckets ∙ wide, size', cap ∙ room, facts_on,
+      (λ s s_at. facts_i ∙ ap (λ v. Some (None, v.item, v.item_id)) (some-injective r s (sym at ∙ s_at))), gone_is,
+      (λ c l (head, head_at, walk).
+          let (s', s_at, path) = order c head l head_at (to_path in_bucket t.bucket_items head l walk) in
+          (s', ap (λ m. get_elem? m c) buckets ∙ s_at, to_chain in_bucket all s' (without i l) path)),
+      (inl (subst (λ v. Linked v all t'.used_buckets t'.used_bucket_count) (sym buckets)
+          (subst (λ v. Linked t2.buckets all v t'.used_bucket_count) (sym firsts)
+            (subst (λ v. Linked t2.buckets all t2.used_buckets v) (sym used_count) good))),
+        removed ∙ ap (λ v. (v + 1) % space) (count ∙ tidy.1)
+          ∙ mod-eq_of_lt (omega (gone_low all, gone_is, small)) ∙ omega gone_is))
+
+member_more : (k i : ℕ) (d : List ℕ) → member k (d ++ i ∷ []) ≡ cond (member k d) true (is_same k i)
+member_more k i [] = by_cases (is_same k i)
+  where
+    by_cases : (b : Bool) → cond b true false ≡ b
+    by_cases true = refl
+    by_cases false = refl
+member_more k i (j ∷ d) = ap (cond (is_same k j) true) (member_more k i d) ∙ by_cases (is_same k j) (member k d) (is_same k i)
+  where
+    by_cases : (a b c : Bool) → cond a true (cond b true c) ≡ cond (cond a true b) true c
+    by_cases true _ _ = refl
+    by_cases false _ _ = refl
+
+all_more : (i : ℕ) (d l : List ℕ) → without_all (d ++ i ∷ []) l ≡ without i (without_all d l)
+all_more _ [] _ = refl
+all_more i (j ∷ d) l = all_more i d (without j l)
+
+keeps_member : (k i : ℕ) (d : List ℕ) → k ≢ i → member k (d ++ i ∷ []) ≡ member k d
+keeps_member k i d differs = member_more k i d ∙ ap (cond (member k d) true) (not_same k i differs) ∙ by_cases (member k d)
+  where
+    by_cases : (b : Bool) → cond b true false ≡ b
+    by_cases true = refl
+    by_cases false = refl
+
+last_member : (i : ℕ) (d : List ℕ) → member i (d ++ i ∷ []) ≡ true
+last_member i d = member_more i i d ∙ ap (cond (member i d) true) (same_self i) ∙ by_cases (member i d)
+  where
+    by_cases : (b : Bool) → cond b true true ≡ true
+    by_cases true = refl
+    by_cases false = refl
+
+out_full : (l : List (Option ℕ)) (b : Bool) (f : Three) → 0 < length l → (None, (cond b (out l f) f).1, (cond b (out l f) f).2) ≡ out l f
+out_full [] _ _ low = absurd omega
+out_full (_ ∷ _) true _ _ = refl
+out_full (_ ∷ _) false _ _ = refl
+
+pub nothing_out : (t : HashTable) → Removes t [] t 0
+nothing_out t = (refl, refl, refl, (λ i r at. (r, at, refl)), omega, λ b l it. it)
+
+pub one_out : (old t t' : HashTable) (d : List ℕ) (i n : ℕ) → 0 < length t.buckets → (r : BucketItem) → get_elem? t.bucket_items i ≡ Some r
+    → Removes old d t n → Drops t i t' → Removes old (d ++ i ∷ []) t' (n + 1)
+one_out old t t' d i n some r r_at (w, z, c, has, count, order) (w', z', c', same, out_i, count', order', _) =
+    (w' ∙ w, z' ∙ z, c' ∙ c,
+      (λ k q q_at.
+          let (s, s_at, s_is) = has k q q_at in
+          elim (same_or_not k i) [
+            | inl e ↦
+              let (v, v_at, v_is) = look_back facts t'.bucket_items k (None, s.item, s.item_id)
+                    (ap (look facts t'.bucket_items) e ∙ out_i s (ap (get_elem? t.bucket_items) (sym e) ∙ s_at)) in
+              (v, v_at, v_is ∙ ap (λ f. (None, f.1, f.2)) s_is ∙ out_full old.buckets (member k d) (facts q) (omega (some, w))
+                ∙ ap (λ m. cond m (out old.buckets (facts q)) (facts q)) (sym (ap (λ j. member j (d ++ i ∷ [])) e ∙ last_member i d)))
+            | inr differs ↦
+              let (v, v_at, v_is) = look_back facts t'.bucket_items k (facts s) (same k differs ∙ look_at facts t.bucket_items k s s_at) in
+              (v, v_at, v_is ∙ s_is ∙ ap (λ m. cond m (out old.buckets (facts q)) (facts q)) (sym (keeps_member k i d differs)))
+          ]),
+      omega (count, count'),
+      λ b l it. subst (Bucket t' b) (sym (all_more i d l)) (order' b (without_all d l) (order b l it)))
+
+-- A record that is in no bucket stays.
+pub none_out : (old t : HashTable) (d : List ℕ) (i n : ℕ) → Tidy t
+    → ((r : BucketItem) → get_elem? t.bucket_items i ≡ Some r → (b : ℕ) → r.bucket_index ≡ Some b → b < length t.buckets → ⊥)
+    → Removes old d t n → Removes old (d ++ i ∷ []) t n
+none_out old t d i n tidy free (w, z, c, has, count, order) =
+    (w, z, c,
+      (λ k q q_at.
+          let (s, s_at, s_is) = has k q q_at in
+          (s, s_at, elim (same_or_not k i) [
+              | inl e ↦
+                s_is ∙ stays old.buckets (member k d) (facts q)
+                  (elim tidy.0 [
+                      | inl it ↦ inr (sym (ap (λ f. f.0) s_is) ∙ none s.bucket_index (λ b b_is.
+                              free s (ap (get_elem? t.bucket_items) (sym e) ∙ s_at) b b_is (it.2 b k (s, s_at, b_is))))
+                      | inr (empty, _) ↦ inl (none_long old.buckets (sym w ∙ ap length empty))
+                    ])
+                ∙ ap (λ m. cond m (out old.buckets (facts q)) (facts q)) (sym (ap (λ j. member j (d ++ i ∷ [])) e ∙ last_member i d))
+              | inr differs ↦ s_is ∙ ap (λ m. cond m (out old.buckets (facts q)) (facts q)) (sym (keeps_member k i d differs))
+            ])),
+      count,
+      λ b l it.
+        let now = order b l it in
+        let (head, head_at, walk) = now in
+        subst (Bucket t b) (sym (all_more i d l ∙ without_none i (without_all d l) (λ i_in. elim tidy.0 [
+                  | inl good ↦
+                    let (m, (path, own, _)) = good.0 b head head_at in
+                    let (r, r_at, r_is) = own i (subst (In i) (one_walk in_bucket t.bucket_items head (without_all d l) m walk path) i_in) in
+                    free r r_at b r_is (at_bound t.buckets b head_at)
+                  | inr (empty, _) ↦ absurd (grind only (subst (λ m. get_elem? m b ≡ Some head) empty head_at))
+                ]))) now)
+  where
+    none : (o : Option ℕ) → ((b : ℕ) → o ≡ Some b → ⊥) → o ≡ None
+    none None _ = refl
+    none (Some b) not = absurd (not b refl)
+
+    none_long : (l : List (Option ℕ)) → length l ≡ 0 → l ≡ []
+    none_long [] _ = refl
+    none_long (_ ∷ _) is = absurd omega
+
+    stays : (l : List (Option ℕ)) (b : Bool) (f : Three) → (l ≡ []) ⊎ ((cond b (out l f) f).0 ≡ None) → cond b (out l f) f ≡ out l f
+    stays _ true _ _ = refl
+    stays [] false _ _ = refl
+    stays (_ ∷ _) false _ (inl never) = absurd (grind only never)
+    stays (_ ∷ _) false f (inr is) = λ j. (is j, f.1, f.2)

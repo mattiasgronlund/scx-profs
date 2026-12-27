@@ -1,0 +1,819 @@
+//! The integration of `y' = f(x, y)` of `crates/scx-algo/src/ode.rs`: Cash-Karp steps with step control.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use errors::solve::{EvalError, SolveError, SolveFailure, StepControlFailure};
+
+type Real = MaybeNan<f64>;
+
+// A literal of the type `f64` has no operation with a `Real`, so each one has a name.
+const ZERO: Real = 0.0;
+const C1_89EM4: Real = 1.89e-4;
+const C0_1: Real = 0.1;
+const C0_2: Real = 0.2;
+const C0_25: Real = 0.25;
+const C0_3: Real = 0.3;
+const C0_6: Real = 0.6;
+const C0_875: Real = 0.875;
+const C0_9: Real = 0.9;
+const ONE: Real = 1.0;
+const C1_2: Real = 1.2;
+const C2: Real = 2.0;
+const C2_5: Real = 2.5;
+const C3: Real = 3.0;
+const C5: Real = 5.0;
+const C7: Real = 7.0;
+const C9: Real = 9.0;
+const C10: Real = 10.0;
+const C11: Real = 11.0;
+const C27: Real = 27.0;
+const C35: Real = 35.0;
+const C37: Real = 37.0;
+const C40: Real = 40.0;
+const C54: Real = 54.0;
+const C63: Real = 63.0;
+const C70: Real = 70.0;
+const C99: Real = 99.0;
+const C125: Real = 125.0;
+const C175: Real = 175.0;
+const C250: Real = 250.0;
+const C253: Real = 253.0;
+const C277: Real = 277.0;
+const C378: Real = 378.0;
+const C512: Real = 512.0;
+const C575: Real = 575.0;
+const C594: Real = 594.0;
+const C621: Real = 621.0;
+const C960: Real = 960.0;
+const C1449: Real = 1449.0;
+const C1631: Real = 1631.0;
+const C1771: Real = 1771.0;
+const C2000: Real = 2000.0;
+const C2825: Real = 2825.0;
+const C4096: Real = 4096.0;
+const C6250: Real = 6250.0;
+const C12500: Real = 12500.0;
+const C13525: Real = 13525.0;
+const C13824: Real = 13824.0;
+const C14336: Real = 14336.0;
+const C18575: Real = 18575.0;
+const C27648: Real = 27648.0;
+const C44275: Real = 44275.0;
+const C47817: Real = 47817.0;
+const C48384: Real = 48384.0;
+const C55296: Real = 55296.0;
+const C110592: Real = 110592.0;
+const C400000: Real = 400_000.0;
+const C4096000: Real = 4_096_000.0;
+const C100000000: Real = 100000000.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost finite: { Self → Bool };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ finite self };
+}
+
+impl FloatTests for Real {
+    ghost finite = { specs.finite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+// from `crates/scx-num/src/math.rs`
+const EFF_ZERO: Real = 1.0e-12;
+const EFF_ZERO_SQ: Real = 1.0e-24;
+
+// from `crates/scx-num/src/certified.rs`
+const UNIT: Real = 1.1102230246251565e-16;
+
+// from `crates/scx-num/src/certified.rs`
+#[total]
+fn gamma(n: usize) -> Real
+    ensures { result ≡ specs.gamma n }
+{
+    let nu = <usize as FloatCast<Real>>::cast(n) * UNIT;
+    nu / (ONE - nu)
+}
+
+// from `crates/scx-num/src/tol.rs`
+#[total]
+fn in_tol(val: Real, tol: Real) -> bool
+    ensures { result ≡ specs.in_tol val tol }
+{
+    val.abs() <= tol
+}
+
+// from `crates/scx-num/src/tol.rs`, for two magnitudes
+#[total]
+fn scaled_zero(magnitudes: [Real; 2]) -> Real
+    ensures { result ≡ specs.scaled_zero magnitudes }
+{
+    EFF_ZERO * (ONE + magnitudes.into_iter().fold(ZERO, |m: Real, x| m.max(x.abs())))
+}
+
+// from `crates/scx-num/src/tol.rs`
+#[total]
+fn are_same(a: Real, b: Real) -> bool
+    ensures { result ≡ specs.are_same a b }
+{
+    in_tol(a - b, scaled_zero([a, b]))
+}
+
+#[total]
+fn powf(x: Real, y: Real) -> Real
+    ensures { specs.IsPower x y result }
+{
+    Real::new(fmath_power::powf(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits())))
+}
+
+pub const OP: &'static str = "mass::integrator";
+pub const OP_STEP_CONTROL: &'static str = "mass::integrator::step_control";
+pub const OP_INTEGRAND: &'static str = "mass::integrator::integrand";
+
+const UNACHIEVABLE: &'static str = "unachievable accuracy";
+pub const MAX_COMPONENTS: usize = 4096;
+pub const MAX_STEPS: u32 = 1_000_000;
+pub const MAX_RETRIES: u32 = 1024;
+
+// from `crates/scx-algo/src/error.rs`: `SolveError::call(operation)(e)`. The closure that `//errors` gives has no
+// `Drop`, so a caller cannot lose it.
+#[total]
+fn call_failed<E: EvalError>(operation: &'static str, e: E) -> SolveError<E>
+    ensures { result ≡ specs.called E-EvalError.passes operation e }
+{
+    if e.passes_through() {
+        SolveError::Eval(e)
+    } else {
+        SolveError::CallFailed { operation, cause: e }
+    }
+}
+
+#[total]
+fn step_control_failed<E>(why: StepControlFailure) -> SolveError<E>
+    ensures { result ≡ specs.step_control_failed why }
+{
+    SolveError::Failed {
+        operation: OP_STEP_CONTROL,
+        failure: SolveFailure::StepControl(why),
+    }
+}
+
+#[total]
+fn integrand_failed<E>() -> SolveError<E>
+    ensures { result ≡ specs.integrand_failed }
+{
+    SolveError::Failed {
+        operation: OP_INTEGRAND,
+        failure: SolveFailure::IntegrandNotFinite,
+    }
+}
+
+#[total]
+fn invalid<E>(reason: &'static str) -> SolveError<E>
+    ensures { result ≡ specs.invalid reason }
+{
+    SolveError::InvalidInput {
+        operation: OP,
+        reason,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[total]
+pub enum StepEstimate {
+    #[default]
+    Embedded,
+    Quadrature,
+}
+
+#[derive(Clone, Copy)]
+pub struct OdeIntegrator<const N: usize> {
+    pub accuracy: Real,
+    pub initial_step: Real,
+    pub minimum_step: Real,
+    pub scale: Option<[Real; N]>,
+    pub estimate: StepEstimate,
+    pub rounding: Option<[Real; N]>,
+    pub rate: Option<Real>,
+    pub max_steps: u32,
+    pub tiny: Real,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[total]
+pub struct StepCounts {
+    pub good: u32,
+    pub reduced: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct OdeSolution<const N: usize> {
+    pub values: [Real; N],
+    pub counts: StepCounts,
+}
+
+#[derive(Clone, Copy)]
+pub struct OdeStep<const N: usize> {
+    pub values: [Real; N],
+    pub x: Real,
+    pub taken: Real,
+    pub next: Real,
+}
+
+impl<const N: usize> OdeIntegrator<N> {
+    pub const DEFAULT_MAX_STEPS: u32 = 10_000;
+
+    #[total]
+    pub const fn new(accuracy: Real, initial_step: Real, minimum_step: Real) -> Self
+        ensures { result ≡ specs.integrator accuracy initial_step minimum_step }
+    {
+        Self {
+            accuracy,
+            initial_step,
+            minimum_step,
+            scale: None,
+            estimate: StepEstimate::Embedded,
+            rounding: None,
+            rate: None,
+            max_steps: Self::DEFAULT_MAX_STEPS,
+            tiny: EFF_ZERO_SQ,
+        }
+    }
+
+    #[total]
+    pub fn integrate<level l, E, F>(
+        &self,
+        x1: Real,
+        x2: Real,
+        mut f: F,
+    ) -> Result<OdeSolution<N>, SolveError<E>>
+    where
+        l >= 1,
+        E: EvalError + Drop,
+        F: FnMut(Real, &[Real; N]) -> Result<[Real; N], E> + Drop + Unconditional,
+        logic l,
+        ensures { specs.Integrated F-FnMut.post E-EvalError.passes self.now N x1 x2 f result }
+    {
+        if self.max_steps > MAX_STEPS || !self.tiny.is_finite() {
+            return Err(invalid("invalid step budget or tiny value"));
+        }
+        if N > MAX_COMPONENTS {
+            return Err(invalid("too many components"));
+        }
+        let mut counts = StepCounts::default();
+        if are_same(x1, x2) || are_same(self.initial_step, EFF_ZERO) {
+            return Ok(OdeSolution {
+                values: [ZERO; N],
+                counts,
+            });
+        }
+        if ![x1, x2, self.initial_step, self.minimum_step]
+            .iter()
+            .all(|v| v.is_finite())
+            || self.accuracy.is_nan()
+            || self.rate.is_some_and(|r| !(r.is_finite() && r >= ZERO))
+        {
+            return Err(invalid("non-finite integration control"));
+        }
+        if let Some(scale) = &self.scale {
+            validate_scale(scale)?;
+        }
+        if let Some(rounding) = &self.rounding {
+            validate_rounding(rounding)?;
+        }
+        let control = StepControl {
+            estimate: self.estimate,
+            rounding: self.rounding.as_ref(),
+            rate: self.rate,
+        };
+        let mut y = [ZERO; N];
+        let mut x = x1;
+        let mut h = if x2 - x1 >= ZERO {
+            self.initial_step.abs()
+        } else {
+            -self.initial_step.abs()
+        };
+        let mut debt = [ZERO; N];
+        for _ in 0..self.max_steps {
+            let dydx = f(x, &y).map_err(|e| SolveError::Eval(e))?;
+            finite(&dydx)?;
+            let mut scale = [ZERO; N];
+            for ((s, yi), di) in scale.iter_mut().zip(&y).zip(&dydx) {
+                *s = if self.rate.is_some() {
+                    self.tiny
+                } else {
+                    yi.abs() + (di * h).abs() + self.tiny
+                };
+            }
+            if let Some(lower) = &self.scale {
+                for (s, l) in scale.iter_mut().zip(lower) {
+                    *s = s.max(*l);
+                }
+            }
+            if scale.iter().any(|s| s.is_nan()) {
+                return Err(SolveError::Failed {
+                    operation: OP,
+                    failure: SolveFailure::StepControl(StepControlFailure::Overflow),
+                });
+            }
+            let mut end = x + h;
+            if (end - x2) * (end - x1) > ZERO {
+                h = x2 - x;
+                end = x2;
+            }
+            let step = step_in(&y, &dydx, x, h, end, self.accuracy, scale, &mut f, control)
+                .map_err(|e| match e {
+                    SolveError::InvalidInput {
+                        reason: UNACHIEVABLE,
+                        ..
+                    } => step_control_failed(StepControlFailure::Unachievable),
+                    SolveError::Eval(e) => call_failed(OP, e),
+                    e => e,
+                })?;
+            if step.taken == h {
+                counts.good += 1;
+            } else {
+                counts.reduced += 1;
+            }
+            x = step.x;
+            for (total, owed) in debt.iter_mut().zip(&step.owed) {
+                *total += *owed;
+            }
+            y = step.values;
+            if (x - x2) * (x2 - x1) >= ZERO {
+                for (i, (owed, yi)) in debt.iter().zip(&y).enumerate() {
+                    let mut size = yi.abs();
+                    if let Some(rate) = self.rate {
+                        size += rate * (x2 - x1).abs();
+                    }
+                    if let Some(lower) = self.scale.as_ref().and_then(|l| l.get(i)) {
+                        size = size.max(*lower);
+                    }
+                    if *owed > self.accuracy * size {
+                        return Err(step_control_failed(StepControlFailure::ErrorOwed));
+                    }
+                }
+                return Ok(OdeSolution { values: y, counts });
+            }
+            if step.next.abs() <= self.minimum_step {
+                return Err(step_control_failed(StepControlFailure::BelowMinimumStep));
+            }
+            h = step.next;
+        }
+        Err(step_control_failed(StepControlFailure::StepsExhausted))
+    }
+}
+
+#[total]
+pub fn step<level l, const N: usize, E, F>(
+    y: &[Real; N],
+    dydx: &[Real; N],
+    x: Real,
+    htry: Real,
+    accuracy: Real,
+    scale: [Real; N],
+    mut f: F,
+) -> Result<OdeStep<N>, SolveError<E>>
+where
+    l >= 1,
+    E: Drop,
+    F: FnMut(Real, &[Real; N]) -> Result<[Real; N], E> + Drop + Unconditional,
+    logic l,
+    ensures { specs.Stepped F-FnMut.post y.now dydx.now x htry accuracy scale f result }
+{
+    let step = step_in(
+        y,
+        dydx,
+        x,
+        htry,
+        x + htry,
+        accuracy,
+        scale,
+        &mut f,
+        StepControl {
+            estimate: StepEstimate::Embedded,
+            rounding: None,
+            rate: None,
+        },
+    )?;
+    Ok(OdeStep {
+        values: step.values,
+        x: step.x,
+        taken: step.taken,
+        next: step.next,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct StepControl<'a, const N: usize> {
+    estimate: StepEstimate,
+    rounding: Option<&'a [Real; N]>,
+    rate: Option<Real>,
+}
+
+#[derive(Drop)]
+struct Accepted<const N: usize> {
+    x: Real,
+    taken: Real,
+    next: Real,
+    values: [Real; N],
+    owed: [Real; N],
+}
+
+#[total]
+fn step_in<level l, const N: usize, E, F>(
+    y: &[Real; N],
+    dydx: &[Real; N],
+    x: Real,
+    htry: Real,
+    end: Real,
+    accuracy: Real,
+    mut scale: [Real; N],
+    f: &mut F,
+    control: StepControl<'_, N>,
+) -> Result<Accepted<N>, SolveError<E>>
+where
+    l >= 1,
+    E: Drop,
+    F: FnMut(Real, &[Real; N]) -> Result<[Real; N], E> + Unconditional,
+    logic l,
+    ensures { specs.Accepts F-FnMut.post y.now dydx.now x htry end accuracy scale control f.old f.new result }
+{
+    validate(y)?;
+    validate(dydx)?;
+    validate_scale(&scale)?;
+    if ![x, htry, end].iter().all(|v| v.is_finite()) || accuracy.is_nan() {
+        return Err(invalid("invalid step controls or dimensions"));
+    }
+    let StepControl {
+        estimate,
+        rounding,
+        rate,
+    } = control;
+    let mut h = htry;
+    for _ in 0..MAX_RETRIES {
+        let step_end = if h == htry { end } else { x + h };
+        let ck = cash_karp(y, dydx, x, h, step_end, f)?;
+        let mut errmax: Real = ZERO;
+        let mut embedded_max: Real = ZERO;
+        let mut owed = [ZERO; N];
+        let parts = scale
+            .iter_mut()
+            .zip(&mut owed)
+            .zip(ck.values.iter().zip(y))
+            .zip(ck.errors.iter().zip(&ck.samples));
+        for (i, (((s, owed), (value, yi)), (&embedded, &samples))) in parts.enumerate() {
+            if s.abs() < EFF_ZERO {
+                *s = EFF_ZERO;
+            }
+            let s = if let Some(rate) = rate {
+                s.max(h.abs() * rate + (value - yi).abs())
+            } else {
+                *s
+            };
+            let delta = sample_rounding(accuracy, rounding, i);
+            let rounding_of =
+                |weights| delta.map_or(ZERO, |delta| estimate_rounding(weights, h, delta, samples));
+            let embedded_rounding = rounding_of(EMBEDDED_ERROR_WEIGHTS);
+            let mut raw = (embedded / s).abs();
+            let mut ratio = (embedded / floored(s, embedded_rounding / accuracy)).abs();
+            embedded_max = embedded_max.max(ratio);
+            let mut bound = embedded_rounding;
+            if estimate == StepEstimate::Quadrature {
+                let estimate = quadrature_estimate(h, samples)?;
+                let rounding = rounding_of(QUADRATURE_ERROR_WEIGHTS);
+                raw = raw.max((estimate / s).abs());
+                ratio = ratio.max((estimate / floored(s, rounding / accuracy)).abs());
+                bound = bound.max(rounding);
+            }
+            errmax = errmax.max(ratio);
+            *owed = if raw > accuracy { C2 * bound } else { ZERO };
+        }
+        if accuracy <= embedded_max * EFF_ZERO {
+            return Err(invalid(UNACHIEVABLE));
+        }
+        errmax /= accuracy;
+        if errmax <= ONE {
+            let next = if errmax > C1_89EM4 {
+                C0_9 * h * powf(errmax, -C0_2)
+            } else {
+                C5 * h
+            };
+            return Ok(Accepted {
+                x: step_end,
+                taken: h,
+                next,
+                values: ck.values,
+                owed,
+            });
+        }
+        let htemp = C0_9 * h * powf(errmax, -C0_25);
+        h = if h >= ZERO {
+            htemp.max(C0_1 * h)
+        } else {
+            htemp.min(C0_1 * h)
+        };
+        if !h.is_finite() || are_same(x + h, x) {
+            return Err(step_control_failed(StepControlFailure::StepUnderflow));
+        }
+    }
+    Err(step_control_failed(StepControlFailure::RetriesExhausted))
+}
+
+#[total]
+fn finite<E>(values: &[Real]) -> Result<(), SolveError<E>>
+    ensures { result ≡ specs.checked (specs.all_of specs.finite values.now) (specs.integrand_failed) }
+{
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(integrand_failed())
+    }
+}
+
+#[total]
+fn validate_scale<E>(scale: &[Real]) -> Result<(), SolveError<E>>
+    ensures { result ≡ specs.checked (specs.scale_is_good types.MAX_COMPONENTS scale.now) (specs.invalid specs.bad_scale) }
+{
+    if scale.len() > MAX_COMPONENTS || scale.iter().any(|v| v.is_nan()) {
+        return Err(invalid("invalid error scale"));
+    }
+    Ok(())
+}
+
+#[total]
+fn validate_rounding<E>(rounding: &[Real]) -> Result<(), SolveError<E>>
+    ensures { result ≡ specs.checked (specs.all_of specs.good_bound rounding.now) (specs.invalid specs.bad_rounding) }
+{
+    if rounding.iter().any(|v| !(v.is_finite() && *v >= ZERO)) {
+        return Err(invalid("invalid rounding bounds"));
+    }
+    Ok(())
+}
+
+#[total]
+fn validate<E>(values: &[Real]) -> Result<(), SolveError<E>>
+    ensures { result ≡ specs.validate types.MAX_COMPONENTS values.now }
+{
+    if values.len() > MAX_COMPONENTS {
+        return Err(invalid("too many components"));
+    }
+    finite(values)
+}
+
+#[derive(Drop)]
+struct CashKarp<const N: usize> {
+    values: [Real; N],
+    errors: [Real; N],
+    samples: [[Real; 6]; N],
+}
+
+/// The closure `stage` of `cash_karp`: a closure cannot take each type of `combine`.
+#[total]
+fn stage<C, const N: usize>(y: &[Real; N], samples: &[[Real; 6]; N], combine: C) -> [Real; N]
+where
+    C: Fn(Real, &[Real; 6]) -> Real + Drop + Unconditional,
+    ensures { specs.Staged (λ y s t. C-Fn.post combine (y, record { now = s }) t) y.now samples.now result }
+{
+    let mut temp = [ZERO; N];
+    for ((t, yi), s) in temp.iter_mut().zip(y).zip(samples) {
+        *t = combine(*yi, s);
+    }
+    temp
+}
+
+/// The closure `sample` of `cash_karp`, which changes `f`.
+#[total]
+fn sample<E, F, const N: usize>(
+    f: &mut F,
+    samples: &mut [[Real; 6]; N],
+    j: usize,
+    at: Real,
+    temp: &[Real; N],
+) -> Result<(), SolveError<E>>
+where
+    E: Drop,
+    F: FnMut(Real, &[Real; N]) -> Result<[Real; N], E> + Unconditional,
+    ensures {
+        (got : _) × F-FnMut.post f.old (at, temp) got f.new × specs.Sampled j samples.old samples.new got result
+    }
+{
+    let ak = f(at, temp).map_err(|e| SolveError::Eval(e))?;
+    finite(&ak)?;
+    for (s, a) in samples.iter_mut().zip(ak) {
+        if let Some(s) = s.get_mut(j) {
+            *s = a;
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn cash_karp<const N: usize, E, F>(
+    y: &[Real; N],
+    dydx: &[Real; N],
+    x: Real,
+    h: Real,
+    end: Real,
+    f: &mut F,
+) -> Result<CashKarp<N>, SolveError<E>>
+where
+    E: Drop,
+    F: FnMut(Real, &[Real; N]) -> Result<[Real; N], E> + Unconditional,
+    ensures { specs.Estimated F-FnMut.post y.now dydx.now x h end f.old f.new result }
+{
+    let node = |c: Real| {
+        let t = x + c * h;
+        if h >= ZERO {
+            t.max(x).min(end)
+        } else {
+            t.min(x).max(end)
+        }
+    };
+    let mut samples = [[ZERO; 6]; N];
+    for (s, d) in samples.iter_mut().zip(dydx) {
+        s[0] = *d;
+    }
+    let temp = stage(y, &samples, |y, s| y + C0_2 * h * s[0]);
+    sample(f, &mut samples, 1, node(C0_2), &temp)?;
+    let temp = stage(y, &samples, |y, s| {
+        y + h * ((C3 / C40) * s[0] + (C9 / C40) * s[1])
+    });
+    sample(f, &mut samples, 2, node(C0_3), &temp)?;
+    let temp = stage(y, &samples, |y, s| {
+        y + h * (C0_3 * s[0] - C0_9 * s[1] + C1_2 * s[2])
+    });
+    sample(f, &mut samples, 3, node(C0_6), &temp)?;
+    let temp = stage(y, &samples, |y, s| {
+        y + h * ((-C11 / C54) * s[0] + C2_5 * s[1] + (-C70 / C27) * s[2] + (C35 / C27) * s[3])
+    });
+    sample(f, &mut samples, 4, end, &temp)?;
+    let temp = stage(y, &samples, |y, s| {
+        y + h
+            * ((C1631 / C55296) * s[0]
+                + (C175 / C512) * s[1]
+                + (C575 / C13824) * s[2]
+                + (C44275 / C110592) * s[3]
+                + (C253 / C4096) * s[4])
+    });
+    sample(f, &mut samples, 5, node(C0_875), &temp)?;
+    let values = stage(y, &samples, |y, s| {
+        y + h
+            * ((C37 / C378) * s[0]
+                + (C250 / C621) * s[2]
+                + (C125 / C594) * s[3]
+                + (C512 / C1771) * s[5])
+    });
+    finite(&values)?;
+    let mut errors = [ZERO; N];
+    for (e, s) in errors.iter_mut().zip(&samples) {
+        *e = weighted(EMBEDDED_ERROR_WEIGHTS, h, *s);
+    }
+    finite(&errors)?;
+    Ok(CashKarp {
+        values,
+        errors,
+        samples,
+    })
+}
+
+#[total]
+fn weighted(weights: [Real; 6], h: Real, samples: [Real; 6]) -> Real
+    ensures { result ≡ specs.weighted weights h samples }
+{
+    let sum: Real = weights.iter().zip(samples).map(|(w, g)| w * g).fold(-ZERO, |s: Real, t| s + t);
+    h * sum
+}
+
+pub const EMBEDDED_ERROR_WEIGHTS: [Real; 6] = [
+    (C37 / C378) - (C2825 / C27648),
+    ZERO,
+    (C250 / C621) - (C18575 / C48384),
+    (C125 / C594) - (C13525 / C55296),
+    -C277 / C14336,
+    (C512 / C1771) - C0_25,
+];
+pub const QUADRATURE_ERROR_WEIGHTS: [Real; 6] = [
+    FIFTH_ORDER_ERROR_ON_S5 * D5_0,
+    FIFTH_ORDER_ERROR_ON_S5 * D5_1,
+    FIFTH_ORDER_ERROR_ON_S5 * D5_2,
+    FIFTH_ORDER_ERROR_ON_S5 * D5_3,
+    FIFTH_ORDER_ERROR_ON_S5 * D5_4,
+    FIFTH_ORDER_ERROR_ON_S5 * D5_5,
+];
+
+#[total]
+fn estimate_rounding<level l>(weights: [Real; 6], h: Real, delta: Real, samples: [Real; 6]) -> Real
+where l >= 1, logic l,
+    ensures { result ≡ specs.estimate_rounding weights h delta samples }
+    ensures bounds { specs.Bounds weights h delta samples result }
+{
+    let relative = gamma(11);
+    (ONE + gamma(16))
+        * weighted(
+            weights.map(Real::abs),
+            h.abs(),
+            samples.map(|g| delta + relative * g.abs()),
+        )
+}
+
+#[total]
+fn floored(s: Real, floor: Real) -> Real
+    ensures { result ≡ specs.floored s floor }
+{
+    if floor > ZERO { s.max(floor) } else { s }
+}
+
+#[total]
+fn sample_rounding<const N: usize>(
+    accuracy: Real,
+    rounding: Option<&[Real; N]>,
+    i: usize,
+) -> Option<Real>
+    ensures { result ≡ specs.sample_rounding accuracy rounding i }
+{
+    match rounding {
+        Some(rounding) if accuracy > ZERO => rounding.get(i).copied(),
+        _ => None,
+    }
+}
+
+// The quotients of `DIVIDED_DIFFERENCE_5`: a proof has no value of a constant that reads an element of a table.
+const D5_0: Real = -C2000 / C63;
+const D5_1: Real = C6250 / C27;
+const D5_2: Real = -C400000 / C1449;
+const D5_3: Real = C12500 / C99;
+const D5_4: Real = C250 / C7;
+const D5_5: Real = -C4096000 / C47817;
+pub const DIVIDED_DIFFERENCE_5: [Real; 6] = [D5_0, D5_1, D5_2, D5_3, D5_4, D5_5];
+pub const FIFTH_ORDER_ERROR_ON_S5: Real = -ONE / C960;
+
+#[total]
+fn quadrature_estimate<E>(h: Real, samples: [Real; 6]) -> Result<Real, SolveError<E>>
+    ensures { result ≡ specs.finite_or (specs.weighted specs.quadrature_weights h samples) (specs.integrand_failed) }
+{
+    let error = weighted(QUADRATURE_ERROR_WEIGHTS, h, samples);
+    if error.is_finite() {
+        Ok(error)
+    } else {
+        Err(integrand_failed())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Quadrature {
+    pub accuracy: Real,
+    pub rounding: Option<Real>,
+    pub rate: Option<Real>,
+}
+
+impl Quadrature {
+    #[total]
+    pub const fn new(accuracy: Real) -> Self
+        ensures { result ≡ specs.quadrature accuracy }
+    {
+        Self {
+            accuracy,
+            rounding: None,
+            rate: None,
+        }
+    }
+
+    #[total]
+    pub fn integrate<level l, E, F>(&self, a: Real, b: Real, mut g: F) -> Result<Real, SolveError<E>>
+    where
+        l >= 1,
+        E: EvalError + Drop,
+        F: FnMut(Real) -> Result<Real, E> + Drop + Unconditional,
+        logic l,
+        ensures { specs.Quadrated F-FnMut.post E-EvalError.passes self.now a b g result }
+    {
+        if (a - b).abs() < EFF_ZERO {
+            return Ok(ZERO);
+        }
+        let ode = OdeIntegrator {
+            initial_step: (b - a) / C10,
+            minimum_step: (b - a) / C100000000,
+            estimate: StepEstimate::Quadrature,
+            rounding: self.rounding.map(|r| [r]),
+            rate: self.rate,
+            ..OdeIntegrator::new(self.accuracy, ZERO, ZERO)
+        };
+        let [value] = ode.integrate(a, b, |t, _| g(t).map(|v| [v]))?.values;
+        Ok(value)
+    }
+}

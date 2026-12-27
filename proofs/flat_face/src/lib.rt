@@ -1,0 +1,198 @@
+//! Flat faces: `crates/scx-algo/src/geom/flat_face.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the answer of each function as a formula of
+//! float operations, and `specs/Contracts.antt` what the answers mean.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use affine::Frame;
+use datum::sketch_plane;
+use extents::{Extent2d, Hull2d};
+use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec2, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const PARALLEL: Real = 1e-9;
+// `1.0` is an `f64` where it stands before a `-`.
+const ONE: Real = 1.0;
+
+#[derive(Clone, Copy)]
+pub struct Rim {
+    pub centre: Point3,
+    pub radius: Real,
+}
+
+#[derive(Clone, Drop)]
+pub struct FlatOutline {
+    pub normal: UnitVec3,
+    pub points: Vec<Point3>,
+    pub rims: Vec<Rim>,
+}
+
+impl FlatOutline {
+    #[total]
+    pub fn plane(&self) -> Option<Frame>
+        ensures { result ≡ specs.plane self.now }
+        // The axes are near unit and near square, the origin is the anchor, and `None` has one of these causes.
+        ensures cause { specs.PlaneOf self.now result }
+    {
+        sketch_plane(self.anchor()?, *self.normal).ok()
+    }
+
+    #[total]
+    pub fn shadow(&self, plane: &Frame) -> Option<Extent2d>
+        ensures { result ≡ specs.shadow self.now plane.now }
+        // The ends of the box are finite and in order.
+        ensures valid { specs.IfSome specs.Valid2 result }
+        // Each coordinate that is not a NaN is between the two sides of the box, and each side is the coordinate of a point.
+        ensures tight { specs.IfSome (specs.Tight (specs.cover self.now plane.now)) result }
+        // The cause of `None`.
+        ensures cause { specs.ShadowOf self.now plane.now result }
+    {
+        let seen = |p: Point3| -> Point2
+            ensures { result ≡ specs.seen plane.now p }
+        {
+            let q = plane.to_local(p);
+            Point2::new(q.x, q.y)
+        };
+        let mut area = Hull2d::default();
+        for &p in &self.points {
+            area.add(seen(p));
+        }
+        for rim in &self.rims {
+            let (c, r) = (seen(rim.centre), Vec2::new(rim.radius, rim.radius));
+            area.add(c - r);
+            area.add(c + r);
+        }
+        area.finish()
+    }
+
+    #[total]
+    pub fn anchor(&self) -> Option<Point3>
+        ensures { result ≡ specs.anchor self.now }
+    {
+        let rim = || self.rims.first().map(|r| r.centre);
+        self.points.first().copied().or_else(rim)
+    }
+
+    #[total]
+    pub fn moved(&self, by: Vec3) -> Self
+        ensures { result ≡ specs.moved_by by self.now }
+    {
+        let rim = |r: &Rim| -> Rim
+            ensures { result ≡ specs.moved_rim by.now r.now }
+        {
+            Rim {
+                centre: r.centre + by,
+                radius: r.radius,
+            }
+        };
+        Self {
+            normal: self.normal,
+            points: self.points.iter().map(|&p| p + by).collect(),
+            rims: self.rims.iter().map(rim).collect(),
+        }
+    }
+
+    #[total]
+    pub fn flush_target(&self) -> Option<FlushTarget>
+        ensures { result ≡ specs.flush_target self.now }
+        ensures valid { specs.IfSome specs.ValidTarget result }
+        ensures cause { specs.TargetOf self.now result }
+    {
+        let plane = self.plane()?;
+        let shadow = self.shadow(&plane)?;
+        Some(FlushTarget { plane, shadow })
+    }
+
+    #[total]
+    pub fn centre(&self) -> Option<Point3>
+        ensures { result ≡ specs.centre self.now }
+        ensures cause { specs.CentreOf self.now result }
+    {
+        let FlushTarget { plane, shadow } = self.flush_target()?;
+        let mid = shadow.mid();
+        let centre = plane.to_world(Point3::new(mid.x, mid.y, 0.0));
+        centre.is_finite().then_some(centre)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FlushTarget {
+    pub plane: Frame,
+    pub shadow: Extent2d,
+}
+
+#[total]
+pub fn flush_gap(moving: &FlatOutline, by: Vec3, target: &FlushTarget, facing: Real) -> Option<Real>
+    ensures { result ≡ specs.flush_gap moving.now by target.now facing }
+    // For a valid shadow of the target: the two shadows share a point, or the result is `None` for one of four reasons.
+    ensures flush { specs.Flush moving.now by target.now facing result }
+{
+    if moving.normal.dot(*target.plane.z()) > facing - 1.0 {
+        return None;
+    }
+    let moved = moving.moved(by);
+    if moved
+        .shadow(&target.plane)?
+        .are_disjoint(&target.shadow, 0.0)
+    {
+        return None;
+    }
+    let gap = target.plane.to_local(moved.anchor()?).z;
+    gap.is_finite().then_some(gap)
+}
+
+#[total]
+pub fn looks_the_same_way(
+    plane: &Frame,
+    point: Point3,
+    normal: UnitVec3,
+    min_alignment: Real,
+    max_height: Real,
+) -> bool
+    ensures { result ≡ specs.looks_the_same_way plane.now point normal min_alignment max_height }
+{
+    normal.dot(*plane.z()) > min_alignment && plane.to_local(point).z.abs() <= max_height
+}
+
+#[derive(Clone, Copy)]
+pub enum FaceOntoPlane {
+    Offset(Real),
+    Turn {
+        origin: Point3,
+        axis: UnitVec3,
+        angle: Real,
+        translate: Vec3,
+    },
+}
+
+#[total]
+pub fn face_onto_plane(at: Point3, normal: UnitVec3, target: &Frame) -> Option<FaceOntoPlane>
+    ensures { specs.Onto at normal target.now result }
+    // For unit normals: `None` exactly for a point that is not finite. A turn is from 0 to a quarter turn.
+    ensures moves { specs.Moves at normal target.now result }
+{
+    if !at.is_finite() {
+        return None;
+    }
+    let to_target = target.origin() - at;
+    let along = normal.dot(*target.z());
+    if along.abs() >= ONE - PARALLEL {
+        return Some(FaceOntoPlane::Offset(to_target.dot(*normal)));
+    }
+    let to = if along < 0.0 { -target.z() } else { target.z() };
+    let (sine, axis) = normal.cross(*to).length_and_unit()?;
+    Some(FaceOntoPlane::Turn {
+        origin: at,
+        axis,
+        angle: MaybeNan::new(f64::from_bits(
+            fmath_angle::atan2(f64::from_bits(sine.to_bits()), f64::from_bits(normal.dot(*to).to_bits())).to_bits(),
+        )),
+        translate: to * to_target.dot(*to),
+    })
+}

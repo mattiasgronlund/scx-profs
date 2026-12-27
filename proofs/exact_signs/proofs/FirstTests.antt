@@ -1,0 +1,140 @@
+-- The tests of the first stages, from floats to rational numbers.
+from Prim.Native.Nat use ℕ
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Traits.Cmp use Greater, Less
+from Rattle.predicates.specs.Contracts use IsSign
+from Rattle.predicates.specs.Filters use Clears
+from Rattle.predicates.specs.Floats use floor, floor_of, lift
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, inf, is_sign_negative, nan, round, with_sign
+from RattleFloats.Proofs.Compare use eq_iff, le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite
+from RattleFloats.Proofs.FloatOps use Made, add_made, mul_made, neg_val, round_gives
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, signed, val
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from reals.Rational.Rat use neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg
+from RattleIntegers.Integer use pos, ℤ
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Comparisons of finite floats
+
+pub passes : (b : Bool) → b ≡ true → T b
+passes _ is = subst T (sym is) tt
+
+pub same_value : (x y : Float) → IsFinite x → IsFinite y → F.eq x y ≡ true → val x ≡ val y
+same_value x y X Y is = (eq_iff x y X Y).0 (passes _ is)
+
+pub under_value : (x y : Float) → IsFinite x → IsFinite y → F.lt x y ≡ true → val x < val y
+under_value x y X Y is = (lt_iff x y X Y).0 (passes _ is)
+
+pub at_most_value : (x y : Float) → IsFinite x → IsFinite y → F.le x y ≡ true → val x ≤ val y
+at_most_value x y X Y is = (le_iff x y X Y).0 (passes _ is)
+
+pub turned_value : (x : Float) → IsFinite x → IsFinite (Ops.neg x) × (val (Ops.neg x) ≡ neg (val x))
+turned_value x X =
+    let it = neg_val x X in
+    subst (λ y. IsFinite y × (val y ≡ neg (val x))) (sym (canonicalize_finite _ it.0)) it
+
+-- ---- From a filter to the answer
+
+pub clears_above : (det bound : Float) (q : ℚ) → Clears det bound q → F.lt bound det ≡ true → IsSign q Greater
+clears_above det bound q it is = it.above (under_value bound det it.finite.1 it.finite.0 is)
+
+pub clears_below : (det bound : Float) (q : ℚ) → Clears det bound q → F.lt bound (Ops.neg det) ≡ true
+    → IsSign q Less
+clears_below det bound q it is =
+    let (N, n) = turned_value det it.finite.0 in
+    it.below (subst (λ z. val bound < z) n (under_value bound _ it.finite.1 N is))
+
+-- The size of the code is the size of the filter theorems: they are different for a NaN only.
+pub stored_abs : (x r : Float) → r ≡ with_sign false x → canonicalize r ≡ r → r ≡ Ops.abs x
+stored_abs x r is stored = sym stored ∙ ap canonicalize is
+
+-- ---- The floor is finite if a finite number is not below it.
+
+-- x is a NaN, the positive infinity, or a number that is not negative.
+abbrev pub Up : Float → Type 0
+Up (nan _ _ _) = Unit {0}
+Up (inf s) = s ≡ false
+Up (fin s m e) = 𝟘 ≤ val (fin s m e)
+
+plain : (m : ℕ) (e : ℤ) → 𝟘 ≤ val (fin false m e)
+unfolding val
+plain m e = //_nonneg _ _
+
+up_value : (x : Float) → IsFinite x → 𝟘 ≤ val x → Up x
+up_value (fin _ _ _) _ h = h
+up_value (inf _) never _ = absurd never
+up_value (nan _ _ _) never _ = absurd never
+
+up_round : (a c : ℕ) → Up (round binary64 false a c)
+up_round a c = go _ (with_sign-round false binary64 false a c)
+  where
+    go : (r : Float) → with_sign false r ≡ r → Up r
+    go (nan _ _ _) _ = tt
+    go (inf false) _ = refl
+    go (inf true) is = absurd (false≢true (ap is_sign_negative is))
+    go (fin s m e) is = subst Up is (plain m e)
+
+up_made : (r : Float) (q : ℚ) → Made binary64 r q → 𝟘 ≤ q → Up r
+up_made r q (false, a, c, positive, is, value) h = subst Up (sym is) (up_round a c)
+up_made r q (true, a, c, positive, is, value) h =
+    let n = //_nonneg a c in
+    let low : 𝟘 ≤ signed true (a // c) = subst (λ z. 𝟘 ≤ z) value h in
+    let it = round_gives binary64 true a c positive (inl (lin (n & low) (reify atom) unfold follows in tt)) in
+    subst Up (sym is) (up_value _ it.0 (subst (λ z. 𝟘 ≤ z) (sym it.1) (fl_nonneg binary64 _ low)))
+
+up_add : (x y : Float) → Up x → Up y → Up (Ops.◌+◌ x y)
+up_add (nan _ _ _) _ _ _ = tt
+up_add (inf _) (nan _ _ _) _ _ = tt
+up_add (inf s) (inf r) h k = rw (h, k) refl
+up_add (inf _) (fin _ _ _) h _ = h
+up_add (fin _ _ _) (nan _ _ _) _ _ = tt
+up_add (fin _ _ _) (inf _) _ k = k
+up_add (fin s m e) (fin r n d) h k =
+    up_made _ _ (add_made binary64 (fin s m e) (fin r n d) tt tt) (lin (h & k) (reify atom) unfold follows in tt)
+
+up_square : (x : Float) → Up (Ops.◌*◌ x x)
+up_square (nan _ _ _) = tt
+up_square (inf false) = refl
+up_square (inf true) = refl
+up_square (fin s m e) = up_made _ _ (mul_made binary64 (fin s m e) (fin s m e) tt tt) (square (val (fin s m e)))
+
+up_floor : (x : Float) → Up x → Up (Ops.◌*◌ floor x)
+up_floor (nan _ _ _) _ = tt
+up_floor (inf s) h = rw h refl
+up_floor (fin s m e) h =
+    let low : 𝟘 ≤ val floor = plain _ _ in
+    up_made _ _ (mul_made binary64 floor (fin s m e) tt tt) (lin (low ✕ h) (reify atom) unfold follows in tt)
+
+pub up_abs : (x : Float) → Up (Ops.abs x)
+up_abs (nan _ _ _) = tt
+up_abs (inf _) = refl
+up_abs (fin _ m e) = plain m e
+
+pub up_lift : (x y : Float) → Up (lift x y)
+up_lift x y = up_add _ _ (up_square x) (up_square y)
+
+under_finite : (x y : Float) → Up x → IsFinite y → F.le x y ≡ true → IsFinite x
+under_finite (nan _ _ _) _ _ _ is = false≢true is
+under_finite (inf s) (nan _ _ _) _ never _ = absurd never
+under_finite (inf s) (inf _) _ never _ = absurd never
+under_finite (inf s) (fin r n d) h _ is = false≢true (sym (ap (λ t. F.le (inf t) (fin r n d)) h) ∙ is)
+under_finite (fin _ _ _) _ _ _ _ = tt
+
+pub floor_finite : (a b c y : Float) → Up a → Up b → Up c → IsFinite y → F.le (floor_of a b c) y ≡ true
+    → IsFinite (floor_of a b c)
+floor_finite a b c y A B C Y is =
+    let one = Ops.lit 0x3ff0000000000000 in
+    let s₁ = Ops.◌+◌ one a in
+    let s₂ = Ops.◌+◌ s₁ b in
+    let s₃ = Ops.◌+◌ s₂ c in
+    let up₁ : Up s₁ = up_add one a (plain 1 (pos 0)) A in
+    let up₃ : Up s₃ = up_add s₂ c (up_add s₁ b up₁ B) C in
+    under_finite (Ops.◌*◌ floor s₃) y (up_floor s₃ up₃) Y is

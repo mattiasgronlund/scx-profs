@@ -1,0 +1,1190 @@
+//! Vectors, points and directions: the parts of `crates/scx-num/src/vector3d.rs`,
+//! `crates/scx-num/src/vector2d.rs` and `crates/scx-num/src/math.rs` that `crates/scx-algo` uses.
+//!
+//! The types stay generic as in Rust: the operators of `T` give the contracts of the operators of a vector, also for
+//! the total mark, and one text serves `Real`, `Ivl` and `TmN`.
+//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the formulas of float operations.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};
+
+use errors::{Invalid, NumError, Result};
+use interval::Ivl;
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+pub const PI: Real = 3.141592653589793;
+pub const EFF_ZERO: Real = 1.0e-12;
+pub const EFF_ZERO_SQ: Real = 1.0e-24;
+pub const EFF_ZERO_SQRT: Real = 1.0e-6;
+pub const BIG_DOUBLE: Real = 1.0e20;
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+pub trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+    ghost finite_bits: { Self → Bool };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self }
+        ensures bits { result ≡ finite_bits self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+    ghost finite_bits = { specs.finite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+#[total]
+#[inline]
+pub fn sqrt(x: Real) -> Real
+    ensures { result ≡ specs.root x }
+{
+    if x <= 0.0 { 0.0 } else { x.sqrt() }
+}
+
+#[total]
+pub fn cbrt(x: Real) -> Real
+    ensures { specs.IsCubeRoot x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_root::cbrt(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Vec3<T = Real> {
+    pub x: T,
+    pub y: T,
+    pub z: T,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Point3<T = Real> {
+    pub x: T,
+    pub y: T,
+    pub z: T,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Vec2<T = Real> {
+    pub x: T,
+    pub y: T,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Point2<T = Real> {
+    pub x: T,
+    pub y: T,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+impl Axis {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Axis2 {
+    X,
+    Y,
+}
+
+impl Axis2 {
+    pub const ALL: [Self; 2] = [Self::X, Self::Y];
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct UnitVec3(Vec3);
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct UnitVec2(Vec2);
+
+impl<T> Vec3<T> {
+    #[total]
+    pub const fn new(x: T, y: T, z: T) -> Self
+        ensures { result.x ≡ x × result.y ≡ y × result.z ≡ z }
+    {
+        Self { x, y, z }
+    }
+
+    #[total]
+    pub fn map<U, F: FnMut(T) -> U + Drop>(self, mut f: F) -> Vec3<U>
+        // The closure accepts the three fields one after the other.
+        requires {
+            F-FnMut.pre f self.x
+            × ((a : U) (g : F) → F-FnMut.post f self.x a g
+                → F-FnMut.pre g self.y × ((b : U) (h : F) → F-FnMut.post g self.y b h → F-FnMut.pre h self.z))
+        }
+        // The fields are the results of the closure, called in the order x, y, z.
+        ensures {
+            (g : F) × (h : F) × (k : F)
+            × F-FnMut.post f self.x result.x g × F-FnMut.post g self.y result.y h × F-FnMut.post h self.z result.z k
+        }
+    {
+        Vec3::new(f(self.x), f(self.y), f(self.z))
+    }
+
+    #[total]
+    pub fn to_point(self) -> Point3<T>
+        ensures { result.x ≡ self.x × result.y ≡ self.y × result.z ≡ self.z }
+    {
+        Point3::new(self.x, self.y, self.z)
+    }
+}
+
+impl<T: Copy> Vec3<T> {
+    #[total]
+    pub const fn from_array(a: [T; 3]) -> Self
+        ensures { a ≡ [ result.x, result.y, result.z ] }
+    {
+        Self::new(a[0], a[1], a[2])
+    }
+
+    #[total]
+    pub const fn to_array(self) -> [T; 3]
+        ensures { result ≡ [ self.x, self.y, self.z ] }
+    {
+        [self.x, self.y, self.z]
+    }
+}
+
+impl<T: Copy + Add<Output = T> + Mul<Output = T>> Vec3<T> {
+    #[total]
+    pub fn dot(self, o: Self) -> T
+        ensures { specs.Dots T-Add.gives T-Mul.gives self o result }
+    {
+        (self.x * o.x) + (self.y * o.y) + (self.z * o.z)
+    }
+}
+
+impl<T: Copy + Sub<Output = T> + Mul<Output = T>> Vec3<T> {
+    #[total]
+    pub fn cross(self, o: Self) -> Self
+        ensures { specs.Crosses T-Sub.gives T-Mul.gives self o result }
+    {
+        Self::new(
+            (self.y * o.z) - (self.z * o.y),
+            (self.z * o.x) - (self.x * o.z),
+            (self.x * o.y) - (self.y * o.x),
+        )
+    }
+}
+
+impl<T> Point3<T> {
+    #[total]
+    pub const fn new(x: T, y: T, z: T) -> Self
+        ensures { result.x ≡ x × result.y ≡ y × result.z ≡ z }
+    {
+        Self { x, y, z }
+    }
+
+    #[total]
+    pub fn map<U, F: FnMut(T) -> U + Drop>(self, mut f: F) -> Point3<U>
+        // The closure accepts the three fields one after the other.
+        requires {
+            F-FnMut.pre f self.x
+            × ((a : U) (g : F) → F-FnMut.post f self.x a g
+                → F-FnMut.pre g self.y × ((b : U) (h : F) → F-FnMut.post g self.y b h → F-FnMut.pre h self.z))
+        }
+        // The fields are the results of the closure, called in the order x, y, z.
+        ensures {
+            (g : F) × (h : F) × (k : F)
+            × F-FnMut.post f self.x result.x g × F-FnMut.post g self.y result.y h × F-FnMut.post h self.z result.z k
+        }
+    {
+        Point3::new(f(self.x), f(self.y), f(self.z))
+    }
+
+    #[total]
+    pub fn to_vec(self) -> Vec3<T>
+        ensures { result.x ≡ self.x × result.y ≡ self.y × result.z ≡ self.z }
+    {
+        Vec3::new(self.x, self.y, self.z)
+    }
+}
+
+#[total]
+fn finite(x: Real, y: Real, z: Real) -> bool
+    ensures { result ≡ true ↔ specs.IsFinite x × specs.IsFinite y × specs.IsFinite z }
+    ensures bits { result ≡ (specs.finite x && specs.finite y && specs.finite z) }
+{
+    x.is_finite() && y.is_finite() && z.is_finite()
+}
+
+impl Point3 {
+    pub const ORIGIN: Self = Self::new(0.0, 0.0, 0.0);
+
+    #[total]
+    pub fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ specs.FiniteP self }
+    {
+        finite(self.x, self.y, self.z)
+    }
+
+    #[total]
+    pub fn max_dimension(self) -> Real
+        ensures { result ≡ specs.largest self.x self.y self.z }
+    {
+        self.to_vec().max_dimension()
+    }
+
+    #[total]
+    pub fn distance_along(self, origin: Self, direction: Vec3) -> Real
+        ensures { result ≡ specs.dot (specs.gap self origin) direction }
+    {
+        (self - origin).dot(direction)
+    }
+
+    #[total]
+    pub fn distance(self, o: Self) -> Real
+        ensures { result ≡ specs.root (specs.length_squared (specs.gap self o)) }
+    {
+        sqrt(self.distance_squared(o))
+    }
+
+    #[total]
+    pub fn distance_squared(self, o: Self) -> Real
+        ensures { result ≡ specs.length_squared (specs.gap self o) }
+    {
+        (self.x - o.x) * (self.x - o.x)
+            + (self.y - o.y) * (self.y - o.y)
+            + (self.z - o.z) * (self.z - o.z)
+    }
+
+    #[total]
+    pub fn closer_than(self, max: Real, o: Self) -> bool
+        ensures { result ≡ specs.closer_than self max o }
+    {
+        !((self.x - o.x).abs() > max
+            || (self.y - o.y).abs() > max
+            || (self.z - o.z).abs() > max
+            || self.distance_squared(o) > max * max)
+    }
+
+    #[total]
+    pub fn lerp(self, q: Self, t: Real) -> Self
+        ensures { result ≡ specs.moved self (specs.scaled (specs.gap q self) t) }
+    {
+        self + (q - self) * t
+    }
+
+    #[total]
+    pub fn midpoint(self, q: Self) -> Self
+        ensures { result ≡ specs.midpoint self q }
+    {
+        Self::new(
+            (self.x + q.x) * 0.5,
+            (self.y + q.y) * 0.5,
+            (self.z + q.z) * 0.5,
+        )
+    }
+
+    #[total]
+    pub fn project_point_to_plane(self, plane_point: Self, plane_normal: Vec3) -> Self
+        ensures { result ≡ specs.project_point self plane_point plane_normal }
+    {
+        let diff = self - plane_point;
+        self - plane_normal * diff.dot(plane_normal)
+    }
+
+    #[total]
+    pub fn rotate_project_point_to_plane(
+        self,
+        rotate_point: Self,
+        rotate_axis: Vec3,
+        x_axis: Vec3,
+    ) -> Self
+        ensures { result ≡ specs.rotate_project_point self rotate_point rotate_axis x_axis }
+    {
+        let diff = self - rotate_point;
+        rotate_point + rotate_axis * diff.dot(rotate_axis) + x_axis * diff.dot(x_axis)
+    }
+
+    #[total]
+    pub fn perspective_project_point_to_plane(
+        self,
+        plane_point: Self,
+        plane_normal: Vec3,
+        eye_point: Self,
+    ) -> Self
+        ensures { result ≡ specs.perspective_point self plane_point plane_normal eye_point }
+    {
+        let eye_plane_diff = plane_point - eye_point;
+        let eye_point_diff = self - eye_point;
+        eye_point
+            + eye_point_diff * (eye_plane_diff.dot(plane_normal) / eye_point_diff.dot(plane_normal))
+    }
+}
+
+impl UnitVec3 {
+    #[total]
+    pub const fn kept(v: Vec3) -> Self
+        ensures { result.field-0 ≡ v }
+    {
+        Self(v)
+    }
+
+    #[total]
+    pub fn cross_square(self, other: Self) -> Self
+        ensures { result.field-0 ≡ specs.cross self.field-0 other.field-0 }
+    {
+        Self(self.0.cross(other.0))
+    }
+
+    pub const X: Self = Self(Vec3::X);
+    pub const Y: Self = Self(Vec3::Y);
+    pub const Z: Self = Self(Vec3::Z);
+
+    #[total]
+    #[inline]
+    pub const fn as_vec(self) -> Vec3
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+}
+
+impl core::ops::Deref for UnitVec3 {
+    type Target = Vec3;
+
+    ghost deref_gives = { λ u v. v ≡ u.field-0 };
+
+    #[total]
+    #[inline]
+    fn deref(&self) -> &Vec3 {
+        &self.0
+    }
+}
+
+impl Neg for UnitVec3 {
+    type Output = Self;
+
+    ghost gives = { λ u r. r.field-0 ≡ specs.reversed u.field-0 };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
+
+impl Mul<Real> for UnitVec3 {
+    type Output = Vec3;
+
+    ghost gives = { λ u d r. r ≡ specs.scaled u.field-0 d };
+
+    #[total]
+    fn mul(self, d: Real) -> Vec3 {
+        self.0 * d
+    }
+}
+
+impl Vec3 {
+    pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
+    pub const X: Self = Self::new(1.0, 0.0, 0.0);
+    pub const Y: Self = Self::new(0.0, 1.0, 0.0);
+    pub const Z: Self = Self::new(0.0, 0.0, 1.0);
+
+    #[total]
+    pub fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ specs.FiniteV self }
+        ensures bits { result ≡ specs.is_finite self }
+    {
+        finite(self.x, self.y, self.z)
+    }
+
+    #[total]
+    #[inline]
+    pub fn length_squared(self) -> Real
+        ensures { result ≡ specs.length_squared self }
+    {
+        (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
+    }
+
+    #[total]
+    #[inline]
+    pub fn length(self) -> Real
+        ensures formula { result ≡ specs.length self }
+        // With a finite square of at least 1e-24, the square of the result is within 2^-50 of the exact one.
+        ensures near {
+            specs.IsFinite (specs.length_squared self) → specs.IsLong self → specs.IsLength self result
+        }
+    {
+        sqrt(self.length_squared())
+    }
+
+    #[total]
+    #[inline]
+    pub fn normalized(self) -> Option<UnitVec3>
+        // `None` exactly for a vector that is too short or has no direction, else its unit vector.
+        ensures formula {
+            elim result [
+                | Some r ↦ (specs.has_unit self ≡ true) × (r.field-0 ≡ specs.unit self)
+                | None ↦ specs.has_unit self ≡ false
+            ]
+        }
+        // With a finite square: `None` exactly when the square is below 1e-24.
+        ensures usual {
+            specs.IsFinite (specs.length_squared self) → elim result [
+                | Some r ↦ specs.IsLong self × (r.field-0 ≡ specs.unitized self (specs.length_squared self))
+                | None ↦ ¬ specs.IsLong self
+            ]
+        }
+        // Else: `None` exactly for a vector without a direction.
+        ensures over {
+            ¬ specs.IsFinite (specs.length_squared self) → elim result [
+                | Some r ↦ specs.HasDirection self × (r.field-0 ≡ specs.direction self)
+                | None ↦ ¬ specs.HasDirection self
+            ]
+        }
+        // All fields of the unit vector are finite.
+        ensures finite_fields { elim result [ | Some r ↦ specs.FiniteV r.field-0 | None ↦ Unit ] }
+        // The exact square of its length is within 2^-49 of 1.
+        ensures near_unit { elim result [ | Some r ↦ specs.IsNearUnit r.field-0 | None ↦ Unit ] }
+    {
+        let len_sq = self.length_squared();
+        if len_sq.is_finite() {
+            // A finite square means finite components.
+            (len_sq >= EFF_ZERO_SQ).then(|| UnitVec3(self.unitize_nonzero(len_sq)))
+        } else {
+            self.normalized_overflowing()
+        }
+    }
+
+    #[total]
+    #[cold]
+    #[inline(never)]
+    fn normalized_overflowing(self) -> Option<UnitVec3>
+        // `None` exactly for a vector without a direction (a field that is not finite, or all fields 0).
+        ensures {
+            elim result [
+                | Some r ↦ specs.HasDirection self × (r.field-0 ≡ specs.direction self)
+                | None ↦ ¬ specs.HasDirection self
+            ]
+        }
+        ensures bits { elim result [ | Some r ↦ specs.has_direction self ≡ true | None ↦ specs.has_direction self ≡ false ] }
+        // All fields of the unit vector are finite.
+        ensures finite_fields { elim result [ | Some r ↦ specs.FiniteV r.field-0 | None ↦ Unit ] }
+        // The exact square of its length is within 2^-49 of 1.
+        ensures near_unit { elim result [ | Some r ↦ specs.IsNearUnit r.field-0 | None ↦ Unit ] }
+    {
+        self.length_and_unit().map(|(_, unit)| unit)
+    }
+
+    #[total]
+    fn unit_or_z(self) -> Self
+        ensures { result ≡ specs.unit_or_z self }
+    {
+        let len_sq = self.length_squared();
+        if len_sq < EFF_ZERO_SQ {
+            Self::Z
+        } else {
+            self.unitize_nonzero(len_sq)
+        }
+    }
+
+    #[total]
+    pub fn length_and_unit(self) -> Option<(Real, UnitVec3)>
+        // `None` exactly for a vector without a direction (a field that is not finite, or all fields 0).
+        ensures {
+            elim result [
+                | Some r ↦ specs.HasDirection self × (r.0 ≡ specs.scaled_length self) × (r.1.field-0 ≡ specs.direction self)
+                | None ↦ ¬ specs.HasDirection self
+            ]
+        }
+        ensures bits { elim result [ | Some r ↦ specs.has_direction self ≡ true | None ↦ specs.has_direction self ≡ false ] }
+        // All fields of the unit vector are finite.
+        ensures finite_fields { elim result [ | Some r ↦ specs.FiniteV r.1.field-0 | None ↦ Unit ] }
+        // The exact square of its length is within 2^-49 of 1.
+        ensures near_unit { elim result [ | Some r ↦ specs.IsNearUnit r.1.field-0 | None ↦ Unit ] }
+    {
+        let scale = self.max_dimension();
+        if !(self.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let scaled = self / scale;
+        let len_sq = scaled.length_squared();
+        Some((
+            scale * sqrt(len_sq),
+            UnitVec3(scaled.unitize_nonzero(len_sq)),
+        ))
+    }
+
+    #[total]
+    fn unitize_nonzero(self, len_sq: Real) -> Self
+        ensures { result ≡ specs.unitized self len_sq }
+    {
+        if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
+            let len = sqrt(len_sq);
+            Self::new(self.x / len, self.y / len, self.z / len)
+        } else {
+            self
+        }
+    }
+
+    #[total]
+    pub fn triple_product(self, b: Self, c: Self) -> Real
+        ensures { result ≡ specs.triple_product self b c }
+    {
+        self.x * ((b.y * c.z) - (b.z * c.y))
+            + self.y * ((b.z * c.x) - (b.x * c.z))
+            + self.z * ((b.x * c.y) - (b.y * c.x))
+    }
+
+    #[total]
+    pub fn max_dimension(self) -> Real
+        ensures { result ≡ specs.largest self.x self.y self.z }
+    {
+        let mut d = if self.x.abs() > self.y.abs() {
+            self.x.abs()
+        } else {
+            self.y.abs()
+        };
+        if self.z.abs() > d {
+            d = self.z.abs();
+        }
+        d
+    }
+
+    #[total]
+    pub fn project_to_plane(self, plane_normal: Self) -> Self
+        ensures { result ≡ specs.project self plane_normal }
+    {
+        self - plane_normal * self.dot(plane_normal)
+    }
+
+    #[total]
+    pub fn rotate_project_to_plane(self, rotate_axis: Self, x_axis: Self) -> Self
+        ensures { result ≡ specs.rotate_project self rotate_axis x_axis }
+    {
+        rotate_axis * self.dot(rotate_axis) + x_axis * self.dot(x_axis)
+    }
+
+    #[total]
+    pub fn perspective_project_to_plane(
+        self,
+        base_point: Point3,
+        plane_point: Point3,
+        plane_normal: Self,
+        eye_point: Point3,
+    ) -> Self
+        ensures { result ≡ specs.perspective self base_point plane_point plane_normal eye_point }
+    {
+        let eye_plane_diff = plane_point - eye_point;
+        let eye_point_diff = base_point - eye_point;
+        let eye_vec_diff = base_point + self - eye_point;
+        eye_vec_diff * (eye_plane_diff.dot(plane_normal) / eye_vec_diff.dot(plane_normal))
+            - eye_point_diff * (eye_plane_diff.dot(plane_normal) / eye_point_diff.dot(plane_normal))
+    }
+
+    // The error exactly when `normalized` gives `None`, else the frame.
+    #[total]
+    pub fn make_unit_ortho_vectors(self, y_reference: Option<Self>) -> Result<[UnitVec3; 3]>
+        ensures {
+            elim result [
+                | Ok frame ↦ (specs.has_unit self ≡ true)
+                    × elim y_reference [
+                        | Some y ↦ specs.IsFrame frame (specs.unit self) (specs.third_toward (specs.unit self) y)
+                        | None ↦ specs.IsFrame frame (specs.unit self) (specs.third (specs.unit self))
+                    ]
+                | Err _ ↦ specs.has_unit self ≡ false
+            ]
+        }
+    {
+        let x_axis = self.normalized().ok_or(NumError::InvalidInput {
+            operation: "geom::vector3d::Vec3::make_unit_ortho_vectors",
+            reason: Invalid::NoDirection,
+        })?;
+        let frame = |z_axis: UnitVec3| -> [UnitVec3; 3]
+            ensures { specs.IsFrame result x_axis.now.field-0 z_axis.field-0 }
+        {
+            let y_axis = UnitVec3(z_axis.cross(*x_axis).unit_or_z());
+            [x_axis, y_axis, z_axis]
+        };
+        if let Some(z_axis) = y_reference
+            .and_then(Self::normalized)
+            .map(|y_ref| x_axis.cross(*y_ref))
+            .filter(|z_axis| z_axis.length_squared() > EFF_ZERO_SQ)
+            .and_then(Self::normalized)
+        {
+            return Ok(frame(z_axis));
+        }
+        // If made it to here choose arbitrary axis. A unit `x` is square to `(0,1,0)` or
+        // `(0,0,1)` within rounding, so one of the two crosses has length.
+        let mut z_axis = x_axis.cross(Self::Y);
+        if z_axis.length_squared() < EFF_ZERO_SQ {
+            z_axis = x_axis.cross(Self::Z);
+        }
+        Ok(frame(UnitVec3(z_axis.unit_or_z())))
+    }
+
+    #[total]
+    pub fn unit_ortho_toward(self, y_reference: Self) -> Option<[UnitVec3; 3]>
+        // `None` exactly when one of the two has no direction or they are parallel within rounding, else the frame.
+        ensures formula {
+            elim result [
+                | Some frame ↦ (specs.has_toward self y_reference ≡ true)
+                    × specs.IsFrame frame (specs.unit self) (specs.toward self y_reference)
+                | None ↦ specs.has_toward self y_reference ≡ false
+            ]
+        }
+        // The first and the third axis are finite, and the squares of their lengths are within 2^-49 of 1.
+        ensures sizes {
+            elim result [
+                | Some _ ↦ specs.FiniteV (specs.unit self) × specs.IsNearUnit (specs.unit self)
+                    × specs.FiniteV (specs.toward self y_reference) × specs.IsNearUnit (specs.toward self y_reference)
+                | None ↦ Unit
+            ]
+        }
+        // The second axis also, and its exact dot product with the first one is within 5 / 2^52 of 0.
+        ensures second {
+            elim result [
+                | Some _ ↦ specs.SecondFine (specs.second_toward self y_reference) (specs.unit self)
+                | None ↦ Unit
+            ]
+        }
+    {
+        let x_axis = self.normalized()?;
+        let z_axis = Some(x_axis.cross(*y_reference.normalized()?))
+            .filter(|z_axis| z_axis.length_squared() > EFF_ZERO_SQ)
+            .and_then(Self::normalized)?;
+        let y_axis = UnitVec3(z_axis.cross(*x_axis).unit_or_z());
+        Some([x_axis, y_axis, z_axis])
+    }
+
+    #[total]
+    pub fn rotate_vec_about_axis(self, axis: Self, ang_rad: Real) -> Self
+        ensures {
+            (c : Float) × (s : Float) × specs.IsCos ang_rad c × specs.IsSin ang_rad s
+            × (result ≡ specs.rotated self (specs.unit_or_z axis) c s)
+        }
+    {
+        let cos = MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(ang_rad.to_bits())).to_bits()));
+        let sin = MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(ang_rad.to_bits())).to_bits()));
+
+        // avoid errors - unitize the input (status ignored)
+        let z = axis.unit_or_z();
+
+        // Get the component perp to the rotation axis
+        let dot = self.dot(z);
+        let mut x = self - dot * z;
+        let x_len = x.length();
+        if x_len < EFF_ZERO {
+            return self;
+        }
+        x /= x_len;
+
+        // get component perp to rotate and x axes
+        let y = z.cross(x);
+
+        x_len * cos * x + x_len * sin * y + dot * z
+    }
+}
+
+impl<T: Neg<Output = T>> Neg for Vec3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a r. T-Neg.gives a.x r.x × T-Neg.gives a.y r.y × T-Neg.gives a.z r.z };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y, -self.z)
+    }
+}
+
+impl<T: Add<Output = T>> Add for Vec3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Add.gives a.x b.x r.x × T-Add.gives a.y b.y r.y × T-Add.gives a.z b.z r.z };
+
+    #[total]
+    fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub for Vec3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y × T-Sub.gives a.z b.z r.z };
+
+    #[total]
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl<T: Copy + Mul<Output = T>> Mul<T> for Vec3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a d r. T-Mul.gives a.x d r.x × T-Mul.gives a.y d r.y × T-Mul.gives a.z d r.z };
+
+    #[total]
+    fn mul(self, d: T) -> Self {
+        Self::new(self.x * d, self.y * d, self.z * d)
+    }
+}
+
+impl Mul<Vec3> for Real {
+    type Output = Vec3;
+
+    ghost gives = { λ d v r. r ≡ specs.scaled v d };
+
+    #[total]
+    fn mul(self, v: Vec3) -> Vec3 {
+        Vec3::new(v.x * self, v.y * self, v.z * self)
+    }
+}
+
+impl<T: Copy + Div<Output = T>> Div<T> for Vec3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a d r. T-Div.gives a.x d r.x × T-Div.gives a.y d r.y × T-Div.gives a.z d r.z };
+
+    #[total]
+    fn div(self, d: T) -> Self {
+        Self::new(self.x / d, self.y / d, self.z / d)
+    }
+}
+
+impl<T: AddAssign> AddAssign for Vec3<T> {
+    ghost gives = { λ a b r. T-AddAssign.gives a.x b.x r.x × T-AddAssign.gives a.y b.y r.y × T-AddAssign.gives a.z b.z r.z };
+
+    #[total]
+    fn add_assign(&mut self, o: Self) {
+        self.x += o.x;
+        self.y += o.y;
+        self.z += o.z;
+    }
+}
+
+impl<T: SubAssign> SubAssign for Vec3<T> {
+    ghost gives = { λ a b r. T-SubAssign.gives a.x b.x r.x × T-SubAssign.gives a.y b.y r.y × T-SubAssign.gives a.z b.z r.z };
+
+    #[total]
+    fn sub_assign(&mut self, o: Self) {
+        self.x -= o.x;
+        self.y -= o.y;
+        self.z -= o.z;
+    }
+}
+
+impl DivAssign<Real> for Vec3 {
+    ghost gives = { λ a d r. r ≡ specs.divided_unless_small a d };
+
+    #[total]
+    fn div_assign(&mut self, d: Real) {
+        let denom_chk = d.abs();
+        if denom_chk <= EFF_ZERO * self.x.abs()
+            && denom_chk <= EFF_ZERO * self.y.abs()
+            && denom_chk <= EFF_ZERO * self.z.abs()
+        {
+            return;
+        }
+        self.x /= d;
+        self.y /= d;
+        self.z /= d;
+    }
+}
+
+impl<T: Add<Output = T>> Add<Vec3<T>> for Point3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Add.gives a.x b.x r.x × T-Add.gives a.y b.y r.y × T-Add.gives a.z b.z r.z };
+
+    #[total]
+    fn add(self, v: Vec3<T>) -> Self {
+        Self::new(self.x + v.x, self.y + v.y, self.z + v.z)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub<Vec3<T>> for Point3<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y × T-Sub.gives a.z b.z r.z };
+
+    #[total]
+    fn sub(self, v: Vec3<T>) -> Self {
+        Self::new(self.x - v.x, self.y - v.y, self.z - v.z)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub for Point3<T> {
+    type Output = Vec3<T>;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y × T-Sub.gives a.z b.z r.z };
+
+    #[total]
+    fn sub(self, o: Self) -> Vec3<T> {
+        Vec3::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl core::ops::Deref for UnitVec2 {
+    type Target = Vec2;
+
+    ghost deref_gives = { λ u v. v ≡ u.field-0 };
+
+    #[total]
+    fn deref(&self) -> &Vec2 {
+        &self.0
+    }
+}
+
+impl Neg for UnitVec2 {
+    type Output = Self;
+
+    ghost gives = { λ u r. r.field-0 ≡ specs.reversed2 u.field-0 };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
+
+impl<T> Vec2<T> {
+    #[total]
+    pub const fn new(x: T, y: T) -> Self
+        ensures { result.x ≡ x × result.y ≡ y }
+    {
+        Self { x, y }
+    }
+}
+
+impl<T> Point2<T> {
+    #[total]
+    pub const fn new(x: T, y: T) -> Self
+        ensures { result.x ≡ x × result.y ≡ y }
+    {
+        Self { x, y }
+    }
+}
+
+impl Vec2 {
+    pub const ZERO: Self = Self::new(0.0, 0.0);
+
+    #[total]
+    pub fn length_squared(self) -> Real
+        ensures { result ≡ specs.length_squared2 self }
+    {
+        (self.x * self.x) + (self.y * self.y)
+    }
+
+    #[total]
+    pub fn length(self) -> Real
+        ensures { specs.IsHypot self result }
+    {
+        MaybeNan::new(f64::from_bits(
+            fmath_root::hypot(f64::from_bits(self.x.to_bits()), f64::from_bits(self.y.to_bits())).to_bits(),
+        ))
+    }
+
+    #[total]
+    pub fn dot(self, o: Self) -> Real
+        ensures { result ≡ specs.dot2 self o }
+    {
+        (self.x * o.x) + (self.y * o.y)
+    }
+
+    #[total]
+    pub fn cross(self, o: Self) -> Real
+        ensures { result ≡ specs.cross2 self o }
+    {
+        (self.x * o.y) - (self.y * o.x)
+    }
+
+    #[total]
+    pub fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ specs.FiniteV2 self }
+    {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    #[total]
+    pub fn length_and_unit(self) -> Option<(Real, UnitVec2)>
+        // `None` exactly for a vector without a direction (a field that is not finite, or both fields 0).
+        ensures {
+            elim result [
+                | Some r ↦ specs.HasDirection2 self × specs.IsHypot self r.0 × specs.IsUnit2 self r.1.field-0
+                | None ↦ ¬ specs.HasDirection2 self
+            ]
+        }
+    {
+        if !self.is_finite() || self == Self::ZERO {
+            return None;
+        }
+        let (x, y) = fmath_unit::unit2(self.x, self.y);
+        Some((self.length(), UnitVec2(Self::new(x, y))))
+    }
+}
+
+impl Point2 {
+    #[total]
+    pub const fn to_array(self) -> [Real; 2]
+        ensures { result ≡ [ self.x, self.y ] }
+    {
+        [self.x, self.y]
+    }
+
+    #[total]
+    pub fn distance(self, o: Self) -> Real
+        ensures { specs.IsHypot (specs.gap2 self o) result }
+    {
+        (self - o).length()
+    }
+
+    #[total]
+    pub fn lerp(self, q: Self, t: Real) -> Self
+        ensures { result ≡ specs.moved2 self (specs.scaled2 (specs.gap2 q self) t) }
+    {
+        self + (q - self) * t
+    }
+
+    #[total]
+    pub fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ specs.FiniteP2 self }
+    {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+impl<T: Neg<Output = T>> Neg for Vec2<T> {
+    type Output = Self;
+
+    ghost gives = { λ a r. T-Neg.gives a.x r.x × T-Neg.gives a.y r.y };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub for Vec2<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y };
+
+    #[total]
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl<T: Copy + Mul<Output = T>> Mul<T> for Vec2<T> {
+    type Output = Self;
+
+    ghost gives = { λ a d r. T-Mul.gives a.x d r.x × T-Mul.gives a.y d r.y };
+
+    #[total]
+    fn mul(self, d: T) -> Self {
+        Self::new(self.x * d, self.y * d)
+    }
+}
+
+impl<T: Add<Output = T>> Add<Vec2<T>> for Point2<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Add.gives a.x b.x r.x × T-Add.gives a.y b.y r.y };
+
+    #[total]
+    fn add(self, v: Vec2<T>) -> Self {
+        Self::new(self.x + v.x, self.y + v.y)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub<Vec2<T>> for Point2<T> {
+    type Output = Self;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y };
+
+    #[total]
+    fn sub(self, v: Vec2<T>) -> Self {
+        Self::new(self.x - v.x, self.y - v.y)
+    }
+}
+
+impl<T: Sub<Output = T>> Sub for Point2<T> {
+    type Output = Vec2<T>;
+
+    ghost gives = { λ a b r. T-Sub.gives a.x b.x r.x × T-Sub.gives a.y b.y r.y };
+
+    #[total]
+    fn sub(self, o: Self) -> Vec2<T> {
+        Vec2::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl<T> core::ops::Index<Axis> for Vec3<T> {
+    type Output = T;
+
+    ghost index_gives = { λ v axis r. r ≡ specs.part axis v };
+
+    #[total]
+    fn index(&self, axis: Axis) -> &T {
+        match axis {
+            Axis::X => &self.x,
+            Axis::Y => &self.y,
+            Axis::Z => &self.z,
+        }
+    }
+}
+
+impl<T> core::ops::IndexMut<Axis> for Vec3<T> {
+    ghost index_mut_gives = { λ v axis r s w. (r ≡ specs.part axis v) × (w ≡ specs.part_set axis v s) };
+
+    #[total]
+    fn index_mut(&mut self, axis: Axis) -> &mut T {
+        match axis {
+            Axis::X => &mut self.x,
+            Axis::Y => &mut self.y,
+            Axis::Z => &mut self.z,
+        }
+    }
+}
+
+impl<T> core::ops::Index<Axis> for Point3<T> {
+    type Output = T;
+
+    ghost index_gives = { λ v axis r. r ≡ specs.part_p axis v };
+
+    #[total]
+    fn index(&self, axis: Axis) -> &T {
+        match axis {
+            Axis::X => &self.x,
+            Axis::Y => &self.y,
+            Axis::Z => &self.z,
+        }
+    }
+}
+
+impl<T> core::ops::IndexMut<Axis> for Point3<T> {
+    ghost index_mut_gives = { λ v axis r s w. (r ≡ specs.part_p axis v) × (w ≡ specs.part_p_set axis v s) };
+
+    #[total]
+    fn index_mut(&mut self, axis: Axis) -> &mut T {
+        match axis {
+            Axis::X => &mut self.x,
+            Axis::Y => &mut self.y,
+            Axis::Z => &mut self.z,
+        }
+    }
+}
+
+impl core::ops::Index<Axis2> for Vec2 {
+    type Output = Real;
+
+    ghost index_gives = { λ v axis r. r ≡ specs.part2 axis v };
+
+    #[total]
+    fn index(&self, axis: Axis2) -> &Real {
+        match axis {
+            Axis2::X => &self.x,
+            Axis2::Y => &self.y,
+        }
+    }
+}
+
+impl core::ops::IndexMut<Axis2> for Vec2 {
+    ghost index_mut_gives = { λ v axis r s w. (r ≡ specs.part2 axis v) × (w ≡ specs.part2_set axis v s) };
+
+    #[total]
+    fn index_mut(&mut self, axis: Axis2) -> &mut Real {
+        match axis {
+            Axis2::X => &mut self.x,
+            Axis2::Y => &mut self.y,
+        }
+    }
+}
+
+impl core::ops::Index<Axis2> for Point2 {
+    type Output = Real;
+
+    ghost index_gives = { λ v axis r. r ≡ specs.part2_p axis v };
+
+    #[total]
+    fn index(&self, axis: Axis2) -> &Real {
+        match axis {
+            Axis2::X => &self.x,
+            Axis2::Y => &self.y,
+        }
+    }
+}
+
+impl core::ops::IndexMut<Axis2> for Point2 {
+    ghost index_mut_gives = { λ v axis r s w. (r ≡ specs.part2_p axis v) × (w ≡ specs.part2_p_set axis v s) };
+
+    #[total]
+    fn index_mut(&mut self, axis: Axis2) -> &mut Real {
+        match axis {
+            Axis2::X => &mut self.x,
+            Axis2::Y => &mut self.y,
+        }
+    }
+}
+
+impl Point2 {
+    #[total]
+    pub fn midpoint(self, q: Self) -> Self
+        ensures { result ≡ specs.midpoint2 self q }
+    {
+        Self::new((self.x + q.x) * 0.5, (self.y + q.y) * 0.5)
+    }
+}
+
+/// `x^2` with a low end of at least 0. It keeps a finite low end where the high one is infinite.
+#[total]
+fn square(x: Ivl) -> Ivl
+    ensures { specs.Squares x result }
+{
+    let s = x * x;
+    Ivl::new(s.lo.max(0.0), s.hi)
+}
+
+impl Vec3<Ivl> {
+    // The length of each vector in the box is in the result: `holds_length` in `specs/Boxes.antt`.
+    #[total]
+    pub fn norm(self) -> Ivl
+        ensures { specs.Norms self result }
+    {
+        (square(self.x) + square(self.y) + square(self.z)).sqrt()
+    }
+
+    // The unit vector of each vector in the box is in the result: `holds_unit` in `specs/Boxes.antt`.
+    #[total]
+    pub fn unit(self) -> Option<Self>
+        ensures { elim result [ | Some r ↦ specs.UnitBox self r | None ↦ specs.NoUnitBox self ] }
+    {
+        let length = self.norm();
+        if !length.is_finite() || length.lo <= 0.0 {
+            return None;
+        }
+        Some(self.map(|v: Ivl| -> Ivl
+            ensures { specs.DividesQ v length.now result }
+        {
+            v / length
+        }))
+    }
+}

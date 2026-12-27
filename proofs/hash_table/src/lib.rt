@@ -1,0 +1,834 @@
+//! The voxel hash of `crates/scx-algo/src/hash_table.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use errors::{Invalid, Limit, NumError, Result};
+use extents::Extent3d;
+use ranges::FloatTests;
+use vectors::Point3;
+
+type Real = MaybeNan<f64>;
+
+pub const GAP_HISTOGRAM_BUCKETS: usize = 11;
+
+const MAX_ITEMS_PER_ADD: usize = 7;
+
+#[total]
+pub fn gap_histogram_index(gap: Real) -> usize
+    ensures { specs.InBucket gap result }
+{
+    if gap > 10.0 {
+        10
+    } else if gap > 1e-6 {
+        <Real as FloatCast<usize>>::cast(
+            MaybeNan::new(f64::from_bits(fmath_log::log10(f64::from_bits(gap.to_bits())).to_bits())).floor() + 9.0,
+        )
+    } else if gap > 1e-8 {
+        2
+    } else {
+        usize::from(gap > 1e-10)
+    }
+}
+
+#[total]
+fn voxel_along(offset: Real, step: Real, n: usize) -> usize
+    requires { 0 < n }
+    ensures { result < n }
+{
+    if offset.is_nan() || offset < 0.0 {
+        0
+    } else {
+        <Real as FloatCast<usize>>::cast(offset / step.abs()).min(n - 1)
+    }
+}
+
+#[total]
+fn add_unique(list: &mut Vec<usize>, v: usize)
+    ensures { specs.AddsUnique list.old v list.new }
+{
+    if !list.contains(&v) {
+        list.push(v);
+    }
+}
+
+#[total]
+fn grown_capacity(n: usize) -> usize
+    ensures { specs.Grown n result }
+{
+    <Real as FloatCast<usize>>::cast(Real::new(1.5) * <usize as FloatCast<Real>>::cast(n)).max(n.wrapping_add(64))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BucketItem {
+    pub next_used_bucket: Option<usize>,
+    pub next_bucket_item: Option<usize>,
+    pub bucket_index: Option<usize>,
+    pub item: Option<usize>,
+    pub item_id: usize,
+}
+
+impl BucketItem {
+    #[total]
+    pub fn is_removed(&self) -> bool
+        ensures { result ≡ specs.is_removed self.now }
+    {
+        self.bucket_index.is_none()
+    }
+}
+
+#[derive(Drop, Clone, Default)]
+pub struct HashTable {
+    buckets: Vec<Option<usize>>,
+    bucket_items: Vec<BucketItem>,
+    capacity: usize,
+    removed_bucket_item_count: usize,
+    used_buckets: Option<usize>,
+    used_bucket_count: usize,
+}
+
+impl HashTable {
+    #[total]
+    pub fn new(item_estimate: usize, bucket_count: usize) -> Result<Self>
+        ensures { specs.Makes item_estimate bucket_count result }
+    {
+        let mut t = Self::default();
+        t.init_size(item_estimate, bucket_count)?;
+        Ok(t)
+    }
+
+    #[total]
+    pub fn init_size(&mut self, item_estimate: usize, bucket_count: usize) -> Result<()>
+        ensures { specs.Resets self.old item_estimate bucket_count self.new result }
+        ensures tidy { specs.Tidy self.old → specs.Tidy self.new }
+    {
+        self.used_buckets = None;
+        self.buckets.clear();
+        self.buckets
+            .try_reserve_exact(bucket_count)
+            .map_err(|_| NumError::Exhausted {
+                operation: "geom::hash_table::HashTable::init_size",
+                limit: Limit::Allocation {
+                    count: bucket_count,
+                },
+            })?;
+        self.buckets.resize(bucket_count, None);
+        self.bucket_items.clear();
+        self.capacity = 0;
+        if item_estimate > 0 {
+            self.capacity = grown_capacity(item_estimate);
+        }
+        self.used_bucket_count = 0;
+        self.removed_bucket_item_count = 0;
+        Ok(())
+    }
+
+    #[total]
+    pub fn inc_max_item_count(&mut self)
+        ensures { self.new ≡ record self.old { capacity = self.new.capacity } }
+        ensures larger { specs.Grown self.old.capacity self.new.capacity }
+    {
+        self.capacity = grown_capacity(self.capacity);
+    }
+
+    #[total]
+    pub fn buckets(&self) -> &[Option<usize>]
+        ensures { result.now ≡ self.now.buckets }
+    {
+        &self.buckets
+    }
+
+    #[total]
+    pub fn bucket_items(&self) -> &[BucketItem]
+        ensures { result.now ≡ self.now.bucket_items }
+    {
+        &self.bucket_items
+    }
+
+    #[total]
+    pub fn capacity(&self) -> usize
+        ensures { result ≡ self.now.capacity }
+    {
+        self.capacity
+    }
+
+    #[total]
+    pub fn first_used_bucket(&self) -> Option<usize>
+        ensures { result ≡ self.now.used_buckets }
+    {
+        self.used_buckets
+    }
+
+    #[total]
+    pub fn bucket_count(&self) -> usize
+        ensures { result ≡ length self.now.buckets }
+    {
+        self.buckets.len()
+    }
+
+    #[total]
+    pub fn used_bucket_count(&self) -> usize
+        ensures { result ≡ self.now.used_bucket_count }
+    {
+        self.used_bucket_count
+    }
+
+    #[total]
+    pub fn total_bucket_item_count(&self) -> usize
+        ensures { result ≡ length self.now.bucket_items }
+    {
+        self.bucket_items.len()
+    }
+
+    #[total]
+    pub fn used_bucket_item_count(&self) -> usize
+        ensures counted { specs.Tidy self.now → result ≡ specs.live self.now.bucket_items }
+    {
+        self.bucket_items
+            .len()
+            .wrapping_sub(self.removed_bucket_item_count)
+    }
+
+    #[total]
+    pub fn removed_bucket_item_count(&self) -> usize
+        ensures { result ≡ self.now.removed_bucket_item_count }
+    {
+        self.removed_bucket_item_count
+    }
+
+    #[total]
+    pub fn add(&mut self, item: usize, bucket_index: usize, item_id: usize) -> Result<()>
+        ensures { specs.Adds self.old item bucket_index item_id self.new result }
+        ensures tidy { specs.Tidy self.old → specs.Tidy self.new }
+    {
+        let Some(&head) = self.buckets.get(bucket_index) else {
+            return Err(NumError::InvalidInput {
+                operation: "geom::hash_table::HashTable::add",
+                reason: Invalid::IndexOutside,
+            });
+        };
+        if self.bucket_items.len() == self.capacity {
+            self.inc_max_item_count();
+        }
+        let new = self.bucket_items.len();
+        let mut rec = BucketItem {
+            next_used_bucket: None,
+            next_bucket_item: None,
+            bucket_index: Some(bucket_index),
+            item: Some(item),
+            item_id,
+        };
+        match head {
+            None => {
+                rec.next_used_bucket = self.used_buckets;
+                self.used_buckets = Some(new);
+                self.used_bucket_count = self.used_bucket_count.wrapping_add(1);
+                rec.next_bucket_item = None;
+                if let Some(b) = self.buckets.get_mut(bucket_index) {
+                    *b = Some(new);
+                }
+            }
+            Some(h) => {
+                if let Some(hr) = self.bucket_items.get_mut(h) {
+                    rec.next_bucket_item = hr.next_bucket_item;
+                    hr.next_bucket_item = Some(new);
+                }
+                rec.next_used_bucket = None;
+            }
+        }
+        self.bucket_items.push(rec);
+        Ok(())
+    }
+
+    #[total]
+    fn rec(&mut self, i: usize) -> Option<&mut BucketItem>
+        ensures { specs.Lends self.old i self.new result }
+    {
+        self.bucket_items.get_mut(i)
+    }
+
+    #[total]
+    pub fn remove(&mut self, indices: &[usize]) -> usize
+        requires { specs.Tidy self.old }
+        ensures { specs.Removes self.old indices.now self.new result }
+        ensures tidy { specs.Tidy self.new }
+    {
+        let mut removed = 0usize;
+        for &idx in indices {
+            let Some(bi) = self.bucket_items.get(idx).copied() else {
+                continue;
+            };
+            let Some(b) = bi.bucket_index.filter(|&b| b < self.buckets.len()) else {
+                continue;
+            };
+            let head = self.buckets.get(b).copied().flatten();
+            if head != Some(idx) {
+                // linear search of the bucket for the item pointing at idx
+                let mut cur = head;
+                while let Some(c) = cur {
+                    let Some(cr) = self.rec(c) else { break };
+                    if cr.next_bucket_item == Some(idx) {
+                        cr.next_bucket_item = bi.next_bucket_item;
+                        break;
+                    }
+                    cur = cr.next_bucket_item;
+                }
+            } else if self.used_buckets == Some(idx) {
+                if let Some(n) = bi.next_bucket_item {
+                    if let Some(nr) = self.rec(n) {
+                        nr.next_used_bucket = bi.next_used_bucket;
+                    }
+                    self.used_buckets = Some(n);
+                    if let Some(s) = self.buckets.get_mut(b) {
+                        *s = Some(n);
+                    }
+                } else {
+                    self.used_buckets = bi.next_used_bucket;
+                    if let Some(s) = self.buckets.get_mut(b) {
+                        *s = None;
+                    }
+                    self.used_bucket_count = self.used_bucket_count.wrapping_sub(1);
+                }
+            } else {
+                // linear search of the used-bucket list for the bucket before idx
+                let mut cur = self.used_buckets;
+                while let Some(c) = cur {
+                    let Some(cr) = self.bucket_items.get(c).copied() else {
+                        break;
+                    };
+                    if cr.next_used_bucket == Some(idx) {
+                        if let Some(n) = bi.next_bucket_item {
+                            if let Some(nr) = self.rec(n) {
+                                nr.next_used_bucket = bi.next_used_bucket;
+                            }
+                            if let Some(pr) = self.rec(c) {
+                                pr.next_used_bucket = Some(n);
+                            }
+                            if let Some(s) = self.buckets.get_mut(b) {
+                                *s = Some(n);
+                            }
+                        } else {
+                            if let Some(pr) = self.rec(c) {
+                                pr.next_used_bucket = bi.next_used_bucket;
+                            }
+                            if let Some(s) = self.buckets.get_mut(b) {
+                                *s = None;
+                            }
+                            self.used_bucket_count = self.used_bucket_count.wrapping_sub(1);
+                        }
+                        break;
+                    }
+                    cur = cr.next_used_bucket;
+                }
+            }
+            self.removed_bucket_item_count = self.removed_bucket_item_count.wrapping_add(1);
+            removed += 1;
+            if let Some(r) = self.rec(idx) {
+                r.next_used_bucket = None;
+                r.next_bucket_item = None;
+                r.bucket_index = None;
+            }
+        }
+        removed
+    }
+}
+
+#[derive(Drop, Clone, Copy)]
+pub struct PointItem<T> {
+    pub item: T,
+    pub placed: Option<Placed>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Placed {
+    pub point: Point3,
+    pub zone_tol: Real,
+}
+
+#[derive(Clone, Copy)]
+pub struct VoxelHit {
+    pub index: usize,
+    pub extent: Extent3d,
+    pub ix: usize,
+    pub iy: usize,
+    pub iz: usize,
+}
+
+#[derive(Drop, Default)]
+pub struct FindPairsOptions<'a> {
+    pub limit_index: Option<usize>,
+    pub buckets: Option<&'a [usize]>,
+    pub histogram: Option<&'a mut [u64; GAP_HISTOGRAM_BUCKETS]>,
+}
+
+#[derive(Drop, Clone, Default, PartialEq, Eq)]
+pub struct CoincidentPairs {
+    pub first: Vec<usize>,
+    pub second: Vec<usize>,
+}
+
+#[derive(Drop, Clone)]
+pub struct ObjsInVoxels<T> {
+    hash: HashTable,
+    x_cnt: usize,
+    y_cnt: usize,
+    z_cnt: usize,
+    bbox: Option<Extent3d>,
+    removed_point_item_count: usize,
+    point_items: Vec<PointItem<T>>,
+    point_capacity: usize,
+    ghost tidy: { specs.Tidy hash },
+    ghost sized: { specs.Sized (x_cnt * y_cnt * z_cnt) hash },
+}
+
+impl<T> Default for ObjsInVoxels<T> {
+    ghost is_default = { λ m. m ≡ specs.blank };
+
+    #[total]
+    fn default() -> Self {
+        Self {
+            hash: HashTable::default(),
+            x_cnt: 0,
+            y_cnt: 0,
+            z_cnt: 0,
+            bbox: None,
+            removed_point_item_count: 0,
+            point_items: Vec::new(),
+            point_capacity: 0,
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> ObjsInVoxels<T> {
+    #[total]
+    pub fn new(
+        x_cnt: usize,
+        y_cnt: usize,
+        z_cnt: usize,
+        bbox: Option<&Extent3d>,
+        item_estimate: usize,
+    ) -> Result<Self>
+        ensures { specs.Models x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate result }
+    {
+        let mut v = Self {
+            hash: HashTable::default(),
+            x_cnt: 0,
+            y_cnt: 0,
+            z_cnt: 0,
+            bbox: None,
+            removed_point_item_count: 0,
+            point_items: Vec::new(),
+            point_capacity: 0,
+        };
+        v.set_size(x_cnt, y_cnt, z_cnt, bbox, item_estimate)?;
+        Ok(v)
+    }
+
+    #[total]
+    fn voxel_count(&self) -> usize
+        ensures { result ≡ self.now.x_cnt * self.now.y_cnt * self.now.z_cnt % 2 ^ 64 }
+    {
+        self.x_cnt.wrapping_mul(self.y_cnt).wrapping_mul(self.z_cnt)
+    }
+
+    #[total]
+    pub fn set_size(
+        &mut self,
+        x_cnt: usize,
+        y_cnt: usize,
+        z_cnt: usize,
+        bbox: Option<&Extent3d>,
+        item_estimate: usize,
+    ) -> Result<()>
+        ensures { specs.Sizes self.old x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate self.new result }
+    {
+        let voxel_count = if x_cnt == 0 || y_cnt == 0 || z_cnt == 0 {
+            0
+        } else {
+            x_cnt
+                .checked_mul(y_cnt)
+                .and_then(|xy| xy.checked_mul(z_cnt))
+                .ok_or(NumError::InvalidInput {
+                    operation: "geom::hash_table::ObjsInVoxels::set_size",
+                    reason: Invalid::Overflows,
+                })?
+        };
+        self.x_cnt = x_cnt;
+        self.y_cnt = y_cnt;
+        self.z_cnt = z_cnt;
+        self.bbox = bbox.copied();
+        self.hash.init_size(item_estimate, voxel_count)?;
+        self.point_items.clear();
+        self.point_capacity = 0;
+        if item_estimate > 0 {
+            self.point_capacity = self.hash.capacity();
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn inc_max_item_count(&mut self)
+        ensures {
+            self.new
+                ≡ record self.old {
+                    hash = record self.old.hash { capacity = self.new.hash.capacity };
+                    point_capacity = self.new.hash.capacity
+                }
+        }
+        ensures larger { specs.Grown self.old.hash.capacity self.new.hash.capacity }
+    {
+        self.hash.inc_max_item_count();
+        self.point_capacity = self.hash.capacity();
+    }
+
+    #[total]
+    pub fn point_items(&self) -> &[PointItem<T>]
+        ensures { result.now ≡ self.now.point_items }
+    {
+        &self.point_items
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.point_items }
+    {
+        self.point_items.len()
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ self.now.point_items ≡ [] }
+    {
+        self.point_items.is_empty()
+    }
+
+    #[total]
+    pub fn hash_table(&self) -> &HashTable
+        ensures { result.now ≡ self.now.hash }
+        ensures tidy { specs.Tidy result.now }
+    {
+        &self.hash
+    }
+
+    #[total]
+    pub fn counts(&self) -> (usize, usize, usize)
+        ensures { result ≡ (self.now.x_cnt, self.now.y_cnt, self.now.z_cnt) }
+    {
+        (self.x_cnt, self.y_cnt, self.z_cnt)
+    }
+
+    #[total]
+    pub const fn bbox(&self) -> Option<Extent3d>
+        ensures { result ≡ self.now.bbox }
+    {
+        self.bbox
+    }
+
+    #[total]
+    pub fn removed_point_item_count(&self) -> usize
+        ensures { result ≡ self.now.removed_point_item_count }
+    {
+        self.removed_point_item_count
+    }
+
+    #[total]
+    pub fn point_capacity(&self) -> usize
+        ensures { result ≡ self.now.point_capacity }
+    {
+        self.point_capacity
+    }
+
+    #[total]
+    pub fn map_indices_to_voxel_index(&self, ix: usize, iy: usize, iz: usize) -> usize
+        ensures { specs.Indexes self.now.x_cnt self.now.y_cnt self.now.z_cnt ix iy iz result }
+    {
+        iz.wrapping_mul(self.x_cnt.wrapping_mul(self.y_cnt))
+            .wrapping_add(iy.wrapping_mul(self.x_cnt))
+            .wrapping_add(ix)
+    }
+
+    #[total]
+    pub fn map_voxel_index_to_indices(&self, index: usize) -> Result<(usize, usize, usize)>
+        ensures { specs.Splits self.now.x_cnt self.now.y_cnt index result }
+    {
+        let xy = self.x_cnt.wrapping_mul(self.y_cnt);
+        if xy == 0 {
+            return Err(NumError::InvalidInput {
+                operation: "geom::hash_table::ObjsInVoxels::map_voxel_index_to_indices",
+                reason: Invalid::NoVoxels,
+            });
+        }
+        let iz = index / xy;
+        let iy = index.wrapping_sub(iz.wrapping_mul(xy)) / self.x_cnt;
+        let ix = index
+            .wrapping_sub(iz.wrapping_mul(xy))
+            .wrapping_sub(iy.wrapping_mul(self.x_cnt));
+        Ok((ix, iy, iz))
+    }
+
+    #[total]
+    pub fn map_point_to_voxel(&self, p: Point3) -> Option<VoxelHit>
+        ensures { specs.Hits self.now result }
+    {
+        let bbox = self.bbox?;
+        if self.voxel_count() == 0 {
+            return None;
+        }
+        let dx = bbox.x_length() / <usize as FloatCast<Real>>::cast(self.x_cnt);
+        let dy = bbox.y_length() / <usize as FloatCast<Real>>::cast(self.y_cnt);
+        let dz = bbox.z_length() / <usize as FloatCast<Real>>::cast(self.z_cnt);
+        let ix = voxel_along(p.x - bbox.min().x, dx, self.x_cnt);
+        let iy = voxel_along(p.y - bbox.min().y, dy, self.y_cnt);
+        let iz = voxel_along(p.z - bbox.min().z, dz, self.z_cnt);
+        let index = self.map_indices_to_voxel_index(ix, iy, iz);
+        Some(VoxelHit {
+            index,
+            extent: self.map_voxel_index_to_bbox(index)?,
+            ix,
+            iy,
+            iz,
+        })
+    }
+
+    #[total]
+    pub fn map_voxel_index_to_bbox(&self, index: usize) -> Option<Extent3d>
+        requires { self.now.x_cnt * self.now.y_cnt % 2 ^ 64 ≡ 1 → index + 1 < 2 ^ 64 }
+        ensures { self.now.bbox ≡ None ⊎ self.now.x_cnt * self.now.y_cnt * self.now.z_cnt ≡ 0 → result ≡ None }
+        ensures valid { specs.IfSome specs.Valid3 result }
+    {
+        let bbox = self.bbox?;
+        if self.voxel_count() == 0 {
+            return None;
+        }
+        let (ix, iy, iz) = self.map_voxel_index_to_indices(index).ok()?;
+        let (lo, hi) = (bbox.min(), bbox.max());
+        let end = |lo: Real, hi: Real, i: usize, n: usize| -> Real {
+            let e = lo
+                + <usize as FloatCast<Real>>::cast(i)
+                    * ((hi - lo) / <usize as FloatCast<Real>>::cast(n));
+            if i == n && !e.is_finite() { hi } else { e }
+        };
+        let (nx, ny, nz) = (self.x_cnt, self.y_cnt, self.z_cnt);
+        Extent3d::from_bounds(
+            end(lo.x, hi.x, ix, nx),
+            end(lo.y, hi.y, iy, ny),
+            end(lo.z, hi.z, iz, nz),
+            end(lo.x, hi.x, ix + 1, nx),
+            end(lo.y, hi.y, iy + 1, ny),
+            end(lo.z, hi.z, iz + 1, nz),
+        )
+    }
+
+    #[total]
+    fn place(
+        &mut self,
+        pi: PointItem<T>,
+        voxel: usize,
+        updated: &mut Option<&mut Vec<usize>>,
+    ) -> Result<()>
+        ensures { specs.Puts self.old pi voxel self.new result }
+        ensures noted { result ≡ Ok tt → specs.Notes updated.old (voxel ∷ []) updated.new }
+    {
+        self.point_items.push(pi);
+        let idx = self.point_items.len() - 1;
+        self.hash.add(idx, voxel, idx)?;
+        if let Some(u) = updated.as_deref_mut() {
+            add_unique(u, voxel);
+        }
+        Ok(())
+    }
+
+    #[total]
+    pub fn find_point_items(&self, item: T) -> Vec<usize>
+        ensures { result ≡ specs.places_of (λ pi. T-PartialEq.eq pi.item item) 0 self.now.point_items }
+    {
+        self.point_items
+            .iter()
+            .enumerate()
+            .filter(|(_, pi)| pi.item == item)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[total]
+    pub fn add(
+        &mut self,
+        item: T,
+        point: Point3,
+        zone_tol: Real,
+        mut updated: Option<&mut Vec<usize>>,
+    ) -> Result<Option<usize>>
+        ensures { specs.Puts7 self.old (record { item = item; placed = Some (record { point = point; zone_tol = zone_tol }) }) self.new result }
+    {
+        if self.bbox.is_none() {
+            return Ok(None);
+        }
+        let Some(hit) = self.map_point_to_voxel(point) else {
+            return Err(NumError::InvalidInput {
+                operation: "geom::hash_table::ObjsInVoxels::add",
+                reason: Invalid::NoVoxels,
+            });
+        };
+        while self.point_items.len() + MAX_ITEMS_PER_ADD > self.point_capacity {
+            self.inc_max_item_count();
+        }
+        let v = hit.index;
+        let pi = PointItem {
+            item,
+            placed: Some(Placed { point, zone_tol }),
+        };
+        self.place(pi, v, &mut updated)?;
+        let (on_boundary, inward) = hit.extent.is_point_on_boundary(point, zone_tol);
+        if on_boundary {
+            let xy = self.x_cnt.wrapping_mul(self.y_cnt);
+            if inward.x == -1.0 && hit.ix < self.x_cnt.wrapping_sub(1) {
+                self.place(pi, v.wrapping_add(1), &mut updated)?;
+            }
+            if inward.x == 1.0 && hit.ix > 0 {
+                self.place(pi, v.wrapping_sub(1), &mut updated)?;
+            }
+            if inward.y == -1.0 && hit.iy < self.y_cnt.wrapping_sub(1) {
+                self.place(pi, v.wrapping_add(self.x_cnt), &mut updated)?;
+            }
+            if inward.y == 1.0 && hit.iy > 0 {
+                self.place(pi, v.wrapping_sub(self.x_cnt), &mut updated)?;
+            }
+            if inward.z == -1.0 && hit.iz < self.z_cnt.wrapping_sub(1) {
+                self.place(pi, v.wrapping_add(xy), &mut updated)?;
+            }
+            if inward.z == 1.0 && hit.iz > 0 {
+                self.place(pi, v.wrapping_sub(xy), &mut updated)?;
+            }
+        }
+        Ok(Some(v))
+    }
+
+    #[total]
+    pub fn remove(&mut self, item: T) -> usize
+        ensures { specs.Clears (λ pi. T-PartialEq.eq pi.item item) self.old self.new result }
+    {
+        let found = self.find_point_items(item);
+        let n = self.hash.remove(&found);
+        self.removed_point_item_count = self.removed_point_item_count.wrapping_add(n);
+        for i in found {
+            if let Some(pi) = self.point_items.get_mut(i) {
+                pi.placed = None;
+            }
+        }
+        n
+    }
+
+    #[total]
+    pub fn find_coincident_pairs(&mut self, opts: FindPairsOptions<'_>) -> Result<CoincidentPairs>
+        ensures {
+            specs.Finds T-PartialEq.eq self.old opts.limit_index (elim opts.buckets [ None ↦ None | Some l ↦ Some l.now ])
+                opts.histogram result
+        }
+        ensures same { self.new ≡ self.old }
+    {
+        let FindPairsOptions {
+            limit_index,
+            buckets,
+            mut histogram,
+        } = opts;
+        let mut out = CoincidentPairs::default();
+        let mut heads: Vec<Option<usize>> = Vec::new();
+        if let Some(list) = buckets {
+            for &b in list {
+                let Some(&h) = self.hash.buckets.get(b) else {
+                    return Err(NumError::InvalidInput {
+                        operation: "geom::hash_table::ObjsInVoxels::find_coincident_pairs",
+                        reason: Invalid::IndexOutside,
+                    });
+                };
+                heads.push(h);
+            }
+        } else {
+            let mut cur = self.hash.used_buckets;
+            while let Some(c) = cur {
+                heads.push(Some(c));
+                cur = self
+                    .hash
+                    .bucket_items
+                    .get(c)
+                    .and_then(|r| r.next_used_bucket);
+            }
+        }
+        for head in heads {
+            let mut beg = head.and_then(|h| self.hash.bucket_items.get(h).copied());
+            while let Some(b) = beg {
+                beg = b
+                    .next_bucket_item
+                    .and_then(|n| self.hash.bucket_items.get(n).copied());
+                // this beg entry's point item
+                let Some(beg_pi) = b.item else {
+                    continue;
+                };
+                let mut end = b
+                    .next_bucket_item
+                    .and_then(|n| self.hash.bucket_items.get(n).copied());
+                while let Some(e) = end {
+                    end = e
+                        .next_bucket_item
+                        .and_then(|n| self.hash.bucket_items.get(n).copied());
+                    // when asked - skip pairs with both point items below the limit index
+                    // (presumably checked for coincidence on a previous call)
+                    if limit_index.is_some_and(|lim| b.item_id < lim && e.item_id < lim) {
+                        continue;
+                    }
+                    let Some(end_pi) = e.item else {
+                        continue;
+                    };
+                    // (a removed item is unlinked from its bucket, so both are placed)
+                    let (Some(end_item), Some(beg_item)) = (
+                        self.point_items.get(end_pi).copied(),
+                        self.point_items.get(beg_pi).copied(),
+                    ) else {
+                        continue;
+                    };
+                    let (Some(end_at), Some(beg_at)) = (end_item.placed, beg_item.placed) else {
+                        continue;
+                    };
+                    let xs = (beg_at.zone_tol + end_at.zone_tol).abs();
+                    let xs_sq = xs * xs;
+                    let gap_sq = (beg_at.point - end_at.point).length_squared();
+                    if let Some(h) = histogram.as_deref_mut()
+                        && let Some(c) = h.get_mut(gap_histogram_index(gap_sq.sqrt()))
+                    {
+                        *c = c.wrapping_add(1);
+                    }
+                    if gap_sq < xs_sq {
+                        let mut known = false;
+                        for (&c1, &c2) in out.first.iter().zip(&out.second) {
+                            let (Some(i1), Some(i2)) = (
+                                self.point_items.get(c1).map(|p| p.item),
+                                self.point_items.get(c2).map(|p| p.item),
+                            ) else {
+                                continue;
+                            };
+                            if i1 != beg_item.item && i1 != end_item.item {
+                                continue;
+                            }
+                            if (i1 == beg_item.item && i2 == end_item.item)
+                                || (i2 == beg_item.item && i1 == end_item.item)
+                            {
+                                known = true;
+                                break;
+                            }
+                        }
+                        if !known {
+                            out.first.push(beg_pi);
+                            out.second.push(end_pi);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}

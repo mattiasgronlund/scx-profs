@@ -1,0 +1,1523 @@
+//! Real roots of quadratic, cubic and quartic polynomials: `crates/scx-algo/src/polynomial.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use core::ops::DerefSlice;
+
+use fmath_dd::{two_prod, two_sum};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const SESQUI: Real = 1.5;
+const TWO: Real = 2.0;
+const THREE: Real = 3.0;
+const FOUR: Real = 4.0;
+const SIX: Real = 6.0;
+const EIGHT: Real = 8.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EFF_ZERO_SQRT: Real = 1.0e-6;
+
+/// `2^-26`.
+const SURE: Real = 1.4901161193847656e-8;
+
+// The fit of `smooth_inner`.
+const FIT_0: Real = 0.577_352_449_811_064_3;
+const FIT_1: Real = 0.110_810_816_906_093_87;
+const FIT_2: Real = 0.060_031_781_812_350_5;
+const FIT_3: Real = 0.019_305_341_360_908_265;
+const FIT_4: Real = 0.211_289_159_249_565_65;
+const FIT_5: Real = 0.303_350_715_091_017_7;
+const FIT_6: Real = 0.232_047_409_306_649_58;
+
+/// `is_finite`, `is_infinite` and `total_cmp` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+
+    ghost infinite: { Self → Bool };
+
+    fn is_infinite(self) -> bool
+        ensures { result ≡ infinite self };
+
+    ghost order: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ order self.now other.now };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+
+    ghost infinite = { specs.model.is_infinite };
+
+    #[total]
+    #[inline]
+    fn is_infinite(self) -> bool {
+        self.abs() == INFINITY
+    }
+
+    ghost order = { specs.total };
+
+    /// Each NaN is the same one here: the bits of a NaN are not known.
+    #[total]
+    #[inline]
+    fn total_cmp(&self, other: &Real) -> Ordering {
+        let one = if self.is_nan() { f64::NAN } else { f64::from_bits(self.to_bits()) };
+        let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };
+        one.total_cmp(&two)
+    }
+}
+
+// `sqrt` and `cbrt` of `crates/scx-num/src/vector3d.rs`, until the crate `vectors` has them.
+
+/// `sm_sqrt` (`smos_SquareRoot`): square root clamped to zero for `x <= 0`.
+#[total]
+#[inline]
+fn sqrt(x: Real) -> Real
+    ensures { result ≡ specs.model.root x }
+{
+    if x <= ZERO { 0.0 } else { x.sqrt() }
+}
+
+/// `sm_cbrt` (`smos_CubeRoot`): cube root.
+#[total]
+fn cbrt(x: Real) -> Real {
+    MaybeNan::new(f64::from_bits(fmath_root::cbrt(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// Up to four real roots.
+#[derive(Clone, Copy)]
+pub struct Roots {
+    values: [Real; 4],
+    len: usize,
+    ghost few: { len ≤ 4 },
+}
+
+impl Roots {
+    /// No roots.
+    #[total]
+    pub const fn new() -> Self
+        ensures { specs.listed result ≡ [] }
+    {
+        Self {
+            values: [0.0; 4],
+            len: 0,
+        }
+    }
+
+    /// The roots as a slice.
+    #[total]
+    pub fn as_slice(&self) -> &[Real]
+        ensures { result.now ≡ specs.listed self.now }
+    {
+        self.values.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Appends a root (ignored once four roots are stored, which no solver
+    /// reaches).
+    #[total]
+    fn push(&mut self, x: Real)
+        ensures { specs.listed self.new ≡ specs.pushed (specs.listed self.old) x }
+    {
+        if let Some(slot) = self.values.get_mut(self.len) {
+            *slot = x;
+            self.len += 1;
+        }
+    }
+
+    /// Every root times `factor`, where the products are known to be normal or zero.
+    #[total]
+    #[inline]
+    fn times(mut self, factor: Real) -> Self
+        ensures { specs.listed result ≡ specs.scaled_by factor (specs.listed self) }
+    {
+        let len = self.len;
+        for x in self.values.iter_mut().take(len) {
+            *x *= factor;
+        }
+        self
+    }
+
+    /// Every root times `2^j`, rounded once; a root past the range is dropped.
+    #[total]
+    #[cold]
+    fn scaled(self, j: i32) -> Self
+        requires { specs.ScalesBy j }
+        ensures { specs.AreScaled j (specs.listed self) [] (specs.listed result) }
+    {
+        let mut out = Self::new();
+        for &x in self.as_slice() {
+            let y = scale(x, j);
+            if y.is_finite() {
+                out.push_distinct(y);
+            }
+        }
+        out
+    }
+
+    /// Appends a root unless it equals the last one stored.
+    #[total]
+    fn push_distinct(&mut self, x: Real)
+        ensures { specs.listed self.new ≡ specs.pushed_distinct (specs.listed self.old) x }
+    {
+        if self.as_slice().last() != Some(&x) {
+            self.push(x);
+        }
+    }
+}
+
+impl DerefSlice for Roots {
+    type Elem = Real;
+
+    ghost has_elements = { λ roots elements. elements ≡ specs.listed roots };
+
+    #[total]
+    fn deref(&self) -> &[Real] {
+        self.as_slice()
+    }
+}
+
+/// Solves `A x^2 + B x + C = 0` with `coefficients = [C, B, A]`.
+#[total]
+pub fn solve_quadratic(coefficients: &[Real; 3], zero_tol: Real) -> Roots
+    ensures { specs.IsQuadratic coefficients.now zero_tol (specs.listed result) }
+{
+    let [c0, c1, c2] = *coefficients;
+    let mut roots = Roots::new();
+
+    if c2.abs() < zero_tol {
+        // No quadratic term: constant (no meaningful solution) or linear.
+        if c1.abs() < zero_tol {
+            // Independent of x.
+        } else {
+            roots.push(-c0 / c1);
+        }
+    } else if c0.abs() < zero_tol {
+        // x * (Ax + B) = 0: x = 0, and -B/A unless that is also zero.
+        roots.push(0.0);
+        if c1.abs() < zero_tol {
+            // Second root is also zero.
+        } else {
+            roots.push(-c1 / c2);
+        }
+    } else {
+        let p = c1 / (TWO * c2);
+        let q = c0 / c2;
+
+        let disc = p * p - q;
+
+        if disc.abs() < zero_tol || (disc < 0.0 && disc.abs() < EFF_ZERO_SQRT) {
+            // One 'grazing' solution.
+            roots.push(-p);
+        } else if disc < 0.0 {
+            // Imaginary roots.
+        } else {
+            let sqrt_disc = sqrt(disc);
+            roots.push(sqrt_disc - p);
+            roots.push(-sqrt_disc - p);
+        }
+    }
+    roots
+}
+
+/// Solves `A x^3 + B x^2 + C x + D = 0` with `coefficients = [D, C, B, A]`.
+///
+/// Falls back to [`solve_quadratic`] when `|A| < zero_tol` (or `A` is zero). Otherwise
+/// `zero_tol` is not read: the real roots are returned ascending and distinct, each within
+/// the bound of the module's contract. A coefficient that is not finite gives no roots.
+#[total]
+pub fn solve_cubic(coefficients: &[Real; 4], zero_tol: Real) -> Roots
+    // at most three roots, for each input
+    ensures few { length (specs.listed result) ≤ 3 }
+    // the roots of `solve_quadratic` for a dropped leading coefficient, and none for a coefficient that is not finite
+    ensures edges { specs.IsEdgeCubic coefficients.now zero_tol (specs.listed result) }
+    // else the roots of two parts, or the ordered roots of the balanced coefficients times a power of two
+    ensures origin { specs.IsOrigin coefficients.now zero_tol (specs.listed result) }
+{
+    let [c0, c1, c2, c3] = *coefficients;
+    if c3.abs() < zero_tol || c3 == 0.0 {
+        return solve_quadratic(&[c0, c1, c2], zero_tol);
+    }
+    if !coefficients.iter().all(|c| c.is_finite()) {
+        return Roots::new();
+    }
+    scaled_roots(coefficients)
+}
+
+/// Solves `A x^4 + B x^3 + C x^2 + D x + E = 0` with
+/// `coefficients = [E, D, C, B, A]`.
+///
+/// Falls back to [`solve_cubic`] when `|A| < zero_tol` (or `A` is zero). Otherwise
+/// `zero_tol` is not read: the real roots are returned ascending and distinct, each within
+/// the bound of the module's contract. A coefficient that is not finite gives no roots.
+#[total]
+pub fn solve_quartic(coefficients: &[Real; 5], zero_tol: Real) -> Roots
+    // at most four roots, for each input
+    ensures few { length (specs.listed result) ≤ 4 }
+    // the roots of `solve_cubic` for a dropped leading coefficient, and none for a coefficient that is not finite
+    ensures edges { specs.IsEdgeQuartic coefficients.now zero_tol (specs.listed result) }
+    // else the roots of two parts, or the ordered roots of the balanced coefficients times a power of two
+    ensures origin { specs.IsOrigin coefficients.now zero_tol (specs.listed result) }
+{
+    let [c0, c1, c2, c3, c4] = *coefficients;
+    if c4.abs() < zero_tol || c4 == 0.0 {
+        return solve_cubic(&[c0, c1, c2, c3], zero_tol);
+    }
+    if !coefficients.iter().all(|c| c.is_finite()) {
+        return Roots::new();
+    }
+    scaled_roots(coefficients)
+}
+
+/// The real roots of `c` (finite, the leading coefficient nonzero), ascending and
+/// distinct. Degrees one to four.
+#[total]
+fn exact_roots(c: &[Real]) -> Roots
+    // the last coefficient is not zero, and there are five at most
+    requires { specs.IsLed c.now }
+    // no more roots than the degree
+    ensures { length (specs.listed result) ≤ length c.now - 1 }
+{
+    match *c {
+        [c0, c1] => {
+            let mut roots = Roots::new();
+            let x = if c0 == 0.0 { ZERO } else { -c0 / c1 };
+            if x.is_finite() {
+                roots.push(x);
+            }
+            roots
+        }
+        [c0, c1, c2] => scaled_roots(&[c0, c1, c2]),
+        [c0, c1, c2, c3] => scaled_roots(&[c0, c1, c2, c3]),
+        [c0, c1, c2, c3, c4] => scaled_roots(&[c0, c1, c2, c3, c4]),
+        _ => Roots::new(),
+    }
+}
+
+/// The roots of `c` by `solve` (on the polynomial scaled by [`balanced`], with a positive
+/// leading coefficient), or, when the coefficients' sizes split the roots into two groups
+/// far apart ([`split`]), the roots of each group's part. The split is looked for only
+/// when an end coefficient is far below the largest after balancing, which it must be.
+///
+/// The Rust code gets `solve` as a pointer to a function. Rattle has no proof for a total
+/// function in a cycle that gets such a pointer, so [`solve`] finds the function by `N`.
+#[total]
+fn scaled_roots<const N: usize>(c: &[Real; N]) -> Roots
+    // the last coefficient is not zero, and there are five at most
+    requires { specs.IsLed c.now }
+    // no more roots than the degree
+    ensures { length (specs.listed result) ≤ N - 1 }
+    // the roots of two parts, or the ordered roots of the balanced coefficients times a power of two
+    ensures origin { specs.AllFinite c.now → specs.ComesFrom c.now (specs.listed result) }
+{
+    // the same roots with a positive leading coefficient (negation is exact)
+    let c = if c.last().is_some_and(|&v| v < 0.0) {
+        c.map(|v| -v)
+    } else {
+        *c
+    };
+    let (b, j, ends) = balanced(&c);
+    if ends <= -60
+        && let Some(k) = split(&c)
+    {
+        let (low, high) = (c.get(..=k).unwrap_or(&[]), c.get(k..).unwrap_or(&[]));
+        return merged(&exact_roots(low), &exact_roots(high));
+    }
+    let roots = solve(&b);
+    // With both ends of `b` above `2^-60` (its largest coefficient below 2), every root is
+    // within `[2^-63, 2^62]` in size (Cauchy's bounds), so a scale back by at most `2^950`
+    // gives normal products: exact.
+    if ends > -60 && j.abs() <= 950 {
+        roots.times(pow2(j))
+    } else {
+        roots.scaled(j)
+    }
+}
+
+/// The function that each caller of [`scaled_roots`] gives to it in the Rust code.
+#[total]
+fn solve<const N: usize>(c: &[Real; N]) -> Roots
+    // no more roots than the degree
+    ensures few { length (specs.listed result) ≤ N - 1 }
+    // finite roots are distinct and ascend, when the points that separate them do not descend
+    ensures order { specs.HaveOrder c.now (specs.listed result) }
+    // the same with no condition on the points, for a quadratic, and for a cubic with coefficients of limited size
+    ensures sorted { specs.AreSorted c.now (specs.listed result) }
+{
+    match *c.as_slice() {
+        [c0, c1, c2] => quadratic_roots(&[c0, c1, c2]),
+        [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]),
+        [c0, c1, c2, c3, c4] => quartic_roots(&[c0, c1, c2, c3, c4]),
+        _ => Roots::new(),
+    }
+}
+
+/// The roots of a quadratic with a positive leading coefficient: its one critical point
+/// separates them.
+#[total]
+fn quadratic_roots(c: &[Real; 3]) -> Roots
+    // at most two roots
+    ensures few { length (specs.listed result) ≤ 2 }
+    // finite roots are distinct and ascend, when the points that separate them do not descend
+    ensures order { specs.QuadraticOrder c.now (specs.listed result) }
+    // with no condition
+    ensures sorted { specs.AllFinite (specs.listed result) → specs.Ascending (specs.listed result) }
+{
+    let critical = -c[1] / (TWO * c[2]);
+    roots_between(&Poly::exact(*c), &[critical], true, &[], true)
+}
+
+/// The roots of a cubic with a positive leading coefficient.
+#[total]
+fn cubic(c: &[Real; 4]) -> Roots
+    // at most three roots
+    ensures few { length (specs.listed result) ≤ 3 }
+    // finite roots are distinct and ascend, when the points that separate them do not descend
+    ensures order { specs.CubicOrder c.now (specs.listed result) }
+    // with no condition on the points, for coefficients of limited size
+    ensures sorted { specs.IsLimited c.now (specs.zeros 4) → specs.AllFinite (specs.listed result) → specs.Ascending (specs.listed result) }
+{
+    cubic_roots(&Poly::exact(*c), true).0
+}
+
+/// The roots of a quartic with a positive leading coefficient.
+#[total]
+fn quartic_roots(c: &[Real; 5]) -> Roots
+    // at most four roots
+    ensures few { length (specs.listed result) ≤ 4 }
+    // finite roots are distinct and ascend, when the points that separate them do not descend
+    ensures order { specs.QuarticOrder c.now (specs.listed result) }
+{
+    let [_, c1, c2, c3, c4] = *c;
+    // The critical points are the derivative's roots, and the derivative's own critical
+    // points are the inflection points, which start the inner searches. `3 c3` is kept
+    // exactly (as a pair), so that compensated steps see the true derivative: a cluster
+    // of roots has a cluster of critical points, which plain arithmetic cannot resolve.
+    let (h3, l3) = two_prod(THREE, c3);
+    let derivative = Poly {
+        hi: [c1, TWO * c2, h3, FOUR * c4],
+        lo: [ZERO, ZERO, l3, ZERO],
+    };
+    let (critical, inflections) = cubic_roots(&derivative, false);
+    roots_between(&Poly::exact(*c), &critical, true, &inflections, true)
+}
+
+/// Two sets of roots, ascending and distinct, merged ascending and distinct.
+#[total]
+fn merged(a: &[Real], b: &[Real]) -> Roots
+    ensures { specs.IsMerged a.now b.now (specs.listed result) }
+    // at most one root for each root of the two sets
+    ensures count { length (specs.listed result) ≤ length a.now + length b.now }
+    // finite roots are distinct and ascend, for four inputs at most
+    ensures whole { specs.IsWhole a.now b.now (specs.listed result) }
+{
+    let mut all = [ZERO; 8];
+    let mut n = 0;
+    for (slot, &x) in all.iter_mut().zip(a.iter().chain(b)) {
+        *slot = x;
+        n += 1;
+    }
+    let all = all.get_mut(..n).unwrap_or(&mut []);
+    all.sort_by(Real::total_cmp);
+    let mut roots = Roots::new();
+    for &x in all.iter() {
+        // a signed zero is one root
+        roots.push_distinct(x + 0.0);
+    }
+    roots
+}
+
+/// `floor(log2 |v|)` for `v` finite and nonzero, subnormals included.
+#[total]
+#[inline]
+fn exponent(v: Real) -> i32
+    requires { specs.IsNotZero v }
+    ensures { specs.HasExponent v result }
+{
+    let bits = v.to_bits() & !(1 << 63);
+    let field = (bits >> 52) as i32;
+    if field != 0 {
+        field - 1023
+    } else {
+        bits.ilog2() as i32 - 1074
+    }
+}
+
+/// `2^k` for `k` in `-1074..=1023`.
+#[total]
+fn pow2(k: i32) -> Real
+    requires { specs.HasRoom k }
+    ensures { result ≡ specs.model.pow2 k }
+{
+    if k >= -1022 {
+        MaybeNan::new(f64::from_bits(((k + 1023) as u64) << 52))
+    } else {
+        MaybeNan::new(f64::from_bits(1 << (k + 1074).max(0)))
+    }
+}
+
+/// `v 2^s`, rounded once: exact unless it is subnormal (or past the range, where it is
+/// zero or infinite).
+#[total]
+#[inline]
+fn scale(v: Real, s: i32) -> Real
+    requires { specs.ScalesBy s }
+    ensures { specs.ScalesTo v s result }
+{
+    let field = ((v.to_bits() >> 52) & 0x7ff) as i32;
+    if v == ZERO {
+        return v;
+    }
+    if field != 0 && (1..=2046).contains(&(field + s)) {
+        // add to the exponent field
+        return MaybeNan::new(f64::from_bits(v.to_bits().wrapping_add_signed(i64::from(s) << 52)));
+    }
+    scale_far(v, s)
+}
+
+/// [`scale`] where the input or the result is not normal.
+#[total]
+#[cold]
+fn scale_far(v: Real, s: i32) -> Real
+    requires { specs.IsNotZero v }
+    requires { specs.ScalesBy s }
+    ensures { specs.ScalesFar v s result }
+{
+    // as far as the result stays normal in two exact steps, then the rest at once
+    let exact = s.max(-1022 - exponent(v));
+    let half = exact / 2;
+    let x = v * pow2(half) * pow2(exact - half);
+    x * pow2((s - exact).max(-1074))
+}
+
+/// `c` scaled by powers of two, `2^m p(2^j y)`, so that its roots `y` are near one in size
+/// (the lowest and highest nonzero coefficients balanced) and its largest coefficient is
+/// in `[1, 2)`; `j`, by which the roots scale back (`x = 2^j y`); and the lesser of the
+/// scaled end coefficients' exponents. The scaled polynomial is the same for
+/// `2^a p(2^b x)`. It is exact when the end exponents are at least `-1022`; an interior
+/// coefficient may round into the subnormals, which changes `p` by at most
+/// `2^-1075 |y|^i`, below `2^-100 S(y)` when the ends are at least `2^-975` (and they are
+/// unless [`split`] applies).
+#[total]
+fn balanced<const N: usize>(c: &[Real; N]) -> ([Real; N], i32, i32)
+    requires { specs.IsBalanceable c.now }
+    ensures { specs.IsBalanced c.now result }
+{
+    let n = N as i32 - 1;
+    let lowest = c.iter().position(|&v| v != 0.0).unwrap_or(0);
+    let span = n - lowest as i32;
+    let mut e = [0; N];
+    for (ei, &v) in e.iter_mut().zip(c) {
+        if v != 0.0 {
+            *ei = exponent(v);
+        }
+    }
+    let (e_low, e_lead) = (
+        e.get(lowest).copied().unwrap_or(0),
+        e.last().copied().unwrap_or(0),
+    );
+    // round to nearest (ties down) of (e_low - e_lead) / span, by constant divisors (a
+    // multiply, not a division)
+    let num = 2 * (e_low - e_lead) + span;
+    let j = match span {
+        1 => num.div_euclid(2),
+        2 => num.div_euclid(4),
+        3 => num.div_euclid(6),
+        4 => num.div_euclid(8),
+        s if s > 0 => num.div_euclid(2 * s),
+        _ => 0,
+    };
+    let (mut top, mut low, mut least) = (i32::MIN, i32::MAX, i32::MAX);
+    for ((&v, &ei), i) in c.iter().zip(&e).zip(0..N as i32) {
+        if v != 0.0 {
+            top = top.max(ei + j * i);
+            low = low.min(ei + j * i);
+            least = least.min(ei);
+        }
+    }
+    let m = -top;
+    let mut out = *c;
+    if least >= -1022 && low + m >= -1022 {
+        // every input and result normal: add to the exponent fields, exactly
+        for (o, i) in out.iter_mut().zip(0..N as i32) {
+            let shift = if *o == 0.0 {
+                0
+            } else {
+                i64::from(m + j * i) << 52
+            };
+            *o = MaybeNan::new(f64::from_bits(o.to_bits().wrapping_add_signed(shift)));
+        }
+    } else {
+        for (o, i) in out.iter_mut().zip(0..N as i32) {
+            *o = scale(*o, m + j * i);
+        }
+    }
+    let ends = (e_low + m + j * lowest as i32).min(e_lead + m + j * n);
+    (out, j, ends)
+}
+
+/// An interior index `k` where the Newton polygon of `c` (the upper hull of the points
+/// `(i, log2 |c_i|)`) turns by at least 128 bits: every slope from a lower point into
+/// `(k, log2 |c_k|)` exceeds every slope out of it to a higher point by that much. Then
+/// `p` has `k` roots near those of `c_0 + ... + c_k x^k` and the rest near those of
+/// `c_k + ... + c_n x^(n - k)`: at the roots of either part, the other part's terms are
+/// below `2^-120` of the part's own `S`, far inside the contract's `η`. (Exponents are
+/// `floor(log2)`; their error is a bit each, inside the margin.)
+#[total]
+fn split(c: &[Real]) -> Option<usize>
+    requires { specs.IsSplittable c.now }
+    ensures { specs.IsSplit c.now result }
+{
+    let n = c.len().checked_sub(1)?;
+    let e = |i: usize| match c.get(i) {
+        Some(&v) if v != 0.0 => Some(i64::from(exponent(v))),
+        _ => None,
+    };
+    (1..n).find(|k| -> bool
+        requires { n.now ≤ 2 ^ 28 }
+        ensures { specs.Judges e.now.c.now (n.now + 1) k.now result }
+    {
+        let &k = k;
+        let Some(ek) = e(k) else {
+            return false;
+        };
+        let lower = (0..k).filter_map(|i| e(i).map(|ei| (i, ei)));
+        // `all` of the Rust file, written out: the contract of `all` does not say what `any` is after it.
+        let mut any = false;
+        let mut all = true;
+        for (i, ei) in lower {
+            any = true;
+            all = (k + 1..=n)
+                .filter_map(|j| e(j).map(|ej| (j, ej)))
+                .all(|(j, ej)| {
+                    let (a, b) = ((k - i) as i64, (j - k) as i64);
+                    (ek - ei) * b + (ek - ej) * a >= 128 * a * b
+                });
+            if !all {
+                break;
+            }
+        }
+        any && all
+    })
+}
+
+/// `-1`, `0` or `1`.
+#[total]
+fn sign_of(v: Real) -> i8
+    ensures { result ≡ specs.model.sign_of v }
+{
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// The unit roundoff, `2^-53`.
+const U: Real = MaybeNan::new(f64::EPSILON / 2.0);
+
+/// `2^-30`.
+const PLAIN_STEP: Real = 9.313225746154785e-10;
+
+/// `2^-51`.
+const FINE_STEP: Real = 4.440892098500626e-16;
+
+/// Newton steps per root at most, from near the root. A guard, not a budget.
+const MAX_STEPS: usize = 100;
+
+/// Plain Newton steps per root at most, from its start.
+const PLAIN_STEPS: usize = 8192;
+
+/// The roots of a cubic with positive leading coefficient, ascending and distinct, and the
+/// points that separated them: its critical points (where the derivative's discriminant is
+/// positive) or else its inflection point. With `finish`, each root ends in compensated
+/// steps (to half a unit in the last place); without it, only an ill-conditioned one does.
+#[total]
+fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots)
+    ensures few { length (specs.listed result.0) ≤ 3 }
+    ensures points { length (specs.listed result.1) ≤ 2 }
+    // finite roots are distinct and ascend, when the points that separate them do not descend
+    ensures order { specs.AreOrdered c.now.hi c.now.lo (specs.model.has_extrema c.now.hi c.now.lo) (specs.listed result.1) (specs.listed result.0) }
+    // the points are the critical points or the inflection point
+    ensures places { specs.IsPlaced c.now.hi c.now.lo (specs.listed result.1) }
+    // the points do not descend, and no sum of two of them overflows, when the coefficients are moderate
+    ensures spaced { specs.IsModerate c.now.hi c.now.lo → specs.Spaced (specs.listed result.1) }
+    // finite roots are distinct and ascend, for coefficients of limited size
+    ensures sorted { specs.IsLimited c.now.hi c.now.lo → specs.AllFinite (specs.listed result.0) → specs.Ascending (specs.listed result.0) }
+{
+    let [_, c1, c2, c3] = c.hi;
+    let three_c3 = THREE * c3;
+    let inflection = -c2 / three_c3;
+    // p'(x) = 3 c3 x^2 + 2 c2 x + c1, whose discriminant over four is `disc`
+    let disc = derivative_discriminant(c);
+    let mut samples = Roots::new();
+    let extremum = disc > 0.0;
+    if extremum {
+        // the stable quadratic formula: no cancellation in either root
+        let q = -(c2 + disc.sqrt().copysign(f64::from_bits(c2.to_bits())));
+        let (r1, r2) = (q / three_c3, c1 / q);
+        samples.push(r1.min(r2));
+        if r1 != r2 {
+            samples.push(r1.max(r2));
+        }
+    } else {
+        // monotone: the inflection point tells which side the one root is on
+        samples.push(inflection);
+    }
+    let roots = roots_between(c, &samples, extremum, &[inflection], finish);
+    (roots, samples)
+}
+
+/// `c2^2 - 3 c3 c1` of the cubic `c`, in twice the working precision when it cancels badly
+/// (a near-triple root), so that its sign is right. The `lo` parts count there: without
+/// them, a quartic's derivative with no critical point can seem to have two.
+#[total]
+fn derivative_discriminant(c: &Poly<4>) -> Real
+    ensures { specs.IsDiscriminant c.now.hi c.now.lo result }
+{
+    let ([_, c1, c2, c3], [_, l1, l2, l3]) = (c.hi, c.lo);
+    let (a, b) = (c2 * c2, c3 * c1);
+    let disc = a - THREE * b;
+    // `2^-26`: far above the `3u` relative error of the plain form
+    if disc.abs() > SURE * (a + THREE * b.abs()) {
+        return disc;
+    }
+    let (ah, al) = two_prod(c2, c2);
+    let (bh, bl) = two_prod(c3, c1);
+    let (s1, e1) = two_sum(ah, -bh);
+    let (s2, e2) = two_sum(s1, -bh);
+    let (s3, e3) = two_sum(s2, -bh);
+    let lo = TWO * c2 * l2 - THREE * (c3 * l1 + l3 * c1);
+    s3 + ((e1 + e2 + e3) + (al - THREE * bl) + lo)
+}
+
+/// No start past the root: `None`, with the type of a function that `newton` can take.
+#[total]
+fn no_start<F: Fn() -> Real + Drop + Unconditional>(_start: F) -> Option<F>
+    ensures { result ≡ None }
+{
+    None
+}
+
+/// The start of an outer search in `(lo, hi)`: the first of the candidates inside, or else `fallback`.
+#[total]
+fn pick<B: Fn() -> Real + Drop + Unconditional>(
+    quadratic: Option<(Real, Real)>,
+    lo: Real,
+    hi: Real,
+    start: Option<Real>,
+    fallback: B,
+) -> Real
+    ensures { specs.IsPicked (B-Fn.post fallback tt) lo hi result }
+{
+    let inside = |t: Real| lo < t && t < hi;
+    match (start, quadratic) {
+        (Some(t), _) if inside(t) => t,
+        (_, Some((a, _))) if inside(a) => a,
+        (_, Some((_, b))) if inside(b) => b,
+        _ => fallback(),
+    }
+}
+
+/// The inner roots that a search found, in their order.
+#[total]
+fn found_in(inner: &[Option<Real>; 4]) -> Roots
+    ensures { specs.listed result ≡ specs.somes inner.now }
+{
+    let mut found = Roots::new();
+    for root in inner {
+        if let Some(x) = *root {
+            found.push(x);
+        }
+    }
+    found
+}
+
+/// The real roots of `c` (positive leading coefficient), ascending, given the points that
+/// separate them: `p` is monotone between consecutive `points` and beyond the outer ones.
+/// `extremum` says the points are critical points (so a value near zero may hide a pair of
+/// roots); `inflections` are candidate starts for the inner searches.
+#[total]
+fn roots_between<const N: usize>(
+    c: &Poly<N>,
+    points: &[Real],
+    extremum: bool,
+    inflections: &[Real],
+    finish: bool,
+) -> Roots
+    requires { specs.HasDegree N }
+    ensures few { length (specs.listed result) ≤ length points.now + 1 }
+    ensures order { specs.AreOrdered c.now.hi c.now.lo extremum points.now (specs.listed result) }
+{
+    let mut samples = [Sample {
+        x: 0.0,
+        sign: 0,
+        value: 0.0,
+    }; 4];
+    // Each point has the room between the midpoints to its neighbours, and its sample stays
+    // there: the rooms are in order, so the samples are too.
+    let mut below = -INFINITY;
+    let above = points.iter().zip(points.iter().skip(1));
+    let above = above.map(|(&x, &next)| HALF * (x + next));
+    let above = above.chain(core::iter::once(INFINITY));
+    for ((slot, &x), above) in samples.iter_mut().zip(points).zip(above) {
+        *slot = classify(c, x, extremum, below, above);
+        below = above;
+    }
+    let samples = samples.get(..points.len()).unwrap_or(&[]);
+    let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
+        return Roots::new();
+    };
+    // A cubic with critical points `c1 < c2`, where it is `v1` and `v2`, is exactly
+    // `v1 + (v2 - v1) s(t)` at `x = c1 + (c2 - c1) t`, with `s(t) = 3 t^2 - 2 t^3`; so its
+    // roots are those of `s` in plain arithmetic, which start every search. Between a
+    // quartic's critical points the same form is a close model.
+    let value = |s: &Sample| s.value;
+    let mut inner = [None; 4];
+    // the model's inner root, for a cubic: with it, the outer two are a quadratic's
+    let mut inner_t = None;
+    let mut slots = inner.iter_mut();
+    for (s, next) in samples.iter().zip(samples.iter().skip(1)) {
+        let slot = slots.next();
+        if s.sign * next.sign < 0 {
+            let (lo, hi) = (s.x, next.x);
+            let start = if extremum {
+                let (v1, v2) = (value(s), value(next));
+                let h = next.x - s.x;
+                // the model's root as a fraction `t` of `h` from the nearer end (`flip`:
+                // `next`), so that a root close to that end keeps its precision
+                let (t, flip) = smooth_inner(v1, v2, N != 5);
+                inner_t = Some((t, flip));
+                // a quartic is the cubic form plus `c4 h^4 t^2 (1 - t)^2`, which is the
+                // same from either end
+                let t = match c.hi.get(4) {
+                    Some(&c4) if N == 5 => {
+                        let (near, far) = if flip { (v2, v1) } else { (v1, v2) };
+                        quartic_inner(t, near, far, c4 * (h * h) * (h * h))
+                    }
+                    _ => t,
+                };
+                if flip { next.x - h * t } else { s.x + h * t }
+            } else {
+                inflections
+                    .iter()
+                    .copied()
+                    .find(|&t| lo < t && t < hi)
+                    .unwrap_or(lo + HALF * (hi - lo))
+            };
+            let start = if lo < start && start < hi {
+                start
+            } else {
+                lo + HALF * (hi - lo)
+            };
+            if let Some(slot) = slot {
+                *slot = Some(newton(c, lo, hi, s.sign < 0, start, finish, no_start(|| lo)));
+            }
+        }
+    }
+    // the sign of p at minus infinity
+    let left_sign: i8 = if N.is_multiple_of(2) { -1 } else { 1 };
+    let left = first.sign != 0 && first.sign != left_sign;
+    let right = last.sign < 0;
+    // The outer roots: the cubic's from its form above (or, monotone, from its Taylor
+    // form at the inflection point); the quartic's, when the inner roots leave a
+    // quadratic, from that quadratic's roots (in plain arithmetic); else from the start
+    // beyond the sample.
+    let mut outer = [None, None];
+    if left || right {
+        let cubic = N == 4 && samples.iter().all(|s| s.sign != 0);
+        let found = found_in(&inner);
+        let known = found.len();
+        let simple = samples.iter().all(|s| s.sign != 0);
+        let quadratic = if !cubic && simple && known + 3 == N {
+            deflated_roots(&c.hi, found.iter().copied())
+        } else {
+            None
+        };
+        // each side's model start, taken only for a side that has a root
+        let outer_model = |left: bool| match (cubic, samples) {
+            (true, [s, next]) => {
+                let (v1, v2) = (value(s), value(next));
+                let w = v1 - v2;
+                let h = next.x - s.x;
+                // how far beyond its end each outer root is, in units of `h`: from the
+                // inner root when there is one (from the nearer end, exact enough), else
+                // by Newton's method
+                let u = match inner_t {
+                    Some((t, flip)) => {
+                        let (from_s, from_next) = if flip { (ONE - t, t) } else { (t, ONE - t) };
+                        if left {
+                            outer_beyond(v1 / w, from_s)
+                        } else {
+                            outer_beyond(-v2 / w, from_next)
+                        }
+                    }
+                    None => smooth_outer(if left { v1 / w } else { -v2 / w }),
+                };
+                Some(if left { s.x - h * u } else { next.x + h * u })
+            }
+            (true, [s]) => monotone_start(s.x, &s.taylor(&c.hi)),
+            _ => None,
+        };
+        if left {
+            let beyond = || outer_start(first.x, &first.taylor(&c.hi), -ONE);
+            let start = pick(quadratic, -INFINITY, first.x, outer_model(true), &beyond);
+            outer[0] = Some(newton(
+                c,
+                -INFINITY,
+                first.x,
+                first.sign > 0,
+                start,
+                finish,
+                Some(&beyond),
+            ));
+        }
+        if right {
+            let beyond = || outer_start(last.x, &last.taylor(&c.hi), 1.0);
+            let start = pick(quadratic, last.x, INFINITY, outer_model(false), &beyond);
+            outer[1] = Some(newton(
+                c,
+                last.x,
+                INFINITY,
+                true,
+                start,
+                finish,
+                Some(&beyond),
+            ));
+        }
+    }
+    let mut roots = Roots::new();
+    let [left_root, right_root] = outer;
+    if let Some(x) = left_root {
+        roots.push_distinct(x);
+    }
+    for (s, root) in samples.iter().zip(inner) {
+        if s.sign == 0 {
+            roots.push_distinct(s.x);
+        }
+        if let Some(x) = root {
+            roots.push_distinct(x);
+        }
+    }
+    if let Some(x) = right_root {
+        roots.push_distinct(x);
+    }
+    roots
+}
+
+/// The inner root of the model cubic.
+#[total]
+fn smooth_inner(v1: Real, v2: Real, converge: bool) -> (Real, bool)
+    ensures { result ≡ specs.model.smooth_inner v1 v2 converge }
+{
+    let w = v1 - v2;
+    let (q, flip) = if v1.abs() <= v2.abs() {
+        (v1 / w, false)
+    } else {
+        (-v2 / w, true)
+    };
+    let z = q.sqrt();
+    let z2 = z * z;
+    let fit = (FIT_0 + FIT_1 * z)
+        + z2 * ((FIT_2 - FIT_3 * z)
+            + z2 * ((FIT_4 - FIT_5 * z)
+                + z2 * FIT_6));
+    let t = z * fit;
+    if !converge {
+        return (t, flip);
+    }
+    let t = scalar_newton(t, |t| (t * t * (THREE - TWO * t) - q, SIX * t * (ONE - t)));
+    (t, flip)
+}
+
+/// `u > 0` with `3 u^2 + 2 u^3 = q`, given the inner root `t`.
+#[total]
+fn outer_beyond(q: Real, t: Real) -> Real
+    ensures { result ≡ specs.model.outer_beyond q t }
+{
+    let (sigma, p) = (SESQUI - t, q / (TWO * t));
+    TWO * p / (sigma + (sigma * sigma + FOUR * p).sqrt())
+}
+
+/// `t` in `(0, 1)` with `v1 + (v2 - v1) s(t) + k t^2 (1 - t)^2 = 0`.
+#[total]
+fn quartic_inner(t: Real, v1: Real, v2: Real, k: Real) -> Real
+    ensures { result ≡ specs.model.quartic_inner t v1 v2 k }
+{
+    let w = v2 - v1;
+    let r = scalar_newton(t, |t| {
+        let m = t * (ONE - t);
+        (
+            v1 + w * t * t * (THREE - TWO * t) + k * m * m,
+            SIX * w * m + TWO * k * m * (ONE - TWO * t),
+        )
+    });
+    if r > 0.0 && r < ONE { r } else { t }
+}
+
+/// `u > 0` with `3 u^2 + 2 u^3 = q` (`q > 0`), in plain arithmetic.
+#[total]
+fn smooth_outer(q: Real) -> Real
+    ensures { specs.IsOuter q result }
+{
+    let u = (q / THREE).sqrt().min(cbrt_estimate(HALF * q));
+    scalar_newton(u, |u| (u * u * (THREE + TWO * u) - q, SIX * u * (ONE + u)))
+}
+
+/// Newton's method on a scalar function `f` (value and slope) from `t`, until the step is
+/// below `2^-30` of `t`, in at most eight steps.
+#[total]
+fn scalar_newton<F: Fn(Real) -> (Real, Real) + Drop + Unconditional>(mut t: Real, f: F) -> Real
+    ensures { specs.IsNewton (F-Fn.post f) 8 t result }
+{
+    for _ in 0..8 {
+        let (v, d) = f(t);
+        let step = v / d;
+        t -= step;
+        // a NaN step stops too
+        if step.is_nan() || step.abs() <= PLAIN_STEP * t.abs() {
+            break;
+        }
+    }
+    t
+}
+
+/// A cube root to within a few percent (Kahan's bit trick), for a start point.
+#[total]
+fn cbrt_estimate(r: Real) -> Real
+    ensures { specs.IsEstimate r result }
+{
+    MaybeNan::new(f64::from_bits(r.to_bits() / 3 + 0x2a9f_7893_0000_0000))
+}
+
+/// A Newton search's bracket: the root is in `(a, b)`, within the search's `(lo, hi)`
+/// (one end may be infinite), and `p` rises through it if `rising`.
+#[derive(Clone, Copy)]
+struct Bracket {
+    lo: Real,
+    hi: Real,
+    a: Real,
+    b: Real,
+    rising: bool,
+}
+
+/// The root of `c` in `(lo, hi)` (one end may be infinite), where `p` rises through the
+/// root if `rising`, from `start`: Newton's method, kept inside a bracket (see
+/// [`Bracket::step`]). Plain steps until the step is small; then, with `finish`,
+/// compensated ones ([`polish`]). A plain value within its error bound also goes on to
+/// compensated steps, unless the root is well conditioned and `finish` is not asked.
+///
+/// An outer search (one end infinite) takes `beyond`, a start past the root (as a rule):
+/// when `start` turns out short of the root (its sign sure) and its Newton step lands
+/// further out than `beyond`, the search goes on from `beyond` instead. From short of an
+/// outer root, near the critical point where the slope vanishes, a Newton step can land
+/// far past the root, where the steps back are each only a fraction `1 / n` of the way.
+#[total]
+fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
+    c: &Poly<N>,
+    lo: Real,
+    hi: Real,
+    rising: bool,
+    start: Real,
+    finish: bool,
+    mut beyond: Option<F>,
+) -> Real
+    requires { specs.HasDegree N }
+    ensures {
+        specs.search.Knows (λ f y. F-Fn.post f tt y) beyond (λ far.
+            result ≡ specs.search.newton (specs.model.gamma N) c.now.hi c.now.lo lo hi finish 8192
+                (specs.search.whole lo hi rising) start far)
+    }
+{
+    let g = gamma::<N>();
+    let mut bracket = Bracket {
+        lo,
+        hi,
+        a: lo,
+        b: hi,
+        rising,
+    };
+    let mut x = start;
+    for _ in 0..PLAIN_STEPS {
+        let (p, d, size) = horner(&c.hi, x);
+        if p.abs() <= g * size {
+            // The sign is noise. Without `finish`, a root this well conditioned (the
+            // noise's reach, `γ S / |p'|`, below a plain step) is close enough already.
+            if !finish && g * size <= PLAIN_STEP * x.abs() * d.abs() {
+                return x;
+            }
+            return polish(c, bracket, x);
+        }
+        let Some((mut next, mut step)) = bracket.step(x, p, d) else {
+            break;
+        };
+        if let Some(beyond) = beyond.take() {
+            // short of the root (`a`, rightwards, or `b`, leftwards, moved to `x`), and
+            // stepping further than `x` is from the sample, the search's finite end
+            let (short, end) = if hi.is_infinite() {
+                (bracket.a == x, lo)
+            } else {
+                (bracket.b == x, hi)
+            };
+            if short && step > (x - end).abs() {
+                let far = beyond();
+                if (hi.is_infinite() && x < far && far < next)
+                    || (lo.is_infinite() && next < far && far < x)
+                {
+                    (next, step) = (far, (far - x).abs());
+                }
+            }
+        }
+        x = next;
+        if step <= PLAIN_STEP * x.abs() {
+            break;
+        }
+    }
+    if finish { polish(c, bracket, x) } else { x }
+}
+
+/// Compensated Newton steps from `x` within `bracket`, until the step is within two units
+/// in the last place or the value is within its error bound. Not inlined: the products'
+/// calls (x86-64's `fma`) would otherwise spill the plain steps' registers too.
+#[total]
+#[inline(never)]
+fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: Real) -> Real
+    requires { specs.HasDegree N }
+    ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 100 bracket x }
+{
+    let g = gamma::<N>();
+    for _ in 0..MAX_STEPS {
+        let (p, d, size) = c.compensated(x);
+        if p.abs() <= TWO * (U * p.abs() + g * g * size) {
+            break;
+        }
+        let Some((next, step)) = bracket.step(x, p, d) else {
+            break;
+        };
+        x = next;
+        if step <= FINE_STEP * x.abs() {
+            break;
+        }
+    }
+    x
+}
+
+impl Bracket {
+    /// The bracket shrunk to `x` (where `p` is `p`, its sign sure) and the next point with
+    /// the step's length: Newton's from `x`, or, when that leaves the bracket, its midpoint
+    /// (or, with an infinite end, twice the distance from the finite one). `None` when the
+    /// step does not move `x`.
+    #[total]
+    fn step(&mut self, x: Real, p: Real, d: Real) -> Option<(Real, Real)>
+        ensures bracket { self.new ≡ specs.shrunk self.old x p }
+        ensures next { result ≡ specs.next (specs.shrunk self.old x p) x p d }
+    {
+        if (p > 0.0) == self.rising {
+            self.b = x;
+        } else {
+            self.a = x;
+        }
+        let mut next = x - p / d;
+        if next == x {
+            return None;
+        }
+        if !(next > self.a && next < self.b) {
+            next = if self.a.is_finite() && self.b.is_finite() {
+                self.a + HALF * (self.b - self.a)
+            } else if self.a.is_finite() {
+                self.lo + TWO * (x - self.lo)
+            } else {
+                self.hi + TWO * (x - self.hi)
+            };
+        }
+        Some((next, (next - x).abs()))
+    }
+}
+
+/// `S(x) = Σ |c_i| |x|^i` and `Σ i |c_i| |x|^(i-1)`: the scales of Horner's errors in
+/// `p(x)` and `p'(x)`.
+#[total]
+fn magnitudes<const N: usize>(c: &[Real; N], x: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.magnitudes x c.now }
+{
+    let ax = x.abs();
+    let (mut s, mut d) = (ZERO, ZERO);
+    for &a in c.iter().rev() {
+        d = d * ax + s;
+        s = s * ax + a.abs();
+    }
+    (s, d)
+}
+
+/// [`horner`] by Horner's rule.
+#[total]
+#[inline(never)]
+fn horner_rule<const N: usize>(c: &[Real; N], x: Real) -> (Real, Real, Real)
+    ensures { result ≡ specs.model.horner_rule x c.now }
+{
+    let ax = x.abs();
+    let (mut p, mut d, mut s) = (ZERO, ZERO, ZERO);
+    for &a in c.iter().rev() {
+        d = d * x + p;
+        p = p * x + a;
+        s = s * ax + a.abs();
+    }
+    (p, d, s)
+}
+
+/// The Taylor coefficients of `c` at `x` (`p^(k)(x) / k!`), by repeated synthetic division.
+#[total]
+fn taylor<const N: usize>(c: &[Real; N], x: Real) -> [Real; N]
+    ensures { result ≡ specs.model.taylor x c.now }
+{
+    let mut t = *c;
+    for k in 0..N {
+        let mut acc = ZERO;
+        for v in t[k..].iter_mut().rev() {
+            acc = acc * x + *v;
+            *v = acc;
+        }
+    }
+    t
+}
+
+/// Compensated Horner over coefficients given as exact pairs `(hi, lo)`, highest power
+/// first: the value, and the derivative of the `hi` part by plain Horner.
+#[total]
+fn compensated<I: Iterator<Item = (Real, Real)> + Drop + Unconditional>(mut terms: I, x: Real) -> (Real, Real)
+    requires { specs.ending.IsFinite I-Iterator.remaining terms }
+    ensures { specs.IsPairSum I-Iterator.next_gives terms x result }
+{
+    let Some((lead, lead_lo)) = terms.next() else {
+        return (ZERO, ZERO);
+    };
+    let (mut s, mut err, mut d) = (lead, lead_lo, ZERO);
+    for (a, a_lo) in terms {
+        d = d * x + s;
+        let (prod, prod_err) = two_prod(s, x);
+        let (sum, sum_err) = two_sum(prod, a);
+        s = sum;
+        err = err * x + (prod_err + sum_err + a_lo);
+    }
+    (s + err, d)
+}
+
+/// Higham's `γ_k = k u / (1 - k u)` for `k = 2 N - 1`.
+#[total]
+const fn gamma<const N: usize>() -> Real
+    requires { specs.HasDegree N }
+    ensures { result ≡ specs.model.gamma N }
+{
+    let ku = Real::new((2 * N - 1) as f64) * U;
+    ku / (ONE - ku)
+}
+
+/// `p(x)`, `p'(x)` and `S(x)` in plain arithmetic: for degrees three and four by Estrin's
+/// scheme, by Horner's rule otherwise, and past `2^250`.
+#[total]
+fn horner<const N: usize>(c: &[Real; N], x: Real) -> (Real, Real, Real)
+    ensures { result ≡ specs.model.horner x c.now }
+{
+    // `2^250`
+    const FAR: Real = MaybeNan::new(f64::from_bits((1023 + 250) << 52));
+    let ax = x.abs();
+    if ax > FAR {
+        return horner_rule(c, x);
+    }
+    let (x2, a2) = (x * x, ax * ax);
+    if let [c0, c1, c2, c3, c4] = *c.as_slice() {
+        let p = (c0 + c1 * x) + x2 * ((c2 + c3 * x) + x2 * c4);
+        let d = (c1 + TWO * c2 * x) + x2 * (THREE * c3 + FOUR * c4 * x);
+        let s = (c0.abs() + c1.abs() * ax) + a2 * ((c2.abs() + c3.abs() * ax) + a2 * c4.abs());
+        return (p, d, s);
+    }
+    if let [c0, c1, c2, c3] = *c.as_slice() {
+        let p = (c0 + c1 * x) + x2 * (c2 + c3 * x);
+        let d = c1 + x * (TWO * c2 + THREE * c3 * x);
+        let s = (c0.abs() + c1.abs() * ax) + a2 * (c2.abs() + c3.abs() * ax);
+        return (p, d, s);
+    }
+    horner_rule(c, x)
+}
+
+/// A sample point of a polynomial: where it is, the sign of the value there (zero when the
+/// value cannot be told from zero), and the value (compensated when the sign needed it).
+#[derive(Clone, Copy)]
+struct Sample {
+    x: Real,
+    sign: i8,
+    value: Real,
+}
+
+impl Sample {
+    /// The Taylor coefficients of `c` here, the value first (as sampled).
+    #[total]
+    fn taylor<const N: usize>(&self, c: &[Real; N]) -> [Real; N]
+        ensures { result ≡ specs.model.taylor_of self.now.value self.now.x c.now }
+    {
+        let mut t = taylor(c, self.x);
+        if let Some(t0) = t.first_mut() {
+            *t0 = self.value;
+        }
+        t
+    }
+}
+
+/// A start for the root of a polynomial beyond `x` in direction `dir` (`-1` or `1`), from
+/// its Taylor form there: the nearest of the distances at which one term cancels the value.
+#[total]
+fn outer_start<const N: usize>(x: Real, taylor: &[Real; N], dir: Real) -> Real
+    ensures { specs.IsOuterStart x dir taylor.now result }
+{
+    let value = taylor.first().copied().unwrap_or(ZERO);
+    let mut distance = INFINITY;
+    let mut dir_k = ONE;
+    for (k, &t) in taylor.iter().enumerate().skip(1) {
+        dir_k *= dir;
+        if t * dir_k * value < 0.0 {
+            let r = (value / t).abs();
+            let d = match k {
+                1 => r,
+                2 => r.sqrt(),
+                3 => cbrt_estimate(r),
+                _ => r.sqrt().sqrt(),
+            };
+            distance = distance.min(d);
+        }
+    }
+    if !distance.is_finite() {
+        // unreachable: the leading term always pushes towards zero beyond the samples
+        distance = x.abs().max(1.0);
+    }
+    x + dir * distance
+}
+
+#[total]
+fn deflated_roots<const N: usize, I: Iterator<Item = Real> + Drop + Unconditional>(
+    c: &[Real; N],
+    found: I,
+) -> Option<(Real, Real)>
+    requires { (1 ≤ N) × (I-Iterator.remaining.at_most found < N) }
+    ensures { specs.IsDeflated I-Iterator.next_gives found c.now result }
+{
+    let mut q = *c;
+    let mut degree = N - 1;
+    for r in found {
+        // the quotient's coefficients replace the lowest (zeros above stay zero); the
+        // remainder is dropped
+        let mut acc = ZERO;
+        for v in q.iter_mut().rev() {
+            let next = *v + r * acc;
+            *v = acc;
+            acc = next;
+        }
+        degree -= 1;
+    }
+    let (Some(&q0), Some(&q1), Some(&q2), 2) = (q.first(), q.get(1), q.get(2), degree) else {
+        return None;
+    };
+    let disc = q1 * q1 - FOUR * q2 * q0;
+    if disc.is_nan() || disc < 0.0 {
+        return None;
+    }
+    let t = -HALF * (q1 + disc.sqrt().copysign(f64::from_bits(q1.to_bits())));
+    Some((t / q2, q0 / t))
+}
+
+/// The root of a monotone cubic from its Taylor form `taylor` at the inflection point `x`,
+/// `v + t1 d + t3 d^3` (no `d^2` term): `d = k u` with `k = sqrt(t1 / t3)` and
+/// `u + u^3 = -v / (t1 k)`, in plain arithmetic.
+#[total]
+fn monotone_start<const N: usize>(x: Real, taylor: &[Real; N]) -> Option<Real>
+    ensures { specs.IsMonotoneStart x taylor.now result }
+{
+    let (&v, &t1, &t3) = (taylor.first()?, taylor.get(1)?, taylor.get(3)?);
+    if !(t1 > 0.0 && t3 > 0.0) {
+        return Some(x + cbrt_estimate((v / t3).abs()).copysign(f64::from_bits((-v).to_bits())));
+    }
+    let k = (t1 / t3).sqrt();
+    let q = (v / (t1 * k)).abs();
+    let u = scalar_newton(q.min(cbrt_estimate(q)), |u| {
+        (u * (ONE + u * u) - q, ONE + THREE * u * u)
+    });
+    Some(x + (k * u).copysign(f64::from_bits((-v).to_bits())))
+}
+
+/// A polynomial in ascending powers whose coefficients are `hi[i] + lo[i]` exactly; `lo`
+/// holds what rounding a derivative's coefficients drops. Plain evaluation reads `hi`
+/// (its error bound allows for `lo`), compensated evaluation both.
+#[derive(Clone, Copy)]
+struct Poly<const N: usize> {
+    hi: [Real; N],
+    lo: [Real; N],
+}
+
+impl<const N: usize> Poly<N> {
+    #[total]
+    const fn exact(hi: [Real; N]) -> Self
+        ensures hi { result.hi ≡ hi }
+        ensures lo { result.lo ≡ specs.zeros N }
+    {
+        Self { hi, lo: [ZERO; N] }
+    }
+
+    /// `p(x)` by compensated Horner (Graillat, Langlois and Louvet, 2009), as accurate as
+    /// Horner's rule in twice the working precision; `p'(x)` by plain Horner; and `S(x)`.
+    #[total]
+    fn compensated(&self, x: Real) -> (Real, Real, Real)
+        ensures { result ≡ specs.model.compensated x self.now.hi self.now.lo }
+    {
+        // In three passes, the same operations as one: the sums, then the products'
+        // errors, then the errors' sum. Where a product's error is a library call (x86-64's
+        // `fma`), nothing else is live across it.
+        let ax = x.abs();
+        let (Some((&lead, rest)), Some((&lo_lead, lo_rest))) =
+            (self.hi.split_last(), self.lo.split_last())
+        else {
+            return (ZERO, ZERO, ZERO);
+        };
+        let (mut s, mut d, mut size) = (lead, ZERO, lead.abs());
+        // per coefficient below the lead: the product's factor (then its error) and the
+        // sum's error
+        let mut errs = [(ZERO, ZERO); N];
+        for (e, &a) in errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev()) {
+            d = d * x + s;
+            size = size * ax + a.abs();
+            let (sum, sum_err) = two_sum(s * x, a);
+            *e = (s, sum_err);
+            s = sum;
+        }
+        for e in errs[..rest.len()].iter_mut() {
+            e.0 = two_prod(e.0, x).1;
+        }
+        let mut err = lo_lead;
+        for (&(prod_err, sum_err), &lo) in errs[..rest.len()].iter().rev().zip(lo_rest.iter().rev()) {
+            err = err * x + (prod_err + sum_err + lo);
+        }
+        (s + err, d, size)
+    }
+
+    /// `p'(x)` by compensated Horner on the derivative's coefficients, each exact as a
+    /// pair, and `p''(x)` by plain Horner.
+    #[total]
+    fn compensated_slope(&self, x: Real) -> (Real, Real)
+        requires { 1 ≤ N }
+        ensures { result ≡ specs.model.pair_sum x (specs.model.slope_terms self.now.hi self.now.lo) }
+    {
+        let pairs = self.hi[1..].iter().copied().rev().zip(self.lo[1..].iter().copied().rev());
+        let terms = (1..N).rev().zip(pairs);
+        compensated(
+            terms.map(|t: (usize, (Real, Real))| -> (Real, Real)
+                ensures { result ≡ specs.model.slope_term t }
+            {
+                let (i, (h, l)) = t;
+                let k = <usize as FloatCast<Real>>::cast(i);
+                let (kh, kl) = two_prod(k, h);
+                (kh, kl + k * l)
+            }),
+            x,
+        )
+    }
+}
+
+/// The sign of `p` at `x`: plainly when the value clears Horner's error bound, else by
+/// compensated Horner. An `extremum` is first moved onto the derivative's root by
+/// compensated Newton steps, none of which leaves `[below, above]` (`x` is in it), and the
+/// test then also allows for the distance still left to it. A value within the bound is
+/// zero: a double root, or a pair of roots or of complex roots too close to tell apart.
+#[total]
+fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool, below: Real, above: Real) -> Sample
+    requires { specs.HasDegree N }
+    ensures value { specs.IsClassified c.now.hi c.now.lo x extremum result }
+    // the place does not pass a limit that `x` does not pass
+    ensures room { specs.StaysWith below above x result.x }
+{
+    let g = gamma::<N>();
+    let (value, _, size) = horner(&c.hi, x);
+    if value.abs() > g * size {
+        return Sample {
+            x,
+            sign: sign_of(value),
+            value,
+        };
+    }
+    let mut x = x;
+    if extremum {
+        for _ in 0..MAX_STEPS {
+            let (slope, curvature) = c.compensated_slope(x);
+            let next = x - slope / curvature;
+            if !next.is_finite() || next == x || next < below || next > above {
+                break;
+            }
+            let step = (next - x).abs();
+            x = next;
+            if step <= FINE_STEP * x.abs() {
+                break;
+            }
+        }
+    }
+    let taylor = taylor(&c.hi, x);
+    let (size, slope_size) = magnitudes(&c.hi, x);
+    let (value, _, _) = c.compensated(x);
+    let mut tol = TWO * (U * value.abs() + g * g * size);
+    if extremum {
+        // The derivative (degree `m`) has a root within `delta` of `x`: for each `j`, one
+        // within `(C(m, j) |p'(x)| / |p'^(j)(x) / j!|)^(1/j)`, where `p'^(j)(x) / j!` is
+        // `(j + 1) t_(j+1)`, taken at its least after the Taylor coefficient's error
+        // (`2 γ` of the same sums over `|c_i|` at `|x|`). `p` there differs from `p(x)` by
+        // at most the Taylor terms' magnitudes at that distance.
+        let (slope, _) = c.compensated_slope(x);
+        let slope = slope.abs() + TWO * (U * slope.abs() + g * g * slope_size);
+        let scales = self::taylor(&c.hi.map(Real::abs), x.abs());
+        let m = N.saturating_sub(2);
+        let (mut delta, mut binom) = (INFINITY, ONE);
+        for j in 1..=m {
+            binom = binom * Real::new((m + 1 - j) as f64) / Real::new(j as f64);
+            let (Some(&t), Some(&e)) = (taylor.get(j + 1), scales.get(j + 1)) else {
+                break;
+            };
+            let least = Real::new((j + 1) as f64) * (t.abs() - TWO * g * e);
+            if least > ZERO {
+                let r = binom * slope / least;
+                let d = match j {
+                    1 => r,
+                    2 => r.sqrt(),
+                    _ => cbrt(r),
+                };
+                delta = delta.min(d * (ONE + EIGHT * U));
+            }
+        }
+        tol += slope * delta;
+        let mut power = delta;
+        for (&t, &e) in taylor.iter().zip(&scales).skip(2) {
+            power *= delta;
+            tol += (t.abs() + TWO * g * e) * power;
+        }
+    }
+    Sample {
+        x,
+        // a NaN bound (an infinite distance times a zero term) is no bound: zero
+        sign: if value.abs() > tol { sign_of(value) } else { 0 },
+        value,
+    }
+}

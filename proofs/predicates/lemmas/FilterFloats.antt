@@ -1,0 +1,209 @@
+-- The float side of the first stage: which results are finite, and how far each one is from the exact value.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from RattleFloats.Ieee use Float, binary64, canonical_nan, fin, inf, low, nan, unlike, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, canonicalize_finite
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-fl, Multiple-neg, fl_error_units
+from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue, Made, abs_val, add_made, mul_made, round_gives, sub_made
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error_of_result, fl_mono, grid_of-//, grid_of_mono
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Support.Scale use grid, overflow, round_under, round_val
+from RattleFloats.Value use IsFinite, fl, signed, val
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_nonneg, neg-≤-abs, ≤-abs
+from reals.Solver.Ring use cond_ind
+from native.Bool use eqb
+from std.Bool use Bool, beq, cond, false, true
+from std.Logic use inr
+from std.Path use subst, subst⁻¹, subst₂, sym, ◌≡◌
+
+infix 50 ◌≤±◌
+abbrev pub ◌≤±◌ : ℚ → ℚ → Type 0
+u ≤± v = (Q.neg v ≤ u) × (u ≤ v)
+
+-- The unit error, half the least subnormal, and the error of a difference as a part of the result
+abbrev pub u : ℚ
+u = 1 // (2 ^ 53)
+
+abbrev pub t : ℚ
+t = 1 // (2 ^ 1075)
+
+abbrev pub v : ℚ
+v = (N.◌+◌ (2 ^ 56) 9) // (2 ^ 109)
+
+pub within_abs : (x : ℚ) → x ≤± abs x
+within_abs x = lin (≤-abs ℚ_algebra x & neg-≤-abs ℚ_algebra x) (reify atom) unfold follows in tt
+
+pub to_abs : (x y : ℚ) → x ≤± y → abs x ≤ y
+to_abs x y h = abs-≤ ℚ_algebra x y h.1 (lin h.0 (reify atom) unfold follows in tt)
+
+pub times : (a b c d : ℚ) → a ≤± c → b ≤± d → a * b ≤± c * d
+times a b c d h k =
+    ( lin (h.1 ✕ k.1 & h.0 ✕ k.0) (reify atom) unfold follows in tt
+    , lin (h.1 ✕ k.0 & h.0 ✕ k.1) (reify atom) unfold follows in tt )
+
+-- ---- A finite result has finite operands
+
+never : (b s : Bool) → IsFinite (cond b canonical_nan (inf s)) → ⊥
+never false _ h = h
+never true _ h = h
+
+pub finite_of_mul : (x y : Float) → IsFinite (Ops.◌*◌ x y) → IsFinite x × IsFinite y
+finite_of_mul (nan _ _ _) _ h = absurd h
+finite_of_mul (inf _) (nan _ _ _) h = absurd h
+finite_of_mul (inf _) (inf _) h = absurd h
+finite_of_mul (inf s) (fin r n d) h =
+    absurd (never (eqb n 0) (unlike s r) h)
+finite_of_mul (fin _ _ _) (nan _ _ _) h = absurd h
+finite_of_mul (fin s m e) (inf r) h = absurd (never (eqb m 0) (unlike s r) h)
+finite_of_mul (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+pub finite_of_add : (x y : Float) → IsFinite (Ops.◌+◌ x y) → IsFinite x × IsFinite y
+finite_of_add (nan _ _ _) _ h = absurd h
+finite_of_add (inf _) (nan _ _ _) h = absurd h
+finite_of_add (inf s) (inf r) h =
+    absurd (cond_ind (λ z. IsFinite z → ⊥) (beq s r) (inf s) canonical_nan (λ _ g. g) (λ _ g. g) h)
+finite_of_add (inf _) (fin _ _ _) h = absurd h
+finite_of_add (fin _ _ _) (nan _ _ _) h = absurd h
+finite_of_add (fin _ _ _) (inf _) h = absurd h
+finite_of_add (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+pub finite_of_abs : (x : Float) → IsFinite (Ops.abs x) → IsFinite x
+finite_of_abs (nan _ _ _) h = absurd h
+finite_of_abs (inf _) h = absurd h
+finite_of_abs (fin _ _ _) _ = tt
+
+pub abs_is : (x : Float) → IsFinite x → IsFinite (Ops.abs x) × (val (Ops.abs x) ≡ abs (val x))
+abs_is x h =
+    let it = abs_val x h in
+    subst (λ y. IsFinite y × (val y ≡ abs (val x))) (sym (canonicalize_finite _ it.0)) it
+
+-- ---- One rounding
+
+pub made_is : (r : Float) (q : ℚ) → Made binary64 r q → IsFinite r → val r ≡ fl binary64 q
+made_is r q (s, a, c, positive, result, value) finite =
+    subst₂ (λ w z. IsFinite w → val w ≡ fl binary64 z) (sym result) (sym value)
+      (λ h. (round_gives binary64 s a c positive (inr h)).1) finite
+
+pub fl_near : (q : ℚ) → fl binary64 q - q ≤± u * abs (fl binary64 q) + t
+fl_near q = let w = fl_error_of_result binary64 q in lin (w.0 & w.1) (reify atom) unfold follows in tt
+
+pub made_near : (r : Float) (q : ℚ) → Made binary64 r q → IsFinite r → val r - q ≤± u * abs (val r) + t
+made_near r q made finite = subst (λ z. z - q ≤± u * abs z + t) (sym (made_is r q made finite)) (fl_near q)
+
+fl_within : (q p : ℚ) → q ≤± p → fl binary64 q ≤± fl binary64 p
+fl_within q p h =
+    let a = fl_mono binary64 _ _ h.0 in
+    let b = fl_mono binary64 _ _ h.1 in
+    let c = fl-neg binary64 p in lin (a & b & c) (reify atom) unfold follows in tt
+
+-- ---- A result that is smaller than a finite result is finite
+
+finite_of_with_sign : (s : Bool) (x : Float) → IsFinite (with_sign s x) → IsFinite x
+finite_of_with_sign _ (fin _ _ _) _ = tt
+finite_of_with_sign _ (inf _) h = absurd h
+finite_of_with_sign _ (nan _ _ _) h = absurd h
+
+finite_with_sign : (s : Bool) (x : Float) → IsFinite x → IsFinite (with_sign s x)
+finite_with_sign _ (fin _ _ _) _ = tt
+finite_with_sign _ (inf _) h = absurd h
+finite_with_sign _ (nan _ _ _) h = absurd h
+
+signed_size : (s r : Bool) (p q : ℚ) → 𝟘 ≤ p → 𝟘 ≤ q → signed s p ≤± signed r q → p ≤ q
+signed_size false false p q a b h = h.1
+signed_size false true p q a b h = lin (a & b & h) (reify atom) unfold follows in tt
+signed_size true false p q a b h = lin h (reify atom) unfold follows in tt
+signed_size true true p q a b h = lin (a & b & h) (reify atom) unfold follows in tt
+
+pub smaller_finite : (r w : Float) (q p : ℚ)
+    → Made binary64 r q → Made binary64 w p → IsFinite w → q ≤± p → IsFinite r
+smaller_finite r w q p (s, a, c, c_pos, r_is, q_is) (z, b, d, d_pos, w_is, p_is) finite h =
+    let size : a // c ≤ b // d =
+      signed_size s z _ _ (//_nonneg a c) (//_nonneg b d) (subst₂ ◌≤±◌ q_is p_is h) in
+    let large : N.◌<◌ (grid binary64 b d) (overflow binary64) =
+      round_under binary64 b d
+        (finite_of_with_sign z _ (
+          subst⁻¹ IsFinite (with_sign-round z binary64 false b d) (subst IsFinite w_is finite))) in
+    let small : N.◌<◌ (grid binary64 a c) (overflow binary64) =
+      omega only (large, grid_of-// binary64 a c c_pos, grid_of-// binary64 b d d_pos,
+        grid_of_mono binary64 _ _ size) in
+    let plain =
+      (HasVal-of_HasValue _ false _ _ (pow_pos (low binary64)) (round_val binary64 a c small)).0 in
+    subst⁻¹ IsFinite r_is
+      (subst IsFinite (with_sign-round s binary64 false a c) (finite_with_sign s _ plain))
+
+-- x and its size bound X, two finite floats
+pub record Under (x X : Float) : Type 0 where
+  pub small : IsFinite x
+  pub large : IsFinite X
+  pub within : val x ≤± val X
+
+pub under : (r w : Float) (q p : ℚ)
+    → Made binary64 r q → Made binary64 w p → IsFinite w → q ≤± p → Under r w
+under r w q p m k finite h =
+    let f = smaller_finite r w q p m k finite h in
+    record {
+      small = f;
+      large = finite;
+      within = subst₂ ◌≤±◌ (sym (made_is r q m f)) (sym (made_is w p k finite)) (fl_within q p h);
+    }
+
+pub under_abs : (x : Float) → IsFinite x → Under x (Ops.abs x)
+under_abs x h =
+    let (f, e) = abs_is x h in
+    record { small = h; large = f; within = subst (λ z. val x ≤± z) (sym e) (within_abs (val x)) }
+
+sum_within : (a b c d : ℚ) → a ≤± c → b ≤± d → (a + b ≤± c + d) × (a - b ≤± c + d)
+sum_within a b c d h k =
+    ( lin (h & k) (reify atom) unfold follows in tt, lin (h & k) (reify atom) unfold follows in tt )
+
+pub under_add : (x X y Y : Float) → Under x X → Under y Y → IsFinite (Ops.◌+◌ X Y)
+    → Under (Ops.◌+◌ x y) (Ops.◌+◌ X Y)
+under_add x X y Y a b h =
+    under _ _ _ _ (add_made binary64 x y a.small b.small) (add_made binary64 X Y a.large b.large) h
+      (sum_within _ _ _ _ a.within b.within).0
+
+pub under_sub : (x X y Y : Float) → Under x X → Under y Y → IsFinite (Ops.◌+◌ X Y)
+    → Under (Ops.◌-◌ x y) (Ops.◌+◌ X Y)
+under_sub x X y Y a b h =
+    under _ _ _ _ (sub_made binary64 x y a.small b.small) (add_made binary64 X Y a.large b.large) h
+      (sum_within _ _ _ _ a.within b.within).1
+
+-- The two factors change places, as in the code.
+pub under_mul : (x X y Y : Float) → Under x X → Under y Y → IsFinite (Ops.◌*◌ X Y)
+    → Under (Ops.◌*◌ y x) (Ops.◌*◌ X Y)
+under_mul x X y Y a b h =
+    let turned : val x * val y ≡ val y * val x = ring (reify atom) unfold alike in tt in
+    under _ _ _ _ (mul_made binary64 y x b.small a.small) (mul_made binary64 X Y a.large b.large) h
+      (subst (λ z. z ≤± val X * val Y) turned (times _ _ _ _ a.within b.within))
+
+-- ---- The difference of two coordinates
+
+pub record Gap (q : ℚ) (x : Float) : Type 0 where
+  pub finite : IsFinite x
+  pub near : q - val x ≤± v * abs (val x)
+
+gap_part : (q z a b : ℚ)
+    → z - q ≤± u * a → a ≤ b + u * a → 𝟘 ≤ a → q - z ≤± v * b
+gap_part q z a b h k n = lin (h & k & n) (reify atom) unfold follows in tt
+
+pub gap_of : (x y : Float) → Good x → Good y → IsFinite (Ops.◌-◌ x y) → Gap (val x - val y) (Ops.◌-◌ x y)
+gap_of x y X Y h =
+    let q = val x - val y in
+    let x_whole = subst (Multiple binary64 0) (Held-val x X) (Multiple-fl binary64 (val x)) in
+    let y_whole = subst (Multiple binary64 0) (Held-val y Y) (Multiple-fl binary64 (val y)) in
+    let whole = Multiple-add binary64 0 _ _ x_whole (Multiple-neg binary64 0 _ y_whole) in
+    let e = fl_error_units binary64 q whole in
+    let near : fl binary64 q - q ≤± u * abs q = lin (e.0 & e.1) (reify atom) unfold follows in tt in
+    let size : abs q ≤ abs (fl binary64 q) + u * abs q =
+      to_abs q _ (lin (near & within_abs (fl binary64 q)) (reify atom) unfold follows in tt) in
+    record {
+      finite = h;
+      near = subst (λ z. q - z ≤± v * abs z) (sym (made_is _ _ (sub_made binary64 x y X.0 Y.0) h))
+        (gap_part q _ (abs q) _ near size (abs_nonneg ℚ_algebra q));
+    }

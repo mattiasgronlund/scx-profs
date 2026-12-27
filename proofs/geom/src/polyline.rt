@@ -1,0 +1,228 @@
+//! A polyline thinned within a tolerance, and places along it by length: `crates/scx-algo/src/geom/polyline.rs`.
+
+use core::num::MaybeNan;
+use std::vec::Vec;
+
+use vectors::{FloatTests, Point3, Vec3};
+
+use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO};
+use crate::num_line::segment_point_distance;
+
+type Real = MaybeNan<f64>;
+
+const MINUS_ONE: Real = MaybeNan::new(-1.0);
+
+// The points at some indices, in order: the first, the last and the turn stay, and each other point passes the test.
+// The contract of `peekable` asks that `next` of its source ends for each source. `filter_map` promises this for a finite source only.
+#[partial]
+#[never_panics]
+pub fn simplify(points: &[Point3], tol: Real, min_step: Real) -> Vec<Point3>
+    ensures thins { specs.IsThinner points.now tol result }
+{
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let turn = loop_turn(points);
+    let mut vertices = simplify_indices(points, tol, turn)
+        .into_iter()
+        .filter_map(|i| points.get(i).map(|&point| (i, point)))
+        .peekable();
+    let Some((mut previous_index, mut previous)) = vertices.next() else {
+        return Vec::new();
+    };
+    let mut simplified = vec![previous];
+    while let Some((index, point)) = vertices.next() {
+        let can_merge = Some(index) != turn
+            && min_step > 0.0
+            && point.distance(previous) < min_step
+            && vertices.peek().is_some_and(|&(next_index, next)| {
+                points
+                    .iter()
+                    .take(next_index)
+                    .skip(previous_index + 1)
+                    .all(|&point| segment_point_distance(previous, next, point).0 <= tol)
+            });
+        if !can_merge {
+            simplified.push(point);
+            (previous_index, previous) = (index, point);
+        }
+    }
+    simplified
+}
+
+// `None` for no points, for two ends that differ, and for fewer than three points.
+#[total]
+fn loop_turn(points: &[Point3]) -> Option<usize>
+    ensures { result ≡ specs.loop_turn points.now }
+{
+    let start = points
+        .first()
+        .filter(|start| Some(*start) == points.last())?;
+    points
+        .iter()
+        .enumerate()
+        .take(points.len() - 1)
+        .skip(1)
+        .max_by(|(_, a), (_, b)| a.distance(*start).total_cmp(&b.distance(*start)))
+        .map(|(index, _)| index)
+}
+
+// The first, the last and the turn stay, and each point that goes away passes the test.
+#[total]
+fn simplify_indices(points: &[Point3], tol: Real, turn: Option<usize>) -> Vec<usize>
+    ensures thins { specs.Thinned points.now tol result }
+    ensures turn { specs.KeepsTurn points.now turn result }
+    ensures whole { specs.all_stay points.now tol ≡ true → result ≡ specs.count_from 0 (length points.now) }
+{
+    let n = points.len();
+    if n <= 2 || tol <= 0.0 || tol.is_nan() {
+        return (0..n).collect();
+    }
+    let mut keep = vec![false; n];
+    // A closed loop's ends coincide. Start with the two spans to its farthest point.
+    let mut stack = vec![(0, n - 1)];
+    if let Some((index, flag)) = match turn {
+        Some(index) => keep.get_mut(index).map(|flag| (index, flag)),
+        None => None,
+    } {
+        *flag = true;
+        stack = vec![(0, index), (index, n - 1)];
+    }
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let Some((&pa, &pb)) = points.get(a).zip(points.get(b)) else {
+            continue;
+        };
+        let mut far = (a + 1, MINUS_ONE);
+        for (i, p) in points.iter().enumerate().take(b).skip(a + 1) {
+            let (d, _) = segment_point_distance(pa, pb, *p);
+            // A distance that is not a number keeps its point.
+            let d = if d.is_nan() { INFINITY } else { d };
+            if d > far.1 {
+                far = (i, d);
+            }
+        }
+        if let Some(flag) = keep.get_mut(far.0).filter(|_| far.1 > tol) {
+            *flag = true;
+            stack.push((a, far.0));
+            stack.push((far.0, b));
+        }
+    }
+    let last = n - 1;
+    keep.into_iter()
+        .enumerate()
+        .filter_map(|(index, keep)| (keep || index == 0 || index == last).then_some(index))
+        .collect()
+}
+
+// Each point with the next one and their distance, in order.
+#[total]
+fn pieces(line: &[Point3]) -> impl Iterator<Item = (Point3, Point3, Real)> + Drop + '_
+    ensures { result ≡ record { source = record { left = line.now; right = record { source = line.now; count = 1 } }; function = record { } } }
+{
+    line.iter()
+        .zip(line.iter().skip(1))
+        .map(|p| ensures { result ≡ (p.0.now, p.1.now, specs.step p.0.now p.1.now) } {
+            let (a, b) = p;
+            (*a, *b, a.distance(*b))
+        })
+}
+
+// The sum of the distances from the first, exactly when it is above 0 and finite.
+#[total]
+fn length(line: &[Point3]) -> Option<Real>
+    ensures { result ≡ specs.path_length line.now }
+{
+    let total: Real = pieces(line).map(|(_, _, l)| l).fold(MINUS_ZERO, |sum, l| sum + l);
+    (total > 0.0 && total.is_finite()).then_some(total)
+}
+
+// The point at the length `t × total`, exactly when the path has a length and `t` is finite; an end for `t` outside `0..1`.
+#[total]
+pub fn point_at(line: &[Point3], t: Real) -> Option<Point3>
+    ensures { result ≡ specs.point_at line.now t }
+{
+    let total = length(line)?;
+    if !t.is_finite() {
+        return None;
+    }
+    if t <= 0.0 {
+        return line.first().copied();
+    }
+    if t >= 1.0 {
+        return line.last().copied();
+    }
+    let goal = total * t;
+    let mut before = ZERO;
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 && before + l >= goal {
+            return Some(a.lerp(b, (goal - before) / l));
+        }
+        before += l;
+    }
+    line.last().copied()
+}
+
+// The part of the first piece with the least gap; at most 1. `None` exactly for no length or a gap that is not finite.
+#[total]
+pub fn nearest_part(line: &[Point3], at: Point3) -> Option<Real>
+    ensures { result ≡ specs.nearest_part line.now at }
+{
+    let total = length(line)?;
+    let (mut before, mut best) = (ZERO, None::<(Real, Real)>);
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 {
+            let (gap, part) = segment_point_distance(a, b, at);
+            if !gap.is_finite() {
+                return None;
+            }
+            if best.is_none_or(|(least, _)| gap < least) {
+                best = Some((gap, before + part * l));
+            }
+        }
+        before += l;
+    }
+    best.map(|(_, along)| (along / total).min(1.0))
+}
+
+#[derive(Clone, Copy)]
+pub struct PathStop {
+    pub total: Real,
+    pub reached: Real,
+    pub stop: Option<Real>,
+}
+
+// The length before sample `i - 1`, and the place between the two planes. `None` exactly as the Rust comment says.
+#[total]
+pub fn stop_between(line: &[Point3], tangents: &[Vec3], i: usize, end: Point3) -> Option<PathStop>
+    ensures refuses { ¬ specs.Placed line.now tangents.now i end → result ≡ None }
+    ensures finds { specs.Placed line.now tangents.now i end → result ≡ specs.stop_between line.now tangents.now i end }
+{
+    let total = length(line)?;
+    let finite = end.is_finite() && tangents.iter().all(|t| t.is_finite());
+    if !finite || i >= line.len() || tangents.len() != line.len() {
+        return None;
+    }
+    let Some(h) = i.checked_sub(1) else {
+        return Some(PathStop {
+            total,
+            reached: 0.0,
+            stop: None,
+        });
+    };
+    let reached: Real = pieces(line).take(h).map(|(_, _, l)| l).fold(MINUS_ZERO, |sum, l| sum + l);
+    let (from, to) = (*line.get(h)?, *line.get(i)?);
+    let past =
+        |p: Point3, k: usize| Some(end.distance_along(p, *tangents.get(k)?.length_and_unit()?.1));
+    let stop = past(from, h).zip(past(to, i)).and_then(|(a, b)| {
+        let between = a >= 0.0 && b < 0.0;
+        between.then(|| reached + from.distance(to) * (a / (a - b)))
+    });
+    Some(PathStop {
+        total,
+        reached,
+        stop,
+    })
+}

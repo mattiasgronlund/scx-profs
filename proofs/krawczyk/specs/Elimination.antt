@@ -1,0 +1,128 @@
+-- The eliminations, as the code does them. A matrix is the list of its rows.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Methods use total_cmp
+from Rattle.core.specs.Traits.Iterator.Results use greater
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.krawczyk.specs.Inverses use kept, regular, zero_float
+from Rattle.krawczyk.specs.Scaled use one
+from RattleFloats.Ieee use Float, binary64, div, eq, is_nan, mul, sub
+from native.List use drop, get_elem?, length, replicate, set, take
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- An entry of a row, and a row of a matrix; 0 and the empty row where there is none
+abbrev pub nth : List Float → ℕ → Float
+nth row j = elim (get_elem? row j) [ some v ↦ v | none ↦ zero_float ]
+
+abbrev pub row_at : List (List Float) → ℕ → List Float
+row_at a i = elim (get_elem? a i) [ some row ↦ row | none ↦ [] ]
+
+abbrev pub entry : List (List Float) → (i j : ℕ) → Float
+entry a i j = nth (row_at a i) j
+
+abbrev pub exchanged : {A : Type 0} → List A → (i j : ℕ) → List A
+exchanged a i j = elim (get_elem? a i) [
+    | some x ↦ elim (get_elem? a j) [ some y ↦ set (set a i y) j x | none ↦ a ]
+    | none ↦ a
+  ]
+
+-- v - x₀ y₀ - x₁ y₁ - …
+abbrev pub minus : (v : Float) (row y : List Float) → Float
+minus v [] _ = v
+minus v (_ ∷ _) [] = v
+minus v (x ∷ row) (b ∷ y) = minus (sub binary64 v (mul binary64 x b)) row y
+
+-- The back substitution for the column `4 + k` of four rows, after the last `n` rows
+unfoldable pub back : (a : List (List Float)) (k n : ℕ) → List Float
+back a k zero = [ zero_float, zero_float, zero_float, zero_float ]
+back a k (suc n) =
+    let c = 3 - n in
+    let row = row_at a c in
+    set (back a k n) c (div binary64 (minus (nth row (4 + k)) (drop (suc c) (take 4 row)) (drop (suc c) (back a k n))) (nth row c))
+
+-- ---- Gauss and Jordan's elimination
+
+-- What `total_cmp` gives where neither number is a NaN. The bits of a NaN are open, and so is its order.
+abbrev pub Compares : Float → Float → Ordering → Type 0
+Compares x y order = is_nan x ≡ false → is_nan y ≡ false → order ≡ total_cmp binary64 x y
+
+-- `p` is the row with the largest entry of column `k`, from the row `k` and the `n` rows after it. It is the last of
+-- equal ones.
+abbrev pub Largest : (a : List (List Float)) (k n p : ℕ) → Type 0
+Largest a k zero p = p ≡ k
+Largest a k (suc n) p =
+    (q : ℕ) × Largest a k n q × (order : Ordering)
+    × Compares (abs (entry a q k)) (abs (entry a (suc k + n) k)) order × (p ≡ greater order q (suc k + n))
+
+-- Row `i` of each matrix gets a 1 at its place `i`.
+abbrev pub ones_from : (i : ℕ) → List (List Float) → List (List Float)
+ones_from _ [] = []
+ones_from i (row ∷ rows) = set row i one ∷ ones_from (suc i) rows
+
+abbrev pub unit_rows : ℕ → List (List Float)
+unit_rows n = ones_from 0 (replicate n (replicate n zero_float))
+
+abbrev pub divided : Float → List Float → List Float
+divided pivot = map (λ x. div binary64 x pivot)
+
+-- row - f * top
+abbrev pub less_times : (f : Float) (row top : List Float) → List Float
+less_times _ [] _ = []
+less_times _ (x ∷ row) [] = x ∷ row
+less_times f (x ∷ row) (y ∷ top) = sub binary64 x (mul binary64 f y) ∷ less_times f row top
+
+-- The rows of the matrix, and those of its inverse so far
+pub record Both : Type 0 where
+  pub a : List (List Float)
+  pub inv : List (List Float)
+
+-- Row `i` loses the pivot's row `k` as many times as its entry of column `k` says.
+abbrev pub one_row : (k : ℕ) (ak ik : List Float) (i : ℕ) → Both → Both
+one_row k ak ik i m =
+    let f = entry m.a i k in
+    cond (eqb i k) m (cond (eq f zero_float) m
+      (record { a = set m.a i (less_times f (row_at m.a i) ak); inv = set m.inv i (less_times f (row_at m.inv i) ik) }))
+
+-- The first `n` rows
+unfoldable pub cleared : (k : ℕ) (ak ik : List Float) (n : ℕ) → Both → Both
+cleared k ak ik zero m = m
+cleared k ak ik (suc n) m = one_row k ak ik n (cleared k ak ik n m)
+
+-- Column `k` of a matrix with `n` rows: exchange the rows `k` and `p`, divide the pivot's row, clear the column.
+abbrev pub one_pivot : (n k p : ℕ) → Both → Option Both
+one_pivot n k p m =
+    let a = exchanged m.a k p in
+    let inv = exchanged m.inv k p in
+    let pivot = entry a k k in
+    let ak = divided pivot (row_at a k) in
+    let ik = divided pivot (row_at inv k) in
+    cond (regular pivot) (some (cleared k ak ik n (record { a = set a k ak; inv = set inv k ik }))) none
+
+-- `result` comes from the first `k` columns, or is `none` where a pivot is 0 or not finite.
+abbrev pub Pivoted : (n k : ℕ) → Both → (result : Option Both) → Type 0
+Pivoted n zero m result = result ≡ some m
+Pivoted n (suc k) m result =
+    (before : Option Both) × Pivoted n k m before
+    × elim before [
+      | some b ↦ (p : ℕ) × Largest b.a k (n - suc k) p × (result ≡ one_pivot n k p b)
+      | none ↦ result ≡ none
+    ]
+
+abbrev pub started : (n : ℕ) → List (List Float) → Both
+started n a = record { a = a; inv = unit_rows n }
+
+-- The inverse, if each pivot is finite and not 0 and all the entries are finite
+abbrev pub GaussJordan : (n : ℕ) → List (List Float) → Option (List (List Float)) → Type 0
+GaussJordan n a result =
+    (last : Option Both) × Pivoted n n (started n a) last
+    × (result ≡ elim last [ some m ↦ kept m.inv | none ↦ none ])
+
+-- The rows of the matrix that has these `n` columns
+abbrev pub IsTurned : (n : ℕ) (columns rows : List (List Float)) → Type 0
+IsTurned n columns rows =
+    (length rows ≡ n) × ((i : ℕ) (row : List Float) → get_elem? rows i ≡ some row → length row ≡ n)
+    × ((i j : ℕ) → entry rows i j ≡ entry columns j i)

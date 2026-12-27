@@ -1,0 +1,2036 @@
+//! Polynomials in Bernstein form of `crates/scx-algo/src/bernstein.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use std::borrow::Cow;
+
+use errors::{Invalid, NumError, Result};
+use vectors::Vec3;
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const HALF: Real = 0.5;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+
+pub const OP: &str = "offset::construction::bernstein";
+
+pub const MAX_DEGREE: usize = 128;
+
+pub const MAX_WIDE_DEGREE: usize = 512;
+
+pub const UNIT: Real = MaybeNan::new(f64::EPSILON * 0.5);
+
+#[total]
+pub fn gamma(n: usize) -> Real
+    ensures { result ≡ specs.gamma n }
+{
+    let nu = <usize as FloatCast<Real>>::cast(n) * UNIT;
+    nu / (ONE - nu)
+}
+
+#[total]
+const fn invalid(reason: Invalid) -> NumError
+    ensures { specs.Refuses reason result }
+{
+    NumError::invalid_input(OP, reason)
+}
+
+/// Pascal's triangle from row `from` up to row `to`, each row from the one before.
+#[total]
+fn pascal_rows(from: &[Real], count: usize) -> Vec<Vec<Real>>
+    ensures { result ≡ specs.rows_from from.now count }
+{
+    let mut rows: Vec<Vec<Real>> = Vec::with_capacity(count);
+    let mut row = from.to_vec();
+    for _ in 0..count {
+        let next: Vec<Real> = core::iter::once(ONE)
+            .chain(row.windows(2).map(|w| match *w {
+                [a, b] => a + b,
+                _ => ZERO,
+            }))
+            .chain(core::iter::once(ONE))
+            .collect();
+        rows.push(row);
+        row = next;
+    }
+    rows
+}
+
+/// Pascal's triangle up to row `2 * MAX_DEGREE`, built once.
+#[total]
+fn pascal() -> &'static [Vec<Real>]
+    ensures { result.now ≡ specs.common }
+{
+    pascal_rows(&[ONE], 2 * MAX_DEGREE + 1).leak()
+}
+
+/// Its rows past `2 * MAX_DEGREE` up to `2 * MAX_WIDE_DEGREE`, built once on the first wide
+/// binomial (only the wide products read them; the common table stays as small as before).
+#[total]
+fn pascal_wide() -> &'static [Vec<Real>]
+    ensures { result.now ≡ specs.wide }
+{
+    let last = pascal().last().map_or(&[ONE][..], Vec::as_slice);
+    let mut rows = pascal_rows(last, 2 * (MAX_WIDE_DEGREE - MAX_DEGREE) + 1);
+    // the first is the common table's last
+    rows.remove(0);
+    rows.leak()
+}
+
+/// `C(n, k)` as `f64`, for `n <= 2 * MAX_WIDE_DEGREE`.
+#[total]
+pub fn binomial(n: usize, k: usize) -> Real
+    ensures { result ≡ specs.binomial n k }
+{
+    match LOW.get(n) {
+        Some(row) => row.get(k).copied().unwrap_or(ZERO),
+        None => tabled(n, k),
+    }
+}
+
+/// The first rows of Pascal's triangle, zero past `k = n`.
+const LOW: [[Real; 7]; 7] = [
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0],
+    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0],
+    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0],
+    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0],
+];
+
+/// [`binomial`] from the tables.
+#[total]
+fn tabled(n: usize, k: usize) -> Real
+    ensures { result ≡ specs.binomial n k }
+{
+    let common = pascal();
+    let row = match common.get(n) {
+        Some(row) => Some(row),
+        None => pascal_wide().get(n - common.len()),
+    };
+    row.and_then(|r| r.get(k)).copied().unwrap_or(ZERO)
+}
+
+/// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, as [`binomial`] gives each.
+#[total]
+fn binomials(n: usize) -> &'static [Real]
+    ensures { result.now ≡ specs.binomials n }
+{
+    let common = pascal();
+    match common.get(n) {
+        Some(row) => row,
+        None => pascal_wide()
+            .get(n - common.len())
+            .map_or(&[][..], Vec::as_slice),
+    }
+}
+
+/// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
+/// ([`Bernstein2::bicubic`]): the same sums in the same order as [`accumulate_any`], in arrays of the
+/// known sizes, then over the product's binomials; the coefficients row by row.
+#[total]
+fn bicubic_product(a: &[[Real; 4]; 4], b: &[[Real; 4]; 4]) -> Vec<Real>
+    ensures { specs.Grid 7 7 (specs.bicubic_product a.now b.now) result }
+{
+    let mut out = [[ZERO; 7]; 7];
+    for (ia, ra) in a.iter().enumerate() {
+        for (ib, rb) in b.iter().enumerate() {
+            let Some(row) = out.get_mut(ia + ib) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = row.get_mut(ja..ja + 4) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+    let [.., b6] = &LOW;
+    let mut flat = Vec::with_capacity(49);
+    for (row, &bi) in out.iter().zip(b6) {
+        flat.extend(row.iter().zip(b6).map(|(&x, &bj)| x / (bi * bj)));
+    }
+    flat
+}
+
+/// [`Bernstein2::mul_within`]'s sums for `b`'s rows `N` long: `a`'s coefficients times their
+/// binomials, each times all of `b` (scaled already), into `out`'s rows `w` long. The terms of
+/// a coefficient of the product come in `a`'s order, row by row.
+#[inline(never)]
+#[total]
+fn accumulate<const N: usize>(a: &Bernstein2, b: &[Real], w: usize, out: &mut [Real])
+    requires { specs.Fits (a.now.dv + 1) N w (a.now.du + 1) (length b.now / N) b.now out.old }
+    ensures {
+        specs.Accumulates (specs.weighted a.now.du a.now.dv (specs.coeff a.now)) (a.now.dv + 1) N w (a.now.du + 1)
+          (length b.now / N) b.now out.old out.new
+    }
+{
+    let (bu, bv) = (binomials(a.du), binomials(a.dv));
+    for (ia, (ra, &bi)) in a.rows().zip(bu).enumerate() {
+        for (ja, (&x, &bj)) in ra.iter().zip(bv).enumerate() {
+            let x = x * bi * bj;
+            for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
+                let at = (ia + ib) * w + ja;
+                // The contract of `<&mut [Real; N]>::try_from` does not say that the slice gets back what the array ends as.
+                let Some(slots) = out.get_mut(at..at + N) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
+/// [`accumulate`] for `b`'s rows of any length `wb` and `a`'s rows `wa` long, `a` scaled too.
+#[total]
+fn accumulate_any(a: &[Real], b: &[Real], widths: (usize, usize, usize), out: &mut [Real])
+    requires {
+        0 < widths.0 × widths.0 ≤ 513 × length a.now ≤ 513 * widths.0
+        × (length a.now ≡ length a.now / widths.0 * widths.0)
+        × specs.Fits widths.0 widths.1 widths.2 (length a.now / widths.0) (length b.now / widths.1) b.now out.old
+    }
+    ensures {
+        specs.Accumulates (specs.flat a.now widths.0) widths.0 widths.1 widths.2 (length a.now / widths.0)
+          (length b.now / widths.1) b.now out.old out.new
+    }
+{
+    let (wa, wb, w) = widths;
+    if wa == 0 || wb == 0 {
+        return;
+    }
+    for (ia, ra) in a.chunks_exact(wa).enumerate() {
+        for (ib, rb) in b.chunks_exact(wb).enumerate() {
+            let row = (ia + ib) * w;
+            let Some(dst) = out.get_mut(row..row + w) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = dst.get_mut(ja..ja + wb) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
+/// The operations a polynomial and a bounded polynomial share, so [`Poly3`] serves both.
+pub trait Algebra {
+    ghost multiplies: { specs.Multiplying Self };
+    ghost adds: { specs.Adding Self };
+    ghost is_constant: { specs.ieee.Float → Self → Type 0 };
+    ghost slopes_u: { Self → Self → Type 0 };
+    ghost slopes_v: { Self → Self → Type 0 };
+    ghost scales: { Self → specs.ieee.Float → Self → Type 0 };
+    ghost swaps: { Self → Self → Type 0 };
+    ghost flips: { Self → Self → Type 0 };
+    ghost divides: { Self → Option Self → Type 0 };
+
+    /// The product.
+    fn mul(&self, other: &Self) -> Result<Self>
+        ensures { multiplies self.now other.now result };
+    /// The sum, in the larger degrees.
+    fn add(&self, other: &Self) -> Result<Self>
+        ensures { adds self.now other.now specs.one result };
+    /// The difference, in the larger degrees.
+    fn sub(&self, other: &Self) -> Result<Self>
+        ensures { adds self.now other.now specs.minus_one result };
+    /// `self + x * other`, in the larger degrees.
+    fn add_scaled(&self, other: &Self, x: Real) -> Result<Self>
+        ensures { adds self.now other.now x result };
+    /// The constant `x`, exact.
+    fn constant(x: Real) -> Self
+        ensures { is_constant x result };
+    /// The partial derivative in the first parameter.
+    fn deriv_u(&self) -> Self
+        ensures { slopes_u self.now result };
+    /// The partial derivative in the second parameter.
+    fn deriv_v(&self) -> Self
+        ensures { slopes_v self.now result };
+    /// `x` times the polynomial.
+    fn scale(&self, x: Real) -> Self
+        ensures { scales self.now x result };
+    /// The polynomial with its two parameters swapped.
+    fn transpose_uv(&self) -> Self
+        ensures { swaps self.now result };
+    /// The polynomial with its second parameter reversed.
+    fn flip_v(&self) -> Self
+        ensures { flips self.now result };
+    /// The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`.
+    fn div_v1(&self) -> Option<Self>
+        ensures { divides self.now result };
+}
+
+/// A tensor-product Bernstein polynomial on `[0, 1]^2`.
+#[derive(Clone, Drop)]
+#[total]
+pub struct Bernstein2 {
+    du: usize,
+    dv: usize,
+    /// `c[i * (dv + 1) + j]`.
+    c: Vec<Real>,
+    ghost sized: { length c ≡ (du + 1) * (dv + 1) },
+    ghost small: { du ≤ 512 × dv ≤ 512 },
+}
+
+impl Bernstein2 {
+    /// The polynomial with coefficients `c`, row by row of the first direction.
+    #[total]
+    pub fn new(du: usize, dv: usize, c: Vec<Real>) -> Result<Self>
+        ensures { specs.Makes 128 du dv c result }
+    {
+        Self::new_within(du, dv, c, MAX_DEGREE)
+    }
+
+    /// [`Bernstein2::new`] of degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn new_wide(du: usize, dv: usize, c: Vec<Real>) -> Result<Self>
+        ensures { specs.Makes 512 du dv c result }
+    {
+        Self::new_within(du, dv, c, MAX_WIDE_DEGREE)
+    }
+
+    #[total]
+    fn new_within(du: usize, dv: usize, c: Vec<Real>, bound: usize) -> Result<Self>
+        requires { bound ≤ 512 }
+        ensures { specs.Makes bound du dv c result }
+    {
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if c.len() != (du + 1) * (dv + 1) {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        Ok(Self { du, dv, c })
+    }
+
+    /// The constant `x`.
+    #[total]
+    pub fn constant(x: Real) -> Self
+        ensures { specs.Has result 0 0 (λ _ _. x) }
+    {
+        Self {
+            du: 0,
+            dv: 0,
+            c: vec![x],
+        }
+    }
+
+    /// The degrees.
+    #[total]
+    pub const fn degrees(&self) -> (usize, usize)
+        ensures { result ≡ (self.now.du, self.now.dv) }
+    {
+        (self.du, self.dv)
+    }
+
+    /// The coefficients, row by row of the first direction.
+    #[total]
+    pub fn coefficients(&self) -> &[Real]
+        ensures { result.now ≡ self.now.c }
+    {
+        &self.c
+    }
+
+    #[total]
+    fn rows(&self) -> impl Iterator<Item = &[Real]> + Drop + '_
+        ensures { (result.rest ≡ self.now.c) × (result.size ≡ self.now.dv + 1) }
+    {
+        self.c.chunks(self.dv + 1)
+    }
+
+    /// The two halves of the polynomial split at `t` of the second parameter, each
+    /// reparametrised to `[0, 1]` (de Casteljau).
+    #[total]
+    pub fn split_v(&self, t: Real) -> (Self, Self)
+        ensures {
+            specs.Has result.0 self.now.du self.now.dv (specs.low_v t (specs.coeff self.now))
+            × specs.Has result.1 self.now.du self.now.dv (specs.high_v t self.now.dv (specs.coeff self.now))
+        }
+    {
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_rows(&mut left, &mut right, self.dv + 1, t);
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
+    }
+
+    /// The two halves split at `t` of the first parameter, each reparametrised to `[0, 1]`.
+    #[total]
+    pub fn split_u(&self, t: Real) -> (Self, Self)
+        ensures {
+            specs.Has result.0 self.now.du self.now.dv (specs.low_u t (specs.coeff self.now))
+            × specs.Has result.1 self.now.du self.now.dv (specs.high_u t self.now.du (specs.coeff self.now))
+        }
+    {
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_columns(&mut left, &mut right, self.dv + 1, t);
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
+    }
+
+    /// The polynomial on `[u0, u1] x [v0, v1]` (inside the square), reparametrised to
+    /// the unit square.
+    #[total]
+    pub fn restrict(&self, u0: Real, u1: Real, v0: Real, v1: Real) -> Self
+        ensures {
+            specs.Has result self.now.du self.now.dv
+              (specs.restricted self.now.du self.now.dv (specs.coeff self.now) u0 u1 v0 v1)
+        }
+    {
+        let mut p = self.clone();
+        if u0 > 0.0 {
+            p = p.split_u(u0).1;
+        }
+        if u1 < 1.0 {
+            p = p.split_u((u1 - u0) / (ONE - u0)).0;
+        }
+        if v0 > 0.0 {
+            p = p.split_v(v0).1;
+        }
+        if v1 < 1.0 {
+            p = p.split_v((v1 - v0) / (ONE - v0)).0;
+        }
+        p
+    }
+
+    /// The value at `(u, v)` (de Casteljau).
+    #[total]
+    pub fn eval(&self, u: Real, v: Real) -> Real
+        ensures { result ≡ specs.eval self.now u v }
+    {
+        let mut scratch = Vec::new();
+        let column: Vec<Real> = self.rows().map(|r| eval_1d(r, v, &mut scratch)).collect();
+        eval_1d(&column, u, &mut scratch)
+    }
+
+    /// A bicubic's coefficients times their binomials, as [`Self::mul_within`] scales them
+    /// (`(c C(3, i)) C(3, j)`); `None` for other degrees.
+    #[total]
+    fn bicubic(&self) -> Option<[[Real; 4]; 4]>
+        ensures { specs.Bicubic self.now result }
+    {
+        if (self.du, self.dv) != (3, 3) {
+            return None;
+        }
+        let [_, _, _, b, ..] = &LOW;
+        let mut out = [[ZERO; 4]; 4];
+        for ((row, r), &bi) in out.iter_mut().zip(self.rows()).zip(b) {
+            for ((slot, &x), &bj) in row.iter_mut().zip(r).zip(b) {
+                *slot = x * bi * bj;
+            }
+        }
+        Some(out)
+    }
+
+    /// The smallest coefficient: a lower bound of the polynomial on the square.
+    #[total]
+    pub fn min_coefficient(&self) -> Real
+        ensures { result ≡ specs.smallest self.now.c }
+    {
+        self.c.iter().copied().fold(INFINITY, Real::min)
+    }
+
+    /// The largest coefficient: an upper bound of the polynomial on the square.
+    #[total]
+    pub fn max_coefficient(&self) -> Real
+        ensures { result ≡ specs.largest self.now.c }
+    {
+        self.c.iter().copied().fold(NEG_INFINITY, Real::max)
+    }
+
+    /// The largest coefficient magnitude: a bound of the polynomial's magnitude on the square.
+    #[total]
+    pub fn max_abs_coefficient(&self) -> Real
+        ensures { result ≡ specs.magnitude self.now.c }
+    {
+        self.c.iter().fold(ZERO, |m, x| m.max(x.abs()))
+    }
+
+    /// `x` times the polynomial.
+    #[total]
+    pub fn scale(&self, x: Real) -> Self
+        ensures { specs.Has result self.now.du self.now.dv (specs.scaled self.now x) }
+    {
+        Self {
+            du: self.du,
+            dv: self.dv,
+            c: self.c.iter().map(|c| c * x).collect(),
+        }
+    }
+
+    /// The product `self * other`, of degrees the sums of theirs.
+    #[total]
+    pub fn mul(&self, other: &Self) -> Result<Self>
+        ensures { specs.Multiplies 128 self.now other.now result }
+    {
+        self.mul_within(other, MAX_DEGREE)
+    }
+
+    /// [`Self::mul`] for a product of degrees up to [`MAX_WIDE_DEGREE`]: the same arithmetic.
+    #[total]
+    pub fn mul_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.Multiplies 512 self.now other.now result }
+    {
+        self.mul_within(other, MAX_WIDE_DEGREE)
+    }
+
+    /// The coefficient `(i, j)` of [`Self::mul`]'s product, alone and with the same bits: the
+    /// same terms (each factor's coefficient times its binomials) summed in the same order,
+    /// `self`'s coefficients row by row, then over the product's binomials.
+    #[total]
+    pub fn mul_coefficient(&self, other: &Self, i: usize, j: usize) -> Result<Real>
+        ensures { specs.GivesOne self.now other.now i j result }
+    {
+        let (du, dv) = (self.du + other.du, self.dv + other.dv);
+        if du > MAX_DEGREE || dv > MAX_DEGREE {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if i > du || j > dv {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        let (av, bv) = (binomials(self.dv), binomials(other.dv));
+        let (first, last) = (j.saturating_sub(other.dv), j.min(self.dv));
+        let mut sum = ZERO;
+        for ia in i.saturating_sub(other.du)..=i.min(self.du) {
+            let ib = i - ia;
+            let (Some(ra), Some(rb)) = (self.rows().nth(ia), other.rows().nth(ib)) else {
+                return Err(invalid(Invalid::SizeMismatch));
+            };
+            let (ai, bi) = (binomial(self.du, ia), binomial(other.du, ib));
+            // `self`'s columns `first..=last` meet `other`'s from `j - first` down
+            let xs = ra.iter().zip(av).take(last + 1).skip(first);
+            let ys = rb.iter().zip(bv).take(j - first + 1).rev();
+            for ((&x, &aj), (&y, &bj)) in xs.zip(ys) {
+                sum += (x * ai * aj) * (y * bi * bj);
+            }
+        }
+        Ok(sum / (binomial(du, i) * binomial(dv, j)))
+    }
+
+    /// The product, refused past `bound` in either direction.
+    #[total]
+    fn mul_within(&self, other: &Self, bound: usize) -> Result<Self>
+        requires { bound ≤ 512 }
+        ensures { specs.Multiplies bound self.now other.now result }
+    {
+        let (du, dv) = (self.du + other.du, self.dv + other.dv);
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if dv == 0 || du == 0 {
+            // A polynomial in just one direction (e.g. the weights of a
+            // section's fourth derivative). The other binomials are all
+            // one. Convolve the coefficients in the tensor product's
+            // order without building either scaled table.
+            let (a, b) = (binomials(self.du + self.dv), binomials(other.du + other.dv));
+            let mut out = vec![ZERO; du + dv + 1];
+            for (i, (&x, &bi)) in self.c.iter().zip(a).enumerate() {
+                let Some(dst) = out.get_mut(i..i + other.c.len()) else {
+                    continue;
+                };
+                let x = x * bi;
+                for ((slot, &y), &bj) in dst.iter_mut().zip(&other.c).zip(b) {
+                    *slot += x * (y * bj);
+                }
+            }
+            for (slot, &bi) in out.iter_mut().zip(binomials(du + dv)) {
+                *slot /= bi;
+            }
+            return Self::new_within(du, dv, out, bound);
+        }
+        if let Some(a) = self.bicubic() {
+            // a square's factors are one: scaled once
+            let b = other.bicubic();
+            if let Some(b) = b {
+                return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
+            }
+        }
+        // a factor's coefficients times their binomials: `(c C(du, i)) C(dv, j)`
+        let scaled = |f: &Self| -> Vec<Real>
+            ensures { specs.Grid (f.now.du + 1) (f.now.dv + 1) (specs.weighted f.now.du f.now.dv (specs.coeff f.now)) result }
+        {
+            let (bu, bv) = (binomials(f.du), binomials(f.dv));
+            let mut out = f.c.clone();
+            for (row, &bi) in out.chunks_mut(f.dv + 1).zip(bu) {
+                for (x, &bj) in row.iter_mut().zip(bv) {
+                    *x = *x * bi * bj;
+                }
+            }
+            out
+        };
+        let (wa, wb, w) = (self.dv + 1, other.dv + 1, dv + 1);
+        let b = scaled(other);
+        let mut out = vec![ZERO; (du + 1) * w];
+        match wb {
+            2 => accumulate::<2>(self, &b, w, &mut out),
+            3 => accumulate::<3>(self, &b, w, &mut out),
+            4 => accumulate::<4>(self, &b, w, &mut out),
+            5 => accumulate::<5>(self, &b, w, &mut out),
+            6 => accumulate::<6>(self, &b, w, &mut out),
+            7 => accumulate::<7>(self, &b, w, &mut out),
+            8 => accumulate::<8>(self, &b, w, &mut out),
+            9 => accumulate::<9>(self, &b, w, &mut out),
+            10 => accumulate::<10>(self, &b, w, &mut out),
+            11 => accumulate::<11>(self, &b, w, &mut out),
+            12 => accumulate::<12>(self, &b, w, &mut out),
+            13 => accumulate::<13>(self, &b, w, &mut out),
+            _ => accumulate_any(&scaled(self), &b, (wa, wb, w), &mut out),
+        }
+        let (bu, bv) = (binomials(du), binomials(dv));
+        for (row, &bi) in out.chunks_mut(w).zip(bu) {
+            for (slot, &bj) in row.iter_mut().zip(bv) {
+                *slot /= bi * bj;
+            }
+        }
+        Self::new_within(du, dv, out, bound)
+    }
+
+    /// The polynomial in degrees `(du, dv)`, each at least its own (a product with ones).
+    #[total]
+    pub fn elevate(&self, du: usize, dv: usize) -> Result<Self>
+        ensures { specs.Raises 128 self.now du dv result }
+    {
+        self.elevate_within(du, dv, MAX_DEGREE)
+    }
+
+    /// [`Self::elevate`] to degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn elevate_wide(&self, du: usize, dv: usize) -> Result<Self>
+        ensures { specs.Raises 512 self.now du dv result }
+    {
+        self.elevate_within(du, dv, MAX_WIDE_DEGREE)
+    }
+
+    /// [`Self::elevate`] to degrees up to `bound`.
+    #[total]
+    fn elevate_within(&self, du: usize, dv: usize, bound: usize) -> Result<Self>
+        requires { bound ≤ 512 }
+        ensures { specs.Raises bound self.now du dv result }
+    {
+        if du < self.du || dv < self.dv {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        if du == self.du && dv == self.dv {
+            return Ok(self.clone());
+        }
+        // Before the ones are counted: their number can be too large for a `usize`.
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        let ones = Self::new_within(
+            du - self.du,
+            dv - self.dv,
+            vec![ONE; (du - self.du + 1) * (dv - self.dv + 1)],
+            bound,
+        )?;
+        self.mul_within(&ones, bound)
+    }
+
+    /// `self + x * other`, in the larger of the two degrees (wide where either is: the
+    /// degrees of a sum are its terms').
+    #[total]
+    pub fn add_scaled(&self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.Adds self.now other.now x result }
+    {
+        let (du, dv) = (self.du.max(other.du), self.dv.max(other.dv));
+        let (a, o) = (self.raised(du, dv)?, other.raised(du, dv)?);
+        let c = a.c.iter().zip(&o.c).map(|(p, q)| p + x * q).collect();
+        Self::new_wide(du, dv, c)
+    }
+
+    /// [`Self::elevate_wide`], read as it is where already in degrees `(du, dv)`.
+    #[total]
+    fn raised(&self, du: usize, dv: usize) -> Result<Cow<'_, Self>>
+        ensures { specs.Lends self.now du dv result }
+    {
+        if (self.du, self.dv) == (du, dv) {
+            Ok(Cow::Borrowed(self))
+        } else {
+            self.elevate_wide(du, dv).map(|owned| Cow::Owned(owned))
+        }
+    }
+
+    /// `self + other`.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.Adds self.now other.now specs.one result }
+    {
+        self.add_scaled(other, 1.0)
+    }
+
+    /// `self - other`.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.Adds self.now other.now specs.minus_one result }
+    {
+        self.add_scaled(other, -1.0)
+    }
+
+    /// The partial derivative in the first parameter.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures { specs.Has result (self.now.du - 1) self.now.dv (specs.slope_u self.now) }
+    {
+        if self.du == 0 {
+            return Self {
+                du: 0,
+                dv: self.dv,
+                c: vec![ZERO; self.dv + 1],
+            };
+        }
+        let k = <usize as FloatCast<Real>>::cast(self.du);
+        // perf: one vector filled in place, no vector per row (row PF6106: a field trace
+        // takes these partials of every square)
+        let w = self.dv + 1;
+        let c = self
+            .c
+            .iter()
+            .zip(self.c.iter().skip(w))
+            .map(|(x, y)| k * (y - x))
+            .collect();
+        Self {
+            du: self.du - 1,
+            dv: self.dv,
+            c,
+        }
+    }
+
+    /// The partial derivative in the second parameter.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures { specs.Has result self.now.du (self.now.dv - 1) (specs.slope_v self.now) }
+    {
+        if self.dv == 0 {
+            return Self {
+                du: self.du,
+                dv: 0,
+                c: vec![ZERO; self.du + 1],
+            };
+        }
+        let k = <usize as FloatCast<Real>>::cast(self.dv);
+        // perf: one vector filled in place, no vector per row (row PF6106)
+        let mut c = Vec::with_capacity(self.c.len() - (self.du + 1));
+        for r in self.rows() {
+            c.extend(r.windows(2).map(|w| match *w {
+                [x, y] => k * (y - x),
+                _ => ZERO,
+            }));
+        }
+        Self {
+            du: self.du,
+            dv: self.dv - 1,
+            c,
+        }
+    }
+
+    #[total]
+    fn transpose(&self) -> Self
+        ensures { specs.Has result self.now.dv self.now.du (specs.swapped self.now) }
+    {
+        let mut c = Vec::with_capacity(self.c.len());
+        for j in 0..=self.dv {
+            c.extend(self.c.iter().skip(j).step_by(self.dv + 1));
+        }
+        Self {
+            du: self.dv,
+            dv: self.du,
+            c,
+        }
+    }
+
+    /// The polynomial with its two parameters swapped.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures { specs.Has result self.now.dv self.now.du (specs.swapped self.now) }
+    {
+        self.transpose()
+    }
+
+    /// The polynomial with its second parameter reversed.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures { specs.Has result self.now.du self.now.dv (specs.flipped self.now) }
+    {
+        let mut c = Vec::with_capacity(self.c.len());
+        for row in self.rows() {
+            c.extend(row.iter().rev().copied());
+        }
+        Self {
+            du: self.du,
+            dv: self.dv,
+            c,
+        }
+    }
+
+    /// `1 - v`.
+    #[total]
+    pub fn one_minus_v() -> Self
+        ensures { specs.Has result 0 1 specs.one_minus_v }
+    {
+        Self {
+            du: 0,
+            dv: 1,
+            c: vec![ONE, ZERO],
+        }
+    }
+
+    /// The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.Divides self.now result }
+    {
+        if self.dv == 0 {
+            return None;
+        }
+        let dv_f = <usize as FloatCast<Real>>::cast(self.dv);
+        let mut c = Vec::with_capacity(self.du.saturating_add(1) * self.dv);
+        for row in self.rows() {
+            let (&last, head) = row.split_last()?;
+            if last != 0.0 {
+                return None;
+            }
+            for (j, &val) in head.iter().enumerate() {
+                let denom = <usize as FloatCast<Real>>::cast(self.dv - j);
+                c.push((val * dv_f) / denom);
+            }
+        }
+        Some(Self {
+            du: self.du,
+            dv: self.dv - 1,
+            c,
+        })
+    }
+
+    /// The determinant of a 3 x 3 matrix of polynomials, by its first row.
+    #[total]
+    pub fn det3(m: [[&Self; 3]; 3]) -> Result<Self>
+        ensures { specs.Det3 (specs.Multiplies 128) specs.Adds specs.IsConstant (specs.matrix m) result }
+    {
+        det3(m)
+    }
+
+    /// The 3 x 3 minors of the first three rows `rows` of a 4 x 4 matrix of polynomials.
+    #[total]
+    pub fn det4_minors(rows: [&[Self; 4]; 3]) -> Result<[Self; 4]>
+        ensures { specs.Minors (specs.Multiplies 128) specs.Adds specs.IsConstant (specs.values rows) result }
+    {
+        det4_minors(rows)
+    }
+
+    /// The determinant of a 4 x 4 matrix of polynomials along its last row `last`.
+    #[total]
+    pub fn det4_along(last: [&Self; 4], minors: &[Self; 4]) -> Result<Self>
+        ensures { specs.Det4 (specs.Multiplies 128) specs.Adds specs.IsConstant (specs.values last) minors.now result }
+    {
+        det4_along(last, minors)
+    }
+}
+
+/// [`Bernstein2::det3`] for either algebra: the same products and sums in the same order.
+#[total]
+fn det3<P: Algebra + Drop>(m: [[&P; 3]; 3]) -> Result<P>
+    ensures { specs.Det3 P-Algebra.multiplies P-Algebra.adds P-Algebra.is_constant (specs.matrix m) result }
+{
+    #[total]
+    fn at<P>(row: [&P; 3], k: usize) -> &P
+        ensures { specs.HasAt (specs.values row) (k % 3) result.now }
+    {
+        let [x, y, z] = row;
+        match k % 3 {
+            0 => x,
+            1 => y,
+            _ => z,
+        }
+    }
+    let [r0, r1, r2] = m;
+    let mut s = P::constant(0.0);
+    for j in 0..3 {
+        let minor = at(r1, j + 1)
+            .mul(at(r2, j + 2))?
+            .add_scaled(&at(r1, j + 2).mul(at(r2, j + 1))?, -1.0)?;
+        s = s.add_scaled(&at(r0, j).mul(&minor)?, 1.0)?;
+    }
+    Ok(s)
+}
+
+/// [`Bernstein2::det4_minors`] for either algebra.
+#[total]
+fn det4_minors<P: Algebra + Drop>(rows: [&[P; 4]; 3]) -> Result<[P; 4]>
+    ensures { specs.Minors P-Algebra.multiplies P-Algebra.adds P-Algebra.is_constant (specs.values rows) result }
+{
+    #[total]
+    fn without<P>(r: &[P; 4], c: usize) -> [&P; 3]
+        ensures { c < 4 → specs.values result ≡ specs.without c r.now }
+    {
+        let [a, b, x, y] = r;
+        match c {
+            0 => [b, x, y],
+            1 => [a, x, y],
+            2 => [a, b, y],
+            _ => [a, b, x],
+        }
+    }
+    let minor = |c: usize| det3(rows.map(|r| without(r, c)));
+    Ok([minor(0)?, minor(1)?, minor(2)?, minor(3)?])
+}
+
+/// [`Bernstein2::det4_along`] for either algebra.
+#[total]
+fn det4_along<P: Algebra + Drop>(last: [&P; 4], minors: &[P; 4]) -> Result<P>
+    ensures { specs.Det4 P-Algebra.multiplies P-Algebra.adds P-Algebra.is_constant (specs.values last) minors.now result }
+{
+    let mut s = P::constant(0.0);
+    for (c, (x, minor)) in last.into_iter().zip(minors).enumerate() {
+        let sign = if c % 2 == 1 { ONE } else { -ONE };
+        s = s.add_scaled(&x.mul(minor)?, sign)?;
+    }
+    Ok(s)
+}
+
+impl Algebra for Bernstein2 {
+    ghost multiplies = { specs.Multiplies 128 };
+    ghost adds = { specs.Adds };
+    ghost is_constant = { specs.IsConstant };
+    ghost slopes_u = { λ self result. specs.Has result (self.du - 1) self.dv (specs.slope_u self) };
+    ghost slopes_v = { λ self result. specs.Has result self.du (self.dv - 1) (specs.slope_v self) };
+    ghost scales = { λ self x result. specs.Has result self.du self.dv (specs.scaled self x) };
+    ghost swaps = { λ self result. specs.Has result self.dv self.du (specs.swapped self) };
+    ghost flips = { λ self result. specs.Has result self.du self.dv (specs.flipped self) };
+    ghost divides = { λ self result. specs.Divides self result };
+
+    #[total]
+    fn mul(&self, other: &Self) -> Result<Self> {
+        Self::mul(self, other)
+    }
+    #[total]
+    fn add_scaled(&self, other: &Self, x: Real) -> Result<Self> {
+        Self::add_scaled(self, other, x)
+    }
+    #[total]
+    fn constant(x: Real) -> Self {
+        Self::constant(x)
+    }
+    #[total]
+    fn add(&self, other: &Self) -> Result<Self> {
+        Self::add(self, other)
+    }
+    #[total]
+    fn sub(&self, other: &Self) -> Result<Self> {
+        Self::sub(self, other)
+    }
+    #[total]
+    fn deriv_u(&self) -> Self {
+        Self::deriv_u(self)
+    }
+    #[total]
+    fn deriv_v(&self) -> Self {
+        Self::deriv_v(self)
+    }
+    #[total]
+    fn scale(&self, x: Real) -> Self {
+        Self::scale(self, x)
+    }
+    #[total]
+    fn transpose_uv(&self) -> Self {
+        Self::transpose_uv(self)
+    }
+    #[total]
+    fn flip_v(&self) -> Self {
+        Self::flip_v(self)
+    }
+    #[total]
+    fn div_v1(&self) -> Option<Self> {
+        Self::div_v1(self)
+    }
+}
+
+/// What [`Bernstein2::nonneg`] decides of a polynomial on the square.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Nonneg {
+    /// Every coefficient of every piece is at least `-eps`: proved.
+    Proved,
+    /// A corner coefficient of a piece, a value of the polynomial, is below `-eps`.
+    Refuted,
+    /// Neither, at the depth given.
+    Undecided,
+}
+
+impl Bernstein2 {
+    /// Whether `self >= -eps` on the whole square.
+    #[total]
+    pub fn nonneg(&self, eps: Real, depth: usize) -> Nonneg
+        ensures { result ≡ specs.tree self.now.du self.now.dv eps depth (specs.coeff self.now) }
+    {
+        nonneg(&self.c, self.dv + 1, eps, depth)
+    }
+}
+
+/// [`Bernstein2::nonneg`] of the coefficients `c`, the rows `w` long.
+#[total]
+fn nonneg(c: &[Real], w: usize, eps: Real, depth: usize) -> Nonneg
+    requires { 0 < w }
+    requires { (du : ℕ) × (length c.now ≡ (du + 1) * w) }
+    ensures {
+        (du : ℕ) → length c.now ≡ (du + 1) * w
+        → result ≡ specs.tree du (w - 1) eps depth (specs.cell c.now w)
+    }
+{
+    let last = c.len().saturating_sub(1);
+    let corners = [0, w - 1, c.len().saturating_sub(w), last];
+    if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
+        return Nonneg::Refuted;
+    }
+    // the first least coefficient by `<`
+    let least = c.iter().skip(1).fold(
+        c.first().copied().unwrap_or(ZERO),
+        |m, &x| {
+            if x < m { x } else { m }
+        },
+    );
+    if least >= -eps {
+        return Nonneg::Proved;
+    }
+    let Some(depth) = depth.checked_sub(1) else {
+        return Nonneg::Undecided;
+    };
+    let (mut low, mut high, mut left) = (c.to_vec(), c.to_vec(), c.to_vec());
+    halve_columns(&mut low, &mut high, w, HALF);
+    let mut out = Nonneg::Proved;
+    for right in [&mut low, &mut high] {
+        halve_rows(&mut left, right, w, HALF);
+        for piece in [&left, &*right] {
+            match nonneg(piece, w, eps, depth) {
+                Nonneg::Refuted => return Nonneg::Refuted,
+                Nonneg::Undecided => out = Nonneg::Undecided,
+                Nonneg::Proved => {}
+            }
+        }
+    }
+    out
+}
+
+/// de Casteljau's halves at `t` of each row of `right`, the rows `w` long: `right` becomes the
+/// upper halves, `left` (of the same length, its values not read) the lower ones.
+#[total]
+fn halve_rows(left: &mut [Real], right: &mut [Real], w: usize, t: Real)
+    requires { 0 < w }
+    requires { specs.SameRows w left.old right.old }
+    ensures { specs.HalvedRows t w right.old left.new right.new }
+{
+    // The levels run in place over a row of `right`: level `k` writes its values over the first
+    // `w - k`, so the slot `w - 1 - k` keeps level `k`'s last value, which is the upper half's
+    // coefficient there; the lower half takes each level's first. Each value is
+    // `(1 - t) a + t b` of the level before.
+    let s = ONE - t;
+    for (low, row) in left.chunks_mut(w).zip(right.chunks_mut(w)) {
+        for (k, slot) in low.iter_mut().enumerate() {
+            if k > 0 {
+                let level = row.get_mut(..w - k + 1).unwrap_or(&mut []);
+                for i in 1..level.len() {
+                    if let Some([a, b]) = level.get_mut(i - 1..=i) {
+                        *a = s * *a + t * *b;
+                    }
+                }
+            }
+            *slot = row.first().copied().unwrap_or(ZERO);
+        }
+    }
+}
+
+/// [`halve_rows`] of each column of `right`: the same levels run on whole rows, each
+/// coefficient by the same arithmetic as along a row.
+#[total]
+fn halve_columns(left: &mut [Real], right: &mut [Real], w: usize, t: Real)
+    requires { 0 < w }
+    requires { specs.SameRows w left.old right.old }
+    ensures { specs.HalvedColumns t w right.old left.new right.new }
+{
+    let s = ONE - t;
+    let mut len = right.len();
+    for (k, low) in left.chunks_mut(w).enumerate() {
+        if k > 0 {
+            let mut rows = right.get_mut(..len).unwrap_or(&mut []).chunks_mut(w);
+            if let Some(mut a) = rows.next() {
+                for b in rows {
+                    for (x, &y) in a.iter_mut().zip(&*b) {
+                        *x = s * *x + t * y;
+                    }
+                    a = b;
+                }
+            }
+            len -= w;
+        }
+        for (slot, &x) in low.iter_mut().zip(&*right) {
+            *slot = x;
+        }
+    }
+}
+
+/// A vector of three polynomials: a polynomial map of the square into space
+/// (`Bernstein3`), or the same with error bounds (`Bounded3`).
+#[derive(Clone)]
+pub struct Poly3<P> {
+    /// The first component.
+    pub x: P,
+    /// The second component.
+    pub y: P,
+    /// The third component.
+    pub z: P,
+}
+
+/// A polynomial map of the square into space.
+pub type Bernstein3 = Poly3<Bernstein2>;
+
+/// A `Bernstein3` with each component's error bound.
+pub type Bounded3 = Poly3<Bounded>;
+
+impl<P> Poly3<P> {
+    /// The vector of `x`, `y` and `z`.
+    #[total]
+    pub const fn new(x: P, y: P, z: P) -> Self
+        ensures { result ≡ record { x = x; y = y; z = z } }
+    {
+        Self { x, y, z }
+    }
+
+    /// Each component mapped by `f`.
+    #[total]
+    pub fn map<Q, F: FnMut(&P) -> Q + Drop>(&self, mut f: F) -> Poly3<Q>
+        // The closure accepts the three components one after the other.
+        requires {
+            F-FnMut.pre f (record { now = self.now.x })
+            × ((a : Q) (g : F) → F-FnMut.post f (record { now = self.now.x }) a g
+                → F-FnMut.pre g (record { now = self.now.y })
+                  × ((b : Q) (h : F) → F-FnMut.post g (record { now = self.now.y }) b h → F-FnMut.pre h (record { now = self.now.z })))
+        }
+        // The components are the results of the closure, called in the order x, y, z.
+        ensures {
+            (g : F) × (h : F) × (k : F)
+            × F-FnMut.post f (record { now = self.now.x }) result.x g
+            × F-FnMut.post g (record { now = self.now.y }) result.y h
+            × F-FnMut.post h (record { now = self.now.z }) result.z k
+        }
+    {
+        Poly3 {
+            x: f(&self.x),
+            y: f(&self.y),
+            z: f(&self.z),
+        }
+    }
+}
+
+impl<P: Algebra + Drop> Poly3<P> {
+    /// `self . other`: `x x' + y y'`, then `+ z z'`.
+    #[total]
+    pub fn dot(&self, other: &Self) -> Result<P>
+        ensures { specs.Dot P-Algebra.multiplies P-Algebra.adds self.now other.now result }
+    {
+        self.x
+            .mul(&other.x)?
+            .add(&self.y.mul(&other.y)?)?
+            .add(&self.z.mul(&other.z)?)
+    }
+
+    /// `self x other`.
+    #[total]
+    pub fn cross(&self, other: &Self) -> Result<Self>
+        ensures { specs.Cross P-Algebra.multiplies P-Algebra.adds self.now other.now result }
+    {
+        let (a, b) = (self, other);
+        Ok(Self {
+            x: a.y.mul(&b.z)?.sub(&a.z.mul(&b.y)?)?,
+            y: a.z.mul(&b.x)?.sub(&a.x.mul(&b.z)?)?,
+            z: a.x.mul(&b.y)?.sub(&a.y.mul(&b.x)?)?,
+        })
+    }
+
+    /// `self - other`, componentwise.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.EachOk (λ p q. P-Algebra.adds p q specs.minus_one) self.now other.now result }
+    {
+        Ok(Self {
+            x: self.x.sub(&other.x)?,
+            y: self.y.sub(&other.y)?,
+            z: self.z.sub(&other.z)?,
+        })
+    }
+
+    /// Each component times the scalar polynomial `s`.
+    #[total]
+    pub fn mul_each(&self, s: &P) -> Result<Self>
+        ensures { specs.EachOk P-Algebra.multiplies self.now (record { x = s.now; y = s.now; z = s.now }) result }
+    {
+        Ok(Self {
+            x: self.x.mul(s)?,
+            y: self.y.mul(s)?,
+            z: self.z.mul(s)?,
+        })
+    }
+
+    /// The componentwise first-parameter derivative.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures { specs.Each P-Algebra.slopes_u self.now result }
+    {
+        self.map(Algebra::deriv_u)
+    }
+
+    /// The componentwise second-parameter derivative.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures { specs.Each P-Algebra.slopes_v self.now result }
+    {
+        self.map(Algebra::deriv_v)
+    }
+
+    /// `self + other`, componentwise.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.EachOk (λ p q. P-Algebra.adds p q specs.one) self.now other.now result }
+    {
+        Ok(Self {
+            x: self.x.add(&other.x)?,
+            y: self.y.add(&other.y)?,
+            z: self.z.add(&other.z)?,
+        })
+    }
+
+    /// `x * self`, componentwise.
+    #[total]
+    pub fn scale(&self, x: Real) -> Self
+        ensures { specs.Each (λ p. P-Algebra.scales p x) self.now result }
+    {
+        self.map(|p| Algebra::scale(p, x))
+    }
+
+    /// The map with its second parameter reversed, `self(u, 1 - v)`, componentwise.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures { specs.Each P-Algebra.flips self.now result }
+    {
+        self.map(Algebra::flip_v)
+    }
+
+    /// The map with its parameters swapped, `self(v, u)`, componentwise.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures { specs.Each P-Algebra.swaps self.now result }
+    {
+        self.map(Algebra::transpose_uv)
+    }
+
+    /// `self / (1 - v)` componentwise, when every component vanishes on `v = 1`; `None` otherwise.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.EachSome P-Algebra.divides self.now result }
+    {
+        Some(Self {
+            x: self.x.div_v1()?,
+            y: self.y.div_v1()?,
+            z: self.z.div_v1()?,
+        })
+    }
+}
+
+impl Bernstein3 {
+    /// The componentwise restriction ([`Bernstein2::restrict`]).
+    #[total]
+    pub fn restrict(&self, u0: Real, u1: Real, v0: Real, v1: Real) -> Self
+        ensures {
+            specs.Each (λ p r. specs.Has r p.du p.dv (specs.restricted p.du p.dv (specs.coeff p) u0 u1 v0 v1)) self.now result
+        }
+    {
+        self.map(|p| p.restrict(u0, u1, v0, v1))
+    }
+
+    /// The value at `(u, v)`.
+    #[total]
+    pub fn eval(&self, u: Real, v: Real) -> Vec3
+        ensures {
+            (result.x ≡ specs.eval self.now.x u v) × (result.y ≡ specs.eval self.now.y u v) × (result.z ≡ specs.eval self.now.z u v)
+        }
+    {
+        Vec3::new(self.x.eval(u, v), self.y.eval(u, v), self.z.eval(u, v))
+    }
+}
+
+impl Bounded3 {
+    /// The polynomials, without their bounds.
+    #[total]
+    pub fn unbounded(self) -> Bernstein3
+        ensures { result ≡ record { x = self.x.f; y = self.y.f; z = self.z.f } }
+    {
+        Poly3 {
+            x: self.x.f,
+            y: self.y.f,
+            z: self.z.f,
+        }
+    }
+
+    /// [`Poly3::dot`] with each product wide ([`Bounded::mul_wide`]): the same terms in the
+    /// same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn dot_wide(&self, other: &Self) -> Result<Bounded>
+        ensures { specs.Dot (specs.MultipliesBounded 512) specs.SumsBounded self.now other.now result }
+    {
+        self.x
+            .mul_wide(&other.x)?
+            .add(&self.y.mul_wide(&other.y)?)?
+            .add(&self.z.mul_wide(&other.z)?)
+    }
+
+    /// [`Poly3::cross`] with each product wide ([`Bounded::mul_wide`]): the same terms in
+    /// the same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn cross_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.Cross (specs.MultipliesBounded 512) specs.SumsBounded self.now other.now result }
+    {
+        let (a, b) = (self, other);
+        Ok(Self {
+            x: a.y.mul_wide(&b.z)?.sub(&a.z.mul_wide(&b.y)?)?,
+            y: a.z.mul_wide(&b.x)?.sub(&a.x.mul_wide(&b.z)?)?,
+            z: a.x.mul_wide(&b.y)?.sub(&a.y.mul_wide(&b.x)?)?,
+        })
+    }
+}
+
+/// The rounded operations behind one coefficient of a Bernstein product of degrees `(du, dv)`.
+#[total]
+pub fn product_rounding(du: usize, dv: usize) -> usize
+    ensures { result ≡ min (2 * (du + dv) + (du + 1) * (dv + 1) + 7) (2 ^ usize_bits - 1) }
+{
+    let terms = du.saturating_add(1).saturating_mul(dv.saturating_add(1));
+    du.saturating_add(dv)
+        .saturating_mul(2)
+        .saturating_add(terms)
+        .saturating_add(7)
+}
+
+/// `x` raised past the rounding of the few operations that computed it.
+#[total]
+fn rounded_up(x: Real) -> Real
+    ensures { result ≡ specs.rounded_up x }
+{
+    x * (ONE + gamma(16)) + MIN_POSITIVE
+}
+
+/// Which half of `[0, 1]` a `Bounded::quarter` keeps in one parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    /// `[0, 1/2]`.
+    Lower,
+    /// `[1/2, 1]`.
+    Upper,
+}
+
+impl Half {
+    /// The half's ends.
+    #[total]
+    pub const fn range(self) -> (Real, Real)
+        ensures { result ≡ specs.ends self }
+    {
+        match self {
+            Self::Lower => (ZERO, HALF),
+            Self::Upper => (HALF, ONE),
+        }
+    }
+}
+
+/// `is_finite`, `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost value: { Self → specs.ieee.Float };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ specs.is_finite (value self) };
+
+    fn next_up(self) -> Self
+        ensures { (next : specs.ieee.Float) × specs.IsNextUp specs.ieee.binary64 (value self) next × (value result ≡ specs.forget_nan_bits next) };
+
+    fn next_down(self) -> Self
+        ensures { (next : specs.ieee.Float) × specs.IsNextDown specs.ieee.binary64 (value self) next × (value result ≡ specs.forget_nan_bits next) };
+}
+
+impl FloatTests for Real {
+    ghost value = { λ x. x };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+
+    #[total]
+    fn next_up(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[total]
+    fn next_down(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+    }
+}
+
+/// A polynomial as floating point computed it, and `err`, a bound of every coefficient's distance
+/// from the coefficient the same operations on the exact operands give.
+#[derive(Clone, Drop)]
+#[total]
+pub struct Bounded {
+    /// The polynomial as computed.
+    pub f: Bernstein2,
+    /// The bound of its coefficients' distance from the exact ones.
+    pub err: Real,
+}
+
+impl Bounded {
+    /// `f`, exact.
+    #[total]
+    pub const fn exact(f: Bernstein2) -> Self
+        ensures { result ≡ record { f = f; err = specs.nought } }
+    {
+        Self { f, err: ZERO }
+    }
+
+    /// [`Bernstein2::nonneg`] of `f` at a slack of at least its own rounding.
+    #[total]
+    pub fn nonneg(&self, eps: Real, depth: usize) -> Nonneg
+        ensures {
+            result ≡ specs.tree self.now.f.du self.now.f.dv (specs.tree_slack self.now eps depth) depth
+              (specs.coeff self.now.f)
+        }
+    {
+        let (du, dv) = self.f.degrees();
+        let halvings = gamma(depth.saturating_mul(du.saturating_add(dv)));
+        let rounding = rounded_up(self.err + halvings * self.f.max_abs_coefficient());
+        self.f.nonneg(eps.max(rounding), depth)
+    }
+
+    /// Whether every coefficient and the bound are finite.
+    #[total]
+    pub fn is_finite(&self) -> bool
+        ensures { result ≡ specs.all_finite self.now }
+    {
+        self.err.is_finite() && self.f.coefficients().iter().all(|x| x.is_finite())
+    }
+
+    /// The product: the operands' errors carried and the product's own rounding.
+    #[total]
+    pub fn mul(&self, other: &Self) -> Result<Self>
+        ensures { specs.MultipliesBounded 128 self.now other.now result }
+    {
+        Ok(self.mul_bounded(other, self.f.mul(&other.f)?))
+    }
+
+    /// [`Self::mul`] up to [`MAX_WIDE_DEGREE`], its rounding counted the same way.
+    #[total]
+    pub fn mul_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.MultipliesBounded 512 self.now other.now result }
+    {
+        Ok(self.mul_bounded(other, self.f.mul_wide(&other.f)?))
+    }
+
+    /// The product `f` of `self` and `other` with its error bound.
+    #[total]
+    fn mul_bounded(&self, other: &Self, f: Bernstein2) -> Self
+        ensures { (result.f ≡ f) × (result.err ≡ specs.product_error self.now other.now f) }
+    {
+        let (ma, mb) = (self.f.max_abs_coefficient(), other.f.max_abs_coefficient());
+        let (du, dv) = f.degrees();
+        let carried = ma * other.err + self.err * mb + self.err * other.err;
+        // `ma * mb` first: `gamma * ma` alone can underflow before the larger factor
+        let err = rounded_up(carried + gamma(product_rounding(du, dv)) * (ma * mb));
+        Self { f, err }
+    }
+
+    /// `self + x * other` ([`Bernstein2::add_scaled`]): both raised to the larger degrees
+    /// (a product with ones each), then two roundings per coefficient.
+    #[total]
+    pub fn add_scaled(&self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now x result }
+    {
+        let f = self.f.add_scaled(&other.f, x)?;
+        let (du, dv) = f.degrees();
+        let size = self.f.max_abs_coefficient() + x.abs() * other.f.max_abs_coefficient();
+        let ops = product_rounding(du, dv).saturating_add(2);
+        let err = rounded_up(self.err + x.abs() * other.err + gamma(ops) * size);
+        Ok(Self { f, err })
+    }
+
+    /// [`Self::add_scaled`] taking `self`: the same coefficients and error bit for bit, written
+    /// over `self`'s where the degrees agree.
+    #[total]
+    pub fn plus_scaled(mut self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.SumsBounded self other.now x result }
+    {
+        if self.f.degrees() != other.f.degrees() {
+            return self.add_scaled(other, x);
+        }
+        let (du, dv) = self.f.degrees();
+        let size = self.f.max_abs_coefficient() + x.abs() * other.f.max_abs_coefficient();
+        let ops = product_rounding(du, dv).saturating_add(2);
+        let err = rounded_up(self.err + x.abs() * other.err + gamma(ops) * size);
+        for (p, q) in self.f.c.iter_mut().zip(&other.f.c) {
+            *p += x * q;
+        }
+        self.err = err;
+        Ok(self)
+    }
+
+    /// `self - other`.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now specs.minus_one result }
+    {
+        self.add_scaled(other, -1.0)
+    }
+
+    /// `self + other`.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now specs.one result }
+    {
+        self.add_scaled(other, 1.0)
+    }
+
+    /// `x * self`: one rounding.
+    #[total]
+    pub fn scale(&self, x: Real) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv (specs.scaled self.now.f x)
+            × (result.err ≡ specs.scale_error self.now x result.f)
+        }
+    {
+        let f = self.f.scale(x);
+        let err = rounded_up(x.abs() * self.err + gamma(1) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    /// The first-parameter derivative.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures {
+            specs.Has result.f (self.now.f.du - 1) self.now.f.dv (specs.slope_u self.now.f)
+            × (result.err ≡ specs.slope_error self.now.f.du self.now.err result.f)
+        }
+    {
+        let f = self.f.deriv_u();
+        let n = <usize as FloatCast<Real>>::cast(self.f.degrees().0);
+        let err = rounded_up(TWO * n * self.err + gamma(2) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    /// The second-parameter derivative, as `Self::deriv_u`.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du (self.now.f.dv - 1) (specs.slope_v self.now.f)
+            × (result.err ≡ specs.slope_error self.now.f.dv self.now.err result.f)
+        }
+    {
+        let f = self.f.deriv_v();
+        let n = <usize as FloatCast<Real>>::cast(self.f.degrees().1);
+        let err = rounded_up(TWO * n * self.err + gamma(2) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    /// Both halves in the first parameter, lower then upper, from one de Casteljau split.
+    #[total]
+    pub fn halves_u(&self) -> [Self; 2]
+        ensures {
+            (lo : _) × (hi : _) × (result ≡ lo ∷ hi ∷ [])
+            × specs.Has lo.f self.now.f.du self.now.f.dv (specs.low_u specs.half (specs.coeff self.now.f))
+            × specs.Has hi.f self.now.f.du self.now.f.dv (specs.high_u specs.half self.now.f.du (specs.coeff self.now.f))
+            × (lo.err ≡ specs.halving_error self.now self.now.f.du)
+            × (hi.err ≡ specs.halving_error self.now self.now.f.du)
+        }
+    {
+        let (lo, hi) = self.f.split_u(HALF);
+        let err = self.halving_error(self.f.degrees().0);
+        [Self { f: lo, err }, Self { f: hi, err }]
+    }
+
+    #[total]
+    fn halving_error(&self, levels: usize) -> Real
+        ensures { result ≡ specs.halving_error self.now levels }
+    {
+        rounded_up(self.err + gamma(levels) * self.f.max_abs_coefficient())
+    }
+
+    /// One quarter of the square, the half `u` of the first parameter by the half `v` of
+    /// the second ([`Bernstein2::restrict`]).
+    #[total]
+    pub fn quarter(&self, u: Half, v: Half) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv
+              (specs.restricted self.now.f.du self.now.f.dv (specs.coeff self.now.f)
+                (specs.ends u).0 (specs.ends u).1 (specs.ends v).0 (specs.ends v).1)
+            × (result.err ≡ specs.halving_error self.now (self.now.f.du + self.now.f.dv))
+        }
+    {
+        let ((u0, u1), (v0, v1)) = (u.range(), v.range());
+        let f = self.f.restrict(u0, u1, v0, v1);
+        let (du, dv) = f.degrees();
+        let err = self.halving_error(du + dv);
+        Self { f, err }
+    }
+
+    /// `self(v, u)` with the same error bound.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.dv self.now.f.du (specs.swapped self.now.f) × (result.err ≡ self.now.err)
+        }
+    {
+        Self {
+            f: self.f.transpose_uv(),
+            err: self.err,
+        }
+    }
+
+    /// `self(u, 1 - v)` with the same error bound.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv (specs.flipped self.now.f) × (result.err ≡ self.now.err)
+        }
+    {
+        Self {
+            f: self.f.flip_v(),
+            err: self.err,
+        }
+    }
+
+    /// The exact quotient `self / (1 - v)` where the exact polynomial vanishes identically on `v = 1`.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.DividesBounded self.now result }
+    {
+        let f = self.f.div_v1()?;
+        let dv = <usize as FloatCast<Real>>::cast(self.f.degrees().1);
+        let err = rounded_up(dv * self.err + gamma(2) * f.max_abs_coefficient());
+        Some(Self { f, err })
+    }
+
+    /// The determinant of a 3 x 3 matrix of polynomials, by its first row.
+    #[total]
+    pub fn det3(m: [[&Self; 3]; 3]) -> Result<Self>
+        ensures { specs.Det3 (specs.MultipliesBounded 128) specs.SumsBounded specs.IsExact (specs.matrix m) result }
+    {
+        det3(m)
+    }
+
+    /// The 3 x 3 minors of the first three rows `rows` of a 4 x 4 matrix of polynomials.
+    #[total]
+    pub fn det4_minors(rows: [&[Self; 4]; 3]) -> Result<[Self; 4]>
+        ensures { specs.Minors (specs.MultipliesBounded 128) specs.SumsBounded specs.IsExact (specs.values rows) result }
+    {
+        det4_minors(rows)
+    }
+
+    /// The determinant of a 4 x 4 matrix of polynomials along its last row `last`.
+    #[total]
+    pub fn det4_along(last: [&Self; 4], minors: &[Self; 4]) -> Result<Self>
+        ensures { specs.Det4 (specs.MultipliesBounded 128) specs.SumsBounded specs.IsExact (specs.values last) minors.now result }
+    {
+        det4_along(last, minors)
+    }
+}
+
+impl Algebra for Bounded {
+    ghost multiplies = { specs.MultipliesBounded 128 };
+    ghost adds = { specs.SumsBounded };
+    ghost is_constant = { specs.IsExact };
+    ghost slopes_u = { λ self result. specs.Has result.f (self.f.du - 1) self.f.dv (specs.slope_u self.f) × (result.err ≡ specs.slope_error self.f.du self.err result.f) };
+    ghost slopes_v = { λ self result. specs.Has result.f self.f.du (self.f.dv - 1) (specs.slope_v self.f) × (result.err ≡ specs.slope_error self.f.dv self.err result.f) };
+    ghost scales = { λ self x result. specs.Has result.f self.f.du self.f.dv (specs.scaled self.f x) × (result.err ≡ specs.scale_error self x result.f) };
+    ghost swaps = { λ self result. specs.Has result.f self.f.dv self.f.du (specs.swapped self.f) × (result.err ≡ self.err) };
+    ghost flips = { λ self result. specs.Has result.f self.f.du self.f.dv (specs.flipped self.f) × (result.err ≡ self.err) };
+    ghost divides = { λ self result. specs.DividesBounded self result };
+
+    #[total]
+    fn mul(&self, other: &Self) -> Result<Self> {
+        Self::mul(self, other)
+    }
+    #[total]
+    fn add_scaled(&self, other: &Self, x: Real) -> Result<Self> {
+        Self::add_scaled(self, other, x)
+    }
+    #[total]
+    fn constant(x: Real) -> Self {
+        Self::exact(Bernstein2::constant(x))
+    }
+    #[total]
+    fn add(&self, other: &Self) -> Result<Self> {
+        Self::add(self, other)
+    }
+    #[total]
+    fn sub(&self, other: &Self) -> Result<Self> {
+        Self::sub(self, other)
+    }
+    #[total]
+    fn deriv_u(&self) -> Self {
+        Self::deriv_u(self)
+    }
+    #[total]
+    fn deriv_v(&self) -> Self {
+        Self::deriv_v(self)
+    }
+    #[total]
+    fn scale(&self, x: Real) -> Self {
+        Self::scale(self, x)
+    }
+    #[total]
+    fn transpose_uv(&self) -> Self {
+        Self::transpose_uv(self)
+    }
+    #[total]
+    fn flip_v(&self) -> Self {
+        Self::flip_v(self)
+    }
+    #[total]
+    fn div_v1(&self) -> Option<Self> {
+        Self::div_v1(self)
+    }
+}
+
+/// De Casteljau's evaluation at `t` of the Bernstein coefficients `c`, with `cur` as the store.
+#[total]
+fn eval_1d(c: &[Real], t: Real, cur: &mut Vec<Real>) -> Real
+    ensures { result ≡ specs.casteljau t c.now }
+{
+    cur.clear();
+    cur.extend_from_slice(c);
+    let mut len = cur.len();
+    while len > 1 {
+        len -= 1;
+        let Some((last, head)) = cur.get_mut(..=len).and_then(|s| s.split_last_mut()) else {
+            break;
+        };
+        let mut right = *last;
+        for x in head.iter_mut().rev() {
+            let a = *x;
+            *x = (ONE - t) * a + t * right;
+            right = a;
+        }
+    }
+    cur.first().copied().unwrap_or(ZERO)
+}
+
+/// Appends `x` unless it is the place just appended.
+#[total]
+fn push_new(out: &mut Vec<Real>, x: Real)
+    ensures { out.new ≡ specs.with_new out.old x }
+{
+    if out.last() != Some(&x) {
+        out.push(x);
+    }
+}
+
+/// The Bernstein coefficients of the polynomial `c` on `[0, 1/2]` and `[1/2, 1]`.
+#[total]
+fn bernstein_halves(c: &[Real]) -> (Vec<Real>, Vec<Real>)
+    ensures { (result.0 ≡ specs.firsts (length c.now) c.now) × (result.1 ≡ specs.backwards (specs.lasts (length c.now) c.now)) }
+{
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut b = c.to_vec();
+    while let (Some(&f), Some(&l)) = (b.first(), b.last()) {
+        left.push(f);
+        right.push(l);
+        b = b
+            .windows(2)
+            .map(|w| if let [x, y] = w { HALF * (x + y) } else { ZERO })
+            .collect();
+    }
+    right.reverse();
+    (left, right)
+}
+
+/// Bisection of `[a, b]` to rounding (or 64 halvings): the midpoint of the last bracket.
+#[total]
+fn bisect(c: &[Real], first: Real, mut a: Real, mut b: Real, scratch: &mut Vec<Real>) -> Real
+    ensures { specs.Bracketed c.now first a b result }
+{
+    for _ in 0..64 {
+        let m = HALF * (a + b);
+        if !(m > a && m < b) {
+            break;
+        }
+        let value = eval_1d(c, m, scratch);
+        if (value > ZERO) == (first > ZERO) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    HALF * (a + b)
+}
+
+/// How far `bernstein_roots` searches: the deepest halving, and the most halvings in all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RootLimits {
+    /// The most times a piece is halved.
+    pub depth: u32,
+    /// The most halvings in all.
+    pub subdivisions: usize,
+}
+
+impl RootLimits {
+    pub const DEFAULT: Self = Self {
+        depth: 48,
+        subdivisions: 4096,
+    };
+}
+
+impl Default for RootLimits {
+    ghost is_default = { λ it. it ≡ record { depth = 48; subdivisions = 4096 } };
+
+    #[total]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The roots `bernstein_roots` found.
+#[derive(Clone)]
+#[total]
+pub struct Roots {
+    /// The roots, or the ends of the pieces left undecided.
+    pub places: Vec<Real>,
+    /// Whether every root was isolated.
+    pub isolated: bool,
+    /// The pieces left undecided.
+    pub undecided: Vec<[Real; 2]>,
+}
+
+/// The roots in `[lo, hi]` of the polynomial with Bernstein coefficients `c` there, within `limits`.
+#[total]
+pub fn bernstein_roots(c: &[Real], lo: Real, hi: Real, limits: RootLimits) -> Roots
+    ensures pieces {
+        (p : specs.Pieces) × specs.Searched p c.now × (specs.height p ≤ limits.depth) × (result.places ≡ specs.all_places p c.now lo hi)
+        × (result.undecided ≡ specs.open_pieces p lo hi [])
+    }
+    ensures isolated { result.isolated ≡ true ↔ result.undecided ≡ [] }
+    ensures apart { specs.Apart result.places }
+    ensures order { lo ≡ specs.nought → hi ≡ specs.one → limits.depth ≤ 52 → specs.InUnits result.places × specs.Increasing result.places }
+{
+    let mut found = Roots {
+        places: Vec::new(),
+        isolated: true,
+        undecided: Vec::new(),
+    };
+    let mut work = limits.subdivisions;
+    if c.first() == Some(&ZERO) {
+        push_new(&mut found.places, lo);
+    }
+    roots_in(c, [lo, hi], limits.depth, &mut work, &mut found);
+    if c.last() == Some(&ZERO) {
+        push_new(&mut found.places, hi);
+    }
+    found.isolated = found.undecided.is_empty();
+    found
+}
+
+/// `bernstein_roots` on one piece `[lo, hi]`, `work` the halvings left, the roots appended to `out`.
+#[total]
+fn roots_in(c: &[Real], piece: [Real; 2], depth: u32, work: &mut usize, out: &mut Roots)
+    ensures pieces {
+        (p : specs.Pieces) × specs.Searched p c.now × (specs.height p ≤ depth)
+        × (out.new.places ≡ specs.places p c.now (specs.first_or_nought piece) (specs.last_or_nought piece) out.old.places)
+        × (out.new.undecided ≡ specs.open_pieces p (specs.first_or_nought piece) (specs.last_or_nought piece) out.old.undecided)
+    }
+    ensures apart { specs.Apart out.old.places → specs.Apart out.new.places }
+{
+    let [lo, hi] = piece;
+    let (Some(&first), Some(&last)) = (c.first(), c.last()) else {
+        return;
+    };
+    let signs: Vec<bool> = c.iter().filter(|x| **x != ZERO).map(|x| *x > ZERO).collect();
+    let changes = signs
+        .windows(2)
+        .filter(|w| matches!(w, [x, y] if x != y))
+        .count();
+    if changes == 0 {
+        return;
+    }
+    if changes == 1 && first != ZERO && last != ZERO {
+        push_new(&mut out.places, lo + (hi - lo) * simple_root(c, first));
+        return;
+    }
+    if depth == 0 || *work == 0 {
+        push_new(&mut out.places, lo);
+        push_new(&mut out.places, hi);
+        out.undecided.push([lo, hi]);
+        return;
+    }
+    *work -= 1;
+    let mid = HALF * (lo + hi);
+    let (l, r) = bernstein_halves(c);
+    roots_in(&l, [lo, mid], depth - 1, work, out);
+    if l.last() == Some(&ZERO) {
+        push_new(&mut out.places, mid);
+    }
+    roots_in(&r, [mid, hi], depth - 1, work, out);
+}
+
+/// The most steps `newton_root` takes before it gives the root up to bisection.
+const NEWTON_STEPS: usize = 64;
+
+/// How many units in the last place on each side of the refined root the certificate looks for the
+/// sign change.
+const CERTIFICATE_ULPS: usize = 4;
+
+/// The one root in `[0, 1]` of the coefficients `c`, which change sign once.
+#[total]
+fn simple_root(c: &[Real], first: Real) -> Real
+    requires { 0 < length c.now }
+    ensures { specs.OneRoot c.now first result }
+{
+    let mut scratch = Vec::with_capacity(c.len());
+    if let Some(x) = newton_root(c, first) {
+        let (mut a, mut b) = (x, x);
+        for _ in 0..CERTIFICATE_ULPS {
+            a = a.next_down().max(ZERO);
+            b = b.next_up().min(ONE);
+        }
+        let side = |v: Real| (v > ZERO) == (first > ZERO);
+        if side(eval_1d(c, a, &mut scratch)) && !side(eval_1d(c, b, &mut scratch)) {
+            return bisect(c, first, a, b, &mut scratch);
+        }
+    }
+    bisect(c, first, ZERO, ONE, &mut scratch)
+}
+
+/// The root of `c` by Newton's method kept inside a bracket.
+#[total]
+fn newton_root(c: &[Real], first: Real) -> Option<Real>
+    requires { 0 < length c.now }
+    ensures { specs.InsideUnit result }
+{
+    if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let side = |v: Real| (v > ZERO) == (first > ZERO);
+    let (mut a, mut b) = (ZERO, ONE);
+    let mut x = polygon_crossing(c, first).unwrap_or(HALF);
+    let mut step_before = ONE;
+    for _ in 0..NEWTON_STEPS {
+        let (v, d) = value_and_slope(c, x);
+        if v == ZERO {
+            return Some(x);
+        }
+        if side(v) {
+            a = x;
+        } else {
+            b = x;
+        }
+        let step = v / d;
+        let newton = x - step;
+        let next = if newton > a && newton < b && TWO * step.abs() <= step_before.abs() {
+            newton
+        } else {
+            HALF * (a + b)
+        };
+        if !(next > a && next < b) {
+            // `a` and `b` are adjacent
+            return Some(x);
+        }
+        step_before = next - x;
+        if step_before.abs() <= TWO * (next.next_up() - next) {
+            return Some(next);
+        }
+        x = next;
+    }
+    None
+}
+
+/// Where the control polygon of `c` first leaves the sign of `first`, if inside `(0, 1)`.
+#[total]
+fn polygon_crossing(c: &[Real], first: Real) -> Option<Real>
+    requires { 0 < length c.now }
+    ensures { specs.InsideUnit result }
+{
+    let n = <usize as FloatCast<Real>>::cast(c.len() - 1);
+    let side = |v: Real| (v > ZERO) == (first > ZERO);
+    let (i, w) = c
+        .windows(2)
+        .enumerate()
+        .find(|(_, w)| matches!(**w, [p, q] if side(p) && !side(q)))?;
+    let [p, q] = *w else {
+        return None;
+    };
+    let t = (<usize as FloatCast<Real>>::cast(i) + p / (p - q)) / n;
+    (t > ZERO && t < ONE).then_some(t)
+}
+
+/// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c`.
+#[total]
+fn value_and_slope(c: &[Real], t: Real) -> (Real, Real)
+    requires { 0 < length c.now }
+    ensures {
+        (1 < length c.now → length c.now < 258 → result ≡ specs.value_and_slope t c.now)
+        × ((length c.now ≡ 1) ⊎ (257 < length c.now) → (specs.ieee.is_nan result.0 ≡ true) × (specs.ieee.is_nan result.1 ≡ true))
+    }
+{
+    let n = c.len() - 1;
+    let s = ONE - t;
+    let rows = pascal();
+    let (Some(row), Some(row_d)) = (rows.get(n), n.checked_sub(1).and_then(|m| rows.get(m))) else {
+        return (NAN, NAN);
+    };
+    let mut v = c.first().copied().unwrap_or(ZERO);
+    let mut d = ZERO;
+    let mut tk = ONE;
+    for (k, ((w, &cn), &cd)) in c.windows(2).zip(row.iter().skip(1)).zip(row_d).enumerate() {
+        let [p, q] = *w else {
+            break;
+        };
+        // `tk` is t^k here: the derivative's term k, then the value's term k + 1
+        d = if k == 0 {
+            q - p
+        } else {
+            d * s + cd * tk * (q - p)
+        };
+        tk *= t;
+        v = v * s + cn * tk * q;
+    }
+    (v, <usize as FloatCast<Real>>::cast(n) * d)
+}

@@ -1,0 +1,114 @@
+//! Point operations for editing and importing the polygon cages of Forms: `crates/scx-num/src/mesh_edit.rs`.
+//!
+//! The functions follow the Rust file line by line. `specs/Laws.antt` says what the formulas mean on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use affine::Affine;
+use vectors::{FloatTests, Point3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+/// `point` moved by `weight` of the shape's offset `shape - reference`; `None` where that is
+/// not finite.
+#[total]
+pub fn deform(point: Point3, shape: Point3, reference: Point3, weight: Real) -> Option<Point3>
+    ensures { result ≡ specs.if_finite (specs.deformed point shape reference weight) }
+{
+    let result = point + (shape - reference) * weight;
+    result.is_finite().then_some(result)
+}
+
+/// Whether the determinant of `frame` is negative; `None` where it is not finite or smaller in size than `minimum`.
+#[total]
+pub fn reverses_winding(frame: &Affine, minimum: Real) -> Option<bool>
+    ensures { result ≡ specs.reversed (specs.determinant frame.now) minimum }
+{
+    let det = frame.x_axis().dot(frame.y_axis().cross(frame.z_axis()));
+    (det.is_finite() && det.abs() >= minimum).then_some(det < 0.0)
+}
+
+/// `point` placed by `frame`, then given in `unit`; `None` where that is not finite.
+#[total]
+pub fn placed_point(frame: &Affine, point: Point3, unit: Real) -> Option<Point3>
+    ensures { result ≡ specs.if_finite (specs.placed frame.now point unit) }
+{
+    let placed = (frame.apply(point).to_vec() * unit).to_point();
+    placed.is_finite().then_some(placed)
+}
+
+/// `point` with its `axis` coordinate snapped to zero where it is within `tolerance` of the coordinate plane.
+#[total]
+pub fn snap_to_plane(mut point: [Real; 3], axis: usize, tolerance: Real) -> [Real; 3]
+    ensures { result ≡ specs.snapped point axis tolerance }
+{
+    if let Some(value) = point.get_mut(axis).filter(|value| value.abs() <= tolerance) {
+        *value = 0.0;
+    }
+    point
+}
+
+/// Where the segment from `a` to `b` crosses the coordinate plane `axis = 0`; `None` for an axis out of range or a
+/// result not finite. An infinite end can give a point: see `specs/Laws.antt`.
+#[total]
+pub fn crossing(a: [Real; 3], b: [Real; 3], axis: usize) -> Option<[Real; 3]>
+    ensures { result ≡ specs.crossed a b axis }
+{
+    let (&da, &db) = a.get(axis).zip(b.get(axis))?;
+    let t = (da / (da - db)).clamp(0.0, 1.0);
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    let mut point = [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
+    *point.get_mut(axis)? = 0.0;
+    point.iter().all(|p| p.is_finite()).then_some(point)
+}
+
+/// `point` reflected in the coordinate plane `axis = 0`, and whether it lies within `seam_limit` of the plane.
+#[total]
+pub fn mirror(mut point: [Real; 3], axis: usize, seam_limit: Real) -> ([Real; 3], bool)
+    ensures { result ≡ specs.mirrored point axis seam_limit }
+{
+    let Some(value) = point.get_mut(axis) else {
+        return (point, false);
+    };
+    let merge = value.abs() < seam_limit;
+    *value = if merge { 0.0 } else { -*value };
+    (point, merge)
+}
+
+/// `tolerance / (2 |image of axis|)`; `None` for an axis out of range or an image without a finite length above 0.
+#[total]
+pub fn mirror_seam_limit(frame: &Affine, axis: usize, tolerance: Real) -> Option<Real>
+    ensures { result ≡ specs.seam_limit frame.now axis tolerance }
+{
+    let image = [frame.x_axis(), frame.y_axis(), frame.z_axis()]
+        .get(axis)
+        .copied()?;
+    let length = image.length();
+    (length.is_finite() && length > 0.0).then(|| tolerance / (TWO * length))
+}
+
+/// The bound on the coordinate `axis` of `frame` that is the object-space distance `tolerance` from that plane.
+#[total]
+pub fn plane_snap_limit(frame: &Affine, axis: usize, tolerance: Real) -> Option<Real>
+    ensures { result ≡ specs.snap_limit frame.now axis tolerance }
+{
+    if axis >= 3 || !tolerance.is_finite() || tolerance < 0.0 {
+        return None;
+    }
+    let row = |v: Vec3| -> Option<Real>
+        ensures { result ≡ specs.at v axis.now }
+    { v.to_array().get(axis).copied() };
+    let normal = Vec3::new(
+        row(frame.x_axis())?,
+        row(frame.y_axis())?,
+        row(frame.z_axis())?,
+    );
+    let length = normal.length();
+    let limit = tolerance * length;
+    (length.is_finite() && length > 0.0 && limit.is_finite()).then_some(limit)
+}
+
+const TWO: Real = 2.0;

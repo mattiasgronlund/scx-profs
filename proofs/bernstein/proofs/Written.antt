@@ -1,0 +1,136 @@
+-- Loops that write the items of a slice, one after the other. A slice that is lent out has its last value from the
+-- start, so the state says what the items before the place at hand end as.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Entries use entry, entry_back, entry_drop, entry_front, one_more
+from Rattle.bernstein.crate.proofs.Rows use AtRow, IsRow, row_next, rows_end
+from Rattle.bernstein.crate.proofs.Zipped use next_of, none_of
+from Rattle.core.specs.Sequences.Slice.Chunks use Cuts, CutsMut, Cutting, CuttingMut
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.Decide use dec_lt
+from native.List use drop, drop-drop, drop_left, get_or, length, length-append, length-drop, length-take, take
+from native.Nat use mul-le-mul_right, zero-mul
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (d : A) (O N : List A) (P : ℕ → A → Type 0) where
+  -- The first `k` items are written, and the slice was `O` and ends as `N`.
+  pub record Written (k : ℕ) (it : Lending A) : Type 0 where
+    pub old : it.rest.old ≡ drop k O
+    pub new : it.rest.new ≡ drop k N
+    pub done : (i : ℕ) → i < k → P i (get_or N i d)
+    pub within : k ≤ length N
+    pub within_old : k ≤ length O
+
+  pub written_start : (it : Lending A) → it.rest.old ≡ O → it.rest.new ≡ N → Written 0 it
+  written_start it old new = record { old = old; new = new; done = λ i less. absurd (omega only (less)); within = omega; within_old = omega }
+
+  pub written_was : (k : ℕ) (it after : Lending A) (item : MutValue A)
+      → Written k it → YieldsFirstMut it (some item) after
+      → k < length O × (item.old ≡ get_or O k d)
+  written_was k it after item so_far step =
+      let (less, was, _) = next_of O k it.rest.old item.old after.rest.old d so_far.old step.0 in (less, was)
+
+  pub written_on : (k : ℕ) (it after : Lending A) (item : MutValue A)
+      → Written k it → YieldsFirstMut it (some item) after → P k item.new
+      → Written (k + 1) after
+  written_on k it after item so_far step holds =
+      let (less_old, _, old) = next_of O k it.rest.old item.old after.rest.old d so_far.old step.0 in
+      let (less, is, new) = next_of N k it.rest.new item.new after.rest.new d so_far.new step.1 in
+      record {
+        old = old;
+        new = new;
+        done = λ i less_i. elim (dec_lt i k) [
+          | yes before ↦ so_far.done i before
+          | no not_before ↦ subst (λ n. P n (get_or N n d)) {x = k} {y = i} (omega only (less_i, not_before))
+              (subst (P k) is holds)
+        ];
+        within = omega only (less);
+        within_old = omega only (less_old);
+      }
+
+  pub written_end : (k : ℕ) (it after : Lending A) → Written k it → YieldsFirstMut it none after
+      → length O ≤ k × (k ≡ length N)
+  written_end k it after so_far step =
+      ( none_of O k it.rest.old so_far.old step.0.0
+      , omega only (so_far.within, none_of N k it.rest.new so_far.new step.1.0))
+
+-- ---- Rows of a table
+
+mod _ (O N : List Float) (rows w : ℕ) (F : ℕ → ℕ → Float) where
+  pub record WrittenRows (k : ℕ) (it : CuttingMut Float) : Type 0 where
+    pub size_old : length O ≡ rows * w
+    pub old : it.rest.old ≡ drop (k * w) O
+    pub new : it.rest.new ≡ drop (k * w) N
+    pub width : it.size ≡ w
+    pub done : (i j : ℕ) → i < k → j < w → entry N (i * w + j) ≡ F i j
+    pub within : k ≤ rows
+    pub within_new : k * w ≤ length N
+
+  pub rows_begin : (it : CuttingMut Float) → length O ≡ rows * w → it.rest.old ≡ O → it.rest.new ≡ N → it.size ≡ w
+      → WrittenRows 0 it
+  rows_begin it size old new width = record {
+    size_old = size;
+    old = old ∙ ap (λ n. drop n O) (sym (zero-mul w));
+    new = new ∙ ap (λ n. drop n N) (sym (zero-mul w));
+    width = width;
+    done = λ i j less _. absurd (omega only (less));
+    within = omega;
+    within_new = omega only (zero-mul w);
+  }
+
+  pub record IsMutRow (k : ℕ) (row : MutValue (List Float)) : Type 0 where
+    pub less : k < rows
+    pub size : length row.old ≡ w
+    pub at : (j : ℕ) → j < w → entry row.old j ≡ entry O (k * w + j)
+
+  pub mut_row : (k : ℕ) (it after : CuttingMut Float) (row : MutValue (List Float))
+      → WrittenRows k it → CutsMut it (some row) after → IsMutRow k row
+  mut_row k it after row so_far (some_left, (front, rest, _), _) =
+      let place : AtRow O rows w k (record { rest = it.rest.old; size = it.size }) =
+        record { before_end = so_far.within; size = so_far.size_old; rest = so_far.old; width = so_far.width } in
+      let is_row = row_next O rows w k (record { rest = it.rest.old; size = it.size }) (record { rest = after.rest.old; size = it.size })
+        (record { now = row.old }) place (some_left, front, (rest, refl)) in
+      record { less = is_row.less; size = is_row.size; at = is_row.at }
+
+  pub rows_go_on : (k : ℕ) (it after : CuttingMut Float) (row : MutValue (List Float))
+      → WrittenRows k it → CutsMut it (some row) after
+      → length row.new ≡ w → ((j : ℕ) → j < w → entry row.new j ≡ F k j)
+      → WrittenRows (k + 1) after
+  rows_go_on k it after row so_far step size writes =
+      let is_row = mut_row k it after row so_far step in
+      let (_, (_, rest, all), (same, _)) = step in
+      let parts : drop (k * w) N ≡ row.new ++ after.rest.new = sym so_far.new ∙ all in
+      let more : (k + 1) * w ≡ k * w + w = one_more k w in
+      record {
+        size_old = so_far.size_old;
+        old = rest ∙ ap (λ n. drop n it.rest.old) so_far.width ∙ ap (drop w) so_far.old
+          ∙ drop-drop w (k * w) O ∙ ap (λ n. drop n O) (sym more);
+        new = sym (ap (drop w) parts ∙ after_front row.new after.rest.new size)
+          ∙ drop-drop w (k * w) N ∙ ap (λ n. drop n N) (sym more);
+        width = same ∙ so_far.width;
+        done = λ i j less_i less_j. elim (dec_lt i k) [
+          | yes before ↦ so_far.done i j before less_j
+          | no not_before ↦ subst (λ n. entry N (n * w + j) ≡ F n j) {x = k} {y = i} (omega only (less_i, not_before))
+              (sym (entry_drop N (k * w) j) ∙ ap (λ l. entry l j) parts
+                ∙ entry_front row.new after.rest.new j (omega only (less_j, size)) ∙ writes j less_j)
+        ];
+        within = omega only (is_row.less);
+        within_new = omega only (more, ap length parts, length-drop (k * w) N, length-append row.new after.rest.new, size, so_far.within_new);
+      }
+    where
+      after_front : (front back : List Float) → length front ≡ w → drop w (front ++ back) ≡ back
+      after_front front back is = ap (λ n. drop n (front ++ back)) (sym is) ∙ drop_left front back
+
+  pub rows_done : (k : ℕ) (it after : CuttingMut Float) → 0 < w → WrittenRows k it → CutsMut it none after
+      → (k ≡ rows) × (length N ≡ rows * w)
+  rows_done k it after wide so_far (empty, kept, _, _) =
+      let is_all : k ≡ rows =
+        rows_end O rows w k (record { rest = it.rest.old; size = it.size }) (record { rest = it.rest.old; size = it.size }) wide
+          (record { before_end = so_far.within; size = so_far.size_old; rest = so_far.old; width = so_far.width })
+          (empty, (refl, refl)) in
+      ( is_all
+      , omega only (ap length (sym so_far.new ∙ kept), empty, length-drop (k * w) N, so_far.within_new, ap (λ n. n * w) is_all))

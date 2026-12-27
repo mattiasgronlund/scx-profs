@@ -1,0 +1,248 @@
+-- How far the result of a quadrature is from the fifth-order sum of its samples, with no rounding.
+--
+-- One step adds h Σ b g, for the exact fractions b of the table. The bound counts the rounding of the weights, of the
+-- products and of the sums. The rounding of the places x is not a part of it: the samples are those that the callback gave.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from Rattle.errors.types use solve-SolveError
+from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
+from Rattle.ode.specs.Contracts use all_of, at, fifth, int, ratio, staged, ◌⊕◌, ◌⊗◌
+from Rattle.ode.specs.Lemmas.Parts use Near, Sum, add_turn, part, scaled_turn, size_of_product, 𝔲
+from Rattle.ode.specs.Lemmas.Results use add_finite, add_rounds, mul_finite, mul_rounds
+from Rattle.ode.specs.Lemmas.Tables use dot, fifth_order
+from Rattle.ode.specs.Rounding use slack
+from Rattle.ode.specs.Run use Integrand, Quadrated, Turns, quadrature_system
+from Rattle.ode.types use OdeIntegrator, Quadrature-Type
+from RattleFloats.Ieee use Float, fin, finite, inf, nan
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use replicate
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg, neg-≤-abs, ≤-abs
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One step
+
+own_size : (x : ℚ) → x ≤± Q.abs x
+own_size x = (lin (neg-≤-abs ℚ_algebra x) (reify atom) unfold follows in tt, ≤-abs ℚ_algebra x)
+
+not_negative : (x : ℚ) → 𝟘 Q.≤ Q.abs x
+not_negative = abs_nonneg ℚ_algebra
+
+-- c is a weight b, rounded.
+abbrev Weight : Float → ℚ → Type 0
+Weight c b = (𝟘 Q.≤ val c) × (𝟘 Q.≤ b) × (val c - b ≤± 𝔲 * b)
+
+-- What the exact sum misses for the rounded weight, and the size of the term
+one_weight : (c : Float) (b g : ℚ) → Weight c b
+    → (val c * g - b * g ≤± 𝔲 * (b * Q.abs g)) × (val c * g ≤± val c * Q.abs g) × (val c * Q.abs g Q.≤ (𝟙 + 𝔲) * (b * Q.abs g))
+one_weight c b g (c₀, b₀, near) =
+    let G₀ = not_negative g in
+    let (d₀, d₁) = size_of_product (val c - b) g _ _ near (own_size g) in
+    let same : val c ≤± val c = (lin c₀ (reify atom) unfold follows in tt, lin c₀ (reify atom) unfold follows in tt) in
+    ( (lin d₀ (reify atom) unfold follows in tt, lin d₁ (reify atom) unfold follows in tt)
+    , size_of_product (val c) g _ _ same (own_size g)
+    , lin (near.1 ✕ G₀) (reify atom) unfold follows in tt )
+
+-- The end of a step: the product r with h is added to y.
+last_turn : (r h H S M W V y Y v : ℚ) → 𝟘 Q.≤ H → 𝟘 Q.≤ M → 𝟘 Q.≤ W
+    → r - h * S ≤± 5 // 1 * part * (H * M) + H * (16 // 1 * tiny) + tiny
+    → h ≤± H → S ≤± M → S - V ≤± 𝔲 * W → M Q.≤ (𝟙 + 𝔲) * W → y ≤± Y → Near v (y + r)
+    → v - (y + h * V) ≤± 𝔲 * Y + 8 // 1 * 𝔲 * (H * W) + slack H
+last_turn r h H S M W V y Y v H₀ M₀ W₀ (r₀, r₁) size whole missed more (y₀, y₁) near =
+    let (p₀, p₁) = size_of_product h S _ _ size whole in
+    let (q₀, q₁) = size_of_product h (S - V) _ _ size missed in
+    let HW₀ : 𝟘 Q.≤ H * W = lin (H₀ ✕ W₀) (reify atom) unfold follows in tt in
+    let HM : H * M Q.≤ (𝟙 + 𝔲) * (H * W) = lin (H₀ ✕ more) (reify atom) unfold follows in tt in
+    let (n₀, n₁) = near (Y + H * M + 5 // 1 * part * (H * M) + H * (16 // 1 * tiny) + tiny)
+      ( lin (y₀ & p₀ & r₀) (reify atom) unfold follows in tt
+      , lin (y₁ & p₁ & r₁) (reify atom) unfold follows in tt ) in
+    ( lin (n₀ & r₀ & q₀ & HM & HW₀ & H₀) (reify atom) unfold follows in tt
+    , lin (n₁ & r₁ & q₁ & HM & HW₀ & H₀) (reify atom) unfold follows in tt )
+
+abbrev four : (b0 b2 b3 b5 g0 g2 g3 g5 : ℚ) → ℚ
+four b0 b2 b3 b5 g0 g2 g3 g5 = b0 * g0 + b2 * g2 + b3 * g3 + b5 * g5
+
+four_near : (h y c0 c2 c3 c5 g0 g2 g3 g5 : Float) (b0 b2 b3 b5 : ℚ)
+    → Weight c0 b0 → Weight c2 b2 → Weight c3 b3 → Weight c5 b5
+    → IsFinite (y ⊕ h ⊗ (c0 ⊗ g0 ⊕ c2 ⊗ g2 ⊕ c3 ⊗ g3 ⊕ c5 ⊗ g5))
+    → val (y ⊕ h ⊗ (c0 ⊗ g0 ⊕ c2 ⊗ g2 ⊕ c3 ⊗ g3 ⊕ c5 ⊗ g5))
+        - (val y + val h * four b0 b2 b3 b5 (val g0) (val g2) (val g3) (val g5))
+      ≤± 𝔲 * Q.abs (val y)
+        + 8 // 1 * 𝔲 * (Q.abs (val h) * four b0 b2 b3 b5 (Q.abs (val g0)) (Q.abs (val g2)) (Q.abs (val g3)) (Q.abs (val g5)))
+        + slack (Q.abs (val h))
+four_near h y c0 c2 c3 c5 g0 g2 g3 g5 b0 b2 b3 b5 w0 w2 w3 w5 v_is =
+    let s1 = c0 ⊗ g0 ⊕ c2 ⊗ g2 in
+    let s2 = s1 ⊕ c3 ⊗ g3 in
+    let s3 = s2 ⊕ c5 ⊗ g5 in
+    let r_is = (add_finite y (h ⊗ s3) v_is).1 in
+    let s3_is = (mul_finite h s3 r_is).1 in
+    let (s2_is, p5_is) = add_finite s2 (c5 ⊗ g5) s3_is in
+    let (s1_is, p3_is) = add_finite s1 (c3 ⊗ g3) s2_is in
+    let (p0_is, p2_is) = add_finite (c0 ⊗ g0) (c2 ⊗ g2) s1_is in
+    let (m0, z0, k0) = one_weight c0 b0 (val g0) w0 in
+    let (m2, z2, k2) = one_weight c2 b2 (val g2) w2 in
+    let (m3, z3, k3) = one_weight c3 b3 (val g3) w3 in
+    let (m5, z5, k5) = one_weight c5 b5 (val g5) w5 in
+    let G0 = not_negative (val g0) in
+    let G2 = not_negative (val g2) in
+    let G3 = not_negative (val g3) in
+    let G5 = not_negative (val g5) in
+    let H₀ = not_negative (val h) in
+    let e0 = (mul_rounds c0 g0 p0_is).0 _ z0 in
+    let least : 𝔲 Q.≤ part = lin H₀ (reify atom) unfold follows in tt in
+    let t₀ : 𝟘 Q.≤ tiny = lin H₀ (reify atom) unfold follows in tt in
+    let first : Sum (val (c0 ⊗ g0)) (val c0 * val g0) (val c0 * Q.abs (val g0)) part tiny = record {
+      size = z0;
+      error = (lin (e0.0 & w0.0 ✕ G0) (reify atom) unfold follows in tt, lin (e0.1 & w0.0 ✕ G0) (reify atom) unfold follows in tt)
+    } in
+    let a1 = add_turn _ _ _ _ _ _ _ _ _ first least (lin H₀ (reify atom) unfold follows in tt) t₀
+      z2 ((mul_rounds c2 g2 p2_is).0 _ z2) (add_rounds (c0 ⊗ g0) (c2 ⊗ g2) s1_is).0 in
+    let a2 = add_turn _ _ _ _ _ _ _ _ _ a1 (lin H₀ (reify atom) unfold follows in tt) (lin H₀ (reify atom) unfold follows in tt)
+      (lin H₀ (reify atom) unfold follows in tt) z3 ((mul_rounds c3 g3 p3_is).0 _ z3) (add_rounds s1 (c3 ⊗ g3) s2_is).0 in
+    let a3 = add_turn _ _ _ _ _ _ _ _ _ a2 (lin H₀ (reify atom) unfold follows in tt) (lin H₀ (reify atom) unfold follows in tt)
+      (lin H₀ (reify atom) unfold follows in tt) z5 ((mul_rounds c5 g5 p5_is).0 _ z5) (add_rounds s2 (c5 ⊗ g5) s3_is).0 in
+    let (r₀, r₁) = scaled_turn _ _ _ _ _ (val h) (Q.abs (val h)) (val (h ⊗ s3)) a3 (lin H₀ (reify atom) unfold follows in tt)
+      (lin H₀ (reify atom) unfold follows in tt) (own_size (val h)) (mul_rounds h s3 r_is).0 in
+    let M₀ : 𝟘 Q.≤ val c0 * Q.abs (val g0) + val c2 * Q.abs (val g2) + val c3 * Q.abs (val g3) + val c5 * Q.abs (val g5) =
+      lin (a3.size.0 & a3.size.1) (reify atom) unfold follows in tt in
+    let W₀ : 𝟘 Q.≤ four b0 b2 b3 b5 (Q.abs (val g0)) (Q.abs (val g2)) (Q.abs (val g3)) (Q.abs (val g5)) =
+      lin (w0.1 ✕ G0 & w2.1 ✕ G2 & w3.1 ✕ G3 & w5.1 ✕ G5) (reify atom) unfold follows in tt in
+    last_turn (val (h ⊗ s3)) (val h) (Q.abs (val h)) _ _ _ _ (val y) (Q.abs (val y)) _ H₀ M₀ W₀
+      (lin (r₀ & H₀) (reify atom) unfold follows in tt, lin (r₁ & H₀) (reify atom) unfold follows in tt)
+      (own_size (val h)) a3.size
+      ( lin (m0.0 & m2.0 & m3.0 & m5.0) (reify atom) unfold follows in tt
+      , lin (m0.1 & m2.1 & m3.1 & m5.1) (reify atom) unfold follows in tt )
+      (lin (k0 & k2 & k3 & k5) (reify atom) unfold follows in tt) (own_size (val y)) (add_rounds y (h ⊗ s3) v_is).0
+
+weight_0 : Weight (ratio 37 378) (37 // 378)
+unfolding tests val
+weight_0 = (tt, tt, (tt, tt))
+
+weight_2 : Weight (ratio 250 621) (250 // 621)
+unfolding tests val
+weight_2 = (tt, tt, (tt, tt))
+
+weight_3 : Weight (ratio 125 594) (125 // 594)
+unfolding tests val
+weight_3 = (tt, tt, (tt, tt))
+
+weight_5 : Weight (ratio 512 1771) (512 // 1771)
+unfolding tests val
+weight_5 = (tt, tt, (tt, tt))
+
+-- The six samples of a component, and their sizes
+abbrev pub exactly : List Float → List ℚ
+exactly s = val (at s 0) ∷ val (at s 1) ∷ val (at s 2) ∷ val (at s 3) ∷ val (at s 4) ∷ val (at s 5) ∷ []
+abbrev pub sizes : List Float → List ℚ
+sizes s =
+    Q.abs (val (at s 0)) ∷ Q.abs (val (at s 1)) ∷ Q.abs (val (at s 2)) ∷ Q.abs (val (at s 3)) ∷ Q.abs (val (at s 4))
+    ∷ Q.abs (val (at s 5)) ∷ []
+
+-- What the rounding of one step can lose: one unit of y, eight units of h Σ b |g|, and what underflow can add.
+abbrev pub lost : (h y : Float) → List Float → ℚ
+lost h y s = 𝔲 * Q.abs (val y) + 8 // 1 * 𝔲 * (Q.abs (val h) * dot fifth_order (sizes s)) + slack (Q.abs (val h))
+
+pub fifth_near : (h y : Float) (s : List Float) → IsFinite (fifth h y s)
+    → val (fifth h y s) - (val y + val h * dot fifth_order (exactly s)) ≤± lost h y s
+fifth_near h y s is =
+    let (l, u) = four_near h y _ _ _ _ (at s 0) (at s 2) (at s 3) (at s 5) _ _ _ _ weight_0 weight_2 weight_3 weight_5 is in
+    (lin l (reify atom) unfold follows in tt, lin u (reify atom) unfold follows in tt)
+
+-- ---- The whole run
+
+-- An accepted step: its length, the state at its start, and the samples of each component.
+abbrev pub Step : Type 0
+Step = Float × List Float × List (List Float)
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (x1 x2 : Float) (start : F) where
+  -- The steps that the contract of `integrate` speaks about, the last one first.
+  abbrev pub steps : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self 1 x1 x2 start n x plan y debt f → List Step
+  steps zero x plan y debt f _ = []
+  steps (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
+      let (_, _, _, _, step, _, _, _, _, _, accepted, _, _, _, _, _, _, _, _) = last in
+      let (_, _, ck, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = accepted in
+      (step.taken, y0, ck.samples) ∷ steps n x0 plan0 y0 debt0 f0 before
+
+-- What a step adds to a system of one component, with no rounding, and what its rounding can lose
+abbrev pub gain : Step → ℚ
+gain (h, _, s ∷ _) = val h * dot fifth_order (exactly s)
+gain _ = 𝟘
+abbrev pub loss : Step → ℚ
+loss (h, y ∷ _, s ∷ _) = lost h y s
+loss _ = 𝟘
+
+abbrev pub all_gains : List Step → ℚ
+all_gains [] = 𝟘
+all_gains (step ∷ others) = gain step + all_gains others
+abbrev pub all_losses : List Step → ℚ
+all_losses [] = 𝟘
+all_losses (step ∷ others) = loss step + all_losses others
+
+-- The one component is the sum of the gains, but for the losses.
+abbrev Reached : List Float → List Step → Type 0
+Reached [] _ = Unit {0}
+Reached (v ∷ []) done = val v - all_gains done ≤± all_losses done
+Reached (_ ∷ _ ∷ _) _ = ⊥
+
+is_finite : (x : Float) (more : Bool) → (finite x && more) ≡ true → IsFinite x
+is_finite (fin _ _ _) more _ = tt
+is_finite (inf _) more h = absurd (grind only h)
+is_finite (nan _ _ _) more h = absurd (grind only h)
+
+one_more : (h : Float) (y : List Float) (ss : List (List Float)) (done : List Step)
+    → all_of finite (staged (fifth h) y ss) ≡ true → Reached y done → Reached (staged (fifth h) y ss) ((h, y, ss) ∷ done)
+one_more h [] ss done _ _ = tt
+one_more h (y ∷ []) [] done _ _ = tt
+one_more h (y ∷ []) (s ∷ ss) done good (r₀, r₁) =
+    let (l, u) = fifth_near h y s (is_finite (fifth h y s) true good) in
+    (lin (l & r₀) (reify atom) unfold follows in tt, lin (u & r₁) (reify atom) unfold follows in tt)
+one_more h (_ ∷ _ ∷ _) ss done _ before = absurd before
+
+at_start : Reached (replicate 1 (int 0)) []
+unfolding tests val replicate
+at_start = (tt, tt)
+
+one_zero : replicate 1 (int 0) ≡ int 0 ∷ []
+unfolding replicate
+one_zero = refl
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (x1 x2 : Float) (start : F) where
+  reached : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns post self 1 x1 x2 start n x plan y debt f)
+      → Reached y (steps post self x1 x2 start n x plan y debt f all)
+  reached zero x plan y debt f same =
+      subst (λ y. Reached y []) (sym same.lower.2) at_start
+  reached (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
+      let (_, _, _, _, step, _, _, _, _, _, accepted, _, _, _, _, _, _, values_are, _) = last in
+      let (_, _, ck, _, _, _, _, _, _, tried, same_values, _, _, _, _, _, _) = accepted in
+      let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, made, good, _, _) = tried.0 in
+      let done = steps post self x1 x2 start n x0 plan0 y0 debt0 f0 before in
+      let now = one_more step.taken y0 ck.samples done (subst (λ v. all_of finite v ≡ true) made good) (reached n x0 plan0 y0 debt0 f0 before) in
+      subst (λ v. Reached v ((step.taken, y0, ck.samples) ∷ done)) (sym (values_are ∙ same_values ∙ made)) now
+
+-- A result of `Quadrature::integrate` is 0 for a range without a length. If not, it comes from at most 10000 steps, and
+-- it is the sum over them of h Σ b g, for the exact fifth-order weights b, but for the sum of what each step can lose.
+pub integral {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (value : Float)
+    → Quadrated post passes self a b start (Ok value)
+    → (value ≡ int 0)
+      ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (last : F)
+        × (all : Turns (Integrand post) (quadrature_system self a b) 1 a b start n x plan y debt last)
+        × (n ≤ 10000) × (y ≡ value ∷ [])
+        × (let done = steps (Integrand post) (quadrature_system self a b) a b start n x plan y debt last all in
+           val value - all_gains done ≤± all_losses done))
+integral post passes self a b start value (inl (_, nothing)) = inl nothing
+integral post passes self a b start value (inr (solution, inl (_, zeros, _), is)) = inl (grind only (zeros, is, one_zero))
+integral post passes self a b start value (inr (solution, inr (n, x, plan, debt, last, all, _, _, _, _, few, _), is)) =
+    inr (n, x, plan, solution.values, debt, last, all, few, is,
+      subst (λ v. Reached v (steps (Integrand post) (quadrature_system self a b) a b start n x plan solution.values debt last all)) is
+        (reached (Integrand post) (quadrature_system self a b) a b start n x plan solution.values debt last all))

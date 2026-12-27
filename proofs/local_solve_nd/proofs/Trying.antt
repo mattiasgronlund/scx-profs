@@ -1,0 +1,196 @@
+-- One turn of the line search: one call at the clamped point, and perhaps a second one nearer.
+from RattleGenerated.Prelude use ThisTarget
+mod Trying ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Rattle.core.specs.Numbers.F64 use abs
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.local_solve1d.specs.Calls use Among, Calls, Each
+from Rattle.local_solve_nd.crate.proofs.Answers use answers, evaluated_mild, evaluated_value, facts_later, hit_later, raise
+from Rattle.local_solve_nd.crate.proofs.Knowing use Cuts, Facts, Log, Searching, cuts
+from Rattle.local_solve_nd.specs.Calls use Answer, Call, Hit, Known, Mild
+from Rattle.local_solve_nd.specs.Formulas use all_hits, all_into, any_of, clamped_to, counted, evaluated, least, next_part, sum, ten, thousandth
+from Rattle.local_solve_nd.types use Candidate, Clamped, TerminationReason
+from Rattle.ranges.specs.Formulas use zero as nought
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev Pair : Type 0
+Pair = List Float × List (List Float)
+
+abbrev pub Made : Candidate → List Float → List Float × List (List Float) → Type 0
+Made m x w = (m.x ≡ x) × (m.f ≡ w.0) × (m.jac ≡ w.1) × (m.sum ≡ sum w.0)
+
+abbrev pub MadeOf : List Float → Option (List Float × List (List Float)) → Option Candidate → Type 0
+MadeOf x (Some w) made = (m : Candidate) × (made ≡ Some m) × Made m x w
+MadeOf x None made = made ≡ None
+
+pub made_of {ℓ} : (x : List Float) (kept : Option Pair) (made : Option Candidate) (Same : Type ℓ) (Becomes : Pair → Candidate → Type ℓ)
+    → ((w : Pair) (m : Candidate) → Becomes w m → Made m x w)
+    → elim kept [
+        | Some w ↦ (m : Candidate) × (made ≡ Some m) × Becomes w m
+        | None ↦ (made ≡ None) × Same
+      ] → MadeOf x kept made
+made_of x (Some w) made Same Becomes to (m, is, becomes) = (m, is, to w m becomes)
+made_of x None made Same Becomes to (is, _) = is
+
+-- A candidate has its evaluation in the log.
+abbrev pub Stands : {E : Type 0} → Log E → Option Candidate → Type 0
+Stands log (Some c) = Known log c.x c.f c.jac × (c.sum ≡ sum c.f)
+Stands _ None = Unit {0}
+
+-- During a turn.
+abbrev pub Tried {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (domain : List ParamDomain) (before : State) (x values : List Float) (jac : List (List Float))
+    → (sum_f best_sum : Float) (best_guess : List Float) (hits all : ℕ) (s : Float) (most : ℕ)
+    → (now : State) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (made : Option Candidate) → Type ℓ
+Tried {E = E} post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped counts made =
+    (log : Log E) × Calls post before log now
+    × Lift {0, ℓ} ((k : ℕ) × Cuts k s × (k ≤ 8) × (length log + 2 * k ≤ most)
+        × Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all × Stands log made)
+
+counted_tell : (H : Type 0) (counts : List ℕ) (marks : List Bool) → (any_of marks ≡ true → H) → Each (λ (c : ℕ). (c ≡ 0 → ⊥) → H) counts
+    → Each (λ (c : ℕ). (c ≡ 0 → ⊥) → H) (counted counts marks)
+counted_tell H [] _ _ _ = tt
+counted_tell H (_ ∷ _) [] _ _ = tt
+counted_tell H (c ∷ cs) (true ∷ bs) hit (one, more) = ((λ _. hit refl), counted_tell H cs bs (λ _. hit refl) more)
+counted_tell H (c ∷ cs) (false ∷ bs) hit (one, more) = (one, counted_tell H cs bs hit more)
+
+mod _ {ℓ} {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    (ends : E → Bool) (domain : List ParamDomain) (before : State) (x values : List Float) (jac : List (List Float))
+    (sum_f best_sum : Float) (best_guess : List Float) (hits all : ℕ) (s : Float) where
+
+  -- The facts after a call at a clamped point.
+  facts_on : (log : Log E) (v : List Float) (c : Clamped) (r : Answer E) (reason : TerminationReason) (old_mark : Bool) (counts counts' : List ℕ)
+      → c ≡ clamped_to domain v → counts' ≡ counted counts c.hit → Mild ends (record { now = c.x }, r)
+      → Facts ends domain log x values jac sum_f best_sum best_guess reason old_mark counts hits all
+      → (any_of c.hit ≡ true → Hit domain ((record { now = c.x }, r) ∷ log))
+        × Facts ends domain ((record { now = c.x }, r) ∷ log) x values jac sum_f best_sum best_guess reason old_mark counts' hits all
+  facts_on log v c r reason old_mark counts counts' is count_is mild facts =
+      let hit : any_of c.hit ≡ true → Hit domain ((record { now = c.x }, r) ∷ log) = λ some_hit.
+        (v, ap (λ c. any_of c.hit) (sym is) ∙ some_hit, inl (r, ap (λ (c : Clamped). (record { now = c.x }, r)) is)) in
+      let (milds, at, best, why, a, b, h, k) = facts_later ends domain log (record { now = c.x }, r) x values jac sum_f best_sum best_guess reason old_mark counts hits all mild facts in
+      (hit, (milds, at, best, why, a, subst⁻¹ (Each (λ (c : ℕ). (c ≡ 0 → ⊥) → Hit domain ((record { now = _ }, r) ∷ log))) count_is (counted_tell _ counts c.hit hit b), h, k))
+
+  stands_new : (log : Log E) (p : List Float) (r : Answer E) (w : Pair) (m : Candidate) → r ≡ Ok w → Made m p w
+      → Stands ((record { now = p }, r) ∷ log) (Some m)
+  stands_new log p r w m was (e₁, e₂, e₃, e₄) =
+      ( inl (ap (λ q. (record { now = q }, r)) (sym e₁) ∙ ap (λ a. (record { now = m.x }, a)) (was ∙ ap (λ f. Ok (f, w.1)) (sym e₂) ∙ ap (λ j. Ok (m.f, j)) (sym e₃)))
+      , e₄ ∙ ap sum (sym e₂) )
+
+  stands_later : (log : Log E) (call : Call E) (made : Option Candidate) → Stands log made → Stands (call ∷ log) made
+  stands_later log call (Some c) (at, is) = (inr at, is)
+  stands_later log call None _ = tt
+
+  -- The first call of the turn.
+  pub first : (iteration : ℕ) (now after : State) (reason reason' : TerminationReason) (clamped any : Bool) (counts counts' : List ℕ) (v : List Float) (c : Clamped)
+      (r : Answer E) (got : _) (kept : Option Pair) (made : Option Candidate)
+      → Searching post ends domain before now iteration x values jac sum_f best_sum best_guess reason clamped counts hits all s
+      → c ≡ clamped_to domain v → counts' ≡ counted counts c.hit → any ≡ any_of c.hit → post now (record { now = c.x }) r after
+      → got ≡ evaluated ends r → got ≡ Ok kept → (reason' ≡ reason) ⊎ (reason' ≡ TerminationReason.UnableToConverge) → MadeOf c.x kept made
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) after reason' any counts' made
+  first iteration now after reason reason' clamped any counts counts' v c r got kept made (log, calls, inner) is count_is any_is call got_is ok why made_is =
+      let (k, down, small, few, facts) = inner.lower in
+      let (hit, (milds, at, best, old_why, _, b, h, a)) = facts_on log v c r reason clamped counts counts' is count_is (evaluated_mild ends (record { now = c.x }) r got kept got_is ok) facts in
+      let why' : reason' ≡ TerminationReason.UnableToConverge = elim why [ inl same ↦ same ∙ old_why | inr now_is ↦ now_is ] in
+      ( (record { now = c.x }, r) ∷ log, (now, calls, call)
+      , raise (k, down, small, (let less : suc (length log) + 2 * k ≤ 18 * iteration + 18 = omega only few in less)
+        , (milds, at, best, why', (λ some_hit. hit (sym any_is ∙ some_hit)), b, h, a), stands log kept ok made_is) )
+    where
+      stands : (inner_log : Log E) (kept : Option Pair) → got ≡ Ok kept → MadeOf c.x kept made → Stands ((record { now = c.x }, r) ∷ inner_log) made
+      stands inner_log (Some w) ok (m, made_is, fields) = subst⁻¹ (Stands ((record { now = c.x }, r) ∷ inner_log)) made_is (stands_new inner_log c.x r w m (evaluated_value ends r got (Some w) w got_is ok refl) fields)
+      stands inner_log None ok made_is = subst⁻¹ (Stands ((record { now = c.x }, r) ∷ inner_log)) made_is tt
+
+  -- The second call of the turn.
+  pub second : (iteration : ℕ) (now after : State) (reason : TerminationReason) (clamped : Bool) (counts counts' : List ℕ) (v : List Float) (c : Clamped)
+      (r : Answer E) (got : _) (kept : Option Pair) (made made' : Option Candidate)
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) now reason clamped counts made
+      → c ≡ clamped_to domain v → counts' ≡ counted counts c.hit → post now (record { now = c.x }) r after
+      → got ≡ evaluated ends r → got ≡ Ok kept → (made' ≡ made) ⊎ ((w : Pair) × (m : Candidate) × (kept ≡ Some w) × (made' ≡ Some m) × Made m c.x w)
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 19) after reason clamped counts' made'
+  second iteration now after reason clamped counts counts' v c r got kept made made' (log, calls, inner) is count_is call got_is ok way =
+      let (k, down, small, few, facts, stand) = inner.lower in
+      let (_, facts') = facts_on log v c r reason clamped counts counts' is count_is (evaluated_mild ends (record { now = c.x }) r got kept got_is ok) facts in
+      ( (record { now = c.x }, r) ∷ log, (now, calls, call)
+      , raise (k, down, small, (let less : suc (length log) + 2 * k ≤ 18 * iteration + 19 = omega only few in less), facts'
+        , elim way [
+            | inl same ↦ subst⁻¹ (Stands ((record { now = c.x }, r) ∷ log)) same (stands_later log (record { now = c.x }, r) made stand)
+            | inr (w, m, some_is, made_is, fields) ↦ subst⁻¹ (Stands ((record { now = c.x }, r) ∷ log)) made_is (stands_new log c.x r w m (evaluated_value ends r got kept w got_is ok some_is) fields) ]) )
+
+  -- No second call.
+  pub same_try : (iteration : ℕ) (now now' : State) (reason : TerminationReason) (clamped : Bool) (counts counts' : List ℕ) (made made' : Option Candidate)
+      → now' ≡ now → counts' ≡ counts → made' ≡ made
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) now reason clamped counts made
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 19) now' reason clamped counts' made'
+  same_try iteration now now' reason clamped counts counts' made made' e₁ e₂ e₃ tried =
+      let (log, calls, inner) = subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) n reason clamped counts' made') e₁
+            (subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) now reason clamped n made') e₂
+              (subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 18) now reason clamped counts n) e₃ tried)) in
+      let (k, down, small, few, facts, stand) = inner.lower in
+      (log, calls, raise (k, down, small, (let less : length log + 2 * k ≤ 18 * iteration + 19 = omega only few in less), facts, stand))
+
+  pub same_end : (most : ℕ) (now now' : State) (reason : TerminationReason) (clamped : Bool) (counts counts' : List ℕ) (made made' : Option Candidate)
+      → now' ≡ now → counts' ≡ counts → made' ≡ made
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped counts made
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most now' reason clamped counts' made'
+  same_end most now now' reason clamped counts counts' made made' e₁ e₂ e₃ tried =
+      subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most n reason clamped counts' made') e₁
+        (subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped n made') e₂
+          (subst⁻¹ (λ n. Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped counts n) e₃ tried))
+
+  -- The next turn has a smaller part of the step.
+  pub next_turn : (iteration : ℕ) (now : State) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (made : Option Candidate) (s' : Float)
+      → s' ≡ next_part s → lt least (abs s) ≡ true
+      → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s (18 * iteration + 19) now reason clamped counts made
+      → Searching post ends domain before now iteration x values jac sum_f best_sum best_guess reason clamped counts hits all s'
+  next_turn iteration now reason clamped counts made s' is more (log, calls, inner) =
+      let (k, down, small, few, facts, _) = inner.lower in go k down small few facts
+    where
+      go : (k : ℕ) → Cuts k s → k ≤ 8 → length log + 2 * k ≤ 18 * iteration + 19 → Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all
+          → Searching post ends domain before now iteration x values jac sum_f best_sum best_guess reason clamped counts hits all s'
+      go zero stops _ _ _ = absurd (grind only (stops, more))
+      go (suc k) (_, down) small few facts =
+          (log, calls, raise (k, subst⁻¹ (Cuts k) is down, (let l : k ≤ 8 = omega only small in l), (let l : length log + 2 * k ≤ 18 * iteration + 17 = omega only few in l), facts))
+
+pub part_is : (s t s' : Float) → t ≡ Ops.◌/◌ s ten
+    → (((lt nought t ≡ true) × (lt t thousandth ≡ true) × (s' ≡ lit 13830554455654793216))
+        ⊎ (((lt nought t ≡ false) ⊎ ((lt nought t ≡ true) × (lt t thousandth ≡ false))) × (s' ≡ t)))
+    → s' ≡ next_part s
+part_is s t s' is (inl (up, low, new)) =
+    new ∙ sym (ap (λ b. cond b (cond (lt t thousandth) (lit 13830554455654793216) t) t) up ∙ ap (λ b. cond b (lit 13830554455654793216) t) low)
+        ∙ ap (λ t. cond (lt nought t) (cond (lt t thousandth) (lit 13830554455654793216) t) t) is
+part_is s t s' is (inr (inl down, new)) =
+    new ∙ sym (ap (λ b. cond b (cond (lt t thousandth) (lit 13830554455654793216) t) t) down)
+        ∙ ap (λ t. cond (lt nought t) (cond (lt t thousandth) (lit 13830554455654793216) t) t) is
+part_is s t s' is (inr (inr (up, high), new)) =
+    new ∙ sym (ap (λ b. cond b (cond (lt t thousandth) (lit 13830554455654793216) t) t) up ∙ ap (λ b. cond b (lit 13830554455654793216) t) high)
+        ∙ ap (λ t. cond (lt nought t) (cond (lt t thousandth) (lit 13830554455654793216) t) t) is
+
+-- The state of the solver with its candidate.
+abbrev pub Kept {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (domain : List ParamDomain) (before : State) (x values : List Float) (jac : List (List Float))
+    → (sum_f best_sum : Float) (best_guess : List Float) (hits all : ℕ) (most : ℕ)
+    → (now : State) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (c : Candidate) → Type ℓ
+Kept {E = E} post ends domain before x values jac sum_f best_sum best_guess hits all most now reason clamped counts c =
+    (log : Log E) × Calls post before log now
+    × Lift {0, ℓ} ((length log ≤ most) × Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all
+        × Known log c.x c.f c.jac × (c.sum ≡ sum c.f))
+
+pub keep {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (domain : List ParamDomain) (before : State) (x values : List Float) (jac : List (List Float))
+    → (sum_f best_sum : Float) (best_guess : List Float) (hits all : ℕ) (s : Float) (most : ℕ)
+    → (now : State) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (made : Option Candidate) (c : Candidate) → made ≡ Some c
+    → Tried post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped counts made
+    → Kept post ends domain before x values jac sum_f best_sum best_guess hits all most now reason clamped counts c
+keep post ends domain before x values jac sum_f best_sum best_guess hits all s most now reason clamped counts made c is (log, calls, inner) =
+    let (k, _, _, few, facts, stands) = inner.lower in
+    let (at, sums) = subst (Stands log) is stands in
+    (log, calls, raise ((let less : length log ≤ most = omega only few in less), facts, at, sums))

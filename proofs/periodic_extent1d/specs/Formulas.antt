@@ -1,0 +1,202 @@
+-- The table of each function on doubles, in the order of the code.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, ◌/◌, abs, neg
+from Rattle.errors.specs use failed, invalid
+from Rattle.errors.types use Invalid, NumError, NumFailure
+from Rattle.periodic_extent1d.types use PeriodicExtent1d
+from Rattle.ranges.specs.Formulas use big_double, scaled_zero, two, within, zero
+from RattleFloats.Ieee use Float, eq, is_nan, le, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- 1e-12 times one more than the period
+abbrev pub slack : PeriodicExtent1d → Float
+slack e = scaled_zero (e.period ∷ [])
+
+-- `c` is between `a` and `b`, in one order or the other, within the slack of the two
+abbrev pub near_between : (c a b : Float) → Bool
+near_between c a b =
+    let t = scaled_zero (a ∷ b ∷ []) in
+    (le a (c + t) && le (c - t) b) || (le b (c + t) && le (c - t) a)
+
+abbrev pub whole : Float → PeriodicExtent1d
+whole p = record { min = zero; max = p; period = p; full_period = true }
+
+abbrev pub arc : Float → Float → Float → PeriodicExtent1d
+arc p a b = record { min = a; max = b; period = p; full_period = false }
+
+abbrev pub nothing : Float → PeriodicExtent1d
+nothing p = arc p big_double (neg big_double)
+
+abbrev pub marked : PeriodicExtent1d → Bool → PeriodicExtent1d
+marked e full = cond full (record e { full_period = true }) e
+
+abbrev pub is_empty : PeriodicExtent1d → Bool
+is_empty e = eq e.min big_double && eq e.max (neg big_double)
+
+abbrev pub crosses : PeriodicExtent1d → Bool
+crosses e = lt e.max e.min
+
+-- ---- `normalize_value`
+
+-- A value nearer than the slack to an end of the period is that end.
+abbrev pub snapped : (sz p v : Float) → Float
+snapped sz p v = cond (lt (abs v) sz) zero (cond (lt (abs (v - p)) sz) p v)
+
+-- At most one period
+abbrev pub shifted : (p v : Float) → Float
+shifted p v = cond (lt v zero) (v + p) (cond (lt p v) (v - p) v)
+
+abbrev pub normal : PeriodicExtent1d → Float → Float
+normal e v = cond (is_empty e) zero (shifted e.period (snapped (slack e) e.period v))
+
+-- ---- `complement`
+
+abbrev pub swapped : PeriodicExtent1d → PeriodicExtent1d
+swapped e = record e { min = e.max; max = e.min }
+
+abbrev pub other_side : PeriodicExtent1d → PeriodicExtent1d
+other_side e =
+    cond (is_empty e) (whole e.period)
+      (cond e.full_period (nothing e.period)
+        (cond (within (e.max - e.min) (slack e)) (whole e.period) (swapped e)))
+
+-- ---- `add_interval`
+
+-- "geom::periodic_extent1d::PeriodicExtent1d::add_interval"
+abbrev pub adding : List ℕ
+adding =
+    [ 103, 101, 111, 109, 58, 58, 112, 101, 114, 105, 111, 100, 105, 99, 95, 101, 120, 116, 101,
+    110, 116, 49, 100, 58, 58, 80, 101, 114, 105, 111, 100, 105, 99, 69, 120, 116, 101, 110, 116,
+    49, 100, 58, 58, 97, 100, 100, 95, 105, 110, 116, 101, 114, 118, 97, 108 ]
+
+abbrev pub outside : (p from to : Float) → NumError
+outside p from to = failed (record { now = adding }) (NumFailure.SpanOutsidePeriod from to p)
+
+abbrev pub disjoint : (a b c d : Float) → NumError
+disjoint a b c d = failed (record { now = adding }) (NumFailure.Disjoint (a ∷ b ∷ []) (c ∷ d ∷ []))
+
+-- `!(a <= b)`: true also for a NaN
+abbrev pub not_le : Float → Float → Bool
+not_le a b = lt b a || is_nan a || is_nan b
+
+abbrev pub smaller : Float → Float → Float
+smaller x y = cond (lt x y) x y
+
+abbrev pub larger : Float → Float → Float
+larger x y = cond (lt y x) x y
+
+mod _ (sz p : Float) where
+  -- `[a, b]` and `[c, d]`, and no one of the two crosses the seam
+  abbrev pub neither : (a b c d : Float) → Result PeriodicExtent1d NumError
+  neither a b c d =
+      cond (lt d (a - sz) || lt (b + sz) c) (Err (disjoint a b c d)) (Ok (arc p (smaller c a) (larger d b)))
+
+  -- Only the span from `c` across the seam to `d` crosses. `e` is the error.
+  abbrev pub only_one : (a b c d : Float) (e : NumError) → Result PeriodicExtent1d NumError
+  only_one a b c d e =
+      cond (lt (b + sz) c && lt d (a - sz)) (Err e)
+        (cond (lt c (b + sz) && lt (a - sz) d) (Ok (whole p))
+          (cond (lt d a) (Ok (arc p (smaller c a) d)) (Ok (arc p c (larger d b)))))
+
+  abbrev pub both : (a b c d : Float) → Result PeriodicExtent1d NumError
+  both a b c d =
+      let low = smaller c a in
+      let high = larger d b in
+      cond (lt low (high - sz)) (Ok (whole p)) (Ok (arc p low high))
+
+  -- The arc from `a` to `b`, and the span from `c` to `d`
+  abbrev pub joined : (a b c d : Float) → Result PeriodicExtent1d NumError
+  joined a b c d =
+      cond (not_le a b)
+        (cond (not_le c d) (both a b c d) (only_one c d a b (disjoint a b c d)))
+        (cond (not_le c d) (only_one a b c d (disjoint a b c d)) (neither a b c d))
+
+-- The span goes from `c` to `d`, in the direction of larger values.
+abbrev pub added_forward : PeriodicExtent1d → (c d : Float) → Result PeriodicExtent1d NumError
+added_forward e c d =
+    let sz = slack e in
+    cond (e.full_period || (within c sz && within (d - e.period) sz)) (Ok (whole e.period))
+      (cond (is_empty e) (Ok (arc e.period c d)) (joined sz e.period e.min e.max c d))
+
+abbrev pub added : PeriodicExtent1d → (from to : Float) → Bool → Result PeriodicExtent1d NumError
+added e from to forward =
+    cond (near_between from zero e.period && near_between to zero e.period)
+      (cond forward (added_forward e from to) (added_forward e to from))
+      (Err (outside e.period from to))
+
+abbrev pub settled : PeriodicExtent1d → Result PeriodicExtent1d NumError → PeriodicExtent1d
+settled _ (Ok new) = new
+settled old (Err _) = old
+
+abbrev pub status : Result PeriodicExtent1d NumError → Result (Unit {0}) NumError
+status (Ok _) = Ok tt
+status (Err e) = Err e
+
+-- ---- `contains_value`
+
+abbrev pub contains : PeriodicExtent1d → Float → Bool
+contains e v =
+    let sz = slack e in
+    e.full_period
+    || cond (is_empty e) false
+      (cond (lt (abs (e.min - e.max)) sz) (lt (abs (e.min - v)) sz || lt (abs (e.max - v)) sz)
+        (cond (lt e.min e.max) (lt (e.min - sz) v && lt v (e.max + sz))
+          -- The code adds the slack to the start here. It does not subtract it.
+          (lt (e.min + sz) v || lt v (e.max + sz))))
+
+-- ---- `set_min_max`
+
+abbrev pub given_or : Option Float → Float → Float
+given_or (Some p) _ = p
+given_or None p = p
+
+-- "geom::periodic_extent1d::PeriodicExtent1d::set_min_max"
+abbrev pub setting : List ℕ
+setting =
+    [ 103, 101, 111, 109, 58, 58, 112, 101, 114, 105, 111, 100, 105, 99, 95, 101, 120, 116, 101,
+    110, 116, 49, 100, 58, 58, 80, 101, 114, 105, 111, 100, 105, 99, 69, 120, 116, 101, 110, 116,
+    49, 100, 58, 58, 115, 101, 116, 95, 109, 105, 110, 95, 109, 97, 120 ]
+
+abbrev pub checked_ends : (a b p : Float) → Result (Unit {0}) NumError
+checked_ends a b p =
+    cond (lt a zero || lt p a || lt b zero || lt p b)
+      (Err (invalid (record { now = setting }) Invalid.OutsidePeriod)) (Ok tt)
+
+abbrev pub ends : (p a b : Float) → Bool → PeriodicExtent1d
+ends p a b single =
+    let sz = scaled_zero (p ∷ []) in
+    cond (lt (abs (b - a)) sz) (cond single (arc p a b) (whole p))
+      (record { min = a; max = b; period = p; full_period = lt (p - abs (b - a)) sz })
+
+abbrev pub with_ends : (old a b : Float) → Option Float → Bool → PeriodicExtent1d
+with_ends old a b p single = ends (given_or p old) a b single
+
+-- ---- two extents
+
+abbrev pub inside : (e f : PeriodicExtent1d) → Bool
+inside e f =
+    let sz = slack e in
+    f.full_period
+    || cond (is_empty f) false
+      (cond (crosses e) (crosses f && lt e.max (f.max + sz) && lt (f.min - sz) e.min)
+        (cond (crosses f)
+          ((lt e.min (f.max + sz) && lt e.max (f.max + sz)) || (lt (f.min - sz) e.min && lt (f.min - sz) e.max))
+          (contains f e.min && contains f e.max)))
+
+abbrev pub apart : (e f : PeriodicExtent1d) → Bool
+apart e f =
+    cond (e.full_period || f.full_period) false
+      (cond (is_empty e || is_empty f) true
+        (cond (contains f e.min || contains f e.max || contains e f.min || contains e f.max) false
+          (cond (inside f e) false true)))
+
+-- The formula with the operations as arguments, for doubles here and for exact numbers in `Exact`
+abbrev pub middle_with : {A : Type 0} (plus over : A → A → A) (negated : A → A) (below : A → A → Bool) (nought double : A) (a b p : A) → A
+middle_with plus over negated below nought double a b p =
+    plus (over (plus a b) double)
+      (cond (below b a) (cond (below (plus a b) p) (over p double) (over (negated p) double)) nought)
+
+abbrev pub middle : PeriodicExtent1d → Float
+middle e = cond (is_empty e) zero (middle_with ◌+◌ ◌/◌ neg lt zero two e.min e.max e.period)

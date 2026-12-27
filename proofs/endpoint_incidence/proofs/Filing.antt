@@ -1,0 +1,106 @@
+-- The map of `new`: one more station goes at the end of the list of its cell.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Lemmas.Traits.Hash use both, same_int
+from Rattle.core.specs.Traits.Cmp use int_cmp, is_eq
+from Rattle.endpoint_incidence.specs use Files, Station, cell, ends_of, found, in_cell, same, stations
+from Rattle.std.specs.Collections.Hashed use Gives, IsSameMap, Map, lookup
+from Rattle.std.specs.Lemmas.Hashed use by_option
+from Rattle.vectors.types use Point2
+from RattleFloats.Ieee use Float
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleOwnership.References use MutValue
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+int_itself : (x : ℤ) → is_eq (int_cmp x x) ≡ true
+int_itself (pos _) = grind
+int_itself (negsuc _) = grind
+
+-- A cell is the same as itself, and only as itself.
+pub same_itself : (a : ℤ × ℤ) → same a a ≡ true
+same_itself a = grind only (int_itself a.0, int_itself a.1)
+
+pub same_is : (a b : ℤ × ℤ) → same a b ≡ true → a ≡ b
+same_is a b e =
+    let it = both (is_eq (int_cmp a.0 b.0)) (is_eq (int_cmp a.1 b.1) && true) e in
+    let last = both (is_eq (int_cmp a.1 b.1)) true it.1 in
+    λ i. (same_int a.0 b.0 it.0 i, same_int a.1 b.1 last.0 i)
+
+pub append_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ it. x ∷ it) (append_assoc xs ys zs)
+
+pub append_nothing : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+append_nothing [] = refl
+append_nothing (x ∷ xs) = ap (λ it. x ∷ it) (append_nothing xs)
+
+pub in_cell_append : (tolerance : Float) (key : ℤ × ℤ) (xs ys : List Station)
+    → in_cell tolerance key (xs ++ ys) ≡ in_cell tolerance key xs ++ in_cell tolerance key ys
+in_cell_append _ _ [] _ = refl
+in_cell_append tolerance key (s ∷ xs) ys =
+    let rest = in_cell_append tolerance key xs ys in
+    by_bool (same key (cell tolerance s.1)) (λ e. grind only (e, rest)) λ e. grind only (e, rest)
+
+pub ends_append : (edge : ℕ) (xs ys : List (Point2 Float)) → ends_of edge (xs ++ ys) ≡ ends_of edge xs ++ ends_of edge ys
+ends_append _ [] _ = refl
+ends_append edge (p ∷ xs) ys = ap (λ it. (edge, p) ∷ it) (ends_append edge xs ys)
+
+pub stations_append : (xs : List (ℕ × List (Point2 Float))) (edge : ℕ × List (Point2 Float))
+    → stations (xs ++ [ edge ]) ≡ stations xs ++ ends_of edge.0 edge.1
+stations_append [] edge = append_nothing (ends_of edge.0 edge.1)
+stations_append (x ∷ xs) edge =
+    ap (λ it. ends_of x.0 x.1 ++ it) (stations_append xs edge)
+      ∙ sym (append_assoc (ends_of x.0 x.1) (stations xs) (ends_of edge.0 edge.1))
+
+pub files_nothing : (tolerance : Float) (map : Map (ℤ × ℤ) (List Station)) → map ≡ [] → Files tolerance [] map
+files_nothing _ _ empty key = ap (λ it. found (lookup it (same key))) empty
+
+-- One turn of the loop over the ends.
+pub files_one_more : (tolerance : Float) (all : List Station) (s : Station)
+    (hash : ℤ × ℤ → ℕ → Type 0) (old seen new : Map (ℤ × ℤ) (List Station)) (value : MutValue (List Station))
+    (here : ℤ × ℤ)
+    → here ≡ cell tolerance s.1
+    → IsSameMap same hash old seen
+    → Gives same hash here (λ it. it ≡ []) seen new value
+    → value.new ≡ value.old ++ [ s ]
+    → Files tolerance all old
+    → Files tolerance (all ++ [ s ]) new
+files_one_more tolerance all s hash old seen new value here is_here kept gives pushed files key =
+    let before : value.old ≡ in_cell tolerance here all =
+      elim (by_option (lookup seen (same here))) [
+        | inl e ↦ gives.if_absent e ∙ sym (ap found e) ∙ ap found (kept.lookups here) ∙ files here
+        | inr (had, e) ↦ gives.if_present had e ∙ sym (ap found e) ∙ ap found (kept.lookups here) ∙ files here
+      ] in
+    let other : found (lookup seen (same key)) ≡ in_cell tolerance key all = ap found (kept.lookups key) ∙ files key in
+    let after = gives.assigns.lookups key in
+    in_cell_step before other after
+  where
+    in_cell_step : value.old ≡ in_cell tolerance here all
+        → found (lookup seen (same key)) ≡ in_cell tolerance key all
+        → lookup new (same key) ≡ cond (same here key) (some value.new) (lookup seen (same key))
+        → found (lookup new (same key)) ≡ in_cell tolerance key (all ++ [ s ])
+    in_cell_step before other after =
+        by_bool (same here key)
+          (λ e.
+            let is : here ≡ key = same_is here key e in
+            let own : same key (cell tolerance s.1) ≡ true = ap (same key) (sym is_here ∙ is) ∙ same_itself key in
+            ap found (after ∙ ap (λ it. cond it (some value.new) (lookup seen (same key))) e)
+              ∙ pushed
+              ∙ ap (λ it. it ++ [ s ]) (before ∙ ap (λ it. in_cell tolerance it all) is)
+              ∙ ap (λ it. in_cell tolerance key all ++ cond it [ s ] []) (sym own)
+              ∙ sym (in_cell_append tolerance key all [ s ]))
+          λ e.
+            let own : same key (cell tolerance s.1) ≡ false =
+              by_bool (same key (cell tolerance s.1))
+                (λ y. absurd (grind only (e, same_itself key, ap (λ it. same it key) (is_here ∙ sym (same_is key _ y)))))
+                (λ n. n) in
+            ap found (after ∙ ap (λ it. cond it (some value.new) (lookup seen (same key))) e)
+              ∙ other
+              ∙ sym (append_nothing (in_cell tolerance key all))
+              ∙ ap (λ it. in_cell tolerance key all ++ cond it [ s ] []) (sym own)
+              ∙ sym (in_cell_append tolerance key all [ s ])

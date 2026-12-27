@@ -1,0 +1,344 @@
+//! Sine, cosine, their hyperbolic twins, the square, the root and the angle over an interval:
+//! `crates/scx-num/src/trig.rs`, with proofs that no true value is lost.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/` says what each function promises.
+
+#![targets("x86_64-linux")]
+
+mod fmath;
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use core::ops::Neg;
+
+use interval::{Ivl, Ring, cmax, cmin, wide};
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from reals.Dedekind use ℝ };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const FOUR: Real = 4.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const EPSILON: Real = MaybeNan::new(f64::from_bits(0x3cb0_0000_0000_0000));
+const MIN_POSITIVE: Real = MaybeNan::new(f64::from_bits(0x0010_0000_0000_0000));
+const PI: Real = MaybeNan::new(f64::from_bits(0x4009_21fb_5444_2d18));
+const HALF_PI: Real = MaybeNan::new(f64::from_bits(0x3ff9_21fb_5444_2d18));
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// A ring whose values span a range of the line: `f64` (one point) and [`Ivl`].
+pub trait Ranged<level l>: Ring<l> + Neg<Output = Self>
+where l >= 1, logic l,
+{
+    ghost has_ends: { Self → Float × Float → Type 0 };
+    ghost clips: { Self → Float → Float → Self → Type 0 };
+    ghost joined: { Self → Self → Self → Type 0 };
+    ghost anything: { Self → Type 0 };
+    ghost gaps: { Float → Float → Self → Type 0 };
+    ghost squares: { Self → Self → Type 0 };
+    ghost is_ivl: { Ivl → Option Self → Type 0 };
+
+    fn ends(self) -> (Real, Real)
+        ensures { has_ends self result };
+
+    fn clip(self, lo: Real, hi: Real) -> Self
+        ensures { clips self lo hi result };
+
+    fn join(self, other: Self) -> Self
+        ensures { joined self other result };
+
+    fn undefined() -> Self
+        ensures { anything result };
+
+    fn gap(right: Self, left: Self, high: Real, low: Real) -> Self
+        ensures { gaps high low result };
+
+    fn sqr(self) -> Self
+        ensures { squares self result };
+
+    fn from_ivl(x: Ivl) -> Option<Self>
+        ensures { is_ivl x result };
+
+    fn constant_in(x: Ivl) -> Option<Self>
+        ensures { is_ivl x result };
+}
+
+impl<level l> Ranged<l> for Ivl
+where l >= 1,
+{
+    ghost has_ends = { specs.HasBoth };
+    ghost clips = { specs.Clips };
+    ghost joined = { specs.Joins };
+    ghost anything = { specs.Whole };
+    ghost gaps = { specs.IsGap };
+    ghost squares = { specs.SquaresOf };
+    ghost is_ivl = { specs.IsSome };
+
+    #[total]
+    #[inline]
+    fn ends(self) -> (Real, Real) {
+        (self.lo, self.hi)
+    }
+
+    #[total]
+    #[inline]
+    fn clip(self, lo: Real, hi: Real) -> Self {
+        Ivl::new(self.lo.max(lo), self.hi.min(hi))
+    }
+
+    #[total]
+    #[inline]
+    fn join(self, other: Self) -> Self {
+        self.hull(other)
+    }
+
+    #[total]
+    #[inline]
+    fn undefined() -> Self {
+        Ivl::whole()
+    }
+
+    #[total]
+    #[inline]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        Some(x)
+    }
+
+    #[total]
+    #[inline]
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(x)
+    }
+
+    #[total]
+    #[inline]
+    fn gap(_right: Self, _left: Self, high: Real, low: Real) -> Self {
+        Ivl::from(high) - Ivl::from(low)
+    }
+
+    #[total]
+    fn sqr(self) -> Self {
+        if self.lo >= ZERO {
+            self * self
+        } else if self.hi <= ZERO {
+            (-self) * (-self)
+        } else {
+            let m = Ivl::from(cmax(-self.lo, self.hi));
+            Ivl::new(ZERO, (m * m).hi)
+        }
+    }
+}
+
+/// A ring with sine and cosine and their hyperbolic twins: `f64` and [`Ivl`].
+pub trait Trig<level l>: Ranged<l>
+where l >= 1, logic l,
+{
+    /// A quotient needs nothing more before it holds its number.
+    ghost divided: {
+        (a b result : Self) (made : Self-Div.gives a b result) (y : ℝ) → Self-Ring.Divided a b result made y
+    };
+
+    fn sin_cos(self) -> (Self, Self)
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsSines (Self-Ring.holds t) self result };
+
+    fn sinh_cosh(self) -> (Self, Self)
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsHyperbolic (Self-Ring.holds t) self result };
+
+    fn sqrt(self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsRoots (Self-Ring.holds t) self result };
+
+    #[total]
+    fn recip_sqrt(self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsRecipRoots (Self-Ring.holds t) self result }
+    {
+        Self::lift(ONE) / self.sqrt()
+    }
+
+    fn atan2(y: Self, x: Self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsAngles (Self-Ring.holds t) y x result };
+
+    #[total]
+    fn atan(self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsSlopes (Self-Ring.holds t) self result }
+    {
+        Self::atan2(self, Self::lift(ONE))
+    }
+}
+
+/// The transcendental half of [`Trig`] without [`Ranged`]: a ring with sine and cosine, their
+/// hyperbolic twins, the square root and the angle of a point.
+pub trait Elem<level l>: Ring<l> + Neg<Output = Self>
+where l >= 1, logic l,
+{
+    fn sin_cos(self) -> (Self, Self)
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsSines (Self-Ring.holds t) self result };
+
+    fn sinh_cosh(self) -> (Self, Self)
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsHyperbolic (Self-Ring.holds t) self result };
+
+    fn sqrt(self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsRoots (Self-Ring.holds t) self result };
+
+    fn atan2(y: Self, x: Self) -> Self
+        ensures { (t : ℝ) → Self-Ring.Place t → specs.HoldsAngles (Self-Ring.holds t) y x result };
+}
+
+impl<level l, T: Trig<l>> Elem<l> for T
+where l >= 1,
+{
+    #[total]
+    #[inline]
+    fn sin_cos(self) -> (Self, Self) {
+        Trig::sin_cos(self)
+    }
+
+    #[total]
+    #[inline]
+    fn sinh_cosh(self) -> (Self, Self) {
+        Trig::sinh_cosh(self)
+    }
+
+    #[total]
+    #[inline]
+    fn sqrt(self) -> Self {
+        Trig::sqrt(self)
+    }
+
+    #[total]
+    #[inline]
+    fn atan2(y: Self, x: Self) -> Self {
+        Trig::atan2(y, x)
+    }
+}
+
+impl<level l> Trig<l> for Ivl
+where l >= 1,
+{
+    ghost divided = { λ _ _ _ _ _. tt };
+
+    #[total]
+    fn sin_cos(self) -> (Self, Self) {
+        let unit = Ivl::new(-ONE, ONE);
+        if self.lo.is_nan() || self.hi.is_nan() || self.lo > self.hi {
+            return (Ivl::whole(), Ivl::whole());
+        }
+        if !(self.lo.is_finite() && self.hi.is_finite()) {
+            return (unit, unit);
+        }
+        // The critical points n pi/2 that may lie in [lo, hi].
+        let q = |x: Real, up: bool| {
+            let q = x / HALF_PI;
+            let m = q.abs() * (FOUR * EPSILON) + MIN_POSITIVE;
+            if up { (q + m).floor() } else { (q - m).ceil() }
+        };
+        let (n0, n1) = (q(self.lo, false), q(self.hi, true));
+        if n1 - n0 >= FOUR || n0.abs() > 4_503_599_627_370_496.0 {
+            return (unit, unit);
+        }
+        let (sl, cl) = crate::fmath::sin_cos(self.lo);
+        // a point's ends are one value: evaluated once (PF2982)
+        let (sh, ch) = if self.hi == self.lo {
+            (sl, cl)
+        } else {
+            crate::fmath::sin_cos(self.hi)
+        };
+        let mut s = wide(cmin(sl, sh), cmax(sl, sh));
+        let mut c = wide(cmin(cl, ch), cmax(cl, ch));
+        // At most four values of n: each as an integer, its residue mod 4 the extremum.
+        let mut n = n0;
+        while n <= n1 {
+            match FloatCast::<i64>::cast(n).rem_euclid(4) {
+                0 => c.hi = ONE,
+                1 => s.hi = ONE,
+                2 => c.lo = -ONE,
+                _ => s.lo = -ONE,
+            }
+            n += ONE;
+        }
+        let clamp = |i: Ivl| Ivl::new(i.lo.max(-ONE), i.hi.min(ONE));
+        (clamp(s), clamp(c))
+    }
+
+    #[total]
+    fn sinh_cosh(self) -> (Self, Self) {
+        if self.lo.is_nan() || self.hi.is_nan() || self.lo > self.hi {
+            return (Ivl::whole(), Ivl::whole());
+        }
+        let (sl, cl) = crate::fmath::sinh_cosh(self.lo);
+        let (sh, ch) = if self.hi == self.lo {
+            (sl, cl)
+        } else {
+            crate::fmath::sinh_cosh(self.hi)
+        };
+        let s = wide(sl, sh);
+        let c = if self.lo >= ZERO {
+            wide(cl, ch)
+        } else if self.hi <= ZERO {
+            wide(ch, cl)
+        } else {
+            wide(ONE, cmax(cl, ch))
+        };
+        (s, Ivl::new(c.lo.max(ONE), c.hi))
+    }
+
+    #[total]
+    fn sqrt(self) -> Self {
+        Ivl::sqrt(self)
+    }
+
+    #[total]
+    fn atan2(y: Self, x: Self) -> Self {
+        let whole = wide(-PI, PI);
+        let ends = [y.lo, y.hi, x.lo, x.hi];
+        if ends.iter().any(|e| e.is_nan()) {
+            return whole;
+        }
+        // The cut (or the origin, when `x` holds zero too) is in the box.
+        if y.lo <= ZERO && ZERO <= y.hi && x.lo <= ZERO {
+            return whole;
+        }
+        // A box off the origin and the cut: its angles run between those of two corners.
+        let mut lo = INFINITY;
+        let mut hi = NEG_INFINITY;
+        for (cy, cx) in [(y.lo, x.lo), (y.lo, x.hi), (y.hi, x.lo), (y.hi, x.hi)] {
+            let a = crate::fmath::atan2(cy, cx);
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        wide(lo, hi)
+    }
+
+    /// The ends' `fmath::atan` (it rises), padded by its rounding.
+    #[total]
+    fn atan(self) -> Self {
+        if self.lo.is_nan() || self.hi.is_nan() || self.lo > self.hi {
+            return Ivl::whole();
+        }
+        let (a, b) = (crate::fmath::atan(self.lo), crate::fmath::atan(self.hi));
+        let pad = TWO * EPSILON * a.abs().max(b.abs()) + MIN_POSITIVE;
+        Ivl::from(a).join_padded(Ivl::from(b), pad)
+    }
+}

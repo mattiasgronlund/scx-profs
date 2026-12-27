@@ -1,0 +1,364 @@
+-- The searches do not leave their limits.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ⁿ◌, ◌<◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+use Rattle.polynomial.specs.Model as model
+from Rattle.polynomial.crate.proofs.Middle use Good, difference_parts, farther, half_part, middle, sum_parts, two_part
+from Rattle.polynomial.specs.Contracts use next, shrunk, stepped
+from Rattle.polynomial.specs.Order use IsIn, Stays
+from Rattle.polynomial.specs.Search use Seeking, ended, is_past, is_short, landed, moved_on, newton, newton_step, noise, polish, polish_step, searched, settled, fine_step, whole
+from Rattle.polynomial.types use Bracket
+from RattleFloats.Ieee use Float, binary64, down, fin, finite, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleSep.Proofs.Ieee.Chain use le_in, le_out
+from RattleSep.Proofs.Ieee.Fits use down_pos
+use native.Nat as Nat
+from RattleIeee.Compare use eq
+from RattleSep.Proofs.Ieee.Fits use add-fits, sub-fits
+from reals.Rational.RatLaws use total, ≤_dec
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub le_trans : (x y z : Float) → T (le x y) → T (le y z) → T (le x z)
+le_trans (fin s m e) (fin t n d) (fin u k c) first second =
+    let one = Nat.mul-le-mul_right (down c) (le_out s m e t n d first) in
+    let two = Nat.mul-le-mul_right (down e) (le_out t n d u k c second) in
+    le_in s m e u k c (Nat.le_of_mul-le-mul_right {k = down d} (omega only (one, two)) (down_pos d))
+le_trans _ _ _ first second = grind_qf
+
+pub if_ : {A : Type 0} (P : A → Type 0) (c : Bool) {a b : A} → (c ≡ true → P a) → (c ≡ false → P b) → P (cond c a b)
+if_ P true on _ = on refl
+if_ P false _ off = off refl
+
+-- ---- The tests for a finite number and for an infinity
+
+pub finite_out : (x : Float) → model.is_finite x ≡ true → IsFinite x
+finite_out (fin _ _ _) _ = tt
+finite_out (inf false) is = grind_qf only is
+finite_out (inf true) is = grind_qf only is
+finite_out (nan _ _ _) is = grind_qf only is
+
+finite_off : (x : Float) → model.is_finite x ≡ false → ¬ IsFinite x
+finite_off (fin s m e) is _ = grind_qf only is
+finite_off (inf _) _ never = never
+finite_off (nan _ _ _) _ never = never
+
+infinite_out : (x : Float) → model.is_infinite x ≡ true → (s : Bool) × (x ≡ inf s)
+infinite_out (fin _ _ _) is = absurd (grind_qf only is)
+infinite_out (inf s) _ = (s, refl)
+infinite_out (nan _ _ _) is = absurd (grind_qf only is)
+
+-- ---- A step from a number that is not finite does not give a finite number
+
+abbrev pub Lost : (x y : Float) → Type 0
+Lost x y = (y ≡ x) ⊎ T (is_nan y)
+
+pub lost_off : (x y : Float) → ¬ IsFinite x → Lost x y → ¬ IsFinite y
+lost_off x y off (inl is) finite = off (subst IsFinite is finite)
+lost_off x (nan _ _ _) off (inr _) never = never
+lost_off x (fin _ _ _) off (inr never) _ = never
+lost_off x (inf _) off (inr never) _ = never
+
+pub lost_newton : (x w : Float) → ¬ IsFinite x → Lost x (x -ᶠ w)
+lost_newton (fin _ _ _) _ off = absurd (off tt)
+lost_newton (nan _ _ _) _ _ = inr tt
+lost_newton (inf _) (fin _ _ _) _ = inl refl
+lost_newton (inf _) (nan _ _ _) _ = inr tt
+lost_newton (inf false) (inf false) _ = inr tt
+lost_newton (inf false) (inf true) _ = inl refl
+lost_newton (inf true) (inf false) _ = inl refl
+lost_newton (inf true) (inf true) _ = inr tt
+
+lost_farther : (x e : Float) → ¬ IsFinite x → Lost x (e +ᶠ model.two *ᶠ (x -ᶠ e))
+lost_farther (fin _ _ _) _ off = absurd (off tt)
+lost_farther (nan _ _ _) (fin _ _ _) _ = inr tt
+lost_farther (nan _ _ _) (inf _) _ = inr tt
+lost_farther (nan _ _ _) (nan _ _ _) _ = inr tt
+lost_farther (inf _) (nan _ _ _) _ = inr tt
+lost_farther (inf false) (fin _ _ _) _ = inl refl
+lost_farther (inf true) (fin _ _ _) _ = inl refl
+lost_farther (inf false) (inf false) _ = inr tt
+lost_farther (inf false) (inf true) _ = inr tt
+lost_farther (inf true) (inf false) _ = inr tt
+lost_farther (inf true) (inf true) _ = inr tt
+
+-- ---- One step of the bracket
+
+mod _ (lo hi : Float) where
+  abbrev Fits : Float → Type 0
+  Fits x = T (fits binary64 x)
+
+  -- The ends and the point are between the limits, in each order; or the point is not finite.
+  abbrev Placed : Bracket → Float → Type 0
+  Placed b x = (b.lo ≡ lo) × (b.hi ≡ hi) × Fits lo × Fits hi × Fits x
+      × ((¬ IsFinite x) ⊎ (IsFinite x × IsIn lo hi x × IsIn lo hi b.a × IsIn lo hi b.b × Fits b.a × Fits b.b))
+
+  pub in_middle : (a b : Float) → Good a → Good b → IsIn lo hi a → IsIn lo hi b → Stays lo hi (a +ᶠ model.half *ᶠ (b -ᶠ a))
+  in_middle a b A B (la, ah) (lb, bh) finite =
+      let r = a +ᶠ model.half *ᶠ (b -ᶠ a) in
+      let (up, down) = middle a b A B finite in
+      elim (≤_dec (val a) (val b)) [
+        | inl order ↦
+            let (l, h) = up order in
+            ( le_trans lo a r la ((le_iff a r A.0 finite).1 l), le_trans r b hi ((le_iff r b finite B.0).1 h) bh )
+        | inr order ↦
+            let (l, h) = down (total _ _ order) in
+            ( le_trans lo b r lb ((le_iff b r B.0 finite).1 l), le_trans r a hi ((le_iff r a finite A.0).1 h) ah )
+      ]
+
+  -- With an infinite end the point goes away from the other limit.
+  from_low : (x b : Float) → Fits lo → IsFinite x → IsIn lo hi x → IsIn lo hi b → ¬ IsFinite b
+      → Stays lo hi (lo +ᶠ model.two *ᶠ (x -ᶠ lo))
+  from_low x b fit X (l, _) (lb, bh) off finite =
+      let r = lo +ᶠ model.two *ᶠ (x -ᶠ lo) in
+      let L = (sum_parts lo _ finite).0 in
+      ((le_iff lo r L finite).1 ((farther lo x (L, fit) finite).0 ((le_iff lo x L X).0 l)), top hi r b L finite lb bh off)
+    where
+      top : (hi r b : Float) → IsFinite lo → IsFinite r → T (le lo b) → T (le b hi) → ¬ IsFinite b → T (le r hi)
+      top hi r (fin _ _ _) _ _ _ _ off = absurd (off tt)
+      top hi r (nan _ _ _) _ _ up _ _ = absurd (grind_qf only up)
+      top hi r (inf true) L _ up _ _ = absurd (grind_qf only (up, L))
+      top hi r (inf false) _ R _ over _ = grind_qf only (over, R)
+
+  from_high : (x a : Float) → Fits hi → IsFinite x → IsIn lo hi x → IsIn lo hi a → ¬ IsFinite a
+      → Stays lo hi (hi +ᶠ model.two *ᶠ (x -ᶠ hi))
+  from_high x a fit X (_, h) (la, ah) off finite =
+      let r = hi +ᶠ model.two *ᶠ (x -ᶠ hi) in
+      let H = (sum_parts hi _ finite).0 in
+      (bottom lo r a H finite la ah off, (le_iff r hi finite H).1 ((farther hi x (H, fit) finite).1 ((le_iff x hi X H).0 h)))
+    where
+      bottom : (lo r a : Float) → IsFinite hi → IsFinite r → T (le lo a) → T (le a hi) → ¬ IsFinite a → T (le lo r)
+      bottom lo r (fin _ _ _) _ _ _ _ off = absurd (off tt)
+      bottom lo r (nan _ _ _) _ _ up _ _ = absurd (grind_qf only up)
+      bottom lo r (inf false) H _ _ over _ = absurd (grind_qf only (over, H))
+      bottom lo r (inf true) _ R up _ _ = grind_qf only (up, R)
+
+  -- What a step from x in the bracket t gives
+  abbrev After : Bracket → (x y : Float) → Type 0
+  After t x y = (t.lo ≡ lo) × (t.hi ≡ hi) × Fits lo × Fits hi × Fits y
+      × ((¬ IsFinite x × Lost x y)
+        ⊎ (IsFinite x × IsIn lo hi x × Stays lo hi y × IsIn lo hi t.a × IsIn lo hi t.b × Fits t.a × Fits t.b))
+
+  fits_stepped : (t : Bracket) (x p d : Float) → Fits (stepped t x p d)
+  fits_stepped t x p d =
+      if_ Fits (lt t.a (x -ᶠ p /ᶠ d) && lt (x -ᶠ p /ᶠ d) t.b) (λ _. sub-fits binary64 x (p /ᶠ d))
+        λ _. if_ Fits (model.is_finite t.a && model.is_finite t.b) (λ _. add-fits binary64 t.a (model.half *ᶠ (t.b -ᶠ t.a)))
+          λ _. if_ Fits (model.is_finite t.a) (λ _. add-fits binary64 t.lo (model.two *ᶠ (x -ᶠ t.lo))) (λ _. add-fits binary64 t.hi (model.two *ᶠ (x -ᶠ t.hi)))
+
+  both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+  both true true _ = (refl, refl)
+  both true false never = absurd (false≢true never)
+  both false _ never = absurd (false≢true never)
+
+  other : (a b : Bool) → a && b ≡ false → a ≡ true → b ≡ false
+  other true b is _ = is
+  other false _ _ never = absurd (false≢true never)
+
+  after : (t : Bracket) (x p d : Float) → t.lo ≡ lo → t.hi ≡ hi → Fits lo → Fits hi
+      → ((¬ IsFinite x) × ((t.a ≡ x) ⊎ (t.b ≡ x)))
+        ⊎ (IsFinite x × IsIn lo hi x × IsIn lo hi t.a × IsIn lo hi t.b × Fits t.a × Fits t.b)
+      → After t x (stepped t x p d)
+  after t x p d low high f g (inl (off, end)) = (low, high, f, g, fits_stepped t x p d, inl (off,
+      if_ (Lost x) (lt t.a (x -ᶠ p /ᶠ d) && lt (x -ᶠ p /ᶠ d) t.b) (λ _. lost_newton x _ off)
+        λ _. if_ (Lost x) (model.is_finite t.a && model.is_finite t.b)
+          (λ is. let (a, b) = both _ _ is in absurd (elim end [
+            | inl e ↦ off (subst IsFinite e (finite_out t.a a))
+            | inr e ↦ off (subst IsFinite e (finite_out t.b b))
+          ]))
+          λ _. if_ (Lost x) (model.is_finite t.a) (λ _. lost_farther x t.lo off) (λ _. lost_farther x t.hi off)))
+  after t x p d low high f g (inr (X, x-in, a-in, b-in, A, B)) = (low, high, f, g, fits_stepped t x p d, inr (X, x-in,
+      if_ (Stays lo hi) (lt t.a (x -ᶠ p /ᶠ d) && lt (x -ᶠ p /ᶠ d) t.b)
+        (λ is _. let next = x -ᶠ p /ᶠ d in
+          let (l, h) = both (lt t.a next) (lt next t.b) is in
+          ( le_trans lo t.a next a-in.0 (grind_qf only l), le_trans next t.b hi (grind_qf only h) b-in.1 ))
+        (λ _. if_ (Stays lo hi) (model.is_finite t.a && model.is_finite t.b)
+          (λ is. let (a, b) = both _ _ is in in_middle t.a t.b (finite_out t.a a, A) (finite_out t.b b, B) a-in b-in)
+          λ off. if_ (Stays lo hi) (model.is_finite t.a)
+            (λ a. subst (λ e. Stays lo hi (e +ᶠ model.two *ᶠ (x -ᶠ e))) (sym low)
+              (from_low x t.b f X x-in b-in (finite_off t.b (other _ _ off a))))
+            (λ a. subst (λ e. Stays lo hi (e +ᶠ model.two *ᶠ (x -ᶠ e))) (sym high)
+              (from_high x t.a g X x-in a-in (finite_off t.a a))))
+      , a-in, b-in, A, B))
+
+  after_shrunk : (b : Bracket) (x p d : Float) → Placed b x → After (shrunk b x p) x (stepped (shrunk b x p) x p d)
+  after_shrunk b x p d (low, high, f, g, h, place) =
+      if_ (λ t. After t x (stepped t x p d)) (beq (lt model.nought p) b.rising)
+        (λ _. after (record b { b = x }) x p d low high f g (elim place [
+          | inl off ↦ inl (off, inr refl)
+          | inr (X, x-in, a-in, b-in, A, B) ↦ inr (X, x-in, a-in, x-in, A, h)
+        ]))
+        (λ _. after (record b { a = x }) x p d low high f g (elim place [
+          | inl off ↦ inl (off, inl refl)
+          | inr (X, x-in, a-in, b-in, A, B) ↦ inr (X, x-in, x-in, b-in, h, B)
+        ]))
+
+  -- The point is an end of the smaller bracket.
+  same_point : (b : Bracket) (x p : Float) → Placed b x → Placed (shrunk b x p) x
+  same_point b x p (low, high, f, g, h, place) =
+      if_ (λ t. Placed t x) (beq (lt model.nought p) b.rising)
+        (λ _. (low, high, f, g, h, elim place [
+          | inl off ↦ inl off
+          | inr (X, x-in, a-in, b-in, A, B) ↦ inr (X, x-in, a-in, x-in, A, h)
+        ]))
+        (λ _. (low, high, f, g, h, elim place [
+          | inl off ↦ inl off
+          | inr (X, x-in, a-in, b-in, A, B) ↦ inr (X, x-in, x-in, b-in, h, B)
+        ]))
+
+  pub finite_or : (y : Float) → IsFinite y ⊎ (¬ IsFinite y)
+  finite_or (fin _ _ _) = inl tt
+  finite_or (inf _) = inr λ never. never
+  finite_or (nan _ _ _) = inr λ never. never
+
+  placed : (t : Bracket) (x y : Float) → After t x y → Placed t y
+  placed t x y (low, high, f, g, h, inl (off, lost)) = (low, high, f, g, h, inl (lost_off x y off lost))
+  placed t x y (low, high, f, g, h, inr (X, x-in, stays, a-in, b-in, A, B)) = (low, high, f, g, h, elim (finite_or y) [
+      | inl Y ↦ inr (Y, stays Y, a-in, b-in, A, B)
+      | inr off ↦ inl off
+    ])
+
+  good_end : (b : Bracket) (x : Float) → Placed b x → Stays lo hi x
+  good_end b x (_, _, _, _, _, inl off) X = absurd (off X)
+  good_end b x (_, _, _, _, _, inr (_, x-in, _, _, _, _)) _ = x-in
+
+  -- ---- The searches
+
+  abbrev Next : {A : Type 0} → (A → Type 0) → Float ⊎ A → Type 0
+  Next Inv (inl r) = Stays lo hi r
+  Next Inv (inr s) = Inv s
+
+  kept_search : {A : Type 0} (Inv : A → Type 0) (step : A → Float ⊎ A) (out : A → Float)
+      → ((s : A) → Inv s → Next Inv (step s)) → ((s : A) → Inv s → Stays lo hi (out s))
+      → (n : ℕ) (s : A) → Inv s → Stays lo hi (searched step out n s)
+  unfolding searched
+  kept_search Inv step out on end zero s holds = end s holds
+  kept_search {A = A} Inv step out on end (suc n) s holds = by_step (kept_search Inv step out on end n) (step s) (on s holds)
+    where
+      by_step : ((t : A) → Inv t → Stays lo hi (searched step out n t)) → (r : Float ⊎ A) → Next Inv r → Stays lo hi (elim r [ | inl r ↦ r | inr t ↦ searched step out n t ])
+      by_step _ (inl r) stays = stays
+      by_step rest (inr t) next = rest t next
+
+  abbrev Held : Bracket × Float → Type 0
+  Held (b, x) = Placed b x
+
+  settled_on : (bound : Float) (b : Bracket) (x p d : Float) → Placed b x
+      → Next Held (settled bound (shrunk b x p) x (next (shrunk b x p) x p d))
+  settled_on bound b x p d place =
+      let t = shrunk b x p in
+      let y = stepped t x p d in
+      let good = placed t x y (after_shrunk b x p d place) in
+      if_ (λ n. Next Held (settled bound t x n)) (eq (x -ᶠ p /ᶠ d) x) (λ _. good_end b x place)
+        λ _. if_ (Next Held) (le (abs (y -ᶠ x)) (bound *ᶠ abs y)) (λ _. good_end t y good) (λ _. good)
+
+  pub polish_stays : (g : Float) (his los : List Float) (n : ℕ) (b : Bracket) (x : Float) → Placed b x
+      → Stays lo hi (polish g his los n b x)
+  polish_stays g his los n b x place =
+      kept_search Held (polish_step g his los) (λ s. s.1)
+        (λ (b, x) held. let (p, d, size) = model.compensated x his los in
+          if_ (Next Held) (le (abs p) (noise g p size)) (λ _. good_end b x held) (λ _. settled_on fine_step b x p d held))
+        (λ (b, x) held. good_end b x held) n (b, x) place
+
+  ended_stays : (g : Float) (his los : List Float) (finish : Bool) (b : Bracket) (x : Float) → Placed b x
+      → Stays lo hi (ended g his los finish b x)
+  ended_stays g his los finish b x place =
+      if_ (Stays lo hi) finish (λ _. polish_stays g his los 100 b x place) (λ _. good_end b x place)
+
+  -- A jump to `far` stays in the limits too.
+  past_low : (x far : Float) → model.is_infinite hi ≡ true → IsFinite x → IsIn lo hi x → T (lt x far) → IsIn lo hi far
+  past_low x far is X (l, h) less =
+      let (s, hi-is) = infinite_out hi is in
+      (le_trans lo x far l (grind_qf only less), over s hi-is)
+    where
+      over : (s : Bool) → hi ≡ inf s → T (le far hi)
+      over false e = subst (λ z. T (le far z)) (sym e) (grind_qf only less)
+      over true e = absurd (grind_qf only (subst (λ z. T (le x z)) e h, X))
+
+  past_high : (x far : Float) → model.is_infinite lo ≡ true → IsFinite x → IsIn lo hi x → T (lt far x) → IsIn lo hi far
+  past_high x far is X (l, h) less =
+      let (s, lo-is) = infinite_out lo is in
+      (under s lo-is, le_trans far x hi (grind_qf only less) h)
+    where
+      under : (s : Bool) → lo ≡ inf s → T (le lo far)
+      under true e = subst (λ z. T (le z far)) (sym e) (grind_qf only less)
+      under false e = absurd (grind_qf only (subst (λ z. T (le z x)) e l, X))
+
+  not_past : (x y far : Float) → ¬ IsFinite x → Lost x y → (T (lt x far) × T (lt far y)) ⊎ (T (lt y far) × T (lt far x)) → ⊥
+  not_past x y far off (inl is) way = still x far off (subst (λ z. (T (lt x far) × T (lt far z)) ⊎ (T (lt z far) × T (lt far x))) is way)
+    where
+      still : (x far : Float) → ¬ IsFinite x → (T (lt x far) × T (lt far x)) ⊎ (T (lt x far) × T (lt far x)) → ⊥
+      still (fin _ _ _) _ off _ = off tt
+      still (inf _) _ _ (inl two) = grind_qf only two
+      still (inf _) _ _ (inr two) = grind_qf only two
+      still (nan _ _ _) _ _ (inl two) = grind_qf only two
+      still (nan _ _ _) _ _ (inr two) = grind_qf only two
+  not_past x y far off (inr never) (inl two) = grind_qf only (never, two)
+  not_past x y far off (inr never) (inr two) = grind_qf only (never, two)
+
+  past_ways : (x y far : Float) → is_past lo hi x y far ≡ true
+      → ((model.is_infinite hi ≡ true) × T (lt x far) × T (lt far y)) ⊎ ((model.is_infinite lo ≡ true) × T (lt y far) × T (lt far x))
+  past_ways x y far is = grind_qf only is
+
+  abbrev Far : Option Float → Type 0
+  Far none = Unit {0}
+  Far (some far) = Fits far
+
+  land : (t : Bracket) (x y step : Float) (far : Option Float) → Far far → After t x y → Placed t (landed lo hi t x far (y, step)).0
+  land t x y step none _ all = placed t x y all
+  land t x y step (some far) fit all =
+      if_ (λ (r : Float × Float). Placed t r.0) (is_short lo hi t x step && is_past lo hi x y far)
+        (λ is. jump (past_ways x y far (both _ _ is).1) all) (λ _. placed t x y all)
+    where
+      jump : ((model.is_infinite hi ≡ true) × T (lt x far) × T (lt far y)) ⊎ ((model.is_infinite lo ≡ true) × T (lt y far) × T (lt far x))
+          → After t x y → Placed t far
+      jump (inl (_, p, q)) (_, _, _, _, _, inl (off, lost)) = absurd (not_past x y far off lost (inl (p, q)))
+      jump (inr (_, p, q)) (_, _, _, _, _, inl (off, lost)) = absurd (not_past x y far off lost (inr (p, q)))
+      jump (inl (i, p, _)) (low, high, f, g, _, inr (X, x-in, _, a-in, b-in, A, B)) =
+          placed t x far (low, high, f, g, fit, inr (X, x-in, (λ _. past_low x far i X x-in p), a-in, b-in, A, B))
+      jump (inr (i, _, q)) (low, high, f, g, _, inr (X, x-in, _, a-in, b-in, A, B)) =
+          placed t x far (low, high, f, g, fit, inr (X, x-in, (λ _. past_high x far i X x-in q), a-in, b-in, A, B))
+
+  abbrev HeldFar : Seeking → Type 0
+  HeldFar (b, x, far) = Placed b x × Far far
+
+  newton_on : (g : Float) (his los : List Float) (finish : Bool) (s : Seeking) → HeldFar s
+      → Next HeldFar (newton_step g his los lo hi finish s)
+  newton_on g his los finish (b, x, far) (place, fit) =
+      let (p, d, size) = model.horner x his in
+      let t = shrunk b x p in
+      let y = stepped t x p d in
+      let step = abs (y -ᶠ x) in
+      let good = land t x y step far fit (after_shrunk b x p d place) in
+      let r = landed lo hi t x far (y, step) in
+      if_ (Next HeldFar) (le (abs p) (g *ᶠ size))
+        (λ _. if_ (Stays lo hi) (not finish && le (g *ᶠ size) (model.plain_step *ᶠ abs x *ᶠ abs d))
+          (λ _. good_end b x place) (λ _. polish_stays g his los 100 b x place))
+        λ _. if_ (λ n. Next HeldFar (moved_on g his los lo hi finish t x far n)) (eq (x -ᶠ p /ᶠ d) x)
+          (λ _. ended_stays g his los finish t x (same_point b x p place))
+          λ _. if_ (Next HeldFar) (le r.1 (model.plain_step *ᶠ abs r.0)) (λ _. ended_stays g his los finish t r.0 good) (λ _. (good, tt))
+
+  -- `newton` does not leave its limits when its start is between them, or is not finite.
+  pub newton_stays : (g : Float) (his los : List Float) (finish rising : Bool) (n : ℕ) (x : Float) (far : Option Float)
+      → Fits lo → Fits hi → Fits x → Far far → T (le lo hi) → Stays lo hi x
+      → Stays lo hi (newton g his los lo hi finish n (whole lo hi rising) x far)
+  newton_stays g his los finish rising n x far f g' h fit order start =
+      let ends = numbers lo hi order in
+      let place : Placed (whole lo hi rising) x = (refl, refl, f, g', h, elim (finite_or x) [
+        | inl X ↦ inr (X, start X, (ends.0, order), (order, ends.1), f, g')
+        | inr off ↦ inl off
+      ]) in
+      kept_search HeldFar (newton_step g his los lo hi finish) (λ s. ended g his los finish s.0 s.1)
+        (newton_on g his los finish) (λ (b, x, far) held. ended_stays g his los finish b x held.0) n (whole lo hi rising, x, far) (place, fit)
+    where
+      le_same : (x : Float) → T (is_nan x) ⊎ T (le x x)
+      le_same (fin s m e) = inr (le_in s m e s m e omega)
+      le_same (inf false) = inr tt
+      le_same (inf true) = inr tt
+      le_same (nan _ _ _) = inl tt
+
+      numbers : (x y : Float) → T (le x y) → T (le x x) × T (le y y)
+      numbers x y order = (elim (le_same x) [ | inl n ↦ absurd (grind_qf only (n, order)) | inr s ↦ s ]
+        , elim (le_same y) [ | inl n ↦ absurd (grind_qf only (n, order)) | inr s ↦ s ])

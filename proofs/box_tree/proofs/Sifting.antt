@@ -1,0 +1,84 @@
+-- The keys below the pivot are the keys that the selection puts in front.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Ranges use all_moved, at_dropped, same_length
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_take
+from Rattle.core.specs.Sequences.Search use AllBefore, AllFrom
+from Rattle.core.specs.Sequences.Slice use HasAt
+from native.List use drop, length, length-append, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, false, not, true
+from std.List use List, Permᴰ, [], append-nil, filter_map, filter_map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use std.List.Permᴰ as Permᴰ
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+mod _ {A : Type 0} where
+  picked : Bool → A → Option A
+  picked true x = some x
+  picked false _ = none
+
+  sifted : (A → Bool) → List A → List A
+  sifted test = filter_map (λ x. picked (test x) x)
+
+  sifted_none : (test : A → Bool) → sifted test [] ≡ []
+  unfolding sifted filter_map
+  sifted_none _ = refl
+
+  sifted_in : (test : A → Bool) (x : A) (list : List A) → test x ≡ true → sifted test (x ∷ list) ≡ x ∷ sifted test list
+  unfolding sifted filter_map picked
+  sifted_in test x list is = grind
+
+  sifted_out : (test : A → Bool) (x : A) (list : List A) → test x ≡ false → sifted test (x ∷ list) ≡ sifted test list
+  unfolding sifted filter_map picked
+  sifted_out test x list is = grind
+
+  sifted_moves : (test : A → Bool) {old new : List A} → Permᴰ old new → Permᴰ (sifted test old) (sifted test new)
+  unfolding sifted
+  sifted_moves test moves = Permᴰ.filter_map (λ x. picked (test x) x) moves
+
+  sifted_all : (test : A → Bool) (list : List A) → ((i : ℕ) (x : A) → HasAt list i x → test x ≡ true) → sifted test list ≡ list
+  sifted_all test [] _ = sifted_none test
+  sifted_all test (x ∷ list) each =
+      sifted_in test x list (each 0 x refl) ∙ ap (x ∷◌) (sifted_all test list λ i y at. each (suc i) y at)
+
+  sifted_no : (test : A → Bool) (list : List A) → ((i : ℕ) (x : A) → HasAt list i x → test x ≡ false) → sifted test list ≡ []
+  sifted_no test [] _ = sifted_none test
+  sifted_no test (x ∷ list) each = sifted_out test x list (each 0 x refl) ∙ sifted_no test list λ i y at. each (suc i) y at
+
+  sifted_joined : (test : A → Bool) (front back : List A) → sifted test (front ++ back) ≡ sifted test front ++ sifted test back
+  sifted_joined test [] back = sym (ap (λ it. it ++ sifted test back) (sifted_none test))
+  sifted_joined test (x ∷ front) back = elim (either (test x)) [
+    | inl is ↦ sifted_in test x (front ++ back) is ∙ ap (x ∷◌) (sifted_joined test front back)
+        ∙ sym (ap (λ it. it ++ sifted test back) (sifted_in test x front is))
+    | inr is ↦ sifted_out test x (front ++ back) is ∙ sifted_joined test front back
+        ∙ sym (ap (λ it. it ++ sifted test back) (sifted_out test x front is))
+  ]
+
+  fronts : (test : A → Bool) (front back : List A)
+      → ((i : ℕ) (x : A) → HasAt front i x → test x ≡ true) → ((i : ℕ) (x : A) → HasAt back i x → test x ≡ false)
+      → sifted test (front ++ back) ≡ front
+  fronts test front back pass fail = sifted_joined test front back
+      ∙ ap (λ it. it ++ sifted test back) (sifted_all test front pass) ∙ ap (front ++◌) (sifted_no test back fail) ∙ append-nil front
+
+  backs : (test : A → Bool) (front back : List A)
+      → ((i : ℕ) (x : A) → HasAt front i x → test x ≡ false) → ((i : ℕ) (x : A) → HasAt back i x → test x ≡ true)
+      → sifted test (front ++ back) ≡ back
+  backs test front back fail pass = sifted_joined test front back
+      ∙ ap (λ it. it ++ sifted test back) (sifted_no test front fail) ∙ sifted_all test back pass
+
+  -- Two lists with the same items, each with the items that pass in front, have the same items in front.
+  pub same_parts : (test : A → Bool) (a b c d : List A) → Permᴰ (a ++ b) (c ++ d)
+      → ((i : ℕ) (x : A) → HasAt a i x → test x ≡ true) → ((i : ℕ) (x : A) → HasAt b i x → test x ≡ false)
+      → ((i : ℕ) (x : A) → HasAt c i x → test x ≡ true) → ((i : ℕ) (x : A) → HasAt d i x → test x ≡ false)
+      → Permᴰ a c × Permᴰ b d
+  same_parts test a b c d moves a_in b_out c_in d_out =
+      let other : A → Bool = λ x. not (test x) in
+      ( subst (λ it. Permᴰ it c) (fronts test a b a_in b_out)
+          (subst (Permᴰ (sifted test (a ++ b))) (fronts test c d c_in d_out) (sifted_moves test moves))
+      , subst (λ it. Permᴰ it d) (backs other a b (λ i x at. ap not (a_in i x at)) (λ i x at. ap not (b_out i x at)))
+          (subst (Permᴰ (sifted other (a ++ b))) (backs other c d (λ i x at. ap not (c_in i x at)) (λ i x at. ap not (d_out i x at)))
+            (sifted_moves other moves)) )

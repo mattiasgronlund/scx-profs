@@ -1,0 +1,96 @@
+-- What the functions about the scaled norm promise.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use AtMost, IsFinite
+from Rattle.krawczyk.specs.Contracts use HasEntry, RowsWithin, ValuesOf
+from Rattle.krawczyk.specs.Vectors use Holding, Matrix, Points
+from RattleFloats.Ieee use Float, binary64, div, fin, is_nan, lt
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat, 𝟘, 𝟙
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, ℚ, ◌<◌ as ◌<Q◌, ◌≤◌ as ◌≤Q◌, ◌//◌
+from std.Bool use false, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub one : Float
+one = fin false 1 (pos 0)
+
+-- A finite number that is not 0 and not subnormal
+abbrev pub IsNormal : Float → Type 0
+IsNormal x = IsFinite x × (1 // (2 ^ 1022) ≤Q abs (val x))
+
+abbrev pub Positive : Float → Type 0
+Positive x = IsFinite x × (0 // 1 <Q val x)
+
+abbrev pub Positives : List Float → Type 0
+Positives d = (i : ℕ) (v : Float) → HasAt d i v → Positive v
+
+-- `b` is the largest absolute value of the column `j`, and 0 for a column with no entries.
+abbrev pub Largest : (jm : List (List Float)) (j : ℕ) (b : Float) → Type 0
+Largest jm j b = IsFinite b × (0 // 1 ≤Q val b)
+    × ((k : ℕ) (v : Float) → HasEntry jm k j v → abs (val v) ≤Q val b)
+    × ((val b ≡ 0 // 1) ⊎ ((k : ℕ) × (v : Float) × HasEntry jm k j v × (val b ≡ abs (val v))))
+
+-- The scale is the quotient 1 / b, as the machine rounds it.
+abbrev pub ScaleOf : (jm : List (List Float)) (j : ℕ) (s : Float) → Type 0
+ScaleOf jm j s = (b : Float) × Largest jm j b × (s ≡ div binary64 one b)
+
+-- All entries are finite, and each scale is that of its column, normal and positive.
+abbrev pub Scales : (jm : List (List Float)) (d : List Float) → Type 0
+Scales jm d = ((k j : ℕ) (v : Float) → HasEntry jm k j v → IsFinite v)
+    × ((j : ℕ) (s : Float) → HasAt d j s → IsNormal s × (0 // 1 <Q val s) × ScaleOf jm j s)
+
+-- An entry is not finite, or the scale of a column is not a positive normal number.
+abbrev pub NoScales : (n : ℕ) (jm : List (List Float)) → Type 0
+NoScales n jm = ((k j : ℕ) × (v : Float) × HasEntry jm k j v × (IsFinite v → ⊥))
+    ⊎ ((j : ℕ) × (s : Float) × (j < n) × ScaleOf jm j s × (IsNormal s × (0 // 1 <Q val s) → ⊥))
+
+mod _ {T : Type 0} (holds : T → ℝ → Type 1) (n : ℕ) where
+  -- For each matrix that `cm` holds: no row has a sum of |M i j| * d j / d i over q. `w` is 1 / d i.
+  abbrev pub ScaledWithin : (cm : List (List T)) (d : List Float) (q : Float) → Type 1
+  ScaledWithin cm d q = Positives d → (M : Matrix) (D : Points) → Holding holds cm M → ValuesOf d D
+      → (i : ℕ) (w : ℝ) → i < n → R.◌*◌ (D i) w ≡ 𝟙
+      → AtMost q (sum (λ j. R.◌*◌ (R.abs (M i j)) (R.◌*◌ (D j) w)) n)
+
+-- The same for each place
+mod _ {T : Type 0} (Place : ℝ → Type 0) (holds : ℝ → T → ℝ → Type 1) (n : ℕ) where
+  -- The norm that `contraction_in` names is the one that its `q` limits.
+  abbrev pub WithinIn : (jm : List (List Float)) (cm : List (List T)) (q : Float) (scales : Option (List Float)) → Type 1
+  WithinIn jm cm q none = ((t : ℝ) → Place t → RowsWithin (holds t) n cm q)
+  WithinIn jm cm q (some d) = Scales jm d × ((t : ℝ) → Place t → ScaledWithin (holds t) n cm d q)
+
+  -- `p` is the limit in the maximum norm. The scaled one is taken only where `p` is not below 1 and the other is less.
+  abbrev pub Chosen : (jm : List (List Float)) (cm : List (List T)) (q : Float) (scales : Option (List Float)) → Type 1
+  Chosen jm cm q none = ((t : ℝ) → Place t → RowsWithin (holds t) n cm q)
+  Chosen jm cm q (some d) = (p : Float) × ((t : ℝ) → Place t → RowsWithin (holds t) n cm p) × (lt p one ≡ false) × (lt q p ≡ true)
+
+  -- With no scales, `q` is below 1, or `jm` has no scales, or the scaled limit is not less than `q`.
+  abbrev pub KeepsMaximum : (jm : List (List Float)) (cm : List (List T)) (q : Float) (scales : Option (List Float)) → Type 1
+  KeepsMaximum jm cm q none = (lt q one ≡ true) ⊎ NoScales n jm
+      ⊎ ((d : List Float) × (scaled : Float) × Scales jm d × ((t : ℝ) → Place t → ScaledWithin (holds t) n cm d scaled) × (lt scaled q ≡ false))
+  KeepsMaximum jm cm q (some _) = Unit {1}
+
+-- The weights of the norm: the scales, or 1 for each unknown
+abbrev pub Weights : (scales : Option (List Float)) (D : Points) → Type 1
+Weights none D = (i : ℕ) → D i ≡ 𝟙
+Weights (some d) D = Positives d × ValuesOf d D
+
+-- The radii limit the solution of x = b + C x. The size of each b i is at most that in `b_mag`, which has no NaN, and
+-- the gap is positive and at most 1 - q, where q is a limit of the norm of C.
+abbrev pub Radii : (n : ℕ) (b_mag : List Float) (gap : Float) (scales : Option (List Float)) (r : List Float) → Type 1
+Radii n b_mag gap scales r =
+    (x b D : Points) (C : Matrix) (q : ℝ) → Weights scales D
+    → ((i : ℕ) (v : Float) → HasAt b_mag i v → (is_nan v ≡ false) × AtMost v (R.abs (b i)))
+    → Positive gap → R.◌≤◌ (rat (val gap)) (R.◌-◌ 𝟙 q)
+    → ((i : ℕ) → i < n → R.◌≤◌ (sum (λ j. R.◌*◌ (R.abs (C i j)) (D j)) n) (R.◌*◌ q (D i)))
+    → ((i : ℕ) → i < n → x i ≡ R.◌+◌ (b i) (sum (λ j. R.◌*◌ (C i j) (x j)) n))
+    → (j : ℕ) (v : Float) → HasAt r j v → AtMost v (R.abs (x j))

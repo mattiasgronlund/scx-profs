@@ -1,0 +1,235 @@
+//! The classification of a ray against a triangle of `crates/scx-algo/src/geom/triangle.rs`, with its proof.
+//!
+//! The functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering::{self, Equal};
+use core::num::MaybeNan;
+
+use exact_signs::{orient2d, orient2d_perturbed, orient3d};
+use interval::Ivl;
+use vectors::{Point2, Point3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+#[total]
+fn edges<T: Copy>(corners: [T; 3]) -> [(T, T); 3]
+    ensures { result ≡ specs.sides corners }
+{
+    let [a, b, c] = corners;
+    [(a, b), (b, c), (c, a)]
+}
+
+// Coplanarity already proved. Any nondegenerate projection preserves membership.
+#[total]
+fn on_face(face: [Point3; 3], p: Point3) -> bool
+    requires { specs.FiniteFace face × specs.Finite3 p }
+    ensures { specs.side face p ≡ specs.𝟘 → (result ≡ true ↔ specs.OnTriangle face p) }
+{
+    for projection in 0..3usize {
+        let project = |q: Point3| -> Point2
+            ensures { result ≡ specs.onto projection.now q }
+        {
+            match projection {
+                0 => Point2::new(q.y, q.z),
+                1 => Point2::new(q.z, q.x),
+                _ => Point2::new(q.x, q.y),
+            }
+        };
+        let [a, b, c] = face.map(project);
+        let winding = orient2d(a, b, c);
+        if winding != Equal {
+            return edges([a, b, c])
+                .iter()
+                .all(|&(u, v)| orient2d(u, v, project(p)) != winding.reverse());
+        }
+    }
+    false
+}
+
+/// A positive X ray's contribution to winding around the query point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// The query lies on the closed triangle, including its edges.
+    Boundary,
+    /// The ray crosses toward the normal (`Greater`) or against it (`Less`).
+    Hit(Ordering),
+    /// No forward crossing.
+    Miss,
+}
+
+/// Classify the point before breaking ties on shared edges by the same
+/// infinitesimal shift of every ray's YZ projection. A triangle with no area
+/// contributes no winding. Callers requiring a surface must reject it separately.
+#[total]
+pub fn crossing_x(p: Point3, face: [Point3; 3]) -> Crossing
+    requires { specs.Finite3 p × specs.FiniteFace face }
+    ensures on { result ≡ specs.Boundary ↔ specs.OnTriangle face p }
+    ensures through { (o : specs.Ordering) → result ≡ specs.Hit o ↔ specs.RayMeets face p o }
+{
+    // perf: a face whose closed box the ray does not meet is missed without a determinant.
+    let clear = |number: usize, ahead_counts: bool| -> bool
+        requires { specs.FiniteFace face.now × specs.Finite3 p.now }
+        ensures { result ≡ true → specs.IsClear face.now p.now number ahead_counts }
+    {
+        let axis = |q: Point3| -> Real
+            ensures { result ≡ specs.coordinate number.now q }
+        {
+            match number {
+                0 => q.x,
+                1 => q.y,
+                _ => q.z,
+            }
+        };
+        let (q, ends) = (axis(p), face.map(axis));
+        ends.iter().all(|&e| e < q) || (!ahead_counts && ends.iter().all(|&e| e > q))
+    };
+    if clear(0, true) || clear(1, false) || clear(2, false) {
+        return Crossing::Miss;
+    }
+    let [a, b, c] = face;
+    let side = orient3d(a, b, c, p);
+    if side == Equal {
+        return if on_face(face, p) {
+            Crossing::Boundary
+        } else {
+            Crossing::Miss
+        };
+    }
+    let yz = |u: Point3| -> Point2
+        ensures { result ≡ specs.onto 0 u }
+    {
+        Point2::new(u.y, u.z)
+    };
+    let projected = face.map(yz);
+    let [a, b, c] = projected;
+    let turn = orient2d(a, b, c);
+    if side == turn
+        && edges(projected)
+            .into_iter()
+            .all(|(u, v)| orient2d_perturbed(u, v, yz(p)) == turn)
+    {
+        Crossing::Hit(turn)
+    } else {
+        Crossing::Miss
+    }
+}
+
+/// The unsigned gap and, for a proven strictly interior foot, the oriented
+/// unnormalized area vector. Keeping this vector avoids taking a square root
+/// or normalizing for triangles discarded by a nearest-point search.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct TriangleDistance {
+    /// Enclosure of the shortest distance, possibly unbounded on overflow.
+    pub bounds: Ivl,
+    /// Cross product of the two sides when the foot is strictly inside.
+    pub interior_cross: Option<Vec3<Ivl>>,
+}
+
+#[total]
+fn delta(a: Point3, b: Point3) -> Vec3<Ivl>
+    ensures { specs.Deltas a b result }
+{
+    Vec3::new(
+        Ivl::difference(a.x, b.x),
+        Ivl::difference(a.y, b.y),
+        Ivl::difference(a.z, b.z),
+    )
+}
+
+#[total]
+fn gap(lo: Real, hi: Real) -> Ivl
+    ensures { (result.lo, result.hi) ≡ specs.gap lo hi }
+    ensures keeps {
+        (q : specs.ℚ) → specs.𝟘 specs.≤ q → specs.AtLeastQ lo q → specs.AtMostQ hi q
+        → specs.AtLeastQ result.lo q × specs.AtMostQ result.hi q
+    }
+{
+    if hi.is_nan() || lo > hi || hi < ZERO {
+        return Ivl::new(ZERO, INFINITY);
+    }
+    Ivl::new(lo.max(ZERO), hi)
+}
+
+/// Distance to a closed segment, including a segment of zero length.
+#[total]
+pub fn segment_distance(p: Point3, a: Point3, b: Point3) -> Ivl
+    // For finite points, the result holds the exact distance to the closed segment.
+    ensures {
+        specs.Finite3 p → specs.Finite3 a → specs.Finite3 b → specs.HoldsDistance (specs.OnSegment a b) p result
+    }
+    // The ends are those of the enclosures of the distances to the two ends and to the line.
+    ensures made { specs.SegmentMade p a b result }
+{
+    let d = delta(p, a);
+    let e = delta(b, a);
+    let to_a = d.norm();
+    if a == b {
+        return gap(to_a.lo, to_a.hi);
+    }
+    let to_b = delta(p, b).norm();
+    let ee = e.dot(e);
+    let de = d.dot(e);
+    let past_b = de - ee;
+    if de.hi <= 0.0 {
+        return gap(to_a.lo, to_a.hi);
+    }
+    if past_b.lo >= 0.0 {
+        return gap(to_b.lo, to_b.hi);
+    }
+    let ends = to_a.hi.min(to_b.hi);
+    let line = d.cross(e).norm() / ee.sqrt();
+    if de.lo > 0.0 && past_b.hi < 0.0 {
+        gap(line.lo, line.hi.min(ends))
+    } else {
+        gap(line.lo, ends)
+    }
+}
+
+/// Distance to a closed triangle, including its edges. If the plane foot
+/// may straddle an edge, use the plane for a lower bound and a boundary
+/// witness for the upper bound. An unresolved normal gives no direction.
+#[total]
+pub fn distance(p: Point3, face: [Point3; 3]) -> TriangleDistance
+    // For finite points, the bounds hold the exact distance to the closed triangle.
+    ensures { specs.FiniteFace face → specs.Finite3 p → specs.HoldsFace face p result.bounds }
+    // `Some` only for a foot strictly inside, with the cross product of the two sides.
+    ensures interior {
+        specs.FiniteFace face → specs.Finite3 p
+            → elim result.interior_cross [ Some n ↦ specs.FootInside face p n | None ↦ Unit {0} ]
+    }
+    // `Some` exactly where the enclosures of the three tests are above 0, and the ends that the bounds have.
+    ensures made { specs.FaceMade face p result }
+{
+    let [a, b, c] = face;
+    let n = delta(b, a).cross(delta(c, a));
+    let sides = edges(face).map(|(u, v)| delta(p, u).dot(n.cross(delta(v, u))));
+    let boundary = edges(face)
+        .into_iter()
+        .map(|(u, v)| segment_distance(p, u, v))
+        .fold(Ivl::from(INFINITY), Ivl::pointwise_min);
+    if sides.iter().any(|s| s.hi < 0.0) {
+        return TriangleDistance {
+            bounds: boundary,
+            interior_cross: None,
+        };
+    }
+    let height = delta(p, a).dot(n);
+    let length = n.norm();
+    let plane = Ivl::new(height.mig(), height.mag()) / length;
+    let interior = sides.iter().all(|s| s.lo > 0.0);
+    let bounds = if sides.iter().all(|s| s.lo >= 0.0) && length.lo > 0.0 {
+        gap(plane.lo, plane.hi.min(boundary.hi))
+    } else {
+        gap(plane.lo.min(boundary.lo), boundary.hi)
+    };
+    TriangleDistance {
+        bounds,
+        interior_cross: interior.then_some(n),
+    }
+}

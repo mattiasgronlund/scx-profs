@@ -1,0 +1,109 @@
+-- What the checks of the inputs promise: `check_ranges` and `points`.
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ThisTarget, inl, inr, usize_bits
+mod Checks {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from Rattle.chain_search.specs use AllOrdered
+from Rattle.core.specs.Lemmas.Traits.Iterator use ActsAs, collects_all, drains_copies, drains_first_by, drains_map
+from Rattle.core.specs.Lemmas.Traits.Listing.Items use items
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use AtEachIndex, locates
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Collects, Copies, Enumerates, Enumerating, Lifted, Mapping, Maps, Pushes, YieldsFirstRef
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+use Rattle.placement_chain.crate.needs {𝓁} as needs
+from Rattle.placement_chain.crate.closures {𝓁} use impl-Chain-points-closure-1-FnMut-members, impl-Chain-points-closure-2-FnMut-members
+from Rattle.placement_chain.specs.Contracts use AllFinite, ArePoints, check_count
+from Rattle.placement_chain.types use ChainError
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Value use IsFinite, val
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from reals.Rational.Rat use ◌≤◌
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub not_lt : (a b : Float) → IsFinite a → IsFinite b → lt a b ≡ false → val b ≤ val a
+not_lt a b A B h = elim (≤_dec (val b) (val a)) [
+    | inl okay ↦ okay
+    | inr over ↦ absurd (false≢true (sym h ∙ true_of_T _ ((lt_iff a b A B).1 over)))
+  ]
+
+counted : (inputs given : ℕ) {r : Result Unit ChainError} {u : Unit} → r ≡ check_count inputs given → r ≡ Ok u → given ≡ inputs
+counted inputs given is ok = grind (is, ok)
+
+next_one {ℓ} : {before after : Enumerating (List Ivl)} {o : Option (ℕ × RefValue Ivl)} {x : ℕ × RefValue Ivl} → o ≡ Some x
+    → Enumerates (Lifted {ℓ} YieldsFirstRef) before o after → before.source ≡ x.1.now ∷ after.source
+next_one {before} {after} is step = (subst (λ o. Enumerates (Lifted {ℓ} YieldsFirstRef) before o after) is step).0.lower
+
+no_more {ℓ} : {before after : Enumerating (List Ivl)} {o : Option (ℕ × RefValue Ivl)} → o ≡ None
+    → Enumerates (Lifted {ℓ} YieldsFirstRef) before o after → before.source ≡ []
+no_more {before} {after} is step = (subst (λ o. Enumerates (Lifted {ℓ} YieldsFirstRef) before o after) is step).0.lower.0
+
+one_more : (x : Ivl) (rest : List Ivl) → Ordered x.lo x.hi → AllOrdered rest → AllOrdered (x ∷ rest)
+one_more x rest good others zero r at = subst (λ (r : Ivl). Ordered r.lo r.hi) (ap (λ o. elim o [ Some v ↦ v | None ↦ x ]) at) good
+one_more x rest good others (suc i) r at = others i r at
+
+pub impl-Chain-check_ranges-loop-input-init : needs.impl-Chain-check_ranges-loop-input-init-goal
+impl-Chain-check_ranges-loop-input-init known =
+    subst AllOrdered (ap (λ e. e.source) known.enumerate.ensures.value ∙ known.iter.ensures.value)
+
+pub impl-Chain-check_ranges-loop-input-preserved : needs.impl-Chain-check_ranges-loop-input-preserved-goal
+impl-Chain-check_ranges-loop-input-preserved known = λ others.
+    let x = known.in-Some.field-0.1.now in
+    let low = known.is_finite.ensures.value.0 known.if-is_finite.is in
+    let high = known.is_finite-then-is_finite.ensures.value.0 known.if-is_finite-then-is_finite.is in
+    known.loop-input.invariant (subst AllOrdered (sym (next_one known.in-Some.is known.next.ensures.value))
+      (one_more x _ (low, high, not_lt x.hi x.lo high low known.if-lo-hi.is) others))
+
+pub impl-Chain-check_ranges-returns : needs.impl-Chain-check_ranges-returns-goal
+impl-Chain-check_ranges-returns known =
+    ( sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is
+    , known.loop-input.invariant (subst AllOrdered (sym (no_more known.in-None.is known.next.ensures.value)) λ i r at. absurd (grind only at)) )
+
+-- ---- `points`
+
+abbrev single : Float → Ivl
+single v = record { lo = v; hi = v }
+
+-- `iter().copied().map(h).collect()` is `map h`.
+collected {ℓ} : {A F B : Type 0} (post : F → A → B → F → Type ℓ) (h : A → B) → ActsAs post (λ _. Unit {0}) h
+    → (before : Mapping (List A) F) (result : List B)
+    → Collects Pushes (Maps (Copies (Lifted {ℓ} YieldsFirstRef)) post) (λ it. it ≡ Some []) before result
+    → result ≡ map h before.source
+collected post h acts before result collects =
+    let (xs, drains, same) = drains_map (Copies (Lifted YieldsFirstRef)) post (λ _. Unit {0}) h acts before result tt
+      (collects_all (Maps (Copies (Lifted YieldsFirstRef)) post) before result collects) in
+    let (refs, drains', is) = drains_copies (Lifted YieldsFirstRef) before.source xs drains in
+    same ∙ ap (map h) (is ∙ drains_first_by (λ x. x.now) before.source refs drains')
+
+of_some : {A : Type 0} (d : A) {a b : A} → Some a ≡ Some b → a ≡ b
+of_some d is = ap (λ o. elim o [ Some v ↦ v | None ↦ d ]) is
+
+each_one : (values : List Float) → length values < 2 ^ usize_bits → AtEachIndex IsFinite values → AllFinite values
+each_one values fits all i v at = subst IsFinite (of_some v (sym (get_elem?-eq-get_or values v (at_bound values i at)) ∙ at)) (all i v (at_bound values i at))
+
+pub impl-Chain-points-returns : needs.impl-Chain-points-returns-goal
+impl-Chain-points-returns known = elim known.match-position.branch [
+    | inl way ↦ subst (λ r. elim r [ Ok l ↦ ArePoints known.args.self.now.inputs known.args.values.now l | Err _ ↦ Unit {0} ]) (sym way.value-is) tt
+    | inr way ↦
+        let values = known.args.values.now in
+        let given = sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is in
+        let fits : length known.iter.result < 2 ^ usize_bits = grind only (known.iter.ensures.value, known.len.ensures.value, known.len.range, known.target-width) in
+        let finite : AtEachIndex IsFinite values = elim (locates IsFinite known.position.ensures.value (items refl)
+            ((λ x g fails. (grind only fails, grind only fails)), fits)) [
+          | inl over ↦ subst (AtEachIndex IsFinite) known.iter.ensures.value over.1
+          | inr (i, is, _, _, _) ↦ absurd (grind only (is, way.in-None.is))
+        ] in
+        let are : way.collect.result ≡ map single values =
+          collected (impl-Chain-points-closure-2-FnMut-members record { }).post single (λ g x y h _ called. (tt, λ i. record { lo = called.lower.0 i; hi = called.lower.1 i }))
+            way.map.result _ way.collect.ensures.value
+          ∙ ap (λ m. map single m.source) way.map.ensures.value ∙ ap (map single) (way.copied.ensures.value ∙ way.iter-in-None.ensures.value) in
+        subst (λ r. elim r [ Ok l ↦ ArePoints known.args.self.now.inputs values l | Err _ ↦ Unit {0} ]) (sym way.value-is)
+          (given, each_one values (subst (λ l. length l < 2 ^ usize_bits) known.iter.ensures.value fits) finite, are)
+  ]

@@ -1,0 +1,656 @@
+//! The Newton solver for square systems of equations: `crates/scx-algo/src/local_solve_nd.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. The caller's function is an `FnMut`: a contract
+//! speaks of the list of its calls (`specs.Calls`), the latest first.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use errors::NumError;
+use errors::solve::{EvalError, SolveError, SolveFailure};
+use local_solve1d::Walls;
+use matrix::Matrix;
+use ranges::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, EFF_ZERO_SQRT, ParamDomain};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const THOUSANDTH: Real = 1.0e-3;
+
+#[total]
+fn is_bad_jacobian(error: &NumError) -> bool
+    ensures { result ≡ specs.is_bad error.now }
+{
+    matches!(error, NumError::Failed { .. } | NumError::Call { .. })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[total]
+pub enum BoundaryHandler {
+    TotalHits {
+        max: u64,
+    },
+    #[default]
+    HitsAllBoundaries,
+    Ignore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum TerminationReason {
+    FoundAnswerConverged,
+    FoundAnswerClose,
+    OutOfBounds,
+    BadJacobian,
+    UnableToConverge,
+    GuessUnevaluated,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Outcome<T> {
+    Root(T),
+    Best(T),
+}
+
+impl<T> Outcome<T> {
+    #[total]
+    pub fn into_value(self) -> T
+        ensures { result ≡ specs.value_of self }
+    {
+        match self {
+            Self::Root(v) | Self::Best(v) => v,
+        }
+    }
+
+    #[total]
+    pub const fn value(&self) -> &T
+        ensures { result.now ≡ specs.value_of self.now }
+    {
+        match self {
+            Self::Root(v) | Self::Best(v) => v,
+        }
+    }
+
+    #[total]
+    pub fn root(self) -> Option<T>
+    where
+        T: Drop,
+        ensures { result ≡ specs.root_of self }
+    {
+        match self {
+            Self::Root(v) => Some(v),
+            Self::Best(_) => None,
+        }
+    }
+
+    #[total]
+    pub const fn is_root(&self) -> bool
+        ensures { result ≡ specs.is_root self.now }
+    {
+        matches!(self, Self::Root(_))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[total]
+pub struct Residual;
+
+pub trait ConvergedNd<level m, const N: usize> {
+    ghost says: { Self → List Float → List Float → Bool → Type m };
+
+    fn solved(&self, x: &[Real; N], f: &[Real; N]) -> bool
+        ensures { says self.now x.now f.now result };
+
+    fn guess_converged(&self, x: &[Real; N], f: &[Real; N]) -> bool;
+}
+
+impl<level m, const N: usize> ConvergedNd<m, N> for Residual {
+    ghost says = { λ _ _ _ result. Lift (result ≡ false) };
+
+    #[total]
+    fn solved(&self, _: &[Real; N], _: &[Real; N]) -> bool {
+        false
+    }
+
+    #[total]
+    fn guess_converged(&self, x: &[Real; N], f: &[Real; N]) -> bool {
+        let _ = (x, f);
+        true
+    }
+}
+
+impl<level m, const N: usize, F: for<'a, 'b> Fn<m, (&'a [Real; N], &'b [Real; N]), Output = bool> + Unconditional> ConvergedNd<m, N> for F {
+    ghost says = { λ it x f result. F-Fn.post it (record { now = x }, record { now = f }) result };
+
+    #[total]
+    fn solved(&self, x: &[Real; N], f: &[Real; N]) -> bool {
+        self(x, f)
+    }
+
+    #[total]
+    fn guess_converged(&self, x: &[Real; N], f: &[Real; N]) -> bool {
+        let _ = (x, f);
+        true
+    }
+}
+
+#[total]
+pub fn jacobian<const N: usize, E, F>(
+    f: &mut F,
+    x: [Real; N],
+    domain: &[ParamDomain; N],
+) -> Result<[[Real; N]; N], SolveError<E>>
+where
+    E: Drop,
+    F: FnMut(&[Real; N]) -> Result<[Real; N], E> + Unconditional,
+    ensures { specs.Differences F-FnMut.post x 0 x domain.now (specs.zeros N) f.old result f.new }
+{
+    const OP: &str = "geom::local_solve_nd::compute_jacobian";
+    let mut jac = [[ZERO; N]; N];
+    for (jj, (&base, dom)) in x.iter().zip(domain).enumerate() {
+        let delta = EFF_ZERO_SQRT * (ONE + base.abs());
+        let (lo, hi) = match *dom {
+            ParamDomain::Unbounded => (base - delta, base + delta),
+            d => {
+                let walls = Walls::of(d);
+                (walls.bound(base - delta), walls.bound(base + delta))
+            }
+        };
+
+        let f_lo = f(&replaced(x, jj, lo)).map_err(|e| SolveError::Eval(e))?;
+        let f_hi = f(&replaced(x, jj, hi)).map_err(|e| SolveError::Eval(e))?;
+
+        let delta = hi - lo;
+        if delta.abs() < EFF_ZERO {
+            return Err(SolveError::Failed {
+                operation: OP,
+                failure: SolveFailure::ZeroDifferenceStep {
+                    parameter: jj,
+                    at: base,
+                },
+            });
+        }
+
+        for (row, (h, l)) in jac.iter_mut().zip(f_hi.iter().zip(&f_lo)) {
+            put(row, jj, (h - l) / delta);
+        }
+    }
+    Ok(jac)
+}
+
+#[total]
+fn replaced<const N: usize>(x: [Real; N], i: usize, v: Real) -> [Real; N]
+    ensures { result ≡ specs.set x i v }
+{
+    let mut y = x;
+    put(&mut y, i, v);
+    y
+}
+
+#[total]
+fn put<const N: usize>(a: &mut [Real; N], i: usize, v: Real)
+    ensures { a.new ≡ specs.set a.old i v }
+{
+    if let Some(slot) = a.get_mut(i) {
+        *slot = v;
+    }
+}
+
+#[total]
+fn sum_abs(v: &[Real]) -> Real
+    ensures { result ≡ specs.sum v.now }
+{
+    let mut s: Real = 0.0;
+    for x in v {
+        s += x.abs();
+    }
+    s
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Clamped<const N: usize> {
+    pub x: [Real; N],
+    pub hit: [bool; N],
+}
+
+impl<const N: usize> Clamped<N> {
+    #[must_use]
+    #[total]
+    pub fn any(&self) -> bool
+        ensures { result ≡ specs.any_of self.now.hit }
+    {
+        self.hit.iter().any(|&h| h)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct NdReport<const N: usize> {
+    pub outcome: Outcome<[Real; N]>,
+    pub reason: TerminationReason,
+    pub iterations: u64,
+}
+
+#[total]
+fn evaluated<T, E: EvalError + Drop>(r: Result<T, E>) -> Result<Option<T>, SolveError<E>>
+    ensures { result ≡ specs.evaluated E-EvalError.ends r }
+{
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.ends_solve() => Err(SolveError::Eval(e)),
+        Err(_) => Ok(None),
+    }
+}
+
+#[derive(Drop)]
+struct Candidate<const N: usize> {
+    x: [Real; N],
+    f: [Real; N],
+    jac: [[Real; N]; N],
+    sum: Real,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub struct LocalSolveNd<const N: usize, C = Residual> {
+    pub domain: [ParamDomain; N],
+    pub desired_accuracy: Real,
+    pub acceptable_accuracy: Real,
+    pub max_iter: u64,
+    pub boundary_handler: BoundaryHandler,
+    pub step_cutting: bool,
+    pub converged: C,
+}
+
+impl<const N: usize> Default for LocalSolveNd<N> {
+    #[total]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> LocalSolveNd<N> {
+    #[must_use]
+    #[total]
+    pub const fn new() -> Self
+        ensures { result ≡ specs.defaults N }
+    {
+        Self {
+            domain: [ParamDomain::Unbounded; N],
+            desired_accuracy: EFF_ZERO / 10.0,
+            acceptable_accuracy: EFF_ZERO,
+            max_iter: 100,
+            boundary_handler: BoundaryHandler::HitsAllBoundaries,
+            step_cutting: false,
+            converged: Residual,
+        }
+    }
+}
+
+impl<const N: usize, C> LocalSolveNd<N, C> {
+    #[must_use]
+    #[total]
+    pub fn with_convergence<D: ConvergedNd<N>>(self, converged: D) -> LocalSolveNd<N, D>
+    where
+        C: Drop,
+        ensures {
+            result ≡ record {
+                domain = self.domain;
+                desired_accuracy = self.desired_accuracy;
+                acceptable_accuracy = self.acceptable_accuracy;
+                max_iter = self.max_iter;
+                boundary_handler = self.boundary_handler;
+                step_cutting = self.step_cutting;
+                converged = converged;
+            }
+        }
+    {
+        LocalSolveNd {
+            domain: self.domain,
+            desired_accuracy: self.desired_accuracy,
+            acceptable_accuracy: self.acceptable_accuracy,
+            max_iter: self.max_iter,
+            boundary_handler: self.boundary_handler,
+            step_cutting: self.step_cutting,
+            converged,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn clamp(&self, x: [Real; N]) -> Clamped<N>
+        ensures { result ≡ specs.clamped_to self.now.domain x }
+        ensures holds { specs.Held self.now.domain x result.x }
+    {
+        let mut out = Clamped { x, hit: [false; N] };
+        for ((v, hit), dom) in out.x.iter_mut().zip(&mut out.hit).zip(&self.domain) {
+            let c = match *dom {
+                ParamDomain::Unbounded => continue,
+                ParamDomain::Bounded(e) => e.clamp_value(*v),
+                d => match Walls::of(d) {
+                    Walls::Wrap(e) => {
+                        *v = e.periodic_wrap(*v);
+                        continue;
+                    }
+                    walls => walls.bound(*v),
+                },
+            };
+            *hit = (c - *v).abs() > EFF_ZERO;
+            *v = c;
+        }
+        out
+    }
+
+    #[total]
+    fn clamp_counting(&self, x: [Real; N], counts: &mut [u64; N]) -> Clamped<N>
+        ensures { result ≡ specs.clamped_to self.now.domain x }
+        ensures counts { counts.new ≡ specs.counted counts.old result.hit }
+    {
+        let c = self.clamp(x);
+        for (n, &hit) in counts.iter_mut().zip(&c.hit) {
+            if hit {
+                *n = n.wrapping_add(1);
+            }
+        }
+        c
+    }
+}
+
+impl<const N: usize, C: ConvergedNd<N>> LocalSolveNd<N, C> {
+    #[total]
+    pub fn solve<E, F>(&self, mut f: F, guess: [Real; N]) -> Result<NdReport<N>, SolveError<E>>
+    where
+        E: EvalError + Drop,
+        F: FnMut(&[Real; N]) -> Result<([Real; N], [[Real; N]; N]), E> + Drop + Unconditional,
+        requires fits { N * self.now.max_iter < 2 ^ 64 }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Solves F-FnMut.post E-EvalError.ends (C-ConvergedNd.says self.now.converged) N self.now.domain
+                self.now.desired_accuracy self.now.acceptable_accuracy self.now.max_iter guess f result after
+        }
+    {
+        let report = |outcome, reason, iterations| NdReport {
+            outcome,
+            reason,
+            iterations,
+        };
+        let mut reason = TerminationReason::UnableToConverge;
+        let mut iteration: u64 = 0;
+        let mut x = guess;
+
+        let Some((mut values, mut jac)) = evaluated(f(&x))? else {
+            return Ok(report(
+                Outcome::Best(x),
+                TerminationReason::GuessUnevaluated,
+                iteration,
+            ));
+        };
+
+        if self.converged.solved(&x, &values) {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        let mut sum_f = sum_abs(&values);
+
+        if sum_f < self.desired_accuracy && self.converged.guess_converged(&x, &values) {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        let mut best_sum_f = sum_f;
+        let mut best_guess = guess;
+
+        let mut boundary_hits: u64 = 0;
+        let mut hit_all_bounds_count: u64 = 0;
+        let mut clamped = false;
+        let mut out_of_bounds_counts = [0u64; N];
+        let mut matrix = Matrix::try_new(N, N)?;
+
+        'iterations: while iteration < self.max_iter {
+            for (i, row) in jac.iter().enumerate() {
+                for (j, &v) in row.iter().enumerate() {
+                    matrix.set_at(i, j, v)?;
+                }
+            }
+            let rhs = values.map(|v| -v);
+            let mut step = [ZERO; N];
+            match matrix.solve_linear_system(&rhs) {
+                Ok(s) => {
+                    for (d, v) in step.iter_mut().zip(s.x) {
+                        *d = v;
+                    }
+                }
+                Err(e) if is_bad_jacobian(&e) => {
+                    reason = TerminationReason::BadJacobian;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+
+            let mut step_scale: Real = 1.0;
+            let next = loop {
+                let mut step_size: Real = 0.0;
+                let mut next_guess = x;
+                for (ng, &s) in next_guess.iter_mut().zip(&step) {
+                    let this_step = step_scale * s;
+                    step_size += this_step.abs();
+                    *ng += this_step;
+                }
+
+                if step_size < self.desired_accuracy * self.desired_accuracy {
+                    if sum_f < self.acceptable_accuracy {
+                        return Ok(report(
+                            Outcome::Root(x),
+                            TerminationReason::FoundAnswerClose,
+                            iteration,
+                        ));
+                    }
+                    let reason = if clamped {
+                        TerminationReason::OutOfBounds
+                    } else {
+                        TerminationReason::UnableToConverge
+                    };
+                    return Ok(report(Outcome::Best(x), reason, iteration));
+                }
+
+                let first_x = self.clamp_counting(next_guess, &mut out_of_bounds_counts);
+                clamped = first_x.any();
+
+                let first = evaluated(f(&first_x.x))?;
+                if first.is_none() {
+                    reason = TerminationReason::UnableToConverge;
+                    if !clamped {
+                        break 'iterations;
+                    }
+                }
+                let mut candidate = first.map(|(f, jac)| Candidate {
+                    x: first_x.x,
+                    sum: sum_abs(&f),
+                    f,
+                    jac,
+                });
+
+                if clamped {
+                    let mut scale_factor: Real = 1.0;
+                    for ((&ng, &ngc), &cur) in next_guess.iter().zip(&first_x.x).zip(&x) {
+                        let base_step = ng - cur;
+                        if base_step.abs() > EFF_ZERO {
+                            let this_scale = (ngc - cur) / base_step;
+                            if this_scale < scale_factor {
+                                scale_factor = this_scale;
+                            }
+                        }
+                    }
+
+                    if scale_factor < ONE - EFF_ZERO && scale_factor > 0.0 {
+                        let mut scaled = x;
+                        for (ncs, &s) in scaled.iter_mut().zip(&step) {
+                            let this_step = step_scale * s;
+                            *ncs += scale_factor * this_step;
+                        }
+                        let scaled = self.clamp_counting(scaled, &mut out_of_bounds_counts).x;
+
+                        if let Some((f2, jac2)) = evaluated(f(&scaled))? {
+                            let scaled_sum = sum_abs(&f2);
+                            if candidate.as_ref().is_none_or(|c| scaled_sum < c.sum) {
+                                candidate = Some(Candidate {
+                                    x: scaled,
+                                    f: f2,
+                                    jac: jac2,
+                                    sum: scaled_sum,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                let Some(c) = candidate else {
+                    break 'iterations;
+                };
+
+                if self.converged.solved(&c.x, &c.f) || c.sum < self.desired_accuracy {
+                    return Ok(report(
+                        Outcome::Root(c.x),
+                        TerminationReason::FoundAnswerConverged,
+                        iteration,
+                    ));
+                }
+
+                if c.sum >= sum_f
+                    && self.step_cutting
+                    && sum_f > self.acceptable_accuracy
+                    && step_scale.abs() > 0.0001
+                {
+                    step_scale /= 10.0;
+                    if step_scale > 0.0 && step_scale < 0.001 {
+                        step_scale = -1.0;
+                    }
+                    continue;
+                }
+                break c;
+            };
+            let next_sum_f = next.sum;
+            values = next.f;
+            jac = next.jac;
+
+            if iteration > 2 && next_sum_f >= sum_f && sum_f < self.acceptable_accuracy / 100.0 {
+                reason = TerminationReason::FoundAnswerClose;
+                break;
+            }
+
+            let change_factor: Real = 0.000001;
+            if iteration > 2
+                && (next_sum_f - sum_f).abs() < sum_f * change_factor
+                && sum_f > self.acceptable_accuracy / 100.0
+            {
+                reason = TerminationReason::UnableToConverge;
+                break;
+            }
+
+            if next_sum_f < best_sum_f {
+                best_sum_f = next_sum_f;
+                best_guess = next.x;
+            }
+
+            if next_sum_f > sum_f && sum_f < self.acceptable_accuracy && sum_f < best_sum_f {
+                best_sum_f = sum_f;
+                best_guess = x;
+            }
+
+            sum_f = next_sum_f;
+            let mut step_size: Real = 0.0;
+            for (cur, &ng) in x.iter().zip(&next.x) {
+                step_size += (cur - ng).abs();
+            }
+            x = next.x;
+
+            if step_size < EFF_ZERO_SQ {
+                reason = TerminationReason::UnableToConverge;
+                break;
+            }
+
+            if self.boundary_handler != BoundaryHandler::Ignore {
+                let mut hits_all_boundaries = true;
+                for i in 0..N {
+                    let count = &mut out_of_bounds_counts[i];
+                    let (dom, s) = (&self.domain[i], step[i]);
+                    if *count != 0 {
+                        *count = 0;
+                        if Walls::of(*dom)
+                            .interval()
+                            .is_some_and(|e| s.abs() > THOUSANDTH * e.length())
+                        {
+                            boundary_hits += 1;
+                        }
+                    } else {
+                        hits_all_boundaries = false;
+                        if self.boundary_handler == BoundaryHandler::HitsAllBoundaries {
+                            break;
+                        }
+                    }
+                }
+
+                if hits_all_boundaries && N != 0 {
+                    hit_all_bounds_count += 1;
+                }
+
+                let out = match self.boundary_handler {
+                    BoundaryHandler::TotalHits { max } => boundary_hits > max,
+                    BoundaryHandler::HitsAllBoundaries => hit_all_bounds_count > 2,
+                    BoundaryHandler::Ignore => false,
+                };
+                if out {
+                    reason = TerminationReason::OutOfBounds;
+                    break;
+                }
+            }
+
+            iteration += 1;
+        }
+
+        if sum_f > best_sum_f && best_sum_f.abs() < BIG_DOUBLE {
+            sum_f = best_sum_f;
+            x = best_guess;
+            if evaluated(f(&x))?.is_none() {
+                return Ok(report(
+                    Outcome::Best(x),
+                    TerminationReason::UnableToConverge,
+                    iteration,
+                ));
+            }
+        }
+
+        if sum_f < self.desired_accuracy {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerConverged,
+                iteration,
+            ));
+        }
+
+        if sum_f < self.acceptable_accuracy {
+            return Ok(report(
+                Outcome::Root(x),
+                TerminationReason::FoundAnswerClose,
+                iteration,
+            ));
+        }
+
+        Ok(report(Outcome::Best(x), reason, iteration))
+    }
+}

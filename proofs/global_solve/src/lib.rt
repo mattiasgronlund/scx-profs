@@ -1,0 +1,1388 @@
+//! The search over the branches of split trees: `crates/scx-algo/src/global_solve.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use budget::{Budget, Stop};
+use errors::solve::{SolveError, SolveFailure};
+use extents::Extent3d;
+use geom::plane::point_project_to_plane;
+use ranges::{FloatTests, is_zero};
+use solution::{
+    End, EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject, SortKey,
+    identical,
+};
+use split_tree::{Node, NodeId, SplitTree};
+use vectors::{Point3, UnitVec3, Vec3, sqrt};
+
+type Real = MaybeNan<f64>;
+
+const OP: &str = "global_solve::solve";
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+const EFF_ZERO: Real = 1.0e-12;
+const EFF_ZERO_SQRT: Real = 1.0e-6;
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Operation {
+    Intersect,
+    IntersectWireframe,
+    IntersectionTest,
+    Minimize,
+    Maximize,
+    Normalize,
+    AtDistance(Real),
+    Find,
+    Rayfire {
+        direction: Vec3,
+    },
+    Signed3dDirectedMinimize {
+        direction: Vec3,
+    },
+    Signed3dDirectedMaximize,
+    SignedDirectedMinimize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    DirectedMinimize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    DirectedMaximize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    ProjectedMinimize {
+        normal: Vec3,
+    },
+    ProjectedMaximize {
+        normal: Vec3,
+    },
+    ProjectedIntersect {
+        normal: UnitVec3,
+    },
+    RotatedProjectedIntersect {
+        point: Point3,
+        axis: UnitVec3,
+        x_axis: UnitVec3,
+    },
+    PerspectiveIntersect {
+        plane_point: Point3,
+        normal: UnitVec3,
+        eye: Point3,
+    },
+    SurfaceProjectedIntersect,
+    AngleMinimize,
+    SignedAngleMinimize,
+    ProjectedTangency,
+    SignedPivotMinimize {
+        axis: Vec3,
+        pivot: Point3,
+    },
+    ProjectedTangentThroughPoint,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Goal {
+    Minimize,
+    Maximize,
+    Signed,
+    Other,
+}
+
+impl Operation {
+    #[must_use]
+    #[total]
+    pub const fn maximizes(&self) -> bool
+        ensures { result ≡ specs.maximizes self.now }
+    {
+        matches!(
+            self,
+            Self::Maximize | Self::DirectedMaximize { .. } | Self::ProjectedMaximize { .. }
+        )
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn goal(&self) -> Goal
+        ensures { result ≡ specs.goal self.now }
+    {
+        match self {
+            Self::DirectedMinimize { .. }
+            | Self::ProjectedMinimize { .. }
+            | Self::Minimize
+            | Self::AngleMinimize
+            | Self::Rayfire { .. } => Goal::Minimize,
+            Self::DirectedMaximize { .. } | Self::ProjectedMaximize { .. } | Self::Maximize => {
+                Goal::Maximize
+            }
+            Self::SignedDirectedMinimize { .. }
+            | Self::SignedAngleMinimize
+            | Self::SignedPivotMinimize { .. }
+            | Self::Signed3dDirectedMinimize { .. }
+            | Self::Signed3dDirectedMaximize => Goal::Signed,
+            _ => Goal::Other,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn is_projected(&self) -> bool
+        ensures { result ≡ specs.is_projected self.now }
+    {
+        matches!(
+            self,
+            Self::SignedDirectedMinimize { .. }
+                | Self::DirectedMinimize { .. }
+                | Self::ProjectedMinimize { .. }
+                | Self::SignedAngleMinimize
+                | Self::DirectedMaximize { .. }
+                | Self::ProjectedMaximize { .. }
+                | Self::SignedPivotMinimize { .. }
+                | Self::Signed3dDirectedMaximize
+        )
+    }
+
+    #[total]
+    const fn trims_to_best(&self) -> bool
+        ensures { result ≡ specs.trims_to_best self.now }
+    {
+        matches!(
+            self,
+            Self::Minimize
+                | Self::Maximize
+                | Self::Rayfire { .. }
+                | Self::Signed3dDirectedMinimize { .. }
+                | Self::DirectedMinimize { .. }
+                | Self::DirectedMaximize { .. }
+                | Self::ProjectedMinimize { .. }
+                | Self::ProjectedMaximize { .. }
+                | Self::SignedDirectedMinimize { .. }
+                | Self::SignedPivotMinimize { .. }
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Keep {
+    All,
+    Best,
+    Nodes,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct SolveOptions {
+    pub operation: Operation,
+    pub keep: Keep,
+    pub tolerance: Real,
+    pub incumbent_sq: Option<Real>,
+}
+
+impl SolveOptions {
+    #[must_use]
+    #[total]
+    pub const fn new(operation: Operation, tolerance: Real) -> Self
+        ensures { result ≡ record { operation = operation; keep = types.Keep.All; tolerance = tolerance; incumbent_sq = None } }
+    {
+        Self {
+            operation,
+            keep: Keep::All,
+            tolerance,
+            incumbent_sq: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Join {
+    Overlapping,
+    Touching,
+}
+
+#[derive(Drop, Clone)]
+pub struct Accumulator<O> {
+    options: SolveOptions,
+    best_sq: Real,
+    solutions: Vec<Solution<O>>,
+}
+
+impl<O: SolutionObject> Accumulator<O> {
+    #[must_use]
+    #[total]
+    pub fn new(options: SolveOptions) -> Self
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = [] } }
+    {
+        Self::with_solutions(options, Vec::new())
+    }
+
+    #[must_use]
+    #[total]
+    pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions } }
+    {
+        let none = if options.operation.maximizes() {
+            ZERO
+        } else {
+            INFINITY
+        };
+        let best_sq = options.incumbent_sq.unwrap_or(none);
+        Self {
+            options,
+            best_sq,
+            solutions,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn options(&self) -> &SolveOptions
+        ensures { result.now ≡ self.now.options }
+    {
+        &self.options
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn best_sq(&self) -> Real
+        ensures { result ≡ self.now.best_sq }
+    {
+        self.best_sq
+    }
+
+    #[must_use]
+    #[total]
+    pub fn solutions(&self) -> &[Solution<O>]
+        ensures { result.now ≡ self.now.solutions }
+    {
+        &self.solutions
+    }
+
+    #[must_use]
+    #[total]
+    pub fn into_solutions(self) -> Vec<Solution<O>>
+        ensures { result ≡ self.solutions }
+    {
+        self.solutions
+    }
+
+    #[total]
+    pub fn push(&mut self, solution: Solution<O>)
+        ensures { self.new ≡ record self.old { solutions = self.old.solutions ++ solution ∷ [] } }
+    {
+        self.solutions.push(solution);
+    }
+
+    #[total]
+    pub fn add_sorted(&mut self, solution: &Solution<O>, key: SortKey, join: Join)
+        ensures { self.new ≡ specs.added_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals O-SolutionObject.zone key join solution.now self.old }
+    {
+        let larger = self.options.operation.maximizes();
+        self.add_sorted_by(solution, key, join, |a: &Solution<O>, b: &Solution<O>| -> Pairing
+            ensures { result ≡ specs.paired O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals a.now b.now larger.now }
+        { identical(a, b, larger) });
+    }
+
+    #[total]
+    pub fn add_sorted_by<F: Fn(&Solution<O>, &Solution<O>) -> Pairing + Drop>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: F,
+    )
+        requires { (pair : _) → F-Fn.pre same pair }
+        ensures {
+            (test : _) → ((a b : _) (r : _) → F-Fn.post same (a, b) r → r ≡ test a.now b.now)
+            → self.new ≡ specs.added_by O-PartialEq.eq O-SolutionObject.zone test key join solution.now self.old
+        }
+    {
+        let op = self.options.operation;
+        let tol = self.options.tolerance;
+        if !self.track_best(solution.value()) {
+            return;
+        }
+        // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
+        for held in &mut self.solutions {
+            if let Pairing::Identical(prefer) = same(solution, held) {
+                let mut kept = match prefer {
+                    Prefer::First => *solution,
+                    Prefer::Second => *held,
+                };
+                kept.contact = held.contact.merged(solution.contact);
+                kept.shared_contact = None;
+                *held = kept;
+                return;
+            }
+        }
+        let at = self
+            .solutions
+            .iter()
+            .position(|held: &Solution<O>| -> bool
+                ensures { result ≡ specs.goes_before (specs.maximizes op.now) key.now solution.now held.now }
+            { goes_before(op.maximizes(), key, solution, held) })
+            .unwrap_or(self.solutions.len());
+        self.solutions.insert(at, *solution);
+        self.join_ranges(join);
+        if self.options.keep == Keep::Best {
+            self.solutions.truncate(1);
+        }
+        if op.trims_to_best() {
+            self.trim_to_best(tol);
+        }
+    }
+
+    #[total]
+    fn track_best(&mut self, v: Real) -> bool
+        ensures kept { result ≡ specs.keeps self.old.options self.old.best_sq v }
+        ensures tracked { self.new ≡ record self.old { best_sq = specs.next_best self.old.options.operation self.old.best_sq v } }
+    {
+        let op = self.options.operation;
+        let tol = self.options.tolerance;
+        let v_sq = v * v;
+        // one square root here saves several below
+        let best = sqrt(self.best_sq.abs());
+        let (better, far) = match op.goal() {
+            Goal::Signed => {
+                let sgn = if v >= 0.0 { ONE } else { -ONE };
+                let best_sign = if self.best_sq < 0.0 { -ONE } else { ONE };
+                ((sgn * v_sq) < self.best_sq, v > best_sign * best + tol)
+            }
+            // (upstream tests the angle and pivot minimisations by category only)
+            Goal::Minimize if !matches!(op, Operation::AngleMinimize) => {
+                (v_sq < self.best_sq, v > best + tol)
+            }
+            Goal::Maximize => (v_sq > self.best_sq, v < best - tol),
+            _ => (false, false),
+        };
+        if better {
+            self.best_sq = v_sq;
+        } else if far {
+            return false;
+        }
+        true
+    }
+
+    #[total]
+    fn join_ranges(&mut self, join: Join)
+        ensures { self.new ≡ record self.old { solutions = specs.all_joined O-PartialEq.eq self.old.options.operation join self.old.solutions } }
+    {
+        let op = self.options.operation;
+        let mut done = false;
+        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
+            done = true;
+            'outer: for k in 0..self.solutions.len() {
+                for j in k + 1..self.solutions.len() {
+                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                        break;
+                    };
+                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                        break;
+                    };
+                    if let Some(combined) = combine(op, min, max, join) {
+                        *min = combined;
+                        self.solutions.remove(j);
+                        done = false;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    #[total]
+    fn trim_to_best(&mut self, tol: Real)
+        ensures { self.new ≡ record self.old { solutions = specs.trimmed O-SolutionObject.zone self.old.options.operation tol self.old.solutions } }
+    {
+        let (Some(first), Some(last)) = (self.solutions.first(), self.solutions.last()) else {
+            return;
+        };
+        let first_value = first.value();
+        let this_tol = if matches!(self.options.operation, Operation::Rayfire { .. }) {
+            // to match the old behaviour, the distance between the points on the ray
+            max2(tol, first.object_tolerance(0) + last.object_tolerance(0))
+        } else {
+            tol
+        };
+        while self.solutions.len() > 1
+            && self
+                .solutions
+                .last()
+                .is_some_and(|s: &Solution<O>| -> bool
+                    ensures { result ≡ specs.is_far first_value.now this_tol.now s.now }
+                { (first_value - s.value()).abs() > this_tol })
+        {
+            self.solutions.pop();
+        }
+    }
+}
+
+#[total]
+const fn max2(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.larger a b }
+{
+    if a > b { a } else { b }
+}
+
+#[total]
+fn goes_before<O>(maximizes: bool, key: SortKey, new: &Solution<O>, held: &Solution<O>) -> bool
+where
+    O: Copy,
+    ensures { result ≡ specs.goes_before maximizes key new.now held.now }
+{
+    let by_value = |held_v: Real, new_v: Real| -> bool
+        ensures { result ≡ specs.by_value maximizes.now held_v new_v }
+    {
+        if maximizes {
+            // the best answer is the largest
+            held_v < new_v
+        } else {
+            held_v > new_v
+        }
+    };
+    let (held_v, new_v) = (held.value(), new.value());
+    let (h, n) = (held.start(), new.start());
+    match key {
+        SortKey::BySolutionValue => by_value(held_v, new_v),
+        SortKey::ByFirstTwoParameters => h.param(0) > n.param(0) && h.param(1) > n.param(1),
+        SortKey::ByFirstParameter => {
+            let (t0, s0) = (h.param(0), n.param(0));
+            // a point goes before a range with the same start (closed curves)
+            let scale = (ONE + t0) * EFF_ZERO;
+            t0 > s0 || ((t0 - s0).abs() < scale && held.kind() == SolutionKind::Range)
+        }
+        SortKey::ByValueWithParameter => {
+            if is_zero(held_v - new_v) {
+                by_all_parameters(held, new)
+            } else {
+                by_value(held_v, new_v)
+            }
+        }
+        SortKey::ByAllParameters => by_all_parameters(held, new),
+    }
+}
+
+#[total]
+fn by_all_parameters<O: Copy>(held: &Solution<O>, new: &Solution<O>) -> bool
+    ensures { result ≡ specs.first_later held.now.start new.now.start held.now.variables 0 false false }
+{
+    let (h, n) = (held.start(), new.start());
+    let mut before = false;
+    let mut decided = false;
+    for j in 0..held.variables() {
+        let (tj, sj) = (h.param(j), n.param(j));
+        // the first parameter that differs at all gives the default answer
+        if !decided {
+            if tj > sj {
+                decided = true;
+                before = true;
+            } else if tj < sj {
+                decided = true;
+                before = false;
+            }
+        }
+        // a bigger tolerance than the duplicate test's
+        let scale = (ONE + tj) * EFF_ZERO_SQRT;
+        if (tj - sj).abs() > scale {
+            break;
+        }
+        // a tie so far: the next parameter may settle it
+        if j + 1 < held.variables() {
+            let (tn, sn) = (h.param(j + 1), n.param(j + 1));
+            let scale = (ONE + tn) * EFF_ZERO_SQRT;
+            if (tn - sn).abs() > scale {
+                before = tn > sn;
+                break;
+            }
+        }
+    }
+    before
+}
+
+#[total]
+fn combine<O: SolutionObject>(
+    op: Operation,
+    min: &mut Solution<O>,
+    max: &mut Solution<O>,
+    join: Join,
+) -> Option<Solution<O>>
+    ensures { (min.new, max.new, result) ≡ specs.combined O-PartialEq.eq op join min.old max.old }
+{
+    // (not upstream) the contact of a range the two make, or one takes the other into
+    let both = min.contact.absorbed(max.contact);
+    let ranged = |mut s: Solution<O>| -> Solution<O>
+        ensures { result ≡ specs.ranged both.now s }
+    {
+        s.contact = both;
+        s.unique = None;
+        s.shared_contact = None;
+        s
+    };
+    if min.kind() == SolutionKind::Range {
+        if max.kind() == SolutionKind::Point {
+            let class = min.classify_end(max, End::Start);
+            let intersect = matches!(op, Operation::Intersect);
+            return match class {
+                EndClass::AtStart | EndClass::AtEnd => Some(ranged(*min)),
+                EndClass::Within if !intersect => Some(ranged(*min)),
+                EndClass::Within => {
+                    // an intersection point inside a range: when the point is tight,
+                    // two contiguous ranges
+                    let pt_dev = max.value();
+                    let (min_dev, max_dev) = (min.start().value, min.end().value);
+                    if pt_dev < min_dev * 100.0 || pt_dev < max_dev * 100.0 {
+                        let (min_end, max_start) = (*min.end(), *max.start());
+                        max.make_range(min_end);
+                        max.contact = both;
+                        max.unique = None;
+                        max.shared_contact = None;
+                        min.set_ends(*min.start(), max_start);
+                        min.contact = both;
+                        min.unique = None;
+                        min.shared_contact = None;
+                        None
+                    } else {
+                        Some(ranged(*min))
+                    }
+                }
+                _ => None,
+            };
+        }
+        // both ranges: where max's start and end lie against min
+        let class1 = min.classify_end(max, End::Start);
+        let class2 = min.classify_end(max, End::End);
+        if class1 == EndClass::Inconsistent || class2 == EndClass::Inconsistent {
+            return None;
+        }
+        // disjoint
+        if class1 == EndClass::AboveEnd || class2 == EndClass::BelowStart {
+            return None;
+        }
+        // touching, unless asked
+        if join == Join::Overlapping
+            && ((class1 == EndClass::AtEnd && class2 == EndClass::AboveEnd)
+                || (class1 == EndClass::BelowStart && class2 == EndClass::AtStart))
+        {
+            return None;
+        }
+        let mut combined = ranged(*min);
+        if class1 == EndClass::Within && class2 == EndClass::Within {
+            return Some(combined);
+        }
+        let start = if class1 == EndClass::BelowStart {
+            *max.start()
+        } else {
+            *min.start()
+        };
+        let end = if class2 == EndClass::AboveEnd {
+            *max.end()
+        } else {
+            *min.end()
+        };
+        combined.set_ends(start, end);
+        return Some(combined);
+    }
+    // a point (or nodes) in a range
+    if max.kind() == SolutionKind::Range && max.classify_end(min, End::Start).is_at_or_within() {
+        return Some(ranged(*max));
+    }
+    None
+}
+
+/// `placed`: each node is the one that its tree has at its id.
+#[derive(Drop)]
+pub struct Branch<'a, T, const N: usize> {
+    trees: [&'a SplitTree<T>; N],
+    ids: [NodeId; N],
+    nodes: [&'a Node<T>; N],
+    ghost placed: { specs.Placed trees ids nodes },
+}
+
+impl<'a, T, const N: usize> Branch<'a, T, N> {
+    #[must_use]
+    #[total]
+    pub fn new(trees: [&'a SplitTree<T>; N], ids: [NodeId; N]) -> Option<Self>
+        ensures { specs.Branches trees ids result }
+    {
+        let first = trees.first()?.get(*ids.first()?)?;
+        let mut nodes = [first; N];
+        let mut trees_left = trees.into_iter();
+        let mut ids_left = ids.into_iter();
+        for slot in nodes.iter_mut() {
+            let (Some(tree), Some(id)) = (trees_left.next(), ids_left.next()) else {
+                break;
+            };
+            *slot = tree.get(id)?;
+        }
+        Some(Self { trees, ids, nodes })
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn trees(&self) -> &[&'a SplitTree<T>; N]
+        ensures { result.now ≡ self.now.trees }
+    {
+        &self.trees
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn ids(&self) -> &[NodeId; N]
+        ensures { result.now ≡ self.now.ids }
+    {
+        &self.ids
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn nodes(&self) -> &[&'a Node<T>; N]
+        ensures { result.now ≡ self.now.nodes }
+        ensures placed { specs.Placed self.now.trees self.now.ids result.now }
+    {
+        &self.nodes
+    }
+
+    #[must_use]
+    #[total]
+    pub fn boxes(&self) -> [Extent3d; N]
+        ensures { result ≡ specs.boxes self.now.nodes }
+    {
+        self.nodes.map(|n: &'a Node<T>| -> Extent3d
+            ensures { result ≡ n.now.bbox }
+        { *n.bbox() })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum ChildOrder {
+    Given,
+    Swapped,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub struct Split {
+    pub tree: usize,
+    pub order: ChildOrder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Next {
+    Done,
+    Split,
+}
+
+/// The three tests that a Rust hook gets without its own text are `boxes_may_contain`,
+/// `all_leaves` and `split_largest`.
+///
+/// `after hooks found n` is a state that can come after the visits to `n` branches.
+/// `settled hooks found nodes` is what is true of a branch when the search leaves it.
+pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
+    type Error;
+    ghost after: { Self → types.Accumulator O → ℕ → Type 0 };
+    ghost settled: { Self → types.Accumulator O → specs.Nodes T → Type 0 };
+    ghost raises: { specs.SolveError Self-Error → Type 0 };
+    ghost chooses: { types.Split-Type → specs.Nodes T → Type 0 };
+
+    fn local_solve(
+        &mut self,
+        branch: &Branch<'_, T, N>,
+        found: &mut Accumulator<O>,
+        budget: &mut Budget,
+    ) -> Result<Next, SolveError<Self::Error>>
+        ensures counts { (n : ℕ) → after self.old found.old n → after self.new found.new n }
+        ensures pays { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures settles { result ≡ Ok types.Next.Done → settled self.new found.new branch.now.nodes }
+        ensures stays { (nodes : _) → settled self.old found.old nodes → settled self.new found.new nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
+
+    fn may_contain(
+        &mut self,
+        branch: &Branch<'_, T, N>,
+        found: &Accumulator<O>,
+    ) -> Result<bool, SolveError<Self::Error>>
+        ensures counts { (n : ℕ) → after self.old found.now n → after self.new found.now (n + 1) }
+        ensures settles { result ≡ Ok false → settled self.new found.now branch.now.nodes }
+        ensures stays { (nodes : _) → settled self.old found.now nodes → settled self.new found.now nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
+
+    fn is_ready(&self, branch: &Branch<'_, T, N>) -> bool;
+
+    fn split_choice(
+        &self,
+        branch: &Branch<'_, T, N>,
+        found: &Accumulator<O>,
+    ) -> Result<Split, SolveError<Self::Error>>
+        ensures picks { (split : _) → result ≡ Ok split → chooses split branch.now.nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
+}
+
+#[total]
+pub fn boxes_may_contain<T, O: SolutionObject, E, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &Accumulator<O>,
+) -> Result<bool, SolveError<E>>
+    ensures {
+        result ≡ Ok (specs.may_contain found.now.options.operation found.now.options.tolerance found.now.best_sq (specs.boxes branch.now.nodes))
+    }
+    ensures safe {
+        result ≡ Ok false → specs.Safe found.now.options.operation found.now.options.tolerance found.now.best_sq (specs.boxes branch.now.nodes) false
+    }
+{
+    let o = found.options();
+    Ok(may_contain(
+        &o.operation,
+        &branch.boxes(),
+        o.tolerance,
+        found.best_sq(),
+    ))
+}
+
+#[total]
+pub fn all_leaves<T, const N: usize>(branch: &Branch<'_, T, N>) -> bool
+    ensures { result ≡ specs.all_leaves branch.now.nodes }
+{
+    branch.nodes().iter().all(|n: &&Node<T>| -> bool
+        ensures { result ≡ specs.is_leaf n.now.now }
+    { n.is_leaf() })
+}
+
+#[total]
+pub fn split_largest<T, O: SolutionObject, E: Drop, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &Accumulator<O>,
+) -> Result<Split, SolveError<E>>
+    ensures {
+        elim (specs.split_choice found.now.options.operation branch.now.trees branch.now.nodes) [
+          | Some split ↦ result ≡ Ok split
+          | None ↦ specs.no_node N result
+        ]
+    }
+    ensures whole { (split : _) → result ≡ Ok split → specs.SplitsAll branch.now.trees branch.now.ids branch.now.nodes split.tree }
+    ensures fails { (error : _) → result ≡ Err error → specs.NoneToSplit branch.now.nodes }
+{
+    split_choice(&found.options().operation, branch).ok_or(SolveError::Failed {
+        operation: "global_solve::split_choice",
+        failure: SolveFailure::NoNodeToSubdivide { trees: N },
+    })
+}
+
+#[derive(Drop)]
+pub struct Unfinished<O, E> {
+    pub error: SolveError<E>,
+    pub found: Accumulator<O>,
+}
+
+impl<O: Drop, E> From<Unfinished<O, E>> for SolveError<E> {
+    ghost from_gives = { λ u made. made ≡ u.error };
+
+    #[total]
+    fn from(u: Unfinished<O, E>) -> Self {
+        u.error
+    }
+}
+
+#[total]
+pub fn record_nodes<T, O: SolutionObject, const N: usize>(
+    branch: &Branch<'_, T, N>,
+    found: &mut Accumulator<O>,
+) -> Next
+    requires { N ≤ specs.MAX_OBJECTS }
+    ensures { result ≡ types.Next.Done }
+    ensures adds { found.new ≡ record found.old { solutions = found.old.solutions ++ specs.of_nodes branch.now.ids ∷ [] } }
+{
+    found.push(Solution::nodes(*branch.ids()));
+    Next::Done
+}
+
+#[total]
+pub fn solve<T: Drop, O, S, const N: usize>(
+    trees: [&SplitTree<T>; N],
+    mut found: Accumulator<O>,
+    hooks: &mut S,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Accumulator<O>, Unfinished<O, S::Error>>
+where
+    O: SolutionObject,
+    S: BranchSolver<T, O, N>,
+    requires some { 0 < N }
+    requires fits { N ≤ specs.MAX_OBJECTS }
+    ensures visits {
+        specs.Visits (S-BranchSolver.after hooks.old found) (S-BranchSolver.after hooks.new (specs.found_of result)) budget.old budget.new
+    }
+    ensures covers { (all : _) → result ≡ Ok all → specs.AllCovered (S-BranchSolver.settled hooks.new all) trees }
+    ensures causes {
+        (stopped : _) → result ≡ Err stopped → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new stopped.error
+    }
+{
+    match search(trees, &mut found, hooks, budget, stop) {
+        Ok(()) => Ok(found),
+        Err(error) => Err(Unfinished { error, found }),
+    }
+}
+
+#[total]
+fn search<T: Drop, O, S, const N: usize>(
+    trees: [&SplitTree<T>; N],
+    found: &mut Accumulator<O>,
+    hooks: &mut S,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SolveError<S::Error>>
+where
+    O: SolutionObject,
+    S: BranchSolver<T, O, N>,
+    requires some { 0 < N }
+    requires fits { N ≤ specs.MAX_OBJECTS }
+    ensures visits {
+        specs.Visits (S-BranchSolver.after hooks.old found.old) (S-BranchSolver.after hooks.new found.new) budget.old budget.new
+    }
+    ensures covers { result ≡ Ok tt → specs.AllCovered (S-BranchSolver.settled hooks.new found.new) trees }
+    ensures causes { (error : _) → result ≡ Err error → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new error }
+{
+    let invalid = |reason: &'static str| -> SolveError<S::Error> {
+        SolveError::InvalidInput {
+            operation: OP,
+            reason,
+        }
+    };
+    let stopped = |failure: SolveFailure| -> SolveError<S::Error> {
+        SolveError::Failed {
+            operation: OP,
+            failure,
+        }
+    };
+    let mut root: [Option<NodeId>; N] = [None; N];
+    let mut trees_left = trees.into_iter();
+    for slot in root.iter_mut() {
+        let Some(tree) = trees_left.next() else {
+            break;
+        };
+        *slot = tree.root();
+    }
+    let Some(&Some(any)) = root.first() else {
+        return Err(invalid("a tree is empty"));
+    };
+    if root.iter().any(|r: &Option<NodeId>| -> bool
+        ensures { result ≡ elim r.now [ Some _ ↦ false | None ↦ true ] }
+    { r.is_none() }) {
+        return Err(invalid("a tree is empty"));
+    }
+    let roots = root.map(|r: Option<NodeId>| -> NodeId
+        ensures { result ≡ elim r [ Some id ↦ id | None ↦ any.now ] }
+    { r.unwrap_or(any) });
+    let mut stack = vec![roots];
+    while let Some(ids) = stack.pop() {
+        if budget.charge(1).is_err() {
+            return Err(stopped(SolveFailure::BranchesExhausted {
+                limit: budget.limit(),
+            }));
+        }
+        if stop.is_set() {
+            return Err(stopped(SolveFailure::Cancelled));
+        }
+        let Some(branch) = Branch::new(trees, ids) else {
+            return Err(invalid("a node is not in its tree"));
+        };
+        // no answers in this branch
+        if !hooks.may_contain(&branch, found)? {
+            continue;
+        }
+        if hooks.is_ready(&branch) && hooks.local_solve(&branch, found, budget)? == Next::Done {
+            continue;
+        }
+        let Split { tree, order } = hooks.split_choice(&branch, found)?;
+        let halves = match branch.nodes().get(tree) {
+            Some(n) => n.children(),
+            None => None,
+        };
+        let Some([a, b]) = halves else {
+            return Err(invalid("the split chosen is of a leaf or of no tree"));
+        };
+        let (first, second) = match order {
+            ChildOrder::Given => (a, b),
+            ChildOrder::Swapped => (b, a),
+        };
+        let mut first_ids = ids;
+        let mut second_ids = ids;
+        if let (Some(f), Some(s)) = (first_ids.get_mut(tree), second_ids.get_mut(tree)) {
+            *f = first;
+            *s = second;
+        }
+        // the first half is visited (all of it) first, as the recursion upstream
+        stack.push(second_ids);
+        stack.push(first_ids);
+    }
+    Ok(())
+}
+
+// ---- The box tests
+
+#[total]
+fn closest_t(p: Point3, v: Vec3, q: Point3) -> Real
+    ensures { result ≡ specs.closest_t p v q }
+{
+    geom::line::line_closest_point(p, v, q).unwrap_or(0.0)
+}
+
+#[total]
+fn unit_or_z(v: Vec3) -> Vec3
+    ensures { result ≡ specs.unit_else_z v }
+{
+    v.normalized().map_or(Vec3::Z, |u: UnitVec3| -> Vec3
+        ensures { result ≡ u.field-0 }
+    { *u })
+}
+
+#[total]
+fn max_projected_radius_sq(
+    center: Point3,
+    dirs: [Vec3; 2],
+    radius: Real,
+    view: (Point3, Vec3, Point3),
+) -> Real
+    ensures { result ≡ specs.widest center view (specs.offsets dirs radius) specs.nought }
+{
+    let [d1, d2] = dirs;
+    let (plane_point, normal, eye) = view;
+    let mut max_sq = ZERO;
+    for offset in [d1 * radius, -d1 * radius, d2 * radius, -d2 * radius] {
+        // (solidcore WR-608: the vector form already adds its base to the offset)
+        let r = offset.perspective_project_to_plane(center, plane_point, normal, eye);
+        let r_sq = r.length_squared();
+        if r_sq > max_sq {
+            max_sq = r_sq;
+        }
+    }
+    max_sq
+}
+
+#[must_use]
+#[inline]
+#[total]
+pub fn may_contain(op: &Operation, boxes: &[Extent3d], tolerance: Real, best_sq: Real) -> bool
+    ensures { result ≡ specs.may_contain op.now tolerance best_sq boxes.now }
+    ensures safe { specs.Safe op.now tolerance best_sq boxes.now result }
+    ensures level { specs.KeepsLevel op.now boxes.now result }
+{
+    // no natural test for a single tree: a hook's job
+    let [b0, b1, ..] = boxes else {
+        return true;
+    };
+    let tol = tolerance;
+    // the box-distance tests inline into a solve's loop; the others are out of line
+    match *op {
+        Operation::Minimize => nearest_may_beat(b0, b1, tol, best_sq),
+        Operation::Maximize => farthest_may_beat(b0, b1, tol, best_sq),
+        _ => may_contain_two(op, boxes, b0, b1, tol, best_sq),
+    }
+}
+
+#[inline]
+#[total]
+fn nearest_may_beat(b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Real) -> bool
+    ensures { result ≡ specs.nearest_may_beat tol best_sq b0.now b1.now }
+{
+    let d_sq = b0.min_distance_squared(b1);
+    !(d_sq > best_sq && sqrt(d_sq) - tol > sqrt(best_sq))
+}
+
+#[inline]
+#[total]
+fn farthest_may_beat(b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Real) -> bool
+    ensures { result ≡ specs.farthest_may_beat tol best_sq b0.now b1.now }
+{
+    let d_sq = b0.max_distance_squared(b1);
+    !(d_sq < best_sq && sqrt(d_sq) + tol < sqrt(best_sq))
+}
+
+#[total]
+fn may_contain_two(
+    op: &Operation,
+    boxes: &[Extent3d],
+    b0: &Extent3d,
+    b1: &Extent3d,
+    tol: Real,
+    best_sq: Real,
+) -> bool
+    ensures { result ≡ specs.two_may_contain op.now tol best_sq boxes.now b0.now b1.now }
+{
+    match *op {
+        Operation::Intersect | Operation::IntersectionTest => {
+            for (i, bi) in boxes.iter().enumerate() {
+                // a box grown past the finite range is disjoint from none
+                let Some(grown) = bi.expanded(tol) else {
+                    continue;
+                };
+                if boxes
+                    .iter()
+                    .skip(i + 1)
+                    .any(|bj: &Extent3d| -> bool
+                        ensures { result ≡ specs.apart3 grown.now bj.now specs.nought }
+                    { grown.are_disjoint(bj, 0.0) })
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        Operation::Minimize => nearest_may_beat(b0, b1, tol, best_sq),
+        Operation::Maximize => farthest_may_beat(b0, b1, tol, best_sq),
+        Operation::AtDistance(d) => {
+            let at_sq = d * d;
+            let max_sq = b0.max_distance_squared(b1);
+            if max_sq < at_sq && sqrt(max_sq) - tol < sqrt(at_sq) {
+                return false;
+            }
+            let min_sq = b0.min_distance_squared(b1);
+            !(min_sq > at_sq && sqrt(min_sq) + tol > sqrt(at_sq))
+        }
+        Operation::ProjectedMinimize { normal } | Operation::ProjectedMaximize { normal } => {
+            projected_extreme(op.maximizes(), normal, b0, b1, tol, best_sq)
+        }
+        Operation::ProjectedIntersect { .. }
+        | Operation::RotatedProjectedIntersect { .. }
+        | Operation::PerspectiveIntersect { .. } => projected_intersect(op, b0, b1, tol),
+        Operation::DirectedMinimize { normal, direction }
+        | Operation::SignedDirectedMinimize { normal, direction }
+        | Operation::DirectedMaximize { normal, direction } => {
+            directed(op, normal, direction, b0, b1, best_sq)
+        }
+        Operation::SignedPivotMinimize { axis, pivot } => {
+            // the distances of the sphere centres from the pivot axis differ by more than
+            // the radii: no pivot brings one sphere onto the other
+            let s1 = b0.sphere_bound();
+            let s2 = b1.sphere_bound();
+            let v1 = axis.cross(s1.center - pivot).cross(axis);
+            let v2 = axis.cross(s2.center - pivot).cross(axis);
+            !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
+        }
+        Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
+        Operation::Signed3dDirectedMinimize { direction } => {
+            let s1 = b0.sphere_bound();
+            let s2 = b1.sphere_bound();
+            let t = closest_t(s1.center, direction, s2.center);
+            let closest = s1.center + t * direction;
+            // the spheres do not meet along the direction
+            if closest.distance(s2.center) > s1.radius + s2.radius + tol {
+                return false;
+            }
+            let v = closest - s1.center;
+            let along = if v.dot(direction) < 0.0 {
+                -v.length()
+            } else {
+                v.length()
+            };
+            let min = along - s1.radius - s2.radius - tol;
+            !(min * min.abs() > best_sq)
+        }
+        // no box test: normalise and find have none yet; a point of the tangent-through-
+        // point solve may be arbitrarily far; the others are not handled upstream
+        Operation::Normalize
+        | Operation::Find
+        | Operation::ProjectedTangentThroughPoint
+        | Operation::IntersectWireframe
+        | Operation::Signed3dDirectedMaximize
+        | Operation::AngleMinimize
+        | Operation::SignedAngleMinimize
+        | Operation::ProjectedTangency
+        | Operation::SurfaceProjectedIntersect => true,
+    }
+}
+
+#[total]
+fn projected_extreme(
+    maximizes: bool,
+    normal: Vec3,
+    b0: &Extent3d,
+    b1: &Extent3d,
+    tol: Real,
+    best_sq: Real,
+) -> bool
+    ensures { result ≡ specs.projected_extreme maximizes normal tol best_sq (specs.sphere b0.now) (specs.sphere b1.now) }
+{
+    let s1 = b0.sphere_bound();
+    let s2 = b1.sphere_bound();
+    let scale = normal.dot(normal);
+    if scale <= 0.0 || !scale.is_finite() {
+        return true;
+    }
+    // a normal too short to project along prunes nothing
+    let Some(projected) = point_project_to_plane(s2.center, s1.center, normal) else {
+        return true;
+    };
+    let centres = s1.center.distance(projected) * scale;
+    let r1 = s1.radius * scale + tol;
+    let r2 = s2.radius * scale;
+    let bound = if maximizes {
+        centres + r1 + r2
+    } else {
+        centres - r1 - r2
+    };
+    if !bound.is_finite() {
+        return true;
+    }
+    let excluded = if maximizes {
+        bound * bound < best_sq
+    } else {
+        bound > 0.0 && bound * bound > best_sq
+    };
+    !excluded
+}
+
+#[total]
+fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: Real) -> bool
+    ensures { result ≡ specs.projected_intersect op.now tol (specs.sphere b0.now) (specs.sphere b1.now) }
+{
+    let s1 = b0.sphere_bound();
+    let s2 = b1.sphere_bound();
+    // the tolerance goes on one radius
+    let mut r1 = s1.radius + tol;
+    let mut r2 = s2.radius;
+    let (p1, p2) = match *op {
+        Operation::RotatedProjectedIntersect {
+            point,
+            axis,
+            x_axis,
+        } => (
+            s1.center
+                .rotate_project_point_to_plane(point, *axis, *x_axis),
+            s2.center
+                .rotate_project_point_to_plane(point, *axis, *x_axis),
+        ),
+        Operation::PerspectiveIntersect {
+            plane_point,
+            normal,
+            eye,
+        } => {
+            let n = *normal;
+            let p1 = s1
+                .center
+                .perspective_project_point_to_plane(plane_point, n, eye);
+            let p2 = s2
+                .center
+                .perspective_project_point_to_plane(plane_point, n, eye);
+            // a sphere projects to an ellipse: bound its largest radius
+            let dirs = |c: Point3| -> [Vec3; 2]
+                ensures { result ≡ specs.across eye.now n.now c }
+            {
+                let eye_vec = c - eye;
+                let d1 = unit_or_z(eye_vec.cross(n)); // across the eye vector and the normal
+                let d2 = unit_or_z(d1.cross(eye_vec)); // across the eye vector, in the normal's plane
+                [d1, d2]
+            };
+            r1 -= tol;
+            let view = (plane_point, n, eye);
+            let max1 = max_projected_radius_sq(s1.center, dirs(s1.center), r1, view);
+            let max2 = max_projected_radius_sq(s2.center, dirs(s2.center), r2, view);
+            r1 = sqrt(max1) + tol;
+            r2 = sqrt(max2);
+            (p1, p2)
+        }
+        Operation::ProjectedIntersect { normal } => {
+            match point_project_to_plane(s2.center, s1.center, *normal) {
+                Some(p2) => (s1.center, p2),
+                None => return true,
+            }
+        }
+        _ => return true,
+    };
+    !(p1.distance(p2) - r1 - r2 > 0.0)
+}
+
+#[total]
+fn directed(
+    op: &Operation,
+    normal: Vec3,
+    direction: Vec3,
+    b0: &Extent3d,
+    b1: &Extent3d,
+    best_sq: Real,
+) -> bool
+    ensures { result ≡ specs.directed op.now normal direction best_sq (specs.sphere b0.now) (specs.sphere b1.now) }
+{
+    // a plane through one centre whose normal is across the direction: the other centre is
+    // farther from it than the radii
+    let plane_normal = direction.cross(normal);
+    let s1 = b0.sphere_bound();
+    let s2 = b1.sphere_bound();
+    // a direction along the normal, or a normal too short, prunes nothing (upstream's NaN
+    // projection fails every test below)
+    let Some(proj) = point_project_to_plane(s2.center, s1.center, plane_normal) else {
+        return true;
+    };
+    let sum = s1.radius + s2.radius;
+    if proj.distance_squared(s2.center) > sum * sum + EFF_ZERO_SQRT {
+        return false;
+    }
+    // then onto the projection plane through the first centre
+    let Some(proj) = point_project_to_plane(proj, s1.center, normal) else {
+        return true;
+    };
+    match op {
+        Operation::SignedDirectedMinimize { .. } => {
+            let v = proj - s1.center;
+            let along = if v.dot(direction) < 0.0 {
+                -v.length()
+            } else {
+                v.length()
+            };
+            let min = along - s1.radius - s2.radius;
+            !(min * min.abs() > best_sq)
+        }
+        Operation::DirectedMinimize { .. } => {
+            let min = proj.distance(s1.center) - s1.radius - s2.radius;
+            !(min > 0.0 && min * min > best_sq)
+        }
+        Operation::DirectedMaximize { .. } => {
+            let max = proj.distance(s1.center) + s1.radius + s2.radius;
+            !(max * max < best_sq)
+        }
+        _ => true,
+    }
+}
+
+#[total]
+fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Real) -> bool
+    ensures { result ≡ specs.rayfire direction tol best_sq b0.now.min b1.now }
+{
+    let start = b0.min();
+    let s = b1.sphere_bound();
+    let t = closest_t(start, direction, s.center);
+    let closest = start + t * direction;
+    // the sphere misses the line
+    if closest.distance(s.center) > s.radius + tol {
+        return false;
+    }
+    // the sphere is behind the start
+    if t + s.radius < 0.0 {
+        return false;
+    }
+    // the sphere is farther along than the best
+    let nearest = t - s.radius - tol;
+    if nearest > 0.0 && nearest * nearest > best_sq {
+        return false;
+    }
+    // the ray's box misses the second box
+    let length = TWO * (t.abs() + s.radius);
+    // a ray box past the finite range misses nothing
+    Extent3d::spanning(start - length * direction, start + length * direction)
+        .and_then(|b: Extent3d| -> Option<Extent3d>
+            ensures { result ≡ specs.expanded3 b tol.now }
+        { b.expanded(tol) })
+        .is_none_or(|ray_box: Extent3d| -> bool
+            ensures { result ≡ specs.meets ray_box b1.now }
+        { !ray_box.are_disjoint(b1, 0.0) })
+}
+
+/// `Node::diagonal_squared` of the crate `split_tree` is not public there: this is the same formula.
+#[total]
+fn diagonal_squared<T>(node: &Node<T>) -> Real
+    ensures { result ≡ specs.diagonal node.now }
+{
+    (node.bbox().max() - node.bbox().min()).length_squared()
+}
+
+/// `Node::middle` of the crate `split_tree` is not public there: this is the same formula.
+#[total]
+fn middle<T>(node: &Node<T>) -> Point3
+    ensures { result ≡ specs.middle node.now }
+{
+    node.bbox().evaluate(0.5, 0.5, 0.5)
+}
+
+#[must_use]
+#[total]
+pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>) -> Option<Split>
+    ensures { result ≡ specs.split_choice op.now branch.now.trees branch.now.nodes }
+{
+    let mut best = None;
+    let mut max_size = ZERO;
+    for (i, node) in branch.nodes().iter().enumerate() {
+        if node.is_leaf() {
+            continue;
+        }
+        let size = diagonal_squared(node);
+        if size >= max_size {
+            max_size = size;
+            best = Some(i);
+        }
+    }
+    let tree = best?;
+    let nodes = branch.nodes();
+    // the middles of the node's halves
+    let halves = match nodes.get(tree) {
+        Some(n) => match n.children() {
+            Some([a, b]) => match branch.trees().get(tree) {
+                Some(t) => match (t.get(a), t.get(b)) {
+                    (Some(x), Some(y)) => Some((middle(x), middle(y))),
+                    _ => None,
+                },
+                None => None,
+            },
+            None => None,
+        },
+        None => None,
+    };
+    // the other node of a two-tree ordering
+    let other = if tree < 2 { nodes.get(1 - tree) } else { None };
+    let swapped = match (op, halves) {
+        (Operation::Rayfire { direction }, Some((h1, h2))) => match nodes.first() {
+            Some(n) => {
+                let p = n.bbox().min();
+                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
+            }
+            None => false,
+        },
+        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => match other {
+            Some(o) => {
+                let p = middle(o);
+                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
+            }
+            None => false,
+        },
+        (
+            Operation::Minimize
+            | Operation::DirectedMinimize { .. }
+            | Operation::SignedDirectedMinimize { .. }
+            | Operation::ProjectedMinimize { .. },
+            Some((h1, h2)),
+        ) => match other {
+            Some(o) => {
+                let p = middle(o);
+                (h2 - p).length_squared() < (h1 - p).length_squared()
+            }
+            None => false,
+        },
+        (_, Some((h1, h2))) if op.maximizes() => match other {
+            Some(o) => {
+                let p = middle(o);
+                (h2 - p).length_squared() > (h1 - p).length_squared()
+            }
+            None => false,
+        },
+        _ => false,
+    };
+    Some(Split {
+        tree,
+        order: if swapped {
+            ChildOrder::Swapped
+        } else {
+            ChildOrder::Given
+        },
+    })
+}
