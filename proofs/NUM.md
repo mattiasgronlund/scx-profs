@@ -20,9 +20,9 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; 15 of the 17 other functions for circles and arcs are proved, `arc_third_point_2d` and `lines_on_circle_2d` have no text yet; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; 15 of the 17 other functions for circles and arcs are proved, `arc_third_point_2d` and `lines_on_circle_2d` have no text yet (they wait for the merge of `algo-total`); lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | fits | text and proofs in work |
+| `affine_fit.rs` | 12 | 154 | fits | proved, but the order of a NaN distance is not that of Rust; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
 | `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
@@ -86,6 +86,18 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   first and then doubled, so "each coordinate rounded once" is false there. 316 of 79296 measured answers below 2^-960 are beyond their bound.
 - `math::arc_third_point_2d` with a radius: "the one whose middle is nearest the cursor" is false if the distances are larger than `f64::MAX`. All distances are
   then infinite, and the first arc wins. In one real case the distance to its middle is 2.12e16 * 2^970, and the nearest middle is at 1.89e16 * 2^970.
+- `affine_fit::between`, "a rigid motion where one fits" is false for points on one line: (0,0,0), (1,0,0) to (0,0,0), (0,1,0) gives `None`.
+  "Else a proper affine map" is false for small sets: the corners times 5e-5 give `None`, because the floor 1e-12 of the determinant has no scale.
+  `Fit::Rigid` does not keep each distance for very small sets: corners of size 1e-10 give `Rigid` for a mirror and for a scale of 5.
+- `union_find`: `join` joins nothing if a root is outside the slice. "changes no set and no root" (`root`) is false on a cycle.
+- `Extent3d::max_distance_squared` is the square of the diagonal of the union, not "the largest squared distance": 2.0 for 1.25. It is an upper bound.
+- `Extent1d::periodic_wrap`: the result can be outside the interval for a value of about 2^52 periods or more, and NaN if the length overflows.
+- `Extent3d::sphere_bound`: the sphere can fail to hold the box. [1+e, 1+2e]^3 with e = 2^-52 gives the radius 0 at the upper corner, and
+  [0, 1e-170]^3 gives the radius 0.
+- `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
+  `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
+- `Extent3d::intersect_line`: an axis with a slow direction counts as parallel. Box [0, 1e15] x [0, 1] x [0, 1], point (0, -499.5, 0.5) and direction
+  (1, 1e-12, 0) give `Through { 0, 1e15 }`, but at 0 the line is outside. The box +-1e30 gives an end at 1e20.
 - `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
   for the input: [1e-10] x = [1e300] gives `Some` with an infinite `origin`.
 - `dense::least_squares`: [1e200] and [1e-200] give `None`, although the column is independent, and [1e-150] x = [1e200] gives `Some([inf])`.
@@ -130,7 +142,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
-- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12 to 15, 17 to 20, 25, 27 and 30): `vectors`, `affine`, `extents`, `ranges`.
+- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): `vectors`, `affine` (in work). The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
+  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
@@ -145,6 +158,11 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
 - `regularized`: no law on exact numbers for the damped normal equations (in work).
+- `affine_fit`: `total_cmp` is modelled with one NaN, which is last (`plain`). Rust puts a NaN with the sign bit first, and `inf - inf` has it on x86-64.
+  Thus the contracts of `farthest`, `rigid` and `between` hold for the Rust code only if no measured distance is a NaN. Finite points can give one.
+  Plan: a contract of `total_cmp` that leaves the place of a NaN open. `datum`, `geom`, `point_set` and `cylinder_circle` have the same model.
+- SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
+  (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
   has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
