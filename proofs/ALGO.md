@@ -47,7 +47,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the empty circles after more than one insertion, the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -106,6 +106,7 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `flatten_closed_loops` counts a loop that is not flat as flattened for a very large tolerance, and a side of 1e155 gives a NaN.
 - `cdt`: the count of uses of an edge stops at 255, so 256 or more uses give a false parity. `circumcentre` can be `None` for points
   that are not in a line, and can be `Some` for three points in a line.
+  `Triangulation::split` with a new point that is not near its segment can leave a side that is not locally Delaunay.
 - `point_set`: the hull can have more vertices than input points. The float winding number can be wrong for a point near an edge.
 - `local_solve_nd`: `Best` is not always the best point, and `Root` can hold an infinity or a NaN.
 - `sv_decompose` can give a wrong result with `Ok` for a matrix that is not regular. Only tests call it.
