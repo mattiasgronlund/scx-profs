@@ -1,0 +1,285 @@
+-- The rounded centre and the rounded normal of a ring are near the exact ones.
+mod Area where
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, ℕ, ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.loop_flatten.specs.Exact use Every, Fits, NearRing, Within, coordinate_sum, cross_sum, total
+from Rattle.loop_flatten.specs.Moves use as_float, as_vec, centre, edges_of, newell, newell_step, origin, paired
+use Rattle.vectors.specs.Formulas as V
+from Rattle.vectors.specs.Contracts use FiniteP, FiniteV
+from Rattle.vectors.specs.Lemmas.Finite use zero_is
+from Rattle.vectors.specs.Lemmas.Limits use square_fits
+from Rattle.vectors.specs.Lemmas.Near use small
+from Rattle.vectors.specs.Lemmas.Steps use At, held, minus_at, own, plus_at, times_at, widen
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64
+use RattleFloats.Ieee as F
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Whole use of_int_exact
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIntegers.Integer use pos
+from native.List use length
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+nat_suc : (k : ℕ) → nat (suc k) ≡ 𝟙 + nat k
+nat_suc k =
+    let same : suc k ≡ N.◌+◌ 1 k = omega in
+    lin (ap nat same & QL.nat-add 1 k) (reify atom) unfold follows in tt
+
+-- ---- A sum over a list, with an error for each step
+
+mod _ {A S : Type 0} (step : S → A → S) (part : S → Float) (add : A → ℚ) (P : A → Type 0) (m g K : ℚ)
+    (one : (s : S) (a : A) (r c : ℚ) → 𝟘 ≤ c → c + 𝟙 ≤ K → P a → At (part s) r (c * m) (c * g)
+        → At (part (step s a)) (r + add a) ((c + 𝟙) * m) ((c + 𝟙) * g)) where
+  walk : (xs : List A) (s : S) (r c : ℚ) → 𝟘 ≤ c → c + nat (length xs) ≤ K → Every P xs → At (part s) r (c * m) (c * g)
+      → At (part (foldl step s xs)) (r + total add xs) ((c + nat (length xs)) * m) ((c + nat (length xs)) * g)
+  walk [] s r c _ _ _ at =
+      let same_r : r ≡ r + 𝟘 = ring (reify atom) unfold alike in tt in
+      let same_c : c ≡ c + nat 0 = ring (reify atom) unfold alike in tt in
+      subst₂ (λ r c. At (part s) r (c * m) (c * g)) same_r same_c at
+  walk (x ∷ xs) s r c c0 few (here, rest) at =
+      let more = nat_suc (length xs) in
+      let n0 = //_nonneg (length xs) 1 in
+      let next = one s x r c c0 (lin (few & more & n0) (reify atom) unfold follows in tt) here at in
+      let last = walk xs (step s x) (r + add x) (c + 𝟙) (lin c0 (reify atom) unfold follows in tt) (lin (few & more) (reify atom) unfold follows in tt) rest next in
+      let same_r : r + add x + total add xs ≡ r + (add x + total add xs) = ring (reify atom) unfold alike in tt in
+      let same_c : c + 𝟙 + nat (length xs) ≡ c + nat (suc (length xs)) = lin more (reify atom) unfold follows in tt in
+      subst₂ (λ r c. At (part (foldl step (step s x) xs)) r (c * m) (c * g)) same_r same_c last
+
+-- The sum starts at 0.
+start : (m g : ℚ) → At V.zero 𝟘 (𝟘 * m) (𝟘 * g)
+start m g =
+    let is = zero_is.1 in
+    (zero_is.0, Order.abs-≤ ℚ_algebra _ _ (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+    , Order.abs-≤ ℚ_algebra _ _ (lin is (reify atom) unfold follows in tt) (lin is (reify atom) unfold follows in tt))
+
+mod _ (M K : ℚ) (low : 1 // (2 ^ 200) ≤ M) (high : M ≤ nat (2 ^ 240)) (K1 : 𝟙 ≤ K) (K2 : K ≤ nat (2 ^ 20)) where
+  M0 : 𝟘 ≤ M
+  M0 = lin (low & //_nonneg 1 (2 ^ 200)) (reify atom) unfold follows in tt
+
+  abbrev Q : ℚ
+  Q = M * M
+
+  -- ---- The centre
+
+  abbrev G : ℚ
+  G = 1 // (2 ^ 52) * (K * M)
+
+  sum_step : (s x : Float) (r c : ℚ) → 𝟘 ≤ c → c + 𝟙 ≤ K → IsFinite x → abs (val x) ≤ M → At s r (c * M) (c * G)
+      → At (Ops.◌+◌ s x) (r + val x) ((c + 𝟙) * M) ((c + 𝟙) * G)
+  sum_step s x r c c0 few X x_few at =
+      let cM : 𝟘 ≤ c * M = lin (c0 ✕ M0) (reify atom) unfold follows in tt in
+      let facts = (few ✕ M0) & (K2 ✕ cM) & (K2 ✕ M0) & (K1 ✕ M0) & cM & low & M0 & high in
+      widen _ _ _ _ _ _
+        (plus_at s x r (val x) (c * M) M (c * G) 𝟘 ((c + 𝟙) * G) at (own x M X x_few)
+          (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))
+        (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+  divided : (s n : Float) (r : ℚ) → IsFinite n → val n ≡ K → At s r (K * M) (K * G)
+      → IsFinite (Ops.◌/◌ s n) × (abs (val (Ops.◌/◌ s n)) ≤ 9 // 8 * M) × (abs (val (Ops.◌/◌ s n) * K - r) ≤ 1 // (2 ^ 52) * (K * (K + 𝟙) * M))
+  divided s n r N n_is at =
+      let R = inv K in
+      let nonzero : ¬ (K ≡ 𝟘) = λ is. lin (K1 & is) (reify atom) unfold follows in tt in
+      let unit = mul-inv K nonzero in
+      let K0 : 𝟘 ≤ K = lin K1 (reify atom) unfold follows in tt in
+      let R0 : 𝟘 ≤ R = elim (≤_dec 𝟘 R) [
+        | inl h ↦ h
+        | inr h ↦ absurd (lin (unit & h & h ✕ K0) (reify atom) unfold follows in tt)
+      ] in
+      let S = M + G in
+      let KM : 𝟘 ≤ K * M = lin (K0 ✕ M0) (reify atom) unfold follows in tt in
+      let gm = K2 ✕ M0 in
+      let a = val s in
+      let X = a * R in
+      let near = at.2 in
+      let a_few : abs a ≤ K * S = lin (held s r (K * M) (K * G) at) (reify atom) unfold follows in tt in
+      let X_is : abs X ≡ abs a * R = Order.abs-mul ℚ_algebra a R ∙ ap (λ n. abs a * n) (Order.abs_of_nonneg ℚ_algebra R R0) in
+      let X_few : abs X ≤ S = lin (X_is & a_few ✕ R0 & ap (λ n. S * n) unit) (reify atom) unfold follows in tt in
+      let (D, is) = div_val binary64 s n at.0 N (λ h. nonzero (sym n_is ∙ h)) (in_range _
+        (subst (λ k. abs (a * inv k) ≤ nat (2 ^ 1020)) (sym n_is) (lin (X_few & gm & high & M0) (reify atom) unfold follows in tt))) in
+      let value = is ∙ ap (λ k. fl binary64 (a * inv k)) n_is in
+      let (p, q) = fl_error binary64 X in
+      let (x1, x2) = small _ _ X_few in
+      let (d1, d2) = small _ _ near in
+      let back : X * K ≡ a = lin (ap (λ n. a * n) unit) (reify atom) unfold follows in tt in
+      let facts = X_few ✕ K0 & low ✕ K0 & K2 ✕ KM & KM & back in
+      ( D
+      , Order.abs-≤ ℚ_algebra _ _ (lin (value & p & X_few & x1 & gm & low & M0) (reify atom) unfold follows in tt)
+          (lin (value & q & X_few & x2 & gm & low & M0) (reify atom) unfold follows in tt)
+      , Order.abs-≤ ℚ_algebra _ _ (lin (ap (λ n. n * K) value & p ✕ K0 & d1 & facts) (reify atom) unfold follows in tt)
+          (lin (ap (λ n. n * K) value & q ✕ K0 & d2 & facts) (reify atom) unfold follows in tt) )
+
+  -- ---- One cross product
+
+  -- An exact difference of two coordinates is at most 17/8 of `M`, and a product of two of them at most 5 times its square.
+  gap_at : (x o : Float) → IsFinite x → IsFinite o → abs (val x) ≤ M → abs (val o) ≤ 9 // 8 * M
+      → At (Ops.◌-◌ x o) (val x - val o) (17 // 8 * M) (3 // (2 ^ 53) * M)
+  gap_at x o X O x_few o_few =
+      widen _ _ _ _ _ _ (minus_at x o (val x) (val o) M (9 // 8 * M) 𝟘 𝟘 (3 // (2 ^ 53) * M) (own x M X x_few) (own o (9 // 8 * M) O o_few)
+          (lin (high & M0) (reify atom) unfold follows in tt) (lin (low & M0) (reify atom) unfold follows in tt))
+        (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt)
+
+  Q0 : 𝟘 ≤ Q
+  Q0 = Order.square_nonneg ℚ_algebra M
+
+  Q_low : 1 // (2 ^ 400) ≤ Q
+  Q_low = lin (low ✕ M0 & low) (reify atom) unfold follows in tt
+
+  Q_high : Q ≤ nat (2 ^ 480)
+  Q_high = lin (high ✕ M0 & high) (reify atom) unfold follows in tt
+
+  term_at : (x y : Float) (r s : ℚ) → At x r (17 // 8 * M) (3 // (2 ^ 53) * M) → At y s (17 // 8 * M) (3 // (2 ^ 53) * M)
+      → At (Ops.◌*◌ x y) (r * s) (nat 5 * Q) (20 // (2 ^ 53) * Q)
+  term_at x y r s a b =
+      widen _ _ _ _ _ _ (times_at x y r s (17 // 8 * M) (17 // 8 * M) (3 // (2 ^ 53) * M) (3 // (2 ^ 53) * M) (20 // (2 ^ 53) * Q) a b
+          (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt)
+          (lin (Q_high & Q0) (reify atom) unfold follows in tt) (lin (Q_low & Q0) (reify atom) unfold follows in tt))
+        (lin Q0 (reify atom) unfold follows in tt) (lin Q0 (reify atom) unfold follows in tt)
+
+  -- The error of one step
+  abbrev H : ℚ
+  H = 1 // (2 ^ 53) * ((nat 41 + nat 21 * K) * Q)
+
+  cross_step : (s a b c d : Float) (r x y z w k : ℚ) → 𝟘 ≤ k → k + 𝟙 ≤ K
+      → At a x (17 // 8 * M) (3 // (2 ^ 53) * M) → At b y (17 // 8 * M) (3 // (2 ^ 53) * M)
+      → At c z (17 // 8 * M) (3 // (2 ^ 53) * M) → At d w (17 // 8 * M) (3 // (2 ^ 53) * M)
+      → At s r (k * (nat 10 * Q)) (k * H)
+      → At (Ops.◌-◌ (Ops.◌+◌ s (Ops.◌*◌ a b)) (Ops.◌*◌ c d)) (r + (x * y - z * w)) ((k + 𝟙) * (nat 10 * Q)) ((k + 𝟙) * H)
+  cross_step s a b c d r x y z w k k0 few A B C D at =
+      let kQ : 𝟘 ≤ k * Q = lin (k0 ✕ Q0) (reify atom) unfold follows in tt in
+      let facts = (few ✕ Q0) & (K2 ✕ kQ) & (K2 ✕ Q0) & (K1 ✕ Q0) & kQ & Q0 & Q_low & Q_high in
+      let mid = 1 // (2 ^ 53) * (nat 10 * (k * Q) + nat 26 * Q) + k * H in
+      let one = plus_at s (Ops.◌*◌ a b) r (x * y) (k * (nat 10 * Q)) (nat 5 * Q) (k * H) (20 // (2 ^ 53) * Q) mid at (term_at a b x y A B)
+          (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt) in
+      let two = minus_at (Ops.◌+◌ s (Ops.◌*◌ a b)) (Ops.◌*◌ c d) (r + x * y) (z * w) (k * (nat 10 * Q) + nat 5 * Q) (nat 5 * Q) mid (20 // (2 ^ 53) * Q) ((k + 𝟙) * H)
+          one (term_at c d z w C D) (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt) in
+      let same : r + x * y - z * w ≡ r + (x * y - z * w) = ring (reify atom) unfold alike in tt in
+      let wide : k * (nat 10 * Q) + nat 5 * Q + nat 5 * Q ≡ (k + 𝟙) * (nat 10 * Q) = ring (reify atom) unfold alike in tt in
+      subst₂ (λ r m. At (Ops.◌-◌ (Ops.◌+◌ s (Ops.◌*◌ a b)) (Ops.◌*◌ c d)) r m ((k + 𝟙) * H)) same wide two
+
+  -- The bounds at the end, for all corners
+  ended : (x : Float) (r : ℚ) → At x r (K * (nat 10 * Q)) (K * H)
+      → IsFinite x × (abs (val x) ≤ nat (2 ^ 509)) × (abs (val x - r) ≤ 1 // (2 ^ 47) * (K * K * Q))
+  ended x r at =
+      let K0 : 𝟘 ≤ K = lin K1 (reify atom) unfold follows in tt in
+      let KQ : 𝟘 ≤ K * Q = lin (K0 ✕ Q0) (reify atom) unfold follows in tt in
+      ( at.0
+      , lin (held x r (K * (nat 10 * Q)) (K * H) at & K2 ✕ Q0 & K2 ✕ KQ & Q_high & Q0) (reify atom) unfold follows in tt
+      , lin (at.2 & K1 ✕ KQ & KQ) (reify atom) unfold follows in tt )
+
+-- ---- The exact ring
+
+-- The cross product of two corners from a centre, and from the origin
+abbrev turns : (cu cv : ℚ) (u v : Point3 Float → Float) → Point3 Float × Point3 Float → ℚ
+turns cu cv u v e = (val (u e.0) - cu) * (val (v e.1) - cv) - (val (v e.0) - cv) * (val (u e.1) - cu)
+
+abbrev plain : (u v : Point3 Float → Float) → Point3 Float × Point3 Float → ℚ
+plain u v e = val (u e.0) * val (v e.1) - val (v e.0) * val (u e.1)
+
+abbrev fall : (w : Point3 Float → Float) → Point3 Float × Point3 Float → ℚ
+fall w e = val (w e.0) - val (w e.1)
+
+shift : (cu cv : ℚ) (u v : Point3 Float → Float) (es : List (Point3 Float × Point3 Float))
+    → total (turns cu cv u v) es ≡ total (plain u v) es + cu * total (fall v) es - cv * total (fall u) es
+shift cu cv u v [] = ring (reify atom) unfold alike in tt
+shift cu cv u v (e ∷ es) = lin (shift cu cv u v es) (reify atom) unfold follows in tt
+
+-- The falls from each corner to the next one add up to the fall from the first corner to the last one.
+falls : (w : Point3 Float → Float) (x : Point3 Float) (xs : List (Point3 Float)) (last : Point3 Float)
+    → total (fall w) (paired (x ∷ xs) (xs ++ [ last ])) ≡ val (w x) - val (w last)
+falls w x [] last = ring (reify atom) unfold alike in tt
+falls w x (y ∷ ys) last = lin (falls w y ys last) (reify atom) unfold follows in tt
+
+around : (w : Point3 Float → Float) (points : List (Point3 Float)) → total (fall w) (edges_of points) ≡ 𝟘
+around w [] = refl
+around w (x ∷ xs) = lin (falls w x xs x) (reify atom) unfold follows in tt
+
+-- The centre does not change the sum.
+no_centre : (cu cv : ℚ) (u v : Point3 Float → Float) (points : List (Point3 Float))
+    → total (turns cu cv u v) (edges_of points) ≡ cross_sum u v points
+no_centre cu cv u v points =
+    lin (shift cu cv u v (edges_of points) & ap (λ n. cu * n) (around v points) & ap (λ n. cv * n) (around u points)) (reify atom) unfold follows in tt
+
+mod _ {A : Type 0} (P : A → Type 0) where
+  with_last : (xs : List A) (x : A) → Every P xs → P x → Every P (xs ++ [ x ])
+  with_last [] x _ here = (here, tt)
+  with_last (y ∷ ys) x (first, rest) here = (first, with_last ys x rest here)
+
+  both : (xs ys : List A) → Every P xs → Every P ys → Every (λ (e : A × A). P e.0 × P e.1) (paired xs ys)
+  both [] _ _ _ = tt
+  both (_ ∷ _) [] _ _ = tt
+  both (x ∷ xs) (y ∷ ys) (a, more) (b, others) = ((a, b), both xs ys more others)
+
+  every_edge : (points : List A) → Every P points → Every (λ (e : A × A). P e.0 × P e.1) (edges_of points)
+  every_edge [] _ = tt
+  every_edge (x ∷ xs) (first, rest) = both (x ∷ xs) (xs ++ [ x ]) (first, rest) (with_last xs x rest first)
+
+edge_count : {A : Type 0} (x : A) (xs : List A) (last : A) → length (paired (x ∷ xs) (xs ++ [ last ])) ≡ suc (length xs)
+edge_count x [] last = refl
+edge_count x (y ∷ ys) last = ap suc (edge_count y ys last)
+
+edges : {A : Type 0} (points : List A) → length (edges_of points) ≡ length points
+edges [] = refl
+edges (x ∷ xs) = edge_count x xs x
+
+pub near_ring : (points : List (Point3 Float)) → NearRing points
+near_ring points M (low, high, one_more, few, fine) =
+    let K = nat (length points) in
+    let K1 : 𝟙 ≤ K = QL.nat_mono 1 (length points) one_more in
+    let K2 : K ≤ nat (2 ^ 20) = QL.nat_mono (length points) (2 ^ 20) few in
+    let ((N, _), n_is) = of_int_exact (pos (length points)) (omega only few) in
+    let g = G M K low high K1 K2 in
+    let from : (x : Float) (r m g : ℚ) (n : ℕ) → n ≡ length points → At x (𝟘 + r) ((𝟘 + nat n) * m) ((𝟘 + nat n) * g) → At x r (K * m) (K * g) =
+      λ x r m g n is at. subst₂ (λ r k. At x r (k * m) (k * g)) (ring (reify atom) unfold alike in tt) (lin (ap nat is) (reify atom) unfold follows in tt) at in
+    let sum = foldl (λ s p. V.plus s (as_vec p)) origin points in
+    let n0 : 𝟘 ≤ 𝟘 = //_nonneg 0 1 in
+    let all : 𝟘 + K ≤ K = lin (//_nonneg 1 1) (reify atom) unfold follows in tt in
+    let sum_x : At sum.x (coordinate_sum (λ p. p.x) points) (K * M) (K * g) =
+      from _ _ _ _ _ refl (walk (λ s p. V.plus s (as_vec p)) (λ v. v.x) (λ p. val p.x) (Within M) M g K
+        (λ s p r c c0 c1 inside at. sum_step M K low high K1 K2 s.x p.x r c c0 c1 inside.0.0 inside.1 at) points origin 𝟘 𝟘 n0 all fine (start M g)) in
+    let sum_y : At sum.y (coordinate_sum (λ p. p.y) points) (K * M) (K * g) =
+      from _ _ _ _ _ refl (walk (λ s p. V.plus s (as_vec p)) (λ v. v.y) (λ p. val p.y) (Within M) M g K
+        (λ s p r c c0 c1 inside at. sum_step M K low high K1 K2 s.y p.y r c c0 c1 inside.0.1 inside.2 at) points origin 𝟘 𝟘 n0 all fine (start M g)) in
+    let sum_z : At sum.z (coordinate_sum (λ p. p.z) points) (K * M) (K * g) =
+      from _ _ _ _ _ refl (walk (λ s p. V.plus s (as_vec p)) (λ v. v.z) (λ p. val p.z) (Within M) M g K
+        (λ s p r c c0 c1 inside at. sum_step M K low high K1 K2 s.z p.z r c c0 c1 inside.0.2 inside.3 at) points origin 𝟘 𝟘 n0 all fine (start M g)) in
+    let (X, x_few, x_near) = divided M K low high K1 K2 _ _ _ N n_is sum_x in
+    let (Y, y_few, y_near) = divided M K low high K1 K2 _ _ _ N n_is sum_y in
+    let (Z, z_few, z_near) = divided M K low high K1 K2 _ _ _ N n_is sum_z in
+    let at = centre points in
+    let n = newell at points in
+    let m = nat 10 * (M * M) in
+    let h = H M K low high K1 K2 in
+    let pairs = every_edge (Within M) points fine in
+    let whole : 𝟘 + nat (length (edges_of points)) ≤ K = lin (ap nat (edges points)) (reify atom) unfold follows in tt in
+    let gap : (x o : Float) → IsFinite x → IsFinite o → abs (val x) ≤ M → abs (val o) ≤ 9 // 8 * M → At (Ops.◌-◌ x o) (val x - val o) (17 // 8 * M) (3 // (2 ^ 53) * M) =
+      gap_at M K low high K1 K2 in
+    let turn = cross_step M K low high K1 K2 in
+    let n_x = from _ _ _ _ _ (edges points) (walk (newell_step at) (λ v. v.x) (turns (val at.y) (val at.z) (λ p. p.y) (λ p. p.z)) (λ e. Within M e.0 × Within M e.1) m h K
+        (λ s e r c c0 c1 inside now. turn s.x _ _ _ _ r _ _ _ _ c c0 c1
+          (gap e.0.y at.y inside.0.0.1 Y inside.0.2 y_few) (gap e.1.z at.z inside.1.0.2 Z inside.1.3 z_few)
+          (gap e.0.z at.z inside.0.0.2 Z inside.0.3 z_few) (gap e.1.y at.y inside.1.0.1 Y inside.1.2 y_few) now)
+        (edges_of points) origin 𝟘 𝟘 n0 whole pairs (start m h)) in
+    let n_y = from _ _ _ _ _ (edges points) (walk (newell_step at) (λ v. v.y) (turns (val at.z) (val at.x) (λ p. p.z) (λ p. p.x)) (λ e. Within M e.0 × Within M e.1) m h K
+        (λ s e r c c0 c1 inside now. turn s.y _ _ _ _ r _ _ _ _ c c0 c1
+          (gap e.0.z at.z inside.0.0.2 Z inside.0.3 z_few) (gap e.1.x at.x inside.1.0.0 X inside.1.1 x_few)
+          (gap e.0.x at.x inside.0.0.0 X inside.0.1 x_few) (gap e.1.z at.z inside.1.0.2 Z inside.1.3 z_few) now)
+        (edges_of points) origin 𝟘 𝟘 n0 whole pairs (start m h)) in
+    let n_z = from _ _ _ _ _ (edges points) (walk (newell_step at) (λ v. v.z) (turns (val at.x) (val at.y) (λ p. p.x) (λ p. p.y)) (λ e. Within M e.0 × Within M e.1) m h K
+        (λ s e r c c0 c1 inside now. turn s.z _ _ _ _ r _ _ _ _ c c0 c1
+          (gap e.0.x at.x inside.0.0.0 X inside.0.1 x_few) (gap e.1.y at.y inside.1.0.1 Y inside.1.2 y_few)
+          (gap e.0.y at.y inside.0.0.1 Y inside.0.2 y_few) (gap e.1.x at.x inside.1.0.0 X inside.1.1 x_few) now)
+        (edges_of points) origin 𝟘 𝟘 n0 whole pairs (start m h)) in
+    let (NX, nx_few, nx_near) = ended M K low high K1 K2 _ _ (subst (λ r. At n.x r (K * m) (K * h)) (no_centre (val at.y) (val at.z) (λ p. p.y) (λ p. p.z) points) n_x) in
+    let (NY, ny_few, ny_near) = ended M K low high K1 K2 _ _ (subst (λ r. At n.y r (K * m) (K * h)) (no_centre (val at.z) (val at.x) (λ p. p.z) (λ p. p.x) points) n_y) in
+    let (NZ, nz_few, nz_near) = ended M K low high K1 K2 _ _ (subst (λ r. At n.z r (K * m) (K * h)) (no_centre (val at.x) (val at.y) (λ p. p.x) (λ p. p.y) points) n_z) in
+    ((X, Y, Z), x_near, y_near, z_near, square_fits n (NX, NY, NZ) (nx_few, ny_few, nz_few), nx_near, ny_near, nz_near)

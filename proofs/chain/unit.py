@@ -65,10 +65,11 @@ UNIT = Unit(
     },
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     different={
-        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`: the library of Rattle has no bound for the items of this"
-            " `flat_map`, so the end of `min_by` has no proof"),
-        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`, which has the same cause as in `gap_probe`. The"
-            " loops add with `saturating_add`: Rattle does not know that two times the number of the pieces is less than 2^64"),
+        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`. `Iterator::min_by` of Rattle ends only for a finite"
+            " count of items, and `flat_map` takes its count from the ghost value `weighs` of the outer iterator. The `Map` of the library gives no `weighs`"),
+        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`. The cause is the same as in `gap_probe`:"
+            " the `IntoIterator` of an array by value does not promise its count in `sized.largest`. The loops add with `saturating_add`: Rattle does not"
+            " know that two times the number of the pieces is less than 2^64"),
     },
     rattle_only={
         # Rust has the inherent `f64::total_cmp`. Only functions of `different` call it.

@@ -40,24 +40,28 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
-| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions |
+| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions. For a quadratic of moderate size, no root is lost: this is a theorem about the exact polynomial at all rational places. For a cubic and a quartic, the critical points of the exact cubic are near the computed ones. Open: that no root of a cubic or a quartic is lost, and the distance from a computed root to the exact one |
 | `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
 | `ode` | `ode` | proved, for the target `x86_64-linux` |
 | `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the empty circles after more than one insertion, the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
 | `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
-| `geom/{cylinder_circle, flat_face}` | same names | proved |
+| `geom/cylinder_circle` | `cylinder_circle` | proved: the number of the hits is that of the exact line and cylinder outside a margin, and each hit is near the exact line. The limits are for numbers up to 2^490. Open: such limits for `plane_circle`, `round_side`, `plane_pair_line`, `three_planes_meet` and `Arc::at` |
+| `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
 | `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. Theorems with premises limit the width of the interval, for coordinates up to 2^247. The premises are the formulas of the ends of the interval operations; the contracts of `interval` do not have them yet |
-| `geom/{loop_flatten, endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
-| `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
+| `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^240, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
+| `geom/{endpoint_incidence, fit, plane_gap, align_321}` | same names | proved |
+| `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for `plane_at_angle`, `plane_onto_line`, `centroid` and the x axis of `plane_new`; what `path_directions` does after its last item |
+| `geom/chain` | `chain` | proved: `Chain::place` gives a part from 0 to 1, if the length of the chain is at most 2^970 and no coordinate is above 2^508. The bound of the closure of `tangent_chain_order` is `Unconditional` |
+| `geom/paper_line` | `paper_line` | proved |
 | `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. Open: the distance from the frames of `placements` to the exact ones, and the slopes of `effects` |
 | `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
 
@@ -104,6 +108,7 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `flatten_closed_loops` counts a loop that is not flat as flattened for a very large tolerance, and a side of 1e155 gives a NaN.
 - `cdt`: the count of uses of an edge stops at 255, so 256 or more uses give a false parity. `circumcentre` can be `None` for points
   that are not in a line, and can be `Some` for three points in a line.
+  `Triangulation::split` with a new point that is not near its segment can leave a side that is not locally Delaunay.
 - `point_set`: the hull can have more vertices than input points. The float winding number can be wrong for a point near an edge.
 - `local_solve_nd`: `Best` is not always the best point, and `Root` can hold an infinity or a NaN.
 - `sv_decompose` can give a wrong result with `Ok` for a matrix that is not regular. Only tests call it.
@@ -133,10 +138,11 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all units but `trig` agree. They have 1917 functions
-whose text the program accepts, and 239 functions in `different`. A function in `different` has a proof, but the program does not accept its text:
-its unit gives the reason, and `Not proved` in the output names it. Many of these functions have the same text, but they call a function
-of `different`. The crates with the most of them are `bernstein` (40), `box_tree` (24), `cdt` (25), `polynomial` (19), `series` (17) and `placement_chain` (17).
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 73 units agree, and the command with
+`--part algo` ends with exit code 0. The units have 1993 functions whose text the program accepts, and 212 functions in `different`. A function
+in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
+these functions have the same text, but they call a function of `different`. The crates with the most of them are `bernstein` (40), `cdt` (28), `polynomial` (18), `placement_chain` (17), `series` (17), `matrix` (6) and `paper_line` (6).
 
-`trig` does not agree for one function (`<f64 as Trig>::sqrt`).
-For this reason the command with `--part algo` ends with exit code 1.
+`core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
+`compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
+numbers. This check is a test, not a proof.

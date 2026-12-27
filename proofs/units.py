@@ -74,11 +74,13 @@ class Unit:
     vectors: str = ""  # The Rust file of `S::new` and `S::m`, for the function `S::new(x, y).m()` of rule 86.
     defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
     different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
+    trait_consts: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `T::f`): the constant of the Rust trait `T` that the function `f` gives (rule 138).
     signatures: tuple = ()  # The functions of `different` whose signature, or the head of whose `impl`, is also another one.
     unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
+    capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):

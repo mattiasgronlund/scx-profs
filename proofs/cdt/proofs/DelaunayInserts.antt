@@ -1,0 +1,167 @@
+from RattleGenerated.Prelude use ThisTarget
+mod DelaunayInserts ⦃this_target : ThisTarget⦄ where
+
+-- An insertion into a mesh that is locally Delaunay: the split, then the run of `legalize` that `watched` tells.
+-- Each state of the run keeps a witness for each side at the new point. At the end, each side is locally Delaunay.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.ClearSwaps use repointed_at
+from Rattle.cdt.crate.proofs.Convexity use convex_of
+from Rattle.cdt.crate.proofs.DelaunayFlips use after, flip_carries
+from Rattle.cdt.crate.proofs.DelaunaySplits use Starts, start3, start4
+from Rattle.cdt.crate.proofs.DelaunaySpokes use good_end
+from Rattle.cdt.crate.proofs.Ends use app_at, app_length, app_low
+from Rattle.cdt.crate.proofs.Faces use Turns, turns_of
+from Rattle.cdt.crate.proofs.Flips use facts, flip_valid, full_all, known_all
+from Rattle.cdt.crate.proofs.Insert use split3_length, split4_length
+from Rattle.cdt.crate.proofs.Steps use same_pair
+from Rattle.cdt.crate.proofs.Waiting use queued_right, turn_flips, turn_pops
+from Rattle.cdt.specs.Circles use Delaunay, Fine, Queued, Settled, Star
+from Rattle.cdt.specs.Mesh use Has, Left, NONE, Valid, point, slot, turn, turned
+from Rattle.cdt.specs.ReplayRuns use Settles, Still
+from Rattle.cdt.specs.Steps use Holds, Pair, Quad, Split, flipped, repointed, split3, split4, tri3
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.predicates.specs.Determinants use inside
+from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use ⊤
+from native.List use get_elem?, length, length-set, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The split
+-- The corners of a triangle stay when a neighbour changes its name.
+stays_known : (h : Cdt) → Valid h → (w old new w' old' new' : ℕ) (tris : List Tri) → h.tris ≡ repointed w old new (repointed w' old' new' tris)
+    → (i a b c na nb nc ca cb cc : ℕ) → get_elem? tris i ≡ some (tri3 a b c na nb nc ca cb cc) → Turns h.p a b c
+stays_known h valid w old new w' old' new' tris is i a b c na nb nc ca cb cc at =
+    let (one, at₁, (v₁, _, _)) = repointed_at w' old' new' tris i (tri3 a b c na nb nc ca cb cc) at in
+    let (two, at₂, (v₂, _, _)) = repointed_at w old new (repointed w' old' new' tris) i one at₁ in
+    let there : get_elem? h.tris i ≡ some two = ap (λ l. get_elem? l i) is ∙ at₂ in
+    let (x, y, z, nx, ny, nz, cx, cy, cz, full) = full_all h valid i two there in
+    let same : x ∷ y ∷ z ∷ [] ≡ a ∷ b ∷ c ∷ [] = sym (ap (λ t. t.v) full) ∙ v₂ ∙ v₁ in
+    let turns = known_all h valid i x y z nx ny nz cx cy cz (there ∙ ap some full) in
+    subst (λ a. Turns h.p a b c) (grind only same) (subst (λ b. Turns h.p x b c) (grind only same) (subst (λ c. Turns h.p x y c) (grind only same) turns))
+
+pub starts_split : (g : Cdt) (e : ℕ) (h : Cdt) → Valid g → Valid h → length g.tris + 2 ≤ NONE → (e < 4294967296) × (slot e < g.n + 3)
+    → Split g e h → Delaunay g.p g.tris none → Starts e h
+starts_split g e h valid valid' room known (inl (t, a, b, c, na, nb, nc, ca, cb, cc, there, holds, is)) good =
+    let (tri, there', all) = holds in
+    let same : tri ≡ tri3 a b c na nb nc ca cb cc = grind only (there, there') in
+    let all' = subst (λ s. (x y w m : ℕ) → Has s x y w m → Left (point g.p x) (point g.p y) (point g.p e)) same all in
+    let left : Turns g.p b c e × Turns g.p c a e × Turns g.p a b e =
+      (turns_of g.p b c e (all' b c na ca (inl (refl, refl, refl, refl))),
+        turns_of g.p c a e (all' c a nb cb (inr (inl (refl, refl, refl, refl)))),
+        turns_of g.p a b e (all' a b nc cc (inr (inr (refl, refl, refl, refl))))) in
+    subst (Starts e) (sym is) (start3 g valid t e a b c na nb nc ca cb cc there room known left good)
+starts_split g e h valid valid' room known (inr (t, k, q, pair, holds, is)) good =
+    let f = facts g valid t k q pair in
+    let (tri, there, _, all) = holds in
+    let (tri', _, _, there', is', _, _) = pair in
+    let corners : (turned tri k).v ≡ q.a ∷ q.b ∷ q.c ∷ [] = grind (there, there', is') in
+    let (line, _, _) = all q.a q.b q.c corners in
+    let size = length g.tris in
+    let new-A : Tri = tri3 q.a q.b e (size + 1) size q.nc q.m 0 q.cc in
+    let new-B : Tri = tri3 q.a e q.c q.u q.nb t q.m q.cb 0 in
+    let new-C : Tri = tri3 q.d q.c e size (size + 1) q.mb q.m 0 q.ub in
+    let new-D : Tri = tri3 q.d e q.b t q.mc q.u q.m q.uc 0 in
+    let one = set g.tris t new-A in
+    let mid = one ++ new-B ∷ [] in
+    let two = set mid q.u new-C in
+    let base = two ++ new-D ∷ [] in
+    let long : length one ≡ size = length-set g.tris t new-A in
+    let long' : length mid ≡ size + 1 = omega only (app_length one (new-B ∷ []), long) in
+    let long'' : length two ≡ size + 1 = length-set mid q.u new-C ∙ long' in
+    let h' = split4 g t e q in
+    let valid'' = subst Valid is valid' in
+    let known-at = stays_known h' valid'' q.mc q.u (size + 1) q.nb t size base refl in
+    let at-A : get_elem? base t ≡ some new-A =
+      app_low two (new-D ∷ []) t (omega only (f.low, long'')) ∙ at_set_other mid q.u t new-C f.split
+      ∙ app_low one (new-B ∷ []) t (omega only (f.low, long)) ∙ at_set_same g.tris t new-A f.low in
+    let at-B : get_elem? base size ≡ some new-B =
+      app_low two (new-D ∷ []) size (omega only (long'')) ∙ at_set_other mid q.u size new-C (λ e. omega only (e, f.low'))
+      ∙ ap (get_elem? mid) (sym long) ∙ app_at one new-B [] in
+    let at-C : get_elem? base q.u ≡ some new-C =
+      app_low two (new-D ∷ []) q.u (omega only (f.low', long'')) ∙ at_set_same mid q.u new-C (omega only (f.low', long')) in
+    let at-D : get_elem? base (size + 1) ≡ some new-D = ap (get_elem? base) (sym long'') ∙ app_at two new-D [] in
+    let left : Turns g.p q.a q.b e × Turns g.p q.a e q.c × Turns g.p q.d q.c e × Turns g.p q.d e q.b =
+      (known-at t q.a q.b e _ _ _ _ _ _ at-A, known-at size q.a e q.c _ _ _ _ _ _ at-B, known-at q.u q.d q.c e _ _ _ _ _ _ at-C, known-at (size + 1) q.d e q.b _ _ _ _ _ _ at-D) in
+    subst (Starts e) (sym is) (start4 g valid t k e q pair room known left line good)
+
+-- ---- The run of `legalize`
+mod _ {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) (e : ℕ) where
+
+  pub run_carries : (n : ℕ) (g : Cdt) (todo : List (ℕ × ℕ)) (w : W) (b : Budget) (h : Cdt) (after' : W) (left : Budget)
+      → Settles sees notes n false g todo w b h after' left → Valid g → Star e g.tris todo → Settled g.p g.tris todo (some e) → Starts e g
+      → Valid h × Starts e h
+  run_carries zero g todo w b h after' left (_, same, _, _) valid star settled start = subst (λ h. Valid h × Starts e h) (sym same) (valid, start)
+  run_carries (suc n) g todo w b h after' left (l, t, k, tri, list, at, turn') valid star₀ settled₀ start =
+      let star = subst (Star e g.tris) list star₀ in
+      let settled = subst (λ todo. Settled g.p g.tris todo (some e)) list settled₀ in
+      let pops : ((q : Quad) → Pair g.tris t k q → Fine g.p q) → Star e g.tris l × Settled g.p g.tris l (some e) = λ fine.
+        let ((_, star'), settled') = turn_pops g valid false (some e) t k l fine (refl, star) settled in (star', settled') in
+      elim turn' [
+        | inl (still, rest) ↦
+          let (u, m, is-u, is-m, why) = still in
+          let (star', settled') = pops (λ q pair.
+            let f = facts g valid t k q pair in
+            let (tri', _, _, at', is, _, _) = pair in
+            let same : turned tri k ≡ tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc = ap (λ t. turned t k) (grind only (at, at')) ∙ is in
+            let eu : u ≡ q.u = grind only (is-u, ap (λ t. get_elem? t.n 0) same) in
+            let em : m ≡ q.m = grind only (is-m, ap (λ t. get_elem? t.c 0) same) in
+            elim why [
+              | inl outer ↦ absurd (f.real' (sym eu ∙ outer))
+              | inr used ↦ inl (λ z. omega only (used, em, z))
+            ]) in
+          run_carries n g l w b h after' left rest valid star' settled' start
+        | inr (q, pair, _, free, other, at', m, _, choice) ↦ elim choice [
+          | inl (low, rest) ↦
+            let (star', settled') = pops (λ q' pair'. inr (subst (λ q. inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d) Q.≤ 𝟘) (same_pair g.tris t k q q' pair pair') low)) in
+            run_carries n g l m b h after' left rest valid star' settled' start
+          | inr (circ, m', _, rest) ↦
+            let f = facts g valid t k q pair in
+            let convex = convex_of g.p q f.turns f.turns' circ in
+            let valid' = flip_valid g valid t k q pair convex in
+            let (tri', at'', head) = star.0 t k (queued_right l ((t, k) ∷ []) t k (inl (refl, refl))) in
+            let first' : q.a ≡ e =
+              let (tri'', _, _, there, is, _, _) = pair in
+              grind only (head, ap (λ s. turn s.v k) (alike tri' tri'' at'' there) ∙ ap (λ t. t.v) is) in
+            let (F, keeps) = start in
+            let start' : Starts e (flipped g t q) =
+              (after g valid t k q pair convex valid' circ e first' free F keeps, flip_carries g valid t k q pair convex valid' circ e first' free F keeps) in
+            let near = l ++ ((t, 0) ∷ (q.u, 0) ∷ []) in
+            let ((_, star'), settled') = turn_flips g valid t k q pair convex valid' circ l false (some e) near (λ _. refl) (λ h. absurd (grind only h)) (refl, star) settled in
+            run_carries n (flipped g t q) near m' (spent 1 b) h after' left rest valid' star' settled' start'
+        ]
+      ]
+    where
+      alike : (one two : Tri) → get_elem? g.tris t ≡ some one → get_elem? g.tris t ≡ some two → one ≡ two
+      alike one two a b = grind only (a, b)
+
+-- ---- The end
+pub all_fine : (e : ℕ) (h : Cdt) → Valid h → Starts e h → Delaunay h.p h.tris (some e) → Delaunay h.p h.tris none
+all_fine e h valid (F, keeps) but t k q pair = elim (but t k q pair) [
+  | inl fine ↦ inl fine
+  | inr ends ↦
+    let f = facts h valid t k q pair in
+    inl (good_end h.p e (F t) (F q.u) q.a q.b q.c q.d q.m f.turns f.turns' ends (keeps t k q pair))
+]
+
+pub insert_fine : {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) (g : Cdt) (e : ℕ) (mid h : Cdt)
+    (n : ℕ) (todo : List (ℕ × ℕ)) (w after' : W) (b left : Budget)
+    → Valid g → Valid mid → (e < 4294967296) × (slot e < g.n + 3) → Split g e mid
+    → Star e mid.tris todo → Settled mid.p mid.tris todo (some e) → Settles sees notes n false mid todo w b h after' left
+    → Delaunay h.p h.tris (some e) → Delaunay g.p g.tris none → Delaunay h.p h.tris none
+insert_fine sees notes g e mid h n todo w after' b left valid valid' known split star settled run but good =
+    let size : length mid.tris ≡ length g.tris + 2 = elim split [
+      | inl (t, a, b, c, na, nb, nc, ca, cb, cc, _, _, is) ↦ ap (λ (g : Cdt). length g.tris) is ∙ split3_length g t e a b c na nb nc ca cb cc
+      | inr (t, k, q, _, _, is) ↦ ap (λ (g : Cdt). length g.tris) is ∙ split4_length g t e q
+    ] in
+    let room : length g.tris + 2 ≤ NONE = omega only (size, valid'.sized.few) in
+    let (valid'', start) = run_carries sees notes e n mid todo w b h after' left run valid' star settled (starts_split g e mid valid valid' room known split good) in
+    all_fine e h valid'' start but

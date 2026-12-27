@@ -41,6 +41,7 @@ UNIT = Unit(
             ("lib", "options"): "solution",
             ("lib", "max3"): "solution",
             ("lib", "are_sequential"): "solution",
+            ("lib", "add_sorted"): "solution",
         },
     imports={
         "solution": {
@@ -78,9 +79,6 @@ UNIT = Unit(
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
         ),
-    },
-    different={
-        ("lib", "add_sorted"): ("solution", "a counter `ii` stands for `enumerate`: the drop of `Enumerate` does not say that the entries that are left stay the same"),
     },
     complete=("solution",),
 )
