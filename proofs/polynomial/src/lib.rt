@@ -537,3 +537,58 @@ fn monotone_start<const N: usize>(x: Real, taylor: &[Real; N]) -> Option<Real>
     });
     Some(x + (k * u).copysign(f64::from_bits((-v).to_bits())))
 }
+
+/// A polynomial in ascending powers whose coefficients are `hi[i] + lo[i]` exactly; `lo`
+/// holds what rounding a derivative's coefficients drops. Plain evaluation reads `hi`
+/// (its error bound allows for `lo`), compensated evaluation both.
+#[derive(Clone, Copy)]
+struct Poly<const N: usize> {
+    hi: [Real; N],
+    lo: [Real; N],
+}
+
+impl<const N: usize> Poly<N> {
+    #[total]
+    const fn exact(hi: [Real; N]) -> Self
+        ensures hi { result.hi ≡ hi }
+        ensures lo { result.lo ≡ specs.zeros N }
+    {
+        Self { hi, lo: [ZERO; N] }
+    }
+
+    /// `p(x)` by compensated Horner (Graillat, Langlois and Louvet, 2009), as accurate as
+    /// Horner's rule in twice the working precision; `p'(x)` by plain Horner; and `S(x)`.
+    #[total]
+    fn compensated(&self, x: Real) -> (Real, Real, Real)
+        ensures { result ≡ specs.model.compensated x self.now.hi self.now.lo }
+    {
+        // In three passes, the same operations as one: the sums, then the products'
+        // errors, then the errors' sum. Where a product's error is a library call (x86-64's
+        // `fma`), nothing else is live across it.
+        let ax = x.abs();
+        let (Some((&lead, rest)), Some((&lo_lead, lo_rest))) =
+            (self.hi.split_last(), self.lo.split_last())
+        else {
+            return (ZERO, ZERO, ZERO);
+        };
+        let (mut s, mut d, mut size) = (lead, ZERO, lead.abs());
+        // per coefficient below the lead: the product's factor (then its error) and the
+        // sum's error
+        let mut errs = [(ZERO, ZERO); N];
+        for (e, &a) in errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev()) {
+            d = d * x + s;
+            size = size * ax + a.abs();
+            let (sum, sum_err) = two_sum(s * x, a);
+            *e = (s, sum_err);
+            s = sum;
+        }
+        for e in errs[..rest.len()].iter_mut() {
+            e.0 = two_prod(e.0, x).1;
+        }
+        let mut err = lo_lead;
+        for (&(prod_err, sum_err), &lo) in errs[..rest.len()].iter().rev().zip(lo_rest.iter().rev()) {
+            err = err * x + (prod_err + sum_err + lo);
+        }
+        (s + err, d, size)
+    }
+}
