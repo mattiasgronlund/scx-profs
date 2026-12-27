@@ -24,7 +24,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | fits | proved, but the order of a NaN distance is not that of Rust; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
-| `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
+| `ordered_solve.rs` | 20 | 436 | ordered | proved; `BlockNormal::solve` gives each number as a formula, but not the places in a patch; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
 | `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
@@ -112,6 +112,13 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
 - `Affine::axis_lengths`: "each within `gamma_4` of exact, relatively" is false where the squares underflow or overflow: the scale 1e-170 gives 0, and 1e155 gives inf.
   `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
+- `Vec3::rotate_vec_about_axis` gives the vector back without a turn if its part square to the axis is shorter than 1e-12: (1e-13, 0, 0) about Z by 90 degrees
+  stays (1e-13, 0, 0). The doc comment does not say this. The absolute error is at most 2e-12.
+- `UnitVec3`: "its square within `EFF_ZERO_SQ` of 1" is false: `(3, 1, 2).normalized()` is 8.9e-17 from 1, and the limit is 1e-24. The proved limit is 2^-49.
+  `Frame::from_axes` accepts an axis that is 9.15 * 2^-52 from 1, which is outside 2^-49.
+- `Vec3::make_unit_ortho_vectors` with a reference that is almost parallel to `self`: the first and the third axis are not square. A real case has a dot product of
+  8.15e-5; the proved limit is 2^-8. `scx-algo/src/pseudo_box.rs` calls it with a reference. Without a reference, the limit is 5/2^52.
+- `Vec3::length` and `Point3::distance` give inf for 1e155 and 0 for 1e-162. No doc comment says this.
 - `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
   - `orthonormal_frame`: "Errors: Non-finite coordinates" is false: X with (NaN, 0, 0) gives `Ok([X, Y])`. (1e-13, 0, 0) gives `NoDirection`.
   - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
@@ -144,13 +151,15 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
-- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): `vectors`, `affine` (in work). The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
+- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
+  the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
-- `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
-  but no invariant connects the formulas to the loops (in work). A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+- `ordered_solve`: the contract of `BlockNormal::solve` gives each number and each error as a formula, but it says only that there are places for the
+  coordinates in a patch. A body with a wrong `interior` can agree with it (in work). No law says that the answer solves the system: `block_law` uses
+  its own formulas, and nothing connects the two (in work). `scx-make` (`patch/iso.rs`) calls it.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
 - `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
@@ -159,7 +168,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
-- `regularized`: no law on exact numbers for the damped normal equations (in work).
+- `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
+  square root is exact and that no pivot is zero. The rounding has no limit.
 - `affine_fit`: `total_cmp` is modelled with one NaN, which is last (`plain`). Rust puts a NaN with the sign bit first, and `inf - inf` has it on x86-64.
   Thus the contracts of `farthest`, `rigid` and `between` hold for the Rust code only if no measured distance is a NaN. Finite points can give one.
   Plan: a contract of `total_cmp` that leaves the place of a NaN open. `datum`, `geom`, `point_set` and `cylinder_circle` have the same model.

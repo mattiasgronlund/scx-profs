@@ -22,7 +22,10 @@ UNIT = Unit(
         ("lib", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
         ("lib", "const NAN"): "a name for `MaybeNan :: new ( f64 :: NAN )`: only a function of `different` uses it",
     },
-    not_proved=("on exact numbers, the solution solves the damped normal equations",),
+    not_proved=(
+        "The rounding: the contract gives the formulas on floats, and the laws are for the same formulas on exact numbers",
+        "the laws take an exact root of each pivot, and no pivot that is zero, as a hypothesis",
+    ),
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::ErrorKind; type Real ='
         " MaybeNan<f64>; impl RegularizedError {}",
