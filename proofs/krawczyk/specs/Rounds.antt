@@ -1,0 +1,86 @@
+-- When the iterates of Newton's iteration go round, the round leads to where 40 steps end.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.krawczyk.specs.Inverses use zero_float
+from Rattle.krawczyk.specs.Newton use largest_from, size_from
+from Rattle.krawczyk.specs.NewtonPath use After, Along, Iterate, Moves, RoundAt, first
+from RattleFloats.Ieee use Float
+from std.List use List
+from std.Logic use Lift
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The function gives one value, one matrix and one system at each point. A closure with state can break this.
+abbrev pub GivesOne {ℓ} : (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) → Type ℓ
+GivesOne gives =
+    (y f f' : List Float) (j j' : List (List Float)) (now now' : ℕ) → gives y f j now → gives y f' j' now'
+    → (f ≡ f') × (j ≡ j') × (now ≡ now')
+
+-- The matrix has one inverse. `Invert` for 4 by 4 promises less than this.
+abbrev pub InvertsOne : (inverse : List (List Float) → Option (List (List Float)) → Type 0) → Type 0
+InvertsOne inverse = (j c c' : List (List Float)) → inverse j (some c) → inverse j (some c') → c ≡ c'
+
+same_iterate : (i e : Iterate) → i.y ≡ e.y → i.before ≡ e.before → i.system ≡ e.system → i.last ≡ e.last → i.last_f ≡ e.last_f → i ≡ e
+same_iterate i e a b c d g = λ t. record { y = a t; before = b t; system = c t; last = d t; last_f = g t }
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) (no_value : List Float → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) (both : Type 0) (halvings : ℕ) where
+  -- Two paths, one after the other
+  pub join : (a b : ℕ) (s i e : Iterate) → Along gives no_value inverse both halvings s a i
+      → Along gives no_value inverse both halvings i b e → Along gives no_value inverse both halvings s (b + a) e
+  join a zero s i e front back = subst (λ n. Along gives no_value inverse both halvings s n e) (none_more a)
+      (subst (Along gives no_value inverse both halvings s a) (sym back.lower) front)
+    where
+      none_more : (a : ℕ) → a ≡ 0 + a
+      none_more a = omega
+  join a (suc b) s i e front (from_, back, moves) = subst (λ n. Along gives no_value inverse both halvings s n e) (one_more a b)
+      (let one : Along gives no_value inverse both halvings s (suc (b + a)) e = (from_, join a b s i from_ front back, moves) in one)
+    where
+      one_more : (a b : ℕ) → suc (b + a) ≡ suc b + a
+      one_more a b = omega
+
+  -- `q` rounds
+  pub rounds : (r q : ℕ) (s : Iterate) → Along gives no_value inverse both halvings s r s
+      → Along gives no_value inverse both halvings s (q * r) s
+  rounds r zero s _ = subst (λ n. Along gives no_value inverse both halvings s n s) (no_round r)
+      (let none_ : Along gives no_value inverse both halvings s 0 s = record { lower = refl } in none_)
+    where
+      no_round : (r : ℕ) → 0 ≡ 0 * r
+      no_round r = omega
+  rounds r (suc q) s once = subst (λ n. Along gives no_value inverse both halvings s n s) (counts r q)
+      (join (q * r) r s s s (rounds r q s once) once)
+    where
+      counts : (r q : ℕ) → r + q * r ≡ suc q * r
+      counts r q = omega
+
+  -- What the loop knows after a step depends on the iterate and on the one before it alone.
+  pub same_state : GivesOne gives → InvertsOne inverse → (start : List Float) (m n : ℕ) (i e : Iterate)
+      → After gives no_value inverse both halvings start m i → After gives no_value inverse both halvings start n e
+      → i.y ≡ e.y → i.before ≡ e.before → (i.before ≡ none → ⊥) → i ≡ e
+  same_state one one_inverse start zero n i e path _ _ _ begun = absurd (begun (ap (λ s. s.before) path.lower))
+  same_state one one_inverse start (suc m) zero i e _ path _ same begun = absurd (begun (same ∙ ap (λ s. s.before) path.lower))
+  same_state one one_inverse start (suc m) (suc n) i e
+      (_, _, (y, now, _, _, (_, f, j, c, given_, inverted, _, size, residual, _, _), _, at, sys))
+      (_, _, (y', now', _, _, (_, f', j', c', given', inverted', _, size', residual', _, _), _, at', sys')) same_y same _ =
+      let same_point : y ≡ y' = some_inj.0 (sym at ∙ same ∙ at') in
+      let (same_f, same_j, same_now) = one y f f' j j' now now' given_
+            (subst (λ y. gives y f' j' now') (sym same_point) given') in
+      let same_c : c ≡ c' = one_inverse j c c' inverted (subst (λ j. inverse j (some c')) (sym same_j) inverted') in
+      same_iterate i e same_y same (sys ∙ ap some same_now ∙ sym sys')
+        (size ∙ ap₂ (λ f c. size_from f zero_float c) same_f same_c ∙ sym size')
+        (residual ∙ ap (largest_from zero_float) same_f ∙ sym residual')
+
+  -- The claim of `newton_back`: the iterate of the round is the one on which exactly 40 steps end, the same to the bit.
+  pub round_ends : GivesOne gives → InvertsOne inverse → (start y : List Float)
+      → RoundAt gives no_value inverse both halvings start y
+      → (i : Iterate) × After gives no_value inverse both halvings start 40 i × (y ≡ i.y)
+  round_ends one one_inverse start y (m, t, d, q, s, i, e, before, there, back, _, _, all, same_y, same, begun, is, _, _, _, _) =
+      let again : e ≡ s = same_state one one_inverse start (d + (t + m)) m e s
+            (join (t + m) d (first start) i e (join m t (first start) s i before there) back) before same_y same
+            (λ gone. begun (sym same ∙ gone)) in
+      let once : Along gives no_value inverse both halvings s (d + t) s =
+            subst (Along gives no_value inverse both halvings s (d + t)) again (join t d s i e there back) in
+      (i, subst (λ n. After gives no_value inverse both halvings start n i) (counts m t d q ∙ all)
+        (join (q * (d + t) + m) t (first start) s i (join m (q * (d + t)) (first start) s s before (rounds (d + t) q s once)) there), is)
+    where
+      counts : (m t d q : ℕ) → t + (q * (d + t) + m) ≡ q * (d + t) + (t + m)
+      counts m t d q = omega
