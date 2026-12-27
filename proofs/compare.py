@@ -4233,6 +4233,8 @@ def other_function(unit, ts, file, name):
                     continue
                 if before == P["."] and n[0] != "<" and (is_bool(ts, i - 1) or not can_be(full(of_self(unit, file, name, ts, i - 1)), owner)):
                     continue
+                if before == P["."] and n[0] != "<" and g and not can_be(full(of_entry(g, generic, ts, i - 1)), owner):
+                    continue
                 raise Differs(f"`{t[1]}` can be `{n}`, which has no copy with the same text")
 
 
@@ -4283,6 +4285,32 @@ def is_bool(ts, i):
     signs = [n for n in inner if ts[n] in {("p", c) for c in ("==", "!=", "<", "<=", ">", ">=", "&&", "||")}]
     between = all(n > j + 1 and n < i - 2 and (ts[n - 1][0] != "p" or ts[n - 1] in CLOSE.values()) for n in signs)  # `a & &&b` has none.
     return bool(signs) and between and not any(ts[n] in _NO_BOOL for n in inner)
+
+
+def of_entry(g, generic, ts, i):
+    """The name of the type `T` of `x` before `i` in `p.iter().m(|x| ..)`, where `p: &[T]` is a parameter, or `("", "")` where the text does not show it.
+
+    `x` is then a `&T` or a `&&T`. Each other place that can bind `x` or `p` gives `("", "")`."""
+    none, x = ("", ""), ts_at(ts, i - 1)
+    if not x or x[0] != "id" or ts_at(ts, i - 2) in (P["."], P["::"]) or {word("fn"), word("move"), word("matches")} & set(ts):
+        return none
+    spans = [(k, j) for k, j in binding_spans(ts)]
+    bars = {n for k, j in spans if ts[k] == BAR for n in (k, j)}
+    if any(t == BAR and n not in bars for n, t in enumerate(ts)):  # It can be the start of a closure that `binding_spans` does not know.
+        return none
+    of_x = [(k, j) for k, j in spans if x in ts[k:j]]
+    if len(of_x) != 1 or any(x == q for q, _ in g.params):
+        return none
+    k, j = of_x[0]
+    if ts[k : j + 1] != [BAR, x, BAR] or ts[k - 1] != P["("] or not j < i < end(ts, k - 1) or k < 8 or ts[k - 2][1] not in TAKES or not starts(ts, k - 7, ".iter()."):
+        return none
+    p = ts[k - 8]
+    own = [of for q, of in g.params if q == p]
+    if len(own) != 1 or ts_at(ts, k - 9) in (P["."], P["::"]) or any(p in ts[a:b] for a, b in spans):
+        return none
+    of = own[0]
+    fine = len(of) == 4 and of[:2] == toks("&[") and of[2][0] == "id" and of[2] not in generic
+    return of[2] if fine else none
 
 
 def of_self(unit, file, name, ts, i):
@@ -7504,6 +7532,7 @@ impl Held {
     pub fn whole(&self) -> bool { self.name < 4 }
 }
 pub fn sign(a: u64, b: u64) -> Option<u64> { (a != b).then(a) }
+pub fn some(v: &[Step], k: u64) -> bool { v.iter().any(|s| s.then(k) == Some(1)) }
 pub fn seat(a: u64) -> Option<u64> { if a > 5 { Some(a) } else { None } }
 pub fn put(a: u64) -> Option<Option<u64>> { seat(a).map(Some) }
 pub fn wrapped(a: Option<u64>) -> Option<Wrap> { a.map(Wrap) }
@@ -7589,6 +7618,8 @@ impl Held {
 #[total]
 pub fn sign(a: u64, b: u64) -> Option<u64> { (a != b).then(a) }
 #[total]
+pub fn some(v: &[Step], k: u64) -> bool { v.iter().any(|s| s.then(k) == Some(1)) }
+#[total]
 pub fn seat(a: u64) -> Option<u64> { if a > 5 { Some(a) } else { None } }
 #[total]
 pub fn put(a: u64) -> Option<Option<u64>> { seat(a).map(|x: u64| -> Option<u64> ensures { result ≡ Some x } { Some(x) }) }
@@ -7665,7 +7696,7 @@ impl<T: Drop, const N: usize> From<[Pair<T>; N]> for Wrap {
 """
 _LINE = "pub struct Mark { k: u64 } impl Mark { pub fn of(k: u64) -> u64 { k & 7 } pub fn off(k: u64) -> u64 { k & 8 } } pub fn cut(k: u64) -> u64 { k ^ 1 } pub fn flip(k: u64) -> u64 { k ^ 2 }"
 _OF_KNOWN = (
-    "<bool as Asks>::then", "Step::then", "Held::next", "Held::range", "Held::field", "Held::result", "Held::whole", "sign", "seat", "put", "wrapped",
+    "<bool as Asks>::then", "Step::then", "Held::next", "Held::range", "Held::field", "Held::result", "Held::whole", "sign", "some", "seat", "put", "wrapped",
     "single", "wave", "<Step as Grows<N>>::grown", "<Step as Grows<N>>::twice", "<Lent<'_> as Rows>::rows", "<Lent<'_> as Rows>::half",
     "<Wrap as From<[Pair<T>; N]>>::from", "low", "halved", "asks", "asked", "doubled", "rows", "table", "grown", "ended", "filled", "placed", "share", "filed", "renamed", "level", "scaled",
 )
@@ -7726,6 +7757,19 @@ KNOWN_WRONG = (
     (0, "*", "self.next(2).then(3)", "seat(2).then(3)", _CAN_BE),
     (0, "*", "pub fn next(&self,", "pub fn next(self,", _CAN_BE),  # A trait can have a `next` that Rust takes before this one.
     (0, "*", "-> Step { Step { by: self.name & k }", "-> &Step { Step { by: self.name & k }", _CAN_BE),
+    (0, "*", "fn some(v: &[Step]", "fn some(v: &[Span]", _CAN_BE),
+    (0, "*", "fn some(v: &[Step]", "fn some<Step>(v: &[Step]", "a type parameter has the name of an item"),
+    (0, "*", "fn some(v: &[Step]", "fn some(v: &[&Step]", _CAN_BE),
+    (0, "*", "fn some(v: &[Step]", "fn some(v: Vec<Step>", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k)", "v.iter().any(|s| s.by.then(k)", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k)", "v.iter().rev().any(|s| s.then(k)", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k)", "v.iter().any(|s| { let s = Span::once(k); s.then(k)", "Span::once"),
+    (0, "*", "{ v.iter().any(|s| s.then(k)", "{ let v = other(k); v.iter().any(|s| s.then(k)", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k)", "k.v.iter().any(|s| s.then(k)", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k) == Some(1))", "v.iter().any(|s| s.by > k) && s.then(k) == Some(1)", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k) == Some(1))", "v.iter().any(|s| k.iter().any(|s| s.then(k) == Some(1)))", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k) == Some(1))", "v.iter().any(|s| matches!(seat(k), Some(s) if s.then(k) == Some(1)))", _CAN_BE),
+    (0, "*", "v.iter().any(|s| s.then(k) == Some(1))", "v.iter().any(|s| match k { s => s.then(k) == Some(1) })", _CAN_BE),
     (60, "lib", "Copy + Drop {", "Copy + Drop + Drop {", "the heads are not the same"),
     (60, "lib", "Copy + Drop {", "Drop + Copy {", "the heads are not the same"),
     (60, "lib", "Copy + Drop {", "Copy + Send {", "the heads are not the same"),

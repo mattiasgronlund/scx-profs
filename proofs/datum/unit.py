@@ -26,7 +26,7 @@ UNIT = Unit(
         **{("rt_units", n): "units" for n in ("Length::from_mm", "Length::mm", "<Length as Mul<f64>>::mul", "Resolution::zone")},
         **{("rt_units", n): "tol" for n in ("Resolution::topology_zone", "SmallTopoType::is_small")},
         ("lib", "cramer"): "plane",
-        ("lib", "path_directions"): "datum",
+        **{("lib", n): "datum" for n in ("path_directions", "plane_along_path")},
     },
     imports={
         "units": {"Mul": "core::ops"},
@@ -101,12 +101,6 @@ UNIT = Unit(
     },
     left_out={
         "datum": ("<DatumError as fmt::Display>", "<DatumError as std::error::Error>"),
-    },
-    different={
-        ("lib", "plane_along_path"): ("datum", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
-    },
-    helpers={
-        ("lib", "const MINUS_ZERO"): "a name for `MaybeNan :: new ( - 0.0 )`: only a function of `different` uses it",
     },
     complete=("datum",),
     not_proved=(
