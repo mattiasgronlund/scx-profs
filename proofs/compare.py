@@ -48,7 +48,7 @@ Accepted differences, each one with the same bits as its result:
 The rules 22 to 75 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY`,
-    `f64::MAX` and `f64::MIN` can be in a constant.
+    `f64::MAX`, `f64::MIN` and `f64::MIN_POSITIVE` can be in a constant. Each one has one value of 64 bits.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
     is fixed. The constant `((1023 + n) as u64) << 52` of the type `u64` is the same integer.
 24. A constant `S::new(a, b)` is its values, where a unit compares `S` and `S::new`.
@@ -984,7 +984,7 @@ class GenericValue(Value):
         for n in PIS:  # rule 68
             if "core" not in found_in(self.unit, self.file) and self.take(f"core::f64::consts::{n}"):
                 return PIS[n]
-        for n in ("NEG_INFINITY", "MAX", "MIN"):  # rule 22
+        for n in ("NEG_INFINITY", "MAX", "MIN", "MIN_POSITIVE"):  # rule 22
             if self.take(f"f64::{n}"):
                 return ("f", LIMITS[n])
         found = power(self.ts, self.i) if (self.file, "pow2") in self.unit.fixed else None
@@ -4277,6 +4277,9 @@ def whole_generic(unit, file, used):
     only = tuple(f"{n}::" for f, n in only_there if f == file)
     head = inner_attributes(unit.text[file])
     helpers = {n for f, n in unit.helpers if f == file}
+    named = sorted(n for f, n in used if f == file and f"const {n}" in helpers)
+    if named:  # `gaps` says of each entry that no compared function names it.
+        raise Differs(f"a compared function names a constant of `helpers`: {', '.join(named)}")
     alone = []
     for x in items(unit.text[file], True, True):
         if any(f"{x.kind} {x.name}" == n or x.name.startswith(f"{re.sub('^(impl for|[a-z]+) ', '', n)}::") for n in helpers):
@@ -6531,6 +6534,7 @@ impl Flag {
     pub fn raise(&self) { self.set.store(true, Ordering::Relaxed); }
     pub fn raised(&self) -> bool { self.set.load(Ordering::Relaxed) }
 }
+pub fn least(x: f64) -> f64 { x + f64::MIN_POSITIVE }
 """
 NEXT_RATTLE = """
 use core::marker::Owns;
@@ -6546,13 +6550,15 @@ impl Flag {
     #[total]
     pub fn raised(&self) -> bool ensures* { specs.WasSetIf result self.now } { self.set.load(Ordering::Relaxed) }
 }
+const LEAST: Real = MaybeNan::new(f64::MIN_POSITIVE);
+#[total] pub fn least(x: Real) -> Real { x + LEAST }
 """
 NEXT = Unit(
     name="next",
     generic=True,
     rust={"next": "crates/scx-algo/src/next.rs"},
     rattle={"lib": "proofs/next/src/lib.rt"},
-    functions={("lib", n): "next" for n in ("Flag::raise", "Flag::raised")},
+    functions={("lib", n): "next" for n in ("Flag::raise", "Flag::raised", "least")},
     imports={"next": {"AtomicBool": "core::sync::atomic", "Ordering": "core::sync::atomic"}},
     fixed={},
     heads={"lib": "use core::marker::Owns; use core::sync::atomic::{AtomicBool, Ordering}; impl Flag {}"},
@@ -6562,10 +6568,14 @@ NEXT = Unit(
     text={"next": NEXT_RUST, "lib": NEXT_RATTLE},
 )
 NEXT_FINE = (
+    (22, "lib", ("MaybeNan::new(f64::MIN_POSITIVE)", "2.2250738585072014e-308")),
     (112, "lib", ("ensures* { specs.WasSet self.now }", "ensures { \u22a4 } ensures* { specs.WasSet self.now }")),
     (113, "lib", ("use core::marker::Owns;", "use core::marker::Owns; ")),
 )
 NEXT_WRONG = (
+    (22, "lib", "f64::MIN_POSITIVE", "f64::MIN", "the bodies"),
+    (22, "lib", "f64::MIN_POSITIVE", "f64::from_bits(1)", "the bodies"),
+    (22, "next", "x + f64::MIN_POSITIVE", "x + f64::EPSILON", "the bodies"),
     (58, "lib", "AtomicBool::new(false)", "AtomicBool::new(true)", "the text must be the one"),
     (58, "lib", "set: AtomicBool::new(false)", "set: AtomicBool::default()", "the text must be the one"),
     (58, "*", "use core::sync::atomic::{AtomicBool, Ordering};", "use core::sync::atomic::Ordering; use crate::flag::AtomicBool;", "which no unit has in `imports`"),
