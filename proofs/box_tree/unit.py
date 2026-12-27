@@ -64,6 +64,12 @@ UNIT = Unit(
     fixed={
         # `key as usize`.
         ("lib", "low_half"): "fn low_half(key: u128) -> usize { (key % (1 << 64)) as usize }",
+        # Two theorems, as calls: a new tree needs no condition on the caller.
+        ("lib", "overlapping_of_new"): "fn overlapping_of_new<B: Bounds>(boxes: &[B], q: &B, tol: Real)"
+        " -> Vec<usize> { BoxTree::new(boxes).overlapping(q, tol) }",
+        ("lib", "visit_of_new"): "fn visit_of_new<B: Bounds, T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop"
+        " + Unconditional>( boxes: &[B], q: &B, tol: Real, space: &mut Overlaps, visit: F, ) -> ControlFlow<T>"
+        " { BoxTree::new(boxes).visit(q, tol, space, visit) }",
         # `items.try_for_each(f)`: the contract in `core` does not say in which state `f` ends.
         ("lib", "try_for_each"): "fn try_for_each<I: Iterator + Drop, T: Drop, F: FnMut(I::Item) -> ControlFlow<T>"
         " + Unconditional>( mut items: I, f: &mut F, ) -> ControlFlow<T> { while let Some(item) = items.next()"
@@ -89,17 +95,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
-        "`BoxTree::groups`: the state before its first loop and the step of its last loop are open, so its promise is open",
-        "`BoxTree::new`: that it gives a tree (the goal `returns-clause-tree` is open, so the queries are proved only"
-        " for a tree that has the invariant)",
-        "`Build::subtree`, `Build::split`, `Build::union_in_order`: which box and which order they give (proved: they end,"
-        " do not panic, and keep the places of each old node)",
-        "`Build::zero_tie`, `widest`, `centre`, `Item::new`, `has_negative_zero`: which value they give",
+        "`widest`: which axis it gives, and `Item::new`: which centre",
     ),
-    left_out={
-        "box_tree": (
-            "fn BoxTree::groups",
-        )
-    },
     complete=("box_tree",),
 )

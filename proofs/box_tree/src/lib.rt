@@ -23,6 +23,9 @@ ghost {
 ghost {
     from Rattle.core.types use ops-flow-ControlFlow as ops_flow_ControlFlow
 };
+ghost {
+    from Rattle.box_tree.types use BoxTree as box_tree_BoxTree
+};
 
 type Real = MaybeNan<f64>;
 
@@ -204,7 +207,7 @@ const LEAF: usize = 4;
 /// The most axes a box may have (checked when a tree's build is compiled).
 const DIMS: usize = 3;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 struct Node<B> {
     /// The union of the items' boxes.
     bounds: B,
@@ -230,7 +233,7 @@ impl<B> Node<B> {
 }
 
 /// A static box tree over a slice of boxes. See the module documentation for the contract.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct BoxTree<B> {
     nodes: Vec<Node<B>>,
     /// The items by place: the placed items grouped by node, then the items with a NaN
@@ -372,7 +375,9 @@ fn has_nan<B: Bounds>(b: &B) -> bool
 
 /// Some bound of `b` is `-0.0`.
 #[total]
-fn has_negative_zero<B: Bounds>(b: &B) -> bool {
+fn has_negative_zero<B: Bounds>(b: &B) -> bool
+    ensures { result ≡ specs.has_minus_zero B-Bounds.low B-Bounds.high B-Bounds.axes b.now }
+{
     let negative_zero = |x: Real| x.to_bits() == (-0.0_f64).to_bits();
     B::axes()
         .iter()
@@ -402,7 +407,9 @@ fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -
 }
 
 #[total]
-fn centre<B: Bounds>(b: &B, axis: B::Axis) -> Real {
+fn centre<B: Bounds>(b: &B, axis: B::Axis) -> Real
+    ensures { result ≡ specs.middle B-Bounds.low B-Bounds.high b.now axis }
+{
     Real::new(0.5) * (b.lo(axis) + b.hi(axis))
 }
 
@@ -416,7 +423,9 @@ struct Item {
 
 impl Item {
     #[total]
-    fn new<B: Bounds>(index: usize, b: &B) -> Self {
+    fn new<B: Bounds>(index: usize, b: &B) -> Self
+        ensures index { result.index ≡ index }
+    {
         // Rust has here: const { assert!(B::AXES.len() <= DIMS) };
         let mut c = [0.0; DIMS];
         for (slot, &a) in c.iter_mut().zip(B::axes()) {
@@ -548,7 +557,13 @@ impl<B: Bounds> Build<'_, B> {
     /// holds with the other sign: the one case in which the union's bits depend on the order
     /// of the fold.
     #[total]
-    fn zero_tie(&self, start: usize, end: usize, u: &B) -> bool {
+    fn zero_tie(&self, start: usize, end: usize, u: &B) -> bool
+        ensures {
+            start ≤ end → end ≤ length self.now.items
+            → result ≡ specs.ties B-Bounds.low B-Bounds.high B-Bounds.axes u.now
+                (specs.boxes_at self.now.boxes.now (specs.between self.now.items start end))
+        }
+    {
         let differs = |x: Real, y: Real| x == 0.0 && y == 0.0 && x.to_bits() != y.to_bits();
         B::axes().iter().any(|&a| {
             (u.lo(a) == 0.0 || u.hi(a) == 0.0)
@@ -703,6 +718,7 @@ impl<B: Bounds> BoxTree<B> {
     #[must_use]
     pub fn new(boxes: &[B]) -> Self
         ensures tree { specs.IsTree B-Bounds.low B-Bounds.high boxes.now result }
+        ensures rest { specs.IsRest B-Bounds.low B-Bounds.high result }
         ensures unlinked { result.links ≡ None }
     {
         let mut items = Vec::with_capacity(boxes.len());
@@ -798,14 +814,14 @@ impl<B: Bounds> BoxTree<B> {
     #[total]
     #[must_use]
     pub fn refit(&mut self, item: usize, b: B) -> bool
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.old }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.old }
         ensures refused { result ≡ false → self.new ≡ self.old }
         ensures answer {
             (result ≡ true) ↔ (specs.Clean B-Bounds.low B-Bounds.high b × (item < length self.old.boxes))
         }
         ensures tree {
-            (items : List B) → specs.IsKept B-Bounds.low B-Bounds.high items self.old → result ≡ true
-            → specs.IsKept B-Bounds.low B-Bounds.high (specs.set items item b) self.new
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.old → result ≡ true
+            → specs.IsTree B-Bounds.low B-Bounds.high (specs.set items item b) self.new
         }
         ensures shape { specs.SameShape self.old.nodes self.new.nodes }
         ensures order { self.new.order ≡ self.old.order }
@@ -982,7 +998,7 @@ impl<B: Bounds> BoxTree<B> {
         mut keep: K,
         mut visit: V,
     ) -> ControlFlow<T>
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
         ensures {
             specs.VisitsPruned B-Bounds.low B-Bounds.high K-FnMut.post V-FnMut.post self.now keep visit state result
         }
@@ -1070,12 +1086,12 @@ impl<B: Bounds> BoxTree<B> {
     #[total]
     #[must_use]
     pub fn pairs(&self, other: &Self, tol: Real) -> Vec<(usize, usize)>
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
-        requires other { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items other.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
+        requires other { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items other.now }
         ensures {
             (ones others : List B)
-            → specs.IsKept B-Bounds.low B-Bounds.high ones self.now
-            → specs.IsKept B-Bounds.low B-Bounds.high others other.now
+            → specs.IsTree B-Bounds.low B-Bounds.high ones self.now
+            → specs.IsTree B-Bounds.low B-Bounds.high others other.now
             → specs.IsPairs (specs.Meets B-Bounds.apart ones others tol) result
         }
     {
@@ -1151,9 +1167,9 @@ impl<B: Bounds> BoxTree<B> {
     #[total]
     #[must_use]
     pub fn self_pairs(&self, tol: Real) -> Vec<(usize, usize)>
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
         ensures {
-            (items : List B) → specs.IsKept B-Bounds.low B-Bounds.high items self.now
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
             → specs.IsPairs (specs.MeetsAbove B-Bounds.apart items tol) result
         }
     {
@@ -1176,9 +1192,9 @@ impl<B: Bounds> BoxTree<B> {
         tol: Real,
         mut go_on: F,
     ) -> Result<Vec<(usize, usize)>, E>
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
         ensures found {
-            (items : List B) → specs.IsKept B-Bounds.low B-Bounds.high items self.now
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
             → (found : List (ℕ × ℕ)) → result ≡ Ok found
             → specs.IsPairs (specs.MeetsAbove B-Bounds.apart items tol) found
         }
@@ -1272,9 +1288,9 @@ impl<B: Bounds> BoxTree<B> {
     #[total]
     #[must_use]
     pub fn groups(&self, tol: Real) -> Vec<Vec<usize>>
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
         ensures {
-            (items : List B) → specs.IsKept B-Bounds.low B-Bounds.high items self.now
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
             → specs.IsGroups (length items) (specs.MeetsAbove B-Bounds.apart items tol) result
         }
     {
@@ -1385,7 +1401,7 @@ impl<B: Bounds> BoxTree<B> {
     /// node found not joined is not read again until two groups join.
     #[total]
     fn joined(&self, k: usize, g: &mut Groups) -> bool
-        requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
+        requires tree { (items : List B) × specs.IsTree B-Bounds.low B-Bounds.high items self.now }
         requires labels { (label : ℕ → ℕ) × specs.Labels g.old.parent label }
         requires flags { length g.old.one ≡ length self.now.nodes }
         ensures labels { (label : ℕ → ℕ) → specs.Labels g.old.parent label → specs.Labels g.new.parent label }
@@ -1489,4 +1505,30 @@ fn push_self_pair<B: Bounds, E: Drop, F: FnMut() -> Result<(), E> + Unconditiona
         out.push(pair);
     }
     Ok(())
+}
+
+/// Only a theorem, not in the Rust file: the query of a new tree gives the boxes that are not disjoint from `q`,
+/// for each list of boxes, and with no condition on the caller.
+fn overlapping_of_new<B: Bounds>(boxes: &[B], q: &B, tol: Real) -> Vec<usize>
+    ensures answers { specs.Answers B-Bounds.apart boxes.now q.now tol result }
+{
+    BoxTree::new(boxes).overlapping(q, tol)
+}
+
+/// Only a theorem, not in the Rust file: the visit of a new tree offers the boxes that are not disjoint from `q`
+/// in the order of the places of a tree over `boxes`, with no condition on the caller.
+fn visit_of_new<B: Bounds, T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop + Unconditional>(
+    boxes: &[B],
+    q: &B,
+    tol: Real,
+    space: &mut Overlaps,
+    visit: F,
+) -> ControlFlow<T>
+    ensures offers {
+        (tree : box_tree_BoxTree B) × specs.IsTree B-Bounds.low B-Bounds.high boxes.now tree
+        × (after : F) × F-Drop.dropped after
+        × specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart tree.order tree.boxes q.now tol) result after
+    }
+{
+    BoxTree::new(boxes).visit(q, tol, space, visit)
 }

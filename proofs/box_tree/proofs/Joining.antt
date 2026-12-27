@@ -1,133 +1,363 @@
--- The union-find.
+-- A subtree is finished when its two halves are: which facts the halves give to the whole.
 from RattleGenerated.Prelude use ThisTarget
 mod Joining {𝓁} ⦃this_target : ThisTarget⦄ where
-use Rattle.box_tree.crate.needs {𝓁} as needs
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.box_tree.crate.proofs.Forests use merge_labels, merge_roots, merge_same, some_root, split_labels, split_roots
-from Rattle.box_tree.specs.Unions use Labels, merged, roots
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
-from Rattle.core.specs.Sequences.Slice use HasAt
-from native.List use length, length-set, set
-from RattleGenerated.Prelude use List, max, min
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Leasts use least_both, least_moved
+from Rattle.box_tree.crate.proofs.Nodes use Made, sub_kept, sub_range
+from Rattle.box_tree.crate.proofs.Ranges use
+    all_moved, distinct_back, distinct_front, in_back, in_front, inside_between, joined_between, kept_between, numbers_between, same_between
+from Rattle.box_tree.crate.proofs.Distincts use still_distinct
+from Rattle.box_tree.specs.Building use
+    Chosen, CleanAt, Distinct, GivesLeast, HalvesItems, IsFinished, IsLeast, IsReady, IsSplit, SameOutside, Sub, fork, leaf, numbers
+from Rattle.box_tree.specs.Order use Joins
+from Rattle.box_tree.types use Build, Item, Node
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_other, at_set_same
+from Rattle.core.specs.Sequences.Slice use GetsOr, HasAt, LendsAt, between
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, length, length-append, length-set, set
+from std.List use List, Permᴰ, [], append-nil, map, map-append, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use std.List.Permᴰ as Permᴰ
 
-pub impl-Groups-root-loop-self-init : needs.impl-Groups-root-loop-self-init-goal
-impl-Groups-root-loop-self-init known = (λ label is. (is, refl), refl, refl, (λ near. near))
+abbrev pub made_node : {B : Type 0} → B → (s e left : ℕ) → Node B
+made_node u s e left = record { bounds = u; start = s; end = e; left = left }
 
--- The write of `root`: the parent of the parent takes the place of the parent.
-mod _ (known : needs.impl-Groups-root-at-loop-self-preserved) where
-  abbrev here : List ℕ
-  here = known.loop-self.self-parent
+-- One element of `before` got a new value.
+pub record Changed {A : Type 0} (before after : List A) (k : ℕ) (old new : A) : Type 0 where
+  pub was : HasAt before k old
+  pub now : HasAt after k new
+  pub others : (j : ℕ) → j ≢ k → get_elem? after j ≡ get_elem? before j
+  pub size : length after ≡ length before
 
-  abbrev above : ℕ
-  above = known.in-Some.field-0.now
+pub changed : {A : Type 0} (before after : List A) (lent : MutValue (List A)) (k : ℕ) (result : Option (MutValue A)) (it : MutValue A)
+    → lent.old ≡ before → lent.new ≡ after
+    → GetsOr (k < length lent.old) (LendsAt lent k) (lent.new ≡ lent.old) result → result ≡ some it
+    → Changed before after k it.old it.new
+changed before after lent k none it _ _ _ is = absurd (grind only is)
+changed before after lent k (some other) it first last (_, lends) is =
+    let same : other ≡ it = grind only is in
+    let (at, set_is) = subst (LendsAt lent k) same lends in
+    let was : HasAt before k it.old = subst (λ l. HasAt l k it.old) first at in
+    let sets : after ≡ set before k it.new = sym last ∙ set_is ∙ ap (λ l. set l k it.new) first in
+    record {
+      was = was;
+      now = ap (λ l. get_elem? l k) sets ∙ at_set_same before k it.new (at_bound before k was);
+      others = λ j differs. ap (λ l. get_elem? l j) sets ∙ at_set_other before k j it.new differs;
+      size = ap length sets ∙ length-set before k it.new;
+    }
 
-  at_here : HasAt here known.loop-self.x above
-  at_here = grind
+pub there : {A : Type 0} (before : List A) (lent : MutValue (List A)) (k : ℕ) {x : A} {result : Option (MutValue A)} → HasAt before k x → lent.old ≡ before
+    → GetsOr (k < length lent.old) (LendsAt lent k) (lent.new ≡ lent.old) result → result ≢ none
+there before lent k at first gets nothing =
+    (subst (GetsOr (k < length lent.old) (LendsAt lent k) (lent.new ≡ lent.old)) nothing gets).0
+      (subst (λ l. k < length l) (sym first) (at_bound before k at))
 
-  low_enough : above ≤ known.loop-self.x
-  low_enough =
-      let (label, is) = known.requires.labels in
-      (known.loop-self.invariant.0 label is).0.down _ _ at_here
+one_node : {B : Type 0} (nodes : List (Node B)) (k : ℕ) (x : Node B) (s e left : ℕ)
+    → HasAt nodes k x → x.start ≡ s → x.end ≡ e → x.left ≡ left → HasAt nodes k (made_node x.bounds s e left)
+one_node nodes k x s e left at starts ends lefts = grind only (at, starts, ends, lefts)
 
-  next : HasAt here above known.unwrap_or-gp.result
-  next =
-      let inside : above < length here = omega only (at_bound here _ at_here, low_enough) in
-      let (gp, at) = has_some here above inside in
-      let same : known.unwrap_or-gp.result ≡ gp = grind in
-      subst (HasAt here above) (sym same) at
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  -- The two empty children stand behind the old nodes, and the items are split.
+  pub record Linked (old now : Build B) (k : ℕ) (n : Node B) (m : ℕ) (list : List ℕ) : Type 0 where
+    pub split : IsSplit low high old now n.start m n.end list
+    pub same_boxes : now.boxes ≡ old.boxes
+    pub in_old : k < length old.nodes
+    pub size : length now.nodes ≡ length old.nodes + 2
+    pub here : (x : B) × HasAt now.nodes k (made_node x n.start n.end (length old.nodes))
+    pub first : (x : B) × HasAt now.nodes (length old.nodes) (made_node x n.start m 0)
+    pub second : (x : B) × HasAt now.nodes (length old.nodes + 1) (made_node x m n.end 0)
+    pub others : (j : ℕ) → j < length old.nodes → j ≢ k → get_elem? now.nodes j ≡ get_elem? old.nodes j
 
-  written : known.borrow-deref_mut.new ≡ set here known.loop-self.x known.unwrap_or-gp.result
-  written = grind
+  -- All but the box of the node `k` is as it is at the end. `child` is its `left`.
+  pub record Ended (old : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (now : Build B) (child : ℕ) (u : B) : Type 0 where
+    pub same_boxes : now.boxes ≡ old.boxes
+    pub in_old : k < length old.nodes
+    pub here : (x : B) × HasAt now.nodes k (made_node x n.start n.end child)
+    pub sub : (nodes : List (Node B)) → HasAt nodes k (made_node u n.start n.end child)
+        → ((j : ℕ) → j ≢ k → get_elem? nodes j ≡ get_elem? now.nodes j)
+        → Sub low high nodes old.boxes.now now.order k (length old.nodes) (length now.nodes) n.start n.end u
+    pub others : (j : ℕ) → j < length old.nodes → j ≢ k → get_elem? now.nodes j ≡ get_elem? old.nodes j
+    pub item_count : length now.items ≡ length old.items
+    pub order_count : length now.order ≡ length old.order
+    pub items_outside : SameOutside n.start n.end old.items now.items
+    pub items_inside : Permᴰ (numbers (between old.items n.start n.end)) (numbers (between now.items n.start n.end))
+    pub order_before : (p : ℕ) → p < n.start → get_elem? now.order p ≡ get_elem? old.order p
+    pub order_leaf : n.end - n.start ≤ 4 → now.order ≡ old.order
+    pub moves : Permᴰ list (between now.order n.start n.end)
 
-pub impl-Groups-root-loop-self-preserved : needs.impl-Groups-root-loop-self-preserved-goal
-impl-Groups-root-loop-self-preserved known =
-    let ps = here known in
-    let (keeps, count, size, near) = known.loop-self.invariant in
-    let (one, is_one) = known.requires.labels in
-    let apart = known.if-p-x.is in
-    let made = written known in
-    ( (λ label is.
-        let (now_is, same) = keeps label is in
-        ( subst (λ new. Labels new label) (sym made) (split_labels ps label _ _ _ now_is (at_here known) apart (next known))
-        , now_is.along _ _ (at_here known) ∙ same ))
-    , ap (roots 0) made ∙ split_roots ps one _ _ _ (keeps one is_one).0 (at_here known) apart (next known) ∙ count
-    , ap (λ l. length l) made ∙ length-set ps _ _ ∙ size
-    , λ inside. omega only (near inside, low_enough known) )
+  pub finish : (old now new : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (child : ℕ) (u : B) (was last : Node B)
+      → Ended old k n list now child u → Changed now.nodes new.nodes k was last
+      → last ≡ record { bounds = u; start = was.start; end = was.end; left = was.left }
+      → new.boxes ≡ now.boxes → new.items ≡ now.items → new.order ≡ now.order
+      → IsFinished low high old new k n.start n.end list u
+  finish old now new k n list child u was last ended nodes is boxes items order =
+      let (x, at) = ended.here in
+      let was_is : was ≡ made_node x n.start n.end child = grind only (nodes.was, at) in
+      let last_is : last ≡ made_node u n.start n.end child = is ∙ ap (λ w. record { bounds = u; start = w.start; end = w.end; left = w.left }) was_is in
+      record {
+        same_boxes = boxes ∙ ended.same_boxes;
+        sub = subst (λ o. Sub low high new.nodes old.boxes.now o k (length old.nodes) (length new.nodes) n.start n.end u) (sym order)
+          (subst (λ c. Sub low high new.nodes old.boxes.now now.order k (length old.nodes) c n.start n.end u) (sym nodes.size)
+            (ended.sub new.nodes (nodes.now ∙ ap some last_is) nodes.others));
+        others = λ j less differs. nodes.others j differs ∙ ended.others j less differs;
+        item_count = ap length items ∙ ended.item_count;
+        order_count = ap length order ∙ ended.order_count;
+        items_outside = subst (SameOutside n.start n.end old.items) (sym items) ended.items_outside;
+        items_inside = subst (λ it. Permᴰ (numbers (between old.items n.start n.end)) (numbers (between it n.start n.end))) (sym items) ended.items_inside;
+        order_before = λ p before. ap (λ o. get_elem? o p) order ∙ ended.order_before p before;
+        order_leaf = λ few. order ∙ ended.order_leaf few;
+        moves = subst (λ o. Permᴰ list (between o n.start n.end)) (sym order) ended.moves;
+      }
 
--- The two roots, and what the write does.
-mod _ (known : needs.impl-Groups-join-at-returns-clause-labels) where
-  abbrev old_parents : List ℕ
-  old_parents = known.args.self.old.parent
+  pub leaf_ended : (old now : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (u : B)
+      → IsReady low high old k n list → n.end - n.start ≤ 4 → now ≡ old
+      → IsLeast low high old.boxes.now (between old.order n.start n.end) u
+      → Ended old k n list now 0 u
+  leaf_ended old now k n list u ready few same least = subst (λ now. Ended old k n list now 0 u) (sym same) (record {
+    same_boxes = refl;
+    in_old = at_bound old.nodes k ready.at;
+    here = (n.bounds, one_node old.nodes k n n.start n.end 0 ready.at refl refl ready.no_child);
+    sub = λ nodes at others. subst (λ c. Sub low high nodes old.boxes.now old.order k (length old.nodes) c n.start n.end u) refl
+      (leaf k (length old.nodes) n.start n.end u at ready.some_place (omega only few) least);
+    others = λ _ _ _. refl;
+    item_count = refl;
+    order_count = refl;
+    items_outside = λ _ _. refl;
+    items_inside = Permᴰ.refl _;
+    order_before = λ _ _. refl;
+    order_leaf = λ _. refl;
+    moves = subst (Permᴰ list) (ready.chosen.0 few) (Permᴰ.refl list);
+  })
 
-  abbrev found : List ℕ
-  found = known.borrow-root-2.new.parent
+  sub_least : {nodes : List (Node B)} {boxes : List B} {order : List ℕ} {k first last s e : ℕ} {u : B}
+      → Sub low high nodes boxes order k first last s e u → IsLeast low high boxes (between order s e) u
+  sub_least (leaf _ _ _ _ _ _ _ _ least) = least
+  sub_least (fork _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ least) = least
 
-  first_root : HasAt found known.root.result known.root.result
-  first_root =
-      let (label, is) = known.requires.labels in
-      let (is_one, same) = known.root.ensures.labels label is in
-      let (is_two, _) = known.root-2.ensures.labels label is_one in
-      let at = known.root.ensures.is_root known.requires.first in
-      let near = at_bound known.borrow-root.new.parent _ at in
-      let (p, at_two) = has_some found known.root.result (omega only (near, known.root-2.ensures.same_length)) in
-      let along = is_two.along _ _ at_two in
-      let label_p : label p ≡ known.root.result = along ∙ is_one.root _ at in
-      let low = is_two.down _ _ at_two in
-      let below = is_two.small p in
-      subst (HasAt found known.root.result) (omega only (label_p, low, below)) at_two
+  -- `Ended` does not read `negative_zero` or `keys`.
+  other_keys : (old : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (now other : Build B) (child : ℕ) (u : B) → Ended old k n list now child u
+      → Ended old k n list (record {
+          boxes = now.boxes; negative_zero = other.negative_zero; items = now.items; order = now.order; nodes = now.nodes; keys = other.keys; }) child u
+  other_keys old k n list now other child u ended = record {
+    same_boxes = ended.same_boxes; in_old = ended.in_old; here = ended.here; sub = ended.sub; others = ended.others;
+    item_count = ended.item_count; order_count = ended.order_count; items_outside = ended.items_outside; items_inside = ended.items_inside;
+    order_before = ended.order_before; order_leaf = ended.order_leaf; moves = ended.moves;
+  }
 
-  second_root : HasAt found known.root-2.result known.root-2.result
-  second_root = known.root-2.ensures.is_root (omega only (known.requires.second, known.root.ensures.same_length))
+  pub ended_same : (old : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (now other : Build B) (child : ℕ) (u : B) → Ended old k n list now child u
+      → other.nodes ≡ now.nodes → other.boxes ≡ now.boxes → other.items ≡ now.items → other.order ≡ now.order
+      → Ended old k n list other child u
+  ended_same old k n list now other child u ended nodes boxes items order =
+      subst (λ (it : Build B). Ended old k n list it child u)
+        (λ i. record {
+          boxes = sym boxes i; negative_zero = other.negative_zero; items = sym items i; order = sym order i; nodes = sym nodes i; keys = other.keys; })
+        (other_keys old k n list now other child u ended)
 
-  abbrev Writes : Type 0
-  Writes =
-      ((known.root.result ≡ known.root-2.result) × (known.args.self.new.parent ≡ found)
-        × (known.args.self.new.joins ≡ known.borrow-root-2.new.joins))
-      ⊎ ((known.root.result ≢ known.root-2.result)
-        × (known.args.self.new.parent ≡ set found (max known.root.result known.root-2.result) (min known.root.result known.root-2.result))
-        × (known.args.self.new.joins ≡ known.borrow-root-2.new.joins + 1))
+  mod _ (old : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (ready : IsReady low high old k n list) (many : 4 < n.end - n.start)
+      (m : ℕ) (now : Build B) (linked : Linked old now k n m list) where
+    clean_both : (p i : ℕ) → HasAt (linked.split.one ++ linked.split.two) p i → CleanAt low high old.boxes.now i
+    clean_both = all_moved linked.split.moves ready.clean
 
-  writes : Writes
-  writes =
-      let near = at_bound found _ first_root in
-      let near_too = at_bound found _ second_root in
-      let inside : max known.root.result known.root-2.result < length found = grind only (near, near_too) in
-      elim known.after-if-ri-rj.branch [
-        | inl way ↦ inr (way.if-ri-rj.is, grind, grind)
-        | inr way ↦ elim way.not-then-ri-rj.branch [
-            | inl same ↦ inl (same.if-ri-rj.is, grind, grind)
-            | inr missed ↦ absurd (grind)
-          ]
-      ]
+    pub low_ready : IsReady low high now (length old.nodes) (made_node linked.first.0 n.start m 0) linked.split.one
+    low_ready = record {
+      at = linked.first.1;
+      no_child = refl;
+      some_place = omega only (many, linked.split.middle);
+      fits = omega only (many, linked.split.middle, ready.fits, linked.split.item_count);
+      as_many = linked.split.order_count ∙ ready.as_many ∙ sym linked.split.item_count;
+      chosen = linked.split.chosen_one;
+      once = distinct_front linked.split.one linked.split.two (still_distinct linked.split.moves ready.once);
+      clean = λ p i at. subst (λ b. CleanAt low high b.now i) (sym linked.same_boxes)
+        (clean_both p i (in_front linked.split.one linked.split.two p at));
+    }
 
-pub impl-Groups-join-returns-clause-labels : needs.impl-Groups-join-returns-clause-labels-goal
-impl-Groups-join-returns-clause-labels known = λ label is.
-    let (is_one, first) = known.root.ensures.labels label is in
-    let (is_two, second) = known.root-2.ensures.labels label is_one in
-    let made : Labels known.args.self.new.parent (merged label known.root.result known.root-2.result) =
-      elim (writes known) [
-        | inl (same, parents, _) ↦
-            subst (λ ps. Labels ps (merged label known.root.result known.root-2.result)) (sym parents) (merge_same (found known) label _ _ is_two same)
-        | inr (other, parents, _) ↦
-            subst (λ ps. Labels ps (merged label known.root.result known.root-2.result)) (sym parents)
-              (merge_labels (found known) label _ _ is_two (first_root known) (second_root known) other)
-      ] in
-    subst (λ r. Labels known.args.self.new.parent (merged label r (label known.args.j))) first
-      (subst (λ s. Labels known.args.self.new.parent (merged label known.root.result s)) second made)
+    mod _ (next : Build B) (u : B) (first : IsFinished low high now next (length old.nodes) n.start m linked.split.one u) where
+      pub high_ready : IsReady low high next (length old.nodes + 1) (made_node linked.second.0 m n.end 0) linked.split.two
+      high_ready = record {
+        at = first.others (length old.nodes + 1) (omega only linked.size) (λ is. omega only is) ∙ linked.second.1;
+        no_child = refl;
+        some_place = omega only (many, linked.split.middle);
+        fits = omega only (ready.fits, linked.split.item_count, first.item_count);
+        as_many = first.order_count ∙ linked.split.order_count ∙ ready.as_many ∙ sym linked.split.item_count ∙ sym first.item_count;
+        chosen = ( (λ few. linked.split.chosen_two.0 few ∙ ap (λ o. between o m n.end) (sym (first.order_leaf (omega only (few, many, linked.split.middle)))))
+          , (λ more. linked.split.chosen_two.1 more ∙ ap numbers (sym (kept_between now.items next.items m n.end n.start m first.items_outside (inr omega)))) );
+        once = distinct_back linked.split.one linked.split.two (still_distinct linked.split.moves ready.once);
+        clean = λ p i at. subst (λ b. CleanAt low high b.now i) (sym (first.same_boxes ∙ linked.same_boxes))
+          (clean_both (length linked.split.one + p) i (in_back linked.split.one linked.split.two p at));
+      }
 
-pub impl-Groups-join-returns-clause-few : needs.impl-Groups-join-returns-clause-few-goal
-impl-Groups-join-returns-clause-few known =
-    let (label, is) = known.requires.labels in
-    let (is_one, _) = known.root.ensures.labels label is in
-    let (is_two, _) = known.root-2.ensures.labels label is_one in
-    let before : known.borrow-root-2.new.joins + roots 0 (found known) ≤ length (found known) =
-      omega only (known.requires.few, known.root.ensures.same_joins, known.root-2.ensures.same_joins, known.root.ensures.same_roots,
-        known.root-2.ensures.same_roots, known.root.ensures.same_length, known.root-2.ensures.same_length) in
-    elim (writes known) [
-      | inl (_, parents, joins) ↦ omega only (before, ap (roots 0) parents, ap (λ l. length l) parents, joins)
-      | inr (other, parents, joins) ↦
-          omega only (before, ap (roots 0) parents, ap (λ l. length l) parents, joins, length-set (found known) _ _,
-            merge_roots (found known) label _ _ is_two (first_root known) (second_root known) other)
-    ]
+      mod _ (last : Build B) (v : B) (second : IsFinished low high next last (length old.nodes + 1) m n.end linked.split.two v) where
+        let_sides : (n.start ≤ m) × (m ≤ n.end)
+        let_sides = (omega only (many, linked.split.middle), omega only (many, linked.split.middle))
+
+        low_order : between last.order n.start m ≡ between next.order n.start m
+        low_order = same_between last.order next.order n.start m (λ p _ to. second.order_before p to)
+
+        placed_order : between last.order n.start n.end ≡ between last.order n.start m ++ between last.order m n.end
+        placed_order = joined_between last.order n.start m n.end let_sides.0 let_sides.1
+          (omega only (second.order_count, first.order_count, linked.split.order_count, ready.as_many, ready.fits))
+
+        pub placed_moves : Permᴰ list (between last.order n.start n.end)
+        placed_moves = Permᴰ.trans linked.split.moves (subst (Permᴰ _) (sym placed_order)
+          (Permᴰ.trans (Permᴰ.append_right linked.split.two (subst (Permᴰ _) (sym low_order) first.moves))
+            (Permᴰ.append_left (between last.order n.start m) second.moves)))
+
+        cut : (items : List Item) → length items ≡ length old.items
+            → numbers (between items n.start n.end) ≡ numbers (between items n.start m) ++ numbers (between items m n.end)
+        cut items same = ap numbers (joined_between items n.start m n.end let_sides.0 let_sides.1 (omega only (same, ready.fits)))
+          ∙ map-append (λ t. t.index) (between items n.start m) (between items m n.end)
+
+        next_count : length next.items ≡ length old.items
+        next_count = first.item_count ∙ linked.split.item_count
+
+        pub items_moved : Permᴰ (numbers (between old.items n.start n.end)) (numbers (between last.items n.start n.end))
+        items_moved = Permᴰ.trans linked.split.items_inside (Permᴰ.trans
+          (subst (Permᴰ _) (sym (cut next.items next_count)) (subst (λ it. Permᴰ it (numbers (between next.items n.start m) ++ numbers (between next.items m n.end))) (sym (cut now.items linked.split.item_count))
+            (subst (λ it. Permᴰ (numbers (between now.items n.start m) ++ numbers (between now.items m n.end)) (numbers (between next.items n.start m) ++ numbers it))
+              (sym (kept_between now.items next.items m n.end n.start m first.items_outside (inr omega)))
+              (Permᴰ.append_right (numbers (between now.items m n.end)) first.items_inside))))
+          (subst (Permᴰ _) (sym (cut last.items (second.item_count ∙ next_count))) (subst (λ it. Permᴰ it (numbers (between last.items n.start m) ++ numbers (between last.items m n.end))) (sym (cut next.items next_count))
+            (subst (λ it. Permᴰ (numbers (between next.items n.start m) ++ numbers (between next.items m n.end)) (numbers it ++ numbers (between last.items m n.end)))
+              (sym (kept_between next.items last.items n.start m m n.end second.items_outside (inl omega)))
+              (Permᴰ.append_left (numbers (between next.items n.start m)) second.items_inside)))))
+
+        two_least : IsLeast low high old.boxes.now (between last.order m n.end) v
+        two_least = subst (λ b. IsLeast low high b.now (between last.order m n.end) v) (first.same_boxes ∙ linked.same_boxes) (sub_least second.sub)
+
+        one_least : IsLeast low high old.boxes.now (between last.order n.start m) u
+        one_least = subst (λ it. IsLeast low high old.boxes.now it u) (sym low_order)
+          (subst (λ b. IsLeast low high b.now (between next.order n.start m) u) linked.same_boxes (sub_least first.sub))
+
+        pub joined_least : (joined : B → B → B) → Joins low high joined
+            → IsLeast low high old.boxes.now (between last.order n.start n.end) (joined u v)
+        joined_least joined joins = subst (λ it. IsLeast low high old.boxes.now it (joined u v)) (sym placed_order)
+          (least_both low high joined joins old.boxes.now _ _ u v one_least two_least)
+
+        chosen_items : Permᴰ list (numbers (between last.items n.start n.end))
+        chosen_items = subst (λ it. Permᴰ it _) (sym (ready.chosen.1 many)) items_moved
+
+        pub ordered_least : (result : Option B) → GivesLeast low high last n.start n.end result
+            → (w : B) × (result ≡ some w) × IsLeast low high old.boxes.now (between last.order n.start n.end) w
+        ordered_least result gives =
+            let boxes = second.same_boxes ∙ first.same_boxes ∙ linked.same_boxes in
+            let (w, is, least) = gives ready.some_place (omega only (second.item_count, next_count, ready.fits))
+              (λ p i at. subst (λ b. CleanAt low high b.now i) (sym boxes) (all_moved chosen_items ready.clean p i at)) in
+            (w, is, least_moved low high old.boxes.now _ _ w (Permᴰ.trans (Permᴰ.symm chosen_items) placed_moves)
+              (subst (λ b. IsLeast low high b.now _ w) boxes least))
+
+        pub fork_ended : (w : B) → IsLeast low high old.boxes.now (between last.order n.start n.end) w
+            → Ended old k n list last (length old.nodes) w
+        fork_ended w least =
+            let size = linked.size in
+            let k_in = linked.in_old in
+            let one_range : length now.nodes ≤ length next.nodes = (sub_range first.sub).0 in
+            let two_range : length next.nodes ≤ length last.nodes = (sub_range second.sub).0 in
+            record {
+              same_boxes = second.same_boxes ∙ first.same_boxes ∙ linked.same_boxes;
+              in_old = k_in;
+              here = (linked.here.0, second.others k (omega only (k_in, size, one_range)) (λ is. omega only (is, k_in))
+                ∙ first.others k (omega only (k_in, size)) (λ is. omega only (is, k_in)) ∙ linked.here.1);
+              sub = λ nodes at others.
+                fork k (length old.nodes) (length next.nodes) (length last.nodes) n.start m n.end u v w at k_in many linked.split.middle
+                  (sub_kept
+                    (subst (λ b. Sub low high next.nodes b.now next.order (length old.nodes) (length old.nodes + 2) (length next.nodes) n.start m u) linked.same_boxes
+                      (subst (λ c. Sub low high next.nodes now.boxes.now next.order (length old.nodes) c (length next.nodes) n.start m u) size first.sub))
+                    (λ j made. let (from, to, beside) = low_made j (length next.nodes) (omega only (size, one_range)) made in
+                      others j (λ is. omega only (is, from, k_in)) ∙ second.others j to beside)
+                    low_order
+                    (λ a b _ to. same_between last.order next.order a b (λ p _ under. second.order_before p (omega only (under, to)))))
+                  (sub_kept
+                    (subst (λ b. Sub low high last.nodes b.now last.order (length old.nodes + 1) (length next.nodes) (length last.nodes) m n.end v) (first.same_boxes ∙ linked.same_boxes) second.sub)
+                    (λ j made. others j (λ is. high_made j (length next.nodes) (length last.nodes) (omega only (size, one_range)) made (omega only (is, k_in))))
+                    refl (λ _ _ _ _. refl))
+                  least;
+              others = λ j less differs. second.others j (omega only (less, size, one_range)) (λ is. omega only (is, less))
+                ∙ first.others j (omega only (less, size)) (λ is. omega only (is, less)) ∙ linked.others j less differs;
+              item_count = second.item_count ∙ next_count;
+              order_count = second.order_count ∙ first.order_count ∙ linked.split.order_count;
+              items_outside = λ p out.
+                second.items_outside p (elim out [ inl under ↦ inl (omega only (under, let_sides.0)) | inr over ↦ inr over ])
+                ∙ first.items_outside p (elim out [ inl under ↦ inl under | inr over ↦ inr (omega only (over, let_sides.1)) ])
+                ∙ linked.split.items_outside p out;
+              items_inside = items_moved;
+              order_before = λ p before. second.order_before p (omega only (before, let_sides.0)) ∙ first.order_before p before
+                ∙ linked.split.order_before p before;
+              order_leaf = λ few. absurd (omega only (few, many));
+              moves = placed_moves;
+            }
+          where
+            low_made : (j to : ℕ) → length old.nodes + 2 ≤ to → Made (length old.nodes) (length old.nodes + 2) to j
+                → (length old.nodes ≤ j) × (j < to) × (j ≢ length old.nodes + 1)
+            low_made j to size (inl is) = (omega only is, omega only (is, size), λ same. omega only (is, same))
+            low_made j to size (inr (from, under)) = (omega only from, under, λ same. omega only (from, same))
+
+            high_made : (j from to : ℕ) → length old.nodes + 2 ≤ from → Made (length old.nodes + 1) from to j → j < length old.nodes → ⊥
+            high_made j from to size (inl is) less = omega only (is, less)
+            high_made j from to size (inr (over, _)) less = omega only (over, less, size)
+
+-- The two nodes that the loop adds.
+new_two : {B : Type 0} (base added : List (Node B)) (s m e : ℕ) → map {B = ℕ × ℕ} (λ n. (n.start, n.end)) added ≡ (s, m) ∷ (m, e) ∷ []
+    → ((p : ℕ) (n : Node B) → HasAt added p n → n.left ≡ 0)
+    → ((x : B) × HasAt (base ++ added) (length base) (made_node x s m 0))
+      × ((x : B) × HasAt (base ++ added) (length base + 1) (made_node x m e 0)) × (length added ≡ 2)
+new_two base [] s m e is _ = absurd (grind only is)
+new_two base (_ ∷ []) s m e is _ = absurd (grind only is)
+new_two base (_ ∷ _ ∷ _ ∷ _) s m e is _ = absurd (grind only is)
+new_two base (a ∷ b ∷ []) s m e is no_left =
+    let added = a ∷ b ∷ [] in
+    ( (a.bounds, one_node (base ++ added) (length base) a s m 0
+        (ap (get_elem? (base ++ added)) {x = length base} {y = length base + 0} omega ∙ in_back base added 0 refl) (grind only is) (grind only is) (no_left 0 a refl))
+    , (b.bounds, one_node (base ++ added) (length base + 1) b m e 0 (in_back base added 1 refl) (grind only is) (grind only is) (no_left 1 b refl))
+    , refl )
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  pub linked_up : (old split now : Build B) (k : ℕ) (n : Node B) (list : List ℕ) (result : Option (ℕ × ℕ)) (m axis left : ℕ)
+      (loop added : List (Node B)) (rest all done : List (ℕ × ℕ)) (was last : Node B)
+      → IsReady low high old k n list → 4 < n.end - n.start
+      → HalvesItems low high old split n.start n.end result → result ≡ some (m, axis)
+      → split.nodes ≡ old.nodes → split.boxes ≡ old.boxes → left ≡ length split.nodes
+      → all ≡ (n.start, m) ∷ (m, n.end) ∷ [] → rest ≡ [] → all ≡ done ++ rest → loop ≡ split.nodes ++ added
+      → map {B = ℕ × ℕ} (λ n. (n.start, n.end)) added ≡ done
+      → ((p : ℕ) (n : Node B) → HasAt added p n → n.left ≡ 0)
+      → Changed loop now.nodes k was last → last ≡ record { bounds = was.bounds; start = was.start; end = was.end; left = left }
+      → now.items ≡ split.items → now.order ≡ split.order → now.boxes ≡ split.boxes
+      → Linked low high old now k n m list
+  linked_up old split now k n list result m axis left loop added rest all done was last ready many halves is nodes boxes lefts two ended parts loops ranges no_left change last_is items order kept =
+      let in_old = at_bound old.nodes k ready.at in
+      let listed = ready.chosen.1 many in
+      let (mid, axis', some_is, halved) = halves many ready.fits ready.as_many (subst Distinct listed ready.once) in
+      let same_mid : mid ≡ m = grind only (some_is, is) in
+      let halved' = subst (λ m. IsSplit low high old split n.start m n.end (numbers (between old.items n.start n.end))) same_mid halved in
+      let base = old.nodes in
+      let loop_is : loop ≡ base ++ added = loops ∙ ap (λ b. b ++ added) nodes in
+      let left_is : left ≡ length base = lefts ∙ ap length nodes in
+      let ((x, at_x), (y, at_y), count) = new_two base added n.start m n.end
+        (ranges ∙ sym (append-nil done) ∙ ap (λ it. done ++ it) (sym ended) ∙ sym parts ∙ two) no_left in
+      let was_is : was ≡ n = grind only (change.was, ap (λ l. get_elem? l k) loop_is ∙ at_front base added k in_old ∙ ready.at) in
+      let last_is : last ≡ made_node n.bounds n.start n.end (length base) =
+        last_is ∙ ap (λ w. record { bounds = w.bounds; start = w.start; end = w.end; left = left }) was_is
+          ∙ ap (λ l. record { bounds = n.bounds; start = n.start; end = n.end; left = l }) left_is in
+      record {
+        split = record {
+          middle = halved'.middle; one = halved'.one; two = halved'.two;
+          moves = subst (λ it. Permᴰ it (halved'.one ++ halved'.two)) (sym listed) halved'.moves;
+          chosen_one = subst (λ i. Chosen i now.order n.start m halved'.one) (sym items) (subst (λ o. Chosen split.items o n.start m halved'.one) (sym order) halved'.chosen_one);
+          chosen_two = subst (λ i. Chosen i now.order m n.end halved'.two) (sym items) (subst (λ o. Chosen split.items o m n.end halved'.two) (sym order) halved'.chosen_two);
+          item_count = ap length items ∙ halved'.item_count;
+          order_count = ap length order ∙ halved'.order_count;
+          items_outside = subst (SameOutside n.start n.end old.items) (sym items) halved'.items_outside;
+          items_inside = subst (λ it. Permᴰ (numbers (between old.items n.start n.end)) (numbers (between it n.start n.end))) (sym items) halved'.items_inside;
+          order_before = λ p before. ap (λ o. get_elem? o p) order ∙ halved'.order_before p before;
+        };
+        same_boxes = kept ∙ boxes;
+        in_old = in_old;
+        size = change.size ∙ ap length loop_is ∙ length-append base added ∙ ap (λ c. length base + c) count;
+        here = (n.bounds, change.now ∙ ap some last_is);
+        first = (x, change.others (length base) (λ is. omega only (is, in_old)) ∙ ap (λ l. get_elem? l (length base)) loop_is ∙ at_x);
+        second = (y, change.others (length base + 1) (λ is. omega only (is, in_old)) ∙ ap (λ l. get_elem? l (length base + 1)) loop_is ∙ at_y);
+        others = λ j less differs. change.others j differs ∙ ap (λ l. get_elem? l j) loop_is ∙ at_front base added j less;
+      }
