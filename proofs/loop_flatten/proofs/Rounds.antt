@@ -1,0 +1,257 @@
+-- One round of `settle`: the sums of the corners, and the move to their means.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, ◌/◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, IsKept, LendsAt
+from Rattle.core.specs.Traits.Clone use AreClones, Relation
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.loop_flatten.specs.Moves use Share, as_float, averaged, farther, is_still, nothing, one_more, ring_share, round_from, settled, share, still, widest_from
+from Rattle.loop_flatten.types use Flat, LoopPlane
+use Rattle.vectors.specs.Formulas as V
+from Rattle.vectors.specs.Laws use same_point, same_vector
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, lt
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each sum is `f` of its index and its corner. The lists have the same length.
+abbrev pub Holds : (ℕ → Point3 Float → Share) → ℕ → List (Point3 Float) → List Share → Type 0
+Holds _ _ [] [] = Unit
+Holds f i (p ∷ ps) (s ∷ ss) = (s ≡ f i p) × Holds f (suc i) ps ss
+Holds _ _ [] (_ ∷ _) = ⊥
+Holds _ _ (_ ∷ _) [] = ⊥
+
+pub holds_same : (f g : ℕ → Point3 Float → Share) → ((i : ℕ) (p : Point3 Float) → f i p ≡ g i p)
+    → (i : ℕ) (ps : List (Point3 Float)) (ss : List Share) → Holds f i ps ss → Holds g i ps ss
+holds_same _ _ _ _ [] [] _ = tt
+holds_same f g same i (p ∷ ps) (s ∷ ss) (is, rest) = (is ∙ same i p, holds_same f g same (suc i) ps ss rest)
+holds_same _ _ _ _ [] (_ ∷ _) never = never
+holds_same _ _ _ _ (_ ∷ _) [] never = never
+
+-- All sums start from nothing.
+pub holds_nothing : (is_clone : Relation Share) (s : Share) (n : ℕ) (i : ℕ) (ps : List (Point3 Float)) (sums : List Share)
+    → s ≡ nothing → ((x : Share) → is_clone s x → x ≡ s) → n ≡ length ps
+    → AreClones is_clone (replicate n s) sums → Holds (λ _ _. nothing) i ps sums
+unfolding replicate
+holds_nothing _ _ zero _ [] [] _ _ _ _ = tt
+holds_nothing _ _ zero _ (_ ∷ _) _ _ _ size _ = absurd (omega only size)
+holds_nothing _ _ zero _ [] (_ ∷ _) _ _ _ never = absurd never
+holds_nothing _ _ (suc _) _ [] _ _ _ size _ = absurd (omega only size)
+holds_nothing _ _ (suc _) _ (_ ∷ _) [] _ _ _ never = absurd never
+holds_nothing is_clone s (suc n) i (_ ∷ ps) (x ∷ sums) is keeps size (first, rest) =
+    (keeps x first ∙ is, holds_nothing is_clone s n (suc i) ps sums is keeps (omega only size) rest)
+
+-- ---- One corner of a ring
+
+-- The sum of the corner `i` after the entry `j` of the ring.
+abbrev pub entered : LoopPlane → ℕ → (ℕ → Point3 Float → Share) → ℕ → Point3 Float → Share
+entered plane j f i p = cond (is_eq (nat_cmp j i)) (one_more plane p (f i p)) (f i p)
+
+pub ring_share_append : (plane : LoopPlane) (i : ℕ) (p : Point3 Float) (s : Share) (ring : List ℕ) (j : ℕ)
+    → ring_share plane i p s (ring ++ [ j ]) ≡ cond (is_eq (nat_cmp j i)) (one_more plane p (ring_share plane i p s ring)) (ring_share plane i p s ring)
+ring_share_append _ _ _ _ [] _ = refl
+ring_share_append plane i p s (k ∷ ring) j = ring_share_append plane i p (cond (is_eq (nat_cmp k i)) (one_more plane p s) s) ring j
+
+pub share_append : (i : ℕ) (p : Point3 Float) (s : Share) (loops : List Flat) (l : Flat)
+    → share i p s (loops ++ [ l ]) ≡ ring_share l.plane i p (share i p s loops) l.ring
+share_append _ _ _ [] _ = refl
+share_append i p s (k ∷ loops) l = share_append i p (ring_share k.plane i p s k.ring) loops l
+
+itself : (n : ℕ) → is_eq (nat_cmp n n) ≡ true
+itself n = grind
+
+other : (n m : ℕ) → (n ≡ m → ⊥) → is_eq (nat_cmp n m) ≡ false
+other n m differ = grind
+
+-- No corner from `i` on has the index `j`.
+later : (plane : LoopPlane) (j : ℕ) (f : ℕ → Point3 Float → Share) (i : ℕ) (ps : List (Point3 Float)) (ss : List Share)
+    → j < i → Holds f i ps ss → Holds (entered plane j f) i ps ss
+later _ _ _ _ [] [] _ _ = tt
+later plane j f i (p ∷ ps) (s ∷ ss) less (is, rest) =
+    (is ∙ sym (ap (λ b. cond b (one_more plane p (f i p)) (f i p)) (other j i (λ same. omega only (same, less)))),
+      later plane j f (suc i) ps ss (omega only less) rest)
+later _ _ _ _ [] (_ ∷ _) _ never = never
+later _ _ _ _ (_ ∷ _) [] _ never = never
+
+-- The entry is a corner: its sum gets one more projection.
+pub entered_at : (plane : LoopPlane) (k : ℕ) (f : ℕ → Point3 Float → Share) (i : ℕ) (ps : List (Point3 Float)) (ss : List Share)
+    (p : Point3 Float) (s next : Share)
+    → HasAt ps k p → HasAt ss k s → next ≡ one_more plane p s
+    → Holds f i ps ss → Holds (entered plane (i + k) f) i ps (set ss k next)
+entered_at _ _ _ _ [] _ _ _ _ has _ _ _ = absurd (grind only has)
+entered_at _ _ _ _ (_ ∷ _) [] _ _ _ _ has _ _ = absurd (grind only has)
+entered_at plane zero f i (q ∷ ps) (t ∷ ss) p s next has_p has_s is (first, rest) =
+    let one : q ≡ p = grind only has_p in
+    let two : t ≡ s = grind only has_s in
+    let at : i + 0 ≡ i = omega in
+    let here : is_eq (nat_cmp (i + 0) i) ≡ true = ap (λ n. is_eq (nat_cmp n i)) at ∙ itself i in
+    (is ∙ ap₂ (one_more plane) (sym one) (sym two ∙ first) ∙ sym (ap (λ b. cond b (one_more plane q (f i q)) (f i q)) here),
+      later plane (i + 0) f (suc i) ps ss omega rest)
+entered_at plane (suc k) f i (q ∷ ps) (t ∷ ss) p s next has_p has_s is (first, rest) =
+    let off : is_eq (nat_cmp (i + suc k) i) ≡ false = other (i + suc k) i (λ same. omega only same) in
+    let others = entered_at plane k f (suc i) ps ss p s next has_p has_s is rest in
+    (first ∙ sym (ap (λ b. cond b (one_more plane q (f i q)) (f i q)) off),
+      subst (λ n. Holds (entered plane n f) (suc i) ps (set ss k next)) omega others)
+
+-- The entry is no corner: nothing changes.
+pub entered_none : (plane : LoopPlane) (j : ℕ) (f : ℕ → Point3 Float → Share) (i : ℕ) (ps : List (Point3 Float)) (ss : List Share)
+    → i + length ps ≤ j → Holds f i ps ss → Holds (entered plane j f) i ps ss
+entered_none _ _ _ _ [] [] _ _ = tt
+entered_none plane j f i (p ∷ ps) (s ∷ ss) out (is, rest) =
+    (is ∙ sym (ap (λ b. cond b (one_more plane p (f i p)) (f i p)) (other j i (λ same. omega only (same, out)))),
+      entered_none plane j f (suc i) ps ss (omega only out) rest)
+entered_none _ _ _ _ [] (_ ∷ _) _ never = never
+entered_none _ _ _ _ (_ ∷ _) [] _ never = never
+
+-- ---- The move of the corners
+
+abbrev pub Pass : Type 0
+Pass = Zipping (Lending (Point3 Float)) (List Share)
+
+-- The corners from `i` on are still to move. When they get the places of a round, all corners have them.
+abbrev pub Passing : List Flat → (start : Pass) (first : Float) (it : Pass) (most : Float) → Type 0
+Passing loops start first it most =
+    (i : ℕ) × Holds (λ i p. share i p nothing loops) i it.left.rest.old it.right
+    × (it.left.rest.new ≡ round_from loops i it.left.rest.old → start.left.rest.new ≡ round_from loops 0 start.left.rest.old)
+    × (widest_from loops i most it.left.rest.old ≡ widest_from loops 0 first start.left.rest.old)
+
+pub passing_starts : (loops : List Flat) (start : Pass) (first : Float)
+    → Holds (λ i p. share i p nothing loops) 0 start.left.rest.old start.right → Passing loops start first start first
+passing_starts _ _ _ holds = (0, holds, (λ is. is), refl)
+
+pub passing_goes : (loops : List Flat) (start : Pass) (first : Float) (it after : Pass) (most next : Float)
+    (p : MutValue (Point3 Float)) (s : Share)
+    → it.left.rest.old ≡ p.old ∷ after.left.rest.old → it.left.rest.new ≡ p.new ∷ after.left.rest.new → it.right ≡ s ∷ after.right
+    → p.new ≡ averaged s p.old → next ≡ farther s p.old most
+    → Passing loops start first it most → Passing loops start first after next
+passing_goes loops start first it after most next p s old new right to far (i, holds, back, wide) =
+    let both : Holds (λ i p. share i p nothing loops) i (p.old ∷ after.left.rest.old) (s ∷ after.right) =
+      subst (λ ps. Holds (λ i p. share i p nothing loops) i ps (s ∷ after.right)) old
+        (subst (λ ss. Holds (λ i p. share i p nothing loops) i it.left.rest.old ss) right holds) in
+    (suc i, both.1,
+      (λ rest. back (new ∙ ap₂ (λ x xs. x ∷ xs) (to ∙ ap (λ s. averaged s p.old) both.0) rest ∙ sym (ap (round_from loops i) old))),
+      ap (λ m. widest_from loops (suc i) m after.left.rest.old) (far ∙ ap (λ s. farther s p.old most) both.0)
+        ∙ sym (ap (widest_from loops i most) old) ∙ wide)
+
+-- At the end no corner is left.
+pub passing_ends : (loops : List Flat) (start : Pass) (first : Float) (it : Pass) (most : Float)
+    → it.left.rest.old ≡ [] → it.left.rest.new ≡ []
+    → Passing loops start first it most
+    → (start.left.rest.new ≡ round_from loops 0 start.left.rest.old) × (most ≡ widest_from loops 0 first start.left.rest.old)
+passing_ends loops start first it most old new (i, _, back, wide) =
+    (back (new ∙ sym (ap (round_from loops i) old)), sym (ap (widest_from loops i most) old) ∙ wide)
+
+-- A corner without a sum is impossible.
+pub passing_both : (loops : List Flat) (start : Pass) (first : Float) (it : Pass) (most : Float) (x : Point3 Float) (xs : List (Point3 Float))
+    → it.left.rest.old ≡ x ∷ xs → it.right ≡ [] → Passing loops start first it most → ⊥
+passing_both loops start first it most x xs old right (i, holds, _, _) =
+    subst (λ ps. Holds (λ i p. share i p nothing loops) i ps []) old
+      (subst (λ ss. Holds (λ i p. share i p nothing loops) i it.left.rest.old ss) right holds)
+
+pub went {ℓ} : (before after : Pass) (result : Option (MutValue (Point3 Float) × RefValue Share)) (p : MutValue (Point3 Float)) (s : RefValue Share)
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before result after → result ≡ some (p, s)
+    → (before.left.rest.old ≡ p.old ∷ after.left.rest.old) × (before.left.rest.new ≡ p.new ∷ after.left.rest.new) × (before.right ≡ s.now ∷ after.right)
+went before after result p s step is =
+    let (left, right) = subst (λ r. Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before r after) is step in
+    (left.lower.0, left.lower.1, right.lower)
+
+pub over {ℓ} : (before after : Pass) (result : Option (MutValue (Point3 Float) × RefValue Share))
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before result after → result ≡ none
+    → ((x : Point3 Float) (xs : List (Point3 Float)) → before.left.rest.old ≡ x ∷ xs → before.right ≡ [] → ⊥)
+    → (before.left.rest.old ≡ []) × (before.left.rest.new ≡ [])
+over before after result step is never =
+    elim (subst (λ r. Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before r after) is step) [
+      | inl (left, _) ↦ (left.lower.0.0, left.lower.1.0)
+      | inr (p, left, right) ↦ absurd (never p.old after.left.rest.old left.lower.0 right.lower.0)
+    ]
+
+pub holds_length : (f : ℕ → Point3 Float → Share) (i : ℕ) (ps : List (Point3 Float)) (ss : List Share) → Holds f i ps ss → length ss ≡ length ps
+holds_length _ _ [] [] _ = refl
+holds_length f i (_ ∷ ps) (_ ∷ ss) (_, rest) = ap suc (holds_length f (suc i) ps ss rest)
+holds_length _ _ [] (_ ∷ _) never = absurd never
+holds_length _ _ (_ ∷ _) [] never = absurd never
+
+-- An index past the end of the sums lends nothing.
+pub unmoved : (whole : MutValue (List Share)) (i : ℕ) (result : Option (MutValue Share))
+    → GetsOr (i < length whole.old) (LendsAt whole i) (IsKept whole) result → length whole.old ≤ i → whole.new ≡ whole.old
+unmoved _ _ none (_, kept) _ = kept
+unmoved _ _ (some _) (fits, _) out = absurd (omega only (fits, out))
+
+pub stays : (s : Share) (p : Point3 Float) (most : Float) → s.1 ≡ 0 → (averaged s p ≡ p) × (farther s p most ≡ most)
+stays (_, zero) _ _ _ = (refl, refl)
+stays (_, suc _) _ _ is = absurd (omega only is)
+
+pub goes_to : (s : Share) (p to : Point3 Float) (c : Float) → ¬ (s.1 ≡ 0) → c ≡ as_float s.1
+    → (to.x ≡ s.0.x / c × to.y ≡ s.0.y / c × to.z ≡ s.0.z / c) → to ≡ averaged s p
+goes_to (_, zero) _ _ _ some_ _ _ = absurd (some_ refl)
+goes_to (sum, suc n) p to c _ is (x, y, z) =
+    same_point to _ x y z ∙ ap (λ c. record { x = sum.x / c; y = sum.y / c; z = sum.z / c }) is
+
+pub goes_far : (s : Share) (p to : Point3 Float) (d : Vec3 Float) (most : Float) → ¬ (s.1 ≡ 0) → to ≡ averaged s p
+    → (d.x ≡ to.x - p.x × d.y ≡ to.y - p.y × d.z ≡ to.z - p.z)
+    → greatest most (V.largest d.x d.y d.z) ≡ farther s p most
+goes_far (_, zero) _ _ _ _ some_ _ _ = absurd (some_ refl)
+goes_far (sum, suc n) p to d most _ is (x, y, z) =
+    ap (λ (d : Vec3 Float). greatest most (V.largest d.x d.y d.z)) (same_vector d (V.gap to p) x y z ∙ ap (λ to. V.gap to p) is)
+
+-- ---- The rounds
+
+pub settled_none : (loops : List Flat) (places : List (Point3 Float)) → settled 0 loops places ≡ places
+unfolding settled
+settled_none _ _ = refl
+
+pub settled_next : (n : ℕ) (loops : List Flat) (places : List (Point3 Float))
+    → settled (suc n) loops places
+      ≡ cond (is_still loops places) (round_from loops 0 places) (settled n loops (round_from loops 0 places))
+unfolding settled
+settled_next _ _ _ = refl
+
+pub round_length : (loops : List Flat) (i : ℕ) (places : List (Point3 Float)) → length (round_from loops i places) ≡ length places
+round_length _ _ [] = refl
+round_length loops i (_ ∷ rest) = ap suc (round_length loops (suc i) rest)
+
+pub settled_length : (n : ℕ) (loops : List Flat) (places : List (Point3 Float)) → length (settled n loops places) ≡ length places
+settled_length zero loops places = ap length (settled_none loops places)
+settled_length (suc n) loops places =
+    let next = round_from loops 0 places in
+    ap length (settled_next n loops places) ∙ either (is_still loops places) next _ (settled_length n loops next) ∙ round_length loops 0 places
+  where
+    either : (b : Bool) (x y : List (Point3 Float)) → length y ≡ length x → length (cond b x y) ≡ length x
+    either true _ _ _ = refl
+    either false _ _ same = same
+
+-- What a round leaves behind.
+abbrev pub Round : (loops : List Flat) (before after : List (Point3 Float)) (most : Float) → Type 0
+Round loops before after most = (after ≡ round_from loops 0 before) × (most ≡ widest_from loops 0 V.zero before)
+
+pub round_done {ℓ} : (loops : List Flat) (places next : List (Point3 Float)) (start it after : Pass) (most : Float)
+    (result : Option (MutValue (Point3 Float) × RefValue Share))
+    → start.left.rest.old ≡ places → start.left.rest.new ≡ next
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) it result after → result ≡ none
+    → Passing loops start V.zero it most → Round loops places next most
+round_done loops places next start it after most result is_old is_new step is passing =
+    let (old, new) = over it after result step is (λ x xs left right. passing_both loops start V.zero it most x xs left right passing) in
+    let (to, far) = passing_ends loops start V.zero it most old new passing in
+    (sym is_new ∙ to ∙ ap (round_from loops 0) is_old, far ∙ ap (widest_from loops 0 V.zero) is_old)
+
+-- After a round with a large move the other rounds follow. A round without one is the last.
+pub goes_on : (n : ℕ) (loops : List Flat) (before after : List (Point3 Float)) (most : Float) → Round loops before after most
+    → lt most still ≡ false → settled (suc n) loops before ≡ settled n loops after
+goes_on n loops before after most (to, far) large =
+    settled_next n loops before
+      ∙ ap (λ b. cond b (round_from loops 0 before) (settled n loops (round_from loops 0 before))) (ap (λ m. lt m still) (sym far) ∙ large)
+      ∙ ap (settled n loops) (sym to)
+
+pub stops : (n : ℕ) (loops : List Flat) (before after : List (Point3 Float)) (most : Float) → Round loops before after most
+    → lt most still ≡ true → settled (suc n) loops before ≡ after
+stops n loops before after most (to, far) small =
+    settled_next n loops before
+      ∙ ap (λ b. cond b (round_from loops 0 before) (settled n loops (round_from loops 0 before))) (ap (λ m. lt m still) (sym far) ∙ small)
+      ∙ sym to

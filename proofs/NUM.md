@@ -41,10 +41,14 @@ the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved i
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
 `compare.py` stops with an error.
 
-The lane `tay2` of the `scx-algo` work is merged (it changed `Ring::holds`). Thus these can start: `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
-with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
+`ring.rs`, `trig.rs` and `taylor_model.rs` are complete, with `GnScalar for TmN`. The texts agree, but for `<f64 as Trig>::sqrt`, which needs a rule of
+`compare.py` (in work by the `scx-algo` session). `Ring::lift` has a second promise, the ghost `lifted`: which value it gives.
 
-The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintainers about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`.
+`vector2d.rs` and `vector3d.rs` are complete (180 functions with the parts of `math.rs` and `tol.rs`), and the texts agree.
+`certified.rs` is complete (crate `certified`, 18 functions), and the text agrees.
+
+The SCX issue https://github.com/tangency-labs/scx/issues/878 is about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`. The maintainers want one
+pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The proofs of these three functions must follow when it is on `main`.
 
 ## Differences between doc comments and code
 
@@ -167,6 +171,23 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
     largest jump of one station (`Screw::su_jump`), which is a few ulps.
   - `SurfaceJet`: for D >= 2, two jets with the same partials can be different for `==`.
 
+- `taylor_model.rs` (each result still holds the function):
+  - `sqrt_tm` gives a constant for some positive ranges too: 1 + 4t^2 with N = 5 gives [1, 2.24]. The model can be much wider than the constant:
+    1 + 100t^2 with N = 3 gives the range [-1249, 51], and the constant is [1, 10.05]. Callers: `scx-bodyq` (`along.rs`) and `scx-make` (`circle_hull/support.rs`).
+  - `mid_poly` gives [inf, inf] for the finite coefficient [1e308, 1.7e308], and ignores the remainder. Caller: `scx-weld` (`foot/bound.rs`).
+  - `from_poly` puts the terms past N in the remainder, not the terms past `TM_DEG`. With N = 0, `constant` and `add_ivl` lose the number; no caller uses N = 0.
+- `ring.rs`: `join` for `f64` compares bits, thus `join(0.0, -0.0)` is NaN, but the doc comment says "the same value".
+
+- `vector3d.rs` and `vector2d.rs` (measured with the real Rust code; the exact statements that hold are in `proofs/vectors/specs`):
+  - `angle_between` is wrong for long or very unlike vectors, because a product overflows: (1e78, 0, 0) and (1e78, 1e78, 0) give PI/2, and the angle is PI/4.
+    The parallel vectors (1.4e154, 0, 0) and (0.9, 0, 0) also give PI/2. An infinite coordinate gives `Ok(NaN)`. Vectors of 1e-90 give `ZeroLength`.
+  - `Vec2::ccw_angle_between`, "[0, 2 PI)": (1e4, 0) and (1e4, -3e-12) give 2 PI exactly. No caller outside tests.
+  - `closer_than` is true for a NaN coordinate. Callers in `scx-algo` and `scx-surface`.
+  - `length_any_order`: (3, 4, 0) times 2^600 gives inf, and times 2^-540 gives 0. Callers: `frame.rs` and `scx-surface` (`edit.rs`).
+- `certified::quotient_error` is not an upper limit where a quotient or a product underflows. With u = 2^-1074, the error 0, w = 2 and the quotient 2u of 3u and 2,
+  the bound is 0, but the exact quotient is 1.5u. `certified` proves the bound with 2^-1000 more, for `w_min - err` >= 2^-60.
+  Callers: `scx-forms-clearance` (`target.rs`) and `scx-surface` (`pieces.rs`).
+
 ## Functions with no proof that they end
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
@@ -176,11 +197,11 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 
 ## Open parts
 
-- `ranges`: each function of `extent1d.rs` has a copy, and `domain.rs` but for `Reach::covering` and `UvDomain::working` (in work in `extents`). Open: that `turned_back` and
+- `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Open: that `turned_back` and
   `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol`, and `are_parallel` and `are_perpendicular` have no copy.
-- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `expanded_relative` (2-D and 3-D) and `Extent2d::contains_periodic_point` (in work in
-  `ranges`), `<Extent2d as ScaledZero>` (it needs `Point2::max_dimension`) and `Extent3d::cone_bound_to` (it needs `vector3d::asin`). Many contracts are formulas on doubles.
+- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `Extent3d::cone_bound_to` (it needs `vector3d::asin`, now in `vectors`). Many
+  contracts are formulas on doubles. Open: that `Reach::covering` holds the box on exact numbers, and laws for `ray_entry`, `distance_to_plane` and `planes`.
   A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
   Open: `radius_upper` is not below the exact radius (it needs the clause of `Ivl::sub_ulp` about NaN ends).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
@@ -188,7 +209,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
-- `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
+- `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
+  Open: the exact claim of `scaled`. It is proved with the bound times 1 + 2^-51 and 2^-1073 more; 60000 random cases gave no counterexample.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
   the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
@@ -210,8 +232,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   square root is exact and that no pivot is zero. The rounding has no limit.
 - `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
 - `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
-  limit the sum of the jumps. Open: the premises `Counted natural`, `Counted curve` and `Counted slopes`, because `Ivl::sqrt` does not promise that its high end
-  is a number. `SurfaceJet::map` does not promise that it drops `f`.
+  limit the sum of the jumps. `SurfaceJet::map` does not promise that it drops `f`.
 - SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
   (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
