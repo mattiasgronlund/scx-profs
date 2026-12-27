@@ -1,0 +1,473 @@
+-- The goals of `affine_solutions` that connect its steps
+from RattleGenerated.Prelude use ThisTarget
+mod Whole ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Unsafe.Elements use swap_permutes
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, Swaps
+from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Skips, Yields, YieldsFirstRef
+from Rattle.dense.crate.needs use
+    affine_solutions-loop-rank-init-goal, affine_solutions-loop-rank-preserved-goal,
+    affine_solutions-loop-row-init-goal, affine_solutions-loop-row-preserved-goal,
+    affine_solutions-loop-f-preserved-goal,
+    affine_solutions-returns-in_err-last-goal, affine_solutions-returns-then-not-abs-tolerance-goal,
+    affine_solutions-returns-in_err-origin-goal, affine_solutions-returns-in_err-z-goal,
+    affine_solutions-returns-in_err-get_mut-goal, affine_solutions-returns-goal
+from Rattle.dense.crate.proofs.Carry use Leads, Tests, long_push, small_right, state, swaps_is
+from Rattle.dense.crate.proofs.Lists use drop_step, found
+from Rattle.dense.crate.proofs.Reads use write_some
+from Rattle.dense.crate.proofs.Solution use got_last, reads, solution_length
+from Rattle.dense.crate.proofs.Steps use long_or, read_ok
+from Rattle.dense.specs.Affine use Long, Names, Sized, Solved, Wide, Wider, Within, double, final
+from Rattle.dense.specs.Contracts use finite, nought
+from Rattle.dense.specs.Elimination use
+    Reduced, direction, directions_of, eliminated, meets, pick, run, scaled_rows, solution_of, step, swapped, upto
+from Rattle.matrix.types use Matrix
+from RattleFloats.Ieee use Float, le
+from RattleLanguage.Options use all
+from RattleLanguage.Target use address_space
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, get_or, get_or-set-ne, get_or-set_same, length, length-append, length-map, length-set, set
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, Perm, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use std.List.Perm
+
+-- ---- Lists
+
+same_or_not : (i j : ℕ) → (i ≡ j) ⊎ (i ≡ j → ⊥)
+same_or_not i j = omega
+
+set_own : {A : Type 0} (d : A) (l : List A) (k : ℕ) → set l k (get_or l k d) ≡ l
+set_own d [] k = refl
+set_own d (x ∷ l) zero = refl
+set_own d (x ∷ l) (suc k) = ap (λ l. x ∷ l) (set_own d l k)
+
+-- An exchange of an item with itself keeps the list.
+swapped_same : {A : Type 0} (d : A) (l : List A) (k : ℕ) → swapped d l k k ≡ l
+swapped_same d l k = ap (λ m. set m k (get_or l k d)) (set_own d l k) ∙ set_own d l k
+
+map_own : (f : List Float → List Float) (l : List (List Float)) → ((x : List Float) → f x ≡ x) → map f l ≡ l
+map_own f [] same = refl
+map_own f (x ∷ l) same = λ t. same x t ∷ map_own f l same t
+
+upto_length : (n : ℕ) → length (upto n) ≡ n
+upto_length zero = refl
+upto_length (suc n) = length-append (upto n) (n ∷ []) ∙ omega only (upto_length n)
+
+get_front : (l : List ℕ) (x i : ℕ) → i < length l → get_or (l ++ x ∷ []) i 0 ≡ get_or l i 0
+get_front [] x i low = absurd (omega only low)
+get_front (y ∷ l) x zero low = refl
+get_front (y ∷ l) x (suc i) low = get_front l x i (omega only low)
+
+get_back : (l : List ℕ) (x : ℕ) → get_or (l ++ x ∷ []) (length l) 0 ≡ x
+get_back [] x = refl
+get_back (y ∷ l) x = get_back l x
+
+upto_at : (n i : ℕ) → i < n → get_or (upto n) i 0 ≡ i
+upto_at zero i low = absurd (omega only low)
+upto_at (suc n) i low = elim (same_or_not i n) [
+  | inl last ↦ ap (λ i. get_or (upto n ++ n ∷ []) i 0) (last ∙ sym (upto_length n)) ∙ get_back (upto n) n ∙ sym last
+  | inr other ↦ get_front (upto n) n i (omega only (upto_length n, low, other)) ∙ upto_at n i (omega only (low, other))
+]
+
+-- An exchange keeps each name below `n`.
+names_swapped : (n : ℕ) (l : List ℕ) (j k : ℕ) → Names n l → j < n → k < n → Names n (swapped 0 l j k)
+names_swapped n l j k (long, below) jn kn =
+    let first : List ℕ = set l j (get_or l k 0) in
+    let first_long : length first ≡ n = length-set l j _ ∙ long in
+    ( length-set first k _ ∙ first_long
+    , λ i small. elim (same_or_not i k) [
+        | inl here ↦ subst (λ x. x < n) (sym (ap (λ i. get_or (set first k (get_or l j 0)) i 0) here ∙ get_or-set_same first k _ 0 (omega only (first_long, kn)))) (below j jn)
+        | inr far ↦ subst (λ x. x < n) (sym (get_or-set-ne first k i _ 0 (λ e. far (sym e)))) (elim (same_or_not i j) [
+            | inl here ↦ subst (λ x. x < n) (sym (ap (λ i. get_or first i 0) here ∙ get_or-set_same l j _ 0 (omega only (long, jn)))) (below k kn)
+            | inr off ↦ subst (λ x. x < n) (sym (get_or-set-ne l j i _ 0 (λ e. off (sym e)))) (below i small)
+          ])
+      ] )
+
+wide_of : (n : ℕ) (rows : List (List Float)) → Wider n rows → Wide n rows
+wide_of n rows all i small = long_or (suc n) rows i all small
+
+long_drop : (w k : ℕ) (rows : List (List Float)) → Long w rows → Long w (drop k rows)
+long_drop w zero rows all = all
+long_drop w (suc k) [] all = tt
+long_drop w (suc k) (x ∷ rows) (_, all) = long_drop w k rows all
+
+-- ---- The iterator that passes over the first rows
+
+mod _ {ℓ} {A : Type 0} where
+  passed : (before : List A) (xs : List (RefValue A)) (next : List A)
+      → Yields {ℓ} (Lifted {ℓ} YieldsFirstRef) before xs next → drop (length xs) before ≡ next
+  passed _ [] _ same = same.lower
+  passed before (_ ∷ xs) next (second, first, others) = ap (drop (suc (length xs))) first.lower ∙ passed second xs next others
+
+  skip_some : (before after : Counting (List A)) (r : Option (RefValue A)) (x : RefValue A)
+      → Skips (Lifted {ℓ} (YieldsFirstRef {A = A})) before r after → r ≡ some x
+      → drop before.count before.source ≡ x.now ∷ drop after.count after.source
+  skip_some before after r x got is =
+      let ((xs, (next, yields, first), as_many), spent) = subst (λ r. Skips (Lifted {ℓ} (YieldsFirstRef {A = A})) before r after) is got in
+      ap (λ n. drop n before.source) (sym as_many) ∙ passed before.source xs next yields ∙ first.lower
+      ∙ ap (λ n. x.now ∷ drop n after.source) (sym spent)
+
+  drop_nil : (n : ℕ) → drop {A = A} n [] ≡ []
+  drop_nil zero = refl
+  drop_nil (suc _) = refl
+
+  too_few : (n : ℕ) (l : List A) → length l ≤ n → drop n l ≡ []
+  too_few n [] _ = drop_nil n
+  too_few zero (_ ∷ _) few = absurd (omega only few)
+  too_few (suc n) (_ ∷ l) few = too_few n l (omega only few)
+
+  shorter : (before : List A) (xs : List (RefValue A)) (next : List A)
+      → Yields {ℓ} (Lifted {ℓ} YieldsFirstRef) before xs next → next ≡ [] → length before ≤ length xs
+  shorter before [] _ same none_left = omega only (ap length (same.lower ∙ none_left))
+  shorter before (_ ∷ xs) next (second, first, others) none_left =
+      let fewer = shorter second xs next others none_left in omega only (fewer, ap length first.lower)
+
+  skip_none : (before after : Counting (List A)) (r : Option (RefValue A))
+      → Skips (Lifted {ℓ} (YieldsFirstRef {A = A})) before r after → r ≡ none → drop before.count before.source ≡ []
+  skip_none before after r got is =
+      let ((xs, (next, yields, ended), few), _) = subst (λ r. Skips (Lifted {ℓ} (YieldsFirstRef {A = A})) before r after) is got in
+      too_few before.count before.source (omega only (shorter before.source xs next yields ended.lower.0, few))
+
+-- ---- The steps of `run`
+
+run_step : (n f : ℕ) (s : Reduced Float) (at : ℕ × ℕ) → pick double s.rows n s.rank ≡ some at → run double n (suc f) s ≡ run double n f (step double at s)
+run_step n f s at is = ap (λ o. elim o [ | none ↦ s | some at ↦ run double n f (step double at s) ]) is
+
+run_stop : (n f : ℕ) (s : Reduced Float) → pick double s.rows n s.rank ≡ none → run double n f s ≡ s
+run_stop n zero s is = refl
+run_stop n (suc f) s is = ap (λ o. elim o [ | none ↦ s | some at ↦ run double n f (step double at s) ]) is
+
+leads_next : (m n k next : ℕ) (rows rows' : List (List Float)) (unknowns unknowns' : List ℕ) (end : Reduced Float) (at : ℕ × ℕ)
+    → next ≡ suc k → k < m → k < n → some at ≡ pick double rows n k
+    → rows' ≡ (step double at (state k rows unknowns)).rows → unknowns' ≡ swapped 0 unknowns at.1 k
+    → Leads m n k rows unknowns end → Leads m n next rows' unknowns' end
+leads_next m n k next rows rows' unknowns unknowns' end at next_is km kn picked rows_is unknowns_is leads =
+    let fuel : suc (min m n - next) ≡ min m n - k = omega only (next_is, km, kn) in
+    (λ t. run double n (min m n - next) (state (next_is t) (rows_is t) (unknowns_is t)))
+    ∙ sym (run_step n (min m n - next) (state k rows unknowns) at (sym picked))
+    ∙ ap (λ f. run double n f (state k rows unknowns)) fuel ∙ leads
+
+-- ---- The goals of the elimination
+
+pub affine_solutions-loop-rank-init {𝓁} : affine_solutions-loop-rank-init-goal {𝓁}
+affine_solutions-loop-rank-init known =
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ known.args.a.now.cols = known.num_columns-n.ensures.value in
+    let some_column : 0 < n = omega only known.if-n-eq0.is in
+    let b_long : length known.args.b.now ≡ known.args.a.now.rows = sym known.len.ensures.value ∙ known.if-len-num_rows.is ∙ known.num_rows.ensures.value in
+    let (wide, count, rows_is) = known.scaled-rows.ensures.value (sym n_is) some_column b_long in
+    let names_is : known.loop-i.unknowns ≡ upto n = known.loop-i.invariant ∙ ap upto {x = known.loop-i.i} {y = n} (omega only (known.loop-i-test.is, known.loop-i.is-between)) in
+    ( wide, count
+    , (ap length names_is ∙ upto_length n, λ i small. subst (λ x. x < n) (sym (ap (λ l. get_or l i 0) names_is ∙ upto_at n i small)) small)
+    , omega, omega
+    , subst (λ l. Perm l (upto n)) (sym names_is) (Perm.refl (upto n))
+    , ap (λ f. run double n f (state 0 known.scaled-rows.result known.loop-i.unknowns)) {x = min known.args.a.now.rows n - 0} {y = min known.args.a.now.rows n} (omega)
+      ∙ (λ t. run double n (min known.args.a.now.rows n) (state 0 (rows_is t) (names_is t)))
+      ∙ ap (λ n. run double n (min known.args.a.now.rows n) (state 0 (scaled_rows double n known.args.a.now.«data» known.args.b.now) (upto n))) n_is )
+
+pub affine_solutions-loop-rank-preserved {𝓁} : affine_solutions-loop-rank-preserved-goal {𝓁}
+affine_solutions-loop-rank-preserved known =
+    let n : ℕ = known.num_columns-n.result in
+    let k : ℕ = known.loop-rank.rank in
+    let i : ℕ = known.in-Some.field-0.0 in
+    let j : ℕ = known.in-Some.field-0.1 in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let next : known.rank.result ≡ suc k = known.rank.is ∙ omega in
+    let place = subst (Within _ _) known.in-Some.is known.pivot_place-i.ensures.value.0 in
+    let picked : some (i, j) ≡ pick double R n k =
+      sym known.in-Some.is ∙ (known.pivot_place-i.ensures.value.1 (subst (Wider n) (sym known.deref.ensures.value) wide)).0
+      ∙ ap (λ r. pick double r n k) known.deref.ensures.value in
+    let first_is : known.borrow-deref_mut.new ≡ swapped [] R i k =
+      sym known.deref_mut.ensures.after ∙ swaps_is [] known.deref_mut.result i k known.swap.ensures.value ∙ ap (λ l. swapped [] l i k) known.deref_mut.ensures.before in
+    let turn : List Float → List Float = λ row. swapped nought row j k in
+    let rows_is : known.if-j-rank.rows ≡ map turn (swapped [] R i k) = elim known.if-j-rank.branch [
+      | inl way ↦ way.rows-is ∙ sym way.deref_mut-then-j-rank.ensures.after ∙ way.exchange.ensures.value.2 ∙ ap (map turn) (way.deref_mut-then-j-rank.ensures.before ∙ first_is)
+      | inr way ↦ way.rows-is ∙ first_is ∙ sym (map_own turn (swapped [] R i k) (λ row. ap (λ j. swapped nought row j k) way.if-j-rank.is ∙ swapped_same nought row k))
+    ] in
+    let names_is : (known.if-j-rank.unknowns ≡ swapped 0 U j k) × Perm known.if-j-rank.unknowns U = elim known.if-j-rank.branch [
+      | inl way ↦
+          let cells : MutValue (List ℕ) = way.deref_mut-then-j-rank-2.result in
+          let to_new : way.borrow-deref_mut-then-j-rank-2.new ≡ cells.new = sym way.deref_mut-then-j-rank-2.ensures.after in
+          let (x, y, at_j, at_k, new_is) = way.swap-then-j-rank.ensures.value in
+          ( way.unknowns-is ∙ to_new ∙ swaps_is 0 cells j k way.swap-then-j-rank.ensures.value ∙ ap (λ l. swapped 0 l j k) way.deref_mut-then-j-rank-2.ensures.before
+          , subst (λ l. Perm l U) (sym (way.unknowns-is ∙ to_new ∙ new_is))
+              (subst (Perm (set (set cells.old j y) k x)) way.deref_mut-then-j-rank-2.ensures.before (swap_permutes cells.old j k at_j at_k)) )
+      | inr way ↦
+          ( way.unknowns-is ∙ sym (ap (λ j. swapped 0 U j k) way.if-j-rank.is ∙ swapped_same 0 U k)
+          , subst (λ l. Perm l U) (sym way.unknowns-is) (Perm.refl U) )
+    ] in
+    let last : MutValue (List (List Float)) = known.deref_mut-then-rank-n.result in
+    let old_is : last.old ≡ map turn (swapped [] R i k) = known.deref_mut-then-rank-n.ensures.before ∙ rows_is in
+    let old_long : length last.old ≡ length R =
+      ap length old_is ∙ length-map (swapped [] R i k) turn ∙ length-set (set R i (get_or R k [])) k _ ∙ length-set R i _ in
+    let (wide_new, same, clear) = known.eliminate.ensures.value in
+    let (_, new_is) = clear (omega only (old_long, len_is, known.if-rank-len.is)) known.if-rank-n.is in
+    let after : last.new ≡ known.borrow-deref_mut-then-rank-n.new = known.deref_mut-then-rank-n.ensures.after in
+    ( subst (Wider n) after wide_new
+    , ap length (sym after) ∙ same ∙ old_long ∙ count
+    , subst (Names n) (sym names_is.0) (names_swapped n U j k names place.1 known.if-rank-n.is)
+    , omega only (next, known.if-rank-n.is)
+    , omega only (next, known.if-rank-len.is, len_is, count)
+    , Perm.trans names_is.1 perm
+    , leads_next known.args.a.now.rows n k known.rank.result R known.borrow-deref_mut-then-rank-n.new U known.if-j-rank.unknowns _ (i, j) next
+        (omega only (known.if-rank-len.is, len_is, count)) known.if-rank-n.is picked
+        (sym after ∙ new_is ∙ ap (eliminated double k) old_is) names_is.0 leads )
+
+-- ---- The goals of the test and of the solutions
+
+some_same : (x y : ℕ) → some x ≡ some y → x ≡ y
+some_same x y is = grind only is
+
+pub affine_solutions-loop-row-init {𝓁} : affine_solutions-loop-row-init-goal {𝓁}
+affine_solutions-loop-row-init known =
+    let k : ℕ = known.loop-rank.rank in
+    let it = known.skip.ensures.value in
+    let left_is : drop known.skip.result.count known.skip.result.source ≡ drop k known.loop-rank.rows =
+      (λ t. drop (it t).count (it t).source) ∙ ap (drop k) (known.iter.ensures.value ∙ known.deref-2.ensures.value) in
+    ( subst (Long _) (sym left_is) (long_drop _ k known.loop-rank.rows known.loop-rank.invariant.0)
+    , ap (all (small_right known.num_columns-n.result known.args.tolerance)) (sym left_is) )
+
+pub affine_solutions-loop-row-preserved {𝓁} : affine_solutions-loop-row-preserved-goal {𝓁}
+affine_solutions-loop-row-preserved known =
+    let n : ℕ = known.num_columns-n.result in
+    let (left_long, same) = known.loop-row.invariant in
+    let row : List Float = known.in-Some-next.field-0.now in
+    let left_is = skip_some {𝓁} known.loop-row.row-iterator known.borrow-next.new known.next.result known.in-Some-next.field-0 known.next.ensures.value known.in-Some-next.is in
+    let (row_long, rest_long) = subst (Long (suc n)) left_is left_long in
+    let (_, at_last) = subst (Gets _ _) known.in_ok-last.is known.last.ensures.value in
+    let value_is : known.in_ok-last.field-0.now ≡ get_or row n nought =
+      sym (got_last known.deref-3.result.now n known.in_ok-last.field-0.now (ap length known.deref-3.ensures.value ∙ row_long) at_last)
+      ∙ ap (λ l. get_or l n nought) known.deref-3.ensures.value in
+    let small_is : small_right n known.args.tolerance row ≡ le known.abs.result known.args.tolerance =
+      ap (λ x. le x known.args.tolerance) (ap abs (sym value_is) ∙ sym known.abs.ensures.value) in
+    ( rest_long
+    , same ∙ ap (all (small_right n known.args.tolerance)) left_is
+      ∙ (λ t. (small_is ∙ known.if-not-abs-tolerance.is) t && all (small_right n known.args.tolerance) (drop known.borrow-next.new.count known.borrow-next.new.source)) )
+
+pub affine_solutions-returns-in_err-last {𝓁} : affine_solutions-returns-in_err-last-goal {𝓁}
+affine_solutions-returns-in_err-last known =
+    let n : ℕ = known.num_columns-n.result in
+    let (left_long, same) = known.loop-row.invariant in
+    let row : List Float = known.in-Some-next.field-0.now in
+    let left_is = skip_some {𝓁} known.loop-row.row-iterator known.borrow-next.new known.next.result known.in-Some-next.field-0 known.next.ensures.value known.in-Some-next.is in
+    let (row_long, rest_long) = subst (Long (suc n)) left_is left_long in
+    let out = subst (Gets _ _) known.in_err-last.is known.last.ensures.value in
+    absurd (out (omega only (ap length known.deref-3.ensures.value, row_long)))
+
+pub affine_solutions-returns-then-not-abs-tolerance {𝓁} : affine_solutions-returns-then-not-abs-tolerance-goal {𝓁}
+affine_solutions-returns-then-not-abs-tolerance known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let tests : all (small_right n known.args.tolerance) (drop k R) ≡ meets double a.cols known.args.tolerance (final a b) =
+      λ t. all (small_right (n_is t) known.args.tolerance) (drop ((E t).rank) ((E t).rows)) in
+    let (left_long, same) = known.loop-row.invariant in
+    let row : List Float = known.in-Some-next.field-0.now in
+    let left_is = skip_some {𝓁} known.loop-row.row-iterator known.borrow-next.new known.next.result known.in-Some-next.field-0 known.next.ensures.value known.in-Some-next.is in
+    let (row_long, rest_long) = subst (Long (suc n)) left_is left_long in
+    let (_, at_last) = subst (Gets _ _) known.in_ok-last.is known.last.ensures.value in
+    let value_is : known.in_ok-last.field-0.now ≡ get_or row n nought =
+      sym (got_last known.deref-3.result.now n known.in_ok-last.field-0.now (ap length known.deref-3.ensures.value ∙ row_long) at_last)
+      ∙ ap (λ l. get_or l n nought) known.deref-3.ensures.value in
+    let small_is : small_right n known.args.tolerance row ≡ le known.abs.result known.args.tolerance =
+      ap (λ x. le x known.args.tolerance) (ap abs (sym value_is) ∙ sym known.abs.ensures.value) in
+    λ _. sym tests ∙ same ∙ ap (all (small_right n known.args.tolerance)) left_is
+      ∙ (λ t. (small_is ∙ known.if-not-abs-tolerance.is) t && all (small_right n known.args.tolerance) (drop known.borrow-next.new.count known.borrow-next.new.source))
+
+pub affine_solutions-returns-in_err-origin {𝓁} : affine_solutions-returns-in_err-origin-goal {𝓁}
+affine_solutions-returns-in_err-origin known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let solved_is : known.solved-origin.result ≡ some (solution_of double R U n none k) =
+      (subst (λ u. Solved R u k n none known.solved-origin.result) known.deref-5.ensures.value
+        (subst (λ r. Solved r known.deref-5.result.now k n none known.solved-origin.result) known.deref-4.ensures.value known.solved-origin.ensures.value.0))
+        (wide_of n R wide) names (omega only (km, count)) kn (λ f is. absurd (grind only is)) in
+    absurd (grind only (solved_is, known.in_err-origin.is))
+
+pub affine_solutions-returns-in_err-z {𝓁} : affine_solutions-returns-in_err-z-goal {𝓁}
+affine_solutions-returns-in_err-z known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let solved_is : known.solved-z.result ≡ some (solution_of double R U n (some known.loop-f.f) k) =
+      (subst (λ u. Solved R u k n (some known.loop-f.f) known.solved-z.result) known.deref-7.ensures.value
+        (subst (λ r. Solved r known.deref-7.result.now k n (some known.loop-f.f) known.solved-z.result) known.deref-6.ensures.value known.solved-z.ensures.value.0))
+        (wide_of n R wide) names (omega only (km, count)) kn (λ f is. omega only (known.loop-f-test.is, some_same known.loop-f.f f is)) in
+    absurd (grind only (solved_is, known.in_err-z.is))
+
+pub affine_solutions-returns-in_err-get_mut {𝓁} : affine_solutions-returns-in_err-get_mut-goal {𝓁}
+affine_solutions-returns-in_err-get_mut known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let solved_is : known.solved-z.result ≡ some (solution_of double R U n (some known.loop-f.f) k) =
+      (subst (λ u. Solved R u k n (some known.loop-f.f) known.solved-z.result) known.deref-7.ensures.value
+        (subst (λ r. Solved r known.deref-7.result.now k n (some known.loop-f.f) known.solved-z.result) known.deref-6.ensures.value known.solved-z.ensures.value.0))
+        (wide_of n R wide) names (omega only (km, count)) kn (λ f is. omega only (known.loop-f-test.is, some_same known.loop-f.f f is)) in
+    let z_is : known.in_ok-z.field-0 ≡ solution_of double R U n (some known.loop-f.f) k = grind only (solved_is, known.in_ok-z.is) in
+    let (_, name_is) = read_ok known.deref-8.result.now known.loop-f.f known.get.result known.in_ok-get.field-0 0 known.get.ensures.value known.in_ok-get.is in
+    let at_is : known.in_ok-get.field-0.now ≡ get_or U known.loop-f.f 0 = name_is ∙ ap (λ l. get_or l known.loop-f.f 0) known.deref-8.ensures.value in
+    let cells_is : known.deref_mut-2.result.old ≡ solution_of double R U n (some known.loop-f.f) k = known.deref_mut-2.ensures.before ∙ z_is in
+    let cells_long : length known.deref_mut-2.result.old ≡ n = ap length cells_is ∙ solution_length R U n (some known.loop-f.f) k in
+    let (out, _) = subst (GetsOr _ _ _) known.in_err-get_mut.is known.get_mut.ensures.value in
+    absurd (out (omega only (at_is, names.1 known.loop-f.f known.loop-f-test.is, cells_long)))
+
+pub affine_solutions-loop-f-preserved {𝓁} : affine_solutions-loop-f-preserved-goal {𝓁}
+affine_solutions-loop-f-preserved known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let solved_is : known.solved-z.result ≡ some (solution_of double R U n (some known.loop-f.f) k) =
+      (subst (λ u. Solved R u k n (some known.loop-f.f) known.solved-z.result) known.deref-7.ensures.value
+        (subst (λ r. Solved r known.deref-7.result.now k n (some known.loop-f.f) known.solved-z.result) known.deref-6.ensures.value known.solved-z.ensures.value.0))
+        (wide_of n R wide) names (omega only (km, count)) kn (λ f is. omega only (known.loop-f-test.is, some_same known.loop-f.f f is)) in
+    let z_is : known.in_ok-z.field-0 ≡ solution_of double R U n (some known.loop-f.f) k = grind only (solved_is, known.in_ok-z.is) in
+    let (_, name_is) = read_ok known.deref-8.result.now known.loop-f.f known.get.result known.in_ok-get.field-0 0 known.get.ensures.value known.in_ok-get.is in
+    let at_is : known.in_ok-get.field-0.now ≡ get_or U known.loop-f.f 0 = name_is ∙ ap (λ l. get_or l known.loop-f.f 0) known.deref-8.ensures.value in
+    let cells_is : known.deref_mut-2.result.old ≡ solution_of double R U n (some known.loop-f.f) k = known.deref_mut-2.ensures.before ∙ z_is in
+    let cells_long : length known.deref_mut-2.result.old ≡ n = ap length cells_is ∙ solution_length R U n (some known.loop-f.f) k in
+    let S : Reduced Float = state k R U in
+    let f : ℕ = known.loop-f.f in
+    let (sum, all_long, made) = known.loop-f.invariant in
+    let next : (f + 1) % address_space known.target ≡ suc f = grind only (known.loop-f-test.is, known.num_columns-n.range) in
+    let z_new : known.borrow-deref_mut-2.new ≡ direction double n S f =
+      sym known.deref_mut-2.ensures.after
+      ∙ write_some nought known.deref_mut-2.result known.in_ok-get.field-0.now known.get_mut.result known.in_ok-get_mut.field-0 double.one known.get_mut.ensures.value known.in_ok-get_mut.is known.end-value
+      ∙ (λ t. set (cells_is t) (at_is t) double.one) in
+    let z_long : length known.borrow-deref_mut-2.new ≡ n =
+      ap length (sym known.deref_mut-2.ensures.after) ∙ known.deref_mut-2.range-last_length ∙ cells_long in
+    let here : f ≡ k + (f - k) = omega only sum in
+    ( omega only (sum, ap length known.push-2.ensures.value, length-append known.loop-f.directions (known.borrow-deref_mut-2.new ∷ []), next)
+    , subst (Long n) (sym known.push-2.ensures.value) (long_push n known.loop-f.directions known.borrow-deref_mut-2.new all_long z_long)
+    , known.push-2.ensures.value ∙ (λ t. made t ++ (z_new ∙ ap (direction double n S) here) t ∷ [])
+      ∙ ap (directions_of double n S) {x = suc (f - k)} {y = (f + 1) % address_space known.target - k} (omega only (next, sum)) )
+
+pub affine_solutions-returns {𝓁} : affine_solutions-returns-goal {𝓁}
+affine_solutions-returns known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns-n.result in
+    let n_is : n ≡ a.cols = known.num_columns-n.ensures.value in
+    let k : ℕ = known.loop-rank.rank in
+    let R : List (List Float) = known.loop-rank.rows in
+    let U : List ℕ = known.loop-rank.unknowns in
+    let (wide, count, names, kn, km, perm, leads) = known.loop-rank.invariant in
+    let len_is : known.len-2.result ≡ length R = known.len-2.ensures.value in
+    let E : state k R U ≡ final a b = elim known.after-loop-rank.branch [
+      | inl way ↦ sym (run_stop n (min a.rows n - k) (state k R U)
+          (sym (sym way.in-None.is ∙ (way.pivot_place-i.ensures.value.1 (subst (Wider n) (sym way.deref.ensures.value) wide)).0
+            ∙ ap (λ r. pick double r n k) way.deref.ensures.value))) ∙ leads
+      | inr way ↦ ap (λ f. run double n f (state k R U)) {x = 0} {y = min a.rows n - k} (elim way.not-then-rank-len.branch [
+          | inl out ↦ omega only (out.if-rank-len.is, len_is, count)
+          | inr out ↦ omega only out.if-rank-n.is
+        ]) ∙ leads
+    ] in
+    let tests : all (small_right n known.args.tolerance) (drop k R) ≡ meets double a.cols known.args.tolerance (final a b) =
+      λ t. all (small_right (n_is t) known.args.tolerance) (drop ((E t).rank) ((E t).rows)) in
+    let solved_is : known.solved-origin.result ≡ some (solution_of double R U n none k) =
+      (subst (λ u. Solved R u k n none known.solved-origin.result) known.deref-5.ensures.value
+        (subst (λ r. Solved r known.deref-5.result.now k n none known.solved-origin.result) known.deref-4.ensures.value known.solved-origin.ensures.value.0))
+        (wide_of n R wide) names (omega only (km, count)) kn (λ f is. absurd (grind only is)) in
+    let (_, same) = known.loop-row.invariant in
+    let (sum, all_long, made) = known.loop-f.invariant in
+    let ended : known.loop-f.f ≡ n = grind only (known.loop-f-test.is, known.loop-f.is-between, kn) in
+    let none_left = skip_none {𝓁} known.loop-row.row-iterator known.borrow-next.new known.next.result known.next.ensures.value known.in-None-next.is in
+    let origin_is : known.in_ok-origin.field-0 ≡ solution_of double R U n none k = grind only (solved_is, known.in_ok-origin.is) in
+    ( omega only (known.if-n-eq0.is, n_is)
+    , sym known.len.ensures.value ∙ known.if-len-num_rows.is ∙ known.num_rows.ensures.value
+    , ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+    , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is
+    , ap length origin_is ∙ solution_length R U n none k ∙ n_is
+    , subst (λ n. Long n known.loop-f.directions) n_is all_long
+    , k, km, omega only (sum, ended, n_is)
+    , ap (λ s. s.rank) E
+    , sym tests ∙ same ∙ ap (all (small_right n known.args.tolerance)) none_left
+    , origin_is ∙ (λ t. solution_of double (E t).rows (E t).unknowns (n_is t) none (E t).rank)
+    , made ∙ ap (directions_of double n (state k R U)) (λ t. ended t - k) ∙ (λ t. directions_of double (n_is t) (E t) (n_is t - (E t).rank))
+    , subst (λ s. Perm s.unknowns (upto a.cols)) E (subst (λ n. Perm U (upto n)) n_is perm)
+    , subst (λ s. Wider a.cols s.rows) E (subst (λ n. Wider n R) n_is wide)
+    , ap (λ s. length s.rows) (sym E) ∙ count )

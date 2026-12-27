@@ -1,0 +1,317 @@
+//! The two float filters of the arc tools: `Fe`, a value with an error limit, and `Dw`, a double word with one.
+//!
+//! The functions follow `crates/scx-num/src/math.rs` line by line. `specs/Formulas.antt` has each step as a formula of
+//! float operations, and `specs/Holds.antt` says what the error limit means.
+
+use core::num::MaybeNan;
+
+use fmath_dd::{two_prod, two_sum};
+use vectors::FloatTests;
+
+type Real = MaybeNan<f64>;
+
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const FOUR: Real = 4.0;
+const EIGHT: Real = 8.0;
+const SIXTEEN: Real = 16.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// The unit roundoff, `2^-53`.
+pub(crate) const FE_U: Real = HALF * EPSILON;
+
+/// What each `Fe` step multiplies its bound by.
+pub(crate) const FE_GROW: Real = ONE + EIGHT * EPSILON;
+
+/// What each `Fe` step adds to its bound: sixteen of the smallest subnormal.
+pub(crate) const FE_SLOP: Real = MaybeNan::new(f64::from_bits(16));
+
+/// The largest relative error that a filter returns, `2^-42`.
+pub(crate) const FILTER_REL: Real = ONE / 4_398_046_511_104.0;
+
+/// The absolute bound that a filtered value may always have, `2^-1000`.
+pub(crate) const FILTER_ABS: Real = 9.332_636_185_032_189e-302;
+
+/// The largest input coordinate of the `Dw` tier, `2^200`.
+pub(crate) const DW_MAX: Real = 1.606_938_044_258_990_3e60;
+
+/// `u^2`, `2^-106`.
+pub(crate) const DW_U2: Real = FE_U * FE_U;
+
+/// A double `v` and an upper bound `e` on its distance from the true value.
+#[derive(Clone, Copy)]
+pub struct Fe {
+    pub v: Real,
+    pub e: Real,
+}
+
+impl Fe {
+    /// An input double, exact.
+    #[total]
+    #[inline]
+    pub const fn of(v: Real) -> Self
+        ensures { result ≡ specs.fe_of v }
+    {
+        Self { v, e: 0.0 }
+    }
+
+    /// `v` with the bound `e`, grown for its arithmetic.
+    #[total]
+    #[inline]
+    pub fn grown(v: Real, e: Real) -> Self
+        ensures { result ≡ specs.fe_grown v e }
+    {
+        Self {
+            v,
+            e: e * FE_GROW + FE_SLOP,
+        }
+    }
+
+    #[total]
+    #[inline]
+    pub fn add(self, o: Self) -> Self
+        ensures { result ≡ specs.fe_add self o }
+    {
+        let v = self.v + o.v;
+        Self::grown(v, self.e + o.e + FE_U * v.abs())
+    }
+
+    #[total]
+    #[inline]
+    pub fn sub(self, o: Self) -> Self
+        ensures { result ≡ specs.fe_sub self o }
+    {
+        let v = self.v - o.v;
+        Self::grown(v, self.e + o.e + FE_U * v.abs())
+    }
+
+    #[total]
+    #[inline]
+    pub fn mul(self, o: Self) -> Self
+        ensures { result ≡ specs.fe_mul self o }
+    {
+        let v = self.v * o.v;
+        Self::grown(
+            v,
+            self.v.abs() * o.e + o.v.abs() * self.e + self.e * o.e + FE_U * v.abs(),
+        )
+    }
+
+    #[total]
+    #[inline]
+    pub fn div(self, o: Self) -> Self
+        ensures { result ≡ specs.fe_div self o }
+    {
+        let v = self.v / o.v;
+        let low = (o.v.abs() - o.e) * (ONE - FOUR * EPSILON);
+        let e = if low > 0.0 {
+            (self.e + v.abs() * (ONE + TWO * EPSILON) * o.e) / low + FE_U * v.abs()
+        } else {
+            INFINITY
+        };
+        Self::grown(v, e)
+    }
+
+    #[total]
+    #[inline]
+    pub fn sqrt(self) -> Self
+        ensures { result ≡ specs.fe_sqrt self }
+    {
+        let v = self.v.sqrt();
+        let e = if self.v > 0.0 {
+            self.e / v + FE_U * v
+        } else {
+            INFINITY
+        };
+        Self::grown(v, e)
+    }
+
+    #[total]
+    #[inline]
+    pub const fn neg(self) -> Self
+        ensures { result ≡ specs.fe_neg self }
+    {
+        Self {
+            v: -self.v,
+            e: self.e,
+        }
+    }
+
+    #[total]
+    #[inline]
+    pub const fn abs(self) -> Self
+        ensures { result ≡ specs.fe_abs self }
+    {
+        Self {
+            v: self.v.abs(),
+            e: self.e,
+        }
+    }
+
+    /// Times a positive power of two.
+    #[total]
+    #[inline]
+    pub fn scale(self, p: Real) -> Self
+        ensures { result ≡ specs.fe_scale self p }
+    {
+        let v = self.v * p;
+        Self {
+            v,
+            e: self.e * p + FE_U * v.abs() + FE_SLOP,
+        }
+    }
+
+    /// Whether the value is finite and its bound is small.
+    #[total]
+    #[inline]
+    pub fn fits(self) -> bool
+        ensures { result ≡ specs.fe_fits self }
+    {
+        self.v.is_finite() && self.e <= (FILTER_REL * self.v.abs()).max(FILTER_ABS)
+    }
+
+    /// The sign of the true value when the bound decides it.
+    #[total]
+    #[inline]
+    pub fn sign(self) -> Option<core::cmp::Ordering>
+        ensures { result ≡ specs.fe_sign self }
+    {
+        if self.v > self.e {
+            Some(core::cmp::Ordering::Greater)
+        } else if -self.v > self.e {
+            Some(core::cmp::Ordering::Less)
+        } else {
+            None
+        }
+    }
+}
+
+/// A double word `hi + lo` with an upper bound `e` on its distance from the true value.
+#[derive(Clone, Copy)]
+pub struct Dw {
+    pub hi: Real,
+    pub lo: Real,
+    pub e: Real,
+}
+
+impl Dw {
+    /// `a - b` of input doubles.
+    #[total]
+    #[inline]
+    pub fn diff(a: Real, b: Real) -> Self
+        ensures { result ≡ specs.dw_diff a b }
+    {
+        let (hi, lo) = two_sum(a, -b);
+        Self { hi, lo, e: 0.0 }
+    }
+
+    /// `a + b` of input doubles.
+    #[total]
+    #[inline]
+    pub fn sum(a: Real, b: Real) -> Self
+        ensures { result ≡ specs.dw_sum a b }
+    {
+        let (hi, lo) = two_sum(a, b);
+        Self { hi, lo, e: 0.0 }
+    }
+
+    /// An input double, exact.
+    #[total]
+    #[inline]
+    pub const fn of(v: Real) -> Self
+        ensures { result ≡ specs.dw_of v }
+    {
+        Self {
+            hi: v,
+            lo: 0.0,
+            e: 0.0,
+        }
+    }
+
+    /// `s + t` renormalised with the bound `e`, grown for its arithmetic.
+    #[total]
+    #[inline]
+    pub fn grown(s: Real, t: Real, e: Real) -> Self
+        ensures { result ≡ specs.dw_grown s t e }
+    {
+        let (hi, lo) = two_sum(s, t);
+        Self {
+            hi,
+            lo,
+            e: e * FE_GROW + FE_SLOP,
+        }
+    }
+
+    #[total]
+    #[inline]
+    pub fn add(self, o: Self) -> Self
+        ensures { result ≡ specs.dw_add self o }
+    {
+        let (s, r) = two_sum(self.hi, o.hi);
+        let t = (r + self.lo) + o.lo;
+        Self::grown(
+            s,
+            t,
+            self.e + o.e + EIGHT * DW_U2 * (self.hi.abs() + o.hi.abs()),
+        )
+    }
+
+    #[total]
+    #[inline]
+    pub const fn neg(self) -> Self
+        ensures { result ≡ specs.dw_neg self }
+    {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+            e: self.e,
+        }
+    }
+
+    #[total]
+    #[inline]
+    pub fn sub(self, o: Self) -> Self
+        ensures { result ≡ specs.dw_sub self o }
+    {
+        self.add(o.neg())
+    }
+
+    #[total]
+    #[inline]
+    pub fn mul(self, o: Self) -> Self
+        ensures { result ≡ specs.dw_mul self o }
+    {
+        let (p, r) = two_prod(self.hi, o.hi);
+        let t = r + (self.hi * o.lo + self.lo * o.hi);
+        let (a, b) = (
+            self.hi.abs() * (ONE + EPSILON),
+            o.hi.abs() * (ONE + EPSILON),
+        );
+        Self::grown(
+            p,
+            t,
+            a * o.e + b * self.e + self.e * o.e + SIXTEEN * DW_U2 * self.hi.abs() * o.hi.abs(),
+        )
+    }
+
+    /// The double word as an `Fe`.
+    #[total]
+    #[inline]
+    pub fn to_fe(self) -> Fe
+        ensures { result ≡ specs.dw_to_fe self }
+    {
+        Fe::grown(self.hi, self.e + self.lo.abs())
+    }
+}
+
+/// Whether every coordinate is at most `DW_MAX` in magnitude (so finite).
+#[total]
+#[inline]
+pub(crate) fn dw_takes(points: &[[Real; 2]]) -> bool
+    ensures { result ≡ specs.dw_takes points.now }
+{
+    // The Rust text is `points.iter().flatten().all(..)`: see `arc_finite`.
+    points.iter().all(|p| p.iter().all(|x| x.abs() <= DW_MAX))
+}

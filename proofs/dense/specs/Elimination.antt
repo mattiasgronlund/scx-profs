@@ -1,0 +1,147 @@
+-- The elimination with complete pivoting, for any kind of number. It follows the code:
+-- a matrix is the list of its rows, and each row has its right-hand side last.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb
+from RattleLanguage.Options use all
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], foldl, map, zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub record Operations (A : Type 0) : Type 0 where
+  pub nought : A
+  pub one : A
+  -- An entry must have a size above this to be a pivot.
+  pub floor : A
+  pub minus : A → A → A
+  pub times : A → A → A
+  pub over : A → A → A
+  pub negative : A → A
+  pub size : A → A
+  pub greater : A → A → A
+  pub vanishes : A → Bool
+  -- `below x y`: x < y. `most x y`: x ≤ y. Both are false for a NaN.
+  pub below : A → A → Bool
+  pub most : A → A → Bool
+
+-- The items `i` and `j` change places. `d` stands for an item past the end.
+abbrev pub swapped : {A : Type 0} (d : A) → List A → (i j : ℕ) → List A
+swapped d l i j = set (set l i (get_or l j d)) j (get_or l i d)
+
+-- `f` of the number and the value of each item. The first number is `i`.
+abbrev pub numbered : {A : Type 0} (f : ℕ → A → A) (i : ℕ) → List A → List A
+numbered f i [] = []
+numbered f i (x ∷ rest) = f i x ∷ numbered f (suc i) rest
+
+-- 0, 1, .., n - 1
+abbrev pub upto : ℕ → List ℕ
+upto zero = []
+upto (suc n) = upto n ++ [ n ]
+
+-- The state of the elimination: the number of pivots, the rows, and the unknown of each column
+pub record Reduced (A : Type 0) : Type 0 where
+  pub rank : ℕ
+  pub rows : List (List A)
+  pub unknowns : List ℕ
+
+mod _ {A : Type 0} (O : Operations A) where
+  -- The entry of row `i` and column `j`
+  abbrev pub entry : List (List A) → (i j : ℕ) → A
+  entry rows i j = get_or (get_or rows i []) j O.nought
+
+  -- ---- The rows in their scale
+
+  abbrev pub peak : List A → A
+  peak row = foldl (λ m x. O.greater m (O.size x)) O.nought row
+
+  -- The divisor of a row: its largest size, and one for a row of zeros
+  abbrev pub scale : List A → A
+  scale row = cond (O.below O.nought (peak row)) (peak row) O.one
+
+  abbrev pub scaled_row : List A → A → List A
+  scaled_row row rhs = map (λ x. O.over x (scale row)) row ++ [ O.over rhs (scale row) ]
+
+  -- One row of `n` entries for each right-hand side
+  abbrev pub scaled_rows : (n : ℕ) → (entries right : List A) → List (List A)
+  scaled_rows n entries [] = []
+  scaled_rows n entries (rhs ∷ right) = scaled_row (take n entries) rhs ∷ scaled_rows n (drop n entries) right
+
+  -- ---- The place of the pivot
+
+  -- The best size until now and its place. An entry of a larger size takes over.
+  abbrev pub look : (i j : ℕ) → A → A × Option (ℕ × ℕ) → A × Option (ℕ × ℕ)
+  look i j x best = cond (O.below best.0 (O.size x)) (O.size x, some (i, j)) best
+
+  -- The first `c` entries of row `i` from column `k` on
+  abbrev pub seen : List (List A) → (i k c : ℕ) → A × Option (ℕ × ℕ) → A × Option (ℕ × ℕ)
+  seen rows i k zero best = best
+  seen rows i k (suc c) best = look i (k + c) (entry rows i (k + c)) (seen rows i k c best)
+
+  -- The first `c` rows from row `k` on, in the columns `k` to `n - 1`
+  abbrev pub searched : List (List A) → (n k c : ℕ) → A × Option (ℕ × ℕ)
+  searched rows n k zero = (O.floor, none)
+  searched rows n k (suc c) = seen rows (k + c) k (n - k) (searched rows n k c)
+
+  abbrev pub pick : List (List A) → (n k : ℕ) → Option (ℕ × ℕ)
+  pick rows n k = (searched rows n k (length rows - k)).1
+
+  -- ---- One step
+
+  -- The multiple of the pivot's row that row `row` loses
+  abbrev pub multiple : (k : ℕ) (pivot row : List A) → A
+  multiple k pivot row = O.over (get_or row k O.nought) (get_or pivot k O.nought)
+
+  -- Row `i` loses it from column `k` on. The pivot's own row stays, and a row with the multiple zero.
+  abbrev pub cleared_row : (k : ℕ) (pivot : List A) (i : ℕ) → List A → List A
+  cleared_row k pivot i row =
+      cond (eqb i k || O.vanishes (multiple k pivot row)) row
+        (take k row ++ zip_with (λ x p. O.minus x (O.times (multiple k pivot row) p)) (drop k row) (drop k pivot))
+
+  abbrev pub eliminated : (k : ℕ) → List (List A) → List (List A)
+  eliminated k rows = numbered (cleared_row k (get_or rows k [])) 0 rows
+
+  -- The pivot of row `i` and column `j` goes to row `k` and column `k`, `k` the rank, and leaves the other rows.
+  abbrev pub step : ℕ × ℕ → Reduced A → Reduced A
+  step at s = record {
+    rank = suc s.rank;
+    rows = eliminated s.rank (map (λ row. swapped O.nought row at.1 s.rank) (swapped [] s.rows at.0 s.rank));
+    unknowns = swapped 0 s.unknowns at.1 s.rank;
+  }
+
+  -- At most `fuel` steps, until there is no pivot
+  abbrev pub run : (n fuel : ℕ) → Reduced A → Reduced A
+  run n zero s = s
+  run n (suc fuel) s = elim (pick s.rows n s.rank) [ | none ↦ s | some at ↦ run n fuel (step at s) ]
+
+  -- ---- The solutions
+
+  mod _ (rows : List (List A)) (unknowns : List ℕ) (n : ℕ) (free : Option ℕ) where
+    -- The number on the right of row `i`: the last column, or the column of a free unknown with the other sign
+    abbrev pub right_of : ℕ → A
+    right_of i = elim free [ | none ↦ entry rows i n | some f ↦ O.negative (entry rows i f) ]
+
+    -- The unknowns of the first `k` rows, and zero for all others
+    abbrev pub solution_of : ℕ → List A
+    solution_of zero = replicate n O.nought
+    solution_of (suc k) = set (solution_of k) (get_or unknowns k 0) (O.over (right_of k) (entry rows k k))
+
+  -- Column `f` is free: its unknown is one, and the other free unknowns are zero.
+  abbrev pub direction : (n : ℕ) → Reduced A → (f : ℕ) → List A
+  direction n s f = set (solution_of s.rows s.unknowns n (some f) s.rank) (get_or s.unknowns f 0) O.one
+
+  -- The first `c` directions
+  abbrev pub directions_of : (n : ℕ) → Reduced A → (c : ℕ) → List (List A)
+  directions_of n s zero = []
+  directions_of n s (suc c) = directions_of n s c ++ [ direction n s (s.rank + c) ]
+
+  -- Each row without a pivot misses by at most `tolerance`: its right-hand side is that small.
+  abbrev pub meets : (n : ℕ) (tolerance : A) → Reduced A → Bool
+  meets n tolerance s = all (λ row. O.most (O.size (get_or row n O.nought)) tolerance) (drop s.rank s.rows)
+
+  -- ---- All of it, for a matrix of `m` rows and `n` columns with the entries `entries`, row after row
+
+  abbrev pub start : (n : ℕ) (entries right : List A) → Reduced A
+  start n entries right = record { rank = 0; rows = scaled_rows n entries right; unknowns = upto n; }
+
+  abbrev pub finish : (m n : ℕ) (entries right : List A) → Reduced A
+  finish m n entries right = run n (min m n) (start n entries right)

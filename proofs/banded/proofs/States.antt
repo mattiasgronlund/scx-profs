@@ -1,0 +1,399 @@
+-- What the arrays hold between the steps of the elimination
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.banded.crate.proofs.Lists use
+    apart, below_end, found, next_row, mapped_at, part, part_drop, part_length, part_take, set_after, set_before, zipped_at, patch, patch_in, patch_length, patch_out
+from Rattle.banded.crate.proofs.Steps use
+    carried_in, carried_row, carried_zero, reduced_column, reduced_in, reduced_row, reduced_zero
+from Rattle.banded.specs.Contracts use entry, float, nought
+from Rattle.banded.specs.Formulas use backed, factored, lessened, unknown, last, pushed, share
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from RattleFloats.Ieee use Float
+from native.List use drop, get_elem?, length-drop, length-map, length-take_of_le, length-zip_with, take, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.List use List, [], map, zip_with, ◌++◌
+from std.Option use some
+from native.Bool use eqb
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use cond, false, true
+
+-- The place of a number of the band in the rows
+abbrev pub at_place : (w band : ℕ) (a : List Float) (i j : ℕ) → Float
+at_place w band a i j = get_or a (i * w + band + j - i) nought
+
+mod _ (w size band N : ℕ) (start : ℕ → ℕ → Float) (right : ℕ → ℕ → Float) where
+  abbrev pub matrix : (k : ℕ) → ℕ → ℕ → Float
+  matrix = factored float size band start
+
+  abbrev pub side : (k i c : ℕ) → Float
+  side k i c = pushed float size band start (λ r. right r c) k i
+
+  pub record Sizes (a : List Float) (x : List (List Float)) : Type 0 where
+    pub wide : w ≡ 2 * band + 1
+    pub long : length a ≡ size * w
+    pub tall : length x ≡ size
+    pub rows : (i : ℕ) → i < size → length (get_or x i []) ≡ N
+
+  -- The rows before `i` are after the pivot `k`, and the others are before it. Nothing reads the other numbers of the band.
+  pub record Half (k i : ℕ) (a : List Float) (x : List (List Float)) : Type 0 where
+    pub sizes : Sizes a x
+    pub above : (r j : ℕ) → r < size → j < size → r ≤ band + j → j ≤ band + r → r < i → (suc k ≤ j) ⊎ (r ≤ j)
+        → at_place w band a r j ≡ matrix (suc k) r j
+    pub below : (r j : ℕ) → r < size → j < size → r ≤ band + j → j ≤ band + r → i ≤ r → (k ≤ j) ⊎ (r ≤ j)
+        → at_place w band a r j ≡ matrix k r j
+    pub side_above : (r c : ℕ) → r < size → c < N → r < i → entry x r c ≡ side (suc k) r c
+    pub side_below : (r c : ℕ) → r < size → c < N → i ≤ r → entry x r c ≡ side k r c
+
+  -- All rows are before the pivot `k`.
+  pub record Whole (k : ℕ) (a : List Float) (x : List (List Float)) : Type 0 where
+    pub sizes : Sizes a x
+    pub cells : (r j : ℕ) → r < size → j < size → r ≤ band + j → j ≤ band + r → (k ≤ j) ⊎ (r ≤ j)
+        → at_place w band a r j ≡ matrix k r j
+    pub sides : (r c : ℕ) → r < size → c < N → entry x r c ≡ side k r c
+
+  pub half_first : (k : ℕ) (a : List Float) (x : List (List Float)) → Whole k a x → Half k (suc k) a x
+  half_first k a x whole = record {
+    sizes = whole.sizes;
+    above = λ r j r_in j_in low high r_up live.
+        whole.cells r j r_in j_in low high (elim live [ | inl right ↦ inl omega | inr up ↦ inr up ])
+        ∙ sym (reduced_row float size band (matrix k) k r j (λ kr _. absurd omega));
+    below = λ r j r_in j_in low high _ live. whole.cells r j r_in j_in low high live;
+    side_above = λ r c r_in c_in r_up.
+        whole.sides r c r_in c_in ∙ sym (carried_row float size band (matrix k) k r (λ q. side k q c) (λ kr _. absurd omega));
+    side_below = λ r c r_in c_in _. whole.sides r c r_in c_in;
+  }
+
+  pub half_last : (k i : ℕ) (a : List Float) (x : List (List Float)) → last float size band k ≤ i → Half k i a x → Whole (suc k) a x
+  half_last k i a x done half = record {
+    sizes = half.sizes;
+    cells = λ r j r_in j_in low high live. elim (side_of r i) [
+      | inl up ↦ half.above r j r_in j_in low high up live
+      | inr down ↦
+          half.below r j r_in j_in low high down (elim live [ | inl right ↦ inl omega | inr up ↦ inr up ])
+          ∙ sym (reduced_row float size band (matrix k) k r j (λ _ under. absurd omega))
+    ];
+    sides = λ r c r_in c_in. elim (side_of r i) [
+      | inl up ↦ half.side_above r c r_in c_in up
+      | inr down ↦ half.side_below r c r_in c_in down
+          ∙ sym (carried_row float size band (matrix k) k r (λ q. side k q c) (λ _ under. absurd omega))
+    ];
+  } where
+    side_of : (r i : ℕ) → (r < i) ⊎ (i ≤ r)
+    side_of r i = omega
+
+  same_place : (r j i k : ℕ) → w ≡ 2 * band + 1 → r ≤ band + j → j ≤ band + r → i ≤ band + k → k ≤ band + i
+      → r * w + band + j - r ≡ i * w + band + k - i → (r ≡ i) × (j ≡ k)
+  same_place r j i k wide a b c d same =
+      let (rows, columns) = apart w r i (band + j - r) (band + k - i) omega omega omega in (rows, omega)
+
+  pub in_rows : (i j : ℕ) → w ≡ 2 * band + 1 → i < size → i ≤ band + j → j ≤ band + i → i * w + band + j - i < size * w
+  in_rows i j wide i_in low high = omega (below_end w i size (band + j - i) i_in omega)
+
+  half_next : (k i : ℕ) (a b : List Float) (x y : List (List Float)) → Half k i a x → Sizes b y
+      → ((r j : ℕ) → r < size → j < size → r ≤ band + j → j ≤ band + r → (r ≡ i → ⊥) → at_place w band b r j ≡ at_place w band a r j)
+      → ((j : ℕ) → j < size → i ≤ band + j → j ≤ band + i → (suc k ≤ j) ⊎ (i ≤ j) → at_place w band b i j ≡ matrix (suc k) i j)
+      → ((r c : ℕ) → (r ≡ i → ⊥) → entry y r c ≡ entry x r c)
+      → ((c : ℕ) → c < N → entry y i c ≡ side (suc k) i c)
+      → Half k (suc i) b y
+  half_next k i a b x y half sizes others mine side_others side_mine = record {
+    sizes = sizes;
+    above = λ r j r_in j_in low high r_up live. elim (here r i r_up) [
+      | inl is ↦ subst (λ r. at_place w band b r j ≡ matrix (suc k) r j) (sym is)
+          (mine j j_in (omega only (is, low)) (omega only (is, high)) (elim live [ | inl right ↦ inl right | inr up ↦ inr (omega only (is, up)) ]))
+      | inr up ↦ others r j r_in j_in low high (λ is. absurd omega) ∙ half.above r j r_in j_in low high up live
+    ];
+    below = λ r j r_in j_in low high down live.
+        others r j r_in j_in low high (λ is. absurd omega) ∙ half.below r j r_in j_in low high omega live;
+    side_above = λ r c r_in c_in r_up. elim (here r i r_up) [
+      | inl is ↦ subst (λ r. entry y r c ≡ side (suc k) r c) (sym is) (side_mine c c_in)
+      | inr up ↦ side_others r c (λ is. absurd omega) ∙ half.side_above r c r_in c_in up
+    ];
+    side_below = λ r c r_in c_in down. side_others r c (λ is. absurd omega) ∙ half.side_below r c r_in c_in omega;
+  } where
+    here : (r i : ℕ) → r < suc i → (r ≡ i) ⊎ (r < i)
+    here r i up = omega
+
+  -- What the first write of the inner loop does
+  pub set_other : (a : List Float) (i k : ℕ) (m : Float) (r j : ℕ) → w ≡ 2 * band + 1 → i ≤ band + k → k ≤ band + i
+      → r ≤ band + j → j ≤ band + r → ((r ≡ i) × (j ≡ k) → ⊥)
+      → at_place w band (set a (i * w + band + k - i) m) r j ≡ at_place w band a r j
+  set_other a i k m r j wide low high r_low r_high other =
+      get_or-set-ne a _ _ m nought (λ same. other (same_place r j i k wide r_low r_high low high (sym same)))
+
+  pub half_zero : (k i : ℕ) (a : List Float) (x : List (List Float)) (m : Float) → k < size → Half k i a x → k < i → i < last float size band k
+      → m ≡ share float size band (matrix k) k i → float.vanishes m ≡ true
+      → Half k (suc i) (set a (i * w + band + k - i) m) x
+  half_zero k i a x m k_in half ki i_last is none =
+      let wide = half.sizes.wide in
+      let gone = ap float.vanishes (sym is) ∙ none in
+      half_next k i a (set a (i * w + band + k - i) m) x x half
+        (record { wide = wide; long = length-set a _ m ∙ half.sizes.long; tall = half.sizes.tall; rows = half.sizes.rows })
+        (λ r j r_in j_in low high other. set_other a i k m r j wide omega omega low high (λ same. other same.0))
+        (λ j j_in low high live. set_other a i k m i j wide omega omega low high (λ same. absurd omega)
+          ∙ half.below i j omega j_in low high omega (inl omega)
+          ∙ sym (reduced_zero float size band (matrix k) k i j gone))
+        (λ r c _. refl)
+        (λ c c_in. half.side_below i c omega c_in omega
+          ∙ sym (carried_zero float size band (matrix k) k i (λ q. side k q c) gone))
+
+  equal_or : (r i : ℕ) → (r ≡ i) ⊎ (r ≡ i → ⊥)
+  equal_or r i = omega
+
+  -- The numbers of another row are before or after the patch.
+  other_row : (i s e r j : ℕ) → (r ≡ i → ⊥) → w ≡ 2 * band + 1 → r ≤ band + j → j ≤ band + r → e ≤ w
+      → (r * w + band + j - r < i * w + s) ⊎ (i * w + e ≤ r * w + band + j - r)
+  other_row i s e r j other wide low high short = elim (order_of r i other) [
+    | inl less ↦ inl (omega (below_end w r i (band + j - r) less omega))
+    | inr more ↦ inr (omega (below_end w i r 0 more omega, next_row w i r more))
+  ] where
+    order_of : (r i : ℕ) → (r ≡ i → ⊥) → (r < i) ⊎ (i < r)
+    order_of r i other = omega
+
+  pub half_update : (k i : ℕ) (a : List Float) (x : List (List Float)) (m : Float) (new row : List Float) (n : ℕ)
+      → k < size → Half k i a x → k < i → i < last float size band k
+      → m ≡ share float size band (matrix k) k i → float.vanishes m ≡ false
+      → n ≡ last float size band k - suc k → length new ≡ n
+      → ((q : ℕ) → q < n → get_or new q nought ≡ matrix k i (suc k + q) ⊟ (m ✕ matrix k k (suc k + q)))
+      → length row ≡ N → ((c : ℕ) → c < N → get_or row c nought ≡ side k i c ⊟ (m ✕ side k k c))
+      → Half k (suc i) (patch (set a (i * w + band + k - i) m) (i * w) (band + k + 1 - i) (band + k + 1 - i + n) new) (set x i row)
+  half_update k i a x m new row n k_in half ki i_last is some_ count long new_is row_long row_is =
+      let wide = half.sizes.wide in
+      let b = set a (i * w + band + k - i) m in
+      let s = band + k + 1 - i in
+      let kept = ap float.vanishes (sym is) ∙ some_ in
+      let b_long : length b ≡ size * w = length-set a _ m ∙ half.sizes.long in
+      let i_in : i < size = omega in
+      let last_in : (band + k + 1 - i + n ≤ 2 * band) = omega in
+      let fits : i * w + (s + n) ≤ length b = omega only (below_end w i size (2 * band) i_in (omega only wide), last_in, b_long) in
+      let new_long : length new ≡ s + n - s = omega only long in
+      let order : s ≤ s + n = omega in
+      let spot : (j : ℕ) → suc k ≤ j → i * w + band + j - i ≡ i * w + s + (j - suc k) = λ j after. omega in
+      let back : (j : ℕ) → suc k ≤ j → suc k + (j - suc k) ≡ j = λ j after. omega in
+      let columns : (j : ℕ) → (j < suc k) ⊎ (((suc k ≤ j) × (j < last float size band k)) ⊎ (last float size band k ≤ j)) = λ j. omega in
+      let outside = λ (r j : ℕ) (out : (r * w + band + j - r < i * w + s) ⊎ (i * w + (s + n) ≤ r * w + band + j - r)).
+        patch_out b (i * w) s (s + n) new nought (r * w + band + j - r) fits order new_long out in
+      half_next k i a (patch b (i * w) s (s + n) new) x (set x i row) half
+        (record {
+          wide = wide;
+          long = patch_length b (i * w) s (s + n) new fits order new_long ∙ b_long;
+          tall = length-set x i row ∙ half.sizes.tall;
+          rows = λ r r_in. elim (equal_or r i) [
+            | inl here ↦ ap (λ l. length l) (ap (λ r. get_or (set x i row) r []) here ∙ get_or-set_same x i row [] (omega only (i_in, half.sizes.tall))) ∙ row_long
+            | inr other ↦ ap (λ l. length l) (get_or-set-ne x _ _ row [] (λ same. other (sym same))) ∙ half.sizes.rows r r_in
+          ] })
+        (λ r j r_in j_in low high other.
+          outside r j (other_row i s (s + n) r j other wide low high (omega only (last_in, wide))) ∙ set_other a i k m r j wide omega omega low high (λ same. other same.0))
+        (λ j j_in low high live. elim (columns j) [
+          | inl before ↦ outside i j (inl omega)
+              ∙ set_other a i k m i j wide omega omega low high (λ same. absurd omega)
+              ∙ half.below i j i_in j_in low high omega (inl omega)
+              ∙ sym (reduced_column float size band (matrix k) k i j (λ kj _. absurd omega))
+          | inr (inl (after, short)) ↦
+              ap (λ at. get_or (patch b (i * w) s (s + n) new) at nought) (spot j after)
+              ∙ patch_in b (i * w) s (s + n) new nought (j - suc k) fits order new_long omega
+              ∙ new_is (j - suc k) omega
+              ∙ (λ t. matrix k i (back j after t) ⊟ (is t ✕ matrix k k (back j after t)))
+              ∙ sym (reduced_in float size band (matrix k) k i j ki i_last kept after omega)
+          | inr (inr past) ↦ outside i j (inr omega)
+              ∙ set_other a i k m i j wide omega omega low high (λ same. absurd omega)
+              ∙ half.below i j i_in j_in low high omega (inl omega)
+              ∙ sym (reduced_column float size band (matrix k) k i j (λ _ jl. absurd omega))
+        ])
+        (λ r c other. ap (λ l. get_or l c nought) (get_or-set-ne x _ _ row [] (λ same. other (sym same))))
+        (λ c c_in. ap (λ l. get_or l c nought) (get_or-set_same x i row [] (omega only (i_in, half.sizes.tall)))
+          ∙ row_is c c_in
+          ∙ ap (λ v. side k i c ⊟ (v ✕ side k k c)) is
+          ∙ sym (carried_in float size band (matrix k) k i (λ q. side k q c) ki i_last kept))
+
+  -- `*c -= m * up`
+  abbrev pub taken_off : Float → Float → Float → Float
+  taken_off m c up = c ⊟ (m ✕ up)
+
+  -- The two loops of one lower row, with the lists as the slices give them
+  pub half_written : (k i : ℕ) (a : List Float) (x : List (List Float)) (m : Float)
+      (top old new : List Float) (value lead row : List Float) (n : ℕ)
+      → k < size → Half k i a x → k < i → i < last float size band k
+      → m ≡ share float size band (matrix k) k i → float.vanishes m ≡ false
+      → n ≡ last float size band k - suc k
+      → top ≡ drop (k * w + band + (k + 1) - k) (take (k * w + band + last float size band k - k)
+          (take (i * w) (set a (i * w + band + k - i) m)))
+      → old ≡ drop (band + k + 1 - i) (take (band + k + 1 - i + n) (drop (i * w) (set a (i * w + band + k - i) m)))
+      → new ≡ zip_with (taken_off m) old top
+      → get_elem? (take i x) k ≡ some lead → get_elem? (drop i x) 0 ≡ some value
+      → row ≡ zip_with (taken_off m) value lead
+      → Half k (suc i) (patch (set a (i * w + band + k - i) m) (i * w) (band + k + 1 - i) (band + k + 1 - i + n) new)
+          (take i x ++ set (drop i x) 0 row)
+  half_written k i a x m top old new value lead row n k_in half ki i_last is some_ count top_is old_is new_is lead_is value_is row_is =
+      let wide = half.sizes.wide in
+      let place = i * w + band + k - i in
+      let b = set a place m in
+      let s = band + k + 1 - i in
+      let b_long : length b ≡ size * w = length-set a _ m ∙ half.sizes.long in
+      let i_in : i < size = omega in
+      let last_in : s + n ≤ 2 * band + 1 = omega in
+      let under : k * w + w ≤ i * w = next_row w k i ki in
+      let ends : i * w + w ≤ size * w = next_row w i size i_in in
+      let front_long : length (take (i * w) b) ≡ i * w = length-take_of_le (i * w) b (omega only (ends, b_long)) in
+      let rest_long : length (drop (i * w) b) ≡ size * w - i * w = length-drop (i * w) b ∙ ap (λ l. l - i * w) b_long in
+      let top_long : length top ≡ n = ap length top_is
+        ∙ part_length (take (i * w) b) _ _ (omega only (front_long, under, wide, i_last, ki)) ∙ omega in
+      let old_long : length old ≡ n = ap length old_is
+        ∙ part_length (drop (i * w) b) s (s + n) (omega only (rest_long, ends, last_in, wide)) ∙ omega in
+      let (_, lead_at) = found (take i x) k lead [] lead_is in
+      let (_, value_at) = found (drop i x) 0 value [] value_is in
+      let lead_row : lead ≡ get_or x k [] = sym lead_at ∙ part_take x i k [] ki in
+      let same_i : i + 0 ≡ i = omega in
+      let value_row : value ≡ get_or x i [] = sym value_at ∙ part_drop x i 0 [] ∙ ap (λ q. get_or x q []) same_i in
+      let lead_long : length lead ≡ N = ap (λ l. length l) lead_row ∙ half.sizes.rows k k_in in
+      let value_long : length value ≡ N = ap (λ l. length l) value_row ∙ half.sizes.rows i i_in in
+      let place_old : (q : ℕ) → i * w + (s + q) ≡ i * w + band + (suc k + q) - i = λ q. omega in
+      let place_top : (q : ℕ) → k * w + band + (k + 1) - k + q ≡ k * w + band + (suc k + q) - k = λ q. omega in
+      let old_at : (q : ℕ) → q < n → get_or old q nought ≡ matrix k i (suc k + q) = λ q q_in.
+        ap (λ l. get_or l q nought) old_is
+        ∙ part (drop (i * w) b) s (s + n) q nought (omega only q_in)
+        ∙ part_drop b (i * w) (s + q) nought
+        ∙ ap (λ p. get_or b p nought) (place_old q)
+        ∙ set_other a i k m i (suc k + q) wide omega omega omega omega (λ same. absurd omega)
+        ∙ half.below i (suc k + q) i_in omega omega omega omega (inl omega) in
+      let top_at : (q : ℕ) → q < n → get_or top q nought ≡ matrix k k (suc k + q) = λ q q_in.
+        ap (λ l. get_or l q nought) top_is
+        ∙ part (take (i * w) b) _ _ q nought omega
+        ∙ part_take b (i * w) _ nought (omega only (under, wide, i_last, ki, q_in, count))
+        ∙ ap (λ p. get_or b p nought) (place_top q)
+        ∙ set_other a i k m k (suc k + q) wide omega omega omega omega (λ same. absurd omega)
+        ∙ half.above k (suc k + q) k_in omega omega omega ki (inl omega)
+        ∙ reduced_row float size band (matrix k) k k (suc k + q) (λ kk _. absurd omega) in
+      let lead_side : (c : ℕ) → c < N → entry x k c ≡ side k k c = λ c c_in.
+        half.side_above k c k_in c_in ki ∙ carried_row float size band (matrix k) k k (λ q. side k q c) (λ kk _. absurd omega) in
+      subst (λ y. Half k (suc i) (patch b (i * w) s (s + n) new) y) (sym (set_after x i row))
+        (half_update k i a x m new row n k_in half ki i_last is some_ count
+          (ap length new_is ∙ length-zip_with (taken_off m) old top ∙ omega only (old_long, top_long))
+          (λ q q_in.
+            ap (λ l. get_or l q nought) new_is
+            ∙ zipped_at (taken_off m) old top nought nought q (omega only (old_long, q_in)) (omega only (top_long, q_in))
+            ∙ (λ t. taken_off m (old_at q q_in t) (top_at q q_in t)))
+          (ap length row_is ∙ length-zip_with (taken_off m) value lead ∙ omega only (value_long, lead_long))
+          (λ c c_in.
+            ap (λ l. get_or l c nought) row_is
+            ∙ zipped_at (taken_off m) value lead nought nought c (omega only (value_long, c_in)) (omega only (lead_long, c_in))
+            ∙ (λ t. taken_off m (get_or (value_row t) c nought) (get_or (lead_row t) c nought))
+            ∙ (λ t. taken_off m (half.side_below i c i_in c_in omega t) (lead_side c c_in t))))
+
+  -- ---- The substitution, from the last row up
+
+  abbrev pub after : (t r c : ℕ) → Float
+  after t r c = backed float size band (matrix size) (λ q. side size q c) t r
+
+  -- The rows from `e` have their unknowns.
+  pub record Back (e : ℕ) (a : List Float) (x : List (List Float)) : Type 0 where
+    pub sizes : Sizes a x
+    pub under : e ≤ size
+    pub upper : (r j : ℕ) → r < size → j < size → r ≤ j → j ≤ band + r → at_place w band a r j ≡ matrix size r j
+    pub answers : (r c : ℕ) → r < size → c < N → entry x r c ≡ after (size - e) r c
+
+  pub back_first : (a : List Float) (x : List (List Float)) → Whole size a x → Back size a x
+  back_first a x whole = record {
+    sizes = whole.sizes;
+    under = omega;
+    upper = λ r j r_in j_in order high. whole.cells r j r_in j_in omega high (inr order);
+    answers = λ r c r_in c_in. whole.sides r c r_in c_in ∙ ap (λ t. after t r c) no_rows;
+  } where
+    no_rows : 0 ≡ size - size
+    no_rows = omega
+
+  -- What the unknown `i` loses before the division, after `n` products
+  abbrev pub lost : (i n c : ℕ) → Float
+  lost i n c = lessened float size band (matrix size) (λ q. after (size - suc i) q c) i (after (size - suc i) i c) n
+
+  pub back_next : (i : ℕ) (a : List Float) (x : List (List Float)) (row : List Float) → Back (suc i) a x → length row ≡ N
+      → ((c : ℕ) → c < N → get_or row c nought ≡ unknown float size band (matrix size) (λ q. after (size - suc i) q c) i)
+      → Back i a (set x i row)
+  back_next i a x row back long row_is = record {
+    sizes = record {
+      wide = back.sizes.wide;
+      long = back.sizes.long;
+      tall = length-set x i row ∙ back.sizes.tall;
+      rows = λ r r_in. elim (equal_or r i) [
+        | inl here ↦ ap (λ l. length l) (ap (λ r. get_or (set x i row) r []) here ∙ written) ∙ long
+        | inr other ↦ ap (λ l. length l) (get_or-set-ne x _ _ row [] (λ same. other (sym same))) ∙ back.sizes.rows r r_in
+      ];
+    };
+    under = omega back.under;
+    upper = back.upper;
+    answers = λ r c r_in c_in. elim (equal_or r i) [
+      | inl here ↦ ap (λ r. entry (set x i row) r c) here ∙ ap (λ l. get_or l c nought) written ∙ row_is c c_in
+          ∙ sym (ap (λ r. after (size - i) r c) here ∙ ap (λ t. after t i c) count ∙ backed_here c)
+      | inr other ↦ ap (λ l. get_or l c nought) (get_or-set-ne x _ _ row [] (λ same. other (sym same)))
+          ∙ back.answers r c r_in c_in ∙ sym (ap (λ t. after t r c) count ∙ backed_other r c other)
+    ];
+  } where
+    itself : (i : ℕ) → eqb i i ≡ true
+    itself i = grind
+    count : size - i ≡ suc (size - suc i)
+    count = omega back.under
+    this : size - suc (size - suc i) ≡ i
+    this = omega back.under
+    written : get_or (set x i row) i [] ≡ row
+    written = get_or-set_same x i row [] (omega only (back.under, back.sizes.tall))
+    backed_here : (c : ℕ) → after (suc (size - suc i)) i c ≡ unknown float size band (matrix size) (λ q. after (size - suc i) q c) i
+    backed_here c =
+        let row_of : ℕ → Float = λ q. unknown float size band (matrix size) (λ p. after (size - suc i) p c) q in
+        ap (λ q. cond (eqb i q) (row_of q) (after (size - suc i) i c)) this
+        ∙ ap (λ b. cond b (row_of i) (after (size - suc i) i c)) (itself i)
+    not_it : (r : ℕ) → (r ≡ i → ⊥) → eqb r (size - suc (size - suc i)) ≡ false
+    not_it r other = grind only (this, other)
+    backed_other : (r c : ℕ) → (r ≡ i → ⊥) → after (suc (size - suc i)) r c ≡ after (size - suc i) r c
+    backed_other r c other =
+        ap (λ b. cond b (unknown float size band (matrix size) (λ p. after (size - suc i) p c) (size - suc (size - suc i)))
+          (after (size - suc i) r c)) (not_it r other)
+
+  -- The row `i` before its first product
+  pub lost_first : (i : ℕ) (a : List Float) (x : List (List Float)) (row : List Float) → Back (suc i) a x → row ≡ get_or x i []
+      → (length row ≡ N) × ((c : ℕ) → c < N → get_or row c nought ≡ lost i 0 c)
+  lost_first i a x row back is =
+      ( ap (λ l. length l) is ∙ back.sizes.rows i back.under
+      , λ c c_in. ap (λ l. get_or l c nought) is ∙ back.answers i c back.under c_in )
+
+  -- One more product
+  pub lost_next : (i n : ℕ) (a : List Float) (x : List (List Float)) (u : Float) (old new lower : List Float) → Back (suc i) a x
+      → suc i + n < last float size band i → u ≡ at_place w band a i (suc i + n) → lower ≡ get_or x (suc i + n) []
+      → new ≡ zip_with (taken_off u) old lower
+      → length old ≡ N → ((c : ℕ) → c < N → get_or old c nought ≡ lost i n c)
+      → (length new ≡ N) × ((c : ℕ) → c < N → get_or new c nought ≡ lost i (suc n) c)
+  lost_next i n a x u old new lower back small u_is lower_is new_is long old_is =
+      let j_in : suc i + n < size = omega in
+      let lower_long : length lower ≡ N = ap (λ l. length l) lower_is ∙ back.sizes.rows (suc i + n) j_in in
+      let entry_is : u ≡ matrix size i (suc i + n) = u_is ∙ back.upper i (suc i + n) back.under j_in omega omega in
+      ( ap (λ l. length l) new_is ∙ length-zip_with (taken_off u) old lower ∙ omega only (long, lower_long)
+      , λ c c_in.
+          ap (λ l. get_or l c nought) new_is
+          ∙ zipped_at (taken_off u) old lower nought nought c (omega only (long, c_in)) (omega only (lower_long, c_in))
+          ∙ (λ t. taken_off (entry_is t) (old_is c c_in t) (get_or (lower_is t) c nought))
+          ∙ ap (λ v. taken_off (matrix size i (suc i + n)) (lost i n c) v) (back.answers (suc i + n) c j_in c_in)
+          ∙ ap (λ p. taken_off (matrix size i p) (lost i n c) (after (size - suc i) p c)) (same_place_of i n) )
+    where
+      same_place_of : (i n : ℕ) → suc i + n ≡ i + 1 + n
+      same_place_of i n = omega
+
+  -- The division ends the row.
+  pub lost_last : (i n : ℕ) (a : List Float) (x : List (List Float)) (d : Float) (old new : List Float) → Back (suc i) a x
+      → suc i + n ≡ last float size band i → d ≡ at_place w band a i i → new ≡ map (λ v. v ⟋ d) old
+      → length old ≡ N → ((c : ℕ) → c < N → get_or old c nought ≡ lost i n c)
+      → Back i a (set x i new)
+  lost_last i n a x d old new back ends d_is new_is long old_is =
+      let d_at : d ≡ matrix size i i = d_is ∙ back.upper i i back.under back.under omega omega in
+      let count : n ≡ last float size band i - (i + 1) = omega only ends in
+      back_next i a x new back (ap (λ l. length l) new_is ∙ length-map old (λ v. v ⟋ d) ∙ long)
+        (λ c c_in. ap (λ l. get_or l c nought) new_is ∙ mapped_at (λ v. v ⟋ d) old nought c (omega only (long, c_in))
+          ∙ (λ t. (old_is c c_in ∙ ap (λ n. lost i n c) count) t ⟋ d_at t))
+
+  pub top_count : (k i : ℕ) (a : List Float) (x : List (List Float)) (m : Float) → Half k i a x → k < i → i < last float size band k
+      → length (drop (k * w + band + (k + 1) - k) (take (k * w + band + last float size band k - k) (take (i * w) (set a (i * w + band + k - i) m))))
+        ≡ last float size band k - suc k
+  top_count k i a x m half ki i_last =
+      let wide = half.sizes.wide in
+      let b = set a (i * w + band + k - i) m in
+      let b_long : length b ≡ size * w = length-set a _ m ∙ half.sizes.long in
+      let under : k * w + w ≤ i * w = next_row w k i ki in
+      let ends : i * w + w ≤ size * w = next_row w i size omega in
+      let front_long : length (take (i * w) b) ≡ i * w = length-take_of_le (i * w) b (omega only (ends, b_long)) in
+      part_length (take (i * w) b) _ _ (omega only (front_long, under, wide, i_last, ki)) ∙ omega

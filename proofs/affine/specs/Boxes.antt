@@ -1,0 +1,86 @@
+-- The box around the eight corners that a map moves, on doubles.
+from Rattle.affine.specs.Certified use gamma
+from Rattle.affine.specs.Contracts use Refuses
+from Rattle.affine.specs.Formulas use all_finite, apply, first, second, third
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.errors.types use Invalid, NumError
+from Rattle.extents.specs use checked3
+from Rattle.extents.types use Extent3d
+from Rattle.vectors.specs use moved, moved_back, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, canonicalize, eq, inf, is_nan, lt, neg, of_bits, to_bits
+use Rattle.core.specs.Numbers.F64.Plain as plain
+from Rattle.affine.specs.Regularity use normal_least
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from std.Bool use Bool, cond, false, true, ◌||◌
+from native.Bool use eqb
+from Prim.Native.Nat use suc, zero as nought, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌
+from std.Path use ◌≡◌
+
+-- The next double above `x`, by its bits. A NaN and `+inf` stay as they are.
+abbrev pub step_up : Float → Float
+step_up x =
+    cond (is_nan x || eq x (inf false)) x
+      (cond (eq x zero) (canonicalize (of_bits binary64 1))
+        (cond (lt zero x) (canonicalize (of_bits binary64 (to_bits binary64 x +ℕ 1)))
+          (canonicalize (of_bits binary64 (to_bits binary64 x -ℕ 1)))))
+
+abbrev pub step_down : Float → Float
+step_down x = cond (is_nan x) x (canonicalize (neg (step_up (canonicalize (neg x)))))
+
+-- ---- The eight corners
+
+abbrev pub is_even : ℕ → Bool
+is_even n = eqb (n % 2) 0
+
+-- The corner with the number `n`: its bits choose between the low side and the high side.
+abbrev pub corner : Extent3d → ℕ → Point3 Float
+corner b n = record {
+  x = cond (is_even n) b.min.x b.max.x;
+  y = cond (is_even (n /ℕ 2)) b.min.y b.max.y;
+  z = cond (is_even (n /ℕ 4)) b.min.z b.max.z;
+}
+
+-- How far the image of `p` can be from the exact one on one axis: `gamma_5` of the sum of the sizes, and a bit more
+abbrev pub margin_of : Point3 Float → (t a b c : Float) → Float
+margin_of p t a b c =
+    gamma 5 * (((abs t + abs (p.x * a)) + abs (p.y * b)) + abs (p.z * c)) + normal_least
+
+abbrev pub margin : Affine → Point3 Float → Vec3 Float
+margin m p = record {
+  x = margin_of p m.shift.x (first m).x (second m).x (third m).x;
+  y = margin_of p m.shift.y (first m).y (second m).y (third m).y;
+  z = margin_of p m.shift.z (first m).z (second m).z (third m).z;
+}
+
+abbrev on_each : (Float → Float → Float) → Point3 Float → Point3 Float → Point3 Float
+on_each f p q = record { x = f p.x q.x; y = f p.y q.y; z = f p.z q.z }
+
+abbrev moved_each : (Float → Float) → Point3 Float → Point3 Float
+moved_each f p = record { x = f p.x; y = f p.y; z = f p.z }
+
+-- The two ends grow to hold the image of `p` with its margin.
+abbrev pub grown : Affine → Point3 Float → Point3 Float × Point3 Float → Point3 Float × Point3 Float
+grown m p (low, high) =
+    ( on_each plain.least low (moved_each step_down (moved_back (apply m p) (margin m p)))
+    , on_each plain.greatest high (moved_each step_up (moved (apply m p) (margin m p))) )
+
+abbrev pub no_ends : Point3 Float × Point3 Float
+no_ends = (record { x = inf false; y = inf false; z = inf false }, record { x = inf true; y = inf true; z = inf true })
+
+-- The two ends after the first `n` corners
+unfoldable pub ends : Affine → Extent3d → ℕ → Point3 Float × Point3 Float
+ends m b nought = no_ends
+ends m b (suc n) = grown m (corner b n) (ends m b n)
+
+abbrev pub transformed_box : Affine → Extent3d → Option Extent3d
+transformed_box m b = checked3 (ends m b 8).0 (ends m b 8).1
+
+-- An error only for a map with a number that is not finite, or where `transformed_box` gives no box
+abbrev pub FiniteBox : Affine → Extent3d → Result Extent3d NumError → Type 0
+FiniteBox m b result = elim result [
+  | Ok r ↦ (all_finite m ≡ true) × (transformed_box m b ≡ Some r)
+  | Err e ↦ Refuses Invalid.NotFinite e × (all_finite m ≡ true → transformed_box m b ≡ None)
+]

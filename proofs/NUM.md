@@ -20,28 +20,31 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine | the circles and arcs (from line 1281) and the rest of `Affine` in work; lines 869 to 1280 are not started |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the other circles and arcs (from line 1864) in work; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | - | not started |
-| `regularized.rs` | 5 | 127 | solve | text and proofs in work |
+| `affine_fit.rs` | 12 | 154 | fits | text and proofs in work |
+| `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
 | `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
-| `dense.rs` | 6 | 146 | solve | text and proofs in work |
-| `banded.rs` | 5 | 124 | solve | text and proofs in work |
-| `qp.rs` | 17 | 388 | qp | text and proofs in work |
+| `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
+| `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
+| `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
+| `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | text and proofs in work |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): in work, on the branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
+remaining functions of `fmath` and `eft`: `sin_cos_terms`, `exact_product` and `less_product` are proved in
+the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved in `fmath_unit`.
 `Rigid2::onto` can now use `fmath_unit`.
 
-Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
-A trial merge of `gamma-1` into `num-proofs` has one conflict, in `proofs/units.py`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
-`fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
+`num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
+`compare.py` stops with an error.
 
 After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
 with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
+
+The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintainers about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`.
 
 ## Differences between doc comments and code
 
@@ -75,6 +78,37 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `ordered_solve`: an infinite pivot is refused in the dense form (`PatchSingular`), but the band form gives `Ok([0.0])`. An entry outside the band
   is lost with no error: for the diagonal 4 and one entry 1 outside the band, n = 4 and n = 5 give different answers. `Band` reads the upper half only,
   the dense form the lower half only. `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
+- `math.rs`, steps of the arc filters: `Dw::mul` can give an error limit that is too small, because `16.0 * DW_U2 * |a.hi|` underflows before the
+  product with `|b.hi|` (|a.hi| = 5.2e-306, |b.hi| = 7.1e75: limit 8e-323, error 7.9e-263). `Fe::div` and `Fe::scale` have such cases near 1e-308 too.
+  No wrong answer of a complete filter is known: about 300000 answers in a Python model were all in their limits.
+- `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
+  for the input: [1e-10] x = [1e300] gives `Some` with an infinite `origin`.
+- `dense::least_squares`: [1e200] and [1e-200] give `None`, although the column is independent, and [1e-150] x = [1e200] gives `Some([inf])`.
+  `dense::triangular_factor`: [1e-200] gives [0], and [1e200] gives [-inf].
+- `regularized::damped_least_squares`: the damping 1e-6 is lost against 1e10, so a repeated constraint gives `IllConditioned`.
+  `banded::solve_banded`: `NoDiagonal` has other cases than its doc comment says.
+- `eft::less_product`: "`err` is 0 where `x` is exact" and "at most about an ulp of `x`" are false for |c w| below 2^-968:
+  `less_product(0, 2^-500, 2^-500)` gives (-2^-1000, 2^-1022). The enclosure is correct for all doubles.
+- `eft::exact_product` gives `true` for (inf, 0, 0) and (NaN, 0, 0), and `false` for the exact product (0, 1, 0). For finite factors, `true` is correct.
+- `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
+- `Affine::axis_lengths`: "each within `gamma_4` of exact, relatively" is false where the squares underflow or overflow: the scale 1e-170 gives 0, and 1e155 gives inf.
+  `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
+- `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
+  - `orthonormal_frame`: "Errors: Non-finite coordinates" is false: X with (NaN, 0, 0) gives `Ok([X, Y])`. (1e-13, 0, 0) gives `NoDirection`.
+  - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
+  - `plane_offset_square_to` moves the normal as a vector. With z stretched by 2, the normal (1,0,1) and the axis (1,0,2) give `Some(0.0)`, but the placed
+    plane is not square to this axis. The true normal (2,0,1) gives `None`. A flat map gives `Some`, and an overflow gives `Some(inf)`.
+  - `rectangle_three_point`, not a square: a cursor on the base line gives a sliver in 12142 of 39204 integer cases, not `None`.
+  - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
+  - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
+    `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
+- `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
+  wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
+- `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
+  - `Infeasible { proven: true }` is false for G=[1], g=[0] and the row 1e-15 y >= 1, which y = 1e15 meets. The relative limit `PROOF` ignores the small coefficient.
+  - `Solved` can hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
+    A slack of NaN counts as "not violated".
+  - `Infeasible { proven: false }` for G=[1e14], g=[0], y >= 1, because the limit `NONE` is absolute. The rounding limit of `violation` ignores underflow.
 
 ## Functions with no proof that they end
 
@@ -92,8 +126,27 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12 to 15, 17 to 20, 25, 27 and 30): `vectors`, `affine`, `extents`, `ranges`.
-  The rows of `matrix` (2, 3, 4, 35) go to that session, from the merge of the lane `svd`.
+  The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
 - `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
-  but no invariant connects the formulas to the loops. A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+  but no invariant connects the formulas to the loops (in work). A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+- `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
+  Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
+- `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
+  results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
+  The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
+- `regularized`: no law on exact numbers for the damped normal equations (in work).
+- `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
+- `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
+  has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
+- `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
+- `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
+- `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
+- The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
+  `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
+- `qp`: not proved: that `Solved(y)` is the minimum, that `y` is finite, or anything about `J`, `R` and `u` after a step of `run` except their lengths.
+  A wrong sign in the rotation of `J` in `run` passes the proof. No proof that `SectorRows` (`scx-blend`) meets the conditions of the trait.
+- SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
+  `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
+- The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
