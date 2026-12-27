@@ -11061,6 +11061,26 @@ def sorts():  # rule 130
     return out
 
 
+def of_units():
+    """The conditions of the rules 184, 185, 188 and 189 that the texts in `units.py` decide."""
+    def with_(field, old, new):
+        found = {k: x.replace(old, new) for k, x in getattr(STARTED, field).items()}
+        return found != getattr(STARTED, field) and dataclasses.replace(STARTED, **{field: found})
+
+    f, ts = Generic(one(STARTED, "lib", "fn", "between"), True), toks("(no_start(|| lo))")
+    both, few, size = ("FloatTests", "NumberOrder"), "Few", ("i", 4)
+    gives = [of_no_start(u, "lib", f, ts, 1) for u in (STARTED, with_("fixed", "{ None }", "{ Some(_start) }"), dataclasses.replace(STARTED, fixed={}))]
+    orders = [total_orders(u, "lib", x) for u, x in (
+        (STARTED, both), (STARTED, ("FloatTests", "Other")), (with_("rattle_only", "self.to_bits()", "other.to_bits()"), both), (with_("rattle_only", "total_cmp(&f64", "partial_cmp(&f64"), both))]
+    sorted_, call = toks("spots.sort_by(|a, b| { a.x.total_cmp(&b.x) })"), toks("{ sort_spots(spots); }")
+    places = [in_places(u, "lib", f, sorted_, call, 1) for u in (STARTED, with_("rattle_only", "self.to_bits()", "other.to_bits()"), with_("fixed", "&a.x, &b.x", "&b.x, &a.x"))]
+    lists = [holds(u, "lib", few, n) for u, n in ((STARTED, size), (STARTED, ("i", 5)), (with_("rattle_only", "self.as_slice()", "&self.values"), size), (dataclasses.replace(STARTED, rattle_only={}), size))]
+    (made,) = STARTED.chosen.values()
+    arms = [by_size(made.replace(a, b), "solve") for a, b in (
+        ("", ""), ("both(&[a, b])", "both(&[b, a])"), ("[a, b, d] => third(&[a, b, d])", "[a, d] => third(&[a, d])"), ("[a, b] =>", "[a, b] if up =>"), ("*c.as_slice()", "*other(c)"), ("both(&[a, b])", "-both(&[a, b])"))]
+    return [gives == [([word("None")], 6), None, None], orders == [True, False, False, False] and places == [(sorted_, 5), None, None], lists == [True, False, False, False], [x is not None for x in arms] == [True] + [False] * 5]
+
+
 def only_known():  # rule 129
     """Whether a unit can have these items in `rattle_only`."""
     out, trait, fine = [], "trait Tests: Copy { fn is_finite(self) -> bool; }", "fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
@@ -11778,10 +11798,14 @@ impl<const N: usize> Two<N> {
         let mut errs = [(0.0, 0.0); N];
         let mut s = lead;
         for (e, &a) in errs.iter_mut().zip(rest).rev() { *e = (s, a); s = s * x + a; }
-        for (e, _) in errs.iter_mut().zip(rest) { e.0 *= x; }
         let mut err = least;
         for (&(a, b), &l) in errs.iter().zip(low).rev() { err = err * x + (a + b + l); }
         s + err
+    }
+    fn raised(&self, more: &[f64]) -> f64 {
+        let mut tops = [0.0; N];
+        for (e, _) in tops.iter_mut().zip(more) { *e = 1.0; }
+        self.errs(tops[0])
     }
     fn slope(&self, x: f64) -> f64 {
         let terms = self.hi.iter().copied().zip(self.lo).enumerate().skip(1);
@@ -11899,10 +11923,15 @@ impl<const N: usize> Two<N> {
         let mut errs = [(0.0, 0.0); N];
         let mut s = lead;
         for (e, &a) in errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev()) { *e = (s, a); s = s * x + a; }
-        for e in errs[..rest.len()].iter_mut() { e.0 *= x; }
         let mut err = least;
         for (&(a, b), &l) in errs[..low.len()].iter().rev().zip(low.iter().rev()) { err = err * x + (a + b + l); }
         s + err
+    }
+    #[total]
+    fn raised(&self, more: &[Real]) -> Real {
+        let mut tops = [0.0; N];
+        for e in tops[..more.len()].iter_mut() { *e = 1.0; }
+        self.errs(tops[0])
     }
     #[total]
     fn slope(&self, x: Real) -> Real {
@@ -11972,7 +12001,7 @@ STARTED = Unit(
     generic=True,
     rust={"started": "crates/scx-algo/src/started.rs"},
     rattle={"lib": "proofs/started/src/lib.rt"},
-    functions={("lib", n): "started" for n in ("Few::new", "Few::push", "Few::as_slice", "Two::errs", "Two::slope", "sum_of", "step", "between", "pick", "mean", "scaled", "solve", "both", "third", "solved", "counted", "signed")},
+    functions={("lib", n): "started" for n in ("Few::new", "Few::push", "Few::as_slice", "Two::errs", "Two::raised", "Two::slope", "sum_of", "step", "between", "pick", "mean", "scaled", "solve", "both", "third", "solved", "counted", "signed")},
     structs={("lib", n): "started" for n in ("Spot", "Few", "Two")},
     imports={"started": {}},
     known={"started": {"Deref": "core::ops"}},
@@ -12047,7 +12076,11 @@ STARTED_WRONG = (
     (186, "lib", "errs[..low.len()]", "errs[..rest.len()]", "the bodies"),
     (186, "lib", "errs[..low.len()]", "errs[1..low.len()]", "the bodies"),
     (186, "lib", ".zip(low.iter().rev())", ".zip(low.iter())", "the bodies"),
-    (186, "lib", "for e in errs[..rest.len()]", "for e in errs[..low.len()]", "the bodies"),
+    (186, "lib", "for e in tops[..more.len()]", "for e in tops[1..more.len()]", "the bodies"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = made(N);", "raised (started): the bodies"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = [0.0; N]; let tops = made(tops);", "raised (started): the bodies"),
+    (186, "started", "raised(&self, more: &[f64])", "raised(&self, more: &Few)", "raised (started)"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = [0.0; N]; let more = made(more);", "raised (started): the bodies"),
     (186, "started", "for (e, _) in", "for (_, e) in", "the bodies"),
     (186, "*", "let mut errs = [(0.0, 0.0); N];", "let mut errs = made(N);", "the bodies"),
     (186, "*", "let mut s = lead;", "let mut s = lead; let rest = made(rest);", "the bodies"),
@@ -12105,6 +12138,12 @@ STARTED_WRONG = (
     (191, "*", "last = next.x;", "last = next.x; let slot = s;", "the bodies"),
     (186, "*", "    pub const fn new()", "    fn rev(&self) -> f64 { 0.0 } pub const fn new()", "the bodies"),
     (189, "*", "let mut s = 0.0; for x in items {", "let mut s = 0.0; if items.size_hint().0 > 1 { s = 1.0; } for x in items {", "the bodies"),
+    (184, "*", "let mut last = 0.0;", "let mut last = 0.0; let no_start = 1;", "the bodies"),
+    (187, "*", "{ l } }), x)", "{ l } }), x + terms.last())", "the bodies"),
+    (187, "lib", "(1..N).rev().zip(pairs)", "(1..4).rev().zip(pairs)", "no type in `Two::slope` shows"),
+    (189, "*", "let mut last = 0.0;", "let mut last = 0.0; let found = 1;", "the bodies"),
+    (191, "*", "last = next.x;", "last = next.x; slots.next();", "the bodies"),
+    (191, "*", "last = next.x;", "last = next.x; inner[0] = None;", "the bodies"),
 )
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
@@ -12407,6 +12446,8 @@ def examples():
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
     methods_ += sorts()
     print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
+    methods_ += of_units()
+    print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
     methods_ += only_known()
     print(f"self-test of `replaced/known.py`: 14 texts, {methods_[-14:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
