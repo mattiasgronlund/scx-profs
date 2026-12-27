@@ -1,9 +1,9 @@
 """The unit of `proofs/motion2` for `compare.py`."""
 from units import Unit
 
-RIGID = ("new", "along", "angle", "shift", "vector", )
+RIGID = ("angle", "shift", "vector", )
 SIMILARITY = (
-    "new", "scale", "angle", "mirrored", "shift", "vector", "preimage", "direction_angle", "sweep",
+    "scale", "angle", "mirrored", "shift", "vector", "direction_angle", "sweep",
 )
 
 UNIT = Unit(
@@ -41,6 +41,10 @@ UNIT = Unit(
         ("lib", "Rigid2::shifted"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
         ("lib", "Similarity2::point"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
         ("lib", "Rigid2::inverse"): ("motion2", "`Vec2::new(0.0, 0.0)` stands for `Vec2::ZERO`"),
+        ("lib", "Rigid2::new"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Rigid2::along"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Similarity2::new"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Similarity2::preimage"): ("motion2", "it is the same, but it calls the copy `<Point2 as PlanePoint>::to_vec` of the crate, which no unit compares"),
     },
     helpers={
         ("lib", "const NOUGHT"): "`Rigid2::IDENTITY` and `Rigid2::inverse` use it for `Vec2::ZERO`",
