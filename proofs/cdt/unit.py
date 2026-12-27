@@ -187,8 +187,8 @@ UNIT = Unit(
     not_proved=(
         "`InsertionCache::build`: the new cache is true again (`Sound`). The caller must know that the old cache is true. An empty cache is true",
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
-        "`refine_kept`, `refine_kept_observing`: a limit for the rounding error in the test of the angle. `specs/RefineAngles.antt` gives the cause"
-        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` and `specs/RefineReal.antt` give the angle for exact numbers",
+        "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
+        " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
         "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
         " They are the triangles with a new point, and the triangles of the first region that did not change",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
