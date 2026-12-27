@@ -1,20 +1,21 @@
 -- What the bounds of `|D|` promise, for a vector `D` with its jets over a piece.
-from Rattle.interval.specs use Above, adds, AtMost, Holds, IsFinite, IsNumber, LostHigh
+from Rattle.interval.specs use Above, AddsQ, adds, AtMost, Holds, IsNumber, LostHigh, muls
 from Rattle.interval.types use Ivl
-from Rattle.jet.specs.Bounds use Magnitudes, eighth, half, quarter
+from Rattle.jet.specs.Bounds use Magnitudes, ReadsEnd, eighth, half, quarter
 from Rattle.jet.specs.Boxes use Box, IsLength
 from Rattle.jet.specs.Contracts use ProductJet, SumJet
 from Rattle.jet.specs.Lengths use Counted, NormOf
-from Rattle.jet.specs.Triples use products
+from Rattle.jet.specs.Triples use doubled, products
+from Rattle.interval.specs.Reals use high
 from Rattle.jet.types use Jet2
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
-from RattleFloats.Ieee use Float, binary64, lt, sub
-from RattleFloats.Support.Numbers use T
+from RattleFloats.Ieee use Float, binary64, sub
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
-from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
 from std.List use List, [], map, ◌∷◌
-from std.Logic use Lift
+from std.HLevel use ⊥_prop
+from std.Logic use Lift, ∥∥₁_elim
 from RattleFloats.Solve.Real use atom, follows, lin, to_≡
 from std.Path use subst, sym, ◌≡◌
 
@@ -74,32 +75,57 @@ seconds_held _ _ _ [] _ never = absurd never
 seconds_held j d q (t ∷ ts) (first, made, others) (held, box) =
     jets_added d first q _ ts others box (subst (Holds first.d2) (to_≡ (lin tt (reify atom) unfold follows in tt)) (square_second j first t made held))
 
+-- A sum of two intervals that hold a number has a NaN high end only after a low end that is not finite. So `mag` is safe for it.
+sum_counted : (a b r : Ivl) (x y : ℝ) → AddsQ a b r → Holds a x → Holds b y → Counted r
+sum_counted a b r x y made (l, h) (l', h') not number =
+    ∥∥₁_elim (high a.lo a.hi x l h) ⊥_prop λ (p, P, P', _). ∥∥₁_elim (high b.lo b.hi y l' h') ⊥_prop λ (q, Q, Q', _).
+      made.1 p q (P, P') (Q, Q') not number
+
+square_counted : (j p : Jet2) (t : Triple) → ProductJet j j p → Holds j.f t.f × Holds j.d1 t.d1 × Holds j.d2 t.d2 → Counted p.d2
+square_counted j p t (_, _, (_, _, _, _, P, D, S, U, V)) (F, F1, F2) =
+    sum_counted _ _ p.d2 _ _ V (adds _ _ _ S _ _ (muls _ _ _ P t.d2 t.f F2 F) (doubled _ _ _ D t.d1 t.d1 F1 F1)) (muls _ _ _ U t.f t.d2 F F2)
+
+added_counted : (d : List Jet2) (kept q : Jet2) (k : ℝ) (ts : List Triple) → JetsAdded kept d q → JetBox d ts → Holds kept.d2 k → Counted kept.d2
+    → Counted q.d2
+unfolding JetsAdded JetBox
+added_counted [] kept q k [] same _ _ counted = subst (λ j. Counted j.d2) (sym same) counted
+added_counted [] _ _ _ (_ ∷ _) _ never _ _ = absurd never
+added_counted (_ ∷ _) _ _ _ [] _ never _ _ = absurd never
+added_counted (j ∷ d) kept q k (t ∷ ts) (p, next, made, sum, others) (held, box) h _ =
+    let square = square_second j p t made held in
+    added_counted d next q _ ts others box (adds kept.d2 p.d2 next.d2 sum.2 k _ h square) (sum_counted kept.d2 p.d2 next.d2 k _ sum.2 h square)
+
+pub total_counted : (j : Jet2) (d : List Jet2) (q : Jet2) (ts : List Triple) → JetsSum (j ∷ d) q → JetBox (j ∷ d) ts → Counted q.d2
+unfolding JetsSum JetBox
+total_counted _ _ _ [] _ never = absurd never
+total_counted j d q (t ∷ ts) (first, made, others) (held, box) =
+    added_counted d first q _ ts others box (square_second j first t made held) (square_counted j first t made held)
+
 -- `p` and `q` are the lengths of `D` at the ends, `c` is the length of the piece, `v` is the length of a vector `xs` of the box
 -- of values, and `j` is the sum of the lengths of all jumps of `D'` inside the piece. For each `w` above `p` and `q`:
 -- `v` is at most `w + c j / 4 + c^2 k / 8`, where `k` limits `|D''|`, and
--- `v^2` is at most `w^2 + c^2 k / 8 + c s j / 2`, where `k` limits `(|D|^2)''` and, for a `j` above 0, `s` limits `|D|`.
+-- `v^2` is at most `w^2 + c^2 k / 8 + c s j / 2`, where `k` limits the size of `(|D|^2)''` and, for a `j` above 0, `s` limits `|D|`.
 abbrev pub KinkedLaw : (d : List Jet2) (ends : Ivl × Ivl) (h kink result : Float) → Type 1
 KinkedLaw d ends h kink r = (p q c j v : ℝ) (xs : List ℝ)
     → Holds ends.0 p → Holds ends.1 q → 𝟘 ≤ p → 𝟘 ≤ c → AtMost h c → 𝟘 ≤ j → AtMost kink j
     → Box (values d) xs → IsLength xs v
     → ((w k : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → ((ys : List ℝ) (n : ℝ) → Box (seconds d) ys → IsLength ys n → n ≤ k)
       → v ≤ w + c * j * quarter + c * c * k * eighth)
-    → ((w k s : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → 𝟘 ≤ s → ((ts : List Triple) → JetBox d ts → plus_seconds 𝟘 ts ≤ k)
+    → ((w k s : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → 𝟘 ≤ s → ((ts : List Triple) → JetBox d ts → plus_seconds 𝟘 ts ≤± k)
       → (¬ (j ≤ 𝟘) → (ys : List ℝ) (n : ℝ) → Box (values d) ys → IsLength ys n → n ≤ s)
       → v * v ≤ w * w + c * c * k * eighth + c * s * j * half)
     → AtMost r v
 
 -- The code of the kink puts its part on the largest end, and gives `chord` the point with that number.
 --
--- The conditions about magnitudes and norms are not about the arguments: the contracts of `mag` and `sqrt` in the crate `interval`
--- do not say that `mag` gives a NaN only for a NaN low end, that `mag` of the point +inf is +inf, and that `sqrt` gives no NaN.
+-- `m` and `n` are the magnitudes of the ends, and `m'` and `n'` are those of the intervals `pad` that `chord` reads. With no kink these
+-- are the ends. The two conditions about the norms are not about the arguments: the contract of `sqrt` in the crate `interval` does
+-- not say that its high end is never a NaN.
 abbrev pub KinkedBound : (d : List Jet2) (ends : Ivl × Ivl) (h kink result : Float) → Type 1
 KinkedBound d ends h kink r = IsNumber r
-    × ((m n m' n' : Float) × (pad : Ivl × Ivl) × (natural curve : Ivl) × (q : Jet2)
-      × Magnitudes ends m n × Magnitudes pad m' n' × NormOf (values d) natural × NormOf (seconds d) curve × JetsSum d q
-      × (Counted ends.0 → Counted ends.1 → IsNumber kink → IsNumber m → IsNumber n → IsNumber m' → IsNumber n'
-        → (T (lt (lit 0) kink) → IsFinite pad.0.lo)
-        → Counted natural → Counted curve → Counted q.d2 → KinkedLaw d ends h kink r))
+    × ((m n m' n' : Float) × (pad : Ivl × Ivl) × (natural curve : Ivl)
+      × Magnitudes ends m n × Magnitudes pad m' n' × NormOf (values d) natural × NormOf (seconds d) curve
+      × (ReadsEnd ends.0 m m' → ReadsEnd ends.1 n n' → IsNumber kink → Counted natural → Counted curve → KinkedLaw d ends h kink r))
 
 abbrev pub VectorBound : (d : List Jet2) (ends : Ivl × Ivl) (h result : Float) → Type 1
 VectorBound d ends h r = KinkedBound d ends h (lit 0) r
@@ -137,5 +163,5 @@ abbrev pub LipschitzBound : (d : List Jet2) (ends : Ivl × Ivl) (h result : Floa
 LipschitzBound d ends h r = IsNumber r
     × ((m n : Float) × (natural slopes : Ivl) × (ws : List Ivl)
       × Magnitudes ends m n × NormOf (values d) natural × Widths d ws × NormOf ws slopes
-      × (Counted ends.0 → Counted ends.1 → NoNans d → IsNumber m → IsNumber n → Counted natural → Counted slopes
+      × (ReadsEnd ends.0 m m → ReadsEnd ends.1 n n → NoNans d → Counted natural → Counted slopes
         → LipschitzLaw d ends h r))
