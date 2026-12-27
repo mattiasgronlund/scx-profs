@@ -120,7 +120,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 54. `types` in `units.py` names each compared `type N = ..;`, which has the same text. Such a type, or an import, can have
     the name `Result`.
 55. In Rust, `crate::m::f` is `f`, where Rattle has an item or an import `f` that a unit compares with it, and where the
-    body does not bind `f`. `crate::fmath::f` is `fmath_x::f` of Rattle. `self::f` can be in the two texts.
+    body does not bind `f`. Where Rattle has a crate `m`, and the Rust file has `use crate::m;`, `m::n::f` is `crate::m::n::f`. `crate::fmath::f` is `fmath_x::f` of Rattle. `self::f` can be in the two texts.
 56. The name of a Rust item is the one after each `pub use` of the files in `PASSES_ON`. A function `crate::fmath::f` whose
     text `units.py` fixes as `m::g(..)`, with the same parameters, is `crate::fmath::m::g`. A Rattle path to a name that a
     module of another crate takes with `use crate::` is the item that this `use` names.
@@ -148,7 +148,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     `|&x| F`, where each `x` of `E` is `*x` as a whole operand, and `F` has `x` in its place. `v` can also be `w.iter()`. There,
     the `let` of `w` can have an array `[..]` and no type, if the closure has no types of parameters.
 66. `fn f(p: T) { let [a, b] = p; .. }` of Rattle is `fn f([a, b]: T) { .. }`, where `p` has no other use, and no other parameter
-    has a name of the pattern. The pattern can also be a tuple.
+    has a name of the pattern. The pattern can also be a tuple. A function of rule 51 can have the two forms in each text.
 67. A call `v.f(..)` can have the name of a function `S::f` of Rust that no unit compares, if `S` is a compared type and the
     Rattle text has no method `f` for `S`: not in `impl S`, a trait, a `Deref` of `S` or `core`. Rattle accepts the
     text, so `v` is not an `S` there. The types of the two texts are the same, so `v` is not an `S` in Rust.
@@ -171,7 +171,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     show the body like this, but see the rule 88. `functions` names the file of the trait, which
     another unit can compare.
 76. A Rust body can start with `use crate::m::{f, g};`, also with `scx_num` in place of `crate`. Then `f` is `crate::m::f`, which
-    rule 55 compares. The names have no `as`, and nothing in the body binds one of them.
+    rule 55 compares. Nothing in the body binds one of them. With `use crate::m::A as X;`, `X` is `crate::m::A`: Rattle must have an import `X`,
+    which stands for its full name, and the two full names must be the same item.
 77. In Rattle, `c::m::f` is `f`, where `c` is a crate of a generic unit. The full name must be the one of the compared item.
 78. A field `ghost p: { .. }` of a `struct` of Rattle has no effect: it is a fact for the proof, and the program does not have it.
 79. `<S as FloatCast<T>>::cast(E)`, `FloatCast::<T>::cast(E)` and `f64::from(E)` are `E as T` and `E as f64`, with parentheses where
@@ -258,8 +259,20 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 118. The body `match E { A => return X, .. }` of Rattle is `match E { A => X, .. }`: the `match` is the whole body, so its value is the result.
 119. `v.m(|x| A(x))` is `v.m(A)`, where `m` is a method of `TAKES`, and `A` is a path whose last name starts with a capital letter, as `Some` or `S::A`.
     Such a name is the constructor of a tuple `struct` or of a variant. It has no effect, so the two give the same value for each `x`.
+    The last argument of `map_or_else` is the same for `Some`, `Ok` and `Err`.
+120. `(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, where `E` is one operand. The number is 2^64, and the cast of Rust takes the value modulo 2^64.
+    In Rattle, `as` has the goal that the number fits. The two texts give the same for each integer `E`, also in Rust.
+121. A bound `?Sized` of a type parameter of Rust has no effect on a type that has a size. Rattle has no other types. The proof is then only for a type
+    with a size, and `Not proved` names the function.
+122. `fn f() -> &'static [T] { static N: OnceLock<Vec<T>> = OnceLock::new(); N.get_or_init(|| E) }` is `fn f() -> &'static [T] { E.leak() }`, also with
+    `|| { S; r }` for `S; r.leak()`. `T` has only `Vec` and `f64`, so no program can change the value after `E` makes it. `f` has no parameter, and it is
+    `#[total]` in Rattle, so each `E` gives the same value, and the cell keeps the first one. Only the address and the memory in use are not the same.
+123. `v.and_then(<[f64]>::f)` is `v.and_then(|s| s.f())` for `split_first`, `split_last`, `split_first_mut` and `split_last_mut`: the path shows that the value is a slice.
+124. `let Some(p) = v.get_mut(a..a + N).and_then(|s| <&mut [f64; N]>::try_from(s).ok()) else { .. };` is `let Some(p) = v.get_mut(a..a + N) else { .. };`,
+    if each use of `p` is `p.iter_mut()`. The slice has the length `N`, so `try_from` always gives the array. No file of the unit has a function `get_mut`.
+125. In Rust, `core::cmp::Ordering::A` is `Ordering::A`, where Rattle has `use core::cmp::Ordering;`, and where the Rust file has no name `Ordering`.
 
-Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
+Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
 a `match` can come after a lint attribute. Rule 26: a parameter `impl Fn(A) -> R` can also have `+ Unconditional + Drop`, also with `for<'a>` before `Fn`.
 Rule 44: `left_out` also names each `mod m { .. }` in the file. Rule 65: `v` can also be `self.f()`, where the signature of `f` gives the type, and `.nth(1)` can come last. `v` can also be `f(..)` for a compared
@@ -1009,6 +1022,9 @@ def home(unit, file, name):
     if (file, name) in unit.taken:  # rule 4
         return unit.taken[file, name]
     path = unit.imports.get(file, {}).get(name)
+    if not path and unit.generic and file in unit.rattle:  # `use crate::m::N;` of Rattle
+        full = found_in(unit, file).get(name)
+        return next((f for f, p in unit.rattle.items() if full == f"{module(p)}::{name}"), file)
     return path.split("::")[-1] if path else file
 
 
@@ -1151,7 +1167,7 @@ class Value:
 
 INFINITY = 0x7FF0 << 48
 LIMITS = {"INFINITY": INFINITY, "NEG_INFINITY": INFINITY | 1 << 63, "MIN_POSITIVE": 1 << 52, "MAX": INFINITY - 1, "MIN": INFINITY - 1 | 1 << 63, "EPSILON": 0x3CB << 52}
-KEYWORDS = {word(k) for k in ("return", "if", "else", "in", "match", "let")}
+KEYWORDS = {word(k) for k in ("return", "if", "else", "in", "match", "let", "while")}
 NAN = ("n", "f64::NAN")  # Its bits are not a part of any promise, so it is not a value like the others.
 
 
@@ -1594,7 +1610,7 @@ def wrappers(ts, i):  # rule 1
     if starts(ts, i, "Real::new((") and not has_prefix(ts, i) and starts(ts, end(ts, i + 4), "as f64)"):
         j = end(ts, i + 4)
         return [*scan(ts[i + 4 : j], wrappers), *toks("as f64")], j + 3
-    if starts(ts, i, "Real::new(") and ts[i + 4][0] == "id" and starts(ts, i + 5, "as f64)") and not has_prefix(ts, i) and ts_at(ts, i + 8) != P["."]:
+    if starts(ts, i, "Real::new(") and ts[i + 4][0] in ("id", "i", "k") and starts(ts, i + 5, "as f64)") and not has_prefix(ts, i) and ts_at(ts, i + 8) != P["."]:
         return ts[i + 4 : i + 7], i + 8
     if starts(ts, i, "f64::from_bits((-") and starts(ts, i + 7, ").to_bits())") and ts_at(ts, i - 1) == P["("] and ts_at(ts, i + 13) == P[")"]:
         return ts[i + 5 : i + 7], i + 13
@@ -2279,6 +2295,99 @@ def of_index(ts, n):
     return ts_at(ts, n - 1) == P["["] and ts_at(ts, n + 1) in (P["]"], ("p", "..")) and has_operand(ts, n - 1)
 
 
+def with_size(ts):  # rule 121
+    """The bounds `S: B + ?Sized` without `?Sized`."""
+    unsized = [("p", "?"), word("Sized")]
+    if ts[-2:] == unsized and ts_at(ts, len(ts) - 3) in (("p", "+"), P[":"]):
+        return ts[:-3]
+    return ts
+
+
+def one_time(ts):  # rule 122
+    """`fn f() -> &'static [T] { static N: OnceLock<Vec<T>> = OnceLock::new(); N.get_or_init(|| E) }` is `{ E.leak() }`, or None."""
+    j = find(ts, (P["{"],), 0)
+    head, body = ts[:j], ts[j + 1 : -1]
+    if ts[:1] != [word("fn")] or not starts(head, 2, "() -> &'static [") or head[-1] != P["]"] or end(head, 7) != j or end(ts, j) != len(ts):
+        return None
+    of, name = head[8:-1], ts_at(body, 1)
+    k = next((n for n, t in enumerate(body) if t in (P["="], P[";"])), 0)
+    if single(body[:k]) != [word("static"), name, *toks(": OnceLock<Vec<"), *single(of), ("p", ">"), ("p", ">")]:
+        return None
+    start = [*body[:k], *toks("= OnceLock::new();"), name, *toks(".get_or_init(||")]
+    if body[: len(start)] != start or not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(name[1])) or not {t[1] for t in of} <= {"Vec", "<", ">", ">>", "f64"}:
+        return None
+    made, last = body[len(start) : -1], 0
+    if body[-1:] != [P[")"]] or not made or name in made or any(t in made for t in (("p", "?"), word("return"), word("static"))):
+        return None
+    if made[0] == P["{"]:
+        if end(made, 0) != len(made):
+            return None
+        made = made[1:-1]
+        at = [n for n in range(len(made)) if made[n] == P[";"] and not any(end(made, k) > n for k in range(n) if made[k] in CLOSE)]
+        last = at[-1] + 1 if at else 0
+    tail = made[last:]
+    call = len(tail) > 2 and tail[1] == P["("] and end(tail, 1) == len(tail)
+    if not tail or tail[0][0] != "id" or tail[0] in NO_CALL or not call and len(tail) != 1:
+        return None
+    return [*ts[: j + 1], *made, *toks(".leak()"), P["}"]]
+
+
+# The type of the entries of a slice in the rules 123 and 124.
+OF_REAL = (word("f64"), word("Real"))
+
+# The functions of a slice that take only the slice.
+ENDS = {word(f"split_{x}") for x in ("first", "last", "first_mut", "last_mut")}
+
+
+def of_slice(ts, i):  # rule 123
+    """`v.and_then(|s| s.split_last())` is `v.and_then(<[f64]>::split_last)`."""
+    if ts[i] != P["."] or not starts(ts, i + 1, "and_then("):
+        return None
+    x, given = ts[i + 3 : end(ts, i + 2) - 1], None
+    if len(x) == 8 and x[0] == x[2] == BAR and x[1][0] == "id" and x[3:5] == [x[1], P["."]] and x[6:] == toks("()"):
+        given = x[5]
+    if len(x) == 7 and x[2] in OF_REAL and [*x[:2], *x[3:6]] == [("p", "<"), P["["], P["]"], ("p", ">"), P["::"]]:
+        given = x[-1]
+    return ([*toks(".and_then(<[_]>::"), given, P[")"]], end(ts, i + 2)) if given in ENDS else None
+
+
+def as_array(ts):  # rule 124
+    """`let Some(p) = v.get_mut(a..a + N).and_then(|s| <&mut [f64; N]>::try_from(s).ok())` is `let Some(p) = v.get_mut(a..a + N)`, if each use of `p` is `p.iter_mut()`."""
+    out, i, done = [], 0, False
+    while i < len(ts):
+        x, stop = ts[i : i + 13], 0
+        if len(x) == 13 and x[1:4] == toks(".get_mut(") and x[9:] == toks(").and_then(") and [*ts[i - 6 : i - 3], *ts[i - 2 : i]] == toks("let Some() ="):
+            v, a, size, p, stop = x[0], x[4], x[8], ts[i - 3], end(ts, i + 12)
+            y = ts[i + 13 : stop - 1]  # `|s| <&mut [f64; N]>::try_from(s).ok()`
+            fine = v[0] == a[0] == p[0] == "id" and v not in NO_CALL and x[5:8] == [("p", ".."), a, ("p", "+")] and size[0] in ("local", "i")
+            fine = fine and len(y) == 21 and y[0] == y[2] == BAR and y[1][0] == "id" and y[7] in OF_REAL and y[9] == size
+            fine = fine and [*y[3:7], y[8], *y[10:15], *y[16:]] == [*toks("<&mut ["), P[";"], *toks("]>::try_from("), *toks(").ok()")] and y[15] == y[1]
+            uses = [n for n, t in enumerate(ts) if t == p]
+            fine = fine and starts(ts, stop, "else {") and uses[0] == i - 3 and len(uses) > 1
+            stop = stop if fine and all(starts(ts, n + 1, ".iter_mut()") and ts[n - 1] != P["."] for n in uses[1:]) else 0
+        out += x[:10] if stop else ts[i : i + 1]
+        i, done = stop or i + 1, done or bool(stop)
+    return out, done
+
+
+def low_bits(ts, i):  # rule 120
+    """`(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, where `E` is one operand with no operator outside brackets."""
+    k = end(ts, i) if ts[i] == P["("] else 0
+    if not k or ts[k - 3 : k + 2] != [("p", "%"), ("i", 1 << 64), P[")"], word("as"), word("u64")]:
+        return None
+    if ts_at(ts, i - 1) not in (None, P["("], P["["], P["{"], P[","], P[";"], P["="], ("p", "=>")):
+        return None
+    e, n = ts[i + 1 : k - 3], 0
+    while n < len(e):  # Each part comes after `.` or `::`, or it is a call or an index.
+        t = e[n]
+        name = t[0] in ("id", "local") and t not in NO_CALL and ts_at(e, n - 1) in (None, P["."], P["::"])
+        group = t == P["("] or t == P["["] and n
+        if not (name or group or t in (P["."], P["::"]) and n):
+            return None
+        n = end(e, n) if group else n + 1
+    return ([*scan(e, low_bits), word("as"), word("u64")], k + 2) if e else None
+
+
 def of_match(ts):
     """The places of `return` in `match E { A => return X, .. }`, if `ts` is only that."""
     j = find(ts, (P["{"],), 1) if ts[:1] == (word("match"),) else None
@@ -2372,11 +2481,15 @@ class Generic:
             self.params, self.result = [(p, mark(t)) for p, t in self.params], mark(self.result)
             self.body = mark(self.body) if self.body is not None else None
         self.types = [self.stated_type(x) for x in self.types]
+        if not rattle:
+            self.types, self.where = [with_size(x) for x in self.types], [with_size(x) for x in self.where]
         self.heads, self.guesses, self.local, self.kept, self.inner, self.inside, self.pending = [], [], {}, [], set(), set(), []
-        self.folds, self.passed, self.calls = [], [], []
+        self.folds, self.passed, self.calls, self.renamed = [], [], [], {}
         if not rattle:
             self.imported()
         self.nested(rattle)
+        self.body = self.body and scan(self.body, of_slice)
+        self.body, self.arrays = as_array(self.body or []) if self.body else (self.body, False)
         if rattle:
             self.levels()
             self.bounds()
@@ -2390,6 +2503,7 @@ class Generic:
         self.moved(rattle)
         self.body = self.body and scan(self.body, functools.partial(self.stated, rattle))
         self.body = self.body and scan(self.body, self.constructor)
+        self.body = self.body and scan(self.body, low_bits)
         self.constants(rattle)
         inner = item_words(self.body or [])
         if inner:  # It can hide a constant or a function of the file.
@@ -2406,6 +2520,9 @@ class Generic:
             group = path[-1:] == [P["}"]]
             start = path[: path.index(P["{"])] if group else path[:-1]
             names = split(path[len(start) + 1 : -1], P[","]) if group else [path[-1:]]
+            if len(path) > 3 and path[-2] == word("as") and path[-1][0] == "id" and path[-1] not in KEYWORDS and not group:  # `use crate::m::A as X;`
+                self.renamed[path[-1]] = path[-3]
+                start, names = path[:-3], [path[-1:]]
             names = [x for x in names if x]
             fine = start[:1] in ([word("crate")], [word("scx_num")]) and len(start) > 3 and start[1::2] == [P["::"]] * (len(start) // 2)
             fine = fine and all(t[0] == "id" and t not in KEYWORDS for t in start[::2]) and len(start) % 2 == 0
@@ -2418,7 +2535,7 @@ class Generic:
                 elif ts_at(self.body, i + 1) in (P[":"], ("p", "!")) or i and self.body[i - 1] in ITEMS:
                     raise Differs(f"the body of `{self.name}` uses `{t[1]}` in a form that no rule covers")
                 else:
-                    out += [*start, t]
+                    out += [*start, self.renamed.get(t, t)]
             if any([t] in names for x in (self.bound(), *map(last_arm, bindings(self.body))) if len(x) != 1 for t in x if not self.pathed(x, t)):
                 raise Differs(f"`{self.name}` gives another meaning to a name of its import")
             self.body = out
@@ -2557,6 +2674,14 @@ class Generic:
     @staticmethod
     def constructor(ts, i):  # rule 119
         """The argument `|x| { A(x) }` of a method of `TAKES` is `A`, also `S::A`, where `A` starts with a capital letter."""
+        if ts[i] == P[","] and starts(ts, i + 1, "|") and ts_at(ts, i + 3) == BAR:  # `v.map_or_else(|| E, |x| A(x))`
+            call = next((n for n in range(i - 1, 1, -1) if ts[n] == P["("] and end(ts, n) > i), 0)
+            stop = end(ts, call) - 1 if call else 0
+            if call and starts(ts, call - 2, ".map_or_else(||") and find(ts, (P[","],), call + 3) == i and starts(ts, stop - 3, f"({ts[i + 2][1]})"):
+                path, x = ts[i + 4 : stop - 3], ts[i + 2]
+                if x[0] == "id" and len(path) == 1 and path[0] in (word("Ok"), word("Some"), word("Err")):
+                    return [ts[i], *path], stop
+            return None
         if not (ts[i] == P["("] and i > 1 and ts[i - 2] == P["."] and ts[i - 1][1] in TAKES and starts(ts, i + 1, "|") and ts_at(ts, i + 3) == BAR):
             return None
         x, inner = ts[i + 2], ts[i + 4 : end(ts, i) - 1]
@@ -2895,6 +3020,13 @@ class Generic:
             self.inner |= {ts[j + 1], *f.inner, *(x[x[0] == word("const")] for x in f.types)}
             self.inside |= {*f.bound(), *f.inside}
             f.patterns = []
+            if not rattle:
+                f.first_pattern()
+            for at, pattern, start in f.pending:  # rule 66, in the two texts
+                if f.body[: len(start)] != start or f.params[at][0][0] == "pattern":
+                    raise Differs(f"the first `let` of `{f.name}` is not understood")
+                f.params[at] = (("pattern", show(pattern)), f.params[at][1])
+                f.body = f.body[len(start) :]
             made, n = f.plain(), len(f.start)
             out += [*(("p", t[1]) for t in made[: n - 1]), *made[n - 1 :]]
             i = k
@@ -2991,7 +3123,9 @@ def of_item(unit, file, ts, i):  # rule 55
             return i, j, "::".join(names)
         first = next((n for n, x in enumerate(names) if x[0].isupper()), len(names) - 1)
         return (i + 2 * first, j, "::".join(names)) if first and names[0] in crates() else None  # rule 77
-    algo = module(unit.rust[file]).startswith("scx_algo")
+    algo, by = module(unit.rust[file]).startswith("scx_algo"), 0
+    if names[0] != "fmath" and names[0] in crates() and unit.imports.get(file, {}).get(names[0]) == "crate":
+        names, by = ["crate", *names], 2  # `use crate::m;`
     if names[0] != "crate" and not (algo and names[0] == "scx_num") or len(names) < 3:
         return None
     first = next((n for n, x in enumerate(names) if x[0].isupper()), len(names) - 1)
@@ -3000,7 +3134,7 @@ def of_item(unit, file, ts, i):  # rule 55
     if first < 2:
         return None
     fmath = names[:first] == ["crate", "fmath"]
-    return i + 2 * (first - fmath), j, "::".join(names)
+    return i + 2 * (first - fmath) - by, j, "::".join(names)
 
 
 def of_f64(unit, file, ts, i):  # rule 57
@@ -3703,7 +3837,27 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
     item = one(unit, file, kind, name)
-    a, b = Generic(one(unit, rust_file, kind, name), False), Generic(item, True)
+    of_rust = one(unit, rust_file, kind, name)
+    if kind == "fn" and item.total and starts(item.ts, len(item.ts) - 5, ".leak() }"):  # rule 122
+        made = one_time(of_rust.ts) if found_in(unit, rust_file).get("OnceLock") == "std::sync::OnceLock" else None
+        if made:
+            block, of_rust = of_rust.block, Item(of_rust.kind, of_rust.name, made, of_rust.span)
+            of_rust.block = block
+    a, b = Generic(of_rust, False), Generic(item, True)
+    for x in a.renamed:  # rule 76
+        full = found_in(unit, file).get(x[1], "").split("::")
+        if len(full) < 2 or full[0] not in crates() or x in b.bound() or any(x in n for n in bindings(b.body or []) if not b.pathed(n, x)):
+            raise Differs(f"the Rattle file has no import `{x[1]}` that stands for the one in the body of `{name}`")
+        path = toks("::".join(full))
+        b.body = sum((path if t == x and ts_at(b.body, i - 1) not in (P["."], P["::"]) else [t] for i, t in enumerate(b.body or [])), [])
+    full = toks("core::cmp::Ordering")
+    if any(starts(a.body or [], k, "core::cmp::Ordering::") for k in range(len(a.body or []))) and found_in(unit, file).get("Ordering") == "core::cmp::Ordering":  # rule 125
+        if "Ordering" in found_in(unit, rust_file) or word("core") in b.bound():
+            raise Differs(f"`Ordering` in `{name}` can be another type")
+        b.body = sum((full if t == full[-1] and ts_at(b.body, i - 1) != P["::"] and ts_at(b.body, i + 1) == P["::"] else [t] for i, t in enumerate(b.body or [])), [])
+    if a.arrays or b.arrays:  # rule 124
+        if any(starts(ts, k, "fn get_mut") for f in unit.text for ts in [list(lex(unit.text[f], True)[0])] for k in range(len(ts))):
+            raise Differs("a file has a function `get_mut`, so the length of its result is not known")
     if kind == "fn" and item.total == ((file, name) in unit.partial):
         if item.total:
             raise Differs("the Rattle function is `#[total]`, so it must not be in `partial`")
@@ -4809,10 +4963,18 @@ def gaps(unit):
     exact = [n for (r, n) in unit.functions if word("ExactClone") in one(unit, r, "fn", n).ts]
     if exact:  # rule 114
         out.append(f"of `{unit.name}`, these functions for an iterator whose clone does not give the same items: {', '.join(f'`{n}`' for n in exact)}")
+    unsized = [n for (_, n), f in unit.functions.items() if unit.generic and any(starts(x, k, "?Sized") for x in [rust_of(unit, f, n)] for k in range(len(x)))]
+    if unsized:  # rule 121
+        out.append(f"of `{unit.name}`, these functions for a type without a size, as `dyn T`: {', '.join(f'`{n}`' for n in unsized)}")
     partial = [n for _, n in unit.partial]
     if partial:
         out.append(f"of `{unit.name}`, that these functions end: {', '.join(f'`{n}`' for n in partial)}")
     return out
+
+
+def rust_of(unit, file, name):
+    """The tokens of a compared Rust function, or `[]` for one that a trait gives (rule 75)."""
+    return next((x.ts for x in items(unit.text[file], False, True) if (x.kind, x.name) == ("fn", name)), [])
 
 
 def as_impl(name):
@@ -7314,6 +7476,8 @@ MADE_WRONG = (
 
 KNOWN_RUST = """
 use scx_num::fmath;
+use crate::geom;
+use std::sync::OnceLock;
 #[derive(Clone, Copy)]
 pub struct Span { lo: u64, hi: u64 }
 #[derive(Clone, Copy)]
@@ -7342,6 +7506,36 @@ pub fn put(a: u64) -> Option<Option<u64>> { seat(a).map(Some) }
 pub fn wrapped(a: Option<u64>) -> Option<Wrap> { a.map(Wrap) }
 pub fn single(a: u64) -> core::iter::Once<u64> { core::iter::once(a) }
 pub fn wave(x: f64) -> f64 { fmath::cos(x) }
+pub fn low(a: u128, v: &[u128]) -> u64 { let b = a as u64; b ^ ((a >> 3) as u64) ^ (v[0] as u64) }
+pub fn halved(mut a: u64, stop: bool) -> u64 { while !stop && a > 9 { a /= 2; } a }
+pub fn asks<S: Asks + ?Sized>(x: &S, k: u64) -> u64 { k }
+pub fn asked<S>(x: &S, k: u64) -> u64 where S: ?Sized { k }
+pub fn doubled(a: u64) -> u64 { geom::line::cut(a) }
+pub fn rows(n: usize) -> Vec<Vec<f64>> { vec![vec![1.0; n]; n] }
+fn table() -> &'static [Vec<f64>] {
+    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    ROWS.get_or_init(|| rows(3))
+}
+fn grown() -> &'static [Vec<f64>] {
+    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    ROWS.get_or_init(|| { let mut r = rows(4); r.remove(0); r })
+}
+pub fn ended(v: &[f64]) -> Option<(&f64, &[f64])> { v.get(1..).and_then(<[f64]>::split_last) }
+pub fn filled<const N: usize>(v: &mut [f64], at: usize) {
+    let Some(p) = v.get_mut(at..at + N).and_then(|s| <&mut [f64; N]>::try_from(s).ok()) else { return; };
+    for x in p.iter_mut() { *x = 1.0; }
+}
+const STEPS: u32 = 16;
+pub fn share(k: u32) -> f64 { f64::from(k) / f64::from(STEPS) + f64::from(16) }
+pub fn filed(a: Option<u64>) -> Result<u64, u64> { a.map_or_else(|| Err(3), Ok) }
+pub fn renamed(k: u64) -> u64 { use crate::geom::line::Mark as M; M::of(k) }
+pub fn level(a: u64, b: u64) -> bool { a.cmp(&b) == core::cmp::Ordering::Equal }
+const FAR: u64 = 64;
+pub fn scaled(k: u64) -> u64 { k & FAR }
+pub fn placed(v: [u64; 2]) -> u64 {
+    fn at<P>([x, y]: [P; 2], k: usize) -> P { match k { 0 => x, _ => y } }
+    at(v, 1)
+}
 pub trait Grows<const N: u64>: Clone + Copy {
     fn grown(self) -> Self;
     fn twice(self) -> Self { self.grown().grown() }
@@ -7352,7 +7546,10 @@ pub trait Rows { fn rows(&self) -> usize; fn half(&self) -> usize { self.rows() 
 impl Rows for Lent<'_> { fn rows(&self) -> usize { self.v.len() } }
 """
 KNOWN_RATTLE = """
+use core::cmp::Ordering;
 use core::num::MaybeNan;
+use geom::line::Mark as M;
+use crate::far::FAR;
 type Real = MaybeNan<f64>;
 #[derive(Clone, Copy)]
 pub struct Span { lo: u64, hi: u64 }
@@ -7397,6 +7594,49 @@ pub fn single(a: u64) -> core::iter::Once<u64> { core::iter::once(a) }
 #[total]
 pub fn wave(x: Real) -> Real { cos(x) }
 fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }
+#[total]
+pub fn low(a: u128, v: &[u128]) -> u64 {
+    let b = (a % 0x1_0000_0000_0000_0000) as u64;
+    b ^ (((a >> 3) % 0x1_0000_0000_0000_0000) as u64) ^ ((v[0] % 0x1_0000_0000_0000_0000) as u64)
+}
+#[partial]
+pub fn halved(mut a: u64, stop: bool) -> u64 { while !stop && a > 9 { a /= 2; } a }
+#[total]
+pub fn asks<S: Asks>(x: &S, k: u64) -> u64 { k }
+#[total]
+pub fn asked<S>(x: &S, k: u64) -> u64 { k }
+#[total]
+pub fn doubled(a: u64) -> u64 { geom::line::cut(a) }
+#[total]
+pub fn rows(n: usize) -> Vec<Vec<Real>> { vec![vec![1.0; n]; n] }
+#[total]
+fn table() -> &'static [Vec<Real>] ensures { result.now ≡ specs.rows 3 } { rows(3).leak() }
+#[total]
+fn grown() -> &'static [Vec<Real>] { let mut r = rows(4); r.remove(0); r.leak() }
+#[total]
+pub fn ended(v: &[Real]) -> Option<(&Real, &[Real])> { v.get(1..).and_then(|s| s.split_last()) }
+#[total]
+pub fn filled<const N: usize>(v: &mut [Real], at: usize) {
+    let Some(p) = v.get_mut(at..at + N) else { return; };
+    for x in p.iter_mut() { *x = 1.0; }
+}
+const STEPS: u32 = 16;
+#[total]
+pub fn share(k: u32) -> Real { Real::new(k as f64) / Real::new(STEPS as f64) + Real::new(16 as f64) }
+#[total]
+pub fn filed(a: Option<u64>) -> Result<u64, u64> { a.map_or_else(|| Err(3), |found| Ok(found)) }
+#[total]
+pub fn renamed(k: u64) -> u64 { M::of(k) }
+#[total]
+pub fn level(a: u64, b: u64) -> bool { a.cmp(&b) == Ordering::Equal }
+#[total]
+pub fn scaled(k: u64) -> u64 { k & FAR }
+#[total]
+pub fn placed(v: [u64; 2]) -> u64 {
+    #[total]
+    fn at<P>(row: [P; 2], k: usize) -> P ensures { specs.HasAt row k result } { let [x, y] = row; match k { 0 => x, _ => y } }
+    at(v, 1)
+}
 pub trait Grows<const N: u64>: Copy + Drop { fn grown(self) -> Self; fn twice(self) -> Self; }
 impl<const N: u64> Grows<N> for Step {
     #[total]
@@ -7413,31 +7653,34 @@ impl Rows for Lent<'_> {
     fn half(&self) -> usize { self.rows() / 2 }
 }
 """
+_LINE = "pub struct Mark { k: u64 } impl Mark { pub fn of(k: u64) -> u64 { k & 7 } pub fn off(k: u64) -> u64 { k & 8 } } pub fn cut(k: u64) -> u64 { k ^ 1 } pub fn flip(k: u64) -> u64 { k ^ 2 }"
 _OF_KNOWN = (
     "<bool as Asks>::then", "Step::then", "Held::next", "Held::range", "Held::field", "Held::result", "Held::whole", "sign", "seat", "put", "wrapped",
     "single", "wave", "<Step as Grows<N>>::grown", "<Step as Grows<N>>::twice", "<Lent<'_> as Rows>::rows", "<Lent<'_> as Rows>::half",
+    "low", "halved", "asks", "asked", "doubled", "rows", "table", "grown", "ended", "filled", "placed", "share", "filed", "renamed", "level", "scaled",
 )
 KNOWN = Unit(
     name="known",
     generic=True,
-    rust={"known": "crates/scx-algo/src/known.rs", "fmath": "crates/scx-num/src/fmath.rs"},
-    rattle={"lib": "proofs/known/src/lib.rt"},
-    functions={**{("lib", n): "known" for n in _OF_KNOWN}},
-    imports={"known": {"fmath": "scx_num"}},
+    rust={"known": "crates/scx-algo/src/known.rs", "fmath": "crates/scx-num/src/fmath.rs", "line": "crates/scx-algo/src/geom/line.rs"},
+    rattle={"lib": "proofs/known/src/lib.rt", "geom": "proofs/geom/src/line.rt", "far": "proofs/known/src/far.rt"},
+    functions={**{("lib", n): "known" for n in _OF_KNOWN}, ("geom", "cut"): "line", ("geom", "flip"): "line", ("geom", "Mark::of"): "line", ("geom", "Mark::off"): "line"},
+    partial=(("lib", "halved"),),
+    imports={"known": {"fmath": "scx_num", "geom": "crate", "OnceLock": "std::sync"}},
     fixed={
         ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
     },
-    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>; impl Span {} impl Step {} impl Held {}"},
+    heads={"lib": "use core::cmp::Ordering; use core::num::MaybeNan; use geom::line::Mark as M; use crate::far::FAR; type Real = MaybeNan<f64>; impl Span {} impl Step {} impl Held {}", "geom": "impl Mark {}", "far": ""},
     different={("lib", f"Span::{n}"): ("known", "this is an example") for n in ("then", "once", "cos")},
     closures={("lib", "put"): ("map(|x: u64| -> Option<u64>",)},
-    structs={**{("lib", n): "known" for n in ("Span", "Step", "Held", "Wrap", "Lent")}},
+    structs={**{("lib", n): "known" for n in ("Span", "Step", "Held", "Wrap", "Lent")}, ("geom", "Mark"): "line"},
     traits={
         ("lib", "Asks"): ("known", ("then",), ()),
         ("lib", "Grows"): ("known", ("grown", "twice"), ("Clone",)),
         ("lib", "Rows"): ("known", ("rows", "half"), ()),
     },
     impls={("lib", f"<{n}>"): ("known", ()) for n in ("bool as Asks", "Step as Grows<N>", "Lent<'_> as Rows")},
-    text={"known": KNOWN_RUST, "fmath": "pub fn cos(x: f64) -> f64 { x }", "lib": KNOWN_RATTLE},
+    text={"known": KNOWN_RUST, "fmath": "pub fn cos(x: f64) -> f64 { x }", "lib": KNOWN_RATTLE, "line": _LINE, "geom": _LINE.replace("pub fn", "#[total] pub fn"), "far": "pub(crate) const FAR: u64 = 64;"},
 )
 KNOWN_FINE = (
     (0, "*", ("(a != b).then(a)", "(a != b && (a & b) < 9).then(a)")),
@@ -7445,6 +7688,17 @@ KNOWN_FINE = (
     (60, "lib", ("Copy + Drop {", "Copy {")),
     (119, "known", ("seat(a).map(Some)", "seat(a).map(|x| Some(x))")),
     (119, "known", ("a.map(Wrap)", "a.map(|k| { Wrap(k) })")),
+    (120, "known", ("let b = a as u64;", "let b = (a % 0x1_0000_0000_0000_0000) as u64;")),
+    (120, "*", ("(v[0]", "(v[k.wrapping_add(1) as usize]")),
+    (121, "known", ("S: ?Sized { k }", "S: Sized { k }"), ("S: Sized { k }", "S: ?Sized { k }")),
+    (122, "known", ("|| rows(3)", "|| { rows(3) }")),
+    (119, "known", ("|| Err(3), Ok)", "|| Err(3), |x| Ok(x))")),
+    (123, "known", ("<[f64]>::split_last)", "|r| r.split_last())")),
+    (123, "lib", ("|s| s.split_last()", "<[Real]>::split_last")),
+    (124, "known", ("|s| <&mut [f64; N]>::try_from(s).ok()", "|r| <&mut [f64; N]>::try_from(r).ok()")),
+    (66, "*", ("[P; 2], k: usize", "[P; 2], k: u64")),
+    (66, "lib", ("(row: [P; 2], k", "([x, y]: [P; 2], k"), ("{ let [x, y] = row; match", "{ match")),
+    (66, "known", ("([x, y]: [P; 2], k", "(row: [P; 2], k"), ("P { match k {", "P { let [x, y] = row; match k {")),
     (119, "known", ("a.map(Wrap)", "a.map(self::Wrap)"), ("a.map(self::Wrap)", "a.map(Wrap)")),
 )
 _CAN_BE = "can be `Span::then`"
@@ -7482,6 +7736,68 @@ KNOWN_WRONG = (
     (119, "lib", "{ Wrap(x) }", "{ wrap(x) }", "the bodies"),
     (119, "known", "a.map(Wrap)", "a.map(Span)", "the bodies"),
     (119, "known", "a.map(Wrap)", "a.and_then(Wrap)", "the bodies"),
+    (55, "known", "use crate::geom;", "use crate::other::geom;", "which no unit has in `imports`"),
+    (55, "known", "geom::line::cut(a)", "geom::line::flip(a)", "the bodies"),
+    (55, "known", "geom::line::cut(a)", "geom::other::cut(a)", "no unit compares the two"),
+    (55, "lib", "geom::line::cut(a)", "geom::other::cut(a)", "no unit compares the two"),
+    (0, "lib", "while !stop &&", "while stop &&", "the bodies"),
+    (0, "known", "while !stop &&", "until !stop &&", "the bodies"),
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = (a % 0x1_0000_0000_0000_0001) as u64;", "the bodies"),
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = (a % 0x1_0000_0000) as u64;", "the bodies"),
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = (a / 0x1_0000_0000_0000_0000) as u64;", "the bodies"),
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = (a % 0x1_0000_0000_0000_0000) as u32;", "the bodies"),
+    (120, "lib", "((a >> 3) %", "(a >> 3 %", "the bodies"),  # Here `%` takes only the `3`.
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = -(a % 0x1_0000_0000_0000_0000) as u64;", "the bodies"),
+    (120, "lib", "let b = (a % 0x1_0000_0000_0000_0000) as u64;", "let b = b(a % 0x1_0000_0000_0000_0000) as u64;", "the bodies"),
+    (122, "known", "|| rows(3)", "|| rows(4)", "the bodies"),
+    (1, "lib", "Real::new(16 as f64)", "Real::new(17 as f64)", "the bodies"),
+    (1, "lib", "Real::new(STEPS as f64)", "-Real::new(STEPS as f64)", "the bodies"),
+    (1, "lib", "Real::new(STEPS as f64)", "Real::new(STEPS as f32)", "the bodies"),
+    (3, "far", "u64 = 64", "u64 = 65", "the bodies"),
+    (3, "lib", "k & FAR", "k & NEAR", "NEAR"),
+    (76, "known", "use crate::geom::line::Mark as M;", "use crate::geom::line::Other as M;", "the bodies"),
+    (76, "known", "use crate::geom::line::Mark as M;", "use crate::geom::other::Mark as M;", "no unit compares the two"),
+    (76, "known", "use crate::geom::line::Mark as M;", "use crate::geom::line::Mark as N;", "has no import `N`"),
+    (76, "known", "use crate::geom::line::Mark as M; M::of(k)", "use crate::geom::line::Mark as M; let M = k; M::of(k)", "gives another meaning"),
+    (76, "lib", "M::of(k)", "M::off(k)", "the bodies"),
+    (76, "lib", "use geom::line::Mark as M;", "use geom::line::Other as M;", "the bodies"),
+    (119, "lib", "|found| Ok(found)", "|found| Err(found)", "the bodies"),
+    (119, "lib", "|found| Ok(found)", "|found| Ok(a)", "the bodies"),
+    (119, "lib", "|| Err(3), |found| Ok(found)", "|| Err(4), |found| Ok(found)", "the bodies"),
+    (119, "lib", "|found| Ok(found)", "|found| -> Result<u64, u64> { Ok(found) }", "the bodies"),
+    (125, "known", "core::cmp::Ordering::Equal", "core::cmp::Ordering::Less", "the bodies"),
+    (125, "known", "core::cmp::Ordering::Equal", "core::sync::atomic::Ordering::Equal", "the bodies"),
+    (125, "known", "core::cmp::Ordering::Equal", "Ordering::Equal", "Ordering"),
+    (122, "known", "|| rows(3)", "|| rows(4).leak()", "the constants of the bodies"),
+    (122, "known", "|| rows(3)", "|| -rows(3)", "the constants of the bodies"),
+    (122, "known", "|| rows(3)", "|| return rows(3)", "the constants of the bodies"),
+    (122, "known", "|| rows(3)", "|| { rows(4); rows(3) }", "the bodies"),
+    (122, "known", "|| rows(3)", "|| ROWS.get().cloned().unwrap_or(rows(3))", "the constants of the bodies"),
+    (122, "known", "ROWS.get_or_init(|| rows(3))", "rows(1); ROWS.get_or_init(|| rows(3))", "the constants of the bodies"),
+    (122, "known", "ROWS.get_or_init(|| rows(3))", "OTHER.get_or_init(|| rows(3))", "the constants of the bodies"),
+    (122, "known", "ROWS.get_or_init(|| rows(3))", "ROWS.get_or_init(|| rows(3)).get(..1)", "the constants of the bodies"),
+    (122, "known", "r.remove(0); r }", "r.remove(0); return r; }", "the constants of the bodies"),
+    (122, "known", "fn table() ->", "fn table(n: usize) ->", "the names of the parameters"),
+    (122, "known", "use std::sync::OnceLock;", "use crate::once::OnceLock;", "imports"),
+    (122, "lib", "{ rows(3).leak() }", "{ rows(4).leak() }", "the bodies"),
+    (122, "lib", "{ rows(3).leak() }", "{ rows(3) }", "the constants of the bodies"),
+    (122, "lib", "#[total]\nfn table", "#[partial]\nfn table", "the Rattle function is not `#[total]`"),
+    (123, "known", "<[f64]>::split_last)", "<[f64]>::split_first)", "the bodies"),
+    (123, "lib", "|s| s.split_last()", "|s| s.split_first()", "the bodies"),
+    (123, "lib", "|s| s.split_last()", "|s| v.split_last()", "the bodies"),
+    (124, "known", "|s| <&mut [f64; N]>::try_from(s).ok()", "|s| <&mut [f64; 3]>::try_from(s).ok()", "the bodies"),
+    (124, "known", "v.get_mut(at..at + N).and_then(|s|", "v.get_mut(at..at + 9).and_then(|s|", "the bodies"),
+    (124, "known", "v.get_mut(at..at + N).and_then(|s|", "v.get_mut(at..N + at).and_then(|s|", "the bodies"),
+    (124, "known", "for x in p.iter_mut()", "for x in p", "the bodies"),
+    (124, "known", "{ *x = 1.0; }", "{ *x = p.len(); }", "the bodies"),
+    (124, "lib", "v.get_mut(at..at + N) else", "v.get_mut(at..at + 9) else", "the bodies"),
+    (124, "lib", "v.get_mut(at..at + N) else", "v.get_mut(at..) else", "the bodies"),
+    (124, "known", "impl Held {", "impl Held { pub fn get_mut(&self) {}", "a file has a function `get_mut`"),
+    (66, "lib", "{ let [x, y] = row; match", "{ let [y, x] = row; match", "the bodies"),
+    (66, "lib", "{ let [x, y] = row; match", "{ let [x, y] = row; let row = k; match", "the bodies"),
+    (121, "known", "S: Asks + ?Sized", "S: Rows + ?Sized", "the type parameters"),
+    (121, "lib", "asks<S: Asks>", "asks<S>", "the type parameters"),
+    (121, "known", "S: Asks + ?Sized", "S: Asks + Sized", "the type parameters"),
 )
 
 

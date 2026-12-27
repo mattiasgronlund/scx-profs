@@ -39,6 +39,16 @@ UNIT = Unit(
         ("lib", "Branch::boxes"): "global_solve",
         ("lib", "unit_or_z"): "global_solve",
         ("lib", "projected_intersect"): "global_solve",
+        ("lib", "Accumulator::join_ranges"): "global_solve",
+        ("lib", "Accumulator::add_sorted"): "global_solve",
+        ("lib", "Accumulator::add_sorted_by"): "global_solve",
+        ("lib", "closest_t"): "global_solve",
+        ("lib", "may_contain_two"): "global_solve",
+        ("lib", "rayfire"): "global_solve",
+        ("lib", "split_choice"): "global_solve",
+        ("lib", "may_contain"): "global_solve",
+        ("lib", "search"): "global_solve",
+        ("lib", "solve"): "global_solve",
     },
     imports={
         "global_solve": {
@@ -87,6 +97,7 @@ UNIT = Unit(
     closures={
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
         ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
+        ("lib", "Accumulator::add_sorted_by"): ("position(|held: &Solution<O>| -> bool",),
         ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
     },
     left_out={
@@ -102,27 +113,12 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Accumulator::add_sorted"): ("global_solve", "it is the same, and it calls `Accumulator::join_ranges`"),
-        ("lib", "Accumulator::add_sorted_by"): ("global_solve", "it is the same, and it calls `Accumulator::join_ranges`"),
-        ("lib", "Accumulator::join_ranges"): ("global_solve", "it is the same: `compare.py` reads `while !done` as a macro"),
-        ("lib", "solve"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust: the bodies agree"),
-        ("lib", "search"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust: the bodies agree"),
-        ("lib", "closest_t"): ("global_solve", "`geom` is a module of an import in Rust and a crate in Rattle, and no rule covers `geom::line::line_closest_point`"),
-        ("lib", "may_contain_two"): ("global_solve", "it is the same, and it calls `closest_t`"),
-        ("lib", "rayfire"): ("global_solve", "it is the same, and it calls `closest_t`"),
-        ("lib", "split_choice"): ("global_solve", "it is the same, and it calls `closest_t`"),
-        ("lib", "may_contain"): ("global_solve", "it is the same, and it calls `may_contain_two`"),
     },
-    signatures=(
-        ("lib", "solve"),
-        ("lib", "search"),
-    ),
     helpers={
         ("lib", "fn boxes_may_contain"): "it is the body that `BranchSolver::may_contain` has in Rust",
         ("lib", "fn all_leaves"): "it is the body that `BranchSolver::is_ready` has in Rust",
         ("lib", "fn split_largest"): "it is the body that `BranchSolver::split_choice` has in Rust",
         ("lib", "fn <SolveError<E> as From<Unfinished<O, E>>>::from"): "the `impl` is in `unlike`",
-        ("lib", "const TWO"): "a name for `2.0`: only a function of `different` uses it",
     },
     complete=("global_solve",),
     not_proved=(
