@@ -118,6 +118,8 @@ UNIT = Unit(
         " and a search for a critical point can stop before the change of the sign."
         " The sufficient condition has the name `AreKept`: between two samples with the same sign, that is not 0, the exact p keeps this sign."
         " For a quartic this is open. It needs samples that ascend, and searches for the critical points that end at a sure change of the sign",
+        "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
+        " With a finite tolerance, `IsNear` gives the limit",
         "the distance from a returned root to an exact root of p",
     ),
     left_out={
