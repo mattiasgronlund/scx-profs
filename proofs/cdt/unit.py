@@ -187,8 +187,8 @@ UNIT = Unit(
         "`Lenient::Yes`: which segments stay. `Drawn` in `specs/Walks.antt` permits that each segment is absent."
         " The Rust text says that only a segment, or a part of it, that crosses a segment already kept is absent",
         "`CdtError::Crossing`: that two segments cross. The contracts say only that the triangulation is not lenient",
-        "The budget: how many units a call uses, and that `Exhausted` comes only after all units are used."
-        " The contracts say that the units left do not become more, and that the error has the limit of the budget",
+        "The budget: how many units a call uses. The contracts say that the units left do not become more,"
+        " and that `Exhausted` comes only when the counter of the budget is above its limit after the call",
         "`triangulate`: that the order of the points and of the segments does not change the triangles",
         "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
         " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
