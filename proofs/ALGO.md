@@ -59,7 +59,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/placement_chain/search` | `chain_search` | proved, with a law for the readings of a chain that each implementation must give; an unlimited budget needs a box of at most 2^63 cells |
 | `geom/placement_chain` | `placement_chain` | proved for the rigid motion that is nearest to each placement; not proved: such a motion exists |
-| `geom/datum_system` | `datum_system` | part: the geometry of the seats is in work, and the function `datum_system` has no copy yet |
+| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
