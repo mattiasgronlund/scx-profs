@@ -54,11 +54,12 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
-| `geom/cylinder_circle` | `cylinder_circle` | proved |
+| `geom/cylinder_circle` | `cylinder_circle` | proved: the number of the hits is that of the exact line and cylinder outside a margin, and each hit is near the exact line. The limits are for numbers up to 2^490. Open: such limits for `plane_circle`, `round_side`, `plane_pair_line`, `three_planes_meet` and `Arc::at` |
 | `geom/flat_face` | `flat_face` | proved: the plane, the shadow, the gap, the height test, the motion and the centre are near the exact ones, for coordinates up to 2^988 and unit normals |
 | `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. Theorems with premises limit the width of the interval, for coordinates up to 2^247. The premises are the formulas of the ends of the interval operations; the contracts of `interval` do not have them yet |
 | `geom/loop_flatten` | `loop_flatten` | proved: the plane of a ring is near the exact plane for 3 to 2^20 corners of at most 2^240, and each corner that `flatten_closed_loops` keeps is near its plane. Open: the index of a point, because the library of Rattle does not say what a closure in `map(..).collect()` leaves behind |
-| `geom/{endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
+| `geom/{endpoint_incidence, fit, plane_gap, align_321}` | same names | proved |
+| `geom/datum` | `datum` | proved: limits for the distance from the exact line, plane or point for most functions. Open: such limits for `plane_at_angle`, `plane_onto_line`, `centroid` and the x axis of `plane_new`; what `path_directions` does after its last item |
 | `geom/chain` | `chain` | proved: `Chain::place` gives a part from 0 to 1, if the length of the chain is at most 2^970 and no coordinate is above 2^508. The bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/paper_line` | `paper_line` | proved |
 | `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. Open: the distance from the frames of `placements` to the exact ones, and the slopes of `effects` |
