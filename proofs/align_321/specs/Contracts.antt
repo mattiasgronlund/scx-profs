@@ -1,0 +1,136 @@
+-- What the functions promise.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.affine.specs.Contracts use FiniteA, FrameOf, GoodFrame
+from Rattle.affine.specs.Formulas use x_toward
+from Rattle.affine.types use Affine, Frame
+from Rattle.align_321.specs.Formulas use
+    max_of, motion, on_plane, point_fine, points_fine, rms_of, signed_gap, source_error, tolerance_fine, vector_fine, x_of, z_of
+from Rattle.align_321.types use Align321Error, Aligned, Primary, PrimaryFit, Secondary
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs
+from Rattle.errors.types use ErrorKind, NumError
+from Rattle.fit.specs use BestPlane, plane_gap_at
+from Rattle.fit.types use PlaneFit, PointSetType
+from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit, has_unit, unit, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, is_nan, le
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from native.List use length
+use reals.Rational.Rat as Q
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub Refused : ErrorKind
+Refused = ErrorKind.Refused
+
+abbrev pub AlongNormal : Align321Error
+AlongNormal = Align321Error.AlongNormal
+
+abbrev pub IsLinear : PointSetType → Type 0
+IsLinear t = (t ≡ PointSetType.PointSized) ⊎ (t ≡ PointSetType.Linear)
+
+abbrev pub IsPlane : PointSetType → Type 0
+IsPlane t = (t ≡ PointSetType.Planar) ⊎ (t ≡ PointSetType.Scattered)
+
+-- The number of the points is at least 3, and their fields are finite.
+abbrev pub CanFit : List (Point3 Float) → Type 0
+CanFit points = (3 ≤ length points) × (points_fine points ≡ true)
+
+-- The plane is the one of `best_fit_plane`, and its numbers are the formulas for all points.
+abbrev pub FittedTo : List (Point3 Float) → Float → PrimaryFit → Type 0
+FittedTo points tol fit =
+    (plane : PlaneFit) × BestPlane points tol (Ok plane) × IsPlane plane.set_type
+    × (plane.direction ≡ Some fit.normal) × (fit.origin ≡ plane.point) × (fit.samples ≡ length points)
+    × (fit.rms ≡ rms_of fit.origin fit.normal.field-0 points) × (fit.max ≡ max_of fit.origin fit.normal.field-0 points)
+    × (fit.planar ≡ le fit.max tol)
+
+-- The test of `fit_primary` that fails, in the order of the code. `best_fit_plane` has an error exactly when a sum of the
+-- scatter matrix is not finite: this can occur for finite points, and the error is `NotFinite` then also.
+abbrev pub PrimaryFails : List (Point3 Float) → Float → Align321Error → Type 0
+PrimaryFails points tol e =
+    ((e ≡ Align321Error.Tolerance) × (tolerance_fine tol ≡ false))
+    ⊎ ((e ≡ Align321Error.TooFewPoints) × (tolerance_fine tol ≡ true) × (length points < 3))
+    ⊎ ((e ≡ Align321Error.NotFinite) × (tolerance_fine tol ≡ true) × (3 ≤ length points) × (points_fine points ≡ false))
+    ⊎ ((e ≡ Align321Error.NotFinite) × (tolerance_fine tol ≡ true) × CanFit points
+        × ((cause : NumError) × BestPlane points tol (Err cause)))
+    ⊎ ((e ≡ Align321Error.CollinearPoints) × (tolerance_fine tol ≡ true) × CanFit points
+        × ((plane : PlaneFit) × BestPlane points tol (Ok plane) × IsLinear plane.set_type))
+
+abbrev pub PrimaryOf : List (Point3 Float) → Float → Result PrimaryFit Align321Error → Type 0
+PrimaryOf points tol (Ok fit) = (tolerance_fine tol ≡ true) × CanFit points × FittedTo points tol fit
+PrimaryOf points tol (Err e) = PrimaryFails points tol e
+
+-- Each value of `f` is finite and at most `m`.
+abbrev pub Bounded : (Point3 Float → Float) → Float → List (Point3 Float) → Type 0
+Bounded f m [] = Unit {0}
+Bounded f m (p ∷ rest) = (IsFinite (f p) × (val (f p) Q.≤ val m)) × Bounded f m rest
+
+-- One value of `f` is `m`.
+abbrev pub Attained : (Point3 Float → Float) → Float → List (Point3 Float) → Type 0
+Attained f m [] = ⊥
+Attained f m (p ∷ rest) = (m ≡ f p) ⊎ Attained f m rest
+
+abbrev pub IsNumber : Float → Type 0
+IsNumber x = is_nan x ≡ false
+
+-- The origin and the normal are finite, the normal has the length 1 within rounding, `max` is finite and the largest distance,
+-- and `rms` is not a NaN. `rms` can be infinite: the squares of distances above 1e153 can overflow.
+abbrev pub GoodFit : List (Point3 Float) → PrimaryFit → Type 0
+GoodFit points fit =
+    FiniteP fit.origin × FiniteV fit.normal.field-0 × IsNearUnit fit.normal.field-0 × IsFinite fit.max
+    × Bounded (plane_gap_at fit.origin fit.normal.field-0) fit.max points
+    × Attained (plane_gap_at fit.origin fit.normal.field-0) fit.max points
+    × IsNumber fit.rms
+
+-- The frame has its origin on the plane, `z` along the normal and `x` toward the direction; `off` is the distance.
+abbrev pub SourceOf : PrimaryFit → Secondary → Point3 Float → List Bool → Frame → Float → Type 0
+SourceOf plane secondary p flip f off =
+    FrameOf f (on_plane plane p) (x_toward (z_of plane flip) (x_of plane secondary flip)) (unit (z_of plane flip))
+    × (off ≡ abs (signed_gap plane p))
+
+-- Each field is finite and at most 2^1000 in size.
+abbrev pub Small : Point3 Float → Type 0
+Small p =
+    FiniteP p × (Q.abs (val p.x) Q.≤ Q.nat (2 ^ 1000)) × (Q.abs (val p.y) Q.≤ Q.nat (2 ^ 1000))
+    × (Q.abs (val p.z) Q.≤ Q.nat (2 ^ 1000))
+
+-- The axes are finite, with the length 1 within rounding, and the origin is small.
+abbrev pub Near : Frame → Type 0
+Near f =
+    Small f.origin × FiniteV f.x.field-0 × FiniteV f.z.field-0 × IsNearUnit f.x.field-0 × IsNearUnit f.z.field-0
+
+-- The plane of `Primary::Given`: no residuals, and the unit vector of the normal.
+abbrev pub GivenAs : Point3 Float → Vec3 Float → PrimaryFit → Type 0
+GivenAs p normal plane =
+    (point_fine p && vector_fine normal ≡ true) × (has_unit normal ≡ true) × (plane.origin ≡ p) × (plane.normal.field-0 ≡ unit normal)
+    × (plane.samples ≡ 0) × (plane.rms ≡ zero) × (plane.max ≡ zero) × (plane.planar ≡ true)
+
+abbrev pub PlaneOf : Primary → Float → PrimaryFit → Type 0
+PlaneOf (Primary.Points points) tol plane = PrimaryOf points.now tol (Ok plane)
+PlaneOf (Primary.Given p normal) tol plane = GivenAs p normal plane
+
+abbrev pub PlaneFails : Primary → Float → Align321Error → Type 0
+PlaneFails (Primary.Points points) tol e = PrimaryOf points.now tol (Err e)
+PlaneFails (Primary.Given p normal) tol e =
+    ((e ≡ Align321Error.NotFinite) × (point_fine p && vector_fine normal ≡ false))
+    ⊎ ((e ≡ Align321Error.NoDirection) × (point_fine p && vector_fine normal ≡ true) × (has_unit normal ≡ false))
+
+-- The alignment, or the first test that fails: the tolerance, then the plane, then the source frame.
+abbrev pub AlignedBy : Primary → Secondary → Point3 Float → List Bool → Frame → Float → Result Aligned Align321Error → Type 0
+AlignedBy primary secondary p flip target tol (Ok found) =
+    (tolerance_fine tol ≡ true) × PlaneOf primary tol found.plane × (source_error found.plane secondary p flip tol ≡ None)
+    × SourceOf found.plane secondary p flip found.source found.off_plane
+    × (found.origin ≡ found.source.origin) × (found.motion ≡ motion found.source target)
+AlignedBy primary secondary p flip target tol (Err e) =
+    ((e ≡ Align321Error.Tolerance) × (tolerance_fine tol ≡ false))
+    ⊎ ((tolerance_fine tol ≡ true) × PlaneFails primary tol e)
+    ⊎ ((tolerance_fine tol ≡ true) × ((plane : PrimaryFit) × PlaneOf primary tol plane × (source_error plane secondary p flip tol ≡ Some e)))
+
+-- The source frame, the origin and the distance are finite. The motion is finite if the two origins are at most 2^1000 in each
+-- field; for larger ones it can have infinities and NaNs.
+abbrev pub GoodAligned : Frame → Aligned → Type 0
+GoodAligned target found =
+    FiniteP found.origin × IsFinite found.off_plane × GoodFrame found.source
+    × (Near target → Small found.origin → FiniteA found.motion)

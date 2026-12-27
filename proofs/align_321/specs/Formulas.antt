@@ -1,0 +1,139 @@
+-- The float operations and the tests of each function, in the order of the code.
+from Prim.Native.Nat use ℕ
+from Rattle.affine.specs.Formulas use columns, composed, first_of, makes_frame, to_affine, vector_of, y_of
+from Rattle.affine.types use Affine, Frame
+from Rattle.align_321.types use Align321Error, PrimaryFit, Secondary
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌/◌, abs, lit, neg, sqrt
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.fit.specs use as_float, plane_gap_at
+from Rattle.vectors.specs.Formulas use dot, gap, has_unit, length, project, project_point, reversed, unit, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, finite, le, lt
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use length as count
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+-- 1e-5 and 1e-12.
+abbrev pub min_sin : Float
+min_sin = lit 4532020583610935537
+
+abbrev pub no_length : Float
+no_length = lit 4427486594234968593
+
+-- The test `p` is true for each item.
+abbrev pub on_all : {A : Type 0} → (A → Bool) → List A → Bool
+on_all p [] = true
+on_all p (x ∷ rest) = p x && on_all p rest
+
+abbrev pub all_finite : List Float → Bool
+all_finite xs = on_all finite xs
+
+abbrev pub point_fine : Point3 Float → Bool
+point_fine p = all_finite (p.x ∷ p.y ∷ p.z ∷ [])
+
+abbrev pub vector_fine : Vec3 Float → Bool
+vector_fine v = all_finite (v.x ∷ v.y ∷ v.z ∷ [])
+
+abbrev pub points_fine : List (Point3 Float) → Bool
+points_fine points = on_all point_fine points
+
+abbrev pub tolerance_fine : Float → Bool
+tolerance_fine tol = finite tol && lt zero tol
+
+-- `s` and the squares of the values of `f`, added in the order of the points.
+abbrev pub squares_from : (Point3 Float → Float) → Float → List (Point3 Float) → Float
+squares_from f s [] = s
+squares_from f s (p ∷ rest) = squares_from f (s + f p * f p) rest
+
+-- The largest of `m` and the values of `f`.
+abbrev pub largest_from : (Point3 Float → Float) → Float → List (Point3 Float) → Float
+largest_from f m [] = m
+largest_from f m (p ∷ rest) = largest_from f (greatest m (f p)) rest
+
+-- The root mean square and the largest of the distances from the plane through `c` with the normal `n`.
+abbrev pub rms_of : Point3 Float → Vec3 Float → List (Point3 Float) → Float
+rms_of c n points = sqrt (squares_from (plane_gap_at c n) zero points / as_float (count points))
+
+abbrev pub max_of : Point3 Float → Vec3 Float → List (Point3 Float) → Float
+max_of c n points = largest_from (plane_gap_at c n) zero points
+
+-- The part of `d` in the plane is finite, longer than `least`, and longer than 1e-5 times `d`; and it has a unit vector.
+abbrev pub reaches : Vec3 Float → Vec3 Float → Float → Bool
+reaches d n least =
+    finite (length (project d n)) && lt least (length (project d n)) && lt min_sin (length (project d n) / length d)
+
+abbrev pub has_axis : Vec3 Float → Vec3 Float → Float → Bool
+has_axis d n least = reaches d n least && has_unit (project d n)
+
+abbrev pub axis_in : Vec3 Float → Vec3 Float → Vec3 Float
+axis_in d n = unit (project d n)
+
+abbrev pub direction_of : Secondary → Vec3 Float
+direction_of (Secondary.Points a b) = gap b a
+direction_of (Secondary.Direction d) = d
+
+-- The first test of the secondary direction that fails.
+abbrev pub direction_error : Secondary → Vec3 Float → Float → Option Align321Error
+direction_error (Secondary.Points a b) n tol =
+    cond (point_fine a && point_fine b)
+        (cond (le (length (gap b a)) tol) (Some Align321Error.CoincidentPoints)
+            (cond (has_axis (gap b a) n tol) None (Some Align321Error.AlongNormal)))
+        (Some Align321Error.NotFinite)
+direction_error (Secondary.Direction d) n tol =
+    cond (vector_fine d)
+        (cond (le (length d) no_length) (Some Align321Error.NoDirection)
+            (cond (has_axis d n no_length) None (Some Align321Error.AlongNormal)))
+        (Some Align321Error.NotFinite)
+
+-- The vector, reversed when `flip` says so.
+abbrev pub turned_if : Bool → Vec3 Float → Vec3 Float
+turned_if flip v = cond flip (reversed v) v
+
+abbrev pub first_flag : List Bool → Bool
+first_flag [] = false
+first_flag (a ∷ _) = a
+
+abbrev pub second_flag : List Bool → Bool
+second_flag [] = false
+second_flag (_ ∷ rest) = first_flag rest
+
+abbrev pub z_of : PrimaryFit → List Bool → Vec3 Float
+z_of plane flip = turned_if (first_flag flip) plane.normal.field-0
+
+abbrev pub x_of : PrimaryFit → Secondary → List Bool → Vec3 Float
+x_of plane secondary flip = turned_if (second_flag flip) (axis_in (direction_of secondary) plane.normal.field-0)
+
+-- The distance of `p` from the plane, with its sign, and `p` moved onto the plane.
+abbrev pub signed_gap : PrimaryFit → Point3 Float → Float
+signed_gap plane p = dot (gap p plane.origin) plane.normal.field-0
+
+abbrev pub on_plane : PrimaryFit → Point3 Float → Point3 Float
+on_plane plane p = project_point p plane.origin plane.normal.field-0
+
+-- The first test of `source_frame` that fails.
+abbrev pub frame_error : PrimaryFit → Secondary → Point3 Float → List Bool → Option Align321Error → Option Align321Error
+frame_error plane secondary p flip (Some e) = Some e
+frame_error plane secondary p flip None =
+    cond (makes_frame (on_plane plane p) (z_of plane flip) (x_of plane secondary flip)) None (Some Align321Error.AlongNormal)
+
+abbrev pub source_error : PrimaryFit → Secondary → Point3 Float → List Bool → Float → Option Align321Error
+source_error plane secondary p flip tol =
+    cond (tolerance_fine tol)
+        (cond (point_fine p)
+            (frame_error plane secondary p flip (direction_error secondary plane.normal.field-0 tol))
+            (Some Align321Error.NotFinite))
+        (Some Align321Error.Tolerance)
+
+-- The map from the world into the coordinates of the frame.
+abbrev pub into : Frame → Affine
+into f =
+    let x = f.x.field-0 in
+    let y = y_of f in
+    let z = f.z.field-0 in
+    let o = vector_of f.origin in
+    columns (record { x = x.x; y = y.x; z = z.x }) (record { x = x.y; y = y.y; z = z.y }) (record { x = x.z; y = y.z; z = z.z })
+        (record { x = neg (dot x o); y = neg (dot y o); z = neg (dot z o) })
+
+abbrev pub motion : Frame → Frame → Affine
+motion source target = composed (to_affine target) (into source)
