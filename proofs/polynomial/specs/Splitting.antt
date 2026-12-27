@@ -1,0 +1,135 @@
+-- What `balanced`, `split` and `merged` promise.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌
+from Rattle.core.specs.Numbers.Int use div_euclid
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.polynomial.specs.Contracts use HasExponent, ScalesTo
+from Rattle.polynomial.specs.Model use nought
+from RattleFloats.Ieee use Float, binary64, is_nan
+from Rattle.core.specs.Numbers.F64.Methods use total_cmp
+pub from Rattle.core.specs.Traits.Cmp use Ordering
+from RattleIeee.Compare use eq, lt
+from RattleIntegers.Integer use negsuc, pos, ltb_ℤ, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Exponents
+-- e is the exponent of v, and 0 for a zero.
+abbrev pub ExponentOf : Float → ℤ → Type 0
+ExponentOf v e = (eq v nought ≡ false → HasExponent v e) × (eq v nought ≡ true → e ≡ pos 0)
+
+-- The exponents of the coefficients, in their order.
+abbrev pub Exponents : List Float → List ℤ → Type 0
+Exponents [] [] = Unit {0}
+Exponents [] (_ ∷ _) = ⊥
+Exponents (_ ∷ _) [] = ⊥
+Exponents (v ∷ c) (e ∷ es) = ExponentOf v e × Exponents c es
+
+-- One coefficient at least is not a zero.
+abbrev pub HasNonzero : List Float → Type 0
+HasNonzero c = (i : ℕ) × (v : Float) × HasAt c i v × (eq v nought ≡ false)
+
+-- ---- `balanced`
+-- The first index whose coefficient is not a zero, and 0 if there is none.
+abbrev pub lowest_from : (at : ℕ) → List Float → ℕ
+lowest_from at [] = 0
+lowest_from at (v ∷ c) = cond (eq v nought) (lowest_from (at + 1) c) at
+
+abbrev pub lowest : List Float → ℕ
+lowest = lowest_from 0
+
+abbrev pub min_ℤ : ℤ → ℤ → ℤ
+min_ℤ a b = cond (ltb_ℤ b a) b a
+
+-- (low - lead) / span to the nearest whole number, ties up. 0 if the span is not positive.
+abbrev pub slope : (low lead : ℤ) (span : ℕ) → ℤ
+slope low lead zero = pos 0
+slope low lead (suc n) = div_euclid (pos 2 *ℤ (low -ℤ lead) +ℤ pos (suc n)) (pos 2 *ℤ pos (suc n))
+
+-- The coefficient at the index i is scaled by 2^(m + j i).
+abbrev pub AllScaled : (j m : ℤ) (i : ℕ) → (c out : List Float) → Type 0
+AllScaled j m i [] [] = Unit {0}
+AllScaled j m i [] (_ ∷ _) = ⊥
+AllScaled j m i (_ ∷ _) [] = ⊥
+AllScaled j m i (v ∷ c) (r ∷ out) = ScalesTo v (m +ℤ j *ℤ pos i) r × AllScaled j m (i + 1) c out
+
+-- No scaled exponent is above 0, and one is 0: the largest scaled coefficient is in [1, 2).
+abbrev pub IsTop : (j m : ℤ) → List Float → List ℤ → Type 0
+IsTop j m c es =
+    ((i : ℕ) (v : Float) (e : ℤ) → HasAt c i v → HasAt es i e → eq v nought ≡ false → e +ℤ j *ℤ pos i +ℤ m ≤ℤ pos 0)
+    × ((i : ℕ) × (v : Float) × (e : ℤ) × HasAt c i v × HasAt es i e × (eq v nought ≡ false) × (e +ℤ j *ℤ pos i +ℤ m ≡ pos 0))
+
+-- Room for the 32 bits of the code: with no coefficient other than zeros, `-top` overflows, and so do the products
+-- for a very long list.
+abbrev pub IsBalanceable : List Float → Type 0
+IsBalanceable c = HasNonzero c × length c ≤ 2 ^ 18
+
+-- `balanced`: each coefficient times a power of two (rounded once, as `scale` does); the slope j; and the lesser of the
+-- scaled exponents of the lowest nonzero coefficient and of the last one.
+abbrev pub IsBalanced : List Float → List Float × ℤ × ℤ → Type 0
+IsBalanced c (out, j, ends) =
+    (es : List ℤ) × (m : ℤ) × Exponents c es
+    × (let low = lowest c in
+       let last = length c - 1 in
+       let e_low = get_or es low (pos 0) in
+       let e_lead = get_or es last (pos 0) in
+       (j ≡ slope e_low e_lead (last - low))
+       × AllScaled j m 0 c out
+       × IsTop j m c es
+       × (ends ≡ min_ℤ (e_low +ℤ m +ℤ j *ℤ pos low) (e_lead +ℤ m +ℤ j *ℤ pos last)))
+
+-- ---- `split`
+-- The products of two distances and 128 fit in 64 bits.
+abbrev pub IsSplittable : List Float → Type 0
+IsSplittable c = length c ≤ 2 ^ 28
+
+-- At the vertex k with the exponent ek, the chord from i below turns by 128 bits at least against each chord to j above.
+abbrev pub TurnsAt : List Float → List ℤ → (k i : ℕ) (ek ei : ℤ) → Type 0
+TurnsAt c es k i ek ei =
+    (j : ℕ) (v : Float) (ej : ℤ) → k < j → HasAt c j v → HasAt es j ej → eq v nought ≡ false
+    → pos 128 *ℤ pos (k - i) *ℤ pos (j - k) ≤ℤ (ek -ℤ ei) *ℤ pos (j - k) +ℤ (ek -ℤ ej) *ℤ pos (k - i)
+
+-- k is inside, its coefficient is not a zero, there is such a coefficient below it, and all chords turn.
+abbrev pub IsTurn : List Float → List ℤ → ℕ → Type 0
+IsTurn c es k =
+    (1 ≤ k) × (k + 1 < length c)
+    × (v : Float) × (ek : ℤ) × HasAt c k v × HasAt es k ek × (eq v nought ≡ false)
+    × ((i : ℕ) × (u : Float) × i < k × HasAt c i u × (eq u nought ≡ false))
+    × ((i : ℕ) (u : Float) (ei : ℤ) → i < k → HasAt c i u → HasAt es i ei → eq u nought ≡ false → TurnsAt c es k i ek ei)
+
+-- `split`: the first index with such a turn, or none.
+abbrev pub IsSplit : List Float → Option ℕ → Type 0
+IsSplit c none = (es : List ℤ) → Exponents c es → (k : ℕ) → IsTurn c es k → ⊥
+IsSplit c (some k) =
+    (1 ≤ k) × (k + 1 < length c)
+    × ((es : List ℤ) → Exponents c es → IsTurn c es k × ((h : ℕ) → h < k → IsTurn c es h → ⊥))
+
+-- ---- `merged`
+-- The order of `f64::total_cmp`: -0 is below 0.
+abbrev pub total : Float → Float → Ordering
+total = total_cmp binary64
+
+abbrev pub NoNaN : List Float → Type 0
+NoNaN xs = (i : ℕ) (x : Float) → HasAt xs i x → is_nan x ≡ false
+
+abbrev pub Ascends : List Float → Type 0
+Ascends xs = (i j : ℕ) (x y : Float) → i < j → HasAt xs i x → HasAt xs j y → lt x y ≡ true
+
+-- Each root is one of the inputs; a zero has the sign +.
+abbrev pub FromInputs : (inputs roots : List Float) → Type 0
+FromInputs inputs roots = (i : ℕ) (x : Float) → HasAt roots i x → (h : ℕ) × (y : Float) × HasAt inputs h y × (x ≡ y +ᶠ nought)
+
+-- Each input equals one of the roots.
+abbrev pub HoldsInputs : (inputs roots : List Float) → Type 0
+HoldsInputs inputs roots = (h : ℕ) (y : Float) → HasAt inputs h y → (i : ℕ) × (x : Float) × HasAt roots i x × (eq x y ≡ true)
+
+-- `merged`: ascending and distinct (<), from the inputs, and with no loss for four inputs at most. The code drops a fifth root.
+-- The code says nothing useful for a NaN.
+abbrev pub IsMerged : (a b roots : List Float) → Type 0
+IsMerged a b roots =
+    NoNaN a → NoNaN b
+    → Ascends roots × FromInputs (a ++ b) roots × (length a + length b ≤ 4 → HoldsInputs (a ++ b) roots)

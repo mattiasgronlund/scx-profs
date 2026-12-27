@@ -5,6 +5,7 @@
 
 #![targets("x86_64-linux")]
 
+use core::cmp::Ordering;
 use core::marker::Unconditional;
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
@@ -38,7 +39,7 @@ const FIT_4: Real = 0.211_289_159_249_565_65;
 const FIT_5: Real = 0.303_350_715_091_017_7;
 const FIT_6: Real = 0.232_047_409_306_649_58;
 
-/// `is_finite` and `is_infinite` of `f64`, which `MaybeNan<f64>` does not have.
+/// `is_finite`, `is_infinite` and `total_cmp` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
 
@@ -49,6 +50,11 @@ trait FloatTests: Copy {
 
     fn is_infinite(self) -> bool
         ensures { result ≡ infinite self };
+
+    ghost order: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ order self.now other.now };
 }
 
 impl FloatTests for Real {
@@ -66,6 +72,17 @@ impl FloatTests for Real {
     #[inline]
     fn is_infinite(self) -> bool {
         self.abs() == INFINITY
+    }
+
+    ghost order = { specs.total };
+
+    /// Each NaN is the same one here: the bits of a NaN are not known.
+    #[total]
+    #[inline]
+    fn total_cmp(&self, other: &Real) -> Ordering {
+        let one = if self.is_nan() { f64::NAN } else { f64::from_bits(self.to_bits()) };
+        let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };
+        one.total_cmp(&two)
     }
 }
 
@@ -221,6 +238,27 @@ pub fn solve_quadratic(coefficients: &[Real; 3], zero_tol: Real) -> Roots
     roots
 }
 
+/// Two sets of roots, ascending and distinct, merged ascending and distinct.
+#[total]
+fn merged(a: &[Real], b: &[Real]) -> Roots
+    ensures { specs.IsMerged a.now b.now (specs.listed result) }
+{
+    let mut all = [ZERO; 8];
+    let mut n = 0;
+    for (slot, &x) in all.iter_mut().zip(a.iter().chain(b)) {
+        *slot = x;
+        n += 1;
+    }
+    let all = all.get_mut(..n).unwrap_or(&mut []);
+    all.sort_by(Real::total_cmp);
+    let mut roots = Roots::new();
+    for &x in all.iter() {
+        // a signed zero is one root
+        roots.push_distinct(x + 0.0);
+    }
+    roots
+}
+
 /// `floor(log2 |v|)` for `v` finite and nonzero, subnormals included.
 #[total]
 #[inline]
@@ -282,6 +320,117 @@ fn scale_far(v: Real, s: i32) -> Real
     let half = exact / 2;
     let x = v * pow2(half) * pow2(exact - half);
     x * pow2((s - exact).max(-1074))
+}
+
+/// `c` scaled by powers of two, `2^m p(2^j y)`, so that its roots `y` are near one in size
+/// (the lowest and highest nonzero coefficients balanced) and its largest coefficient is
+/// in `[1, 2)`; `j`, by which the roots scale back (`x = 2^j y`); and the lesser of the
+/// scaled end coefficients' exponents. The scaled polynomial is the same for
+/// `2^a p(2^b x)`. It is exact when the end exponents are at least `-1022`; an interior
+/// coefficient may round into the subnormals, which changes `p` by at most
+/// `2^-1075 |y|^i`, below `2^-100 S(y)` when the ends are at least `2^-975` (and they are
+/// unless [`split`] applies).
+#[total]
+fn balanced<const N: usize>(c: &[Real; N]) -> ([Real; N], i32, i32)
+    requires { specs.IsBalanceable c.now }
+    ensures { specs.IsBalanced c.now result }
+{
+    let n = N as i32 - 1;
+    let lowest = c.iter().position(|&v| v != 0.0).unwrap_or(0);
+    let span = n - lowest as i32;
+    let mut e = [0; N];
+    for (ei, &v) in e.iter_mut().zip(c) {
+        if v != 0.0 {
+            *ei = exponent(v);
+        }
+    }
+    let (e_low, e_lead) = (
+        e.get(lowest).copied().unwrap_or(0),
+        e.last().copied().unwrap_or(0),
+    );
+    // round to nearest (ties down) of (e_low - e_lead) / span, by constant divisors (a
+    // multiply, not a division)
+    let num = 2 * (e_low - e_lead) + span;
+    let j = match span {
+        1 => num.div_euclid(2),
+        2 => num.div_euclid(4),
+        3 => num.div_euclid(6),
+        4 => num.div_euclid(8),
+        s if s > 0 => num.div_euclid(2 * s),
+        _ => 0,
+    };
+    let (mut top, mut low, mut least) = (i32::MIN, i32::MAX, i32::MAX);
+    for ((&v, &ei), i) in c.iter().zip(&e).zip(0..N as i32) {
+        if v != 0.0 {
+            top = top.max(ei + j * i);
+            low = low.min(ei + j * i);
+            least = least.min(ei);
+        }
+    }
+    let m = -top;
+    let mut out = *c;
+    if least >= -1022 && low + m >= -1022 {
+        // every input and result normal: add to the exponent fields, exactly
+        for (o, i) in out.iter_mut().zip(0..N as i32) {
+            let shift = if *o == 0.0 {
+                0
+            } else {
+                i64::from(m + j * i) << 52
+            };
+            *o = MaybeNan::new(f64::from_bits(o.to_bits().wrapping_add_signed(shift)));
+        }
+    } else {
+        for (o, i) in out.iter_mut().zip(0..N as i32) {
+            *o = scale(*o, m + j * i);
+        }
+    }
+    let ends = (e_low + m + j * lowest as i32).min(e_lead + m + j * n);
+    (out, j, ends)
+}
+
+/// An interior index `k` where the Newton polygon of `c` (the upper hull of the points
+/// `(i, log2 |c_i|)`) turns by at least 128 bits: every slope from a lower point into
+/// `(k, log2 |c_k|)` exceeds every slope out of it to a higher point by that much. Then
+/// `p` has `k` roots near those of `c_0 + ... + c_k x^k` and the rest near those of
+/// `c_k + ... + c_n x^(n - k)`: at the roots of either part, the other part's terms are
+/// below `2^-120` of the part's own `S`, far inside the contract's `η`. (Exponents are
+/// `floor(log2)`; their error is a bit each, inside the margin.)
+#[total]
+fn split(c: &[Real]) -> Option<usize>
+    requires { specs.IsSplittable c.now }
+    ensures { specs.IsSplit c.now result }
+{
+    let n = c.len().checked_sub(1)?;
+    let e = |i: usize| match c.get(i) {
+        Some(&v) if v != 0.0 => Some(i64::from(exponent(v))),
+        _ => None,
+    };
+    (1..n).find(|k| -> bool
+        requires { n.now ≤ 2 ^ 28 }
+        ensures { specs.Judges e.now.c.now (n.now + 1) k.now result }
+    {
+        let &k = k;
+        let Some(ek) = e(k) else {
+            return false;
+        };
+        let lower = (0..k).filter_map(|i| e(i).map(|ei| (i, ei)));
+        // `all` of the Rust file, written out: the contract of `all` does not say what `any` is after it.
+        let mut any = false;
+        let mut all = true;
+        for (i, ei) in lower {
+            any = true;
+            all = (k + 1..=n)
+                .filter_map(|j| e(j).map(|ej| (j, ej)))
+                .all(|(j, ej)| {
+                    let (a, b) = ((k - i) as i64, (j - k) as i64);
+                    (ek - ei) * b + (ek - ej) * a >= 128 * a * b
+                });
+            if !all {
+                break;
+            }
+        }
+        any && all
+    })
 }
 
 /// `-1`, `0` or `1`.
