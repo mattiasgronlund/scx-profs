@@ -58,6 +58,7 @@ only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` pr
 | `fmath_power_last/` | the last phase of `powf` and `powi` in `fmath/accurate.rs`: the result is the rounding of a number within a part in `2^465` of the power of the size of `x`. If the power is a double or a midpoint of two doubles, the check for exact powers finds it, and the result is the nearest double. `specs/Ties.antt` proves that the check covers each double and each midpoint |
 | `fmath_degrees_rare/` | `fmath/degrees.rs`, the rare paths of `sind`, `cosd` and `sincosd` with all phases: the reduction is exact, and a result that is not exact is the rounding of a number within a part in `2^465` of the true value |
 | `fmath_power_rare/` | the rare paths of `powf` and `powi` in `fmath/pow.rs`: the special values, the sign, and the double-double phases, where each value that a phase gives is the nearest double. If a phase gives no value, `fmath_power_last` has the last phase. `fmath_power` and `fmath_powi` call it |
+| `fmath_gamma_near/` | `ln_gamma` of `fmath/gamma.rs`: all special values, and `below_16`, the double-double phase below 16. Each value of that phase is the nearest double. In `src/whole.rt`, the last phase is an argument of `ln_gamma_by`. The proof there has the contract of the last phase as a hypothesis, so `compare.py` does not read this file |
 | `fmath_*/src/` | the copy of the code |
 | `fmath_*/specs/` | what each function promises |
 | `fmath_*/proofs/` | the proofs; `Lib.antt` lists them |

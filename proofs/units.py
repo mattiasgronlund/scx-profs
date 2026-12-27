@@ -1502,9 +1502,8 @@ GAMMA_NEAR = Unit(
     known={
         "gamma": {
             "accurate": "super",
-            "round_ball_or": "super::dd",
-            "round_or": "super::dd",
-            "round_scaled_or": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
             "HALF_LN_2PI_LESS_HALF": "super::tables",
             "two_sum": "crate::eft",
         },
@@ -1515,14 +1514,14 @@ GAMMA_NEAR = Unit(
         " { (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low))) }",
     },
     heads={
-        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul};"
+        "lib": "mod tables; mod whole; use core::num::MaybeNan; use fmath_dd::{add, mul};"
         " use fmath_log_rare::{ln_1p_dd, ln_dd, ln_radius}; use tables::{LN_GAMMA_2, LN_GAMMA_2_TAIL};"
         " type Real = MaybeNan<f64>;",
         "rt_tables": "",
     },
     tables=("LN_GAMMA_2", "LN_GAMMA_2_TAIL"),
     table_files=("tables", "rt_tables"),
-    not_proved=("`ln_gamma` itself, `stirling`, `stirling_sum` and `accurate::ln_gamma`",),
+    not_proved=("`ln_gamma` and `stirling`: `fmath_gamma_near/src/whole.rt` has a copy with a proof, where the last phase is an argument",),
 )
 
 UNITS = (
