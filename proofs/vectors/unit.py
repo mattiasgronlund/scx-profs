@@ -78,7 +78,6 @@ UNIT = Unit(
         ("lib", "Vec2::dot"): "vector2d",
         ("lib", "Vec2::cross"): "vector2d",
         ("lib", "Vec2::is_finite"): "vector2d",
-        ("lib", "Vec2::length_and_unit"): "vector2d",
         ("lib", "Point2::to_array"): "vector2d",
         ("lib", "Point2::distance"): "vector2d",
         ("lib", "Point2::lerp"): "vector2d",
@@ -309,12 +308,10 @@ UNIT = Unit(
             "fn Vec2::to_point",
         ),
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
         ),
     },
     underived={
@@ -324,6 +321,9 @@ UNIT = Unit(
     closures={
         ("lib", "Vec3::unit"): ("map(|v: Ivl| -> Ivl",),
         ("lib", "Vec3::make_unit_ortho_vectors"): ("frame = |z_axis: UnitVec3| -> [UnitVec3; 3]",),
+    },
+    different={
+        ("lib", "Vec2::length_and_unit"): ("vector2d", "it is the same, and it calls `unit2`"),
     },
     complete=("vector3d", "vector2d"),
 )

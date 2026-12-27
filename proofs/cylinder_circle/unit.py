@@ -3,9 +3,9 @@ from units import Unit
 
 CYLINDER = (
     "height", "centre_at", "frame_at", "on_circle", "is_circle_at", "same_circle", "is_ruling", "plane_circle",
-    "same_cylinder", "on_wall", "line_hits", "round_side",
+    "same_cylinder", "on_wall", "round_side",
 )
-FREE = ("line_coplanar_circle_hits", "plane_pair_line", "three_planes_meet", "arc_toward", "circle_arc_through")
+FREE = ("plane_pair_line", "three_planes_meet", "arc_toward", "circle_arc_through")
 VECTOR3 = "scx_num::vector3d"
 PLANE = "super::plane"
 
@@ -41,8 +41,12 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use std::vec::Vec;'
         " use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes}; use geom::FloatOrder;"
-        " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; type Real = MaybeNan<f64>;",
+        " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
+    different={
+        ("lib", "line_coplanar_circle_hits"): ("cylinder_circle", "Rust has `f64::sqrt`, which gives a NaN for a negative number. Rattle has `sqrt` of `proofs/vectors`, which gives 0 for it. The argument is not negative at this point"),
+        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "it is the same, and it calls `line_coplanar_circle_hits`"),
+    },
     complete=("cylinder_circle",),
 )

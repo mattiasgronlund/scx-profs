@@ -33,10 +33,14 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![never_panics] #![targets("x86_64-linux")] mod kept; mod tickets;'
-        " pub use kept::{Entry, Kept}; pub use tickets::{Closed, Log, Logs, Ticket, Tickets}; use core::num::NonZeroUsize; use std::cell::{HasKey, Seen};"
-        " use std::sync::KeyedMutex; impl Serial {} impl Scoped {} impl Scoped {}",
-        "kept": "use std::cell::{HasKey, Seen}; use std::marker::Owns;",
+        "lib": '#![never_panics] #![targets("x86_64-linux")] ghost { from native.List use get_elem? }; ghost { from'
+        " std.List use map }; mod kept; mod tickets; use kept::{ Entry, Kept }; use tickets::{ Closed, Log,"
+        " Logs, Ticket, Tickets }; use core::num::NonZeroUsize; use std::cell::{ HasKey, Seen }; use"
+        " std::sync::KeyedMutex; impl Serial {} impl Scoped {} impl Scoped {} impl<'a, F: Fn<0>(usize,"
+        " Ticket)> Lane<'a, F> {} impl Runner<'_> {} impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F>"
+        " {} impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {}",
+        "kept": "use std::cell::{ HasKey, Seen }; use std::marker::Owns; impl<T: HasKey> Entry<T> {} impl<'a, T:"
+        " HasKey> Kept<'a, Entry<T>> {}",
         "tickets": "use std::marker::Owns; use std::sync::atomic::{AtomicUsize, Ordering};"
         " impl Ticket {} impl Logs {} impl Tickets {} impl Tickets {} impl Closed {}",
     },
@@ -49,6 +53,32 @@ UNIT = Unit(
         ("tickets", "struct Tickets"): "`Scoped::share` uses it in place of `AtomicUsize`",
         ("tickets", "struct Ticket"): "`Scoped::share` uses it in place of `AtomicUsize`",
         **{("tickets", f"impl for <{n}>"): "an `unsafe impl`, which no proof checks" for n in ("Ticket as Owns", "Ticket as Send", "Tickets as Owns", "Tickets as Sync")},
+        ("lib", "fn Scoped::start"): "`Scoped::share` calls it for the closure `work` and for the loop of `spawn`",
+        ("lib", "fn Scoped::spawn"): "`Scoped::start` calls it for each `scope.spawn(work)`",
+        ("lib", "trait Did"): "`Scoped::share` uses it for the work of one thread",
+        ("lib", "impl for <F as Did>"): "`Scoped::share` uses it for the work of one thread",
+        ("lib", "struct Lane"): "`Scoped::share` uses it for the work of one thread",
+        ("lib", "impl for <Lane<'a, F> as HasKey>"): "`Scoped::share` uses it for the work of one thread",
+        ("lib", "fn Lane::work"): "it stands for the closure `work` of `Scoped::scope`",
+        ("lib", "enum Runner"): "`map_on` uses it for `Serial`, `Scoped` or a `&dyn Executor`",
+        ("lib", "fn Runner::scope"): "`map_on` calls it for `executor.scope`",
+        ("lib", "fn map_on"): "`map` calls it, and it stands for the body of `map`",
+        ("lib", "fn flag"): "`Slot` uses it in place of `OnceLock`",
+        ("lib", "type Flag"): "`Slot` uses it in place of `OnceLock`",
+        ("lib", "fn Slots::get"): "`map` uses it in place of `OnceLock`",
+        ("lib", "fn Slots::call"): "`map` uses it in place of `OnceLock`",
+        ("kept", "struct Entry"): "`Scoped::share` uses it to give a thread its `Lane`",
+        ("kept", "struct Kept"): "`Scoped::share` uses it to give a thread its `Lane`",
+        ("kept", "impl for <Kept<'a, E> as Owns>"): "an `unsafe impl`, which no proof checks",
+        ("kept", "impl for <Kept<'_, E> as Send>"): "an `unsafe impl`, which no proof checks",
+        ("kept", "impl for <Kept<'a, E> as Drop>"): "an `unsafe impl`, which no proof checks",
+        ("tickets", "struct Log"): "`Tickets` gives it, and it has the numbers that one thread took",
+        ("tickets", "struct Logs"): "`Tickets::new` gives it, and it gives one `Log` to each thread",
+        ("tickets", "struct Closed"): "`Tickets::close` gives it at the end of the threads",
+        ("tickets", "impl for <Log as Owns>"): "an `unsafe impl`, which no proof checks",
+        ("tickets", "impl for <Log as Send>"): "an `unsafe impl`, which no proof checks",
+        ("tickets", "impl for <Logs as Owns>"): "an `unsafe impl`, which no proof checks",
+        ("tickets", "impl for <Closed as Owns>"): "an `unsafe impl`, which no proof checks",
     },
     traits={("lib", "Executor"): ("executor", ("scope",), ())},
     impls={

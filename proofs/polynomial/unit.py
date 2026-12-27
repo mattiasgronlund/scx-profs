@@ -4,10 +4,10 @@ from units import Unit
 
 PLAIN = (
     "solve_quadratic", "exponent", "pow2", "scale", "scale_far", "sign_of", "derivative_discriminant", "smooth_inner",
-    "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "newton", "polish", "magnitudes",
-    "horner_rule", "taylor", "compensated", "gamma", "horner", "outer_start", "deflated_roots", "monotone_start",
-    "classify", "merged", "balanced", "split", "cubic_roots", "roots_between", "quadratic_roots", "cubic",
-    "quartic_roots", "scaled_roots", "exact_roots", "solve_cubic", "solve_quartic",
+    "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "magnitudes",
+    "horner_rule", "compensated", "gamma", "horner", "deflated_roots",
+    "merged",
+
 )  # fmt: skip
 
 UNIT = Unit(
@@ -22,10 +22,9 @@ UNIT = Unit(
         **{("lib", n): "polynomial" for n in PLAIN},
         **{("lib", f"Roots::{n}"): "polynomial" for n in ("new", "as_slice", "push", "times", "scaled", "push_distinct")},
         ("lib", "Bracket::step"): "polynomial",
-        ("lib", "Sample::taylor"): "polynomial",
         ("lib", "Poly::exact"): "polynomial",
-        ("lib", "Poly::compensated"): "polynomial",
-        ("lib", "Poly::compensated_slope"): "polynomial",
+        ("lib", "outer_start"): "polynomial",
+        ("lib", "monotone_start"): "polynomial",
     },
     structs={("lib", n): "polynomial" for n in ("Roots", "Bracket", "Sample", "Poly")},
     imports={
@@ -38,23 +37,7 @@ UNIT = Unit(
         },
     },
     known={"polynomial": {"Deref": "core::ops"}},
-    # Functions that only Rattle has.
-    fixed={
-        # `None` for the start that `newton` may have
-        ("lib", "no_start"): 'fn no_start<F: Fn() -> Real + Drop + Unconditional>(_start: F) -> Option<F> { None }',
-        # `inner.iter().flatten()`: its `count` is not total in Rattle
-        ("lib", "found_in"): 'fn found_in(inner: &[Option<Real>; 4]) -> Roots { let mut found = Roots::new(); for root in '
-        'inner { if let Some(x) = *root { found.push(x); } } found }',
-        # a closure of `roots_between` in Rust
-        ("lib", "pick"): 'fn pick<B: Fn() -> Real + Drop + Unconditional>( quadratic: Option<(Real, Real)>, lo: Real, hi: '
-        'Real, start: Option<Real>, fallback: B, ) -> Real { let inside = |t: Real| lo < t && t < hi; '
-        'match (start, quadratic) { (Some(t), _) if inside(t) => t, (_, Some((a, _))) if inside(a) => a, '
-        '(_, Some((_, b))) if inside(b) => b, _ => fallback(), } }',
-        # the function that `scaled_roots` gets as a pointer in Rust
-        ("lib", "solve"): 'fn solve<const N: usize>(c: &[Real; N]) -> Roots { match *c.as_slice() { [c0, c1, c2] => '
-        'quadratic_roots(&[c0, c1, c2]), [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]), [c0, c1, c2, c3, '
-        'c4] => quartic_roots(&[c0, c1, c2, c3, c4]), _ => Roots::new(), } }',
-    },
+    fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional; use core::num::MaybeNan;'
         " use core::num::casts::FloatCast; use core::ops::DerefSlice;"
@@ -77,6 +60,42 @@ UNIT = Unit(
         " one.total_cmp(&two) } }",
     },
     closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
+    helpers={
+        ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
+        ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
+        ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
+        ("lib", "fn solve"): "it chooses the function that `scaled_roots` gets as a parameter in Rust",
+        ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
+    },
+    different={
+        ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
+        ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
+        ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
+        ("lib", "split"): ("polynomial", "the closure of `find` has no type that a rule can read"),
+        ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip`, `found_in(&inner)` for `inner.iter().flatten()`, and the function `pick` for the closure"),
+        ("lib", "scaled_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
+        ("lib", "exact_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
+        ("lib", "solve_cubic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
+        ("lib", "solve_quartic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
+        ("lib", "Poly::compensated"): ("polynomial", "`errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev())` stands for `errs.iter_mut().zip(rest).rev()`"),
+        ("lib", "Poly::compensated_slope"): ("polynomial", "`rev` is before `zip`, with a slice in place of `skip(1)`"),
+        ("lib", "polish"): ("polynomial", "it is the same, and it calls `Poly::compensated`"),
+        ("lib", "classify"): ("polynomial", "it is the same, and it calls `taylor`"),
+        ("lib", "cubic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
+        ("lib", "quadratic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
+        ("lib", "quartic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
+        ("lib", "Sample::taylor"): ("polynomial", "it is the same, and it calls `taylor`"),
+        ("lib", "cubic"): ("polynomial", "it is the same, and it calls `cubic_roots`"),
+    },
+    signatures=(
+        ("lib", "newton"),
+        ("lib", "scaled_roots"),
+    ),
+    consts={
+        ("lib", "FINE_STEP"): "polynomial",
+        ("lib", "MAX_STEPS"): "polynomial",
+        ("lib", "PLAIN_STEPS"): "polynomial",
+    },
     not_proved=(
         "`merged` when an input is a NaN: it promises only that one of the results is not finite, and `total_cmp` can differ",
         "the order of the roots of `solve_cubic` and `solve_quartic` with no condition. `origin` names the way of the result."
@@ -89,12 +108,10 @@ UNIT = Unit(
     ),
     left_out={
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
         ),
         "polynomial": ("<Roots as Deref>",),
     },

@@ -23,13 +23,6 @@ UNIT = Unit(
             "Triangulation::len",
             "Triangulation::is_empty",
             "Triangulation::points",
-            "Triangulation::new",
-            "Triangulation::build",
-            "Triangulation::triangles",
-            "Triangulation::insert",
-            "Triangulation::split",
-            "triangulate",
-            "triangulate_as",
             "Cdt::next_id",
             "Cdt::grow",
             "Cdt::pt",
@@ -37,24 +30,20 @@ UNIT = Unit(
             "Cdt::tri_mut",
             "Cdt::orient",
             "Cdt::facing",
-            "Cdt::repoint",
             "Cdt::anchor",
             "Cdt::locate_from",
             "Cdt::locate_recording",
-            "Cdt::insert",
-            "Cdt::insert_recording",
-            "Cdt::flip",
-            "Cdt::legalize",
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
     | {
         ("constrain", f"Cdt::{name}"): "cdt"
-        for name in ("visit_fan", "fan", "side", "mark", "unmark", "ahead", "crossed", "clear", "constrain")
+        for name in ("visit_fan", "mark", "ahead", )
     }
-    | {("inside", f"Cdt::{name}"): "cdt" for name in ("parity", "inside", "sides", "sees", "takes")}
-    | {("order", name): "cdt" for name in ("hilbert_order", "hilbert_keys")}
-    | {("start", name): "cdt" for name in ("Cdt::new", "Cdt::check_enclosed", "circumcentre", "encroaches")}
+    | {("inside", f"Cdt::{name}"): "cdt" for name in ("sees", )}
+    | {
+        }
+    | {("start", name): "cdt" for name in ("Cdt::check_enclosed", "circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")},
     imports={
@@ -83,10 +72,13 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; mod constrain; mod order; mod start; mod inside; use core::cmp::Ordering; use core::num::MaybeNan;'
-        " use budget::{Budget, Exhausted}; use errors::ErrorKind; use exact_signs::{incircle, orient2d};"
-        " use ranges::FloatTests; use vectors::Point2; type Real = MaybeNan<f64>;"
-        " impl CdtError {} impl Tri {} impl Triangulation {} impl Cdt {}",
+        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; mod constrain; mod order; mod start; mod'
+        " inside; use order::hilbert_order; use core::cmp::Ordering; use core::num::MaybeNan; use budget::{"
+        " Budget, Exhausted }; use errors::ErrorKind; use exact_signs::{ incircle, orient2d }; use"
+        " ranges::FloatTests; use vectors::Point2; ghost { from Prim.Native.Nat use ◌ - ◌ }; ghost { from"
+        " native.List use get_elem? }; ghost { from native.List use take }; ghost { from native.Bool use eqb"
+        " }; ghost { from std.List use map }; type Real = MaybeNan<f64>; impl CdtError {} impl Tri {} impl"
+        " Triangulation {} impl Cdt {}",
         "watch": "use crate::{Cdt, CdtError, Tri, slot}; use budget::Budget; use std::sync::Arc; use vectors::Point2;"
         " impl Block {} impl InsertionCache {}",
         "constrain": "use std::collections::VecDeque; use core::cmp::Ordering; use budget::Budget;"
@@ -108,23 +100,6 @@ UNIT = Unit(
         ("order", "TotalOrder"): "trait TotalOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("order", "<f64 as TotalOrder>"): "impl TotalOrder for f64 { fn total_cmp(&self, other: &f64) -> Ordering {"
         " f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
-        # The closures of `fan` and `side`: the contract of a closure does not say what its end leaves in a borrow.
-        ("constrain", "<Pushes<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Pushes<'a> { fn drop(&mut self); }",
-        ("constrain", "<Pushes<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Pushes<'a> {"
-        " type Output = (); fn call_mut(&mut self, r: (Round,)) { self.out.push(r.0) } }",
-        ("constrain", "<Leaves<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Leaves<'a> { fn drop(&mut self); }",
-        ("constrain", "<Leaves<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Leaves<'a> {"
-        " type Output = (); fn call_mut(&mut self, r: (Round,)) { let r = r.0;"
-        " if self.side.is_none() && r.v[1] == self.y { *self.side = Some((r.t, (r.i + 2) % 3)); } } }",
-        ("constrain", "<Comes<'a> as Drop<m>>"): "impl<'a, level m> Drop<m> for Comes<'a> { fn drop(&mut self); }",
-        ("constrain", "<Comes<'a> as FnMut<m, (Round,)>>"): "impl<'a, level m> FnMut<m, (Round,)> for Comes<'a> {"
-        " type Output = (); fn call_mut(&mut self, r: (Round,)) { let r = r.0;"
-        " if self.side.is_none() && r.v[2] == self.x { *self.side = Some((r.t, (r.i + 1) % 3)); } } }",
-    },
-    closures={
-        ("order", "hilbert_order"): ("at = |v: u64| -> (Real, Real)",),
-        ("order", "hilbert_keys"): ("cell = |v: Real, lo: Real, hi: Real| -> u32",),
-        ("inside", "Cdt::takes"): ("is_inner = |t: u32| -> bool",),
     },
     partial=(
         ("constrain", "Cdt::visit_fan"),
@@ -147,6 +122,58 @@ UNIT = Unit(
         ),
         "replay": ("fn InsertionCache::build",),
     },
+    consts={
+        ("lib", "NONE"): "cdt",
+        ("lib", "OUTER"): "cdt",
+        ("order", "SIDE"): "cdt",
+    },
+    different={
+        ("lib", "Cdt::repoint"): ("cdt", "a `for` loop with `break` stands for `iter_mut().find(..)`"),
+        ("lib", "Cdt::insert_recording"): ("cdt", "two tests of coordinates stand for `==` of two `Point2`"),
+        ("lib", "Cdt::insert"): ("cdt", "it is the same, and it calls `Cdt::insert_recording`"),
+        ("lib", "Cdt::flip"): ("cdt", "it is the same, and it calls `Cdt::repoint`"),
+        ("lib", "Cdt::legalize"): ("cdt", "it is the same, and it calls `Cdt::flip`"),
+        ("constrain", "Cdt::clear"): ("cdt", "it is the same, and it calls `Cdt::flip`"),
+        ("constrain", "Cdt::constrain"): ("cdt", "it is the same, and it calls `Cdt::legalize`"),
+        ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Cdt::constrain`"),
+        ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
+        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy"),
+        ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
+        ("constrain", "Cdt::fan"): ("cdt", "the value `Pushes` with its own `impl FnMut` stands for the closure"),
+        ("constrain", "Cdt::side"): ("cdt", "the values `Leaves` and `Comes` with their own `impl FnMut` stand for the closures"),
+        ("inside", "Cdt::parity"): ("cdt", "`matches!(lenient, Lenient::No)` stands for `lenient == Lenient::No`"),
+        ("inside", "Cdt::inside"): ("cdt", "`matches!(lenient, Lenient::Yes)` stands for `lenient == Lenient::Yes`"),
+        ("inside", "Cdt::sides"): ("cdt", "it calls `Cdt::parity`, and no rule shows that its local `slot` is not the function `slot`"),
+        ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, and two tests of coordinates stand for `==` of two `Point2`"),
+        ("order", "hilbert_order"): ("cdt", "the result of the closure `at` has a type here"),
+        ("order", "hilbert_keys"): ("cdt", "the parameters and the result of the closure `cell` have types here"),
+        ("start", "Cdt::new"): ("cdt", "the constants `MAX` and `MIN` of the crate stand for `f64::MAX` and `f64::MIN`"),
+        ("lib", "Triangulation::triangles"): ("cdt", "it is the same, and it calls `Cdt::inside`"),
+        ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
+        ("constrain", "Cdt::unmark"): ("cdt", "it is the same, and it calls `Cdt::side`"),
+        ("constrain", "Cdt::crossed"): ("cdt", "it is the same, and it calls `Cdt::fan`"),
+        ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
+    },
+    helpers={
+        ("lib", "const MAX"): "the functions of `different` use it for `f64::MAX`",
+        ("lib", "const MIN"): "the functions of `different` use it for `f64::MIN`",
+        ("constrain", "impl for <Pushes<'a> as Drop>"): "`Cdt::fan` uses it in place of a closure",
+        ("constrain", "impl for <Pushes<'a> as FnMut<(Round,)>>"): "`Cdt::fan` uses it in place of a closure",
+        ("constrain", "impl for <Leaves<'a> as Drop>"): "`Cdt::side` uses it in place of a closure",
+        ("constrain", "impl for <Leaves<'a> as FnMut<(Round,)>>"): "`Cdt::side` uses it in place of a closure",
+        ("constrain", "impl for <Comes<'a> as Drop>"): "`Cdt::side` uses it in place of a closure",
+        ("constrain", "impl for <Comes<'a> as FnMut<(Round,)>>"): "`Cdt::side` uses it in place of a closure",
+        ("constrain", "struct Pushes"): "`Cdt::fan` uses it in place of a closure",
+        ("constrain", "struct Leaves"): "`Cdt::side` uses it in place of a closure",
+        ("constrain", "struct Comes"): "`Cdt::side` uses it in place of a closure",
+        ("order", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
+        ("start", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
+        ("start", "const THREE"): "a name for `3.0`: only a function of `different` uses it",
+        ("start", "const FOUR"): "a name for `4.0`: only a function of `different` uses it",
+    },
+    signatures=(
+        ("lib", "Triangulation::build"),
+    ),
     complete=("cdt", "replay"),
     not_proved=(
         "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",

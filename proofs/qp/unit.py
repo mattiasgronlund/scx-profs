@@ -19,14 +19,16 @@ UNIT = Unit(
     },
     imports={"qp": {"ErrorKind": "crate::error", "fmath": "crate", "Matrix": "crate::matrix", "sqrt": "crate::vector3d"}},
     known={"qp": {"fmt": "core"}},
-    fixed={
-        ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
-        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
+    fixed={},
+    rattle_only={
+        ("lib", "TotalCmp"): "trait TotalCmp { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as TotalCmp>"): "impl TotalCmp for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use errors::ErrorKind; use matrix::Matrix; use vectors::sqrt; type Real = MaybeNan<f64>; trait TotalCmp {} impl TotalCmp for Real {} impl Default for QpWork {} impl QpError {}"
-        " impl<'a> DenseRows<'a> {} impl State {}",
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use'
+        " core::num::casts::FloatCast; use errors::ErrorKind; use matrix::Matrix; use vectors::sqrt; type Real"
+        " = MaybeNan<f64>; impl QpError {} impl<'a> DenseRows<'a> {} impl State {}",
     },
     structs={("lib", n): "qp" for n in ("QpWork", "Solve", "DenseRows", "State")},
     enums={("lib", n): "qp" for n in ("QpOutcome", "QpError")},

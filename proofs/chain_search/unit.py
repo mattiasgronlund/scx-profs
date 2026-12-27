@@ -13,22 +13,11 @@ UNIT = Unit(
         ("lib", "numbered"): "chain",
         ("lib", "middle"): "search",
         **{
-            ("lib", f"{owner}::{name}"): "search"
-            for owner, names in {
-                "Work": ("read",),
-                "End": ("signed",),
-                "<Part as PartialEq>": ("eq",),
-                "<Part as PartialOrd>": ("partial_cmp",),
-                "<Part as Ord>": ("cmp",),
-                "Part": ("halves",),
-                "Hunt": (
-                    "new", "reached", "bound", "is_broken", "is_kept", "is_done", "know", "start", "divide", "keep",
-                    "bounded", "extreme",
-                ),
-                "Ask": ("run",),
-                "Found": ("hunt", "range", "verdict"),
-            }.items()
-            for name in names
+            ("lib", "End::signed"): "search",
+            ("lib", "<Part as PartialEq>::eq"): "search",
+            ("lib", "<Part as PartialOrd>::partial_cmp"): "search",
+            ("lib", "<Part as Ord>::cmp"): "search",
+            ("lib", "Part::halves"): "search",
         },
     },
     imports={
@@ -63,15 +52,22 @@ UNIT = Unit(
         " impl<Question: Drop, C: Chain<Question> + Drop> Found<'_, C, Question> {}"
     },
     structs={
-        **{("lib", n): "search" for n in ("Ask", "Found", "Work", "Part", "Hunt")},
-        **{("lib", n): "chain" for n in ("Reached", "Extreme", "Range", "Reading")},
+        **{("lib", n): "search" for n in ("Work", "Part")},
+        **{("lib", n): "chain" for n in ("Reading",)},
     },
     enums={
         **{("lib", n): "search" for n in ("Halt", "End")},
-        **{("lib", n): "chain" for n in ("ChainError", "Verdict")},
     },
     impls={
         ("lib", f"<Part as {name}>"): ("search", ()) for name in ("PartialEq", "Eq", "PartialOrd", "Ord")
+    },
+    unlike={
+        **{("lib", f"struct {n}"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`") for n in ("Ask", "Found", "Hunt")},
+        **{
+            ("lib", n): ("chain", "it has `Clone` and `PartialEq` only in Rust")
+            for n in ("struct Reached", "struct Extreme", "struct Range", "enum Verdict")
+        },
+        ("lib", "enum ChainError"): ("chain", "Rattle has only the cases that the search gives"),
     },
     # The struct `Chain` of Rust is a trait here, with the two functions that the search uses.
     rattle_only={
@@ -79,6 +75,50 @@ UNIT = Unit(
         " fn read(&self, question: &Question, inputs: &[Ivl]) -> Reading; }",
     },
     left_out={"chain": ("<ChainError as core::error::Error>", "<ChainError as fmt::Display>")},
+    different={
+        ("lib", "Work::read"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::new"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::reached"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::bound"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::is_broken"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::is_kept"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::is_done"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::know"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::start"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::divide"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::keep"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::bounded"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Hunt::extreme"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Ask::run"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Found::hunt"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Found::range"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+        ("lib", "Found::verdict"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`"),
+    },
+    signatures=(
+        ("lib", "Work::read"),
+        ("lib", "Hunt::new"),
+        ("lib", "Hunt::reached"),
+        ("lib", "Hunt::bound"),
+        ("lib", "Hunt::is_broken"),
+        ("lib", "Hunt::is_kept"),
+        ("lib", "Hunt::is_done"),
+        ("lib", "Hunt::know"),
+        ("lib", "Hunt::start"),
+        ("lib", "Hunt::divide"),
+        ("lib", "Hunt::keep"),
+        ("lib", "Hunt::bounded"),
+        ("lib", "Hunt::extreme"),
+        ("lib", "Ask::run"),
+        ("lib", "Found::hunt"),
+        ("lib", "Found::range"),
+        ("lib", "Found::verdict"),
+    ),
+    helpers={
+        ("lib", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
+    },
+    consts={
+        ("lib", "ROUNDINGS"): "search",
+    },
     complete=("search",),
     not_proved=(
         "`Chain`: the law of its readings is an assumption",

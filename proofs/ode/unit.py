@@ -100,12 +100,10 @@ UNIT = Unit(
     consts={("lib", n): "ode" for n in ("OP_STEP_CONTROL", "OP_INTEGRAND", "OP", "UNACHIEVABLE", "OdeIntegrator::DEFAULT_MAX_STEPS", "DIVIDED_DIFFERENCE_5")},
     left_out={
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
         ),
     },
     not_proved=("`ode` for a target that is not `x86_64-linux`",),
