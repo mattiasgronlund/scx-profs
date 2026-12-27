@@ -203,7 +203,7 @@ impl Bernstein2 {
     }
 
     #[total]
-    fn rows(&self) -> impl Iterator<Item = &[Real]> + '_
+    fn rows(&self) -> impl Iterator<Item = &[Real]> + Drop + '_
         ensures { (result.rest ≡ self.now.c) × (result.size ≡ self.now.dv + 1) }
     {
         self.c.chunks(self.dv + 1)
@@ -219,5 +219,140 @@ impl Bernstein2 {
             dv: self.dv,
             c: self.c.iter().map(|c| -> Real ensures { result ≡ specs.times c.now x.now } { c * x }).collect(),
         }
+    }
+
+    /// The partial derivative in the first parameter.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures { specs.Has result (self.now.du - 1) self.now.dv (specs.slope_u self.now) }
+    {
+        if self.du == 0 {
+            return Self {
+                du: 0,
+                dv: self.dv,
+                c: vec![ZERO; self.dv + 1],
+            };
+        }
+        let k: Real = FloatCast::cast(self.du);
+        // perf: one vector filled in place, no vector per row (row PF6106: a field trace
+        // takes these partials of every square)
+        let w = self.dv + 1;
+        let c = self
+            .c
+            .iter()
+            .zip(self.c.iter().skip(w))
+            .map(|(x, y)| k * (y - x))
+            .collect();
+        Self {
+            du: self.du - 1,
+            dv: self.dv,
+            c,
+        }
+    }
+
+    /// The partial derivative in the second parameter.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures { specs.Has result self.now.du (self.now.dv - 1) (specs.slope_v self.now) }
+    {
+        if self.dv == 0 {
+            return Self {
+                du: self.du,
+                dv: 0,
+                c: vec![ZERO; self.du + 1],
+            };
+        }
+        let k: Real = FloatCast::cast(self.dv);
+        // perf: one vector filled in place, no vector per row (row PF6106)
+        let mut c = Vec::with_capacity(self.c.len() - (self.du + 1));
+        for r in self.rows() {
+            c.extend(r.windows(2).map(|w| -> Real ensures { result ≡ specs.slope_of k.now w.now } { match *w {
+                [x, y] => k * (y - x),
+                _ => ZERO,
+            }}));
+        }
+        Self {
+            du: self.du,
+            dv: self.dv - 1,
+            c,
+        }
+    }
+
+    #[total]
+    fn transpose(&self) -> Self
+        ensures { specs.Has result self.now.dv self.now.du (specs.swapped self.now) }
+    {
+        let mut c = Vec::with_capacity(self.c.len());
+        for j in 0..=self.dv {
+            c.extend(self.c.iter().skip(j).step_by(self.dv + 1));
+        }
+        Self {
+            du: self.dv,
+            dv: self.du,
+            c,
+        }
+    }
+
+    /// The polynomial with its two parameters swapped.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures { specs.Has result self.now.dv self.now.du (specs.swapped self.now) }
+    {
+        self.transpose()
+    }
+
+    /// The polynomial with its second parameter reversed.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures { specs.Has result self.now.du self.now.dv (specs.flipped self.now) }
+    {
+        let mut c = Vec::with_capacity(self.c.len());
+        for row in self.rows() {
+            c.extend(row.iter().rev().copied());
+        }
+        Self {
+            du: self.du,
+            dv: self.dv,
+            c,
+        }
+    }
+
+    /// `1 - v`.
+    #[total]
+    pub fn one_minus_v() -> Self
+        ensures { specs.Has result 0 1 specs.one_minus_v }
+    {
+        Self {
+            du: 0,
+            dv: 1,
+            c: vec![ONE, ZERO],
+        }
+    }
+
+    /// The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.Divides self.now result }
+    {
+        if self.dv == 0 {
+            return None;
+        }
+        let dv_f: Real = FloatCast::cast(self.dv);
+        let mut c = Vec::with_capacity(self.du.saturating_add(1) * self.dv);
+        for row in self.rows() {
+            let (&last, head) = row.split_last()?;
+            if last != 0.0 {
+                return None;
+            }
+            for (j, &val) in head.iter().enumerate() {
+                let denom: Real = FloatCast::cast(self.dv - j);
+                c.push((val * dv_f) / denom);
+            }
+        }
+        Some(Self {
+            du: self.du,
+            dv: self.dv - 1,
+            c,
+        })
     }
 }
