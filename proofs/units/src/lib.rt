@@ -1,0 +1,258 @@
+//! Lengths and tolerances: `crates/scx-num/src/units.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the formulas of float operations, and
+//! `specs/Contracts.antt` says when a value is an accuracy or a resolution.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Sub};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const ONE: Real = 1.0;
+const EIGHT: Real = 8.0;
+
+/// `ZONE_DEFAULT` of `crates/scx-num/src/consts.rs`.
+pub const ZONE_DEFAULT: Real = 1.0e-5;
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+pub trait FloatTests: Copy {
+    ghost finite_bits: { Self → Bool };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ finite_bits self };
+}
+
+impl FloatTests for Real {
+    ghost finite_bits = { specs.finite };
+
+    #[inline]
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct Length(Real);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct Accuracy(Length);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub struct Resolution(Length);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct ParamTol(Real);
+
+impl Length {
+    pub const ZERO: Self = Self(0.0);
+
+    #[total]
+    pub const fn from_mm(mm: Real) -> Self
+        ensures { result ≡ specs.length mm }
+    {
+        Self(mm)
+    }
+
+    #[total]
+    pub const fn mm(self) -> Real
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+
+    #[total]
+    pub fn max(self, other: Self) -> Self
+        ensures { result ≡ specs.larger self other }
+        // A NaN gives way to the other.
+        ensures nan_left { specs.is_nan self.field-0 ≡ true → result ≡ other }
+        ensures nan_right { specs.is_nan other.field-0 ≡ true → result ≡ self }
+        ensures covers { specs.Number self → specs.Number other → specs.Below self result × specs.Below other result }
+        ensures one_of { (result ≡ self) ⊎ (result ≡ other) }
+    {
+        Self(self.0.max(other.0))
+    }
+
+    #[total]
+    pub fn abs(self) -> Self
+        ensures { result ≡ specs.size self }
+        ensures not_negative { specs.Number self → specs.Below specs.none result }
+    {
+        Self(self.0.abs())
+    }
+}
+
+impl Add for Length {
+    type Output = Self;
+    ghost gives = { λ a b r. r ≡ specs.plus a b };
+    #[total]
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+
+impl Sub for Length {
+    type Output = Self;
+    ghost gives = { λ a b r. r ≡ specs.minus a b };
+    #[total]
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.0)
+    }
+}
+
+impl Mul<Real> for Length {
+    type Output = Self;
+    ghost gives = { λ a b r. r ≡ specs.times a b };
+    #[total]
+    fn mul(self, rhs: Real) -> Self {
+        Self(self.0 * rhs)
+    }
+}
+
+impl Div<Real> for Length {
+    type Output = Self;
+    ghost gives = { λ a b r. r ≡ specs.over a b };
+    #[total]
+    fn div(self, rhs: Real) -> Self {
+        Self(self.0 / rhs)
+    }
+}
+
+impl Accuracy {
+    pub const ZERO: Self = Self(Length::ZERO);
+
+    #[total]
+    pub fn new(bound: Length) -> Option<Self>
+        ensures { result ≡ specs.accuracy bound }
+        ensures valid { specs.IfSome specs.ValidAccuracy result }
+    {
+        let b = bound.mm();
+        (b.is_finite() && b >= 0.0).then(|| Self(Length(b.abs())))
+    }
+
+    #[total]
+    pub const fn length(self) -> Length
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+
+    #[total]
+    pub fn sum(self, other: Self) -> Length
+        ensures { result ≡ specs.plus self.field-0 other.field-0 }
+        ensures not_negative { specs.ValidAccuracy self → specs.ValidAccuracy other → specs.Below specs.none result }
+    {
+        self.0 + other.0
+    }
+}
+
+impl Resolution {
+    pub const DEFAULT: Self = Self(Length(ZONE_DEFAULT));
+
+    #[total]
+    pub fn new(r: Length) -> Option<Self>
+        ensures { result ≡ specs.resolution r }
+        ensures valid { specs.IfSome specs.ValidResolution result }
+    {
+        (r.mm().is_finite() && r.mm() > 0.0).then_some(Self(r))
+    }
+
+    #[total]
+    pub const fn zone(self) -> Length
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+
+    #[total]
+    pub const fn zone_accuracy(self) -> Accuracy
+        ensures { result ≡ record { field-0 = self.field-0 } }
+        ensures valid { specs.ValidResolution self → specs.ValidAccuracy result }
+    {
+        Accuracy(self.0)
+    }
+
+    #[total]
+    pub fn xsect(self) -> Length
+        ensures { result ≡ specs.xsect self }
+        ensures not_negative { specs.ValidResolution self → specs.Below specs.none result }
+    {
+        self.0 * 2.0
+    }
+
+    #[total]
+    pub fn approx(self) -> Length
+        ensures { result ≡ specs.approx self }
+        ensures not_negative { specs.ValidResolution self → specs.Below specs.none result }
+    {
+        self.0 * 0.5
+    }
+
+    #[total]
+    pub fn net_goal(self) -> Length
+        ensures { result ≡ specs.net_goal self }
+        // For a zone of 2^-900 mm or more: three goals are together less than the zone, and the goal is
+        // within 2^-48 of a third.
+        ensures third { specs.ValidResolution self → specs.NotTiny self.field-0 → specs.IsThird self.field-0 result }
+    {
+        Length(self.0.mm() / 3.0 * (ONE - EIGHT * EPSILON))
+    }
+
+    #[total]
+    pub fn capture(self) -> Length
+        ensures { result ≡ specs.capture self }
+        // It is never less than 0.01 mm, and never a NaN.
+        ensures least { specs.Below specs.capture_least result }
+        ensures covers { specs.ValidResolution self → specs.Below (specs.capture_scaled self) result }
+    {
+        const CAPTURE: Real = 0.01;
+        const PER_APPROX: Real = 2000.0;
+        Length::from_mm(CAPTURE.max(PER_APPROX * self.approx().mm()))
+    }
+}
+
+impl Default for Resolution {
+    ghost is_default = { λ r. r ≡ specs.default_resolution };
+    #[total]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[total]
+pub fn coincident(res: Resolution, a: Accuracy, b: Accuracy) -> Length
+    ensures { result ≡ specs.coincident res a b }
+    ensures valid { specs.ValidResolution res → specs.ValidAccuracy a → specs.ValidAccuracy b → specs.ValidLength result }
+    ensures covers {
+        specs.ValidResolution res → specs.ValidAccuracy a → specs.ValidAccuracy b →
+          specs.Below res.field-0 result × specs.Below a.field-0 result × specs.Below b.field-0 result
+    }
+{
+    res.0.max(a.0).max(b.0)
+}
+
+impl ParamTol {
+    #[total]
+    pub const fn new(value: Real) -> Self
+        ensures { result ≡ record { field-0 = value } }
+    {
+        Self(value)
+    }
+
+    #[total]
+    pub const fn value(self) -> Real
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+}

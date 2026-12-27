@@ -1,0 +1,131 @@
+-- Which arm of a fork runs, and the mark of its result.
+from Rattle.cert.specs.Records use proves, samples
+from Rattle.cert.specs.Table use bound_owed, bound_place, decision_owed, decision_place, place
+from Rattle.cert.specs.Ways use Joined, as_deferred, is_some, lead
+from Rattle.cert.types use
+    Basis, Cert, Proofs, fork-Decision, fork-Estimate, fork-Licence, fork-Mark, fork-NoteId, fork-Site, fork-Stamp,
+    fork-Unproved, owed-BoundSite, owed-DecisionSite, owed-Owed
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, eqb, ltb
+from RattleOwnership.References use MutValue
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub site_owed : fork-Site → owed-Owed
+site_owed (fork-Site.Bound b) = bound_owed b
+site_owed (fork-Site.Decision d) = decision_owed d
+
+abbrev pub site_basis : fork-Site → Basis
+site_basis (fork-Site.Bound b) = Basis.Deferred (bound_owed b)
+site_basis (fork-Site.Decision d) = Basis.Decided (decision_owed d)
+
+-- The basis that a mark gives to the record.
+abbrev pub stamp : Option fork-Mark → Option Basis
+stamp (Some m) = Some (site_basis m.site)
+stamp None = None
+
+-- The mark of the site that comes first in the order of the sites. The first mark is kept when the sites are equal.
+abbrev pub site_before : fork-Site → fork-Site → Bool
+site_before (fork-Site.Bound a) (fork-Site.Bound b) = ltb (bound_place a) (bound_place b)
+site_before (fork-Site.Bound _) (fork-Site.Decision _) = true
+site_before (fork-Site.Decision _) (fork-Site.Bound _) = false
+site_before (fork-Site.Decision a) (fork-Site.Decision b) = ltb (decision_place a) (decision_place b)
+
+abbrev pub lesser : Option fork-Mark → Option fork-Mark → Option fork-Mark
+lesser (Some a) (Some b) = Some (cond (site_before b.site a.site) b a)
+lesser (Some a) None = Some a
+lesser None b = b
+
+abbrev pub is_deferred : fork-Stamp → Bool
+is_deferred s = elim s.basis [ Some b ↦ is_some (as_deferred b) | None ↦ false ]
+
+abbrev pub is_that : Option owed-Owed → owed-Owed → Bool
+is_that (Some k) o = eqb (place k) (place o)
+is_that None _ = false
+
+-- An acceptance needs a mode that takes the site, and a basis whose lead is the skipped proof of the site.
+abbrev pub accepts : Proofs → owed-BoundSite → Basis → Bool
+accepts p s b = not (proves p) && is_that (as_deferred (lead b)) (bound_owed s)
+
+abbrev pub map_ok : {A B E : Type 0} → (A → B) → Result A E → Result B E
+map_ok f (Ok a) = Ok (f a)
+map_ok f (Err e) = Err e
+
+abbrev pub at_bound : owed-BoundSite → fork-Site
+at_bound b = fork-Site.Bound b
+
+abbrev pub at_decision : owed-DecisionSite → fork-Site
+at_decision d = fork-Site.Decision d
+
+abbrev pub decision : {T : Type 0} → T × Option fork-Mark → fork-Decision T
+decision p = record { value = p.0; sampled = p.1 }
+
+abbrev pub estimate : {T : Type 0} → T × Option fork-Mark → fork-Estimate T
+estimate p = record { value = p.0; sampled = p.1 }
+
+-- The question of a fork that has none, the note of a fork that makes none, and an error that stays as it is.
+abbrev pub Always : {C I E : Type 0} → MutValue C → I → Result Bool E → Type 0
+Always cx _ answer = (cx.new ≡ cx.old) × (answer ≡ Ok true)
+
+abbrev pub NoNote : {C : Type 0} → MutValue C → fork-Site → Option fork-NoteId → Type 0
+NoNote cx _ note = (cx.new ≡ cx.old) × (note ≡ None)
+
+abbrev pub Same : {E : Type 0} → fork-Site → E → E → Type 0
+Same _ error wrapped = wrapped ≡ error
+
+abbrev pub Noted {ℓ} : (fork-NoteId → Type ℓ) → Option fork-NoteId → Type ℓ
+Noted Note given = (note : fork-NoteId) × Note note × (given ≡ Some note)
+
+mod _ {ℓw ℓn ℓp ℓs ℓe} {C I T E : Type 0}
+    (When : MutValue C → I → Result Bool E → Type ℓw) (Note : MutValue C → fork-Site → Option fork-NoteId → Type ℓn)
+    (Prove : MutValue C → I → Result T E → Type ℓp)
+    (Sample : MutValue C → fork-Licence → I → Result (fork-Unproved T) E → Type ℓs) (Wrap : fork-Site → E → E → Type ℓe)
+    (site : fork-Site) (input : I) where
+  -- The proof arm ran. Its value has no mark.
+  abbrev pub Proved : (start end : C) → Result (T × Option fork-Mark) E → Type ℓp
+  Proved start end result =
+      (made : Result T E) × Prove (record { old = start; new = end }) input made × (result ≡ map_ok (λ v. (v, None)) made)
+
+  -- A value that is not proved has a mark with its site and the note. An error is wrapped.
+  abbrev pub Marked : Option fork-NoteId → Result (fork-Unproved T) E → Result (T × Option fork-Mark) E → Type ℓe
+  Marked note made result =
+      ((u : fork-Unproved T) × (made ≡ Ok u) × (result ≡ Ok (u.value, Some (record { site = u.site; note = note }))))
+      ⊎ ((e wrapped : E) × (made ≡ Err e) × Wrap site e wrapped × (result ≡ Err wrapped))
+
+  -- The sampled arm ran, after the note.
+  abbrev pub Sampled : (start end : C) → Result (T × Option fork-Mark) E → Type (ℓn ⊔ ℓs ⊔ ℓe)
+  Sampled start end result =
+      (noted : C) × (note : Option fork-NoteId) × (licence : fork-Licence) × (made : Result (fork-Unproved T) E)
+      × Note (record { old = start; new = noted }) site note
+      × (licence.site ≡ site)
+      × Sample (record { old = noted; new = end }) licence input made
+      × Marked note made result
+
+  -- The question decides which arm runs. Its error goes to the caller.
+  abbrev pub Asked : Result Bool E → (start end : C) → Result (T × Option fork-Mark) E → Type (ℓn ⊔ ℓp ⊔ ℓs ⊔ ℓe)
+  Asked answer start end result =
+      ((answer ≡ Ok false) × Proved start end result)
+      ⊎ ((answer ≡ Ok true) × Sampled start end result)
+      ⊎ ((e : E) × (answer ≡ Err e) × (end ≡ start) × (result ≡ Err e))
+
+  -- The proof arm runs when the mode does not take the site. If the mode takes it, the question decides.
+  unfoldable pub Ran : (takes : Bool) → MutValue C → Result (T × Option fork-Mark) E → Type (ℓw ⊔ ℓn ⊔ ℓp ⊔ ℓs ⊔ ℓe)
+  Ran takes cx result =
+      ((takes ≡ false) × Proved cx.old cx.new result)
+      ⊎ ((takes ≡ true) × ((after : C) × (answer : Result Bool E)
+         × When (record { old = cx.old; new = after }) input answer × Asked answer after cx.new result))
+
+  -- What a fork gives: the run, with its value and mark in the type of the result.
+  abbrev pub Forked : {D : Type 0} → Bool → MutValue C → (T × Option fork-Mark → D) → Result D E → Type (ℓw ⊔ ℓn ⊔ ℓp ⊔ ℓs ⊔ ℓe)
+  Forked takes cx make result = (made : Result (T × Option fork-Mark) E) × Ran takes cx made × (result ≡ map_ok make made)
+
+abbrev pub certified : Cert → Option Basis
+certified c = Some (Basis.Certified c)
+
+-- The type of a site, for the text of a trait.
+abbrev pub SiteValue : Type 0
+SiteValue = fork-Site
+
+-- The basis that a stamp gives: that of the producer, joined with the stamp when there is one.
+abbrev pub Stamped : fork-Stamp → (own result : Basis) → Type 0
+Stamped s own result = elim s.basis [ Some b ↦ Joined own b result | None ↦ result ≡ own ]

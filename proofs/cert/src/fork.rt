@@ -1,0 +1,472 @@
+//! Sample sites: `crates/scx-num/src/cert/fork.rs`.
+
+use core::marker::PhantomData;
+
+use crate::owed::{BoundSite, DecisionSite, Owed};
+use crate::{Basis, Cert, Proofs};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Site {
+    Bound(BoundSite),
+    Decision(DecisionSite),
+}
+
+impl Site {
+    #[total]
+    pub const fn owed(self) -> Owed
+        ensures { result ≡ specs.site_owed self }
+    {
+        match self {
+            Self::Bound(b) => b.owed(),
+            Self::Decision(d) => d.owed(),
+        }
+    }
+
+    #[total]
+    pub const fn basis(self) -> Basis
+        ensures { result ≡ specs.site_basis self }
+    {
+        match self {
+            Self::Bound(b) => Basis::Deferred { owed: b.owed() },
+            Self::Decision(d) => Basis::Decided { owed: d.owed() },
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Licence<'f> {
+    site: Site,
+    // invariant in 'f: no coercion to another arm's licence
+    brand: PhantomData<fn(&'f ()) -> &'f ()>,
+}
+
+impl Licence<'_> {
+    #[total]
+    pub const fn unproved<T>(&self, value: T) -> Unproved<T>
+        ensures { result ≡ record { value = value; site = self.now.site } }
+    {
+        Unproved {
+            value,
+            site: self.site,
+        }
+    }
+
+    #[total]
+    pub const fn site(&self) -> Site
+        ensures { result ≡ self.now.site }
+    {
+        self.site
+    }
+}
+
+pub struct Unproved<T> {
+    value: T,
+    site: Site,
+}
+
+impl<T> Unproved<T> {
+    #[total]
+    pub fn map<U>(self, f: impl FnOnce(T) -> U + Unconditional + Drop) -> Unproved<U>
+        ensures { impl-FnOnce-FnOnce.post f self.value result.value }
+        ensures same { result.site ≡ self.site }
+    {
+        Unproved {
+            value: f(self.value),
+            site: self.site,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteId(pub usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    site: Site,
+    note: Option<NoteId>,
+}
+
+impl Mark {
+    #[total]
+    pub const fn site(&self) -> Site
+        ensures { result ≡ self.now.site }
+    {
+        self.site
+    }
+
+    #[total]
+    pub const fn note(&self) -> Option<NoteId>
+        ensures { result ≡ self.now.note }
+    {
+        self.note
+    }
+}
+
+pub struct Decision<T> {
+    value: T,
+    sampled: Option<Mark>,
+}
+
+impl<T> Decision<T> {
+    #[total]
+    pub const fn certain(value: T) -> Self
+        ensures { result ≡ record { value = value; sampled = None } }
+    {
+        Self {
+            value,
+            sampled: None,
+        }
+    }
+
+    #[total]
+    pub const fn is_sampled(&self) -> bool
+        ensures { result ≡ specs.is_some self.now.sampled }
+    {
+        self.sampled.is_some()
+    }
+
+    #[total]
+    pub const fn mark(&self) -> Option<Mark>
+        ensures { result ≡ self.now.sampled }
+    {
+        self.sampled
+    }
+
+    #[total]
+    pub fn map<U>(self, f: impl FnOnce(T) -> U + Unconditional + Drop) -> Decision<U>
+        ensures { impl-FnOnce-FnOnce.post f self.value result.value }
+        ensures same { result.sampled ≡ self.sampled }
+    {
+        Decision {
+            value: f(self.value),
+            sampled: self.sampled,
+        }
+    }
+
+    #[total]
+    pub fn zip<U>(self, other: Decision<U>) -> Decision<(T, U)>
+        ensures { result ≡ record { value = (self.value, other.value); sampled = specs.lesser self.sampled other.sampled } }
+    {
+        Decision {
+            value: (self.value, other.value),
+            sampled: lesser(self.sampled, other.sampled),
+        }
+    }
+
+    #[total]
+    pub fn settle_with(self, record: impl FnOnce(Mark) + Unconditional + Drop) -> T
+        ensures { result ≡ self.value }
+        ensures told { (m : _) → self.sampled ≡ Some m → impl-FnOnce-FnOnce.post «record» m tt }
+    {
+        if let Some(m) = self.sampled {
+            record(m);
+        }
+        self.value
+    }
+}
+
+pub struct Estimate<T> {
+    value: T,
+    sampled: Option<Mark>,
+}
+
+impl<T> Estimate<T> {
+    #[total]
+    pub const fn certain(value: T) -> Self
+        ensures { result ≡ record { value = value; sampled = None } }
+    {
+        Self {
+            value,
+            sampled: None,
+        }
+    }
+
+    #[total]
+    pub const fn is_sampled(&self) -> bool
+        ensures { result ≡ specs.is_some self.now.sampled }
+    {
+        self.sampled.is_some()
+    }
+
+    #[total]
+    pub const fn mark(&self) -> Option<Mark>
+        ensures { result ≡ self.now.sampled }
+    {
+        self.sampled
+    }
+
+    #[total]
+    pub fn map<U>(self, f: impl FnOnce(T) -> U + Unconditional + Drop) -> Estimate<U>
+        ensures { impl-FnOnce-FnOnce.post f self.value result.value }
+        ensures same { result.sampled ≡ self.sampled }
+    {
+        Estimate {
+            value: f(self.value),
+            sampled: self.sampled,
+        }
+    }
+
+    #[total]
+    pub fn into_parts(self) -> (T, Stamp)
+        ensures { result ≡ (self.value, record { basis = specs.stamp self.sampled }) }
+    {
+        let basis = self.sampled.map(|m| m.site.basis());
+        (self.value, Stamp { basis })
+    }
+
+    #[total]
+    pub fn settle_with(self, record: impl FnOnce(Mark) + Unconditional + Drop) -> (T, Stamp)
+        ensures { result ≡ (self.value, record { basis = specs.stamp self.sampled }) }
+        ensures told { (m : _) → self.sampled ≡ Some m → impl-FnOnce-FnOnce.post «record» m tt }
+    {
+        if let Some(m) = self.sampled {
+            record(m);
+        }
+        self.into_parts()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Stamp {
+    basis: Option<Basis>,
+}
+
+impl Stamp {
+    #[total]
+    pub const fn certified(cert: Cert) -> Self
+        ensures { result ≡ record { basis = specs.certified cert } }
+    {
+        Self {
+            basis: Some(Basis::Certified(cert)),
+        }
+    }
+
+    #[total]
+    pub const fn is_deferred(&self) -> bool
+        ensures { result ≡ specs.is_deferred self.now }
+    {
+        matches!(self.basis, Some(Basis::Deferred { .. }))
+    }
+
+    #[total]
+    pub const fn into_basis(self) -> Option<Basis>
+        ensures { result ≡ self.basis }
+    {
+        self.basis
+    }
+
+    pub fn join(self, basis: Basis) -> Basis
+        ensures { specs.Stamped self basis result }
+    {
+        self.basis.map_or(basis, |s| basis.join(s))
+    }
+}
+
+pub trait MarkSampled {
+    // what an implementation says about its two methods
+    ghost sampled_gives: { specs.SiteValue → Self → Self → Type 0 } = { λ _ _ _. ⊤ };
+    ghost unmark_gives: { Self → Result (specs.SiteValue × Self) Self → Type 0 } = { λ _ _. ⊤ };
+
+    fn sampled(site: Site, inner: Self) -> Self
+        ensures { sampled_gives site inner result };
+
+    fn unmark(self) -> Result<(Site, Self), Self>
+        ensures { unmark_gives self result };
+}
+
+impl MarkSampled for core::convert::Infallible {
+    #[total]
+    fn sampled(_: Site, inner: Self) -> Self {
+        match inner {}
+    }
+
+    #[total]
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        match self {}
+    }
+}
+
+#[total]
+fn run<C, I: Drop, T, E>(
+    takes: bool,
+    site: Site,
+    cx: &mut C,
+    input: I,
+    when: impl FnOnce(&mut C, &I) -> Result<bool, E> + Unconditional + Drop,
+    note: impl FnOnce(&mut C, Site) -> Option<NoteId> + Unconditional + Drop,
+    prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+    sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    wrap: impl FnOnce(Site, E) -> E + Unconditional + Drop,
+) -> Result<(T, Option<Mark>), E>
+        ensures { specs.Ran (λ c i r. impl-FnOnce-FnOnce.post when (c, record { now = i }) r) (λ c s r. impl-FnOnce-2-FnOnce.post note (c, s) r) (λ c i r. impl-FnOnce-3-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-4-FnOnce.post sample (c, record { now = l }, i) r) (λ s e r. impl-FnOnce-5-FnOnce.post wrap (s, e) r) site input takes cx result }
+    {
+    if !takes || !when(cx, &input)? {
+        return prove(cx, input).map(|v| (v, None));
+    }
+    // note on run (R1): before the sampled arm starts, so whatever it does is marked
+    let note = note(cx, site);
+    let licence = Licence {
+        site,
+        brand: PhantomData,
+    };
+    match sample(cx, &licence, input) {
+        Ok(u) => Ok((u.value, Some(Mark { site: u.site, note }))),
+        Err(e) => Err(wrap(site, e)),
+    }
+}
+
+#[total]
+fn lesser(a: Option<Mark>, b: Option<Mark>) -> Option<Mark>
+        ensures { result ≡ specs.lesser a b }
+    {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.site < a.site { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+impl Proofs {
+    #[total]
+    pub(crate) const fn takes_bound(self, _: BoundSite) -> bool
+        ensures { result ≡ not (specs.proves self) }
+    {
+        self.defers()
+    }
+
+    #[total]
+    pub(crate) const fn takes_decision(self, _: DecisionSite) -> bool
+        ensures { result ≡ specs.samples self }
+    {
+        self.samples()
+    }
+
+    pub fn accepts(self, site: BoundSite, basis: &Basis) -> bool
+        ensures { result ≡ specs.accepts self site basis.now }
+    {
+        self.takes_bound(site) && basis.deferred() == Some(site.owed())
+    }
+
+    #[total]
+    pub fn fork_decision<C, I: Drop, T, E: MarkSampled>(
+        self,
+        site: DecisionSite,
+        cx: &mut C,
+        input: I,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Decision<T>, E>
+        ensures { specs.Forked specs.Always specs.NoNote (λ c i r. impl-FnOnce-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-2-FnOnce.post sample (c, record { now = l }, i) r) E-MarkSampled.sampled_gives (specs.at_decision site) input (specs.samples self) cx specs.decision result }
+    {
+        self.fork_decision_when(site, cx, input, |_, _| Ok(true), prove, sample)
+    }
+
+    #[total]
+    pub fn fork_decision_when<C, I: Drop, T, E: MarkSampled>(
+        self,
+        site: DecisionSite,
+        cx: &mut C,
+        input: I,
+        when: impl FnOnce(&mut C, &I) -> Result<bool, E> + Unconditional + Drop,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Decision<T>, E>
+        ensures { specs.Forked (λ c i r. impl-FnOnce-FnOnce.post when (c, record { now = i }) r) specs.NoNote (λ c i r. impl-FnOnce-2-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-3-FnOnce.post sample (c, record { now = l }, i) r) E-MarkSampled.sampled_gives (specs.at_decision site) input (specs.samples self) cx specs.decision result }
+    {
+        let takes = self.takes_decision(site);
+        let site = Site::Decision(site);
+        run(
+            takes,
+            site,
+            cx,
+            input,
+            when,
+            |_, _| None,
+            prove,
+            sample,
+            E::sampled,
+        )
+        .map(|(value, sampled)| Decision { value, sampled })
+    }
+
+    #[total]
+    pub fn fork_decision_noting<C, I: Drop, T, E>(
+        self,
+        site: DecisionSite,
+        cx: &mut C,
+        input: I,
+        when: impl FnOnce(&mut C, &I) -> Result<bool, E> + Unconditional + Drop,
+        note: impl FnOnce(&mut C, Site) -> NoteId + Unconditional + Drop,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Decision<T>, E>
+        ensures { specs.Forked (λ c i r. impl-FnOnce-FnOnce.post when (c, record { now = i }) r) (λ c s r. specs.Noted (impl-FnOnce-2-FnOnce.post note (c, s)) r) (λ c i r. impl-FnOnce-3-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-4-FnOnce.post sample (c, record { now = l }, i) r) specs.Same (specs.at_decision site) input (specs.samples self) cx specs.decision result }
+    {
+        let takes = self.takes_decision(site);
+        let site = Site::Decision(site);
+        let note = |cx: &mut C, s| Some(note(cx, s));
+        run(takes, site, cx, input, when, note, prove, sample, |_, e| e)
+            .map(|(value, sampled)| Decision { value, sampled })
+    }
+
+    #[total]
+    pub fn fork_bound<C, I: Drop, T, E: MarkSampled>(
+        self,
+        site: BoundSite,
+        cx: &mut C,
+        input: I,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Estimate<T>, E>
+        ensures { specs.Forked specs.Always specs.NoNote (λ c i r. impl-FnOnce-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-2-FnOnce.post sample (c, record { now = l }, i) r) E-MarkSampled.sampled_gives (specs.at_bound site) input (not (specs.proves self)) cx specs.estimate result }
+    {
+        self.fork_bound_when(site, cx, input, |_, _| Ok(true), prove, sample)
+    }
+
+    #[total]
+    pub fn fork_bound_when<C, I: Drop, T, E: MarkSampled>(
+        self,
+        site: BoundSite,
+        cx: &mut C,
+        input: I,
+        when: impl FnOnce(&mut C, &I) -> Result<bool, E> + Unconditional + Drop,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Estimate<T>, E>
+        ensures { specs.Forked (λ c i r. impl-FnOnce-FnOnce.post when (c, record { now = i }) r) specs.NoNote (λ c i r. impl-FnOnce-2-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-3-FnOnce.post sample (c, record { now = l }, i) r) E-MarkSampled.sampled_gives (specs.at_bound site) input (not (specs.proves self)) cx specs.estimate result }
+    {
+        let takes = self.takes_bound(site);
+        let site = Site::Bound(site);
+        run(
+            takes,
+            site,
+            cx,
+            input,
+            when,
+            |_, _| None,
+            prove,
+            sample,
+            E::sampled,
+        )
+        .map(|(value, sampled)| Estimate { value, sampled })
+    }
+
+    #[total]
+    pub fn fork_bound_noting<C, I: Drop, T, E>(
+        self,
+        site: BoundSite,
+        cx: &mut C,
+        input: I,
+        when: impl FnOnce(&mut C, &I) -> Result<bool, E> + Unconditional + Drop,
+        note: impl FnOnce(&mut C, Site) -> NoteId + Unconditional + Drop,
+        prove: impl FnOnce(&mut C, I) -> Result<T, E> + Unconditional + Drop,
+        sample: impl for<'f> FnOnce(&mut C, &Licence<'f>, I) -> Result<Unproved<T>, E> + Unconditional + Drop,
+    ) -> Result<Estimate<T>, E>
+        ensures { specs.Forked (λ c i r. impl-FnOnce-FnOnce.post when (c, record { now = i }) r) (λ c s r. specs.Noted (impl-FnOnce-2-FnOnce.post note (c, s)) r) (λ c i r. impl-FnOnce-3-FnOnce.post prove (c, i) r) (λ c l i r. impl-FnOnce-4-FnOnce.post sample (c, record { now = l }, i) r) specs.Same (specs.at_bound site) input (not (specs.proves self)) cx specs.estimate result }
+    {
+        let takes = self.takes_bound(site);
+        let site = Site::Bound(site);
+        let note = |cx: &mut C, s| Some(note(cx, s));
+        run(takes, site, cx, input, when, note, prove, sample, |_, e| e)
+            .map(|(value, sampled)| Estimate { value, sampled })
+    }
+}
