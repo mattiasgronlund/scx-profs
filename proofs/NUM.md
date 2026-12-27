@@ -192,7 +192,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
 - `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
-  halves of the matrix, as the doc comment of `Normal::add` does; nobody examined the caller `scx-make` (`patch/iso.rs`). `Normal::solve` has no law for the whole call.
+  halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
 - `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
