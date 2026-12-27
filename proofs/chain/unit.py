@@ -58,9 +58,6 @@ UNIT = Unit(
     enums={
         ("lib", "NotOnePath"): "chain",
     },
-    partial=(
-        ("lib", "tangent_chain_order"),
-    ),
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     complete=("chain",),
 )
