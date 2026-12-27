@@ -180,11 +180,8 @@ UNIT = Unit(
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy, because they use `InsertionCache::build`",
         "`Triangulation::build`: which sides are locally Delaunay after all insertions and constraints",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
-        "`Cdt::constrain`: that its loop ends, and that each walk along a segment ends; thus also `Triangulation::{new, build, split}`, `triangulate` and `triangulate_as`",
-        "`Cdt::visit_fan`, `Cdt::fan`, `Cdt::side`: that all triangles at a point are in one turn; it is a condition, which each step keeps",
+        "`Triangulation::{new, build}`, `triangulate`, `triangulate_as`: that they end. The cause is only `(0..)` in `build`: the library of Rattle does not say that `RangeFrom::next` ends. `constrain` ends for each segment of `build`",
         "a triangulation with sides that are locally Delaunay has empty circles",
-        "the triangles cover the enclosing triangle and do not overlap",
-        "`Empty` (no corner of a triangle lies in another triangle): `Cdt::new` gives it and `constrain` keeps it, but that `insert` keeps it needs the item before; with it, each point that `crossed` finds is strictly between the ends, thus the parts in the loop of `constrain` become shorter",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
 )
