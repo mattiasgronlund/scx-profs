@@ -1,0 +1,287 @@
+-- The circle filter: a centre that it gives is within `bound` of the point with the same distance from the three points.
+from Rattle.arcs2d.specs.Filtered use
+    circle_filtered, dw_circle_centre, fe_centre, fe_circle_centre, fe_cross, fe_dot, fe_gap, fe_size, fitted, has_sign, is_known,
+    only_if, or_try, two, with_centre
+from Rattle.arcs2d.specs.Formulas use Fe, Dw, fe_add, fe_div, fe_fits, fe_mul, fe_of, fe_scale, fe_sign, fe_sub, grow, slop, sum_bound, unit
+from Rattle.arcs2d.specs.Holds use
+    Holds, Kept, Near, SignIs, add_keeps, holds, mul_keeps, of_holds, real, sign_right, sub_keeps
+from Rattle.arcs2d.specs.Limits use Up
+from Rattle.arcs2d.specs.Quotients use Safe, div_keeps
+from Rattle.arcs2d.specs.Steps use Fitted, fits_right, power_moves, scale_keeps, widen, Moves
+from Rattle.arcs2d.types use ArcPoint2, filtered-FeCircle
+from Rattle.predicates.specs.Lemmas.CircleRounds use finite_product
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from RattleFloats.Ieee use Float, binary64, fits, is_nan, lt
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.Real use rat-add, ≤_antisymm
+use RattleFloats.Solve.Rat as QS
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Fits use add-fits, mul-fits, sub-fits
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use stable, total
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- What an answer says
+-- The two numbers are finite, and each is within the bound of the exact coordinate.
+pub record Within (p : ArcPoint2) (x y : ℝ) : Type 0 where
+  pub vx : Float
+  pub vy : Float
+  pub point_is : p.point ≡ vx ∷ vy ∷ []
+  pub x_fin : IsFinite vx
+  pub y_fin : IsFinite vy
+  pub bound_fin : IsFinite p.bound
+  pub x_near : Near (val vx) (val p.bound) x
+  pub y_near : Near (val vy) (val p.bound) y
+
+not_nan : (v : Float) → IsFinite v → is_nan v ≡ false
+not_nan (RattleFloats.Ieee.fin _ _ _) _ = refl
+not_nan (RattleFloats.Ieee.inf _) never = absurd never
+not_nan (RattleFloats.Ieee.nan _ _ _) never = absurd never
+
+or_false : (b : Bool) → b || false ≡ b
+or_false true = refl
+or_false false = refl
+
+pub Over : (x y m : Float) → Type 0
+Over x y m = IsFinite m × Q.◌≤◌ (val x) (val m) × Q.◌≤◌ (val y) (val m)
+
+pub greatest_over : (x y : Float) → IsFinite x → IsFinite y → Over x y (greatest x y)
+unfolding Over
+greatest_over x y x_fin y_fin =
+    let test = ap (λ b. lt y x || b) (not_nan y y_fin) ∙ or_false (lt y x) in
+    subst (λ b. Over x y (cond b x y)) (sym test)
+      (cond_ind (λ m. Over x y m) (lt y x) x y
+        (λ is. (x_fin, QS.lin tt (reify QS.atom) unfold QS.follows in tt, total _ _ ((lt_iff y x y_fin x_fin).0 is)))
+        (λ no. (y_fin, stable _ _ (λ far. no ((lt_iff y x y_fin x_fin).1 far)), QS.lin tt (reify QS.atom) unfold QS.follows in tt)))
+
+both : (p q : Bool) → p && q ≡ true → (p ≡ true) × (q ≡ true)
+both true true _ = (refl, refl)
+both true false h = absurd (false≢true h)
+both false _ h = absurd (false≢true h)
+
+is_known' : {A : Type 0} → Option A → Bool
+is_known' (some _) = true
+is_known' none = false
+
+-- `fitted` gives a pair that its two `Fe` hold.
+only_true : {A : Type 0} (b : Bool) (a p : A) → only_if b a ≡ some p → (b ≡ true) × (a ≡ p)
+unfolding is_known'
+only_true true a p is = (refl, some-injective _ _ is)
+only_true false a p is = absurd (false≢true (ap is_known' is))
+
+pub fitted_right : (x y : Fe) (cx cy : ℝ) (p : ArcPoint2) → T (fits binary64 x.v) → T (fits binary64 y.v)
+    → Holds x cx → Holds y cy → fitted x y ≡ some p → Within p cx cy
+unfolding Over
+fitted_right x y cx cy p x_fits y_fits X Y is =
+    let (test, same) = only_true (fe_fits x && fe_fits y) _ p is in
+    let (tx, ty) = both (fe_fits x) (fe_fits y) test in
+    let (vx_fin, ex_fin, _) = fits_right x cx x_fits X tx in
+    let (vy_fin, ey_fin, _) = fits_right y cy y_fits Y ty in
+    let (g_fin, gx, gy) = greatest_over x.e y.e ex_fin ey_fin in
+    subst (λ p. Within p cx cy) same (record {
+      vx = x.v;
+      vy = y.v;
+      point_is = refl;
+      x_fin = vx_fin;
+      y_fin = vy_fin;
+      bound_fin = g_fin;
+      x_near = widen _ _ _ cx gx (X.1 ex_fin).1;
+      y_near = widen _ _ _ cy gy (Y.1 ey_fin).1;
+    })
+
+-- ---- The exact centre
+
+-- The point (x, y) has the same distance from a, b and the origin.
+pub record Central (ax ay bx by x y : ℝ) : Type 1 where
+  pub first : (x - ax) * (x - ax) + (y - ay) * (y - ay) ≡ x * x + y * y
+  pub second : (x - bx) * (x - bx) + (y - by) * (y - by) ≡ x * x + y * y
+
+abbrev pub Two : ℝ
+Two = 𝟙 + 𝟙
+
+abbrev pub cross : (ax ay bx by : ℝ) → ℝ
+cross ax ay bx by = ax * by - ay * bx
+
+abbrev pub size : (x y : ℝ) → ℝ
+size x y = x * x + y * y
+
+-- Cramer's rule
+pub central_x : (ax ay bx by x y : ℝ) → Central ax ay bx by x y
+    → x * (cross ax ay bx by * Two) ≡ by * size ax ay - ay * size bx by
+central_x ax ay bx by x y c = ≤_antisymm _ _
+    (lin (of_≡ (ap (λ z. by * z) c.first) & of_≡ (ap (λ z. ay * z) c.second)) (reify atom) unfold follows in tt)
+    (lin (of_≡ (ap (λ z. by * z) c.first) & of_≡ (ap (λ z. ay * z) c.second)) (reify atom) unfold follows in tt)
+
+pub central_y : (ax ay bx by x y : ℝ) → Central ax ay bx by x y
+    → y * (cross ax ay bx by * Two) ≡ ax * size bx by - bx * size ax ay
+central_y ax ay bx by x y c = ≤_antisymm _ _
+    (lin (of_≡ (ap (λ z. ax * z) c.second) & of_≡ (ap (λ z. bx * z) c.first)) (reify atom) unfold follows in tt)
+    (lin (of_≡ (ap (λ z. ax * z) c.second) & of_≡ (ap (λ z. bx * z) c.first)) (reify atom) unfold follows in tt)
+
+-- ---- The steps
+val_two : val two ≡ Q.nat 2
+unfolding val
+val_two = refl
+
+two_real : real (val two) ≡ Two
+two_real = ap real (val_two ∙ sum) ∙ rat-add Q.𝟙 Q.𝟙
+  where
+    sum : Q.nat 2 ≡ Q.◌+◌ Q.𝟙 Q.𝟙
+    sum = QS.ring (reify QS.atom) unfold QS.alike in tt
+
+up_two : Up two
+unfolding Up val
+up_two = unfold Q.computes in tt
+
+pub double_holds : (a : Fe) (x : ℝ) → T (fits binary64 a.v) → T (fits binary64 a.e) → Kept a x → Holds (fe_scale a two) (x * Two)
+double_holds a x v_fits e_fits A =
+    subst (λ z. Holds (fe_scale a two) (x * z)) two_real
+      (scale_keeps a two x up_two tt (QS.lin val_two (reify QS.atom) unfold QS.follows in tt) (moves a.v v_fits) (moves a.e e_fits) A)
+  where
+    moves : (v : Float) → T (fits binary64 v) → IsFinite (Ops.◌*◌ v two) → Moves v two
+    moves v v_fits finite = power_moves v two 0 1 v_fits (finite_product v two finite).0
+      (QS.lin val_two (reify QS.atom) unfold QS.follows in tt) finite
+
+pub dot_keeps : (a b c d : Fe) (x y z w : ℝ) → Holds a x → Holds b y → Holds c z → Holds d w
+    → Kept (fe_dot a b c d) (x * z + y * w)
+dot_keeps a b c d x y z w A B C D = add_keeps _ _ _ _ (holds _ _ (mul_keeps a c x z A C)) (holds _ _ (mul_keeps b d y w B D))
+
+pub cross_keeps : (a b c d : Fe) (x y z w : ℝ) → Holds a x → Holds b y → Holds c z → Holds d w
+    → Kept (fe_cross a b c d) (x * w - y * z)
+cross_keeps a b c d x y z w A B C D = sub_keeps _ _ _ _ (holds _ _ (mul_keeps a d x w A D)) (holds _ _ (mul_keeps b c y z B C))
+
+pub gap_holds : (p q : Float) → IsFinite p → IsFinite q → Holds (fe_gap p q) (real (val p) - real (val q))
+gap_holds p q p_fin q_fin = holds _ _ (sub_keeps _ _ _ _ (of_holds p p_fin) (of_holds q q_fin))
+
+-- ---- The parts of the filter
+abbrev pub fe_twice : (ax ay bx by : Fe) → Fe
+fe_twice ax ay bx by = fe_scale (fe_cross ax ay bx by) two
+
+abbrev pub fe_over_x : (ax ay bx by : Fe) → Fe
+fe_over_x ax ay bx by = fe_cross by ay (fe_size bx by) (fe_size ax ay)
+
+abbrev pub fe_over_y : (ax ay bx by : Fe) → Fe
+fe_over_y ax ay bx by = fe_cross ax bx (fe_size ax ay) (fe_size bx by)
+
+-- A sign of the determinant: the three points are not on one line.
+pub not_on_a_line : (k : Fe) (x : ℝ) → Holds k x → has_sign k ≡ true → ¬ (x ≡ 𝟘)
+unfolding SignIs
+not_on_a_line k x K known = by_sign (fe_sign k) (sign_right k x K) known
+  where
+    by_sign : (o : Option Ordering) → SignIs o x → is_known o ≡ true → ¬ (x ≡ 𝟘)
+    by_sign (some Greater) h _ is = h (lin (of_≡ is) (reify atom) unfold follows in tt)
+    by_sign (some Less) h _ is = h (lin (of_≡ is) (reify atom) unfold follows in tt)
+    by_sign (some Equal) h _ _ = h
+    by_sign none _ h _ = absurd (false≢true h)
+
+add_v : (a b : Fe) → T (fits binary64 (fe_add a b).v)
+add_v a b = add-fits binary64 a.v b.v
+
+sub_v : (a b : Fe) → T (fits binary64 (fe_sub a b).v)
+sub_v a b = sub-fits binary64 a.v b.v
+
+sub_e : (a b : Fe) → T (fits binary64 (fe_sub a b).e)
+sub_e a b = add-fits binary64 (Ops.◌*◌ (sum_bound a.e b.e (Ops.◌-◌ a.v b.v)) grow) slop
+
+quotient_holds : (n k : Fe) (w y z : ℝ) → Kept n w → Holds (fe_scale k two) y → Safe n (fe_scale k two) → z * y ≡ w
+    → Holds (fe_div n (fe_scale k two)) z
+quotient_holds n k w y z N D safe same = holds _ _ (div_keeps n (fe_scale k two) w y z (mul-fits binary64 k.v two)
+    (add-fits binary64 (Ops.◌+◌ (Ops.◌*◌ k.e two) (Ops.◌*◌ unit (Ops.abs (Ops.◌*◌ k.v two)))) slop) safe N D same)
+
+pub fe_centre_right : (tx ty : Float) (ax ay bx by : Fe) (x1 y1 x2 y2 x y : ℝ) (p : ArcPoint2)
+    → IsFinite tx → IsFinite ty → Holds ax x1 → Holds ay y1 → Holds bx x2 → Holds by y2
+    → Safe (fe_over_x ax ay bx by) (fe_twice ax ay bx by) → Safe (fe_over_y ax ay bx by) (fe_twice ax ay bx by)
+    → Central x1 y1 x2 y2 x y
+    → fe_centre tx ty ax ay bx by ≡ some p → Within p (real (val tx) + x) (real (val ty) + y)
+fe_centre_right tx ty ax ay bx by x1 y1 x2 y2 x y p tx_fin ty_fin AX AY BX BY safe_x safe_y c is =
+    let D = double_holds (fe_cross ax ay bx by) _ (sub_v (fe_mul ax by) (fe_mul ay bx)) (sub_e (fe_mul ax by) (fe_mul ay bx)) (cross_keeps ax ay bx by x1 y1 x2 y2 AX AY BX BY) in
+    let A2 = holds _ _ (dot_keeps ax ay ax ay x1 y1 x1 y1 AX AY AX AY) in
+    let B2 = holds _ _ (dot_keeps bx by bx by x2 y2 x2 y2 BX BY BX BY) in
+    let N0 = cross_keeps by ay (fe_size bx by) (fe_size ax ay) _ _ _ _ BY AY B2 A2 in
+    let N1 = cross_keeps ax bx (fe_size ax ay) (fe_size bx by) _ _ _ _ AX BX A2 B2 in
+    let X = add_keeps (fe_of tx) _ _ x (of_holds tx tx_fin) (quotient_holds (fe_over_x ax ay bx by) (fe_cross ax ay bx by) _ _ x N0 D safe_x (central_x _ _ _ _ x y c)) in
+    let Y = add_keeps (fe_of ty) _ _ y (of_holds ty ty_fin) (quotient_holds (fe_over_y ax ay bx by) (fe_cross ax ay bx by) _ _ y N1 D safe_y (central_y _ _ _ _ x y c)) in
+    fitted_right _ _ _ _ p (add_v (fe_of tx) (fe_div (fe_over_x ax ay bx by) (fe_twice ax ay bx by)))
+      (add_v (fe_of ty) (fe_div (fe_over_y ax ay bx by) (fe_twice ax ay bx by))) (holds _ _ X) (holds _ _ Y) is
+
+-- The point (x, y) has the same distance from s, e and t.
+pub record Centre (sx sy ex ey tx ty x y : ℝ) : Type 1 where
+  pub start : size (x - sx) (y - sy) ≡ size (x - tx) (y - ty)
+  pub end : size (x - ex) (y - ey) ≡ size (x - tx) (y - ty)
+
+shifted : (x s t : ℝ) → x - t - (s - t) ≡ x - s
+shifted x s t = ring (reify atom) unfold alike in tt
+
+back : (x t : ℝ) → t + (x - t) ≡ x
+back x t = ring (reify atom) unfold alike in tt
+
+pub central_of : (sx sy ex ey tx ty x y : ℝ) → Centre sx sy ex ey tx ty x y
+    → Central (sx - tx) (sy - ty) (ex - tx) (ey - ty) (x - tx) (y - ty)
+central_of sx sy ex ey tx ty x y c = record {
+    first = subst₂ (λ p q. size p q ≡ size (x - tx) (y - ty)) (sym (shifted x sx tx)) (sym (shifted y sy ty)) c.start;
+    second = subst₂ (λ p q. size p q ≡ size (x - tx) (y - ty)) (sym (shifted x ex tx)) (sym (shifted y ey ty)) c.end;
+  }
+
+abbrev pub at : Float → ℝ
+at v = real (val v)
+
+-- The conditions that `div` needs in the two quotients of the circle
+pub record CircleSafe (sx sy ex ey tx ty : Float) : Type 0 where
+  pub safe_x : Safe (fe_over_x (fe_gap sx tx) (fe_gap sy ty) (fe_gap ex tx) (fe_gap ey ty)) (fe_twice (fe_gap sx tx) (fe_gap sy ty) (fe_gap ex tx) (fe_gap ey ty))
+  pub safe_y : Safe (fe_over_y (fe_gap sx tx) (fe_gap sy ty) (fe_gap ex tx) (fe_gap ey ty)) (fe_twice (fe_gap sx tx) (fe_gap sy ty) (fe_gap ex tx) (fe_gap ey ty))
+
+pub fe_circle_right : (sx sy ex ey tx ty : Float) (x y : ℝ) (p : ArcPoint2)
+    → IsFinite sx → IsFinite sy → IsFinite ex → IsFinite ey → IsFinite tx → IsFinite ty
+    → CircleSafe sx sy ex ey tx ty
+    → Centre (at sx) (at sy) (at ex) (at ey) (at tx) (at ty) x y
+    → fe_circle_centre (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) (tx ∷ ty ∷ []) ≡ some p → Within p x y
+fe_circle_right sx sy ex ey tx ty x y p sx_fin sy_fin ex_fin ey_fin tx_fin ty_fin safe c is =
+    subst₂ (λ x y. Within p x y) (back x (at tx)) (back y (at ty))
+      (fe_centre_right tx ty _ _ _ _ _ _ _ _ _ _ p tx_fin ty_fin (gap_holds sx tx sx_fin tx_fin) (gap_holds sy ty sy_fin ty_fin)
+        (gap_holds ex tx ex_fin tx_fin) (gap_holds ey ty ey_fin ty_fin) safe.safe_x safe.safe_y
+        (central_of _ _ _ _ _ _ x y c) is)
+
+-- ---- The whole filter
+-- An answer: the three points are not on one line, and the centre is the answer of the `Fe` steps or of the `Dw` steps.
+pub record Answer (sx sy ex ey tx ty : Float) (c : ArcPoint2) : Type 1 where
+  pub apart : ¬ (cross (at sx - at tx) (at sy - at ty) (at ex - at tx) (at ey - at ty) ≡ 𝟘)
+  pub from_steps : (fe_circle_centre (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) (tx ∷ ty ∷ []) ≡ some c)
+    ⊎ (dw_circle_centre (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) (tx ∷ ty ∷ []) ≡ some c)
+
+pub circle_right : (sx sy ex ey tx ty : Float) (r : filtered-FeCircle)
+    → IsFinite sx → IsFinite sy → IsFinite ex → IsFinite ey → IsFinite tx → IsFinite ty
+    → circle_filtered (sx ∷ sy ∷ []) (ex ∷ ey ∷ []) (tx ∷ ty ∷ []) ≡ some r → Answer sx sy ex ey tx ty r.centre
+unfolding is_known'
+circle_right sx sy ex ey tx ty r sx_fin sy_fin ex_fin ey_fin tx_fin ty_fin is =
+    let AX = gap_holds sx tx sx_fin tx_fin in
+    let AY = gap_holds sy ty sy_fin ty_fin in
+    let BX = gap_holds ex tx ex_fin tx_fin in
+    let BY = gap_holds ey ty ey_fin ty_fin in
+    let K = holds _ _ (cross_keeps _ _ _ _ _ _ _ _ AX AY BX BY) in
+    let (known, found) = passed (has_sign (fe_cross (fe_gap sx tx) (fe_gap sy ty) (fe_gap ex tx) (fe_gap ey ty))) _ r is in
+    record {
+      apart = not_on_a_line _ _ K known;
+      from_steps = one_of _ _ r.centre (centre_of _ _ _ _ _ r found);
+    }
+  where
+    passed : {A : Type 0} (b : Bool) (o : Option A) (r : A) → cond b o none ≡ some r → (b ≡ true) × (o ≡ some r)
+    passed true _ _ is = (refl, is)
+    passed false _ _ is = absurd (false≢true (ap is_known' is))
+    centre_of : (ax ay bx by : Fe) (o : Option ArcPoint2) (r : filtered-FeCircle) → with_centre ax ay bx by o ≡ some r → o ≡ some r.centre
+    centre_of _ _ _ _ none _ is = absurd (false≢true (ap is_known' is))
+    centre_of _ _ _ _ (some c) r is = ap (λ z. some z.centre) (some-injective _ _ is)
+    one_of : (a b : Option ArcPoint2) (c : ArcPoint2) → or_try a b ≡ some c → (a ≡ some c) ⊎ (b ≡ some c)
+    one_of (some _) _ _ is = inl is
+    one_of none _ _ is = inr is

@@ -47,7 +47,6 @@ UNIT = Unit(
         "filtered": "use core::num::MaybeNan; use crate::filter::{Dw, Fe, dw_takes};"
         " use crate::{ArcCircle2, ArcPoint2}; type Real = MaybeNan<f64>;",
     },
-    left_out={"math": ("<Affine as Default>", "<Affine as core::ops::Mul>", "struct Affine", "struct Dw", "struct Fe")},
     closures={
         ("filtered", "dw_circle_centre"): ("coord = |ti: Real, ni: Dw| -> Fe",),
         ("filtered", "dw_bisector"): ("coord = |mi: Dw, ti: Dw| -> Fe",),
