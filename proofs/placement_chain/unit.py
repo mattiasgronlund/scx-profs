@@ -139,7 +139,9 @@ UNIT = Unit(
     complete=("chain", "search"),
     not_proved=(
         "`Chain::new` and the measures: which vectors that are not along x, y or z have no direction",
-        "`placements` and `effects`: for which finite values the errors `TooLarge` and `NoSlope` occur",
+        "`effects`: a limit of the size of the values below which `TooLarge` and `NoSlope` do not occur. The clause `cause`"
+        " gives the test of the computed reading that fails. No clause gives a limit of the width or of the size of the"
+        " intervals of `Chain::read`",
         "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
         " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
         " gives no fact on it",
