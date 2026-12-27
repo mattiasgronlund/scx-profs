@@ -5,16 +5,16 @@ from units import Unit
 POLY = (
     "new", "new_wide", "new_within", "constant", "degrees", "coefficients", "rows", "min_coefficient",
     "max_coefficient", "max_abs_coefficient", "scale", "deriv_u", "deriv_v", "transpose_uv", "flip_v",
-    "one_minus_v", "div_v1", "transpose", "eval",
+    "one_minus_v", "div_v1", "transpose", "eval", "split_v", "split_u", "restrict", "nonneg",
 )  # fmt: skip
 BOUNDED = (
     "exact", "is_finite", "mul_bounded", "scale", "deriv_u", "deriv_v", "halving_error", "transpose_uv", "flip_v",
-    "div_v1",
+    "div_v1", "nonneg", "halves_u", "quarter",
 )  # fmt: skip
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
     "invalid", "eval_1d", "push_new", "bernstein_halves", "bisect", "bernstein_roots", "roots_in", "simple_root",
-    "newton_root", "polygon_crossing", "value_and_slope",
+    "newton_root", "polygon_crossing", "value_and_slope", "nonneg", "halve_rows", "halve_columns",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -36,7 +36,7 @@ UNIT = Unit(
     },
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
              ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein"},
-    enums={("lib", "Half"): "bernstein"},
+    enums={("lib", "Half"): "bernstein", ("lib", "Nonneg"): "bernstein"},
     imports={},
     fixed={},
     heads={

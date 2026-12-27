@@ -138,7 +138,7 @@ fn binomials(n: usize) -> &'static [Real]
 }
 
 /// A tensor-product Bernstein polynomial on `[0, 1]^2`.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 #[total]
 pub struct Bernstein2 {
     du: usize,
@@ -213,6 +213,80 @@ impl Bernstein2 {
         ensures { (result.rest ≡ self.now.c) × (result.size ≡ self.now.dv + 1) }
     {
         self.c.chunks(self.dv + 1)
+    }
+
+    /// The two halves of the polynomial split at `t` of the second parameter, each
+    /// reparametrised to `[0, 1]` (de Casteljau).
+    #[total]
+    pub fn split_v(&self, t: Real) -> (Self, Self)
+        ensures {
+            specs.Has result.0 self.now.du self.now.dv (specs.low_v t (specs.coeff self.now))
+            × specs.Has result.1 self.now.du self.now.dv (specs.high_v t self.now.dv (specs.coeff self.now))
+        }
+    {
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_rows(&mut left, &mut right, self.dv + 1, t);
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
+    }
+
+    /// The two halves split at `t` of the first parameter, each reparametrised to `[0, 1]`.
+    #[total]
+    pub fn split_u(&self, t: Real) -> (Self, Self)
+        ensures {
+            specs.Has result.0 self.now.du self.now.dv (specs.low_u t (specs.coeff self.now))
+            × specs.Has result.1 self.now.du self.now.dv (specs.high_u t self.now.du (specs.coeff self.now))
+        }
+    {
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_columns(&mut left, &mut right, self.dv + 1, t);
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
+    }
+
+    /// The polynomial on `[u0, u1] x [v0, v1]` (inside the square), reparametrised to
+    /// the unit square.
+    #[total]
+    pub fn restrict(&self, u0: Real, u1: Real, v0: Real, v1: Real) -> Self
+        ensures {
+            specs.Has result self.now.du self.now.dv
+              (specs.restricted self.now.du self.now.dv (specs.coeff self.now) u0 u1 v0 v1)
+        }
+    {
+        let mut p = self.clone();
+        if u0 > 0.0 {
+            p = p.split_u(u0).1;
+        }
+        if u1 < 1.0 {
+            p = p.split_u((u1 - u0) / (ONE - u0)).0;
+        }
+        if v0 > 0.0 {
+            p = p.split_v(v0).1;
+        }
+        if v1 < 1.0 {
+            p = p.split_v((v1 - v0) / (ONE - v0)).0;
+        }
+        p
     }
 
     /// The value at `(u, v)` (de Casteljau).
@@ -399,6 +473,128 @@ impl Bernstein2 {
     }
 }
 
+/// What [`Bernstein2::nonneg`] decides of a polynomial on the square.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Nonneg {
+    /// Every coefficient of every piece is at least `-eps`: proved.
+    Proved,
+    /// A corner coefficient of a piece, a value of the polynomial, is below `-eps`.
+    Refuted,
+    /// Neither, at the depth given.
+    Undecided,
+}
+
+impl Bernstein2 {
+    /// Whether `self >= -eps` on the whole square.
+    #[total]
+    pub fn nonneg(&self, eps: Real, depth: usize) -> Nonneg
+        ensures { result ≡ specs.tree self.now.du self.now.dv eps depth (specs.coeff self.now) }
+    {
+        nonneg(&self.c, self.dv + 1, eps, depth)
+    }
+}
+
+/// [`Bernstein2::nonneg`] of the coefficients `c`, the rows `w` long.
+#[total]
+fn nonneg(c: &[Real], w: usize, eps: Real, depth: usize) -> Nonneg
+    requires { 0 < w }
+    requires { (du : ℕ) × (length c.now ≡ (du + 1) * w) }
+    ensures {
+        (du : ℕ) → length c.now ≡ (du + 1) * w
+        → result ≡ specs.tree du (w - 1) eps depth (specs.cell c.now w)
+    }
+{
+    let last = c.len().saturating_sub(1);
+    let corners = [0, w - 1, c.len().saturating_sub(w), last];
+    if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
+        return Nonneg::Refuted;
+    }
+    // the first least coefficient by `<`
+    let least = c.iter().skip(1).fold(
+        c.first().copied().unwrap_or(ZERO),
+        |m, &x| {
+            if x < m { x } else { m }
+        },
+    );
+    if least >= -eps {
+        return Nonneg::Proved;
+    }
+    let Some(depth) = depth.checked_sub(1) else {
+        return Nonneg::Undecided;
+    };
+    let (mut low, mut high, mut left) = (c.to_vec(), c.to_vec(), c.to_vec());
+    halve_columns(&mut low, &mut high, w, HALF);
+    let mut out = Nonneg::Proved;
+    for right in [&mut low, &mut high] {
+        halve_rows(&mut left, right, w, HALF);
+        for piece in [&left, &*right] {
+            match nonneg(piece, w, eps, depth) {
+                Nonneg::Refuted => return Nonneg::Refuted,
+                Nonneg::Undecided => out = Nonneg::Undecided,
+                Nonneg::Proved => {}
+            }
+        }
+    }
+    out
+}
+
+/// de Casteljau's halves at `t` of each row of `right`, the rows `w` long: `right` becomes the
+/// upper halves, `left` (of the same length, its values not read) the lower ones.
+#[total]
+fn halve_rows(left: &mut [Real], right: &mut [Real], w: usize, t: Real)
+    requires { 0 < w }
+    requires { specs.SameRows w left.old right.old }
+    ensures { specs.HalvedRows t w right.old left.new right.new }
+{
+    // The levels run in place over a row of `right`: level `k` writes its values over the first
+    // `w - k`, so the slot `w - 1 - k` keeps level `k`'s last value, which is the upper half's
+    // coefficient there; the lower half takes each level's first. Each value is
+    // `(1 - t) a + t b` of the level before.
+    let s = ONE - t;
+    for (low, row) in left.chunks_mut(w).zip(right.chunks_mut(w)) {
+        for (k, slot) in low.iter_mut().enumerate() {
+            if k > 0 {
+                let level = row.get_mut(..w - k + 1).unwrap_or(&mut []);
+                for i in 1..level.len() {
+                    if let Some([a, b]) = level.get_mut(i - 1..=i) {
+                        *a = s * *a + t * *b;
+                    }
+                }
+            }
+            *slot = row.first().copied().unwrap_or(ZERO);
+        }
+    }
+}
+
+/// [`halve_rows`] of each column of `right`: the same levels run on whole rows, each
+/// coefficient by the same arithmetic as along a row.
+#[total]
+fn halve_columns(left: &mut [Real], right: &mut [Real], w: usize, t: Real)
+    requires { 0 < w }
+    requires { specs.SameRows w left.old right.old }
+    ensures { specs.HalvedColumns t w right.old left.new right.new }
+{
+    let s = ONE - t;
+    let mut len = right.len();
+    for (k, low) in left.chunks_mut(w).enumerate() {
+        if k > 0 {
+            let mut rows = right.get_mut(..len).unwrap_or(&mut []).chunks_mut(w);
+            if let Some(mut a) = rows.next() {
+                for b in rows {
+                    for (x, &y) in a.iter_mut().zip(&*b) {
+                        *x = s * *x + t * y;
+                    }
+                    a = b;
+                }
+            }
+            len -= w;
+        }
+        for (slot, &x) in low.iter_mut().zip(&*right) {
+            *slot = x;
+        }
+    }
+}
+
 /// The rounded operations behind one coefficient of a Bernstein product of degrees `(du, dv)`.
 #[total]
 pub fn product_rounding(du: usize, dv: usize) -> usize
@@ -474,7 +670,7 @@ impl FloatTests for Real {
 
 /// A polynomial as floating point computed it, and `err`, a bound of every coefficient's distance
 /// from the coefficient the same operations on the exact operands give.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 #[total]
 pub struct Bounded {
     /// The polynomial as computed.
@@ -490,6 +686,20 @@ impl Bounded {
         ensures { result ≡ record { f = f; err = specs.nought } }
     {
         Self { f, err: ZERO }
+    }
+
+    /// [`Bernstein2::nonneg`] of `f` at a slack of at least its own rounding.
+    #[total]
+    pub fn nonneg(&self, eps: Real, depth: usize) -> Nonneg
+        ensures {
+            result ≡ specs.tree self.now.f.du self.now.f.dv (specs.tree_slack self.now eps depth) depth
+              (specs.coeff self.now.f)
+        }
+    {
+        let (du, dv) = self.f.degrees();
+        let halvings = gamma(depth.saturating_mul(du.saturating_add(dv)));
+        let rounding = rounded_up(self.err + halvings * self.f.max_abs_coefficient());
+        self.f.nonneg(eps.max(rounding), depth)
     }
 
     /// Whether every coefficient and the bound are finite.
@@ -554,11 +764,45 @@ impl Bounded {
         Self { f, err }
     }
 
+    /// Both halves in the first parameter, lower then upper, from one de Casteljau split.
+    #[total]
+    pub fn halves_u(&self) -> [Self; 2]
+        ensures {
+            (lo : _) × (hi : _) × (result ≡ lo ∷ hi ∷ [])
+            × specs.Has lo.f self.now.f.du self.now.f.dv (specs.low_u specs.half (specs.coeff self.now.f))
+            × specs.Has hi.f self.now.f.du self.now.f.dv (specs.high_u specs.half self.now.f.du (specs.coeff self.now.f))
+            × (lo.err ≡ specs.halving_error self.now self.now.f.du)
+            × (hi.err ≡ specs.halving_error self.now self.now.f.du)
+        }
+    {
+        let (lo, hi) = self.f.split_u(HALF);
+        let err = self.halving_error(self.f.degrees().0);
+        [Self { f: lo, err }, Self { f: hi, err }]
+    }
+
     #[total]
     fn halving_error(&self, levels: usize) -> Real
         ensures { result ≡ specs.halving_error self.now levels }
     {
         rounded_up(self.err + gamma(levels) * self.f.max_abs_coefficient())
+    }
+
+    /// One quarter of the square, the half `u` of the first parameter by the half `v` of
+    /// the second ([`Bernstein2::restrict`]).
+    #[total]
+    pub fn quarter(&self, u: Half, v: Half) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv
+              (specs.restricted self.now.f.du self.now.f.dv (specs.coeff self.now.f)
+                (specs.ends u).0 (specs.ends u).1 (specs.ends v).0 (specs.ends v).1)
+            × (result.err ≡ specs.halving_error self.now (self.now.f.du + self.now.f.dv))
+        }
+    {
+        let ((u0, u1), (v0, v1)) = (u.range(), v.range());
+        let f = self.f.restrict(u0, u1, v0, v1);
+        let (du, dv) = f.degrees();
+        let err = self.halving_error(du + dv);
+        Self { f, err }
     }
 
     /// `self(v, u)` with the same error bound.
