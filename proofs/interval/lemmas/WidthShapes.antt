@@ -1,0 +1,284 @@
+-- The width of a square, a root and a quotient, from the formulas for the bits of their ends (see `WidthOps`).
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌
+from Rattle.interval.specs.Contracts use QuotientBits, RootBits, SquareBits, mig, sqrt
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.specs.Rounded use cmax, mag, size_of
+from Rattle.interval.types use Ivl
+from Rattle.interval.specs.Lemmas.WidthBase use Close, by_size, cmax_one, number, out, product_val, size_by, sizes
+from Rattle.interval.specs.Lemmas.WidthOps use
+    Rounds, Within, grown_within, product_error, product_within
+from RattleFloats.Ieee use Float, binary64, is_nan, le, lt, neg
+use RattleFloats.Ieee as F
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use abs_val, div_val, neg_val, root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Rounding use fl-neg
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, grid_of, root, root_to_round, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, ≤_antisymm, ≤_dec, ℚ_algebra
+from reals.Solver.Order use abs-square
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Tests
+
+pub pick_by : (P : Float → Type 0) (c : Bool) (x y : Float) → (c ≡ true → P x) → (c ≡ false → P y) → P (cond c x y)
+pick_by _ true _ _ p _ = p refl
+pick_by _ false _ _ _ q = q refl
+
+yes_of : (c : Bool) → c ≡ true → T c
+yes_of c h = subst T (sym h) tt
+
+no_of : (c : Bool) → c ≡ false → ¬ T c
+no_of c h t = subst T h t
+
+pub zero_val : HasVal (lit 0) 𝟘
+unfolding tests val fl grid_of
+zero_val = (tt, ≤_antisymm _ _ tt tt)
+
+pub one_val : HasVal (lit 0x3ff0000000000000) 𝟙
+unfolding tests val fl grid_of
+one_val = (tt, ≤_antisymm _ _ tt tt)
+
+pub above_zero : (x : Float) → IsFinite x → lt (lit 0) x ≡ true → 𝟘 < val x
+above_zero x X h = lin ((lt_iff (lit 0) x zero_val.0 X).0 (yes_of _ h) & zero_val.1) (reify atom) unfold follows in tt
+
+pub not_above_zero : (x : Float) → IsFinite x → lt (lit 0) x ≡ false → val x ≤ 𝟘
+not_above_zero x X h =
+    ℚ_algebra.stable _ _ λ more. no_of _ h ((lt_iff (lit 0) x zero_val.0 X).1 (subst (λ z. z < val x) (sym zero_val.1) more))
+
+pub below_zero : (x : Float) → IsFinite x → lt x (lit 0) ≡ true → val x < 𝟘
+below_zero x X h = lin ((lt_iff x (lit 0) X zero_val.0).0 (yes_of _ h) & zero_val.1) (reify atom) unfold follows in tt
+
+pub not_below_zero : (x : Float) → IsFinite x → lt x (lit 0) ≡ false → 𝟘 ≤ val x
+not_below_zero x X h =
+    ℚ_algebra.stable _ _ λ less. no_of _ h ((lt_iff x (lit 0) X zero_val.0).1 (subst (λ z. val x < z) (sym zero_val.1) less))
+
+pub up_to_zero : (x : Float) → IsFinite x → le x (lit 0) ≡ true → val x ≤ 𝟘
+up_to_zero x X h = lin ((le_iff x (lit 0) X zero_val.0).0 (yes_of _ h) & zero_val.1) (reify atom) unfold follows in tt
+
+pub past_zero : (x : Float) → IsFinite x → le x (lit 0) ≡ false → 𝟘 < val x
+past_zero x X h less = no_of _ h ((le_iff x (lit 0) X zero_val.0).1 (subst (λ z. val x ≤ z) (sym zero_val.1) less))
+
+-- ---- Squares
+
+-- `x` is finite, and its square is within `d` of `s`.
+abbrev pub SquareNear : Float → ℚ → ℚ → Type 0
+SquareNear x s d = IsFinite x × (val x * val x - s ≤± d)
+
+size_near : (x : Float) (s d : ℚ) → SquareNear x s d → SquareNear (size_of x) s d
+size_near x s d (finite, h) =
+    let (f, is) = abs_val x finite in
+    let same = abs-square ℚ_algebra (val x) in
+    (f, subst (λ v. v * v - s ≤± d) (sym is) (subst (λ v. v - s ≤± d) (sym same) h))
+
+negative_near : (x : Float) (s d : ℚ) → SquareNear x s d → SquareNear (neg x) s d
+negative_near x s d (finite, h) =
+    let (f, is) = neg_val x finite in
+    (f, subst (λ v. v * v - s ≤± d) (sym is) (lin (h.0 & h.1) (reify atom) unfold follows in tt))
+
+-- `m` is a limit of the size of `p`.
+mod _ (a : Ivl) (p m e : ℚ) (A : Within a p e) (P : abs p ≤ m) where
+  square_error : ℚ
+  square_error = m * e + m * e + e * e
+
+  end_near : (x : Float) → Close x p e → SquareNear x (p * p) (m * e + m * e + e * e)
+  end_near x (f, h) = (f, product_error (val x) (val x) p p m m e e h h P P)
+
+  mag_near : SquareNear (mag a) (p * p) (m * e + m * e + e * e)
+  mag_near =
+      cmax_one (λ x. SquareNear x (p * p) (m * e + m * e + e * e)) _ _
+        (size_near _ _ _ (end_near _ A.0)) (size_near _ _ _ (end_near _ A.1))
+
+  -- Where the interval holds 0, `p` is at most `e` in size.
+  mig_near : SquareNear (mig a) (p * p) (m * e + m * e + e * e)
+  mig_near =
+      let R : Float → Type 0 = λ x. SquareNear x (p * p) (m * e + m * e + e * e) in
+      pick_by R _ _ _ (λ _. end_near _ A.0) λ low.
+        pick_by R _ _ _ (λ _. negative_near _ _ _ (end_near _ A.1)) λ high.
+          let l = not_above_zero a.lo A.0.0 low in
+          let h = not_below_zero a.hi A.1.0 high in
+          let over : 𝟘 ≤ p + e = lin (h & A.1.1.1) (reify atom) unfold follows in tt in
+          let under : 𝟘 ≤ e - p = lin (l & A.0.1.0) (reify atom) unfold follows in tt in
+          let e₊ : 𝟘 ≤ e = lin (over & under) (reify atom) unfold follows in tt in
+          let m₊ : 𝟘 ≤ m = lin (P & (sizes p).2) (reify atom) unfold follows in tt in
+          ( zero_val.0
+          , subst (λ v. v * v - p * p ≤± m * e + m * e + e * e) (sym zero_val.1)
+              (lin (over ✕ under & m₊ ✕ e₊ & square p & square e) (reify atom) unfold follows in tt) )
+
+greatest_zero : (x : Float) (q e : ℚ) → 𝟘 ≤ q → Close x q e → Close (greatest x (lit 0)) q e
+greatest_zero x q e positive (f, h) =
+    pick_by (λ z. Close z q e) (lt (lit 0) x || is_nan (lit 0)) x (lit 0) (λ _. (f, h)) λ low.
+      let l = not_above_zero x f (first _ _ low) in
+      (zero_val.0, subst (λ v. v - q ≤± e) (sym zero_val.1) (lin (h.0 & l & positive & h.1) (reify atom) unfold follows in tt))
+  where
+    first : (c d : Bool) → (c || d) ≡ false → c ≡ false
+    first false _ _ = refl
+    first true _ h = h
+
+pub square_within : (a r : Ivl) (p m e : ℚ) → Within a p e → abs p ≤ m → m * m + (m * e + m * e + e * e) ≤ nat (2 ^ 1000)
+    → Ordered a.lo a.hi → SquareBits a r
+    → Within r (p * p) (m * e + m * e + e * e + out (m * m + (m * e + m * e + e * e)))
+square_within a r p m e A P small order bits =
+    let (s, grown, lo, hi) = bits order in
+    let low = mig_near a p m e A P in
+    let high = mag_near a p m e A P in
+    let S = by_size p m P in
+    let size : abs (p * p) ≤ m * m =
+      size_by _ _ (lin (S.0 ✕ S.1 & S.0 ✕ S.0 & S.1 ✕ S.1 & square p) (reify atom) unfold follows in tt) in
+    let positive : 𝟘 ≤ p * p = lin (square p) (reify atom) unfold follows in tt in
+    let R : (x : Float) → SquareNear x (p * p) (m * e + m * e + e * e)
+        → Rounds (x *ᶠ x) (p * p) (m * e + m * e + e * e) =
+      λ x n. ( val x * val x
+             , product_val x x _ _ (n.0, refl) (n.0, refl)
+                 (size_by _ _ (lin (n.1.0 & n.1.1 & (sizes (p * p)).0 & size & positive & small & square (val x)) (reify atom) unfold follows in tt))
+             , n.1 ) in
+    let inner = grown_within _ _ s (p * p) (m * m) (m * e + m * e + e * e) (R _ low) (R _ high) size small grown in
+    ( subst (λ v. Close v (p * p) _) (sym lo) (greatest_zero s.lo (p * p) _ positive inner.0)
+    , subst (λ v. Close v (p * p) _) (sym hi) inner.1 )
+
+-- ---- Roots
+
+-- `t` is the root of `s`, less than one unit of 2 ^ -2271 below it. The root of a rational can be irrational.
+pub record IsRoot (t s : ℚ) : Type 0 where
+  pub nonneg : 𝟘 ≤ t
+  pub under : t * t ≤ s
+  pub over : s ≤ (t + root_slack) * (t + root_slack)
+
+pub root_of : (s : ℚ) → 𝟘 ≤ s → IsRoot (root s) s
+root_of s positive = let r = root_squares s positive in record { nonneg = root_nonneg s; under = r.0; over = r.1; }
+
+-- Squares have the order of the numbers.
+pub less_by : (x y : ℚ) → 𝟘 ≤ y → x * x ≤ y * y → x ≤ y
+less_by x y positive h = ℚ_algebra.stable _ _ λ more. absurd (strict x y positive more h)
+  where
+    strict : (x y : ℚ) → 𝟘 ≤ y → y < x → ¬ (x * x ≤ y * y)
+    strict x y positive more h =
+        let gap : 𝟘 < x - y = lin more (reify atom) unfold follows in tt in
+        lin (gap ✕ gap & positive ✕ gap & h) (reify atom) unfold follows in tt
+
+-- `x` is within `e` of `s`, and `t` is the root of `s`. This says when the root of `x` is within `g` of `t`.
+abbrev pub RootMoves : (t e g : ℚ) → Type 0
+RootMoves t e g = (𝟘 ≤ g) × (e ≤ g * t + g * t + g * g) × (g ≤ t → e ≤ g * t + g * t - g * g)
+
+root_near : (x s t e g : ℚ) → 𝟘 ≤ x → IsRoot t s → x - s ≤± e → RootMoves t e g
+    → root_to_round x - t ≤± g + 1 // (2 ^ 2270)
+root_near x s t e g positive is near (g₊, up, down) =
+    let r = root x in
+    let (low, high) = root_squares x positive in
+    let r₊ = root_nonneg x in
+    let (a, b) = root_to_round_near x in
+    let d : ℚ = 1 // (2 ^ 2271) in
+    let first : r ≤ t + g + d =
+      less_by r (t + g + d) (lin (is.nonneg & g₊) (reify atom) unfold follows in tt)
+        (lin (low & near.1 & is.over & up & g₊) (reify atom) unfold follows in tt) in
+    let second : t - g ≤ r + d =
+      elim (≤_dec g t) [
+        | inl under ↦ less_by (t - g) (r + d) (lin r₊ (reify atom) unfold follows in tt)
+            (lin (high & near.0 & is.under & down under) (reify atom) unfold follows in tt)
+        | inr over ↦ lin (r₊ & ℚ_algebra.total _ _ over) (reify atom) unfold follows in tt ] in
+    (lin (second & a & b) (reify atom) unfold follows in tt, lin (first & a & b) (reify atom) unfold follows in tt)
+
+zero_rounded : fl binary64 𝟘 ≡ 𝟘
+zero_rounded =
+    let same : Q.neg 𝟘 ≡ 𝟘 = lin (tt) (reify atom) unfold follows in tt in
+    lin (fl-neg binary64 𝟘 & ap (fl binary64) same) (reify atom) unfold follows in tt
+
+-- The root of a number at or below 0 counts as 0.
+sqrt_rounds : (x : Float) (s t e g : ℚ) → Close x s e → IsRoot t s → RootMoves t e g → t + g ≤ nat (2 ^ 1000)
+    → Rounds (sqrt x) t (g + 1 // (2 ^ 2270))
+sqrt_rounds x s t e g (X, h) is moves small =
+    let (g₊, up, down) = moves in
+    let t₊ = is.nonneg in
+    pick_by (λ v. Rounds v t (g + 1 // (2 ^ 2270))) _ _ _
+      (λ low.
+        let l = up_to_zero x X low in
+        let under : t ≤ g =
+          ℚ_algebra.stable _ _ λ more.
+            let gap : 𝟘 < t - g = lin more (reify atom) unfold follows in tt in
+            lin (gap ✕ gap & down (ℚ_algebra.total _ _ (λ z. more z)) & is.under & h.0 & l) (reify atom) unfold follows in tt in
+        ( 𝟘
+        , (zero_val.0, zero_val.1 ∙ sym zero_rounded)
+        , lin (under & t₊) (reify atom) unfold follows in tt ))
+      λ high.
+        let positive : 𝟘 ≤ val x = lin (past_zero x X high) (reify atom) unfold follows in tt in
+        let near = root_near (val x) s t e g positive is h moves in
+        ( root_to_round (val x)
+        , sqrt_val binary64 x X positive (in_range _
+            (size_by _ _ (lin (near.0 & near.1 & t₊ & g₊ & small) (reify atom) unfold follows in tt)))
+        , near )
+
+-- `t` is the root of the exact number `s`.
+pub root_within : (a r : Ivl) (s t e g : ℚ) → Within a s e → 𝟘 ≤ s → IsRoot t s → RootMoves t e g
+    → t + g ≤ nat (2 ^ 999) → le (lit 0) a.hi ≡ true → RootBits a r
+    → Within r t (g + 1 // (2 ^ 2270) + out (t + (g + 1 // (2 ^ 2270))))
+root_within a r s t e g A positive is moves small some bits =
+    let fits : t + g ≤ nat (2 ^ 1000) = lin small (reify atom) unfold follows in tt in
+    let low : Close (cmax a.lo (lit 0)) s e =
+      pick_by (λ v. Close v s e) (lt a.lo (lit 0)) (lit 0) a.lo
+        (λ less.
+          let l = below_zero a.lo A.0.0 less in
+          (zero_val.0, subst (λ v. v - s ≤± e) (sym zero_val.1) (lin (A.0.1 & l & positive) (reify atom) unfold follows in tt)))
+        (λ _. A.0) in
+    grown_within _ _ r t t (g + 1 // (2 ^ 2270))
+      (sqrt_rounds _ s t e g low is moves fits) (sqrt_rounds _ s t e g A.1 is moves fits)
+      (size_by _ _ (lin is.nonneg (reify atom) unfold follows in tt)) (lin small (reify atom) unfold follows in tt)
+      (bits some)
+
+-- ---- Quotients
+
+of_yes : (c : Bool) → T c → c ≡ true
+of_yes true _ = refl
+of_yes false never = absurd never
+
+-- One over a number near `q` is near `c`, which is one over `q`.
+inverse_rounds : (y : Float) (q c f h : ℚ) → Close y q f → f < q → c * q ≡ 𝟙 → 𝟘 ≤ c → f * c ≤ h * (q - f) → 𝟘 ≤ h
+    → c + h ≤ nat (2 ^ 1000) → Rounds (lit 0x3ff0000000000000 /ᶠ y) c h
+inverse_rounds y q c f h (Y, k) apart one c₊ room h₊ small =
+    let v = val y in
+    let v₊ : 𝟘 < v = lin (k.0 & apart) (reify atom) unfold follows in tt in
+    let nonzero : ¬ (v ≡ 𝟘) = λ none. lin (v₊ & none) (reify atom) unfold follows in tt in
+    let w = inv v in
+    let is : v * w ≡ 𝟙 = mul-inv v nonzero in
+    let up : w - c ≤ h = ℚ_algebra.stable _ _ λ more.
+      let gap : 𝟘 < w - c - h = lin more (reify atom) unfold follows in tt in
+      lin (gap ✕ v₊ & h₊ ✕ k.0 & c₊ ✕ k.0 & is & one & room) (reify atom) unfold follows in tt in
+    let down : c - w ≤ h = ℚ_algebra.stable _ _ λ more.
+      let gap : 𝟘 < c - w - h = lin more (reify atom) unfold follows in tt in
+      lin (gap ✕ v₊ & h₊ ✕ k.0 & c₊ ✕ k.1 & is & one & room) (reify atom) unfold follows in tt in
+    let z = val (lit 0x3ff0000000000000) / v in
+    let same : z ≡ w = lin (ap (λ t. t * inv v) one_val.1) (reify atom) unfold follows in tt in
+    let near : z - c ≤± h = lin (same & up & down) (reify atom) unfold follows in tt in
+    ( z
+    , div_val binary64 _ y one_val.0 Y nonzero (in_range _
+        (size_by _ _ (lin (near.0 & near.1 & c₊ & small & h₊) (reify atom) unfold follows in tt)))
+    , near )
+
+-- `c` is one over the exact divisor `q`, thus `p * c` is the exact quotient. `h` is the error of the inverse.
+pub quotient_within : (a b r : Ivl) (p q c m e f h : ℚ) → Within a p e → Within b q f → abs p ≤ m
+    → f < q → c * q ≡ 𝟙 → 𝟘 ≤ c → f * c ≤ h * (q - f) → 𝟘 ≤ h → c + h ≤ nat (2 ^ 1000)
+    → m * c + (m * (h + out (c + h)) + c * e + e * (h + out (c + h))) ≤ nat (2 ^ 1000)
+    → QuotientBits a b r
+    → Within r (p * c) (m * (h + out (c + h)) + c * e + e * (h + out (c + h))
+        + out (m * c + (m * (h + out (c + h)) + c * e + e * (h + out (c + h)))))
+quotient_within a b r p q c m e f h A B P apart one c₊ room h₊ small fits bits =
+    let positive : lt (lit 0) b.lo ≡ true =
+      of_yes _ ((lt_iff (lit 0) b.lo zero_val.0 B.0.0).1
+        (subst (λ z. z < val b.lo) (sym zero_val.1) (lin (B.0.1.0 & apart) (reify atom) unfold follows in tt))) in
+    let (s, grown, product) = bits positive in
+    let size : abs c ≤ c = size_by _ _ (lin c₊ (reify atom) unfold follows in tt) in
+    let S : Within s c (h + out (c + h)) =
+      grown_within _ _ s c c h
+        (inverse_rounds b.hi q c f h B.1 apart one c₊ room h₊ small)
+        (inverse_rounds b.lo q c f h B.0 apart one c₊ room h₊ small)
+        size small grown in
+    product_within a s r p c m c e (h + out (c + h)) A S P size fits product
