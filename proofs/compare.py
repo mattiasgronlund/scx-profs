@@ -271,6 +271,13 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 124. `let Some(p) = v.get_mut(a..a + N).and_then(|s| <&mut [f64; N]>::try_from(s).ok()) else { .. };` is `let Some(p) = v.get_mut(a..a + N) else { .. };`,
     if each use of `p` is `p.iter_mut()`. The slice has the length `N`, so `try_from` always gives the array. No file of the unit has a function `get_mut`.
 125. In Rust, `core::cmp::Ordering::A` is `Ordering::A`, where Rattle has `use core::cmp::Ordering;`, and where the Rust file has no name `Ordering`.
+126. A Rust file can be of the crate `scx-mass`. There, `crate` is `scx_mass`, and `scx_num` is the crate `scx-num`, as in a file of `scx-algo`. The import
+    `use a::m::{self as b};` gives the module `a::m` the name `b`, and `imports` has `a::m as b` for it. The program refuses a checkout where `scx-num` or
+    `scx-algo` depends on another crate than those before it, because the check of `different` uses that order. A file that names a crate
+    `scx_x` without a unit can have a value of each type of `scx-num` and `scx-algo`.
+127. A call `x.f(..)` can have the name of a function `S::f` that no unit compares, if `S` is a `struct` or an `enum`, and the text shows that `x` is a `Vec` of
+    `std`, a `&Vec` or a `&mut Vec`: `x` has one `let`, with `: Vec<..>`, `= Vec::new();`, `= Vec::with_capacity(..);` or `= vec![..];`, or it is a parameter with such a
+    type and has no `let`. Rust looks for `f` in `Vec` and in the slice, and never in `S`. This is not for a function `T::f` of a trait: a `Vec` can have it.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -1807,11 +1814,19 @@ def table(unit, file, name, rattle):
 # The meaning of the names
 
 
+# The crates of SCX that a unit can have files of. In a full name, `crate` is `scx-num`, and the others have their own name. Each
+# one after `scx-num` depends on it, and `scx-num` depends on none of them.
+SCX_CRATES = ("scx-num", "scx-algo", "scx-mass")
+OTHER_CRATES = tuple(c.replace("-", "_") for c in SCX_CRATES[1:])
+
+
 def module(path):
     """The name of the module that a file is, in Rust or in Rattle."""
-    algo, crate, rest = re.fullmatch(r"(?:crates/scx-(?:num|(algo))|proofs/(\w+))/src/(.*)\.r[st]", path).groups()
+    of, crate, rest = re.fullmatch(r"(?:crates/scx-(\w+)|proofs/(\w+))/src/(.*)\.r[st]", path).groups()
     parts = [x for x in rest.split("/") if x not in ("lib", "mod")]
-    return "::".join(["scx_algo" if algo else crate or "crate", *parts])
+    if of and f"scx-{of}" not in SCX_CRATES:
+        raise Differs(f"`{path}` is not a file of {', '.join(SCX_CRATES)}")
+    return "::".join([crate or ("crate" if of == "num" else f"scx_{of}"), *parts])
 
 
 def linked(units):
@@ -1949,8 +1964,8 @@ def scope(text, path, rattle, generic=False):
             names[:1] = modules[names[0]].split("::")
         elif rattle and names[:1] == ["crate"]:
             names[0] = here.split("::")[0]
-        elif here.startswith("scx_algo::") and names[:1] in (["crate"], ["scx_num"]):  # `crate` is `scx_num` here.
-            names[0] = {"crate": "scx_algo", "scx_num": "crate"}[names[0]]
+        elif here.split("::")[0] in OTHER_CRATES and names[:1] in (["crate"], ["scx_num"]):  # `crate` is `scx_num` here.
+            names[0] = {"crate": here.split("::")[0], "scx_num": "crate"}[names[0]]
         for n in parts:
             if len(n) == 3 and n[1] == word("as"):
                 name, what = n[2][1], [*names, *([] if n[0] == word("self") else [n[0][1]])]
@@ -3124,14 +3139,15 @@ def of_item(unit, file, ts, i):  # rule 55
             return i, j, "::".join(names)
         first = next((n for n, x in enumerate(names) if x[0].isupper()), len(names) - 1)
         return (i + 2 * first, j, "::".join(names)) if first and names[0] in crates() else None  # rule 77
-    algo, by = module(unit.rust[file]).startswith("scx_algo"), 0
+    own, by = module(unit.rust[file]).split("::")[0], 0
+    other = own in OTHER_CRATES  # The file is not of `scx-num`.
     if names[0] != "fmath" and names[0] in crates() and unit.imports.get(file, {}).get(names[0]) == "crate":
         names, by = ["crate", *names], 2  # `use crate::m;`
-    if names[0] != "crate" and not (algo and names[0] == "scx_num") or len(names) < 3:
+    if names[0] != "crate" and not (other and names[0] == "scx_num") or len(names) < 3:
         return None
     first = next((n for n, x in enumerate(names) if x[0].isupper()), len(names) - 1)
-    if algo:
-        names[0] = "scx_algo" if names[0] == "crate" else "crate"
+    if other:
+        names[0] = own if names[0] == "crate" else "crate"
     if first < 2:
         return None
     fmath = names[:first] == ["crate", "fmath"]
@@ -4098,10 +4114,14 @@ def modules_seen(texts):
     """For each Rust file, the files that can give it a type. `texts` has the text of each file of the two crates, by its path.
 
     A file can have a value of a type only if its text names the module of the type, or a module that sees it in the same way.
-    A name of the root of a crate, or of `super`, is of the modules in the `use` that has it there, or of the whole root file."""
+    A name of the root of a crate, or of `super`, is of the modules in the `use` that has it there, or of the whole root file.
+    A crate `scx_x` that `texts` does not have can give a value of each type of the crates before that of the file: it can depend on them."""
     stem = {p: p.split("/")[-2] if p.endswith("/mod.rs") else p.split("/")[-1][:-3] for p in texts}
     cut = {p: without_tests(list(lex(x, True)[0])) for p, x in texts.items() if stem[p] != "tests"}
     named, sees = {}, {}
+
+    def of_crate(p):
+        return SCX_CRATES.index(p.split("/")[1])
 
     def above(p):
         """The files of the parent of the module `p`, of the parent of that one, and so on. In a module inside a file, `super` is nearer."""
@@ -4116,11 +4136,11 @@ def modules_seen(texts):
     for p, ts in cut.items():
         out = {q for t in ts if t[0] == "id" and t[1] != "lib" for q in named.get(t[1], ())}
         for i, t in enumerate(ts):
-            if t[1] not in ("crate", "super", "scx_num", "scx_algo") or ts_at(ts, i + 1) != P["::"]:
+            if t[1] not in ("crate", "super", "scx_num", *OTHER_CRATES) or ts_at(ts, i + 1) != P["::"]:
                 continue
             group = ts[i + 2] == P["{"]
             inner = split(ts[i + 3 : end(ts, i + 2) - 1], P[","]) if group else [ts[i + 2 : i + 3]]
-            folder = {"scx_num": "crates/scx-num/src/", "scx_algo": "crates/scx-algo/src/"}.get(t[1], "/".join(p.split("/")[:3]) + "/")
+            folder = {c.replace("-", "_"): f"crates/{c}/src/" for c in SCX_CRATES}.get(t[1], "/".join(p.split("/")[:3]) + "/")
             roots = [f"{folder}lib.rs"] if t[1] != "super" else above(p)[: 1 + sum(ts[i - 2 * n] == word("super") for n in range(1, i // 2 + 1) if all(ts[i - 2 * m] == word("super") for m in range(1, n + 1)))]
             for x in inner:
                 if x and x[0][1] not in named and x[0] != word("super"):  # The loop also comes to a second `super`.
@@ -4129,7 +4149,9 @@ def modules_seen(texts):
                         uses = [root[k : find(root, (P[";"],), k)] for k in range(len(root)) if root[k] == word("use")]
                         uses = [u for u in uses if x[0] in u and x[0][0] == "id"]
                         out |= {f for u in uses for y in u for f in named.get(y[1], ())} if uses else {q}
-        sees[p] = {q for q in out if q.startswith("crates/scx-num/") or not p.startswith("crates/scx-num/")}  # `scx-algo` depends on `scx-num`.
+        if any(t[0] == "id" and t[1].startswith("scx_") and t[1] not in ("scx_num", *OTHER_CRATES) for t in ts):
+            out |= {q for q in cut if of_crate(q) < of_crate(p)}
+        sees[p] = {q for q in out if of_crate(q) <= of_crate(p)}  # `tree_seen` checks that no crate depends on a later one.
     whole = {}
     for p in cut:
         seen, todo = {p}, [p]
@@ -4155,12 +4177,30 @@ def without_tests(ts):
     return out
 
 
+def ordered(cargo):
+    """Checks that each crate of `SCX_CRATES`, with its text `cargo`, depends on no later one. Only the last can depend on a crate that is not there."""
+    for n, text in enumerate(cargo):
+        of = {d for part in re.findall(r"^\[(?:target\..*\.)?(?:build-)?dependencies\]\n((?:(?!\[).*\n?)*)", text, re.M) for d in re.findall(r"^(scx-[\w-]+)", part, re.M)}
+        of |= set(re.findall(r"^\[(?:target\..*\.)?(?:build-)?dependencies\.(scx-[\w-]+)\]", text, re.M))
+        if of & {*SCX_CRATES[n + 1 :]} or n + 1 < len(SCX_CRATES) and of - {*SCX_CRATES[:n]}:
+            raise Differs(f"`{SCX_CRATES[n]}` depends on {', '.join(sorted(of))}, so the order of the crates is not the one of `SCX_CRATES`")
+
+
+def is_ordered(cargo):
+    try:
+        ordered(cargo)
+    except Differs:
+        return False
+    return True
+
+
 @functools.lru_cache(None)
 def tree_seen(root):
     """[`modules_seen`] of a checkout of SCX, or None: the copies in this repository are not all the files."""
-    crates = [root / "crates" / c for c in ("scx-num", "scx-algo")]
+    crates = [root / "crates" / c for c in SCX_CRATES]
     if not all((c / "Cargo.toml").is_file() for c in crates):
         return None
+    ordered([(c / "Cargo.toml").read_text() for c in crates])
     return modules_seen({str(p.relative_to(root)): p.read_text() for c in crates for p in sorted((c / "src").rglob("*.rs"))})
 
 
@@ -4314,6 +4354,33 @@ def of_entry(g, generic, ts, i):
     return of[2] if fine else none
 
 
+def of_vec(unit, file, g, ts, i):
+    """Whether `x` before `i` is a `Vec`, a `&Vec` or a `&mut Vec` of `std`: its one `let` or its place as a parameter shows that.
+
+    The forms are `let x: Vec<..> = ..`, `let x = Vec::new();`, `let x = Vec::with_capacity(..);`, `let x = vec![..];` and `x: &mut Vec<..>`."""
+    x = ts_at(ts, i - 1)
+    if not x or x[0] != "id" or ts_at(ts, i - 2) in (P["."], P["::"]) or {word("fn"), word("move"), word("matches")} & set(ts):
+        return False
+    spans = [(k, j) for k, j in binding_spans(ts)]
+    bars = {n for k, j in spans if ts[k] == BAR for n in (k, j)}
+    if any(t == BAR and n not in bars for n, t in enumerate(ts)) or {"Vec", x[1]} & found_in(unit, file).keys():
+        return False
+    own, of_x = [of for q, of in g.params if q == x] if g else [], [(k, j) for k, j in spans if x in ts[k:j]]
+    if len(own) == 1 and not of_x:
+        of = [t for t in own[0] if t not in (P["&"], word("mut")) and t[1][0] != "'"]
+        return of[:2] == [word("Vec"), ("p", "<")]
+    if own or len(of_x) != 1 or g is None:
+        return False
+    k, j = of_x[0]
+    of = [t for t in ts[k:j] if t != word("mut")]
+    if of[:2] != [word("let"), x] or i < j:
+        return False
+    if len(of) > 2:
+        return of[2:5] == [P[":"], word("Vec"), ("p", "<")]
+    call = next((j + len(toks(m)) for m in ("= Vec::new(", "= Vec::with_capacity(", "= vec![") if starts(ts, j, m)), None)
+    return call is not None and ts_at(ts, end(ts, call - 1)) == P[";"]
+
+
 def of_self(unit, file, name, ts, i):
     """The name of the type of `self.f(..)` or `self.a` before `i`, or `("", "")` where the text does not show it.
 
@@ -4390,7 +4457,8 @@ def methods(unit, ts, file, name):
                 continue
             if x.kind in ("fn", "signature") and "::" in x.name and x.name[0] != "<" and (unit.rust[f], x.name) not in compared:
                 g = one_of(x)
-                others.setdefault(x.name.split("::")[-1], []).append((x.name, len(g.params), g.params[:1] and g.params[0][0] == word("self")))
+                of_type = x.name.split("::")[0] in types_of(unit.text[f])  # Not a function of a trait.
+                others.setdefault(x.name.split("::")[-1], []).append((x.name, len(g.params), g.params[:1] and g.params[0][0] == word("self"), of_type))
     found = [x for x in items(unit.text[file], False, True) if (x.kind, x.name) == ("fn", name)]
     floats = [p for p, of in one_of(found[0]).params if of == [word("f64")]] if len(found) == 1 else []
     floats = [p for p in floats if not any(p in n for n in bindings(ts))]
@@ -4407,9 +4475,11 @@ def methods(unit, ts, file, name):
         if ts_at(ts, i + 1) == P["("]:
             count = len([x for x in split(ts[i + 2 : end(ts, i + 1) - 1], P[","]) if x]) + (before == P["."])
         owner = owner_of(unit, file, ts, i, name)
-        for other, params, own in others[t[1]]:
+        for other, params, own, of_type in others[t[1]]:
             if count in (None, params) and (own or before == P["::"]) and owner in (None, other.split("::")[0]):
                 if before == P["."] and no_method(unit, other.split("::")[0], t[1]):
+                    continue
+                if before == P["."] and of_type and of_vec(unit, file, head_of(unit.text[file], name), ts, i - 1):
                     continue
                 raise Differs(f"`{t[1]}` can be `{other}` in Rust, which no unit compares")
 
@@ -5034,8 +5104,8 @@ def imports(unit, file):
                 else:
                     parts.append((show(ts[:-2]), ts[-1:]))
             for path, n in parts:
-                if unit.generic and len(n) == 3 and n[1] == word("as") and n[0][0] == n[2][0] == "id" and n[0] != word("self"):
-                    path, n = f"{path}::{n[0][1]} as {n[2][1]}", n[2:]
+                if unit.generic and len(n) == 3 and n[1] == word("as") and n[0][0] == n[2][0] == "id":
+                    path, n = f"{path if n[0] == word('self') else f'{path}::{n[0][1]}'} as {n[2][1]}", n[2:]  # `use a::{self as b};` is `use a as b;`.
                 elif unit.generic and n == [word("self")] and " :: " in path:
                     path, _, last = path.rpartition(" :: ")
                     n = [word(last)]
@@ -6575,7 +6645,7 @@ PATHS_WRONG = (
     (66, "lib", "let [a, b] = p;\n    if n.wrapping_add(1) == 0 { (a, b)", "let [a, b] = p;\n    if n.wrapping_add(1) == 0 { (p[0], b)", "the names of the parameters"),
     (66, "paths", "(n: u64, [a, b]: [T; 2])", "([a, b]: [T; 2], n: u64)", "the names of the parameters"),
     (66, "paths", "[a, b]: [T; 2]", "[a, b]: [T; 3]", "the types of the parameters"),
-    (67, "*", "v.iter().all(", "v.clone().all(", "`clone` can be `Out::clone`"),
+    (67, "*", "v.iter().all(", "v.iter().clone().all(", "`clone` can be `Out::clone`"),
     (67, "*", "v.iter().all(", "Out::all(", "no unit compares"),
     (67, "paths", "pub fn whole", "impl Two { fn all(&self, n: u64) -> bool { true } } pub fn whole", "`all` can be `Two::all`"),
     (68, "lib", "3.141592653589793;", "3.1415926535897927;", "the constants are not"),
@@ -7314,6 +7384,10 @@ SEEN = {
     "scx-algo/src/lib": "pub mod later; pub mod soon;",
     "scx-algo/src/later": "use scx_num::wide::Wide; pub fn later(x: Wide) {}",
     "scx-algo/src/soon": "pub fn soon() { let x = crate::later::later; scx_num::Other::new(); }",
+    "scx-mass/src/lib": "mod sums; mod area; mod lone;",
+    "scx-mass/src/sums": "use scx_num::wide::Wide; use crate::area::Area; fn sums(x: Wide, y: Area) {}",
+    "scx-mass/src/area": "use scx_curve::Curve; pub struct Area(Curve);",  # `scx_curve` can depend on the two crates before `scx-mass`.
+    "scx-mass/src/lone": "fn lone(x: u64) -> u64 { x }",
 }
 SEES = {  # The modules that can give each one a type.
     "scx-num/src/flat": ["scx-num/src/flat"],
@@ -7321,7 +7395,19 @@ SEES = {  # The modules that can give each one a type.
     "scx-num/src/far": [p for p in SEEN if p.startswith("scx-num/")],
     "scx-algo/src/later": ["scx-algo/src/later", "scx-num/src/wide", "scx-num/src/flat"],
     "scx-algo/src/soon": ["scx-algo/src/soon", "scx-algo/src/later", *(p for p in SEEN if p.startswith("scx-num/"))],
+    "scx-mass/src/sums": ["scx-mass/src/sums", "scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-num/", "scx-algo/")))],
+    "scx-mass/src/area": ["scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-num/", "scx-algo/")))],
+    "scx-mass/src/lone": ["scx-mass/src/lone"],
 }
+_ON_NUM = '[package]\nname = "x"\n[dependencies]\nscx-num = { path = "../scx-num" }\n'
+ORDERS = (  # The texts of the three `Cargo.toml`, and whether the order of the crates is the one of `SCX_CRATES`.
+    (("[dependencies]\n", _ON_NUM, _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n'), True),
+    (("", _ON_NUM + '\n[dev-dependencies]\nscx-testkit = { path = "../scx-testkit" }\n', _ON_NUM + "scx-algo.workspace = true\n"), True),
+    (("", _ON_NUM + 'scx-mass = { path = "../scx-mass" }\n', _ON_NUM), False),
+    (("", _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n', _ON_NUM), False),
+    (("", _ON_NUM + "[dependencies.scx-curve]\nworkspace = true\n", _ON_NUM), False),
+    (("[target.'cfg(unix)'.dependencies]\nscx-algo = \"1\"\n", _ON_NUM, _ON_NUM), False),
+)
 
 
 MADE_RUST = """
@@ -7860,6 +7946,90 @@ KNOWN_WRONG = (
 )
 
 
+SUMS_RUST = """
+use scx_num::small::tiny;
+use scx_curve::Curve;
+use crate::face::{self as side, fail};
+pub struct Heap { cells: Vec<u64>, seq: u64 }
+impl Heap {
+    fn push(&mut self, k: u64) { self.seq += k; }
+    fn pop(&mut self, k: u64) { self.seq -= k; }
+}
+pub fn listed(n: u64) -> Vec<u64> { let mut out = Vec::with_capacity(3); let k = n & 7; out.push(k); out }
+pub fn added(out: &mut Vec<u64>, n: u64) { out.push(n); }
+pub fn failed(n: u64) -> u64 { side::turned(n) ^ fail(n) }
+pub fn less(n: u64) -> u64 { tiny(n) }
+pub fn least(n: u64) -> u64 { scx_num::small::tiny(n) & crate::face::turned(n) }
+"""
+SUMS_RATTLE = """
+use small::tiny;
+use crate::face::{self as side, fail, turned};
+#[total]
+pub fn listed(n: u64) -> Vec<u64> { let mut out = Vec::with_capacity(3); let k = n & 7; out.push(k); out }
+#[total]
+pub fn added(out: &mut Vec<u64>, n: u64) { out.push(n); }
+#[total]
+pub fn failed(n: u64) -> u64 { side::turned(n) ^ fail(n) }
+#[total]
+pub fn less(n: u64) -> u64 { tiny(n) }
+#[total]
+pub fn least(n: u64) -> u64 { tiny(n) & turned(n) }
+"""
+_FACE = "pub fn turned(n: u64) -> u64 { n ^ 1 } pub fn fail(n: u64) -> u64 { n ^ 2 } pub fn other(n: u64) -> u64 { n ^ 3 }"
+_SMALL = "pub fn tiny(n: u64) -> u64 { n & 1 } pub fn huge(n: u64) -> u64 { n & 2 }"
+SUMS = Unit(
+    name="sums",
+    generic=True,
+    rust={"sums": "crates/scx-mass/src/sums.rs", "face": "crates/scx-mass/src/face.rs", "small": "crates/scx-num/src/small.rs"},
+    rattle={"lib": "proofs/sums/src/lib.rt", "face_": "proofs/sums/src/face.rt", "small_": "proofs/small/src/lib.rt"},
+    functions={
+        **{("lib", n): "sums" for n in ("listed", "added", "failed", "less", "least")},
+        **{("face_", n): "face" for n in ("turned", "fail", "other")},
+        **{("small_", n): "small" for n in ("tiny", "huge")},
+    },
+    imports={"sums": {"tiny": "scx_num::small", "Curve": "scx_curve", "side": "crate::face as side", "fail": "crate::face"}},
+    fixed={},
+    heads={"lib": "use small::tiny; use crate::face::{self as side, fail, turned};", "face_": "", "small_": ""},
+    text={
+        **{"sums": SUMS_RUST, "lib": SUMS_RATTLE, "face": _FACE, "face_": _FACE.replace("pub fn", "#[total] pub fn")},
+        **{"small": _SMALL, "small_": _SMALL.replace("pub fn", "#[total] pub fn")},
+    },
+)
+SUMS_FINE = (
+    (126, "sums", ("use crate::face::{self as side, fail};", "use crate::face::fail; use crate::{face::{self as side}};")),
+    (127, "*", ("let mut out = Vec::with_capacity(3);", "let mut out = Vec::new();")),
+    (127, "*", ("let mut out = Vec::with_capacity(3);", "let mut out = vec![n, 3];")),
+    (127, "*", ("let mut out = Vec::with_capacity(3);", "let mut out: Vec<u64> = made(n);")),
+    (127, "*", ("out: &mut Vec<u64>, n", "mut out: Vec<u64>, n")),
+)
+_PUSH = "`push` can be `Heap::push` in Rust"
+SUMS_WRONG = (
+    (126, "sums", "use crate::face::{self as side, fail};", "use crate::side::{self as side, fail};", "which no unit has in `imports`"),
+    (126, "sums", "use crate::face::{self as side, fail};", "use crate::face::{other as side, fail};", "which no unit has in `imports`"),
+    (126, "sums", "use crate::face::{self as side, fail};", "use scx_num::face::{self as side, fail};", "which no unit has in `imports`"),
+    (126, "lib", "self as side, fail, turned", "self as side, other as fail, turned", "no unit compares the two"),
+    (126, "lib", "side::turned(n) ^", "side::other(n) ^", "the bodies"),
+    (126, "sums", "crate::face::turned(n)", "scx_num::face::turned(n)", "no unit compares the two"),
+    (126, "sums", "scx_num::small::tiny(n) &", "crate::small::tiny(n) &", "no unit compares the two"),
+    (126, "sums", "use scx_num::small::tiny;", "use crate::small::tiny;", "which no unit has in `imports`"),
+    (127, "*", "let mut out = Vec::with_capacity(3);", "let mut out = made(3);", _PUSH),
+    (127, "*", "let mut out = Vec::with_capacity(3);", "let mut out = Vec::with_capacity(3).made();", _PUSH),
+    (127, "*", "let mut out = Vec::with_capacity(3);", "let mut out: Rows = made(3);", _PUSH),
+    (127, "*", "let mut out = Vec::with_capacity(3);", "let mut out: [Vec<u64>; 3] = made(3);", _PUSH),
+    (127, "*", "let mut out = Vec::with_capacity(3);", "let mut out = Rows::with_capacity(3);", _PUSH),
+    (127, "*", "let k = n & 7;", "let k = n & 7; let mut out = made(out);", _PUSH),
+    (127, "*", "let k = n & 7;", "let k = n & 7; if let Some(out) = made(k) { out.push(n); }", _PUSH),
+    (127, "*", "let k = n & 7; out.push(k);", "let k = n & 7; made(|out| out.push(k));", _PUSH),
+    (127, "*", "let k = n & 7; out.push(k);", "let k = n & 7; out.cells.push(k);", _PUSH),
+    (127, "*", "let k = n & 7; out.push(k);", "let k = n & 7; k.out.push(k);", _PUSH),
+    (127, "*", "let k = n & 7; out.push(k);", "let k = n & 7; out[0].push(k);", _PUSH),
+    (127, "*", "out: &mut Vec<u64>, n", "out: &mut Rows, n", _PUSH),
+    (127, "*", "out: &mut Vec<u64>, n", "out: &mut [Vec<u64>], n", _PUSH),
+    (127, "*", "{ out.push(n); }", "{ let out = made(out); out.push(n); }", _PUSH),
+    (127, "sums", "    fn push(&mut self, k: u64) { self.seq += k; }\n", "    fn pull(&mut self, k: u64) { self.seq += k; }\n } pub trait Push { fn push(&mut self, k: u64); } impl Push for Vec<u64> { fn push(&mut self, k: u64) { } ", "`push` can be `Push::push` in Rust"),
+)
+
+
 def shown_calls():
     """Whether a body of `KNOWN` can call a function of `different`."""
     real, out = [*ALL], []
@@ -7925,6 +8095,7 @@ def examples():
         ("112 to 115", NEXT, NEXT_FINE, NEXT_WRONG),
         ("116 to 118", MADE, MADE_FINE, MADE_WRONG),
         ("119, and of `different`", KNOWN, KNOWN_FINE, KNOWN_WRONG),
+        ("126 and 127", SUMS, SUMS_FINE, SUMS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -7945,6 +8116,8 @@ def examples():
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
     methods_ += [sorted(q[7:-3] for q in seen[f"crates/{p}.rs"]) == sorted(want) for p, want in SEES.items()]
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")
+    methods_ += [is_ordered(cargo) == fine for cargo, fine in ORDERS]
+    print(f"self-test of the order of the crates: {len(ORDERS)} texts, {methods_[-len(ORDERS):].count(False)} errors")
     return all([*(example(*x) for x in every), *methods_])
 
 

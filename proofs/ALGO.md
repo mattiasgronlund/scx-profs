@@ -42,12 +42,12 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
 | `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions |
 | `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
-| `ode` | `ode` | proved |
+| `ode` | `ode` | proved, for the target `x86_64-linux` |
 | `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
-| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. Open: the empty circles after more than one insertion, the refinement, and the cache of the insertions |
+| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. Open: the empty circles after more than one insertion, the refinement, a walk of `locate_from` that ends with `Lost`, and the cache of the insertions |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -82,6 +82,8 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Chain::of` calls itself one time for each piece: 60,000 pieces overflow a stack of 8 MiB.
 - `align_321` refuses finite points at 1e155, and `rms` can be infinite in an `Ok`.
 - `datum`: parallel directions often give an `Ok` with an axis that is only rounding noise (`plane_new`, `plane_from_axes`).
+- `pseudo_box`: `distance_to_point` is not exact when two vectors of the basis are almost parallel. For an angle of 1e-5 and a point at the distance 1e-9,
+  the result is 1.8e-5.
 - `pseudo_box`: `project_to_plane` with `Projection::Rotation` uses the wrong plane, `add_rotated_edge_extrema` gives the coefficients of its
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
 - `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel. A pair across the corner of a voxel is lost, also for a small tolerance.
@@ -131,7 +133,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-These units agree: `predicates`, `expansion`, `exact_signs`, `exact_dd`, `interval`, `krawczyk`, `budget`, `endpoint_incidence`, `errors`, `extents`,
-`fit`, `hash`, `hash_table`, `invert`, `ode`, `point_grid`, `ranges`, `sort`, `split_tree`, `taylor`, `triangle` and `trig`.
-The other units use forms that `compare.py` does not read yet, so the command ends with exit code 1. For these units, no tool compares the
-two texts. Until `vectors` agrees, no unit that agrees compares the structs `Point2`, `Point3` and `Vec3`.
+Each crate has a unit, and the rules of `compare.py` connect the two texts. At `44bf61b`, 70 of the 72 units agree. They have 1642 functions
+whose text the program accepts, and 255 functions in `different`. A function in `different` has a proof, but the program does not accept its text:
+its unit gives the reason, and `Not proved` in the output names it. Many of these functions have the same text, but they call a function
+of `different`. The crates with the most of them are `bernstein` (40), `box_tree` (34), `cdt` (25), `polynomial` (19), `chain_search` (17) and `series` (17).
+
+Two units do not agree yet: `extents`, where the unit is older than the Rattle text, and `trig`, for one function (`<f64 as Trig>::sqrt`).
+For this reason the command with `--part algo` ends with exit code 1.
