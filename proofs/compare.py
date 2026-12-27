@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 67 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 68 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -92,7 +92,7 @@ The rules 22 to 67 are only for the units with `generic` in `units.py`. There, r
 44. For a Rust file in `complete`, `left_out` also names each function and each type that no unit compares, as `fn f` and
     `struct S`. A `struct S` there stands for its functions too. No compared text names `S`, and a compared function calls
     only functions that a unit compares or that are in `core` and `std`. Thus no value in it has the type `S`, and a method
-    call in it cannot take a function of `S`.
+    call in it cannot take a function of `S`. For a file that is not in `complete`, `left_out` can also name a `struct S`.
 45. A constant `S::N` of a compared `struct S` is `const N: S = S { f: v, .. };` in the two languages, where each `v` is one
     number, or a constant of rule 2. The fields must be the same, in the same order, and with the same values. `consts` in
     `units.py` names the constant.
@@ -146,6 +146,7 @@ The rules 22 to 67 are only for the units with `generic` in `units.py`. There, r
 67. A call `v.f(..)` can have the name of a function `S::f` of Rust that no unit compares, if `S` is a compared type and the
     Rattle text has no method `f` for `S`: not in `impl S`, a trait, a `Deref` of `S` or `core`. Rattle accepts the
     text, so `v` is not an `S` there. The types of the two texts are the same, so `v` is not an `S` in Rust.
+68. In a constant, `core::f64::consts::PI` is `3.141592653589793`: the two are the same `f64`. No item has the name `core`.
 
 An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
 has the path `a::c::d as e` for the name `e`. `underived` can name `Hash`, and then no compared function calls `hash`.
@@ -676,6 +677,9 @@ def power(ts, i):  # rule 23
     return e << 52, j
 
 
+PI = ("f", 0x400921FB54442D18)  # The `f64` that is nearest to pi.
+
+
 class GenericValue(Value):
     """[`Value`] with the forms of the rules 22 to 24, for the generic units."""
 
@@ -723,6 +727,8 @@ class GenericValue(Value):
         return ("c", f"{pairs[0][0]}::new({', '.join(found)})")
 
     def atom(self):
+        if "core" not in found_in(self.unit, self.file) and self.take("core::f64::consts::PI"):  # rule 68
+            return PI
         if self.take("f64::NEG_INFINITY"):  # rule 22
             return ("f", LIMITS["NEG_INFINITY"])
         found = power(self.ts, self.i) if (self.file, "pow2") in self.unit.fixed else None
@@ -2331,7 +2337,7 @@ def no_method(unit, owner, f):  # rule 67
     """Whether the Rattle texts have no method `f` for a value of the compared type `owner`."""
     if owner not in {n for _, n in (*unit.structs, *unit.enums)} or f in OF_VALUES:
         return False
-    types = {f"{module(u.rattle[r])}::{n}" for u in ALL for r, n in (*u.functions, *u.structs, *u.enums, *u.consts) if r in u.rattle}
+    types = {f"{module(u.rattle[r])}::{n}" for u in ALL for r, n in (*u.functions, *u.structs, *u.enums, *u.consts, *u.types) if r in u.rattle}
     every = []
     for r in unit.rattle:
         here = module(unit.rattle[r])
@@ -2453,9 +2459,12 @@ def text_constant(unit, file, name, used):  # rule 49
         if x.ts[2] != P[":"] or item_words(x.ts[1:]):
             raise Differs(f"`{name}` has a form that no rule covers: {show(x.ts)}")
     equal("the heads of the `impl` blocks are not the same", *(generic_text(unit, f, x.block, used) for f, x in ((rust_file, a), (file, b))))
-    equal("the constants are not the same", *(generic_text(unit, f, x.ts[2:], used) for f, x in ((rust_file, a), (file, b))))
-    same_names(unit, file, rust_file, name, *([*x.block, P[";"], *x.ts[2:]] for x in (a, b)), used)
-    methods(unit, a.ts[2:], rust_file, name)
+    rust = a.ts[2:]
+    if rust == toks(": f64 = core::f64::consts::PI;") and "core" not in found_in(unit, rust_file):  # rule 68
+        rust = [P[":"], word("f64"), P["="], PI, P[";"]]
+    equal("the constants are not the same", *(generic_text(unit, f, x, used) for f, x in ((rust_file, rust), (file, b.ts[2:]))))
+    same_names(unit, file, rust_file, name, [*a.block, P[";"], *rust], [*b.block, P[";"], *b.ts[2:]], used)
+    methods(unit, rust, rust_file, name)
 
 
 def struct_constant(unit, file, name, used):  # rule 45
@@ -2712,6 +2721,10 @@ def left_out(unit, file):
         more = [(x.kind, x.name) for x in more if (x.kind, x.name) not in same and x.name.split("::")[0] not in known]
         types = {n for k, n in more if k == "struct"}
         found += [f"{k} {n}" for k, n in more if n.split("::")[0] not in types or "::" not in n]
+    else:
+        same = {n for u in ALL for (_, n), f in u.structs.items() if u.rust[f] == unit.rust[file]}
+        own = {f"struct {x.name}" for x in items(unit.text[file], False, True) if x.kind == "struct" and x.name not in same}
+        found += sorted(own & set(want))
     if sorted(found) != sorted(want):  # An `impl` can give a meaning to an operator, or to the end of a value.
         odd = sorted(set(found) ^ set(want)) or sorted(found)
         raise Differs(f"`left_out` in `units.py` must have each {what} that no unit compares: {', '.join(odd)}")
@@ -4028,6 +4041,9 @@ impl One {
     pub fn size(&self) -> u64 { self.x }
     pub fn made(x: u64) -> One { One { x: x + Self::ZERO } }
 }
+const HALF_TURN: f64 = core::f64::consts::PI;
+const TURN: f64 = core::f64::consts::PI * 2.0;
+pub fn turn(x: f64) -> f64 { x * TURN }
 pub struct Two { x: u64 }
 impl Two {
     pub const ZERO: u64 = 7;
@@ -4051,10 +4067,15 @@ pub fn sorted(v: &[u64]) -> Vec<usize> {
     idx
 }
 pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|&x| x < n); v }
-pub fn edges<T: Copy>(n: u64, [a, b]: [T; 2]) -> (T, T) { if n == 0 { (a, b) } else { (b, a) } }
+pub fn edges<T: Copy>(n: u64, [a, b]: [T; 2]) -> (T, T) { if n.wrapping_add(1) == 0 { (a, b) } else { (b, a) } }
+"""
+FAR_RUST = """
+struct Far { x: u64 }
+impl Far { fn wrapping_add(self, n: u64) -> Far { Far { x: self.x + n } } }
 """
 PATHS_RATTLE = """
-use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}};
+use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}, num::MaybeNan};
+type Real = MaybeNan<f64>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side { Left, Right }
 pub struct One { x: u64 }
@@ -4063,6 +4084,9 @@ impl One {
     #[total]
     pub fn made(x: u64) -> One { One { x: x + Self::ZERO } }
 }
+const HALF_TURN: Real = 3.141592653589793;
+#[total]
+pub fn turn(x: Real) -> Real { x * 6.283185307179586 }
 pub struct Out { x: u64, y: One }
 impl Deref for Out {
     type Target = One;
@@ -4093,25 +4117,26 @@ pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|x: &u64| -> bool en
 #[total]
 pub fn edges<T: Copy>(n: u64, p: [T; 2]) -> (T, T) ensures { specs.Edges p result } {
     let [a, b] = p;
-    if n == 0 { (a, b) } else { (b, a) }
+    if n.wrapping_add(1) == 0 { (a, b) } else { (b, a) }
 }
 """
 PATHS = Unit(
     name="paths",
     generic=True,
-    rust={"paths": "crates/scx-num/src/paths.rs"},
+    rust={"paths": "crates/scx-num/src/paths.rs", "far": "crates/scx-num/src/far.rs"},
+    left_out={"far": ("struct Far",)},
     rattle={"lib": "proofs/paths/src/lib.rt"},
-    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "first", "minus", "same", "each", "sorted", "kept", "edges")},
+    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "turn", "first", "minus", "same", "each", "sorted", "kept", "edges")},
     imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Deref": "core::ops", "Minus": "core::ops::Neg as Minus"}},
     fixed={},
-    heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}}; impl One {}"},
+    heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}, num::MaybeNan}; type Real = MaybeNan<f64>; impl One {}"},
     structs={("lib", "One"): "paths", ("lib", "Out"): "paths"},
     impls={("lib", "<Out as Deref>"): ("paths", ())},
     enums={("lib", "Side"): "paths"},
-    consts={("lib", "One::ZERO"): "paths"},
+    consts={("lib", "One::ZERO"): "paths", ("lib", "HALF_TURN"): "paths"},
     underived={("lib", "Side"): ("Hash",)},
     closures={("lib", "sorted"): ("sort_by(|a: &usize, b: &usize| -> Ordering",), ("lib", "kept"): ("retain(|x: &u64| -> bool",)},
-    text={"paths": PATHS_RUST, "lib": PATHS_RATTLE},
+    text={"paths": PATHS_RUST, "far": FAR_RUST, "lib": PATHS_RATTLE},
 )
 PATHS_FINE = (
     (52, "paths", ("use std::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}};", "use std::cmp::Ordering::{self, Equal}; use core::ops::{Add, Deref, Neg as Minus};")),
@@ -4121,8 +4146,12 @@ PATHS_FINE = (
     (66, "lib", ("(n: u64, p: [T; 2]) -> (T, T) ensures { specs.Edges p result } {\n    let [a, b] = p;", "(n: u64, [a, b]: [T; 2]) -> (T, T) {")),
 )
 PATHS_WRONG = (
+    (44, "far", "struct Far", "enum Far", "`left_out` in `units.py`"),
+    (44, "far", "struct Far { x: u64 }", "struct Far { x: u64 } struct Near; impl Near { fn wrapping_add(self, n: u64) {} }", "can be `Near::wrapping_add`"),
+    (44, "*", "(a: Ordering) -> bool", "(a: Ordering, far: crate::far::Far) -> bool", "the types of the parameters"),
+    (44, "paths", "use std::{", "use crate::far::Far; use std::{", "takes `Far` from crate::far"),
     (0, "paths", "Neg as Minus", "Not as Minus", "takes `Minus` from core::ops::Not as Minus"),
-    (0, "lib", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}}", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Not as Minus}}", "core::ops::Not in Rattle"),
+    (0, "lib", "Neg as Minus", "Not as Minus", "core::ops::Not in Rattle"),
     (0, "paths", "{self, Equal}", "{self, Less as Equal}", "takes `Equal` from"),
     (0, "paths", "ops::{Add, ", "ops::{Add, *, ", "import"),
     (0, "paths", "ops::{Add, ", "ops::{Add, Sub, ", "takes `Sub` from"),
@@ -4158,12 +4187,17 @@ PATHS_WRONG = (
     (66, "lib", "let [a, b] = p;", "let [b, a] = p;", "the names of the parameters"),
     (66, "lib", "let [a, b] = p;", "let n = 1; let [a, b] = p;", "the names of the parameters"),
     (66, "lib", "let [a, b] = p;", "let [a, b] = q;", "the names of the parameters"),
-    (66, "lib", "let [a, b] = p;\n    if n == 0 { (a, b)", "let [a, b] = p;\n    if n == 0 { (p[0], b)", "the names of the parameters"),
+    (66, "lib", "let [a, b] = p;\n    if n.wrapping_add(1) == 0 { (a, b)", "let [a, b] = p;\n    if n.wrapping_add(1) == 0 { (p[0], b)", "the names of the parameters"),
     (66, "paths", "(n: u64, [a, b]: [T; 2])", "([a, b]: [T; 2], n: u64)", "the names of the parameters"),
     (66, "paths", "[a, b]: [T; 2]", "[a, b]: [T; 3]", "the types of the parameters"),
     (67, "*", "v.iter().all(", "v.clone().all(", "`clone` can be `Out::clone`"),
     (67, "*", "v.iter().all(", "Out::all(", "no unit compares"),
     (67, "paths", "pub fn whole", "impl Two { fn all(&self, n: u64) -> bool { true } } pub fn whole", "`all` can be `Two::all`"),
+    (68, "lib", "3.141592653589793;", "3.1415926535897927;", "the constants are not"),
+    (68, "lib", "6.283185307179586", "6.283185307179585", "the bodies"),
+    (68, "paths", "HALF_TURN: f64 = core::f64::consts::PI", "HALF_TURN: f64 = core::f64::consts::E", "the constants are not"),
+    (68, "paths", "HALF_TURN: f64 = core::f64", "HALF_TURN: f64 = core::f32", "the constants are not"),
+    (68, "paths", "const HALF_TURN", "mod core { } const HALF_TURN", "the constants are not"),
 )
 
 # With each of these changes of the Rattle text, a value of the type `Out` can have a method `all` (rule 67).
@@ -4187,7 +4221,7 @@ def examples():
         ("47", SHAPES, SHAPES_FINE, SHAPES_WRONG),
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
-        ("64 to 67", PATHS, PATHS_FINE, PATHS_WRONG),
+        ("64 to 68", PATHS, PATHS_FINE, PATHS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -4206,7 +4240,10 @@ def example(rules, unit, fine, wrong):
 
     def result(rule, file, *pairs):
         made = unit
-        for f in unit.text if file == "*" else (file,):  # `*`: the same change in all the texts
+        every = [f for f in unit.text if file == "*" and pairs[0][0] in unit.text[f]]  # `*`: the same change in the two languages
+        if file == "*" and len(every) != 2:
+            bad.append(f"rule {rule}: `{pairs[0][0]}` is not in two texts of the example")
+        for f in every or (file,):
             text = unit.text[f]
             for old, new in pairs:
                 if text.count(old) != 1:
