@@ -1,0 +1,1191 @@
+//! Pseudo boxes: `crates/scx-algo/src/pseudo_box.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the formulas of float operations. The promises are
+//! about the floats that the code computes: rounding can put a corner a little outside its own box.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use errors::{Invalid, NumError, Result};
+use extents::{Extent3d, LineHit};
+use geom::plane::Plane;
+use polynomial::solve_quadratic;
+use ranges::{
+    BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, Extent1d, ExtentPointType, FloatTests, Hull1d, ScaledZero, are_same, is_zero,
+    is_zero_to_tol,
+};
+use vectors::{Axis, Point3, UnitVec3, Vec3, sqrt};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
+// Where `f64::sum` starts.
+const MINUS_ZERO: Real = MaybeNan::new(-0.0);
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const MINUS_TWO: Real = -2.0;
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct BoxBasis {
+    vectors: [Vec3; 3],
+    det: Real,
+    orthogonal: bool,
+}
+
+impl BoxBasis {
+    pub const AXES: Self = Self {
+        vectors: [Vec3::X, Vec3::Y, Vec3::Z],
+        det: 1.0,
+        orthogonal: true,
+    };
+
+    // `None` exactly for a determinant that is a NaN or below 1e-12, and for unit vectors whose determinant is within
+    // 1e-12 or not finite.
+    #[total]
+    pub fn new(b0: Vec3, b1: Vec3, b2: Vec3) -> Option<Self>
+        ensures { result ≡ specs.basis_of b0 b1 b2 }
+        ensures checked { specs.IfSome specs.Checked result }
+    {
+        // Basis vectors must be linearly independent; a NaN determinant is refused too
+        // (an infinite one is judged once unitised).
+        let raw = det3(b0, b1, b2);
+        if raw.is_nan() || raw.abs() < EFF_ZERO {
+            return None;
+        }
+        // Basis vectors must be unitised.
+        let unit = |b: Vec3| -> Vec3 ensures { result ≡ specs.unitised b } {
+            let d = b.length_squared();
+            if is_zero(d - 1.0) {
+                b
+            } else {
+                b / sqrt(d)
+            }
+        };
+        let vectors = [unit(b0), unit(b1), unit(b2)];
+        let [v0, v1, v2] = vectors;
+        let det = det3(v0, v1, v2);
+        if is_zero(det) || !det.is_finite() {
+            return None;
+        }
+        let orthogonal = v0.dot(v1).abs() < EFF_ZERO
+            && v1.dot(v2).abs() < EFF_ZERO
+            && v2.dot(v0).abs() < EFF_ZERO;
+        Some(Self {
+            vectors,
+            det,
+            orthogonal,
+        })
+    }
+
+    #[total]
+    pub const fn vectors(&self) -> [Vec3; 3]
+        ensures { result ≡ self.now.vectors }
+    {
+        self.vectors
+    }
+
+    #[total]
+    pub const fn is_orthogonal(&self) -> bool
+        ensures { result ≡ self.now.orthogonal }
+    {
+        self.orthogonal
+    }
+
+    // Three quotients of determinants, in floats.
+    #[total]
+    pub fn coordinates(&self, p: Point3) -> [Real; 3]
+        ensures { result ≡ specs.coordinates self.now p }
+    {
+        let [b0, b1, b2] = self.vectors;
+        let p = p.to_vec();
+        let det = self.det;
+        [
+            det3(p, b1, b2) / det,
+            det3(b0, p, b2) / det,
+            det3(b0, b1, p) / det,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Projection {
+    Parallel {
+        point: Point3,
+        normal: UnitVec3,
+    },
+    Perspective {
+        point: Point3,
+        normal: UnitVec3,
+        eye: Point3,
+    },
+    Rotation {
+        point: Point3,
+        axis: UnitVec3,
+        x_axis: UnitVec3,
+    },
+}
+
+impl Projection {
+    #[total]
+    pub const fn point(&self) -> Point3
+        ensures { result ≡ specs.view_point self.now }
+    {
+        match *self {
+            Self::Parallel { point, .. }
+            | Self::Perspective { point, .. }
+            | Self::Rotation { point, .. } => point,
+        }
+    }
+
+    #[total]
+    pub const fn unit_vector(&self) -> UnitVec3
+        ensures { result ≡ specs.view_unit self.now }
+    {
+        match *self {
+            Self::Parallel { normal, .. } | Self::Perspective { normal, .. } => normal,
+            Self::Rotation { axis, .. } => axis,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SignedAxis {
+    pub axis: Axis,
+    pub reversed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct PointSized {
+    pub center: Point3,
+    pub deviation: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Linear {
+    pub point: Point3,
+    pub tangent: Vec3,
+    pub deviation: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Planar {
+    pub point: Point3,
+    pub normal: Vec3,
+    pub deviation: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct PseudoBox {
+    basis: BoxBasis,
+    intervals: [Extent1d; 3],
+}
+
+const EDGE_CORNERS: [(usize, usize); 12] = [
+    (0, 1),
+    (1, 2),
+    (2, 3),
+    (3, 0),
+    (4, 5),
+    (5, 6),
+    (6, 7),
+    (7, 4),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+];
+
+#[derive(Drop)]
+struct Sizer {
+    basis: BoxBasis,
+    hulls: [Hull1d; 3],
+}
+
+impl Sizer {
+    #[total]
+    const fn new(basis: BoxBasis) -> Self
+        ensures { result ≡ specs.started basis }
+    {
+        Self {
+            basis,
+            hulls: [Hull1d::EMPTY; 3],
+        }
+    }
+
+    #[total]
+    fn add(&mut self, p: Point3)
+        ensures { self.new ≡ specs.sized self.old p }
+    {
+        for (h, a) in self.hulls.iter_mut().zip(self.basis.coordinates(p)) {
+            h.add(a);
+        }
+    }
+
+    #[total]
+    fn finish(self) -> Option<PseudoBox>
+        ensures { result ≡ specs.finished self }
+        ensures valid { specs.IfSome specs.ValidBox result }
+    {
+        let [h0, h1, h2] = self.hulls;
+        Some(PseudoBox {
+            basis: self.basis,
+            intervals: [h0.finish()?, h1.finish()?, h2.finish()?],
+        })
+    }
+}
+
+impl ScaledZero for PseudoBox {
+    ghost zero_of = { specs.zero_of };
+
+    #[total]
+    fn scaled_zero(&self) -> Real {
+        let [i0, i1, i2] = &self.intervals;
+        EFF_ZERO
+            * (ONE
+                + i0.max_dimension()
+                    .max(i1.max_dimension())
+                    .max(i2.max_dimension()))
+    }
+}
+
+#[total]
+fn det3(a: Vec3, b: Vec3, c: Vec3) -> Real
+    ensures { result ≡ specs.det3 a b c }
+{
+    a.x * b.y * c.z - a.x * b.z * c.y + a.y * b.z * c.x - a.y * b.x * c.z + a.z * b.x * c.y
+        - a.z * b.y * c.x
+}
+
+#[total]
+fn max3(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.max3 a b c }
+{
+    let ab = if a > b { a } else { b };
+    if ab > c { ab } else { c }
+}
+
+#[total]
+fn min3(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.min3 a b c }
+{
+    let ab = if a < b { a } else { b };
+    if ab < c { ab } else { c }
+}
+
+impl PseudoBox {
+    #[total]
+    pub const fn new(basis: BoxBasis, intervals: [Extent1d; 3]) -> Self
+        ensures { result ≡ record { basis = basis; intervals = intervals } }
+    {
+        Self { basis, intervals }
+    }
+
+    #[total]
+    pub const fn from_extent3d(e: &Extent3d) -> Self
+        ensures { result ≡ specs.box_of e.now }
+    {
+        Self {
+            basis: BoxBasis::AXES,
+            intervals: [e.x_interval(), e.y_interval(), e.z_interval()],
+        }
+    }
+
+    // The iterator gives the points `items`, in that order, and then it ends. The intervals hold the float coordinates
+    // of each point, but not a NaN. `None` exactly when an interval has no finite ends in order.
+    pub fn bounding<I: IntoIterator<Item = Point3>>(basis: BoxBasis, points: I) -> Option<Self>
+    where
+        I::IntoIter: Drop,
+        ensures {
+            (made : I-IntoIter) × I-IntoIterator.into_iter_gives points made
+            × (items : List (specs.Point3 Float)) × specs.Drains I-IntoIter-Iterator.next_gives made items
+            × (result ≡ specs.bounding basis items) × specs.IfSome specs.ValidBox result
+            × specs.IfSome (λ b. specs.HoldsAll b items) result
+        }
+        total_if {
+            I-IntoIterator.into_iter-total_if this-call points
+            × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives points made
+              → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+            × ((x : _) → I-IntoIter-Drop.drop-total_if this-call x)
+        }
+    {
+        let mut sizer = Sizer::new(basis);
+        for p in points {
+            sizer.add(p);
+        }
+        sizer.finish()
+    }
+
+    #[total]
+    pub fn with_interval(self, axis: Axis, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.with_interval self axis ivl }
+    {
+        let [i0, i1, i2] = self.intervals;
+        let intervals = match axis {
+            Axis::X => [ivl, i1, i2],
+            Axis::Y => [i0, ivl, i2],
+            Axis::Z => [i0, i1, ivl],
+        };
+        Self { intervals, ..self }
+    }
+
+    // `None` exactly when one interval has no expansion.
+    #[total]
+    pub fn expanded(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded self d }
+        ensures valid { specs.ValidBox self → specs.IfSome specs.ValidBox result }
+    {
+        let [i0, i1, i2] = self.intervals;
+        Some(Self {
+            intervals: [i0.expanded(d)?, i1.expanded(d)?, i2.expanded(d)?],
+            ..self
+        })
+    }
+
+    // The box of the corners of the two boxes, as `bounding` makes it. It holds the float coordinates of each corner.
+    #[total]
+    pub fn union(&self, other: &Self, basis: BoxBasis) -> Option<Self>
+        ensures { result ≡ specs.bounding basis (specs.corners self.now ++ specs.corners other.now) }
+        ensures valid { specs.IfSome specs.ValidBox result }
+        ensures holds { specs.IfSome (λ b. specs.HoldsAll b (specs.corners self.now ++ specs.corners other.now)) result }
+    {
+        Self::bounding(basis, self.corners().into_iter().chain(other.corners()))
+    }
+
+    #[total]
+    pub const fn basis(&self) -> &BoxBasis
+        ensures { result.now ≡ self.now.basis }
+    {
+        &self.basis
+    }
+
+    #[total]
+    pub const fn intervals(&self) -> &[Extent1d; 3]
+        ensures { result.now ≡ self.now.intervals }
+    {
+        &self.intervals
+    }
+
+    #[total]
+    pub fn contains_point(&self, p: Point3, tol: Real) -> bool
+        ensures { result ≡ specs.contains self.now p tol }
+    {
+        let [a0, a1, a2] = self.basis.coordinates(p);
+        let [i0, i1, i2] = &self.intervals;
+        i0.contains_value(a0, tol) && i1.contains_value(a1, tol) && i2.contains_value(a2, tol)
+    }
+
+    #[total]
+    pub fn evaluate(&self, nx: Real, ny: Real, nz: Real) -> Point3
+        ensures { result ≡ specs.evaluate self.now nx ny nz }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        (b0 * i0.evaluate(nx) + b1 * i1.evaluate(ny) + b2 * i2.evaluate(nz)).to_point()
+    }
+
+    #[total]
+    pub fn classify_point(&self, p: Point3, tol: Real) -> [ExtentPointType; 3]
+        ensures { result ≡ specs.classified self.now p tol }
+    {
+        let [a0, a1, a2] = self.basis.coordinates(p);
+        let [i0, i1, i2] = &self.intervals;
+        [
+            i0.classify_point(a0, tol),
+            i1.classify_point(a1, tol),
+            i2.classify_point(a2, tol),
+        ]
+    }
+
+    // A NaN for a point that is not finite. Else `gap_from`, or for a value of it that is not finite, the value for the
+    // box and the point times 2^-600, times 2^600.
+    #[total]
+    pub fn distance_to_point(&self, p: Point3) -> Real
+        ensures { result ≡ specs.distance self.now p }
+    {
+        if !p.is_finite() {
+            return NAN;
+        }
+        let d = self.distance_unscaled(p);
+        if d.is_finite() {
+            return d;
+        }
+        // 2^-600 and 2^600: powers of two, so the scaling itself rounds nothing (a value
+        // under 2^-422 goes subnormal, far below a distance past 1e154)
+        let down = MaybeNan::new(f64::from_bits(0x1A70_0000_0000_0000));
+        let up = MaybeNan::new(f64::from_bits(0x6570_0000_0000_0000));
+        let [i0, i1, i2] = self.intervals.map(|i| -> Option<Extent1d> ensures { result ≡ specs.scaled_interval i down.now } { i.scaled(down) });
+        match (i0, i1, i2) {
+            (Some(i0), Some(i1), Some(i2)) => {
+                Self::new(self.basis, [i0, i1, i2]).distance_unscaled(p.map(|c| -> Real ensures { result ≡ specs.times c down.now } { c * down })) * up
+            }
+            _ => d,
+        }
+    }
+
+    // 0 exactly when each coordinate passes the test of its interval. For a square basis the root of the sum of the
+    // squares of the three gaps. Else the least length of the flats that the point faces.
+    #[total]
+    fn distance_unscaled(&self, p: Point3) -> Real
+        ensures { result ≡ specs.gap_from self.now p }
+    {
+        let a = self.basis.coordinates(p);
+        if self
+            .intervals
+            .iter()
+            .zip(a)
+            .all(|q| -> bool ensures { result ≡ specs.contains_value q.0.now q.1 specs.zero } {
+                let (i, c) = q;
+                i.contains_value(c, 0.0)
+            })
+        {
+            return 0.0;
+        }
+        // a square basis: the coordinates are distances, so the gap in each is the
+        // nearest point's offset
+        if self.basis.orthogonal {
+            let gap2 = self
+                .intervals
+                .iter()
+                .zip(a)
+                .map(|q| -> Real ensures { result ≡ specs.gap_squared q.0.now q.1 } {
+                    let (i, c) = q;
+                    let g = (i.min() - c).max(c - i.max()).max(0.0);
+                    g * g
+                })
+                .fold(MINUS_ZERO, |sum: Real, g| -> Real ensures { result ≡ specs.added sum g } { sum + g });
+            return sqrt(gap2);
+        }
+        let [i0, i1, i2] = self.intervals;
+        let [a0, a1, a2] = a;
+        let [b0, b1, b2] = self.basis.vectors;
+        let axes = [(i0, a0, b0), (i1, a1, b1), (i2, a2, b2)];
+        // the faces p is outside of, as the end each coordinate is past (1 min, 2 max)
+        let past = axes.map(|q| -> u8 ensures { result ≡ specs.past_end q.0 q.1 } {
+            let (iv, c, _) = q;
+            if c < iv.min() {
+                1
+            } else if c > iv.max() {
+                2
+            } else {
+                0
+            }
+        });
+        let mut best = INFINITY;
+        // each coordinate free (0), held at its min (1) or at its max (2)
+        for code in 1_u8..27 {
+            let held = [code % 3, code / 3 % 3, code / 9];
+            // the nearest point is on a face p is outside of (its normal cone holds p)
+            if !held.iter().zip(past).any(|q| -> bool ensures { result ≡ specs.faces q.0.now q.1 } {
+                let (&h, e) = q;
+                h != 0 && h == e
+            }) {
+                continue;
+            }
+            let mut r = p.to_vec();
+            let mut free = [(i0, b0); 2];
+            let mut n_free = 0;
+            for (&h, &(iv, _, v)) in held.iter().zip(&axes) {
+                match h {
+                    1 => r -= iv.min() * v,
+                    2 => r -= iv.max() * v,
+                    _ => {
+                        if let Some(f) = free.get_mut(n_free) {
+                            *f = (iv, v);
+                        }
+                        n_free += 1;
+                    }
+                }
+            }
+            let d = match (n_free, free) {
+                (0, _) => r.length(),
+                // along the edge: the unit vector's coordinate is the projection
+                (1, [(iv, v), _]) => {
+                    let t = r.dot(v);
+                    if !iv.contains_value(t, 0.0) {
+                        continue;
+                    }
+                    (r - t * v).length()
+                }
+                // across the face: the 2x2 Gram system of two unit vectors
+                (2, [(iu, u), (iv, v)]) => {
+                    let c = u.dot(v);
+                    let (ru, rv) = (r.dot(u), r.dot(v));
+                    let det = ONE - c * c;
+                    let s = (ru - c * rv) / det;
+                    let t = (rv - c * ru) / det;
+                    if !iu.contains_value(s, 0.0) || !iv.contains_value(t, 0.0) {
+                        continue;
+                    }
+                    (r - s * u - t * v).length()
+                }
+                _ => continue,
+            };
+            best = best.min(d);
+        }
+        best
+    }
+
+    #[total]
+    pub fn intersect_line(&self, p: Point3, v: Vec3) -> Result<LineHit>
+        // The answer is an error exactly when a number of the line is not finite or the direction is too short.
+        ensures refused {
+            specs.is_line p v ≡ false → (name : specs.Name) × (result ≡ Err (specs.undefined_line name))
+        }
+        ensures { specs.is_line p v ≡ true → result ≡ Ok (specs.hit self.now p v) }
+    {
+        // a point or direction not finite is no line (as `Extent3d::intersect_line`)
+        if !p.is_finite() || !v.is_finite() || v.length_squared() < EFF_ZERO_SQ {
+            return Err(NumError::invalid_input(
+                "pseudo_box::PseudoBox::intersect_line",
+                Invalid::UndefinedLine,
+            ));
+        }
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        // the box's plane normals
+        let normals = [b1.cross(b2), b2.cross(b0), b0.cross(b1)];
+        // the min and max corners
+        let min_pt = (i0.min() * b0 + i1.min() * b1 + i2.min() * b2).to_point();
+        let max_pt = (i0.max() * b0 + i1.max() * b1 + i2.max() * b2).to_point();
+
+        let slab = |n: Vec3| -> (Real, Real)
+            ensures { result ≡ specs.slab min_pt.now max_pt.now p.now v.now n }
+        {
+            let ndv = n.dot(v);
+            if ndv > EFF_ZERO {
+                ((min_pt - p).dot(n) / ndv, (max_pt - p).dot(n) / ndv)
+            } else if ndv < -EFF_ZERO {
+                ((max_pt - p).dot(n) / ndv, (min_pt - p).dot(n) / ndv)
+            } else {
+                (-BIG_DOUBLE, BIG_DOUBLE)
+            }
+        };
+        let [n0, n1, n2] = normals;
+        let (tmin_x, tmax_x) = slab(n0);
+        let (tmin_y, tmax_y) = slab(n1);
+        let (tmin_z, tmax_z) = slab(n2);
+
+        // the crossing runs from the largest entry to the smallest exit
+        let d_min = max3(tmin_z, tmin_x, tmin_y);
+        let d_max = min3(tmax_z, tmax_x, tmax_y);
+
+        let mid = p + ((d_min + d_max) / 2.0) * v;
+        let tol = EFF_ZERO * (ONE + mid.max_dimension());
+        Ok(if !self.contains_point(mid, tol) {
+            LineHit::Miss
+        } else if (d_min - d_max).abs() < EFF_ZERO {
+            // the average makes the crossing exactly one parameter
+            LineHit::Touch {
+                t: (d_min + d_max) / 2.0,
+            }
+        } else if d_min < d_max {
+            LineHit::Through {
+                enter: d_min,
+                exit: d_max,
+            }
+        } else {
+            LineHit::Miss
+        })
+    }
+
+    #[total]
+    pub fn max_dimension(&self) -> Real
+        ensures { result ≡ specs.max_dimension self.now }
+    {
+        let [i0, i1, i2] = &self.intervals;
+        max3(i0.length(), i1.length(), i2.length())
+    }
+
+    #[total]
+    pub fn xy_area(&self) -> Real
+        ensures { result ≡ specs.xy_area self.now }
+    {
+        let [i0, i1, _] = &self.intervals;
+        let [b0, b1, _] = self.basis.vectors;
+        i0.length() * i1.length() * b0.cross(b1).length()
+    }
+
+    #[total]
+    pub fn volume(&self) -> Real
+        ensures { result ≡ specs.volume self.now }
+    {
+        let [i0, i1, i2] = &self.intervals;
+        let [b0, b1, b2] = self.basis.vectors;
+        i0.length() * i1.length() * i2.length() * b0.triple_product(b1, b2)
+    }
+
+    #[total]
+    pub fn relative_zero(&self) -> Real
+        ensures { result ≡ specs.relative_zero self.now }
+    {
+        EFF_ZERO * (ONE + self.max_dimension())
+    }
+
+    #[total]
+    fn lengths(&self) -> [Real; 3]
+        ensures { result ≡ specs.lengths self.now }
+    {
+        self.intervals.map(|i| -> Real ensures { result ≡ specs.length i } { i.length() })
+    }
+
+    // `Some` exactly when each half length is below `tol`.
+    #[total]
+    pub fn point_sized(&self, tol: Real) -> Option<PointSized>
+        ensures { result ≡ specs.point_sized self.now tol }
+    {
+        let [d0, d1, d2] = self.lengths();
+        (d0 / 2.0 < tol && d1 / 2.0 < tol && d2 / 2.0 < tol).then(|| -> PointSized
+            ensures { result ≡ specs.point_size self.now d0.now d1.now d2.now }
+        {
+            PointSized {
+                center: self.evaluate(0.5, 0.5, 0.5),
+                deviation: max3(d0, d1, d2) / 2.0,
+            }
+        })
+    }
+
+    // `Some` exactly when the second and the third half length are below `tol`.
+    #[total]
+    pub fn linear(&self, tol: Real) -> Option<Linear>
+        ensures { result ≡ specs.linear self.now tol }
+    {
+        let [_, d1, d2] = self.lengths();
+        (d1 / 2.0 < tol && d2 / 2.0 < tol).then(|| -> Linear
+            ensures { result ≡ specs.line_size self.now d1.now d2.now }
+        {
+            Linear {
+                point: self.evaluate(0.5, 0.5, 0.5),
+                tangent: self.basis.vectors[0],
+                deviation: if d1 > d2 { d1 } else { d2 } / 2.0,
+            }
+        })
+    }
+
+    // `Some` exactly when one half length is below `tol`. The normal is a cross product of two basis vectors.
+    #[total]
+    pub fn planar(&self, tol: Real) -> Option<Planar>
+        ensures { result ≡ specs.planar self.now tol }
+    {
+        let [d0, d1, d2] = self.lengths();
+        let flat = |d: Real| -> bool ensures { result ≡ specs.is_flat d tol.now } { d / 2.0 < tol };
+        if !(flat(d0) || flat(d1) || flat(d2)) {
+            return None;
+        }
+        // across the last flat interval (WR-790)
+        let [b0, b1, b2] = self.basis.vectors;
+        let normal = if !flat(d2) && flat(d1) {
+            b2.cross(b0)
+        } else if !flat(d2) && flat(d0) {
+            b1.cross(b2)
+        } else {
+            b0.cross(b1)
+        };
+        Some(Planar {
+            point: self.evaluate(0.5, 0.5, 0.5),
+            normal,
+            deviation: min3(d0, d1, d2) / 2.0,
+        })
+    }
+
+    // True exactly when one plane passes the float test for all corners.
+    #[total]
+    fn some_plane_separates(planes: &[Plane; 6], corners: &[Point3; 8]) -> bool
+        ensures { result ≡ true ↔ specs.Some (λ pl. specs.Every (λ c. specs.outside pl c ≡ true) corners.now) planes.now }
+    {
+        planes.iter().any(|pl| -> bool
+            ensures { result ≡ true ↔ specs.Every (λ c. specs.outside pl.now c ≡ true) corners.now }
+        {
+            let d = pl.point.to_vec().dot(*pl.normal);
+            corners
+                .iter()
+                .all(|c| -> bool ensures { result ≡ specs.is_past pl.now c.now d.now } {
+                    pl.normal.dot(c.to_vec()) - d >= EFF_ZERO
+                })
+        })
+    }
+
+    // True exactly when a face plane of one box passes the float test for all corners of the other box.
+    #[total]
+    pub fn are_disjoint(&self, other: &Self) -> bool
+        ensures { result ≡ true ↔ specs.Apart self.now other.now }
+    {
+        // all of other's corners outside one of this box's planes
+        Self::some_plane_separates(&self.planes(), &other.corners())
+            // and the other way round
+            || Self::some_plane_separates(&other.planes(), &self.corners())
+    }
+
+    // True exactly when the two projections succeed and `are_disjoint` is true for them.
+    #[total]
+    pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool
+        ensures {
+            result ≡ true
+            ↔ (a b : specs.PseudoBox) × (specs.projected self.now proj.now ≡ Some a)
+              × (specs.projected other.now proj.now ≡ Some b) × specs.Apart a b
+        }
+    {
+        match (self.project_to_plane(proj), other.project_to_plane(proj)) {
+            (Ok(this), Ok(that)) => this.are_disjoint(&that),
+            _ => false,
+        }
+    }
+
+    // True exactly when each corner passes the test of `other`.
+    #[total]
+    pub fn is_contained_by(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ true ↔ specs.Every (λ c. specs.contains other.now c tol ≡ true) (specs.corners self.now) }
+    {
+        self.corners().iter().all(|c| -> bool ensures { result ≡ specs.contains other.now c.now tol.now } {
+            other.contains_point(*c, tol)
+        })
+    }
+
+    #[total]
+    pub fn planes(&self) -> [Plane; 6]
+        ensures { result ≡ specs.planes self.now }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        let no_flip = self.basis.det > 0.0;
+        let origin = b0 * i0.min() + b1 * i1.min() + b2 * i2.min();
+        let vec0 = b0 * i0.length();
+        let vec1 = b1 * i1.length();
+        let vec2 = b2 * i2.length();
+
+        // The cross product of two vectors of a checked basis is at least its determinant
+        // long, so it always has a direction.
+        let pair = |normal: Vec3, a: Vec3, b: Vec3, far: Vec3| -> (Plane, Plane)
+            ensures { result ≡ specs.pair no_flip.now origin.now normal a b far }
+        {
+            let n = normal.normalized().unwrap_or(UnitVec3::Z);
+            let p_lo = (origin + HALF * (a + b)).to_point();
+            let v_lo = if no_flip { -n } else { n };
+            (Plane::new(p_lo, v_lo), Plane::new(p_lo + far, -v_lo))
+        };
+        let (p0, p1) = pair(b1.cross(b2), vec1, vec2, vec0);
+        let (p2, p3) = pair(b2.cross(b0), vec2, vec0, vec1);
+        let (p4, p5) = pair(b0.cross(b1), vec0, vec1, vec2);
+        [p0, p1, p2, p3, p4, p5]
+    }
+
+    // For each basis vector the first reference whose cosine is 1 or -1 within `are_same`. `None` exactly when one has none.
+    #[total]
+    fn signed_axes(&self, refs: [Vec3; 3]) -> Option<[SignedAxis; 3]>
+        ensures { result ≡ specs.signed_axes self.now refs }
+    {
+        let mut map = [SignedAxis {
+            axis: Axis::X,
+            reversed: false,
+        }; 3];
+        for (m, b) in map.iter_mut().zip(self.basis.vectors) {
+            let len = b.length();
+            *m = Axis::ALL.into_iter().zip(refs).find_map(|q| -> Option<SignedAxis>
+                ensures { result ≡ specs.along_axis b.now len.now q.0 q.1 }
+            {
+                let (axis, r) = q;
+                let dot = b.dot(r) / len;
+                if are_same(dot, 1.0) {
+                    Some(SignedAxis {
+                        axis,
+                        reversed: false,
+                    })
+                } else if are_same(dot, -1.0) {
+                    Some(SignedAxis {
+                        axis,
+                        reversed: true,
+                    })
+                } else {
+                    None
+                }
+            })?;
+        }
+        Some(map)
+    }
+
+    #[total]
+    pub fn axis_map(&self) -> Option<[SignedAxis; 3]>
+        ensures { result ≡ specs.axis_map self.now }
+    {
+        if !self.basis.orthogonal {
+            return None;
+        }
+        self.signed_axes([Vec3::X, Vec3::Y, Vec3::Z])
+    }
+
+    #[total]
+    pub fn alignment_with(&self, other: &Self) -> Option<[SignedAxis; 3]>
+        ensures { result ≡ specs.alignment self.now other.now }
+    {
+        if !self.basis.orthogonal {
+            return None;
+        }
+        self.signed_axes(other.basis.vectors.map(|o| -> Vec3 ensures { result ≡ specs.over_length o } { o / o.length() }))
+    }
+
+    #[total]
+    pub fn corners(&self) -> [Point3; 8]
+        ensures { result ≡ specs.corners self.now }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        // the min corner
+        let c0 = (b0 * i0.min() + b1 * i1.min() + b2 * i2.min()).to_point();
+        // vectors to the far corners
+        let del0 = b0 * i0.length();
+        let del1 = b1 * i1.length();
+        let del2 = b2 * i2.length();
+        let c1 = c0 + del0;
+        let c2 = c1 + del1;
+        let c3 = c0 + del1;
+        [c0, c1, c2, c3, c0 + del2, c1 + del2, c2 + del2, c3 + del2]
+    }
+
+    #[total]
+    pub fn edges(&self) -> [(Point3, Point3); 12]
+        ensures { result ≡ specs.edges self.now }
+    {
+        const N: [([Real; 3], [Real; 3]); 12] = [
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 0.0, 1.0], [0.0, 1.0, 1.0]),
+            ([0.0, 1.0, 1.0], [0.0, 1.0, 0.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+            ([1.0, 0.0, 0.0], [1.0, 0.0, 1.0]),
+            ([1.0, 0.0, 1.0], [1.0, 1.0, 1.0]),
+            ([1.0, 1.0, 1.0], [1.0, 1.0, 0.0]),
+            ([1.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 1.0]),
+            ([0.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
+            ([0.0, 1.0, 0.0], [1.0, 1.0, 0.0]),
+        ];
+        N.map(|q| -> (Point3, Point3) ensures { specs.IsEdge self.now q result } {
+            let ([ax, ay, az], [bx, by, bz]) = q;
+            (self.evaluate(ax, ay, az), self.evaluate(bx, by, bz))
+        })
+    }
+
+    // `Ok` exactly when `projected` gives a box: the corners are finite and not on two sides of the eye, the projected
+    // vectors are finite, there is a frame, and each interval has finite ends.
+    #[total]
+    pub fn project_to_plane(&self, proj: &Projection) -> Result<Self>
+        ensures {
+            elim result [
+                | Ok b ↦ specs.projected self.now proj.now ≡ Some b
+                | Err _ ↦ specs.projected self.now proj.now ≡ None
+            ]
+        }
+        ensures valid { elim result [ | Ok b ↦ specs.ValidBox b | Err _ ↦ Unit ] }
+    {
+        const OP: &str = "pseudo_box::PseudoBox::project_to_plane";
+        let proj_point = proj.point();
+        let proj_unit = *proj.unit_vector();
+        if let Projection::Perspective { normal, eye, .. } = *proj {
+            // Seen from the eye, a box reaching the plane through the eye parallel to the
+            // view plane has an unbounded image: every corner must be strictly on one side.
+            let sides = self.corners().map(|c| -> i32 ensures { result ≡ specs.side eye.now normal.now.field-0 c } {
+                let r = c - eye;
+                let s = r.dot(*normal);
+                let tol = EFF_ZERO * (ONE + r.length());
+                if s > tol {
+                    1
+                } else if s < -tol {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if !(sides.iter().all(|s| -> bool ensures { result ≡ specs.is_front s.now } { let &s = s; s == 1 })
+                || sides.iter().all(|s| -> bool ensures { result ≡ specs.is_behind s.now } { let &s = s; s == -1 }))
+            {
+                return Err(NumError::invalid_input(OP, Invalid::Overflows));
+            }
+        }
+
+        // projected vector * interval lengths, and the projected basis vectors, sorted by
+        // length in upstream's insertion order
+        let mut len = [ZERO; 4];
+        let mut basis = [Vec3::ZERO; 4];
+        for (ii, (b, ivl)) in self.basis.vectors.iter().zip(&self.intervals).enumerate() {
+            let projected = match *proj {
+                Projection::Parallel { normal, .. } => b.project_to_plane(*normal),
+                Projection::Rotation { axis, x_axis, .. } => {
+                    b.rotate_project_to_plane(*axis, *x_axis)
+                }
+                Projection::Perspective { point, normal, eye } => {
+                    b.perspective_project_to_plane(point, point, *normal, eye)
+                }
+            };
+            basis[3] = projected;
+            len[3] = projected.length() * (ivl.max() - ivl.min());
+            match ii {
+                0 => {
+                    basis[1] = basis[3];
+                    len[1] = len[3];
+                }
+                1 => {
+                    basis[2] = basis[3];
+                    len[2] = len[3];
+                    if len[2] > len[1] {
+                        len[0] = len[2];
+                        basis[0] = basis[2];
+                    } else {
+                        len[0] = len[1];
+                        basis[0] = basis[1];
+                        len[1] = len[2];
+                        basis[1] = basis[2];
+                    }
+                }
+                _ => {
+                    if len[3] > len[0] {
+                        len[2] = len[1];
+                        basis[2] = basis[1];
+                        len[1] = len[0];
+                        basis[1] = basis[0];
+                        len[0] = len[3];
+                        basis[0] = basis[3];
+                    } else if len[3] > len[1] {
+                        len[2] = len[1];
+                        basis[2] = basis[1];
+                        len[1] = len[3];
+                        basis[1] = basis[3];
+                    } else {
+                        len[2] = len[3];
+                        basis[2] = basis[3];
+                    }
+                }
+            }
+        }
+        if !basis.iter().take(3).all(|b| -> bool ensures { result ≡ specs.finite_vector b.now } { b.is_finite() }) {
+            return Err(NumError::invalid_input(OP, Invalid::Overflows));
+        }
+
+        let unit = |v: Vec3| -> Vec3 ensures { result ≡ specs.unit_or v } {
+            v.normalized().map_or(Vec3::Z, |u| -> Vec3 ensures { result ≡ u.field-0 } { *u })
+        };
+        let out_basis = if len[0] < EFF_ZERO {
+            // every basis vector projects to (nearly) nothing
+            BoxBasis::AXES
+        } else {
+            // x along the longest projected vector
+            let x_cross_y = basis[0].cross(basis[1]);
+            let x_cross_z = basis[0].cross(basis[2]);
+            if x_cross_y.length_squared() > EFF_ZERO_SQ {
+                // projected x and y are independent; a rejected basis leaves the axes
+                BoxBasis::new(unit(basis[0]), unit(basis[1]), unit(x_cross_y))
+                    .unwrap_or(BoxBasis::AXES)
+            } else if x_cross_z.length_squared() > EFF_ZERO_SQ {
+                // projected x and z are independent
+                BoxBasis::new(unit(basis[0]), unit(basis[2]), unit(x_cross_z))
+                    .unwrap_or(BoxBasis::AXES)
+            } else {
+                // any orthogonal basis about basis[0] with x and y in the projection plane
+                let y_ref = match *proj {
+                    Projection::Rotation { axis, x_axis, .. } => {
+                        let x_cross_rot_axis = basis[0].cross(*axis);
+                        let x_cross_x_axis = basis[0].cross(*x_axis);
+                        if x_cross_rot_axis.length_squared() > x_cross_x_axis.length_squared() {
+                            *axis
+                        } else {
+                            *x_axis
+                        }
+                    }
+                    _ => basis[0].cross(proj_unit),
+                };
+                let [x, y, z] = basis[0].make_unit_ortho_vectors(Some(y_ref))?;
+                // upstream does not refresh the orthogonality flag here: the fresh box's
+                // `true`, which a unit orthogonal frame is
+                BoxBasis::new(*x, *y, *z)
+                    .ok_or(NumError::invalid_input(OP, Invalid::DependentAxes))?
+            }
+        };
+
+        // size the new box by every projected corner
+        let mut corners = self.corners();
+        let mut sizer = Sizer::new(out_basis);
+        for c in &mut corners {
+            *c = c.project_point_to_plane(proj_point, proj_unit);
+            if !c.is_finite() {
+                return Err(NumError::invalid_input(OP, Invalid::Overflows));
+            }
+            sizer.add(*c);
+        }
+        if let Projection::Rotation {
+            point: c_pt,
+            axis: n,
+            x_axis: x,
+        } = *proj
+        {
+            add_rotated_edge_extrema(
+                &corners,
+                c_pt.to_vec(),
+                *n,
+                *x,
+                proj_point,
+                proj_unit,
+                &mut sizer,
+            );
+        }
+        sizer
+            .finish()
+            .ok_or(NumError::invalid_input(OP, Invalid::Empty))
+    }
+
+    // With an axis map: the intervals at the places that the map names. Else the box of the corners, as `Extent3d::hull` makes it.
+    #[total]
+    pub fn circumscribing_extent(&self) -> Option<Extent3d>
+        ensures { result ≡ specs.circumscribed self.now }
+        ensures valid { specs.ValidBox self.now → specs.IfSome specs.Valid3 result }
+    {
+        if let Some(map) = self.axis_map() {
+            // basis `ii` runs along axis `m.axis`: its interval belongs there, negated when
+            // reversed
+            let mut ivls = self.intervals;
+            for (ivl, m) in self.intervals.iter().zip(map) {
+                if let Some(slot) = ivls.get_mut(axis_index(m.axis)) {
+                    *slot = if m.reversed { ivl.negated() } else { *ivl };
+                }
+            }
+            let [x, y, z] = ivls;
+            return Some(Extent3d::from_intervals(x, y, z));
+        }
+        Extent3d::hull(self.corners())
+    }
+}
+
+#[total]
+const fn axis_index(axis: Axis) -> usize
+    ensures { result ≡ specs.axis_index axis }
+{
+    match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    }
+}
+
+// Adds the points of the list `extrema`, in its order.
+#[total]
+fn add_rotated_edge_extrema(
+    corners: &[Point3; 8],
+    c: Vec3,
+    n: Vec3,
+    x: Vec3,
+    proj_point: Point3,
+    proj_unit: Vec3,
+    out: &mut Sizer,
+)
+    ensures { out.new ≡ specs.sized_all out.old (specs.extrema out.old.basis corners.now c n x proj_point proj_unit) }
+{
+    let [a0, a1, _] = out.basis.vectors;
+    let dcc = c.dot(c);
+    let a0x = a0.dot(x);
+    let a0n = a0.dot(n);
+    let a1x = a1.dot(x);
+    let a1n = a1.dot(n);
+
+    for (i0, i1) in EDGE_CORNERS {
+        let (Some(p0), Some(p1)) = (corners.get(i0), corners.get(i1)) else {
+            continue;
+        };
+        let (p0, p1) = (p0.to_vec(), p1.to_vec());
+        let p10 = p1 - p0;
+
+        // the quadratic's terms that depend on the edge
+        let p0p0 = p0.dot(p0);
+        let p0p1 = p0.dot(p1);
+        let p1p1 = p1.dot(p1);
+
+        let p0p10 = p0.dot(p10);
+        let p1p10 = p1.dot(p10);
+        let p0n = p0.dot(n);
+        let p1n = p1.dot(n);
+        let p10n = p10.dot(n);
+        let p0c = p0.dot(c);
+        let p1c = p1.dot(c);
+        let p10c = p10.dot(c);
+        let cn = c.dot(n);
+
+        let ax_ss_coef =
+            (p0p10 * p0p10) - TWO * (p0p10 * p1p10) + (p1p10 * p1p10) + (p0n * p0n * p10n * p10n)
+                - TWO * (p0n * p1n * p10n * p10n)
+                + (p1n * p1n * p10n * p10n)
+                + (p0p10 * p0n * MINUS_TWO * p10n)
+                - (p1p10 * p0n * MINUS_TWO * p10n)
+                - (p0p10 * p1n * MINUS_TWO * p10n)
+                + (p1p10 * p1n * MINUS_TWO * p10n);
+        let ax_s_coef = TWO * (p0p10 * p1p10) - TWO * (p0p10 * p0p10) - TWO * (p0p10 * -p10c)
+            + TWO * (p1p10 * -p10c)
+            - TWO * (p0p10 * p0n * MINUS_TWO * p10n)
+            + (p1p10 * p0n * MINUS_TWO * p10n)
+            - (-p10c * p0n * MINUS_TWO * p10n)
+            + (p0p10 * p1n * MINUS_TWO * p10n)
+            + (-p10c * p1n * MINUS_TWO * p10n)
+            - (p0p10 * -cn * MINUS_TWO * p10n)
+            + (p1p10 * -cn * MINUS_TWO * p10n)
+            - TWO * (p0n * p0n * p10n * p10n)
+            + TWO * (p1n * p0n * p10n * p10n)
+            - TWO * (p0n * -cn * p10n * p10n)
+            + TWO * (p1n * -cn * p10n * p10n);
+        let ax_const = ONE * (p0p10 * p0p10)
+            + TWO * (p0p10 * -p10c)
+            + ONE * (-p10c * -p10c)
+            + ONE * (p0p10 * p0n * MINUS_TWO * p10n)
+            + ONE * (p0p10 * -cn * MINUS_TWO * p10n)
+            + ONE * (-p10c * p0n * MINUS_TWO * p10n)
+            + ONE * (-p10c * -cn * MINUS_TWO * p10n)
+            + ONE * (p0n * p0n * p10n * p10n)
+            + TWO * (p0n * -cn * p10n * p10n)
+            + ONE * (-cn * -cn * p10n * p10n);
+
+        let an_ss_coef =
+            ONE * (p0p0 + p0n * -p0n) - TWO * (p0p1 + p1n * -p0n) + ONE * (p1p1 + p1n * -p1n);
+        let an_s_coef = -TWO * (p0p0 + p0n * -p0n) + TWO * (p0p1 + p1n * -p0n)
+            - TWO * (-p0c + p0n * cn)
+            + TWO * (-p1c + p1n * cn);
+        let an_const = ONE * (p0p0 + p0n * -p0n) + TWO * (-p0c + p0n * cn) + ONE * (dcc + -cn * cn);
+
+        // for both basis vectors
+        for (ax, an) in [(a0x, a0n), (a1x, a1n)] {
+            let coef = [
+                ax * ax * ax_ss_coef - p10n * p10n * an * an * an_ss_coef,
+                ax * ax * ax_s_coef - p10n * p10n * an * an * an_s_coef,
+                ax * ax * ax_const - p10n * p10n * an * an * an_const,
+            ];
+            // solve A s² + B s + C = 0
+            let scaled_zero = EFF_ZERO * (ONE + max3(coef[0], coef[1], coef[2]));
+            let roots = solve_quadratic(&coef, scaled_zero);
+            let sols = roots.as_slice();
+            for (mm, &s) in sols.iter().enumerate() {
+                // unique roots strictly inside (0, 1) (`SM_IS_BETWEEN_TO_TOL(s, 0, 1,
+                // SM_EFF_ZERO)`)
+                let between = (ZERO + EFF_ZERO) < s && s < (ONE - EFF_ZERO);
+                let unique = mm == 0
+                    || match sols {
+                        [s0, s1, ..] => !is_zero_to_tol(s0 - s1, EFF_ZERO),
+                        _ => true,
+                    };
+                if between && unique {
+                    // the edge point, projected
+                    let p = ((ONE - s) * p0 + s * p1).to_point();
+                    out.add(p.project_point_to_plane(proj_point, proj_unit));
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,776 @@
+-- The float operations of each function, in the order of the code.
+from Prim.Native.Nat use ℕ, suc, zero as none_left, ◌/◌ as ◌/ⁿ◌, ◌%◌ as ◌%ⁿ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+use Rattle.extents.specs.Formulas as boxes
+from Rattle.extents.specs.Formulas use all_three, along, empty, hull3
+from Rattle.extents.types use Extent3d, LineHit
+from Rattle.geom.types use plane-Plane as Plane
+use Rattle.polynomial.specs.Model as model
+from Rattle.pseudo_box.types use BoxBasis, Linear, Planar, PointSized, Projection, PseudoBox, SignedAxis, Sizer
+use Rattle.ranges.specs.Formulas as line
+from Rattle.ranges.specs.Formulas use at, checked, given, grown, interval, within
+from Rattle.ranges.types use Extent1d, ExtentPointType, Hull1d
+from Rattle.vectors.specs.Formulas use
+    cross, divided, dot, eff_zero, eff_zero_sq, gap, has_unit, half, is_finite, largest, length_squared, minus, moved, one,
+    perspective, plus, project, project_point, reversed, root, rotate_project, scaled, third_toward, triple_product, unit,
+    unit_or_z, unit_y, unit_z
+use Rattle.vectors.specs.Formulas as vector
+from Rattle.vectors.types use Axis, Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, finite, is_nan, le, lt
+from RattleFloats.Support.Numbers use eqb
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub two : Float
+two = lit 0x4000000000000000
+
+abbrev pub minus_two : Float
+minus_two = lit 0xc000000000000000
+
+abbrev pub infinity : Float
+infinity = lit 0x7ff0000000000000
+
+-- `f64::NAN`.
+abbrev pub not_a_number : Float
+not_a_number = lit 0x7ff8000000000000
+
+-- Where `f64::sum` starts.
+abbrev pub minus_zero : Float
+minus_zero = lit 0x8000000000000000
+
+abbrev pub big_double : Float
+big_double = line.big_double
+
+abbrev pub added : Float → Float → Float
+added a b = a + b
+
+abbrev pub times : Float → Float → Float
+times a b = a * b
+
+abbrev pub length : Extent1d → Float
+length e = line.length e
+
+abbrev pub to_vec : Point3 Float → Vec3 Float
+to_vec p = record { x = p.x; y = p.y; z = p.z }
+
+abbrev pub to_point : Vec3 Float → Point3 Float
+to_point p = record { x = p.x; y = p.y; z = p.z }
+
+-- ---- The parts of lists. A basis has three vectors and a box has three intervals.
+
+abbrev pub first_of : {A : Type 0} → A → List A → A
+first_of d [] = d
+first_of _ (x ∷ _) = x
+
+abbrev pub rest_of : {A : Type 0} → List A → List A
+rest_of [] = []
+rest_of (_ ∷ xs) = xs
+
+abbrev pub second_of : {A : Type 0} → A → List A → A
+second_of d xs = first_of d (rest_of xs)
+
+abbrev pub third_of : {A : Type 0} → A → List A → A
+third_of d xs = first_of d (rest_of (rest_of xs))
+
+abbrev pub no_vector : Vec3 Float
+no_vector = record { x = zero; y = zero; z = zero }
+
+abbrev pub vector0 : BoxBasis → Vec3 Float
+vector0 b = first_of no_vector b.vectors
+
+abbrev pub vector1 : BoxBasis → Vec3 Float
+vector1 b = second_of no_vector b.vectors
+
+abbrev pub vector2 : BoxBasis → Vec3 Float
+vector2 b = third_of no_vector b.vectors
+
+abbrev pub interval0 : PseudoBox → Extent1d
+interval0 b = first_of (interval zero zero) b.intervals
+
+abbrev pub interval1 : PseudoBox → Extent1d
+interval1 b = second_of (interval zero zero) b.intervals
+
+abbrev pub interval2 : PseudoBox → Extent1d
+interval2 b = third_of (interval zero zero) b.intervals
+
+-- ---- `BoxBasis`
+
+abbrev pub det3 : Vec3 Float → Vec3 Float → Vec3 Float → Float
+det3 a b c =
+    a.x * b.y * c.z - a.x * b.z * c.y + a.y * b.z * c.x - a.y * b.x * c.z + a.z * b.x * c.y - a.z * b.y * c.x
+
+abbrev pub max3 : Float → Float → Float → Float
+max3 a b c = let ab = cond (lt b a) a b in cond (lt c ab) ab c
+
+abbrev pub min3 : Float → Float → Float → Float
+min3 a b c = let ab = cond (lt a b) a b in cond (lt ab c) ab c
+
+abbrev pub unit_x : Vec3 Float
+unit_x = record { x = one; y = zero; z = zero }
+
+abbrev pub axes : BoxBasis
+axes = record { vectors = unit_x ∷ unit_y ∷ unit_z ∷ []; det = one; orthogonal = true }
+
+-- A vector whose square is 1 within 1e-12 stays.
+abbrev pub unitised : Vec3 Float → Vec3 Float
+unitised b = cond (within (length_squared b - one) eff_zero) b (divided b (root (length_squared b)))
+
+abbrev pub is_square : Vec3 Float → Vec3 Float → Bool
+is_square a b = lt (abs (dot a b)) eff_zero
+
+abbrev pub basis : Vec3 Float → Vec3 Float → Vec3 Float → BoxBasis
+basis a b c =
+    record { vectors = a ∷ b ∷ c ∷ []; det = det3 a b c; orthogonal = is_square a b && is_square b c && is_square c a }
+
+abbrev pub if_apart : BoxBasis → Option BoxBasis
+if_apart b = given (not (within b.det eff_zero) && finite b.det) b
+
+abbrev pub basis_of : Vec3 Float → Vec3 Float → Vec3 Float → Option BoxBasis
+basis_of a b c =
+    cond (is_nan (det3 a b c) || lt (abs (det3 a b c)) eff_zero) None
+        (if_apart (basis (unitised a) (unitised b) (unitised c)))
+
+abbrev pub coordinates : BoxBasis → Point3 Float → List Float
+coordinates b p =
+    det3 (to_vec p) (vector1 b) (vector2 b) / b.det
+    ∷ det3 (vector0 b) (to_vec p) (vector2 b) / b.det
+    ∷ det3 (vector0 b) (vector1 b) (to_vec p) / b.det ∷ []
+
+-- ---- `Projection`
+
+abbrev pub view_point : Projection → Point3 Float
+view_point (Projection.Parallel p _) = p
+view_point (Projection.Perspective p _ _) = p
+view_point (Projection.Rotation p _ _) = p
+
+abbrev pub view_unit : Projection → UnitVec3
+view_unit (Projection.Parallel _ n) = n
+view_unit (Projection.Perspective _ n _) = n
+view_unit (Projection.Rotation _ a _) = a
+
+-- ---- `Sizer`
+
+abbrev pub started : BoxBasis → Sizer
+started b = record { basis = b; hulls = empty ∷ empty ∷ empty ∷ [] }
+
+abbrev pub grown_each : List Hull1d → List Float → List Hull1d
+grown_each (h ∷ hs) (x ∷ xs) = grown h x ∷ grown_each hs xs
+grown_each hs _ = hs
+
+abbrev pub sized : Sizer → Point3 Float → Sizer
+sized s p = record { basis = s.basis; hulls = grown_each s.hulls (coordinates s.basis p) }
+
+abbrev pub sized_all : Sizer → List (Point3 Float) → Sizer
+sized_all s ps = foldl sized s ps
+
+abbrev pub three : {A : Type 0} → A → A → A → List A
+three a b c = a ∷ b ∷ c ∷ []
+
+abbrev pub with_basis : BoxBasis → Option (List Extent1d) → Option PseudoBox
+with_basis b (Some is) = Some (record { basis = b; intervals = is })
+with_basis _ None = None
+
+abbrev pub hull_finish : Hull1d → Option Extent1d
+hull_finish h = checked h.min h.max
+
+abbrev pub finished : Sizer → Option PseudoBox
+finished s =
+    with_basis s.basis (all_three three (hull_finish (first_of empty s.hulls)) (hull_finish (second_of empty s.hulls))
+        (hull_finish (third_of empty s.hulls)))
+
+-- The box of a list of points.
+abbrev pub bounding : BoxBasis → List (Point3 Float) → Option PseudoBox
+bounding b ps = finished (sized_all (started b) ps)
+
+-- ---- `PseudoBox`
+
+abbrev pub box_of : Extent3d → PseudoBox
+box_of e = record { basis = axes; intervals = boxes.x_side e ∷ boxes.y_side e ∷ boxes.z_side e ∷ [] }
+
+abbrev pub largest_end : Extent1d → Float
+largest_end e = greatest (abs e.max) (abs e.min)
+
+abbrev pub zero_of : PseudoBox → Float
+zero_of b =
+    eff_zero * (one + greatest (greatest (largest_end (interval0 b)) (largest_end (interval1 b))) (largest_end (interval2 b)))
+
+abbrev pub with_interval : PseudoBox → Axis → Extent1d → PseudoBox
+with_interval b Axis.X e = record { basis = b.basis; intervals = e ∷ interval1 b ∷ interval2 b ∷ [] }
+with_interval b Axis.Y e = record { basis = b.basis; intervals = interval0 b ∷ e ∷ interval2 b ∷ [] }
+with_interval b Axis.Z e = record { basis = b.basis; intervals = interval0 b ∷ interval1 b ∷ e ∷ [] }
+
+abbrev pub expanded : PseudoBox → Float → Option PseudoBox
+expanded b d =
+    with_basis b.basis (all_three three (line.expanded (interval0 b) d) (line.expanded (interval1 b) d) (line.expanded (interval2 b) d))
+
+abbrev pub contains_value : Extent1d → Float → Float → Bool
+contains_value = line.contains
+
+abbrev pub contains : PseudoBox → Point3 Float → Float → Bool
+contains b p tol =
+    let a = coordinates b.basis p in
+    contains_value (interval0 b) (first_of zero a) tol && contains_value (interval1 b) (second_of zero a) tol
+    && contains_value (interval2 b) (third_of zero a) tol
+
+abbrev pub combined : BoxBasis → Float → Float → Float → Vec3 Float
+combined b x y z = plus (plus (scaled (vector0 b) x) (scaled (vector1 b) y)) (scaled (vector2 b) z)
+
+abbrev pub evaluate : PseudoBox → Float → Float → Float → Point3 Float
+evaluate b x y z = to_point (combined b.basis (at (interval0 b) x) (at (interval1 b) y) (at (interval2 b) z))
+
+abbrev pub classified : PseudoBox → Point3 Float → Float → List ExtentPointType
+classified b p tol =
+    let a = coordinates b.basis p in
+    line.classified (interval0 b) (first_of zero a) tol ∷ line.classified (interval1 b) (second_of zero a) tol
+    ∷ line.classified (interval2 b) (third_of zero a) tol ∷ []
+
+-- ---- The distance
+
+abbrev pub scaled_interval : Extent1d → Float → Option Extent1d
+scaled_interval = line.scaled
+
+abbrev pub gap_to : Extent1d → Float → Float
+gap_to e c = greatest (greatest (e.min - c) (c - e.max)) zero
+
+abbrev pub gap_squared : Extent1d → Float → Float
+gap_squared e c = gap_to e c * gap_to e c
+
+-- 1 below the interval, 2 above it, 0 in it and for a NaN.
+abbrev pub past_end : Extent1d → Float → ℕ
+past_end e c = cond (lt c e.min) 1 (cond (lt e.max c) 2 0)
+
+-- The coordinate is held at the end that the point is past.
+abbrev pub faces : ℕ → ℕ → Bool
+faces h e = not (eqb h 0) && eqb h e
+
+-- One coordinate at its end `h`, and the free ones in order.
+abbrev pub held_part : ℕ → Extent1d → Vec3 Float → Vec3 Float → Vec3 Float
+held_part h e v r = cond (eqb h 1) (minus r (scaled v e.min)) (cond (eqb h 2) (minus r (scaled v e.max)) r)
+
+abbrev pub free_part : ℕ → Extent1d → Vec3 Float → List (Extent1d × Vec3 Float)
+free_part h e v = cond (eqb h 1 || eqb h 2) [] ((e, v) ∷ [])
+
+-- The length of the rest `r` that the free vectors do not take away, when their numbers lie in their intervals.
+abbrev pub rest_length : Vec3 Float → List (Extent1d × Vec3 Float) → Option Float
+rest_length r [] = Some (vector.length r)
+rest_length r ((e, v) ∷ []) =
+    given (contains_value e (dot r v) zero) (vector.length (minus r (scaled v (dot r v))))
+rest_length r ((e, u) ∷ (f, v) ∷ []) =
+    let c = dot u v in
+    let det = one - c * c in
+    let s = (dot r u - c * dot r v) / det in
+    let t = (dot r v - c * dot r u) / det in
+    given (contains_value e s zero && contains_value f t zero) (vector.length (minus (minus r (scaled u s)) (scaled v t)))
+rest_length _ _ = None
+
+abbrev pub least_with : Float → Option Float → Float
+least_with m (Some d) = least m d
+least_with m None = m
+
+-- The flat of the number `code`, whose digits for the base 3 are the held ends.
+abbrev pub flat_length : PseudoBox → Point3 Float → ℕ → Option Float
+flat_length b p code =
+    let a = coordinates b.basis p in
+    let x = code %ⁿ 3 in
+    let y = (code /ⁿ 3) %ⁿ 3 in
+    let z = code /ⁿ 9 in
+    cond (faces x (past_end (interval0 b) (first_of zero a)) || faces y (past_end (interval1 b) (second_of zero a))
+          || faces z (past_end (interval2 b) (third_of zero a)))
+        (rest_length
+          (held_part z (interval2 b) (vector2 b.basis) (held_part y (interval1 b) (vector1 b.basis)
+            (held_part x (interval0 b) (vector0 b.basis) (to_vec p))))
+          (free_part x (interval0 b) (vector0 b.basis) ++ free_part y (interval1 b) (vector1 b.basis)
+            ++ free_part z (interval2 b) (vector2 b.basis)))
+        None
+
+-- The least length of the flats 1 to `n`.
+abbrev pub least_flat : PseudoBox → Point3 Float → ℕ → Float
+least_flat b p none_left = infinity
+least_flat b p (suc n) = least_with (least_flat b p n) (flat_length b p (suc n))
+
+abbrev pub gap_from : PseudoBox → Point3 Float → Float
+gap_from b p =
+    let a = coordinates b.basis p in
+    cond (contains b p zero) zero
+      (cond b.basis.orthogonal
+        (root (minus_zero + gap_squared (interval0 b) (first_of zero a) + gap_squared (interval1 b) (second_of zero a)
+          + gap_squared (interval2 b) (third_of zero a)))
+        (least_flat b p 26))
+
+-- 2^-600 and 2^600.
+abbrev pub down : Float
+down = lit 0x1a70000000000000
+
+abbrev pub up : Float
+up = lit 0x6570000000000000
+
+abbrev pub shrunk : PseudoBox → Option PseudoBox
+shrunk b =
+    with_basis b.basis (all_three three (scaled_interval (interval0 b) down) (scaled_interval (interval1 b) down) (scaled_interval (interval2 b) down))
+
+abbrev pub shrunk_point : Point3 Float → Point3 Float
+shrunk_point p = record { x = p.x * down; y = p.y * down; z = p.z * down }
+
+abbrev pub from_shrunk : Float → Point3 Float → Option PseudoBox → Float
+from_shrunk d _ None = d
+from_shrunk _ p (Some b) = gap_from b (shrunk_point p) * up
+
+abbrev pub finite_point : Point3 Float → Bool
+finite_point p = finite p.x && finite p.y && finite p.z
+
+abbrev pub distance : PseudoBox → Point3 Float → Float
+distance b p =
+    cond (finite_point p)
+      (cond (finite (gap_from b p)) (gap_from b p) (from_shrunk (gap_from b p) p (shrunk b)))
+      not_a_number
+
+-- ---- The line
+
+-- The line has finite numbers, and the square of its direction is not below 1e-24.
+abbrev pub is_line : Point3 Float → Vec3 Float → Bool
+is_line p v = finite_point p && is_finite v && not (lt (length_squared v) eff_zero_sq)
+
+abbrev pub low_point : PseudoBox → Point3 Float
+low_point b = to_point (combined b.basis (interval0 b).min (interval1 b).min (interval2 b).min)
+
+abbrev pub high_point : PseudoBox → Point3 Float
+high_point b = to_point (combined b.basis (interval0 b).max (interval1 b).max (interval2 b).max)
+
+-- The two parameters where the line goes through the planes with the normal `n`.
+abbrev pub slab : (low high p : Point3 Float) (v n : Vec3 Float) → Float × Float
+slab low high p v n =
+    cond (lt eff_zero (dot n v)) (dot (gap low p) n / dot n v, dot (gap high p) n / dot n v)
+      (cond (lt (dot n v) (neg eff_zero)) (dot (gap high p) n / dot n v, dot (gap low p) n / dot n v)
+        (neg big_double, big_double))
+
+abbrev pub normal0 : BoxBasis → Vec3 Float
+normal0 b = cross (vector1 b) (vector2 b)
+
+abbrev pub normal1 : BoxBasis → Vec3 Float
+normal1 b = cross (vector2 b) (vector0 b)
+
+abbrev pub normal2 : BoxBasis → Vec3 Float
+normal2 b = cross (vector0 b) (vector1 b)
+
+abbrev pub crossing : PseudoBox → Point3 Float → Vec3 Float → Vec3 Float → Float × Float
+crossing b p v n = slab (low_point b) (high_point b) p v n
+
+abbrev pub enters : PseudoBox → Point3 Float → Vec3 Float → Float
+enters b p v =
+    max3 (crossing b p v (normal2 b.basis)).0 (crossing b p v (normal0 b.basis)).0 (crossing b p v (normal1 b.basis)).0
+
+abbrev pub leaves : PseudoBox → Point3 Float → Vec3 Float → Float
+leaves b p v =
+    min3 (crossing b p v (normal2 b.basis)).1 (crossing b p v (normal0 b.basis)).1 (crossing b p v (normal1 b.basis)).1
+
+-- The answer for the two parameters `s` and `t`.
+abbrev pub hit_between : PseudoBox → Point3 Float → Vec3 Float → Float → Float → LineHit
+hit_between b p v s t =
+    let m = along p v ((s + t) / two) in
+    cond (contains b m (eff_zero * (one + largest m.x m.y m.z)))
+        (cond (lt (abs (s - t)) eff_zero) (LineHit.Touch ((s + t) / two))
+            (cond (lt s t) (LineHit.Through s t) LineHit.Miss))
+        LineHit.Miss
+
+abbrev pub hit : PseudoBox → Point3 Float → Vec3 Float → LineHit
+hit b p v = hit_between b p v (enters b p v) (leaves b p v)
+
+-- ---- The sizes
+
+abbrev pub lengths : PseudoBox → List Float
+lengths b = length (interval0 b) ∷ length (interval1 b) ∷ length (interval2 b) ∷ []
+
+abbrev pub max_dimension : PseudoBox → Float
+max_dimension b = max3 (length (interval0 b)) (length (interval1 b)) (length (interval2 b))
+
+abbrev pub xy_area : PseudoBox → Float
+xy_area b = length (interval0 b) * length (interval1 b) * vector.length (cross (vector0 b.basis) (vector1 b.basis))
+
+abbrev pub volume : PseudoBox → Float
+volume b =
+    length (interval0 b) * length (interval1 b) * length (interval2 b)
+    * triple_product (vector0 b.basis) (vector1 b.basis) (vector2 b.basis)
+
+abbrev pub relative_zero : PseudoBox → Float
+relative_zero b = eff_zero * (one + max_dimension b)
+
+abbrev pub is_flat : Float → Float → Bool
+is_flat d tol = lt (d / two) tol
+
+abbrev pub center : PseudoBox → Point3 Float
+center b = evaluate b half half half
+
+abbrev pub point_size : PseudoBox → Float → Float → Float → PointSized
+point_size b d0 d1 d2 = record { center = center b; deviation = max3 d0 d1 d2 / two }
+
+abbrev pub point_sized : PseudoBox → Float → Option PointSized
+point_sized b tol =
+    given (is_flat (length (interval0 b)) tol && is_flat (length (interval1 b)) tol && is_flat (length (interval2 b)) tol)
+      (point_size b (length (interval0 b)) (length (interval1 b)) (length (interval2 b)))
+
+abbrev pub line_size : PseudoBox → Float → Float → Linear
+line_size b d1 d2 = record { point = center b; tangent = vector0 b.basis; deviation = cond (lt d2 d1) d1 d2 / two }
+
+abbrev pub linear : PseudoBox → Float → Option Linear
+linear b tol =
+    given (is_flat (length (interval1 b)) tol && is_flat (length (interval2 b)) tol)
+      (line_size b (length (interval1 b)) (length (interval2 b)))
+
+-- The normal across the last flat interval.
+abbrev pub flat_normal : BoxBasis → Bool → Bool → Bool → Vec3 Float
+flat_normal b f0 f1 f2 =
+    cond (not f2 && f1) (normal1 b) (cond (not f2 && f0) (normal0 b) (normal2 b))
+
+abbrev pub planar : PseudoBox → Float → Option Planar
+planar b tol =
+    let f0 = is_flat (length (interval0 b)) tol in
+    let f1 = is_flat (length (interval1 b)) tol in
+    let f2 = is_flat (length (interval2 b)) tol in
+    given (f0 || f1 || f2)
+      (record {
+        point = center b;
+        normal = flat_normal b.basis f0 f1 f2;
+        deviation = min3 (length (interval0 b)) (length (interval1 b)) (length (interval2 b)) / two;
+      })
+
+-- ---- The planes
+
+abbrev pub unit_or : Vec3 Float → Vec3 Float
+unit_or v = cond (has_unit v) (unit v) unit_z
+
+abbrev pub signed : Bool → Vec3 Float → Vec3 Float
+signed no_flip n = cond no_flip (reversed n) n
+
+-- The low and the high face, with the normals out of the box.
+abbrev pub pair : Bool → (origin normal a b far : Vec3 Float) → Plane × Plane
+pair no_flip origin normal a b far =
+    let low = to_point (plus origin (scaled (plus a b) half)) in
+    let out = signed no_flip (unit_or normal) in
+    ( record { point = low; normal = record { field-0 = out } }
+    , record { point = moved low far; normal = record { field-0 = reversed out } } )
+
+abbrev pub side0 : PseudoBox → Vec3 Float
+side0 b = scaled (vector0 b.basis) (length (interval0 b))
+
+abbrev pub side1 : PseudoBox → Vec3 Float
+side1 b = scaled (vector1 b.basis) (length (interval1 b))
+
+abbrev pub side2 : PseudoBox → Vec3 Float
+side2 b = scaled (vector2 b.basis) (length (interval2 b))
+
+abbrev pub low_vector : PseudoBox → Vec3 Float
+low_vector b = combined b.basis (interval0 b).min (interval1 b).min (interval2 b).min
+
+abbrev pub listed : Plane × Plane → Plane × Plane → Plane × Plane → List Plane
+listed p q r = p.0 ∷ p.1 ∷ q.0 ∷ q.1 ∷ r.0 ∷ r.1 ∷ []
+
+abbrev pub planes : PseudoBox → List Plane
+planes b =
+    let no_flip = lt zero b.basis.det in
+    listed (pair no_flip (low_vector b) (normal0 b.basis) (side1 b) (side2 b) (side0 b))
+      (pair no_flip (low_vector b) (normal1 b.basis) (side2 b) (side0 b) (side1 b))
+      (pair no_flip (low_vector b) (normal2 b.basis) (side0 b) (side1 b) (side2 b))
+
+abbrev pub is_past : Plane → Point3 Float → Float → Bool
+is_past pl c d = le eff_zero (dot pl.normal.field-0 (to_vec c) - d)
+
+-- The float test: the point is at least 1e-12 above the plane.
+abbrev pub outside : Plane → Point3 Float → Bool
+outside pl c = is_past pl c (dot (to_vec pl.point) pl.normal.field-0)
+
+-- ---- The axes
+
+abbrev pub over_length : Vec3 Float → Vec3 Float
+over_length v = divided v (vector.length v)
+
+-- The cosine is 1, or -1, within the tolerance of `are_same`.
+abbrev pub along_axis : Vec3 Float → Float → Axis → Vec3 Float → Option SignedAxis
+along_axis b len axis r =
+    cond (line.same (dot b r / len) one) (Some (record { axis = axis; reversed = false }))
+      (cond (line.same (dot b r / len) (neg one)) (Some (record { axis = axis; reversed = true })) None)
+
+abbrev pub or_else : {A : Type 0} → Option A → Option A → Option A
+or_else (Some a) _ = Some a
+or_else None o = o
+
+abbrev pub first_axis : Vec3 Float → List (Vec3 Float) → Option SignedAxis
+first_axis b refs =
+    or_else (along_axis b (vector.length b) Axis.X (first_of no_vector refs))
+      (or_else (along_axis b (vector.length b) Axis.Y (second_of no_vector refs))
+        (along_axis b (vector.length b) Axis.Z (third_of no_vector refs)))
+
+abbrev pub signed_axes : PseudoBox → List (Vec3 Float) → Option (List SignedAxis)
+signed_axes b refs =
+    all_three three (first_axis (vector0 b.basis) refs) (first_axis (vector1 b.basis) refs) (first_axis (vector2 b.basis) refs)
+
+abbrev pub axis_map : PseudoBox → Option (List SignedAxis)
+axis_map b = cond b.basis.orthogonal (signed_axes b (unit_x ∷ unit_y ∷ unit_z ∷ [])) None
+
+abbrev pub alignment : PseudoBox → PseudoBox → Option (List SignedAxis)
+alignment b other =
+    cond b.basis.orthogonal
+      (signed_axes b (over_length (vector0 other.basis) ∷ over_length (vector1 other.basis) ∷ over_length (vector2 other.basis) ∷ []))
+      None
+
+-- ---- The corners
+
+abbrev pub corners : PseudoBox → List (Point3 Float)
+corners b =
+    let c0 = low_point b in
+    let c1 = moved c0 (side0 b) in
+    let c2 = moved c1 (side1 b) in
+    let c3 = moved c0 (side1 b) in
+    c0 ∷ c1 ∷ c2 ∷ c3 ∷ moved c0 (side2 b) ∷ moved c1 (side2 b) ∷ moved c2 (side2 b) ∷ moved c3 (side2 b) ∷ []
+
+abbrev pub edges : PseudoBox → List (Point3 Float × Point3 Float)
+edges b =
+    let e = evaluate b in
+    (e zero zero zero, e zero zero one) ∷ (e zero zero one, e zero one one)
+    ∷ (e zero one one, e zero one zero) ∷ (e zero one zero, e zero zero zero)
+    ∷ (e one zero zero, e one zero one) ∷ (e one zero one, e one one one)
+    ∷ (e one one one, e one one zero) ∷ (e one one zero, e one zero zero)
+    ∷ (e zero zero zero, e one zero zero) ∷ (e zero zero one, e one zero one)
+    ∷ (e zero one one, e one one one) ∷ (e zero one zero, e one one zero) ∷ []
+
+-- ---- The extent
+
+abbrev pub axis_index : Axis → ℕ
+axis_index Axis.X = 0
+axis_index Axis.Y = 1
+axis_index Axis.Z = 2
+
+abbrev pub put : {A : Type 0} → ℕ → A → List A → List A
+put _ _ [] = []
+put none_left a (_ ∷ xs) = a ∷ xs
+put (suc n) a (x ∷ xs) = x ∷ put n a xs
+
+abbrev pub signed_interval : SignedAxis → Extent1d → Extent1d
+signed_interval m e = cond m.reversed (line.reversed e) e
+
+-- Each interval at the place of its axis. A later one takes the place of an earlier one.
+abbrev pub placed : List Extent1d → List SignedAxis → List Extent1d → List Extent1d
+placed (e ∷ es) (m ∷ ms) into = placed es ms (put (axis_index m.axis) (signed_interval m e) into)
+placed _ _ into = into
+
+abbrev pub extent_of : List Extent1d → Extent3d
+extent_of is =
+    boxes.box3 (first_of (interval zero zero) is) (second_of (interval zero zero) is) (third_of (interval zero zero) is)
+
+abbrev pub circumscribed_by : PseudoBox → Option (List SignedAxis) → Option Extent3d
+circumscribed_by b (Some ms) = Some (extent_of (placed b.intervals ms b.intervals))
+circumscribed_by b None = hull3 (corners b)
+
+abbrev pub circumscribed : PseudoBox → Option Extent3d
+circumscribed b = circumscribed_by b (axis_map b)
+
+-- ---- The projection
+
+-- 1 in front of the eye, -1 behind it, 0 near its plane or for a NaN.
+abbrev pub side : Point3 Float → Vec3 Float → Point3 Float → ℤ
+side eye n c =
+    let r = gap c eye in
+    let tol = eff_zero * (one + vector.length r) in
+    cond (lt tol (dot r n)) (pos 1) (cond (lt (dot r n) (neg tol)) (negsuc 0) (pos 0))
+
+abbrev pub is_front : ℤ → Bool
+is_front (pos n) = eqb n 1
+is_front _ = false
+
+abbrev pub is_behind : ℤ → Bool
+is_behind (negsuc n) = eqb n 0
+is_behind _ = false
+
+abbrev pub all_of : {A : Type 0} → (A → Bool) → List A → Bool
+all_of f [] = true
+all_of f (x ∷ xs) = f x && all_of f xs
+
+abbrev pub is_seen : Projection → List (Point3 Float) → Bool
+is_seen (Projection.Perspective _ n eye) cs =
+    all_of (λ c. is_front (side eye n.field-0 c)) cs || all_of (λ c. is_behind (side eye n.field-0 c)) cs
+is_seen _ _ = true
+
+abbrev pub image : Projection → Vec3 Float → Vec3 Float
+image (Projection.Parallel _ n) v = project v n.field-0
+image (Projection.Rotation _ a x) v = rotate_project v a.field-0 x.field-0
+image (Projection.Perspective p n eye) v = perspective v p p n.field-0 eye
+
+-- A projected vector with its length times the length of the interval.
+abbrev pub Sized : Type 0
+Sized = Vec3 Float × Float
+
+abbrev pub image_sized : Projection → Vec3 Float → Extent1d → Sized
+image_sized proj v e = (image proj v, vector.length (image proj v) * length e)
+
+abbrev pub order2 : Sized → Sized → Sized × Sized
+order2 a b = cond (lt a.1 b.1) (b, a) (a, b)
+
+abbrev pub order3 : Sized × Sized → Sized → Sized × Sized × Sized
+order3 (a, b) c = cond (lt a.1 c.1) (c, a, b) (cond (lt b.1 c.1) (a, c, b) (a, b, c))
+
+abbrev pub images : Projection → PseudoBox → Sized × Sized × Sized
+images proj b =
+    order3 (order2 (image_sized proj (vector0 b.basis) (interval0 b)) (image_sized proj (vector1 b.basis) (interval1 b)))
+      (image_sized proj (vector2 b.basis) (interval2 b))
+
+abbrev pub finite_vector : Vec3 Float → Bool
+finite_vector v = is_finite v
+
+abbrev pub or_axes : Option BoxBasis → BoxBasis
+or_axes (Some b) = b
+or_axes None = axes
+
+-- The reference for the second axis when the projected vectors are parallel.
+abbrev pub reference : Projection → Vec3 Float → Vec3 Float
+reference (Projection.Rotation _ a x) v =
+    cond (lt (length_squared (cross v x.field-0)) (length_squared (cross v a.field-0))) a.field-0 x.field-0
+reference proj v = cross v (view_unit proj).field-0
+
+abbrev pub frame_toward : Vec3 Float → Vec3 Float → Option BoxBasis
+frame_toward x z = basis_of x (unit_or_z (cross z x)) z
+
+abbrev pub framed : Vec3 Float → Vec3 Float → Option BoxBasis
+framed v y = cond (has_unit v) (frame_toward (unit v) (third_toward (unit v) y)) None
+
+abbrev pub out_basis : Projection → Sized × Sized × Sized → Option BoxBasis
+out_basis proj ((a, len), (b, _), (c, _)) =
+    cond (lt len eff_zero) (Some axes)
+      (cond (lt eff_zero_sq (length_squared (cross a b))) (Some (or_axes (basis_of (unit_or a) (unit_or b) (unit_or (cross a b)))))
+        (cond (lt eff_zero_sq (length_squared (cross a c))) (Some (or_axes (basis_of (unit_or a) (unit_or c) (unit_or (cross a c)))))
+          (framed a (reference proj a))))
+
+abbrev pub finite_images : Sized × Sized × Sized → Bool
+finite_images (a, b, c) = finite_vector a.0 && finite_vector b.0 && finite_vector c.0
+
+abbrev pub shadow : Projection → Point3 Float → Point3 Float
+shadow proj c = project_point c (view_point proj) (view_unit proj).field-0
+
+-- ---- The points of the edges for a rotation
+
+abbrev pub edge_corners : List (ℕ × ℕ)
+edge_corners =
+    (0, 1) ∷ (1, 2) ∷ (2, 3) ∷ (3, 0) ∷ (4, 5) ∷ (5, 6) ∷ (6, 7) ∷ (7, 4) ∷ (0, 4) ∷ (1, 5) ∷ (2, 6) ∷ (3, 7) ∷ []
+
+abbrev pub Terms : Type 0
+Terms = List Float
+
+-- The numbers of the edge from `p` to `q`, in the order p10n, ax_ss, ax_s, ax_const, an_ss, an_s, an_const.
+abbrev pub ax_ss : (p0p10 p1p10 p0n p1n p10n : Float) → Float
+ax_ss p0p10 p1p10 p0n p1n p10n =
+    p0p10 * p0p10 - two * (p0p10 * p1p10) + p1p10 * p1p10 + p0n * p0n * p10n * p10n
+      - two * (p0n * p1n * p10n * p10n) + p1n * p1n * p10n * p10n + p0p10 * p0n * minus_two * p10n
+      - p1p10 * p0n * minus_two * p10n - p0p10 * p1n * minus_two * p10n + p1p10 * p1n * minus_two * p10n
+
+abbrev pub ax_s : (p0p10 p1p10 p0n p1n p10n p10c cn : Float) → Float
+ax_s p0p10 p1p10 p0n p1n p10n p10c cn =
+    two * (p0p10 * p1p10) - two * (p0p10 * p0p10) - two * (p0p10 * neg p10c) + two * (p1p10 * neg p10c)
+      - two * (p0p10 * p0n * minus_two * p10n) + p1p10 * p0n * minus_two * p10n - neg p10c * p0n * minus_two * p10n
+      + p0p10 * p1n * minus_two * p10n + neg p10c * p1n * minus_two * p10n - p0p10 * neg cn * minus_two * p10n
+      + p1p10 * neg cn * minus_two * p10n - two * (p0n * p0n * p10n * p10n) + two * (p1n * p0n * p10n * p10n)
+      - two * (p0n * neg cn * p10n * p10n) + two * (p1n * neg cn * p10n * p10n)
+
+abbrev pub ax_const : (p0p10 p0n p10n p10c cn : Float) → Float
+ax_const p0p10 p0n p10n p10c cn =
+    one * (p0p10 * p0p10) + two * (p0p10 * neg p10c) + one * (neg p10c * neg p10c) + one * (p0p10 * p0n * minus_two * p10n)
+      + one * (p0p10 * neg cn * minus_two * p10n) + one * (neg p10c * p0n * minus_two * p10n)
+      + one * (neg p10c * neg cn * minus_two * p10n) + one * (p0n * p0n * p10n * p10n)
+      + two * (p0n * neg cn * p10n * p10n) + one * (neg cn * neg cn * p10n * p10n)
+
+abbrev pub an_ss : (p0p0 p0p1 p1p1 p0n p1n : Float) → Float
+an_ss p0p0 p0p1 p1p1 p0n p1n =
+    one * (p0p0 + p0n * neg p0n) - two * (p0p1 + p1n * neg p0n) + one * (p1p1 + p1n * neg p1n)
+
+abbrev pub an_s : (p0p0 p0p1 p0n p1n p0c p1c cn : Float) → Float
+an_s p0p0 p0p1 p0n p1n p0c p1c cn =
+    neg two * (p0p0 + p0n * neg p0n) + two * (p0p1 + p1n * neg p0n) - two * (neg p0c + p0n * cn) + two * (neg p1c + p1n * cn)
+
+abbrev pub an_const : (p0p0 p0n p0c cn dcc : Float) → Float
+an_const p0p0 p0n p0c cn dcc = one * (p0p0 + p0n * neg p0n) + two * (neg p0c + p0n * cn) + one * (dcc + neg cn * cn)
+
+abbrev pub mixed : (ax an p10n of_ax of_an : Float) → Float
+mixed ax an p10n of_ax of_an = ax * ax * of_ax - p10n * p10n * an * an * of_an
+
+-- The coefficients that the code gives to `solve_quadratic`, in this order: the solver reads the first one as the constant.
+abbrev pub coefficients : (p q c n : Vec3 Float) (ax an : Float) → List Float
+coefficients p q c n ax an =
+    let d = minus q p in
+    let dn = dot d n in
+    mixed ax an dn (ax_ss (dot p d) (dot q d) (dot p n) (dot q n) dn) (an_ss (dot p p) (dot p q) (dot q q) (dot p n) (dot q n))
+    ∷ mixed ax an dn (ax_s (dot p d) (dot q d) (dot p n) (dot q n) dn (dot d c) (dot c n))
+        (an_s (dot p p) (dot p q) (dot p n) (dot q n) (dot p c) (dot q c) (dot c n))
+    ∷ mixed ax an dn (ax_const (dot p d) (dot p n) dn (dot d c) (dot c n))
+        (an_const (dot p p) (dot p n) (dot p c) (dot c n) (dot c c)) ∷ []
+
+abbrev pub roots_of : List Float → List Float
+roots_of cs =
+    let a = first_of zero cs in
+    let b = second_of zero cs in
+    let c = third_of zero cs in
+    model.quadratic a b c (eff_zero * (one + max3 a b c))
+
+abbrev pub between : Float → Bool
+between s = lt (zero + eff_zero) s && lt s (one - eff_zero)
+
+-- A second root that equals the first one within 1e-12 does not count.
+abbrev pub is_new : List Float → Bool
+is_new (a ∷ b ∷ _) = not (within (a - b) (abs eff_zero))
+is_new _ = true
+
+abbrev pub edge_point : Projection → (p q : Vec3 Float) → Float → Point3 Float
+edge_point proj p q s = shadow proj (to_point (plus (scaled p (one - s)) (scaled q s)))
+
+abbrev pub kept : {A : Type 0} → Bool → A → List A
+kept t a = cond t (a ∷ []) []
+
+abbrev pub edge_point_on : (o : Point3 Float) (u p q : Vec3 Float) → Float → Point3 Float
+edge_point_on o u p q s = project_point (to_point (plus (scaled p (one - s)) (scaled q s))) o u
+
+abbrev pub later_points : (all : List Float) (o : Point3 Float) (u p q : Vec3 Float) → List Float → List (Point3 Float)
+later_points all o u p q [] = []
+later_points all o u p q (s ∷ ss) = kept (between s && is_new all) (edge_point_on o u p q s) ++ later_points all o u p q ss
+
+abbrev pub root_points : (o : Point3 Float) (u p q : Vec3 Float) → List Float → List (Point3 Float)
+root_points o u p q [] = []
+root_points o u p q (s ∷ ss) = kept (between s) (edge_point_on o u p q s) ++ later_points (s ∷ ss) o u p q ss
+
+abbrev pub edge_extrema : (b : BoxBasis) (c n x : Vec3 Float) (o : Point3 Float) (u p q : Vec3 Float) → List (Point3 Float)
+edge_extrema b c n x o u p q =
+    root_points o u p q (roots_of (coefficients p q c n (dot (vector0 b) x) (dot (vector0 b) n)))
+    ++ root_points o u p q (roots_of (coefficients p q c n (dot (vector1 b) x) (dot (vector1 b) n)))
+
+abbrev pub origin : Point3 Float
+origin = record { x = zero; y = zero; z = zero }
+
+abbrev pub nth : {A : Type 0} → A → ℕ → List A → A
+nth d _ [] = d
+nth _ none_left (x ∷ _) = x
+nth d (suc n) (_ ∷ xs) = nth d n xs
+
+abbrev pub extrema_of : List (ℕ × ℕ) → (b : BoxBasis) (cs : List (Point3 Float)) (c n x : Vec3 Float) (o : Point3 Float) (u : Vec3 Float) → List (Point3 Float)
+extrema_of [] b cs c n x o u = []
+extrema_of ((i, j) ∷ more) b cs c n x o u =
+    edge_extrema b c n x o u (to_vec (nth origin i cs)) (to_vec (nth origin j cs)) ++ extrema_of more b cs c n x o u
+
+abbrev pub extrema : (b : BoxBasis) (cs : List (Point3 Float)) (c n x : Vec3 Float) (o : Point3 Float) (u : Vec3 Float) → List (Point3 Float)
+extrema = extrema_of edge_corners
+
+-- ---- The projected box
+
+abbrev pub more_points : Projection → BoxBasis → List (Point3 Float) → List (Point3 Float)
+more_points (Projection.Rotation p a x) b cs = extrema b cs (to_vec p) a.field-0 x.field-0 p a.field-0
+more_points _ _ _ = []
+
+abbrev pub boxed : Projection → List (Point3 Float) → Option BoxBasis → Option PseudoBox
+boxed _ _ None = None
+boxed proj cs (Some b) = cond (all_of finite_point cs) (bounding b (cs ++ more_points proj b cs)) None
+
+abbrev pub projected : PseudoBox → Projection → Option PseudoBox
+projected b proj =
+    cond (is_seen proj (corners b) && finite_images (images proj b))
+      (boxed proj (map (shadow proj) (corners b)) (out_basis proj (images proj b)))
+      None
