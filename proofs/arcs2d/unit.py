@@ -12,15 +12,19 @@ FILTERED = (
     "bisector_filtered", "square_filtered", "circle_filtered",
 )
 
+UNITS = ("unit_2d", "unit_between_2d", "left_normal_between_2d")
+
 UNIT = Unit(
     name="arcs2d",
     generic=True,
     rust={"math": "crates/scx-num/src/math.rs"},
-    rattle={"lib": "proofs/arcs2d/src/lib.rt", "filter": "proofs/arcs2d/src/filter.rt", "filtered": "proofs/arcs2d/src/filtered.rt"},
+    rattle={"lib": "proofs/arcs2d/src/lib.rt", "filter": "proofs/arcs2d/src/filter.rt", "filtered": "proofs/arcs2d/src/filtered.rt",
+            "units": "proofs/arcs2d/src/units.rt"},
     functions={
         **{("lib", n): "math" for n in LIB},
         **{("filter", n): "math" for n in (*FE, *DW, "dw_takes")},
         **{("filtered", n): "math" for n in FILTERED},
+        **{("units", n): "math" for n in UNITS},
     },
     structs={
         **{("lib", n): "math" for n in ("ArcPoint2", "ArcCircle2", "ThreePointArc2")},
@@ -40,12 +44,14 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
-        " use expansion::Expansion; use expansion::Expansion as X; use vectors::FloatTests; pub mod filter; mod filtered;"
+        " use expansion::Expansion; use expansion::Expansion as X; use vectors::FloatTests; pub mod filter; mod filtered; pub mod units;"
         " type Real = MaybeNan<f64>;",
         "filter": "use core::num::MaybeNan; use fmath_dd::{two_prod, two_sum}; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
         "filtered": "use core::num::MaybeNan; use crate::filter::{Dw, Fe, dw_takes};"
         " use crate::{ArcCircle2, ArcPoint2}; type Real = MaybeNan<f64>;",
+        "units": "use core::num::MaybeNan; use vectors::FloatTests;"
+        " use crate::{ArcRefusal, arc_finite, left_2d, length_2d, sub_2d}; type Real = MaybeNan<f64>;",
     },
     closures={
         ("filtered", "dw_circle_centre"): ("coord = |ti: Real, ni: Dw| -> Fe",),
