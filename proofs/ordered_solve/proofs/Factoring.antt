@@ -1,0 +1,308 @@
+-- What the storage holds between the steps of `factor_rows`.
+from Prim.Native.Nat use min, suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleFloats.Ieee use Float, eq, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use sqrt, ◌*◌ as ◌⊠◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.ordered_solve.crate.proofs.Lists use below_end, next_row, zipped_at
+from Rattle.ordered_solve.crate.proofs.Tables use in_when, when_in
+from Rattle.ordered_solve.specs.Contracts use IsSized, at, float, in_band, upper, zero
+from Rattle.ordered_solve.specs.Formulas use factored, loses, reduced, scaled
+from native.Bool use eqb, ltb
+from native.List use drop, elements, get_or, length, lengths, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A range of a list that a loop writes
+
+abbrev pub between : (a : List Float) (s e : ℕ) → List Float
+between a s e = drop s (take e a)
+
+abbrev pub patched : (a : List Float) (s e : ℕ) (new : List Float) → List Float
+patched a s e new = (take s (take e a) ++ new) ++ drop e a
+
+pub patched_in : (a : List Float) (s e : ℕ) (new : List Float) (i : ℕ) → s ≤ e → e ≤ length a → length new ≡ e - s
+    → s ≤ i → i < e → at (patched a s e new) i ≡ at new (i - s)
+patched_in a s e new i order fits long low high = grind only (elements, lengths, order, fits, long, low, high)
+
+pub patched_out : (a : List Float) (s e : ℕ) (new : List Float) (i : ℕ) → s ≤ e → e ≤ length a → length new ≡ e - s
+    → (i < s) ⊎ (e ≤ i) → at (patched a s e new) i ≡ at a i
+patched_out a s e new i order fits long (inl low) = grind only (elements, lengths, order, fits, long, low)
+patched_out a s e new i order fits long (inr high) = grind only (elements, lengths, order, fits, long, high)
+
+pub patched_length : (a : List Float) (s e : ℕ) (new : List Float) → s ≤ e → e ≤ length a → length new ≡ e - s
+    → length (patched a s e new) ≡ length a
+patched_length a s e new order fits long = grind only (lengths, order, fits, long)
+
+pub between_at : (a : List Float) (s e i : ℕ) → i < e - s → at (between a s e) i ≡ at a (s + i)
+between_at a s e i small = grind only (elements, lengths, small)
+
+pub between_length : (a : List Float) (s e : ℕ) → e ≤ length a → length (between a s e) ≡ e - s
+between_length a s e fits = grind only (lengths, fits)
+
+-- ---- The first loop: the root and the quotients
+
+abbrev pub mark : (d : Float) (c : ℕ) (x : Float) → Float
+mark d c x = cond (eqb c 0) d (x ⟋ d)
+
+abbrev pub marked : (d : Float) (c : ℕ) → List Float → List Float
+marked d c [] = []
+marked d c (x ∷ l) = mark d c x ∷ marked d (suc c) l
+
+pub marked_at : (d : Float) (c : ℕ) (l : List Float) (i : ℕ) → i < length l → at (marked d c l) i ≡ mark d (c + i) (at l i)
+marked_at d c [] i small = absurd (omega only small)
+marked_at d c (x ∷ l) nil _ = ap (λ c. mark d c x) (omega)
+marked_at d c (x ∷ l) (suc i) small = marked_at d (suc c) l i (omega only small) ∙ ap (λ c. mark d c (at l i)) (omega)
+
+pub marked_length : (d : Float) (c : ℕ) (l : List Float) → length (marked d c l) ≡ length l
+marked_length d c [] = refl
+marked_length d c (x ∷ l) = ap suc (marked_length d (suc c) l)
+
+abbrev pub Marks : (d : Float) (c : ℕ) (new left final goal : List Float) → Type 0
+Marks d c new left final goal = new ≡ marked d c left → final ≡ goal
+
+pub marks_next : (d : Float) (c : ℕ) (new more : List Float) (y : Float) (left later : List Float) (x : Float) (final goal : List Float)
+    → new ≡ y ∷ more → left ≡ x ∷ later → y ≡ mark d c x → Marks d c new left final goal → Marks d (suc c) more later final goal
+marks_next d c new more y left later x final goal news lefts is marks rest =
+    marks (news ∙ (λ i. is i ∷ rest i) ∙ ap (marked d c) (sym lefts))
+
+pub marks_last : (d : Float) (c : ℕ) (new left final goal : List Float) → new ≡ [] → left ≡ [] → Marks d c new left final goal → final ≡ goal
+marks_last d c new left final goal news lefts marks = marks (news ∙ ap (marked d c) (sym lefts))
+
+-- ---- The states
+
+abbrev pub taken : (us : Float) (x y : Float) → Float
+taken us x y = x ⊟ (us ⊠ y)
+
+mod _ (n bw : ℕ) (start : ℕ → ℕ → Float) where
+  abbrev pub matrix : (k : ℕ) → ℕ → ℕ → Float
+  matrix = factored float n bw start
+
+  abbrev pub sc : (r : ℕ) → ℕ → ℕ → Float
+  sc r = scaled float n bw (matrix r) r
+
+  -- The first `r` pivots are positive.
+  abbrev pub Positive : ℕ → Type 0
+  Positive r = (k : ℕ) → k < r → lt zero (matrix k k k) ≡ true
+
+  abbrev pub Holds : (m : ℕ → ℕ → Float) (a : List Float) → Type 0
+  Holds m a = (p q : ℕ) → in_band n bw p q ≡ true → at a (p * (bw + 1) + (q - p)) ≡ m p q
+
+  -- All rows are before the pivot `r`.
+  abbrev pub Whole : (r : ℕ) (a row : List Float) → Type 0
+  Whole r a row = IsSized n bw a × Holds (matrix r) a × (length row ≡ bw + 1) × Positive r
+
+  -- The rows before `s` are after the pivot `r`, and `row` is a copy of row `r`.
+  abbrev pub partly : (r s : ℕ) → ℕ → ℕ → Float
+  partly r s p q = cond (ltb p s) (matrix (suc r) p q) (sc r p q)
+
+  abbrev pub Half : (r s : ℕ) (a row : List Float) → Type 0
+  Half r s a row = IsSized n bw a × Holds (partly r s) a × (length row ≡ bw + 1)
+      × ((q : ℕ) → in_band n bw r q ≡ true → at row (q - r) ≡ sc r r q) × Positive (suc r)
+
+  spots : (p q r : ℕ) → in_band n bw p q ≡ true → (p ≡ r → ⊥)
+      → (p * (bw + 1) + (q - p) < r * (bw + 1)) ⊎ (r * (bw + 1) + (bw + 1) ≤ p * (bw + 1) + (q - p))
+  spots p q r is other = elim (side p r other) [
+    | inl less ↦ inl (let (low, _, near) = in_when n bw p q is in omega only (next_row (bw + 1) p r less, low, near))
+    | inr more ↦ inr (omega only (next_row (bw + 1) r p more))
+  ] where
+    side : (p r : ℕ) → (p ≡ r → ⊥) → (p < r) ⊎ (r < p)
+    side p r other = omega only other
+
+  pub row_fits : (a : List Float) (r : ℕ) → IsSized n bw a → r < n → r * (bw + 1) + (bw + 1) ≤ length a
+  row_fits a r (_, _, long) low = omega only (long, next_row (bw + 1) r n low)
+
+  new_part : (r s p q : ℕ) → p < s → partly r s p q ≡ matrix (suc r) p q
+  new_part r s p q less = grind only (less)
+
+  old_part : (r s p q : ℕ) → s ≤ p → partly r s p q ≡ sc r p q
+  old_part r s p q more = grind only (more)
+
+  stays : (r p q : ℕ) → (p ≤ r) ⊎ ((r + bw < q) ⊎ (eq (sc r r p) zero ≡ true)) → matrix (suc r) p q ≡ sc r p q
+  stays r p q (inl up) = grind only (up)
+  stays r p q (inr (inl far)) = grind only (far)
+  stays r p q (inr (inr none)) = grind only (none)
+
+  moves : (r p q : ℕ) → r < p → p ≤ q → q < n → q ≤ r + bw → eq (sc r r p) zero ≡ false
+      → matrix (suc r) p q ≡ sc r p q ⊟ (sc r r p ⊠ sc r r q)
+  moves r p q a b c d some = grind only (a, b, c, d, some)
+
+  row_at : (p q : ℕ) → in_band n bw p q ≡ true → (p * (bw + 1) ≤ p * (bw + 1) + (q - p)) × (p * (bw + 1) + (q - p) < p * (bw + 1) + (bw + 1))
+  row_at p q is = let (low, _, near) = in_when n bw p q is in (omega, omega only (low, near))
+
+  more_positive : (r : ℕ) → Positive r → lt zero (matrix r r r) ≡ true → Positive (suc r)
+  more_positive r positive above k low = elim (this_or k r low) [
+    | inl is ↦ subst (λ k. lt zero (matrix k k k) ≡ true) (sym is) above
+    | inr less ↦ positive k less
+  ]
+    where
+      this_or : (k r : ℕ) → k < suc r → (k ≡ r) ⊎ (k < r)
+      this_or k r low = omega only low
+
+  same_or : (p r : ℕ) → (p ≡ r) ⊎ (p ≡ r → ⊥)
+  same_or p r = omega
+
+  pub first_pivot : (r : ℕ) (a row : List Float) → r < n → Whole r a row → at a (r * (bw + 1)) ≡ matrix r r r
+  first_pivot r a row low (_, holds, _, _) = ap (at a) (omega) ∙ holds r r (when_in n bw r r omega low omega)
+
+  -- The first loop of a step, and the copy of the row
+  pub half_first : (r : ℕ) (a row b copy : List Float) → r < n → Whole r a row → lt zero (matrix r r r) ≡ true
+      → let w = bw + 1 in let new = marked (sqrt (at a (r * w))) 0 (between a (r * w) (r * w + w)) in
+        b ≡ patched a (r * w) (r * w + w) new → copy ≡ new → Half r (r + 1) b copy
+  half_first r a row b copy low (sized, holds, _, positive) above new_b new_copy =
+    ( (few, thin, ap length new_b ∙ patched_length a at_r end_r new omega fits long_new ∙ all_long), holds_b
+    , long_copy, copies, more_positive r positive above )
+    where
+      few : n ≤ 18000
+      few = let (few, _, _) = sized in few
+      thin : bw ≤ 18000
+      thin = let (_, thin, _) = sized in thin
+      all_long : length a ≡ n * (bw + 1)
+      all_long = let (_, _, all_long) = sized in all_long
+      w : ℕ
+      w = bw + 1
+      at_r : ℕ
+      at_r = r * w
+      end_r : ℕ
+      end_r = r * w + w
+      d : Float
+      d = sqrt (at a (r * w))
+      new : List Float
+      new = marked d 0 (between a (r * w) (r * w + w))
+      fits : r * w + w ≤ length a
+      fits = row_fits a r sized low
+      long_part : length (between a (r * w) (r * w + w)) ≡ w
+      long_part = between_length a (r * w) (r * w + w) fits ∙ omega
+      long_new : length new ≡ (r * w + w) - (r * w)
+      long_new = marked_length d 0 (between a (r * w) (r * w + w)) ∙ between_length a (r * w) (r * w + w) fits
+      long_copy : length copy ≡ bw + 1
+      long_copy = ap length new_copy ∙ long_new ∙ omega
+      first : at a (r * w) ≡ matrix r r r
+      first = ap (at a) (omega) ∙ holds r r (when_in n bw r r omega low omega)
+      new_at : (q : ℕ) → in_band n bw r q ≡ true → at new (q - r) ≡ sc r r q
+      new_at q is = let (up, _, near) = in_when n bw r q is in
+        marked_at d 0 (between a (r * w) (r * w + w)) (q - r) (omega only (long_part, up, near))
+        ∙ ap (mark d (0 + (q - r))) (between_at a (r * w) (r * w + w) (q - r) (omega only (up, near)) ∙ holds r q is)
+        ∙ ap (λ f. cond (eqb (0 + (q - r)) 0) (sqrt f) (matrix r r q ⟋ sqrt f)) first
+        ∙ grind only (up)
+      copies : (q : ℕ) → in_band n bw r q ≡ true → at copy (q - r) ≡ sc r r q
+      copies q is = ap (λ l. at l (q - r)) new_copy ∙ new_at q is
+      holds_b : Holds (partly r (r + 1)) b
+      holds_b p q is = ap (λ l. at l (p * w + (q - p))) new_b ∙ elim (same_or p r) [
+        | inl same ↦
+            subst (λ p. in_band n bw p q ≡ true → at (patched a (r * w) (r * w + w) new) (p * w + (q - p)) ≡ partly r (r + 1) p q) (sym same)
+              (λ is. let (low_i, high_i) = row_at r q is in
+                patched_in a (r * w) (r * w + w) new (r * w + (q - r)) omega fits long_new low_i high_i
+                ∙ ap (at new) (omega) ∙ new_at q is
+                ∙ sym (new_part r (r + 1) r q omega ∙ stays r r q (inl omega))) is
+        | inr other ↦
+            patched_out a (r * w) (r * w + w) new (p * w + (q - p)) omega fits long_new (spots p q r is other)
+            ∙ holds p q is ∙ sym (whole_part p q other)
+      ]
+        where
+          whole_part : (p q : ℕ) → (p ≡ r → ⊥) → partly r (r + 1) p q ≡ matrix r p q
+          whole_part p q other = elim (side p r) [
+            | inl up ↦ new_part r (r + 1) p q (omega only up) ∙ stays r p q (inl up) ∙ grind only (other)
+            | inr down ↦ old_part r (r + 1) p q (omega only down) ∙ grind only (other)
+          ]
+            where
+              side : (p r : ℕ) → (p ≤ r) ⊎ (r < p)
+              side p r = omega
+
+  -- A row whose multiple is zero, and a row that the inner loop changes
+  pub half_zero : (r s : ℕ) (a row : List Float) → r < s → s < min (r + bw + 1) n → Half r s a row
+      → eq (at row (s - r)) zero ≡ true → Half r (s + 1) a row
+  half_zero r s a row up low (sized, holds, long, copy, positive) none =
+    (sized, holds', long, copy, positive)
+    where
+      vanished : eq (sc r r s) zero ≡ true
+      vanished = subst (λ x. eq x zero ≡ true) (copy s (when_in n bw r s (omega only up) (omega only low) (omega only low))) none
+      holds' : Holds (partly r (s + 1)) a
+      holds' p q is = holds p q is ∙ elim (same_or p s) [
+        | inl same ↦ old_part r s p q (omega only same) ∙ sym (new_part r (s + 1) p q (omega only same)
+            ∙ stays r p q (inr (inr (ap (λ p. eq (sc r r p) zero) same ∙ vanished))))
+        | inr other ↦ grind only (other)
+      ]
+
+  pub half_next : (r s : ℕ) (a row b : List Float) → r < s → s < min (r + bw + 1) n → Half r s a row
+      → eq (at row (s - r)) zero ≡ false
+      → let w = bw + 1 in let len = min (r + bw + 1) n - s in
+        b ≡ patched a (s * w) (s * w + len)
+              (zip_with (taken (at row (s - r))) (between a (s * w) (s * w + len)) (between row (s - r) (s - r + len)))
+      → Half r (s + 1) b row
+  half_next r s a row b up low (sized, holds, long, copy, positive) some new_b =
+    ((few, thin, ap length new_b ∙ patched_length a from to new omega fits long_new ∙ all_long), holds_b, long, copy, positive)
+    where
+      few : n ≤ 18000
+      few = let (few, _, _) = sized in few
+      thin : bw ≤ 18000
+      thin = let (_, thin, _) = sized in thin
+      all_long : length a ≡ n * (bw + 1)
+      all_long = let (_, _, all_long) = sized in all_long
+      w : ℕ
+      w = bw + 1
+      end : ℕ
+      end = min (r + bw + 1) n
+      from : ℕ
+      from = s * w
+      to : ℕ
+      to = s * w + (end - s)
+      us : Float
+      us = at row (s - r)
+      left : List Float
+      left = between a (s * w) (s * w + (end - s))
+      right : List Float
+      right = between row (s - r) (s - r + (end - s))
+      new : List Float
+      new = zip_with (taken us) left right
+      fits : s * w + (end - s) ≤ length a
+      fits = omega only (row_fits a s sized (omega only low), up)
+      long_left : length left ≡ end - s
+      long_left = between_length a (s * w) (s * w + (end - s)) fits ∙ omega
+      long_right : length right ≡ end - s
+      long_right = between_length row (s - r) (s - r + (end - s)) (omega only (long, up, low)) ∙ omega
+      long_new : length new ≡ (s * w + (end - s)) - (s * w)
+      long_new = grind only (lengths, long_left, long_right)
+      us_is : us ≡ sc r r s
+      us_is = copy s (when_in n bw r s (omega only up) (omega only low) (omega only low))
+      new_at : (q : ℕ) → s ≤ q → q < end → at new (q - s) ≡ sc r s q ⊟ (sc r r s ⊠ sc r r q)
+      new_at q a_ b_ =
+        zipped_at (taken us) left right zero zero (q - s) (omega only (long_left, a_, b_)) (omega only (long_right, a_, b_))
+        ∙ (λ i. taken (us_is i)
+            ((between_at a (s * w) (s * w + (end - s)) (q - s) (omega only (a_, b_))
+              ∙ holds s q (when_in n bw s q a_ (omega only b_) (omega only (b_, up))) ∙ old_part r s s q omega) i)
+            ((between_at row (s - r) (s - r + (end - s)) (q - s) (omega only (a_, b_))
+              ∙ ap (at row) (omega only (up, a_)) ∙ copy q (when_in n bw r q (omega only (up, a_)) (omega only b_) (omega only b_))) i))
+      holds_b : Holds (partly r (s + 1)) b
+      holds_b p q is = ap (λ l. at l (p * w + (q - p))) new_b ∙ elim (same_or p s) [
+        | inl same ↦
+            subst (λ p. in_band n bw p q ≡ true → at (patched a from to new) (p * w + (q - p)) ≡ partly r (s + 1) p q) (sym same)
+              (λ is. let (order, small, near) = in_when n bw s q is in elim (reach q) [
+                | inl inside ↦
+                  patched_in a from to new (s * w + (q - s)) omega fits long_new omega (omega only (inside, order))
+                  ∙ ap (at new) (omega) ∙ new_at q order inside
+                  ∙ sym (new_part r (s + 1) s q omega ∙ moves r s q up order small (omega only inside) (subst (λ x. eq x zero ≡ false) us_is some))
+                | inr out ↦
+                  patched_out a from to new (s * w + (q - s)) omega fits long_new (inr (omega only (out, low)))
+                  ∙ holds s q is ∙ old_part r s s q omega
+                  ∙ sym (new_part r (s + 1) s q omega ∙ stays r s q (inr (inl (omega only (out, small)))))
+              ]) is
+        | inr other ↦
+            patched_out a from to new (p * w + (q - p)) omega fits long_new (elim (spots p q s is other) [
+              | inl before ↦ inl before
+              | inr after ↦ inr (omega only (after, up)) ])
+            ∙ holds p q is ∙ grind only (other)
+      ]
+        where
+          reach : (q : ℕ) → (q < min (r + bw + 1) n) ⊎ (min (r + bw + 1) n ≤ q)
+          reach q = omega
+
+  pub half_last : (r s : ℕ) (a row : List Float) → r < n → min (r + bw + 1) n ≤ s → Half r s a row → Whole (suc r) a row
+  half_last r s a row low done (sized, holds, long, copy, positive) =
+    (sized, (λ p q is. let (order, small, near) = in_when n bw p q is in holds p q is ∙ elim (side p) [
+      | inl less ↦ new_part r s p q less
+      | inr more ↦ old_part r s p q more ∙ sym (stays r p q (inr (inl (omega only (more, done, order, small)))))
+    ]), long, λ k less. positive k (omega only less))
+    where
+      side : (p : ℕ) → (p < s) ⊎ (s ≤ p)
+      side p = omega
