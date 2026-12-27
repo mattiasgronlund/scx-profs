@@ -50,7 +50,7 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-dense3` | `08a894d3` | #899, its second step (the scale of the columns) |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
-| `num-jacobi3` | `b1d5ef89` | #970 (`Matrix::jacobi`) |
+| `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
 | `num-qp2` | `2d399322` | #976, on top of #894 (`dual_qp`; contains `num-land1`) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
