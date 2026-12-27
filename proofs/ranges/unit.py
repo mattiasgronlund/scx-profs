@@ -124,7 +124,7 @@ UNIT = Unit(
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(
         "`ParamDomain::turned_back`, `ParamDomain::wrapped`: that the parts hold each moved value is not proved. The contract gives the value of each end: the exact products and sums, with their rounding and one more step out",
-        "`ParamDomain::wrapped`: that a part is in the period is not proved. A range of size 1e308 in a period of 1e-300 gives an end that is NaN",
+        "`ParamDomain::wrapped`: that a part is in the period is proved only for a part whose ends are numbers. (1e308, 1e308) in a period of 1e-300 gives an end that is NaN",
         "`ParamDomain::turns`: that one turn or less brings the value to the period is false by the rounding for a large value, and nothing is proved about the distance",
         "`ParamDomain::negated`: that the end of the new period is finite is not proved, and that the negation is exact is false: the end of the old period is a rounded sum",
         "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
