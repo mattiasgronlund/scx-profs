@@ -191,7 +191,8 @@ UNIT = Unit(
         " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
         "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
         "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
-        "`Triangulation::split` of a side that a segment uses: which sides are locally Delaunay after it; the side itself can be not locally Delaunay",
+        "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
+        " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
 )
