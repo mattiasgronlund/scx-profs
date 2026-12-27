@@ -109,11 +109,9 @@ UNIT = Unit(
         "replay": ("<Trace as Watch>",),
     },
     complete=("cdt",),
-    partial=(("lib", "Cdt::legalize"), ("lib", "Cdt::insert"), ("lib", "Cdt::insert_recording")),
     not_proved=(
-        "`legalize`, `insert`, `insert_recording`: they end if the limit of the budget is less than `u64::MAX`;"
-        " for `Budget::unlimited()` a charge saturates and does not fail, and the end is not proved",
-        "`legalize`, `insert`, `insert_recording`: a result that is Delaunay",
+        "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
+        "a triangulation with sides that are locally Delaunay has empty circles",
         "the triangles cover the enclosing triangle and do not overlap",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
