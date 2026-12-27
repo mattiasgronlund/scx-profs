@@ -1,17 +1,20 @@
 -- The promise of a solve step by step: each call is at a finite parameter if the answers of the calls before it are good. The conditions are for
 -- the answers in one run only, and not for the function at each parameter.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌^◌
 from Rattle.errors.types use solve-SolveError
 from Rattle.local_solve1d.specs.Calls use Among, Calls, Each
 from Rattle.local_solve1d.specs.Domain use Calm, Ending, Good, Regular, RestsIn, Sound, StartingIn, Worth, farthest
 from Rattle.local_solve1d.specs.Formulas use goal_of, walls
-from Rattle.local_solve1d.specs.Settled use NoNan, NoNanSearch, RoamedIn, RoamsIn, suits_whole, worth_calm
+from Rattle.local_solve1d.specs.Growing use Under, grow
+from Rattle.local_solve1d.specs.Reaching use widest
+from Rattle.local_solve1d.specs.Settled use NoNan, NoNanSearch, RoamedIn, RoamsIn, highest_in, lowest_in, suits_whole, worth_calm
 from Rattle.local_solve1d.types use Outcome, SolverAlgorithm, Walls
 from Rattle.ranges.specs.Contracts use ValidDomain
 from Rattle.ranges.types use ParamDomain
 from RattleFloats.Ieee use Float, is_nan
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Ok, Result, inl, inr
-from reals.Rational.Rat use ℚ
+from reals.Rational.Rat use nat, neg, ℚ, ◌*◌, ◌≤◌
 from std.Bool use false
 from std.List use List, [], ◌∷◌
 from std.Logic use Lift
@@ -36,13 +39,26 @@ Kept bounds most t = (is_nan t ≡ false) × RestsIn bounds most t
 abbrev pub Follows : {E : Type 0} → Walls → (most : ℚ) → (At : Float → Type 0) → List (Float × Result (Float × Float) E) → Result (Outcome Float) (solve-SolveError E) → Type 0
 Follows bounds most At log result = Onward (Calms bounds most) At log × (Calms bounds most log → Ending At result)
 
+-- There is room for the search with `count` iterations and each finite accuracy, also when the product of the two is 1 or more. `size` is 1 or more, and
+-- it is a limit for the sizes in the region of `RestsIn`. Then `size * 4^count` is at most 2^1002, and the product of this number and the
+-- accuracy is at most 2^1008. For the domain [0, 1] and 100 iterations, `size` can be 1, and each accuracy up to 2^808 is permitted.
+abbrev pub GrowsIn : Walls → (limit : ℚ) → (desired : Float) (count : ℕ) (size : ℚ) → Type 0
+GrowsIn bounds limit desired count size =
+    IsFinite desired × (nat 1 ≤ size) × (neg size ≤ lowest_in bounds limit) × (highest_in bounds limit ≤ size)
+    × (grow size count ≤ widest) × (val desired * grow size count ≤ nat (2 ^ 1008))
+
+-- A finite parameter of at most `size * 4^count` in size.
+abbrev pub GrownIn : (count : ℕ) (size : ℚ) → Float → Type 0
+GrownIn count size t = (is_nan t ≡ false) × Under (grow size count) t
+
 -- The promise of a solve in a valid domain, step by step. `most` is a limit that the caller selects: at most 2^1000. The conditions of the start
 -- are in `StartingIn`: the guess is not a NaN, the desired accuracy is above 0, and the domain is as `SuitsIn` says. In a domain without
 -- an interval, the sizes of the guess and of an end are at most `most`.
 -- - With Newton's method, call number n + 1 is at a finite parameter in the domain if the first n answers are `Calm`. If all answers are
 --   `Calm`, the parameter of the result is also finite.
 -- - With each algorithm, the same is true for the region of `RoamsIn`: the search of `Minimize` and `Maximize` can go over an end of the
---   domain by small steps.
+--   domain by small steps. For this region, the product of the accuracy and the count of the iterations is below 1.
+-- - With each algorithm, the same is true for the region of `GrowsIn`: it is larger, but it permits each finite accuracy.
 -- `Calm` for the value `v` and the derivative `d` at `t` says: `v` and `d` are finite, and in a domain without an interval the size of
 -- `t - v / d` is at most `most`. (For a derivative of at most 1e-12 in size, the code uses 1 or -1 as `d`.)
 -- Three runs of the Rust code show that a condition for the step is necessary:
@@ -58,7 +74,8 @@ Stepwise {State = State} {E = E} post domain algorithm desired count guess befor
     (log : List (Float × Result (Float × Float) E)) × Calls post before log after
       × Lift {0, ℓ} (ValidDomain domain → (most : ℚ) → StartingIn (walls domain) desired (record { guess = guess; most = most })
           → (goal_of algorithm ≡ None → Follows (walls domain) most (Kept (walls domain) most) log result)
-            × ((R : ℚ) → RoamsIn (walls domain) most desired count R → Follows (walls domain) most (RoamedIn (walls domain) most desired count R) log result))
+            × ((R : ℚ) → RoamsIn (walls domain) most desired count R → Follows (walls domain) most (RoamedIn (walls domain) most desired count R) log result)
+            × ((size : ℚ) → GrowsIn (walls domain) most desired count size → Follows (walls domain) most (GrownIn count size) log result))
 
 -- ---- The other clauses follow from it
 
@@ -104,6 +121,15 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
         let (onward, ends) = (holds.lower valid farthest (starts sound)).0 newton in
         let calms = worths_calm (walls domain) log (regular_worths (walls domain) sound.1 before after log calls) in
         (log, calls, record { lower = (onward_all (walls domain) farthest (Kept (walls domain) farthest) log onward calms, ends calms) })
+
+    -- The same for a bounded domain or a periodic domain with an accuracy of which the product with `count` is 1 or more. `NoNanSearch` has no such promise.
+    pub stepwise_grown : Stepwise post domain algorithm desired count guess before result after → ValidDomain domain → Sound post (walls domain) desired guess
+        → (size : ℚ) → GrowsIn (walls domain) farthest desired count size
+        → (log : List (Float × Result (Float × Float) E)) × Calls post before log after × Lift {0, ℓ} (Each (λ call. GrownIn count size call.0) log × Ending (GrownIn count size) result)
+    stepwise_grown (log, calls, holds) valid sound size grows =
+        let (onward, ends) = (holds.lower valid farthest (starts sound)).2 size grows in
+        let calms = worths_calm (walls domain) log (regular_worths (walls domain) sound.1 before after log calls) in
+        (log, calls, record { lower = (onward_all (walls domain) farthest (GrownIn count size) log onward calms, ends calms) })
 
     -- `Stepwise` says more than `NoNanSearch`.
     pub stepwise_no_nan_search : Stepwise post domain algorithm desired count guess before result after → NoNanSearch post domain algorithm desired count guess before result after
