@@ -275,12 +275,16 @@ UNIT = Unit(
     complete=("extent3d", "extent2d"),
     not_proved=(
         "`Extent3d::sphere_bound`: that the sphere holds the box is false by the rounding; `specs/Spheres.antt` has the true form, with a larger radius and for a radius that does not overflow",
+        "`Extent3d::cone_bound_to`: that the cone holds each direction is false: the rounding can make the angle too small by"
+        " about 1e-16, and an axis whose squared length overflows gives the angle 0 or a NaN. The contract gives the formulas."
+        " `specs/Cones.antt` has the true form for finite squares: the sine is at most `cone_reach / |axis|`",
         "`Extent3d::intersect_line`: that a miss means that the exact line is outside the box. `specs/Lines.antt` says what `enter` and `exit` are for the axes that the code divides by; it says nothing of an axis that the code takes as parallel, and nothing for a quotient that overflows",
         "`Extent3d::max_distance_squared`: that it is the largest squared distance is false; `specs/Distances.antt` has an upper bound",
         "`Extent3d::min_distance_squared`: `specs/Distances.antt` has the bounds for a result that does not overflow",
         "`Extent3d::ray_entry` and `meets_ray`: that an exact hit gives `Some` with a distance that is not after the hit is false: a very small direction gives a distance that is too large, and from coordinates of 2^46 the walk can lose a hit. `specs/Boxes.antt` has the float walk",
-        "`Extent3d::radius_upper`: `specs/Rays.antt` has the chain of the intervals to the result. That the result is an upper bound needs that `Ivl::sub_ulp` gives no NaN end, and its contract does not say so",
-        "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk",
+        "`Extent3d::radius_upper`: the result is not below the exact radius. That it is not a NaN for finite boxes and centres is"
+        " open: the contract of `norm3_upper` in `interval` does not say so",
+        "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk, and `specs/Nearest.antt` has the true part: 0, 1e20 or the distance of a corner, and no corner has a smaller computed distance",
         "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
         "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",

@@ -1,0 +1,142 @@
+//! One cell of the volume enclosure of `crates/scx-mass/src/enclose.rs`: the integral of a function with a Taylor form.
+//!
+//! `series_part_in` follows the Rust file line by line. The series of the surface are not here: `series` and the type `S` of its
+//! result are parameters. `up`, `mag` and `moments` are copies of those in `mass_sum`, where they are private.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use std::marker::Unconditional;
+
+use interval::Ivl;
+
+ghost { from Rattle.interval.types use Ivl };
+ghost { use Rattle.interval.specs as interval_specs };
+ghost { use Rattle.mass_sum.specs as sum_specs };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const TWO: Real = 2.0;
+
+/// A truncated series in `(dt, ds)`: what `Ser<L>` of `tseries.rs` gives to its readers.
+pub trait Coefficients {
+    ghost entry: { Self → ℕ → ℕ → Ivl };
+
+    /// The coefficient of `dt^i ds^j`; zero past the degree.
+    fn at(&self, i: usize, j: usize) -> Ivl
+        requires { i + j < 2 ^ 64 }
+        ensures { result ≡ entry self.now i j };
+}
+
+/// `x` rounded up past its rounding.
+#[total]
+fn up(x: Real) -> Real
+    ensures { interval_specs.Above x result }
+{
+    Ivl::checked(x, x).hi
+}
+
+/// The magnitude bound of `x` as an interval `[0, |x|]`'s top.
+#[total]
+fn mag(x: Ivl) -> Ivl
+    ensures { sum_specs.Covers x result }
+{
+    Ivl::from(x.mag())
+}
+
+/// `∫ dt^i` over `[dl, dh]`, and `∫ |dt|^i`, for `i <= n`.
+#[total]
+fn moments(dl: Ivl, dh: Ivl, n: usize) -> (Vec<Ivl>, Vec<Ivl>)
+    requires { n < 2 ^ 53 }
+    ensures plain { sum_specs.Plain dl dh n result.0 }
+    ensures abs { sum_specs.Sizes dl dh n result.1 }
+{
+    let (al, ah) = (mag(dl), mag(dh));
+    let (mut pl, mut ph, mut ql, mut qh) = (dl, dh, al, ah);
+    let mut plain = Vec::with_capacity(n + 1);
+    let mut abs = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let k = Ivl::from(<usize as FloatCast<Real>>::cast(i + 1));
+        plain.push((ph - pl) / k);
+        abs.push((qh + ql) / k);
+        pl = pl * dl;
+        ph = ph * dh;
+        ql = ql * al;
+        qh = qh * ah;
+    }
+    (plain, abs)
+}
+
+/// One smooth run `[t0, t1]` of a span cell: the Taylor part at its middle, degree
+/// `n - 1`, its remainder, and the remainder's weights along `t` and `s`.
+#[total]
+pub fn series_part_in<level l, E, S, F>(
+    mut series: F,
+    t: (Real, Real),
+    s: (Real, Real, Real),
+    n: usize,
+) -> Result<(Ivl, Ivl, Real, Real), E>
+where
+    S: Coefficients + Drop,
+    F: FnMut(Ivl, Ivl, usize, bool) -> Result<S, E> + Drop + Unconditional,
+    l >= 1,
+    logic l,
+    requires { n < 2 ^ 53 }
+    ensures {
+        elim result [
+            | Ok r ↦ (mid : S) × (over : S) × (before : F) × (after : F)
+                × F-FnMut.post series (specs.point (specs.middle t.0 t.1), specs.point s.2, n, false) (Ok mid) before
+                × F-FnMut.post before (specs.span t.0 t.1, specs.span s.0 s.1, n + 1, true) (Ok over) after
+                × specs.Encloses n (S-Coefficients.entry mid) (S-Coefficients.entry over) t.0 t.1 (specs.middle t.0 t.1) s.0 s.1 s.2 r.0 r.1
+            | Err _ ↦ Unit {l}
+        ]
+    }
+{
+    let (t0, t1) = t;
+    let (s0, s1, sm) = s;
+    let tm = t0 + (t1 - t0) / TWO;
+    let mid = series(Ivl::from(tm), Ivl::from(sm), n, false)?;
+    let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1, true)?;
+    let (it, at) = moments(
+        Ivl::from(t0) - Ivl::from(tm),
+        Ivl::from(t1) - Ivl::from(tm),
+        n,
+    );
+    let (is, as_) = moments(
+        Ivl::from(s0) - Ivl::from(sm),
+        Ivl::from(s1) - Ivl::from(sm),
+        n,
+    );
+    let get = |v: &Vec<Ivl>, k: usize| v.get(k).copied().unwrap_or(Ivl::whole());
+    let mut taylor = Ivl::from(ZERO);
+    for d in 0..n {
+        for j in 0..=d {
+            let i = d - j;
+            let c = mid.at(i, j);
+            if c.lo == ZERO && c.hi == ZERO {
+                continue;
+            }
+            taylor = taylor + c * get(&it, i) * get(&is, j);
+        }
+    }
+    let mut rem = Ivl::from(ZERO);
+    let (mut wt, mut ws) = (ZERO, ZERO);
+    for j in 0..=n {
+        let i = n - j;
+        let c = over.at(i, j);
+        if c.lo == ZERO && c.hi == ZERO {
+            continue;
+        }
+        let m = c.mid();
+        let r = up((c.hi - m).max(m - c.lo));
+        let spread = Ivl::from(r) * get(&at, i) * get(&as_, j);
+        let term = Ivl::from(m) * get(&it, i) * get(&is, j) + Ivl::new(-spread.hi, spread.hi);
+        let e = spread.hi;
+        wt += <usize as FloatCast<Real>>::cast(i) * e;
+        ws += <usize as FloatCast<Real>>::cast(j) * e;
+        rem = rem + term;
+    }
+    Ok((taylor, rem, wt, ws))
+}

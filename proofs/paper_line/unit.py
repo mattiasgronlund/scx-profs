@@ -9,14 +9,12 @@ UNIT = Unit(
     functions={
         ("lib", "nearest_on_polylines"): "paper_line",
         ("lib", "off_unrolled_chord"): "paper_line",
-    },
-    different={
-        ("lib", "direction"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
-        ("lib", "span_through"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
-        ("lib", "reach_from_middle"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
-        ("lib", "polyline_outside_rect"): ("paper_line", "it is the same, and it calls `direction`"),
-        ("lib", "reading_way"): ("paper_line", "it is the same, and it calls `direction`"),
-        ("lib", "end_directions"): ("paper_line", "it is the same, and it calls `direction`"),
+        ("lib", "direction"): "paper_line",
+        ("lib", "span_through"): "paper_line",
+        ("lib", "reach_from_middle"): "paper_line",
+        ("lib", "polyline_outside_rect"): "paper_line",
+        ("lib", "reading_way"): "paper_line",
+        ("lib", "end_directions"): "paper_line",
     },
     imports={"paper_line": {"fmath": "scx_num", "Point2": "scx_num::vector2d", "UnitVec2": "scx_num::vector2d", "Vec2": "scx_num::vector2d"}},
     fixed={

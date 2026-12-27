@@ -10,7 +10,8 @@ UNIT = Unit(
     functions={
         ("lib", n): "fit"
         for n in ("best_fit_point", "scatter", "unit_or_z", )
-    },
+    }
+    | {("lib", n): "fit" for n in ("line_fit", "best_fit_line", "best_fit_plane",)},
     enums={("lib", "PointSetType"): "fit"},
     structs={("lib", n): "fit" for n in ("PointFit", "LineFit", "PlaneFit")},
     imports={
@@ -35,13 +36,14 @@ UNIT = Unit(
         **{("lib", n): ("PartialEq",) for n in ("PointFit", "LineFit", "PlaneFit")},
     },
     different={
-        ("lib", "line_fit"): ("fit", "it is the same, and it calls `Matrix::compute_3x3_eigen_vectors`"),
-        ("lib", "best_fit_line"): ("fit", "it is the same, and it calls `line_fit`"),
-        ("lib", "best_fit_plane"): ("fit", "it is the same, and it calls `line_fit`"),
     },
     helpers={
-        ("lib", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
     },
     complete=("fit",),
-    not_proved=("The distance of the fitted line and plane from the exact least-squares ones.",),
+    not_proved=(
+        "The distance of the direction of a fitted line, and of the normal of a fitted plane, from the exact least-squares ones: this needs a"
+        " limit for a whole sweep of the Jacobi solver, which `matrix` does not have. The centroid, the scatter matrix, and the reported gaps of"
+        " the center, of the plane and of the line have a limit in `specs/Distance.antt`, `specs/Gaps.antt` and `specs/LineLimits.antt`, for 2 to"
+        " 2^32 points with finite coordinates of at most 2^480",
+    ),
 )

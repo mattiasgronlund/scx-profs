@@ -15,7 +15,7 @@ use errors::{ErrorKind, Invalid, NumError};
 use extents::Extent3d;
 use interval::{Ivl, norm3_upper, round_up};
 use ranges::Extent1d;
-use vectors::{FloatTests, Point3, UnitVec3, Vec2, Vec3};
+use vectors::{FloatTests, Point2, Point3, UnitVec2, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
 
@@ -70,6 +70,23 @@ impl InfiniteTest for Real {
     #[total]
     fn is_infinite(self) -> bool {
         self.abs() == INFINITY
+    }
+}
+
+/// `Vec2::normalized` of Rust has the name `normalized2` in `vectors`.
+trait Unitizes: Copy {
+    ghost unitizes: { specs.GivesUnit2 Self };
+
+    fn normalized(self) -> Option<UnitVec2>
+        ensures { unitizes self result };
+}
+
+impl Unitizes for Vec2 {
+    ghost unitizes = { specs.Unitized2 };
+
+    #[total]
+    fn normalized(self) -> Option<UnitVec2> {
+        self.normalized2()
     }
 }
 
@@ -158,6 +175,8 @@ impl Affine {
         }
         // Each entry of the turn is finite.
         ensures finite_fields { elim result [ | Ok m ↦ specs.FiniteA m | Err _ ↦ Unit ] }
+        // The turn keeps its point: within 10 / 2^50 of the largest coordinate, for coordinates of at most 2^497.
+        ensures holds { elim result [ | Ok m ↦ specs.HoldsPoint m point | Err _ ↦ Unit ] }
     {
         if !(point.is_finite() && axis.is_finite() && angle.is_finite()) {
             return Err(NumError::invalid_input(OP_MAPS, Invalid::NotFinite));
@@ -604,10 +623,12 @@ impl Affine {
         self.transformed_box(b).ok_or_else(not_finite)
     }
 
-    /// The bound itself has no promise here: `Ivl::sub_ulp` does not say that its ends are numbers.
     #[total]
     pub fn recentred_pair(a: &Self, b: &Self) -> errors::Result<([Self; 2], Real)>
         ensures formula { specs.Recentres a.now b.now result }
+        // The bound is an upper bound: the moved translation of `b` is at most that far from the exact difference of the two
+        // translations.
+        ensures bound { specs.BoundsMove a.now b.now result }
     {
         let not_finite =
             || NumError::invalid_input(OP_MAPS, Invalid::NotFinite);
@@ -746,6 +767,35 @@ fn sin_cos(x: Real) -> (Real, Real)
     (MaybeNan::new(f64::from_bits(s.to_bits())), MaybeNan::new(f64::from_bits(c.to_bits())))
 }
 
+#[total]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sense {
+    Forward,
+    Reversed,
+}
+
+impl Sense {
+    #[total]
+    pub const fn reversed(self) -> Self
+        ensures { result ≡ specs.other_sense self }
+    {
+        match self {
+            Self::Forward => Self::Reversed,
+            Self::Reversed => Self::Forward,
+        }
+    }
+
+    #[total]
+    pub const fn sign(self) -> Real
+        ensures { result ≡ specs.sign_of self }
+    {
+        match self {
+            Self::Forward => 1.0,
+            Self::Reversed => -1.0,
+        }
+    }
+}
+
 pub const AXIS_TOLERANCE: Real = 1.7763568394002505e-15;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -773,6 +823,17 @@ impl FrameError {
     {
         ErrorKind::Refused
     }
+
+    #[total]
+    pub const fn name(&self) -> &'static str
+        ensures { result.now ≡ specs.error_name self.now }
+    {
+        match self {
+            Self::NotFinite => "frame_not_finite",
+            Self::NotUnit { .. } => "frame_not_unit",
+            Self::NotSquare { .. } => "frame_not_square",
+        }
+    }
 }
 
 #[total]
@@ -793,6 +854,8 @@ fn unit(axis: FrameAxis, length_squared: Real) -> Result<(), FrameError>
         })
     }
 }
+
+pub const FRAME_LEAN: Real = MaybeNan::new(16.0 * f64::EPSILON);
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Frame {
@@ -829,6 +892,43 @@ impl Frame {
         // unit, then x = y × z.
         let [z, x, _] = z.unit_ortho_toward(x_hint)?;
         Some(Self { origin, x, z })
+    }
+
+    #[total]
+    pub fn toward_first(origin: Point3, z: Vec3, hints: &[Vec3]) -> Option<Self>
+        // `None` exactly for an origin that is not finite, or where no hint has a frame. Else it is the frame that
+        // `Frame::new` gives for the first hint that has one.
+        ensures formula { specs.TowardFirst origin z hints.now result }
+        // The promise of `Frame::new` about the sizes.
+        ensures sizes { elim result [ | Some f ↦ specs.GoodFrame f | None ↦ Unit ] }
+    {
+        if !origin.is_finite() {
+            return None;
+        }
+        let [z, x, _] = hints.iter().find_map(|&h| z.unit_ortho_toward(h))?;
+        Some(Self { origin, x, z })
+    }
+
+    #[total]
+    pub fn toward_y(origin: Point3, z: Vec3, y_hint: Vec3) -> Option<Self>
+        // `None` exactly when one of the tests of `makes_toward_y` fails, else the frame of its formula.
+        ensures formula { result ≡ specs.toward_y origin z y_hint }
+        // The origin and the axes are finite, and the exact square of the length of each axis is within 2^-49 of 1.
+        ensures sizes { elim result [ | Some f ↦ specs.UnitFrame f | None ↦ Unit ] }
+        // The exact dot product of the axes is within 2^-48 of 0.
+        ensures square { elim result [ | Some f ↦ specs.AxesSquare f | None ↦ Unit ] }
+    {
+        if !origin.is_finite() {
+            return None;
+        }
+        let (_, d) = z.length_and_unit()?;
+        let (_, v) = y_hint.length_and_unit()?;
+        let (square, y) = (*v - *d * v.dot(*d)).length_and_unit()?;
+        if square <= FRAME_LEAN {
+            return None;
+        }
+        let (_, x) = y.cross(*d).length_and_unit()?;
+        Some(Self { origin, x, z: d })
     }
 
     #[total]
@@ -891,6 +991,28 @@ impl Frame {
     }
 
     #[total]
+    pub fn half_turn_about_x(&self) -> Self
+        ensures { result ≡ specs.half_turn_x self.now }
+    {
+        Self {
+            origin: self.origin,
+            x: self.x,
+            z: -self.z,
+        }
+    }
+
+    #[total]
+    pub fn half_turn_about_y(&self) -> Self
+        ensures { result ≡ specs.half_turn_y self.now }
+    {
+        Self {
+            origin: self.origin,
+            x: -self.x,
+            z: -self.z,
+        }
+    }
+
+    #[total]
     pub fn to_world(&self, local: Point3) -> Point3
         ensures { result ≡ specs.moved self.now.origin (specs.dir_to_world self.now (specs.vector_of local)) }
     {
@@ -912,6 +1034,36 @@ impl Frame {
     }
 
     #[total]
+    pub fn signed_axis_offsets(&self, p: Point3) -> Option<Vec3<Ivl>>
+        // Each interval holds the exact offset along its axis (`offset_exact`), and `None` says which test failed.
+        ensures { specs.SignedOffsets self.now p result }
+    {
+        let c = self.origin;
+        let component = |axis: UnitVec3| -> Option<Ivl>
+            ensures {
+                specs.OffsetAlong record { x = p-x.now; y = p-y.now; z = p-z.now } record { x = c-x.now; y = c-y.now; z = c-z.now }
+                    axis.field-0 result
+            }
+        {
+            let d = match axis.as_vec().to_array() {
+                [1., 0., 0.] => Ivl::difference(p.x, c.x),
+                [-1., 0., 0.] => Ivl::difference(c.x, p.x),
+                [0., 1., 0.] => Ivl::difference(p.y, c.y),
+                [0., -1., 0.] => Ivl::difference(c.y, p.y),
+                [0., 0., 1.] => Ivl::difference(p.z, c.z),
+                [0., 0., -1.] => Ivl::difference(c.z, p.z),
+                _ => return None,
+            };
+            d.is_finite().then_some(d)
+        };
+        Some(Vec3::new(
+            component(self.x())?,
+            component(self.y())?,
+            component(self.z())?,
+        ))
+    }
+
+    #[total]
     pub fn dir_to_local(&self, v: Vec3) -> Vec3
         ensures { result ≡ specs.dir_to_local self.now v }
     {
@@ -919,10 +1071,182 @@ impl Frame {
     }
 
     #[total]
+    pub fn offset(&self, d: Real) -> Option<Self>
+        // `None` exactly when the new origin is not finite.
+        ensures { result ≡ specs.offset self.now d }
+    {
+        let origin = self.origin + *self.z * d;
+        origin.is_finite().then_some(Self { origin, ..*self })
+    }
+
+    #[total]
+    pub fn turned(&self, angle: Real) -> Option<Self>
+        // The frame that `Frame::new` gives for the hint `x cos + y sin`.
+        ensures formula { specs.TurnedBy self.now angle result }
+        // The promise of `Frame::new` about the sizes.
+        ensures sizes { elim result [ | Some f ↦ specs.GoodFrame f | None ↦ Unit ] }
+    {
+        let to = UnitVec2::from_angle(angle)?;
+        Self::new(self.origin, *self.z, *self.x * to.x + *self.y() * to.y)
+    }
+
+    #[total]
     pub fn to_affine(&self) -> Affine
         ensures { result ≡ specs.to_affine self.now }
     {
         Affine::from_axes(*self.x, *self.y(), *self.z, self.origin)
+    }
+
+    #[total]
+    pub fn transformed(&self, a: &Affine) -> Option<(Self, Sense)>
+        ensures formula { result ≡ specs.transformed self.now a.now }
+        // For a frame with axes within 11 / 2^52 of unit and of square, the image has a finite origin and such axes too.
+        ensures sizes { specs.SizedImage self.now result }
+    {
+        let ax = a.apply_vec(*self.x);
+        let ay = a.apply_vec(*self.y());
+        let az = a.apply_vec(*self.z);
+        let normal = ax.cross(ay);
+        let origin = a.apply(self.origin);
+        let side = az.dot(normal);
+        let sense = if side > 0.0 {
+            Sense::Forward
+        } else if side < 0.0 {
+            Sense::Reversed
+        } else {
+            // z maps into the image plane (or the image is not finite).
+            return None;
+        };
+        // A positive multiple of the identity turns neither axis, and a matrix is one here only
+        // where every entry is exact. Dividing a scaled axis by its measured length can still
+        // change it by a rounding, enough to move a seam whose angle is carried only between
+        // equal frames.
+        let k = a.x_axis().x;
+        if k > 0.0
+            && a.x_axis() == Vec3::X * k
+            && a.y_axis() == Vec3::Y * k
+            && a.z_axis() == Vec3::Z * k
+            && origin.is_finite()
+        {
+            return Some((Self { origin, ..*self }, sense));
+        }
+        if let Some(frame) = self.square_image(origin, ax, ay, az, sense) {
+            return Some((frame, sense));
+        }
+        Some((Self::new(origin, normal, ax)?, sense))
+    }
+
+    #[total]
+    fn square_image(
+        &self,
+        origin: Point3,
+        ax: Vec3,
+        ay: Vec3,
+        az: Vec3,
+        sense: Sense,
+    ) -> Option<Self>
+        ensures { result ≡ specs.square_image self.now origin ax ay az sense }
+    {
+        // Lengths summed in any order, so a signed permutation's stretch is exact too.
+        let x = ax * (self.x.length_any_order() / ax.length_any_order());
+        let z = az * (sense.sign() * self.z.length_any_order() / az.length_any_order());
+        let tol = IMAGE_SQUARE;
+        let fits = origin.is_finite()
+            && x.is_finite()
+            && z.is_finite()
+            && (x.length_squared() - 1.0).abs() <= tol
+            && (z.length_squared() - 1.0).abs() <= tol
+            && x.dot(z).abs() <= tol
+            && ay.dot(z).abs() <= tol * ay.length();
+        fits.then_some(Self {
+            origin,
+            x: UnitVec3::kept(x),
+            z: UnitVec3::kept(z),
+        })
+    }
+}
+
+const IMAGE_SQUARE: Real = AXIS_TOLERANCE;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Frame2 {
+    origin: Point2,
+    x: UnitVec2,
+}
+
+impl Frame2 {
+    pub const WORLD: Self = Self {
+        origin: Point2::ORIGIN,
+        x: UnitVec2::X,
+    };
+
+    #[total]
+    pub fn new(origin: Point2, x: Vec2) -> Option<Self>
+        // `None` exactly for a field that is not finite, or for an `x` whose square is below 1e-24.
+        ensures {
+            elim result [
+                | Some f ↦ specs.FiniteP2 origin × specs.FiniteV2 x × (specs.is_short2 x ≡ false)
+                    × (f.origin ≡ origin) × specs.IsUnitized2 x f.x.field-0
+                | None ↦ specs.FiniteP2 origin → specs.FiniteV2 x → specs.is_short2 x ≡ true
+            ]
+        }
+    {
+        if !(origin.x.is_finite() && origin.y.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            origin,
+            x: x.normalized()?,
+        })
+    }
+
+    #[total]
+    pub fn from_axis(origin: Point2, x: Vec2) -> Result<Self, FrameError>
+        // The axis to the bit, or the first test that fails, in the order of the code.
+        ensures {
+            elim result [
+                | Ok f ↦ (specs.axis_error origin x ≡ None) × specs.Frame2Of f origin x
+                | Err e ↦ specs.axis_error origin x ≡ Some e
+            ]
+        }
+    {
+        if ![origin.x, origin.y, x.x, x.y].iter().all(|c| c.is_finite()) {
+            return Err(FrameError::NotFinite);
+        }
+        unit(FrameAxis::X, x.dot(x))?;
+        Ok(Self {
+            origin,
+            x: UnitVec2::kept(x),
+        })
+    }
+
+    #[total]
+    pub fn moved_to(&self, origin: Point2) -> Option<Self>
+        // `None` exactly when the new origin is not finite.
+        ensures { result ≡ specs.moved_to self.now origin }
+    {
+        (origin.x.is_finite() && origin.y.is_finite()).then_some(Self { origin, x: self.x })
+    }
+
+    #[total]
+    pub const fn origin(&self) -> Point2
+        ensures { result ≡ self.now.origin }
+    {
+        self.origin
+    }
+
+    #[total]
+    pub const fn x(&self) -> UnitVec2
+        ensures { result ≡ self.now.x }
+    {
+        self.x
+    }
+
+    #[total]
+    pub const fn y(&self) -> UnitVec2
+        ensures { result.field-0 ≡ specs.quarter self.now.x.field-0 }
+    {
+        self.x.perp()
     }
 }
 

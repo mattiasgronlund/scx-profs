@@ -1,0 +1,330 @@
+-- The error of `solve4` and of a column of `inverse4`, seen backwards: the matrix times the result is near the right side.
+--
+-- The elimination goes forward with `RoundedRows`, which gives the sizes. The residuals go backward: a row before a step is
+-- the row after it and `m` times the pivot's row, where |m| ≤ 1, and an error of the step.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+N◌, ◌<◌, ◌≤◌ as ◌≤N◌, ◌^◌
+from Rattle.krawczyk.specs.Elimination use back, columns, entry, nth, reduced, row_at, tiny_pivot
+from Rattle.krawczyk.specs.Lemmas.RoundedRows use
+    Inv, IsLimit, Step, added, below, column_step, columns_before, factor, factor_fine, forward, goes, limit, no_columns, stays, top_new
+from Rattle.krawczyk.specs.Lemmas.RoundedSteps use Fine, row_near, tiny, u, u⁺⁺
+from RattleFloats.Ieee use Float, binary64, mul
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Ok
+from native.List use length
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, neg-≤-abs, ≤-abs
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sums over a part of a row
+
+-- f c + f (c + 1) + …, `n` terms
+abbrev pub rest : (n c : ℕ) → (ℕ → ℚ) → ℚ
+rest zero c f = 𝟘
+rest (suc n) c f = f c + rest n (suc c) f
+
+pub rest_nonneg : (n c : ℕ) (f : ℕ → ℚ) → ((j : ℕ) → 𝟘 ≤ f j) → 𝟘 ≤ rest n c f
+rest_nonneg zero c f each = //_nonneg 0 1
+rest_nonneg (suc n) c f each = lin (each c & rest_nonneg n (suc c) f each) (reify atom) unfold follows in tt
+
+near_sum : (f₀ g₀ h₀ F H K x₀ X m E : ℚ) → abs (f₀ - g₀ - m * h₀) ≤ E * x₀ → abs (F - H - m * K) ≤ E * X
+    → abs (f₀ + F - (g₀ + H) - m * (h₀ + K)) ≤ E * (x₀ + X)
+near_sum f₀ g₀ h₀ F H K x₀ X m E first others =
+    let a = f₀ - g₀ - m * h₀ in
+    let b = F - H - m * K in
+    abs-≤ ℚ_algebra _ _ (lin (≤-abs ℚ_algebra a & ≤-abs ℚ_algebra b & first & others) (reify atom) unfold follows in tt)
+      (lin (neg-≤-abs ℚ_algebra a & neg-≤-abs ℚ_algebra b & first & others) (reify atom) unfold follows in tt)
+
+rest_near : (n c : ℕ) (f g h x : ℕ → ℚ) (m E : ℚ) → ((j : ℕ) → c ≤N j → j < c +N n → abs (f j - g j - m * h j) ≤ E * x j)
+    → abs (rest n c f - rest n c g - m * rest n c h) ≤ E * rest n c x
+rest_near zero c f g h x m E each = nothing m E (reals.Solver.Order.abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1))
+  where
+    nothing : (m E : ℚ) → abs 𝟘 ≡ 𝟘 → abs (𝟘 - 𝟘 - m * 𝟘) ≤ E * 𝟘
+    nothing m E none =
+        let is : 𝟘 - 𝟘 - m * 𝟘 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        lin (ap abs is & none) (reify atom) unfold follows in tt
+rest_near (suc n) c f g h x m E each =
+    near_sum (f c) (g c) (h c) _ _ _ (x c) _ m E (each c omega omega)
+      (rest_near n (suc c) f g h x m E (λ j from less. each j (omega only (from)) (omega only (less))))
+
+-- (r - s - m y) x
+times_near : (r s y x m E : ℚ) → abs (r - s - m * y) ≤ E → abs (r * x - s * x - m * (y * x)) ≤ E * abs x
+times_near r s y x m E near =
+    let is : r * x - s * x - m * (y * x) ≡ (r - s - m * y) * x = ring (reify atom) unfold alike in tt in
+    lin (ap abs is & abs-mul ℚ_algebra (r - s - m * y) x & abs_nonneg ℚ_algebra x ✕ near) (reify atom) unfold follows in tt
+
+pub limit_left : (G B : ℚ) (j : ℕ) → j < 4 → limit G B j ≡ G
+limit_left G B zero less = refl
+limit_left G B (suc zero) less = refl
+limit_left G B (suc (suc zero)) less = refl
+limit_left G B (suc (suc (suc zero))) less = refl
+limit_left G B (suc (suc (suc (suc j)))) less = absurd omega
+
+pub limit_right : (G B : ℚ) (j : ℕ) → 4 ≤N j → limit G B j ≡ B
+limit_right G B zero from = absurd omega
+limit_right G B (suc zero) from = absurd omega
+limit_right G B (suc (suc zero)) from = absurd omega
+limit_right G B (suc (suc (suc zero))) from = absurd omega
+limit_right G B (suc (suc (suc (suc j)))) from = refl
+
+-- ---- The residual of a row, from the column `c` on
+
+mod _ (t : ℕ) (X : ℕ → ℚ) where
+  abbrev pub left : (n c : ℕ) (row : List Float) → ℚ
+  left n c row = rest n c (λ j. val (nth row j) * X j) - val (nth row t)
+
+  abbrev pub size : (n c : ℕ) → ℚ
+  size n c = rest n c (λ j. abs (X j))
+
+pub size_nonneg : (X : ℕ → ℚ) (n c : ℕ) → 𝟘 ≤ size 0 X n c
+size_nonneg X n c = rest_nonneg n c (λ j. abs (X j)) (λ j. abs_nonneg ℚ_algebra (X j))
+
+-- The three parts of a row: the column `c`, the columns after it, and the right side
+parts : (r₀ y₀ x₀ F H K rt st yt m E D X : ℚ) → abs (r₀ * x₀ - m * (y₀ * x₀)) ≤ E * abs x₀ → abs (F - H - m * K) ≤ E * X
+    → abs (rt - st - m * yt) ≤ D → abs (r₀ * x₀ + F - rt - (H - st) - m * (y₀ * x₀ + K - yt)) ≤ E * (abs x₀ + X) + D
+parts r₀ y₀ x₀ F H K rt st yt m E D X first others right =
+    let a = r₀ * x₀ - m * (y₀ * x₀) in
+    let b = F - H - m * K in
+    let d = rt - st - m * yt in
+    abs-≤ ℚ_algebra _ _
+      (lin (≤-abs ℚ_algebra a & ≤-abs ℚ_algebra b & neg-≤-abs ℚ_algebra d & first & others & right) (reify atom) unfold follows in tt)
+      (lin (neg-≤-abs ℚ_algebra a & neg-≤-abs ℚ_algebra b & ≤-abs ℚ_algebra d & first & others & right) (reify atom) unfold follows in tt)
+
+first_near : (r₀ y₀ x₀ m N t : ℚ) → 𝟘 ≤ t → 𝟘 ≤ N → abs y₀ ≤ N → abs (r₀ - m * y₀) ≤ nat 2 * u * abs y₀
+    → abs (r₀ * x₀ - m * (y₀ * x₀)) ≤ (nat 3 * u * N + nat 2 * t) * abs x₀
+first_near r₀ y₀ x₀ m N t some_t some_N top near =
+    let some = abs_nonneg ℚ_algebra x₀ in
+    let is : r₀ * x₀ - m * (y₀ * x₀) ≡ (r₀ - m * y₀) * x₀ = ring (reify atom) unfold alike in tt in
+    lin (ap abs is & abs-mul ℚ_algebra (r₀ - m * y₀) x₀ & some ✕ near & some ✕ top & some ✕ some_N & some ✕ some_t) (reify atom) unfold follows in tt
+
+-- |m| ≤ 1
+back_over : (l l' m k E β ρ : ℚ) → abs (l - l' - m * k) ≤ E → abs m ≤ 𝟙 → abs l' ≤ β → abs k ≤ ρ → abs l ≤ β + ρ + E
+back_over l l' m k E β ρ near small L K =
+    let e = l - l' - m * k in
+    let mk : abs (m * k) ≤ ρ = lin (abs-mul ℚ_algebra m k & abs_nonneg ℚ_algebra k ✕ small & K) (reify atom) unfold follows in tt in
+    abs-≤ ℚ_algebra l _
+      (lin (≤-abs ℚ_algebra e & ≤-abs ℚ_algebra l' & ≤-abs ℚ_algebra (m * k) & near & L & mk) (reify atom) unfold follows in tt)
+      (lin (neg-≤-abs ℚ_algebra e & neg-≤-abs ℚ_algebra l' & neg-≤-abs ℚ_algebra (m * k) & near & L & mk) (reify atom) unfold follows in tt)
+
+mod _ (t w : ℕ) (G B : ℚ) (t_4 : 4 ≤N t) (t_w : t < w) (G_limit : IsLimit G) (B_limit : IsLimit B) (X : ℕ → ℚ) where
+  mod _ (c n : ℕ) (all : c +N suc n ≡ 4) (a new : List (List Float)) (inv : Inv t w G B c a) (step : Step c a new) where
+    -- What a step adds
+    abbrev pub Added : ℚ
+    Added = added c G * size t X (suc n) c + added c B
+
+    row_change : (q : ℕ) → c < 3 → c ≤N q → q < 4
+        → abs (left t X (suc n) c (row_at a q) - left t X n (suc c) (reduced (row_at a step.p) c (row_at a q))
+            - val (factor t w G B t_4 t_w G_limit B_limit c a new inv step q) * left t X (suc n) c (row_at a step.p)) ≤ Added
+    row_change q c_3 from less =
+        let y = row_at a step.p in
+        let r = row_at a q in
+        let s = reduced y c r in
+        let m = factor t w G B t_4 t_w G_limit B_limit c a new inv step q in
+        let (_, _, near) = factor_fine t w G B t_4 t_w G_limit B_limit c a new inv step q from less in
+        let after = below t w G B t_4 t_w G_limit B_limit c a new inv step q in
+        let N = nat (2 ^ c) * G in
+        let top : abs (val (nth y c)) ≤ N =
+              subst (λ M. abs (val (nth y c)) ≤ nat (2 ^ c) * M) (limit_left G B c (omega only (c_3)))
+                (inv.open_ step.p c step.from step.inside omega (inl (omega only (c_3)))).1 in
+        parts (val (nth r c)) (val (nth y c)) (X c) _ _ _ (val (nth r t)) (val (nth s t)) (val (nth y t)) (val m) (added c G) (added c B) (size t X n (suc c))
+          (first_near (val (nth r c)) (val (nth y c)) (X c) (val m) N tiny (//_nonneg 1 (2 ^ 1075))
+            (lin (top & abs_nonneg ℚ_algebra (val (nth y c))) (reify atom) unfold follows in tt) top near)
+          (rest_near n (suc c) (λ j. val (nth r j) * X j) (λ j. val (nth s j) * X j) (λ j. val (nth y j) * X j) (λ j. abs (X j)) (val m) (added c G)
+            (λ j more in_4.
+              let j_4 : j < 4 = omega only (in_4, all) in
+              times_near (val (nth r j)) (val (nth s j)) (val (nth y j)) (X j) (val m) (added c G)
+                (subst (λ M. abs (val (nth r j) - val (nth s j) - val m * val (nth y j)) ≤ added c M) (limit_left G B j j_4)
+                  (after j c_3 from less (omega only (more)) (inl j_4)).1)))
+          (subst (λ M. abs (val (nth r t) - val (nth s t) - val m * val (nth y t)) ≤ added c M) (limit_right G B t t_4)
+            (after t c_3 from less (omega only (c_3, t_4)) (inr refl)).1)
+
+    pub backward : (β ρ : ℚ) → c < 3 → 𝟘 ≤ β → 𝟘 ≤ Added
+        → ((i : ℕ) → c < i → i < 4 → abs (left t X n (suc c) (row_at new i)) ≤ β)
+        → abs (left t X (suc n) c (row_at new c)) ≤ ρ
+        → (q : ℕ) → c ≤N q → q < 4 → abs (left t X (suc n) c (row_at a q)) ≤ β + ρ + Added
+    backward β ρ c_3 some_β some_E later top q from less =
+        let top' : abs (left t X (suc n) c (row_at a step.p)) ≤ ρ =
+              subst (λ row. abs (left t X (suc n) c row) ≤ ρ) (top_new w c a new inv.rows inv.wide step) top in
+        elim (goes w c a new inv.rows inv.wide step q from less) [
+          | inl e ↦
+              subst (λ q. abs (left t X (suc n) c (row_at a q)) ≤ β + ρ + Added) (sym e) (lin (top' & some_β & some_E) (reify atom) unfold follows in tt)
+          | inr (i, more, i_4, is) ↦
+              back_over _ _ _ _ Added β ρ (row_change q c_3 from less) (factor_fine t w G B t_4 t_w G_limit B_limit c a new inv step q from less).1
+                (subst (λ row. abs (left t X n (suc c) row) ≤ β) is (later i more i_4)) top'
+        ]
+
+-- ---- The back substitution
+
+-- A row that has at least five entries
+abbrev Five : List Float → Type 0
+Five row = (x₀ x₁ x₂ x₃ : Float) × (others : List Float) × (row ≡ x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ others)
+
+pub five_of : (row : List Float) → 4 ≤N length row → Five row
+five_of [] long = absurd omega
+five_of (x₀ ∷ []) long = absurd omega
+five_of (x₀ ∷ x₁ ∷ []) long = absurd omega
+five_of (x₀ ∷ x₁ ∷ x₂ ∷ []) long = absurd omega
+five_of (x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ others) long = (x₀, x₁, x₂, x₃, others, refl)
+
+pub rows_of : (m : List (List Float)) → length m ≡ 4 → (r₀ r₁ r₂ r₃ : List Float) × (m ≡ [ r₀, r₁, r₂, r₃ ])
+rows_of [] four = absurd omega
+rows_of (r₀ ∷ []) four = absurd omega
+rows_of (r₀ ∷ r₁ ∷ []) four = absurd omega
+rows_of (r₀ ∷ r₁ ∷ r₂ ∷ []) four = absurd omega
+rows_of (r₀ ∷ r₁ ∷ r₂ ∷ r₃ ∷ []) four = (r₀, r₁, r₂, r₃, refl)
+rows_of (r₀ ∷ r₁ ∷ r₂ ∷ r₃ ∷ _ ∷ _) four = absurd omega
+
+-- The numbers of the solution
+abbrev pub solved : (m : List (List Float)) (k : ℕ) → ℕ → ℚ
+solved m k j = val (nth (back m k 4) j)
+
+abbrev pub AllFinite : (m : List (List Float)) (k : ℕ) → Type 0
+AllFinite m k = (j : ℕ) → j < 4 → IsFinite (nth (back m k 4) j)
+
+-- The error of the row `c`, which has `n` factors after the diagonal
+abbrev pub RowError : (G : ℚ) (m : List (List Float)) (k n c : ℕ) → Type 0
+RowError G m k n c =
+    abs (left (4 +N k) (solved m k) (suc n) c (row_at m c))
+      ≤ (nat n + 𝟙) * u⁺⁺ * (nat (2 ^ c) * G) * size (4 +N k) (solved m k) (suc n) c + nat 2 * (nat (2 ^ c) * G) * tiny + nat 3 * nat n * tiny
+
+counted : (g W M t n c : ℚ) → c ≡ n → g ≤ (c + 𝟙) * u⁺⁺ * M * W + nat 2 * M * t + nat 3 * c * t
+    → g ≤ (n + 𝟙) * u⁺⁺ * M * W + nat 2 * M * t + nat 3 * n * t
+counted g W M t n c is h = subst (λ n. g ≤ (n + 𝟙) * u⁺⁺ * M * W + nat 2 * M * t + nat 3 * n * t) is h
+
+mod _ (k w : ℕ) (G B : ℚ) (x₀₀ x₀₁ x₀₂ x₀₃ x₁₀ x₁₁ x₁₂ x₁₃ x₂₀ x₂₁ x₂₂ x₂₃ x₃₀ x₃₁ x₃₂ x₃₃ : Float) (o₀ o₁ o₂ o₃ : List Float) where
+  abbrev M : List (List Float)
+  M = [ x₀₀ ∷ x₀₁ ∷ x₀₂ ∷ x₀₃ ∷ o₀, x₁₀ ∷ x₁₁ ∷ x₁₂ ∷ x₁₃ ∷ o₁, x₂₀ ∷ x₂₁ ∷ x₂₂ ∷ x₂₃ ∷ o₂, x₃₀ ∷ x₃₁ ∷ x₃₂ ∷ x₃₃ ∷ o₃ ]
+
+  near_rows : Inv (4 +N k) w G B 4 M → AllFinite M k
+      → RowError G M k 3 0 × RowError G M k 2 1 × RowError G M k 1 2 × RowError G M k 0 3
+  unfolding back
+  near_rows inv finite =
+      let y₀ = nth (back M k 4) 0 in
+      let y₁ = nth (back M k 4) 1 in
+      let y₂ = nth (back M k 4) 2 in
+      let y₃ = nth (back M k 4) 3 in
+      let cell : (i j : ℕ) → i < 4 → i ≤N j → j < 4 → Fine (nat (2 ^ i) * limit G B j) (entry M i j) = λ i j i_4 le j_4. inv.closed i j i_4 i_4 le (inl j_4) in
+      ( counted _ _ _ tiny (nat 3) (𝟘 + 𝟙 + 𝟙 + 𝟙) (ring (reify atom) unfold alike in tt)
+          (row_near (entry M 0 (4 +N k)) x₀₀ [ x₀₁, x₀₂, x₀₃ ] [ y₁, y₂, y₃ ] (nat (2 ^ 0) * G) (cell 0 1 omega omega omega, (cell 0 2 omega omega omega, (cell 0 3 omega omega omega, tt)))
+            (lin tt (reify atom) unfold follows in tt) (cell 0 0 omega omega omega) (inv.diagonal 0 omega omega) (finite 0 omega)),
+        counted _ _ _ tiny (nat 2) (𝟘 + 𝟙 + 𝟙) (ring (reify atom) unfold alike in tt)
+          (row_near (entry M 1 (4 +N k)) x₁₁ [ x₁₂, x₁₃ ] [ y₂, y₃ ] (nat (2 ^ 1) * G) (cell 1 2 omega omega omega, (cell 1 3 omega omega omega, tt))
+            (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (cell 1 1 omega omega omega) (inv.diagonal 1 omega omega) (finite 1 omega)),
+        counted _ _ _ tiny (nat 1) (𝟘 + 𝟙) (ring (reify atom) unfold alike in tt)
+          (row_near (entry M 2 (4 +N k)) x₂₂ [ x₂₃ ] [ y₃ ] (nat (2 ^ 2) * G) (cell 2 3 omega omega omega, tt)
+            (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (cell 2 2 omega omega omega) (inv.diagonal 2 omega omega) (finite 2 omega)),
+        counted _ _ _ tiny (nat 0) 𝟘 refl
+          (row_near (entry M 3 (4 +N k)) x₃₃ [] [] (nat (2 ^ 3) * G) tt
+            (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (cell 3 3 omega omega omega) (inv.diagonal 3 omega omega) (finite 3 omega)) )
+
+pub back_near : (k w : ℕ) (G B : ℚ) (m : List (List Float)) → 4 +N k < w → Inv (4 +N k) w G B 4 m → AllFinite m k
+    → RowError G m k 3 0 × RowError G m k 2 1 × RowError G m k 1 2 × RowError G m k 0 3
+back_near k w G B m less inv finite =
+    let (r₀, r₁, r₂, r₃, is) = rows_of m inv.rows in
+    let long : (i : ℕ) → i < 4 → 4 ≤N length (row_at m i) = λ i i_4. let same = inv.wide i i_4 in omega only (same, less) in
+    let (x₀₀, x₀₁, x₀₂, x₀₃, o₀, is₀) = five_of (row_at m 0) (long 0 omega) in
+    let (x₁₀, x₁₁, x₁₂, x₁₃, o₁, is₁) = five_of (row_at m 1) (long 1 omega) in
+    let (x₂₀, x₂₁, x₂₂, x₂₃, o₂, is₂) = five_of (row_at m 2) (long 2 omega) in
+    let (x₃₀, x₃₁, x₃₂, x₃₃, o₃, is₃) = five_of (row_at m 3) (long 3 omega) in
+    let all = is ∙ (λ i. [ (sym (ap (λ m. row_at m 0) is) ∙ is₀) i, (sym (ap (λ m. row_at m 1) is) ∙ is₁) i, (sym (ap (λ m. row_at m 2) is) ∙ is₂) i, (sym (ap (λ m. row_at m 3) is) ∙ is₃) i ]) in
+    subst (λ m. Inv (4 +N k) w G B 4 m → AllFinite m k → RowError G m k 3 0 × RowError G m k 2 1 × RowError G m k 1 2 × RowError G m k 0 3) (sym all)
+      (near_rows k w G B x₀₀ x₀₁ x₀₂ x₀₃ x₁₀ x₁₁ x₁₂ x₁₃ x₂₀ x₂₁ x₂₂ x₂₃ x₃₀ x₃₁ x₃₂ x₃₃ o₀ o₁ o₂ o₃) inv finite
+
+-- ---- The four columns together
+
+-- The errors of the four steps and of the four rows of the back substitution
+total : (G B t S₀ S₁ S₂ S₃ : ℚ) → 𝟘 ≤ G → 𝟘 ≤ B → 𝟘 ≤ t → 𝟘 ≤ S₃ → S₃ ≤ S₂ → S₂ ≤ S₁ → S₁ ≤ S₀
+    → (nat 0 + 𝟙) * u⁺⁺ * (nat 8 * G) * S₃ + nat 2 * (nat 8 * G) * t + nat 3 * nat 0 * t
+      + ((nat 1 + 𝟙) * u⁺⁺ * (nat 4 * G) * S₂ + nat 2 * (nat 4 * G) * t + nat 3 * nat 1 * t)
+      + ((nat 3 * u * (nat 4 * G) + nat 2 * t) * S₂ + (nat 3 * u * (nat 4 * B) + nat 2 * t))
+      + ((nat 2 + 𝟙) * u⁺⁺ * (nat 2 * G) * S₁ + nat 2 * (nat 2 * G) * t + nat 3 * nat 2 * t)
+      + ((nat 3 * u * (nat 2 * G) + nat 2 * t) * S₁ + (nat 3 * u * (nat 2 * B) + nat 2 * t))
+      + ((nat 3 + 𝟙) * u⁺⁺ * (nat 1 * G) * S₀ + nat 2 * (nat 1 * G) * t + nat 3 * nat 3 * t)
+      + ((nat 3 * u * (nat 1 * G) + nat 2 * t) * S₀ + (nat 3 * u * (nat 1 * B) + nat 2 * t))
+      ≤ 48 // (2 ^ 53) * (G * S₀ + B) + nat 32 * t * (𝟙 + G + S₀)
+total G B t S₀ S₁ S₂ S₃ G_0 B_0 t_0 S₃_0 s₃ s₂ s₁ =
+    lin (G_0 ✕ s₃ & G_0 ✕ s₂ & G_0 ✕ s₁ & G_0 ✕ S₃_0 & t_0 ✕ s₃ & t_0 ✕ s₂ & t_0 ✕ s₁ & t_0 ✕ S₃_0 & G_0 ✕ t_0 & B_0 & t_0)
+      (reify atom) unfold follows in tt
+
+mod _ (k w : ℕ) (G B : ℚ) (k_w : 4 +N k < w) (G_limit : IsLimit G) (B_limit : IsLimit B)
+    (s : Float) (test : IsFinite (mul binary64 tiny_pivot s)) (test_0 : 𝟘 ≤ val (mul binary64 tiny_pivot s)) where
+  abbrev next : (c : ℕ) (a new : List (List Float)) → c < 4 → Inv (4 +N k) w G B c a → Rattle.krawczyk.specs.Elimination.one_column s c a ≡ Ok new
+      → Step c a new
+  next c a new less inv is =
+      column_step s c a new less test test_0 (λ q from q_4. (inv.open_ q c from q_4 omega (inl less)).0.0) is
+
+  -- What the elimination leaves has the sizes, and the residual of each row is small.
+  pub rows_near : (a m : List (List Float)) → columns s 4 a ≡ Ok m → Inv (4 +N k) w G B 0 a → AllFinite m k
+      → (q : ℕ) → q < 4
+      → abs (left (4 +N k) (solved m k) 4 0 (row_at a q))
+        ≤ 48 // (2 ^ 53) * (G * size (4 +N k) (solved m k) 4 0 + B) + 1 // (2 ^ 1070) * (𝟙 + G + size (4 +N k) (solved m k) 4 0)
+  rows_near a m is inv₀ finite q less =
+      let t = 4 +N k in
+      let X = solved m k in
+      let (a₃, is₃, one₃) = columns_before s 3 a m is in
+      let (a₂, is₂, one₂) = columns_before s 2 a a₃ is₃ in
+      let (a₁, is₁, one₁) = columns_before s 1 a a₂ is₂ in
+      let (a₀, is₀, one₀) = columns_before s 0 a a₁ is₁ in
+      let inv₀' = subst (Inv t w G B 0) (no_columns s a a₀ is₀) inv₀ in
+      let step₀ = next 0 a₀ a₁ omega inv₀' one₀ in
+      let inv₁ = forward t w G B omega k_w G_limit B_limit 0 a₀ a₁ inv₀' step₀ in
+      let step₁ = next 1 a₁ a₂ omega inv₁ one₁ in
+      let inv₂ = forward t w G B omega k_w G_limit B_limit 1 a₁ a₂ inv₁ step₁ in
+      let step₂ = next 2 a₂ a₃ omega inv₂ one₂ in
+      let inv₃ = forward t w G B omega k_w G_limit B_limit 2 a₂ a₃ inv₂ step₂ in
+      let step₃ = next 3 a₃ m omega inv₃ one₃ in
+      let inv₄ = forward t w G B omega k_w G_limit B_limit 3 a₃ m inv₃ step₃ in
+      let (ρ₀, ρ₁, ρ₂, ρ₃) = back_near k w G B m k_w inv₄ finite in
+      let row₂ : row_at m 2 ≡ row_at a₃ 2 = stays w 3 a₃ m inv₃.rows inv₃.wide step₃ 2 omega in
+      let row₁ : row_at m 1 ≡ row_at a₂ 1 = stays w 3 a₃ m inv₃.rows inv₃.wide step₃ 1 omega ∙ stays w 2 a₂ a₃ inv₂.rows inv₂.wide step₂ 1 omega in
+      let row₀ : row_at m 0 ≡ row_at a₁ 0 = stays w 3 a₃ m inv₃.rows inv₃.wide step₃ 0 omega ∙ stays w 2 a₂ a₃ inv₂.rows inv₂.wide step₂ 0 omega
+            ∙ stays w 1 a₁ a₂ inv₁.rows inv₁.wide step₁ 0 omega in
+      let G_0 = G_limit.1 in
+      let B_0 = B_limit.1 in
+      let t_0 : 𝟘 ≤ tiny = //_nonneg 1 (2 ^ 1075) in
+      let some : (n c : ℕ) → 𝟘 ≤ size t X n c = size_nonneg X in
+      let extra : (c n : ℕ) → 𝟘 ≤ added c G * size t X n c + added c B = λ c n.
+            added_nonneg (nat (2 ^ c)) G B tiny (size t X n c) (//_nonneg (2 ^ c) 1) G_0 B_0 t_0 (some n c) in
+      let last : (i : ℕ) → 2 < i → i < 4 → abs (left t X 1 3 (row_at a₃ i)) ≤ (nat 0 + 𝟙) * u⁺⁺ * (nat 8 * G) * size t X 1 3 + nat 2 * (nat 8 * G) * tiny + nat 3 * nat 0 * tiny =
+            λ i more less.
+              subst (λ i. abs (left t X 1 3 (row_at a₃ i)) ≤ (nat 0 + 𝟙) * u⁺⁺ * (nat 8 * G) * size t X 1 3 + nat 2 * (nat 8 * G) * tiny + nat 3 * nat 0 * tiny)
+                (omega only (more, less, step₃.from, step₃.inside))
+                (subst (λ row. abs (left t X 1 3 row) ≤ (nat 0 + 𝟙) * u⁺⁺ * (nat 8 * G) * size t X 1 3 + nat 2 * (nat 8 * G) * tiny + nat 3 * nat 0 * tiny)
+                  (top_new w 3 a₃ m inv₃.rows inv₃.wide step₃) ρ₃) in
+      let β₃_0 = error_nonneg (nat 0) (nat 8) G tiny (size t X 1 3) (//_nonneg 0 1) (//_nonneg 8 1) G_0 t_0 (some 1 3) in
+      let ρ₂_0 = error_nonneg (nat 1) (nat 4) G tiny (size t X 2 2) (//_nonneg 1 1) (//_nonneg 4 1) G_0 t_0 (some 2 2) in
+      let ρ₁_0 = error_nonneg (nat 2) (nat 2) G tiny (size t X 3 1) (//_nonneg 2 1) (//_nonneg 2 1) G_0 t_0 (some 3 1) in
+      let β₂ = backward t w G B omega k_w G_limit B_limit X 2 1 refl a₂ a₃ inv₂ step₂ _ _ omega β₃_0 (extra 2 2) last
+            (moved t X 2 2 _ _ _ row₂ ρ₂) in
+      let β₂_0 = sums_nonneg _ _ _ β₃_0 ρ₂_0 (extra 2 2) in
+      let β₁ = backward t w G B omega k_w G_limit B_limit X 1 2 refl a₁ a₂ inv₁ step₁ _ _ omega β₂_0 (extra 1 3) (λ i more. β₂ i (omega only (more)))
+            (moved t X 3 1 _ _ _ row₁ ρ₁) in
+      let β₁_0 = sums_nonneg _ _ _ β₂_0 ρ₁_0 (extra 1 3) in
+      let β₀ = backward t w G B omega k_w G_limit B_limit X 0 3 refl a₀ a₁ inv₀' step₀ _ _ omega β₁_0 (extra 0 4) (λ i more. β₁ i (omega only (more)))
+            (moved t X 4 0 _ _ _ row₀ ρ₀) q omega less in
+      let grows : (n c : ℕ) → size t X n (suc c) ≤ size t X (suc n) c = λ n c. lin (abs_nonneg ℚ_algebra (X c)) (reify atom) unfold follows in tt in
+      close (abs (left t X 4 0 (row_at a q))) _ (G * size t X 4 0 + B) (𝟙 + G + size t X 4 0)
+        (moved t X 4 0 _ _ _ (ap (λ a. row_at a q) (sym (no_columns s a a₀ is₀))) β₀)
+        (total G B tiny (size t X 4 0) (size t X 3 1) (size t X 2 2) (size t X 1 3) G_0 B_0 t_0 (some 1 3) (grows 1 2) (grows 2 1) (grows 3 0))
+    where
+      moved : (t : ℕ) (X : ℕ → ℚ) (n c : ℕ) (x y : List Float) (e : ℚ) → x ≡ y → abs (left t X n c x) ≤ e → abs (left t X n c y) ≤ e
+      moved t X n c x y e is h = subst (λ row. abs (left t X n c row) ≤ e) is h
+
+      close : (g e P Q : ℚ) → g ≤ e → e ≤ 48 // (2 ^ 53) * P + nat 32 * tiny * Q → g ≤ 48 // (2 ^ 53) * P + 1 // (2 ^ 1070) * Q
+      close g e P Q first second = lin (first & second) (reify atom) unfold follows in tt
+
+      sums_nonneg : (x y z : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ z → 𝟘 ≤ x + y + z
+      sums_nonneg x y z X Y Z = lin (X & Y & Z) (reify atom) unfold follows in tt
+
+      error_nonneg : (n p G t S : ℚ) → 𝟘 ≤ n → 𝟘 ≤ p → 𝟘 ≤ G → 𝟘 ≤ t → 𝟘 ≤ S
+          → 𝟘 ≤ (n + 𝟙) * u⁺⁺ * (p * G) * S + nat 2 * (p * G) * t + nat 3 * n * t
+      error_nonneg n p G t S n_0 p_0 G_0 t_0 S_0 =
+          lin (n_0 ✕ p_0 ✕ G_0 ✕ S_0 & p_0 ✕ G_0 ✕ S_0 & p_0 ✕ G_0 ✕ t_0 & n_0 ✕ t_0) (reify atom) unfold follows in tt
+
+      added_nonneg : (p G B t S : ℚ) → 𝟘 ≤ p → 𝟘 ≤ G → 𝟘 ≤ B → 𝟘 ≤ t → 𝟘 ≤ S
+          → 𝟘 ≤ (nat 3 * u * (p * G) + nat 2 * t) * S + (nat 3 * u * (p * B) + nat 2 * t)
+      added_nonneg p G B t S p_0 G_0 B_0 t_0 S_0 =
+          lin (p_0 ✕ G_0 ✕ S_0 & t_0 ✕ S_0 & p_0 ✕ B_0 & t_0) (reify atom) unfold follows in tt

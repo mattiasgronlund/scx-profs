@@ -5,7 +5,7 @@ from units import FMATH, Unit
 UNIT = Unit(
     name="fmath_unit",
     generic=True,
-    rust={"root": f"{FMATH}/root.rs", "dd": f"{FMATH}/dd.rs", "accurate": f"{FMATH}/accurate.rs"},
+    rust={"mod": f"{FMATH}/mod.rs", "root": f"{FMATH}/root.rs", "dd": f"{FMATH}/dd.rs", "accurate": f"{FMATH}/accurate.rs"},
     rattle={"lib": "proofs/fmath_unit/src/lib.rt", "rt_accurate": "proofs/fmath_unit/src/accurate.rt"},
     functions={
         ("lib", "round_or"): "dd",
@@ -13,6 +13,9 @@ UNIT = Unit(
         ("rt_accurate", "below_midpoint"): "accurate",
         ("rt_accurate", "midpoint"): "accurate",
         ("rt_accurate", "nearest_root"): "accurate",
+        ("lib", "unit2"): "root",
+        ("rt_accurate", "unit_exact"): "accurate",
+        ("rt_accurate", "is_midpoint_ratio"): "accurate",
     },
     imports={
         "root": {"accurate": "super", "dd": "super", "two_prod": "crate::eft"},
@@ -31,22 +34,19 @@ UNIT = Unit(
             "dd": "super",
         },
     },
-    fixed={},
-    closures={("lib", "unit2"): ("comp = |c: Real| -> Real",)},
+    fixed={
+        ("mod", "unit2"): "fn unit2(x: f64, y: f64) -> (f64, f64) { root::unit2(x, y) }",
+    },
+    closures={
+        ("lib", "unit2"): ("comp = |c: Real| -> Real", "round_or(|| -> Real"),
+        ("rt_accurate", "unit_exact"): ("nearest_root(|r: f64, up: bool| -> Big",),
+        ("rt_accurate", "is_midpoint_ratio"): ("any(|up: bool| -> bool",),
+    },
     heads={
         "lib": "mod accurate; use core::num::MaybeNan; use fmath_dd::{ add, div, exponent, pow2, round_ball,"
         " rounds_to_hi, scale, sqrt, two_prod }; ghost { from RattleIeee.Float use Float }; ghost { from"
         " std.Option use none, some }; type Real = MaybeNan<f64>;",
         "rt_accurate": "use fmath_big::Big; ghost { from RattleIeee.Float use Float }; ghost { from std.Bool use Bool };",
-    },
-    different={
-        ("lib", "unit2"): ("root", "the closure has a type and a contract"),
-        ("rt_accurate", "unit_exact"): ("accurate", "the closure has types and a contract"),
-        ("rt_accurate", "is_midpoint_ratio"): ("accurate", "the closure of `any` has a type"),
-    },
-    helpers={
-        ("lib", "const ZERO"): "`unit2` uses it for `0.0`",
-        ("lib", "const MIN_POSITIVE"): "`unit2` uses it for `f64::MIN_POSITIVE`",
     },
     consts={
         ("lib", "UNIT_ERR"): "root",
