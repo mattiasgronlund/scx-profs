@@ -171,8 +171,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 78. A field `ghost p: { .. }` of a `struct` of Rattle has no effect: it is a fact for the proof, and the program does not have it.
 79. `<S as FloatCast<T>>::cast(E)`, `FloatCast::<T>::cast(E)` and `f64::from(E)` are `E as T` and `E as f64`, with parentheses where
     the text needs them. `E` has a name whose type its use does not decide. `let n: T = FloatCast::cast(E);` is
-    `let n = E as T;`, and `FloatCast::cast(E)` with no type has the type of the Rust text at the same place: if Rattle takes
-    another type there, its text does not compile, or the type is in the text. `a / (x as T)` is `a / x as T`.
+    `let n = E as T;`. `FloatCast::cast(E)` with no type has the type of the Rust text at the same place, if the function has no
+    literal: then only the compared types and signatures decide the type. `a / (x as T)` is `a / x as T`.
 80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, in a unit with no `f32` in the Rust file.
 81. `.fold(-0.0, |s, x| s + x)` and `.sum::<f64>()` are `.sum()`: the sum of `f64` in Rust starts at `-0.0`, and adds each item in turn.
 82. `.iter().all(|r| r.iter().all(|x| E))` is `.iter().flatten().all(|x| E)`, where `E` does not have `r`.
@@ -2798,8 +2798,8 @@ def loose(ts):
     return out
 
 
-def casts(free, ts, i):  # rule 79
-    """`<S as FloatCast<T>>::cast(E)` is `E as T`."""
+def casts(free, bare, ts, i):  # rule 79
+    """`<S as FloatCast<T>>::cast(E)` is `E as T`. `bare`: also `FloatCast::cast(E)`."""
     start, to, k = i, None, i
     if ts[i] == word("let"):
         n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
@@ -2815,12 +2815,12 @@ def casts(free, ts, i):  # rule 79
         to, k = ts[i + 5], i + 9
     elif starts(ts, i, "FloatCast::<") and starts(ts, i + 4, ">::cast("):
         to, k = ts[i + 3], i + 7
-    elif starts(ts, i, "FloatCast::cast("):
+    elif bare and starts(ts, i, "FloatCast::cast("):
         to, k = ANY, i + 3
     else:
         return None
     j = end(ts, k)
-    value = scan(ts[k + 1 : j - 1], functools.partial(casts, free))
+    value = scan(ts[k + 1 : j - 1], functools.partial(casts, free, bare))
     names = [t for n, t in enumerate(value) if t[0] == "id" and t not in KEYWORDS]
     if not names or set(names) & free or P[","] in split_all(value) or to != ANY and to[1] not in {*WHOLE, "f64"}:
         return None
@@ -2999,6 +2999,7 @@ def last_commas(ts):  # rule 71
 def generic_text(unit, file, ts, used, body=None):
     """`ts` with the rules for the text of its language. A `body` is the function that has `ts` as its body."""
     rattle = file in unit.rattle
+    bare = not any(t[0] == "f" or of_use(ts, n) for n, t in enumerate(ts))  # A literal can decide the type of a cast.
     commas = last_commas(ts)
     ts = scan([t for i, t in enumerate(ts) if i not in commas] if commas else ts, of_core)
     if not rattle and body:
@@ -3018,7 +3019,7 @@ def generic_text(unit, file, ts, used, body=None):
         return ts
     ts = scan(scan(ts, functools.partial(cast, unit, file)), one_size)
     ts = scan(ts, functools.partial(whole_casts, body, ts))
-    return forms(unit, file, scan(scan(ts, functools.partial(casts, loose(ts))), in_braces))
+    return forms(unit, file, scan(scan(ts, functools.partial(casts, loose(ts), bare)), in_braces))
 
 
 def forms(unit, file, ts):
@@ -5263,6 +5264,8 @@ pub fn last(x: f64) -> f64 { x * LAST }
 pub fn small(x: f64) -> bool { use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5) && is_zero(x) }
 pub fn near(x: f64) -> bool { scx_num::tol::in_tol(x, 0.25) }
 pub fn mean(v: &[f64], n: u32) -> f64 { let mut s = 0.0; for x in v { s += *x; } s / v.len() as f64 + f64::from(n) }
+pub fn cell(x: f64) -> Option<i64> { (x < LAST).then_some(x.floor() as i64) }
+pub fn named(x: f64) -> i64 { let n = x.floor() as i64; n }
 pub fn total(v: &[f64]) -> f64 { v.iter().sum::<f64>() }
 pub fn all_small(v: &[[f64; 2]]) -> bool { v.iter().flatten().all(|x| *x < 1.0) }
 pub fn first_big(v: &[f64]) -> Option<usize> { v.iter().enumerate().find(|(_, x)| **x > 1.0).map(|(n, _)| n) }
@@ -5315,6 +5318,10 @@ pub fn near(x: Real) -> bool { ranges::in_tol(x, 0.25) }
 #[total]
 pub fn mean(v: &[Real], n: u32) -> Real
 { let mut s: Real = 0.0; for x in v { s += *x; } s / <usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n) }
+#[total]
+pub fn cell(x: Real) -> Option<i64> { (x < LAST).then_some(FloatCast::cast(x.floor())) }
+#[total]
+pub fn named(x: Real) -> i64 { let n: i64 = FloatCast::cast(x.floor()); n }
 #[total]
 pub fn total(v: &[Real]) -> Real { v.iter().fold(-0.0, |s, x| s + x) }
 #[total]
@@ -5393,7 +5400,7 @@ LATER = Unit(
     rattle={"lib": "proofs/later/src/lib.rt", "plane": "proofs/flat/src/lib.rt"},
     vectors="flat",
     others={"limits": "proofs/errors/src/limits.rt"},
-    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
+    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
     imports={"later": {"try_filled": "scx_num::limits", "in_tol": "scx_num::tol", "EvalError": "crate::error", "SolveError": "crate::error"}},
     fixed={
         ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
@@ -5428,7 +5435,8 @@ LATER_FINE = (
     (76, "later", ("use scx_num::tol::{in_tol, is_zero}; in_tol(x, 0.5)", "use scx_num::tol::in_tol; use scx_num::tol::is_zero; in_tol(x, 0.5)")),
     (79, "later", ("f64::from(n)", "(n as f64)")),
     (79, "later", ("s / v.len() as f64", "s / (v.len() as f64)")),
-    (79, "lib", ("FloatCast::<Real>::cast(n)", "FloatCast::cast(n)")),
+    (79, "lib", ("then_some(FloatCast::cast(", "then_some(FloatCast::<i64>::cast(")),
+    (79, "lib", ("let n: i64 = FloatCast", "let n = FloatCast")),
     (80, "lib", ("let mut s: Real = 0.0;", "let mut s = 0.0;")),
     (81, "later", (".sum::<f64>()", ".sum()")),
     (83, "lib", ("|e| Elem::size(e)", "|e| { Elem::size(e) }")),
@@ -5458,6 +5466,10 @@ LATER_WRONG = (
     (79, "lib", "FloatCast::<Real>::cast(n)", "FloatCast::<Real>::cast(5)", "the bodies"),
     (79, "lib", "s / <usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n)", "s / (<usize as FloatCast<Real>>::cast(v.len()) + FloatCast::<Real>::cast(n))", "the bodies"),
     (79, "later", "f64::from(n)", "f64::from(5)", "the bodies"),
+    (79, "lib", "FloatCast::<Real>::cast(n)", "FloatCast::cast(n)", "the bodies"),
+    (79, "lib", "then_some(FloatCast::cast(x.floor()))", "then_some(FloatCast::cast(x.ceil()))", "the bodies"),
+    (79, "lib", "let n: i64 = FloatCast", "let n: i32 = FloatCast", "the bodies"),
+    (79, "*", "(x < LAST).then_some(", "(x < 1.0).then_some(", "the bodies"),
     (79, "later", "f64::from(n)", "f32::from(n)", "the bodies"),
     (79, "later", "f64::from(n)", "n.pow(2) as f64", "the bodies"),
     (79, "later", "v.len() as f64", "(v.len() as f32)", "the bodies"),
