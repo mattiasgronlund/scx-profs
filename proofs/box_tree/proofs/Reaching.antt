@@ -1,0 +1,287 @@
+-- The steps of `visit_pruned`, for the calls that it counts. No goal of the crate is cited here.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Counting use bool_cases, option_cases
+from Rattle.box_tree.specs.Covering use size, within
+from Rattle.box_tree.specs.Kept use IsKept
+from Rattle.box_tree.specs.Order use Inside
+from Rattle.box_tree.specs.Pruned use AtMostOnce, Event, IsCall, IsRefused, SeesAll, asked, offered, visits
+from Rattle.box_tree.specs.Tree use Clean, IsNode, Splits
+from Rattle.box_tree.types use BoxTree, Node
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, with_last
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst
+from Rattle.alloc.specs.Lists use Extends
+from Rattle.extents.specs.Order use le_same
+from RattleFloats.Ieee use Float, fin, inf, is_nan, le, nan
+from RattleGenerated.Prelude use ⊤, Bool, List, None, Option, Some, cond, false, true
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from RattleSep.Proofs.Ieee.Class use NotNan
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, take
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The stack
+
+mod _ {B : Type 0} (nodes : List (Node B)) where
+  -- One for a place of the node `k`.
+  abbrev pub place_of : ℕ → ℕ → ℕ
+  place_of k p = elim (get_elem? nodes k) [
+    | Some n ↦ within n.start n.end p
+    | None ↦ 0
+  ]
+
+  abbrev pub waiting : List ℕ → ℕ → ℕ
+  waiting [] _ = 0
+  waiting (k ∷ more) p = place_of k p + waiting more p
+
+  -- Two children cost less than their parent.
+  abbrev pub cost : ℕ → ℕ
+  cost k = elim (get_elem? nodes k) [
+    | Some n ↦ 2 * size n - 1
+    | None ↦ 1
+  ]
+
+  abbrev pub costs : List ℕ → ℕ
+  costs [] = 0
+  costs (k ∷ more) = cost k + costs more
+
+  waiting_append : (list : List ℕ) (k p : ℕ) → waiting (list ++ [ k ]) p ≡ waiting list p + place_of k p
+  waiting_append [] k p = omega
+  waiting_append (j ∷ list) k p = omega only (waiting_append list k p)
+
+  costs_append : (list : List ℕ) (k : ℕ) → costs (list ++ [ k ]) ≡ costs list + cost k
+  costs_append [] k = omega
+  costs_append (j ∷ list) k = omega only (costs_append list k)
+
+  pub waiting_popped : (stack : List ℕ) (k : ℕ) → get_elem? stack (length stack - 1) ≡ Some k → (p : ℕ)
+      → waiting stack p ≡ waiting (take (length stack - 1) stack) p + place_of k p
+  waiting_popped stack k at p =
+      ap (λ s. waiting s p) (with_last stack (length stack - 1) omega at) ∙ waiting_append (take (length stack - 1) stack) k p
+
+  pub costs_popped : (stack : List ℕ) (k : ℕ) → get_elem? stack (length stack - 1) ≡ Some k
+      → costs stack ≡ costs (take (length stack - 1) stack) + cost k
+  costs_popped stack k at =
+      ap costs (with_last stack (length stack - 1) omega at) ∙ costs_append (take (length stack - 1) stack) k
+
+  pub waiting_pushed : (list : List ℕ) (k j p : ℕ)
+      → waiting ((list ++ [ k ]) ++ [ j ]) p ≡ waiting list p + place_of k p + place_of j p
+  waiting_pushed list k j p = omega only (waiting_append (list ++ [ k ]) j p, waiting_append list k p)
+
+  pub costs_pushed : (list : List ℕ) (k j : ℕ) → costs ((list ++ [ k ]) ++ [ j ]) ≡ costs list + cost k + cost j
+  costs_pushed list k j = omega only (costs_append (list ++ [ k ]) j, costs_append list k)
+
+  pub waiting_none : (stack : List ℕ) → length stack ≡ 0 → (p : ℕ) → waiting stack p ≡ 0
+  waiting_none [] _ _ = refl
+  waiting_none (_ ∷ _) none _ = absurd (omega only none)
+
+  pub place_at : (k : ℕ) (n : Node B) → HasAt nodes k n → (p : ℕ) → place_of k p ≡ within n.start n.end p
+  place_at k n at p = grind only at
+
+  pub cost_at : (k : ℕ) (n : Node B) → HasAt nodes k n → cost k ≡ 2 * size n - 1
+  cost_at k n at = grind only at
+
+  pub place_none : (k : ℕ) → get_elem? nodes k ≡ None → (p : ℕ) → place_of k p ≡ 0
+  place_none k none p = grind only none
+
+  pub cost_none : (k : ℕ) → get_elem? nodes k ≡ None → cost k ≡ 1
+  cost_none k none = grind only none
+
+-- What `extend` with an array of two adds.
+pub extends_two {ℓ} : (x y : ℕ) (old new : List ℕ) → Extends (Lifted {ℓ} YieldsFirst) (λ x. x) (x ∷ y ∷ []) old new
+    → new ≡ (old ++ [ x ]) ++ [ y ]
+extends_two x y old new ([], (_, step), is) = absurd (let never = step.lower.0 in grind only never)
+extends_two x y old new (a ∷ [], (l, one, (_, step)), is) = absurd (let first = one.lower in let never = step.lower.0 in grind only (first, never))
+extends_two x y old new (a ∷ b ∷ [], (l, one, (m, two, _)), is) =
+    let first = one.lower in let second = two.lower in
+    grind only (first, second, is, two_more old x y)
+  where
+    two_more : (old : List ℕ) (x y : ℕ) → old ++ (x ∷ y ∷ []) ≡ (old ++ [ x ]) ++ [ y ]
+    two_more [] _ _ = refl
+    two_more (z ∷ old) x y = ap (λ l. z ∷ l) (two_more old x y)
+extends_two x y old new (a ∷ b ∷ c ∷ more, (l, one, (m, two, (r, three, _))), is) =
+    absurd (let first = one.lower in let second = two.lower in let never = three.lower in grind only (first, second, never))
+
+-- ---- The places
+
+pub in_or_out : (s e p : ℕ) → ((within s e p ≡ 1) × (s ≤ p) × (p < e)) ⊎ ((within s e p ≡ 0) × ((p < s) ⊎ (e ≤ p)))
+in_or_out s e p =
+    let ways : ((s ≤ p) × (p < e)) ⊎ ((p < s) ⊎ (e ≤ p)) = omega in
+    elim ways [ inl (low, high) ↦ inl (grind only (low, high), low, high) | inr out ↦ inr (grind only out, out) ]
+
+pub split_within : (s m e p : ℕ) → s ≤ m → m ≤ e → within s e p ≡ within s m p + within m e p
+split_within s m e p low high =
+    elim (in_or_out s e p) [
+      | inl (all, a, a') ↦ elim (in_or_out s m p) [
+          | inl (one, b, b') ↦ elim (in_or_out m e p) [ inl (_, c, c') ↦ absurd (omega only (b, b', c, c')) | inr (two, _) ↦ omega only (all, one, two) ]
+          | inr (one, b) ↦ elim (in_or_out m e p) [ inl (two, _, _) ↦ omega only (all, one, two) | inr (_, c) ↦ absurd (omega only (a, a', b, c)) ]
+        ]
+      | inr (all, a) ↦ elim (in_or_out s m p) [
+          | inl (_, b, b') ↦ absurd (omega only (a, b, b', high))
+          | inr (one, _) ↦ elim (in_or_out m e p) [ inl (_, c, c') ↦ absurd (omega only (a, c, c', low)) | inr (two, _) ↦ omega only (all, one, two) ]
+        ]
+    ]
+
+pub first_place : (s e p : ℕ) → s < e → within s e p ≡ within s (suc s) p + within (suc s) e p
+first_place s e p some = split_within s (suc s) e p omega some
+
+pub no_place : (s e p : ℕ) → e ≤ s → within s e p ≡ 0
+no_place s e p none = elim (in_or_out s e p) [ inl (_, some, some') ↦ absurd (omega only (some, some', none)) | inr (is, _) ↦ is ]
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  same_inside : (x : Float) → is_nan x ≡ false → le x x ≡ true
+  same_inside (fin s m e) _ = is_true _ (le_same (fin s m e) tt)
+  same_inside (inf s) _ = is_true _ (le_same (inf s) tt)
+  same_inside (nan s q p) is = absurd (grind only is)
+
+  pub inside_itself : (b : B) → Clean low high b → Inside low high b b
+  inside_itself b clean = λ x. (same_inside (low b x) (clean x).0, same_inside (high b x) (clean x).1)
+
+  mod _ (tree : BoxTree B) where
+    -- The place `p` with the item `i` and the box `b` is done.
+    abbrev pub Finished : List (Event B) → (p i : ℕ) (b : B) → Type 0
+    Finished calls p i b =
+        (p < tree.placed → ((visits i calls ≡ 1) × IsCall calls (asked b true)) ⊎ ((visits i calls ≡ 0) × IsRefused low high calls b))
+        × (tree.placed ≤ p → visits i calls ≡ 1)
+
+    -- `left` is one for each place that is still to come, and nothing for a place that is done.
+    pub record Reached (left : ℕ → ℕ) (calls : List (Event B)) : Type 0 where
+      pub each : (p i : ℕ) (b : B) → HasAt tree.order p i → HasAt tree.boxes p b
+          → ((left p ≡ 1) × (visits i calls ≡ 0)) ⊎ ((left p ≡ 0) × Finished calls p i b)
+      pub known : (i : ℕ) → 0 < visits i calls → (p : ℕ) × HasAt tree.order p i
+
+    still : (call : Event B) (calls : List (Event B)) (p i : ℕ) (b : B) → visits i (call ∷ calls) ≡ visits i calls
+        → Finished calls p i b → Finished (call ∷ calls) p i b
+    still call calls p i b same done =
+        ( (λ below. elim (done.0 below) [
+            | inl (one, (at, is)) ↦ inl (same ∙ one, (suc at, is))
+            | inr (none, (box, (at, is), inside)) ↦ inr (same ∙ none, (box, (suc at, is), inside))
+          ])
+        , (λ behind. same ∙ done.1 behind) )
+
+    pub reached_none : (left : ℕ → ℕ) → ((p : ℕ) → p < length tree.order → left p ≡ 1) → Reached left []
+    reached_none left all = record {
+      each = λ p i b at_i at_b. inl (all p (at_bound tree.order p at_i), refl);
+      known = λ i some. absurd (omega only some);
+    }
+
+    pub reached_turns : {left later : ℕ → ℕ} {calls : List (Event B)} → ((p : ℕ) → left p ≡ later p) → Reached left calls
+        → Reached later calls
+    reached_turns same is = record {
+      each = λ p i b at_i at_b. elim (is.each p i b at_i at_b) [
+        | inl (one, none) ↦ inl (sym (same p) ∙ one, none)
+        | inr (none, done) ↦ inr (sym (same p) ∙ none, done)
+      ];
+      known = is.known;
+    }
+
+    pub reached_asks : {left : ℕ → ℕ} {calls : List (Event B)} (box : B) (answer : Bool) → Reached left calls
+        → Reached left (asked box answer ∷ calls)
+    reached_asks {calls = calls} box answer is = record {
+      each = λ p i b at_i at_b. elim (is.each p i b at_i at_b) [
+        | inl still_left ↦ inl still_left
+        | inr (none, done) ↦ inr (none, still (asked box answer) calls p i b refl done)
+      ];
+      known = is.known;
+    }
+
+    -- `keep` refused a box that holds the boxes at the places from `s` to `e`.
+    pub reached_refuses : {later : ℕ → ℕ} {calls : List (Event B)} (box : B) (s e : ℕ) → e ≤ tree.placed
+        → ((p : ℕ) (b : B) → s ≤ p → p < e → HasAt tree.boxes p b → Inside low high b box)
+        → Reached (λ p. within s e p + later p) calls
+        → Reached later (asked box false ∷ calls)
+    reached_refuses {calls = calls} box s e fits holds is = record {
+      each = λ p i b at_i at_b. elim (in_or_out s e p) [
+        | inl (one, from_s, to_e) ↦ elim (is.each p i b at_i at_b) [
+            | inl (left, none) ↦ inr (omega only (left, one),
+                ( (λ _. inr (none, (box, (0, refl), holds p b from_s to_e at_b)))
+                , (λ behind. absurd (omega only (behind, to_e, fits))) ))
+            | inr (left, _) ↦ absurd (omega only (left, one))
+          ]
+        | inr (out, _) ↦ elim (is.each p i b at_i at_b) [
+            | inl (left, none) ↦ inl (omega only (left, out), none)
+            | inr (left, done) ↦ inr (omega only (left, out), still (asked box false) calls p i b refl done)
+          ]
+      ];
+      known = is.known;
+    }
+
+    -- `visit` sees the item at the place `s`.
+    pub reached_offers : ((p q i : ℕ) → HasAt tree.order p i → HasAt tree.order q i → p ≡ q)
+        → {later : ℕ → ℕ} {calls : List (Event B)} (s i : ℕ) → HasAt tree.order s i
+        → (s < tree.placed → (b : B) → HasAt tree.boxes s b → IsCall calls (asked b true))
+        → Reached (λ p. within s (suc s) p + later p) calls
+        → Reached later (offered i ∷ calls)
+    reached_offers one_place {later} {calls} s i at_s accepted is = record {
+      each = λ p j b at_j at_b. elim (in_or_out s (suc s) p) [
+        | inl (one, from_s, to_s) ↦
+            let here : p ≡ s = omega only (from_s, to_s) in
+            let same : j ≡ i = (let at_p = subst (λ q. HasAt tree.order q j) here at_j in grind only (at_p, at_s)) in
+            elim (is.each p j b at_j at_b) [
+              | inl (left, none) ↦
+                  let now_one : visits j (offered i ∷ calls) ≡ 1 = grind only (same, none) in
+                  inr (omega only (left, one),
+                    ( (λ below. let (at, is) = accepted (omega only (below, here)) b (subst (λ q. HasAt tree.boxes q b) here at_b) in
+                        inl (now_one, (suc at, is)))
+                    , (λ _. now_one) ))
+              | inr (left, _) ↦ absurd (omega only (left, one))
+            ]
+        | inr (out, away) ↦
+            let other : j ≢ i = λ same.
+              absurd (let here = one_place p s i (subst (HasAt tree.order p) same at_j) at_s in omega only (here, away)) in
+            let kept : visits j (offered i ∷ calls) ≡ visits j calls = grind only other in
+            elim (is.each p j b at_j at_b) [
+              | inl (left, none) ↦ inl (omega only (left, out), kept ∙ none)
+              | inr (left, done) ↦ inr (omega only (left, out), still (offered i) calls p j b kept done)
+            ]
+      ];
+      known = λ j some. elim (bool_cases (eqb j i)) [
+        | inl same ↦ (s, (let is : j ≡ i = grind only same in subst (HasAt tree.order s) (sym is) at_s))
+        | inr other ↦ is.known j (let kept : visits j (offered i ∷ calls) ≡ visits j calls = grind only other in omega only (kept, some))
+      ];
+    }
+
+    pub at_most_once : length tree.boxes ≡ length tree.order → {left : ℕ → ℕ} {calls : List (Event B)} → Reached left calls
+        → AtMostOnce low high tree calls
+    at_most_once lengths {calls = calls} is = λ i.
+        let ways : (visits i calls ≡ 0) ⊎ (0 < visits i calls) = omega in
+        ( elim ways [
+            | inl none ↦ omega only none
+            | inr some ↦
+                let (p, at_i) = is.known i some in
+                let (b, at_b) = has_some tree.boxes p (omega only (at_bound tree.order p at_i, lengths)) in
+                let in_tree : (p < tree.placed) ⊎ (tree.placed ≤ p) = omega in
+                elim (is.each p i b at_i at_b) [
+                  | inl (_, none) ↦ omega only none
+                  | inr (_, done) ↦ elim in_tree [
+                      | inl below ↦ elim (done.0 below) [ inl (one, _) ↦ omega only one | inr (none, _) ↦ omega only none ]
+                      | inr behind ↦ omega only (done.1 behind)
+                    ]
+                ]
+          ]
+        , is.known i )
+
+    pub sees_all : {left : ℕ → ℕ} {calls : List (Event B)} → ((p : ℕ) → left p ≡ 0) → Reached left calls
+        → SeesAll low high tree calls
+    sees_all none is = λ p i b at_i at_b. elim (is.each p i b at_i at_b) [
+        | inl (one, _) ↦ absurd (omega only (one, none p))
+        | inr (_, done) ↦ done
+      ]
+
+    -- The two children have the places of their parent, and cost less.
+    mod _ (k : ℕ) (n : Node B) (at : HasAt tree.nodes k n) (s : Splits low high tree.nodes k n) where
+      pub shares : s.first.start < s.first.end → s.second.start < s.second.end → (p : ℕ)
+          → within n.start n.end p ≡ place_of tree.nodes n.left p + place_of tree.nodes (n.left + 1) p
+      shares one two p =
+          let first : within s.first.start s.first.end p ≡ within n.start s.first.end p = λ i. within (s.starts i) s.first.end p in
+          let second : within s.second.start s.second.end p ≡ within s.first.end n.end p = λ i. within (sym s.meets i) (s.ends i) p in
+          split_within n.start s.first.end n.end p (omega only (one, s.starts)) (omega only (two, s.meets, s.ends))
+          ∙ omega only (first, second,
+              place_at tree.nodes n.left s.first s.at_first p, place_at tree.nodes (n.left + 1) s.second s.at_second p)
+
+      pub costs_less : s.first.start < s.first.end → s.second.start < s.second.end
+          → cost tree.nodes n.left + cost tree.nodes (n.left + 1) < 2 * size n - 1
+      costs_less one two =
+          omega only (one, two, s.starts, s.meets, s.ends,
+            cost_at tree.nodes n.left s.first s.at_first, cost_at tree.nodes (n.left + 1) s.second s.at_second)
