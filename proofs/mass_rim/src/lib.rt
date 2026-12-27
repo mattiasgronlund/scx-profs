@@ -9,6 +9,7 @@
 use core::num::MaybeNan;
 
 use interval::Ivl;
+use mass_strip::either_way;
 use vectors::Point2;
 
 ghost { from Rattle.interval.types use Ivl };
@@ -129,4 +130,60 @@ where
     let out = (Ivl::from(both.hi) - Ivl::from(both.lo)) * area;
     let kept = out.is_finite() && area.hi < whole.hi;
     Ok((all, kept.then_some((near, out, by_u.hi >= by_v.hi))))
+}
+
+/// The other readings of a cell in `Engine::span`: the hull of the integrand over the clipped patches, and the series.
+pub trait Cells: Face {
+    /// What `crude` promises.
+    ghost Crude: { Self → Ivl → Type 0 };
+    /// What `series` promises.
+    ghost Series: { Self → Point2 Float → Ivl → Type 0 };
+
+    /// `range`, the hull of the loop over `patches(surface, u, vr)` with `Patch::clip`.
+    fn crude(self) -> Result<Option<Ivl>, Self::Fail>
+        ensures { elim result [ Ok r ↦ (elim r [ Some r ↦ Crude self r | None ↦ Unit {0} ]) | Err _ ↦ Unit {0} ] };
+
+    /// `taylor + rem` of `Engine::series_part` with the formula at `near`.
+    fn series(self, near: Point2) -> Result<Ivl, Self::Fail>
+        ensures { elim result [ Ok r ↦ Series self near r | Err _ ↦ Unit {0} ] };
+}
+
+/// `a.meet(b).unwrap_or(b)`.
+#[total]
+fn intersect(a: Ivl, b: Ivl) -> Ivl
+    ensures { result ≡ sum_specs.intersect a b }
+{
+    a.meet(b).unwrap_or(b)
+}
+
+/// The part of `Engine::span` that the change makes new. `on` is `on_u || on_v`, `net` is `cuts.is_empty() && net_of(surface).is_some()`,
+/// and `sw` is `p.sign * w`.
+#[total]
+pub fn span<level l, F: Cells>(fc: F, place: (Ivl, Ivl), rate: (Ivl, Ivl), size: (Ivl, Ivl), sw: Real, w: Real, sliver: Ivl, on: bool, net: bool) -> Result<Ivl, F::Fail>
+where
+    l >= 1,
+    logic l,
+    ensures { (r : Ivl) → result ≡ Ok r → specs.HoldsSpan (F-Face.formula fc) (F-Face.parts fc place.0 place.1) (F-Cells.Crude fc) (F-Cells.Series fc) place.0 place.1 rate.0 rate.1 size.0 size.1 sw w sliver on r }
+{
+    let (u, vr) = place;
+    let mut sliver = sliver;
+    let (mut factors, mut one) = (Ivl::whole(), None);
+    if on && net {
+        (factors, one) = rim(fc, place, rate, size)?;
+    }
+    if let Some((_, rim, _)) = one {
+        sliver = sliver + either_way(rim, w);
+    } else if on {
+        let range = fc.crude()?;
+        let area = size.0 * size.1;
+        let mut value = range.unwrap_or(Ivl::whole()) * area;
+        if factors.is_finite() {
+            value = intersect(value, factors);
+        }
+        let value = value * Ivl::from(sw) + sliver;
+        return Ok(if value.is_finite() { value } else { Ivl::whole() });
+    }
+    let near = one.map_or_else(|| Point2::new(u.mid(), vr.mid()), |x| x.0);
+    let value = fc.series(near)? * Ivl::from(sw) + sliver;
+    Ok(if value.is_finite() { value } else { Ivl::whole() })
 }
