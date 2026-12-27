@@ -43,6 +43,7 @@ UNIT = Unit(
         ("lib", "Extent3d::y_length"): "extent3d",
         ("lib", "Extent3d::z_length"): "extent3d",
         ("lib", "Extent3d::sphere_bound"): "extent3d",
+        ("lib", "Extent3d::cone_bound_to"): "extent3d",
         ("lib", "Extent3d::are_disjoint"): "extent3d",
         ("lib", "Extent3d::contains_point"): "extent3d",
         ("lib", "Extent3d::is_point_on_boundary"): "extent3d",
@@ -194,7 +195,7 @@ UNIT = Unit(
         " use errors::{Invalid, NumError, NumFailure, Result}; use interval::{Ivl, norm3_upper};"
         " use ranges::{ Clamp, Extent1d, ExtentPointType, FloatTests, Hull1d, Reach, ScaledZero, UvDomain, are_same,"
         " are_same_to_tol, is_zero_to_tol, scaled_zero, };"
-        " use vectors::{Axis, Point2, Point3, Vec2, Vec3, sqrt};"
+        " use vectors::{Axis, PI, Point2, Point3, UnitVec3, Vec2, Vec3, asin, sqrt};"
         " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
         " impl LineHit {} impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
     },
@@ -216,9 +217,6 @@ UNIT = Unit(
     # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
     rattle_only={
         ("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }",
-        ("lib", "Largest"): "trait Largest: Copy { fn max_dimension(self) -> f64; }",
-        ("lib", "<Point2 as Largest>"): "impl Largest for Point2 { fn max_dimension(self) -> f64"
-        " { if self.x.abs() > self.y.abs() { self.x.abs() } else { self.y.abs() } } }",
         ("lib", "Working"): "trait Working { fn working(&self, u: Clamp, v: Clamp) -> Extent2d; }",
         ("lib", "<UvDomain as Working>"): "impl Working for UvDomain { fn working(&self, u: Clamp, v: Clamp) -> Extent2d"
         " { Extent2d::from_intervals(self.u.working(u), self.v.working(v)) } }",
@@ -230,11 +228,6 @@ UNIT = Unit(
         " { fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
     },
     left_out={
-        "extent3d": (
-            "fn Extent3d::cone_bound_to",
-        ),
-        "extent2d": (
-        ),
         "math": (
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
