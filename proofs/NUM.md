@@ -136,3 +136,5 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
+- The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
+  `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
