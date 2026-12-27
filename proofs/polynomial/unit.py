@@ -6,7 +6,8 @@ PLAIN = (
     "solve_quadratic", "exponent", "pow2", "scale", "scale_far", "sign_of", "derivative_discriminant", "smooth_inner",
     "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "newton", "polish", "magnitudes",
     "horner_rule", "taylor", "compensated", "gamma", "horner", "outer_start", "deflated_roots", "monotone_start",
-    "classify",
+    "classify", "cubic_roots", "roots_between", "quadratic_roots", "cubic", "quartic_roots", "scaled_roots",
+    "exact_roots", "solve_cubic", "solve_quartic",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -37,7 +38,23 @@ UNIT = Unit(
         },
     },
     known={"polynomial": {"Deref": "core::ops"}},
-    fixed={},
+    # Functions that only Rattle has.
+    fixed={
+        # `None` for the start that `newton` may have
+        ("lib", "no_start"): 'fn no_start<F: Fn() -> Real + Drop + Unconditional>(_start: F) -> Option<F> { None }',
+        # `inner.iter().flatten()`: its `count` is not total in Rattle
+        ("lib", "found_in"): 'fn found_in(inner: &[Option<Real>; 4]) -> Roots { let mut found = Roots::new(); for root in '
+        'inner { if let Some(x) = *root { found.push(x); } } found }',
+        # a closure of `roots_between` in Rust
+        ("lib", "pick"): 'fn pick<B: Fn() -> Real + Drop + Unconditional>( quadratic: Option<(Real, Real)>, lo: Real, hi: '
+        'Real, start: Option<Real>, fallback: B, ) -> Real { let inside = |t: Real| lo < t && t < hi; '
+        'match (start, quadratic) { (Some(t), _) if inside(t) => t, (_, Some((a, _))) if inside(a) => a, '
+        '(_, Some((_, b))) if inside(b) => b, _ => fallback(), } }',
+        # the function that `scaled_roots` gets as a pointer in Rust
+        ("lib", "solve"): 'fn solve<const N: usize>(c: &[Real; N]) -> Roots { match *c.as_slice() { [c0, c1, c2] => '
+        'quadratic_roots(&[c0, c1, c2]), [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]), [c0, c1, c2, c3, '
+        'c4] => quartic_roots(&[c0, c1, c2, c3, c4]), _ => Roots::new(), } }',
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
         " use core::num::casts::FloatCast; use core::ops::DerefSlice;"
@@ -53,7 +70,7 @@ UNIT = Unit(
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
         " fn is_infinite(self) -> bool { self.abs() == f64::INFINITY } }",
     },
-    # The upper searches have no copy yet.
+    # `merged`, `balanced` and `split` have no copy yet.
     left_out={
         "math": (
             "<Affine as Default>",
@@ -70,18 +87,9 @@ UNIT = Unit(
             *(
                 f"fn {n}"
                 for n in (
-                    "solve_cubic",
-                    "solve_quartic",
-                    "exact_roots",
-                    "scaled_roots",
-                    "quadratic_roots",
-                    "cubic",
-                    "quartic_roots",
                     "merged",
                     "balanced",
                     "split",
-                    "cubic_roots",
-                    "roots_between",
                 )
             ),
         ),
