@@ -185,7 +185,7 @@ UNIT = Unit(
     ),
     complete=("cdt", "replay"),
     not_proved=(
-        "`InsertionCache::build`: the caller must know that the old cache is true (`Sound`). An empty cache is true, and a cache after `build` is true, also after an error",
+        "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
         "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
         " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
