@@ -12,16 +12,16 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `cert/owed.rs` | 0 | 0 | cert | text and proofs in work |
 | `cert/debts.rs` | 13 | 87 | cert | text and proofs in work |
 | `cert/fork.rs` | 37 | 253 | cert | text and proofs in work |
-| `small_matrix.rs` | 8 | 124 | small | text and proofs in work |
-| `polygon.rs` | 3 | 26 | small | text and proofs in work |
-| `exact_sum.rs` | 6 | 26 | small | text and proofs in work |
-| `series.rs` | 43 | 340 | - | not started |
-| `transform.rs` | 32 | 224 | - | not started |
-| `motion2.rs` | 21 | 129 | - | not started |
-| `motion3.rs` | 7 | 112 | - | not started |
-| `mesh_edit.rs` | 8 | 56 | - | not started |
+| `small_matrix.rs` | 8 | 124 | small | proved; the text waits for rules in `compare.py` |
+| `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
+| `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
+| `series.rs` | 43 | 340 | series | text and proofs in work |
+| `transform.rs` | 32 | 224 | place | text and proofs in work |
+| `motion2.rs` | 21 | 129 | motion | text and proofs in work |
+| `motion3.rs` | 7 | 112 | motion | text and proofs in work |
+| `mesh_edit.rs` | 8 | 56 | motion | text and proofs in work |
 | `math.rs` | 123 | 1597 | - | not started |
-| `periodic_extent1d.rs` | 20 | 295 | - | not started |
+| `periodic_extent1d.rs` | 20 | 295 | place | text and proofs in work |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | - | not started |
 | `ordered_solve.rs` | 20 | 436 | - | not started |
@@ -38,3 +38,10 @@ remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`
 Base for the `fmath` parts: `main` at the tag `slow-2`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
 `fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
 The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `interval` and `triangle` now.
+
+## Differences between doc comments and code
+
+- `polygon::signed_area`: "0 for fewer than three points" is false. The point (1e200, 1e200) alone gives NaN, and the empty ring gives -0.0.
+- `small_matrix::inverse_3x3`: the error comes for |det| <= 1e-12, not only for a zero determinant: diag(1e-5, 1e-5, 1e-5) gives an error.
+- `exact_sum::divided_by`: "within one unit in the last place" is proved only when the last term of the expansions is not too large against the
+  total (`Firm`). No counterexample in the Rust code is known.
