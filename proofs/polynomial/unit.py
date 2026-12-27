@@ -138,9 +138,11 @@ UNIT = Unit(
         " And a search below the first sample or above the last sample can start beside this sample (`IsAway`: not further than 2^-51 of the start)."
         " Open: these exceptions, the searches with no `finish`, and one clause for the coefficients of the caller"
         " (`IsCarried` gives the factor between the two polynomials, and `IsStretching` gives the factor between the two roots)",
-        "that `outer_start` gives a point that is not beside its sample. The step of `polish` from a point one unit past the finite end"
-        " can give the same point: x = 1 and the end 1 - 2^-53, because the end + 2 (x - the end) rounds to x. Then `polish` returns x."
-        " With a start that is `IsAway`, `polish` does not get to such a point",
+        "the module contract for a search below the first sample or above the last sample that starts at this sample or beside it."
+        " This occurs: `outer_start` gives the sample when the distance that it adds is less than half a unit there. An example is a search for the"
+        " quartic with the coefficients 0, 1, 4, 6, 9. Runs of the code found no root there that breaks the contract. But a direct call of"
+        " `polish` can return a point that is not near a root: x = 1 and the finite end 1 - 2^-53, because the end + 2 (x - the end)"
+        " rounds to x. To exclude this for `newton`, a limit for the error of the slope at the sample is necessary",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
         " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
         "that two searches on the two sides of one sample do not both return the place of this sample. `push_distinct` then drops one of them."
