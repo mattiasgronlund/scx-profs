@@ -174,10 +174,10 @@ UNIT = Unit(
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
-        "`Triangulation::new`, `Triangulation::insert`, `Triangulation::split`, `refine_kept`, `refine_kept_observing`: when there are segments, the contracts"
-        " give no cause for the error `Lost`. Without segments it is impossible: `Triangulation::new` does not give it if no segment is between two different"
-        " points, and `Triangulation::insert` does not give it if no segment uses a side, each side is locally Delaunay, and there are names for the new"
-        " triangles (`Refused` and `Declines` in `specs/Meshes.antt`)",
+        "`Triangulation::new`, `Triangulation::split`, `refine_kept`, `refine_kept_observing`: when `constrain` runs, the contracts give no cause for the"
+        " error `Lost`. `Triangulation::new` does not give it if no segment is between two different points (`Refused` in `specs/Meshes.antt`)."
+        " `Triangulation::split` does not give it if no segment uses the side, or the two ends are the same point (`Whole`)."
+        " `Triangulation::insert` does not give it, with segments or without them, if there are names for the new triangles (`Declines`)",
         "`Cdt::constrain` and its functions `crossed` and `clear`: for the error `Lost`, the contracts give no cause",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
         " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
