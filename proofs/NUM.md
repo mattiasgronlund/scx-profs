@@ -130,9 +130,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   extreme periods. The report of the lane `ext1` has each case.
 - `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
   `Extent1d::inversion` gives `None` for v = 1e13 in [0, 1]. `is_degenerate`, `t_left_eval` and `expanded_relative` are wrong only for extreme sizes or tolerances.
-- `Extent3d::meets_ray` and `ray_entry` can lose a hit at about 2^46 with the tolerance 0: "never skip a box prematurely" is false. A real case is a point box at 5e13,
-  which the exact ray hits. `can_meet_ray` is proved to lose no hit. For a direction shorter than about 1e-162 or longer than 1e154, the entry of `ray_entry` is wrong.
-  Outside `scx-num`, only tests call the two.
+- `Extent3d::meets_ray` and `ray_entry` can lose a hit far from the box: "never skip a box prematurely" is false. A real case is a point box at 5e13, which the
+  exact ray hits. With the padding 1e-4, a search found lost hits from about 2^43. A hit is also lost when a difference overflows. For a direction near 1e-162,
+  the entry is too large. Proved: `None` is correct up to 2^50 paddings, and the answer is not above the exact distance up to 2^41 paddings. `can_meet_ray` is
+  proved to lose no hit. Outside `scx-num`, only tests call the two.
 - `Extent3d::distance_to_plane` is wrong above 1e20: 1e20 for a box at 1e21, and +1e20 for a box at -1e21. `cone_bound_to` gives the angle NaN for a box at 1e200,
   and a half angle that is too small by rounding (relative error of the sine 3e-16). Outside `scx-num`, only tests call the two.
 - `Extent2d::clip_line` does not give `BIG_DOUBLE` for a segment that misses the box: the unit box, p = (2, 0.5), v = (1, 0), t = 1 give -1.
@@ -141,6 +142,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `Extent2d::intersect_with_infinite_line` gives `None` for the direction (1e-13, 1e-13) through the centre, because a slow direction counts as zero.
 - `Extent3d::intersect_line`: an axis with a slow direction counts as parallel. Box [0, 1e15] x [0, 1] x [0, 1], point (0, -499.5, 0.5) and direction
   (1, 1e-12, 0) give `Through { 0, 1e15 }`, but at 0 the line is outside. The box +-1e30 gives an end at 1e20.
+  It also gives a false `Miss`: the unit box, point (-1, -1, 0.5) and direction (9e-13, 9e-13, 0), which goes through the centre. The same occurs for one slow
+  part of the direction and for a quotient that overflows. Only tests call it.
+- `Reach::covering` gives `None` for the box [0, 1e-162]^3 (the squares underflow) and for [0, 1e154]^3 (they overflow), with the origin 0. The doc comment
+  permits `None` only for a distance that is zero or not finite. Only tests call it.
 - `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
   for the input: [1e-10] x = [1e300] gives `Some` with an infinite `origin`.
 - `dense::least_squares`: [1e200] and [1e-200] give `None`, although the column is independent, and [1e-150] x = [1e200] gives `Some([inf])`.
@@ -251,8 +256,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
 - `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
   `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps`, `evaluate`, `cone_bound_to` (`cone_holds`, with explicit error terms),
-  `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Open: that `Reach::covering` holds the box on
-  exact numbers, a law for `ray_entry`, and that `radius_upper` is not a NaN for finite input (it needs a promise of `norm3_upper` in `interval`).
+  `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Also proved on exact
+  numbers, with conditions: `ray_entry` and `meets_ray` (`SeesAll`, `NotPast`), `intersect_line` (`LineMeans`) and `Reach::covering` (`CoversBox`). `radius_upper` is a
+  number for each input, and it is finite for coordinates up to 2^1017. `norm3_upper` is finite for sizes up to 2^1019. Open: how much too small the answer of
+  `ray_entry` can be, `Through` on a slow axis, the exact limit for a finite `norm3_upper`, and a law for `None` of `covering`.
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
 - `rational`: `scale_by_pow2` is exact in the normal range. Below it, the error is at most 3/4 of 2^-1074, and the result is the nearest double for
   `exp >= -1022`, or for `abs(x) >= 1` and `exp >= -2044`. In other cases the code can round two times, as its doc comment says: 1.375 * 2^-51 with -1023
@@ -265,20 +272,26 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
   `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
-  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false: `outside_counterexample`), and results that overflow.
+  `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false: `outside_counterexample`), and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: on `num-svd950`, the contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give `A = U diag(w) V^T` with
   orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence. The present text here is the one before #950.
 - `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
-- `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
+- `arcs2d`, filters: `tangent_arc_filtered` is within its bounds for all finite inputs (`TangentSafe`). `circle_filtered` and `bisector_filtered` are within
+  their bounds if each coordinate is zero, or at least 2^-917 in size (`CentreInput`, `CircleFilter.circle_input`, `BisectorInput`). For the bisector, only the
+  coordinates of the two ends need this. Open: smaller coordinates that are not zero, in the second tries. A test of 357173 answers found no error above its bound.
 - `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
-  `RadiusLaws`, `UnitLaws`). Open: that the selected middle of the two radius functions is the exact nearest one (the laws say "one of the four exact
-  middles"), and the bound of `third_by_radius_exact` for sizes between about 2^-1023 and 2^-1019.
-- `arcs2d`, false promise (repeated with the real Rust code): the bound of `third_by_radius_exact` is too small for sizes below about 2^-1023. In units of
-  2^-1074, s = (1,0), e = (1,4), h = (40,-40), r = 3 give (4,2) with the bound 2; the nearest exact middle is 2.236 units away. Proved in its place: the error
-  is at most the bound plus 2^-1073.
+  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). `third_by_radius_exact` selects a middle that
+  is almost the nearest: no other try with a finite computed distance is nearer by more than `extra` (`RadiusNearest`).
+- `arcs2d`, false promises of `third_by_radius_exact` (repeated with the real Rust code), with inputs s, e, h, r:
+  - "The first on a tie": (-5,-2), (0,-5), (-20,7), 10 gives the third middle, not the second.
+  - "The nearest", when the distances overflow: (1e308,1), (1e308,-1), (-1.2e308,0), 1e307 gives a farther middle.
+  - "The nearest", when the nearest middle is not representable: (1.7e308,1), (1.7e308,-1), (1.79e308,0), 5e306 gives another middle, not `Unrepresentable`.
+  - The bound can be too small below 2^-1023. In units of 2^-1074, (1,0), (1,4), (40,-40), 3 give (4,2) with the bound 2; the nearest exact middle is 2.236
+    units away. The bound is correct if a coordinate of the answer is above 2^-1023 in size, or if the exact distance from the middle of the chord is at least
+    2^-1024 + 2^-1073. With no condition, the error is at most the bound plus 2^-1073.
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
