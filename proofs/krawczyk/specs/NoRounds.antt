@@ -1,0 +1,109 @@
+-- `newton` has one system and stops at a step that is not smaller than the last one. Thus its iterates do not go round.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+use native.Nat as Nat
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.krawczyk.specs.Inverses use zero_float
+from Rattle.krawczyk.specs.Newton use finite_steps, size_from, step
+from Rattle.krawczyk.specs.NewtonPath use Along, Iterate, Moves, RoundAt, first
+from Rattle.krawczyk.specs.Rounds use GivesOne, InvertsOne, join, same_state
+from RattleFloats.Ieee use Float, down, fin, finite, inf, le, lt, nan
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Chain use le_in, le_of_not-lt, le_out
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The order of doubles
+
+le_trans : (x y z : Float) → T (le x y) → T (le y z) → T (le x z)
+le_trans (fin s m e) (fin t n d) (fin u k c) first second =
+    let one = Nat.mul-le-mul_right (down c) (le_out s m e t n d first) in
+    let two = Nat.mul-le-mul_right (down e) (le_out t n d u k c second) in
+    le_in s m e u k c (Nat.le_of_mul-le-mul_right {k = down d} (omega only (one, two)) (down_pos d))
+le_trans _ _ _ first second = grind_qf
+
+le_same : (x : Float) → NotNan x → T (le x x)
+le_same (fin s m e) _ = le_in s m e s m e omega
+le_same (inf _) _ = grind_qf
+le_same (nan _ _ _) never = absurd never
+
+lt_le : (x y : Float) → T (lt x y) → T (le x y)
+lt_le _ _ passes = grind_qf
+
+other_way : (x y : Float) → NotNan x → NotNan y → le x y ≡ false → T (le y x)
+other_way x y p q not_below = grind_qf only (le_of_not-lt x y p q, lt_le x y, not_below)
+
+-- `y` is below `x`, and `z` below `y`.
+falls_on : (x y z : Float) → NotNan y → NotNan z → le x y ≡ false → le y z ≡ false → le x z ≡ false
+falls_on x y z q r one two = grind_qf only (le_trans x z y, other_way y z q r two, one)
+
+-- ---- The size of a finite step is a number.
+
+greatest_number : (m x : Float) → NotNan m → finite x ≡ true → NotNan (greatest m (abs x))
+greatest_number m x p q = grind_qf only (p, q)
+
+size_number : (f : List Float) (m : Float) (c : List (List Float)) → NotNan m → finite_steps f c ≡ true → NotNan (size_from f m c)
+size_number f m [] number _ = number
+size_number f m (row ∷ c) number all_ =
+    size_number f (greatest m (abs (step row f))) c (greatest_number m (step row f) number (grind only (all_))) (grind only (all_))
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) (no_value : List Float → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) (both : Type 0) (halvings : ℕ) where
+  -- All the values are of one system.
+  abbrev pub OneSystem : Type ℓ
+  OneSystem = (y f y' f' : List Float) (j j' : List (List Float)) (now now' : ℕ) → gives y f j now → gives y' f' j' now' → now ≡ now'
+
+  -- What the loop knows after a step: a size that is a number, and the system of that step
+  abbrev Fine : Iterate → Type ℓ
+  Fine i = NotNan i.last × (was : ℕ) × (i.system ≡ some was) × (y f : List Float) × (j : List (List Float)) × gives y f j was
+
+  fine : (s i : Iterate) → Moves gives no_value inverse both halvings s i → Fine i
+  fine s i (y, now, _, _, (_, f, j, c, given_, _, tested, size, _, _, _), _, _, at) =
+      (subst NotNan (sym size) (size_number f zero_float c tt tested), now, at, y, f, j, given_)
+
+  falls : (both → ⊥) → OneSystem → (s i : Iterate) → Fine s → Moves gives no_value inverse both halvings s i → le s.last i.last ≡ false
+  falls one_rule one s i (_, was, is_was, y', f', j', gave) (y, now, last, _, (_, f, j, c, given_, _, _, _, _, _, compared), (_, more), _, _) =
+      elim compared [
+        | inl (_, same, _) ↦ elim more [
+            | inl smaller ↦ subst (λ l. le l i.last ≡ false) same smaller
+            | inr (never, _) ↦ absurd (one_rule never)
+          ]
+        | inr (other, is_other, not_same, _, _) ↦
+            absurd (not_same (some_inj.0 (sym is_other ∙ is_was) ∙ one y' f' y f j' j was now gave given_))
+      ]
+
+  -- The last step of a path is smaller than the one before the path.
+  all_fall : (both → ⊥) → OneSystem → (n : ℕ) (s e : Iterate) → Fine s → Along gives no_value inverse both halvings s (suc n) e
+      → Fine e × (le s.last e.last ≡ false)
+  all_fall one_rule one zero s e good (from_, none_yet, moves) =
+      (fine from_ e moves, falls one_rule one s e good (subst (λ s. Moves gives no_value inverse both halvings s e) none_yet.lower moves))
+  all_fall one_rule one (suc n) s e good (from_, path, moves) =
+      let (good_from, below) = all_fall one_rule one n s from_ good path in
+      let good_e = fine from_ e moves in
+      (good_e, falls_on s.last from_.last e.last good_from.0 good_e.0 below (falls one_rule one from_ e good_from moves))
+
+  -- With the rule of the step alone, one system, and a function and an inverse with one result for each argument, there is no round.
+  pub no_round : (both → ⊥) → OneSystem → GivesOne gives → InvertsOne inverse → (start y : List Float)
+      → RoundAt gives no_value inverse both halvings start y → ⊥
+  no_round one_rule one gives_one one_inverse start y (m, t, zero, q, s, i, e, before, there, back, some_, _, _, _, _, _, _, _, _, _, _) = absurd (omega only (some_))
+  no_round one_rule one gives_one one_inverse start y (zero, t, suc d, q, s, i, e, before, there, back, _, _, _, _, _, begun, _, _, _, _, _) =
+      begun (ap (λ s. s.before) before.lower)
+  no_round one_rule one gives_one one_inverse start y (suc m, t, suc d, q, s, i, e, before, there, back, _, _, _, same_y, same, begun, _, _, _, _, _) =
+      let whole : Along gives no_value inverse both halvings s (suc (d + t)) e =
+            subst (λ n. Along gives no_value inverse both halvings s n e) (counts d t)
+              (join gives no_value inverse both halvings t (suc d) s i e there back) in
+      let (from_, _, moves) = before in
+      let (good, below) = all_fall one_rule one (d + t) s e (fine from_ s moves) whole in
+      let again : e ≡ s = same_state gives no_value inverse both halvings gives_one one_inverse start (suc d + (t + suc m)) (suc m) e s
+            (join gives no_value inverse both halvings (t + suc m) (suc d) (first start) i e
+              (join gives no_value inverse both halvings (suc m) t (first start) s i before there) back) before same_y same
+            (λ gone. begun (sym same ∙ gone)) in
+      grind only (le_same e.last good.0, subst (λ x. le x.last e.last ≡ false) (sym again) below)
+    where
+      counts : (d t : ℕ) → suc d + t ≡ suc (d + t)
+      counts d t = omega
