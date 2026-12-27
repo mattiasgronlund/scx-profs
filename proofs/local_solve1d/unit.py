@@ -113,9 +113,12 @@ UNIT = Unit(
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
     not_proved=(
-        "with `Minimize` or `Maximize`, that no call is at a NaN when `max_iter * desired_accuracy` is 1 or more: the clause `no_nan_search` of `solve`"
-        " and `solve_traced` needs a smaller product",
-        "on a half line and in the unbounded domain, that no call is at a NaN for a function without a limit, for example `t - 0.5`:"
-        " the clauses `no_nan` and `no_nan_search` need values of at most 2^900 in size at each parameter of at most 2^1000 in size",
+        "with `Minimize` or `Maximize`, that no call is at a NaN when `max_iter * desired_accuracy` is 1 or more and `max_iter` is large: the clause"
+        " `step_by_step` of `solve` and `solve_traced` needs `size * 4^max_iter` of at most 2^1002, where `size` is 1 or more and is a limit for the"
+        " sizes in the domain. For a size of 1, this is true up to 501 iterations. The accuracy must be finite, and its product with that number must"
+        " be at most 2^1008",
+        "on a half line and in the unbounded domain, that no call is at a NaN after a step to a parameter above 2^1000 in size: the clause"
+        " `step_by_step` of `solve` and `solve_traced` needs shorter steps in the run. The promise is false for steps without a limit: with the"
+        " constant answer (1e300, 1e-11) the Rust code has calls at `-inf`",
     ),
 )

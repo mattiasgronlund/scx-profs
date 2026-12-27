@@ -67,7 +67,8 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
-        " Verdict, gamma }; use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
+        " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
+        " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
         " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
