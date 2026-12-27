@@ -1,0 +1,248 @@
+-- The alignment against exact arithmetic: the exact source frame of the features that the caller gives, how near the computed source
+-- frame is to it, and how near the computed motion is to the exact rigid motion that carries it to the target frame.
+from Prim.Native.Nat use ◌^◌
+from Rattle.affine.specs.Axes use AxesWithin
+from Rattle.affine.specs.Contracts use GoodFrame
+from Rattle.affine.specs.Formulas use apply, vector_of
+from Rattle.affine.types use Affine, Frame
+from Rattle.align_321.specs.Contracts use AlignedBy, AlongLeast, GivenAs, GoodAligned, PlaneOf, SourceOf
+from Rattle.align_321.specs.Distance use FrameNear, MapNear, aligned_moves, moveR, turnR, units
+from Rattle.align_321.specs.Formulas use motion, on_plane, source_error
+from Rattle.align_321.specs.Moved use foot, foot_near, moves_near, origin_limit, turns_near
+from Rattle.align_321.specs.Source use Directs, IsExactAxes, IsMiddling, IsOpen, accepted, axes_near, way_of, x_limit, z_limit
+from Rattle.align_321.specs.Turned use add_length, field_length, more, near_length, same_length, ulps, unit_length
+from Rattle.align_321.types use Align321Error, Aligned, Primary, PrimaryFit, Secondary
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.fit.specs use direction_of as unit_or_z, unit_z, vector
+from Rattle.fit.specs.Lemmas.Directed use direction_limit, directed, unit_directed
+from Rattle.fit.specs.Lemmas.Ideal use Ideal
+from Rattle.fit.specs.Lemmas.Reals use Bounds, BoundsV, Close, CloseV, Length, R3, dotR, length_by, minusR, real, sized, three
+from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit, dot, gap, has_unit, project_point, unit
+from Rattle.vectors.specs.Lemmas.Finite use finite_difference, finite_product, finite_sum, unit_fine
+from Rattle.vectors.specs.Lemmas.Limits use Within
+from Rattle.vectors.specs.Lemmas.Size use each_near
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.Real use rat_nonneg
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, square, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SQ
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, None, Ok, Result
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌//◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌≡◌
+
+-- ---- The normal
+
+-- The exact way of the normal: the vector that the caller gives, or the normal of the fitted plane. The distance of a fitted plane from
+-- the best plane of the points is a subject of the crate `fit`.
+abbrev pub normal_way : Primary → PrimaryFit → Vec3 ℚ
+normal_way (Primary.Given _ v) plane = record { x = val v.x; y = val v.y; z = val v.z }
+normal_way (Primary.Points _) plane = let n = plane.normal.field-0 in record { x = val n.x; y = val n.y; z = val n.z }
+
+-- A near-unit vector is near its own exact unit vector.
+self_directed : (n : Vec3 Float) → IsNearUnit n → (N : R3) × Directs (record { x = val n.x; y = val n.y; z = val n.z }) N × CloseV (rat direction_limit) (real n) N
+self_directed n near =
+    directed n Q.𝟙 (val n.x) (val n.y) (val n.z) (SQ.lin tt (reify SQ.atom) unfold SQ.follows in tt) near (own (val n.x)) (own (val n.y)) (own (val n.z))
+  where
+    own : (a : ℚ) → Q.◌≤◌ (Q.abs (Q.◌-◌ a (Q.◌*◌ a Q.𝟙))) (Q.◌+◌ (Q.◌*◌ (Q.◌+◌ (6 // (2 ^ 52)) (1 // (2 ^ 60))) (Q.abs (Q.◌*◌ a Q.𝟙))) (1 // (2 ^ 900)))
+    own a =
+      let k = SQ.◌&◌ (Order.abs_nonneg ℚ_algebra (Q.◌*◌ a Q.𝟙)) (//_nonneg 1 1) in
+      Order.abs-≤ ℚ_algebra _ _ (SQ.lin k (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin k (reify SQ.atom) unfold SQ.follows in tt)
+
+z_near : IsNearUnit unit_z
+unfolding native.Rat.◌≤◌ native.Rat.leb native.Rat.max native.Rat.◌+◌ native.Rat.◌*◌ RattleFloats.Value.val native.Rat.◌//◌ native.Rat.neg
+z_near = tt
+
+or_z_near : (v : Vec3 Float) → IsNearUnit (unit_or_z v)
+or_z_near v = cond_ind IsNearUnit (has_unit v) _ _ (λ some. each_near v (true_of_T _ some)) (λ _. z_near)
+
+normal_near : (primary : Primary) (tol : Float) (plane : PrimaryFit) → PlaneOf primary tol plane
+    → IsNearUnit plane.normal.field-0 × ((N : R3) × Directs (normal_way primary plane) N × CloseV (rat direction_limit) (real plane.normal.field-0) N)
+normal_near (Primary.Points points) tol plane (_, _, (_, _, _, _, _, _, _, _, _, (vectors, _, is))) =
+    let near = subst⁻¹ IsNearUnit is (or_z_near (vector vectors 0)) in
+    (near, self_directed plane.normal.field-0 near)
+normal_near (Primary.Given p v) tol plane (_, some, _, is, _, _, _, _) =
+    subst⁻¹ (λ n. IsNearUnit n × ((N : R3) × Directs (record { x = val v.x; y = val v.y; z = val v.z }) N × CloseV (rat direction_limit) (real n) N)) is
+      (each_near v some, unit_directed v some)
+
+-- When the foot is finite, the origin of the plane and the normal are finite too.
+foot_finite : (p o : Point3 Float) (n : Vec3 Float) → FiniteP (project_point p o n) → FiniteP o × FiniteV n
+foot_finite p o n (X, Y, Z) =
+    let g = gap p o in
+    let s = dot g n in
+    let a = Ops.◌*◌ g.x n.x in let b = Ops.◌*◌ g.y n.y in let c = Ops.◌*◌ g.z n.z in
+    let (nx, S) = finite_product n.x s (finite_difference p.x (Ops.◌*◌ n.x s) X).1 in
+    let (ny, _) = finite_product n.y s (finite_difference p.y (Ops.◌*◌ n.y s) Y).1 in
+    let (nz, _) = finite_product n.z s (finite_difference p.z (Ops.◌*◌ n.z s) Z).1 in
+    let (AB, C) = finite_sum (Ops.◌+◌ a b) c S in
+    let (A, B) = finite_sum a b AB in
+    (((finite_difference p.x o.x (finite_product g.x n.x A).0).1, (finite_difference p.y o.y (finite_product g.y n.y B).0).1, (finite_difference p.z o.z (finite_product g.z n.z C).0).1), (nx, ny, nz))
+
+-- ---- The conditions and the promise
+
+-- The conditions for the features: the sine of the angle between the secondary way and the normal is at least `1 / m`, `m` is at
+-- most 2^32, and the secondary way is not extremely short or long.
+abbrev pub AreOpen : ℚ → Vec3 ℚ → Vec3 ℚ → Type 0
+AreOpen m D W = Q.◌≤◌ Q.𝟘 m × Q.◌≤◌ m (Q.nat (2 ^ 32)) × IsOpen m D W × IsMiddling D
+
+-- `M` is at least 0 and at most 2^498.
+abbrev pub IsRoom : ℚ → Type 0
+IsRoom M = Q.◌≤◌ Q.𝟘 M × Q.◌≤◌ M (Q.nat (2 ^ 498))
+
+-- The exact source frame has the axes `i` and the origin `foot p o N`. The axes of `f` are within (87 m + 277) / 2^52 and 38 / 2^52 of the
+-- exact ones, and the origin is within 200 / 2^52 of the exact foot, relative to the largest coordinate `M` of the two points.
+abbrev pub IsNearSource : Vec3 ℚ → PrimaryFit → Secondary → Point3 Float → List Bool → Frame → ℚ → Ideal → R3 → Type 1
+IsNearSource W plane secondary p flip f m i N =
+    Directs W N × IsExactAxes (way_of secondary) W flip i × CloseV (x_limit m) (real f.x.field-0) i.x × CloseV z_limit (real f.z.field-0) i.z
+    × ((M : ℚ) → IsRoom M → Within M (vector_of p) → Within M (vector_of plane.origin)
+        → CloseV (origin_limit M) (real (vector_of f.origin)) (foot (real (vector_of p)) (real (vector_of plane.origin)) N))
+
+-- The limit for each entry of the matrix is (131 m + 800) / 2^52.
+abbrev pub turn_error : ℚ → ℝ
+turn_error m = rat m * ulps (131 // 1) + ulps (800 // 1)
+
+-- The limit for the translation and for the image of a point is (460 m + 3500) / 2^52, relative to `M`.
+abbrev pub place_error : ℚ → ℚ → ℝ
+place_error m M = (rat m * ulps (460 // 1) + ulps (3500 // 1)) * rat M + rat (1 // (2 ^ 930))
+
+-- The motion against the exact rigid motion that carries the exact source frame (`i`, `O`) to the exact target frame (`j`, the target
+-- origin): the matrix, the translation, and the image of each point with coordinates of at most `M`.
+abbrev pub IsNearMotion : Affine → Ideal → R3 → Ideal → R3 → ℚ → ℚ → Type 0
+IsNearMotion move i O j n m M =
+    MapNear (turn_error m) (place_error m M) move (turnR i j) (moveR i O j n)
+    × ((q : Point3 Float) → FiniteP q → Within M (vector_of q)
+        → FiniteP (apply move q) × CloseV (place_error m M) (real (vector_of (apply move q))) (moveR i O j n (real (vector_of q))))
+
+-- The conditions for the motion: the axes of the target are within 11 / 2^52 of unit and square, its origin is finite, and `M` is at least as
+-- large as each coordinate of the point, of the origin of the plane, and of the origins of the two frames.
+abbrev pub CanMove : ℚ → PrimaryFit → Point3 Float → Frame → Frame → Type 0
+CanMove M plane p source target =
+    IsRoom M × Within M (vector_of p) × Within M (vector_of plane.origin) × Within M (vector_of source.origin) × Within M (vector_of target.origin)
+    × FiniteP target.origin × AxesWithin (11 // (2 ^ 52)) target.x.field-0 target.z.field-0
+
+-- The alignment against exact arithmetic. `i` and `N` give the exact source frame, and `j` is an exact frame near the target.
+abbrev pub IsNearAligned : Primary → Secondary → Point3 Float → List Bool → Frame → Aligned → Type 1
+IsNearAligned primary secondary p flip target found =
+    let W = normal_way primary found.plane in
+    (m : ℚ) → AreOpen m (way_of secondary) W
+    → (i : Ideal) × (N : R3) × IsNearSource W found.plane secondary p flip found.source m i N
+      × ((M : ℚ) → CanMove M found.plane p found.source target
+          → (j : Ideal) × FrameNear (units 22) target j
+            × IsNearMotion found.motion i (foot (real (vector_of p)) (real (vector_of found.plane.origin)) N) j (real (vector_of target.origin)) m M)
+
+-- ---- The source frame
+
+pub source_near : (W : Vec3 ℚ) (N : R3) (plane : PrimaryFit) (secondary : Secondary) (p : Point3 Float) (flip : List Bool) (tol off : Float) (f : Frame) (m : ℚ)
+    → source_error plane secondary p flip tol ≡ None → SourceOf plane secondary p flip f off → FiniteP f.origin → IsNearUnit plane.normal.field-0
+    → Directs W N → CloseV (rat direction_limit) (real plane.normal.field-0) N → AreOpen m (way_of secondary) W
+    → (i : Ideal) × IsNearSource W plane secondary p flip f m i N × Length (x_limit m) (minusR (real f.x.field-0) i.x) × Length (ulps (66 // 1)) (minusR (real f.z.field-0) i.z)
+source_near W N plane secondary p flip tol off f m passed source OF near way close (m0, m1, open_by, middling) =
+    let ((o_is, _, _), _) = source in
+    let (P, _, _, _) = accepted plane secondary p flip tol passed in
+    let n = plane.normal.field-0 in
+    let (OP, FN) = foot_finite p plane.origin n (subst FiniteP o_is OF) in
+    let (i, exact, x, z, z_close) = axes_near plane secondary p flip tol off f W N m passed source FN near way close m0 m1 open_by middling in
+    let (x1, x2, x3) = field_length _ x in
+    ( i
+    , (way, exact, (close_of x1, close_of x2, close_of x3), z_close, λ M room pb ob.
+        subst⁻¹ (λ (o : Point3 Float). CloseV (origin_limit M) (real (vector_of o)) (foot (real (vector_of p)) (real (vector_of plane.origin)) N)) o_is
+          (foot_near p plane.origin n N M room.0 room.1 P OP FN near pb ob way.0 close).1)
+    , x, z )
+  where
+    close_of : {e a b : ℝ} → Bounds e (a - b) → Close e a b
+    close_of h = h
+
+-- ---- The motion
+
+flipped : {e : ℝ} (v w : R3) → Length e (minusR v w) → Length e (minusR w v)
+flipped v w (e0, h) = (e0, lin h (reify atom) unfold follows in tt)
+
+joined : {e f : ℝ} (u v w : R3) → Length e (minusR u v) → Length f (minusR v w) → Length (e + f) (minusR u w)
+joined u v w h k = same_length _ _ (to_≡ (lin tt (reify atom) unfold follows in tt), to_≡ (lin tt (reify atom) unfold follows in tt), to_≡ (lin tt (reify atom) unfold follows in tt)) (add_length _ _ h k)
+
+-- A limit against `v`, and a limit for the distance of `v` from `w`
+onward : {e l g : ℝ} (u v w : R3) → CloseV e u v → Length l (minusR v w) → e + l ≤ g → CloseV g u w
+onward {e} {l} {g} u v w ((a, a'), (b, b'), (c, c')) h few =
+    let ((x, x'), (y, y'), (z, z')) = field_length _ h in
+    ( (lin (a & x & few) (reify atom) unfold follows in tt, lin (a' & x' & few) (reify atom) unfold follows in tt), (lin (b & y & few) (reify atom) unfold follows in tt, lin (b' & y' & few) (reify atom) unfold follows in tt)
+    , (lin (c & z & few) (reify atom) unfold follows in tt, lin (c' & z' & few) (reify atom) unfold follows in tt) )
+
+near_axis : (l : ℝ) (f k i : R3) → Length l (minusR f i) → CloseV (units 22) f k → Length (ulps (39 // 1) + l) (minusR k i)
+near_axis l f k i h close =
+    joined k f i (flipped f k (near_length f k close (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt))) h
+
+motion_moves : (move : Affine) (i k j : Ideal) (O o n : R3) (m M : ℚ) → Q.◌≤◌ Q.𝟘 m → Q.◌≤◌ Q.𝟘 M
+    → Length (ulps (39 // 1) + x_limit m) (minusR k.x i.x) → Length (ulps (39 // 1) + ulps (66 // 1)) (minusR k.z i.z)
+    → BoundsV (rat M) o → Length (ulps (347 // 1) * rat M + rat (1 // (2 ^ 948))) (minusR O o)
+    → MapNear (units 161) (units 380 * rat M + rat (1 // (2 ^ 950))) move (turnR k j) (moveR k o j n)
+    → ((q : Point3 Float) → FiniteP q → Within M (vector_of q)
+        → FiniteP (apply move q) × CloseV (units 906 * rat M + rat (1 // (2 ^ 940))) (real (vector_of (apply move q))) (moveR k o j n (real (vector_of q))))
+    → IsNearMotion move i O j n m M
+motion_moves move i k j O o n m M m0 M0 X Z ob E (fine, (e1, e2, e3), shift) points =
+    ( ( fine
+      , (onward _ _ _ e1 (turned (three 𝟙 𝟘 𝟘) one) entry, onward _ _ _ e2 (turned (three 𝟘 𝟙 𝟘) two) entry, onward _ _ _ e3 (turned (three 𝟘 𝟘 𝟙) three') entry)
+      , onward _ _ _ shift (moved (three 𝟘 𝟘 𝟘) none) (lin (mR ✕ MR & mR & MR) (reify atom) unfold follows in tt) )
+    , λ q Q qb.
+        let (F, close) = points q Q qb in
+        (F, onward _ _ _ close (moved (real (vector_of q)) (sized _ _ qb.0, sized _ _ qb.1, sized _ _ qb.2)) (lin (mR ✕ MR & mR & MR) (reify atom) unfold follows in tt)) )
+  where
+    mR : 𝟘 ≤ rat {R = ℝ} m
+    mR = rat_nonneg m m0
+    MR : 𝟘 ≤ rat {R = ℝ} M
+    MR = rat_nonneg M M0
+    a : ℝ
+    a = ulps (39 // 1) + x_limit m
+    b : ℝ
+    b = ulps (39 // 1) + ulps (66 // 1)
+    none : BoundsV (rat M) (three 𝟘 𝟘 𝟘)
+    none = let h : Bounds (rat M) 𝟘 = (lin MR (reify atom) unfold follows in tt, lin MR (reify atom) unfold follows in tt) in (h, h, h)
+    one : Length 𝟙 (three 𝟙 𝟘 𝟘)
+    one = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+    two : Length 𝟙 (three 𝟘 𝟙 𝟘)
+    two = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+    three' : Length 𝟙 (three 𝟘 𝟘 𝟙)
+    three' = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+    turned : (v : R3) → Length 𝟙 v → Length (rat (3 // 2) * ((ulps (39 // 1) + x_limit m) + (ulps (39 // 1) + ulps (66 // 1))) * 𝟙) (minusR (turnR k j v) (turnR i j v))
+    turned v h = turns_near i k j _ _ 𝟙 v X Z h
+    entry : units 161 + rat (3 // 2) * ((ulps (39 // 1) + x_limit m) + (ulps (39 // 1) + ulps (66 // 1))) * 𝟙 ≤ turn_error m
+    entry = lin mR (reify atom) unfold follows in tt
+    moved : (v : R3) → BoundsV (rat M) v
+        → Length (rat (3 // 2) * ((ulps (39 // 1) + x_limit m) + (ulps (39 // 1) + ulps (66 // 1))) * (rat (7 // 2) * rat M) + (ulps (347 // 1) * rat M + rat (1 // (2 ^ 948)))) (minusR (moveR k o j n v) (moveR i O j n v))
+    moved v (x, y, z) =
+      let long : Length (rat (7 // 2) * rat M) (minusR v o) =
+        length_by _ _ _ _ _ (apart x ob.0) (apart y ob.1) (apart z ob.2) (lin MR (reify atom) unfold follows in tt) (lin (square (rat M)) (reify atom) unfold follows in tt) in
+      moves_near i k j _ _ _ _ O o n v X Z long E
+      where
+        apart : {p q : ℝ} → Bounds (rat M) p → Bounds (rat M) q → Bounds (rat (2 // 1) * rat M) (p - q)
+        apart (h, h') (l, l') = (lin (h & l') (reify atom) unfold follows in tt, lin (h' & l) (reify atom) unfold follows in tt)
+
+-- The alignment that the code gives is near the exact one. `AlignedBy` and `GoodAligned`, the two other promises, are the only conditions.
+pub aligned_near : (primary : Primary) (secondary : Secondary) (p : Point3 Float) (flip : List Bool) (target : Frame) (tol : Float) (found : Aligned)
+    → AlignedBy primary secondary p flip target tol (Ok found) → GoodAligned target found → IsNearAligned primary secondary p flip target found
+aligned_near primary secondary p flip target tol found (_, plane_is, passed, source, _, move_is) (_, _, good, _) m open_by =
+    let W = normal_way primary found.plane in
+    let (near, (N, way, close)) = normal_near primary tol found.plane plane_is in
+    let (i, all, x, z) = source_near W N found.plane secondary p flip tol found.off_plane found.source m passed source good.0 near way close open_by in
+    let o = real (vector_of found.source.origin) in
+    let O = foot (real (vector_of p)) (real (vector_of found.plane.origin)) N in
+    ( i, N, all
+    , λ M (room, pb, planeb, sb, tb, T, target_fine).
+        let (k, j, (F, G, moves, points)) = aligned_moves found target M move_is good T target_fine room.0 room.1 sb tb in
+        let (_, _, (kx, kz)) = F in
+        let (_, _, _, _, origin) = all in
+        let off = origin M room pb planeb in
+        let M0 = rat_nonneg M room.0 in
+        let E : Length (ulps (347 // 1) * rat M + rat (1 // (2 ^ 948))) (minusR O o) =
+          flipped o O (near_length o O off (lin M0 (reify atom) unfold follows in tt) (lin (square (rat M) & M0) (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt)) in
+        (j, G, motion_moves found.motion i k j O o (real (vector_of target.origin)) m M open_by.0 room.0 (near_axis _ _ k.x i.x x kx) (near_axis _ _ k.z i.z z kz)
+          (sized _ _ sb.0, sized _ _ sb.1, sized _ _ sb.2) E moves points) )
