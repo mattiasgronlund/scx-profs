@@ -15,7 +15,7 @@ use errors::{ErrorKind, Invalid, NumError};
 use extents::Extent3d;
 use interval::{Ivl, norm3_upper, round_up};
 use ranges::Extent1d;
-use vectors::{FloatTests, Point2, Point3, UnitVec2, UnitVec3, Vec2, Vec3};
+use vectors::{EFF_ZERO, FloatTests, Point2, Point3, UnitVec2, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
 
@@ -1108,6 +1108,13 @@ impl Frame {
         let normal = ax.cross(ay);
         let origin = a.apply(self.origin);
         let side = az.dot(normal);
+        // The product of three images can leave the range of `f64` where the images do not,
+        // and its sign is then lost.
+        let side = if side.abs() > 1e-100 && side.abs() < 1e100 {
+            side
+        } else {
+            scaled_images(ax, ay, az).map_or(side, |(_, _, sense)| sense.sign())
+        };
         let sense = if side > 0.0 {
             Sense::Forward
         } else if side < 0.0 {
@@ -1132,7 +1139,13 @@ impl Frame {
         if let Some(frame) = self.square_image(origin, ax, ay, az, sense) {
             return Some((frame, sense));
         }
-        Some((Self::new(origin, normal, ax)?, sense))
+        if let Some(frame) = Self::new(origin, normal, ax) {
+            return Some((frame, sense));
+        }
+        // `new` takes no axis shorter than `EFF_ZERO`, and `normal` is as long as the square
+        // of the scale.
+        let (x, normal, sense) = scaled_images(ax, ay, az)?;
+        Some((Self::new(origin, normal, x)?, sense))
     }
 
     #[total]
@@ -1162,6 +1175,31 @@ impl Frame {
             x: UnitVec3::kept(x),
             z: UnitVec3::kept(z),
         })
+    }
+}
+
+/// The images of the axes over the largest coordinate of the three: that of x, its cross
+/// product with that of y, and the side of this product that the image of z is on. `None`
+/// where the triple product is less than [`EFF_ZERO`], or is NaN. One size for the three keeps
+/// an image that is only the rounding of the others small, so it gives no direction.
+#[total]
+#[cold]
+fn scaled_images(ax: Vec3, ay: Vec3, az: Vec3) -> Option<(Vec3, Vec3, Sense)>
+    ensures { result ≡ specs.scaled_images ax ay az }
+{
+    let size = ax
+        .max_dimension()
+        .max(ay.max_dimension())
+        .max(az.max_dimension());
+    let x = ax / size;
+    let normal = x.cross(ay / size);
+    let side = (az / size).dot(normal);
+    if side >= EFF_ZERO {
+        Some((x, normal, Sense::Forward))
+    } else if side <= -EFF_ZERO {
+        Some((x, normal, Sense::Reversed))
+    } else {
+        None
     }
 }
 

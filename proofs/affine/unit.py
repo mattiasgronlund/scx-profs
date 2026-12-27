@@ -25,6 +25,8 @@ UNIT = Unit(
     rust={"math": "crates/scx-num/src/math.rs", "frame": "crates/scx-num/src/frame.rs",
           "certified": "crates/scx-num/src/certified.rs"},
     rattle={"lib": "proofs/affine/src/lib.rt", "rt_certified": "proofs/affine/src/certified.rt"},
+    others={"rt_vectors": "proofs/vectors/src/lib.rt"},
+    taken={("lib", "EFF_ZERO"): "rt_vectors"},
     functions={
         **{("lib", f"Affine::{n}"): "math" for n in MAP},
         ("lib", "<Affine as Default>::default"): "math",
@@ -45,10 +47,11 @@ UNIT = Unit(
         ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>::try_from"): "math",
         ("lib", "<[[f64; 4]; 4] as From<Affine>>::from"): "math",
         ("lib", "Frame::toward_y"): "frame",
+        ("lib", "scaled_images"): "frame",
     },
     imports={
         "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}},
-        "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math",
+        "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math", "EFF_ZERO": "crate::math",
                   **{n: "crate::vector3d" for n in ("Point3", "UnitVec3", "Vec3")}},
         "certified": {},
     },
@@ -68,7 +71,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ EFF_ZERO, FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
