@@ -1,0 +1,373 @@
+-- How many roots `roots_between` finds: one at each zero sample, and one between two samples of different signs.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ℕ
+from Rattle.polynomial.crate.proofs.Sizes use if_false
+from Rattle.polynomial.specs.Between use AreClassified, somes
+from Rattle.polynomial.specs.Contracts use IsClassified, IsSettled, listed, pushed, pushed_distinct, same_last
+use Rattle.polynomial.specs.Model as model
+from Rattle.polynomial.specs.Order use Stays
+from Rattle.polynomial.types use Roots, Sample
+from RattleFloats.Ieee use Float, le
+from RattleFloats.Support.Numbers use T, leb
+from RattleFloats.Value use IsFinite
+from RattleIeee.Compare use lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use zero-*ℤ
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleIntegers.Integer use ℤ, eqb_ℤ, ltb_ℤ, negsuc, pos, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.core.specs.Traits.Iterator use Counting, Lending, Lifted, Skips, Yields, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, drop_of_length-le, length, length-append, length-drop, length-replicate, length-take, replicate, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+none_some : {A : Type 0} {x : A} → none ≡ some x → ⊥
+none_some is = subst (λ o. elim o [ | none ↦ Unit {0} | some _ ↦ ⊥ ]) is tt
+
+-- ---- The signs
+abbrev pub IsSign : ℤ → Type 0
+IsSign s = (s ≡ negsuc 0) ⊎ ((s ≡ pos 0) ⊎ (s ≡ pos 1))
+
+unfoldable pub HaveSigns : List Sample → Type 0
+HaveSigns [] = Unit {0}
+HaveSigns (s ∷ ss) = IsSign s.sign × HaveSigns ss
+
+on_bool : (up down : Bool) → IsSign (cond up (pos 1) (cond down (negsuc 0) (pos 0)))
+on_bool true _ = inr (inr refl)
+on_bool false true = inl refl
+on_bool false false = inr (inl refl)
+
+known_sign : (c : Bool) (v : Float) → IsSign (cond c (model.sign_of v) (pos 0))
+known_sign true v = on_bool (lt model.nought v) (lt v model.nought)
+known_sign false v = inr (inl refl)
+
+either : (c : Bool) → {A B C : Type 0} → (A → C) → (B → C) → cond c A B → C
+either true f g a = f a
+either false f g b = g b
+
+on_settled : (hi lo : List Float) (x : Float) (extremum : Bool) (r : Sample) → IsSettled hi lo x extremum r → IsSign r.sign
+on_settled hi lo x extremum r (_, _, tol, _, sign) = subst IsSign (sym sign) (known_sign (lt tol (abs r.value)) r.value)
+
+pub classified_sign : (hi lo : List Float) (x : Float) (extremum : Bool) (r : Sample) → IsClassified hi lo x extremum r → IsSign r.sign
+classified_sign hi lo x extremum r is =
+    either _ (λ plain. subst IsSign (sym (ap (λ (s : Sample). s.sign) plain)) (known_sign true (model.horner x hi).0))
+      (on_settled hi lo x extremum r) is
+
+pub signs_of : (hi lo : List Float) (extremum : Bool) (xs : List Float) (ss : List Sample) → length ss ≤ length xs
+    → AreClassified hi lo extremum xs ss → HaveSigns ss
+unfolding AreClassified HaveSigns
+signs_of hi lo extremum _ [] _ _ = tt
+signs_of hi lo extremum [] (s ∷ ss) few _ = absurd (omega only few)
+signs_of hi lo extremum (x ∷ xs) (s ∷ ss) few (one, all) =
+    (classified_sign hi lo x extremum s one, signs_of hi lo extremum xs ss (omega only few) all)
+
+-- ---- The inner searches
+-- A slot has a root only between two samples with different signs. A finite root is between ordered samples.
+abbrev pub IsCrossing : Sample → Sample → Option Float → Type 0
+IsCrossing s next none = Unit {0}
+IsCrossing s next (some x) =
+    (s.sign *ℤ next.sign <ℤ pos 0) × (IsFinite s.x × IsFinite next.x × T (le s.x next.x) → Stays s.x next.x x)
+
+unfoldable pub Empty : List (Option Float) → Type 0
+Empty [] = Unit {0}
+Empty (r ∷ rs) = (r ≡ none) × Empty rs
+
+-- The slot i is for the samples i and i + 1.
+unfoldable pub Crosses : List Sample → List (Option Float) → Type 0
+Crosses [] rs = Empty rs
+Crosses (s ∷ []) rs = Empty rs
+Crosses (s ∷ next ∷ ss) [] = ⊥
+Crosses (s ∷ next ∷ ss) (r ∷ rs) = IsCrossing s next r × Crosses (next ∷ ss) rs
+
+-- ---- The count
+abbrev pub at_zero : Sample → ℕ
+at_zero s = cond (eqb_ℤ s.sign (pos 0)) 1 0
+
+abbrev pub held : Option Float → ℕ
+held none = 0
+held (some _) = 1
+
+unfoldable pub gains : List Sample → List (Option Float) → ℕ
+gains [] _ = 0
+gains (_ ∷ _) [] = 0
+gains (s ∷ ss) (r ∷ rs) = at_zero s + held r + gains ss rs
+
+held_one : (r : Option Float) → held r ≤ 1
+held_one none = omega only
+held_one (some _) = omega only
+
+-- One root is after the last sample if its sign is negative.
+unfoldable pub closing : List Sample → ℕ
+closing [] = 0
+closing (s ∷ []) = cond (ltb_ℤ s.sign (pos 0)) 1 0
+closing (s ∷ next ∷ ss) = closing (next ∷ ss)
+
+no_gain : (s : Sample) (rs : List (Option Float)) → Empty rs → gains (s ∷ []) rs ≤ at_zero s
+unfolding Empty gains
+no_gain s [] _ = omega only
+no_gain s (r ∷ rs) (is, _) = rw is (omega only)
+
+one_each : (s : ℤ) → IsSign s → cond (eqb_ℤ s (pos 0)) 1 0 + cond (ltb_ℤ s (pos 0)) 1 0 ≤ 1
+one_each s (inl is) = rw is (omega only)
+one_each s (inr (inl is)) = rw is (omega only)
+one_each s (inr (inr is)) = rw is (omega only)
+
+no_zero : (n : ℤ) → pos 0 *ℤ n <ℤ pos 0 → ⊥
+no_zero n less = omega only (subst (λ z. z <ℤ pos 0) (zero-*ℤ n) less)
+
+one_there : (s next : Sample) (r : Option Float) → IsSign s.sign → IsCrossing s next r → at_zero s + held r ≤ 1
+one_there s next none (inl is) _ = rw is (omega only)
+one_there s next none (inr (inl is)) _ = rw is (omega only)
+one_there s next none (inr (inr is)) _ = rw is (omega only)
+one_there s next (some _) (inl is) _ = rw is (omega only)
+one_there s next (some _) (inr (inl is)) crosses = absurd (no_zero next.sign (subst (λ z. z *ℤ next.sign <ℤ pos 0) is crosses.0))
+one_there s next (some _) (inr (inr is)) _ = rw is (omega only)
+
+pub one_for_each : (s : Sample) (ss : List Sample) (rs : List (Option Float)) → HaveSigns (s ∷ ss) → Crosses (s ∷ ss) rs
+    → gains (s ∷ ss) rs + closing (s ∷ ss) ≤ length (s ∷ ss)
+unfolding HaveSigns Crosses gains closing
+one_for_each s [] rs (sign, _) empty = omega only (no_gain s rs empty, one_each s.sign sign)
+one_for_each s (next ∷ ss) [] _ crosses = absurd crosses
+one_for_each s (next ∷ ss) (r ∷ rs) (sign, signs) (one, crosses) =
+    omega only (one_there s next r sign one, one_for_each next ss rs signs crosses)
+
+-- ---- Lists of roots
+pub one_more : (xs : List Float) (x : Float) → length (pushed_distinct xs x) ≤ length xs + 1
+one_more xs x = cases_of (same_last xs x) (leb 4 (length xs))
+  where
+    cases_of : (same full : Bool) → length (cond same xs (cond full xs (xs ++ (x ∷ [])))) ≤ length xs + 1
+    cases_of true _ = omega only
+    cases_of false true = omega only
+    cases_of false false = grind (length-append)
+
+-- ---- The loop over the pairs
+-- The second iterator is one sample ahead of the first.
+abbrev pub IsAhead : (now ahead : List Sample) (count : ℕ) → Type 0
+IsAhead now ahead count = drop count ahead ≡ drop 1 now
+
+passed {ℓ} : {A : Type 0} (xs : List (RefValue A)) (now mid : List A) → Yields (Lifted {ℓ} YieldsFirstRef) now xs mid → drop (length xs) now ≡ mid
+passed [] now mid same = same.lower
+passed (x ∷ xs) now mid (next, first, rest) = ap (drop (length (x ∷ xs))) first.lower ∙ passed xs next mid rest
+
+skips_one {ℓ} : {A : Type 0} (now after : Counting (List A)) (x : RefValue A) → Skips (Lifted {ℓ} YieldsFirstRef) now (some x) after
+    → (drop now.count now.source ≡ x.now ∷ after.source) × (after.count ≡ 0)
+skips_one now after x ((xs, (mid, yields, step), many), spent) =
+    (ap (λ n. drop n now.source) (sym many) ∙ passed xs now.source mid yields ∙ step.lower, spent)
+
+skips_all {ℓ} : {A : Type 0} (now after : Counting (List A)) → Skips (Lifted {ℓ} YieldsFirstRef) now none after → drop now.count now.source ≡ []
+skips_all now after ((xs, (mid, yields, step), few), _) =
+    let gone = ap length (passed xs now.source mid yields ∙ step.lower.0) in
+    drop_of_length-le now.source (omega only (few, gone, length-drop (length xs) now.source))
+
+-- What holds at each pair: the samples l and the slots `old` are left, and the slots end as `new`.
+abbrev pub Inner : (l : List Sample) (ahead : Counting (List Sample)) (old new : List (Option Float)) → (whole : Type 0) → Type 0
+Inner l ahead old new whole =
+    IsAhead l ahead.source ahead.count × HaveSigns l × (length l ≤ length old) × Empty old × (Crosses l new → whole)
+
+inner_on {ℓ} : (l l' : List Sample) (ahead ahead' : Counting (List Sample)) (old new old' new' : List (Option Float)) (whole : Type 0)
+    (s : Sample) (next : RefValue Sample) (was is : Option Float)
+    → Inner l ahead old new whole
+    → l ≡ s ∷ l' → Skips (Lifted {ℓ} YieldsFirstRef) ahead (some next) ahead' → old ≡ was ∷ old' → new ≡ is ∷ new'
+    → (was ≡ none → IsCrossing s next.now is)
+    → Inner l' ahead' old' new' whole × IsSign s.sign × IsSign next.now.sign
+unfolding HaveSigns Empty Crosses
+inner_on l l' ahead ahead' old new old' new' whole s next was is (level, signs, few, empty, all) l-is skips old-is new-is crosses =
+    let (first, spent) = skips_one ahead ahead' next skips in
+    let l'-is : l' ≡ next.now ∷ ahead'.source = sym (sym first ∙ level ∙ ap (drop 1) l-is) in
+    let signs' : IsSign s.sign × HaveSigns l' = subst HaveSigns l-is signs in
+    let empty' : (was ≡ none) × Empty old' = subst Empty old-is empty in
+    let next-sign : IsSign next.now.sign × HaveSigns ahead'.source = subst HaveSigns l'-is signs'.1 in
+    ((ap (λ n. drop n ahead'.source) spent ∙ sym (ap (drop 1) l'-is), signs'.1,
+        omega only (few, ap length l-is, ap length old-is), empty'.1,
+        λ rest. all (subst (λ l. Crosses l new) (sym (l-is ∙ ap (λ l. s ∷ l) l'-is))
+          (subst (Crosses (s ∷ next.now ∷ ahead'.source)) (sym new-is)
+            (crosses empty'.0, subst (λ l. Crosses l new') l'-is rest)))),
+      signs'.0, next-sign.0)
+
+-- No pair is left.
+inner_end {ℓ} : (l l' : List Sample) (ahead ahead' : Counting (List Sample)) (old new : List (Option Float)) (whole : Type 0)
+    → Inner l ahead old new whole → new ≡ old
+    → (l ≡ []) ⊎ ((s : Sample) × (l ≡ s ∷ l') × Skips (Lifted {ℓ} YieldsFirstRef) ahead none ahead')
+    → whole
+unfolding Crosses
+inner_end l l' ahead ahead' old new whole (_, _, _, empty, all) kept (inl is) =
+    all (subst (λ l. Crosses l new) (sym is) (subst Empty (sym kept) empty))
+inner_end l l' ahead ahead' old new whole (level, _, _, empty, all) kept (inr (s, is, skips)) =
+    let last : l' ≡ [] = sym (ap (drop 1) is) ∙ sym level ∙ skips_all ahead ahead' skips in
+    all (subst (λ l. Crosses l new) (sym (is ∙ ap (λ l. s ∷ l) last)) (subst Empty (sym kept) empty))
+
+-- No slot is left, but a pair: that is impossible.
+no_slot : (l l' : List Sample) (ahead : Counting (List Sample)) (old new : List (Option Float)) (whole : Type 0) (s : Sample)
+    → Inner l ahead old new whole → old ≡ [] → l ≡ s ∷ l' → ⊥
+no_slot l l' ahead old new whole s (_, _, few, _, _) none-left is = omega only (few, ap length none-left, ap length is)
+
+abbrev pub Pairing : Type 0
+Pairing = Zipping (List Sample) (Counting (List Sample))
+
+abbrev pub PairSteps {ℓ} : Pairing → Option (RefValue Sample × RefValue Sample) → Pairing → Type ℓ
+PairSteps = Zips (Lifted {ℓ} YieldsFirstRef) (Skips (Lifted {ℓ} YieldsFirstRef))
+
+abbrev pub InnerAt : Pairing → Lending (Option Float) → Type 0 → Type 0
+InnerAt it slots whole = Inner it.left it.right slots.rest.old slots.rest.new whole
+
+pub pair_on {ℓ} : (now after : Pairing) (slots slots' : Lending (Option Float)) (whole : Type 0) {r : _} (it : RefValue Sample × RefValue Sample)
+    {slot : Option (MutValue (Option Float))}
+    → InnerAt now slots whole → PairSteps {ℓ} now r after → r ≡ some it → YieldsFirstMut slots slot slots'
+    → ((m : MutValue (Option Float)) → slot ≡ some m → m.old ≡ none → IsCrossing it.0.now it.1.now m.new)
+    → InnerAt after slots' whole × IsSign it.0.now.sign × IsSign it.1.now.sign
+pair_on now after slots slots' whole it {slot = none} inner steps is (none-left, _, _) _ =
+    let (first, _) = subst (λ r. PairSteps {ℓ} now r after) is steps in
+    absurd (no_slot now.left after.left now.right slots.rest.old slots.rest.new whole it.0.now inner none-left.0 first.lower)
+pair_on now after slots slots' whole it {slot = some m} inner steps is (old, new, _) crosses =
+    let (first, second) = subst (λ r. PairSteps {ℓ} now r after) is steps in
+    inner_on now.left after.left now.right after.right slots.rest.old slots.rest.new slots'.rest.old slots'.rest.new
+      whole it.0.now it.1 m.old m.new inner first.lower second old new (crosses m refl)
+
+-- The signs of a pair do not depend on what its slot ends as.
+pub pair_signs {ℓ} : (now after : Pairing) (slots : Lending (Option Float)) (whole : Type 0) {r : _} (it : RefValue Sample × RefValue Sample)
+    → InnerAt now slots whole → PairSteps {ℓ} now r after → r ≡ some it → IsSign it.0.now.sign × IsSign it.1.now.sign
+unfolding HaveSigns
+pair_signs now after slots whole it (level, signs, _, _, _) steps is =
+    let (first, second) = subst (λ r. PairSteps {ℓ} now r after) is steps in
+    let (next, _) = skips_one now.right after.right it.1 second in
+    let here : IsSign it.0.now.sign × HaveSigns after.left = subst HaveSigns first.lower signs in
+    let there : IsSign it.1.now.sign × HaveSigns after.right.source =
+      subst HaveSigns (sym (sym next ∙ level ∙ ap (drop 1) first.lower)) here.1 in
+    (here.0, there.0)
+
+pub pair_end {ℓ} : (now after : Pairing) (slots : Lending (Option Float)) (whole : Type 0) {r : _}
+    → InnerAt now slots whole → PairSteps {ℓ} now r after → r ≡ none → slots.rest.new ≡ slots.rest.old → whole
+pair_end now after slots whole inner steps is dropped =
+    inner_end now.left after.left now.right after.right slots.rest.old slots.rest.new whole inner dropped
+      (elim (subst (λ r. PairSteps {ℓ} now r after) is steps) [
+        | inl (none-left, _) ↦ inl none-left.lower.0
+        | inr (s, first, skips) ↦ inr (s.now, first.lower, skips)
+      ])
+
+-- ---- The samples
+pub taken_signs : (hi lo : List Float) (extremum : Bool) (xs : List Float) (all : List Sample) (n : ℕ) → n ≤ length xs
+    → AreClassified hi lo extremum xs all → HaveSigns (take n all)
+unfolding AreClassified HaveSigns
+taken_signs hi lo extremum xs all zero _ _ = tt
+taken_signs hi lo extremum xs [] (suc n) _ _ = tt
+taken_signs hi lo extremum [] (s ∷ all) (suc n) few _ = absurd (omega only few)
+taken_signs hi lo extremum (x ∷ xs) (s ∷ all) (suc n) few (one, rest) =
+    (classified_sign hi lo x extremum s one, taken_signs hi lo extremum xs all n (omega only few) rest)
+
+pub classified_on : (hi lo : List Float) (extremum : Bool) (xs xs' : List Float) (new new' : List Sample) (x : Float) (s : Sample)
+    → xs ≡ x ∷ xs' → new ≡ s ∷ new' → IsClassified hi lo x extremum s → AreClassified hi lo extremum xs' new' → AreClassified hi lo extremum xs new
+unfolding AreClassified
+classified_on hi lo extremum xs xs' new new' x s xs-is new-is one rest =
+    subst (λ xs. AreClassified hi lo extremum xs new) (sym xs-is) (subst (AreClassified hi lo extremum (x ∷ xs')) (sym new-is) (one, rest))
+
+pub classified_end : (hi lo : List Float) (extremum : Bool) (xs : List Float) (new : List Sample) → (xs ≡ []) ⊎ (new ≡ []) → AreClassified hi lo extremum xs new
+unfolding AreClassified
+classified_end hi lo extremum [] new _ = tt
+classified_end hi lo extremum (x ∷ xs) [] _ = tt
+classified_end hi lo extremum (x ∷ xs) (s ∷ new) (inl is) = absurd (omega only (ap length is))
+classified_end hi lo extremum (x ∷ xs) (s ∷ new) (inr is) = absurd (omega only (ap length is))
+
+pub gains_on : (l l' : List Sample) (rs rs' : List (Option Float)) (s : Sample) (r : Option Float) → l ≡ s ∷ l' → rs ≡ r ∷ rs'
+    → gains l rs ≡ at_zero s + held r + gains l' rs'
+unfolding gains
+gains_on l l' rs rs' s r l-is rs-is = ap (λ l. gains l rs) l-is ∙ ap (gains (s ∷ l')) rs-is
+
+pub is_zero : (s : Sample) → s.sign ≡ pos 0 → at_zero s ≡ 1
+is_zero s is = ap (λ z. cond (eqb_ℤ z (pos 0)) 1 0) is
+
+pub closing_at : (l : List Sample) (last : Sample) → HasAt l (length l - 1) last → ltb_ℤ last.sign (pos 0) ≡ true → closing l ≡ 1
+unfolding closing
+closing_at [] last at _ = absurd (none_some at)
+closing_at (s ∷ []) last at below = ap (λ (s : Option Sample). elim s [ | none ↦ 1 | some s ↦ cond (ltb_ℤ s.sign (pos 0)) 1 0 ]) at ∙ ap (λ c. cond c 1 0) below
+closing_at (s ∷ next ∷ l) last at below =
+    let second : get_elem? (s ∷ next ∷ l) (suc (length l)) ≡ some last = subst (λ n. HasAt (s ∷ next ∷ l) n last) (back (length l)) at in
+    closing_at (next ∷ l) last (subst (λ n. HasAt (next ∷ l) n last) (sym (one_less (length l))) second) below
+  where
+    back : (n : ℕ) → suc (suc n) - 1 ≡ suc n
+    back n = omega
+    one_less : (n : ℕ) → suc n - 1 ≡ n
+    one_less n = omega
+
+-- What `samples.get(..points.len())` gives.
+pub sampled : (hi lo : List Float) (extremum : Bool) (xs : List Float) (all : List Sample) (n : ℕ) {Fits : Type 0} (got : Option (RefValue (List Sample))) (l : RefValue (List Sample))
+    → AreClassified hi lo extremum xs all → n ≡ length xs → Gets Fits (λ (part : RefValue (List Sample)). part.now ≡ take n all) got
+    → l ≡ elim got [ | some part ↦ part | none ↦ record { now = [] } ]
+    → HaveSigns l.now × (length l.now ≤ length xs) × (length l.now ≤ length all)
+unfolding HaveSigns
+sampled hi lo extremum xs all n none l _ _ _ is = subst (λ (l : RefValue (List Sample)). HaveSigns l.now × (length l.now ≤ length xs) × (length l.now ≤ length all)) (sym is) (tt, omega only, omega only)
+sampled hi lo extremum xs all n (some part) l classified many (_, taken) is =
+    subst (λ l. HaveSigns l × (length l ≤ length xs) × (length l ≤ length all)) (sym (ap (λ (l : RefValue (List Sample)). l.now) is ∙ taken ∙ ap (λ n. take n all) many))
+      (taken_signs hi lo extremum xs all (length xs) (omega only) classified, grind (length-take), grind (length-take))
+
+abbrev pub SlotSteps {ℓ} : Zipping (Lending Sample) (List Float) → Option (MutValue Sample × RefValue Float) → Zipping (Lending Sample) (List Float) → Type ℓ
+SlotSteps = Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)
+
+pub slots_end {ℓ} : (hi lo : List Float) (extremum : Bool) (now after : Zipping (Lending Sample) (List Float)) {r : _}
+    → SlotSteps {ℓ} now r after → r ≡ none → AreClassified hi lo extremum now.right now.left.rest.new
+slots_end hi lo extremum now after steps is = ended (subst (λ r. SlotSteps {ℓ} now r after) is steps)
+  where
+    ended : SlotSteps {ℓ} now none after → AreClassified hi lo extremum now.right now.left.rest.new
+    ended (inl (none-left, _)) = classified_end hi lo extremum now.right now.left.rest.new (inr none-left.lower.1.0)
+    ended (inr (_, _, none-right)) = classified_end hi lo extremum now.right now.left.rest.new (inl none-right.lower.0)
+
+pub four_empty : Empty (replicate 4 none)
+unfolding Empty replicate
+four_empty = (refl, (refl, (refl, (refl, tt))))
+
+pub inner_start : (it : Pairing) (slots : Lending (Option Float)) (l : List Sample) (new : List (Option Float))
+    → HaveSigns l → length l ≤ 4 → it.left ≡ l → it.right ≡ record { source = l; count = 1 }
+    → slots.rest ≡ record { old = replicate 4 none; new = new }
+    → InnerAt it slots (Crosses it.left slots.rest.new)
+inner_start it slots l new signs few left right is =
+    (ap (λ (c : Counting (List Sample)). drop c.count c.source) right ∙ sym (ap (drop 1) left),
+      subst HaveSigns (sym left) signs,
+      omega only (few, ap length left, ap (λ (m : MutValue (List (Option Float))). length m.old) is, length-replicate {A = Option Float} 4 none),
+      subst (λ (m : MutValue (List (Option Float))). Empty m.old) (sym is) four_empty,
+      λ all. all)
+
+-- The right root is there only if the last sign is negative: `outer` has nothing in its second place else.
+pub no_right : (outer : List (Option Float)) (a v : Option Float) (x : Float) → outer ≡ a ∷ none ∷ [] → get_elem? outer 1 ≡ some v → v ≡ some x → ⊥
+no_right outer a v x is at v-is = absurd (none_some (some-injective none v (ap (λ l. get_elem? l 1) (sym is) ∙ at) ∙ v-is))
+
+pub sign_product : (a b : ℤ) → IsSign a → IsSign b → (negsuc 127 ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos 127)
+sign_product a b (inl p) (inl q) = rw (p, q) (omega only, omega only)
+sign_product a b (inl p) (inr (inl q)) = rw (p, q) (omega only, omega only)
+sign_product a b (inl p) (inr (inr q)) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inl p)) (inl q) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inl p)) (inr (inl q)) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inl p)) (inr (inr q)) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inr p)) (inl q) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inr p)) (inr (inl q)) = rw (p, q) (omega only, omega only)
+sign_product a b (inr (inr p)) (inr (inr q)) = rw (p, q) (omega only, omega only)
+
+pub no_somes : somes {A = Float} [] ≡ []
+unfolding somes
+no_somes = refl
+
+pub somes_on : (xs new : List Float) (r : Option Float) (it rest all : List (Option Float)) → it ≡ r ∷ rest
+    → (xs ++ somes it ≡ somes all) × (length xs + length it ≤ 4)
+    → ((x : Float) × (r ≡ some x) × (new ≡ pushed xs x)) ⊎ ((r ≡ none) × (new ≡ xs))
+    → (new ++ somes rest ≡ somes all) × (length new + length rest ≤ 4)
+unfolding somes
+somes_on xs new r it rest all it-is (same, few) (inl (x, r-is, new-is)) =
+    let is : it ≡ some x ∷ rest = it-is ∙ ap (λ r. r ∷ rest) r-is in
+    let room : leb 4 (length xs) ≡ false = grind only (few, ap length is) in
+    let last : new ≡ xs ++ (x ∷ []) = new-is ∙ if_false _ room _ _ in
+    (ap (λ l. l ++ somes rest) last ∙ append_assoc xs (x ∷ []) (somes rest) ∙ sym (ap (λ l. xs ++ somes l) is) ∙ same,
+      omega only (few, ap length is, ap length last, length-append xs (x ∷ [])))
+somes_on xs new r it rest all it-is (same, few) (inr (r-is, new-is)) =
+    let is : it ≡ none ∷ rest = it-is ∙ ap (λ r. r ∷ rest) r-is in
+    (ap (λ l. l ++ somes rest) new-is ∙ sym (ap (λ l. xs ++ somes l) is) ∙ same, omega only (few, ap length is, ap length new-is))
+
+-- All counts together: `left` and `right` are the outer roots.
+pub total : (l : List Sample) (rs : List (Option Float)) (first last : Sample) (left right : Option Float) (points : ℕ)
+    → HaveSigns l → length l ≤ points → Crosses l rs → HasAt l 0 first → HasAt l (length l - 1) last
+    → ((x : Float) → right ≡ some x → ltb_ℤ last.sign (pos 0) ≡ true)
+    → held left + gains l rs + held right ≤ points + 1
+total [] rs first last left right points _ _ _ at _ _ = absurd (none_some at)
+total (s ∷ l) rs first last left none points signs few crosses _ _ _ =
+    omega only (one_for_each s l rs signs crosses, few, held_one left)
+total (s ∷ l) rs first last left (some x) points signs few crosses _ at below =
+    omega only (one_for_each s l rs signs crosses, few, held_one left, closing_at (s ∷ l) last at (below x refl))

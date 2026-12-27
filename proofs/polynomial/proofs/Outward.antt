@@ -1,0 +1,204 @@
+-- An outer search starts beyond its sample, and stays there.
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌+◌ as ◌+ⁿ◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, sqrt, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+use Rattle.polynomial.specs.Model as model
+from Rattle.polynomial.crate.proofs.Bracketed use if_, in_middle, le_trans, newton_stays
+from Rattle.polynomial.crate.proofs.Middle use sum_parts, value, zero as fl-zero
+from Rattle.polynomial.specs.Between use IsPicked
+from Rattle.polynomial.specs.Contracts use HasBits, IsDistance, IsEstimate, IsOuterStart, Nearest
+from Rattle.polynomial.specs.Order use IsIn, Stays
+from Rattle.polynomial.specs.Search use Knows, newton, whole
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, finite, fits, inf, is_nan, le, lt, nan, of_bits, round, top
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use add_made, mul_made
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Support.Numbers use T, eqb, leb
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from reals.Rational.RatLaws use ≤_antisymm
+from reals.Rational.Rat use nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The distance is not negative
+
+-- The sign is plus, or the value is a NaN.
+abbrev Plus : Float → Type 0
+Plus (nan _ _ _) = Unit {0}
+Plus (inf s) = s ≡ false
+Plus (fin s _ _) = s ≡ false
+
+plus_abs : (x : Float) → Plus (abs x)
+plus_abs (nan _ _ _) = tt
+plus_abs (inf _) = refl
+plus_abs (fin _ _ _) = refl
+
+plus_round : (n d : ℕ) → Plus (round binary64 false n d)
+plus_round n d = grind_qf
+
+plus_sqrt : (x : Float) → Plus x → Plus (sqrt x)
+plus_sqrt (nan _ _ _) _ = tt
+plus_sqrt (inf false) _ = refl
+plus_sqrt (inf true) _ = tt
+plus_sqrt (fin s zero e) is = is
+plus_sqrt (fin true (suc m) e) _ = tt
+plus_sqrt (fin false (suc m) e) _ = grind_qf
+
+plus_bits : (b : ℕ) → b < 2 ^ 63 → Plus (from_bits b)
+plus_bits b few = grind_qf only few
+
+plus_estimate : (r d : Float) → IsEstimate r d → Plus d
+plus_estimate r d (b, (few, _), is) = subst Plus (sym is) (plus_bits (b / 3 +ⁿ 0x2a9f789300000000) (omega only few))
+
+either : (c : Bool) → {A B C : Type 0} → (A → C) → (B → C) → cond c A B → C
+either true f g a = f a
+either false f g b = g b
+
+plus_distance : (k : ℕ) (r d : Float) → Plus r → IsDistance k r d → Plus d
+plus_distance k r d up = either (eqb k 3) (plus_estimate r d)
+    (λ is. subst Plus (sym is) (if_ Plus (eqb k 1) (λ _. up) (λ _. if_ Plus (eqb k 2) (λ _. plus_sqrt r up) (λ _. plus_sqrt (sqrt r) (plus_sqrt r up)))))
+
+abbrev Up : Float → Type 0
+Up x = T (le model.nought x)
+
+nearer : (near d : Float) → Up near → Plus d → Up (least near d)
+nearer near d up plus = if_ Up (lt near d || is_nan d) (λ _. up) (λ off. of_plus d plus off)
+  where
+    of_plus : (d : Float) → Plus d → lt near d || is_nan d ≡ false → Up d
+    of_plus (nan _ _ _) _ off = absurd (grind_qf only off)
+    of_plus (inf s) is _ = subst (λ s. Up (inf s)) (sym is) tt
+    of_plus (fin s m e) is _ = subst (λ s. Up (fin s m e)) (sym is) grind_qf
+
+nearest_up : (dir v : Float) (ts : List (ℕ × Float)) (near w out : Float) → Up near → Nearest dir v ts near w out → Up out
+unfolding Nearest
+nearest_up dir v [] near w out up = λ is. subst Up (sym is) up
+nearest_up dir v ((k, t) ∷ rest) near w out up =
+    either (lt (t *ᶠ (w *ᶠ dir) *ᶠ v) model.nought)
+      (λ (d, is, more). nearest_up dir v rest (least near d) (w *ᶠ dir) out
+        (nearer near d up (plus_distance k (abs (v /ᶠ t)) d (plus_abs (v /ᶠ t)) is)) more)
+      (λ more. nearest_up dir v rest near (w *ᶠ dir) out up more)
+
+greatest_up : (x : Float) → Up (greatest (abs x) model.one)
+greatest_up x = grind_qf
+
+-- ---- The start
+
+one_is : IsFinite model.one × (val model.one ≡ nat 1)
+unfolding tests val
+one_is = (tt, ≤_antisymm _ _ tt tt)
+
+minus_is : IsFinite (Ops.neg model.one) × (val (Ops.neg model.one) ≡ neg (nat 1))
+unfolding tests val
+minus_is = (tt, ≤_antisymm _ _ tt tt)
+
+nought_is : val model.nought ≡ 𝟘
+unfolding tests val
+nought_is = ≤_antisymm _ _ tt tt
+
+times_part : (y d : Float) → IsFinite y → IsFinite (y *ᶠ d) → IsFinite d
+times_part (fin _ _ _) (fin _ _ _) _ _ = tt
+times_part (fin s m e) (inf _) _ never = grind_qf only never
+times_part (fin _ _ _) (nan _ _ _) _ never = absurd never
+times_part (inf _) _ off _ = absurd off
+times_part (nan _ _ _) _ off _ = absurd off
+
+up_val : (d : Float) → Up d → IsFinite d → 𝟘 ≤ val d
+up_val d up D = lin ((le_iff model.nought d tt D).0 up & nought_is) (reify atom) unfold follows in tt
+
+steps : (x y d : Float) → T (fits binary64 x) → IsFinite y → Up d → IsFinite (x +ᶠ y *ᶠ d)
+    → IsFinite x × (val x ≡ fl binary64 (val x)) × (𝟘 ≤ val d) × (val (x +ᶠ y *ᶠ d) ≡ fl binary64 (val x + fl binary64 (val y * val d)))
+steps x y d fit Y up R =
+    let z = y *ᶠ d in
+    let (X, Z) = sum_parts x z R in
+    let D = times_part y d Y Z in
+    let z_is = value z _ (mul_made binary64 y d Y D) Z in
+    (X, sym (fl-val binary64 x fit X), up_val d up D,
+      value (x +ᶠ z) _ (add_made binary64 x z X Z) R ∙ ap (λ w. fl binary64 (val x + w)) z_is)
+
+above : (x d : Float) → T (fits binary64 x) → Up d → Stays x model.infinity (x +ᶠ model.one *ᶠ d)
+above x d fit up R =
+    let r = x +ᶠ model.one *ᶠ d in
+    let (X, x_is, D, r_is) = steps x model.one d fit one_is.0 up R in
+    let low = fl_mono binary64 𝟘 (val model.one * val d) (subst (λ o. 𝟘 ≤ o * val d) (sym one_is.1) (lin D (reify atom) unfold follows in tt)) in
+    let least = fl_mono binary64 (val x) (val x + fl binary64 (val model.one * val d)) (lin (low & fl-zero) (reify atom) unfold follows in tt) in
+    ((le_iff x r X R).1 (lin (least & x_is & r_is) (reify atom) unfold follows in tt), grind_qf only R)
+
+below : (x d : Float) → T (fits binary64 x) → Up d → Stays (inf true) x (x +ᶠ Ops.neg model.one *ᶠ d)
+below x d fit up R =
+    let m = Ops.neg model.one in
+    let r = x +ᶠ m *ᶠ d in
+    let (X, x_is, D, r_is) = steps x m d fit minus_is.0 up R in
+    let high = fl_mono binary64 (val m * val d) 𝟘 (subst (λ o. o * val d ≤ 𝟘) (sym minus_is.1) (lin D (reify atom) unfold follows in tt)) in
+    let most = fl_mono binary64 (val x + fl binary64 (val m * val d)) (val x) (lin (high & fl-zero) (reify atom) unfold follows in tt) in
+    (grind_qf only R, (le_iff r x R X).1 (lin (most & x_is & r_is) (reify atom) unfold follows in tt))
+
+reached : (x dir : Float) (t : List Float) (r : Float) → IsOuterStart x dir t r → (d : Float) × Up d × (r ≡ x +ᶠ dir *ᶠ d)
+reached x dir t r (near, is, r-is) =
+    (cond (finite near) near (greatest (abs x) model.one),
+      if_ Up (finite near) (λ _. nearest_up dir _ _ _ _ near tt is) (λ _. greatest_up x), r-is)
+
+pub starts_above : (x : Float) (t : List Float) (r : Float) → T (fits binary64 x) → IsOuterStart x model.one t r → T (fits binary64 r) × Stays x model.infinity r
+starts_above x t r fit is =
+    let (d, up, r-is) = reached x model.one t r is in
+    subst (λ r. T (fits binary64 r) × Stays x model.infinity r) (sym r-is) (add-fits binary64 x (model.one *ᶠ d), above x d fit up)
+
+pub starts_below : (x : Float) (t : List Float) (r : Float) → T (fits binary64 x) → IsOuterStart x (Ops.neg model.one) t r → T (fits binary64 r) × Stays (inf true) x r
+starts_below x t r fit is =
+    let (d, up, r-is) = reached x (Ops.neg model.one) t r is in
+    subst (λ r. T (fits binary64 r) × Stays (inf true) x r) (sym r-is) (add-fits binary64 x (Ops.neg model.one *ᶠ d), below x d fit up)
+
+-- ---- The results of the searches
+
+inside : (lo hi x : Float) → lt lo x && lt x hi ≡ true → IsIn lo hi x
+inside lo hi x is = (grind_qf only is, grind_qf only is)
+
+nought_fits : T (fits binary64 model.nought)
+unfolding fits
+nought_fits = tt
+
+pub infinity_fits : (s : Bool) → T (fits binary64 (inf s))
+unfolding fits
+infinity_fits s = tt
+
+pub under_all : (x : Float) → IsFinite x → T (le (inf true) x) × T (le x model.infinity)
+under_all x X = (grind_qf only X, grind_qf only X)
+
+-- A search from a start that a fallback can give, and that can jump to a value of the fallback
+pub outer_stays {ℓ} : (g : Float) (his los : List Float) (lo hi : Float) (finish rising : Bool) (start r : Float) {F : Type 0} (post : F → Float → Type ℓ) (f : F)
+    → T (fits binary64 lo) → T (fits binary64 hi) → T (fits binary64 start) → T (le lo hi)
+    → ((y : Float) → post f y → T (fits binary64 y) × Stays lo hi y)
+    → IsPicked (post f) lo hi start
+    → Knows post (some f) (λ far. r ≡ newton g his los lo hi finish 8192 (whole lo hi rising) start far)
+    → Stays lo hi r
+outer_stays g his los lo hi finish rising start r post f L H S order good picked known = elim known [
+    | inl (y, is, r-is) ↦ by y (good y is).0 r-is
+    | inr all ↦ by model.nought nought_fits (all model.nought)
+  ]
+  where
+    from : Stays lo hi start
+    from = elim picked [ | inl is ↦ (λ _. inside lo hi start is) | inr is ↦ (good start is).1 ]
+    by : (y : Float) → T (fits binary64 y) → r ≡ newton g his los lo hi finish 8192 (whole lo hi rising) start (some y) → Stays lo hi r
+    by y fit is = subst (Stays lo hi) (sym is) (newton_stays lo hi g his los finish rising 8192 start (some y) L H S fit order from)
+
+pub inner_stays {ℓ} : (g : Float) (his los : List Float) (lo hi : Float) (finish rising : Bool) (start r : Float) {F : Type 0} (post : F → Float → Type ℓ) (beyond : Option F)
+    → T (fits binary64 lo) → T (fits binary64 hi) → T (fits binary64 start) → IsFinite lo × IsFinite hi × T (le lo hi)
+    → ((lt lo start ≡ true) × (lt start hi ≡ true)) ⊎ (start ≡ lo +ᶠ model.half *ᶠ (hi -ᶠ lo))
+    → beyond ≡ none → Knows post beyond (λ far. r ≡ newton g his los lo hi finish 8192 (whole lo hi rising) start far)
+    → Stays lo hi r
+inner_stays g his los lo hi finish rising start r post (some _) L H S _ _ never _ = absurd (subst (λ o. elim o [ | none ↦ ⊥ | some _ ↦ Unit {0} ]) never tt)
+inner_stays g his los lo hi finish rising start r post none L H S (LF, HF, order) chosen _ is =
+    subst (Stays lo hi) (sym is.lower) (newton_stays lo hi g his los finish rising 8192 start none L H S tt order (elim chosen [
+      | inl (l, h) ↦ (λ _. (grind_qf only l, grind_qf only h))
+      | inr s ↦ subst (Stays lo hi) (sym s) (in_middle lo hi lo hi (LF, L) (HF, H) (self lo LF, order) (order, self hi HF))
+    ]))
+  where
+    self : (x : Float) → IsFinite x → T (le x x)
+    self x X = grind_qf only X
