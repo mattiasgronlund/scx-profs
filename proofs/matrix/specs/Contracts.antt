@@ -1,0 +1,175 @@
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleFloats.Ieee use Float, finite, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, Limit, NumError, NumFailure
+from Rattle.matrix.specs.Entries use IsZeros, Same, SameSize, Written, cell, heavy, inside, near, peak, tiny
+from Rattle.matrix.types use JacobiState, LinearSolution, LuDecomposition, Matrix
+from Rattle.vectors.specs.Formulas use eff_zero, one, zero
+from Rattle.vectors.types use Vec3
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Perm, [], ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- The argument is refused for this reason.
+abbrev pub Refused : Invalid → NumError → Type 0
+Refused reason e = (operation : Name) × (e ≡ NumError.InvalidInput operation reason)
+
+abbrev pub FailedBy : NumFailure → NumError → Type 0
+FailedBy failure e = (operation : Name) × (e ≡ NumError.Failed operation failure)
+
+-- The entry, or a refusal exactly when there is no such row or column.
+abbrev pub Read : Matrix → ℕ → ℕ → Result Float NumError → Type 0
+Read m r c (Ok x) = (r < m.rows) × (c < m.cols) × (x ≡ cell m r c)
+Read m r c (Err e) = (inside m r c ≡ false) × Refused Invalid.IndexOutside e
+
+-- One entry is new, or nothing changes and there is no such row or column.
+abbrev pub Stored : Matrix → ℕ → ℕ → Float → Matrix → Result (Unit {0}) NumError → Type 0
+Stored a r c x b (Ok _) = (r < a.rows) × (c < a.cols) × Written a r c x b
+Stored a r c x b (Err e) = (inside a r c ≡ false) × Same a b × Refused Invalid.IndexOutside e
+
+abbrev pub Added : Matrix → ℕ → ℕ → Float → Matrix → Result (Unit {0}) NumError → Type 0
+Added a r c x b result = Stored a r c (cell a r c ⊞ x) b result
+
+-- A matrix of zeros. A refusal: the number of entries has no `usize`, or the memory is not there.
+abbrev pub Built : ℕ → ℕ → Result Matrix NumError → Type 0
+Built rows cols (Ok m) = IsZeros rows cols m
+Built rows cols (Err e) =
+    ((2 ^ 64 ≤ rows * cols) × Refused Invalid.Overflows e)
+    ⊎ ((operation : Name) × (e ≡ NumError.Exhausted operation (Limit.Allocation (rows * cols))))
+
+abbrev pub Symmetric : Matrix → Type 0
+Symmetric m =
+    (m.rows ≡ m.cols) × (0 < m.rows)
+    × ((r c : ℕ) → r < c → c < m.rows → near (cell m r c) (cell m c r) ≡ true)
+
+abbrev pub AllFinite : Matrix → Type 0
+AllFinite m = (i : ℕ) → i < length m.«data» → finite (get_or m.«data» i zero) ≡ true
+
+abbrev pub IsIdentity : Matrix → Matrix → Type 0
+IsIdentity a b =
+    SameSize a b × ((r c : ℕ) → r < a.rows → c < a.rows → cell b r c ≡ cond (eqb r c) one zero)
+
+-- What the decomposition leaves: the numbers of rows are valid, and if no pivot came from above its place,
+-- each number of the diagonal is at least 1e-12 or a NaN.
+abbrev pub Decomposed : ℕ → Matrix → LuDecomposition → Type 0
+Decomposed n b lu =
+    (b.rows ≡ n) × (b.cols ≡ n) × (length lu.index ≡ n)
+    × ((i r : ℕ) → get_elem? lu.index i ≡ Some r → r < n)
+    × (((i r : ℕ) → get_elem? lu.index i ≡ Some r → i ≤ r) → (i : ℕ) → i < n → tiny (cell b i i) ≡ false)
+
+-- The first row with no entry of 1e-12 or more.
+abbrev pub FirstLight : Matrix → ℕ → Type 0
+FirstLight a r = (r < a.rows) × (lt (peak a r a.cols) eff_zero ≡ true) × ((k : ℕ) → k < r → heavy a k)
+
+-- The decomposition is done exactly for a square matrix where each row has an entry of 1e-12 or more.
+abbrev pub Decomposes : Matrix → Matrix → Result LuDecomposition NumError → Type 0
+Decomposes a b (Ok lu) = (a.rows ≡ a.cols) × ((r : ℕ) → r < a.rows → heavy a r) × Decomposed a.rows b lu
+Decomposes a b (Err e) =
+    Same a b
+    × (((a.rows ≢ a.cols) × Refused (Invalid.MatrixNotSquare a.rows a.cols) e)
+        ⊎ ((a.rows ≡ a.cols) × (r : ℕ) × FirstLight a r × FailedBy (NumFailure.Singular (peak a r a.cols)) e))
+
+abbrev pub RowsValid : ℕ → List ℕ → Type 0
+RowsValid n index = (i r : ℕ) → i < n → get_elem? index i ≡ Some r → r < n
+
+-- The last number of the diagonal below 1e-12.
+abbrev pub LastTiny : Matrix → ℕ → Type 0
+LastTiny m i = (i < m.rows) × (tiny (cell m i i) ≡ true) × ((k : ℕ) → i < k → k < m.rows → tiny (cell m k k) ≡ false)
+
+-- The answer has the length of `rhs`, and its entries past the matrix are those of `rhs`.
+abbrev pub SolvesWith : Matrix → List ℕ → List Float → Result (List Float) NumError → Type 0
+SolvesWith m index rhs (Ok x) =
+    (m.rows ≤ length index) × (m.rows ≤ length rhs) × RowsValid m.rows index
+    × ((i : ℕ) → i < m.rows → tiny (cell m i i) ≡ false)
+    × (length x ≡ length rhs) × ((k : ℕ) → m.rows ≤ k → get_elem? x k ≡ get_elem? rhs k)
+SolvesWith m index rhs (Err e) =
+    (Refused Invalid.SizeMismatch e
+        × ((length index < m.rows) ⊎ (length rhs < m.rows)
+            ⊎ ((i : ℕ) × (r : ℕ) × (i < m.rows) × (get_elem? index i ≡ Some r) × (m.rows ≤ r))))
+    ⊎ ((i : ℕ) × LastTiny m i × FailedBy (NumFailure.Singular (cell m i i)) e)
+    ⊎ ((m.rows ≢ m.cols) × Refused Invalid.IndexOutside e)
+
+-- The refusals come in this order. The last one needs a pivot from above its place: all sizes in its column were NaN.
+abbrev pub Solves : Matrix → List Float → Result LinearSolution NumError → Type 0
+Solves m rhs (Ok s) =
+    (m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (m.rows ≤ 1000) × ((r : ℕ) → r < m.rows → heavy m r)
+    × (length s.x ≡ m.rows)
+Solves m rhs (Err e) =
+    ((m.rows ≢ m.cols) × Refused (Invalid.MatrixNotSquare m.rows m.cols) e)
+    ⊎ ((m.rows ≡ m.cols) × (length rhs ≢ m.rows) × Refused (Invalid.RhsSize m.rows (length rhs)) e)
+    ⊎ ((m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (1000 < m.rows)
+        × (operation : Name) × (e ≡ NumError.Exhausted operation (Limit.MatrixSize m.rows 1000)))
+    ⊎ ((m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (m.rows ≤ 1000)
+        × (r : ℕ) × FirstLight m r × (operation : Name) × (cause : NumError)
+        × FailedBy (NumFailure.Singular (peak m r m.cols)) cause × (e ≡ NumError.Call operation cause))
+    ⊎ ((m.rows ≡ m.cols) × (length rhs ≡ m.rows) × (m.rows ≤ 1000) × ((r : ℕ) → r < m.rows → heavy m r)
+        × (b : Matrix) × (lu : LuDecomposition) × Decomposed m.rows b lu
+        × (i : ℕ) × LastTiny b i × FailedBy (NumFailure.Singular (cell b i i)) e
+        × ((k : ℕ) × (r : ℕ) × (get_elem? lu.index k ≡ Some r) × (r < k)))
+
+-- The two entries are turned by the angle of `s` and `tau`, first the one of `ij`.
+abbrev pub Rotated : Matrix → Float → Float → ℕ × ℕ → ℕ × ℕ → Matrix → Result (Unit {0}) NumError → Type 0
+Rotated a s tau ij kl b (Ok _) =
+    (inside a ij.0 ij.1 ≡ true) × (inside a kl.0 kl.1 ≡ true)
+    × (m : Matrix)
+    × Written a ij.0 ij.1 (cell a ij.0 ij.1 ⊟ s ✕ (cell a kl.0 kl.1 ⊞ cell a ij.0 ij.1 ✕ tau)) m
+    × Written m kl.0 kl.1 (cell a kl.0 kl.1 ⊞ s ✕ (cell a ij.0 ij.1 ⊟ cell a kl.0 kl.1 ✕ tau)) b
+Rotated a s tau ij kl b (Err e) = (inside a ij.0 ij.1 ≡ false) ⊎ (inside a kl.0 kl.1 ≡ false)
+
+-- No later value is below an earlier one. Without a NaN, the values ascend.
+abbrev pub Ordered : List Float → Type 0
+Ordered d = (i j : ℕ) → i < j → j < length d → lt (get_or d j zero) (get_or d i zero) ≡ false
+
+abbrev pub count : ℕ → List ℕ
+count n = up 0 n
+  where
+    up : ℕ → ℕ → List ℕ
+    up from Prim.Native.Nat.zero = []
+    up from (suc k) = from ∷ up (suc from) k
+
+-- The value `i` was number `order i`, and the column `i` of the vectors was the column `order i`.
+abbrev pub Moves : List Float → Matrix → List Float → Matrix → Type 0
+Moves d v e w =
+    (order : List ℕ) × Perm order (count (length d))
+    × ((i : ℕ) → i < length d → get_or e i zero ≡ get_or d (get_or order i 0) zero)
+    × ((r i : ℕ) → r < length d → i < length d → cell w r i ≡ cell v r (get_or order i 0))
+
+abbrev pub Sorts : List Float → Matrix → List Float → Matrix → Type 0
+Sorts d v e w =
+    (length e ≡ length d) × SameSize v w
+    × (((length d ≡ v.rows) × (length d ≡ v.cols) × Moves d v e w × Ordered e)
+        ⊎ (((length d ≢ v.rows) ⊎ (length d ≢ v.cols)) × (e ≡ d) × Same v w))
+
+-- The state at the end. It is converged exactly when the off-diagonal sum is below 1e-12; then the values are in order, and
+-- the entries above the diagonal are those below it. The entries on and below the diagonal never change.
+abbrev pub Swept : Matrix → Matrix → JacobiState → Type 0
+Swept a b st =
+    SameSize a b × (length st.values ≡ a.rows) × (st.vectors.rows ≡ a.rows) × (st.vectors.cols ≡ a.rows)
+    × (st.converged ≡ lt st.off_diagonal eff_zero)
+    × ((r c : ℕ) → c ≤ r → r < a.rows → cell b r c ≡ cell a r c)
+    × (st.converged ≡ true → Ordered st.values × ((r c : ℕ) → r < c → c < a.rows → cell b r c ≡ cell a c r))
+
+abbrev pub Diagonalized : Matrix → Matrix → Result (Option JacobiState) NumError → Type 0
+Diagonalized a b (Ok None) = (¬ Symmetric a) × Same a b
+Diagonalized a b (Ok (Some st)) = Symmetric a × AllFinite a × Swept a b st
+Diagonalized a b (Err e) = Symmetric a × (¬ AllFinite a) × Same a b × Refused Invalid.NotFinite e
+
+abbrev pub column : Matrix → ℕ → Vec3 Float
+column m c = record { x = cell m 0 c; y = cell m 1 c; z = cell m 2 c }
+
+-- The values and the columns of the last state of the solver, also when it did not converge.
+abbrev pub Vectors3 : Matrix → Matrix → Result (List Float × List (Vec3 Float)) NumError → Type 0
+Vectors3 a b (Ok found) =
+    (a.rows ≡ 3) × (a.cols ≡ 3) × Symmetric a × AllFinite a
+    × (st : JacobiState) × Swept a b st × (found.0 ≡ st.values)
+    × (found.1 ≡ column st.vectors 0 ∷ column st.vectors 1 ∷ column st.vectors 2 ∷ [])
+Vectors3 a b (Err e) =
+    Same a b
+    × ((((a.rows ≢ 3) ⊎ (a.cols ≢ 3)) × Refused (Invalid.MatrixNot3x3 a.rows a.cols) e)
+        ⊎ ((a.rows ≡ 3) × (a.cols ≡ 3) × (¬ Symmetric a) × FailedBy NumFailure.NotSymmetric e)
+        ⊎ ((a.rows ≡ 3) × (a.cols ≡ 3) × Symmetric a × (¬ AllFinite a) × Refused Invalid.NotFinite e))

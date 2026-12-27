@@ -1,0 +1,654 @@
+//! Dense matrices, linear systems and the Jacobi eigen solver: the parts of
+//! `crates/scx-num/src/matrix.rs` that `crates/scx-algo` uses.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. No error bound of a solution or of an eigenvector is proved.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use errors::{Invalid, Limit, NumError, NumFailure, Result};
+use ranges::is_zero;
+use vectors::{EFF_ZERO, FloatTests, Vec3, sqrt};
+
+ghost {
+    from Rattle.errors.types use Invalid, NumFailure
+};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const FIFTH: Real = 0.2;
+const HUNDRED: Real = 100.0;
+
+/// `MAX_MATRIX_SIZE`: the largest system [`Matrix::solve_linear_system`] accepts.
+pub const MAX_MATRIX_SIZE: usize = 1000;
+
+/// Sweeps of the Jacobi eigen solver before it gives up.
+const JACOBI_MAX_SWEEPS: usize = 50;
+
+#[total]
+fn out_of_range(operation: &'static str) -> NumError
+    ensures { specs.Refused Invalid.IndexOutside result }
+{
+    NumError::InvalidInput {
+        operation,
+        reason: Invalid::IndexOutside,
+    }
+}
+
+/// A dense `rows x cols` matrix stored row-major (`SmMatrix`).
+#[derive(Drop, Clone)]
+#[total]
+pub struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<Real>,
+    ghost sized: { length «data» ≡ rows * cols },
+}
+
+/// Result of [`Matrix::lu_decompose`].
+#[derive(Drop)]
+#[total]
+pub struct LuDecomposition {
+    /// Row interchanged with each column's pivot row (`plIndx`), one per column.
+    pub index: Vec<usize>,
+    /// A pivot was below `SM_EFF_ZERO` and replaced by `±SM_EFF_ZERO`
+    /// (upstream status `SM_ERR_WARNING`).
+    pub near_singular: bool,
+}
+
+/// Result of [`Matrix::solve_linear_system`].
+#[derive(Drop)]
+#[total]
+pub struct LinearSolution {
+    /// The solution `x` of `Ax = b`.
+    pub x: Vec<Real>,
+    /// The decomposition hit a near-zero pivot (upstream status `SM_ERR_WARNING`);
+    /// `x` is still computed.
+    pub near_singular: bool,
+}
+
+/// Raw Jacobi solver state (converged or not).
+#[derive(Drop)]
+#[total]
+struct JacobiState {
+    values: Vec<Real>,
+    vectors: Matrix,
+    rotations: u64,
+    converged: bool,
+    /// The off-diagonal sum measured at the start of the last sweep.
+    off_diagonal: Real,
+}
+
+impl Matrix {
+    /// A `rows x cols` matrix of zeros.
+    #[total]
+    pub fn new(rows: usize, cols: usize) -> Self
+        requires fits { rows * cols < 2 ^ 64 }
+        ensures { specs.IsZeros rows cols result }
+    {
+        Self {
+            rows,
+            cols,
+            data: vec![0.0; rows.saturating_mul(cols)],
+        }
+    }
+
+    /// A `rows x cols` matrix of zeros for sizes that come from caller input.
+    #[total]
+    pub fn try_new(rows: usize, cols: usize) -> Result<Self>
+        ensures { specs.Built rows cols result }
+    {
+        const OP: &str = "geom::matrix::Matrix::try_new";
+        let len = rows.checked_mul(cols).ok_or(NumError::InvalidInput {
+            operation: OP,
+            reason: Invalid::Overflows,
+        })?;
+        let data = errors::limits::try_filled(len, ZERO).ok_or(NumError::Exhausted {
+            operation: OP,
+            limit: Limit::Allocation { count: len },
+        })?;
+        Ok(Self { rows, cols, data })
+    }
+
+    #[total]
+    fn offset(&self, row: usize, col: usize) -> Option<usize>
+        ensures { result ≡ cond (specs.inside self.now row col) (Some (row * self.now.cols + col)) None }
+    {
+        if row < self.rows && col < self.cols {
+            Some(row * self.cols + col)
+        } else {
+            None
+        }
+    }
+
+    #[total]
+    fn slot(&mut self, row: usize, col: usize, op: &'static str) -> Result<&mut Real>
+        ensures {
+            elim result [
+                | Ok place ↦ (row < self.old.rows) × (col < self.old.cols)
+                    × (place.old ≡ specs.cell self.old row col) × specs.Written self.old row col place.new self.new
+                | Err e ↦ (specs.inside self.old row col ≡ false) × specs.Same self.old self.new
+                    × specs.Refused Invalid.IndexOutside e
+            ]
+        }
+    {
+        let k = self.offset(row, col).ok_or_else(|| out_of_range(op))?;
+        self.data.get_mut(k).ok_or_else(|| out_of_range(op))
+    }
+
+    #[total]
+    fn get(&self, row: usize, col: usize, op: &'static str) -> Result<Real>
+        ensures { specs.Read self.now row col result }
+    {
+        self.offset(row, col)
+            .and_then(|k| self.data.get(k).copied())
+            .ok_or_else(|| out_of_range(op))
+    }
+
+    #[total]
+    fn put(&mut self, row: usize, col: usize, v: Real, op: &'static str) -> Result<()>
+        ensures { specs.Stored self.old row col v self.new result }
+    {
+        *self.slot(row, col, op)? = v;
+        Ok(())
+    }
+
+    /// Element `[row][col]` (`GetAt`).
+    #[total]
+    pub fn at(&self, row: usize, col: usize) -> Result<Real>
+        ensures { specs.Read self.now row col result }
+    {
+        self.get(row, col, "geom::matrix::Matrix::at")
+    }
+
+    /// Sets element `[row][col]` (`SetAt`).
+    #[total]
+    pub fn set_at(&mut self, row: usize, col: usize, value: Real) -> Result<()>
+        ensures { specs.Stored self.old row col value self.new result }
+    {
+        self.put(row, col, value, "geom::matrix::Matrix::set_at")
+    }
+
+    /// Adds `value` to element `[row][col]` (`AddTo`).
+    #[total]
+    pub fn add_to(&mut self, row: usize, col: usize, value: Real) -> Result<()>
+        ensures { specs.Added self.old row col value self.new result }
+    {
+        *self.slot(row, col, "geom::matrix::Matrix::add_to")? += value;
+        Ok(())
+    }
+
+    /// True when the matrix is square, non-empty and every off-diagonal pair agrees
+    /// within `SM_EFF_ZERO` (`IsSymmetric`).
+    #[total]
+    pub fn is_symmetric(&self) -> bool
+        ensures { result ≡ true ↔ specs.Symmetric self.now }
+    {
+        const OP: &str = "geom::matrix::Matrix::is_symmetric";
+        // row by row, stopping at the first pair that differs (NaN differs)
+        self.rows == self.cols
+            && self.rows > 0
+            && (0..self.rows).all(|ii| {
+                (ii + 1..self.cols).all(|jj| {
+                    matches!(
+                        (self.get(ii, jj, OP), self.get(jj, ii, OP)),
+                        (Ok(a), Ok(b)) if is_zero(a - b)
+                    )
+                })
+            })
+    }
+
+    /// Sets every element to zero (`Clear`).
+    #[total]
+    pub fn clear(&mut self)
+        ensures { specs.IsZeros self.old.rows self.old.cols self.new }
+    {
+        self.data.fill(0.0);
+    }
+
+    /// Makes the matrix the identity (`MakeIdentity`); `SM_ERR` when not square.
+    #[total]
+    pub fn make_identity(&mut self) -> Result<()>
+        ensures {
+            elim result [
+                | Ok _ ↦ (self.old.rows ≡ self.old.cols) × specs.IsIdentity self.old self.new
+                | Err e ↦ (self.old.rows ≢ self.old.cols) × specs.Same self.old self.new
+                    × specs.FailedBy (NumFailure.NotSquare self.old.rows self.old.cols) e
+            ]
+        }
+    {
+        if self.rows != self.cols {
+            return Err(NumError::failed(
+                "geom::matrix::Matrix::make_identity",
+                NumFailure::NotSquare {
+                    rows: self.rows,
+                    cols: self.cols,
+                },
+            ));
+        }
+        self.clear();
+        let step = self.rows + 1;
+        for v in self.data.iter_mut().step_by(step) {
+            *v = 1.0;
+        }
+        Ok(())
+    }
+
+    /// Crout LU decomposition with scaled partial pivoting, in place
+    /// (`LUDecompose`, Numerical Recipes `ludcmp`).
+    #[total]
+    pub fn lu_decompose(&mut self) -> Result<LuDecomposition>
+        ensures { specs.Decomposes self.old self.new result }
+    {
+        const OP: &str = "geom::matrix::Matrix::lu_decompose";
+        if self.rows != self.cols {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::MatrixNotSquare {
+                    rows: self.rows,
+                    cols: self.cols,
+                },
+            });
+        }
+        let n = self.rows;
+        let zero_tol = EFF_ZERO;
+        let mut near_singular = false;
+        let mut scale: Vec<Real> = vec![0.0; n];
+        let mut index = vec![0usize; n];
+
+        // for every row - get 1.0/MaxTerm value (SM_ERR for any zero row)
+        for (row, sc) in scale.iter_mut().enumerate() {
+            let mut big: Real = 0.0;
+            for col in 0..n {
+                let tmp = self.get(row, col, OP)?.abs();
+                if tmp > big {
+                    big = tmp;
+                }
+            }
+            if big < zero_tol {
+                return Err(NumError::failed(OP, NumFailure::Singular { measure: big }));
+            }
+            *sc = ONE / big;
+        }
+
+        for col in 0..n {
+            for row in 0..col {
+                let mut sum = self.get(row, col, OP)?;
+                for kk in 0..row {
+                    sum -= self.get(row, kk, OP)? * self.get(kk, col, OP)?;
+                }
+                self.put(row, col, sum, OP)?;
+            }
+
+            // search for largest pivot element
+            let mut big: Real = 0.0;
+            let mut l_max = 0usize;
+            for row in col..n {
+                let mut sum = self.get(row, col, OP)?;
+                for kk in 0..col {
+                    sum -= self.get(row, kk, OP)? * self.get(kk, col, OP)?;
+                }
+                self.put(row, col, sum, OP)?;
+                let dum = scale.get(row).copied().ok_or_else(|| out_of_range(OP))? * sum.abs();
+                if dum >= big {
+                    big = dum;
+                    l_max = row;
+                }
+            }
+
+            // interchange rows
+            if col != l_max {
+                for kk in 0..n {
+                    let tmp = self.get(l_max, kk, OP)?;
+                    let other = self.get(col, kk, OP)?;
+                    self.put(l_max, kk, other, OP)?;
+                    self.put(col, kk, tmp, OP)?;
+                }
+                let sc = scale.get(col).copied().ok_or_else(|| out_of_range(OP))?;
+                *scale.get_mut(l_max).ok_or_else(|| out_of_range(OP))? = sc;
+            }
+
+            *index.get_mut(col).ok_or_else(|| out_of_range(OP))? = l_max;
+
+            // Replace a tiny pivot by +-SM_EFF_ZERO, preserving its sign.
+            let pivot = self.get(col, col, OP)?;
+            if pivot.abs() < zero_tol {
+                let v = if pivot > 0.0 { EFF_ZERO } else { -EFF_ZERO };
+                self.put(col, col, v, OP)?;
+                near_singular = true;
+            }
+
+            // scale rows
+            if col != n - 1 {
+                let tmp = ONE / self.get(col, col, OP)?;
+                for kk in col + 1..n {
+                    *self.slot(kk, col, OP)? *= tmp;
+                }
+            }
+        }
+
+        Ok(LuDecomposition {
+            index,
+            near_singular,
+        })
+    }
+
+    /// Solves `Ax = b` with this matrix holding the LU decomposition from
+    /// [`Matrix::lu_decompose`] and its row-swap `index` (`SolveWithLUMatrix`).
+    #[total]
+    pub fn solve_with_lu(&self, index: &[usize], rhs: &[Real]) -> Result<Vec<Real>>
+        ensures { specs.SolvesWith self.now index.now rhs.now result }
+    {
+        const OP: &str = "geom::matrix::Matrix::solve_with_lu";
+        let n = self.rows;
+        if index.len() < n || rhs.len() < n || index.iter().take(n).any(|&i| i >= n) {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::SizeMismatch,
+            });
+        }
+        let zero_tol = EFF_ZERO;
+        let mut x = rhs.to_vec();
+        let xi = |x: &[Real], i: usize| x.get(i).copied().ok_or_else(|| out_of_range(OP));
+
+        // forward substitution
+        let mut mm: Option<usize> = None;
+        for (row, &row_per) in index.iter().enumerate().take(n) {
+            let mut sum = xi(&x, row_per)?;
+            let at_row = xi(&x, row)?;
+            *x.get_mut(row_per).ok_or_else(|| out_of_range(OP))? = at_row;
+            if let Some(m) = mm {
+                for jj in m..row {
+                    sum -= self.get(row, jj, OP)? * xi(&x, jj)?;
+                }
+            } else if sum != 0.0 {
+                mm = Some(row);
+            }
+            *x.get_mut(row).ok_or_else(|| out_of_range(OP))? = sum;
+        }
+
+        // backward elimination
+        for row in (0..n).rev() {
+            let mut sum = xi(&x, row)?;
+            for col in row + 1..self.cols {
+                sum -= self.get(row, col, OP)? * xi(&x, col)?;
+            }
+            let denom = self.get(row, row, OP)?;
+            if denom.abs() < zero_tol {
+                return Err(NumError::failed(
+                    OP,
+                    NumFailure::Singular { measure: denom },
+                ));
+            }
+            *x.get_mut(row).ok_or_else(|| out_of_range(OP))? = sum / denom;
+        }
+        Ok(x)
+    }
+
+    /// Solves `Ax = b` by LU decomposition of a copy of the matrix
+    /// (`SolveLinearSystem`).
+    #[total]
+    pub fn solve_linear_system(&self, rhs: &[Real]) -> Result<LinearSolution>
+        ensures { specs.Solves self.now rhs.now result }
+    {
+        const OP: &str = "geom::matrix::Matrix::solve_linear_system";
+        if self.rows != self.cols {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::MatrixNotSquare {
+                    rows: self.rows,
+                    cols: self.cols,
+                },
+            });
+        }
+        if rhs.len() != self.rows {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::RhsSize {
+                    rows: self.rows,
+                    len: rhs.len(),
+                },
+            });
+        }
+        if self.rows > MAX_MATRIX_SIZE {
+            return Err(NumError::Exhausted {
+                operation: OP,
+                limit: Limit::MatrixSize {
+                    rows: self.rows,
+                    limit: MAX_MATRIX_SIZE,
+                },
+            });
+        }
+        let mut tmp = self.clone();
+        let lu = tmp.lu_decompose().map_err(|e| NumError::Call { operation: OP, cause: Box::new(e) })?;
+        let x = tmp.solve_with_lu(&lu.index, rhs)?;
+        Ok(LinearSolution {
+            x,
+            near_singular: lu.near_singular,
+        })
+    }
+
+    /// The Jacobi solver; `None` when the matrix is not symmetric, else its final
+    /// state (sorted and with `self` restored only when converged).
+    #[total]
+    fn jacobi(&mut self) -> Result<Option<JacobiState>>
+        // `rotations` counts to 25 n^2 at most.
+        requires fits { 25 * (self.old.rows * self.old.rows) < 2 ^ 64 }
+        ensures { specs.Diagonalized self.old self.new result }
+    {
+        const OP: &str = "geom::matrix::Matrix::eigen_system_jacobi";
+        if !self.is_symmetric() {
+            return Ok(None);
+        }
+        // Non-finite input is refused, so that a solve that runs out of sweeps is the
+        // method's fault (research 62 M3). The pin sweeps it (eigenvalues of `inf` or NaN).
+        if !self.data.iter().all(|x| x.is_finite()) {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::NotFinite,
+            });
+        }
+        let n = self.rows;
+        let mut d: Vec<Real> = vec![0.0; n];
+        let mut v = Self::new(n, n);
+        v.make_identity()?;
+        let mut rotations: u64 = 0;
+        let mut b: Vec<Real> = vec![0.0; n];
+        let mut z: Vec<Real> = vec![0.0; n];
+
+        for ip in 0..n {
+            let a_pp = self.get(ip, ip, OP)?;
+            *b.get_mut(ip).ok_or_else(|| out_of_range(OP))? = a_pp;
+            *d.get_mut(ip).ok_or_else(|| out_of_range(OP))? = a_pp;
+        }
+
+        let dv = |d: &[Real], i: usize| d.get(i).copied().ok_or_else(|| out_of_range(OP));
+
+        let mut off_diagonal: Real = 0.0;
+        for i in 0..JACOBI_MAX_SWEEPS {
+            // sum of the upper off-diagonal magnitudes
+            let mut sm: Real = 0.0;
+            for ip in 0..n.saturating_sub(1) {
+                for iq in ip + 1..n {
+                    sm += self.get(ip, iq, OP)?.abs();
+                }
+            }
+
+            off_diagonal = sm;
+
+            // normal exit relying on quadratic convergence
+            if sm < EFF_ZERO {
+                sort_eigen_system(&mut d, &mut v);
+                for ip in 0..n.saturating_sub(1) {
+                    for iq in ip + 1..n {
+                        let lower = self.get(iq, ip, OP)?;
+                        self.put(ip, iq, lower, OP)?;
+                    }
+                }
+                return Ok(Some(JacobiState {
+                    values: d,
+                    vectors: v,
+                    rotations,
+                    converged: true,
+                    off_diagonal,
+                }));
+            }
+
+            let tresh = if i < 3 {
+                FIFTH * sm / <usize as FloatCast<Real>>::cast(n * n)
+            } else {
+                ZERO
+            };
+
+            for ip in 0..n {
+                for iq in ip + 1..n {
+                    let a_pq = self.get(ip, iq, OP)?;
+                    let g = HUNDRED * a_pq.abs();
+                    let d_p = dv(&d, ip)?;
+                    let d_q = dv(&d, iq)?;
+
+                    // after four sweeps, skip the rotation if the off-diagonal element is small
+                    if i >= 3
+                        && is_zero((d_p.abs() + g) - d_p.abs())
+                        && is_zero((d_q.abs() + g) - d_q.abs())
+                    {
+                        self.put(ip, iq, 0.0, OP)?;
+                    } else if a_pq.abs() > tresh {
+                        let mut h = d_q - d_p;
+                        let mut t;
+                        if is_zero((h.abs() + g) - h.abs()) {
+                            t = a_pq / h;
+                        } else {
+                            let theta = h / TWO / a_pq;
+                            t = ONE / (theta.abs() + sqrt(ONE + theta * theta));
+                            if theta < 0.0 {
+                                t = -t;
+                            }
+                        }
+                        let c = ONE / sqrt(ONE + t * t);
+                        let s = t * c;
+                        let tau = s / (ONE + c);
+                        h = t * a_pq;
+                        *z.get_mut(ip).ok_or_else(|| out_of_range(OP))? -= h;
+                        *z.get_mut(iq).ok_or_else(|| out_of_range(OP))? += h;
+                        *d.get_mut(ip).ok_or_else(|| out_of_range(OP))? -= h;
+                        *d.get_mut(iq).ok_or_else(|| out_of_range(OP))? += h;
+                        self.put(ip, iq, 0.0, OP)?;
+
+                        for j in 0..ip {
+                            self.rotate(s, tau, (j, ip), (j, iq))?;
+                        }
+                        for j in ip + 1..iq {
+                            self.rotate(s, tau, (ip, j), (j, iq))?;
+                        }
+                        for j in iq + 1..n {
+                            self.rotate(s, tau, (ip, j), (iq, j))?;
+                        }
+                        for j in 0..n {
+                            v.rotate(s, tau, (j, ip), (j, iq))?;
+                        }
+                        rotations += 1;
+                    }
+                }
+            }
+
+            // update d with the sum of t*a[p][q] and reinit z
+            for ((bi, di), zi) in b.iter_mut().zip(d.iter_mut()).zip(z.iter_mut()) {
+                *bi += *zi;
+                *di = *bi;
+                *zi = 0.0;
+            }
+        }
+
+        Ok(Some(JacobiState {
+            values: d,
+            vectors: v,
+            rotations,
+            converged: false,
+            off_diagonal,
+        }))
+    }
+
+    /// The `ROTATE(a,i,j,k,l)` macro of `EigenSystemJacobiSolver`.
+    #[total]
+    fn rotate(&mut self, s: Real, tau: Real, ij: (usize, usize), kl: (usize, usize)) -> Result<()>
+        ensures { specs.Rotated self.old s tau ij kl self.new result }
+    {
+        const OP: &str = "geom::matrix::Matrix::eigen_system_jacobi";
+        let g = self.get(ij.0, ij.1, OP)?;
+        let h = self.get(kl.0, kl.1, OP)?;
+        self.put(ij.0, ij.1, g - s * (h + g * tau), OP)?;
+        self.put(kl.0, kl.1, h + s * (g - h * tau), OP)
+    }
+
+    /// Eigenvalues (ascending) and eigenvectors of a symmetric 3x3 matrix through
+    /// the Jacobi solver (`Compute3x3EigenVectors`).
+    #[total]
+    pub fn compute_3x3_eigen_vectors(&mut self) -> Result<([Real; 3], [Vec3; 3])>
+        ensures { specs.Vectors3 self.old self.new result }
+    {
+        const OP: &str = "geom::matrix::Matrix::compute_3x3_eigen_vectors";
+        if self.rows != 3 || self.cols != 3 {
+            return Err(NumError::InvalidInput {
+                operation: OP,
+                reason: Invalid::MatrixNot3x3 {
+                    rows: self.rows,
+                    cols: self.cols,
+                },
+            });
+        }
+        let st = self
+            .jacobi()?
+            .ok_or_else(|| NumError::failed(OP, NumFailure::NotSymmetric))?;
+        let vv = &st.vectors;
+        let value = |i: usize| st.values.get(i).copied().ok_or_else(|| out_of_range(OP));
+        let values = [value(0)?, value(1)?, value(2)?];
+        let col = |c: usize| -> Result<Vec3> {
+            Ok(Vec3::new(
+                vv.get(0, c, OP)?,
+                vv.get(1, c, OP)?,
+                vv.get(2, c, OP)?,
+            ))
+        };
+        Ok((values, [col(0)?, col(1)?, col(2)?]))
+    }
+}
+
+/// Sorts eigenvalues ascending, swapping the matching eigenvector columns
+/// (`sm_SortEigenSystem`, a selection sort). Does nothing when the sizes disagree
+/// (upstream returns `SM_ERR`, which its only caller ignores).
+#[total]
+fn sort_eigen_system(d: &mut [Real], v: &mut Matrix)
+    ensures { specs.Sorts d.old v.old d.new v.new }
+{
+    let n = d.len();
+    if n != v.rows || n != v.cols {
+        return;
+    }
+    for i in 0..n.saturating_sub(1) {
+        let Some(&d_i) = d.get(i) else { return };
+        let mut d_min = d_i;
+        let mut j_min = i;
+        for (j, &d_j) in d.iter().enumerate().skip(i + 1) {
+            if d_j < d_min {
+                d_min = d_j;
+                j_min = j;
+            }
+        }
+        if d_min != d_i {
+            d.swap(i, j_min);
+            for j in 0..n {
+                let (Some(a), Some(b)) = (v.offset(j, i), v.offset(j, j_min)) else {
+                    return;
+                };
+                v.data.swap(a, b);
+            }
+        }
+    }
+}
