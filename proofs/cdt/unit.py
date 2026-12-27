@@ -31,8 +31,7 @@ UNIT = Unit(
             "Cdt::orient",
             "Cdt::facing",
             "Cdt::anchor",
-            "Cdt::locate_from",
-            "Cdt::locate_recording",
+            "Cdt::look",
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
@@ -44,7 +43,7 @@ UNIT = Unit(
     | {("start", name): "cdt" for name in ("circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")}
-    | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::insert_recording", "Cdt::insert", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
+    | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
     | {("constrain", n): "cdt" for n in ("Cdt::clear", "Cdt::constrain", "Cdt::fan", "Cdt::side", "Cdt::unmark", "Cdt::crossed",)}
     | {("inside", n): "cdt" for n in ("Cdt::parity", "Cdt::inside", "Cdt::sides",)}
     | {("start", n): "cdt" for n in ("Cdt::new",)},
@@ -140,6 +139,10 @@ UNIT = Unit(
         ("lib", "Triangulation::build"): ("cdt", "the range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
+        ("lib", "Cdt::locate_recording"): ("cdt", "the range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, and no triangle that has the point, `0..` goes out of its range in Rust"),
+        ("lib", "Cdt::locate_from"): ("cdt", "it is the same, and it calls `Cdt::locate_recording`"),
+        ("lib", "Cdt::insert_recording"): ("cdt", "it is the same, and it calls `Cdt::locate_recording`"),
+        ("lib", "Cdt::insert"): ("cdt", "it is the same, and it calls `Cdt::insert_recording`"),
         ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
         ("order", "hilbert_order"): ("cdt", "the range `0..u64::MAX` stands for `0..`, `v % (1 << 32)` stands for `v as u32`, `*a >> 32` stands for `a >> 32` with `a: &u64`, and the result of the closure `at` has a type here"),
         ("order", "hilbert_keys"): ("cdt", "the result of the closure `cell` has a type here, `FloatCast::cast` with a `let` stands for the cast to `u32` before `.min(..)`, and `y.iter_mut()` stands for `&mut y`"),
@@ -184,8 +187,5 @@ UNIT = Unit(
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
-        "`locate_from`, `locate_recording`: in a mesh where a side is locally Delaunay only because of its segments, `Lost` is a possible answer."
-        " In a mesh where each side is locally Delaunay without the segments, a walk from a triangle of the mesh finds each finite point that is"
-        " strictly inside the enclosing triangle (`Adrift` in `specs/Locates.antt`)",
     ),
 )
