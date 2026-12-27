@@ -23,6 +23,10 @@ UNIT = Unit(
         ("lib", "Poly::exact"): "polynomial",
         ("lib", "outer_start"): "polynomial",
         ("lib", "monotone_start"): "polynomial",
+        ("lib", "taylor"): "polynomial",
+        ("lib", "balanced"): "polynomial",
+        ("lib", "split"): "polynomial",
+        ("lib", "Sample::taylor"): "polynomial",
     },
     structs={("lib", n): "polynomial" for n in ("Roots", "Bracket", "Sample", "Poly")},
     imports={
@@ -62,7 +66,7 @@ UNIT = Unit(
         ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
-    closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
+    closures={("lib", "split"): ("find(|k| -> bool",), ("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     helpers={
         ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
         ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
@@ -74,9 +78,6 @@ UNIT = Unit(
     },
     different={
         ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
-        ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
-        ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
-        ("lib", "split"): ("polynomial", "the closure of `find` has no type that a rule can read"),
         ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip` of the loop over the pairs, `found_in(&inner)` for `inner.iter().flatten()`, the function `pick` for the closure, `is_in_order` for the call of `is_sorted_by`, and `sort_samples` for the call of `sort_by`"),
         ("lib", "scaled_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
         ("lib", "exact_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
@@ -89,7 +90,6 @@ UNIT = Unit(
         ("lib", "cubic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
         ("lib", "quadratic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
         ("lib", "quartic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "Sample::taylor"): ("polynomial", "it is the same, and it calls `taylor`"),
         ("lib", "cubic"): ("polynomial", "it is the same, and it calls `cubic_roots`"),
     },
     signatures=(

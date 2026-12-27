@@ -398,6 +398,16 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     `self.x * o.x + self.y * o.y`, or that with `z`. So `v.dot(v)` is a sum of squares: it is a NaN, or it is 0 or more, and it is not -0.0. `x.sqrt()` of `f64` gives 0.0 for 0.0, so the two agree.
 178. `x.then(|| E).flatten()` at the end of a block is `if x { E } else { None }`, where `x` is a name. `then` calls the closure only for `true` and gives `Some(E)`, or it gives
     `None`. `flatten` of `Some(E)` is `E`, and of `None` it is `None`. `E` has no `return` and no `?`: they leave only the closure.
+179. `v.iter_mut().skip(k).rev()` in Rust is `v[k..].iter_mut().rev()`, inside `for k in 0..N { .. }`, where the text shows that `v` is an array of `N` items. Then `k` is less than `N`, so the index is in bounds.
+    `skip(k)` from the back gives the items `N - 1` to `k` and then stops, and the slice has the same items. The text shows the type `[T; N]` or `&[T; N]` of a name in the parameters, or with `let v = *p;`
+    where `p` is such a parameter, or with `let v = [E; N];`. Only one binding has the name.
+180. `for p in v.iter().zip(0..) {` in Rust is `for p in v.iter().zip(0..N as i32) {`, where the text shows that `v` is an array of `N` items (rule 179). `v.iter()` can be `v.iter_mut()`, and other calls of `zip` can come before the
+    last one. `zip` asks its left side first, so it takes `N` numbers or fewer from the range, and these are 0, 1, .. in the two texts. `0..` has the type `i32`: this is the type that Rust takes when nothing decides it, and
+    if the loop decides another type, the same loop does not compile in Rattle. Rattle proves that `N` fits in an `i32`.
+181. The argument `|k| { let &x = k; E }` of a method of rule 65 is `|&x| { E }`, where `E` does not have `k`, or `x` is `k`. In rule 65, `v` can also be `(a..b)`, where `a` or `b` has only names with a type, and the other
+    one has too, or is an integer literal. The one argument `1` of `.checked_sub(1)`, also of `checked_add`, `checked_mul`, and of the same with `saturating` and `wrapping`, has the type of the value before it.
+182. `let v = i.into_iter().all(|p| { B; E });` in Rust is `let mut v = true; for p in i { B; v = E; if !v { break; } }`, where `i` is a name. `all` takes the items in their order, and it stops after the first item with `false`:
+    the loop does the same, and then `v` is `false`. For no item, `v` is `true` in the two. `B` and `E` do not have `v`, `return`, `?`, `break`, `continue`, a loop or `await`. So they do not leave the closure or the loop.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2460,6 +2470,7 @@ TAKES = {n: "bool" for n in ("all", "any", "filter", "find", "partition_point", 
 TAKES |= {"sort_by": "Ordering", "sort_unstable_by": "Ordering", "map": None, "map_or": None, "and_then": None, "filter_map": None, "fold": None}
 
 
+OF_WHOLE = {word(f"{a}_{b}") for a in ("checked", "saturating", "wrapping") for b in ("add", "sub", "mul")}
 ADAPTS = {"iter", "into_iter", "copied", "cloned", "rev", "flatten", "as_ref", "enumerate"}  # Their result has the type that the value gives.
 
 
@@ -3125,7 +3136,7 @@ class Generic:
             if at != i - 1 and TAKES[m[1]] and len(bound) == len(array) == 1 and all(len(x) == 1 for x in parts):
                 typed = [self.body[array[0] + 3 : end(self.body, array[0] + 3)]]  # `.iter()` of an array gives no other `m`.
             old = m[1] != "fold" and ts_at(ts, at - 1) not in (P["."], P["::"], P["&"], ("p", "*")) and len(typed) == 1 and word("_") not in typed[0]
-            old |= self.of_bools(ts, i) and all(x[1:] in ([], toks(": bool")) for x in parts)
+            old |= self.of_range(ts, i) or self.of_bools(ts, i) and all(x[1:] in ([], toks(": bool")) for x in parts)
             of_real = m[1] == "fold" and ts[d + 1 : k + 2] == toks("-> Real") and [x[1:] for x in parts if len(x) > 1] == [toks(": Real")] and len(parts[0]) == 3
             if of_real and not self.receiver(ts, i):  # rule 115
                 self.folds.append(ts[i + 3 : c - moves - 1])
@@ -3154,6 +3165,11 @@ class Generic:
                 body = body[1:-1]
         names = []
         for x in parts:
+            if rattle and len(x) == 1 and x[0][0] == "id" and starts(body, 0, "let &") and body[3:5] == [P["="], x[0]] and ts_at(body, 5) == P[";"]:  # rule 181
+                own, rest = body[2], body[6:]
+                if own[0] == "id" and own != word("mut") and (own == x[0] or x[0] not in rest) and [own] not in [y for y in parts if y is not x]:
+                    names, body = [*names, P["&"], own, P[","]], rest
+                    continue
             if len(x) == 1 and x[0][0] == "id" and self.always_read(x[0], body):
                 body = [t for n, t in enumerate(body) if not (t == ("p", "*") and ts_at(body, n + 1) == x[0])]
                 x = [P["&"], *x]
@@ -3166,6 +3182,14 @@ class Generic:
         k = next((k for k in range(i) if ts[k] == P["["] and end(ts, k) == i - 4), None) if starts(ts, i - 4, ".into_iter()") else None
         array = [] if k is None else ts[k + 1 : i - 5]
         return bool(array) and {*array} <= {word("true"), word("false"), P[","]} and (k == 0 or ts[k - 1][0] == "p" and ts[k - 1] not in (P[")"], P["]"], P["}"], ("p", "?")))
+
+    def of_range(self, ts, i):  # rule 181
+        """Whether `(a..b)` is before `i`, and the names in it show its type."""
+        k = next((k for k in range(i) if ts[k] == P["("] and end(ts, k) == i), None) if ts_at(ts, i - 1) == P[")"] else None
+        parts = [] if k is None or has_operand(ts, k) else split(ts[k + 1 : i - 1], ("p", ".."))
+        body = self.body if ts is not self.body else in_scope(ts, i)
+        known = [bool(x) and self.decided(x, (), body) for x in parts]
+        return len(parts) == 2 and any(known) and all(y or len(x) == 1 and x[0][0] == "i" for x, y in zip(parts, known))
 
     def receiver(self, ts, i):  # rule 90
         """Whether the text shows the type of the value before `.m(..)` at `i`: no literal and no `collect` decides it."""
@@ -3213,7 +3237,8 @@ class Generic:
             of_range = t[0] == "i" and ts_at(ts, n + 1) == ("p", "..") and ts_at(ts, n + 2)[0] == "local"
             after = [ts_at(ts, n - 1)] == [P["."]]
             index = of_index(ts, n)
-            if t[0] == "i" and not (of_range or after or index) or t in (BAR, ("p", "||"), P["{"], P["::"]) or t[0] == "id" and t[1] in GUESSED:
+            whole = ts_at(ts, n - 1) == P["("] and ts_at(ts, n - 2) in OF_WHOLE and ts_at(ts, n - 3) == P["."] and ts_at(ts, n + 1) == P[")"]  # rule 181
+            if t[0] == "i" and not (of_range or after or index or whole) or t in (BAR, ("p", "||"), P["{"], P["::"]) or t[0] == "id" and t[1] in GUESSED:
                 return False
             if t[0] == "id" and not after and t != word("self") and not self.known_type(t, seen, body):
                 return False
@@ -5102,6 +5127,97 @@ def of_find(rust, ts, i):  # rule 150
     return [*toks("if let Some("), x, *toks(") ="), *over, *call, *test, *toks(") {"), *body, P["}"]], last
 
 
+def has_part(ts, part):
+    """Whether the tokens `part` are in `ts`."""
+    return any(ts[m : m + len(part)] == part for m in range(len(ts) - len(part) + 1))
+
+
+OWN_ITEMS = r"\bfn\s+(into_iter|iter|iter_mut|skip|rev|zip|enumerate|copied|flatten|count|all|find|map|len|next|next_back|split_last)\b"
+
+
+def bound_times(f, v):
+    """How many patterns of `f` have the name `v`: its parameters, `let`, `for`, the arms of `match` and the closures."""
+    body = f.body or []
+    more = sum(v in body[i : body.index(BAR, i + 1)] for i, t in enumerate(body) if t == BAR and ts_at(body, i - 1) == word("move") and BAR in body[i + 1 :])
+    return f.bound().count(v) + sum(x.count(v) for x in bindings(body)) + more
+
+
+def array_size(f, v):
+    """The size `N` (a list of one token) of the array `v` of `f`, if the text of `f` shows it (rule 179), or None."""
+    if v[0] != "id" or bound_times(f, v) != 1:
+        return None
+    for p, t in f.params:
+        if p == v:
+            t = t[t[:1] == [P["&"]] :]
+            t = t[t[:1] == [word("mut")] :]
+            return t[-2:-1] if t[:1] == [P["["]] and end(t, 0) == len(t) and t[-3] == P[";"] else None
+    body = f.body or []
+    for i, t in enumerate(body):
+        k = i + 1 + (ts_at(body, i + 1) == word("mut"))
+        if t == word("let") and ts_at(body, k) == v and ts_at(body, k + 1) == P["="] and ts_at(body, i - 1) in (None, P["{"], P["}"], P[";"]):
+            value = body[k + 2 : find(body, (P[";"],), i)]
+            if len(value) == 2 and value[0] == ("p", "*") and value[1] != v and any(p == value[1] and x[:2] == toks("&[") for p, x in f.params):
+                return array_size(f, value[1])
+            if value[:1] == [P["["]] and end(value, 0) == len(value) and value[-3] == P[";"]:
+                return value[-2:-1]
+    return None
+
+
+def of_skip(f, rust, ts, i):  # rule 179
+    """`v[k..].iter_mut().rev()` is `v.iter_mut().skip(k).rev()` in `for k in 0..N { .. }`, where `v` has `N` items."""
+    found = holes(ts, i, "_1[_2..].iter_mut().rev()")
+    if not found or ts_at(ts, i - 1) != word("in") or ts_at(ts, i + 13) != P["{"]:
+        return None
+    (v, k), n = found, array_size(f, found[0])
+    if not n or bound_times(f, k) != 1:
+        return None
+    head = [word("for"), k, *toks("in 0.."), *n, P["{"]]
+    inside = any(ts[m : m + len(head)] == head and m < i < end(ts, m + len(head) - 1) for m in range(i))
+    out = [v, *toks(".iter_mut().skip("), k, *toks(").rev()")]
+    return (out, i + 13) if inside and has_part(rust, [word("in"), *out, P["{"]]) else None
+
+
+def of_numbered(f, rust, ts, i):  # rule 180
+    """`for p in v.iter().zip(0..N as i32) {` is `for p in v.iter().zip(0..) {`, where `v` has `N` items."""
+    if ts[i] != word("in") or not (holes(ts, i + 1, "_1.iter()") or holes(ts, i + 1, "_1.iter_mut()")):
+        return None
+    k, stop = i + 6, chain_end(ts, i + 1)
+    n = array_size(f, ts[i + 1])
+    last = None
+    while k < stop:
+        if not starts(ts, k, ".zip("):
+            return None
+        last, k = k, end(ts, k + 2)
+    if not n or last is None or ts[last + 3 : stop - 1] != [*toks("0.."), *n, *toks("as i32")] or ts_at(ts, stop) != P["{"]:
+        return None
+    out = [*ts[i : last + 3], *toks("0..)")]
+    return (out, stop) if has_part(rust, [*out, P["{"]]) else None
+
+
+def reads(ts, v):
+    """How many times `ts` has the name `v`, but not as the name of a field or a method: `a.v`."""
+    return sum(t == v and ts_at(ts, n - 1) != P["."] for n, t in enumerate(ts))
+
+
+def of_all(rust, ts, i):  # rule 182
+    """`let mut v = true; for p in i { B; v = E; if !v { break; } }` is `let v = i.into_iter().all(|p| { B; E });`."""
+    if not starts(ts, i, "let mut") or not starts(ts, i + 3, "= true; for") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    v, q = ts[i + 2], find(ts, (word("in"),), i + 7)
+    if ts_at(ts, q + 2) != P["{"] or ts[q + 1][0] != "id" or v[0] != "id":
+        return None
+    p, name, stop = ts[i + 7 : q], ts[q + 1], end(ts, q + 2)
+    inner, last = ts[q + 3 : stop - 1], [*toks("if !"), v, *toks("{ break; }")]
+    k = next((k for k in range(len(inner)) if inner[k : k + 2] == [v, P["="]]), None)
+    if k is None or inner[-len(last) :] != last or inner[k - 1 : k] not in ([], [P[";"]], [P["}"]]):
+        return None
+    before, value = inner[:k], inner[k + 2 : -len(last)]
+    if value[-1:] != [P[";"]] or find(value, (P[";"],), 0) != len(value) - 1 or v in (*p, name) or reads(inner, v) != 2 or LEAVES & {*before, *value}:
+        return None
+    out = [word("let"), v, P["="], name, *toks(".into_iter().all("), BAR, *p, BAR, P["{"], *before, *value[:-1], *toks("});")]
+    return (out, stop) if has_part(rust, out) else None
+
+
 def rust_item(unit, file, name, kind):
     """The Rust item that the name of a compared `struct` finds in the Rust file `file`, and the text of its file."""
     full = origin(unit, found_in(unit, file).get(name, f"{module(unit.rust[file])}::{name}"))
@@ -5371,6 +5487,10 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             while (made := scan(b.body, functools.partial(of_zip, a.body))) != b.body:  # A loop can be in another one.
                 b.body = made
             b.body = scan(b.body, functools.partial(of_find, a.body))
+        if not re.search(OWN_ITEMS, unit.text[rust_file] + unit.text[file]):
+            b.body = scan(b.body, functools.partial(of_skip, b, a.body))
+            b.body = scan(b.body, functools.partial(of_numbered, b, a.body))
+            b.body = scan(b.body, functools.partial(of_all, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
@@ -11117,6 +11237,40 @@ pub fn halved(k: u64, up: bool) -> Option<u64> {
     };
     next
 }
+pub fn swept<const N: usize>(c: &[f64; N], x: f64) -> [f64; N] {
+    let mut t = *c;
+    for k in 0..N {
+        let mut p = 0.0;
+        for v in t.iter_mut().skip(k).rev() {
+            p = p * x + *v;
+            *v = p;
+        }
+    }
+    t
+}
+pub fn numbered<const N: usize>(c: &[f64; N], j: i32) -> ([f64; N], i32) {
+    let mut e = [0; N];
+    let mut top = 0;
+    for ((&v, o), i) in c.iter().zip(&mut e).zip(0..) {
+        *o = i + j;
+        if v > 1.0 { top = top.max(j * i); }
+    }
+    let mut out = *c;
+    for (o, i) in out.iter_mut().zip(0..) { if j > i { *o = e[0] as f64; } }
+    (out, top)
+}
+pub fn sought(c: &[u64]) -> Option<usize> {
+    let n = c.len().checked_sub(1)?;
+    (1..n).find(|&k| {
+        let lower = c.iter();
+        let mut any = false;
+        let all = lower.into_iter().all(|&v| {
+            any = true;
+            c.iter().all(|&w| w + v > c[k])
+        });
+        any && all
+    })
+}
 """
 SEARCHED_RATTLE = """
 #[total]
@@ -11131,21 +11285,75 @@ pub fn halved(k: u64, up: bool) -> Option<u64> {
     };
     next
 }
+#[total]
+pub fn swept<const N: usize>(c: &[f64; N], x: f64) -> [f64; N] {
+    let mut t = *c;
+    for k in 0..N {
+        let mut p = 0.0;
+        for v in t[k..].iter_mut().rev() {
+            p = p * x + *v;
+            *v = p;
+        }
+    }
+    t
+}
+#[total]
+pub fn numbered<const N: usize>(c: &[f64; N], j: i32) -> ([f64; N], i32) {
+    let mut e = [0; N];
+    let mut top = 0;
+    for ((&v, o), i) in c.iter().zip(&mut e).zip(0..N as i32) {
+        *o = i + j;
+        if v > 1.0 { top = top.max(j * i); }
+    }
+    let mut out = *c;
+    for (o, i) in out.iter_mut().zip(0..N as i32) { if j > i { *o = e[0] as f64; } }
+    (out, top)
+}
+#[total]
+pub fn sought(c: &[u64]) -> Option<usize>
+    ensures { ⊤ }
+{
+    let n = c.len().checked_sub(1)?;
+    (1..n).find(|at| -> bool
+        requires { n.now ≤ 9 }
+        ensures { ⊤ }
+    {
+        let &k = at;
+        let lower = c.iter();
+        let mut any = false;
+        let mut all = true;
+        for &v in lower {
+            any = true;
+            all = c.iter().all(|&w| w + v > c[k]);
+            if !all { break; }
+        }
+        any && all
+    })
+}
 """
 SEARCHED = Unit(
     name="searched",
     generic=True,
     rust={"searched": f"{FMATH}/searched.rs"},
     rattle={"lib": "proofs/searched/src/lib.rt"},
-    functions={("lib", n): "searched" for n in ("half", "halved")},
+    functions={("lib", n): "searched" for n in ("half", "halved", "swept", "numbered", "sought")},
     imports={},
     fixed={},
+    closures={("lib", "sought"): ("find(|at| -> bool",)},
     heads={"lib": ""},
     text={"searched": SEARCHED_RUST, "lib": SEARCHED_RATTLE},
 )
 SEARCHED_FINE = (
     (178, "searched", ("back.then(|| half(k + 1)).flatten()", "if back { half(k + 1) } else { None }")),
     (178, "searched", ("back.then(|| half(k + 1))", "back.then(|| { half(k + 1) })")),
+    (179, "*", ("let mut t = *c;", "let mut t = [x; N];")),
+    (179, "*", ("(c: &[f64; N], x: f64)", "(mut t: [f64; N], x: f64)"), ("    let mut t = *c;\n", "")),
+    (180, "*", ("let mut out = *c;", "let mut out = [1.0; N];")),
+    (180, "*", ("c.iter().zip(&mut e)", "e.iter_mut().zip(c)"), ("((&v, o), i)", "((o, &v), i)")),
+    (180, "lib", (".iter_mut().zip(0..N as i32)", ".iter_mut().zip(0..)")),
+    (181, "*", ("checked_sub(1)?", "wrapping_sub(1)")),
+    (182, "*", ("any = true;", "let more = v > 7; any = more || any;")),
+    (182, "*", ("any = true;", "any |= v > 7;")),
 )
 SEARCHED_WRONG = (
     (178, "searched", ".flatten()", "", "the bodies"),
@@ -11157,6 +11365,46 @@ SEARCHED_WRONG = (
     (178, "lib", "if back { half(k + 1) } else { None }", "if back { half(k + 1) } else { half(k) }", "the bodies"),
     (178, "*", "half(k + 1)", "Some(half(k + 1)?)", "the bodies"),
     (178, "*", "half(k + 1)", "return half(k + 1)", "the bodies"),
+    (179, "searched", ".skip(k).rev()", ".rev().skip(k)", "the bodies"),
+    (179, "searched", "t.iter_mut().skip(k)", "t.iter_mut().skip(k + 1)", "the bodies"),
+    (179, "searched", "t.iter_mut().skip(k).rev()", "t.iter_mut().skip(k)", "the bodies"),
+    (179, "searched", "for k in 0..N", "for k in 0..N + 1", "the bodies"),
+    (179, "lib", "t[k..]", "t[..k]", "the bodies"),
+    (179, "*", "for k in 0..N", "for k in 0..=N", "the bodies"),
+    (179, "*", "for k in 0..N", "for k in 0..9", "the bodies"),
+    (179, "*", "let mut p = 0.0;", "let mut p = 0.0; let k = 2 * k;", "the bodies"),
+    (179, "*", "let mut t = *c;", "let mut t = [x; 4];", "the bodies"),
+    (179, "*", "let mut t = *c;", "let mut t = longer(c);", "the bodies"),
+    (179, "*", "(c: &[f64; N], x: f64)", "(c: &[f64], x: f64)", "the bodies"),
+    (180, "searched", "out.iter_mut().zip(0..)", "out.iter_mut().zip(1..)", "the bodies"),
+    (180, "searched", "out.iter_mut().zip(0..)", "out.iter_mut().zip(0..9)", "the bodies"),
+    (180, "searched", "out.iter_mut().zip(0..)", "out.iter_mut().rev().zip(0..)", "the bodies"),
+    (180, "lib", "out.iter_mut().zip(0..N as i32)", "out.iter_mut().zip(0..N as i64)", "the bodies"),
+    (180, "lib", "out.iter_mut().zip(0..N as i32)", "out.iter_mut().zip(0..=N as i32)", "the bodies"),
+    (180, "lib", "out.iter_mut().zip(0..N as i32)", "out.iter_mut().zip(0..N as i32 - 1)", "the bodies"),
+    (180, "lib", "out.iter_mut().zip(0..N as i32)", "out.iter_mut().zip(1..N as i32)", "the bodies"),
+    (180, "*", "let mut out = *c;", "let mut out = longer(c);", "the bodies"),
+    (180, "*", "let mut out = *c;", "let mut out = [1.0; 9];", "the bodies"),
+    (180, "*", "let mut out = *c;", "let out = longer(c); let mut out = *c;", "the bodies"),
+    (181, "searched", "find(|&k|", "find(|k|", "the bodies"),
+    (181, "lib", "let &k = at;", "", "the bodies"),
+    (181, "lib", "let &k = at;", "let &k = &n;", "the bodies"),
+    (181, "lib", "let &k = at;", "let &j = at;", "the bodies"),
+    (181, "lib", "let mut any = false;", "let mut any = *at > 5;", "the bodies"),
+    (181, "*", "(1..n).find(", "(1..9).find(", "shows what `find` gives"),
+    (181, "*", "let n = c.len().checked_sub(1)?;", "let n = 9;", "shows what `find` gives"),
+    (181, "*", "let n = c.len().checked_sub(1)?;", "let n = c.len().min(1);", "shows what `find` gives"),
+    (181, "*", "(1..n).find(", "(1..=n).find(", "shows what `find` gives"),
+    (182, "lib", "let mut all = true;", "let mut all = false;", "the bodies"),
+    (182, "lib", "if !all { break; }", "", "the bodies"),
+    (182, "lib", "if !all { break; }", "if all { break; }", "the bodies"),
+    (182, "lib", "if !all { break; }", "if !any { break; }", "the bodies"),
+    (182, "lib", "any = true;", "", "the bodies"),
+    (182, "lib", "for &v in lower {", "for &v in lower.rev() {", "the bodies"),
+    (182, "searched", "lower.into_iter().all(", "lower.into_iter().any(", "the bodies"),
+    (182, "searched", "lower.into_iter().all(", "lower.into_iter().rev().all(", "the bodies"),
+    (182, "*", "any = true;", "any = v.checked_sub(1)? > 1;", "the bodies"),
+    (182, "*", "any = true;", "if v > 7 { return false; } any = true;", "the bodies"),
 )
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
@@ -11438,7 +11686,7 @@ def examples():
         ("156 to 162", TAKING, TAKING_FINE, TAKING_WRONG),
         ("163 to 166", RANGED, RANGED_FINE, RANGED_WRONG),
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
-        ("178", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
+        ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
