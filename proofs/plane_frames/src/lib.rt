@@ -1,9 +1,10 @@
-//! Frames, rectangles and extents along an axis: `rad_to_deg`, `det3` and the lines 865 to 1285 of
+//! Frames, rectangles and extents along an axis: `rad_to_deg`, `det3` and the lines 875 to 1326 of
 //! `crates/scx-num/src/math.rs`.
 //!
 //! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
 //! proof that they give no NaN. `specs/Shapes.antt` has the formulas for any kind of number, and
-//! `specs/Exact.antt` says what they are on exact numbers.
+//! `specs/Exact.antt` says what they are on exact numbers. `specs/HeightLaws.antt` has the laws for
+//! the side and the height of `rectangle_frame`, and `specs/ExactLength.antt` has the height against the exact length.
 
 #![targets("x86_64-linux")]
 
@@ -35,6 +36,8 @@ const MILLIONTH: Real = 1e-6;
 
 const BILLIONTH: Real = 1e-9;
 
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+
 #[total]
 pub fn rad_to_deg(a: Real) -> Real
     ensures { result ≡ specs.to_degrees a }
@@ -54,15 +57,18 @@ pub fn det3(m: &[[Real; 4]; 3]) -> Real
 
 #[total]
 pub fn orthonormal_frame(x: Vec3, y: Vec3) -> errors::Result<[Vec3; 2]>
-    // An error exactly when `x` has no unit vector. A `y` that has none, also one that is not finite, is no error:
+    // An error exactly when `y` is not finite, or when `x` has no unit vector. A finite `y` that has none is no error:
     // then the second axis is any one square to the first.
     ensures {
         elim result [
-            | Ok axes ↦ (specs.has_unit x ≡ true) × (axes ≡ specs.frame_of x y)
-            | Err _ ↦ specs.has_unit x ≡ false
+            | Ok axes ↦ (specs.is_finite y ≡ true) × (specs.has_unit x ≡ true) × (axes ≡ specs.frame_of x y)
+            | Err e ↦ specs.FrameFails x y e
         ]
     }
 {
+    if !y.is_finite() {
+        return Err(NumError::invalid_input("math::orthonormal_frame", Invalid::NotFinite));
+    }
     let [x, y, _] = x.make_unit_ortho_vectors(Some(y))?;
     Ok([x.as_vec(), y.as_vec()])
 }
@@ -264,11 +270,13 @@ pub fn rectangle_corner(
 #[derive(Drop)]
 struct RectangleFrame {
     edge: Vec2,
-    cursor: Vec2,
     normal: Vec2,
     length: Real,
+    side: i32,
     height: Real,
 }
+
+const HEIGHT_KEPT: Real = 9.5367431640625e-7;
 
 /// `fmath::hypot` for any two numbers.
 #[total]
@@ -280,11 +288,11 @@ fn hypot(x: Real, y: Real) -> Real
 
 #[total]
 fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame>
-    // `None` exactly for a coordinate, a length, a cursor offset or a height that is not finite, or for a length that is
-    // not above 0.
+    // `side` is the sign of the exact cross product of the points as given. `None` exactly for a coordinate, a length, a
+    // cursor offset or a height that is not finite, or for a length that is not above 0.
     ensures {
         elim result [
-            | Some f ↦ specs.IsFrame a b h f.edge f.cursor f.normal f.length f.height
+            | Some f ↦ specs.IsFrame a b h f.edge f.normal f.length f.side f.height
             | None ↦ specs.NoFrame a b h
         ]
     }
@@ -305,12 +313,29 @@ fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame>
         return None;
     }
     let normal = Vec2::new(-edge.y / length, edge.x / length);
-    let height = normal.x * cursor.x + normal.y * cursor.y;
+    let (along_x, along_y) = (normal.x * cursor.x, normal.y * cursor.y);
+    let dot = along_x + along_y;
+    let whole = |x: Real, of: [Real; 2]| -> bool
+        ensures { result ≡ specs.whole x of }
+    { x.abs() >= MIN_POSITIVE || of.contains(&0.0) };
+    let kept = whole(normal.x, [edge.y, cursor.x])
+        && whole(normal.y, [edge.x, cursor.y])
+        && whole(along_x, [normal.x, cursor.x])
+        && whole(along_y, [normal.y, cursor.y])
+        && dot.abs() > HEIGHT_KEPT * (along_x.abs() + along_y.abs());
+    let (side, height) = if kept {
+        (if dot < 0.0 { -1 } else { 1 }, dot)
+    } else {
+        let across = Expansion::difference(b.x, a.x)
+            .mul(&Expansion::difference(h.y, a.y))
+            .sub(&Expansion::difference(b.y, a.y).mul(&Expansion::difference(h.x, a.x)));
+        (across.sign(), across.quotient(&Expansion::of(length)))
+    };
     height.is_finite().then_some(RectangleFrame {
         edge,
-        cursor,
         normal,
         length,
+        side,
         height,
     })
 }
@@ -320,7 +345,7 @@ pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Opti
     // The length and the height of the frame, and `None` exactly when there is no frame.
     ensures {
         elim result [
-            | Some r ↦ specs.IsFrame a b h (specs.gap2 b a) (specs.gap2 h a) (specs.left_of (specs.gap2 b a) r.0) r.0 r.1
+            | Some r ↦ specs.IsMeasured a b h r.0 r.1
             | None ↦ specs.NoFrame a b h
         ]
     }
@@ -336,16 +361,13 @@ pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> O
 {
     let RectangleFrame {
         edge,
-        cursor,
         normal,
+        side,
         height,
         ..
     } = rectangle_frame(a, b, h)?;
     let off = if square {
-        let cross = Expansion::of(edge.x)
-            .mul(&Expansion::of(cursor.y))
-            .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)));
-        let sign = if cross.sign() < 0 { MINUS_ONE } else { ONE };
+        let sign = if side < 0 { MINUS_ONE } else { ONE };
         Vec2::new(-edge.y * sign, edge.x * sign)
     } else {
         if height == 0.0 {
