@@ -120,9 +120,12 @@ UNIT = Unit(
         " `CubicWhole` is about all parts of the line. Outside the outermost samples, the exact p keeps its sign when no search runs there,"
         " and it changes its sign one time when a search runs there. Between two samples with different signs, p changes its sign one time."
         " `CubicWhole` has one more condition, `AreAside`: the first sample is not far above the point of inflection, and the last one is not far below it."
-        " Open: that each cubic with two critical points meets `AreAside`, a cubic with no two critical points, a critical point that is not `IsClear`,"
-        " a sample with the sign 0, and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
-        " With `finish`, no sample with the sign 0, and returned roots that are `IsRoomy`, each change of the sign of the exact p is near a returned root"
+        " `SingleWhole` says the same for a cubic with no two critical points for the code, also when its one sample has the sign 0."
+        " Its condition `NeverFalls` is true for each cubic that rises everywhere: the exact discriminant of p' is not above 2^-72 c2^2 + 2^-1000."
+        " Open: that each cubic with two critical points meets `AreAside`, that each cubic with no two critical points for the code meets `NeverFalls`,"
+        " a sample that is not `IsClear`, a critical point with the sign 0,"
+        " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
+        " With `finish`, no critical point with the sign 0, and returned roots that are `IsRoomy`, each change of the sign of the exact p is near a returned root"
         " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with 2^-79 S in place of 2^-90 S",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
