@@ -1,0 +1,518 @@
+//! Frames, rectangles and extents along an axis: `rad_to_deg`, `det3` and the lines 865 to 1285 of
+//! `crates/scx-num/src/math.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Shapes.antt` has the formulas for any kind of number, and
+//! `specs/Exact.antt` says what they are on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use affine::Affine;
+use errors::{Invalid, NumError};
+use expansion::Expansion;
+use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec2, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const OP_CENTROID: &str = "math::centroid_and_mean_radius";
+
+const ZERO: Real = 0.0;
+
+const ONE: Real = 1.0;
+
+const HALF: Real = 0.5;
+
+const MINUS_ONE: Real = -1.0;
+
+const PI: Real = 3.141592653589793;
+
+const HALF_TURN: Real = 180.0;
+
+const MILLIONTH: Real = 1e-6;
+
+const BILLIONTH: Real = 1e-9;
+
+#[total]
+pub fn rad_to_deg(a: Real) -> Real
+    ensures { result ≡ specs.to_degrees a }
+{
+    a * (HALF_TURN / PI)
+}
+
+// The fourth entry of a row has no effect.
+#[total]
+pub fn det3(m: &[[Real; 4]; 3]) -> Real
+    ensures { result ≡ specs.det3 specs.float (specs.entry_of specs.float m.now) }
+{
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+#[total]
+pub fn orthonormal_frame(x: Vec3, y: Vec3) -> errors::Result<[Vec3; 2]>
+    // An error exactly when `x` has no unit vector. A `y` that has none, also one that is not finite, is no error:
+    // then the second axis is any one square to the first.
+    ensures {
+        elim result [
+            | Ok axes ↦ (specs.has_unit x ≡ true) × (axes ≡ specs.frame_of x y)
+            | Err _ ↦ specs.has_unit x ≡ false
+        ]
+    }
+{
+    let [x, y, _] = x.make_unit_ortho_vectors(Some(y))?;
+    Ok([x.as_vec(), y.as_vec()])
+}
+
+#[total]
+pub fn axis_squared_frame(x: Vec3, y: Vec3, noise: Real) -> Option<[Vec3; 2]>
+    // `None` exactly for a number that is not finite, a negative `noise`, a cleaned axis without a unit vector, or two unit
+    // vectors whose cross product has none.
+    ensures {
+        elim result [
+            | Some axes ↦ (specs.is_squared x y noise ≡ true) × (axes ≡ specs.squared x y noise)
+            | None ↦ specs.is_squared x y noise ≡ false
+        ]
+    }
+    // The axes are finite, and the exact squares of their lengths are within 2^-49 of 1.
+    ensures sizes {
+        elim result [ | Some axes ↦ specs.GoodAxis (specs.cleaned noise x) × specs.GoodAxis (specs.cleaned noise y) | None ↦ Unit ]
+    }
+{
+    if !(x.is_finite() && y.is_finite() && noise.is_finite() && noise >= 0.0) {
+        return None;
+    }
+    let clean = |v: Vec3| -> Option<Vec3>
+        ensures {
+            elim result [
+                | Some r ↦ (specs.has_unit (specs.clean noise.now v) ≡ true) × (r ≡ specs.cleaned noise.now v) × specs.GoodAxis r
+                | None ↦ specs.has_unit (specs.clean noise.now v) ≡ false
+            ]
+        }
+    {
+        let c = |a: Real| -> Real
+            ensures { result ≡ specs.kept noise.now a }
+        { if a.abs() < noise { ZERO } else { a } };
+        Vec3::new(c(v.x), c(v.y), c(v.z))
+            .normalized()
+            .map(UnitVec3::as_vec)
+    };
+    let (x, y) = (clean(x)?, clean(y)?);
+    x.cross(y).normalized()?;
+    Some([x, y])
+}
+
+#[total]
+pub fn rect_of_aspect(
+    bl: Point3,
+    br: Point3,
+    top_left: Option<Point3>,
+    normal: Vec3,
+    aspect: Real,
+) -> Option<[Point3; 4]>
+    // The corners, or `None` exactly when one of the five tests of floats fails.
+    ensures {
+        elim result [
+            | Some corners ↦ (specs.has_area (specs.gap br bl) (specs.up_of bl br top_left normal aspect) ≡ true)
+                × (corners ≡ specs.quad specs.float bl br (specs.up_of bl br top_left normal aspect))
+            | None ↦ specs.has_area (specs.gap br bl) (specs.up_of bl br top_left normal aspect) ≡ false
+        ]
+    }
+{
+    let along = br - bl;
+    let up = match top_left {
+        Some(tl) => tl - bl,
+        None => normal.cross(along) * aspect,
+    };
+    let (width, height) = (along.length(), up.length());
+    let ok = width > 1e-9
+        && height > 1e-9
+        && width.is_finite()
+        && height.is_finite()
+        && along.cross(up).length() > MILLIONTH * width * height;
+    if !ok {
+        return None;
+    }
+    Some([bl, br, br + up, bl + up])
+}
+
+#[total]
+pub fn fit_aspect(bl: Point3, br: Point3, tl: Point3, aspect: Real) -> Option<(Real, bool)>
+    // The length of the bottom edge and the test of the corner. `None` exactly when the cross product of the edges has no
+    // unit vector or when `rect_of_aspect` gives `None`.
+    ensures {
+        elim result [
+            | Some r ↦ (specs.fits bl br tl ≡ true) × (r.0 ≡ specs.length (specs.gap br bl)) × (r.1 ≡ specs.is_stretched bl br tl aspect)
+            | None ↦ specs.fits bl br tl ≡ false
+        ]
+    }
+{
+    let (along, up) = (br - bl, tl - bl);
+    let normal = along.cross(up).normalized()?.as_vec();
+    rect_of_aspect(bl, br, Some(tl), normal, aspect)?;
+    let width = along.length();
+    let height = width * aspect;
+    let own = bl + normal.cross(along) * aspect;
+    let stretched = (tl - own).length() > MILLIONTH * (ONE + width.max(height));
+    Some((width, stretched))
+}
+
+#[total]
+pub fn offset_quad(corners: [Point3; 4], lift: Real) -> Option<(Vec3, [Point3; 4], [Point3; 4])>
+    // `None` exactly for a coordinate or a lift that is not finite, an edge without a unit vector, or two edges whose unit
+    // vectors have a cross product without one. A corner of the result can be infinite.
+    ensures {
+        elim result [
+            | Some r ↦ (specs.has_offset corners lift ≡ true) × (r.0 ≡ specs.normal_of corners)
+                × (r.1 ≡ specs.each_moved (specs.scaled (specs.normal_of corners) lift) corners)
+                × (r.2 ≡ specs.each_moved_back (specs.scaled (specs.normal_of corners) lift) corners)
+            | None ↦ specs.has_offset corners lift ≡ false
+        ]
+    }
+    // The normal is finite, and the exact square of its length is within 2^-49 of 1.
+    ensures size { elim result [ | Some r ↦ specs.GoodAxis r.0 | None ↦ Unit ] }
+{
+    if !(corners.iter().all(|p| p.is_finite()) && lift.is_finite()) {
+        return None;
+    }
+    let [bl, br, _, tl] = corners;
+    let (u, v) = (br - bl, tl - bl);
+    let normal = u
+        .normalized()?
+        .cross(*v.normalized()?)
+        .normalized()?
+        .as_vec();
+    let off = normal * lift;
+    Some((normal, corners.map(|p| p + off), corners.map(|p| p - off)))
+}
+
+#[total]
+pub fn parallelogram_point(corner: Point3, u: Vec3, v: Vec3, s: Real, t: Real) -> Point3
+    ensures { result ≡ specs.parallelogram specs.float corner u v s t }
+{
+    corner + u * s + v * t
+}
+
+#[total]
+fn far_dot(p: Vec3, u: Vec3) -> Real
+    ensures { result ≡ specs.far_dot p u }
+    // For a finite dot product of floats the result is that number.
+    ensures near { specs.IsFinite (specs.dot p u) → result ≡ specs.dot p u }
+{
+    let d = p.dot(u);
+    if d.is_finite() {
+        d
+    } else {
+        (p * 0.125).dot(u) * 8.0
+    }
+}
+
+#[total]
+pub fn rectangle_corner(
+    anchor: Point2,
+    cursor: Point2,
+    centered: bool,
+    square: bool,
+    width: Option<Real>,
+    height: Option<Real>,
+) -> Option<Point2>
+    // `None` exactly for a number that is not finite, a size that is not above 0, a difference or a corner that is not
+    // finite, or a square with a corner at a coordinate of the anchor.
+    ensures {
+        elim result [
+            | Some corner ↦ (specs.has_corner anchor cursor centered square width height ≡ true)
+                × (corner ≡ specs.corner_of anchor cursor centered square width height)
+            | None ↦ specs.has_corner anchor cursor centered square width height ≡ false
+        ]
+    }
+{
+    let (ax, ay, hx, hy) = (anchor.x, anchor.y, cursor.x, cursor.y);
+    if ![ax, ay, hx, hy].iter().all(|v| v.is_finite())
+        || !width
+            .into_iter()
+            .chain(height)
+            .all(|v| v.is_finite() && v > 0.0)
+    {
+        return None;
+    }
+    let (dx, dy) = (hx - ax, hy - ay);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+    let scale = if centered { HALF } else { ONE };
+    let (mut x, mut y) = (
+        width.map_or_else(|| dx.abs(), |w| w * scale),
+        height.map_or_else(|| dy.abs(), |h| h * scale),
+    );
+    if square && !(width.is_some() && height.is_some()) {
+        let side = width
+            .or(height)
+            .map_or_else(|| x.max(y), |s| s * scale);
+        (x, y) = (side, side);
+    }
+    let (cx, cy) = (
+        ax + if dx < 0.0 { -x } else { x },
+        ay + if dy < 0.0 { -y } else { y },
+    );
+    (cx.is_finite() && cy.is_finite() && (!square || (cx != ax && cy != ay)))
+        .then_some(Point2::new(cx, cy))
+}
+
+#[derive(Drop)]
+struct RectangleFrame {
+    edge: Vec2,
+    cursor: Vec2,
+    normal: Vec2,
+    length: Real,
+    height: Real,
+}
+
+/// `fmath::hypot` for any two numbers.
+#[total]
+fn hypot(x: Real, y: Real) -> Real
+    ensures { specs.IsHypot (record { x = x; y = y }) result }
+{
+    Vec2::new(x, y).length()
+}
+
+#[total]
+fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame>
+    // `None` exactly for a coordinate, a length, a cursor offset or a height that is not finite, or for a length that is
+    // not above 0.
+    ensures {
+        elim result [
+            | Some f ↦ specs.IsFrame a b h f.edge f.cursor f.normal f.length f.height
+            | None ↦ specs.NoFrame a b h
+        ]
+    }
+{
+    if ![a, b, h]
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+    {
+        return None;
+    }
+    let (edge, cursor) = (b - a, h - a);
+    let length = hypot(edge.x, edge.y);
+    if !(length.is_finite()
+        && length > 0.0
+        && cursor.x.is_finite()
+        && cursor.y.is_finite())
+    {
+        return None;
+    }
+    let normal = Vec2::new(-edge.y / length, edge.x / length);
+    let height = normal.x * cursor.x + normal.y * cursor.y;
+    height.is_finite().then_some(RectangleFrame {
+        edge,
+        cursor,
+        normal,
+        length,
+        height,
+    })
+}
+
+#[total]
+pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Option<(Real, Real)>
+    // The length and the height of the frame, and `None` exactly when there is no frame.
+    ensures {
+        elim result [
+            | Some r ↦ specs.IsFrame a b h (specs.gap2 b a) (specs.gap2 h a) (specs.left_of (specs.gap2 b a) r.0) r.0 r.1
+            | None ↦ specs.NoFrame a b h
+        ]
+    }
+{
+    rectangle_frame(a, b, h).map(|frame| (frame.length, frame.height))
+}
+
+#[total]
+pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> Option<[Point2; 4]>
+    // The corners for the side of the frame. `None` exactly when there is no frame, when the height is 0 and the shape is
+    // not a square, or when `keeps_corners` is false for the corners.
+    ensures { specs.ThreePoint a b h square result }
+{
+    let RectangleFrame {
+        edge,
+        cursor,
+        normal,
+        height,
+        ..
+    } = rectangle_frame(a, b, h)?;
+    let off = if square {
+        let cross = Expansion::of(edge.x)
+            .mul(&Expansion::of(cursor.y))
+            .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)));
+        let sign = if cross.sign() < 0 { MINUS_ONE } else { ONE };
+        Vec2::new(-edge.y * sign, edge.x * sign)
+    } else {
+        if height == 0.0 {
+            return None;
+        }
+        Vec2::new(normal.x * height, normal.y * height)
+    };
+    let (far_b, far_a) = (b + off, a + off);
+    let corners = [a, b, far_b, far_a];
+    (corners
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+        && far_b != b
+        && far_a != a
+        && far_b != far_a)
+        .then_some(corners)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisRefusal {
+    NotFinite,
+    ZeroAxis,
+    FlatMap,
+}
+
+#[total]
+fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal>
+    // `NotFinite` for the arguments comes first, then `FlatMap`, then the errors of `own_by` for the inverse.
+    ensures { specs.OwnOf placement.now axis result }
+{
+    if !placement.is_finite() || !axis.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let inverse = placement.inverse().ok_or(AxisRefusal::FlatMap)?;
+    let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?;
+    let own = inverse.apply_vec(*axis);
+    if !own.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    own.normalized()
+        .map(UnitVec3::as_vec)
+        .ok_or(AxisRefusal::ZeroAxis)
+}
+
+#[total]
+pub fn box_extent_along(
+    min: Point3,
+    max: Point3,
+    placement: &Affine,
+    axis: Vec3,
+) -> Result<Real, AxisRefusal>
+    // The errors of the own direction come first, then `NotFinite` for the box or for the extent.
+    ensures {
+        (own : specs.Own) × specs.OwnOf placement.now axis own × (result ≡ specs.after own (specs.extent_by min max))
+    }
+{
+    let own = own_direction(placement, axis)?;
+    if !min.is_finite() || !max.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let size = max - min;
+    let extent = (size.x * own.x).abs() + (size.y * own.y).abs() + (size.z * own.z).abs();
+    if extent.is_finite() {
+        Ok(extent)
+    } else {
+        Err(AxisRefusal::NotFinite)
+    }
+}
+
+#[total]
+pub fn axis_along_own_axes(placement: &Affine, axis: Vec3) -> Result<bool, AxisRefusal>
+    // An error exactly when there is no own direction.
+    ensures {
+        (own : specs.Own) × specs.OwnOf placement.now axis own × (result ≡ specs.after own (λ d. Ok (specs.is_along d)))
+    }
+{
+    let own = own_direction(placement, axis)?;
+    Ok([own.x, own.y, own.z].iter().any(|c| c.abs() >= ONE - BILLIONTH))
+}
+
+#[total]
+pub fn plane_offset_square_to(
+    placement: &Affine,
+    origin: Point3,
+    normal: Vec3,
+    axis: Vec3,
+) -> Result<Option<Real>, AxisRefusal>
+    ensures { result ≡ specs.plane_offset placement.now origin normal axis }
+{
+    if !placement.is_finite() || !axis.is_finite() {
+        return Err(AxisRefusal::NotFinite);
+    }
+    let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?.as_vec();
+    if !origin.is_finite() || !normal.is_finite() {
+        return Ok(None);
+    }
+    let Some(placed) = normal
+        .normalized()
+        .and_then(|n| placement.apply_vec(*n).normalized())
+    else {
+        return Ok(None);
+    };
+    if placed.cross(axis).length() > 1e-9 {
+        return Ok(None);
+    }
+    Ok(Some(
+        placement.apply(origin).distance_along(Point3::ORIGIN, axis),
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct PointSetSummary {
+    pub centroid: Point2,
+    pub mean_distance: Real,
+}
+
+#[total]
+pub fn centroid_and_mean_radius(points: &[Point2]) -> errors::Result<PointSetSummary>
+    // The formulas, or the reason of the first test that fails.
+    ensures {
+        elim result [
+            | Ok s ↦ specs.IsSummary points.now s.centroid s.mean_distance
+            | Err e ↦ specs.SummaryFails points.now e
+        ]
+    }
+{
+    if points.is_empty() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Empty));
+    }
+    if points
+        .iter()
+        .any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::NotFinite));
+    }
+
+    let (mut x, mut y) = (ZERO, ZERO);
+    for point in points {
+        x += point.x;
+        y += point.y;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+    }
+    let count = <usize as FloatCast<Real>>::cast(points.len());
+    let centroid = Point2::new(x / count, y / count);
+    if !centroid.x.is_finite() || !centroid.y.is_finite() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+    }
+
+    let mut total_distance = ZERO;
+    for point in points {
+        let distance = point.distance(centroid);
+        if !distance.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+        total_distance += distance;
+        if !total_distance.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+    }
+    let mean_distance = total_distance / count;
+    if !mean_distance.is_finite() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+    }
+    Ok(PointSetSummary {
+        centroid,
+        mean_distance,
+    })
+}
