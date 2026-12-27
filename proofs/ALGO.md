@@ -1,11 +1,19 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the local branch `algo-proofs`
-of SCX. `python3 proofs/compare.py --scx DIR --part algo` compares the texts. Each crate has its unit in `proofs/CRATE/unit.py`.
-That branch is not public, so only a person who has it can run this command. `python3 proofs/compare.py` alone needs no other repository.
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-proofs`
+of SCX, which is not public. It starts from the public commit `c17f2a3c4e`. It changes these files:
+
+- `scx-algo`: `bernstein.rs`, `box_tree.rs`, `cdt.rs` and `polynomial.rs`. The changes are faster code and three repairs.
+- `scx-num`: `expansion.rs`, `predicates.rs` and `fmath`.
+
+All other files of the two crates have the text of `c17f2a3c4e`. The `main` of SCX (`d9d18e1004`) has later changes in `geom/chain.rs`, `krawczyk.rs`,
+`extent2d.rs` and `interval.rs`: the proofs do not include them yet.
+
+`python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py`.
+`python3 proofs/compare.py` alone needs no other repository.
 
 States: **proved** (the crate builds with no open goal; functions that `scx-algo` does not call are left out), **part** (some functions are open),
-**lane** (work in progress), **-** (not started). A state says nothing about the comparison of the texts: see the last part.
+**work** (in progress). A state says nothing about the comparison of the texts: see the last part.
 
 ## Parts of `scx-num`
 
@@ -20,38 +28,39 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `extent2d`, `extent3d` | `extents` | proved |
 | `frame`, `math` (`Affine`) | `affine` | proved for the functions that `scx-algo` calls |
 | `trig`, `taylor` | `trig`, `taylor` | proved |
-| `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds |
+| `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds. `NUM.md` has the state of the other functions |
 | `certified` | in `bernstein` | proved |
-| `predicates`, `expansion`, `eft`, `fmath` | several | proved |
+| `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25 |
 | `fmath::unit2` | `fmath_unit` | proved: each component is the nearest float |
 
 ## Modules of `scx-algo`
 
 | Module | Crate | State |
 |---|---|---|
-| `krawczyk` | `krawczyk` | proved |
+| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause; open: the exact numbers of `eliminate4`, `solve4` and `inverse4` |
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
-| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` is a lane |
-| `bernstein` | `bernstein` | proved; the meaning of the error bound is proved for sums, products and determinants, and is a lane for the other operations |
+| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions |
+| `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
 | `ode` | `ode` | proved |
-| `local_solve1d` | `local_solve1d` | proved |
+| `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code |
-| `cdt` | `cdt` | part: the mesh, the location, the insertion, the end of the flips and `cdt/replay` are proved; the constraints, the order and the whole triangulation are lanes |
+| `cdt` | `cdt` | part: the mesh, the location, the insertion, the end of the flips and `cdt/replay` are proved; the constraints, the order and the whole triangulation are in work |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
-| `global_solve`, `solution` | same names | proved |
+| `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
 | `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
 | `geom/{cylinder_circle, flat_face}` | same names | proved |
 | `geom/{triangle, loop_flatten, endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
-| `geom/placement_chain/search` | `chain_search` | proved: the law of the readings of `Chain` is an assumption; an unlimited budget needs a box of at most 2^63 cells |
-| `geom/placement_chain`, `geom/datum_system` | same names | lane |
+| `geom/placement_chain/search` | `chain_search` | proved, with a law for the readings of a chain that each implementation must give; an unlimited budget needs a box of at most 2^63 cells |
+| `geom/placement_chain` | `placement_chain` | proved for the rigid motion that is nearest to each placement; not proved: such a motion exists |
+| `geom/datum_system` | `datum_system` | part: the geometry of the seats is in work, and the function `datum_system` has no copy yet |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
@@ -80,6 +89,14 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `TmN::recip` can give a coefficient that holds no number; the remainder then has no limit in all cases that were found.
 - `flat_face`: `shadow` leaves out a local coordinate that is a NaN; `flush_gap` with `facing` 0 can refuse an exactly opposite normal, because of rounding;
   `face_onto_plane` near 1.7e308 can give an infinite offset or a turn with a NaN.
+- `bernstein_roots` can miss two roots that are very near to each other, and the answer still says `isolated: true`. The cause is the rounding of the halves.
+- `local_solve1d`: `Root` can be a point where the function is not near 0: `-|2|t|-1|^(1/4)` from the guess 1.0 gives `Root(1.0)`, and the value there is -1.
+  A very large domain can give `Root(-inf)`.
+- `global_solve::may_contain` with `AtDistance` adds the tolerance on the wrong side: distance 1 with tolerance 1e-3 refuses a box with the distances 0.9995 and 1.0005.
+- `plane_gap::nearest_of` gives a corner in place of the nearest point when the difference of two heights overflows.
+- `solve_quadratic` gives `[0, 0]` for `[5e-324, -5.94e-8, 1.78e308]`: `2 * c2` overflows.
+- `expansion.rs` says that products of any degree are exact. The exponent has the type `i32`, so this is false after 22 squarings of 2^1000.
+- `Triangle::distance` gives an interval that starts at 0 for a flat triangle, also when the distance is not 0. The interval holds the distance.
 - `solution::add_sorted` does not always keep the order that its doc comment gives.
 - `Ball::enclosing` does not always hold every finite point, and it is not always the smallest ball. Both are rare below 1e75.
 - `flatten_closed_loops` counts a loop that is not flat as flattened for a very large tolerance, and a side of 1e155 gives a NaN.
@@ -100,5 +117,7 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-These units agree: `predicates`, `expansion`, `exact_signs`, `exact_dd`, `krawczyk`. The others use forms that `compare.py` does not read yet.
-The lane `cmp2` adds rules. Until `vectors` agrees, no unit that agrees compares the structs `Point2`, `Point3` and `Vec3`.
+These units agree: `predicates`, `expansion`, `exact_signs`, `exact_dd`, `interval`, `krawczyk`, `budget`, `endpoint_incidence`, `errors`, `extents`,
+`fit`, `hash`, `hash_table`, `invert`, `ode`, `point_grid`, `ranges`, `sort`, `split_tree`, `taylor`, `triangle` and `trig`.
+The other units use forms that `compare.py` does not read yet, so the command ends with exit code 1. For these units, no tool compares the
+two texts. Until `vectors` agrees, no unit that agrees compares the structs `Point2`, `Point3` and `Vec3`.

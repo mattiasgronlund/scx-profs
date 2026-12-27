@@ -1,0 +1,110 @@
+-- What `lu_decompose` and `solve_with_lu` compute, as formulas on lists of floats: each operation is the rounded one of the code,
+-- in its order. A table with `n` columns is the list of its rows, one after the other.
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌*◌, ◌+◌, ◌-◌
+from RattleFloats.Ieee use Float, le, lt
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌ as ◌✕◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌÷◌
+from Rattle.matrix.specs.Entries use peak, tiny
+from Rattle.matrix.types use LuDecomposition, Matrix
+from Rattle.vectors.specs.Formulas use eff_zero, one, zero
+from native.Bool use eqb
+from native.List use get_or, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- `step from`, then `step (from + 1)`, .. : `n` steps.
+abbrev pub iterate : {S : Type 0} → (ℕ → S → S) → ℕ → ℕ → S → S
+iterate step from nil s = s
+iterate step from (suc n) s = step (from + n) (iterate step from n s)
+
+abbrev pub entry : ℕ → List Float → ℕ → ℕ → Float
+entry n d r c = get_or d (r * n + c) zero
+
+abbrev pub write : ℕ → List Float → ℕ → ℕ → Float → List Float
+write n d r c x = set d (r * n + c) x
+
+-- The entry `(r, c)` minus the products `(r, k) (k, c)` for `k < m`, one after the other.
+abbrev pub less_products : ℕ → List Float → ℕ → ℕ → ℕ → Float
+less_products n d r c m = iterate (λ k s. s ⊟ entry n d r k ✕ entry n d k c) 0 m (entry n d r c)
+
+-- Column `c` above the diagonal: the first `m` entries are done, from the top down.
+abbrev pub upper_part : ℕ → ℕ → ℕ → List Float → List Float
+upper_part n c m = iterate (λ r d. write n d r c (less_products n d r c r)) 0 m
+
+-- The search for the pivot of a column: the table, the largest scaled size, and its row.
+pub record Search : Type 0 where
+  pub cells : List Float
+  pub big : Float
+  pub at : ℕ
+
+-- The entry `(r, c)` of the column is done, and its row is the pivot row if its scaled size is not less than the ones before.
+abbrev pub look : ℕ → List Float → ℕ → ℕ → Search → Search
+look n scale c r s =
+    let x = less_products n s.cells r c c in
+    let size = get_or scale r zero ✕ abs x in
+    record {
+      cells = write n s.cells r c x;
+      big = cond (le s.big size) size s.big;
+      at = cond (le s.big size) r s.at }
+
+abbrev pub lower_part : ℕ → List Float → ℕ → ℕ → List Float → Search
+lower_part n scale c m d = iterate (look n scale c) c m (record { cells = d; big = zero; at = 0 })
+
+-- The rows `l` and `c` change places, in the first `m` columns.
+abbrev pub exchange : ℕ → ℕ → ℕ → ℕ → List Float → List Float
+exchange n l c m = iterate (λ k d. write n (write n d l k (entry n d c k)) c k (entry n d l k)) 0 m
+
+-- A pivot below 1e-12 becomes 1e-12 with its sign.
+abbrev pub firm : Float → Float
+firm x = cond (tiny x) (cond (lt zero x) eff_zero (neg eff_zero)) x
+
+-- The first `m` entries below the diagonal of column `c` are divided by the pivot: times its rounded inverse.
+abbrev pub scale_below : ℕ → ℕ → Float → ℕ → List Float → List Float
+scale_below n c inverse m = iterate (λ r d. write n d r c (entry n d r c ✕ inverse)) (c + 1) m
+
+pub record Reduction : Type 0 where
+  pub cells : List Float
+  pub scale : List Float
+  pub index : List ℕ
+  pub near_singular : Bool
+
+-- The parts of the step of one column
+abbrev pub searched : ℕ → ℕ → Reduction → Search
+searched n c s = lower_part n s.scale c (n - c) (upper_part n c c s.cells)
+
+abbrev pub exchanged : ℕ → ℕ → Search → List Float
+exchanged n c s = cond (eqb c s.at) s.cells (exchange n s.at c n s.cells)
+
+abbrev pub with_pivot : ℕ → ℕ → List Float → List Float
+with_pivot n c d = cond (tiny (entry n d c c)) (write n d c c (firm (entry n d c c))) d
+
+abbrev pub divided_by_pivot : ℕ → ℕ → List Float → List Float
+divided_by_pivot n c d = cond (eqb c (n - 1)) d (scale_below n c (one ÷ entry n d c c) (n - (c + 1)) d)
+
+-- One column of the elimination. `index` gets the row that came to the place `c`.
+abbrev pub reduce_column : ℕ → ℕ → Reduction → Reduction
+reduce_column n c s =
+    let found = searched n c s in
+    let swapped = exchanged n c found in
+    record {
+      cells = divided_by_pivot n c (with_pivot n c swapped);
+      scale = cond (eqb c found.at) s.scale (set s.scale found.at (get_or s.scale c zero));
+      index = set s.index c found.at;
+      near_singular = cond (tiny (entry n swapped c c)) true s.near_singular }
+
+-- The scale of a row is 1 over its largest size. These are the ones of `k` rows from `r`.
+abbrev pub scales : Matrix → ℕ → ℕ → List Float
+scales a r nil = []
+scales a r (suc k) = (one ÷ peak a r a.cols) ∷ scales a (suc r) k
+
+-- The state after `m` columns
+abbrev pub reduced : Matrix → ℕ → Reduction
+reduced a m = iterate (reduce_column a.rows) 0 m
+    (record { cells = a.«data»; scale = scales a 0 a.rows; index = replicate a.rows 0; near_singular = false })
+
+-- The decomposition is the result of the float elimination: each entry, each exchange, and the mark for a new pivot.
+abbrev pub Reduces : Matrix → Matrix → LuDecomposition → Type 0
+Reduces a b lu =
+    let s = reduced a a.rows in
+    (b.«data» ≡ s.cells) × (lu.index ≡ s.index) × (lu.near_singular ≡ s.near_singular)

@@ -34,6 +34,15 @@ UNIT = Unit(
         }
     },
     fixed={},
+    partial={
+        ("lib", "Endless::nearest_of"),
+        ("lib", "Endless::farthest_of"),
+        ("lib", "Endless::farthest_in"),
+        ("lib", "Endless::lowest_in"),
+        ("lib", "Endless::step_down"),
+        ("lib", "Endless::meet_in"),
+        ("lib", "Endless::step_together"),
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::ErrorKind; use extents::Extent3d; use vectors::{FloatTests, Point3, UnitVec3}; type Real = MaybeNan<f64>; impl PlaneGapError {} impl Endless {}'
     },

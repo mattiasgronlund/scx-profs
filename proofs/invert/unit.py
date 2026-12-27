@@ -17,7 +17,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use units::Length; use vectors::Point3;'
-        " type Real = MaybeNan<f64>;",
+        " type Real = MaybeNan<f64>; impl<A, Q> Foot<A, Q> {} impl<A, Q> Inversion<A, Q> {}",
     },
     structs={("lib", "Foot"): "invert"},
     enums={("lib", "Inversion"): "invert"},

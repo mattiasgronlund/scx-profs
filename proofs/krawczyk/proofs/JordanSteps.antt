@@ -1,0 +1,239 @@
+-- Gauss and Jordan's elimination, from the facts that its loops keep.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Sequences.Slice use GetsOr, HasAt, LendsAt, Swaps
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.core.specs.Traits.Iterator use
+    Answers, CountsUp, Follows, Lending, Lifted, Mapping, Seeks, Steps, YieldsFirst, YieldsFirstMut, Zipping, Zips
+from Rattle.core.specs.Traits.Iterator use Compares as IsBefore
+from Rattle.core.specs.Traits.Iterator.Results use PicksBy, SelectsBy, greater
+from Rattle.krawczyk.specs.Elimination use
+    Both, Compares, Largest, Pivoted, cleared, divided, entry, exchanged, less_times, nth, one_pivot, one_row, row_at
+from Rattle.krawczyk.specs.Inverses use regular, zero_float
+from RattleFloats.Ieee use Float, eq
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, set
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Entries
+
+abbrev pub in_row : (k : ℕ) → Option (List Float) → Option Float
+in_row k o = elim o [ some row ↦ get_elem? row k | none ↦ none ]
+
+abbrev pub cell : List (List Float) → (i k : ℕ) → Option Float
+cell a i k = in_row k (get_elem? a i)
+
+abbrev pub value_of : Option Float → Float
+value_of o = elim o [ some v ↦ v | none ↦ zero_float ]
+
+pub cell_entry : (a : List (List Float)) (i k : ℕ)
+    → value_of (cell a i k) ≡ entry a i k
+cell_entry a i k = go (get_elem? a i)
+  where
+    go : (o : Option (List Float))
+        → value_of (in_row k o) ≡ nth (elim o [ some row ↦ row | none ↦ [] ]) k
+    go (some _) = refl
+    go none = refl
+
+pub cell_is : (a : List (List Float)) (i k : ℕ) (r : Option Float) (v : Float) → r ≡ cell a i k → r ≡ some v → v ≡ entry a i k
+cell_is a i k r v from_ is = ap value_of (sym is ∙ from_) ∙ cell_entry a i k
+
+-- An entry inside the matrix is there.
+pub cell_there : (a : List (List Float)) (i k n : ℕ) (r : Option Float) → i < length a → k < n
+    → ((i : ℕ) (row : List Float) → get_elem? a i ≡ some row → length row ≡ n)
+    → r ≡ cell a i k → r ≡ none → ⊥
+cell_there a i k n r inside less sizes from_ is =
+    let at = get_elem?-eq-get_or a [] inside in
+    let there = get_elem?-eq-get_or (get_or a i []) zero_float (subst (λ l. k < l) (sym (sizes i (get_or a i []) at)) less) in
+    absurd (some-ne-none (sym (ap (in_row k) at ∙ there) ∙ sym from_ ∙ is))
+  where
+    some-ne-none : {v : Float} → some v ≡ none → ⊥
+    some-ne-none e = grind only (e)
+
+-- ---- The rows
+
+pub swapped : (a new : List (List Float)) (i j : ℕ) → Swaps (record { old = a; new = new }) i j → new ≡ exchanged a i j
+swapped a new i j (x, y, at_x, at_y, is) =
+    is ∙ sym (ap (elim [ some x ↦ elim (get_elem? a j) [ some y ↦ set (set a i y) j x | none ↦ a ] | none ↦ a ]) at_x
+      ∙ ap (elim [ some y ↦ set (set a i y) j x | none ↦ a ]) at_y)
+
+pub written : (a new : List (List Float)) (i : ℕ) (kept : Type 0) (part : MutValue (List Float)) (r : Option (MutValue (List Float))) (v : List Float)
+    → GetsOr (i < length a) (LendsAt (record { old = a; new = new }) i) kept r → r ≡ some part → part.new ≡ v
+    → (new ≡ set a i v) × (part.old ≡ row_at a i)
+written a new i kept part none v _ is _ = absurd (grind only (is))
+written a new i kept part (some part') v (_, (at, all)) is ends =
+    let same = some_inj.0 is in
+    (all ∙ ap (λ p. set a i p.new) same ∙ ap (set a i) ends,
+      ap (λ p. p.old) (sym same) ∙ ap (λ o. elim o [ some r ↦ r | none ↦ [] ]) (sym at))
+
+-- ---- The pivot
+
+mod _ {ℓ} {R F : Type 0} (start end : R → ℕ) (post : F → RefValue ℕ × RefValue ℕ → Ordering → F → Type ℓ)
+    (a : List (List Float)) (k n : ℕ) (f : F)
+    (gives : (i j : ℕ) (o : Ordering) (g : F) → post f (record { now = i }, record { now = j }) o g
+      → (g ≡ f) × Compares (abs (entry a i k)) (abs (entry a j k)) o) where
+  abbrev Ups : Steps {ℓ} R ℕ
+  Ups = Lifted {ℓ} λ before it after. CountsUp IsBefore Follows (start before) (end before) it (start after) (end after)
+
+  abbrev Held : R → F → ℕ → Type 0
+  Held rest g kept = (g ≡ f) × (end rest ≡ n) × (start rest ≤ n) × ((m : ℕ) × (start rest ≡ suc k + m) × Largest a k m kept)
+
+  pub largest : (range : R) (result : Option ℕ) (p : ℕ) → start range ≡ k → end range ≡ n
+      → SelectsBy Ups greater post range f result → result ≡ some p → Largest a k (n - suc k) p
+  largest range none p _ _ _ is = absurd (grind only (is))
+  largest range (some q) p from_ to (first, next, step, (rest, g, runs, after, last)) is =
+      let at_first : Held next f first =
+            (refl, omega only (step.lower, to), omega only (step.lower, to), (0, omega only (step.lower, from_), step.lower.1 ∙ from_)) in
+      let (_, ends, below, (m, at, it)) = runs_keep Ups (PicksBy greater post) next f first Held at_first turn runs in
+      subst (λ p. Largest a k (n - suc k) p) (some_inj.0 is)
+        (subst (λ m. Largest a k m q) (omega only (last.lower, ends, below, at)) it)
+    where
+      turn : (rest : R) (g : F) (kept x : ℕ) (after : R) (h : F) (new : ℕ) → Held rest g kept → Ups rest (some x) after
+          → PicksBy greater post g kept x new h → Held after h new
+      turn rest g kept x after h new (same, ends, below, (m, at, it)) step (order, called, is) =
+          let x_is : x ≡ suc k + m = step.lower.1 ∙ at in
+          let (still, judged) = gives kept x order h (subst (λ g. post g (record { now = kept }, record { now = x }) order h) same called) in
+          (still, omega only (step.lower, ends), omega only (step.lower, ends),
+            (suc m, omega only (step.lower, at),
+              (kept, it, order, subst (λ x. Compares (abs (entry a kept k)) (abs (entry a x k)) order) x_is judged, is ∙ ap (greater order kept) x_is)))
+
+at_zero : (j : ℕ) → j ≤ 0 → j ≡ 0
+at_zero j less = omega only (less)
+
+-- After a pivot that fails nothing comes.
+pub stays_none : (n : ℕ) (m : Both) (j : ℕ) → Pivoted n j m none → (t : ℕ) → j ≤ t → Pivoted n t m none
+stays_none n m j failed zero less = subst (λ j. Pivoted n j m none) (at_zero j less) failed
+stays_none n m j failed (suc t) less = elim (split j t less) [
+    | inl is ↦ subst (λ j. Pivoted n j m none) is failed
+    | inr less ↦ (none, stays_none n m j failed t less, refl)
+  ]
+  where
+    split : (j t : ℕ) → j ≤ suc t → (j ≡ suc t) ⊎ (j ≤ t)
+    split j t less = omega only (less)
+
+pub bad_pivot : (n k p : ℕ) (m : Both) → regular (entry (exchanged m.a k p) k k) ≡ false → none ≡ one_pivot n k p m
+bad_pivot n k p m bad = no_pivot _ _ bad
+  where
+    no_pivot : (b : Bool) (x : Both) → b ≡ false → none ≡ cond b (some x) none
+    no_pivot true x is = absurd (grind only (is))
+    no_pivot false x _ = refl
+
+pub good_pivot : (n k p : ℕ) (m m' : Both) (last : Both) (a inv : List (List Float)) (pivot : Float) (ak ik : List Float)
+    → a ≡ exchanged m.a k p → inv ≡ exchanged m.inv k p → pivot ≡ entry a k k
+    → ak ≡ divided pivot (row_at a k) → ik ≡ divided pivot (row_at inv k)
+    → regular pivot ≡ true
+    → m' ≡ record { a = set a k ak; inv = set inv k ik }
+    → last ≡ cleared k ak ik n m'
+    → some last ≡ one_pivot n k p m
+good_pivot n k p m m' last a inv pivot ak ik is_a is_inv is_pivot is_ak is_ik good at_start is =
+    ap some (is ∙ ap (cleared k ak ik n) at_start)
+      ∙ sym (ap (λ b. cond b (some (cleared k ak ik n (record { a = set a k ak; inv = set inv k ik }))) none) good)
+      ∙ ap₂ (λ ak ik. of_rows a inv pivot ak ik) is_ak is_ik
+      ∙ ap (λ pivot. of_pivot a inv pivot) is_pivot
+      ∙ ap₂ (λ a inv. of_pivot a inv (entry a k k)) is_a is_inv
+  where
+    of_rows : (a inv : List (List Float)) (pivot : Float) (ak ik : List Float) → Option Both
+    of_rows a inv pivot ak ik = cond (regular pivot) (some (cleared k ak ik n (record { a = set a k ak; inv = set inv k ik }))) none
+    of_pivot : (a inv : List (List Float)) (pivot : Float) → Option Both
+    of_pivot a inv pivot = of_rows a inv pivot (divided pivot (row_at a k)) (divided pivot (row_at inv k))
+
+-- ---- The other rows
+
+mod _ (k : ℕ) (ak ik : List Float) (m : Both) where
+  cleared_pivot : (i : ℕ) → i ≡ k → cleared k ak ik (suc i) m ≡ cleared k ak ik i m
+  unfolding cleared
+  cleared_pivot i is = if_true (eqb i k) _ _ (same_is is)
+    where
+      same_is : {i k : ℕ} → i ≡ k → eqb i k ≡ true
+      same_is is = grind (is)
+      if_true : (b : Bool) (x y : Both) → b ≡ true → cond b x y ≡ x
+      if_true true x y _ = refl
+      if_true false x y is = absurd (grind only (is))
+
+  pub cleared_row : (i : ℕ) (now next : Both) (f : Float) → now ≡ cleared k ak ik i m → eqb i k ≡ false → f ≡ entry now.a i k
+      → ((eq f zero_float ≡ true) × (next ≡ now))
+        ⊎ ((eq f zero_float ≡ false)
+          × (next ≡ record { a = set now.a i (less_times f (row_at now.a i) ak); inv = set now.inv i (less_times f (row_at now.inv i) ik) }))
+      → next ≡ cleared k ak ik (suc i) m
+  unfolding cleared
+  cleared_row i now next f is other is_f way =
+      go (eqb i k) (eq f zero_float) other way
+        ∙ ap (λ f. cond (eqb i k) now (cond (eq f zero_float) now
+          (record { a = set now.a i (less_times f (row_at now.a i) ak); inv = set now.inv i (less_times f (row_at now.inv i) ik) }))) is_f
+        ∙ ap (one_row k ak ik i) is
+    where
+      go : (b z : Bool) → b ≡ false → {x : Both}
+          → ((z ≡ true) × (next ≡ now)) ⊎ ((z ≡ false) × (next ≡ x)) → next ≡ cond b now (cond z now x)
+      go true _ is _ = absurd (grind only (is))
+      go false true _ (inl (_, e)) = e
+      go false true _ (inr (bad, _)) = absurd (grind only (bad))
+      go false false _ (inl (bad, _)) = absurd (grind only (bad))
+      go false false _ (inr (_, e)) = e
+
+  mod _ {ℓ} {R F : Type 0} (start end : R → ℕ) (post : F → ℕ → Bool → F → Type ℓ) (at : F → ℕ) (n : ℕ)
+      (gives : (f : F) (x : ℕ) (r : Bool) (g : F) → post f x r g → (at g ≡ at f) × (r ≡ not (eqb x (at f)))) where
+    abbrev Up : Steps {ℓ} R ℕ
+    Up = Lifted {ℓ} λ before it after. CountsUp IsBefore Follows (start before) (end before) it (start after) (end after)
+
+    abbrev Over : ℕ → R → F → Type 0
+    Over from_ rest g =
+        (end rest ≡ n) × (start rest ≤ n) × (at g ≡ k) × (cleared k ak ik (start rest) m ≡ cleared k ak ik from_ m)
+
+    over : (from_ : ℕ) (rest : R) (g : F) (kept : Unit {0}) (x : ℕ) (after : R) (h : F) (next : Unit {0})
+        → Over from_ rest g → Up rest (some x) after → post g x false h → Over from_ after h
+    over from_ rest g _ x after h _ (ends, below, is_k, so_far) step called =
+        let (still, r) = gives g x false h called in
+        let x_is = pivot_row x (at g) r in
+        (omega only (step.lower, ends), omega only (step.lower, ends), still ∙ is_k,
+          ap (λ s. cleared k ak ik s m) (following (start after) x (start rest) step.lower.1 step.lower.2)
+            ∙ cleared_pivot x (x_is ∙ is_k) ∙ ap (λ s. cleared k ak ik s m) step.lower.1 ∙ so_far)
+      where
+        pivot_row : (x k : ℕ) → false ≡ not (eqb x k) → x ≡ k
+        pivot_row x k r = grind (r)
+        following : (s x r : ℕ) → x ≡ r → s ≡ r + 1 → s ≡ suc x
+        following s x r a b = omega only (a, b)
+
+    pub next_row : (before after : Mapping R F) (result : Option ℕ) (i : ℕ)
+        → end before.source ≡ n → start before.source ≤ n → at before.function ≡ k
+        → Seeks Up post true before result after → result ≡ some i
+        → (end after.source ≡ n) × (start after.source ≡ suc i) × (i < n) × (at after.function ≡ k)
+          × (cleared k ak ik i m ≡ cleared k ak ik (start before.source) m) × (eqb i k ≡ false)
+    next_row before after result i ends below is_k (rest, g, kept, runs, end_) is = elim end_ [
+        | inl (_, none_) ↦ absurd (grind only (none_.lower.0, is))
+        | inr (x, step, (gave, called)) ↦
+            let (ends, below, same, so_far) = runs_keep Up (Answers post false) before.source before.function tt
+                  (λ rest g _. Over (start before.source) rest g) (ends, below, is_k, refl) (over (start before.source)) runs in
+            let x_is : x ≡ i = some_inj.0 (sym gave ∙ is) in
+            let (still, r) = gives g x true after.function called in
+            (omega only (step.lower, ends), omega only (step.lower, x_is), omega only (step.lower, x_is, ends), still ∙ same,
+              ap (λ s. cleared k ak ik s m) (sym x_is ∙ step.lower.1) ∙ so_far, grind (r, x_is, same))
+      ]
+
+    pub no_row : (before after : Mapping R F) (result : Option ℕ)
+        → end before.source ≡ n → start before.source ≤ n → at before.function ≡ k
+        → Seeks Up post true before result after → result ≡ none
+        → cleared k ak ik (start before.source) m ≡ cleared k ak ik n m
+    no_row before after result ends below is_k (rest, g, kept, runs, end_) is = elim end_ [
+        | inl (last, _) ↦
+            let (ends, below, same, so_far) = runs_keep Up (Answers post false) before.source before.function tt
+                  (λ rest g _. Over (start before.source) rest g) (ends, below, is_k, refl) (over (start before.source)) runs in
+            sym so_far ∙ ap (λ s. cleared k ak ik s m) (omega only (last.lower, ends, below))
+        | inr (x, step, (gave, _)) ↦ absurd (grind only (gave, is))
+      ]
+
+-- Every entry of the row is written.
+pub row_end {ℓ} : (f : Float) (it after : Zipping (Lending Float) (List Float)) (result : Option (MutValue Float × Float))
+    → length it.left.rest.old ≡ length it.right
+    → Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirst) it result after → result ≡ none
+    → it.left.rest.new ≡ less_times f it.left.rest.old it.right
+row_end f it after result same stop is =
+    elim (subst (λ x. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirst) it x after) is stop) [
+      | inl (e, _) ↦ e.lower.1.0 ∙ sym (ap (λ o. less_times f o it.right) e.lower.0.0)
+      | inr (_, e, e') ↦ absurd (grind only (e.lower.0, e'.lower.0, same))
+    ]

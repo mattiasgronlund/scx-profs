@@ -1,5 +1,5 @@
 """The unit of `proofs/vectors` for `compare.py`."""
-from units import KRAWCZYK, Unit
+from units import Unit
 
 UNIT = Unit(
     name="vectors",
@@ -91,8 +91,8 @@ UNIT = Unit(
         ("lib", "<Point2<T> as Sub<Vec2<T>>>::sub"): "vector2d",
         ("lib", "<Point2<T> as Sub>::sub"): "vector2d",
         ("lib", "square"): "vector3d",
-        ("lib", "Vec3Ivl::norm"): "vector3d",
-        ("lib", "Vec3Ivl::unit"): "vector3d",
+        ("lib", "Vec3::norm"): "vector3d",
+        ("lib", "Vec3::unit"): "vector3d",
         ("lib", "<Vec3<T> as core::ops::Index<Axis>>::index"): "vector3d",
         ("lib", "<Vec3<T> as core::ops::IndexMut<Axis>>::index_mut"): "vector3d",
         ("lib", "<Point3<T> as core::ops::Index<Axis>>::index"): "vector3d",
@@ -131,9 +131,9 @@ UNIT = Unit(
             "NumError": "crate::error",
             "Result": "crate::error",
             "Vec3": "crate::math",
-            "sm_acos": "crate::vector3d",
-            "sm_asin": "crate::vector3d",
-            "sm_sqrt": "crate::vector3d",
+            "sm_acos": "crate::vector3d::acos as sm_acos",
+            "sm_asin": "crate::vector3d::asin as sm_asin",
+            "sm_sqrt": "crate::vector3d::sqrt as sm_sqrt",
             "tol": "crate",
         },
     },
@@ -142,7 +142,11 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
         " use core::ops::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};"
         " use errors::{Invalid, NumError, Result}; use interval::Ivl;"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl Axis {} impl Axis2 {}"
+        " impl<T> Vec3<T> {} impl<T: Copy> Vec3<T> {} impl<T: Copy + Add<Output = T> + Mul<Output = T>> Vec3<T> {}"
+        " impl<T: Copy + Sub<Output = T> + Mul<Output = T>> Vec3<T> {} impl<T> Point3<T> {} impl Point3 {}"
+        " impl UnitVec3 {} impl Vec3 {} impl<T> Vec2<T> {} impl<T> Point2<T> {} impl Vec2 {} impl Point2 {}"
+        " impl Point2 {} impl Vec3<Ivl> {}",
     },
     structs={
         ("lib", "Vec3"): "vector3d",
@@ -154,6 +158,7 @@ UNIT = Unit(
     },
     enums={("lib", "Axis"): "vector3d", ("lib", "Axis2"): "vector2d"},
     consts={
+        **{("lib", n): "math" for n in ("PI", "EFF_ZERO", "EFF_ZERO_SQ", "EFF_ZERO_SQRT", "BIG_DOUBLE")},
         ("lib", "Axis::ALL"): "vector3d",
         ("lib", "Axis2::ALL"): "vector2d",
         ("lib", "Point3::ORIGIN"): "vector3d",
@@ -200,7 +205,10 @@ UNIT = Unit(
         ("lib", "<Vec2 as core::ops::IndexMut<Axis2>>"): ("vector2d", ()),
     },
     # `f64` has `is_finite` in Rust: the magnitude of a finite number is below infinity, and a NaN is not.
-    rattle_only=KRAWCZYK.rattle_only,
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
     left_out={
         "vector3d": (
             "<Point3 as Add<UnitVec3>>",
@@ -252,8 +260,8 @@ UNIT = Unit(
             "fn Vec3::unitized_derivative2",
             "fn Vec3::unitized_derivative3",
             "fn Vec3::with_sense_of",
-            "fn Vec3Ivl::hull",
-            "fn Vec3Ivl::norm_squared",
+            "fn Vec3::hull",
+            "fn Vec3::norm_squared",
             "fn acos",
             "fn asin",
             "fn is_valid_double",
@@ -301,9 +309,7 @@ UNIT = Unit(
             "fn Vec2::to_point",
         ),
         "math": (
-            "<Affine as Default>",
             "<Affine as TryFrom<[[f64; 4]; 4]>>",
-            "<Affine as core::ops::Mul>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
@@ -311,6 +317,13 @@ UNIT = Unit(
             "<[[f64; 4]; 4] as From<Affine>>",
         ),
     },
-    closures={("lib", "Vec3::make_unit_ortho_vectors"): ("frame = |z_axis: UnitVec3| -> [UnitVec3; 3]",)},
+    underived={
+        **{("lib", n): ("Default",) for n in ("Vec3", "Point3", "Vec2", "Point2")},
+        **{("lib", n): ("Hash",) for n in ("Axis", "Axis2")},
+    },
+    closures={
+        ("lib", "Vec3::unit"): ("map(|v: Ivl| -> Ivl",),
+        ("lib", "Vec3::make_unit_ortho_vectors"): ("frame = |z_axis: UnitVec3| -> [UnitVec3; 3]",),
+    },
     complete=("vector3d", "vector2d"),
 )
