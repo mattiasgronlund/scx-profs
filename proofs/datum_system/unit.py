@@ -21,7 +21,7 @@ SETS = (
 SEATS = (
     "Given::new", "Given::is_lost", "Over::is_none", "Over::parallel", "Over::square", "seat_first", "seat_next", "seat",
     "turns", "fixes", "slides", "axes_toward", "axes_along", "on_plane", "on_axis", "on_point", "stop_turn", "stop_shift",
-    "met", "nearest", "beside", "toward", "past", "DatumSystemError::kind", "DatumSystemError::name",
+    "met", "nearest", "beside", "toward", "past", "DatumSystemError::kind", "DatumSystemError::name", "ordinal",
 )
 
 # These call `Way::length`, which has another text.
@@ -98,7 +98,7 @@ UNIT = Unit(
     closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
-        "`datum_system` and `ordinal`",
+        "`datum_system`: there is no copy of its text",
         "the formulas of the origin and of the axes of a seat. The contracts of `on_plane`, `on_axis`, `on_point`, `stop_turn` and"
         " `stop_shift` say what can be free after them, that the numbers are finite, and the sizes of the numbers",
         "that the length in `Way::length` is finite: Rust has `Expansion::of(..)` there, which panics for an infinity and a NaN."
