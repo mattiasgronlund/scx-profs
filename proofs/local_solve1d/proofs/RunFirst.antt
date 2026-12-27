@@ -8,17 +8,23 @@ from Rattle.local_solve1d.crate.needs use
     impl-LocalSolve1d-C-2-run-returns-else-interval-goal,
     impl-LocalSolve1d-C-2-run-returns-in_err-map_err-goal,
     impl-LocalSolve1d-C-2-run-returns-in_err-outcome-goal,
-    impl-LocalSolve1d-C-2-run-returns-goal
-from Rattle.local_solve1d.crate.proofs.RunOscillating use gone_none
+    impl-LocalSolve1d-C-2-run-returns-goal,
+    impl-LocalSolve1d-C-2-solve-returns-goal
+from Rattle.local_solve1d.crate.proofs.Entering use Entry, at_above, at_below, by_clamp, by_test, clash, no_walls, past_above, past_below
 from Rattle.local_solve1d.crate.proofs.Search use Log
-from Rattle.local_solve1d.crate.proofs.SolverSteps use answers, error_call, gone_call, joined, leaves, mapped_error, mapped_value
+from Rattle.local_solve1d.crate.proofs.SolverSteps use answers, error_call, error_first, joined, joined_first, leaves, less_first, mapped_error, mapped_value, solves_less
 from Rattle.local_solve1d.specs.Calls use Among, Calls, Known
-from Rattle.local_solve1d.specs.Formulas use state_at
-from Rattle.local_solve1d.specs.Solver use Leaves, Seen, Solves, nothing
+from Rattle.local_solve1d.crate.proofs.Solver use Gone
+from Rattle.local_solve1d.specs.Domain use Enters, Starts, Within
+from Rattle.local_solve1d.specs.Formulas use state_at, walls
+from Rattle.local_solve1d.specs.Solver use Leaves, LeavesPair, Seen, Solves, nothing, outcomes
 from Rattle.local_solve1d.crate.proofs.States use leaves_carry
-from RattleFloats.Ieee use Float
+from Rattle.local_solve1d.types use Walls
+from Rattle.ranges.specs.Contracts use ValidDomain
+from RattleFloats.Ieee use Float, is_nan
 from RattleGenerated.Prelude use Err, Ok, Result, inl, inr
 from native.List use length
+from std.Bool use false
 from std.List use List, [], ◌∷◌
 from std.Logic use Lift
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -29,55 +35,202 @@ one_sample log t f t₀ f₀ same_t same_f known at value (inl here) =
     inr (subst (λ s. Known s.0 s.1 log) here (subst⁻¹ (λ x. Known x f log) same_t (subst⁻¹ (λ y. Known t₀ y log) same_f known)))
 one_sample log t f t₀ f₀ same_t same_f known at value (inr none) = absurd none.lower
 
-mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) where
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (P : Float × Result (Float × Float) E → Type 0) where
 
-  -- One or two calls, and the last one gave the value `v` at `t`.
+  -- One or two calls: the first one has the property `P`, and the last one gave the value `v` at `t`.
   abbrev pub Begun : (before now : State) (t v : Float) → Type ℓ
-  Begun before now t v = (log : Log E) × Calls post before log now × Lift {0, ℓ} ((length log ≤ 2) × Known t v log)
+  Begun before now t v = (log : Log E) × Calls post before log now × Lift {0, ℓ} ((length log ≤ 2) × Known t v log × Starts P log)
 
   pub begun_same : (before now now' : State) (t t' v v' : Float) → now' ≡ now → t' ≡ t → v' ≡ v → Begun before now t v → Begun before now' t' v'
   begun_same before now now' t t' v v' e₁ e₂ e₃ begun =
       subst⁻¹ (λ x. Begun before x t' v') e₁ (subst⁻¹ (λ x. Begun before now x v') e₂ (subst⁻¹ (λ x. Begun before now t x) e₃ begun))
 
-  pub begun_one : (before now : State) (t v d : Float) → post before t (Ok (v, d)) now → Begun before now t v
-  begun_one before now t v d call =
-      ((t, Ok (v, d)) ∷ [], (before, record { lower = refl }, call), record { lower = ((let less : 1 ≤ 2 = grind_qf in less), inl (d, refl)) })
+  pub begun_one : (before now : State) (t v d : Float) → P (t, Ok (v, d)) → post before t (Ok (v, d)) now → Begun before now t v
+  begun_one before now t v d enters call =
+      ((t, Ok (v, d)) ∷ [], (before, record { lower = refl }, call), record { lower = ((let less : 1 ≤ 2 = grind_qf in less), inl (d, refl), ((t, Ok (v, d)), [], refl, enters)) })
 
-  pub begun_two : (before middle now : State) (t₀ : Float) (e : E) (t v d : Float) → post before t₀ (Err e) middle → post middle t (Ok (v, d)) now
+  pub begun_two : (before middle now : State) (t₀ : Float) (e : E) (t v d : Float) → P (t₀, Err e) → post before t₀ (Err e) middle → post middle t (Ok (v, d)) now
       → Begun before now t v
-  begun_two before middle now t₀ e t v d first second =
+  begun_two before middle now t₀ e t v d enters first second =
       ( (t, Ok (v, d)) ∷ (t₀, Err e) ∷ [], (middle, (before, record { lower = refl }, first), second)
-      , record { lower = ((let less : 2 ≤ 2 = grind_qf in less), inl (d, refl)) })
+      , record { lower = ((let less : 2 ≤ 2 = grind_qf in less), inl (d, refl), ((t₀, Err e), (t, Ok (v, d)) ∷ [], refl, enters)) })
 
 pub impl-LocalSolve1d-C-2-run-returns-then-ends_solve {𝓁} : impl-LocalSolve1d-C-2-run-returns-then-ends_solve-goal {𝓁}
 impl-LocalSolve1d-C-2-run-returns-then-ends_solve generics known =
-    error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
-        0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) (gone_none generics.F-FnMut.post known.args.f.old)
+    let bounds = known.of-walls.result in
+    let guess = known.args.guess in
+    let entry : Entry bounds guess known.after-match-walls.guess_t = elim known.after-match-walls.branch [
+          | inl w ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.after-match-walls-3.branch [
+              | inl v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inl (v.in-Wrap.is ∙ ap Walls.Wrap (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+              | inr v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inr (v.in-Clamp.is ∙ ap Walls.Clamp (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+            ])
+          | inr (inl w) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_below bounds _ guess w.in-Below.is)
+          | inr (inr (inl w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_above bounds _ guess w.in-Above.is)
+          | inr (inr (inr w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.match-walls-2.branch [
+              | inl v ↦ past_below bounds _ guess v.in-Below.is v.if-guess_t-walls.is
+              | inr (inl v) ↦ past_above bounds _ guess v.in-Above.is v.if-guess_t-walls-in-Above.is
+              | inr (inr v) ↦ elim v.in_default-walls-2.is [
+                  | inl free ↦ no_walls bounds guess free.is
+                  | inr (inl wrap) ↦ elim w.not-in-Wrap.branch [
+                      | inr u ↦ by_test bounds _ guess (inl u.in-Wrap.is) (sym u.contains_value.ensures.value ∙ u.if-not-contains_value.is)
+                      | inl u ↦ elim u.in_default.is [
+                          | inl other ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl) ] ]
+                  | inr (inr clamp) ↦ elim w.not-in-Clamp.branch [
+                      | inr u ↦ by_test bounds _ guess (inr u.in-Clamp.is) (sym u.contains_value-in-Clamp.ensures.value ∙ u.if-not-contains_value-in-Clamp.is)
+                      | inl u ↦ elim u.in_default-walls.is [
+                          | inl other ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl) ] ] ]
+            ])
+        ] in
+    let place : Float × Result (Float × Float) generics.E.Value → Type 0 = λ call. ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) call.0 in
+    let entered : ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) known.after-match-walls.guess_t =
+          λ valid. subst (λ b. is_nan guess ≡ false → Within b known.after-match-walls.guess_t) known.of-walls.ensures.value (entry (known.of-walls.ensures.valid valid)) in
+    let none : Gone generics.F-FnMut.post 0 known.args.f.old known.args.f.old = ([], record { lower = refl }, record { lower = (let less : 0 ≤ 0 = grind_qf in less) }) in
+    ( error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+        0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) none
         (answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f.ensures.value)) (inl refl)
+    , error_first generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+        place 0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) none
+        (answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f.ensures.value)) (inl refl) (inl (refl, entered)) )
 
 pub impl-LocalSolve1d-C-2-run-returns-else-interval {𝓁} : impl-LocalSolve1d-C-2-run-returns-else-interval-goal {𝓁}
 impl-LocalSolve1d-C-2-run-returns-else-interval generics known =
-    error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
-        0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) (gone_none generics.F-FnMut.post known.args.f.old)
+    let bounds = known.of-walls.result in
+    let guess = known.args.guess in
+    let entry : Entry bounds guess known.after-match-walls.guess_t = elim known.after-match-walls.branch [
+          | inl w ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.after-match-walls-3.branch [
+              | inl v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inl (v.in-Wrap.is ∙ ap Walls.Wrap (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+              | inr v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inr (v.in-Clamp.is ∙ ap Walls.Clamp (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+            ])
+          | inr (inl w) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_below bounds _ guess w.in-Below.is)
+          | inr (inr (inl w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_above bounds _ guess w.in-Above.is)
+          | inr (inr (inr w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.match-walls-2.branch [
+              | inl v ↦ past_below bounds _ guess v.in-Below.is v.if-guess_t-walls.is
+              | inr (inl v) ↦ past_above bounds _ guess v.in-Above.is v.if-guess_t-walls-in-Above.is
+              | inr (inr v) ↦ elim v.in_default-walls-2.is [
+                  | inl free ↦ no_walls bounds guess free.is
+                  | inr (inl wrap) ↦ elim w.not-in-Wrap.branch [
+                      | inr u ↦ by_test bounds _ guess (inl u.in-Wrap.is) (sym u.contains_value.ensures.value ∙ u.if-not-contains_value.is)
+                      | inl u ↦ elim u.in_default.is [
+                          | inl other ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl) ] ]
+                  | inr (inr clamp) ↦ elim w.not-in-Clamp.branch [
+                      | inr u ↦ by_test bounds _ guess (inr u.in-Clamp.is) (sym u.contains_value-in-Clamp.ensures.value ∙ u.if-not-contains_value-in-Clamp.is)
+                      | inl u ↦ elim u.in_default-walls.is [
+                          | inl other ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl) ] ] ]
+            ])
+        ] in
+    let place : Float × Result (Float × Float) generics.E.Value → Type 0 = λ call. ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) call.0 in
+    let entered : ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) known.after-match-walls.guess_t =
+          λ valid. subst (λ b. is_nan guess ≡ false → Within b known.after-match-walls.guess_t) known.of-walls.ensures.value (entry (known.of-walls.ensures.valid valid)) in
+    let none : Gone generics.F-FnMut.post 0 known.args.f.old known.args.f.old = ([], record { lower = refl }, record { lower = (let less : 0 ≤ 0 = grind_qf in less) }) in
+    ( error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+        0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) none
         (answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f.ensures.value)) (inl refl)
+    , error_first generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+        place 0 known.args.f.old known.args.f.new known.after-match-walls.guess_t known.in-Err.field-0 _ (omega only) none
+        (answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f.ensures.value)) (inl refl) (inl (refl, entered)) )
 
 pub impl-LocalSolve1d-C-2-run-returns-in_err-map_err {𝓁} : impl-LocalSolve1d-C-2-run-returns-in_err-map_err-goal {𝓁}
 impl-LocalSolve1d-C-2-run-returns-in_err-map_err generics known =
+    let bounds = known.of-walls.result in
+    let guess = known.args.guess in
+    let entry : Entry bounds guess known.after-match-walls.guess_t = elim known.after-match-walls.branch [
+          | inl w ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.after-match-walls-3.branch [
+              | inl v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inl (v.in-Wrap.is ∙ ap Walls.Wrap (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+              | inr v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inr (v.in-Clamp.is ∙ ap Walls.Clamp (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+            ])
+          | inr (inl w) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_below bounds _ guess w.in-Below.is)
+          | inr (inr (inl w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_above bounds _ guess w.in-Above.is)
+          | inr (inr (inr w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.match-walls-2.branch [
+              | inl v ↦ past_below bounds _ guess v.in-Below.is v.if-guess_t-walls.is
+              | inr (inl v) ↦ past_above bounds _ guess v.in-Above.is v.if-guess_t-walls-in-Above.is
+              | inr (inr v) ↦ elim v.in_default-walls-2.is [
+                  | inl free ↦ no_walls bounds guess free.is
+                  | inr (inl wrap) ↦ elim w.not-in-Wrap.branch [
+                      | inr u ↦ by_test bounds _ guess (inl u.in-Wrap.is) (sym u.contains_value.ensures.value ∙ u.if-not-contains_value.is)
+                      | inl u ↦ elim u.in_default.is [
+                          | inl other ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl) ] ]
+                  | inr (inr clamp) ↦ elim w.not-in-Clamp.branch [
+                      | inr u ↦ by_test bounds _ guess (inr u.in-Clamp.is) (sym u.contains_value-in-Clamp.ensures.value ∙ u.if-not-contains_value-in-Clamp.is)
+                      | inl u ↦ elim u.in_default-walls.is [
+                          | inl other ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl) ] ] ]
+            ])
+        ] in
+    let place : Float × Result (Float × Float) generics.E.Value → Type 0 = λ call. ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) call.0 in
+    let entered : ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) known.after-match-walls.guess_t =
+          λ valid. subst (λ b. is_nan guess ≡ false → Within b known.after-match-walls.guess_t) known.of-walls.ensures.value (entry (known.of-walls.ensures.valid valid)) in
     let (cause, is, becomes) = mapped_error known.f-else-ends_solve.result known.map_err.result _ _ _ known.map_err.ensures.value known.in_err-map_err.is in
-    error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+    let once : Gone generics.F-FnMut.post 1 known.args.f.old known.borrow-f.new = ((known.after-match-walls.guess_t, Err known.in-Err.field-0) ∷ []
+          , (known.args.f.old, record { lower = refl }, answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is known.f.ensures.value)
+          , record { lower = (let less : 1 ≤ 1 = grind_qf in less) }) in
+    ( error_call generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
         1 known.borrow-f.new known.args.f.new known.if-not-contains_value-else-ends_solve.t cause _ (omega only)
-        (gone_call generics.F-FnMut.post 0 known.args.f.old known.args.f.old known.borrow-f.new known.after-match-walls.guess_t _ (gone_none generics.F-FnMut.post known.args.f.old)
-          (answers generics.F-FnMut.post _ _ _ _ _ known.in-Err.is known.f.ensures.value))
+        once
         (answers generics.F-FnMut.post _ _ _ _ _ is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f-else-ends_solve.ensures.value))
         (inr (_, becomes.lower.self-returns ∙ becomes.lower.call_failed.ensures))
+    , error_first generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy nothing known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old
+        place 1 known.borrow-f.new known.args.f.new known.if-not-contains_value-else-ends_solve.t cause _ (omega only)
+        once
+        (answers generics.F-FnMut.post _ _ _ _ _ is (leaves generics.F-FnMut.post _ _ _ _ _ known.end-f known.f-else-ends_solve.ensures.value))
+        (inr (_, becomes.lower.self-returns ∙ becomes.lower.call_failed.ensures)) (inr ((known.after-match-walls.guess_t, Err known.in-Err.field-0), [], refl, entered)) )
 
 pub impl-LocalSolve1d-C-2-run-returns-in_err-outcome {𝓁} : impl-LocalSolve1d-C-2-run-returns-in_err-outcome-goal {𝓁}
 impl-LocalSolve1d-C-2-run-returns-in_err-outcome generics known =
-    let begun : Begun generics.F-FnMut.post known.args.f.old known.after-match-f.f known.after-match-f.value-field-0 known.after-match-f.value-field-1-field-0 = elim known.after-match-f.branch [
-          | inl way ↦ begun_same generics.F-FnMut.post _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
-              (begun_one generics.F-FnMut.post _ _ _ _ _ (answers generics.F-FnMut.post _ _ _ _ _ way.in-Ok.is known.f.ensures.value))
-          | inr way ↦ begun_same generics.F-FnMut.post _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
-              (begun_two generics.F-FnMut.post _ _ _ _ _ _ _ _ (answers generics.F-FnMut.post _ _ _ _ _ way.in-Err.is known.f.ensures.value)
+    let bounds = known.of-walls.result in
+    let guess = known.args.guess in
+    let entry : Entry bounds guess known.after-match-walls.guess_t = elim known.after-match-walls.branch [
+          | inl w ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.after-match-walls-3.branch [
+              | inl v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inl (v.in-Wrap.is ∙ ap Walls.Wrap (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+              | inr v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inr (v.in-Clamp.is ∙ ap Walls.Clamp (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+            ])
+          | inr (inl w) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_below bounds _ guess w.in-Below.is)
+          | inr (inr (inl w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_above bounds _ guess w.in-Above.is)
+          | inr (inr (inr w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.match-walls-2.branch [
+              | inl v ↦ past_below bounds _ guess v.in-Below.is v.if-guess_t-walls.is
+              | inr (inl v) ↦ past_above bounds _ guess v.in-Above.is v.if-guess_t-walls-in-Above.is
+              | inr (inr v) ↦ elim v.in_default-walls-2.is [
+                  | inl free ↦ no_walls bounds guess free.is
+                  | inr (inl wrap) ↦ elim w.not-in-Wrap.branch [
+                      | inr u ↦ by_test bounds _ guess (inl u.in-Wrap.is) (sym u.contains_value.ensures.value ∙ u.if-not-contains_value.is)
+                      | inl u ↦ elim u.in_default.is [
+                          | inl other ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl) ] ]
+                  | inr (inr clamp) ↦ elim w.not-in-Clamp.branch [
+                      | inr u ↦ by_test bounds _ guess (inr u.in-Clamp.is) (sym u.contains_value-in-Clamp.ensures.value ∙ u.if-not-contains_value-in-Clamp.is)
+                      | inl u ↦ elim u.in_default-walls.is [
+                          | inl other ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl) ] ] ]
+            ])
+        ] in
+    let place : Float × Result (Float × Float) generics.E.Value → Type 0 = λ call. ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) call.0 in
+    let entered : ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) known.after-match-walls.guess_t =
+          λ valid. subst (λ b. is_nan guess ≡ false → Within b known.after-match-walls.guess_t) known.of-walls.ensures.value (entry (known.of-walls.ensures.valid valid)) in
+    let begun : Begun generics.F-FnMut.post place known.args.f.old known.after-match-f.f known.after-match-f.value-field-0 known.after-match-f.value-field-1-field-0 = elim known.after-match-f.branch [
+          | inl way ↦ begun_same generics.F-FnMut.post place _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
+              (begun_one generics.F-FnMut.post place _ _ _ _ _ entered (answers generics.F-FnMut.post _ _ _ _ _ way.in-Ok.is known.f.ensures.value))
+          | inr way ↦ begun_same generics.F-FnMut.post place _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
+              (begun_two generics.F-FnMut.post place _ _ _ _ _ _ _ _ entered (answers generics.F-FnMut.post _ _ _ _ _ way.in-Err.is known.f.ensures.value)
                 (answers generics.F-FnMut.post _ _ _ _ _ (mapped_value _ _ _ _ _ way.map_err.ensures.value way.in_ok-map_err.is) way.f-else-ends_solve.ensures.value))
         ] in
     let (log, calls, few) = begun in
@@ -88,15 +241,54 @@ impl-LocalSolve1d-C-2-run-returns-in_err-outcome generics known =
         (λ seen seen' moves o v. leaves_carry seen seen' moves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st (ap (λ s. s.found_accuracy) state) (ap (λ s. s.termination_reason) state) o v)
         known.solve-outcome.result (omega only (few.lower.0)) calls
         (known.solve-outcome.ensures.value (ap (λ s. s.lower) state) (ap (λ s. s.upper) state) (ap (λ s. s.prev1) state)) in
-    subst (λ r. Solves generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old r known.args.f.new) known.in_err-outcome.is whole
+    let first = joined_first generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) (2 * known.args.self.now.max_iter + 324)
+        [] ((known.at.result.curr.t, known.at.result.curr.f) ∷ []) known.args.f.old known.after-match-f.f known.args.f.new log
+        (one_sample log _ _ _ _ (ap (λ s. s.curr.t) state) (ap (λ s. s.curr.f) state) few.lower.1) place few.lower.2 (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result known.borrow-solve-2.new.st)
+        (λ seen seen' moves o v. leaves_carry seen seen' moves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st (ap (λ s. s.found_accuracy) state) (ap (λ s. s.termination_reason) state) o v)
+        known.solve-outcome.result (omega only (few.lower.0)) calls
+        (known.solve-outcome.ensures.value (ap (λ s. s.lower) state) (ap (λ s. s.upper) state) (ap (λ s. s.prev1) state)) in
+    subst (λ r. (solved : Solves generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old r known.args.f.new) × Starts place solved.0) known.in_err-outcome.is (whole, first)
 
 pub impl-LocalSolve1d-C-2-run-returns {𝓁} : impl-LocalSolve1d-C-2-run-returns-goal {𝓁}
 impl-LocalSolve1d-C-2-run-returns generics known =
-    let begun : Begun generics.F-FnMut.post known.args.f.old known.after-match-f.f known.after-match-f.value-field-0 known.after-match-f.value-field-1-field-0 = elim known.after-match-f.branch [
-          | inl way ↦ begun_same generics.F-FnMut.post _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
-              (begun_one generics.F-FnMut.post _ _ _ _ _ (answers generics.F-FnMut.post _ _ _ _ _ way.in-Ok.is known.f.ensures.value))
-          | inr way ↦ begun_same generics.F-FnMut.post _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
-              (begun_two generics.F-FnMut.post _ _ _ _ _ _ _ _ (answers generics.F-FnMut.post _ _ _ _ _ way.in-Err.is known.f.ensures.value)
+    let bounds = known.of-walls.result in
+    let guess = known.args.guess in
+    let entry : Entry bounds guess known.after-match-walls.guess_t = elim known.after-match-walls.branch [
+          | inl w ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.after-match-walls-3.branch [
+              | inl v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inl (v.in-Wrap.is ∙ ap Walls.Wrap (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+              | inr v ↦ by_clamp bounds w.after-match-walls-3.ivl guess _ (inr (v.in-Clamp.is ∙ ap Walls.Clamp (sym v.ivl-is))) w.clamp_value-guess_t.ensures.holds
+            ])
+          | inr (inl w) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_below bounds _ guess w.in-Below.is)
+          | inr (inr (inl w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (at_above bounds _ guess w.in-Above.is)
+          | inr (inr (inr w)) ↦ subst⁻¹ (Entry bounds guess) w.guess_t-is (elim w.match-walls-2.branch [
+              | inl v ↦ past_below bounds _ guess v.in-Below.is v.if-guess_t-walls.is
+              | inr (inl v) ↦ past_above bounds _ guess v.in-Above.is v.if-guess_t-walls-in-Above.is
+              | inr (inr v) ↦ elim v.in_default-walls-2.is [
+                  | inl free ↦ no_walls bounds guess free.is
+                  | inr (inl wrap) ↦ elim w.not-in-Wrap.branch [
+                      | inr u ↦ by_test bounds _ guess (inl u.in-Wrap.is) (sym u.contains_value.ensures.value ∙ u.if-not-contains_value.is)
+                      | inl u ↦ elim u.in_default.is [
+                          | inl other ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ wrap.is other.is refl) ] ]
+                  | inr (inr clamp) ↦ elim w.not-in-Clamp.branch [
+                      | inr u ↦ by_test bounds _ guess (inr u.in-Clamp.is) (sym u.contains_value-in-Clamp.ensures.value ∙ u.if-not-contains_value-in-Clamp.is)
+                      | inl u ↦ elim u.in_default-walls.is [
+                          | inl other ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inl other) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inl other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl)
+                          | inr (inr (inr other)) ↦ absurd (clash bounds _ _ clamp.is other.is refl) ] ] ]
+            ])
+        ] in
+    let place : Float × Result (Float × Float) generics.E.Value → Type 0 = λ call. ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) call.0 in
+    let entered : ValidDomain known.args.self.now.domain → is_nan guess ≡ false → Within (walls known.args.self.now.domain) known.after-match-walls.guess_t =
+          λ valid. subst (λ b. is_nan guess ≡ false → Within b known.after-match-walls.guess_t) known.of-walls.ensures.value (entry (known.of-walls.ensures.valid valid)) in
+    let begun : Begun generics.F-FnMut.post place known.args.f.old known.after-match-f.f known.after-match-f.value-field-0 known.after-match-f.value-field-1-field-0 = elim known.after-match-f.branch [
+          | inl way ↦ begun_same generics.F-FnMut.post place _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
+              (begun_one generics.F-FnMut.post place _ _ _ _ _ entered (answers generics.F-FnMut.post _ _ _ _ _ way.in-Ok.is known.f.ensures.value))
+          | inr way ↦ begun_same generics.F-FnMut.post place _ _ _ _ _ _ _ way.f-is way.value-field-0-is way.value-field-1-field-0-is
+              (begun_two generics.F-FnMut.post place _ _ _ _ _ _ _ _ entered (answers generics.F-FnMut.post _ _ _ _ _ way.in-Err.is known.f.ensures.value)
                 (answers generics.F-FnMut.post _ _ _ _ _ (mapped_value _ _ _ _ _ way.map_err.ensures.value way.in_ok-map_err.is) way.f-else-ends_solve.ensures.value))
         ] in
     let (log, calls, few) = begun in
@@ -107,4 +299,23 @@ impl-LocalSolve1d-C-2-run-returns generics known =
         (λ seen seen' moves o v. leaves_carry seen seen' moves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st (ap (λ s. s.found_accuracy) state) (ap (λ s. s.termination_reason) state) o v)
         known.solve-outcome.result (omega only (few.lower.0)) calls
         (known.solve-outcome.ensures.value (ap (λ s. s.lower) state) (ap (λ s. s.upper) state) (ap (λ s. s.prev1) state)) in
-    subst (λ r. Solves generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old r known.args.f.new) known.in_ok-outcome.is whole
+    let first = joined_first generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) (2 * known.args.self.now.max_iter + 324)
+        [] ((known.at.result.curr.t, known.at.result.curr.f) ∷ []) known.args.f.old known.after-match-f.f known.args.f.new log
+        (one_sample log _ _ _ _ (ap (λ s. s.curr.t) state) (ap (λ s. s.curr.f) state) few.lower.1) place few.lower.2 (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result known.borrow-solve-2.new.st)
+        (λ seen seen' moves o v. leaves_carry seen seen' moves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy known.at.result (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st (ap (λ s. s.found_accuracy) state) (ap (λ s. s.termination_reason) state) o v)
+        known.solve-outcome.result (omega only (few.lower.0)) calls
+        (known.solve-outcome.ensures.value (ap (λ s. s.lower) state) (ap (λ s. s.upper) state) (ap (λ s. s.prev1) state)) in
+    subst (λ r. (solved : Solves generics.F-FnMut.post generics.E-EvalError.passes (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (Leaves (generics.C-Converged1d.says known.args.self.now.converged) known.args.self.now.algorithm known.args.self.now.desired_accuracy known.args.self.now.acceptable_accuracy (state_at known.borrow-solve-2.new.st.curr) known.borrow-solve-2.new.st) known.args.self.now.max_iter (2 * known.args.self.now.max_iter + 326) [] known.args.f.old r known.args.f.new) × Starts place solved.0) known.in_ok-outcome.is (whole, first)
+
+pub impl-LocalSolve1d-C-2-solve-returns {𝓁} : impl-LocalSolve1d-C-2-solve-returns-goal {𝓁}
+impl-LocalSolve1d-C-2-solve-returns generics known =
+    let self = known.args.self.now in
+    let says = generics.C-Converged1d.says self.converged in
+    let also = LeavesPair says self.algorithm self.desired_accuracy self.acceptable_accuracy known.run.result in
+    let (solved, first) = known.run.ensures.value in
+    let is : outcomes known.run.result ≡ known.map.result = grind_qf only known.map.ensures.value in
+    let (less, begins) = subst (λ r. (solved : Solves generics.F-FnMut.post generics.E-EvalError.passes says self.algorithm self.desired_accuracy self.acceptable_accuracy nothing
+            self.max_iter (2 * self.max_iter + 326) [] known.args.f r known.borrow-run.new) × Enters self.domain known.args.guess solved.0) is
+        ( solves_less generics.F-FnMut.post generics.E-EvalError.passes says self.algorithm self.desired_accuracy self.acceptable_accuracy also self.max_iter (2 * self.max_iter + 326) [] _ _ _ solved
+        , less_first generics.F-FnMut.post generics.E-EvalError.passes says self.algorithm self.desired_accuracy self.acceptable_accuracy also self.max_iter (2 * self.max_iter + 326) [] _ _ _ _ solved first ) in
+    (known.borrow-run.new, known.drop-f, less, begins)
