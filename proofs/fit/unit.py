@@ -46,8 +46,7 @@ UNIT = Unit(
     not_proved=(
         "The distance of the direction of a fitted line, and of the normal of a fitted plane, from the exact least-squares ones: this needs a"
         " limit for a whole sweep of the Jacobi solver, which `matrix` does not have. The centroid, the scatter matrix, and the reported gaps of"
-        " the center and of the plane have a limit in `specs/Distance.antt` and `specs/Gaps.antt`, for 2 to 2^32 points with finite coordinates"
-        " of at most 2^480",
-        "The distance of the reported gap of a fitted line from the largest exact distance of the points from the reported line",
+        " the center, of the plane and of the line have a limit in `specs/Distance.antt`, `specs/Gaps.antt` and `specs/LineLimits.antt`, for 2 to"
+        " 2^32 points with finite coordinates of at most 2^480",
     ),
 )
