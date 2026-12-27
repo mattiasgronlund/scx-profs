@@ -21,7 +21,7 @@ SETS = (
 SEATS = (
     "Given::new", "Given::is_lost", "Over::is_none", "Over::parallel", "Over::square", "seat_first", "seat_next", "seat",
     "turns", "fixes", "slides", "axes_toward", "axes_along", "on_plane", "on_axis", "on_point", "stop_turn", "stop_shift",
-    "met", "nearest", "beside", "toward", "past", "DatumSystemError::kind",
+    "met", "nearest", "beside", "toward", "past", "DatumSystemError::kind", "DatumSystemError::name",
 )
 
 # These call `Way::length`, which has another text.
@@ -92,12 +92,13 @@ UNIT = Unit(
     different={
         ("place_rt", "Way::length"): ("place", "`finite_or_zero` stands for `Expansion::of`"),
         **{("place_rt", n): ("place", "it is the same, and it calls `Way::length`") for n in LENGTHS},
+        ("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`"),
         **{("lib", n): ("system", "it is the same, and it calls `Way::length`") for n in LENGTHS_LIB},
     },
     closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
-        "`datum_system`, `widest`, `ordinal` and `DatumSystemError::name`",
+        "`datum_system` and `ordinal`",
         "the formulas of the origin and of the axes of a seat. The contracts of `on_plane`, `on_axis`, `on_point`, `stop_turn` and"
         " `stop_shift` say what can be free after them, that the numbers are finite, and the sizes of the numbers",
         "that the length in `Way::length` is finite: Rust has `Expansion::of(..)` there, which panics for an infinity and a NaN."
