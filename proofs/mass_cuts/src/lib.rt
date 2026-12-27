@@ -1,0 +1,229 @@
+//! The parts of a cell's box: `net_lines` of `crates/scx-mass/src/breaks.rs`, and `rough` and `patches` of
+//! `crates/scx-mass/src/enclose.rs`. The functions follow the Rust files line by line.
+//!
+//! `Surface` is a small model of the surface: the net that stands for it, and its periods. `specs/Lines.antt` has the promises.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_patch::cuts_within;
+use mass_rim::Patch;
+use ranges::ParamDomain;
+use vectors::FloatTests;
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.mass_cuts.types use ParamAxis };
+ghost { from native.List use length };
+ghost { use Rattle.mass_rim.specs as rim_specs };
+
+type Real = MaybeNan<f64>;
+
+/// The most patches that a cell's box is cut in.
+const MAX_PATCHES: usize = 64;
+
+
+/// `f64::total_cmp`, for `Real`. The type does not tell the bits of a NaN, thus the premise is that there is none.
+trait TotalCmp: Copy {
+    ghost Number: { Self → Type 0 };
+    ghost compares: { Self → Self → specs.Ordering → Type 0 };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        requires { Number self.now × Number other.now }
+        ensures { compares self.now other.now result };
+}
+
+impl TotalCmp for Real {
+    ghost Number = { specs.IsNumber };
+    ghost compares = { specs.Compares };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// A surface's parameter direction.
+#[derive(Clone, Copy)]
+pub enum Dir {
+    U,
+    V,
+}
+
+#[derive(Clone, Copy)]
+pub enum ParamAxis {
+    U,
+    V,
+}
+
+/// Which of a net's knot lines `net_lines` gives.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lines {
+    /// Every knot strictly inside `(lo, hi)`.
+    Breaks,
+    /// Every knot in `[lo, hi]`.
+    Cells,
+    /// The inner knots strictly inside `(lo, hi)`, and a closed net's cuts.
+    Inner,
+}
+
+/// `NurbsSurface` of `scx_nurbs_surface`: its knots.
+pub struct NurbsSurface {
+    u: Vec<Real>,
+    v: Vec<Real>,
+}
+
+impl NurbsSurface {
+    #[total]
+    pub fn knots(&self, axis: ParamAxis) -> &[Real]
+        ensures { result.now ≡ elim axis [ ParamAxis.U ↦ self.now.u | ParamAxis.V ↦ self.now.v ] }
+    {
+        match axis {
+            ParamAxis::U => &self.u,
+            ParamAxis::V => &self.v,
+        }
+    }
+}
+
+/// What the lines of a surface come from.
+pub trait Surface: Copy {
+    /// What `arc_breaks` promises.
+    ghost Arced: { Self → types.Dir → (lo hi : Float) → List Float → Type 0 };
+    ghost arced_law: { (s : Self) → (dir : types.Dir) → (lo hi : Float) → (l : List Float) → Arced s dir lo hi l → specs.LinesIn lo hi l };
+
+    /// `patch::net_of`.
+    fn net_of(&self) -> Option<&NurbsSurface>;
+
+    /// `patch::copies`.
+    fn copies(self, axis: ParamAxis) -> ParamDomain;
+
+    /// `surface_breaks` of a surface that is no net: the joins of the arcs, `Arcs::breaks`.
+    fn arc_breaks(self, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+        ensures { Arced self dir lo hi result };
+}
+
+/// A net's knot lines across `dir` within `(lo, hi)` as `which` says.
+#[partial]
+pub fn net_lines<S: Surface>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -> Vec<Real>
+    ensures { specs.LinesAs which range.0 range.1 result }
+{
+    let (lo, hi) = range;
+    let Some(n) = s.net_of() else {
+        return Vec::new();
+    };
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let knots = n.knots(axis);
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    let within = |x: Real| ensures { specs.WithinAs which.now lo.now hi.now x result } {
+        match which {
+            Lines::Cells => lo <= x && x <= hi,
+            Lines::Breaks | Lines::Inner => lo < x && x < hi,
+        }
+    };
+    let mut out: Vec<Real> = Vec::new();
+    for &k in knots {
+        let kept = which != Lines::Inner || (first < k && k < last);
+        if kept && within(k) && out.last().is_none_or(|&l| l < k) {
+            out.push(k);
+        }
+    }
+    let ParamDomain::Periodic { period, base, .. } = s.copies(axis) else {
+        return out;
+    };
+    if !(period > 0.0 && (hi - lo) / period < Real::new(MAX_PATCHES as f64)) {
+        return out;
+    }
+    let (m0, m1) = (
+        ((lo - base) / period).floor() - 1.0,
+        ((hi - base) / period).floor(),
+    );
+    if !(m0.is_finite() && m1.is_finite()) {
+        return out;
+    }
+    let own = out.len();
+    let mut m = m0;
+    while m <= m1 {
+        if m != 0.0 {
+            let at = m * period;
+            // A copy above the net's keeps its last end knot, one below its first: the end
+            // knot toward the net is the neighbour copy's.
+            let on_copy = |x: Real| match which {
+                Lines::Inner => first + at < x && x < last + at,
+                Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
+                Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+            };
+            out.extend(
+                knots
+                    .iter()
+                    .map(|&k| k + at)
+                    .filter(|&x| on_copy(x) && within(x)),
+            );
+        }
+        m += 1.0;
+    }
+    if which == Lines::Inner {
+        out.extend(cuts_within(period, [base, last], (lo, hi)));
+    }
+    if out.len() > own {
+        out.sort_by(Real::total_cmp);
+        out.dedup();
+    }
+    out
+}
+
+/// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`.
+#[partial]
+pub fn rough<S: Surface>(s: &S, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+    ensures { specs.LinesIn lo hi result }
+{
+    if s.net_of().is_some() {
+        // A closed net's other copies have the same inner knots, a whole period over
+        // (PF826): a box on one is cut there as on the net's own.
+        return net_lines(s, dir, (lo, hi), Lines::Inner);
+    }
+    s.arc_breaks(dir, lo, hi)
+}
+
+/// Every patch a box `[u] x [v]` meets, as its part of the box.
+#[partial]
+pub fn patches<S: Surface>(s: &S, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+    ensures { rim_specs.CutsBox u v result }
+{
+    if !(u.is_finite() && v.is_finite()) {
+        return None;
+    }
+    let long = |axis: ParamAxis, x: Ivl| {
+        (s.copies(axis).period()).is_some_and(|p| (x.hi - x.lo) / p >= Real::new(MAX_PATCHES as f64))
+    };
+    if long(ParamAxis::U, u) || long(ParamAxis::V, v) {
+        return None;
+    }
+    let parts = |dir: Dir, x: Ivl| ensures { rim_specs.FiniteEnds x → rim_specs.Fair x → rim_specs.Tiled x.lo x.hi result } {
+        let mut ends = vec![x.lo];
+        ends.extend(rough(s, dir, x.lo, x.hi));
+        ends.push(x.hi);
+        ends.windows(2)
+            .filter_map(|w| match *w {
+                [a, b] => Some(Ivl::new(a, b)),
+                _ => None,
+            })
+            .collect::<Vec<Ivl>>()
+    };
+    let (us, vs) = (parts(Dir::U, u), parts(Dir::V, v));
+    // `us.len() * vs.len()` in the Rust text: the same below 2^64 parts.
+    if us.len().saturating_mul(vs.len()) > MAX_PATCHES {
+        return None;
+    }
+    Some(
+        us.iter()
+            .flat_map(|&a| vs.iter().map(move |&b| Patch { u: a, v: b }))
+            .collect(),
+    )
+}
