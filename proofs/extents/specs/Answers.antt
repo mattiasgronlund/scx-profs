@@ -1,0 +1,218 @@
+-- `ray_entry` against the exact ray: the answer is not above the distance to each exact point of the ray in the box.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌, sqrt
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Boxes use Slab, clip, entry, padding, widened3
+from Rattle.extents.specs.Distances use In3, apart_squared
+from Rattle.extents.specs.Entry use
+    Low, Padded, Room, Rooms, Sized, inv_down, inv_up, least_padding, made_fits, one_room, quotients, stays
+from Rattle.extents.specs.Formulas use finite3
+from Rattle.extents.specs.Rays use exact, ray_at
+from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.specs.Squares use square_near, zero_good, zero_value
+from Rattle.extents.types use Extent3d
+from Rattle.ranges.specs.Formulas use zero
+from Rattle.ranges.specs.Order use le_trans, made_above
+from Rattle.ranges.specs.Rounded use finite_product, made_is, near_up, product_is, tiny, unit
+from Rattle.vectors.specs.Formulas use is_finite, length, length_squared
+from Rattle.vectors.specs.Lemmas.Limits use length_always
+from Rattle.vectors.specs.Promises use square_of
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, eq, fin, finite, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.FloatOps use Made, add_made, div_made, eq_iff, le_iff, mul_made
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, val
+from RattleGenerated.Prelude use None, Option, Some
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra, ≤_dec
+from reals.Solver.Order use neg-≤-abs, square_nonneg, ≤-abs
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- The start of the walk
+
+-- With `w` not below the size of each part of the direction: a start that is above 0 is before `t`, with the gap `g`.
+abbrev pub Before : (g w t : ℚ) → Float → Type 0
+Before g w t x = IsFinite x → (val x ≤ 𝟘) ⊎ (val x * w + g ≤ t * w + unit * (t * w) + tiny * w)
+
+before_under : (g w t : ℚ) (x y : Float) → 𝟘 ≤ w → (IsFinite x → IsFinite y × (val x ≤ val y)) → Before g w t y → Before g w t x
+before_under g w t x y up under before X =
+    let (Y, less) = under X in
+    elim (before Y) [
+      | inl flat ↦ inl (lin (flat & less) (reify atom) unfold follows in tt)
+      | inr far ↦ inr (lin (far & less ✕ up) (reify atom) unfold follows in tt)
+    ]
+
+-- One quotient that is not above `t`, with the gap.
+quotient_before : (g w t v : ℚ) (x : Float) → 𝟘 ≤ w → 𝟘 ≤ t → Made binary64 x v → v * w + g ≤ t * w → v ≤ t → Before g w t x
+quotient_before g w t v x W up made far under X =
+    let is = made_is x v made X in
+    elim (≤_dec 𝟘 v) [
+      | inl positive ↦
+          let (_, high, _) = near_up v positive in
+          let slack : 𝟘 ≤ t - v = lin under (reify atom) unfold follows in tt in
+          let near_x : val x ≤ v + unit * v + tiny = lin (is & high) (reify atom) unfold follows in tt in
+          inr (lin (near_x ✕ W & far & slack ✕ W) (reify atom) unfold follows in tt)
+      | inr negative ↦
+          let below : v ≤ 𝟘 = lin negative (reify atom) unfold follows in tt in
+          inl (lin (is & fl_mono binary64 v 𝟘 below & zero_rounds) (reify atom) unfold follows in tt)
+    ]
+  where
+    zero_rounds : fl binary64 𝟘 ≡ 𝟘
+    zero_rounds = subst (λ z. fl binary64 z ≡ z) zero_value (RattleFloats.Proofs.Exact.fl-val binary64 zero zero_good.1 tt)
+
+-- The start that the code takes on one axis.
+start_before : (g w t : ℚ) (o d a b : Float) → 𝟘 ≤ g → 𝟘 ≤ w → 𝟘 ≤ t → val d ≤ w → 𝟘 ≤ w + val d → Room g t (o, d, a, b) → eq d zero ≡ false
+    → Before g w t (least ((a -ᶠ o) /ᶠ d) ((b -ᶠ o) /ᶠ d))
+start_before g w t o d a b gap W up right left (D, A, B, from, to, _) steep =
+    let nonzero : ¬ (val d ≡ 𝟘) = λ is. grind_qf only (steep, (eq_iff d zero D tt).1 (is ∙ sym zero_value)) in
+    let unity = mul-inv (val d) nonzero in
+    let x = (a -ᶠ o) /ᶠ d in
+    let y = (b -ᶠ o) /ᶠ d in
+    let X : Made binary64 x (val (a -ᶠ o) * inv (val d)) = div_made binary64 (a -ᶠ o) d A D nonzero in
+    let Y : Made binary64 y (val (b -ᶠ o) * inv (val d)) = div_made binary64 (b -ᶠ o) d B D nonzero in
+    let nx = Rattle.extents.specs.Entry.made_number x _ X in
+    let ny = Rattle.extents.specs.Entry.made_number y _ Y in
+    elim (≤_dec 𝟘 (val d)) [
+      | inl positive ↦
+          let i = inv_up (val d) positive nonzero in
+          let under : val (a -ᶠ o) * inv (val d) ≤ t = lin (from ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt in
+          let over : t ≤ val (b -ᶠ o) * inv (val d) = lin (to ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt in
+          let back : val (a -ᶠ o) * inv (val d) * val d ≡ val (a -ᶠ o) = lin (multiple (val (a -ᶠ o)) unity) (reify atom) unfold follows in tt in
+          let slack : 𝟘 ≤ t - val (a -ᶠ o) * inv (val d) = lin under (reify atom) unfold follows in tt in
+          let room : 𝟘 ≤ w - val d = lin right (reify atom) unfold follows in tt in
+          before_under g w t (least x y) x W (smaller x y _ _ X Y (lin (under & over) (reify atom) unfold follows in tt) nx ny)
+            (quotient_before g w t _ x W up X (lin (slack ✕ room & back & from) (reify atom) unfold follows in tt) under)
+      | inr below ↦
+          let negative : val d ≤ 𝟘 = lin below (reify atom) unfold follows in tt in
+          let i = inv_down (val d) negative nonzero in
+          let under : val (b -ᶠ o) * inv (val d) ≤ t = lin (to ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt in
+          let over : t ≤ val (a -ᶠ o) * inv (val d) = lin (from ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt in
+          let back : val (b -ᶠ o) * inv (val d) * val d ≡ val (b -ᶠ o) = lin (multiple (val (b -ᶠ o)) unity) (reify atom) unfold follows in tt in
+          let slack : 𝟘 ≤ t - val (b -ᶠ o) * inv (val d) = lin under (reify atom) unfold follows in tt in
+          let room : 𝟘 ≤ w + val d = left in
+          before_under g w t (least x y) y W (smaller₂ x y _ _ X Y (lin (under & over) (reify atom) unfold follows in tt) nx ny)
+            (quotient_before g w t _ y W up Y (lin (slack ✕ room & back & to) (reify atom) unfold follows in tt) under)
+    ]
+  where
+    -- When the smaller one of two rounded numbers is finite, the one with the smaller exact value is finite and not below it.
+    smaller : (x y : Float) (p q : ℚ) → Made binary64 x p → Made binary64 y q → p ≤ q → is_nan x ≡ false → is_nan y ≡ false
+        → IsFinite (least x y) → IsFinite x × (val (least x y) ≤ val x)
+    smaller x y p q X Y order nx ny finite = decide x refl
+      where
+        decide : (f : Float) → x ≡ f → IsFinite x × (val (least x y) ≤ val x)
+        decide (fin s m e) is =
+            let F : IsFinite x = subst⁻¹ IsFinite is tt in
+            let less : T (le (least x y) x) = grind_qf only (nx, ny) in
+            (F, (le_iff (least x y) x finite F).0 less)
+        decide (nan _ _ _) is = absurd (grind_qf only (nx, is))
+        decide (inf true) is = absurd (grind_qf only (is, finite, ny))
+        decide (inf false) is =
+            let F : IsFinite y = grind_qf only (is, finite, nx, ny) in
+            absurd (stays y x p (F, made_fits y q Y) X (lin (made_is y q Y F & fl_mono binary64 p q order) (reify atom) unfold follows in tt) is)
+
+    smaller₂ : (x y : Float) (p q : ℚ) → Made binary64 x p → Made binary64 y q → q ≤ p → is_nan x ≡ false → is_nan y ≡ false
+        → IsFinite (least x y) → IsFinite y × (val (least x y) ≤ val y)
+    smaller₂ x y p q X Y order nx ny finite = decide y refl
+      where
+        decide : (f : Float) → y ≡ f → IsFinite y × (val (least x y) ≤ val y)
+        decide (fin s m e) is =
+            let F : IsFinite y = subst⁻¹ IsFinite is tt in
+            let less : T (le (least x y) y) = grind_qf only (nx, ny) in
+            (F, (le_iff (least x y) y finite F).0 less)
+        decide (nan _ _ _) is = absurd (grind_qf only (ny, is))
+        decide (inf true) is = absurd (grind_qf only (is, finite, nx))
+        decide (inf false) is =
+            let F : IsFinite x = grind_qf only (is, finite, nx, ny) in
+            absurd (stays x y q (F, made_fits x p X) Y (lin (made_is x p X F & fl_mono binary64 q p order) (reify atom) unfold follows in tt) is)
+
+-- The larger one of the start and the start of one axis.
+later : (g w t : ℚ) (lo x : Float) → T (le zero lo) → is_nan x ≡ false → Before g w t lo → Before g w t x
+    → T (le zero (greatest lo x)) × Before g w t (greatest lo x)
+later g w t lo x up number one two = pick (lt x lo || is_nan x) refl
+  where
+    pick : (b : Bool) → (lt x lo || is_nan x) ≡ b → T (le zero (cond b lo x)) × Before g w t (cond b lo x)
+    pick true _ = (up, one)
+    pick false is = (le_trans zero lo x up (grind_qf only (up, number, is)), two)
+
+-- What the walk gives: 0, or the product of a start and the length.
+abbrev pub Given : (g w t : ℚ) (size r : Float) → Type 0
+Given g w t size r = (r ≡ zero) ⊎ ((lo : Float) × T (le zero lo) × Before g w t lo × (r ≡ lo *ᶠ size) × IsFinite (lo *ᶠ size))
+
+-- Each part of a direction is between `-w` and `w`.
+abbrev pub Held : ℚ → List Slab → Type 0
+Held w [] = Unit
+Held w ((o, d, a, b) ∷ rest) = ((val d ≤ w) × (𝟘 ≤ w + val d)) × Held w rest
+
+walked : (g w t : ℚ) (size lo hi r : Float) (l : List Slab) → 𝟘 ≤ g → 𝟘 ≤ w → 𝟘 ≤ t → Held w l → Rooms g t l
+    → T (le zero lo) → Before g w t lo → clip size lo hi l ≡ Some r → Given g w t size r
+unfolding clip
+walked g w t size lo hi r [] gap W up held rooms low before is = pick (finite (lo *ᶠ size)) refl
+  where
+    pick : (b : Bool) → finite (lo *ᶠ size) ≡ b → Given g w t size r
+    pick true so = inr (lo, low, before, grind_qf only (is, so), subst T (sym so) tt)
+    pick false so = inl (grind_qf only (is, so))
+walked g w t size lo hi r ((o, d, a, b) ∷ rest) gap W up (part, held) (room, rooms) low before is =
+    split (λ l h. walked g w t size l h r rest gap W up held rooms) (eq d zero) refl
+  where
+    x : Float
+    x = (a -ᶠ o) /ᶠ d
+
+    y : Float
+    y = (b -ᶠ o) /ᶠ d
+
+    Next : Type 0
+    Next = (l h : Float) → T (le zero l) → Before g w t l → clip size l h rest ≡ Some r → Given g w t size r
+
+    split : Next → (flat : Bool) → eq d zero ≡ flat → Given g w t size r
+    split next true flat = next lo hi low before (grind_qf only (is, flat, room.5 flat))
+    split next false steep = on (lt (least hi (greatest x y)) (greatest lo (least x y))) refl
+      where
+        on : (past : Bool) → lt (least hi (greatest x y)) (greatest lo (least x y)) ≡ past → Given g w t size r
+        on true past =
+            let ends = quotients g t o d a b gap up room steep in
+            absurd (grind_qf only (is, steep, past, ends.first, ends.second))
+        on false past =
+            let ends = quotients g t o d a b gap up room steep in
+            let start = start_before g w t o d a b gap W up part.0 part.1 room steep in
+            let (l, before_l) = later g w t lo (least x y) low ends.low_end.0 before start in
+            next (greatest lo (least x y)) (least hi (greatest x y)) l before_l (grind_qf only (is, steep, past, ends.first, ends.second))
+
+-- ---- The length of the direction
+
+-- The square of the direction is not below 2^-940, so that the squares of its parts do not all fade.
+abbrev pub Strong : Vec3 Float → Type 0
+Strong v = 1 // (2 ^ 940) ≤ square_of v
+
+times_up : (x : Float) → IsFinite x → T (le zero (x *ᶠ x))
+times_up x X = made_above zero _ _ zero_good (mul_made binary64 x x X X)
+  (lin (square_nonneg ℚ_algebra (val x) & zero_value) (reify atom) unfold follows in tt)
+
+sum_up : (x y : Float) → T (le zero x) → T (le zero y) → T (le zero (x +ᶠ y))
+sum_up (fin s m e) (fin r k d) a b = made_above zero _ _ zero_good (add_made binary64 (fin s m e) (fin r k d) tt tt)
+  (lin ((le_iff zero (fin s m e) tt tt).0 a & (le_iff zero (fin r k d) tt tt).0 b & zero_value) (reify atom) unfold follows in tt)
+sum_up (fin s m e) (inf false) _ _ = tt
+sum_up (inf false) (fin _ _ _) _ _ = tt
+sum_up (inf false) (inf false) _ _ = tt
+sum_up (inf true) _ never _ = absurd (grind_qf only never)
+sum_up (nan _ _ _) _ never _ = absurd (grind_qf only never)
+sum_up _ (inf true) _ never = absurd (grind_qf only never)
+sum_up _ (nan _ _ _) _ never = absurd (grind_qf only never)
+
+-- A finite length comes from a finite square.
+square_finite : (v : Vec3 Float) → IsFinite v.x × IsFinite v.y × IsFinite v.z → IsFinite (length v) → IsFinite (length_squared v)
+square_finite v (X, Y, Z) finite = go (length_squared v) refl
+  where
+    up : T (le zero (length_squared v))
+    up = sum_up (v.x *ᶠ v.x +ᶠ v.y *ᶠ v.y) (v.z *ᶠ v.z) (sum_up (v.x *ᶠ v.x) (v.y *ᶠ v.y) (times_up v.x X) (times_up v.y Y)) (times_up v.z Z)
+
+    go : (s : Float) → length_squared v ≡ s → IsFinite (length_squared v)
+    go (fin _ _ _) is = subst⁻¹ IsFinite is tt
+    go (inf true) is = absurd (grind_qf only (up, is))
+    go (nan _ _ _) is = absurd (grind_qf only (up, is))
+    go (inf false) is = absurd (subst (λ s. IsFinite (cond (le s zero) zero (sqrt s))) is finite)
