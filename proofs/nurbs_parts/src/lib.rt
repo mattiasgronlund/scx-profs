@@ -6,9 +6,11 @@
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
+use core::num::casts::FloatCast;
 
+use interval::Ring;
 use knots::{Approach, KnotVector};
-use ranges::FloatTests;
+use ranges::{FloatTests, ParamDomain};
 use trig::Ranged;
 
 type Real = MaybeNan<f64>;
@@ -46,4 +48,233 @@ where l >= 1, logic l,
         out.push((span, u.clip(a, b)));
     }
     Some(out)
+}
+
+/// How far out a copy is read: at `2^50` periods the doubles are a quarter of a period apart at most.
+const FURTHEST_COPY: Real = MaybeNan::new(f64::from_bits(0x4310_0000_0000_0000));
+const HALF: Real = 0.5;
+const MOST_COPIES: i64 = 4096;
+
+/// `rem_euclid` of `f64`, which `MaybeNan<f64>` does not have.
+trait Remainder: Copy {
+    ghost remainder: { Self → Self → Self };
+
+    fn rem_euclid(self, other: Self) -> Self
+        ensures { result ≡ remainder self other };
+}
+
+impl Remainder for Real {
+    ghost remainder = { specs.remainder };
+
+    #[inline]
+    #[total]
+    fn rem_euclid(self, other: Self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).rem_euclid(f64::from_bits(other.to_bits())))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ParamAxis {
+    U,
+    V,
+}
+
+/// The two knot vectors and the two periods of the Rust type, and no other field.
+pub struct NurbsSurface {
+    u: KnotVector,
+    v: KnotVector,
+    period: [Option<Real>; 2],
+    /// What the constructors of the Rust type give: `closed_to` makes the period from the two ends of the domain.
+    ghost sound: { specs.IsPeriod u (specs.period_at period 0) × specs.IsPeriod v (specs.period_at period 1) },
+}
+
+impl NurbsSurface {
+    #[total]
+    pub const fn knot_vector(&self, axis: ParamAxis) -> &KnotVector
+        ensures { result.now ≡ specs.along self.now axis }
+    {
+        match axis {
+            ParamAxis::U => &self.u,
+            ParamAxis::V => &self.v,
+        }
+    }
+
+    #[total]
+    pub const fn period(&self, axis: ParamAxis) -> Option<Real>
+        ensures { result ≡ specs.period_of self.now axis }
+    {
+        match axis {
+            ParamAxis::U => self.period[0],
+            ParamAxis::V => self.period[1],
+        }
+    }
+
+    #[total]
+    pub fn param_domain(&self, axis: ParamAxis) -> ParamDomain
+        ensures { result ≡ specs.domain_of self.now axis }
+        ensures valid { specs.ValidDomain result }
+    {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis)
+            .and_then(|p| ParamDomain::periodic(p, d.min()))
+            .unwrap_or(ParamDomain::Bounded(d))
+    }
+
+    #[total]
+    pub fn period_meets_knots(&self, axis: ParamAxis) -> bool {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis).is_none_or(|p| d.min() + p == d.max())
+    }
+
+    #[total]
+    pub fn home(&self, axis: ParamAxis, t: Real, side: Approach) -> (Real, Approach)
+        ensures { result ≡ specs.home self.now axis t side }
+    {
+        match self.period(axis) {
+            None => (t, side),
+            Some(p) => self.home_by(axis, p, t, side),
+        }
+    }
+
+    #[total]
+    fn home_by(&self, axis: ParamAxis, p: Real, t: Real, side: Approach) -> (Real, Approach)
+        ensures { result ≡ specs.home_by (specs.along self.now axis).domain.min (specs.along self.now axis).domain.max p t side }
+    {
+        let (a, b) = self.knot_vector(axis).ends();
+        if a < t && t < b {
+            return (t, side);
+        }
+        match side {
+            Approach::Below if t == a => return (b, side),
+            Approach::Above if t == b => return (a, side),
+            _ if t == a || t == b || !t.is_finite() => return (t, side),
+            _ => {}
+        }
+        let x = a + (t - a).rem_euclid(p);
+        let x = match side {
+            Approach::Above if x >= b => a,
+            Approach::Below if x <= a => b,
+            _ => x.clamp(a, b),
+        };
+        (x, side)
+    }
+
+    #[total]
+    pub fn copies_met(
+        &self,
+        axis: ParamAxis,
+        lo: Real,
+        hi: Real,
+    ) -> Option<core::ops::RangeInclusive<i64>>
+        ensures { specs.IsSome result → specs.Near self.now axis lo × specs.Near self.now axis hi }
+    {
+        let (first, last) = (self.turns_to(axis, lo)?, self.turns_to(axis, hi)?);
+        let (first, last) = (FloatCast::<i64>::cast(first), FloatCast::<i64>::cast(last));
+        (last - first < MOST_COPIES).then_some(first..=last)
+    }
+
+    #[total]
+    fn turns_to(&self, axis: ParamAxis, t: Real) -> Option<Real>
+        ensures { specs.IsSome result → specs.Near self.now axis t }
+        ensures bounded { specs.IsBounded result }
+    {
+        let turns = self.param_domain(axis).turns(t)?;
+        (turns.abs() <= FURTHEST_COPY).then_some(turns)
+    }
+
+    #[total]
+    pub fn read_in_place(&self, axis: ParamAxis, lo: Real, hi: Real) -> bool
+        ensures { result ≡ specs.in_place self.now axis lo hi }
+    {
+        let (a, b) = self.knot_vector(axis).ends();
+        (a <= lo && hi <= b) || self.period(axis).is_none() || !(lo.is_finite() && hi.is_finite())
+    }
+
+    /// The spans `t` meets, as [`pieces`], where a parameter of a periodic direction is read in
+    /// its own period.
+    #[total]
+    fn parts<level l, T: Ranged<l>>(&self, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>>
+    where l >= 1, logic l,
+        ensures {
+            specs.PartsOf T-Ranged.has_ends T-Ranged.clips T-Ranged.joined
+                (specs.ValueAt T-Ring.Place T-Ring.holds T-Ranged.clips) self.now axis t side result
+        }
+    {
+        let kv = self.knot_vector(axis);
+        if self.period(axis).is_none() {
+            return pieces(kv, t, side);
+        }
+        let (lo, hi) = t.ends();
+        if lo == hi {
+            let (h, side) = self.home(axis, lo, side);
+            let t = if h == lo { t } else { at_value(t, lo, h) };
+            return pieces(kv, t, side);
+        }
+        if self.read_in_place(axis, lo, hi) {
+            return pieces(kv, t, side);
+        }
+        self.copies_met(axis, lo, lo)?;
+        let domain = self.param_domain(axis);
+        let Some(wrapped) = domain.wrapped(lo, hi) else {
+            return pieces(kv, t, side);
+        };
+        let (a, b) = kv.ends();
+        let p = self.period(axis)?;
+        let turns = domain.turns(lo)?;
+        let moved = |k: Real| t + T::lift(-k) * T::lift(p);
+        let mut out = Vec::new();
+        if !self.period_meets_knots(axis) && lo <= b && a <= hi {
+            add(&mut out, pieces(kv, t.clip(a, b), side)?);
+        }
+        let at = |x: Real| at_value(t, lo, x);
+        if hi - lo >= p {
+            add(&mut out, pieces(kv, at(a).join(at(b)), side)?);
+            return Some(out);
+        }
+        for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
+            let part = moved(k);
+            let (lo, hi) = part.ends();
+            if lo <= b && a <= hi {
+                add(&mut out, pieces(kv, part.clip(a, b), side)?);
+            }
+        }
+        let [from, to] = [lo, hi].map(|x| self.home(axis, x, side).0);
+        if from <= to && to - from >= (hi - lo) - HALF * p {
+            add(&mut out, pieces(kv, at(from).join(at(to)), side)?);
+        } else {
+            add(&mut out, pieces(kv, at(from).join(at(b)), side)?);
+            add(&mut out, pieces(kv, at(a).join(at(to)), side)?);
+        }
+        Some(out)
+    }
+}
+
+#[total]
+fn at_value<level l, T: Ranged<l>>(t: T, from: Real, to: Real) -> T
+where l >= 1, logic l,
+    ensures { specs.ValueAt T-Ring.Place T-Ring.holds T-Ranged.clips t from to result }
+{
+    (T::lift(to) + (t - T::lift(from))).clip(to, to)
+}
+
+/// `more` put with `out`: pieces that touch on one span are one.
+#[total]
+fn add<level l, T: Ranged<l>>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>)
+where l >= 1, logic l,
+    ensures { specs.Adds T-Ranged.has_ends T-Ranged.joined out.old more out.new }
+{
+    for (span, u) in more {
+        let (lo, hi) = u.ends();
+        let touching = out.iter().position(|(on, x)| {
+            let (from, to) = x.ends();
+            *on == span && from <= hi && lo <= to
+        });
+        match touching {
+            Some(k) => {
+                let (_, x) = &mut out[k];
+                *x = x.join(u);
+            }
+            None => out.push((span, u)),
+        }
+    }
 }
