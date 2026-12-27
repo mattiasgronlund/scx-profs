@@ -1,0 +1,199 @@
+-- The levels of de Casteljau's scheme in place, for one row
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Entries use entry, entry_back, entry_drop, entry_front, entry_take
+from Rattle.bernstein.specs.Pascal use nought
+from Rattle.bernstein.specs.Splits use blend, mix
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.Decide use dec_lt
+from native.List use drop, length, length-append, length-drop, length-take, length-take_of_le, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A list that is lent entry by entry, and filled with what `g` gives
+
+abbrev pub Fills : (g : ℕ → Float) (c : ℕ) → MutValue (List Float) → Type 0
+Fills g c m = (j : ℕ) → j < length m.old → entry m.new j ≡ g (c + j)
+
+-- If `g` fills what is left from entry `c` on, it fills all of `first`.
+pub record Filling (g : ℕ → Float) (first now : MutValue (List Float)) (c : ℕ) : Type 0 where
+  pub place : c + length now.old ≡ length first.old
+  pub all : Fills g c now → Fills g 0 first
+
+pub filling_start : (g : ℕ → Float) (first now : MutValue (List Float)) (c : ℕ) → now ≡ first → c ≡ 0 → Filling g first now c
+filling_start g first now c same none = record {
+  place = omega only (none, ap (λ m. length m.old) same);
+  all = λ fills j less.
+      subst (λ m. entry m.new j ≡ g (0 + j)) same
+        (fills j (subst (λ m. j < length m.old) (sym same) less) ∙ ap (λ n. g (n + j)) none);
+}
+
+pub filling_on : (g : ℕ → Float) (first now after : MutValue (List Float)) (c : ℕ) (slot : MutValue Float)
+    → Filling g first now c
+    → now.old ≡ slot.old ∷ after.old → now.new ≡ slot.new ∷ after.new → slot.new ≡ g c
+    → Filling g first after (c + 1)
+filling_on g first now after c slot before old new is = record {
+  place = omega only (before.place, ap length old);
+  all = λ fills. before.all λ j less.
+      ap (λ l. entry l j) new ∙ go fills j (subst (λ l. j < length l) old less);
+}
+  where
+    go : Fills g (c + 1) after → (j : ℕ) → j < length (slot.old ∷ after.old) → entry (slot.new ∷ after.new) j ≡ g (c + j)
+    go _ zero _ = is ∙ ap g (omega)
+    go fills (suc j) less = fills j (omega only (less)) ∙ ap g (omega)
+
+pub filling_end : (g : ℕ → Float) (first now : MutValue (List Float)) (c : ℕ)
+    → Filling g first now c → now.old ≡ [] → Fills g 0 first
+filling_end g first now c before empty =
+    before.all λ j less. absurd (omega only (subst (λ l. j < length l) empty less))
+
+-- ---- One level: the values before entry `i - 1` are mixed.
+
+pub record Mixing (t : Float) (was now : List Float) (i : ℕ) : Type 0 where
+  pub size : length now ≡ length was
+  pub done : (m : ℕ) → m + 1 < i → entry now m ≡ mix t (entry was m) (entry was (suc m))
+  pub left : (m : ℕ) → i ≤ m + 1 → entry now m ≡ entry was m
+
+pub mixing_start : (t : Float) (was now : List Float) (i : ℕ) → now ≡ was → i ≡ 1 → Mixing t was now i
+mixing_start t was now i same is = record {
+  size = ap length same;
+  done = λ m less. absurd (omega only (less, is));
+  left = λ m _. ap (λ l. entry l m) same;
+}
+
+-- What two neighbours are, and the list after a write to the first one
+pub record Pair (list new : List Float) (p : ℕ) (a b a₂ : Float) : Type 0 where
+  pub first : entry list p ≡ a
+  pub second : entry list (suc p) ≡ b
+  pub written : entry new p ≡ a₂
+  pub others : (m : ℕ) → (m ≡ p → ⊥) → entry new m ≡ entry list m
+  pub size : length new ≡ length list
+
+pub pair_written : (list : List Float) (p : ℕ) (a b a₂ : Float)
+    → drop p (take (suc (suc p)) list) ≡ a ∷ b ∷ []
+    → Pair list ((take p (take (suc (suc p)) list) ++ (a₂ ∷ b ∷ [])) ++ drop (suc (suc p)) list) p a b a₂
+pair_written [] zero _ _ _ is = absurd (omega only (ap length is))
+pair_written (_ ∷ []) zero _ _ _ is = absurd (omega only (ap length is))
+pair_written (x ∷ y ∷ list) zero a b a₂ is = record {
+  first = ap (λ l. entry l 0) is;
+  second = ap (λ l. entry l 1) is;
+  written = refl;
+  others = elim [ zero ↦ λ never. absurd (never refl) | suc m ↦ λ _. tail m ];
+  size = refl;
+}
+  where
+    tail : (m : ℕ) → entry (b ∷ list) m ≡ entry (y ∷ list) m
+    tail zero = sym (ap (λ l. entry l 1) is)
+    tail (suc _) = refl
+pair_written [] (suc p) _ _ _ is = absurd (grind only (is))
+pair_written (x ∷ list) (suc p) a b a₂ is =
+    let rest = pair_written list p a b a₂ is in
+    record {
+      first = rest.first;
+      second = rest.second;
+      written = rest.written;
+      others = elim [ zero ↦ λ _. refl | suc m ↦ λ never. rest.others m λ same. never (ap suc same) ];
+      size = ap suc rest.size;
+    }
+
+pub mixing_on : (t : Float) (was now new : List Float) (i : ℕ) (a b a₂ : Float)
+    → Mixing t was now i → 1 ≤ i
+    → drop (i - 1) (take (i + 1) now) ≡ a ∷ b ∷ []
+    → new ≡ (take (i - 1) (take (i + 1) now) ++ (a₂ ∷ b ∷ [])) ++ drop (i + 1) now
+    → a₂ ≡ mix t a b
+    → Mixing t was new (i + 1)
+mixing_on t was now new i a b a₂ before from_1 part is value =
+    let two : i + 1 ≡ suc (suc (i - 1)) = omega only (from_1) in
+    let it = pair_written now (i - 1) a b a₂ (ap (λ n. drop (i - 1) (take n now)) (sym two) ∙ part) in
+    let same : new ≡ (take (i - 1) (take (suc (suc (i - 1))) now) ++ (a₂ ∷ b ∷ [])) ++ drop (suc (suc (i - 1))) now =
+      is ∙ ap (λ n. (take (i - 1) (take n now) ++ (a₂ ∷ b ∷ [])) ++ drop n now) two in
+    record {
+      size = ap length same ∙ it.size ∙ before.size;
+      done = λ m less.
+          ap (λ l. entry l m) same ∙
+          elim (dec_lt (m + 1) i) [
+            | yes sooner ↦ it.others m (λ here. omega only (here, sooner)) ∙ before.done m sooner
+            | no not_sooner ↦
+                let here : m ≡ i - 1 = omega only (less, not_sooner, from_1) in
+                let first : a ≡ entry was m =
+                  sym it.first ∙ ap (entry now) (sym here) ∙ before.left m (omega only (here, from_1)) in
+                let second : b ≡ entry was (suc m) =
+                  sym it.second ∙ ap (λ n. entry now (suc n)) (sym here) ∙ before.left (suc m) (omega only (here, from_1)) in
+                ap (entry _) here ∙ it.written ∙ value ∙ ap₂ (mix t) first second
+          ];
+      left = λ m later.
+          ap (λ l. entry l m) same
+          ∙ it.others m (λ here. omega only (here, later, from_1)) ∙ before.left m (omega only (later));
+    }
+
+-- ---- All levels
+
+-- Before level `k`: the first entries are of level `k - 1`, and each entry after them is the last one of its level.
+abbrev pub Levels : (t : Float) (n : ℕ) (c : ℕ → Float) (k : ℕ) (row : ℕ → Float) → Type 0
+Levels t n c k row = (i : ℕ) → i < n → row i ≡ blend t (min (k - 1) (n - 1 - i)) c i
+
+pub levels_start : (t : Float) (n : ℕ) (c row : ℕ → Float) (k : ℕ) → k ≤ 1 → ((i : ℕ) → i < n → row i ≡ c i) → Levels t n c k row
+unfolding blend
+levels_start t n c row k small same i less = same i less ∙ ap (λ m. blend t m c i) {x = 0} (omega only (small))
+
+pub levels_first : (t : Float) (n : ℕ) (c row : ℕ → Float) (k : ℕ) → k < n → Levels t n c (k + 1) row → row 0 ≡ blend t k c 0
+levels_first t n c row k less at = at 0 (omega only (less)) ∙ ap (λ m. blend t m c 0) (omega only (less))
+
+pub levels_on : (t : Float) (n : ℕ) (c row new : ℕ → Float) (k : ℕ) → 0 < k → k < n → Levels t n c k row
+    → ((i : ℕ) → i + 1 < n - k + 1 → new i ≡ mix t (row i) (row (suc i)))
+    → ((i : ℕ) → n - k + 1 ≤ i + 1 → i < n → new i ≡ row i)
+    → Levels t n c (k + 1) new
+unfolding blend
+levels_on t n c row new (suc k) _ less at mixed same i inside =
+    elim (dec_lt (i + 1) (n - suc k + 1)) [
+      | yes early ↦
+          mixed i early
+          ∙ ap₂ (mix t) (at i inside ∙ ap (λ m. blend t m c i) (omega only (early, less)))
+              (at (suc i) (omega only (early, less)) ∙ ap (λ m. blend t m c (suc i)) (omega only (early, less)))
+          ∙ ap (λ m. blend t m c i) {x = suc k} (omega only (early, less))
+      | no late ↦
+          same i (omega only (late)) inside ∙ at i inside ∙ ap (λ m. blend t m c i) (omega only (late, less, inside))
+    ]
+levels_on _ _ _ _ _ zero some_level _ _ _ _ _ _ = absurd (omega only (some_level))
+
+pub levels_end : (t : Float) (n : ℕ) (c row : ℕ → Float) (k : ℕ) → k ≡ n → Levels t n c k row
+    → (i : ℕ) → i < n → row i ≡ blend t (n - 1 - i) c i
+levels_end t n c row k all at i less = at i less ∙ ap (λ m. blend t m c i) (omega only (all, less))
+
+-- The row after level `k`, whose first `n - k + 1` entries were lent as `part`
+pub row_on : (t : Float) (n : ℕ) (c : ℕ → Float) (row new was now : List Float) (k i : ℕ) → 0 < k → k < n
+    → length row ≡ n → Levels t n c k (entry row)
+    → was ≡ take (n - k + 1) row → new ≡ now ++ drop (n - k + 1) row
+    → Mixing t was now i → length was ≡ i
+    → Levels t n c (k + 1) (entry new)
+row_on t n c row new was now k i some_level less size at lent back mixed ended =
+    let long : length was ≡ n - k + 1 = ap length lent ∙ length-take_of_le (n - k + 1) row (omega only (size, less, some_level)) in
+    let entry_was : (m : ℕ) → m < n - k + 1 → entry was m ≡ entry row m = λ m short. ap (λ l. entry l m) lent ∙ entry_take row (n - k + 1) m short in
+    let entry_new : (m : ℕ) → m < n - k + 1 → entry new m ≡ entry now m =
+      λ m short. ap (λ l. entry l m) back ∙ entry_front now _ m (omega only (short, long, mixed.size)) in
+    levels_on t n c (entry row) (entry new) k some_level less at
+      (λ m early.
+          entry_new m (omega only (early)) ∙ mixed.done m (omega only (early, long, ended))
+          ∙ ap₂ (mix t) (entry_was m (omega only (early))) (entry_was (suc m) (omega only (early))))
+      (λ m late _. elim (dec_lt m (n - k + 1)) [
+        | yes short ↦ entry_new m short ∙ last m short late ∙ entry_was m short
+        | no far ↦
+            let there : m ≡ length now + (m - length now) = omega only (far, long, mixed.size) in
+            ap (λ l. entry l m) back ∙ ap (entry _) there ∙ entry_back now _ (m - length now)
+            ∙ entry_drop row (n - k + 1) (m - length now)
+            ∙ ap (entry row) (omega only (there, long, mixed.size))
+      ])
+  where
+    last : (m : ℕ) → m < n - k + 1 → n - k + 1 ≤ m + 1 → entry now m ≡ entry was m
+    last m short late =
+        let long : length was ≡ n - k + 1 = ap length lent ∙ length-take_of_le (n - k + 1) row (omega only (size, less, some_level)) in
+        mixed.left m (omega only (late, long, ended))
+
+-- A value of level `k` reads the coefficients `i` to `i + k` only.
+pub blend_same : (t : Float) (k : ℕ) (f g : ℕ → Float) (i : ℕ)
+    → ((m : ℕ) → i ≤ m → m ≤ i + k → f m ≡ g m) → blend t k f i ≡ blend t k g i
+unfolding blend
+blend_same t zero f g i same = same i (omega) (omega)
+blend_same t (suc k) f g i same =
+    ap₂ (mix t) (blend_same t k f g i λ m from to. same m from (omega only (to)))
+      (blend_same t k f g (suc i) λ m from to. same m (omega only (from)) (omega only (to)))

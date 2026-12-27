@@ -1,0 +1,140 @@
+-- De Casteljau's halves of a table of coefficients, and the answer of the test on the tree of halves
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, ◌^◌
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+from Rattle.bernstein.specs.Bounds use half
+from Rattle.bernstein.specs.Curves use first_or_nought
+from Rattle.bernstein.specs.Extremes use magnitude, rounded_up
+from Rattle.bernstein.specs.Pascal use gamma, nought, one
+from Rattle.bernstein.specs.Poly use coeff
+from Rattle.bernstein.types use Bernstein2, Bounded, Nonneg, Proved, Refuted, Undecided
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from RattleFloats.Ieee use Float, add, binary64, canonicalize, div, le, lt, mul, neg, sub
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- (1 - t) a + t b
+abbrev pub mix : (t a b : Float) → Float
+mix t a b = add binary64 (mul binary64 (sub binary64 one t) a) (mul binary64 t b)
+
+-- Value `i` of level `k` of de Casteljau's scheme for the coefficients `f`
+unfoldable pub blend : (t : Float) (k : ℕ) (f : ℕ → Float) (i : ℕ) → Float
+blend t zero f i = f i
+blend t (suc k) f i = mix t (blend t k f i) (blend t k f (suc i))
+
+-- The coefficients on `[0, t]`: the first value of each level
+abbrev pub low : (t : Float) (f : ℕ → Float) → ℕ → Float
+low t f j = blend t j f 0
+
+-- The coefficients on `[t, 1]` for the degree `n`: the last value of each level
+abbrev pub high : (t : Float) (n : ℕ) (f : ℕ → Float) → ℕ → Float
+high t n f j = blend t (n - j) f j
+
+-- The same for a table, in each of its two directions
+abbrev pub low_u : (t : Float) (f : ℕ → ℕ → Float) → ℕ → ℕ → Float
+low_u t f i j = low t (λ r. f r j) i
+
+abbrev pub high_u : (t : Float) (du : ℕ) (f : ℕ → ℕ → Float) → ℕ → ℕ → Float
+high_u t du f i j = high t du (λ r. f r j) i
+
+abbrev pub low_v : (t : Float) (f : ℕ → ℕ → Float) → ℕ → ℕ → Float
+low_v t f i = low t (f i)
+
+abbrev pub high_v : (t : Float) (dv : ℕ) (f : ℕ → ℕ → Float) → ℕ → ℕ → Float
+high_v t dv f i = high t dv (f i)
+
+-- Entry `(i, j)` of a list whose rows are `w` long
+abbrev pub cell : List Float → (w i j : ℕ) → Float
+cell c w i j = get_or c (i * w + j) nought
+
+-- `c` has `rows` rows of `w` entries, and `f` gives them.
+pub record Grid (c : List Float) (rows w : ℕ) (f : ℕ → ℕ → Float) : Type 0 where
+  pub size : length c ≡ rows * w
+  pub at : (i j : ℕ) → i < rows → j < w → cell c w i j ≡ f i j
+
+-- Two lists of the same whole number of rows
+abbrev pub SameRows : (w : ℕ) (a b : List Float) → Type 0
+SameRows w a b = (rows : ℕ) × (length a ≡ rows * w) × (length b ≡ rows * w)
+
+-- The two halves of each row of `c`
+abbrev pub HalvedRows : (t : Float) (w : ℕ) (c left right : List Float) → Type 0
+HalvedRows t w c left right =
+    (rows : ℕ) → length c ≡ rows * w
+    → Grid left rows w (low_v t (cell c w)) × Grid right rows w (high_v t (w - 1) (cell c w))
+
+-- The two halves of each column of `c`
+abbrev pub HalvedColumns : (t : Float) (w : ℕ) (c left right : List Float) → Type 0
+HalvedColumns t w c left right =
+    (rows : ℕ) → length c ≡ rows * w
+    → Grid left rows w (low_u t (cell c w)) × Grid right rows w (high_u t (rows - 1) (cell c w))
+
+-- The table on `[u0, u1] x [v0, v1]`: a side is cut only where it does not reach the end of `[0, 1]`.
+abbrev pub cut_above : (x0 x1 : Float) → Float
+cut_above x0 x1 = div binary64 (sub binary64 x1 x0) (sub binary64 one x0)
+
+abbrev pub restricted : (du dv : ℕ) (f : ℕ → ℕ → Float) (u0 u1 v0 v1 : Float) → ℕ → ℕ → Float
+restricted du dv f u0 u1 v0 v1 =
+    let a = cond (lt nought u0) (high_u u0 du f) f in
+    let b = cond (lt u1 one) (low_u (cut_above u0 u1) a) a in
+    let c = cond (lt nought v0) (high_v v0 dv b) b in
+    cond (lt v1 one) (low_v (cut_above v0 v1) c) c
+
+-- ---- The test on the tree of halves
+
+-- One row, and `rows` rows, of a table as a list
+unfoldable pub one_row : (n : ℕ) (f : ℕ → Float) → List Float
+one_row zero _ = []
+one_row (suc n) f = f 0 ∷ one_row n (λ j. f (suc j))
+
+unfoldable pub listed : (rows w : ℕ) (f : ℕ → ℕ → Float) → List Float
+listed zero _ _ = []
+listed (suc rows) w f = one_row w (f 0) ++ listed rows w (λ i. f (suc i))
+
+-- The first least one by `<`
+abbrev pub lesser : (m x : Float) → Float
+lesser m x = cond (lt x m) x m
+
+abbrev pub least_of : List Float → Float
+least_of c = foldl lesser (first_or_nought c) (drop 1 c)
+
+abbrev pub minus : Float → Float
+minus eps = canonicalize (neg eps)
+
+abbrev pub corner_below : (du dv : ℕ) (eps : Float) (f : ℕ → ℕ → Float) → Bool
+corner_below du dv eps f =
+    lt (f 0 0) (minus eps) || (lt (f 0 dv) (minus eps) || (lt (f du 0) (minus eps) || lt (f du dv) (minus eps)))
+
+-- One refutation refutes; else one undecided piece leaves the answer undecided.
+abbrev pub worst : Nonneg → Nonneg → Nonneg
+worst Refuted _ = Refuted
+worst Undecided Refuted = Refuted
+worst Undecided Undecided = Undecided
+worst Undecided Proved = Undecided
+worst Proved b = b
+
+-- Refuted at a corner, else proved by the least coefficient, else what the halves give
+abbrev pub verdict : (du dv : ℕ) (eps : Float) (f : ℕ → ℕ → Float) (deeper : Nonneg) → Nonneg
+verdict du dv eps f deeper =
+    cond (corner_below du dv eps f) Refuted
+      (cond (le (minus eps) (least_of (listed (du + 1) (dv + 1) f))) Proved deeper)
+
+-- The answer for the piece `f`, which is halved in each direction at most `depth` times
+unfoldable pub tree : (du dv : ℕ) (eps : Float) (depth : ℕ) (f : ℕ → ℕ → Float) → Nonneg
+tree du dv eps zero f = verdict du dv eps f Undecided
+tree du dv eps (suc depth) f =
+    verdict du dv eps f
+      (worst
+        (worst (tree du dv eps depth (low_v half (low_u half f)))
+          (tree du dv eps depth (high_v half dv (low_u half f))))
+        (worst (tree du dv eps depth (low_v half (high_u half du f)))
+          (tree du dv eps depth (high_v half dv (high_u half du f)))))
+
+-- The slack of `Bounded::nonneg`: e + gamma (depth (du + dv)) |f|, raised, or `eps` where that is greater
+abbrev pub tree_rounding : ⦃this_target : ThisTarget⦄ → Bounded → (depth : ℕ) → Float
+tree_rounding b depth =
+    let halvings = gamma (min (depth * min (b.f.du + b.f.dv) (2 ^ usize_bits - 1)) (2 ^ usize_bits - 1)) in
+    rounded_up (add binary64 b.err (mul binary64 halvings (magnitude b.f.c)))
+
+abbrev pub tree_slack : ⦃this_target : ThisTarget⦄ → Bounded → (eps : Float) (depth : ℕ) → Float
+tree_slack b eps depth = greatest eps (tree_rounding b depth)
