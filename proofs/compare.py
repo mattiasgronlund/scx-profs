@@ -2940,6 +2940,15 @@ def whole_generic(unit, file, used):
     equal("the head of the file must be the one in `units.py`", head, toks(unit.heads[file]))
 
 
+def takes_least(ts):
+    """Whether a text has `x.min(y)` or the name `Real::min`, also with `max`. The type of `x` can be an integer."""
+    for i, t in enumerate(ts):
+        if t in (word("min"), word("max")):
+            if ts_at(ts, i - 1) == P["::"] or ts_at(ts, i - 1) == P["."] and ts_at(ts, i + 1) == P["("] and ts_at(ts, i + 2) != P[")"]:
+                return True
+    return False
+
+
 def gaps(unit):
     """What the comparison of a generic unit does not cover."""
     out = []
@@ -2960,7 +2969,7 @@ def gaps(unit):
             names = sorted(a - b - ({"Default"} if (file, n) in unit.defaulted else set()))
             if names:
                 out.append(f"of `{kind} {n}` in `{f}.rs`, what Rust derives: {', '.join(f'`{x}`' for x in names)}")
-    least = [n for (r, n) in unit.functions if {word("min"), word("max")} & set(one(unit, r, "fn", n).ts)]
+    least = [n for (r, n) in unit.functions if takes_least(one(unit, r, "fn", n).ts)]
     if least:
         out.append(f"of `{unit.name}`, the sign of the zero that `min` or `max` gives for `0.0` and `-0.0`: {', '.join(f'`{n}`' for n in least)}")
     partial = [n for _, n in unit.partial]
