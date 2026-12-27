@@ -40,12 +40,12 @@ UNIT = Unit(
     },
     imports={
         "box_tree": {
-            "ControlFlow": "std::ops",
-            "Axis": "scx_num",
-            "Axis2": "scx_num",
-            "Extent1d": "scx_num",
-            "Extent2d": "scx_num",
-            "Extent3d": "scx_num",
+            "ControlFlow": "core::ops",
+            "Axis": "scx_num::vector3d",
+            "Axis2": "scx_num::vector2d",
+            "Extent1d": "scx_num::extent1d",
+            "Extent2d": "scx_num::extent2d",
+            "Extent3d": "scx_num::extent3d",
         }
     },
     fixed={
@@ -62,7 +62,7 @@ UNIT = Unit(
         " use vectors::{Axis, Axis2}; type Real = MaybeNan<f64>;",
     },
     structs={("lib", n): "box_tree" for n in ("Node", "BoxTree", "Links", "Item", "Build", "Overlaps")},
-    traits={("lib", "Bounds"): ("box_tree", ("lo", "hi", "union", "are_disjoint"), ("const AXES",))},
+    traits={("lib", "Bounds"): ("box_tree", ("Axis", "axes", "lo", "hi", "union", "are_disjoint"), ("const AXES",))},
     impls={
         ("lib", "<Extent1d as Bounds>"): ("box_tree", ("const AXES",)),
         ("lib", "<Extent2d as Bounds>"): ("box_tree", ("const AXES",)),
@@ -70,22 +70,21 @@ UNIT = Unit(
     },
     # The closure of `walk` is a `struct` in Rattle, whose contract says what its end leaves in `found`.
     rattle_only={
-        ("lib", "<Finding<'f> as Drop>"): "impl<'f> Drop for Finding<'f> { fn drop(&mut self); }",
-        ("lib", "<Finding<'f> as FnMut<(usize, T)>>"): "impl<'f, T: Copy> FnMut<(usize, T)> for Finding<'f>"
+        ("lib", "<Finding<'f> as Drop<m>>"): "impl<'f, level m> Drop<m> for Finding<'f> { fn drop(&mut self); }",
+        ("lib", "<Finding<'f> as FnMut<m, (usize, T)>>"): "impl<'f, level m, T: Copy> FnMut<m, (usize, T)> for Finding<'f>"
         " { type Output = ControlFlow<()>; fn call_mut(&mut self, x: (usize, T)) -> ControlFlow<()>"
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
         "`BoxTree::new`: that it gives a tree (the goal `returns-clause-tree` is open, so the queries are proved only"
         " for a tree that has the invariant)",
-        "`Build::subtree`, `Build::split`, `Build::union_in_order`, `Build::zero_tie`, `widest`, `centre`, `Item::new`:"
-        " which value they give",
+        "`Build::subtree`, `Build::split`, `Build::union_in_order`: which box and which order they give (proved: they end,"
+        " do not panic, and keep the places of each old node)",
+        "`Build::zero_tie`, `widest`, `centre`, `Item::new`, `has_negative_zero`: which value they give",
     ),
     left_out={
         "box_tree": (
             "struct Groups",
-            "fn Groups::root",
-            "fn Groups::join",
             "fn Links::of",
             "fn BoxTree::refit",
             "fn BoxTree::visit_pruned",
