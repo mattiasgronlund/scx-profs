@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ConstrainTurns ⦃this_target : ThisTarget⦄ where
+
+-- `constrain` keeps one turn at each input point.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.cdt.crate.proofs.Convexity use convex_of
+from Rattle.cdt.crate.proofs.FanFlips use flip_turn
+from Rattle.cdt.crate.proofs.Flips use Facts, facts, flip_valid
+from Rattle.cdt.specs.Fans use At, OneTurn, OneTurns, Walked
+from Rattle.cdt.specs.Mesh use In, Valid, turn
+from Rattle.cdt.specs.Steps use Flips, Pair, Quad, flipped, place
+from Rattle.cdt.specs.Walks use Clears, Lays, Recounted
+from Rattle.cdt.types use Cdt, Lenient, Round, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each triangle has the same corners and the same neighbours in the two meshes.
+abbrev Same : (old new : List Tri) → Type 0
+Same old new = (s : ℕ) (tri : Tri) → get_elem? old s ≡ some tri → (now : Tri) × (get_elem? new s ≡ some now) × (now.v ≡ tri.v) × (now.n ≡ tri.n)
+
+same_walk : (old new : List Tri) → Same old new → (v s : ℕ) (rs : List Round) (w : ℕ) → Walked old v s rs w → Walked new v s rs w
+same_walk old new same v s [] w is = is
+same_walk old new same v s (r ∷ rs) w (is, (u, (tri, at, i-is, v-is, next), rest)) =
+    let (now, at', v', n') = same r.t tri at in
+    (is, (u, (now, at', ap (place v) v' ∙ i-is, v-is ∙ ap (λ l. turn l r.i) (sym v'), ap (λ l. get_elem? (turn l ((r.i + 1) % 3)) 0) n' ∙ next),
+      same_walk old new same v u rs w rest))
+
+mark_turns : (f : ℕ → ℕ) (t k : ℕ) (g h : Cdt) → Recounted f t k g h → OneTurns g → OneTurns h
+mark_turns f t k g h (q, _, _, n-is, _, _, size, counts) one v low s u tri other at at' corner corner' =
+    let same : Same g.tris h.tris = λ s tri at. let (now, at', v', n', _) = counts s tri at in (now, at', v', n') in
+    let (was, there) = has_some g.tris s (omega only (at_bound h.tris s at, size)) in
+    let (was', there') = has_some g.tris u (omega only (at_bound h.tris u at', size)) in
+    let (now, is, v', _) = same s was there in
+    let (now', is', v'', _) = same u was' there' in
+    let same-s : tri ≡ now = grind only (at, is) in
+    let same-u : other ≡ now' = grind only (at', is') in
+    let e : tri.v ≡ was.v = ap (λ (tri : Tri). tri.v) same-s ∙ v' in
+    let e' : other.v ≡ was'.v = ap (λ (tri : Tri). tri.v) same-u ∙ v'' in
+    let (rs, walk) = one v (subst (λ n. v < n) n-is low) s u was was' there there' (subst (In v) e corner) (subst (In v) e' corner') in
+    (rs, same_walk g.tris h.tris same v s rs u walk)
+
+flips_turns : (g h : Cdt) → Valid g → OneTurns g → Flips g h → Valid h × OneTurns h
+flips_turns g _ valid one Flips.same = (valid, one)
+flips_turns g _ valid one (Flips.next h t k q flips pair free circle) =
+    let (valid', one') = flips_turns g h valid one flips in
+    let f = facts h valid' t k q pair in
+    let convex = convex_of h.p q f.turns f.turns' circle in
+    (flip_valid h valid' t k q pair convex, λ v low. flip_turn h valid' t k q pair convex v low (one' v low))
+
+clears_turns : (g : Cdt) (a b : ℕ) (F : Type 0) (h : Cdt) (made : List (ℕ × ℕ)) → Valid g → OneTurns g → Clears g a b F h made → Valid h × OneTurns h
+clears_turns g a b F _ _ valid one Clears.start = (valid, one)
+clears_turns g a b F _ _ valid one (Clears.crosses h made t k q clears pair convex _ _ _) =
+    let (valid', one') = clears_turns g a b F h made valid one clears in
+    (flip_valid h valid' t k q pair convex, λ v low. flip_turn h valid' t k q pair convex v low (one' v low))
+clears_turns g a b F _ _ valid one (Clears.clear h made t k q clears pair convex _ _ _) =
+    let (valid', one') = clears_turns g a b F h made valid one clears in
+    (flip_valid h valid' t k q pair convex, λ v low. flip_turn h valid' t k q pair convex v low (one' v low))
+
+pub lays_turns : (z : Lenient) (g h : Cdt) (a b : ℕ) → Lays z g h a b → Valid g → OneTurns g → Valid h × OneTurns h
+lays_turns z _ _ _ _ (Lays.marked g h a b t k _ marks valid') valid one = (valid', mark_turns _ t k g h marks one)
+lays_turns z _ _ _ _ (Lays.skipped g a b _ _) valid one = (valid, one)
+lays_turns z _ _ _ _ (Lays.through g mid h a b w _ first second) valid one =
+    let (valid', one') = lays_turns z g mid a w first valid one in
+    lays_turns z mid h w b second valid' one'
+lays_turns z _ _ _ _ (Lays.opened g cut lined h a b t k sides made _ clears _ marks valid' flips) valid one =
+    let (_, one') = clears_turns g a b _ cut made valid one clears in
+    flips_turns lined h valid' (mark_turns _ t k cut lined marks one') flips
