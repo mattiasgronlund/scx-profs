@@ -1,0 +1,767 @@
+-- Where the last step of `integrate` ends.
+--
+-- The run ends when `x` is not before `x2`. The step that is left ends at `x2`, and a shorter one ends before `x2`. A
+-- planned step that ends past `x2` is not shortened only if the product in the test of the text is 0. So `x` is `x2`, or
+-- it is so near to `x2` that this product, which is above 0, rounds to 0.
+from Prim.Native.Nat use ℕ, suc, zero as none_yet, ◌≤◌ as ◌≤ℕ◌
+use Prim.Native.Nat as N
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary use Outcome, a_nan, exactly, near
+from Rattle.core.specs.Lemmas.Numbers.Elementary.OfResults use AtMost, Gave, at_most, one as whole_one, ones
+from Rattle.core.specs.Lemmas.Numbers.Elementary.Powers use ln-one, ln_mono
+from Rattle.core.specs.Numbers.Elementary.Functions use ln
+from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.fmath_power.specs use Within465
+from Rattle.errors.types use solve-SolveError
+from Rattle.ode.specs.Names use bad_scale, bad_step
+from Rattle.ode.specs.Run use Continues, Trial, Turns
+from Rattle.ode.specs.Contracts use
+    Accepts, IsPower, Next, Refused, Shorter, all_of, and_then, checked, end_of, invalid, scale_is_good, validate, finite, if_true, step_inputs, int, ratio, zero, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+from Rattle.ode.specs.Lemmas.Order use
+    above_zero, itself, le_of, le_of_lt, lt_of, le_trans, made_above, made_below, made_le, made_nought, neg_neg_mul, negative, not_above, not_below_zero, not_both, nought, nought_from, nought_to, number_left, number_right, opposite, opposite_down, order, same_of_both, smaller, smaller_down
+from Rattle.ode.types use OdeIntegrator, StepControl
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from std.List use List, [], ◌∷◌
+from Rattle.ode.specs.Lemmas.Results use add_gives, mul_finite
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Ieee use of_bits, prec, Float, binary64, canonical_nan, eq, fin, fits, inf, is_nan, le, lt, nan, neg
+from RattleFloats.Proofs.Bounds use Loosely-of_RoundsWithin, NotNan, T_of_true, finite_between, val_strict, val_mono, ◌<ᶠ◌, ◌≤ᶠ◌
+from RattleFloats.Proofs.FloatOps use Made, add_made, mul_gives, mul_made, neg_val, sub_made, val-zero
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Proofs.Rounding use fl-fl, fl-neg, fl_error, fl_mono, fl_nonneg, half_unit, step_pos
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, canonicalize-fits
+from RattleSep.Proofs.Ieee.Fits use add-fits, mul-fits, neg-fits, with_sign-fits
+from RattleFloats.Proofs.Exact use Multiple
+from RattleFloats.Proofs.Held use Held, Held-of_Multiple, Held-power, Multiple-sub, Multiple-zero_step, full
+from reals.Solver.Order use abs_of_nonneg
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Real as Real
+from RattleFloats.Tracking use tests
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Value use IsFinite, fl, step, underflow_error, unit_error, val
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from reals.Analysis.Exp use exp-≤-one
+from reals.Dedekind use ℝ
+use reals.Field.CompleteField as F
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌//◌
+from reals.Rational.RatLaws use //-mul, //_nonneg, total, ≤_dec, ≤_trans, ℚ_algebra
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+never : {A : Type 0} → false ≡ true → A
+never h = absurd (false≢true h)
+
+-- ---- The factor of a shorter step is at most 1
+
+gave : (o : Outcome) (r : Float) → Within465 o r → Gave binary64 o r
+gave a_nan _ h = h
+gave (exactly _) _ h = h
+gave (near y) r h = Loosely-of_RoundsWithin binary64 465 y r omega h
+
+one_pos : 𝟘 Q.< 𝟙
+unfolding Q.computes
+one_pos h = h
+
+ln_from : (q : ℚ) → 𝟙 ≤ q → F.𝟘 F.≤ ln q
+ln_from q h = subst (λ z. z F.≤ ln q) ln-one (ln_mono 𝟙 q one_pos (λ n. one_pos (≤_trans _ _ _ h n)) h)
+
+one_value_too : val whole_one ≤ 𝟙
+unfolding val Q.computes
+one_value_too = tt
+
+one_value : 𝟙 ≤ val whole_one
+unfolding val Q.computes
+one_value = tt
+
+not_above_zero : (y l : ℝ) → y F.≤ F.rat 𝟘 → F.𝟘 F.≤ l → y F.* l F.≤ F.𝟘
+not_above_zero y l h k = Real.lin (h Real.✕ k) (reify Real.atom) unfold Real.follows in tt
+
+power_below : (m : ℕ) (e : ℤ) (n : ℕ) (d : ℤ) → whole_one ≤ᶠ fin false (suc m) e
+    → elementary.Functions.pow (val (fin false (suc m) e)) (F.rat (val (fin true (suc n) d))) F.≤ F.rat 𝟙
+power_below m e n d h =
+    exp-≤-one _ (not_above_zero _ _ (rat_mono _ _ (negative n d)) (ln_from _ (≤_trans _ _ _ one_value (val_mono whole_one (fin false (suc m) e) tt tt h))))
+
+-- The power of a base from 1 on is at most 1 if the exponent is not above 0.
+power_outcome : (a y : Float) → whole_one ≤ᶠ a → IsFinite y → y ≤ᶠ nought → AtMost 𝟙 whole_one (elementary.powf a y)
+power_outcome a (fin _ none_yet _) _ _ _ = refl
+power_outcome a (fin false (suc n) d) _ _ k = absurd (not_above n d k)
+power_outcome a (inf _) _ p _ = absurd p
+power_outcome a (nan _ _ _) _ p _ = absurd p
+power_outcome (nan _ _ _) (fin true (suc n) d) h _ _ = never h
+power_outcome (inf true) (fin true (suc n) d) h _ _ = never h
+power_outcome (inf false) (fin true (suc n) d) _ _ _ = refl
+power_outcome (fin true none_yet e) (fin true (suc n) d) h _ _ =
+    absurd (one_pos (≤_trans _ _ _ one_value (subst (λ z. val whole_one ≤ z) (val-zero true e) (val_mono whole_one (fin true none_yet e) tt tt h))))
+power_outcome (fin true (suc m) e) (fin true (suc n) d) h _ _ =
+    absurd (one_pos (≤_trans _ _ _ one_value (≤_trans _ _ _ (val_mono whole_one (fin true (suc m) e) tt tt h) (negative m e))))
+power_outcome (fin false none_yet e) (fin true (suc n) d) h _ _ =
+    absurd (one_pos (≤_trans _ _ _ one_value (subst (λ z. val whole_one ≤ z) (val-zero false e) (val_mono whole_one (fin false none_yet e) tt tt h))))
+power_outcome (fin false (suc none_yet) (pos none_yet)) (fin true (suc n) d) h _ _ = refl
+power_outcome (fin false (suc none_yet) (pos (suc e))) (fin true (suc n) d) h _ _ = power_below none_yet (pos (suc e)) n d h
+power_outcome (fin false (suc none_yet) (negsuc e)) (fin true (suc n) d) h _ _ = power_below none_yet (negsuc e) n d h
+power_outcome (fin false (suc (suc m)) e) (fin true (suc n) d) h _ _ = power_below (suc m) e n d h
+
+kept : (b q : Float) → is_nan q ≡ false → forget_nan_bits b ≡ q → b ≡ q
+kept (nan _ _ _) q h is = never (sym (ap is_nan is ∙ h))
+kept (inf _) q h is = is
+kept (fin _ _ _) q h is = is
+
+a_nan_stays : (x : Float) → IsFinite (forget_nan_bits x) → is_nan x ≡ true → ⊥
+a_nan_stays (nan _ _ _) h _ = h
+a_nan_stays (inf _) h _ = h
+a_nan_stays (fin _ _ _) h is = never is
+
+one_most : (p : Float) → IsFinite p → p ≤ᶠ whole_one → val p ≤ 𝟙
+one_most p h k = ≤_trans _ _ _ (val_mono p whole_one h tt k) one_value_too
+
+kept_below : (r : Float) → IsFinite (forget_nan_bits r) → r ≤ᶠ whole_one → forget_nan_bits r ≤ᶠ whole_one
+kept_below (nan _ _ _) h _ = absurd h
+kept_below (inf _) h _ = absurd h
+kept_below (fin _ _ _) _ k = k
+
+number_of : (y : Float) → IsFinite y → is_nan y ≡ false
+number_of (fin _ _ _) _ = refl
+number_of (inf _) h = refl
+number_of (nan _ _ _) h = absurd h
+
+kept_number : (a e : Float) → is_nan a ≡ false → forget_nan_bits a ≡ e → a ≡ e
+kept_number (nan _ _ _) e h _ = never (sym h)
+kept_number (inf _) e _ is = is
+kept_number (fin _ _ _) e _ is = is
+
+from_nan : (a y r : Float) → is_nan a ≡ true → IsFinite y → IsFinite (forget_nan_bits r) → Within465 (elementary.powf a y) r → r ≤ᶠ whole_one
+from_nan (inf _) y r h _ _ _ = never h
+from_nan (fin _ _ _) y r h _ _ _ = never h
+from_nan (nan _ _ _) (inf _) r _ h _ _ = absurd h
+from_nan (nan _ _ _) (nan _ _ _) r _ h _ _ = absurd h
+from_nan (nan _ _ _) (fin _ none_yet _) r _ _ _ k = subst (λ z. z ≤ᶠ whole_one) (sym k) refl
+from_nan (nan _ _ _) (fin _ (suc _) _) r _ _ h k = absurd (a_nan_stays r h k)
+
+by_nan : (a e y r : Float) (t : Bool) → is_nan a ≡ t → IsFinite y → y ≤ᶠ nought → IsFinite (forget_nan_bits r) → le e (int 1) ≡ false
+    → forget_nan_bits a ≡ e → Within465 (elementary.powf a y) r → r ≤ᶠ whole_one
+by_nan a e y r true it fine _ r_finite _ _ within = from_nan a y r it fine r_finite within
+by_nan a e y r false it fine low _ above a_is within = elim (order whole_one a refl it) [
+  | inl more ↦
+      at_most binary64 𝟙 whole_one (elementary.powf a y) r (ones binary64).1
+        (power_outcome a y (le_of_lt whole_one a more) fine low) (gave _ r within)
+  | inr less ↦ never (sym above ∙ subst (λ z. le z (int 1) ≡ true) (kept_number a e it a_is) less)
+]
+
+-- The power of an error ratio that is not at most 1. An infinite or a NaN power is not finite.
+power_small : (e y p : Float) → IsFinite y → y ≤ᶠ nought → le e (int 1) ≡ false → IsPower e y p → IsFinite p → val p ≤ 𝟙
+power_small e y p fine low above (a, b, r, a_is, b_is, within, is) p_finite =
+    let r_finite = subst IsFinite is p_finite in
+    let b_same = kept b y (number_of y fine) b_is in
+    let small = by_nan a e y r (is_nan a) refl fine low r_finite above a_is (subst (λ z. Within465 (elementary.powf a z) r) b_same within) in
+    one_most p p_finite (subst (λ z. z ≤ᶠ whole_one) (sym is) (kept_below r r_finite small))
+
+-- ---- A shorter step leaves room
+
+abbrev c : ℚ
+c = val (ratio 9 10)
+
+abbrev tenth : ℚ
+tenth = val (ratio 1 10)
+
+c_low : 1 // 2 ≤ c
+unfolding val round_rat Q.computes Q.◌//◌
+c_low = tt
+
+c_high : c ≤ 91 // 100
+unfolding val round_rat Q.computes Q.◌//◌
+c_high = tt
+
+tenth_low : 𝟘 ≤ tenth
+unfolding val round_rat Q.computes Q.◌//◌
+tenth_low = tt
+
+tenth_high : tenth ≤ 1 // 2
+unfolding val round_rat Q.computes Q.◌//◌
+tenth_high = tt
+
+unit_small : unit_error binary64 ≤ 1 // 1000
+unfolding Q.computes Q.◌//◌
+unit_small = tt
+
+unit_full : unit_error binary64 * full binary64 ≡ 𝟙
+unit_full = //-mul 1 _ (pow_pos (prec binary64))
+
+room : (c d g r u e s F : ℚ) → 𝟘 ≤ c → c ≤ 91 // 100 → 𝟘 ≤ s → u * F ≡ 𝟙 → 1 // 2 * s ≡ e → 𝟘 ≤ u → u ≤ 1 // 1000 → F * s ≤ d
+    → 𝟘 ≤ d → 𝟘 ≤ g → g ≤ d + (u * d + e) → r ≤ c * g + (u * (c * g) + e) → r ≤ d
+room c d g r u e s F c₀ c₁ s₀ unit half u₀ u₁ large d₀ g₀ near_g near_r =
+    let small_s : s ≤ 1 // 1000 * d = lin (unit ✕ s₀ & u₀ ✕ large & u₁ ✕ d₀) (reify atom) unfold follows in tt in
+    let small_g : g ≤ 1002 // 1000 * d = lin (near_g & half & small_s & u₁ ✕ d₀ & d₀) (reify atom) unfold follows in tt in
+    let cg : c * g ≤ 91 // 100 * g = lin (c₁ ✕ g₀) (reify atom) unfold follows in tt in
+    let cg₀ : 𝟘 ≤ c * g = lin (c₀ ✕ g₀) (reify atom) unfold follows in tt in
+    lin (near_r & half & small_s & u₁ ✕ cg₀ & cg & small_g & d₀) (reify atom) unfold follows in tt
+
+-- The gap between two numbers of the format is held if it is small, and a small step that is rounded stays in it.
+leaves_room : (x b : ℚ) → Held binary64 x → Held binary64 b → x ≤ b → fl binary64 (c * fl binary64 (b - x)) ≤ b - x
+leaves_room x b x_held b_held h = elim (≤_dec (b - x) (full binary64 * step binary64 0)) [
+  | inl small ↦
+      let held : Held binary64 (b - x) =
+        Held-of_Multiple binary64 0 (b - x) (Multiple-sub binary64 0 b x (Multiple-zero_step binary64 b b_held) (Multiple-zero_step binary64 x x_held))
+          (subst (λ z. z ≤ full binary64 * step binary64 0) (sym (abs_of_nonneg ℚ_algebra _ gap)) small) in
+      subst (λ g. fl binary64 (c * g) ≤ b - x) (sym held) (subst (λ r. fl binary64 (c * (b - x)) ≤ r) held (fl_mono binary64 _ _ less))
+  | inr large ↦
+      room c (b - x) g (fl binary64 (c * g)) (unit_error binary64) (underflow_error binary64) (step binary64 0) (full binary64)
+        (lin c_low (reify atom) unfold follows in tt) c_high (//_nonneg _ _) unit_full (half_unit binary64) (//_nonneg _ _) unit_small
+        (total _ _ large) gap g₀
+        (subst (λ a. g ≤ (b - x) + (unit_error binary64 * a + underflow_error binary64)) (abs_of_nonneg ℚ_algebra _ gap) (fl_error binary64 (b - x)).0)
+        (subst (λ a. fl binary64 (c * g) ≤ c * g + (unit_error binary64 * a + underflow_error binary64)) (abs_of_nonneg ℚ_algebra _ cg₀) (fl_error binary64 (c * g)).0)
+]
+  where
+    gap : 𝟘 ≤ b - x
+    gap = lin h (reify atom) unfold follows in tt
+
+    less : c * (b - x) ≤ b - x
+    less = lin (c_high ✕ gap & gap) (reify atom) unfold follows in tt
+
+    g : ℚ
+    g = fl binary64 (b - x)
+
+    g₀ : 𝟘 ≤ g
+    g₀ = fl_nonneg binary64 _ gap
+
+    cg₀ : 𝟘 ≤ c * g
+    cg₀ = lin (c_low ✕ g₀ & g₀) (reify atom) unfold follows in tt
+
+leaves_room_down : (x b : ℚ) → Held binary64 x → Held binary64 b → b ≤ x → b - x ≤ fl binary64 (c * fl binary64 (b - x))
+leaves_room_down x b x_held b_held h =
+    let up = leaves_room b x b_held x_held h in
+    let turned : fl binary64 (c * fl binary64 (b - x)) ≡ Q.neg (fl binary64 (c * fl binary64 (x - b))) =
+      ap (λ z. fl binary64 (c * fl binary64 z)) (flip b x)
+        ∙ ap (λ z. fl binary64 (c * z)) (fl-neg binary64 (x - b))
+        ∙ ap (fl binary64) (pull (fl binary64 (x - b))) ∙ fl-neg binary64 _ in
+    subst (λ r. b - x ≤ r) (sym turned) (lin up (reify atom) unfold follows in tt)
+  where
+    flip : (b x : ℚ) → b - x ≡ Q.neg (x - b)
+    flip b x = ring (reify atom) unfold alike in tt
+
+    pull : (z : ℚ) → c * Q.neg z ≡ Q.neg (c * z)
+    pull z = ring (reify atom) unfold alike in tt
+
+-- ---- The length of a shorter step
+
+product_value : (x y : Float) → IsFinite (x ⊗ y) → val (x ⊗ y) ≡ fl binary64 (val x * val y)
+product_value x y h = let (p, q) = mul_finite x y h in (mul_gives binary64 x y p q (inr h)).1
+
+or_false : (a : Bool) → a || false ≡ a
+or_false true = refl
+or_false false = refl
+
+-- `y` is from 0 to the rounded part of `H`, or the same below 0.
+abbrev Up : (H y : ℚ) → Type 0
+Up H y = (𝟘 ≤ y) × (y ≤ fl binary64 (c * H))
+
+abbrev Down : (H y : ℚ) → Type 0
+Down H y = (fl binary64 (c * H) ≤ y) × (y ≤ 𝟘)
+
+part_up : (H w : ℚ) → 𝟘 ≤ H → w ≤ 𝟙 → fl binary64 (fl binary64 (c * H) * w) ≤ fl binary64 (c * H)
+part_up H w H₀ w₁ =
+    subst (λ r. fl binary64 (fl binary64 (c * H) * w) ≤ r) (fl-fl binary64 (c * H)) (fl_mono binary64 _ _ (go _ (fl_nonneg binary64 _ cH)))
+  where
+    cH : 𝟘 ≤ c * H
+    cH = lin (c_low ✕ H₀ & H₀) (reify atom) unfold follows in tt
+
+    go : (A : ℚ) → 𝟘 ≤ A → A * w ≤ A
+    go A h = lin (h ✕ w₁) (reify atom) unfold follows in tt
+
+part_down : (H w : ℚ) → H ≤ 𝟘 → w ≤ 𝟙 → fl binary64 (c * H) ≤ fl binary64 (fl binary64 (c * H) * w)
+part_down H w H₀ w₁ =
+    subst (λ r. r ≤ fl binary64 (fl binary64 (c * H) * w)) (fl-fl binary64 (c * H)) (fl_mono binary64 _ _ (go _ low))
+  where
+    cH : 𝟘 ≤ Q.neg (c * H)
+    cH = lin (c_low ✕ H₀ & H₀) (reify atom) unfold follows in tt
+
+    low : fl binary64 (c * H) ≤ 𝟘
+    low = lin (subst (λ z. 𝟘 ≤ z) (fl-neg binary64 (c * H)) (fl_nonneg binary64 _ cH)) (reify atom) unfold follows in tt
+
+    go : (A : ℚ) → A ≤ 𝟘 → A ≤ A * w
+    go A h = lin (h ✕ w₁) (reify atom) unfold follows in tt
+
+mod _ (h e h' : Float) (p : IsFinite h) (p' : IsFinite h') (above : le e (int 1) ≡ false) where
+  shorter_up : Shorter h e h' → nought ≤ᶠ h → Up (val h) (val h')
+  shorter_up (w, power, is) up =
+      go (lt C B || is_nan C) refl (is ∙ ap (λ t. cond t (greatest B C) (least B C)) up)
+    where
+      B : Float
+      B = ratio 9 10 ⊗ h ⊗ w
+
+      C : Float
+      C = ratio 1 10 ⊗ h
+
+      H₀ : 𝟘 ≤ val h
+      H₀ = ≤_trans _ _ _ nought_from (val_mono nought h tt p up)
+
+      C₀ : nought ≤ᶠ C
+      C₀ = made_le nought C 𝟘 (tenth * val h) made_nought (mul_made binary64 (ratio 1 10) h tt p) (lin (tenth_low ✕ H₀) (reify atom) unfold follows in tt)
+
+      go : (t : Bool) → (lt C B || is_nan C) ≡ t → h' ≡ cond t B C → Up (val h) (val h')
+      go true test it =
+          let more : C <ᶠ B = sym (or_false (lt C B)) ∙ ap (λ n. lt C B || n) (sym (number_right nought C C₀)) ∙ test in
+          let B_finite = subst IsFinite it p' in
+          let (A_finite, w_finite) = mul_finite (ratio 9 10 ⊗ h) w B_finite in
+          let value : val h' ≡ fl binary64 (fl binary64 (c * val h) * val w) =
+            ap val it ∙ product_value (ratio 9 10 ⊗ h) w B_finite ∙ ap (λ a. fl binary64 (a * val w)) (product_value (ratio 9 10) h A_finite) in
+          ( subst (λ x. 𝟘 ≤ val x) (sym it) (≤_trans _ _ _ nought_from (val_mono nought B tt B_finite (le_trans nought C B C₀ (le_of_lt C B more))))
+          , subst (λ x. x ≤ fl binary64 (c * val h)) (sym value)
+              (part_up (val h) (val w) H₀ (power_small e (neg (ratio 1 4)) w tt refl above power w_finite)) )
+      go false test it =
+          let C_finite = subst IsFinite it p' in
+          let value : val h' ≡ fl binary64 (tenth * val h) = ap val it ∙ product_value (ratio 1 10) h C_finite in
+          ( subst (λ x. 𝟘 ≤ val x) (sym it) (≤_trans _ _ _ nought_from (val_mono nought C tt C_finite C₀))
+          , subst (λ x. x ≤ fl binary64 (c * val h)) (sym value)
+              (fl_mono binary64 _ _ (lin (tenth_high ✕ H₀ & c_low ✕ H₀) (reify atom) unfold follows in tt)) )
+
+  shorter_down : Shorter h e h' → le nought h ≡ false → h ≤ᶠ nought → Down (val h) (val h')
+  shorter_down (w, power, is) side down =
+      go (lt B C || is_nan C) refl (is ∙ ap (λ t. cond t (greatest B C) (least B C)) side)
+    where
+      B : Float
+      B = ratio 9 10 ⊗ h ⊗ w
+
+      C : Float
+      C = ratio 1 10 ⊗ h
+
+      H₀ : val h ≤ 𝟘
+      H₀ = ≤_trans _ _ _ (val_mono h nought p tt down) nought_to
+
+      C₀ : C ≤ᶠ nought
+      C₀ = made_le C nought (tenth * val h) 𝟘 (mul_made binary64 (ratio 1 10) h tt p) made_nought (lin (tenth_low ✕ H₀) (reify atom) unfold follows in tt)
+
+      go : (t : Bool) → (lt B C || is_nan C) ≡ t → h' ≡ cond t B C → Down (val h) (val h')
+      go true test it =
+          let less : B <ᶠ C = sym (or_false (lt B C)) ∙ ap (λ n. lt B C || n) (sym (number_left C nought C₀)) ∙ test in
+          let B_finite = subst IsFinite it p' in
+          let (A_finite, w_finite) = mul_finite (ratio 9 10 ⊗ h) w B_finite in
+          let value : val h' ≡ fl binary64 (fl binary64 (c * val h) * val w) =
+            ap val it ∙ product_value (ratio 9 10 ⊗ h) w B_finite ∙ ap (λ a. fl binary64 (a * val w)) (product_value (ratio 9 10) h A_finite) in
+          ( subst (λ x. fl binary64 (c * val h) ≤ x) (sym value)
+              (part_down (val h) (val w) H₀ (power_small e (neg (ratio 1 4)) w tt refl above power w_finite))
+          , subst (λ x. val x ≤ 𝟘) (sym it) (≤_trans _ _ _ (val_mono B nought B_finite tt (le_trans B C nought (le_of_lt B C less) C₀)) nought_to) )
+      go false test it =
+          let C_finite = subst IsFinite it p' in
+          let value : val h' ≡ fl binary64 (tenth * val h) = ap val it ∙ product_value (ratio 1 10) h C_finite in
+          ( subst (λ x. fl binary64 (c * val h) ≤ x) (sym value)
+              (fl_mono binary64 _ _ (lin (tenth_high ✕ H₀ & c_low ✕ H₀) (reify atom) unfold follows in tt))
+          , subst (λ x. val x ≤ 𝟘) (sym it) (≤_trans _ _ _ (val_mono C nought C_finite tt C₀) nought_to) )
+
+fl_low : (H : ℚ) → H ≤ 𝟘 → fl binary64 (c * H) ≤ 𝟘
+fl_low H h =
+    let cH : 𝟘 ≤ Q.neg (c * H) = lin (c_low ✕ h & h) (reify atom) unfold follows in tt in
+    lin (subst (λ z. 𝟘 ≤ z) (fl-neg binary64 (c * H)) (fl_nonneg binary64 _ cH)) (reify atom) unfold follows in tt
+
+shorter_low : (h e h' : Float) → IsFinite h → IsFinite h' → le e (int 1) ≡ false → Shorter h e h' → h ≤ᶠ nought → Down (val h) (val h')
+shorter_low h e h' p p' above shorter down = go (le nought h) refl
+  where
+    go : (t : Bool) → le nought h ≡ t → Down (val h) (val h')
+    go false side = shorter_down h e h' p p' above shorter side down
+    go true side =
+        let (low, high) = shorter_up h e h' p p' above shorter side in
+        let zero_or_less = fl_low (val h) (≤_trans _ _ _ (val_mono h nought p tt down) nought_to) in
+        (≤_trans _ _ _ zero_or_less low, ≤_trans _ _ _ high zero_or_less)
+
+-- One more shorter step stays in the part that the first one took.
+again_up : (H h y : ℚ) → Up H h → Up h y → Up H y
+again_up H h y (h₀, h₁) (y₀, y₁) =
+    (y₀, ≤_trans _ _ _ y₁ (subst (λ r. fl binary64 (c * h) ≤ r) (fl-fl binary64 (c * H))
+      (fl_mono binary64 _ _ (lin (c_high ✕ h₀ & h₀ & h₁) (reify atom) unfold follows in tt))))
+
+again_down : (H h y : ℚ) → Down H h → Down h y → Down H y
+again_down H h y (h₁, h₀) (y₁, y₀) =
+    (≤_trans _ _ _ (subst (λ r. r ≤ fl binary64 (c * h)) (fl-fl binary64 (c * H))
+      (fl_mono binary64 _ _ (lin (c_high ✕ h₀ & h₀ & h₁) (reify atom) unfold follows in tt))) y₁, y₀)
+
+pub finite_so : (x : Float) → finite x ≡ true → IsFinite x
+finite_so x h = T_of_true _ h
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (start : F) where
+  refused_finite : (n : ℕ) (h : Float) (f : F) → IsFinite htry → Refused post y dydx x htry end accuracy scale control start n h f → IsFinite h
+  refused_finite none_yet h f fine (record { lower = (is, _) }) = subst IsFinite (sym is) fine
+  refused_finite (suc n) h f fine (_, _, _, _, _, _, _, _, _, _, _, h_fine, _) = finite_so h h_fine
+
+  refused_up : (n : ℕ) (h : Float) (f : F) → IsFinite htry → nought ≤ᶠ htry
+      → Refused post y dydx x htry end accuracy scale control start (suc n) h f → Up (val htry) (val h)
+  refused_up none_yet h f fine up (h0, _, _, _, _, largest, record { lower = (is, _) }, _, _, above, shorter, h_fine, _) =
+      subst (λ z. Up (val z) (val h)) is
+        (shorter_up h0 (largest ⊘ accuracy) h (subst IsFinite (sym is) fine) (finite_so h h_fine) above shorter (subst (λ z. nought ≤ᶠ z) (sym is) up))
+  refused_up (suc n) h f fine up (h0, f0, _, _, _, largest, before, _, _, above, shorter, h_fine, _) =
+      let first = refused_up n h0 f0 fine up before in
+      let h0_fine = refused_finite (suc n) h0 f0 fine before in
+      again_up (val htry) (val h0) (val h) first
+        (shorter_up h0 (largest ⊘ accuracy) h h0_fine (finite_so h h_fine) above shorter
+          (le_of nought h0 tt h0_fine (≤_trans _ _ _ nought_to first.0)))
+
+  refused_down : (n : ℕ) (h : Float) (f : F) → IsFinite htry → htry ≤ᶠ nought
+      → Refused post y dydx x htry end accuracy scale control start (suc n) h f → Down (val htry) (val h)
+  refused_down none_yet h f fine down (h0, _, _, _, _, largest, record { lower = (is, _) }, _, _, above, shorter, h_fine, _) =
+      subst (λ z. Down (val z) (val h)) is
+        (shorter_low h0 (largest ⊘ accuracy) h (subst IsFinite (sym is) fine) (finite_so h h_fine) above shorter (subst (λ z. z ≤ᶠ nought) (sym is) down))
+  refused_down (suc n) h f fine down (h0, f0, _, _, _, largest, before, _, _, above, shorter, h_fine, _) =
+      let first = refused_down n h0 f0 fine down before in
+      let h0_fine = refused_finite (suc n) h0 f0 fine before in
+      again_down (val htry) (val h0) (val h) first
+        (shorter_low h0 (largest ⊘ accuracy) h h0_fine (finite_so h h_fine) above shorter
+          (le_of h0 nought h0_fine tt (≤_trans _ _ _ first.1 nought_from)))
+
+  -- A step that did not take its first length took a shorter one.
+  shorter_than : (n : ℕ) (h : Float) (f : F) → IsFinite htry → eq h htry ≡ false
+      → Refused post y dydx x htry end accuracy scale control start n h f
+      → (nought ≤ᶠ htry → Up (val htry) (val h)) × (htry ≤ᶠ nought → Down (val htry) (val h))
+  shorter_than none_yet h f fine other (record { lower = (is, _) }) =
+      never (sym other ∙ ap (λ z. eq z htry) is ∙ same_of_both htry htry (itself htry fine) (itself htry fine))
+  shorter_than (suc n) h f fine other refused = (λ up. refused_up n h f fine up refused, λ down. refused_down n h f fine down refused)
+
+-- ---- Where a turn ends
+
+right_of : {E : Type 0} (a b : Result (Unit {0}) (solve-SolveError E)) → and_then a b ≡ Ok tt → b ≡ Ok tt
+right_of (Ok _) b h = h
+right_of (Err _) b h = grind only (h)
+
+passed : {E : Type 0} (good : Bool) (e : solve-SolveError E) → checked good e ≡ Ok tt → good ≡ true
+passed true e h = refl
+passed false e h = grind only (h)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b h = never h
+
+inputs_finite : {E : Type 0} (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float)
+    → step_inputs {E = E} y dydx x htry end accuracy scale ≡ Ok tt → IsFinite x × IsFinite htry × IsFinite end
+inputs_finite {E} y dydx x htry end accuracy scale h =
+    let last_check : Result (Unit {0}) (solve-SolveError E) =
+      checked (all_of finite (x ∷ htry ∷ end ∷ []) && not (is_nan accuracy)) (invalid bad_step) in
+    let scale_check : Result (Unit {0}) (solve-SolveError E) = checked (scale_is_good 4096 scale) (invalid bad_scale) in
+    let third = right_of (validate 4096 dydx) (and_then scale_check last_check) (right_of (validate 4096 y) (and_then (validate 4096 dydx) (and_then scale_check last_check)) h) in
+    let numbers = (both (all_of finite (x ∷ htry ∷ end ∷ [])) (not (is_nan accuracy))
+      (passed (all_of finite (x ∷ htry ∷ end ∷ []) && not (is_nan accuracy)) (invalid bad_step) (right_of scale_check last_check third))).0 in
+    let (x_fine, more) = both (finite x) (finite htry && (finite end && true)) numbers in
+    let (h_fine, last) = both (finite htry) (finite end && true) more in
+    (finite_so x x_fine, finite_so htry h_fine, finite_so end (both (finite end) true last).0)
+
+-- `x` is not past `x2`, or the end `E` of the planned step is not nearer to `x1` than `x` and passed the test of the text.
+abbrev Before : (x1 x2 x : Float) → Type 0
+Before x1 x2 x = (x ≤ᶠ x2) ⊎ ((E : Float) × IsFinite E × (x ≤ᶠ E) × (lt nought ((E ⊖ x2) ⊗ (E ⊖ x1)) ≡ false))
+
+abbrev After : (x1 x2 x : Float) → Type 0
+After x1 x2 x = (x2 ≤ᶠ x) ⊎ ((E : Float) × IsFinite E × (E ≤ᶠ x) × (lt nought ((E ⊖ x2) ⊗ (E ⊖ x1)) ≡ false))
+
+mod _ (x1 x2 x plan h end taken : Float) (good : Good x) (good2 : Good x2) (plan_fits : T (fits binary64 plan))
+    (h_fine : IsFinite h) (end_fine : IsFinite end) (taken_fine : IsFinite taken) (trial : Trial x1 x2 x plan h end) where
+  gap_value : h ≡ x2 ⊖ x → val h ≡ fl binary64 (val x2 - val x)
+  gap_value is = ap val is ∙ (gap_gives (subst IsFinite is h_fine))
+    where
+      gap_gives : IsFinite (x2 ⊖ x) → val (x2 ⊖ x) ≡ fl binary64 (val x2 - val x)
+      gap_gives fine =
+          let (x_neg, value) = neg_val x good.0 in
+          subst (λ z. val (x2 ⊖ x) ≡ fl binary64 (val x2 + z)) value (add_gives x2 (neg x) good2.0 x_neg (inr fine)).1
+
+  turn_before : val x ≤ val x2 → (eq taken h ≡ false → (nought ≤ᶠ h → Up (val h) (val taken)) × (h ≤ᶠ nought → Down (val h) (val taken)))
+      → Before x1 x2 (end_of x h end taken)
+  turn_before order_ shorter = by_step (eq taken h) refl (lt nought ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1))) refl trial
+    where
+      moved : Made binary64 (x ⊕ taken) (val x + val taken)
+      moved = add_made binary64 x taken good.0 taken_fine
+
+      by_step : (full : Bool) → eq taken h ≡ full
+          → (clipped : Bool) → lt nought ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1)) ≡ clipped
+          → if_true clipped ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan))
+          → Before x1 x2 (cond full end (x ⊕ taken))
+      by_step true _ true _ (_, end_is) = inl (subst (λ z. z ≤ᶠ x2) (sym end_is) (itself x2 good2.0))
+      by_step true _ false test (_, end_is) =
+          inr (x ⊕ plan, subst IsFinite end_is end_fine, subst (λ z. z ≤ᶠ x ⊕ plan) (sym end_is) (itself (x ⊕ plan) (subst IsFinite end_is end_fine)), test)
+      by_step false other true _ (h_is, _) =
+          let ahead : nought ≤ᶠ h =
+            subst (λ z. nought ≤ᶠ z) (sym h_is)
+              (made_le nought (x2 ⊖ x) 𝟘 (val x2 - val x) made_nought (sub_made binary64 x2 x good2.0 good.0) (lin order_ (reify atom) unfold follows in tt)) in
+          let (_, high) = (shorter other).0 ahead in
+          let stays = leaves_room (val x) (val x2) (Held-val x good) (Held-val x2 good2) order_ in
+          inl (made_below (x ⊕ taken) x2 (val x + val taken) moved good2
+            (lin (subst (λ z. val taken ≤ fl binary64 (c * z)) (gap_value h_is) high & stays) (reify atom) unfold follows in tt))
+      by_step false other false test (h_is, end_is) = elim (≤_dec 𝟘 (val h)) [
+        | inl up ↦
+            let (_, high) = (shorter other).0 (le_of nought h tt h_fine (≤_trans _ _ _ nought_to up)) in
+            let held : fl binary64 (val h) ≡ val h = Held-val h (h_fine, subst (λ z. T (fits binary64 z)) (sym h_is) plan_fits) in
+            let less : fl binary64 (c * val h) ≤ val h =
+              subst (λ r. fl binary64 (c * val h) ≤ r) held (fl_mono binary64 _ _ (lin (c_high ✕ up & up) (reify atom) unfold follows in tt)) in
+            let same : val h ≡ val plan = ap val h_is in
+            inr (x ⊕ plan, subst IsFinite end_is end_fine,
+              made_le (x ⊕ taken) (x ⊕ plan) _ _ moved (add_made binary64 x plan good.0 (subst IsFinite h_is h_fine))
+                (lin (high & less & same) (reify atom) unfold follows in tt), test)
+        | inr down ↦
+            let (_, high) = (shorter other).1 (le_of h nought h_fine tt (≤_trans _ _ _ (total _ _ down) nought_from)) in
+            inl (made_below (x ⊕ taken) x2 (val x + val taken) moved good2 (lin (high & order_) (reify atom) unfold follows in tt))
+      ]
+
+  turn_after : val x2 ≤ val x → (eq taken h ≡ false → (nought ≤ᶠ h → Up (val h) (val taken)) × (h ≤ᶠ nought → Down (val h) (val taken)))
+      → After x1 x2 (end_of x h end taken)
+  turn_after order_ shorter = by_step (eq taken h) refl (lt nought ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1))) refl trial
+    where
+      moved : Made binary64 (x ⊕ taken) (val x + val taken)
+      moved = add_made binary64 x taken good.0 taken_fine
+
+      by_step : (full : Bool) → eq taken h ≡ full
+          → (clipped : Bool) → lt nought ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1)) ≡ clipped
+          → if_true clipped ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan))
+          → After x1 x2 (cond full end (x ⊕ taken))
+      by_step true _ true _ (_, end_is) = inl (subst (λ z. x2 ≤ᶠ z) (sym end_is) (itself x2 good2.0))
+      by_step true _ false test (_, end_is) =
+          inr (x ⊕ plan, subst IsFinite end_is end_fine, subst (λ z. x ⊕ plan ≤ᶠ z) (sym end_is) (itself (x ⊕ plan) (subst IsFinite end_is end_fine)), test)
+      by_step false other true _ (h_is, _) =
+          let ahead : h ≤ᶠ nought =
+            subst (λ z. z ≤ᶠ nought) (sym h_is)
+              (made_le (x2 ⊖ x) nought (val x2 - val x) 𝟘 (sub_made binary64 x2 x good2.0 good.0) made_nought (lin order_ (reify atom) unfold follows in tt)) in
+          let (low, _) = (shorter other).1 ahead in
+          let stays = leaves_room_down (val x) (val x2) (Held-val x good) (Held-val x2 good2) order_ in
+          inl (made_above (x ⊕ taken) x2 (val x + val taken) moved good2
+            (lin (subst (λ z. fl binary64 (c * z) ≤ val taken) (gap_value h_is) low & stays) (reify atom) unfold follows in tt))
+      by_step false other false test (h_is, end_is) = elim (≤_dec (val h) 𝟘) [
+        | inl down ↦
+            let (low, _) = (shorter other).1 (le_of h nought h_fine tt (≤_trans _ _ _ down nought_from)) in
+            let held : fl binary64 (val h) ≡ val h = Held-val h (h_fine, subst (λ z. T (fits binary64 z)) (sym h_is) plan_fits) in
+            let more : val h ≤ fl binary64 (c * val h) =
+              subst (λ r. r ≤ fl binary64 (c * val h)) held (fl_mono binary64 _ _ (lin (c_high ✕ down & down) (reify atom) unfold follows in tt)) in
+            let same : val h ≡ val plan = ap val h_is in
+            inr (x ⊕ plan, subst IsFinite end_is end_fine,
+              made_le (x ⊕ plan) (x ⊕ taken) _ _ (add_made binary64 x plan good.0 (subst IsFinite h_is h_fine)) moved
+                (lin (low & more & same) (reify atom) unfold follows in tt), test)
+        | inr up ↦
+            let (low, _) = (shorter other).0 (le_of nought h tt h_fine (≤_trans _ _ _ nought_to (total _ _ up))) in
+            inl (made_above (x ⊕ taken) x2 (val x + val taken) moved good2 (lin (low & order_) (reify atom) unfold follows in tt))
+      ]
+
+-- ---- The end of the range
+
+unfolding_minus : (x : Float) → IsFinite x → inf true ⊖ x ≡ inf true
+unfolding_minus (fin _ _ _) _ = refl
+unfolding_minus (inf _) h = absurd h
+unfolding_minus (nan _ _ _) h = absurd h
+
+unfolding_plus : (x : Float) → IsFinite x → inf false ⊖ x ≡ inf false
+unfolding_plus (fin _ _ _) _ = refl
+unfolding_plus (inf _) h = absurd h
+unfolding_plus (nan _ _ _) h = absurd h
+
+pub gap_low : (x b : Float) → IsFinite b → x ≤ᶠ b → x ⊖ b ≤ᶠ nought
+gap_low (nan _ _ _) b _ h = never h
+gap_low (inf true) b p h = subst (λ z. z ≤ᶠ nought) (sym (unfolding_minus b p)) refl
+gap_low (inf false) (fin _ _ _) p h = never h
+gap_low (inf false) (inf _) p h = absurd p
+gap_low (inf false) (nan _ _ _) p h = absurd p
+gap_low (fin s m e) b p h =
+    let x : Float = fin s m e in
+    made_le (x ⊖ b) nought (val x - val b) 𝟘 (sub_made binary64 x b tt p) made_nought
+      (lin (val_mono x b tt p h) (reify atom) unfold follows in tt)
+
+pub gap_high : (x b : Float) → IsFinite b → b ≤ᶠ x → nought ≤ᶠ x ⊖ b
+gap_high (nan _ _ _) b _ h = never (sym (number_right b (nan _ _ _) h))
+gap_high (inf false) b p h = subst (λ z. nought ≤ᶠ z) (sym (unfolding_plus b p)) refl
+gap_high (inf true) (fin _ _ _) p h = never h
+gap_high (inf true) (inf _) p h = absurd p
+gap_high (inf true) (nan _ _ _) p h = absurd p
+gap_high (fin s m e) b p h =
+    let x : Float = fin s m e in
+    made_le nought (x ⊖ b) 𝟘 (val x - val b) made_nought (sub_made binary64 x b tt p)
+      (lin (val_mono b x p tt h) (reify atom) unfold follows in tt)
+
+wider : (a b x y : Float) → IsFinite a → IsFinite b → IsFinite x → IsFinite y → val a - val b ≤ val x - val y → a ⊖ b ≤ᶠ x ⊖ y
+wider a b x y p q r s h = made_le (a ⊖ b) (x ⊖ y) _ _ (sub_made binary64 a b p q) (sub_made binary64 x y r s) h
+
+mod _ (x1 x2 x : Float) (fine1 : IsFinite x1) (fine2 : IsFinite x2) (done : nought ≤ᶠ (x ⊖ x2) ⊗ (x2 ⊖ x1)) where
+  ends_up : x1 ≤ᶠ x2 → Before x1 x2 x → eq ((x ⊖ x2) ⊗ (x2 ⊖ x1)) nought ≡ true
+  ends_up up (inl short) = opposite (x ⊖ x2) (x2 ⊖ x1) (gap_low x x2 fine2 short) (gap_high x2 x1 fine1 up) done
+  ends_up up (inr (E, fine, low, test)) = elim (order x x2 (number_left x E low) (number_left x2 x2 (itself x2 fine2))) [
+    | inl short ↦ opposite (x ⊖ x2) (x2 ⊖ x1) (gap_low x x2 fine2 (le_of_lt x x2 short)) (gap_high x2 x1 fine1 up) done
+    | inr past ↦
+        let x_fine = finite_between x2 E x fine2 fine past low in
+        let near = val_mono x2 x fine2 x_fine past in
+        let far = val_mono x E x_fine fine low in
+        smaller (x ⊖ x2) (x2 ⊖ x1) (E ⊖ x2) (E ⊖ x1)
+          (gap_high x x2 fine2 past) (wider x x2 E x2 x_fine fine2 fine fine2 (lin far (reify atom) unfold follows in tt))
+          (gap_high x2 x1 fine1 up) (wider x2 x1 E x1 fine2 fine1 fine fine1 (lin (near & far) (reify atom) unfold follows in tt)) done test
+  ]
+
+  ends_down : x2 ≤ᶠ x1 → After x1 x2 x → eq ((x ⊖ x2) ⊗ (x2 ⊖ x1)) nought ≡ true
+  ends_down down (inl short) = opposite_down (x ⊖ x2) (x2 ⊖ x1) (gap_high x x2 fine2 short) (gap_low x2 x1 fine1 down) done
+  ends_down down (inr (E, fine, high, test)) = elim (order x2 x (number_left x2 x2 (itself x2 fine2)) (number_right E x high)) [
+    | inl short ↦ opposite_down (x ⊖ x2) (x2 ⊖ x1) (gap_high x x2 fine2 (le_of_lt x2 x short)) (gap_low x2 x1 fine1 down) done
+    | inr past ↦
+        let x_fine = finite_between E x2 x fine fine2 high past in
+        let near = val_mono x x2 x_fine fine2 past in
+        let far = val_mono E x fine x_fine high in
+        smaller_down (x ⊖ x2) (x2 ⊖ x1) (E ⊖ x2) (E ⊖ x1)
+          (gap_low x x2 fine2 past) (wider E x2 x x2 fine fine2 x_fine fine2 (lin far (reify atom) unfold follows in tt))
+          (gap_low x2 x1 fine1 down) (wider E x1 x2 x1 fine fine1 fine2 fine1 (lin (near & far) (reify atom) unfold follows in tt)) done test
+  ]
+
+-- ---- Two numbers of the format that differ have a difference that is not 0
+
+full_large : 𝟙 ≤ full binary64
+unfolding Q.computes
+full_large = tt
+
+positive_gap : (x y : ℚ) → Held binary64 x → Held binary64 y → x Q.< y → 𝟘 Q.< fl binary64 (y - x)
+positive_gap x y x_held y_held less = elim (≤_dec (y - x) (full binary64 * step binary64 0)) [
+  | inl small ↦
+      let held : Held binary64 (y - x) =
+        Held-of_Multiple binary64 0 (y - x) (Multiple-sub binary64 0 y x (Multiple-zero_step binary64 y y_held) (Multiple-zero_step binary64 x x_held))
+          (subst (λ z. z ≤ full binary64 * step binary64 0) (sym (abs_of_nonneg ℚ_algebra _ gap)) small) in
+      subst (λ g. 𝟘 Q.< g) (sym held) (lin less (reify atom) unfold follows in tt)
+  | inr large ↦
+      λ none_left. least_positive (≤_trans _ _ _
+        (subst (λ r. r ≤ fl binary64 (y - x)) (Held-power binary64 (prec binary64) 0) (fl_mono binary64 _ _ (total _ _ large))) none_left)
+]
+  where
+    gap : 𝟘 ≤ y - x
+    gap = lin (total _ _ less) (reify atom) unfold follows in tt
+
+    least_positive : 𝟘 Q.< full binary64 * step binary64 0
+    least_positive = lin (half_unit binary64 & step_pos binary64 0 & unit_full & full_large ✕ step_pos binary64 0) (reify atom) unfold follows in tt
+
+sub_value : (a b : Float) → IsFinite a → IsFinite b → IsFinite (a ⊖ b) → val (a ⊖ b) ≡ fl binary64 (val a - val b)
+sub_value a b p q fine =
+    let (b_neg, value) = neg_val b q in
+    subst (λ z. val (a ⊖ b) ≡ fl binary64 (val a + z)) value (add_gives a (neg b) p b_neg (inr fine)).1
+
+apart : (x y : Float) → Good x → Good y → x <ᶠ y → nought <ᶠ y ⊖ x
+apart x y p q h = elim (order nought (y ⊖ x) refl (number_right nought (y ⊖ x) up)) [
+  | inl more ↦ more
+  | inr less ↦
+      let fine = finite_between nought nought (y ⊖ x) tt tt up less in
+      absurd (positive_gap (val x) (val y) (Held-val x p) (Held-val y q) (val_strict x y p.0 q.0 h)
+        (subst (λ r. r ≤ 𝟘) (sub_value y x q.0 p.0 fine) (≤_trans _ _ _ (val_mono (y ⊖ x) nought fine tt less) nought_to)))
+]
+  where
+    up : nought ≤ᶠ y ⊖ x
+    up = gap_high y x p.0 (le_of_lt x y h)
+
+strictly : (u : Float) → u <ᶠ nought → nought <ᶠ neg u
+strictly (nan _ _ _) h = never h
+strictly (inf true) h = refl
+strictly (inf false) h = never h
+strictly (fin s m e) h =
+    let u : Float = fin s m e in
+    lt_of nought (neg u) tt (neg_val u tt).0
+      (lin (val_strict u nought tt tt h & nought_from & nought_to & (neg_val u tt).1) (reify atom) unfold follows in tt)
+
+apart_down : (x y : Float) → Good x → Good y → x <ᶠ y → nought <ᶠ neg (x ⊖ y)
+apart_down x y p q h = elim (order (x ⊖ y) nought (number_left (x ⊖ y) nought down) refl) [
+  | inl less ↦ strictly (x ⊖ y) less
+  | inr more ↦
+      let fine = finite_between nought nought (x ⊖ y) tt tt more down in
+      absurd (positive_gap (val x) (val y) (Held-val x p) (Held-val y q) (val_strict x y p.0 q.0 h)
+        (lin (≤_trans _ _ _ nought_from (val_mono nought (x ⊖ y) tt fine more) & sub_value x y p.0 q.0 fine & flipped) (reify atom) unfold follows in tt))
+]
+  where
+    down : x ⊖ y ≤ᶠ nought
+    down = gap_low x y q.0 (le_of_lt x y h)
+
+    flipped : fl binary64 (val x - val y) ≡ Q.neg (fl binary64 (val y - val x))
+    flipped = ap (fl binary64) (turn_ (val x) (val y)) ∙ fl-neg binary64 _
+      where
+        turn_ : (x y : ℚ) → x - y ≡ Q.neg (y - x)
+        turn_ x y = ring (reify atom) unfold alike in tt
+
+number_factor : (u w : Float) → NotNan (u ⊗ w) → NotNan u
+number_factor (nan _ _ _) w h = never (sym h)
+number_factor (inf _) w h = refl
+number_factor (fin _ _ _) w h = refl
+
+-- ---- The run
+
+abs_fits : (x : Float) → T (fits binary64 x) → T (fits binary64 (abs x))
+abs_fits x h = with_sign-fits binary64 false x h
+
+chosen_fits : (b : Bool) (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → T (fits binary64 (cond b x y))
+chosen_fits true x y p q = p
+chosen_fits false x y p q = q
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F)
+    (good1 : Good x1) (good2 : Good x2) (first_fits : T (fits binary64 self.initial_step)) where
+  next_fits : (h e p : Float) → Next h e p → T (fits binary64 p)
+  next_fits h e p next = go (lt (of_bits binary64 4551104893276692675) e) next
+    where
+      go : (b : Bool) → if_true b ((w : Float) × IsPower e (neg (ratio 1 5)) w × (p ≡ ratio 9 10 ⊗ h ⊗ w)) (p ≡ int 5 ⊗ h) → T (fits binary64 p)
+      go true (w, _, is) = subst (λ z. T (fits binary64 z)) (sym is) (mul-fits binary64 (ratio 9 10 ⊗ h) w)
+      go false is = subst (λ z. T (fits binary64 z)) (sym is) (mul-fits binary64 (int 5) h)
+
+  end_fits : (x plan h end : Float) → Trial x1 x2 x plan h end → T (fits binary64 end)
+  end_fits x plan h end trial = go (lt (int 0) ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1))) trial
+    where
+      go : (b : Bool) → if_true b ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan)) → T (fits binary64 end)
+      go true (_, is) = subst (λ z. T (fits binary64 z)) (sym is) good2.1
+      go false (_, is) = subst (λ z. T (fits binary64 z)) (sym is) (add-fits binary64 x plan)
+
+  placed : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f
+      → T (fits binary64 x) × T (fits binary64 plan)
+  placed none_yet x plan y debt f record { lower = (x_is, plan_is, _, _, _) } =
+      ( subst (λ z. T (fits binary64 z)) (sym x_is) good1.1
+      , subst (λ z. T (fits binary64 z)) (sym plan_is)
+          (chosen_fits (le (int 0) (x2 ⊖ x1)) (abs self.initial_step) (forget_nan_bits (neg (abs self.initial_step))) (abs_fits _ first_fits)
+            (canonicalize-fits (neg (abs self.initial_step)) (neg-fits binary64 (abs self.initial_step) (abs_fits _ first_fits)))) )
+  placed (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, _, _, turn) =
+      let (_, _, h, end, step, _, _, _, _, trial, accepts, _, _, _, _, x_is, plan_is, _, _) = turn in
+      let (_, _, _, _, _, largest, _, _, _, _, _, at, _, _, _, _, next) = accepts in
+      ( subst (λ z. T (fits binary64 z)) (sym (x_is ∙ at))
+          (chosen_fits (eq step.taken h) end (x0 ⊕ step.taken) (end_fits x0 plan0 h end trial) (add-fits binary64 x0 step.taken))
+      , subst (λ z. T (fits binary64 z)) (sym plan_is) (next_fits step.taken (largest ⊘ self.accuracy) step.next next) )
+
+  ahead_up : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f
+      → Continues self x1 x2 n x plan → Good x → x1 <ᶠ x2 → x ≤ᶠ x2
+  ahead_up none_yet x plan y debt f record { lower = (x_is, _, _, _, _) } _ _ up = subst (λ z. z ≤ᶠ x2) (sym x_is) (le_of_lt x1 x2 up)
+  ahead_up (suc _) x plan y debt f _ (not_done, _) good up = elim (order x2 x (number_left x2 x2 (itself x2 good2.0)) (number_left x x (itself x good.0))) [
+    | inr low ↦ low
+    | inl past ↦ never (sym not_done ∙ not_below_zero (x ⊖ x2) (x2 ⊖ x1) (apart x2 x good2 good past) (apart x1 x2 good1 good2 up))
+  ]
+
+  ahead_down : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f
+      → Continues self x1 x2 n x plan → Good x → x2 <ᶠ x1 → x2 ≤ᶠ x
+  ahead_down none_yet x plan y debt f record { lower = (x_is, _, _, _, _) } _ _ down = subst (λ z. x2 ≤ᶠ z) (sym x_is) (le_of_lt x2 x1 down)
+  ahead_down (suc _) x plan y debt f _ (not_done, _) good down = elim (order x x2 (number_left x x (itself x good.0)) (number_left x2 x2 (itself x2 good2.0))) [
+    | inr high ↦ high
+    | inl past ↦ never (sym not_done
+        ∙ subst (λ r. nought ≤ᶠ r) (neg_neg_mul (x ⊖ x2) (x2 ⊖ x1))
+            (not_below_zero (neg (x ⊖ x2)) (neg (x2 ⊖ x1)) (apart_down x x2 good good2 past) (apart_down x2 x1 good2 good1 down)))
+  ]
+
+  -- The run is over at `x` only where `x` is `x2`, or where the product of the test is 0.
+  pub reaches : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f → 1 ≤ℕ n
+      → le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ true → eq ((x ⊖ x2) ⊗ (x2 ⊖ x1)) (int 0) ≡ true
+  reaches none_yet x plan y debt f _ some _ = absurd omega
+  reaches (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, continues, turn) _ done =
+      let (dydx, f1, h, end, step, scale, control, _, _, trial, accepts, _, _, _, _, x_is, plan_is, _, _) = turn in
+      let (m, last, _, _, _, largest, inputs, _, refused, _, _, at, taken_fine, _, _, _, next) = accepts in
+      let (x0_fine, h_fine, end_fine) = inputs_finite y0 dydx x0 h end self.accuracy scale inputs in
+      let (x0_fits, plan0_fits) = placed n x0 plan0 y0 debt0 f0 before in
+      let taken_ = finite_so step.taken taken_fine in
+      let shorter : eq step.taken h ≡ false → (nought ≤ᶠ h → Up (val h) (val step.taken)) × (h ≤ᶠ nought → Down (val h) (val step.taken)) =
+        λ other. shorter_than post y0 dydx x0 h end self.accuracy scale control f1 m step.taken last h_fine other refused in
+      elim (order x1 x2 (number_left x1 x1 (itself x1 good1.0)) (number_left x2 x2 (itself x2 good2.0))) [
+        | inl up ↦
+            let from_ = val_mono x0 x2 x0_fine good2.0 (ahead_up n x0 plan0 y0 debt0 f0 before continues (x0_fine, x0_fits) up) in
+            ends_up x1 x2 x good1.0 good2.0 done (le_of_lt x1 x2 up)
+              (subst (Before x1 x2) (sym (x_is ∙ at))
+                (turn_before x1 x2 x0 plan0 h end step.taken (x0_fine, x0_fits) good2 plan0_fits h_fine end_fine taken_ trial from_ shorter))
+        | inr not_up ↦ elim (order x2 x1 (number_left x2 x2 (itself x2 good2.0)) (number_left x1 x1 (itself x1 good1.0))) [
+            | inl down ↦
+                let from_ = val_mono x2 x0 good2.0 x0_fine (ahead_down n x0 plan0 y0 debt0 f0 before continues (x0_fine, x0_fits) down) in
+                ends_down x1 x2 x good1.0 good2.0 done not_up
+                  (subst (After x1 x2) (sym (x_is ∙ at))
+                    (turn_after x1 x2 x0 plan0 h end step.taken (x0_fine, x0_fits) good2 plan0_fits h_fine end_fine taken_ trial from_ shorter))
+            | inr not_down ↦
+                let low = gap_low x2 x1 good1.0 not_up in
+                let high = gap_high x2 x1 good1.0 not_down in
+                elim (order nought (x ⊖ x2) refl (number_factor (x ⊖ x2) (x2 ⊖ x1) (number_right nought _ done))) [
+                  | inl above ↦ opposite_down (x ⊖ x2) (x2 ⊖ x1) (le_of_lt nought (x ⊖ x2) above) low done
+                  | inr below ↦ opposite (x ⊖ x2) (x2 ⊖ x1) below high done
+                ]
+          ]
+      ]
