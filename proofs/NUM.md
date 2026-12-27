@@ -250,10 +250,14 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Open: that `Reach::covering` holds the box on
   exact numbers, a law for `ray_entry`, and that `radius_upper` is not a NaN for finite input (it needs a promise of `norm3_upper` in `interval`).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
-- `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
-  A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
-- `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
-- `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
+- `rational`: `scale_by_pow2` is exact in the normal range. Below it, the error is at most 3/4 of 2^-1074, and the result is the nearest double for
+  `exp >= -1022`, or for `abs(x) >= 1` and `exp >= -2044`. In other cases the code can round two times, as its doc comment says: 1.375 * 2^-51 with -1023
+  gives 2 units, and 1 unit is the nearest.
+- `rational`: `to_f64_approx` has a relative error of at most 3/2^53 + 1/2^63 + 1/2^100 in the normal range. A quotient with 3.00097 * 2^-53 is known.
+- `rational`: an operation refuses only for a number of 2^128 or more, or for a power of two at the end of `i32` (`LargeProduct`, `LargeQuotient`, `LargeSum`,
+  `LargeCross`). `try_div` refuses each divisor with `exp2 = i32::MIN`, also when the quotient is 1.
+- `series`: calls of `InvSqrtSeries::update` by rising degree give the coefficients of `inv_sqrt`, bit for bit on `f64` (`calls_on_doubles`). On `Ivl` they
+  hold one real series with y * y * x = 1 (`calls_enclose`). Open: bit equality on `Ivl`.
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
   `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
