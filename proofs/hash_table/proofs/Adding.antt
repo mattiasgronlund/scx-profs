@@ -1,0 +1,219 @@
+-- A new record in a table keeps the walks of the table.
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, length, refl, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set, at_set_other, at_set_same, same_or_not
+from Rattle.hash_table.crate.proofs.Chains use at_either, at_last, at_more, inside, keep, no_return
+from Rattle.hash_table.specs.Contracts use Chain, Held, Heads, In, Linked, Walks, in_bucket, in_used, second
+from Rattle.hash_table.types use BucketItem
+from native.List use get_elem?, length-append, length-set, set
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The old records stay in their buckets, and the only new record is the last one, in the bucket b.
+abbrev pub Joins : List BucketItem → List BucketItem → ℕ → Type 0
+Joins all more b =
+    ((i : ℕ) (r : BucketItem) → get_elem? all i ≡ Some r → (s : BucketItem) × (get_elem? more i ≡ Some s) × (s.bucket_index ≡ r.bucket_index))
+    × ((i : ℕ) (s : BucketItem) → get_elem? more i ≡ Some s
+        → ((r : BucketItem) × (get_elem? all i ≡ Some r) × (s.bucket_index ≡ r.bucket_index)) ⊎ ((i ≡ length all) × (s.bucket_index ≡ Some b)))
+    × ((s : BucketItem) × (get_elem? more (length all) ≡ Some s) × (s.bucket_index ≡ Some b))
+    × (length more ≡ suc (length all))
+
+mod _ (all more : List BucketItem) (b : ℕ) (joins : Joins all more b) where
+  held_on : (c i : ℕ) → Held all c i → Held more c i
+  held_on c i (r, at, is) = let s = joins.0 i r at in (s.0, s.1, s.2 ∙ is)
+
+  held_back : (c i : ℕ) → Held more c i → Held all c i ⊎ ((i ≡ length all) × (c ≡ b))
+  held_back c i (s, at, is) = elim (joins.1 i s at) [
+    | inl (r, old, same) ↦ inl (r, old, sym same ∙ is)
+    | inr (last, new) ↦ inr (last, some-injective c b (sym is ∙ new))
+  ]
+
+  held_last : Held more b (length all)
+  held_last = joins.2
+
+  -- The walk of another bucket has the records of that bucket.
+  pub other_bucket : (c : ℕ) (head : Option ℕ) (l : List ℕ) → c ≢ b
+      → Walks in_bucket all head (Held all c) l → Chain in_bucket more head l → Walks in_bucket more head (Held more c) l
+  other_bucket c _ _ differs (_, has, every) walk =
+      (walk, λ i at. held_on c i (has i at),
+          λ i at. elim (held_back c i at) [ inl old ↦ every i old | inr new ↦ absurd (differs new.1) ])
+
+in_second : (l : List ℕ) (n i : ℕ) → In i (second l n) → In i l ⊎ (i ≡ n)
+in_second [] _ _ (inl here) = inr here
+in_second [] _ _ (inr never) = absurd never
+in_second (_ ∷ _) _ _ (inl here) = inl (inl here)
+in_second (_ ∷ _) _ _ (inr (inl new)) = inr new
+in_second (_ ∷ _) _ _ (inr (inr there)) = inl (inr there)
+
+second_in : (l : List ℕ) (n i : ℕ) → In i l ⊎ (i ≡ n) → In i (second l n)
+second_in [] _ _ (inl never) = absurd never
+second_in [] _ _ (inr new) = inl new
+second_in (_ ∷ _) _ _ (inl (inl here)) = inl here
+second_in (_ ∷ _) _ _ (inl (inr there)) = inr (inr there)
+second_in (_ ∷ _) _ _ (inr new) = inr (inl new)
+
+-- The walk of the bucket b, with the new record, has the records of the bucket b.
+pub own_bucket : (all more : List BucketItem) (b : ℕ) (joins : Joins all more b) (head start : Option ℕ) (l : List ℕ)
+    → Walks in_bucket all head (Held all b) l
+    → Chain in_bucket more start (second l (length all))
+    → Walks in_bucket more start (Held more b) (second l (length all))
+own_bucket all more b joins _ _ l (_, has, every) walk =
+    (walk,
+        λ i at. elim (in_second l (length all) i at) [
+          | inl old ↦ held_on all more b joins b i (has i old)
+          | inr new ↦ subst (Held more b) (sym new) (held_last all more b joins)
+        ],
+        λ i at. second_in l (length all) i (elim (held_back all more b joins b i at) [ inl old ↦ inl (every i old) | inr new ↦ inr new.0 ]))
+
+-- The first record of an empty bucket.
+mod _ (buckets : List (Option ℕ)) (all : List BucketItem) (used : Option ℕ) (count b : ℕ) (rec : BucketItem)
+    (empty : get_elem? buckets b ≡ Some None) (own : rec.bucket_index ≡ Some b) (alone : rec.next_bucket_item ≡ None)
+    (next : rec.next_used_bucket ≡ used) (it : Linked buckets all used count) where
+  abbrev pub more : List BucketItem
+  more = all ++ rec ∷ []
+
+  joins : Joins all more b
+  joins =
+      (λ i r at. (r, at_more all rec i at, refl),
+          λ i s at. elim (at_either all rec i at) [
+            | inl old ↦ inl (s, old, refl)
+            | inr new ↦ inr (new.0, ap (λ r. r.bucket_index) new.1 ∙ own)
+          ],
+          (rec, at_last all rec, own), grind only (length-append all (rec ∷ [])))
+
+  still : (link : BucketItem → Option ℕ) (start : Option ℕ) (l : List ℕ) → Chain link all start l → Chain link more start l
+  still link start l = keep link all more start l λ i _ r at. (r, at_more all rec i at, refl)
+
+  no_walk : (l : List ℕ) → Chain in_bucket all None l → l ≡ []
+  no_walk [] _ = refl
+  no_walk (_ ∷ _) never = absurd never
+
+  first_buckets : (c : ℕ) (head : Option ℕ) → get_elem? (set buckets b (Some (length all))) c ≡ Some head
+      → (l : List ℕ) × Walks in_bucket more head (Held more c) l
+  first_buckets c head at = elim (at_set buckets b c (Some (length all)) at) [
+    | inr (differs, old) ↦
+      let was = it.0 c head old in
+      (was.0, other_bucket all more b joins c head was.0 differs was.1 (still in_bucket head was.0 was.1.0))
+    | inl (same, new) ↦
+      let was = it.0 b None empty in
+      let nothing : was.0 ≡ [] = no_walk was.0 was.1.0 in
+      let walk : Chain in_bucket more (Some (length all)) (length all ∷ []) =
+          (rec, refl, at_last all rec, subst (λ s. Chain in_bucket more s []) (sym alone) tt) in
+      let bare = subst (Walks in_bucket all None (Held all b)) nothing was.1 in
+      (length all ∷ [],
+          subst (λ h. Walks in_bucket more h (Held more c) (length all ∷ [])) (sym new)
+              (subst (λ k. Walks in_bucket more (Some (length all)) (Held more k) (length all ∷ [])) (sym same)
+                  (own_bucket all more b joins None (Some (length all)) [] bare walk)))
+  ]
+
+  pub first_linked : (count' : ℕ) → count' ≡ suc count → Linked (set buckets b (Some (length all))) more (Some (length all)) count'
+  first_linked count' larger = 
+      let was = it.1 in
+      let last = at_bound buckets b empty in
+      (first_buckets,
+          (length all ∷ was.0,
+              ((rec, refl, at_last all rec, subst (λ s. Chain in_used more s was.0) (sym next) (still in_used used was.0 was.1.0)),
+                  λ i at. elim at [
+                    | inl new ↦ (b, at_set_same buckets b (Some (length all)) last ∙ ap (λ k. Some (Some k)) (sym new))
+                    | inr old ↦ let (c, place) = was.1.1 i old in (c, at_set_other buckets b c _ (λ same. absurd (grind only (subst (λ k. get_elem? buckets k ≡ Some (Some i)) same place, empty))) ∙ place)
+                  ],
+                  λ i (c, place). elim (at_set buckets b c (Some (length all)) place) [
+                    | inl (_, new) ↦ inl (some-injective i (length all) new)
+                    | inr (_, old) ↦ inr (was.1.2 i (c, old))
+                  ]),
+              larger ∙ ap suc was.2, grind only (length-append all (rec ∷ []), larger, was.3)),
+          λ c i held. subst (λ k. c < k) (sym (length-set buckets b (Some (length all))))
+              (elim (held_back all more b joins c i held) [ inl old ↦ it.2 c i old | inr new ↦ subst (λ k. k < length buckets) (sym new.1) last ]))
+
+-- One more record in a bucket that is not empty.
+mod _ (buckets : List (Option ℕ)) (all : List BucketItem) (used : Option ℕ) (count b h : ℕ) (first new rec : BucketItem)
+    (full : get_elem? buckets b ≡ Some (Some h)) (there : get_elem? all h ≡ Some first)
+    (own : rec.bucket_index ≡ Some b) (after : rec.next_bucket_item ≡ first.next_bucket_item)
+    (points : new.next_bucket_item ≡ Some (length all)) (same_used : new.next_used_bucket ≡ first.next_used_bucket)
+    (same_bucket : new.bucket_index ≡ first.bucket_index) (it : Linked buckets all used count) where
+  abbrev pub grown : List BucketItem
+  grown = set all h new ++ rec ∷ []
+
+  sized : length (set all h new) ≡ length all
+  sized = length-set all h new
+
+  at_h : get_elem? grown h ≡ Some new
+  at_h = at_more (set all h new) rec h (at_set_same all h new (at_bound all h there))
+
+  at_new : get_elem? grown (length all) ≡ Some rec
+  at_new = subst (λ n. get_elem? grown n ≡ Some rec) sized (at_last (set all h new) rec)
+
+  at_other : (i : ℕ) (r : BucketItem) → i ≢ h → get_elem? all i ≡ Some r → get_elem? grown i ≡ Some r
+  at_other i r differs at = at_more (set all h new) rec i (at_set_other all h i new differs ∙ at)
+
+  -- A link that the record h keeps.
+  kept : (link : BucketItem → Option ℕ) → link new ≡ link first → (i : ℕ) (r : BucketItem) → get_elem? all i ≡ Some r
+      → (s : BucketItem) × (get_elem? grown i ≡ Some s) × (link s ≡ link r)
+  kept link same i r at = elim (same_or_not i h) [
+    | inl here ↦
+      let is : first ≡ r = some-injective first r (sym there ∙ subst (λ k. get_elem? all k ≡ Some r) here at) in
+      (new, subst (λ k. get_elem? grown k ≡ Some new) (sym here) at_h, same ∙ ap link is)
+    | inr differs ↦ (r, at_other i r differs at, refl)
+  ]
+
+  grown_joins : Joins all grown b
+  grown_joins =
+      (kept (λ r. r.bucket_index) same_bucket,
+          λ i s at. elim (at_either (set all h new) rec i at) [
+            | inl old ↦ elim (at_set all h i new old) [
+              | inl (here, is) ↦ inl (first, subst (λ k. get_elem? all k ≡ Some first) (sym here) there, ap (λ r. r.bucket_index) is ∙ same_bucket)
+              | inr (_, at) ↦ inl (s, at, refl)
+            ]
+            | inr last ↦ inr (last.0 ∙ sized, ap (λ r. r.bucket_index) last.1 ∙ own)
+          ],
+          (rec, at_new, own), grind only (length-append (set all h new) (rec ∷ []), sized))
+
+  -- The walk of the bucket b gets the new record at its second place.
+  pub second_walk : (l : List ℕ) → Chain in_bucket all (Some h) l → Chain in_bucket grown (Some h) (second l (length all))
+  second_walk [] never = absurd never
+  second_walk (j ∷ rest) walk =
+      let (r, here, at, tail) = walk in
+      let is : first ≡ r = some-injective first r (sym there ∙ at) in
+      let apart : (i : ℕ) → In i rest → i ≢ h = λ i has same. no_return in_bucket all h j rest walk (subst (λ k. In k rest) same has) in
+      (new, here, at_h, subst (λ s. Chain in_bucket grown s (length all ∷ rest)) (sym points)
+          (rec, refl, at_new, subst (λ s. Chain in_bucket grown s rest) (sym (after ∙ ap in_bucket is))
+              (keep in_bucket all grown (in_bucket r) rest (λ i has q found. (q, at_other i q (apart i has) found, refl)) tail)))
+
+  -- The record h is in the bucket b only.
+  pub other_walk : (c : ℕ) (head : Option ℕ) (l : List ℕ) → c ≢ b → Walks in_bucket all head (Held all c) l → Chain in_bucket grown head l
+  other_walk c head l differs (walk, has, _) =
+      let was = it.0 b (Some h) full in
+      let mine : Held all b h = was.1.1 h (has_first was.0 was.1.0) in
+      let apart : (i : ℕ) → In i l → i ≢ h = λ i at same.
+          let (r, found, is) = has i at in
+          let one : first ≡ r = some-injective first r (sym there ∙ subst (λ k. get_elem? all k ≡ Some r) same found) in
+          let two : first ≡ mine.0 = some-injective first mine.0 (sym there ∙ mine.1) in
+          differs (some-injective c b (sym is ∙ ap (λ q. q.bucket_index) (sym one ∙ two) ∙ mine.2)) in
+      keep in_bucket all grown head l (λ i at r found. (r, at_other i r (apart i at) found, refl)) walk
+    where
+      has_first : (l : List ℕ) → Chain in_bucket all (Some h) l → In h l
+      has_first [] never = absurd never
+      has_first (_ ∷ _) it = inl it.1
+
+  pub later_linked : Linked buckets grown used count
+  later_linked =
+      let was = it.1 in
+      (λ c head at. elim (same_or_not c b) [
+            | inl same ↦
+              let old = it.0 b (Some h) full in
+              let is : head ≡ Some h = some-injective head (Some h) (sym at ∙ subst (λ k. get_elem? buckets k ≡ Some (Some h)) (sym same) full) in
+              (second old.0 (length all),
+                  subst (λ s. Walks in_bucket grown s (Held grown c) (second old.0 (length all))) (sym is)
+                      (subst (λ k. Walks in_bucket grown (Some h) (Held grown k) (second old.0 (length all))) (sym same)
+                          (own_bucket all grown b grown_joins (Some h) (Some h) old.0 old.1 (second_walk old.0 old.1.0))))
+            | inr differs ↦
+              let old = it.0 c head at in
+              (old.0, other_bucket all grown b grown_joins c head old.0 differs old.1 (other_walk c head old.0 differs old.1))
+          ],
+          (was.0, (keep in_used all grown used was.0 (λ i _. kept in_used same_used i) was.1.0, was.1.1, was.1.2), was.2,
+              grind only (length-append (set all h new) (rec ∷ []), sized, was.3)),
+          λ c i held. elim (held_back all grown b grown_joins c i held) [
+            | inl old ↦ it.2 c i old
+            | inr last ↦ subst (λ k. k < length buckets) (sym last.1) (at_bound buckets b full)
+          ])
