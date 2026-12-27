@@ -187,7 +187,7 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
 /// `a * b - p` exactly, for `p = fl(a * b)` and factors that [`split_is_exact`] takes: the
 /// error of [`two_prod`] without its test of the range, for callers whose factors are known
 /// to lie in it (`fmath`'s `exp`, all in `[2^-1, 2^2]`). One `mul_add` on the targets where
-/// [`two_prod`] takes it, else Dekker's product. A zero error may have either sign.
+/// [`two_prod`] takes it, else [`two_prod_split`].
 #[inline]
 #[must_use]
 pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
@@ -205,9 +205,8 @@ pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
         target_arch = "x86_64"
     )))]
     {
-        let (ah, al) = split(a);
-        let (bh, bl) = split(b);
-        ((ah * bh - p) + ah * bl + al * bh) + al * bl
+        let _ = p; // `two_prod_split` makes the same product again
+        two_prod_split(a, b).1
     }
 }
 
@@ -302,6 +301,7 @@ mod tests {
                 (f.0.to_bits(), f.1.to_bits()),
                 "{a:e} {b:e}: {s:?} against {f:?}"
             );
+            assert_eq!(two_prod_err(a, b, f.0).to_bits(), f.1.to_bits());
         }
     }
 
