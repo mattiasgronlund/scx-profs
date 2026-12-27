@@ -124,8 +124,8 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
         " use core::ops::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
-        " pub type Result<T, E = NumError> = core::result::Result<T, E>;",
+        " use errors::{Invalid, NumError, Result};"
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
     },
     structs={
         ("lib", "Vec3"): "vector3d",
