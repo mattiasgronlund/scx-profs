@@ -459,6 +459,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     use of `c` is a call after its `let`, with such a closure as its first argument.
 199. `const _: T = E;` in Rust gives no name, and the compiler only runs `E`. So it can stop a build, and it has no other effect. `E` has no `impl`, no attribute, no `unsafe`, and no macro but `assert!`, `debug_assert!` and `matches!`: an `impl` in it is one of
     the whole program. A unit that compares the file still names it (rule 108), or it is in `Not proved`.
+207. `(1u64 << n) as f64` is the number `2^n`, where `n` is an integer of at most 63: the shift loses no bit, and the cast is exact. The text can be in a body, and in a constant that a body uses.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -1397,6 +1398,17 @@ def power(ts, i):  # rule 23
     return e << 52, j
 
 
+SHIFTED = toks("(<<) as f64")
+
+
+def shifted(ts, i):  # rule 207
+    """The bits of `2^n` and the place after `(1u64 << n) as f64`, where `n` is an integer of at most 63."""
+    t = ts[i : i + 7]
+    if len(t) != 7 or [t[0], t[2], *t[4:]] != SHIFTED or t[1] != ("k", 1, "u64") or t[3][0] != "i" or t[3][1] > 63:
+        return None
+    return 1023 + t[3][1] << 52, i + 7
+
+
 PI = ("f", 0x400921FB54442D18)  # The `f64` that is nearest to pi.
 PIS = {"PI": PI, "FRAC_PI_2": ("f", 0x3FF921FB54442D18), "TAU": ("f", 0x401921FB54442D18)}
 
@@ -1496,7 +1508,7 @@ class GenericValue(Value):
         for n in ("NEG_INFINITY", "MAX", "MIN", "MIN_POSITIVE"):  # rule 22
             if self.take(f"f64::{n}"):
                 return ("f", LIMITS[n])
-        found = power(self.ts, self.i) if (self.file, "pow2") in self.unit.fixed else None
+        found = shifted(self.ts, self.i) or (power(self.ts, self.i) if (self.file, "pow2") in self.unit.fixed else None)
         if found:
             self.i = found[1]
             return ("f", found[0])
@@ -3795,6 +3807,15 @@ def without_path(unit, file, ts, i):  # rule 55
     return [*([word("fmath"), P["::"], ts[i + 2]] if fmath else ts[found[0] : found[1]])], found[1]
 
 
+BEFORE = {("p", k) for k in ("=", "(", ",", "+", "-", "*", "/", "{", ";", "[", "<", "==", "<=", "&&", "||")} | KEYWORDS  # Before a `(` that is not the one of a call.
+
+
+def shifts(ts, i):  # rule 207
+    """`(1u64 << n) as f64` is its value."""
+    found = shifted(ts, i) if ts_at(ts, i - 1) in BEFORE else None
+    return ([("f", found[0])], found[1]) if found else None
+
+
 def powers(ts, i):  # rule 23
     """`pow2(n)` is its value, and `pow2(n).to_bits()` is an integer."""
     found = power(ts, i) if ts_at(ts, i - 1) not in (P["."], P["::"]) else None
@@ -4394,9 +4415,9 @@ def has_f32(unit, file):
 
 
 def forms(unit, file, ts):
-    """The rules 79 to 83 for the body of a function, in the two languages."""
+    """The rules 79 to 83, and 207, for the body of a function, in the two languages."""
     short = not has_f32(unit, file)
-    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, then_flatten, *[of_floats] * short, of_next, of_counter, of_arms):
+    for rule in (shifts, *[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, then_flatten, *[of_floats] * short, of_next, of_counter, of_arms):
         ts = scan(ts, rule)
     return nested_ifs(ts)
 
@@ -12510,6 +12531,8 @@ impl Spot {
 pub struct Width(f64);
 pub struct Zone(Width);
 impl Zone { pub const WIDE: Self = Self(Width(crate::limits::FAR)); }
+const THIN: f64 = 1.0 / (1u64 << 20) as f64;
+pub fn within(x: f64) -> bool { x < (1_u64 << 50) as f64 && x > THIN }
 pub fn wide() -> Zone { Zone::WIDE }
 pub fn hull() -> Hull2d { Hull2d::default() }
 pub fn flat(rows: Option<Vec<[f64; 1]>>) -> Option<Vec<f64>> { rows.map(Vec::into_flattened) }
@@ -12566,6 +12589,9 @@ pub struct Width(Real);
 pub struct Zone(Width);
 impl Zone { pub const WIDE: Self = Self(Width(FAR)); }
 pub const FAR: Real = 1.0e5;
+const THIN: Real = 9.5367431640625e-7;
+#[total]
+pub fn within(x: Real) -> bool { x < 1125899906842624.0 && x > THIN }
 #[total]
 pub fn wide() -> Zone { Zone::WIDE }
 #[total]
@@ -12647,7 +12673,7 @@ JOINED = Unit(
     rust={"joined": "crates/scx-num/src/joined.rs", "limits": "crates/scx-num/src/limits.rs", **{f"extent{n}d": f"crates/scx-num/src/extent{n}d.rs" for n in (1, 2)}},
     rattle={"lib": "proofs/joined/src/lib.rt"},
     others={"rt_hulls": "proofs/extents/src/lib.rt"},
-    functions={("lib", n): "joined" for n in ("Spot::new", "Spot::turned", "wide", "hull", "flat", "largest", "turned", "beside", "Row::made", "Row::whole", "Row::sum", "Row::half", "Row::both")},
+    functions={("lib", n): "joined" for n in ("Spot::new", "Spot::turned", "within", "wide", "hull", "flat", "largest", "turned", "beside", "Row::made", "Row::whole", "Row::sum", "Row::half", "Row::both")},
     twins={("lib", "Row::sum_any"): "Row::sum", ("lib", "Row::half_any"): "Row::half"},
     structs={("lib", n): "joined" for n in ("Spot", "Width", "Zone", "Row")},
     consts={("lib", "Zone::WIDE"): "joined", ("lib", "FAR"): "limits"},
@@ -12672,6 +12698,9 @@ JOINED_FINE = (
     (197, "joined", ("|q| q.turned()];", "|q| q.turned(),];")),
     (197, "lib", ("for step in 0..3usize", "for number in 0..3usize"), ("match step {", "match number {")),
     (198, "*", ("ends.iter().all(|&e| e < q)", "axis(p) > 1.0")),
+    (207, "joined", ("1.0 / (1u64 << 20) as f64", "(1_u64 << 0) as f64 / (1u64 << 20) as f64")),
+    (207, "joined", ("1.0 / (1u64 << 20) as f64", "(1u64 << 43) as f64 / (1u64 << 63) as f64")),
+    (207, "lib", ("x < 1125899906842624.0", "x < Real::new((1u64 << 50) as f64)")),
 )
 JOINED_WRONG = (
     (169, "limits", "FAR: f64 = 1.0e5", "FAR: f64 = 1.0e6", "Zone::WIDE"),
@@ -12755,6 +12784,19 @@ JOINED_WRONG = (
     (198, "*", "let clear = |", "let clear = other; let clear = |", "beside (joined)"),
     (198, "*", "beside(p: Spot, face: [Spot; 3], other:", "beside(p: Spot, face: [Spot; 3], number:", "beside (joined)"),
     (198, "*", "face.map(axis));", "face.map(axis)); let near = axis;", "beside (joined)"),
+    (207, "joined", "(1u64 << 20)", "(1u64 << 21)", "within (joined)"),
+    (207, "joined", "(1u64 << 20)", "(3u64 << 20)", "within (joined)"),
+    (207, "joined", "(1u64 << 20)", "(1u32 << 20)", "within (joined)"),
+    (207, "joined", "(1u64 << 20)", "(1u64 >> 20)", "within (joined)"),
+    (207, "joined", "(1u64 << 20) as f64", "(1u64 << 64) as f64", "within (joined)"),
+    (207, "joined", "(1u64 << 20) as f64", "(1u64 << 20) as f32", "within (joined)"),
+    (207, "lib", "9.5367431640625e-7", "9.5367431640624e-7", "within (joined)"),
+    (207, "lib", "x < 1125899906842624.0", "x < Real::new((1u64 << 49) as f64)", "within (joined)"),
+    (207, "joined", "(1_u64 << 50) as f64", "(1_u64 << 51) as f64", "within (joined)"),
+    (207, "joined", "(1_u64 << 50) as f64", "(1_u64 << 50) as f32", "within (joined)"),
+    (207, "joined", "(1_u64 << 50) as f64", "(1_i64 << 50) as f64", "within (joined)"),
+    (207, "joined", "(1_u64 << 50) as f64", "-(1_u64 << 50) as f64", "within (joined)"),
+    (207, "joined", "(1_u64 << 50) as f64", "wide(1_u64 << 50) as f64", "within (joined)"),
     (35, "lib", "match number { 0 => q.x", "match number { 0 if 1.0 < 2.0 => q.x", "beside (joined)"),
     (35, "lib", "|number: usize, both: bool|", "|number: u64, both: bool|", "beside (joined)"),
 )
@@ -13041,7 +13083,7 @@ def examples():
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
-        ("169, and 192 to 198", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("169, 192 to 198, and 207", JOINED, JOINED_FINE, JOINED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
