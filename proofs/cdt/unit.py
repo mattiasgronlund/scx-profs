@@ -123,7 +123,6 @@ UNIT = Unit(
     complete=("cdt", "replay"),
     not_proved=(
         "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
-        "`Block::apply`: `replays` is about the runs of `specs/ReplayRuns.antt`; no contract says yet that `insert_recording` makes such a run",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
         "a triangulation with sides that are locally Delaunay has empty circles",
         "the triangles cover the enclosing triangle and do not overlap",
