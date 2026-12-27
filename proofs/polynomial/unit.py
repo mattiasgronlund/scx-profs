@@ -117,9 +117,12 @@ UNIT = Unit(
         " (its factor is at least 2^-950, thus the two roots are at most 2^-72 in size)",
         "that no root of a cubic is lost in the cases that `CubicKept` leaves out. `CubicKept` is about two critical points next to each other:"
         " with the same sign, that is not 0, the exact p keeps this sign between them, and with different signs one search ran."
-        " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
-        " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
-        " Also open: that the interval of a search has only one exact root",
+        " `CubicWhole` is about all parts of the line. Outside the outermost samples, the exact p keeps its sign when no search runs there,"
+        " and it changes its sign one time when a search runs there. Between two samples with different signs, p changes its sign one time."
+        " `CubicWhole` has one more condition, `AreAside`: the first sample is not far above the point of inflection, and the last one is not far below it."
+        " Open: that each cubic with two critical points meets `AreAside`, a cubic with no two critical points, a critical point that is not `IsClear`,"
+        " a sample with the sign 0, and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
+        " Also open: that the one change of sign in the interval of a search is near the root that this search gives",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
