@@ -41,8 +41,9 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the rest of `frame.rs` (lane `frame`), the exact end formulas of `Ivl` (lane `width`), the bounds of the exact paths of `arcs2d` (lane
-`arcs5`), and the new texts of the SCX pull requests #898 and #899 (lanes `crossing` and `dense3`; they wait for the landing). `cone_bound_to`,
+In work: the exact end formulas of `Ivl` (`num-width`, complete, waits for two edits in `triangle` and `placement_chain`), the bounds of the exact paths of `arcs2d` (lane
+`arcs5`), and the new texts of the SCX pull requests #898 and #899 (lanes `crossing` and `dense3`) and #950 (lanes `inv950` and `svd950`). These four wait for
+the landing. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
@@ -207,6 +208,13 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
 - `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
 
+- `Frame::transformed` (measured with the real Rust code):
+  - "`None` when the image is not finite or `a` flattens the frame" is false: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives `None` for k = 2^511, 2^600,
+    2^-400 and 2^-540.
+  - "A scale by any positive number keeps the axes to the bit" is false: a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) gives `None` for e = -1023 to
+    -359 and 516 to 1020. `scx-surface` (`edit.rs`) then says `MapFlattens`.
+- `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
+
 ## Functions with no proof that they end
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
@@ -230,8 +238,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
   `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
-- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
-  the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
+- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
@@ -257,7 +264,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
   has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
-- `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
+- `frame.rs`: that `turned` never gives `None` for a good frame and a finite angle, a range of scales that always gives a frame for `transformed`, and the branch of
+  `Affine::about` with the factor 0.125.
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
 - The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
