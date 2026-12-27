@@ -1,21 +1,22 @@
-//! `eliminate4` of `krawczyk.rs`: the elimination with partial pivots.
+//! `eliminate4` and `inverse4` of `krawczyk.rs`: the elimination with partial pivots.
 //!
-//! The text of `eliminate4` is the one of Rust, but its `iter_mut`, `skip` and `zip` are not those of `core`: the traits of this file
-//! come first. The contract of `core::iter::Skip` does not say that the items that it drops keep their values, and
-//! `eliminate4` needs this fact. The functions here have the same effect, and their contracts say it. A person must read that:
+//! The text of the two is the one of Rust, but their `iter_mut`, `skip`, `zip` and `enumerate` are not those of `core`: the traits of
+//! this file come first. The contracts of `core::iter::Skip` and `core::iter::Zip` do not say that an item that they drop keeps its
+//! value, and the two functions need this fact. The functions here have the same effect, and their contracts say it. A person must read that:
 //! the comparison of the texts does not see it. The traits are in this module so that no other function takes them.
 
-use core::iter::Zip;
+use core::iter::{Enumerate, Zip};
 use core::num::MaybeNan;
 use core::slice::{Iter, IterMut};
 
 use errors::{NumError, NumFailure};
 
-use crate::{OP, smax};
+use crate::{OP, back4, smax};
 
 type Real = MaybeNan<f64>;
 
 const ZERO_R: Real = 0.0;
+const ONE: Real = 1.0;
 const TINY_PIVOT: Real = 1.0e-13;
 
 /// `iter_mut` of an array, before its first `next`
@@ -102,6 +103,40 @@ impl<'a, 'b, T, U> SkipPairs<'a, 'b, T, U> for AllPairs<'a, 'b, T, U> {
     }
 }
 
+/// The pairs. The items without a partner keep their values.
+impl<'a, 'b, T, U> IntoIterator for AllPairs<'a, 'b, T, U> {
+    type Item = (&'a mut T, &'b U);
+    type IntoIter = Zip<IterMut<'a, T>, Iter<'b, U>>;
+
+    ghost into_iter_gives = { λ all. specs.LendsPairs all.rest all.others.now };
+
+    #[total]
+    fn into_iter(self) -> Zip<IterMut<'a, T>, Iter<'b, U>> {
+        let AllPairs { rest, others } = self;
+        let n = if others.len() < rest.len() { others.len() } else { rest.len() };
+        let (rest, _) = rest.split_at_mut(n);
+        rest.iter_mut().zip(others)
+    }
+}
+
+trait EnumerateOf<'a, 'b, T, U> {
+    ghost whole: { Self → specs.MutValue (List T) };
+    ghost others: { Self → List U };
+
+    fn enumerate(self) -> Enumerate<Zip<IterMut<'a, T>, Iter<'b, U>>>
+        ensures { specs.LendsPairs (whole self) (others self) result.source × (result.count ≡ 0) };
+}
+
+impl<'a, 'b, T, U> EnumerateOf<'a, 'b, T, U> for AllPairs<'a, 'b, T, U> {
+    ghost whole = { λ all. all.rest };
+    ghost others = { λ all. all.others.now };
+
+    #[total]
+    fn enumerate(self) -> Enumerate<Zip<IterMut<'a, T>, Iter<'b, U>>> {
+        self.into_iter().enumerate()
+    }
+}
+
 #[total]
 pub(crate) fn eliminate4<const W: usize>(a: &mut [[Real; W]; 4]) -> Result<(), NumError>
     ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × (e ≡ specs.singular pivot) × specs.TooSmall a.old pivot ] }
@@ -145,4 +180,31 @@ pub(crate) fn eliminate4<const W: usize>(a: &mut [[Real; W]; 4]) -> Result<(), N
         }
     }
     Ok(())
+}
+
+#[total]
+pub fn inverse4(a: &[[Real; 4]; 4]) -> Result<[[Real; 4]; 4], NumError>
+    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × (e ≡ specs.singular pivot) × specs.TooSmall a.now pivot ] }
+    ensures exact { result ≡ specs.inverse_rows a.now }
+{
+    let mut m = [[ZERO_R; 8]; 4];
+    for (i, (row, ar)) in m.iter_mut().zip(a).enumerate() {
+        for (x, &y) in row.iter_mut().zip(ar) {
+            *x = y;
+        }
+        if let Some(x) = row.get_mut(4 + i) {
+            *x = ONE;
+        }
+    }
+    eliminate4(&mut m)?;
+    let mut y = [[ZERO_R; 4]; 4];
+    for j in 0..4 {
+        let col = back4(&m, j);
+        for (row, &c) in y.iter_mut().zip(&col) {
+            if let Some(x) = row.get_mut(j) {
+                *x = c;
+            }
+        }
+    }
+    Ok(y)
 }
