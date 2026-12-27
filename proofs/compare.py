@@ -204,6 +204,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     file has no `f32`: the type of the literal is then `f64`. `others` in `units.py` names the file of `f`.
 98. `Unconditional` and `Drop` can be the last bounds of each type parameter of Rattle, also of an `impl` (rule 60 says what `Drop` means).
     A result `impl Iterator<..> + Drop + '_` is `impl Iterator<..> + '_`.
+99. In the type of a parameter of Rattle, `dyn Fn(A) + Unconditional + Drop` is `dyn Fn(A)`, and `F: Fn<0>(A)` is `F: Fn(A)`, also for `FnMut` and
+    `FnOnce`: these are the bounds of the rules 26 and 60, and the level `0` of the logic. In rule 64, `R` can have `+ Send` or `+ Sync` after it.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -218,6 +220,8 @@ Before `::`, the name of a type of the file, or `Self`, shows which function or 
 
 A function of `different` in `units.py` has another text in Rattle, and no rule accepts it. The program checks its signature, and
 that the bodies are not the same. It gives the reason in `Not proved`. No compared function can call a function with that name.
+`helpers` in `units.py` names each item that only the Rattle text of such a function uses, also an `unsafe impl`, with the reason. `Not proved`
+gives these names too. No unit compares them, so a compared function that names one of them is refused.
 
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
@@ -443,6 +447,9 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
                 raise Differs("a file ends after an attribute")
         if ts[i] == word("pub"):
             i = end(ts, i + 1) if ts[i + 1] == P["("] else i + 1
+        if generic and rattle and ts[i] == word("unsafe") and ts_at(ts, i + 1) == word("impl"):  # Only `helpers` can name it.
+            attributes.append([word("unsafe")])
+            i += 1
         start = i
         if i + 1 >= stop:
             raise Differs("an item has no name")
@@ -2079,6 +2086,8 @@ class Generic:
         self.where = [self.unbound(x) if x[0] in names and x[1:2] == [P[":"]] else x for x in self.where]
         self.where = [x for x in self.where if len(x) > 1]
         self.result = self.unbound_result(self.result)
+        self.params = [(p, scan(t, self.unbound_object)) for p, t in self.params]
+        self.types = [scan(x, self.without_zero) for x in self.types]
         lists = [x[0] for x in self.types if starts(x, 1, ": IntoIterator<")]
         self.where = [x for x in self.where if x[0] not in lists or x[1:] != toks("::IntoIter: Drop")]
         for n, x in enumerate(self.where):
@@ -2103,6 +2112,19 @@ class Generic:
             return ts
         j = angles(ts, 3)
         return [*ts[:j], *ts[j + 2 :]] if ts[j : j + 2] == toks("+ Drop") else ts
+
+    @staticmethod
+    def unbound_object(ts, i):  # rule 99
+        """`&(dyn Fn(A) + Unconditional + Drop + ..)` is `&(dyn Fn(A) + ..)`."""
+        if ts[i] != word("dyn") or not any(starts(ts, i + 1, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
+            return None
+        j = end(ts, i + 2)
+        return (ts[i:j], j + 4) if starts(ts, j, "+ Unconditional + Drop") else None
+
+    @staticmethod
+    def without_zero(ts, i):  # rule 99
+        """`Fn<0>(A)` is `Fn(A)`: the level of the logic."""
+        return ([ts[i]], i + 4) if ts[i] in map(word, ("Fn", "FnMut", "FnOnce")) and starts(ts, i + 1, "<0>(") else None
 
     def stated(self, rattle, ts, i):  # rule 35
         """`let f = |..| -> R requires { .. } ensures { .. } { E }` is `let f = |..| { E }`. `heads` gets `f = |..| -> R`."""
@@ -2160,7 +2182,8 @@ class Generic:
         for x in [x for x in self.types if any(starts(x, 1, f": {f}(") for f in ("Fn", "FnMut", "FnOnce"))]:
             k = end(x, 3)
             uses = [n for n, (_, t) in enumerate(self.params) if t in ([x[0]], [word("mut"), x[0]])]
-            if ts_at(x, k) in (None, P["->"]) and ("p", "+") not in split_all(x[k:]) and len(uses) == 1 and self.uses(x[0], rattle) == 2:
+            more = [t for n, t in enumerate(split_all(x[k:])) if t == ("p", "+") and split_all(x[k:])[n + 1] not in (word("Send"), word("Sync"))]
+            if ts_at(x, k) in (None, P["->"]) and not more and len(uses) == 1 and self.uses(x[0], rattle) == 2:
                 name, t = self.params[uses[0]]
                 self.params[uses[0]] = (name, [*t[:-1], word("impl"), *x[2:]])
                 self.types.remove(x)
@@ -3214,7 +3237,8 @@ def methods(unit, ts, file, name):
     without |= {n: "Hash::hash" for u in ALL for x in (u.underived or {}).values() if "Hash" in x for n in ("hash", "hash_slice")}
     without |= {n: f"{t}::{n}" for t, names in ONLY_IN_RATTLE.items() for n in names}
     for i, t in enumerate(ts):  # rule 59, and the functions of `different`
-        if t[0] == "id" and t[1] in without and (ts_at(ts, i - 1) == P["::"] or ts_at(ts, i - 1) == P["."] and ts_at(ts, i + 1) in (P["("], P["::"])):
+        method = ts_at(ts, i - 1) == P["."] and ts_at(ts, i + 1) in (P["("], P["::"]) and "::" in without.get(t[1], "")
+        if t[0] == "id" and t[1] in without and (ts_at(ts, i - 1) == P["::"] or method):
             raise Differs(f"`{t[1]}` can be `{without[t[1]]}`, which has no copy with the same text")
     others = {}
     after = {(t[1], owner_of(unit, file, ts, i, name)) for i, t in enumerate(ts) if ts_at(ts, i - 1) == P["::"]}
@@ -3600,6 +3624,7 @@ def another_text(unit, file, name, used):
             a.params[n] = (q, t)
     for f in (a, b):
         f.body, f.kept, f.local, f.heads, f.patterns = [], [], {}, [], []
+    b.closures(True)  # Rule 64, without the uses in the body.
     texts = [generic_text(unit, f, x.plain(), used) for f, x in ((rust_file, a), (file, b))]
     equal("the signatures are not the same", *texts)
     same_names(unit, file, rust_file, name, a.every(), b.every(), used)
@@ -3664,7 +3689,13 @@ def whole_generic(unit, file, used):
     checked = [f"{n}::" for f, n in (*blocks, *only_there) if f == file]
     only = tuple(f"{n}::" for f, n in only_there if f == file)
     head = inner_attributes(unit.text[file])
+    helpers = {n for f, n in unit.helpers if f == file}
     for x in items(unit.text[file], True, True):
+        if any(f"{x.kind} {x.name}" == n or x.name.startswith(f"{re.sub('^(impl for|[a-z]+) ', '', n)}::") for n in helpers):
+            names = re.fullmatch(r"<(\w+).* as (\w+).*>", x.name)
+            if x.kind == "impl for" and not {f"struct {names[1]}", f"trait {names[2]}"} & helpers:
+                raise Differs(f"`{as_impl(x.name)}` is in `helpers`, and can give a meaning to an operator of a compared type")
+            continue
         inside = any(x.name.startswith(n) for n in checked)
         if x.name.startswith(only) if only else False:
             continue
@@ -3705,6 +3736,8 @@ def gaps(unit):
     for f, names in unit.left_out.items():
         if names:
             out.append(f"in `{f}.rs`: {', '.join(f'`{as_impl(n)}`' for n in names)}")
+    for (f, n), why in unit.helpers.items():
+        out.append(f"`{n}` in `{pathlib.Path(unit.rattle[f]).name}`: only Rattle has it, and no compared function names it: {why}")
     for (_, n), (f, why) in unit.different.items():
         out.append(f"`{n}` in `{f}.rs`: the text of Rattle is another one, because {why}")
     for kind, types in (("struct", unit.structs), ("enum", unit.enums)):
@@ -3911,6 +3944,9 @@ def no_effect(kind, ts, lo, hi):
     """For a generic unit: the last comma of a list outside a body, and the `pub` of a field."""
     if kind in ("struct", "enum"):
         return {i for i in range(lo, hi) if ts[i] == word("pub") or ts[i] == P[","] and ts[i + 1] in CLOSE.values()}
+    if kind in ("trait", "impl for"):  # The last comma after `where`.
+        k = next(i for i in range(lo, hi) if ts[i] == P["{"])
+        return {k - 1} if ts[k - 1] == P[","] else set()
     if kind not in ("fn", "signature"):
         return set()
     out, i = set(), lo
@@ -5288,6 +5324,10 @@ impl Bag { pub fn fits(&self) -> bool { self.list.iter().rev().all(|c| *c < 2.0)
 pub fn both(x: f64, y: f64) -> bool { [x, y].iter().all(|c| *c > 3.0) }
 pub fn far(x: f64, y: f64) -> f64 { scx_num::fmath::hypot(x, y) }
 pub fn room(n: usize) -> Option<Vec<f64>> { try_filled(n, 0.0) }
+pub fn each_of(n: usize, f: &(dyn Fn(usize) + Sync)) { for i in 0..n { f(i); } }
+pub fn at_zero(f: impl Fn(u64) -> u64 + Sync) -> u64 { f(0) }
+pub fn doubled(x: u64) -> u64 { x * 3 }
+pub fn summed(x: u64, [a, b]: [u64; 2]) -> u64 { x + x + a + b }
 #[cfg(any(test, feature = "trace"))]
 pub fn traced(x: u64) -> u64 { x + 1 }
 """
@@ -5371,6 +5411,14 @@ fn hypot(x: Real, y: Real) -> Real { Flat::new(x, y).length() }
 pub fn far(x: Real, y: Real) -> Real { hypot(x, y) }
 #[total]
 pub fn room(n: usize) -> Option<Vec<Real>> { try_filled::<Real>(n, 0.0) }
+#[partial]
+pub fn each_of(n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) { for i in 0..n { f(i); } }
+#[partial]
+pub fn at_zero<F: Fn<0>(u64) -> u64 + Sync + Drop>(f: F) -> u64 { f(0) }
+#[total]
+fn doubled(x: u64) -> u64 { x + x }
+#[partial]
+pub fn summed(x: u64, p: [u64; 2]) -> u64 { doubled(x) + p[0] + p[1] }
 #[total]
 pub fn traced(x: u64) -> u64 { x + 1 }
 """
@@ -5402,8 +5450,10 @@ LATER = Unit(
     rust={"later": "crates/scx-algo/src/later.rs", "flat": "crates/scx-num/src/flat.rs"},
     rattle={"lib": "proofs/later/src/lib.rt", "plane": "proofs/flat/src/lib.rt"},
     vectors="flat",
+    different={("lib", "summed"): ("later", "this is an example")},
+    helpers={("lib", "fn doubled"): "`summed` calls it"},
     others={"limits": "proofs/errors/src/limits.rt"},
-    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
+    functions={("lib", n): "later" for n in ("Count::of", "<Count as Elem>::size", "<F as Test>::test", "last", "small", "near", "mean", "cell", "named", "total", "all_small", "first_big", "sizes", "longest", "wave", "highest", "pairs", "run", "fails", "sought", "solved", "room", "traced", "tried", "twice_tried", "Bag::fits", "both", "far", "each_of", "at_zero")} | {("plane", n): "flat" for n in ("Flat::new", "Flat::length")},
     imports={"later": {"try_filled": "scx_num::limits", "in_tol": "scx_num::tol", "EvalError": "crate::error", "SolveError": "crate::error"}},
     fixed={
         ("lib", "cos"): "fn cos(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(x.to_bits())).to_bits())) }",
@@ -5421,7 +5471,7 @@ LATER = Unit(
     impls={("lib", "<Count as Elem>"): ("later", ()), ("lib", "<F as Test>"): ("later", ())},
     left_out={"later": ("<f64 as Grid>",)},
     consts={("lib", "OP"): "later"},
-    partial=(("lib", "sought"), ("lib", "solved"), ("lib", "tried"), ("lib", "twice_tried"), *(("lib", f"<{n}<'f, F> as FnMut<(f64,)>>::call_mut") for n in ("Values", "Lent"))),
+    partial=(("lib", "sought"), ("lib", "solved"), *(("lib", n) for n in ("tried", "twice_tried", "each_of", "at_zero", "summed")), *(("lib", f"<{n}<'f, F> as FnMut<(f64,)>>::call_mut") for n in ("Values", "Lent"))),
     rattle_only={
         ("lib", "Values"): "struct Values<'f, F> { f: &'f mut F }",
         ("lib", "<Values<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Values<'f, F>"
@@ -5547,6 +5597,18 @@ LATER_WRONG = (
     (98, "lib", "T: Copy + Drop + Unconditional", "T: Clone + Drop + Unconditional", "the type parameters"),
     (98, "lib", "T: Copy + Drop + Unconditional", "T: Unconditional + Copy", "a place that no rule covers"),
     (98, "lib", "Item = T> + Drop + '_", "Item = T> + Clone + '_", "the types of the results"),
+    (99, "lib", "dyn Fn(usize) + Unconditional + Drop + Sync", "dyn Fn(usize) + Unconditional + Drop", "the types of the parameters"),
+    (99, "lib", "dyn Fn(usize) + Unconditional + Drop + Sync", "dyn FnMut(usize) + Unconditional + Drop + Sync", "the types of the parameters"),
+    (99, "lib", "dyn Fn(usize) + Unconditional + Drop + Sync", "dyn Fn(usize) + Drop + Sync", "a place that no rule covers"),
+    (99, "lib", "Fn<0>(u64)", "Fn<1>(u64)", "the type parameters"),
+    (99, "lib", "u64 + Sync + Drop>(f: F)", "u64 + Copy + Drop>(f: F)", "the type parameters"),
+    (99, "later", "u64 + Sync) -> u64 { f(0) }", "u64 + Send) -> u64 { f(0) }", "the types of the parameters"),
+    (0, "*", "{ x + 1 }", "{ doubled(x) }", "no unit compares"),
+    (0, "*", "{ x + 1 }", "{ summed(x, [1, 2]) }", "no unit compares"),
+    (0, "lib", "fn doubled(x: u64)", "fn halved(x: u64)", "is not compared with anything"),
+    (0, "lib", "#[total]\nfn doubled(x: u64)", "unsafe impl Send for Bag {} #[total] fn doubled(x: u64)", "is not compared with anything"),
+    (0, "lib", "p: [u64; 2]", "p: [u64; 3]", "the signatures"),
+    (0, "lib", "{ doubled(x) + p[0] + p[1] }", "{ let [a, b] = p; x + x + a + b }", "the two texts agree"),
 )
 
 
@@ -5558,7 +5620,7 @@ def examples():
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
-        ("76 to 98", LATER, LATER_FINE, LATER_WRONG),
+        ("76 to 99", LATER, LATER_FINE, LATER_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
