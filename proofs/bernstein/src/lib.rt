@@ -9,6 +9,7 @@ mod error;
 
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
+use std::borrow::Cow;
 
 use error::{Invalid, NumError, Result};
 
@@ -234,7 +235,7 @@ fn accumulate_any(a: &[Real], b: &[Real], widths: (usize, usize, usize), out: &m
 }
 
 /// A tensor-product Bernstein polynomial on `[0, 1]^2`.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 #[total]
 pub struct Bernstein2 {
     du: usize,
@@ -505,6 +506,86 @@ impl Bernstein2 {
         Self::new_within(du, dv, out, bound)
     }
 
+    /// The polynomial in degrees `(du, dv)`, each at least its own (a product with ones).
+    #[total]
+    pub fn elevate(&self, du: usize, dv: usize) -> Result<Self>
+        requires { specs.Countable self.now du dv }
+        ensures { specs.Raises 128 self.now du dv result }
+    {
+        self.elevate_within(du, dv, MAX_DEGREE)
+    }
+
+    /// [`Self::elevate`] to degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn elevate_wide(&self, du: usize, dv: usize) -> Result<Self>
+        requires { specs.Countable self.now du dv }
+        ensures { specs.Raises 512 self.now du dv result }
+    {
+        self.elevate_within(du, dv, MAX_WIDE_DEGREE)
+    }
+
+    /// [`Self::elevate`] to degrees up to `bound`.
+    #[total]
+    fn elevate_within(&self, du: usize, dv: usize, bound: usize) -> Result<Self>
+        requires { bound ≤ 512 × specs.Countable self.now du dv }
+        ensures { specs.Raises bound self.now du dv result }
+    {
+        if du < self.du || dv < self.dv {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        if du == self.du && dv == self.dv {
+            return Ok(self.clone());
+        }
+        let ones = Self::new_within(
+            du - self.du,
+            dv - self.dv,
+            vec![ONE; (du - self.du + 1) * (dv - self.dv + 1)],
+            bound,
+        )?;
+        self.mul_within(&ones, bound)
+    }
+
+    /// `self + x * other`, in the larger of the two degrees (wide where either is: the
+    /// degrees of a sum are its terms').
+    #[total]
+    pub fn add_scaled(&self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.Adds self.now other.now x result }
+    {
+        let (du, dv) = (self.du.max(other.du), self.dv.max(other.dv));
+        let (a, o) = (self.raised(du, dv)?, other.raised(du, dv)?);
+        let c = a.c.iter().zip(&o.c).map(|(p, q)| p + x * q).collect();
+        Self::new_wide(du, dv, c)
+    }
+
+    /// [`Self::elevate_wide`], read as it is where already in degrees `(du, dv)`.
+    #[total]
+    fn raised(&self, du: usize, dv: usize) -> Result<Cow<'_, Self>>
+        requires { specs.Countable self.now du dv }
+        ensures { specs.Lends self.now du dv result }
+    {
+        if (self.du, self.dv) == (du, dv) {
+            Ok(Cow::Borrowed(self))
+        } else {
+            self.elevate_wide(du, dv).map(|owned| Cow::Owned(owned))
+        }
+    }
+
+    /// `self + other`.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.Adds self.now other.now specs.one result }
+    {
+        self.add_scaled(other, 1.0)
+    }
+
+    /// `self - other`.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.Adds self.now other.now specs.minus_one result }
+    {
+        self.add_scaled(other, -1.0)
+    }
+
     /// The partial derivative in the first parameter.
     #[total]
     pub fn deriv_u(&self) -> Self
@@ -716,7 +797,7 @@ impl FloatTests for Real {
 
 /// A polynomial as floating point computed it, and `err`, a bound of every coefficient's distance
 /// from the coefficient the same operations on the exact operands give.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 #[total]
 pub struct Bounded {
     /// The polynomial as computed.
@@ -742,6 +823,22 @@ impl Bounded {
         self.err.is_finite() && self.f.coefficients().iter().all(|x| x.is_finite())
     }
 
+    /// The product: the operands' errors carried and the product's own rounding.
+    #[total]
+    pub fn mul(&self, other: &Self) -> Result<Self>
+        ensures { specs.MultipliesBounded 128 self.now other.now result }
+    {
+        Ok(self.mul_bounded(other, self.f.mul(&other.f)?))
+    }
+
+    /// [`Self::mul`] up to [`MAX_WIDE_DEGREE`], its rounding counted the same way.
+    #[total]
+    pub fn mul_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.MultipliesBounded 512 self.now other.now result }
+    {
+        Ok(self.mul_bounded(other, self.f.mul_wide(&other.f)?))
+    }
+
     /// The product `f` of `self` and `other` with its error bound.
     #[total]
     fn mul_bounded(&self, other: &Self, f: Bernstein2) -> Self
@@ -753,6 +850,56 @@ impl Bounded {
         // `ma * mb` first: `gamma * ma` alone can underflow before the larger factor
         let err = rounded_up(carried + gamma(product_rounding(du, dv)) * (ma * mb));
         Self { f, err }
+    }
+
+    /// `self + x * other` ([`Bernstein2::add_scaled`]): both raised to the larger degrees
+    /// (a product with ones each), then two roundings per coefficient.
+    #[total]
+    pub fn add_scaled(&self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now x result }
+    {
+        let f = self.f.add_scaled(&other.f, x)?;
+        let (du, dv) = f.degrees();
+        let size = self.f.max_abs_coefficient() + x.abs() * other.f.max_abs_coefficient();
+        let ops = product_rounding(du, dv).saturating_add(2);
+        let err = rounded_up(self.err + x.abs() * other.err + gamma(ops) * size);
+        Ok(Self { f, err })
+    }
+
+    /// [`Self::add_scaled`] taking `self`: the same coefficients and error bit for bit, written
+    /// over `self`'s where the degrees agree.
+    #[total]
+    pub fn plus_scaled(mut self, other: &Self, x: Real) -> Result<Self>
+        ensures { specs.SumsBounded self other.now x result }
+    {
+        if self.f.degrees() != other.f.degrees() {
+            return self.add_scaled(other, x);
+        }
+        let (du, dv) = self.f.degrees();
+        let size = self.f.max_abs_coefficient() + x.abs() * other.f.max_abs_coefficient();
+        let ops = product_rounding(du, dv).saturating_add(2);
+        let err = rounded_up(self.err + x.abs() * other.err + gamma(ops) * size);
+        for (p, q) in self.f.c.iter_mut().zip(&other.f.c) {
+            *p += x * q;
+        }
+        self.err = err;
+        Ok(self)
+    }
+
+    /// `self - other`.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now specs.minus_one result }
+    {
+        self.add_scaled(other, -1.0)
+    }
+
+    /// `self + other`.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.SumsBounded self.now other.now specs.one result }
+    {
+        self.add_scaled(other, 1.0)
     }
 
     /// `x * self`: one rounding.
