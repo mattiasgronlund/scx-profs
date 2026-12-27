@@ -1,0 +1,126 @@
+-- What it means that runs are joined into chains.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.chain.specs.Contracts use against, along, meet, walked
+from Rattle.chain.types use Step
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The type of the ends of all runs: each run has two points.
+abbrev pub Runs : Type 0
+Runs = List (List (Point3 Float))
+
+abbrev walked_ends : Step → Option (List (Point3 Float)) → Option (List (Point3 Float))
+walked_ends s (some e) = some (walked s e)
+walked_ends _ none = none
+
+-- The ends of a run in the order of the step, and nothing where there is no such run.
+abbrev pub ends_of : Runs → Step → Option (List (Point3 Float))
+ends_of runs s = walked_ends s (get_elem? runs s.index)
+
+abbrev pub first_end : Option (List (Point3 Float)) → Option (Point3 Float)
+first_end (some (a ∷ _)) = some a
+first_end _ = none
+
+abbrev pub last_end : Option (List (Point3 Float)) → Option (Point3 Float)
+last_end (some (_ ∷ b ∷ _)) = some b
+last_end _ = none
+
+-- Where a step starts, and where it ends.
+abbrev pub from_of : Runs → Step → Option (Point3 Float)
+from_of runs s = first_end (ends_of runs s)
+
+abbrev pub to_of : Runs → Step → Option (Point3 Float)
+to_of runs s = last_end (ends_of runs s)
+
+abbrev pub meets : Float → Option (Point3 Float) → Point3 Float → Bool
+meets tol (some p) at = meet tol p at
+meets _ none _ = false
+
+-- Whether a step starts at a point, and whether it ends there.
+abbrev pub starts_at : Float → Runs → Point3 Float → Step → Bool
+starts_at tol runs at s = meets tol (from_of runs s) at
+
+abbrev pub ends_at : Float → Runs → Point3 Float → Step → Bool
+ends_at tol runs at s = meets tol (to_of runs s) at
+
+-- The step on a run that passes a test: along it first, then against it.
+abbrev pub way : (Step → Bool) → ℕ → Option Step
+way test i = cond (test (along i)) (some (along i)) (cond (test (against i)) (some (against i)) none)
+
+-- The step on a run that goes on from a point, and the one that goes to a point.
+abbrev pub way_on : Float → Runs → Point3 Float → ℕ → Option Step
+way_on tol runs at = way (starts_at tol runs at)
+
+abbrev pub way_back : Float → Runs → Point3 Float → ℕ → Option Step
+way_back tol runs at = way (ends_at tol runs at)
+
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In x (y ∷ rest) = (x ≡ y) ⊎ In x rest
+
+abbrev pub indices : List Step → List ℕ
+indices [] = []
+indices (s ∷ rest) = s.index ∷ indices rest
+
+abbrev pub all_indices : List (List Step) → List ℕ
+all_indices [] = []
+all_indices (c ∷ later) = indices c ++ all_indices later
+
+abbrev pub first_of : {A : Type 0} → List A → Option A
+first_of [] = none
+first_of (x ∷ _) = some x
+
+abbrev pub last_of : {A : Type 0} → List A → Option A
+last_of [] = none
+last_of (x ∷ []) = some x
+last_of (_ ∷ y ∷ rest) = last_of (y ∷ rest)
+
+-- Two points meet. The code tests them in one of the two orders.
+abbrev pub Near : Float → Point3 Float → Point3 Float → Type 0
+Near tol p q = (meet tol p q ≡ true) ⊎ (meet tol q p ≡ true)
+
+-- The first step of the rest starts where this step ends.
+abbrev pub GoesOn : Float → Runs → Step → List Step → Type 0
+GoesOn _ _ _ [] = Unit
+GoesOn tol runs s (t ∷ _) =
+    (p : Point3 Float) × (q : Point3 Float) × (to_of runs s ≡ some p) × (from_of runs t ≡ some q) × Near tol p q
+
+-- Each step of a chain starts where the one before it ends.
+abbrev pub Linked : Float → Runs → List Step → Type 0
+Linked _ _ [] = Unit
+Linked tol runs (s ∷ rest) = GoesOn tol runs s rest × Linked tol runs rest
+
+-- No step on one of these runs goes on from the end of the chain.
+abbrev pub NoneGoesOn : Float → Runs → List Step → List ℕ → Type 0
+NoneGoesOn tol runs c left =
+    (s : Step) (at : Point3 Float) → last_of c ≡ some s → to_of runs s ≡ some at
+    → (i : ℕ) → In i left → way_on tol runs at i ≡ none
+
+-- No step on one of these runs goes to the start of the chain.
+abbrev pub NoneGoesBefore : Float → Runs → List Step → List ℕ → Type 0
+NoneGoesBefore tol runs c left =
+    (s : Step) (at : Point3 Float) → first_of c ≡ some s → from_of runs s ≡ some at
+    → (i : ℕ) → In i left → way_back tol runs at i ≡ none
+
+-- The chain holds its lowest run walked along, and that one is below each run in `left`.
+abbrev pub HasLowest : List Step → List ℕ → Type 0
+HasLowest c left = (f : ℕ) × In (along f) c × ((i : ℕ) → In i (indices c ++ left) → f ≤ i)
+
+-- Each chain is linked and holds the lowest run that the chains before it left. No run in a later chain meets its ends.
+abbrev pub AreChains : Float → Runs → List (List Step) → List ℕ → Type 0
+AreChains _ _ [] _ = Unit
+AreChains tol runs (c ∷ later) left =
+    (Linked tol runs c × HasLowest c (all_indices later ++ left)
+      × NoneGoesOn tol runs c (all_indices later ++ left) × NoneGoesBefore tol runs c (all_indices later ++ left))
+    × AreChains tol runs later left
+
+-- Each run is in exactly one chain, and the chains are as `AreChains` says.
+abbrev pub IsJoined : Float → Runs → List (List Step) → Type 0
+IsJoined tol runs out = Permᴰ (all_indices out) (count_from 0 (length runs)) × AreChains tol runs out []

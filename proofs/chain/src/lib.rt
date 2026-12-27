@@ -1,0 +1,322 @@
+//! Pieces joined into chains: `crates/scx-algo/src/geom/chain.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use std::collections::VecDeque;
+
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+/// `f64::total_cmp`, for `Real`.
+trait TotalCmp {
+    ghost order: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ order self.now other.now };
+}
+
+impl TotalCmp for Real {
+    ghost order = { specs.total_order };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct CurveEnd {
+    pub point: Point3,
+    pub tangent: UnitVec3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct CurveEnds {
+    pub start: CurveEnd,
+    pub end: CurveEnd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub index: usize,
+    pub reversed: bool,
+}
+
+impl Step {
+    #[total]
+    pub const fn along(index: usize) -> Self
+        ensures { result ≡ specs.along index }
+    {
+        let reversed = false;
+        Self { index, reversed }
+    }
+
+    #[total]
+    pub const fn against(index: usize) -> Self
+        ensures { result ≡ specs.against index }
+    {
+        let reversed = true;
+        Self { index, reversed }
+    }
+
+    #[total]
+    fn walked<T>(self, ends: [T; 2]) -> [T; 2]
+        ensures { result ≡ specs.walked self ends }
+    {
+        let [start, end] = ends;
+        if self.reversed {
+            [end, start]
+        } else {
+            [start, end]
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Branches;
+
+#[total]
+pub fn stretch_count(ends: &[[Point3; 2]], reach: Real) -> usize
+{
+    fn root(up: &[usize], mut i: usize) -> usize {
+        while let Some(&next) = up.get(i) {
+            if next == i {
+                break;
+            }
+            i = next;
+        }
+        i
+    }
+    // Each curve's stretch: the lowest curve it is joined to, end to end.
+    let mut up: Vec<usize> = (0..ends.len()).collect();
+    for (i, a) in ends.iter().enumerate() {
+        for (j, b) in ends.iter().enumerate().skip(i + 1) {
+            if a.iter().any(|&p| b.iter().any(|&q| meet(p, q, reach))) {
+                let (ri, rj) = (root(&up, i), root(&up, j));
+                if let Some(slot) = up.get_mut(ri.max(rj)) {
+                    *slot = ri.min(rj);
+                }
+            }
+        }
+    }
+    (0..ends.len()).filter(|&i| root(&up, i) == i).count()
+}
+
+#[total]
+fn meet(p: Point3, q: Point3, reach: Real) -> bool
+    ensures { result ≡ specs.meet reach p q }
+{
+    p.distance_squared(q) <= reach * reach
+}
+
+#[total]
+pub fn gap_probe(ends: &[Point3], past: &[Point3], normal: Vec3, most: Real) -> Option<Point3> {
+    let apart = |a: Point3, b: Point3| (a - b).max_dimension();
+    let (a, b) = ends
+        .iter()
+        .flat_map(|&a| past.iter().map(move |&b| (a, b)))
+        .min_by(|x, y| apart(x.0, x.1).total_cmp(&apart(y.0, y.1)))?;
+    Some(a.midpoint(b) - normal * (apart(a, b) / 4.0).min(most))
+}
+
+#[total]
+pub fn joined(runs: &[[Point3; 2]], tol: Real) -> Vec<Vec<Step>>
+    ensures { specs.IsJoined tol runs.now result }
+{
+    let ends = |s: Step| -> Option<[Point3; 2]>
+        ensures { result ≡ specs.ends_of runs.now s }
+    {
+        runs.get(s.index).map(|&r| s.walked(r))
+    };
+    let mut left: Vec<usize> = (0..runs.len()).collect();
+    let mut out = Vec::new();
+    while let Some(&first) = left.first() {
+        left.retain(|&i| i != first);
+        let mut chain = VecDeque::from([Step::along(first)]);
+        // On from the chain's end: a run that starts there, or one that ends there, turned.
+        while let Some([_, at]) = chain.back().and_then(|&s| ends(s)) {
+            let next = left.iter().find_map(|&i| {
+                [Step::along(i), Step::against(i)]
+                    .into_iter()
+                    .find(|&s| ends(s).is_some_and(|[from, _]| meet(from, at, tol)))
+            });
+            let Some(next) = next else { break };
+            left.retain(|&i| i != next.index);
+            chain.push_back(next);
+        }
+        // Back from its start: a run that ends there, or one that starts there, turned.
+        while let Some([at, _]) = chain.front().and_then(|&s| ends(s)) {
+            let before = left.iter().find_map(|&i| {
+                [Step::along(i), Step::against(i)]
+                    .into_iter()
+                    .find(|&s| ends(s).is_some_and(|[_, to]| meet(to, at, tol)))
+            });
+            let Some(before) = before else { break };
+            left.retain(|&i| i != before.index);
+            chain.push_front(before);
+        }
+        out.push(chain.into());
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub ends: [Point3; 2],
+    pub length: Real,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NotOnePath {
+    Empty,
+    Unmeasured(usize),
+    Branch(usize),
+    Gap,
+    Ambiguous,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Link {
+    pub step: Step,
+    pub length: Real,
+}
+
+#[derive(Clone, PartialEq, Drop)]
+pub struct Chain {
+    links: Vec<Link>,
+    length: Real,
+    ends: [Point3; 2],
+}
+
+const LEAST_SHARE: Real = 1e-3;
+
+pub const MAX_SHORT: usize = 6;
+
+#[total]
+fn total(terms: &mut [Real]) -> Real {
+    terms.sort_by(Real::total_cmp);
+    terms.iter().fold(-0.0, |sum, x| sum + *x)
+}
+
+impl Chain {
+    #[total]
+    pub fn links(&self) -> &[Link]
+        ensures { result.now ≡ self.now.links }
+    {
+        &self.links
+    }
+
+    #[total]
+    pub const fn length(&self) -> Real
+        ensures { result ≡ self.now.length }
+    {
+        self.length
+    }
+
+    #[total]
+    pub const fn ends(&self) -> [Point3; 2]
+        ensures { result ≡ self.now.ends }
+    {
+        self.ends
+    }
+
+    #[total]
+    pub fn shares(&self, spans: &[[Real; 2]]) -> Vec<Vec<[Real; 2]>> {
+        let mut out = vec![Vec::new(); self.links.len()];
+        let mut from: Real = 0.0;
+        for &Link { step, length } in &self.links {
+            let share = |&[a, b]: &[Real; 2]| {
+                let a = (a * self.length - from).max(0.0);
+                let b = (b * self.length - from).min(length);
+                let own: [Real; 2] = if step.reversed {
+                    [Real::new(1.0) - b / length, Real::new(1.0) - a / length]
+                } else {
+                    [a / length, b / length]
+                };
+                (b - a > LEAST_SHARE).then_some(own)
+            };
+            let mut mine: Vec<[Real; 2]> = spans.iter().filter_map(share).collect();
+            if step.reversed {
+                mine.reverse();
+            }
+            if let Some(slot) = out.get_mut(step.index) {
+                *slot = mine;
+            }
+            from += length;
+        }
+        out
+    }
+
+    #[total]
+    pub fn point(&self, paths: &[Vec<Point3>], at: Real) -> Point3 {
+        let [_, end] = self.ends;
+        let mut left = at * self.length;
+        for &Link { step, length } in &self.links {
+            if left <= length {
+                let t = (left / length).clamp(0.0, 1.0);
+                let points = shared(paths, step);
+                for (&(a, ta), &(b, tb)) in points.iter().zip(points.iter().skip(1)) {
+                    if t <= tb && tb > ta {
+                        return a.lerp(b, ((t - ta) / (tb - ta)).clamp(0.0, 1.0));
+                    }
+                }
+                return points.last().map_or(end, |&(p, _)| p);
+            }
+            left -= length;
+        }
+        end
+    }
+
+    #[total]
+    pub fn place(&self, paths: &[Vec<Point3>], p: Point3) -> Real {
+        let (mut best, mut place, mut from): (Real, Real, Real) = (INFINITY, 0.0, 0.0);
+        for &Link { step, length } in &self.links {
+            let points = shared(paths, step);
+            for (&(a, ta), &(b, tb)) in points.iter().zip(points.iter().skip(1)) {
+                let d = b - a;
+                let dd = d.length_squared();
+                let s: Real = if dd > 0.0 {
+                    ((p - a).dot(d) / dd).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let gap = a.lerp(b, s).distance(p);
+                if gap < best {
+                    (best, place) = (gap, from + (ta + (tb - ta) * s) * length);
+                }
+            }
+            from += length;
+        }
+        (place / self.length).clamp(0.0, 1.0)
+    }
+}
+
+#[total]
+fn shared(paths: &[Vec<Point3>], step: Step) -> Vec<(Point3, Real)> {
+    let mut points = paths.get(step.index).cloned().unwrap_or_default();
+    if step.reversed {
+        points.reverse();
+    }
+    let mut run: Real = 0.0;
+    let mut runs = vec![run];
+    for (p, q) in points.iter().zip(points.iter().skip(1)) {
+        run += p.distance(*q);
+        runs.push(run);
+    }
+    let share = |r: Real| -> Real { if run > 0.0 { r / run } else { 0.0 } };
+    points
+        .into_iter()
+        .zip(runs)
+        .map(|(p, r)| (p, share(r)))
+        .collect()
+}
