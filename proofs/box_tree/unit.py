@@ -10,6 +10,12 @@ UNIT = Unit(
     functions={
         ("lib", n): "box_tree"
         for n in (
+            "join_if_met",
+            "met",
+            "<Extent3d as Bounds>::are_disjoint",
+            "<Extent3d as Bounds>::hi",
+            "centre",
+            "<Extent3d as Bounds>::lo",
             "Overlaps::new",
             "Node::children",
             "BoxTree::len",
@@ -101,12 +107,6 @@ UNIT = Unit(
         ("lib", "BoxTree::self_pairs_until"): ("box_tree", "it is the same, and it calls `push_self_pair`"),
         ("lib", "BoxTree::self_pairs"): ("box_tree", "it is the same, and it calls `BoxTree::self_pairs_until`"),
         ("lib", "BoxTree::overlapping"): ("box_tree", "it is the same, and it calls `BoxTree::walk`"),
-        ("lib", "<Extent3d as Bounds>::lo"): ("box_tree", "`min().x` stands for `x_min()`, and so on: `//extents` has no function for one side"),
-        ("lib", "<Extent3d as Bounds>::hi"): ("box_tree", "`min().x` stands for `x_min()`, and so on: `//extents` has no function for one side"),
-        ("lib", "<Extent3d as Bounds>::are_disjoint"): ("box_tree", "`min().x` stands for `x_min()`, and so on: `//extents` has no function for one side"),
-        ("lib", "centre"): ("box_tree", "it is the same, and it calls `<Extent3d as Bounds>::lo`"),
-        ("lib", "met"): ("box_tree", "it is the same, and it calls `<Extent3d as Bounds>::are_disjoint`"),
-        ("lib", "join_if_met"): ("box_tree", "it is the same, and it calls `met`"),
         ("lib", "BoxTree::groups"): ("box_tree", "it is the same, and it calls `BoxTree::joined`"),
     },
     signatures=(
