@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 63 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 66 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -135,6 +135,18 @@ The rules 22 to 63 are only for the units with `generic` in `units.py`. There, r
     `let n = if size_of::<T>() == 0 { 1 } else { size_of::<T>() };`: the size of a type is a constant, and the second `n` hides the first.
 63. The body `v.iter().fold(i, |a, &x| E)` is `let mut a = i; for &x in v { a = E; } a`, where `v` is a parameter `&[T]`, `i` is an
     integer literal, and `v`, `a` and `x` are three names. `E` has no `return` and no `?`.
+64. `fn g<F: FnMut(A) -> R>(f: F)` is `fn g(f: impl FnMut(A) -> R)`, where `F` is the type of exactly one parameter and has no
+    other use. `Fn` and `FnOnce` are like `FnMut`. The rules 26 and 60 give the bounds that Rattle can have after `R`.
+65. `v.m(|x: A, ..| -> R requires { .. } ensures { .. } { E })` is `v.m(|x, ..| E)`, where `m` is a method of `TAKES`, and `v` is a
+    parameter or a name whose one `let` has a type. The type of `v` gives the types of the parameters. `R` is the type that
+    `m` needs, or `E` obeys the limits of rule 35. `units.py` has the head in `closures`. In the two texts, `|x| E` is
+    `|&x| F`, where each `x` of `E` is `*x` as a whole operand, and `F` has `x` in its place.
+66. `fn f(p: T) { let [a, b] = p; .. }` of Rattle is `fn f([a, b]: T) { .. }`, where `p` has no other use, and no other parameter
+    has a name of the pattern. The pattern can also be a tuple.
+
+An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
+has the path `a::c::d as e` for the name `e`. `underived` can name `Hash`, and then no compared function calls `hash`.
+Before `::`, the name of a type of the file, or `Self`, shows which function or constant a path can take.
 
 A function of `different` in `units.py` has another text in Rattle, and no rule accepts it. The program checks its signature, and
 that the bodies are not the same. It gives the reason in `Not proved`. No compared function can call a function with that name.
@@ -786,8 +798,9 @@ ITEMS = {word(k) for k in ("const", "static", "use", "fn", "struct", "enum", "un
 
 
 def item_words(ts):
-    """The words of `ts` that can start an item. `union` is such a word only before a name."""
-    return [t for i, t in enumerate(ts) if t in ITEMS and (t != word("union") or i + 1 < len(ts) and ts[i + 1][0] == "id")]
+    """The words of `ts` that can start an item. `union` and `fn` are such words only before a name."""
+    named = (word("union"), word("fn"))
+    return [t for i, t in enumerate(ts) if t in ITEMS and (t not in named or i + 1 < len(ts) and ts[i + 1][0] == "id")]
 
 
 RULED = {word(k) for k in ("at", "fma", "row", "dd")}  # The rules use these names.
@@ -1252,6 +1265,21 @@ ENUMS = linked_enums(ALL)
 STRUCTS = {n for u in ALL if u.generic for _, n in u.structs}
 
 
+def flat(ts):
+    """Each `use a::{b, c::{d, e}};` as `use a::{b};`, `use a::c::{d};` and so on, but only if a group is in a group."""
+    first = next((k for k, t in enumerate(ts) if t == P["{"]), None)
+    if first is None or P["{"] not in ts[first + 1 :] or end(ts, first) != len(ts) - 1:
+        return [ts]
+    out = []
+    for x in type_split(ts[first + 1 : -2], P[","]):
+        if x and x[-1] == P["}"]:
+            out += flat([*ts[:first], *x, ts[-1]]) if P["{"] in x[x.index(P["{"]) + 1 :] else [[*ts[:first], *x, ts[-1]]]
+        elif x:
+            j = next((k for k in range(len(x) - 1, -1, -1) if x[k] == P["::"]), -1)
+            out.append([*ts[:first], *x[: j + 1], P["{"], *x[j + 1 :], P["}"], ts[-1]])
+    return out
+
+
 @functools.lru_cache(maxsize=64)
 def scope(text, path, rattle, generic=False):
     """The items of a file and its imports: the name, and then the full name of what it is. Modules are apart."""
@@ -1276,10 +1304,7 @@ def scope(text, path, rattle, generic=False):
             add(modules, x.name, f"{here}::{x.name}")
         elif x.kind not in ("use", "impl") and "::" not in x.name:
             add(found, x.name, f"{here}::{x.name}")
-    for x in every:
-        if x.kind != "use":
-            continue
-        ts = x.ts[1:-1]
+    for x, ts in ((x, ts[1:-1]) for x in every if x.kind == "use" for ts in (flat(x.ts) if generic else [x.ts])):
         if x.odd:
             raise Differs(f"`{path}` has an import with an attribute: {show(x.ts)}")
         if not ts:
@@ -1553,6 +1578,11 @@ GUESSED = {"from", "from_fn", "into", "try_into", "collect", "sum", "product", "
 BAR = ("p", "|")
 
 
+# The methods of rule 65, with the type that their closure gives, or None where the closure itself has that type.
+TAKES = {n: "bool" for n in ("all", "any", "filter", "find", "partition_point", "position", "retain", "take_while", "skip_while")}
+TAKES |= {"sort_by": "Ordering", "sort_unstable_by": "Ordering", "map": None, "map_or": None, "and_then": None, "filter_map": None}
+
+
 def closure(ts, i):
     """The place after `let f = |..|`, or None."""
     if ts[i] != word("let") or ts_at(ts, i + 2) != P["="] or ts_at(ts, i + 3) != BAR or BAR not in ts[i + 4 :]:
@@ -1631,11 +1661,14 @@ class Generic:
             self.block, self.types, self.where = mark(self.block), [mark(x) for x in self.types], [mark(x) for x in self.where]
             self.params, self.result = [(p, mark(t)) for p, t in self.params], mark(self.result)
             self.body = mark(self.body) if self.body is not None else None
-        self.heads, self.guesses, self.local, self.kept, self.inner, self.inside = [], [], {}, [], set(), set()
+        self.heads, self.guesses, self.local, self.kept, self.inner, self.inside, self.pending = [], [], {}, [], set(), set(), None
         self.nested(rattle)
         if rattle:
             self.levels()
             self.bounds()
+        self.closures()
+        if rattle:
+            self.first_pattern()
         self.moved(rattle)
         self.body = self.body and scan(self.body, functools.partial(self.stated, rattle))
         self.constants(rattle)
@@ -1677,6 +1710,8 @@ class Generic:
 
     def stated(self, rattle, ts, i):  # rule 35
         """`let f = |..| -> R requires { .. } ensures { .. } { E }` is `let f = |..| { E }`. `heads` gets `f = |..| -> R`."""
+        if ts[i] == P["."] and (made := self.argument(rattle, ts, i)):
+            return made
         given = starts(ts, i, ".then_with(||")  # The type of the result is the one in the signature of `then_with`.
         j = i + 4 if given else closure(ts, i)
         if not j or ts_at(ts, j) != P["->"] or given and (not rattle or ts_at(ts, j + 1) != word("Ordering")):
@@ -1698,6 +1733,30 @@ class Generic:
         if guess:
             self.guesses.append((self.heads[-1], guess[:1]))
         return [*ts[i:j], P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], m
+
+    def closures(self):  # rule 64
+        """`<F: FnMut(A) -> R>(f: F)` is `(f: impl FnMut(A) -> R)`, where `F` has no other use."""
+        for x in [x for x in self.types if any(starts(x, 1, f": {f}(") for f in ("Fn", "FnMut", "FnOnce"))]:
+            k = end(x, 3)
+            uses = [n for n, (_, t) in enumerate(self.params) if t in ([x[0]], [word("mut"), x[0]])]
+            if ts_at(x, k) in (None, P["->"]) and ("p", "+") not in split_all(x[k:]) and len(uses) == 1 and self.every().count(x[0]) == 2:
+                name, t = self.params[uses[0]]
+                self.params[uses[0]] = (name, [*t[:-1], word("impl"), *x[2:]])
+                self.types.remove(x)
+
+    def first_pattern(self):  # rule 66
+        """`fn f(p: T) { let [a, b] = p; .. }` is `fn f([a, b]: T) { .. }`, where `p` has no other use."""
+        ts = self.body or []
+        if ts[:1] != [word("let")] or ts_at(ts, 1) not in (P["["], P["("]):
+            return
+        k = end(ts, 1)
+        if ts_at(ts, k) != P["="] or ts_at(ts, k + 2) != P[";"]:
+            return
+        p, pattern = ts[k + 1], ts[1:k]
+        at = [n for n, (q, t) in enumerate(self.params) if q == p and p != word("self") and t[:1] != [word("mut")]]
+        plain = [t for t in pattern if t[0] != "id" and t not in toks("[](),")]
+        if len(at) == 1 and not plain and self.every().count(p) == 2 and not {q for q, _ in self.params} & set(pattern):
+            self.pending = (at[0], pattern, ts[: k + 3])
 
     def moved(self, rattle):  # rule 61
         """The body `move |x: A| -> R ensures { .. } { E }` is `move |x| { E }`, where the result is `impl Fn(A) -> R`."""
@@ -1728,6 +1787,74 @@ class Generic:
         elif m != j + 1:
             raise Differs(f"the closure of `{self.name}` is not understood: {show(ts[: j + 1])}")
         self.body = [*ts[:2], *names[:-1], BAR, P["{"], *inner, P["}"]]
+
+    def argument(self, rattle, ts, i):  # rule 65
+        """`v.m(|x: A| -> R ensures { .. } { E })` is `v.m(|x| { E })`, and `|&x| E` is `|x| E` with `*x` in place of `x`."""
+        m = ts_at(ts, i + 1)
+        if not m or m[1] not in TAKES or ts_at(ts, i + 2) != P["("]:
+            return None
+        c, stop = i + 3, end(ts, i + 2) - 1
+        if m[1] == "map_or":
+            c = find(ts, (P[","],), c) + 1
+        if ts_at(ts, c) != BAR or BAR not in ts[c + 1 : stop]:
+            return None
+        d = ts.index(BAR, c + 1)
+        parts, k = [x for x in type_split(ts[c + 1 : d], P[","]) if x], d + 1
+        if stop > k and ts[stop - 1] == P[","]:
+            stop -= 1
+        if rattle and ts[k] == P["->"]:
+            v, bound = ts_at(ts, i - 1), [n for n in bindings(self.body) if ts_at(ts, i - 1) in n]
+            typed = [t for p, t in self.params if p == v] if not bound else [n for n in bound if len(bound) == 1 and self.typed(n, v)]
+            if ts_at(ts, i - 2) in (P["."], P["::"], P["&"], ("p", "*")) or len(typed) != 1 or word("_") in typed[0]:
+                raise Differs(f"no type in `{self.name}` shows what `{m[1]}` gives to its closure")
+            k = find(ts, (*CONTRACT, P["{"]), k)
+            self.heads.append([m, P["("], *ts[c:k]])
+            result = ts[d + 2 : k]
+            while ts[k] in CONTRACT:
+                clause = next((n for n in (k + 1, k + 2) if of_contract(ts, n, True)), 0)
+                if not clause:
+                    raise Differs(f"a contract of a closure of `{self.name}` is not understood: {show(ts[k:k + 6])}")
+                k = end(ts, clause)
+            if ts[k] != P["{"] or end(ts, k) != stop or any(self.colon(x) is None for x in parts):
+                raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[c:d + 1])}")
+            if TAKES[m[1]] and result != [word(TAKES[m[1]])]:
+                raise Differs(f"the closure of `{m[1]}` in `{self.name}` must give `{TAKES[m[1]]}`")
+            body = ts[k + 1 : stop - 1]
+            guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or t[0] == "id" and t[1] in GUESSED or t == ("p", "?")]
+            if guess and not TAKES[m[1]]:
+                self.guesses.append((self.heads[-1], guess[:1]))
+            parts = [x[: self.colon(x)] for x in parts]
+        else:
+            body = ts[k:stop]
+            if body[:1] == [P["{"]] and end(body, 0) == len(body):
+                body = body[1:-1]
+        names = []
+        for x in parts:
+            if len(x) == 1 and x[0][0] == "id" and self.always_read(x[0], body):
+                body = [t for n, t in enumerate(body) if not (t == ("p", "*") and ts_at(body, n + 1) == x[0])]
+                x = [P["&"], *x]
+            names += [*x, P[","]]
+        return [*ts[i:c], BAR, *names[:-1], BAR, P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], stop
+
+    @staticmethod
+    def colon(part):
+        """The place of the `:` before the type of a parameter."""
+        k = end(part, 0) if part[0] in CLOSE else 1 + (part[0] == P["&"])
+        return k if ts_at(part, k) == P[":"] else None
+
+    @staticmethod
+    def typed(head, name):
+        """Whether the part `let name: T` of [`bindings`] has a type."""
+        head = [t for t in head if t != word("mut")]
+        return head[:3] == [word("let"), name, P[":"]]
+
+    @staticmethod
+    def always_read(x, body):
+        """Whether each `x` in `body` is `*x` as a whole operand."""
+        at = [n for n, t in enumerate(body) if t == x]
+        ends = {None, P[")"], P["]"], P["}"], P[","], P[";"], *(("p", c) for c in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"))}
+        fine = all(ts_at(body, n - 1) == ("p", "*") and has_prefix(body, n) and ts_at(body, n + 1) in ends for n in at)
+        return bool(at) and fine and not any(x in n for n in bindings(body))
 
     def constants(self, rattle):  # rule 37
         """Takes out each `const N: T = i;` at the start of the body, and puts the integer in place of `N`."""
@@ -1879,6 +2006,8 @@ def of_f64(unit, file, ts, i):  # rule 57
 
     def inside(ts):
         """`A` of `f64::from_bits(A.to_bits())`, without the parentheses around all of `A`."""
+        if ts[-2:] == toks(",)"):
+            ts = [*ts[:-2], ts[-1]]
         if not starts(ts, 0, "f64::from_bits(") or end(ts, 3) != len(ts) or ts[-5:] != toks(".to_bits())"):
             return None
         a = ts[4:-5]
@@ -2109,6 +2238,13 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if item.total:
             raise Differs("the Rattle function is `#[total]`, so it must not be in `partial`")
         raise Differs("the Rattle function is not `#[total]`, so its proof does not say that it ends")
+    if b.pending and b.pending[0] < len(a.params) and a.params[b.pending[0]][0] == ("pattern", show(b.pending[1])):  # rule 66
+        n, pattern, start = b.pending
+        if b.body[: len(start)] != start:
+            raise Differs(f"the first `let` of `{name}` is not understood")
+        b.params[n] = (("pattern", show(pattern)), b.params[n][1])
+        b.patterns.append(pattern)
+        b.body = b.body[len(start) :]
     if [p for p, _ in a.params] != [p for p, _ in b.params]:
         raise Differs("the names of the parameters are not the same")
     if b.heads != [toks(x) for x in unit.closures.get((file, name), ())]:
@@ -2158,7 +2294,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     if "Drop" in of_rattle or of_rattle.get("Unconditional", UNCONDITIONAL) != UNCONDITIONAL:  # rule 26
         raise Differs("`Drop` or `Unconditional` is not the one of `core`")
     same_names(unit, file, rust_file, name, a.every(), b.every(), used)
-    methods(unit, [*listed(a.kept), *(a.body or [])])
+    methods(unit, [*listed(a.kept), *(a.body or [])], rust_file, name)
 
 
 def type_names(block):
@@ -2169,7 +2305,18 @@ def type_names(block):
 UNCONDITIONAL = "core::marker::Unconditional"
 
 
-def methods(unit, ts):
+def owner_of(unit, file, ts, i, name):
+    """The type `S` of the path `S::n`, where `n` is at `i` in the Rust function or constant `name`, or None."""
+    s = ts_at(ts, i - 2)
+    if ts_at(ts, i - 1) != P["::"] or not s or ts_at(ts, i - 3) == P["::"]:
+        return None
+    if s == word("Self") and "::" in name and name[0] != "<":
+        return name.split("::")[0]
+    own = [x for x in items(unit.text[file], False, True) if x.kind in ("struct", "enum") and x.name == s[1]]
+    return s[1] if own else None
+
+
+def methods(unit, ts, file, name):
     """No method that a Rust body calls can be one that has no copy in Rattle.
 
     A Rattle body has the same call. There it takes the copy, or a function of `core`. In Rust, a method with the
@@ -2179,17 +2326,18 @@ def methods(unit, ts):
     absent = {(u.rust[f], n.split()[1]) for u in ALL for f, names in u.left_out.items() for n in names if n.startswith("struct ")}
     only_real = {n for x in unit.rattle_only for n in re.findall(r"fn (\w+)\(self\)", unit.rattle_only[x])}
     without = {n.split("::")[-1]: n for u in ALL for _, n in u.different}
+    without |= {n: "Hash::hash" for u in ALL for x in (u.underived or {}).values() if "Hash" in x for n in ("hash", "hash_slice")}
     without |= {n: f"{t}::{n}" for t, names in ONLY_IN_RATTLE.items() for n in names}
     for i, t in enumerate(ts):  # rule 59, and the functions of `different`
         if t[0] == "id" and t[1] in without and (ts_at(ts, i - 1) == P["::"] or ts_at(ts, i - 1) == P["."] and ts_at(ts, i + 1) in (P["("], P["::"])):
             raise Differs(f"`{t[1]}` can be `{without[t[1]]}`, which has no copy with the same text")
     others = {}
-    after = {t[1] for i, t in enumerate(ts) if ts_at(ts, i - 1) == P["::"]}
+    after = {(t[1], owner_of(unit, file, ts, i, name)) for i, t in enumerate(ts) if ts_at(ts, i - 1) == P["::"]}
     constants = {(u.rust[f], n) for u in ALL for (_, n), f in u.consts.items()}
     for f in unit.rust:
         for x in items(unit.text[f], False, True):
             # In Rust, a constant of `impl S` comes before the one of a trait, which Rattle could take.
-            if x.kind == "const" and "::" in x.name and x.name[0] != "<" and x.name.split("::")[-1] in after:
+            if x.kind == "const" and "::" in x.name and x.name[0] != "<" and {(x.name.split("::")[-1], o) for o in (None, x.name.split("::")[0])} & after:
                 if (unit.rust[f], x.name) not in {*constants, *compared}:
                     raise Differs(f"`{x.name.split('::')[-1]}` can be `{x.name}` in Rust, which no unit compares")
             if (unit.rust[f], x.name.split("::")[0]) in absent:  # rule 44
@@ -2206,9 +2354,10 @@ def methods(unit, ts):
         count = None
         if ts_at(ts, i + 1) == P["("]:
             count = len([x for x in split(ts[i + 2 : end(ts, i + 1) - 1], P[","]) if x]) + (before == P["."])
-        for name, params, own in others[t[1]]:
-            if count in (None, params) and (own or before == P["::"]):
-                raise Differs(f"`{t[1]}` can be `{name}` in Rust, which no unit compares")
+        owner = owner_of(unit, file, ts, i, name)
+        for other, params, own in others[t[1]]:
+            if count in (None, params) and (own or before == P["::"]) and owner in (None, other.split("::")[0]):
+                raise Differs(f"`{t[1]}` can be `{other}` in Rust, which no unit compares")
 
 
 def one_of(item):
@@ -2263,7 +2412,7 @@ def text_constant(unit, file, name, used):  # rule 49
     equal("the heads of the `impl` blocks are not the same", *(generic_text(unit, f, x.block, used) for f, x in ((rust_file, a), (file, b))))
     equal("the constants are not the same", *(generic_text(unit, f, x.ts[2:], used) for f, x in ((rust_file, a), (file, b))))
     same_names(unit, file, rust_file, name, *([*x.block, P[";"], *x.ts[2:]] for x in (a, b)), used)
-    methods(unit, a.ts[2:])
+    methods(unit, a.ts[2:], rust_file, name)
 
 
 def struct_constant(unit, file, name, used):  # rule 45
@@ -2306,7 +2455,7 @@ def derived(item):
 
 def same_derives(what, rust, rattle, named):
     rattle = rattle - {"Drop"}
-    if rattle - rust or rust - rattle - DERIVES:
+    if rattle - rust or rust - rattle - DERIVES - ({"Hash"} & set(named or ())):
         raise Differs(f"`{what}` derives {', '.join(sorted(rust))} in Rust and {', '.join(sorted(rattle))} in Rattle")
     missing = sorted(rust - rattle - {"Debug"})
     if named is not None and missing != sorted(named):
@@ -2426,7 +2575,7 @@ def block(unit, file, name, used, kind, rust_file, left_out):  # rules 27 and 28
                 raise Differs(f"`{n}` has an attribute that no rule covers")
             equal(f"`{n}` is not the same", *(generic_text(unit, f, y.ts[2:], used) for f, y in ((rust_file, mine[n]), (file, x))))
             same_names(unit, file, rust_file, n, mine[n].ts[2:], x.ts[2:], used)
-            methods(unit, mine[n].ts[2:] if x.kind == "const" else [])
+            methods(unit, mine[n].ts[2:] if x.kind == "const" else [], rust_file, n)
         elif x.kind == "signature":
             generic_function(unit, file, n, used, "signature", rust_file)
         elif (file, n) not in unit.functions and (file, n) not in unit.different:
@@ -2612,21 +2761,28 @@ def imports(unit, file):
         if item.kind == "use":
             if item.odd:
                 raise Differs(f"`{file}.rs` has an import with the attribute {'; '.join(item.odd)}")
-            ts = item.ts[1:-1]
-            if ts[-1] == P["}"]:
-                j = find(ts, (P["{"],), 0)
-                path, names = show(ts[: j - 1]), split(ts[j + 1 : -1], P[","])
-            else:
-                path, names = show(ts[:-2]), [ts[-1:]]
-            for n in names:
+            parts = []
+            for ts in (x[1:-1] for x in (flat(item.ts) if unit.generic else [item.ts])):
+                if ts[-1] == P["}"]:
+                    j = find(ts, (P["{"],), 0)
+                    parts += [(show(ts[: j - 1]), n) for n in split(ts[j + 1 : -1], P[","])]
+                else:
+                    parts.append((show(ts[:-2]), ts[-1:]))
+            for path, n in parts:
+                if unit.generic and len(n) == 3 and n[1] == word("as") and n[0][0] == n[2][0] == "id" and n[0] != word("self"):
+                    path, n = f"{path}::{n[0][1]} as {n[2][1]}", n[2:]
+                elif unit.generic and n == [word("self")] and " :: " in path:
+                    path, _, last = path.rpartition(" :: ")
+                    n = [word(last)]
                 if len(n) != 1 or n[0][0] != "id":
                     if n:
                         raise Differs(f"`{file}.rs` has an import that no rule covers: {show(item.ts)}")
                     continue
                 if n[0][1] in found:
                     raise Differs(f"`{file}.rs` imports `{n[0][1]}` two times")
-                found[n[0][1]] = path.replace(" ", "")
-                if unit.generic and re.fullmatch(r"std::(\w+)(::.*)?", found[n[0][1]]) and word(path.split()[2]) in OF_CORE:  # rule 52
+                found[n[0][1]] = path.replace(" :: ", "::") if " as " in path else path.replace(" ", "")
+                of_std = re.match(r"std::(\w+)", found[n[0][1]])
+                if unit.generic and of_std and word(of_std[1]) in OF_CORE:  # rule 52
                     found[n[0][1]] = "core" + found[n[0][1]][3:]
         elif item.name in wanted or item.kind in ("macro_rules", "extern"):
             raise Differs(f"`{file}.rs` has an item that no rule covers: {item.kind} {item.name}")
@@ -3819,6 +3975,136 @@ CRATES_WRONG = (
 )
 
 
+PATHS_RUST = """
+use std::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side { Left, Right }
+pub struct One { x: u64 }
+impl One {
+    pub const ZERO: u64 = 0;
+    pub fn size(&self) -> u64 { self.x }
+    pub fn made(x: u64) -> One { One { x: x + Self::ZERO } }
+}
+pub struct Two { x: u64 }
+impl Two {
+    pub const ZERO: u64 = 7;
+    pub fn size(&self) -> u64 { self.x + 1 }
+    pub fn made(x: u64) -> Two { Two { x } }
+}
+pub fn first(x: u64) -> u64 { One::made(One::ZERO).x + x }
+pub fn minus<T: Minus>(a: T) -> T::Output { a.neg() }
+pub fn same(a: Ordering) -> bool { matches!(a, Equal) }
+pub fn each<T, U>(x: T, mut f: impl FnMut(T) -> U) -> U { f(x) }
+pub fn sorted(v: &[u64]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..v.len()).collect();
+    idx.sort_by(|&a, &b| v.get(a).cmp(&v.get(b)));
+    idx
+}
+pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|&x| x < n); v }
+pub fn edges<T: Copy>(n: u64, [a, b]: [T; 2]) -> (T, T) { if n == 0 { (a, b) } else { (b, a) } }
+"""
+PATHS_RATTLE = """
+use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side { Left, Right }
+pub struct One { x: u64 }
+impl One {
+    pub const ZERO: u64 = 0;
+    #[total]
+    pub fn made(x: u64) -> One { One { x: x + Self::ZERO } }
+}
+#[total]
+pub fn first(x: u64) -> u64 { One::made(One::ZERO).x + x }
+#[total]
+pub fn minus<T: Minus>(a: T) -> T::Output { a.neg() }
+#[total]
+pub fn same(a: Ordering) -> bool { matches!(a, Equal) }
+#[total]
+pub fn each<T, U, F: FnMut(T) -> U + Drop>(x: T, mut f: F) -> U { f(x) }
+#[total]
+pub fn sorted(v: &[u64]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..v.len()).collect();
+    idx.sort_by(|a: &usize, b: &usize| -> Ordering
+        requires { a.now < length v.now }
+        ensures { specs.Compares a.now b.now result }
+    { v.get(*a).cmp(&v.get(*b)) });
+    idx
+}
+#[total]
+pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|x: &u64| -> bool ensures { result ≡ x.now <? n } { *x < n }); v }
+#[total]
+pub fn edges<T: Copy>(n: u64, p: [T; 2]) -> (T, T) ensures { specs.Edges p result } {
+    let [a, b] = p;
+    if n == 0 { (a, b) } else { (b, a) }
+}
+"""
+PATHS = Unit(
+    name="paths",
+    generic=True,
+    rust={"paths": "crates/scx-num/src/paths.rs"},
+    rattle={"lib": "proofs/paths/src/lib.rt"},
+    functions={("lib", n): "paths" for n in ("One::made", "first", "minus", "same", "each", "sorted", "kept", "edges")},
+    imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Minus": "core::ops::Neg as Minus"}},
+    fixed={},
+    heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}}; impl One {}"},
+    structs={("lib", "One"): "paths"},
+    enums={("lib", "Side"): "paths"},
+    consts={("lib", "One::ZERO"): "paths"},
+    underived={("lib", "Side"): ("Hash",)},
+    closures={("lib", "sorted"): ("sort_by(|a: &usize, b: &usize| -> Ordering",), ("lib", "kept"): ("retain(|x: &u64| -> bool",)},
+    text={"paths": PATHS_RUST, "lib": PATHS_RATTLE},
+)
+PATHS_FINE = (
+    (52, "paths", ("use std::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};", "use std::cmp::Ordering::{self, Equal}; use core::ops::{Add, Neg as Minus};")),
+    (64, "lib", ("U + Drop>", "U>")),
+    (65, "paths", ("|&a, &b| v.get(a).cmp(&v.get(b))", "|a, b| { v.get(*a).cmp(&v.get(*b)) }")),
+    (65, "paths", ("|&x| x < n", "|x| *x < n")),
+    (66, "lib", ("(n: u64, p: [T; 2]) -> (T, T) ensures { specs.Edges p result } {\n    let [a, b] = p;", "(n: u64, [a, b]: [T; 2]) -> (T, T) {")),
+)
+PATHS_WRONG = (
+    (0, "paths", "Neg as Minus", "Not as Minus", "takes `Minus` from core::ops::Not as Minus"),
+    (0, "lib", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}}", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Not as Minus}}", "core::ops::Not in Rattle"),
+    (0, "paths", "{self, Equal}", "{self, Less as Equal}", "takes `Equal` from"),
+    (0, "paths", "ops::{Add, ", "ops::{Add, *, ", "import"),
+    (0, "paths", "ops::{Add, ", "ops::{Add, Sub, ", "takes `Sub` from"),
+    (0, "paths", "cmp::Ordering::{self, Equal}", "fmt::Ordering::{self, Equal}", "takes `Ordering` from std::fmt"),
+    (34, "*", "a.neg() }", "a.hash(&mut n) }", "no copy with the same text"),
+    (34, "*", "a.neg() }", "Hash::hash(&a, n) }", "no copy with the same text"),
+    (34, "paths", "Eq, Hash)]", "Eq, Hash, Ord)]", "derives"),
+    (34, "paths", "Eq, Hash)]", "Eq)]", "`underived` in `units.py`"),
+    (29, "*", "One::made(One::ZERO).x + x }", "Two::made(One::ZERO).x + x }", "no unit compares"),
+    (29, "*", "One::made(One::ZERO).x + x }", "One::made(Two::ZERO).x + x }", "no unit compares"),
+    (29, "*", "One::made(One::ZERO).x + x }", "One::size(x) + x }", "no unit compares"),
+    (29, "*", "One::made(One::ZERO).x + x }", "One::made(One::ZERO).size() + x }", "`size` can be `"),
+    (29, "*", "x + Self::ZERO }", "x: x + Self::size(x) }", "`size` can be `One::size`"),
+    (64, "lib", "F: FnMut(T) -> U + Drop", "F: Fn(T) -> U + Drop", "the types of the parameters"),
+    (64, "lib", "F: FnMut(T) -> U + Drop", "F: FnMut(U) -> U + Drop", "the types of the parameters"),
+    (64, "lib", "F: FnMut(T) -> U + Drop", "F: FnMut(T) -> T + Drop", "the types of the parameters"),
+    (64, "lib", "F: FnMut(T) -> U + Drop", "F: FnMut(T) -> U + Copy + Drop", "the type parameters"),
+    (64, "lib", "(x: T, mut f: F)", "(x: F, mut f: F)", "the type parameters"),
+    (64, "lib", "mut f: F) -> U { f(x) }", "mut f: F) -> U { let g: F = f; g(x) }", "the type parameters"),
+    (65, "paths", "|&a, &b| v", "|&b, &a| v", "the bodies"),
+    (65, "paths", "|&a, &b| v", "|a, b| v", "the bodies"),
+    (65, "paths", "sort_by(", "sort_unstable_by(", "the bodies"),
+    (65, "lib", "{ v.get(*a)", "{ v.get(a)", "the bodies"),
+    (65, "lib", "{ v.get(*a)", "{ v.get(*b)", "the bodies"),
+    (65, "lib", "b: &usize| -> Ordering", "b: &u32| -> Ordering", "`closures` in `units.py`"),
+    (65, "lib", "let mut idx: Vec<usize>", "let mut idx", "shows what"),
+    (65, "lib", "let mut idx: Vec<usize>", "let mut idx: Vec<_>", "shows what"),
+    (65, "lib", "&u64| -> bool", "&u64| -> u64", "must give `bool`"),
+    (65, "lib", "{ *x < n }", "{ let x = &n; *x < n }", "the bodies"),
+    (65, "lib", "{ *x < n }", "{ n * x < n }", "the bodies"),
+    (65, "lib", "{ *x < n }", "{ *x + 1 < n }", "the bodies"),
+    (65, "lib", "{ *x < n });", "{ *x < n }.not());", "is not understood"),
+    (66, "lib", "let [a, b] = p;", "let [b, a] = p;", "the names of the parameters"),
+    (66, "lib", "let [a, b] = p;", "let n = 1; let [a, b] = p;", "the names of the parameters"),
+    (66, "lib", "let [a, b] = p;", "let [a, b] = q;", "the names of the parameters"),
+    (66, "lib", "let [a, b] = p;\n    if n == 0 { (a, b)", "let [a, b] = p;\n    if n == 0 { (p[0], b)", "the names of the parameters"),
+    (66, "paths", "(n: u64, [a, b]: [T; 2])", "([a, b]: [T; 2], n: u64)", "the names of the parameters"),
+    (66, "paths", "[a, b]: [T; 2]", "[a, b]: [T; 3]", "the types of the parameters"),
+)
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -3826,6 +4112,7 @@ def examples():
         ("47", SHAPES, SHAPES_FINE, SHAPES_WRONG),
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
+        ("64 to 66", PATHS, PATHS_FINE, PATHS_WRONG),
     )
     return all([example(*x) for x in every])
 
