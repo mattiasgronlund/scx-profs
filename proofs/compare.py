@@ -48,7 +48,7 @@ Accepted differences, each one with the same bits as its result:
 The rules 22 to 75 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY`,
-    `f64::MAX` and `f64::MIN` can be in a constant.
+    `f64::MAX`, `f64::MIN` and `f64::MIN_POSITIVE` can be in a constant. Each one has one value of 64 bits.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
     is fixed. The constant `((1023 + n) as u64) << 52` of the type `u64` is the same integer.
 24. A constant `S::new(a, b)` is its values, where a unit compares `S` and `S::new`.
@@ -235,11 +235,15 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     `X` can be `v.into_iter()` for `v`: `zip` calls that function. The rest of `X` can live longer in Rattle, which has no effect
     on a result.
 111. A Rust `struct` can have `#[repr(align(n))]`, where `n` is a number. It changes the address of a value, and no field.
+112. The clause `ensures* { .. }` of Rattle is a part of a contract, as `ensures`: it gives a fact that the caller then owns. The program does not have it.
+113. `helpers` can name `impl for <S as Owns>` for a compared `struct S`, where Rattle has `unsafe impl Owns for S` with only `ghost` items, and `Owns`
+    is `core::marker::Owns`. It says what a contract sees of an `S`. The trait has no function, so no value and no call changes. No proof checks
+    these items, so `Not proved` has the `impl` with its reason.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
 a `match` can come after a lint attribute. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. Rule 58: `Vec`, `Option` and `HashMap` are
-empty. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 6: in a generic unit, it is only for the last expression of a block. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` and `TAU` are values, and
+empty, and an `AtomicBool` of `core::sync::atomic` is `AtomicBool::new(false)`: `core` says that for its `default`. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 6: in a generic unit, it is only for the last expression of a block. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` and `TAU` are values, and
 a body can have the path, or the name that `use core::f64::consts::TAU;` gives. Rule 89: `consts` can name such a constant. Rule 72: `MaybeNan::min` is `Real::min`, and `Real::abs` is `f64::abs`.
 
 `#[cfg(doc)] use ..;` has no effect on a program.
@@ -459,6 +463,8 @@ CONTRACT = (word("requires"), word("ensures"), word("total_if"), word("panics_on
 def of_contract(ts, i, generic=False):
     """Whether the brace at `i` opens a clause of a contract: `ensures {` or, with a name, `ensures near {`."""
     named = CONTRACT if generic else CONTRACT[1:2]
+    if generic and ts[i - 1] == ("p", "*") and ts[i - 2] == word("ensures"):  # rule 112
+        return ts[i] == P["{"]
     return ts[i] == P["{"] and (ts[i - 1] in CONTRACT or ts[i - 1][0] == "id" and ts[i - 2] in named[:2])
 
 
@@ -978,7 +984,7 @@ class GenericValue(Value):
         for n in PIS:  # rule 68
             if "core" not in found_in(self.unit, self.file) and self.take(f"core::f64::consts::{n}"):
                 return PIS[n]
-        for n in ("NEG_INFINITY", "MAX", "MIN"):  # rule 22
+        for n in ("NEG_INFINITY", "MAX", "MIN", "MIN_POSITIVE"):  # rule 22
             if self.take(f"f64::{n}"):
                 return ("f", LIMITS[n])
         found = power(self.ts, self.i) if (self.file, "pow2") in self.unit.fixed else None
@@ -4097,6 +4103,8 @@ def empty_field(unit, rust_file, x):  # rules 58 and 91
         one_ = empty_field(unit, rust_file, [*x[:2], *x[3:k]])
         return one_ and f"[{one_}; {show(x[k + 1 : -1])}]"
     known = unit.imports.get(rust_file, {})
+    if x[1:] == [P[":"], word("AtomicBool")] and known.get("AtomicBool") == "core::sync::atomic":
+        return "AtomicBool::new(false)"
     whole = len(x) > 4 and x[1] == P[":"] and x[3] == ("p", "<") and angles(x, 3) == len(x)
     if whole and x[2] in EMPTY and x[2][1] not in found_in(unit, rust_file):
         return EMPTY[x[2]]
@@ -4238,6 +4246,13 @@ def read_by(unit, file, used):
         now += new
 
 
+def owns(unit, file, x):  # rule 113
+    """Whether `x` is `unsafe impl Owns for S` with only `ghost` items, where `Owns` is the trait of `core`."""
+    inside = [y for y in items(unit.text[file], True, True) if y.name.startswith(f"{x.name}::")]
+    given = found_in(unit, file).get("Owns") == "core::marker::Owns"
+    return given and x.name.endswith(" as Owns>") and x.odd == ["unsafe"] and all(y.kind == "ghost" for y in inside)
+
+
 def whole_generic(unit, file, used):
     """Nothing in a Rattle text is without a check."""
     for f in (*unit.rust, file):
@@ -4262,11 +4277,14 @@ def whole_generic(unit, file, used):
     only = tuple(f"{n}::" for f, n in only_there if f == file)
     head = inner_attributes(unit.text[file])
     helpers = {n for f, n in unit.helpers if f == file}
+    named = sorted(n for f, n in used if f == file and f"const {n}" in helpers)
+    if named:  # `gaps` says of each entry that no compared function names it.
+        raise Differs(f"a compared function names a constant of `helpers`: {', '.join(named)}")
     alone = []
     for x in items(unit.text[file], True, True):
         if any(f"{x.kind} {x.name}" == n or x.name.startswith(f"{re.sub('^(impl for|[a-z]+) ', '', n)}::") for n in helpers):
             names = re.fullmatch(r"<(\w+).* as (\w+).*>", x.name)
-            if x.kind == "impl for" and not {f"struct {names[1]}", f"trait {names[2]}"} & helpers:
+            if x.kind == "impl for" and not {f"struct {names[1]}", f"trait {names[2]}"} & helpers and not owns(unit, file, x):
                 raise Differs(f"`{as_impl(x.name)}` is in `helpers`, and can give a meaning to an operator of a compared type")
             continue
         inside = any(x.name.startswith(n) for n in checked)
@@ -6508,6 +6526,69 @@ LATER_WRONG = (
 )
 
 
+NEXT_RUST = """
+use core::sync::atomic::{AtomicBool, Ordering};
+#[derive(Default)]
+pub struct Flag { set: AtomicBool }
+impl Flag {
+    pub fn raise(&self) { self.set.store(true, Ordering::Relaxed); }
+    pub fn raised(&self) -> bool { self.set.load(Ordering::Relaxed) }
+}
+pub fn least(x: f64) -> f64 { x + f64::MIN_POSITIVE }
+"""
+NEXT_RATTLE = """
+use core::marker::Owns;
+use core::sync::atomic::{AtomicBool, Ordering};
+pub struct Flag { set: AtomicBool }
+unsafe impl Owns for Flag { ghost Value = { specs.FlagName }; ghost decode = { \u03bb _. specs.flag_of }; }
+impl Default for Flag { #[total] fn default() -> Self { Self { set: AtomicBool::new(false) } } }
+impl Flag {
+    #[total]
+    pub fn raise(&self)
+        ensures* { specs.WasSet self.now }
+    { self.set.store(true, Ordering::Relaxed); }
+    #[total]
+    pub fn raised(&self) -> bool ensures* { specs.WasSetIf result self.now } { self.set.load(Ordering::Relaxed) }
+}
+const LEAST: Real = MaybeNan::new(f64::MIN_POSITIVE);
+#[total] pub fn least(x: Real) -> Real { x + LEAST }
+"""
+NEXT = Unit(
+    name="next",
+    generic=True,
+    rust={"next": "crates/scx-algo/src/next.rs"},
+    rattle={"lib": "proofs/next/src/lib.rt"},
+    functions={("lib", n): "next" for n in ("Flag::raise", "Flag::raised", "least")},
+    imports={"next": {"AtomicBool": "core::sync::atomic", "Ordering": "core::sync::atomic"}},
+    fixed={},
+    heads={"lib": "use core::marker::Owns; use core::sync::atomic::{AtomicBool, Ordering}; impl Flag {}"},
+    structs={("lib", "Flag"): "next"},
+    defaulted={("lib", "Flag"): "next"},
+    helpers={("lib", "impl for <Flag as Owns>"): "an `unsafe impl`, which no proof checks"},
+    text={"next": NEXT_RUST, "lib": NEXT_RATTLE},
+)
+NEXT_FINE = (
+    (22, "lib", ("MaybeNan::new(f64::MIN_POSITIVE)", "2.2250738585072014e-308")),
+    (112, "lib", ("ensures* { specs.WasSet self.now }", "ensures { \u22a4 } ensures* { specs.WasSet self.now }")),
+    (113, "lib", ("use core::marker::Owns;", "use core::marker::Owns; ")),
+)
+NEXT_WRONG = (
+    (22, "lib", "f64::MIN_POSITIVE", "f64::MIN", "the bodies"),
+    (22, "lib", "f64::MIN_POSITIVE", "f64::from_bits(1)", "the bodies"),
+    (22, "next", "x + f64::MIN_POSITIVE", "x + f64::EPSILON", "the bodies"),
+    (58, "lib", "AtomicBool::new(false)", "AtomicBool::new(true)", "the text must be the one"),
+    (58, "lib", "set: AtomicBool::new(false)", "set: AtomicBool::default()", "the text must be the one"),
+    (58, "*", "use core::sync::atomic::{AtomicBool, Ordering};", "use core::sync::atomic::Ordering; use crate::flag::AtomicBool;", "which no unit has in `imports`"),
+    (58, "next", "#[derive(Default)]", "", "does not derive `Default`"),
+    (112, "lib", "ensures* { specs.WasSet self.now }", "requires* { specs.WasSet self.now }", "no rule covers"),
+    (112, "lib", "ensures* { specs.WasSet self.now }", "ensures** { specs.WasSet self.now }", "no rule covers"),
+    (113, "lib", "unsafe impl Owns for Flag", "impl Owns for Flag", "can give a meaning to an operator"),
+    (113, "lib", "unsafe impl Owns for Flag", "unsafe impl Drop for Flag", "has an attribute that no rule covers: unsafe"),
+    (113, "lib", "use core::marker::Owns;", "use other::Owns;", "can give a meaning to an operator"),
+    (113, "lib", "ghost Value = { specs.FlagName };", "fn drop(&mut self) { }", "can give a meaning to an operator"),
+)
+
+
 SEEN = {
     "scx-num/src/lib": "pub mod flat; pub mod wide; pub mod far; pub use flat::{Flat, flat};",
     "scx-num/src/flat": "pub struct Flat(f64); pub fn flat() -> Flat { Flat(0.0) } #[cfg(test)] mod tests { use crate::far::Far; }",
@@ -6535,6 +6616,7 @@ def examples():
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
         ("76 to 111", LATER, LATER_FINE, LATER_WRONG),
+        ("112 to 113", NEXT, NEXT_FINE, NEXT_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]

@@ -53,20 +53,17 @@ UNIT = Unit(
     },
     structs={
         **{("lib", n): "search" for n in ("Work", "Part")},
-        **{("lib", n): "chain" for n in ("Reading",)},
+        **{("lib", n): "chain" for n in ("Reached", "Extreme", "Range", "Reading")},
     },
     enums={
         **{("lib", n): "search" for n in ("Halt", "End")},
+        ("lib", "Verdict"): "chain",
     },
     impls={
         ("lib", f"<Part as {name}>"): ("search", ()) for name in ("PartialEq", "Eq", "PartialOrd", "Ord")
     },
     unlike={
         **{("lib", f"struct {n}"): ("search", "Rattle has the type parameters `Question` and `C: Chain<Question>`: `Chain` is a trait there, and Rust names the struct `Chain`") for n in ("Ask", "Found", "Hunt")},
-        **{
-            ("lib", n): ("chain", "it has `Clone` and `PartialEq` only in Rust")
-            for n in ("struct Reached", "struct Extreme", "struct Range", "enum Verdict")
-        },
         ("lib", "enum ChainError"): ("chain", "Rattle has only the cases that the search gives"),
     },
     # The struct `Chain` of Rust is a trait here, with the two functions that the search uses.

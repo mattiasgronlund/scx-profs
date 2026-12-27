@@ -3,17 +3,19 @@ from RattleGenerated.Prelude use ThisTarget
 mod Search ⦃this_target : ThisTarget⦄ where
 
 from Rattle.global_solve.crate.needs use
-    search-returns-else-first-clause-causes-goal, search-returns-then-any-clause-causes-goal,
-    search-returns-else-new-clause-causes-goal, search-returns-else-halves-clause-causes-goal,
+    search-returns-else-next-clause-causes-goal, search-returns-then-any-clause-causes-goal,
+    search-returns-in_err-branch-clause-causes-goal, search-returns-in_err-a-clause-causes-goal,
     search-loop-stack-init-goal, search-loop-stack-preserved-2-goal, search-loop-stack-preserved-3-goal, search-loop-stack-preserved-goal,
     search-loop-stack-smaller-2-goal, search-loop-stack-smaller-3-goal, search-loop-stack-smaller-goal,
-    search-returns-else-halves-clause-visits-goal, search-returns-in_err-local_solve-clause-visits-goal,
+    search-returns-in_err-a-clause-visits-goal, search-returns-in_err-local_solve-clause-visits-goal,
     search-returns-in_err-may_contain-clause-visits-goal, search-returns-in_err-tree-clause-visits-goal
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.budget.specs use WORD_MAX, left, spent
 from Rattle.budget.types use Budget
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Traits.Listing.Items use items
+from Rattle.core.specs.Traits.Iterator use
+    Flattening, Flattens, Fuses, Lifted, Refills, Runs, Steps, YieldsFirst, YieldsFirstBy, begins, listed, turns, values
 from Rattle.core.specs.Lemmas.Traits.Listing.Results use any_passes
 from RattleLanguage.Options use any
 from std.Bool use Bool, false, true
@@ -28,7 +30,7 @@ from Rattle.split_tree.specs.Contracts use Linked, Links, Wired, links
 from Rattle.split_tree.types use Node, NodeId
 from RattleGenerated.Prelude use None, Option, Some, inl, inr, ⊤, ◌⊎◌
 from RattleOwnership.References use RefValue
-from native.List use get_elem?, get_elem?-eq-none, length, set, take
+from native.List use drop, get_elem?, get_elem?-eq-none, length, set, take
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -226,6 +228,74 @@ one_there [] yes' = absurd (grind only (yes'))
 one_there (None ∷ _) _ = (0, refl)
 one_there (Some _ ∷ heads) yes' = let (i, at) = one_there heads yes' in (suc i, at)
 
+-- `flatten` gives nothing for a list that is not empty: then one of the items is `None`.
+abbrev Made : {D : Type 0} → RefValue (Option D) → List (RefValue D) → Type 0
+Made x made = values made ≡ listed x.now
+
+mod _ {ℓ} {D : Type 0} where
+  abbrev Outer : Steps {ℓ} (List (Option D)) (RefValue (Option D))
+  Outer = Lifted {ℓ} (YieldsFirstBy (λ x. x.now))
+
+  abbrev Inner : Steps {ℓ} (List (RefValue D)) (RefValue D)
+  Inner = Lifted {ℓ} YieldsFirst
+
+  head_at : (heads : List (Option D)) (i : ℕ) (y : Option D) (rest : List (Option D))
+      → drop i heads ≡ y ∷ rest → (get_elem? heads i ≡ Some y) × (drop (suc i) heads ≡ rest)
+  head_at [] i y rest is = absurd grind
+  head_at (x ∷ heads) zero y rest is = (grind, grind)
+  head_at (x ∷ heads) (suc i) y rest is = head_at heads i y rest is
+
+  part_left : (heads : List (Option D)) {after : Option (List (Option D))} {f : ⊤} {kept : Option (List (RefValue D))}
+      → Runs (Fuses Outer) (Refills Inner Made) (Some heads) tt None after f kept
+      → (i : ℕ) × (after ≡ Some (drop i heads))
+  part_left heads begins = (0, refl)
+  part_left heads (turns rest f kept x after g next runs step _) =
+      let (i, is) = part_left heads runs in
+      let (left, gives, after_is) = subst (λ s. Fuses Outer s (Some x) after) is step in
+      (suc i, after_is ∙ ap Some (sym (head_at heads i x.now left gives.lower).1))
+
+  nothing_in : (x : Option D) → listed x ≡ [] → x ≡ None
+  nothing_in None _ = refl
+  nothing_in (Some _) no' = absurd grind
+
+  none_found : (heads : List (Option D)) → 0 < length heads → {before after : Flattening (List (Option D)) (List (RefValue D))}
+      → before ≡ record { source = Some heads; front = None; back = None } → Flattens Inner Made Outer before None after
+      → (i : ℕ) × (get_elem? heads i ≡ Some None)
+  none_found heads some {before} {after} is step = go (subst (λ b. Flattens Inner Made Outer b None after) is step)
+    where
+      go : Flattens Inner Made Outer (record { source = Some heads; front = None; back = None }) None after → (i : ℕ) × (get_elem? heads i ≡ Some None)
+      go (rest, kept, runs, inl more) = absurd (more.0 refl)
+      go (rest, kept, begins, inr (_, (_, ended, _), _)) = absurd (grind only (some, ended.lower.0))
+      go (rest, kept, turns before' f kept' x _ g _ runs given (_, made, is_made, is_next), inr (stop, _, _)) =
+          let (i, left_is) = part_left heads runs in
+          let (left, gives, _) = subst (λ s. Fuses Outer s (Some x) rest) left_is given in
+          let (_, ended, _) = subst (λ k. Fuses Inner k None after.front) is_next stop in
+          let none_is : x.now ≡ None = nothing_in x.now (sym is_made ∙ ap values ended.lower.0) in
+          (i, (head_at heads i x.now left gives.lower).0 ∙ ap Some none_is)
+
+-- What `nodes.get(i).and_then(|n| n.children())` gives
+mod _ {ℓ} {T : Type 0} (nodes : List (RefValue (Node T))) (i : ℕ) where
+  halved : (ab : List NodeId) {Post : RefValue (RefValue (Node T)) → Type ℓ} {Gone : Type ℓ}
+      → (found : Option (RefValue (RefValue (Node T)))) (result : Option (List NodeId)) → result ≡ Some ab
+      → ((v : RefValue (RefValue (Node T))) → found ≡ Some v → get_elem? nodes i ≡ Some v.now)
+      → elim found [ | Some v ↦ Post v | None ↦ (result ≡ None) × Gone ]
+      → ((v : RefValue (RefValue (Node T))) → Post v → result ≡ v.now.now.children)
+      → (n : RefValue (Node T)) × (get_elem? nodes i ≡ Some n) × (n.now.children ≡ Some ab)
+  halved ab (Some v) result is at made law = (v.now, at v refl, sym (law v made) ∙ is)
+  halved ab None result is at made law = absurd (grind only (is, made.0))
+
+  unhalved : {Post : RefValue (RefValue (Node T)) → Type ℓ} {Gone : Type ℓ}
+      → (found : Option (RefValue (RefValue (Node T)))) (result : Option (List NodeId)) → result ≡ None
+      → ((v : RefValue (RefValue (Node T))) → found ≡ Some v → get_elem? nodes i ≡ Some v.now)
+      → (found ≡ None → get_elem? nodes i ≡ None)
+      → elim found [ | Some v ↦ Post v | None ↦ (result ≡ None) × Gone ]
+      → ((v : RefValue (RefValue (Node T))) → Post v → result ≡ v.now.now.children)
+      → (n : RefValue (Node T)) → get_elem? nodes i ≡ Some n → n.now.children ≡ None
+  unhalved (Some v) result is at none_at made law n here =
+      let same : v.now ≡ n = grind only (at v refl, here) in
+      ap (λ n. n.now.children) (sym same) ∙ sym (law v made) ∙ is
+  unhalved None result is at none_at made law n here = absurd (grind only (none_at refl, here))
+
 -- ---- The end of the search
 
 visits_grow : (h k : ℕ) → visits_below h ≤ visits_below (h + k)
@@ -341,24 +411,21 @@ search-loop-stack-init g it =
     let trees = it.args.trees in
     let lent = it.iter_mut.ensures.value in
     let heads : Heads trees it.borrow-iter_mut.new =
-        subst (Heads trees) (grind (auto)) (elim it.after-loop-slot.branch [
-          | inl way ↦ absurd (grind (auto))
-          | inr way ↦ it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))
-        ]) in
+        subst (Heads trees) (grind (auto)) (it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))) in
     let tested : it.any.result ≡ any (λ r. elim r [ Some _ ↦ false | None ↦ true ]) it.borrow-iter_mut.new =
       any_passes {test = λ r. elim r [ Some _ ↦ false | None ↦ true ]} it.any.ensures.value
-        (items {view = λ x. x.now} {source = it.iter.result} {list = it.borrow-iter_mut.new} it.iter.ensures.value)
+        (items {view = λ x. x.now} {source = it.iter-2.result} {list = it.borrow-iter_mut.new} it.iter-2.ensures.value)
         ((λ _ _ made. grind (made)), (λ _ _ made. grind (made))) in
-    let roots_are = steps_map _ (λ r. elim r [ Some id ↦ id | None ↦ it.in-Some-first-2.field-0 ]) _ (λ x y t made. (grind (made), grind (made))) _ _
-      it.map-roots.ensures.value in
+    let roots_are = steps_map _ (λ r. elim r [ Some id ↦ id | None ↦ it.in-Some-next.field-0.now ]) _ (λ x y t made. (grind (made), grind (made))) _ _
+      it.vec!map.ensures.value in
     ((λ n start. (0, subst (g.S-BranchSolver.after it.args.hooks.old it.args.found.old) {x = n} {y = 0 + n} (omega only) start, λ _. (refl, omega only))),
      λ roots leaves at below.
-       let same : it.map-roots.result ≡ roots = roots_are ∙ same_roots trees _ roots it.in-Some-first-2.field-0 heads at in
+       let same : it.vec!map.result ≡ roots = roots_are ∙ same_roots trees _ roots it.in-Some-next.field-0.now heads at in
        inr (subst (λ s. OnStack trees s leaves) (sym it.vec!from_array-stack.ensures.value)
          (inl (subst (λ r. Below trees r leaves) (sym same) below))),
      subst (AllPlaced trees) (sym it.vec!from_array-stack.ensures.value)
        (subst (λ r. (nodes : List (RefValue (Node _))) × Placed trees r nodes) (sym roots_are)
-        (roots_placed trees it.borrow-iter_mut.new it.in-Some-first-2.field-0 heads (none_there _ (sym tested ∙ it.if-any.is))), tt))
+        (roots_placed trees it.borrow-iter_mut.new it.in-Some-next.field-0.now heads (none_there _ (sym tested ∙ it.if-any.is))), tt))
 
 pub search-returns-in_err-may_contain-clause-visits {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-in_err-may_contain-clause-visits-goal {𝓁}
 search-returns-in_err-may_contain-clause-visits g it =
@@ -371,7 +438,7 @@ pub search-loop-stack-preserved {𝓁} : ⦃the-SplitTree-read : SplitTree-read-
 search-loop-stack-preserved g it =
     let after = g.S-BranchSolver.after in
     let settled = g.S-BranchSolver.settled in
-    let branch = it.in-Some-new.field-0 in
+    let branch = it.in_ok-branch.field-0 in
     let ids = it.in-Some-pop.field-0 in
     let placed : Placed it.args.trees ids branch.nodes = grind (auto) in
     let stack_is : it.loop-stack.stack ≡ it.borrow-pop.new ++ ids ∷ [] =
@@ -400,7 +467,7 @@ pub search-loop-stack-preserved-2 {𝓁} : ⦃the-SplitTree-read : SplitTree-rea
 search-loop-stack-preserved-2 g it =
     let after = g.S-BranchSolver.after in
     let settled = g.S-BranchSolver.settled in
-    let branch = it.in-Some-new.field-0 in
+    let branch = it.in_ok-branch.field-0 in
     let ids = it.in-Some-pop.field-0 in
     let placed : Placed it.args.trees ids branch.nodes = grind (auto) in
     let stack_is : it.loop-stack.stack ≡ it.borrow-pop.new ++ ids ∷ [] =
@@ -449,8 +516,8 @@ search-returns-in_err-tree-clause-visits g it =
       ] in
     moved after before it.args.budget.old _ _ _ _ _ _ it.end-hooks it.end-found it.end-budget asked
 
-pub search-returns-else-halves-clause-visits {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-else-halves-clause-visits-goal {𝓁}
-search-returns-else-halves-clause-visits g it =
+pub search-returns-in_err-a-clause-visits {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-in_err-a-clause-visits-goal {𝓁}
+search-returns-in_err-a-clause-visits g it =
     let after = g.S-BranchSolver.after in
     let before = after it.args.hooks.old it.args.found.old in
     let charged : Visits before (after it.borrow-may_contain.new it.loop-stack.found) it.args.budget.old it.borrow-charge.new =
@@ -469,7 +536,7 @@ pub search-loop-stack-preserved-3 {𝓁} : ⦃the-SplitTree-read : SplitTree-rea
 search-loop-stack-preserved-3 g it =
     let after = g.S-BranchSolver.after in
     let settled = g.S-BranchSolver.settled in
-    let branch = it.in-Some-new.field-0 in
+    let branch = it.in_ok-branch.field-0 in
     let ids = it.in-Some-pop.field-0 in
     let placed : Placed it.args.trees ids branch.nodes = grind (auto) in
     let stack_is : it.loop-stack.stack ≡ it.borrow-pop.new ++ ids ∷ [] =
@@ -488,10 +555,11 @@ search-loop-stack-preserved-3 g it =
     let i = it.in_ok-tree.field-0.tree in
     let first = it.borrow-get_mut.new in
     let second = it.borrow-get_mut-in-Some.new in
-    let a = it.element-halves-field-0.value in
-    let b = it.element-halves-field-0-2.value in
+    let a = it.element-value.value in
+    let b = it.element-value-2.value in
     let at_halves : (n : RefValue (Node _)) × (get_elem? branch.nodes i ≡ Some n) × (n.now.children ≡ Some (a ∷ b ∷ [])) =
-      elim it.match-get.branch [ | inl way ↦ (way.in-Some-get.field-0.now, grind (auto), grind only (way.children-halves.ensures.value, way.halves-is, it.in-Some-halves.is) ∙ ap Some (both it.in-Some-halves.field-0 a b (grind (auto)) it.element-halves-field-0.is it.element-halves-field-0-2.is)) | inr way ↦ absurd (grind (auto)) ] in
+      let (n, at, split) = halved branch.nodes i it.in_ok-a.field-0 it.get.result _ (grind (auto)) (λ v is. grind (auto, is)) it.and_then.ensures.value (λ _ made. grind (made)) in
+      (n, at, split ∙ ap Some (both it.in_ok-a.field-0 a b (grind (auto)) it.element-value.is it.element-value-2.is)) in
     let put : (first ≡ set ids i it.match-order.value-field-0) × (second ≡ set ids i it.match-order.value-field-1) =
       elim it.after-match.branch [ | inl way ↦ (grind (auto), grind (auto)) | inr way ↦ absurd (grind (auto)) ] in
     let ways : ((first ≡ set ids i a) × (second ≡ set ids i b)) ⊎ ((first ≡ set ids i b) × (second ≡ set ids i a)) =
@@ -525,7 +593,7 @@ search-loop-stack-preserved-3 g it =
 
 pub search-loop-stack-smaller-3 {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-loop-stack-smaller-3-goal {𝓁}
 search-loop-stack-smaller-3 g it =
-    let branch = it.in-Some-new.field-0 in
+    let branch = it.in_ok-branch.field-0 in
     let ids = it.in-Some-pop.field-0 in
     let placed : Placed it.args.trees ids branch.nodes = grind (auto) in
     let stack_is : it.loop-stack.stack ≡ it.borrow-pop.new ++ ids ∷ [] =
@@ -533,10 +601,11 @@ search-loop-stack-smaller-3 g it =
     let i = it.in_ok-tree.field-0.tree in
     let first = it.borrow-get_mut.new in
     let second = it.borrow-get_mut-in-Some.new in
-    let a = it.element-halves-field-0.value in
-    let b = it.element-halves-field-0-2.value in
+    let a = it.element-value.value in
+    let b = it.element-value-2.value in
     let at_halves : (n : RefValue (Node _)) × (get_elem? branch.nodes i ≡ Some n) × (n.now.children ≡ Some (a ∷ b ∷ [])) =
-      elim it.match-get.branch [ | inl way ↦ (way.in-Some-get.field-0.now, grind (auto), grind only (way.children-halves.ensures.value, way.halves-is, it.in-Some-halves.is) ∙ ap Some (both it.in-Some-halves.field-0 a b (grind (auto)) it.element-halves-field-0.is it.element-halves-field-0-2.is)) | inr way ↦ absurd (grind (auto)) ] in
+      let (n, at, split) = halved branch.nodes i it.in_ok-a.field-0 it.get.result _ (grind (auto)) (λ v is. grind (auto, is)) it.and_then.ensures.value (λ _ made. grind (made)) in
+      (n, at, split ∙ ap Some (both it.in_ok-a.field-0 a b (grind (auto)) it.element-value.is it.element-value-2.is)) in
     let put : (first ≡ set ids i it.match-order.value-field-0) × (second ≡ set ids i it.match-order.value-field-1) =
       elim it.after-match.branch [ | inl way ↦ (grind (auto), grind (auto)) | inr way ↦ absurd (grind (auto)) ] in
     let ways : ((first ≡ set ids i a) × (second ≡ set ids i b)) ⊎ ((first ≡ set ids i b) × (second ≡ set ids i a)) =
@@ -559,49 +628,46 @@ names_of (solve-SolveError.Num _) no' = absurd (grind only (no'))
 names_of (solve-SolveError.CallFailed _ _) no' = absurd (grind only (no'))
 names_of (solve-SolveError.Eval _) no' = absurd (grind only (no'))
 
-pub search-returns-else-first-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-else-first-clause-causes-goal {𝓁}
-search-returns-else-first-clause-causes g it error is =
+pub search-returns-else-next-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-else-next-clause-causes-goal {𝓁}
+search-returns-else-next-clause-causes g it error is =
     let trees = it.args.trees in
     let lent = it.iter_mut.ensures.value in
     let heads : Heads trees it.borrow-iter_mut.new =
-        subst (Heads trees) (grind (auto)) (elim it.after-loop-slot.branch [
-          | inl way ↦ absurd (grind (auto))
-          | inr way ↦ it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))
-        ]) in
-    let none_first : get_elem? it.borrow-iter_mut.new 0 ≡ Some None = grind (auto, get_elem?-eq-none) in
-    inr (inr (inr (names_of error (grind (auto)), inl (empty_tree trees it.borrow-iter_mut.new 0 heads none_first))))
+        subst (Heads trees) (grind (auto)) (it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))) in
+    let (i, at) = none_found it.borrow-iter_mut.new (grind (auto))
+      (it.flatten.ensures.value ∙ ap (λ s. record { source = Some s; front = None; back = None }) it.iter.ensures.value)
+      (subst (λ given. Flattens Inner Made Outer it.flatten.result given it.borrow-next-2.new) it.in-None-next.is it.next-any.ensures.value) in
+    inr (inr (inr (names_of error (grind (auto)), inl (empty_tree trees it.borrow-iter_mut.new i heads at))))
 
 pub search-returns-then-any-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-then-any-clause-causes-goal {𝓁}
 search-returns-then-any-clause-causes g it error is =
     let trees = it.args.trees in
     let lent = it.iter_mut.ensures.value in
     let heads : Heads trees it.borrow-iter_mut.new =
-        subst (Heads trees) (grind (auto)) (elim it.after-loop-slot.branch [
-          | inl way ↦ absurd (grind (auto))
-          | inr way ↦ it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))
-        ]) in
+        subst (Heads trees) (grind (auto)) (it.loop-slot.invariant.1 (no_more _ _ (grind (auto)) (grind (auto)))) in
     let tested : it.any.result ≡ any (λ r. elim r [ Some _ ↦ false | None ↦ true ]) it.borrow-iter_mut.new =
       any_passes {test = λ r. elim r [ Some _ ↦ false | None ↦ true ]} it.any.ensures.value
-        (items {view = λ x. x.now} {source = it.iter.result} {list = it.borrow-iter_mut.new} it.iter.ensures.value)
+        (items {view = λ x. x.now} {source = it.iter-2.result} {list = it.borrow-iter_mut.new} it.iter-2.ensures.value)
         ((λ _ _ made. grind (made)), (λ _ _ made. grind (made))) in
     let (i, at) = one_there it.borrow-iter_mut.new (sym tested ∙ it.if-any.is) in
     inr (inr (inr (names_of error (grind (auto)), inl (empty_tree trees it.borrow-iter_mut.new i heads at))))
 
-pub search-returns-else-new-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-else-new-clause-causes-goal {𝓁}
-search-returns-else-new-clause-causes g it error is =
+pub search-returns-in_err-branch-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-in_err-branch-clause-causes-goal {𝓁}
+search-returns-in_err-branch-clause-causes g it error is =
     let ids = it.in-Some-pop.field-0 in
     let stack_is : it.loop-stack.stack ≡ it.borrow-pop.new ++ ids ∷ [] =
       popped it.loop-stack.stack ids (grind (auto)) ∙ ap (λ r. r ++ ids ∷ []) (sym it.pop.ensures.rest) in
     let (nodes, placed) = (placed_rest it.args.trees it.borrow-pop.new ids (subst (AllPlaced it.args.trees) stack_is it.loop-stack.invariant.2)).1 in
-    let none_made : Branches it.args.trees ids None = subst (Branches it.args.trees ids) it.in-None-new.is it.new-branch.ensures.value in
+    let none_new : it.new.result ≡ None = grind (auto) in
+    let none_made : Branches it.args.trees ids None = subst (Branches it.args.trees ids) none_new it.new.ensures.value in
     absurd (none_made nodes (grind (auto)) placed)
 
-pub search-returns-else-halves-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-else-halves-clause-causes-goal {𝓁}
-search-returns-else-halves-clause-causes g it error is =
-    let branch = it.in-Some-new.field-0 in
+pub search-returns-in_err-a-clause-causes {𝓁} : ⦃the-SplitTree-read : SplitTree-read-Hidden {𝓁}⦄ → search-returns-in_err-a-clause-causes-goal {𝓁}
+search-returns-in_err-a-clause-causes g it error is =
+    let branch = it.in_ok-branch.field-0 in
     let ids = it.in-Some-pop.field-0 in
     let placed : Placed it.args.trees ids branch.nodes = grind (auto) in
     let split = it.in_ok-tree.field-0 in
     let leaf : Unsplit branch.nodes split.tree =
-      λ n at. elim it.match-get.branch [ | inl way ↦ grind (auto) | inr way ↦ absurd (grind (auto, at, get_elem?-eq-none)) ] in
+      λ n at. grind only (unhalved branch.nodes split.tree it.get.result _ (grind (auto)) (λ v is. grind (auto, is)) (λ is. grind (auto, is, get_elem?-eq-none)) it.and_then.ensures.value (λ _ made. grind (made)) n at) in
     inr (inr (inr (names_of error (grind (auto)), inr (ids, branch.nodes, split, placed, it.split_choice-tree.ensures.picks split (grind (auto)), leaf))))
