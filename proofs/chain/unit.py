@@ -38,6 +38,11 @@ UNIT = Unit(
             "Vec3": "scx_num::vector3d",
         }
     },
+    closures={
+        ("lib", "tangent_chain_order"): ("walk = |first: Step| -> Result<Vec<Step>, Branches>",),
+        ("lib", "joined"): ("ends = |s: Step| -> Option<[Point3; 2]>",),
+        ("lib", "shared"): ("share = |r: Real| -> Real",),
+    },
     fixed={
         ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
     },

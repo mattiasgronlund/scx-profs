@@ -5833,7 +5833,7 @@ LATER_WRONG = (
     (105, "lib", "for l in v {", "for l in v.iter().rev() {", "repeated (later): the bodies"),
     (105, "lib", "l.iter().zip(l.iter().skip(1))", "l.iter().zip(l.iter().skip(2))", "repeated (later): the bodies"),
     (105, "lib", "n = a; } } n }", "n = a; } n = 0; } n }", "repeated (later): the bodies"),
-    (105, "*", "u64 { let mut n = 0; for", "u64 { let mut n = 0; let v = v; for", "repeated (later): the bodies"),
+    (105, "*", "(v: &[Vec<u64>]) -> u64 { let mut n = 0;", "(v: &[Vec<u64>]) -> u64 { let v = v; let mut n = 0;", "repeated (later): the bodies"),
     (25, "lib", "measured<level l, T: Elem<l>>", "measured<level l, T: Elem<T>>", "measured (later)"),
     (25, "lib", "measured<level l, T: Elem<l>>(x: T)", "measured<level l, T: Elem<l>>(x: Elem<l>)", "measured (later)"),
     (25, "later", "measured<T: Elem>", "measured<T: Elem<u64>>", "measured (later)"),
