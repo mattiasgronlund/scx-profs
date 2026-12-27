@@ -13,7 +13,8 @@ BOUNDED = (
 )  # fmt: skip
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
-    "invalid",
+    "invalid", "eval_1d", "push_new", "bernstein_halves", "bisect", "bernstein_roots", "roots_in", "simple_root",
+    "newton_root", "polygon_crossing", "value_and_slope",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -33,7 +34,8 @@ UNIT = Unit(
         **{("lib", f"Bounded::{n}"): "bernstein" for n in BOUNDED},
         ("rt_error", "NumError::invalid_input"): "error",
     },
-    structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein"},
+    structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
+             ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein"},
     enums={("lib", "Half"): "bernstein"},
     imports={},
     fixed={},
@@ -42,9 +44,12 @@ UNIT = Unit(
         " use error::{Invalid, NumError, Result}; type Real = MaybeNan<f64>;",
     },
     rattle_only={
-        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
+        " fn next_down(self) -> Self; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
-        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+        " fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
+        " fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
     },
     part=True,
 )
