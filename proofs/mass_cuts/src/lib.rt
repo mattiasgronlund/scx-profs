@@ -1,7 +1,8 @@
 //! The parts of a cell's box: `net_lines` of `crates/scx-mass/src/breaks.rs`, and `rough` and `patches` of
 //! `crates/scx-mass/src/enclose.rs`. The functions follow the Rust files line by line.
 //!
-//! `Surface` is a small model of the surface: the net that stands for it, and its periods. `specs/Lines.antt` has the promises.
+//! `Lined` is what `patches` reads of a surface: the net that stands for it, and its periods. `Sided` connects the functions of this
+//! crate and `reading` of `mass_rim` to the trait `Face`, for which `rim` is proved. `specs/Lines.antt` has the promises.
 
 #![targets("x86_64-linux")]
 
@@ -10,13 +11,14 @@ use core::num::MaybeNan;
 
 use interval::Ivl;
 use mass_patch::cuts_within;
-use mass_rim::Patch;
+use mass_rim::{Face, Flux, Patch, Surface, reading};
 use ranges::ParamDomain;
-use vectors::FloatTests;
+use vectors::{FloatTests, Point2};
 
 ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.mass_cuts.types use ParamAxis };
 ghost { from native.List use length };
+ghost { from RattleFloats.Value use IsFinite };
 ghost { use Rattle.mass_rim.specs as rim_specs };
 ghost { use Rattle.interval.specs as interval_specs };
 
@@ -89,7 +91,7 @@ impl NurbsSurface {
 }
 
 /// What the lines of a surface come from.
-pub trait Surface: Copy {
+pub trait Lined: Copy {
     /// What `arc_breaks` promises.
     ghost Arced: { Self → types.Dir → (lo hi : Float) → List Float → Type 0 };
     ghost arced_law: { (s : Self) → (dir : types.Dir) → (lo hi : Float) → (l : List Float) → Arced s dir lo hi l → specs.LinesIn lo hi l };
@@ -107,7 +109,7 @@ pub trait Surface: Copy {
 
 /// A net's knot lines across `dir` within `(lo, hi)` as `which` says.
 #[partial]
-pub fn net_lines<S: Surface>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -> Vec<Real>
+pub fn net_lines<S: Lined>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -> Vec<Real>
     ensures { specs.LinesAs which range.0 range.1 result }
 {
     let (lo, hi) = range;
@@ -181,7 +183,7 @@ pub fn net_lines<S: Surface>(s: &S, dir: Dir, range: (Real, Real), which: Lines)
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`.
 #[partial]
-pub fn rough<S: Surface>(s: &S, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+pub fn rough<S: Lined>(s: &S, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
     ensures { specs.LinesIn lo hi result }
 {
     if s.net_of().is_some() {
@@ -194,7 +196,7 @@ pub fn rough<S: Surface>(s: &S, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
 
 /// Every patch a box `[u] x [v]` meets, as its part of the box.
 #[partial]
-pub fn patches<S: Surface>(s: &S, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+pub fn patches<S: Lined>(s: &S, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
     ensures { rim_specs.CutsBox u v result }
 {
     if !(u.is_finite() && v.is_finite()) {
@@ -227,4 +229,30 @@ pub fn patches<S: Surface>(s: &S, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
             .flat_map(|&a| vs.iter().map(move |&b| Patch { u: a, v: b }))
             .collect(),
     )
+}
+
+/// A surface with a flux: what `rim` reads of a face.
+#[derive(Clone, Copy)]
+pub struct Sided<S> {
+    pub surface: S,
+    pub flux: Flux,
+}
+
+impl<S: Lined + Surface> Face for Sided<S> {
+    type Fail = S::Fail;
+
+    ghost formula = { λ f near. rim_specs.formula_of f.flux.axis f.flux.at (S-Surface.taylor f.surface near) };
+    ghost Parts = { λ _ u v among. rim_specs.CutsBox u v among };
+    ghost Fine = { λ f. IsFinite f.flux.at };
+    ghost Reading = { λ f u v near r. rim_specs.ReadBy f.flux.axis f.flux.at (S-Surface.Evaluated f.surface near) u v r };
+    ghost reading_law = { λ f u v near r fine made. rim_specs.read_by f.flux.axis f.flux.at (S-Surface.Evaluated f.surface near) (S-Surface.taylor f.surface near) u v r (S-Surface.evaluated_law f.surface near) fine made };
+    ghost parts_law = { λ _ _ _ _ cut. cut };
+
+    fn patches(self, u: Ivl, v: Ivl) -> Option<Vec<Patch>> {
+        patches(&self.surface, u, v)
+    }
+
+    fn read(self, u: Ivl, v: Ivl, near: Point2) -> Result<Ivl, S::Fail> {
+        reading(self.surface, self.flux, u, v, near)
+    }
 }
