@@ -82,7 +82,7 @@ UNIT = Unit(
         " use extents::{Extent3d, LineHit}; use geom::plane::Plane; use polynomial::solve_quadratic;"
         " use ranges::{ BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, Extent1d, ExtentPointType, FloatTests, Hull1d, ScaledZero,"
         " are_same, is_zero, is_zero_to_tol, }; use vectors::{Axis, Point3, UnitVec3, Vec3, sqrt};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl BoxBasis {} impl Projection {} impl Sizer {} impl PseudoBox {}",
     },
     structs={("lib", n): "pseudo_box" for n in ("BoxBasis", "SignedAxis", "PointSized", "Linear", "Planar", "PseudoBox", "Sizer")},
     enums={("lib", "Projection"): "pseudo_box"},

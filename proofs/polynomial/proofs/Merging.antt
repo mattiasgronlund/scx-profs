@@ -15,14 +15,16 @@ from Rattle.polynomial.crate.proofs.Rooted use eq_goes, eq_of_neither, lt_goes, 
 from Rattle.polynomial.crate.proofs.Sizes use if_false, if_true
 from Rattle.polynomial.specs.Contracts use pushed, pushed_distinct, same_last
 from Rattle.polynomial.specs.Model use nought
-from Rattle.polynomial.specs.Splitting use Ascends, IsMerged
+from Rattle.polynomial.specs.Splitting use Ascends, IsMerged, NoNaN
+from Rattle.polynomial.specs.Order use AllFinite, Ascending
 from Rattle.sort.specs.Contracts use total
 from Rattle.sort.specs.Lemmas.Ranks use not_under
-from RattleFloats.Ieee use Float, binary64, fits, is_nan
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, nan
+from RattleFloats.Value use IsFinite
 from RattleFloats.Support.Numbers use T, leb
 from RattleIeee.Compare use eq, lt
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-append, take
-from std.Bool use false, true
+from std.Bool use false, true, true≢false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
@@ -259,6 +261,12 @@ merges xs clean sorted =
       ],
       λ few. comes [] xs (omega only few) clean)
 
+take_all : (m : ℕ) (l : List Float) → length l ≤ m → take m l ≡ l
+take_all zero [] few = refl
+take_all zero (_ ∷ _) few = absurd (omega only few)
+take_all (suc m) [] few = refl
+take_all (suc m) (x ∷ l) few = ap (λ l. x ∷ l) (take_all m l (omega only few))
+
 -- `merged`: of the inputs, the first m are sorted, and then `push_distinct` takes them.
 pub merged_roots : (a b slots : List Float) (m : ℕ) (part : MutValue (List Float)) → Fills m slots (a ++ b) → length slots ≡ 8
     → part.old ≡ take m slots → Permᴰ part.old part.new → length part.new ≡ length part.old → Sorts total part
@@ -284,15 +292,84 @@ merged_roots a b slots m part fills eight old-is moves long (sorted, (source, fr
         let few_new : length part.new ≤ 4 = omega only (long, ap length every, total_small) in
         let (r, (i, at), equal) = keep few_new y (moves_to moves h y (subst (λ l. HasAt l h y) (sym every) has)) in
         (i, r, at, equal))
-  where
-    take_all : (m : ℕ) (l : List Float) → length l ≤ m → take m l ≡ l
-    take_all zero [] few = refl
-    take_all zero (_ ∷ _) few = absurd (omega only few)
-    take_all (suc m) [] few = refl
-    take_all (suc m) (x ∷ l) few = ap (λ l. x ∷ l) (take_all m l (omega only few))
 
 -- One turn of the first loop
 pub fills_on : (n k : ℕ) (s : Float) (slots left all : List Float) (inputs : List Float)
     → ((k : ℕ) → Fills k (s ∷ slots) (s ∷ left) → Fills (n + k) all inputs) → Fills k slots left → Fills (n + 1 + k) all inputs
 fills_on n k s slots left all inputs before fills =
     subst (λ m. Fills m all inputs) omega (before (suc k) (refl, fills))
+
+-- ---- NaNs
+not_a_root : (r x : Float) → is_nan x ≡ true → eq r (x +ᶠ nought) ≡ true → ⊥
+not_a_root r (nan _ _ _) _ same = grind_qf only same
+not_a_root r (inf _) never _ = absurd (true≢false (sym never))
+not_a_root r (fin _ _ _) never _ = absurd (true≢false (sym never))
+
+still_nan : (x : Float) → is_nan x ≡ true → is_nan (x +ᶠ nought) ≡ true
+still_nan (nan _ _ _) _ = refl
+still_nan (inf _) never = absurd (true≢false (sym never))
+still_nan (fin _ _ _) never = absurd (true≢false (sym never))
+
+-- A NaN of the inputs gives a NaN in the roots.
+nan_comes : (acc xs : List Float) → length acc + length xs ≤ 4 → (i : ℕ) (y : Float) → HasAt xs i y → is_nan y ≡ true
+    → (r : Float) × In r (run acc xs) × (is_nan r ≡ true)
+nan_comes acc [] few i y has wrong = absurd (grind only has)
+nan_comes acc (x ∷ xs) few zero y has wrong =
+    let x' = x +ᶠ nought in
+    let x-is : is_nan x ≡ true = subst (λ x. is_nan x ≡ true) (grind only has) wrong in
+    elim (stepped acc x') [
+      | inl (is, inl (r, at, same)) ↦ absurd (not_a_root r x x-is same)
+      | inl (is, inr full) ↦ absurd (omega only (full, few))
+      | inr (is, _) ↦ (x', stays _ xs x' (subst (In x') (sym is) (_, ending acc x')), still_nan x x-is)
+    ]
+nan_comes acc (x ∷ xs) few (suc i) y has wrong =
+    let x' = x +ᶠ nought in
+    let room : length (pushed_distinct acc x') + length xs ≤ 4 = elim (stepped acc x') [
+      | inl (is, _) ↦ subst (λ l. length l + length xs ≤ 4) (sym is) (omega only few)
+      | inr (is, _) ↦ subst (λ l. length l + length xs ≤ 4) (sym is) (omega only (few, length-append acc (x' ∷ [])))
+    ] in
+    nan_comes (pushed_distinct acc x') xs room i y has wrong
+
+finite_at : (xs : List Float) → AllFinite xs → (i : ℕ) (x : Float) → HasAt xs i x → is_nan x ≡ false
+unfolding AllFinite
+finite_at [] _ i x has = absurd (grind only has)
+finite_at (y ∷ xs) (one, _) zero x has = subst (λ x. is_nan x ≡ false) (grind only has) (plain y one)
+  where
+    plain : (y : Float) → IsFinite y → is_nan y ≡ false
+    plain (nan _ _ _) never = absurd never
+    plain (inf _) _ = refl
+    plain (fin _ _ _) _ = refl
+finite_at (y ∷ xs) (_, rest) (suc i) x has = finite_at xs rest i x has
+
+pub no_nans : (a b slots : List Float) (m : ℕ) (part : MutValue (List Float)) → Fills m slots (a ++ b) → length slots ≡ 8
+    → part.old ≡ take m slots → Permᴰ part.old part.new → length part.new ≡ length part.old
+    → length a + length b ≤ 4 → AllFinite (run [] part.new) → NoNaN a × NoNaN b
+no_nans a b slots m part fills eight old-is moves long small all =
+    let (same, few, ended) = filled m slots (a ++ b) fills in
+    let total_small : length (a ++ b) ≤ 4 = omega only (length-append a b, small) in
+    let every : part.old ≡ a ++ b = old-is ∙ same ∙ take_all m (a ++ b) (elim ended [
+      | inl is ↦ omega only (is, eight, total_small)
+      | inr short ↦ short
+    ]) in
+    let few_new : length part.new ≤ 4 = omega only (long, ap length every, total_small) in
+    let clean : (h : ℕ) (y : Float) → HasAt (a ++ b) h y → is_nan y ≡ false = λ h y has. by_bool (is_nan y)
+      (λ wrong.
+        let (i, at) = moves_to moves h y (subst (λ l. HasAt l h y) (sym every) has) in
+        let (r, (k, there), bad) = nan_comes [] part.new (omega only few_new) i y at wrong in
+        absurd (true≢false (sym bad ∙ finite_at _ all k r there)))
+      (λ fine. fine) in
+    ((λ i x has. clean i x (in_front a b i x has)), (λ i x has. clean (length a + i) x (in_back a b i x has)))
+  where
+    in_front : (a b : List Float) (i : ℕ) (x : Float) → HasAt a i x → HasAt (a ++ b) i x
+    in_front [] b i x has = absurd (grind only has)
+    in_front (y ∷ a) b zero x has = has
+    in_front (y ∷ a) b (suc i) x has = in_front a b i x has
+    in_back : (a b : List Float) (i : ℕ) (x : Float) → HasAt b i x → HasAt (a ++ b) (length a + i) x
+    in_back [] b i x has = subst (λ k. HasAt b k x) omega has
+    in_back (y ∷ a) b i x has = subst (λ k. HasAt (y ∷ a ++ b) k x) {x = suc (length a + i)} omega (in_back a b i x has)
+
+pub as_list : (xs : List Float) → Ascends xs → Ascending xs
+unfolding Ascending
+as_list [] _ = tt
+as_list (x ∷ []) _ = tt
+as_list (x ∷ y ∷ xs) up = (grind only (up 0 1 x y omega refl refl), as_list (y ∷ xs) (λ i j r s less one two. up (suc i) (suc j) r s (omega only less) one two))

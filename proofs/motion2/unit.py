@@ -36,5 +36,5 @@ UNIT = Unit(
     impls={("lib", "<Similarity2 as From<Rigid2>>"): ("motion2", ())},
     left_out={"motion2": ("fn Rigid2::onto",)},
     complete=("motion2",),
-    not_proved=("`Rigid2::onto`: no proved crate has `fmath::unit2`",),
+    not_proved=("`Rigid2::onto`: it has no copy in Rattle (`fmath_unit` proves `fmath::unit2`, which it calls)",),
 )
