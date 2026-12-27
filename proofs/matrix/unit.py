@@ -96,7 +96,6 @@ UNIT = Unit(
     complete=("matrix",),
     not_proved=(
         "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
-        " For the Jacobi solver and a matrix of 3 rows, `lemmas/JacobiResult.antt` has a bound (`Accurate3`)."
-        " After the third sweep it has the hypothesis `Gentle`, which the contract does not give.",
+        " For the Jacobi solver and a matrix of 3 rows, `lemmas/JacobiResult.antt` has a bound (`Accurate3`).",
     ),
 )
