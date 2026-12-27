@@ -132,8 +132,7 @@ UNIT = Unit(
         " The test can refuse two boxes with a common projected point: `proofs/Eye.antt` has an example, and Rust gives the same answer",
         "`may_contain` with `Rayfire` and a direction that is shorter than a unit vector: the test can refuse a box that holds the"
         " start of the ray: `proofs/Limits.antt` has an example, and Rust gives the same answer",
-        "`may_contain` with `Signed3dDirectedMinimize`, `Rayfire`, `SignedPivotMinimize`, `RotatedProjectedIntersect`,"
-        " `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`: that a pair of points in the tolerance keeps the boxes."
-        " The margins of the code are new, and the clause `reaches` has a promise only for the three operations with one projection",
+        "`may_contain` with `SignedPivotMinimize`, `RotatedProjectedIntersect`, `DirectedMinimize`, `DirectedMaximize` and"
+        " `SignedDirectedMinimize`: that a pair of points in the tolerance keeps the boxes. The clause `reaches` has no promise for them",
     ),
 )
