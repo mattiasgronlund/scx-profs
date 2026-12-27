@@ -16,6 +16,7 @@ SQUARE = ("square_exact", "is_square_to_radius_2d")
 CIRCLE = ("circle_checks", "circle_parts", "circle_centre", "circumcentre_2d")
 BISECTOR = ("bisector_centre_2d", "bisector_exact")
 TANGENT = ("tangent_arc_centre_2d", "tangent_arc_exact")
+THREE = ("three_point_circle_2d", "three_point_exact", "three_point_filtered")
 UNITS = ("unit_2d", "unit_between_2d", "left_normal_between_2d")
 
 UNIT = Unit(
@@ -26,7 +27,9 @@ UNIT = Unit(
             "units": "proofs/arcs2d/src/units.rt", "square": "proofs/arcs2d/src/square.rt",
             "circle": "proofs/arcs2d/src/circle.rt",
             "bisector": "proofs/arcs2d/src/bisector.rt",
-            "tangent": "proofs/arcs2d/src/tangent.rt"},
+            "tangent": "proofs/arcs2d/src/tangent.rt",
+            "three": "proofs/arcs2d/src/three.rt",
+            "fmath": "proofs/arcs2d/src/fmath.rt"},
     functions={
         **{("lib", n): "math" for n in LIB},
         **{("filter", n): "math" for n in (*FE, *DW, "dw_takes")},
@@ -36,6 +39,7 @@ UNIT = Unit(
         **{("circle", n): "math" for n in CIRCLE},
         **{("bisector", n): "math" for n in BISECTOR},
         **{("tangent", n): "math" for n in TANGENT},
+        **{("three", n): "math" for n in THREE},
     },
     structs={
         **{("lib", n): "math" for n in ("ArcPoint2", "ArcCircle2", "ThreePointArc2")},
@@ -53,10 +57,15 @@ UNIT = Unit(
             **{n: "crate::vector3d" for n in ("Point3", "UnitVec3", "Vec3")},
         },
     },
-    fixed={},
+    fixed={
+        ("fmath", "atan2"): "fn atan2(y: Real, x: Real) -> Real { MaybeNan::new(f64::from_bits("
+        "fmath_angle::atan2(f64::from_bits(y.to_bits()), f64::from_bits(x.to_bits())).to_bits())) }",
+        ("fmath", "tan"): "fn tan(x: Real) -> Real { MaybeNan::new(f64::from_bits("
+        "fmath_trig::tan(f64::from_bits(x.to_bits())).to_bits())) }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
-        " use expansion::Expansion as X; use expansion::{Approx, Expansion}; use vectors::FloatTests; pub mod bisector; mod circle; pub mod tangent; pub mod filter; mod filtered; pub mod square; pub mod units;"
+        " use expansion::Expansion as X; use expansion::{Approx, Expansion}; use vectors::FloatTests; pub mod bisector; mod circle; pub mod tangent; pub mod three; pub mod filter; mod filtered; mod fmath; pub mod square; pub mod units;"
         " type Real = MaybeNan<f64>;",
         "filter": "use core::num::MaybeNan; use fmath_dd::{two_prod, two_sum}; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
@@ -75,6 +84,11 @@ UNIT = Unit(
         "tangent": "use core::num::MaybeNan; use expansion::Expansion as X; use vectors::FloatTests; use crate::filtered::tangent_arc_filtered;"
         " use crate::{ArcCircle2, ArcRefusal, arc_finite, exact_len2, exact_sub_2d, round_ratio, rounded_once_bound};"
         " type Real = MaybeNan<f64>;",
+        "three": "use core::num::MaybeNan; use vectors::FloatTests; use crate::circle::{circle_centre, circle_checks, circle_parts};"
+        " use crate::filter::{FE_GROW, FILTER_REL}; use crate::filtered::{circle_filtered, fe_len2, fe_sub_2d};"
+        " use crate::{ArcCircle2, ArcRefusal, ThreePointArc2, exact_len2, exact_sub_2d, rounded_once_bound};"
+        " type Real = MaybeNan<f64>;",
+        "fmath": "use crate::Real; use core::num::MaybeNan;",
         "units": "use core::num::MaybeNan; use vectors::FloatTests;"
         " use crate::{ArcRefusal, arc_finite, left_2d, length_2d, sub_2d}; type Real = MaybeNan<f64>;",
     },
