@@ -38,7 +38,7 @@ class Unit:
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
     part: bool = False  # Whether the Rattle files have more than the functions here.
-    # For a unit with traits and generic functions (the rules 22 to 57 of `compare.py`):
+    # For a unit with traits and generic functions (the rules 22 to 63 of `compare.py`):
     generic: bool = False
     enums: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `enum`.
     consts: dict = dataclasses.field(default_factory=dict)  # Like `functions`, for the constants of the rules 45 and 49.
@@ -52,6 +52,9 @@ class Unit:
     plain: dict = dataclasses.field(default_factory=dict)  # The path of each Rust file of `defaults`.
     defaults: dict = dataclasses.field(default_factory=dict)  # Each `struct S<T = f64>`: its file and its compared functions.
     partial: tuple = ()  # The Rattle functions that are not `#[total]`: the proof does not say that they end.
+    underived: dict = None  # If it is there: each type, with what Rust derives and Rattle does not (not `Debug`).
+    defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
+    different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
