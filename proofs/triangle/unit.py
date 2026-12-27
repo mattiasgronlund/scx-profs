@@ -27,8 +27,8 @@ UNIT = Unit(
            " type Real = MaybeNan<f64>;"},
     enums={("lib", "Crossing"): "triangle"},
     not_proved=(
-        "`distance`: `Ivl::mag` and `/` promise too little for an interval with a NaN end",
+        "`distance` and `TriangleDistance`: `Ivl::mag` and `/` promise too little for an interval with a NaN end",
     ),
-    left_out={"triangle": ("fn distance",)},
+    left_out={"triangle": ("fn distance", "struct TriangleDistance")},
     complete=("triangle",),
 )
