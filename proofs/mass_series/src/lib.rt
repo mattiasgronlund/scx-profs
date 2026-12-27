@@ -1,0 +1,613 @@
+//! A truncated Taylor series in two variables over intervals: `crates/scx-mass/src/tseries.rs`.
+//!
+//! The functions follow the Rust file line by line. A constant of a generic `impl` has no value in a
+//! proof, so `TOP` and `TERMS` are functions here. `Capacity` names the capacities that have a proof.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Sub};
+
+use interval::{Ivl, Ring};
+
+ghost { from Rattle.interval.types use Ivl };
+ghost { use Rattle.interval.specs as interval_specs };
+ghost { from std.Option use none };
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+
+/// The highest degree a series holds.
+pub const MAX: usize = 9;
+/// The coefficients of a series of degree [`MAX`].
+pub const LEN: usize = len(MAX);
+/// The degree the small capacity serves.
+pub const SMALL_TOP: usize = 4;
+/// The small capacity.
+pub const SMALL: usize = len(SMALL_TOP + 1);
+
+/// The capacities of the proof: an index fits a byte, and no index overflows.
+pub trait Capacity<const L: usize> {
+    ghost few: { 1 ≤ L × L ≤ 256 };
+}
+
+impl Capacity<55> for () {
+    ghost few = { specs.few_long };
+}
+
+impl Capacity<21> for () {
+    ghost few = { specs.few_small };
+}
+
+/// The coefficients of a series of degree `n`.
+#[total]
+pub const fn len(n: usize) -> usize
+    requires { (n + 1) * (n + 2) < 2 ^ 64 }
+    ensures { result ≡ specs.len n }
+{
+    (n + 1) * (n + 2) / 2
+}
+
+/// The index of `dt^i ds^j`: total degree first, then the power of `ds`.
+#[total]
+pub const fn index(i: usize, j: usize) -> usize
+    requires { (i + j) * (i + j + 1) < 2 ^ 64 }
+    ensures { result ≡ specs.index i j }
+{
+    let d = i + j;
+    d * (d + 1) / 2 + j
+}
+
+/// The powers `(i, j)` of each index below `len(n)`, in index order.
+#[total]
+fn powers(n: usize) -> impl Iterator<Item = (usize, usize)> + Drop
+    ensures { specs.StartsAt n (λ f. f.d) result }
+{
+    // The Rust text is `(d - j, j)`. The type of the closure does not say that `j` is at most `d`.
+    // With `ensures` the pair is the same for each `j` of the range.
+    (0..=n).flat_map(|d| ensures { specs.IsRow d (λ f. f.d) result } {
+        (0..=d).map(move |j| ensures { (result ≡ (d - j, j)) × (after.d ≡ d) } { (d.saturating_sub(j), j) })
+    })
+}
+
+const ZERO: Ivl = Ivl::new(0.0, 0.0);
+
+#[total]
+fn is_zero(x: Ivl) -> bool
+    ensures { result ≡ true → specs.IsNil x }
+    ensures zero { specs.IsNil x → result ≡ true }
+{
+    x.lo == 0.0 && x.hi == 0.0
+}
+
+#[total]
+fn neg(x: Ivl) -> Ivl
+    ensures { interval_specs.NegatesQ x result }
+{
+    Ivl::new(-x.hi, -x.lo)
+}
+
+/// `a + b`, exact when either is exactly zero.
+#[total]
+#[inline]
+fn plus(a: Ivl, b: Ivl) -> Ivl
+    ensures { specs.SumMade a b result }
+{
+    if is_zero(a) {
+        b
+    } else if is_zero(b) {
+        a
+    } else {
+        a + b
+    }
+}
+
+/// `a * b`, exactly zero when either is.
+#[total]
+fn times(a: Ivl, b: Ivl) -> Ivl
+    ensures { specs.ProductMade a b result }
+{
+    if is_zero(a) || is_zero(b) {
+        ZERO
+    } else {
+        a * b
+    }
+}
+
+/// The indices of the nonzero coefficients among the first `upto` of `c`, in index order,
+/// and how many there are.
+#[total]
+fn nonzero<const L: usize>(c: &[Ivl; L], upto: usize) -> ([u8; L], usize)
+    requires { L ≤ 256 }
+    requires within { upto ≤ L }
+    ensures { result.1 ≤ L × specs.Listed c.now 0 upto (specs.take result.1 result.0) }
+{
+    let mut live = [0_u8; L];
+    let mut count = 0;
+    for (k, &x) in c.iter().enumerate().take(upto) {
+        if !is_zero(x)
+            && let Some(slot) = live.get_mut(count)
+        {
+            *slot = k as u8;
+            count += 1;
+        }
+    }
+    (live, count)
+}
+
+/// A truncated series in `(dt, ds)` over [`Ivl`], holding up to `L` coefficients.
+#[derive(Clone, Copy)]
+pub struct Ser<const L: usize = LEN> {
+    n: usize,
+    c: [Ivl; L],
+    ghost held: { n ≤ specs.top L },
+}
+
+/// The highest degree `l` coefficients hold.
+#[total]
+const fn top(l: usize) -> usize
+    requires { l ≤ 256 }
+    ensures { result ≡ specs.top l }
+{
+    let mut n = 0;
+    while len(n + 1) <= l {
+        n += 1;
+    }
+    n
+}
+
+/// The degree and the `ds` power of each of the first `L` indices, in index order.
+#[total]
+const fn terms<const L: usize>() -> [(usize, usize); L]
+    ensures { specs.AreTerms result }
+{
+    let mut t = [(0, 0); L];
+    let mut k = 0;
+    let mut d = 0;
+    while k < L {
+        let mut j = 0;
+        while j <= d && k < L {
+            t[k] = (d, j);
+            k += 1;
+            j += 1;
+        }
+        d += 1;
+    }
+    t
+}
+
+impl<const L: usize> Ser<L>
+where
+    (): Capacity<L>,
+{
+    /// The highest degree the capacity holds.
+    #[total]
+    pub const fn TOP() -> usize
+        ensures { result ≡ specs.top L }
+    {
+        top(L)
+    }
+
+    /// The degree and `ds` power of each index (`powers(TOP)`).
+    #[total]
+    const fn TERMS() -> [(usize, usize); L]
+        ensures { specs.AreTerms result }
+    {
+        terms::<L>()
+    }
+
+    /// The constant `x` at degree `n` (at most [`Self::TOP`]).
+    #[total]
+    pub fn constant(x: Ivl, n: usize) -> Self
+        ensures { result.n ≡ specs.least n (specs.top L) }
+        ensures each { specs.Each result.n result.c (specs.IsLone x) }
+    {
+        let mut c = [ZERO; L];
+        if let Some(c0) = c.first_mut() {
+            *c0 = x;
+        }
+        Self {
+            n: n.min(Self::TOP()),
+            c,
+        }
+    }
+
+    /// `x + dt` at degree `n`.
+    #[total]
+    pub fn var_t(x: Ivl, n: usize) -> Self
+        ensures { result.n ≡ specs.least n (specs.top L) }
+        ensures each { specs.Each result.n result.c (specs.IsLineT x) }
+    {
+        let mut s = Self::constant(x, n);
+        if s.n >= 1 {
+            s.set(1, 0, Ivl::from(ONE));
+        }
+        s
+    }
+
+    /// `x + ds` at degree `n`.
+    #[total]
+    pub fn var_s(x: Ivl, n: usize) -> Self
+        ensures { result.n ≡ specs.least n (specs.top L) }
+        ensures each { specs.Each result.n result.c (specs.IsLineS x) }
+    {
+        let mut s = Self::constant(x, n);
+        if s.n >= 1 {
+            s.set(0, 1, Ivl::from(ONE));
+        }
+        s
+    }
+
+    /// `Σ_k coeffs[k] dt^k` at degree `n`.
+    #[total]
+    pub fn in_t(coeffs: &[Ivl], n: usize) -> Self
+        ensures { result.n ≡ specs.least n (specs.top L) }
+        ensures each { specs.Each result.n result.c (specs.IsInT coeffs.now) }
+    {
+        let mut s = Self::constant(ZERO, n);
+        for (k, &x) in coeffs.iter().enumerate().take(s.n + 1) {
+            s.set(k, 0, x);
+        }
+        s
+    }
+
+    /// Sets the coefficient of `dt^i ds^j`, at or below the degree.
+    #[total]
+    fn set(&mut self, i: usize, j: usize, x: Ivl)
+        ensures { self.new.n ≡ self.old.n }
+        ensures each { self.new.c ≡ specs.written self.old.n self.old.c i j x }
+        requires { i + j < 2 ^ 64 }
+    {
+        if i + j <= self.n
+            && let Some(c) = self.c.get_mut(index(i, j))
+        {
+            *c = x;
+        }
+    }
+
+    /// The coefficient of `dt^i ds^j`; zero past the degree.
+    #[total]
+    pub fn at(&self, i: usize, j: usize) -> Ivl
+        ensures { result ≡ specs.read self.now.n self.now.c i j }
+        requires { i + j < 2 ^ 64 }
+    {
+        if i + j > self.n {
+            return ZERO;
+        }
+        self.c.get(index(i, j)).copied().unwrap_or(ZERO)
+    }
+
+    /// The coefficients up to the degree.
+    #[total]
+    fn live(&self) -> &[Ivl]
+        ensures { result.now ≡ specs.take (specs.len self.now.n) self.now.c }
+    {
+        self.c.get(..len(self.n)).unwrap_or(&self.c)
+    }
+
+    /// Each coefficient times `x` (the product by a constant, without a series product).
+    #[total]
+    pub fn scale(&self, x: Ivl) -> Self
+        ensures { result.n ≡ self.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsScaled self.now.c x) }
+    {
+        let mut out = Self::constant(ZERO, self.n);
+        for (o, &c) in out.c.iter_mut().zip(self.live()) {
+            *o = times(c, x);
+        }
+        out
+    }
+
+    /// The constant term met with `[lo, hi]`, a second enclosure of the same value; left as
+    /// it is where the two miss.
+    #[total]
+    pub fn clip_constant(mut self, lo: Real, hi: Real) -> Self
+        ensures { result.n ≡ self.n }
+        ensures each { specs.Each result.n result.c (specs.IsClipped self.c lo hi) }
+    {
+        if let Some(c) = self.c.first_mut() {
+            let (a, b) = (c.lo.max(lo), c.hi.min(hi));
+            if a <= b {
+                *c = Ivl::new(a, b);
+            }
+        }
+        self
+    }
+
+    /// `d/dt`, one degree lower.
+    #[total]
+    pub fn deriv_t(&self) -> Self
+        ensures { result.n ≡ specs.less_one self.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsDerivT self.now.n self.now.c) }
+    {
+        let n = self.n.saturating_sub(1);
+        let mut out = Self::constant(ZERO, n);
+        for (i, j) in powers(n) {
+            let x = self.at(i + 1, j);
+            if !is_zero(x) {
+                out.set(i, j, x * Ivl::from(Real::new((i + 1) as f64)));
+            }
+        }
+        out
+    }
+
+    /// `d/ds`, one degree lower.
+    #[total]
+    pub fn deriv_s(&self) -> Self
+        ensures { result.n ≡ specs.less_one self.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsDerivS self.now.n self.now.c) }
+    {
+        let n = self.n.saturating_sub(1);
+        let mut out = Self::constant(ZERO, n);
+        for (i, j) in powers(n) {
+            let x = self.at(i, j + 1);
+            if !is_zero(x) {
+                out.set(i, j, x * Ivl::from(Real::new((j + 1) as f64)));
+            }
+        }
+        out
+    }
+
+    /// `self + b` at the lower degree.
+    #[total]
+    fn sum(&self, b: &Self) -> Self
+        ensures { result.n ≡ specs.least self.now.n b.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsSum self.now.c b.now.c) }
+    {
+        let mut out = Self::constant(ZERO, self.n.min(b.n));
+        for ((o, &x), &y) in out.c.iter_mut().zip(&self.c).zip(&b.c).take(len(out.n)) {
+            *o = plus(x, y);
+        }
+        out
+    }
+
+    /// `self - b` at the lower degree.
+    #[total]
+    fn difference(&self, b: &Self) -> Self
+        ensures { result.n ≡ specs.least self.now.n b.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsDifference self.now.c b.now.c) }
+    {
+        let mut out = Self::constant(ZERO, self.n.min(b.n));
+        for ((o, &x), &y) in out.c.iter_mut().zip(&self.c).zip(&b.c).take(len(out.n)) {
+            *o = if is_zero(y) {
+                x
+            } else if is_zero(x) {
+                neg(y)
+            } else {
+                x - y
+            };
+        }
+        out
+    }
+
+    /// `self b` at the lower degree.
+    #[total]
+    fn product(&self, b: &Self) -> Self
+        ensures { result.n ≡ specs.least self.now.n b.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsProduct result.n self.now.c b.now.c) }
+    {
+        let n = self.n.min(b.n);
+        let mut out = Self::constant(ZERO, n);
+        let (live, count) = nonzero::<L>(&b.c, len(n));
+        let live = live.get(..count).unwrap_or(&[]);
+        for (&x, &(da, aj)) in self.c.iter().zip(&Self::TERMS()).take(len(n)) {
+            if is_zero(x) {
+                continue;
+            }
+            // `b`'s terms of degree at most `n - da`: a prefix of the index order
+            let reach = len(n - da);
+            for &kb in live {
+                let kb = usize::from(kb);
+                if kb >= reach {
+                    break;
+                }
+                let (Some(&y), Some(&(db, bj))) = (b.c.get(kb), Self::TERMS().get(kb)) else {
+                    continue;
+                };
+                let d = da + db;
+                if let Some(o) = out.c.get_mut(d * (d + 1) / 2 + aj + bj) {
+                    *o = plus(*o, x * y);
+                }
+            }
+        }
+        out
+    }
+
+    /// The coefficients of `self b` at its degree alone (the lower ones zero).
+    #[total]
+    pub fn product_top(&self, b: &Self) -> Self
+        ensures { result.n ≡ specs.least self.now.n b.now.n }
+        ensures each { specs.Each result.n result.c (specs.IsTop result.n self.now.c b.now.c) }
+    {
+        let n = self.n.min(b.n);
+        let mut out = Self::constant(ZERO, n);
+        let (live, count) = nonzero::<L>(&b.c, len(n));
+        let live = live.get(..count).unwrap_or(&[]);
+        for (&x, &(da, aj)) in self.c.iter().zip(&Self::TERMS()).take(len(n)) {
+            if is_zero(x) {
+                continue;
+            }
+            // `b`'s terms of degree `n - da` exactly: indices from `len(n - da - 1)`
+            let (from, reach) = (if da < n { len(n - da - 1) } else { 0 }, len(n - da));
+            for &kb in live {
+                let kb = usize::from(kb);
+                if kb >= reach {
+                    break;
+                }
+                if kb < from {
+                    continue;
+                }
+                let (Some(&y), Some(&(_, bj))) = (b.c.get(kb), Self::TERMS().get(kb)) else {
+                    continue;
+                };
+                if let Some(o) = out.c.get_mut(n * (n + 1) / 2 + aj + bj) {
+                    *o = plus(*o, x * y);
+                }
+            }
+        }
+        out
+    }
+
+    /// `1 / self`: `r0 = 1 / b0`, `r_a = -r0 Σ_{0 < g <= a} b_g r_{a - g}`.
+    #[total]
+    fn recip(&self) -> Self
+        ensures { result.n ≡ self.now.n }
+        ensures each { specs.IsRecip result.n self.now.c result.c }
+    {
+        let n = self.n;
+        let b0 = self.c.first().copied().unwrap_or(ZERO);
+        let mut r = Self::constant(Ivl::from(ONE) / b0, n);
+        let r0 = r.c.first().copied().unwrap_or(ZERO);
+        // (gi, gj) of every nonzero term, gi then gj ascending: the sum's own order
+        let mut terms = [(0_u8, 0_u8); L];
+        let mut count = 0;
+        for gi in 0..=n {
+            for gj in 0..=n - gi {
+                if gi + gj == 0 {
+                    continue;
+                }
+                if self.c.get(index(gi, gj)).is_some_and(|&x| !is_zero(x))
+                    && let Some(t) = terms.get_mut(count)
+                {
+                    *t = (gi as u8, gj as u8);
+                    count += 1;
+                }
+            }
+        }
+        let terms = terms.get(..count).unwrap_or(&[]);
+        for (k, &(d, j)) in Self::TERMS().iter().enumerate().take(len(n)).skip(1) {
+            let i = d - j;
+            let mut sum = ZERO;
+            for &(gi, gj) in terms {
+                let (gi, gj) = (usize::from(gi), usize::from(gj));
+                if gi > i {
+                    break;
+                }
+                if gj > j {
+                    continue;
+                }
+                let (Some(&x), Some(&y)) =
+                    (self.c.get(index(gi, gj)), r.c.get(index(i - gi, j - gj)))
+                else {
+                    continue;
+                };
+                if !is_zero(y) {
+                    sum = plus(sum, x * y);
+                }
+            }
+            if let Some(c) = r.c.get_mut(k) {
+                *c = neg(times(r0, sum));
+            }
+        }
+        r
+    }
+
+    /// `self / b`: the product by the reciprocal.
+    #[total]
+    fn quotient(&self, b: &Self) -> Self
+        ensures { specs.QuotientSer self.now.n self.now.c b.now.n b.now.c result.n result.c }
+    {
+        self.product(&b.recip())
+    }
+}
+
+impl<const L: usize> Add for Ser<L>
+where
+    (): Capacity<L>,
+{
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.SumSer a.n a.c b.n b.c result.n result.c };
+
+    #[total]
+    #[inline]
+    fn add(self, b: Self) -> Self {
+        self.sum(&b)
+    }
+}
+
+impl<const L: usize> Sub for Ser<L>
+where
+    (): Capacity<L>,
+{
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.DifferenceSer a.n a.c b.n b.c result.n result.c };
+
+    #[total]
+    #[inline]
+    fn sub(self, b: Self) -> Self {
+        self.difference(&b)
+    }
+}
+
+impl<const L: usize> Mul for Ser<L>
+where
+    (): Capacity<L>,
+{
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.ProductSer a.n a.c b.n b.c result.n result.c };
+
+    #[total]
+    #[inline]
+    fn mul(self, b: Self) -> Self {
+        self.product(&b)
+    }
+}
+
+impl<const L: usize> Div for Ser<L>
+where
+    (): Capacity<L>,
+{
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.QuotientSer a.n a.c b.n b.c result.n result.c };
+
+    #[total]
+    #[inline]
+    fn div(self, b: Self) -> Self {
+        self.quotient(&b)
+    }
+}
+
+// The value that `Ring` speaks of is the constant term. `specs/Meaning.antt` has all coefficients.
+impl<level l, const L: usize> Ring<l> for Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+{
+    ghost Place = { specs.AnyCentre };
+    ghost holds = { specs.HoldsCentre };
+    ghost adds = { specs.adds_centre };
+    ghost subs = { specs.subs_centre };
+    ghost muls = { specs.muls_centre };
+    ghost Divided = { specs.DividedCentre };
+    ghost divs = { specs.divs_centre };
+    ghost ranges = { λ _ result. result ≡ none };
+    ghost joins = { λ a _ _ result. result ≡ a };
+
+    #[total]
+    fn lift(d: Real) -> Self {
+        Self::constant(Ivl::from(d), Self::TOP())
+    }
+
+    #[total]
+    fn range_ends(self) -> Option<(Real, Real)> {
+        None
+    }
+
+    #[total]
+    fn join_padded(self, _other: Self, _pad: Real) -> Self {
+        self
+    }
+
+    /// Both quotients by one reciprocal: each is `quotient`'s product by
+    /// `d.recip()`, which is the same series both times.
+    #[total]
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        let r = d.recip();
+        (self.product(&r), other.product(&r))
+    }
+}
