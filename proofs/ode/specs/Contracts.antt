@@ -7,7 +7,7 @@ from RattleFloats.Ieee use Float, add, binary64, div, eq, is_nan, le, lt, mul, n
 from RattleIntegers.Integer use pos
 
 from Rattle.errors.specs use Name
-from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, Quadrature-Type, StepEstimate
+from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, Quadrature-Type, StepControl, StepEstimate
 use Rattle.core.specs.Numbers.Elementary as elementary
 from Rattle.fmath_power.specs use Within465
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
@@ -241,22 +241,84 @@ abbrev pub if_true {ℓ} : Bool → Type ℓ → Type ℓ → Type ℓ
 if_true true A B = A
 if_true false A B = B
 
+-- The size of the scale in the test: at least `1e-12`, and with a rate at least the share of this step.
+abbrev pub floor_of : Float → Float
+floor_of s = cond (lt (abs s) eff_zero) eff_zero s
+abbrev pub scale_of : Option Float → (h s value y : Float) → Float
+scale_of none h s value y = floor_of s
+scale_of (some rate) h s value y = greatest (floor_of s) (abs h ⊗ rate ⊕ abs (value ⊖ y))
+
+-- The bound of the rounding of one estimate, or 0 without a bound of the samples.
+abbrev pub bound_of : List Float → Float → Option Float → List Float → Float
+bound_of ws h none gs = zero
+bound_of ws h (some delta) gs = estimate_rounding ws h delta gs
+
+-- An estimate of the error against the scale, which is not below the rounding of the estimate over the accuracy.
+abbrev pub ratio_of : (error s bound accuracy : Float) → Float
+ratio_of error s bound accuracy = abs (error ⊘ floored s (bound ⊘ accuracy))
+
+-- What the test of one component gives: the ratio of the embedded estimate, the larger of the ratios, and the owed error.
+abbrev pub component : StepEstimate → (rate : Option Float) (accuracy h : Float) (delta : Option Float) (s value y error : Float) (gs : List Float)
+    → Float × Float × Float
+component StepEstimate.Embedded rate accuracy h delta s value y error gs =
+    let size = scale_of rate h s value y in
+    let bound = bound_of embedded_weights h delta gs in
+    let ratio = ratio_of error size bound accuracy in
+    (ratio, ratio, cond (lt accuracy (abs (error ⊘ size))) (int 2 ⊗ bound) zero)
+component StepEstimate.Quadrature rate accuracy h delta s value y error gs =
+    let size = scale_of rate h s value y in
+    let bound = bound_of embedded_weights h delta gs in
+    let ratio = ratio_of error size bound accuracy in
+    let error' = weighted quadrature_weights h gs in
+    let bound' = bound_of quadrature_weights h delta gs in
+    ( ratio, greatest ratio (ratio_of error' size bound' accuracy)
+    , cond (lt accuracy (greatest (abs (error ⊘ size)) (abs (error' ⊘ size)))) (int 2 ⊗ greatest bound bound') zero )
+
+-- The controls of the test, in one value.
+abbrev pub Rule : Type 0
+Rule = StepEstimate × Option Float × Float × Option (RefValue (List Float)) × Float
+
+abbrev pub tested : Rule → ℕ → (s value y error : Float) (gs : List Float) → Float × Float × Float
+tested (estimate, rate, accuracy, rounding, h) i s value y error gs =
+    component estimate rate accuracy h (sample_rounding accuracy rounding i) s value y error gs
+
+-- The largest ratios of the components from `i` on: of the embedded estimates, and of all.
+abbrev pub ratios : Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → Float × Float → Float × Float
+ratios rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) (embedded, largest) =
+    let (t, r, _) = tested rule i s v y e g in
+    ratios rule (i + 1) ss vs ys es gs (greatest embedded t, greatest largest r)
+ratios rule i _ _ _ _ _ so_far = so_far
+
+-- The owed errors of the components from `i` on.
+abbrev pub owed_errors : Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → List Float
+owed_errors rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) =
+    (tested rule i s v y e g).2 ∷ owed_errors rule (i + 1) ss vs ys es gs
+owed_errors rule i _ _ _ _ _ = []
+
 -- The next trial step after a step `h` with the largest error ratio `errmax`: five times `h`, or less for a larger error.
 abbrev pub Next : Float → Float → Float → Type 0
 Next h errmax next = if_true (lt (of_bits binary64 4551104893276692675) errmax)
     ((p : Float) × IsPower errmax (neg (ratio 1 5)) p × (next ≡ ratio 9 10 ⊗ h ⊗ p))
     (next ≡ int 5 ⊗ h)
 
--- An accepted step is one `cash_karp` of the length `taken` whose error ratio is at most 1. It ends at `end`, or at the
--- rounded `x + taken` if a larger trial step failed first.
+-- An accepted step is one `cash_karp` of the length `taken` whose largest error ratio is at most the accuracy. It ends at
+-- `end`, or at the rounded `x + taken` if a larger trial step failed first. The sizes `sizes` of the scale are those of
+-- the caller, where one below `1e-12` can be `1e-12`.
 abbrev pub Accepts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
-    → (y dydx : List Float) (x htry end : Float) (f' : F) → Result Accepted (solve-SolveError E) → Type ℓ
-Accepts post y dydx x htry end f' (Err _) = Unit {_}
-Accepts {F} post y dydx x htry end f' (Ok step) =
-    (before : F) × (ck : CashKarp) × (errmax : Float)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f' : F)
+    → Result Accepted (solve-SolveError E) → Type ℓ
+Accepts post y dydx x htry end accuracy scale control f' (Err _) = Unit {_}
+Accepts {F} post y dydx x htry end accuracy scale control f' (Ok step) =
+    (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
     × Estimated post y dydx x step.taken step.x before f' (Ok ck)
     × (step.values ≡ ck.values)
     × (step.x ≡ cond (eq step.taken htry) end (x ⊕ step.taken))
     × (finite step.taken ≡ true)
-    × (le errmax (int 1) ≡ true)
-    × Next step.taken errmax step.next
+    × (map floor_of sizes ≡ map floor_of scale)
+    × ((embedded, largest) ≡ ratios (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
+        sizes ck.values y ck.errors ck.samples (zero, zero))
+    × (step.owed ≡ owed_errors (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
+        sizes ck.values y ck.errors ck.samples)
+    × (le accuracy (embedded ⊗ eff_zero) ≡ false)
+    × (le (largest ⊘ accuracy) (int 1) ≡ true)
+    × Next step.taken (largest ⊘ accuracy) step.next
