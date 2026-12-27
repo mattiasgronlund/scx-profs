@@ -4,7 +4,7 @@ from units import Unit
 
 METHODS = (
     "new", "try_new", "offset", "slot", "get", "put", "at", "set_at", "add_to", "is_symmetric", "clear",
-    "make_identity", "lu_decompose", "solve_with_lu", "solve_linear_system", "jacobi", "rotate",
+    "make_identity", "lu_decompose", "solve_with_lu", "jacobi", "rotate",
     "compute_3x3_eigen_vectors",
 )  # fmt: skip
 
@@ -28,6 +28,9 @@ UNIT = Unit(
     structs={
         **{("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
         ("eigen", "EigenSystem"): "matrix",
+    },
+    different={
+        ("lib", "Matrix::solve_linear_system"): ("matrix", "Rattle has the body of the closure of `NumError::call(OP)` for that call"),
     },
     imports={
         "matrix": {

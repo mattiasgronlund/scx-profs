@@ -27,8 +27,6 @@ UNIT = Unit(
         ("lib", "Extent3d::min"): "extent3d",
         ("lib", "Extent3d::max"): "extent3d",
         ("lib", "Extent3d::mid"): "extent3d",
-        ("lib", "Extent3d::min_at"): "extent3d",
-        ("lib", "Extent3d::max_at"): "extent3d",
         ("lib", "Extent3d::x_interval"): "extent3d",
         ("lib", "Extent3d::y_interval"): "extent3d",
         ("lib", "Extent3d::z_interval"): "extent3d",
@@ -101,7 +99,8 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, Result}; use ranges::{Extent1d, FloatTests, Hull1d};"
         " use vectors::{Axis, Point2, Point3, Vec3, sqrt};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; const HALF: Real = 0.5;"
+        " impl Hull3d {} impl Extent3d {} impl Hull2d {} impl Extent2d {}",
     },
     structs={
         ("lib", "SphereBound"): "extent3d",
@@ -115,6 +114,8 @@ UNIT = Unit(
     impls={
         ("lib", "<Hull3d as FromIterator<Point3>>"): ("extent3d", ()),
     },
+    # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
+    rattle_only={("lib", "<Hull2d as Default>"): "impl Default for Hull2d { fn default() -> Self { Self::EMPTY } }"},
     left_out={
         "extent3d": (
             "fn Extent3d::can_meet_ray",
@@ -197,17 +198,18 @@ UNIT = Unit(
             "fn normalise",
         ),
         "math": (
-            "<Affine as Default>",
             "<Affine as TryFrom<[[f64; 4]; 4]>>",
-            "<Affine as core::ops::Mul>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
             "<[[f64; 4]; 4] as From<Affine>>",
-            "struct Affine",
             "struct Dw",
         ),
+    },
+    different={
+        ("lib", n): ("extent3d", "it was written before `proofs/vectors` had `Index`: it has a `match` on the axis, and Rust has `[axis]`")
+        for n in ("Extent3d::min_at", "Extent3d::max_at")
     },
     closures={
         ("lib", "Extent3d::intersect_line"): ("all(|c| -> bool",),

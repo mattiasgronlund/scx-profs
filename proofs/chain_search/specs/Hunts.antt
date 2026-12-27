@@ -1,17 +1,19 @@
 -- What a hunt holds between two steps. `g` is the exact result with the sign of the hunt's end.
 from Prim use ⊥
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌ as ◌-ℕ◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.budget.specs use WORD_MAX, left
 from Rattle.budget.types use Budget
+from Rattle.chain_search.specs.Cells use Cleft, cells, load
 from Rattle.chain_search.specs.Formulas use Signed
 from Rattle.chain_search.specs.Statement use AllOrdered, In, IsNumber, Points
-from Rattle.chain_search.types use Ask, End, Extreme, Found, Highest, Hunt, Lowest, Outside, Part, Range, Reached, Reading, Undecided, Verdict, Within
+from Rattle.chain_search.types use Ask, End, Extreme, Found, Halt, Highest, Hunt, Lowest, Outside, Part, Range, Reached, Reading, Spent, Stopped, Undecided, Verdict, Within
 from Rattle.core.specs.Traits.Cmp use Perm
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.interval.specs use AtLeast, AtMost, Holds, cmax
 from Rattle.interval.specs.Neighbours use Ordered
 from Rattle.interval.types use Ivl
-from RattleFloats.Ieee use Float, canonicalize, inf, le, lt
+from RattleFloats.Ieee use Float, canonicalize, inf, le, lt, neg as neg_float
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌-◌
 from RattleFloats.Value use val
 from native.List use length
 from reals.Dedekind use ℝ
@@ -90,13 +92,30 @@ mod _ {C Q : Type 0} where
   abbrev pub SameHunt : (old new : Hunt C Q) → Type 0
   SameHunt old new = (new.ask ≡ old.ask) × (new.end ≡ old.end) × (new.limit ≡ old.limit)
 
--- The count of the parts and the work that is left stay below 2 ^ 64 together.
-abbrev pub Room : (made : ℕ) → Budget → Type 0
-Room made budget = (budget.limit < WORD_MAX) × (made + left budget ≤ WORD_MAX)
+-- One more part does not overflow the count: there is a free number, or the work ends first.
+abbrev pub Next : (made : ℕ) → Budget → Type 0
+Next made budget = (made < WORD_MAX) ⊎ ((budget.limit < WORD_MAX) × (made + left budget ≤ WORD_MAX))
 
--- Each new part costs work, and no step gives work back.
+-- No step gives work back. With a limit below 2 ^ 64 - 1, each new part costs work.
 abbrev pub Spends : (made made' : ℕ) (old new : Budget) → Type 0
-Spends made made' old new = (new.limit ≡ old.limit) × (made' + left new ≤ made + left old) × (left new ≤ left old)
+Spends made made' old new = (new.limit ≡ old.limit) × (old.limit < WORD_MAX → made' + left new ≤ made + left old) × (left new ≤ left old)
+
+-- `top` is a greatest part.
+abbrev pub IsTop : List Part → Part → Type 0
+IsTop parts top = Mem top parts × ((p : Part) → Mem p parts → IsNumber p.bound → IsNumber top.bound → T (le p.bound top.bound))
+
+-- The bound of a greatest part, or minus infinity without parts
+abbrev pub IsOpen : List Part → Float → Type 0
+IsOpen parts most = ((parts ≡ []) × (most ≡ inf true)) ⊎ ((top : Part) × IsTop parts top × (most ≡ canonicalize top.bound))
+
+-- A charge was refused: the work is more than the limit.
+abbrev pub IsSpent : Budget → Type 0
+IsSpent budget = budget.limit < budget.used
+
+-- A hunt that ends with `Spent` used up the budget.
+abbrev pub Halts : Halt → Budget → Type 0
+Halts Spent budget = IsSpent budget
+Halts Stopped budget = Unit {0}
 
 -- What an end promises: the bound is not passed in the box, and the reached point is in the box.
 pub record IsExtreme (e : End) (f : Points → ℝ) (box : List Ivl) (it : Extreme) : Type 1 where
@@ -135,6 +154,59 @@ mod _ {C Q : Type 0} where
   abbrev pub is_broken : Hunt C Q → Bool
   is_broken h = elim h.limit [ none ↦ false | some limit ↦ lt limit (reached h) ]
 
+  -- The bound is exactly the greatest of the parts, `settled` and `reached`.
+  abbrev pub BoundIs : Hunt C Q → Float → Type 0
+  BoundIs h b = (most : Float) × IsOpen h.parts most × (b ≡ cmax (cmax most h.settled) (reached h))
+
+  -- What `is_kept` answers: with a limit, whether the bound is not above it
+  abbrev pub KeptIs : Hunt C Q → Bool → Type 0
+  KeptIs h answer = ((h.limit ≡ none) × (answer ≡ false))
+      ⊎ ((limit b : Float) × (h.limit ≡ some limit) × BoundIs h b × (le b limit ≡ answer))
+
+  -- The width of the best point's value, or zero without a point
+  abbrev pub rounding : Hunt C Q → Float
+  rounding h = elim h.best [ none ↦ lit 0 | some it ↦ it.1.value.hi - it.1.value.lo ]
+
+  -- The distance that ends a search
+  abbrev pub enough : Hunt C Q → Float
+  enough h = cmax h.ask.now.gap (lit 0x4010000000000000 * rounding h)
+
+  -- Why a hunt divides no more: it has no part, its limit is decided, the bound is near enough, no part is above what
+  -- could not be divided, or it has too many parts.
+  abbrev pub IsDone : Hunt C Q → Type 0
+  IsDone h = (h.parts ≡ []) ⊎ KeptIs h true ⊎ (is_broken h ≡ true)
+      ⊎ ((b : Float) × BoundIs h b × T (le (b - reached h) (enough h)))
+      ⊎ ((top : Part) × IsTop h.parts top × T (le (canonicalize top.bound) h.settled))
+      ⊎ (h.ask.now.most_parts < length h.parts + 2)
+
+  -- Why the search ends without a stop: the budget is used up, one hunt broke its limit, or both hunts are done.
+  abbrev pub IsOver : Found C Q → Type 0
+  IsOver it = (is_broken it.highest ≡ true) ⊎ (is_broken it.lowest ≡ true) ⊎ (IsDone it.highest × IsDone it.lowest)
+
+  abbrev pub EndsWith : Found C Q → Budget → Type 0
+  EndsWith it budget = IsSpent budget ⊎ IsOver it
+
+  -- Both hunts have the question, the gap and the most parts of `ask`, and its limits.
+  abbrev pub AsksFor : Ask C Q → Found C Q → Type 0
+  AsksFor ask it = (it.highest.ask.now ≡ ask) × (it.lowest.ask.now ≡ ask) × (it.highest.end ≡ Highest) × (it.lowest.end ≡ Lowest)
+      × IsLimit Highest ask.limits it.highest.limit × IsLimit Lowest ask.limits it.lowest.limit
+
+  -- The result as the caller sees it: the lowest end takes its sign back.
+  abbrev pub ExtremeIs : Hunt C Q → Extreme → Type 0
+  ExtremeIs h it = (b : Float) × BoundIs h b × (it.bound ≡ elim h.end [ Highest ↦ b | Lowest ↦ canonicalize (neg_float b) ])
+      × (it.reached ≡ elim h.best [ none ↦ none | some best ↦ some best.1 ])
+
+  abbrev pub RangeIs : Found C Q → Range → Type 0
+  RangeIs found it = ExtremeIs found.lowest it.lowest × ExtremeIs found.highest it.highest
+
+  -- `Undecided` only if no hunt broke its limit and one of them does not keep it.
+  abbrev pub VerdictIs : Found C Q → Verdict → Type 0
+  VerdictIs found (Within it) = RangeIs found it × KeptIs found.highest true × KeptIs found.lowest true
+  VerdictIs found (Outside r) = (far : Float)
+      × (((is_broken found.highest ≡ true) × (found.highest.best ≡ some (far, r))) ⊎ ((is_broken found.lowest ≡ true) × (found.lowest.best ≡ some (far, r))))
+  VerdictIs found (Undecided it) = RangeIs found it × (is_broken found.highest ≡ false) × (is_broken found.lowest ≡ false)
+      × (KeptIs found.highest false ⊎ KeptIs found.lowest false)
+
   -- The bound is not above the limit.
   abbrev pub IsKept : Hunt C Q → Type 0
   IsKept h = (limit b : Float) × (h.limit ≡ some limit) × IsBound h b × T (le b limit)
@@ -145,6 +217,22 @@ mod _ {C Q : Type 0} (size : C → ℕ) where
   -- A box that the chain can read: one range for each input, each finite and in order.
   abbrev pub IsBox : Ask C Q → List Ivl → Type 0
   IsBox ask box = (length box ≡ size ask.chain.now) × AllOrdered box
+
+  -- The chain can read the part, and if the part can be divided, it has two real halves.
+  abbrev pub Good : Ask C Q → Part → Type 0
+  Good ask p = IsBox ask p.inputs × Cleft p
+
+  -- The parts that a hunt made, and all parts that can still come from its parts, are less than 2 ^ 64.
+  abbrev pub Small : Hunt C Q → Type 0
+  Small h = ((p : Part) → Mem p h.parts → Good h.ask.now p) × (h.made + load h.parts ≤ WORD_MAX)
+
+  -- Why the count of the parts cannot overflow: the budget has a limit, or the parts are small.
+  abbrev pub Room : Hunt C Q → Budget → Type 0
+  Room h budget = ((budget.limit < WORD_MAX) × (h.made + left budget ≤ WORD_MAX)) ⊎ Small h
+
+  -- The two cases of a search: a budget with a limit, or a box of at most 2 ^ 63 cells and any budget.
+  abbrev pub Ends : Ask C Q → List Ivl → Budget → Type 0
+  Ends ask box budget = (budget.limit < WORD_MAX) ⊎ (IsBox ask box × (cells box ≤ 2 ^ 63))
 
 mod _ {C Q : Type 0} (value : C → Q → Points → ℝ) where
   -- The exact result of the question that is asked
@@ -181,14 +269,13 @@ mod _ {C Q : Type 0} where
   Keeps old part new = SameHunt old new × (new.settled ≡ old.settled) × (new.best ≡ old.best) × (new.made ≡ old.made)
       × cond (lt (reached old) (canonicalize part.bound)) (Perm new.parts (part ∷ old.parts)) (new.parts ≡ old.parts)
 
-  -- Each step that divides a part makes this smaller: two readings pay for one more part.
-  abbrev pub measure : Hunt C Q → Budget → ℕ
-  measure h budget = left budget + left budget + length h.parts
+  -- Each step that divides a part makes this smaller, for each budget: a new part takes one of the 2 ^ 64 counts.
+  abbrev pub measure : Hunt C Q → ℕ
+  measure h = (WORD_MAX -ℕ h.made) + (WORD_MAX -ℕ h.made) + length h.parts
 
   -- The state that `run` starts from
   abbrev pub IsFresh : Hunt C Q → Type 0
   IsFresh h = (h.parts ≡ []) × (h.best ≡ none) × (h.settled ≡ inf false) × (h.made ≡ 0)
 
-  abbrev pub Fresh : Found C Q → Budget → Type 0
-  Fresh it budget = IsFresh it.highest × IsFresh it.lowest × (it.highest.end ≡ Highest) × (it.lowest.end ≡ Lowest)
-      × (budget.limit < WORD_MAX)
+  abbrev pub Fresh : Found C Q → Type 0
+  Fresh it = IsFresh it.highest × IsFresh it.lowest × (it.highest.end ≡ Highest) × (it.lowest.end ≡ Lowest)

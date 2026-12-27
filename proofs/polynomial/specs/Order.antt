@@ -1,13 +1,25 @@
 -- The order of the roots.
-from Prim.Native.Nat use ◌≤◌
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌, ◌+◌
+from Rattle.polynomial.specs.Model use cubic_points, derivative_hi, derivative_lo, half, has_extrema, infinity, nought, pow2, quadratic_point
 from Rattle.polynomial.specs.Between use AreClassified
+from Rattle.polynomial.specs.Contracts use AreScaled, is_dropped, scaled_by, zeros
+from Rattle.polynomial.specs.Rooms use HaveRooms
+from Rattle.polynomial.specs.Splitting use IsBalanced, IsMerged, IsSplit, NoNaN
 from Rattle.polynomial.types use Sample
 from RattleFloats.Ieee use Float, le, lt
 from RattleFloats.Support.Numbers use T
-from RattleFloats.Value use IsFinite
-from native.List use length
-from std.Bool use Bool
-from std.List use List, [], ◌∷◌
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.ErrorFree use Good
+from reals.Rational.Rat use abs, nat, ◌//◌, ◌≤◌
+from RattleIntegers.Integer use ℤ
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
 
 -- x is a number from lo to hi. An end can be infinite.
 abbrev pub IsIn : (lo hi x : Float) → Type 0
@@ -33,13 +45,105 @@ Rising [] = Unit {0}
 Rising (s ∷ []) = IsFinite s.x
 Rising (s ∷ next ∷ ss) = IsFinite s.x × T (le s.x next.x) × Rising (next ∷ ss)
 
--- The points give samples; when these do not descend, finite roots are distinct and ascend.
--- The condition is necessary: `classify` can move a point past the next one.
+-- The points are finite and do not descend, and the sum of two neighbours does not overflow.
+-- The last condition is necessary: the middle of 1e308 and 1.2e308 is infinite, and then the first point has no upper limit.
+unfoldable pub Spaced : List Float → Type 0
+Spaced [] = Unit {0}
+Spaced (x ∷ []) = IsFinite x
+Spaced (x ∷ y ∷ ys) = IsFinite x × T (le x y) × IsFinite (half * (x + y)) × Spaced (y ∷ ys)
+
+-- Each point has a sample in its room. When the samples do not descend, finite roots are distinct and ascend.
+-- When the roots are finite, the points are finite: a sample at a point that is not finite would be a root.
 abbrev pub AreOrdered : (hi lo : List Float) (extremum : Bool) (points roots : List Float) → Type 0
 AreOrdered hi lo extremum points roots =
-    (ss : List Sample) × (length ss ≤ length points) × AreClassified hi lo extremum points ss
+    (ss : List Sample) × (N.◌≤◌ (length ss) (length points)) × AreClassified hi lo extremum points ss
+    × HaveRooms (neg infinity) points ss × (Spaced points → Rising ss)
     × (Rising ss → AllFinite roots → Ascending roots)
+    × (N.◌≤◌ 3 (length hi) → N.◌≤◌ (length points) 3 → AllFinite roots → AllFinite points)
 
--- Some points give samples as `AreOrdered` says.
-abbrev pub HaveOrder : (hi lo roots : List Float) → Type 0
-HaveOrder hi lo roots = (extremum : Bool) × (points : List Float) × AreOrdered hi lo extremum points roots
+-- The points of a cubic are its critical points or its point of inflection. With a coefficient that is not finite, they can be other numbers.
+abbrev pub IsPlaced : (hi lo points : List Float) → Type 0
+IsPlaced hi lo points = IsFinite (get_or hi 2 nought) → points ≡ cubic_points hi lo
+
+-- x is finite, and not above 2^n in size.
+unfoldable pub Under : ℕ → Float → Type 0
+Under n x = Good x × abs (val x) ≤ nat (2 ^ n)
+
+-- The coefficients hi + lo of a cubic: at most 8 in size, and the leading one is at least 2^-140 in size. The first one can be any number.
+abbrev pub IsModerate : (hi lo : List Float) → Type 0
+IsModerate hi lo =
+    Under 3 (get_or hi 1 nought) × Under 3 (get_or hi 2 nought) × Under 3 (get_or hi 3 nought) × (1 // 2 ^ 140 ≤ abs (val (get_or hi 3 nought)))
+    × Under 3 (get_or lo 1 nought) × Under 3 (get_or lo 2 nought) × Under 3 (get_or lo 3 nought)
+
+-- The same with the upper limits only
+abbrev pub IsLimited : (hi lo : List Float) → Type 0
+IsLimited hi lo =
+    Under 3 (get_or hi 1 nought) × Under 3 (get_or hi 2 nought) × Under 3 (get_or hi 3 nought)
+    × Under 3 (get_or lo 1 nought) × Under 3 (get_or lo 2 nought) × Under 3 (get_or lo 3 nought)
+
+-- The order of the roots of a quadratic: its critical point separates them.
+abbrev pub QuadraticOrder : (c roots : List Float) → Type 0
+QuadraticOrder c roots = AreOrdered c (zeros 3) true (quadratic_point c ∷ []) roots
+
+-- The order of the roots of a cubic: its critical points, or its point of inflection, separate them.
+abbrev pub CubicOrder : (c roots : List Float) → Type 0
+CubicOrder c roots = (points : List Float) × IsPlaced c (zeros 4) points × AreOrdered c (zeros 4) (has_extrema c (zeros 4)) points roots
+
+-- No sum of two neighbours overflows.
+unfoldable pub HaveMiddles : List Float → Type 0
+HaveMiddles [] = Unit {0}
+HaveMiddles (x ∷ []) = Unit {0}
+HaveMiddles (x ∷ y ∷ xs) = IsFinite (half * (x + y)) × HaveMiddles (y ∷ xs)
+
+-- The order of the roots of a quartic: the roots of its derivative separate them, and the points of the derivative separate those.
+-- When the coefficients of the derivative are of limited size, finite roots have critical points that are finite, distinct and ascend.
+-- Then only a sum of two critical points that overflows can break the order of the roots.
+abbrev pub QuarticOrder : (c roots : List Float) → Type 0
+QuarticOrder c roots =
+    let hi = derivative_hi c in
+    let lo = derivative_lo c in
+    (turns critical : List Float) × IsPlaced hi lo turns × AreOrdered hi lo (has_extrema hi lo) turns critical × AreOrdered c (zeros 5) true critical roots
+    × (IsLimited hi lo → AllFinite roots → AllFinite critical × Ascending critical × (HaveMiddles critical → Ascending roots))
+
+-- The order of the roots for each degree
+abbrev pub HaveOrder : (c roots : List Float) → Type 0
+HaveOrder c roots = (length c ≡ 3 → QuadraticOrder c roots) × (length c ≡ 4 → CubicOrder c roots) × (length c ≡ 5 → QuarticOrder c roots)
+
+-- With no condition on the points: finite roots of a quadratic, and of a cubic with coefficients of limited size, ascend and are distinct.
+abbrev pub AreSorted : (c roots : List Float) → Type 0
+AreSorted c roots =
+    (length c ≡ 3 → AllFinite roots → Ascending roots)
+    × (length c ≡ 4 → IsLimited c (zeros 4) → AllFinite roots → Ascending roots)
+
+-- Each number is not above the next one.
+unfoldable pub Climbing : List Float → Type 0
+Climbing [] = Unit {0}
+Climbing (x ∷ []) = Unit {0}
+Climbing (x ∷ y ∷ xs) = T (le x y) × Climbing (y ∷ xs)
+
+-- `merged` drops no NaN: if each root is finite, then no input is a NaN, and the roots are distinct and ascend.
+abbrev pub IsWhole : (a b roots : List Float) → Type 0
+IsWhole a b roots = N.◌≤◌ (N.◌+◌ (length a) (length b)) 4 → AllFinite roots → NoNaN a × NoNaN b × Ascending roots
+
+-- The roots of the two parts, for coefficients that `split` splits. The code gives them to `merged`.
+abbrev pub AreParts : (c result : List Float) → Type 0
+AreParts c result =
+    (k : ℕ) × IsSplit c (some k) × (a : List Float) × (b : List Float) × IsMerged a b result × (AllFinite result → Ascending result)
+
+-- The roots x of the balanced coefficients b, and then the results 2^j x. `HaveOrder` names the points that separate the roots x. For the degrees two and three, finite roots x are distinct
+-- and ascend. Then finite products do not descend. No proof says yet that no product is subnormal, so two products could be equal.
+abbrev pub AreBack : (c result : List Float) → Type 0
+AreBack c result =
+    (roots : List Float) × (j : ℤ)
+    × ((b : List Float) × (ends : ℤ) × IsBalanced c (b, j, ends) × HaveOrder b roots × IsLimited (derivative_hi b) (derivative_lo b))
+    × (N.◌≤◌ 3 (length c) → N.◌≤◌ (length c) 4 → AllFinite roots → Ascending roots)
+    × (((result ≡ scaled_by (pow2 j) roots) × (N.◌≤◌ 3 (length c) → N.◌≤◌ (length c) 4 → AllFinite result → Climbing result))
+       ⊎ AreScaled j roots [] result)
+
+-- How `scaled_roots` makes its result: cs has the signs of a polynomial with a positive leading coefficient.
+abbrev pub ComesFrom : (c result : List Float) → Type 0
+ComesFrom c result = (cs : List Float) × ((cs ≡ c) ⊎ (cs ≡ map neg c)) × (AreParts cs result ⊎ AreBack cs result)
+
+-- The solvers with a leading coefficient that is not dropped
+abbrev pub IsOrigin : (coefficients : List Float) (tol : Float) (roots : List Float) → Type 0
+IsOrigin c tol roots = AllFinite c → is_dropped (get_or c (length c - 1) nought) tol ≡ false → ComesFrom c roots
