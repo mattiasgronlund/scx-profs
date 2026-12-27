@@ -1,0 +1,224 @@
+from RattleGenerated.Prelude use ThisTarget
+mod DelaunayTouched ⦃this_target : ThisTarget⦄ where
+
+-- Each triangle that an insertion changes has the new point as a corner.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.Convexity use convex_of
+from Rattle.cdt.crate.proofs.Ends use app_at, app_length, app_low
+from Rattle.cdt.crate.proofs.Faces use apart, turns_of
+from Rattle.cdt.crate.proofs.Flips use Facts, facts, flip_valid, new-t, new-u, retiled
+from Rattle.cdt.crate.proofs.Repoints use same?
+from Rattle.cdt.crate.proofs.Waiting use alone_join, alone_split, queued_left, queued_right, queued_split
+from Rattle.cdt.specs.Circles use Queued, Star
+from Rattle.cdt.specs.Mesh use Corner, In, NONE, Valid, point, turn
+from Rattle.cdt.specs.Refine use Touched
+from Rattle.cdt.specs.ReplayRuns use Settles
+from Rattle.cdt.specs.Steps use Convex, Pair, Quad, Split, aimed, flipped, repointed, tri3
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from native.Bool use eqb
+from native.Decide use dec_lt
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Writes to the list of the triangles
+abbrev Was : List Tri → (s : ℕ) → Tri → Type 0
+Was tris s tri = (was : Tri) × (get_elem? tris s ≡ some was) × (tri.v ≡ was.v)
+
+repointed_was : (w old new : ℕ) (tris : List Tri) (s : ℕ) (tri : Tri) → get_elem? (repointed w old new tris) s ≡ some tri → Was tris s tri
+repointed_was w old new tris s tri = pick (eqb w NONE) (get_elem? tris w) refl where
+    pick : (b : Bool) (o : Option Tri) → get_elem? tris w ≡ o
+        → get_elem? (cond b tris (elim o [ some was ↦ set tris w (aimed old new was) | none ↦ tris ])) s ≡ some tri → Was tris s tri
+    pick true o e at = (tri, at, refl)
+    pick false none e at = (tri, at, refl)
+    pick false (some was) e at = elim (same? s w) [
+      | inl is ↦
+        let now = aimed old new was in
+        let same : tri ≡ now = some-injective tri now (sym at ∙ ap (get_elem? (set tris w now)) is ∙ at_set_same tris w now (at_bound tris w e)) in
+        (was, ap (get_elem? tris) is ∙ e, ap (λ (t : Tri). t.v) same)
+      | inr other ↦ (tri, sym (at_set_other tris w s (aimed old new was) other) ∙ at, refl)
+    ]
+
+mod _ (e : ℕ) (before : List Tri) where
+  abbrev So : List Tri → Type 0
+  So after = (s : ℕ) (tri : Tri) → get_elem? after s ≡ some tri → Corner tri e ⊎ ((was : Tri) × (get_elem? before s ≡ some was) × (tri.v ≡ was.v))
+
+  then_repointed : (w old new : ℕ) (tris : List Tri) → So tris → So (repointed w old new tris)
+  then_repointed w old new tris so s tri at =
+      let (mid, at', same) = repointed_was w old new tris s tri at in
+      elim (so s mid at') [
+        | inl corner ↦ inl (subst (In e) (sym same) corner)
+        | inr (was, there, same') ↦ inr (was, there, same ∙ same')
+      ]
+
+  then_set : (tris : List Tri) (w : ℕ) (one : Tri) → Corner one e → So tris → So (set tris w one)
+  then_set tris w one corner so s tri at = elim (same? s w) [
+    | inl is ↦
+      let low : w < length tris = omega only (at_bound (set tris w one) s at, length-set tris w one, is) in
+      let same : one ≡ tri = some-injective one tri (sym (at_set_same tris w one low) ∙ ap (get_elem? (set tris w one)) (sym is) ∙ at) in
+      inl (subst (λ (t : Tri). Corner t e) same corner)
+    | inr other ↦ so s tri (sym (at_set_other tris w s one other) ∙ at)
+  ]
+
+  then_add : (tris : List Tri) (one : Tri) → Corner one e → So tris → So (tris ++ one ∷ [])
+  then_add tris one corner so s tri at = elim (dec_lt s (length tris)) [
+    | yes low ↦ so s tri (sym (app_low tris (one ∷ []) s low) ∙ at)
+    | no high ↦
+      let is : s ≡ length tris = omega only (high, at_bound (tris ++ one ∷ []) s at, app_length tris (one ∷ [])) in
+      let same : one ≡ tri = some-injective one tri (sym (app_at tris one []) ∙ ap (get_elem? (tris ++ one ∷ [])) (sym is) ∙ at) in
+      inl (subst (λ (t : Tri). Corner t e) same corner)
+  ]
+
+app_two : (tris : List Tri) (one two : Tri) → (tris ++ one ∷ []) ++ two ∷ [] ≡ tris ++ one ∷ two ∷ []
+app_two [] one two = refl
+app_two (x ∷ tris) one two = ap (λ l. x ∷ l) (app_two tris one two)
+
+split_touched : (g h : Cdt) (e : ℕ) → Split g e h → So e g.tris h.tris
+split_touched g h e (inl (t, a, b, c, na, nb, nc, ca, cb, cc, _, _, is)) =
+    let t1 = length g.tris in
+    let t2 = length g.tris + 1 in
+    let A : Tri = tri3 e b c na t1 t2 ca 0 0 in
+    let B : Tri = tri3 e c a nb t2 t cb 0 0 in
+    let C : Tri = tri3 e a b nc t t1 cc 0 0 in
+    let one = set g.tris t A in
+    let three = one ++ B ∷ C ∷ [] in
+    let so : So e g.tris three = subst (So e g.tris) (app_two one B C)
+      (then_add e g.tris (one ++ B ∷ []) C (inl refl) (then_add e g.tris one B (inl refl)
+        (then_set e g.tris g.tris t A (inl refl) (λ s tri at. inr (tri, at, refl))))) in
+    subst (λ (h : Cdt). So e g.tris h.tris) (sym is)
+      (then_repointed e g.tris nc t t2 (repointed nb t t1 three) (then_repointed e g.tris nb t t1 three so))
+split_touched g h e (inr (t, k, q, _, _, is)) =
+    let t1 = length g.tris in
+    let u1 = length g.tris + 1 in
+    let A : Tri = tri3 q.a q.b e u1 t1 q.nc q.m 0 q.cc in
+    let B : Tri = tri3 q.a e q.c q.u q.nb t q.m q.cb 0 in
+    let C : Tri = tri3 q.d q.c e t1 u1 q.mb q.m 0 q.ub in
+    let D : Tri = tri3 q.d e q.b t q.mc q.u q.m q.uc 0 in
+    let one = set g.tris t A in
+    let mid = one ++ B ∷ [] in
+    let two = set mid q.u C in
+    let four = two ++ D ∷ [] in
+    let so : So e g.tris four =
+      then_add e g.tris two D (inr (inl refl)) (then_set e g.tris mid q.u C (inr (inr (inl refl)))
+        (then_add e g.tris one B (inr (inl refl)) (then_set e g.tris g.tris t A (inr (inr (inl refl))) (λ s tri at. inr (tri, at, refl))))) in
+    subst (λ (h : Cdt). So e g.tris h.tris) (sym is)
+      (then_repointed e g.tris q.mc q.u u1 (repointed q.nb t t1 four) (then_repointed e g.tris q.nb t t1 four so))
+
+flip_touched : (before : List Tri) (g : Cdt) (t e : ℕ) (q : Quad) → q.a ≡ e → So e before g.tris → So e before (flipped g t q).tris
+flip_touched before g t e q first so =
+    let one : Tri = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc in
+    let two : Tri = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0 in
+    let base = set (set g.tris t one) q.u two in
+    let done : So e before base = then_set e before (set g.tris t one) q.u two (inl (sym first)) (then_set e before g.tris t one (inl (sym first)) so) in
+    then_repointed e before q.nb t q.u (repointed q.mc q.u t base) (then_repointed e before q.mc q.u t base done)
+
+-- ---- The list of an insertion, as in `Waiting`
+star_pop : (e : ℕ) (tris : List Tri) (rest last : List (ℕ × ℕ)) → Star e tris (rest ++ last) → Star e tris rest
+star_pop e tris rest last (each, alone) = (λ t k h. each t k (queued_left rest last t k h), (alone_split rest last alone).0)
+
+head_in : (l : List ℕ) (k e : ℕ) → get_elem? (turn l k) 0 ≡ some e → In e l
+head_in [] k e h = absurd (grind only h)
+head_in (x ∷ []) k e h = inl (grind only h)
+head_in (x ∷ y ∷ []) k e h = inl (grind only h)
+head_in (x ∷ y ∷ z ∷ []) zero e h = inl (grind only h)
+head_in (x ∷ y ∷ z ∷ []) (suc zero) e h = inr (inl (grind only h))
+head_in (x ∷ y ∷ z ∷ []) (suc (suc _)) e h = inr (inr (inl (grind only h)))
+head_in (x ∷ _ ∷ _ ∷ _ ∷ _) k e h = inl (grind only h)
+
+mod _ (g : Cdt) (valid : Valid g) (t k : ℕ) (q : Quad) (pair : Pair g.tris t k q) (convex : Convex g.p q) (rest : List (ℕ × ℕ)) where
+
+  abbrev fa : Facts g t q
+  fa = facts g valid t k q pair
+
+  abbrev h : Cdt
+  h = flipped g t q
+
+  abbrev one' : Tri
+  one' = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc
+
+  abbrev two' : Tri
+  two' = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0
+
+  at-one : get_elem? h.tris t ≡ some one'
+  at-one = new-t g valid t k q pair convex
+
+  at-two : get_elem? h.tris q.u ≡ some two'
+  at-two = new-u g valid t k q pair convex
+
+  -- The new point e is the first corner of the pair, and the triangle across is not in the list.
+  star_flips : (e : ℕ) → Star e g.tris (rest ++ ((t, k) ∷ [])) → (q.a ≡ e) × Star e h.tris (rest ++ ((t, 0) ∷ (q.u, 0) ∷ []))
+  star_flips e (each, alone) =
+      let (tri, _, _, at, is, _, _) = pair in
+      let (tri', at', head) = each t k (queued_right rest ((t, k) ∷ []) t k (inl (refl, refl))) in
+      let v : turn tri'.v k ≡ q.a ∷ q.b ∷ q.c ∷ [] = ap (λ s. turn s.v k) (alike' tri' tri at' at) ∙ ap (λ t. t.v) is in
+      let a : q.a ≡ e = grind only (head, v) in
+      let (alone₁, _, parted) = alone_split rest ((t, k) ∷ []) alone in
+      let far = apart g.p q.a q.b q.c fa.turns in
+      let far' = apart g.p q.a q.b q.d (turns_of g.p q.a q.b q.d convex.0) in
+      let out : (s i : ℕ) → Queued s i rest → (s ≡ t) ⊎ (s ≡ q.u) → ⊥ = λ s i there gone. elim gone [
+        | inl e' ↦ parted s i k there (inl (e', refl))
+        | inr e' ↦
+          let (was, at₀, head₀) = each s i (queued_left rest ((t, k) ∷ []) s i there) in
+          let same : was ≡ fa.other = grind only (at₀, ap (get_elem? g.tris) e', fa.at') in
+          let corner : Corner fa.other q.a = subst (λ v. Corner fa.other v) (sym a) (subst (λ t. In e t.v) same (head_in was.v i e head₀)) in
+          elim (fa.two.corner q.a corner) [
+            | inl x ↦ far'.2 (sym x)
+            | inr (inl x) ↦ far.2 (sym x)
+            | inr (inr (inl x)) ↦ far.0 x
+            | inr (inr (inr x)) ↦ absurd x
+          ]
+      ] in
+      (a, (λ s i there. elim (queued_split rest ((t, 0) ∷ (q.u, 0) ∷ []) s i there) [
+        | inl there ↦
+          let (was, at₀, head₀) = each s i (queued_left rest ((t, k) ∷ []) s i there) in
+          let (now, at₁, _, (v, _, _)) = (retiled g valid t k q pair convex).stays s was at₀ (out s i there) in
+          (now, at₁, subst (λ v. get_elem? (turn v i) 0 ≡ some e) (sym v) head₀)
+        | inr (inl (es, ei)) ↦ (one', ap (get_elem? h.tris) es ∙ at-one, subst (λ i. get_elem? (turn one'.v i) 0 ≡ some e) (sym ei) (ap some a))
+        | inr (inr (inl (es, ei))) ↦ (two', ap (get_elem? h.tris) es ∙ at-two, subst (λ i. get_elem? (turn two'.v i) 0 ≡ some e) (sym ei) (ap some a))
+        | inr (inr (inr none')) ↦ absurd none'
+      ], alone_join rest ((t, 0) ∷ (q.u, 0) ∷ []) alone₁
+        ((λ i there. elim there [ inl (x, _) ↦ fa.split x | inr x ↦ absurd x ]), ((λ i there. absurd there), tt))
+        (λ s i j one two. elim two [
+          | inl (x, _) ↦ out s i one (inl x)
+          | inr (inl (x, _)) ↦ out s i one (inr x)
+          | inr (inr x) ↦ absurd x
+        ])))
+    where
+      alike' : (one two : Tri) → get_elem? g.tris t ≡ some one → get_elem? g.tris t ≡ some two → one ≡ two
+      alike' one two a b = grind only (a, b)
+
+-- ---- The run of `legalize`
+mod _ {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) (e : ℕ) (before : List Tri) where
+
+  run_touched : (n : ℕ) (g : Cdt) (todo : List (ℕ × ℕ)) (w : W) (b : Budget) (h : Cdt) (after' : W) (left : Budget)
+      → Settles sees notes n false g todo w b h after' left → Valid g → Star e g.tris todo → So e before g.tris → So e before h.tris
+  run_touched zero g todo w b h after' left (_, same, _, _) valid star so = subst (λ (h : Cdt). So e before h.tris) (sym same) so
+  run_touched (suc n) g todo w b h after' left (l, t, k, tri, list, at, turn') valid star₀ so =
+      let star = subst (Star e g.tris) list star₀ in
+      let popped = star_pop e g.tris l ((t, k) ∷ []) star in
+      elim turn' [
+        | inl (_, rest) ↦ run_touched n g l w b h after' left rest valid popped so
+        | inr (q, pair, _, free, other, at', m, _, choice) ↦ elim choice [
+          | inl (low, rest) ↦ run_touched n g l m b h after' left rest valid popped so
+          | inr (circ, m', _, rest) ↦
+            let f = facts g valid t k q pair in
+            let convex = convex_of g.p q f.turns f.turns' circ in
+            let (first, star') = star_flips g valid t k q pair convex l e star in
+            run_touched n (flipped g t q) (l ++ (t, 0) ∷ (q.u, 0) ∷ []) m' (spent 1 b) h after' left rest
+              (flip_valid g valid t k q pair convex) star' (flip_touched before g t e q first so)
+        ]
+      ]
+
+-- ---- The end
+pub insert_touched : {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) (g : Cdt) (e : ℕ) (mid h : Cdt)
+    (n : ℕ) (todo : List (ℕ × ℕ)) (w after' : W) (b left : Budget)
+    → Valid mid → Split g e mid → Star e mid.tris todo → Settles sees notes n false mid todo w b h after' left → Touched e g.tris h.tris
+unfolding Touched
+insert_touched sees notes g e mid h n todo w after' b left valid split star run =
+    run_touched sees notes e g.tris n mid todo w b h after' left run valid star (split_touched g mid e split)
