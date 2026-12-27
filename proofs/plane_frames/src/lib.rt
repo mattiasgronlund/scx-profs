@@ -1,0 +1,197 @@
+//! Frames, rectangles and extents along an axis: `rad_to_deg`, `det3` and the lines 865 to 1285 of
+//! `crates/scx-num/src/math.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Shapes.antt` has the formulas for any kind of number, and
+//! `specs/Exact.antt` says what they are on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+
+const ONE: Real = 1.0;
+
+const HALF_TURN: Real = 180.0;
+
+const MILLIONTH: Real = 1e-6;
+
+#[total]
+pub fn rad_to_deg(a: Real) -> Real
+    ensures { result ≡ specs.to_degrees a }
+{
+    a * (HALF_TURN / PI)
+}
+
+// The fourth entry of a row has no effect.
+#[total]
+pub fn det3(m: &[[Real; 4]; 3]) -> Real
+    ensures { result ≡ specs.det3 specs.float (specs.entry_of specs.float m.now) }
+{
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+#[total]
+pub fn orthonormal_frame(x: Vec3, y: Vec3) -> errors::Result<[Vec3; 2]>
+    // An error exactly when `x` has no unit vector. A `y` that has none, also one that is not finite, is no error:
+    // then the second axis is any one square to the first.
+    ensures {
+        elim result [
+            | Ok axes ↦ (specs.has_unit x ≡ true) × (axes ≡ specs.frame_of x y)
+            | Err _ ↦ specs.has_unit x ≡ false
+        ]
+    }
+{
+    let [x, y, _] = x.make_unit_ortho_vectors(Some(y))?;
+    Ok([x.as_vec(), y.as_vec()])
+}
+
+#[total]
+pub fn axis_squared_frame(x: Vec3, y: Vec3, noise: Real) -> Option<[Vec3; 2]>
+    // `None` exactly for a number that is not finite, a negative `noise`, a cleaned axis without a unit vector, or two unit
+    // vectors whose cross product has none.
+    ensures {
+        elim result [
+            | Some axes ↦ (specs.is_squared x y noise ≡ true) × (axes ≡ specs.squared x y noise)
+            | None ↦ specs.is_squared x y noise ≡ false
+        ]
+    }
+    // The axes are finite, and the exact squares of their lengths are within 2^-49 of 1.
+    ensures sizes {
+        elim result [ | Some axes ↦ specs.GoodAxis (specs.cleaned noise x) × specs.GoodAxis (specs.cleaned noise y) | None ↦ Unit ]
+    }
+{
+    if !(x.is_finite() && y.is_finite() && noise.is_finite() && noise >= 0.0) {
+        return None;
+    }
+    let clean = |v: Vec3| -> Option<Vec3>
+        ensures {
+            elim result [
+                | Some r ↦ (specs.has_unit (specs.clean noise.now v) ≡ true) × (r ≡ specs.cleaned noise.now v) × specs.GoodAxis r
+                | None ↦ specs.has_unit (specs.clean noise.now v) ≡ false
+            ]
+        }
+    {
+        let c = |a: Real| -> Real
+            ensures { result ≡ specs.kept noise.now a }
+        { if a.abs() < noise { ZERO } else { a } };
+        Vec3::new(c(v.x), c(v.y), c(v.z))
+            .normalized()
+            .map(UnitVec3::as_vec)
+    };
+    let (x, y) = (clean(x)?, clean(y)?);
+    x.cross(y).normalized()?;
+    Some([x, y])
+}
+
+#[total]
+pub fn rect_of_aspect(
+    bl: Point3,
+    br: Point3,
+    top_left: Option<Point3>,
+    normal: Vec3,
+    aspect: Real,
+) -> Option<[Point3; 4]>
+    // The corners, or `None` exactly when one of the five tests of floats fails.
+    ensures {
+        elim result [
+            | Some corners ↦ (specs.has_area (specs.gap br bl) (specs.up_of bl br top_left normal aspect) ≡ true)
+                × (corners ≡ specs.quad specs.float bl br (specs.up_of bl br top_left normal aspect))
+            | None ↦ specs.has_area (specs.gap br bl) (specs.up_of bl br top_left normal aspect) ≡ false
+        ]
+    }
+{
+    let along = br - bl;
+    let up = match top_left {
+        Some(tl) => tl - bl,
+        None => normal.cross(along) * aspect,
+    };
+    let (width, height) = (along.length(), up.length());
+    let ok = width > 1e-9
+        && height > 1e-9
+        && width.is_finite()
+        && height.is_finite()
+        && along.cross(up).length() > MILLIONTH * width * height;
+    if !ok {
+        return None;
+    }
+    Some([bl, br, br + up, bl + up])
+}
+
+#[total]
+pub fn fit_aspect(bl: Point3, br: Point3, tl: Point3, aspect: Real) -> Option<(Real, bool)>
+    // The length of the bottom edge and the test of the corner. `None` exactly when the cross product of the edges has no
+    // unit vector or when `rect_of_aspect` gives `None`.
+    ensures {
+        elim result [
+            | Some r ↦ (specs.fits bl br tl ≡ true) × (r.0 ≡ specs.length (specs.gap br bl)) × (r.1 ≡ specs.is_stretched bl br tl aspect)
+            | None ↦ specs.fits bl br tl ≡ false
+        ]
+    }
+{
+    let (along, up) = (br - bl, tl - bl);
+    let normal = along.cross(up).normalized()?.as_vec();
+    rect_of_aspect(bl, br, Some(tl), normal, aspect)?;
+    let width = along.length();
+    let height = width * aspect;
+    let own = bl + normal.cross(along) * aspect;
+    let stretched = (tl - own).length() > MILLIONTH * (ONE + width.max(height));
+    Some((width, stretched))
+}
+
+#[total]
+pub fn offset_quad(corners: [Point3; 4], lift: Real) -> Option<(Vec3, [Point3; 4], [Point3; 4])>
+    // `None` exactly for a coordinate or a lift that is not finite, an edge without a unit vector, or two edges whose unit
+    // vectors have a cross product without one. A corner of the result can be infinite.
+    ensures {
+        elim result [
+            | Some r ↦ (specs.has_offset corners lift ≡ true) × (r.0 ≡ specs.normal_of corners)
+                × (r.1 ≡ specs.each_moved (specs.scaled (specs.normal_of corners) lift) corners)
+                × (r.2 ≡ specs.each_moved_back (specs.scaled (specs.normal_of corners) lift) corners)
+            | None ↦ specs.has_offset corners lift ≡ false
+        ]
+    }
+    // The normal is finite, and the exact square of its length is within 2^-49 of 1.
+    ensures size { elim result [ | Some r ↦ specs.GoodAxis r.0 | None ↦ Unit ] }
+{
+    if !(corners.iter().all(|p| p.is_finite()) && lift.is_finite()) {
+        return None;
+    }
+    let [bl, br, _, tl] = corners;
+    let (u, v) = (br - bl, tl - bl);
+    let normal = u
+        .normalized()?
+        .cross(*v.normalized()?)
+        .normalized()?
+        .as_vec();
+    let off = normal * lift;
+    Some((normal, corners.map(|p| p + off), corners.map(|p| p - off)))
+}
+
+#[total]
+pub fn parallelogram_point(corner: Point3, u: Vec3, v: Vec3, s: Real, t: Real) -> Point3
+    ensures { result ≡ specs.parallelogram specs.float corner u v s t }
+{
+    corner + u * s + v * t
+}
+
+#[total]
+fn far_dot(p: Vec3, u: Vec3) -> Real
+    ensures { result ≡ specs.far_dot p u }
+    // For a finite dot product of floats the result is that number.
+    ensures near { specs.IsFinite (specs.dot p u) → result ≡ specs.dot p u }
+{
+    let d = p.dot(u);
+    if d.is_finite() {
+        d
+    } else {
+        (p * 0.125).dot(u) * 8.0
+    }
+}
