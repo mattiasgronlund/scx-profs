@@ -1,0 +1,190 @@
+-- The box of a hull holds each number that went in, and each side of it is one of them.
+mod Boxes where
+from RattleFloats.Ieee use Float, fin, finite, inf, is_nan, le, lt, nan, neg
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Contracts use Valid2
+from Rattle.extents.specs.Formulas use empty2, finished2, grown2, infinity
+from Rattle.extents.specs.Order use greatest_left, greatest_right, le_same, le_trans, least_left, least_right
+from Rattle.extents.types use Extent2d, Hull2d
+from Rattle.flat_face.specs.Contracts use Any, Between, Each, Tight
+from Rattle.flat_face.specs.Formulas use hull_from
+from Rattle.ranges.specs.Contracts use IfSome
+from Rattle.ranges.specs.Formulas use checked
+from Rattle.vectors.types use Point2
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+which : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+which true = inl refl
+which false = inr refl
+
+number : (x : Float) → is_nan x ≡ false → NotNan x
+number x is = grind_qf
+
+-- ---- One step. A NaN changes nothing.
+
+least_number : (m x : Float) → NotNan m → NotNan (least m x)
+least_number m x n = grind_qf only n
+
+greatest_number : (m x : Float) → NotNan m → NotNan (greatest m x)
+greatest_number m x n = grind_qf only n
+
+least_down : (m x : Float) → NotNan m → T (le (least m x) m)
+least_down m x n = elim (which (is_nan x)) [
+  | inl is ↦ grind_qf only (le_same m n, is)
+  | inr is ↦ least_left m x n (number x is) ]
+
+greatest_up : (m x : Float) → NotNan m → T (le m (greatest m x))
+greatest_up m x n = elim (which (is_nan x)) [
+  | inl is ↦ grind_qf only (le_same m n, is)
+  | inr is ↦ greatest_left m x n (number x is) ]
+
+least_one : (m x : Float) → (least m x ≡ m) ⊎ (least m x ≡ x)
+least_one m x = elim (which (lt m x)) [
+  | inl is ↦ inl (grind_qf only is)
+  | inr is ↦ elim (which (is_nan x)) [ | inl n ↦ inl (grind_qf only n) | inr n ↦ inr (grind_qf only (is, n)) ] ]
+
+greatest_one : (m x : Float) → (greatest m x ≡ m) ⊎ (greatest m x ≡ x)
+greatest_one m x = elim (which (lt x m)) [
+  | inl is ↦ inl (grind_qf only is)
+  | inr is ↦ elim (which (is_nan x)) [ | inl n ↦ inl (grind_qf only n) | inr n ↦ inr (grind_qf only (is, n)) ] ]
+
+-- ---- The walk along the list, for one coordinate
+
+mod _ {A : Type 0} (part : A → Float) where
+  abbrev lows : Float → List A → Float
+  lows m [] = m
+  lows m (p ∷ ps) = lows (least m (part p)) ps
+
+  abbrev highs : Float → List A → Float
+  highs m [] = m
+  highs m (p ∷ ps) = highs (greatest m (part p)) ps
+
+  low_start : (m : Float) (ps : List A) → NotNan m → T (le (lows m ps) m)
+  low_start m [] n = le_same m n
+  low_start m (p ∷ ps) n =
+      le_trans _ (least m (part p)) m (low_start (least m (part p)) ps (least_number m (part p) n)) (least_down m (part p) n)
+
+  high_start : (m : Float) (ps : List A) → NotNan m → T (le m (highs m ps))
+  high_start m [] n = le_same m n
+  high_start m (p ∷ ps) n =
+      le_trans m (greatest m (part p)) _ (greatest_up m (part p) n) (high_start (greatest m (part p)) ps (greatest_number m (part p) n))
+
+  low_all : (m : Float) (ps : List A) → NotNan m → Each (λ p. (is_nan (part p) ≡ true) ⊎ (le (lows m ps) (part p) ≡ true)) ps
+  low_all m [] n = tt
+  low_all m (p ∷ ps) n =
+      let next = least_number m (part p) n in
+      ( elim (which (is_nan (part p))) [
+          | inl is ↦ inl is
+          | inr is ↦ inr (is_true _ (le_trans _ (least m (part p)) (part p) (low_start (least m (part p)) ps next)
+              (least_right m (part p) n (number (part p) is)))) ]
+      , low_all (least m (part p)) ps next )
+
+  high_all : (m : Float) (ps : List A) → NotNan m → Each (λ p. (is_nan (part p) ≡ true) ⊎ (le (part p) (highs m ps) ≡ true)) ps
+  high_all m [] n = tt
+  high_all m (p ∷ ps) n =
+      let next = greatest_number m (part p) n in
+      ( elim (which (is_nan (part p))) [
+          | inl is ↦ inl is
+          | inr is ↦ inr (is_true _ (le_trans (part p) (greatest m (part p)) _
+              (greatest_right m (part p) n (number (part p) is)) (high_start (greatest m (part p)) ps next))) ]
+      , high_all (greatest m (part p)) ps next )
+
+  low_from : (m : Float) (ps : List A) → (lows m ps ≡ m) ⊎ Any (λ p. lows m ps ≡ part p) ps
+  low_from m [] = inl refl
+  low_from m (p ∷ ps) = elim (low_from (least m (part p)) ps) [
+    | inr later ↦ inr (inr later)
+    | inl here ↦ elim (least_one m (part p)) [ | inl old ↦ inl (here ∙ old) | inr new ↦ inr (inl (here ∙ new)) ] ]
+
+  high_from : (m : Float) (ps : List A) → (highs m ps ≡ m) ⊎ Any (λ p. highs m ps ≡ part p) ps
+  high_from m [] = inl refl
+  high_from m (p ∷ ps) = elim (high_from (greatest m (part p)) ps) [
+    | inr later ↦ inr (inr later)
+    | inl here ↦ elim (greatest_one m (part p)) [ | inl old ↦ inl (here ∙ old) | inr new ↦ inr (inl (here ∙ new)) ] ]
+
+-- ---- The two coordinates
+
+abbrev X : Point2 Float → Float
+X p = p.x
+
+abbrev Y : Point2 Float → Float
+Y p = p.y
+
+abbrev walked : Hull2d → List (Point2 Float) → Hull2d
+walked h ps = record {
+  x = record { min = lows X h.x.min ps; max = highs X h.x.max ps };
+  y = record { min = lows Y h.y.min ps; max = highs Y h.y.max ps };
+}
+
+walks : (h : Hull2d) (ps : List (Point2 Float)) → hull_from h ps ≡ walked h ps
+walks h [] = refl
+walks h (p ∷ ps) = walks (grown2 h p) ps
+
+all_four : {A : Type 0} {P Q R S : A → Type 0} {G : A → Type 0} (ps : List A)
+    → ((p : A) → P p → Q p → R p → S p → G p) → Each P ps → Each Q ps → Each R ps → Each S ps → Each G ps
+all_four [] _ _ _ _ _ = tt
+all_four (p ∷ ps) f (a, a_rest) (b, b_rest) (c, c_rest) (d, d_rest) = (f p a b c d, all_four ps f a_rest b_rest c_rest d_rest)
+
+both_ends : (a b x : Float) → (is_nan x ≡ true) ⊎ (le a x ≡ true) → (is_nan x ≡ true) ⊎ (le x b ≡ true) → Between a b x
+both_ends a b x (inl n) _ = inl n
+both_ends a b x (inr _) (inl n) = inl n
+both_ends a b x (inr p) (inr q) = inr (p, q)
+
+not_top : (m : Float) → m ≡ infinity → finite m ≡ true → ⊥
+not_top m is good = grind_qf only (is, good)
+
+not_bottom : (m : Float) → m ≡ neg infinity → finite m ≡ true → ⊥
+not_bottom m is good = grind_qf only (is, good)
+
+-- The side of a box is not the end of the empty hull.
+taken : {A : Type 0} → (A → ⊥) → {B : Type 0} → A ⊎ B → B
+taken never (inl a) = absurd (never a)
+taken _ (inr b) = b
+
+abbrev Fine : Hull2d → Type 0
+Fine h = (finite h.x.min ≡ true) × (finite h.x.max ≡ true) × (finite h.y.min ≡ true) × (finite h.y.max ≡ true)
+
+abbrev box_of : Hull2d → Extent2d
+box_of h = record { min = record { x = h.x.min; y = h.y.min }; max = record { x = h.x.max; y = h.y.max } }
+
+tight_box : (ps : List (Point2 Float)) → Fine (walked empty2 ps) → Tight ps (box_of (walked empty2 ps))
+tight_box ps (a, b, c, d) =
+    ( all_four ps (λ p l h l' h'. (both_ends _ _ p.x l h, both_ends _ _ p.y l' h'))
+        (low_all X infinity ps tt) (high_all X (neg infinity) ps tt) (low_all Y infinity ps tt) (high_all Y (neg infinity) ps tt)
+    , taken (λ is. not_top _ is a) (low_from X infinity ps)
+    , taken (λ is. not_bottom _ is b) (high_from X (neg infinity) ps)
+    , taken (λ is. not_top _ is c) (low_from Y infinity ps)
+    , taken (λ is. not_bottom _ is d) (high_from Y (neg infinity) ps) )
+
+finite_of : (x : Float) → finite x ≡ true → IsFinite x
+finite_of (fin _ _ _) _ = tt
+finite_of (inf _) h = absurd (false≢true h)
+finite_of (nan _ _ _) h = absurd (false≢true h)
+
+-- The result of `finish` is the box of the hull, with finite sides.
+finished : (h : Hull2d) (P : Extent2d → Type 0) → (Fine h → Valid2 (box_of h) → P (box_of h)) → IfSome P (finished2 h)
+finished h P holds = step _ _ refl refl
+  where
+    step : (a b : Bool) → (finite h.x.min && finite h.x.max && le h.x.min h.x.max) ≡ a
+        → (finite h.y.min && finite h.y.max && le h.y.min h.y.max) ≡ b → IfSome P (finished2 h)
+    step true true p q =
+        let (a, b, l) : (finite h.x.min ≡ true) × (finite h.x.max ≡ true) × (le h.x.min h.x.max ≡ true) = (grind_qf only p, grind_qf only p, grind_qf only p) in
+        let (c, d, m) : (finite h.y.min ≡ true) × (finite h.y.max ≡ true) × (le h.y.min h.y.max ≡ true) = (grind_qf only q, grind_qf only q, grind_qf only q) in
+        rw (p, q) (holds (a, b, c, d) ((finite_of _ a, finite_of _ b, l), (finite_of _ c, finite_of _ d, m)))
+    step false _ p _ = rw p tt
+    step true false p q = rw (p, q) tt
+
+pub valid_hull : (h : Hull2d) → IfSome Valid2 (finished2 h)
+valid_hull h = finished h Valid2 (λ _ valid. valid)
+
+pub tight_hull : (ps : List (Point2 Float)) → IfSome (Tight ps) (finished2 (hull_from empty2 ps))
+tight_hull ps =
+    subst (λ h. IfSome (Tight ps) (finished2 h)) (sym (walks empty2 ps))
+      (finished (walked empty2 ps) (Tight ps) (λ fine _. tight_box ps fine))
