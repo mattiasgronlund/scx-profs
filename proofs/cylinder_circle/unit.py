@@ -3,9 +3,9 @@ from units import Unit
 
 CYLINDER = (
     "height", "centre_at", "frame_at", "on_circle", "is_circle_at", "same_circle", "is_ruling", "plane_circle",
-    "same_cylinder", "on_wall", "round_side",
+    "same_cylinder", "on_wall", "round_side", "line_hits",
 )
-FREE = ("plane_pair_line", "three_planes_meet", "arc_toward", "circle_arc_through")
+FREE = ("plane_pair_line", "three_planes_meet", "arc_toward", "circle_arc_through", "line_coplanar_circle_hits")
 VECTOR3 = "scx_num::vector3d"
 PLANE = "super::plane"
 
@@ -44,9 +44,5 @@ UNIT = Unit(
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
-    different={
-        ("lib", "line_coplanar_circle_hits"): ("cylinder_circle", "Only one word is different: Rust has the call `f64::sqrt(..)` and Rattle has `Real::sqrt(..)`. They are the same operation, but no rule accepts the path"),
-        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "`sort_floats(&mut ts)` of `proofs/geom` stands for `ts.sort_by(f64::total_cmp)`: it is that call"),
-    },
     complete=("cylinder_circle",),
 )
