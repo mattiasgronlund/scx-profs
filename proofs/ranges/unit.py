@@ -22,6 +22,7 @@ UNIT = Unit(
     },
     rattle={"lib": "proofs/ranges/src/lib.rt"},
     functions={
+        ("lib", "<Hull1d as FromIterator<f64>>::from_iter"): "extent1d",
         **{("lib", f"Extent1d::{n}"): "extent1d" for n in EXTENT},
         **{("lib", f"Hull1d::{n}"): "extent1d" for n in ("add", "add_extent", "union", "finish")},
         ("lib", "<Hull1d as Default>::default"): "extent1d",
@@ -75,7 +76,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, NumFailure, Result};"
         " use fmath_dd::two_sum; use fmath_split::two_prod; use interval::Ivl; use vectors::{Point2, Vec2, Vec3};"
-        " ghost { from RattleIeee.Float use Float }; ghost { from native.List use get_elem? }; type Real = MaybeNan<f64>; impl Inversion {} impl Hull1d {} impl Extent1d {} impl Reach {} impl Clamp {} impl ParamDomain {} impl UvDomain {} impl ExtentNd {} impl SmallTopoType {}",
+        " ghost { from RattleIeee.Float use Float }; ghost { from native.List use get_elem? }; type Real = MaybeNan<f64>; impl Inversion {} impl Hull1d {} impl Extent1d {} impl ExtentNd {} impl Reach {} impl Clamp {} impl ParamDomain {} impl UvDomain {} impl SmallTopoType {}",
     },
     structs={
         **{("lib", n): "extent1d" for n in ("Inversion", "PeriodicContainment")},
@@ -88,13 +89,9 @@ UNIT = Unit(
         **{("lib", n): "tol" for n in ("MODEL_SIZE_ESTIMATE", "LARGE_SMALL_SIZE_RATIO")},
     },
     traits={("lib", "ScaledZero"): ("tol", ("scaled_zero",), ())},
-    impls={("lib", "<Hull1d as Default>"): ("extent1d", ()), ("lib", "<f64 as ScaledZero>"): ("tol", ()), **{("lib", f"<{t} as ScaledZero>"): ("tol", ()) for t in ("Extent1d", "Vec2", "Vec3")}},
+    impls={("lib", "<Hull1d as FromIterator<f64>>"): ("extent1d", ()), ("lib", "<Hull1d as Default>"): ("extent1d", ()), ("lib", "<f64 as ScaledZero>"): ("tol", ()), **{("lib", f"<{t} as ScaledZero>"): ("tol", ()) for t in ("Extent1d", "Vec2", "Vec3")}},
     unlike={
         ("lib", "const EPS_REL"): ("consts", "Rust has the path `crate::math::EFF_ZERO`, and the constant is in this module here"),
-        ("lib", "impl for <Hull1d as FromIterator<f64>>"): (
-            "extent1d",
-            "it is the `impl` of rule 73, but that rule needs the names `p` and `points`, and Rust has `v` and `values` here",
-        ),
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn clamp(self, min: Self, max: Self) -> Self; }",
@@ -105,6 +102,12 @@ UNIT = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
         " fn clamp(self, min: Self, max: Self) -> Self"
         " { if self < min { min } else if self > max { max } else { self } } }",
+    },
+    helpers={
+        ("lib", "const FOUR"): "a name for `4.0`: only `cut_rounding` uses it",
+        ("lib", "const EPSILON"): "a name for `f64::EPSILON`: only `cut_rounding` uses it",
+        ("lib", "fn <Hull1d as FromIterator<f64>>::start_collecting"): "`collect` of Rattle starts with it",
+        ("lib", "fn <Hull1d as FromIterator<f64>>::collect_one"): "`collect` of Rattle calls it for each item",
     },
     different={
         ("lib", "cut_rounding"): ("domain", "it names `EPS_REL`, which is in `unlike`. The text is the same"),
@@ -118,7 +121,7 @@ UNIT = Unit(
     left_out={
         "tol": ("<Extent3d as ScaledZero>",),
     },
-    partial=(("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
+    partial=(("lib", "<Hull1d as FromIterator<f64>>::from_iter"), ("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(

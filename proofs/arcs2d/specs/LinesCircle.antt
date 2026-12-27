@@ -1,0 +1,106 @@
+-- The promises of the functions of `src/lines.rt`.
+from Rattle.arcs2d.specs.Formulas use every
+from Rattle.arcs2d.specs.Points use IsLength, sub_2d
+from Rattle.arcs2d.specs.Three use IsThreePoint
+from Rattle.arcs2d.types use ArcCircle2, ArcRefusal, ThreePointArc2, lines-LinesOnCircleRefusal
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, lit, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64.Plain use least
+from RattleFloats.Ieee use Float, finite, le, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- d is the double nearest |p - from_|. It can be infinite. It is no NaN for finite points.
+abbrev pub IsDistance : (from_ p : List Float) → Float → Type 0
+IsDistance from_ p d = IsLength (sub_2d p from_) d
+
+abbrev pub IsFromBoth : (a b p : List Float) → Float → Type 0
+IsFromBoth a b p d = (u v : Float) × IsDistance a p u × IsDistance b p v × (d ≡ least u v)
+
+-- All ends, in the order of the lines
+abbrev pub ends : List (List (List Float)) → List (List Float)
+ends [] = []
+ends (line ∷ lines) = line ++ ends lines
+
+abbrev pub Best : Type 0
+Best = Option (List Float × Float)
+
+abbrev pub nothing : Best
+nothing = none
+
+-- The point before stays only if it is further away. Thus the last of equal distances stays, and a NaN never holds its place.
+abbrev pub further : Best → List Float → Float → Best
+further none p d = some (p, d)
+further (some (q, far)) p d = cond (lt d far) (some (q, far)) (some (p, d))
+
+-- r comes from `further` over all points, each with its distance.
+abbrev pub IsFold : (Far : List Float → Float → Type 0) → List (List Float) → (best r : Best) → Type 0
+IsFold Far [] best r = r ≡ best
+IsFold Far (p ∷ ps) best r = (d : Float) × Far p d × IsFold Far ps (further best p d) r
+
+abbrev pub Every : {A : Type 0} → (A → Type 0) → List A → Type 0
+Every M [] = Unit {0}
+Every M (x ∷ xs) = M x × Every M xs
+
+abbrev pub Some : {A : Type 0} → (A → Type 0) → List A → Type 0
+Some M [] = ⊥
+Some M (x ∷ xs) = M x ⊎ Some M xs
+
+-- The float test of an end: its distance from the circle is at most `near`.
+abbrev pub EndTest : (c : ArcCircle2) (near : Float) → Bool → List Float → Type 0
+EndTest c near answer p = (d : Float) × IsDistance c.centre p d × (le (abs (d - c.radius)) near ≡ answer)
+
+-- The float test of a line: it is not longer than the radius.
+abbrev pub LineTest : (c : ArcCircle2) → Bool → List (List Float) → Type 0
+LineTest c answer (p ∷ q ∷ []) = (d : Float) × IsDistance q p d × (le d c.radius ≡ answer)
+LineTest _ _ _ = ⊥
+
+abbrev pub LinesTested : (lines : List (List (List Float))) → ArcCircle2 → Result ArcCircle2 lines-LinesOnCircleRefusal → Type 0
+LinesTested lines c r =
+    (Some (LineTest c false) lines × (r ≡ Err lines-LinesOnCircleRefusal.LineLongerThanRadius))
+      ⊎ (Every (LineTest c true) lines × (r ≡ Ok c))
+
+abbrev pub Tested : (lines : List (List (List Float))) → ArcCircle2 → (near : Float) → Result ArcCircle2 lines-LinesOnCircleRefusal → Type 0
+Tested lines c near r =
+    cond (finite near)
+      ((Some (EndTest c near false) (ends lines) × (r ≡ Err lines-LinesOnCircleRefusal.OffCircle))
+        ⊎ (Every (EndTest c near true) (ends lines) × LinesTested lines c r))
+      (r ≡ Err (lines-LinesOnCircleRefusal.NoCircle ArcRefusal.Unrepresentable))
+
+-- The circle is the one of `three_point_circle_2d`.
+abbrev pub OfArc : (lines : List (List (List Float))) (tol : Float) (a b : List Float) → Result ThreePointArc2 ArcRefusal → Result ArcCircle2 lines-LinesOnCircleRefusal → Type 0
+OfArc lines tol a b (Err cause) r = r ≡ Err (lines-LinesOnCircleRefusal.NoCircle cause)
+OfArc lines tol a b (Ok arc) r = (d : Float) × IsDistance b a d × Tested lines arc.circle (tol * (lit 0x3ff0000000000000 + d)) r
+
+-- a is the first end, b the last of the ends furthest from a, and c the last of the ends furthest from a and b.
+pub record LinesChosen (lines : List (List (List Float))) (tol : Float) (r : Result ArcCircle2 lines-LinesOnCircleRefusal) : Type 0 where
+  pub a : List Float
+  pub others : List (List Float)
+  pub first : ends lines ≡ a ∷ others
+  pub b : List Float
+  pub b_far : Float
+  pub b_is : IsFold (IsDistance a) (ends lines) none (some (b, b_far))
+  pub c : List Float
+  pub c_far : Float
+  pub c_is : IsFold (IsFromBoth a b) (ends lines) none (some (c, c_far))
+  pub arc : Result ThreePointArc2 ArcRefusal
+  pub arc_is : IsThreePoint a b c arc
+  pub answer : OfArc lines tol a b arc r
+
+-- Fewer than three lines
+abbrev pub few : List (List (List Float)) → Bool
+few (_ ∷ _ ∷ _ ∷ _) = false
+few _ = true
+
+abbrev pub good_tolerance : Float → Bool
+good_tolerance tol = finite tol && le (lit 0) tol
+
+abbrev pub IsLinesCircle : (lines : List (List (List Float))) → (tol : Float) → Result ArcCircle2 lines-LinesOnCircleRefusal → Type 0
+IsLinesCircle lines tol r =
+    cond (few lines) (r ≡ Err lines-LinesOnCircleRefusal.TooFewLines)
+      (cond (good_tolerance tol)
+        (cond (every (every (every finite)) lines) (LinesChosen lines tol r) (r ≡ Err lines-LinesOnCircleRefusal.NotFinite))
+        (r ≡ Err lines-LinesOnCircleRefusal.BadTolerance))
