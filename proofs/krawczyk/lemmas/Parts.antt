@@ -1,0 +1,288 @@
+-- The Krawczyk operator from its parts. What `start_minus_y`, `contraction`, `plus_c_times` and `scaled_contraction` promise,
+-- one after the other, gives what `k_operator` promises, and the theorem of the test.
+--
+-- The premises have the form of the contracts for `Ivl`. A caller has a region, an interval for each unknown, and `jac` holds
+-- the slopes there. Its rows are the entries of the outer list, as `contraction` reads it.
+from Prim.Native.Nat use zero, ℕ, ◌<◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use AnyPlace, Holds, HoldsAt, IsFinite
+from Rattle.interval.specs.Holding use AtLeast, AtMost
+from Rattle.interval.types use Ivl
+from Rattle.krawczyk.specs.Causes use AllInside
+from Rattle.krawczyk.specs.Contracts use
+    Contracted, Finites, LessTimes, OneRoot, Operator, PlusTimes, RowsWithin, Slopes, Values, ValuesOf
+from Rattle.krawczyk.specs.Lemmas.Entries use
+    centre_values, empty, entries, entry, has_below, nought, nth, nth_has, of_in, to_in, value
+from Rattle.krawczyk.specs.Lemmas.TestCore use one_zero
+from Rattle.krawczyk.specs.Lemmas.TestEnds use at_most_val
+from Rattle.krawczyk.specs.Lemmas.Weighed use Inverses, solution_within
+from Rattle.krawczyk.specs.Scaled use Positive, Positives, ScaledWithin, WithinIn, one
+from Rattle.krawczyk.specs.Vectors use Holding, HoldingT, In, Matrix, Points, unit
+from Rattle.krawczyk_real.specs use Maps, Step, Zero
+from Rattle.krawczyk_real.specs.Contraction use Newton, Rest, moves, step-is
+from Rattle.krawczyk_real.specs.ContractionSums use sum-same, sum-zero
+from RattleFloats.Ieee use Float, fin, inf, lt, nan
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_nonneg, ℝ_algebra, ≤_antisymm, ≤_refl
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from native.List use length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_set
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul-zero, ≤_prop
+from reals.Field.Size use ≤±_of_abs-≤
+from reals.Field.Sum use sum, sum-scale
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use inv, ℚ
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use false, true
+from std.HLevel use ×_prop, ⊥_prop
+from std.List use List
+from std.Logic use ∥∥₁_elim, ∥∥₁_map
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What an interval holds, as the contracts of the generic functions say it for `Ivl`
+abbrev pub At : Ivl → ℝ → Type 1
+At = HoldsAt 𝟘
+
+lifted : (l : List Ivl) (X : Points) → In l X → HoldingT At l X
+lifted l X h i t at = record {lower = h i t at}
+
+lifted_rows : (c : List (List Ivl)) (C : Matrix) → Holding Holds c C → Holding At c C
+lifted_rows c C h i row at j t at' = record {lower = h i row at j t at'}
+
+in_same : (l : List Ivl) (X Y : Points) → ((i : ℕ) → X i ≡ Y i) → In l X → In l Y
+in_same l X Y same h i t at = subst (Holds t) (same i) (h i t at)
+
+at_least_prop : (a : Float) (x : ℝ) → IsProp (AtLeast a x)
+unfolding AtLeast
+at_least_prop (fin _ _ _) x = ≤_prop _ _
+at_least_prop (inf false) x = ⊥_prop
+at_least_prop (inf true) x = λ p q. refl
+at_least_prop (nan _ _ _) x = λ p q. refl
+
+at_most_prop : (a : Float) (x : ℝ) → IsProp (AtMost a x)
+unfolding AtMost
+at_most_prop (fin _ _ _) x = ≤_prop _ _
+at_most_prop (inf true) x = ⊥_prop
+at_most_prop (inf false) x = λ p q. refl
+at_most_prop (nan _ _ _) x = λ p q. refl
+
+holds_prop : (t : Ivl) (x : ℝ) → IsProp (Holds t x)
+holds_prop t x = ×_prop (at_least_prop t.lo x) (at_most_prop t.hi x)
+
+-- ---- The enclosure
+
+-- `start` holds the centre.
+abbrev pub HoldsCentre : (mid : List Float) (start : List Ivl) → Type 1
+HoldsCentre mid start = Finites mid → (M : Points) → ValuesOf mid M → In start M
+
+-- `delta` holds the step from the centre to each point of the box.
+abbrev pub HoldsSteps : (mid : List Float) (box delta : List Ivl) → Type 1
+HoldsSteps mid box delta = Finites mid → (M X : Points) → ValuesOf mid M → In box X → In delta (λ j. X j - M j)
+
+-- `plus_c_times(start_minus_y(start, y, g), c, delta)` is an enclosure of the operator, as `k_operator(mid, y, g, c, box)`.
+pub operator_of_parts : (n : ℕ) (mid : List Float) (y : List (List Float)) (start g step : List Ivl) (c : List (List Ivl))
+    (box delta k : List Ivl) → HoldsCentre mid start → LessTimes At n start y g step → HoldsSteps mid box delta
+    → PlusTimes At n step c delta k → Operator n mid y g c box k
+operator_of_parts n mid y start g step c box delta k centre less steps plus finite M G X Y C mid_is y_is g_in c_in x_in i t at =
+    (plus _ _ C (less M G Y (lifted start M (centre finite M mid_is)) y_is (lifted g G g_in)) (lifted_rows c C c_in)
+      (lifted delta _ (steps finite M X mid_is x_in)) i t at).lower
+
+-- For two points of the box, `jac` holds a matrix that takes their step to that of F.
+abbrev pub RowSlopes : (n : ℕ) (F : Points → Points) (box : List Ivl) (jac : List (List Ivl)) → Type 1
+RowSlopes n F box jac = (x y : Points) → In box x → In box y
+    → ∥ ((A : Matrix) × Holding Holds jac A × Maps n F x y A) ∥₁
+
+-- Each entry of `rows` is that of `columns` with the row and the column exchanged.
+abbrev pub Turned : (columns rows : List (List Ivl)) → Type 0
+Turned columns rows = (r c : ℕ) (row : List Ivl) (v : Ivl) → HasAt rows r row → HasAt row c v
+    → (column : List Ivl) × HasAt columns c column × HasAt column r v
+
+pub turned_slopes : (n : ℕ) (F : Points → Points) (box : List Ivl) (columns rows : List (List Ivl)) → Turned columns rows
+    → Slopes n F box columns → RowSlopes n F box rows
+turned_slopes n F box columns rows turned slopes x y x_in y_in = ∥∥₁_map (slopes x y x_in y_in)
+    λ (A, holds, maps). (A, (λ r row at c v at'. let (column, at_c, at_r) = turned r c row v at at' in holds c column at_c r v at_r), maps)
+
+-- The iteration does not move a zero.
+still : (n : ℕ) (F : Points → Points) (C : ℕ → ℕ → ℚ) (x : Points) → Zero n F x → (i : ℕ) → Newton n F C x i ≡ x i
+still n F C x zero_at i =
+    to_≡ (lin (of_≡ (sum-same (λ j. rat (C i j) * F x j) (λ j. 𝟘) n
+        (λ j k. ap (λ w. rat (C i j) * w) (zero_at j k) ∙ mul-zero _) ∙ sum-zero n)) (reify atom)
+      unfold follows in tt)
+
+-- ---- The test: `step` holds M - Y F(M) for the centre M.
+mod _ (n : ℕ) (F : Points → Points) (m : ℕ → ℚ) (y : List (List Float)) (jac cm : List (List Ivl)) (step delta box k : List Ivl)
+    (newton : In step (λ i. rat (m i) - sum (λ j. rat (entry y i j) * F (λ l. rat (m l)) j) n))
+    (contracted : Contracted At n y jac cm) (plus : PlusTimes At n step cm delta k)
+    (slopes : RowSlopes n F box jac) (centre : In box (λ i. rat (m i))) (k_n : length k ≡ n) where
+  image : (A : Matrix) → Holding Holds jac A → (w : Points) → In delta (λ j. w j - rat (m j)) → In k (Step n F (entry y) m A w)
+  image A holds w w_in i t at =
+      (plus _ (λ j. w j - rat (m j)) _ (lifted step _ newton) (contracted _ A (entries y) (lifted_rows jac A holds))
+        (lifted delta _ w_in) i t at).lower
+
+  -- A zero in the box, whose step from the centre `delta` holds, is in the image. This does not need an image inside the box.
+  pub zero_kept : (x : Points) → In box x → In delta (λ j. x j - rat (m j)) → Zero n F x → In k x
+  zero_kept x x_in near vanishes i t at =
+      ∥∥₁_elim (slopes x (λ i. rat (m i)) x_in centre) (holds_prop t (x i)) λ (A, holds, maps).
+        subst (Holds t) (step-is n F (entry y) m A x maps i (subst (λ s. i < s) k_n (has_below k i t at)) ∙ still n F (entry y) x vanishes i)
+          (image A holds x near i t at)
+
+  -- An image strictly inside the box holds a zero of F, and it is the only one in the box.
+  pub one_root_of_parts : length box ≡ n → ((x : Points) → In box x → In delta (λ j. x j - rat (m j))) → AllInside k box
+      → OneRoot n F k box
+  one_root_of_parts box_n steps strict =
+      let (x, in_k, in_box, vanishes, only) = one_zero n F (entry y) m (nth empty box) (nth empty k)
+            (λ i l. strict i _ _ (nth_has empty k i (subst⁻¹ (λ s. i < s) k_n l)) (nth_has empty box i (subst⁻¹ (λ s. i < s) box_n l)))
+            (of_in n box _ box_n centre)
+            (λ x z x_in z_in. ∥∥₁_map (slopes x z (to_in n box x box_n x_in) (to_in n box z box_n z_in))
+              λ (A, holds, maps). (A, maps, λ w w_in. of_in n k _ k_n (image A holds w (steps w (to_in n box w box_n w_in))))) in
+      (x, to_in n k x k_n in_k, to_in n box x box_n in_box, vanishes, λ z z_in. only z (of_in n box z box_n z_in))
+
+-- The step and the steps of a caller that starts at the centre itself, as `k_operator` does
+pub newton_of_parts : (n : ℕ) (F : Points → Points) (S M : Points) (y : List (List Float)) (start f step : List Ivl)
+    → LessTimes At n start y f step → In start S → In f (F M) → In step (λ i. S i - sum (λ j. rat (entry y i j) * F M j) n)
+newton_of_parts n F S M y start f step less start_in f_in i t at =
+    (less S (F M) _ (lifted start S start_in) (entries y) (lifted f (F M) f_in) i t at).lower
+
+-- ---- The test in offsets: the start is 0, and `delta` and the image hold the steps from the centre M.
+
+abbrev pub moved : (F : Points → Points) (M : Points) → Points → Points
+moved F M d = F (λ j. M j + d j)
+
+-- `region` holds the steps from M to exactly one zero of F, and this step is in the root.
+abbrev pub OneRootNear : (n : ℕ) (F : Points → Points) (M : Points) (root region : List Ivl) → Type 1
+OneRootNear n F M root region = (x : Points) × In root (λ i. x i - M i) × In region (λ i. x i - M i) × Zero n F x
+    × ((z : Points) → In region (λ i. z i - M i) → Zero n F z → (i : ℕ) → i < n → z i ≡ x i)
+
+add_sub : (a b : ℝ) → a + (b - a) ≡ b
+add_sub a b = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+sub_add : (a b : ℝ) → b ≡ a + b - a
+sub_add a b = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+moved_slopes : (n : ℕ) (F : Points → Points) (M : Points) (box delta : List Ivl) (jac : List (List Ivl))
+    → ((d : Points) → In delta d → In box (λ j. M j + d j)) → RowSlopes n F box jac → RowSlopes n (moved F M) delta jac
+moved_slopes n F M box delta jac boxed slopes d e d_in e_in = ∥∥₁_map (slopes _ _ (boxed d d_in) (boxed e e_in))
+    λ (A, holds, maps). (A, holds, λ r l. maps r l ∙ sum-same _ (λ c. A r c * (d c - e c)) n λ c _.
+      to_≡ (lin tt (reify atom) unfold follows in tt))
+
+pub one_root_near : (n : ℕ) (F : Points → Points) (M : Points) (y : List (List Float)) (jac cm : List (List Ivl))
+    (start f step box delta k : List Ivl) → In start (λ _. 𝟘) → In f (F M) → LessTimes At n start y f step
+    → ((d : Points) → In delta d → In box (λ j. M j + d j)) → RowSlopes n F box jac → Contracted At n y jac cm
+    → PlusTimes At n step cm delta k → In delta (λ _. 𝟘) → length delta ≡ n → length k ≡ n → AllInside k delta
+    → OneRootNear n F M k delta
+one_root_near n F M y jac cm start f step box delta k start_in f_in less boxed slopes contracted plus centre delta_n k_n strict =
+    let G = moved F M in
+    let here : (λ j. M j + 𝟘) ≡ M = fun_ext λ j. to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let newton : In step (λ i. 𝟘 - sum (λ j. rat (entry y i j) * G (λ _. 𝟘) j) n) =
+          newton_of_parts n G (λ _. 𝟘) (λ _. 𝟘) y start f step less start_in (subst (λ x. In f (F x)) (sym here) f_in) in
+    let (d, in_k, in_delta, vanishes, only) = one_root_of_parts n G (λ _. Q.◌//◌ 0 1) y jac cm step delta delta k newton contracted plus
+          (moved_slopes n F M box delta jac boxed slopes) centre k_n delta_n
+          (λ x. in_same delta x _ λ j. to_≡ (lin tt (reify atom) unfold follows in tt)) strict in
+    ( (λ j. M j + d j)
+    , in_same k d _ (λ i. sub_add (M i) (d i)) in_k
+    , in_same delta d _ (λ i. sub_add (M i) (d i)) in_delta
+    , vanishes
+    , λ z z_in zero_at i l.
+        let back : (λ j. M j + (z j - M j)) ≡ z = fun_ext λ j. add_sub (M j) (z j) in
+        let same = only (λ j. z j - M j) z_in (λ r l'. ap (λ x. F x r) back ∙ zero_at r l') i l in
+        sym (add_sub (M i) (z i)) ∙ ap (λ w. M i + w) same )
+
+-- A limit below 1 is a finite number below 1.
+below_one : (q : Float) (x : ℝ) → T (lt q one) → AtMost q x → IsFinite q
+unfolding AtMost
+below_one (fin _ _ _) x less held = tt
+below_one (inf true) x less held = absurd held
+below_one (inf false) x less held = absurd less
+below_one (nan _ _ _) x less held = absurd less
+
+under_one : (q : Float) → IsFinite q → T (lt q one) → Q.◌<◌ (val q) (Q.◌//◌ 1 1)
+unfolding Q.◌//◌ val
+under_one q is less = (lt_iff q one is tt).0 less
+
+one_nonneg : ◌≤◌ {R = ℝ} 𝟘 𝟙
+one_nonneg = rat_nonneg _ (S.lin tt (reify S.atom) unfold S.follows in tt)
+
+abs_zero : ◌≡◌ {A = ℝ} (abs 𝟘) 𝟘
+abs_zero = abs_of_nonneg ℝ_algebra 𝟘 (≤_refl _)
+
+-- ---- A norm of 1 - Y J below 1: the box has at most one zero. The image is not necessary.
+mod _ (n : ℕ) (F : Points → Points) (box : List Ivl) (y : List (List Float)) (jac cm : List (List Ivl))
+    (contracted : Contracted At n y jac cm) (slopes : RowSlopes n F box jac) where
+  abbrev AtMostOne : Type 1
+  AtMostOne = (x z : Points) → In box x → In box z → Zero n F x → Zero n F z → (i : ℕ) → i < n → x i ≡ z i
+
+  weighed : (D W : Points) (q : ℚ) → Inverses n D W → Q.◌<◌ q (Q.◌//◌ 1 1)
+      → ((A : Matrix) → Holding Holds jac A → (i : ℕ) → i < n → sum (λ j. abs (Rest n (entry y) A i j) * D j) n ≤ rat q * D i)
+      → AtMostOne
+  weighed D W q units less rows x z x_in z_in x_zero z_zero i l =
+      ∥∥₁_elim (slopes x z x_in z_in) (ℝ_set _ _) λ (A, holds, maps).
+        let g = Q.◌-◌ (Q.◌//◌ 1 1) q in
+        let g₊ : Q.◌<◌ (Q.◌//◌ 0 1) g = S.lin less (reify S.atom) unfold S.follows in tt in
+        let fixed : (i : ℕ) → i < n → x i - z i ≡ 𝟘 + sum (λ j. Rest n (entry y) A i j * (x j - z j)) n = λ i l.
+              to_≡ (lin (of_≡ (moves n F (entry y) A x z maps i l) & of_≡ (still n F (entry y) x x_zero i)
+                & of_≡ (still n F (entry y) z z_zero i)) (reify atom) unfold follows in tt) in
+        let small = solution_within n (λ j. x j - z j) (λ _. 𝟘) D W (Rest n (entry y) A) (rat q) (rat g) (rat (inv g)) 𝟘 units
+              (rat_nonneg _ (S.lin (inv-pos g g₊) (reify S.atom) unfold S.follows in tt))
+              (sym (rat-mul g (inv g)) ∙ ap rat (mul-inv_of_pos g g₊))
+              (lin (of_≡ (rat-sub (Q.◌//◌ 1 1) q)) (reify atom) unfold follows in tt)
+              (λ i l. lin (of_≡ abs_zero) (reify atom) unfold follows in tt)
+              (rows A holds) fixed i l in
+        let (D₊, _, unit) = units i l in
+        let none : abs (x i - z i) ≤ 𝟘 = lin (small ✕ D₊ & multiple (abs (x i - z i)) (of_≡ unit)) (reify atom) unfold follows in tt in
+        let (up, down) = ≤±_of_abs-≤ _ _ none in
+        ≤_antisymm _ _ (lin (up & down) (reify atom) unfold follows in tt) (lin (up & down) (reify atom) unfold follows in tt)
+
+  -- `contraction` gives a limit below 1.
+  pub alone_by_rows : (q : Float) → RowsWithin At n cm q → T (lt q one) → AtMostOne
+  alone_by_rows q within less x z x_in z_in x_zero z_zero i l =
+      ∥∥₁_elim (slopes x z x_in z_in) (ℝ_set _ _) λ (A, holds, _).
+        let limit : (A : Matrix) → Holding Holds jac A → (i : ℕ) → i < n → AtMost q (sum (λ j. abs (Rest n (entry y) A i j)) n) =
+              λ A holds i l. within _ (contracted _ A (entries y) (lifted_rows jac A holds)) i l in
+        let is : IsFinite q = below_one q _ less (limit A holds i l) in
+        weighed (λ _. 𝟙) (λ _. 𝟙) (val q) (λ i l. (one_nonneg, one_nonneg, to_≡ (lin tt (reify atom) unfold follows in tt)))
+          (under_one q is less)
+          (λ A holds i l. lin (at_most_val q _ is (limit A holds i l)
+              & of_≡ (sum-same (λ j. abs (Rest n (entry y) A i j) * 𝟙) (λ j. abs (Rest n (entry y) A i j)) n
+                  λ j _. to_≡ (lin tt (reify atom) unfold follows in tt))) (reify atom) unfold follows in tt)
+          x z x_in z_in x_zero z_zero i l
+
+  -- `scaled_contraction` gives a limit below 1 for some positive scales.
+  pub alone_by_scales : (d : List Float) (q : Float) → length d ≡ n → Positives d → ScaledWithin At n cm d q → T (lt q one) → AtMostOne
+  alone_by_scales d q d_n positives within less x z x_in z_in x_zero z_zero i l =
+      ∥∥₁_elim (slopes x z x_in z_in) (ℝ_set _ _) λ (A, holds, _).
+        let positive : (i : ℕ) → i < n → Positive (nth nought d i) = λ i l.
+              positives i _ (nth_has nought d i (subst⁻¹ (λ s. i < s) d_n l)) in
+        let D : Points = λ i. rat (value d i) in
+        let W : Points = λ i. rat (inv (value d i)) in
+        let units : Inverses n D W = λ i l. let p = (positive i l).1 in
+              ( rat_nonneg _ (S.lin p (reify S.atom) unfold S.follows in tt)
+              , rat_nonneg _ (S.lin (inv-pos _ p) (reify S.atom) unfold S.follows in tt)
+              , sym (rat-mul _ _) ∙ ap rat (mul-inv_of_pos _ p) ) in
+        let limit : (A : Matrix) → Holding Holds jac A → (i : ℕ) → i < n
+                → AtMost q (sum (λ j. abs (Rest n (entry y) A i j) * (D j * W i)) n) =
+              λ A holds i l. within positives _ D (contracted _ A (entries y) (lifted_rows jac A holds)) (centre_values d)
+              i (W i) l (units i l).2 in
+        let is : IsFinite q = below_one q _ less (limit A holds i l) in
+        weighed D W (val q) units (under_one q is less)
+          (λ A holds i l.
+            let (D₊, _, unit) = units i l in
+            let row : ℕ → ℝ = λ j. abs (Rest n (entry y) A i j) * D j in
+            let regroup : sum (λ j. abs (Rest n (entry y) A i j) * (D j * W i)) n ≡ W i * sum row n =
+                  sum-same _ (λ j. W i * row j) n (λ j _. to_≡ (lin tt (reify atom) unfold follows in tt)) ∙ sum-scale (W i) row n in
+            lin (at_most_val q _ is (limit A holds i l) ✕ D₊ & multiple (D i) (of_≡ regroup) & multiple (sum row n) (of_≡ unit))
+              (reify atom) unfold follows in tt)
+          x z x_in z_in x_zero z_zero i l
+
+  -- `contraction_in` gives a limit below 1 in the norm that it names.
+  pub alone_by_either : (jm : List (List Float)) (q : Float) (scales : Option (List Float))
+      → ((d : List Float) → scales ≡ some d → length d ≡ n) → WithinIn AnyPlace HoldsAt n jm cm q scales → T (lt q one) → AtMostOne
+  alone_by_either jm q none long within = alone_by_rows q (within 𝟘 tt)
+  alone_by_either jm q (some d) long (scales, within) =
+      alone_by_scales d q (long d refl) (λ i v at. let (normal, positive, _) = scales.1 i v at in (normal.0, positive)) (within 𝟘 tt)

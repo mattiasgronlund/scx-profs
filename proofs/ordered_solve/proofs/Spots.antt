@@ -1,0 +1,277 @@
+-- The place of each coordinate in `BlockNormal::solve`, and the list of each patch
+from RattleGenerated.Prelude use None, Option, Some
+from Prim.Native.Nat use max, suc, zero as nil, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.ordered_solve.specs.Blocks use
+    Key, Places, Rules, begun, biggest, count_of, free, gate, is_none, mark, numbered, owner_of, owners, patches, run, settle, settled, shared, somes, spots
+from Rattle.ordered_solve.specs.Places use PlacesLaw, is_owner, members
+from Rattle.std.specs.Collections.BTree use keys
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from native.List use get_elem?, get_or, length, length-set, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+mod _ {A : Type 0} where
+  pub set_same : (l : List A) (i : ℕ) (v d : A) → i < length l → get_or (set l i v) i d ≡ v
+  set_same [] i v d low = absurd omega
+  set_same (x ∷ l) nil v d low = refl
+  set_same (x ∷ l) (suc i) v d low = set_same l i v d omega
+
+  pub set_apart : (l : List A) (i j : ℕ) (v d : A) → (j ≡ i → ⊥) → get_or (set l i v) j d ≡ get_or l j d
+  set_apart [] i j v d other = refl
+  set_apart (x ∷ l) nil nil v d other = absurd (other refl)
+  set_apart (x ∷ l) nil (suc j) v d other = refl
+  set_apart (x ∷ l) (suc i) nil v d other = refl
+  set_apart (x ∷ l) (suc i) (suc j) v d other = set_apart l i j v d (λ same. other (ap (λ n. suc n) same))
+
+  pub past : (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+  past [] i d out = refl
+  past (x ∷ l) nil d out = absurd omega
+  past (x ∷ l) (suc i) d out = past l i d omega
+
+  pub join_nil : (l : List A) → l ++ [] ≡ l
+  join_nil [] = refl
+  join_nil (x ∷ l) = ap (λ l. x ∷ l) (join_nil l)
+
+  pub join_join : (l m n : List A) → (l ++ m) ++ n ≡ l ++ (m ++ n)
+  join_join [] m n = refl
+  join_join (x ∷ l) m n = ap (λ l. x ∷ l) (join_join l m n)
+
+  -- The item after `l`
+  pub item_after : (l m : List A) (x : A) → get_elem? (l ++ (x ∷ m)) (length l) ≡ Some x
+  item_after [] m x = refl
+  item_after (y ∷ l) m x = item_after l m x
+
+  pub filled_with : (n i : ℕ) (d : A) → get_or (replicate n d) i d ≡ d
+  unfolding replicate
+  filled_with nil i d = refl
+  filled_with (suc n) nil d = refl
+  filled_with (suc n) (suc i) d = filled_with n i d
+
+  pub filled_long : (n : ℕ) (d : A) → length (replicate n d) ≡ n
+  unfolding replicate
+  filled_long nil d = refl
+  filled_long (suc n) d = ap (λ n. suc n) (filled_long n d)
+
+pub same_number : (p : ℕ) → eqb p p ≡ true
+same_number p = grind
+
+pub other_number : (p q : ℕ) → (q ≡ p → ⊥) → eqb q p ≡ false
+other_number p q other = grind only other
+
+pub equal_or : (p q : ℕ) → (q ≡ p) ⊎ (q ≡ p → ⊥)
+equal_or nil nil = inl refl
+equal_or nil (suc q) = inr (λ is. absurd omega)
+equal_or (suc p) nil = inr (λ is. absurd omega)
+equal_or (suc p) (suc q) = elim (equal_or p q) [ | inl is ↦ inl (ap (λ n. suc n) is) | inr no_ ↦ inr (λ is. no_ omega) ]
+
+some_same : {A : Type 0} (x y : A) → Some x ≡ Some y → x ≡ y
+some_same x y is = ap (λ o. elim o [ | Some v ↦ v | None ↦ x ]) is
+
+-- ---- One coordinate: `settle`
+
+settle_in : (x p : ℕ) (s : Places) → p < length s.1
+    → settle x (Some p) s ≡ (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ [])))
+settle_in x p s low =
+    λ i. cond ((ltb-eq-true_iff p (length s.1)).1 low i) (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ []))) s
+
+settle_long : (x : ℕ) (o : Option ℕ) (s : Places) → (length (settle x o s).0 ≡ length s.0) × (length (settle x o s).1 ≡ length s.1)
+settle_long x None s = (refl, refl)
+settle_long x (Some p) s = by (ltb p (length s.1)) where
+  by : (t : Bool)
+      → (length (cond t (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ []))) s).0 ≡ length s.0)
+        × (length (cond t (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ []))) s).1 ≡ length s.1)
+  by true = (length-set _ _ _, length-set _ _ _)
+  by false = (refl, refl)
+
+-- Another coordinate keeps its place.
+settle_apart : (x : ℕ) (o : Option ℕ) (s : Places) (y : ℕ) → (y ≡ x → ⊥) → get_or (settle x o s).0 y 0 ≡ get_or s.0 y 0
+settle_apart x None s y other = refl
+settle_apart x (Some p) s y other = by (ltb p (length s.1)) where
+  by : (t : Bool) → get_or (cond t (set s.0 x (length (get_or s.1 p [])), set s.1 p (get_or s.1 p [] ++ (x ∷ []))) s).0 y 0 ≡ get_or s.0 y 0
+  by true = set_apart s.0 x y _ 0 other
+  by false = refl
+
+settle_list : (x : ℕ) (o : Option ℕ) (s : Places) (p : ℕ) → p < length s.1
+    → get_or (settle x o s).1 p [] ≡ get_or s.1 p [] ++ cond (is_owner p o) (x ∷ []) []
+settle_list x None s p low = sym (join_nil _)
+settle_list x (Some q) s p low = elim (equal_or p q) [
+    | inl same ↦
+        subst (λ q. get_or (settle x (Some q) s).1 p [] ≡ get_or s.1 p [] ++ cond (eqb q p) (x ∷ []) []) (sym same)
+          (ap (λ s. get_or s.1 p []) (settle_in x p s low) ∙ set_same s.1 p _ [] low
+            ∙ ap (λ t. get_or s.1 p [] ++ cond t (x ∷ []) []) (sym (same_number p)))
+    | inr other ↦
+        by other (ltb q (length s.1)) ∙ sym (join_nil _) ∙ ap (λ t. get_or s.1 p [] ++ cond t (x ∷ []) []) (sym (other_number p q other))
+  ]
+  where
+    by : (q ≡ p → ⊥) → (t : Bool)
+        → get_or (cond t (set s.0 x (length (get_or s.1 q [])), set s.1 q (get_or s.1 q [] ++ (x ∷ []))) s).1 p [] ≡ get_or s.1 p []
+    by other true = set_apart s.1 q p _ [] (λ is. other (sym is))
+    by other false = refl
+
+-- ---- All coordinates: `settled`
+
+settled_long : (l : List (Option ℕ)) (x : ℕ) (s : Places) → length (settled l x s).1 ≡ length s.1
+settled_long [] x s = refl
+settled_long (o ∷ l) x s = settled_long l (x + 1) (settle x o s) ∙ (settle_long x o s).1
+
+members_step : (p : ℕ) (o : Option ℕ) (l : List (Option ℕ)) (x : ℕ) → cond (is_owner p o) (x ∷ []) [] ++ members p l (x + 1) ≡ members p (o ∷ l) x
+members_step p o l x = by (is_owner p o) where
+  by : (t : Bool) → cond t (x ∷ []) [] ++ members p l (x + 1) ≡ cond t (x ∷ members p l (x + 1)) (members p l (x + 1))
+  by true = refl
+  by false = refl
+
+pub list_of : (l : List (Option ℕ)) (x : ℕ) (s : Places) (p : ℕ) → p < length s.1 → get_or (settled l x s).1 p [] ≡ get_or s.1 p [] ++ members p l x
+list_of [] x s p low = sym (join_nil _)
+list_of (o ∷ l) x s p low =
+    let long = (settle_long x o s).1 in
+    list_of l (x + 1) (settle x o s) p omega
+    ∙ ap (λ m. m ++ members p l (x + 1)) (settle_list x o s p low)
+    ∙ join_join (get_or s.1 p []) (cond (is_owner p o) (x ∷ []) []) (members p l (x + 1)) ∙ ap (λ m. get_or s.1 p [] ++ m) (members_step p o l x)
+
+pub place_before : (l : List (Option ℕ)) (x : ℕ) (s : Places) (y : ℕ) → y < x → get_or (settled l x s).0 y 0 ≡ get_or s.0 y 0
+place_before [] x s y low = refl
+place_before (o ∷ l) x s y low = place_before l (x + 1) (settle x o s) y omega ∙ settle_apart x o s y omega
+
+pub place_free : (l : List (Option ℕ)) (x : ℕ) (s : Places) (i : ℕ) → owner_of l i ≡ None → get_or (settled l x s).0 (x + i) 0 ≡ get_or s.0 (x + i) 0
+place_free [] x s i none = refl
+place_free (o ∷ l) x s nil none =
+    subst (λ o. get_or (settled (o ∷ l) x s).0 (x + 0) 0 ≡ get_or s.0 (x + 0) 0) (sym none) (place_before l (x + 1) s (x + 0) omega)
+place_free (o ∷ l) x s (suc i) none =
+    let same : x + suc i ≡ x + 1 + i = omega in
+    ap (λ y. get_or (settled l (x + 1) (settle x o s)).0 y 0) same ∙ place_free l (x + 1) (settle x o s) i none
+    ∙ ap (λ y. get_or (settle x o s).0 y 0) (sym same) ∙ settle_apart x o s (x + suc i) omega
+
+pub place_owned : (l : List (Option ℕ)) (x : ℕ) (s : Places) (i p : ℕ) → owner_of l i ≡ Some p → p < length s.1 → x + length l ≤ length s.0
+    → get_elem? (get_or (settled l x s).1 p []) (get_or (settled l x s).0 (x + i) 0) ≡ Some (x + i)
+place_owned [] x s i p is low fits = absurd (grind only is)
+place_owned (o ∷ l) x s nil p is low fits =
+    let mine = get_or s.1 p [] in
+    let here : x + 0 ≡ x = omega in
+    let s' = settle x (Some p) s in
+    let long = (settle_long x (Some p) s).1 in
+    let list : get_or (settled l (x + 1) s').1 p [] ≡ mine ++ (x ∷ members p l (x + 1)) =
+      list_of l (x + 1) s' p omega ∙ ap (λ m. m ++ members p l (x + 1)) (ap (λ s. get_or s.1 p []) (settle_in x p s low) ∙ set_same s.1 p _ [] low)
+      ∙ join_join mine (x ∷ []) (members p l (x + 1)) in
+    let place : get_or (settled l (x + 1) s').0 x 0 ≡ length mine =
+      place_before l (x + 1) s' x omega ∙ ap (λ s. get_or s.0 x 0) (settle_in x p s low) ∙ set_same s.0 x _ 0 omega in
+    subst (λ o. get_elem? (get_or (settled (o ∷ l) x s).1 p []) (get_or (settled (o ∷ l) x s).0 (x + 0) 0) ≡ Some (x + 0)) (sym is)
+      (subst (λ y. get_elem? (get_or (settled l (x + 1) s').1 p []) (get_or (settled l (x + 1) s').0 y 0) ≡ Some y) (sym here)
+        ((λ i. get_elem? (list i) (place i)) ∙ item_after mine (members p l (x + 1)) x))
+place_owned (o ∷ l) x s (suc i) p is low fits =
+    let same : x + 1 + i ≡ x + suc i = omega in
+    let (long, long') = settle_long x o s in
+    subst (λ y. get_elem? (get_or (settled (o ∷ l) x s).1 p []) (get_or (settled (o ∷ l) x s).0 y 0) ≡ Some y) same
+      (place_owned l (x + 1) (settle x o s) i p is omega omega)
+
+-- ---- The coordinates without an owner
+
+numbered_long : (l : List ℕ) (c : ℕ) (place : List ℕ) → length (numbered l c place) ≡ length place
+numbered_long [] c place = refl
+numbered_long (x ∷ l) c place = numbered_long l (c + 1) (set place x c) ∙ length-set _ _ _
+
+free_before : (l : List (Option ℕ)) (x c : ℕ) (place : List ℕ) (y : ℕ) → y < x → get_or (numbered (free l x) c place) y 0 ≡ get_or place y 0
+free_before [] x c place y low = refl
+free_before (None ∷ l) x c place y low = free_before l (x + 1) (c + 1) (set place x c) y omega ∙ set_apart place x y c 0 omega
+free_before (Some p ∷ l) x c place y low = free_before l (x + 1) c place y omega
+
+-- The number of a coordinate is `c` more than its index in the list.
+pub place_shared : (l : List (Option ℕ)) (x c : ℕ) (place : List ℕ) (i : ℕ) → i < length l → owner_of l i ≡ None → x + length l ≤ length place
+    → (n : ℕ) × (get_or (numbered (free l x) c place) (x + i) 0 ≡ c + n) × (get_elem? (free l x) n ≡ Some (x + i))
+place_shared [] x c place i small none fits = absurd omega
+place_shared (Some p ∷ l) x c place nil small none fits = absurd (grind only none)
+place_shared (None ∷ l) x c place nil small none fits =
+    let here : x + 0 ≡ x = omega in
+    ( 0
+    , ap (λ y. get_or (numbered (free l (x + 1)) (c + 1) (set place x c)) y 0) here ∙ free_before l (x + 1) (c + 1) (set place x c) x omega
+        ∙ set_same place x c 0 omega ∙ omega
+    , ap (λ y. Some y) (sym here) )
+place_shared (None ∷ l) x c place (suc i) small none fits =
+    let same : x + suc i ≡ x + 1 + i = omega in
+    let long : length (set place x c) ≡ length place = length-set _ _ _ in
+    let (n, is, at) = place_shared l (x + 1) (c + 1) (set place x c) i omega none omega in
+    ( suc n, ap (λ y. get_or (numbered (free l (x + 1)) (c + 1) (set place x c)) y 0) same ∙ is ∙ omega, at ∙ ap (λ y. Some y) (sym same) )
+place_shared (Some p ∷ l) x c place (suc i) small none fits =
+    let same : x + suc i ≡ x + 1 + i = omega in
+    let (n, is, at) = place_shared l (x + 1) c place i omega none omega in
+    (n, ap (λ y. get_or (numbered (free l (x + 1)) c place) y 0) same ∙ is, at ∙ ap (λ y. Some y) (sym same))
+
+-- ---- Each owner is less than the number of the patches.
+
+run_max : (l : List ℕ) (m : ℕ) → m ≤ run max m l
+run_max [] m = omega
+run_max (x ∷ l) m = let more = run_max l (max m x) in omega
+
+somes_below : (l : List (Option ℕ)) (i p m : ℕ) → owner_of l i ≡ Some p → p ≤ run max m (somes l)
+somes_below [] i p m is = absurd (grind only is)
+somes_below (None ∷ l) nil p m is = absurd (grind only is)
+somes_below (None ∷ l) (suc i) p m is = somes_below l i p m is
+somes_below (Some q ∷ l) nil p m is = let same = some_same q p is in let more = run_max (somes l) (max m q) in omega
+somes_below (Some q ∷ l) (suc i) p m is = somes_below l i p (max m q) is
+
+pub below_patches : (l : List (Option ℕ)) (i p : ℕ) → owner_of l i ≡ Some p → p < count_of (biggest (somes l))
+below_patches [] i p is = absurd (grind only is)
+below_patches (None ∷ l) nil p is = absurd (grind only is)
+below_patches (None ∷ l) (suc i) p is = below_patches l i p is
+below_patches (Some q ∷ l) nil p is = let same = some_same q p is in let more = run_max (somes l) q in omega
+below_patches (Some q ∷ l) (suc i) p is = let more = somes_below l i p q is in omega
+
+pub no_members : (l : List (Option ℕ)) (x p : ℕ) → ((i : ℕ) → owner_of l i ≡ Some p → ⊥) → members p l x ≡ []
+no_members [] x p never = refl
+no_members (None ∷ l) x p never = no_members l (x + 1) p (λ i. never (suc i))
+no_members (Some q ∷ l) x p never =
+    ap (λ t. cond t (x ∷ members p l (x + 1)) (members p l (x + 1))) (other_number p q (λ is. never 0 (ap (λ q. Some q) is)))
+    ∙ no_members l (x + 1) p (λ i. never (suc i))
+
+-- ---- The law
+
+pub marks_long : (owner : List (Option ℕ)) (l : List Key) (s : List Bool) → length (run (mark owner) s l) ≡ length s
+marks_long owner [] s = refl
+marks_long owner (k ∷ l) s = marks_long owner l (mark owner s k) ∙ by (_) where
+  by : (t : Bool) → length (cond t (set (set s k.0 true) k.1 true) s) ≡ length s
+  by true = length-set _ _ _ ∙ length-set _ _ _
+  by false = refl
+
+pub gates_long : (l : List (Option ℕ)) (c : List Bool) → length l ≡ length c → length (zip_with gate l c) ≡ length l
+unfolding zip_with
+gates_long [] c long = refl
+gates_long (o ∷ l) [] long = absurd omega
+gates_long (o ∷ l) (t ∷ c) long = ap (λ n. suc n) (gates_long l c omega)
+
+pub places_law : {A : Type 0} (R : Rules A) (owner : List (Option ℕ)) (entries : List (Key × A)) (b : List A) (top : ℕ) → PlacesLaw R owner entries b top
+places_law R owner entries b top =
+    let own = owners R owner entries b top in
+    let few = patches R owner entries b top in
+    let blank : List ℕ = replicate (length owner) top in
+    let first : Places = (begun R owner entries b top, replicate few []) in
+    let marks : length (run (mark owner) (replicate (length owner) false) (keys entries)) ≡ length owner =
+      marks_long owner (keys entries) (replicate (length owner) false) ∙ filled_long (length owner) false in
+    let long : length own ≡ length owner = gates_long owner _ (sym marks) in
+    let wide : length first.0 ≡ length owner = numbered_long (shared R owner entries b top) 0 blank ∙ filled_long (length owner) top in
+    let high : length first.1 ≡ few = filled_long few [] in
+    let lists : (p : ℕ) → get_or (settled own 0 first).1 p [] ≡ members p own 0 = λ p. elim (split_at p few) [
+        | inl low ↦ list_of own 0 first p omega ∙ ap (λ l. l ++ members p own 0) (filled_with few p [])
+        | inr out ↦
+            let same = settled_long own 0 first in
+            past _ p [] omega ∙ sym (no_members own 0 p (λ i is. let low = below_patches own i p is in absurd omega))
+      ] in
+    ( lists
+    , (λ x p is. let low = below_patches own x p is in
+        let here : 0 + x ≡ x = omega in
+        ap (λ l. get_elem? l (get_or (settled own 0 first).0 x 0)) (sym (lists p))
+        ∙ subst (λ y. get_elem? (get_or (settled own 0 first).1 p []) (get_or (settled own 0 first).0 y 0) ≡ Some y) here (place_owned own 0 first x p is omega omega))
+    , λ x small none.
+        let (n, is, at) = place_shared own 0 0 blank x small none (let e = filled_long (length owner) top in omega) in
+        let here : 0 + x ≡ x = omega in
+        let none_added : 0 + n ≡ n = omega in
+        subst (λ y. get_elem? (free own 0) (get_or (settled own 0 first).0 y 0) ≡ Some y) here
+          (ap (λ y. get_elem? (free own 0) y) (place_free own 0 first x none ∙ is ∙ none_added) ∙ at) )
+  where
+    split_at : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+    split_at a nil = inr omega
+    split_at nil (suc b) = inl omega
+    split_at (suc a) (suc b) = elim (split_at a b) [ | inl low ↦ inl omega | inr out ↦ inr omega ]

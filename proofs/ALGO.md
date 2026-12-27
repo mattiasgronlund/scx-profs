@@ -36,7 +36,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 
 | Module | Crate | State |
 |---|---|---|
-| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause; open: the exact numbers of `eliminate4`, `solve4` and `inverse4` |
+| `krawczyk` | `krawczyk` | proved: a result holds exactly one root, and each `None` and `Err` has a cause. `solve4` and `inverse4` give exactly the formula of the elimination. With exact numbers, this formula gives the one solution; open: a bound for their rounding errors |
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
@@ -46,8 +46,8 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
-| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code |
-| `cdt` | `cdt` | part: the mesh, the location, the insertion, the end of the flips and `cdt/replay` are proved; the constraints, the order and the whole triangulation are in work |
+| `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. Open: the empty circles after more than one insertion, the refinement, and the cache of the insertions |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -59,13 +59,9 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/placement_chain/search` | `chain_search` | proved, with a law for the readings of a chain that each implementation must give; an unlimited budget needs a box of at most 2^63 cells |
 | `geom/placement_chain` | `placement_chain` | proved for the rigid motion that is nearest to each placement; not proved: such a motion exists |
-| `geom/datum_system` | `datum_system` | part: the geometry of the seats is in work, and the function `datum_system` has no copy yet |
+| `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
-
-**A known fault for a NaN:** the crates `affine_fit` and `polynomial` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
-a NaN with the sign bit first. So a contract that needs this order can be false for the Rust code when a compared number is a NaN. Where no
-compared number is a NaN, this fault has no effect. A repair is in work.
 
 ## Results that a reader must know
 
@@ -86,6 +82,8 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Chain::of` calls itself one time for each piece: 60,000 pieces overflow a stack of 8 MiB.
 - `align_321` refuses finite points at 1e155, and `rms` can be infinite in an `Ok`.
 - `datum`: parallel directions often give an `Ok` with an axis that is only rounding noise (`plane_new`, `plane_from_axes`).
+- `pseudo_box`: `distance_to_point` is not exact when two vectors of the basis are almost parallel. For an angle of 1e-5 and a point at the distance 1e-9,
+  the result is 1.8e-5.
 - `pseudo_box`: `project_to_plane` with `Projection::Rotation` uses the wrong plane, `add_rotated_edge_extrema` gives the coefficients of its
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
 - `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel. A pair across the corner of a voxel is lost, also for a small tolerance.

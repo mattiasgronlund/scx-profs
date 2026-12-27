@@ -1,0 +1,280 @@
+-- Which test decides what a step gives: no seat, one of the seats of the row, or an error.
+-- Each formula is a tree that reads as the code does. A test compares exact numbers. A length in a test has roundings:
+-- the tree then says "there is a computed length", with the formula of `IsLengthOf`.
+from Rattle.affine.types use Frame
+from Rattle.datum.specs use frame, plane_from_axes, plane_from_normal
+from Rattle.datum.types use DatumError
+from Rattle.datum_system.specs.Exact use IsCosineOf, IsInWorld, IsLost, IsOver, IsOverBound, IsPast, IsSineOf, IsUnitOf, IsUnitOfOffset, IsWithin, P3, Q3, cross3, crossed, dot3, exact3, exactly, exactly_at, none3, square_to3, times, turned, way_from
+from Rattle.datum_system.specs.Rows use along
+from Rattle.datum_system.specs.Seats use IsSeat, along_x, along_y, here, not_finite
+from Rattle.datum_system.types use DatumReference, Free, Given, Over, Seated, place-Offset as Offset, place-Place as Place, place-Share as Share, place-Way as Way
+from Rattle.expansion.types use Expansion
+from Rattle.vectors.specs.Contracts use FiniteP, FiniteV
+from Rattle.vectors.specs.Formulas use half
+from Rattle.vectors.types use Axis, Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use Err, Ok, Result
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌<◌
+from std.Bool use Bool, false, true
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+mod _ where
+
+-- What a function that can fail gives.
+abbrev pub Answer : Type 0 → Type 0
+Answer A = Result A DatumError
+
+-- ---- How the tests go together
+-- The operator `?`: the error of the first part is the result, or the second part goes on with its value.
+pub data Then {A B : Type 0} (first : Answer A → Type 0) (rest : A → Answer B → Type 0) (r : Answer B) : Type 0 where
+  stops : (e : DatumError) → first (Err e) → r ≡ Err e → Then first rest r
+  goes : (a : A) → first (Ok a) → rest a r → Then first rest r
+
+-- `if`: the test holds and the first is true, or it does not hold and the second is true.
+abbrev pub When : Type 0 → Type 0 → Type 0 → Type 0
+When test yes_case no_case = (test × yes_case) ⊎ (¬ test × no_case)
+
+-- ---- The tests of a tilt
+-- 2 ^ -50, the rounding of a sine and of a cosine
+abbrev pub tilt_rounding : Float
+tilt_rounding = lit 4382002437431492608
+
+-- 0.9, the cosine from which a third axis is read by its place
+abbrev pub place_cos : Float
+place_cos = lit 4606281698874543309
+
+-- The tilt is none when it moves no point of the extent by more than the tolerance.
+-- It is not known (`PlaceLost`) when it is more than that, and not more than its own rounding, with a tolerance above 0.
+abbrev pub IsTilt : Over → Share → Answer Bool → Type 0
+IsTilt over tilt (Ok true) = IsWithin tilt over.linear over.extent
+IsTilt over tilt (Ok false) = ¬ IsWithin tilt over.linear over.extent × (𝟘 < exactly over.linear → IsOverBound tilt tilt_rounding)
+IsTilt over tilt (Err e) =
+    (e ≡ DatumError.PlaceLost) × ¬ IsWithin tilt over.linear over.extent × (𝟘 < exactly over.linear) × ¬ IsOverBound tilt tilt_rounding
+
+-- v is parallel to the way when the sine is none.
+abbrev pub IsParallel : Over → Way → UnitVec3 → Answer Bool → Type 0
+IsParallel over way v r = (sine : Share) × IsSineOf way v sine × IsTilt over sine r
+
+-- v is square to the way when the cosine is none.
+abbrev pub IsSquare : Over → Way → UnitVec3 → Answer Bool → Type 0
+IsSquare over way v r = (cosine : Share) × IsCosineOf way v cosine × IsTilt over cosine r
+
+-- ---- The test of a place
+-- With a tolerance above 0, the roundings of the direction move the place by more than the tolerance. A point has no direction.
+abbrev pub IsLostAt : Given → Place → ℚ → Type 0
+IsLostAt g place linear = (𝟘 < linear) × elim g.reference [
+  | DatumReference.Plane f ↦ IsLost (exactly_at place) (exactly_at g.at) f.z.field-0 true linear
+  | DatumReference.Axis l ↦ IsLost (exactly_at place) (exactly_at g.at) l.direction.field-0 false linear
+  | DatumReference.Point _ ↦ ⊥ ]
+
+-- ---- The parts of a seat
+-- The place where the line crosses the plane. `NotFinite` exactly when the line is square to the normal.
+abbrev pub IsMet : P3 → Q3 → P3 → Q3 → Answer Place → Type 0
+IsMet p way at normal (Ok c) = ¬ (dot3 way normal ≡ 𝟘) × (exactly_at c ≡ crossed p way at normal)
+IsMet p way at normal (Err e) = (e ≡ not_finite) × (dot3 way normal ≡ 𝟘)
+
+-- The place of the first line that is nearest to the other line. `NotFinite` exactly when they are parallel.
+abbrev pub IsNear : P3 → Q3 → P3 → Q3 → Answer Place → Type 0
+IsNear p way at direction = IsMet p way at (cross3 direction (cross3 way direction))
+
+-- The axes with this z, and with x along the part of the direction that is square to the way.
+-- `NoDirection` when there is no such part. Each other error is the one of `frame`.
+abbrev pub IsAxes : UnitVec3 → Way → UnitVec3 → Answer Frame → Type 0
+IsAxes z way x r =
+    (part : Way) × (exact3 part ≡ square_to3 (along x) (exact3 way))
+    × (u : Option UnitVec3) × IsUnitOf part u × (exact3 part ≡ none3 ↔ u ≡ none)
+    × elim u [ | none ↦ r ≡ Err DatumError.NoDirection | some u ↦ r ≡ frame here z u ]
+
+-- The seat with these parts. `NotFinite` exactly when a field of the origin is not finite as a point.
+abbrev pub IsSeated : Frame → UnitVec3 → Place → Free → Answer Seated → Type 0
+IsSeated axes z origin free r = (point : Point3 Float) × IsInWorld origin here point × elim r [
+  | Ok s ↦ FiniteP point × IsSeat axes z origin free s
+  | Err e ↦ ¬ FiniteP point × (e ≡ not_finite) ]
+
+-- The seat is the result.
+abbrev pub IsTaken : Seated → Answer (Option Seated) → Type 0
+IsTaken s r = r ≡ Ok (some s)
+
+-- The seat that leaves the turn, and the seat that leaves nothing.
+abbrev pub IsTurn : Frame → UnitVec3 → Place → Answer (Option Seated) → Type 0
+IsTurn axes z origin = Then (IsSeated axes z origin Free.Turn) IsTaken
+
+abbrev pub IsFixed : Frame → Place → Answer (Option Seated) → Type 0
+IsFixed axes origin = Then (IsSeated axes axes.z origin Free.Nothing) IsTaken
+
+-- The same seat with another way, and with the axis that the next step reads.
+abbrev pub with_way : Seated → Way → Bool → Seated
+with_way s way by_points =
+    record { axes = s.axes; origin = s.origin; free = s.free; way = way; z = s.z; by_points = by_points; beside = s.beside }
+
+abbrev pub with_beside : Seated → Place × UnitVec3 → Seated
+with_beside s axis =
+    record { axes = s.axes; origin = s.origin; free = s.free; way = s.way; z = s.z; by_points = s.by_points; beside = some axis }
+
+-- The seat that leaves the shift along this way.
+abbrev pub IsSlid : Frame → Place → Axis → Way → Answer (Option Seated) → Type 0
+IsSlid axes origin axis way = Then (IsSeated axes axes.z origin (Free.Shift axis)) λ s. IsTaken (with_way s way s.by_points)
+
+-- The unit direction of the offset when the offset is longer than the tolerance, and none when it is not.
+-- `NotFinite` exactly when a field of the offset is not finite as a vector.
+abbrev pub IsFar : Offset → Expansion → Answer (Option UnitVec3) → Type 0
+IsFar off linear r = (v : Vec3 Float) × IsOver off.way off.over v × elim r [
+  | Ok x ↦ FiniteV v × ((far : Bool) × IsPast off linear far × elim far [ | true ↦ IsUnitOfOffset off x | false ↦ x ≡ none ])
+  | Err e ↦ ¬ FiniteV v × (e ≡ not_finite) ]
+
+-- The direction from the line to the point, when the point is off the line by more than the tolerance.
+abbrev pub IsOff : Place → Place → Way → Expansion → Answer (Option UnitVec3) → Type 0
+IsOff point on way linear r =
+    (off : Offset) × (exact3 off.way ≡ square_to3 (way_from (exactly_at point) (exactly_at on)) (exact3 way))
+    × (exactly off.over ≡ times (times (exactly point.over) (exactly on.over)) (dot3 (exact3 way) (exact3 way))) × IsFar off linear r
+
+-- The same, for the point where the axis crosses the plane through `on` that is square to the way.
+abbrev pub IsAside : Place → UnitVec3 → Place → Way → Expansion → Answer (Option UnitVec3) → Type 0
+IsAside at direction on way linear =
+    Then (IsMet (exactly_at at) (along direction) (exactly_at on) (exact3 way)) λ c. IsOff c on way linear
+
+-- ---- The first reference
+abbrev pub TakesFirst : Given → Answer Seated → Type 0
+TakesFirst g = elim g.reference [
+  | DatumReference.Plane f ↦ IsSeated f f.z g.at Free.Plane
+  | DatumReference.Axis l ↦ Then (λ a. a ≡ plane_from_normal here l.direction.field-0) λ a. IsSeated a l.direction g.at Free.Axis
+  | DatumReference.Point _ ↦ Then (λ a. a ≡ plane_from_axes here along_x along_y) λ a. IsSeated a a.z g.at Free.Point ]
+
+-- ---- The second reference
+-- After a plane. A plane takes nothing when it is parallel to the first. An axis leaves the shift when it is in the
+-- plane. Else it leaves the turn when it is square to the plane, and nothing when it is not. A point leaves the turn.
+abbrev pub TakesOnPlane : Seated → Given → Over → Answer (Option Seated) → Type 0
+TakesOnPlane first g over r =
+    let p = exactly_at first.origin in let w = exact3 first.way in let at = exactly_at g.at in
+    elim g.reference [
+      | DatumReference.Plane f ↦ let n = along f.z in
+          Then (IsParallel over first.way f.z) (λ parallel. elim parallel [
+            | true ↦ λ r. r ≡ Ok none
+            | false ↦ Then (IsAxes first.z first.way f.z) λ axes. Then (IsMet p (cross3 (cross3 w n) w) at n) λ origin r.
+                (line : Way) × (exact3 line ≡ cross3 w n) × IsSlid axes origin Axis.Y line r ]) r
+      | DatumReference.Axis l ↦ let d = along l.direction in
+          Then (IsSquare over first.way l.direction) (λ square. elim square [
+            | true ↦ Then (IsMet at w p w) λ on. Then (IsMet (exactly_at on) (square_to3 d w) p (square_to3 d w)) λ origin.
+                Then (IsAxes first.z first.way l.direction) λ axes r.
+                  (line : Way) × (exact3 line ≡ square_to3 d w) × IsSlid axes origin Axis.X line r
+            | false ↦ Then (IsMet at d p w) λ origin. Then (IsParallel over first.way l.direction) λ parallel. elim parallel [
+                | true ↦ IsTurn first.axes first.z origin
+                | false ↦ Then (IsAxes first.z first.way l.direction) λ axes. IsFixed axes origin ] ]) r
+      | DatumReference.Point _ ↦ Then (IsMet at w p w) (λ origin. IsTurn first.axes first.z origin) r ]
+
+-- After an axis. A plane leaves the shift when the axis is in it. Else it leaves the turn when it is square to the
+-- axis, and nothing when it is not. An axis that is not parallel leaves nothing. A parallel axis leaves the shift when
+-- it is off the first by more than the tolerance, and takes nothing when it is not. A point leaves the turn when it is
+-- on the axis, and nothing when it is off it.
+abbrev pub TakesOnAxis : Seated → Given → Over → Answer (Option Seated) → Type 0
+TakesOnAxis first g over r =
+    let p = exactly_at first.origin in let w = exact3 first.way in let at = exactly_at g.at in
+    elim g.reference [
+      | DatumReference.Plane f ↦
+          Then (IsSquare over first.way f.z) (λ square. elim square [
+            | true ↦ Then (IsAxes first.z first.way f.z) λ axes. IsSlid axes first.origin Axis.Z first.way
+            | false ↦ Then (IsMet p w at (along f.z)) λ origin. Then (IsParallel over first.way f.z) λ parallel. elim parallel [
+                | true ↦ Then (IsAxes first.z first.way f.x) λ axes. IsTurn axes first.z origin
+                | false ↦ Then (IsAxes first.z first.way f.z) λ axes. IsFixed axes origin ] ]) r
+      | DatumReference.Axis l ↦
+          Then (IsParallel over first.way l.direction) (λ parallel. elim parallel [
+            | false ↦ Then (IsNear p w at (along l.direction)) λ origin. Then (IsAxes first.z first.way l.direction) λ axes. IsFixed axes origin
+            | true ↦ λ r. When (IsLostAt g first.origin (exactly over.linear)) (r ≡ Err DatumError.PlaceLost)
+                (Then (IsAside g.at l.direction first.origin first.way over.linear) (λ x. elim x [
+                  | none ↦ λ r. r ≡ Ok none
+                  | some x ↦ Then (λ a. a ≡ frame here first.z x) λ axes. Then (IsSeated axes first.z first.origin (Free.Shift Axis.Z)) λ s.
+                      IsTaken (with_beside s (g.at, l.direction)) ]) r) ]) r
+      | DatumReference.Point _ ↦
+          Then (IsMet p w at w) (λ origin. Then (IsOff g.at origin first.way over.linear) λ x. elim x [
+            | none ↦ IsTurn first.axes first.z origin
+            | some x ↦ Then (λ a. a ≡ frame here first.z x) λ axes. IsFixed axes origin ]) r ]
+
+-- After a point. A plane leaves the turn. An axis leaves the turn when the point is on it, and nothing when the point is
+-- off it. A point leaves the turn when it is off the first by more than the tolerance, and takes nothing when it is not.
+abbrev pub TakesOnPoint : Place → Given → Over → Answer (Option Seated) → Type 0
+TakesOnPoint origin g over r =
+    elim g.reference [
+      | DatumReference.Plane f ↦ IsTurn f f.z origin r
+      | DatumReference.Axis l ↦
+          When (IsLostAt g origin (exactly over.linear)) (r ≡ Err DatumError.PlaceLost)
+            ((way : Way) × (exact3 way ≡ along l.direction) × Then (IsOff origin g.at way over.linear) (λ x. elim x [
+              | none ↦ Then (λ a. a ≡ plane_from_normal here l.direction.field-0) λ axes. IsTurn axes l.direction origin
+              | some x ↦ Then (λ a. a ≡ frame here l.direction (turned true x)) λ axes. IsFixed axes origin ]) r)
+      | DatumReference.Point _ ↦
+          (off : Offset) × (exact3 off.way ≡ way_from (exactly_at g.at) (exactly_at origin))
+          × (exactly off.over ≡ times (exactly g.at.over) (exactly origin.over)) × Then (IsFar off over.linear) (λ z. elim z [
+              | none ↦ λ r. r ≡ Ok none
+              | some z ↦ Then (λ a. a ≡ plane_from_normal here z.field-0) λ axes. Then (IsSeated axes z origin Free.Turn) λ s r.
+                  (way : Way) × (exact3 way ≡ way_from (exactly_at g.at) (exactly_at origin)) × IsTaken (with_way s way true) r ]) r ]
+
+-- ---- The third reference
+-- x is along the part of the direction that is square to z.
+abbrev pub TakesByDirection : Seated → UnitVec3 → Answer (Option Seated) → Type 0
+TakesByDirection second direction = Then (IsAxes second.z second.way direction) λ axes. IsFixed axes second.origin
+
+-- x is this direction, where there is one. With none the reference takes nothing.
+abbrev pub TakesByPlace : Seated → Option UnitVec3 → Answer (Option Seated) → Type 0
+TakesByPlace second none = λ r. r ≡ Ok none
+TakesByPlace second (some x) = Then (λ a. a ≡ frame here second.z x) λ axes. IsFixed axes second.origin
+
+-- The third axis is read by its place. When it is on the z axis, it counts by its direction if it is not parallel.
+abbrev pub TakesNear : Seated → Given → UnitVec3 → Over → Bool → Answer (Option Seated) → Type 0
+TakesNear second g direction over parallel r =
+    When (IsLostAt g second.origin (exactly over.linear)) (r ≡ Err DatumError.PlaceLost)
+      (Then (IsAside g.at direction second.origin second.way over.linear) (λ x. elim x [
+        | some x ↦ TakesByPlace second (some x)
+        | none ↦ elim parallel [ | true ↦ TakesByPlace second none | false ↦ TakesByDirection second direction ] ]) r)
+
+-- What stops the turn. A plane takes nothing when it is square to the z axis, and else counts by its normal.
+-- A point takes nothing when it is on the z axis. Its height must be sure, if the z axis is a rounded direction.
+-- An axis counts by its place when it is parallel to z, or when the cosine is more than 0.9. Else it counts by its direction.
+abbrev pub TakesOnTurn : Seated → Given → Over → Answer (Option Seated) → Type 0
+TakesOnTurn second g over r =
+    let p = exactly_at second.origin in let w = exact3 second.way in let at = exactly_at g.at in
+    elim g.reference [
+      | DatumReference.Plane f ↦ Then (IsParallel over second.way f.z) (λ parallel. elim parallel [
+          | true ↦ λ r. r ≡ Ok none
+          | false ↦ TakesByDirection second f.z ]) r
+      | DatumReference.Point _ ↦ Then (IsMet p w at w) (λ foot r.
+          When ((second.by_points ≡ false) × ¬ (exactly over.linear ≡ 𝟘) × IsLost (exactly_at foot) p second.z.field-0 false (exactly over.linear))
+            (r ≡ Err DatumError.PlaceLost) (Then (IsOff g.at second.origin second.way over.linear) (TakesByPlace second) r)) r
+      | DatumReference.Axis l ↦ Then (IsParallel over second.way l.direction) (λ parallel. elim parallel [
+          | true ↦ TakesNear second g l.direction over true
+          | false ↦ λ r. (cosine : Share) × IsCosineOf second.way l.direction cosine
+              × When (IsOverBound cosine place_cos) (TakesNear second g l.direction over false r) (TakesByDirection second l.direction r) ]) r ]
+
+-- The axes at the new origin. With an axis beside the z axis, x points to it. It points along the direction of that axis
+-- when the axis is not further than half of the tolerance.
+abbrev pub TakesAt : Seated → Over → Place → Answer (Option Seated) → Type 0
+TakesAt second over origin = elim second.beside [
+  | none ↦ IsFixed second.axes origin
+  | some axis ↦ λ r. (part : Expansion) × (exactly part ≡ exactly over.linear * val half)
+      × Then (IsAside axis.0 axis.1 origin second.way part) (λ x.
+          Then (elim x [ | some x ↦ λ a. a ≡ frame here second.axes.z x | none ↦ IsAxes second.axes.z second.way axis.1 ]) λ axes. IsFixed axes origin) r ]
+
+-- What stops the shift. A plane takes nothing when the free way is in it. An axis takes nothing when it is parallel to
+-- the free way. A point always stops the shift.
+abbrev pub TakesOnShift : Seated → Given → Over → Answer (Option Seated) → Type 0
+TakesOnShift second g over r =
+    let p = exactly_at second.origin in let w = exact3 second.way in let at = exactly_at g.at in
+    elim g.reference [
+      | DatumReference.Plane f ↦ Then (IsSquare over second.way f.z) (λ square. elim square [
+          | true ↦ λ r. r ≡ Ok none
+          | false ↦ Then (IsMet p w at (along f.z)) (TakesAt second over) ]) r
+      | DatumReference.Axis l ↦ Then (IsParallel over second.way l.direction) (λ parallel. elim parallel [
+          | true ↦ λ r. r ≡ Ok none
+          | false ↦ Then (IsNear p w at (along l.direction)) (TakesAt second over) ]) r
+      | DatumReference.Point _ ↦ Then (IsMet p w at w) (TakesAt second over) r ]
+
+-- ---- Each next reference, by what is free before it
+abbrev pub TakesNext : Seated → Given → Over → Answer (Option Seated) → Type 0
+TakesNext before g over = elim before.free [
+  | Free.Plane ↦ TakesOnPlane before g over
+  | Free.Axis ↦ TakesOnAxis before g over
+  | Free.Point ↦ TakesOnPoint before.origin g over
+  | Free.Turn ↦ TakesOnTurn before g over
+  | Free.Shift _ ↦ TakesOnShift before g over
+  | Free.Nothing ↦ λ r. r ≡ Ok none ]

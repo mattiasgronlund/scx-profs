@@ -16,6 +16,7 @@ from RattleFloats.Ieee use Float, finite, is_nan, le, lt
 from RattleGenerated.Prelude use None, Option, Some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
 
 abbrev pub direction_eps : Float
 direction_eps = lit 4472406533629990549
@@ -29,12 +30,9 @@ same_shift = lit 4472406533629990549
 abbrev pub determinant_floor : Float
 determinant_floor = lit 4427486594234968593
 
--- The bits of `f64::NAN` for each NaN
-abbrev pub plain : Float → Float
-plain x = cond (is_nan x) (lit 9221120237041090560) x
-
-abbrev pub order_of : Float → Float → Ordering
-order_of a b = total_cmp binary64 (plain a) (plain b)
+-- What `total_cmp` gives where neither number is a NaN. The bits of a NaN are open, and so is its place.
+abbrev pub Compares : Float → Float → Ordering → Type 0
+Compares a b order = is_nan a ≡ false → is_nan b ≡ false → order ≡ total_cmp binary64 a b
 
 -- The vector over its length, and none for a length that is not above 1e-9 or not finite
 abbrev pub unit : Vec3 Float → Option (Vec3 Float)
@@ -103,15 +101,28 @@ abbrev pub is_above : Ordering → Bool
 is_above Ordering.Greater = true
 is_above _ = false
 
--- `new` replaces `best` unless `best` is above it: of equal ones the last one stays.
-abbrev pub further : (measure : Point3 Float → Float) (best new : Pair) → Pair
-further measure best new = cond (is_above (order_of (measure best.0) (measure new.0))) best new
+-- One run of `max_by` with `total_cmp`, from the pair `best`: `new` replaces `best` unless `best` is above it, thus of
+-- equal ones the last one stays. If one of the two distances is a NaN, `best` can stay or not.
+abbrev pub Chosen : (measure : Measure) (best : Pair) → List Pair → Pair → Type 0
+Chosen _ best [] result = result ≡ best
+Chosen measure best (new ∷ rest) result =
+    (order : Ordering) × Compares (measure best.0) (measure new.0) order
+      × Chosen measure (cond (is_above order) best new) rest result
 
-abbrev pub farthest_from : (measure : Point3 Float → Float) (best : Pair) → List Pair → Pair
+-- `result` is the last of the pairs with the largest distance, where the place of a NaN in the order is open.
+abbrev pub Farthest : (measure : Measure) → List Pair → Option Pair → Type 0
+Farthest _ [] result = result ≡ None
+Farthest measure (p ∷ rest) result = (q : Pair) × Chosen measure p rest q × (result ≡ Some q)
+
+-- The same as functions, for distances that are not a NaN: `farthest_of_numbers` in `specs/Numbers.antt`
+abbrev pub further : (measure : Measure) (best new : Pair) → Pair
+further measure best new = cond (is_above (total_cmp binary64 (measure best.0) (measure new.0))) best new
+
+abbrev pub farthest_from : (measure : Measure) (best : Pair) → List Pair → Pair
 farthest_from _ best [] = best
 farthest_from measure best (p ∷ rest) = farthest_from measure (further measure best p) rest
 
-abbrev pub farthest : (measure : Point3 Float → Float) → List Pair → Option Pair
+abbrev pub farthest : (measure : Measure) → List Pair → Option Pair
 farthest _ [] = None
 farthest measure (p ∷ rest) = Some (farthest_from measure p rest)
 
@@ -140,10 +151,11 @@ abbrev pub motion : (a b : Point3 Float) (x z u w : Vec3 Float) → Affine
 motion a b x z u w =
     as_affine (placed float one (carried float x (cross z x) z u (cross w u) w) (vector_of a) (vector_of b))
 
-abbrev pub rigid : List Pair → (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
-rigid pairs a b e1 d1 =
+-- The motion for the pair `far`, the farthest one from the line
+abbrev pub rigid : (far : Option Pair) → List Pair → (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
+rigid far pairs a b e1 d1 =
     and_then (unit e1) λ x.
-    and_then (farthest (off_line a x) pairs) λ third.
+    and_then far λ third.
     and_then (unit (cross x (gap third.0 a))) λ z.
     and_then (unit d1) λ u.
     and_then (unit (cross u (gap third.1 b))) λ w.
@@ -168,14 +180,15 @@ abbrev pub stretch : (a b : Point3 Float) (e1 e2 e3 d1 d2 d3 : Vec3 Float) → A
 stretch a b e1 e2 e3 d1 d2 d3 =
     as_affine (placed float one (stretched float e1 e2 e3 d1 d2 d3) (vector_of a) (vector_of b))
 
--- The affine map that `between` tests, for the first pair `a`, `b` and the second edge `e1`, `d1`
-abbrev pub candidate : List Pair → (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
-candidate pairs a b e1 d1 =
-    and_then (farthest (off_line a e1) pairs) λ third.
+-- The affine map that `between` tests, for the first pair `a`, `b`, the second edge `e1`, `d1`, and the pairs that are the
+-- farthest ones from the line and from the plane
+abbrev pub candidate : (far high : Option Pair) (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
+candidate far high a b e1 d1 =
+    and_then far λ third.
     let e2 = gap third.0 a in
     let d2 = gap third.1 b in
     and_then (unit (cross e1 e2)) λ n.
-    and_then (farthest (height a n) pairs) λ fourth.
+    and_then high λ fourth.
     and_then (third_edge a b e1 e2 d1 d2 n fourth) λ last.
     cond (is_thick e1 e2 last.0) (Some (stretch a b e1 e2 last.0 d1 d2 last.1)) None
 
@@ -200,20 +213,42 @@ abbrev pub or_test : Option Affine → Option Affine → Course
 or_test (Some m) _ = Course.Ends (Some (Fit.Rigid m))
 or_test None c = tested c
 
-abbrev pub off_first : List Pair → (a b : Point3 Float) → Option Pair → Course
-off_first _ _ _ None = Course.Ends None
-off_first pairs a b (Some (p, q)) =
-    or_test (rigid pairs a b (gap p a) (gap q b)) (candidate pairs a b (gap p a) (gap q b))
+-- The farthest pairs that `between` takes: from the first point, from the line in `rigid` (its direction has length 1), from
+-- the line, and from the plane
+pub record Picks : Type 0 where
+  pub second : Option Pair
+  pub turned : Option Pair
+  pub third : Option Pair
+  pub fourth : Option Pair
 
-abbrev pub course : List Pair → Course
-course [] = Course.Ends None
-course ((a, b) ∷ rest) =
+abbrev pub off_first : Picks → List Pair → (a b : Point3 Float) → Option Pair → Course
+off_first _ _ _ _ None = Course.Ends None
+off_first picks pairs a b (Some (p, q)) =
+    or_test (rigid picks.turned pairs a b (gap p a) (gap q b)) (candidate picks.third picks.fourth a b (gap p a) (gap q b))
+
+abbrev pub course : Picks → List Pair → Course
+course _ [] = Course.Ends None
+course picks ((a, b) ∷ rest) =
     let pairs = (a, b) ∷ rest in
     cond (all_of is_finite_pair pairs)
       (cond (all_of (moves_by (gap b a)) pairs)
         (Course.Ends (Some (Fit.Rigid (translation (gap b a)))))
-        (off_first pairs a b (farthest (λ p. distance p a) pairs)))
+        (off_first picks pairs a b picks.second))
       (Course.Ends None)
+
+-- The distances of the four picks, and none where the code does not come to the pick
+abbrev pub turned_by : (a : Point3 Float) (e1 : Vec3 Float) → Option Measure
+turned_by a e1 = and_then (unit e1) λ x. Some (off_line a x)
+
+abbrev pub asks_turned : (a : Point3 Float) (second : Option Pair) → Option Measure
+asks_turned a second = and_then second λ s. turned_by a (gap s.0 a)
+
+abbrev pub asks_third : (a : Point3 Float) (second : Option Pair) → Option Measure
+asks_third a second = and_then second λ s. Some (off_line a (gap s.0 a))
+
+abbrev pub asks_fourth : (a : Point3 Float) (second third : Option Pair) → Option Measure
+asks_fourth a second third =
+    and_then second λ s. and_then third λ t. and_then (unit (cross (gap s.0 a) (gap t.0 a))) λ n. Some (height a n)
 
 abbrev pub as_stretch : Option Affine → Option Fit
 as_stretch None = None

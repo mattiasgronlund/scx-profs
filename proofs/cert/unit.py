@@ -32,9 +32,20 @@ _FUNCTIONS = {
             "fork_bound_when",
             "fork_bound_noting",
         ),
-        "<Infallible as MarkSampled>": ("sampled", "unmark"),
+        "<core::convert::Infallible as MarkSampled>": ("sampled", "unmark"),
     },
 }
+
+# The macros of `cert.rs` make these functions from the table `cert/owed.rs`.
+_OF_TABLE = (
+    *(
+        f"Owed::{n}"
+        for n in ("name", "pin_method", "record_code", "record_word", "from_record_code", "from_record_word", "pending", "site")
+    ),
+    "BoundSite::owed",
+    "BoundSite::in_place",
+    "DecisionSite::owed",
+)
 
 UNIT = Unit(
     name="cert",
@@ -48,7 +59,9 @@ UNIT = Unit(
         "lib": "proofs/cert/src/lib.rt",
         "debts_rt": "proofs/cert/src/debts.rt",
         "fork_rt": "proofs/cert/src/fork.rt",
+        "owed_rt": "proofs/cert/src/owed.rt",
     },
+    macros={"cert": ("owed_class", "owed_kinds", "owed_sites")},
     functions={
         **{
             ("lib" if file == "cert" else file + "_rt", f"{owner}::{name}"): file
@@ -56,13 +69,23 @@ UNIT = Unit(
             for owner, names in owners.items()
             for name in names
         },
+        **{("owed_rt", n): "cert" for n in _OF_TABLE},
         ("lib", "Owed::from_name"): "cert",
         ("fork_rt", "run"): "fork",
         ("fork_rt", "lesser"): "fork",
     },
     imports={},
     fixed={},
-    heads={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] #![total(derives)] use units::{Accuracy, Length}; mod debts; mod fork; mod owed;'
+        " use debts::{Debts, SeveralDebts}; use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};"
+        " use owed::{BoundSite, DecisionSite, Owed}; impl Reads {} impl Proofs {} impl Basis {} impl Owed {} impl Recorded {}",
+        "debts_rt": "use crate::Basis; use crate::owed::Owed; impl Debts {} impl SeveralDebts {}",
+        "fork_rt": "use core::marker::PhantomData; use crate::owed::{BoundSite, DecisionSite, Owed}; use crate::{Basis, Cert, Proofs};"
+        " impl Site {} impl Licence<'_> {} impl<T> Unproved<T> {} impl Mark {} impl<T> Decision<T> {} impl<T> Estimate<T> {} impl Stamp {}"
+        " impl Proofs {}",
+        "owed_rt": "use crate::fork::Site; impl Owed {} impl BoundSite {} impl DecisionSite {}",
+    },
     structs={
         **{("lib", n): "cert" for n in ("Reads", "Cert", "Recorded")},
         **{("debts_rt", n): "debts" for n in ("Debts", "SeveralDebts")},
@@ -74,7 +97,27 @@ UNIT = Unit(
     enums={
         **{("lib", n): "cert" for n in ("Claim", "EdgeEnd", "Method", "Basis", "Proofs")},
         ("fork_rt", "Site"): "fork",
+        **{("owed_rt", n): "cert" for n in ("Owed", "BoundSite", "DecisionSite")},
     },
+    consts={
+        ("lib", "MAX_READS"): "cert",
+        ("debts_rt", "_"): "debts",
+        ("lib", "Reads::NONE"): "cert",
+        ("lib", "Proofs::ALL"): "cert",
+        **{("owed_rt", f"{n}::ALL"): "cert" for n in ("Owed", "BoundSite", "DecisionSite")},
+    },
+    traits={("fork_rt", "MarkSampled"): ("fork", ("sampled", "unmark"), ("Sized",))},
+    impls={("fork_rt", "<core::convert::Infallible as MarkSampled>"): ("fork", ())},
+    closures={
+        **{("debts_rt", f"Debts::{n}"): ("kinds(|lo, hi| -> u64",) for n in ("decided", "sampled", "deferred")},
+        ("debts_rt", "Debts::iter"): ("map(|owed| -> Basis",) * 3,
+        ("debts_rt", "SeveralDebts::new"): ("map(|_| -> Self",),
+    },
+    left_out={
+        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique"),
+        "fork": ("<Licence<'_> as fmt::Debug>",),
+    },
+    complete=("cert", "debts", "fork"),
     partial=(
         *(("lib", f"Basis::{n}") for n in ("owed", "deferred", "decided", "owes", "lead", "join")),
         *(("lib", f"Recorded::{n}") for n in ("stated", "larger_covers", "beyond", "tells")),
@@ -82,10 +125,8 @@ UNIT = Unit(
         *(("debts_rt", n) for n in ("Debts::iter", "Debts::lead", "Debts::basis", "SeveralDebts::new")),
     ),
     not_proved=(
-        "This script does not read `cert/owed.rs` and `owed.rt`. The first is a table that `cert.rs` takes with `include!`, not a module. "
-        "`proofs/cert/owed_table.py` writes the second from it, and `owed_table.py --scx SCX --check` compares the two. "
-        "No program compares the macros of `cert.rs` with the functions that `owed_table.py` writes for them.",
-        "The `Display` and `Debug` impls, the tests, `owed_unique` and `unique` have no copy.",
+        "The `Display` and `Debug` impls, the tests, `owed_unique`, `unique` and the `const _` of `cert.rs` have no copy. The last three only"
+        " let the compiler refuse a table with two equal record codes or words.",
         "The functions that use the iterator of `Debts::kinds` have no proof that they end.",
     ),
 )

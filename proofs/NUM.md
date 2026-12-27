@@ -20,16 +20,16 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; 15 of the 17 other functions for circles and arcs are proved, `arc_third_point_2d` and `lines_on_circle_2d` have no text yet (they wait for the merge of `algo-total`); lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | fits | proved, but the order of a NaN distance is not that of Rust; the text waits for rules in `compare.py` |
+| `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
-| `ordered_solve.rs` | 20 | 436 | ordered | proved; `BlockNormal::solve` gives each number as a formula, but not the places in a patch; the text waits for rules in `compare.py` |
+| `ordered_solve.rs` | 20 | 436 | ordered, normal2 | proved, with a law on exact numbers for the full answer of `BlockNormal::solve`; the text agrees but for five functions |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
 | `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
-| `jet/interval.rs` | 29 | 158 | jet | text and proofs in work |
-| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | jet | text and proofs in work |
+| `jet/interval.rs` | 29 | 158 | jet | proved, with laws of analysis; the text agrees |
+| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | jet | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
 | `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | proved; the source is on SCX `main` `d9d18e1004`, and `compare.py` must read it there |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
@@ -98,6 +98,24 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
   `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
+- `Extent1d::intersect_periodic` loses common values, also for small numbers: [0, 1] and [-0.5, 3.6] with the period 2 give no interval, but [0, 1] is common.
+  [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
+  period 2, gives no [2.5, 3]). Only tests call it.
+- `Extent1d::contains_periodic_value`: 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
+  occur. For an interval longer than the period, the distance to the maximum can be below -period.
+- `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
+  extreme periods. The report of the lane `ext1` has each case.
+- `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
+  `Extent1d::inversion` gives `None` for v = 1e13 in [0, 1]. `is_degenerate`, `t_left_eval` and `expanded_relative` are wrong only for extreme sizes or tolerances.
+- `Extent3d::meets_ray` and `ray_entry` can lose a hit at about 2^46 with the tolerance 0: "never skip a box prematurely" is false. A real case is a point box at 5e13,
+  which the exact ray hits. `can_meet_ray` is proved to lose no hit. For a direction shorter than about 1e-162 or longer than 1e154, the entry of `ray_entry` is wrong.
+  Outside `scx-num`, only tests call the two.
+- `Extent3d::distance_to_plane` is wrong above 1e20: 1e20 for a box at 1e21, and +1e20 for a box at -1e21. `cone_bound_to` gives the angle NaN for a box at 1e200,
+  and a half angle that is too small by rounding (relative error of the sine 3e-16). Outside `scx-num`, only tests call the two.
+- `Extent2d::clip_line` does not give `BIG_DOUBLE` for a segment that misses the box: the unit box, p = (2, 0.5), v = (1, 0), t = 1 give -1.
+  `centred_within` can give sides above its limit. `inversion`, `relative`, `evaluate`, `contains_point_dist`, `min_distance_to_point` and `max_distance_to_point`
+  are wrong only for extreme sizes (squares or lengths that underflow or overflow). The report of the lane `ext3` has each case.
+- `Extent2d::intersect_with_infinite_line` gives `None` for the direction (1e-13, 1e-13) through the centre, because a slow direction counts as zero.
 - `Extent3d::intersect_line`: an axis with a slow direction counts as parallel. Box [0, 1e15] x [0, 1] x [0, 1], point (0, -499.5, 0.5) and direction
   (1, 1e-12, 0) give `Through { 0, 1e15 }`, but at 0 the line is outside. The box +-1e30 gives an end at 1e20.
 - `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
@@ -119,6 +137,11 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Vec3::make_unit_ortho_vectors` with a reference that is almost parallel to `self`: the first and the third axis are not square. A real case has a dot product of
   8.15e-5; the proved limit is 2^-8. `scx-algo/src/pseudo_box.rs` calls it with a reference. Without a reference, the limit is 5/2^52.
 - `Vec3::length` and `Point3::distance` give inf for 1e155 and 0 for 1e-162. No doc comment says this.
+- `math.rs`, `lines_on_circle_2d` (no caller outside `scx-num`):
+  - "`NoCircle` (the cause from `three_point_circle_2d`)" is false if the tolerance times the size overflows. Ends on a circle of radius 1.7e308 give
+    `NoCircle(Unrepresentable)`, but `three_point_circle_2d` gives `Ok` for the same points.
+  - "whose rounding is ... far under any such tolerance" is false for a flat arc: four ends exactly on one circle of radius 5.05e10, 5.5 units long, give `OffCircle` for
+    the tolerance 1e-6. The bound of the centre is 7.9e-6 there.
 - `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
   - `orthonormal_frame`: "Errors: Non-finite coordinates" is false: X with (NaN, 0, 0) gives `Ok([X, Y])`. (1e-13, 0, 0) gives `NoDirection`.
   - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
@@ -135,6 +158,14 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   - `Solved` can hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
     A slack of NaN counts as "not violated".
   - `Infeasible { proven: false }` for G=[1e14], g=[0], y >= 1, because the limit `NONE` is absolute. The rounding limit of `violation` ignores underflow.
+- `jet/interval.rs`. `scx-nurbs` (`fit/within.rs`) and `scx-surface` (`gap.rs`) call the bounds:
+  - `vector_bound_lipschitz` gives a finite bound that is too small if an end of `d1` is a NaN: f = [0, 1e300], d1 = [NaN, inf], h = 1 and ends of 0 give 2.5e-151.
+    `Ivl::from(1e308) * Ivl::from(10.0)` is such an interval. The width is then a NaN, and `square` loses a NaN high end. With d1 = whole, the bound is inf.
+  - `square([1, NaN])` and `norm` lose the NaN, and `chord` and `vector_bound` lose a NaN in `ends` (`f64::max`).
+  - `vector_bound_kinked`: a kink that is a NaN counts as no kink. The doc comment permits jumps "at points inside the piece, by at most `kink`", but the bound is true
+    only if `kink` limits the sum of the jumps: slopes -1, 0, 1 on a piece of length 2 with kink = 1 give 0.5, and |g| comes near to 1. The caller gives the
+    largest jump of one station (`Screw::su_jump`), which is a few ulps.
+  - `SurfaceJet`: for D >= 2, two jets with the same partials can be different for `==`.
 
 ## Functions with no proof that they end
 
@@ -145,6 +176,13 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 
 ## Open parts
 
+- `ranges`: each function of `extent1d.rs` has a copy, and `domain.rs` but for `Reach::covering` and `UvDomain::working` (in work in `extents`). Open: that `turned_back` and
+  `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
+  `Accuracy` and `ParamTol`, and `are_parallel` and `are_perpendicular` have no copy.
+- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `expanded_relative` (2-D and 3-D) and `Extent2d::contains_periodic_point` (in work in
+  `ranges`), `<Extent2d as ScaledZero>` (it needs `Point2::max_dimension`) and `Extent3d::cone_bound_to` (it needs `vector3d::asin`). Many contracts are formulas on doubles.
+  A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
+  Open: `radius_upper` is not below the exact radius (it needs the clause of `Ivl::sub_ulp` about NaN ends).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
 - `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
@@ -157,9 +195,9 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
-- `ordered_solve`: the contract of `BlockNormal::solve` gives each number and each error as a formula, but it says only that there are places for the
-  coordinates in a patch. A body with a wrong `interior` can agree with it (in work). No law says that the answer solves the system: `block_law` uses
-  its own formulas, and nothing connects the two (in work). `scx-make` (`patch/iso.rs`) calls it.
+- `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
+  solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
+  halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
 - `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
@@ -170,9 +208,10 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
 - `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
   square root is exact and that no pivot is zero. The rounding has no limit.
-- `affine_fit`: `total_cmp` is modelled with one NaN, which is last (`plain`). Rust puts a NaN with the sign bit first, and `inf - inf` has it on x86-64.
-  Thus the contracts of `farthest`, `rigid` and `between` hold for the Rust code only if no measured distance is a NaN. Finite points can give one.
-  Plan: a contract of `total_cmp` that leaves the place of a NaN open. `datum`, `geom`, `point_set` and `cylinder_circle` have the same model.
+- `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
+- `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
+  limit the sum of the jumps. Open: the premises `Counted natural`, `Counted curve` and `Counted slopes`, because `Ivl::sqrt` does not promise that its high end
+  is a number. `SurfaceJet::map` does not promise that it drops `f`.
 - SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
   (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.

@@ -4,16 +4,26 @@ mod SplitGoals ⦃this_target : ThisTarget⦄ where
 -- The goals of `triangulate_as` and of `Triangulation::split`
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.cdt.crate.needs use
+    impl-Triangulation-split-constrain-ends-goal, impl-Triangulation-split-constrain-2-ends-goal,
     impl-Triangulation-split-loop-self-init-goal, impl-Triangulation-split-loop-self-preserved-goal, impl-Triangulation-split-returns-clause-halves-goal,
+    impl-Triangulation-split-returns-in_err-insert-clause-tiles-goal,
+    impl-Triangulation-split-returns-in_err-constrain-clause-tiles-goal,
+    impl-Triangulation-split-returns-in_err-constrain-2-clause-tiles-goal,
+    impl-Triangulation-split-returns-clause-tiles-goal,
     triangulate_as-returns-clause-inside-goal, triangulate_as-returns-clause-fails-goal
+from Rattle.cdt.crate.proofs.BuildLoops use starts_on
 from Rattle.cdt.crate.proofs.BuildStates use Halves, Halving
+from Rattle.cdt.crate.proofs.ConstrainEnds use lays_seats, same_seats, side_seats
 from Rattle.cdt.crate.proofs.ConstrainMarks use kept_drawn, lays_draws, reach_on
+from Rattle.cdt.crate.proofs.ConstrainRest use Starts
 from Rattle.cdt.crate.proofs.ConstrainTurns use mark_turns
+from Rattle.cdt.crate.proofs.TileSteps use lays_tiled, mark_tiled
 from Rattle.cdt.specs.Fans use OneTurns
 from Rattle.cdt.specs.Mesh use Valid
-from Rattle.cdt.specs.Meshes use Built, Halved, Joins, Unfilled
+from Rattle.cdt.specs.Meshes use Built, Halved, Joins, Seats, Unfilled
 from Rattle.cdt.specs.Regions use InsideOf, NoInside
 from Rattle.cdt.specs.Steps use plain
+from Rattle.cdt.specs.Tiles use Tiled
 from Rattle.cdt.specs.Walks use Lays, Reach, Steady, Unmarked, no_use
 from Rattle.cdt.types use Cdt, Lenient, Triangulation
 from Rattle.predicates.specs.Points use Point2
@@ -44,6 +54,9 @@ halving_step : (joined t mid next : Cdt) (a b n : ℕ) (z : Lenient) (i : ℕ) �
 halving_step joined t mid next a b n z i so one (valid₁, p₁, n₁, size₁) turns₁ two (valid₂, p₂, n₂, size₂) turns₂ = record {
     valid = valid₂;
     turns = λ was. turns₂ (turns₁ (so.turns was));
+    tiled = λ was. (lays_tiled z mid next n b two valid₁ (lays_tiled z t mid a n one so.valid (so.tiled was)).1).1;
+    seats = λ was v s. lays_seats z mid next n b two valid₁ (lays_tiled z t mid a n one so.valid (so.tiled was)).1 v
+      (lays_seats z t mid a n one so.valid (so.tiled was) v (so.seats was v s));
     places = p₂ ∙ p₁ ∙ so.places;
     count = n₂ ∙ n₁ ∙ so.count;
     longer = size₂ ∙ size₁ ∙ so.longer;
@@ -60,20 +73,79 @@ halving_step joined t mid next a b n z i so one (valid₁, p₁, n₁, size₁) 
 
 -- What `unmark` leaves
 abbrev Leaves_on : (old cut : Cdt) → Type 0
-Leaves_on old cut = (cut.p ≡ old.p) × (cut.n ≡ old.n) × (length cut.tris ≡ length old.tris) × (OneTurns old → OneTurns cut)
+Leaves_on old cut = (cut.p ≡ old.p) × (cut.n ≡ old.n) × (length cut.tris ≡ length old.tris) × (OneTurns old → OneTurns cut) × (Tiled old → Tiled cut)
 
 same_all : (old cut : Cdt) → cut ≡ old → Leaves_on old cut
-same_all old cut is = subst (Leaves_on old) (sym is) (refl, refl, refl, λ was. was)
+same_all old cut is = subst (Leaves_on old) (sym is) (refl, refl, refl, λ was. was, λ was. was)
 
 unmarked_all : (a b uses : ℕ) (old cut : Cdt) → Unmarked a b uses old cut → Leaves_on old cut
 unmarked_all a b uses old cut (inl (_, (t, k, _, _, marks))) =
-    let (_, _, p-is, n-is, _, _, size, _) = marks in (p-is, n-is, size, mark_turns no_use t k old cut marks)
+    let (_, _, p-is, n-is, _, _, size, _) = marks in (p-is, n-is, size, mark_turns no_use t k old cut marks, mark_tiled no_use t k old cut marks)
 unmarked_all a b uses old cut (inr (_, same, _)) = same_all old cut same
+
+-- What `unmark` leaves, also for two equal ends
+abbrev Freed : (a b uses : ℕ) (old cut : Cdt) → Type 0
+Freed a b uses old cut = ((a ≡ b) × (uses ≡ 0) × (cut ≡ old)) ⊎ ((a ≢ b) × Unmarked a b uses old cut)
+
+freed_all : (a b uses : ℕ) (old cut : Cdt) → Freed a b uses old cut → Leaves_on old cut
+freed_all a b uses old cut (inl (_, _, same)) = same_all old cut same
+freed_all a b uses old cut (inr (_, un)) = unmarked_all a b uses old cut un
+
+-- A side with uses has two corners of a triangle as its ends.
+freed_seats : (a b uses : ℕ) (old cut : Cdt) → Valid old → Freed a b uses old cut → 0 < uses → Seats cut a × Seats cut b
+freed_seats a b uses old cut valid (inl (_, none, _)) some' = absurd (omega only (none, some'))
+freed_seats a b uses old cut valid (inr (_, inr (none, _, _))) some' = absurd (omega only (none, some'))
+freed_seats a b uses old cut valid (inr (_, inl (_, (t, k, side, _, (_, _, _, _, at-is, _, _, _))))) some' =
+    let (l, r) = side_seats old valid a b t k side in (same_seats old cut at-is a l, same_seats old cut at-is b r)
+
+-- The loop of `constrain` ends for the two halves.
+both_start : (new : Point2) (a b n uses i : ℕ) (z : Lenient) (old cut joined t : Cdt) → Valid old → Tiled old → n ≡ old.n → a < n → b < n
+    → Freed a b uses old cut → 0 < uses → Joins (new ∷ []) cut joined → Halving joined t a b n z i → Starts t a n × Starts t n b
+both_start new a b n uses i z old cut joined t valid tiled n-is a-low b-low freed some' joins so =
+    let (_, cut-n, _, _, tiling) = freed_all a b uses old cut freed in
+    let (l, r) = freed_seats a b uses old cut valid freed some' in
+    let whole : Tiled joined = joins.tiled (tiling tiled) in
+    let more : t.n ≡ n + 1 = so.count ∙ joins.count ∙ ap (λ n. n + 1) (cut-n ∙ sym n-is) in
+    let here : Seats t n = so.seats whole n (joins.put n (omega only (cut-n, n-is)) (omega only (joins.count, cut-n, n-is))) in
+    ((so.tiled whole, (omega only (a-low, more), so.seats whole a (joins.seats a (omega only (a-low, cut-n, n-is)) l)), (omega only more, here), λ e. omega only (e, a-low)),
+      (so.tiled whole, (omega only more, here), (omega only (b-low, more), so.seats whole b (joins.seats b (omega only (b-low, cut-n, n-is)) r)), λ e. omega only (e, b-low)))
+
+pub impl-Triangulation-split-constrain-ends {𝓁} : impl-Triangulation-split-constrain-ends-goal {𝓁}
+impl-Triangulation-split-constrain-ends known tiled =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    (both_start known.args.at _ _ old.n uses known.loop-self.for-counter known.args.self.old.lenient old cut known.borrow-insert-2.new.t known.loop-self.self-t
+      known.requires.valid tiled refl known.if-a-n.is known.if-b-n.is free (omega only known.loop-self-test.is)
+      (known.insert.ensures.joins known.in_ok-insert.is) known.loop-self.invariant.0).0
+
+pub impl-Triangulation-split-constrain-2-ends {𝓁} : impl-Triangulation-split-constrain-2-ends-goal {𝓁}
+impl-Triangulation-split-constrain-2-ends known tiled =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    let (so, _, _, _) = known.loop-self.invariant in
+    starts_on _ known.loop-self.self-t known.borrow-constrain-2.new _ old.n (known.constrain.ensures.lays known.in_ok-constrain.is) so.valid known.constrain.ensures.keeps.2 old.n _
+      (both_start known.args.at _ _ old.n uses known.loop-self.for-counter known.args.self.old.lenient old cut known.borrow-insert-2.new.t known.loop-self.self-t
+        known.requires.valid tiled refl known.if-a-n.is known.if-b-n.is free (omega only known.loop-self-test.is)
+        (known.insert.ensures.joins known.in_ok-insert.is) so).1
 
 pub impl-Triangulation-split-loop-self-init {𝓁} : impl-Triangulation-split-loop-self-init-goal {𝓁}
 impl-Triangulation-split-loop-self-init known =
     let (valid, same) = known.insert.ensures.valid in
-    (record { valid = valid; turns = λ was. was; places = refl; count = refl; longer = refl; unused = λ _. refl; lines = λ _. (Reach.here, λ some'. absurd (omega only some')) },
+    (record { valid = valid; turns = λ was. was; tiled = λ was. was; seats = λ _ v s. s; places = refl; count = refl; longer = refl; unused = λ _. refl; lines = λ _. (Reach.here, λ some'. absurd (omega only some')) },
       same, known.insert.ensures.charges.0, known.insert.ensures.charges.1)
 
 pub impl-Triangulation-split-loop-self-preserved {𝓁} : impl-Triangulation-split-loop-self-preserved-goal {𝓁}
@@ -113,17 +185,13 @@ impl-Triangulation-split-returns-clause-halves known _ a b ends =
     let a-is : known.element-ends.value ≡ a = grind only (known.element-ends.is, ends) in
     let b-is : known.element-ends-2.value ≡ b = grind only (known.element-ends-2.is, ends) in
     let joins = known.insert.ensures.joins known.in_ok-insert.is in
-    let free : ((known.element-ends.value ≡ known.element-ends-2.value) × (uses ≡ 0) × (cut ≡ old))
-        ⊎ ((known.element-ends.value ≢ known.element-ends-2.value) × Unmarked known.element-ends.value known.element-ends-2.value uses old cut) =
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
       elim known.if-a-b.branch [
         | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
         | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
             (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
       ] in
-    let (p-is, n-is, size, turns) = elim free as (λ _. Leaves_on old cut) [
-      | inl (_, _, same) ↦ same_all old cut same
-      | inr (_, un) ↦ unmarked_all _ _ uses old cut un
-    ] in
+    let (p-is, n-is, size, turns, tiling) = freed_all _ _ uses old cut free in
     subst (λ (g : Cdt). Halved a b at z old g) (ap (λ (o : Triangulation). o.t) (sym known.end-self)) (subst (λ a. Halved a b at z old t) a-is (subst (λ b. Halved known.element-ends.value b at z old t) b-is (record {
       uses = uses;
       cut = cut;
@@ -135,6 +203,64 @@ impl-Triangulation-split-returns-clause-halves known _ a b ends =
       count = so.count ∙ joins.count ∙ ap (λ n. n + 1) n-is;
       longer = so.longer ∙ joins.longer ∙ ap (λ m. m + 2) size;
       turns = λ was. so.turns (joins.turns (turns was));
+      tiled = λ was. so.tiled (joins.tiled (tiling was));
       unused = λ none. so.unused (end ∙ none);
       lines = λ steady some'. (so.lines steady).1 (omega only (some', end));
     })))
+
+-- ---- Also with an `Err`, the triangles do not overlap.
+pub impl-Triangulation-split-returns-in_err-insert-clause-tiles {𝓁} : impl-Triangulation-split-returns-in_err-insert-clause-tiles-goal {𝓁}
+impl-Triangulation-split-returns-in_err-insert-clause-tiles known was =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    let joined : Tiled known.borrow-insert-2.new.t = known.insert.ensures.tiles ((freed_all _ _ uses old cut free).4 was) in
+    subst (λ (o : Triangulation). Tiled o.t) (sym known.end-self) (joined)
+
+pub impl-Triangulation-split-returns-in_err-constrain-clause-tiles {𝓁} : impl-Triangulation-split-returns-in_err-constrain-clause-tiles-goal {𝓁}
+impl-Triangulation-split-returns-in_err-constrain-clause-tiles known was =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    let joined : Tiled known.borrow-insert-2.new.t = known.insert.ensures.tiles ((freed_all _ _ uses old cut free).4 was) in
+    subst (λ (o : Triangulation). Tiled o.t) (sym known.end-self) (known.constrain.ensures.tiles (known.loop-self.invariant.0.tiled joined))
+
+pub impl-Triangulation-split-returns-in_err-constrain-2-clause-tiles {𝓁} : impl-Triangulation-split-returns-in_err-constrain-2-clause-tiles-goal {𝓁}
+impl-Triangulation-split-returns-in_err-constrain-2-clause-tiles known was =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    let joined : Tiled known.borrow-insert-2.new.t = known.insert.ensures.tiles ((freed_all _ _ uses old cut free).4 was) in
+    subst (λ (o : Triangulation). Tiled o.t) (sym known.end-self) (known.constrain-2.ensures.tiles (known.constrain.ensures.tiles (known.loop-self.invariant.0.tiled joined)))
+
+pub impl-Triangulation-split-returns-clause-tiles {𝓁} : impl-Triangulation-split-returns-clause-tiles-goal {𝓁}
+impl-Triangulation-split-returns-clause-tiles known was =
+    let old = known.args.self.old.t in
+    let cut = known.if-a-b.self-t in
+    let uses = known.if-a-b.uses in
+    let free : Freed known.element-ends.value known.element-ends-2.value uses old cut =
+      elim known.if-a-b.branch [
+        | inl way ↦ inl (way.if-a-b.is, way.uses-is, way.self-t-is)
+        | inr way ↦ inr (way.if-a-b.is, subst (λ u. Unmarked _ _ u old cut) (sym way.uses-is)
+            (subst (Unmarked _ _ way.in_ok-uses.field-0 old) (sym way.self-t-is) (way.unmark-uses.ensures.ends way.in_ok-uses.field-0 way.in_ok-uses.is)))
+      ] in
+    let joined : Tiled known.borrow-insert-2.new.t = known.insert.ensures.tiles ((freed_all _ _ uses old cut free).4 was) in
+    subst (λ (o : Triangulation). Tiled o.t) (sym known.end-self) (known.loop-self.invariant.0.tiled joined)

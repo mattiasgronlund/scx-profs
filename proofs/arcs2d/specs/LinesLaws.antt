@@ -1,0 +1,188 @@
+-- What the promise of `lines_on_circle_2d` says of the ends that it selects, and of a distance that is not finite.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.arcs2d.specs.LinesCircle use Every, IsDistance, IsFold, IsFromBoth, LinesChosen, OfArc, ends
+from Rattle.arcs2d.specs.Points use Finite2, IsLength
+from Rattle.arcs2d.types use ArcCircle2, ArcRefusal, ThreePointArc2, lines-LinesOnCircleRefusal
+from Rattle.core.specs.Numbers.Elementary use Nearest64, hypot
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64.Plain use least
+from RattleFloats.Ieee use Float, binary64, fin, finite, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.RoundRat use round_rat_mono
+from RattleFloats.Rounds use Rounds, round_rat
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Ieee.Chain use lt_of_lt_of_le
+from RattleGenerated.Prelude use Err, Ok, Result
+from reals.Dedekind use ℝ
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- b is the last of the items that are furthest: no earlier item is further away, and each later item is nearer.
+pub record IsLast (Far : List Float → Float → Type 0) (ps : List (List Float)) (b : List Float) (e : Float) : Type 0 where
+  pub before : List (List Float)
+  pub after : List (List Float)
+  pub at : ps ≡ before ++ b ∷ after
+  pub far : Far b e
+  pub earlier : Every (λ p. (d : Float) × Far p d × (lt e d ≡ false)) before
+  pub later : Every (λ p. (d : Float) × Far p d × (lt d e ≡ true)) after
+
+abbrev pub NoNan : (List Float → Float → Type 0) → List Float → Type 0
+NoNan Far p = (d : Float) → Far p d → is_nan d ≡ false
+
+-- ---- The order
+chained : (x y z : Float) → T (lt x y) → T (lt y z) → T (lt x z)
+chained x y z one two = lt_of_lt_of_le x y z one (grind_qf only (two))
+
+still_below : (d far e : Float) → lt d far ≡ true → lt e far ≡ false → lt e d ≡ false
+still_below d far e near over = go (lt e d) refl
+  where
+    go : (b : Bool) → lt e d ≡ b → b ≡ false
+    go true up = absurd (grind_qf only (chained e d far (grind_qf only (up)) (grind_qf only (near)), over))
+    go false _ = refl
+
+passed : (d far e : Float) → is_nan d ≡ false → lt d far ≡ false → lt e d ≡ false → lt e far ≡ false
+passed d far e number over up = go (lt e far) refl
+  where
+    go : (b : Bool) → lt e far ≡ b → b ≡ false
+    go true low = absurd (grind_qf only (lt_of_lt_of_le e far d (grind_qf only (low)) (grind_qf only (number, over, low)), up))
+    go false _ = refl
+
+same_level : (e far : Float) → e ≡ far → lt e far ≡ false
+same_level e far is = subst (λ x. lt e x ≡ false) is (grind_qf)
+
+-- ---- The fold
+Point : Type 0
+Point = List Float × Float
+
+mod _ (Far : List Float → Float → Type 0) (b : List Float) (e : Float) where
+  abbrev Kept : (ps : List (List Float)) (q : List Float) (far : Float) → Type 0
+  Kept ps q far = (b ≡ q) × (e ≡ far) × Every (λ p. (d : Float) × Far p d × (lt d far ≡ true)) ps
+
+  abbrev Ends : (ps : List (List Float)) (q : List Float) (far : Float) → Type 0
+  Ends ps q far = (lt e far ≡ false) × (Kept ps q far ⊎ IsLast Far ps b e)
+
+  ends_of : (ps : List (List Float)) (q : List Float) (far : Float) → Every (NoNan Far) ps → IsFold Far ps (some (q, far)) (some (b, e)) → Ends ps q far
+  ends_of [] q far _ is = let one : b ≡ q = grind only (is) in let two : e ≡ far = grind only (is) in (same_level e far two, inl (one, two, tt))
+  ends_of (p ∷ ps) q far (number, numbers) (d, fd, h) = go (lt d far) refl (λ q far. ends_of ps q far numbers) h
+    where
+      go : (t : Bool) → lt d far ≡ t → ((q : List Float) (far : Float) → IsFold Far ps (some (q, far)) (some (b, e)) → Ends ps q far)
+          → IsFold Far ps (cond t (some (q, far)) (some (p, d))) (some (b, e)) → Ends (p ∷ ps) q far
+      go true near rest h = let (low, which) = rest q far h in
+          (low, elim which [
+            | inl (one, two, all) ↦ inl (one, two, ((d, fd, near), all))
+            | inr last ↦ inr (record { before = p ∷ last.before; after = last.after; at = ap (λ l. p ∷ l) last.at; far = last.far;
+                earlier = ((d, fd, still_below d far e near low), last.earlier); later = last.later; })
+          ])
+      go false over rest h = let (low, which) = rest p d h in
+          (passed d far e (number d fd) over low, elim which [
+            | inl (one, two, all) ↦ inr (record { before = []; after = ps; at = ap (λ x. x ∷ ps) (sym one); far = subst (λ x. Far x e) (sym one) (subst (Far p) (sym two) fd);
+                earlier = tt; later = subst (λ x. Every (λ p. (d : Float) × Far p d × (lt d x ≡ true)) ps) (sym two) all; })
+            | inr last ↦ inr (record { before = p ∷ last.before; after = last.after; at = ap (λ l. p ∷ l) last.at; far = last.far;
+                earlier = ((d, fd, low), last.earlier); later = last.later; })
+          ])
+
+  -- If no distance is a NaN, the fold selects the last of the items that are furthest.
+  pub selected : (ps : List (List Float)) → Every (NoNan Far) ps → IsFold Far ps none (some (b, e)) → IsLast Far ps b e
+  selected [] _ is = grind only (is)
+  selected (p ∷ ps) (number, numbers) (d, fd, h) =
+      let (low, which) = ends_of ps p d numbers h in
+      elim which [
+        | inl (one, two, all) ↦ record { before = []; after = ps; at = ap (λ x. x ∷ ps) (sym one); far = subst (λ x. Far x e) (sym one) (subst (Far p) (sym two) fd);
+            earlier = tt; later = subst (λ x. Every (λ p. (d : Float) × Far p d × (lt d x ≡ true)) ps) (sym two) all; }
+        | inr last ↦ record { before = p ∷ last.before; after = last.after; at = ap (λ l. p ∷ l) last.at; far = last.far;
+            earlier = ((d, fd, low), last.earlier); later = last.later; }
+      ]
+
+-- ---- A distance of finite points is no NaN. It can be infinite.
+rounds_number : (y : ℝ) (r : Float) → Rounds binary64 y r → is_nan r ≡ false
+unfolding Rounds
+rounds_number y (fin _ _ _) _ = refl
+rounds_number y (inf _) _ = refl
+rounds_number y (nan s q p) h = absurd (h λ (lo, _, _, _, is, _).
+    let fine : T (le (round_rat binary64 lo) (round_rat binary64 lo)) = round_rat_mono binary64 lo lo (≤_refl ℚ_algebra lo) in
+    grind_qf only (is, fine))
+
+length_number : (x y r : Float) → is_nan x ≡ false → is_nan y ≡ false → Nearest64 (hypot x y) r → is_nan r ≡ false
+length_number (inf _) y r _ _ is = ap is_nan is
+length_number (fin _ _ _) (inf _) r _ _ is = ap is_nan is
+length_number (fin _ _ _) (fin _ _ _) r _ _ is = rounds_number _ r is
+length_number (nan _ _ _) y r h _ _ = grind_qf only (h)
+length_number (fin _ _ _) (nan _ _ _) r _ h _ = grind_qf only (h)
+
+gap_number : (x y : Float) → IsFinite x → IsFinite y → is_nan (x - y) ≡ false
+gap_number (fin s m e) (fin t n d) _ _ = grind
+gap_number (inf _) _ h _ = absurd h
+gap_number (nan _ _ _) _ h _ = absurd h
+gap_number (fin _ _ _) (inf _) _ h = absurd h
+gap_number (fin _ _ _) (nan _ _ _) _ h = absurd h
+
+pub distance_number : (from_ p : List Float) (d : Float) → Finite2 from_ → Finite2 p → IsDistance from_ p d → is_nan d ≡ false
+distance_number (x ∷ y ∷ []) (u ∷ v ∷ []) d (X, Y) (U, V) is = length_number _ _ d (gap_number u x U X) (gap_number v y V Y) is
+distance_number [] _ _ h _ _ = absurd h
+distance_number (_ ∷ []) _ _ h _ _ = absurd h
+distance_number (_ ∷ _ ∷ _ ∷ _) _ _ h _ _ = absurd h
+distance_number (_ ∷ _ ∷ []) [] _ _ h _ = absurd h
+distance_number (_ ∷ _ ∷ []) (_ ∷ []) _ _ h _ = absurd h
+distance_number (_ ∷ _ ∷ []) (_ ∷ _ ∷ _ ∷ _) _ _ h _ = absurd h
+
+least_number : (u v : Float) → is_nan u ≡ false → is_nan v ≡ false → is_nan (least u v) ≡ false
+least_number u v U V = go (lt u v || is_nan v)
+  where
+    go : (b : Bool) → is_nan (cond b u v) ≡ false
+    go true = U
+    go false = V
+
+pub both_number : (a b p : List Float) (d : Float) → Finite2 a → Finite2 b → Finite2 p → IsFromBoth a b p d → is_nan d ≡ false
+both_number a b p d A B P (u, v, one, two, is) =
+    subst (λ x. is_nan x ≡ false) (sym is) (least_number u v (distance_number a p u A P one) (distance_number b p v B P two))
+
+-- ---- The ends that `lines_on_circle_2d` selects
+mapped : {A : Type 0} (P Q : A → Type 0) (l : List A) → ((x : A) → P x → Q x) → Every P l → Every Q l
+mapped P Q [] _ _ = tt
+mapped P Q (x ∷ l) f (p, ps) = (f x p, mapped P Q l f ps)
+
+inside : {A : Type 0} (P : A → Type 0) (before : List A) (x : A) (after : List A) → Every P (before ++ x ∷ after) → P x
+inside P [] x after (p, _) = p
+inside P (_ ∷ before) x after (_, ps) = inside P before x after ps
+
+mod _ (lines : List (List (List Float))) (tol : Float) (r : Result ArcCircle2 lines-LinesOnCircleRefusal) (C : LinesChosen lines tol r) (good : Every Finite2 (ends lines)) where
+  a_good : Finite2 C.a
+  a_good = (subst (Every Finite2) C.first good).0
+
+  -- b is the last of the ends furthest from a.
+  pub b_is_last : IsLast (IsDistance C.a) (ends lines) C.b C.b_far
+  b_is_last = selected (IsDistance C.a) C.b C.b_far (ends lines) (mapped Finite2 _ (ends lines) (λ p P d. distance_number C.a p d a_good P) good) C.b_is
+
+  b_good : Finite2 C.b
+  b_good = inside Finite2 b_is_last.before C.b b_is_last.after (subst (Every Finite2) b_is_last.at good)
+
+  -- c is the last of the ends furthest from a and b.
+  pub c_is_last : IsLast (IsFromBoth C.a C.b) (ends lines) C.c C.c_far
+  c_is_last = selected (IsFromBoth C.a C.b) C.c C.c_far (ends lines) (mapped Finite2 _ (ends lines) (λ p P d. both_number C.a C.b p d a_good b_good P) good) C.c_is
+
+-- ---- A distance of a and b that is not finite gives a refusal, also for a tolerance of zero.
+times_inf : (tol : Float) (s : Bool) → finite (tol * inf s) ≡ false
+times_inf (fin _ zero _) s = refl
+times_inf (fin t (suc m) e) s = grind
+times_inf (inf _) s = refl
+times_inf (nan _ _ _) s = refl
+
+times_nan : (tol : Float) (s q : Bool) (p : ℕ) → finite (tol * nan s q p) ≡ false
+times_nan (fin _ _ _) _ _ _ = refl
+times_nan (inf _) _ _ _ = refl
+times_nan (nan _ _ _) _ _ _ = refl
+
+no_slack : (tol d : Float) → finite d ≡ false → finite (tol * (lit 0x3ff0000000000000 + d)) ≡ false
+no_slack tol (inf s) _ = times_inf tol s
+no_slack tol (nan s q p) _ = times_nan tol _ _ _
+no_slack tol (fin _ _ _) h = grind_qf only (h)
+
+pub overflow : (lines : List (List (List Float))) (tol : Float) (a b : List Float) (arc : Result ThreePointArc2 ArcRefusal) (r : Result ArcCircle2 lines-LinesOnCircleRefusal)
+    → ((d : Float) → IsDistance b a d → finite d ≡ false) → OfArc lines tol a b arc r → (cause : ArcRefusal) × (r ≡ Err (lines-LinesOnCircleRefusal.NoCircle cause))
+overflow lines tol a b (Err cause) r _ is = (cause, is)
+overflow lines tol a b (Ok arc) r far (d, D, is) = (ArcRefusal.Unrepresentable, rw (no_slack tol d (far d D)) at is)

@@ -7,8 +7,8 @@ VECTOR3 = "scx_num::vector3d"
 
 PLACE = (
     "Way::of", "Way::dot", "Way::cross", "Way::scaled", "Way::sub", "Way::square_to", "Way::over", "Way::size",
-    "Way::length", "Way::cosine", "Way::sine", "Way::part", "magnitude", "exceeds", "Share::exceeds",
-    "Share::is_within", "Offset::converted", "Offset::is_past", "Place::seen", "Place::in_world",
+    "Way::length", "Way::unit", "Way::cosine", "Way::sine", "Way::part", "magnitude", "exceeds", "Share::exceeds",
+    "Share::is_within", "Offset::unit", "Offset::converted", "Offset::is_past", "Place::seen", "Place::in_world",
     "Place::way_from", "Place::from", "Place::crossing", "Place::foot", "Place::off", "Place::apart", "Place::is_lost",
 )
 
@@ -20,7 +20,7 @@ SETS = (
 # The functions that seat a reference.
 SEATS = (
     "Given::new", "Given::is_lost", "Over::is_none", "Over::parallel", "Over::square", "seat_first", "seat", "slides",
-    "axes_along", "met", "nearest", "DatumSystemError::kind", "DatumSystemError::name", "ordinal",
+    "axes_along", "axes_toward", "past", "met", "nearest", "DatumSystemError::kind", "DatumSystemError::name", "ordinal",
 )
 
 UNIT = Unit(
@@ -32,6 +32,8 @@ UNIT = Unit(
     functions={
         **{("place_rt", n): "place" for n in PLACE},
         **{("lib", n): "system" for n in SETS + SEATS},
+        **{("lib", n): "system" for n in ("toward", "turns", "fixes", "on_plane", "on_axis", "on_point", "stop_shift")},
+        ("lib", "beside"): "system",
     },
     imports={
         "place": {
@@ -86,27 +88,15 @@ UNIT = Unit(
     different={
         ("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`"),
         ("lib", "datum_system"): ("system", "it is the same, and it calls `widest`"),
-        ("lib", "turns"): ("system", "a closure with a type and a contract stands for `Some` in `.map(Some)`"),
-        ("lib", "fixes"): ("system", "a closure with a type and a contract stands for `Some` in `.map(Some)`"),
         ("lib", "stop_turn"): ("system", "the closure `by_direction` has a type for its result, which `?` in the closure can use"),
-        ("place_rt", "Way::unit"): ("place", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
-        ("place_rt", "Offset::unit"): ("place", "it is the same, and it calls `Way::unit`"),
         ("lib", "seat_next"): ("system", "it is the same, and it calls `stop_turn`"),
-        ("lib", "axes_toward"): ("system", "it is the same, and it calls `Way::unit`"),
-        ("lib", "on_plane"): ("system", "it is the same, and it calls `fixes`"),
-        ("lib", "on_axis"): ("system", "it is the same, and it calls `fixes`"),
-        ("lib", "on_point"): ("system", "it is the same, and it calls `fixes`"),
-        ("lib", "stop_shift"): ("system", "it is the same, and it calls `fixes`"),
-        ("lib", "past"): ("system", "it is the same, and it calls `Offset::unit`"),
-        ("lib", "toward"): ("system", "it is the same, and it calls `past`"),
-        ("lib", "beside"): ("system", "it is the same, and it calls `toward`"),
     },
-    closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
+    closures={
+        ("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",),
+        **{("lib", n): ("map(|s: Seated| -> Option<Seated>",) for n in ("turns", "fixes")},
+    },
     complete=("place",),
     not_proved=(
-        "which seat of a row the code takes. The contracts `seat` give the formulas of each seat that is possible after a"
-        " reference, but not the test of the tolerance that selects one of them, or `None`, or an error",
-        "that `datum_system` gives the frame of the last seat: its contract says that the frame is finite",
-        "a bound for the roundings of `Way::over`, `Way::length` and `Way::unit`: the contracts give the formula",
+        "a bound for the distance from the frame to the exact one: the contracts limit the roundings of each `Way::over`, `Way::length` and `Way::unit`",
     ),
 )

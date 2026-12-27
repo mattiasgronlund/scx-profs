@@ -104,11 +104,7 @@ UNIT = Unit(
     partial=(
         ("constrain", "Cdt::visit_fan"),
         ("constrain", "Cdt::constrain"),
-        ("lib", "Triangulation::new"),
-        ("lib", "Triangulation::build"),
         ("lib", "Triangulation::split"),
-        ("lib", "triangulate"),
-        ("lib", "triangulate_as"),
     ),
     left_out={
         "cdt": (
@@ -137,7 +133,7 @@ UNIT = Unit(
         ("constrain", "Cdt::constrain"): ("cdt", "it is the same, and it calls `Cdt::legalize`"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Cdt::constrain`"),
         ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
-        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy"),
+        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
         ("constrain", "Cdt::fan"): ("cdt", "the value `Pushes` with its own `impl FnMut` stands for the closure"),
         ("constrain", "Cdt::side"): ("cdt", "the values `Leaves` and `Comes` with their own `impl FnMut` stand for the closures"),
@@ -180,11 +176,7 @@ UNIT = Unit(
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy, because they use `InsertionCache::build`",
         "`Triangulation::build`: which sides are locally Delaunay after all insertions and constraints",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
-        "`Cdt::constrain`: that its loop ends, and that each walk along a segment ends; thus also `Triangulation::{new, build, split}`, `triangulate` and `triangulate_as`",
-        "`Cdt::visit_fan`, `Cdt::fan`, `Cdt::side`: that all triangles at a point are in one turn; it is a condition, which each step keeps",
         "a triangulation with sides that are locally Delaunay has empty circles",
-        "the triangles cover the enclosing triangle and do not overlap",
-        "`Empty` (no corner of a triangle lies in another triangle): `Cdt::new` gives it and `constrain` keeps it, but that `insert` keeps it needs the item before; with it, each point that `crossed` finds is strictly between the ends, thus the parts in the loop of `constrain` become shorter",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
 )
