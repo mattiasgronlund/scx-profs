@@ -1,0 +1,343 @@
+-- How near the reported gaps of a fit are to the exact distances of the points from the reported center and plane.
+use Prim.Native.Nat as Nat
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.fit.specs use BestPlane, FitsLine, as_float, center_gap, direction_of, fit_of, mean, plane_gap, plane_gap_at, point_gap_at, vector, widest_from
+from Rattle.fit.specs.Distance use Cloud, Inside, NearMean, grown, mean_inside, mean_near
+from Rattle.fit.specs.Lemmas.Directed use IsDirection, directed, direction_limit
+from Rattle.fit.specs.Lemmas.Dots use dot_at, most
+from Rattle.fit.specs.Lemmas.Reals use Bounds, Close, CloseV, R3, back, close_times, closed, dotR, rat_dot, real, sized, three
+from Rattle.fit.specs.Lemmas.Renewed use Part
+from Rattle.fit.specs.Lemmas.Totals use Each, count, each_both, each_map
+from Rattle.fit.specs.Lemmas.Widest use Among, IsWidest, among_gives, among_with, widest_is
+from Rattle.fit.types use LineFit, PlaneFit
+from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit, dot, gap, has_unit, length_squared, one, root, zero
+from Rattle.vectors.specs.Lemmas.Finite use unit_fine, zero_is
+use Rattle.vectors.specs.Lemmas.Finite as Fields
+from Rattle.vectors.specs.Lemmas.Limits use Within, length_always, square_always, square_fits
+from Rattle.vectors.specs.Lemmas.Near use rounded, sides, small
+from Rattle.vectors.specs.Lemmas.Size use each_near
+from Rattle.vectors.specs.Lemmas.Steps use At, held, minus_at, own
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use sub_made
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ℝ_algebra, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SQ
+from RattleFloats.Value use IsFinite, fl, val
+from RattleGenerated.Prelude use Ok, Option, Some
+from native.List use length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌//◌
+from reals.Rational.RatLaws use ≤_dec, ℚ_algebra
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ---- The plane
+
+-- The exact way from the point `c` to the point `p`
+abbrev pub way : Point3 Float → Point3 Float → R3
+way c p = three (rat (Q.◌-◌ (val p.x) (val c.x))) (rat (Q.◌-◌ (val p.y) (val c.y))) (rat (Q.◌-◌ (val p.z) (val c.z)))
+
+abbrev pub plane_limit : ℚ → ℚ
+plane_limit M = Q.◌+◌ (Q.◌*◌ (122 // (2 ^ 52)) M) (1 // (2 ^ 900))
+
+-- `N` is the exact unit vector of the reported normal, and the distance of `p` from the plane is the size of `dotR N (way c p)`.
+-- No point is farther from the plane than the reported gap and `t`, and the reported gap is 0, or it is within `t` of the distance of a point.
+abbrev pub IsPlaneGap : ℚ → Point3 Float → R3 → List (Point3 Float) → Float → Type 0
+IsPlaneGap t c N points r =
+    IsFinite r × Each (λ p. Bounds (rat (val r) + rat t) (dotR N (way c p))) points
+    × ((r ≡ zero) ⊎ Among (λ p. (rat (val r) ≤ dotR N (way c p) + rat t) ⊎ (rat (val r) ≤ neg (dotR N (way c p)) + rat t)) points)
+
+itself : (x : ℚ) → Part Q.𝟙 x x
+itself x = Order.abs-≤ ℚ_algebra _ _ (SQ.lin (Order.abs_nonneg ℚ_algebra (Q.◌*◌ x Q.𝟙)) (reify SQ.atom) unfold SQ.follows in tt)
+  (SQ.lin (Order.abs_nonneg ℚ_algebra (Q.◌*◌ x Q.𝟙)) (reify SQ.atom) unfold SQ.follows in tt)
+
+line_rat : (a b M : ℚ) → rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ a M) b) ≡ rat a * rat M + rat b
+line_rat a b M = to_≡ (lin (of_≡ (rat-add (Q.◌*◌ a M) b) & of_≡ (rat-mul a M)) (reify atom) unfold follows in tt)
+
+-- The dot product of one point, without the size
+one_plane : (n : Vec3 Float) (N : R3) (M : ℚ) (c p : Point3 Float) → Q.◌≤◌ Q.𝟘 M → Q.◌≤◌ M (Q.nat (2 ^ 490)) → FiniteV n → Within most n
+    → CloseV (rat direction_limit) (real n) N → Inside M c → Inside M p
+    → IsFinite (dot n (gap p c)) × Close (rat (plane_limit M)) (rat (val (dot n (gap p c)))) (dotR N (way c p))
+one_plane n N M c p M0 M1 nf nm (ex, ey, ez) ((Cx, Cy, Cz), cx, cy, cz) ((Px, Py, Pz), px, py, pz) =
+    let O = Q.◌+◌ (Q.◌*◌ (Q.◌+◌ (Q.nat 2) (1 // (2 ^ 40))) M) (1 // (2 ^ 990)) in
+    let e = Q.◌+◌ (Q.◌*◌ (1 // (2 ^ 52)) M) (1 // (2 ^ 1000)) in
+    let step : (a b : Float) → IsFinite a → Q.◌≤◌ (Q.abs (val a)) M → IsFinite b → Q.◌≤◌ (Q.abs (val b)) M
+        → At (Ops.◌-◌ a b) (Q.◌-◌ (val a) (val b)) (Q.◌+◌ M M) e = λ a b A a1 B b1.
+      minus_at a b (val a) (val b) M M Q.𝟘 Q.𝟘 e (own a M A a1) (own b M B b1) (SQ.lin (SQ.◌&◌ M0 M1) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin tt (reify SQ.atom) unfold SQ.follows in tt) in
+    let x = step p.x c.x Px px Cx cx in
+    let y = step p.y c.y Py py Cy cy in
+    let z = step p.z c.z Pz pz Cz cz in
+    let fits : (o : Float) (r : ℚ) → At o r (Q.◌+◌ M M) e → Q.◌≤◌ (Q.abs (val o)) O = λ o r (_, h, k).
+      let (a, b) = small _ _ h in
+      let (u, v) = small _ _ k in
+      Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ a (SQ.◌&◌ u M0)) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin (SQ.◌&◌ b (SQ.◌&◌ v M0)) (reify SQ.atom) unfold SQ.follows in tt) in
+    let (F, near) = dot_at n (gap p c) O (SQ.lin M0 (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin M1 (reify SQ.atom) unfold SQ.follows in tt) nf nm
+      (x.0, y.0, z.0) (fits _ _ x, fits _ _ y, fits _ _ z) in
+    let one : (a : Float) (A : ℝ) (o : Float) (r : ℚ) → Q.◌≤◌ (Q.abs (val a)) most → Close (rat direction_limit) (rat (val a)) A → At o r (Q.◌+◌ M M) e
+        → Close (rat most * rat e + rat direction_limit * rat (Q.◌+◌ M M)) (rat (val a) * rat (val o)) (A * rat r) = λ a A o r a1 aA (_, h, k).
+      close_times (rat (val a)) (rat (val o)) A (rat r) (rat most) (rat (Q.◌+◌ M M)) (rat direction_limit) (rat e) (sized _ _ a1) (sized _ _ h) aA (closed _ _ _ k) in
+    let (nx, ny, nz) = nm in
+    let (x1, x2) = one n.x N.x (gap p c).x _ nx ex x in
+    let (y1, y2) = one n.y N.y (gap p c).y _ ny ey y in
+    let (z1, z2) = one n.z N.z (gap p c).z _ nz ez z in
+    let (d1, d2) = closed _ _ _ near in
+    let sum = of_≡ (rat_dot (val n.x) (val n.y) (val n.z) (val (gap p c).x) (val (gap p c).y) (val (gap p c).z)) in
+    let m0 = rat_nonneg M M0 in
+    let e_is = multiple (rat most) (of_≡ (line_rat (1 // (2 ^ 52)) (1 // (2 ^ 1000)) M)) in
+    let mm_is = multiple (rat direction_limit) (of_≡ (rat-add M M)) in
+    let O_is = multiple (rat (10 // (2 ^ 53))) (of_≡ (line_rat (Q.◌+◌ (Q.nat 2) (1 // (2 ^ 40))) (1 // (2 ^ 990)) M)) in
+    let D_is = of_≡ (line_rat (10 // (2 ^ 53)) (1 // (2 ^ 990)) O) in
+    let L_is = of_≡ (line_rat (122 // (2 ^ 52)) (1 // (2 ^ 900)) M) in
+    let known = e_is & mm_is & O_is & D_is & L_is & sum & m0 in
+    (F, (lin (x1 & y1 & z1 & d1 & known) (reify atom) unfold follows in tt, lin (x2 & y2 & z2 & d2 & known) (reify atom) unfold follows in tt))
+
+one_is : val one ≡ Q.𝟙
+unfolding val
+one_is = refl
+
+-- The reported normal is finite and has the length 1 within rounding, also when it is the z axis for a vector without a direction.
+direction_fine : (v : Vec3 Float) → FiniteV (direction_of v) × IsNearUnit (direction_of v)
+direction_fine v =
+    let known = SQ.◌&◌ (SQ.multiple (val zero) zero_is.1) (SQ.◌&◌ (SQ.multiple (val one) one_is) one_is) in
+    cond_ind (λ n. FiniteV n × IsNearUnit n) (has_unit v) _ _
+      (λ some. (unit_fine v (true_of_T _ some), each_near v (true_of_T _ some)))
+      (λ _. ((tt, tt, tt), Order.abs-≤ ℚ_algebra _ _ (SQ.lin known (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin known (reify SQ.atom) unfold SQ.follows in tt)))
+
+-- `t` is the limit for the dot product of each point. The code takes the size, and then the largest.
+largest_plane : (n : Vec3 Float) (N : R3) (t : ℚ) (c : Point3 Float) (points : List (Point3 Float))
+    → Each (λ p. IsFinite (dot n (gap p c)) × Close (rat t) (rat (val (dot n (gap p c)))) (dotR N (way c p))) points → IsPlaneGap t c N points (plane_gap c n points)
+largest_plane n N t c points each =
+    let r = plane_gap c n points in
+    let (R, _, all, one) = widest_is (plane_gap_at c n) zero points zero_is.0 (each_map (λ p (F, _). (Fields.sized _ F).0) points each) in
+    (R, each_both (λ p (F, near) most.
+        let (a, b) = sized (val (dot n (gap p c))) (val r) (SQ.lin (SQ.◌&◌ ((Fields.sized _ F).1) most) (reify SQ.atom) unfold SQ.follows in tt) in
+        (lin (a & near.1) (reify atom) unfold follows in tt, lin (b & near.0) (reify atom) unfold follows in tt)) points each all,
+      elim one [
+      | inl e ↦ inl e
+      | inr some ↦ inr (among_with (λ p (F, near) is.
+          let d = val (dot n (gap p c)) in
+          let same : val r ≡ Q.abs d = ap val is ∙ (Fields.sized _ F).1 in
+          elim (≤_dec Q.𝟘 d) [
+          | inl up ↦ inl (lin (rat_mono (val r) d (SQ.lin (SQ.◌&◌ same (Order.abs_of_nonneg ℚ_algebra d up)) (reify SQ.atom) unfold SQ.follows in tt) & near.0) (reify atom) unfold follows in tt)
+          | inr down ↦ inr (lin (rat_mono (val r) (Q.◌-◌ Q.𝟘 d) (SQ.lin (SQ.◌&◌ same (Order.abs-≤ ℚ_algebra d (Q.neg d) (SQ.lin down (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin tt (reify SQ.atom) unfold SQ.follows in tt))) (reify SQ.atom) unfold SQ.follows in tt)
+              & of_≡ (rat-sub Q.𝟘 d) & near.1) (reify atom) unfold follows in tt) ]) points each some) ])
+
+-- 123 / 2^52 times the largest coordinate
+abbrev pub plane_gap_limit : ℚ → ℚ
+plane_gap_limit M = Q.◌+◌ (Q.◌*◌ (123 // (2 ^ 52)) M) (1 // (2 ^ 890))
+
+-- The gap of the plane through the centroid, square to the reported normal. `N` is the exact unit vector of the reported normal.
+pub plane_near : (points : List (Point3 Float)) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 480)) → (v : Vec3 Float)
+    → let c = mean (as_float (length points)) points in
+      let n = direction_of v in
+      (N : R3) × IsDirection (val n.x) (val n.y) (val n.z) N × CloseV (rat direction_limit) (real n) N
+      × IsPlaneGap (plane_gap_limit M) c N points (plane_gap c n points)
+plane_near points M cloud M1 v =
+    let c = mean (as_float (length points)) points in
+    let n = direction_of v in
+    let M0 = cloud.low in
+    let B = grown M in
+    let (F, near) = direction_fine v in
+    let (N, is, close) = directed n Q.𝟙 (val n.x) (val n.y) (val n.z) (SQ.lin tt (reify SQ.atom) unfold SQ.follows in tt) near (itself _) (itself _) (itself _) in
+    let C = mean_inside points M cloud (SQ.lin M1 (reify SQ.atom) unfold SQ.follows in tt) in
+    let few : Q.◌≤◌ (plane_limit B) (plane_gap_limit M) = SQ.lin M0 (reify SQ.atom) unfold SQ.follows in tt in
+    let each = each_map (λ p (P, x, y, z).
+        let up : (a : ℚ) → Q.◌≤◌ a M → Q.◌≤◌ a B = λ a h. SQ.lin (SQ.◌&◌ h M0) (reify SQ.atom) unfold SQ.follows in tt in
+        let (D, (k1, k2)) = one_plane n N B c p (SQ.lin M0 (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin M1 (reify SQ.atom) unfold SQ.follows in tt) F (sides n near) close C
+          (P, up _ x, up _ y, up _ z) in
+        (D, (lin (k1 & rat_mono (plane_limit B) (plane_gap_limit M) few) (reify atom) unfold follows in tt, lin (k2 & rat_mono (plane_limit B) (plane_gap_limit M) few) (reify atom) unfold follows in tt))) points cloud.inside in
+    (N, is, close, largest_plane n N (plane_gap_limit M) c points each)
+
+-- ---- The center
+
+-- The exact square of the distance of the points
+abbrev pub square_gap : Point3 Float → Point3 Float → ℚ
+square_gap c p =
+    let x = Q.◌-◌ (val c.x) (val p.x) in
+    let y = Q.◌-◌ (val c.y) (val p.y) in
+    let z = Q.◌-◌ (val c.z) (val p.z) in
+    Q.◌+◌ (Q.◌+◌ (Q.◌*◌ x x) (Q.◌*◌ y y)) (Q.◌*◌ z z)
+
+one_difference : (a b : Float) → IsFinite (Ops.◌-◌ a b)
+    → let o = val (Ops.◌-◌ a b) in
+      let e = Q.◌-◌ (val a) (val b) in
+      Q.◌≤◌ (Q.abs (Q.◌-◌ (Q.◌*◌ o o) (Q.◌*◌ e e))) (Q.◌+◌ (Q.◌*◌ (9 // (2 ^ 55)) (Q.◌*◌ e e)) (1 // (2 ^ 998)))
+one_difference a b finite =
+    let (A, B) = Fields.finite_difference a b finite in
+    let o = val (Ops.◌-◌ a b) in
+    let e = Q.◌-◌ (val a) (val b) in
+    let is : o ≡ fl binary64 e = Fields.made_val _ _ (sub_made binary64 a b A B) finite in
+    let m = Q.abs e in
+    let n = Q.abs o in
+    let D = Q.◌+◌ (Q.◌*◌ (1 // (2 ^ 53)) m) (1 // (2 ^ 1000)) in
+    let (u, v) = rounded e m (SQ.lin tt (reify SQ.atom) unfold SQ.follows in tt) in
+    let m0 = Order.abs_nonneg ℚ_algebra e in
+    let n0 = Order.abs_nonneg ℚ_algebra o in
+    let e1 = Order.≤-abs ℚ_algebra e in
+    let e2 = Order.neg-≤-abs ℚ_algebra e in
+    let o1 = Order.≤-abs ℚ_algebra o in
+    let o2 = Order.neg-≤-abs ℚ_algebra o in
+    let up : Q.◌≤◌ n (Q.◌+◌ m D) = Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ is (SQ.◌&◌ u e1)) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin (SQ.◌&◌ is (SQ.◌&◌ v e2)) (reify SQ.atom) unfold SQ.follows in tt) in
+    let down : Q.◌≤◌ m (Q.◌+◌ n D) = Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ is (SQ.◌&◌ v o1)) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin (SQ.◌&◌ is (SQ.◌&◌ u o2)) (reify SQ.atom) unfold SQ.follows in tt) in
+    let mm = Order.abs-square ℚ_algebra e in
+    let nn = Order.abs-square ℚ_algebra o in
+    let small_m : Q.◌≤◌ (Q.◌*◌ (Q.nat 2) m) (Q.◌+◌ (Q.◌*◌ m m) Q.𝟙) = SQ.lin (Order.square_nonneg ℚ_algebra (Q.◌-◌ m Q.𝟙)) (reify SQ.atom) unfold SQ.follows in tt in
+    let nm : Q.◌≤◌ (Q.◌*◌ n m) (Q.◌+◌ (Q.◌*◌ m m) (Q.◌*◌ m D)) = SQ.lin (SQ.◌✕◌ up m0) (reify SQ.atom) unfold SQ.follows in tt in
+    let nd : Q.◌≤◌ (Q.◌*◌ n n) (Q.◌+◌ (Q.◌*◌ n m) (Q.◌*◌ n D)) = SQ.lin (SQ.◌✕◌ up n0) (reify SQ.atom) unfold SQ.follows in tt in
+    let more : Q.◌≤◌ (Q.◌*◌ n n) (Q.◌+◌ (Q.◌*◌ (Q.◌+◌ Q.𝟙 (9 // (2 ^ 55))) (Q.◌*◌ m m)) (1 // (2 ^ 998))) =
+      SQ.lin (SQ.◌&◌ nm (SQ.◌&◌ nd (SQ.◌&◌ up (SQ.◌&◌ small_m (SQ.◌&◌ m0 (SQ.◌✕◌ m0 m0)))))) (reify SQ.atom) unfold SQ.follows in tt in
+    let ln : Q.◌≤◌ (Q.◌*◌ n m) (Q.◌+◌ (Q.◌*◌ n n) (Q.◌*◌ n D)) = SQ.lin (SQ.◌✕◌ down n0) (reify SQ.atom) unfold SQ.follows in tt in
+    let lm : Q.◌≤◌ (Q.◌*◌ m m) (Q.◌+◌ (Q.◌*◌ n m) (Q.◌*◌ m D)) = SQ.lin (SQ.◌✕◌ down m0) (reify SQ.atom) unfold SQ.follows in tt in
+    let less : Q.◌≤◌ (Q.◌*◌ m m) (Q.◌+◌ (Q.◌+◌ (Q.◌*◌ n n) (Q.◌*◌ (9 // (2 ^ 55)) (Q.◌*◌ m m))) (1 // (2 ^ 998))) =
+      SQ.lin (SQ.◌&◌ ln (SQ.◌&◌ lm (SQ.◌&◌ nm (SQ.◌&◌ up (SQ.◌&◌ small_m (SQ.◌&◌ m0 (SQ.◌✕◌ m0 m0))))))) (reify SQ.atom) unfold SQ.follows in tt in
+    Order.abs-≤ ℚ_algebra _ _
+      (SQ.lin (SQ.◌&◌ more (SQ.◌&◌ mm nn)) (reify SQ.atom) unfold SQ.follows in tt)
+      (SQ.lin (SQ.◌&◌ less (SQ.◌&◌ mm nn)) (reify SQ.atom) unfold SQ.follows in tt)
+
+-- The float square of the distance is near the exact one.
+square_near : (c p : Point3 Float) → IsFinite (length_squared (gap c p))
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (val (length_squared (gap c p))) (square_gap c p))) (Q.◌+◌ (Q.◌*◌ (23 // (2 ^ 55)) (square_gap c p)) (1 // (2 ^ 990)))
+square_near c p finite =
+    let g = gap c p in
+    let (P, Z) = Fields.finite_sum _ _ finite in
+    let (X, Y) = Fields.finite_sum _ _ P in
+    let (x1, x2) = small _ _ (one_difference c.x p.x (Fields.finite_product _ _ X).0) in
+    let (y1, y2) = small _ _ (one_difference c.y p.y (Fields.finite_product _ _ Y).0) in
+    let (z1, z2) = small _ _ (one_difference c.z p.z (Fields.finite_product _ _ Z).0) in
+    let (_, (s1, s2)) = square_always g finite in
+    let S0 : Q.◌≤◌ Q.𝟘 (square_gap c p) = square_low c p in
+    let near = SQ.◌&◌ x1 (SQ.◌&◌ y1 (SQ.◌&◌ z1 (SQ.◌&◌ x2 (SQ.◌&◌ y2 z2)))) in
+    Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ s1 (SQ.◌&◌ near S0)) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin (SQ.◌&◌ s2 (SQ.◌&◌ near S0)) (reify SQ.atom) unfold SQ.follows in tt)
+  where
+    square_low : (c p : Point3 Float) → Q.◌≤◌ Q.𝟘 (square_gap c p)
+    square_low c p = SQ.lin (SQ.◌&◌ (Order.square_nonneg ℚ_algebra (Q.◌-◌ (val c.x) (val p.x))) (SQ.◌&◌ (Order.square_nonneg ℚ_algebra (Q.◌-◌ (val c.y) (val p.y))) (Order.square_nonneg ℚ_algebra (Q.◌-◌ (val c.z) (val p.z)))))
+      (reify SQ.atom) unfold SQ.follows in tt
+
+-- The square of the reported gap `r`: no point has a square distance from `c` that is larger than it and the limit,
+-- and `r` is 0, or its square is within the limit of the square distance of a point. For the distance, the part of the limit is one half: 36 / 2^55.
+abbrev pub IsCenterGap : Point3 Float → List (Point3 Float) → Float → Type 0
+IsCenterGap c points r =
+    IsFinite r × (Q.◌≤◌ Q.𝟘 (val r))
+    × Each (λ p. Q.◌≤◌ (square_gap c p) (Q.◌+◌ (Q.◌*◌ (Q.◌+◌ Q.𝟙 (72 // (2 ^ 55))) (Q.◌*◌ (val r) (val r))) (1 // (2 ^ 980)))) points
+    × ((r ≡ zero) ⊎ Among (λ p. Q.◌≤◌ (Q.◌*◌ (val r) (val r)) (Q.◌+◌ (Q.◌*◌ (Q.◌+◌ Q.𝟙 (72 // (2 ^ 55))) (square_gap c p)) (1 // (2 ^ 980)))) points)
+
+-- The float root of a float square of a length
+Rooted : Float → Type 0
+Rooted w = IsFinite (root w) × (Q.◌≤◌ Q.𝟘 (val (root w)))
+  × Q.◌≤◌ (Q.abs (Q.◌-◌ (Q.◌*◌ (val (root w)) (val (root w))) (val w))) (Q.◌+◌ (Q.◌*◌ (46 // (2 ^ 55)) (val w)) (1 // (2 ^ 988)))
+
+rooted_zero : Rooted zero
+unfolding Rooted
+rooted_zero = (tt, SQ.lin zero_is.1 (reify SQ.atom) unfold SQ.follows in tt,
+  Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ zero_is.1 (SQ.multiple (val zero) zero_is.1)) (reify SQ.atom) unfold SQ.follows in tt)
+    (SQ.lin (SQ.◌&◌ zero_is.1 (SQ.multiple (val zero) zero_is.1)) (reify SQ.atom) unfold SQ.follows in tt))
+
+rooted_length : (v : Vec3 Float) → IsFinite (length_squared v) → Rooted (length_squared v)
+unfolding Rooted
+rooted_length v finite =
+    let (W0, (s1, s2)) = square_always v finite in
+    let (R, (r0, near)) = length_always v finite in
+    let (l1, l2) = small _ _ near in
+    let known = SQ.◌&◌ s1 (SQ.◌&◌ s2 W0) in
+    (R, r0, Order.abs-≤ ℚ_algebra _ _ (SQ.lin (SQ.◌&◌ l1 known) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin (SQ.◌&◌ l2 known) (reify SQ.atom) unfold SQ.follows in tt))
+
+largest_center : (c : Point3 Float) (points : List (Point3 Float)) → Each (λ p. IsFinite (length_squared (gap c p))) points → IsCenterGap c points (center_gap c points)
+unfolding Rooted
+largest_center c points each =
+    let w = widest_from (point_gap_at c) zero points in
+    let (_, low, all, one) = widest_is (point_gap_at c) zero points zero_is.0 each in
+    let w0 : Q.◌≤◌ Q.𝟘 (val w) = SQ.lin (SQ.◌&◌ low zero_is.1) (reify SQ.atom) unfold SQ.follows in tt in
+    let (R, r0, near) : Rooted w = elim one [
+      | inl e ↦ subst⁻¹ Rooted e rooted_zero
+      | inr some ↦ among_gives {P = λ p. w ≡ point_gap_at c p} (λ p F e. subst⁻¹ Rooted e (rooted_length (gap c p) F)) points each some ] in
+    let (n1, n2) = small _ _ near in
+    (R, r0, each_both (λ p F most.
+        let (_, s2) = small _ _ (square_near c p F) in
+        SQ.lin (SQ.◌&◌ s2 (SQ.◌&◌ most (SQ.◌&◌ n2 w0))) (reify SQ.atom) unfold SQ.follows in tt) points each all,
+      elim one [
+      | inl e ↦ inl (ap root e)
+      | inr some ↦ inr (among_with (λ p F e.
+          let (s1, _) = small _ _ (square_near c p F) in
+          SQ.lin (SQ.◌&◌ s1 (SQ.◌&◌ (ap val e) (SQ.◌&◌ n1 w0))) (reify SQ.atom) unfold SQ.follows in tt) points each some) ])
+
+-- ---- The results of the two functions
+
+-- The center of the fit is the centroid.
+center_is : (points : List (Point3 Float)) (tol : Float) → Nat.◌≤◌ 2 (length points)
+    → ((fit_of points tol).center ≡ mean (as_float (length points)) points) × ((fit_of points tol).max_gap ≡ center_gap (mean (as_float (length points)) points) points)
+center_is [] tol some = absurd omega
+center_is (p ∷ []) tol some = absurd omega
+center_is (p ∷ q ∷ rest) tol some = (refl, refl)
+
+-- The point of the reported line is near the exact mean of the points.
+pub line_point_near : (points : List (Point3 Float)) (tol : Float) (line : LineFit) (vectors : Option (List (Vec3 Float))) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 500))
+    → FitsLine points tol line vectors → NearMean M points line.point
+line_point_near points tol line vectors M cloud M1 (is, _, _) =
+    subst⁻¹ (NearMean M points) (is ∙ (center_is points tol cloud.some).0) (mean_near points M cloud M1)
+
+-- And the point of the reported plane
+pub plane_point_near : (points : List (Point3 Float)) (tol : Float) (plane : PlaneFit) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 500))
+    → BestPlane points tol (Ok plane) → NearMean M points plane.point
+plane_point_near points tol plane M cloud M1 (line, vectors, fits, same, _, _) =
+    subst⁻¹ (NearMean M points) same (line_point_near points tol line vectors M cloud M1 fits)
+
+-- The reported gap of a plane. When the points are scattered about their line, the plane has a normal, and `N` is the exact unit vector of it.
+-- No point is farther from the reported plane than the reported gap and the limit, and a point is that far, within the limit.
+abbrev pub IsGapOf : ℚ → List (Point3 Float) → PlaneFit → Type 1
+IsGapOf t points plane =
+    (d : UnitVec3) × (plane.direction ≡ Some d) × (N : R3) × IsDirection (val d.field-0.x) (val d.field-0.y) (val d.field-0.z) N
+    × IsPlaneGap t plane.point N points plane.max_plane_gap
+
+pub plane_gap_near : (points : List (Point3 Float)) (tol : Float) (plane : PlaneFit) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 480))
+    → BestPlane points tol (Ok plane)
+    → ((line : LineFit) × (plane.direction ≡ line.direction) × (plane.max_plane_gap ≡ line.max_line_gap)) ⊎ IsGapOf (plane_gap_limit M) points plane
+plane_gap_near points tol plane M cloud M1 (line, _, _, _, _, inl (_, way_is, gap_is, _)) = inl (line, way_is, gap_is)
+plane_gap_near points tol plane M cloud M1 (line, vectors, (center, _, _), point, _, inr (three_, _, _, (d, some, d_is, _), gap_is, _)) =
+    let (N, is, _, wide) = plane_near points M cloud M1 (vector three_ 0) in
+    let here : line.point ≡ mean (as_float (length points)) points = center ∙ (center_is points tol cloud.some).0 in
+    let t = plane_gap_limit M in
+    inr (d, some, N, subst⁻¹ (λ n. IsDirection (val n.x) (val n.y) (val n.z) N) d_is is,
+      subst⁻¹ (λ c. IsPlaneGap t c N points plane.max_plane_gap) (point ∙ here)
+        (subst⁻¹ (λ r. IsPlaneGap t (mean (as_float (length points)) points) N points r) (gap_is ∙ ap (λ c. plane_gap c (direction_of (vector three_ 0)) points) here) wide))
+
+-- The reported gap of the center of a line fit, or of a plane fit: the largest distance of the points from the reported point
+pub center_near : (points : List (Point3 Float)) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 480))
+    → let c = mean (as_float (length points)) points in IsCenterGap c points (center_gap c points)
+center_near points M cloud M1 =
+    let c = mean (as_float (length points)) points in
+    let M0 = cloud.low in
+    let ((Cx, Cy, Cz), cx, cy, cz) = mean_inside points M cloud (SQ.lin M1 (reify SQ.atom) unfold SQ.follows in tt) in
+    let part : (a b : Float) → IsFinite a → Q.◌≤◌ (Q.abs (val a)) (grown M) → IsFinite b → Q.◌≤◌ (Q.abs (val b)) M
+        → IsFinite (Ops.◌-◌ a b) × Q.◌≤◌ (Q.abs (val (Ops.◌-◌ a b))) (Q.nat (2 ^ 509)) = λ a b A a1 B b1.
+      let e = Q.◌+◌ M (Q.nat 1) in
+      let D = minus_at a b (val a) (val b) (grown M) M Q.𝟘 Q.𝟘 e (own a (grown M) A a1) (own b M B b1) (SQ.lin (SQ.◌&◌ M0 M1) (reify SQ.atom) unfold SQ.follows in tt) (SQ.lin M0 (reify SQ.atom) unfold SQ.follows in tt) in
+      (D.0, SQ.lin (SQ.◌&◌ (held _ _ _ _ D) (SQ.◌&◌ M0 M1)) (reify SQ.atom) unfold SQ.follows in tt) in
+    largest_center c points (each_map (λ p ((X, Y, Z), x, y, z).
+      let (Dx, dx) = part c.x p.x Cx cx X x in
+      let (Dy, dy) = part c.y p.y Cy cy Y y in
+      let (Dz, dz) = part c.z p.z Cz cz Z z in
+      square_fits (gap c p) (Dx, Dy, Dz) (dx, dy, dz)) points cloud.inside)
+
+-- The reported center gap of a line fit
+pub line_center_gap : (points : List (Point3 Float)) (tol : Float) (line : LineFit) (vectors : Option (List (Vec3 Float))) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 480))
+    → FitsLine points tol line vectors → IsCenterGap line.point points line.max_centroid_gap
+line_center_gap points tol line vectors M cloud M1 (is, gap_is, _) =
+    let (c_is, g_is) = center_is points tol cloud.some in
+    subst⁻¹ (λ c. IsCenterGap c points line.max_centroid_gap) (is ∙ c_is)
+      (subst⁻¹ (λ r. IsCenterGap (mean (as_float (length points)) points) points r) (gap_is ∙ g_is) (center_near points M cloud M1))
+
+-- And of a plane fit
+pub plane_center_gap : (points : List (Point3 Float)) (tol : Float) (plane : PlaneFit) (M : ℚ) → Cloud M points → Q.◌≤◌ M (Q.nat (2 ^ 480))
+    → BestPlane points tol (Ok plane) → IsCenterGap plane.point points plane.max_centroid_gap
+plane_center_gap points tol plane M cloud M1 (line, vectors, fits, same, gap_is, _) =
+    subst⁻¹ (λ c. IsCenterGap c points plane.max_centroid_gap) same
+      (subst⁻¹ (λ r. IsCenterGap line.point points r) gap_is (line_center_gap points tol line vectors M cloud M1 fits))
