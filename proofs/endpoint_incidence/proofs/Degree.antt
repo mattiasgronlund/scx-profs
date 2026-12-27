@@ -1,0 +1,270 @@
+-- The answer of a query names the two edges at the point, if each station is clear.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Numbers.Elementary use Nearest64, Outcome, a_nan, exactly, near
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.endpoint_incidence.crate.proofs.Reach use Step, neighbour
+from Rattle.endpoint_incidence.crate.proofs.Walk use at, cells
+from Rattle.endpoint_incidence.specs use
+    Answers, AreBoth, Hits, In, IsDegreeTwo, IsNear, IsSettled, Station, Touches, around, cell, cell_of, has, in_cell, in_cells, pair_of, same
+from Rattle.vectors.types use Point2
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, le, nan
+from RattleFloats.Proofs.Rounds use Rounds-unique
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌+ℤ◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+in_left : {A : Type 0} (x : A) (xs ys : List A) → In x xs → In x (xs ++ ys)
+in_left _ [] _ never = absurd never
+in_left x (_ ∷ xs) ys (inl is) = inl is
+in_left x (_ ∷ xs) ys (inr more) = inr (in_left x xs ys more)
+
+in_right : {A : Type 0} (x : A) (xs ys : List A) → In x ys → In x (xs ++ ys)
+in_right _ [] _ it = it
+in_right x (_ ∷ xs) ys it = inr (in_right x xs ys it)
+
+in_parts : {A : Type 0} (x : A) (xs ys : List A) → In x (xs ++ ys) → In x xs ⊎ In x ys
+in_parts _ [] _ it = inr it
+in_parts x (_ ∷ xs) ys (inl is) = inl (inl is)
+in_parts x (_ ∷ xs) ys (inr more) = elim (in_parts x xs ys more) [ | inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+-- No item is in the list two times.
+abbrev Once : List ℕ → Type 0
+Once [] = Unit
+Once (x ∷ rest) = (In x rest → ⊥) × Once rest
+
+once_add : (list : List ℕ) (x : ℕ) → Once list → (In x list → ⊥) → Once (list ++ [ x ])
+once_add [] x _ _ = ((λ never. never), tt)
+once_add (y ∷ list) x (new, rest) not_in =
+    (λ it. elim (in_parts y list [ x ] it) [
+        | inl a ↦ new a
+        | inr b ↦ elim b [ | inl is ↦ not_in (inl (sym is)) | inr never ↦ never ]
+      ],
+      once_add list x rest λ it. not_in (inr it))
+
+has_in : (list : List ℕ) (x : ℕ) → has list x ≡ true → In x list
+has_in [] x e = absurd (false≢true e)
+has_in (y ∷ list) x e =
+    by_bool (eqb y x) (λ is. inl (grind only is)) λ is_not. inr (has_in list x (grind only (e, is_not)))
+
+in_has : (list : List ℕ) (x : ℕ) → In x list → has list x ≡ true
+in_has [] _ never = absurd never
+in_has (y ∷ list) x (inl is) = grind only is
+in_has (y ∷ list) x (inr more) = let e = in_has list x more in by_bool (eqb y x) (λ is. grind only is) λ is_not. grind only (is_not, e)
+
+-- ---- The test has one answer
+
+le_nan : (a b : Float) → is_nan a ≡ true → le a b ≡ false
+le_nan (nan _ _ _) _ _ = refl
+le_nan (inf _) _ h = absurd (grind only h)
+le_nan (fin _ _ _) _ h = absurd (grind only h)
+
+one_answer : (o : Outcome) (r s t : Float) → Nearest64 o r → Nearest64 o s → le r t ≡ le s t
+one_answer a_nan r s t p q = le_nan r t p ∙ sym (le_nan s t q)
+one_answer (exactly it) r s t p q = ap (λ z. le z t) (p ∙ sym q)
+one_answer (near v) r s t p q = ap (λ z. le z t) (Rounds-unique binary64 v r s p q)
+
+near_same : (t : Float) (p q : Point2 Float) (a b : Bool) → IsNear t p q a → IsNear t p q b → a ≡ b
+near_same t p q a b (r, R, is) (s, S, so) = sym is ∙ one_answer _ r s t R S ∙ so
+
+-- ---- What the hits are
+mod _ (t : Float) (p : Point2 Float) where
+  abbrev after : List ℕ → ℕ → Bool → List ℕ
+  after before edge close = cond (close && not (has before edge)) (before ++ [ edge ]) before
+
+  after_keeps : (before : List ℕ) (edge : ℕ) (close : Bool) (e : ℕ) → In e before → In e (after before edge close)
+  after_keeps before edge close e it =
+      by_bool (close && not (has before edge))
+        (λ ok. subst (λ z. In e (cond z (before ++ [ edge ]) before)) (sym ok) (in_left e before [ edge ] it))
+        λ no. subst (λ z. In e (cond z (before ++ [ edge ]) before)) (sym no) it
+
+  after_has : (before : List ℕ) (edge : ℕ) → In edge (after before edge true)
+  after_has before edge =
+      by_bool (has before edge)
+        (λ ok. after_keeps before edge true edge (has_in before edge ok))
+        λ no. subst (λ z. In edge (cond (not z) (before ++ [ edge ]) before)) (sym no) (in_right edge before [ edge ] (inl refl))
+
+  after_from : (before : List ℕ) (edge : ℕ) (close : Bool) (e : ℕ) → In e (after before edge close) → In e before ⊎ ((edge ≡ e) × (close ≡ true))
+  after_from before edge false e it = inl it
+  after_from before edge true e it =
+      by_bool (has before edge)
+        (λ ok. inl (subst (λ z. In e (cond (not z) (before ++ [ edge ]) before)) ok it))
+        λ no. elim (in_parts e before [ edge ] (subst (λ z. In e (cond (not z) (before ++ [ edge ]) before)) no it)) [
+          | inl a ↦ inl a
+          | inr b ↦ elim b [ | inl is ↦ inr (is, refl) | inr never ↦ absurd never ]
+        ]
+
+  after_once : (before : List ℕ) (edge : ℕ) (close : Bool) → Once before → Once (after before edge close)
+  after_once before edge false one = one
+  after_once before edge true one =
+      by_bool (has before edge)
+        (λ ok. subst (λ z. Once (cond (not z) (before ++ [ edge ]) before)) (sym ok) one)
+        λ no. subst (λ z. Once (cond (not z) (before ++ [ edge ]) before)) (sym no)
+          (once_add before edge one λ it. false≢true (sym no ∙ in_has before edge it))
+
+  hits_keep : (seen : List Station) (before hits : List ℕ) (e : ℕ) → Hits t p seen before hits → In e before → In e hits
+  hits_keep [] before hits e is it = subst (In e) (sym is) it
+  hits_keep (s ∷ seen) before hits e (close, _, rest) it =
+      hits_keep seen (after before s.0 close) hits e rest (after_keeps before s.0 close e it)
+
+  hits_have : (seen : List Station) (before hits : List ℕ) (s : Station) → Hits t p seen before hits → In s seen → IsNear t p s.1 true → In s.0 hits
+  hits_have [] _ _ _ _ never _ = absurd never
+  hits_have (x ∷ seen) before hits s (close, is_near, rest) (inr more) ok = hits_have seen (after before x.0 close) hits s rest more ok
+  hits_have (x ∷ seen) before hits s (close, is_near, rest) (inl is) ok =
+      let e : close ≡ true = near_same t p x.1 close true is_near (subst (λ z. IsNear t p z.1 true) (sym is) ok) in
+      hits_keep seen (after before x.0 close) hits s.0 rest
+        (subst (λ z. In s.0 (after before x.0 z)) (sym e) (subst (λ z. In z.0 (after before x.0 true)) is (after_has before x.0)))
+
+  hits_from : (seen : List Station) (before hits : List ℕ) (e : ℕ) → Hits t p seen before hits → In e hits → In e before ⊎ Touches t p seen e
+  hits_from [] before hits e is it = inl (subst (In e) is it)
+  hits_from (x ∷ seen) before hits e (close, is_near, rest) it =
+      elim (hits_from seen (after before x.0 close) hits e rest it) [
+        | inr (s, inside, is, ok) ↦ inr (s, inr inside, is, ok)
+        | inl a ↦ elim (after_from before x.0 close e a) [
+            | inl b ↦ inl b
+            | inr (is, ok) ↦ inr (x, inl refl, is, subst (IsNear t p x.1) ok is_near)
+          ]
+      ]
+
+  hits_once : (seen : List Station) (before hits : List ℕ) → Hits t p seen before hits → Once before → Once hits
+  hits_once [] before hits is one = subst Once (sym is) one
+  hits_once (x ∷ seen) before hits (close, _, rest) one = hits_once seen (after before x.0 close) hits rest (after_once before x.0 close one)
+
+  -- ---- The stations in the cells
+
+  same_itself : (key : ℤ × ℤ) → same key key ≡ true
+  same_itself key = grind
+
+  in_cell_has : (key : ℤ × ℤ) (all : List Station) (s : Station) → In s all → same key (cell t s.1) ≡ true → In s (in_cell t key all)
+  in_cell_has key [] s never _ = absurd never
+  in_cell_has key (x ∷ all) s (inl is) own =
+      subst (λ z. In s (cond z (x ∷ in_cell t key all) (in_cell t key all))) (sym (ap (λ z. same key (cell t z.1)) is ∙ own)) (inl is)
+  in_cell_has key (x ∷ all) s (inr more) own =
+      let it = in_cell_has key all s more own in
+      by_bool (same key (cell t x.1))
+        (λ ok. subst (λ z. In s (cond z (x ∷ in_cell t key all) (in_cell t key all))) (sym ok) (inr it))
+        λ no. subst (λ z. In s (cond z (x ∷ in_cell t key all) (in_cell t key all))) (sym no) it
+
+  in_cell_from : (key : ℤ × ℤ) (all : List Station) (s : Station) → In s (in_cell t key all) → In s all
+  in_cell_from key [] s never = never
+  in_cell_from key (x ∷ all) s it =
+      by_bool (same key (cell t x.1))
+        (λ ok. elim (subst (λ z. In s (cond z (x ∷ in_cell t key all) (in_cell t key all))) ok it) [
+          | inl is ↦ inl is
+          | inr more ↦ inr (in_cell_from key all s more)
+        ])
+        λ no. inr (in_cell_from key all s (subst (λ z. In s (cond z (x ∷ in_cell t key all) (in_cell t key all))) no it))
+
+  in_cells_has : (keys : List (ℤ × ℤ)) (all : List Station) (key : ℤ × ℤ) (s : Station) → In key keys → In s (in_cell t key all) → In s (in_cells t keys all)
+  in_cells_has [] _ _ _ never _ = absurd never
+  in_cells_has (k ∷ keys) all key s (inl is) it =
+      in_left s (in_cell t k all) _ (subst (λ z. In s (in_cell t z all)) (sym is) it)
+  in_cells_has (k ∷ keys) all key s (inr more) it =
+      in_right s (in_cell t k all) (in_cells t keys all) (in_cells_has keys all key s more it)
+
+  in_cells_from : (keys : List (ℤ × ℤ)) (all : List Station) (s : Station) → In s (in_cells t keys all) → In s all
+  in_cells_from [] _ _ never = absurd never
+  in_cells_from (k ∷ keys) all s it = elim (in_parts s (in_cell t k all) (in_cells t keys all) it) [
+      | inl a ↦ in_cell_from k all s a
+      | inr b ↦ in_cells_from keys all s b
+    ]
+
+  row_has : (c key : ℤ × ℤ) (dx dy : ℤ) → Step dy → at c dx dy ≡ key → In key (cells c dx 3)
+  row_has c key dx dy (inl e) is = inl (ap (at c dx) (sym e) ∙ is)
+  row_has c key dx dy (inr (inl e)) is = inr (inl (ap (at c dx) (sym e) ∙ is))
+  row_has c key dx dy (inr (inr e)) is = inr (inr (inl (ap (at c dx) (sym e) ∙ is)))
+
+  around_has : (c key : ℤ × ℤ) (dx dy : ℤ) → Step dx → Step dy → at c dx dy ≡ key → In key (around c)
+  around_has c key dx dy (inl e) Y is =
+      in_left key (cells c (negsuc 0) 3) (cells c (pos 0) 3 ++ cells c (pos 1) 3) (subst (λ z. In key (cells c z 3)) e (row_has c key dx dy Y is))
+  around_has c key dx dy (inr (inl e)) Y is =
+      in_right key (cells c (negsuc 0) 3) (cells c (pos 0) 3 ++ cells c (pos 1) 3)
+        (in_left key (cells c (pos 0) 3) (cells c (pos 1) 3) (subst (λ z. In key (cells c z 3)) e (row_has c key dx dy Y is)))
+  around_has c key dx dy (inr (inr e)) Y is =
+      in_right key (cells c (negsuc 0) 3) (cells c (pos 0) 3 ++ cells c (pos 1) 3)
+        (in_right key (cells c (pos 0) 3) (cells c (pos 1) 3) (subst (λ z. In key (cells c z 3)) e (row_has c key dx dy Y is)))
+
+  -- A near station is in one of the cells around the point.
+  found_near : (all : List Station) (s : Station) → IsSettled t p all → In s all → IsNear t p s.1 true → In s (in_cells t (around (cell t p)) all)
+  found_near all s (T, more, (px, py), each) inside ok =
+      let ((sx, sy), clear) = each s inside in
+      let (x_in, y_in) = clear ok in
+      let (dx, X, is_x) = neighbour t p.x s.1.x T more px sx x_in in
+      let (dy, Y, is_y) = neighbour t p.y s.1.y T more py sy y_in in
+      in_cells_has (around (cell t p)) all (cell t s.1) s
+        (around_has (cell t p) (cell t s.1) dx dy X Y λ i. (is_x i, is_y i))
+        (in_cell_has (cell t s.1) all s inside (same_itself (cell t s.1)))
+
+  -- ---- The answer
+
+  pigeon : (a b x y z : ℕ) → (x ≡ a) ⊎ (x ≡ b) → (y ≡ a) ⊎ (y ≡ b) → (z ≡ a) ⊎ (z ≡ b)
+      → (x ≡ y → ⊥) → (x ≡ z → ⊥) → (y ≡ z → ⊥) → ⊥
+  pigeon a b x y z (inl i) (inl j) _ xy _ _ = xy (i ∙ sym j)
+  pigeon a b x y z (inr i) (inr j) _ xy _ _ = xy (i ∙ sym j)
+  pigeon a b x y z (inl i) (inr j) (inl k) _ xz _ = xz (i ∙ sym k)
+  pigeon a b x y z (inl i) (inr j) (inr k) _ _ yz = yz (j ∙ sym k)
+  pigeon a b x y z (inr i) (inl j) (inl k) _ _ yz = yz (j ∙ sym k)
+  pigeon a b x y z (inr i) (inl j) (inr k) _ xz _ = xz (i ∙ sym k)
+
+  three : (all : List Station) (x y z : ℕ) (rest : List ℕ) → Once (x ∷ y ∷ z ∷ rest)
+      → ((e : ℕ) → In e (x ∷ y ∷ z ∷ rest) → Touches t p all e) → (a b : ℕ) → AreBoth t p all a b → ⊥
+  three all x y z rest (x_new, (y_new, _)) touch a b (_, _, _, only) =
+      pigeon a b x y z (only x (touch x (inl refl))) (only y (touch y (inr (inl refl)))) (only z (touch z (inr (inr (inl refl)))))
+        (λ e. x_new (inl (sym e))) (λ e. x_new (inr (inl (sym e)))) λ e. y_new (inl (sym e))
+
+  pairs : (all : List Station) (hits : List ℕ) → Once hits
+      → ((e : ℕ) → In e hits → Touches t p all e) → ((e : ℕ) → Touches t p all e → In e hits) → IsDegreeTwo t p all (pair_of hits)
+  pairs all [] _ _ back = λ a _ both. back a both.1
+  pairs all (x ∷ []) _ _ back = λ a b both.
+      let to = λ (e : ℕ) (it : In e (x ∷ [])). elim it as (λ _. x ≡ e) [ | inl is ↦ is | inr never ↦ absurd never ] in
+      both.0 (sym (to a (back a both.1)) ∙ to b (back b both.2))
+  pairs all (x ∷ y ∷ []) (new, _) touch back =
+      (
+        λ e. new (inl (sym e)),
+        touch x (inl refl),
+        touch y (inr (inl refl)),
+        λ e it. elim (back e it) [
+          | inl is ↦ inl (sym is)
+          | inr more ↦ elim more [ | inl is ↦ inr (sym is) | inr never ↦ absurd never ]
+        ]
+      )
+  pairs all (x ∷ y ∷ z ∷ rest) one touch _ = three all x y z rest one touch
+
+  length_three : (all : List Station) (hits : List ℕ) → length hits ≡ 3 → Once hits
+      → ((e : ℕ) → In e hits → Touches t p all e) → (a b : ℕ) → AreBoth t p all a b → ⊥
+  length_three all [] len _ _ = absurd (grind only len)
+  length_three all (_ ∷ []) len _ _ = absurd (grind only len)
+  length_three all (_ ∷ _ ∷ []) len _ _ = absurd (grind only len)
+  length_three all (x ∷ y ∷ z ∷ rest) _ one touch = three all x y z rest one touch
+
+  -- If each station is clear, the answer is the two edges at the point.
+  pub with_degree : (all : List Station) (result : Option (List ℕ))
+      → Answers t p (in_cells t (around (cell t p)) all) result
+      → Answers t p (in_cells t (around (cell t p)) all) result × (IsSettled t p all → IsDegreeTwo t p all result)
+  with_degree all result answers = (answers, λ settled.
+      let (seen, later, hits, whole, is_hits, ends) = answers in
+      let one = hits_once seen [] hits is_hits tt in
+      let touch : (e : ℕ) → In e hits → Touches t p all e = λ e it.
+        elim (hits_from seen [] hits e is_hits it) [
+          | inl never ↦ absurd never
+          | inr (s, inside, is, ok) ↦
+              (s, in_cells_from (around (cell t p)) all s (subst (In s) (sym whole) (in_left s seen later inside)), is, ok)
+        ] in
+      elim ends [
+        | inl (len, is) ↦ subst (IsDegreeTwo t p all) (sym is) (length_three all hits len one touch)
+        | inr (no_more, is) ↦ subst (IsDegreeTwo t p all) (sym is) (pairs all hits one touch λ e (s, inside, own, ok).
+            let it = subst (In s) whole (found_near all s settled inside ok) in
+            let read : In s seen = elim (in_parts s seen later it) [
+                | inl a ↦ a
+                | inr b ↦ absurd (subst (In s) no_more b)
+              ] in
+            subst (λ z. In z hits) own (hits_have seen [] hits s is_hits read ok))
+      ])
