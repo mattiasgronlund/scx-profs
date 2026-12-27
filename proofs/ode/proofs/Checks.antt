@@ -1,0 +1,109 @@
+-- The checks of the inputs and of the values.
+from RattleGenerated.Prelude use ThisTarget
+mod Checks ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ode.crate.closures use
+    finite-closure-1-FnMut-members, validate_rounding-closure-1-FnMut-members, validate_scale-closure-1-FnMut-members
+from Rattle.ode.crate.contracts use QUADRATURE_ERROR_WEIGHTS-value
+from Rattle.ode.crate.needs use
+    quadrature_estimate-returns-goal, sample_rounding-returns-goal,
+    finite-returns-goal, validate_rounding-returns-goal, validate_rounding-returns-then-any-goal,
+    validate_scale-returns-goal, validate_scale-returns-then-any-goal
+from Rattle.ode.crate.proofs.Lists use all_checks, any_checks
+from Rattle.ode.specs use all_of, any_of, checked, finite, good_bound, integrand_failed, quadrature_weights, weighted
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Sequences.Slice use Gets
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.Option use Option, none, some
+from RattleOwnership.References use RefValue
+from RattleFloats.Ieee use Float
+from Rattle.core.specs.Numbers.F64 use is_nan
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub finite-returns {𝓁} : finite-returns-goal {𝓁}
+finite-returns generics known =
+    let is = all_checks (finite-closure-1-FnMut-members {𝓁} _ _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    grind only (is, known.if-all)
+
+pub validate_scale-returns {𝓁} : validate_scale-returns-goal {𝓁}
+validate_scale-returns generics known =
+    let is = any_checks (validate_scale-closure-1-FnMut-members {𝓁} _ _).post is_nan
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_nan.ensures)
+          _ _ _ _ known.any.ensures.value
+        ∙ ap (any_of is_nan) known.iter.ensures.value in
+    grind only (is, known.if-any, known.if-len-gt4096, known.len.ensures.value)
+
+pub validate_scale-returns-then-any {𝓁} : validate_scale-returns-then-any-goal {𝓁}
+validate_scale-returns-then-any generics known = elim known.after-if-len-gt4096-2.branch [
+    | inl way ↦ grind only (way.if-len-gt4096, known.len.ensures.value, known.invalid.ensures.value)
+    | inr way ↦
+        let is = any_checks (validate_scale-closure-1-FnMut-members {𝓁} _ _).post is_nan
+              (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_nan.ensures)
+              _ _ _ _ way.any.ensures.value
+            ∙ ap (any_of is_nan) way.iter.ensures.value in
+        grind only (is, way.if-any, way.if-len-gt4096, known.len.ensures.value, known.invalid.ensures.value)
+  ]
+
+first_bad : (b c d : Bool) → c ≡ not d → (not b || c) ≡ not (b && d)
+first_bad true _ _ is = is
+first_bad false _ _ _ = refl
+
+-- `any` with the test "not good" gives the opposite of `all` with the test "good".
+none_bad : (p : Float → Bool) (xs : List Float) → any_of (λ x. not (p x)) xs ≡ not (all_of p xs)
+none_bad p [] = refl
+none_bad p (x ∷ xs) =
+    let rest = none_bad p xs in
+    first_bad (p x) _ _ rest
+
+pub validate_rounding-returns {𝓁} : validate_rounding-returns-goal {𝓁}
+validate_rounding-returns generics known =
+    let is = any_checks (validate_rounding-closure-1-FnMut-members {𝓁} _ _).post (λ x. not (good_bound x))
+          (λ f g x b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+          _ _ _ _ known.any.ensures.value
+        ∙ ap (any_of (λ x. not (good_bound x))) known.iter.ensures.value ∙ none_bad good_bound known.args.rounding.now in
+    grind only (is, known.if-any)
+
+pub validate_rounding-returns-then-any {𝓁} : validate_rounding-returns-then-any-goal {𝓁}
+validate_rounding-returns-then-any generics known =
+    let is = any_checks (validate_rounding-closure-1-FnMut-members {𝓁} _ _).post (λ x. not (good_bound x))
+          (λ f g x b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+          _ _ _ _ known.any.ensures.value
+        ∙ ap (any_of (λ x. not (good_bound x))) known.iter.ensures.value ∙ none_bad good_bound known.args.rounding.now in
+    grind only (is, known.if-any, known.invalid.ensures.value)
+
+-- ---- The error estimates
+
+-- The quotients and products of the text round to these bits.
+quadrature_table {𝓁} : QUADRATURE_ERROR_WEIGHTS-value {𝓁} ≡ quadrature_weights
+quadrature_table = refl
+
+pub quadrature_estimate-returns {𝓁} : quadrature_estimate-returns-goal {𝓁}
+quadrature_estimate-returns generics known =
+    let is = known.weighted-error.ensures.value ∙ ap (λ ws. weighted ws known.args.h known.args.samples) (quadrature_table {𝓁}) in
+    grind only (is, known.is_finite.ensures.value, known.if-is_finite)
+
+-- `get` gives the value at the place, as the list has it.
+at_place : (xs : List Float) (i : ℕ) (got : Option (RefValue Float)) (out : Option Float)
+    → Gets (i < length xs) (λ x. get_elem? xs i ≡ some x.now) got
+    → out ≡ elim got [ some x ↦ some x.now | none ↦ none ] → out ≡ get_elem? xs i
+at_place xs i (some x) out (_, has) is = is ∙ sym has
+at_place xs i none out misses is = is ∙ grind only (get_elem?-eq-none, misses)
+
+pub sample_rounding-returns {𝓁} : sample_rounding-returns-goal {𝓁}
+sample_rounding-returns generics known = elim known.after-match-rounding.branch [
+    | inl way ↦
+        let is = way.value-is
+            ∙ at_place way.in-Some.field-0.now known.args.i way.get.result way.copied.result way.get.ensures.value
+                way.copied.ensures.value in
+        grind only (is, way.in-Some.is, way.if-accuracy-ZERO)
+    | inr way ↦ elim way.not-in-Some.branch [
+        | inl other ↦ grind only (way.value-is, other.in-None.is)
+        | inr other ↦ grind only (way.value-is, other.in-Some.is, other.if-accuracy-ZERO)
+      ]
+  ]
