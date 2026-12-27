@@ -1,0 +1,223 @@
+-- THE PREMISES OF `strip_value`. (The list for a reader is at the top of specs/Premises.antt.)
+from RattleGenerated.Prelude use None, Some, ThisTarget
+mod Setting ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.specs.Rounded use IsNumber, Whole
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.specs.Counts use Kind
+from Rattle.mass_strip.specs.Finite use Fine
+from Rattle.mass_strip.specs.Joined use Area
+from Rattle.mass_strip.specs.Overrun use Moves
+from Rattle.mass_strip.specs.Parted use gu, gv
+from Rattle.mass_strip.specs.Passed use IsOverrun, OfJump, Result, Taylor, near, nil
+from Rattle.mass_strip.specs.Premises use Bounded, Kinds, Pieced, Premises, cell_of, steps_of
+from Rattle.mass_strip.specs.Slipping use surface_of
+from Rattle.mass_strip.specs.Surfaces use hu, hv, lu, lv, way
+from Rattle.mass_strip.specs.Tiled use grid
+from Rattle.mass_strip.specs.Total use AllFast, AllFin, Parts, Tops
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌ as ◌≤±ᵠ◌
+from Rattle.mass_strip.specs.Vectors use Size, Vector, plus, times
+from Rattle.mass_strip.types use Dir, past-Patch as Patch, past-Point2 as Point2, past-seam-Flux as Flux
+from Rattle.mass_sum.specs.Bounds use NanWell
+from RattleFloats.Ieee use Float, canonicalize, inf, neg
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, get_or, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use In, rat, ◌≤±◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- What the functions return that the repair does not change, for the surface, the pcurve and the edge of one strip
+
+pub record Reads : Type 1 where
+  pub formula : Point2 → ℝ → ℝ → Taylor
+  pub parts : Ivl → Ivl → List Patch → Type 0
+  pub crosses : Dir → Ivl → Bool
+  pub torn : Dir → Ivl → Bool
+  pub series : Ivl → ℕ → List (List Ivl) → Type 0
+  pub edges : Ivl → ℕ → List (List Ivl) → Type 0
+  pub knots : Float → Float → Bool
+  -- The strip closes onto a point, not onto a curve.
+  pub vertex : Bool
+  pub largest : Ivl → ℕ → Ivl × Ivl → Type 0
+  pub taylors : Float × Float → ℕ → Patch → Ivl × Ivl × Ivl → Type 0
+  pub ruled : Float × Float → ℕ → Point2 → Flux → Ivl → Type 0
+  pub kind : Kind
+
+-- The numbers of the strip and of the cell
+pub record Given : Type 0 where
+  pub pads : Float × Float
+  pub reach : Float
+  pub w : Float
+  pub sense : Float
+  pub flux : Flux
+  pub t0 : Float
+  pub t1 : Float
+  pub coarse : Bool
+
+abbrev pub everything : Ivl
+everything = record { lo = inf true; hi = inf false }
+
+abbrev pub point_at : Float → Ivl
+point_at x = record { lo = x; hi = x }
+
+abbrev pub box_of : Given → Ivl
+box_of g = record { lo = g.t0; hi = g.t1 }
+
+abbrev pub middle_of : Given → Float
+middle_of g = g.t0 +ᶠ (g.t1 -ᶠ g.t0) /ᶠ lit 0x4000000000000000
+
+-- The coefficient `k`, or the whole line in each coordinate where there is none
+abbrev pub two_at : List (List Ivl) → ℕ → List Ivl
+two_at c k = elim (get_elem? c k) [ Some l ↦ l | None ↦ everything ∷ everything ∷ [] ]
+
+abbrev pub three_at : List (List Ivl) → ℕ → List Ivl
+three_at c k = elim (get_elem? c k) [ Some l ↦ l | None ↦ everything ∷ everything ∷ everything ∷ [] ]
+
+abbrev pub item : List Ivl → ℕ → Ivl
+item l k = get_or l k everything
+
+abbrev pub HoldsVector : List Ivl → Vector → Type 0
+HoldsVector l d = (NanWell (item l 0) × Holds (item l 0) d.x) × (NanWell (item l 1) × Holds (item l 1) d.y) × (NanWell (item l 2) × Holds (item l 2) d.z)
+
+abbrev pub AllFinite : List (List Ivl) → Type 0
+AllFinite j = (i k : ℕ) (l : List Ivl) (x : Ivl) → get_elem? j i ≡ Some l → get_elem? l k ≡ Some x → IsFinite x.lo × IsFinite x.hi
+
+-- The code's weight of the flux: `-sense * w`
+abbrev pub weight_of : Given → Float
+weight_of g = canonicalize (neg g.sense) *ᶠ g.w
+
+mod _ (r : Reads) (g : Given) where
+  abbrev InCell : ℝ → Type 0
+  InCell = In (rat (val g.t0)) (rat (val g.t1))
+
+  -- The speed of the edge. For a vertex it is 0.
+  pub record OnEdge (C' : ℝ → Vector) : Type 1 where
+    pub top : ℚ
+    pub under : (t : ℝ) → InCell t → Size (C' t) (rat top)
+    pub in_series : r.vertex ≡ false → (j : List (List Ivl)) → r.edges (box_of g) 1 j → (t : ℝ) → InCell t → HoldsVector (three_at j 1) (C' t)
+    pub still : r.vertex ≡ true → (t : ℝ) → InCell t → Size (C' t) R.𝟘
+
+  mod _ (C' : ℝ → Vector) (v : ℝ) (b : ℚ) (u v_ du dv : Ivl) (us vs : List Ivl) where
+    -- One of the patches of the box
+    abbrev pub Among : Patch → Type 0
+    Among own = (p : ℕ) × (q : ℕ) × N.◌<◌ p (length us) × N.◌<◌ q (length vs) × (own ≡ record { u = get_or us p nil; v = get_or vs q nil })
+
+    mod _ (own : Patch) (fu fv c : ℚ) where
+      -- 1. The path, the edge and the surface, for a formula `F` of `own` that is smooth on all parts of the box
+      pub record Ways (F : Point2 → ℝ → ℝ → Taylor) (bu bv x y : ℚ) (ps : Parts F g.pads du dv own bu bv (grid us vs) x y) (s m : ℚ) : Type 1 where
+        pub z0 : ℝ
+        pub p : Premises F g.pads du dv own bu bv us vs x y fu fv ps (r.crosses Dir.U u) (r.crosses Dir.V v_) (val g.t0) (val g.t1) (val g.reach) z0 c s m
+        pub of_kind : Kinds F g.pads du dv own bu bv us vs x y fu fv ps (r.crosses Dir.U u) (r.crosses Dir.V v_) (val g.t0) (val g.t1) (val g.reach) z0 c s m p r.kind
+        pub v0 : ℝ
+        pub pieced : (step : Ivl) (hits : ℕ) (often : Bounded F g.pads du dv own bu bv us vs x y fu fv ps step (r.crosses Dir.U u) (r.crosses Dir.V v_) hits (val g.t0) (val g.t1) (val g.reach) z0 c s m p)
+            (number : IsNumber step.hi) (held : HoldsQ step (steps_of F g.pads du dv own bu bv us vs x y fu fv ps))
+            → Pieced F g.pads du dv own bu bv us vs x y fu fv ps step (r.crosses Dir.U u) (r.crosses Dir.V v_) hits (val g.t0) (val g.t1) (val g.reach) z0 c s m p often number held v v0
+
+      mod _ (F : Point2 → ℝ → ℝ → Taylor) (bu bv x y : ℚ) (ps : Parts F g.pads du dv own bu bv (grid us vs) x y) (s m : ℚ) (ways : Ways F bu bv x y ps s m) where
+        -- The way from the edge to the surface, and its speed, on the part `a b`
+        abbrev pub far : (a b : ℕ) → ℝ → Vector
+        far a b t = plus (ways.p.edge.D t) (way F g.pads du dv own bu bv us vs x y fu fv ps (surface_of F g.pads du dv own bu bv us vs x y fu fv ps ways.p.ground) 0 0 a b (ways.p.U t) (ways.p.V t))
+        abbrev pub fast : (a b : ℕ) → ℝ → Vector
+        fast a b t = plus (ways.p.edge.D' t) (plus (times (ways.p.U' t) (way F g.pads du dv own bu bv us vs x y fu fv ps (surface_of F g.pads du dv own bu bv us vs x y fu fv ps ways.p.ground) 1 0 a b (ways.p.U t) (ways.p.V t)))
+              (times (ways.p.V' t) (way F g.pads du dv own bu bv us vs x y fu fv ps (surface_of F g.pads du dv own bu bv us vs x y fu fv ps ways.p.ground) 0 1 a b (ways.p.U t) (ways.p.V t))))
+        -- The path is on the part `a b` at the place `t` of the cell.
+        abbrev pub On : (a b : ℕ) → ℝ → Type 0
+        On a b t = InCell t × In (lu F g.pads du dv own bu bv us vs x y fu fv ps a) (hu F g.pads du dv own bu bv us vs x y fu fv ps a) (ways.p.U t)
+            × In (lv F g.pads du dv own bu bv us vs x y fu fv ps b) (hv F g.pads du dv own bu bv us vs x y fu fv ps b) (ways.p.V t)
+
+      -- 2. `largest`, where it can read the box (`rough` below)
+      pub record Rough (d0 d1 : Ivl) : Type 1 where
+        pub F : Point2 → ℝ → ℝ → Taylor
+        pub bu : ℚ
+        pub bv : ℚ
+        pub x : ℚ
+        pub y : ℚ
+        pub s : ℚ
+        pub m : ℚ
+        pub ps : Parts F g.pads du dv own bu bv (grid us vs) x y
+        pub ways : Ways F bu bv x y ps s m
+        pub x0 : ℚ
+        pub y1 : ℚ
+        pub signs : (𝟘 ≤ x0) × (𝟘 ≤ y1)
+        pub in_d0 : HoldsQ d0 x0
+        pub in_d1 : HoldsQ d1 y1
+        pub on_way : (a b : ℕ) → N.◌<◌ a (length us) → N.◌<◌ b (length vs) → (t : ℝ) → On F bu bv x y ps s m ways a b t → Size (far F bu bv x y ps s m ways a b t) (rat x0)
+        pub on_speed : (a b : ℕ) → N.◌<◌ a (length us) → N.◌<◌ b (length vs) → (t : ℝ) → On F bu bv x y ps s m ways a b t → Size (fast F bu bv x y ps s m ways a b t) (rat y1)
+        -- `largest` at the middle, for a surface that is not torn and lines without a gap: the way is continuous along the path.
+        pub middle : r.torn Dir.U u ≡ false → r.torn Dir.V v_ ≡ false → steps_of F g.pads du dv own bu bv us vs x y fu fv ps ≡ 𝟘
+            → (e : Ivl × Ivl) → r.largest (point_at (middle_of g)) 0 e
+            → (x2 : ℚ) × (𝟘 ≤ x2) × HoldsQ e.0 x2 × InCell (rat (val (middle_of g)))
+              × ((a b : ℕ) → N.◌<◌ a (length us) → N.◌<◌ b (length vs) → On F bu bv x y ps s m ways a b (rat (val (middle_of g))) → Size (far F bu bv x y ps s m ways a b (rat (val (middle_of g)))) (rat x2))
+              × ((a b : ℕ) → N.◌<◌ a (length us) → N.◌<◌ b (length vs) → (k l : ℝ) → R.◌≤◌ k l → ((t : ℝ) → In k l t → On F bu bv x y ps s m ways a b t) → Moves k l (far F bu bv x y ps s m ways a b) (fast F bu bv x y ps s m ways a b))
+              × ((a b a' b' : ℕ) → N.◌<◌ a (length us) → N.◌<◌ b (length vs) → N.◌<◌ a' (length us) → N.◌<◌ b' (length vs) → (t : ℝ) → On F bu bv x y ps s m ways a b t → On F bu bv x y ps s m ways a' b' t → far F bu bv x y ps s m ways a b t ≡ far F bu bv x y ps s m ways a' b' t)
+
+      -- 3. `taylor` and `ruled_part`, for the formula of `own` itself
+      pub record Neat (bu bv x y : ℚ) (ps : Parts r.formula g.pads du dv own bu bv (grid us vs) x y) (gap slope most : Ivl) : Type 1 where
+        pub s : ℚ
+        pub m : ℚ
+        pub a : ℚ
+        pub a₊ : 𝟘 ≤ a
+        pub in_gap : HoldsQ gap a
+        pub in_slope : HoldsQ slope s
+        pub in_most : HoldsQ most m
+        pub ways : Ways r.formula bu bv x y ps s m
+        pub area : (step : Ivl) (hits : ℕ) (often : _) (number : _) (held : _)
+            → let cell = cell_of r.formula g.pads du dv own bu bv us vs x y fu fv ps step (r.crosses Dir.U u) (r.crosses Dir.V v_) hits (val g.t0) (val g.t1) (val g.reach) ways.z0 c s m ways.p often number held v ways.v0
+                    (ways.pieced step hits often number held) in Area cell.edge cell.pieces (rat m) (rat a)
+        pub in_ruled : (part : Ivl) → r.ruled (g.t0, g.t1) 4 (near own) g.flux part → Holds part ways.v0
+
+    -- A formula that `overrun` could read on the box has no pole there: its partials have bounds.
+    pub record Tame (own : Patch) : Type 1 where
+      pub bu : ℚ
+      pub bv : ℚ
+      pub top : ℚ
+      pub all : (p q : ℕ) → N.◌<◌ p (length us) → N.◌<◌ q (length vs)
+          → let o : Patch = record { u = get_or us p nil; v = get_or vs q nil } in
+            Tops (OfJump r.formula g.pads own o 1 0) top × Tops (OfJump r.formula g.pads own o 0 1) top × Tops (OfJump r.formula g.pads own o 1 1) top
+      pub neat : (x y : ℚ) (ps : Parts r.formula g.pads du dv own bu bv (grid us vs) x y) (fu fv c : ℚ) → 𝟘 ≤ fu → 𝟘 ≤ fv → AllFast r.formula g.pads du dv own b (grid us vs) fu fv
+          → 𝟘 ≤ c → ((t : ℝ) → InCell t → Size (C' t) (rat c)) → (gap slope most : Ivl) → r.taylors (g.t0, g.t1) 4 own (gap, slope, most)
+          → Neat own fu fv c bu bv x y ps gap slope most
+
+    pub record OnBox : Type 1 where
+      pub well : NanWell du × NanWell dv
+      pub some_u : (q : ℚ) × HoldsQ du q
+      pub some_v : (q : ℚ) × HoldsQ dv q
+      pub parts_are : (l : List Patch) → r.parts u v_ l → l ≡ grid us vs
+      pub finite : AllFin (grid us vs)
+      pub some : N.◌<◌ 0 (length us) × N.◌<◌ 0 (length vs)
+      pub rough : (own : Patch) → Among own → (fu fv c : ℚ) → 𝟘 ≤ fu → 𝟘 ≤ fv → AllFast r.formula g.pads du dv own b (grid us vs) fu fv
+          → 𝟘 ≤ c → ((t : ℝ) → InCell t → Size (C' t) (rat c)) → (d : Ivl × Ivl) → r.largest (box_of g) 1 d → ¬ Whole d.1 → Rough own fu fv c d.0 d.1
+      pub tame : g.coarse ≡ false → ((r.knots g.t0 g.t1 ≡ false) ⊎ ((j : List (List Ivl)) × r.edges (box_of g) 4 j × AllFinite j))
+          → r.torn Dir.U u ≡ false → r.torn Dir.V v_ ≡ false
+          → (past : Result) (parts : List Patch) → r.parts u v_ parts → IsOverrun r.formula g.pads u v_ du dv parts past → ¬ Whole past.off
+          → Tame past.own
+
+  -- THE PREMISES. `v` is the flux of the strip between the edge and the true surface over the cell.
+  pub record Setting (v : ℝ) : Type 1 where
+    pub reach_fine : IsFinite g.reach
+    pub w_fine : IsFinite g.w
+    pub sense_is : val (weight_of g) ≤±ᵠ abs (val g.w)
+    pub good0 : Good g.t0
+    pub good1 : Good g.t1
+    pub least : 1 // (2 ^ 900) ≤ val g.t1 - val g.t0
+    pub longest : val g.t1 - val g.t0 ≤ nat (2 ^ 50)
+    pub fine_u : Fine g.pads.0
+    pub fine_v : Fine g.pads.1
+    -- Any bound of the speeds of the surface
+    pub b : ℚ
+    pub b₊ : 𝟘 ≤ b
+    pub C' : ℝ → Vector
+    pub on_edge : OnEdge C'
+    -- The series of the pcurve, and the box of the cell that it gives
+    pub on_box : (c : List (List Ivl)) → r.series (box_of g) 1 c
+        → (us : List Ivl) × (vs : List Ivl) × OnBox C' v b (item (two_at c 0) 0) (item (two_at c 0) 1) (item (two_at c 1) 0) (item (two_at c 1) 1) us vs
