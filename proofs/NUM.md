@@ -243,8 +243,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 
 ## Open parts
 
-- `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Open: that `turned_back` and
-  `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
+- `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Laws on exact numbers: `turned_back` holds each value moved by whole periods (`turned_back_holds`).
+  `turns` and `wrapped` keep their promise for at most 2^51 periods, with explicit margins at the ends (`turns_found`, `wrapped_holds`). The end of a negated
+  period is finite for each base but `-f64::MAX` (`negated_exactly`). False promises (repeated with the real Rust code): for t = 1e18 and `TURN`, `turns` is more
+  than 13 periods out (`turns_far`), and `wrapped(1e19, 1e19)` gives `[(0, 0)]`, but the remainder is 4.588. An end of `turned_back` is not always exact where
+  the difference is a double (`moved_example`). In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
 - `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
   `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps`, `evaluate`, `cone_bound_to` (`cone_holds`, with explicit error terms),
@@ -262,7 +265,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
   `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
-  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
+  `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false: `outside_counterexample`), and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: on `num-svd950`, the contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give `A = U diag(w) V^T` with
   orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence. The present text here is the one before #950.
