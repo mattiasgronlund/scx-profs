@@ -1,0 +1,174 @@
+-- The corners that the kept loops have, and the new value of one point.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Lemmas.Traits.Hash use same_nat
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, IsKept, LendsAt
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.loop_flatten.specs use IsKey, Lands, index_in, landed, rings, same
+from Rattle.loop_flatten.types use Flat
+from Rattle.std.specs.Collections.Hashed use Map, lookup
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, length, replicate, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub flag : List Bool → ℕ → Bool
+flag kept n = elim (get_elem? kept n) [ some b ↦ b | none ↦ false ]
+
+pub get_none : {A : Type 0} (list : List A) (i : ℕ) → (i < length list → ⊥) → get_elem? list i ≡ none
+get_none [] _ _ = refl
+get_none (_ ∷ _) zero off = absurd (off omega)
+get_none (_ ∷ rest) (suc i) off = get_none rest i λ less. off (omega only less)
+
+pub get_less : {A : Type 0} (list : List A) (i : ℕ) (x : A) → get_elem? list i ≡ some x → i < length list
+get_less [] _ _ is = absurd (grind only is)
+get_less (_ ∷ _) zero _ _ = omega
+get_less (_ ∷ rest) (suc i) x is = omega only (get_less rest i x is)
+
+pub flag_new : (n i : ℕ) → flag (replicate n false) i ≡ false
+unfolding replicate
+flag_new zero _ = refl
+flag_new (suc _) zero = refl
+flag_new (suc n) (suc i) = flag_new n i
+
+or_false : (b : Bool) → b ≡ (b || false)
+or_false true = refl
+or_false false = refl
+
+or_true : (b : Bool) → true ≡ (b || true)
+or_true true = refl
+or_true false = refl
+
+itself : (a : ℕ) → is_eq (nat_cmp a a) ≡ true
+itself _ = grind
+
+pub differs : (a b : ℕ) → (a ≡ b → ⊥) → is_eq (nat_cmp a b) ≡ false
+differs a b off = by_bool (is_eq (nat_cmp a b)) (λ e. absurd (off (same_nat a b e))) λ e. e
+
+flag_set : (kept : List Bool) (i n : ℕ) → n < length kept
+    → flag (set kept i true) n ≡ (flag kept n || is_eq (nat_cmp i n))
+flag_set [] _ _ less = absurd (omega only less)
+flag_set (b ∷ _) zero zero _ = or_true b ∙ ap (λ it. b || it) (sym (itself 0))
+flag_set (_ ∷ rest) zero (suc n) _ = or_false (flag rest n) ∙ ap (λ it. flag rest n || it) (sym (differs 0 (suc n) λ is. absurd (omega only is)))
+flag_set (b ∷ _) (suc i) zero _ = or_false b ∙ ap (λ it. b || it) (sym (differs (suc i) 0 λ is. absurd (omega only is)))
+flag_set (_ ∷ rest) (suc i) (suc n) less = flag_set rest i n (omega only less) ∙ ap (λ it. flag rest n || it) (shifted i n)
+  where
+    shifted : (a b : ℕ) → is_eq (nat_cmp a b) ≡ is_eq (nat_cmp (suc a) (suc b))
+    shifted a b = by_bool (is_eq (nat_cmp a b))
+      (λ e. e ∙ sym (itself (suc a)) ∙ ap (λ it. is_eq (nat_cmp (suc a) (suc it))) (same_nat a b e))
+      λ e. e ∙ sym (differs (suc a) (suc b) λ is.
+        absurd (grind only (e, itself a, ap (λ it. is_eq (nat_cmp a it)) (let it : a ≡ b = omega only is in it))))
+
+length_set : {A : Type 0} (list : List A) (i : ℕ) (x : A) → length (set list i x) ≡ length list
+length_set [] _ _ = refl
+length_set (_ ∷ _) zero _ = refl
+length_set (_ ∷ rest) (suc i) x = ap suc (length_set rest i x)
+
+-- One corner is marked, if it is in the list.
+pub marks : (whole : MutValue (List Bool)) (i : ℕ) (result : Option (MutValue Bool))
+    → GetsOr (i < length whole.old) (LendsAt whole i) (IsKept whole) result
+    → ((part : MutValue Bool) → result ≡ some part → part.new ≡ true)
+    → (length whole.new ≡ length whole.old)
+      × ((n : ℕ) → n < length whole.old → flag whole.new n ≡ (flag whole.old n || is_eq (nat_cmp i n)))
+marks whole i none (off, kept) _ =
+    (ap length kept, λ n less. ap (λ it. flag it n) kept ∙ or_false (flag whole.old n)
+      ∙ ap (λ it. flag whole.old n || it) (sym (differs i n λ is. off (omega only (is, less)))))
+marks whole i (some part) (_, (_, back)) sets =
+    let set_true = back ∙ ap (set whole.old i) (sets part refl) in
+    (ap length set_true ∙ length_set whole.old i true, λ n less. ap (λ it. flag it n) set_true ∙ flag_set whole.old i n less)
+
+-- The corners that are marked or left stay the same.
+pub moved_over : (i n : ℕ) (left : List ℕ) (a b total : Bool)
+    → b ≡ (a || is_eq (nat_cmp i n)) → (a || index_in n (i ∷ left)) ≡ total → (b || index_in n left) ≡ total
+moved_over i n left a b total is was = ap (λ it. it || index_in n left) is ∙ assoc a (is_eq (nat_cmp i n)) (index_in n left) ∙ was
+  where
+    assoc : (x y z : Bool) → ((x || y) || z) ≡ (x || cond y true z)
+    assoc true _ _ = refl
+    assoc false true _ = refl
+    assoc false false _ = refl
+
+pub no_more : (b total : Bool) → (b || false) ≡ total → b ≡ total
+no_more b _ is = or_false b ∙ is
+
+-- What the code writes for a point.
+abbrev pub coded : List Bool → List (Point3 Float) → Option ℕ → Point3 Float → Point3 Float
+coded kept places found p =
+    elim found [ some i ↦ cond (flag kept i) (elim (get_elem? places i) [ some to ↦ to | none ↦ p ]) p | none ↦ p ]
+
+either_way : {A : Type 0} (b : Bool) (p : A) → cond b p p ≡ p
+either_way true _ = refl
+either_way false _ = refl
+
+pub lands : (index : Map (List ℕ) ℕ) (loops : List Flat) (places : List (Point3 Float)) (kept : List Bool)
+    (found : Option ℕ) (p q : Point3 Float)
+    → ((n : ℕ) → n < length kept → flag kept n ≡ index_in n (rings loops))
+    → length kept ≡ length places
+    → (k : List ℕ) × IsKey p k × (found ≡ lookup index (same k))
+    → q ≡ coded kept places found p
+    → Lands index loops places p q
+lands index loops places kept found p q marked size (k, of, is) wrote = (k, of, wrote ∙ agree found ∙ ap chosen is)
+  where
+    chosen : Option ℕ → Point3 Float
+    chosen it = elim it [
+      | some i ↦ cond (index_in i (rings loops)) (elim (get_elem? places i) [ some to ↦ to | none ↦ p ]) p
+      | none ↦ p
+    ]
+    at_place : (i : ℕ) (to : Option (Point3 Float)) → get_elem? places i ≡ to
+        → cond (flag kept i) (elim to [ some it ↦ it | none ↦ p ]) p
+          ≡ cond (index_in i (rings loops)) (elim to [ some it ↦ it | none ↦ p ]) p
+    at_place i none _ = either_way (flag kept i) p ∙ sym (either_way (index_in i (rings loops)) p)
+    at_place i (some it) has =
+        ap (λ b. cond b it p) (marked i (omega only (get_less places i it has, size)))
+    agree : (it : Option ℕ) → coded kept places it p ≡ chosen it
+    agree none = refl
+    agree (some i) = at_place i (get_elem? places i) refl
+
+-- Two points with one key that is a corner of a kept loop get the same place.
+pub stay_equal : (index : Map (List ℕ) ℕ) (loops : List Flat) (places : List (Point3 Float)) (k : List ℕ) (i : ℕ)
+    (to p q : Point3 Float)
+    → lookup index (same k) ≡ some i → index_in i (rings loops) ≡ true → HasAt places i to
+    → landed index loops places k p ≡ landed index loops places k q
+stay_equal index loops places k i to p q has inside at = arrives p ∙ sym (arrives q)
+  where
+    arrives : (x : Point3 Float) → landed index loops places k x ≡ to
+    arrives x =
+        ap (λ found. elim found [
+          | some n ↦ cond (index_in n (rings loops)) (elim (get_elem? places n) [ some it ↦ it | none ↦ x ]) x
+          | none ↦ x
+        ]) has
+        ∙ (λ j. cond (inside j) (elim (at j) [ some it ↦ it | none ↦ x ]) x)
+
+-- ---- The ways through the code for one point
+
+mod _ (kept : List Bool) (places : List (Point3 Float)) (found : Option ℕ) (p : Point3 Float) where
+  pub wrote_place : (i : ℕ) (to : Point3 Float) → found ≡ some i → flag kept i ≡ true → HasAt places i to
+      → to ≡ coded kept places found p
+  wrote_place i to is marked has =
+      (λ j. cond (sym marked j) (elim (sym has j) [ some it ↦ it | none ↦ p ]) p) ∙ ap (λ it. coded kept places it p) (sym is)
+
+  pub wrote_nothing : found ≡ none → p ≡ coded kept places found p
+  wrote_nothing is = ap (λ it. coded kept places it p) (sym is)
+
+  pub wrote_unmarked : (i : ℕ) → found ≡ some i → flag kept i ≡ false → p ≡ coded kept places found p
+  wrote_unmarked i is marked =
+      (λ j. cond (sym marked j) (elim (get_elem? places i) [ some it ↦ it | none ↦ p ]) p) ∙ ap (λ it. coded kept places it p) (sym is)
+
+  pub wrote_missing : (i : ℕ) → found ≡ some i → get_elem? places i ≡ none → p ≡ coded kept places found p
+  wrote_missing i is missing =
+      sym (either_way (flag kept i) p) ∙ (λ j. cond (flag kept i) (elim (sym missing j) [ some it ↦ it | none ↦ p ]) p)
+        ∙ ap (λ it. coded kept places it p) (sym is)
+
+pub read_flag : (kept : List Bool) (i : ℕ) (got : Option (RefValue Bool))
+    → Gets (i < length kept) (λ it. HasAt kept i it.now) got → flag kept i ≡ elim got [ some it ↦ it.now | none ↦ false ]
+read_flag kept i none off = ap (λ it. elim it [ some b ↦ b | none ↦ false ]) (get_none kept i off)
+read_flag _ _ (some _) (_, has) = ap (λ it. elim it [ some b ↦ b | none ↦ false ]) has
+
+pub place_missing : (places : List (Point3 Float)) (i : ℕ) (got : Option (RefValue (Point3 Float)))
+    → Gets (i < length places) (λ it. HasAt places i it.now) got → got ≡ none → get_elem? places i ≡ none
+place_missing places i none off _ = get_none places i off
+place_missing _ _ (some _) _ is = absurd (grind only is)

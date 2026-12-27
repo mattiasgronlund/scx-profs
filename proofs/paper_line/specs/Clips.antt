@@ -1,0 +1,85 @@
+-- The parts of a line of points that are outside a rectangle.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, ◌/◌, neg
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.paper_line.specs.Directions use IsDirection
+from Rattle.paper_line.specs.Pieces use neighbours
+from Rattle.vectors.specs use IsHypot, dot2, gap2, moved2, one, scaled2, zero
+from Rattle.vectors.types use Point2, UnitVec2, Vec2
+from RattleFloats.Ieee use Float, eq, le, lt
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The part of the way from `a` to `b` that is not yet cut away, from its start to its end. There is none where nothing is left.
+abbrev pub Part : Type 0
+Part = Option (Float × Float)
+
+-- The part that is also between `low` and `high`, where `from` is the place of `a` and `delta` is the way to `b`, on one axis.
+abbrev pub between : (low high from delta : Float) → Float × Float → Part
+between low high from delta (enter, exit) =
+    let t0 = (low - from) / delta in
+    let t1 = (high - from) / delta in
+    let enter2 = greatest enter (least t0 t1) in
+    let exit2 = least exit (greatest t0 t1) in
+    cond (eq delta zero) (cond (le from low || le high from) none (some (enter, exit)))
+      (cond (le exit2 enter2) none (some (enter2, exit2)))
+
+-- One axis of the rectangle: its direction, and the place of its far side with the space.
+abbrev pub Side : Type 0
+Side = UnitVec2 × Float
+
+abbrev pub cut_by : (origin : Point2 Float) (gap : Float) (a b : Point2 Float) → Part → Side → Part
+cut_by _ _ _ _ none _ = none
+cut_by origin gap a b (some part) side =
+    between (neg gap) side.1 (dot2 (gap2 a origin) side.0.field-0) (dot2 (gap2 b a) side.0.field-0) part
+
+-- The part of the piece in the rectangle: the first axis cuts, and then the second one.
+abbrev pub inside : (origin : Point2 Float) (gap : Float) (sides : List Side) (a b : Point2 Float) → Part
+inside origin gap sides a b = foldl (cut_by origin gap a b) (some (zero, one)) sides
+
+abbrev pub same_point2 : (a b : Point2 Float) → Bool
+same_point2 a b = eq a.x b.x && eq a.y b.y
+
+abbrev pub lerp2 : (a b : Point2 Float) → Float → Point2 Float
+lerp2 a b t = moved2 a (scaled2 (gap2 b a) t)
+
+abbrev pub ends_with : Point2 Float → List (Point2 Float) → Bool
+ends_with _ [] = false
+ends_with a (p ∷ []) = same_point2 p a
+ends_with a (_ ∷ q ∷ rest) = ends_with a (q ∷ rest)
+
+-- One more piece: it goes on the last run where that one ends at its start, and else it starts a run. A piece whose ends are equal is left out.
+abbrev pub extended : (a b : Point2 Float) → List (List (Point2 Float)) → List (List (Point2 Float))
+extended a b [] = (a ∷ b ∷ []) ∷ []
+extended a b (run ∷ []) = cond (ends_with a run) ((run ++ b ∷ []) ∷ []) (run ∷ (a ∷ b ∷ []) ∷ [])
+extended a b (run ∷ next ∷ rest) = run ∷ extended a b (next ∷ rest)
+
+abbrev pub keep : List (List (Point2 Float)) → (a b : Point2 Float) → List (List (Point2 Float))
+keep runs a b = cond (same_point2 a b) runs (extended a b runs)
+
+-- The parts of the piece before and after the part in the rectangle.
+abbrev pub kept_of : (a b : Point2 Float) → Part → List (List (Point2 Float)) → List (List (Point2 Float))
+kept_of a b none runs = keep runs a b
+kept_of a b (some (enter, exit)) runs =
+    let before = cond (lt zero enter) (keep runs a (lerp2 a b enter)) runs in
+    cond (lt exit one) (keep before (lerp2 a b exit) b) before
+
+abbrev pub clip : (origin : Point2 Float) (gap : Float) (sides : List Side) → List (List (Point2 Float)) → Point2 Float × Point2 Float → List (List (Point2 Float))
+clip origin gap sides runs piece = kept_of piece.0 piece.1 (inside origin gap sides piece.0 piece.1) runs
+
+-- The runs that stay where the two sides have a direction, for the lengths of the sides. All points where one side has none.
+abbrev pub IsClipped : (points : List (Point2 Float)) (origin : Point2 Float) (gap : Float) (side up : Vec2 Float) → Option UnitVec2 → Option UnitVec2
+    → List (List (Point2 Float)) → Type 0
+IsClipped points origin gap side up (some u) (some v) r =
+    (width : Float) × (height : Float) × IsHypot side width × IsHypot up height
+    × (r ≡ foldl (clip origin gap ((u, width + gap) ∷ (v, height + gap) ∷ [])) [] (neighbours points))
+IsClipped points _ _ _ _ none _ r = r ≡ points ∷ []
+IsClipped points _ _ _ _ (some _) none r = r ≡ points ∷ []
+
+-- The corners are the origin, the next one on the right, the far one, and the next one at the top.
+abbrev pub IsOutside : List (Point2 Float) → (corners : List (Point2 Float)) (gap : Float) → List (List (Point2 Float)) → Type 0
+IsOutside points (origin ∷ right ∷ _ ∷ top ∷ []) gap r =
+    (u : Option UnitVec2) × (v : Option UnitVec2) × IsDirection (gap2 right origin) u × IsDirection (gap2 top origin) v
+    × IsClipped points origin gap (gap2 right origin) (gap2 top origin) u v r
+IsOutside _ _ _ _ = ⊥

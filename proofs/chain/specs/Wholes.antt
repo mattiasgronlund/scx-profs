@@ -1,0 +1,95 @@
+-- What `Chain::of` gives, and what it means that it gives no chain.
+from Prim.Native.Nat use ℕ, min, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.chain.specs.Contracts use meet, sum_of
+from Rattle.chain.specs.Joins use first_of, from_of, indices, last_of, to_of
+from Rattle.chain.specs.Settles use HasAll, IsPath, runs_of
+from Rattle.chain.types use Chain, Link, NotOnePath, Piece, Step
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use place_from
+from Rattle.vectors.specs use finite, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+from RattleLanguage.Options use all, any
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List, Perm, Permᴰ, [], foldl, map, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub finite_point : Point3 Float → Bool
+finite_point p = finite p.x && finite p.y && finite p.z
+
+-- The ends and the length are finite, and the length is above zero.
+abbrev pub measured : Piece → Bool
+measured p = all finite_point p.ends && finite p.length && lt zero p.length
+
+abbrev pub is_long : Float → Piece → Bool
+is_long reach p = lt reach p.length
+
+abbrev pub one_near : Float → Point3 Float → ℕ → Point3 Float → ℕ
+one_near reach e count q = count + cond (meet reach e q) 1 0
+
+abbrev pub more_near : (least reach : Float) → Point3 Float → ℕ → Piece → ℕ
+more_near least reach e count p = cond (is_long least p) (foldl (one_near reach e) count p.ends) count
+
+-- How many ends of the pieces longer than `least` meet a point.
+abbrev pub ends_near : (least reach : Float) → List Piece → Point3 Float → ℕ
+ends_near least reach pieces e = foldl (more_near least reach e) 0 pieces
+
+-- The count stops at the largest number of its type.
+abbrev pub IsCapped : ⦃this_target : ThisTarget⦄ → ℕ → ℕ → Type 0
+IsCapped count result = result ≡ min count (2 ^ usize_bits - 1)
+
+-- More than two ends of long pieces meet at an end of the piece, which is long too.
+abbrev pub forks : Float → List Piece → Piece → Bool
+forks reach pieces p = is_long reach p && any (λ e. ltb 2 (ends_near reach reach pieces e)) p.ends
+
+abbrev pub first_unmeasured : List Piece → Option ℕ
+first_unmeasured pieces = place_from 0 pieces (λ p. not (measured p))
+
+abbrev pub first_fork : Float → List Piece → Option ℕ
+first_fork reach pieces = place_from 0 pieces (forks reach pieces)
+
+abbrev pub short_count : Float → List Piece → ℕ
+short_count reach pieces = foldl (λ total p. total + cond (not (is_long reach p)) 1 0) 0 pieces
+
+-- There are pieces, each one is measured, and none forks.
+abbrev pub Sound : Float → List Piece → Type 0
+Sound reach pieces = (pieces ≢ []) × (first_unmeasured pieces ≡ none) × (first_fork reach pieces ≡ none)
+
+-- A path through each piece one time.
+abbrev pub IsWhole : Float → List Piece → List Step → Type 0
+IsWhole reach pieces path = IsPath reach pieces path × Permᴰ (indices path) (count_from 0 (length pieces))
+
+abbrev pub steps_of : List Link → List Step
+steps_of [] = []
+steps_of (link ∷ rest) = link.step ∷ steps_of rest
+
+-- Each link has the length of its piece.
+abbrev pub HasLengths : List Piece → List Link → Type 0
+HasLengths _ [] = Unit
+HasLengths pieces (link ∷ rest) = ((p : Piece) × (get_elem? pieces link.step.index ≡ some p) × (link.length ≡ p.length)) × HasLengths pieces rest
+
+-- The ends are the start of the first step and the end of the last step.
+abbrev pub HasEnds : List Piece → List Step → List (Point3 Float) → Type 0
+HasEnds pieces path ends =
+    (s : Step) × (t : Step) × (a : Point3 Float) × (b : Point3 Float) × (first_of path ≡ some s) × (last_of path ≡ some t)
+    × (from_of (runs_of pieces) s ≡ some a) × (to_of (runs_of pieces) t ≡ some b) × (ends ≡ a ∷ b ∷ [])
+
+abbrev pub IsChain : Float → List Piece → Chain → Type 0
+IsChain reach pieces chain =
+    Sound reach pieces × (short_count reach pieces ≤ 6) × IsWhole reach pieces (steps_of chain.links) × HasLengths pieces chain.links
+    × HasEnds pieces (steps_of chain.links) chain.ends
+    × ((terms : List Float) × Perm (map (λ p. p.length) pieces) terms × (chain.length ≡ sum_of terms))
+
+-- When each error occurs. The other two occur only for sound pieces.
+abbrev pub IsRefused : Float → List Piece → NotOnePath → Type 0
+IsRefused _ pieces NotOnePath.Empty = pieces ≡ []
+IsRefused _ pieces (NotOnePath.Unmeasured i) = first_unmeasured pieces ≡ some i
+IsRefused reach pieces (NotOnePath.Branch i) = (first_unmeasured pieces ≡ none) × (first_fork reach pieces ≡ some i)
+IsRefused reach pieces NotOnePath.Gap = Sound reach pieces × (short_count reach pieces ≤ 6)
+IsRefused reach pieces NotOnePath.Ambiguous =
+    Sound reach pieces × ((7 ≤ short_count reach pieces) ⊎ ((short_count reach pieces ≤ 6) × (path : List Step) × IsWhole reach pieces path))

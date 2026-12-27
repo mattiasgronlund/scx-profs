@@ -1,0 +1,221 @@
+-- The table of `stretch_count`: each entry leads to the root of its connected component.
+mod Unions where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.chain.specs use Falls, In, IsStretchCount, Separate, ToRoot, Together, Touches, alone, on_to, root_here, root_on, touch
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from native.List use get_elem?, length, set
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_or_not : (x y : ℕ) → (x ≡ y) ⊎ ¬ (x ≡ y)
+same_or_not x y = by_answer (eqb x y) refl
+  where
+    by_answer : (b : Bool) → eqb x y ≡ b → (x ≡ y) ⊎ ¬ (x ≡ y)
+    by_answer true e = inl (grind only e)
+    by_answer false e = inr (λ is. absurd (grind only (e, is)))
+
+length_set : (up : List ℕ) (m v : ℕ) → length (set up m v) ≡ length up
+length_set [] _ _ = refl
+length_set (_ ∷ _) zero _ = refl
+length_set (_ ∷ up) (suc m) v = ap suc (length_set up m v)
+
+set_here : (up : List ℕ) (m v : ℕ) {x : ℕ} → get_elem? up m ≡ some x → get_elem? (set up m v) m ≡ some v
+set_here [] _ _ is = absurd (grind only is)
+set_here (_ ∷ _) zero _ _ = refl
+set_here (_ ∷ up) (suc m) v is = set_here up m v is
+
+set_there : (up : List ℕ) (m v i : ℕ) → ¬ (i ≡ m) → get_elem? (set up m v) i ≡ get_elem? up i
+set_there [] _ _ _ _ = refl
+set_there (_ ∷ _) zero _ zero other = absurd (other refl)
+set_there (_ ∷ _) zero _ (suc _) _ = refl
+set_there (_ ∷ _) (suc _) _ zero _ = refl
+set_there (_ ∷ up) (suc m) v (suc i) other = set_there up m v i (λ is. other (ap suc is))
+
+pub is_there : {A : Type 0} (list : List A) (i : ℕ) {x : A} → get_elem? list i ≡ some x → i < length list
+is_there [] _ is = absurd (grind only is)
+is_there (_ ∷ _) zero _ = omega
+is_there (_ ∷ list) (suc i) is = omega only (is_there list i is)
+
+pub is_some : {A : Type 0} (list : List A) (i : ℕ) → i < length list → (x : A) × (get_elem? list i ≡ some x)
+is_some [] _ less = absurd (omega only less)
+is_some (x ∷ _) zero _ = (x, refl)
+is_some (_ ∷ list) (suc i) less = is_some list i (omega only less)
+
+one_value : {A : Type 0} {o : Option A} {x y : A} → o ≡ some x → o ≡ some y → x ≡ y
+one_value one other = grind only (one, other)
+
+at_root_already : {up : List ℕ} {i r s : ℕ} → get_elem? up r ≡ some r → i ≡ r → ToRoot up i s → r ≡ s
+at_root_already _ is (root_here _ _) = sym is
+at_root_already {up} root is (root_on _ j _ leads on) = at_root_already root (one_value leads (ap (get_elem? up) is ∙ root)) on
+
+pub one_root : {up : List ℕ} {i r s : ℕ} → ToRoot up i r → ToRoot up i s → r ≡ s
+one_root (root_here _ root) other = at_root_already root refl other
+one_root (root_on i j r leads on) (root_here s root) = sym (at_root_already root refl (root_on i j r leads on))
+one_root {up} {s} (root_on _ j _ leads on) (root_on _ k _ also far) = one_root on (subst (λ k. ToRoot up k s) (one_value also leads) far)
+
+pub root_is : {up : List ℕ} {i r : ℕ} → ToRoot up i r → get_elem? up r ≡ some r
+root_is (root_here _ is) = is
+root_is (root_on _ _ _ _ on) = root_is on
+
+pub root_less : {up : List ℕ} {i r : ℕ} → Falls up → ToRoot up i r → r ≤ i
+root_less _ (root_here _ _) = omega
+root_less falls (root_on i j _ leads on) = omega only (falls i j leads, root_less falls on)
+
+-- Each entry leads to a root, for no entry points to a later one.
+rooted : (up : List ℕ) (fuel i : ℕ) → Falls up → i < fuel → i < length up → (r : ℕ) × ToRoot up i r
+rooted _ zero _ _ few _ = absurd (omega only few)
+rooted up (suc fuel) i falls few less =
+    let (j, leads) = is_some up i less in
+    elim (same_or_not j i) [
+      | inl is ↦ (i, root_here i (leads ∙ ap some is))
+      | inr other ↦
+          let lower : j < i = omega only (falls i j leads, other) in
+          let (r, on) = rooted up fuel j falls (omega only (lower, few)) (omega only (lower, less)) in
+          (r, root_on i j r leads on) ]
+
+-- The root m gives way to the root v.
+moved : (up : List ℕ) (m v : ℕ) → get_elem? up m ≡ some m → get_elem? up v ≡ some v → {i r : ℕ} → ToRoot up i r
+    → (r ≡ m → ToRoot (set up m v) i v) × (¬ (r ≡ m) → ToRoot (set up m v) i r)
+moved up m v m_root v_root (root_here r is) =
+    ((λ at. subst (λ r. ToRoot (set up m v) r v) (sym at) (from_m (same_or_not v m))),
+      λ other. root_here r (set_there up m v r other ∙ is))
+  where
+    from_m : (v ≡ m) ⊎ ¬ (v ≡ m) → ToRoot (set up m v) m v
+    from_m (inl is) = subst (λ x. ToRoot (set up m v) x v) is (root_here v (ap (get_elem? (set up m v)) is ∙ set_here up m v m_root))
+    from_m (inr other) = root_on m v v (set_here up m v m_root) (root_here v (set_there up m v v other ∙ v_root))
+moved up m v m_root v_root (root_on i j r leads on) =
+    let (at_m, not_m) = moved up m v m_root v_root on in
+    elim (same_or_not i m) [
+      | inl is ↦
+          let j_is : j ≡ m = one_value leads (ap (get_elem? up) is ∙ m_root) in
+          let r_is : r ≡ m = one_root (subst (λ j. ToRoot up j r) j_is on) (root_here m m_root) in
+          let from_j : ToRoot (set up m v) i v = subst (λ x. ToRoot (set up m v) x v) (j_is ∙ sym is) (at_m r_is) in
+          ((λ _. from_j), λ other. absurd (other r_is))
+      | inr far ↦
+          let on_still = set_there up m v i far ∙ leads in
+          ((λ at. root_on i j v on_still (at_m at)), λ other. root_on i j r on_still (not_m other)) ]
+
+-- What an iterator has still to give, at a place of the list.
+abbrev pub Stands : {A : Type 0} → (list left : List A) (at : ℕ) → Type 0
+Stands list left at = (k : ℕ) → get_elem? left k ≡ get_elem? list (at + k)
+
+abbrev pub OneRoot : List ℕ → ℕ → ℕ → Type 0
+OneRoot up i j = (r : ℕ) × ToRoot up i r × ToRoot up j r
+
+still_one : (up : List ℕ) (m v : ℕ) → get_elem? up m ≡ some m → get_elem? up v ≡ some v → {i j : ℕ} → OneRoot up i j → OneRoot (set up m v) i j
+still_one up m v m_root v_root (r, one, other) = elim (same_or_not r m) [
+    | inl is ↦ (v, (moved up m v m_root v_root one).0 is, (moved up m v m_root v_root other).0 is)
+    | inr no_m ↦ (r, (moved up m v m_root v_root one).1 no_m, (moved up m v m_root v_root other).1 no_m) ]
+
+mod _ {reach : Float} {ends : List (List (Point3 Float))} where
+  far_on : {i j k : ℕ} → Together reach ends i j → Together reach ends j k → Together reach ends i k
+  far_on (alone _) on = on
+  far_on {k} (on_to i j _ touches rest) on = on_to i j k touches (far_on rest on)
+
+  back : {i j : ℕ} → Together reach ends i j → Together reach ends j i
+  back (alone i) = alone i
+  back (on_to i j _ (inl touches) rest) = far_on (back rest) (on_to j i i (inr touches) (alone i))
+  back (on_to i j _ (inr touches) rest) = far_on (back rest) (on_to j i i (inl touches) (alone i))
+
+-- What the loops keep: an entry leads to a curve of the same component.
+abbrev pub Sound : (reach : Float) (ends : List (List (Point3 Float))) → List ℕ → Type 0
+Sound reach ends up = (length up ≡ length ends) × ((i j : ℕ) → get_elem? up i ≡ some j → Together reach ends i j)
+
+-- Each curve before `count` has one root with each later curve that it touches.
+abbrev pub Done : (reach : Float) (ends : List (List (Point3 Float))) → List ℕ → ℕ → Type 0
+Done reach ends up count = (i j : ℕ) → Touches reach ends i j → i < count → OneRoot up i j
+
+-- The same for one curve, and the later curves before `count`.
+abbrev pub DoneFor : (reach : Float) (ends : List (List (Point3 Float))) → List ℕ → (i count : ℕ) → Type 0
+DoneFor reach ends up i count = (j : ℕ) → Touches reach ends i j → j < count → OneRoot up i j
+
+mod _ {reach : Float} {ends : List (List (Point3 Float))} {up : List ℕ} where
+  to_root : Sound reach ends up → {i r : ℕ} → ToRoot up i r → Together reach ends i r
+  to_root _ (root_here r _) = alone r
+  to_root sound (root_on i j r leads on) = far_on (sound.1 i j leads) (to_root sound on)
+
+  pub sound_set : (m v : ℕ) → Sound reach ends up → Together reach ends m v → Sound reach ends (set up m v)
+  sound_set m v sound joined =
+      (length_set up m v ∙ sound.0, λ i j leads. elim (same_or_not i m) [
+        | inl is ↦
+            let (x, there) = is_some up i (subst (λ n. i < n) (length_set up m v) (is_there _ i leads)) in
+            let j_is : v ≡ j = one_value (set_here up m v (ap (get_elem? up) (sym is) ∙ there)) (ap (get_elem? (set up m v)) (sym is) ∙ leads) in
+            subst (λ i. Together reach ends i j) (sym is) (subst (Together reach ends m) j_is joined)
+        | inr other ↦ sound.1 i j (sym (set_there up m v i other) ∙ leads) ])
+
+  -- One pair more. The larger root gives way to the smaller one.
+  pub united : (i j ri rj m v count : ℕ) → Sound reach ends up → Done reach ends up i → DoneFor reach ends up i j → Touches reach ends i j
+      → ToRoot up i ri → ToRoot up j rj → ((m ≡ ri) × (v ≡ rj)) ⊎ ((m ≡ rj) × (v ≡ ri)) → count ≡ j + 1
+      → Sound reach ends (set up m v) × Done reach ends (set up m v) i × DoneFor reach ends (set up m v) i count
+  united i j ri rj m v count sound done for touches one other which up_to =
+      let i_to = to_root sound one in
+      let j_to = to_root sound other in
+      let joined : Together reach ends m v = elim which [
+        | inl (m_is, v_is) ↦ subst (λ m. Together reach ends m v) (sym m_is) (subst (Together reach ends ri) (sym v_is) (far_on (back i_to) (on_to i j rj (inl touches) j_to)))
+        | inr (m_is, v_is) ↦ subst (λ m. Together reach ends m v) (sym m_is) (subst (Together reach ends rj) (sym v_is) (far_on (back j_to) (on_to j i ri (inr touches) i_to))) ] in
+      let m_root : get_elem? up m ≡ some m = elim which [
+        | inl (m_is, _) ↦ subst (λ m. get_elem? up m ≡ some m) (sym m_is) (root_is one)
+        | inr (m_is, _) ↦ subst (λ m. get_elem? up m ≡ some m) (sym m_is) (root_is other) ] in
+      let v_root : get_elem? up v ≡ some v = elim which [
+        | inl (_, v_is) ↦ subst (λ v. get_elem? up v ≡ some v) (sym v_is) (root_is other)
+        | inr (_, v_is) ↦ subst (λ v. get_elem? up v ≡ some v) (sym v_is) (root_is one) ] in
+      let keep : (k : ℕ) → ToRoot up k v → ToRoot (set up m v) k v = λ k on. elim (same_or_not v m) [
+        | inl is ↦ (moved up m v m_root v_root on).0 is
+        | inr far ↦ (moved up m v m_root v_root on).1 far ] in
+      let new : OneRoot (set up m v) i j = elim which [
+        | inl (m_is, v_is) ↦ (v, (moved up m v m_root v_root one).0 (sym m_is), keep j (subst (ToRoot up j) (sym v_is) other))
+        | inr (m_is, v_is) ↦ (v, keep i (subst (ToRoot up i) (sym v_is) one), (moved up m v m_root v_root other).0 (sym m_is)) ] in
+      (sound_set m v sound joined,
+        (λ a b touch less. still_one up m v m_root v_root (done a b touch less)),
+        λ b touch less. elim (same_or_not b j) [
+          | inl is ↦ subst (λ b. OneRoot (set up m v) i b) (sym is) new
+          | inr other ↦ still_one up m v m_root v_root (for b touch (omega only (less, up_to, other))) ])
+
+  -- All pairs are done.
+  mod _ (sound : Sound reach ends up) (done : (i j : ℕ) → Touches reach ends i j → OneRoot up i j) where
+    pub to_one : {i k : ℕ} → Together reach ends i k → (r : ℕ) → ToRoot up k r → ToRoot up i r
+    to_one (alone _) _ on = on
+    to_one (on_to i j _ (inl touches) rest) r on =
+        let (s, one, other) = done i j touches in subst (ToRoot up i) (one_root other (to_one rest r on)) one
+    to_one (on_to i j _ (inr touches) rest) r on =
+        let (s, one, other) = done j i touches in subst (ToRoot up i) (one_root one (to_one rest r on)) other
+
+    pub apart_roots : (r s : ℕ) → get_elem? up r ≡ some r → get_elem? up s ≡ some s → ¬ (r ≡ s) → ¬ Together reach ends r s
+    apart_roots r s r_root s_root other joined = other (one_root (root_here r r_root) (to_one joined s (root_here s s_root)))
+
+-- The roots before i, the last one first.
+abbrev pub Roots : (reach : Float) (ends : List (List (Point3 Float))) (up : List ℕ) (i count : ℕ) → Type 0
+Roots reach ends up i count =
+    (roots : List ℕ) × (length roots ≡ count) × Separate reach ends roots
+    × ((r : ℕ) → In r roots → (r < i) × (get_elem? up r ≡ some r))
+    × ((r : ℕ) → r < i → get_elem? up r ≡ some r → In r roots)
+
+pub one_root_more : {reach : Float} {ends : List (List (Point3 Float))} {up : List ℕ} {i count : ℕ} → Sound reach ends up → ((i j : ℕ) → Touches reach ends i j → OneRoot up i j)
+    → get_elem? up i ≡ some i → Roots reach ends up i count → Roots reach ends up (i + 1) (count + 1)
+one_root_more {reach} {ends} {up} {i} sound done is (roots, many, separate, low, all) =
+    (i ∷ roots, omega only many, ((λ s mem. apart_roots sound done i s is (low s mem).1 (λ same. absurd (omega only (same, (low s mem).0)))), separate),
+      (λ r mem. elim mem [
+        | inl same ↦ (omega only same, subst (λ r. get_elem? up r ≡ some r) (sym same) is)
+        | inr old ↦ (omega only (low r old).0, (low r old).1) ]),
+      λ r less root. elim (same_or_not r i) [ | inl same ↦ inl same | inr other ↦ inr (all r (omega only (less, other)) root) ])
+
+pub no_root_more : {reach : Float} {ends : List (List (Point3 Float))} {up : List ℕ} {i count : ℕ}
+    → ¬ (get_elem? up i ≡ some i) → Roots reach ends up i count → Roots reach ends up (i + 1) count
+no_root_more {up} {i} no_root (roots, many, separate, low, all) =
+    (roots, many, separate, (λ r mem. (omega only (low r mem).0, (low r mem).1)),
+      λ r less root. elim (same_or_not r i) [
+        | inl same ↦ absurd (no_root (subst (λ r. get_elem? up r ≡ some r) same root))
+        | inr other ↦ all r (omega only (less, other)) root ])
+
+pub all_counted : {reach : Float} {ends : List (List (Point3 Float))} {up : List ℕ} {count : ℕ} → Sound reach ends up → Falls up
+    → Roots reach ends up (length ends) count → IsStretchCount reach ends count
+all_counted {ends} {up} sound falls (roots, many, separate, low, all) =
+    (roots, many, separate, (λ r mem. (low r mem).0), λ i less.
+      let (r, on) = rooted up (i + 1) i falls omega (subst (λ n. i < n) (sym sound.0) less) in
+      (r, all r (omega only (root_less falls on, less)) (root_is on), root_less falls on, to_root sound on))

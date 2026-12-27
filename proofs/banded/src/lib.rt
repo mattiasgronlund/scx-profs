@@ -1,0 +1,198 @@
+//! The solve of a banded system without pivoting: `crates/scx-num/src/banded.rs`.
+//!
+//! The functions follow the Rust file line by line. `specs/Formulas.antt` has the elimination and the
+//! substitution for any numbers. The contracts take them on doubles, and `specs/Exact.antt` proves that on
+//! exact numbers they give the solution.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use errors::ErrorKind;
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const NAN: Real = MaybeNan::new(f64::NAN);
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost value: { Self → specs.ieee.Float };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ specs.is_finite (value self) };
+}
+
+impl FloatTests for Real {
+    ghost value = { λ x. x };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// Rust: `Vec::into_flattened`. Its contract in the library does not say what the items are.
+#[total]
+fn into_flattened(rows: Vec<[Real; 1]>) -> Vec<Real>
+    ensures { result ≡ specs.singles rows }
+{
+    let mut all = Vec::with_capacity(rows.len());
+    for [x] in rows {
+        all.push(x);
+    }
+    all
+}
+
+#[total]
+pub fn solve_banded(
+    size: usize,
+    band: usize,
+    rows: &[Real],
+    right: &[Real],
+    least_pivot: Real,
+) -> Result<Vec<Real>, BandedError>
+    ensures { specs.Solved size band rows.now right.now least_pivot result }
+{
+    solve_banded_many(size, band, rows, right.as_chunks::<1>().0, least_pivot)
+        .map(into_flattened)
+}
+
+pub fn solve_banded_many<const N: usize>(
+    size: usize,
+    band: usize,
+    rows: &[Real],
+    right: &[[Real; N]],
+    least_pivot: Real,
+) -> Result<Vec<[Real; N]>, BandedError>
+    total_if { ⊤ }
+    panics_only_if { 2 ^ usize_bits ≤ length right.now * N }
+    ensures { specs.SolvedMany N size band rows.now right.now least_pivot result }
+{
+    let shape = BandedError::Shape { size, band };
+    let width = band
+        .checked_mul(2)
+        .and_then(|w| w.checked_add(1))
+        .ok_or(shape)?;
+    if size == 0
+        || N == 0
+        || size.checked_mul(width) != Some(rows.len())
+        || right.len() != size
+        || least_pivot.is_nan()
+        || least_pivot <= 0.0
+    {
+        return Err(shape);
+    }
+    if rows
+        .iter()
+        .chain(right.as_flattened())
+        .any(|v| !v.is_finite())
+    {
+        return Err(BandedError::NotFinite);
+    }
+    let mut largest = ZERO;
+    for i in 0..size {
+        if let Some(d) = rows.get(i * width + band) {
+            largest = largest.max(d.abs());
+        }
+    }
+    let floor = largest * least_pivot;
+    if !(largest > 0.0 && floor > 0.0 && floor.is_finite()) {
+        return Err(BandedError::NoDiagonal);
+    }
+    let mut a = rows.to_vec();
+    let mut x = right.to_vec();
+    let cell = |i: usize, j: usize| -> usize
+        requires { i * width.now + band.now + j < 2 ^ 64 }
+        requires { i ≤ i * width.now + band.now + j }
+        ensures { result ≡ i * width.now + band.now + j - i }
+        { i * width + band + j - i };
+    for k in 0..size {
+        let pivot = a.get(cell(k, k)).copied().unwrap_or(NAN);
+        if !pivot.is_finite() {
+            return Err(BandedError::NotFinite);
+        }
+        if pivot < floor {
+            return Err(BandedError::NotDefinite { row: k, pivot });
+        }
+        let end = (k + band + 1).min(size);
+        for i in k + 1..end {
+            let m = a.get(cell(i, k)).copied().unwrap_or(ZERO) / pivot;
+            if let Some(c) = a.get_mut(cell(i, k)) {
+                *c = m;
+            }
+            if m != 0.0 {
+                let (above, below) = a.split_at_mut_checked(i * width).ok_or(shape)?;
+                let top = above.get(cell(k, k + 1)..cell(k, end)).ok_or(shape)?;
+                let start = band + k + 1 - i;
+                let row = below.get_mut(start..start + top.len()).ok_or(shape)?;
+                for (c, up) in row.iter_mut().zip(top) {
+                    *c -= m * up;
+                }
+                let (above, below) = x.split_at_mut_checked(i).ok_or(shape)?;
+                let top = above.get(k).ok_or(shape)?;
+                for (v, y) in below.first_mut().ok_or(shape)?.iter_mut().zip(top) {
+                    *v -= m * y;
+                }
+            }
+        }
+    }
+    for i in (0..size).rev() {
+        let (rest, solved) = x.split_at_mut_checked(i + 1).ok_or(shape)?;
+        let row = rest.last_mut().ok_or(shape)?;
+        for (j, below) in (i + 1..(i + band + 1).min(size)).zip(solved.iter()) {
+            let u = *a.get(cell(i, j)).ok_or(shape)?;
+            for (value, y) in row.iter_mut().zip(below) {
+                *value -= u * y;
+            }
+        }
+        let d = a.get(cell(i, i)).copied().unwrap_or(NAN);
+        for value in row {
+            *value /= d;
+        }
+    }
+    if x.as_flattened().iter().any(|v| !v.is_finite()) {
+        return Err(BandedError::NotFinite);
+    }
+    Ok(x)
+}
+
+/// Why a banded system is not solved.
+#[derive(Drop, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum BandedError {
+    Shape {
+        size: usize,
+        band: usize,
+    },
+    NotFinite,
+    NoDiagonal,
+    NotDefinite {
+        row: usize,
+        pivot: Real,
+    },
+}
+
+impl BandedError {
+    #[must_use]
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.refused }
+    {
+        ErrorKind::Refused
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn name(&self) -> &'static str
+        ensures { result.now ≡ specs.name self.now }
+    {
+        match self {
+            Self::Shape { .. } => "banded_shape",
+            Self::NotFinite => "banded_not_finite",
+            Self::NoDiagonal => "banded_no_diagonal",
+            Self::NotDefinite { .. } => "banded_not_definite",
+        }
+    }
+}

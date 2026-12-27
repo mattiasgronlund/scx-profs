@@ -24,4 +24,9 @@ UNIT = Unit(
     structs={("lib", "PointGrid"): "point_grid"},
     partial=(("lib", "PointGrid::near"),),
     complete=("point_grid",),
+    not_proved=(
+        "`PointGrid::near` with the rounded `Point3::distance`: the promise is for the exact distance, and for each exact"
+        " coordinate difference. The rounded form is false for a very small reach, because a square underflows",
+        "`PointGrid::near`: that each caller of its iterator ends (the iterator has no finite count in Rattle)",
+    ),
 )

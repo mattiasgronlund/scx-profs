@@ -1,0 +1,468 @@
+-- The goals of `least_squares`
+from RattleGenerated.Prelude use ThisTarget
+mod Fit ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Lemmas.Traits.Listing.Items use items
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use all_pass, folds
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zips
+from Rattle.dense.crate.needs use
+    least_squares-returns-in_err-diagonal-goal,
+    least_squares-returns-then-not-all-goal,
+    least_squares-split_at_mut-before-requires-goal,
+    least_squares-returns-in_err-value-goal,
+    least_squares-returns-in_err-get-goal,
+    least_squares-returns-in_err-get-2-goal,
+    least_squares-loop-b-init-goal,
+    least_squares-loop-b-preserved-goal,
+    least_squares-loop-k-preserved-goal,
+    least_squares-returns-goal
+from Rattle.dense.crate.proofs.Columns use first_of, reflected_keeps
+from Rattle.dense.crate.proofs.Lists use found, got, pairs_first
+from Rattle.dense.crate.proofs.Reads use down_none, down_some, zip_done, zip_next, zip_whole
+from Rattle.dense.specs.Contracts use Columns, Given, Reflects, Tall, corners, finite, float, largest, lined, nought, regular, triangle
+from Rattle.dense.specs.Formulas use Numbers, cleared, diagonal, reflected, strides
+from Rattle.matrix.types use Matrix
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Some, None
+from RattleLanguage.Options use all
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, elements, get_elem?, get_or, length, length-append, length-take, length-zip_with, lengths, set, take
+from std.Bool use Bool, false, true
+from std.List use List, [], foldl, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub diagonal_length : (columns : List (List Float)) (n : ℕ) → length (diagonal float columns n) ≡ n
+diagonal_length columns zero = refl
+diagonal_length columns (suc n) = length-append (diagonal float columns n) _ ∙ omega only (diagonal_length columns n)
+
+last_or : (k n : ℕ) → k < suc n → (k < n) ⊎ (k ≡ n)
+last_or k n small = omega
+
+lined_tall : (m : ℕ) (columns : List (List Float)) (b : List Float) → Tall m columns → length b ≡ m → Tall m (columns ++ [ b ])
+lined_tall m columns b tall long j small = elim (last_or j (length columns) (omega only (small, length-append columns [ b ]))) [
+    | inl before ↦ ap length {x = get_or (columns ++ [ b ]) j []} {y = get_or columns j []} (grind only (elements, lengths, before)) ∙ tall j before
+    | inr here ↦ ap length {x = get_or (columns ++ [ b ]) j []} {y = b} (grind only (elements, lengths, here)) ∙ long ]
+
+mod _ (a : Matrix) (b : List Float) where
+  pub lined_facts : (columns : List (List Float)) → Columns a columns → length b ≡ a.rows
+      → (columns ++ [ b ] ≡ lined a b) × Tall a.rows (lined a b) × (length (lined a b) ≡ suc a.cols)
+  lined_facts columns (count, tall, _, is) long =
+      let same : columns ++ [ b ] ≡ lined a b = ap (λ c. c ++ [ b ]) is in
+      (same, subst (Tall a.rows) same (lined_tall a.rows columns b tall long),
+        ap length (sym same) ∙ length-append columns [ b ] ∙ omega only count)
+
+  pub triangle_facts : (old : List (List Float)) (n : ℕ) (new : List (List Float)) (r : Option (List Float))
+      → Reflects old n new r → old ≡ lined a b → n ≡ a.cols → a.cols ≤ a.rows
+      → Tall a.rows (lined a b) → length (lined a b) ≡ suc a.cols
+      → (new ≡ triangle a b) × (r ≡ some (corners a b)) × (length (triangle a b) ≡ suc a.cols) × Tall a.rows (triangle a b)
+  triangle_facts old n new r reflects old_is n_is few tall long =
+      let (new_is, r_is, kept, new_tall) =
+        subst (λ n. Reflects (lined a b) n new r) n_is (subst (λ o. Reflects o n new r) old_is reflects) a.rows tall few (omega only long) in
+      (new_is, r_is, sym (ap length new_is) ∙ kept ∙ long, subst (Tall a.rows) new_is new_tall)
+
+-- Back substitution reads only the first columns.
+pub cleared_take : (n : ℕ) (columns : List (List Float)) (corners : List Float) (k : ℕ) (x : List Float) → k ≤ n → n ≤ length columns
+    → cleared float (take n columns) corners k x ≡ cleared float columns corners k x
+cleared_take n columns corners zero x few inside = refl
+cleared_take n columns corners (suc k) x few inside =
+    let same : get_or (take n columns) k [] ≡ get_or columns k [] = grind only (elements, lengths, few, inside) in
+    (λ t. cleared float (take n columns) corners k
+      (zip_with (λ b r. b ⊟ (r ✕ (get_or x k nought ⟋ get_or corners k nought))) (take k x) (same t) ++ (get_or x k nought ⟋ get_or corners k nought) ∷ drop (suc k) x))
+    ∙ cleared_take n columns corners k _ (omega only few) inside
+
+pub get_drop : (l : List Float) (k : ℕ) → k < length l → get_or (drop k l) 0 nought ≡ get_or l k nought
+get_drop [] k small = absurd omega
+get_drop (x ∷ l) zero small = refl
+get_drop (x ∷ l) (suc k) small = get_drop l k (omega only small)
+
+pub set_drop : (l : List Float) (k : ℕ) (y : Float) → k < length l → set (drop k l) 0 y ≡ y ∷ drop (suc k) l
+set_drop [] k y small = absurd omega
+set_drop (x ∷ l) zero y small = refl
+set_drop (x ∷ l) (suc k) y small = set_drop l k y (omega only small)
+
+pub least_squares-returns-in_err-diagonal {𝓁} : least_squares-returns-in_err-diagonal-goal {𝓁}
+least_squares-returns-in_err-diagonal known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    absurd (grind only (made, known.in_err-diagonal.is))
+
+pub least_squares-returns-then-not-all {𝓁} : least_squares-returns-then-not-all-goal {𝓁}
+least_squares-returns-then-not-all known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let largest_is : known.fold-largest.result ≡ largest a b =
+      folds {h = λ m d. greatest m (abs d)} known.fold-largest.ensures.value (items known.iter.ensures.value)
+        (λ kept x next g h. (h.lower.end-value, h.lower.self-returns ∙ h.lower.max.ensures ∙ ap (greatest kept) h.lower.abs.ensures))
+      ∙ ap (foldl (λ m d. greatest m (abs d)) nought) (known.deref.ensures.value ∙ D_is) in
+    let test_is : known.all.result ≡ regular a b known.args.tolerance =
+      all_pass {view = λ (r : RefValue Float). r.now} {test = λ d. lt (known.args.tolerance ✕ known.fold-largest.result) (abs d)} known.all.ensures.value (items known.iter-2.ensures.value)
+        ((λ x g h. (h.lower.end-value, ap (lt (known.args.tolerance ✕ known.fold-largest.result)) (sym h.lower.abs.ensures) ∙ sym h.lower.self-returns)),
+          λ x g h. ap (lt (known.args.tolerance ✕ known.fold-largest.result)) (sym h.lower.abs.ensures) ∙ sym h.lower.self-returns)
+      ∙ (λ t. all (λ d. lt (known.args.tolerance ✕ largest_is t) (abs d)) ((known.deref-2.ensures.value ∙ D_is) t)) in
+    λ _. sym test_is ∙ known.if-not-all.is
+
+pub least_squares-split_at_mut-before-requires {𝓁} : least_squares-split_at_mut-before-requires-goal {𝓁}
+least_squares-split_at_mut-before-requires known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    omega only (inside, ap length known.deref_mut-2.ensures.before)
+
+pub least_squares-returns-in_err-value {𝓁} : least_squares-returns-in_err-value-goal {𝓁}
+least_squares-returns-in_err-value known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    let rest_is : known.split_at_mut-before.result.1.old ≡ drop k x = known.split_at_mut-before.ensures.rest ∙ ap (drop k) known.deref_mut-2.ensures.before in
+    let front_is : known.split_at_mut-before.result.0.old ≡ take k x = known.split_at_mut-before.ensures.front ∙ ap (take k) known.deref_mut-2.ensures.before in
+    let (out, _) = subst (GetsOr _ _ _) known.in_err-value.is known.first_mut-value.ensures.value in
+    absurd (out (grind only (rest_is, lengths, inside)))
+
+pub least_squares-returns-in_err-get {𝓁} : least_squares-returns-in_err-get-goal {𝓁}
+least_squares-returns-in_err-get known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    let out = subst (Gets _ _) known.in_err-get.is known.get.ensures.value in
+    absurd (out (omega only (small, ap length known.deref-3.ensures.value, ap length D_is, diagonal_length (lined a b) a.cols)))
+
+pub least_squares-returns-in_err-get-2 {𝓁} : least_squares-returns-in_err-get-2-goal {𝓁}
+least_squares-returns-in_err-get-2 known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    let out = subst (Gets _ _) known.in_err-get-2.is known.get-2.ensures.value in
+    absurd (out (omega only (small, ap length known.deref-4.ensures.value, ap length popped, length-take a.cols T, count)))
+
+pub least_squares-loop-b-init {𝓁} : least_squares-loop-b-init-goal {𝓁}
+least_squares-loop-b-init known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    let rest_is : known.split_at_mut-before.result.1.old ≡ drop k x = known.split_at_mut-before.ensures.rest ∙ ap (drop k) known.deref_mut-2.ensures.before in
+    let front_is : known.split_at_mut-before.result.0.old ≡ take k x = known.split_at_mut-before.ensures.front ∙ ap (take k) known.deref_mut-2.ensures.before in
+    let read_front : get_or (take a.cols T) k [] ≡ get_or T k [] = grind only (elements, lengths, small, count) in
+    let column_is : known.in_ok-get-2.field-0.now ≡ get_or known.borrow-pop.new k [] =
+      sym ((found known.borrow-pop.new k known.in_ok-get-2.field-0.now []
+        (ap (λ l. get_elem? l k) (sym known.deref-4.ensures.value) ∙ (subst (Gets _ _) known.in_ok-get-2.is known.get-2.ensures.value).1)).1) in
+    let column_long : length known.in_ok-get-2.field-0.now ≡ a.rows =
+      ap length (column_is ∙ (λ t. get_or (popped t) k []) ∙ read_front) ∙ new_tall k (omega only (small, count)) in
+    let lent : known.zip.result.left.rest ≡ record { old = known.split_at_mut-before.result.0.old; new = known.borrow-iter_mut.new } =
+      ap (λ (l : Lending Float). l.rest) known.zip.ensures.left ∙ known.iter_mut.ensures.value.0 in
+    pairs_first (λ b r. b ⊟ (r ✕ known.borrow-value.new)) _ _ _
+      (omega only (ap (λ (c : MutValue (List Float)). length c.old) lent, ap length front_is, length-take k x, inside,
+        ap length known.zip.ensures.right, column_long, small, few))
+
+pub least_squares-loop-b-preserved {𝓁} : least_squares-loop-b-preserved-goal {𝓁}
+least_squares-loop-b-preserved known =
+    let (at_x, at_v) = subst (λ r. Zips (Lifted {𝓁} YieldsFirstMut) (Lifted {𝓁} YieldsFirstRef) known.loop-b.b-iterator r known.borrow-next-2.new)
+      known.in-Some-next.is known.next-2.ensures.value in
+    zip_next {𝓁} (λ b r. b ⊟ (r ✕ known.borrow-value.new)) _ _ _ _ _ _ _ _ at_x at_v known.end-b known.loop-b.invariant
+
+pub least_squares-loop-k-preserved {𝓁} : least_squares-loop-k-preserved-goal {𝓁}
+least_squares-loop-k-preserved known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let k : ℕ = known.in-Some.field-0 in
+    let x : List Float = known.loop-k.x in
+    let (_, here, same_start, next_end) = down_some _ _ _ _ _ k known.next.ensures.value.lower known.in-Some.is in
+    let small : k < a.cols = omega only (here, to_end, end_is) in
+    let x_long : length x ≡ a.cols = x_kept ∙ x0_long in
+    let inside : k < length x = omega only (small, x_long) in
+    let rest_is : known.split_at_mut-before.result.1.old ≡ drop k x = known.split_at_mut-before.ensures.rest ∙ ap (drop k) known.deref_mut-2.ensures.before in
+    let front_is : known.split_at_mut-before.result.0.old ≡ take k x = known.split_at_mut-before.ensures.front ∙ ap (take k) known.deref_mut-2.ensures.before in
+    let read_front : get_or (take a.cols T) k [] ≡ get_or T k [] = grind only (elements, lengths, small, count) in
+    let column_is : known.in_ok-get-2.field-0.now ≡ get_or known.borrow-pop.new k [] =
+      sym ((found known.borrow-pop.new k known.in_ok-get-2.field-0.now []
+        (ap (λ l. get_elem? l k) (sym known.deref-4.ensures.value) ∙ (subst (Gets _ _) known.in_ok-get-2.is known.get-2.ensures.value).1)).1) in
+    let column_long : length known.in_ok-get-2.field-0.now ≡ a.rows =
+      ap length (column_is ∙ (λ t. get_or (popped t) k []) ∙ read_front) ∙ new_tall k (omega only (small, count)) in
+    let front_new : known.borrow-iter_mut.new ≡ zip_with (λ b r. b ⊟ (r ✕ known.borrow-value.new)) (take k x) (get_or known.borrow-pop.new k []) =
+      zip_whole {𝓁} (λ b r. b ⊟ (r ✕ known.borrow-value.new)) (record { old = known.split_at_mut-before.result.0.old; new = known.borrow-iter_mut.new }) known.iter_mut.result known.zip.result known.in_ok-get-2.field-0.now
+        known.iter_mut.ensures.value known.zip.ensures.left known.zip.ensures.right
+        (zip_done {𝓁} (λ b r. b ⊟ (r ✕ known.borrow-value.new)) _ _ _ _ _ known.next-2.ensures.value known.in-None.is known.loop-b.invariant)
+      ∙ (λ t. zip_with (λ b r. b ⊟ (r ✕ known.borrow-value.new)) (front_is t) (column_is t)) in
+    let (_, first_lends) = subst (GetsOr _ _ _) known.in_ok-value.is known.first_mut-value.ensures.value in
+    let head_is : known.in_ok-value.field-0.old ≡ get_or x k nought =
+      sym (first_of _ _ first_lends.0) ∙ (λ t. get_or (rest_is t) 0 nought) ∙ get_drop x k inside in
+    let corner_is : known.in_ok-get.field-0.now ≡ get_or known.in_ok-diagonal.field-0 k nought =
+      sym ((found known.in_ok-diagonal.field-0 k known.in_ok-get.field-0.now nought
+        (ap (λ l. get_elem? l k) (sym known.deref-3.ensures.value) ∙ (subst (Gets _ _) known.in_ok-get.is known.get.ensures.value).1)).1) in
+    let value_is : known.borrow-value.new ≡ get_or x k nought ⟋ get_or known.in_ok-diagonal.field-0 k nought =
+      known.end-value ∙ (λ t. head_is t ⟋ corner_is t) in
+    let rest_new : known.split_at_mut-before.result.1.new ≡ known.borrow-value.new ∷ drop (suc k) x =
+      known.end-here ∙ first_lends.1 ∙ (λ t. set (rest_is t) 0 (known.end-value-2 t)) ∙ set_drop x k known.borrow-value.new inside in
+    let x_new : known.borrow-deref_mut-2.new
+        ≡ zip_with (λ b r. b ⊟ (r ✕ (get_or x k nought ⟋ get_or known.in_ok-diagonal.field-0 k nought))) (take k x) (get_or known.borrow-pop.new k [])
+          ++ (get_or x k nought ⟋ get_or known.in_ok-diagonal.field-0 k nought) ∷ drop (suc k) x =
+      sym known.deref_mut-2.ensures.after ∙ known.split_at_mut-before.ensures.writes_back
+      ∙ (λ t. (known.end-before ∙ front_new) t ++ rest_new t)
+      ∙ (λ t. zip_with (λ b r. b ⊟ (r ✕ value_is t)) (take k x) (get_or known.borrow-pop.new k []) ++ value_is t ∷ drop (suc k) x) in
+    let D : List Float = known.in_ok-diagonal.field-0 in
+    let P : List (List Float) = known.borrow-pop.new in
+    ( same_start ∙ from_0
+    , omega only (next_end, here, to_end)
+    , ap length (sym known.deref_mut-2.ensures.after) ∙ known.deref_mut-2.range-last_length ∙ ap length known.deref_mut-2.ensures.before ∙ x_kept
+    , (λ t. cleared float P D (next_end t) (x_new t)) ∙ (λ t. cleared float P D (sym here t) x) ∙ same )
+
+pub least_squares-returns {𝓁} : least_squares-returns-goal {𝓁}
+least_squares-returns known =
+    let a : Matrix = known.args.a.now in
+    let b : List Float = known.args.b.now in
+    let n : ℕ = known.num_columns.result in
+    let n_is : n ≡ a.cols = known.num_columns.ensures.value in
+    let few : a.cols ≤ a.rows = omega only (known.if-m-n.is, n_is, known.num_rows.ensures.value) in
+    let b_long : length b ≡ a.rows = sym known.len.ensures.value ∙ known.if-len-m.is ∙ known.num_rows.ensures.value in
+    let given : Given a b = (few, b_long, ap finite (sym known.as_slice.ensures.value.0) ∙ sym known.finite.ensures.value ∙ known.if-not-finite.is
+      , sym known.finite-else-not-finite.ensures.value ∙ known.if-not-finite-else-not-finite.is) in
+    let (lined_is, tall, long) = lined_facts a b known.columns_of-columns.result known.columns_of-columns.ensures.value b_long in
+    let same_b : known.to_vec.result ≡ b = equal_clones b known.to_vec.result known.to_vec.ensures.value in
+    let pushed : known.borrow-push.new ≡ lined a b =
+      known.push.ensures.value ∙ (λ t. known.columns_of-columns.result ++ [ same_b t ]) ∙ lined_is in
+    let (new_is, made, count, new_tall) = triangle_facts a b known.deref_mut.result.old n known.deref_mut.result.new known.reflect-diagonal.result
+      known.reflect-diagonal.ensures.value (known.deref_mut.ensures.before ∙ pushed) n_is few tall long in
+    let T : List (List Float) = triangle a b in
+    let T_is : known.borrow-deref_mut.new ≡ T = sym known.deref_mut.ensures.after ∙ new_is in
+    let D_is : known.in_ok-diagonal.field-0 ≡ corners a b = grind only (made, known.in_ok-diagonal.is) in
+    let largest_is : known.fold-largest.result ≡ largest a b =
+      folds {h = λ m d. greatest m (abs d)} known.fold-largest.ensures.value (items known.iter.ensures.value)
+        (λ kept x next g h. (h.lower.end-value, h.lower.self-returns ∙ h.lower.max.ensures ∙ ap (greatest kept) h.lower.abs.ensures))
+      ∙ ap (foldl (λ m d. greatest m (abs d)) nought) (known.deref.ensures.value ∙ D_is) in
+    let test_is : known.all.result ≡ regular a b known.args.tolerance =
+      all_pass {view = λ (r : RefValue Float). r.now} {test = λ d. lt (known.args.tolerance ✕ known.fold-largest.result) (abs d)} known.all.ensures.value (items known.iter-2.ensures.value)
+        ((λ x g h. (h.lower.end-value, ap (lt (known.args.tolerance ✕ known.fold-largest.result)) (sym h.lower.abs.ensures) ∙ sym h.lower.self-returns)),
+          λ x g h. ap (lt (known.args.tolerance ✕ known.fold-largest.result)) (sym h.lower.abs.ensures) ∙ sym h.lower.self-returns)
+      ∙ (λ t. all (λ d. lt (known.args.tolerance ✕ largest_is t) (abs d)) ((known.deref-2.ensures.value ∙ D_is) t)) in
+    let popped : known.borrow-pop.new ≡ take a.cols T =
+      known.pop-x.ensures.rest ∙ (λ t. take (length (T_is t) - 1) (T_is t)) ∙ ap (λ k. take k T) (omega only count) in
+    let last_is : known.in_ok-x.field-0 ≡ get_or T a.cols [] =
+      sym ((found T a.cols known.in_ok-x.field-0 []
+        (ap (get_elem? T) (omega only count) ∙ (λ t. get_elem? (sym T_is t) (length (sym T_is t) - 1)) ∙ sym known.pop-x.ensures.last ∙ known.in_ok-x.is)).1) in
+    let x0_is : known.borrow-truncate.new ≡ take a.cols (get_or T a.cols []) =
+      known.truncate.ensures.keeps ∙ (λ t. take (n_is t) (last_is t)) in
+    let x0_long : length known.borrow-truncate.new ≡ a.cols =
+      ap length x0_is ∙ length-take a.cols _ ∙ omega only (new_tall a.cols (omega only count), few) in
+    let (from_0, to_end, x_kept, same) = known.loop-k.invariant in
+    let end_is : known.rev.result.end ≡ a.cols = ap (λ r. r.end) known.rev.ensures.value ∙ n_is in
+    let ended : known.loop-k.k-iterator.end ≡ 0 = omega only (down_none _ _ _ _ _ known.next.ensures.value.lower known.in-None-next.is, from_0) in
+    let x_is : known.loop-k.x ≡ cleared float T (corners a b) a.cols (take a.cols (get_or T a.cols [])) =
+      ap (λ k. cleared float known.borrow-pop.new known.in_ok-diagonal.field-0 k known.loop-k.x) (sym ended) ∙ same
+      ∙ (λ t. cleared float (popped t) (D_is t) (end_is t) (x0_is t))
+      ∙ cleared_take a.cols T (corners a b) a.cols _ omega (omega only count) in
+    (given, sym test_is ∙ known.if-not-all.is, x_is, x_kept ∙ x0_long)

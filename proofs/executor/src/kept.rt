@@ -1,0 +1,82 @@
+//! A `&mut` to an entry that can end only with the key that the entry has. This file is proved by hand.
+//!
+//! A thread takes it. When the scope ends, the owner of the entry knows the key, and thus what the entry says.
+
+use std::cell::{HasKey, Seen};
+use std::marker::Owns;
+
+/// A value, and the value that it was made with. The two have the same key.
+#[derive(Drop)]
+#[keyed_by(HasKey)]
+pub struct Entry<T: HasKey> {
+    pub first: Seen<T>,
+    pub value: T,
+    ghost has_its_key: { T-HasKey.key value ≡ T-HasKey.key first.1 },
+}
+
+impl<T: HasKey> Entry<T> {
+    pub fn new(value: T) -> Entry<T>
+        ensures { (result.value ≡ value) × (result.first.1 ≡ value) }
+    {
+        let first = Seen::of(&value);
+        Entry { first, value }
+    }
+
+    #[partial]
+    fn visit<R, F: FnOnce(&mut T) -> R>(&mut self, work: F) -> R
+        requires allowed { (value : specs.MutValue T) → value.old ≡ self.old.value → F-FnOnce.pre work value }
+        requires keeps_key {
+            (value : specs.MutValue T) (output : R) → value.old ≡ self.old.value
+            → F-FnOnce.post work value output → T-HasKey.key value.new ≡ T-HasKey.key value.old
+        }
+        ensures ran {
+            (value : specs.MutValue T) × (value.old ≡ self.old.value) × F-FnOnce.post work value result
+        }
+        ensures same { self.new.first ≡ self.old.first }
+        panics_only_if { (value : specs.MutValue T) × F-FnOnce.call_once-allows this-call work value panic }
+    {
+        work(&mut self.value)
+    }
+}
+
+/// A contract sees the entry as it is now.
+pub struct Kept<'a, E> {
+    entry: &'a mut E,
+}
+
+unsafe impl<'a, E> Owns for Kept<'a, E> {
+    ghost Value = { E };
+    ghost decode = { λ ends m. E-decode ends (specs.mut_now m) };
+    ghost definition = { specs.kept_definition E-name lifetime-a };
+}
+
+unsafe impl<E: Send> Send for Kept<'_, E> {}
+
+unsafe impl<#[may_dangle] 'a, level m, #[may_dangle] E> Drop<m> for Kept<'a, E> {
+    fn drop(&mut self);
+}
+
+impl<'a, T: HasKey> Kept<'a, Entry<T>> {
+    /// The owner knows now that `first` does not change.
+    pub fn new(entry: &'a mut Entry<T>) -> Self
+        ensures { result ≡ entry.old }
+        ensures keeps { entry.new.first ≡ entry.old.first }
+    {
+        Kept { entry }
+    }
+
+    /// `work(&mut entry.value)`.
+    #[partial]
+    pub fn with<R, F: FnOnce(&mut T) -> R>(self, work: F) -> R
+        requires allowed { (value : specs.MutValue T) → value.old ≡ self.value → F-FnOnce.pre work value }
+        requires keeps_key {
+            (value : specs.MutValue T) (output : R) → value.old ≡ self.value
+            → F-FnOnce.post work value output → T-HasKey.key value.new ≡ T-HasKey.key value.old
+        }
+        ensures ran { (value : specs.MutValue T) × (value.old ≡ self.value) × F-FnOnce.post work value result }
+        panics_only_if { (value : specs.MutValue T) × F-FnOnce.call_once-allows this-call work value panic }
+    {
+        let Kept { entry } = self;
+        entry.visit(work)
+    }
+}

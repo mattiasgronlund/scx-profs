@@ -1,0 +1,91 @@
+-- Reads and writes of vectors, and the loops over pairs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, IsKept, LendsAt
+from Rattle.core.specs.Traits.Iterator use Lending, LendsAll, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.regularized.crate.proofs.Lists use Pairs, found, last_split, pairs_last, pairs_next
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, get_or, length, set, take
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (d : A) where
+  past_end : (l : List A) (i : ℕ) → (i < length l → ⊥) → get_or l i d ≡ d
+  past_end [] i out = refl
+  past_end (x ∷ l) zero out = absurd (out omega)
+  past_end (x ∷ l) (suc i) out = past_end l i (λ small. out (omega only small))
+
+  set_past : (l : List A) (i : ℕ) (y : A) → (i < length l → ⊥) → set l i y ≡ l
+  set_past [] i y out = refl
+  set_past (x ∷ l) zero y out = absurd (out omega)
+  set_past (x ∷ l) (suc i) y out = ap (λ l. x ∷ l) (set_past l i y (λ small. out (omega only small)))
+
+  -- A read that takes `d` past the end
+  pub read_or : (l : List A) (i : ℕ) (o : Option (RefValue A)) (c : Option A) (r : A)
+      → Gets (i < length l) (λ x. get_elem? l i ≡ some x.now) o
+      → c ≡ elim o [ | some x ↦ some x.now | none ↦ none ] → r ≡ elim c [ | some x ↦ x | none ↦ d ]
+      → r ≡ get_or l i d
+  read_or l i (some x) c r (_, at) copied chosen =
+      chosen ∙ (λ t. elim (copied t) [ | some x ↦ x | none ↦ d ]) ∙ sym ((found l i x.now d at).1)
+  read_or l i none c r out copied chosen =
+      chosen ∙ (λ t. elim (copied t) [ | some x ↦ x | none ↦ d ]) ∙ sym (past_end l i out)
+
+  -- The last item of a row and those before it
+  pub split_or : (row : List A) (n : ℕ) (o : Option (RefValue A × RefValue (List A))) (r default : RefValue A × RefValue (List A))
+      → length row ≡ suc n → Gets (0 < length row) (λ it. row ≡ it.1.now ++ [ it.0.now ]) o
+      → r ≡ elim o [ | some v ↦ v | none ↦ default ]
+      → (r.0.now ≡ get_or row n d) × (r.1.now ≡ take n row)
+  split_or row n (some v) r default long (_, parts) chosen =
+      let (last, before) = last_split row v.1.now v.0.now d n parts long in
+      (ap (λ r. r.0.now) chosen ∙ last, ap (λ r. r.1.now) chosen ∙ before)
+  split_or row n none r default long out chosen = absurd (out (omega only long))
+
+  pub last_or : (row : List A) (n : ℕ) (o : Option (RefValue A)) (c : Option A) (r default : A)
+      → length row ≡ suc n → Gets (0 < length row) (λ it. HasAt row (length row - 1) it.now) o
+      → c ≡ elim o [ | some x ↦ some x.now | none ↦ none ] → r ≡ elim c [ | some x ↦ x | none ↦ default ]
+      → r ≡ get_or row n d
+  last_or row n (some v) c r default long (_, at) copied chosen =
+      chosen ∙ (λ t. elim (copied t) [ | some x ↦ x | none ↦ default ])
+        ∙ sym ((found row n v.now d (subst (λ k. get_elem? row k ≡ some v.now) (omega only long) at)).1)
+  last_or row n none c r default long out copied chosen = absurd (out (omega only long))
+
+  -- A write that does nothing past the end
+  pub write_some : (whole : MutValue (List A)) (i : ℕ) (o : Option (MutValue A)) (part : MutValue A) (y : A)
+      → GetsOr (i < length whole.old) (LendsAt whole i) (IsKept whole) o → o ≡ some part → part.new ≡ y
+      → whole.new ≡ set whole.old i y
+  write_some whole i o part y got is ends =
+      let (_, (_, back)) = subst (GetsOr _ _ _) is got in back ∙ ap (set whole.old i) ends
+
+  pub write_none : (whole : MutValue (List A)) (i : ℕ) (o : Option (MutValue A)) (y : A)
+      → GetsOr (i < length whole.old) (LendsAt whole i) (IsKept whole) o → o ≡ none
+      → whole.new ≡ set whole.old i y
+  write_none whole i o y got is =
+      let (out, kept) = subst (GetsOr _ _ _) is got in kept ∙ sym (set_past whole.old i y out)
+
+mod _ {ℓ} {A B : Type 0} (f : A → B → A) where
+  pub zip_next : (before after : Lending A) (right rest : List B) (x : MutValue A) (y : RefValue B) (final goal : List A)
+      → Lifted {ℓ} YieldsFirstMut before (some x) after → Lifted {ℓ} YieldsFirstRef right (some y) rest
+      → x.new ≡ f x.old y.now
+      → Pairs f before.rest.new before.rest.old right final goal → Pairs f after.rest.new after.rest.old rest final goal
+  zip_next before after right rest x y final goal lent read is pairs =
+      pairs_next f _ _ _ _ _ _ _ _ _ _ _ lent.lower.1 lent.lower.0 read.lower is pairs
+
+mod _ {ℓ} {A B : Type 0} (f : A → B → A) where
+  pub zip_done : (before after : Zipping (Lending A) (List B)) (r : Option (MutValue A × RefValue B)) (final goal : List A)
+      → Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before r after → r ≡ none
+      → Pairs f before.left.rest.new before.left.rest.old before.right final goal → final ≡ goal
+  zip_done before after r final goal step is pairs =
+      elim (subst (λ r. Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before r after) is step) [
+        | inl (ended, _) ↦ pairs_last f _ _ _ final goal ended.lower.1.0 ended.lower.0.0 pairs
+        | inr (x, more, ended) ↦ absurd (omega only (pairs.0, ap length more.lower.0, ap length ended.lower.0))
+      ]
+
+  -- The loop over a whole slice and another slice
+  pub zip_whole : (whole : MutValue (List A)) (it : Lending A) (z : Zipping (Lending A) (List B)) (other : List B)
+      → LendsAll whole it → z.left ≡ it → z.right ≡ other
+      → z.left.rest.new ≡ zip_with f z.left.rest.old z.right → whole.new ≡ zip_with f whole.old other
+  zip_whole whole it z other lends left right is =
+      let same : z.left.rest ≡ whole = ap (λ l. l.rest) left ∙ lends.0 in
+      sym (ap (λ m. m.new) same) ∙ is ∙ (λ t. zip_with f (same t).old (right t))

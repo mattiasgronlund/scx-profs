@@ -1,0 +1,471 @@
+//! Point sets and closed point loops: `crates/scx-algo/src/point_set.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/` has the formulas and the promises, which are about the floats that the code
+//! computes.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use errors::Result;
+use extents::Extent3d;
+use fit::{PointSetType, best_fit_plane, best_fit_point};
+use geom::num_line::segment_point_distance;
+use geom::polygon::polygon_area;
+use pseudo_box::{BoxBasis, PseudoBox};
+use vectors::{FloatTests, Point3, UnitVec3};
+
+type Real = MaybeNan<f64>;
+
+/// `f64::total_cmp`, with one NaN: the type does not tell the sign and the bits of a NaN.
+trait FloatOrder: Copy {
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl FloatOrder for Real {
+    ghost ordered = { specs.order_of };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        plain(*self).total_cmp(&plain(*other))
+    }
+}
+
+#[total]
+fn plain(x: Real) -> f64
+    ensures { result ≡ specs.plain x }
+{
+    if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum PointContainment {
+    Unknown,
+    Inside,
+    Outside,
+    OnBoundary,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Deviations {
+    pub max_plane_gap: Real,
+    pub max_centroid_gap: Real,
+}
+
+#[derive(Clone, PartialEq, Drop)]
+pub struct PointSet {
+    points: Vec<Point3>,
+    tol_3d: Real,
+    set_type: PointSetType,
+    centroid: Point3,
+    frame: [UnitVec3; 3],
+    deviations: Option<Deviations>,
+    bbox: Option<Extent3d>,
+    pbox: Option<PseudoBox>,
+}
+
+#[total]
+fn frame_of(v: UnitVec3) -> [UnitVec3; 3]
+    ensures { specs.FrameOf v result }
+{
+    // a unit vector always has a frame
+    let [z, x, y] =
+        v.make_unit_ortho_vectors(None)
+            .unwrap_or([UnitVec3::Z, UnitVec3::X, UnitVec3::Y]);
+    [x, y, z]
+}
+
+#[total]
+fn box_of(frame: [UnitVec3; 3], points: &[Point3]) -> Option<PseudoBox>
+    ensures { result ≡ specs.box_over frame points.now }
+    ensures valid { specs.IfSome specs.ValidBox result }
+    ensures holds { specs.IfSome (λ b. specs.HoldsAll b points.now) result }
+{
+    let [x, y, z] = frame;
+    PseudoBox::bounding(BoxBasis::new(*x, *y, *z)?, points.iter().copied())
+}
+
+impl PointSet {
+    #[total]
+    pub fn new(points: Vec<Point3>, tol_3d: Real) -> Result<Self>
+        ensures { specs.Fitted points (specs.size tol_3d) result }
+    {
+        let tol_3d = tol_3d.abs();
+        let fit = best_fit_plane(&points, tol_3d)?;
+        let axes = [UnitVec3::X, UnitVec3::Y, UnitVec3::Z];
+        let frame = match (fit.set_type, fit.direction) {
+            (PointSetType::Linear, Some(d)) => {
+                // `x` along the line: the line's frame, rolled
+                let [x, y, z] = frame_of(d);
+                [z, x, y]
+            }
+            (PointSetType::Planar | PointSetType::Scattered, Some(n)) => frame_of(n),
+            _ => axes,
+        };
+        Ok(Self::with_frame(
+            points,
+            tol_3d,
+            fit.set_type,
+            fit.point,
+            frame,
+            Some(Deviations {
+                max_plane_gap: fit.max_plane_gap,
+                max_centroid_gap: fit.max_centroid_gap,
+            }),
+        ))
+    }
+
+    #[total]
+    pub fn with_normal(points: Vec<Point3>, tol_3d: Real, normal: UnitVec3) -> Self
+        ensures { specs.WithNormal points (specs.size tol_3d) normal result }
+    {
+        let tol_3d = tol_3d.abs();
+        let centroid = best_fit_point(&points, tol_3d).center;
+        let frame = frame_of(normal);
+        Self::with_frame(points, tol_3d, PointSetType::Planar, centroid, frame, None)
+    }
+
+    #[total]
+    fn with_frame(
+        points: Vec<Point3>,
+        tol_3d: Real,
+        set_type: PointSetType,
+        centroid: Point3,
+        frame: [UnitVec3; 3],
+        deviations: Option<Deviations>,
+    ) -> Self
+        ensures { specs.MadeOf points tol_3d set_type centroid frame deviations result }
+    {
+        let bbox = Extent3d::hull(points.iter().copied());
+        let pbox = box_of(frame, &points);
+        Self {
+            points,
+            tol_3d,
+            set_type,
+            centroid,
+            frame,
+            deviations,
+            bbox,
+            pbox,
+        }
+    }
+
+    #[total]
+    pub fn points(&self) -> &[Point3]
+        ensures { result.now ≡ self.now.points }
+    {
+        &self.points
+    }
+
+    #[total]
+    pub const fn tol_3d(&self) -> Real
+        ensures { result ≡ self.now.tol_3d }
+    {
+        self.tol_3d
+    }
+
+    #[total]
+    pub const fn set_type(&self) -> PointSetType
+        ensures { result ≡ self.now.set_type }
+    {
+        self.set_type
+    }
+
+    #[total]
+    pub const fn centroid(&self) -> Point3
+        ensures { result ≡ self.now.centroid }
+    {
+        self.centroid
+    }
+
+    #[total]
+    pub const fn frame(&self) -> [UnitVec3; 3]
+        ensures { result ≡ self.now.frame }
+    {
+        self.frame
+    }
+
+    #[total]
+    pub const fn normal(&self) -> UnitVec3
+        ensures { result.field-0 ≡ specs.third_of self.now.frame }
+    {
+        self.frame[2]
+    }
+
+    #[total]
+    pub const fn deviations(&self) -> Option<Deviations>
+        ensures { result ≡ self.now.deviations }
+    {
+        self.deviations
+    }
+
+    #[total]
+    pub const fn bbox(&self) -> Option<Extent3d>
+        ensures { result ≡ self.now.bbox }
+    {
+        self.bbox
+    }
+
+    #[total]
+    pub const fn pbox(&self) -> Option<PseudoBox>
+        ensures { result ≡ self.now.pbox }
+    {
+        self.pbox
+    }
+
+    #[total]
+    pub fn tight_pbox(&self) -> Option<PseudoBox>
+        requires { length self.now.points < 2 ^ 31 }
+        ensures { specs.TightOf self.now.points self.now.pbox result }
+    {
+        self.pbox.map(|b| self.tighten(b))
+    }
+
+    #[total]
+    pub fn tight_pbox_about(&self, z: UnitVec3) -> Option<PseudoBox>
+        requires { length self.now.points < 2 ^ 31 }
+        ensures { specs.TightAbout self.now.points z result }
+    {
+        let [zz, x, y] = z.make_unit_ortho_vectors(None).ok()?;
+        box_of([x, y, zz], &self.points).map(|b| self.tighten(b))
+    }
+
+    #[total]
+    fn tighten(&self, start: PseudoBox) -> PseudoBox
+        requires { length self.now.points < 2 ^ 31 }
+        ensures { specs.Tightened self.now.points start result }
+    {
+        let points = &self.points;
+        let [x0, y0, z] = start.basis().vectors();
+        let flat: Vec<[Real; 2]> = points
+            .iter()
+            .map(|p| ensures { result ≡ specs.flat x0.now y0.now p.now } { [p.to_vec().dot(x0), p.to_vec().dot(y0)] })
+            .filter(|q| ensures { result ≡ specs.is_finite_pair q.now } { q[0].is_finite() && q[1].is_finite() })
+            .collect();
+        let Some([ex, ey]) = least_area_direction(&convex_hull(flat)) else {
+            return start;
+        };
+        let turned = BoxBasis::new(ex * x0 + ey * y0, -ey * x0 + ex * y0, z)
+            .and_then(|basis| ensures { specs.Bounds basis points.now result } { PseudoBox::bounding(basis, points.iter().copied()) });
+        match turned {
+            Some(b) if b.xy_area() < start.xy_area() => b,
+            _ => start,
+        }
+    }
+}
+
+#[total]
+fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
+    ensures { specs.HullOf pts result }
+{
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    let turn = |o: [Real; 2], a: [Real; 2], b: [Real; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut hull: Vec<[Real; 2]> = Vec::with_capacity(pts.len() + 1);
+    // the lower chain left to right, then the upper one back
+    for pass in [pts.as_slice(), &[]] {
+        let _ = pass;
+    }
+    for &p in &pts {
+        while let [.., a, b] = hull[..] {
+            if turn(a, b, p) > 0.0 {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in pts.iter().rev().skip(1) {
+        while hull.len() >= lower {
+            let [.., a, b] = hull[..] else { break };
+            if turn(a, b, p) > 0.0 {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    // the last point is the first again
+    hull.pop();
+    hull
+}
+
+#[total]
+fn least_area_direction(hull: &[[Real; 2]]) -> Option<[Real; 2]>
+    requires { length hull.now < 2 ^ 32 }
+    ensures { specs.DirectionOf hull.now result }
+{
+    let m = hull.len();
+    let at = |i: usize| -> [Real; 2]
+        requires { 0 < m.now }
+        ensures { result ≡ specs.at hull.now m.now i }
+    { hull.get(i % m).copied().unwrap_or([0.0; 2]) };
+    let dot = |a: [Real; 2], d: [Real; 2]| -> Real ensures { result ≡ specs.along a d } { a[0] * d[0] + a[1] * d[1] };
+    let edge = |i: usize| -> [Real; 2]
+        requires { i < at.now.m.now × at.now.m.now < 2 ^ 32 }
+        ensures { specs.IsEdge at.now.hull.now at.now.m.now i result }
+    {
+        let (a, b) = (at(i), at(i + 1));
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = MaybeNan::new(f64::from_bits(
+            fmath_root::hypot(f64::from_bits(dx.to_bits()), f64::from_bits(dy.to_bits())).to_bits(),
+        ));
+        [dx / len, dy / len]
+    };
+    match m {
+        0 | 1 => return None,
+        2 => return Some(edge(0)),
+        _ => {}
+    }
+    // the far vertex along the edge, across it (the inward normal), and back along it
+    let e0 = edge(0);
+    let n0 = [-e0[1], e0[0]];
+    // `arg(&|i| ..)` of the Rust code, with the key in its place: `dyn Fn` has no contract.
+    let mut far = (1..m).fold(0, |best: usize, i|
+        requires { best < at.now.m.now × i < at.now.m.now }
+        ensures { result < at.now.m.now }
+    { if dot(at(i), e0) > dot(at(best), e0) { i } else { best } });
+    let mut top = (1..m).fold(0, |best: usize, i|
+        requires { best < at.now.m.now × i < at.now.m.now }
+        ensures { result < at.now.m.now }
+    { if dot(at(i), n0) > dot(at(best), n0) { i } else { best } });
+    let mut back = (1..m).fold(0, |best: usize, i|
+        requires { best < at.now.m.now × i < at.now.m.now }
+        ensures { result < at.now.m.now }
+    { if -dot(at(i), e0) > -dot(at(best), e0) { i } else { best } });
+    let mut best: Option<(Real, [Real; 2])> = None;
+    for i in 0..m {
+        let e = edge(i);
+        let n = [-e[1], e[0]];
+        // each extreme only moves forward as the edge turns; m steps bound each walk
+        for _ in 0..m {
+            if dot(at(far + 1), e) > dot(at(far), e) {
+                far += 1;
+            } else {
+                break;
+            }
+        }
+        for _ in 0..m {
+            if dot(at(top + 1), n) > dot(at(top), n) {
+                top += 1;
+            } else {
+                break;
+            }
+        }
+        for _ in 0..m {
+            if dot(at(back + 1), e) < dot(at(back), e) {
+                back += 1;
+            } else {
+                break;
+            }
+        }
+        let area = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
+        if best.is_none_or(|(a, _)| area < a) {
+            best = Some((area, e));
+        }
+    }
+    best.map(|(_, e)| e)
+}
+
+#[derive(Clone, PartialEq, Drop)]
+pub struct PointLoop {
+    set: PointSet,
+}
+
+impl PointLoop {
+    #[total]
+    pub const fn new(set: PointSet) -> Self
+        ensures { result.set ≡ set }
+    {
+        Self { set }
+    }
+
+    #[total]
+    pub const fn set(&self) -> &PointSet
+        ensures { result.now ≡ self.now.set }
+    {
+        &self.set
+    }
+
+    #[total]
+    pub fn area(&self) -> Real
+        ensures { result ≡ specs.polygon_area self.now.set.points (specs.third_of self.now.set.frame) }
+    {
+        polygon_area(&self.set.points, self.set.normal())
+    }
+
+    #[total]
+    fn quadrant(&self, origin: Point3, test: Point3) -> i32
+        ensures { result ≡ specs.quadrant self.now.set.frame origin test }
+        ensures range { specs.IsQuadrant result }
+    {
+        let v = test - origin;
+        let [x, y, _] = self.set.frame;
+        match (v.dot(*x) > 0.0, v.dot(*y) > 0.0) {
+            (true, true) => 0,
+            (true, false) => 3,
+            (false, true) => 1,
+            (false, false) => 2,
+        }
+    }
+
+    #[total]
+    pub fn containment(&self, point: Point3) -> PointContainment
+        requires { length self.now.set.points < 2 ^ 30 }
+        ensures { result ≡ specs.contained self.now.set.tol_3d self.now.set.frame self.now.set.bbox self.now.set.points point }
+    {
+        let tol = self.set.tol_3d;
+        let points = &self.set.points;
+        let (Some(bbox), Some(&last)) = (self.set.bbox, points.last()) else {
+            return PointContainment::Outside;
+        };
+        if !bbox.contains_point(point, tol) {
+            return PointContainment::Outside;
+        }
+        let normal = self.set.normal();
+        let mut this_pt = last;
+        let mut prev_quad = self.quadrant(point, this_pt);
+        let mut accum = 0;
+        for &p in points {
+            let prev_pt = this_pt;
+            this_pt = p;
+            if this_pt.closer_than(tol, point) {
+                return PointContainment::OnBoundary;
+            }
+            let this_quad = self.quadrant(point, this_pt);
+            let delta = this_quad - prev_quad;
+            if delta != 0 {
+                if segment_point_distance(prev_pt, this_pt, point).0 <= tol {
+                    return PointContainment::OnBoundary;
+                }
+                accum += match delta {
+                    1 | -3 => 1,
+                    -1 | 3 => -1,
+                    // a diagonal step: clockwise or counter-clockwise about the point
+                    _ if (prev_pt - point).cross(this_pt - point).dot(*normal) > 0.0 => 2,
+                    _ => -2,
+                };
+            }
+            prev_quad = this_quad;
+        }
+        match accum {
+            -1..=1 => PointContainment::Outside,
+            -5..=-3 | 3..=5 => PointContainment::Inside,
+            _ => PointContainment::Unknown,
+        }
+    }
+}

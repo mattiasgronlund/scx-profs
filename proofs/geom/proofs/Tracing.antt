@@ -1,0 +1,145 @@
+-- The steps of the specification of `path_runs_inside`: what the rest of the path gives, the whole path gives.
+from Prim.Native.Nat use suc, zero as nothing, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use AtEachIndex, IsFirstAfter
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Traits.Iterator use Folds, Lifted, Mapping, Maps, Runs, Turn, YieldsFirstBy, begins, turns
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.geom.specs use
+    Along, Crosses, Edge, Finishes, Free, IsClosed, IsCuts, IsDeep, IsLeast, IsShallow, IsToSegment, RunsInside, Stretch, Traces,
+    crossed_at, end_of, first_outside, middle, on_piece, region_edges, spread
+from Rattle.vectors.specs use IsHypot, gap2, one, zero
+from Rattle.vectors.types use Point2, Vec2
+from RattleFloats.Ieee use Float, le
+from RattleGenerated.Prelude use None, Option, Some
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Regions : Type 0
+Regions = List (List (List (Point2 Float)))
+
+-- ---- Windows
+
+pub two_first : {A : Type 0} (l w : List A) (p q : A) → 2 ≤ length l → w ≡ take 2 l → w ≡ p ∷ drop 1 w → drop 1 w ≡ q ∷ drop 2 w
+    → (left : List A) × (l ≡ p ∷ q ∷ left) × (drop 1 l ≡ q ∷ left)
+two_first [] w p q fits _ _ _ = absurd (omega only fits)
+two_first (x ∷ []) w p q fits _ _ _ = absurd (omega only fits)
+two_first (x ∷ y ∷ l) w p q fits is first second =
+    let x_is : x ≡ p = grind only (is, first) in
+    let y_is : y ≡ q = grind only (is, second) in
+    (l, (λ i. x_is i ∷ y_is i ∷ l), λ i. y_is i ∷ l)
+
+pub one_only : {A : Type 0} (l : List A) (q : A) → length l ≡ 1 → l ≡ q ∷ drop 1 l → l ≡ q ∷ []
+one_only [] q is _ = absurd (omega only is)
+one_only (x ∷ []) q _ first = first
+one_only (x ∷ y ∷ l) q is _ = absurd (omega only is)
+
+mod _ (regions : Regions) (margin : Float) where
+  pub one_point : (path : List (Point2 Float)) (q : Point2 Float) (result : Bool) → path ≡ q ∷ []
+      → (IsDeep regions margin q × (result ≡ true)) ⊎ (IsShallow regions margin q × (result ≡ false))
+      → RunsInside path regions margin result
+  one_point path q result is holds = subst (λ l. RunsInside l regions margin result) (sym is) holds
+
+  pub whole_path : (path : List (Point2 Float)) (result : Bool) → (length path ≡ 1 → ⊥)
+      → Traces regions margin path path [] result → RunsInside path regions margin result
+  whole_path [] result more traces = traces
+  whole_path (q ∷ []) result more traces = absurd (more omega)
+  whole_path (p ∷ q ∷ path) result more traces = traces
+
+  pub no_corner : (path left : List (Point2 Float)) (pieces : List Stretch) (result : Bool) → length left < 2
+      → Finishes regions margin path pieces result → Traces regions margin path left pieces result
+  no_corner path [] pieces result fits ends = ends
+  no_corner path (p ∷ []) pieces result fits ends = ends
+  no_corner path (p ∷ q ∷ left) pieces result fits ends = absurd (omega only fits)
+
+  pub no_cut : (p : Point2 Float) (r : Vec2 Float) (result : Bool) (Next : List Stretch → Type 0) (ts : List Float) (pieces : List Stretch)
+      → length ts < 2 → Next pieces → Along regions margin p r result Next ts pieces
+  no_cut p r result Next [] pieces fits next = next
+  no_cut p r result Next (t ∷ []) pieces fits next = next
+  no_cut p r result Next (t0 ∷ t1 ∷ ts) pieces fits next = absurd (omega only fits)
+
+  -- The cuts of the next piece of the path.
+  pub enters : (path all after left : List (Point2 Float)) (p q : Point2 Float) (r : Vec2 Float) (ts sorted : List Float)
+      (pieces : List Stretch) (result : Bool)
+      → all ≡ p ∷ q ∷ left → after ≡ q ∷ left → r ≡ gap2 q p → sorted ≡ ts
+      → IsCuts p r (region_edges regions) ts
+      → Along regions margin p r result (λ made. Traces regions margin path after made result) sorted pieces
+      → Traces regions margin path all pieces result
+  enters path all after left p q r ts sorted pieces result all_is after_is r_is sorted_is cuts along =
+      subst (λ l. Traces regions margin path l pieces result) (sym all_is)
+        (ts, subst (λ r. IsCuts p r (region_edges regions) ts) r_is cuts,
+          subst (λ r. Along regions margin p r result (λ made. Traces regions margin path (q ∷ left) made result) ts pieces) r_is
+            (subst (λ l. Along regions margin p r result (λ made. Traces regions margin path l made result) ts pieces) after_is
+              (subst (λ l. Along regions margin p r result (λ made. Traces regions margin path after made result) l pieces) sorted_is along)))
+
+-- ---- The least distance
+
+mod _ {ℓ} {F G : Type 0} {measures : F → RefValue Edge → Float → F → Type ℓ} {turn : Turn {ℓ} G Float Float}
+    (q : Point2 Float) (function : F)
+    (measured : (e : RefValue Edge) (here : Float) (g : F) → measures function e here g → IsToSegment q e.now.0 e.now.1 here × (g ≡ function))
+    (joined : (f : G) (so_far here next : Float) (g : G) → turn f so_far here next g → next ≡ least so_far here) where
+  least_on : (it : Mapping (List Edge) F) (start : Float) (g : G) (rest : Mapping (List Edge) F) (f : G) (so_far : Float)
+      → it.function ≡ function
+      → Runs (Maps (Lifted {ℓ} (YieldsFirstBy (λ (r : RefValue Edge). r.now))) measures) turn it g start rest f so_far
+      → (rest.function ≡ function) × ((far : Float) → IsLeast q so_far rest.source far → IsLeast q start it.source far)
+  least_on it start g rest f so_far is begins = (is, λ far has. has)
+  least_on it start g rest f so_far is (turns before h kept here _ _ _ runs (e, first, called) turned) =
+      let (same, goes) = least_on it start g before h kept is runs in
+      let (near, still) = measured e here rest.function (subst (λ f. measures f e here rest.function) same called) in
+      (still, λ far has. goes far (subst (λ l. IsLeast q kept l far) (sym first.lower)
+        (here, near, subst (λ s. IsLeast q s rest.source far) (joined h kept here so_far f turned) has)))
+
+
+pub least_of {ℓ} : {F G : Type 0} {measures : F → RefValue Edge → Float → F → Type ℓ} {turn : Turn {ℓ} G Float Float}
+    (q : Point2 Float) (function : F) (it : Mapping (List Edge) F) (edges : List Edge) (start : Float) (g : G) (far : Float)
+    → Folds (Maps (Lifted {ℓ} (YieldsFirstBy (λ (r : RefValue Edge). r.now))) measures) turn it g start far
+    → ((e : RefValue Edge) (here : Float) (g : F) → measures function e here g → IsToSegment q e.now.0 e.now.1 here × (g ≡ function))
+    → ((f : G) (so_far here next : Float) (g : G) → turn f so_far here next g → next ≡ least so_far here)
+    → it.function ≡ function → it.source ≡ edges
+    → IsLeast q start edges far
+least_of q function it edges start g far (rest, f, runs, after, ended) measured joined same is =
+    subst (λ l. IsLeast q start l far) is
+      ((least_on q function measured joined it start g rest f far same runs).1 far (subst (λ l. IsLeast q far l far) (sym ended.0.lower.0) refl))
+
+-- ---- The same crossings by other names
+
+pub crosses_as {ℓ m} : (Held : Point2 Float → Bool → Type ℓ) (Clear : Point2 Float → Float → Type ℓ)
+    (Held' : Point2 Float → Bool → Type m) (Clear' : Point2 Float → Float → Type m)
+    → ((q : Point2 Float) (r : Bool) → Held q r → Held' q r) → ((q : Point2 Float) (d : Float) → Clear q d → Clear' q d)
+    → (far left : Float) (run : List Edge) (result : Bool)
+    → Crosses Held Clear far left run result → Crosses Held' Clear' far left run result
+crosses_as Held Clear Held' Clear' held clear far left [] result none_ = record { lower = none_.lower }
+crosses_as Held Clear Held' Clear' held clear far left (e ∷ run) result (step, is, inr (more, rest)) =
+    (step, is, inr (more, crosses_as Held Clear Held' Clear' held clear far (left - step) run result rest))
+crosses_as Held Clear Held' Clear' held clear far left (e ∷ run) result (step, is, inl (here, inl (out, same))) =
+    (step, is, inl (here, inl (held _ _ out, same)))
+crosses_as Held Clear Held' Clear' held clear far left (e ∷ run) result (step, is, inl (here, inr (in_, d, near, same))) =
+    (step, is, inl (here, inr (held _ _ in_, d, clear _ _ near, same)))
+
+-- ---- The first piece outside
+
+pub all_inside : (l : List Stretch) → AtEachIndex (λ s. s.2 ≡ true) l → first_outside l ≡ None
+all_inside [] each = refl
+all_inside ((a, b, false) ∷ l) each = absurd (true≢false (sym (each 0 (a, b, false) omega)))
+all_inside ((a, b, true) ∷ l) each =
+    ap (λ o. elim o [ Some i ↦ Some (suc i) | None ↦ None ]) (all_inside l (λ i default inside. each (suc i) default (omega only inside)))
+
+pub one_outside : (l : List Stretch) (i : ℕ) (x : Stretch) → IsFirstAfter (λ s. s.2 ≡ true) l i x → x.2 ≡ false → first_outside l ≡ Some i
+one_outside [] i x (inside, _, _) out = absurd (omega only inside)
+one_outside ((a, b, false) ∷ l) nothing x at out = refl
+one_outside ((a, b, false) ∷ l) (suc i) x (_, _, each) out = absurd (true≢false (sym (each 0 (a, b, false) omega)))
+one_outside ((a, b, true) ∷ l) nothing x (_, is, _) out = absurd (true≢false (ap (λ (s : Stretch). s.2) (is x) ∙ out))
+one_outside ((a, b, true) ∷ l) (suc i) x (inside, is, each) out =
+    ap (λ o. elim o [ Some i ↦ Some (suc i) | None ↦ None ])
+      (one_outside l i x (omega only inside, is, λ j default below. each (suc j) default (omega only below)) out)
+
+-- ---- The ends of the path
+
+pub last_is_end : (p : Point2 Float) (path : List (Point2 Float)) (x : Point2 Float) → get_elem? (p ∷ path) (length path) ≡ Some x → x ≡ end_of p path
+last_is_end p [] x at = grind only at
+last_is_end p (q ∷ path) x at = last_is_end q path x at

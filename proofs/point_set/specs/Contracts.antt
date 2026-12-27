@@ -1,0 +1,161 @@
+-- What the functions promise that is not only a formula.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, ◌/◌
+from Rattle.errors.types use NumError
+from Rattle.extents.specs use Valid3, hull3
+from Rattle.extents.types use Extent3d
+from Rattle.fit.specs use BestPlane, fit_of
+from Rattle.fit.types use PlaneFit, PointSetType
+from Rattle.point_set.specs.Formulas use along, area_along, at, box_over, first, flattened, inward, origin, second, tightened, turn
+from Rattle.point_set.types use Deviations, PointSet
+from Rattle.pseudo_box.specs use HoldsAll, ValidBox, bounding, xy_area
+from Rattle.pseudo_box.types use BoxBasis, PseudoBox
+from Rattle.ranges.specs use IfSome
+from Rattle.vectors.specs use IsFrame, has_unit, third, unit
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.List use get_elem?, length
+from std.Bool use cond, false, true
+from std.List use List, Mem, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+use Rattle.vectors.specs as vector
+
+abbrev pub Every : {A : Type 0} → (A → Type 0) → List A → Type 0
+Every P [] = Unit {0}
+Every P (x ∷ xs) = P x × Every P xs
+
+-- ---- The set
+
+abbrev pub axes : List UnitVec3
+axes = record { field-0 = record { x = vector.one; y = vector.zero; z = vector.zero } }
+    ∷ record { field-0 = record { x = vector.zero; y = vector.one; z = vector.zero } }
+    ∷ record { field-0 = record { x = vector.zero; y = vector.zero; z = vector.one } } ∷ []
+
+-- The third axis is the unit vector of `v`, and the others are those of `make_unit_ortho_vectors`. A `v` with no unit
+-- vector, which no public function of `vector3d` gives, has the axes.
+abbrev pub FrameOf : UnitVec3 → List UnitVec3 → Type 0
+FrameOf v f =
+    ((has_unit v.field-0 ≡ true) × (x : UnitVec3) × (y : UnitVec3) × (z : UnitVec3) × (f ≡ x ∷ y ∷ z ∷ [])
+        × IsFrame (z ∷ x ∷ y ∷ []) (unit v.field-0) (third (unit v.field-0)))
+    ⊎ ((has_unit v.field-0 ≡ false) × (f ≡ axes))
+
+-- The frame of a fit: a line has its direction as `x`, a plane has its normal as `z`, and the others have the axes.
+abbrev pub FrameFor : PointSetType → Option UnitVec3 → List UnitVec3 → Type 0
+FrameFor PointSetType.Linear (Some d) f =
+    (x : UnitVec3) × (y : UnitVec3) × (z : UnitVec3) × FrameOf d (x ∷ y ∷ z ∷ []) × (f ≡ z ∷ x ∷ y ∷ [])
+FrameFor PointSetType.Planar (Some n) f = FrameOf n f
+FrameFor PointSetType.Scattered (Some n) f = FrameOf n f
+FrameFor _ _ f = f ≡ axes
+
+-- The boxes are those of the points, the ends of their intervals are finite and in order, and the box of the frame holds
+-- the float coordinates of each point.
+abbrev pub Boxed : PointSet → Type 0
+Boxed s =
+    (s.bbox ≡ hull3 s.points) × (s.pbox ≡ box_over s.frame s.points)
+    × IfSome Valid3 s.bbox × IfSome ValidBox s.pbox × IfSome (λ b. HoldsAll b s.points) s.pbox
+
+abbrev pub MadeOf : List (Point3 Float) → Float → PointSetType → Point3 Float → List UnitVec3 → Option Deviations → PointSet → Type 0
+MadeOf points tol kind centroid frame deviations s =
+    (s.points ≡ points) × (s.tol_3d ≡ tol) × (s.set_type ≡ kind) × (s.centroid ≡ centroid) × (s.frame ≡ frame)
+    × (s.deviations ≡ deviations) × Boxed s
+
+-- The fields are those of the plane fit, and an error is the one of the plane fit.
+abbrev pub Fitted : List (Point3 Float) → Float → Result PointSet NumError → Type 0
+Fitted points tol (Ok s) =
+    (fit : PlaneFit) × BestPlane points tol (Ok fit) × FrameFor fit.set_type fit.direction s.frame
+    × MadeOf points tol fit.set_type fit.point s.frame
+        (Some (record { max_plane_gap = fit.max_plane_gap; max_centroid_gap = fit.max_centroid_gap })) s
+Fitted points tol (Err e) = BestPlane points tol (Err e)
+
+abbrev pub WithNormal : List (Point3 Float) → Float → UnitVec3 → PointSet → Type 0
+WithNormal points tol normal s =
+    FrameOf normal s.frame × MadeOf points tol PointSetType.Planar (fit_of points tol).center s.frame None s
+
+-- ---- The loop
+
+abbrev pub IsQuadrant : ℤ → Type 0
+IsQuadrant (pos n) = n ≤ 3
+IsQuadrant (negsuc _) = ⊥
+
+-- ---- The hull
+
+-- Each three consecutive points of the list pass the float test of a left turn.
+abbrev pub Chain : List (List Float) → Type 0
+Chain (o ∷ a ∷ b ∷ rest) = (lt origin (turn o a b) ≡ true) × Chain (a ∷ b ∷ rest)
+Chain _ = Unit {0}
+
+-- The hull goes from `a` to `z` and back to `a`. The float test holds at each vertex but `a` and `z`.
+abbrev pub Round : List (List Float) → Type 0
+Round r =
+    (a : List Float) × (z : List Float) × (middle : List (List Float)) × (upper : List (List Float))
+    × (r ≡ (a ∷ middle) ++ (z ∷ upper)) × Chain ((a ∷ middle) ++ [ z ]) × Chain ((z ∷ upper) ++ [ a ])
+
+-- Each vertex is one of the points. A point can be a vertex two times, but the hull has less than twice as many vertices as points.
+abbrev pub HullOf : List (List Float) → List (List Float) → Type 0
+HullOf points r =
+    Every (λ v. Mem v points) r × ((length r ≤ length points) ⊎ (length r + 2 ≤ 2 * length points))
+    × ((length r < 3) ⊎ Round r)
+
+-- ---- The least rectangle
+
+-- `e` is the edge from the vertex `i` to the next one, divided by a `hypot` of it.
+abbrev pub IsEdge : (hull : List (List Float)) (m i : ℕ) → List Float → Type 0
+IsEdge hull m i e =
+    let dx = first (at hull m (suc i)) - first (at hull m i) in
+    let dy = second (at hull m (suc i)) - second (at hull m i) in
+    (size : Float) × vector.IsHypot (record { x = dx; y = dy }) size × (e ≡ (dx / size) ∷ (dy / size) ∷ [])
+
+-- `area` is the float area of the rectangle along the edge `i` to the vertices `far` and `back` along the edge and `top` across it.
+-- For each of the three, the next vertex does not go farther.
+abbrev pub IsRectangle : (hull : List (List Float)) (m i : ℕ) → List Float → Float → Type 0
+IsRectangle hull m i e area =
+    (far : ℕ) × (top : ℕ) × (back : ℕ)
+    × (lt (along (at hull m far) e) (along (at hull m (suc far)) e) ≡ false)
+    × (lt (along (at hull m top) (inward e)) (along (at hull m (suc top)) (inward e)) ≡ false)
+    × (lt (along (at hull m (suc back)) e) (along (at hull m back) e) ≡ false)
+    × (area ≡ area_along hull m i e far top back)
+
+-- `e` is the direction of one of the first `n` edges, `area` is its float area, and no area of the other edges is less.
+abbrev pub Least : (hull : List (List Float)) (m n : ℕ) → Float → List Float → Type 0
+Least hull m n area e =
+    ((k : ℕ) × (k < n) × IsEdge hull m k e × IsRectangle hull m k e area)
+    × ((j : ℕ) → j < n → (d : List Float) × (other : Float) × IsEdge hull m j d × IsRectangle hull m j d other × (lt other area ≡ false))
+
+-- A hull of two points has one edge, and with fewer there is none.
+abbrev pub DirectionOf : List (List Float) → Option (List Float) → Type 0
+DirectionOf hull None = length hull < 2
+DirectionOf hull (Some e) =
+    ((length hull ≡ 2) × IsEdge hull (length hull) 0 e)
+    ⊎ ((3 ≤ length hull) × (area : Float) × Least hull (length hull) (length hull) area e)
+
+-- ---- The tight box
+
+-- The box of a basis around the points.
+abbrev pub Bounds : BoxBasis → List (Point3 Float) → Option PseudoBox → Type 0
+Bounds basis points r = (r ≡ bounding basis points) × IfSome ValidBox r × IfSome (λ b. HoldsAll b points) r
+
+-- `r` is `start`, or a box of the points with the third vector of `start` and a smaller base.
+abbrev pub Tightened : List (Point3 Float) → PseudoBox → PseudoBox → Type 0
+Tightened points start r =
+    (hull : List (List Float)) × (d : Option (List Float)) × HullOf (flattened start points) hull × DirectionOf hull d
+    × (r ≡ tightened start points d)
+    × ((r ≡ start) ⊎ (lt (xy_area r) (xy_area start) ≡ true))
+    × (HoldsAll start points → HoldsAll r points) × (ValidBox start → ValidBox r)
+
+abbrev pub TightOf : List (Point3 Float) → Option PseudoBox → Option PseudoBox → Type 0
+TightOf points (Some start) (Some r) = Tightened points start r
+TightOf _ None None = Unit {0}
+TightOf _ _ _ = ⊥
+
+-- The box in the frame of `z` is the start. Without a direction there is no frame.
+abbrev pub TightAbout : List (Point3 Float) → UnitVec3 → Option PseudoBox → Type 0
+TightAbout points v r =
+    ((has_unit v.field-0 ≡ false) × (r ≡ None))
+    ⊎ ((has_unit v.field-0 ≡ true) × (x : UnitVec3) × (y : UnitVec3) × (z : UnitVec3)
+        × IsFrame (z ∷ x ∷ y ∷ []) (unit v.field-0) (third (unit v.field-0))
+        × TightOf points (box_over (x ∷ y ∷ z ∷ []) points) r
+        × IfSome ValidBox r × IfSome (λ b. HoldsAll b points) r)

@@ -1,0 +1,356 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Replay ⦃this_target : ThisTarget⦄ where
+
+-- The comparisons of `Block::apply` say that the block fits, and its writes give the state after the block.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.budget.specs use left
+from Rattle.budget.types use Budget
+from Rattle.cdt.contracts use Tri-impl-PartialEq-members
+from Rattle.cdt.crate.needs use
+    replay-impl-Block-apply-returns-clause-applies-goal,
+    replay-impl-Block-apply-returns-in_err-charge-clause-fails-goal,
+    replay-impl-Block-apply-returns-in_err-ok_or-clause-fails-goal,
+    replay-impl-Block-apply-returns-in_err-tri_mut-clause-fails-goal,
+    replay-impl-Block-apply-returns-then-not-all-clause-refuses-goal,
+    replay-impl-Watch-for-Trace-read-returns-goal, replay-impl-Watch-for-Trace-write-returns-goal
+from Rattle.cdt.crate.closures use
+    replay-impl-Block-apply-closure-1-FnMut-members, replay-impl-Block-apply-closure-2-FnMut-members
+from Rattle.cdt.specs.Mesh use slot
+from Rattle.cdt.specs.Replay use Every, Fits, Kept, Stable, fresh, replayed
+from Rattle.cdt.types use Cdt, Tri, replay-Block as Block
+from Rattle.core.contracts use
+    cmp-impl-PartialEq-for-A-members, cmp-scalars-impl-PartialEq-for-bool-members,
+    option-Option-impl-PartialEq-eq-ensures-as-written, slice-impl-RefSlice-a-T-get-ensures-as-written,
+    slice-index-impl-SliceIndex-a-T-for-usize-members
+from Rattle.core.crate.impls.Scalars use cmp-scalars-impl-PartialEq-for-u8-eq
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, nat_eq_is_eqb, same_if_list_eq
+from Rattle.core.specs.Lemmas.Traits.Listing.Items use copied, items
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use all_pass
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Traits.Iterator use Copies, Lifted, YieldsFirstRef
+from Rattle.core.specs.Traits.Iterator.Results use Checks
+from RattleLanguage.Options use all
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, get_elem?-eq-none, length, set
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The comparisons, as tests
+abbrev same_name {𝓁} : ℕ → ℕ → Bool
+same_name = cmp-scalars-impl-PartialEq-for-u8-eq {𝓁}
+
+abbrev same_tri {𝓁} : Tri → Tri → Bool
+same_tri x y =
+    list_eq (same_name {𝓁}) x.v y.v
+    && (list_eq (same_name {𝓁}) x.n y.n && (list_eq (same_name {𝓁}) x.c y.c && true)) && true
+
+abbrev marks : Option Bool → Bool
+marks (some mark) = mark
+marks none = false
+
+abbrev stands : List Bool → ℕ → Bool
+stands same v = marks (get_elem? same (slot v))
+
+abbrev there {𝓁} : Option Tri → Tri → Bool
+there (some x) tri = same_tri {𝓁} x tri
+there none _ = false
+
+abbrev holds {𝓁} : List Tri → List Bool → ℕ × Tri → Bool
+holds tris same w = there {𝓁} (get_elem? tris w.0) w.1 && all (stands same) w.1.v
+
+alike {𝓁} : (x y : ℕ) → same_name {𝓁} x y ≡ true → x ≡ y
+alike x y is = grind (is)
+
+itself {𝓁} : (x : ℕ) → same_name {𝓁} x x ≡ true
+itself x = grind
+
+lists {𝓁} : (xs ys : List ℕ) → list_eq (same_name {𝓁}) xs ys ≡ true ↔ xs ≡ ys
+lists xs ys =
+    ( λ e. same_if_list_eq _ xs ys e (alike {𝓁})
+    , λ is. subst (λ it. list_eq (same_name {𝓁}) xs it ≡ true) is (list_eq_itself _ xs (itself {𝓁})) )
+
+tris_are {𝓁} : (x y : Tri) → same_tri {𝓁} x y ≡ true ↔ x ≡ y
+tris_are (record { v = v; n = n; c = c }) (record { v = v'; n = n'; c = c' }) =
+    ( λ e. grind only (e, lists {𝓁} v v', lists {𝓁} n n', lists {𝓁} c c')
+    , λ is. grind only (ap (λ t. t.v) is, ap (λ t. t.n) is, ap (λ t. t.c) is, lists {𝓁} v v', lists {𝓁} n n', lists {𝓁} c c') )
+
+-- A test that is true of each item
+every : {B : Type 0} (test : B → Bool) (M : B → Type 0) → ((x : B) → test x ≡ true ↔ M x)
+    → (xs : List B) → all test xs ≡ true ↔ Every M xs
+every test M each [] = (λ _. tt, λ _. refl)
+every test M each (x ∷ xs) =
+    let (into, back) = each x in
+    let (others, all_back) = every test M each xs in
+    ( λ e. (into (grind only e), others (grind only e))
+    , λ (one, rest). grind only (back one, all_back rest) )
+
+marks_is : (at : Option Bool) → marks at ≡ true ↔ at ≡ some true
+marks_is (some mark) = (λ is. ap some is, λ is. grind only is)
+marks_is none = (λ is. absurd (grind only is), λ is. absurd (grind only is))
+
+there_is {𝓁} : (at : Option Tri) (tri : Tri) → there {𝓁} at tri ≡ true ↔ at ≡ some tri
+there_is (some x) tri =
+    (λ is. ap some ((tris_are {𝓁} x tri).0 is), λ is. (tris_are {𝓁} x tri).1 (grind only is))
+there_is none tri = (λ is. absurd (grind only is), λ is. absurd (grind only is))
+
+holds_is {𝓁} : (tris : List Tri) (same : List Bool) (w : ℕ × Tri) → holds {𝓁} tris same w ≡ true ↔ Kept tris same w
+holds_is tris same w =
+    let here = there_is {𝓁} (get_elem? tris w.0) w.1 in
+    let corners = every (stands same) (Stable same) (λ v. marks_is (get_elem? same (slot v))) w.1.v in
+    ( λ is. (here.0 (grind only is), corners.0 (grind only is))
+    , λ (is, all_are). grind only (here.1 is, corners.1 all_are) )
+
+-- ---- The closures
+asks {𝓁} : (o : Option (RefValue Bool)) (call : _) (r : Bool)
+    → option-Option-impl-PartialEq-eq-ensures-as-written {𝓁} (RefValue Bool)
+        (cmp-impl-PartialEq-for-A-members Bool (cmp-scalars-impl-PartialEq-for-bool-members {𝓁}))
+        record {} call (record { now = o }) (record { now = some (record { now = true }) }) r
+    → r ≡ elim o [ some it ↦ it.now | none ↦ false ]
+asks none call r is = is
+asks (some (record { now = true })) call r is = is
+asks (some (record { now = false })) call r is = is
+
+asks_tri {𝓁} : (o : Option (RefValue Tri)) (t : RefValue Tri) (call : _) (r : Bool)
+    → option-Option-impl-PartialEq-eq-ensures-as-written {𝓁} (RefValue Tri)
+        (cmp-impl-PartialEq-for-A-members Tri (Tri-impl-PartialEq-members {𝓁}))
+        record {} call (record { now = o }) (record { now = some t }) r
+    → r ≡ elim o [ some it ↦ same_tri {𝓁} it.now t.now | none ↦ false ]
+asks_tri none t call r is = is
+asks_tri (some (record { now = record { v = v; n = n; c = c } })) (record { now = record { v = v'; n = n'; c = c' } })
+    call r is = is
+
+out : {B : Type 0} (xs : List B) (at : ℕ) → (at < length xs → ⊥) → get_elem? xs at ≡ none
+out xs at past = get_elem?-eq-none xs (grind_qf only (past))
+
+got {𝓁} : {B : Type 0} (xs : RefValue (List B)) (at : ℕ) (call : _) (o : Option (RefValue B))
+    → slice-impl-RefSlice-a-T-get-ensures-as-written {𝓁} B ℕ (RefValue B) (slice-index-impl-SliceIndex-a-T-for-usize-members {𝓁} B)
+        record {} call xs at o
+    → get_elem? xs.now at ≡ elim o [ some it ↦ some it.now | none ↦ none ]
+got xs at call (some it) is = grind (is)
+got xs at call none is = out xs.now at is
+
+marked {𝓁} : (same : RefValue (List Bool)) (v : ℕ) (r : Bool) (g : _)
+    → (replay-impl-Block-apply-closure-1-FnMut-members {𝓁} record {}).post (record { same = same }) v r g
+    → (g ≡ record { same = same }) × (stands same.now v ≡ r)
+marked same v r g gives =
+    let c = gives.lower.call.ensures.lower in
+    let is = asks {𝓁} c.get.result c.this-call c.eq.result c.eq.ensures in
+    let has = got {𝓁} same c.slot.result c.this-call c.get.result c.get.ensures in
+    (gives.lower.end-value, grind only (is, has, c.slot.ensures, c.self-returns, gives.lower.self-returns))
+
+compared {𝓁} : (tris : RefValue (List Tri)) (same : RefValue (List Bool)) (w : RefValue (ℕ × Tri)) (r : Bool) (g : _)
+    → (replay-impl-Block-apply-closure-2-FnMut-members {𝓁} record {}).post
+        (record { t-tris = tris; stable = record { now = record { same = same } } }) w r g
+    → (g ≡ record { t-tris = tris; stable = record { now = record { same = same } } }) × (holds {𝓁} tris.now same.now w.now ≡ r)
+compared tris same w r g gives =
+    let k = gives.lower in
+    let is = asks_tri {𝓁} k.get.result (record { now = w.now.1 }) k.this-call k.eq.result k.eq.ensures in
+    let has = got {𝓁} k.deref.result w.now.0 k.this-call k.get.result k.get.ensures in
+    (k.end-value, elim k.after-if-eq.branch [
+      | inl it ↦
+          let all_are = all_pass {test = stands same.now} it.all.ensures.value (items it.into_iter.ensures.value)
+              ((λ v g made. marked {𝓁} same v true g made), (λ v g made. (marked {𝓁} same v it.all.result g made).1)) in
+          grind only (is, has, all_are, it.if-eq.is, it.if-all.is, it.value-is, k.self-returns, k.deref.ensures)
+      | inr it ↦ elim it.not-then-eq.branch [
+        | inl other ↦ grind only (is, has, other.if-eq.is, it.value-is, k.self-returns, k.deref.ensures)
+        | inr other ↦
+            let all_are = all_pass {test = stands same.now} other.all.ensures.value (items other.into_iter.ensures.value)
+                ((λ v g made. marked {𝓁} same v true g made), (λ v g made. (marked {𝓁} same v other.all.result g made).1)) in
+            grind only (is, has, all_are, other.if-eq.is, other.if-all.is, it.value-is, k.self-returns, k.deref.ensures)
+      ]
+    ])
+
+-- ---- `apply`
+points_are {𝓁} : (same : RefValue (List Bool)) (order source after : _) (r : Bool)
+    → Checks (Copies (Lifted {𝓁} YieldsFirstRef)) (replay-impl-Block-apply-closure-1-FnMut-members {𝓁} record {}).post true
+        source (record { same = same }) r after
+    → source ≡ order
+    → r ≡ all (stands same.now) order
+points_are same order source after r checks is =
+    all_pass {test = stands same.now} checks (copied refl (items is))
+      ((λ v g made. marked {𝓁} same v true g made), (λ v g made. (marked {𝓁} same v r g made).1))
+
+before_are {𝓁} : (tris : RefValue (List Tri)) (same : RefValue (List Bool)) (list source after : _) (r : Bool)
+    → Checks (Lifted {𝓁} YieldsFirstRef) (replay-impl-Block-apply-closure-2-FnMut-members {𝓁} record {}).post true
+        source (record { t-tris = tris; stable = record { now = record { same = same } } }) r after
+    → source ≡ list
+    → r ≡ all (holds {𝓁} tris.now same.now) list
+before_are tris same list source after r checks is =
+    all_pass {view = λ w. w.now} {test = holds {𝓁} tris.now same.now} checks (items is)
+      ((λ w g made. compared {𝓁} tris same w true g made), (λ w g made. (compared {𝓁} tris same w r g made).1))
+
+points_is : (same : List Bool) (order : List ℕ) → all (stands same) order ≡ true ↔ Every (Stable same) order
+points_is same = every (stands same) (Stable same) (λ v. marks_is (get_elem? same (slot v)))
+
+fitting {𝓁} : (b : Block) (g : Cdt) (order : List ℕ) (same : List Bool) (budget : Budget)
+    → b.work ≤ left budget → g.last ≡ b.start
+    → list_eq (same_name {𝓁}) order b.order ≡ true
+    → all (stands same) order ≡ true
+    → all (holds {𝓁} g.tris same) b.before ≡ true
+    → Fits b g order same budget
+fitting b g order same budget work start names points before = record {
+  work = work;
+  start = start;
+  names = (lists {𝓁} order b.order).0 names;
+  points = (points_is same order).0 points;
+  before = (every _ _ (holds_is {𝓁} g.tris same) b.before).0 before;
+}
+
+pub replay-impl-Block-apply-returns-then-not-all-clause-refuses {𝓁} :
+    replay-impl-Block-apply-returns-then-not-all-clause-refuses-goal {𝓁}
+replay-impl-Block-apply-returns-then-not-all-clause-refuses known _ = (known.end-t, known.end-budget, λ fits.
+    let a = known.args in
+    let points = (points_is a.same.now a.order.now).1 fits.points in
+    let before = (every _ _ (holds_is {𝓁} a.t.old.tris a.same.now) a.self.now.before).1 fits.before in
+    let names = (lists {𝓁} a.order.now a.self.now.order).1 fits.names in
+    elim known.after-if-work-remaining-2.branch [
+      | inl it ↦ elim it.after-if-work-remaining-3.branch [
+        | inl it ↦ elim it.after-if-work-remaining-4.branch [
+          | inl it ↦ elim it.after-if-work-remaining-5.branch [
+            | inl it ↦ grind only (it.if-work-remaining.is, fits.work, known.remaining.ensures)
+            | inr it ↦ it.if-last-start.is fits.start
+          ]
+          | inr it ↦ absurd (grind only (it.eq.ensures, it.deref.ensures, it.if-not-eq.is, names))
+        ]
+        | inr it ↦
+            let is = points_are {𝓁} a.same a.order.now _ _ it.all.result it.all.ensures.value (it.copied.ensures.value ∙ it.iter.ensures.value) in
+            absurd (grind only (is, points, it.if-not-all.is))
+      ]
+      | inr it ↦
+          let is = before_are {𝓁} (record { now = a.t.old.tris }) a.same a.self.now.before _ _ it.all-else-not-all.result
+            it.all-else-not-all.ensures.value (it.iter-else-not-all.ensures.value ∙ it.deref-else-not-all.ensures.value) in
+          absurd (grind only (is, before, it.if-not-all-else-not-all.is))
+    ])
+
+-- What the comparisons gave, when each one passed
+passed {𝓁} : (b : Block) (g : Cdt) (order same : RefValue _) (budget : Budget) (names points before : Bool)
+    → b.work ≤ left budget → g.last ≡ b.start
+    → names ≡ list_eq (same_name {𝓁}) order.now b.order → names ≡ true
+    → points ≡ all (stands same.now) order.now → points ≡ true
+    → before ≡ all (holds {𝓁} g.tris same.now) b.before → before ≡ true
+    → Fits b g order.now same.now budget
+passed b g order same budget _ _ _ work start names is points is' before is'' =
+    fitting {𝓁} b g order.now same.now budget work start (sym names ∙ is) (sym points ∙ is') (sym before ∙ is'')
+
+pub replay-impl-Block-apply-returns-clause-applies {𝓁} : replay-impl-Block-apply-returns-clause-applies-goal {𝓁}
+replay-impl-Block-apply-returns-clause-applies known _ =
+    let a = known.args in
+    ( passed {𝓁} a.self.now a.t.old a.order a.same a.budget.old _ _ _
+        (grind only (known.if-work-remaining.is, known.remaining.ensures)) known.if-last-start.is
+        (known.eq.ensures.value ∙ ap (list_eq (same_name {𝓁}) a.order.now) known.deref.ensures.value) known.if-not-eq.is
+        (points_are {𝓁} a.same a.order.now _ _ known.all.result known.all.ensures.value
+          (known.copied.ensures.value ∙ known.iter.ensures.value)) known.if-not-all.is
+        (before_are {𝓁} (record { now = a.t.old.tris }) a.same a.self.now.before _ _ known.all-else-not-all.result
+          known.all-else-not-all.ensures.value (known.iter-else-not-all.ensures.value ∙ known.deref-else-not-all.ensures.value))
+        known.if-not-all-else-not-all.is
+    , (let (clones, all_are, is) = known.extend_from_slice.ensures.value in
+      let copies : clones ≡ a.self.now.added = equal_clones _ _ all_are ∙ known.deref-2.ensures.value in
+      grind only (copies, is, known.end-t, known.loop-i.invariant, known.next.ensures, known.in-None.is, known.loop-v.invariant,
+        known.next-2.ensures, known.in-None-next.is))
+    , known.charge.ensures.spends )
+
+pub replay-impl-Block-apply-returns-in_err-charge-clause-fails {𝓁} :
+    replay-impl-Block-apply-returns-in_err-charge-clause-fails-goal {𝓁}
+replay-impl-Block-apply-returns-in_err-charge-clause-fails known = λ e is.
+    let a = known.args in
+    let fits = passed {𝓁} a.self.now a.t.old a.order a.same a.budget.old _ _ _
+        (grind only (known.if-work-remaining.is, known.remaining.ensures)) known.if-last-start.is
+        (known.eq.ensures.value ∙ ap (list_eq (same_name {𝓁}) a.order.now) known.deref.ensures.value) known.if-not-eq.is
+        (points_are {𝓁} a.same a.order.now _ _ known.all.result known.all.ensures.value
+          (known.copied.ensures.value ∙ known.iter.ensures.value)) known.if-not-all.is
+        (before_are {𝓁} (record { now = a.t.old.tris }) a.same a.self.now.before _ _ known.all-else-not-all.result
+          known.all-else-not-all.ensures.value (known.iter-else-not-all.ensures.value ∙ known.deref-else-not-all.ensures.value))
+        known.if-not-all-else-not-all.is in
+    (fits, inr (grind only (is, known.from.ensures, known.in_err-charge.is, known.charge.ensures.answers, known.charge.ensures.spends, known.charge.ensures.accepts, known.if-work-remaining.is, known.remaining.ensures)))
+
+pub replay-impl-Block-apply-returns-in_err-tri_mut-clause-fails {𝓁} :
+    replay-impl-Block-apply-returns-in_err-tri_mut-clause-fails-goal {𝓁}
+replay-impl-Block-apply-returns-in_err-tri_mut-clause-fails known = λ e is.
+    let a = known.args in
+    (passed {𝓁} a.self.now a.t.old a.order a.same a.budget.old _ _ _
+        (grind only (known.if-work-remaining.is, known.remaining.ensures)) known.if-last-start.is
+        (known.eq.ensures.value ∙ ap (list_eq (same_name {𝓁}) a.order.now) known.deref.ensures.value) known.if-not-eq.is
+        (points_are {𝓁} a.same a.order.now _ _ known.all.result known.all.ensures.value
+          (known.copied.ensures.value ∙ known.iter.ensures.value)) known.if-not-all.is
+        (before_are {𝓁} (record { now = a.t.old.tris }) a.same a.self.now.before _ _ known.all-else-not-all.result
+          known.all-else-not-all.ensures.value (known.iter-else-not-all.ensures.value ∙ known.deref-else-not-all.ensures.value))
+        known.if-not-all-else-not-all.is, inl (grind only (is, known.in_err-tri_mut.is, known.tri_mut.ensures, known.loop-i.invariant, known.next.ensures, known.in-Some.is)))
+
+pub replay-impl-Block-apply-returns-in_err-ok_or-clause-fails {𝓁} :
+    replay-impl-Block-apply-returns-in_err-ok_or-clause-fails-goal {𝓁}
+replay-impl-Block-apply-returns-in_err-ok_or-clause-fails known = λ e is.
+    let a = known.args in
+    (passed {𝓁} a.self.now a.t.old a.order a.same a.budget.old _ _ _
+        (grind only (known.if-work-remaining.is, known.remaining.ensures)) known.if-last-start.is
+        (known.eq.ensures.value ∙ ap (list_eq (same_name {𝓁}) a.order.now) known.deref.ensures.value) known.if-not-eq.is
+        (points_are {𝓁} a.same a.order.now _ _ known.all.result known.all.ensures.value
+          (known.copied.ensures.value ∙ known.iter.ensures.value)) known.if-not-all.is
+        (before_are {𝓁} (record { now = a.t.old.tris }) a.same a.self.now.before _ _ known.all-else-not-all.result
+          known.all-else-not-all.ensures.value (known.iter-else-not-all.ensures.value ∙ known.deref-else-not-all.ensures.value))
+        known.if-not-all-else-not-all.is, inl (grind only (is, known.in_err-ok_or.is, known.ok_or.ensures, known.get_mut.ensures, known.slot.ensures, known.deref_mut.ensures, known.loop-v.invariant, known.next-2.ensures, known.in-Some-next.is, known.loop-i.invariant)))
+
+-- ---- The trace
+unmarked : (base : ℕ) (marks : List ℕ) (i mark : ℕ) → get_elem? marks i ≡ some mark → (mark ≡ base → ⊥)
+    → fresh base marks i ≡ true
+unmarked base marks i mark is other = grind only (is, other)
+
+marked_now : (base : ℕ) (marks : List ℕ) (i mark : ℕ) → get_elem? marks i ≡ some mark → mark ≡ base
+    → fresh base marks i ≡ false
+marked_now base marks i mark is same = grind only (is, same)
+
+set_same : {B : Type 0} (xs : List B) (at : ℕ) (x : B) → get_elem? xs at ≡ some x → set xs at x ≡ xs
+set_same [] _ _ _ = refl
+set_same (y ∷ xs) zero x is = grind only (is)
+set_same (y ∷ xs) (suc at) x is = ap (y ∷◌) (set_same xs at x is)
+
+no_mark : (base : ℕ) (marks : List ℕ) (i : ℕ) → (i < length marks → ⊥) → fresh base marks i ≡ false
+no_mark base marks i past = grind only (out marks i past)
+
+pub replay-impl-Watch-for-Trace-read-returns {𝓁} : replay-impl-Watch-for-Trace-read-returns-goal {𝓁}
+replay-impl-Watch-for-Trace-read-returns known =
+    let w = known.args.self.old in
+    let i = known.args.i in
+    let known-end = known.end-self in
+    elim known.after-if-i-base.branch [
+      | inl it ↦
+          let first = unmarked w.base w.seen i it.in-Some.field-0.old
+            (grind only (it.get_mut.ensures, it.in-Some.is, it.deref_mut.ensures)) it.if-mark-base.is in
+          grind only (first, known-end, it)
+      | inr it ↦ elim it.not-then-i-base.branch [
+        | inl over ↦ grind only (known-end, over, it.self-seen-is, it.self-before-is)
+        | inr (inl over) ↦
+            let gone = no_mark w.base w.seen i (λ inside. grind only (inside, over.get_mut.ensures, over.in-None.is, over.deref_mut.ensures)) in
+            grind only (gone, known-end, over, it.self-seen-is, it.self-before-is)
+        | inr (inr over) ↦
+            let again = marked_now w.base w.seen i over.in-Some.field-0.old
+              (grind only (over.get_mut.ensures, over.in-Some.is, over.deref_mut.ensures)) over.if-mark-base.is in
+            let kept = set_same w.seen i over.in-Some.field-0.old
+              (grind only (over.get_mut.ensures, over.in-Some.is, over.deref_mut.ensures)) in
+            grind only (again, kept, known-end, over, it.self-seen-is, it.self-before-is)
+      ]
+    ]
+
+pub replay-impl-Watch-for-Trace-write-returns {𝓁} : replay-impl-Watch-for-Trace-write-returns-goal {𝓁}
+replay-impl-Watch-for-Trace-write-returns known =
+    let w = known.args.self.old in
+    let at = slot known.args.v in
+    elim known.after-match-get_mut.branch [
+      | inl it ↦
+          let first = unmarked w.base w.anchored at it.in-Some.field-0.old (grind only (known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, it.in-Some.is)) it.if-mark-base.is in
+          grind only (first, known.end-self, it, known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures)
+      | inr it ↦ elim it.not-in-Some.branch [
+        | inl over ↦
+            let gone = no_mark w.base w.anchored at (λ inside. grind only (inside, known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, over.in-None.is)) in
+            grind only (gone, known.end-self, over, known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, it.self-vertices-is)
+        | inr over ↦
+            let again = marked_now w.base w.anchored at over.in-Some.field-0.old
+              (grind only (known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, over.in-Some.is)) over.if-mark-base.is in
+            let kept = set_same w.anchored at over.in-Some.field-0.old
+              (grind only (known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, over.in-Some.is)) in
+            grind only (again, kept, known.end-self, over, known.get_mut.ensures, known.deref_mut.ensures, known.slot.ensures, it.self-vertices-is)
+      ]
+    ]
