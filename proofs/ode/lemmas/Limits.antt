@@ -10,13 +10,13 @@ from Rattle.core.specs.Numbers.F64.Plain use greatest
 from Rattle.errors.types use solve-SolveError
 from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
 from Rattle.ode.specs.Contracts use
-    Rule, all_of, bound_of, eff_zero, embedded_weights, finite, floored, int, quadrature_weights, ratio_of, ratios, rule_of, sample_rounding, scale_of, weighted, zero, ◌⊗◌, ◌⊘◌
+    Rule, all_of, bound_of, eff_zero, embedded_weights, finite, floored, int, quadrature_weights, ratios, rule_of, sample_rounding, scale_of, tested, weighted, zero, ◌⊗◌, ◌⊘◌
 from Rattle.ode.specs.Lemmas.Order use
     above_zero, itself, le_of, le_of_lt, le_trans, lt_le, made_le, made_nought, negative, not_both, nought, nought_from, number_left, number_right, order, sized, times_infinite
 from Rattle.ode.specs.Lemmas.Parts use size_of_product, 𝔲
 from Rattle.ode.specs.Lemmas.Results use div_gives, rounds, size_is
-from Rattle.ode.specs.Run use Turns
-from Rattle.ode.types use OdeIntegrator, StepEstimate
+from Rattle.ode.specs.Run use Integrand, Integrated, Quadrated, Turns, quadrature_system
+from Rattle.ode.types use CashKarp, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl, StepEstimate
 from RattleFloats.Ieee use Float, binary64, canonical_nan, div, fin, inf, is_nan, le, lt, nan
 from RattleFloats.Proofs.Bounds use NotNan, finite_between, val_mono, ◌<ᶠ◌, ◌≤ᶠ◌
 from RattleFloats.Proofs.FloatOps use div_made, mul_made, neg_val, val-zero
@@ -26,13 +26,14 @@ from RattleFloats.Value use IsFinite, fl, val
 from RattleGenerated.Prelude use Ok, Result
 from RattleIntegers.Integer use ℤ
 from RattleOwnership.References use RefValue
+from native.List use replicate
 use reals.Rational.Rat as Q
 from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
 from reals.Rational.RatFacts use inv-pos
 from reals.Rational.RatLaws use mul-inv, total, ≤_trans, ℚ_algebra
 from reals.Solver.Order use abs-≤, abs_nonneg, neg-≤-abs, ≤-abs
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -70,6 +71,10 @@ rest_good (nan _ _ _) more h = absurd (grind only h)
 eff_zero_from : 𝟘 ≤ val eff_zero
 unfolding tests val
 eff_zero_from = tt
+
+one_zero : replicate 1 (int 0) ≡ int 0 ∷ []
+unfolding replicate
+one_zero = refl
 
 zero_from : nought ≤ᶠ zero
 zero_from = refl
@@ -190,17 +195,32 @@ one_estimate e (nan _ _ _) l a _ never_so _ _ _ _ _ = absurd never_so
 
 -- ---- All components of one step
 
--- The scale of a component: its floor from the test, but not below the rounding of the estimate over the accuracy
-abbrev pub scale_in : Rule → ℕ → (s value y : Float) (gs : List Float) → Float
-scale_in (_, rate, accuracy, rounding, h) i s value y gs =
-    floored (scale_of rate h s value y) (bound_of embedded_weights h (sample_rounding accuracy rounding i) gs ⊘ accuracy)
+-- The estimate that a statement is about: the embedded one, or that of the quadrature rule. The test always uses the
+-- first, and the second only for `StepEstimate.Quadrature`.
+abbrev pub Used : (which estimate : StepEstimate) → Type 0
+Used StepEstimate.Embedded estimate = Unit {0}
+Used StepEstimate.Quadrature estimate = estimate ≡ StepEstimate.Quadrature
 
--- What the test compares in each component from `i` on: the embedded estimate and its scale
+abbrev pub error_in : (which : StepEstimate) → Rule → (e : Float) (gs : List Float) → Float
+error_in StepEstimate.Embedded rule e gs = e
+error_in StepEstimate.Quadrature rule e gs = weighted quadrature_weights rule.4 gs
+
+abbrev pub weights_of : (which : StepEstimate) → List Float
+weights_of StepEstimate.Embedded = embedded_weights
+weights_of StepEstimate.Quadrature = quadrature_weights
+
+-- The scale of a component: its floor from the test, but not below the rounding of the estimate over the accuracy
+abbrev pub scale_in : (which : StepEstimate) → Rule → ℕ → (s value y : Float) (gs : List Float) → Float
+scale_in which (_, rate, accuracy, rounding, h) i s value y gs =
+    floored (scale_of rate h s value y) (bound_of (weights_of which) h (sample_rounding accuracy rounding i) gs ⊘ accuracy)
+
+-- What the test compares in each component from `i` on: the estimate and its scale
 abbrev pub Compared : Type 0
 Compared = Float × Float
-abbrev pub compared : Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → List Compared
-compared rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) = (e, scale_in rule i s v y g) ∷ compared rule (i N.+ 1) ss vs ys es gs
-compared rule i _ _ _ _ _ = []
+abbrev pub compared : (which : StepEstimate) → Rule → ℕ → (ss values ys errors : List Float) (samples : List (List Float)) → List Compared
+compared which rule i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) =
+    (error_in which rule e g, scale_in which rule i s v y g) ∷ compared which rule (i N.+ 1) ss vs ys es gs
+compared which rule i _ _ _ _ _ = []
 
 abbrev Under : Float → List Compared → Type 0
 Under l [] = Unit {0}
@@ -226,37 +246,51 @@ greater : (m t : Float) → NotNan m → (m ≤ᶠ greatest m t) × (NotNan t �
 greater m t = greatest_of m t (lt t m) (is_nan t) refl refl
 
 -- With both estimates, the ratio of a component is the larger of the two. A ratio that is a NaN does not count.
-under_both : (l r r' : Float) → nought ≤ᶠ l → NotNan r → r ≤ᶠ greatest l (greatest r r')
-under_both l r r' h number =
-    let first = (greater r r' number).0 in
-    le_trans r (greatest r r') (greatest l (greatest r r')) first ((greater l (greatest r r') (number_right nought l h)).1 (number_right r (greatest r r') first))
+second_of : (r r' : Float) → NotNan r' → r' ≤ᶠ greatest r r'
+second_of (nan _ _ _) (fin s n d) h = reflexive (fin s n d) h
+second_of (nan _ _ _) (inf s) h = reflexive (inf s) h
+second_of (nan _ _ _) (nan _ _ _) h = never (sym h)
+second_of (fin s n d) r' h = (greater (fin s n d) r' refl).1 h
+second_of (inf s) r' h = (greater (inf s) r' refl).1 h
 
-ratios_over : (rule : Rule) (i : ℕ) (ss vs ys es : List Float) (gs : List (List Float)) (m l : Float) → nought ≤ᶠ m → nought ≤ᶠ l
+through : (l r t : Float) → nought ≤ᶠ l → r ≤ᶠ t → r ≤ᶠ greatest l t
+through l r t h first = le_trans r t (greatest l t) first ((greater l t (number_right nought l h)).1 (number_right r t first))
+
+counts : (which : StepEstimate) (rule : Rule) (i : ℕ) (s v y e : Float) (g : List Float) (l : Float) → Used which rule.0 → nought ≤ᶠ l
+    → NotNan (abs (error_in which rule e g ⊘ scale_in which rule i s v y g))
+    → abs (error_in which rule e g ⊘ scale_in which rule i s v y g) ≤ᶠ greatest l (tested rule i s v y e g).1
+counts StepEstimate.Embedded (StepEstimate.Embedded, _, _, _, _) i s v y e g l _ h number =
+    through l _ _ h (reflexive _ number)
+counts StepEstimate.Embedded (StepEstimate.Quadrature, rate, accuracy, rounding, step) i s v y e g l _ h number =
+    let rule : Rule = (StepEstimate.Quadrature, rate, accuracy, rounding, step) in
+    let r = abs (e ⊘ scale_in StepEstimate.Embedded rule i s v y g) in
+    let r' = abs (weighted quadrature_weights step g ⊘ scale_in StepEstimate.Quadrature rule i s v y g) in
+    through l r (greatest r r') h (greater r r' number).0
+counts StepEstimate.Quadrature (StepEstimate.Quadrature, rate, accuracy, rounding, step) i s v y e g l _ h number =
+    let rule : Rule = (StepEstimate.Quadrature, rate, accuracy, rounding, step) in
+    let r = abs (e ⊘ scale_in StepEstimate.Embedded rule i s v y g) in
+    let r' = abs (weighted quadrature_weights step g ⊘ scale_in StepEstimate.Quadrature rule i s v y g) in
+    through l r' (greatest r r') h (second_of r r' number)
+counts StepEstimate.Quadrature (StepEstimate.Embedded, _, _, _, _) i s v y e g l used h number = absurd (grind only (used))
+
+ratios_over : (which : StepEstimate) (rule : Rule) → Used which rule.0
+    → (i : ℕ) (ss vs ys es : List Float) (gs : List (List Float)) (m l : Float) → nought ≤ᶠ m → nought ≤ᶠ l
     → (nought ≤ᶠ (ratios rule i ss vs ys es gs (m, l)).0) × (l ≤ᶠ (ratios rule i ss vs ys es gs (m, l)).1)
-      × Under (ratios rule i ss vs ys es gs (m, l)).1 (compared rule i ss vs ys es gs)
-ratios_over (StepEstimate.Embedded, rate, accuracy, rounding, h) i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) m l m₀ l₀ =
-    let rule : Rule = (StepEstimate.Embedded, rate, accuracy, rounding, h) in
-    let r = abs (e ⊘ scale_in rule i s v y g) in
-    let (m', _) = greater m r (number_right nought m m₀) in
-    let (l', r') = greater l r (number_right nought l l₀) in
-    let (a, b, c) = ratios_over rule (i N.+ 1) ss vs ys es gs (greatest m r) (greatest l r)
-      (le_trans nought m (greatest m r) m₀ m') (le_trans nought l (greatest l r) l₀ l') in
-    (a, le_trans l (greatest l r) _ l' b, ((λ number. le_trans r (greatest l r) _ (r' number) b), c))
-ratios_over (StepEstimate.Quadrature, rate, accuracy, rounding, h) i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) m l m₀ l₀ =
-    let rule : Rule = (StepEstimate.Quadrature, rate, accuracy, rounding, h) in
-    let r = abs (e ⊘ scale_in rule i s v y g) in
-    let r2 = ratio_of (weighted quadrature_weights h g) (scale_of rate h s v y) (bound_of quadrature_weights h (sample_rounding accuracy rounding i) g) accuracy in
-    let both = greatest r r2 in
-    let (m', _) = greater m r (number_right nought m m₀) in
-    let (l', _) = greater l both (number_right nought l l₀) in
-    let (a, b, c) = ratios_over rule (i N.+ 1) ss vs ys es gs (greatest m r) (greatest l both)
-      (le_trans nought m (greatest m r) m₀ m') (le_trans nought l (greatest l both) l₀ l') in
-    (a, le_trans l (greatest l both) _ l' b, ((λ number. le_trans r (greatest l both) _ (under_both l r r2 l₀ number) b), c))
-ratios_over rule i [] vs ys es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
-ratios_over rule i (_ ∷ _) [] ys es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
-ratios_over rule i (_ ∷ _) (_ ∷ _) [] es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
-ratios_over rule i (_ ∷ _) (_ ∷ _) (_ ∷ _) [] gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
-ratios_over rule i (_ ∷ _) (_ ∷ _) (_ ∷ _) (_ ∷ _) [] m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
+      × Under (ratios rule i ss vs ys es gs (m, l)).1 (compared which rule i ss vs ys es gs)
+ratios_over which rule used i (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) m l m₀ l₀ =
+    let t = (tested rule i s v y e g).0 in
+    let r = (tested rule i s v y e g).1 in
+    let (m', _) = greater m t (number_right nought m m₀) in
+    let (l', _) = greater l r (number_right nought l l₀) in
+    let (a, b, c) = ratios_over which rule used (i N.+ 1) ss vs ys es gs (greatest m t) (greatest l r)
+      (le_trans nought m (greatest m t) m₀ m') (le_trans nought l (greatest l r) l₀ l') in
+    ( a, le_trans l (greatest l r) _ l' b
+    , ( (λ number. le_trans _ (greatest l r) _ (counts which rule i s v y e g l used l₀ number) b), c ) )
+ratios_over which rule used i [] vs ys es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
+ratios_over which rule used i (_ ∷ _) [] ys es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
+ratios_over which rule used i (_ ∷ _) (_ ∷ _) [] es gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
+ratios_over which rule used i (_ ∷ _) (_ ∷ _) (_ ∷ _) [] gs m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
+ratios_over which rule used i (_ ∷ _) (_ ∷ _) (_ ∷ _) (_ ∷ _) [] m l m₀ l₀ = (m₀, reflexive l (number_right nought l l₀), tt)
 
 -- The accuracy is above 1e-12 of the largest embedded ratio, so it is above 0.
 tiny_part : (m : Float) → nought ≤ᶠ m → nought ≤ᶠ m ⊗ eff_zero
@@ -293,33 +327,45 @@ FiniteAt (suc i) (_ ∷ more) = FiniteAt i more
 limit_from : (a : ℚ) → 𝟘 ≤ a → 𝟘 ≤ limit a * 𝟘
 limit_from a h = lin h (reify atom) unfold follows in tt
 
+-- All estimates of the step are finite.
+abbrev pub good_errors : (which : StepEstimate) → Rule → (es : List Float) (gs : List (List Float)) → Bool
+good_errors StepEstimate.Embedded rule es gs = all_of finite es
+good_errors StepEstimate.Quadrature rule es gs = all_of finite (map (weighted quadrature_weights rule.4) gs)
+
+good_parts : (which : StepEstimate) (rule : Rule) (e : Float) (es : List Float) (g : List Float) (gs : List (List Float))
+    → good_errors which rule (e ∷ es) (g ∷ gs) ≡ true → IsFinite (error_in which rule e g) × (good_errors which rule es gs ≡ true)
+good_parts StepEstimate.Embedded rule e es g gs h = (is_finite e _ h, rest_good e _ h)
+good_parts StepEstimate.Quadrature rule e es g gs h =
+    (is_finite (weighted quadrature_weights rule.4 g) _ h, rest_good (weighted quadrature_weights rule.4 g) _ h)
+
 component_within : (l a : Float) → nought ≤ᶠ l → IsFinite a → nought <ᶠ a → l ⊘ a ≤ᶠ int 1
-    → (rule : Rule) (j : ℕ) (ss vs ys es : List Float) (gs : List (List Float)) → all_of finite es ≡ true
-    → Under l (compared rule j ss vs ys es gs) → (i : ℕ) → FiniteAt i (compared rule j ss vs ys es gs)
-    → estimate_at i (compared rule j ss vs ys es gs) ≤ limit (val a) * scale_at i (compared rule j ss vs ys es gs)
-component_within l a l₀ p A h rule j (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) good (first, _) none_yet F_is =
-    one_estimate e (scale_in rule j s v y g) l a (is_finite e _ good) F_is l₀ p A h first
-component_within l a l₀ p A h rule j (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) good (_, others) (suc i) F_is =
-    component_within l a l₀ p A h rule (j N.+ 1) ss vs ys es gs (rest_good e _ good) others i F_is
-component_within l a l₀ p A h rule j [] vs ys es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
-component_within l a l₀ p A h rule j (_ ∷ _) [] ys es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
-component_within l a l₀ p A h rule j (_ ∷ _) (_ ∷ _) [] es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
-component_within l a l₀ p A h rule j (_ ∷ _) (_ ∷ _) (_ ∷ _) [] gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
-component_within l a l₀ p A h rule j (_ ∷ _) (_ ∷ _) (_ ∷ _) (_ ∷ _) [] _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
+    → (which : StepEstimate) (rule : Rule) (j : ℕ) (ss vs ys es : List Float) (gs : List (List Float)) → good_errors which rule es gs ≡ true
+    → Under l (compared which rule j ss vs ys es gs) → (i : ℕ) → FiniteAt i (compared which rule j ss vs ys es gs)
+    → estimate_at i (compared which rule j ss vs ys es gs) ≤ limit (val a) * scale_at i (compared which rule j ss vs ys es gs)
+component_within l a l₀ p A h which rule j (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) good (first, _) none_yet F_is =
+    one_estimate (error_in which rule e g) (scale_in which rule j s v y g) l a (good_parts which rule e es g gs good).0 F_is l₀ p A h first
+component_within l a l₀ p A h which rule j (s ∷ ss) (v ∷ vs) (y ∷ ys) (e ∷ es) (g ∷ gs) good (_, others) (suc i) F_is =
+    component_within l a l₀ p A h which rule (j N.+ 1) ss vs ys es gs (good_parts which rule e es g gs good).1 others i F_is
+component_within l a l₀ p A h which rule j [] vs ys es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
+component_within l a l₀ p A h which rule j (_ ∷ _) [] ys es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
+component_within l a l₀ p A h which rule j (_ ∷ _) (_ ∷ _) [] es gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
+component_within l a l₀ p A h which rule j (_ ∷ _) (_ ∷ _) (_ ∷ _) [] gs _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
+component_within l a l₀ p A h which rule j (_ ∷ _) (_ ∷ _) (_ ∷ _) (_ ∷ _) [] _ _ i _ = limit_from (val a) (total _ _ (above_zero a p A))
 
 -- An accepted step, from what `Accepts` promises: the component `i` of the estimate is within the accuracy.
-pub step_within : (rule : Rule) (sizes vs ys es : List Float) (gs : List (List Float)) (embedded largest a : Float) → IsFinite a
-    → (embedded, largest) ≡ ratios rule 0 sizes vs ys es gs (zero, zero) → all_of finite es ≡ true
+pub step_within : (which : StepEstimate) (rule : Rule) → Used which rule.0
+    → (sizes vs ys es : List Float) (gs : List (List Float)) (embedded largest a : Float) → IsFinite a
+    → (embedded, largest) ≡ ratios rule 0 sizes vs ys es gs (zero, zero) → good_errors which rule es gs ≡ true
     → le a (embedded ⊗ eff_zero) ≡ false → le (largest ⊘ a) (int 1) ≡ true
-    → (i : ℕ) → FiniteAt i (compared rule 0 sizes vs ys es gs)
-    → estimate_at i (compared rule 0 sizes vs ys es gs) ≤ limit (val a) * scale_at i (compared rule 0 sizes vs ys es gs)
-step_within rule sizes vs ys es gs embedded largest a a_is are good apart small =
-    let (m₀, l₀, under) = ratios_over rule 0 sizes vs ys es gs zero zero zero_from zero_from in
+    → (i : ℕ) → FiniteAt i (compared which rule 0 sizes vs ys es gs)
+    → estimate_at i (compared which rule 0 sizes vs ys es gs) ≤ limit (val a) * scale_at i (compared which rule 0 sizes vs ys es gs)
+step_within which rule used sizes vs ys es gs embedded largest a a_is are good apart small =
+    let (m₀, l₀, under) = ratios_over which rule used 0 sizes vs ys es gs zero zero zero_from zero_from in
     let m_is : embedded ≡ (ratios rule 0 sizes vs ys es gs (zero, zero)).0 = ap (λ p. p.0) are in
     let l_is : largest ≡ (ratios rule 0 sizes vs ys es gs (zero, zero)).1 = ap (λ p. p.1) are in
     component_within largest a (subst (λ z. nought ≤ᶠ z) (sym l_is) (le_trans nought zero (ratios rule 0 sizes vs ys es gs (zero, zero)).1 zero_from l₀)) a_is
       (above a embedded a_is (subst (λ z. nought ≤ᶠ z) (sym m_is) m₀) apart) small
-      rule 0 sizes vs ys es gs good (subst (λ z. Under z (compared rule 0 sizes vs ys es gs)) (sym l_is) under)
+      which rule 0 sizes vs ys es gs good (subst (λ z. Under z (compared which rule 0 sizes vs ys es gs)) (sym l_is) under)
 
 -- ---- All steps
 
@@ -333,27 +379,70 @@ abbrev pub AllFinite : ℕ → List (List Compared) → Type 0
 AllFinite i [] = Unit {0}
 AllFinite i (step ∷ others) = FiniteAt i step × AllFinite i others
 
+used_too : (which estimate estimate' : StepEstimate) → estimate ≡ estimate' → Used which estimate' → Used which estimate
+used_too which estimate estimate' is = subst (Used which) (sym is)
+
+all_good : (which : StepEstimate) (control : StepControl) (accuracy h : Float) (ck : CashKarp) → Used which control.estimate
+    → all_of finite ck.errors ≡ true
+    → (control.estimate ≡ StepEstimate.Quadrature → all_of finite (map (weighted quadrature_weights h) ck.samples) ≡ true)
+    → good_errors which (rule_of control accuracy h) ck.errors ck.samples ≡ true
+all_good StepEstimate.Embedded control accuracy h ck _ good _ = good
+all_good StepEstimate.Quadrature control accuracy h ck used _ good = good used
+
 mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
-    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) where
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (which : StepEstimate) where
   -- What the test of each accepted step of the run compares, the last step first
   abbrev pub tests_of : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns post self size x1 x2 start n x plan y debt f → List (List Compared)
   tests_of none_yet x plan y debt f _ = []
   tests_of (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
       let (_, _, _, _, step, _, control, _, _, _, accepted, _, _, _, _, _, _, _, _) = last in
       let (_, _, ck, sizes, _, _, _, _, _, _, _, _, _, _, _, _, _) = accepted in
-      compared (rule_of control self.accuracy step.taken) 0 sizes ck.values y0 ck.errors ck.samples ∷ tests_of n x0 plan0 y0 debt0 f0 before
+      compared which (rule_of control self.accuracy step.taken) 0 sizes ck.values y0 ck.errors ck.samples ∷ tests_of n x0 plan0 y0 debt0 f0 before
 
   -- For each component: the sum over the steps of the sizes of the error estimates is at most the accuracy times the sum
   -- of the scales, but for the rounding in `limit`. This is for a finite accuracy and finite scales.
-  pub estimates_within : IsFinite self.accuracy → (i : ℕ) (n : ℕ) (x plan : Float) (y debt : List Float) (f : F)
+  pub estimates_within : Used which self.estimate → IsFinite self.accuracy → (i : ℕ) (n : ℕ) (x plan : Float) (y debt : List Float) (f : F)
       (all : Turns post self size x1 x2 start n x plan y debt f) → AllFinite i (tests_of n x plan y debt f all)
       → all_estimates i (tests_of n x plan y debt f all) ≤ limit (val self.accuracy) * all_scales i (tests_of n x plan y debt f all)
-  estimates_within a_is i none_yet x plan y debt f _ _ = lin nought_from (reify atom) unfold follows in tt
-  estimates_within a_is i (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) (now, earlier) =
-      let (_, _, _, _, step, _, control, _, _, _, accepted, _, _, _, _, _, _, _, _) = last in
+  estimates_within used a_is i none_yet x plan y debt f _ _ = lin nought_from (reify atom) unfold follows in tt
+  estimates_within used a_is i (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) (now, earlier) =
+      let (_, _, _, _, step, _, control, _, _, _, accepted, kind, _, _, _, _, _, _, _) = last in
       let (_, _, ck, sizes, embedded, largest, _, _, _, tried, _, _, _, _, apart, small, _) = accepted in
       let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, good) = tried.0 in
-      let first = step_within (rule_of control self.accuracy step.taken) sizes ck.values y0 ck.errors ck.samples embedded largest self.accuracy a_is
-        tried.2 good apart small i now in
-      let others = estimates_within a_is i n x0 plan0 y0 debt0 f0 before earlier in
+      let mine = used_too which control.estimate self.estimate kind used in
+      let first = step_within which (rule_of control self.accuracy step.taken) mine sizes ck.values y0 ck.errors ck.samples embedded largest self.accuracy a_is
+        tried.2 (all_good which control self.accuracy step.taken ck mine good tried.3) apart small i now in
+      let others = estimates_within used a_is i n x0 plan0 y0 debt0 f0 before earlier in
       lin (first & others) (reify atom) unfold follows in tt
+
+-- ---- The results of `OdeIntegrator::integrate` and `Quadrature::integrate`
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) where
+  -- A run of n steps whose estimates are, for each component, within the accuracy times the scales
+  abbrev pub Limited : (y : List Float) → Type ℓ
+  Limited y = (n : ℕ) × (x : Float) × (plan : Float) × (debt : List Float) × (last : F)
+      × (all : Turns post self size x1 x2 start n x plan y debt last)
+      × ((which : StepEstimate) → Used which self.estimate → (i : ℕ) → AllFinite i (tests_of post self size x1 x2 start which n x plan y debt last all)
+          → all_estimates i (tests_of post self size x1 x2 start which n x plan y debt last all)
+            ≤ limit (val self.accuracy) * all_scales i (tests_of post self size x1 x2 start which n x plan y debt last all))
+
+  -- A result of `integrate` is zeros for no range. If not, it comes from such a run.
+  pub system_estimates : (passes : E → Bool) (solution : OdeSolution) → IsFinite self.accuracy
+      → Integrated post passes self size x1 x2 start (Ok solution) → (solution.values ≡ replicate size (int 0)) ⊎ Limited solution.values
+  system_estimates passes solution a_is (inl (_, zeros, _)) = inl zeros
+  system_estimates passes solution a_is (inr (n, x, plan, debt, last, all, _, _, _, _, _, _, _, _, _, _)) =
+      inr (n, x, plan, debt, last, all, λ which used i fine.
+        estimates_within post self size x1 x2 start which used a_is i n x plan solution.values debt last all fine)
+
+-- A result of `Quadrature::integrate` is 0 for no range. If not, it comes from such a run, for both estimates of a step.
+pub integral_estimates {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (value : Float) → IsFinite self.accuracy
+    → Quadrated post passes self a b start (Ok value)
+    → (value ≡ int 0) ⊎ Limited (Integrand post) (quadrature_system self a b) 1 a b start (value ∷ [])
+integral_estimates post passes self a b start value a_is (inl (_, nothing)) = inl nothing
+integral_estimates post passes self a b start value a_is (inr (solution, run, is)) =
+    elim (system_estimates (Integrand post) (quadrature_system self a b) 1 a b start passes solution a_is run) [
+      | inl zeros ↦ inl (grind only (zeros, is, one_zero))
+      | inr limited ↦ inr (subst (Limited (Integrand post) (quadrature_system self a b) 1 a b start) is limited)
+    ]
