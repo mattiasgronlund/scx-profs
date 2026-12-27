@@ -18,6 +18,12 @@ BOUNDED = (
 ALGEBRA = (
     "mul", "add", "sub", "add_scaled", "constant", "deriv_u", "deriv_v", "scale", "transpose_uv", "flip_v", "div_v1",
 )  # fmt: skip
+POLY3 = (
+    "new", "map", "dot", "cross", "sub", "mul_each", "deriv_u", "deriv_v", "add", "scale", "flip_v", "transpose_uv",
+    "div_v1",
+)  # fmt: skip
+BERNSTEIN3 = ("restrict", "eval")
+BOUNDED3 = ("unbounded", "dot_wide", "cross_wide")
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
     "invalid", "eval_1d", "push_new", "bernstein_halves", "bisect", "bernstein_roots", "roots_in", "simple_root",
@@ -40,18 +46,22 @@ UNIT = Unit(
         **{("lib", f"Bernstein2::{n}"): "bernstein" for n in POLY},
         ("lib", "Half::range"): "bernstein",
         **{("lib", f"Bounded::{n}"): "bernstein" for n in BOUNDED},
+        **{("lib", f"Poly3::{n}"): "bernstein" for n in POLY3},
+        **{("lib", f"Bernstein3::{n}"): "bernstein" for n in BERNSTEIN3},
+        **{("lib", f"Bounded3::{n}"): "bernstein" for n in BOUNDED3},
         **{("lib", f"<{t} as Algebra>::{n}"): "bernstein" for t in ("Bernstein2", "Bounded") for n in ALGEBRA},
         ("rt_error", "NumError::invalid_input"): "error",
     },
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
-             ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein"},
+             ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein", ("lib", "Poly3"): "bernstein"},
+    types={("lib", "Bernstein3"): "bernstein", ("lib", "Bounded3"): "bernstein"},
     enums={("lib", "Half"): "bernstein", ("lib", "Nonneg"): "bernstein"},
     traits={("lib", "Algebra"): ("bernstein", ALGEBRA, ())},
     imports={},
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] mod error; use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use error::{Invalid, NumError, Result}; use std::borrow::Cow; type Real = MaybeNan<f64>;",
+        " use error::{Invalid, NumError, Result}; use std::borrow::Cow; use vectors::Vec3; type Real = MaybeNan<f64>;",
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
