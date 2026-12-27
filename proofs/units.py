@@ -80,6 +80,7 @@ class Unit:
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
     chosen: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, its last parameter): the function by the size of an array that the parameter becomes (rule 185).
+    twins: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `S::g`): the compared function `S::f` with the same text and another contract (rule 196).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
     text: dict = dataclasses.field(default_factory=dict)
@@ -1926,6 +1927,7 @@ EXPANSION = Unit(
         ("lib", "Expansion::cross"): "expansion",
         ("lib", "Expansion::between"): "expansion",
         ("lib", "Expansion::vector"): "expansion",
+        ("lib", "Expansion::height"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
         ("lib", "Expansion::enclosure"): "expansion",
@@ -1959,12 +1961,10 @@ EXPANSION = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
-    different={
-        ("lib", "Expansion::height"): ("expansion", "`enclosure_any` stands for `enclosure`: it has the same body, and its contract permits a NaN"),
-    },
-    helpers={
-        ("lib", "fn Expansion::enclosure_any"): "`enclosure` with a contract that permits a NaN: only `height` uses it",
-        ("lib", "fn Expansion::approx_any"): "`approx` with a contract that permits a NaN: only `enclosure_any` uses it",
+    # Their contracts permit a NaN in the terms.
+    twins={
+        ("lib", "Expansion::enclosure_any"): "Expansion::enclosure",
+        ("lib", "Expansion::approx_any"): "Expansion::approx",
     },
     complete=("expansion",),
     not_proved=(

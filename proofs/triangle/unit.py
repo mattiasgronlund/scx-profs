@@ -13,6 +13,16 @@ UNIT = Unit(
         ("lib", "delta"): "triangle",
         ("lib", "segment_distance"): "triangle",
         ("lib", "distance"): "triangle",
+        ("lib", "on_face"): "triangle",
+        ("lib", "crossing_x"): "triangle",
+    },
+    closures={
+        ("lib", "on_face"): ("project = |q: Point3| -> Point2",),
+        ("lib", "crossing_x"): (
+            "clear = |number: usize, ahead_counts: bool| -> bool",
+            "axis = |q: Point3| -> Real",
+            "yz = |u: Point3| -> Point2",
+        ),
     },
     structs={("lib", "TriangleDistance"): "triangle"},
     imports={"triangle": {
@@ -26,11 +36,6 @@ UNIT = Unit(
            " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use vectors::{Point2, Point3, Vec3};"
            " type Real = MaybeNan<f64>;"},
     enums={("lib", "Crossing"): "triangle"},
-    # The Rust text has values of the type `fn(Point3) -> Point2` and `fn(Point3) -> f64`, which Rattle does not have.
-    different={
-        ("lib", "on_face"): ("triangle", "Rust has a table of three functions `fn(Point3) -> Point2`, and Rattle has one closure with a `match` on the number"),
-        ("lib", "crossing_x"): ("triangle", "Rust gives `clear` a function `fn(Point3) -> f64`, and Rattle gives it the number of the axis"),
-    },
     complete=("triangle",),
     not_proved=(
         "`segment_distance` and `distance`: how near the low end is for a segment shorter than `2^-200`, for a triangle smaller than `2^-100`, and for a point more than `2^100` away from a triangle; runs of the Rust code show that the low end is still near in a part of these ranges",

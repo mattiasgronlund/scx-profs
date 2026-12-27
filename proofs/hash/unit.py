@@ -41,7 +41,8 @@ UNIT = Unit(
     different={
         ("lib", "<FixedHasher as Hasher>::write"): (
             "hash",
-            "the law of `Hasher` in Rattle needs one word for 4 or 8 bytes: Rattle leaves out the word of the length there",
+            "the law of `Hasher` in Rattle says that `write` of the 4 or 8 bytes of a number gives the state of `write_u32` or `write_u64`."
+            " Rust also absorbs the length there, so the results are not the same: Rattle leaves out the word of the length",
         )
     },
     complete=("hash",),
