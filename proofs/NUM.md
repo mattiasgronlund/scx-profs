@@ -16,15 +16,15 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
 | `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
 | `series.rs` | 43 | 340 | series | text and proofs in work |
-| `transform.rs` | 32 | 224 | place | text and proofs in work |
+| `transform.rs` | 32 | 224 | place | proved; the text waits for rules in `compare.py` |
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
 | `math.rs` | 123 | 1597 | arcs | lines 1281 to 2693 (circles and arcs) in work; the rest is not started |
-| `periodic_extent1d.rs` | 20 | 295 | place | text and proofs in work |
+| `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | text and proofs in work |
-| `ordered_solve.rs` | 20 | 436 | - | not started |
+| `ordered_solve.rs` | 20 | 436 | ordered | text and proofs in work |
 | `dense.rs` | 6 | 146 | solve | text and proofs in work |
 | `banded.rs` | 5 | 124 | solve | text and proofs in work |
 | `qp.rs` | 17 | 388 | - | not started |
@@ -61,8 +61,15 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `Resolution::net_goal`: a zone of 5e-324 gives the goal 0 (calculated with doubles in Python).
 - `BigUint::div_exact`: "`None` if it is even or does not divide `self`" is false: 4 / 2 gives 2, 0 / 2^128 gives 0, and 2^129 / 2^128 gives `None`.
   The function is private and its callers use odd divisors.
+- `Transform::scaled` does not scale about `center`: the centre goes to the displacement. A test in the Rust code fixes this value.
+- `Transform::then` is not the composition on points when column 3 is not (0, 0, 0, 1). `inverted` refuses a uniform scale of 1e-4, and it gives
+  `Ok` for a NaN map.
+- `PeriodicExtent1d::add_interval`: [0.5, 0.1] with 0.9 to 0.5 gives the one point 0.5, but the union is the full circle. The report of the lane
+  `place` has 12 more cases; the laws in `proofs/periodic_extent1d` name the conditions. Only comparison tests call these two modules.
 
 ## Functions with no proof that they end
+
+`Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
 
 `Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, the four functions of `Recorded`,
 `Stamp::join` and `Proofs::accepts` of `cert`. The cause is `core::iter::FromFn`, which has no `remaining` in Rattle.
