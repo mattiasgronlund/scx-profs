@@ -9,11 +9,12 @@ from Rattle.errors.types use solve-SolveError
 from Rattle.local_solve1d.crate.proofs.Courses use calls_join, calls_through, halves_logged, halves_through, known_later, known_sooner
 from Rattle.local_solve1d.crate.proofs.Search use Log
 from Rattle.local_solve1d.crate.proofs.Solver use Gone, Holding, Over, Under
-from Rattle.local_solve1d.specs.Calls use Bisects, Calls, Known, Searched
+from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Known, Searched
 from Rattle.local_solve1d.specs.Formulas use goal_of
-from Rattle.local_solve1d.specs.Solver use Firsts, Halved, Opposite, Seen, Solves
+from Rattle.local_solve1d.specs.Solver use BestBy, ErrorBy, Firsts, Halved, Opposite, RootBy, Seen, Solves
 from Rattle.local_solve1d.types use Goal, Lent, Outcome, Sample, SolverAlgorithm, Values
 from Rattle.ranges.specs.Contracts use IfSome
+from Rattle.ranges.specs.Formulas use zero as nought
 from RattleFloats.Ieee use Float, le, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, inl, inr
 from native.List use length, length-append
@@ -240,3 +241,106 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
           let less : length (log' ++ log) ≤ limit = grind only (length-append log' log, few, ends.lower.0, fits) in
           ( (λ small. (log' ++ log, all, raise less, inr (inr (inr (lo, hi, s, now, log, calls, course, raise (signs, refl, small))))))
           , (log' ++ log, all, raise less, inr (lo, hi, s, now, log, calls, course, raise (signs, refl))) )
+
+-- The samples that the loop holds.
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (start : List (Float × Float))
+    (count : ℕ) (before now : State) (t f : Float) (lower upper : Option Sample) (holding : Holding post start count before now t f lower upper) where
+
+  pub holds_here : (lower' upper' : Option Sample)
+      → ((lt f nought ≡ true) × (lower' ≡ Some (record { t = t; f = f }))) ⊎ (lower' ≡ lower)
+      → ((lt nought f ≡ true) × (upper' ≡ Some (record { t = t; f = f }))) ⊎ (upper' ≡ upper)
+      → Holding post start count before now t f lower' upper'
+  holds_here lower' upper' low high =
+      let (log, calls, holds) = holding in
+      let (few, seen, under, over) = holds.lower in
+      ( log, calls, raise (few, seen
+          , elim low [
+              | inl (is, same) ↦ subst⁻¹ (IfSome (Under start log)) same (is, seen)
+              | inr same ↦ subst⁻¹ (IfSome (Under start log)) same under
+            ]
+          , elim high [
+              | inl (is, same) ↦ subst⁻¹ (IfSome (Over start log)) same (is, seen)
+              | inr same ↦ subst⁻¹ (IfSome (Over start log)) same over
+            ]) )
+
+  pub holds_call : (after : State) (t' v d : Float) → post now t' (Ok (v, d)) after → Holding post start (count + 1) before after t' v lower upper
+  holds_call after t' v d call =
+      let (log, calls, holds) = holding in
+      let (few, seen, under, over) = holds.lower in
+      let one : Log E = (t', Ok (v, d)) ∷ [] in
+      ( (t', Ok (v, d)) ∷ log, (now, calls, call)
+      , raise ((let less : suc (length log) ≤ count + 1 = grind only few in less), inr (inl (d, refl))
+          , under_later start log one lower under, over_later start log one upper over) )
+
+  pub holds_same : (count' : ℕ) (now' : State) (t' f' : Float) (lower' upper' : Option Sample)
+      → count ≤ count' → now' ≡ now → t' ≡ t → f' ≡ f → lower' ≡ lower → upper' ≡ upper
+      → Holding post start count' before now' t' f' lower' upper'
+  holds_same count' now' t' f' lower' upper' le e₁ e₂ e₃ e₄ e₅ =
+      subst⁻¹ (λ x. Holding post start count' before x t' f' lower' upper') e₁
+        (subst⁻¹ (λ x. Holding post start count' before now x f' lower' upper') e₂
+        (subst⁻¹ (λ x. Holding post start count' before now t x lower' upper') e₃
+        (subst⁻¹ (λ x. Holding post start count' before now t f x upper') e₄
+        (subst⁻¹ (λ x. Holding post start count' before now t f lower x) e₅
+          (let (log, calls, holds) = holding in
+           let (few, seen, under, over) = holds.lower in
+           (log, calls, raise ((let less : length log ≤ count' = grind only (few, le) in less), seen, under, over)))))))
+
+  pub holds_gone : Gone post count before now
+  holds_gone = let (log, calls, holds) = holding in (log, calls, raise holds.lower.0)
+
+-- Calls before a part of the work, and then that part.
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (passes : E → Bool)
+    (says : Float → Float → Bool → Type ℓ) (algorithm : SolverAlgorithm) (desired acceptable : Float) (most limit limit' : ℕ)
+    (start start' : List (Float × Float)) (before now after : State) (log : Log E)
+    (has : (t v : Float) → Among (λ sample. sample ≡ (t, v)) start' → Seen start log t v) where
+
+  seen_too : (t v : Float) (log' : Log E) → Seen start' log' t v → Seen start (log' ++ log) t v
+  seen_too t v log' (inl first) = seen_later start t v log log' (has t v first)
+  seen_too t v log' (inr known) = inr (known_sooner t v log log' known)
+
+  signs_too : (log' : Log E) (lo hi : Sample) → Opposite start' log' lo hi → Opposite start (log' ++ log) lo hi
+  signs_too log' lo hi (under, seen, over, seen') = (under, seen_too _ _ log' seen, over, seen_too _ _ log' seen')
+
+  root_too : (t : Float) (log' : Log E) → Calls post before log now
+      → RootBy post passes says algorithm desired acceptable start' now log' after t
+      → RootBy post passes says algorithm desired acceptable start before (log' ++ log) after t
+  root_too t log' calls (inl (v, seen, said)) = inl (v, raise (seen_too t v log' seen.lower), said)
+  root_too t log' calls (inr (inl small)) =
+      let (v, seen, why) = small.lower in inr (inl (raise (v, seen_too t v log' seen, why)))
+  root_too t log' calls (inr (inr (inl (lo, hi, s, middle, earlier, calls', course, same)))) =
+      inr (inr (inl (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course, same)))
+  root_too t log' calls (inr (inr (inr (lo, hi, s, middle, earlier, calls', course, holds)))) =
+      inr (inr (inr (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course
+        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1, holds.lower.2))))
+
+  best_too : (t : Float) (log' : Log E) → Calls post before log now
+      → BestBy post passes says start' now log' after t → BestBy post passes says start before (log' ++ log) after t
+  best_too t log' calls (inl seen) = inl (raise (seen.lower.0, seen_too t _ log' seen.lower.1))
+  best_too t log' calls (inr (lo, hi, s, middle, earlier, calls', course, holds)) =
+      inr (lo, hi, s, middle, earlier ++ log, calls_join post before now middle log earlier calls calls', course
+        , raise (signs_too earlier lo hi holds.lower.0, holds.lower.1))
+
+  error_too : (e : solve-SolveError E) (log' : Log E) → ErrorBy passes most log' e → ErrorBy passes most (log' ++ log) e
+  error_too e log' (inl (t, cause, earlier, whole, why)) = inl (t, cause, earlier ++ log, ap (λ l. l ++ log) whole, why)
+  error_too e log' (inr (operation, at, lo, hi, v, known, why)) = inr (operation, at, lo, hi, v, known_sooner at v log log' known, why)
+
+  pub joined : (result : Result (Outcome Float) (solve-SolveError E)) → length log + limit' ≤ limit → Calls post before log now
+      → Solves post passes says algorithm desired acceptable most limit' start' now result after
+      → Solves post passes says algorithm desired acceptable most limit start before result after
+  joined result fits calls (log', calls', few, ends) =
+      ( log' ++ log, calls_join post before now after log log' calls calls'
+      , raise (let less : length (log' ++ log) ≤ limit = grind only (length-append log' log, few.lower, fits) in less)
+      , by_result result ends )
+    where
+      by_result : (result : Result (Outcome Float) (solve-SolveError E)) → elim result [
+            | Ok (Outcome.Root t) ↦ RootBy post passes says algorithm desired acceptable start' now log' after t
+            | Ok (Outcome.Best t) ↦ BestBy post passes says start' now log' after t
+            | Err e ↦ Lift {0, ℓ} (ErrorBy passes most log' e)
+          ] → elim result [
+            | Ok (Outcome.Root t) ↦ RootBy post passes says algorithm desired acceptable start before (log' ++ log) after t
+            | Ok (Outcome.Best t) ↦ BestBy post passes says start before (log' ++ log) after t
+            | Err e ↦ Lift {0, ℓ} (ErrorBy passes most (log' ++ log) e)
+          ]
+      by_result (Ok (Outcome.Root t)) ends = root_too t log' calls ends
+      by_result (Ok (Outcome.Best t)) ends = best_too t log' calls ends
+      by_result (Err e) ends = raise (error_too e log' ends.lower)
