@@ -1,0 +1,605 @@
+//! A NURBS patch evaluated in a series: the arithmetic of `crates/scx-mass/src/patch.rs`.
+//!
+//! The functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::{Ivl, Ring};
+use mass_series::{Capacity, Ser};
+use ranges::ParamDomain;
+
+ghost { from Rattle.interval.types use Ivl };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const FOUR: Real = 4.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `scx_num::consts::EPS_REL`.
+const EPS_REL: Real = 1.0e-12;
+/// `f64::EPSILON`.
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// Why a patch cannot be evaluated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum PatchFail {
+    /// The surface kind has no series form.
+    Kind,
+    /// A NURBS table read failed.
+    Table,
+}
+
+/// `scx_num::domain::cut_rounding`.
+#[total]
+fn cut_rounding(period: Real, at: Real) -> Real
+    ensures { result ≡ specs.cut_rounding period at }
+{
+    EPS_REL * period + FOUR * EPSILON * at.abs()
+}
+
+/// `ParamDomain::up_to_cut`.
+#[total]
+fn up_to_cut(this: &ParamDomain, lo: Real, hi: Real) -> (Real, Real)
+    ensures { result ≡ specs.up_to_cut this.now lo hi }
+{
+    let ParamDomain::Periodic { period, base, .. } = *this else {
+        return (lo, hi);
+    };
+    let end = base + period;
+    let at = |cut: Real, past: Real, x: Real| {
+        if ZERO < past && past <= cut_rounding(period, cut) {
+            cut
+        } else {
+            x
+        }
+    };
+    (at(base, base - lo, lo), at(end, hi - end, hi))
+}
+
+/// A closed net's parameter series moved by whole periods onto the net's own knots, with `near`.
+#[total]
+pub fn own_copy<const L: usize>(d: ParamDomain, knots: &[Real], x: Ser<L>, near: Real) -> (Ser<L>, Real)
+where
+    (): Capacity<L>,
+    requires { specs.ValidDomain d }
+    ensures { (result ≡ (x, near)) ⊎ specs.IsMoved d x.n x.c near result.0.n result.0.c result.1 }
+{
+    let ParamDomain::Periodic { period, base, .. } = d else {
+        return (x, near);
+    };
+    let m = ((near - base) / period).floor();
+    if base <= near && knots.last().is_some_and(|&end| near < end) {
+        return (x, near);
+    }
+    if m == 0.0 || !m.is_finite() {
+        return (x, near);
+    }
+    let shift = Ivl::from(m) * Ivl::from(period);
+    let moved = x - Ser::constant(shift, Ser::<L>::TOP());
+    let c = moved.at(0, 0);
+    let (lo, hi) = up_to_cut(&d, c.lo, c.hi);
+    let end = base + period;
+    if base <= lo && hi <= end {
+        (moved, (near - m * period).clamp(base, end))
+    } else {
+        (x, near)
+    }
+}
+
+/// A polynomial in `d = x - m`: its coefficients, lowest first.
+type Poly = Vec<Ivl>;
+
+/// The `p + 1` basis functions of degree `p` on span `i` as polynomials in `d = x - m`.
+#[total]
+pub fn basis(knots: &[Real], p: usize, i: usize, m: Real) -> Result<Vec<Poly>, PatchFail>
+    requires { i + 1 < 2 ^ 64 }
+    requires few { p < 2 ^ 32 }
+    ensures { elim result [ Ok n ↦ specs.IsBasis knots.now p i m n | Err e ↦ (e ≡ types.Table) × ¬ (specs.InTable knots.now p i) ] }
+{
+    let k = |j: usize| ensures { elim result [ Ok x ↦ (j < length knots.now) × (x ≡ specs.get_or knots.now j specs.zero_float) | Err e ↦ (e ≡ types.Table) × (length knots.now ≤ j) ] } {
+        knots.get(j).copied().ok_or(PatchFail::Table)
+    };
+    let below = |j: usize| requires { i.now + 1 < 2 ^ 64 } ensures { elim result [ Ok x ↦ (j ≤ i.now + 1) × (x ≡ i.now + 1 - j) | Err e ↦ (e ≡ types.Table) × (i.now + 1 < j) ] } {
+        (i + 1).checked_sub(j).ok_or(PatchFail::Table)
+    };
+    let zero = Ivl::from(ZERO);
+    let mut n: Vec<Poly> = vec![vec![zero]; p + 1];
+    if let Some(f) = n.first_mut() {
+        *f = vec![Ivl::from(ONE)];
+    }
+    // left[j] = x - U[i + 1 - j] = (m - U[i + 1 - j]) + d; right[j] = U[i + j] - x.
+    let (mut left, mut right) = (vec![zero; p + 1], vec![zero; p + 1]);
+    let mx = Ivl::from(m);
+    for j in 1..=p {
+        if let (Some(l), Some(r)) = (left.get_mut(j), right.get_mut(j)) {
+            *l = mx - Ivl::from(k(below(j)?)?);
+            *r = Ivl::from(k(i + j)?) - mx;
+        }
+    }
+    // `q (a + s d)`, `s` = 1 for a left factor, -1 for a right one.
+    let lin = |q: &Poly, a: Ivl, s: Real| -> Poly requires { zero.now ≡ specs.nil } ensures { specs.TimesLine q.now a s result } {
+        let mut out = vec![zero; q.len() + 1];
+        for (e, &c) in q.iter().enumerate() {
+            if let Some(o) = out.get_mut(e) {
+                *o = *o + c * a;
+            }
+            if let Some(o) = out.get_mut(e + 1) {
+                *o = *o + c * Ivl::from(s);
+            }
+        }
+        out
+    };
+    for j in 1..=p {
+        let mut saved: Poly = vec![zero];
+        for r in 0..j {
+            // right[r + 1] + left[j - r] = U[i + r + 1] - U[i + 1 - j + r], free of x.
+            let width = Ivl::from(k(i + r + 1)?) - Ivl::from(k(below(j - r)?)?);
+            let inv = Ivl::from(ONE) / width;
+            let temp: Poly = n
+                .get(r)
+                .ok_or(PatchFail::Table)?
+                .iter()
+                .map(|&c| c * inv)
+                .collect();
+            let rr = right.get(r + 1).copied().ok_or(PatchFail::Table)?;
+            let lr = left.get(j - r).copied().ok_or(PatchFail::Table)?;
+            let a = lin(&temp, rr, -ONE);
+            let sum: Poly = (0..a.len().max(saved.len()))
+                .map(|e| a.get(e).copied().unwrap_or(zero) + saved.get(e).copied().unwrap_or(zero))
+                .collect();
+            if let Some(slot) = n.get_mut(r) {
+                *slot = sum;
+            }
+            saved = lin(&temp, lr, ONE);
+        }
+        if let Some(slot) = n.get_mut(j) {
+            *slot = saved;
+        }
+    }
+    Ok(n)
+}
+
+/// `Ser::lift`: the promise of `Ring` for `lift` names the constant term only, and this one all coefficients.
+#[total]
+fn lift<const L: usize>(d: Real) -> Ser<L>
+where
+    (): Capacity<L>,
+    ensures { result.n ≡ specs.top L }
+    ensures each { specs.IsLift d result.n result.c }
+{
+    Ser::constant(Ivl::from(d), Ser::<L>::TOP())
+}
+
+/// `Σ_k c[k] d^k` at the series `d`, by Horner.
+#[total]
+pub fn horner<level l, const L: usize>(c: &[Ivl], d: &Ser<L>) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    ensures { result.n ≡ specs.horner_degree (length c.now) (specs.top L) d.now.n }
+    ensures composed { (P : _) → (D : _) → specs.HoldsCoefficients c.now P → specs.HoldsSer d.now.n d.now.c D → specs.HoldsSer result.n result.c (specs.composed P D (length c.now)) }
+{
+    let mut acc = lift(ZERO);
+    for (e, &x) in c.iter().enumerate().rev() {
+        let cx = Ser::constant(x, Ser::<L>::TOP());
+        acc = if e + 1 == c.len() { cx } else { acc * *d + cx };
+    }
+    acc
+}
+
+/// `row += b v`: a block of `nurbs`.
+#[total]
+fn add_scaled(row: &mut Vec<Ivl>, b: &[Ivl], val: Ivl)
+    requires { length row.old ≡ length b.now }
+    ensures { specs.AddsScaled row.old b.now val row.new }
+{
+    for (slot, &y) in row.iter_mut().zip(b) {
+        *slot = *slot + y * val;
+    }
+}
+
+/// `row += x r`: a block of `nurbs`.
+#[total]
+fn scale_into(row: &mut Vec<Ivl>, rc: &[Ivl], x: Ivl)
+    requires { length row.old ≡ length rc.now }
+    ensures { specs.ScalesInto row.old rc.now x row.new }
+{
+    for (slot, &r) in row.iter_mut().zip(rc) {
+        *slot = *slot + x * r;
+    }
+}
+
+/// Each component of a row gets `b` times its value of the control point: a block of `nurbs`.
+#[total]
+fn add_point(row: &mut Vec<Vec<Ivl>>, bv: &[Ivl], vals: &[Ivl])
+    requires { specs.Shaped row.old (length vals.now) (length bv.now) }
+    ensures { specs.AddsPoint row.old bv.now vals.now row.new }
+{
+    for (rc, &val) in row.iter_mut().zip(vals) {
+        add_scaled(rc, bv, val);
+    }
+}
+
+/// The coefficients of one component get those of a row of the net: a block of `nurbs`.
+#[total]
+fn add_grid(cc: &mut Vec<Vec<Ivl>>, bu: &[Ivl], rc: &[Ivl])
+    requires { specs.Shaped cc.old (length bu.now) (length rc.now) }
+    ensures { specs.AddsGrid cc.old bu.now rc.now cc.new }
+{
+    for (ck, &x) in cc.iter_mut().zip(bu) {
+        scale_into(ck, rc, x);
+    }
+}
+
+/// `ControlNet::get`: the net is a list of its rows here.
+#[total]
+fn entry<T>(rows: &[Vec<T>], i: usize, j: usize) -> Option<&T>
+    ensures { specs.IsEntry rows.now i j result }
+{
+    let Some(row) = rows.get(i) else {
+        return None;
+    };
+    row.get(j)
+}
+
+/// `w (P - o)` from the homogeneous point `w P`, then `w`: a block of `nurbs`.
+#[total]
+fn values(pt: &[Real; 3], o: &[Real; 3], wt: Option<Real>) -> Vec<Ivl>
+    ensures { length result ≡ specs.width_of wt }
+    ensures holds { specs.HoldsValues pt.now o.now wt result }
+{
+    let w = Ivl::from(wt.unwrap_or(ONE));
+    let [x, y, z] = *pt;
+    let [ox, oy, oz] = *o;
+    let mut vals = vec![
+        Ivl::from(x) - w * Ivl::from(ox),
+        Ivl::from(y) - w * Ivl::from(oy),
+        Ivl::from(z) - w * Ivl::from(oz),
+    ];
+    if let Some(w) = wt {
+        vals.push(Ivl::from(w));
+    }
+    vals
+}
+
+/// The loop of `nurbs` over the points of the row `at` of the net. The numbers go to `row`, and the weights to `local_w`.
+#[total]
+fn net_row(points: &[Vec<[Real; 3]>], weights: Option<&[Vec<Real>]>, o: &[Real; 3], at: usize, j0: usize, nv: &[Vec<Ivl>], row: &mut Vec<Vec<Ivl>>, local_w: &mut Vec<Real>) -> Result<(), PatchFail>
+    requires { j0 + length nv.now < 2 ^ 64 }
+    requires { specs.Shaped row.old (specs.width_of weights) (length nv.now) }
+    requires { specs.Shaped nv.now (length nv.now) (length nv.now) }
+    ensures { elim result [ Ok _ ↦ specs.AddsRow points.now weights o.now at j0 nv.now row.old local_w.old row.new local_w.new | Err e ↦ (e ≡ types.PatchFail.Table) ] }
+{
+    for (b, bv) in nv.iter().enumerate() {
+        let pt = entry(points, at, j0 + b).ok_or(PatchFail::Table)?;
+        let wt = match weights {
+            Some(ws) => {
+                let w = *entry(ws, at, j0 + b).ok_or(PatchFail::Table)?;
+                local_w.push(w);
+                Some(w)
+            }
+            None => None,
+        };
+        let vals = values(pt, o, wt);
+        add_point(row, bv, &vals);
+    }
+    Ok(())
+}
+
+/// Each interval of `row` is 0 again: a block of `nurbs`.
+#[total]
+fn reset(row: &mut Vec<Vec<Ivl>>, zero: Ivl)
+    ensures { (length row.new ≡ length row.old) × ((k : ℕ) → k < length row.old → specs.IsFilled zero (specs.get_or row.old k []) (specs.get_or row.new k [])) }
+{
+    for r in row.iter_mut() {
+        r.fill(zero);
+    }
+}
+
+/// Each component gets the row `bu` of the net: a block of `nurbs`.
+#[total]
+fn add_net(c: &mut Vec<Vec<Vec<Ivl>>>, bu: &[Ivl], row: &[Vec<Ivl>])
+    requires { length c.old ≡ length row.now }
+    requires { (k : ℕ) → k < length c.old → specs.Shaped (specs.get_or c.old k []) (length bu.now) (length (specs.get_or row.now k [])) }
+    ensures { specs.AddsNet c.old bu.now row.now c.new }
+{
+    for (cc, rc) in c.iter_mut().zip(row) {
+        add_grid(cc, bu, rc);
+    }
+}
+
+/// The coefficients of the homogeneous patch, and the weights of the span: a block of `nurbs`.
+#[total]
+fn coefficients(points: &[Vec<[Real; 3]>], weights: Option<&[Vec<Real>]>, o: &[Real; 3], i0: usize, j0: usize, nu: &[Vec<Ivl>], nv: &[Vec<Ivl>], comps: usize) -> Result<(Vec<Vec<Vec<Ivl>>>, Vec<Real>), PatchFail>
+    requires { i0 + length nu.now < 2 ^ 64 }
+    requires { j0 + length nv.now < 2 ^ 64 }
+    requires { comps ≡ specs.width_of weights }
+    requires { specs.Shaped nu.now (length nu.now) (length nu.now) }
+    requires { specs.Shaped nv.now (length nv.now) (length nv.now) }
+    ensures { elim result [ Ok (c, w) ↦ specs.IsNetSum points.now weights o.now i0 j0 nu.now nv.now c w (length nu.now) | Err e ↦ (e ≡ types.Table) ] }
+{
+    let zero = Ivl::from(ZERO);
+    let mut c = vec![vec![vec![zero; nv.len()]; nu.len()]; comps];
+    let mut local_w = Vec::new();
+    let mut row = vec![vec![zero; nv.len()]; comps];
+    for (a, bu) in nu.iter().enumerate() {
+        reset(&mut row, zero);
+        net_row(points, weights, o, i0 + a, j0, nv, &mut row, &mut local_w)?;
+        add_net(&mut c, bu, &row);
+    }
+    Ok((c, local_w))
+}
+
+/// `row -= d w`: a block of `nurbs`.
+#[total]
+fn less_scaled(row: &mut Vec<Ivl>, d: Real, wrow: &[Ivl])
+    requires { length row.old ≡ length wrow.now }
+    ensures { specs.LessScaled d row.old wrow.now row.new }
+{
+    for (x, &w) in row.iter_mut().zip(wrow) {
+        *x = *x - Ivl::from(d) * w;
+    }
+}
+
+/// One component less `d` times the weight: a block of `nurbs`.
+#[total]
+fn less_weight(cc: &mut Vec<Vec<Ivl>>, d: Real, cw: &[Vec<Ivl>])
+    requires { length cc.old ≡ length cw.now }
+    requires { (k : ℕ) → k < length cc.old → length (specs.get_or cc.old k []) ≡ length (specs.get_or cw.now k []) }
+    ensures { specs.LessWeight d cc.old cw.now cc.new }
+{
+    for (row, wrow) in cc.iter_mut().zip(cw) {
+        less_scaled(row, d, wrow);
+    }
+}
+
+/// The constant that `nurbs` takes from each component: any finite numbers are correct.
+#[total]
+fn centre(c: &[Vec<Vec<Ivl>>], w00: Real) -> [Real; 3]
+    ensures { specs.AllFinite result }
+{
+    let mut shift = [ZERO; 3];
+    for (k, sh) in shift.iter_mut().enumerate() {
+        let a00 = c
+            .get(k)
+            .and_then(|cc| cc.first())
+            .and_then(|r| r.first())
+            .map_or(ZERO, |x| x.mid());
+        let d = a00 / w00;
+        if d.is_finite() {
+            *sh = d;
+        }
+    }
+    shift
+}
+
+/// The table about the patch's own point at `(mu, mv)`, and the shift: a block of `nurbs`.
+#[total]
+fn recentre(c: &mut Vec<Vec<Vec<Ivl>>>) -> [Real; 3]
+    requires { (length c.old ≡ 3) ⊎ (length c.old ≡ 4) }
+    requires { (k : ℕ) → k < 3 → length c.old ≡ 4 → specs.SameShape (specs.get_or c.old k []) (specs.get_or c.old 3 []) }
+    ensures { specs.AllFinite result }
+    ensures table { specs.Recentred c.old result c.new }
+{
+    let mut shift = [ZERO; 3];
+    if let Some(cw) = c.get(3) {
+        let w00 = cw.first().and_then(|r| r.first()).map_or(ZERO, |x| x.mid());
+        if w00.is_finite() && w00 != ZERO {
+            shift = centre(c, w00);
+            let cw = cw.clone();
+            // The Rust code has `for (cc, &d) in c.iter_mut().zip(&shift)`. The contract of that zip does not say that a component past the shorter list keeps its value.
+            for (k, cc) in c.iter_mut().enumerate() {
+                if let Some(&d) = shift.get(k) {
+                    less_weight(cc, d, &cw);
+                }
+            }
+        }
+    }
+    shift
+}
+
+/// The powers 0 to `q` of `dv`: a block of `nurbs`.
+#[total]
+fn powers<level l, const L: usize>(dv: &Ser<L>, q: usize) -> Vec<Ser<L>>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { q + 1 < 2 ^ 64 }
+    ensures { length result ≡ q + 1 }
+    ensures holds { (N : ℕ) → (E : _) → N ≤ specs.top L → specs.Carries N dv.now.n dv.now.c E → (k : ℕ) → k ≤ q → specs.CarriesAt N result k (specs.power E k) }
+{
+    let mut pv = vec![lift(ONE)];
+    for l in 1..=q {
+        let next = pv.get(l - 1).map_or(*dv, |x| *x * *dv);
+        pv.push(next);
+    }
+    pv
+}
+
+/// One row of `comp`: a block of `nurbs`.
+#[total]
+fn row_series<level l, const L: usize>(row: &[Ivl], pv: &[Ser<L>]) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    ensures { length row.now ≡ length pv.now → (N : ℕ) → (C : _) → (E : _) → N ≤ specs.top L → specs.HoldsCoefficients row.now C → ((k : ℕ) → k < length pv.now → specs.CarriesAt N pv.now k (specs.power E k)) → specs.Carries N result.n result.c (specs.composed C E (length row.now)) }
+{
+    row.iter().zip(pv).fold(lift(ZERO), |acc, (&x, d)| acc + d.scale(x))
+}
+
+/// `Σ_k du^k row_k`, by Horner over the rows: a block of `nurbs`.
+#[total]
+fn horner_series<level l, const L: usize>(rows: &[Ser<L>], du: &Ser<L>) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    ensures { (N : ℕ) → (R : _) → (D : _) → N ≤ specs.top L → specs.Carries N du.now.n du.now.c D → ((k : ℕ) → k < length rows.now → specs.CarriesAt N rows.now k (R k)) → specs.Carries N result.n result.c (specs.nested R D 0 (length rows.now)) }
+{
+    let mut acc = lift(ZERO);
+    for (e, r) in rows.iter().enumerate().rev() {
+        acc = if e + 1 == rows.len() { *r } else { acc * *du + *r };
+    }
+    acc
+}
+
+/// The closure `comp` of `nurbs`: the series of the polynomial with the coefficients `cc`.
+#[total]
+fn comp<level l, const L: usize>(cc: &Vec<Vec<Ivl>>, pv: &[Ser<L>], du: &Ser<L>) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { specs.Shaped cc.now (length cc.now) (length pv.now) }
+    ensures { (N : ℕ) → (C : _) → (D : _) → (E : _) → N ≤ specs.top L → specs.HoldsRealRows cc.now C → specs.Carries N du.now.n du.now.c D → ((k : ℕ) → k < length pv.now → specs.CarriesAt N pv.now k (specs.power E k)) → specs.Carries N result.n result.c (specs.surface C D E (length cc.now) (length pv.now)) }
+{
+    let rows: Vec<Ser<L>> = cc.iter().map(|row| row_series(row, pv)).collect();
+    horner_series(&rows, du)
+}
+
+/// The closure `on` of `nurbs`: the interval lies on the span `s`.
+#[total]
+fn on(k: &[Real], s: usize, x: Ivl) -> bool
+    requires { s + 1 < 2 ^ 64 }
+    ensures { result ≡ true → specs.OnBox k.now s x }
+{
+    let (Some(&a), Some(&b)) = (k.get(s), k.get(s + 1)) else {
+        return false;
+    };
+    a <= x.lo && x.hi <= b
+}
+
+/// The clip of the weight where the box lies on the span: a block of `nurbs`.
+#[total]
+fn clipped<level l, const L: usize>(w: Ser<L>, ku: &[Real], i: usize, u0: Ivl, kv: &[Real], j: usize, v0: Ivl, local_w: &[Real]) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { i + 1 < 2 ^ 64 }
+    requires { j + 1 < 2 ^ 64 }
+    ensures { (N : ℕ) → (W : _) → specs.Carries N w.n w.c W → (specs.OnBox ku.now i u0 → specs.OnBox kv.now j v0 → specs.Holds (record { lo = (specs.ends_of local_w.now).0; hi = (specs.ends_of local_w.now).1 }) (W 0 0)) → specs.Carries N result.n result.c W }
+{
+    let mut w = w;
+    if on(ku, i, u0) && on(kv, j, v0) {
+        let (lo, hi) = bounds(local_w);
+        if lo > ZERO {
+            w = w.clip_constant(lo, hi);
+        }
+    }
+    w
+}
+
+/// The series of the first three components: a block of `nurbs`.
+#[total]
+fn components<level l, const L: usize>(c: &[Vec<Vec<Ivl>>], pv: &[Ser<L>], du: &Ser<L>) -> [Ser<L>; 3]
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { 3 ≤ length c.now }
+    requires { (k : ℕ) → k < length c.now → specs.Shaped (specs.get_or c.now k []) (length (specs.get_or c.now k [])) (length pv.now) }
+    ensures { (k : ℕ) → k < 3 → specs.IsComp (specs.top L) (specs.get_or c.now k []) pv.now du.now (specs.ser_at result k) }
+{
+    let mut out = [lift(ZERO), lift(ZERO), lift(ZERO)];
+    for (o, cc) in out.iter_mut().zip(c) {
+        *o = comp(cc, pv, du);
+    }
+    out
+}
+
+/// `s r + oc + d`: the closure at the end of `nurbs`.
+#[total]
+fn around<level l, const L: usize>(s: &Ser<L>, r: &Ser<L>, oc: Real, d: Real) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    ensures { specs.IsFinite oc → specs.IsFinite d → (N : ℕ) → (S : _) → (R : _) → N ≤ specs.top L → specs.Carries N s.now.n s.now.c S → specs.Carries N r.now.n r.now.c R → specs.Carries N result.n result.c (specs.moved_back S R oc d) }
+{
+    *s * *r + lift(oc) + lift(d)
+}
+
+/// The patch of the spans `i` and `j`. The arguments are what `nurbs` reads from `NurbsSurface<3>`: the knots, the degrees, the spans
+/// that `KnotVector::span` finds, the points, the homogeneous points and the weights of a rational surface.
+#[total]
+pub fn nurbs<level l, const L: usize>(ku: &[Real], p: usize, i: usize, kv: &[Real], q: usize, j: usize, plain: &[Vec<[Real; 3]>], weighted: Option<&[Vec<[Real; 3]>]>, weights: Option<&[Vec<Real>]>, u: &Ser<L>, v: &Ser<L>) -> Result<[Ser<L>; 3], PatchFail>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { i + 1 < 2 ^ 64 }
+    requires { j + 1 < 2 ^ 64 }
+    requires few_u { p < 2 ^ 32 }
+    requires few_v { q < 2 ^ 32 }
+    ensures fails { (e : _) → result ≡ Err e → e ≡ types.Table }
+    ensures patch { (out : _) → result ≡ Ok out → specs.IsPatch (specs.top L) ku.now p i kv.now q j plain.now (specs.used_points plain weighted) weights u.now v.now out }
+{
+    let (u0, v0) = (u.at(0, 0), v.at(0, 0));
+    let (mu, mv) = (u0.mid(), v0.mid());
+    if !(mu.is_finite() && mv.is_finite()) {
+        return Err(PatchFail::Table);
+    }
+    let nu = basis(ku, p, i, mu)?;
+    let nv = basis(kv, q, j, mv)?;
+    let i0 = i.checked_sub(p).ok_or(PatchFail::Table)?;
+    let j0 = j.checked_sub(q).ok_or(PatchFail::Table)?;
+    let points = weighted.unwrap_or(plain);
+    let comps = if weights.is_some() { 4 } else { 3 };
+    let o = match weights {
+        Some(_) => *entry(plain, i0, j0).ok_or(PatchFail::Table)?,
+        None => [ZERO; 3],
+    };
+    let (mut c, local_w) = coefficients(points, weights, &o, i0, j0, &nu, &nv, comps)?;
+    let shift = recentre(&mut c);
+    let du = *u - lift(mu);
+    let dv = *v - lift(mv);
+    let pv = powers(&dv, q);
+    let out = components(&c, &pv, &du);
+    let Some(cw) = c.get(3) else {
+        return Ok(out);
+    };
+    let w = clipped(comp(cw, &pv, &du), ku, i, u0, kv, j, v0, &local_w);
+    let r = lift(ONE) / w;
+    let [x, y, z] = out;
+    let [ox, oy, oz] = o;
+    let [dx, dy, dz] = shift;
+    Ok([around(&x, &r, ox, dx), around(&y, &r, oy, dy), around(&z, &r, oz, dz)])
+}
+
+/// The least and greatest of `w`.
+#[total]
+pub fn bounds(w: &[Real]) -> (Real, Real)
+    ensures { result ≡ specs.ends_of w.now }
+    ensures between { specs.Between w.now result }
+{
+    w.into_iter()
+        .fold((MaybeNan::new(f64::INFINITY), MaybeNan::new(f64::NEG_INFINITY)), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        })
+}

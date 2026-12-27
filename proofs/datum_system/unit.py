@@ -32,7 +32,7 @@ UNIT = Unit(
     functions={
         **{("place_rt", n): "place" for n in PLACE},
         **{("lib", n): "system" for n in SETS + SEATS},
-        **{("lib", n): "system" for n in ("toward", "turns", "fixes", "on_plane", "on_axis", "on_point", "stop_shift")},
+        **{("lib", n): "system" for n in ("widest", "datum_system", "stop_turn", "seat_next", "toward", "turns", "fixes", "on_plane", "on_axis", "on_point", "stop_shift")},
         ("lib", "beside"): "system",
     },
     imports={
@@ -85,12 +85,6 @@ UNIT = Unit(
     underived={("lib", "Motion"): ("Eq", "Hash", "PartialEq"), ("lib", "Motions"): ("Hash",),
         ("lib", "DatumReference"): ("PartialEq",), ("lib", "Free"): ("Eq", "PartialEq"),
         ("lib", "DatumSystemError"): ("PartialEq",), ("lib", "DatumSystem"): ("PartialEq",)},
-    different={
-        ("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`"),
-        ("lib", "datum_system"): ("system", "it is the same, and it calls `widest`"),
-        ("lib", "stop_turn"): ("system", "the closure `by_direction` has a type for its result, which `?` in the closure can use"),
-        ("lib", "seat_next"): ("system", "it is the same, and it calls `stop_turn`"),
-    },
     closures={
         ("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",),
         **{("lib", n): ("map(|s: Seated| -> Option<Seated>",) for n in ("turns", "fixes")},

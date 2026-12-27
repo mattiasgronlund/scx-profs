@@ -95,17 +95,11 @@ UNIT = Unit(
         ("polyline_rt", "length"): "polyline",
         ("polyline_rt", "point_at"): "polyline",
         ("polyline_rt", "nearest_part"): "polyline",
-    },
-    different={
-        ("segment_band_rt", "contact"): (
-            "segment_band",
-            "`.flat_map(Point2::to_array).all(f64::is_finite)` is `.all(|p| p.x.is_finite() && p.y.is_finite())` in Rattle,"
-            " and `f64::total_cmp` is the one of `NumberOrder`",
-        ),
-        ("footprint_rt", "path_runs_inside"): ("footprint", "`0.0 <= t && t <= 1.0` stands for `(0.0..=1.0).contains(&t)`"),
-        ("polyline_rt", "simplify_indices"): ("polyline", "a `match` stands for `turn.and_then(..)`, and `last` is a name for `n - 1`"),
-        ("polyline_rt", "simplify"): ("polyline", "it is the same, and it calls `simplify_indices`"),
-        ("polyline_rt", "stop_between"): ("polyline", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
+        ("polyline_rt", "stop_between"): "polyline",
+        ("polyline_rt", "simplify_indices"): "polyline",
+        ("polyline_rt", "simplify"): "polyline",
+        ("footprint_rt", "path_runs_inside"): "footprint",
+        ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
         "ball": {"Point3": VECTOR3, "Vec3": VECTOR3},
@@ -177,9 +171,6 @@ UNIT = Unit(
         ("lib", "NumberOrder"): "trait NumberOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
-    },
-    helpers={
-        ("polyline_rt", "const MINUS_ONE"): "`simplify_indices` uses it for `-1.0`",
     },
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(

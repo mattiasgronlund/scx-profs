@@ -27,6 +27,8 @@ UNIT = Unit(
         ("lib", "Fit::rounding"): "chain",
         ("lib", "Fit::as_close"): "chain",
         ("lib", "Fit::grow"): "chain",
+        ("lib", "gap_probe"): "chain",
+        ("lib", "Chain::of"): "chain",
     },
     imports={
         "chain": {
@@ -64,15 +66,8 @@ UNIT = Unit(
         ("lib", "tangent_chain_order"): ("walk = |first: Step| -> Result<Vec<Step>, Branches>",),
     },
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
-    different={
-        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`. `Iterator::min_by` of Rattle ends only for a finite"
-            " count of items, and `flat_map` takes its count from the ghost value `weighs` of the outer iterator. The `Map` of the library gives no `weighs`"),
-        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`. The cause is the same as in `gap_probe`:"
-            " the `IntoIterator` of an array by value does not promise its count in `sized.largest`. The loops add with `saturating_add`: Rattle does not"
-            " know that two times the number of the pieces is less than 2^64"),
-    },
     rattle_only={
-        # Rust has the inherent `f64::total_cmp`. Only functions of `different` call it.
+        # Rust has the inherent `f64::total_cmp`. The value here is the value of `f64::total_cmp` for the same bits.
         ("lib", "TotalCmp"): "trait TotalCmp { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as TotalCmp>"): "impl TotalCmp for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",

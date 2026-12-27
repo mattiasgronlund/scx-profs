@@ -44,6 +44,7 @@ UNIT = Unit(
         ("lib", "step_down"): "math",
         ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>::try_from"): "math",
         ("lib", "<[[f64; 4]; 4] as From<Affine>>::from"): "math",
+        ("lib", "Frame::toward_y"): "frame",
     },
     imports={
         "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}},
@@ -76,7 +77,7 @@ UNIT = Unit(
     structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("lib", "Sense"): "frame", ("rt_certified", "Verdict"): "certified"},
     consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame", ("lib", "Frame2::WORLD"): "frame",
-            ("lib", "IMAGE_SQUARE"): "frame"},
+            ("lib", "IMAGE_SQUARE"): "frame", ("lib", "FRAME_LEAN"): "frame"},
     rattle_only={
         # `vectors` has `Vec2::normalized` under the name `normalized2`.
         ("lib", "Unitizes"): "trait Unitizes: Copy { fn normalized(self) -> Option<UnitVec2>; }",
@@ -98,14 +99,11 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Frame::toward_y"): ("frame", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
         ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
-        ("lib", "const FRAME_LEAN"): "`Frame::toward_y` uses it. It has the value `MaybeNan::new(16.0 * f64::EPSILON)`",
         ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
-        ("lib", "const EPSILON"): "`Affine::keeps_sizes` uses it for `f64::EPSILON`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",

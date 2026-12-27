@@ -17,6 +17,9 @@ There are also proofs for the crate `scx-algo`, and for the parts of `scx-num` t
 All of these proofs build. But the script agrees for only a part of their texts, and most of those Rust files are not
 in this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
 
+The first proofs for the certified volumes of `scx-mass` are here too. [`proofs/MASS.md`](proofs/MASS.md) has their state. They do not prove
+a complete volume yet.
+
 ## What is proved
 
 All functions of `fmath`, from the first test to the last phase:

@@ -21,17 +21,13 @@ UNIT = Unit(
         **{("lib", n): "point_set" for n in ("frame_of", "box_of", "convex_hull")},
         **{("lib", f"PointSet::{n}"): "point_set" for n in SET},
         **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
+    }
+    | {("lib", n): "point_set" for n in ("PointSet::new",)}
+    | {("lib", n): "point_set" for n in ("least_area_direction", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
+    closures={
+        ("lib", "least_area_direction"): ("at = |i: usize| -> [Real; 2]", "dot = |a: [Real; 2], d: [Real; 2]| -> Real", "edge = |i: usize| -> [Real; 2]"),
     },
     different={
-        ("lib", "least_area_direction"): (
-            "point_set",
-            "`dyn Fn` has no contract in Rattle. Each of the three calls of the closure `arg` is its body `(1..m).fold(..)`,"
-            " with the key in its place. No rule accepts that",
-        ),
-        ("lib", "PointSet::tighten"): ("point_set", "it is the same, and it calls `least_area_direction`"),
-        ("lib", "PointSet::tight_pbox"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
-        ("lib", "PointSet::tight_pbox_about"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
-        ("lib", "PointSet::new"): ("point_set", "it is the same, and it calls `best_fit_plane`"),
     },
     imports={
         "point_set": {
