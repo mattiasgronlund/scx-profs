@@ -1502,6 +1502,7 @@ GAMMA_NEAR = Unit(
     known={
         "gamma": {
             "accurate": "super",
+            "round_ball_or": "super::dd",
             "round_if": "super::dd",
             "round_scaled_if": "super::dd",
             "HALF_LN_2PI_LESS_HALF": "super::tables",
