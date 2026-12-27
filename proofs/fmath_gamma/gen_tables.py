@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Written for solidcorex. Apache-2.0.
-"""Writes `specs/Tables.antt`: the Bernoulli numbers B_0 to B_102, each divided by its factorial, over one denominator.
+"""Writes `specs/Tables.antt`: the Bernoulli numbers B_0 to B_104, each divided by its factorial, over one denominator.
 
 The numbers are only claims. `specs/Numbers.antt` proves them.
 """
@@ -9,7 +9,7 @@ from fractions import Fraction
 from math import comb, factorial, lcm
 
 HERE = pathlib.Path(__file__).resolve().parent
-MOST = 102
+MOST = 104
 
 bernoulli = [Fraction(1)]
 for n in range(1, MOST + 1):
