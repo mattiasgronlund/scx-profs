@@ -1,0 +1,279 @@
+-- The state of the loop of `datum_system`, and what follows at its end.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.datum_system.specs.Seats use AllGood, GoodGiven, Standing, OneOf, leaves
+from Rattle.datum_system.specs.Sets use Among, Less, every, free_list, has, place
+from Rattle.datum.types use Tolerances
+from Rattle.datum_system.specs.Exact use Sized
+from Rattle.expansion.types use Expansion
+from Rattle.vectors.specs.Contracts use FiniteP
+from RattleFloats.Ieee use Float
+from Rattle.datum_system.specs.Systems use AllTake, Run, Takes, first_error, free_in, steps, takers
+from Rattle.datum_system.crate.proofs.Steps use first_less, follows_less
+from Rattle.datum_system.crate.proofs.Tables use leaves_first, leaves_follows
+from Rattle.datum_system.types use DatumReference, Free, Given, Motion, Motions, Seated
+from Rattle.vectors.types use Axis, Point3
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌, map
+from std.Logic use inl, inr, ◌↔◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+mod _ where
+
+abbrev pub state : Option Seated → Option Free
+state none = none
+state (some s) = some s.free
+
+abbrev pub Stands : Option Seated → Type 0
+Stands none = Unit
+Stands (some s) = Standing s
+
+abbrev pub Reads : Motions → Option Free → Type 0
+Reads left s = (m : Motion) → (has left.field-0 m ≡ true) ↔ Among m (free_in s)
+
+abbrev pub references : List Given → List DatumReference
+references [] = []
+references (g ∷ gs) = g.reference ∷ references gs
+
+-- What the walk does not change
+pub record Whole (refs : List DatumReference) (tol : Tolerances) (given : List Given) (base : Point3 Float) (linear : Expansion) : Type 0 where
+  pub clear : first_error refs tol ≡ none
+  pub same : references given ≡ refs
+  pub base_fine : FiniteP base
+  pub some_one : 0 < length given
+  pub sized : Sized 1100 linear
+
+pub record Reached (given : List Given) (count : ℕ) (rest : List Given) (before : List Given) (seated : Option Seated) (left : Motions) (taken : List Motions) : Type 0 where
+  pub done : List Given
+  pub all : given ≡ done ++ rest
+  pub count_is : count ≡ length done
+  pub few : length given ≤ 3
+  pub good : AllGood given
+  pub before_good : AllGood before
+  pub before_few : length before ≤ length given
+  pub run : Run none (references done) taken (state seated)
+  pub stands : Stands seated
+  pub reads : Reads left (state seated)
+
+-- One reference more at the end of the walk
+pub longer : (s : Option Free) (rs : List DatumReference) (ts : List Motions) (e : Option Free) (r : DatumReference) (t : Motions) (f : Free)
+    → Run s rs ts e → steps e r f → Takes t (free_in e) (free_list f) → Run s (rs ++ [ r ]) (ts ++ [ t ]) (some f)
+longer s [] [] e r t f run step takes = (f, subst (λ e. steps e r f) (sym run) step, subst (λ e. Takes t (free_in e) (free_list f)) (sym run) takes, refl)
+longer s [] (_ ∷ _) e r t f run step takes = absurd run
+longer s (_ ∷ _) [] e r t f run step takes = absurd run
+longer s (x ∷ rs) (u ∷ ts) e r t f (g, a, b, run) step takes = (g, a, b, longer (some g) rs ts e r t f run step takes)
+
+pub one_more : (gs : List Given) (g : Given) → references (gs ++ [ g ]) ≡ references gs ++ [ g.reference ]
+one_more [] g = refl
+one_more (x ∷ gs) g = ap (λ l. x.reference ∷ l) (one_more gs g)
+
+-- With one reference or more, something is seated.
+pub is_seated : (r : DatumReference) (rs : List DatumReference) (ts : List Motions) → Run none (r ∷ rs) ts none → ⊥
+is_seated r rs [] run = run
+is_seated r rs (t ∷ ts) (f, _, _, run) = never f rs ts run
+  where
+    never : (f : Free) (rs : List DatumReference) (ts : List Motions) → Run (some f) rs ts none → ⊥
+    never f [] [] is = absurd (grind only is)
+    never f [] (_ ∷ _) run = run
+    never f (_ ∷ _) [] run = run
+    never f (_ ∷ rs) (_ ∷ ts) (g, _, _, run) = never g rs ts run
+
+pub at_least_one : (rs : List DatumReference) (ts : List Motions) (f : Free) → Run none rs ts (some f) → 0 < length rs
+at_least_one [] [] f run = absurd (grind only run)
+at_least_one [] (_ ∷ _) f run = absurd run
+at_least_one (r ∷ rs) ts f run = omega
+
+-- What is taken and what is left: each motion one time
+two : (a b : Bool) {A B : Type 0} → (a ≡ true ↔ (A × (B → ⊥))) → (b ≡ true ↔ B) → (B → A) → (c : Bool) → (c ≡ true ↔ A)
+    → cond a 1 0 + cond b 1 0 ≡ cond c 1 0
+two true true a b k c h = absurd ((a.0 refl).1 (b.0 refl))
+two true false a b k true h = refl
+two true false a b k false h = absurd (grind only (h.1 (a.0 refl).0))
+two false true a b k true h = refl
+two false true a b k false h = absurd (grind only (h.1 (k (b.0 refl))))
+two false false {A} {B} a b k true h = absurd (grind only (a.1 (h.0 refl, λ x. absurd (grind only (b.1 x)))))
+two false false a b k false h = refl
+
+abbrev holds : Option Free → Motion → Bool
+holds none m = true
+holds (some Free.Plane) (Motion.Shift Axis.Z) = false
+holds (some Free.Plane) (Motion.Shift _) = true
+holds (some Free.Plane) (Motion.Turn Axis.Z) = true
+holds (some Free.Axis) (Motion.Shift Axis.Z) = true
+holds (some Free.Axis) (Motion.Turn Axis.Z) = true
+holds (some Free.Point) (Motion.Turn _) = true
+holds (some Free.Turn) (Motion.Turn Axis.Z) = true
+holds (some (Free.Shift Axis.X)) (Motion.Shift Axis.X) = true
+holds (some (Free.Shift Axis.Y)) (Motion.Shift Axis.Y) = true
+holds (some (Free.Shift Axis.Z)) (Motion.Shift Axis.Z) = true
+holds _ _ = false
+holds_is : (s : Option Free) (m : Motion) → (holds s m ≡ true) ↔ Among m (free_in s)
+holds_is none (Motion.Shift Axis.X) = (λ _. inl refl, λ _. refl)
+holds_is none (Motion.Shift Axis.Y) = (λ _. inr (inl refl), λ _. refl)
+holds_is none (Motion.Shift Axis.Z) = (λ _. inr (inr (inl refl)), λ _. refl)
+holds_is none (Motion.Turn Axis.X) = (λ _. inr (inr (inr (inl refl))), λ _. refl)
+holds_is none (Motion.Turn Axis.Y) = (λ _. inr (inr (inr (inr (inl refl)))), λ _. refl)
+holds_is none (Motion.Turn Axis.Z) = (λ _. inr (inr (inr (inr (inr (inl refl))))), λ _. refl)
+holds_is (some Free.Plane) (Motion.Shift Axis.X) = (λ _. inl refl, λ _. refl)
+holds_is (some Free.Plane) (Motion.Shift Axis.Y) = (λ _. inr (inl refl), λ _. refl)
+holds_is (some Free.Plane) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Plane) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Plane) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Plane) (Motion.Turn Axis.Z) = (λ _. inr (inr (inl refl)), λ _. refl)
+holds_is (some Free.Axis) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ])
+holds_is (some Free.Axis) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ])
+holds_is (some Free.Axis) (Motion.Shift Axis.Z) = (λ _. inl refl, λ _. refl)
+holds_is (some Free.Axis) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ])
+holds_is (some Free.Axis) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ])
+holds_is (some Free.Axis) (Motion.Turn Axis.Z) = (λ _. inr (inl refl), λ _. refl)
+holds_is (some Free.Point) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Point) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Point) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ elim q [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ] ] ])
+holds_is (some Free.Point) (Motion.Turn Axis.X) = (λ _. inl refl, λ _. refl)
+holds_is (some Free.Point) (Motion.Turn Axis.Y) = (λ _. inr (inl refl), λ _. refl)
+holds_is (some Free.Point) (Motion.Turn Axis.Z) = (λ _. inr (inr (inl refl)), λ _. refl)
+holds_is (some Free.Turn) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some Free.Turn) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some Free.Turn) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some Free.Turn) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some Free.Turn) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some Free.Turn) (Motion.Turn Axis.Z) = (λ _. inl refl, λ _. refl)
+holds_is (some Free.Nothing) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some Free.Nothing) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some Free.Nothing) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some Free.Nothing) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some Free.Nothing) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some Free.Nothing) (Motion.Turn Axis.Z) = (λ h. absurd (grind only h), λ h. absurd h)
+holds_is (some (Free.Shift Axis.X)) (Motion.Shift Axis.X) = (λ _. inl refl, λ _. refl)
+holds_is (some (Free.Shift Axis.X)) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.X)) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.X)) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.X)) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.X)) (Motion.Turn Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Y)) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Y)) (Motion.Shift Axis.Y) = (λ _. inl refl, λ _. refl)
+holds_is (some (Free.Shift Axis.Y)) (Motion.Shift Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Y)) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Y)) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Y)) (Motion.Turn Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Z)) (Motion.Shift Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Z)) (Motion.Shift Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Z)) (Motion.Shift Axis.Z) = (λ _. inl refl, λ _. refl)
+holds_is (some (Free.Shift Axis.Z)) (Motion.Turn Axis.X) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Z)) (Motion.Turn Axis.Y) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+holds_is (some (Free.Shift Axis.Z)) (Motion.Turn Axis.Z) = (λ h. absurd (grind only h), λ h. elim h [ | inl p ↦ absurd (grind only p) | inr q ↦ absurd q ])
+
+fewer : (s : Option Free) (r : DatumReference) (f : Free) → steps s r f → Less (free_list f) (free_in s)
+fewer none r f is = first_less f (leaves_first r f is)
+fewer (some e) r f is = follows_less e f (leaves_follows e r f is)
+
+-- The motions that were free at the start: each is in one of the sets that are taken, or in what is left.
+pub one_time : (s : Option Free) (rs : List DatumReference) (ts : List Motions) (e : Free) (left : Motions) → Run s rs ts (some e) → Reads left (some e)
+    → (m : Motion) → takers m ts + cond (has left.field-0 m) 1 0 ≡ cond (holds s m) 1 0
+one_time s [] [] e left run reads m = same (has left.field-0 m) (holds s m) (reads m) (subst (λ s. (holds s m ≡ true) ↔ Among m (free_list e)) (sym run) (holds_is (some e) m))
+  where
+    same : (a b : Bool) {A : Type 0} → (a ≡ true ↔ A) → (b ≡ true ↔ A) → 0 + cond a 1 0 ≡ cond b 1 0
+    same true true p q = refl
+    same true false p q = absurd (grind only (q.1 (p.0 refl)))
+    same false true p q = absurd (grind only (p.1 (q.0 refl)))
+    same false false p q = refl
+one_time s [] (_ ∷ _) e left run reads m = absurd run
+one_time s (_ ∷ _) [] e left run reads m = absurd run
+one_time s (r ∷ rs) (t ∷ ts) e left (f, step, takes, run) reads m =
+    let rest = one_time (some f) rs ts e left run reads m in
+    let now = two (has t.field-0 m) (holds (some f) m) (takes m) (holds_is (some f) m) ((fewer s r f step).kept m) (holds s m) (holds_is s m) in
+    omega only (rest, now)
+
+pub each_takes : (s : Option Free) (rs : List DatumReference) (ts : List Motions) (e : Option Free) → Run s rs ts e → AllTake ts
+each_takes s [] [] e run = tt
+each_takes s [] (_ ∷ _) e run = absurd run
+each_takes s (_ ∷ _) [] e run = absurd run
+each_takes s (r ∷ rs) (t ∷ ts) e (f, step, takes, run) =
+    let less = fewer s r f step in
+    ((less.taken, (takes less.taken).1 (less.was_free, less.is_fixed)), each_takes (some f) rs ts e run)
+
+-- The set of the motions that go away
+pub takes_away : (s : Option Free) (r : DatumReference) (f : Free) (left still t : Motions) → steps s r f → Reads left s → Reads still (some f)
+    → ((m : Motion) → has t.field-0 m ≡ (has left.field-0 m && not (has still.field-0 m))) → Takes t (free_in s) (free_list f)
+takes_away s r f left still t step a b is m = out (has left.field-0 m) (has still.field-0 m) (a m) (b m) (is m)
+  where
+    out : {c : Bool} (x y : Bool) {A B : Type 0} → (x ≡ true ↔ A) → (y ≡ true ↔ B) → c ≡ (x && not y) → (c ≡ true) ↔ (A × (B → ⊥))
+    out true true a b is = (λ h. absurd (grind only (h, is)), λ h. absurd (h.1 (b.0 refl)))
+    out true false a b is = (λ h. (a.0 refl, λ x. absurd (grind only (b.1 x))), λ h. is)
+    out false y a b is = (λ h. absurd (grind only (h, is)), λ h. absurd (grind only (a.1 h.0)))
+
+-- The parts of a list of good references
+pub good_at : (done : List Given) (g : Given) (rest : List Given) → AllGood (done ++ g ∷ rest) → GoodGiven g
+good_at [] g rest good = good.0
+good_at (x ∷ done) g rest good = good_at done g rest good.1
+
+pub good_first : (n : ℕ) (l : List Given) → AllGood l → AllGood (take n l)
+good_first zero l good = tt
+good_first (suc n) [] good = tt
+good_first (suc n) (x ∷ l) good = (good.0, good_first n l good.1)
+
+pub few_first : (n : ℕ) (l : List Given) → length (take n l) ≤ length l
+few_first zero l = omega
+few_first (suc n) [] = omega
+few_first (suc n) (x ∷ l) = let k = few_first n l in omega only k
+
+pub in_middle : (done rest : List Given) (g : Given) → length done < length (done ++ g ∷ rest)
+in_middle [] rest g = omega
+in_middle (x ∷ done) rest g = let k = in_middle done rest g in omega only k
+
+pub same_length : (gs : List Given) → length (references gs) ≡ length gs
+same_length [] = refl
+same_length (g ∷ gs) = ap suc (same_length gs)
+
+pub snoc_length : (gs : List Given) (g : Given) → length (gs ++ [ g ]) ≡ length gs + 1
+snoc_length [] g = refl
+snoc_length (x ∷ gs) g = let k = snoc_length gs g in omega only k
+
+-- One turn of the loop, where something is seated after it
+pub turned : {given : List Given} {count : ℕ} {rest before : List Given} {seated : Option Seated} {left : Motions} {taken : List Motions}
+    → Reached given count rest before seated left taken
+    → (g : Given) (more : List Given) (next : ℕ) (before' : List Given) (s : Seated) (still t : Motions) (taken' : List Motions)
+    → rest ≡ g ∷ more → next ≡ count + 1 → AllGood before' → length before' ≤ length given
+    → Standing s → steps (state seated) g.reference s.free
+    → ((m : Motion) → (has still.field-0 m ≡ true) ↔ Among m (free_list s.free))
+    → ((m : Motion) → has t.field-0 m ≡ (has left.field-0 m && not (has still.field-0 m)))
+    → taken' ≡ taken ++ [ t ]
+    → Reached given next more before' (some s) still taken'
+turned {given} {count} {rest} {before} {seated} {left} {taken} r g more next before' s still t taken' here up good' few' stands step reads is pushed = record {
+  done = r.done ++ [ g ];
+  all = r.all ∙ ap (λ l. r.done ++ l) here ∙ sym (append_assoc r.done [ g ] more);
+  count_is = up ∙ ap (λ n. n + 1) r.count_is ∙ sym (snoc_length r.done g);
+  few = r.few;
+  good = r.good;
+  before_good = good';
+  before_few = few';
+  run = subst (λ l. Run none l taken' (some s.free)) (sym (one_more r.done g))
+    (subst (λ l. Run none (references r.done ++ [ g.reference ]) l (some s.free)) (sym pushed)
+      (longer none (references r.done) taken (state seated) g.reference t s.free r.run step
+        (takes_away (state seated) g.reference s.free left still t step r.reads reads is)));
+  stands = stands;
+  reads = reads; }
+
+-- What the loop knows of the next reference
+pub is_inside : {given : List Given} {count : ℕ} {rest before : List Given} {seated : Option Seated} {left : Motions} {taken : List Motions}
+    → Reached given count rest before seated left taken → (g : Given) (more : List Given) → rest ≡ g ∷ more → GoodGiven g × (count < length given)
+is_inside {given} {count} r g more here =
+    let all = r.all ∙ ap (λ l. r.done ++ l) here in
+    ( good_at r.done g more (subst AllGood all r.good)
+    , subst (λ l. count < length l) (sym all) (subst (λ n. n < length (r.done ++ g ∷ more)) (sym r.count_is) (in_middle r.done more g)) )
+
+-- With something seated, a reference came before.
+pub not_first : {given : List Given} {count : ℕ} {rest before : List Given} {s : Seated} {left : Motions} {taken : List Motions}
+    → Reached given count rest before (some s) left taken → 0 < count
+not_first {s = s} {taken = taken} r =
+    subst (λ n. 0 < n) (sym r.count_is) (subst (λ n. 0 < n) (same_length r.done) (at_least_one (references r.done) taken s.free r.run))
+
+-- At the start, all six motions are left.
+pub all_left : Reads (record { field-0 = 63 }) none
+unfolding native.Bits.test_bit
+all_left (Motion.Shift Axis.X) = (λ _. inl refl, λ _. refl)
+all_left (Motion.Shift Axis.Y) = (λ _. inr (inl refl), λ _. refl)
+all_left (Motion.Shift Axis.Z) = (λ _. inr (inr (inl refl)), λ _. refl)
+all_left (Motion.Turn Axis.X) = (λ _. inr (inr (inr (inl refl))), λ _. refl)
+all_left (Motion.Turn Axis.Y) = (λ _. inr (inr (inr (inr (inl refl)))), λ _. refl)
+all_left (Motion.Turn Axis.Z) = (λ _. inr (inr (inr (inr (inr (inl refl))))), λ _. refl)
