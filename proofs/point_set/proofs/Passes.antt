@@ -1,0 +1,123 @@
+-- The stacks of `popped` and `passed` in the loops of `convex_hull`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.point_set.crate.proofs.Chains use Back, Pt, Ready, drop_past, last_of, split_last, take_past
+from Rattle.point_set.specs use hull_of, origin, passed, popped, side, turn
+from RattleFloats.Ieee use Float, lt
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-reverse, length-take_of_le, take, take-append-drop,
+    take_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, reverse, reverse-append, reverse-cons, reverse-reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The part of the hull from the place `k`, the newest point first.
+abbrev pub stack : (k : ℕ) → List Pt → List Pt
+stack k h = reverse (drop k h)
+
+-- The inner loop does not change what the point `p` leaves.
+abbrev pub Same : (k : ℕ) (p : Pt) (h0 h : List Pt) → Type 0
+Same k p h0 h = popped (stack k h) p ≡ popped (stack k h0) p
+
+-- The last two points of the part.
+tops : (k : ℕ) (h : List Pt) (a b : Pt) → k + 2 ≤ length h → drop (length h - 2) h ≡ a ∷ b ∷ []
+    → (s : List Pt) × (stack k h ≡ b ∷ a ∷ s) × (stack k (take (length h - 1) h) ≡ a ∷ s)
+tops k h a b enough are =
+    let n = length h - 2 in
+    let front = take n h in
+    let size : length front ≡ n = length-take_of_le n h (omega) in
+    let whole : h ≡ front ++ (a ∷ b ∷ []) = sym (take-append-drop n h) ∙ ap (λ l. front ++ l) are in
+    let low : k ≤ length front = omega only (size, enough) in
+    let count : length h - 1 ≡ length front + 1 = omega only (size, enough) in
+    let less : take (length h - 1) h ≡ front ++ (a ∷ []) = ap (λ m. take m h) count ∙ ap (take (length front + 1)) whole ∙ take_past front 1 (a ∷ b ∷ []) in
+    (reverse (drop k front),
+      ap (stack k) whole ∙ ap reverse (drop-append_of_le k front (a ∷ b ∷ []) low) ∙ reverse-append (drop k front) (a ∷ b ∷ []),
+      ap (stack k) less ∙ ap reverse (drop-append_of_le k front (a ∷ []) low) ∙ reverse-append (drop k front) (a ∷ []))
+
+pub same_pop : (k : ℕ) (p : Pt) (h0 h less : List Pt) (a b : Pt) → Same k p h0 h → k + 2 ≤ length h → drop (length h - 2) h ≡ a ∷ b ∷ []
+    → lt origin (turn a b p) ≡ false → less ≡ take (length h - 1) h → Same k p h0 less
+same_pop k p h0 h less a b same enough are fails made =
+    let (s, top, rest) = tops k h a b enough are in
+    ap (λ l. popped (stack k l) p) made ∙ ap (λ l. popped l p) rest
+    ∙ sym (ap (λ t. cond t (b ∷ a ∷ s) (popped (a ∷ s) p)) fails) ∙ sym (ap (λ l. popped l p) top) ∙ same
+
+short_stays : (s : List Pt) (p : Pt) → length s < 2 → popped s p ≡ s
+short_stays [] p _ = refl
+short_stays (a ∷ []) p _ = refl
+short_stays (a ∷ b ∷ s) p short = absurd (omega only short)
+
+-- After the inner loop, the part is what `p` leaves.
+pub same_end : (k : ℕ) (p : Pt) (h0 h : List Pt) → Same k p h0 h → (length h < k + 2) ⊎ Ready h p → popped (stack k h0) p ≡ stack k h
+same_end k p h0 h same (inl short) =
+    sym same ∙ short_stays (stack k h) p (omega only (short, length-reverse (drop k h), length-drop k h))
+same_end k p h0 h same (inr (inl short)) =
+    sym same ∙ short_stays (stack k h) p (omega only (short, length-reverse (drop k h), length-drop k h))
+same_end k p h0 h same (inr (inr (a, b, are, turns))) =
+    elim (either (length h) (k + 2)) [
+      | inl short ↦ sym same ∙ short_stays (stack k h) p (omega only (short, length-reverse (drop k h), length-drop k h))
+      | inr enough ↦
+          let (s, top, _) = tops k h a b enough are in
+          sym same ∙ ap (λ l. popped l p) top ∙ ap (λ t. cond t (b ∷ a ∷ s) (popped (a ∷ s) p)) turns ∙ sym top ]
+  where
+    either : (m n : ℕ) → (m < n) ⊎ (n ≤ m)
+    either zero zero = inr (omega)
+    either zero (suc n) = inl (omega)
+    either (suc m) zero = inr (omega)
+    either (suc m) (suc n) = elim (either m n) [ | inl l ↦ inl (omega only l) | inr g ↦ inr (omega only g) ]
+
+-- One step of a pass, for the points `all`.
+abbrev pub Along : (k : ℕ) (all h rest : List Pt) → Type 0
+Along k all h rest = passed (stack k h) rest ≡ passed [] all
+
+pub along_step : (k : ℕ) (all h0 h next rest : List Pt) (p : Pt) → Along k all h0 (p ∷ rest) → k ≤ length h → Same k p h0 h
+    → (length h < k + 2) ⊎ Ready h p → next ≡ h ++ [ p ] → Along k all next rest
+along_step k all h0 h next rest p along low same ready is =
+    let grown : stack k next ≡ p ∷ stack k h =
+      ap (stack k) is ∙ ap reverse (drop-append_of_le k h [ p ] low) ∙ reverse-append (drop k h) [ p ] in
+    ap (λ s. passed s rest) (grown ∙ ap (λ s. p ∷ s) (sym (same_end k p h0 h same ready))) ∙ along
+
+-- ---- The start of the pass back
+
+last_first : (s xs : List Pt) (y : Pt) → passed s (xs ++ [ y ]) ≡ y ∷ popped (passed s xs) y
+last_first s [] y = refl
+last_first s (x ∷ xs) y = last_first (x ∷ popped s x) xs y
+
+pub back_along : (points low : List Pt) → 1 ≤ length points → Along 0 points low [] → Along (length low - 1) (reverse points) low (drop 1 (reverse points))
+back_along [] low some_more _ = absurd (omega only some_more)
+back_along (p0 ∷ more) low _ along =
+    let points = p0 ∷ more in
+    let (xs, parts, _) = split_last p0 more in
+    let y = last_of p0 more in
+    let s = popped (passed [] xs) y in
+    let turned : reverse low ≡ y ∷ s = along ∙ ap (passed []) parts ∙ last_first [] xs y in
+    let is_low : low ≡ reverse s ++ [ y ] = sym (reverse-reverse low) ∙ ap reverse turned ∙ reverse-cons y s in
+    let k : length low - 1 ≡ length (reverse s) + 0 = omega only (ap length is_low, length-append (reverse s) [ y ]) in
+    let one : stack (length low - 1) low ≡ [ y ] =
+      ap (λ n. stack n low) k ∙ ap (stack (length (reverse s) + 0)) is_low ∙ ap reverse (drop_past (reverse s) 0 [ y ]) in
+    let back : reverse points ≡ y ∷ reverse xs = ap reverse parts ∙ reverse-append xs [ y ] in
+    ap (λ t. passed t (drop 1 (reverse points))) one ∙ ap (λ l. passed [ y ] (drop 1 l)) back ∙ sym (ap (passed []) back)
+
+-- ---- The hull
+
+fronts : (l init : List Pt) (z : Pt) → l ≡ init ++ [ z ] → reverse (drop 1 (reverse l)) ≡ init
+fronts l init z is = ap (λ t. reverse (drop 1 t)) (ap reverse is ∙ reverse-append init [ z ]) ∙ reverse-reverse init
+
+both_sides : (points : List Pt) → 3 ≤ length points → hull_of points ≡ side points ++ side (reverse points)
+both_sides [] large = absurd (omega only large)
+both_sides (a ∷ []) large = absurd (omega only large)
+both_sides (a ∷ b ∷ []) large = absurd (omega only large)
+both_sides (a ∷ b ∷ c ∷ rest) _ = refl
+
+pub walked : (points low h r : List Pt) → 3 ≤ length points → Along 0 points low [] → Along (length low - 1) (reverse points) h []
+    → Back points low h [] → r ≡ take (length h - 1) h → r ≡ hull_of points
+walked points low h r large there back (init, z, upper, is_h, is_low, _, _, _, _, _, _) is =
+    let (u, parts, _) = split_last z upper in
+    let a = last_of z upper in
+    let k : length low - 1 ≡ length init + 0 = omega only (ap length is_low, length-append init [ z ]) in
+    let whole : h ≡ (init ++ u) ++ [ a ] = is_h ∙ ap (λ l. init ++ l) parts ∙ sym (append_assoc init u [ a ]) in
+    let count : length h - 1 ≡ length (init ++ u) = omega only (ap length whole, length-append (init ++ u) [ a ]) in
+    let gone : r ≡ init ++ u = is ∙ ap (λ n. take n h) count ∙ ap (take (length (init ++ u))) whole ∙ take_left (init ++ u) [ a ] in
+    let first : side points ≡ init = ap (λ t. reverse (drop 1 t)) (sym there) ∙ fronts low init z is_low in
+    let upper_is : drop (length low - 1) h ≡ z ∷ upper = ap (λ n. drop n h) k ∙ ap (drop (length init + 0)) is_h ∙ drop_past init 0 (z ∷ upper) in
+    let second : side (reverse points) ≡ u = ap (λ t. reverse (drop 1 t)) (sym back) ∙ fronts (drop (length low - 1) h) u a (upper_is ∙ parts) in
+    gone ∙ sym (both_sides points large ∙ ap (λ l. l ++ side (reverse points)) first ∙ ap (λ l. init ++ l) second)
