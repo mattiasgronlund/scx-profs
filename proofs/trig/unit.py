@@ -122,5 +122,7 @@ UNIT = Unit(
     not_proved=(
         "a limit for the error of the operations and the functions for `f64`, but that one of `fmath`",
         "that the traits of `points` for `f64` and those for `Ivl` are one trait: each one has its own promise",
+        "a fixed range for `acos_s` and `sin_cos_s` of an `Ivl` that passes the test of the code but has an end outside [-1, 1] or [0, pi/2]. Its"
+        " ends are not in order, for example [5, -5]. The contract gives the ends that `wide` makes, and these can be the full line",
     ),
 )
