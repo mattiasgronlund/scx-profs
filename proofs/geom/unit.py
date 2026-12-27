@@ -73,6 +73,7 @@ UNIT = Unit(
         ("polyline_rt", "length"): "polyline",
         ("polyline_rt", "point_at"): "polyline",
         ("polyline_rt", "nearest_part"): "polyline",
+        ("polyline_rt", "stop_between"): "polyline",
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
@@ -97,7 +98,7 @@ UNIT = Unit(
         },
     },
     fixed={},
-    structs={("plane_rt", "Plane"): "plane"},
+    structs={("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
@@ -114,7 +115,7 @@ UNIT = Unit(
         "polygon_rt": "use core::num::MaybeNan; use ranges::is_zero;"
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; use crate::{ONE, TWO, ZERO};"
         " type Real = MaybeNan<f64>;",
-        "polyline_rt": "use core::num::MaybeNan; use vectors::{FloatTests, Point3}; use crate::{MINUS_ZERO, ZERO};"
+        "polyline_rt": "use core::num::MaybeNan; use vectors::{FloatTests, Point3, Vec3}; use crate::{MINUS_ZERO, ZERO};"
         " use crate::num_line::segment_point_distance; type Real = MaybeNan<f64>;",
         "segment_band_rt": "use core::num::MaybeNan; use ranges::FloatTests; use vectors::{Point2, Vec2};"
         " use crate::{FloatOrder, ONE, ZERO}; type Real = MaybeNan<f64>;",
@@ -127,7 +128,7 @@ UNIT = Unit(
     },
     left_out={
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
-        "polyline": ("fn loop_turn", "fn simplify", "fn simplify_indices", "fn stop_between", "struct PathStop"),
+        "polyline": ("fn loop_turn", "fn simplify", "fn simplify_indices"),
     },
     complete=("line", "plane", "num_line", "polygon", "polyline", "segment_band"),
 )
