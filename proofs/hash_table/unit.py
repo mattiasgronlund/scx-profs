@@ -7,7 +7,7 @@ UNIT = Unit(
     generic=True,
     rust={"hash_table": "crates/scx-algo/src/hash_table.rs"},
     rattle={"lib": "proofs/hash_table/src/lib.rt"},
-    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity")}
+    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity", "gap_histogram_index")}
     | {
         ("lib", f"{owner}::{name}"): "hash_table"
         for owner, names in {
@@ -26,6 +26,7 @@ UNIT = Unit(
                 "used_bucket_item_count",
                 "removed_bucket_item_count",
                 "add",
+                "rec",
             ),
             "<ObjsInVoxels<T> as Default>": ("default",),
             "ObjsInVoxels": (
@@ -47,6 +48,7 @@ UNIT = Unit(
                 "map_voxel_index_to_bbox",
                 "find_point_items",
                 "place",
+                "add",
             ),
         }.items()
         for name in names
@@ -71,17 +73,14 @@ UNIT = Unit(
     impls={("lib", "<ObjsInVoxels<T> as Default>"): ("hash_table", ())},
     left_out={
         "hash_table": (
-            "fn gap_histogram_index",
-            "fn HashTable::rec",
             "fn HashTable::remove",
             "struct FindPairsOptions",
             "struct CoincidentPairs",
-            "fn ObjsInVoxels::add",
             "fn ObjsInVoxels::remove",
             "fn ObjsInVoxels::find_coincident_pairs",
         )
     },
     closures={("lib", "ObjsInVoxels::map_voxel_index_to_bbox"): ("end = |lo: Real, hi: Real, i: usize, n: usize| -> Real",)},
-    consts={("lib", "MAX_ITEMS_PER_ADD"): "hash_table"},
+    consts={("lib", n): "hash_table" for n in ("MAX_ITEMS_PER_ADD", "GAP_HISTOGRAM_BUCKETS")},
     complete=("hash_table",),
 )

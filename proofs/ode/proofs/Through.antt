@@ -1,13 +1,15 @@
 -- A callback that wraps another one: what `integrate` promises about the wrapper holds for the callback inside.
 from Prim.Native.Nat use ℕ, zero, suc
 mod Through where
-from Rattle.ode.specs.Contracts use Accepts, Estimated, Evaluated
-from Rattle.ode.specs.Run use Integrated, Turn, Turns
+from Rattle.errors.types use solve-SolveError
+from Rattle.ode.specs.Contracts use Accepts, Estimated, Evaluated, Fails, Refused, Stage, Stops, Tried, end_of, stages
+from Rattle.ode.specs.Run use Ends, Integrated, Turn, Turns, control_of, scales
 from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, OdeSolution, StepControl
 from RattleFloats.Ieee use Float
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
-from std.List use List
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
 from std.Logic use Lift, inl, inr
 from std.Path use ap, refl, ◌≡◌
 
@@ -24,26 +26,64 @@ evaluated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (insid
     → Evaluated post g j place y s s' f f' → Evaluated inside g j place y s s' (φ f) (φ f')
 evaluated φ post inside wraps g j place y s s' f f' (a, called, good, placed) = (a, wraps _ _ _ _ called, good, placed)
 
+fails {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (h : Float) (y : List Float) (all : List Stage) (s : List (List Float)) (f f' : F) (e : solve-SolveError E)
+    → Fails post h y all s f f' e → Fails inside h y all s (φ f) (φ f') e
+fails φ post inside wraps h y [] s f f' e last = let (same, why, bad) = last.lower in record { lower = (ap φ same, why, bad) }
+fails φ post inside wraps h y ((j, place, g) ∷ rest) s f f' e (inl (got, called, why)) = inl (got, wraps _ _ _ _ called, why)
+fails φ post inside wraps h y ((j, place, g) ∷ rest) s f f' e (inr (s1, f1, good, more)) =
+    inr (s1, φ f1, evaluated φ post inside wraps _ _ _ _ _ _ _ _ good, fails φ post inside wraps h y rest s1 f1 f' e more)
+
 estimated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
-    → (y dydx : List Float) (x h end : Float) (f f' : F) (ck : CashKarp)
-    → Estimated post y dydx x h end f f' (Ok ck) → Estimated inside y dydx x h end (φ f) (φ f') (Ok ck)
-estimated φ post inside wraps y dydx x h end f f' ck (s1, s2, s3, s4, s5, f1, f2, f3, f4, first, e2, e3, e4, e5, e6, r1, r2, r3, r4) =
+    → (y dydx : List Float) (x h end : Float) (f f' : F) (result : Result CashKarp (solve-SolveError E))
+    → Estimated post y dydx x h end f f' result → Estimated inside y dydx x h end (φ f) (φ f') result
+estimated φ post inside wraps y dydx x h end f f' (Err e) (s1, first, why) = (s1, first, fails φ post inside wraps h y (stages x h end) s1 f f' e why)
+estimated φ post inside wraps y dydx x h end f f' (Ok ck) (s1, s2, s3, s4, s5, f1, f2, f3, f4, first, e2, e3, e4, e5, e6, r1, r2, r3, r4) =
     let on = evaluated φ post inside wraps in
     ( s1, s2, s3, s4, s5, φ f1, φ f2, φ f3, φ f4, first, on _ _ _ _ _ _ _ _ e2, on _ _ _ _ _ _ _ _ e3, on _ _ _ _ _ _ _ _ e4
     , on _ _ _ _ _ _ _ _ e5, on _ _ _ _ _ _ _ _ e6, r1, r2, r3, r4 )
 
-accepts {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
-    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f' : F) (step : Accepted)
-    → Accepts post y dydx x htry end accuracy scale control f' (Ok step) → Accepts inside y dydx x htry end accuracy scale control (φ f') (Ok step)
-accepts φ post inside wraps y dydx x htry end accuracy scale control f' step (before, ck, sizes, embedded, largest, estimate, r1, r2, r3, r4, r5, r6, r7, r8, r9) =
-    (φ before, ck, sizes, embedded, largest, estimated φ post inside wraps _ _ _ _ _ _ _ _ estimate, r1, r2, r3, r4, r5, r6, r7, r8, r9)
+mod _ {ℓ} {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) (wraps : Wraps φ post inside)
+    (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) where
+  tried : (h : Float) (f f' : F) (ck : CashKarp) (sizes : List Float) (embedded largest : Float)
+      → Tried post y dydx x htry end accuracy scale control h f f' ck sizes embedded largest
+      → Tried inside y dydx x htry end accuracy scale control h (φ f) (φ f') ck sizes embedded largest
+  tried h f f' ck sizes embedded largest (estimate, r1, r2) = (estimated φ post inside wraps y dydx x h (end_of x htry end h) f f' (Ok ck) estimate, r1, r2)
+
+  refused : (start : F) (n : ℕ) (h : Float) (f : F)
+      → Refused post y dydx x htry end accuracy scale control start n h f
+      → Refused inside y dydx x htry end accuracy scale control (φ start) n h (φ f)
+  refused start zero h f none = let (first, same) = none.lower in record { lower = (first, ap φ same) }
+  refused start (suc n) h f (h0, f0, ck, sizes, embedded, largest, before, last, r1, r2, r3, r4, r5) =
+      ( h0, φ f0, ck, sizes, embedded, largest, refused start n h0 f0 before, tried h0 f0 f ck sizes embedded largest last
+      , r1, r2, r3, r4, r5 )
+
+  stops : (h : Float) (f f' : F) (e : solve-SolveError E)
+      → Stops post y dydx x htry end accuracy scale control h f f' e
+      → Stops inside y dydx x htry end accuracy scale control h (φ f) (φ f') e
+  stops h f f' e (inl failed) = inl (estimated φ post inside wraps y dydx x h (end_of x htry end h) f f' (Err e) failed)
+  stops h f f' e (inr (inl (ck, estimate, r1, r2, r3))) =
+      inr (inl (ck, estimated φ post inside wraps y dydx x h (end_of x htry end h) f f' (Ok ck) estimate, r1, r2, r3))
+  stops h f f' e (inr (inr (ck, sizes, embedded, largest, last, r))) =
+      inr (inr (ck, sizes, embedded, largest, tried h f f' ck sizes embedded largest last, r))
+
+  accepts : (f f' : F) (result : Result Accepted (solve-SolveError E))
+      → Accepts post y dydx x htry end accuracy scale control f f' result
+      → Accepts inside y dydx x htry end accuracy scale control (φ f) (φ f') result
+  accepts f f' (Err e) (inl failed) = let (is, same) = failed.lower in inl (record { lower = (is, ap φ same) })
+  accepts f f' (Err e) (inr (good, inl (h, all, is))) = inr (good, inl (h, refused f 1024 h f' all, is))
+  accepts f f' (Err e) (inr (good, inr (n, h, before, few, chain, last))) =
+      inr (good, inr (n, h, φ before, few, refused f n h before chain, stops h before f' e last))
+  accepts f f' (Ok step) (n, before, ck, sizes, embedded, largest, good, few, chain, last, r1, r2, r3, r4, r5, r6, r7) =
+      ( n, φ before, ck, sizes, embedded, largest, good, few, refused f n step.taken before chain
+      , tried step.taken before f' ck sizes embedded largest last, r1, r2, r3, r4, r5, r6, r7 )
 
 turn {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
     → (self : OdeIntegrator) (x1 x2 x plan : Float) (y : List Float) (f : F) (debt : List Float) (x' plan' : Float) (y' debt' : List Float) (f' : F)
     → Turn post self x1 x2 x plan y f debt x' plan' y' debt' f' → Turn inside self x1 x2 x plan y (φ f) debt x' plan' y' debt' (φ f')
 turn φ post inside wraps self x1 x2 x plan y f debt x' plan' y' debt' f' (dydx, f1, h, end, step, scale, control, called, good, trial, accepted, r1, r2, r3, r4, r5, r6, r7, r8) =
     ( dydx, φ f1, h, end, step, scale, control, wraps _ _ _ _ called, good, trial
-    , accepts φ post inside wraps _ _ _ _ _ _ _ _ _ _ accepted, r1, r2, r3, r4, r5, r6, r7, r8 )
+    , accepts φ post inside wraps y dydx x h end self.accuracy scale control f1 f' (Ok step) accepted, r1, r2, r3, r4, r5, r6, r7, r8 )
 
 turns {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
     → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (n : ℕ) (x plan : Float) (y debt : List Float) (f : F)
@@ -54,9 +94,28 @@ turns φ post inside wraps self size x1 x2 start (suc n) x plan y debt f (x0, pl
     ( x0, plan0, y0, debt0, φ f0, turns φ post inside wraps self size x1 x2 start n x0 plan0 y0 debt0 f0 chain, goes
     , turn φ post inside wraps self x1 x2 x0 plan0 y0 f0 debt0 x plan y debt f last )
 
-pub integrated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
-    → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (solution : OdeSolution)
-    → Integrated post self size x1 x2 start (Ok solution) → Integrated inside self size x1 x2 (φ start) (Ok solution)
-integrated φ post inside wraps self size x1 x2 start solution (inl nothing) = inl nothing
-integrated φ post inside wraps self size x1 x2 start solution (inr (n, x, plan, debt, last, chain, fits, r1, r2, r3, r4, r5)) =
-    inr (n, x, plan, debt, φ last, turns φ post inside wraps self size x1 x2 start n x plan solution.values debt last chain, fits, r1, r2, r3, r4, r5)
+mod _ {ℓ} {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) (wraps : Wraps φ post inside) (passes : E → Bool)
+    (self : OdeIntegrator) (x1 x2 : Float) where
+  ends : (x plan : Float) (y : List Float) (f : F) (debt : List Float) (e : solve-SolveError E)
+      → Ends post passes self x1 x2 x plan y f debt e → Ends inside passes self x1 x2 x plan y (φ f) debt e
+  ends x plan y f debt e (inl (a, f1, called, is)) = inl (a, φ f1, wraps _ _ _ _ called, is)
+  ends x plan y f debt e (inr (inl (dydx, f1, called, bad, is))) = inr (inl (dydx, φ f1, wraps _ _ _ _ called, bad, is))
+  ends x plan y f debt e (inr (inr (inl (dydx, f1, called, good, nan, is)))) =
+      inr (inr (inl (dydx, φ f1, wraps _ _ _ _ called, good, nan, is)))
+  ends x plan y f debt e (inr (inr (inr (inl (dydx, f1, h, end, f', e', called, good, number, trial, failed, is))))) =
+      inr (inr (inr (inl ( dydx, φ f1, h, end, φ f', e', wraps _ _ _ _ called, good, number, trial
+        , accepts φ post inside wraps y dydx x h end self.accuracy (scales self plan y dydx) (control_of self) f1 f' (Err e') failed, is ))))
+  ends x plan y f debt e (inr (inr (inr (inr (x', plan', y', debt', f', last, why))))) =
+      inr (inr (inr (inr (x', plan', y', debt', φ f', turn φ post inside wraps self x1 x2 x plan y f debt x' plan' y' debt' f' last, why))))
+
+  pub integrated : (size : ℕ) (start : F) (result : Result OdeSolution (solve-SolveError E))
+      → Integrated post passes self size x1 x2 start result → Integrated inside passes self size x1 x2 (φ start) result
+  integrated size start (Err e) (inl refused) = inl refused
+  integrated size start (Err e) (inr (n, x, plan, y, debt, f, r1, r2, r3, chain, goes, inl all)) =
+      inr (n, x, plan, y, debt, φ f, r1, r2, r3, turns φ post inside wraps self size x1 x2 start n x plan y debt f chain, goes, inl all)
+  integrated size start (Err e) (inr (n, x, plan, y, debt, f, r1, r2, r3, chain, goes, inr (few, last))) =
+      inr ( n, x, plan, y, debt, φ f, r1, r2, r3, turns φ post inside wraps self size x1 x2 start n x plan y debt f chain, goes
+          , inr (few, ends x plan y f debt e last) )
+  integrated size start (Ok solution) (inl nothing) = inl nothing
+  integrated size start (Ok solution) (inr (n, x, plan, debt, last, chain, fits, r1, r2, r3, r4, r5)) =
+      inr (n, x, plan, debt, φ last, turns φ post inside wraps self size x1 x2 start n x plan solution.values debt last chain, fits, r1, r2, r3, r4, r5)

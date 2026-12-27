@@ -1,0 +1,126 @@
+-- The product's table as a list of rows
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Accumulate use Line
+from Rattle.bernstein.crate.proofs.Entries use Table, entry, one_row_more
+from Rattle.bernstein.crate.proofs.Spread use before, partly, partly_new, partly_old, partly_other
+from Rattle.bernstein.crate.proofs.Strides use entry_pairs, length_pairs
+from Rattle.bernstein.crate.proofs.Zipped use next_of, none_of
+from Rattle.bernstein.specs.Pascal use nought
+from Rattle.bernstein.specs.Products use along, cell
+from Rattle.core.specs.Sequences.Slice use LendsAt
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirstRef, Zipping, Zips
+from RattleFloats.Ieee use Float, binary64, div, mul
+from RattleLanguage.Options use pair_up
+from RattleOwnership.References use MutValue, RefValue
+from native.Decide use ℕ_discrete
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set
+from std.List use List, [], map, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev row_of : Option (List Float) → List Float
+row_of none = []
+row_of (some row) = row
+
+-- `m` has `rows` rows of `w` numbers, that `f` gives.
+pub record Cells (rows w : ℕ) (f : ℕ → ℕ → Float) (m : List (List Float)) : Type 0 where
+  pub size : length m ≡ rows
+  pub line : (i : ℕ) → i < rows → Line w (f i) (get_or m i [])
+
+pub cells_same : (rows w : ℕ) (f g : ℕ → ℕ → Float) (m : List (List Float))
+    → Cells rows w f m → ((i j : ℕ) → f i j ≡ g i j) → Cells rows w g m
+cells_same rows w f g m cells same = record {
+  size = cells.size;
+  line = λ i less. ((cells.line i less).0, λ j less_j. (cells.line i less).1 j less_j ∙ same i j);
+}
+
+mod _ (f g : ℕ → ℕ → Float) (wa gu gv : ℕ) (s : ℕ → ℕ → Float) where
+  -- Row `r` of `f` times row `k` of `g`, in one row of the product
+  pub cells_add : (all w r k : ℕ) (whole : MutValue (List (List Float))) (part : MutValue (List Float))
+      → Cells all w (partly f g wa gu gv s r 0 wa k) whole.old
+      → r + k < all → k ≤ gu
+      → LendsAt whole (r + k) part
+      → Line w (λ j. along (f r) (g k) gv j wa (entry part.old j)) part.new
+      → Cells all w (partly f g wa gu gv s r 0 wa (k + 1)) whole.new
+  cells_add all w r k whole part cells less within (has, set) (new_size, writes) =
+      let G = partly f g wa gu gv s r 0 wa (k + 1) in
+      let inside : r + k < length whole.old = omega only (less, cells.size) in
+      let was : part.old ≡ get_or whole.old (r + k) [] = ap row_of (sym has ∙ get_elem?-eq-get_or whole.old [] inside) in
+      let here : get_or whole.new (r + k) [] ≡ part.new =
+        ap (λ m. get_or m (r + k) []) set ∙ get_or-set_same whole.old (r + k) part.new [] inside in
+      record {
+        size = ap length set ∙ length-set whole.old (r + k) part.new ∙ cells.size;
+        line = λ i less_i. elim (ℕ_discrete i (r + k)) [
+          | yes same ↦ subst (λ m. Line w (G m) (get_or whole.new m [])) (sym same)
+              (subst (Line w (G (r + k))) (sym here)
+                (new_size, λ j less_j.
+                  writes j less_j
+                  ∙ ap (along (f r) (g k) gv j wa) (ap (λ l. entry l j) was ∙ (cells.line (r + k) less).1 j less_j
+                      ∙ partly_old f g wa gu gv s r 0 wa k j within)
+                  ∙ sym (partly_new f g wa gu gv s r 0 wa k j within)))
+          | no other ↦
+              let kept : get_or whole.new i [] ≡ get_or whole.old i [] =
+                ap (λ m. get_or m i []) set
+                ∙ get_or-set-ne whole.old (r + k) i part.new [] (λ is. other (sym is)) in
+              subst (Line w (G i)) (sym kept)
+                ((cells.line i less_i).0, λ j less_j.
+                  (cells.line i less_i).1 j less_j ∙ partly_other f g wa gu gv s r 0 wa k i j other)
+        ];
+      }
+
+-- ---- Each row over the product's binomials
+
+abbrev pub NextLine {ℓ} : Zipping (List (List Float)) (List Float) → Option (RefValue (List Float) × RefValue Float)
+    → Zipping (List (List Float)) (List Float) → Type ℓ
+NextLine = Zips {ℓ} (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)
+
+-- The number of row `i` and column `j` by the numbers of `ys` at both places
+abbrev pub over : (m : List (List Float)) (ys : List Float) → ℕ → ℕ → Float
+over m ys i j = div binary64 (cell m i j) (mul binary64 (entry ys i) (entry ys j))
+
+pub record Quotients (w : ℕ) (first now : Zipping (List (List Float)) (List Float)) (made : List Float) : Type 0 where
+  pub k : ℕ
+  pub left : now.left ≡ drop k first.left
+  pub right : now.right ≡ drop k first.right
+  pub table : Table made k w (over first.left first.right)
+  pub within : k ≤ length first.left
+
+abbrev pub over_row : Float → List Float → List Float → List Float
+over_row bi row ys = map (λ (pair : Float × Float). div binary64 pair.0 (mul binary64 bi pair.1)) (pair_up {C = Float × Float} (λ x y. (x, y)) row ys)
+
+pub quotients_on {ℓ} : (w : ℕ) (first now after : Zipping (List (List Float)) (List Float)) (made new : List Float)
+    (result : Option (RefValue (List Float) × RefValue Float)) (item : RefValue (List Float) × RefValue Float)
+    → Quotients w first now made → NextLine {ℓ} now result after → result ≡ some item
+    → length item.0.now ≡ w → length first.right ≡ w
+    → new ≡ made ++ over_row item.1.now item.0.now first.right
+    → Quotients w first after new
+quotients_on w first now after made new result item at step is row_size size writes =
+    let (p, q) = subst (λ x. NextLine now x after) is step in
+    let (less, row, lefts) = next_of first.left at.k now.left item.0.now after.left [] at.left p.lower in
+    let (_, y, rights) = next_of first.right at.k now.right item.1.now after.right nought at.right q.lower in
+    let h = λ (pair : Float × Float). div binary64 pair.0 (mul binary64 item.1.now pair.1) in
+    record {
+      k = at.k + 1;
+      left = lefts;
+      right = rights;
+      within = omega only (less);
+      table = subst (λ l. Table l (at.k + 1) w (over first.left first.right)) (sym writes)
+        (one_row_more made (over_row item.1.now item.0.now first.right) at.k w (over first.left first.right) at.table
+          (length_pairs h item.0.now first.right (omega only (row_size, size)) ∙ size)
+          (λ j less_j.
+            entry_pairs h item.0.now first.right j (omega only (row_size, less_j)) (omega only (size, less_j))
+            ∙ ap₂ (div binary64) (ap (λ l. entry l j) row) (ap (λ b. mul binary64 b (entry first.right j)) y)));
+    }
+
+pub quotients_end {ℓ} : (w : ℕ) (first now after : Zipping (List (List Float)) (List Float)) (made : List Float)
+    (result : Option (RefValue (List Float) × RefValue Float))
+    → length first.left ≤ length first.right
+    → Quotients w first now made → NextLine {ℓ} now result after → result ≡ none
+    → Table made (length first.left) w (over first.left first.right)
+quotients_end w first now after made result fits at step is =
+    subst (λ k. Table made k w (over first.left first.right)) {x = at.k} {y = length first.left}
+      (elim (subst (λ x. NextLine now x after) is step) [
+        | inl (p, _) ↦ omega only (at.within, none_of first.left at.k now.left at.left p.lower.0)
+        | inr (_, _, q) ↦ omega only (at.within, fits, none_of first.right at.k now.right at.right q.lower.0)
+      ]) at.table

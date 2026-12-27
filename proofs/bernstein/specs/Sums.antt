@@ -1,0 +1,75 @@
+-- The elevation of the degrees, and the sum of a polynomial and a multiple of another one
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.specs.Bounds use roundings
+from Rattle.bernstein.specs.Extremes use magnitude, rounded_up
+from Rattle.bernstein.specs.Pascal use gamma, nought, one
+from Rattle.bernstein.specs.Poly use Has, Refuses, coeff
+from Rattle.bernstein.specs.Products use product_of
+from Rattle.bernstein.types use Bernstein2, Bounded, SizeMismatch, Unrepresentable, error-NumError
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.std.specs.Borrow use contents
+from Rattle.std.types use borrow-cow-Cow as Cow
+from RattleFloats.Ieee use Float, add, binary64, mul
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget, usize_bits
+from Prim.Native.Nat use max, min, ◌^◌
+from native.Bool use eqb
+from std.Bool use cond, ◌&&◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The coefficients in the degrees `du` and `dv`: the product with a polynomial of ones, or a copy if the degrees are the same
+abbrev pub raised : (p : Bernstein2) (du dv : ℕ) → ℕ → ℕ → Float
+raised p du dv i j =
+    cond (eqb du p.du && eqb dv p.dv) (coeff p i j)
+      (product_of p.du p.dv (du - p.du) (dv - p.dv) (coeff p) (λ _ _. one) i j)
+
+-- `p` in the degrees `du` and `dv`. A refusal says that a degree is below that of `p`, or that one is above `bound`.
+abbrev pub Raises : (bound : ℕ) (p : Bernstein2) (du dv : ℕ) → Result Bernstein2 error-NumError → Type 0
+Raises bound p du dv (Ok r) =
+    p.du ≤ du × p.dv ≤ dv × (((du ≡ p.du) × (dv ≡ p.dv)) ⊎ (du ≤ bound × dv ≤ bound)) × Has r du dv (raised p du dv)
+Raises bound p du dv (Err e) =
+    ((du < p.du ⊎ dv < p.dv) × Refuses SizeMismatch e)
+    ⊎ (p.du ≤ du × p.dv ≤ dv × (bound < du ⊎ bound < dv) × Refuses Unrepresentable e)
+
+-- p + x o, in the larger degrees
+abbrev pub sum_of : (p o : Bernstein2) (x : Float) → ℕ → ℕ → Float
+sum_of p o x i j =
+    let du = max p.du o.du in
+    let dv = max p.dv o.dv in
+    add binary64 (raised p du dv i j) (mul binary64 x (raised o du dv i j))
+
+abbrev pub IsSum : (p o : Bernstein2) (x : Float) → Bernstein2 → Type 0
+IsSum p o x r = Has r (max p.du o.du) (max p.dv o.dv) (sum_of p o x)
+
+-- There is no refusal: no degree of a polynomial is above 512.
+abbrev pub Adds : (p o : Bernstein2) (x : Float) → Result Bernstein2 error-NumError → Type 0
+Adds p o x (Ok r) = IsSum p o x r
+Adds p o x (Err _) = ⊥
+
+-- e_a + |x| e_b + gamma (roundings + 2) (|a| + |x| |b|)
+abbrev pub sum_error : ⦃this_target : ThisTarget⦄ → (a b : Bounded) (x : Float) (f : Bernstein2) → Float
+sum_error a b x f =
+    let size = add binary64 (magnitude a.f.c) (mul binary64 (abs x) (magnitude b.f.c)) in
+    let carried = add binary64 a.err (mul binary64 (abs x) b.err) in
+    rounded_up (add binary64 carried (mul binary64 (gamma (min (roundings f.du f.dv + 2) (2 ^ usize_bits - 1))) size))
+
+abbrev pub SumsBounded : ⦃this_target : ThisTarget⦄ → (a b : Bounded) (x : Float) → Result Bounded error-NumError → Type 0
+SumsBounded a b x (Ok r) = IsSum a.f b.f x r.f × (r.err ≡ sum_error a b x r.f)
+SumsBounded a b x (Err _) = ⊥
+
+-- The count of the coefficients of the ones that raise `p` to the degrees `du` and `dv` is a `usize`. The Rust code
+-- computes this count before it looks at the bound of the degrees.
+abbrev pub Countable : ⦃this_target : ThisTarget⦄ → (p : Bernstein2) (du dv : ℕ) → Type 0
+Countable p du dv = p.du ≤ du → p.dv ≤ dv → (du - p.du + 1) * (dv - p.dv + 1) < 2 ^ usize_bits
+
+-- `Raises`, for a polynomial that is borrowed or owned
+abbrev pub Lends : (p : Bernstein2) (du dv : ℕ) → Result (Cow (RefValue Bernstein2) Bernstein2) error-NumError → Type 0
+Lends p du dv (Ok lent) = Raises 512 p du dv (Ok (contents lent))
+Lends p du dv (Err e) = Raises 512 p du dv (Err e)
+
+abbrev pub IsConstant : Float → Bernstein2 → Type 0
+IsConstant x p = Has p 0 0 (λ _ _. x)
+
+abbrev pub IsExact : Float → Bounded → Type 0
+IsExact x p = IsConstant x p.f × (p.err ≡ nought)

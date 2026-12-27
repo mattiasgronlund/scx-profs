@@ -1,0 +1,157 @@
+-- What the loops of `halve_rows` keep
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Blends use Filling, Levels, blend_same, filling_end, levels_end
+from Rattle.bernstein.crate.proofs.Entries use entry, entry_back, entry_drop, entry_front, entry_take, inside_table
+from Rattle.bernstein.specs.Splits use Grid, HalvedRows, blend, cell, high_v, low, low_v
+from Rattle.core.specs.Sequences.Slice use LendsHalves
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.List use drop, length, length-append, length-drop, length-take, length-take_of_le, take
+from native.Nat use suc-mul, zero-mul
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Tables that grow at the front
+
+pub grid_cons : (row rest : List Float) (rows w : ℕ) (f : ℕ → ℕ → Float)
+    → length row ≡ w → ((j : ℕ) → j < w → entry row j ≡ f 0 j)
+    → Grid rest rows w (λ i. f (suc i)) → Grid (row ++ rest) (suc rows) w f
+grid_cons row rest rows w f size first others = record {
+  size = omega only (length-append row rest, size, others.size, suc-mul rows w);
+  at = elim [
+    | zero ↦ λ j _ less.
+        ap (entry (row ++ rest)) {y = j} (omega only (zero-mul w))
+        ∙ entry_front row rest j (omega only (less, size)) ∙ first j less
+    | suc i ↦ λ j less_i less.
+        ap (entry (row ++ rest)) {y = length row + (i * w + j)} (omega only (suc-mul i w, size))
+        ∙ entry_back row rest (i * w + j) ∙ others.at i j (omega only (less_i)) less
+  ];
+}
+
+pub grid_empty : (c : List Float) (rows w : ℕ) (f : ℕ → ℕ → Float) → length c ≡ 0 → rows * w ≡ 0 → Grid c rows w f
+grid_empty c rows w f empty none = record {
+  size = empty ∙ sym none;
+  at = λ i j less_i less_j. absurd (omega only (inside_table rows w i j less_i less_j, none));
+}
+
+pub grid_same : (c : List Float) (rows w : ℕ) (f g : ℕ → ℕ → Float)
+    → ((i j : ℕ) → i < rows → j < w → f i j ≡ g i j) → Grid c rows w f → Grid c rows w g
+grid_same c rows w f g same it = record {
+  size = it.size;
+  at = λ i j less_i less_j. it.at i j less_i less_j ∙ same i j less_i less_j;
+}
+
+-- ---- The rows that are left
+
+pub halved_empty : (t : Float) (w : ℕ) (c left right : List Float)
+    → length c ≡ 0 → length left ≡ 0 → length right ≡ 0 → HalvedRows t w c left right
+halved_empty t w c left right none none_left none_right rows size =
+    (grid_empty left rows w _ none_left (sym size ∙ none), grid_empty right rows w _ none_right (sym size ∙ none))
+
+pub halved_cons : (t : Float) (w : ℕ) (c row rest low_row left high_row right : List Float)
+    → 0 < length c → row ≡ take w c → rest ≡ drop w c
+    → length low_row ≡ w → length high_row ≡ w
+    → ((j : ℕ) → j < w → entry low_row j ≡ blend t j (entry row) 0)
+    → ((j : ℕ) → j < w → entry high_row j ≡ blend t (w - 1 - j) (entry row) j)
+    → HalvedRows t w rest left right
+    → HalvedRows t w c (low_row ++ left) (high_row ++ right)
+halved_cons t w c row rest low_row left high_row right some_left is_row is_rest size_low size_high lows highs others =
+    elim [
+      | zero ↦ λ size. absurd (omega only (size, zero-mul w, some_left))
+      | suc rows ↦ λ size.
+          let (lefts, rights) = others rows
+            (ap length is_rest ∙ length-drop w c ∙ omega only (size, suc-mul rows w)) in
+          (grid_cons low_row left rows w _ size_low
+              (λ j less. lows j less ∙ blend_same t j _ _ 0 λ m _ to. first m (omega only (to, less)))
+              (grid_same left rows w _ _
+                (λ i j _ less. blend_same t j _ _ 0 λ m _ _. next i m) lefts)
+            , grid_cons high_row right rows w _ size_high
+              (λ j less. highs j less ∙ blend_same t (w - 1 - j) _ _ j λ m _ to. first m (omega only (to, less)))
+              (grid_same right rows w _ _
+                (λ i j _ less. blend_same t (w - 1 - j) _ _ j λ m _ _. next i m) rights))
+    ]
+  where
+    first : (m : ℕ) → m < w → entry row m ≡ cell c w 0 m
+    first m less = ap (λ l. entry l m) is_row ∙ entry_take c w m less ∙ ap (entry c) (omega only (zero-mul w))
+    next : (i m : ℕ) → cell rest w i m ≡ cell c w (suc i) m
+    next i m = ap (λ l. entry l (i * w + m)) is_rest ∙ entry_drop c w (i * w + m) ∙ ap (entry c) (omega only (suc-mul i w))
+
+-- `left` rows are still to be halved. When they are, the whole table is halved.
+pub record Halving (t : Float) (w : ℕ) (left_all right_all left right : MutValue (List Float)) : Type 0 where
+  pub rows : ℕ
+  pub size_left : length left.old ≡ rows * w
+  pub size_right : length right.old ≡ rows * w
+  pub kept_left : length left.new ≡ length left.old
+  pub kept_right : length right.new ≡ length right.old
+  pub all : HalvedRows t w right.old left.new right.new → HalvedRows t w right_all.old left_all.new right_all.new
+
+pub halving_start : (t : Float) (w rows : ℕ) (left_all right_all left right : MutValue (List Float))
+    → left ≡ left_all → right ≡ right_all
+    → length left_all.old ≡ rows * w → length right_all.old ≡ rows * w
+    → length left_all.new ≡ length left_all.old → length right_all.new ≡ length right_all.old
+    → Halving t w left_all right_all left right
+halving_start t w rows left_all right_all left right same_left same_right size_left size_right kept_left kept_right = record {
+  rows = rows;
+  size_left = ap (λ m. length m.old) same_left ∙ size_left;
+  size_right = ap (λ m. length m.old) same_right ∙ size_right;
+  kept_left = subst (λ m. length m.new ≡ length m.old) (sym same_left) kept_left;
+  kept_right = subst (λ m. length m.new ≡ length m.old) (sym same_right) kept_right;
+  all = λ it. subst (λ m. HalvedRows t w right_all.old m.new right_all.new) same_left
+      (subst (λ m. HalvedRows t w m.old left.new m.new) same_right it);
+}
+
+-- One row of each table
+pub record Halved (t : Float) (w : ℕ) (was low_row high_row : List Float) : Type 0 where
+  pub size_low : length low_row ≡ w
+  pub size_high : length high_row ≡ w
+  pub lows : (j : ℕ) → j < w → entry low_row j ≡ blend t j (entry was) 0
+  pub highs : (j : ℕ) → j < w → entry high_row j ≡ blend t (w - 1 - j) (entry was) j
+
+pub row_length : (w : ℕ) (rows : ℕ) (c row : List Float) → 0 < length c → length c ≡ rows * w → row ≡ take w c → length row ≡ w
+row_length w zero c row some_left size _ = absurd (omega only (some_left, size, zero-mul w))
+row_length w (suc rows) c row _ size is = ap length is ∙ length-take_of_le w c (omega only (size, suc-mul rows w))
+
+pub halving_on : (t : Float) (w : ℕ) (left_all right_all left right low_row row left_after right_after : MutValue (List Float))
+    → Halving t w left_all right_all left right
+    → 0 < length right.old
+    → LendsHalves left w low_row left_after → LendsHalves right w row right_after
+    → Halved t w row.old low_row.new row.new
+    → Halving t w left_all right_all left_after right_after
+halving_on t w left_all right_all left right low_row row left_after right_after before some_left
+    (_, rest_left, new_left) (is_row, rest_right, new_right) it = record {
+  rows = before.rows - 1;
+  size_left = ap length rest_left ∙ length-drop w left.old ∙ omega only (before.size_left, fewer);
+  size_right = ap length rest_right ∙ length-drop w right.old ∙ omega only (before.size_right, fewer);
+  kept_left = omega only (ap length new_left, length-append low_row.new left_after.new, it.size_low, before.kept_left, ap length rest_left, length-drop w left.old);
+  kept_right = omega only (ap length new_right, length-append row.new right_after.new, it.size_high, before.kept_right, ap length rest_right, length-drop w right.old);
+  all = λ others. before.all
+      (subst (λ l. HalvedRows t w right.old l right.new) (sym new_left)
+        (subst (HalvedRows t w right.old (low_row.new ++ left_after.new)) (sym new_right)
+          (halved_cons t w right.old row.old right_after.old low_row.new left_after.new row.new right_after.new
+            some_left is_row rest_right it.size_low it.size_high it.lows it.highs others)));
+}
+  where
+    less_one : (n : ℕ) → 0 < n * w → (n - 1) * w ≡ n * w - w
+    less_one zero more = absurd (omega only (more, zero-mul w))
+    less_one (suc n) _ = ap (λ m. m * w) {y = n} (omega) ∙ omega only (suc-mul n w)
+    fewer : (before.rows - 1) * w ≡ before.rows * w - w
+    fewer = less_one before.rows (omega only (some_left, before.size_right))
+
+-- ---- One row
+
+-- Before slot `k`: the levels up to `k - 1` are done, and the slots from `k` on are still to be written.
+pub record Rowing (t : Float) (w : ℕ) (was row : List Float) (k : ℕ) (slots left : MutValue (List Float)) : Type 0 where
+  pub levels : Levels t w (entry was) k (entry row)
+  pub filling : Filling (low t (entry was)) slots left k
+
+pub rowing_end : (t : Float) (w : ℕ) (was row : List Float) (k : ℕ) (slots left : MutValue (List Float))
+    → Rowing t w was row k slots left → length slots.old ≡ w → length slots.new ≡ w → length row ≡ w → left.old ≡ []
+    → Halved t w was slots.new row
+rowing_end t w was row k slots left it size size_new size_row empty = record {
+  size_low = size_new;
+  size_high = size_row;
+  lows = λ j less. filling_end _ slots left k it.filling empty j (omega only (size, less))
+      ∙ ap (low t (entry was)) {y = j} (omega);
+  highs = λ j less. levels_end t w (entry was) (entry row) k
+      (omega only (it.filling.place, ap length empty, size)) it.levels j less;
+}

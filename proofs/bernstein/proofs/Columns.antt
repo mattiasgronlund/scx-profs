@@ -1,0 +1,230 @@
+-- What the loops of `halve_columns` keep
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.crate.proofs.Blends use Levels, levels_on
+from Rattle.bernstein.crate.proofs.Entries use entry, entry_back, entry_drop, entry_front, entry_take, inside_table
+from Rattle.bernstein.crate.proofs.Halvings use grid_cons, grid_empty
+from Rattle.bernstein.specs.Splits use Grid, cell, low_u, mix
+from Rattle.core.specs.Sequences.Slice use LendsHalves
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.Decide use dec_lt
+from native.List use drop, length, length-append, length-drop, length-take_of_le, take, take-append-drop
+from native.Nat use mul-le-mul_right, suc-mul, zero-mul
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The first row of a table, and the rows after it
+
+pub cell_first : (row rest : List Float) (w j : ℕ) → length row ≡ w → j < w → cell (row ++ rest) w 0 j ≡ entry row j
+cell_first row rest w j size less =
+    ap (entry (row ++ rest)) {y = j} (omega only (zero-mul w)) ∙ entry_front row rest j (omega only (less, size))
+
+pub cell_next : (row rest : List Float) (w i j : ℕ) → length row ≡ w → cell (row ++ rest) w (suc i) j ≡ cell rest w i j
+cell_next row rest w i j size =
+    ap (entry (row ++ rest)) {y = length row + (i * w + j)} (omega only (suc-mul i w, size)) ∙ entry_back row rest (i * w + j)
+
+-- ---- One level: each of the first `m` rows is mixed with the row after it.
+
+pub record Mixed (t : Float) (w m : ℕ) (a rest a₂ rest₂ : List Float) : Type 0 where
+  pub done : (i j : ℕ) → i < m → j < w
+      → cell (a₂ ++ rest₂) w i j ≡ mix t (cell (a ++ rest) w i j) (cell (a ++ rest) w (suc i) j)
+  pub last : (j : ℕ) → j < w → cell (a₂ ++ rest₂) w m j ≡ cell (a ++ rest) w m j
+
+pub mixed_cons : (t : Float) (w m : ℕ) (a b rest a₂ b₂ rest₂ : List Float)
+    → length a ≡ w → length b ≡ w → length a₂ ≡ w
+    → ((j : ℕ) → j < w → entry a₂ j ≡ mix t (entry a j) (entry b j))
+    → Mixed t w m b rest b₂ rest₂ → Mixed t w (suc m) a (b ++ rest) a₂ (b₂ ++ rest₂)
+mixed_cons t w m a b rest a₂ b₂ rest₂ size_a size_b size_a₂ is others = record {
+  done = elim [
+    | zero ↦ λ j _ less.
+        cell_first a₂ (b₂ ++ rest₂) w j size_a₂ less ∙ is j less
+        ∙ ap₂ (mix t) (sym (cell_first a (b ++ rest) w j size_a less))
+            (sym (cell_next a (b ++ rest) w 0 j size_a ∙ cell_first b rest w j size_b less))
+    | suc i ↦ λ j less_i less.
+        cell_next a₂ (b₂ ++ rest₂) w i j size_a₂ ∙ others.done i j (omega only (less_i)) less
+        ∙ ap₂ (mix t) (sym (cell_next a (b ++ rest) w i j size_a)) (sym (cell_next a (b ++ rest) w (suc i) j size_a))
+  ];
+  last = λ j less.
+      cell_next a₂ (b₂ ++ rest₂) w m j size_a₂ ∙ others.last j less ∙ sym (cell_next a (b ++ rest) w m j size_a);
+}
+
+-- `rest` has `m` rows still to be read. When they are, all `n` rows of the level are mixed.
+pub record Sweeping (t : Float) (w n : ℕ) (a_all rest_all a rest : MutValue (List Float)) : Type 0 where
+  pub m : ℕ
+  pub size_a : length a.old ≡ w
+  pub size_rest : length rest.old ≡ m * w
+  pub kept_a : length a.new ≡ length a.old
+  pub kept_rest : length rest.new ≡ length rest.old
+  pub all : Mixed t w m a.old rest.old a.new rest.new → Mixed t w n a_all.old rest_all.old a_all.new rest_all.new
+
+pub sweeping_start : (t : Float) (w n : ℕ) (a rest : MutValue (List Float))
+    → length a.old ≡ w → length rest.old ≡ n * w → length a.new ≡ length a.old → length rest.new ≡ length rest.old
+    → Sweeping t w n a rest a rest
+sweeping_start t w n a rest size_a size_rest kept_a kept_rest = record {
+  m = n;
+  size_a = size_a;
+  size_rest = size_rest;
+  kept_a = kept_a;
+  kept_rest = kept_rest;
+  all = λ it. it;
+}
+
+pub sweeping_on : (t : Float) (w n : ℕ) (a_all rest_all a rest b rest₂ : MutValue (List Float))
+    → Sweeping t w n a_all rest_all a rest
+    → 0 < length rest.old → LendsHalves rest w b rest₂ → length b.new ≡ length b.old
+    → ((j : ℕ) → j < w → entry a.new j ≡ mix t (entry a.old j) (entry b.old j))
+    → Sweeping t w n a_all rest_all b rest₂
+sweeping_on t w n a_all rest_all a rest b rest₂ before some_left (front, back, whole) kept is =
+    from_rows before.m before.size_rest before.all
+  where
+    from_rows : (m : ℕ) → length rest.old ≡ m * w
+        → (Mixed t w m a.old rest.old a.new rest.new → Mixed t w n a_all.old rest_all.old a_all.new rest_all.new)
+        → Sweeping t w n a_all rest_all b rest₂
+    from_rows zero size _ = absurd (omega only (some_left, size, zero-mul w))
+    from_rows (suc m) size all =
+        let size_b = ap length front ∙ length-take_of_le w rest.old (omega only (size, suc-mul m w)) in
+        let size_back = ap length back ∙ length-drop w rest.old ∙ omega only (size, suc-mul m w) in
+        let together : rest.old ≡ b.old ++ rest₂.old =
+          sym (take-append-drop w rest.old) ∙ ap₂ (λ l r. l ++ r) (sym front) (sym back) in
+        record {
+          m = m;
+          size_a = size_b;
+          size_rest = size_back;
+          kept_a = kept;
+          kept_rest = omega only (ap length whole, length-append b.new rest₂.new, kept, before.kept_rest, size, size_b, size_back, suc-mul m w);
+          all = λ others. all
+              (subst (λ l. Mixed t w (suc m) a.old l a.new rest.new) (sym together)
+                (subst (Mixed t w (suc m) a.old (b.old ++ rest₂.old) a.new) (sym whole)
+                  (mixed_cons t w m a.old b.old rest₂.old a.new b.new rest₂.new before.size_a size_b
+                    (before.kept_a ∙ before.size_a) is others)));
+        }
+
+pub sweeping_end : (t : Float) (w n : ℕ) (a_all rest_all a rest : MutValue (List Float))
+    → 0 < w → Sweeping t w n a_all rest_all a rest → length rest.old ≡ 0 → a.new ≡ a.old
+    → Mixed t w n a_all.old rest_all.old a_all.new rest_all.new
+sweeping_end t w n a_all rest_all a rest wide it ended same = it.all (none_left it.m it.size_rest)
+  where
+    none_left : (m : ℕ) → length rest.old ≡ m * w → Mixed t w m a.old rest.old a.new rest.new
+    none_left zero _ = record {
+      done = λ i j less. absurd (omega only (less));
+      last = λ j less.
+          cell_first a.new rest.new w j (it.kept_a ∙ it.size_a) less ∙ ap (λ l. entry l j) same
+          ∙ sym (cell_first a.old rest.old w j it.size_a less);
+    }
+    none_left (suc m) size = absurd (omega only (size, ended, wide, suc-mul m w))
+
+-- ---- All levels
+
+-- Column `j` of a list whose rows are `w` long
+abbrev pub column : List Float → (w j : ℕ) → ℕ → Float
+column c w j i = cell c w i j
+
+-- `m + 1` rows of `right` were lent, as a first row and the rest.
+pub columns_on : (t : Float) (w rows m k : ℕ) (c right right₂ part part₂ : List Float) (a rest : MutValue (List Float))
+    → 0 < k → k < rows → m ≡ rows - k → length right ≡ rows * w
+    → ((j : ℕ) → j < w → Levels t rows (column c w j) k (column right w j))
+    → part ≡ take (suc m * w) right → right₂ ≡ part₂ ++ drop (suc m * w) right → length part₂ ≡ length part
+    → part ≡ a.old ++ rest.old → part₂ ≡ a.new ++ rest.new
+    → Mixed t w m a.old rest.old a.new rest.new
+    → (j : ℕ) → j < w → Levels t rows (column c w j) (k + 1) (column right₂ w j)
+columns_on t w rows m k c right right₂ part part₂ a rest some_level less rest_rows size at lent back kept old new it j less_j =
+    levels_on t rows (column c w j) (column right w j) (column right₂ w j) k some_level less (at j less_j)
+      (λ i early.
+          new_cell i (omega only (early, rest_rows)) ∙ it.done i j (omega only (early, rest_rows)) less_j
+          ∙ ap₂ (mix t) (sym (old_cell i (omega only (early, rest_rows)))) (sym (old_cell (suc i) (omega only (early, rest_rows)))))
+      (λ i late inside. elim (dec_lt i (suc m)) [
+        | yes short ↦
+            let here : i ≡ m = omega only (short, late, rest_rows) in
+            new_cell i short ∙ ap (λ n. cell (a.new ++ rest.new) w n j) here ∙ it.last j less_j
+            ∙ ap (λ n. cell (a.old ++ rest.old) w n j) (sym here) ∙ sym (old_cell i short)
+        | no far ↦ far_cell i (omega only (far))
+      ])
+  where
+    long : length part ≡ suc m * w
+    long = ap length lent ∙ length-take_of_le (suc m * w) right
+      (omega only (size, mul-le-mul_right {m = suc m} {n = rows} w (omega only (rest_rows, less, some_level))))
+    old_cell : (i : ℕ) → i < suc m → cell right w i j ≡ cell (a.old ++ rest.old) w i j
+    old_cell i short =
+        sym (entry_take right (suc m * w) (i * w + j) (inside_table (suc m) w i j short less_j))
+        ∙ ap (λ l. cell l w i j) (sym lent ∙ old)
+    new_cell : (i : ℕ) → i < suc m → cell right₂ w i j ≡ cell (a.new ++ rest.new) w i j
+    new_cell i short =
+        ap (λ l. cell l w i j) back
+        ∙ entry_front part₂ _ (i * w + j) (omega only (kept, long, inside_table (suc m) w i j short less_j))
+        ∙ ap (λ l. cell l w i j) new
+    far_cell : (i : ℕ) → suc m ≤ i → cell right₂ w i j ≡ cell right w i j
+    far_cell i far =
+        let past = mul-le-mul_right {m = suc m} {n = i} w far in
+        let there : i * w + j ≡ length part₂ + (i * w + j - suc m * w) = omega only (kept, long, past) in
+        ap (λ l. cell l w i j) back ∙ ap (entry _) there ∙ entry_back part₂ _ (i * w + j - suc m * w)
+        ∙ entry_drop right (suc m * w) (i * w + j - suc m * w) ∙ ap (entry right) (omega only (past))
+
+-- ---- The rows of the lower half
+
+-- `left` has the rows from `k` on. When `f` gives them, `f` gives all rows.
+pub record Lowering (rows w k : ℕ) (f : ℕ → ℕ → Float) (left_all left : MutValue (List Float)) : Type 0 where
+  pub before_end : k ≤ rows
+  pub size : length left.old ≡ (rows - k) * w
+  pub kept : length left.new ≡ length left.old
+  pub all : Grid left.new (rows - k) w (λ i. f (k + i)) → Grid left_all.new rows w f
+
+pub lowering_start : (rows w k : ℕ) (f : ℕ → ℕ → Float) (left_all left : MutValue (List Float))
+    → left ≡ left_all → k ≡ 0 → length left_all.old ≡ rows * w → length left_all.new ≡ length left_all.old
+    → Lowering rows w k f left_all left
+lowering_start rows w k f left_all left same start size kept = record {
+  before_end = omega only (start);
+  size = ap (λ m. length m.old) same ∙ size ∙ ap (λ n. n * w) (omega only (start));
+  kept = subst (λ m. length m.new ≡ length m.old) (sym same) kept;
+  all = λ it.
+      subst (λ m. Grid m.new rows w f) same
+        (subst (λ n. Grid left.new (rows - n) w (λ i. f (n + i)) → Grid left.new rows w f) (sym start) from_0 it);
+}
+  where
+    from_0 : Grid left.new (rows - 0) w (λ i. f (0 + i)) → Grid left.new rows w f
+    from_0 it = record {
+      size = it.size ∙ ap (λ n. n * w) (omega);
+      at = λ i j less_i less_j. it.at i j (omega only (less_i)) less_j ∙ ap (λ n. f n j) (omega);
+    }
+
+pub lowering_less : (rows w k : ℕ) (f : ℕ → ℕ → Float) (left_all left : MutValue (List Float))
+    → Lowering rows w k f left_all left → 0 < length left.old → k < rows
+lowering_less rows w k f left_all left it some_left = elim (dec_lt k rows) [
+  | yes less ↦ less
+  | no not_less ↦ absurd (omega only (some_left, it.size, ap (λ n. n * w) {x = rows - k} {y = 0} (omega only (not_less)), zero-mul w))
+]
+
+pub lowering_on : (rows w k : ℕ) (f : ℕ → ℕ → Float) (left_all left low left_after : MutValue (List Float))
+    → Lowering rows w k f left_all left → k < rows
+    → LendsHalves left w low left_after → length low.new ≡ w
+    → ((j : ℕ) → j < w → entry low.new j ≡ f k j)
+    → Lowering rows w (k + 1) f left_all left_after
+lowering_on rows w k f left_all left low left_after before less (_, back, whole) size_low is = record {
+  before_end = omega only (less);
+  size = size_after;
+  kept = omega only (ap length whole, length-append low.new left_after.new, size_low, before.kept, before.size, one, size_after);
+  all = λ others. before.all
+      (subst (λ l. Grid l (rows - k) w (λ i. f (k + i))) (sym whole)
+        (subst (λ n. Grid (low.new ++ left_after.new) n w (λ i. f (k + i))) (omega only (less))
+          (grid_cons low.new left_after.new (rows - (k + 1)) w (λ i. f (k + i)) size_low
+            (λ j less_j. is j less_j ∙ ap (λ n. f n j) (omega))
+            (record {
+              size = others.size;
+              at = λ i j less_i less_j. others.at i j less_i less_j ∙ ap (λ n. f n j) (omega);
+            }))));
+}
+  where
+    one : (rows - k) * w ≡ (rows - (k + 1)) * w + w
+    one = ap (λ n. n * w) {y = suc (rows - (k + 1))} (omega only (less)) ∙ suc-mul (rows - (k + 1)) w
+    size_after : length left_after.old ≡ (rows - (k + 1)) * w
+    size_after = ap length back ∙ length-drop w left.old ∙ omega only (before.size, one)
+
+pub lowering_end : (rows w k : ℕ) (f : ℕ → ℕ → Float) (left_all left : MutValue (List Float))
+    → 0 < w → Lowering rows w k f left_all left → length left.old ≡ 0 → (k ≡ rows) × Grid left_all.new rows w f
+lowering_end rows w k f left_all left wide it ended =
+    let all : k ≡ rows = elim (dec_lt k rows) [
+        | yes less ↦
+            absurd (omega only (ended, it.size, wide, suc-mul (rows - (k + 1)) w,
+              ap (λ n. n * w) {x = rows - k} {y = suc (rows - (k + 1))} (omega only (less))))
+        | no not_less ↦ omega only (not_less, it.before_end)
+      ] in
+    (all, it.all (grid_empty left.new (rows - k) w _ (it.kept ∙ ended) (sym it.size ∙ ended)))

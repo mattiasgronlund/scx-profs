@@ -97,11 +97,6 @@ UNIT = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
-    # Each of them calls the callback, which need not end.
-    partial=tuple(
-        ("lib", name)
-        for name in ("OdeIntegrator::integrate", "step", "step_in", "cash_karp", "sample", "Quadrature::integrate")
-    ),
     consts={("lib", n): "ode" for n in ("OP_STEP_CONTROL", "OP_INTEGRAND", "OP", "UNACHIEVABLE", "OdeIntegrator::DEFAULT_MAX_STEPS", "DIVIDED_DIFFERENCE_5")},
     left_out={
         "math": (

@@ -1,0 +1,310 @@
+//! The 3-2-1 alignment of measured points: `crates/scx-algo/src/geom/align_321.rs`.
+//!
+//! The functions follow the Rust file line by line. `specs/Formulas.antt` has the float operations and the tests, and
+//! `specs/Contracts.antt` says what the results are.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use affine::{Affine, Frame};
+use errors::ErrorKind;
+use fit::{PointSetType, best_fit_plane};
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+/// The pin's default tolerance for planarity and direction points, in mm.
+pub const DEFAULT_TOL: Real = 1e-6;
+
+/// The least sine between a direction and the plane's normal (the pin's
+/// `MIN_IN_PLANE_SIN`).
+pub const MIN_IN_PLANE_SIN: Real = 1e-5;
+
+/// The primary plane: fitted through measured points, or given.
+#[derive(Clone, Copy)]
+pub enum Primary<'a> {
+    /// Fit a least-squares plane through at least three points not on one line.
+    Points(&'a [Point3]),
+    /// A given plane through `origin` square to `normal` (any length but zero).
+    Given {
+        /// A point of the plane.
+        origin: Point3,
+        /// Its normal.
+        normal: Vec3,
+    },
+}
+
+/// The secondary direction, projected into the primary plane.
+#[derive(Clone, Copy)]
+pub enum Secondary {
+    /// From `from` to `to`.
+    Points {
+        /// The start.
+        from: Point3,
+        /// The end.
+        to: Point3,
+    },
+    /// A given direction.
+    Direction(Vec3),
+}
+
+/// The primary plane as fitted or given, with its residuals.
+#[derive(Clone, Copy)]
+pub struct PrimaryFit {
+    /// A point of the plane: the samples' centroid for a fitted plane.
+    pub origin: Point3,
+    /// Its unit normal.
+    pub normal: UnitVec3,
+    /// The number of samples (0 for a given plane).
+    pub samples: usize,
+    /// The root mean square of the samples' distances from the plane.
+    pub rms: Real,
+    /// The largest of them.
+    pub max: Real,
+    /// Whether the largest is within the tolerance.
+    pub planar: bool,
+}
+
+/// A 3-2-1 alignment ([`align_321`]).
+#[derive(Clone, Copy)]
+pub struct Aligned {
+    /// The primary plane.
+    pub plane: PrimaryFit,
+    /// The origin given, projected onto the plane: the source frame's origin.
+    pub origin: Point3,
+    /// The given origin's distance from the plane.
+    pub off_plane: Real,
+    /// The source frame: origin on the plane, z its normal (reversed when asked), x the
+    /// secondary direction in it (reversed when asked), y = z × x.
+    pub source: Frame,
+    /// The rigid motion taking the source frame onto the target frame.
+    pub motion: Affine,
+}
+
+/// Why an alignment has no answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Align321Error {
+    /// The tolerance is not finite and positive.
+    Tolerance,
+    /// A coordinate is not finite.
+    NotFinite,
+    /// Fewer than three points for the plane fit.
+    TooFewPoints,
+    /// The plane's points coincide or lie on one line.
+    CollinearPoints,
+    /// The given normal or direction has no length.
+    NoDirection,
+    /// The two direction points are closer than the tolerance.
+    CoincidentPoints,
+    /// The direction lies along the plane's normal: it has no part in the plane.
+    AlongNormal,
+}
+
+impl Align321Error {
+    /// [`ErrorKind::Refused`]: each is a question with no answer.
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.Refused }
+    {
+        ErrorKind::Refused
+    }
+}
+
+#[total]
+fn finite(v: [Real; 3]) -> bool
+    ensures { result ≡ specs.all_finite v }
+{
+    v.iter().all(|x| x.is_finite())
+}
+
+/// The least-squares plane through `points` (at least three, not on one line), its
+/// residuals, and whether they are all within `tol`.
+#[total]
+pub fn fit_primary(points: &[Point3], tol: Real) -> Result<PrimaryFit, Align321Error>
+    // The formulas of the plane, or the test that fails.
+    ensures { specs.PrimaryOf points.now tol result }
+    // The plane is finite. `max` is finite and is the largest distance. `rms` is not a NaN.
+    ensures numbers { elim result [ | Ok fit ↦ specs.GoodFit points.now fit | Err _ ↦ Unit ] }
+{
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(Align321Error::Tolerance);
+    }
+    if points.len() < 3 {
+        return Err(Align321Error::TooFewPoints);
+    }
+    if !points.iter().all(|p| finite([p.x, p.y, p.z])) {
+        return Err(Align321Error::NotFinite);
+    }
+    let fit = best_fit_plane(points, tol).map_err(|_| Align321Error::NotFinite)?;
+    let (PointSetType::Planar | PointSetType::Scattered, Some(normal)) =
+        (fit.set_type, fit.direction)
+    else {
+        return Err(Align321Error::CollinearPoints);
+    };
+    let mut sum: Real = 0.0;
+    let mut max: Real = 0.0;
+    for &p in points {
+        let d = normal.dot(p - fit.point).abs();
+        sum += d * d;
+        max = max.max(d);
+    }
+    let rms = (sum / <usize as FloatCast<Real>>::cast(points.len())).sqrt();
+    Ok(PrimaryFit {
+        origin: fit.point,
+        normal,
+        samples: points.len(),
+        rms,
+        max,
+        planar: max <= tol,
+    })
+}
+
+/// The unit part of `d` square to `n`, `d` being `length` long; refused when `d` is no
+/// longer than `least` or its in-plane part is, or lies within [`MIN_IN_PLANE_SIN`] of `n`.
+#[total]
+fn in_plane(d: Vec3, n: UnitVec3, least: Real) -> Result<UnitVec3, Align321Error>
+    // The unit vector of the part in the plane, or the test that fails.
+    ensures {
+        elim result [
+            | Ok u ↦ (specs.has_axis d n.field-0 least ≡ true) × (u.field-0 ≡ specs.axis_in d n.field-0)
+            | Err e ↦ (specs.has_axis d n.field-0 least ≡ false) × (e ≡ specs.AlongNormal)
+        ]
+    }
+{
+    let length = d.length();
+    let part = d - n.as_vec() * d.dot(n.as_vec());
+    let along = part.length();
+    if !(along.is_finite() && along > least && along / length > MIN_IN_PLANE_SIN) {
+        return Err(Align321Error::AlongNormal);
+    }
+    part.normalized().ok_or(Align321Error::AlongNormal)
+}
+
+/// The source frame of the 3-2-1 datums: origin `origin` projected onto `plane`, z its
+/// normal, x the secondary direction projected into it, reversed as `flip` says (normal,
+/// direction), y = z × x; with the projected origin's distance from the plane.
+#[total]
+pub fn source_frame(
+    plane: &PrimaryFit,
+    secondary: Secondary,
+    origin: Point3,
+    flip: [bool; 2],
+    tol: Real,
+) -> Result<(Frame, Real), Align321Error>
+    // The formulas of the frame, or the first test that fails.
+    ensures {
+        elim result [
+            | Ok found ↦ (specs.source_error plane.now secondary origin flip tol ≡ None)
+                × specs.SourceOf plane.now secondary origin flip found.0 found.1
+            | Err e ↦ specs.source_error plane.now secondary origin flip tol ≡ Some e
+        ]
+    }
+    // The frame and the distance are finite.
+    ensures numbers { elim result [ | Ok found ↦ specs.GoodFrame found.0 × specs.IsFinite found.1 | Err _ ↦ Unit ] }
+{
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(Align321Error::Tolerance);
+    }
+    if !finite([origin.x, origin.y, origin.z]) {
+        return Err(Align321Error::NotFinite);
+    }
+    let n = plane.normal;
+    let x = match secondary {
+        Secondary::Points { from, to } => {
+            if !(finite([from.x, from.y, from.z]) && finite([to.x, to.y, to.z])) {
+                return Err(Align321Error::NotFinite);
+            }
+            let d = to - from;
+            if d.length() <= tol {
+                return Err(Align321Error::CoincidentPoints);
+            }
+            in_plane(d, n, tol)?
+        }
+        Secondary::Direction(d) => {
+            if !finite([d.x, d.y, d.z]) {
+                return Err(Align321Error::NotFinite);
+            }
+            if d.length() <= 1e-12 {
+                return Err(Align321Error::NoDirection);
+            }
+            in_plane(d, n, 1e-12)?
+        }
+    };
+    let signed = (origin - plane.origin).dot(n.as_vec());
+    let on = origin - n.as_vec() * signed;
+    let z = if flip[0] { -n } else { n };
+    let x = if flip[1] { -x } else { x };
+    let frame = Frame::new(on, z.as_vec(), x.as_vec()).ok_or(Align321Error::AlongNormal)?;
+    Ok((frame, signed.abs()))
+}
+
+/// The rigid motion taking frame `from` onto frame `to`: `to`'s map from its coordinates
+/// after `from`'s map into its own.
+#[total]
+pub fn frame_motion(from: &Frame, to: &Frame) -> Affine
+    // The product of the two maps.
+    ensures { result ≡ specs.motion from.now to.now }
+    // The motion is finite for frames with finite axes, near 1 in length, and origins of at most 2^1000 in each field.
+    ensures numbers { specs.Near from.now → specs.Near to.now → specs.FiniteA result }
+{
+    let (sx, sy, sz) = (from.x().as_vec(), from.y().as_vec(), from.z().as_vec());
+    let o = from.origin();
+    let ov = Vec3::new(o.x, o.y, o.z);
+    let into = Affine::from_axes(
+        Vec3::new(sx.x, sy.x, sz.x),
+        Vec3::new(sx.y, sy.y, sz.y),
+        Vec3::new(sx.z, sy.z, sz.z),
+        Point3::new(-sx.dot(ov), -sy.dot(ov), -sz.dot(ov)),
+    );
+    to.to_affine() * into
+}
+
+/// The 3-2-1 alignment (the pin's `solve_alignment`): the primary plane `primary`, the
+/// secondary direction `secondary` projected into it and `origin` projected onto it make the
+/// source frame ([`source_frame`], reversed as `flip` says: normal, direction), and the
+/// motion takes it onto `target`. `tol` is the planarity tolerance of a fitted plane and the
+/// least distance between direction points.
+#[total]
+pub fn align_321(
+    primary: Primary<'_>,
+    secondary: Secondary,
+    origin: Point3,
+    flip: [bool; 2],
+    target: &Frame,
+    tol: Real,
+) -> Result<Aligned, Align321Error>
+    // The formulas of the alignment, or the first test that fails.
+    ensures { specs.AlignedBy primary secondary origin flip target.now tol result }
+    // What is finite in the result.
+    ensures numbers { elim result [ | Ok found ↦ specs.GoodAligned target.now found | Err _ ↦ Unit ] }
+{
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(Align321Error::Tolerance);
+    }
+    let plane = match primary {
+        Primary::Points(points) => fit_primary(points, tol)?,
+        Primary::Given { origin, normal } => {
+            if !(finite([origin.x, origin.y, origin.z]) && finite([normal.x, normal.y, normal.z])) {
+                return Err(Align321Error::NotFinite);
+            }
+            PrimaryFit {
+                origin,
+                normal: normal.normalized().ok_or(Align321Error::NoDirection)?,
+                samples: 0,
+                rms: 0.0,
+                max: 0.0,
+                planar: true,
+            }
+        }
+    };
+    let (source, off_plane) = source_frame(&plane, secondary, origin, flip, tol)?;
+    Ok(Aligned {
+        plane,
+        origin: source.origin(),
+        off_plane,
+        source,
+        motion: frame_motion(&source, target),
+    })
+}
