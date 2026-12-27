@@ -41,12 +41,12 @@ UNIT = Unit(
             **{n: BOX for n in ("BoxBasis", "PseudoBox")},
         },
     },
-    fixed={},
+    fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) } }"},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
         " use geom::num_line::segment_point_distance; use geom::polygon::polygon_area; use pseudo_box::{BoxBasis, PseudoBox};"
-        " use vectors::{FloatTests, Point3, UnitVec3}; type Real = MaybeNan<f64>;",
+        " use vectors::{FloatTests, Point3, UnitVec3}; type Real = MaybeNan<f64>; impl PointSet {} impl PointLoop {}",
     },
     structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
     enums={("lib", "PointContainment"): "point_set"},
@@ -60,4 +60,10 @@ UNIT = Unit(
         ("lib", "PointContainment"): ("Eq", "Hash"),
     },
     complete=("point_set",),
+    not_proved=(
+        "that the vertices of `convex_hull` are the exact convex hull, or are not more than the points: the two are false for"
+        " the rounded turn test",
+        "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
+        "that the sum in `containment` is the exact winding number: this is false for a diagonal step with a rounded cross product",
+    ),
 )
