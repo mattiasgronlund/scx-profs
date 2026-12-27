@@ -396,6 +396,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     this is the text of `or_insert_with` in Rust. `V` does not have `e`, `?`, a loop or a jump.
 177. `sqrt(v.dot(v))` is `v.dot(v).sqrt()`, where `v` is a name and `sqrt` is a compared function with the text `if x <= 0.0 { 0.0 } else { x.sqrt() }`. Each compared method `dot` that gives an `f64` is
     `self.x * o.x + self.y * o.y`, or that with `z`. So `v.dot(v)` is a sum of squares: it is a NaN, or it is 0 or more, and it is not -0.0. `x.sqrt()` of `f64` gives 0.0 for 0.0, so the two agree.
+178. `x.then(|| E).flatten()` at the end of a block is `if x { E } else { None }`, where `x` is a name. `then` calls the closure only for `true` and gives `Some(E)`, or it gives
+    `None`. `flatten` of `Some(E)` is `E`, and of `None` it is `None`. `E` has no `return` and no `?`: they leave only the closure.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -4023,6 +4025,17 @@ def last_then(ts, i):  # rule 6, in the generic units only at the end of a block
     return hit if hit and ts_at(ts, hit[1]) in (None, P["}"]) else None
 
 
+def then_flatten(ts, i):  # rule 178
+    """`x.then(|| E).flatten()` at the end of a block is `if x { E } else { None }`, where `x` is a name and `E` cannot leave the closure."""
+    if ts[i][0] != "id" or ts[i] in KEYWORDS or ts_at(ts, i - 1) not in (None, P[";"], P["{"], P["}"]) or not starts(ts, i + 1, ".then(||"):
+        return None
+    k = end(ts, i + 3)
+    inner = ts[i + 5 : k - 1]
+    if not inner or not starts(ts, k, ".flatten()") or ts_at(ts, k + 4) not in (None, P["}"]) or {word("return"), ("p", "?")} & {*inner}:
+        return None
+    return [word("if"), ts[i], P["{"], *inner, *toks("} else { None }")], k + 4
+
+
 def bare_closure(ts, i):  # rule 104
     """The argument `|x| { E }` is `|x| E`, where `E` has no `;` and does not start as a statement does."""
     if ts[i] != P["{"] or ts_at(ts, i - 1) not in (BAR, ("p", "||")):
@@ -4188,7 +4201,7 @@ def has_f32(unit, file):
 def forms(unit, file, ts):
     """The rules 79 to 83 for the body of a function, in the two languages."""
     short = not has_f32(unit, file)
-    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, *[of_floats] * short, of_next, of_counter, of_arms):
+    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, then_flatten, *[of_floats] * short, of_next, of_counter, of_arms):
         ts = scan(ts, rule)
     return nested_ifs(ts)
 
@@ -11092,6 +11105,59 @@ STEPPED_WRONG = (
     (175, "lib", "for<'a, 'b> Fn", "for<'a, 'b> FnMut", "the heads"),
     (175, "lib", "&'b [Real; N]), Output = bool>", "&'b [Real; N]), Output = &'b bool>", "the heads"),
 )
+# The same for the rules from 178.
+SEARCHED_RUST = """
+pub fn half(k: u64) -> Option<u64> { if k > 3 { Some(k >> 1) } else { None } }
+pub fn halved(k: u64, up: bool) -> Option<u64> {
+    let next = if k > 9 {
+        half(k)
+    } else {
+        let back = up && k != 5;
+        back.then(|| half(k + 1)).flatten()
+    };
+    next
+}
+"""
+SEARCHED_RATTLE = """
+#[total]
+pub fn half(k: u64) -> Option<u64> { if k > 3 { Some(k >> 1) } else { None } }
+#[total]
+pub fn halved(k: u64, up: bool) -> Option<u64> {
+    let next = if k > 9 {
+        half(k)
+    } else {
+        let back = up && k != 5;
+        if back { half(k + 1) } else { None }
+    };
+    next
+}
+"""
+SEARCHED = Unit(
+    name="searched",
+    generic=True,
+    rust={"searched": f"{FMATH}/searched.rs"},
+    rattle={"lib": "proofs/searched/src/lib.rt"},
+    functions={("lib", n): "searched" for n in ("half", "halved")},
+    imports={},
+    fixed={},
+    heads={"lib": ""},
+    text={"searched": SEARCHED_RUST, "lib": SEARCHED_RATTLE},
+)
+SEARCHED_FINE = (
+    (178, "searched", ("back.then(|| half(k + 1)).flatten()", "if back { half(k + 1) } else { None }")),
+    (178, "searched", ("back.then(|| half(k + 1))", "back.then(|| { half(k + 1) })")),
+)
+SEARCHED_WRONG = (
+    (178, "searched", ".flatten()", "", "the bodies"),
+    (178, "searched", "back.then(||", "(!back).then(||", "the bodies"),
+    (178, "searched", "back.then(||", "up.then(||", "the bodies"),
+    (178, "searched", "back.then(|| half(k + 1)).flatten()", "back.then(|| half(k + 1)).flatten().or(None)", "the bodies"),
+    (178, "searched", "back.then(|| half(k + 1)).flatten()", "back.then_some(half(k + 1)).flatten()", "the bodies"),
+    (178, "lib", "if back { half(k + 1) } else { None }", "if back { None } else { half(k + 1) }", "the bodies"),
+    (178, "lib", "if back { half(k + 1) } else { None }", "if back { half(k + 1) } else { half(k) }", "the bodies"),
+    (178, "*", "half(k + 1)", "Some(half(k + 1)?)", "the bodies"),
+    (178, "*", "half(k + 1)", "return half(k + 1)", "the bodies"),
+)
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
 pub(super) fn either(x: f64, k: u64, last: impl FnOnce() -> f64) -> f64 { if k > 4 { x } else { last() } }
@@ -11372,6 +11438,7 @@ def examples():
         ("156 to 162", TAKING, TAKING_FINE, TAKING_WRONG),
         ("163 to 166", RANGED, RANGED_FINE, RANGED_WRONG),
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
+        ("178", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
