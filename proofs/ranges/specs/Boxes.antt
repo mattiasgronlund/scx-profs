@@ -1,0 +1,94 @@
+-- What the functions of `ExtentNd` promise.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, abs
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, NumError
+from Rattle.ranges.specs.Formulas use clamped, contains, eff_zero, wrapped, zero
+from Rattle.ranges.types use Extent1d, ExtentNd
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, length, true, ℕ, ◌+◌, ◌++◌, ◌-◌ as ◌-ⁿ◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ◌⊎◌, ⊤
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, replicate, set, take
+from Prim.Native.Nat use suc, zero as none, ◌%◌
+from std.Bool use cond, not, ◌&&◌, ◌||◌
+
+-- The caller gets the interval i, and what it writes there is the only change. Without an interval i nothing changes.
+abbrev pub Lends : ExtentNd → ℕ → ExtentNd → Option (MutValue Extent1d) → Type 0
+Lends old i new (Some found) =
+    (get_elem? old.extents i ≡ Some found.old) × (new ≡ record { extents = set old.extents i found.new })
+Lends old i new None = (length old.extents ≤ i) × (new ≡ old)
+
+-- Dimension i is periodic. Without a list no dimension is.
+abbrev pub flag : Option (RefValue (List Bool)) → ℕ → Bool
+flag None _ = false
+flag (Some p) i = elim (get_elem? p.now i) [ Some b ↦ b | None ↦ false ]
+
+-- The values so far, the counts if there are any, and whether a value was clamped.
+pub record Boxed : Type 0 where
+  pub values : List Float
+  pub counts : Option (List ℕ)
+  pub moved : Bool
+
+-- One more at place i. The count goes from 2^64 - 1 to 0.
+abbrev pub count_up : List ℕ → ℕ → List ℕ
+count_up l i = elim (get_elem? l i) [ Some n ↦ set l i ((n + 1) % 2 ^ 64) | None ↦ l ]
+
+abbrev pub is_kept : Option (List ℕ) → Extent1d → Float → Bool
+is_kept None _ _ = false
+is_kept (Some _) e v = contains e v zero
+
+-- The value goes to the interval, and it moves by more than `EFF_ZERO`.
+abbrev pub goes_far : (periodic kept : Bool) → Extent1d → Float → Bool
+goes_far periodic kept e v = not periodic && (not kept && lt eff_zero (abs (clamped v e.min e.max - v)))
+
+abbrev pub put : (periodic kept : Bool) → Extent1d → Float → Float
+put periodic kept e v = cond periodic (wrapped e.min e.max v) (cond kept v (clamped v e.min e.max))
+
+abbrev pub counted : (far : Bool) → Option (List ℕ) → ℕ → Option (List ℕ)
+counted _ None _ = None
+counted far (Some l) i = Some (cond far (count_up l i) l)
+
+abbrev pub boxed_one : (periodic : Bool) → ℕ → Extent1d → Float → Boxed → Boxed
+boxed_one periodic i e v s =
+    let kept = is_kept s.counts e v in
+    let far = goes_far periodic kept e v in
+    record { values = set s.values i (put periodic kept e v); counts = counted far s.counts i; moved = far || s.moved }
+
+-- Each pair of an interval and a value, in order, from place i on.
+abbrev pub boxed : (ℕ → Bool) → ℕ → List Extent1d → List Float → Boxed → Boxed
+boxed _ _ [] _ s = s
+boxed _ _ (_ ∷ _) [] s = s
+boxed flags i (e ∷ es) (v ∷ vs) s = boxed flags (suc i) es vs (boxed_one (flags i) i e v s)
+
+-- The first n items, with `fill` added to n.
+abbrev pub resized : {A : Type 0} → ℕ → A → List A → List A
+resized n fill l = take n l ++ replicate (n -ⁿ length l) fill
+
+abbrev pub counts_old : Option (MutValue (List ℕ)) → ℕ → Option (List ℕ)
+counts_old None _ = None
+counts_old (Some c) n = Some (resized n 0 c.old)
+
+abbrev pub counts_new : Option (MutValue (List ℕ)) → Option (List ℕ)
+counts_new None = None
+counts_new (Some c) = Some c.new
+
+abbrev pub NoChange : Option (MutValue (List ℕ)) → Type 0
+NoChange None = ⊤
+NoChange (Some c) = c.new ≡ c.old
+
+-- A list with less than n items.
+abbrev pub TooShort : ℕ → List Float → Option (RefValue (List Bool)) → Type 0
+TooShort n values None = length values < n
+TooShort n values (Some p) = (length values < n) ⊎ (length p.now < n)
+
+-- The error comes exactly for a list that is too short, and then nothing changes.
+abbrev pub ClampsAll : List Extent1d → List Float → Option (RefValue (List Bool)) → (old new : List Float)
+    → Option (MutValue (List ℕ)) → Result Bool NumError → Type 0
+ClampsAll es values flags old new counts (Err e) =
+    TooShort (length es) values flags × (new ≡ old) × NoChange counts
+    × ((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.SizeMismatch))
+ClampsAll es values flags old new counts (Ok moved) =
+    let n = length es in
+    let start : Boxed = record { values = resized n zero old; counts = counts_old counts n; moved = false } in
+    let end = boxed (flag flags) 0 es values start in
+    (TooShort n values flags → ⊥) × (new ≡ end.values) × (counts_new counts ≡ end.counts) × (moved ≡ end.moved)

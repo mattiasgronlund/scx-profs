@@ -15,11 +15,12 @@ use errors::{Invalid, NumError, NumFailure, Result};
 use fmath_dd::two_sum;
 use fmath_split::two_prod;
 use interval::Ivl;
-use vectors::Point2;
+use vectors::{Point2, Vec2, Vec3};
 
 ghost {
     from RattleIeee.Float use Float
 };
+ghost { from native.List use get_elem? };
 
 type Real = MaybeNan<f64>;
 
@@ -915,6 +916,98 @@ fn ordered(a: Real, b: Real) -> (Real, Real)
     if a > b { (b, a) } else { (a, b) }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct ExtentNd {
+    extents: Vec<Extent1d>,
+}
+
+impl ExtentNd {
+    #[total]
+    pub const fn new(extents: Vec<Extent1d>) -> Self
+        ensures { result.extents ≡ extents }
+    {
+        Self { extents }
+    }
+
+    #[total]
+    pub fn dimension(&self) -> usize
+        ensures { result ≡ length self.now.extents }
+    {
+        self.extents.len()
+    }
+
+    // The interval `i`, and `None` exactly from the dimension on.
+    #[total]
+    pub fn get(&self, i: usize) -> Option<Extent1d>
+        ensures { result ≡ get_elem? self.now.extents i }
+    {
+        self.extents.get(i).copied()
+    }
+
+    // The caller gets the interval `i`, and what it writes there is the only change.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut Extent1d>
+        ensures { specs.Lends self.old i self.new result }
+    {
+        self.extents.get_mut(i)
+    }
+
+    // Each value clamped to its interval, or wrapped where `periodic` is true. `counts` has one more for each value
+    // that is not periodic and that moved by more than `EFF_ZERO`. An error comes exactly for a list that is too short.
+    #[total]
+    pub fn clamp_vector(
+        &self,
+        values: &[Real],
+        periodic: Option<&[bool]>,
+        clamped: &mut Vec<Real>,
+        mut counts: Option<&mut Vec<u64>>,
+    ) -> Result<bool>
+        ensures { specs.ClampsAll self.now.extents values.now periodic clamped.old clamped.new counts result }
+    {
+        let dim = self.extents.len();
+        if values.len() < dim || periodic.is_some_and(|p| p.len() < dim) {
+            return Err(NumError::InvalidInput {
+                operation: "geom::extent1d::ExtentNd::clamp_vector",
+                reason: Invalid::SizeMismatch,
+            });
+        }
+        let mut rtn = false;
+        clamped.resize(dim, 0.0);
+        if let Some(c) = counts.as_deref_mut() {
+            c.resize(dim, 0);
+        }
+        for (i, (ext, &value)) in self.extents.iter().zip(values).enumerate() {
+            let is_periodic = periodic.and_then(|p| p.get(i)).copied().unwrap_or(false);
+            let Some(slot) = clamped.get_mut(i) else {
+                continue;
+            };
+            if is_periodic {
+                *slot = ext.periodic_wrap(value);
+            } else if let Some(c) = counts.as_deref_mut() {
+                if ext.contains_value(value, 0.0) {
+                    *slot = value;
+                } else {
+                    let tmp = ext.clamp_value(value);
+                    *slot = tmp;
+                    if (tmp - value).abs() > EFF_ZERO {
+                        if let Some(n) = c.get_mut(i) {
+                            *n = n.wrapping_add(1);
+                        }
+                        rtn = true;
+                    }
+                }
+            } else {
+                let tmp = ext.clamp_value(value);
+                if (tmp - value).abs() > EFF_ZERO {
+                    rtn = true;
+                }
+                *slot = tmp;
+            }
+        }
+        Ok(rtn)
+    }
+}
+
 // ---- `domain.rs`
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -1249,6 +1342,56 @@ impl UvDomain {
 
 // ---- `tol.rs`
 
+pub const MODEL_SIZE_ESTIMATE: Real = 50.0;
+pub const LARGE_SMALL_SIZE_RATIO: Real = 1000.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SmallTopoType {
+    #[default]
+    NormalSize,
+    SmallSize,
+    ForceNormalSize,
+    ForceSmallSize,
+    NoChange,
+}
+
+impl SmallTopoType {
+    #[total]
+    pub const fn code(self) -> i32
+        ensures { result ≡ specs.code self }
+    {
+        match self {
+            Self::NormalSize => 0,
+            Self::SmallSize => 1,
+            Self::ForceNormalSize => 2,
+            Self::ForceSmallSize => 3,
+            Self::NoChange => 4,
+        }
+    }
+
+    // The flag that has the code, and `None` exactly for a number that is no code.
+    #[total]
+    pub const fn from_code(code: i32) -> Option<Self>
+        ensures { specs.Decodes code result }
+    {
+        match code {
+            0 => Some(Self::NormalSize),
+            1 => Some(Self::SmallSize),
+            2 => Some(Self::ForceNormalSize),
+            3 => Some(Self::ForceSmallSize),
+            4 => Some(Self::NoChange),
+            _ => None,
+        }
+    }
+
+    #[total]
+    const fn is_small(self) -> bool
+        ensures { result ≡ specs.is_small self }
+    {
+        matches!(self, Self::SmallSize | Self::ForceSmallSize)
+    }
+}
+
 #[total]
 pub fn in_tol(val: Real, tol: Real) -> bool
     ensures { result ≡ specs.within val tol }
@@ -1291,6 +1434,13 @@ pub fn are_same_to_tol(a: Real, b: Real, tol: Real) -> bool
     in_tol(a - b, tol.abs())
 }
 
+#[total]
+pub fn is_zero_speed(speed: Real, max_pos_dimension: Real) -> bool
+    ensures { result ≡ specs.is_still speed max_pos_dimension }
+{
+    speed.abs() < EFF_ZERO * (ONE + max_pos_dimension.abs())
+}
+
 /// The iterator gives the values `items`, in that order, and then it ends.
 #[inline]
 pub fn scaled_zero<I: IntoIterator<Item = Real> + Drop>(magnitudes: I) -> Real
@@ -1324,6 +1474,24 @@ impl ScaledZero for Real {
     #[total]
     fn scaled_zero(&self) -> Real {
         scaled_zero([*self])
+    }
+}
+
+impl ScaledZero for Vec2 {
+    ghost zero_of = { λ v. specs.scaled_zero (v.x ∷ v.y ∷ []) };
+
+    #[total]
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([self.x, self.y])
+    }
+}
+
+impl ScaledZero for Vec3 {
+    ghost zero_of = { λ v. specs.scaled_zero (v.x ∷ v.y ∷ v.z ∷ []) };
+
+    #[total]
+    fn scaled_zero(&self) -> Real {
+        scaled_zero([self.x, self.y, self.z])
     }
 }
 

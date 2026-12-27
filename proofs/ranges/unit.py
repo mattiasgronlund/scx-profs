@@ -18,6 +18,7 @@ UNIT = Unit(
         "domain": "crates/scx-num/src/domain.rs",
         "tol": "crates/scx-num/src/tol.rs",
         "math": "crates/scx-num/src/math.rs",
+        "consts": "crates/scx-num/src/consts.rs",
     },
     rattle={"lib": "proofs/ranges/src/lib.rt"},
     functions={
@@ -26,18 +27,20 @@ UNIT = Unit(
         ("lib", "<Hull1d as Default>::default"): "extent1d",
         ("lib", "Inversion::is_success"): "extent1d",
         ("lib", "wrap"): "extent1d",
+        **{("lib", f"ExtentNd::{n}"): "extent1d" for n in ("new", "dimension", "get", "get_mut", "clamp_vector")},
         ("lib", "ordered"): "extent1d",
         ("lib", "Reach::new"): "domain",
         ("lib", "Reach::get"): "domain",
         ("lib", "Clamp::half_width"): "domain",
         ("lib", "sqrt_down"): "domain",
-        **{("lib", f"ParamDomain::{n}"): "domain" for n in ("periodic", "at_least", "at_most", "holds", "period", "working")},
+        **{("lib", f"ParamDomain::{n}"): "domain" for n in ("periodic", "at_least", "at_most", "holds", "period", "working", "negated")},
+        **{("lib", n): "domain" for n in ("UvDomain::new", "UvDomain::held")},
         **{
             ("lib", n): "tol"
-            for n in ("in_tol", "is_zero", "is_zero_squared", "is_zero_to_tol", "are_same", "are_same_to_tol", "scaled_zero")
+            for n in ("in_tol", "is_zero", "is_zero_squared", "is_zero_to_tol", "are_same", "are_same_to_tol", "scaled_zero", "is_zero_speed", "SmallTopoType::code", "SmallTopoType::from_code", "SmallTopoType::is_small")
         },
         ("lib", "<f64 as ScaledZero>::scaled_zero"): "tol",
-        ("lib", "<Extent1d as ScaledZero>::scaled_zero"): "tol",
+        **{("lib", f"<{t} as ScaledZero>::scaled_zero"): "tol" for t in ("Extent1d", "Vec2", "Vec3")},
     },
     imports={
         "extent1d": {
@@ -45,44 +48,49 @@ UNIT = Unit(
             **{n: "crate::error" for n in ("Invalid", "NumError", "Result")},
             **{n: "crate::tol" for n in ("are_same", "are_same_to_tol")},
         },
-        "domain": {"Extent1d": "crate::extent1d"},
-        "tol": {"EFF_ZERO": "crate::math", "EFF_ZERO_SQ": "crate::math", "Extent1d": "crate::extent1d"},
+        "domain": {"Extent1d": "crate::extent1d", "Ivl": "crate::interval", "Point2": "crate::vector2d", "EPS_REL": "crate::consts"},
+        "tol": {"EFF_ZERO": "crate::math", "EFF_ZERO_SQ": "crate::math", "Extent1d": "crate::extent1d", "Vec2": "crate::vector2d", "Vec3": "crate::math"},
     },
     known={
         "domain": {
-            "EPS_REL": "crate::consts",
             "Extent2d": "crate::extent2d",
             "Extent3d": "crate::extent3d",
-            "Ivl": "crate::interval",
-            "Point2": "crate::vector2d",
             "Point3": "crate::math",
         },
         "tol": {
-            **{n: "crate::math" for n in ("EFF_ZERO_PARAM", "EFF_ZERO_RAD", "EFF_ZERO_SQRT", "Vec3")},
+            **{n: "crate::math" for n in ("EFF_ZERO_PARAM", "EFF_ZERO_RAD", "EFF_ZERO_SQRT")},
             **{n: "crate::units" for n in ("Accuracy", "Length", "ParamTol", "Resolution", "coincident")},
             "Extent3d": "crate::extent3d",
-            "Vec2": "crate::vector2d",
             "gamma": "crate::certified",
         },
     },
-    fixed={},
+    fixed={
+        # Rust has `out: fn(f64) -> f64`, and a call of such a value promises nothing here.
+        # Rattle has `F: Fn(Real) -> Real + Drop + Unconditional`; the check writes it as an `impl`. The body is the same.
+        ("lib", "shift"): "fn shift(x: Real, k: Real, period: Real, out: impl Fn(Real) -> Real) -> Real"
+        " { let (kp, e1) = two_prod(k, period); let (s, e2) = two_sum(x, -kp);"
+        " if e1 == 0.0 && e2 == 0.0 { s } else { out(out(s + (e2 - e1))) } }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, NumFailure, Result};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl Inversion {} impl Hull1d {} impl Extent1d {} impl Reach {} impl Clamp {} impl ParamDomain {}",
+        " use fmath_dd::two_sum; use fmath_split::two_prod; use interval::Ivl; use vectors::{Point2, Vec2, Vec3};"
+        " ghost { from RattleIeee.Float use Float }; ghost { from native.List use get_elem? }; type Real = MaybeNan<f64>; impl Inversion {} impl Hull1d {} impl Extent1d {} impl Reach {} impl Clamp {} impl ParamDomain {} impl UvDomain {} impl ExtentNd {} impl SmallTopoType {}",
     },
     structs={
         **{("lib", n): "extent1d" for n in ("Inversion", "PeriodicContainment")},
-        ("lib", "Extent1d"): "extent1d", ("lib", "Hull1d"): "extent1d", ("lib", "Reach"): "domain"},
-    enums={("lib", "ExtentPointType"): "extent1d", ("lib", "AtSeam"): "extent1d", ("lib", "Clamp"): "domain", ("lib", "ParamDomain"): "domain"},
+        ("lib", "Extent1d"): "extent1d", ("lib", "Hull1d"): "extent1d", ("lib", "ExtentNd"): "extent1d", ("lib", "Reach"): "domain", ("lib", "UvDomain"): "domain"},
+    enums={("lib", "ExtentPointType"): "extent1d", ("lib", "AtSeam"): "extent1d", ("lib", "Clamp"): "domain", ("lib", "ParamDomain"): "domain", ("lib", "SmallTopoType"): "tol"},
     consts={
         ("lib", "Hull1d::EMPTY"): "extent1d",
         ("lib", "Clamp::SAMPLE_HALF_WIDTH"): "domain",
         **{("lib", n): "math" for n in ("EFF_ZERO_SQRT", "EFF_ZERO_DEG", "BIG_DOUBLE")},
+        **{("lib", n): "tol" for n in ("MODEL_SIZE_ESTIMATE", "LARGE_SMALL_SIZE_RATIO")},
     },
     traits={("lib", "ScaledZero"): ("tol", ("scaled_zero",), ())},
-    impls={("lib", "<Hull1d as Default>"): ("extent1d", ()), ("lib", "<f64 as ScaledZero>"): ("tol", ()), ("lib", "<Extent1d as ScaledZero>"): ("tol", ())},
+    impls={("lib", "<Hull1d as Default>"): ("extent1d", ()), ("lib", "<f64 as ScaledZero>"): ("tol", ()), **{("lib", f"<{t} as ScaledZero>"): ("tol", ()) for t in ("Extent1d", "Vec2", "Vec3")}},
     unlike={
+        ("lib", "const EPS_REL"): ("consts", "Rust has the path `crate::math::EFF_ZERO`, and the constant is in this module here"),
         ("lib", "impl for <Hull1d as FromIterator<f64>>"): (
             "extent1d",
             "it is the `impl` of rule 73, but that rule needs the names `p` and `points`, and Rust has `v` and `values` here",
@@ -90,18 +98,36 @@ UNIT = Unit(
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn clamp(self, min: Self, max: Self) -> Self; }",
+        ("lib", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; fn next_down(self) -> Self; }",
+        ("lib", "<f64 as Steps>"): "impl Steps for f64"
+        " { fn next_up(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
+        " fn next_down(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
         " fn clamp(self, min: Self, max: Self) -> Self"
         " { if self < min { min } else if self > max { max } else { self } } }",
     },
+    different={
+        ("lib", "cut_rounding"): ("domain", "it names `EPS_REL`, which is in `unlike`. The text is the same"),
+        ("lib", "ParamDomain::up_to_cut"): ("domain", "it calls `cut_rounding`, which is in this table. The text is the same"),
+        **{
+            ("lib", f"ParamDomain::{n}"): ("domain", "the argument `out` of `shift` is `Real::next_down` or `Real::next_up` for `f64::next_down` or `f64::next_up`")
+            for n in ("turns", "turned_back", "wrapped")
+        },
+        ("lib", "ParamDomain::turned_to"): ("domain", "the closure `|x| x` has its types and its contract"),
+    },
     left_out={
         "math": ("struct Fe",),
-
-        "tol": ("<Extent3d as ScaledZero>", "<Vec2 as ScaledZero>", "<Vec3 as ScaledZero>"),
+        "tol": ("<Extent3d as ScaledZero>",),
     },
-    partial=(("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
-    closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
+    partial=(("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
+    closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
+        ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(
+        "`ParamDomain::turned_back`, `ParamDomain::wrapped`: that the parts hold each moved value is not proved. The contract gives the value of each end: the exact products and sums, with their rounding and one more step out",
+        "`ParamDomain::wrapped`: that a part is in the period is not proved. A range of size 1e308 in a period of 1e-300 gives an end that is NaN",
+        "`ParamDomain::turns`: that one turn or less brings the value to the period is false by the rounding for a large value, and nothing is proved about the distance",
+        "`ParamDomain::negated`: that the end of the new period is finite is not proved, and that the negation is exact is false: the end of the old period is a rounded sum",
+        "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
         "`Extent1d::periodic_wrap`: that the result is in the interval is false by the rounding for a value outside it; `specs/Turns.antt` has the margin, for sizes of at most 2^50 periods. Nothing is proved past that, or for a period that overflows",
         "`Extent1d::evaluate`: nothing for a length that overflows",
     ),
