@@ -186,6 +186,7 @@ UNIT = Unit(
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
+        "`Cdt::insert`, `InsertionCache::build`: for the error `Lost`, the contracts give no cause. The proofs show that no lookup of `InsertionCache::build` itself fails",
         "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
         " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
         "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
