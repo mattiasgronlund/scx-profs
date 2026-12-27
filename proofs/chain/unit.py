@@ -26,9 +26,9 @@ UNIT = Unit(
         ("lib", "tangent_chain_order"): "chain",
         ("lib", "Fit::rounding"): "chain",
         ("lib", "Fit::as_close"): "chain",
-        ("lib", "Fit::grow"): "chain",
+        ("lib", "Fit::reached"): "chain",
+        ("lib", "Fit::next_fit"): "chain",
         ("lib", "gap_probe"): "chain",
-        ("lib", "Chain::of"): "chain",
     },
     imports={
         "chain": {
@@ -40,6 +40,10 @@ UNIT = Unit(
         }
     },
     fixed={
+    },
+    different={
+        ("lib", "Fit::grow"): ("chain", "`back.then(|| self.reached(path, left, gap, false)).flatten()` is an `if` with an `else` of `None` here"),
+        ("lib", "Chain::of"): ("chain", "it calls `Fit::grow`, and that function has another text here. Its own text is the same"),
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::cmp::Ordering; use'
@@ -55,6 +59,7 @@ UNIT = Unit(
         ("lib", "Link"): "chain",
         ("lib", "Chain"): "chain",
         ("lib", "Best"): "chain",
+        ("lib", "Grown"): "chain",
         ("lib", "Fit"): "chain",
     },
     enums={

@@ -271,6 +271,7 @@ pub enum NotOnePath {
     Branch(usize),
     Gap,
     Ambiguous,
+    TooLong,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -307,6 +308,16 @@ struct Best {
 }
 
 #[derive(Drop)]
+struct Grown {
+    ends: [Point3; 2],
+    gap: Real,
+    onward: bool,
+    tried: usize,
+    went_on: bool,
+    put: Option<(usize, usize)>,
+}
+
+#[derive(Drop)]
 struct Fit<'a> {
     pieces: &'a [Piece],
     reach: Real,
@@ -339,11 +350,61 @@ impl Fit<'_> {
     }
 
     #[total]
-    fn grow(&mut self, path: &mut VecDeque<Step>, left: &mut Vec<usize>, gap: Real, onward: bool)
+    fn grow(&mut self, path: &mut VecDeque<Step>, left: &mut Vec<usize>)
         ensures same { specs.SameFit self.old self.new }
         ensures restored { (path.new ≡ path.old) × (left.new ≡ left.old) }
         ensures covers { specs.KeepsCover (specs.indices path.old ++ left.old) self.old.best self.new.best }
         ensures leads { specs.KeepsPath self.old.reach self.old.pieces.now path.old self.old.best self.new.best }
+        ensures finds { specs.Finds self.old.reach self.old.pieces.now self.old.any_short path.old left.old self.new.best }
+    {
+        let mut stack = Vec::with_capacity(left.len() + 1);
+        stack.extend(self.reached(path, left, 0.0, true));
+        while let Some(top) = stack.last_mut() {
+            // All that comes of the piece put on last is found: it goes back.
+            if let Some((at, index)) = top.put.take() {
+                if top.onward {
+                    path.pop_back();
+                } else {
+                    path.pop_front();
+                }
+                self.gaps.pop();
+                left.insert(at, index);
+            }
+            let next = if let Some((at, step, apart)) = self.next_fit(top, left) {
+                top.put = Some((at, step.index));
+                left.remove(at);
+                self.gaps.push(apart);
+                if top.onward {
+                    path.push_back(step);
+                } else {
+                    path.push_front(step);
+                }
+                self.reached(path, left, top.gap + apart, top.onward)
+            } else {
+                // The path's end stays as it is, and it goes back from its start. With no short
+                // piece at most one goes on from an end, so where one does there is no other way.
+                let back = top.onward && (self.any_short || !top.went_on);
+                let gap = top.gap;
+                stack.pop();
+                if back { self.reached(path, left, gap, false) } else { None }
+            };
+            stack.extend(next);
+        }
+    }
+
+    #[total]
+    fn reached(
+        &mut self,
+        path: &VecDeque<Step>,
+        left: &[usize],
+        gap: Real,
+        onward: bool,
+    ) -> Option<Grown>
+        ensures same { specs.SameFit self.old self.new }
+        ensures covers { specs.KeepsCover (specs.indices path.now ++ left.now) self.old.best self.new.best }
+        ensures leads { specs.KeepsPath self.old.reach self.old.pieces.now path.now self.old.best self.new.best }
+        ensures starts { specs.IsReached self.old.pieces.now path.now left.now gap onward result }
+        ensures misses { specs.Misses self.old.reach self.old.pieces.now path.now left.now self.old.best self.new.best result }
     {
         // No gap is below 0, so what comes of it is no closer. `gap` is summed as the path grows;
         // less its rounding it is no more than the path's total.
@@ -351,49 +412,45 @@ impl Fit<'_> {
         if let Some(best) = &self.best
             && !self.as_close(least, best.gap)
         {
-            return;
+            return None;
         }
-        let first = path.front().and_then(|&s| self.walked(s));
-        let last = path.back().and_then(|&s| self.walked(s));
-        let Some(([start, _], [_, end])) = first.zip(last) else {
-            return;
-        };
+        let [start, _] = self.walked(*path.front()?)?;
+        let [_, end] = self.walked(*path.back()?)?;
         if left.is_empty() {
             self.settle(path, [start, end]);
-            return;
+            return None;
         }
-        let mut went_on = false;
-        for at in 0..left.len() {
-            let Some(&index) = left.get(at) else { continue };
-            for step in [Step::along(index), Step::against(index)] {
-                let Some([from, to]) = self.walked(step) else {
-                    continue;
-                };
-                let (p, q) = if onward { (end, from) } else { (to, start) };
-                if !meet(p, q, self.reach) {
-                    continue;
-                }
-                went_on = true;
-                left.remove(at);
-                let apart = p.distance(q);
-                self.gaps.push(apart);
-                if onward {
-                    path.push_back(step);
-                    self.grow(path, left, gap + apart, onward);
-                    path.pop_back();
-                } else {
-                    path.push_front(step);
-                    self.grow(path, left, gap + apart, onward);
-                    path.pop_front();
-                }
-                self.gaps.pop();
-                left.insert(at, index);
+        Some(Grown {
+            ends: [start, end],
+            gap,
+            onward,
+            tried: 0,
+            went_on: false,
+            put: None,
+        })
+    }
+
+    #[total]
+    fn next_fit(&self, from: &mut Grown, left: &[usize]) -> Option<(usize, Step, Real)>
+        ensures { specs.IsNextFit self.now.reach self.now.pieces.now left.now from.old from.new result }
+    {
+        let [start, end] = from.ends;
+        loop {
+            let at = from.tried / 2;
+            let index = *left.get(at)?;
+            let step = Step {
+                index,
+                reversed: from.tried % 2 == 1,
+            };
+            from.tried += 1;
+            let Some([a, b]) = self.walked(step) else {
+                continue;
+            };
+            let (p, q) = if from.onward { (end, a) } else { (b, start) };
+            if meet(p, q, self.reach) {
+                from.went_on = true;
+                return Some((at, step, p.distance(q)));
             }
-        }
-        // The path's end stays as it is, and it goes back from its start. With no short piece at
-        // most one goes on from an end, so where one does there is no other way.
-        if onward && (self.any_short || !went_on) {
-            self.grow(path, left, gap, false);
         }
     }
 
@@ -475,7 +532,7 @@ impl Chain {
             best: None,
         };
         let mut left: Vec<usize> = (1..pieces.len()).collect();
-        fit.grow(&mut VecDeque::from([Step::along(0)]), &mut left, 0.0, true);
+        fit.grow(&mut VecDeque::from([Step::along(0)]), &mut left);
         let Some(Best { path, gap, next }) = fit.best.take() else {
             return Err(NotOnePath::Gap);
         };
@@ -489,13 +546,17 @@ impl Chain {
             return Err(NotOnePath::Empty);
         };
         let ends = [start, end];
+        let length = total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>());
+        if !length.is_finite() {
+            return Err(NotOnePath::TooLong);
+        }
         let link = |step: Step| {
             let length = pieces.get(step.index)?.length;
             Some(Link { step, length })
         };
         Ok(Self {
             links: path.into_iter().filter_map(link).collect(),
-            length: total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>()),
+            length,
             ends,
         })
     }
@@ -578,7 +639,9 @@ impl Chain {
     #[total]
     pub fn place(&self, paths: &[Vec<Point3>], p: Point3) -> Real
         ensures { result ≡ specs.place_of paths.now p self.now }
-        // From 0 to 1. `Chain::of` gives `HasParts`; `IsModest` is a limit for the size of the lengths and the coordinates.
+        // From 0 to 1, if the way along the points of no link is infinite. `Chain::of` gives `HasParts`.
+        ensures short { specs.HasParts self.now → specs.AreShort paths.now self.now.links → specs.IsFraction result }
+        // The same with a limit for the size of the coordinates.
         ensures within { specs.HasParts self.now → specs.IsModest paths.now self.now → specs.IsFraction result }
     {
         let (mut best, mut place, mut from): (Real, Real, Real) = (INFINITY, 0.0, 0.0);
