@@ -138,9 +138,9 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measures `Distance`,"
-        " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
-        " `enough` gives a limit only for the measure `Along`. For the other three measures"
-        " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
+        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measure `Angle`."
+        " The clause `cause` gives the test of the computed reading that fails. The clause `enough` gives a limit for"
+        " `Along`, `Distance` and `AxisOffset`. For `Angle`, `enough` says nothing, because the contract of"
+        " `Trig::atan2` for an interval does not say that the ends are finite for finite operands",
     ),
 )
