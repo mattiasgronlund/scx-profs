@@ -113,12 +113,13 @@ UNIT = Unit(
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::turned_to"): ("shift(|x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(
-        "`ParamDomain::turned_back`, `ParamDomain::wrapped`: that the parts hold each moved value is not proved. The contract gives the value of each end: the exact products and sums, with their rounding and one more step out",
+        "`ParamDomain::turned_back`: that each end is exact where the difference is a double is false: `moved_example` in `specs/Carried.antt`. `turned_back_holds` proves that the result holds each value moved by whole periods, on exact numbers",
+        "`ParamDomain::wrapped`: that the parts hold each parameter is false for about 2^57 periods: (-1e18, -1e18) in [0, TURN] gives (0, 0). `wrapped_holds` in `specs/Wraps.antt` proves it for at most 2^51 periods, with an explicit margin at the high end. Nothing is proved between",
         "`ParamDomain::wrapped`: that a part is in the period is proved only for a part whose ends are numbers. (1e308, 1e308) in a period of 1e-300 gives an end that is NaN",
-        "`ParamDomain::turns`: that one turn or less brings the value to the period is false by the rounding for a large value, and nothing is proved about the distance",
-        "`ParamDomain::negated`: that the end of the new period is finite is not proved, and that the negation is exact is false: the end of the old period is a rounded sum",
+        "`ParamDomain::turns`: that the value comes to the period is false for a large value: `turns_far` in `specs/Wraps.antt` has 13 periods. `turns_found` in `specs/Counts.antt` proves it for at most 2^51 periods, up to the rounding of the end. Nothing is proved between",
+        "`ParamDomain::negated`: that the end of the new period is finite is false for the lowest double as base: `negated_counterexample` in `specs/Turnings.antt`, which also has the exact condition. That the negation is exact is false: the end of the old period is a rounded sum",
         "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
-        "`Extent1d::periodic_wrap`: that the result is in the interval is false by the rounding for a value outside it; `specs/Turns.antt` has the margin, for sizes of at most 2^50 periods. Nothing is proved past that, or for a period that overflows",
+        "`Extent1d::periodic_wrap`: `wrapped_inside` in `specs/Landed.antt` proves that the result is in the interval, up to 1e-12 and the rounding at the size of the ends, for sizes of at most 2^50 periods. It is false for a little more than 2^52 periods: `outside_counterexample` in `specs/Extremes.antt`. Nothing is proved between. For a length that overflows, a value outside gives a NaN",
         "`Extent1d::evaluate`: nothing for a length that overflows",
     ),
 )
