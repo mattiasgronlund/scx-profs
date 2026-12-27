@@ -284,7 +284,7 @@ UNIT = Unit(
         "`Extent3d::ray_entry` and `meets_ray`: that an exact hit gives `Some` with a distance that is not after the hit is false: a very small direction gives a distance that is too large, and from coordinates of 2^46 the walk can lose a hit. `specs/Boxes.antt` has the float walk",
         "`Extent3d::radius_upper`: the result is not below the exact radius. That it is not a NaN for finite boxes and centres is"
         " open: the contract of `norm3_upper` in `interval` does not say so",
-        "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk",
+        "`Extent3d::distance_to_plane`: that it is the nearest signed distance, or 0 for a box on both sides, is false for a box farther than 1e20 and for a product that underflows. `specs/Boxes.antt` has the float walk, and `specs/Nearest.antt` has the true part: 0, 1e20 or the distance of a corner, and no corner has a smaller computed distance",
         "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
         "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",
