@@ -136,5 +136,7 @@ UNIT = Unit(
         " below 1e-12 as no direction, and then it can refuse a pair on one line along the direction. Rust gives `false` for 1e-13",
         "`may_contain` with `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`, and a normal or a direction with a"
         " field above 2^124: there is no promise that a pair is kept",
+        "`may_contain` with the other sphere tests, and a coordinate or a tolerance above 2^508 (about 8e152), or a normal or a direction"
+        " with a field above 2^250: there is no promise that a pair is kept. The squares of such numbers can overflow",
     ),
 )
