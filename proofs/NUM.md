@@ -45,18 +45,20 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 
 | Branch | Commit | SCX pull request |
 |---|---|---|
-| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
-| `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
+| `num-crossing`, `num-land1` | merged | #898 is on `main` (`b7851c5d88`): `mesh_edit`, `eft`, `polygon` and `periodic_extent1d` are here since 2026-12-27. The `qp` part of `num-land1` (`cc328390`, `f9ba564e`) waits for #894: take it with `num-qp3` |
 | `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
-| `num-knots1` | in work | `KnotVector` and `pieces`, the base for the proof of `NurbsSurface::parts` (#1011) |
-| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
+| `num-knots1` | `30823593` | complete: `KnotVector::new`, `span`, `span_of` and `pieces`; the units stay `unit_pending.py` until `compare.py` can read `scx-nurbs` |
+| `num-plane884` | in work | `plane_frames` for the landed text of #884 |
+| `num-line1` | in work | `triangle_point_distance_2d` of `line.rs`, new on `main` |
+| `num-parts1` | in work | `NurbsSurface::parts` of the SCX branch `num-parts-home` (`e9999d01f2`, on top of #1011): a range also holds the places that `home` gives |
+| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`). The maintainers replace the scaled rows and columns: plain doubles for entries from 2^-128 to 2^128, exponents without a limit for all others. This branch does not agree with that text: a new lane starts at the landing, and only the first part can use this proof |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
 | `num-qp3` | `05b15131` | #976, on top of #894 (`dual_qp`; contains `num-qp2` and `num-land1`). The maintainers add more corrections: move it to the landed text |
 | `num-wrap` | `682d9041` | #997 (`Extent1d::periodic_wrap`; changes `ranges` and `local_solve1d`) |
-| `num-frame-small` | `4259bc08` | `Frame::transformed` at small scales (the SCX branch has the same name); `num-frames3` adds the bound for the direction of the axes, then the pull request goes out |
+| `num-frames3` | `707b92c1` | #1026 (`Frame::transformed` at each scale; contains `num-frame-small`); small conflicts in `affine` `Lib.antt` and `unit.py` |
 | `num-spans2` | `efb75e00` | #1011 (`ParamDomain::wrapped`; contains `num-wrap`, so it needs #997 too) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
@@ -327,6 +329,5 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   pivot is not usable. `Method.antt`, `Frame.antt` and `Minimum.antt` do not depend on the text of the code; the other modules must follow the landed text.
   Open: the contracts of `solve` and `dual_qp` do not carry the steps, there is no bound on the error of the doubles, `path` says nothing for `Infeasible`, and
   there is no proof that the method ends before the step limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
-- SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
-  `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
+- SCX PR #884 is on `main` (`3ff43a4995`), with changes of the maintainer (`47f57fbfa2`, `252d659686`): the lane `num-plane884` moves `plane_frames` to it.
 - The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
