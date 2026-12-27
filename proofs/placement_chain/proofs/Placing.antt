@@ -3,6 +3,7 @@ from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ThisTarget
 mod Placing {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ
+from std.Logic use ◌⊎◌
 from Rattle.affine.specs use FiniteA
 from Rattle.affine.specs.Contracts use IsTurn, RotationFails
 from Rattle.affine.specs.Formulas use all_finite, composed, identity, no_vector, translation
@@ -19,7 +20,10 @@ from Rattle.placement_chain.crate.proofs.Standing {𝓁} use axis_exists
 from Rattle.placement_chain.specs.Agreeing use AreLinksOf
 from Rattle.placement_chain.specs.Exact use Link as ExactLink
 from Rattle.placement_chain.specs.Frames use ArePlacements, ArePlaces, AreStepsOf, IsPlaceable, map_of, start
+from Rattle.placement_chain.specs.Contracts use AllFinite, ArePoints
+from Rattle.placement_chain.specs.Refusing use NotPlaced
 from Rattle.placement_chain.types use Chain, ChainError, Link
+from native.List use length
 from Rattle.vectors.specs use has_unit, scaled, unit
 from Rattle.vectors.specs.Formulas use zero
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
@@ -244,3 +248,61 @@ impl-Chain-placements-returns-clause-places known placeable =
             (λ g p r h called same. let (one, moved, still) = gives g p r h called in (subst (λ v. IsNext centre v p.now g.frame.old r) same one, moved, still))
             known.map.result known.collect.result out is (ap (λ (f : Function). f.of.now.values.now) of_function) known.collect.ensures.value)))
       placeable (impl-Chain-placements-returns-clause-near known placeable)
+
+-- ---- The error of `placements`
+
+-- An error of the closure is the error of the whole collection.
+mod _ {ℓ} (post : Function → RefValue Link → Result Affine ChainError → Function → Type ℓ) (only : ChainError)
+    (fails : (g : Function) (p : RefValue Link) (e : ChainError) (h : Function) → post g p (Err e) h → e ≡ only) where
+
+  abbrev Going : Steps {ℓ} Walk (Result Affine ChainError)
+  Going = Maps (Lifted {ℓ} YieldsFirstRef) post
+
+  no_error : (xs : List (Result Affine ChainError)) (mid : List Affine) (e : ChainError) → Takes (AddsOk Pushes) (Ok mid) xs (Err e) → ⊥
+  no_error [] mid e takes = absurd (grind only takes)
+  no_error (Err _ ∷ xs) mid e (n, (stop, _), more) = absurd (false≢true (sym stop))
+  no_error (Ok r ∷ xs) mid e (n, (grown, _, is), more) = no_error xs grown e (subst (λ s. Takes (AddsOk Pushes) s xs (Err e)) is more)
+
+  pub refused : (source : Walk) (result : Result (List Affine) ChainError) (e : ChainError) → result ≡ Err e
+      → Collects (AddsOk Pushes) Going (StartsAs (λ it. Ok it) (λ it. it ≡ Some [])) source result → e ≡ only
+  refused source result e is (inl never) = absurd (grind only never)
+  refused source result e is (inr (rest, after, so_far, (start, xs, (first, empty, start_is), yields, takes), ends)) =
+      let from_empty : start ≡ Ok [] = grind only (start_is, empty) in
+      at_end so_far (subst (λ s. Takes (AddsOk Pushes) s xs so_far) from_empty takes) ends
+    where
+      at_end : (so_far : Result (List Affine) ChainError) → Takes (AddsOk Pushes) (Ok []) xs so_far
+          → (Going rest None after × (result ≡ so_far)) ⊎ ((x : Result Affine ChainError) × Going rest (Some x) after × AddsOk Pushes so_far x false result) → e ≡ only
+      at_end (Err b) takes _ = absurd (no_error xs [] b takes)
+      at_end (Ok b) takes (inl (_, done)) = absurd (grind only (done, is))
+      at_end (Ok b) takes (inr (Ok x, _, (n, _, stop))) = absurd (grind only (stop, is))
+      at_end (Ok b) takes (inr (Err x, (p, step, called), (_, stop))) =
+          let same : x ≡ e = grind only (stop, is) in
+          sym same ∙ fails rest.function p x after.function called
+
+early_error {k} : {A E : Type 0} {D : Type k} {P : E → ChainError → Type k} (R : Result A E) (out : Result A ChainError) (e : ChainError)
+    → elim R [ Ok value ↦ (out ≡ Ok value) × D | Err error ↦ (mapped : ChainError) × (out ≡ Err mapped) × P error mapped ]
+    → ((error : E) (mapped : ChainError) → P error mapped → mapped ≡ ChainError.TooLarge) → out ≡ Err e → e ≡ ChainError.TooLarge
+early_error (Ok a) out e (is, _) only err = absurd (grind only (is, err))
+early_error (Err a) out e (b, is, called) only err = let same : e ≡ b = grind only (is, err) in same ∙ only a b called
+
+late_error : (b : Bool) (m : Affine) (o : Option Affine) (z : Result Affine ChainError) {e : ChainError} → o ≡ elim b [ true ↦ Some m | false ↦ None ]
+    → z ≡ elim o [ Some value ↦ Ok value | None ↦ Err ChainError.TooLarge ] → Err e ≡ z → e ≡ ChainError.TooLarge
+late_error true m o z o_is z_is is = absurd (grind only (o_is, z_is, is))
+late_error false m o z o_is z_is is = grind only (o_is, z_is, is)
+
+too_large : (g : Function) (p : RefValue Link) (e : ChainError) (h : Function) → post g p (Err e) h → e ≡ ChainError.TooLarge
+too_large g p e h called = elim called.lower [
+  | inl way ↦ grind only (way.self-returns, way.from.ensures, early_error _ _ _ way.map_err-step.ensures (λ _ _ called. grind only (called.lower.self-returns)) way.in_err-step.is)
+  | inr way ↦ late_error _ _ _ _ way.then_some.ensures way.ok_or.ensures way.self-returns ]
+
+cause_of : (c : Chain) (values : List Float) (result : Result (List Affine) ChainError) → (length values ≡ c.inputs) × AllFinite values
+    → ((e : ChainError) → result ≡ Err e → e ≡ ChainError.TooLarge) → elim result [ Ok _ ↦ Unit | Err e ↦ NotPlaced c values e ]
+cause_of c values (Ok _) _ _ = tt
+cause_of c values (Err e) (given, finite) only = inr (given, finite, only e refl)
+
+pub impl-Chain-placements-returns-clause-cause : needs.impl-Chain-placements-returns-clause-cause-goal
+impl-Chain-placements-returns-clause-cause known =
+    let points : ArePoints known.args.self.now.inputs known.args.values.now known.in_ok-points.field-0 =
+      subst (λ r. elim r [ Ok l ↦ ArePoints known.args.self.now.inputs known.args.values.now l | Err _ ↦ Unit {0} ]) known.in_ok-points.is known.points.ensures.value in
+    cause_of known.args.self.now known.args.values.now known.collect.result (points.0, points.1)
+      (λ e is. refused post ChainError.TooLarge too_large known.map.result known.collect.result e is known.collect.ensures.value)

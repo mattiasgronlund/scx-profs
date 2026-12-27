@@ -2,19 +2,20 @@
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ThisTarget, inl, inr, usize_bits
 mod Checks {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.placement_chain.specs.Statement use AllOrdered
 from Rattle.core.specs.Lemmas.Traits.Iterator use ActsAs, collects_all, drains_copies, drains_first_by, drains_map
 from Rattle.core.specs.Lemmas.Traits.Listing.Items use items
-from Rattle.core.specs.Lemmas.Traits.Listing.Results use AtEachIndex, locates
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use AtEachIndex, IsFirstAfter, locates
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.core.specs.Sequences.Slice use HasAt
-from Rattle.core.specs.Traits.Iterator use Collects, Copies, Enumerates, Enumerating, Lifted, Mapping, Maps, Pushes, YieldsFirstRef
+from Rattle.core.specs.Traits.Iterator use Collects, Copies, Enumerates, Enumerating, IsSum, Lifted, Mapping, Maps, Pushes, YieldsFirstRef
 from Rattle.interval.specs.Neighbours use Ordered
 from Rattle.interval.types use Ivl
 use Rattle.placement_chain.crate.needs {𝓁} as needs
 from Rattle.placement_chain.crate.closures {𝓁} use impl-Chain-points-closure-1-FnMut-members, impl-Chain-points-closure-2-FnMut-members
 from Rattle.placement_chain.specs.Contracts use AllFinite, ArePoints, check_count
+from Rattle.placement_chain.specs.Refusing use RangeFails, NotPoints, SomeRangeFails
 from Rattle.placement_chain.types use ChainError
 from RattleFloats.Ieee use Float, lt
 from RattleFloats.Proofs.Bounds use true_of_T
@@ -22,13 +23,13 @@ from RattleFloats.Proofs.FloatOps use lt_iff
 from RattleFloats.Value use IsFinite, val
 from RattleOwnership.References use RefValue
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
-from reals.Rational.Rat use ◌≤◌
+from reals.Rational.Rat use ◌≤◌ as ◌≤ꟴ◌
 from reals.Rational.RatLaws use ≤_dec
 from std.Bool use Bool, false, false≢true, true
 from std.List use List, [], map, ◌∷◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub not_lt : (a b : Float) → IsFinite a → IsFinite b → lt a b ≡ false → val b ≤ val a
+pub not_lt : (a b : Float) → IsFinite a → IsFinite b → lt a b ≡ false → val b ≤ꟴ val a
 not_lt a b A B h = elim (≤_dec (val b) (val a)) [
     | inl okay ↦ okay
     | inr over ↦ absurd (false≢true (sym h ∙ true_of_T _ ((lt_iff a b A B).1 over)))
@@ -49,22 +50,79 @@ one_more : (x : Ivl) (rest : List Ivl) → Ordered x.lo x.hi → AllOrdered rest
 one_more x rest good others zero r at = subst (λ (r : Ivl). Ordered r.lo r.hi) (ap (λ o. elim o [ Some v ↦ v | None ↦ x ]) at) good
 one_more x rest good others (suc i) r at = others i r at
 
+next_is : {n m k bound : ℕ} → n + suc k ≤ bound → bound < 2 ^ usize_bits → IsSum n 1 m → suc n ≡ m
+next_is room small (inl is) = omega only (is)
+next_is room small (inr never) = absurd (omega only (room, small, never))
+
+-- One step of the loop: the item is the range with this number.
+one_step {ℓ} : {before after : Enumerating (List Ivl)} {o : Option (ℕ × RefValue Ivl)} {x : ℕ × RefValue Ivl} {bound : ℕ} → o ≡ Some x
+    → Enumerates (Lifted {ℓ} YieldsFirstRef) before o after → before.count + length before.source ≤ bound → bound < 2 ^ usize_bits
+    → (x.0 ≡ before.count) × (suc before.count ≡ after.count) × (after.count + length after.source ≤ bound)
+one_step {before} {after} {x = x} {bound} is step room small =
+    let made = subst (λ o. Enumerates (Lifted {ℓ} YieldsFirstRef) before o after) is step in
+    let here : before.count + suc (length after.source) ≤ bound = subst (λ l. before.count + length l ≤ bound) (next_one is step) room in
+    let next = next_is here small made.2 in
+    (made.1, next, omega only (here, next))
+
+-- The item fails, so the list from here has the error of this item.
+fails_here {ℓ} : {before after : Enumerating (List Ivl)} {o : Option (ℕ × RefValue Ivl)} {x : ℕ × RefValue Ivl} {bound : ℕ} {e : ChainError} → o ≡ Some x
+    → Enumerates (Lifted {ℓ} YieldsFirstRef) before o after → before.count + length before.source ≤ bound → bound < 2 ^ usize_bits
+    → RangeFails x.0 x.1.now e → SomeRangeFails before.count before.source e
+fails_here {before} {x = x} {e = e} is step room small bad =
+    subst (λ l. SomeRangeFails before.count l e) (sym (next_one is step)) (inl (subst (λ n. RangeFails n x.1.now e) (one_step is step room small).0 bad))
+
+later_fails : {n m : ℕ} {l rest : List Ivl} {x : Ivl} {e : ChainError} → l ≡ x ∷ rest → suc n ≡ m → Ordered x.lo x.hi → SomeRangeFails m rest e → SomeRangeFails n l e
+later_fails {n} {rest = rest} {e = e} l_is m_is good later =
+    subst (λ l. SomeRangeFails n l e) (sym l_is) (inr (good, subst (λ m. SomeRangeFails m rest e) (sym m_is) later))
+
+small_of : {n m bound size : ℕ} → n ≡ m → n < size → size ≡ bound → m < bound
+small_of a b c = omega only (a, b, c)
+
 pub impl-Chain-check_ranges-loop-input-init : needs.impl-Chain-check_ranges-loop-input-init-goal
 impl-Chain-check_ranges-loop-input-init known =
-    subst AllOrdered (ap (λ e. e.source) known.enumerate.ensures.value ∙ known.iter.ensures.value)
+    let is : known.enumerate.result.source ≡ known.args.inputs.now = ap (λ e. e.source) known.enumerate.ensures.value ∙ known.iter.ensures.value in
+    let none_yet : known.enumerate.result.count ≡ 0 = ap (λ e. e.count) known.enumerate.ensures.value in
+    ( subst AllOrdered is
+    , (λ e bad. subst (λ n. SomeRangeFails n known.args.inputs.now e) none_yet (subst (λ l. SomeRangeFails known.enumerate.result.count l e) is bad))
+    , omega only (none_yet, ap length is) )
 
 pub impl-Chain-check_ranges-loop-input-preserved : needs.impl-Chain-check_ranges-loop-input-preserved-goal
-impl-Chain-check_ranges-loop-input-preserved known = λ others.
+impl-Chain-check_ranges-loop-input-preserved known =
     let x = known.in-Some.field-0.1.now in
     let low = known.is_finite.ensures.value.0 known.if-is_finite.is in
     let high = known.is_finite-then-is_finite.ensures.value.0 known.if-is_finite-then-is_finite.is in
-    known.loop-input.invariant (subst AllOrdered (sym (next_one known.in-Some.is known.next.ensures.value))
-      (one_more x _ (low, high, not_lt x.hi x.lo high low known.if-lo-hi.is) others))
+    let good : Ordered x.lo x.hi = (low, high, not_lt x.hi x.lo high low known.if-lo-hi.is) in
+    let next = next_one known.in-Some.is known.next.ensures.value in
+    let (all, bad, room) = known.loop-input.invariant in
+    let small = small_of known.len.ensures.value known.len.range known.target-width in
+    let (_, count_is, left) = one_step known.in-Some.is known.next.ensures.value room small in
+    ( (λ others. all (subst AllOrdered (sym next) (one_more x _ good others)))
+    , (λ e later. bad e (later_fails next count_is good later))
+    , left )
 
 pub impl-Chain-check_ranges-returns : needs.impl-Chain-check_ranges-returns-goal
 impl-Chain-check_ranges-returns known =
     ( sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is
-    , known.loop-input.invariant (subst AllOrdered (sym (no_more known.in-None.is known.next.ensures.value)) λ i r at. absurd (grind only at)) )
+    , known.loop-input.invariant.0 (subst AllOrdered (sym (no_more known.in-None.is known.next.ensures.value)) λ i r at. absurd (grind only at)) )
+
+pub impl-Chain-check_ranges-returns-else-is_finite-clause-cause : needs.impl-Chain-check_ranges-returns-else-is_finite-clause-cause-goal
+impl-Chain-check_ranges-returns-else-is_finite-clause-cause known =
+    let not_both : ¬ (IsFinite known.in-Some.field-0.1.now.lo × IsFinite known.in-Some.field-0.1.now.hi) = λ both. elim known.not-then-is_finite.branch [
+        | inl way ↦ false≢true (sym way.if-is_finite.is ∙ known.is_finite.ensures.value.1 both.0)
+        | inr way ↦ false≢true (sym way.if-is_finite-then-is_finite.is ∙ way.is_finite-then-is_finite.ensures.value.1 both.1)
+      ] in
+    let small = small_of known.len.ensures.value known.len.range known.target-width in
+    let (_, bad, room) = known.loop-input.invariant in
+    inr ( sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is
+        , bad _ (fails_here known.in-Some.is known.next.ensures.value room small (inl (not_both, refl))) )
+
+pub impl-Chain-check_ranges-returns-then-lo-hi-clause-cause : needs.impl-Chain-check_ranges-returns-then-lo-hi-clause-cause-goal
+impl-Chain-check_ranges-returns-then-lo-hi-clause-cause known =
+    let small = small_of known.len.ensures.value known.len.range known.target-width in
+    let (_, bad, room) = known.loop-input.invariant in
+    inr ( sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is
+        , bad _ (fails_here known.in-Some.is known.next.ensures.value room small
+            (inr (known.is_finite.ensures.value.0 known.if-is_finite.is, known.is_finite-then-is_finite.ensures.value.0 known.if-is_finite-then-is_finite.is, known.if-lo-hi.is, refl))) )
 
 -- ---- `points`
 
@@ -106,4 +164,33 @@ impl-Chain-points-returns known = elim known.match-position.branch [
           ∙ ap (λ m. map single m.source) way.map.ensures.value ∙ ap (map single) (way.copied.ensures.value ∙ way.iter-in-None.ensures.value) in
         subst (λ r. elim r [ Ok l ↦ ArePoints known.args.self.now.inputs values l | Err _ ↦ Unit {0} ]) (sym way.value-is)
           (given, each_one values (subst (λ l. length l < 2 ^ usize_bits) known.iter.ensures.value fits) finite, are)
+  ]
+
+-- The first value that is not finite
+first_bad : (values : List Float) (i : ℕ) (x : Float) → length values < 2 ^ usize_bits → IsFirstAfter IsFinite values i x → ¬ IsFinite x
+    → (v : Float) × HasAt values i v × (¬ IsFinite v) × ((j : ℕ) (w : Float) → j < i → HasAt values j w → IsFinite w)
+first_bad values i x small (inside, is, before) bad =
+    ( x
+    , get_elem?-eq-get_or values x inside ∙ ap (λ v. Some v) (is x)
+    , bad
+    , λ j w below at. subst IsFinite (of_some w (sym (get_elem?-eq-get_or values w (at_bound values j at)) ∙ at)) (before j w below) )
+
+pub impl-Chain-points-returns-clause-cause : needs.impl-Chain-points-returns-clause-cause-goal
+impl-Chain-points-returns-clause-cause known = elim known.match-position.branch [
+    | inr way ↦ subst (λ r. elim r [ Ok _ ↦ Unit | Err e ↦ NotPoints known.args.self.now.inputs known.args.values.now e ]) (sym way.value-is) tt
+    | inl way ↦
+        let values = known.args.values.now in
+        let given = sym known.len.ensures.value ∙ counted _ _ known.check_count.ensures.value known.in_ok-check_count.is in
+        let fits : length known.iter.result < 2 ^ usize_bits = grind only (known.iter.ensures.value, known.len.ensures.value, known.len.range, known.target-width) in
+        let found : (v : Float) × HasAt values way.in-Some.field-0 v × (¬ IsFinite v) × ((j : ℕ) (w : Float) → j < way.in-Some.field-0 → HasAt values j w → IsFinite w) =
+          elim (locates IsFinite known.position.ensures.value (items refl) ((λ x g fails. (grind only fails, grind only fails)), fits)) [
+          | inl over ↦ absurd (grind only (over.0, way.in-Some.is))
+          | inr (i, is, x, (g, hit), first) ↦
+              let same : i ≡ way.in-Some.field-0 = grind only (is, way.in-Some.is) in
+              let small : length values < 2 ^ usize_bits = subst (λ l. length l < 2 ^ usize_bits) known.iter.ensures.value fits in
+              subst (λ i. (v : Float) × HasAt values i v × (¬ IsFinite v) × ((j : ℕ) (w : Float) → j < i → HasAt values j w → IsFinite w)) same
+                (first_bad values i x.now small (subst (λ l. IsFirstAfter IsFinite l i x.now) known.iter.ensures.value first) (grind only hit))
+        ] in
+        subst (λ r. elim r [ Ok _ ↦ Unit | Err e ↦ NotPoints known.args.self.now.inputs values e ]) (sym way.value-is)
+          (inr (given, way.in-Some.field-0, found.0, found.1, found.2, found.3, refl))
   ]

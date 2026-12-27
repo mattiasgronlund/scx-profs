@@ -363,6 +363,8 @@ fn direction<level l>(v: Vec3) -> Option<Vec3<Ivl>>
 where l >= 1, logic l,
     ensures { elim result [ Some r ↦ specs.FiniteV v → specs.HoldsAxis v r | None ↦ Unit {1} ] }
     ensures long { elim result [ Some _ ↦ specs.has_unit v ≡ true | None ↦ Unit ] }
+    // A vector along x, y or z with a length has a direction.
+    ensures none { elim result [ Some _ ↦ Unit | None ↦ specs.HasNoAxis v ] }
 {
     v.normalized()?;
     let along = |a: Real, b: Real, c: Real| a != 0.0 && b == 0.0 && c == 0.0;
@@ -435,6 +437,7 @@ impl Measure {
     fn question<level l>(&self) -> Result<Question, ChainError>
     where l >= 1, logic l,
         ensures { elim result [ Ok q ↦ specs.Asks self.now q | Err _ ↦ Unit {1} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.MeasureFails self.now e ] }
     {
         let unit = |v: Vec3| {
             if v.is_finite() {
@@ -621,6 +624,8 @@ impl Ready {
         ensures stands { elim result [ Ok r ↦ specs.Stands link.now r | Err _ ↦ Unit {1} ] }
         // A fixed placement is finite and near rigid, and an axis has a unit vector.
         ensures sound { elim result [ Ok _ ↦ specs.IsSound link.now | Err _ ↦ Unit ] }
+        // The first test that the link does not pass gives the error.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.LinkFails inputs index link.now e ] }
     {
         let check = |axis: Vec3, input: usize| {
             if input >= inputs {
@@ -692,6 +697,8 @@ impl Chain {
     #[total]
     pub fn new<level l>(links: Vec<Link>, inputs: usize) -> Result<Self, ChainError>
     where l >= 1, logic l,
+        // The clause `cause` says for which links there is an error, and which one. The other clauses are for a result `Ok`.
+        // `placements_witness` in `proofs/Witness.antt` has a chain for which all the premises of the other methods are true.
         ensures { elim result [ Ok c ↦ specs.IsChainOf links inputs c | Err _ ↦ Unit {0} ] }
         ensures ready { elim result [ Ok c ↦ specs.ArePrepared inputs links c.ready | Err _ ↦ Unit {0} ] }
         ensures exact { elim result [ Ok c ↦ specs.Paired (specs.Prepares inputs) links c.ready | Err _ ↦ Unit {1} ] }
@@ -699,6 +706,8 @@ impl Chain {
         ensures stands { elim result [ Ok c ↦ specs.HasExact c | Err _ ↦ Unit {1} ] }
         // `placements` is near the exact frames for this chain.
         ensures placeable { elim result [ Ok c ↦ specs.IsPlaceable c | Err _ ↦ Unit ] }
+        // More than 256 links, more than 64 inputs, or the first link that does not pass a test of `Ready::new`
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotMade links inputs e ] }
     {
         if links.len() > MAX_LINKS {
             return Err(ChainError::TooManyLinks { links: links.len() });
@@ -766,6 +775,9 @@ impl Chain {
                 | Err _ ↦ Unit {1}
             ]
         }
+        // The error is the wrong count of the values, the first value that is not finite, or `TooLarge`. No clause says for
+        // which finite values `TooLarge` occurs.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotPlaced self.now values.now e ] }
     {
         self.points(values)?;
         let of = |input: usize| values.get(input).copied().unwrap_or(NAN);
@@ -814,6 +826,9 @@ impl Chain {
                 | Err _ ↦ Unit {1}
             ]
         }
+        // The error is one of the measure, one of the values, `TooLarge` or `NoSlope`. No clause says for which finite values
+        // `TooLarge` or `NoSlope` occurs.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoEffects self.now measure values.now e ] }
     {
         let question = measure.question()?;
         let Reading { value, by_input } = self.read(&question, &self.points(values)?);
@@ -839,7 +854,9 @@ impl Chain {
         stop: &Stop,
     ) -> Result<Range, ChainError>
     where l >= 1, logic l,
-        // Without a limit on the work, the count of the parts must stay below 2^64.
+        // Without a limit on the work, the count of the parts must stay below 2^64. Each double of a range counts as one cell,
+        // and the premise permits 2^63 cells. Two inputs from 9.99 to 10.01 have more: see `two_inputs_are_many` in
+        // `proofs/Witness.antt`. A budget with a limit below 2^64 - 1 has no such condition.
         requires { specs.Countable self.now.inputs inputs.now budget.old }
         ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
         ensures checked {
@@ -864,6 +881,9 @@ impl Chain {
         }
         // Why the search stopped
         ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now gap budget.new it | Err _ ↦ Unit {0} ] }
+        // The error is one of the measure, the first range that fails, the gap or `Stopped`. No clause says that the caller
+        // asked for the stop.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoRange self.now measure inputs.now gap e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -889,7 +909,9 @@ impl Chain {
         stop: &Stop,
     ) -> Result<Verdict, ChainError>
     where l >= 1, logic l,
-        // Without a limit on the work, the count of the parts must stay below 2^64.
+        // Without a limit on the work, the count of the parts must stay below 2^64. Each double of a range counts as one cell,
+        // and the premise permits 2^63 cells. Two inputs from 9.99 to 10.01 have more: see `two_inputs_are_many` in
+        // `proofs/Witness.antt`. A budget with a limit below 2^64 - 1 has no such condition.
         requires { specs.Countable self.now.inputs inputs.now budget.old }
         ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
         ensures checked {
@@ -917,6 +939,9 @@ impl Chain {
         }
         // Why the search stopped. This says which limit gives `Undecided`.
         ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure limits gap budget.new it | Err _ ↦ Unit {1} ] }
+        // The error is one of the measure, the first range that fails, the limits, the gap or `Stopped`. No clause says that
+        // the caller asked for the stop.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoVerdict self.now measure inputs.now limits gap e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -960,6 +985,7 @@ impl Chain {
     #[total]
     fn points(&self, values: &[Real]) -> Result<Vec<Ivl>, ChainError>
         ensures { elim result [ Ok r ↦ specs.ArePoints self.now.inputs values.now r | Err _ ↦ Unit {0} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotPoints self.now.inputs values.now e ] }
     {
         self.check_count(values.len())?;
         match values.iter().position(|v| !v.is_finite()) {
@@ -971,6 +997,7 @@ impl Chain {
     #[total]
     fn check_ranges(&self, inputs: &[Ivl]) -> Result<(), ChainError>
         ensures { elim result [ Ok _ ↦ specs.IsBox self.now.inputs inputs.now | Err _ ↦ Unit {0} ] }
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotRanges self.now.inputs inputs.now e ] }
     {
         self.check_count(inputs.len())?;
         for (input, range) in inputs.iter().enumerate() {
