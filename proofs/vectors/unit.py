@@ -52,6 +52,7 @@ UNIT = Unit(
         ("lib", "Vec3::unit_or_z"): "vector3d",
         ("lib", "Vec3::length_and_unit"): "vector3d",
         ("lib", "Vec2::length_and_unit"): "vector2d",
+        ("lib", "Vec2::normalized"): "vector2d",
         ("lib", "Vec3::unitize_nonzero"): "vector3d",
         ("lib", "Vec3::triple_product"): "vector3d",
         ("lib", "Vec3::max_dimension"): "vector3d",
@@ -333,12 +334,10 @@ UNIT = Unit(
             ("lib", f"fn {v}::is_zero"): "it is the same as in Rust, and its parameter `tol` has the name of a module that the Rust file imports"
             for v in ("Vec2", "Vec3")
         },
-        # A method `normalized` of `Vec2` would take rule 67 from each function that calls `Vec3::normalized`.
-        ("lib", "fn Vec2::normalized2"): "the text of `Vec2::normalized` under another name: it calls `unit2`, which is in `different`",
         ("lib", "const AXIS_TOLERANCE"): "`UnitVec3::checked` uses it. It has the value `MaybeNan::new(8.0 * f64::EPSILON)`",
     },
     left_out={
-        "vector2d": ("fn Vec2::is_zero", "fn Vec2::normalized"),
+        "vector2d": ("fn Vec2::is_zero",),
         "vector3d": ("fn Vec3::is_zero",),
         "tol": tuple(f"<{n} as ScaledZero>" for n in ("Extent3d",)),
         "math": (
