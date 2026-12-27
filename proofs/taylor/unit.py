@@ -25,6 +25,7 @@ UNIT = Unit(
         ("lib", "<TmN as Sub>::sub"): "taylor",
         ("lib", "<TmN as Mul>::mul"): "taylor",
         ("lib", "<TmN as Div>::div"): "taylor",
+        ("lib", "<TmN as Ring>::lift"): "taylor",
     },
     imports={},
     fixed={},
@@ -35,12 +36,12 @@ UNIT = Unit(
         ("lib", "<TmN as Sub>"): ("taylor", ()),
         ("lib", "<TmN as Mul>"): ("taylor", ()),
         ("lib", "<TmN as Div>"): ("taylor", ()),
+        ("lib"): ("taylor", ()),
     },
     left_out={
         "taylor": (
             "TmN::from_poly", "TmN::from_points", "TmN::mid_poly", "TmN::with_rem",
             "TmN::add_ivl", "TmN::at", "TmN::sqrt_tm", "TmN::sin_cos_s", "TmN::acos_s",
-            "<TmN as Ring>",
         ),
     },
     rattle_only={
@@ -48,6 +49,8 @@ UNIT = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
     not_proved=(
-        "`Ring for TmN`: not written yet",
+        "`range_ends`, `join_padded` and `div_pair` of `TmN`: Rust takes them from the trait, and Rattle repeats them in the `impl`",
+        "a model with `N = 0` loses its constant: the laws of `Ring for TmN` need `N` not 0",
+        "a quotient whose reciprocal has a coefficient without a number, such as `1 / (1e-200 + 1e200 t^2)`: the law of `/` leaves it out",
     ),
 )
