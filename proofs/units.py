@@ -1489,6 +1489,16 @@ POWF_PART = dataclasses.replace(
 )
 
 # For SCX changes that bring only a part: `compare.py --part NAME` compares these units in place of `UNITS`.
+# The rare paths of the logarithms alone, for the SCX change that does not bring `hyper.rs`.
+LOG_RARE_PART = dataclasses.replace(
+    LOG_RARE,
+    name="log_rare_part",
+    rust={k: f for k, f in LOG_RARE.rust.items() if k != "hyper"},
+    functions={k: f for k, f in LOG_RARE.functions.items() if f != "hyper"},
+    imports={"log": LOG_RARE.imports["log"]},
+    part=True,
+)
+
 PARTS = {
     "exp": (EXP_PART,),
     "trig": (TRIG_PART,),
@@ -1505,4 +1515,11 @@ PARTS = {
     "powf": (POWF_PART, EXP_PART, LN_PART),
     "hyper": (HYPER_PART,),
     "log1p": (LOG1P_PART,),
+    # The SCX changes that bring the slow paths. These compare all of the functions, not only the fast paths.
+    "slow-roots": (ROOTS,),
+    "slow-last": (ROOTS, BIG, DD, BASE, EXP_LAST, TRIG_LAST, LOG_LAST, ANGLE_LAST, POWER_LAST),
+    "slow-log": (LOG, LOG_RARE_PART, POWER, POWER_RARE, POWI),
+    "slow-exp": (EXP, EXP_RARE, LOG_RARE),
+    "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
+    "slow-inverse": (ANGLE, ANGLE_RARE),
 }
