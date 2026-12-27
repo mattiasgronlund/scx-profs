@@ -23,6 +23,10 @@ UNIT = Unit(
         ("lib", "Chain::place"): "chain",
         ("lib", "shared"): "chain",
         ("lib", "stretch_count"): "chain",
+        ("lib", "tangent_chain_order"): "chain",
+        ("lib", "Fit::rounding"): "chain",
+        ("lib", "Fit::as_close"): "chain",
+        ("lib", "Fit::grow"): "chain",
     },
     imports={
         "chain": {
@@ -62,15 +66,8 @@ UNIT = Unit(
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     different={
         ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`, and `quarter` is a name for the first quotient"),
-        ("lib", "Fit::rounding"): ("chain", "the closure `|n| Real::new(n as f64)` stands for `f64::from` as the argument of `map_or`"),
         ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`"),
-        ("lib", "tangent_chain_order"): ("chain", "the closure `pick` has the type parameter `F` in place of `impl Fn`, with `Drop + Unconditional`"),
-        ("lib", "Fit::as_close"): ("chain", "it is the same, and it calls `Fit::rounding`"),
-        ("lib", "Fit::grow"): ("chain", "it is the same, and it calls `Fit::rounding`"),
     },
-    signatures=(
-        ("lib", "tangent_chain_order"),
-    ),
     helpers={
         ("lib", "const EPSILON"): "`Fit::rounding` uses it for `f64::EPSILON`",
     },
