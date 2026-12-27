@@ -645,7 +645,7 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots)
     let three_c3 = THREE * c3;
     let inflection = -c2 / three_c3;
     // p'(x) = 3 c3 x^2 + 2 c2 x + c1, whose discriminant over four is `disc`
-    let disc = derivative_discriminant(c1, c2, c3);
+    let disc = derivative_discriminant(c);
     let mut samples = Roots::new();
     let extremum = disc > 0.0;
     if extremum {
@@ -664,12 +664,14 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots)
     (roots, samples)
 }
 
-/// `c2^2 - 3 c3 c1`, in twice the working precision when it cancels badly (a near-triple
-/// root), so that its sign is right.
+/// `c2^2 - 3 c3 c1` of the cubic `c`, in twice the working precision when it cancels badly
+/// (a near-triple root), so that its sign is right. The `lo` parts count there: without
+/// them, a quartic's derivative with no critical point can seem to have two.
 #[total]
-fn derivative_discriminant(c1: Real, c2: Real, c3: Real) -> Real
-    ensures { result ≡ specs.model.derivative_discriminant c1 c2 c3 }
+fn derivative_discriminant(c: &Poly<4>) -> Real
+    ensures { specs.IsDiscriminant c.now.hi c.now.lo result }
 {
+    let ([_, c1, c2, c3], [_, l1, l2, l3]) = (c.hi, c.lo);
     let (a, b) = (c2 * c2, c3 * c1);
     let disc = a - THREE * b;
     // `2^-26`: far above the `3u` relative error of the plain form
@@ -681,7 +683,8 @@ fn derivative_discriminant(c1: Real, c2: Real, c3: Real) -> Real
     let (s1, e1) = two_sum(ah, -bh);
     let (s2, e2) = two_sum(s1, -bh);
     let (s3, e3) = two_sum(s2, -bh);
-    s3 + ((e1 + e2 + e3) + (al - THREE * bl))
+    let lo = TWO * c2 * l2 - THREE * (c3 * l1 + l3 * c1);
+    s3 + ((e1 + e2 + e3) + (al - THREE * bl) + lo)
 }
 
 /// No start past the root: `None`, with the type of a function that `newton` can take.
@@ -747,8 +750,15 @@ fn roots_between<const N: usize>(
         sign: 0,
         value: 0.0,
     }; 4];
-    for (slot, &x) in samples.iter_mut().zip(points) {
-        *slot = classify(c, x, extremum);
+    // Each point has the room between the midpoints to its neighbours, and its sample stays
+    // there: the rooms are in order, so the samples are too.
+    let mut below = -INFINITY;
+    let above = points.iter().zip(points.iter().skip(1));
+    let above = above.map(|(&x, &next)| HALF * (x + next));
+    let above = above.chain(core::iter::once(INFINITY));
+    for ((slot, &x), above) in samples.iter_mut().zip(points).zip(above) {
+        *slot = classify(c, x, extremum, below, above);
+        below = above;
     }
     let samples = samples.get(..points.len()).unwrap_or(&[]);
     let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
@@ -1408,11 +1418,11 @@ impl<const N: usize> Poly<N> {
 
 /// The sign of `p` at `x`: plainly when the value clears Horner's error bound, else by
 /// compensated Horner. An `extremum` is first moved onto the derivative's root by
-/// compensated Newton steps, and the test then also allows for the distance still left to
-/// it. A value within the bound is zero: a double root, or a pair of roots or of complex
-/// roots too close to tell apart.
+/// compensated Newton steps, none of which leaves `[below, above]` (`x` is in it), and the
+/// test then also allows for the distance still left to it. A value within the bound is
+/// zero: a double root, or a pair of roots or of complex roots too close to tell apart.
 #[total]
-fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool) -> Sample
+fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool, below: Real, above: Real) -> Sample
     requires { specs.HasDegree N }
     ensures { specs.IsClassified c.now.hi c.now.lo x extremum result }
 {
@@ -1430,7 +1440,7 @@ fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool) -> Sample
         for _ in 0..MAX_STEPS {
             let (slope, curvature) = c.compensated_slope(x);
             let next = x - slope / curvature;
-            if !next.is_finite() || next == x {
+            if !next.is_finite() || next == x || next < below || next > above {
                 break;
             }
             let step = (next - x).abs();
