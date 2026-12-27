@@ -112,7 +112,9 @@ UNIT = Unit(
         "`Scoped::scope`: the function ends (`std::thread::scope` of the library does not promise an end)",
         "`Scoped::scope`: no item is called again if `n + min(workers, n) > 2^64` (this is false: the counter goes"
         " all the way round)",
-        "`map`: the result is not `None` for `Serial` and `Scoped` (`map_on` promises it for both, but `map` does not:"
-        " it takes a `&dyn Executor`)",
+        "`map`: for `n > 0`, the result is not `None` for `Serial` and `Scoped`. `map_on` promises it for both, and `map` promises it"
+        " only for `n = 0`: it takes a `&dyn Executor`, whose `scope` takes a `&dyn Fn(usize)`. In a method of a trait, Rattle gives each"
+        " `dyn Fn` the default `post`, which says nothing, and a clause there cannot name another one (`dyn-Fn.post` is not in scope)."
+        " Thus no contract of `Executor::scope` can say that `f(i)` was called, and no implementation can prove it",
     ),
 )
