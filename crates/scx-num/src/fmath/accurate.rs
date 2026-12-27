@@ -855,7 +855,7 @@ fn erfc_tail(a: f64, p: usize) -> Big {
 const STIRLING_192: (usize, u64) = (20, 64);
 
 /// [`STIRLING_192`] at more limbs: the first term left out is below `2^-512`.
-const STIRLING_512: (usize, u64) = (STIRLING_TERMS, 192);
+const STIRLING_512: (usize, u64) = (51, 192);
 
 /// The most terms of the Stirling series.
 const STIRLING_TERMS: usize = 51;
@@ -912,16 +912,7 @@ pub(super) fn ln_gamma_big(x: f64, p: usize) -> Big {
 /// `ln Gamma(y) = (y - 1/2) ln y - y + ln(2 pi)/2 + 1/(12 y) - 1/(360 y^3) + ...`.
 fn ln_gamma_positive(x: f64, p: usize) -> Big {
     let (terms, least) = if p <= 3 { STIRLING_192 } else { STIRLING_512 };
-    let x = Big::from_f64(x, p);
-    let least = Big::from_u64(least, p);
-    let mut y = x;
-    let mut product = one(p);
-    let mut k = 0u64;
-    while y.cmp_mag(&least) == core::cmp::Ordering::Less {
-        product = product.mul(y);
-        k += 1;
-        y = x.add(Big::from_u64(k, p));
-    }
+    let (y, product, k) = raised(Big::from_f64(x, p), Big::from_u64(least, p), p);
     let half = one(p).mul_pow2(-1);
     let two_pi = Big::constant(&PIO2_BIG, p).mul_pow2(2);
     let mut v = y.sub(half).mul(ln_of(y, p)).sub(y);
@@ -930,45 +921,78 @@ fn ln_gamma_positive(x: f64, p: usize) -> Big {
     if k == 0 { v } else { v.sub(ln_of(product, p)) }
 }
 
+/// The first `y = x + k` from `least` on, with `x (x + 1) ... (y - 1)` and `k`.
+fn raised(x: Big, least: Big, p: usize) -> (Big, Big, u64) {
+    let mut y = x;
+    let mut product = one(p);
+    let mut k = 0u64;
+    while y.cmp_mag(&least) == core::cmp::Ordering::Less {
+        product = product.mul(y);
+        k += 1;
+        y = x.add(Big::from_u64(k, p));
+    }
+    (y, product, k)
+}
+
 /// `1/(12 y) - 1/(360 y^3) + ...`, `terms` terms: the `k`-th is `B_2k / (2k (2k - 1) y^(2k - 1))`
 /// `= ±T_k / ((2k - 1) 4^k (4^k - 1) y^(2k - 1))`, with `T_k` the tangent numbers 1, 2, 16, 272.
-///
-/// The tangent numbers come from the recurrence of R. P. Brent and D. Harvey, "Fast
-/// computation of Bernoulli, tangent and secant numbers" (2013), which adds positive terms
-/// only: three units a pass, at most `terms` passes.
 fn stirling_series(y: Big, terms: usize, p: usize) -> Big {
-    let mut tangent = [one(p); STIRLING_TERMS];
-    let mut factorial = one(p);
-    for (k, t) in tangent.iter_mut().enumerate().skip(1) {
-        factorial = factorial.mul_small(k as u64);
-        *t = factorial;
-    }
-    for k in 1..terms {
-        let mut before = Big::zero(p);
-        for (j, t) in tangent.iter_mut().enumerate().take(terms).skip(k) {
-            let d = (j - k) as u64;
-            *t = before.mul_small(d).add(t.mul_small(d + 2));
-            before = *t;
-        }
-    }
+    let tangent = tangent_numbers(terms, p);
     let y1 = y.recip();
     let y2 = y1.mul(y1);
     let mut power = y1;
     let mut sum = Big::zero(p);
-    for (i, t) in tangent.iter().enumerate().take(terms) {
-        let k = i as i64 + 1;
-        let four_k = one(p).mul_pow2(2 * k);
-        let term = t
-            .mul(power)
-            .div(four_k.sub(one(p)).mul_small(2 * k as u64 - 1))
-            .mul_pow2(-2 * k);
+    let mut i = 0;
+    while i < terms {
+        let term = stirling_term(tangent[i], power, i, p);
         if negligible(&term, &y, p) {
             break;
         }
-        sum = sum.add(term.with_sign(k % 2 == 0));
+        sum = sum.add(term.with_sign(i % 2 == 1));
         power = power.mul(y2);
+        i += 1;
     }
     sum
+}
+
+/// `t power / ((2k - 1) 4^k (4^k - 1))`, `k = i + 1`.
+fn stirling_term(t: Big, power: Big, i: usize, p: usize) -> Big {
+    let k = i as i64 + 1;
+    let below = one(p)
+        .mul_pow2(2 * k)
+        .sub(one(p))
+        .mul_small(2 * i as u64 + 1);
+    t.mul(power).div(below).mul_pow2(-2 * k)
+}
+
+/// The first `terms` tangent numbers, by the recurrence of R. P. Brent and D. Harvey, "Fast
+/// computation of Bernoulli, tangent and secant numbers" (2013), which adds positive terms
+/// only: eight units a step, along at most `2 terms` steps.
+fn tangent_numbers(terms: usize, p: usize) -> [Big; STIRLING_TERMS] {
+    let mut tangent = [one(p); STIRLING_TERMS];
+    let mut k = 1;
+    while k < terms {
+        tangent[k] = tangent[k - 1].mul_small(k as u64);
+        k += 1;
+    }
+    k = 1;
+    while k < terms {
+        tangent_pass(&mut tangent, k, terms, p);
+        k += 1;
+    }
+    tangent
+}
+
+/// One pass of the recurrence, from place `k` on.
+fn tangent_pass(tangent: &mut [Big; STIRLING_TERMS], k: usize, terms: usize, p: usize) {
+    let mut before = Big::zero(p);
+    let mut j = k;
+    while j < terms {
+        let d = (j - k) as u64;
+        before = before.mul_small(d).add(tangent[j].mul_small(d + 2));
+        tangent[j] = before;
+        j += 1;
+    }
 }
 
 /// `|x|^n`, correctly rounded, for a finite nonzero `x` and a nonzero `n`: the exact check, then

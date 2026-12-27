@@ -28,18 +28,34 @@ const DOWN: i32 = 200;
 const TINY: f64 = 5.551115123125783e-17; // 2^-54
 
 /// The rounding tests' error radii (`docs/research/70-fmath-correct-rounding.md`), each at
-/// least twice its bound: [`series`]'s `2^-70.5`, relative.
+/// least twice its bound, but for [`STIRLING_ERR`]: [`series`]'s `2^-70.5`, relative.
 const SERIES_ERR: f64 = 1.6940658945086007e-21; // 2^-69
 /// The double-double sums, and [`below_16`]'s product (up to 13 factors, each within
 /// `2^-102`), against the size of the parts: `2^-97`.
 const PARTS_ERR: f64 = 2.524354896707238e-29; // 2^-95
-/// [`stirling`]'s: at 16, the worst, `ln x` within `2^-73.5` gives `2^-74.3` of the value, the
-/// first term left out `2^-75.2` and the terms in doubles, within 9 units of `2^-53` of
-/// `1/(360 x^3)`, `2^-75.1`; together `2^-73.2`.
+/// [`stirling`]'s. This radius is less than twice the proved bound. 16 is the worst argument.
+/// There the parts are, in units of `2^-76` of the value: `ln x`, within `2^-72.76`, gives 5.3,
+/// the first term left out gives 1.7, and the terms in doubles give 5.5 at most. Together they
+/// are below 14 units, which is 7/8 of the radius. The rounding test is safe up to that part.
 const STIRLING_ERR: f64 = 2.117582368135751e-22; // 2^-72
 
 /// `1/12` as a double-double.
-const TWELFTH: (f64, f64) = (1.0 / 12.0, 4.625_929_269_271_485e-18);
+const TWELFTH: (f64, f64) = (
+    f64::from_bits(0x3fb5_5555_5555_5555),
+    f64::from_bits(0x3c55_5555_5555_5555),
+);
+/// The next coefficients of the Stirling series: `-1/360`, `1/1260`, `-1/1680`, `1/1188`,
+/// `-691/360360`, `1/156` and `-3617/122400`.
+const REST_0: f64 = f64::from_bits(0xbf66_c16c_16c1_6c17);
+const REST_1: f64 = f64::from_bits(0x3f4a_01a0_1a01_a01a);
+const REST_2: f64 = f64::from_bits(0xbf43_8138_1381_3814);
+const REST_3: f64 = f64::from_bits(0x3f4b_951e_2b18_ff23);
+const REST_4: f64 = f64::from_bits(0xbf5f_6ab0_d999_3c7d);
+const REST_5: f64 = f64::from_bits(0x3f7a_41a4_1a41_a41a);
+const REST_6: f64 = f64::from_bits(0xbf9e_4286_cb0f_5398);
+const MINUS_ONE: f64 = -1.0;
+const MINUS_HALF: f64 = -0.5;
+const ZERO: f64 = 0.0;
 
 /// `ln |Gamma(x)|`.
 pub(super) fn ln_gamma(x: f64) -> f64 {
@@ -174,20 +190,17 @@ fn stirling(x: f64) -> f64 {
     round_or(h, l, STIRLING_ERR, accurate)
 }
 
-/// `ln Gamma(x)` for `16 <= x < 2^900`, within half of [`STIRLING_ERR`]:
+/// `ln Gamma(x)` for `16 <= x < 2^900`, within 7/8 of [`STIRLING_ERR`]:
 /// `(x - 1/2) (ln x - 1) + (ln(2 pi) - 1)/2 + 1/(12 x) - 1/(360 x^3) + ...`, eight terms of the
 /// series, the first of them in double-double. The first term left out, `43867/(244188 x^17)`,
 /// bounds the rest.
 fn stirling_sum(x: f64) -> (f64, f64) {
-    let u = dd::add(ln_dd(x), (-1.0, 0.0));
-    let main = dd::mul(u, two_sum(x, -0.5));
-    let w = dd::recip((x, 0.0));
+    let u = dd::add(ln_dd(x), (MINUS_ONE, ZERO));
+    let main = dd::mul(u, two_sum(x, MINUS_HALF));
+    let w = dd::recip((x, ZERO));
     let t = w.0 * w.0;
-    let rest = -1.0 / 360.0
-        + t * (1.0 / 1260.0
-            + t * (-1.0 / 1680.0
-                + t * (1.0 / 1188.0
-                    + t * (-691.0 / 360_360.0 + t * (1.0 / 156.0 + t * (-3617.0 / 122_400.0))))));
+    let rest = REST_0
+        + t * (REST_1 + t * (REST_2 + t * (REST_3 + t * (REST_4 + t * (REST_5 + t * REST_6)))));
     let first = dd::mul(TWELFTH, w);
     let small = dd::add(HALF_LN_2PI_LESS_HALF, (first.0, first.1 + w.0 * t * rest));
     dd::add(main, small)
