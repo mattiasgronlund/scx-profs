@@ -1,0 +1,506 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ReplayLockstep ⦃this_target : ThisTarget⦄ where
+
+-- A run of the insertions from the state g, with a trace, gives the same run from a state g' that agrees with the trace.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.ReplayTwins use
+    Ends, Touched, Twins, ends_saw, ends_write, every_in, every_turn, in_front, saw_either, noted_either,
+    twins_aim, twins_noted, twins_push, twins_saw, twins_set
+from Rattle.cdt.specs.Mesh use NONE, point, slot, turn, turned
+from Rattle.cdt.specs.Replay use Every, noted, saw
+from Rattle.cdt.specs.ReplayRuns use
+    Aims, Cuts, Flows, In, Inserts, Latest, Leaves, Marks, Rests, Row, Settles, Still, Walks, blind, charges, cut3, cut4,
+    jots, mute, pushed, swapped, traces
+from Rattle.cdt.specs.Steps use Pair, Quad, Seen, aside, flipped, repointed, split3, split4, tri3, written
+from Rattle.cdt.types use Cdt, Found, Tri, replay-Trace as Trace
+use Rattle.cdt.types as T
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, at_bound
+from Rattle.predicates.specs.Determinants use inside, turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use ⊤
+from native.List use get_elem?, length, length-append, length-set, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Points that are the same in two lists
+abbrev Alike : List Point2 → List Point2 → ℕ → Type 0
+Alike p p' v = point p v ≡ point p' v
+
+every_both : {B : Type 0} (M : B → Type 0) (l r : List B) → Every M l → Every M r → Every M (l ++ r)
+every_both M [] r _ all = all
+every_both M (x ∷ l) r (one, rest) all = (one, every_both M l r rest all)
+
+every_left : {B : Type 0} (M : B → Type 0) (l r : List B) → Every M (l ++ r) → Every M l
+every_left M [] r all = tt
+every_left M (x ∷ l) r (one, rest) = (one, every_left M l r rest)
+
+every_right : {B : Type 0} (M : B → Type 0) (l r : List B) → Every M (l ++ r) → Every M r
+every_right M [] r all = all
+every_right M (x ∷ l) r (one, rest) = every_right M l r rest
+
+every_map : {B : Type 0} (M N : B → Type 0) (l : List B) → ((x : B) → M x → N x) → Every M l → Every N l
+every_map M N [] f _ = tt
+every_map M N (x ∷ l) f (one, rest) = (f x one, every_map M N l f rest)
+
+aside_same : (p p' : List Point2) (q q' : Point2) (l : List ℕ) → q ≡ q' → Every (Alike p p') l → aside p q l ≡ aside p' q' l
+aside_same p p' q q' (x ∷ a ∷ b ∷ []) is (_, (a', (b', _))) = grind only (is, a', b')
+aside_same p p' q q' [] is all = refl
+aside_same p p' q q' (x ∷ []) is all = refl
+aside_same p p' q q' (x ∷ y ∷ []) is all = refl
+aside_same p p' q q' (x ∷ y ∷ z ∷ u ∷ l) is all = refl
+
+rests_same : (p p' : List Point2) (tri : Tri) (q q' : Point2) (t : ℕ) (found : Found) → q ≡ q' → Every (Alike p p') tri.v
+    → Rests p tri q t found → Rests p' tri q' t found
+rests_same p p' tri q q' t found is all (on, seen, latest, eq) =
+    let side : (k : ℕ) → aside p q (turn tri.v k) ≡ aside p' q' (turn tri.v k) =
+      λ k. aside_same p p' q q' (turn tri.v k) is (every_turn (Alike p p') tri.v k all) in
+    (on, seen_same on side seen, latest_same on side latest, eq) where
+  seen_same : (on : Option ℕ) → ((k : ℕ) → aside p q (turn tri.v k) ≡ aside p' q' (turn tri.v k))
+      → Seen p tri.v q 3 on → Seen p' tri.v q' 3 on
+  seen_same none side seen = λ j low. subst (λ y. 𝟘 Q.< y) (side j) (seen j low)
+  seen_same (some i) side (low, zero_, seen) = (low, sym (side i) ∙ zero_, λ j low. subst (λ y. 𝟘 Q.≤ y) (side j) (seen j low))
+  latest_same : (on : Option ℕ) → ((k : ℕ) → aside p q (turn tri.v k) ≡ aside p' q' (turn tri.v k))
+      → Latest p tri.v q 3 on → Latest p' tri.v q' 3 on
+  latest_same none side _ = tt
+  latest_same (some i) side latest = λ j low high. subst (λ y. 𝟘 Q.< y) (side j) (latest j low high)
+
+leaves_same : (p p' : List Point2) (tri : Tri) (q q' : Point2) (u : ℕ) → q ≡ q' → Every (Alike p p') tri.v
+    → Leaves p tri q u → Leaves p' tri q' u
+leaves_same p p' tri q q' u is all (k, low, right, before, at, real) =
+    let side : (k : ℕ) → aside p q (turn tri.v k) ≡ aside p' q' (turn tri.v k) =
+      λ k. aside_same p p' q q' (turn tri.v k) is (every_turn (Alike p p') tri.v k all) in
+    (k, low, subst (λ y. y Q.< 𝟘) (side k) right, λ j low. subst (λ y. 𝟘 Q.≤ y) (side j) (before j low), at, real)
+
+pair_same : (l l' : List Tri) (t k : ℕ) (q : Quad) → get_elem? l t ≡ get_elem? l' t → get_elem? l q.u ≡ get_elem? l' q.u
+    → Pair l t k q → Pair l' t k q
+pair_same l l' t k q one two (tri, other, j, at, is, (at', place), is') =
+    (tri, other, j, sym one ∙ at, is, (sym two ∙ at', place), is')
+
+charged : (k : ℕ) (b : Budget) → charges k (spent 1 b) ≡ charges (suc k) b
+charged k b = refl
+
+more_charges : (j k : ℕ) (b : Budget) → charges k (charges j b) ≡ charges (j + k) b
+more_charges zero k b = ap (λ n. charges n b) (let e : k ≡ 0 + k = omega in e)
+more_charges (suc j) k b = more_charges j k (spent 1 b) ∙ ap (λ n. charges n b) (let e : suc (j + k) ≡ suc j + k = omega in e)
+
+mod _ (base : ℕ) (p p' : List Point2) (n' : ℕ) (l0 l0' : List Tri) (a0 a0' : List ℕ) where
+  abbrev Good : ℕ → Type 0
+  Good = Alike p p'
+
+  abbrev Tw : Trace → List Tri → List Tri → Type 0
+  Tw = Twins base l0 l0' Good
+
+  abbrev En : Trace → List ℕ → List ℕ → Type 0
+  En = Ends base a0 a0'
+
+  -- What the other state has of the notes of a trace
+  abbrev pub Given : Trace → Type 0
+  Given w = (i : ℕ) (x : Tri) → In (i, x) w.before → (get_elem? l0' i ≡ some x) × Every Good x.v
+
+  -- The names stay in the trace.
+  abbrev Grow : Trace → Trace → Type 0
+  Grow w m = (i : ℕ) → Touched base w.seen i → Touched base m.seen i
+
+  pub record Both (w : Trace) (g g' : Cdt) : Type 0 where
+    pub twins : Tw w g.tris g'.tris
+    pub ends : En w g.at g'.at
+    pub last : g.last ≡ g'.last
+    pub points : g.p ≡ p
+    pub points' : g'.p ≡ p'
+    pub count : g'.n ≡ n'
+
+  -- ---- What a trace gives, it gave before
+  given_saw : (i : ℕ) (tri : Tri) (w : Trace) → Given (saw i tri w) → Given w
+  given_saw i tri w given = elim (saw_either i tri w) [
+    | inl is ↦ subst Given is given
+    | inr is ↦ λ j x has. given j x (subst (λ (m : Trace). In (j, x) m.before) (sym is) (in_front (j, x) w.before ((i, tri) ∷ []) has))
+  ]
+
+  before_noted : (v : ℕ) (w : Trace) → ((noted v w).before ≡ w.before) × ((noted v w).seen ≡ w.seen)
+  before_noted v w = elim (noted_either v w) [
+    | inl is ↦ (ap (λ (m : Trace). m.before) is, ap (λ (m : Trace). m.seen) is)
+    | inr (_, is) ↦ (ap (λ (m : Trace). m.before) is, ap (λ (m : Trace). m.seen) is)
+  ]
+
+  given_noted : (v : ℕ) (w : Trace) → Given (noted v w) → Given w
+  given_noted v w given = λ j x has. given j x (subst (In (j, x)) (sym (before_noted v w).0) has)
+
+  given_marks : (xs : List (ℕ × ℕ)) (w m : Trace) → Marks traces jots xs w m → Given m → Given w
+  given_marks [] w m is given = subst Given is given
+  given_marks (x ∷ xs) w m (y, is, rest) given = given_noted x.0 w (subst Given is (given_marks xs y m rest given))
+
+  given_aims : (l : List Tri) (of : ℕ) (w m : Trace) → Aims traces jots l of w m → Given m → Given w
+  given_aims l of w m (inl (_, is)) given = subst Given is given
+  given_aims l of w m (inr (_, tri, _, is)) given = given_saw of tri w (subst Given is given)
+
+  given_flows : (g : Cdt) (t : ℕ) (q : Quad) (w m : Trace) → Flows traces jots g t q w m → Given m → Given w
+  given_flows g t q w m (x, y, marks, one, two) given =
+      given_marks ((q.b, t) ∷ (q.a, q.u) ∷ (q.d, q.u) ∷ (q.c, q.u) ∷ []) w x marks (given_aims (swapped g t q) q.mc x y one
+        (given_aims (repointed q.mc q.u t (swapped g t q)) q.nb y m two given))
+
+  given_settles : (n : ℕ) (all : Bool) (g : Cdt) (todo : List (ℕ × ℕ)) (w : Trace) (b : Budget) (h : Cdt) (m : Trace) (left : Budget)
+      → Settles traces jots n all g todo w b h m left → Given m → Given w
+  given_settles zero all g todo w b h m left (_, _, is, _) given = subst Given is given
+  given_settles (suc n) all g todo w b h m left (l, t, k, tri, _, _, inl (_, rest)) given =
+      given_settles n all g l w b h m left rest given
+  given_settles (suc n) all g todo w b h m left (l, t, k, tri, _, _, inr (q, _, _, _, other, _, y, is, inl (_, rest))) given =
+      given_saw q.u other w (subst Given is (given_settles n all g l y b h m left rest given))
+  given_settles (suc n) all g todo w b h m left (l, t, k, tri, _, _, inr (q, _, _, _, other, _, y, is, inr (_, y', flows, rest))) given =
+      given_saw q.u other w (subst Given is (given_flows g t q y y' flows
+        (given_settles n all (flipped g t q) (l ++ pushed all t q.u) y' (spent 1 b) h m left rest given)))
+
+  -- ---- The steps, side by side
+  marks_run : (xs : List (ℕ × ℕ)) (w m : Trace) (l l' : List Tri) (a a' : List ℕ) → Tw w l l' → En w a a'
+      → Marks traces jots xs w m → Tw m l l' × En m (written xs a) (written xs a') × Grow w m
+  marks_run [] w m l l' a a' twins ends is =
+      (subst (λ m. Tw m l l') (sym is) twins, subst (λ m. En m a a') (sym is) ends,
+        λ i yet. subst (λ (m : Trace). Touched base m.seen i) (sym is) yet)
+  marks_run (x ∷ xs) w m l l' a a' twins ends (y, is, rest) =
+      let twins' = subst (λ m. Tw m l l') (sym is) (twins_noted base l0 l0' Good x.0 w l l' twins) in
+      let ends' = subst (λ m. En m (set a (slot x.0) x.1) (set a' (slot x.0) x.1)) (sym is) (ends_write base a0 a0' w a a' x.0 x.1 ends) in
+      let (one, two, grow) = marks_run xs y m l l' _ _ twins' ends' rest in
+      (one, two, λ i yet. grow i (subst (λ s. Touched base s i) (sym (ap (λ (m : Trace). m.seen) is ∙ (before_noted x.0 w).1)) yet))
+
+  marks_mute : (xs : List (ℕ × ℕ)) → Marks blind mute xs tt tt
+  marks_mute [] = refl
+  marks_mute (x ∷ xs) = (tt, tt, marks_mute xs)
+
+  read_run : (l l' : List Tri) (a a' : List ℕ) (i : ℕ) (tri : Tri) (w m : Trace) → Tw w l l' → En w a a'
+      → get_elem? l i ≡ some tri → traces w i tri m → Given m
+      → Touched base m.seen i × Tw m l l' × En m a a' × Grow w m
+  read_run l l' a a' i tri w m twins ends at is given =
+      let (twins', here) = twins_saw base l0 l0' Good w l l' i tri twins at (λ x has. given i x (subst (λ (m : Trace). In (i, x) m.before) (sym is) has)) in
+      subst (λ (m : Trace). Touched base m.seen i × Tw m l l' × En m a a' × Grow w m) (sym is)
+        (here, twins', ends_saw base a0 a0' i tri w a a' ends, saw_grows i tri w twins.mark)
+    where
+    saw_grows : (i : ℕ) (tri : Tri) (w : Trace) → w.base ≡ base → Grow w (saw i tri w)
+    saw_grows i tri w mark j yet = elim (saw_either i tri w) [
+      | inl is ↦ subst (λ (m : Trace). Touched base m.seen j) (sym is) yet
+      | inr is ↦ subst (λ (m : Trace). Touched base m.seen j) (sym is) (elim yet [
+          | inl high ↦ inl high
+          | inr has ↦ inr (elim (same? j i) [
+            | inl e ↦ ap (get_elem? (set w.seen i w.base)) e
+                ∙ at_set_same w.seen i w.base (subst (◌< length w.seen) e (at_bound w.seen j has)) ∙ ap some mark
+            | inr e ↦ at_set_other w.seen i j w.base e ∙ has
+          ])
+        ])
+    ]
+
+  aims_run : (l l' : List Tri) (a a' : List ℕ) (of : ℕ) (w m : Trace) → Tw w l l' → En w a a'
+      → Aims traces jots l of w m → Given m
+      → (of ≢ NONE → Touched base m.seen of) × Tw m l l' × En m a a' × Grow w m × Aims blind mute l' of tt tt
+  aims_run l l' a a' of w m twins ends (inl (gone, is)) given =
+      (λ real. absurd (real gone), subst (λ m. Tw m l l') (sym is) twins, subst (λ m. En m a a') (sym is) ends,
+        (λ i yet. subst (λ (m : Trace). Touched base m.seen i) (sym is) yet), inl (gone, refl))
+  aims_run l l' a a' of w m twins ends (inr (real, tri, at, is)) given =
+      let (here, twins', ends', grow) = read_run l l' a a' of tri w m twins ends at is given in
+      (λ _. here, twins', ends', grow, inr (real, tri, sym (twins'.same of here) ∙ at, tt))
+
+  set_two : (w : Trace) (l l' : List Tri) (t : ℕ) (x x' : Tri) → Tw w l l' → Touched base w.seen t → Every Good x.v → x ≡ x'
+      → Tw w (set l t x) (set l' t x')
+  set_two w l l' t x x' twins touched corners is =
+      subst (λ y. Tw w (set l t x) (set l' t y)) is (twins_set base l0 l0' Good w l l' t x twins touched corners)
+
+  push_two : (w : Trace) (l l' : List Tri) (x x' : Tri) → Tw w l l' → Every Good x.v → x ≡ x'
+      → Tw w (l ++ x ∷ []) (l' ++ x' ∷ [])
+  push_two w l l' x x' twins corners is =
+      subst (λ y. Tw w (l ++ x ∷ []) (l' ++ y ∷ [])) is (twins_push base l0 l0' Good w l l' x twins corners)
+
+  aim_two : (w : Trace) (l l' : List Tri) (of old old' new new' : ℕ) → Tw w l l' → (of ≢ NONE → Touched base w.seen of)
+      → old ≡ old' → new ≡ new' → Tw w (repointed of old new l) (repointed of old' new' l')
+  aim_two w l l' of old old' new new' twins touched is is' =
+      subst (λ y. Tw w (repointed of old new l) (repointed of old' y l')) is'
+        (subst (λ y. Tw w (repointed of old new l) (repointed of y new l')) is (twins_aim base l0 l0' Good w l l' of old new twins touched))
+
+  points_two : (w : Trace) (g g' : Cdt) → Both w g g' → (v : ℕ) → Good v → point g.p v ≡ point g'.p v
+  points_two w g g' both v good = ap (λ l. point l v) both.points ∙ good ∙ ap (λ l. point l v) (sym both.points')
+
+  -- ---- The walk
+  abbrev spot : Found → ℕ
+  spot (T.Inside t) = t
+  spot (T.OnSide t k) = t
+
+  spot_is : (on : Option ℕ) (t : ℕ) → spot (elim on [ some k ↦ T.OnSide t k | none ↦ T.Inside t ]) ≡ t
+  spot_is none t = refl
+  spot_is (some k) t = refl
+
+  given_walks : (n : ℕ) (g : Cdt) (q : Point2) (t : ℕ) (w : Trace) (found : Found) (m : Trace)
+      → Walks traces jots n g q t w found m → Given m → Given w
+  given_walks zero g q t w found m none_ given = absurd none_
+  given_walks (suc n) g q t w found m (tri, at, y, is, inl (_, end)) given = given_saw t tri w (subst Given (end ∙ is) given)
+  given_walks (suc n) g q t w found m (tri, at, y, is, inr (u, _, rest)) given =
+      given_saw t tri w (subst Given is (given_walks n g q u y found m rest given))
+
+  walks_run : (n : ℕ) (g g' : Cdt) (q q' : Point2) (t : ℕ) (w : Trace) (found : Found) (m : Trace) → Both w g g' → q ≡ q'
+      → Walks traces jots n g q t w found m → Given m
+      → Both m g g' × Touched base m.seen (spot found) × Grow w m × Walks blind mute n g' q' t tt found tt
+  walks_run zero g g' q q' t w found m both is none_ given = absurd none_
+  walks_run (suc n) g g' q q' t w found m both is (tri, at, y, sees, rest) given =
+      let given' : Given y = elim rest [
+          | inl (_, end) ↦ subst Given end given
+          | inr (u, _, walk) ↦ given_walks n g q u y found m walk given
+        ] in
+      let (touched, twins, ends, grow) = read_run g.tris g'.tris g.at g'.at t tri w y both.twins both.ends at sees given' in
+      let now : Both y g g' = record {
+          twins = twins; ends = ends; last = both.last; points = both.points; points' = both.points'; count = both.count } in
+      let corners : Every (Alike g.p g'.p) tri.v =
+        every_map Good (Alike g.p g'.p) tri.v (points_two w g g' both) (twins.fine t tri touched at) in
+      let at' : get_elem? g'.tris t ≡ some tri = sym (twins.same t touched) ∙ at in
+      elim rest [
+    | inl (rests, end) ↦
+      let (on, _, _, spot_eq) = rests in
+      let touched' : Touched base y.seen (spot found) =
+        subst (Touched base y.seen) (sym (ap spot spot_eq ∙ spot_is on t)) touched in
+      let (one, two, three) = subst (λ (m : Trace). Both m g g' × Touched base m.seen (spot found) × Grow w m) (sym end) (now, touched', grow) in
+      (one, two, three, (tri, at', tt, tt, inl (rests_same g.p g'.p tri q q' t found is corners rests, refl)))
+    | inr (u, leaves, walk) ↦
+      let (one, two, three, walk') = walks_run n g g' q q' u y found m now is walk given in
+      (one, two, (λ i yet. three i (grow i yet)), (tri, at', tt, tt, inr (u, leaves_same g.p g'.p tri q q' u is corners leaves, walk')))
+  ]
+
+  -- ---- A pair
+  record Sound (q : Quad) : Type 0 where
+    a : Good q.a
+    b : Good q.b
+    c : Good q.c
+    d : Good q.d
+
+  sound : (l l' : List Tri) (w : Trace) (t k : ℕ) (q : Quad) → Tw w l l' → Touched base w.seen t → Touched base w.seen q.u
+      → Pair l t k q → Sound q
+  sound l l' w t k q twins one two (tri, other, j, at, is, (at', _), is') =
+      let (a, (b, (c, _))) : Every Good (q.a ∷ q.b ∷ q.c ∷ []) =
+        subst (Every Good) (ap (λ (x : Tri). x.v) is) (every_turn Good tri.v k (twins.fine t tri one at)) in
+      let (d, _) : Every Good (q.d ∷ q.c ∷ q.b ∷ []) =
+        subst (Every Good) (ap (λ (x : Tri). x.v) is') (every_turn Good other.v j (twins.fine q.u other two at')) in
+      record { a = a; b = b; c = c; d = d }
+
+  -- ---- A flip
+  flows_run : (g g' : Cdt) (t : ℕ) (q : Quad) (w m : Trace) → Both w g g' → Touched base w.seen t → Touched base w.seen q.u → Sound q
+      → Flows traces jots g t q w m → Given m
+      → Both m (flipped g t q) (flipped g' t q) × Grow w m × Flows blind mute g' t q tt tt
+  flows_run g g' t q w m both one two s (x, y, marks, first, second) given =
+      let xs = (q.b, t) ∷ (q.a, q.u) ∷ (q.d, q.u) ∷ (q.c, q.u) ∷ [] in
+      let start : Tw w (swapped g t q) (swapped g' t q) =
+        set_two w _ _ q.u _ _ (set_two w g.tris g'.tris t _ _ both.twins one (s.a, (s.b, (s.d, tt))) refl) two (s.a, (s.d, (s.c, tt))) refl in
+      let given_y : Given y = given_aims (repointed q.mc q.u t (swapped g t q)) q.nb y m second given in
+      let (tw₁, en₁, grow₁) = marks_run xs w x (swapped g t q) (swapped g' t q) g.at g'.at start both.ends marks in
+      let (yet₂, tw₂, en₂, grow₂, aims₂) = aims_run (swapped g t q) (swapped g' t q) _ _ q.mc x y tw₁ en₁ first given_y in
+      let tw₂' = aim_two y _ _ q.mc q.u q.u t t tw₂ yet₂ refl refl in
+      let (yet₃, tw₃, en₃, grow₃, aims₃) = aims_run (repointed q.mc q.u t (swapped g t q)) (repointed q.mc q.u t (swapped g' t q)) _ _ q.nb y m tw₂' en₂ second given in
+      ( record { twins = aim_two m _ _ q.nb t t q.u q.u tw₃ yet₃ refl refl; ends = en₃; last = refl;
+          points = both.points; points' = both.points'; count = both.count }
+      , (λ i yet. grow₃ i (grow₂ i (grow₁ i yet)))
+      , (tt, tt, marks_mute xs, aims₂, aims₃) )
+
+  -- ---- The list of sides
+  abbrev Listed : Trace → List (ℕ × ℕ) → Type 0
+  Listed w = Every (λ e. Touched base w.seen e.0)
+
+  listed_grow : (w m : Trace) (l : List (ℕ × ℕ)) → Grow w m → Listed w l → Listed m l
+  listed_grow w m l grow = every_map (λ e. Touched base w.seen e.0) (λ e. Touched base m.seen e.0) l (λ e. grow e.0)
+
+  listed_pushed : (all : Bool) (w : Trace) (t u : ℕ) → Touched base w.seen t → Touched base w.seen u → Listed w (pushed all t u)
+  listed_pushed true w t u one two = (one, (two, (one, (two, tt))))
+  listed_pushed false w t u one two = (one, (two, tt))
+
+  settles_run : (n : ℕ) (all : Bool) (g g' : Cdt) (todo : List (ℕ × ℕ)) (w : Trace) (b b' : Budget) (h : Cdt) (m : Trace) (left : Budget)
+      → Both w g g' → Listed w todo → Settles traces jots n all g todo w b h m left → Given m
+      → (h' : Cdt) × (k : ℕ) × Both m h h' × Grow w m × (left ≡ charges k b)
+        × Settles blind mute n all g' todo tt b' h' tt (charges k b')
+  settles_run zero all g g' todo w b b' h m left both listed (none_, is, end, paid) given =
+      (g', 0, subst (λ m. Both m h g') (sym end) (subst (λ h. Both w h g') (sym is) both),
+        (λ i yet. subst (λ (m : Trace). Touched base m.seen i) (sym end) yet), paid, (none_, refl, refl, refl))
+  settles_run (suc n) all g g' todo w b b' h m left both listed (l, t, k, tri, todo_is, at, rest) given =
+      let listed' : Listed w (l ++ (t, k) ∷ []) = subst (Listed w) todo_is listed in
+      let touched : Touched base w.seen t = (every_right (λ e. Touched base w.seen e.0) l ((t, k) ∷ []) listed').0 in
+      let others : Listed w l = every_left (λ e. Touched base w.seen e.0) l ((t, k) ∷ []) listed' in
+      let at' : get_elem? g'.tris t ≡ some tri = sym (both.twins.same t touched) ∙ at in
+      elim rest [
+    | inl (still, next) ↦
+      let (h', c, one, two, paid, run) = settles_run n all g g' l w b b' h m left both others next given in
+      (h', c, one, two, paid, (l, t, k, tri, todo_is, at', inl (still, run)))
+    | inr (q, pair, real, free, other, there, y, is, after) ↦
+      let given_y : Given y = elim after [
+          | inl (_, next) ↦ given_settles n all g l y b h m left next given
+          | inr (_, z, flows, next) ↦ given_flows g t q y z flows
+              (given_settles n all (flipped g t q) (l ++ pushed all t q.u) z (spent 1 b) h m left next given)
+        ] in
+      let (yet_u, twins, ends, grow) = read_run g.tris g'.tris g.at g'.at q.u other w y both.twins both.ends there is given_y in
+      let now : Both y g g' = record {
+          twins = twins; ends = ends; last = both.last; points = both.points; points' = both.points'; count = both.count } in
+      let yet_t = grow t touched in
+      let there' : get_elem? g'.tris q.u ≡ some other = sym (twins.same q.u yet_u) ∙ there in
+      let pair' = pair_same g.tris g'.tris t k q (twins.same t yet_t) (twins.same q.u yet_u) pair in
+      let s = sound g.tris g'.tris y t k q twins yet_t yet_u pair in
+      let same = points_two y g g' now in
+      let circle : inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d)
+            ≡ inside (point g'.p q.a) (point g'.p q.b) (point g'.p q.c) (point g'.p q.d) =
+        ap (λ x. inside x (point g.p q.b) (point g.p q.c) (point g.p q.d)) (same q.a s.a)
+        ∙ ap (λ x. inside (point g'.p q.a) x (point g.p q.c) (point g.p q.d)) (same q.b s.b)
+        ∙ ap (λ x. inside (point g'.p q.a) (point g'.p q.b) x (point g.p q.d)) (same q.c s.c)
+        ∙ ap (inside (point g'.p q.a) (point g'.p q.b) (point g'.p q.c)) (same q.d s.d) in
+      elim after [
+        | inl (out, next) ↦
+          let (h', c, one, two, paid, run) = settles_run n all g g' l y b b' h m left now (listed_grow w y l grow others) next given in
+          (h', c, one, (λ i yet. two i (grow i yet)), paid, (l, t, k, tri, todo_is, at',
+            inr (q, pair', real, free, other, there', tt, tt, inl (subst (λ x. x Q.≤ 𝟘) circle out, run))))
+        | inr (inner, z, flows, next) ↦
+          let given_z : Given z = given_settles n all (flipped g t q) (l ++ pushed all t q.u) z (spent 1 b) h m left next given in
+          let (both', grow', flows') = flows_run g g' t q y z now yet_t yet_u s flows given_z in
+          let listed_z : Listed z (l ++ pushed all t q.u) =
+            every_both (λ e. Touched base z.seen e.0) l (pushed all t q.u)
+              (listed_grow w z l (λ i yet. grow' i (grow i yet)) others)
+              (listed_pushed all z t q.u (grow' t yet_t) (grow' q.u yet_u)) in
+          let (h', c, one, two, paid, run) = settles_run n all (flipped g t q) (flipped g' t q) (l ++ pushed all t q.u) z
+            (spent 1 b) (spent 1 b') h m left both' listed_z next given in
+          (h', suc c, one, (λ i yet. two i (grow' i (grow i yet))), paid, (l, t, k, tri, todo_is, at',
+            inr (q, pair', real, free, other, there', tt, tt, inr (subst (λ x. 𝟘 Q.< x) circle inner, tt, flows', run))))
+      ]
+  ]
+
+  -- ---- A split
+  two_more : (l : List Tri) (x y : Tri) → (l ++ x ∷ []) ++ y ∷ [] ≡ l ++ x ∷ y ∷ []
+  two_more [] x y = refl
+  two_more (z ∷ l) x y = ap (z ∷◌) (two_more l x y)
+
+  cuts_run : (g g' : Cdt) (e : ℕ) (found : Found) (w : Trace) (h : Cdt) (m : Trace) (todo : List (ℕ × ℕ)) → Both w g g' → Good e
+      → Touched base w.seen (spot found) → Cuts traces jots g e found w h m todo → Given m
+      → (h' : Cdt) × Both m h h' × Grow w m × Listed m todo × Cuts blind mute g' e found tt h' tt todo
+  cuts_run g g' e (T.Inside t) w h m todo both good touched
+      (a, b, c, na, nb, nc, ca, cb, cc, at, h_is, x, y, marks, first, second, todo_is) given =
+      let t1 = length g.tris in
+      let t1' = length g'.tris in
+      let same : t1 ≡ t1' = both.twins.size in
+      let next : t1 + 1 ≡ t1' + 1 = ap (λ n. n + 1) same in
+      let (a', (b', (c', _))) : Every Good (a ∷ b ∷ c ∷ []) = both.twins.fine t (tri3 a b c na nb nc ca cb cc) touched at in
+      let at' = sym (both.twins.same t touched) ∙ at in
+      let l = cut3 g t e a b c na nb nc ca cb cc in
+      let l' = cut3 g' t e a b c na nb nc ca cb cc in
+      let one : Tw w (set g.tris t (tri3 e b c na t1 (t1 + 1) ca 0 0)) (set g'.tris t (tri3 e b c na t1' (t1' + 1) ca 0 0)) =
+        set_two w g.tris g'.tris t _ _ both.twins touched (good, (b', (c', tt))) (ap (λ n. tri3 e b c na n (n + 1) ca 0 0) same) in
+      let two = push_two w _ _ (tri3 e c a nb (t1 + 1) t cb 0 0) (tri3 e c a nb (t1' + 1) t cb 0 0) one (good, (c', (a', tt)))
+        (ap (λ n. tri3 e c a nb n t cb 0 0) next) in
+      let three = push_two w _ _ (tri3 e a b nc t t1 cc 0 0) (tri3 e a b nc t t1' cc 0 0) two (good, (a', (b', tt)))
+        (ap (λ n. tri3 e a b nc t n cc 0 0) same) in
+      let start : Tw w l l' = subst (λ x. Tw w x l') (two_more _ _ _) (subst (Tw w _) (two_more _ _ _) three) in
+      let xs : ℕ → List (ℕ × ℕ) = λ n. (c, n) ∷ (e, n + 1) ∷ (a, n + 1) ∷ (b, n + 1) ∷ [] in
+      let given_y : Given y = given_aims (repointed nb t t1 l) nc y m second given in
+      let (tw₁, en₁, grow₁) = marks_run (xs t1) w x l l' g.at g'.at start both.ends marks in
+      let (yet₂, tw₂, en₂, grow₂, aims₂) = aims_run l l' _ _ nb x y tw₁ en₁ first given_y in
+      let tw₂' = aim_two y l l' nb t t t1 t1' tw₂ yet₂ refl same in
+      let (yet₃, tw₃, en₃, grow₃, aims₃) = aims_run (repointed nb t t1 l) (repointed nb t t1' l') _ _ nc y m tw₂' en₂ second given in
+      let grow : Grow w m = λ i yet. grow₃ i (grow₂ i (grow₁ i yet)) in
+      let done : Both m (split3 g t e a b c na nb nc ca cb cc) (split3 g' t e a b c na nb nc ca cb cc) = record {
+          twins = aim_two m _ _ nc t t (t1 + 1) (t1' + 1) tw₃ yet₃ refl next;
+          ends = subst (λ n. En m (written (xs t1) g.at) (written (xs n) g'.at)) same en₃;
+          last = next; points = both.points; points' = both.points'; count = both.count } in
+      ( split3 g' t e a b c na nb nc ca cb cc
+      , subst (λ h. Both m h (split3 g' t e a b c na nb nc ca cb cc)) (sym h_is) done
+      , grow
+      , subst (Listed m) (sym todo_is)
+          (grow t touched, (inl both.twins.more, (inl (omega only (both.twins.more)), tt)))
+      , (a, b, c, na, nb, nc, ca, cb, cc, at', refl, tt, tt, marks_mute (xs t1'), aims₂, aims₃,
+          todo_is ∙ ap (λ n. (t, 0) ∷ (n, 0) ∷ (n + 1, 0) ∷ []) same) )
+  cuts_run g g' e (T.OnSide t k) w h m todo both good touched
+      (q, pair, real, h_is, other, there, v, is, x, y, marks, first, second, todo_is) given =
+      let t1 = length g.tris in
+      let t1' = length g'.tris in
+      let same : t1 ≡ t1' = both.twins.size in
+      let next : t1 + 1 ≡ t1' + 1 = ap (λ n. n + 1) same in
+      let l = cut4 g t e q in
+      let l' = cut4 g' t e q in
+      let xs : ℕ → List (ℕ × ℕ) = λ n. (q.a, n) ∷ (q.c, q.u) ∷ (q.d, n + 1) ∷ (e, n + 1) ∷ (q.b, n + 1) ∷ [] in
+      let given_y : Given y = given_aims (repointed q.nb t t1 l) q.mc y m second given in
+      let given_x : Given x = given_aims l q.nb x y first given_y in
+      let given_v : Given v = given_marks (xs t1) v x marks given_x in
+      let (yet_u, twins, ends, grow₀) = read_run g.tris g'.tris g.at g'.at q.u other w v both.twins both.ends there is given_v in
+      let yet_t = grow₀ t touched in
+      let there' : get_elem? g'.tris q.u ≡ some other = sym (twins.same q.u yet_u) ∙ there in
+      let pair' = pair_same g.tris g'.tris t k q (twins.same t yet_t) (twins.same q.u yet_u) pair in
+      let s = sound g.tris g'.tris v t k q twins yet_t yet_u pair in
+      let one = set_two v g.tris g'.tris t (tri3 q.a q.b e (t1 + 1) t1 q.nc q.m 0 q.cc) (tri3 q.a q.b e (t1' + 1) t1' q.nc q.m 0 q.cc)
+        twins yet_t (s.a, (s.b, (good, tt))) (ap (λ n. tri3 q.a q.b e (n + 1) n q.nc q.m 0 q.cc) same) in
+      let two = push_two v _ _ (tri3 q.a e q.c q.u q.nb t q.m q.cb 0) (tri3 q.a e q.c q.u q.nb t q.m q.cb 0) one
+        (s.a, (good, (s.c, tt))) refl in
+      let three = set_two v _ _ q.u (tri3 q.d q.c e t1 (t1 + 1) q.mb q.m 0 q.ub) (tri3 q.d q.c e t1' (t1' + 1) q.mb q.m 0 q.ub)
+        two yet_u (s.d, (s.c, (good, tt))) (ap (λ n. tri3 q.d q.c e n (n + 1) q.mb q.m 0 q.ub) same) in
+      let start : Tw v l l' = push_two v _ _ (tri3 q.d e q.b t q.mc q.u q.m q.uc 0) (tri3 q.d e q.b t q.mc q.u q.m q.uc 0) three
+        (s.d, (good, (s.b, tt))) refl in
+      let (tw₁, en₁, grow₁) = marks_run (xs t1) v x l l' g.at g'.at start ends marks in
+      let (yet₂, tw₂, en₂, grow₂, aims₂) = aims_run l l' _ _ q.nb x y tw₁ en₁ first given_y in
+      let tw₂' = aim_two y l l' q.nb t t t1 t1' tw₂ yet₂ refl same in
+      let (yet₃, tw₃, en₃, grow₃, aims₃) = aims_run (repointed q.nb t t1 l) (repointed q.nb t t1' l') _ _ q.mc y m tw₂' en₂ second given in
+      let grow : Grow v m = λ i yet. grow₃ i (grow₂ i (grow₁ i yet)) in
+      let done : Both m (split4 g t e q) (split4 g' t e q) = record {
+          twins = aim_two m _ _ q.mc q.u q.u (t1 + 1) (t1' + 1) tw₃ yet₃ refl next;
+          ends = subst (λ n. En m (written (xs t1) g.at) (written (xs n) g'.at)) same en₃;
+          last = next; points = both.points; points' = both.points'; count = both.count } in
+      ( split4 g' t e q
+      , subst (λ h. Both m h (split4 g' t e q)) (sym h_is) done
+      , (λ i yet. grow i (grow₀ i yet))
+      , subst (Listed m) (sym todo_is)
+          (grow t yet_t, (inl both.twins.more, (grow q.u yet_u, (inl (omega only (both.twins.more)), tt))))
+      , (q, pair', real, refl, other, there', tt, tt, tt, tt, marks_mute (xs t1'), aims₂, aims₃,
+          todo_is ∙ ap (λ n. (t, 2) ∷ (n, 1) ∷ (q.u, 2) ∷ (n + 1, 1) ∷ []) same) )
+
+  given_cuts : (g : Cdt) (e : ℕ) (found : Found) (w : Trace) (h : Cdt) (m : Trace) (todo : List (ℕ × ℕ))
+      → Cuts traces jots g e found w h m todo → Given m → Given w
+  given_cuts g e (T.Inside t) w h m todo (a, b, c, na, nb, nc, ca, cb, cc, at, h_is, x, y, marks, first, second, todo_is) given =
+      let l = cut3 g t e a b c na nb nc ca cb cc in
+      let n = length g.tris in
+      given_marks ((c, n) ∷ (e, n + 1) ∷ (a, n + 1) ∷ (b, n + 1) ∷ []) w x marks
+        (given_aims l nb x y first (given_aims (repointed nb t n l) nc y m second given))
+  given_cuts g e (T.OnSide t k) w h m todo (q, pair, real, h_is, other, there, v, is, x, y, marks, first, second, todo_is) given =
+      let l = cut4 g t e q in
+      let n = length g.tris in
+      given_saw q.u other w (subst Given is
+        (given_marks ((q.a, n) ∷ (q.c, q.u) ∷ (q.d, n + 1) ∷ (e, n + 1) ∷ (q.b, n + 1) ∷ []) v x marks
+          (given_aims l q.nb x y first (given_aims (repointed q.nb t n l) q.mc y m second given))))
+
+  -- ---- The insertions
+  given_inserts : (g : Cdt) (e : ℕ) (w : Trace) (b : Budget) (h : Cdt) (m : Trace) (left : Budget)
+      → Inserts traces jots g e w b h m left → Given m → Given w
+  given_inserts g e w b h m left (n, found, x, walk, s, y, todo, cut, turns, settle) given =
+      given_walks n g (point g.p e) g.last w found x walk (given_cuts g e found x s y todo cut
+        (given_settles turns false s todo y b h m left settle given))
+
+  inserts_run : (g g' : Cdt) (e : ℕ) (w : Trace) (b b' : Budget) (h : Cdt) (m : Trace) (left : Budget) → Both w g g' → Good e
+      → Inserts traces jots g e w b h m left → Given m
+      → (h' : Cdt) × (k : ℕ) × Both m h h' × (left ≡ charges k b) × Inserts blind mute g' e tt b' h' tt (charges k b')
+  inserts_run g g' e w b b' h m left both good (n, found, x, walk, s, y, todo, cut, turns, settle) given =
+      let given_y : Given y = given_settles turns false s todo y b h m left settle given in
+      let given_x : Given x = given_cuts g e found x s y todo cut given_y in
+      let (both₁, touched, _, walk') = walks_run n g g' (point g.p e) (point g'.p e) g.last w found x both
+        (points_two w g g' both e good) walk given_x in
+      let walk'' = subst (λ t. Walks blind mute n g' (point g'.p e) t tt found tt) both.last walk' in
+      let (s', both₂, _, listed, cut') = cuts_run g g' e found x s y todo both₁ good touched cut given_y in
+      let (h', k, both₃, _, paid, settle') = settles_run turns false s s' todo y b b' h m left both₂ listed settle given in
+      (h', k, both₃, paid, (n, found, tt, walk'', s', tt, todo, cut', turns, settle'))
+
+  given_row : (g : Cdt) (es : List ℕ) (w : Trace) (b : Budget) (h : Cdt) (m : Trace) (left : Budget)
+      → Row traces jots g es w b h m left → Given m → Given w
+  given_row g [] w b h m left (_, is, _) given = subst Given is given
+  given_row g (e ∷ es) w b h m left (s, x, c, one, rest) given =
+      given_inserts g e w (spent 1 b) s x c one (given_row s es x c h m left rest given)
+
+  pub row_run : (g g' : Cdt) (es : List ℕ) (w : Trace) (b b' : Budget) (h : Cdt) (m : Trace) (left : Budget) → Both w g g' → Every Good es
+      → Row traces jots g es w b h m left → Given m
+      → (h' : Cdt) × (k : ℕ) × Both m h h' × (left ≡ charges k b) × Row blind mute g' es tt b' h' tt (charges k b')
+  row_run g g' [] w b b' h m left both good (is, end, paid) given =
+      (g', 0, subst (λ m. Both m h g') (sym end) (subst (λ h. Both w h g') (sym is) both), paid, (refl, refl, refl))
+  row_run g g' (e ∷ es) w b b' h m left both (good, others) (s, x, c, one, rest) given =
+      let (s', j, both₁, paid, one') = inserts_run g g' e w (spent 1 b) (spent 1 b') s x c both good one
+        (given_row s es x c h m left rest given) in
+      let (h', k, both₂, paid', rest') = row_run s s' es x c (charges j (spent 1 b')) h m left both₁ others rest given in
+      (h', suc (j + k), both₂,
+        paid' ∙ ap (charges k) paid ∙ more_charges j k (spent 1 b),
+        (s', tt, charges j (spent 1 b'), one', subst (λ left. Row blind mute s' es tt (charges j (spent 1 b')) h' tt left)
+          (more_charges j k (spent 1 b')) rest'))

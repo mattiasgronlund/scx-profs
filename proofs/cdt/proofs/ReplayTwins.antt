@@ -1,0 +1,398 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ReplayTwins ⦃this_target : ThisTarget⦄ where
+
+-- Two lists of triangles side by side: they agree at each name that the trace has, and no other name has a new value.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.specs.Mesh use NONE, slot, turn
+from Rattle.cdt.specs.Replay use Every, fresh, noted, saw
+from Rattle.cdt.specs.ReplayRuns use In
+from Rattle.cdt.specs.Steps use aimed, repointed, written
+from Rattle.cdt.types use Tri, replay-Trace as Trace
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_end, at_front, at_set_other, at_set_same, has_some, same_elements
+from native.Bool use ltb
+from native.List use get_elem?, get_elem?-eq-none, length, length-append, length-set, set, set_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub yes? : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+yes? true = inl refl
+yes? false = inr refl
+
+pub look : {B : Type 0} (o : Option B) → (o ≡ none) ⊎ ((x : B) × (o ≡ some x))
+look none = inl refl
+look (some x) = inr (x, refl)
+
+-- ---- Membership
+pub in_front : {B : Type 0} (x : B) (l r : List B) → In x l → In x (l ++ r)
+in_front x l r (n, is) = (n, at_front l r n (at_bound l n is) ∙ is)
+
+pub in_end : {B : Type 0} (x : B) (l : List B) → In x (l ++ x ∷ [])
+in_end x l = (length l, at_end l x)
+
+pub in_snoc : {B : Type 0} (x y : B) (l : List B) → In x (l ++ y ∷ []) → In x l ⊎ (x ≡ y)
+in_snoc x y l (n, is) = elim (low? n (length l)) [
+  | inl low ↦ inl (n, sym (at_front l (y ∷ []) n low) ∙ is)
+  | inr high ↦
+    let bound = at_bound (l ++ y ∷ []) n is in
+    let n_is : n ≡ length l = omega only (high, bound, length-append l (y ∷ [])) in
+    inr (grind only (is, n_is, at_end l y))
+]
+
+pub every_in : {B : Type 0} (M : B → Type 0) (l : List B) → Every M l → (x : B) → In x l → M x
+every_in M [] _ x (n, is) = absurd (grind only is)
+every_in M (y ∷ l) (one, rest) x (zero, is) = subst M (grind only is) one
+every_in M (y ∷ l) (one, rest) x (suc n, is) = every_in M l rest x (n, is)
+
+pub every_turn : (M : ℕ → Type 0) (l : List ℕ) (k : ℕ) → Every M l → Every M (turn l k)
+every_turn M (x ∷ y ∷ z ∷ []) zero all = all
+every_turn M (x ∷ y ∷ z ∷ []) (suc zero) (a, (b, (c, _))) = (b, (c, (a, tt)))
+every_turn M (x ∷ y ∷ z ∷ []) (suc (suc _)) (a, (b, (c, _))) = (c, (a, (b, tt)))
+every_turn M [] k all = all
+every_turn M (x ∷ []) k all = all
+every_turn M (x ∷ y ∷ []) k all = all
+every_turn M (x ∷ y ∷ z ∷ u ∷ l) k all = all
+
+carry : (good : ℕ → Type 0) (a b : Tri) → a ≡ b → Every good a.v → Every good b.v
+carry good a b is all = subst (λ (x : Tri). Every good x.v) is all
+
+-- ---- The marks
+-- The name i is new, or it has the mark of this block.
+abbrev pub Touched : (base : ℕ) → List ℕ → ℕ → Type 0
+Touched base seen i = (base ≤ i) ⊎ (get_elem? seen i ≡ some base)
+
+pub touched? : (base : ℕ) (seen : List ℕ) (i : ℕ) → base ≤ length seen
+    → Touched base seen i ⊎ ((i < base) × (mark : ℕ) × (get_elem? seen i ≡ some mark) × (mark ≢ base))
+touched? base seen i room = elim (low? i base) [
+  | inr high ↦ inl (inl high)
+  | inl low ↦
+    let (mark, is) = has_some seen i (omega only (low, room)) in
+    elim (same? mark base) [ inl same ↦ inl (inr (is ∙ ap some same)) | inr other ↦ inr (low, mark, is, other) ]
+]
+
+saw_again : (i : ℕ) (tri : Tri) (w : Trace) → Touched w.base w.seen i → saw i tri w ≡ w
+saw_again i tri w (inl high) = grind (high)
+saw_again i tri w (inr mark) = grind (mark)
+
+saw_first : (i : ℕ) (tri : Tri) (w : Trace) (mark : ℕ) → i < w.base → get_elem? w.seen i ≡ some mark → mark ≢ w.base
+    → saw i tri w ≡ record {
+      base = w.base; seen = set w.seen i w.base; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices }
+saw_first i tri w mark low is other = grind (low, is, other)
+
+-- What a note of the trace is: nothing, or a new last entry
+abbrev first_time : (i : ℕ) (tri : Tri) → Trace → Trace
+first_time i tri w = record {
+  base = w.base; seen = set w.seen i w.base; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices }
+
+pub saw_either : (i : ℕ) (tri : Tri) (w : Trace) → (saw i tri w ≡ w)
+    ⊎ (saw i tri w ≡ record {
+      base = w.base; seen = set w.seen i w.base; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices })
+saw_either i tri w = elim (ltb i w.base) as (λ e.
+    (cond e (cond (fresh w.base w.seen i) (first_time i tri w) w) w ≡ w)
+    ⊎ (cond e (cond (fresh w.base w.seen i) (first_time i tri w) w) w ≡ first_time i tri w)) [
+  | false ↦ inl refl
+  | true ↦ elim (fresh w.base w.seen i) as (λ e.
+      (cond e (first_time i tri w) w ≡ w) ⊎ (cond e (first_time i tri w) w ≡ first_time i tri w)) [
+    | false ↦ inl refl
+    | true ↦ inr refl
+  ]
+]
+
+fresh_low : (base : ℕ) (marks : List ℕ) (i : ℕ) → fresh base marks i ≡ true → i < length marks
+fresh_low base marks i is = elim (low? i (length marks)) [
+  | inl low ↦ low
+  | inr high ↦ absurd (grind only (is, get_elem?-eq-none marks high))
+]
+
+pub noted_either : (v : ℕ) (w : Trace) → (noted v w ≡ w)
+    ⊎ ((slot v < length w.anchored) × (noted v w ≡ record {
+      base = w.base; seen = w.seen; anchored = set w.anchored (slot v) w.base; before = w.before; vertices = w.vertices ++ v ∷ [] }))
+noted_either v w = elim (yes? (fresh w.base w.anchored (slot v))) [
+  | inl is ↦ inr (fresh_low w.base w.anchored (slot v) is, grind only (is))
+  | inr is ↦ inl (grind only (is))
+]
+
+-- A name without a new entry has a mark already.
+pub noted_mark : (v : ℕ) (w : Trace) → noted v w ≡ w → slot v < length w.anchored
+    → get_elem? w.anchored (slot v) ≡ some w.base
+noted_mark v w is low =
+    let (mark, at) = has_some w.anchored (slot v) low in
+    elim (same? mark w.base) [
+  | inl same ↦ at ∙ ap some same
+  | inr other ↦
+    let new : noted v w ≡ record {
+      base = w.base; seen = w.seen; anchored = set w.anchored (slot v) w.base; before = w.before; vertices = w.vertices ++ v ∷ [] } = grind (at, other) in
+    let long : length (w.vertices ++ v ∷ []) ≡ length w.vertices = ap (λ (x : Trace). length x.vertices) (sym new ∙ is) in
+    absurd (omega only (long, length-append w.vertices (v ∷ [])))
+]
+
+mod _ (base : ℕ) (l0 l0' : List Tri) (good : ℕ → Type 0) where
+  pub record Twins (w : Trace) (l l' : List Tri) : Type 0 where
+    pub mark : w.base ≡ base
+    pub room : base ≤ length w.seen
+    pub more : base ≤ length l
+    pub size : length l ≡ length l'
+    pub same : (i : ℕ) → Touched base w.seen i → get_elem? l i ≡ get_elem? l' i
+    pub fine : (i : ℕ) (tri : Tri) → Touched base w.seen i → get_elem? l i ≡ some tri → Every good tri.v
+    pub kept : (i : ℕ) → (Touched base w.seen i → ⊥) → (get_elem? l i ≡ get_elem? l0 i) × (get_elem? l' i ≡ get_elem? l0' i)
+    pub noted : (i : ℕ) (tri : Tri) → In (i, tri) w.before
+        → (i < base) × (get_elem? w.seen i ≡ some base) × (get_elem? l0 i ≡ some tri)
+    pub every : (i : ℕ) → i < base → get_elem? w.seen i ≡ some base → (tri : Tri) × In (i, tri) w.before
+
+  -- A write at a name that the trace has
+  pub twins_set : (w : Trace) (l l' : List Tri) (t : ℕ) (tri : Tri) → Twins w l l' → Touched base w.seen t → Every good tri.v
+      → Twins w (set l t tri) (set l' t tri)
+  twins_set w l l' t tri twins touched corners =
+      let at : (i : ℕ) → (get_elem? (set l t tri) i ≡ get_elem? (set l' t tri) i × ((x : Tri) → get_elem? (set l t tri) i ≡ some x → Every good x.v))
+            ⊎ (i ≢ t) = λ i. elim (same? i t) [
+          | inr other ↦ inr other
+          | inl is ↦ inl (elim (low? t (length l)) [
+            | inl low ↦
+              let one = at_set_same l t tri low in
+              let two = at_set_same l' t tri (omega only (low, twins.size)) in
+              (grind only (one, two, is), λ x eq. carry good tri x (grind only (one, eq, is)) corners)
+            | inr high ↦
+              let one = get_elem?-eq-none (set l t tri) (omega only (high, is, length-set l t tri)) in
+              let two = get_elem?-eq-none (set l' t tri) (omega only (high, is, length-set l' t tri, twins.size)) in
+              (one ∙ sym two, λ x eq. absurd (grind only (one, eq)))
+          ])
+        ] in
+      record {
+        mark = twins.mark;
+        room = twins.room;
+        more = omega only (twins.more, length-set l t tri);
+        size = length-set l t tri ∙ twins.size ∙ sym (length-set l' t tri);
+        same = λ i yet. elim (at i) [
+          | inl (is, _) ↦ is
+          | inr other ↦ at_set_other l t i tri other ∙ twins.same i yet ∙ sym (at_set_other l' t i tri other)
+        ];
+        fine = λ i x yet eq. elim (at i) [
+          | inl (_, all) ↦ all x eq
+          | inr other ↦ twins.fine i x yet (sym (at_set_other l t i tri other) ∙ eq)
+        ];
+        kept = λ i never.
+          let other : i ≢ t = λ is. never (subst (Touched base w.seen) (sym is) touched) in
+          (at_set_other l t i tri other ∙ (twins.kept i never).0, at_set_other l' t i tri other ∙ (twins.kept i never).1);
+        noted = twins.noted;
+        every = twins.every;
+      }
+
+  -- A new triangle
+  pub twins_push : (w : Trace) (l l' : List Tri) (tri : Tri) → Twins w l l' → Every good tri.v
+      → Twins w (l ++ tri ∷ []) (l' ++ tri ∷ [])
+  twins_push w l l' tri twins corners =
+      let long = length-append l (tri ∷ []) in
+      let long' = length-append l' (tri ∷ []) in
+      let at : (i : ℕ) → ((i < length l) × (get_elem? (l ++ tri ∷ []) i ≡ get_elem? l i) × (get_elem? (l' ++ tri ∷ []) i ≡ get_elem? l' i))
+            ⊎ ((length l ≤ i) × ((get_elem? (l ++ tri ∷ []) i ≡ get_elem? (l' ++ tri ∷ []) i)
+              × ((x : Tri) → get_elem? (l ++ tri ∷ []) i ≡ some x → Every good x.v))) = λ i. elim (low? i (length l)) [
+          | inl low ↦ inl (low, at_front l (tri ∷ []) i low, at_front l' (tri ∷ []) i (omega only (low, twins.size)))
+          | inr high ↦ inr (high, elim (same? i (length l)) [
+            | inl is ↦
+              let one : get_elem? (l ++ tri ∷ []) i ≡ some tri = ap (get_elem? (l ++ tri ∷ [])) is ∙ at_end l tri in
+              let two : get_elem? (l' ++ tri ∷ []) i ≡ some tri = ap (get_elem? (l' ++ tri ∷ [])) (is ∙ twins.size) ∙ at_end l' tri in
+              (one ∙ sym two, λ x eq. carry good tri x (grind only (one, eq)) corners)
+            | inr other ↦
+              let one = get_elem?-eq-none (l ++ tri ∷ []) (omega only (high, other, long)) in
+              let two = get_elem?-eq-none (l' ++ tri ∷ []) (omega only (high, other, long', twins.size)) in
+              (one ∙ sym two, λ x eq. absurd (grind only (one, eq)))
+          ])
+        ] in
+      record {
+        mark = twins.mark;
+        room = twins.room;
+        more = omega only (twins.more, long);
+        size = omega only (long, long', twins.size);
+        same = λ i yet. elim (at i) [
+          | inl (_, one, two) ↦ one ∙ twins.same i yet ∙ sym two
+          | inr (_, (is, _)) ↦ is
+        ];
+        fine = λ i x yet eq. elim (at i) [
+          | inl (_, one, _) ↦ twins.fine i x yet (sym one ∙ eq)
+          | inr (_, (_, all)) ↦ all x eq
+        ];
+        kept = λ i never. elim (at i) [
+          | inl (_, one, two) ↦ (one ∙ (twins.kept i never).0, two ∙ (twins.kept i never).1)
+          | inr (high, _) ↦ absurd (never (inl (omega only (high, twins.more))))
+        ];
+        noted = twins.noted;
+        every = twins.every;
+      }
+
+  -- A read: from then on the trace has the name.
+  pub twins_saw : (w : Trace) (l l' : List Tri) (i : ℕ) (tri : Tri) → Twins w l l' → get_elem? l i ≡ some tri
+      → ((x : Tri) → In (i, x) (saw i tri w).before → (get_elem? l0' i ≡ some x) × Every good x.v)
+      → Twins (saw i tri w) l l' × Touched base (saw i tri w).seen i
+  twins_saw w l l' i tri twins at final = elim (touched? base w.seen i twins.room) [
+    | inl yet ↦
+      let same = saw_again i tri w (subst (λ b. Touched b w.seen i) (sym twins.mark) yet) in
+      subst (λ w'. Twins w' l l' × Touched base w'.seen i) (sym same) (twins, yet)
+    | inr (low, mark, is, other) ↦
+      let next = saw_first i tri w mark (omega only (low, twins.mark)) is (λ e. other (e ∙ twins.mark)) in
+      let (value, corners) = final tri (subst (λ w'. In (i, tri) w'.before) (sym next) (in_end (i, tri) w.before)) in
+      let never : Touched base w.seen i → ⊥ = λ yet. elim yet [ inl high ↦ omega only (high, low) | inr has ↦ other (grind only (has, is)) ] in
+      let here_ : get_elem? (set w.seen i base) i ≡ some base = at_set_same w.seen i base (omega only (low, twins.room)) in
+      let split : (j : ℕ) → Touched base (set w.seen i base) j → (j ≡ i) ⊎ Touched base w.seen j = λ j yet. elim (same? j i) [
+          | inl e ↦ inl e
+          | inr e ↦ inr (elim yet [ inl high ↦ inl high | inr has ↦ inr (sym (at_set_other w.seen i j base e) ∙ has) ])
+        ] in
+      let grow : (j : ℕ) → get_elem? w.seen j ≡ some base → get_elem? (set w.seen i base) j ≡ some base = λ j has. elim (same? j i) [
+          | inl e ↦ ap (get_elem? (set w.seen i base)) e ∙ here_
+          | inr e ↦ at_set_other w.seen i j base e ∙ has
+        ] in
+      let now : Twins (record { base = w.base; seen = set w.seen i base; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices }) l l' = record {
+          mark = twins.mark;
+          room = omega only (twins.room, length-set w.seen i base);
+          more = twins.more;
+          size = twins.size;
+          same = λ j yet. elim (split j yet) [
+            | inl e ↦ ap (get_elem? l) e ∙ at ∙ sym value ∙ sym (twins.kept i never).1 ∙ ap (get_elem? l') (sym e)
+            | inr before ↦ twins.same j before
+          ];
+          fine = λ j x yet eq. elim (split j yet) [
+            | inl e ↦ carry good tri x (grind only (at, eq, e)) corners
+            | inr before ↦ twins.fine j x before eq
+          ];
+          kept = λ j never_. twins.kept j λ yet. never_ (elim yet [ inl high ↦ inl high | inr has ↦ inr (grow j has) ]);
+          noted = λ j x has. elim (in_snoc (j, x) (i, tri) w.before has) [
+            | inl before ↦ let (a, b, c) = twins.noted j x before in (a, grow j b, c)
+            | inr e ↦
+              let j_is : j ≡ i = ap (λ e. e.0) e in
+              let x_is : x ≡ tri = ap (λ e. e.1) e in
+              (omega only (j_is, low), ap (get_elem? (set w.seen i base)) j_is ∙ here_,
+                ap (get_elem? l0) j_is ∙ sym (twins.kept i never).0 ∙ at ∙ ap some (sym x_is))
+          ];
+          every = λ j below has. elim (split j (inr has)) [
+            | inl e ↦ (tri, subst (λ j. In (j, tri) (w.before ++ (i, tri) ∷ [])) (sym e) (in_end (i, tri) w.before))
+            | inr before ↦ elim before [
+              | inl high ↦ absurd (omega only (high, below))
+              | inr has ↦ let (x, is) = twins.every j below has in (x, in_front (j, x) w.before ((i, tri) ∷ []) is)
+            ]
+          ];
+        } in
+      subst (λ w'. Twins w' l l' × Touched base w'.seen i)
+        (sym (next ∙ ap (λ b. record { base = w.base; seen = set w.seen i b; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices }) twins.mark))
+        (now, inr here_)
+  ]
+
+  -- A new neighbour for the triangle `of`
+  pub twins_aim : (w : Trace) (l l' : List Tri) (of old new : ℕ) → Twins w l l' → (of ≢ NONE → Touched base w.seen of)
+      → Twins w (repointed of old new l) (repointed of old new l')
+  twins_aim w l l' of old new twins touched = elim (same? of NONE) [
+    | inl gone ↦
+      let one : repointed of old new l ≡ l = grind (gone) in
+      let two : repointed of old new l' ≡ l' = grind (gone) in
+      subst (λ x. Twins w x (repointed of old new l')) (sym one) (subst (Twins w l) (sym two) twins)
+    | inr real ↦ elim (look (get_elem? l of)) [
+      | inl at ↦
+        let at' = sym (twins.same of (touched real)) ∙ at in
+        let one : repointed of old new l ≡ l = grind (real, at) in
+        let two : repointed of old new l' ≡ l' = grind (real, at') in
+        subst (λ x. Twins w x (repointed of old new l')) (sym one) (subst (Twins w l) (sym two) twins)
+      | inr (tri, at) ↦
+        let at' = sym (twins.same of (touched real)) ∙ at in
+        let one : repointed of old new l ≡ set l of (aimed old new tri) = grind (real, at) in
+        let two : repointed of old new l' ≡ set l' of (aimed old new tri) = grind (real, at') in
+        subst (λ x. Twins w x (repointed of old new l')) (sym one) (subst (Twins w (set l of (aimed old new tri))) (sym two)
+          (twins_set w l l' of (aimed old new tri) twins (touched real) (twins.fine of tri (touched real) at)))
+    ]
+  ]
+
+  -- The trace notes a write of an anchor: this changes nothing for the triangles.
+  pub twins_noted : (v : ℕ) (w : Trace) (l l' : List Tri) → Twins w l l' → Twins (noted v w) l l'
+  twins_noted v w l l' twins = elim (noted_either v w) [
+    | inl is ↦ subst (λ w'. Twins w' l l') (sym is) twins
+    | inr (_, is) ↦ subst (λ w'. Twins w' l l') (sym is) (record {
+        mark = twins.mark; room = twins.room; more = twins.more; size = twins.size; same = twins.same; fine = twins.fine;
+        kept = twins.kept; noted = twins.noted; every = twins.every })
+  ]
+
+-- ---- The anchors, side by side
+mod _ (base : ℕ) (a0 a0' : List ℕ) where
+  pub record Ends (w : Trace) (a a' : List ℕ) : Type 0 where
+    pub mark : w.base ≡ base
+    pub room : length w.anchored ≡ length a
+    pub size : length a ≡ length a'
+    pub same : (j : ℕ) → get_elem? w.anchored j ≡ some base → get_elem? a j ≡ get_elem? a' j
+    pub kept : (j : ℕ) → (get_elem? w.anchored j ≡ some base → ⊥)
+        → (get_elem? a j ≡ get_elem? a0 j) × (get_elem? a' j ≡ get_elem? a0' j)
+    pub noted : (v : ℕ) → In v w.vertices → get_elem? w.anchored (slot v) ≡ some base
+    pub every : (j : ℕ) → get_elem? w.anchored j ≡ some base → (v : ℕ) × In v w.vertices × (slot v ≡ j)
+
+  pub ends_saw : (i : ℕ) (tri : Tri) (w : Trace) (a a' : List ℕ) → Ends w a a' → Ends (saw i tri w) a a'
+  ends_saw i tri w a a' ends = elim (saw_either i tri w) [
+    | inl is ↦ subst (λ w'. Ends w' a a') (sym is) ends
+    | inr is ↦ subst (λ w'. Ends w' a a') (sym is) (record {
+        mark = ends.mark; room = ends.room; size = ends.size; same = ends.same; kept = ends.kept; noted = ends.noted; every = ends.every })
+  ]
+
+  pub ends_write : (w : Trace) (a a' : List ℕ) (v t : ℕ) → Ends w a a' → Ends (noted v w) (set a (slot v) t) (set a' (slot v) t)
+  ends_write w a a' v t ends =
+      let s = slot v in
+      let at : (j : ℕ) → j ≡ s → get_elem? (set a s t) j ≡ get_elem? (set a' s t) j = λ j is. elim (low? s (length a)) [
+          | inl low ↦ ap (get_elem? (set a s t)) is ∙ at_set_same a s t low
+              ∙ sym (ap (get_elem? (set a' s t)) is ∙ at_set_same a' s t (omega only (low, ends.size)))
+          | inr high ↦ get_elem?-eq-none (set a s t) (omega only (high, is, length-set a s t))
+              ∙ sym (get_elem?-eq-none (set a' s t) (omega only (high, is, length-set a' s t, ends.size)))
+        ] in
+      elim (noted_either v w) [
+    | inl is ↦
+      -- The mark is there, or the point has no place and the write changes nothing.
+      subst (λ w'. Ends w' (set a s t) (set a' s t)) (sym is) (record {
+        mark = ends.mark;
+        room = ends.room ∙ sym (length-set a s t);
+        size = length-set a s t ∙ ends.size ∙ sym (length-set a' s t);
+        same = λ j has. elim (same? j s) [
+          | inl e ↦ at j e
+          | inr e ↦ at_set_other a s j t e ∙ ends.same j has ∙ sym (at_set_other a' s j t e)
+        ];
+        kept = λ j never. elim (same? j s) [
+          | inl e ↦
+            let past : length a ≤ s = elim (low? s (length a)) [
+              | inr high ↦ high
+              | inl low ↦ absurd (never (ap (get_elem? w.anchored) e ∙ noted_mark v w is (omega only (low, ends.room)) ∙ ap some ends.mark))
+            ] in
+            ( ap (λ l. get_elem? l j) (set_of_length-le a s t past) ∙ (ends.kept j never).0
+            , ap (λ l. get_elem? l j) (set_of_length-le a' s t (omega only (past, ends.size))) ∙ (ends.kept j never).1 )
+          | inr e ↦ (at_set_other a s j t e ∙ (ends.kept j never).0, at_set_other a' s j t e ∙ (ends.kept j never).1)
+        ];
+        noted = ends.noted;
+        every = ends.every;
+      })
+    | inr (low, is) ↦
+      let here_ : get_elem? (set w.anchored s w.base) s ≡ some base = at_set_same w.anchored s w.base low ∙ ap some ends.mark in
+      let back : (j : ℕ) → j ≢ s → get_elem? (set w.anchored s w.base) j ≡ some base → get_elem? w.anchored j ≡ some base =
+        λ j e has. sym (at_set_other w.anchored s j w.base e) ∙ has in
+      let grow : (j : ℕ) → get_elem? w.anchored j ≡ some base → get_elem? (set w.anchored s w.base) j ≡ some base =
+        λ j has. elim (same? j s) [
+          | inl e ↦ ap (get_elem? (set w.anchored s w.base)) e ∙ here_
+          | inr e ↦ at_set_other w.anchored s j w.base e ∙ has
+        ] in
+      subst (λ w'. Ends w' (set a s t) (set a' s t)) (sym is) (record {
+        mark = ends.mark;
+        room = length-set w.anchored s w.base ∙ ends.room ∙ sym (length-set a s t);
+        size = length-set a s t ∙ ends.size ∙ sym (length-set a' s t);
+        same = λ j has. elim (same? j s) [
+          | inl e ↦ at j e
+          | inr e ↦ at_set_other a s j t e ∙ ends.same j (back j e has) ∙ sym (at_set_other a' s j t e)
+        ];
+        kept = λ j never. elim (same? j s) [
+          | inl e ↦ absurd (never (ap (get_elem? (set w.anchored s w.base)) e ∙ here_))
+          | inr e ↦
+            let before = ends.kept j (λ has. never (grow j has)) in
+            (at_set_other a s j t e ∙ before.0, at_set_other a' s j t e ∙ before.1)
+        ];
+        noted = λ x has. elim (in_snoc x v w.vertices has) [
+          | inl before ↦ grow (slot x) (ends.noted x before)
+          | inr e ↦ ap (λ x. get_elem? (set w.anchored s w.base) (slot x)) e ∙ here_
+        ];
+        every = λ j has. elim (same? j s) [
+          | inl e ↦ (v, in_end v w.vertices, sym e)
+          | inr e ↦ let (x, before, eq) = ends.every j (back j e has) in (x, in_front x w.vertices (v ∷ []) before, eq)
+        ];
+      })
+  ]
