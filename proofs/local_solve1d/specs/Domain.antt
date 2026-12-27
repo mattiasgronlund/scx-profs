@@ -14,7 +14,7 @@ from RattleFloats.Ieee use Float, binary64, fits, is_nan, le, lt
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
-from reals.Rational.Rat use abs, nat, neg, ℚ, ◌+◌, ◌*◌, ◌≤◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, ◌+◌, ◌-◌, ◌*◌, ◌//◌, ◌≤◌
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use Lift, ◌⊎◌
@@ -116,21 +116,55 @@ Suits (Walls.Below a) guess = T (fits binary64 a) × Sized farthest a × Sized f
 Suits (Walls.Above b) guess = T (fits binary64 b) × Sized farthest b × Sized farthest guess
 Suits Walls.Free guess = Sized farthest guess
 
--- What a solve needs, so that no parameter is a NaN: the guess is not a NaN, `desired` is above 0, the domain is as `Suits` says, and
--- each value and each derivative that the function gives is a finite double. In a domain without an interval, a value is at most 2^900 in
--- size. There is no lower limit for a derivative, because the code uses 1 or -1 for a derivative of at most 1e-12 in size.
--- An error of the function is permitted.
+-- The margin of a periodic domain is 2e-12 and 6e-14 of the sizes of the ends.
+abbrev pub margin : Extent1d → ℚ
+margin e = nat 2 * val eff_zero + 1 // (2 ^ 44) * ends e
+
+-- `t` is a double in the domain with its margin.
+abbrev pub Near : Extent1d → Float → Type 0
+Near e t = Good t × (val e.min - margin e ≤ val t) × (val t ≤ val e.max + margin e)
+
+-- A double that is at most 2^1000 in size.
+abbrev pub Settled : Float → Type 0
+Settled t = Good t × (neg farthest ≤ val t) × (val t ≤ farthest)
+
+-- Where a parameter is when the conditions of a solve hold. It is always a finite double. It is in the domain; for a periodic domain, it is
+-- in the domain with its margin. On a half line and in the unbounded domain, its size is at most 2^1000.
+abbrev pub Rests : Walls → Float → Type 0
+Rests (Walls.Wrap e) t = Near e t
+Rests (Walls.Clamp e) t = Good t × (val e.min ≤ val t) × (val t ≤ val e.max)
+Rests (Walls.Below a) t = Settled t × (val a ≤ val t)
+Rests (Walls.Above b) t = Settled t × (val t ≤ val b)
+Rests Walls.Free t = Settled t
+
+-- The guess is not a NaN, `desired` is above 0, and the domain is as `Suits` says.
+abbrev pub Starting : Walls → (desired guess : Float) → Type 0
+Starting bounds desired guess = (is_nan guess ≡ false) × (lt nought desired ≡ true) × Suits bounds guess
+
+-- At each parameter that `Rests` permits, each value and each derivative that the function gives is a finite double. In a domain without an
+-- interval, a value is at most 2^900 in size. There is no lower limit for a derivative, because the code uses 1 or -1 for a derivative of at
+-- most 1e-12 in size. An error of the function is permitted. There is no condition for a parameter outside the domain, for an infinity or
+-- for a NaN: `t - 0.5` gives a NaN at a NaN.
+abbrev pub Regular {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → Type ℓ
+Regular {State} {E} post bounds =
+    (before : State) (t v d : Float) (after : State) → Rests bounds t → post before t (Ok (v, d)) after → Worth bounds v × Good d
+
+-- What a solve needs, so that no parameter is a NaN. The file `Witness` has an example for each kind of domain.
 abbrev pub Sound {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → (desired guess : Float) → Type ℓ
-Sound {State} {E} post bounds desired guess =
-    Lift {0, ℓ} ((is_nan guess ≡ false) × (lt nought desired ≡ true) × Suits bounds guess)
-    × ((before : State) (t v d : Float) (after : State) → post before t (Ok (v, d)) after → Worth bounds v × Good d)
+Sound post bounds desired guess = Lift {0, ℓ} (Starting bounds desired guess) × Regular post bounds
+
+-- The same, for Newton's method and valid walls.
+abbrev pub Trusted {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → SolverAlgorithm
+    → (desired guess : Float) → Type ℓ
+Trusted post bounds algorithm desired guess =
+    Lift {0, ℓ} (Starting bounds desired guess) × Regular post bounds × Lift {0, ℓ} ((goal_of algorithm ≡ None) × ValidWalls bounds)
 
 -- The parameters that Newton's method uses, for valid walls. A parameter is a double in the domain, or an end of it, or a NaN; or `wrap` gave it
 -- from one step, of not more than 8% of the period and 1e-12, from one of these parameters; or
 -- it is the second guess, one `nudge` below the first guess; or it is a part `g` of the way between two of these parameters,
 -- with `g` not below 0 and not above 0.99; or it is the middle of two of them, in one of the two forms of the code. Thus only
 -- the rounding or an overflow in one of these formulas can give a parameter outside the domain.
--- When `S` holds, no parameter, no step and no part is a NaN, and a parameter has the limit of `Small`. `S` is `Sound` for a solve.
+-- When `S` holds, no parameter, no step and no part is a NaN, and a parameter has the limit of `Small`. `S` is `Trusted` for a solve.
 pub data Placed {ℓ} (S : Type ℓ) (bounds : Walls) : Float → Type ℓ where
   inside : (t : Float) → T (fits binary64 t) → Within bounds t → (S → Small bounds farthest t) → Placed S bounds t
   at_end : (t : Float) → End bounds t → Placed S bounds t
@@ -152,7 +186,7 @@ Allowed S bounds algorithm t = goal_of algorithm ≡ None → ValidWalls bounds 
 -- The promise for each call of a solve of `post`, and for the parameter of its result.
 abbrev pub Meets {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → SolverAlgorithm
     → (desired guess : Float) → Float → Type ℓ
-Meets post bounds algorithm desired guess = Allowed (Sound post bounds desired guess) bounds algorithm
+Meets post bounds algorithm desired guess = Allowed (Trusted post bounds algorithm desired guess) bounds algorithm
 
 -- The calls of `post`, with the property `P` for each parameter.
 abbrev pub placing {ℓ p} : {State Out : Type 0} (post : State → Float → Out → State → Type ℓ) (P : Float → Type p)
