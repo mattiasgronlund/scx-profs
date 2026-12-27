@@ -7,7 +7,9 @@ from Prim.Native.Nat use suc, zero, ℕ
 use Prim.Native.Nat as N
 from Rattle.mass_cell.specs.Integrals use Integral, Iterated, integral_mono, integral_plus, integral_times, iterated_mono
 from Rattle.mass_cell.specs.Splits use integral_const
-from Rattle.mass_strip.specs.Crossing use Moved, Triangle, TriangleFlux, change, change_law, in_turn, in_turn_law, one_law, stepped_law, sum_law
+from Rattle.mass_strip.specs.Crossing use Triangle, TriangleFlux, one_law
+from Rattle.mass_strip.specs.Winding use crossed_sum, signed
+from std.Bool use Bool, false, not, true
 from Rattle.mass_strip.specs.Overrun use Moves, vector_same
 from Rattle.mass_strip.specs.Stray use crude_near, pieces_law, sum
 from Rattle.mass_strip.specs.Strip use Bounds, flux, rate, strip_law
@@ -47,12 +49,13 @@ pub record Pieces : Type 1 where
   pub G : ℕ → ℝ → Vector
   pub G' : ℕ → ℝ → Vector
 
--- The lines whose two sides are apart. The path crosses the line `l` at the places `t l i`, to and fro in turn. `way` goes from the edge to
--- the side from which the path comes the first time, and `step` from there to the other side.
+-- The lines whose two sides are apart. The path crosses the line `l` at the places `t l i`, up (`dir l i`) or down, in any order. `way` goes from the edge to the
+-- low side of the line, and `step` from there to the high side.
 pub record Lines : Type 1 where
   pub count : ℕ
   pub times : ℕ → ℕ
   pub t : ℕ → ℕ → ℝ
+  pub dir : ℕ → ℕ → Bool
   pub way : ℕ → ℕ → Vector
   pub step : ℕ → ℕ → Vector
 
@@ -67,7 +70,7 @@ pub record Fluxes (z0 : ℝ) (edge : Edge) (pieces : Pieces) (lines : Lines) (v 
       (λ s t. flux z0 (edge.C t) (edge.C' t) (edge.D t) (edge.D' t) s) (own_part k)
   pub on_triangle : (l i : ℕ) → N.◌<◌ l lines.count → N.◌<◌ i (lines.times l)
       → TriangleFlux z0 (edge.C (lines.t l i)) (lines.way l i) (lines.step l i) (triangle l i)
-  pub all_true : v ≡ sum true_part pieces.count + sum (λ l. in_turn (triangle l) (lines.times l)) lines.count
+  pub all_true : v ≡ sum true_part pieces.count + sum (λ l. crossed_sum (lines.dir l) (triangle l) (lines.times l)) lines.count
   pub all_own : v0 ≡ sum own_part pieces.count
 
 -- What bounds the pieces: `off` the way from the formula to the surface, `turn` its speed, `most` the way from the edge to the formula
@@ -85,17 +88,29 @@ pub record PieceBounds (t0 t1 z0 r off turn most c s : ℝ) (edge : Edge) (piece
   pub on_turn : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → Size (pieces.G' k t) turn
   pub moves : (k : ℕ) → N.◌<◌ k pieces.count → Moves (pieces.e k) (pieces.e (suc k)) (pieces.G k) (pieces.G' k)
 
--- What bounds the triangles: `far` the way from the edge to the surface, `speed` the speed of the two sides against the edge, `gap l` how
--- far the two sides of the line `l` are apart, `turns l` how fast this changes along the line
-pub record LineBounds (t0 t1 z0 r far c speed : ℝ) (edge : Edge) (lines : Lines) (gap turns : ℕ → ℝ) : Type 1 where
+-- What bounds the triangles: `far` the way from the edge to the surface, and `gap l` how far the two sides of the line `l` are apart
+pub record LineBounds (t0 t1 z0 r far : ℝ) (edge : Edge) (lines : Lines) (gap : ℕ → ℝ) : Type 1 where
   pub inside : (l i : ℕ) → N.◌<◌ l lines.count → N.◌<◌ i (lines.times l) → In t0 t1 (lines.t l i)
-  pub order : (l i : ℕ) → N.◌<◌ l lines.count → N.◌<◌ (suc i) (lines.times l) → lines.t l i ≤ lines.t l (suc i)
   pub at : (l i : ℕ) → N.◌<◌ l lines.count → N.◌<◌ i (lines.times l) → Triangle z0 r far (gap l) (edge.C (lines.t l i)) (lines.way l i) (lines.step l i)
-  pub between : (l i : ℕ) → N.◌<◌ l lines.count → N.◌<◌ (suc i) (lines.times l)
-      → Moved c speed (turns l) (lines.t l (suc i) - lines.t l i) (edge.C (lines.t l i)) (lines.way l i) (lines.step l i)
-          (edge.C (lines.t l (suc i))) (lines.way l (suc i)) (lines.step l (suc i))
-  pub gap₊ : (l : ℕ) → 𝟘 ≤ gap l
-  pub turns₊ : (l : ℕ) → 𝟘 ≤ turns l
+
+-- The gaps, each one as often as the path crosses its line
+abbrev pub all_gaps : (lines : Lines) (gap : ℕ → ℝ) → ℝ
+all_gaps lines gap = sum (λ l. sum (λ _. gap l) (lines.times l)) lines.count
+
+-- THE LAW OF THE TRIANGLES. Two times their sum is `r far` times all the gaps at most, whatever the directions are.
+pub triangles_law : (t0 t1 z0 r far : ℝ) (edge : Edge) (pieces : Pieces) (lines : Lines) (gap : ℕ → ℝ) (v v0 : ℝ) (f : Fluxes z0 edge pieces lines v v0)
+    → LineBounds t0 t1 z0 r far edge lines gap → let s = sum (λ l. crossed_sum (lines.dir l) (f.triangle l) (lines.times l)) lines.count in s + s ≤± r * far * all_gaps lines gap
+triangles_law t0 t1 z0 r far edge pieces lines gap v v0 f b =
+    adds (r * far) _ _ lines.count λ l k. adds (r * far) _ _ (lines.times l) λ i j. turned (lines.dir l i) _ _ _ _ (one_law z0 r far (gap l) _ _ _ _ (b.at l i k j) (f.on_triangle l i k j))
+  where
+    turned : (d : Bool) (x r far g : ℝ) → x + x ≤± r * (g * far) → signed d x + signed d x ≤± r * far * g
+    turned true x r far g (l, h) = (lin l (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt)
+    turned false x r far g (l, h) = (lin h (reify atom) unfold follows in tt, lin l (reify atom) unfold follows in tt)
+    adds : (c : ℝ) (x g : ℕ → ℝ) (n : ℕ) → ((i : ℕ) → N.◌<◌ i n → x i + x i ≤± c * g i) → sum x n + sum x n ≤± c * sum g n
+    adds c x g zero _ = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+    adds c x g (suc n) h =
+        let (l, u) = adds c x g n λ i k. h i omega in let (l', u') = h n omega in
+        (lin (l & l') (reify atom) unfold follows in tt, lin (u & u') (reify atom) unfold follows in tt)
 
 sum_less : (f g : ℕ → ℝ) (n : ℕ) → sum f n - sum g n ≡ sum (λ k. f k - g k) n
 sum_less f g zero = ring (reify atom) unfold alike in tt
@@ -126,7 +141,7 @@ flat_law a b f f' l d none x m =
     zero_ : HasDeriv a b f (λ _. 𝟘)
     zero_ = HasDeriv-same a b (λ _. 𝟘) (λ _. 𝟘) f (λ _. 𝟘) (λ y k. sym (none y k)) (λ _ _. refl) (HasDeriv-of_Deriv a b _ _ (constant 𝟘))
 
-flat_vector : (a b : ℝ) (G G' : ℝ → Vector) → a < b → Moves a b G G' → ((t : ℝ) → In a b t → Size (G t) 𝟘) → (t : ℝ) → In a b t → Size (G' t) 𝟘
+pub flat_vector : (a b : ℝ) (G G' : ℝ → Vector) → a < b → Moves a b G G' → ((t : ℝ) → In a b t → Size (G t) 𝟘) → (t : ℝ) → In a b t → Size (G' t) 𝟘
 flat_vector a b G G' l d still t m = record
   { sign = ≤_refl _
   ; size = none _ _ _ (flat_law a b _ _ l d.x (λ u k. (zeros _ _ _ (still u k).size).0) t m)
@@ -170,90 +185,37 @@ mod _ (t0 t1 z0 r off turn most c s : ℝ) (edge : Edge) (pieces : Pieces) (b : 
           go : (x p q : ℝ) → (q - p) * x ≡ x * (q - p)
           go x p q = ring (reify atom) unfold alike in tt
 
-  mod _ (lines : Lines) (gap turns : ℕ → ℝ) (v v0 step : ℝ) (f : Fluxes z0 edge pieces lines v v0)
-      (h : t0 ≤ t1) (r₊ : 𝟘 ≤ r) (c₊ : 𝟘 ≤ c) (s₊ : 𝟘 ≤ s) (most₊ : 𝟘 ≤ most) (off₊ : 𝟘 ≤ off) (t₊ : 𝟘 ≤ turn) where
-    -- No line has its two sides apart.
-    pub met_law : lines.count ≡ 0 → v - v0 ≤± rate off turn most (c + s + turn) r * (t1 - t0)
-    met_law none =
-        subst (λ x. x ≤± rate off turn most (c + s + turn) r * (t1 - t0))
-          (sym (ap₂ (λ x y. x - y) (f.all_true ∙ ap (λ n. sum f.true_part pieces.count + sum (λ l. in_turn (f.triangle l) (lines.times l)) n) none) f.all_own ∙ go _ _))
-          (smooth_law lines v v0 f t₊)
-      where
-        go : (a b : ℝ) → a + 𝟘 - b ≡ a - b
-        go a b = ring (reify atom) unfold alike in tt
-
+  mod _ (lines : Lines) (gap : ℕ → ℝ) (v v0 step half : ℝ) (f : Fluxes z0 edge pieces lines v v0)
+      (r₊ : 𝟘 ≤ r) (most₊ : 𝟘 ≤ most) (off₊ : 𝟘 ≤ off) (t₊ : 𝟘 ≤ turn) where
     abbrev far : ℝ
     far = most + off
 
-    abbrev run : ℝ
-    run = c + s + turn
-
-    abbrev half : ℝ
-    half = rate off turn far run r * (t1 - t0) + r * far * step
-
-    -- The same for any number that is not above the stray of the pieces
-    pub crossed_any : LineBounds t0 t1 z0 r (most + off) c (s + turn) edge lines gap turns
-        → sum gap lines.count ≤ step → step ≤ off → sum turns lines.count ≤ turn + turn
-        → (smooth : ℝ) → smooth ≤± rate off turn most (c + s + turn) r * (t1 - t0)
-        → smooth + sum (λ l. in_turn (f.triangle l) (lines.times l)) lines.count ≤± half + half
-    crossed_any b gs so tt' smooth near =
-          (stepped_law _ _ off turn far run r (t1 - t0) step (sum gap lines.count) (sum turns lines.count) len₊ (sums gap b.gap₊ _) far₊ r₊ run₊ t₊ gs so tt'
-            (≤±_more _ _ _ near (more off turn most run r (t1 - t0) r₊ off₊ t₊ run₊ len₊))
-            (sum_law _ gap turns r far run (t1 - t0) lines.count one))
+    -- For any number that is not above the stray of the pieces. `half` is half the number of times that the path crosses one line.
+    pub crossed_any : LineBounds t0 t1 z0 r (most + off) edge lines gap → all_gaps lines gap ≤ step * (half + half) → (smooth m : ℝ) → smooth ≤± m
+        → smooth + sum (λ l. crossed_sum (lines.dir l) (f.triangle l) (lines.times l)) lines.count ≤± m + r * far * step * half
+    crossed_any b gs smooth m near = go _ _ _ _ _ _ (both r far r₊ (lin (most₊ & off₊) (reify atom) unfold follows in tt)) gs near (triangles_law t0 t1 z0 r far edge pieces lines gap v v0 f b)
       where
-        len₊ : 𝟘 ≤ t1 - t0
-        len₊ = lin h (reify atom) unfold follows in tt
-        far₊ : 𝟘 ≤ most + off
-        far₊ = lin (most₊ & off₊) (reify atom) unfold follows in tt
-        run₊ : 𝟘 ≤ c + s + turn
-        run₊ = lin (c₊ & s₊ & t₊) (reify atom) unfold follows in tt
-        sums : (g : ℕ → ℝ) → ((l : ℕ) → 𝟘 ≤ g l) → (n : ℕ) → 𝟘 ≤ sum g n
-        sums g up zero = ≤_refl _
-        sums g up (suc n) = lin (sums g up n & up n) (reify atom) unfold follows in tt
-        more : (o t m u r l : ℝ) → 𝟘 ≤ r → 𝟘 ≤ o → 𝟘 ≤ t → 𝟘 ≤ u → 𝟘 ≤ l → rate o t m u r * l ≤ rate o t (m + o) u r * l
-        more o t m u r l r₊ o₊ t₊ u₊ l₊ =
-            let a : 𝟘 ≤ o * u * o + r * (t * o) = lin (both _ _ (both _ _ o₊ u₊) o₊ & both _ _ r₊ (both _ _ t₊ o₊)) (reify atom) unfold follows in tt in
-            lin (a ✕ l₊) (reify atom) unfold follows in tt
-          where
-            both : (x y : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
-            both x y p q = lin (p ✕ q) (reify atom) unfold follows in tt
-        one : (l : ℕ) → N.◌<◌ l lines.count
-            → in_turn (f.triangle l) (lines.times l) + in_turn (f.triangle l) (lines.times l)
-              ≤± change r far (gap l) (turns l) run * (t1 - t0) + r * (gap l * far)
-        one l k = in_turn_law (f.triangle l) (lines.t l) (change r far (gap l) (turns l) run) (r * (gap l * far)) t0 t1 (lines.times l)
-            (speed₊ r far (gap l) (turns l) run r₊ far₊ (b.gap₊ l) (b.turns₊ l) run₊) (ends₊ r far (gap l) r₊ far₊ (b.gap₊ l)) h
-            (λ i j. b.inside l i k j)
-            (λ i j. (b.order l i k j
-              , change_law z0 r far (gap l) c (s + turn) (turns l) run (lines.t l (suc i) - lines.t l i) _ _ _ _ _ _ _ _
-                  (apart _ _ (b.order l i k j)) c₊ (lin (s₊ & t₊) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
-                  (b.at l i k omega) (b.at l (suc i) k j) (b.between l i k j) (f.on_triangle l i k omega) (f.on_triangle l (suc i) k j)))
-            (λ i j. one_law z0 r far (gap l) _ _ _ _ (b.at l i k j) (f.on_triangle l i k j))
-          where
-            apart : (a b : ℝ) → a ≤ b → 𝟘 ≤ b - a
-            apart a b h = lin h (reify atom) unfold follows in tt
-            both : (x y : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
-            both x y p q = lin (p ✕ q) (reify atom) unfold follows in tt
-            speed₊ : (r m g t u : ℝ) → 𝟘 ≤ r → 𝟘 ≤ m → 𝟘 ≤ g → 𝟘 ≤ t → 𝟘 ≤ u → 𝟘 ≤ change r m g t u
-            speed₊ r m g t u r₊ m₊ g₊ t₊ u₊ =
-                lin (both _ _ u₊ (both _ _ g₊ m₊) & both _ _ r₊ (both _ _ t₊ m₊) & both _ _ r₊ (both _ _ g₊ u₊)) (reify atom) unfold follows in tt
-            ends₊ : (r m g : ℝ) → 𝟘 ≤ r → 𝟘 ≤ m → 𝟘 ≤ g → 𝟘 ≤ r * (g * m)
-            ends₊ r m g r₊ m₊ g₊ = both _ _ r₊ (both _ _ g₊ m₊)
+        both : (x y : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
+        both x y p q = lin (p ✕ q) (reify atom) unfold follows in tt
+        go : (s c m k g h : ℝ) → 𝟘 ≤ k → g ≤ step * (h + h) → s ≤± m → c + c ≤± k * g → s + c ≤± m + k * step * h
+        go s c m k g h k₊ gs (l, u) (l', u') =
+            let more : k * g ≤ k * (step * (h + h)) = lin (k₊ ✕ gs) (reify atom) unfold follows in tt in
+            (lin (l & l & l' & more) (reify atom) unfold follows in tt, lin (u & u & u' & more) (reify atom) unfold follows in tt)
 
-    -- The path steps over lines whose sides are apart: the pad has the factor 2.
-    pub crossed_law : LineBounds t0 t1 z0 r (most + off) c (s + turn) edge lines gap turns
-        → sum gap lines.count ≤ step → step ≤ off → sum turns lines.count ≤ turn + turn
-        → v - v0 ≤± half + half
-    crossed_law b gs so tt' =
-        subst (λ x. x ≤± half + half) (sym (ap₂ (λ x y. x - y) f.all_true f.all_own ∙ go _ _ _))
-          (crossed_any b gs so tt' _ (smooth_law lines v v0 f t₊))
+    -- THE STRAY OF THE CELL: the pieces, and the triangles at the lines
+    pub crossed_law : LineBounds t0 t1 z0 r (most + off) edge lines gap → all_gaps lines gap ≤ step * (half + half)
+        → v - v0 ≤± rate off turn most (c + s + turn) r * (t1 - t0) + r * far * step * half
+    crossed_law b gs =
+        subst (λ x. x ≤± rate off turn most (c + s + turn) r * (t1 - t0) + r * far * step * half) (sym (ap₂ (λ x y. x - y) f.all_true f.all_own ∙ go _ _ _))
+          (crossed_any b gs _ _ (smooth_law lines v v0 f t₊))
       where
         go : (a b x : ℝ) → a + x - b ≡ a - b + x
         go a b x = ring (reify atom) unfold alike in tt
 
   -- The way to the surface is 0 on each piece. Then the two strips are one, whatever `turn` is.
-  pub same_law : (lines : Lines) (v v0 : ℝ) (f : Fluxes z0 edge pieces lines v v0) → 𝟘 ≤ turn → off ≡ 𝟘 → lines.count ≡ 0 → v ≡ v0
+  pub same_law : (lines : Lines) (v v0 : ℝ) (f : Fluxes z0 edge pieces lines v v0) → 𝟘 ≤ turn → off ≡ 𝟘 → sum (λ l. crossed_sum (lines.dir l) (f.triangle l) (lines.times l)) lines.count ≡ 𝟘 → v ≡ v0
   same_law lines v v0 f t₊ nought none =
-      f.all_true ∙ ap (λ n. sum f.true_part pieces.count + sum (λ l. in_turn (f.triangle l) (lines.times l)) n) none ∙ go _
+      f.all_true ∙ ap (λ x. sum f.true_part pieces.count + x) none ∙ go _
         ∙ each pieces.count (λ k l. l) ∙ sym f.all_own
     where
       go : (a : ℝ) → a + 𝟘 ≡ a
@@ -451,7 +413,7 @@ flat_bound_law t0 t1 z0 reach off turn most c s a edge pieces b w nought h reach
     flat : Pieces
     flat = record { count = pieces.count; e = pieces.e; G = λ _ _. zero_vector; G' = λ _ _. zero_vector }
     no_lines : Lines
-    no_lines = record { count = 0; times = λ _. 0; t = λ _ _. 𝟘; way = λ _ _. zero_vector; step = λ _ _. zero_vector }
+    no_lines = record { count = 0; times = λ _. 0; t = λ _ _. 𝟘; dir = λ _ _. true; way = λ _ _. zero_vector; step = λ _ _. zero_vector }
     none : (β m k ρ l : ℝ) → β + (𝟘 * (k + 𝟘) * m + (ρ + 𝟘) * ((k + 𝟘) * 𝟘 + 𝟘 * (m + 𝟘))) * l ≡ β
     none β m k ρ l = ring (reify atom) unfold alike in tt
     bounds : PieceBounds t0 t1 z0 (reach + 𝟘) 𝟘 𝟘 most c s edge flat
@@ -481,64 +443,51 @@ flat_bound_law t0 t1 z0 reach off turn most c s a edge pieces b w nought h reach
 
 -- What the numbers of a cell bound. They are rational, because the intervals of the code hold them: `o` the way from the formula to the
 -- surface, `t` its speed, `g` the gaps of all lines, `c` the speed of the edge, `s` that of the way to the formula, `m` this way.
-pub record Cell (t0 t1 reach : ℚ) (z0 : ℝ) (o t g c s m : ℚ) (v v0 : ℝ) : Type 1 where
+pub record Cell (t0 t1 reach : ℚ) (z0 : ℝ) (o t g c s m k : ℚ) (v v0 : ℝ) : Type 1 where
   pub edge : Edge
   pub pieces : Pieces
   pub lines : Lines
   pub gap : ℕ → ℝ
-  pub turns : ℕ → ℝ
   pub order : t0 Q.≤ t1
   pub signs : (Q.𝟘 Q.≤ reach) × (Q.𝟘 Q.≤ o) × (Q.𝟘 Q.≤ t) × (Q.𝟘 Q.≤ g) × (Q.𝟘 Q.≤ c) × (Q.𝟘 Q.≤ s) × (Q.𝟘 Q.≤ m)
   pub part : g Q.≤ o
   pub on_pieces : PieceBounds (rat t0) (rat t1) z0 (rat (reach Q.+ o)) (rat o) (rat t) (rat m) (rat c) (rat s) edge pieces
-  pub on_lines : LineBounds (rat t0) (rat t1) z0 (rat (reach Q.+ o)) (rat m + rat o) (rat c) (rat s + rat t) edge lines gap turns
-  pub gaps : sum gap lines.count ≤ rat g
-  pub all_turns : sum turns lines.count ≤ rat t + rat t
-  pub closed : g ≡ Q.𝟘 → lines.count ≡ 0
+  pub on_lines : LineBounds (rat t0) (rat t1) z0 (rat (reach Q.+ o)) (rat m + rat o) edge lines gap
+  -- The path crosses each line `2 k` times at most.
+  pub gaps : all_gaps lines gap ≤ rat g * (rat k + rat k)
   pub fluxes : Fluxes z0 edge pieces lines v v0
 
 -- ---- The cell without a formula
 
 -- What the numbers of `crude_value` bound: `a` the area between the edge and the surface for each unit of speed, `c` the speed of the edge,
--- `x` the way `D` from the edge to the surface, each patch read on its own part, `y` its speed, `g` the gaps of all lines. The path crosses
--- each line whose sides are apart one time at most: `strip_value` does not take this bound where the path can turn.
-pub record Crude (t0 t1 reach : ℚ) (z0 : ℝ) (g a c x y : ℚ) (v : ℝ) : Type 1 where
-  pub count : ℕ
-  pub e : ℕ → ℝ
-  pub C : ℝ → Vector
-  pub C' : ℝ → Vector
-  pub D : ℕ → ℝ → Vector
-  pub D' : ℕ → ℝ → Vector
+-- `x` the way `D + G` from the edge to the surface, each patch read on its own part, `y` its speed, `g` the gaps of all lines. The path crosses
+-- each line `2 k` times at most.
+pub record Crude (t0 t1 reach : ℚ) (z0 : ℝ) (g a c x y k : ℚ) (v v0 : ℝ) : Type 1 where
+  pub edge : Edge
+  pub pieces : Pieces
+  pub lines : Lines
+  pub gap : ℕ → ℝ
   pub long : ℝ → ℝ
   pub area : ℕ → ℝ
   pub signs : (Q.𝟘 Q.≤ reach) × (Q.𝟘 Q.≤ g) × (Q.𝟘 Q.≤ c) × (Q.𝟘 Q.≤ x) × (Q.𝟘 Q.≤ y)
-  pub order : (k : ℕ) → N.◌<◌ k count → e k ≤ e (suc k)
-  pub low : (k : ℕ) → N.◌<◌ k count → (t : ℝ) → In (e k) (e (suc k)) t → (C t).z - z0 ≤± rat (reach Q.+ g)
-  pub high : (k : ℕ) → N.◌<◌ k count → (t : ℝ) → In (e k) (e (suc k)) t → (C t).z + (D k t).z - z0 ≤± rat (reach Q.+ g)
-  pub on_edge : (k : ℕ) → N.◌<◌ k count → (t : ℝ) → In (e k) (e (suc k)) t → Size (C' t) (rat c)
-  pub on_slope : (k : ℕ) → N.◌<◌ k count → (t : ℝ) → In (e k) (e (suc k)) t → Size (D' k t) (rat y)
-  pub on_way : (k : ℕ) → N.◌<◌ k count → (t : ℝ) → In (e k) (e (suc k)) t → Size (D k t) (long t)
-  pub on_area : (k : ℕ) → N.◌<◌ k count → Integral (e k) (e (suc k)) long (area k)
-  pub all_area : sum area count ≤ rat a
-  pub lines : ℕ
-  pub t : ℕ → ℝ
-  pub way : ℕ → Vector
-  pub step : ℕ → Vector
-  pub gap : ℕ → ℝ
-  pub at : (l : ℕ) → N.◌<◌ l lines → Triangle z0 (rat (reach Q.+ g)) (rat x) (gap l) (C (t l)) (way l) (step l)
-  pub gaps : sum gap lines ≤ rat g
-  pub part : ℕ → ℝ
-  pub triangle : ℕ → ℝ
-  pub on_part : (k : ℕ) → N.◌<◌ k count → Iterated 𝟘 𝟙 (e k) (e (suc k)) (λ s t. flux z0 (C t) (C' t) (D k t) (D' k t) s) (part k)
-  pub on_triangle : (l : ℕ) → N.◌<◌ l lines → TriangleFlux z0 (C (t l)) (way l) (step l) (triangle l)
-  pub all : v ≡ sum part count + sum triangle lines
+  pub order : (k : ℕ) → N.◌<◌ k pieces.count → pieces.e k ≤ pieces.e (suc k)
+  pub low : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → (edge.C t).z - z0 ≤± rat (reach Q.+ g)
+  pub high : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → (edge.C t).z + ((edge.D t).z + (pieces.G k t).z) - z0 ≤± rat (reach Q.+ g)
+  pub on_edge : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → Size (edge.C' t) (rat c)
+  pub on_slope : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → Size (plus (edge.D' t) (pieces.G' k t)) (rat y)
+  pub on_way : (k : ℕ) → N.◌<◌ k pieces.count → (t : ℝ) → In (pieces.e k) (pieces.e (suc k)) t → Size (plus (edge.D t) (pieces.G k t)) (long t)
+  pub on_area : (k : ℕ) → N.◌<◌ k pieces.count → Integral (pieces.e k) (pieces.e (suc k)) long (area k)
+  pub all_area : sum area pieces.count ≤ rat a
+  pub on_lines : LineBounds (rat t0) (rat t1) z0 (rat (reach Q.+ g)) (rat x) edge lines gap
+  pub gaps : all_gaps lines gap ≤ rat g * (rat k + rat k)
+  pub fluxes : Fluxes z0 edge pieces lines v v0
 
-pub crude_law : (t0 t1 reach : ℚ) (z0 : ℝ) (g a c x y : ℚ) (v : ℝ) (b : Crude t0 t1 reach z0 g a c x y v)
-    → v ≤± rat (reach Q.+ g) * (rat a * (rat c + rat y) + rat x * rat g)
-crude_law t0 t1 reach z0 g a c x y v b =
-    subst (λ w. w ≤± rat (reach Q.+ g) * (rat a * (rat c + rat y) + rat x * rat g)) (sym b.all)
-      (join _ _ (rat (reach Q.+ g)) (rat c + rat y) (rat x) _ _ (rat a) (rat g) r₊ speed₊ (up _ b.signs.3) (sums b.lines λ l h. (b.at l h).apart.sign) (up _ b.signs.1) b.all_area b.gaps
-        (pieces b.count λ k l. l) (corners b.lines λ k l. l))
+pub crude_law : (t0 t1 reach : ℚ) (z0 : ℝ) (g a c x y k : ℚ) (v v0 : ℝ) (b : Crude t0 t1 reach z0 g a c x y k v v0)
+    → v ≤± rat (reach Q.+ g) * (rat a * (rat c + rat y) + rat x * rat g * rat k)
+crude_law t0 t1 reach z0 g a c x y k v v0 b =
+    subst (λ w. w ≤± rat (reach Q.+ g) * (rat a * (rat c + rat y) + rat x * rat g * rat k)) (sym b.fluxes.all_true)
+      (join _ _ (rat (reach Q.+ g)) (rat c + rat y) (rat x) _ _ (rat a) (rat g) (rat k) r₊ speed₊ (up _ b.signs.3) b.all_area b.gaps
+        (pieces b.pieces.count λ k l. l) (triangles_law _ _ z0 _ _ b.edge b.pieces b.lines b.gap v v0 b.fluxes b.on_lines))
   where
     up : (q : ℚ) → Q.𝟘 Q.≤ q → 𝟘 {R = ℝ} ≤ rat q
     up q h = rat_mono _ _ h
@@ -546,35 +495,23 @@ crude_law t0 t1 reach z0 g a c x y v b =
     r₊ = subst (λ w. 𝟘 ≤ w) (sym (rat-add reach g)) (lin (up _ b.signs.0 & up _ b.signs.1) (reify atom) unfold follows in tt)
     speed₊ : 𝟘 {R = ℝ} ≤ rat c + rat y
     speed₊ = lin (up _ b.signs.2 & up _ b.signs.4) (reify atom) unfold follows in tt
-    sums : (n : ℕ) → ((l : ℕ) → N.◌<◌ l n → 𝟘 ≤ b.gap l) → 𝟘 ≤ sum b.gap n
-    sums zero _ = ≤_refl _
-    sums (suc n) h = lin (sums n (λ l k. h l omega) & h n omega) (reify atom) unfold follows in tt
-    pieces : (n : ℕ) → ((k : ℕ) → N.◌<◌ k n → N.◌<◌ k b.count) → sum b.part n ≤± rat (reach Q.+ g) * (rat c + rat y) * sum b.area n
+    pieces : (n : ℕ) → ((k : ℕ) → N.◌<◌ k n → N.◌<◌ k b.pieces.count) → sum b.fluxes.true_part n ≤± rat (reach Q.+ g) * (rat c + rat y) * sum b.area n
     pieces zero _ = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
     pieces (suc n) all =
         let before = pieces n λ k l. all k omega in
         let l = all n omega in
-        let here = under_law (b.e n) (b.e (suc n)) (rat (reach Q.+ g) * (rat c + rat y)) _ b.long _ _ (b.order n l) (b.on_part n l) (b.on_area n l)
-          λ s t S T. subst (λ w. flux z0 (b.C t) (b.C' t) (b.D n t) (b.D' n t) s ≤± w) (go _ _ _)
-            (crude_near z0 _ _ _ _ (b.C t) (b.C' t) (b.D n t) (b.D' n t) s S (b.low n l t T) (b.high n l t T) (b.on_edge n l t T) (b.on_slope n l t T) (b.on_way n l t T)) in
+        let here = under_law (b.pieces.e n) (b.pieces.e (suc n)) (rat (reach Q.+ g) * (rat c + rat y)) _ b.long _ _ (b.order n l) (b.fluxes.on_true n l) (b.on_area n l)
+          λ s t S T. subst (λ w. flux z0 (b.edge.C t) (b.edge.C' t) (plus (b.edge.D t) (b.pieces.G n t)) (plus (b.edge.D' t) (b.pieces.G' n t)) s ≤± w) (go _ _ _)
+            (crude_near z0 _ _ _ _ (b.edge.C t) (b.edge.C' t) (plus (b.edge.D t) (b.pieces.G n t)) (plus (b.edge.D' t) (b.pieces.G' n t)) s S (b.low n l t T) (b.high n l t T) (b.on_edge n l t T) (b.on_slope n l t T) (b.on_way n l t T)) in
         (lin (before.0 & here.0) (reify atom) unfold follows in tt, lin (before.1 & here.1) (reify atom) unfold follows in tt)
       where
         go : (r s m : ℝ) → r * (s * m) ≡ r * s * m
         go r s m = ring (reify atom) unfold alike in tt
-    corners : (n : ℕ) → ((k : ℕ) → N.◌<◌ k n → N.◌<◌ k b.lines)
-        → sum b.triangle n + sum b.triangle n ≤± rat (reach Q.+ g) * rat x * sum b.gap n
-    corners zero _ = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
-    corners (suc n) all =
-        let before = corners n λ k l. all k omega in
-        let l = all n omega in
-        let here = one_law z0 _ _ _ _ _ _ _ (b.at n l) (b.on_triangle n l) in
-        (lin (before.0 & here.0) (reify atom) unfold follows in tt, lin (before.1 & here.1) (reify atom) unfold follows in tt)
-    join : (p q r s x A G a g : ℝ) → 𝟘 ≤ r → 𝟘 ≤ s → 𝟘 ≤ x → 𝟘 ≤ G → 𝟘 ≤ g → A ≤ a → G ≤ g → p ≤± r * s * A → q + q ≤± r * x * G → p + q ≤± r * (a * s + x * g)
-    join p q r s x A G a g r₊ s₊ x₊ G₊ g₊ h k (l, u) (l', u') =
+    join : (p q r s x A G a g k : ℝ) → 𝟘 ≤ r → 𝟘 ≤ s → 𝟘 ≤ x → A ≤ a → G ≤ g * (k + k) → p ≤± r * s * A → q + q ≤± r * x * G → p + q ≤± r * (a * s + x * g * k)
+    join p q r s x A G a g k r₊ s₊ x₊ h gs (l, u) (l', u') =
         let rs : 𝟘 ≤ r * s = lin (r₊ ✕ s₊) (reify atom) unfold follows in tt in
         let rx : 𝟘 ≤ r * x = lin (r₊ ✕ x₊) (reify atom) unfold follows in tt in
         let one : r * s * A ≤ r * s * a = lin (rs ✕ h) (reify atom) unfold follows in tt in
-        let two : r * x * G ≤ r * x * g = lin (rx ✕ k) (reify atom) unfold follows in tt in
-        let some : 𝟘 ≤ r * x * g = lin (rx ✕ g₊) (reify atom) unfold follows in tt in
-        ( lin (l & l & l' & one & one & two & some) (reify atom) unfold follows in tt
-        , lin (u & u & u' & one & one & two & some) (reify atom) unfold follows in tt )
+        let two : r * x * G ≤ r * x * (g * (k + k)) = lin (rx ✕ gs) (reify atom) unfold follows in tt in
+        ( lin (l & l & l' & one & one & two) (reify atom) unfold follows in tt
+        , lin (u & u & u' & one & one & two) (reify atom) unfold follows in tt )

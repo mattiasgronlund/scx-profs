@@ -73,18 +73,18 @@ pub fn apart(off: Ivl, turn: Ivl, most: Ivl, run: Ivl, r: Ivl) -> Ivl
     off * run * most + r * (run * off + turn * (most + off))
 }
 
-/// [`apart`] over `len` of `t`, and the triangles where the path steps by `step` over a line whose
-/// sides are apart, to and fro in turn: the first and the last, and what they change by between.
-pub fn strays(off: Ivl, turn: Ivl, step: Ivl, most: Ivl, run: Ivl, r: Ivl, len: Ivl) -> Ivl
-    ensures { specs.HoldsStrays off turn step most run r len result }
+/// [`apart`] over `len` of `t`, and the triangles where the path steps by `step` over the lines
+/// whose sides are apart, each line `hits` times at most: a triangle has half its two sides' product.
+pub fn strays(off: Ivl, turn: Ivl, steps: (Ivl, Real), most: Ivl, run: Ivl, r: Ivl, len: Ivl) -> Ivl
+    ensures { specs.HoldsStrays off turn steps.0 most run r len steps.1 result }
 {
+    let (step, hits) = steps;
+    let smooth = apart(off, turn, most, run, r) * len;
     if step.hi == ZERO {
-        apart(off, turn, most, run, r) * len
-    } else {
-        // past its first line the path can be `off` from the formula already
-        let most = most + off;
-        Ivl::from(TWO) * (apart(off, turn, most, run, r) * len + r * most * step)
+        return smooth;
     }
+    // past its first line the path can be `off` from the formula already
+    smooth + r * (most + off) * step * Ivl::from(hits / TWO)
 }
 
 /// The intersection of two enclosures of the same value (the second when they miss, which
@@ -243,6 +243,78 @@ pub fn slip(s: &Surface, dir: Dir, ends: (Real, Real)) -> Real
     }
     let far = lo.abs().max(hi.abs()).max(first.abs()).max(last.abs());
     FOUR * EPSILON * far
+}
+
+/// How often a trim comes to one line: `line_hits` of `breaks.rs`.
+pub mod breaks {
+    use super::{INFINITY, Real, TWO};
+    use core::num::MaybeNan;
+
+    /// What `line_hits` reads of a NURBS curve. `Joins` is the number of its joins strictly between two parameters.
+    pub trait Spline<level l>
+    where l >= 1, logic l,
+    {
+        ghost Degree: { Self → ℕ };
+        ghost Joins: { Self → specs.Float → specs.Float → ℕ };
+
+        fn degree(&self) -> usize
+            ensures { result ≡ Degree self.now }
+            ensures few { specs.FewDegrees result };
+
+        fn joined(&self, lo: Real, hi: Real) -> Vec<(Real, usize)>
+            ensures { length result ≡ Joins self.now lo hi }
+            ensures few { specs.FewJoins (length result) };
+    }
+
+    /// The numbers of a curve that `line_hits` does not read.
+    pub struct Shape;
+
+    pub enum Curve2<N> {
+        Line(Shape),
+        Circle(Shape),
+        Ellipse(Shape),
+        Parabola(Shape),
+        Hyperbola(Shape),
+        Nurbs(N),
+        AngleLine(Shape),
+        AngleWave(Shape),
+        BoostLine(Shape),
+        OnChart(Shape),
+    }
+
+    fn curve_joins<level l, N: Spline<l>>(c: &Curve2<N>, lo: Real, hi: Real) -> Vec<(Real, usize)>
+    where l >= 1, logic l,
+        ensures { (n : _) → c.now ≡ types.breaks-Curve2.Nurbs n → length result ≡ N-Spline.Joins n lo hi }
+        ensures few { specs.FewJoins (length result) }
+    {
+        match c {
+            Curve2::Nurbs(n) => n.joined(lo, hi),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many times at most `c` crosses one line `u = const` or `v = const` over `[t0, t1]`
+    /// (where it runs along the line it does not cross it): the zeros of a coordinate less a
+    /// constant. A span of a spline of degree `p` has `p`, a rational one too, its numerator
+    /// being of that degree. Infinite where no count is known.
+    #[partial]
+    pub fn line_hits<level l, N: Spline<l>>(c: &Curve2<N>, t0: Real, t1: Real) -> Real
+    where l >= 1, logic l,
+        ensures { specs.IsCount (elim c.now [ | types.breaks-Curve2.Line _ ↦ specs.Kind.single | types.breaks-Curve2.AngleLine _ ↦ specs.Kind.single | types.breaks-Curve2.BoostLine _ ↦ specs.Kind.single | types.breaks-Curve2.Parabola _ ↦ specs.Kind.pair | types.breaks-Curve2.Hyperbola _ ↦ specs.Kind.pair | types.breaks-Curve2.Circle _ ↦ specs.Kind.round | types.breaks-Curve2.Ellipse _ ↦ specs.Kind.round | types.breaks-Curve2.AngleWave _ ↦ specs.Kind.round | types.breaks-Curve2.Nurbs n ↦ specs.Kind.spans (N-Spline.Degree n) (N-Spline.Joins n t0 t1) | types.breaks-Curve2.OnChart _ ↦ specs.Kind.unknown ]) t0 t1 result }
+    {
+        match c {
+            // Each coordinate is constant or goes one way.
+            Curve2::Line(_) | Curve2::AngleLine(_) | Curve2::BoostLine(_) => 1.0,
+            Curve2::Parabola(_) | Curve2::Hyperbola(_) => 2.0,
+            // Two in each turn; 6 is less than a turn, so no rounding loses one.
+            Curve2::Circle(_) | Curve2::Ellipse(_) | Curve2::AngleWave(_) => {
+                TWO * (((t1 - t0) / 6.0).floor() + 1.0)
+            }
+            Curve2::Nurbs(n) => Real::new((n.degree() * (curve_joins(c, t0, t1).len() + 1)) as f64),
+            // `OnChart`, an analytic surface's pcurve: no net has it.
+            _ => INFINITY,
+        }
+    }
 }
 
 /// What the box passes: `overrun` and what it calls.
@@ -454,9 +526,9 @@ pub mod past {
     }
 
     /// The part of `strip_value` that bounds a cell without the formula of one patch.
-    pub fn crude_value<level l>(step: Ivl, reach: Real, gap: Ivl, cp: Ivl, d0: Ivl, d1: Ivl, w: Real) -> Ivl
+    pub fn crude_value<level l>(step: Ivl, reach: Real, gap: Ivl, cp: Ivl, d0: Ivl, d1: Ivl, hits: Real, w: Real) -> Ivl
     where l >= 1, logic l,
-        ensures { specs.HoldsCrude step reach gap cp d0 d1 w result }
+        ensures { specs.HoldsCrude step reach gap cp d0 d1 hits w result }
     {
         let within = |x: Ivl| either_way(x, w);
         // Between a line's float and its place a span is read past its end, up to `step` off
@@ -466,7 +538,7 @@ pub mod past {
         } else {
             Ivl::from(reach)
         };
-        within(far * (gap * (cp + d1) + d0 * step))
+        within(far * (gap * (cp + d1) + d0 * step * Ivl::from(hits / TWO)))
     }
 
     /// The part of `strip_value` that bounds the strip to the formula of one patch, and meets the bound with the flux integrated.
@@ -483,10 +555,18 @@ pub mod past {
         }
     }
 
+    /// Whether a path with the speeds `d` can cross a line of a cell more than one time, where the sides of the
+    /// lines are `step` apart: the test of `strip_value` for `hits`, with what `crosses` tells.
+    pub fn turn(step: Ivl, d: Ivl, crosses: bool) -> bool
+        ensures { result ≡ false → specs.NoTurn step d crosses }
+    {
+        step.hi > ZERO && !(d.lo > ZERO || d.hi < ZERO) && crosses
+    }
+
     /// The part of `strip_value` that adds the pad: `value` is of the strip to the formula.
-    pub fn past_value<level l>(value: Ivl, past: &Past, reach: Real, cp: Ivl, slope: Ivl, most: Ivl, ends: (Real, Real), w: Real) -> Ivl
+    pub fn past_value<level l>(value: Ivl, past: &Past, reach: Real, cp: Ivl, slope: Ivl, most: Ivl, ends: (Real, Real), hits: Real, w: Real) -> Ivl
     where l >= 1, logic l,
-        ensures { specs.HoldsPast value past.now.off past.now.turn past.now.step reach cp slope most ends.0 ends.1 w result }
+        ensures { specs.HoldsPast value past.now.off past.now.turn past.now.step reach cp slope most ends.0 ends.1 hits w result }
     {
         let (t0, t1) = ends;
         let mut value = value;
@@ -494,7 +574,7 @@ pub mod past {
         if past.off.hi != ZERO {
             let (r, run) = (Ivl::from(reach) + past.off, cp + slope + past.turn);
             let len = Ivl::from(t1) - Ivl::from(t0);
-            let off = strays(past.off, past.turn, past.step, most, run, r, len);
+            let off = strays(past.off, past.turn, (past.step, hits), most, run, r, len);
             value = value + either_way(off, w);
         }
         value
@@ -725,7 +805,8 @@ pub mod past {
             let [gu, gv] = widest;
             let corner = cap_area(Ivl::from(TWO) * (gu + gv));
             area = area + corner * Ivl::from(Real::new((lu.len() * lv.len()) as f64));
-            Ok((slips, area, reach(&far, flux) + gu.hi + gv.hi))
+            let far = (Ivl::from(reach(&far, flux)) + gu + gv).hi;
+            Ok((slips, area, far))
         }
 
         /// The largest speeds of `face`'s surface along `u` and `v` over the box `[u] x [v]`, the formula
