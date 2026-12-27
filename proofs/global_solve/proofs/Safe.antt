@@ -6,7 +6,7 @@ from Rattle.extents.specs.Order use Good, add_up, le_trans, made_above, made_und
 from Rattle.extents.types use Extent3d
 from Rattle.global_solve.types use Operation
 from Rattle.global_solve.specs.Formulas use all_meet, farthest_may_beat, may_contain, meets, meets_all, may_be_at, nearest_may_beat
-from Rattle.global_solve.specs.Safety use AllNear, Between, InBox, InBoxes, IsFarther, IsNearer, KeepsLevel, Near, NearAll, Safe, Sound, Spot, Straddles, apart_sq, wide_margin, with_margin
+from Rattle.global_solve.specs.Safety use AllNear, Between, Holds, InBox, InBoxes, IsFarther, IsLevel, IsNearer, KeepsLevel, Near, NearAll, Safe, Sound, Spot, Straddles, apart_sq, wide_margin, with_margin
 from Rattle.global_solve.crate.proofs.SafeRounds use
     Up, length_down, length_up, nought_fits, nought_val, over, root_back, root_high, root_low, side_down, space_up, speck, square_up, top, u
 from Rattle.predicates.specs.Lemmas.CircleRounds use near_exact, product_is
@@ -15,13 +15,14 @@ from Prim.Native.Nat use ◌^◌
 from Rattle.ranges.specs.Contracts use Valid
 from Rattle.ranges.specs.Formulas use expanded, given, interval, widened, zero as nought
 from Rattle.ranges.types use Extent1d
-from RattleFloats.Ieee use Float, binary64, fin, finite, inf, le, lt, nan
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, le, lt, nan
 from RattleFloats.Proofs.Patterns use Good_in_range
 from RattleFloats.Proofs.FloatOps use Made, add_made, le_iff, lt_iff, mul_made, sub_made, val-zero
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Fits use round-fits
 from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
 from reals.Rational.RatLaws use mul-pos, mul_nonneg, ℚ_algebra, ≤_dec, ≤_trans
 from reals.Solver.Order use abs-square, abs_nonneg, abs_of_nonneg, abs_of_nonpos, neg-≤-abs, ≤-abs, ≤_refl
@@ -428,11 +429,115 @@ at_keeps d tol a b A B (D, d₊, small, (p, q, in_a, in_b, near₊, near, h, bel
     either_false false _ _ = inl refl
     either_false true _ no' = inr no'
 
-pub is_level : (op : Operation) (tol best : Float) (boxes : List Extent3d) → KeepsLevel op boxes (may_contain op tol best boxes)
+-- The rounded square of the distance is a double.
+square_good : (d : Float) → IsFinite d → IsFinite (d ⊛ d) → Good (d ⊛ d)
+square_good d D fine = (fine, fits_of (d ⊛ d) (val d * val d) (mul_made binary64 d d D D))
+  where
+    fits_of : (r : Float) (x : ℚ) → Made binary64 r x → T (fits binary64 r)
+    fits_of r x (s, a, c, _, is, _) = subst⁻¹ (λ z. T (fits binary64 z)) is (round-fits binary64 s a c)
+
+both_kept : (x y : Bool) → (not x && not y) ≡ false → (not x ≡ false) ⊎ (not y ≡ false)
+both_kept true _ _ = inl refl
+both_kept false _ no' = inr no'
+
+-- An infinite tolerance keeps each pair.
+any_far : (x y : Float) → lt (x ⊕ inf false) y ≡ false
+any_far (fin _ _ _) (fin _ _ _) = refl
+any_far (fin _ _ _) (inf false) = refl
+any_far (fin _ _ _) (inf true) = refl
+any_far (fin _ _ _) (nan _ _ _) = refl
+any_far (inf false) (fin _ _ _) = refl
+any_far (inf false) (inf false) = refl
+any_far (inf false) (inf true) = refl
+any_far (inf false) (nan _ _ _) = refl
+any_far (inf true) _ = refl
+any_far (nan _ _ _) _ = refl
+
+any_near : (x y : Float) → lt y (x ⊖ inf false) ≡ false
+any_near (fin _ _ _) (fin _ _ _) = refl
+any_near (fin _ _ _) (inf false) = refl
+any_near (fin _ _ _) (inf true) = refl
+any_near (fin _ _ _) (nan _ _ _) = refl
+any_near (inf true) (fin _ _ _) = refl
+any_near (inf true) (inf false) = refl
+any_near (inf true) (inf true) = refl
+any_near (inf true) (nan _ _ _) = refl
+any_near (inf false) y = grind_qf
+any_near (nan _ _ _) y = grind_qf
+
+endless_keeps : (d : Float) (a b : Extent3d) → may_be_at d (inf false) a b ≡ true
+endless_keeps d a b =
+    grind_qf only (any_far (rooted (far_squared a b)) (rooted (d ⊛ d)), any_near (rooted (near_squared a b)) (rooted (d ⊛ d)))
+
+-- The distance of the pair is not farther from d than the tolerance, but for the margin. The two parts of the test are those
+-- of `Maximize` and `Minimize`, for the rounded square of d.
+level_keeps : (d tol : Float) (a b : Extent3d) (p q : Spot) → Sound a → Sound b → InBox a p → InBox b q
+    → IsLevel d tol p q → may_be_at d tol a b ≡ false → ⊥
+level_keeps d tol a b p q A B in_a in_b (D, d₊, small, inl endless) refused =
+    true≢false (sym (subst⁻¹ (λ t. may_be_at d t a b ≡ true) endless (endless_keeps d a b)) ∙ refused)
+level_keeps d tol a b p q A B in_a in_b (D, d₊, small, inr (Tol, tol₊, far, low, far₊, far_is, room, low₊, low_is, not_far, not_near)) refused =
+    let (fine, most, least) = square_near d D d₊ small in
+    let G = square_good d D fine in
+    elim (both_kept _ _ refused) [
+      | inl one ↦
+          farthest_keeps tol (d ⊛ d) a b p q A B in_a in_b
+            (G, inr (low, over (val d), low₊, low_is, lin d₊ (reify atom) unfold follows in tt, most, inr (Tol, tol₊, wider (val d) low (val tol) d₊ not_near)))
+            one
+      | inr two ↦
+          let (held, held₊, held_is, within) = held_of (val d) far (val tol) d₊ far₊ tol₊ not_far in
+          nearest_keeps tol (d ⊛ d) a b p q A B in_a in_b
+            (inr (far, held, far₊, far_is, room, G, held₊, least_or_zero held held₊ held_is least d₊ G.0, inr (Tol, tol₊, within)))
+            two
+    ]
+  where
+    wider : (d l t : ℚ) → 𝟘 ≤ d → wide_margin d ≤ l + t → with_margin (over d) ≤ l + t
+    wider d l t d₊ k = lin (d₊ & k) (reify atom) unfold follows in tt
+
+    -- A number a little below d, or 0
+    held_of : (d f t : ℚ) → 𝟘 ≤ d → 𝟘 ≤ f → 𝟘 ≤ t → wide_margin f ≤ d + t
+        → (held : ℚ) × (𝟘 ≤ held) × ((over held ≤ d) ⊎ (held ≡ 𝟘)) × (with_margin f ≤ held + t)
+    held_of d f t d₊ f₊ t₊ k =
+        let h : ℚ = d - 1 // (2 ^ 51) * d - 1 // (2 ^ 530) in
+        elim (≤_dec 𝟘 h) [
+          | inl up ↦ (h, up, inl (lin (d₊ & up) (reify atom) unfold follows in tt), split d f t d₊ f₊ t₊ k)
+          | inr down ↦ (𝟘, ≤_refl ℚ_algebra 𝟘, inr refl, lin (d₊ & f₊ & t₊ & k & ℚ_algebra.total _ _ down) (reify atom) unfold follows in tt)
+        ]
+      where
+        split : (d f t : ℚ) → 𝟘 ≤ d → 𝟘 ≤ f → 𝟘 ≤ t → wide_margin f ≤ d + t → with_margin f ≤ d - 1 // (2 ^ 51) * d - 1 // (2 ^ 530) + t
+        split d f t d₊ f₊ t₊ k = elim (≤_dec d (f + f + 1 // (2 ^ 499))) [
+          | inl near ↦ lin (d₊ & f₊ & t₊ & k & near) (reify atom) unfold follows in tt
+          | inr after ↦ lin (d₊ & f₊ & t₊ & ℚ_algebra.total _ _ after) (reify atom) unfold follows in tt
+        ]
+
+    least_or_zero : (held : ℚ) → 𝟘 ≤ held → (over held ≤ val d) ⊎ (held ≡ 𝟘)
+        → ((low : ℚ) → 𝟘 ≤ low → over low ≤ val d → low * low ≤ val (d ⊛ d)) → 𝟘 ≤ val d → IsFinite (d ⊛ d) → held * held ≤ val (d ⊛ d)
+    least_or_zero held held₊ (inl under) least _ _ = least held held₊ under
+    least_or_zero held held₊ (inr none) _ _ fine =
+        let up = fair_val (d ⊛ d) fine (square_fair d) in
+        ≤_trans _ _ _ (lin (ap (λ h. h * h) none) (reify atom) unfold follows in tt) up
+
+-- A pair at the exact distance
+holds_keeps : (d tol : Float) (a b : Extent3d) → Sound a → Sound b → Holds d tol a b → may_be_at d tol a b ≡ false → ⊥
+holds_keeps d tol a b A B (D, d₊, small, (p, q, in_a, in_b, is), inl endless) refused =
+    level_keeps d tol a b p q A B in_a in_b (D, d₊, small, inl endless) refused
+holds_keeps d tol a b A B (D, d₊, small, (p, q, in_a, in_b, is), inr (Tol, tol₊, inl wide)) refused =
+    level_keeps d tol a b p q A B in_a in_b
+      ( D, d₊, small
+      , inr
+          ( Tol, tol₊, val d, val d, d₊, lin is (reify atom) unfold follows in tt, small, d₊, lin is (reify atom) unfold follows in tt
+          , lin wide (reify atom) unfold follows in tt, lin wide (reify atom) unfold follows in tt ) )
+      refused
+holds_keeps d tol a b A B (D, d₊, small, _, inr (Tol, tol₊, inr (one, two))) refused = elim (both_kept _ _ refused) [
+    | inl far ↦ true≢false (sym (both_true _ _ far).0 ∙ one)
+    | inr near ↦ true≢false (sym (both_true _ _ near).0 ∙ two)
+  ]
+
+pub is_level : (op : Operation) (tol best : Float) (boxes : List Extent3d) → KeepsLevel op tol boxes (may_contain op tol best boxes)
 is_level op tol best boxes = level op boxes
   where
-    level : (op : Operation) (boxes : List Extent3d) → KeepsLevel op boxes (may_contain op tol best boxes)
-    level (Operation.AtDistance d) (a ∷ b ∷ _) = λ no' A B straddles. at_keeps d tol a b A B straddles no'
+    level : (op : Operation) (boxes : List Extent3d) → KeepsLevel op tol boxes (may_contain op tol best boxes)
+    level (Operation.AtDistance d) (a ∷ b ∷ _) =
+        λ no' A B. ((λ straddles. at_keeps d tol a b A B straddles no'), (λ holds. holds_keeps d tol a b A B holds no'))
     level (Operation.AtDistance _) [] = tt
     level (Operation.AtDistance _) (_ ∷ []) = tt
     level _ _ = tt
@@ -449,10 +554,14 @@ is_safe Operation.Minimize tol best (a ∷ b ∷ rest) no' (p ∷ q ∷ _) (A, i
     nearest_keeps tol best a b p q A B in_a in_b nearer no'
 is_safe Operation.Maximize tol best (a ∷ b ∷ rest) no' (p ∷ q ∷ _) (A, in_a, (B, in_b, _)) farther =
     farthest_keeps tol best a b p q A B in_a in_b farther no'
+is_safe (Operation.AtDistance d) tol best (a ∷ b ∷ rest) no' (p ∷ q ∷ _) (A, in_a, (B, in_b, _)) level =
+    level_keeps d tol a b p q A B in_a in_b level no'
 is_safe Operation.Minimize _ _ _ _ [] _ never = never
 is_safe Operation.Minimize _ _ _ _ (_ ∷ []) _ never = never
 is_safe Operation.Maximize _ _ _ _ [] _ never = never
 is_safe Operation.Maximize _ _ _ _ (_ ∷ []) _ never = never
+is_safe (Operation.AtDistance _) _ _ _ _ [] _ never = never
+is_safe (Operation.AtDistance _) _ _ _ _ (_ ∷ []) _ never = never
 is_safe Operation.Normalize _ _ (_ ∷ _ ∷ _) no' _ _ _ = true≢false no'
 is_safe Operation.Find _ _ (_ ∷ _ ∷ _) no' _ _ _ = true≢false no'
 is_safe Operation.ProjectedTangentThroughPoint _ _ (_ ∷ _ ∷ _) no' _ _ _ = true≢false no'

@@ -56,4 +56,10 @@ UNIT = Unit(
     },
     left_out={"plane_gap": ("<PlaneGapError as core::fmt::Display>", "<PlaneGapError as core::error::Error>")},
     complete=("plane_gap",),
+    not_proved=(
+        "`plane_gap`: `nearest_of` with a crossing edge that has a coordinate above half of the largest double. The"
+        " difference of the two corners, or the last sum, can overflow, and then the result is `NotFinite`",
+        "`plane_gap`: how far the crossing point of `nearest_of` is from the plane. The promise compares it with the"
+        " exact point where the two heights that the code calculates divide the edge",
+    ),
 )
