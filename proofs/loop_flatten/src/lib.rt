@@ -1,0 +1,259 @@
+//! Nearly flat closed loops put onto their planes: `crates/scx-algo/src/geom/loop_flatten.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use hash::FixedState;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use vectors::{Point3, Vec3, sqrt};
+
+type Real = MaybeNan<f64>;
+
+const PLANAR_RESIDUAL: Real = 1e-6;
+const ROUNDS: usize = 500;
+const SETTLED: Real = 1e-12;
+const LEAST_NORMAL: Real = 1e-9;
+
+/// `f64::total_cmp`, for `Real`.
+trait TotalCmp {
+    fn total_cmp(&self, other: &Self) -> Ordering;
+}
+
+impl TotalCmp for Real {
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Flattened {
+    pub flattened: usize,
+    pub left: usize,
+}
+
+impl Default for Flattened {
+    ghost is_default = { λ it. it ≡ record { flattened = 0; left = 0 } };
+
+    #[total]
+    fn default() -> Self {
+        Self { flattened: 0, left: 0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LoopPlane {
+    at: Point3,
+    normal: Vec3,
+}
+
+impl LoopPlane {
+    #[total]
+    fn of(ring: &[Point3]) -> Option<Self>
+    {
+        if ring.len() < 3 {
+            return None;
+        }
+        let n: Real = FloatCast::cast(ring.len());
+        let sum = ring.iter().fold(Vec3::ZERO, |sum, p| sum + p.to_vec());
+        let at = Point3::new(sum.x / n, sum.y / n, sum.z / n);
+        let normal =
+            ring.iter()
+                .zip(ring.iter().cycle().skip(1))
+                .fold(Vec3::ZERO, |sum, (&a, &b)| {
+                    let (a, b) = (a - at, b - at);
+                    Vec3::new(
+                        sum.x + a.y * b.z - a.z * b.y,
+                        sum.y + a.z * b.x - a.x * b.z,
+                        sum.z + a.x * b.y - a.y * b.x,
+                    )
+                });
+        let len = sqrt(normal.dot(normal));
+        if len.is_nan() || len <= LEAST_NORMAL {
+            return None;
+        }
+        Some(Self {
+            at,
+            normal: Vec3::new(normal.x / len, normal.y / len, normal.z / len),
+        })
+    }
+
+    #[total]
+    fn height(&self, p: Point3) -> Real
+        ensures { result ≡ specs.height self.now p }
+    {
+        p.distance_along(self.at, self.normal)
+    }
+}
+
+#[derive(Drop)]
+struct Flat {
+    ring: Vec<usize>,
+    plane: LoopPlane,
+}
+
+impl Flat {
+    #[total]
+    fn residual(&self, places: &[Point3]) -> Real
+    {
+        self.ring
+            .iter()
+            .filter_map(|&i| places.get(i))
+            .map(|&p| self.plane.height(p).abs())
+            .fold(0.0, Real::max)
+    }
+}
+
+#[derive(Drop)]
+struct Places {
+    index: HashMap<[u64; 3], usize, FixedState>,
+    at: Vec<Point3>,
+}
+
+impl Default for Places {
+    ghost is_default = { specs.Indexes [] };
+
+    #[total]
+    fn default() -> Self {
+        Self {
+            index: HashMap::with_hasher(FixedState),
+            at: Vec::new(),
+        }
+    }
+}
+
+impl Places {
+    #[total]
+    fn key(p: Point3) -> [u64; 3]
+        ensures { specs.IsKey p result }
+    {
+        [p.x, p.y, p.z].map(|v: Real| -> u64 ensures { specs.IsWord v result } { (v + 0.0).to_bits() })
+    }
+
+    #[total]
+    fn add(&mut self, p: Point3) -> usize
+        ensures { (keys : List (List ℕ)) → specs.Indexes keys self.old → specs.Adds keys p self.old self.new result }
+    {
+        *match self.index.entry(Self::key(p)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert({
+                self.at.push(p);
+                self.at.len() - 1
+            }),
+        }
+    }
+
+    #[total]
+    fn find(&self, p: Point3) -> Option<usize>
+        ensures {
+            (keys : List (List ℕ)) → specs.Indexes keys self.now
+            → (k : List ℕ) × specs.IsKey p k × (result ≡ specs.place k keys)
+        }
+    {
+        self.index.get(&Self::key(p)).copied()
+    }
+}
+
+#[total]
+fn settle(loops: &[Flat], start: &[Point3]) -> Vec<Point3>
+    requires { specs.corners loops.now < 2 ^ 32 }
+    ensures { length result ≡ length start.now }
+{
+    let mut places = start.to_vec();
+    let mut sums = vec![(Vec3::ZERO, 0_u32); places.len()];
+    for _ in 0..ROUNDS {
+        sums.fill((Vec3::ZERO, 0));
+        for l in loops {
+            for &i in &l.ring {
+                if let (Some(&p), Some((sum, count))) = (places.get(i), sums.get_mut(i)) {
+                    *sum += (p - l.plane.normal * l.plane.height(p)).to_vec();
+                    *count += 1;
+                }
+            }
+        }
+        let mut moved: Real = 0.0;
+        for (p, &(sum, count)) in places.iter_mut().zip(&sums) {
+            if count == 0 {
+                continue;
+            }
+            let c: Real = FloatCast::cast(count);
+            let to = Point3::new(sum.x / c, sum.y / c, sum.z / c);
+            moved = moved.max((to - *p).max_dimension());
+            *p = to;
+        }
+        if moved < SETTLED {
+            break;
+        }
+    }
+    places
+}
+
+#[total]
+pub fn flatten_closed_loops(polylines: &mut [&mut [Point3]], tol: Real) -> Flattened
+    requires { specs.points polylines.old < 2 ^ 32 }
+    ensures count { result.flattened + result.left ≡ specs.tried tol polylines.old }
+    ensures untouched { specs.is_active tol ≡ false → polylines.new ≡ polylines.old }
+{
+    let mut done = Flattened::default();
+    if tol.is_nan() || tol <= 0.0 {
+        return done;
+    }
+    let mut corners = Places::default();
+    let mut loops: Vec<Flat> = Vec::new();
+    for polyline in polylines.iter() {
+        let Some((last, ring)) = polyline.split_last() else {
+            continue;
+        };
+        if ring.len() < 3 || ring.first() != Some(last) {
+            continue;
+        }
+        let flat =
+            LoopPlane::of(ring).filter(|plane| !ring.iter().any(|&p| plane.height(p).abs() > tol));
+        match flat {
+            Some(plane) => loops.push(Flat {
+                ring: ring.iter().map(|&p| corners.add(p)).collect(),
+                plane,
+            }),
+            None => done.left += 1,
+        }
+    }
+    let settled = loop {
+        let settled = settle(&loops, &corners.at);
+        let worst = loops
+            .iter()
+            .map(|l| l.residual(&settled))
+            .enumerate()
+            .filter(|&(_, r)| r.is_nan() || r > PLANAR_RESIDUAL)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((worst, _)) = worst else {
+            break settled;
+        };
+        loops.remove(worst);
+        done.left += 1;
+    };
+    done.flattened = loops.len();
+    let mut kept = vec![false; settled.len()];
+    for &i in loops.iter().flat_map(|l| &l.ring) {
+        if let Some(k) = kept.get_mut(i) {
+            *k = true;
+        }
+    }
+    for p in polylines
+        .iter_mut()
+        .flat_map(|polyline| polyline.iter_mut())
+    {
+        if let Some(i) = corners.find(*p)
+            && kept.get(i) == Some(&true)
+            && let Some(&to) = settled.get(i)
+        {
+            *p = to;
+        }
+    }
+    done
+}
