@@ -49,7 +49,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
-        " use expansion::Expansion; use expansion::Expansion as X; use vectors::FloatTests; mod circle; pub mod filter; mod filtered; pub mod square; pub mod units;"
+        " use expansion::Expansion as X; use expansion::{Approx, Expansion}; use vectors::FloatTests; mod circle; pub mod filter; mod filtered; pub mod square; pub mod units;"
         " type Real = MaybeNan<f64>;",
         "filter": "use core::num::MaybeNan; use fmath_dd::{two_prod, two_sum}; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
