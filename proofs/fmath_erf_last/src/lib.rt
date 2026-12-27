@@ -1,1 +1,116 @@
-//! The last phase of `erfc`.
+//! The last phase of `erfc` of solidcorex's `fmath`: the value at 192 bits, then at 512 bits.
+//!
+//! The functions follow `fmath/accurate` of the Rust crate line by line.
+
+use fmath_base::{exp_parts, negligible, one, ziv_on, LADDER};
+use fmath_big::Big;
+
+/// `pi / 2`, its first 640 bits.
+const PIO2_BIG: (i64, [u64; 10]) = (1, [
+    0xc90fdaa22168c234,
+    0xc4c6628b80dc1cd1,
+    0x29024e088a67cc74,
+    0x020bbea63b139b22,
+    0x514a08798e3404dd,
+    0xef9519b3cd3a431b,
+    0x302b0a6df25f1437,
+    0x4fe1356d6d51c245,
+    0xe485b576625e7ec6,
+    0xf44c42e9a637ed6b,
+]);
+
+/// The error constant of every accurate value: within `2^(C - 1 - 64p)` relative of the
+/// true one, `2^47` units of the last place.
+const C: i64 = 48;
+
+/// The error constant of [`erfc`].
+const ERFC_C: i64 = C + 24;
+
+/// Above this, `erfc` takes its continued fraction; below, `1 - erf`.
+const ERFC_TAIL: f64 = 6.0;
+
+/// `erfc x`, correctly rounded, for a finite `x` from -6 up to 28.
+#[total]
+#[inline(never)]
+pub fn erfc(x: f64) -> f64
+    requires { specs.IsErfcArgument x }
+    ensures { specs.Last (specs.erfc (specs.number x)) result }
+{
+    ziv_on(&[3, LADDER[1]], ERFC_C, |p| erfc_big(x, p))
+}
+
+/// `erfc x` at precision `p`, within the error of [`ERFC_C`], for a finite `x` from -6 up to 28.
+#[total]
+fn erfc_big(x: f64, p: usize) -> Big
+    requires { specs.IsErfcArgument x × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 71 - 1) (specs.erfc (specs.number x)) (2 ^ 58) result }
+{
+    let a = x.abs();
+    if x >= ERFC_TAIL {
+        erfc_tail(a, p)
+    } else {
+        one(p).add(erf_series(a, p).with_sign(x > 0.0))
+    }
+}
+
+/// `e^(-a^2) / sqrt(pi)`, for `0 <= a <= 28`.
+#[total]
+fn gauss(a: Big, p: usize) -> Big
+    requires { specs.IsGaussArgument a p }
+    ensures { specs.Computes p 15000 (specs.gauss (specs.real a)) (2 ^ 57) result }
+{
+    let (k, t) = exp_parts(a.mul(a).neg(), p);
+    let root = Big::constant(&PIO2_BIG, p).mul_pow2(1).sqrt();
+    t.add(one(p)).mul_pow2(k).div(root)
+}
+
+/// `erf a = 2a e^(-a^2) / sqrt(pi) (1 + 2a^2/3 + (2a^2)^2/(3 5) + ...)`, for `0 <= a <= 6`.
+#[total]
+fn erf_series(a: f64, p: usize) -> Big
+    requires { specs.IsSize 6 a × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p 30000 (specs.erf (specs.number a)) (2 ^ 57 + 2 ^ 56) result }
+{
+    let a = Big::from_f64(a, p);
+    let t2 = a.mul(a).mul_pow2(1);
+    let mut sum = one(p);
+    let mut term = one(p);
+    let mut n = 1u64;
+    loop {
+        term = term.mul(t2).div_small(2 * n + 1);
+        sum = sum.add(term);
+        // Past the largest term, and falling by half or more: the rest is below this term.
+        if negligible(&term, &sum, p) {
+            break;
+        }
+        n += 1;
+    }
+    sum.mul(gauss(a, p)).mul(a).mul_pow2(1)
+}
+
+/// `erfc a` for `6 <= a < 28`, by Laplace's continued fraction
+/// `e^(-a^2) / sqrt(pi) / (a + (1/2)/(a + 1/(a + (3/2)/(a + ...))))`.
+#[total]
+fn erfc_tail(a: f64, p: usize) -> Big
+    requires { specs.IsTailArgument a × (2 ≤ p) × (p ≤ 8) }
+    ensures { specs.Computes p (2 ^ 16) (specs.erfc (specs.number a)) (2 ^ 58) result }
+{
+    let x = Big::from_f64(a, p);
+    let (mut a0, mut a1) = (Big::zero(p), one(p));
+    let (mut b0, mut b1) = (one(p), x);
+    let mut numerators = one(p);
+    let mut n = 1u64;
+    loop {
+        // The next partial numerator is n/2.
+        let a2 = x.mul(a1).add(a0.mul_small(n).mul_pow2(-1));
+        let b2 = x.mul(b1).add(b0.mul_small(n).mul_pow2(-1));
+        numerators = numerators.mul_small(n).mul_pow2(-1);
+        let step = numerators.exponent() - b1.exponent() - b2.exponent() + 2;
+        (a0, a1) = (a1, a2);
+        (b0, b1) = (b1, b2);
+        if step < -x.exponent() - 1 - 64 * p as i64 {
+            break;
+        }
+        n += 1;
+    }
+    gauss(x, p).mul(a1.div(b1))
+}
