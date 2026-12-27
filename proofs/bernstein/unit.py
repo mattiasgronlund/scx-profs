@@ -56,7 +56,16 @@ UNIT = Unit(
              ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein", ("lib", "Poly3"): "bernstein"},
     types={("lib", "Bernstein3"): "bernstein", ("lib", "Bounded3"): "bernstein"},
     enums={("lib", "Half"): "bernstein", ("lib", "Nonneg"): "bernstein"},
-    traits={("lib", "Algebra"): ("bernstein", ALGEBRA, ())},
+    traits={("lib", "Algebra"): ("bernstein", ALGEBRA, ("Sized",))},
+    impls={("lib", f"<{t} as Algebra>"): ("bernstein", ()) for t in ("Bernstein2", "Bounded")},
+    left_out={"bernstein": ("<RootLimits as Default>",)},
+    closures={
+        ("lib", "pascal_rows"): ("map(|w| -> Real",),
+        ("lib", "bernstein_halves"): ("map(|w| -> Real",),
+        ("lib", "Bernstein2::deriv_v"): ("map(|w| -> Real",),
+        ("lib", "Bernstein2::eval"): ("map(|r| -> Real",),
+        ("lib", "Bernstein2::mul_within"): ("scaled = |f: &Self| -> Vec<Real>",),
+    },
     imports={},
     fixed={},
     heads={
