@@ -10,6 +10,7 @@ use budget::Budget;
 
 use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn};
 
+#[derive(Drop)]
 enum Walk {
     Hit(u32),
     Crossed(Vec<(u32, u32)>),
@@ -363,5 +364,55 @@ impl Cdt {
             }
         }
         Ok(made)
+    }
+    // It is not `#[total]`: the end needs that no point lies in a triangle of which it is not a corner.
+    fn constrain(
+        &mut self,
+        a: u32,
+        b: u32,
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old }
+        requires small { 16 * (length self.old.tris + 1) * (length self.old.tris + 1) + 64 < 18446744073709551616 }
+        ensures lays { result ≡ Ok tt → specs.Lays lenient self.old self.new a b }
+        ensures keeps {
+            (result ≡ Err types.Lost)
+            ⊎ (specs.Valid self.new × (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) × (length self.new.tris ≡ length self.old.tris))
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) ⊎ ((e ≡ types.Crossing) × (lenient ≡ types.No)) ⊎ (e ≡ types.Exhausted (record { limit = budget.old.limit }))
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let mut todo = vec![(a, b)];
+        while let Some((a, b)) = todo.pop() {
+            if let Some((t, k)) = self.side(a, b)? {
+                self.mark(t, k)?;
+                continue;
+            }
+            // `crossed` only reads, so a piece left out changes nothing.
+            let walk = match self.crossed(a, b) {
+                Err(CdtError::Crossing) if lenient == Lenient::Yes => continue,
+                walk => walk?,
+            };
+            match walk {
+                Walk::Hit(w) => todo.extend([(w, b), (a, w)]),
+                Walk::Crossed(sides) => {
+                    let made = self.clear(a, b, sides, budget)?;
+                    let (t, k) = self.side(a, b)?.ok_or(CdtError::Lost)?;
+                    self.mark(t, k)?;
+                    let mut again = Vec::new();
+                    for (x, y) in made {
+                        if let Some(s) = self.side(x, y)? {
+                            again.push(s);
+                        }
+                    }
+                    self.legalize(&mut again, true, budget, &mut ())?;
+                }
+            }
+        }
+        Ok(())
     }
 }
