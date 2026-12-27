@@ -26,7 +26,7 @@ UNIT = Unit(
         " errors::ErrorKind; use vectors::FloatTests; type Real = MaybeNan<f64>; impl Band {} impl Normal {}"
         " impl BlockNormal {} impl SolveError {}",
     },
-    structs={("lib", n): "ordered_solve" for n in ("Band", "Normal", "BlockNormal")},
+    structs={("lib", n): "ordered_solve" for n in ("Band", "Dense", "Normal", "BlockNormal")},
     enums={("lib", n): "ordered_solve" for n in ("Storage", "SolveError")},
     types={("lib", n): "ordered_solve" for n in ("Result", "SolvedPart")},
     left_out={

@@ -1,0 +1,144 @@
+-- The band of a patch has a place for each entry of its block. Thus `Band::factor_rows` does not refuse it for a lost value.
+from RattleGenerated.Prelude use None, Option, Some
+from Prim.Native.Nat use max, suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.ordered_solve.crate.proofs.Dealing use Quiet, quiet
+from Rattle.ordered_solve.crate.proofs.Picking use item_low
+from Rattle.ordered_solve.crate.proofs.Spots use below_patches, equal_or, filled_long, filled_with, gates_long, marks_long, places_law, set_apart, set_same
+from Rattle.ordered_solve.crate.proofs.Sums use Each
+from Rattle.ordered_solve.specs.Blocks use
+    Dealt, Key, Rules, biggest, deal, dealing, dealt, gap, gate, gather, key_cmp, mark, or_else, owner_of, owners, patches, reach, run, shared, spots
+from Rattle.ordered_solve.specs.Contracts use doubles, has_place, in_range, is_lost, zero
+from Rattle.ordered_solve.specs.Places use members
+from Rattle.ordered_solve.specs.Whole use InRange
+from Rattle.std.specs.Collections.BTree use altered, keys, lookup, pick
+from RattleFloats.Ieee use Float, eq
+from RattleLanguage.Options use any
+from native.List use get_elem?, get_or, length, length-set, replicate, set
+from reals.Rational.Rat use ℚ, 𝟘
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The mark `outside` after `Band::add` of one more entry
+abbrev pub spoil : (n bw : ℕ) → Bool → Key × Float → Bool
+spoil n bw t e = t || is_lost n bw e.0.0 e.0.1 e.1
+
+abbrev Map : Type 0
+Map = List (Key × Float)
+
+-- The row and the column of the entry are in a matrix of `k` rows.
+abbrev Fit : ℕ → Key × Float → Type 0
+Fit k e = (e.0.0 < k) × (e.0.1 < k)
+
+fit_altered : (k : ℕ) (query : Key → Ordering) (key : Key) (v : Float) (l : Map) → Fit k (key, v) → Each (Fit k) l
+    → Each (Fit k) (altered query (Some (key, v)) (Some v) l)
+fit_altered k query key v [] fits all = (fits, tt)
+fit_altered k query key v (first ∷ rest) fits all = by (query first.0) (fit_altered k query key v rest fits all.1)
+  where
+    by : (o : Ordering) → Each (Fit k) (altered query (Some (key, v)) (Some v) rest)
+        → Each (Fit k) (pick o ((key, v) ∷ first ∷ rest) ((first.0, v) ∷ rest) (first ∷ altered query (Some (key, v)) (Some v) rest))
+    by Less later = (fits, all)
+    by Equal later = (all.0, all.1)
+    by Greater later = (all.0, later)
+
+-- ---- The entries of a block
+
+mod _ (own : List (Option ℕ)) (place : List ℕ) (few m : ℕ)
+    (mine : (x p : ℕ) → owner_of own x ≡ Some p → get_elem? (members p own 0) (get_or place x 0) ≡ Some x)
+    (below : (x p : ℕ) → owner_of own x ≡ Some p → p < few) where
+  abbrev Good : Dealt doubles → Type 0
+  Good s = (length s.1 ≡ few) × ((p : ℕ) → Each (Fit (length (members p own 0))) (get_or s.1 p []))
+
+  deal_fits : (s : Dealt doubles) (e : Key × Float) → Good s → Quiet own (e.0, 𝟘) → Good (deal doubles own place m s e)
+  deal_fits s e (high, fits) (_, _, one_owner) = by (owner_of own e.0.0) (owner_of own e.0.1) refl refl where
+    by : (o o' : Option ℕ) → owner_of own e.0.0 ≡ o → owner_of own e.0.1 ≡ o' → Good (dealing doubles m o o' (get_or place e.0.0 0, get_or place e.0.1 0) e.1 s)
+    by None None one two = (high, fits)
+    by None (Some q) one two = (high, fits)
+    by (Some q) None one two = (high, fits)
+    by (Some q) (Some q') one two' =
+        let two : owner_of own e.0.1 ≡ Some q = two' ∙ ap (λ q. Some q) (sym (one_owner q q' one two')) in
+        let small = below e.0.0 q one in
+        let new : Map = gather doubles (get_or place e.0.0 0, get_or place e.0.1 0) e.1 (get_or s.1 q []) in
+        let here : get_or (set s.1 q new) q [] ≡ new = set_same s.1 q new [] omega in
+        ( length-set _ _ _ ∙ high
+        , λ p. elim (equal_or q p) [
+            | inl same ↦ subst (λ p. Each (Fit (length (members p own 0))) (get_or (set s.1 q new) p [])) (sym same)
+                (subst (Each (Fit (length (members q own 0)))) (sym here)
+                  (fit_altered _ _ _ _ (get_or s.1 q []) (item_low _ _ _ (mine e.0.0 q one), item_low _ _ _ (mine e.0.1 q two)) (fits q)))
+            | inr other ↦ subst (Each (Fit (length (members p own 0)))) (sym (set_apart s.1 q p new [] other)) (fits p)
+          ] )
+
+  deals_fit : (l : Map) (s : Dealt doubles) → Good s → Each (Quiet own) (map (λ e. (e.0, 𝟘)) l) → Good (run (deal doubles own place m) s l)
+  deals_fit [] s good quiets = good
+  deals_fit (e ∷ l) s good (one, quiets) = deals_fit l (deal doubles own place m s e) (deal_fits s e good one) quiets
+
+keys_same : (l : Map) → keys (map (λ e. (e.0, 𝟘)) l) ≡ keys l
+keys_same [] = refl
+keys_same (e ∷ l) = ap (λ l. e.0 ∷ l) (keys_same l)
+
+all_inside : (n : ℕ) (l : Map) → any (λ (k : Key). not (in_range n k.0 k.1)) (keys l) ≡ false → InRange n (map (λ e. (e.0, 𝟘)) l)
+all_inside n [] none = tt
+all_inside n (e ∷ l) none =
+    let (here, later) = neither _ _ none in
+    ((grind only here, grind only here), all_inside n l later)
+  where
+    neither : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+    neither true b is = absurd (grind only is)
+    neither false b is = (refl, is)
+
+pub block_fits : (owner : List (Option ℕ)) (entries : Map) (b : List Float) (top : ℕ)
+    → any (λ (k : Key). not (in_range (length owner) k.0 k.1)) (keys entries) ≡ false → (p : ℕ)
+    → Each (Fit (length (get_or (spots doubles owner entries b top).1 p []))) (get_or (dealt doubles owner entries b top).1 p [])
+block_fits owner entries b top inside p =
+    let own = owners doubles owner entries b top in
+    let few = patches doubles owner entries b top in
+    let S = shared doubles owner entries b top in
+    let blank : List Bool = replicate (length owner) false in
+    let plain : List (Key × ℚ) = map (λ e. (e.0, 𝟘)) entries in
+    let same : keys plain ≡ keys entries = keys_same entries in
+    let marks = run (mark owner) blank (keys plain) in
+    let wide : length blank ≡ length owner = filled_long (length owner) false in
+    let wide' : length marks ≡ length blank = marks_long owner (keys plain) blank in
+    let own_is : own ≡ zip_with gate owner marks = ap (λ l. zip_with gate owner (run (mark owner) blank l)) (sym same) in
+    let long : length own ≡ length owner = ap length own_is ∙ gates_long owner marks (sym (wide' ∙ wide)) in
+    let (lists, mine, _) = places_law doubles owner entries b top in
+    let quiets = quiet owner plain blank (sym wide) (all_inside _ entries inside) own own_is long wide' in
+    let start : Dealt doubles = (replicate (length S * length S) doubles.numbers.nought, replicate few [], replicate few []) in
+    let first : Good own (spots doubles owner entries b top).0 few (length S) mine (λ x p. below_patches own x p) start =
+      (filled_long _ _, λ p. subst (Each (Fit (length (members p own 0)))) (sym (filled_with few p [])) tt) in
+    subst (λ l. Each (Fit (length l)) (get_or (dealt doubles owner entries b top).1 p [])) (sym (lists p))
+      ((deals_fit own (spots doubles owner entries b top).0 few (length S) mine (λ x p. below_patches own x p) entries start first quiets).1 p)
+
+-- ---- The band is wide enough.
+
+abbrev Near : ℕ → Key × Float → Type 0
+Near bw e = gap e.0 ≤ bw
+
+under_most : (l : Map) (m top : ℕ) → run max m (map gap (keys l)) ≤ top → (m ≤ top) × Each (Near top) l
+under_most [] m top high = (high, tt)
+under_most (e ∷ l) m top high = let (most, rest) = under_most l (max m (gap e.0)) top high in (omega only most, (omega only most, rest))
+
+all_near : (l : Map) → Each (Near (reach doubles l)) l
+all_near [] = tt
+all_near (e ∷ l) = under_most l (gap e.0) (reach doubles (e ∷ l)) omega
+
+kept_one : (k bw : ℕ) (e : Key × Float) → Fit k e → Near bw e → is_lost k bw e.0.0 e.0.1 e.1 ≡ false
+kept_one k bw e fits near =
+    let has : has_place k bw e.0.0 e.0.1 ≡ true = grind only (fits, near) in
+    ap (λ t. not t && not (eq e.1 zero)) has
+
+pub none_lost : (k bw : ℕ) (l : Map) → Each (Fit k) l → Each (Near bw) l → run (spoil k bw) false l ≡ false
+none_lost k bw [] fits near = refl
+none_lost k bw (e ∷ l) fits near = ap (λ t. run (spoil k bw) t l) (kept_one k bw e fits.0 near.0) ∙ none_lost k bw l fits.1 near.1
+
+-- No entry of the block of the patch `p` sets the mark.
+pub block_kept : (owner : List (Option ℕ)) (entries : Map) (b : List Float) (top : ℕ)
+    → any (λ (k : Key). not (in_range (length owner) k.0 k.1)) (keys entries) ≡ false → (p : ℕ)
+    → let blk = get_or (dealt doubles owner entries b top).1 p [] in
+      run (spoil (length (get_or (spots doubles owner entries b top).1 p [])) (reach doubles blk)) false blk ≡ false
+block_kept owner entries b top inside p =
+    let blk = get_or (dealt doubles owner entries b top).1 p [] in
+    none_lost _ _ blk (block_fits owner entries b top inside p) (all_near blk)
