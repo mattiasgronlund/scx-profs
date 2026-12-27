@@ -45,10 +45,12 @@ UNIT = Unit(
         " spread for `n` points, and 2^-900) is above the largest float, or when there are more than 2^39 points. No case is known where it"
         " is infinite. The missing fact is a limit for the error of the Jacobi solver for sums near the largest float: `matrix` has one only"
         " for entries of at most 2^437.",
-        "That the sum of the squares of the distances from the plane is not above `spread`, as a comment in `fit_primary` says. The clause"
-        " `numbers` has this limit with the part for the roundings, for at most 2^39 points and each normal of the solver. No case is known"
-        " where the sum is above `spread`: in 20000000 random fits it was at most 0.3334 of it. The comment says the same for the eigenvalues"
-        " of the matrix of the fit, and there it is false by some roundings.",
+        "That the sum of the squares of the distances from the plane is not above `spread`, as a comment in `fit_primary` says, for each"
+        " input. The clause `below_spread` promises it if the fit is good: coordinates of at most 2^200, at most 2^32 points, a solver that"
+        " settles with safe rotations (`WhenSettled` and `SolverGentle` in `fit`), an error of the fit of at most half of the spread, and a"
+        " spread of at least 2^-800. Without these conditions, the clause `numbers` has the limit with the part for the roundings, for at"
+        " most 2^39 points. No case is known where the sum is above `spread`: in 19705288 random fits it was at most 0.3334 of it. The"
+        " comment says the same for the eigenvalues of the matrix of the fit, and there it is false by some roundings.",
         "The text of the errors (`Display`).",
     ),
 )
