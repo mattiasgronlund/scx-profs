@@ -1921,6 +1921,10 @@ EXPANSION = Unit(
         ("lib", "Expansion::abs"): "expansion",
         ("lib", "Expansion::scale"): "expansion",
         ("lib", "Expansion::mul"): "expansion",
+        ("lib", "Expansion::dot"): "expansion",
+        ("lib", "Expansion::cross"): "expansion",
+        ("lib", "Expansion::between"): "expansion",
+        ("lib", "Expansion::vector"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
         ("lib", "Expansion::enclosure"): "expansion",
@@ -1933,11 +1937,19 @@ EXPANSION = Unit(
         ("lib", "Approx::round"): "expansion",
         ("lib", "Approx::together"): "expansion",
     },
-    imports={"expansion": {"eft": "crate", "dd": "crate::fmath", "Ivl": "crate::interval"}},
+    imports={
+        "expansion": {
+            "eft": "crate",
+            "dd": "crate::fmath",
+            "Ivl": "crate::interval",
+            "Point3": "crate::vector3d",
+            "Vec3": "crate::vector3d",
+        },
+    },
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
-        " use fmath_dd as eft; use interval::Ivl; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
+        " use fmath_dd as eft; use interval::Ivl; use vectors::{Point3, Vec3}; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
@@ -1946,8 +1958,20 @@ EXPANSION = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
+    different={
+        ("lib", "Expansion::height"): ("expansion", "`enclosure_any` stands for `enclosure`: it has the same body, and its contract permits a NaN"),
+    },
+    helpers={
+        ("lib", "fn Expansion::enclosure_any"): "`enclosure` with a contract that permits a NaN: only `height` uses it",
+        ("lib", "fn Expansion::approx_any"): "`approx` with a contract that permits a NaN: only `enclosure_any` uses it",
+    },
     complete=("expansion",),
-    not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
+    not_proved=(
+        "`expansion` and `exact_signs` for a target that is not `x86_64-linux`",
+        "`height` for a point or a normal with a NaN or an infinity: it gives an interval, but there is no promise about that interval",
+        "how wide the interval of `height` is where the normal is shorter than 2 ^ -50 or longer than 2 ^ 400,"
+        " or where `(q - o) · n` is larger than 2 ^ 900",
+    ),
 )
 
 EXACT_SIGNS = Unit(
