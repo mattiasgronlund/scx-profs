@@ -82,7 +82,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
-        "`Build::zero_tie`, `widest`: which value they give, and `Item::new`: which centre",
+        "`widest`: which axis it gives, and `Item::new`: which centre",
     ),
     left_out={
         "box_tree": (
