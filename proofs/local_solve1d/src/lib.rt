@@ -1,0 +1,359 @@
+//! One-dimensional local root finding and Brent search: `crates/scx-algo/src/local_solve1d.rs`.
+//!
+//! The types and the functions follow the Rust file line by line. The caller's function is an `FnMut`: a contract
+//! speaks of the list of its calls (`specs.Calls`), the latest first.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::Unconditional;
+use core::num::{MaybeNan, NonZeroUsize};
+use errors::limits::try_filled;
+use errors::solve::{EvalError, SolveError, SolveFailure, ignored};
+use errors::{Limit, NumError};
+use ranges::{Clamp, EFF_ZERO, EFF_ZERO_SQ, Extent1d, ParamDomain, in_tol};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+/// The types that `local_solve_nd.rs` gives to this module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TerminationReason {
+    FoundAnswerConverged,
+    FoundAnswerClose,
+    OutOfBounds,
+    BadJacobian,
+    UnableToConverge,
+    GuessUnevaluated,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome<T> {
+    Root(T),
+    Best(T),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Residual;
+
+const ZEPS: Real = 1.0e-12;
+
+#[inline(never)]
+#[total]
+fn limit_step(delta_t: Real, ivl: Extent1d) -> Real
+    ensures { result ≡ specs.limited delta_t ivl }
+{
+    let mut step_limit = ivl.length() * 0.08 + EFF_ZERO;
+    if delta_t.abs() > step_limit {
+        step_limit *= 0.99;
+        if delta_t < 0.0 {
+            step_limit = -step_limit;
+        }
+        return step_limit;
+    }
+    delta_t
+}
+
+#[total]
+fn sign(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.signed a b }
+{
+    if b >= 0.0 { a.abs() } else { -a.abs() }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Goal {
+    Minimize,
+    Maximize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SolverAlgorithm {
+    #[default]
+    Newton,
+    Brent(Goal),
+}
+
+impl SolverAlgorithm {
+    #[must_use]
+    #[total]
+    pub const fn goal(self) -> Option<Goal>
+        ensures { result ≡ specs.goal_of self }
+    {
+        match self {
+            Self::Newton => None,
+            Self::Brent(g) => Some(g),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub t: Real,
+    pub f: Real,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Bracket3 {
+    pub a: Real,
+    pub b: Real,
+    pub c: Real,
+}
+
+pub trait Converged1d<level m> {
+    ghost says: { Self → Float → Float → Bool → Type m };
+
+    fn converged(&self, t: Real, f: Real) -> bool
+        ensures { says self.now t f result };
+}
+
+impl<level m> Converged1d<m> for Residual {
+    ghost says = { λ _ _ _ result. Lift (result ≡ false) };
+
+    #[total]
+    fn converged(&self, _: Real, _: Real) -> bool {
+        false
+    }
+}
+
+impl<level m, F: Fn<m, (Real, Real), Output = bool> + Unconditional> Converged1d<m> for F {
+    ghost says = { λ it t f result. F-Fn.post it (t, f) result };
+
+    #[total]
+    fn converged(&self, t: Real, f: Real) -> bool {
+        self(t, f)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct IterationValue {
+    pub t: Real,
+    pub f: Real,
+    pub f_prime: Real,
+    pub prev_step: Real,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct IterQueue1d {
+    steps: Vec<Real>,
+    count: usize,
+    next_idx: usize,
+    full: bool,
+    ghost placed: { next_idx < length steps },
+    ghost counted: { count ≤ length steps },
+}
+
+impl IterQueue1d {
+    #[must_use]
+    #[total]
+    pub fn new(size: NonZeroUsize) -> Self
+        ensures { specs.Keeps size result [] }
+    {
+        Self::with_slots(vec![0.0; size.get()])
+    }
+
+    #[total]
+    pub fn try_new(size: NonZeroUsize) -> Result<Self, NumError>
+        ensures {
+            elim result [
+                | Ok queue ↦ specs.Keeps size queue []
+                | Err e ↦ (at : _) × (e ≡ specs.exhausted at size)
+            ]
+        }
+    {
+        let count = size.get();
+        let steps = try_filled::<Real>(count, 0.0).ok_or(NumError::Exhausted {
+            operation: "geom::local_solve1d::IterQueue1d::try_new",
+            limit: Limit::Allocation { count },
+        })?;
+        Ok(Self::with_slots(steps))
+    }
+
+    #[total]
+    const fn with_slots(steps: Vec<Real>) -> Self
+        requires { 0 < length steps }
+        ensures { specs.Keeps (length steps) result [] }
+    {
+        Self {
+            steps,
+            count: 0,
+            next_idx: 0,
+            full: false,
+        }
+    }
+
+    #[total]
+    pub fn add(&mut self, prev_step: Real)
+        ensures {
+            (size : ℕ) (history : List Float)
+            → specs.Keeps size self.old history → specs.Keeps size self.new (prev_step ∷ history)
+        }
+    {
+        let size = self.steps.len();
+        if let Some(slot) = self.steps.get_mut(self.next_idx) {
+            *slot = prev_step;
+        }
+        self.next_idx += 1;
+        if self.next_idx >= size {
+            self.next_idx = 0;
+            self.full = true;
+        }
+        if self.count < size {
+            self.count += 1;
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn is_oscillating(&self) -> bool
+        ensures { result ≡ specs.oscillating self.now }
+    {
+        const STEP: usize = 2;
+        if self.count < 3 * STEP {
+            return false;
+        }
+        let top = if self.full {
+            self.steps.len()
+        } else {
+            self.next_idx
+        };
+        let mut sum1: Real = 0.0;
+        let mut sum2: Real = 0.0;
+        for (i, &v) in self.steps.iter().enumerate().take(top) {
+            if i % STEP == 0 {
+                sum1 += v;
+            } else {
+                sum2 += v;
+            }
+        }
+        let sum_all = (sum1 + sum2).abs();
+        let sum_abs = sum1.abs() + sum2.abs();
+        sum_all < sum_abs / 100.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Walls {
+    Free,
+    Wrap(Extent1d),
+    Clamp(Extent1d),
+    Below(Real),
+    Above(Real),
+}
+
+impl Walls {
+    #[inline]
+    #[total]
+    pub fn of(domain: ParamDomain) -> Self
+        ensures { result ≡ specs.walls domain }
+        ensures valid { specs.ValidDomain domain → specs.ValidWalls result }
+    {
+        match domain {
+            ParamDomain::Bounded(e) => Self::Clamp(e),
+            ParamDomain::Periodic { .. } => Self::Wrap(domain.working(Clamp::Sample)),
+            ParamDomain::AtLeast { from, .. } => Self::Below(from),
+            ParamDomain::AtMost { to, .. } => Self::Above(to),
+            ParamDomain::Unbounded => Self::Free,
+        }
+    }
+
+    #[inline]
+    #[total]
+    pub const fn interval(self) -> Option<Extent1d>
+        ensures { result ≡ specs.interval_of self }
+    {
+        match self {
+            Self::Wrap(e) | Self::Clamp(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    #[total]
+    pub fn bound(self, v: Real) -> Real
+        ensures { result ≡ specs.bounded self v }
+        ensures holds { specs.ValidWalls self → specs.is_nan v ≡ false → specs.Between self result }
+    {
+        match self {
+            Self::Wrap(e) | Self::Clamp(e) => e.clamp_value(v),
+            Self::Below(a) if v < a => a,
+            Self::Above(b) if v > b => b,
+            _ => v,
+        }
+    }
+}
+
+const MAX_BOUNDARY_HITS: u64 = 2;
+
+const QUEUE_SLOTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct LocalSolve1d<C = Residual> {
+    pub domain: ParamDomain,
+    pub algorithm: SolverAlgorithm,
+    pub desired_accuracy: Real,
+    pub acceptable_accuracy: Real,
+    pub max_iter: u64,
+    pub converged: C,
+}
+
+impl Default for LocalSolve1d {
+    #[total]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Solve1dState {
+    pub lower: Option<Sample>,
+    pub upper: Option<Sample>,
+    pub prev2: Option<IterationValue>,
+    pub prev1: Option<IterationValue>,
+    pub curr: IterationValue,
+    pub iter: u64,
+    pub found_accuracy: Option<Real>,
+    pub lower_bound_hits: u64,
+    pub upper_bound_hits: u64,
+    pub termination_reason: TerminationReason,
+}
+
+impl Solve1dState {
+    #[total]
+    const fn at(curr: IterationValue) -> Self
+        ensures { result ≡ specs.state_at curr }
+    {
+        Self {
+            lower: None,
+            upper: None,
+            prev2: None,
+            prev1: None,
+            curr,
+            iter: 0,
+            found_accuracy: None,
+            lower_bound_hits: 0,
+            upper_bound_hits: 0,
+            termination_reason: TerminationReason::UnableToConverge,
+        }
+    }
+}
+
+impl LocalSolve1d {
+    #[must_use]
+    #[total]
+    pub const fn new() -> Self
+        ensures { result ≡ specs.defaults }
+    {
+        Self {
+            domain: ParamDomain::Unbounded,
+            algorithm: SolverAlgorithm::Newton,
+            desired_accuracy: EFF_ZERO,
+            acceptable_accuracy: EFF_ZERO,
+            max_iter: 100,
+            converged: Residual,
+        }
+    }
+}
