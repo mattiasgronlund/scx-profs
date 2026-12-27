@@ -1,0 +1,143 @@
+-- The computed halves stay near the exact ones: each level adds one rounding of the largest magnitude.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌^◌
+from Rattle.bernstein.specs.Bounds use half
+from Rattle.bernstein.specs.Lemmas.Halving use mix_near
+from Rattle.bernstein.specs.Lemmas.Raised use u
+from Rattle.bernstein.specs.Lemmas.Subdivision use level, lower, upper, ½
+from Rattle.bernstein.specs.Splits use blend, high_u, high_v, low_u, low_v, mix
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Held use abs_cases
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Real as SR
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌ as ◌+ᵠ◌, ◌-◌ as ◌-ᵠ◌, ◌//◌
+from reals.Rational.RatLaws use //_nonneg, nat-add, nat_mono, ℚ_algebra
+from reals.Solver.Order use ≤_of_≡
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- `c` is a finite f64 after `n` levels, and `p` is the exact number. The first coefficients are at most `m` in size
+-- and at most `e` away from the exact ones. A level adds at most `s` to both.
+pub record Kept (m s e : ℚ) (n : ℕ) (c : Float) (p : ℝ) : Type 0 where
+  pub good : Good c
+  pub size : val c ≤± m +ᵠ nat n * s
+  pub under : rat (val c) R.≤ p R.+ rat e R.+ rat (nat n * s)
+  pub over : p R.≤ rat (val c) R.+ rat e R.+ rat (nat n * s)
+
+-- `s` covers one rounding of `top`, and `limit` levels stay below `top`.
+pub record Budget (m s top : ℚ) (limit : ℕ) : Type 0 where
+  pub m_up : 𝟘 Q.≤ m
+  pub s_up : 𝟘 Q.≤ s
+  pub grows : u * top +ᵠ 4 // (2 ^ 1075) Q.≤ s
+  pub fits_in : m +ᵠ nat limit * s Q.≤ top
+
+more_levels : (s : ℚ) (n k : ℕ) → 𝟘 Q.≤ s → n ≤ k → nat n * s Q.≤ nat k * s
+more_levels s n k s_up less = lin (nat_mono n k less ✕ s_up) (reify atom) unfold follows in tt
+
+next : (s : ℚ) (n : ℕ) → nat (suc n) * s ≡ nat n * s +ᵠ s
+next s n =
+    let one_more : nat (suc n) ≡ nat n +ᵠ 𝟙 = ap nat {x = suc n} {y = n + 1} (omega) ∙ nat-add n 1 in
+    lin (multiple s one_more) (reify atom) unfold follows in tt
+
+-- The size and the error of a rounded mean, where `a` and `b` are at most `t` in size
+mean_size : (a b r t s top : ℚ) → a ≤± t → b ≤± t → u * top +ᵠ 4 // (2 ^ 1075) Q.≤ s → t +ᵠ s Q.≤ top
+    → r -ᵠ (1 // 2 * a +ᵠ 1 // 2 * b) ≤± u * abs r +ᵠ 3 // (2 ^ 1075)
+    → (r ≤± t +ᵠ s) × (r -ᵠ (1 // 2 * a +ᵠ 1 // 2 * b) ≤± s)
+mean_size a b r t s top (a_low, a_high) (b_low, b_high) grows below (low, high) =
+    elim (abs_cases r) [
+      | inl (up, is) ↦
+        let small : r Q.≤ t +ᵠ s = lin (high & is & a_high & b_high & grows & below & //_nonneg 1 (2 ^ 53) ✕ below & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt in
+        ((lin (up & small) (reify atom) unfold follows in tt, small),
+          (lin (low & is & small & below & grows & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt,
+            lin (high & is & small & below & grows & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt))
+      | inr (down, is) ↦
+        let small : Q.neg r Q.≤ t +ᵠ s = lin (low & is & a_low & b_low & grows & below & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt in
+        ((lin small (reify atom) unfold follows in tt, lin (down & small) (reify atom) unfold follows in tt),
+          (lin (low & is & small & below & grows & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt,
+            lin (high & is & small & below & grows & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt))
+    ]
+
+-- The error of the mean, on the reals
+mean_at_reals : (a b r s : ℚ) → r -ᵠ (1 // 2 * a +ᵠ 1 // 2 * b) ≤± s
+    → (rat {R = ℝ} r R.≤ ½ R.* rat a R.+ ½ R.* rat b R.+ rat s) × (½ R.* rat a R.+ ½ R.* rat b R.≤ rat r R.+ rat s)
+mean_at_reals a b r s (low, high) =
+    let mean : rat {R = ℝ} (1 // 2 * a +ᵠ 1 // 2 * b) ≡ ½ R.* rat a R.+ ½ R.* rat b =
+      rat-add _ _ ∙ ap₂ R.◌+◌ (rat-mul (1 // 2) a) (rat-mul (1 // 2) b) in
+    (subst (R.◌≤◌ (rat r)) (rat-add _ s ∙ ap (λ z. z R.+ rat s) mean)
+        (rat_mono r (1 // 2 * a +ᵠ 1 // 2 * b +ᵠ s) (lin high (reify atom) unfold follows in tt)),
+      subst₂ R.◌≤◌ mean (rat-add r s)
+        (rat_mono (1 // 2 * a +ᵠ 1 // 2 * b) (r +ᵠ s) (lin low (reify atom) unfold follows in tt)))
+
+mod _ (m s e top : ℚ) (limit : ℕ) (budget : Budget m s top limit) where
+  pub kept_mix : (n : ℕ) (a b : Float) (p q : ℝ) → suc n ≤ limit → Kept m s e n a p → Kept m s e n b q
+      → Kept m s e (suc n) (mix half a b) (½ R.* p R.+ ½ R.* q)
+  kept_mix n a b p q less x y =
+      let (good, near) = mix_near a b x.good y.good in
+      let r = val (mix half a b) in
+      let more = next s n in
+      let t = m +ᵠ nat n * s in
+      let room : t +ᵠ s Q.≤ top = lin (more & more_levels s (suc n) limit budget.s_up less & budget.fits_in) (reify atom) unfold follows in tt in
+      let (size, error) = mean_size (val a) (val b) r t s top x.size y.size budget.grows room near in
+      let (under, over) = mean_at_reals (val a) (val b) r s error in
+      let added : rat {R = ℝ} (nat n * s) R.+ rat s R.≤ rat (nat (suc n) * s) =
+        ≤_of_≡ SR.ℝ_algebra _ _ (sym (ap rat more ∙ rat-add _ _)) in
+      record {
+        good = good;
+        size = (lin (more & size.0) (reify atom) unfold follows in tt, lin (more & size.1) (reify atom) unfold follows in tt);
+        under = SR.lin (under & x.under & y.under & added) (reify atom) unfold follows in tt;
+        over = SR.lin (over & x.over & y.over & added) (reify atom) unfold follows in tt;
+      }
+
+  pub kept_later : (n k : ℕ) (c : Float) (p : ℝ) → n ≤ k → Kept m s e n c p → Kept m s e k c p
+  kept_later n k c p less x =
+      let more = more_levels s n k budget.s_up less in
+      let more_real = rat_mono _ _ more in
+      record {
+        good = x.good;
+        size = (lin (more & x.size.0) (reify atom) unfold follows in tt, lin (more & x.size.1) (reify atom) unfold follows in tt);
+        under = SR.lin (more_real & x.under) (reify atom) unfold follows in tt;
+        over = SR.lin (more_real & x.over) (reify atom) unfold follows in tt;
+      }
+
+  pub kept_blend : (n k : ℕ) (f : ℕ → Float) (g : ℕ → ℝ) (i : ℕ) → n + k ≤ limit
+      → ((r : ℕ) → i ≤ r → r ≤ i + k → Kept m s e n (f r) (g r)) → Kept m s e (n + k) (blend half k f i) (level k g i)
+  unfolding blend level
+  kept_blend n zero f g i _ all = subst (λ k. Kept m s e k (f i) (g i)) (omega) (all i (omega) (omega))
+  kept_blend n (suc k) f g i less all =
+      subst (λ l. Kept m s e l (blend half (suc k) f i) (level (suc k) g i)) {x = suc (n + k)} (omega)
+        (kept_mix (n + k) _ _ _ _ (omega only (less))
+          (kept_blend n k f g i (omega only (less)) λ r from upto. all r from (omega only (upto)))
+          (kept_blend n k f g (suc i) (omega only (less)) λ r from upto. all r (omega only (from)) (omega only (upto))))
+
+  -- All coefficients of a table
+  abbrev pub KeptAll : (du dv n : ℕ) (f : ℕ → ℕ → Float) (P : ℕ → ℕ → ℝ) → Type 0
+  KeptAll du dv n f P = (i j : ℕ) → i ≤ du → j ≤ dv → Kept m s e n (f i j) (P i j)
+
+  mod _ (du dv n : ℕ) (f : ℕ → ℕ → Float) (P : ℕ → ℕ → ℝ) (all : KeptAll du dv n f P) where
+    pub kept_low_u : n + du ≤ limit → KeptAll du dv (n + du) (low_u half f) (λ i j. lower (λ r. P r j) i)
+    kept_low_u less i j in_u in_v =
+        kept_later (n + i) (n + du) _ _ (omega only (in_u))
+          (kept_blend n i _ _ 0 (omega only (in_u, less)) λ r _ upto. all r j (omega only (upto, in_u)) in_v)
+
+    pub kept_high_u : n + du ≤ limit → KeptAll du dv (n + du) (high_u half du f) (λ i j. upper du (λ r. P r j) i)
+    kept_high_u less i j in_u in_v =
+        kept_later (n + (du - i)) (n + du) _ _ (omega only (in_u))
+          (kept_blend n (du - i) _ _ i (omega only (in_u, less)) λ r _ upto. all r j (omega only (upto, in_u)) in_v)
+
+    pub kept_low_v : n + dv ≤ limit → KeptAll du dv (n + dv) (low_v half f) (λ i. lower (P i))
+    kept_low_v less i j in_u in_v =
+        kept_later (n + j) (n + dv) _ _ (omega only (in_v))
+          (kept_blend n j _ _ 0 (omega only (in_v, less)) λ r _ upto. all i r in_u (omega only (upto, in_v)))
+
+    pub kept_high_v : n + dv ≤ limit → KeptAll du dv (n + dv) (high_v half dv f) (λ i. upper dv (P i))
+    kept_high_v less i j in_u in_v =
+        kept_later (n + (dv - j)) (n + dv) _ _ (omega only (in_v))
+          (kept_blend n (dv - j) _ _ j (omega only (in_v, less)) λ r _ upto. all i r in_u (omega only (upto, in_v)))
