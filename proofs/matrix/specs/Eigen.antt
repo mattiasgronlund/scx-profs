@@ -4,14 +4,14 @@ from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, �
 from Rattle.core.specs.Numbers.F64 use abs
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleFloats.Ieee use Float, le, lt
-from RattleFloats.Value use val
+from RattleFloats.Value use IsFinite, val
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Limit, NumError, NumFailure, Invalid
 from Rattle.matrix.specs.Contracts use AllFinite, FailedBy, Ordered, Refused, Settles, Starts, Symmetric
 from Rattle.matrix.specs.Entries use Same, SameSize, cell
-from Rattle.matrix.specs.Sweeps use Sweeping, Unsettled, after, all_pairs, hides, hundred, limit_of, off, off_after, row_pairs
+from Rattle.matrix.specs.Sweeps use Sweeping, Unsettled, after, all_pairs, hides, hundred, limit_of, off, off_after, pair_step, rotation, row_pairs
 from Rattle.matrix.types use Matrix, eigen-EigenSystem
-from Rattle.matrix.specs.Elimination use entry
+from Rattle.matrix.specs.Elimination use entry, write
 from Rattle.vectors.specs.Formulas use eff_zero, zero
 from native.Bool use eqb, ltb
 from native.List use get_or, length
@@ -30,10 +30,54 @@ SameBelow a b = SameSize a b × ((r c : ℕ) → c ≤ r → r < a.rows → cell
 abbrev pub skips : ℕ → Float → Float → Float → Bool
 skips i dp dq x = not (ltb i 3) && hides dp (hundred ✕ (abs x)) && hides dq (hundred ✕ (abs x))
 
--- ---- The accuracy for a matrix of 3 rows, on exact numbers
+-- ---- One rotation, for each number of rows
+
+-- The state before the pair `(p, q)` of the sweep `i`, for `p < q`
+abbrev pub pair_state : Matrix → Matrix → ℕ → ℕ → ℕ → Sweeping
+pair_state a e i p q =
+    let l = limit_of a.rows i (off_after a e i) in
+    row_pairs a.rows i l p (q - (p + 1)) (all_pairs a.rows i l p (after a e i))
 
 abbrev pub Within : ℚ → ℚ → Type 0
 Within x e = (x ⊑ e) × (Q.neg x ⊑ e)
+
+-- The turn by the tangent `t` changes the entry `x` to `rest / (1 + t²)`, but for its sign. `D` is the second value minus the first one.
+abbrev pub rest : ℚ → ℚ → ℚ → ℚ
+rest t x D = t ⊗ t ⊗ x ⊕ t ⊗ D ⊖ x
+
+-- `f` has the value 0 at a place that is at most `e` from `t`, for a continuous `f`: its sign changes.
+abbrev pub Crosses : (ℚ → ℚ) → ℚ → ℚ → Type 0
+Crosses f t e = ((f (t ⊖ e) ⊑ 𝟘) × (𝟘 ⊑ f (t ⊕ e))) ⊎ ((f (t ⊕ e) ⊑ 𝟘) × (𝟘 ⊑ f (t ⊖ e)))
+
+-- What each rotation has: the tangent is a finite number, its size is at most 1, but for 2^-40, and it leaves only a rounding error of
+-- the entry `x`. If `x` and `D` are not both almost 0, then an exact tangent is at most 2^-42 from `t`.
+abbrev pub Turns : Float → ℚ → ℚ → Type 0
+Turns t x D =
+    IsFinite t × Within (val t) (𝟙 ⊕ 1 // (2 ^ 40)) × Within (rest (val t) x D) (1 // (2 ^ 45) ⊗ (Q.abs x ⊕ Q.abs D ⊕ 1 // (2 ^ 900)))
+    × (1 // (2 ^ 900) ⊑ Q.abs x ⊕ Q.abs D → Crosses (λ t. rest t x D) (val t) (1 // (2 ^ 42)))
+
+-- The entry `(p, q)` and its two values are finite numbers of at most 2^438.
+abbrev pub Moderate : Matrix → Sweeping → ℕ → ℕ → Type 0
+Moderate a s p q =
+    let x = entry a.rows s.cells p q in
+    let dp = get_or s.d p zero in
+    let dq = get_or s.d q zero in
+    IsFinite dp × IsFinite dq × IsFinite x × (Q.abs (val dp) ⊑ Q.nat (2 ^ 438)) × (Q.abs (val dq) ⊑ Q.nat (2 ^ 438)) × (Q.abs (val x) ⊑ Q.nat (2 ^ 438))
+
+-- What one step makes from the state `s`: nothing changes, or the entry becomes 0, or it is a rotation, and only an entry that is not 0 is turned.
+abbrev pub Did : Matrix → Sweeping → Sweeping → ℕ → ℕ → Type 0
+Did a now s p q =
+    let x = entry a.rows s.cells p q in
+    (now ≡ s)
+    ⊎ (now ≡ record { cells = write a.rows s.cells p q zero; v = s.v; d = s.d; b = s.b; z = s.z; rotations = s.rotations })
+    ⊎ ((t : Float) × (now ≡ rotation a.rows p q x t s) × (¬ (val x ≡ 𝟘)) × Turns t (val x) (val (get_or s.d q zero) ⊖ val (get_or s.d p zero)))
+
+-- The step of the pair `(p, q)` in the sweep `i`
+abbrev pub Acts : Matrix → Matrix → ℕ → ℕ → ℕ → Type 0
+Acts a e i p q =
+    let s = pair_state a e i p q in Did a (pair_step a.rows i (limit_of a.rows i (off_after a e i)) p q s) s p q
+
+-- ---- The accuracy for a matrix of 3 rows, on exact numbers
 
 -- No entry is larger than `S`.
 abbrev pub AtMost : ℚ → Matrix → Type 0
@@ -80,7 +124,7 @@ Unfinished3 a values vectors = (e : Matrix) × Starts a e × Precise3 a e 50 (of
 -- below it. The three refusals come in this order. After the last one the entries above the diagonal have no promise.
 -- The values and the vectors are those of the float rotations of `Sweeps`, in the order of the values, and the solver stops before
 -- the first sweep whose sum above the diagonal is below 1e-12. For 3 rows, `Lemmas.JacobiResult.solved_accurate` gives `Accurate3`.
--- For more rows no bound is promised.
+-- For more rows no bound of the answer is promised. `Lemmas.JacobiTurns.each_step` gives `Acts` for each step of each sweep.
 -- The third refusal is given exactly when each of the 50 sums is not below 1e-12, and it has the last sum.
 -- That this does not occur for a finite matrix is not proved.
 abbrev pub Solved : Matrix → Matrix → Result eigen-EigenSystem NumError → Type 0
