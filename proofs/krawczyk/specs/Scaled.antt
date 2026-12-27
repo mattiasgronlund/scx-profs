@@ -1,13 +1,14 @@
 -- What the functions about the scaled norm promise.
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.core.specs.Sequences.Slice use HasAt
-from Rattle.interval.specs use AtMost, IsFinite
+from Rattle.interval.specs use AtMost, IsFinite, cmax, grown_up
 from Rattle.krawczyk.specs.Contracts use HasEntry, RowsWithin, ValuesOf
 from Rattle.krawczyk.specs.Vectors use Holding, Matrix, Points
-from RattleFloats.Ieee use Float, binary64, div, fin, is_nan, lt
+from RattleFloats.Ieee use Float, binary64, div, fin, inf, is_nan, lt, mul, nan
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use val
 from RattleIntegers.Integer use pos
+from native.List use replicate
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 use reals.Field.CompleteField as R
@@ -15,11 +16,11 @@ from reals.Field.CompleteField use rat, 𝟘, 𝟙
 from reals.Field.Sum use sum
 use reals.Rational.Rat as Q
 from reals.Rational.Rat use abs, ℚ, ◌<◌ as ◌<Q◌, ◌≤◌ as ◌≤Q◌, ◌//◌
-from std.Bool use false, true
-from std.List use List
+from std.Bool use false, false≢true, true
+from std.List use List, [], map, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub one : Float
 one = fin false 1 (pos 0)
@@ -84,13 +85,69 @@ abbrev pub Weights : (scales : Option (List Float)) (D : Points) → Type 1
 Weights none D = (i : ℕ) → D i ≡ 𝟙
 Weights (some d) D = Positives d × ValuesOf d D
 
--- The radii limit the solution of x = b + C x. The size of each b i is at most that in `b_mag`, which has no NaN, and
--- the gap is positive and at most 1 - q, where q is a limit of the norm of C.
+-- What a number `v` of `b_mag` says of the size `z` of its entry of b: `v` is a limit of `z`. A NaN counts as no entry, so `z`
+-- is 0 there.
+abbrev pub SizeAt : Float → ℝ → Type 1
+SizeAt v z = (is_nan v ≡ false → AtMost v z) × (is_nan v ≡ true → z ≡ 𝟘)
+
+-- For a number, a limit is sufficient.
+pub limits_size : (v : Float) (z : ℝ) → is_nan v ≡ false → AtMost v z → SizeAt v z
+limits_size v z number held = (λ _. held, λ lost. absurd (false≢true (sym number ∙ lost)))
+
+-- The radii limit the solution of x = b + C x. The size of each b i is at most that in `b_mag`, and it is 0 where `b_mag` has a
+-- NaN. The gap is positive and at most 1 - q, where q is a limit of the norm of C.
+-- For a `b_mag` with no NaN, this is the promise of the Rust documentation. A NaN breaks its premise `b_mag[i] >= |b_i|`.
 abbrev pub Radii : (n : ℕ) (b_mag : List Float) (gap : Float) (scales : Option (List Float)) (r : List Float) → Type 1
 Radii n b_mag gap scales r =
     (x b D : Points) (C : Matrix) (q : ℝ) → Weights scales D
-    → ((i : ℕ) (v : Float) → HasAt b_mag i v → (is_nan v ≡ false) × AtMost v (R.abs (b i)))
+    → ((i : ℕ) (v : Float) → HasAt b_mag i v → SizeAt v (R.abs (b i)))
     → Positive gap → R.◌≤◌ (rat (val gap)) (R.◌-◌ 𝟙 q)
     → ((i : ℕ) → i < n → R.◌≤◌ (sum (λ j. R.◌*◌ (R.abs (C i j)) (D j)) n) (R.◌*◌ q (D i)))
     → ((i : ℕ) → i < n → x i ≡ R.◌+◌ (b i) (sum (λ j. R.◌*◌ (C i j) (x j)) n))
     → (j : ℕ) (v : Float) → HasAt r j v → AtMost v (R.abs (x j))
+
+-- The largest of `rho` and the numbers of the list, as `cmax` finds it. A NaN in the list is lost.
+abbrev pub most : (rho : Float) (b : List Float) → Float
+most rho [] = rho
+most rho (v ∷ b) = most (cmax rho v) b
+
+-- The same for the quotients by the scales, each moved up
+abbrev pub most_over : (rho : Float) (b d : List Float) → Float
+most_over rho [] _ = rho
+most_over rho (_ ∷ _) [] = rho
+most_over rho (v ∷ b) (c ∷ d) = most_over (cmax rho (grown_up (div binary64 v c))) b d
+
+-- `cmax` keeps its first number when the second one is a NaN.
+pub cmax_nan : (a v : Float) → is_nan v ≡ true → cmax a v ≡ a
+cmax_nan (fin _ _ _) (nan _ _ _) _ = refl
+cmax_nan (inf _) (nan _ _ _) _ = refl
+cmax_nan (nan _ _ _) (nan _ _ _) _ = refl
+cmax_nan _ (fin _ _ _) bad = absurd (false≢true bad)
+cmax_nan _ (inf _) bad = absurd (false≢true bad)
+
+-- So a NaN at any place of `b_mag` changes nothing: `most` and `most_over` are the same without it.
+pub nan_lost : (rho v : Float) (b : List Float) → is_nan v ≡ true → most rho (v ∷ b) ≡ most rho b
+nan_lost rho v b lost = ap (λ r. most r b) (cmax_nan rho v lost)
+
+pub nan_lost_over : (rho v c : Float) (b d : List Float) → is_nan v ≡ true → most_over rho (v ∷ b) (c ∷ d) ≡ most_over rho b d
+nan_lost_over rho v c b d lost = ap (λ r. most_over r b d) (cmax_nan rho _ (stays v c lost))
+  where
+    stays : (v c : Float) → is_nan v ≡ true → is_nan (grown_up (div binary64 v c)) ≡ true
+    stays (nan _ _ _) (fin _ _ _) _ = refl
+    stays (nan _ _ _) (inf _) _ = refl
+    stays (nan _ _ _) (nan _ _ _) _ = refl
+    stays (fin _ _ _) _ bad = absurd (false≢true bad)
+    stays (inf _) _ bad = absurd (false≢true bad)
+
+-- The bits of the radii, for all arguments
+abbrev pub radii : (n : ℕ) (b_mag : List Float) (gap : Float) (scales : Option (List Float)) → List Float
+radii n b gap none = replicate n (grown_up (div binary64 (most (fin false 0 (pos 0)) b) gap))
+radii n b gap (some d) = map (λ c. grown_up (mul binary64 (grown_up (div binary64 (most_over (fin false 0 (pos 0)) b d) gap)) c)) d
+
+abbrev pub PositiveScales : Option (List Float) → Type 0
+PositiveScales none = Unit {0}
+PositiveScales (some d) = Positives d
+
+-- For a positive gap and positive scales, no radius is a NaN, also when `b_mag` has one. So the result does not show the NaN.
+abbrev pub NumberRadii : (gap : Float) (scales : Option (List Float)) (r : List Float) → Type 0
+NumberRadii gap scales r = Positive gap → PositiveScales scales → (j : ℕ) (v : Float) → HasAt r j v → is_nan v ≡ false

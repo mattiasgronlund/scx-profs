@@ -80,10 +80,11 @@ UNIT = Unit(
         ("lib", "LEAST_SHARE"): "chain",
     },
     not_proved=(
-        "`Chain::of`: that the path it gives is the closest one. The contract says that the path goes one time through each piece, and that no gap is"
-        " above the reach. It does not say that each other path through all the pieces has a larger sum of gaps",
-        "`Chain::of`: why the ways are `Ambiguous` where at most six pieces are short. The contract says that one path goes through all the pieces."
-        " It does not say that a second path is as close",
+        "`Chain::of`: which path is the closest one, for a reach whose square is not a finite number, for a reach below 0, and for 2^32 pieces or"
+        " more. For the first the promise is false: with gaps of 1e200 the totals are infinite, and `Chain::of` gives the first path that it finds",
+        "`Chain::of`: that it gives a chain for each order of the pieces where it gives one for one order. `same_answer` in `proofs/Listing.antt`"
+        " says that two chains for two orders of the same pieces are the same path, but for the direction and for the start of a loop, for a reach of"
+        " 2^-600 or more. The contracts do not exclude `Ambiguous` or `TooLong` for the other order, where a rounded sum is at the border",
         "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
         " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
     ),
