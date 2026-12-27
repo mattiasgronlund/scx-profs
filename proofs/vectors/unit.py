@@ -326,4 +326,10 @@ UNIT = Unit(
         ("lib", "Vec3::make_unit_ortho_vectors"): ("frame = |z_axis: UnitVec3| -> [UnitVec3; 3]",),
     },
     complete=("vector3d", "vector2d"),
+    not_proved=(
+        "`Vec3::make_unit_ortho_vectors`: the first and the third axis are within `2^-8` of square for each reference, and within about `3 m / 2^52` when the sine to the reference is at least `1 / m` (`third_is_square`); no fixed bound near `2^-52` is true for an almost parallel reference",
+        "`Vec3::rotate_vec_about_axis`: the bounds are for components up to `2^500`, and for an axis with a finite float square of at least `1e-24` (`rotate_keeps`)",
+        "`Vec3::length`, `Point3::distance`: the bound is for a finite float square; the examples `overflows` and `underflows` show the limits",
+        "the results that contracts give only as a formula and that `specs/Theorems.antt` does not name",
+    ),
 )
