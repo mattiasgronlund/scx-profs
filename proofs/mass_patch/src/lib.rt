@@ -1,0 +1,139 @@
+//! A NURBS patch evaluated in a series: the arithmetic of `crates/scx-mass/src/patch.rs`.
+//!
+//! The functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::{Ivl, Ring};
+use mass_series::{Capacity, Ser};
+
+ghost { from Rattle.interval.types use Ivl };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+/// Why a patch cannot be evaluated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum PatchFail {
+    /// The surface kind has no series form.
+    Kind,
+    /// A NURBS table read failed.
+    Table,
+}
+
+/// A polynomial in `d = x - m`: its coefficients, lowest first.
+type Poly = Vec<Ivl>;
+
+/// The `p + 1` basis functions of degree `p` on span `i` as polynomials in `d = x - m`.
+#[total]
+pub fn basis(knots: &[Real], p: usize, i: usize, m: Real) -> Result<Vec<Poly>, PatchFail>
+    requires { i + 1 < 2 ^ 64 }
+    requires few { p < 2 ^ 32 }
+    ensures { elim result [ Ok n ↦ specs.IsBasis knots.now p i m n | Err e ↦ (e ≡ types.Table) × ¬ (specs.InTable knots.now p i) ] }
+{
+    let k = |j: usize| ensures { elim result [ Ok x ↦ (j < length knots.now) × (x ≡ specs.get_or knots.now j specs.zero_float) | Err e ↦ (e ≡ types.Table) × (length knots.now ≤ j) ] } {
+        knots.get(j).copied().ok_or(PatchFail::Table)
+    };
+    let below = |j: usize| requires { i.now + 1 < 2 ^ 64 } ensures { elim result [ Ok x ↦ (j ≤ i.now + 1) × (x ≡ i.now + 1 - j) | Err e ↦ (e ≡ types.Table) × (i.now + 1 < j) ] } {
+        (i + 1).checked_sub(j).ok_or(PatchFail::Table)
+    };
+    let zero = Ivl::from(ZERO);
+    let mut n: Vec<Poly> = vec![vec![zero]; p + 1];
+    if let Some(f) = n.first_mut() {
+        *f = vec![Ivl::from(ONE)];
+    }
+    // left[j] = x - U[i + 1 - j] = (m - U[i + 1 - j]) + d; right[j] = U[i + j] - x.
+    let (mut left, mut right) = (vec![zero; p + 1], vec![zero; p + 1]);
+    let mx = Ivl::from(m);
+    for j in 1..=p {
+        if let (Some(l), Some(r)) = (left.get_mut(j), right.get_mut(j)) {
+            *l = mx - Ivl::from(k(below(j)?)?);
+            *r = Ivl::from(k(i + j)?) - mx;
+        }
+    }
+    // `q (a + s d)`, `s` = 1 for a left factor, -1 for a right one.
+    let lin = |q: &Poly, a: Ivl, s: Real| -> Poly requires { zero.now ≡ specs.nil } ensures { specs.TimesLine q.now a s result } {
+        let mut out = vec![zero; q.len() + 1];
+        for (e, &c) in q.iter().enumerate() {
+            if let Some(o) = out.get_mut(e) {
+                *o = *o + c * a;
+            }
+            if let Some(o) = out.get_mut(e + 1) {
+                *o = *o + c * Ivl::from(s);
+            }
+        }
+        out
+    };
+    for j in 1..=p {
+        let mut saved: Poly = vec![zero];
+        for r in 0..j {
+            // right[r + 1] + left[j - r] = U[i + r + 1] - U[i + 1 - j + r], free of x.
+            let width = Ivl::from(k(i + r + 1)?) - Ivl::from(k(below(j - r)?)?);
+            let inv = Ivl::from(ONE) / width;
+            let temp: Poly = n
+                .get(r)
+                .ok_or(PatchFail::Table)?
+                .iter()
+                .map(|&c| c * inv)
+                .collect();
+            let rr = right.get(r + 1).copied().ok_or(PatchFail::Table)?;
+            let lr = left.get(j - r).copied().ok_or(PatchFail::Table)?;
+            let a = lin(&temp, rr, -ONE);
+            let sum: Poly = (0..a.len().max(saved.len()))
+                .map(|e| a.get(e).copied().unwrap_or(zero) + saved.get(e).copied().unwrap_or(zero))
+                .collect();
+            if let Some(slot) = n.get_mut(r) {
+                *slot = sum;
+            }
+            saved = lin(&temp, lr, ONE);
+        }
+        if let Some(slot) = n.get_mut(j) {
+            *slot = saved;
+        }
+    }
+    Ok(n)
+}
+
+/// `Ser::lift`: the promise of `Ring` for `lift` names the constant term only, and this one all coefficients.
+#[total]
+fn lift<const L: usize>(d: Real) -> Ser<L>
+where
+    (): Capacity<L>,
+    ensures { result.n ≡ specs.top L }
+    ensures each { specs.IsLift d result.n result.c }
+{
+    Ser::constant(Ivl::from(d), Ser::<L>::TOP())
+}
+
+/// `Σ_k c[k] d^k` at the series `d`, by Horner.
+#[total]
+pub fn horner<level l, const L: usize>(c: &[Ivl], d: &Ser<L>) -> Ser<L>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    ensures { result.n ≡ specs.horner_degree (length c.now) (specs.top L) d.now.n }
+    ensures composed { (P : _) → (D : _) → specs.HoldsCoefficients c.now P → specs.HoldsSer d.now.n d.now.c D → specs.HoldsSer result.n result.c (specs.composed P D (length c.now)) }
+{
+    let mut acc = lift(ZERO);
+    for (e, &x) in c.iter().enumerate().rev() {
+        let cx = Ser::constant(x, Ser::<L>::TOP());
+        acc = if e + 1 == c.len() { cx } else { acc * *d + cx };
+    }
+    acc
+}
+
+/// The least and greatest of `w`.
+#[total]
+pub fn bounds(w: &[Real]) -> (Real, Real)
+{
+    w.into_iter()
+        .fold((MaybeNan::new(f64::INFINITY), MaybeNan::new(f64::NEG_INFINITY)), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        })
+}
