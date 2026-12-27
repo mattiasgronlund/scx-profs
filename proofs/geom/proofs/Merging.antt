@@ -2,16 +2,19 @@
 from RattleGenerated.Prelude use None, Option, Some
 mod Merging where
 
-from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Traits.Iterator use Mapping, Peeking
 from Rattle.geom.crate.closures use polyline-simplify-closure-2-Value
 from Rattle.geom.crate.proofs.Thinning use AllPass
-from Rattle.geom.specs use IsIn, IsThinner, IsTurn, KeepsTurn, Thinned, Thins, nth
+from Rattle.geom.specs use IsCut, IsIn, IsMerged, IsThinner, IsTurn, KeepsTurn, Thinned, Thins, all_near, all_stay, goes_away, is_turn, merged, merged_after, nth, step
 from Rattle.vectors.types use Point3
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, lt
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.vectors.specs use zero
+from native.Bool use eqb
 from RattleOwnership.References use RefValue
-from native.List use drop, get_elem?, get_or, length, take
-from std.Bool use Bool, false, true
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -50,11 +53,12 @@ Queue points (Some (Some v)) source left = (left ≡ v.0 ∷ source) × (v.1 ≡
 abbrev pub Fits : List (Point3 Float) → Float → List ℕ → ℕ → Type 0
 Fits points tol done at = (later : List ℕ) → Thins points tol at later → Thinned points tol (done ++ later)
 
-abbrev pub State : List (Point3 Float) → Float → Option ℕ → Vertices → ℕ → Point3 Float → List (Point3 Float) → List ℕ → List ℕ → Type 0
-State points tol turn vertices at previous simplified done left =
+abbrev pub State : List (Point3 Float) → Float → Float → Option ℕ → Vertices → ℕ → Point3 Float → List (Point3 Float) → List ℕ → List ℕ → Type 0
+State points tol min_step turn vertices at previous simplified done left =
     (vertices.source.function ≡ Getting points) × Queue points vertices.peeked vertices.source.source left
     × (simplified ≡ map (nth points) done) × (previous ≡ nth points at) × Fits points tol done at
     × Thins points tol at left × KeepsTurn points turn (done ++ left)
+    × IsMerged points tol turn min_step (done ++ merged_after points tol turn min_step at left)
 
 pub inside : (points : List (Point3 Float)) (tol : Float) (a : ℕ) (l : List ℕ) → Thins points tol a l → a < length points
 inside points tol a [] thin = omega only thin
@@ -89,8 +93,64 @@ turn_later points None index done later other keeps = tt
 turn_later points (Some t) index done later other keeps = λ less.
     still_in t index done later (λ is. other (ap Some is)) (keeps less)
 
-pub ends_thin : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (done : List ℕ) (at : ℕ) (simplified : List (Point3 Float))
+pub ends_thin : (points : List (Point3 Float)) (tol min_step : Float) (turn : Option ℕ) (done : List ℕ) (at : ℕ) (simplified : List (Point3 Float))
     → IsTurn points turn → simplified ≡ map (nth points) done → Fits points tol done at → Thins points tol at [] → KeepsTurn points turn (done ++ [])
-    → IsThinner points tol simplified
-ends_thin points tol turn done at simplified turns is fits last keeps =
-    (done, turn, subst (Thinned points tol) (no_more done) (fits [] last), turns, subst (KeepsTurn points turn) (no_more done) keeps, is)
+    → IsMerged points tol turn min_step (done ++ []) → IsThinner points tol min_step simplified
+ends_thin points tol min_step turn done at simplified turns is fits last keeps source =
+    (done, turn, subst (Thinned points tol) (no_more done) (fits [] last), turns, subst (KeepsTurn points turn) (no_more done) keeps, is,
+      subst (IsMerged points tol turn min_step) (no_more done) source)
+
+-- ---- What goes away
+
+-- The cut starts the state.
+pub source_of : (points : List (Point3 Float)) (tol min_step : Float) (turn : Option ℕ) (js : List ℕ) (index : ℕ) (rest : List ℕ)
+    → Thinned points tol js → (all_stay points tol ≡ true → js ≡ count_from 0 (length points)) → (all_stay points tol ≡ false → IsCut points tol turn js)
+    → js ≡ index ∷ rest → IsMerged points tol turn min_step ([ index ] ++ merged_after points tol turn min_step index rest)
+source_of points tol min_step turn js index rest thin whole cut is = (js, sym (ap (merged points tol turn min_step) is), thin, whole, cut)
+
+-- Each point up to the next index passes.
+abbrev pub near_next : List (Point3 Float) → Float → ℕ → List ℕ → Bool
+near_next points tol at [] = false
+near_next points tol at (next ∷ rest) = all_near points tol at next
+
+pub turn_is : (turn : Option ℕ) (i : ℕ) → turn ≡ Some i → is_turn turn i ≡ true
+turn_is None i is = absurd (grind_qf only is)
+turn_is (Some t) i is = grind_qf
+
+pub turn_not : (turn : Option ℕ) (i : ℕ) → (turn ≡ Some i → ⊥) → is_turn turn i ≡ false
+turn_not None i other = refl
+turn_not (Some t) i other = by_case (eqb i t) refl
+  where
+    by_case : (b : Bool) → eqb i t ≡ b → eqb i t ≡ false
+    by_case false is = is
+    by_case true is = absurd (other (grind_qf only is))
+
+mod _ (points : List (Point3 Float)) (tol min_step : Float) (turn : Option ℕ) (at i : ℕ) where
+  pub stays_by : (rest : List ℕ)
+      → (is_turn turn i ≡ true) ⊎ ((lt zero min_step ≡ false) ⊎ ((lt (step (nth points i) (nth points at)) min_step ≡ false) ⊎ (near_next points tol at rest ≡ false)))
+      → goes_away points tol turn min_step at i rest ≡ false
+  stays_by [] why = refl
+  stays_by (next ∷ rest) (inl is) = grind_qf only is
+  stays_by (next ∷ rest) (inr (inl is)) = grind_qf only is
+  stays_by (next ∷ rest) (inr (inr (inl is))) = grind_qf only is
+  stays_by (next ∷ rest) (inr (inr (inr is))) = grind_qf only is
+
+  pub goes_by : (rest : List ℕ) → is_turn turn i ≡ false → lt zero min_step ≡ true → lt (step (nth points i) (nth points at)) min_step ≡ true
+      → near_next points tol at rest ≡ true → goes_away points tol turn min_step at i rest ≡ true
+  goes_by [] one two three four = absurd (grind_qf only four)
+  goes_by (next ∷ rest) one two three four = grind_qf only (one, two, three, four)
+
+  pub source_stays : (done rest : List ℕ) → goes_away points tol turn min_step at i rest ≡ false
+      → IsMerged points tol turn min_step (done ++ merged_after points tol turn min_step at (i ∷ rest))
+      → IsMerged points tol turn min_step ((done ++ [ i ]) ++ merged_after points tol turn min_step i rest)
+  source_stays done rest stays =
+      subst (IsMerged points tol turn min_step)
+        (ap (λ c. done ++ cond c (merged_after points tol turn min_step at rest) (i ∷ merged_after points tol turn min_step i rest)) stays
+         ∙ sym (join done [ i ] (merged_after points tol turn min_step i rest)))
+
+  pub source_goes : (done rest : List ℕ) → goes_away points tol turn min_step at i rest ≡ true
+      → IsMerged points tol turn min_step (done ++ merged_after points tol turn min_step at (i ∷ rest))
+      → IsMerged points tol turn min_step (done ++ merged_after points tol turn min_step at rest)
+  source_goes done rest goes =
+      subst (IsMerged points tol turn min_step)
+        (ap (λ c. done ++ cond c (merged_after points tol turn min_step at rest) (i ∷ merged_after points tol turn min_step i rest)) goes)

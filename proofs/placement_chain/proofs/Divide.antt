@@ -12,11 +12,11 @@ from Rattle.placement_chain.crate.proofs.Halving use halves_are, halves_hold
 from Rattle.placement_chain.crate.proofs.Rooms use after_half, less_room, load_perm, two_wait
 from Rattle.placement_chain.crate.proofs.Small use same_number
 from Rattle.placement_chain.specs.Cells use Cleft, cells, load
-from Rattle.placement_chain.crate.proofs.Steps use Nothing, better, closed, gives, keeps, mem_first, mem_later, mem_split, moved, nowhere, opened, over_kept, rest_moves, settles, stable_half, takes, widen
+from Rattle.placement_chain.crate.proofs.Steps use Nothing, better, closed, gives, keeps, mem_first, mem_later, mem_split, moved, nowhere, opened, over_kept, rest_moves, settles, stable_half, still_traced, takes, widen
 from Rattle.placement_chain.specs.Formulas use Halves, middle
 from Rattle.placement_chain.specs.Contracts use IsBox
 from Rattle.placement_chain.specs.Reading use ReadsWell
-from Rattle.placement_chain.specs.Hunts use HasReached, HuntHolds, Keeps, IsBest, Room, SameHunt, Spends, reached, IsHunt, IsMade, IsPart, Kept, NotLess, far_of, lent, measure, turned, IsResult
+from Rattle.placement_chain.specs.Hunts use HasReached, HuntHolds, Keeps, IsBest, Room, SameHunt, Spends, reached, IsHunt, IsMade, IsPart, IsSettled, Kept, NotLess, far_of, lent, measure, turned, IsResult
 from Rattle.placement_chain.specs.Statement use In, IsNumber, Points
 from RattleOwnership.References use MutValue, RefValue
 use std.List.Perm as Perm
@@ -25,6 +25,7 @@ from Rattle.core.specs.Traits.Cmp use Perm
 from Rattle.core.specs.Traits.Iterator use YieldsFirst
 from Rattle.interval.specs use cmax
 from Rattle.interval.specs.Holding use AtMost
+from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.interval.types use Ivl
 from Rattle.std.specs.Collections.BinaryHeap use Takes
 from Rattle.std.contracts use collections-binary_heap-BinaryHeap-read-Hidden
@@ -33,6 +34,7 @@ from RattleFloats.Support.Numbers use T
 from native.List use Perm-length-eq, length, set
 from RattleFloats.Proofs.Real use ≤_trans
 from reals.Dedekind use ℝ
+from reals.Solver.Ring use cond_ind
 from std.Bool use Bool, cond, false, true
 from std.HLevel use ⊥_prop
 from std.List use List, Mem, Memᴰ, [], ◌∷◌
@@ -46,15 +48,39 @@ firsts {A} {before} {after} x gave is = subst (λ o. YieldsFirst before o after)
 lasts : {A : Type 0} {before after : List A} {o : Option A} → YieldsFirst before o after → o ≡ none → before ≡ []
 lasts {A} {before} {after} gave is = (subst (λ o. YieldsFirst before o after) is gave).0
 
-mod _ {n : ℕ} {f : Points → ℝ} {box : List Ivl} (h : Hunt) (p : Part) (parts : List Part) (perm : Perm (p ∷ parts) h.parts) (it : IsHunt n f box h) where
-  popped_part : IsPart n box (λ x. turned h.end (f x)) p
+nowhere_mem : {x : Part} → Mem x [] → ⊥
+nowhere_mem mem = ∥∥₁_elim mem ⊥_prop λ here. nowhere here
+
+had_some : (h : Hunt) (p : Part) (parts : List Part) → Perm (p ∷ parts) h.parts → h.parts ≡ [] → ⊥
+had_some h p parts perm empty = nowhere_mem (subst (Mem p) empty (Perm.subset perm _ mem_first))
+
+-- A part without halves has no range to halve.
+not_chosen : (inputs : List Ivl) (split : Option ℕ) → ((i : ℕ) → split ≡ some i → (r : Ivl) × HasAt inputs i r)
+    → Halves inputs split none → split ≡ none
+not_chosen _ none _ _ = refl
+not_chosen _ (some i) chosen whole = let (r, here) = chosen i refl in absurd (whole i r refl here)
+
+mod _ {ask : Ask} {f : Points → ℝ} {box : List Ivl} (h : Hunt) (p : Part) (parts : List Part) (perm : Perm (p ∷ parts) h.parts) (it : IsHunt ask f box h) where
+  popped_part : IsPart ask h.end box f p
   popped_part = it.parts p (Perm.subset perm _ mem_first)
 
-  popped : Open n h.end f box parts h.settled h.best (λ x. Kept (λ x. turned h.end (f x)) p.inputs x)
+  had_one : h.parts ≡ [] → ⊥
+  had_one = had_some h p parts perm
+
+  -- The new settled value is the old one, or the bound of the part without halves.
+  popped_traced : (s : Float) → s ≡ cmax h.settled (canonicalize p.bound) → Halves p.inputs p.split none → ¬ ¬ IsSettled ask h.end f box s
+  popped_traced s is whole =
+      let is' : s ≡ cmax h.settled p.bound = is ∙ ap (cmax h.settled) (same_number _ popped_part.number) in
+      subst (λ s. ¬ ¬ IsSettled ask h.end f box s) (sym is')
+        (cond_ind (λ s. ¬ ¬ IsSettled ask h.end f box s) (lt h.settled p.bound) p.bound h.settled
+          (λ _ no. popped_part.read λ read. no (inr (p, popped_part, not_chosen p.inputs p.split (λ i is. let (r, here, _, _) = read.chosen i is in (r, here)) whole, refl)))
+          (λ _. elim it.traced [ inl (_, empty) ↦ absurd (had_one empty) | inr traced ↦ traced ]))
+
+  popped : Open ask h.end f box parts h.settled h.best (λ x. Kept (λ x. turned h.end (f x)) p.inputs x)
   popped = takes p perm (λ _ kept. kept) (λ _ never. absurd never.lower) (opened it)
 
   -- A part without halves goes into the settled value.
-  popped_settled : (s : Float) → s ≡ cmax h.settled (canonicalize p.bound) → Open n h.end f box parts s h.best Nothing
+  popped_settled : (s : Float) → s ≡ cmax h.settled (canonicalize p.bound) → Open ask h.end f box parts s h.best Nothing
   popped_settled s is =
       let number = popped_part.number in
       let is' : s ≡ cmax h.settled p.bound = is ∙ ap (cmax h.settled) (same_number _ number) in
@@ -70,6 +96,9 @@ search-impl-Hunt-a-divide-returns-else-halves-clause-hunts known f exact box fit
     let p = known.in-Some.field-0 in
     let perm : Perm (p ∷ known.borrow-pop.new) h.parts = subst (λ o. Takes h.parts o known.borrow-pop.new) known.in-Some.is known.pop-part.ensures.contents in
     subst (IsHunt _ f box) (sym known.end-self) (closed _ refl
+      (inr (popped_traced h p known.borrow-pop.new perm it known.cmax-settled.result
+        (known.cmax-settled.ensures.value ∙ ap (cmax h.settled) known.new.ensures.value)
+        (subst (Halves p.inputs p.split) known.in-None-halves.is known.halves-halves.ensures.value)))
       (popped_settled h p known.borrow-pop.new perm it known.cmax-settled.result
         (known.cmax-settled.ensures.value ∙ ap (cmax h.settled) known.new.ensures.value)))
 
@@ -80,10 +109,10 @@ mod _ (f : Points → ℝ) (ask : Ask) (e : End) where
     pub parts : h'.parts ≡ h.parts
     pub settled : h'.settled ≡ h.settled
     pub best : (box : List Ivl) → IsBox ask.chain.now.inputs half → ((x : Points) → In half x → In box x) → IsBox ask.chain.now.inputs box
-        → IsBest e f box h.best → IsBest e f box h'.best × NotLess (far_of h'.best) (far_of h.best)
+        → IsBest ask e f box h.best → IsBest ask e f box h'.best × NotLess (far_of h'.best) (far_of h.best)
     pub made : (part : Part) → result ≡ Ok part → IsBox ask.chain.now.inputs half → IsNumber above
         → ((x : Points) → In half x → AtMost above (turned e (f x)))
-        → IsPart ask.chain.now.inputs half (λ x. turned e (f x)) part
+        → IsPart ask e half f part
           × ((x : Points) → In half x → ¬ ¬ Kept (λ x. turned e (f x)) part.inputs x)
 
 mod _ {f : Points → ℝ} where
@@ -106,13 +135,13 @@ mod _ {f : Points → ℝ} where
   ran : (h h1 : Hunt) (half : List Ivl) (bound above : Float) (r : Result Part Halt) → above ≡ canonicalize bound
       → h1.end ≡ h.end → h1.parts ≡ h.parts → h1.settled ≡ h.settled
       → ((box : List Ivl) → IsBox h.ask.now.chain.now.inputs half → ((x : Points) → In half x → In box x) → IsBox h.ask.now.chain.now.inputs box
-          → HasReached f box h → HasReached f box h1 × NotLess (reached h1) (reached h))
+          → HasReached h.ask.now f box h → HasReached h.ask.now f box h1 × NotLess (reached h1) (reached h))
       → (IsBox h.ask.now.chain.now.inputs half → IsNumber above → ((x : Points) → In half x → AtMost above (turned h.end (f x)))
           → elim r [ Ok part ↦ IsMade f h half part | Err _ ↦ Unit {1} ])
       → Did f h.ask.now h.end h h1 half (canonicalize bound) r
   ran h h1 half bound above r is end parts settled best made = record {
     ends = end; parts = parts; settled = settled;
-    best = λ box fits up fits' it. let (new, more) = best box fits up fits' it in (subst (λ e. IsBest e f box h1.best) end new, more);
+    best = λ box fits up fits' it. let (new, more) = best box fits up fits' it in (subst (λ e. IsBest h.ask.now e f box h1.best) end new, more);
     made = λ part ok fits number over.
       let it : IsMade f h half part = subst (λ r. elim r [ Ok part ↦ IsMade f h half part | Err _ ↦ Unit {1} ]) ok
         (made fits (subst IsNumber (sym is) number) (λ x inside. subst (λ b. AtMost b (turned h.end (f x))) (sym is) (over x inside))) in
@@ -124,7 +153,7 @@ mod _ {f : Points → ℝ} where
       → Did f old.ask.now old.end now h' half above result
       → (parts : List Part) → Perm parts (p ∷ h'.parts)
       → (box : List Ivl) → IsBox old.ask.now.chain.now.inputs box → HuntHolds f old.ask.now box old
-      → Open old.ask.now.chain.now.inputs old.end f box parts h'.settled h'.best Nothing
+      → Open old.ask.now old.end f box parts h'.settled h'.best Nothing
   put_back {old} {p = p} {half} exact way it parts perm box fits hold =
       let (whole, halves, open_now) = way.hunts f exact box fits hold in
       let own = halves half mem_first in
@@ -135,12 +164,12 @@ mod _ {f : Points → ℝ} where
 -- One more half: its part keeps what the half held.
 next_half : {old now h' new : Hunt} {before after after' : Budget} {p part : Part} {half : List Ivl} {rest : List (List Ivl)}
     → Halfway old before p now after (half ∷ rest)
-    → h'.parts ≡ now.parts → ((f : Points → ℝ) → IsResult old.ask.now f → Did f old.ask.now old.end now h' half (canonicalize p.bound) (Ok part))
+    → h'.parts ≡ now.parts → h'.settled ≡ now.settled → old.made ≤ new.made → ((f : Points → ℝ) → IsResult old.ask.now f → Did f old.ask.now old.end now h' half (canonicalize p.bound) (Ok part))
     → Keeps h' part new → SameHunt old new → Spends old.made new.made before after' → measure new < measure old
     → Halfroom old.ask.now new.made new.parts after' rest
     → Halfway old before p new after' rest
-next_half {old} {now} {h'} {new} {p} {part} {half} {rest} way parts_same did (_, settled, best, _, step) same spends falls room = record {
-  same = same; spends = spends; falls = falls; room = room;
+next_half {old} {now} {h'} {new} {p} {part} {half} {rest} way parts_same settled_same grows did (_, settled, best, _, step) same spends falls room = record {
+  same = same; spends = spends; falls = falls; room = room; had = way.had; settled = settled ∙ settled_same ∙ way.settled; grows = grows;
   hunts = λ f exact box fits hold.
     let it = did f exact in
     let (whole, halves, open_now) = way.hunts f exact box fits hold in
@@ -178,6 +207,7 @@ search-impl-Hunt-a-divide-returns-in-Err-clause-hunts known f exact box fits hol
               (λ fits. made.made f (subst (λ a. IsResult a f) (sym (ap (λ a. a.now) same.0)) exact) fits reads))
         | inr it ↦ same_did it.self-is it.half-is (stopped now it.in-Err.field-0) ]) in
     subst (IsHunt _ f box) (sym known.end-self) (closed _ (did.ends ∙ same.1)
+      (inr (still_traced h _ _ hold way.had (did.ends ∙ same.1) (did.settled ∙ way.settled)))
       (put_back exact way did known.borrow-push.new known.push.ensures.value box fits hold))
 
 pub search-impl-Hunt-a-divide-returns-clause-hunts {𝓁} : ⦃the-collections-binary_heap-BinaryHeap-read : collections-binary_heap-BinaryHeap-read-Hidden {(𝓁 ⊔ 1)}⦄ → search-impl-Hunt-a-divide-returns-clause-hunts-goal {𝓁}
@@ -187,7 +217,7 @@ search-impl-Hunt-a-divide-returns-clause-hunts known f exact box fits hold =
     let none_left : known.loop-half.half-iterator ≡ [] = lasts known.next.ensures.value.lower known.in-None-next.is in
     let way = subst (Halfway h known.args.work.old.budget.old known.in-Some.field-0 now known.loop-half.work.budget.old) none_left known.loop-half.invariant.1 in
     let (_, _, open_now) = way.hunts f exact box fits hold in
-    subst (IsHunt _ f box) (sym known.end-self) (closed now way.same.1
+    subst (IsHunt _ f box) (sym known.end-self) (closed now way.same.1 (inr (still_traced h _ _ hold way.had way.same.1 way.settled))
       (rest_moves (λ x _ (other, mem, _) _. ∥∥₁_elim mem ⊥_prop λ here. nowhere here) open_now))
 
 -- What one half costs: work, and one count for one part
@@ -208,6 +238,9 @@ search-impl-Hunt-a-divide-loop-half-preserved known =
     let parts_same : known.match-read.self.parts ≡ now.parts = elim known.match-read.branch [
       | inl it ↦ ap (λ (h : Hunt). h.parts) it.self-is ∙ it.bounded-half.ensures.same.1
       | inr it ↦ ap (λ (h : Hunt). h.parts) it.self-is ] in
+    let settled_same : known.match-read.self.settled ≡ now.settled = elim known.match-read.branch [
+      | inl it ↦ ap (λ (h : Hunt). h.settled) it.self-is ∙ it.bounded-half.ensures.same.2
+      | inr it ↦ ap (λ (h : Hunt). h.settled) it.self-is ] in
     let did : (f : Points → ℝ) → IsResult h.ask.now f → Did f h.ask.now h.end now known.match-read.self half (canonicalize p.bound) known.match-read.half = λ f exact.
       did_as (ap (λ a. a.now) same.0) same.1 (elim known.match-read.branch [
         | inl it ↦
@@ -244,7 +277,7 @@ search-impl-Hunt-a-divide-loop-half-preserved known =
       subst (λ l. length known.borrow-keep.new.parts ≤ suc (length l)) parts_same (one_more _ kept.4) in
     let made_same : known.borrow-keep.new.made ≡ known.match-read.self.made = kept.3 in
     ( lent' ∙ known.loop-half.invariant.0
-    , next_half way parts_same (λ f exact. same_did refl (sym known.in-Ok-half.is) (did f exact)) kept
+    , next_half way parts_same settled_same (let before = way.grows in omega only (before, made_same, one_count)) (λ f exact. same_did refl (sym known.in-Ok-half.is) (did f exact)) kept
         ((kept.0.0 ∙ same'.0 ∙ same.0, kept.0.1 ∙ same'.1 ∙ same.1, kept.0.2 ∙ same'.2 ∙ same.2))
         (spends'.0 ∙ way.spends.0, (λ limited. let one = spends'.1 (subst (λ l. l < WORD_MAX) (sym way.spends.0) limited) in let all = way.spends.1 limited in omega only (made_same, one, all)), omega only (spends'.2, way.spends.2))
         (omega only (grown, made_same, one_count, few, way.falls))
@@ -265,7 +298,7 @@ search-impl-Hunt-a-divide-loop-half-init known =
     let facts = known.ranges-value-field-0.part-inputs-facts.1 i r at in
     let boxes = known.into_iter.ensures.value ∙ are in
     ( refl
-    , record { same = (refl, refl, refl); spends = (refl, (λ _. omega), omega); falls = omega only fewer;
+    , record { same = (refl, refl, refl); spends = (refl, (λ _. omega), omega); falls = omega only fewer; had = had_some h p known.borrow-pop.new perm; settled = refl; grows = omega;
         room = two_wait h known.args.work.old.budget.old p known.borrow-pop.new _ perm i r chosen at facts.0.0 facts.1.0 boxes known.requires;
         hunts = λ f exact box fits hold.
           let whole = popped_part h p known.borrow-pop.new perm hold in

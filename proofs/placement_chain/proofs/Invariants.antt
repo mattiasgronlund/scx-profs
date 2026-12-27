@@ -6,11 +6,12 @@ from Rattle.placement_chain.specs.Sizes use Growing, Modest, Passing, Viewing
 from Rattle.placement_chain.specs.Walking use Keeps, Prepared
 from Rattle.placement_chain.specs.Statement use AllOrdered, In, IsNumber, Points
 from std.List use reverse, List, Mem, Memᴰ, [], ◌∷◌
+from Prim use ⊥
 from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.budget.types use Budget
 from native.List use length
 from Rattle.placement_chain.specs.Contracts use IsBox
-from Rattle.placement_chain.specs.Hunts use Good, HuntHolds, IsBest, IsDone, IsPart, IsResult, Kept, Room, SameHunt, Spends, far_of, is_broken, lent, measure, turned
+from Rattle.placement_chain.specs.Hunts use Divides, Good, HuntHolds, IsBest, IsDone, IsPart, IsResult, Kept, Room, SameHunt, Spends, far_of, is_broken, lent, measure, turned
 from Rattle.placement_chain.specs.Refusing use SomeRangeFails
 from Rattle.placement_chain.types use ChainError, search-Ask as Ask, search-End as End, search-Found as Found, search-Hunt as Hunt, search-Part as Part, Reached, search-Work as Work
 from Rattle.budget.specs use WORD_MAX, left
@@ -57,11 +58,11 @@ abbrev pub Case : (g : Points → ℝ) (parts : List Part) (settled far : Float)
 Case g parts settled far R x = AtMost settled (g x) ⊎ AtMost far (g x) ⊎ ((p : Part) × Mem p parts × Kept g p.inputs x) ⊎ R x
 
 -- `IsHunt`, but the points of `R` are not in a part yet.
-pub record Open (n : ℕ) (e : End) (f : Points → ℝ) (box : List Ivl) (parts : List Part) (settled : Float)
+pub record Open (ask : Ask) (e : End) (f : Points → ℝ) (box : List Ivl) (parts : List Part) (settled : Float)
     (best : Option (Float × Reached)) (R : Points → Type 1) : Type 1 where
-  pub sound : (p : Part) → Mem p parts → IsPart n box (λ x. turned e (f x)) p
+  pub sound : (p : Part) → Mem p parts → IsPart ask e box f p
   pub number : IsNumber settled
-  pub reached : IsBest e f box best
+  pub reached : IsBest ask e f box best
   pub covers : (x : Points) → In box x → ¬ ¬ Case (λ x. turned e (f x)) parts settled (far_of best) R x
 
 -- One of the two boxes of a split
@@ -82,10 +83,14 @@ pub record Halfway (old : Hunt) (before : Budget) (part : Part) (now : Hunt) (af
   pub spends : Spends old.made now.made before after
   pub falls : measure now < measure old
   pub room : Halfroom old.ask.now now.made now.parts after rest
+  -- `old` had a part, and only a part without halves changes `settled`.
+  pub had : old.parts ≡ [] → ⊥
+  pub settled : now.settled ≡ old.settled
+  pub grows : old.made ≤ now.made
   pub hunts : (f : Points → ℝ) → IsResult old.ask.now f → (box : List Ivl) → IsBox old.ask.now.chain.now.inputs box → HuntHolds f old.ask.now box old
-      → IsPart old.ask.now.chain.now.inputs box (λ x. turned old.end (f x)) part
+      → IsPart old.ask.now old.end box f part
       × ((half : List Ivl) → Mem half rest → IsHalf old.ask.now.chain.now.inputs part.inputs half)
-      × Open old.ask.now.chain.now.inputs old.end f box now.parts now.settled now.best
+      × Open old.ask.now old.end f box now.parts now.settled now.best
           (λ x. (half : List Ivl) × Mem half rest × Kept (λ x. turned old.end (f x)) half x)
 
 abbrev pub search-impl-Hunt-a-divide {𝓁} : search-impl-Hunt-a-divide-given {𝓁, 1}
@@ -140,9 +145,9 @@ AllDone _ m = Lift {0, 1} (IsDone m.old)
 abbrev pub Free : Hunt → Type 0
 Free _ = Unit {0}
 
--- Room in the budget `b`
+-- Room in the budget `b`, for a hunt that made a part
 abbrev pub At : Budget → Hunt → Type 0
-At b h = Room h b
+At b h = Room h b × (0 < h.made)
 
 mod _ (ask : Ask) (box : List Ivl) where
   -- `m` is the hunt `s` after some steps, and it holds what a hunt must hold.
@@ -197,6 +202,11 @@ abbrev pub Strict : (box : List Ivl) (at : List Float) (split : Option ℕ) → 
 Strict box at split = (i : ℕ) → split ≡ some i → (r : Ivl) × (m : Float) × HasAt box i r × HasAt at i m
     × T (fits binary64 m) × T (lt r.lo m) × T (lt m r.hi)
 
+-- While no input is chosen, `most` is 0 and the first `n` ranges cannot be halved.
+abbrev pub Unsplit : (n : ℕ) (box : List Ivl) (at : List Float) (effects : List Ivl) (split : Option ℕ) (most : Float) → Type 0
+Unsplit n box at effects split most = split ≡ none → (most ≡ lit 0)
+    × ((j : ℕ) (r effect : Ivl) (m : Float) → j < n → HasAt box j r → HasAt at j m → HasAt effects j effect → Divides r m effect → ⊥)
+
 abbrev pub search-impl-Hunt-a-bounded {𝓁} : search-impl-Hunt-a-bounded-given {𝓁, 0}
 search-impl-Hunt-a-bounded = record {
   loop-range = λ now. IsCounted now.range-iterator.left
@@ -205,7 +215,9 @@ search-impl-Hunt-a-bounded = record {
   loop-i = λ now. Means now.args.self.old.end now.there now.mean now.inputs now.i-iterator.source.left.left now.at now.i-iterator.source.left.right now.over.now.by_input now.i-iterator.source.right
     × (now.i-iterator.count + length now.i-iterator.source.left.left ≡ length now.inputs)
     × Ahead now.i-iterator.count now.inputs now.i-iterator.source.left.left × Ahead now.i-iterator.count now.at now.i-iterator.source.left.right
-    × Strict now.inputs now.at now.split; }
+    × Strict now.inputs now.at now.split
+    × Ahead now.i-iterator.count now.over.now.by_input now.i-iterator.source.right
+    × Unsplit now.i-iterator.count now.inputs now.at now.over.now.by_input now.split now.most; }
 
 abbrev pub search-impl-Found-hunt {𝓁} : search-impl-Found-hunt-given {𝓁, 1}
 search-impl-Found-hunt = record {

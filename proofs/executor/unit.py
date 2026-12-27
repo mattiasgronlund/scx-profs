@@ -116,5 +116,7 @@ UNIT = Unit(
         " only for `n = 0`: it takes a `&dyn Executor`, whose `scope` takes a `&dyn Fn(usize)`. In a method of a trait, Rattle gives each"
         " `dyn Fn` the default `post`, which says nothing, and a clause there cannot name another one (`dyn-Fn.post` is not in scope)."
         " Thus no contract of `Executor::scope` can say that `f(i)` was called, and no implementation can prove it",
+        "`map`: when it panics. The contract permits a panic for each input. The `scope` of an unknown executor can panic, and the proof"
+        " does not exclude the two `unreachable!()` of `Slot`, which takes the place of `OnceLock`",
     ),
 )
