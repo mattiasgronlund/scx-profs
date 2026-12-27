@@ -18,9 +18,13 @@ UNIT = Unit(
         ("lib", "TmN::scale"): "taylor",
         ("lib", "TmN::poly_range"): "taylor",
         ("lib", "TmN::range"): "taylor",
+        ("lib", "TmN::points"): "taylor",
+        ("lib", "TmN::middles"): "taylor",
+        ("lib", "TmN::recip"): "taylor",
         ("lib", "<TmN as Add>::add"): "taylor",
         ("lib", "<TmN as Sub>::sub"): "taylor",
         ("lib", "<TmN as Mul>::mul"): "taylor",
+        ("lib", "<TmN as Div>::div"): "taylor",
     },
     imports={},
     fixed={},
@@ -30,16 +34,20 @@ UNIT = Unit(
         ("lib", "<TmN as Add>"): ("taylor", ()),
         ("lib", "<TmN as Sub>"): ("taylor", ()),
         ("lib", "<TmN as Mul>"): ("taylor", ()),
+        ("lib", "<TmN as Div>"): ("taylor", ()),
     },
     left_out={
         "taylor": (
             "TmN::from_poly", "TmN::from_points", "TmN::mid_poly", "TmN::with_rem",
-            "TmN::add_ivl", "TmN::at", "TmN::recip", "TmN::sqrt_tm", "TmN::sin_cos_s", "TmN::acos_s",
-            "<TmN as Div>", "<TmN as Ring>",
+            "TmN::add_ivl", "TmN::at", "TmN::sqrt_tm", "TmN::sin_cos_s", "TmN::acos_s",
+            "<TmN as Ring>",
         ),
     },
-    rattle_only={},
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
     not_proved=(
-        "`Div` of `TmN`, `recip` and `Ring for TmN`: not written yet",
+        "`Ring for TmN`: not written yet",
     ),
 )

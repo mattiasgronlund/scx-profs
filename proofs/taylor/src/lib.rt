@@ -7,7 +7,7 @@
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
-use core::ops::{Add, Mul, Sub};
+use core::ops::{Add, Div, Mul, Sub};
 
 use interval::Ivl;
 
@@ -18,12 +18,27 @@ type Real = MaybeNan<f64>;
 
 const ZERO_R: Real = 0.0;
 const ONE: Real = 1.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
 
 const ZERO: Ivl = Ivl::new(ZERO_R, ZERO_R);
 
 /// The most coefficients that a product keeps.
 pub const TM_MAX: usize = 16;
 const FULL: usize = 2 * TM_MAX - 1;
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    fn is_finite(self) -> bool;
+}
+
+impl FloatTests for Real {
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
 
 /// Whether an interval is exactly 0.
 #[total]
@@ -127,6 +142,7 @@ impl<const N: usize> TmN<N> {
     pub fn constant<level l>(x: Ivl) -> Self
     where l >= 1, logic l,
         ensures { specs.HoldsConstant x result.c result.rem }
+        ensures made { specs.ConstantTm N x result.c result.rem }
     {
         let mut c = [ZERO; N];
         if let Some(c0) = c.first_mut() {
@@ -153,6 +169,7 @@ impl<const N: usize> TmN<N> {
     pub fn scale<level l>(self, x: Ivl) -> Self
     where l >= 1, logic l,
         ensures { specs.Scales self.c self.rem x result.c result.rem }
+        ensures made { specs.ScaledTm self.c self.rem x result.c result.rem }
     {
         Self {
             c: self.c.map(|ci| mul0(ci, x)),
@@ -180,8 +197,71 @@ impl<const N: usize> TmN<N> {
     pub fn range<level l>(&self) -> Ivl
     where l >= 1, logic l,
         ensures { specs.HoldsValues self.now.c self.now.rem result }
+        ensures made { specs.RangeMade self.now.c self.now.rem result }
     {
         add0(self.poly_range(), self.rem)
+    }
+
+    /// The polynomial of the coefficients `p`, exact.
+    #[total]
+    fn points(p: &[Real; N]) -> Self
+        ensures { specs.PointsOf p.now result.c × (result.rem ≡ specs.nil) }
+    {
+        Self {
+            c: p.map(Ivl::from),
+            rem: ZERO,
+        }
+    }
+
+    /// The coefficients' middles, the constant one `fallback` where `ok` refuses it.
+    #[total]
+    fn middles(&self, fallback: Real, ok: impl Fn(Real) -> bool + Drop) -> [Real; N]
+        requires { (x : _) → impl-Fn-Fn.pre ok x }
+    {
+        let mut m = self.c.map(Ivl::mid);
+        if let Some(m0) = m.first_mut()
+            && !ok(*m0)
+        {
+            *m0 = fallback;
+        }
+        m
+    }
+
+    /// `1 / self`.
+    #[total]
+    pub fn recip<level l>(self) -> Self
+    where l >= 1, logic l,
+        ensures { specs.HoldsReciprocal self.c self.rem result.c result.rem }
+        ensures made { specs.ReciprocalTm N self.c self.rem result.c result.rem }
+    {
+        let r = self.range();
+        let excludes_zero = r.lo > ZERO_R || r.hi < ZERO_R;
+        if !excludes_zero {
+            return Self::whole();
+        }
+        // q: the Taylor polynomial of 1 / p at t = 0, p the coefficients' middles
+        let m = self.middles(r.mid(), |x| x != ZERO_R && x.is_finite());
+        let mut q = [ZERO_R; N];
+        let m0 = m.first().copied().unwrap_or(NAN);
+        for n in 0..N {
+            let mut s = if n == 0 { ONE } else { ZERO_R };
+            for j in 1..=n {
+                let (Some(&mj), Some(&qk)) = (m.get(j), q.get(n - j)) else {
+                    continue;
+                };
+                s -= mj * qk;
+            }
+            if let Some(qn) = q.get_mut(n) {
+                *qn = s / m0;
+            }
+        }
+        let qt = Self::points(&q);
+        // 1 / f - q = (1 - f q) / f for every t
+        let e = (Self::constant(Ivl::from(ONE)) - self * qt).range();
+        Self {
+            c: qt.c,
+            rem: e / r,
+        }
     }
 }
 
@@ -258,5 +338,17 @@ impl<const N: usize> Mul for TmN<N> {
         }
         rem = add0(rem, mul0(self.rem, b.rem));
         Self { c, rem }
+    }
+}
+
+impl<const N: usize> Div for TmN<N> {
+    type Output = Self;
+
+    ghost gives = { λ a b result. specs.QuotientTm N a.c a.rem b.c b.rem result.c result.rem };
+
+    #[total]
+    fn div(self, b: Self) -> Self {
+        // a / b = a * (1 / b)
+        Mul::mul(self, b.recip())
     }
 }
