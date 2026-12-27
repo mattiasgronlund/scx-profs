@@ -436,16 +436,38 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     if let Some(slot) = slot { *slot = E; } C }`. The text shows that `v` is an array of `N` items, and that `s` has `M` items or fewer, where `M <= N` are literals: `s` has the three bindings `let mut s = [X; M];`,
     `let s = s.get_mut(..E).unwrap_or(&mut []);` and `let s = &*s;`. So each step has a slot, and the `if` always runs its block. The assignment can be in a block of the body. `slots` and `slot` have no other use, the body
     does not name `v`, and the six names are different.
+192. `.map(g)` is `.map(Vec::into_flattened)`, by the text of `g` in `fixed`: `FLATTENED` takes each array of one number in its order, and puts its number into a new list. `into_flattened` gives the same numbers in the
+    same order.
+193. `let mut m = I; for n in 0..b { if let Some(d) = F { m = E; } }` is `let m = (0..b).filter_map(|n| F).fold(I, |x: f64, d| E');`, where `E'` is `E` with `x` for `m`. `fold` gives the closure the value that it
+    keeps and the next `d`, and `filter_map` calculates `F` for the next `n` only then. So the two texts calculate the same `F` and `E` in the same order. `I` is one token, and `m`, `n`, `b` and `d` are four names. `F` does not
+    read `m` or `d`, `E` does not read `n`, and `E'` does not read `m` if `x` is another name. `F` and `E` have no block, no closure, no `;`, no `?` and no other jump. Rust gives `x` the type `f64`.
+194. `for p in a { B } for p in b { B }` is `for p in a.chain(b) { B }`: `chain` gives the items of `a`, and then those of `b`. The two patterns and the two bodies have the same tokens, and `a` and `b` are different names.
+    Each of them has one binding `let a = x.y.iter().map(..);` or `let a = x.y.iter().flat_map(..);`, and the loop is its only use. `B` has no `break` and no label, because a `break` ends only one of the two loops. It can have
+    `continue` and `return`. The items of `a` and `b` have the same type: without it, `chain` does not compile (E0271).
+    The rules 192 to 194 are only for two files without an own function that has the name of a function of `OWN_WALKS`, and without an own item `Vec`, `Option`, `Some` or `None`.
+195. `S::default` of another Rattle crate is the function `S::default` that Rust derives for a `struct S` of another module. The Rattle text is `fn default() -> Self { Self::N }`. Some unit compares the two `struct` and the two
+    constants `S::N`. The Rust constant is `Self { a: T::M, .. }` with each field `a: T` in the order of the `struct`, and the Rust file of `T` has `impl Default for T` with the text `fn default() -> Self { Self::M }`. The
+    derived function calls `T::default` for each field, so its value is the constant. The Rust file has no other `S::default`.
+196. `x.g(..)` is `x.f(..)`, where `twins` in `units.py` gives the compared function `S::f` for `S::g`. The program compares the text of `S::g` with the Rattle text of `S::f`: they have the same parameters, the same result and the same
+    body, and only the contracts are different. In the body of `S::g`, a call of another function of `twins` stands for its compared function too. `S::g` is `#[total]`. The text shows that `x` is an `S`: it is the `self` of a function
+    of `S`, or a call `Self::m(..)` of a compared function that gives an `S`.
+197. `let t: [fn(A) -> R; N] = [|q| E0, |q| E1, ..]; for g in t { B }` is `for n in 0..Nusize { let g = |q: A| -> R { match n { 0 => E0, 1 => E1, .., _ => E } }; B }`. Step `n` of the first loop calls the closure `n` of the table. In step
+    `n` of the second one, `g` calculates the same `E`. The table has `N` closures, two or more, with the same name `q`. The `for` comes directly after the table, and this is its only use. Each `E` is one chain of names, `.`, `::` and
+    calls. Each name in it is `q`, or it is in a path, or it is a field or a method. So a closure takes no value from the function. `B` only calls `g`, or gives it to `.map(g)`. The Rust function does not have the name `n`.
+198. `let c = |g: fn(A) -> R, ..| { B };` with the calls `c(|q| E0, ..)`, `c(|q| E1, ..)` is `let c = |n: usize, ..| { let g = |q: A| -> R { match n { 0 => E0, .., _ => E } }; B };` with the calls `c(0, ..)`, `c(1, ..)`. The numbers
+    are those of the calls in the order of the text, and there are two calls or more. So `g` calculates the `E` of the call. The closures, the uses of `g` and the name `n` are as in rule 197. `c` and `g` have one binding each. Each
+    use of `c` is a call after its `let`, with such a closure as its first argument.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
-`f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
+`f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
 a `match` can come after a lint attribute. Rule 26: a parameter `impl Fn(A) -> R` can also have `+ Unconditional + Drop`, also with `for<'a>` before `Fn`.
 Rule 44: `left_out` also names each `mod m { .. }` in the file. Rule 65: `v` can also be `self.f()`, where the signature of `f` gives the type, and `.nth(1)` can come last. `v` can also be `f(..)` for a compared
 function `f` of the file that has no type parameters: its signature gives the type.
 Rule 71: in a constant, the last comma of an array has no effect. Rule 84: `move` can come before the closure. Rule 108: `const _: () = assert!(E, "text");` can be
 in the two texts. `consts` names it as `_`, and `E` is compared. A `const _` gives no name.
 Rules 35 and 65: an integer literal that is an index, as in `v[0]`, does not take a type from `R`: `v` decides it. Rule 84: `|p, q| { let (a, b) = p; let (c, d) = q; E }`
-is `|(a, b), (c, d)| E`. No name of a pattern is another parameter. Rule 86: a parameter with an integer type goes to `fmath_x::f` as it is. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. The contract of a closure in `E` is not code: its literals decide no type. Rule 58: `Vec`, `Option` and `HashMap` are
+is `|(a, b), (c, d)| E`. No name of a pattern is another parameter. Rule 86: a parameter with an integer type goes to `fmath_x::f` as it is. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. The contract of a closure in `E` is not code: its literals decide no type. The literal of an arm `0 =>` of `match x {` has the type of the parameter `x`
+of the closure, if that is a type of whole numbers and nothing else binds `x`. Rule 58: `Vec`, `Option` and `HashMap` are
 empty, and an `AtomicBool` of `core::sync::atomic` is `AtomicBool::new(false)`: `core` says that for its `default`. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 6: in a generic unit, it is only for the last expression of a block. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` and `TAU` are values, and
 a body can have the path, or the name that `use core::f64::consts::TAU;` gives. Rule 89: `consts` can name such a constant. Rule 72: `MaybeNan::min` is `Real::min`, and `Real::abs` is `f64::abs`.
 
@@ -1467,14 +1489,20 @@ class GenericValue(Value):
         if found:
             self.i = found[1]
             return ("f", found[0])
-        if len(t) == 4 and t[0] == word("crate") and t[1] == t[3] == P["::"] and [x[0] for x in self.ts[i + 4 : i + 5]] == ["id"]:  # rule 169
-            name, rust = self.ts[i + 4][1], self.unit.rust
-            at = [f for f in rust if f == self.file or module(rust[f]) == f"crate::{t[2][1]}"]
-            v = GenericValue(self.unit, at[at[0] == self.file], self.seen).constant(name) if len(at) == 2 else None
-            if v and v[0] == "f":
-                self.i = i + 5
-                return v
+        v = of_module(self.unit, self.file, self.ts, self.i, self.seen)
+        if v:
+            self.i = i + 5
+            return v
         return super().atom()
+
+
+def of_module(unit, file, ts, i, seen=()):  # rule 169
+    """The value of the constant `N` at `crate::m::N`, where the unit has the file of `m` and the value is an `f64`."""
+    if not starts(ts, i, "crate::") or ts_at(ts, i + 3) != P["::"] or [t[0] for t in ts[i + 2 : i + 5 : 2]] != ["id", "id"]:
+        return None
+    at = [f for f in unit.rust if f == file or module(unit.rust[f]) == f"crate::{ts[i + 2][1]}"]
+    v = GenericValue(unit, at[at[0] == file], seen).constant(ts[i + 4][1]) if len(at) == 2 else None
+    return v if v and v[0] == "f" else None
 
 
 def one_letter(unit, file, name):
@@ -2339,6 +2367,8 @@ def agree(unit, file, rust_file, name, a, b, used):
                 continue  # `row`, or a function that stands for the Rust one.
         if unit.generic and both_default(unit, file, rust_file, x, y):
             continue  # Rule 91.
+        if unit.generic and x and y and other_default(unit, x, y):
+            continue  # Rule 195.
         if not y and any(x == f"{module(unit.rust[f])}::{n}" for f, m in unit.fixed if m == n and f in unit.rust):
             continue  # `at` and `fma`.
         if not x and y.removesuffix("::new") in ("core::num::MaybeNan", f"{here}::Real"):
@@ -2423,6 +2453,74 @@ def both_default(unit, file, rust_file, x, y):  # rule 91
         for z in type_split([t for t in item.ts[3:-1] if t != word("pub")], P[","]):
             if z and (z[1] != P[":"] or z[2] not in ZEROS and (z[2] not in EMPTY or z[2][1] in names - {"Vec", "Option"})):
                 return False
+    return True
+
+
+def twin(unit, file, g, seen=()):  # rule 196
+    """The name of the compared function whose text the function `g` of `twins` has. Raises [`Differs`] when the two texts are not the same."""
+    f, (of, own) = unit.twins[file, g], (owner_name(g), g.split("::")[-1])
+    if (file, f) not in unit.functions or g in seen or of is None or "<" in g + f or owner_name(f) != of:
+        raise Differs(f"`{g}` must stand for a compared function of the same type, and not for itself")
+    x, y = one(unit, file, "fn", g), one(unit, file, "fn", f)
+    a, b = Generic(x, True), Generic(y, True)
+    if x.block != y.block or a.body is None or a.start[-1:] != [word(own)] or not x.total:
+        raise Differs(f"`{g}` has another head than `{f}`, or it is not `#[total]`")
+    a.start, a.body = [*a.start[:-1], word(f.split("::")[-1])], scan(a.body, functools.partial(of_twin, unit, file, g, (*seen, g)))
+    equal(f"the texts of `{g}` and `{f}` are not the same", b.plain(), a.plain())
+    return f
+
+
+def of_twin(unit, file, name, seen, ts, i):  # rule 196
+    """`x.g(` is `x.f(`, where `x` is `self` or a call `Self::m(..)` that gives an `S`, and `S::g` has the text of `S::f`."""
+    of = owner_name(name)
+    g = f"{of}::{ts_at(ts, i + 1)[1]}" if ts[i] == P["."] and i and ts_at(ts, i + 2) == P["("] else ""
+    if (file, g) not in unit.twins or name[0] == "<":
+        return None
+    start = i - 1
+    if ts[start] == P[")"]:
+        start = next(k for k in range(i - 1, -1, -1) if ts[k] == P["("] and end(ts, k) == i) - 3
+        made = f"{of}::{ts[start + 2][1]}" if start >= 0 and starts(ts, start, "Self::") else ""
+        if (file, made) not in unit.functions or Generic(one(unit, file, "fn", made), True).result not in (toks("-> Self"), toks(f"-> {of}")):
+            return None
+    elif ts[start] != word("self"):
+        return None
+    if ts_at(ts, start - 1) in (P["."], P["::"]):
+        return None
+    return [P["."], word(twin(unit, file, g, seen).split("::")[-1])], i + 2
+
+
+def other_default(unit, x, y):  # rule 195
+    """Whether `x`, which Rust derives for the `struct S` of another module, and `y` of another Rattle crate are the same `S::default`."""
+    files = {f"{module(p)}::{n}::default": (f, n) for of in (unit.rust, unit.others) for f, p in of.items() for n in [x.split("::")[-2]]}
+    if not x.endswith("::default") or x.count("::") != 3 or x not in files or y not in files or files[y][0] not in unit.others:
+        return False
+    (rust, name), other = files[x], files[y][0]
+    ours, theirs = items(unit.text[rust], False, True), items(unit.text[other], True, True)
+    made = next((z for z in ours if (z.kind, z.name) == ("struct", name)), None)
+    if made is None or "Default" not in derived(made) or made.ts[2] != P["{"] or any(z.name in (f"<{name} as Default>", f"{name}::default") for z in ours):
+        return False
+    every = [Generic(z, True).plain() for z in theirs if (z.kind, z.name) == ("fn", f"<{name} as Default>::default")]
+    if len(every) != 1 or (found := filled(every[0], "fn default() -> Self { Self::_1 }")) is None or any(z.name == f"{name}::default" for z in theirs):
+        return False
+    constant = found[0][1]
+    if any((x.rsplit("::", 1)[0] + end_, y.rsplit("::", 1)[0] + end_) not in LINKED for end_ in ("", f"::{constant}")):
+        return False
+    ts = next((z.ts for z in ours if (z.kind, z.name) == ("const", f"{name}::{constant}")), [])
+    head, named = toks(f"const {constant}: Self = Self {{"), found_in(unit, rust)
+    if ts[: len(head)] != head or end(ts, len(head) - 1) != len(ts) - 1:
+        return False
+    fields_ = [z for z in type_split([t for t in made.ts[3:-1] if t != word("pub")], P[","]) if z]
+    values_ = [z for z in split(ts[len(head) : -2], P[","]) if z]
+    if [z[0] for z in fields_] != [z[0] for z in values_]:
+        return False
+    for z, v in zip(fields_, values_):  # `a: T` and `a: T::M`, where `T::default` gives `T::M`.
+        if len(z) != 3 or z[1] != P[":"] or z[2][0] != "id" or len(v) != 5 or [v[1], *v[2:4]] != [P[":"], z[2], P["::"]]:
+            return False
+        kind = z[2][1]
+        home_ = next((f for f, p in unit.rust.items() if f"{module(p)}::{kind}" == named.get(kind)), None)
+        texts = [Generic(q, False).plain() for q in items(unit.text[home_], False, True) if (q.kind, q.name) == ("fn", f"<{kind} as Default>::default")] if home_ else []
+        if texts != [toks(f"fn default() -> Self {{ Self::{v[4][1]} }}")]:
+            return False
     return True
 
 
@@ -4791,11 +4889,15 @@ def typed_call(unit, file, f, head, code):  # rule 35
 
 
 def typed_literal(head, ts, n):  # rule 35
-    """Whether the integer literal at `n` is the length in `[v; n]`, or stands in `x + n` for a parameter `x` of `head` with a type of whole numbers."""
+    """Whether the integer literal at `n` is the length in `[v; n]`, or stands in `x + n` or as an arm of `match x {` for a parameter `x` of `head` with a type of whole numbers."""
     if ts_at(ts, n - 1) == P[";"] and ts_at(ts, n + 1) == P["]"]:
         return True
-    x, i = ts_at(ts, n - 2), head.index(BAR) if BAR in head else len(head)
+    arm = ts_at(ts, n + 1) == ("p", "=>")  # rule 198
+    of = next((k for k in range(n - 1, 1, -1) if ts[k] == P["{"] and end(ts, k) > n), 0) if arm else 0
+    x, i = ts_at(ts, of - 1 if arm else n - 2), head.index(BAR) if BAR in head else len(head)
     typed = any(head[k] == x and head[k + 1] == P[":"] and head[k + 2][1] in WHOLE and head[k + 3] in (BAR, P[","]) and head[k - 1] in (BAR, P[","]) for k in range(i + 1, len(head) - 3))
+    if arm:
+        return typed and of > 1 and ts[of - 2] == word("match") and ts[n - 1] in (P["{"], P["}"], P[","]) and not any(x in names for names in bindings(ts))
     fine = n > 2 and ts[n - 1] in (("p", "+"), P["-"], ("p", "*")) and ts[n - 3] in (P["("], P["["], P[","]) and ts_at(ts, n + 1) in (P[")"], P["]"], P[","])
     return typed and fine and not any(x in names for names in bindings(ts))
 
@@ -5032,6 +5134,86 @@ def with_keys(ts):  # rule 168
         return scan(body, lambda ts, m: ([ts[m + 2] if t == x else t for t in value], m + 4) if ts[m] == k else None), last
 
     return [*ts[:head], *scan(rest, call)]
+
+
+def by_number(parts, n):  # rules 197 and 198
+    """The closure `|q| { match n { 0 => E, 1 => F, _ => G, } }` for the closures `|q| E`, `|q| F`, `|q| G`: (q, its body), or None."""
+    q = ts_at(parts[0], 1) if parts else None
+    for x in parts:
+        value = x[3:]
+        if len(parts) < 2 or x[:3] != [BAR, q, BAR] or q[0] != "id" or not value or chain_end(value, 0) != len(value) or q == n:
+            return None
+        if ({P["{"], P[";"], BAR, ("p", "||"), P["["], ("p", "!")} | JUMPS) & {*value}:
+            return None
+        for k, t in enumerate(value):  # Each name is `q`, or it is in a path, or it is a field or a method.
+            of_path = P["::"] in (ts_at(value, k - 1), ts_at(value, k + 1))
+            if t[0] == "id" and (t == q) == (of_path or ts_at(value, k - 1) == P["."]):
+                return None
+    arms = [[t for z in ([("i", k)] if k + 1 < len(parts) else [word("_")], [("p", "=>")], x[3:], [P[","]]) for t in z] for k, x in enumerate(parts)]
+    return q, [*toks("{ match"), n, P["{"], *sum(arms, []), *toks("} }")]
+
+
+def only_calls(ts, g):
+    """Whether each `g` of `ts` is the function of a call `g(..)`, or the argument of `.map(g)`."""
+    place = [k for k, t in enumerate(ts) if t == g and ts_at(ts, k - 1) != P["."]]
+    return all(ts_at(ts, k - 1) != P["::"] and (ts_at(ts, k + 1) == P["("] or starts(ts, k - 3, ".map(") and ts_at(ts, k + 1) == P[")"]) for k in place)
+
+
+def with_table(ts, theirs):  # rule 197
+    """`let t: [fn(A) -> R; N] = [|q| E, ..]; for g in t { B }` with one closure `g` in the loop, and the number of the step."""
+    i = next((m for m in range(len(ts)) if starts(ts, m, "let") and starts(ts, m + 2, ": [fn(")), None)
+    k = next((m for m in range(len(theirs)) if holes(theirs, m, "let _1 = |") and starts(theirs, m - 1, "{") and ts_at(theirs, m - 5) == word("in")), None)
+    if i is None or k is None or ts_at(ts, i - 1) not in (P["{"], P["}"], P[";"]):
+        return ts
+    t, of, result, size, n = ts[i + 1], ts[i + 6], ts[i + 9], ts[i + 11], theirs[k - 6]
+    at = i + 14
+    if not starts(ts, i + 7, ") ->") or not starts(ts, i + 10, ";") or not starts(ts, i + 12, "] = [") or {of[0], result[0], n[0], t[0]} != {"id"} or size[0] != "i":
+        return ts
+    stop = end(ts, at)
+    parts = [x for x in split(ts[at + 1 : stop - 1], P[","]) if x]
+    g = ts_at(ts, stop + 2)
+    if not starts(ts, stop, "; for") or g[0] != "id" or not starts(ts, stop + 3, "in") or ts_at(ts, stop + 4) != t or ts_at(ts, stop + 5) != P["{"]:
+        return ts
+    made = by_number(parts, n)
+    if not made or len(parts) != size[1] or ts.count(t) != 2 or n in ts or not only_calls(ts[stop + 6 : end(ts, stop + 5)], g):
+        return ts
+    q, body = made
+    loop = [word("for"), n, word("in"), ("i", 0), ("p", ".."), ("k", size[1], "usize"), P["{"]]
+    return [*ts[:i], *loop, word("let"), g, P["="], BAR, q, P[":"], of, BAR, P["->"], result, *body, P[";"], *ts[stop + 6 :]]
+
+
+def with_number(ts, theirs):  # rule 198
+    """`let c = |g: fn(A) -> R, ..| { B };` with a number as its first parameter, and the calls `c(|q| E, ..)` with 0, 1, .."""
+    i = next((m for m in range(len(ts)) if starts(ts, m, "let") and starts(ts, m + 2, "= |") and starts(ts, m + 5, ": fn(")), None)
+    if i is None or ts_at(ts, i - 1) not in (P["{"], P["}"], P[";"]):
+        return ts
+    c, g, of, result, after = ts[i + 1], ts[i + 4], ts[i + 8], ts[i + 11], ts[i + 12]
+    head = [word("let"), c, P["="], BAR]
+    k = next((m for m in range(len(theirs)) if theirs[m : m + 4] == head and starts(theirs, m + 5, ": usize")), None)
+    if k is None or not starts(ts, i + 9, ") ->") or {of[0], result[0], g[0], c[0], theirs[k + 4][0]} != {"id"} or after not in (P[","], BAR):
+        return ts
+    n = theirs[k + 4]
+    open_ = i + 13 if after == BAR else ts.index(BAR, i + 13) + 1
+    if ts_at(ts, open_) != P["{"]:
+        return ts
+    stop = end(ts, open_)
+    places = [m for m, t in enumerate(ts) if t == c]
+    parts = []
+    for m in places[1:]:
+        if m < stop or ts_at(ts, m - 1) in (P["."], P["::"], BAR, word("let")) or ts_at(ts, m + 1) != P["("]:
+            return ts
+        parts.append(split(ts[m + 2 : end(ts, m + 1) - 1], P[","])[0])
+    if any(sum(x.count(name) for x in bindings(ts)) != 1 for name in (c, g)):
+        return ts
+    made = by_number(parts, n)
+    if not made or ts_at(ts, stop) != P[";"] or n in ts or not only_calls(ts[open_:stop], g) or stop > block_end(ts, i):
+        return ts
+    q, body = made
+    inner = [word("let"), g, P["="], BAR, q, P[":"], of, BAR, P["->"], result, *body, P[";"]]
+    out, last = [*ts[: i + 4], n, *toks(": usize"), *ts[i + 12 : open_ + 1], *inner], open_ + 1
+    for number, (m, x) in enumerate(zip(places[1:], parts)):
+        out, last = [*out, *ts[last : m + 2], ("i", number)], m + 2 + len(x)
+    return [*out, *ts[last:]]
 
 
 def slices(f):
@@ -5429,6 +5611,84 @@ def shorter(f, s, v, i):
     return room[0] == "i" and room[1] <= size[0][1] and cut and holes(third, 0, "let _1 = &*_1;") == [s] and all(block_end(ts, k) > i for k in here)
 
 
+OWN_WALKS = OWN_ITEMS.replace("(into_iter|", "(chain|flat_map|filter_map|fold|get|into_iter|")
+FLATTENED = "fn _1(rows: Vec<[Real; 1]>) -> Vec<Real> { let mut all = Vec::with_capacity(rows.len()); for [x] in rows { all.push(x); } all }"
+
+
+def of_flattened(unit, file, f, rust, ts, i):  # rule 192
+    """`.map(g)` is `.map(Vec::into_flattened)`, by the text of `g` in `fixed`."""
+    if not starts(ts, i, ".map(") or ts_at(ts, i + 3)[0] != "id" or ts_at(ts, i + 4) != P[")"]:
+        return None
+    out = toks(".map(Vec::into_flattened)")
+    return (out, i + 5) if filled(own_text(unit, file, f, ts[i + 3][1]), FLATTENED) and has_part(rust, out) else None
+
+
+def of_fold(rust, ts, i):  # rule 193
+    """`let mut m = I; for n in 0..b { if let Some(d) = F { m = E; } }` is `let m = (0..b).filter_map(|n| F).fold(I, |m: f64, d| E);`."""
+    if not starts(ts, i, "let mut") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]) or ts_at(ts, i + 3) != P["="] or ts_at(ts, i + 5) != P[";"]:
+        return None
+    m, first, at = ts[i + 2], ts[i + 4], i + 6
+    if not starts(ts, at, "for") or not starts(ts, at + 2, "in 0..") or not starts(ts, at + 6, "{ if let Some(") or not starts(ts, at + 12, ") ="):
+        return None
+    n, b, d, stop = ts[at + 1], ts[at + 5], ts[at + 11], end(ts, at + 6)
+    open_ = find(ts, (P["{"],), at + 14)
+    of, body = ts[at + 14 : open_], ts[open_ + 1 : stop - 2]
+    if end(ts, open_) != stop - 1 or body[:2] != [m, P["="]] or body[-1:] != [P[";"]]:
+        return None
+    value, names = body[2:-1], {m, n, b, d}
+    if len(names) != 4 or any(t[0] != "id" or t in NO_CALL for t in names) or first[0] not in ("id", "f") or first in names:
+        return None
+    if ({P["{"], P[";"], BAR, ("p", "||")} | JUMPS) & {*of, *value} or reads(of, m) or reads(of, d) or reads(value, n):
+        return None
+    head = [word("let"), m, *toks("= (0.."), b, *toks(").filter_map(|"), n, BAR, P["{"], *of, *toks("}).fold(")]  # Each closure has a block here.
+    for k in range(len(rust)):
+        if rust[k : k + len(head)] != head:
+            continue
+        a = k + len(head)  # `I, |x: f64, d| { E }`
+        last = end(rust, a - 1) - 1
+        x, theirs = ts_at(rust, a + 3), rust[a + 10 : last - 1]
+        if rust[a + 1 : a + 3] != [P[","], BAR] or x[0] != "id" or rust[a + 4 : a + 10] != [P[":"], word("f64"), P[","], d, BAR, P["{"]]:
+            continue
+        if end(rust, a + 9) != last or ts_at(rust, last + 1) != P[";"]:
+            continue
+        if x != m and reads(theirs, m) or [m if t == x and ts_at(theirs, q - 1) != P["."] else t for q, t in enumerate(theirs)] != value:
+            continue
+        return [*head, first, *rust[a + 1 : last + 2]], stop
+    return None
+
+
+def walks(f, v):
+    """Whether the one binding of `v` in `f` is `let v = a.b.iter().map(..);`, or that with `flat_map`."""
+    ts = f.body
+    if bound_times(f, v) != 1 or reads(ts, v) != 2:
+        return False
+    for i in range(len(ts)):
+        if ts[i : i + 3] == [word("let"), v, P["="]] and ts_at(ts, i - 1) in (None, P["{"], P["}"], P[";"]):
+            k = next((k for k in range(i + 3, len(ts)) if starts(ts, k, ".iter().")), len(ts))
+            path = ts[i + 3 : k]
+            fine = path and all(t[0] == "id" and t not in NO_CALL if q % 2 == 0 else t == P["."] for q, t in enumerate(path))
+            return bool(fine) and ts_at(ts, k + 5) in (word("map"), word("flat_map")) and ts_at(ts, k + 6) == P["("] and ts_at(ts, end(ts, k + 6)) == P[";"]
+    return False
+
+
+def of_two_loops(f, rust, ts, i):  # rule 194
+    """`for p in a { B } for p in b { B }` is `for p in a.chain(b) { B }`."""
+    if ts[i] != word("for") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    k = find(ts, (word("in"),), i)
+    if ts_at(ts, k + 1)[0] != "id" or ts_at(ts, k + 2) != P["{"]:
+        return None
+    a, stop = ts[k + 1], end(ts, k + 2)
+    head, body, last = ts[i : k + 1], ts[k + 2 : stop], stop + (stop - i)
+    if ts[stop : stop + len(head)] != head or ts[stop + len(head) + 1 : last] != body:
+        return None
+    b = ts[stop + len(head)]
+    if a == b or b[0] != "id" or word("break") in body or any(t[0] == "p" and t[1][:1] == "'" for t in body) or not walks(f, a) or not walks(f, b):
+        return None
+    out = [*head, a, *toks(".chain("), b, P[")"], *body]
+    return (out, last) if has_part(rust, out) else None
+
+
 def is_slice(f, v):
     """Whether the text of `f` shows that the name `v` is a `&[T]`: a parameter, or the rest that `split_last` or `split_first` gives."""
     if bound_times(f, v) != 1:
@@ -5668,6 +5928,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     if kind == "fn" and word("dyn") in of_rust.ts and (made := with_keys(of_rust.ts)) != of_rust.ts:  # rule 168
         block, of_rust = of_rust.block, Item(of_rust.kind, of_rust.name, made, of_rust.span)
         of_rust.block = block
+    if kind == "fn" and any(starts(of_rust.ts, k, "fn(") for k in range(len(of_rust.ts))) and (made := with_number(with_table(of_rust.ts, item.ts), item.ts)) != of_rust.ts:
+        block, of_rust = of_rust.block, Item(of_rust.kind, of_rust.name, made, of_rust.span)  # rules 197 and 198
+        of_rust.block = block
     a, b = Generic(of_rust, False), Generic(item, True)
     for x in a.renamed:  # rule 76
         full = found_in(unit, file).get(x[1], "").split("::")
@@ -5751,6 +6014,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             raise Differs(f"a constant or a function in the body has the name of an item: {', '.join(sorted(hidden))}")
         x.body = x.body and scan(x.body, functools.partial(in_core, unit, f))
     if a.body and b.body:
+        b.body = scan(b.body, functools.partial(of_twin, unit, file, name, ()))
         paths = {t for n, t in enumerate(a.body) if a.body[n - 2 : n] == toks("fmath::")}
         b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
         if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
@@ -5790,6 +6054,10 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_ends, b, a.body))
             b.body = scan(b.body, functools.partial(of_lengths, b, a.body))
             b.body = scan(b.body, functools.partial(of_last, unit, file, b, name, a.body))
+        if not re.search(OWN_WALKS, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
+            b.body = scan(b.body, functools.partial(of_flattened, unit, file, b, a.body))
+            b.body = scan(b.body, functools.partial(of_fold, a.body))
+            b.body = scan(b.body, functools.partial(of_two_loops, b, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
@@ -6429,6 +6697,8 @@ def text_constant(unit, file, name, used):  # rule 49
     if starts(rust, 0, ": f64 = crate::") and rust[6:7] == [P["::"]] and len(rust) == 9 and theirs[:2] == toks(": Real"):  # rule 169
         used |= {(f, name) for f in (rust_file, file)}
         return equal("the constants are not the same", *([GenericValue(unit, f).constant(name)] for f in (rust_file, file)))
+    if starts(rust, 0, ": Self = Self("):  # rule 169
+        rust = scan(rust, lambda ts, i: ([v], i + 5) if ts_at(ts, i + 5) in (P[")"], P[","]) and ts[i - 1] in (P["("], P[","]) and (v := of_module(unit, rust_file, ts, i)) else None)
     if name == "_" and all(starts(ts, 0, ": () = assert!(") and end(ts, 6) == len(ts) - 1 for ts in (rust, theirs)):  # rule 108
         rust, theirs = ([*ts[:4], *ts[6:]] for ts in (rust, theirs))  # The two compilers check the same condition.
     equal("the constants are not the same", *(generic_text(unit, f, x, used) for f, x in ((rust_file, rust), (file, theirs))))
@@ -6886,7 +7156,7 @@ def whole_generic(unit, file, used):
     blocks = {**unit.traits, **unit.impls}
     only_there = [*unit.rattle_only, *((f, f"<{n} as Default>") for f, n in unit.defaulted)]
     known = {
-        "fn": {n for f, n in (*unit.functions, *unit.fixed, *unit.different) if f == file}
+        "fn": {n for f, n in (*unit.functions, *unit.fixed, *unit.different, *unit.twins) if f == file}
         | {f"{n}::{m}" for (f, n), names in added(unit).items() if f == file for m in names}
         | {f"{n}::{m}" for (f, n), (_, covered) in unit.defaults.items() if f == file for m in covered},
         "signature": {f"{n}::{m}" for (f, n), (_, covered, _) in unit.traits.items() if f == file for m in covered},
@@ -7650,6 +7920,8 @@ def compare(unit):
             check(f"{name} ({file})", lambda: only_rattle(unit, file, name, text, used))
         for (file, name), f in unit.defaulted.items():
             check(f"{name} ({f})", lambda: derived_default(unit, file, name, used))
+        for file, name in unit.twins:
+            check(f"{name} ({file})", lambda: twin(unit, file, name))
         for (file, name), (f, _) in unit.different.items():
             check(f"{name} ({f})", lambda: another_text(unit, file, name, used))
         for file, name in unit.signatures:
@@ -7710,13 +7982,15 @@ def no_effect(kind, ts, lo, hi):
         out |= {lo + n for n in range(k, len(head)) if head[n][0] == "i"}
     lent = {head[n] for n in range(len(head)) if starts(head, n + 1, ": Fn(")}
     out |= {lo + n for n in range(len(head)) if head[n] == P["&"] and ts_at(head, n - 1) == P[":"] and ts_at(head, n + 1) in lent}  # rule 103
+    if kind == "fn" and any(starts(list(ts[i : i + 4]), 0, ": [fn(") for i in range(lo, hi)):  # rule 197
+        out |= {i for i in range(lo, hi) if starts(list(ts[i : i + 4]), 0, ",]; for")}
     return out | {lo + i for i in last_commas(list(ts[lo:hi]))}
 
 
 def changes(unit, used):
     """Each compared token in turn: taken out, and put in another form."""
     places = [(f, "fn", n) for (_, n), f in unit.functions.items()]
-    places += [(f, "fn", n) for f, n in (*unit.functions, *unit.fixed)]
+    places += [(f, "fn", n) for f, n in (*unit.functions, *unit.fixed, *unit.twins)]
     if unit.functions.get(("lib", "two_prod")) == "eft" and not unit.without_fma:
         places.append(("eft", "fn", "two_prod_fma"))
     places += [(f, "const", n) for f, n in sorted(used)]
@@ -12175,6 +12449,285 @@ STARTED_WRONG = (
     (191, "*", "last = next.x;", "last = next.x; slots.next();", "the bodies"),
     (191, "*", "last = next.x;", "last = next.x; inner[0] = None;", "the bodies"),
 )
+# The same for the rules 192 to 198, and for the second form of the rule 169.
+JOINED_LIMITS = """
+pub const FAR: f64 = 1.0e5;
+pub const NEAR: f64 = 1.0e-5;
+"""
+JOINED_LINE = """
+pub struct Hull1d { min: f64, max: f64 }
+impl Default for Hull1d { fn default() -> Self { Self::EMPTY } }
+impl Hull1d { pub const EMPTY: Self = Self { min: f64::INFINITY, max: f64::NEG_INFINITY }; }
+"""
+JOINED_PLANE = """
+use crate::extent1d::Hull1d;
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Hull2d { x: Hull1d, y: Hull1d }
+impl Hull2d { pub const EMPTY: Self = Self { x: Hull1d::EMPTY, y: Hull1d::EMPTY }; }
+"""
+JOINED_HULLS = """
+pub struct Hull2d { x: Hull1d, y: Hull1d }
+impl Hull2d { pub const EMPTY: Self = Self { x: Hull1d::EMPTY, y: Hull1d::EMPTY }; }
+impl Default for Hull2d { ghost is_default = { specs.Empty }; #[total] fn default() -> Self { Self::EMPTY } }
+"""
+JOINED_RUST = """
+use crate::extent2d::Hull2d;
+pub struct Spot { pub x: f64, pub y: f64, pub z: f64 }
+impl Spot {
+    pub fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }
+    pub fn turned(self) -> Self { Self::new(self.y, self.x, self.z) }
+}
+pub struct Width(f64);
+pub struct Zone(Width);
+impl Zone { pub const WIDE: Self = Self(Width(crate::limits::FAR)); }
+pub fn wide() -> Zone { Zone::WIDE }
+pub fn hull() -> Hull2d { Hull2d::default() }
+pub fn flat(rows: Option<Vec<[f64; 1]>>) -> Option<Vec<f64>> { rows.map(Vec::into_flattened) }
+pub fn largest(rows: &[f64], size: usize, least: f64) -> f64 {
+    let most = (0..size).filter_map(|i| rows.get(i * 2)).fold(least, |m: f64, d| m.max(d.abs()));
+    most + least
+}
+pub fn turned(p: Spot, face: [Spot; 3], other: f64) -> f64 {
+    let mut s = 0.0;
+    let views: [fn(Spot) -> Spot; 3] = [|q| Spot::new(q.y, q.z, q.x), |q| Spot::new(q.z, q.x, q.y), |q| q.turned()];
+    for view in views {
+        let [a, b, c] = face.map(view);
+        if a.x > b.x { continue; }
+        s = s + view(p).x * c.x;
+    }
+    s
+}
+pub fn beside(p: Spot, face: [Spot; 3], other: bool) -> bool {
+    let clear = |axis: fn(Spot) -> f64, both: bool| {
+        let (q, ends) = (axis(p), face.map(axis));
+        ends.iter().all(|&e| e < q) || (both && ends.iter().all(|&e| e > q))
+    };
+    clear(|q| q.x, true) || clear(|q| q.y, false) || clear(|q| q.z, other)
+}
+pub struct Row { points: Vec<f64>, more: Vec<f64>, most: f64 }
+impl Row {
+    pub fn made(x: f64) -> Self { Self { points: vec![x], more: vec![x, x], most: x } }
+    pub fn whole(&self) -> f64 {
+        let points = self.points.iter().map(|&x| x + 1.0);
+        let more = self.more.iter().flat_map(|&x| [x, x + 2.0]);
+        let mut s = 0.0;
+        for x in points.chain(more) {
+            if x > 9.0 { continue; }
+            s = s + x;
+        }
+        s
+    }
+    pub fn sum(&self) -> f64 { self.most + 1.0 }
+    pub fn half(&self) -> f64 { self.sum() * 0.5 }
+    pub fn both(&self) -> f64 { self.half() + Self::made(3.0).sum() }
+}
+"""
+JOINED_RATTLE = """use core::num::MaybeNan;
+use extents::Hull2d;
+type Real = MaybeNan<f64>;
+pub struct Spot { pub x: Real, pub y: Real, pub z: Real }
+impl Spot {
+    #[total]
+    pub fn new(x: Real, y: Real, z: Real) -> Self { Self { x, y, z } }
+    #[total]
+    pub fn turned(self) -> Self { Self::new(self.y, self.x, self.z) }
+}
+pub struct Width(Real);
+pub struct Zone(Width);
+impl Zone { pub const WIDE: Self = Self(Width(FAR)); }
+pub const FAR: Real = 1.0e5;
+#[total]
+pub fn wide() -> Zone { Zone::WIDE }
+#[total]
+pub fn hull() -> Hull2d { Hull2d::default() }
+#[total]
+fn joined(rows: Vec<[Real; 1]>) -> Vec<Real> {
+    let mut all = Vec::with_capacity(rows.len());
+    for [x] in rows { all.push(x); }
+    all
+}
+#[total]
+pub fn flat(rows: Option<Vec<[Real; 1]>>) -> Option<Vec<Real>> { rows.map(joined) }
+#[total]
+pub fn largest(rows: &[Real], size: usize, least: Real) -> Real {
+    let mut most = least;
+    for i in 0..size {
+        if let Some(d) = rows.get(i * 2) { most = most.max(d.abs()); }
+    }
+    most + least
+}
+#[total]
+pub fn turned(p: Spot, face: [Spot; 3], other: Real) -> Real {
+    let mut s = 0.0;
+    for step in 0..3usize {
+        let view = |q: Spot| -> Spot
+            ensures { specs.Turned step q result }
+            { match step { 0 => Spot::new(q.y, q.z, q.x), 1 => Spot::new(q.z, q.x, q.y), _ => q.turned(), } };
+        let [a, b, c] = face.map(view);
+        if a.x > b.x { continue; }
+        s = s + view(p).x * c.x;
+    }
+    s
+}
+#[total]
+pub fn beside(p: Spot, face: [Spot; 3], other: bool) -> bool {
+    let clear = |number: usize, both: bool| -> bool
+        ensures { specs.Clear number both result }
+    {
+        let axis = |q: Spot| -> Real { match number { 0 => q.x, 1 => q.y, _ => q.z, } };
+        let (q, ends) = (axis(p), face.map(axis));
+        ends.iter().all(|&e| e < q) || (both && ends.iter().all(|&e| e > q))
+    };
+    clear(0, true) || clear(1, false) || clear(2, other)
+}
+pub struct Row { points: Vec<Real>, more: Vec<Real>, most: Real }
+impl Row {
+    #[total]
+    pub fn made(x: Real) -> Self { Self { points: vec![x], more: vec![x, x], most: x } }
+    #[total]
+    pub fn whole(&self) -> Real {
+        let points = self.points.iter().map(|&x| x + 1.0);
+        let more = self.more.iter().flat_map(|&x| [x, x + 2.0]);
+        let mut s = 0.0;
+        for x in points {
+            if x > 9.0 { continue; }
+            s = s + x;
+        }
+        for x in more {
+            if x > 9.0 { continue; }
+            s = s + x;
+        }
+        s
+    }
+    #[total]
+    pub fn sum(&self) -> Real { self.most + 1.0 }
+    #[total]
+    fn sum_any(&self) -> Real ensures { specs.Any result } { self.most + 1.0 }
+    #[total]
+    pub fn half(&self) -> Real { self.sum() * 0.5 }
+    #[total]
+    fn half_any(&self) -> Real { self.sum_any() * 0.5 }
+    #[total]
+    pub fn both(&self) -> Real { self.half_any() + Self::made(3.0).sum_any() }
+}
+"""
+JOINED = Unit(
+    name="joined",
+    generic=True,
+    rust={"joined": "crates/scx-num/src/joined.rs", "limits": "crates/scx-num/src/limits.rs", **{f"extent{n}d": f"crates/scx-num/src/extent{n}d.rs" for n in (1, 2)}},
+    rattle={"lib": "proofs/joined/src/lib.rt"},
+    others={"rt_hulls": "proofs/extents/src/lib.rt"},
+    functions={("lib", n): "joined" for n in ("Spot::new", "Spot::turned", "wide", "hull", "flat", "largest", "turned", "beside", "Row::made", "Row::whole", "Row::sum", "Row::half", "Row::both")},
+    twins={("lib", "Row::sum_any"): "Row::sum", ("lib", "Row::half_any"): "Row::half"},
+    structs={("lib", n): "joined" for n in ("Spot", "Width", "Zone", "Row")},
+    consts={("lib", "Zone::WIDE"): "joined", ("lib", "FAR"): "limits"},
+    imports={"joined": {"Hull2d": "crate::extent2d"}},
+    fixed={("lib", "joined"): FLATTENED.replace("_1", "joined")},
+    heads={"lib": "use core::num::MaybeNan; use extents::Hull2d; type Real = MaybeNan<f64>; impl Spot {} impl Zone {} impl Row {}"},
+    closures={
+        ("lib", "turned"): ("view = |q: Spot| -> Spot",),
+        ("lib", "beside"): ("clear = |number: usize, both: bool| -> bool", "axis = |q: Spot| -> Real"),
+    },
+    text={"joined": JOINED_RUST, "limits": JOINED_LIMITS, "extent1d": JOINED_LINE, "extent2d": JOINED_PLANE, "lib": JOINED_RATTLE, "rt_hulls": JOINED_HULLS},
+)
+JOINED_FINE = (
+    (169, "joined", ("Self(Width(crate::limits::FAR))", "Self(Width(1.0e5))")),
+    (193, "joined", ("|m: f64, d| m.max(d.abs())", "|most: f64, d| most.max(d.abs())")),
+    (193, "*", ("(d.abs())", "(d.abs() * least)")),
+    (194, "*", (".flat_map(|&x| [x, x + 2.0])", ".map(|&x| x + 2.0)")),
+    (194, "**", ("if x > 9.0 { continue; }", "if x > 9.0 { return s; }")),
+    (195, "extent2d", ("PartialEq, Default)]", "Default, PartialEq)]")),
+    (196, "lib", ("self.sum_any() * 0.5", "self.sum() * 0.5")),
+    (196, "lib", ("self.half_any() + Self::made(3.0).sum_any()", "self.half() + Self::made(3.0).sum()")),
+    (197, "joined", ("|q| q.turned()];", "|q| q.turned(),];")),
+    (197, "lib", ("for step in 0..3usize", "for number in 0..3usize"), ("match step {", "match number {")),
+    (198, "*", ("ends.iter().all(|&e| e < q)", "axis(p) > 1.0")),
+)
+JOINED_WRONG = (
+    (169, "limits", "FAR: f64 = 1.0e5", "FAR: f64 = 1.0e6", "Zone::WIDE"),
+    (169, "joined", "Self(Width(crate::limits::FAR))", "Self(Width(crate::limits::NEAR))", "Zone::WIDE"),
+    (169, "joined", "Self(Width(crate::limits::FAR))", "Self(Width(crate::others::FAR))", "Zone::WIDE"),
+    (169, "limits", "pub const FAR: f64 = 1.0e5;", "pub const FAR: f32 = 1.0e5;", ""),
+    (192, "lib", "for [x] in rows { all.push(x); }", "for [x] in rows { all.push(x); all.push(x); }", "joined (lib)"),
+    (192, "lib", "for [x] in rows { all.push(x); }", "for [x] in rows { all.insert(0, x); }", "joined (lib)"),
+    (192, "joined", "rows.map(Vec::into_flattened)", "rows.map(Vec::into_boxed_slice)", "flat (joined)"),
+    (192, "joined", "pub fn wide()", "pub fn chain() {} pub fn wide()", "flat (joined)"),
+    (192, "joined", "pub struct Width(f64);", "pub struct Width(f64); pub struct Vec;", "flat (joined)"),
+    (193, "joined", "(0..size)", "(1..size)", "largest (joined)"),
+    (193, "joined", "(0..size)", "(0..=size)", "largest (joined)"),
+    (193, "joined", "(0..size)", "(0..size).rev()", "largest (joined)"),
+    (193, "joined", "rows.get(i * 2)", "rows.get(i)", "largest (joined)"),
+    (193, "joined", ".fold(least,", ".fold(0.0,", "largest (joined)"),
+    (193, "joined", "|m: f64, d| m.max(d.abs())", "|m: f32, d| m.max(d.abs())", "largest (joined)"),
+    (193, "joined", "|m: f64, d| m.max(d.abs())", "|m: f64, d| m.max(d)", "largest (joined)"),
+    (193, "joined", "|m: f64, d| m.max(d.abs())", "|d: f64, m| m.max(d.abs())", "largest (joined)"),
+    (193, "joined", "|m: f64, d| m.max(d.abs())", "|m: f64, d| least.max(d.abs())", "largest (joined)"),
+    (193, "joined", "|m: f64, d| m.max(d.abs())", "|m: f64, d| most.max(d.abs())", "largest (joined)"),
+    (193, "*", "rows.get(i * 2)", "rows.get(i * 2)?", "largest (joined)"),
+    (193, "*", "(d.abs())", "(d.abs() + i as f64)", "largest (joined)"),
+    (193, "lib", "most = most.max(d.abs());", "most = most.max(d.abs()); break;", "largest (joined)"),
+    (193, "lib", "rows.get(i * 2)", "rows.get(i * 2).filter(|_| most < 3.0)", "largest (joined)"),
+    (193, "lib", "for i in 0..size {", "for size in 0..size {", "largest (joined)"),
+    (193, "joined", "pub fn wide()", "pub fn filter_map() {} pub fn wide()", "largest (joined)"),
+    (194, "joined", "points.chain(more)", "more.chain(points)", "Row::whole (joined)"),
+    (194, "joined", "points.chain(more)", "points.zip(more)", "Row::whole (joined)"),
+    (194, "joined", "points.chain(more)", "points", "Row::whole (joined)"),
+    (194, "**", "if x > 9.0 { continue; }", "if x > 9.0 { break; }", "Row::whole (joined)"),
+    (194, "**", "if x > 9.0 { continue; }", "'a: { break 'a; }", "Row::whole (joined)"),
+    (194, "**", "if x > 9.0 { continue; }", "'a: { continue 'a; }", "Row::whole (joined)"),
+    (194, "joined", "pub fn wide()", "pub struct Some(f64); pub fn wide()", "Row::whole (joined)"),
+    (194, "lib", "for x in more {", "for x in points {", "Row::whole (joined)"),
+    (194, "lib", "for x in more {\n            if x > 9.0 { continue; }", "for x in more {\n            if x > 8.0 { continue; }", "Row::whole (joined)"),
+    (194, "lib", "for x in more {\n            if x > 9.0 { continue; }", "s = 0.0; for x in more {\n            if x > 9.0 { continue; }", "Row::whole (joined)"),
+    (194, "*", "let more = self.more.iter().flat_map(|&x| [x, x + 2.0]);", "let more = made(&self.more);", "Row::whole (joined)"),
+    (194, "*", "let points = self.points.iter().map(|&x| x + 1.0);", "let points = self.points.iter().map(|&x| x + 1.0).rev();", "Row::whole (joined)"),
+    (194, "*", "let points = self.points.iter().map(|&x| x + 1.0);", "let points = self.points.iter().map(|&x| x + 1.0); let more = more(points);", "Row::whole (joined)"),
+    (195, "extent2d", "PartialEq, Default)]", "PartialEq)]", "hull (joined)"),
+    (195, "extent2d", "PartialEq, Default)]\npub struct Hull2d { x: Hull1d, y: Hull1d }", "PartialEq, Default)]\npub struct Hull2d { y: Hull1d, x: Hull1d }", "hull (joined)"),
+    (195, "extent2d", "y: Hull1d::EMPTY }", "y: Hull1d::FULL }", "hull (joined)"),
+    (195, "extent2d", "PartialEq, Default)]\npub struct Hull2d { x: Hull1d, y: Hull1d }", "PartialEq, Default)]\npub struct Hull2d { x: Hull1d, y: Other }", "hull (joined)"),
+    (195, "extent1d", "Self::EMPTY", "Self::FULL", "hull (joined)"),
+    (195, "extent1d", "fn default() -> Self { Self::EMPTY }", "fn default() -> Self { Self { min: 0.0, max: 0.0 } }", "hull (joined)"),
+    (195, "rt_hulls", "fn default() -> Self { Self::EMPTY }", "fn default() -> Self { Self::FULL }", "hull (joined)"),
+    (195, "rt_hulls", "fn default() -> Self { Self::EMPTY }", "fn default() -> Self { Self { x: Hull1d::EMPTY, y: Hull1d::EMPTY } }", "hull (joined)"),
+    (195, "joined", "Hull2d::default()", "Hull2d::EMPTY", "hull (joined)"),
+    (196, "lib", "{ specs.Any result } { self.most + 1.0 }", "{ specs.Any result } { self.most + 2.0 }", "`Row::sum_any` and `Row::sum` are not the same"),
+    (196, "lib", "fn sum_any(&self)", "fn sum_any(self)", "`Row::sum_any` and `Row::sum` are not the same"),
+    (196, "lib", "#[total]\n    fn sum_any(", "fn sum_any(", "it is not `#[total]`"),
+    (196, "lib", "self.sum_any() * 0.5", "self.half_any() * 0.5", "and not for itself"),
+    (196, "lib", "Self::made(3.0).sum_any()", "self.sum_any()", "Row::both (joined)"),
+    (196, "lib", "Self::made(3.0).sum_any()", "other().sum_any()", "Row::both (joined)"),
+    (196, "lib", "Self::made(3.0).sum_any()", "made(3.0).sum_any()", "Row::both (joined)"),
+    (196, "*", "-> Self { Self { points: vec![x]", "-> Other { Self { points: vec![x]", "Row::both (joined)"),
+    (196, "joined", "self.half() + Self::made(3.0).sum()", "self.sum() + Self::made(3.0).sum()", "Row::both (joined)"),
+    (197, "joined", "|q| Spot::new(q.y, q.z, q.x), |q| Spot::new(q.z, q.x, q.y)", "|q| Spot::new(q.z, q.x, q.y), |q| Spot::new(q.y, q.z, q.x)", "turned (joined)"),
+    (197, "joined", "|q| q.turned()];", "|q| q];", "turned (joined)"),
+    (197, "joined", "for view in views {", "for view in views.into_iter().rev() {", "turned (joined)"),
+    (197, "joined", "[fn(Spot) -> Spot; 3]", "[fn(Spot) -> Spot; 4]", "turned (joined)"),
+    (197, "joined", "[fn(Spot) -> Spot; 3]", "[fn(Spot) -> Row; 3]", "turned (joined)"),
+    (197, "joined", "|q| q.turned()];", "|q| p.turned()];", "turned (joined)"),
+    (197, "joined", "|q| q.turned()];", "|q| { q.turned() }];", "turned (joined)"),
+    (197, "joined", "s = s + view(p).x * c.x;", "s = s + view(p).x * c.x + views[0](p).x;", "turned (joined)"),
+    (197, "lib", "for step in 0..3usize", "for step in 0..2usize", "turned (joined)"),
+    (197, "lib", "for step in 0..3usize", "for step in 1..3usize", "turned (joined)"),
+    (197, "lib", "1 => Spot::new(q.z, q.x, q.y)", "2 => Spot::new(q.z, q.x, q.y)", "turned (joined)"),
+    (197, "lib", "s = s + view(p).x * c.x;", "s = s + view(p).x * c.x + step as Real;", "turned (joined)"),
+    (197, "*", "turned(p: Spot, face: [Spot; 3], other:", "turned(p: Spot, face: [Spot; 3], step:", "turned (joined)"),
+    (197, "*", "let [a, b, c] = face.map(view);", "let other = view; let [a, b, c] = face.map(other);", "turned (joined)"),
+    (198, "joined", "clear(|q| q.x, true) || clear(|q| q.y, false)", "clear(|q| q.y, true) || clear(|q| q.x, false)", "beside (joined)"),
+    (198, "joined", "clear(|q| q.z, other)", "clear(|q| q.z, true)", "beside (joined)"),
+    (198, "joined", "clear(|q| q.z, other)", "clear(|q| p.z, other)", "beside (joined)"),
+    (198, "joined", "clear(|q| q.z, other)", "clear(near, other)", "beside (joined)"),
+    (198, "joined", "axis: fn(Spot) -> f64", "axis: fn(Spot) -> f32", "beside (joined)"),
+    (198, "lib", "clear(1, false) || clear(2, other)", "clear(2, false) || clear(1, other)", "beside (joined)"),
+    (198, "lib", "clear(0, true)", "clear(3, true)", "beside (joined)"),
+    (198, "lib", "0 => q.x, 1 => q.y", "1 => q.x, 0 => q.y", "beside (joined)"),
+    (198, "*", "let clear = |", "let clear = other; let clear = |", "beside (joined)"),
+    (198, "*", "beside(p: Spot, face: [Spot; 3], other:", "beside(p: Spot, face: [Spot; 3], number:", "beside (joined)"),
+    (198, "*", "face.map(axis));", "face.map(axis)); let near = axis;", "beside (joined)"),
+    (35, "lib", "match number { 0 => q.x", "match number { 0 if 1.0 < 2.0 => q.x", "beside (joined)"),
+    (35, "lib", "|number: usize, both: bool|", "|number: u64, both: bool|", "beside (joined)"),
+)
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
 pub(super) fn either(x: f64, k: u64, last: impl FnOnce() -> f64) -> f64 { if k > 4 { x } else { last() } }
@@ -12458,6 +13011,7 @@ def examples():
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
+        ("169, and 192 to 198", JOINED, JOINED_FINE, JOINED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -12501,13 +13055,13 @@ def example(rules, unit, fine, wrong):
 
     def result(rule, file, *pairs):
         made = unit
-        every = [f for f in unit.text if file == "*" and pairs[0][0] in unit.text[f]]  # `*`: the same change in the two languages
-        if file == "*" and len(every) != 2:
+        every = [f for f in unit.text if file in ("*", "**") and pairs[0][0] in unit.text[f]]  # `*`: the same change in the two languages. `**`: at each place there.
+        if file in ("*", "**") and len(every) != 2:
             bad.append(f"rule {rule}: `{pairs[0][0]}` is not in two texts of the example")
         for f in every or (file,):
             text = unit.text[f]
             for old, new in pairs:
-                if text.count(old) != 1:
+                if text.count(old) != 1 and not (file == "**" and old in text):
                     bad.append(f"rule {rule}: `{old}` is in the example {text.count(old)} times")
                 text = text.replace(old, new)
             made = made.changed(f, text)

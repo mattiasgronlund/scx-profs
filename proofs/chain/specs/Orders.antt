@@ -6,9 +6,9 @@ from Rattle.vectors.specs.Formulas use dot, gap, length_squared, reversed, root
 from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, le
 from RattleGenerated.Prelude use Err, Lift, Ok, Result, ⊤
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, not, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -34,10 +34,21 @@ abbrev pub HeadsOn {ℓ} : (Allows : Point3 Float → Float → Type ℓ) (at : 
 HeadsOn Allows at way cos c t =
     (m : Float) × Allows at m × (le (root (length_squared (gap (head c t) at))) m ≡ true) × (le cos (dot (head_way c t) way) ≡ true)
 
--- What the search says of one curve: a step on it that goes on, and not back over the end just reached.
+-- No step on the curve k goes on from the end just reached. For each of its two ways: it goes back over that end, or it starts
+-- outside a tolerance that is allowed there, or it does not keep the direction.
+abbrev pub Stays {ℓ} : (Allows : Point3 Float → Float → Type ℓ) (at : Point3 Float) (way : Vec3 Float) (cos : Float) (last : ℕ) (back : Bool) → ℕ → CurveEnds → Type ℓ
+Stays Allows at way cos last back k c =
+    (t : Step) → t.index ≡ k → (k ≡ last → t.reversed ≡ back)
+    → (m : Float) × Allows at m × ((le (root (length_squared (gap (head c t) at))) m && le cos (dot (head_way c t) way)) ≡ false)
+
+-- What the search says of one curve: a step on it that goes on, and not back over the end just reached, or that none goes on.
 abbrev pub IsOn {ℓ} : (Allows : Point3 Float → Float → Type ℓ) (at : Point3 Float) (way : Vec3 Float) (cos : Float) (last : ℕ) (back : Bool) → ℕ → CurveEnds → Option Step → Type ℓ
-IsOn _ _ _ _ _ _ _ _ none = Lift {0, ℓ} ⊤
+IsOn Allows at way cos last back k c none = Stays Allows at way cos last back k c
 IsOn Allows at way cos last back k c (some t) = (t.index ≡ k) × (k ≡ last → t.reversed ≡ back) × HeadsOn Allows at way cos c t
+
+abbrev pub first_step : Step → List Step → Step
+first_step s [] = s
+first_step _ (t ∷ _) = t
 
 -- The same step the other way.
 abbrev pub turned : Step → Step
@@ -74,21 +85,32 @@ mod _ {ℓ} (Allows : Point3 Float → Float → Type ℓ) (curves : List CurveE
       (path : List Step) × EachNext KeepsOn (first ∷ path)
       × (t : Step) × (u : Step) × KeepsOn (last_step first path) t × KeepsOn (last_step first path) u × ¬ (t.index ≡ u.index)
 
-  -- The steps after `first`: each one goes on from the one before, and no curve occurs twice.
+  -- The chain ends at the end of the step: no curve goes on, or one goes on that is in the list, thus the chain comes round to it.
+  abbrev pub Halts : (s : Step) (seen : List ℕ) → Type ℓ
+  Halts s seen =
+      (a : CurveEnds) → get_elem? curves s.index ≡ some a
+      → ((k : ℕ) (c : CurveEnds) → get_elem? curves k ≡ some c → Stays Allows (tail a s) (tail_way a s) cos s.index s.reversed k c)
+        ⊎ ((t : Step) × KeepsOn s t × In t.index seen)
+
+  -- The steps after `first`: each one goes on from the one before, no curve occurs twice, and the chain ends after the last one.
   abbrev pub IsWalk : (first : Step) → Result (List Step) Branches → Type ℓ
-  IsWalk first (Ok steps) = EachNext KeepsOn (first ∷ steps) × Distinct (indices (first ∷ steps))
+  IsWalk first (Ok steps) =
+      EachNext KeepsOn (first ∷ steps) × Distinct (indices (first ∷ steps)) × Halts (last_step first steps) (indices (first ∷ steps))
   IsWalk first (Err _) = ForksAfter first
 
   -- One goes on from the other, or it does so where the chain is read from its end.
   abbrev pub Follows : (s t : Step) → Type ℓ
   Follows s t = KeepsOn s t ⊎ KeepsOn (turned t) (turned s)
 
-  -- The order holds the curve i along itself. Each step goes on from the one before, and no curve occurs twice.
+  -- There is no order only where there is no curve i, or where no other curve goes on from its two ends.
+  -- The order holds the curve i along itself. Each step goes on from the one before, and no curve occurs twice. It is complete:
+  -- the chain ends after its last step, and before its first one.
   -- The error occurs where two steps go on: on a path along i, or on a path against i.
   abbrev pub IsOrder : (i : ℕ) → Result (Option (List Step)) Branches → Type ℓ
-  IsOrder _ (Ok none) = Lift {0, ℓ} ⊤
+  IsOrder i (Ok none) = (length curves ≤ i) ⊎ (Halts (along i) (i ∷ []) × Halts (against i) (i ∷ []))
   IsOrder i (Ok (some order)) =
       (i < length curves)
       × ((before : List Step) × (after : List Step) × (order ≡ before ++ (along i ∷ after)))
       × EachNext Follows order × Distinct (indices order)
+      × Halts (last_step (along i) order) (indices order) × Halts (turned (first_step (along i) order)) (indices order)
   IsOrder i (Err _) = ForksAfter (along i) ⊎ ForksAfter (against i)
