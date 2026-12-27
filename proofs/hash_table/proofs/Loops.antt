@@ -1,0 +1,108 @@
+-- The two searches of `remove`: the start, one step, and the end.
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, length, refl, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.hash_table.crate.proofs.Paths use Link, Path, Search, few, in_back, look, look_at, look_back, no_twice, search_first, search_next, steps, steps_all
+from Rattle.hash_table.crate.proofs.Removing use owner, to_sound
+from Rattle.hash_table.crate.proofs.Taking use Drops, none_out, one_out
+from Rattle.hash_table.specs.Contracts use In, Lends, Linked, Removes, Tidy, in_bucket, in_used
+from Rattle.hash_table.types use BucketItem, HashTable
+from native.List use get_elem?, set
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A tidy table that has a bucket has linked records.
+pub linked_of : (t : HashTable) (b : ℕ) → Tidy t → b < length t.buckets → Linked t.buckets t.bucket_items t.used_buckets t.used_bucket_count
+linked_of t b tidy low = elim tidy.0 [ inl it ↦ it | inr (none, _) ↦ absurd (omega (low, ap length none)) ]
+
+-- What a search needs at its start.
+abbrev pub Searched : (BucketItem → Option ℕ) → List BucketItem → Option ℕ → ℕ → Option ℕ → Type 0
+Searched next all s i cur = (l : List ℕ) × Path (look next all) s l None × Search (look next all) s l i cur × length l ≤ length all
+
+short : (next : BucketItem → Option ℕ) (all : List BucketItem) (s : Option ℕ) (l : List ℕ) → Path (look next all) s l None → length l ≤ length all
+short next all s l path = few (length all) l (no_twice (look next all) s l path) (λ i at. there s l path i at)
+  where
+    there : (s : Option ℕ) (l : List ℕ) → Path (look next all) s l None → (i : ℕ) → In i l → i < length all
+    there _ [] _ _ never = absurd never
+    there _ (j ∷ _) (m, _, at, _) i (inl here) =
+        let (r, r_at, _) = look_back next all j m at in subst (λ k. k < length all) (sym here) (at_bound all j r_at)
+    there _ (_ ∷ l) (m, _, _, tail) i (inr later) = there m l tail i later
+
+pub begin_inner : (t : HashTable) (b i : ℕ) (head : Option ℕ) (r : BucketItem) → Tidy t → get_elem? t.buckets b ≡ Some head
+    → get_elem? t.bucket_items i ≡ Some r → r.bucket_index ≡ Some b → head ≢ Some i → Searched in_bucket t.bucket_items head i head
+begin_inner t b i head r tidy head_at at own other =
+    let sound = to_sound t (linked_of t b tidy (at_bound t.buckets b head_at)) in
+    let (l, path, _, all) = sound.0 b head head_at in
+    (l, path, search_first (look in_bucket t.bucket_items) head l i path (all i (look_at owner t.bucket_items i r at ∙ ap (λ v. Some v) own)) other,
+      short in_bucket t.bucket_items head l path)
+
+pub begin_used : (t : HashTable) (b i : ℕ) → Tidy t → get_elem? t.buckets b ≡ Some (Some i)
+    → t.used_buckets ≢ Some i → Searched in_used t.bucket_items t.used_buckets i t.used_buckets
+begin_used t b i tidy head_at other =
+    let sound = to_sound t (linked_of t b tidy (at_bound t.buckets b head_at)) in
+    let (l, path, _, every, _) = sound.1 in
+    (l, path, search_first (look in_used t.bucket_items) t.used_buckets l i path (every i b head_at) other, short in_used t.bucket_items t.used_buckets l path)
+
+pub fewer : (g : Link) (s : Option ℕ) (l : List ℕ) (i c f : ℕ) (n : Option ℕ) → Search g s l i (Some c) → length l ≤ f → g c ≡ Some n
+    → steps g f n < steps g f (Some c)
+fewer _ _ _ _ _ _ _ (_, [], _, _, _, never, _) _ _ = absurd never
+fewer g s l i c f n (a, k ∷ b, is, _, (m, start, at, tail), _, _) low link =
+    let same = some-injective c k start in
+    let next = some-injective m n (sym at ∙ ap g (sym same) ∙ link) in
+    let long = longer a (k ∷ b) in
+    let whole = steps_all g f (Some c) (k ∷ b) (m, start, at, tail) (omega (low, long, ap length is)) in
+    let rest = steps_all g f n b (subst (λ v. Path g v b None) next tail) (omega (low, long, ap length is)) in
+    omega (whole, rest)
+  where
+    longer : (a b : List ℕ) → length b ≤ length (a ++ b)
+    longer [] _ = omega
+    longer (_ ∷ a) b = omega (longer a b)
+
+put_back : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → set l i x ≡ l
+put_back [] _ _ at = absurd (grind only at)
+put_back (y ∷ l) zero x at = ap (λ v. v ∷ l) (sym (some-injective y x at))
+put_back (y ∷ l) (suc i) x at = ap (λ m. y ∷ m) (put_back l i x at)
+
+-- A record that `rec` lends and that does not change leaves the table as it was.
+pub not_changed : (t t' : HashTable) (i : ℕ) (o : Option (MutValue BucketItem)) (m : MutValue BucketItem) → Lends t i t' o → o ≡ Some m → m.new ≡ m.old
+    → (get_elem? t.bucket_items i ≡ Some m.old) × (t' ≡ t)
+not_changed t t' i o m lent is same =
+    let (at, new) = subst (Lends t i t') is lent in
+    (at, new ∙ ap (λ l. record t { bucket_items = l }) (ap (set t.bucket_items i) same ∙ put_back t.bucket_items i m.old at))
+
+pub onwards : (next : BucketItem → Option ℕ) (all : List BucketItem) (s cur : Option ℕ) (i c : ℕ) (r : BucketItem)
+    → Searched next all s i cur → cur ≡ Some c → get_elem? all c ≡ Some r → next r ≢ Some i
+    → Searched next all s i (next r) × (steps (look next all) (length all) (next r) < steps (look next all) (length all) cur)
+onwards next all s cur i c r (l, path, search, low) is at other =
+    let from = subst (Search (look next all) s l i) is search in
+    let link = look_at next all c r at in
+    ((l, path, search_next (look next all) s l i c (next r) from link other, low),
+      subst (λ v. steps (look next all) (length all) (next r) < steps (look next all) (length all) v) (sym is)
+        (fewer (look next all) s l i c (length all) (next r) from low link))
+
+parts : (d : List ℕ) (i : ℕ) (rest : List ℕ) → d ++ i ∷ rest ≡ (d ++ i ∷ []) ++ rest
+parts [] _ _ = refl
+parts (k ∷ d) i rest = ap (λ m. k ∷ m) (parts d i rest)
+
+more_given : (all d rest left : List ℕ) (i : ℕ) → all ≡ d ++ left → left ≡ i ∷ rest → all ≡ (d ++ i ∷ []) ++ rest
+more_given all d rest left i is first = is ∙ ap (λ m. d ++ m) first ∙ parts d i rest
+
+abbrev pub Going : HashTable → List ℕ → List ℕ → HashTable → ℕ → Type 0
+Going old all rest t n = (d : List ℕ) × (all ≡ d ++ rest) × Removes old d t n × Tidy t × n ≤ length d
+
+longer_by : (d : List ℕ) (i : ℕ) → length (d ++ i ∷ []) ≡ length d + 1
+longer_by [] _ = refl
+longer_by (_ ∷ d) i = omega (longer_by d i)
+
+pub skipped : (old : HashTable) (all left rest : List ℕ) (t : HashTable) (n i : ℕ) → Going old all left t n → left ≡ i ∷ rest
+    → ((r : BucketItem) → get_elem? t.bucket_items i ≡ Some r → (b : ℕ) → r.bucket_index ≡ Some b → b < length t.buckets → ⊥)
+    → Going old all rest t n
+skipped old all left rest t n i (d, is, so_far, tidy, low) first free =
+    (d ++ i ∷ [], more_given all d rest left i is first, none_out old t d i n tidy free so_far, tidy, omega (low, longer_by d i))
+
+pub taken : (old : HashTable) (all left rest : List ℕ) (t t' : HashTable) (n m i : ℕ) → Going old all left t n → left ≡ i ∷ rest
+    → 0 < length t.buckets → (r : BucketItem) → get_elem? t.bucket_items i ≡ Some r → m ≡ n + 1 → Drops t i t' → Going old all rest t' m
+taken old all left rest t t' n m i (d, is, so_far, tidy, low) first some r r_at more drops =
+    (d ++ i ∷ [], more_given all d rest left i is first, subst (Removes old (d ++ i ∷ []) t') (sym more) (one_out old t t' d i n some r r_at so_far drops),
+      drops.7, omega (low, more, longer_by d i))
