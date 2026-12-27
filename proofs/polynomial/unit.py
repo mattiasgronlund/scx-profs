@@ -108,6 +108,21 @@ UNIT = Unit(
         " and two of them can be equal only when the two are at most 2^-1022 in size."
         " Open: that the roots of the balanced coefficients are always finite, and that `times` gets no two roots so small"
         " (its factor is at least 2^-950, thus the two roots are at most 2^-72 in size)",
+        "that no root of a cubic is lost in the cases that `CubicKept` leaves out. `CubicKept` is about two critical points next to each other:"
+        " with the same sign, that is not 0, the exact p keeps this sign between them, and with different signs one search ran."
+        " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
+        " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
+        " Also open: that the interval of a search has only one exact root",
+        "that no root of a quartic is lost. It is false for the present text of `newton` and `classify`, and tests in Rust show it."
+        " A step of `classify` with a curvature that is only rounding can move a sample far from its critical point,"
+        " and a search for a critical point can stop before the change of the sign."
+        " The sufficient condition has the name `AreKept`: between two samples with the same sign, that is not 0, the exact p keeps this sign."
+        " For a quartic this is open. It needs samples that ascend, and searches for the critical points that end at a sure change of the sign",
+        "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
+        " With a finite tolerance, `IsNear` gives the limit",
+        "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
+        " Open: a limit for the value of the code at the point before a last step that is not a step of Newton's method, the searches with no `finish`,"
+        " and a search where each of the 100 steps of `polish` moved the point more",
     ),
     left_out={
         "math": (

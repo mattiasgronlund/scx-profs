@@ -112,4 +112,9 @@ UNIT = Unit(
         " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<f64, E>;"
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
+    not_proved=(
+        "for the last step of `LocalSolve1d::solve_by_brent`, a distance as a number when the step goes half-way to an end of the bracket",
+        "for Newton's method in a periodic domain, a half line or the unbounded domain, a limit for the values and the derivatives that"
+        " excludes a call at a NaN: runs of the Rust code with values of 1e308 give such a call in each of the three",
+    ),
 )
