@@ -110,7 +110,6 @@ UNIT = Unit(
         ("lib", "BoxTree::groups"): ("box_tree", "it is the same, and it calls `BoxTree::joined`"),
     },
     signatures=(
-        ("lib", "union_of"),
         ("lib", "BoxTree::at"),
         ("lib", "BoxTree::items"),
         ("lib", "BoxTree::unplaced"),

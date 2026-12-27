@@ -239,10 +239,18 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 113. `helpers` can name `impl for <S as Owns>` for a compared `struct S`, where Rattle has `unsafe impl Owns for S` with only `ghost` items, and `Owns`
     is `core::marker::Owns`. It says what a contract sees of an `S`. The trait has no function, so no value and no call changes. No proof checks
     these items, so `Not proved` has the `impl` with its reason.
+114. A parameter `impl Iterator<..> + Drop` of Rattle is `impl Iterator<..>`, and `impl Iterator<..> + Clone + ExactClone + Drop` is
+    `impl Iterator<..> + Clone`, also without `Drop`. `ExactClone` is `core::clone::ExactClone`. It has no function: it says that a clone
+    gives the same items. The proof is then only for such an iterator, and `Not proved` names the function.
+115. `.iter().fold(I, |a, r| { r.iter().fold(a, |b, x| E) })` is `.iter().flatten().fold(I, |b, x| E)`, where `I` is a float literal, `E` does not
+    have `r` or `a`, and the Rust files have no `f32`. The two take the same items in the same order. The first closure can have the head
+    `|a: Real, r| -> Real`: `I` shows that type.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
-a `match` can come after a lint attribute. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. Rule 58: `Vec`, `Option` and `HashMap` are
+a `match` can come after a lint attribute. Rule 26: a parameter `impl Fn(A) -> R` can also have `+ Unconditional + Drop`.
+Rules 35 and 65: an integer literal that is an index, as in `v[0]`, does not take a type from `R`: `v` decides it. Rule 84: `|p, q| { let (a, b) = p; let (c, d) = q; E }`
+is `|(a, b), (c, d)| E`. No name of a pattern is another parameter. Rule 86: a parameter with an integer type goes to `fmath_x::f` as it is. Rule 35: `let mut f = |..| E` has `mut f = |..| -> R` in `closures`. Rule 58: `Vec`, `Option` and `HashMap` are
 empty, and an `AtomicBool` of `core::sync::atomic` is `AtomicBool::new(false)`: `core` says that for its `default`. Rule 60: `<T> .. where T: B` is `<T: B>`. Rule 6: in a generic unit, it is only for the last expression of a block. Rule 66: more than one pattern can come first. Rule 68: `FRAC_PI_2` and `TAU` are values, and
 a body can have the path, or the name that `use core::f64::consts::TAU;` gives. Rule 89: `consts` can name such a constant. Rule 72: `MaybeNan::min` is `Real::min`, and `Real::abs` is `f64::abs`.
 
@@ -1942,6 +1950,7 @@ def modules_of(rust, scx=ROOT):
 # Generic functions, traits and `impl T for S`: only for the units with `generic`
 
 BOUNDS = (toks("+ Drop + Unconditional"), toks("+ Unconditional"))
+ITERATES = {"+ Drop": "", "+ Clone + Drop": "+ Clone", "+ Clone + ExactClone": "+ Clone", "+ Clone + ExactClone + Drop": "+ Clone"}  # rule 114
 
 
 # The functions whose result has the type that its use needs.
@@ -1989,6 +1998,11 @@ def has_operand(ts, i):
     """Whether the bracket at `i` comes after an operand: then it is an index or a call."""
     t = ts_at(ts, i - 1)
     return t is not None and (t in (P[")"], P["]"], ("p", "?")) or t[0] in ("local", "s") or t[0] == "id" and t not in KEYWORDS)
+
+
+def of_index(ts, n):
+    """Whether the integer at `n` is an index: `v[0]` or `v[0..`. The type of `v` decides its type."""
+    return ts_at(ts, n - 1) == P["["] and ts_at(ts, n + 1) in (P["]"], ("p", "..")) and has_operand(ts, n - 1)
 
 
 def closure(ts, i):
@@ -2072,6 +2086,7 @@ class Generic:
             self.body = mark(self.body) if self.body is not None else None
         self.types = [self.stated_type(x) for x in self.types]
         self.heads, self.guesses, self.local, self.kept, self.inner, self.inside, self.pending = [], [], {}, [], set(), set(), []
+        self.folds = []
         if not rattle:
             self.imported()
         self.nested(rattle)
@@ -2205,9 +2220,14 @@ class Generic:
     @staticmethod
     def unbound_object(ts, i):  # rule 99
         """`&(dyn Fn(A) + Unconditional + Drop + ..)` is `&(dyn Fn(A) + ..)`, and `impl Fn(A) -> R + Drop` is `impl Fn(A) -> R`."""
-        if i == 0 and ts[0] == word("impl") and any(starts(ts, 1, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
-            last = next((b for b in (*BOUNDS, toks("+ Drop")) if ts[-len(b) :] == b), None)
-            return (ts[: len(ts) - len(last)], len(ts)) if last else None
+        first = i == (ts[0] == word("mut")) and ts[i] == word("impl")
+        if first and any(starts(ts, i + 1, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
+            last = next((b for b in (*BOUNDS, toks("+ Unconditional + Drop"), toks("+ Drop")) if ts[-len(b) :] == b), None)
+            return (ts[i : len(ts) - len(last)], len(ts)) if last else None
+        if first and starts(ts, i + 1, "Iterator<"):  # rule 114
+            j = angles(ts, i + 2)
+            kept = ITERATES.get(show(ts[j:]))
+            return None if kept is None else ([*ts[i:j], *toks(kept)], len(ts))
         if ts[i] != word("dyn") or not any(starts(ts, i + 1, f"{f}(") for f in ("Fn", "FnMut", "FnOnce")):
             return None
         j = end(ts, i + 2)
@@ -2237,7 +2257,7 @@ class Generic:
         if m == k or ts_at(ts, m) != P[")" if given else ";"]:
             raise Differs(f"a closure of `{self.name}` is not understood: {show(ts[i:j + 1])}")
         body = ts[k + 1 : m - 1]
-        guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] or guessed(body, n) and not typed_cast(body, n)]
+        guess = [t for n, t in enumerate(body) if t[0] == "i" and ts_at(body, n - 1) != P["."] and not of_index(body, n) or guessed(body, n) and not typed_cast(body, n)]
         if ("p", "?") in body and body[:2] != toks("Some("):
             guess.append(("p", "?"))
         if guess:
@@ -2311,18 +2331,26 @@ class Generic:
 
     @staticmethod
     def closure_pattern(ts, i):  # rule 84
-        """`|p| { let (a, b) = p; E }` is `|(a, b)| { E }`, where `E` does not have `p`."""
-        if ts[i] != BAR or ts_at(ts, i + 2) != BAR or not starts(ts, i + 3, "{ let") or ts_at(ts, i - 1) not in (P["("], P[","]):
+        """`|p, q| { let (a, b) = p; let (c, d) = q; E }` is `|(a, b), (c, d)| { E }`, where `E` does not have `p` or `q`."""
+        if ts[i] != BAR or ts_at(ts, i - 1) not in (P["("], P[","]) or BAR not in ts[i + 1 :]:
             return None
-        if ts[i + 5] not in (P["("], P["["]):
+        m = ts.index(BAR, i + 1)
+        if not starts(ts, m + 1, "{ let") or any(t not in (P["("], P[")"], P[","]) and t[0] != "id" for t in ts[i + 1 : m]):
             return None
-        p, k, j = ts[i + 1], end(ts, i + 5), end(ts, i + 3)
-        pattern = ts[i + 5 : k]
-        if p[0] != "id" or ts[k : k + 3] != [P["="], p, P[";"]] or p in pattern or p in ts[k + 3 : j]:
+        parts, k, j, made = [x for x in split(ts[i + 1 : m], P[","]) if x], m + 2, end(ts, m + 1), 0
+        while ts[k] == word("let") and ts[k + 1] in (P["("], P["["]):
+            stop = end(ts, k + 1)
+            pattern, p = ts[k + 1 : stop], ts_at(ts, stop + 1)
+            at = next((n for n in range(made, len(parts)) if parts[n] == [p]), None)
+            if at is None or ts[stop] != P["="] or ts[stop + 2] != P[";"] or any(t[0] != "id" and t not in toks("[](),&") for t in pattern):
+                break
+            others = {t for n, x in enumerate(parts) for t in x if t[0] == "id" and n != at}
+            if p in ts[stop + 3 : j] or {t for t in pattern if t != word("_")} & {p, *others} or p in others:
+                break
+            parts[at], made, k = pattern, at + 1, stop + 3
+        if not made:
             return None
-        if any(t[0] != "id" and t not in toks("[](),&") for t in pattern):
-            return None
-        return [BAR, *pattern, BAR, P["{"], *scan(ts[k + 3 : j], Generic.closure_pattern)], j
+        return [BAR, *sum(([*x, P[","]] for x in parts), [])[:-1], BAR, P["{"], *scan(ts[k:j], Generic.closure_pattern)], j
 
     def moved(self, rattle):  # rule 61
         """The body `move |x: A| -> R ensures { .. } { E }` is `move |x| { E }`, where the result is `impl Fn(A) -> R`."""
@@ -2380,7 +2408,10 @@ class Generic:
             if at != i - 1 and TAKES[m[1]] and len(bound) == len(array) == 1 and all(len(x) == 1 for x in parts):
                 typed = [self.body[array[0] + 3 : end(self.body, array[0] + 3)]]  # `.iter()` of an array gives no other `m`.
             old = m[1] != "fold" and ts_at(ts, at - 1) not in (P["."], P["::"], P["&"], ("p", "*")) and len(typed) == 1 and word("_") not in typed[0]
-            if not old and not self.receiver(ts, i):
+            of_real = m[1] == "fold" and ts[d + 1 : k + 2] == toks("-> Real") and [x[1:] for x in parts if len(x) > 1] == [toks(": Real")] and len(parts[0]) == 3
+            if of_real and not self.receiver(ts, i):  # rule 115
+                self.folds.append(ts[i + 3 : c - moves - 1])
+            elif not old and not self.receiver(ts, i):
                 raise Differs(f"no type in `{self.name}` shows what `{m[1]}` gives to its closure")
             k = find(ts, (*CONTRACT, P["{"]), k)
             self.heads.append([m, P["("], *ts[c - moves : k]])
@@ -2395,7 +2426,7 @@ class Generic:
             if TAKES[m[1]] and result != [word(TAKES[m[1]])]:
                 raise Differs(f"the closure of `{m[1]}` in `{self.name}` must give `{TAKES[m[1]]}`")
             body = ts[k + 1 : stop - 1]
-            guess = [t for n, t in enumerate(body) if of_use(body, n) or guessed(body, n) and not typed_cast(body, n) or t == ("p", "?")]
+            guess = [t for n, t in enumerate(body) if of_use(body, n) and not of_index(body, n) or guessed(body, n) and not typed_cast(body, n) or t == ("p", "?")]
             if guess and not TAKES[m[1]]:
                 self.guesses.append((self.heads[-1], guess[:1]))
             parts = [x if len(x) == 1 else x[: self.colon(x)] for x in parts]
@@ -2448,7 +2479,7 @@ class Generic:
         for n, t in enumerate(ts):
             of_range = t[0] == "i" and ts_at(ts, n + 1) == ("p", "..") and ts_at(ts, n + 2)[0] == "local"
             after = [ts_at(ts, n - 1)] == [P["."]]
-            index = ts_at(ts, n - 1) == P["["] and ts_at(ts, n + 1) in (P["]"], ("p", "..")) and has_operand(ts, n - 1)
+            index = of_index(ts, n)
             if t[0] == "i" and not (of_range or after or index) or t in (BAR, ("p", "||"), P["{"], P["::"]) or t[0] == "id" and t[1] in GUESSED:
                 return False
             if t[0] == "id" and not after and t != word("self") and not self.known_type(t, seen, body):
@@ -2675,12 +2706,13 @@ def of_fmath(unit, file, paths, ts, i):  # rule 86
     if text[:3] != [word("fn"), f, P["("]]:
         return None
     k = end(text, 2)
-    names = [x[0] for x in split(text[3 : k - 1], P[","]) if x]
+    params = [x for x in split(text[3 : k - 1], P[","]) if x]
+    whole = [len(x) == 3 and x[2][1] in WHOLE for x in params]  # An integer needs no conversion.
     path = next((t for t in text if t[0] == "id" and t[1].startswith("fmath_")), word("?"))
-    given = ", ".join(f"f64::from_bits({n[1]}.to_bits())" for n in names)
+    given = ", ".join(x[0][1] if w else f"f64::from_bits({x[0][1]}.to_bits())" for x, w in zip(params, whole))
     call = f"{path[1]}::{f[1]}({given})"
     one_, two = "MaybeNan::new(f64::from_bits(", ".to_bits()))"
-    args = ", ".join(f"{n[1]}: Real" for n in names)
+    args = ", ".join(f"{x[0][1]}: {x[2][1] if w else 'Real'}" for x, w in zip(params, whole))
     for result, body in (
         ("Real", f"{one_}{call}{two}"),
         ("Real", f"Real::new({call})"),
@@ -3107,6 +3139,23 @@ def of_rows(ts, i):  # rule 82
     return ([*toks(".iter().flatten().all"), *inner], j) if r[0] == "id" and r not in inner else None
 
 
+def of_folds(ts, i):  # rule 115
+    """`.iter().fold(I, |a, r| { r.iter().fold(a, |b, x| E) })` is `.iter().flatten().fold(I, |b, x| E)`, where `I` is a float literal."""
+    if not starts(ts, i, ".iter().fold(") or ts_at(ts, i + 7)[0] != "f" or ts[i + 8 : i + 10] != [P[","], BAR]:
+        return None
+    a, r, j = ts[i + 10], ts[i + 12], end(ts, i + 6)
+    if a[0] != "id" or r[0] != "id" or a == r or word("_") in (a, r) or ts[i + 11] != P[","] or ts[i + 13 : i + 15] != [BAR, P["{"]]:
+        return None
+    if ts[i + 15] != r or not starts(ts, i + 16, ".iter().fold(") or ts[i + 23 : i + 26] != [a, P[","], BAR]:
+        return None
+    k = end(ts, i + 22)
+    b, inner = ts[i + 26], ts[i + 27 : k]
+    if ts[k : j + 1][:2] != toks("})") or k + 2 != j or b[0] != "id" or r in (b, *inner) or a != b and a in inner:
+        return None
+    inner = inner[2:] if starts(inner, 0, ": f64") else inner
+    return [*toks(".iter().flatten().fold("), ts[i + 7], P[","], BAR, b, *inner], j
+
+
 def last_then(ts, i):  # rule 6, in the generic units only at the end of a block
     hit = then(ts, i)
     return hit if hit and ts_at(ts, hit[1]) in (None, P["}"]) else None
@@ -3267,10 +3316,15 @@ def generic_text(unit, file, ts, used, body=None):
     return forms(unit, file, scan(scan(ts, functools.partial(casts, loose(ts), bare)), in_braces))
 
 
+def has_f32(unit, file):
+    """Whether the Rust file, or for a Rattle file each Rust file of the unit, has the word `f32`: a float literal can then be one."""
+    return any(re.search(r"\bf32\b", unit.text[f]) for f in (unit.rust if file in unit.rattle else (file,)))
+
+
 def forms(unit, file, ts):
     """The rules 79 to 83 for the body of a function, in the two languages."""
-    short = not re.search(r"\bf32\b", unit.text[file])
-    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, only_call, last_then, bare_closure, *[of_floats] * short, of_next):
+    short = not has_f32(unit, file)
+    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, *[of_floats] * short, of_next):
         ts = scan(ts, rule)
     return ts
 
@@ -3348,6 +3402,10 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     for head, guess in b.guesses:
         if generic_text(unit, file, head, used) not in typed:
             raise Differs(f"a closure of `{name}` has a type in Rattle that `{show(guess)}` can depend on")
+    for first in b.folds:  # rule 115
+        value = generic_text(unit, file, first, used)
+        if len(value) != 1 or value[0][0] != "f" or has_f32(unit, file):
+            raise Differs(f"no type in `{name}` shows what `fold` gives to its closure")
     for f, x in ((rust_file, a), (file, b)):
         hidden = {n[1] for n in (*x.local, *x.inner)} & set(found_in(unit, f))
         if hidden:
@@ -3394,6 +3452,8 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if hidden:
             raise Differs(f"a type parameter has the name of an item: {', '.join(sorted(hidden))}")
     of_rattle = found_in(unit, file)
+    if word("ExactClone") in item.ts and of_rattle.get("ExactClone") != "core::clone::ExactClone":  # rule 114
+        raise Differs("`ExactClone` is not the one of `core`")
     if "Drop" in of_rattle or of_rattle.get("Unconditional", UNCONDITIONAL) != UNCONDITIONAL:  # rule 26
         raise Differs("`Drop` or `Unconditional` is not the one of `core`")
     same_names(unit, file, rust_file, name, a.every(), b.every(), used, a.params)
@@ -4344,6 +4404,9 @@ def gaps(unit):
     least = [n for (r, n) in unit.functions if takes_least(one(unit, r, "fn", n).ts)]
     if least:
         out.append(f"of `{unit.name}`, the sign of the zero that `min` or `max` gives for `0.0` and `-0.0`: {', '.join(f'`{n}`' for n in least)}")
+    exact = [n for (r, n) in unit.functions if word("ExactClone") in one(unit, r, "fn", n).ts]
+    if exact:  # rule 114
+        out.append(f"of `{unit.name}`, these functions for an iterator whose clone does not give the same items: {', '.join(f'`{n}`' for n in exact)}")
     partial = [n for _, n in unit.partial]
     if partial:
         out.append(f"of `{unit.name}`, that these functions end: {', '.join(f'`{n}`' for n in partial)}")
@@ -6535,8 +6598,15 @@ impl Flag {
     pub fn raised(&self) -> bool { self.set.load(Ordering::Relaxed) }
 }
 pub fn least(x: f64) -> f64 { x + f64::MIN_POSITIVE }
+pub fn rising(mut pairs: impl Iterator<Item = (f64, f64)>) -> bool { pairs.all(|(p, q)| p < q) }
+pub fn top(pairs: impl Iterator<Item = (u64, u64)> + Clone) -> Option<(u64, u64)> { pairs.clone().max_by(|(p, _), (q, _)| p.cmp(q)) }
+pub fn tries(ask: impl Fn(f64) -> bool, x: f64) -> bool { ask(x) }
+pub fn largest(m: &[[f64; 3]; 3]) -> f64 { m.iter().flatten().fold(0.0, |b, v| b.max(v.abs())) }
+pub fn first(m: &[[f64; 3]; 3]) -> f64 { let head = |c: &[f64; 3]| c[0] * 2.0; head(&m[0]) }
+pub fn cube(x: f64) -> f64 { scx_num::fmath::powi(x, 3) }
 """
 NEXT_RATTLE = """
+use core::clone::ExactClone;
 use core::marker::Owns;
 use core::sync::atomic::{AtomicBool, Ordering};
 pub struct Flag { set: AtomicBool }
@@ -6551,17 +6621,43 @@ impl Flag {
     pub fn raised(&self) -> bool ensures* { specs.WasSetIf result self.now } { self.set.load(Ordering::Relaxed) }
 }
 const LEAST: Real = MaybeNan::new(f64::MIN_POSITIVE);
-#[total] pub fn least(x: Real) -> Real { x + LEAST }
+#[total]
+pub fn least(x: Real) -> Real { x + LEAST }
+#[total]
+pub fn rising(mut pairs: impl Iterator<Item = (Real, Real)> + Drop) -> bool {
+    pairs.all(|pair| total_if { \u22a4 } { let (p, q) = pair; p < q })
+}
+#[total]
+pub fn top(pairs: impl Iterator<Item = (u64, u64)> + Clone + ExactClone + Drop) -> Option<(u64, u64)> {
+    pairs.clone().max_by(|a, b| { let (p, _) = a; let (q, _) = b; p.cmp(q) })
+}
+#[total]
+pub fn tries(ask: impl Fn(Real) -> bool + Unconditional + Drop, x: Real) -> bool { ask(x) }
+#[total]
+pub fn largest(m: &[[Real; 3]; 3]) -> Real {
+    m.iter().fold(ZERO, |b: Real, row| -> Real ensures { \u22a4 } { row.iter().fold(b, |b: Real, v| b.max(v.abs())) })
+}
+const ZERO: Real = 0.0;
+#[total]
+pub fn first(m: &[[Real; 3]; 3]) -> Real { let head = |c: &[Real; 3]| -> Real ensures { \u22a4 } { c[0] * 2.0 }; head(&m[0]) }
+#[total]
+pub fn cube(x: Real) -> Real { powi(x, 3) }
+#[total]
+fn powi(x: Real, n: i32) -> Real { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits())) }
 """
 NEXT = Unit(
     name="next",
     generic=True,
     rust={"next": "crates/scx-algo/src/next.rs"},
     rattle={"lib": "proofs/next/src/lib.rt"},
-    functions={("lib", n): "next" for n in ("Flag::raise", "Flag::raised", "least")},
+    functions={("lib", n): "next" for n in ("Flag::raise", "Flag::raised", "least", "rising", "top", "tries", "largest", "first", "cube")},
     imports={"next": {"AtomicBool": "core::sync::atomic", "Ordering": "core::sync::atomic"}},
-    fixed={},
-    heads={"lib": "use core::marker::Owns; use core::sync::atomic::{AtomicBool, Ordering}; impl Flag {}"},
+    fixed={
+        ("lib", "powi"): "fn powi(x: Real, n: i32) -> Real"
+        " { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits())) }",
+    },
+    closures={("lib", "largest"): ("fold(|b: Real, row| -> Real",), ("lib", "first"): ("head = |c: &[Real; 3]| -> Real",)},
+    heads={"lib": "use core::clone::ExactClone; use core::marker::Owns; use core::sync::atomic::{AtomicBool, Ordering}; impl Flag {}"},
     structs={("lib", "Flag"): "next"},
     defaulted={("lib", "Flag"): "next"},
     helpers={("lib", "impl for <Flag as Owns>"): "an `unsafe impl`, which no proof checks"},
@@ -6570,9 +6666,31 @@ NEXT = Unit(
 NEXT_FINE = (
     (22, "lib", ("MaybeNan::new(f64::MIN_POSITIVE)", "2.2250738585072014e-308")),
     (112, "lib", ("ensures* { specs.WasSet self.now }", "ensures { \u22a4 } ensures* { specs.WasSet self.now }")),
-    (113, "lib", ("use core::marker::Owns;", "use core::marker::Owns; ")),
+    (26, "lib", ("+ Unconditional + Drop, x", "+ Drop, x")),
+    (84, "next", ("|(p, _), (q, _)| p.cmp(q)", "|(p, _), (q, _)| { p.cmp(q) }")),
+    (114, "lib", ("+ Clone + ExactClone + Drop", "+ Clone + Drop")),
+    (114, "lib", ("+ Clone + ExactClone + Drop", "+ Clone + ExactClone")),
+    (115, "lib", ("fold(b, |b: Real, v|", "fold(b, |b, v|")),
 )
 NEXT_WRONG = (
+    (26, "lib", "+ Unconditional + Drop, x", "+ Unconditional + Copy, x", "in a place that no rule covers"),
+    (35, "lib", "{ c[0] * 2.0 }", "{ c[1] * 2.0 }", "the bodies"),
+    (35, "lib", "{ c[0] * 2.0 }", "{ c[0] * 2 as Real }", "that `2` can depend on"),
+    (84, "lib", "let (p, _) = a; let (q, _) = b;", "let (p, _) = b; let (q, _) = a;", "the bodies"),
+    (84, "lib", "let (p, _) = a; let (q, _) = b;", "let (_, p) = a; let (q, _) = b;", "the bodies"),
+    (84, "lib", "let (p, _) = a; let (q, _) = b; p.cmp(q)", "let (p, _) = a; let (q, _) = b; a.cmp(b)", "the bodies"),
+    (84, "lib", "let (p, _) = a; let (q, _) = b; p.cmp(q)", "let (b, _) = a; let (q, _) = b; b.cmp(q)", "the bodies"),
+    (86, "lib", ".to_bits()), n)", ".to_bits()), 2)", "the text must be the one"),
+    (86, "next", "powi(x, 3)", "powi(x, 2)", "the bodies"),
+    (114, "lib", "+ Clone + ExactClone + Drop", "+ ExactClone + Drop", "in a place that no rule covers"),
+    (114, "next", "impl Iterator<Item = (u64, u64)> + Clone", "impl Iterator<Item = (u64, u64)> + Copy", "the types of the parameters"),
+    (114, "next", "impl Iterator<Item = (u64, u64)> + Clone", "impl Iterator<Item = (u64, u64)>", "the types of the parameters"),
+    (114, "lib", "use core::clone::ExactClone;", "use other::ExactClone;", "is not the one of `core`"),
+    (115, "lib", "const ZERO: Real = 0.0;", "const ZERO: Real = 1.0;", "the bodies"),
+    (115, "lib", "row.iter().fold(b, |b: Real, v|", "row.iter().fold(ZERO, |b: Real, v|", "the bodies"),
+    (115, "lib", "row.iter().fold(b, |b: Real, v|", "m[0].iter().fold(b, |b: Real, v|", "the bodies"),
+    (115, "lib", "b.max(v.abs()))", "b.max(row[0]))", "the bodies"),
+    (115, "next", "pub fn cube(", "const SMALL: f32 = 0.0; pub fn cube(", "the bodies"),
     (22, "lib", "f64::MIN_POSITIVE", "f64::MIN", "the bodies"),
     (22, "lib", "f64::MIN_POSITIVE", "f64::from_bits(1)", "the bodies"),
     (22, "next", "x + f64::MIN_POSITIVE", "x + f64::EPSILON", "the bodies"),
@@ -6616,7 +6734,7 @@ def examples():
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
         ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
         ("76 to 111", LATER, LATER_FINE, LATER_WRONG),
-        ("112 to 113", NEXT, NEXT_FINE, NEXT_WRONG),
+        ("112 to 115", NEXT, NEXT_FINE, NEXT_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
