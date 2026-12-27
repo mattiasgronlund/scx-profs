@@ -5306,7 +5306,7 @@ def main():
     if not good:
         return 1
     print("Not proved:")
-    for n in (*(n for u in units for n in (*u.not_proved, *gaps(u))), *NOT_PROVED):
+    for n in (n for u in units for n in (*u.not_proved, *gaps(u))):
         print(f"  - {n}")
     if not has_algo(a.scx) and any(p.startswith("crates/scx-algo/") for u in units for p in u.rust.values()):
         print(f"Not compared: `{ALGO}`, which is not in this repository. `--scx DIR` also reads that file.")
