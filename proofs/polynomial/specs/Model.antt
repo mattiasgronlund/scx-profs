@@ -1,0 +1,346 @@
+-- What the code computes, operation by operation.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌, ℕ, suc, zero
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, lit, neg, to_bits, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.Int use unsigned
+use Rattle.fmath_dd.specs.Model as DD
+from RattleFloats.Support.Numbers use eqb, leb
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, canonicalize, is_nan, is_sign_negative, with_sign
+from RattleFloats.Ieee use of_bits, of_int
+from RattleIntegers.Integer use ltb_ℤ, negsuc, positive_part, ℤ, pos, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌*ℤ◌
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌, not
+from native.List use drop, get_or, length, set, take
+from RattleLanguage.Options use pair_up
+from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
+
+abbrev pub nought : Float
+nought = lit 0
+
+abbrev pub half : Float
+half = lit 0x3fe0000000000000
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub two : Float
+two = lit 0x4000000000000000
+
+abbrev pub three : Float
+three = lit 0x4008000000000000
+
+abbrev pub four : Float
+four = lit 0x4010000000000000
+
+abbrev pub six : Float
+six = lit 0x4018000000000000
+
+-- 1.5
+abbrev pub sesqui : Float
+sesqui = lit 0x3ff8000000000000
+
+-- 1.0e-6
+abbrev pub sqrt_tol : Float
+sqrt_tol = lit 0x3eb0c6f7a0b5ed8d
+
+abbrev pub root : Float → Float
+root x = cond (le x nought) nought (Ops.sqrt x)
+
+-- The roots of A x^2 + B x + C, in the order of the code. A size below `tol` counts as nought.
+abbrev pub quadratic : (c b a tol : Float) → List Float
+quadratic c b a tol =
+    cond (lt (abs a) tol)
+      (cond (lt (abs b) tol) [] ((neg c / b) ∷ []))
+      (cond (lt (abs c) tol)
+        (nought ∷ cond (lt (abs b) tol) [] ((neg b / a) ∷ []))
+        (let p = b / (two * a) in
+         let disc = p * p - c / a in
+         cond (lt (abs disc) tol || (lt disc nought && lt (abs disc) sqrt_tol))
+           (neg p ∷ [])
+           (cond (lt disc nought) [] ((root disc - p) ∷ (neg (root disc) - p) ∷ []))))
+
+-- c2^2 - 3 c3 c1
+abbrev pub derivative_discriminant : (c1 c2 c3 : Float) → Float
+derivative_discriminant c1 c2 c3 =
+    let a = c2 * c2 in
+    let b = c3 * c1 in
+    let disc = a - three * b in
+    let p = DD.two_prod c2 c2 in
+    let q = DD.two_prod c3 c1 in
+    let s = DD.two_sum p.0 (neg q.0) in
+    let t = DD.two_sum s.0 (neg q.0) in
+    let u = DD.two_sum t.0 (neg q.0) in
+    cond (lt (lit 0x3e50000000000000 * (a + three * abs b)) (abs disc))
+      disc
+      (u.0 + (s.1 + t.1 + u.1 + (p.1 - three * q.1)))
+
+abbrev pub outer_beyond : (q t : Float) → Float
+outer_beyond q t =
+    let sigma = sesqui - t in
+    let p = q / (two * t) in
+    two * p / (sigma + Ops.sqrt (sigma * sigma + four * p))
+
+abbrev pub sign_of : Float → ℤ
+sign_of v = cond (lt nought v) (pos 1) (cond (lt v nought) (negsuc 0) (pos 0))
+
+abbrev pub is_finite : Float → Bool
+is_finite x = lt (abs x) (from_bits 0x7ff0000000000000)
+
+abbrev pub infinity : Float
+infinity = lit 0x7ff0000000000000
+
+abbrev pub is_infinite : Float → Bool
+is_infinite x = eq (abs x) (from_bits 0x7ff0000000000000)
+
+-- 2 ^ k, with the exponent's field for a normal power, and the one bit of a power below those
+abbrev pub pow2 : ℤ → Float
+pow2 k =
+    cond (leb 1 (positive_part (k +ℤ pos 1023)))
+      (from_bits (N.◌%◌ (N.◌*◌ (positive_part (k +ℤ pos 1023)) (2 ^ 52)) (2 ^ 64)))
+      (from_bits (2 ^ positive_part (k +ℤ pos 1074)))
+
+-- Newton's method: `f` gives the value and the slope. A step that is NaN or at most 2^-30 of the new point is the last.
+abbrev pub plain_step : Float
+plain_step = lit 0x3e10000000000000
+
+abbrev pub stops : (step t : Float) → Bool
+stops step t = is_nan step || le (abs step) (plain_step * abs t)
+
+unfoldable pub newton : (f : Float → Float × Float) → ℕ → Float → Float
+newton f zero t = t
+newton f (suc n) t =
+    let y = f t in
+    let step = y.0 / y.1 in
+    cond (stops step (t - step)) (t - step) (newton f n (t - step))
+
+-- v1 + (v2 - v1) (3 t^2 - 2 t^3) + k t^2 (1 - t)^2, and its slope
+abbrev pub quartic_at : (v1 w k t : Float) → Float × Float
+quartic_at v1 w k t =
+    let m = t * (one - t) in
+    (v1 + w * t * t * (three - two * t) + k * m * m, six * w * m + two * k * m * (one - two * t))
+
+abbrev pub quartic_inner : (t v1 v2 k : Float) → Float
+quartic_inner t v1 v2 k =
+    let r = newton (quartic_at v1 (v2 - v1) k) 8 t in cond (lt nought r && lt r one) r t
+
+-- 3 t^2 - 2 t^3 - q, and its slope
+abbrev pub inner_at : (q t : Float) → Float × Float
+inner_at q t = (t * t * (three - two * t) - q, six * t * (one - t))
+
+-- The start of that search: a fit of degree six in z = sqrt q
+abbrev pub fitted : (z : Float) → Float
+fitted z =
+    let z2 = z * z in
+    z * (lit 0x3fe279abd8468730 + lit 0x3fbc5e1902a79b8a * z
+      + z2 * (lit 0x3faebc7c57359514 - lit 0x3f93c4c7872203ac * z
+        + z2 * (lit 0x3fcb0b85ee7cf4ca - lit 0x3fd36a191e222f43 * z + z2 * lit 0x3fcdb3bac10bfaa0)))
+
+abbrev pub smooth_inner : (v1 v2 : Float) (converge : Bool) → Float × Bool
+smooth_inner v1 v2 converge =
+    let first = le (abs v1) (abs v2) in
+    let q = cond first (v1 / (v1 - v2)) (neg v2 / (v1 - v2)) in
+    let t = fitted (Ops.sqrt q) in
+    (cond converge (newton (inner_at q) 8 t) t, not first)
+
+-- 3 u^2 + 2 u^3 - q, and its slope
+abbrev pub outer_at : (q u : Float) → Float × Float
+outer_at q u = (u * u * (three + two * u) - q, six * u * (one + u))
+
+-- The larger of two integers
+abbrev pub max_ℤ : (a b : ℤ) → ℤ
+max_ℤ a b = cond (ltb_ℤ a b) b a
+
+-- The bits b with s added to the exponent's field
+abbrev pub moved : (b : ℕ) (s : ℤ) → ℕ
+moved b s = N.◌%◌ (N.◌+◌ b (unsigned 64 (s *ℤ pos (2 ^ 52)))) (2 ^ 64)
+
+abbrev pub scale_far : (v : Float) (s e : ℤ) → Float
+scale_far v s e =
+    let exact = max_ℤ s (negsuc 1021 -ℤ e) in
+    let first = exact /ℤ pos 2 in
+    v * pow2 first * pow2 (exact -ℤ first) * pow2 (max_ℤ (s -ℤ exact) (negsuc 1073))
+
+-- A loop from the last entry to the first one: its state at the end.
+unfoldable pub folded : {A B : Type 0} (step : B → A → B) → B → List A → B
+folded step s [] = s
+folded step s (a ∷ c) = step (folded step s c) a
+
+-- The same for a loop that also writes the entries.
+unfoldable pub swept : {A B : Type 0} (step : B → A → B × A) → B → List A → B × List A
+swept step s [] = (s, [])
+swept step s (a ∷ c) =
+    let (t, d) = swept step s c in
+    let (u, b) = step t a in
+    (u, b ∷ d)
+
+-- `magnitudes`: the sum of the sizes, and that of the slope.
+abbrev pub sizes : (x : Float) → Float × Float → Float → Float × Float
+sizes x (s, d) a = (s * abs x + abs a, d * abs x + s)
+
+abbrev pub magnitudes : (x : Float) → List Float → Float × Float
+magnitudes x c = folded (sizes x) (nought, nought) c
+
+-- `horner_rule`: the value, the slope and the sum of the sizes.
+abbrev pub nested : (x : Float) → Float × Float × Float → Float → Float × Float × Float
+nested x (p, d, s) a = (p * x + a, d * x + p, s * abs x + abs a)
+
+abbrev pub horner_rule : (x : Float) → List Float → Float × Float × Float
+horner_rule x c = folded (nested x) (nought, nought, nought) c
+
+-- One step of a synthetic division: the sum goes on, and is an entry of the result.
+abbrev pub synthetic : (x acc v : Float) → Float × Float
+synthetic x acc v = (acc * x + v, acc * x + v)
+
+-- One synthetic division by the root x: the remainder comes first.
+abbrev pub divided : (x : Float) → List Float → List Float
+divided x c = (swept (synthetic x) nought c).1
+
+-- `taylor` after n of its divisions: division k leaves the entries before k.
+unfoldable pub divisions : (x : Float) → List Float → ℕ → List Float
+divisions x c zero = c
+divisions x c (suc k) = let t = divisions x c k in take k t ++ divided x (drop k t)
+
+abbrev pub taylor : (x : Float) → List Float → List Float
+taylor x c = divisions x c (length c)
+
+-- `Sample::taylor`: the value in the first place.
+abbrev pub taylor_of : (value x : Float) → List Float → List Float
+taylor_of value x c = set (taylor x c) 0 value
+
+-- An integer as a float
+abbrev pub of_ℤ : ℤ → Float
+of_ℤ n = canonicalize (of_int binary64 n)
+
+-- `gamma`: k u / (1 - k u) for k = 2 n - 1.
+abbrev pub gamma : ℕ → Float
+gamma n = let ku = of_ℤ (pos (N.◌-◌ (N.◌*◌ 2 n) 1)) * lit 0x3ca0000000000000 in ku / (one - ku)
+
+-- `horner` for four and for five coefficients: the value, the slope and the sum of the sizes.
+abbrev pub estrin₄ : (x c0 c1 c2 c3 : Float) → Float × Float × Float
+estrin₄ x c0 c1 c2 c3 =
+    let x2 = x * x in
+    let a2 = abs x * abs x in
+    (c0 + c1 * x + x2 * (c2 + c3 * x),
+      c1 + x * (two * c2 + three * c3 * x),
+      abs c0 + abs c1 * abs x + a2 * (abs c2 + abs c3 * abs x))
+
+abbrev pub estrin₅ : (x c0 c1 c2 c3 c4 : Float) → Float × Float × Float
+estrin₅ x c0 c1 c2 c3 c4 =
+    let x2 = x * x in
+    let a2 = abs x * abs x in
+    (c0 + c1 * x + x2 * (c2 + c3 * x + x2 * c4),
+      c1 + two * c2 * x + x2 * (three * c3 + four * c4 * x),
+      abs c0 + abs c1 * abs x + a2 * (abs c2 + abs c3 * abs x + a2 * abs c4))
+
+unfoldable pub near : (x : Float) → List Float → Float × Float × Float
+near x (c0 ∷ c1 ∷ c2 ∷ c3 ∷ []) = estrin₄ x c0 c1 c2 c3
+near x (c0 ∷ c1 ∷ c2 ∷ c3 ∷ c4 ∷ []) = estrin₅ x c0 c1 c2 c3 c4
+near x c = horner_rule x c
+
+-- 2^250
+abbrev pub far : Float
+far = lit 0x4f90000000000000
+
+abbrev pub horner : (x : Float) → List Float → Float × Float × Float
+horner x c = cond (lt far (abs x)) (horner_rule x c) (near x c)
+
+-- u + u^3 - q, and its slope
+abbrev pub monotone_at : (q u : Float) → Float × Float
+monotone_at q u = (u * (one + u * u) - q, one + three * u * u)
+
+-- The size of a with the sign of the bits b
+abbrev pub signed_as : (b : ℕ) (a : Float) → Float
+signed_as b a = canonicalize (with_sign (is_sign_negative (of_bits binary64 b)) a)
+
+-- A loop from the last entry to the first one that also writes a list: its state, and the list.
+unfoldable pub traced : {A B C : Type 0} (step : B → A → B × C) → B → List A → B × List C
+traced step s [] = (s, [])
+traced step s (a ∷ c) =
+    let (t, d) = traced step s c in
+    let (u, b) = step t a in
+    (u, b ∷ d)
+
+unfoldable pub paired : {A B : Type 0} → List A → List B → List (A × B)
+paired [] _ = []
+paired (a ∷ c) [] = []
+paired (a ∷ c) (b ∷ d) = (a, b) ∷ paired c d
+
+-- One coefficient of `compensated`: the sum, the slope, the sum of the sizes, and the sum of the errors.
+abbrev pub corrected : (x : Float) → Float × Float × Float × Float → Float × Float → Float × Float × Float × Float
+corrected x (s, d, size, err) (a, lo) =
+    let (sum, sum_err) = DD.two_sum (s * x) a in
+    (sum, d * x + s, size * abs x + abs a, err * x + ((DD.two_prod s x).1 + sum_err + lo))
+
+-- `compensated`: Horner's rule with the errors of its products and sums, in one pass.
+abbrev pub compensated_from : (x lead lo_lead : Float) → List (Float × Float) → Float × Float × Float
+compensated_from x lead lo_lead rest =
+    let (s, d, size, err) = folded (corrected x) (lead, nought, abs lead, lo_lead) rest in (s + err, d, size)
+
+abbrev pub compensated : (x : Float) → (hi lo : List Float) → Float × Float × Float
+compensated x hi lo =
+    let last = N.◌-◌ (length hi) 1 in
+    cond (eqb (length hi) 0) (nought, nought, nought)
+      (compensated_from x (get_or hi last nought) (get_or lo last nought) (paired (take last hi) (take last lo)))
+
+-- A loop from the first entry on: its state at the end.
+unfoldable pub run_on : {A B : Type 0} (step : B → A → B) → B → List A → B
+run_on step s [] = s
+run_on step s (a ∷ c) = run_on step (step s a) c
+
+-- One pair of the function `compensated`: the sum, the sum of the errors, and the slope.
+abbrev pub joined : (x : Float) → Float × Float × Float → Float × Float → Float × Float × Float
+joined x (s, err, d) (a, lo) =
+    let (prod, prod_err) = DD.two_prod s x in
+    let (sum, sum_err) = DD.two_sum prod a in
+    (sum, err * x + (prod_err + sum_err + lo), d * x + s)
+
+abbrev pub joined_all : (x : Float) → Float × Float × Float → List (Float × Float) → Float × Float
+joined_all x s rest = let (sum, err, d) = run_on (joined x) s rest in (sum + err, d)
+
+-- The function `compensated`: Horner's rule on pairs, the highest power first.
+abbrev pub pair_sum : (x : Float) → List (Float × Float) → Float × Float
+pair_sum x [] = (nought, nought)
+pair_sum x ((lead, lo) ∷ rest) = joined_all x (lead, lo, nought) rest
+
+-- One root taken out: the coefficients of the quotient, and a zero above them. The remainder is dropped.
+abbrev pub taken_out : (r acc v : Float) → Float × Float
+taken_out r acc v = (v + r * acc, acc)
+
+abbrev pub quotient : List Float → Float → List Float
+quotient q r = (swept (taken_out r) nought q).1
+
+-- `deflated_roots`: the two roots of the quadratic q0 + q1 x + q2 x^2, or none.
+abbrev pub quadratic_pair : (root : Float) (q0 q1 q2 : Float) → Float × Float
+quadratic_pair root q0 q1 q2 = let t = neg half * (q1 + root) in (t / q2, q0 / t)
+
+abbrev pub discriminant : (q0 q1 q2 : Float) → Float
+discriminant q0 q1 q2 = q1 * q1 - four * q2 * q0
+
+-- The entries with their places, from the place k on
+unfoldable pub numbered : (k : ℕ) → List Float → List (ℕ × Float)
+numbered k [] = []
+numbered k (x ∷ c) = (k, x) ∷ numbered (N.◌+◌ k 1) c
+
+-- The numbers s + n - 1, .., s + 1, s.
+unfoldable pub counted_down : (n s : ℕ) → List ℕ
+counted_down zero s = []
+counted_down (suc n) s = N.◌+◌ s n ∷ counted_down n s
+
+-- `compensated_slope`: the coefficient i of p' is i (h + l), as a pair.
+abbrev pub slope_term : ℕ × (Float × Float) → Float × Float
+slope_term (i, (h, l)) =
+    let k = of_ℤ (pos i) in
+    let (kh, kl) = DD.two_prod k h in
+    (kh, kl + k * l)
+
+-- The coefficients of p', from the highest power down.
+abbrev pub slope_terms : (hi lo : List Float) → List (Float × Float)
+slope_terms hi lo =
+    map slope_term
+      (pair_up {C = ℕ × (Float × Float)} (λ i p. (i, p)) (counted_down (N.◌-◌ (length hi) 1) 1)
+        (pair_up {C = Float × Float} (λ h l. (h, l)) (reverse (drop 1 hi)) (reverse (drop 1 lo))))
+
+-- `classify`: the error bound of compensated Horner, for the value v and the sum of the sizes.
+abbrev pub compensated_bound : (g v size : Float) → Float
+compensated_bound g v size = two * (lit 0x3ca0000000000000 * abs v + g * g * size)

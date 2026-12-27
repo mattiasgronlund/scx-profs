@@ -1,0 +1,169 @@
+-- The three passes of `Poly::compensated`, and that they compute what one pass computes.
+from Prim.Native.Nat use ◌-◌, ℕ
+use Rattle.fmath_dd.specs.Model as DD
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, ◌*◌, ◌+◌
+from Rattle.core.specs.Traits.Iterator use Lending, Zipping
+from Rattle.polynomial.specs.Model use compensated, compensated_from, corrected, folded, nought, paired, traced
+from Rattle.polynomial.crate.proofs.Sizes use if_false
+from Rattle.polynomial.crate.proofs.Sweeps use folded_last
+from RattleFloats.Ieee use Float
+from RattleFloats.Support.Numbers use eqb
+from RattleOwnership.References use MutValue
+from native.List use get_or, length, length-append, take
+from std.Bool use false
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The first pass: the sums, and for each entry the factor and the error of the sum
+abbrev pub summed : (x : Float) → Float × Float × Float → Float → (Float × Float × Float) × (Float × Float)
+summed x (s, d, size) a =
+    let (sum, sum_err) = DD.two_sum (s * x) a in
+    ((sum, d * x + s, size * abs x + abs a), (s, sum_err))
+
+-- The second pass: the error of the product in place of its factor
+abbrev pub product : (x : Float) → Float × Float → Float × Float
+product x (s, e) = ((DD.two_prod s x).1, e)
+
+-- The third pass: the sum of the errors
+abbrev pub erred : (x err : Float) → (Float × Float) × Float → Float
+erred x err ((p, e), lo) = err * x + (p + e + lo)
+
+-- The rest of the first pass gives the same state, and writes the same list, as all of it.
+abbrev pub Traces : {A B C : Type 0} (step : B → A → B × C)
+    → (first : Zipping (Lending C) (List A)) → B → (now : Zipping (Lending C) (List A)) → B → Type 0
+Traces step first s₀ now s =
+    (length now.left.rest.old ≡ length now.right)
+      × ((traced step s now.right).0 ≡ (traced step s₀ first.right).0)
+      × (now.left.rest.new ≡ (traced step s now.right).1 → first.left.rest.new ≡ (traced step s₀ first.right).1)
+
+abbrev pub Maps : {A : Type 0} (f : A → A) → MutValue (List A) → Type 0
+Maps f part = part.new ≡ map f part.old
+
+abbrev pub Joins : {A B C : Type 0} (step : C → A × B → C)
+    → (first : Zipping (List A) (List B)) → C → (now : Zipping (List A) (List B)) → C → Type 0
+Joins step first s₀ now s =
+    (length now.left ≡ length now.right)
+      × (folded step s (paired now.left now.right) ≡ folded step s₀ (paired first.left first.right))
+
+-- The last entry comes first.
+traced_last : {A B C : Type 0} (step : B → A → B × C) (s : B) (c : List A) (a : A)
+    → traced step s (c ++ (a ∷ [])) ≡ ((traced step (step s a).0 c).0, (traced step (step s a).0 c).1 ++ ((step s a).1 ∷ []))
+unfolding traced
+traced_last step s [] a = refl
+traced_last step s (b ∷ c) a = ap (λ t. ((step t.0 b).0, (step t.0 b).1 ∷ t.1)) (traced_last step s c a)
+
+pub traces_on : {A B C : Type 0} (step : B → A → B × C) (s₀ : B) (first now after : Zipping (Lending C) (List A)) (s : B) (it : MutValue C) (a : A)
+    → Traces step first s₀ now s
+    → (now.left.rest.old ≡ after.left.rest.old ++ (it.old ∷ [])) × (now.left.rest.new ≡ after.left.rest.new ++ (it.new ∷ []))
+    → now.right ≡ after.right ++ (a ∷ [])
+    → it.new ≡ (step s a).1
+    → Traces step first s₀ after (step s a).0
+traces_on step s₀ first now after s it a (long, state, all) (old, new) right writes =
+    let last = ap (traced step s) right ∙ traced_last step s after.right a in
+    (shorter _ _ _ _ (sym (ap length old) ∙ long ∙ ap length right),
+      sym (ap (λ d. d.0) last) ∙ state,
+      λ is. all (new ∙ ap₂ (λ n b. n ++ (b ∷ [])) is writes ∙ sym (ap (λ d. d.1) last)))
+  where
+    shorter : {A B : Type 0} (c : List A) (d : List B) (a : A) (b : B) → length (c ++ (a ∷ [])) ≡ length (d ++ (b ∷ [])) → length c ≡ length d
+    shorter c d a b is = grind (length-append)
+
+pub traces_end : {A B C : Type 0} (step : B → A → B × C) (s₀ : B) (first now : Zipping (Lending C) (List A)) (s : B)
+    → Traces step first s₀ now s
+    → now.right ≡ [] → now.left.rest.new ≡ []
+    → (s, first.left.rest.new) ≡ traced step s₀ first.right
+unfolding traced
+traces_end step s₀ first now s (_, state, all) right new =
+    let none = ap (traced step s) right in
+    ap₂ (λ a b. (a, b)) (sym (ap (λ d. d.0) none) ∙ state) (all (new ∙ sym (ap (λ d. d.1) none)))
+
+paired_last : {A B : Type 0} (c : List A) (d : List B) (a : A) (b : B) → length c ≡ length d
+    → paired (c ++ (a ∷ [])) (d ++ (b ∷ [])) ≡ paired c d ++ ((a, b) ∷ [])
+unfolding paired
+paired_last [] [] a b is = refl
+paired_last [] (e ∷ d) a b is = grind
+paired_last (e ∷ c) [] a b is = grind
+paired_last (e ∷ c) (f ∷ d) a b is = ap (λ t. (e, f) ∷ t) (paired_last c d a b (grind only (is)))
+
+pub joins_on : {A B C : Type 0} (step : C → A × B → C) (s₀ : C) (first now after : Zipping (List A) (List B)) (s : C) (a : A) (b : B)
+    → Joins step first s₀ now s
+    → now.left ≡ after.left ++ (a ∷ []) → now.right ≡ after.right ++ (b ∷ [])
+    → Joins step first s₀ after (step s (a, b))
+joins_on step s₀ first now after s a b (long, all) left right =
+    let same = shorter _ _ _ _ (sym (ap length left) ∙ long ∙ ap length right) in
+    (same,
+      sym (folded_last step s (paired after.left after.right) (a, b))
+        ∙ ap (folded step s) (sym (ap₂ paired left right ∙ paired_last after.left after.right a b same)) ∙ all)
+  where
+    shorter : {A B : Type 0} (c : List A) (d : List B) (a : A) (b : B) → length (c ++ (a ∷ [])) ≡ length (d ++ (b ∷ [])) → length c ≡ length d
+    shorter c d a b is = grind (length-append)
+
+pub joins_end : {A B C : Type 0} (step : C → A × B → C) (s₀ : C) (first now : Zipping (List A) (List B)) (s : C)
+    → Joins step first s₀ now s
+    → now.left ≡ []
+    → s ≡ folded step s₀ (paired first.left first.right)
+unfolding folded paired
+joins_end step s₀ first now s (_, all) left = sym (ap (λ l. folded step s (paired l now.right)) left) ∙ all
+
+-- Three passes give the state of one pass.
+abbrev Four : Type 0
+Four = Float × Float × Float × Float
+
+pub in_one : (x lead d size err : Float) (rest lo : List Float) → length rest ≡ length lo
+    → (let (state, errs) = traced (summed x) (lead, d, size) rest in
+       (state.0, state.1, state.2, folded (erred x) err (paired (map (product x) errs) lo)))
+      ≡ folded (corrected x) (lead, d, size, err) (paired rest lo)
+unfolding folded paired traced
+in_one x lead d size err [] lo is = refl
+in_one x lead d size err (a ∷ rest) [] is = grind
+in_one x lead d size err (a ∷ rest) (b ∷ lo) is =
+    ap (λ (t : Four). corrected x t (a, b)) (in_one x lead d size err rest lo (grind only (is)))
+
+-- The parts of a list with a last entry
+pub parts : (l r : List Float) (a : Float) → l ≡ r ++ (a ∷ [])
+    → (length l - 1 ≡ length r) × (get_or l (length r) nought ≡ a) × (take (length r) l ≡ r)
+parts l r a is =
+    (ap (λ l. length l - 1) is ∙ long r, ap (λ l. get_or l (length r) nought) is ∙ last r, ap (take (length r)) is ∙ front r)
+  where
+    long : (r : List Float) → length (r ++ (a ∷ [])) - 1 ≡ length r
+    long r = grind (length-append)
+    last : (r : List Float) → get_or (r ++ (a ∷ [])) (length r) nought ≡ a
+    last [] = refl
+    last (b ∷ r) = last r
+    front : (r : List Float) → take (length r) (r ++ (a ∷ [])) ≡ r
+    front [] = refl
+    front (b ∷ r) = ap (λ t. b ∷ t) (front r)
+
+take_front : {A : Type 0} (r tail : List A) → take (length r) (r ++ tail) ≡ r
+take_front [] tail = refl
+take_front (b ∷ r) tail = ap (λ t. b ∷ t) (take_front r tail)
+
+-- The first entries of a list that is written back
+pub front_of : {A : Type 0} (m : ℕ) (new tail whole : List A) → whole ≡ new ++ tail → length new ≡ m → take m whole ≡ new
+front_of m new tail whole is long = ap (take m) is ∙ ap (λ m. take m (new ++ tail)) (sym long) ∙ take_front new tail
+
+-- The result of the three passes over `hi` and `lo`
+pub passes : (x s d size err lead lo_lead : Float) (hi lo rest lo_rest : List Float) (errs : List (Float × Float))
+    → hi ≡ rest ++ (lead ∷ []) → lo ≡ lo_rest ++ (lo_lead ∷ []) → length hi ≡ length lo
+    → ((s, d, size), errs) ≡ traced (summed x) (lead, nought, abs lead) rest
+    → err ≡ folded (erred x) lo_lead (paired (map (product x) errs) lo_rest)
+    → (s + err, d, size) ≡ compensated x hi lo
+passes x s d size err lead lo_lead hi lo rest lo_rest errs hi-is lo-is long first third =
+    let (count, lead-is, rest-is) = parts hi rest lead hi-is in
+    let (lo_count, lo_lead-is, lo_rest-is) = parts lo lo_rest lo_lead lo-is in
+    let same : length lo_rest ≡ length rest = sym lo_count ∙ ap (λ n. n - 1) (sym long) ∙ count in
+    let one = in_one x lead nought (abs lead) lo_lead rest lo_rest (sym same) in
+    let end : (s, d, size, err) ≡ folded (corrected x) (lead, nought, abs lead, lo_lead) (paired rest lo_rest) =
+      ap (λ e. (s, d, size, e)) third
+        ∙ ap (λ (t : (Float × Float × Float) × List (Float × Float)). (t.0.0, t.0.1, t.0.2, folded (erred x) lo_lead (paired (map (product x) t.1) lo_rest))) first
+        ∙ one in
+    let some_lead : eqb (length hi) 0 ≡ false = ap (λ l. eqb (length l) 0) hi-is ∙ nonempty rest in
+    ap (λ (t : Four). (t.0 + t.3, t.1, t.2)) end
+      ∙ ap₂ (λ a b. compensated_from x a b (paired rest lo_rest)) (sym lead-is) (sym lo_lead-is ∙ ap (λ n. get_or lo n nought) (same))
+      ∙ ap₂ (λ a b. compensated_from x (get_or hi (length rest) nought) (get_or lo (length rest) nought) (paired a b))
+          (sym rest-is) (sym lo_rest-is ∙ ap (λ n. take n lo) same)
+      ∙ ap (λ n. compensated_from x (get_or hi n nought) (get_or lo n nought) (paired (take n hi) (take n lo))) (sym count)
+      ∙ sym (if_false _ some_lead _ _)
+  where
+    nonempty : (r : List Float) → eqb (length (r ++ (lead ∷ []))) 0 ≡ false
+    nonempty [] = refl
+    nonempty (a ∷ r) = grind
