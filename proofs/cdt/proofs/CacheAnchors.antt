@@ -8,7 +8,7 @@ from Rattle.cdt.crate.closures {𝓁} use replay-impl-InsertionCache-build-closu
 from Rattle.cdt.crate.proofs.Reads use read
 from Rattle.cdt.specs.Mesh use slot
 from Rattle.cdt.specs.ReplayRuns use Finds
-from Rattle.cdt.types use CdtError
+from Rattle.cdt.types use CdtError, Lost
 from Rattle.core.specs.Traits.Iterator use AddsOk, Collects, Mapping, Maps, Pushes, StartsAs, Steps, Takes, Yields, YieldsFirst
 from RattleOwnership.References use RefValue
 from native.List use get_elem?
@@ -28,7 +28,7 @@ ok_is {a} e = ap (inside a) e
 
 abbrev Placed : List ℕ → ℕ → Result (ℕ × ℕ) CdtError → Type 0
 Placed at v (Ok r) = (t : ℕ) × (get_elem? at (slot v) ≡ Some t) × (r ≡ (v, t))
-Placed at v (Err _) = Unit
+Placed at v (Err e) = e ≡ Lost
 
 mod _ {F : Type 0} (post : F → ℕ → Result (ℕ × ℕ) CdtError → F → Type 𝓁) (f : F) (at : List ℕ)
     (gives : (g : F) (v : ℕ) (x : Result (ℕ × ℕ) CdtError) (h : F) → g ≡ f → post g v x h → (h ≡ f) × Placed at v x) where
@@ -50,6 +50,29 @@ mod _ {F : Type 0} (post : F → ℕ → Result (ℕ × ℕ) CdtError → F → 
       ( r ∷ tail
       , out_is ∙ ap (λ l. l ++ tail) pushed ∙ append_assoc mid [ r ] tail
       , subst (λ l. Finds l at (r ∷ tail)) (sym step.lower.0) (t, there, tail, ap (λ r. r ∷ tail) r-is, found) )
+
+  -- An error comes from a closure call.
+  takes_ok : (xs : List (Result (ℕ × ℕ) CdtError)) (mid : List (ℕ × ℕ)) (e : CdtError) → Takes (AddsOk Pushes) (Ok mid) xs (Err e) → ⊥
+  takes_ok [] mid e is = absurd (grind only is)
+  takes_ok (Err x ∷ xs) mid e (n, (stop, _), more) = absurd (false≢true (sym stop))
+  takes_ok (Ok r ∷ xs) mid e (n, (grown, _, is), more) = takes_ok xs grown e (subst (λ s. Takes (AddsOk Pushes) s xs (Err e)) is more)
+
+  so_far_ok : (start so_far : Result (List (ℕ × ℕ)) CdtError) (xs : List (Result (ℕ × ℕ) CdtError)) (e : CdtError) (first : List (ℕ × ℕ)) → start ≡ Ok first
+      → so_far ≡ Err e → Takes (AddsOk Pushes) start xs so_far → ⊥
+  so_far_ok start so_far xs e first begins is takes =
+      takes_ok xs first e (subst (λ s. Takes (AddsOk Pushes) s xs (Err e)) begins (subst (λ s. Takes (AddsOk Pushes) start xs s) is takes))
+
+  lost : (source : Mapping (Draining ℕ) F) (result : Result (List (ℕ × ℕ)) CdtError) (e : CdtError)
+      → ((g : F) (v : ℕ) (x : CdtError) (h : F) → post g v (Err x) h → x ≡ Lost) → result ≡ Err e
+      → Collects (AddsOk Pushes) Walks (StartsAs (λ it. Ok it) (λ it. it ≡ Some [])) source result → e ≡ Lost
+  lost source result e all is (inl never) = absurd (grind only never)
+  lost source result e all is (inr (rest, after, so_far, (start, xs, (first, _, begins), _, takes), inl (_, done))) =
+      absurd (so_far_ok start so_far xs e first begins (sym done ∙ is) takes)
+  lost source result e all is (inr (rest, after, Ok b, _, inr (Ok x, _, (n, (_, stop), _)))) = absurd (false≢true stop)
+  lost source result e all is (inr (rest, after, Ok b, _, inr (Err x, (v, _, called), (_, stop)))) =
+      (let same : e ≡ x = grind only (stop, is) in same ∙ all rest.function v x after.function called)
+  lost source result e all is (inr (rest, after, Err a, (start, xs, (first, _, begins), _, takes), inr (_, _, _))) =
+      absurd (so_far_ok start (Err a) xs a first begins refl takes)
 
   collected : (source : Mapping (Draining ℕ) F) (result : Result (List (ℕ × ℕ)) CdtError) (out : List (ℕ × ℕ)) → result ≡ Ok out
       → source.function ≡ f → Collects (AddsOk Pushes) Walks (StartsAs (λ it. Ok it) (λ it. it ≡ Some [])) source result
@@ -73,7 +96,7 @@ post2 = (replay-impl-InsertionCache-build-closure-2-FnMut-members record { }).po
 
 placed : (f : Closure) (v : ℕ) (x : Result (ℕ × ℕ) CdtError) (h : Closure) → post2 f v x h → (h ≡ f) × Placed f.t-at.now v x
 placed f v x h called = elim called.lower [
-  | inl way ↦ (way.end-value, subst (Placed f.t-at.now v) (sym way.self-returns) tt)
+  | inl way ↦ (way.end-value, subst (Placed f.t-at.now v) (sym way.self-returns) (grind (way.ok_or.ensures, way.in_err-ok_or.is, way.from.ensures)))
   | inr way ↦
     let there : get_elem? f.t-at.now (slot v) ≡ Some way.in_ok-ok_or.field-0.now =
       grind (read _ _ _ way.get.ensures, way.ok_or.ensures, way.in_ok-ok_or.is, way.deref.ensures, way.slot.ensures) in
@@ -91,3 +114,14 @@ anchors_of source result out at is same collects =
         let (still, there) = placed g v x h called in
         (still ∙ same, subst (λ (c : Closure). Placed c.t-at.now v x) same there))
       source result out is same collects
+
+-- An error of the collection is `Lost`.
+pub anchors_lost : (source : Mapping (Draining ℕ) Closure) (result : Result (List (ℕ × ℕ)) CdtError) (e : CdtError)
+    → result ≡ Err e → Collects (AddsOk Pushes) (Maps (Drains {𝓁} YieldsFirst) post2) (StartsAs (λ it. Ok it) (λ it. it ≡ Some [])) source result
+    → e ≡ Lost
+anchors_lost source result e is collects =
+    lost post2 source.function source.function.t-at.now
+      (λ g v x h same called.
+        let (still, there) = placed g v x h called in
+        (still ∙ same, subst (λ (c : Closure). Placed c.t-at.now v x) same there))
+      source result e (λ g v x h called. (placed g v (Err x) h called).1) is collects
