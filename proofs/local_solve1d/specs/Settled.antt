@@ -410,12 +410,15 @@ mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Floa
 
 -- ---- For a caller
 
+pub valid_walls_in : (domain : ParamDomain) (frame : Frame) → ValidDomain domain → SuitsIn (walls domain) frame → ValidWalls (walls domain)
+valid_walls_in (ParamDomain.Bounded e) frame valid suits = valid
+valid_walls_in (ParamDomain.Periodic period base) frame valid suits = valid_around period base suits.0 valid
+valid_walls_in (ParamDomain.AtLeast from) frame valid suits = valid
+valid_walls_in (ParamDomain.AtMost to) frame valid suits = valid
+valid_walls_in ParamDomain.Unbounded frame valid suits = tt
+
 valid_walls : (domain : ParamDomain) (guess : Float) → ValidDomain domain → Suits (walls domain) guess → ValidWalls (walls domain)
-valid_walls (ParamDomain.Bounded e) guess valid suits = valid
-valid_walls (ParamDomain.Periodic period base) guess valid suits = valid_around period base suits.0 valid
-valid_walls (ParamDomain.AtLeast from) guess valid suits = valid
-valid_walls (ParamDomain.AtMost to) guess valid suits = valid
-valid_walls ParamDomain.Unbounded guess valid suits = tt
+valid_walls domain guess valid suits = valid_walls_in domain (record { guess = guess; most = farthest }) valid (suits_whole (walls domain) guess suits)
 
 -- With Newton's method in a valid domain and the conditions of `Sound`, no call of the function and no result is at a NaN or at an
 -- infinity. The conditions are:
@@ -427,7 +430,8 @@ valid_walls ParamDomain.Unbounded guess valid suits = tt
 -- Then each parameter is in the domain with its margin (`Rests`). On a half line and in the unbounded domain, its size is at most 2^1000,
 -- for each number of iterations: a step has a size of at most 2^941, and such a step from 2^1000 is rounded to 2^1000.
 -- On a half line and in the unbounded domain, the limit of `v` is for each parameter up to 2^1000, and not only for the parameters of the
--- run. Thus the promise is for a function with a limit, for example `min(t, 1) - 0.5`, and it says nothing for `t - 0.5` or `t * t - 2`.
+-- run. Thus the promise is for a function with a limit, for example `min(t, 1) - 0.5`, and it says nothing for `t - 0.5` or `t * t - 2`. The
+-- promise `Stepwise` is stronger: it needs only the values of the run, and it is also for `t - 0.5` and `t * t - 2`.
 -- There is no lower limit for a derivative: the code uses 1 or -1 when the size of the derivative is at most 1e-12.
 abbrev pub NoNan {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → ParamDomain → SolverAlgorithm
     → (desired guess : Float) → (before : State) → Result (Outcome Float) (solve-SolveError E) → (after : State) → Type ℓ
@@ -474,32 +478,46 @@ no_nan post domain algorithm desired guess passes says acceptable also most limi
 
 -- ---- Minimize and Maximize
 
+-- The two ends of the region of `RestsIn`, with the limit `limit` for the sizes.
+abbrev pub lowest_in : Walls → (limit : ℚ) → ℚ
+lowest_in (Walls.Wrap e) _ = val e.min - margin e
+lowest_in (Walls.Clamp e) _ = val e.min
+lowest_in (Walls.Below a) _ = val a
+lowest_in (Walls.Above _) limit = neg limit
+lowest_in Walls.Free limit = neg limit
+
+abbrev pub highest_in : Walls → (limit : ℚ) → ℚ
+highest_in (Walls.Wrap e) _ = val e.max + margin e
+highest_in (Walls.Clamp e) _ = val e.max
+highest_in (Walls.Below _) limit = limit
+highest_in (Walls.Above b) _ = val b
+highest_in Walls.Free limit = limit
+
 -- The two ends of the region of `Rests`.
 abbrev pub lowest : Walls → ℚ
-lowest (Walls.Wrap e) = val e.min - margin e
-lowest (Walls.Clamp e) = val e.min
-lowest (Walls.Below a) = val a
-lowest (Walls.Above _) = neg farthest
-lowest Walls.Free = neg farthest
+lowest bounds = lowest_in bounds farthest
 
 abbrev pub highest : Walls → ℚ
-highest (Walls.Wrap e) = val e.max + margin e
-highest (Walls.Clamp e) = val e.max
-highest (Walls.Below _) = farthest
-highest (Walls.Above b) = val b
-highest Walls.Free = farthest
+highest bounds = highest_in bounds farthest
 
 -- There is room for `most` strides at the two ends: the sizes stay below `R`, which is at most 2^1002. The desired accuracy is at most 1.
--- For the domain [0, 1], the accuracy 1e-9 and 100 iterations, `R` can be 2. In the unbounded domain with the same numbers, `R` can be 2^1001:
--- see `Witness`. The product of `most` and the desired accuracy must be below 1. If not, there is no `R`.
-abbrev pub Roams : Walls → (desired : Float) (most : ℕ) (R : ℚ) → Type 0
-Roams bounds desired most R =
-    IsFinite desired × (val desired ≤ nat 1) × (neg R ≤ lowest bounds - nat most * stride desired R) × (highest bounds + nat most * stride desired R ≤ R)
+-- The product of `most` and the desired accuracy must be below 1. If not, there is no `R`.
+abbrev pub RoamsIn : Walls → (limit : ℚ) → (desired : Float) (most : ℕ) (R : ℚ) → Type 0
+RoamsIn bounds limit desired most R =
+    IsFinite desired × (val desired ≤ nat 1) × (neg R ≤ lowest_in bounds limit - nat most * stride desired R) × (highest_in bounds limit + nat most * stride desired R ≤ R)
     × (R ≤ widest) × (𝟘 ≤ R)
 
--- `t` is a finite double, and it is at most `most` strides outside the region of `Rests`.
+-- The same with the limit 2^1000. For the domain [0, 1], the accuracy 1e-9 and 100 iterations, `R` can be 2. In the unbounded domain with
+-- the same numbers, `R` can be 2^1001: see `Witness`.
+abbrev pub Roams : Walls → (desired : Float) (most : ℕ) (R : ℚ) → Type 0
+Roams bounds = RoamsIn bounds farthest
+
+-- `t` is a finite double, and it is at most `most` strides outside the region of `RestsIn`.
+abbrev pub RoamedIn : Walls → (limit : ℚ) → (desired : Float) (most : ℕ) (R : ℚ) → Float → Type 0
+RoamedIn bounds limit desired most R t = (is_nan t ≡ false) × Reached desired (lowest_in bounds limit) (highest_in bounds limit) R most t
+
 abbrev pub Roamed : Walls → (desired : Float) (most : ℕ) (R : ℚ) → Float → Type 0
-Roamed bounds desired most R t = (is_nan t ≡ false) × Reached desired (lowest bounds) (highest bounds) R most t
+Roamed bounds = RoamedIn bounds farthest
 
 -- With `Minimize` or `Maximize` in a valid domain and the conditions of `Sound`, no call of the function and no result is at a NaN or at an
 -- infinity. The conditions are those of `NoNan`, and `Roams`: the search with Brent's method can go over an end of the domain by one stride in
@@ -511,12 +529,15 @@ NoNanSearch {State = State} {E = E} post domain algorithm desired most guess bef
     → (log : List (Float × Result (Float × Float) E)) × Calls post before log after
       × Lift {0, ℓ} (Each (λ call. Roamed (walls domain) desired most R call.0) log × Ending (Roamed (walls domain) desired most R) result)
 
+pub rest_within : (bounds : Walls) (limit : ℚ) (t : Float) → RestsIn bounds limit t → Good t × (lowest_in bounds limit ≤ val t) × (val t ≤ highest_in bounds limit)
+rest_within (Walls.Wrap _) limit t at = at
+rest_within (Walls.Clamp _) limit t at = at
+rest_within (Walls.Below _) limit t at = (at.0.0, at.1, at.0.2)
+rest_within (Walls.Above _) limit t at = (at.0.0, at.0.1, at.1)
+rest_within Walls.Free limit t at = at
+
 pub rest_in : (bounds : Walls) (t : Float) → Rests bounds t → Good t × (lowest bounds ≤ val t) × (val t ≤ highest bounds)
-rest_in (Walls.Wrap _) t at = at
-rest_in (Walls.Clamp _) t at = at
-rest_in (Walls.Below _) t at = (at.0.0, at.1, at.0.2)
-rest_in (Walls.Above _) t at = (at.0.0, at.0.1, at.1)
-rest_in Walls.Free t at = at
+rest_in bounds t at = rest_within bounds farthest t at
 
 mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (domain : ParamDomain) (algorithm : SolverAlgorithm) (desired : Float) (most : ℕ) (guess : Float)
     (R : ℚ) (valid : ValidDomain domain) (sound : Sound post (walls domain) desired guess) (roams : Roams (walls domain) desired most R) where
