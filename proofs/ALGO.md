@@ -40,7 +40,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `sort` | `sort` | proved |
 | `error` | `errors` | proved |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), and `map` with a `&dyn Executor` is not `None` |
-| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions |
+| `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions. For a quadratic of moderate size, no root is lost: this is a theorem about the exact polynomial at all rational places. For a cubic and a quartic, the critical points of the exact cubic are near the computed ones. Open: that no root of a cubic or a quartic is lost, and the distance from a computed root to the exact one |
 | `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
 | `ode` | `ode` | proved, for the target `x86_64-linux` |
 | `local_solve1d` | `local_solve1d` | proved; a `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value |
@@ -141,7 +141,7 @@ A proof does not say all about the Rust code:
 Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 73 units agree, and the command with
 `--part algo` ends with exit code 0. The units have 1993 functions whose text the program accepts, and 212 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
-these functions have the same text, but they call a function of `different`. The crates with the most of them are `bernstein` (40), `cdt` (28), `polynomial` (19), `placement_chain` (17), `series` (17), `matrix` (6) and `paper_line` (6).
+these functions have the same text, but they call a function of `different`. The crates with the most of them are `bernstein` (40), `cdt` (28), `polynomial` (18), `placement_chain` (17), `series` (17), `matrix` (6) and `paper_line` (6).
 
 `core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
 `compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
