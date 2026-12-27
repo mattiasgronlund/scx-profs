@@ -10,7 +10,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
-| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text agrees |
+| `rational.rs` | 53 | 639 | rational | proved; the text agrees |
 | `units.rs` | 22 | 69 | cert | proved; the text agrees |
 | `invert.rs` | 4 | 16 | cert | proved; the text agrees |
 | `cert.rs` | 22 | 130 | cert | proved; the text agrees |
@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `small_matrix.rs` | 8 | 124 | small | proved; the text agrees |
 | `polygon.rs` | 3 | 26 | small | proved; the text agrees |
 | `exact_sum.rs` | 6 | 26 | small | proved; the text agrees |
-| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text agrees |
+| `series.rs` | 43 | 340 | series | proved; bit equality of `update` with `inv_sqrt` is open on `Ivl`; the text agrees |
 | `transform.rs` | 32 | 224 | place | proved; the text agrees |
 | `motion2.rs` | 21 | 129 | motion | proved, with `onto`; the text agrees |
 | `motion3.rs` | 7 | 112 | motion | proved; the text agrees |
@@ -51,9 +51,10 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi3` | `b1d5ef89` | #970 (`Matrix::jacobi`) |
+| `num-qp2` | `2d399322` | #976, on top of #894 (`dual_qp`; contains `num-land1`) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
-In work: the lane `qp2` (branch `num-qp2`) proves the repair of two faults that #894 leaves in `dual_qp`. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
+ After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
