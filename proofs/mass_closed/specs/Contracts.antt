@@ -1,0 +1,238 @@
+-- What the functions of `closed.rs` promise: each interval holds the exact value for all exact values of its inputs.
+from Rattle.affine.specs.Formulas use y_of
+from Rattle.affine.types use Frame
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
+from Rattle.core.specs.Traits.Cmp use clamped, float_cmp
+from Rattle.interval.specs.Contracts use mid
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_closed.specs.Formulas use
+    Form, cone, corners, cos1sin2, cos2, cos3, cylinder, g0, g1, g2, half, primitive, sin1cos1, sin1cos2, sin2, sphere, torus
+from Rattle.mass_closed.types use Kind, Shape, Trigs, VAxis, flux-Flux, surface-Sense, surface-Surface
+from Rattle.trig.specs.Contracts use IsAngleOf
+from Rattle.vectors.specs.Boxes use part, part_p
+from Rattle.vectors.specs.Contracts use FiniteP, FiniteV
+from Rattle.vectors.types use Axis, Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, canonicalize, fits, le, lt, to_whole, toward_negative
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleOwnership.References use RefValue
+from reals.Analysis.Pi use π
+from reals.Analysis.Trig use cos, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false, true
+from std.Logic use Lift
+from std.Path use ◌≡◌
+
+-- `r` is the next double above (or below) a finite `x`, as `MaybeNan` keeps it.
+abbrev pub IsNext : (x r : Float) → Type 0
+IsNext x r = IsFinite x → (n : Float) × T (fits binary64 n) × IsNextUp binary64 x n × (r ≡ canonicalize n)
+
+abbrev pub IsPrevious : (x r : Float) → Type 0
+IsPrevious x r = IsFinite x → (n : Float) × T (fits binary64 n) × IsNextDown binary64 x n × (r ≡ canonicalize n)
+
+abbrev pub real : Float → ℝ
+real x = rat (val x)
+
+-- ---- The angle of a parameter
+
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub one : Float
+one = lit 0x3ff0000000000000
+
+abbrev pub two : Float
+two = lit 0x4000000000000000
+
+abbrev pub a_half : Float
+a_half = lit 0x3fe0000000000000
+
+abbrev pub a_quarter : Float
+a_quarter = lit 0x3fd0000000000000
+
+-- `tan(pi/8)` as the arcs hold it
+abbrev pub tan_pi_8 : Float
+tan_pi_8 = lit 0x3fda827999fcef32
+
+-- The number of the arc that the code takes for `t`: the one that holds the middle of `t`, with one correction of the quotient
+abbrev pub nearest_arc : (m span : Float) → Float
+nearest_arc m span =
+    let k = to_whole toward_negative binary64 (m /ᶠ span) in
+    cond (lt m (k *ᶠ span)) (k -ᶠ one) (cond (le ((k +ᶠ one) *ᶠ span) m) (k +ᶠ one) k)
+
+abbrev pub within_two : Float → Float
+within_two k = clamped float_cmp k zero one
+
+abbrev pub arc : (t : Ivl) (span : Float) (latitude : Bool) → Float
+arc t span latitude = cond latitude (within_two (nearest_arc (mid t) span)) (nearest_arc (mid t) span)
+
+-- The parameter of the middle of the arc `k`, the factor from the parameter to the tangent, and the angle of the middle in
+-- half turns: as the code rounds them
+abbrev pub middle : (k span : Float) → Float
+middle k span = (k +ᶠ a_half) *ᶠ span
+
+abbrev pub rate : Float → Float
+rate span = two *ᶠ tan_pi_8 /ᶠ span
+
+abbrev pub half_turns : Float → Float
+half_turns k = (two *ᶠ k +ᶠ one) *ᶠ a_quarter
+
+-- `x` is the angle at the parameter `p` on the arc `k`: the middle's angle and twice the arctangent of `rate (p - middle)`.
+-- The three constants are the doubles of the code, and they are finite.
+abbrev pub AngleAt : (k span : Float) (latitude : Bool) (p x : ℝ) → Type 1
+AngleAt k span latitude p x =
+    (w : ℝ) × IsFinite (middle k span) × IsFinite (rate span) × IsFinite (half_turns k)
+    × IsAngleOf ((p - real (middle k span)) * real (rate span)) 𝟙 w
+    × (x ≡ π * real (half_turns k) - cond latitude (π * half) 𝟘 + w + w)
+
+-- On the one arc that the code takes, it holds the angle at each parameter that `t` holds.
+abbrev pub HoldsArc : (t : Ivl) (span : Float) (latitude : Bool) (r : Ivl) → Type 1
+HoldsArc t span latitude r = (p x : ℝ) → Holds t p → AngleAt (arc t span latitude) span latitude p x → Holds r x
+
+-- ---- The constants of a surface
+
+abbrev pub sign : surface-Sense → Float
+sign surface-Sense.Forward = one
+sign surface-Sense.Reversed = lit 0xbff0000000000000
+
+abbrev pub form : Shape → Form
+form (Shape.Sphere r) = sphere (real r)
+form (Shape.Cylinder r) = cylinder (real r)
+form (Shape.Cone r k) = cone (real r) (real k)
+form (Shape.Torus R r) = torus (real R) (real r)
+
+abbrev pub FiniteShape : Shape → Type 0
+FiniteShape (Shape.Sphere r) = IsFinite r
+FiniteShape (Shape.Cylinder r) = IsFinite r
+FiniteShape (Shape.Cone r k) = IsFinite r × IsFinite k
+FiniteShape (Shape.Torus R r) = IsFinite R × IsFinite r
+
+abbrev pub span_of : Shape → Float
+span_of (Shape.Cylinder r) = two *ᶠ lit 0x400921fb54442d18 *ᶠ r /ᶠ lit 0x4010000000000000
+span_of (Shape.Sphere _) = a_quarter
+span_of (Shape.Cone _ _) = a_quarter
+span_of (Shape.Torus _ _) = a_quarter
+
+abbrev pub axis_of_v : Shape → VAxis
+axis_of_v (Shape.Sphere _) = VAxis.Latitude
+axis_of_v (Shape.Torus _ _) = VAxis.Turn
+axis_of_v (Shape.Cylinder _) = VAxis.Height
+axis_of_v (Shape.Cone _ _) = VAxis.Height
+
+abbrev pub Described : Type 0
+Described = Frame × surface-Sense × Shape
+
+-- The frame, the sense and the sizes of a surface that has a closed form
+abbrev pub described : surface-Surface → Option Described
+described (surface-Surface.Sphere s) = Some (s.frame, s.sense, Shape.Sphere s.radius)
+described (surface-Surface.Cylinder s) = Some (s.frame, s.sense, Shape.Cylinder s.radius)
+described (surface-Surface.Cone s) = Some (s.frame, s.sense, Shape.Cone s.radius s.slope)
+described (surface-Surface.Torus s) = Some (s.frame, s.sense, Shape.Torus s.major s.minor)
+described surface-Surface.Other = None
+
+abbrev pub or_own : Option Frame → Frame → Frame
+or_own None own = own
+or_own (Some f) _ = f
+
+abbrev pub seen : Option (RefValue Frame) → Option Frame
+seen None = None
+seen (Some f) = Some f.now
+
+abbrev pub KindOf : Frame → surface-Sense → Shape → flux-Flux → Kind → Type 0
+KindOf f s shape flux k =
+    (k.shape ≡ shape) × (k.det ≡ sign s) × (k.u_span ≡ span_of shape) × (k.v ≡ axis_of_v shape)
+    × (IsFinite (part_p flux.axis f.origin) → IsFinite flux.at
+        → HoldsQ k.h (Q.◌-◌ (val (part_p flux.axis f.origin)) (val flux.at)))
+    × (IsFinite (part flux.axis f.x.field-0) → HoldsQ k.a (val (part flux.axis f.x.field-0)))
+    × (IsFinite (part flux.axis (y_of f)) → HoldsQ k.b (val (part flux.axis (y_of f))))
+    × (IsFinite (part flux.axis f.z.field-0) → HoldsQ k.c (Q.◌*◌ (val (part flux.axis f.z.field-0)) (val (sign s))))
+
+-- `None` exactly for a surface without a closed form. The constants are those of `on`, or of the surface's own frame.
+abbrev pub MakesKind : surface-Surface → Option Frame → flux-Flux → Option Kind → Type 0
+MakesKind s on flux None = described s ≡ None
+MakesKind s on flux (Some k) =
+    (d : Described) × (described s ≡ Some d) × KindOf (or_own on d.0) d.1 d.2 flux k
+
+-- ---- The closed form
+
+abbrev pub Reads : Kind → (h a b z : ℝ) → Type 0
+Reads k h a b z = Holds k.h h × Holds k.a a × Holds k.b b × Holds k.c z
+
+abbrev pub HoldsTrigs : Ivl → Trigs → Type 1
+HoldsTrigs v t = (y : ℝ) → Holds v y
+    → Holds t.sin (sin y) × Holds t.cos (cos y) × Holds t.sin2 (sin2 y (sin y) (cos y)) × Holds t.c2 (cos2 y (sin y) (cos y))
+    × Holds t.s1 (sin1cos1 y (sin y) (cos y)) × Holds t.c3 (cos3 y (sin y) (cos y))
+    × Holds t.sc2 (sin1cos2 y (sin y) (cos y)) × Holds t.m (cos1sin2 y (sin y) (cos y))
+
+abbrev pub HoldsG : Kind → Ivl → Ivl × Ivl × Ivl → Type 1
+HoldsG k v r = FiniteShape k.shape → (h a b z y : ℝ) → Reads k h a b z → Holds v y
+    → Holds r.0 (g0 (form k.shape) h z y) × Holds r.1 (g1 (form k.shape) h z y) × Holds r.2 (g2 (form k.shape) h z y)
+
+abbrev pub HoldsPrim : Kind → (u v r : Ivl) → Type 1
+HoldsPrim k u v r = FiniteShape k.shape → IsFinite k.det → (h a b z x y : ℝ) → Reads k h a b z → Holds u x → Holds v y
+    → Holds r (primitive (form k.shape) (real k.det) h a b z x y)
+
+abbrev pub HoldsBox : Kind → (phi theta : Ivl × Ivl) → Ivl → Type 1
+HoldsBox k phi theta r = FiniteShape k.shape → IsFinite k.det → (h a b z x0 x1 y0 y1 : ℝ) → Reads k h a b z
+    → Holds phi.0 x0 → Holds phi.1 x1 → Holds theta.0 y0 → Holds theta.1 y1
+    → Holds r (corners (primitive (form k.shape) (real k.det) h a b z) x0 x1 y0 y1)
+
+-- `y` is the height, or the angle of the tube or the latitude, at the parameter `p` in `t`.
+abbrev pub VAt : VAxis → (t : Ivl) (p y : ℝ) → Type 1
+VAt VAxis.Height t p y = y ≡ p
+VAt VAxis.Turn t p y = AngleAt (arc t a_quarter false) a_quarter false p y
+VAt VAxis.Latitude t p y = AngleAt (arc t a_half true) a_half true p y
+
+-- It holds the height or the angle at each parameter that `t` holds.
+abbrev pub HoldsTheta : VAxis → (t r : Ivl) → Type 1
+HoldsTheta axis t r = (p y : ℝ) → Holds t p → VAt axis t p y → Holds r y
+
+abbrev pub HoldsKindRect : Kind → (phi v : Ivl × Ivl) → Ivl → Type 1
+HoldsKindRect k phi v r = FiniteShape k.shape → IsFinite k.det → (h a b z x0 x1 p0 p1 y0 y1 : ℝ) → Reads k h a b z
+    → Holds phi.0 x0 → Holds phi.1 x1 → Holds v.0 p0 → Holds v.1 p1 → VAt k.v v.0 p0 y0 → VAt k.v v.1 p1 y1
+    → Holds r (corners (primitive (form k.shape) (real k.det) h a b z) x0 x1 y0 y1)
+
+-- ---- The three functions that the enclosure calls
+
+abbrev pub FiniteFrame : Frame → Type 0
+FiniteFrame f = FiniteP f.origin × FiniteV f.x.field-0 × FiniteV (y_of f) × FiniteV f.z.field-0
+
+-- `P(u, v)` for the frame, the sense, the sizes and the field: the numbers are the exact values of the stored doubles. This is a
+-- primitive of the integrand only for a frame with `Square` (`Primitive.antt`), which the rounded axes of a `Frame` do not have.
+abbrev pub closed_form : Frame → surface-Sense → Shape → flux-Flux → (u v : ℝ) → ℝ
+closed_form f s shape flux = primitive (form shape) (real (sign s)) (real (part_p flux.axis f.origin) - real flux.at)
+    (real (part flux.axis f.x.field-0)) (real (part flux.axis (y_of f)))
+    (real (part flux.axis f.z.field-0) * real (sign s))
+
+abbrev pub HoldsRectOn : surface-Surface → Frame → flux-Flux → (phi theta : Ivl × Ivl) → Option Ivl → Type 1
+HoldsRectOn s f flux phi theta None = Lift {0, 1} (described s ≡ None)
+HoldsRectOn s f flux phi theta (Some r) =
+    (d : Described) × (described s ≡ Some d)
+    × (FiniteFrame f → IsFinite flux.at → FiniteShape d.2 → (x0 x1 y0 y1 : ℝ)
+      → Holds phi.0 x0 → Holds phi.1 x1 → Holds theta.0 y0 → Holds theta.1 y1
+      → Holds r (corners (closed_form f d.1 d.2 flux) x0 x1 y0 y1))
+
+abbrev pub HoldsRectAngles : surface-Surface → flux-Flux → (phi v : Ivl × Ivl) → Option Ivl → Type 1
+HoldsRectAngles s flux phi v None = Lift {0, 1} (described s ≡ None)
+HoldsRectAngles s flux phi v (Some r) =
+    (d : Described) × (described s ≡ Some d)
+    × (FiniteFrame d.0 → IsFinite flux.at → FiniteShape d.2 → (x0 x1 p0 p1 y0 y1 : ℝ)
+      → Holds phi.0 x0 → Holds phi.1 x1 → Holds v.0 p0 → Holds v.1 p1
+      → VAt (axis_of_v d.2) v.0 p0 y0 → VAt (axis_of_v d.2) v.1 p1 y1
+      → Holds r (corners (closed_form d.0 d.1 d.2 flux) x0 x1 y0 y1))
+
+abbrev pub HoldsRect : surface-Surface → flux-Flux → (u v : Ivl × Ivl) → Option Ivl → Type 1
+HoldsRect s flux u v None = Lift {0, 1} (described s ≡ None)
+HoldsRect s flux u v (Some r) =
+    (d : Described) × (described s ≡ Some d)
+    × (FiniteFrame d.0 → IsFinite flux.at → FiniteShape d.2 → (q0 q1 x0 x1 p0 p1 y0 y1 : ℝ)
+      → Holds u.0 q0 → Holds u.1 q1 → AngleAt (arc u.0 (span_of d.2) false) (span_of d.2) false q0 x0 → AngleAt (arc u.1 (span_of d.2) false) (span_of d.2) false q1 x1
+      → Holds v.0 p0 → Holds v.1 p1
+      → VAt (axis_of_v d.2) v.0 p0 y0 → VAt (axis_of_v d.2) v.1 p1 y1
+      → Holds r (corners (closed_form d.0 d.1 d.2 flux) x0 x1 y0 y1))
