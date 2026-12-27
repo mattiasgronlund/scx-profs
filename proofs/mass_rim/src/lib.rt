@@ -8,16 +8,20 @@
 
 use core::num::MaybeNan;
 
-use interval::Ivl;
+use interval::{Ivl, Ring};
+use mass_series::{Capacity, SMALL, Ser};
 use mass_strip::either_way;
-use vectors::Point2;
+use vectors::{Axis, Point2};
 
 ghost { from Rattle.interval.types use Ivl };
 ghost { from Rattle.vectors.types use Point2 };
+ghost { use Rattle.mass_series.types as series_types };
 ghost { from RattleIeee.Float use Float };
 ghost { from reals.Dedekind use ℝ };
 ghost { use Rattle.mass_sum.specs as sum_specs };
 ghost { from native.List use length };
+ghost { use Rattle.interval.specs as plain_specs };
+ghost { from Prim.Native.Nat use ℕ };
 ghost { from std.Logic use ◌⊎◌ };
 
 type Real = MaybeNan<f64>;
@@ -244,4 +248,54 @@ impl Engine {
         }
         next_resum
     }
+}
+
+/// The axis and the origin of the field.
+#[derive(Clone, Copy)]
+#[total]
+pub struct Flux {
+    pub axis: Axis,
+    pub at: Real,
+}
+
+/// `Engine::integrand`, without `top`. `cyclic_to_last` has the text of `Flux::turn`.
+#[total]
+fn integrand<level l>(phi: &[Ser<SMALL>; 3], flux: Flux) -> Ser<SMALL>
+where
+    l >= 1,
+    logic l,
+    ensures { specs.HoldsIntegrand flux.axis flux.at phi.now result }
+{
+    let [x, y, z] = flux.axis.cyclic_to_last([&phi[0], &phi[1], &phi[2]]);
+    let (xt, xs, yt, ys) = (x.deriv_t(), x.deriv_s(), y.deriv_t(), y.deriv_s());
+    let jac = xt * ys - yt * xs;
+    let h = Ser::lift(flux.at) - *z;
+    h * jac
+}
+
+/// A surface with the formulas of its patches.
+pub trait Surface: Copy {
+    /// Why a formula cannot be evaluated.
+    type Fail;
+
+    /// The coefficient of `dt^i ds^j` of the coordinate `k` of the patch's formula at `(x + dt, y + ds)`.
+    ghost taylor: { Self → Point2 Float → ℕ → ℝ → ℝ → ℕ → ℕ → ℝ };
+    /// What `eval` promises.
+    ghost Evaluated: { Self → Point2 Float → (u v : series_types.Ser) → List series_types.Ser → Type 0 };
+    ghost evaluated_law: { (f : Self) → (near : Point2 Float) → (u v : series_types.Ser) → (phi : List series_types.Ser) → Evaluated f near u v phi → specs.HoldsPoint (taylor f near) u v phi };
+
+    fn eval(self, u: &Ser<SMALL>, v: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], Self::Fail>
+        ensures { elim result [ Ok phi ↦ Evaluated self near u.now v.now phi | Err _ ↦ Unit {0} ] };
+}
+
+/// The closure `range` of `rim`: the promise of `Face::read` from that of `eval`.
+#[total]
+pub fn reading<level l, S: Surface>(fc: S, flux: Flux, u: Ivl, v: Ivl, near: Point2) -> Result<Ivl, S::Fail>
+where
+    l >= 1,
+    logic l,
+    ensures { (r : Ivl) → result ≡ Ok r → plain_specs.IsFinite flux.at → specs.HoldsFormula (specs.formula_of flux.axis flux.at (S-Surface.taylor fc near)) u v r }
+{
+    let phi = fc.eval(&Ser::<SMALL>::var_t(u, 1), &Ser::var_s(v, 1), near)?;
+    Ok(integrand(&phi, flux).at(0, 0))
 }
