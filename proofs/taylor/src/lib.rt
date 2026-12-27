@@ -10,20 +10,25 @@ use core::num::MaybeNan;
 use core::ops::{Add, Div, Mul, Sub};
 
 use interval::{Ivl, Ring};
+use trig::ring::TayScalar;
 
 ghost { from Rattle.interval.types use Ivl };
 ghost { use Rattle.interval.specs as interval_specs };
+ghost { use Rattle.trig.specs as trig_specs };
 ghost { from std.Option use none };
 
 type Real = MaybeNan<f64>;
 
 const ZERO_R: Real = 0.0;
 const ONE: Real = 1.0;
+const TWO: Real = 2.0;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const NAN: Real = MaybeNan::new(f64::NAN);
 
 const ZERO: Ivl = Ivl::new(ZERO_R, ZERO_R);
 
+/// The degree of a [`Tm`]'s polynomial.
+pub const TM_DEG: usize = 10;
 /// The most coefficients that a product keeps.
 pub const TM_MAX: usize = 16;
 const FULL: usize = 2 * TM_MAX - 1;
@@ -143,6 +148,9 @@ pub struct TmN<const N: usize> {
     pub rem: Ivl,
 }
 
+/// The arc's rows' Taylor model, of degree [`TM_DEG`].
+pub type Tm = TmN<{ TM_DEG + 1 }>;
+
 impl<const N: usize> TmN<N> {
     /// The constant `x`.
     #[total]
@@ -209,6 +217,107 @@ impl<const N: usize> TmN<N> {
         add0(self.poly_range(), self.rem)
     }
 
+    /// The polynomial `sum_j coeffs[j] t^j` plus `rem`: the terms from the power `N` on are bounded
+    /// over `[-1, 1]` into the remainder.
+    #[total]
+    #[must_use]
+    pub fn from_poly<level l>(coeffs: &[Ivl], rem: Ivl) -> Self
+    where l >= 1, logic l,
+        ensures { specs.HoldsAlso coeffs.now rem result.c result.rem }
+    {
+        let mut c = [ZERO; N];
+        let mut rem = rem;
+        for (j, &x) in coeffs.iter().enumerate() {
+            match c.get_mut(j) {
+                Some(cj) => *cj = x,
+                None => rem = add0(rem, mul0(x, power_range(j))),
+            }
+        }
+        Self { c, rem }
+    }
+
+    /// The polynomial whose coefficients are the numbers `p` (exact points; those from the
+    /// place `N` on are bounded over `[-1, 1]` into the remainder).
+    #[total]
+    #[must_use]
+    pub fn from_points<level l>(p: &[Real]) -> Self
+    where l >= 1, logic l,
+        ensures { specs.HoldsAlso (specs.points_of p.now) specs.nil result.c result.rem }
+    {
+        let mut c = [ZERO; N];
+        let mut rem = ZERO;
+        for (j, &x) in p.iter().enumerate() {
+            match c.get_mut(j) {
+                Some(cj) => *cj = Ivl::from(x),
+                None => rem = add0(rem, mul0(Ivl::from(x), power_range(j))),
+            }
+        }
+        Self { c, rem }
+    }
+
+    /// The polynomial of the coefficients' middles (points), no remainder. A middle can be a NaN or
+    /// infinite: then no function is in the result.
+    #[total]
+    #[must_use]
+    pub fn mid_poly(&self) -> Self
+        ensures { specs.MiddlesOf self.now.c result.c × (result.rem ≡ specs.nil) }
+    {
+        Self {
+            c: self
+                .c
+                .map(|x| if is_zero(x) { ZERO } else { Ivl::from(x.mid()) }),
+            rem: ZERO,
+        }
+    }
+
+    /// This with `r` added to its remainder.
+    #[total]
+    #[must_use]
+    pub fn with_rem<level l>(self, r: Ivl) -> Self
+    where l >= 1, logic l,
+        ensures { specs.AddsRemainder self.c self.rem r result.c result.rem }
+        ensures made { (result.c ≡ self.c) × specs.SumMade self.rem r result.rem }
+    {
+        Self {
+            c: self.c,
+            rem: add0(self.rem, r),
+        }
+    }
+
+    /// This plus the number range `x` (on the constant coefficient). A model with `N = 0` loses `x`.
+    #[total]
+    #[must_use]
+    pub fn add_ivl<level l>(self, x: Ivl) -> Self
+    where l >= 1, logic l,
+        ensures { specs.AddsConstant self.c self.rem x result.c result.rem }
+        ensures made { specs.FirstSum x self.c result.c × (result.rem ≡ self.rem) }
+    {
+        let mut c = self.c;
+        if let Some(c0) = c.first_mut() {
+            *c0 = add0(*c0, x);
+        }
+        Self { c, rem: self.rem }
+    }
+
+    /// The enclosure at one finite `t`: `sum_j c_j t^j + rem`.
+    #[total]
+    #[must_use]
+    pub fn at<level l>(&self, t: Real) -> Ivl
+    where l >= 1, logic l,
+        ensures { specs.HoldsAtPlace self.now.c self.now.rem t result }
+        ensures made { specs.AtMade self.now.c self.now.rem t result }
+    {
+        let mut r = ZERO;
+        let mut pow = Ivl::from(ONE);
+        for (j, &cj) in self.c.iter().enumerate() {
+            if j > 0 {
+                pow = pow * Ivl::from(t);
+            }
+            r = add0(r, mul0(cj, pow));
+        }
+        add0(r, self.rem)
+    }
+
     /// The polynomial of the coefficients `p`, exact.
     #[total]
     fn points(p: &[Real; N]) -> Self
@@ -269,6 +378,55 @@ impl<const N: usize> TmN<N> {
         Self {
             c: qt.c,
             rem: e / r,
+        }
+    }
+
+    /// `sqrt(f)` where f's range over `[-1, 1]` is positive; otherwise the square roots of
+    /// that range's non-negative part (as [`Ivl::sqrt`]), a constant. The result is also that
+    /// constant where the sum of the root and its polynomial can be 0 or less.
+    #[total]
+    #[must_use]
+    pub fn sqrt_tm<level l>(self) -> Self
+    where l >= 1, logic l,
+        ensures { specs.HoldsRootsOf self.c self.rem result.c result.rem }
+        ensures made { specs.RootTm N self.c self.rem result.c result.rem }
+    {
+        let r = self.range();
+        let plain = Self::constant(r.sqrt());
+        if !r.is_positive() {
+            return plain;
+        }
+        // S: the Taylor polynomial of sqrt(p) at t = 0
+        let m = self.middles(r.mid(), |x| x > ZERO_R && x.is_finite());
+        let mut sq = [ZERO_R; N];
+        let s0 = interval::sqrt(m.first().copied().unwrap_or(NAN));
+        for n in 0..N {
+            let v = if n == 0 {
+                s0
+            } else {
+                let mut a = m.get(n).copied().unwrap_or(ZERO_R);
+                for k in 1..n {
+                    let (Some(&sk), Some(&sl)) = (sq.get(k), sq.get(n - k)) else {
+                        continue;
+                    };
+                    a -= sk * sl;
+                }
+                a / (TWO * s0)
+            };
+            if let Some(x) = sq.get_mut(n) {
+                *x = v;
+            }
+        }
+        let st = Self::points(&sq);
+        // sqrt(f) - S = (f - S^2) / (sqrt(f) + S) for every t
+        let num = (self - st * st).range();
+        let den = r.sqrt() + st.poly_range();
+        if !den.is_positive() {
+            return plain;
+        }
+        Self {
+            c: st.c,
+            rem: num / den,
         }
     }
 }
@@ -392,5 +550,27 @@ where l >= 1,
     #[total]
     fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
         (self / d, other / d)
+    }
+}
+
+impl<level l, const N: usize> TayScalar<l> for TmN<N>
+where l >= 1,
+{
+    ghost rooted = { λ a result. specs.RootTm N a.c a.rem result.c result.rem };
+    ghost arced = { λ a result. specs.OfRange trig_specs.ArcLimits N a.c a.rem result.c result.rem };
+    ghost sines = { λ a result. specs.TwoOfRange trig_specs.QuarterLimits N a.c a.rem result.0.c result.0.rem result.1.c result.1.rem };
+
+    #[total]
+    fn sqrt_s(self) -> Self {
+        self.sqrt_tm()
+    }
+    #[total]
+    fn acos_s(self) -> Self {
+        Self::constant(self.range().acos_s())
+    }
+    #[total]
+    fn sin_cos_s(self) -> (Self, Self) {
+        let (s, c) = self.range().sin_cos_s();
+        (Self::constant(s), Self::constant(c))
     }
 }

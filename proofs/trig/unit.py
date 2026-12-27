@@ -74,14 +74,16 @@ UNIT = Unit(
         },
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] mod fmath; pub mod points; pub mod ring; use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        "lib": '#![targets("x86_64-linux")] mod fmath; mod points; mod ring; use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use core::ops::Neg; use interval::{Ivl, Ring, cmax, cmin, wide};"
         " ghost { from RattleIeee.Float use Float }; ghost { from Rattle.interval.types use Ivl };"
         " ghost { from reals.Dedekind use ℝ };"
         " type Real = MaybeNan<f64>;",
         "fmath": "use crate::Real; use core::num::MaybeNan;",
-        "points": "HEAD",
-        "rings": "HEAD",
+        "points": "use core::num::MaybeNan; use core::ops::{Add, Div, Mul, Neg, Sub}; use crate::ring::acos_clamped; use interval::Ivl;"
+        " ghost { from Rattle.interval.types use Ivl }; ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        "rings": "use core::num::MaybeNan; use interval::{Ivl, Ring, wide}; ghost { from reals.Dedekind use ℝ };"
+        " type Real = MaybeNan<f64>;",
     },
     traits={
         ("lib", "Ranged"): (
