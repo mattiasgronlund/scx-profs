@@ -1,3 +1,110 @@
-//! The ranges of a trim over a parameter range: `coeffs2` of `crates/scx-mass/src/patch.rs` and what it calls.
+//! The ranges of a trim over a parameter range: `coeffs2` of `crates/scx-mass/src/patch.rs` and what it calls, for a curve without weights.
+//!
+//! Differences from the Rust text: the dimension is 2, thus `[Ivl; 2]` is `Box2`, `[f64; 2]` is `Point2`, and a loop over the two coordinates is
+//! written for `x` and then for `y`. The functions `grown`, `steps_over` and `run_hull` are blocks of `spans`.
 
 #![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use interval::Ivl;
+use mass_joins::knots::KnotVector;
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const ZERO: Real = 0.0;
+
+/// `[f64; 2]`
+#[derive(Clone, Copy)]
+#[total]
+pub struct Point2 {
+    pub x: Real,
+    pub y: Real,
+}
+
+/// `[Ivl; 2]`
+#[derive(Clone, Copy)]
+#[total]
+pub struct Box2 {
+    pub x: Ivl,
+    pub y: Ivl,
+}
+
+/// The hull boxes of a range: the points and, apart, their derivatives.
+#[derive(Clone, Copy)]
+#[total]
+pub struct Hull {
+    /// The box of the points.
+    pub point: Box2,
+    /// The box of the first derivatives.
+    pub d: Box2,
+}
+
+/// `NurbsCurve<2>` without weights. `specs.CurveWell` has what `NurbsCurve::new` makes sure of.
+pub struct NurbsCurve {
+    knots: KnotVector,
+    points: Vec<Point2>,
+}
+
+impl NurbsCurve {
+    #[total]
+    pub fn knot_vector(&self) -> &KnotVector
+        ensures { result.now ≡ self.now.knots }
+    {
+        &self.knots
+    }
+
+    #[total]
+    pub fn points(&self) -> &[Point2]
+        ensures { result.now ≡ self.now.points }
+    {
+        &self.points
+    }
+}
+
+/// `*x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`: a block of `spans`.
+#[total]
+fn grown(x: Ivl, v: Ivl) -> Ivl
+    ensures { specs.Grows x v result }
+{
+    Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))
+}
+
+/// `(Ivl::from(c1) - Ivl::from(c0)) * k / gap`: a block of `spans`.
+#[total]
+fn step(c0: Real, c1: Real, k: Ivl, gap: Ivl) -> Ivl
+    ensures { specs.IsStep c0 c1 k gap result }
+{
+    (Ivl::from(c1) - Ivl::from(c0)) * k / gap
+}
+
+/// The loop of `spans`: the hull boxes of a polynomial curve's whole spans `s0..=s1`, of their control points and of the hodograph's. `None` for a step of no length.
+#[total]
+fn run_hull(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+    requires { specs.CurveWell curve.now }
+    requires { s0 ≤ s1 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures { elim result [ Some h ↦ specs.HullOfRun curve.now s0 s1 h | None ↦ ⊤ ] }
+{
+    let p = curve.knot_vector().degree();
+    let knots = curve.knot_vector().knots();
+    let points = curve.points();
+    let none = Ivl::new(INFINITY, NEG_INFINITY);
+    let (mut point, mut d) = (Box2 { x: none, y: none }, Box2 { x: none, y: none });
+    let k = Ivl::from(<usize as FloatCast<Real>>::cast(p));
+    for i in s0.checked_sub(p)?..=s1 {
+        let pi = *points.get(i)?;
+        point = Box2 { x: grown(point.x, Ivl::from(pi.x)), y: grown(point.y, Ivl::from(pi.y)) };
+        if i < s1 {
+            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + 1)?);
+            if gap.lo.is_nan() || gap.lo <= ZERO {
+                return None;
+            }
+            let pn = *points.get(i + 1)?;
+            d = Box2 { x: grown(d.x, step(pi.x, pn.x, k, gap)), y: grown(d.y, step(pi.y, pn.y, k, gap)) };
+        }
+    }
+    Some(Hull { point, d })
+}

@@ -1,0 +1,379 @@
+-- Hulls of intervals, also where an end overflows.
+--
+-- `min`, `max` and `Ivl::hull` lose a NaN end of the second interval. So a hull with an interval that holds a number does not always hold it. `Boxed b y` is what
+-- stays true: `b` holds `y`, or one end of `b` is infinite on its own side. The code refuses a hull with an end that is not finite, and then `b` holds `y`.
+-- `Paired` is the state of the ends that makes this work: a NaN end is always beside an infinite one. The product of intervals gives such ends (`product_paired`).
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.interval.specs.Bits use Grown, IsNumber, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Ends use WholeEnds
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.specs.Rounded use FourGrown, GeneralProduct, cmax, cmin, least_four, most_four
+from Rattle.interval.specs.Shapes use hull_first, hull_second
+from Rattle.interval.types use Ivl
+from RattleFloats.Ieee use Float, add, binary64, fin, inf, is_nan, lt, mul, nan, round, sub
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.FloatOps use Made, add_made, mul_made, sub_made
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_mono, ≤_trans
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, ◌≤◌
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵠ◌
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Paired : Ivl → Type 0
+Paired b = (T (is_nan b.lo) → b.hi ≡ inf false) × (T (is_nan b.hi) → b.lo ≡ inf true)
+
+abbrev pub Boxed : Ivl → ℝ → Type 0
+Boxed b y = (b.lo ≡ inf true) ⊎ ((b.hi ≡ inf false) ⊎ (IsNumber b.lo × IsNumber b.hi × Holds b y))
+
+abbrev pub Numbers : Ivl → Type 0
+Numbers b = IsNumber b.lo × IsNumber b.hi
+
+pub boxed_finite : (b : Ivl) (y : ℝ) → IsFinite b.lo → IsFinite b.hi → Boxed b y → Holds b y
+boxed_finite b y l h (inl is) = absurd (subst IsFinite is l)
+boxed_finite b y l h (inr (inl is)) = absurd (subst IsFinite is h)
+boxed_finite b y l h (inr (inr (_, _, holds))) = holds
+
+nan_dec : (f : Float) → T (is_nan f) ⊎ IsNumber f
+nan_dec (fin _ _ _) = inr (λ h. h)
+nan_dec (inf _) = inr (λ h. h)
+nan_dec (nan _ _ _) = inl tt
+
+pub boxed_of : (b : Ivl) (y : ℝ) → Paired b → Holds b y → Boxed b y
+boxed_of b y (p, q) h = elim (nan_dec b.lo) [
+    | inl n ↦ inr (inl (p n))
+    | inr l ↦ elim (nan_dec b.hi) [ | inl n ↦ inl (q n) | inr u ↦ inr (inr (l, u, h)) ] ]
+
+pub finite_number : (f : Float) → IsFinite f → IsNumber f
+finite_number (fin _ _ _) _ h = h
+finite_number (inf _) never _ = absurd never
+finite_number (nan _ _ _) never _ = absurd never
+
+pub point_boxed : (b : Ivl) (c : Float) → (b.lo ≡ c) × (b.hi ≡ c) → IsFinite c → Numbers b
+point_boxed b c (l, h) f = (subst IsNumber (sym l) (finite_number c f), subst IsNumber (sym h) (finite_number c f))
+
+-- ---- `cmin` and `cmax`
+
+cmin_low : (b : Float) → cmin (inf true) b ≡ inf true
+cmin_low (fin _ _ _) = refl
+cmin_low (inf true) = refl
+cmin_low (inf false) = refl
+cmin_low (nan _ _ _) = refl
+
+cmax_high : (b : Float) → cmax (inf false) b ≡ inf false
+cmax_high (fin _ _ _) = refl
+cmax_high (inf true) = refl
+cmax_high (inf false) = refl
+cmax_high (nan _ _ _) = refl
+
+cmin_to_low : (a : Float) → IsNumber a → cmin a (inf true) ≡ inf true
+cmin_to_low (fin _ _ _) _ = refl
+cmin_to_low (inf true) _ = refl
+cmin_to_low (inf false) _ = refl
+cmin_to_low (nan _ _ _) h = absurd (h tt)
+
+cmax_to_high : (a : Float) → IsNumber a → cmax a (inf false) ≡ inf false
+cmax_to_high (fin _ _ _) _ = refl
+cmax_to_high (inf true) _ = refl
+cmax_to_high (inf false) _ = refl
+cmax_to_high (nan _ _ _) h = absurd (h tt)
+
+nan_first : (a b : Float) → T (is_nan a) → (cmin a b ≡ a) × (cmax a b ≡ a)
+nan_first (nan _ _ _) (fin _ _ _) _ = (refl, refl)
+nan_first (nan _ _ _) (inf _) _ = (refl, refl)
+nan_first (nan _ _ _) (nan _ _ _) _ = (refl, refl)
+nan_first (fin _ _ _) _ never = absurd never
+nan_first (inf _) _ never = absurd never
+
+pick : (t : Bool) (a b : Float) → IsNumber a → (t ≡ true → IsNumber b) → IsNumber (cond t b a)
+pick true a b _ k = k refl
+pick false a b h _ = h
+
+less_number : (a b : Float) → lt b a ≡ true → IsNumber b
+less_number a (nan _ _ _) is _ = absurd (grind only is)
+less_number a (fin _ _ _) is h = h
+less_number a (inf _) is h = h
+
+more_number : (a b : Float) → lt a b ≡ true → IsNumber b
+more_number a b is h = more a b is h
+  where
+    more : (a b : Float) → lt a b ≡ true → T (is_nan b) → ⊥
+    more (fin _ _ _) (nan _ _ _) is _ = false≢true is
+    more (inf true) (nan _ _ _) is _ = false≢true is
+    more (inf false) (nan _ _ _) is _ = false≢true is
+    more (nan _ _ _) (nan _ _ _) is _ = false≢true is
+    more _ (fin _ _ _) _ h = h
+    more _ (inf _) _ h = h
+
+pub cmin_number : (a b : Float) → IsNumber a → IsNumber (cmin a b)
+cmin_number a b h = pick (lt b a) a b h (less_number a b)
+
+pub cmax_number : (a b : Float) → IsNumber a → IsNumber (cmax a b)
+cmax_number a b h = pick (lt a b) a b h (more_number a b)
+
+-- ---- The hull of two intervals
+
+pub joins_left : (a b r : Ivl) (y : ℝ) → Joins a b r → Boxed a y → Boxed r y
+joins_left a b r y (l, h) (inl is) = inl (l ∙ ap (λ z. cmin z b.lo) is ∙ cmin_low b.lo)
+joins_left a b r y (l, h) (inr (inl is)) = inr (inl (h ∙ ap (λ z. cmax z b.hi) is ∙ cmax_high b.hi))
+joins_left a b r y (l, h) (inr (inr (m, n, holds))) =
+    inr (inr (subst IsNumber (sym l) (cmin_number a.lo b.lo m), subst IsNumber (sym h) (cmax_number a.hi b.hi n), hull_first a b r (l, h) y holds))
+
+nan_low : (a b r : Ivl) → Joins a b r → Paired a → T (is_nan a.lo) → r.hi ≡ inf false
+nan_low a b r (l, h) (p, _) n = h ∙ ap (λ z. cmax z b.hi) (p n) ∙ cmax_high b.hi
+
+nan_high : (a b r : Ivl) → Joins a b r → Paired a → T (is_nan a.hi) → r.lo ≡ inf true
+nan_high a b r (l, h) (_, q) n = l ∙ ap (λ z. cmin z b.lo) (q n) ∙ cmin_low b.lo
+
+pub joins_right : (a b r : Ivl) (y : ℝ) → Joins a b r → Paired a → Boxed b y → Boxed r y
+joins_right a b r y (l, h) paired boxed = elim (nan_dec a.lo) [
+    | inl n ↦ inr (inl (nan_low a b r (l, h) paired n))
+    | inr m ↦ elim (nan_dec a.hi) [
+        | inl n ↦ inl (nan_high a b r (l, h) paired n)
+        | inr u ↦ go m u boxed ] ]
+  where
+    go : IsNumber a.lo → IsNumber a.hi → Boxed b y → Boxed r y
+    go m u (inl is) = inl (l ∙ ap (cmin a.lo) is ∙ cmin_to_low a.lo m)
+    go m u (inr (inl is)) = inr (inl (h ∙ ap (cmax a.hi) is ∙ cmax_to_high a.hi u))
+    go m u (inr (inr (p, q, holds))) =
+        inr (inr (subst IsNumber (sym l) (cmin_number a.lo b.lo m), subst IsNumber (sym h) (cmax_number a.hi b.hi u), hull_second a b r (l, h) p q y holds))
+
+pub joins_paired : (a b r : Ivl) → Joins a b r → Paired a → Paired r
+joins_paired a b r (l, h) (p, q) =
+    ( (λ n. elim (nan_dec a.lo) [ | inl k ↦ nan_low a b r (l, h) (p, q) k | inr m ↦ absurd (cmin_number a.lo b.lo m (subst (λ z. T (is_nan z)) l n)) ])
+    , (λ n. elim (nan_dec a.hi) [ | inl k ↦ nan_high a b r (l, h) (p, q) k | inr m ↦ absurd (cmax_number a.hi b.hi m (subst (λ z. T (is_nan z)) h n)) ]) )
+
+-- ---- `Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`, from an interval with two number ends
+
+abbrev pub Grows : (x v r : Ivl) → Type 0
+Grows x v r = (r.lo ≡ least x.lo v.lo) × (r.hi ≡ greatest x.hi v.hi)
+
+least_low : (b : Float) → least (inf true) b ≡ inf true
+least_low (fin _ _ _) = refl
+least_low (inf true) = refl
+least_low (inf false) = refl
+least_low (nan _ _ _) = refl
+
+greatest_high : (b : Float) → greatest (inf false) b ≡ inf false
+greatest_high (fin _ _ _) = refl
+greatest_high (inf true) = refl
+greatest_high (inf false) = refl
+greatest_high (nan _ _ _) = refl
+
+-- Between numbers, `min` is `cmin`, but for two equal ends. With a NaN it gives the first.
+least_is : (a b : Float) → IsNumber a → (T (is_nan b) × (least a b ≡ a)) ⊎ (IsNumber b × (least a b ≡ cond (lt a b) a b))
+least_is a (nan _ _ _) _ = inl (tt, grind)
+least_is a (fin s m e) _ = inr ((λ h. h), grind)
+least_is a (inf s) _ = inr ((λ h. h), grind)
+
+greatest_is : (a b : Float) → IsNumber a → (T (is_nan b) × (greatest a b ≡ a)) ⊎ (IsNumber b × (greatest a b ≡ cond (lt b a) a b))
+greatest_is a (nan _ _ _) _ = inl (tt, grind)
+greatest_is a (fin s m e) _ = inr ((λ h. h), grind)
+greatest_is a (inf s) _ = inr ((λ h. h), grind)
+
+either : (P : Float → Type 0) (t : Bool) (a b : Float) → (t ≡ true → P a) → (t ≡ false → P b) → P (cond t a b)
+either P true a b h k = h refl
+either P false a b h k = k refl
+
+not_less : (x y : Float) → IsFinite x → IsFinite y → lt x y ≡ false → val y ≤ᵠ val x
+not_less x y f g is = elim (≤_dec (val y) (val x)) [ | inl h ↦ h | inr h ↦ absurd (subst T is ((lt_iff x y f g).1 h)) ]
+
+less_is : (x y : Float) → IsFinite x → IsFinite y → lt x y ≡ true → val x ≤ᵠ val y
+less_is x y f g is = reals.Rational.RatLaws.ℚ_algebra.total _ _ ((lt_iff x y f g).0 (subst T (sym is) tt))
+
+low_a : (a b : Float) (y : ℝ) → IsNumber b → lt a b ≡ true → AtLeast b y → AtLeast a y
+unfolding AtLeast
+low_a (fin s m e) (fin t n d) y _ is h = ≤_trans _ _ _ (rat_mono _ _ (less_is (fin s m e) (fin t n d) tt tt is)) h
+low_a (inf true) _ y _ is h = tt
+low_a (nan _ _ _) _ y _ is h = tt
+low_a (inf false) (fin _ _ _) y _ is h = absurd (false≢true is)
+low_a (inf false) (inf true) y _ is h = absurd (false≢true is)
+low_a (inf false) (inf false) y _ is h = h
+low_a (fin _ _ _) (inf false) y _ is h = absurd h
+low_a (fin _ _ _) (inf true) y _ is h = absurd (false≢true is)
+low_a _ (nan _ _ _) y n is h = absurd (n tt)
+
+low_b : (a b : Float) (y : ℝ) → IsNumber a → IsNumber b → lt a b ≡ false → AtLeast a y → AtLeast b y
+unfolding AtLeast
+low_b (fin s m e) (fin t n d) y _ _ is h = ≤_trans _ _ _ (rat_mono _ _ (not_less (fin s m e) (fin t n d) tt tt is)) h
+low_b _ (inf true) y _ _ is h = tt
+low_b (inf false) _ y _ _ is h = absurd h
+low_b (fin _ _ _) (inf false) y _ _ is h = absurd (false≢true (sym is))
+low_b (inf true) (inf false) y _ _ is h = absurd (false≢true (sym is))
+low_b (inf true) (fin _ _ _) y _ _ is h = absurd (false≢true (sym is))
+low_b (nan _ _ _) _ y n _ is h = absurd (n tt)
+low_b _ (nan _ _ _) y _ n is h = tt
+
+high_a : (a b : Float) (y : ℝ) → IsNumber b → lt b a ≡ true → AtMost b y → AtMost a y
+unfolding AtMost
+high_a (fin s m e) (fin t n d) y _ is h = ≤_trans _ _ _ h (rat_mono _ _ (less_is (fin t n d) (fin s m e) tt tt is))
+high_a (inf false) _ y _ is h = tt
+high_a (nan _ _ _) _ y _ is h = tt
+high_a (inf true) (fin _ _ _) y _ is h = absurd (false≢true is)
+high_a (inf true) (inf false) y _ is h = absurd (false≢true is)
+high_a (inf true) (inf true) y _ is h = h
+high_a (fin _ _ _) (inf true) y _ is h = absurd h
+high_a (fin _ _ _) (inf false) y _ is h = absurd (false≢true is)
+high_a _ (nan _ _ _) y n is h = absurd (n tt)
+
+high_b : (a b : Float) (y : ℝ) → IsNumber a → IsNumber b → lt b a ≡ false → AtMost a y → AtMost b y
+unfolding AtMost
+high_b (fin s m e) (fin t n d) y _ _ is h = ≤_trans _ _ _ h (rat_mono _ _ (not_less (fin t n d) (fin s m e) tt tt is))
+high_b _ (inf false) y _ _ is h = tt
+high_b (inf true) _ y _ _ is h = absurd h
+high_b (fin _ _ _) (inf true) y _ _ is h = absurd (false≢true (sym is))
+high_b (inf false) (inf true) y _ _ is h = absurd (false≢true (sym is))
+high_b (inf false) (fin _ _ _) y _ _ is h = absurd (false≢true (sym is))
+high_b (nan _ _ _) _ y n _ is h = absurd (n tt)
+high_b _ (nan _ _ _) y _ n is h = tt
+
+pub grows_number : (x v r : Ivl) → Grows x v r → Numbers x → Numbers r
+grows_number x v r (l, h) (m, n) =
+    ( subst IsNumber (sym l) (elim (least_is x.lo v.lo m) [ | inl (_, is) ↦ subst IsNumber (sym is) m | inr (k, is) ↦ subst IsNumber (sym is) (either IsNumber (lt x.lo v.lo) _ _ (λ _. m) (λ _. k)) ])
+    , subst IsNumber (sym h) (elim (greatest_is x.hi v.hi n) [ | inl (_, is) ↦ subst IsNumber (sym is) n | inr (k, is) ↦ subst IsNumber (sym is) (either IsNumber (lt v.hi x.hi) _ _ (λ _. n) (λ _. k)) ]) )
+
+pub grows_left : (x v r : Ivl) (y : ℝ) → Grows x v r → Numbers x → Boxed x y → Boxed r y
+grows_left x v r y (l, h) _ (inl is) = inl (l ∙ ap (λ z. least z v.lo) is ∙ least_low v.lo)
+grows_left x v r y (l, h) _ (inr (inl is)) = inr (inl (h ∙ ap (λ z. greatest z v.hi) is ∙ greatest_high v.hi))
+grows_left x v r y (l, h) (m, n) (inr (inr (_, _, (low, high)))) =
+    let (m', n') = grows_number x v r (l, h) (m, n) in
+    inr (inr (m', n',
+      ( subst (λ z. AtLeast z y) (sym l) (elim (least_is x.lo v.lo m) [
+          | inl (_, is) ↦ subst (λ z. AtLeast z y) (sym is) low
+          | inr (k, is) ↦ subst (λ z. AtLeast z y) (sym is) (either (λ z. AtLeast z y) (lt x.lo v.lo) _ _ (λ _. low) (λ f. low_b x.lo v.lo y m k f low)) ])
+      , subst (λ z. AtMost z y) (sym h) (elim (greatest_is x.hi v.hi n) [
+          | inl (_, is) ↦ subst (λ z. AtMost z y) (sym is) high
+          | inr (k, is) ↦ subst (λ z. AtMost z y) (sym is) (either (λ z. AtMost z y) (lt v.hi x.hi) _ _ (λ _. high) (λ f. high_b x.hi v.hi y n k f high)) ]) )))
+
+least_to_low : (a : Float) → IsNumber a → least a (inf true) ≡ inf true
+least_to_low (fin _ _ _) _ = refl
+least_to_low (inf true) _ = refl
+least_to_low (inf false) _ = refl
+least_to_low (nan _ _ _) h = absurd (h tt)
+
+greatest_to_high : (a : Float) → IsNumber a → greatest a (inf false) ≡ inf false
+greatest_to_high (fin _ _ _) _ = refl
+greatest_to_high (inf true) _ = refl
+greatest_to_high (inf false) _ = refl
+greatest_to_high (nan _ _ _) h = absurd (h tt)
+
+pub grows_right : (x v r : Ivl) (y : ℝ) → Grows x v r → Numbers x → Boxed v y → Boxed r y
+grows_right x v r y (l, h) (m, n) (inl is) = inl (l ∙ ap (least x.lo) is ∙ least_to_low x.lo m)
+grows_right x v r y (l, h) (m, n) (inr (inl is)) = inr (inl (h ∙ ap (greatest x.hi) is ∙ greatest_to_high x.hi n))
+grows_right x v r y (l, h) (m, n) (inr (inr (k, k', (low, high)))) =
+    let (m', n') = grows_number x v r (l, h) (m, n) in
+    inr (inr (m', n',
+      ( subst (λ z. AtLeast z y) (sym l) (elim (least_is x.lo v.lo m) [
+          | inl (never, _) ↦ absurd (k never)
+          | inr (_, is) ↦ subst (λ z. AtLeast z y) (sym is) (either (λ z. AtLeast z y) (lt x.lo v.lo) _ _ (λ t. low_a x.lo v.lo y k t low) (λ _. low)) ])
+      , subst (λ z. AtMost z y) (sym h) (elim (greatest_is x.hi v.hi n) [
+          | inl (never, _) ↦ absurd (k' never)
+          | inr (_, is) ↦ subst (λ z. AtMost z y) (sym is) (either (λ z. AtMost z y) (lt v.hi x.hi) _ _ (λ t. high_a x.hi v.hi y k' t high) (λ _. high)) ]) )))
+
+-- ---- The ends of a product
+
+round_number : (r : Float) (q : ℚ) → Made binary64 r q → IsNumber r
+round_number r q (s, a, c, C, is, e) = subst IsNumber (sym is) λ h. false≢true (sym (is_nan-round binary64 s a c) ∙ of_T _ h)
+  where
+    of_T : (b : _) → T b → b ≡ true
+    of_T true _ = refl
+    of_T false never = absurd never
+
+add_number : (a b : Float) → IsNumber a → IsFinite b → IsNumber (add binary64 a b)
+add_number (fin s m e) (fin t n d) _ _ = round_number _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+add_number (inf true) (fin t n d) _ _ = λ h. h
+add_number (inf false) (fin t n d) _ _ = λ h. h
+add_number (nan _ _ _) _ h _ = absurd (h tt)
+add_number _ (inf _) _ never = absurd never
+add_number _ (nan _ _ _) _ never = absurd never
+
+down_number : (x : Float) → IsNumber x → T (is_nan (grown_down x)) → x ≡ inf false
+down_number (nan _ _ _) h _ = absurd (h tt)
+down_number (inf false) _ _ = refl
+down_number (inf true) _ n = absurd n
+down_number (fin s m e) _ n = absurd (go (direct_widening (size_of (fin s m e))) (add_number _ _ (round_number _ _ (mul_made binary64 (fin false m e) (lit 0x3cb092c04a82e8cc) tt tt)) tt) n)
+  where
+    go : (w : Float) → IsNumber w → IsNumber (sub binary64 (fin s m e) w)
+    go (fin t k d) _ = round_number _ _ (sub_made binary64 (fin s m e) (fin t k d) tt tt)
+    go (inf true) _ = λ h. h
+    go (inf false) _ = λ h. h
+    go (nan _ _ _) h = absurd (h tt)
+
+up_number : (x : Float) → IsNumber x → T (is_nan (grown_up x)) → x ≡ inf true
+up_number (nan _ _ _) h _ = absurd (h tt)
+up_number (inf true) _ _ = refl
+up_number (inf false) _ n = absurd n
+up_number (fin s m e) _ n = absurd (go (direct_widening (size_of (fin s m e))) (add_number _ _ (round_number _ _ (mul_made binary64 (fin false m e) (lit 0x3cb092c04a82e8cc) tt tt)) tt) n)
+  where
+    go : (w : Float) → IsNumber w → IsNumber (add binary64 (fin s m e) w)
+    go (fin t k d) _ = round_number _ _ (add_made binary64 (fin s m e) (fin t k d) tt tt)
+    go (inf true) _ = λ h. h
+    go (inf false) _ = λ h. h
+    go (nan _ _ _) h = absurd (h tt)
+
+-- If the least of two numbers is +inf, both are.
+least_top : (a b : Float) → IsNumber b → cmin a b ≡ inf false → (a ≡ inf false) × (b ≡ inf false)
+least_top a b n is = go (lt b a) refl is
+  where
+    top : (a b : Float) → IsNumber b → lt b a ≡ false → a ≡ inf false → b ≡ inf false
+    top a (fin _ _ _) _ f is = absurd (false≢true (sym f ∙ ap (lt (fin _ _ _)) is))
+    top a (inf true) _ f is = absurd (false≢true (sym f ∙ ap (lt (inf true)) is))
+    top a (inf false) _ f is = refl
+    top a (nan _ _ _) n f is = absurd (n tt)
+    none_above : (a b : Float) → lt b a ≡ true → b ≡ inf false → ⊥
+    none_above (fin _ _ _) b t is = false≢true (sym (ap (λ z. lt z (fin _ _ _)) is) ∙ t)
+    none_above (inf true) b t is = false≢true (sym (ap (λ z. lt z (inf true)) is) ∙ t)
+    none_above (inf false) b t is = false≢true (sym (ap (λ z. lt z (inf false)) is) ∙ t)
+    none_above (nan s p q) b t is = false≢true (sym (ap (λ z. lt z (nan s p q)) is) ∙ t)
+    go : (t : Bool) → lt b a ≡ t → cond t b a ≡ inf false → (a ≡ inf false) × (b ≡ inf false)
+    go true t is = absurd (none_above a b t is)
+    go false f is = (is, top a b n f is)
+
+most_bottom : (a b : Float) → IsNumber b → cmax a b ≡ inf true → (a ≡ inf true) × (b ≡ inf true)
+most_bottom a b n is = go (lt a b) refl is
+  where
+    top : (a b : Float) → IsNumber b → lt a b ≡ false → a ≡ inf true → b ≡ inf true
+    top a (fin _ _ _) _ f is = absurd (false≢true (sym f ∙ ap (λ z. lt z (fin _ _ _)) is))
+    top a (inf false) _ f is = absurd (false≢true (sym f ∙ ap (λ z. lt z (inf false)) is))
+    top a (inf true) _ f is = refl
+    top a (nan _ _ _) n f is = absurd (n tt)
+    none_below : (a b : Float) → lt a b ≡ true → b ≡ inf true → ⊥
+    none_below (fin s m e) b t is = false≢true (sym (ap (lt (fin s m e)) is) ∙ t)
+    none_below (inf true) b t is = false≢true (sym (ap (lt (inf true)) is) ∙ t)
+    none_below (inf false) b t is = false≢true (sym (ap (lt (inf false)) is) ∙ t)
+    none_below (nan s p q) b t is = false≢true (sym (ap (lt (nan s p q)) is) ∙ t)
+    go : (t : Bool) → lt a b ≡ t → cond t b a ≡ inf true → (a ≡ inf true) × (b ≡ inf true)
+    go true t is = absurd (none_below a b t is)
+    go false f is = (is, top a b n f is)
+
+whole_paired : (r : Ivl) → WholeEnds r → Paired r
+whole_paired r (l, h) = ((λ n. h), (λ n. l))
+
+pub product_paired : (a b r : Ivl) → GeneralProduct a b r → Paired r
+product_paired a b r made = go _ _ _ _ made
+  where
+    go : (w x y z : Float) → FourGrown w x y z r → Paired r
+    go w x y z (a, b, c, d, e) =
+        elim (nan_dec w) [ | inl n ↦ whole_paired r (a n) | inr nw ↦
+        elim (nan_dec x) [ | inl n ↦ whole_paired r (b n) | inr nx ↦
+        elim (nan_dec y) [ | inl n ↦ whole_paired r (c n) | inr ny ↦
+        elim (nan_dec z) [ | inl n ↦ whole_paired r (d n) | inr nz ↦
+          let (l, h) = e nw nx ny nz in
+          ( (λ n.
+              let bottom = down_number (least_four w x y z) (cmin_number (cmin (cmin w x) y) z (cmin_number (cmin w x) y (cmin_number w x nw))) (subst (λ f. T (is_nan f)) l n) in
+              let (p, iz) = least_top (cmin (cmin w x) y) z nz bottom in
+              let (q, iy) = least_top (cmin w x) y ny p in
+              let (iw, ix) = least_top w x nx q in
+              h ∙ ap grown_up (ap (λ z'. cmax (cmax (cmax w x) y) z') iz ∙ cmax_to_high (cmax (cmax w x) y) (cmax_number (cmax w x) y (cmax_number w x nw))))
+          , (λ n.
+              let top = up_number (most_four w x y z) (cmax_number (cmax (cmax w x) y) z (cmax_number (cmax w x) y (cmax_number w x nw))) (subst (λ f. T (is_nan f)) h n) in
+              let (p, iz) = most_bottom (cmax (cmax w x) y) z nz top in
+              l ∙ ap grown_down (ap (λ z'. cmin (cmin (cmin w x) y) z') iz ∙ cmin_to_low (cmin (cmin w x) y) (cmin_number (cmin w x) y (cmin_number w x nw)))) ) ] ] ] ]
