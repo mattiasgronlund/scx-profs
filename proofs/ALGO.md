@@ -150,9 +150,9 @@ for their new text are in work:
 - `ordered_solve`: `Band`, `Normal` and `Storage`.
 - `affine`: `Affine::axis_lengths`.
 
-The 72 units have 2130 functions whose text the program accepts, and 64 functions in `different`. A function
+The 72 units have 2152 functions whose text the program accepts, and 44 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
-these functions have the same text, but they call a function of `different`. The crates with the most of them are `polynomial` (18) and `cdt` (13).
+these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
 
 `core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
 `compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
