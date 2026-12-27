@@ -13,6 +13,7 @@ UNIT = Unit(
         ("lib", "neg"): "taylor",
         ("lib", "sub0"): "taylor",
         ("lib", "mul0"): "taylor",
+        ("lib", "TmN::constant"): "taylor",
         ("lib", "TmN::whole"): "taylor",
         ("lib", "TmN::scale"): "taylor",
         ("lib", "TmN::poly_range"): "taylor",
@@ -25,13 +26,13 @@ UNIT = Unit(
     impls={},
     left_out={
         "taylor": (
-            "TmN::constant", "TmN::from_poly", "TmN::from_points", "TmN::mid_poly", "TmN::with_rem",
+            "TmN::from_poly", "TmN::from_points", "TmN::mid_poly", "TmN::with_rem",
             "TmN::add_ivl", "TmN::at", "TmN::recip", "TmN::sqrt_tm", "TmN::sin_cos_s", "TmN::acos_s",
             "<TmN as Add>", "<TmN as Sub>", "<TmN as Mul>", "<TmN as Div>", "<TmN as Ring>",
         ),
     },
     rattle_only={},
     not_proved=(
-        "the operators of `TmN`, `constant`, `recip` and `Ring for TmN`: not written yet",
+        "the operators of `TmN`, `recip` and `Ring for TmN`: not written yet",
     ),
 )
