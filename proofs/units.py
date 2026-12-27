@@ -1280,6 +1280,43 @@ ERF_LAST = Unit(
     taken={("lib", "LADDER"): "rt_base"},
 )
 
+ERF = Unit(
+    name="erf",
+    rust={
+        "erf": f"{FMATH}/erf.rs",
+        "tables": f"{FMATH}/tables.rs",
+        "dd": f"{FMATH}/dd.rs",
+    },
+    rattle={
+        "lib": "proofs/fmath_erf/src/lib.rt",
+        "rt_tables": "proofs/fmath_erf/src/tables.rt",
+    },
+    functions={
+        ("lib", "erf_ratio"): "erf",
+        ("lib", "scaled"): "erf",
+    },
+    imports={
+        "erf": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_if": "super::dd",
+            "round_scaled_if": "super::dd",
+            "exp_core": "super::exp",
+            "ERF": "super::tables",
+            "ERF_TAIL": "super::tables",
+            "ERFCX": "super::tables",
+            "two_prod": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "mod tables; use core::num::MaybeNan; use fmath_dd::{add, mul, two_prod};"
+        " use tables::{ERF, ERF_TAIL, ERFCX}; type Real = MaybeNan<f64>;",
+        "rt_tables": "type ErfcxRow = ([(f64, f64); 6], [f64; 17]);",
+    },
+    taken={("lib", "ERF"): "rt_tables", ("lib", "ERF_TAIL"): "rt_tables", ("lib", "ERFCX"): "rt_tables"},
+)
+
 DEGREES_RARE = Unit(
     name="degrees_rare",
     rust={"degrees": f"{FMATH}/degrees.rs", "trig": f"{FMATH}/trig.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1460,6 +1497,7 @@ UNITS = (
     ANGLE_LAST,
     POWER_LAST,
     ERF_LAST,
+    ERF,
     DEGREES_RARE,
     POWER_RARE,
 )
