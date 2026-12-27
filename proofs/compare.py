@@ -147,7 +147,7 @@ LEX = re.compile(
     |(?P<raw>\b(?:br|cr|r|b|c)\#*")
     |(?P<s>"(?:[^"\\]|\\.)*")
     |(?P<life>'[A-Za-z_]\w*(?!')|'(?:[^'\\]|\\[^u]|\\u\{[0-9a-fA-F]+\})')
-    |(?P<hex>0x[0-9a-fA-F_]+)
+    |(?P<hex>0x[0-9a-fA-F_]+|0b[01][01_]*)
     |(?P<f>\d[\d_]*(?:\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?|[eE][+-]?\d[\d_]*))
     |(?P<i>\d[\d_]*)
     |(?P<id>[^\W\d]\w*)
@@ -155,6 +155,7 @@ LEX = re.compile(
     re.X | re.S,
 )
 SUFFIX = {"f64", "u128", "u64", "i64", "u32", "i32", "usize"}
+GENERIC_SUFFIX = {"i128", "u16", "i16", "u8", "i8", "isize"}  # Only for the generic units.
 
 
 def bits(x):
@@ -167,7 +168,7 @@ def real(b):
 
 @functools.lru_cache(maxsize=64)
 def lex(text, generic=False):
-    """The tokens of `text`, and the place of each one. A file of a generic unit can have an `i128`, and `1.` (rule 43)."""
+    """The tokens of `text`, and the place of each one. A file of a generic unit can have the numbers of `GENERIC_SUFFIX`, and `1.` (rule 43)."""
     if re.search(r"\r(?!\n)", text):  # Rust does not end a comment there.
         raise Differs("a file has a carriage return inside a line")
     out, at, i = [], [], 0
@@ -191,7 +192,7 @@ def lex(text, generic=False):
         if kind in ("hex", "i", "f"):
             s = re.compile(r"[^\W\d]\w*").match(text, i)
             if s:
-                if s[0] not in SUFFIX and not (generic and s[0] == "i128") or kind == "f" and s[0] != "f64":
+                if s[0] not in SUFFIX and not (generic and s[0] in GENERIC_SUFFIX) or kind == "f" and s[0] != "f64":
                     raise Differs(f"the number {word}{s[0]} is not known")
                 i = s.end()
                 kind = "f" if s[0] == "f64" else "k"
@@ -202,7 +203,7 @@ def lex(text, generic=False):
             if kind == "f":
                 tok = ("f", bits(float(digits)))
             else:
-                number = int(digits, 16 if digits.startswith("0x") else 10)
+                number = int(digits, {"0x": 16, "0b": 2}.get(digits[:2], 10))
                 tok = ("k", number, s[0]) if s else ("i", number)
         else:
             tok = ({"life": "p"}.get(kind, kind), word)
@@ -1348,13 +1349,31 @@ def has_algo(scx):
     return (scx / ALGO).is_file()
 
 
+def parents(path):
+    """The files whose `mod` lines lead to the file `path`, from `lib.rs`: `a/mod.rs` or `a.rs` for `a/b.rs`."""
+    src, rest = re.fullmatch(r"(crates/scx-\w+/src/)(.*)\.rs", path).groups()
+    parts = rest.split("/")
+    if parts[-1] in ("lib", "mod"):
+        parts.pop()
+    out = [(f"{src}lib.rs",)] if parts else []
+    return out + [(f"{src}{'/'.join(parts[:n])}/mod.rs", f"{src}{'/'.join(parts[:n])}.rs") for n in range(1, len(parts))]
+
+
 def modules_of(rust, scx=ROOT):
     """The modules of the Rust files are the files with their names."""
-    wanted = {module(x) for x in rust}
-    for path in ("crates/scx-num/src/lib.rs", f"{FMATH}/mod.rs", ALGO):
+    wanted, above = {module(x) for x in rust}, {("crates/scx-num/src/lib.rs",), (f"{FMATH}/mod.rs", f"{FMATH}.rs")}
+    if has_algo(scx):  # `main` says when the repository does not have it.
+        above.add((ALGO,))
+    for x in rust:
+        if has_algo(scx) or not x.startswith(ALGO.removesuffix("lib.rs")):
+            above |= {*parents(x)}
+            wanted |= {module(p[-1]) for p in parents(x)[1:]}
+    for paths in sorted(above):
+        there = [p for p in paths if (scx / p).is_file()]
+        if len(there) != 1:
+            raise Differs(f"there must be one of the files {', '.join(paths)}")
+        path = there[0]
         here, found = module(path), []
-        if path == ALGO and not has_algo(scx):  # `main` says so.
-            continue
         for x in items((scx / path).read_bytes().decode(), False):
             if x.kind == "macro_rules" and x.ts[2:3] in [[word(m)] for m in MACROS] or "macro_use" in " ".join(x.odd):
                 raise Differs(f"`{path}` can give a macro of the rules 40 and 46 another meaning")
