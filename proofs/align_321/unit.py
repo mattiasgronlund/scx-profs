@@ -9,7 +9,8 @@ UNIT = Unit(
     generic=True,
     rust={"align_321": "crates/scx-algo/src/geom/align_321.rs"},
     rattle={"lib": "proofs/align_321/src/lib.rt"},
-    functions={("lib", n): "align_321" for n in FUNCTIONS},
+    functions={("lib", n): "align_321" for n in FUNCTIONS}
+    | {("lib", n): "align_321" for n in ("fit_primary", "align_321",)},
     enums={("lib", n): "align_321" for n in ("Primary", "Secondary", "Align321Error")},
     structs={("lib", n): "align_321" for n in ("PrimaryFit", "Aligned")},
     consts={("lib", "DEFAULT_TOL"): "align_321"},
@@ -31,14 +32,15 @@ UNIT = Unit(
     underived={("lib", n): ("PartialEq",) for n in ("Primary", "Secondary", "PrimaryFit", "Aligned")},
     left_out={"align_321": ("<Align321Error as fmt::Display>", "<Align321Error as std::error::Error>")},
     different={
-        ("lib", "fit_primary"): ("align_321", "it is the same, and it calls `best_fit_plane`"),
-        ("lib", "align_321"): ("align_321", "it is the same, and it calls `fit_primary`"),
     },
     complete=("align_321",),
     not_proved=(
         "The distance of the motion from the exact rigid motion for origins above 2^498, or for a target frame whose axes are not"
         " within 11 / 2^52 of unit and square (`specs/Distance.antt` has the limits for the other frames).",
-        "The distance of the source frame from the frame that exact arithmetic gives for the same features.",
+        "The distance from exact arithmetic for a secondary way with a field above 2^599 or a length below 2^-900. Between these limits and"
+        " those of `IsSteady` (2^499 and 2^-450), the caller must give the limit for the angle between this way and the normal.",
+        "For fitted points, the distance of the normal from that of the exact least-squares plane: this is a subject of `fit`. The exact"
+        " source frame here has the normal of the fitted plane.",
         "That `rms` is finite: it can be infinite for finite points.",
         "The text of the errors (`Display`).",
     ),

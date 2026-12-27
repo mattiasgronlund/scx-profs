@@ -41,8 +41,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the accuracy of the Jacobi solver (lane `jacobi2`), the bounds of the exact paths of `arcs2d` (lane
-`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (lanes `inv950` and
+In work: a repair of the tangent in `Matrix::jacobi` (lane `jacobi3`, SCX branch `num-jacobi-small-turn`, local), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
 `svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -163,6 +162,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
+- `Matrix::jacobi` (repeated with the real Rust code): `is_zero((h.abs() + g) - h.abs())` is true for each entry below about 1e-14, thus `t = x / h` can be very large. A 5x5
+  matrix with entries below 1.7e-8 (the block [[2e-12, 1e-14], [1e-14, 2.0000000000000004e-12]] and a 3x3 block that needs four sweeps) gives `Ok` with the values
+  +-0.2476. For 3 rows the accuracy is proved (`JacobiResult`) with the condition `Gentle`, which is proved for at most three sweeps. No bad case with 3 rows is known.
 - `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
 - `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
@@ -208,6 +210,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
 - `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
 
+- `Affine::inverse` (SCX #950, repeated with the real Rust code):
+  - The calculated determinant can be exactly 0 for a map with the verdict `Yes` (cancellation; two maps in `num-inv950`). `main` then gives infinite entries, #950 gives
+    `None`. It can be 0 or have the wrong sign only if the exact scaled determinant is at most 247/2^53 (`Accuracy.sign_is_right`). No map with a wrong sign is known.
+  - "This changes no bit of an inverse whose products stay in the range without it" is false: columns [k,k,k], [k,t,0], [k,0,t], k = 1e90, t = 1e-90 give -5e-271 on
+    `main` and -0 in #950.
 - `Frame::transformed` (measured with the real Rust code):
   - "`None` when the image is not finite or `a` flattens the frame" is false: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives `None` for k = 2^511, 2^600,
     2^-400 and 2^-540.
@@ -247,10 +254,12 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
-  Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
-- `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
-  (`rounded_once_bound`), `SWEEP_BOUND`, and that an answer of `third_by_sweep_filtered` or `third_by_radius_filtered` is within its bound: their contracts
-  give only the formulas. About 36000 measured answers of the functions without a radius path were all in their bounds.
+- `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
+  `RadiusLaws`, `UnitLaws`). Open: that the selected middle of the two radius functions is the exact nearest one (the laws say "one of the four exact
+  middles"), and the bound of `third_by_radius_exact` for sizes between about 2^-1023 and 2^-1019.
+- `arcs2d`, false promise (repeated with the real Rust code): the bound of `third_by_radius_exact` is too small for sizes below about 2^-1023. In units of
+  2^-1074, s = (1,0), e = (1,4), h = (40,-40), r = 3 give (4,2) with the bound 2; the nearest exact middle is 2.236 units away. Proved in its place: the error
+  is at most the bound plus 2^-1073.
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.

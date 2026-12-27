@@ -32,7 +32,7 @@ UNIT = Unit(
     functions={
         **{("place_rt", n): "place" for n in PLACE},
         **{("lib", n): "system" for n in SETS + SEATS},
-        **{("lib", n): "system" for n in ("toward", "turns", "fixes", "on_plane", "on_axis", "on_point", "stop_shift")},
+        **{("lib", n): "system" for n in ("widest", "datum_system", "stop_turn", "seat_next", "toward", "turns", "fixes", "on_plane", "on_axis", "on_point", "stop_shift")},
         ("lib", "beside"): "system",
     },
     imports={
@@ -85,21 +85,13 @@ UNIT = Unit(
     underived={("lib", "Motion"): ("Eq", "Hash", "PartialEq"), ("lib", "Motions"): ("Hash",),
         ("lib", "DatumReference"): ("PartialEq",), ("lib", "Free"): ("Eq", "PartialEq"),
         ("lib", "DatumSystemError"): ("PartialEq",), ("lib", "DatumSystem"): ("PartialEq",)},
-    different={
-        ("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`"),
-        ("lib", "datum_system"): ("system", "it is the same, and it calls `widest`"),
-        ("lib", "stop_turn"): ("system", "the closure `by_direction` has a type for its result, which `?` in the closure can use"),
-        ("lib", "seat_next"): ("system", "it is the same, and it calls `stop_turn`"),
-    },
     closures={
         ("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",),
         **{("lib", n): ("map(|s: Seated| -> Option<Seated>",) for n in ("turns", "fixes")},
     },
     complete=("place",),
     not_proved=(
-        "one limit for the whole chain of seats: `specs/Distance.antt` has a limit for the frame of each step and for the last origin. Two"
-        " conditions of these theorems are not proved from `Seats`: the way of the seat before has the direction of its z axis (`Follows`), and the"
-        " divisor of the last origin is not 0",
-        "a limit for two frames whose z axis has two roundings: the frame of `plane_from_normal`, and the frame of `stop_shift` for a parallel axis beside the z axis",
+        "a lower limit for the size of the divisor of the exact origin: `specs/Courses.antt` proves only that it is not 0. The limit for the"
+        " origin does not need more, because it is relative to the exact quotient",
     ),
 )

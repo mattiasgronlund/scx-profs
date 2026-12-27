@@ -1,0 +1,306 @@
+-- The reciprocal: the list of the nonzero terms, and the sum over it.
+from RattleGenerated.Prelude use ThisTarget
+mod Sifting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Counting, Enumerating, Skips, Yields
+from Rattle.interval.specs.Rounded use Multiplies
+from Rattle.interval.types use Ivl
+from Rattle.mass_series.crate.proofs.States use NextNumbered, Taking, snoc, taking_in, taking_out
+from Rattle.mass_series.specs.Made use IsNil, SumMade, Turn, Walk, by_rows, cell, factors, nil, row, rows
+from Rattle.mass_series.specs.Shape use index, len, tri
+from RattleGenerated.Prelude use usize_bits
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Pairs : Type 0
+Pairs = List (ℕ × ℕ)
+
+abbrev Every : (ℕ × ℕ → Type 0) → Pairs → Type 0
+Every P [] = Unit {0}
+Every P (g ∷ gs) = P g × Every P gs
+
+-- `ks` are the pairs of `gs`, in order. A pair that is left out is `Empty`.
+abbrev pub Sifted : (Empty : ℕ × ℕ → Type 0) (gs ks : Pairs) → Type 0
+Sifted Empty [] ks = ks ≡ []
+Sifted Empty (g ∷ gs) ks = (Empty g × Sifted Empty gs ks) ⊎ ((more : Pairs) × (ks ≡ g ∷ more) × Sifted Empty gs more)
+
+mod _ (Empty : ℕ × ℕ → Type 0) where
+  pub sift_skip : (gs ks : Pairs) (g : ℕ × ℕ) → Sifted Empty gs ks → Empty g → Sifted Empty (snoc gs g) ks
+  sift_skip [] ks g is empty = inl (empty, is)
+  sift_skip (h ∷ gs) ks g (inl (e, rest)) empty = inl (e, sift_skip gs ks g rest empty)
+  sift_skip (h ∷ gs) ks g (inr (more, is, rest)) empty = inr (more, is, sift_skip gs more g rest empty)
+
+  pub sift_keep : (gs ks : Pairs) (g : ℕ × ℕ) → Sifted Empty gs ks → Sifted Empty (snoc gs g) (snoc ks g)
+  sift_keep [] ks g is = inr ([], ap (λ ks. snoc ks g) is, refl)
+  sift_keep (h ∷ gs) ks g (inl (e, rest)) = inl (e, sift_keep gs ks g rest)
+  sift_keep (h ∷ gs) ks g (inr (more, is, rest)) = inr (snoc more g, ap (λ ks. snoc ks g) is, sift_keep gs more g rest)
+
+-- ---- The pairs that the two loops have seen
+
+snoc_join : (xs ys : Pairs) (g : ℕ × ℕ) → snoc (xs ++ ys) g ≡ xs ++ snoc ys g
+snoc_join [] ys g = refl
+snoc_join (x ∷ xs) ys g = ap (λ l. x ∷ l) (snoc_join xs ys g)
+
+row_last : (i j c : ℕ) → row i j (suc c) ≡ snoc (row i j c) (i, j + c)
+row_last i j zero = ap (λ m. (i, m) ∷ []) {x = j} {y = j + 0} omega
+row_last i j (suc c) = ap (λ l. (i, j) ∷ l) (row_last i (suc j) c ∙ ap (λ m. snoc (row i (suc j) c) (i, m)) {x = suc j + c} {y = j + suc c} omega)
+
+-- The first `k` rows of `rows i c`
+abbrev some_rows : (i c k : ℕ) → Pairs
+some_rows i c zero = []
+some_rows i zero (suc k) = []
+some_rows i (suc c) (suc k) = row i 0 (suc c) ++ some_rows (suc i) c k
+
+all_rows : (i c : ℕ) → some_rows i c c ≡ rows i c
+all_rows i zero = refl
+all_rows i (suc c) = ap (λ l. row i 0 (suc c) ++ l) (all_rows (suc i) c)
+
+one_more_row : (i c k : ℕ) → k < c → some_rows i c (suc k) ≡ some_rows i c k ++ row (i + k) 0 (c - k)
+one_more_row i zero k h = absurd omega
+one_more_row i (suc c) zero h =
+    append-nil (row i 0 (suc c)) ∙ ap (λ m. row m 0 (suc c)) {x = i} {y = i + 0} omega ∙ ap (row (i + 0) 0) {x = suc c} {y = suc c - 0} omega
+one_more_row i (suc c) (suc k) h =
+    ap (λ l. row i 0 (suc c) ++ l) (one_more_row (suc i) c k omega
+        ∙ ap (λ m. some_rows (suc i) c k ++ row m 0 (c - k)) {x = suc i + k} {y = i + suc k} omega
+        ∙ ap (λ m. some_rows (suc i) c k ++ row (i + suc k) 0 m) {x = c - k} {y = suc c - suc k} omega)
+      ∙ sym (append_assoc (row i 0 (suc c)) (some_rows (suc i) c k) (row (i + suc k) 0 (suc c - suc k)))
+
+-- The rows before `g`
+abbrev pub before : (n g : ℕ) → Pairs
+before n zero = []
+before n (suc g) = row 0 1 n ++ some_rows 1 n g
+
+-- The first `j` pairs of the row `g`, without (0, 0)
+abbrev pub line : (g j : ℕ) → Pairs
+line zero zero = []
+line zero (suc j) = row 0 1 j
+line (suc g) j = row (suc g) 0 j
+
+pub line_start : (n g : ℕ) → before n g ≡ before n g ++ line g 0
+line_start n zero = refl
+line_start n (suc g) = sym (append-nil (before n (suc g)))
+
+pub line_next : (n g j : ℕ) → 1 ≤ g + j → before n g ++ line g (suc j) ≡ snoc (before n g ++ line g j) (g, j)
+line_next n zero zero h = absurd omega
+line_next n zero (suc j) h = row_last 0 1 j ∙ ap (λ m. snoc (row 0 1 j) (0, m)) {x = 1 + j} {y = suc j} omega
+line_next n (suc g) j h =
+    ap (λ l. before n (suc g) ++ l) (row_last (suc g) 0 j ∙ ap (λ m. snoc (row (suc g) 0 j) (suc g, m)) {x = 0 + j} {y = j} omega)
+      ∙ sym (snoc_join (before n (suc g)) (row (suc g) 0 j) (suc g, j))
+
+pub line_skip : (n g j : ℕ) → g + j ≡ 0 → before n g ++ line g (suc j) ≡ before n g ++ line g j
+line_skip n zero zero h = refl
+line_skip n zero (suc j) h = absurd omega
+line_skip n (suc g) j h = absurd omega
+
+pub line_end : (n g : ℕ) → g ≤ n → before n g ++ line g (suc (n - g)) ≡ before n (suc g)
+line_end n zero h = ap (row 0 1) {x = n - 0} {y = n} omega ∙ sym (append-nil (row 0 1 n))
+line_end n (suc g) h =
+    append_assoc (row 0 1 n) (some_rows 1 n g) (row (suc g) 0 (suc (n - suc g)))
+      ∙ ap (λ l. row 0 1 n ++ l)
+          (ap (λ m. some_rows 1 n g ++ row m 0 (suc (n - suc g))) {x = suc g} {y = 1 + g} omega
+            ∙ ap (λ m. some_rows 1 n g ++ row (1 + g) 0 m) {x = suc (n - suc g)} {y = n - g} omega ∙ sym (one_more_row 1 n g omega))
+
+pub before_all : (n : ℕ) → before n (suc n) ≡ by_rows n
+before_all n = ap (λ l. row 0 1 n ++ l) (all_rows 1 n)
+
+-- ---- The order of the pairs, and their size
+
+abbrev pub Rising : Pairs → Type 0
+Rising [] = Unit {0}
+Rising (g ∷ gs) = Every (λ h. g.0 ≤ h.0) gs × Rising gs
+
+abbrev Good : ℕ → ℕ × ℕ → Type 0
+Good n g = (1 ≤ g.0 + g.1) × (g.0 + g.1 ≤ n)
+
+every_join : (P : ℕ × ℕ → Type 0) (xs ys : Pairs) → Every P xs → Every P ys → Every P (xs ++ ys)
+every_join P [] ys _ k = k
+every_join P (x ∷ xs) ys (h, hs) k = (h, every_join P xs ys hs k)
+
+rising_join : (m : ℕ) (xs ys : Pairs) → Every (λ h. h.0 ≤ m) xs → Rising xs → Every (λ h. m ≤ h.0) ys → Rising ys → Rising (xs ++ ys)
+rising_join m [] ys _ _ _ r = r
+rising_join m (x ∷ xs) ys (h, hs) (a, r) up r' =
+    (every_join (λ h. x.0 ≤ h.0) xs ys a (weaker ys up), rising_join m xs ys hs r up r')
+  where
+    weaker : (ys : Pairs) → Every (λ h. m ≤ h.0) ys → Every (λ h. x.0 ≤ h.0) ys
+    weaker [] _ = tt
+    weaker (y ∷ ys) (k, ks) = (omega (h, k), weaker ys ks)
+
+row_every : (P : ℕ × ℕ → Type 0) (i j c : ℕ) → ((q : ℕ) → j ≤ q → q < j + c → P (i, q)) → Every P (row i j c)
+row_every P i j zero h = tt
+row_every P i j (suc c) h = (h j omega omega, row_every P i (suc j) c (λ q l m. h q omega omega))
+
+rows_every : (P : ℕ × ℕ → Type 0) (i c : ℕ) → ((p q : ℕ) → i ≤ p → p + q < i + c → P (p, q)) → Every P (rows i c)
+rows_every P i zero h = tt
+rows_every P i (suc c) h =
+    every_join P (row i 0 (suc c)) (rows (suc i) c) (row_every P i 0 (suc c) (λ q _ m. h i q omega omega)) (rows_every P (suc i) c (λ p q l m. h p q omega omega))
+
+row_rising : (i j c : ℕ) → Rising (row i j c)
+row_rising i j zero = tt
+row_rising i j (suc c) = (row_every (λ h. i ≤ h.0) i (suc j) c (λ _ _ _. omega), row_rising i (suc j) c)
+
+rows_rising : (i c : ℕ) → Rising (rows i c)
+rows_rising i zero = tt
+rows_rising i (suc c) =
+    rising_join i (row i 0 (suc c)) (rows (suc i) c) (row_every (λ h. h.0 ≤ i) i 0 (suc c) (λ _ _ _. omega)) (row_rising i 0 (suc c))
+      (rows_every (λ h. i ≤ h.0) (suc i) c (λ p q l _. omega)) (rows_rising (suc i) c)
+
+pub all_rising : (n : ℕ) → Rising (by_rows n)
+all_rising n =
+    rising_join 0 (row 0 1 n) (rows 1 n) (row_every (λ h. h.0 ≤ 0) 0 1 n (λ _ _ _. omega)) (row_rising 0 1 n)
+      (rows_every (λ h. 0 ≤ h.0) 1 n (λ _ _ _ _. omega)) (rows_rising 1 n)
+
+pub all_good : (n : ℕ) → Every (Good n) (by_rows n)
+all_good n =
+    every_join (Good n) (row 0 1 n) (rows 1 n) (row_every (Good n) 0 1 n (λ q l m. (omega, omega))) (rows_every (Good n) 1 n (λ p q l m. (omega, omega)))
+
+-- ---- The sum for one coefficient
+
+mod _ (n : ℕ) (b r : List Ivl) (i j : ℕ) where
+  abbrev Zero : ℕ × ℕ → Type 0
+  Zero g = IsNil (cell b g.0 g.1)
+
+  -- The walk over the pairs that are left, from `sum`, ends where the walk over all pairs ends.
+  abbrev pub Summing : (sum : Ivl) (ks : Pairs) → Type 0
+  Summing sum ks =
+      (gs : Pairs) × Sifted Zero gs ks × Rising gs × Every (Good n) gs
+      × ((last : Ivl) → Walk (factors b r i j) gs sum last → Walk (factors b r i j) (by_rows n) nil last)
+
+  outside : (g : ℕ × ℕ) (s : Ivl) → ¬ ((g.0 ≤ i) × (g.1 ≤ j)) → Turn (factors b r i j g) s s
+  outside g s out =
+      subst (λ g. Turn g s s) (sym (ap (λ t. cond t (some (cell b g.0 g.1, cell r (i - g.0) (j - g.1))) none) {x = leb g.0 i && leb g.1 j} {y = false} (grind only out))) refl
+
+  within : (g : ℕ × ℕ) (s s' : Ivl) → g.0 ≤ i → g.1 ≤ j → Turn (some (cell b g.0 g.1, cell r (i - g.0) (j - g.1))) s s' → Turn (factors b r i j g) s s'
+  within g s s' h k turn =
+      subst (λ g. Turn g s s') (sym (ap (λ t. cond t (some (cell b g.0 g.1, cell r (i - g.0) (j - g.1))) none) {x = leb g.0 i && leb g.1 j} {y = true} (grind only (h, k)))) turn
+
+  empty_turn : (g : ℕ × ℕ) (s : Ivl) → Zero g → Turn (factors b r i j g) s s
+  empty_turn g s zero_there =
+      let cases : ((g.0 ≤ i) × (g.1 ≤ j)) ⊎ ((i < g.0) ⊎ (j < g.1)) = omega in
+      elim cases [
+        | inl (h, k) ↦ within g s s h k (inl (inl zero_there, refl))
+        | inr out ↦ outside g s (λ (h, k). absurd (omega (h, k, out)))
+      ]
+
+  pub summing_start : (ks : Pairs) → Sifted Zero (by_rows n) ks → Summing nil ks
+  summing_start ks sifted = (by_rows n, sifted, all_rising n, all_good n, λ last w. w)
+
+  -- The next pair of the list comes first now.
+  advance : (sum : Ivl) (k : ℕ × ℕ) (ks : Pairs) (gs : Pairs) → Sifted Zero gs (k ∷ ks) → Rising gs → Every (Good n) gs
+      → ((last : Ivl) → Walk (factors b r i j) gs sum last → Walk (factors b r i j) (by_rows n) nil last)
+      → (more : Pairs) × Sifted Zero more ks × Rising (k ∷ more) × Every (Good n) (k ∷ more)
+        × ((last : Ivl) → Walk (factors b r i j) (k ∷ more) sum last → Walk (factors b r i j) (by_rows n) nil last)
+  advance sum k ks [] never _ _ _ = absurd (grind only never)
+  advance sum k ks (g ∷ gs) (inl (empty, rest)) (_, rising) (_, good) goes =
+      advance sum k ks gs rest rising good (λ last w. goes last (sum, empty_turn g sum empty, w))
+  advance sum k ks (g ∷ gs) (inr (more, is, rest)) rising good goes =
+      let head : g ≡ k = grind only is in
+      let tail : more ≡ ks = grind only is in
+      ( gs, subst (Sifted Zero gs) tail rest, subst (λ g. Rising (g ∷ gs)) head rising, subst (λ g. Every (Good n) (g ∷ gs)) head good
+      , λ last w. goes last (subst (λ g. Walk (factors b r i j) (g ∷ gs) sum last) (sym head) w) )
+
+  pub summing_good : (sum : Ivl) (k : ℕ × ℕ) (ks : Pairs) → Summing sum (k ∷ ks) → Good n k
+  summing_good sum k ks (gs, sifted, rising, good, goes) = (advance sum k ks gs sifted rising good goes).3.0
+
+  summing_turn : (sum sum' : Ivl) (k : ℕ × ℕ) (ks : Pairs) → Summing sum (k ∷ ks) → Turn (factors b r i j k) sum sum' → Summing sum' ks
+  summing_turn sum sum' k ks (gs, sifted, rising, good, goes) turn =
+      let (more, rest, (_, up), (_, fine), on) = advance sum k ks gs sifted rising good goes in
+      (more, rest, up, fine, λ last w. on last (sum', turn, w))
+
+  pub summing_past : (sum : Ivl) (k : ℕ × ℕ) (ks : Pairs) → j < k.1 → Summing sum (k ∷ ks) → Summing sum ks
+  summing_past sum k ks past all = summing_turn sum sum k ks all (outside k sum (λ (_, h). absurd (omega (h, past))))
+
+  pub summing_zero : (sum : Ivl) (k : ℕ × ℕ) (ks : Pairs) → k.0 ≤ i → k.1 ≤ j → IsNil (cell r (i - k.0) (j - k.1)) → Summing sum (k ∷ ks) → Summing sum ks
+  summing_zero sum k ks h l empty all = summing_turn sum sum k ks all (within k sum sum h l (inl (inr empty, refl)))
+
+  pub summing_add : (sum m sum' : Ivl) (k : ℕ × ℕ) (ks : Pairs) → k.0 ≤ i → k.1 ≤ j → Multiplies (cell b k.0 k.1) (cell r (i - k.0) (j - k.1)) m
+      → SumMade sum m sum' → Summing sum (k ∷ ks) → Summing sum' ks
+  summing_add sum m sum' k ks h l times add all = summing_turn sum sum' k ks all (within k sum sum' h l (inr (m, times, add)))
+
+  no_turns : (gs : Pairs) (s : Ivl) → Every (λ h. i < h.0) gs → Walk (factors b r i j) gs s s
+  no_turns [] s _ = refl
+  no_turns (g ∷ gs) s (h, hs) = (s, outside g s (λ (l, _). absurd (omega (l, h))), no_turns gs s hs)
+
+  all_empty : (gs : Pairs) (s : Ivl) → Sifted Zero gs [] → Walk (factors b r i j) gs s s
+  all_empty [] s _ = refl
+  all_empty (g ∷ gs) s (inl (empty, rest)) = (s, empty_turn g s empty, all_empty gs s rest)
+  all_empty (g ∷ gs) s (inr (_, never, _)) = absurd (grind only never)
+
+  pub summing_end : (sum : Ivl) → Summing sum [] → Walk (factors b r i j) (by_rows n) nil sum
+  summing_end sum (gs, sifted, _, _, goes) = goes sum (all_empty gs sum sifted)
+
+  -- The powers of dt are too high from here on.
+  pub summing_break : (sum : Ivl) (k : ℕ × ℕ) (ks : Pairs) → i < k.0 → Summing sum (k ∷ ks) → Walk (factors b r i j) (by_rows n) nil sum
+  summing_break sum k ks past (gs, sifted, rising, good, goes) =
+      let (more, _, (up, _), _, on) = advance sum k ks gs sifted rising good goes in
+      on sum (no_turns (k ∷ more) sum (past, higher more up))
+    where
+      higher : (gs : Pairs) → Every (λ h. k.0 ≤ h.0) gs → Every (λ h. i < h.0) gs
+      higher [] _ = tt
+      higher (g ∷ gs) (h, hs) = (omega (h, past), higher gs hs)
+
+-- The sum reads coefficients of lower degree only.
+walk_same : (n : ℕ) (b r r' : List Ivl) (i j : ℕ) (gs : Pairs) → Every (Good n) gs
+    → ((p q : ℕ) → p ≤ i → q ≤ j → 1 ≤ p + q → cell r' (i - p) (j - q) ≡ cell r (i - p) (j - q))
+    → (s last : Ivl) → Walk (factors b r i j) gs s last → Walk (factors b r' i j) gs s last
+walk_same n b r r' i j [] _ same s last w = w
+walk_same n b r r' i j ((p, q) ∷ gs) ((low, _), good) same s last (s', turn, w) =
+    (s', subst (λ g. Turn g s s') (sym (go (leb p i && leb q j) refl)) turn, walk_same n b r r' i j gs good same s' last w)
+  where
+    go : (t : Bool) → leb p i && leb q j ≡ t
+        → cond {A = Option (Ivl × Ivl)} t (some (cell b p q, cell r' (i - p) (j - q))) none ≡ cond {A = Option (Ivl × Ivl)} t (some (cell b p q, cell r (i - p) (j - q))) none
+    go true is =
+        let near : (p ≤ i) × (q ≤ j) = grind only is in
+        ap (λ y. some (cell b p q, y)) (same p q near.0 near.1 low)
+    go false _ = refl
+
+pub rest_same : (n : ℕ) (b r r' : List Ivl) (i j : ℕ)
+    → ((p q : ℕ) → p ≤ i → q ≤ j → 1 ≤ p + q → cell r' (i - p) (j - q) ≡ cell r (i - p) (j - q))
+    → (last : Ivl) → Walk (factors b r i j) (by_rows n) nil last → Walk (factors b r' i j) (by_rows n) nil last
+rest_same n b r r' i j same last w = walk_same n b r r' i j (by_rows n) (all_good n) same nil last w
+
+-- ---- `iter().enumerate().take(n).skip(1)`
+
+mod _ {A : Type 0} (t : List A) (n : ℕ) where
+  -- `k` is the index of the next item.
+  abbrev pub Skipping : (k : ℕ) → Counting (Counting (Enumerating (List A))) → Type 0
+  Skipping k it = Taking t n it.source × (it.source.source.count + it.count ≡ k)
+
+mod _ {ℓ} {A : Type 0} (t : List A) (n : ℕ) (small : n < 2 ^ usize_bits) where
+  dropped : (xs : List (ℕ × RefValue A)) (it next : Counting (Enumerating (List A))) → Taking t n it → Yields (NextNumbered {ℓ}) it xs next
+      → (next.source.count ≡ it.source.count + length xs) × Taking t n next
+  dropped [] it next going is = subst (λ s. (s.source.count ≡ it.source.count + 0) × Taking t n s) is.lower (omega, going)
+  dropped (x ∷ xs) it next going (mid, step, rest) =
+      let (_, _, count, _, more) = taking_in {ℓ} t n it mid (some x) x small going step refl in
+      let (last, on) = dropped xs mid next more rest in
+      (omega (last, count), on)
+
+  abbrev pub NextSkipping : Counting (Counting (Enumerating (List A))) → Option (ℕ × RefValue A) → Counting (Counting (Enumerating (List A))) → Type ℓ
+  NextSkipping = Skips (NextNumbered {ℓ})
+
+  pub skipping_in : (k : ℕ) (it after : Counting (Counting (Enumerating (List A)))) (r : Option (ℕ × RefValue A)) (item : ℕ × RefValue A)
+      → Skipping t n k it → NextSkipping it r after → r ≡ some item
+      → (item.0 ≡ k) × HasAt t k item.1.now × (k < n) × Skipping t n (suc k) after
+  skipping_in k it after r item (going, at) step is =
+      let ((xs, (next, first, last), size), none_left) = subst (λ r. NextSkipping it r after) is step in
+      let (place, more) = dropped xs it.source next going first in
+      let (same, there, count, near, on) = taking_in {ℓ} t n next after.source (some item) item small more last refl in
+      let here : next.source.count ≡ k = omega (place, size, at) in
+      (omega (same, here), subst (λ m. HasAt t m item.1.now) here there, omega (near, here), (on, omega (count, here, none_left)))
+
+  pub skipping_out : (k : ℕ) (it after : Counting (Counting (Enumerating (List A)))) (r : Option (ℕ × RefValue A)) → n ≤ length t
+      → Skipping t n k it → NextSkipping it r after → r ≡ none → n ≤ k
+  skipping_out k it after r long (going, at) step is =
+      let ((xs, (next, first, last), size), _) = subst (λ r. NextSkipping it r after) is step in
+      let (place, more) = dropped xs it.source next going first in
+      elim (taking_out {ℓ} t n next after.source none more last refl) [
+        | inl all ↦ omega (all, place, size, at)
+        | inr past ↦ omega (past, long, place, size, at)
+      ]
