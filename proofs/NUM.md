@@ -51,7 +51,6 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
 | `num-knots1` | `30823593` | complete: `KnotVector::new`, `span`, `span_of` and `pieces`; the units stay `unit_pending.py` until `compare.py` can read `scx-nurbs` |
 | `num-plane884` | in work | `plane_frames` for the landed text of #884 |
-| `num-line1` | in work | `triangle_point_distance_2d` of `line.rs`, new on `main` |
 | `num-parts1` | in work | `NurbsSurface::parts` of the SCX branch `num-parts-home` (`e9999d01f2`, on top of #1011): a range also holds the places that `home` gives |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`). The maintainers replace the scaled rows and columns: plain doubles for entries from 2^-128 to 2^128, exponents without a limit for all others. This branch does not agree with that text: a new lane starts at the landing, and only the first part can use this proof |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
@@ -249,6 +248,17 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - The shear X to (k,0,0), Y to (0,k,0), Z to (k,0,k) on `WORLD` gives `None` for k = 9e-7 and a frame for k = 1e-6, and `is_regular(0.1)` is `Yes` for both.
     `Frame::new` refuses a normal shorter than 1e-12, and the normal has the size k^2. A product of 38 turns with the scale 2^-20 also gives `None`.
 - `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
+
+### `triangle_point_distance_2d` (`line.rs`)
+The doc says that the function gives the distance to the triangle. This is false for very small and very large numbers:
+- The square of a side overflows from about 1e154. The point (1e154, -1) at the triangle (0, 0), (1.5e154, 0), (0, 1.5e154) gets 5e153. The correct distance is 1.
+- When all three distances are NaN, the answer is infinity, also for a point in the triangle: (0, 0) in (-1e155, -1e155), (1e155, -1e155), (0, 1e155).
+- A point with a NaN gets infinity. A corner with a NaN is passed over.
+- Below about 1e-162 a point outside can get 0.
+
+`near_conic` of `scx-planar` can get this infinity from a finite conic at 1e155. It then says that a point on the curve is not near.
+Proved: the test for "inside" (exact numbers, and doubles of 2^500 at most), and that the result is the least distance and never a NaN.
+Open: the error of an answer that is not 0.
 
 ## Functions with no proof that they end
 
