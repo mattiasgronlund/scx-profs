@@ -278,6 +278,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 127. A call `x.f(..)` can have the name of a function `S::f` that no unit compares, if `S` is a `struct` or an `enum`, and the text shows that `x` is a `Vec` of
     `std`, a `&Vec` or a `&mut Vec`: `x` has one `let`, with `: Vec<..>`, `= Vec::new();`, `= Vec::with_capacity(..);` or `= vec![..];`, or it is a parameter with such a
     type and has no `let`. Rust looks for `f` in `Vec` and in the slice, and never in `S`. This is not for a function `T::f` of a trait: a `Vec` can have it.
+128. The call `Real::f(..)` is `f64::f(..)`, where `f` is in `OF_BOTH`, and the Rattle file has `type Real = MaybeNan<f64>;` with `core::num::MaybeNan`. `OF_BOTH` has
+    only functions that `core` of Rattle gives in `impl MaybeNan<f64>` and Rust in `impl f64`, with the same result. The two languages look
+    in the `impl` of the type before each trait, so no trait of a file changes the function. Other names, as `is_finite`, come from a trait: no rule.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -1636,6 +1639,8 @@ def wrappers(ts, i):  # rule 1
         return [word("f64"), *ts[i + 1 : i + 3]], i + 3
     if starts(ts, i, "Real::total_cmp)") and any(starts(ts, i - 3, f".{f}(") for f in ("sort_by", "sort_unstable_by")):  # rule 107
         return [word("f64"), *ts[i + 1 : i + 3]], i + 3
+    if starts(ts, i, "Real::") and ts_at(ts, i + 2)[1] in OF_BOTH and ts_at(ts, i + 3) == P["("] and ts_at(ts, i - 1) not in (P["."], P["::"]):  # rule 128
+        return [word("f64"), *ts[i + 1 : i + 3]], i + 3
     if ts[i] == word("Real") and ts[i + 1 : i + 2] != [P["::"]]:
         return [word("f64")], i + 1
     return None
@@ -2162,6 +2167,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue
         if unit.generic and not x and y in {f"{t}::{f}" for t in (f"{here}::Real", "core::num::MaybeNan") for f in ("min", "max", "abs", "total_cmp")}:
             continue  # The rules 72 and 107 have the only forms that are possible.
+        if unit.generic and not x and y in {f"{here}::Real::{f}" for f in OF_BOTH} and real_is_f64(unit, file):
+            continue  # Rule 128 has the only form that is possible.
         if unit.generic and not x and n.split("::")[0] == "Vec" and y == f"std::vec::{n}":
             continue  # The `Vec` of Rust that no import names is this one.
         if not x and (n, y) == ("FloatCast::cast", "core::num::casts::FloatCast::cast"):
@@ -2171,6 +2178,16 @@ def agree(unit, file, rust_file, name, a, b, used):
         if not y and name in ("two_prod", "two_prod_err"):
             continue  # Rules 14 and 15 have the only names that are possible.
         raise Differs(f"`{n}` is {x or 'nothing'} in Rust and {y or 'nothing'} in Rattle, and no unit compares the two")
+
+
+OF_BOTH = {"abs", "sqrt", "floor", "ceil", "trunc", "round", "mul_add", "is_nan"}  # rule 128: of `impl MaybeNan<f64>` and of `impl f64`.
+
+
+def real_is_f64(unit, file):  # rule 128
+    """Whether `Real` of the Rattle file is `MaybeNan<f64>` of `core`, and no file of the unit has an `impl` that gives this type a function."""
+    of = [x.ts for x in items(unit.text[file], True, True) if (x.kind, x.name) == ("type", "Real")]
+    own = [x.name for f in unit.rattle for x in items(unit.text[f], True, True) if x.name.split("::")[0].split("<")[0] in ("Real", "MaybeNan") and "::" in x.name]
+    return of == [toks("type Real = MaybeNan<f64>;")] and found_in(unit, file).get("MaybeNan") == "core::num::MaybeNan" and not own
 
 
 def both_default(unit, file, rust_file, x, y):  # rule 91
@@ -8029,6 +8046,42 @@ SUMS_WRONG = (
     (127, "sums", "    fn push(&mut self, k: u64) { self.seq += k; }\n", "    fn pull(&mut self, k: u64) { self.seq += k; }\n } pub trait Push { fn push(&mut self, k: u64); } impl Push for Vec<u64> { fn push(&mut self, k: u64) { } ", "`push` can be `Push::push` in Rust"),
 )
 
+ROOTS_RUST = """
+pub trait Root: Copy { fn sqrt(self) -> Self; }
+impl Root for f64 { #[inline] fn sqrt(self) -> Self { f64::sqrt(self) } }
+pub fn size(x: f64, y: f64) -> f64 { f64::abs(f64::mul_add(x, x, y)) + 1.0 }
+"""
+ROOTS_RATTLE = """
+pub trait Root: Copy { fn sqrt(self) -> Self; }
+impl Root for Real { #[total] #[inline] fn sqrt(self) -> Self { Real::sqrt(self) } }
+#[total]
+pub fn size(x: Real, y: Real) -> Real { Real::abs(Real::mul_add(x, x, y)) + 1.0 }
+"""
+ROOTS = Unit(
+    name="roots",
+    generic=True,
+    rust={"roots": "crates/scx-num/src/roots.rs"},
+    rattle={"lib": "proofs/roots/src/lib.rt"},
+    functions={("lib", n): "roots" for n in ("size", "<f64 as Root>::sqrt")},
+    imports={},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    traits={("lib", "Root"): ("roots", ("sqrt",), ())},
+    impls={("lib", "<f64 as Root>"): ("roots", ())},
+    text={"roots": ROOTS_RUST, "lib": "use core::num::MaybeNan;\ntype Real = MaybeNan<f64>;" + ROOTS_RATTLE},
+)
+ROOTS_FINE = ((128, "*", ("::abs(", "::floor(")),)
+ROOTS_WRONG = (
+    (128, "lib", "Real::sqrt(self)", "Real::abs(self)", "the bodies"),
+    (128, "lib", "Real::sqrt(self)", "Root::sqrt(self)", "the bodies"),
+    (128, "lib", "Real::sqrt(self)", "self.sqrt()", "the bodies"),
+    (128, "*", "::abs(", "::signum(", "the bodies"),  # Only a trait can give this name.
+    (128, "lib", "Real::abs(", "crate::Real::abs(", "the bodies"),
+    (128, "lib", "type Real = MaybeNan<f64>;", "type Real = MaybeNan<f32>;", "no unit compares the two"),
+    (128, "lib", "use core::num::MaybeNan;", "use other::MaybeNan;", "no unit compares the two"),
+    (128, "lib", "#[total]\npub fn size", "impl Real { #[total] fn mul_add(self, a: Self, b: Self) -> Self { a } }\n#[total]\npub fn size", "no unit compares the two"),
+)
+
 
 def shown_calls():
     """Whether a body of `KNOWN` can call a function of `different`."""
@@ -8096,6 +8149,7 @@ def examples():
         ("116 to 118", MADE, MADE_FINE, MADE_WRONG),
         ("119, and of `different`", KNOWN, KNOWN_FINE, KNOWN_WRONG),
         ("126 and 127", SUMS, SUMS_FINE, SUMS_WRONG),
+        ("128", ROOTS, ROOTS_FINE, ROOTS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
