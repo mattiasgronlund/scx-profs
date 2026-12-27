@@ -6,8 +6,6 @@ PLAIN = (
     "solve_quadratic", "exponent", "pow2", "scale", "scale_far", "sign_of", "derivative_discriminant", "smooth_inner",
     "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "magnitudes",
     "horner_rule", "compensated", "gamma", "horner", "deflated_roots",
-    "merged",
-
 )  # fmt: skip
 
 UNIT = Unit(
@@ -44,8 +42,8 @@ UNIT = Unit(
         " use fmath_dd::{two_prod, two_sum}; type Real = MaybeNan<f64>; impl Roots { } impl Bracket { }"
         " impl Sample { } impl<const N: usize> Poly<N> { }",
     },
-    # `f64` has the functions of `FloatTests` in Rust. `total_cmp` gives the result of Rust for each input that is not a NaN:
-    # the bits of a NaN are not known in Rattle. `DerefSlice` is `Deref` in Rust, with the same body.
+    # `f64` has the functions of `FloatTests` in Rust. The contract of `total_cmp` leaves the place of a NaN open.
+    # `NumberOrder` has the same text. Its contract is for two numbers. `DerefSlice` is `Deref` in Rust, with the same body.
     rattle_only={
         ("lib", "<Roots as DerefSlice>"): "impl DerefSlice for Roots"
         " { type Elem = f64; fn deref(&self) -> &[f64] { self.as_slice() } }",
@@ -55,12 +53,14 @@ UNIT = Unit(
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
         " fn is_infinite(self) -> bool { self.abs() == f64::INFINITY }"
         " fn total_cmp(&self, other: &f64) -> Ordering"
-        " { let one = if self.is_nan() { f64::NAN } else { f64::from_bits(self.to_bits()) };"
-        " let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };"
-        " one.total_cmp(&two) } }",
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        ("lib", "NumberOrder"): "trait NumberOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     helpers={
+        ("lib", "fn sort_floats"): "it is `xs.sort_by(f64::total_cmp)`: `merged` calls it",
         ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
         ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
         ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
@@ -68,6 +68,11 @@ UNIT = Unit(
         ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
     },
     different={
+        ("lib", "merged"): (
+            "polynomial",
+            "`sort_floats(all)` is `all.sort_by(f64::total_cmp)` in Rust. The helper has this call in two branches, because the contract"
+            " of the sort tells the order only for items that are not NaNs",
+        ),
         ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
         ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
         ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
@@ -97,7 +102,7 @@ UNIT = Unit(
         ("lib", "PLAIN_STEPS"): "polynomial",
     },
     not_proved=(
-        "`merged` when an input is a NaN: it promises only that one of the results is not finite, and `total_cmp` can differ",
+        "`merged` when an input is a NaN: it promises only that one of the results is not finite. The place of a NaN is open",
         "the order of the roots of `solve_cubic` and `solve_quartic` with no condition. `origin` names the way of the result."
         " For coefficients that split: finite roots are distinct and ascend."
         " For coefficients that do not split: the roots of the balanced coefficients are distinct and ascend, when they are finite."

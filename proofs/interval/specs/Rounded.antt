@@ -1,20 +1,21 @@
 -- What the helpers of `interval.rs` promise.
-from Rattle.interval.specs.Ends use ProductEnds
+from Rattle.interval.specs.Ends use ProductEnds, WholeEnds
 from Rattle.interval.specs.Laws use MulsQ
 from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
 from Rattle.interval.types use Ivl
-from RattleFloats.Ieee use Float, finite, fin, inf, is_nan, le, lt, mul, to_bits, binary64, with_sign
+from RattleFloats.Ieee use Float, finite, fin, inf, is_nan, le, lt, mul, mul_add, neg, to_bits, binary64, with_sign
 from RattleFloats.Support.Numbers use T
-from RattleFloats.Value use largest, val
+from RattleFloats.Value use fl, largest, val
 from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
-from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 from reals.Rational.Rat use nat
 from Rattle.fmath_shared.specs.Steps use ◌≤±◌
 from Prim.Native.Nat use ℕ, ◌^◌
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
 use Prim.Native.Nat as N
-from reals.Rational.Rat use abs, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.Rat use abs, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
 
 -- One rounding, also one near 0 that is done in two steps: 2 ^ -53 of the result, and a bit more than the least float.
 abbrev pub slack : ℚ → ℚ
@@ -72,6 +73,29 @@ TieOf p n r = T (finite p) → T (finite n) → abs (val p) ≤ units
     → abs (val p - val n) ≡ 1 // 2
     → T (finite r) × (abs (val r - val p) ≡ 1 // 2)
 
+-- The whole number nearest `q`, and at a tie the even one, for a `q` from 0 to 2 ^ 53. The step of the least floats is
+-- 2 ^ -1074, thus this is the rounding of `q` such steps.
+abbrev pub nearest_whole : ℚ → ℚ
+nearest_whole q = nat (2 ^ 1074) * fl binary64 (q * (1 // (2 ^ 1074)))
+
+-- What the machine loses in the product of `x` and `y`: the exact product less the rounded one
+abbrev pub product_error : Float → Float → Float
+product_error x y = mul_add binary64 x y (neg (mul binary64 x y))
+
+-- `tie_of` looks at the sign of what `p` lost.
+abbrev pub Turned : (p n x y r : Float) → Type 0
+Turned p n x y r = (lt (lit 0) (product_error x y) ≡ true → r ≡ p +ᶠ lit 0x3fe0000000000000)
+    × (lt (product_error x y) (lit 0) ≡ true → r ≡ p -ᶠ lit 0x3fe0000000000000)
+    × (lt (lit 0) (product_error x y) ≡ false → lt (product_error x y) (lit 0) ≡ false → r ≡ n)
+
+-- `p` is the rounded product of `x` and `y`, by a scale that loses nothing. Then `integer_of` rounds the exact product,
+-- and not `p`: there is one rounding, not two.
+abbrev pub RoundsProduct : (p x y r : Float) → Type 0
+RoundsProduct p x y r = (scale : ℚ) → T (finite x) → T (finite y) → T (finite p) → 0 // 1 < scale
+    → 0 // 1 ≤ val x * val y → (val x * val y ≡ 0 // 1) ⊎ (1 // (2 ^ 968) ≤ val x * val y) → val x * val y ≤ nat (2 ^ 1000)
+    → val p ≡ val (x *ᶠ y) * scale → val p ≡ fl binary64 (val x * val y * scale) → val p < nat (2 ^ 52)
+    → T (finite r) × (val r ≡ nearest_whole (val x * val y * scale))
+
 -- Above 0 and below 9e-293
 abbrev pub IsTiny : Float → Type 0
 IsTiny a = T (finite a) × (0 // 1 ≤ val a) × (val a ≤ 9 // (10 ^ 293))
@@ -110,13 +134,6 @@ PointTimes x c result =
     ((q : ℚ) → HoldsQ x q → HoldsQ result (q * val c)) × (NotFinite c → Whole result)
     × (NotFinite x.lo → NotFinite x.hi → Whole result)
 
--- What `*` promises. A factor with no finite end gives everything: `[c, c]` for an infinite `c` holds nothing
--- by its ends, but its products have no limit. This is the second part for `a`, and the last part for `b`.
--- The third part says where a NaN end comes from.
-abbrev pub Multiplies : (a b result : Ivl) → Type 0
-Multiplies a b result = MulsQ a b result
-    × ((NotFinite a.lo → NotFinite a.hi → Whole result) × ProductEnds a b result × (NotFinite b.lo → NotFinite b.hi → Whole result))
-
 -- Where a product with the finite float `c` has a NaN as its low end, it is the largest float or more.
 abbrev pub PointEnds : (x : Ivl) (c : Float) (result : Ivl) → Type 0
 PointEnds x c result = T (finite c) → (q : ℚ) → HoldsQ x q → T (is_nan result.lo) → largest binary64 ≤ q * val c
@@ -124,3 +141,75 @@ PointEnds x c result = T (finite c) → (q : ℚ) → HoldsQ x q → T (is_nan r
 -- The formula of `direct_widening`: 2.3e-16 of the size, and 1e-300.
 abbrev pub direct_widening : Float → Float
 direct_widening a = a *ᶠ lit 0x3cb092c04a82e8cc +ᶠ lit 0x01a56e1fc2f8f359
+
+-- `x.abs()`: the sign bit goes, also that of a NaN.
+abbrev pub size_of : Float → Float
+size_of x = with_sign false x
+
+-- It is the size of one of the two ends.
+abbrev pub MagnitudeOf : Ivl → Float → Type 0
+MagnitudeOf i m = (m ≡ size_of i.lo) ⊎ (m ≡ size_of i.hi)
+
+-- The bits of the product that the machine gives
+abbrev pub IsProduct : (a b r : Float) → Type 0
+IsProduct a b r = r ≡ a *ᶠ b
+
+-- The bits of `round_down` and `round_up`: the number less (or plus) its direct widening
+abbrev pub grown_down : Float → Float
+grown_down x = x -ᶠ direct_widening (size_of x)
+
+abbrev pub grown_up : Float → Float
+grown_up x = x +ᶠ direct_widening (size_of x)
+
+-- What `checked` gives for two arguments that are not a NaN
+abbrev pub Grown : (a b : Float) → Ivl → Type 0
+Grown a b r = IsNumber a → IsNumber b → (r.lo ≡ grown_down a) × (r.hi ≡ grown_up b)
+
+abbrev pub least_four : (w x y z : Float) → Float
+least_four w x y z = cmin (cmin (cmin w x) y) z
+
+abbrev pub most_four : (w x y z : Float) → Float
+most_four w x y z = cmax (cmax (cmax w x) y) z
+
+-- A NaN gives the whole line. If not, the ends are the least and the largest of the four, moved out.
+abbrev pub FourGrown : (w x y z : Float) → Ivl → Type 0
+FourGrown w x y z r = (T (is_nan w) → WholeEnds r) × (T (is_nan x) → WholeEnds r)
+    × (T (is_nan y) → WholeEnds r) × (T (is_nan z) → WholeEnds r)
+    × (IsNumber w → IsNumber x → IsNumber y → IsNumber z
+        → (r.lo ≡ grown_down (least_four w x y z)) × (r.hi ≡ grown_up (most_four w x y z)))
+
+-- The general form of the product, by the four products of the ends. It fixes the bits of both ends (`general_same`),
+-- thus two functions that promise it give the same interval, bit for bit.
+abbrev pub GeneralProduct : (a b r : Ivl) → Type 0
+GeneralProduct a b r = FourGrown (a.lo *ᶠ b.lo) (a.lo *ᶠ b.hi) (a.hi *ᶠ b.lo) (a.hi *ᶠ b.hi) r
+
+-- What `*` promises. A factor with no finite end gives everything: `[c, c]` for an infinite `c` holds nothing
+-- by its ends, but its products have no limit. This is the second part for `a`, and the fourth part for `b`.
+-- The third part is a pair. It says where a NaN end comes from, and that the bits are those of the general form.
+abbrev pub Multiplies : (a b result : Ivl) → Type 0
+Multiplies a b result = MulsQ a b result
+    × ((NotFinite a.lo → NotFinite a.hi → Whole result) × (ProductEnds a b result × GeneralProduct a b result)
+        × (NotFinite b.lo → NotFinite b.hi → Whole result))
+
+abbrev pub SameEnds : (r s : Ivl) → Type 0
+SameEnds r s = (r.lo ≡ s.lo) × (r.hi ≡ s.hi)
+
+whole_same : (r s : Ivl) → WholeEnds r → WholeEnds s → SameEnds r s
+whole_same r s (l, h) (l', h') = (l ∙ sym l', h ∙ sym h')
+
+look : {A : Type 0} → (t : Bool) → {u : Bool} → t ≡ u → (T u → A) → ((T u → ⊥) → A) → A
+look true is f _ = f (subst T is tt)
+look false is _ g = g (λ h. subst T (sym is) h)
+
+four_same : (w x y z : Float) (r s : Ivl) → FourGrown w x y z r → FourGrown w x y z s → SameEnds r s
+four_same w x y z r s (a, b, c, d, e) (a', b', c', d', e') =
+    look (is_nan w) refl (λ h. whole_same r s (a h) (a' h)) λ nw.
+      look (is_nan x) refl (λ h. whole_same r s (b h) (b' h)) λ nx.
+        look (is_nan y) refl (λ h. whole_same r s (c h) (c' h)) λ ny.
+          look (is_nan z) refl (λ h. whole_same r s (d h) (d' h)) λ nz.
+            let (l, h) = e nw nx ny nz in
+            let (l', h') = e' nw nx ny nz in
+            (l ∙ sym l', h ∙ sym h')
+
+pub general_same : (a b r s : Ivl) → GeneralProduct a b r → GeneralProduct a b s → SameEnds r s
+general_same a b r s = four_same _ _ _ _ r s

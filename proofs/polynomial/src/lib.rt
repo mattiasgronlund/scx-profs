@@ -51,10 +51,10 @@ trait FloatTests: Copy {
     fn is_infinite(self) -> bool
         ensures { result ≡ infinite self };
 
-    ghost order: { Self → Self → specs.Ordering };
+    ghost compares: { Self → Self → specs.Ordering → Type 0 };
 
     fn total_cmp(&self, other: &Self) -> Ordering
-        ensures { result ≡ order self.now other.now };
+        ensures { compares self.now other.now result };
 }
 
 impl FloatTests for Real {
@@ -74,15 +74,49 @@ impl FloatTests for Real {
         self.abs() == INFINITY
     }
 
-    ghost order = { specs.total };
+    ghost compares = { specs.Compares };
 
-    /// Each NaN is the same one here: the bits of a NaN are not known.
+    /// The type does not tell the sign and the bits of a NaN, so the place of a NaN is open.
     #[total]
     #[inline]
     fn total_cmp(&self, other: &Real) -> Ordering {
-        let one = if self.is_nan() { f64::NAN } else { f64::from_bits(self.to_bits()) };
-        let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };
-        one.total_cmp(&two)
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// `f64::total_cmp` for two numbers that are not NaNs, with the same text. Each use proves this condition. Thus a sort knows the order.
+trait NumberOrder: Copy {
+    ghost IsNumber: { Self → Type 0 };
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        requires { IsNumber self.now × IsNumber other.now }
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl NumberOrder for Real {
+    ghost IsNumber = { specs.IsNumber };
+    ghost ordered = { specs.total };
+
+    #[total]
+    #[inline]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// Puts the floats in the order of `f64::total_cmp`. In Rust this is one call, `xs.sort_by(f64::total_cmp)`, and the two branches
+/// here have the text of that call. Only their contracts are different: the contract of `sort_by` tells the order only if one
+/// order is right for all calls of the comparison. The place of a NaN is open, so no order is right if an item can be a NaN.
+#[total]
+fn sort_floats(xs: &mut [Real])
+    ensures moves { specs.HasSameItems xs }
+    ensures sorts { specs.NoNaN xs.old → specs.AreInOrder xs }
+{
+    if xs.iter().any(|x| x.is_nan()) {
+        xs.sort_by(FloatTests::total_cmp);
+    } else {
+        xs.sort_by(NumberOrder::total_cmp);
     }
 }
 
@@ -436,7 +470,7 @@ fn merged(a: &[Real], b: &[Real]) -> Roots
         n += 1;
     }
     let all = all.get_mut(..n).unwrap_or(&mut []);
-    all.sort_by(Real::total_cmp);
+    sort_floats(all);
     let mut roots = Roots::new();
     for &x in all.iter() {
         // a signed zero is one root
@@ -1048,6 +1082,8 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
             result ≡ specs.search.newton (specs.model.gamma N) c.now.hi c.now.lo lo hi finish 8192
                 (specs.search.whole lo hi rising) start far)
     }
+    // the exact `p` has the sign of its side at each end of the last bracket, and the result is within the noise or next to an end
+    ensures exact { specs.IsFound c.now.hi c.now.lo lo hi rising finish result }
 {
     let g = gamma::<N>();
     let mut bracket = Bracket {
@@ -1104,6 +1140,7 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
 fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: Real) -> Real
     requires { specs.HasDegree N }
     ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 100 bracket x }
+    ensures exact { specs.IsPolished c.now.hi c.now.lo bracket result }
 {
     let g = gamma::<N>();
     for _ in 0..MAX_STEPS {
@@ -1451,6 +1488,8 @@ fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool, below: Real, a
     ensures value { specs.IsClassified c.now.hi c.now.lo x extremum result }
     // the place does not pass a limit that `x` does not pass
     ensures room { specs.StaysWith below above x result.x }
+    // the sign is that of the exact `p`, where no operation overflows
+    ensures exact { specs.IsExact c.now.hi c.now.lo extremum result }
 {
     let g = gamma::<N>();
     let (value, _, size) = horner(&c.hi, x);
