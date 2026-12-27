@@ -128,7 +128,13 @@ UNIT = Unit(
         " and that the interval of a search has only one exact root",
         "that a sample of `classify` is near its critical point. `IsCalmed` says only that the computed slope at the sample is smaller than at the start,"
         " but for a last step of at most 2^-51 of the place. The code does not look at the slope after this last step."
-        " A slope that is not a number also ends the steps",
+        " A slope that is not a number also ends the steps, and the place with this slope is kept",
+        "that the samples are `AreLow`: that each place is at most 2^960 in size. `AreMet` and `each_met` have this as a premise."
+        " Open for each degree: a limit for the steps of `classify` from a critical point, because a step divides by a curvature that can be near 0."
+        " The theorem `escapes` in `specs/WitnessQuartic.antt` shows that the clauses about these steps permit a place at 2^999, when the start is not"
+        " near a critical point. No input of the code is known that does this."
+        " Open for a quartic also: a limit for a critical point outside the inflection points. Its search has an infinite end and no `finish`, and"
+        " the contract gives only the computed steps of this search",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
         "the module contract for each returned root with no condition. `AreMet` gives it for the roots of `roots_between` with `finish`,"
