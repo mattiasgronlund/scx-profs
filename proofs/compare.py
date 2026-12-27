@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 45 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 46 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -93,6 +93,8 @@ The rules 22 to 45 are only for the units with `generic` in `units.py`. There, r
 45. A constant `S::N` of a compared `struct S` is `const N: S = S { f: v, .. };` in the two languages, where each `v` is one
     number, or a constant of rule 2. The fields must be the same, in the same order, and with the same values. `consts` in
     `units.py` names the constant.
+46. `debug_assert!(c);` with one condition can be in the two texts, as a statement. In the two languages, a debug build stops
+    where `c` is false, and a release build does not calculate `c`. No file gives `debug_assert` another meaning.
 
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
@@ -100,7 +102,7 @@ A function whose text `units.py` fixes in the Rattle file can stand for the Rust
 
 These forms have no rule, because they can give a name or an operator another meaning: an item or an attribute
 in a body (but see the rules 30 and 37), a trait or `impl T for S` outside the generic units, a macro (but see
-rule 40), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
+the rules 40 and 46), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
 a cast of rule 1 or 12 after a unary operator, `return` or `?` in the closure of rule 6, and a carriage return
 inside a line.
 
@@ -1224,6 +1226,22 @@ GENERIC_BUILT_IN = {
 }
 
 
+# The macros of the rules 40 and 46, and the names that each one needs.
+MACROS = {"vec": {"vec", "Vec"}, "debug_assert": {"debug_assert"}}
+
+
+def one_value(ts, i):  # rule 40
+    return ts_at(ts, i + 2) == P["["] and ts_at(ts, i + 3)[0] == "id" and ts_at(ts, i + 4) == P["]"]
+
+
+def one_condition(ts, i):  # rule 46
+    if ts_at(ts, i + 2) != P["("] or ts_at(ts, i - 1) not in (P["{"], P["}"], P[";"]):
+        return False
+    j = end(ts, i + 2)
+    parts = split(ts[i + 3 : j - 1], P[","])
+    return len(parts) == 1 and parts[0] != [] and ts_at(ts, j) == P[";"]
+
+
 def meaning(unit, file, ts, phase=False):
     """Each name in `ts` that is an item or an import: the name as the other text has it, and the full name."""
     rattle = file in unit.rattle
@@ -1239,8 +1257,8 @@ def meaning(unit, file, ts, phase=False):
         if t[0] != "id":
             continue
         if ts_at(ts, i + 1) == ("p", "!") and t not in KEYWORDS:
-            one_value = ts_at(ts, i + 2) == P["["] and ts_at(ts, i + 3, )[0] == "id" and ts_at(ts, i + 4) == P["]"]
-            if not unit.generic or t != word("vec") or not one_value or {"vec", "Vec"} & {*found, *modules}:  # rule 40
+            allowed = {"vec": one_value, "debug_assert": one_condition}.get(t[1])
+            if not unit.generic or not allowed or not allowed(ts, i) or MACROS[t[1]] & {*found, *modules}:
                 raise Differs(f"the macro `{t[1]}!` has no rule")
         if ts_at(ts, i - 1) in (P["."], P["::"]):
             continue
@@ -1333,8 +1351,8 @@ def modules_of(rust, scx=ROOT):
         if path == ALGO and not has_algo(scx):  # `main` says so.
             continue
         for x in items((scx / path).read_bytes().decode(), False):
-            if x.kind == "macro_rules" and x.ts[2:3] == [word("vec")] or "macro_use" in " ".join(x.odd):  # rule 40
-                raise Differs(f"`{path}` can give `vec!` another meaning")
+            if x.kind == "macro_rules" and x.ts[2:3] in [[word(m)] for m in MACROS] or "macro_use" in " ".join(x.odd):
+                raise Differs(f"`{path}` can give a macro of the rules 40 and 46 another meaning")
             full = f"{here}::{x.name}"
             if full not in wanted:
                 continue
@@ -2562,7 +2580,7 @@ WRONG = (
     (34, "lib", 'targets("x86_64-linux")', 'targets("other")', "the head of the file"),
 )
 
-# The same for the rules 35 to 45.
+# The same for the rules 35 to 46.
 CLOSED = Unit(
     name="closed",
     generic=True,
@@ -2640,7 +2658,7 @@ fn tilt(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal).then_with(|| { if a == 1. { Ordering::Less } else { Ordering::Equal } })
 }
 fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
-fn small(a: i128) -> bool { a < LOW }
+fn small(a: i128) -> bool { debug_assert!(a < LOW); a < LOW }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Wide { hi: f64, lo: f64, e: i32 }
 impl Wide {
@@ -2708,7 +2726,7 @@ fn tilt(a: Real, b: Real) -> Ordering {
 #[total]
 fn spot(a: Spot) -> Spot { Spot::new(a.y, a.x) }
 #[total]
-fn small(a: i128) -> bool { a < LOW }
+fn small(a: i128) -> bool { debug_assert!(a < LOW); a < LOW }
 #[derive(Clone, Copy)]
 struct Wide { hi: Real, lo: Real, e: i32 }
 impl Wide {
@@ -2811,12 +2829,19 @@ CLOSED_WRONG = (
     (45, "closed", "return Wide::NONE;", "return Wide::LAST;", "the bodies"),
     (45, "closed", "e: i32 }", "e: i64 }", "the types are not"),
     (45, "lib", "lo: -ONE, e: 0 }", "lo: ONE, e: 0 }", "the fields"),
+    (46, "closed", "debug_assert!(a < LOW);", "", "the bodies"),
+    (46, "closed", "debug_assert!(a < LOW);", "debug_assert!(LOW < a);", "the bodies"),
+    (46, "closed", "debug_assert!(a < LOW);", "assert!(a < LOW);", "the bodies"),
+    (46, "closed", "debug_assert!(a < LOW);", "debug_assert!(a < LOW, a);", "the bodies"),
+    (46, "closed", "const LOW", "macro_rules! debug_assert { ($x:expr) => { () } } const LOW", "no rule covers"),
+    (46, "lib", "debug_assert!(a < LOW);", "", "the bodies"),
+    (46, "lib", "debug_assert!(a < LOW);", "assert!(a < LOW);", "the bodies"),
     (45, "lib", "const NONE: Wide", "const LAST: Wide = Wide { hi: 0.0, lo: ONE, e: 0 }; const NONE: Wide", "is not compared"),
 )
 
 
 def examples():
-    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 45", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
+    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 46", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
 
 
 def example(rules, unit, fine, wrong):
