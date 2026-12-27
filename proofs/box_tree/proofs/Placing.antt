@@ -1,0 +1,261 @@
+-- The first loop of `new`: each index goes to `order` or to `unplaced`, one time. A box with a NaN goes to `unplaced`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.box_tree.crate.proofs.Nodes use Made, sub_children, sub_kept, sub_nodes, sub_parent, sub_range, sub_root
+from Rattle.box_tree.crate.proofs.Pulling use get_box, nothing_left, takes
+from Rattle.box_tree.crate.proofs.Leasts use Shows
+from Rattle.box_tree.crate.proofs.Ranges use
+    all_moved, distinct_front, either_side, in_back, in_front, same_between, same_length, side
+from Rattle.box_tree.crate.proofs.Distincts use still_distinct
+from Rattle.box_tree.specs.Building use CleanAt, Distinct, IsReady, Sub, numbers
+from Rattle.box_tree.specs.Tree use Clean, IsChild, IsLinks, IsRest, IsShape, IsTree, Shuffles
+from Rattle.box_tree.types use BoxTree, Build, Item, Links, Node
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, has_some
+from Rattle.core.specs.Sequences.Slice use HasAt, between
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length, length-append, length-map, take, take_of_length-le
+from std.List use List, Permᴰ, [], append_assoc, append-nil, filter_map, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use std.List.Permᴰ as Permᴰ
+use std.Option as Options
+
+abbrev pub upto : ℕ → List ℕ
+upto zero = []
+upto (suc n) = n ∷ upto n
+
+upto_below : (n p i : ℕ) → HasAt (upto n) p i → i < n
+upto_below zero p i at = absurd (grind only at)
+upto_below (suc n) zero i at = grind only at
+upto_below (suc n) (suc p) i at = omega only (upto_below n p i at)
+
+upto_once : (n : ℕ) → Distinct (upto n)
+upto_once zero p q i at _ = absurd (grind only at)
+upto_once (suc n) zero zero i _ _ = refl
+upto_once (suc n) zero (suc q) i at_p at_q = absurd (grind only (at_p, upto_below n q i at_q))
+upto_once (suc n) (suc p) zero i at_p at_q = absurd (grind only (at_q, upto_below n p i at_p))
+upto_once (suc n) (suc p) (suc q) i at_p at_q = ap suc (upto_once n p q i at_p at_q)
+
+upto_each : (n i : ℕ) → i < n → (p : ℕ) × HasAt (upto n) p i
+upto_each zero i less = absurd (omega only less)
+upto_each (suc n) i less = elim (side i n) [
+  | inl under ↦ let (p, at) = upto_each n i under in (suc p, at)
+  | inr same ↦ (0, ap some {x = n} {y = i} (omega only (same, less)))
+]
+
+count_of : (n : ℕ) → length (upto n) ≡ n
+count_of zero = refl
+count_of (suc n) = ap suc (count_of n)
+
+to_middle : {A : Type 0} (a : A) (front back : List A) → Permᴰ (a ∷ front ++ back) (front ++ a ∷ back)
+to_middle a [] back = Permᴰ.refl _
+to_middle a (x ∷ front) back = Permᴰ.trans (Permᴰ.swap refl refl) (Permᴰ.cons refl (to_middle a front back))
+
+pub shuffled : (n : ℕ) (list : List ℕ) → Permᴰ (upto n) list → Shuffles list n
+shuffled n list moves = record {
+  below = all_moved {P = λ i. i < n} moves (upto_below n);
+  once = λ p q i. still_distinct moves (upto_once n) p q i;
+  each = λ i less. let (p, at) = upto_each n i less in moves_to moves p i at;
+}
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  pub record Sorted (boxes : List B) (items : List Item) (order unplaced : List ℕ) (count : ℕ) (rest : List B) : Type 0 where
+    pub left : (q : ℕ) → get_elem? rest q ≡ get_elem? boxes (count + q)
+    pub counted : count + length rest ≡ length boxes
+    pub same : numbers items ≡ order
+    pub clean : (p i : ℕ) → HasAt order p i → CleanAt low high boxes i
+    pub not_clean : (p i : ℕ) → HasAt unplaced p i → (b : B) → HasAt boxes i b → ¬ (Clean low high b)
+    pub moves : Permᴰ (upto count) (order ++ unplaced)
+
+  pub none_sorted : (boxes : List B) → Sorted boxes [] [] [] 0 boxes
+  none_sorted boxes = record {
+    left = λ q. ap (get_elem? boxes) {x = q} {y = 0 + q} omega; counted = omega; same = refl;
+    clean = λ _ _ at. absurd (grind only at); not_clean = λ _ _ at. absurd (grind only at);
+    moves = Permᴰ.nil;
+  }
+
+  mod _ (boxes : List B) (items : List Item) (order unplaced : List ℕ) (count : ℕ) (b : B) (rest : List B)
+      (sorted : Sorted boxes items order unplaced count (b ∷ rest)) where
+    here : HasAt boxes count b
+    here = ap (get_elem? boxes) {x = count} {y = count + 0} omega ∙ sym (sorted.left 0)
+
+    later : (q : ℕ) → get_elem? rest q ≡ get_elem? boxes (suc count + q)
+    later q = sorted.left (suc q) ∙ ap (get_elem? boxes) {x = count + suc q} {y = suc count + q} omega
+
+    last_of : (list : List ℕ) (p i : ℕ) → HasAt (list ++ [ count ]) p i → HasAt list p i ⊎ (i ≡ count)
+    last_of list p i at = elim (either_side list [ count ] p at) [
+      | inl old ↦ inl old
+      | inr (zero, _, new) ↦ inr (grind only new)
+      | inr (suc _, _, new) ↦ absurd (grind only new)
+    ]
+
+    pub sorts : (item : Item) → item.index ≡ count → Clean low high b
+        → Sorted boxes (items ++ [ item ]) (order ++ [ count ]) unplaced (suc count) rest
+    sorts item index clean = record {
+      left = later;
+      counted = omega only sorted.counted;
+      same = map-append (λ t. t.index) items [ item ] ∙ ap (λ l. l ++ [ item.index ]) sorted.same ∙ ap (λ i. order ++ [ i ]) index;
+      clean = λ p i at. elim (last_of order p i at) [
+        | inl old ↦ sorted.clean p i old
+        | inr is ↦ (omega only (at_bound boxes count here, is), λ c at_c. subst (Clean low high) (grind only (here, at_c, is)) clean)
+      ];
+      not_clean = sorted.not_clean;
+      moves = subst (Permᴰ (upto (suc count))) (sym (append_assoc order [ count ] unplaced))
+        (Permᴰ.trans (Permᴰ.cons refl sorted.moves) (to_middle count order unplaced));
+    }
+
+    pub leaves_out : ¬ (Clean low high b) → Sorted boxes items order (unplaced ++ [ count ]) (suc count) rest
+    leaves_out unclean = record {
+      left = later;
+      counted = omega only sorted.counted;
+      same = sorted.same;
+      clean = sorted.clean;
+      not_clean = λ p i at. elim (last_of unplaced p i at) [
+        | inl old ↦ sorted.not_clean p i old
+        | inr is ↦ λ c at_c clean. unclean (subst (Clean low high) (grind only (here, at_c, is)) clean)
+      ];
+      moves = subst (Permᴰ (upto (suc count))) (append_assoc order unplaced [ count ])
+        (Permᴰ.trans (Permᴰ.cons refl sorted.moves)
+          (subst (λ l. Permᴰ (count ∷ l) ((order ++ unplaced) ++ [ count ])) (append-nil (order ++ unplaced))
+            (to_middle count (order ++ unplaced) [])));
+    }
+
+  mod _ (boxes : List B) (items : List Item) (order unplaced : List ℕ) (count : ℕ) (sorted : Sorted boxes items order unplaced count []) where
+    pub order_count : length order ≡ length items
+    order_count = sym (ap length sorted.same) ∙ length-map items (λ t. t.index)
+
+    pub all_taken : {A : Type 0} (list : List A) (n : ℕ) → n ≡ length list → between list 0 n ≡ list
+    all_taken list n is = take_of_length-le list (omega only is)
+
+    pub placed_few : length order ≤ count
+    placed_few = omega only (same_length sorted.moves, count_of count, length-append order unplaced)
+
+    -- The root waits for all placed items.
+    pub root_ready : (build : Build B) (r : Node B) → build.nodes ≡ [ r ] → build.boxes.now ≡ boxes → build.items ≡ items → build.order ≡ order
+        → r.start ≡ 0 → r.end ≡ length items → r.left ≡ 0 → 0 < length items
+        → IsReady low high build 0 r order
+    root_ready build r nodes same_boxes same_items same_order starts ends lefts some_item = record {
+      at = ap (λ l. get_elem? l 0) nodes;
+      no_child = lefts;
+      some_place = omega only (starts, ends, some_item);
+      fits = omega only (ends, ap length same_items);
+      as_many = ap length same_order ∙ order_count ∙ sym (ap length same_items);
+      chosen = ( (λ _. sym same_order ∙ sym (parts build.order (ends ∙ sym order_count ∙ sym (ap length same_order))))
+        , (λ _. sym sorted.same ∙ ap numbers (sym same_items ∙ sym (parts build.items (ends ∙ sym (ap length same_items))))) );
+      once = distinct_front order unplaced (still_distinct sorted.moves (upto_once count));
+      clean = λ p i at. subst (λ b. CleanAt low high b i) (sym same_boxes) (sorted.clean p i at);
+    } where
+      parts : {A : Type 0} (list : List A) → r.end ≡ length list → between list r.start r.end ≡ list
+      parts list is = ap (λ s. between list s r.end) starts ∙ all_taken list r.end is
+
+    mod _ (nodes : List (Node B)) (placed_order : List ℕ) (by_place : List B) (placed : ℕ) (is_placed : placed ≡ length items)
+        (moved : Permᴰ order placed_order)
+        (grown : ((placed ≡ 0) × (nodes ≡ [])) ⊎ ((u : B) × Sub low high nodes boxes placed_order 0 1 (length nodes) 0 placed u))
+        (many : length by_place ≡ length (placed_order ++ unplaced))
+        (held : (p : ℕ) (b : B) → HasAt by_place p b → (i : ℕ) × HasAt (placed_order ++ unplaced) p i × HasAt boxes i b)
+        (back : (p i : ℕ) (b : B) → HasAt (placed_order ++ unplaced) p i → HasAt boxes i b → HasAt by_place p b)
+        (few : length boxes < 2 ^ 64) where
+      abbrev pub all : List ℕ
+      all = placed_order ++ unplaced
+
+      placed_count : length placed_order ≡ placed
+      placed_count = sym (same_length moved) ∙ order_count ∙ sym is_placed
+
+      total : count ≡ length boxes
+      total = omega only sorted.counted
+
+      shuffles : Shuffles all (length boxes)
+      shuffles = subst (Shuffles all) total (shuffled count all (Permᴰ.trans sorted.moves (Permᴰ.append_right unplaced moved)))
+
+      whole_sub : {u : B} → Sub low high nodes boxes placed_order 0 1 (length nodes) 0 placed u → Sub low high nodes boxes all 0 1 (length nodes) 0 placed u
+      whole_sub sub = sub_kept sub (λ _ _. refl) (parts 0 placed omega) (λ a b _ to. parts a b to) where
+        parts : (a b : ℕ) → b ≤ placed → between all a b ≡ between placed_order a b
+        parts a b to = same_between all placed_order a b λ p _ under. at_front placed_order unplaced p (omega only (under, to, placed_count))
+
+      made : (k : ℕ) (n : Node B) → HasAt nodes k n → Made 0 1 (length nodes) k
+      made zero n _ = inl refl
+      made (suc k) n at = inr (omega, at_bound nodes (suc k) at)
+
+      few_nodes : {u : B} → Sub low high nodes boxes all 0 1 (length nodes) 0 placed u → length nodes + 1 < 2 ^ 64
+      few_nodes sub =
+          let (_, _, less, _) = sub_range sub in
+          let size : placed ≤ length boxes = omega only (total, same_length sorted.moves, count_of count, length-append order unplaced, order_count, is_placed) in
+          elim less [ inl under ↦ omega only (under, size, few) | inr one ↦ omega only one ]
+
+      shape : IsShape low high nodes by_place placed
+      shape = elim grown [
+        | inl (nothing, empty) ↦ record {
+            root = inl (empty, nothing);
+            node = λ k n at. absurd (grind only (at, empty));
+            parent = λ c _ less. absurd (omega only (less, ap length empty));
+            one_parent = λ c k l n m at. absurd (grind only (at, empty));
+            few = omega only (ap length empty);
+          }
+        | inr (u, part) ↦
+            let sub = whole_sub part in
+            let (r, at_r, starts, ends, _) = sub_root sub in
+            record {
+              root = inr (r, at_r, starts, ends);
+              node = λ k n at. sub_nodes nodes all by_place placed held back sub omega k n (made k n at) at;
+              parent = λ c from to. let (k, n, _, at, child, _) = sub_parent sub c from to in (k, n, at, child);
+              one_parent = λ c k l n m at_k at_l child_n child_m.
+                let (from, to) = sub_children sub k c n (made k n at_k) at_k child_n in
+                let (j, _, _, _, _, only) = sub_parent sub c from to in
+                only k n (made k n at_k) at_k child_n ∙ sym (only l m (made l m at_l) at_l child_m);
+              few = few_nodes sub;
+            }
+      ]
+
+      pub tree_is : (tree : BoxTree B) → tree ≡ record { nodes = nodes; boxes = by_place; order = all; placed = placed; links = none }
+          → IsTree low high boxes tree × IsRest low high tree
+      tree_is tree is = subst (λ tree. IsTree low high boxes tree × IsRest low high tree) (sym is) ((record {
+        shuffles = shuffles;
+        lengths = many;
+        held = λ p i b at at_b. let (j, at_j, at_c) = held p b at_b in
+          ap (get_elem? boxes) {x = i} {y = j} (grind only (at, at_j)) ∙ at_c;
+        in_order = omega only (placed_count, length-append placed_order unplaced);
+        clean = λ p b at under.
+          let (i, at_i, at_b) = held p b at in
+          (all_moved moved sorted.clean p i (sym (at_front placed_order unplaced p (omega only (under, placed_count))) ∙ at_i)).1 b at_b;
+        shape = shape;
+        linked = λ links never. absurd (grind only never);
+      }), λ p b at over.
+          let (i, at_i, at_b) = held p b at in
+          elim (either_side placed_order unplaced p at_i) [
+            | inl under ↦ absurd (omega only (at_bound placed_order p under, over, placed_count))
+            | inr (q, _, at_q) ↦ sorted.not_clean q i at_q b at_b
+          ])
+
+  pub shown_all : (boxes : List B) (is : List ℕ) → ((p i : ℕ) → HasAt is p i → i < length boxes)
+      → Shows boxes is (filter_map (get_box boxes) is)
+  shown_all boxes [] _ = subst (Shows boxes []) (sym (nothing_left (get_box boxes))) tt
+  shown_all boxes (i ∷ is) inside =
+      let (b, at) = has_some boxes i (inside 0 i refl) in
+      subst (Shows boxes (i ∷ is)) (sym (takes (get_box boxes) i (record { now = b }) is (ap (Options.map (λ b. record { now = b })) at)))
+        (at, shown_all boxes is λ p j at. inside (suc p) j at)
+
+  -- The boxes that `filter_map` gets, with one place for each index.
+  pub shows_all : (boxes : List B) (is : List ℕ) (bs : List (RefValue B)) → Shows boxes is bs
+      → (length (map (λ b. b.now) bs) ≡ length is)
+        × ((p : ℕ) (b : B) → HasAt (map (λ b. b.now) bs) p b → (i : ℕ) × HasAt is p i × HasAt boxes i b)
+        × ((p i : ℕ) (b : B) → HasAt is p i → HasAt boxes i b → HasAt (map (λ b. b.now) bs) p b)
+  shows_all boxes [] [] _ = (refl, (λ _ _ at. absurd (grind only at)), (λ _ _ _ at. absurd (grind only at)))
+  shows_all boxes (i ∷ is) (b ∷ bs) (at, others) =
+      let (many, held, back) = shows_all boxes is bs others in
+      ( ap suc many
+      , (λ p c. held_all p c held)
+      , (λ p j c. back_all p j c back) )
+    where
+      held_all : (p : ℕ) (c : B) → ((p : ℕ) (b : B) → HasAt (map (λ b. b.now) bs) p b → (i : ℕ) × HasAt is p i × HasAt boxes i b)
+          → HasAt (map (λ b. b.now) (b ∷ bs)) p c → (j : ℕ) × HasAt (i ∷ is) p j × HasAt boxes j c
+      held_all zero c _ at_c = (i, refl, at ∙ at_c)
+      held_all (suc p) c held at_c = held p c at_c
+
+      back_all : (p j : ℕ) (c : B) → ((p i : ℕ) (b : B) → HasAt is p i → HasAt boxes i b → HasAt (map (λ b. b.now) bs) p b)
+          → HasAt (i ∷ is) p j → HasAt boxes j c → HasAt (map (λ b. b.now) (b ∷ bs)) p c
+      back_all zero j c _ at_j at_c = grind only (at, at_j, at_c)
+      back_all (suc p) j c back at_j at_c = back p j c at_j at_c
+  shows_all _ [] (_ ∷ _) never = absurd never
+  shows_all _ (_ ∷ _) [] never = absurd never

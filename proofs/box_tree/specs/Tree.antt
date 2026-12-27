@@ -1,0 +1,107 @@
+-- The invariant of the tree: which item stands at which place, and what each node holds.
+-- A place is an index in `order` and in `boxes`. A node holds the places from `start` to `end`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.box_tree.specs.Order use Inside
+from Rattle.box_tree.types use BoxTree, Links, NONE, Node
+from Rattle.core.specs.Sequences.Slice use HasAt
+from RattleFloats.Ieee use Float, is_nan
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, ◌∷◌
+from native.List use length
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- `order` has each item below `n` at exactly one place.
+pub record Shuffles (order : List ℕ) (n : ℕ) : Type 0 where
+  pub below : (p i : ℕ) → HasAt order p i → i < n
+  pub once : (p q i : ℕ) → HasAt order p i → HasAt order q i → p ≡ q
+  pub each : (i : ℕ) → i < n → (p : ℕ) × HasAt order p i
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  -- No end is a NaN.
+  abbrev pub Clean : B → Type 0
+  Clean b = (x : Axis) → (is_nan (low b x) ≡ false) × (is_nan (high b x) ≡ false)
+
+  -- All boxes at the places from `start` to `end` are inside `c`.
+  abbrev pub Covers : (boxes : List B) (start end : ℕ) → B → Type 0
+  Covers boxes start end c = (p : ℕ) (b : B) → start ≤ p → p < end → HasAt boxes p b → Inside low high b c
+
+  -- `u` is the smallest box with all of them inside. Two such boxes differ only in the signs of zeros.
+  abbrev pub IsUnion : (boxes : List B) (start end : ℕ) → B → Type 0
+  IsUnion boxes start end u =
+      Covers boxes start end u × ((c : B) → Covers boxes start end c → Inside low high u c)
+
+  -- The two children `a` and `b` share the places of `n`, and stand side by side behind their parent `k`.
+  pub record Splits (nodes : List (Node B)) (k : ℕ) (n : Node B) : Type 0 where
+    pub first : Node B
+    pub second : Node B
+    pub at_first : HasAt nodes n.left first
+    pub at_second : HasAt nodes (n.left + 1) second
+    pub behind : k < n.left
+    pub starts : first.start ≡ n.start
+    pub meets : first.end ≡ second.start
+    pub ends : second.end ≡ n.end
+
+  abbrev pub IsLeaf : Node B → Type 0
+  IsLeaf n = (n.left ≡ 0) × (n.end ≤ n.start + 4)
+
+  pub record IsNode (nodes : List (Node B)) (boxes : List B) (placed k : ℕ) (n : Node B) : Type 0 where
+    pub some_place : n.start < n.end
+    pub in_placed : n.end ≤ placed
+    pub union : IsUnion boxes n.start n.end n.bounds
+    pub parts : IsLeaf n ⊎ Splits nodes k n
+
+  -- `c` is one of the two children of `n`.
+  abbrev pub IsChild : (c : ℕ) → Node B → Type 0
+  IsChild c n = (n.left ≢ 0) × ((c ≡ n.left) ⊎ (c ≡ n.left + 1))
+
+  pub record IsShape (nodes : List (Node B)) (boxes : List B) (placed : ℕ) : Type 0 where
+    pub root : ((nodes ≡ []) × (placed ≡ 0))
+        ⊎ ((r : Node B) × HasAt nodes 0 r × (r.start ≡ 0) × (r.end ≡ placed))
+    pub node : (k : ℕ) (n : Node B) → HasAt nodes k n → IsNode nodes boxes placed k n
+    -- Each node but the root has exactly one parent.
+    pub parent : (c : ℕ) → 0 < c → c < length nodes → (k : ℕ) × (n : Node B) × HasAt nodes k n × IsChild c n
+    pub one_parent : (c k l : ℕ) (n m : Node B) → HasAt nodes k n → HasAt nodes l m → IsChild c n → IsChild c m → k ≡ l
+    pub few : length nodes + 1 < 2 ^ 64
+
+  -- What `Links::of` finds.
+  pub record IsLinks (nodes : List (Node B)) (order : List ℕ) (placed : ℕ) (links : Links) : Type 0 where
+    pub parents : length links.parent ≡ length nodes
+    pub items : length links.item ≡ length order
+    pub no_parent : (r : Node B) → HasAt nodes 0 r → HasAt links.parent 0 NONE
+    pub parent : (c k : ℕ) (n : Node B) → HasAt nodes k n → IsChild c n → HasAt links.parent c k
+    -- The place of each item, and its leaf if it has one.
+    pub place : (p i : ℕ) → HasAt order p i → p < placed
+        → (k : ℕ) × (n : Node B) × HasAt links.item i (p, k) × HasAt nodes k n × (n.left ≡ 0)
+          × (n.start ≤ p) × (p < n.end)
+    pub no_leaf : (p i : ℕ) → HasAt order p i → placed ≤ p → HasAt links.item i (p, NONE)
+
+  -- `tree` is a tree over the boxes `items`.
+  pub record IsTree (items : List B) (tree : BoxTree B) : Type 0 where
+    pub shuffles : Shuffles tree.order (length items)
+    pub lengths : length tree.boxes ≡ length tree.order
+    pub held : (p i : ℕ) (b : B) → HasAt tree.order p i → HasAt tree.boxes p b → HasAt items i b
+    pub in_order : tree.placed ≤ length tree.order
+    -- `IsRest` is no part of the invariant, because `refit` does not keep it.
+    pub clean : (p : ℕ) (b : B) → HasAt tree.boxes p b → p < tree.placed → Clean b
+    pub shape : IsShape tree.nodes tree.boxes tree.placed
+    pub linked : (links : Links) → tree.links ≡ Some links → IsLinks tree.nodes tree.order tree.placed links
+
+  -- Each box behind the places of the tree has a NaN. This holds for a new tree.
+  abbrev pub IsRest : BoxTree B → Type 0
+  IsRest tree = (p : ℕ) (b : B) → HasAt tree.boxes p b → tree.placed ≤ p → ¬ (Clean b)
+
+  abbrev pub IsSound : BoxTree B → Type 0
+  IsSound tree = (items : List B) × IsTree items tree
+
+-- Each old node has its places still. (There can be more nodes.)
+abbrev pub KeepsRanges : {B : Type 0} (old new : List (Node B)) → Type 0
+KeepsRanges {B} old new = (j : ℕ) (n : Node B) → HasAt old j n
+    → (m : Node B) × HasAt new j m × (m.start ≡ n.start) × (m.end ≡ n.end)
+
+-- The node `k` does not end before it starts.
+abbrev pub IsOrdered : {B : Type 0} (nodes : List (Node B)) (k : ℕ) → Type 0
+IsOrdered {B} nodes k = (n : Node B) → HasAt nodes k n → n.start ≤ n.end
+
+-- A split gives the middle place, if it gives one.
+abbrev pub IsMiddle : (start end : ℕ) → Option (ℕ × ℕ) → Type 0
+IsMiddle start end result = (mid axis : ℕ) → result ≡ Some (mid, axis) → mid ≡ start + (end - start) / 2

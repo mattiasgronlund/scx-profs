@@ -1,0 +1,124 @@
+-- The smallest box with some boxes inside: the union of two of them, and the fold over a list.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Ranges use all_moved, either_side, in_back, in_front
+from Rattle.box_tree.specs.Building use CleanAt, Holds, IsLeast
+from Rattle.box_tree.specs.Items use union_all
+from Rattle.box_tree.specs.Order use Inside, Joins
+from Rattle.box_tree.specs.Tree use Clean
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.extents.specs.Order use greatest_left, greatest_right, le_same, le_trans, least_left, least_right
+from RattleFloats.Ieee use Float, is_nan, le, lt
+from RattleFloats.Support.Numbers use T
+from RattleOwnership.References use RefValue
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, Permᴰ, [], append-nil, append_assoc, foldl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+use std.List.Permᴰ as Permᴰ
+
+pick : {P : Float → Type 0} (b : Bool) (x y : Float) → P x → P y → P (cond b x y)
+pick true _ _ p _ = p
+pick false _ _ _ q = q
+
+number : (x : Float) → is_nan x ≡ false → NotNan x
+number x is = grind_qf
+
+-- The boxes `bs` are the boxes of the items `is`.
+abbrev pub Shows : {B : Type 0} → (boxes : List B) → List ℕ → List (RefValue B) → Type 0
+Shows _ [] [] = Unit {0}
+Shows boxes (i ∷ is) (b ∷ bs) = HasAt boxes i b.now × Shows boxes is bs
+Shows _ _ _ = ⊥
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  pub itself : (b : B) → Clean low high b → Inside low high b b
+  itself b clean x =
+      ( is_true _ (le_same (low b x) (number _ (clean x).0)), is_true _ (le_same (high b x) (number _ (clean x).1)) )
+
+  pub least_one : (boxes : List B) (i : ℕ) (b : B) → HasAt boxes i b → Clean low high b → IsLeast low high boxes [ i ] b
+  least_one boxes i b at clean = record {
+    clean = clean;
+    holds = λ p j c at_p at_c. let same : b ≡ c = grind only (one p j at_p, at, at_c) in
+        subst (λ it. Inside low high it b) same (itself b clean);
+    least = λ c holds. holds 0 i b refl at;
+  } where
+    one : (p j : ℕ) → HasAt ([ i ]) p j → j ≡ i
+    one zero j at = grind only at
+    one (suc p) j at = absurd (grind only at)
+
+  pub least_moved : (boxes : List B) (one other : List ℕ) (u : B) → Permᴰ one other → IsLeast low high boxes one u
+      → IsLeast low high boxes other u
+  least_moved boxes one other u moves is = record {
+    clean = is.clean;
+    holds = λ p i b at at_b. all_moved {P = λ i. (b : B) → HasAt boxes i b → Inside low high b u} moves
+        (λ p i at b at_b. is.holds p i b at at_b) p i at b at_b;
+    least = λ c holds. is.least c λ p i b at at_b.
+        all_moved {P = λ i. (b : B) → HasAt boxes i b → Inside low high b c} (Permᴰ.symm moves)
+          (λ p i at b at_b. holds p i b at at_b) p i at b at_b;
+  }
+
+  mod _ (joined : B → B → B) (joins : Joins low high joined) where
+    clean_joined : (u v : B) → Clean low high u → Clean low high v → Clean low high (joined u v)
+    clean_joined u v one two x =
+        ( ap is_nan (joins u v x).0 ∙ pick {P = λ f. is_nan f ≡ false} (lt (low u x) (low v x) || is_nan (low v x)) (low u x) (low v x) (one x).0 (two x).0
+        , ap is_nan (joins u v x).1 ∙ pick {P = λ f. is_nan f ≡ false} (lt (high v x) (high u x) || is_nan (high v x)) (high u x) (high v x) (one x).1 (two x).1 )
+
+    pass : (x y z : Float) → T (le x y) → T (le y z) → le x z ≡ true
+    pass x y z one two = is_true _ (le_trans x y z one two)
+
+    of : {t : Bool} → t ≡ true → T t
+    of is = subst⁻¹ T is tt
+
+
+    pub least_both : (boxes : List B) (front back : List ℕ) (u v : B) → IsLeast low high boxes front u → IsLeast low high boxes back v
+        → IsLeast low high boxes (front ++ back) (joined u v)
+    least_both boxes front back u v one two = record {
+      clean = clean_joined u v one.clean two.clean;
+      holds = λ p i b at at_b x. elim (either_side front back p at) [
+        | inl first ↦
+            let inside = one.holds p i b first at_b x in
+            ( subst (λ f. le f (low b x) ≡ true) (sym (joins u v x).0)
+                (pass (least (low u x) (low v x)) (low u x) (low b x) (least_left (low u x) (low v x) (number _ (one.clean x).0) (number _ (two.clean x).0)) (of inside.0))
+            , subst (λ f. le (high b x) f ≡ true) (sym (joins u v x).1)
+                (pass (high b x) (high u x) (greatest (high u x) (high v x)) (of inside.1) (greatest_left (high u x) (high v x) (number _ (one.clean x).1) (number _ (two.clean x).1))) )
+        | inr (q, _, second) ↦
+            let inside = two.holds q i b second at_b x in
+            ( subst (λ f. le f (low b x) ≡ true) (sym (joins u v x).0)
+                (pass (least (low u x) (low v x)) (low v x) (low b x) (least_right (low u x) (low v x) (number _ (one.clean x).0) (number _ (two.clean x).0)) (of inside.0))
+            , subst (λ f. le (high b x) f ≡ true) (sym (joins u v x).1)
+                (pass (high b x) (high v x) (greatest (high u x) (high v x)) (of inside.1) (greatest_right (high u x) (high v x) (number _ (one.clean x).1) (number _ (two.clean x).1))) )
+      ];
+      least = λ c holds x.
+        let first = one.least c (λ p i b at at_b. holds p i b (in_front front back p at) at_b) x in
+        let second = two.least c (λ q i b at at_b. holds (length front + q) i b (in_back front back q at) at_b) x in
+        ( subst (λ f. le (low c x) f ≡ true) (sym (joins u v x).0)
+            (pick {P = λ f. le (low c x) f ≡ true} (lt (low u x) (low v x) || is_nan (low v x)) (low u x) (low v x) first.0 second.0)
+        , subst (λ f. le f (high c x) ≡ true) (sym (joins u v x).1)
+            (pick {P = λ f. le f (high c x) ≡ true} (lt (high v x) (high u x) || is_nan (high v x)) (high u x) (high v x) first.1 second.1) );
+    }
+
+    fold_least : (boxes : List B) (done is : List ℕ) (bs : List (RefValue B)) (u : B) → IsLeast low high boxes done u
+        → ((p i : ℕ) → HasAt is p i → CleanAt low high boxes i) → Shows boxes is bs
+        → IsLeast low high boxes (done ++ is) (foldl (λ u x. joined u x.now) u bs)
+    fold_least boxes done [] [] u least _ _ = subst (λ it. IsLeast low high boxes it u) (sym (append-nil done)) least
+    fold_least boxes done (i ∷ is) (b ∷ bs) u least clean (at, others) =
+        subst (λ it. IsLeast low high boxes it (foldl (λ u x. joined u x.now) u (b ∷ bs))) (append_assoc done [ i ] is)
+          (fold_least boxes (done ++ [ i ]) is bs (joined u b.now)
+            (least_both boxes done [ i ] u b.now least (least_one boxes i b.now at ((clean 0 i refl).1 b.now at)))
+            (λ p j at_j. clean (suc p) j at_j) others)
+    fold_least _ _ [] (_ ∷ _) _ _ _ never = absurd never
+    fold_least _ _ (_ ∷ _) [] _ _ _ never = absurd never
+
+    pub union_least : (boxes : List B) (is : List ℕ) (bs : List (RefValue B)) → 0 < length is
+        → ((p i : ℕ) → HasAt is p i → CleanAt low high boxes i) → Shows boxes is bs
+        → (u : B) × (union_all joined bs ≡ some u) × IsLeast low high boxes is u
+    union_least boxes [] _ some_item _ _ = absurd (omega only some_item)
+    union_least boxes (i ∷ is) [] _ _ never = absurd never
+    union_least boxes (i ∷ is) (b ∷ bs) _ clean (at, others) =
+        ( foldl (λ u x. joined u x.now) b.now bs, refl
+        , fold_least boxes [ i ] is bs b.now (least_one boxes i b.now at ((clean 0 i refl).1 b.now at))
+            (λ p j at_j. clean (suc p) j at_j) others )
