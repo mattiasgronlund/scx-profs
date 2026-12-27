@@ -335,12 +335,11 @@ UNIT = Unit(
         # A method `normalized` of `Vec2` would take rule 67 from each function that calls `Vec3::normalized`.
         ("lib", "fn Vec2::normalized2"): "the text of `Vec2::normalized` under another name: it calls `unit2`, which is in `different`",
         ("lib", "const AXIS_TOLERANCE"): "`UnitVec3::checked` uses it. It has the value `MaybeNan::new(8.0 * f64::EPSILON)`",
-        ("lib", "const MAX"): "a name for `f64::MAX`",
     },
     left_out={
         "vector2d": ("fn Vec2::is_zero", "fn Vec2::normalized"),
         "vector3d": ("fn Vec3::is_zero",),
-        "tol": tuple(f"<{n} as ScaledZero>" for n in ("Extent3d", "Vec2", "Vec3")),
+        "tol": tuple(f"<{n} as ScaledZero>" for n in ("Extent3d",)),
         "math": (
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
