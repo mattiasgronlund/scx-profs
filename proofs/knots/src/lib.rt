@@ -13,6 +13,9 @@ ghost { from Rattle.knots.types use Approach };
 
 type Real = MaybeNan<f64>;
 
+/// The highest degree supported, of a basis, a curve or a Bezier piece.
+pub const MAX_DEGREE: usize = 31;
+
 /// `NurbsError` of `crates/scx-nurbs/src/error.rs`: why a knot vector cannot be built or read.
 #[derive(Clone, Copy)]
 pub enum NurbsError {
@@ -127,6 +130,56 @@ pub struct KnotVector {
 }
 
 impl KnotVector {
+    /// Validates `knots` for a basis of `degree`.
+    #[total]
+    pub fn new(degree: usize, knots: Vec<Real>) -> Result<Self>
+        ensures { specs.Makes degree knots result }
+    {
+        if degree == 0 || degree > MAX_DEGREE {
+            return Err(NurbsError::Degree {
+                degree,
+                max: MAX_DEGREE,
+            });
+        }
+        let needed = 2 * (degree + 1);
+        if knots.len() < needed {
+            return Err(NurbsError::TooFewKnots {
+                count: knots.len(),
+                needed,
+            });
+        }
+        if let Some(index) = knots.iter().position(|k| !k.is_finite()) {
+            return Err(NurbsError::KnotNotFinite { index });
+        }
+        if let Some(index) = knots
+            .iter()
+            .zip(knots.iter().skip(1))
+            .position(|(a, b)| b < a)
+        {
+            return Err(NurbsError::KnotsDecrease { index: index + 1 });
+        }
+        check_multiplicity(&knots, degree + 1)?;
+        let (Some(&low), Some(&high)) = (knots.get(degree), knots.iter().rev().nth(degree)) else {
+            // Unreachable: there are at least 2 (degree + 1) knots.
+            return Err(NurbsError::TooFewKnots {
+                count: knots.len(),
+                needed,
+            });
+        };
+        if low == high {
+            return Err(NurbsError::EmptyDomain { at: low });
+        }
+        let Some(domain) = Extent1d::new(low, high) else {
+            // Unreachable: the knots are finite and non-decreasing.
+            return Err(NurbsError::EmptyDomain { at: low });
+        };
+        Ok(Self {
+            degree,
+            knots,
+            domain,
+        })
+    }
+
     /// The degree `p`.
     #[must_use]
     #[total]
@@ -178,7 +231,7 @@ impl KnotVector {
 
     /// [`KnotVector::span`] for a finite `u`.
     #[total]
-    pub fn span_of(&self, u: Real, side: Approach) -> usize
+    pub(crate) fn span_of(&self, u: Real, side: Approach) -> usize
         // For a NaN the last branch counts no knot, and `count - 1` is below 0.
         requires { specs.IsFinite u }
         ensures { specs.IsSpanOf self.now.degree self.now.knots self.now.domain u side result }
@@ -200,4 +253,49 @@ impl KnotVector {
         };
         count - 1
     }
+}
+
+/// How many of the sorted `knots` from the front equal the first: what
+/// `knots.partition_point(|&k| k <= first)` gives. It is found by galloping from the front.
+#[total]
+fn run_length(knots: &[Real]) -> usize
+    requires { specs.Finite knots.now × specs.Ordered knots.now }
+    ensures { specs.IsRun knots.now result }
+{
+    let Some(&first) = knots.first() else {
+        return 0;
+    };
+    // `knots[..lo]` are all at most `first`; the probe is `knots[lo + step - 1]`.
+    let (mut lo, mut step) = (1, 1);
+    while knots.get(lo + step - 1).is_some_and(|&k| k <= first) {
+        lo += step;
+        step *= 2;
+    }
+    // The run ends in `lo..lo + step - 1`, or at the end of the knots.
+    let end = (lo + step - 1).min(knots.len());
+    lo + knots
+        .get(lo..end)
+        .map_or(0, |s| s.partition_point(|&k| k <= first))
+}
+
+/// Checks that no value of the sorted `knots` repeats more than `max` times.
+#[total]
+fn check_multiplicity(knots: &[Real], max: usize) -> Result<()>
+    requires { specs.Finite knots.now × specs.Ordered knots.now }
+    ensures { specs.Multiplies knots.now max result }
+{
+    let mut rest = knots;
+    while let Some((&knot, _)) = rest.split_first() {
+        let multiplicity = run_length(rest);
+        if multiplicity > max {
+            return Err(NurbsError::Multiplicity {
+                knot,
+                multiplicity,
+                max,
+            });
+        }
+        let (_, tail) = rest.split_at(multiplicity);
+        rest = tail;
+    }
+    Ok(())
 }
