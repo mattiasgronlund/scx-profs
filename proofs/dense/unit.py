@@ -7,7 +7,7 @@ UNIT = Unit(
     rust={"dense": "crates/scx-num/src/dense.rs"},
     rattle={"lib": "proofs/dense/src/lib.rt"},
     functions={("lib", n): "dense" for n in ("reflect", "finite")},
-    imports={"dense": {"Matrix": "crate::matrix"}},
+    imports={"dense": {"Matrix": "crate::matrix", "fits": "crate::limits", "scale_by_pow2": "crate::rational"}},
     fixed={},
     different={
         ("lib", "affine_solutions"): ("dense", "the function `solved` of the crate stands for the closure `solved`"),
