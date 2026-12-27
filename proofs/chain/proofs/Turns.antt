@@ -1,0 +1,280 @@
+-- One turn of the loop in `grow`: what it does to the stack, the path, the pieces that are left and the gaps.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.chain.crate.proofs.Stacks use Adds, Levels, Stands, back_less, goes_on, gone_less, levels_path, levels_perm, levels_size, longer, put_less, tried_less, up, weights
+from Rattle.chain.crate.proofs.Taking use put_back, take_back
+from Rattle.chain.specs use HasEnds, IsNextFit, IsPath, IsReached, KeepsCover, KeepsPath, SameFit, indices, nth_way
+from Rattle.chain.types use Best, Fit, Grown, Piece, Step
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, YieldsFirst, listed
+from RattleFloats.Ieee use Float
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, false, true
+from std.List use List, Permᴰ, [], append-nil, map, map-id, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use std.List.Permᴰ
+
+-- ---- `extend` with an option
+
+drained {𝓁} : (source xs : List Grown) → Drains (Lifted {𝓁} (YieldsFirst {A = Grown})) source xs → xs ≡ source
+drained source [] (_, step) = sym step.lower.0
+drained source (x ∷ xs) (next, step, others) = ap (λ l. x ∷ l) (drained next xs others) ∙ sym step.lower
+
+pub extended {𝓁} : (o : Option Grown) (old new : List Grown)
+    → (made : List Grown) × (made ≡ listed o)
+      × ((xs : List Grown) × Drains (Lifted {𝓁} (YieldsFirst {A = Grown})) made xs × (new ≡ old ++ map (λ x. x) xs))
+    → new ≡ old ++ listed o
+extended o old new (made, is, (xs, drains, whole)) = whole ∙ ap (λ l. old ++ l) (map-id xs ∙ drained made xs drains ∙ is)
+
+-- ---- The promises of the parts, one after the other
+
+pub cover_on : {here start : List ℕ} {b0 b1 b2 : Option Best} → Permᴰ here start → KeepsCover start b0 b1 → KeepsCover here b1 b2 → KeepsCover start b0 b2
+cover_on moved before after = λ all perm old. after all (Permᴰ.trans moved perm) (before all perm old)
+
+pub lead_on : {reach : Float} {pieces : List Piece} {here start : List Step} {b0 b1 b2 : Option Best} → (IsPath reach pieces start → IsPath reach pieces here)
+    → KeepsPath reach pieces start b0 b1 → KeepsPath reach pieces here b1 b2 → KeepsPath reach pieces start b0 b2
+lead_on leads before after = λ is old. after (leads is) (before is old)
+
+-- ---- The piece that goes back
+
+plus_one : (n : ℕ) → n + 1 ≡ suc n
+plus_one n = omega
+
+mod _ (reach : Float) (pieces : List Piece) (path0 : List Step) (left0 : List ℕ) (gaps0 : List Float) where
+  -- The last entry has its own path, and put one piece on it or none.
+  abbrev pub Top : Grown → List Step → List ℕ → List Float → List Step → List ℕ → List Float → Type 0
+  Top e P L G path left gaps = Adds reach pieces e P L G path left gaps ⊎ ((e.put ≡ none) × (path ≡ P) × (left ≡ L) × (gaps ≡ G))
+
+  pub top_of : (e : Grown) (below : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) → Stands reach pieces path0 left0 gaps0 (e ∷ below) path left gaps
+      → (P : List Step) × (L : List ℕ) × (G : List Float) × Levels reach pieces path0 left0 gaps0 below P L G × HasEnds pieces P e.ends × Top e P L G path left gaps
+  top_of e below path left gaps (inl (P, L, G, under, ends, adds)) = (P, L, G, under, ends, inl adds)
+  top_of e below path left gaps (inr (nothing, ends, under)) = (path, left, gaps, under, ends, inr (nothing, refl, refl, refl))
+
+  one_less : (L : List ℕ) (at x : ℕ) → get_elem? L at ≡ some x → at ≤ length (take at L ++ drop (suc at) L)
+  one_less [] at x is = absurd (grind only is)
+  one_less (y ∷ L) zero x is = omega only
+  one_less (y ∷ L) (suc at) x is = let less = one_less L at x is in omega only less
+
+  same_put : {at i at' i' : ℕ} → ◌≡◌ {A = Option (ℕ × ℕ)} (some (at, i)) (some (at', i')) → (at ≡ at') × (i ≡ i')
+  same_put is = (grind only is, grind only is)
+
+  -- The place of the piece is not after the end of the list.
+  pub fits_in : (e : Grown) (P : List Step) (L : List ℕ) (G : List Float) (path : List Step) (left : List ℕ) (gaps : List Float) → Top e P L G path left gaps
+      → (at i : ℕ) → e.put ≡ some (at, i) → at ≤ length left
+  fits_in e P L G path left gaps (inl (at', step, apart, put, has, left_is, _, _, _)) at i is =
+      let (same, _) = same_put (sym is ∙ put) in
+      subst (λ n. n ≤ length left) (sym same) (subst (λ l. at' ≤ length l) (sym left_is) (one_less L at' step.index has))
+  fits_in e P L G path left gaps (inr (nothing, _, _, _)) at i is = absurd (grind only (nothing, is))
+
+  abbrev pub TakesBack : Grown → List Step → List ℕ → List Float → List Step → List ℕ → List Float → Type 0
+  TakesBack e path left gaps path' left' gaps' =
+      ((at : ℕ) × (i : ℕ) × (e.put ≡ some (at, i))
+        × (((e.onward ≡ true) × (path' ≡ take (length path - 1) path)) ⊎ ((e.onward ≡ false) × (path' ≡ drop 1 path)))
+        × (gaps' ≡ take (length gaps - 1) gaps) × (left' ≡ take at left ++ i ∷ drop at left))
+      ⊎ ((e.put ≡ none) × (path' ≡ path) × (left' ≡ left) × (gaps' ≡ gaps))
+
+  off_path : (onward : Bool) (P path path' : List Step) (step : Step) → path ≡ longer onward P step
+      → ((onward ≡ true) × (path' ≡ take (length path - 1) path)) ⊎ ((onward ≡ false) × (path' ≡ drop 1 path)) → path' ≡ P
+  off_path true P path path' step is (inl (_, off)) = off ∙ ap (λ it. take (length it - 1) it) is ∙ take_back P step
+  off_path false P path path' step is (inr (_, off)) = off ∙ ap (drop 1) is
+  off_path true P path path' step is (inr (not_so, _)) = absurd (grind only not_so)
+  off_path false P path path' step is (inl (not_so, _)) = absurd (grind only not_so)
+
+  pub taken_back : (e : Grown) (P : List Step) (L : List ℕ) (G : List Float) (path : List Step) (left : List ℕ) (gaps : List Float)
+      (path' : List Step) (left' : List ℕ) (gaps' : List Float)
+      → Top e P L G path left gaps → TakesBack e path left gaps path' left' gaps' → (path' ≡ P) × (left' ≡ L) × (gaps' ≡ G)
+  taken_back e P L G path left gaps path' left' gaps' (inl (at', step, apart, put, has, left_is, gaps_is, path_is, _)) (inl (at, i, is, way, off, in_again)) =
+      let (same, same_i) = same_put (sym is ∙ put) in
+      (off_path e.onward P path path' step path_is way,
+        in_again ∙ ap (λ n. take n left ++ i ∷ drop n left) same ∙ ap (λ x. take at' left ++ x ∷ drop at' left) same_i
+          ∙ ap (λ l. take at' l ++ step.index ∷ drop at' l) left_is ∙ put_back L at' step.index has,
+        off ∙ ap (λ g. take (length g - 1) g) gaps_is ∙ take_back G apart)
+  taken_back e P L G path left gaps path' left' gaps' (inr (_, path_is, left_is, gaps_is)) (inr (_, a, b, c)) = (a ∙ path_is, b ∙ left_is, c ∙ gaps_is)
+  taken_back e P L G path left gaps path' left' gaps' (inl (at', step, apart, put, _, _, _, _, _)) (inr (nothing, _, _, _)) = absurd (grind only (put, nothing))
+  taken_back e P L G path left gaps path' left' gaps' (inr (nothing, _, _, _)) (inl (at, i, put, _, _, _)) = absurd (grind only (put, nothing))
+
+  -- ---- The next piece
+
+  way_index : (L : List ℕ) (n : ℕ) (s : Step) → nth_way L n ≡ some s → get_elem? L (n / 2) ≡ some s.index
+  way_index L n s is = of_that (get_elem? L (n / 2)) is
+    where
+      of_that : (found : Option ℕ) → elim found [ | some i ↦ some (record { index = i; reversed = eqb (n % 2) 1 }) | none ↦ none ] ≡ some s → found ≡ some s.index
+      of_that none none_is = absurd (grind only none_is)
+      of_that (some i) some_is = grind only some_is
+
+  below_length : (L : List ℕ) (k x : ℕ) → get_elem? L k ≡ some x → k < length L
+  below_length [] k x is = absurd (grind only is)
+  below_length (y ∷ L) zero x is = omega only
+  below_length (y ∷ L) (suc k) x is = let less = below_length L k x is in omega only less
+
+  -- The way that `next_fit` took is on a piece that is left.
+  pub next_there : (L : List ℕ) (e e' : Grown) (at : ℕ) (step : Step) (apart : Float) → IsNextFit reach pieces L e e' (some (at, step, apart))
+      → (get_elem? L at ≡ some step.index) × (at < length L)
+  next_there L e e' at step apart (_, _, n, _, _, at_is, way, _, _) =
+      let has : get_elem? L at ≡ some step.index = ap (get_elem? L) at_is ∙ way_index L n step way in
+      (has, below_length L at step.index has)
+
+  pub stood : (e' : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (G : List Float) (e : Grown) (at : ℕ) (step : Step) (apart : Float) (f : Grown)
+      (path : List Step) (left : List ℕ) (gaps : List Float)
+      → Levels reach pieces path0 left0 gaps0 below P L G → HasEnds pieces P e.ends → IsNextFit reach pieces L e e' (some (at, step, apart))
+      → f.ends ≡ e'.ends → f.onward ≡ e'.onward → f.put ≡ some (at, step.index)
+      → left ≡ take at L ++ drop (at + 1) L → gaps ≡ G ++ apart ∷ [] → path ≡ longer e'.onward P step
+      → Levels reach pieces path0 left0 gaps0 (f ∷ below) path left gaps
+  stood e' below P L G e at step apart f path left gaps under ends next f_ends f_on f_put left_is gaps_is path_is =
+      let ((e_ends, _, e_on, _), _, n, _, _, _, way, goes, _) = next in
+      let path_f : path ≡ longer f.onward P step = path_is ∙ ap (λ b. longer b P step) (sym f_on) in
+      (P, L, G, under, subst (HasEnds pieces P) (sym (f_ends ∙ e_ends)) ends,
+        (at, step, apart, f_put, (next_there L e e' at step apart next).0, left_is ∙ ap (λ n. take at L ++ drop n L) (plus_one at), gaps_is, path_f,
+          λ is. subst (IsPath reach pieces) (sym (path_is ∙ ap (λ b. longer b P step) e_on)) (goes_on reach pieces path0 left0 gaps0 e.onward P e.ends step ends goes is)))
+
+  -- A new entry of the stack, or none.
+  pub pushed : (s : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) (gap : Float) (onward : Bool) (next : Option Grown) (stack stack' : List Grown)
+      → Levels reach pieces path0 left0 gaps0 s path left gaps → IsReached pieces path left gap onward next → stack ≡ up s → stack' ≡ stack ++ listed next
+      → (s' : List Grown) × (stack' ≡ up s') × Stands reach pieces path0 left0 gaps0 s' path left gaps
+        × (((next ≡ none) × (s' ≡ s)) ⊎ ((g : Grown) × (next ≡ some g) × (s' ≡ g ∷ s) × (g.onward ≡ onward) × (g.tried ≡ 0)))
+  pushed s path left gaps gap onward none stack stack' levels reached is more = (s, more ∙ append-nil stack ∙ is, inl levels, inl (refl, refl))
+  pushed s path left gaps gap onward (some g) stack stack' levels (ends, _, _, on, tried, _, put) is more =
+      (g ∷ s, more ∙ ap (λ l. l ++ g ∷ []) is, inr (put, ends, levels), inr (g, refl, refl, on, tried))
+
+-- ---- One turn as a whole
+
+mod _ (fit0 : Fit) (path0 : List Step) (left0 : List ℕ) where
+  abbrev reach0 : Float
+  reach0 = fit0.reach
+  abbrev pieces0 : List Piece
+  pieces0 = fit0.pieces.now
+
+  abbrev pub Kept : Fit → Type 0
+  Kept fit = ((fit.pieces ≡ fit0.pieces) × (fit.reach ≡ fit0.reach) × (fit.any_short ≡ fit0.any_short))
+      × KeepsCover (indices path0 ++ left0) fit0.best fit.best × KeepsPath reach0 pieces0 path0 fit0.best fit.best
+
+  -- What the loop keeps.
+  abbrev pub Stays : List Grown → List Step → List ℕ → Fit → Type 0
+  Stays stack path left fit = (s : List Grown) × (stack ≡ up s) × Stands reach0 pieces0 path0 left0 fit0.gaps s path left fit.gaps
+      × ((fit.pieces ≡ fit0.pieces) × (fit.reach ≡ fit0.reach) × (fit.any_short ≡ fit0.any_short))
+      × KeepsCover (indices path0 ++ left0) fit0.best fit.best × KeepsPath reach0 pieces0 path0 fit0.best fit.best
+
+  -- What `reached` promises.
+  abbrev pub Reached : Fit → List Step → List ℕ → Float → Bool → Fit → Option Grown → Type 0
+  Reached fit path left gap onward fit' next = SameFit fit fit' × KeepsCover (indices path ++ left) fit.best fit'.best
+      × KeepsPath fit.reach fit.pieces.now path fit.best fit'.best × IsReached fit.pieces.now path left gap onward next
+
+  pub kept_on : (s : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) (fit fit' : Fit) → Levels reach0 pieces0 path0 left0 fit0.gaps s path left gaps
+      → Kept fit → (fit'.pieces ≡ fit.pieces) → (fit'.reach ≡ fit.reach) → (fit'.any_short ≡ fit.any_short) → KeepsCover (indices path ++ left) fit.best fit'.best
+      → KeepsPath fit.reach fit.pieces.now path fit.best fit'.best → Kept fit'
+  kept_on s path left gaps fit fit' levels ((pieces_is, reach_is, short_is), covers, leads) a b c covers' leads' =
+      let leads0 : KeepsPath reach0 pieces0 path fit.best fit'.best =
+          subst (λ it. KeepsPath reach0 it.now path fit.best fit'.best) pieces_is (subst (λ it. KeepsPath it fit.pieces.now path fit.best fit'.best) reach_is leads') in
+      ((a ∙ pieces_is, b ∙ reach_is, c ∙ short_is),
+        cover_on (levels_perm reach0 pieces0 path0 left0 fit0.gaps s path left gaps levels) covers covers',
+        lead_on {reach = reach0} {pieces = pieces0} {here = path} {start = path0} {b0 = fit0.best} {b1 = fit.best} {b2 = fit'.best} (levels_path reach0 pieces0 path0 left0 fit0.gaps s path left gaps levels) leads leads0)
+
+  -- `reached` is called where the last entry has its piece on the path, or where the stack is empty.
+  pub reached_there : (s : List Grown) (path : List Step) (left : List ℕ) (fit fit' : Fit) (gap : Float) (onward : Bool) (next : Option Grown) (stack stack' : List Grown)
+      → Levels reach0 pieces0 path0 left0 fit0.gaps s path left fit.gaps → Kept fit → Reached fit path left gap onward fit' next → stack ≡ up s → stack' ≡ stack ++ listed next
+      → Stays stack' path left fit'
+        × (s' : List Grown) × (stack' ≡ up s') × (((next ≡ none) × (s' ≡ s)) ⊎ ((g : Grown) × (next ≡ some g) × (s' ≡ g ∷ s) × (g.onward ≡ onward) × (g.tried ≡ 0)))
+  reached_there s path left fit fit' gap onward next stack stack' levels kept ((a, b, c, d), covers, leads, reached) is more =
+      let reached0 : IsReached pieces0 path left gap onward next = subst (λ it. IsReached it.now path left gap onward next) kept.0.0 reached in
+      let (s', up_is, stands, how) = pushed reach0 pieces0 path0 left0 fit0.gaps s path left fit.gaps gap onward next stack stack' levels reached0 is more in
+      let (same_on, covers_on, leads_on) = kept_on s path left fit.gaps fit fit' levels kept a b c covers leads in
+      ((s', up_is, subst (λ gaps. Stands reach0 pieces0 path0 left0 fit0.gaps s' path left gaps) (sym d) stands, same_on, covers_on, leads_on),
+        s', up_is, how)
+
+  abbrev pub Turned : List Grown → List Grown → List Step → List ℕ → Fit → Type 0
+  Turned stack stack' path left fit = Stays stack' path left fit × (weights (length left0) stack' < weights (length left0) stack)
+
+  one_out : (L : List ℕ) (at x : ℕ) → get_elem? L at ≡ some x → length (take at L ++ drop (at + 1) L) + 1 ≡ length L
+  one_out [] at x is = absurd (grind only is)
+  one_out (y ∷ L) zero x is = omega only
+  one_out (y ∷ L) (suc at) x is =
+      let less = one_out L at x is in let same = ap (λ n. length (take at L ++ drop n L)) (plus_one at) in
+      let more = ap (λ n. length (take at L ++ drop n (y ∷ L))) (plus_one (suc at)) in omega only (less, same, more)
+
+  way_below : (L : List ℕ) (n : ℕ) (s : Step) → nth_way L n ≡ some s → n < 2 * length L
+  way_below L n s is = let less = below_length reach0 pieces0 path0 left0 fit0.gaps L (n / 2) s.index (way_index reach0 pieces0 path0 left0 fit0.gaps L n s is) in omega only less
+
+  -- A way is taken.
+  pub turned_on : (e e' f : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (at : ℕ) (step : Step) (apart gap : Float) (fit mid fit' : Fit)
+      (path : List Step) (left : List ℕ) (next : Option Grown) (stack stack1 stack2 : List Grown)
+      → stack ≡ up (e ∷ below) → stack1 ≡ up (f ∷ below) → stack2 ≡ stack1 ++ listed next
+      → Levels reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps → HasEnds pieces0 P e.ends → Kept fit
+      → IsNextFit fit.reach fit.pieces.now L (record e { put = none }) e' (some (at, step, apart))
+      → f ≡ record e' { put = some (at, step.index) }
+      → left ≡ take at L ++ drop (at + 1) L → path ≡ longer e'.onward P step → mid ≡ record fit { gaps = fit.gaps ++ apart ∷ [] }
+      → Reached mid path left gap e'.onward fit' next
+      → Turned stack stack2 path left fit'
+  turned_on e e' f below P L at step apart gap fit mid fit' path left next stack stack1 stack2 is is1 is2 under ends kept fits f_is left_is path_is mid_is reached =
+      let fits0 : IsNextFit reach0 pieces0 L (record e { put = none }) e' (some (at, step, apart)) =
+          subst (λ it. IsNextFit reach0 it.now L (record e { put = none }) e' (some (at, step, apart))) kept.0.0
+            (subst (λ it. IsNextFit it fit.pieces.now L (record e { put = none }) e' (some (at, step, apart))) kept.0.1 fits) in
+      let levels : Levels reach0 pieces0 path0 left0 fit0.gaps (f ∷ below) path left mid.gaps =
+          stood reach0 pieces0 path0 left0 fit0.gaps e' below P L fit.gaps (record e { put = none }) at step apart f path left mid.gaps under ends fits0
+            (ap (λ it. it.ends) f_is) (ap (λ it. it.onward) f_is) (ap (λ it. it.put) f_is) left_is (ap (λ it. it.gaps) mid_is) path_is in
+      let kept_mid : Kept mid = subst Kept (sym mid_is) kept in
+      let (stays, s', up_is, how) = reached_there (f ∷ below) path left mid fit' gap e'.onward next stack1 stack2 levels kept_mid reached is1 is2 in
+      let ((_, _, e_on, _), _, n, low, tried, _, way, _, _) = fits0 in
+      let there = next_there reach0 pieces0 path0 left0 fit0.gaps L (record e { put = none }) e' at step apart fits0 in
+      let size = levels_size reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps under in
+      let one = ap (λ l. length l + 1) left_is ∙ one_out L at step.index there.0 in
+      let high = way_below L n step way in
+      let f_on : f.onward ≡ e.onward = ap (λ it. it.onward) f_is ∙ e_on in
+      let f_tried : f.tried ≡ suc n = ap (λ it. it.tried) f_is ∙ tried in
+      (stays, subst (λ it. weights (length left0) it < weights (length left0) stack) (sym up_is)
+        (subst (λ it. weights (length left0) (up s') < weights (length left0) it) (sym is) (smaller s' n f_on f_tried e_on low size one high how)))
+    where
+      smaller : (s' : List Grown) (n : ℕ) → f.onward ≡ e.onward → f.tried ≡ suc n → e'.onward ≡ e.onward → e.tried ≤ n → length L + length below ≡ length left0
+          → length left + 1 ≡ length L → n < 2 * length L
+          → ((next ≡ none) × (s' ≡ f ∷ below)) ⊎ ((g : Grown) × (next ≡ some g) × (s' ≡ g ∷ f ∷ below) × (g.onward ≡ e'.onward) × (g.tried ≡ 0))
+          → weights (length left0) (up s') < weights (length left0) (up (e ∷ below))
+      smaller s' n f_on f_tried e_on low size one high (inl (_, s_is)) =
+          subst (λ it. weights (length left0) (up it) < weights (length left0) (up (e ∷ below))) (sym s_is) (tried_less (length left0) n e f below L size f_on low f_tried high)
+      smaller s' n f_on f_tried e_on low size one high (inr (g, _, s_is, g_on, g_new)) =
+          subst (λ it. weights (length left0) (up it) < weights (length left0) (up (e ∷ below))) (sym s_is)
+            (put_less (length left0) n e f g below L left size one f_on low f_tried high (g_on ∙ e_on) g_new)
+
+  popped : (below : List Grown) (f : Grown) → take (length (up below ++ f ∷ []) - 1) (up below ++ f ∷ []) ≡ up below
+  popped below f = take_back (up below) f
+
+  -- No way is left: the entry goes, and the search goes back from the start of the path, or not.
+  pub turned_off : (e e' : Grown) (below : List Grown) (P : List Step) (L : List ℕ) (gap : Float) (fit fit' : Fit)
+      (next : Option Grown) (stack stack1 stack2 stack3 : List Grown)
+      → stack ≡ up (e ∷ below) → stack1 ≡ up (e' ∷ below) → stack2 ≡ take (length stack1 - 1) stack1 → stack3 ≡ stack2 ++ listed next
+      → Levels reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps → Kept fit
+      → ((e.onward ≡ true) × Reached fit P L gap false fit' next) ⊎ ((fit' ≡ fit) × (next ≡ none))
+      → Turned stack stack3 P L fit'
+  turned_off e e' below P L gap fit fit' next stack stack1 stack2 stack3 is is1 is2 is3 under kept (inl (on, reached)) =
+      let here : stack2 ≡ up below = is2 ∙ ap (λ l. take (length l - 1) l) is1 ∙ popped below e' in
+      let (stays, s', up_is, how) = reached_there below P L fit fit' gap false next stack2 stack3 under kept reached here is3 in
+      let size = levels_size reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps under in
+      (stays, subst (λ it. weights (length left0) it < weights (length left0) stack) (sym up_is)
+        (subst (λ it. weights (length left0) (up s') < weights (length left0) it) (sym is) (smaller s' size how)))
+    where
+      smaller : (s' : List Grown) → length L + length below ≡ length left0
+          → ((next ≡ none) × (s' ≡ below)) ⊎ ((g : Grown) × (next ≡ some g) × (s' ≡ g ∷ below) × (g.onward ≡ false) × (g.tried ≡ 0))
+          → weights (length left0) (up s') < weights (length left0) (up (e ∷ below))
+      smaller s' size (inl (_, s_is)) =
+          subst (λ it. weights (length left0) (up it) < weights (length left0) (up (e ∷ below))) (sym s_is) (gone_less (length left0) e below L size)
+      smaller s' size (inr (g, _, s_is, g_on, g_new)) =
+          subst (λ it. weights (length left0) (up it) < weights (length left0) (up (e ∷ below))) (sym s_is) (back_less (length left0) e g below L size on g_on g_new)
+  turned_off e e' below P L gap fit fit' next stack stack1 stack2 stack3 is is1 is2 is3 under kept (inr (same, nothing)) =
+      let here : stack3 ≡ up below =
+          is3 ∙ ap (λ o. stack2 ++ listed o) nothing ∙ append-nil stack2 ∙ is2 ∙ ap (λ l. take (length l - 1) l) is1 ∙ popped below e' in
+      let size = levels_size reach0 pieces0 path0 left0 fit0.gaps below P L fit.gaps under in
+      (subst (Stays stack3 P L) (sym same) (below, here, inl under, kept.0, kept.1, kept.2),
+        subst (λ it. weights (length left0) it < weights (length left0) stack) (sym here)
+          (subst (λ it. weights (length left0) (up below) < weights (length left0) it) (sym is) (gone_less (length left0) e below L size)))
+
+  -- The piece of the last entry goes back.
+  pub undone : (e : Grown) (below : List Grown) (path : List Step) (left : List ℕ) (gaps : List Float) (path' : List Step) (left' : List ℕ) (gaps' : List Float)
+      → Stands reach0 pieces0 path0 left0 fit0.gaps (e ∷ below) path left gaps → TakesBack reach0 pieces0 path0 left0 fit0.gaps e path left gaps path' left' gaps'
+      → Levels reach0 pieces0 path0 left0 fit0.gaps below path' left' gaps' × HasEnds pieces0 path' e.ends
+  undone e below path left gaps path' left' gaps' stands takes =
+      let (P, L, G, under, ends, top) = top_of reach0 pieces0 path0 left0 fit0.gaps e below path left gaps stands in
+      let (path_is, left_is, gaps_is) = taken_back reach0 pieces0 path0 left0 fit0.gaps e P L G path left gaps path' left' gaps' top takes in
+      (subst (λ p. Levels reach0 pieces0 path0 left0 fit0.gaps below p left' gaps') (sym path_is)
+        (subst (λ l. Levels reach0 pieces0 path0 left0 fit0.gaps below P l gaps') (sym left_is)
+          (subst (λ g. Levels reach0 pieces0 path0 left0 fit0.gaps below P L g) (sym gaps_is) under)),
+        subst (λ p. HasEnds pieces0 p e.ends) (sym path_is) ends)
