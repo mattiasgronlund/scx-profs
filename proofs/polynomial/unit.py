@@ -131,9 +131,20 @@ UNIT = Unit(
         " A slope that is not a number also ends the steps",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
-        "a distance to an exact root for each returned root. `IsReturned` gives it for a search with `finish`, from the least size of the slope there."
-        " Open: a limit for the value of the code at the point before a last step that is not a step of Newton's method, the searches with no `finish`,"
-        " and a search where each of the 8192 steps of `polish` moved the point more",
+        "the module contract for each returned root with no condition. `AreMet` gives it for the roots of `roots_between` with `finish`,"
+        " and `AreKnown` gives it for the roots of the balanced coefficients. The conditions are: the places of the samples are not above 2^960"
+        " in size, and the root is `IsRoomy` (for the balanced coefficients, this is true from 2^-75 to 2^75 in size)."
+        " `IsAssured` names two exceptions. A sample at an extremum with the sign 0 is a root, and `IsNear` gives an other limit for |p| there."
+        " And a search below the first sample or above the last sample can start beside this sample (`IsAway`: not further than 2^-51 of the start)."
+        " Open: these exceptions, the searches with no `finish`, and one clause for the coefficients of the caller"
+        " (`IsCarried` gives the factor between the two polynomials, and `IsStretching` gives the factor between the two roots)",
+        "that `outer_start` gives a point that is not beside its sample. The step of `polish` from a point one unit past the finite end"
+        " can give the same point: x = 1 and the end 1 - 2^-53, because the end + 2 (x - the end) rounds to x. Then `polish` returns x."
+        " With a start that is `IsAway`, `polish` does not get to such a point",
+        "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
+        " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
+        "that two searches on the two sides of one sample do not both return the place of this sample. `push_distinct` then drops one of them."
+        " It is proved that finite roots are distinct",
     ),
     left_out={
         "math": (
