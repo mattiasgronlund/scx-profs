@@ -9,13 +9,18 @@
 
 use core::num::MaybeNan;
 
-use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3};
+use expansion::Expansion;
+use vectors::{FloatTests, PI, Point2, Point3, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 
 const ONE: Real = 1.0;
+
+const HALF: Real = 0.5;
+
+const MINUS_ONE: Real = -1.0;
 
 const HALF_TURN: Real = 180.0;
 
@@ -194,4 +199,160 @@ fn far_dot(p: Vec3, u: Vec3) -> Real
     } else {
         (p * 0.125).dot(u) * 8.0
     }
+}
+
+#[total]
+pub fn rectangle_corner(
+    anchor: Point2,
+    cursor: Point2,
+    centered: bool,
+    square: bool,
+    width: Option<Real>,
+    height: Option<Real>,
+) -> Option<Point2>
+    // `None` exactly for a number that is not finite, a size that is not above 0, a difference or a corner that is not
+    // finite, or a square with a corner at a coordinate of the anchor.
+    ensures {
+        elim result [
+            | Some corner ↦ (specs.has_corner anchor cursor centered square width height ≡ true)
+                × (corner ≡ specs.corner_of anchor cursor centered square width height)
+            | None ↦ specs.has_corner anchor cursor centered square width height ≡ false
+        ]
+    }
+{
+    let (ax, ay, hx, hy) = (anchor.x, anchor.y, cursor.x, cursor.y);
+    if ![ax, ay, hx, hy].iter().all(|v| v.is_finite())
+        || !width
+            .into_iter()
+            .chain(height)
+            .all(|v| v.is_finite() && v > 0.0)
+    {
+        return None;
+    }
+    let (dx, dy) = (hx - ax, hy - ay);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+    let scale = if centered { HALF } else { ONE };
+    let (mut x, mut y) = (
+        width.map_or_else(|| dx.abs(), |w| w * scale),
+        height.map_or_else(|| dy.abs(), |h| h * scale),
+    );
+    if square && !(width.is_some() && height.is_some()) {
+        let side = width
+            .or(height)
+            .map_or_else(|| x.max(y), |s| s * scale);
+        (x, y) = (side, side);
+    }
+    let (cx, cy) = (
+        ax + if dx < 0.0 { -x } else { x },
+        ay + if dy < 0.0 { -y } else { y },
+    );
+    (cx.is_finite() && cy.is_finite() && (!square || (cx != ax && cy != ay)))
+        .then_some(Point2::new(cx, cy))
+}
+
+#[derive(Drop)]
+struct RectangleFrame {
+    edge: Vec2,
+    cursor: Vec2,
+    normal: Vec2,
+    length: Real,
+    height: Real,
+}
+
+/// `fmath::hypot` for any two numbers.
+#[total]
+fn hypot(x: Real, y: Real) -> Real
+    ensures { specs.IsHypot (record { x = x; y = y }) result }
+{
+    Vec2::new(x, y).length()
+}
+
+#[total]
+fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame>
+    // `None` exactly for a coordinate, a length, a cursor offset or a height that is not finite, or for a length that is
+    // not above 0.
+    ensures {
+        elim result [
+            | Some f ↦ specs.IsFrame a b h f.edge f.cursor f.normal f.length f.height
+            | None ↦ specs.NoFrame a b h
+        ]
+    }
+{
+    if ![a, b, h]
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+    {
+        return None;
+    }
+    let (edge, cursor) = (b - a, h - a);
+    let length = hypot(edge.x, edge.y);
+    if !(length.is_finite()
+        && length > 0.0
+        && cursor.x.is_finite()
+        && cursor.y.is_finite())
+    {
+        return None;
+    }
+    let normal = Vec2::new(-edge.y / length, edge.x / length);
+    let height = normal.x * cursor.x + normal.y * cursor.y;
+    height.is_finite().then_some(RectangleFrame {
+        edge,
+        cursor,
+        normal,
+        length,
+        height,
+    })
+}
+
+#[total]
+pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Option<(Real, Real)>
+    // The length and the height of the frame, and `None` exactly when there is no frame.
+    ensures {
+        elim result [
+            | Some r ↦ specs.IsFrame a b h (specs.gap2 b a) (specs.gap2 h a) (specs.left_of (specs.gap2 b a) r.0) r.0 r.1
+            | None ↦ specs.NoFrame a b h
+        ]
+    }
+{
+    rectangle_frame(a, b, h).map(|frame| -> (Real, Real)
+        ensures { result ≡ (frame.length, frame.height) }
+    { (frame.length, frame.height) })
+}
+
+#[total]
+pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> Option<[Point2; 4]>
+    // The corners for the side of the frame. `None` exactly when there is no frame, when the height is 0 and the shape is
+    // not a square, or when `keeps_corners` is false for the corners.
+    ensures { specs.ThreePoint a b h square result }
+{
+    let RectangleFrame {
+        edge,
+        cursor,
+        normal,
+        height,
+        ..
+    } = rectangle_frame(a, b, h)?;
+    let off = if square {
+        let cross = Expansion::of(edge.x)
+            .mul(&Expansion::of(cursor.y))
+            .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)));
+        let sign = if cross.sign() < 0 { MINUS_ONE } else { ONE };
+        Vec2::new(-edge.y * sign, edge.x * sign)
+    } else {
+        if height == 0.0 {
+            return None;
+        }
+        Vec2::new(normal.x * height, normal.y * height)
+    };
+    let (far_b, far_a) = (b + off, a + off);
+    let corners = [a, b, far_b, far_a];
+    (corners
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+        && far_b != b
+        && far_a != a
+        && far_b != far_a)
+        .then_some(corners)
 }
