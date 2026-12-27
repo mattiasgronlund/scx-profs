@@ -141,9 +141,11 @@ UNIT = Unit(
         "`Chain::new` and the measures: that a vector that is not along x, y or z has a direction when its length is from 1e-12"
         " to 2^497. The module `Reaching` proves that the interval of such a length is finite and above 0 (`box_is_bounded`)."
         " But the promise of `Vec3::<Ivl>::unit` for `None` does not have the bits of its interval (`Norms`, not `NormBits`)",
-        "`effects`: a limit of the size of the values below which `TooLarge` and `NoSlope` do not occur. The clause `cause`"
-        " gives the test of the computed reading that fails. No clause gives a limit of the width or of the size of the"
-        " intervals of `Chain::read`",
+        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measures `Distance`,"
+        " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
+        " `enough` gives a limit only for the measure `Along` with a direction along x, y or z. For the other three measures"
+        " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
+        "`effects`: the premise `fits` of the clause `enough` is on the prepared links. No clause of `Chain::new` gives it",
         "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
         " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
         " gives no fact on it",
