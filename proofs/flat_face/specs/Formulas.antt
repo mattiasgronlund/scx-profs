@@ -1,0 +1,125 @@
+-- The answer of each function of `flat_face.rs` as a formula of its arguments: the float operations and the tests in the
+-- order of the code.
+from Rattle.affine.specs.Formulas use dir_to_local, dir_to_world, point_of, vector_of
+from Rattle.affine.types use Frame
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, abs, lit
+from Rattle.datum.specs use sketch_plane
+from Rattle.datum.types use DatumError
+from Rattle.extents.specs.Formulas use apart2, empty2, finished2, grown2, middle2, point2
+from Rattle.extents.types use Extent2d, Hull2d
+from Rattle.flat_face.types use FlatOutline, FlushTarget, Rim
+from Rattle.vectors.specs.Formulas use dot, gap, moved, one, reversed, zero
+from Rattle.vectors.types use Point2, Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, finite, le, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub bind : {A B : Type 0} → Option A → (A → Option B) → Option B
+bind None _ = None
+bind (Some a) f = f a
+
+abbrev pub value_of : Result Frame DatumError → Option Frame
+value_of (Ok f) = Some f
+value_of (Err _) = None
+
+abbrev pub finite_point : Point3 Float → Bool
+finite_point p = finite p.x && finite p.y && finite p.z
+
+-- The coordinates of `p` in the frame.
+abbrev pub local : Frame → Point3 Float → Point3 Float
+local f p = point_of (dir_to_local f (gap p f.origin))
+
+-- ---- The outline
+
+-- The first point, or else the centre of the first rim.
+abbrev pub anchor_of : List (Point3 Float) → List Rim → Option (Point3 Float)
+anchor_of (p ∷ _) _ = Some p
+anchor_of [] (r ∷ _) = Some r.centre
+anchor_of [] [] = None
+
+abbrev pub anchor : FlatOutline → Option (Point3 Float)
+anchor o = anchor_of o.points o.rims
+
+abbrev pub plane : FlatOutline → Option Frame
+plane o = bind (anchor o) λ p. value_of (sketch_plane p o.normal.field-0)
+
+-- The point as the plane shows it: its first two coordinates.
+abbrev pub seen : Frame → Point3 Float → Point2 Float
+seen f p = point2 (local f p).x (local f p).y
+
+-- The two corners of the square about a rim.
+abbrev pub low_corner : Frame → Rim → Point2 Float
+low_corner f r = point2 ((seen f r.centre).x - r.radius) ((seen f r.centre).y - r.radius)
+
+abbrev pub high_corner : Frame → Rim → Point2 Float
+high_corner f r = point2 ((seen f r.centre).x + r.radius) ((seen f r.centre).y + r.radius)
+
+abbrev pub rim_corners : Frame → List Rim → List (Point2 Float)
+rim_corners f [] = []
+rim_corners f (r ∷ rs) = low_corner f r ∷ high_corner f r ∷ rim_corners f rs
+
+-- All points that the box is made from, in the order of the code.
+abbrev pub cover_of : Frame → List (Point3 Float) → List Rim → List (Point2 Float)
+cover_of f [] rs = rim_corners f rs
+cover_of f (p ∷ ps) rs = seen f p ∷ cover_of f ps rs
+
+abbrev pub cover : FlatOutline → Frame → List (Point2 Float)
+cover o f = cover_of f o.points o.rims
+
+-- The hull after these points.
+abbrev pub hull_from : Hull2d → List (Point2 Float) → Hull2d
+hull_from h [] = h
+hull_from h (p ∷ ps) = hull_from (grown2 h p) ps
+
+abbrev pub shadow : FlatOutline → Frame → Option Extent2d
+shadow o f = finished2 (hull_from empty2 (cover o f))
+
+abbrev pub moved_rim : Vec3 Float → Rim → Rim
+moved_rim by r = record { centre = moved r.centre by; radius = r.radius }
+
+abbrev pub moved_by : Vec3 Float → FlatOutline → FlatOutline
+moved_by by o =
+    record { normal = o.normal; points = map (λ p. moved p by) o.points; rims = map (moved_rim by) o.rims }
+
+abbrev pub flush_target : FlatOutline → Option FlushTarget
+flush_target o = bind (plane o) λ f. bind (shadow o f) λ e. Some (record { plane = f; shadow = e })
+
+-- The value if all its coordinates are finite.
+abbrev pub if_finite : Point3 Float → Option (Point3 Float)
+if_finite p = cond (finite_point p) (Some p) None
+
+abbrev pub at_middle : FlushTarget → Point3 Float
+at_middle t =
+    let m = middle2 t.shadow.min t.shadow.max in
+    moved t.plane.origin (dir_to_world t.plane (record { x = m.x; y = m.y; z = zero }))
+
+abbrev pub centre : FlatOutline → Option (Point3 Float)
+centre o = bind (flush_target o) λ t. if_finite (at_middle t)
+
+-- ---- The gap
+
+abbrev pub flush_gap : FlatOutline → Vec3 Float → FlushTarget → Float → Option Float
+flush_gap o by t facing =
+    cond (lt (facing - one) (dot o.normal.field-0 t.plane.z.field-0)) None
+      (bind (shadow (moved_by by o) t.plane) λ e.
+        cond (apart2 e t.shadow zero) None
+          (bind (anchor (moved_by by o)) λ p. cond (finite (local t.plane p).z) (Some (local t.plane p).z) None))
+
+abbrev pub looks_the_same_way : Frame → Point3 Float → UnitVec3 → Float → Float → Bool
+looks_the_same_way f p n least_cos height =
+    lt least_cos (dot n.field-0 f.z.field-0) && le (abs (local f p).z) height
+
+-- ---- The motion
+
+-- 1e-9.
+abbrev pub parallel : Float
+parallel = lit 4472406533629990549
+
+-- The cosine is within 1e-9 of 1 or -1.
+abbrev pub is_level : Vec3 Float → Vec3 Float → Bool
+is_level n z = le (one - parallel) (abs (dot n z))
+
+-- The side of the target that the face already looks to.
+abbrev pub facing_side : Vec3 Float → Vec3 Float → Vec3 Float
+facing_side n z = cond (lt (dot n z) zero) (reversed z) z
