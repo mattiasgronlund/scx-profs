@@ -76,6 +76,7 @@ UNIT = Unit(
         " let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };"
         " one.total_cmp(&two) } }",
     },
+    closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     not_proved=(
         "`merged` when an input is a NaN: it promises nothing then, and `total_cmp` can differ",
         "the order of the roots of `solve_cubic` and `solve_quartic`: `solve` promises it only when the samples of `classify`"
@@ -83,9 +84,7 @@ UNIT = Unit(
     ),
     left_out={
         "math": (
-            "<Affine as Default>",
             "<Affine as TryFrom<[[f64; 4]; 4]>>",
-            "<Affine as core::ops::Mul>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",

@@ -7,7 +7,7 @@ UNIT = Unit(
     generic=True,
     rust={"hash_table": "crates/scx-algo/src/hash_table.rs"},
     rattle={"lib": "proofs/hash_table/src/lib.rt"},
-    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity", "MAX_ITEMS_PER_ADD", "GAP_HISTOGRAM_BUCKETS", "gap_histogram_index")}
+    functions={("lib", name): "hash_table" for name in ("voxel_along", "add_unique", "grown_capacity", "gap_histogram_index")}
     | {
         ("lib", f"{owner}::{name}"): "hash_table"
         for owner, names in {
@@ -29,7 +29,7 @@ UNIT = Unit(
                 "rec",
                 "remove",
             ),
-            "<ObjsInVoxels as Default>": ("default",),
+            "<ObjsInVoxels<T> as Default>": ("default",),
             "ObjsInVoxels": (
                 "new",
                 "voxel_count",
@@ -70,9 +70,11 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use errors::{Invalid, Limit, NumError, Result}; use extents::Extent3d; use ranges::FloatTests; use vectors::Point3;"
-        " type Real = MaybeNan<f64>; impl BucketItem {} impl HashTable {} impl ObjsInVoxels {}"
+        " type Real = MaybeNan<f64>; impl BucketItem {} impl HashTable {} impl<T: Copy + PartialEq> ObjsInVoxels<T> {}"
     },
     structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "FindPairsOptions", "CoincidentPairs", "ObjsInVoxels")},
-    impls={("lib", "<ObjsInVoxels as Default>"): ("hash_table", ())},
+    impls={("lib", "<ObjsInVoxels<T> as Default>"): ("hash_table", ())},
+    closures={("lib", "ObjsInVoxels::map_voxel_index_to_bbox"): ("end = |lo: Real, hi: Real, i: usize, n: usize| -> Real",)},
+    consts={("lib", n): "hash_table" for n in ("MAX_ITEMS_PER_ADD", "GAP_HISTOGRAM_BUCKETS")},
     complete=("hash_table",),
 )

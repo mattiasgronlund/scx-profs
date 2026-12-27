@@ -4,8 +4,8 @@ from units import KRAWCZYK, Unit
 UNIT = Unit(
     name="trig",
     generic=True,
-    rust={"trig": "crates/scx-num/src/trig.rs"},
-    rattle={"lib": "proofs/trig/src/lib.rt"},
+    rust={"trig": "crates/scx-num/src/trig.rs", "math": "crates/scx-num/src/math.rs"},
+    rattle={"lib": "proofs/trig/src/lib.rt", "fmath": "proofs/trig/src/fmath.rt"},
     functions={
         ("lib", "<Ivl as Ranged>::ends"): "trig",
         ("lib", "<Ivl as Ranged>::clip"): "trig",
@@ -15,6 +15,8 @@ UNIT = Unit(
         ("lib", "<Ivl as Ranged>::constant_in"): "trig",
         ("lib", "<Ivl as Ranged>::gap"): "trig",
         ("lib", "<Ivl as Ranged>::sqr"): "trig",
+        ("lib", "Trig::recip_sqrt"): "trig",
+        ("lib", "Trig::atan"): "trig",
         ("lib", "<Ivl as Trig>::sin_cos"): "trig",
         ("lib", "<Ivl as Trig>::atan2"): "trig",
         ("lib", "<Ivl as Trig>::sinh_cosh"): "trig",
@@ -36,17 +38,29 @@ UNIT = Unit(
             "wide": "crate::ring",
         },
     },
-    fixed={},
+    fixed={
+        **{
+            ("fmath", f): f"fn {f}(x: Real) -> (Real, Real) {{ let (s, c) = {m}::{f}(f64::from_bits(x.to_bits()));"
+            " (MaybeNan::new(f64::from_bits(s.to_bits())), MaybeNan::new(f64::from_bits(c.to_bits()))) }"
+            for f, m in (("sin_cos", "fmath_trig"), ("sinh_cosh", "fmath_exp"))
+        },
+        ("fmath", "atan2"): "fn atan2(y: Real, x: Real) -> Real { MaybeNan::new(f64::from_bits("
+        "fmath_angle::atan2(f64::from_bits(y.to_bits()), f64::from_bits(x.to_bits())).to_bits())) }",
+        ("fmath", "atan"): "fn atan(x: Real) -> Real { MaybeNan::new(f64::from_bits("
+        "fmath_angle::atan(f64::from_bits(x.to_bits())).to_bits())) }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] mod fmath; use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use core::ops::Neg; use interval::{Ivl, Ring, cmax, cmin, wide};"
         " ghost { from RattleIeee.Float use Float }; ghost { from Rattle.interval.types use Ivl };"
         " ghost { from reals.Dedekind use ℝ };"
         " type Real = MaybeNan<f64>;",
+        "fmath": "use crate::Real; use core::num::MaybeNan;",
     },
     traits={
         ("lib", "Ranged"): (
-            "trig", ("ends", "clip", "join", "undefined", "gap", "sqr", "from_ivl", "constant_in"), (),
+            "trig", ("ends", "clip", "join", "undefined", "gap", "sqr", "from_ivl", "constant_in"),
+            ("the body of from_ivl", "the body of constant_in"),
         ),
         ("lib", "Trig"): (
             "trig", ("sin_cos", "sinh_cosh", "sqrt", "recip_sqrt", "atan2", "atan"), (),
@@ -59,7 +73,7 @@ UNIT = Unit(
         ("lib", "<T as Elem>"): ("trig", ()),
     },
     left_out={
-        "trig": ("<Ivl as Neg>", "<f64 as Ranged>", "<f64 as Trig>"),
+        "trig": ("<f64 as Ranged>", "<f64 as Trig>"),
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",

@@ -26,6 +26,7 @@ UNIT = Unit(
         ("lib", "FrameError::kind"): "frame",
         ("lib", "unit"): "frame",
         **{("lib", f"Affine::{n}"): "math" for n in REST},
+        ("lib", "far_dot"): "math",
         **{("rt_certified", n): "certified" for n in CERTIFIED},
     },
     imports={
@@ -38,7 +39,7 @@ UNIT = Unit(
         "math": {"Extent1d": "crate::extent1d", "Extent3d": "crate::extent3d", "Point2": "crate::vector2d",
                  "UnitVec3": "crate::vector3d", "Vec2": "crate::vector2d"},
         "frame": {"Ivl": "crate::interval", "Point2": "crate::vector2d", "UnitVec2": "crate::vector2d", "Vec2": "crate::vector2d"},
-        "certified": {"Extent3d": "crate::extent3d", "Point3": "crate::vector3d"},
+        "certified": {"Extent3d": "crate::extent3d", "Point3": "crate::vector3d", "Vec3": "crate::vector3d"},
     },
     fixed={
         ("lib", "sin_cos"): "fn sin_cos(x: Real) -> (Real, Real)"
@@ -56,7 +57,7 @@ UNIT = Unit(
     },
     structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("rt_certified", "Verdict"): "certified"},
-    consts={("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame"},
+    consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame"},
     rattle_only={
         ("lib", "InfiniteTest"): "trait InfiniteTest: Copy { fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as InfiniteTest>"): "impl InfiniteTest for f64 { fn is_infinite(self) -> bool { self.abs() == INFINITY } }",
