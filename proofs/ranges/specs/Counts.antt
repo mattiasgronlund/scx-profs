@@ -1,0 +1,267 @@
+-- What `turns` finds, on exact numbers: the place of t after k periods.
+from Prim.Native.Nat use ℕ, suc, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use to_whole, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.ranges.specs.Domains use CountsTurns, Shifted, StepDown, turn_count, turn_fixed
+from Rattle.ranges.specs.Formulas use one
+from Rattle.ranges.specs.Losses use down_near, loss
+from Rattle.ranges.specs.Moves use abs_under, abs_up
+from Rattle.ranges.specs.Reaches use tiny_up
+from Rattle.ranges.specs.Rounded use near, tiny, unit
+from Rattle.ranges.specs.Shifts use Sizes, Whole, bool_elim, whole_steps
+from RattleFloats.Ieee use Float, binary64, fits, le, lt, toward_negative
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, add_good, big, div-fits, in_range, sub_good
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, fl_of_Multiple, val_units
+from RattleFloats.Proofs.FloatOps use Gives, div_made, round_gives
+from RattleFloats.Proofs.Held use Multiple-sub
+from RattleFloats.Proofs.Rounding use fl_error_normal
+from RattleFloats.Proofs.Whole use floor_whole
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, signed, step, val
+from reals.Rational.Rat use abs, computes, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, nat-add, ℚ_algebra, ≤_antisymm, ≤_dec, ≤_trans
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- One rounding of a sum: it has no loss from the smallest numbers.
+
+abbrev pub Close : (r q : ℚ) → Type 0
+Close r q = (r - q ≤ unit * abs q) × (q - r ≤ unit * abs q)
+
+close_units : (q : ℚ) → Multiple binary64 0 q → Close (fl binary64 q) q
+close_units q units = elim (≤_dec (1 // (2 ^ 1022)) (abs q)) [
+    | inl normal ↦
+        let (one, two) = fl_error_normal binary64 q normal in
+        (lin one (reify atom) unfold follows in tt, lin two (reify atom) unfold follows in tt)
+    | inr least ↦
+        let edge : 1 // (2 ^ 1022) ≤ nat (2 ^ 53) * step binary64 0 = unfold computes in tt in
+        let same = fl_of_Multiple binary64 0 q units (λ back. least (≤_trans _ _ _ edge back)) in
+        let up : 𝟘 ≤ unit = unfold computes in tt in
+        ( lin (same & up ✕ Ord.abs_nonneg ℚ_algebra q) (reify atom) unfold follows in tt
+        , lin (same & up ✕ Ord.abs_nonneg ℚ_algebra q) (reify atom) unfold follows in tt )
+  ]
+
+pub difference_close : (x y : Float) → Good x → Good y → Close (fl binary64 (val x - val y)) (val x - val y)
+difference_close x y X Y = close_units _ (Multiple-sub binary64 0 _ _ (val_units binary64 x X.1 X.0) (val_units binary64 y Y.1 Y.0))
+
+pub sum_close : (x y : Float) → Good x → Good y → Close (fl binary64 (val x + val y)) (val x + val y)
+sum_close x y X Y = close_units _ (Multiple-add binary64 0 _ _ (val_units binary64 x X.1 X.0) (val_units binary64 y Y.1 Y.0))
+
+-- ---- Whole numbers
+
+one_good : Good one
+unfolding fits
+one_good = (tt, tt)
+
+one_is : val one ≡ 𝟙
+unfolding val
+one_is = ≤_antisymm _ _ (unfold computes in tt) (unfold computes in tt)
+
+whole_held : (k : ℚ) → Whole k → abs k ≤ nat (2 ^ 52) + 2 // 1 → fl binary64 k ≡ k
+whole_held k whole small =
+    fl_of_Multiple binary64 1074 k (whole_steps k whole) (λ back. edge (≤_trans _ _ _ back small))
+  where
+    edge : ¬ (nat (2 ^ 53) * step binary64 1074 ≤ nat (2 ^ 52) + 2 // 1)
+    edge back = unfold computes in back
+
+up_one : (n : ℕ) → nat (N.◌+◌ n 1) ≡ nat n + 𝟙
+up_one n = nat-add n 1
+
+less_whole : (k : ℚ) → Whole k → Whole (k - 𝟙)
+less_whole k (m, n, is) = (m, N.◌+◌ n 1, lin (is & up_one n) (reify atom) unfold follows in tt)
+
+more_whole : (k : ℚ) → Whole k → Whole (k + 𝟙)
+more_whole k (m, n, is) = (N.◌+◌ m 1, n, lin (is & up_one m) (reify atom) unfold follows in tt)
+
+signed_whole : (s : Bool) (n : ℕ) (k : ℚ) → k ≡ signed s (nat n) → Whole k
+signed_whole false n k is = (n, 0, is ∙ lin (refl {a = nat n}) (reify atom) unfold follows in tt)
+signed_whole true n k is = (0, n, is ∙ lin (refl {a = nat n}) (reify atom) unfold follows in tt)
+
+-- ---- The sizes for `turns`
+
+-- The place is at most 2^51 periods from the base, and no operation overflows.
+pub record Countable (p b t : Float) : Type 0 where
+  pub place : Good t
+  pub base : Good b
+  pub period : Good p
+  pub up : 𝟘 < val p
+  pub base_size : abs (val b) ≤ nat (2 ^ 996)
+  pub period_size : val p ≤ nat (2 ^ 996)
+  pub start : abs (val t) ≤ nat (2 ^ 998)
+  pub few : abs (val t - val b) ≤ nat (2 ^ 51) * val p
+
+-- The size of the numbers near the period
+abbrev pub span : (p b : Float) → ℚ
+span p b = abs (val b) + 2 // 1 * val p
+
+mod _ (p b t : Float) (z : Countable p b t) where
+  P : ℚ
+  P = val p
+
+  -- The distance from the base, rounded
+  far : Good (t -ᶠ b) × (val (t -ᶠ b) ≡ fl binary64 (val t - val b))
+  far =
+      let one = abs_up (val t) in
+      let two = abs_up (val b) in
+      sub_good t b z.place z.base
+        (abs_under _ _ (lin (one & two & z.start & z.base_size) (reify atom) unfold follows in tt)
+          (lin (one & two & z.start & z.base_size) (reify atom) unfold follows in tt))
+
+  -- The quotient, and what one period of error it can have
+  quotient : Good ((t -ᶠ b) /ᶠ p) × (abs (val ((t -ᶠ b) /ᶠ p)) ≤ nat (2 ^ 52))
+      × (val ((t -ᶠ b) /ᶠ p) * val p - (val t - val b) ≤ 9 // 16 * val p)
+      × ((val t - val b) - val ((t -ᶠ b) /ᶠ p) * val p ≤ 9 // 16 * val p)
+  quotient =
+      let D = val t - val b in
+      let d = t -ᶠ b in
+      let q = d /ᶠ p in
+      let nonzero : ¬ (val p ≡ 𝟘) = λ e. lin (e & z.up) (reify atom) unfold follows in tt in
+      let x = val d * inv (val p) in
+      let back : x * val p ≡ val d = lin (multiple (val d) (mul-inv (val p) nonzero)) (reify atom) unfold follows in tt in
+      let (d1, d2) = difference_close t b z.place z.base in
+      let D_most = abs_up D in
+      let d_high : val d ≤ (nat (2 ^ 51) + 𝟙) * val p = lin (d1 & far.1 & z.few & D_most & z.up) (reify atom) unfold follows in tt in
+      let d_low : neg (val d) ≤ (nat (2 ^ 51) + 𝟙) * val p = lin (d2 & far.1 & z.few & D_most & z.up) (reify atom) unfold follows in tt in
+      let x_high : x ≤ nat (2 ^ 51) + 𝟙 = Ord.mul_cancel ℚ_algebra _ _ _ z.up (lin (back & d_high) (reify atom) unfold follows in tt) in
+      let x_low : neg x ≤ nat (2 ^ 51) + 𝟙 = Ord.mul_cancel ℚ_algebra _ _ _ z.up (lin (back & d_low) (reify atom) unfold follows in tt) in
+      let x_size : abs x ≤ nat (2 ^ 51) + 𝟙 = abs_under x _ x_high x_low in
+      let (s, a, c, positive, result, same) = div_made binary64 d p far.0.0 z.period.0 nonzero in
+      let (Q, q_is) = subst₂ (Gives binary64) (sym result) (sym same) (round_gives binary64 s a c positive)
+            (inl (in_range x (lin x_size (reify atom) unfold follows in tt))) in
+      let (q1, q2) = near x in
+      let over : 𝟘 ≤ x + unit * (nat (2 ^ 51) + 𝟙) + tiny - val q = lin (q1 & q_is & x_size) (reify atom) unfold follows in tt in
+      let under : 𝟘 ≤ val q + unit * (nat (2 ^ 51) + 𝟙) + tiny - x = lin (q2 & q_is & x_size) (reify atom) unfold follows in tt in
+      ( (Q, div-fits binary64 d p)
+      , abs_under _ _ (lin (over & x_high) (reify atom) unfold follows in tt) (lin (under & x_low) (reify atom) unfold follows in tt)
+      , lin (over ✕ z.up & back & d1 & far.1 & z.few & z.up) (reify atom) unfold follows in tt
+      , lin (under ✕ z.up & back & d2 & far.1 & z.few & z.up) (reify atom) unfold follows in tt )
+
+  k₀ : Float
+  k₀ = turn_count p b t
+
+  -- The first count: it is whole, and the place is at most a little more than half a period out.
+  first : Good (turn_count p b t) × Whole (val (turn_count p b t)) × (abs (val (turn_count p b t)) ≤ nat (2 ^ 52) + 𝟙)
+      × (val b - 9 // 16 * val p ≤ val t - val (turn_count p b t) * val p)
+      × (val t - val (turn_count p b t) * val p ≤ val b + 25 // 16 * val p)
+  first =
+      let (Q, q_size, high, low) = quotient in
+      let q = (t -ᶠ b) /ᶠ p in
+      let k = turn_count p b t in
+      let (s, n, whole, sides) = floor_whole q Q q_size in
+      let (above, below) = sides in
+      let k_is = whole.1 in
+      let gap : 𝟘 ≤ val q - val k = lin (above & k_is) (reify atom) unfold follows in tt in
+      let rest : 𝟘 ≤ val k + 𝟙 - val q = lin (below & k_is) (reify atom) unfold follows in tt in
+      ( whole.0, signed_whole s n _ k_is
+      , abs_under _ _ (lin (gap & abs_up (val q) & q_size) (reify atom) unfold follows in tt) (lin (rest & abs_up (val q) & q_size) (reify atom) unfold follows in tt)
+      , lin (gap ✕ z.up & high) (reify atom) unfold follows in tt
+      , lin (rest ✕ z.up & low) (reify atom) unfold follows in tt )
+
+  end_is : Good (b +ᶠ p) × Close (val (b +ᶠ p)) (val b + val p)
+  end_is =
+      let one = abs_up (val b) in
+      let (E, is) = add_good b p z.base z.period
+            (abs_under _ _ (lin (one & z.base_size & z.period_size) (reify atom) unfold follows in tt)
+              (lin (one & z.base_size & z.up) (reify atom) unfold follows in tt)) in
+      (E, subst (λ v. Close v (val b + val p)) (sym is) (sum_close b p z.base z.period))
+
+  -- The sizes of `shift` for a count of at most 2^52 + 1 periods that leaves t near the period
+  shift_sizes : (k : Float) → Good k → Whole (val k) → abs (val k) ≤ nat (2 ^ 52) + 𝟙
+      → abs (val t - val k * val p) ≤ span p b
+      → Sizes t k p × (abs (val k * val p) ≤ nat (2 ^ 52) * span p b) × (span p b ≤ nat (2 ^ 1005))
+  shift_sizes k K whole few near_by =
+      let ks = abs_up (val k) in
+      let up : 𝟘 ≤ nat (2 ^ 52) + 𝟙 - val k = lin (few & ks) (reify atom) unfold follows in tt in
+      let down : 𝟘 ≤ nat (2 ^ 52) + 𝟙 + val k = lin (few & ks) (reify atom) unfold follows in tt in
+      let base = Ord.abs_nonneg ℚ_algebra (val b) in
+      ( record {
+          place = z.place; count = K; period = z.period; whole = whole;
+          start = lin (z.start) (reify atom) unfold follows in tt;
+          moved = abs_under _ _ (lin (near_by & abs_up (val t - val k * val p) & abs_up (val t) & z.start & z.base_size & z.period_size) (reify atom) unfold follows in tt)
+            (lin (near_by & abs_up (val t - val k * val p) & abs_up (val t) & z.start & z.base_size & z.period_size) (reify atom) unfold follows in tt)
+        }
+      , abs_under _ _ (lin (up ✕ z.up & base & z.up) (reify atom) unfold follows in tt) (lin (down ✕ z.up & base & z.up) (reify atom) unfold follows in tt)
+      , lin (z.base_size & z.period_size) (reify atom) unfold follows in tt )
+
+  -- What the count k gives
+  pub record Turned (k : Float) : Type 0 where
+    pub count : Good k
+    pub whole : Whole (val k)
+    pub few_turns : abs (val k) ≤ nat (2 ^ 52) + 2 // 1
+    -- At or above the base, but for the rounding of the end of the period
+    pub low : (g : ℚ) → 𝟘 ≤ g → val b + val p ≤ val (b +ᶠ p) + g → val b - g ≤ val t - val k * val p
+    -- At or below the end, but for that rounding and the two steps of `shift`
+    pub high : (g : ℚ) → 𝟘 ≤ g → val (b +ᶠ p) ≤ val b + val p + g → val t - val k * val p ≤ val b + val p + g + loss (span p b)
+
+  loss_up : 𝟘 ≤ loss (span p b)
+  loss_up = lin (Ord.abs_nonneg ℚ_algebra (val b) & z.up & tiny_up) (reify atom) unfold follows in tt
+
+  -- `turns`: the place after the count of periods is in the period, but for the rounding.
+  pub turns_found : (k : Float) → CountsTurns p b t k → Turned k
+  turns_found k (at, shifted, k_is) =
+      let (K, whole, few, low, high) = first in
+      let k₁ = turn_count p b t in
+      let R = val t - val k₁ * val p in
+      let small : abs R ≤ span p b =
+            abs_under R _ (lin (low & high & abs_up (val b) & z.up) (reify atom) unfold follows in tt) (lin (low & high & abs_up (val b) & z.up) (reify atom) unfold follows in tt) in
+      let (sizes, turns, room) = shift_sizes k₁ K whole few small in
+      let (A, under, near_by) = down_near t k₁ p (span p b) sizes small turns room at shifted in
+      let ks = abs_up (val k₁) in
+      subst Turned (sym k_is) (choose A under near_by (lt at b) refl (le (b +ᶠ p) at) refl)
+    where
+      k₁ : Float
+      k₁ = turn_count p b t
+
+      choose : Good at → val at ≤ val t - val k₁ * val p → val t - val k₁ * val p ≤ val at + loss (span p b)
+          → (c : Bool) → lt at b ≡ c → (d : Bool) → le (b +ᶠ p) at ≡ d → Turned (cond c (k₁ -ᶠ one) (cond d (k₁ +ᶠ one) k₁))
+      choose A under near_by true is _ _ =
+          let (K, whole, few, low, high) = first in
+          let less = (lt_iff at b A.0 z.base.0).0 (subst T (sym is) tt) in
+          let ks = abs_up (val k₁) in
+          let size : abs (val k₁ - 𝟙) ≤ nat (2 ^ 52) + 2 // 1 = abs_under _ _ (lin (ks & few) (reify atom) unfold follows in tt) (lin (ks & few) (reify atom) unfold follows in tt) in
+          let (G, g_is) = sub_good k₁ one K one_good (lin (subst (λ v. abs (val k₁ - v) ≤ nat (2 ^ 52) + 2 // 1) (sym one_is) size) (reify atom) unfold follows in tt) in
+          let v_is : val (k₁ -ᶠ one) ≡ val k₁ - 𝟙 = g_is ∙ ap (λ v. fl binary64 (val k₁ - v)) one_is ∙ whole_held _ (less_whole _ whole) size in
+          let turned_is : val (k₁ -ᶠ one) * val p ≡ val k₁ * val p - val p = lin (multiple (val p) v_is) (reify atom) unfold follows in tt in
+          record {
+            count = G; whole = subst Whole (sym v_is) (less_whole _ whole);
+            few_turns = subst (λ v. abs v ≤ nat (2 ^ 52) + 2 // 1) (sym v_is) size;
+            low = λ g g_up _. lin (low & turned_is & g_up & z.up) (reify atom) unfold follows in tt;
+            high = λ g g_up _. lin (near_by & less & turned_is & g_up) (reify atom) unfold follows in tt
+          }
+      choose A under near_by false _ true is =
+          let (K, whole, few, low, high) = first in
+          let more = (le_iff (b +ᶠ p) at end_is.0.0 A.0).0 (subst T (sym is) tt) in
+          let ks = abs_up (val k₁) in
+          let size : abs (val k₁ + 𝟙) ≤ nat (2 ^ 52) + 2 // 1 = abs_under _ _ (lin (ks & few) (reify atom) unfold follows in tt) (lin (ks & few) (reify atom) unfold follows in tt) in
+          let (G, g_is) = add_good k₁ one K one_good (lin (subst (λ v. abs (val k₁ + v) ≤ nat (2 ^ 52) + 2 // 1) (sym one_is) size) (reify atom) unfold follows in tt) in
+          let v_is : val (k₁ +ᶠ one) ≡ val k₁ + 𝟙 = g_is ∙ ap (λ v. fl binary64 (val k₁ + v)) one_is ∙ whole_held _ (more_whole _ whole) size in
+          let turned_is : val (k₁ +ᶠ one) * val p ≡ val k₁ * val p + val p = lin (multiple (val p) v_is) (reify atom) unfold follows in tt in
+          record {
+            count = G; whole = subst Whole (sym v_is) (more_whole _ whole);
+            few_turns = subst (λ v. abs v ≤ nat (2 ^ 52) + 2 // 1) (sym v_is) size;
+            low = λ g _ close. lin (more & under & turned_is & close) (reify atom) unfold follows in tt;
+            high = λ g g_up _. lin (high & turned_is & g_up & z.up & loss_up) (reify atom) unfold follows in tt
+          }
+      choose A under near_by false above false below =
+          let (K, whole, few, low, high) = first in
+          let at_least : val b ≤ val at = elim (≤_dec (val b) (val at)) [
+                | inl yes_ ↦ yes_
+                | inr no_ ↦ absurd (clash (lt at b) ((lt_iff at b A.0 z.base.0).1 no_) above)
+              ] in
+          let at_most : val at ≤ val (b +ᶠ p) = elim (≤_dec (val (b +ᶠ p)) (val at)) [
+                | inl over ↦ absurd (clash (le (b +ᶠ p) at) ((le_iff (b +ᶠ p) at end_is.0.0 A.0).1 over) below)
+                | inr no_ ↦ lin no_ (reify atom) unfold follows in tt
+              ] in
+          record {
+            count = K; whole = whole; few_turns = lin few (reify atom) unfold follows in tt;
+            low = λ g g_up _. lin (at_least & under & g_up) (reify atom) unfold follows in tt;
+            high = λ g _ close. lin (at_most & near_by & close) (reify atom) unfold follows in tt
+          }
+        where
+          clash : (c : Bool) → T c → c ≡ false → ⊥
+          clash true _ is = grind_qf only is
+          clash false never _ = never
