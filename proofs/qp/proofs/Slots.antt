@@ -1,0 +1,110 @@
+-- What the loop of `DenseRows::violated` keeps.
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.qp.specs.Contracts use Flagged, Pair, RowOf, Slot, Uneven, Violates, violated, violation
+from Rattle.qp.types use QpError
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (slots : ℕ) (row : ℕ → Slot) (y : List Float) (tol : Float) (taken : List Bool) where
+  abbrev pub All : (out : List Pair) → Type 0
+  All out = (k : ℕ) (p : Pair) → get_elem? out k ≡ Some p → Violates slots row y tol taken p
+
+  -- The slot has a row of the length of `y`, and a violated row is in the list.
+  abbrev pub Seen : (out : List Pair) (slot : ℕ) → Type 0
+  Seen out slot = (c : List Float) (b : Float) → get_elem? taken slot ≡ Some false → row slot ≡ Some (c, b)
+      → (length c ≡ length y) × (violated tol y c b ≡ true → (k : ℕ) × (get_elem? out k ≡ Some (violation c b y, slot)))
+
+  abbrev pub Through : (now : ℕ) (out : List Pair) → Type 0
+  Through now out = All out × ((slot : ℕ) → slot < now → Seen out slot)
+
+  pub none_yet : (out : List Pair) → out ≡ [] → Through 0 out
+  none_yet out is = ((λ k p at. absurd (nothing k p (subst (λ l. get_elem? l k ≡ Some p) is at))), λ slot small. absurd omega)
+    where
+      nothing : (k : ℕ) (p : Pair) → get_elem? {A = Pair} [] k ≡ Some p → ⊥
+      nothing k p is = grind only is
+
+  below_next : (slot now : ℕ) → slot < suc now → (slot < now) ⊎ (slot ≡ now)
+  below_next slot now small = omega
+
+  -- Nothing is added.
+  pub same_list : (now : ℕ) (out : List Pair) → Seen out now → Through now out → Through (suc now) out
+  same_list now out here (all, seen) =
+      (all, λ slot small. elim (below_next slot now small) [ inl before ↦ seen slot before | inr is ↦ subst (Seen out) (sym is) here ])
+
+  kept : (out : List Pair) (v p : Pair) (k : ℕ) → get_elem? out k ≡ Some p → get_elem? (out ++ [ v ]) k ≡ Some p
+  kept [] v p k is = absurd (grind only is)
+  kept (x ∷ out) v p nil is = is
+  kept (x ∷ out) v p (suc k) is = kept out v p k is
+
+  last : (out : List Pair) (v : Pair) → get_elem? (out ++ [ v ]) (length out) ≡ Some v
+  last [] v = refl
+  last (x ∷ out) v = last out v
+
+  old_or_new : (out : List Pair) (v p : Pair) (k : ℕ) → get_elem? (out ++ [ v ]) k ≡ Some p → (get_elem? out k ≡ Some p) ⊎ (p ≡ v)
+  old_or_new [] v p nil is = inr (grind only is)
+  old_or_new [] v p (suc k) is = absurd (grind only is)
+  old_or_new (x ∷ out) v p nil is = inl is
+  old_or_new (x ∷ out) v p (suc k) is = old_or_new out v p k is
+
+  pub one_more : (now : ℕ) (out new : List Pair) (c : List Float) (b : Float) → new ≡ out ++ [ (violation c b y, now) ]
+      → now < slots → get_elem? taken now ≡ Some false → row now ≡ Some (c, b) → length c ≡ length y → violated tol y c b ≡ true
+      → Through now out → Through (suc now) new
+  one_more now out new c b is small free here long bad (all, seen) = subst (Through (suc now)) (sym is)
+      ( (λ k p at. elim (old_or_new out (violation c b y, now) p k at) [
+          | inl old ↦ all k p old
+          | inr same ↦ subst (Violates slots row y tol taken) (sym same) (small, free, (c, b, here, long, refl, bad))
+          ])
+      , λ slot small. elim (below_next slot now small) [
+          | inl before ↦ λ c1 b1 free1 here1. let (long1, found) = seen slot before c1 b1 free1 here1 in
+              (long1, λ bad1. let (k, at) = found bad1 in (k, kept out (violation c b y, now) _ k at))
+          | inr same ↦ subst (Seen (out ++ [ (violation c b y, now) ])) (sym same) λ c1 b1 _ here1.
+              let one : ◌≡◌ {A = List Float × Float} (c, b) (c1, b1) = grind only (here, here1) in
+              ( ap (λ p. length p.0) (sym one) ∙ long
+              , λ _. (length out, last out (violation c b y, now) ∙ λ i. Some (violation (one i).0 (one i).1 y, now)) )
+          ] )
+
+  pub is_taken : (now : ℕ) (out : List Pair) → get_elem? taken now ≡ Some true → Seen out now
+  is_taken now out is c b free _ = absurd (grind only (is, free))
+
+  pub is_empty : (now : ℕ) (out : List Pair) → row now ≡ None → Seen out now
+  is_empty now out is c b _ here = absurd (grind only (is, here))
+
+  pub is_met : (now : ℕ) (out : List Pair) (c : List Float) (b : Float) → row now ≡ Some (c, b) → length c ≡ length y → violated tol y c b ≡ false → Seen out now
+  is_met now out c b here long good c1 b1 _ here1 =
+      let one : ◌≡◌ {A = List Float × Float} (c, b) (c1, b1) = grind only (here, here1) in
+      (ap (λ p. length p.0) (sym one) ∙ long, λ bad. absurd (grind only (sym (ap (λ p. violated tol y p.0 p.1) one) ∙ good, bad)))
+
+-- One turn of the loop at a row of the right length
+pub turned : (slots : ℕ) (row : ℕ → Slot) (y : List Float) (tol : Float) (taken : List Bool) (now next : ℕ) (out new : List Pair)
+      (c : List Float) (b v : Float) (answer : Option Float) → next ≡ suc now → now < slots → get_elem? taken now ≡ Some false
+    → RowOf (row now) c answer → answer ≡ Some b → length c ≡ length y → v ≡ violation c b y
+    → ((lt v (neg tol) ≡ true) × (new ≡ out ++ [ (v, now) ])) ⊎ ((lt v (neg tol) ≡ false) × (new ≡ out))
+    → Through slots row y tol taken now out → Through slots row y tol taken next new
+turned slots row y tol taken now next out new c b v answer nexts small free holds is long v_is test through =
+    let here : row now ≡ Some (c, b) = subst (RowOf (row now) c) is holds in
+    subst (λ n. Through slots row y tol taken n new) (sym nexts) (elim test [
+      | inl (bad, added) ↦ one_more slots row y tol taken now out new c b (added ∙ λ i. out ++ [ (v_is i, now) ]) small free here long
+          (sym (ap (λ v. lt v (neg tol)) v_is) ∙ bad) through
+      | inr (good, same) ↦ subst (Through slots row y tol taken (suc now)) (sym same)
+          (same_list slots row y tol taken now out (is_met slots row y tol taken now out c b here long (sym (ap (λ v. lt v (neg tol)) v_is) ∙ good)) through)
+      ])
+
+marked : (l : List Bool) (i : ℕ) (v w : Bool) → get_elem? l i ≡ Some v → ◌≡◌ {A = Result Bool QpError} (Ok w) (Ok v) → get_elem? l i ≡ Some w
+marked l i v w at is = grind only (at, is)
+
+-- The mark of a slot, as the code reads it
+pub mark : (l : List Bool) (i : ℕ) (o : Option (RefValue Bool)) (c : Option Bool) (r : Result Bool QpError) (v : Bool)
+    → Gets (i < length l) (λ x. HasAt l i x.now) o → c ≡ elim o [ | Some x ↦ Some x.now | None ↦ None ]
+    → r ≡ elim c [ | Some x ↦ Ok x | None ↦ Err QpError.Defect ] → r ≡ Ok v → get_elem? l i ≡ Some v
+mark l i (Some x) c r v (_, here) copied is ok =
+    marked l i x.now v here (sym ok ∙ is ∙ ap (λ c. elim c [ | Some x ↦ Ok x | None ↦ Err QpError.Defect ]) copied)
+mark l i None c r v out copied is ok =
+    absurd (grind only (sym ok ∙ is ∙ ap (λ c. elim c [ | Some x ↦ Ok x | None ↦ Err QpError.Defect ]) copied))

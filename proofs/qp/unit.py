@@ -1,0 +1,53 @@
+# Written for solidcorex. Apache-2.0.
+"""What `compare.py` compares for the crate `qp`."""
+from units import Unit
+
+UNIT = Unit(
+    name="qp",
+    generic=True,
+    rust={"qp": "crates/scx-num/src/qp.rs"},
+    rattle={"lib": "proofs/qp/src/lib.rt"},
+    functions={
+        **{
+            ("lib", n): "qp"
+            for n in ("at", "at_mut", "row_of", "violation", "scan", "start", "givens", "dual_qp", "solve")
+        },
+        ("lib", "QpError::kind"): "qp",
+        ("lib", "DenseRows::new"): "qp",
+        ("lib", "State::run"): "qp",
+        **{("lib", f"<DenseRows<'_> as QpRows>::{n}"): "qp" for n in ("slot_count", "rows_built", "row", "violated")},
+    },
+    imports={"qp": {"ErrorKind": "crate::error", "fmath": "crate", "Matrix": "crate::matrix", "sqrt": "crate::vector3d"}},
+    known={"qp": {"fmt": "core"}},
+    fixed={
+        ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
+    },
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        " use errors::ErrorKind; use matrix::Matrix; use vectors::sqrt; type Real = MaybeNan<f64>; trait TotalCmp {} impl TotalCmp for Real {} impl Default for QpWork {} impl QpError {}"
+        " impl<'a> DenseRows<'a> {} impl State {}",
+    },
+    structs={("lib", n): "qp" for n in ("QpWork", "Solve", "DenseRows", "State")},
+    enums={("lib", n): "qp" for n in ("QpOutcome", "QpError")},
+    types={("lib", "Result"): "qp"},
+    traits={("lib", "QpRows"): ("qp", ("slot_count", "rows_built", "row", "violated"), ())},
+    impls={("lib", "<DenseRows<'_> as QpRows>"): ("qp", ())},
+    defaulted={("lib", "QpWork"): "qp"},
+    closures={("lib", "State::run"): ("slack = |y: &[Real], i: usize| -> Result<Real>",)},
+    left_out={"qp": ("<QpError as fmt::Display>", "<QpError as std::error::Error>")},
+    complete=("qp",),
+    not_proved=(
+        "The `Display` and `Debug` impls and the tests have no copy.",
+        "`Solved(y)`: each row is \"not violated\" as the code calculates it on doubles, and a NaN is not violated. There is no"
+        " bound on the exact slack: the bound of `violation` does not include underflow.",
+        "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite.",
+        "`Infeasible { proven: true }`: only the test of the code on doubles, with the limit 1e-9. It does not say that no `y`"
+        " meets the rows. The law `NoneMeets` is for exact numbers and for a row that is exactly the combination.",
+        "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
+        " `J` passes the trial.",
+        "`Infeasible { proven: false }`: nothing about the rows.",
+        "The factor, `J` and the start are the formulas of the code on doubles. That the formulas give `L L' = G` and the"
+        " minimum on exact numbers has no law here.",
+    ),
+)
