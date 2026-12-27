@@ -22,14 +22,14 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
 | `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; 15 of the 17 other functions for circles and arcs are proved, `arc_third_point_2d` and `lines_on_circle_2d` have no text yet (they wait for the merge of `algo-total`); lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | fits | proved, but the order of a NaN distance is not that of Rust; the text waits for rules in `compare.py` |
+| `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
-| `ordered_solve.rs` | 20 | 436 | ordered | proved; `BlockNormal::solve` gives each number as a formula, but not the places in a patch; the text waits for rules in `compare.py` |
+| `ordered_solve.rs` | 20 | 436 | ordered, normal2 | proved, with a law on exact numbers for the full answer of `BlockNormal::solve`; the text agrees but for five functions |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
 | `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
-| `jet/interval.rs` | 29 | 158 | jet | text and proofs in work |
-| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | jet | text and proofs in work |
+| `jet/interval.rs` | 29 | 158 | jet | proved, with laws of analysis; the text agrees |
+| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | jet | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
 | `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | proved; the source is on SCX `main` `d9d18e1004`, and `compare.py` must read it there |
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
@@ -153,6 +153,14 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   - `Solved` can hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
     A slack of NaN counts as "not violated".
   - `Infeasible { proven: false }` for G=[1e14], g=[0], y >= 1, because the limit `NONE` is absolute. The rounding limit of `violation` ignores underflow.
+- `jet/interval.rs`. `scx-nurbs` (`fit/within.rs`) and `scx-surface` (`gap.rs`) call the bounds:
+  - `vector_bound_lipschitz` gives a finite bound that is too small if an end of `d1` is a NaN: f = [0, 1e300], d1 = [NaN, inf], h = 1 and ends of 0 give 2.5e-151.
+    `Ivl::from(1e308) * Ivl::from(10.0)` is such an interval. The width is then a NaN, and `square` loses a NaN high end. With d1 = whole, the bound is inf.
+  - `square([1, NaN])` and `norm` lose the NaN, and `chord` and `vector_bound` lose a NaN in `ends` (`f64::max`).
+  - `vector_bound_kinked`: a kink that is a NaN counts as no kink. The doc comment permits jumps "at points inside the piece, by at most `kink`", but the bound is true
+    only if `kink` limits the sum of the jumps: slopes -1, 0, 1 on a piece of length 2 with kink = 1 give 0.5, and |g| comes near to 1. The caller gives the
+    largest jump of one station (`Screw::su_jump`), which is a few ulps.
+  - `SurfaceJet`: for D >= 2, two jets with the same partials can be different for `==`.
 
 ## Functions with no proof that they end
 
@@ -182,9 +190,9 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
-- `ordered_solve`: the contract of `BlockNormal::solve` gives each number and each error as a formula, but it says only that there are places for the
-  coordinates in a patch. A body with a wrong `interior` can agree with it (in work). No law says that the answer solves the system: `block_law` uses
-  its own formulas, and nothing connects the two (in work). `scx-make` (`patch/iso.rs`) calls it.
+- `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
+  solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
+  halves of the matrix, as the doc comment of `Normal::add` does; nobody examined the caller `scx-make` (`patch/iso.rs`). `Normal::solve` has no law for the whole call.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
 - `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
@@ -195,9 +203,10 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
 - `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
   square root is exact and that no pivot is zero. The rounding has no limit.
-- `affine_fit`: `total_cmp` is modelled with one NaN, which is last (`plain`). Rust puts a NaN with the sign bit first, and `inf - inf` has it on x86-64.
-  Thus the contracts of `farthest`, `rigid` and `between` hold for the Rust code only if no measured distance is a NaN. Finite points can give one.
-  Plan: a contract of `total_cmp` that leaves the place of a NaN open. `datum`, `geom`, `point_set` and `cylinder_circle` have the same model.
+- `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
+- `jet`: for `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz`, the step of analysis from the limited derivative to the formula is a condition
+  of the law. The bounds ask that no interval has a NaN high end after a number, and the contracts of `interval` do not give this. For `chord`, the full law is proved
+  (`chord_of_curve`). `SurfaceJet::map` does not promise that it drops `f`.
 - SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
   (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
