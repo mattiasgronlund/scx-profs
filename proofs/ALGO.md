@@ -55,7 +55,8 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
 | `geom/{cylinder_circle, flat_face}` | same names | proved |
-| `geom/{triangle, loop_flatten, endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
+| `geom/triangle` | `triangle` | proved: the interval of `distance` holds the exact distance, and its low end is 0 for a triangle with no area. Theorems with premises limit the width of the interval, for coordinates up to 2^247. The premises are the formulas of the ends of the interval operations; the contracts of `interval` do not have them yet |
+| `geom/{loop_flatten, endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | proved; the bound of the closure of `tangent_chain_order` is `Unconditional` |
 | `geom/placement_chain`, `geom/placement_chain/search` | `placement_chain` | proved: each chain of `Chain::new` has an exact result, `range` holds it at each point of the box, and `verdict` is correct for it. An unlimited budget needs a box of at most 2^63 cells. Open: the distance from the frames of `placements` to the exact ones, and the slopes of `effects` |
 | `geom/datum_system` | `datum_system` | proved: which test selects each seat, the chain of the seats, the frame of the last seat, and the exact cause of each error. Open: a bound for the distance from the frame to the exact frame |
@@ -132,10 +133,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, 69 of the 71 units agree. They have 1648 functions
-whose text the program accepts, and 253 functions in `different`. A function in `different` has a proof, but the program does not accept its text:
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all units but `trig` agree. They have 1917 functions
+whose text the program accepts, and 239 functions in `different`. A function in `different` has a proof, but the program does not accept its text:
 its unit gives the reason, and `Not proved` in the output names it. Many of these functions have the same text, but they call a function
-of `different`. The crates with the most of them are `bernstein` (40), `box_tree` (34), `cdt` (25), `polynomial` (19), `series` (17) and `placement_chain` (17).
+of `different`. The crates with the most of them are `bernstein` (40), `box_tree` (24), `cdt` (25), `polynomial` (19), `series` (17) and `placement_chain` (17).
 
-Two units do not agree yet: `extents`, where the unit is older than the Rattle text, and `trig`, for one function (`<f64 as Trig>::sqrt`).
+`trig` does not agree for one function (`<f64 as Trig>::sqrt`).
 For this reason the command with `--part algo` ends with exit code 1.
