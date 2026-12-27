@@ -209,9 +209,9 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
   square root is exact and that no pivot is zero. The rounding has no limit.
 - `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
-- `jet`: for `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz`, the step of analysis from the limited derivative to the formula is a condition
-  of the law. The bounds ask that no interval has a NaN high end after a number, and the contracts of `interval` do not give this. For `chord`, the full law is proved
-  (`chord_of_curve`). `SurfaceJet::map` does not promise that it drops `f`.
+- `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
+  limit the sum of the jumps. Open: the premises `Counted natural`, `Counted curve` and `Counted slopes`, because `Ivl::sqrt` does not promise that its high end
+  is a number. `SurfaceJet::map` does not promise that it drops `f`.
 - SCX repairs to follow (they are not on `main` yet): `num-geometry-checked` (`eft`, `mesh_edit`, `periodic_extent1d`, `polygon`), `num-solvers-checked`
   (`ordered_solve`, `dense`, `axis_lengths`), `num-qp-finite` (`qp`) and PR #884 (`plane_frames`).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
