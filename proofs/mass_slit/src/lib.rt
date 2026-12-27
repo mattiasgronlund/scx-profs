@@ -66,11 +66,13 @@ pub mod slits {
 
     use interval::{Ivl, round_down, round_up};
     use mass_series::{Capacity, Ser};
-    use mass_strip::Dir;
+    use mass_strip::{Dir, NurbsSurface, ParamAxis};
     use mass_strip::past::seam::Seamed;
     use mass_strip::past::{Evaluated, Patch, PatchFail, Point2, norm};
 
     use super::{Real, ZERO};
+
+    const ONE: Real = 1.0;
 
     const SMALL: usize = 21;
     const TWO: Real = 2.0;
@@ -153,6 +155,29 @@ pub mod slits {
             [one(x[0], u), one(x[1], v)]
         }
 
+        /// What the surface steps by at the lines that the box `[u] x [v]` meets, along `u` and along
+        /// `v`: a line on its end counts, as the surface there is read from either side. Exactly zero
+        /// where the two sides of each line meet.
+        pub fn met<level l, Surface: Cut<l>>(&self, s: &Surface, at: [Ivl; 2]) -> [Real; 2]
+        where l >= 1, logic l,
+            ensures { specs.MetAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (Surface-Seamed.Lines s.now) (Surface-Cut.Cuts s.now) (Surface-Cut.Long s.now) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) self.now.slips self.now.open self.now.range at result }
+        {
+            let [u, v] = at;
+            [(Dir::U, u, v), (Dir::V, v, u)].map(|(dir, x, y): (Dir, Ivl, Ivl)| -> Real {
+                if of(self.slips, dir) == ZERO && of(self.open, dir) == ZERO {
+                    return 0.0;
+                }
+                let passed = Passed::over(s, dir, (x.lo, x.hi), of(self.slips, dir));
+                let gaps = passed.lines.iter().map(|&c| self.apart(s, dir, c, y));
+                let sum = gaps.fold(ZERO, |sum, g| if g == ZERO { sum } else { up(sum + g) });
+                if passed.times == ONE || sum == ZERO {
+                    sum
+                } else {
+                    up(sum * passed.times)
+                }
+            })
+        }
+
         /// What the two sides of the line `c` across `dir` are apart at most over the other
         /// parameter's range `y`: the gap of an open cut, and the way that each side's formula has
         /// from the line's float to its place.
@@ -209,12 +234,101 @@ pub mod slits {
         }
     }
 
+    fn up(x: Real) -> Real
+        ensures { specs.Above x result }
+    {
+        Ivl::checked(x, x).hi
+    }
+
+    fn axis_of(dir: Dir) -> ParamAxis
+        ensures { result ≡ specs.axis_of dir }
+    {
+        match dir {
+            Dir::U => ParamAxis::U,
+            Dir::V => ParamAxis::V,
+        }
+    }
+
+    /// The lines across a direction that a range passes, its ends included.
+    #[derive(Drop)]
+    pub struct Passed {
+        /// The lines, or for a range whose lines are not all told ([`long`]) those of the net's own
+        /// copy, the cut at its end with them: on each copy the two sides of a line are these, moved.
+        lines: Vec<Real>,
+        /// The range, or the net's own copy.
+        over: (Real, Real),
+        /// How many copies the range meets at most: one where the lines are all told.
+        times: Real,
+    }
+
+    impl Passed {
+        /// Of a range whose lines may lie `slip` off their places.
+        fn over<level l, Surface: Cut<l>>(s: &Surface, dir: Dir, range: (Real, Real), slip: Real) -> Self
+        where l >= 1, logic l,
+            ensures { specs.PassedAs (Surface-Seamed.Lines s.now) (Surface-Cut.Long s.now) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) dir range slip result }
+        {
+            let (lo, hi) = range;
+            let (a, b) = ends_too(Ivl::new(lo, hi));
+            let axis = axis_of(dir);
+            let period = patch::copies(s, axis).period();
+            let (true, Some(n), Some(period)) = (long(s, dir, (a, b)), patch::net_of(s), period) else {
+                return Self {
+                    lines: rough(s, dir, a, b),
+                    over: (lo, hi),
+                    times: 1.0,
+                };
+            };
+            let (first, last) = n.knot_vector(axis).ends();
+            let length = Ivl::from(b) - Ivl::from(a) + Ivl::from(TWO * slip);
+            Self {
+                lines: rough(s, dir, first, last.next_up()),
+                over: (first, last),
+                times: (length / Ivl::from(period) + Ivl::from(TWO)).hi,
+            }
+        }
+    }
+
+    mod patch {
+        use mass_strip::past::seam::Seamed;
+        use mass_strip::{NurbsSurface, ParamAxis};
+        use ranges::ParamDomain;
+
+        use super::Cut;
+
+        pub fn copies<level l, Surface: Seamed<l>>(s: &Surface, axis: ParamAxis) -> ParamDomain
+        where l >= 1, logic l,
+            ensures { result ≡ Surface-Seamed.domain s.now axis }
+        {
+            s.domain_of(axis)
+        }
+
+        pub fn net_of<level l, Surface: Cut<l>>(s: &Surface) -> Option<&NurbsSurface>
+        where l >= 1, logic l,
+            ensures { elim result [ Some n ↦ Surface-Cut.net s.now ≡ Some n.now | None ↦ Surface-Cut.net s.now ≡ None ] }
+        {
+            s.net()
+        }
+    }
+
+    fn rough<level l, Surface: Seamed<l>>(s: &Surface, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+    where l >= 1, logic l,
+        ensures { Surface-Seamed.Lines s.now dir lo hi result }
+        ensures few { specs.Few result }
+    {
+        s.lines(dir, lo, hi)
+    }
+
     /// What `at` reads of a surface: `cuts` and `long`.
     pub trait Cut<level l>: Seamed<l>
     where l >= 1, logic l,
     {
         ghost Cuts: { Self → specs.Dir → specs.Float × specs.Float → specs.Float → Type 0 };
         ghost Long: { Self → specs.Dir → specs.Float × specs.Float → Bool };
+
+        ghost net: { Self → Option specs.NurbsSurface };
+
+        fn net(&self) -> Option<&NurbsSurface>
+            ensures { elim result [ Some n ↦ net self.now ≡ Some n.now | None ↦ net self.now ≡ None ] };
 
         fn cuts_of(&self, dir: Dir, range: (Real, Real)) -> Real
             ensures { Cuts self.now dir range result };
