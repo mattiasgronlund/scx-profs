@@ -855,7 +855,7 @@ fn erfc_tail(a: f64, p: usize) -> Big {
 const STIRLING_192: (usize, u64) = (20, 64);
 
 /// [`STIRLING_192`] at more limbs: the first term left out is below `2^-512`.
-const STIRLING_512: (usize, u64) = (STIRLING_TERMS, 192);
+const STIRLING_512: (usize, u64) = (51, 192);
 
 /// The most terms of the Stirling series.
 const STIRLING_TERMS: usize = 51;
@@ -958,7 +958,10 @@ fn stirling_series(y: Big, terms: usize, p: usize) -> Big {
 /// `t power / ((2k - 1) 4^k (4^k - 1))`, `k = i + 1`.
 fn stirling_term(t: Big, power: Big, i: usize, p: usize) -> Big {
     let k = i as i64 + 1;
-    let below = one(p).mul_pow2(2 * k).sub(one(p)).mul_small(2 * i as u64 + 1);
+    let below = one(p)
+        .mul_pow2(2 * k)
+        .sub(one(p))
+        .mul_small(2 * i as u64 + 1);
     t.mul(power).div(below).mul_pow2(-2 * k)
 }
 

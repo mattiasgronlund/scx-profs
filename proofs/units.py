@@ -1219,6 +1219,28 @@ ANGLE_LAST = Unit(
     heads={"lib": "use fmath_base::{negligible, one, ziv}; use fmath_big::Big;"},
 )
 
+GAMMA_LAST = Unit(
+    name="gamma_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_gamma_last/src/lib.rt"},
+    functions={
+        ("lib", "ln_gamma_positive"): "accurate",
+        ("lib", "raised"): "accurate",
+        ("lib", "stirling_series"): "accurate",
+        ("lib", "stirling_term"): "accurate",
+        ("lib", "tangent_numbers"): "accurate",
+        ("lib", "tangent_pass"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={"lib": "use fmath_base::{negligible, one}; use fmath_big::Big; use fmath_log_last::ln_of;"},
+)
+
 POWER_LAST = Unit(
     name="power_last",
     rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs"},
@@ -1431,6 +1453,7 @@ UNITS = (
     LOG_RARE,
     LOG_LAST,
     ANGLE_LAST,
+    GAMMA_LAST,
     POWER_LAST,
     DEGREES_RARE,
     POWER_RARE,
