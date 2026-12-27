@@ -43,5 +43,5 @@ The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `
 
 - `polygon::signed_area`: "0 for fewer than three points" is false. The point (1e200, 1e200) alone gives NaN, and the empty ring gives -0.0.
 - `small_matrix::inverse_3x3`: the error comes for |det| <= 1e-12, not only for a zero determinant: diag(1e-5, 1e-5, 1e-5) gives an error.
-- `exact_sum::divided_by`: "within one unit in the last place" is proved only when the last term of the expansions is not too large against the
-  total (`Firm`). No counterexample in the Rust code is known.
+- `exact_sum::divided_by`: "within one unit in the last place" is proved only when the last term of the exact sum is not too large against the
+  total (`Firm n`; the size of the error grows with n). There is no condition on the divisor. No counterexample in the Rust code is known.
