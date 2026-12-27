@@ -13,7 +13,7 @@ use datum::{DatumError, Line, Result as DatumResult, Tolerances, check_finite, f
 use errors::ErrorKind;
 use expansion::Expansion;
 use place::{Offset, Place, Share, TILT_ROUNDING, Way, exceeds};
-use vectors::{Axis, Point3, UnitVec3, Vec3};
+use vectors::{Axis, FloatTests, Point3, UnitVec3, Vec3};
 
 mod place;
 
@@ -211,6 +211,13 @@ impl Given {
     }
 }
 
+#[derive(Clone)]
+pub struct DatumSystem {
+    pub frame: Frame,
+    pub taken: Vec<Motions>,
+    pub left: Motions,
+}
+
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum DatumSystemError {
@@ -302,6 +309,95 @@ impl Over {
     {
         self.is_none(&way.cosine(v))
     }
+}
+
+// The frame of an ordered list of references, what each of them takes, and what they leave.
+// The directions of the references are finite: `Expansion::of` panics for an infinity and a NaN.
+#[total]
+pub fn datum_system(
+    references: &[DatumReference],
+    tol: &Tolerances,
+) -> Result<DatumSystem, DatumSystemError>
+    requires { specs.AllFine references.now }
+    ensures {
+        elim (specs.first_error references.now tol.now) [
+            | Some e ↦ result ≡ Err e
+            | None ↦ elim result [ | Ok d ↦ specs.IsSystem references.now d | Err e ↦ specs.IsLater references.now e ]
+        ]
+    }
+{
+    let (linear, reach) = (tol.linear.mm(), tol.reach.mm());
+    if !(linear >= 0.0 && reach > linear && reach.is_finite()) {
+        return Err(DatumSystemError::Tolerance);
+    }
+    let Some(primary) = references.first() else {
+        return Err(DatumSystemError::NoReferences);
+    };
+    if references.len() > MAX_REFERENCES {
+        return Err(DatumSystemError::TooManyReferences {
+            given: references.len(),
+        });
+    }
+    let refused = |reference: usize| {
+        move |cause: DatumError| DatumSystemError::Reference { reference, cause }
+    };
+    let base = primary.given_point();
+    let given = references
+        .iter()
+        .enumerate()
+        .map(|(at, reference)| Given::new(reference, base).map_err(refused(at)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let exact_linear = Expansion::of(linear);
+    // Every reference of `list` is where its numbers say, to the tolerance, at `origin`.
+    let sure = |list: &[Given], origin: &Place|
+        requires { specs.AllGood list.now × specs.FitsPlace origin.now × specs.Sized 1100 exact_linear.now }
+        ensures { elim result [ | Ok _ ↦ Unit | Err e ↦ specs.NamesOne list.now e ] }
+    {
+        let lost = |r: &Given| r.is_lost(origin, &exact_linear);
+        match list.iter().position(lost) {
+            Some(reference) => Err(refused(reference)(DatumError::PlaceLost)),
+            None => Ok(()),
+        }
+    };
+
+    let mut before: &[Given] = &[];
+    let mut seated: Option<Seated> = None;
+    let mut left = Motions::ALL;
+    let mut taken = vec![];
+    for (at, reference) in given.iter().enumerate() {
+        let next = match &seated {
+            None => Some(seat_first(reference).map_err(refused(at))?),
+            Some(seated) => {
+                let over = Over {
+                    extent: widest(given.get(..=at).unwrap_or(&given), tol),
+                    linear: exact_linear.clone(),
+                };
+                seat_next(seated, reference, &over).map_err(refused(at))?
+            }
+        };
+        let Some(next) = next else {
+            // that it takes nothing is read where the ones before it stand
+            if let Some(seated) = &seated {
+                sure(before, &seated.origin)?;
+            }
+            return Err(DatumSystemError::TakesNothing { reference: at });
+        };
+        before = given.get(..=at).unwrap_or(&given);
+        let still = next.free.motions();
+        taken.push(left.without(still));
+        left = still;
+        seated = Some(next);
+    }
+    let Some(seated) = seated else {
+        return Err(DatumSystemError::NoReferences);
+    };
+    sure(&given, &seated.origin)?;
+    let origin = seated.origin.in_world(base);
+    Ok(DatumSystem {
+        frame: moved(&seated.axes, origin).map_err(refused(given.len() - 1))?,
+        taken,
+        left,
+    })
 }
 
 // The first reference: a plane, an axis or a point.
