@@ -1,0 +1,423 @@
+-- The distance for a basis with the flag `orthogonal`: the float result is near the exact distance to the nearest point.
+-- The main statement is `distance_is_nearest`. `Flats` gives the exact statement for the search over the 26 flats.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.extents.specs.Apart use less_zero, plus_zero
+from Rattle.extents.specs.Order use le_trans
+from Rattle.pseudo_box.specs.Contracts use Regular, inner
+from Rattle.pseudo_box.specs.Ends use least, tiny
+from Rattle.pseudo_box.specs.Formulas use axes, contains, contains_value, coordinates, distance, finite_point, first_of, from_shrunk, gap_from, least_flat, no_vector, not_a_number, shrunk, gap_squared, gap_to, gaps_squared, interval0, interval1, interval2, is_square, minus_zero, vector0, vector1, vector2, second_of, third_of, zero
+from Rattle.pseudo_box.specs.Nearest use Inside, NearSquare, Three, Where, held_inside, nearest, norm, gaps, held, held_where, sq
+from Rattle.pseudo_box.specs.Past use below, one
+from Rattle.pseudo_box.specs.Rough use In, abs_in, abs_is, below as less, eff_zero_is, dot_near, at_most, one_is, zero_is
+from Rattle.pseudo_box.specs.Solved use times
+from Rattle.pseudo_box.specs.Units use finite_product, finite_sum, one_step, root_any, rounds
+from Rattle.pseudo_box.types use BoxBasis, PseudoBox
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.specs.Contracts use FiniteV
+from Rattle.vectors.specs.Formulas use dot, eff_zero, root
+from Rattle.vectors.types use Point3, Vec3
+from Rattle.pseudo_box.specs.Own use Two, regular_two
+from Rattle.pseudo_box.specs.Outward use finite_is
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use Good, add-fits
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Proofs.FloatOps use add_made, le_iff, lt_iff, mul_made, sub_made
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- One gap
+
+-- The greater of two finite numbers
+greatest_is : (x y : Float) → IsFinite x → IsFinite y
+    → let r = greatest x y in
+      IsFinite r × (val x ≤ val r) × (val y ≤ val r) × ((val r ≡ val x) ⊎ (val r ≡ val y))
+greatest_is x y X Y =
+    subst⁻¹ (λ t. let r = cond t x y in IsFinite r × (val x ≤ val r) × (val y ≤ val r) × ((val r ≡ val x) ⊎ (val r ≡ val y)))
+      only (by (lt y x) refl)
+  where
+    number : (y : Float) → IsFinite y → is_nan y ≡ false
+    number (fin _ _ _) _ = refl
+    number (inf _) h = absurd h
+    number (nan _ _ _) h = absurd h
+
+    plain : (t : Bool) → (t || false) ≡ t
+    plain true = refl
+    plain false = refl
+
+    only : (lt y x || is_nan y) ≡ lt y x
+    only = ap (λ t. lt y x || t) (number y Y) ∙ plain (lt y x)
+
+    by : (t : Bool) → lt y x ≡ t
+        → let r = cond t x y in IsFinite r × (val x ≤ val r) × (val y ≤ val r) × ((val r ≡ val x) ⊎ (val r ≡ val y))
+    by true test = (X, lin tt (reify atom) unfold follows in tt, lin ((lt_iff y x Y X).0 (T_of_true _ test)) (reify atom) unfold follows in tt, inl refl)
+    by false test =
+        let order : val x ≤ val y = elim (≤_dec (val x) (val y)) [
+              | inl h ↦ h
+              | inr h ↦ absurd (false≢true (sym test ∙ true_of_T _ ((lt_iff y x Y X).1 h)))
+            ] in
+        (Y, order, lin tt (reify atom) unfold follows in tt, inr refl)
+
+-- The two differences do not overflow.
+abbrev pub Fits : Extent1d → Float → Type 0
+Fits e a = IsFinite (Ops.◌-◌ e.min a) × IsFinite (Ops.◌-◌ a e.max) × (val e.min ≤ val e.max)
+
+-- The size of the exact gap
+abbrev pub away : Extent1d → ℚ → ℚ
+away e a = abs (a - held e a)
+
+gap_near : (e : Extent1d) (a : Float) → IsFinite a → IsFinite e.min → IsFinite e.max → Fits e a
+    → IsFinite (gap_to e a) × In (val (gap_to e a) - away e (val a)) (tiny * away e (val a) + least)
+gap_near e a A MIN MAX (P, Q, order) =
+    let (R1, p1, q1, w1) = greatest_is _ _ P Q in
+    let (R2, r1, z1, w2) = greatest_is _ _ R1 zero_is.0 in
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    let p = one _ (val e.min - val a) _ (sub_made binary64 e.min a MIN A) P (Order.≤_refl ℚ_algebra _) in
+    let q = one _ (val a - val e.max) _ (sub_made binary64 a e.max A MAX) Q (Order.≤_refl ℚ_algebra _) in
+    (R2, near _ _ _ _ p q r1 p1 q1 z1 w1 w2 (held_where e (val a)))
+  where
+    near : (p q m r : ℚ) → In (p - (val e.min - val a)) (tiny * abs (val e.min - val a) + least)
+        → In (q - (val a - val e.max)) (tiny * abs (val a - val e.max) + least)
+        → m ≤ r → p ≤ m → q ≤ m → val zero ≤ r → (m ≡ p) ⊎ (m ≡ q) → (r ≡ m) ⊎ (r ≡ val zero)
+        → Where e (val a) (held e (val a)) → In (r - away e (val a)) (tiny * away e (val a) + least)
+    near p q m r pn qn mr pm qm zr wm wr place =
+        let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+        let z = zero_is.1 in
+        let A = Order.abs_of_nonneg ℚ_algebra in
+        let B = Order.abs_of_nonpos ℚ_algebra in
+        elim place [
+          | inl (out, is) ↦
+              let x = B (val a - held e (val a)) (lin (out & is) (reify atom) unfold follows in tt) in
+              let u = A (val e.min - val a) (lin out (reify atom) unfold follows in tt) in
+              let v = B (val a - val e.max) (lin (out & order) (reify atom) unfold follows in tt) in
+              ( top r m p q _ wm wr (lin (x & is & u & pn) (reify atom) unfold follows in tt) (lin (x & is & v & qn & out & order & l0) (reify atom) unfold follows in tt) (lin (x & is & out & l0) (reify atom) unfold follows in tt)
+              , lin (x & is & u & pn & pm & mr) (reify atom) unfold follows in tt )
+          | inr (inl (out, is)) ↦
+              let x = A (val a - held e (val a)) (lin (out & is) (reify atom) unfold follows in tt) in
+              let u = B (val e.min - val a) (lin (out & order) (reify atom) unfold follows in tt) in
+              let v = A (val a - val e.max) (lin out (reify atom) unfold follows in tt) in
+              ( top r m p q _ wm wr (lin (x & is & u & pn & out & order & l0) (reify atom) unfold follows in tt) (lin (x & is & v & qn) (reify atom) unfold follows in tt) (lin (x & is & out & l0) (reify atom) unfold follows in tt)
+              , lin (x & is & v & qn & qm & mr) (reify atom) unfold follows in tt )
+          | inr (inr (low, high, is)) ↦
+              let x = A (val a - held e (val a)) (lin is (reify atom) unfold follows in tt) in
+              let u = B (val e.min - val a) (lin low (reify atom) unfold follows in tt) in
+              let v = B (val a - val e.max) (lin high (reify atom) unfold follows in tt) in
+              ( top r m p q _ wm wr (lin (x & is & u & pn & low) (reify atom) unfold follows in tt) (lin (x & is & v & qn & high) (reify atom) unfold follows in tt) (lin (x & is & l0) (reify atom) unfold follows in tt)
+              , lin (x & is & zr & z & l0) (reify atom) unfold follows in tt )
+        ]
+      where
+        top : (r m p q t : ℚ) → (m ≡ p) ⊎ (m ≡ q) → (r ≡ m) ⊎ (r ≡ val zero)
+            → p - away e (val a) ≤ t → q - away e (val a) ≤ t → 𝟘 - away e (val a) ≤ t → r - away e (val a) ≤ t
+        top r m p q t (inl a_) (inl b_) f g h = lin (a_ & b_ & f) (reify atom) unfold follows in tt
+        top r m p q t (inr a_) (inl b_) f g h = lin (a_ & b_ & g) (reify atom) unfold follows in tt
+        top r m p q t _ (inr b_) f g h = lin (b_ & zero_is.1 & h) (reify atom) unfold follows in tt
+
+away_nonneg : (e : Extent1d) (a : ℚ) → 𝟘 ≤ away e a
+away_nonneg e a = Order.abs_nonneg ℚ_algebra (a - held e a)
+
+away_square : (e : Extent1d) (a : ℚ) → sq (away e a) ≡ sq (a - held e a)
+away_square e a = Order.abs-square ℚ_algebra (a - held e a)
+
+-- The float square of a gap
+square_near : (e : Extent1d) (a : Float) → IsFinite a → IsFinite e.min → IsFinite e.max → Fits e a → IsFinite (gap_squared e a)
+    → In (val (gap_squared e a) - sq (val a - held e (val a))) (1 // (2 ^ 50) * sq (val a - held e (val a)) + nat 6 * least)
+square_near e a A MIN MAX fits h =
+    let (G, near) = gap_near e a A MIN MAX fits in
+    let x = away e (val a) in
+    let g = val (gap_to e a) in
+    let x0 = away_nonneg e (val a) in
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    let l1 : least ≤ 1 // (2 ^ 60) = lin tt (reify atom) unfold follows in tt in
+    let more : In (nat 2 * x + (g - x)) (nat 3 * x + least) = (lin (near & x0) (reify atom) unfold follows in tt, lin (near & x0) (reify atom) unfold follows in tt) in
+    let part = times _ _ _ _ near more in
+    let xx : 𝟘 ≤ x * x = square x in
+    let lx : nat 2 * (least * x) ≤ least * (x * x) + least = lin (l0 ✕ square (x - 𝟙)) (reify atom) unfold follows in tt in
+    let lxx : least * (x * x) ≤ 1 // (2 ^ 60) * (x * x) = lin (l1 ✕ xx) (reify atom) unfold follows in tt in
+    let l2 : least * least ≤ 1 // (2 ^ 60) * least = lin (l1 ✕ l0) (reify atom) unfold follows in tt in
+    let lx0 : 𝟘 ≤ least * x = lin (l0 ✕ x0) (reify atom) unfold follows in tt in
+    let off : In (g * g - x * x) (1 // (2 ^ 51) * (x * x) + nat 4 * least) = (lin (part & lx & lxx & l2 & xx & l0 & lx0) (reify atom) unfold follows in tt, lin (part & lx & lxx & l2 & xx & l0 & lx0) (reify atom) unfold follows in tt) in
+    let gg : abs (g * g) ≤ nat 2 * (x * x) + nat 4 * least = below _ _ (lin (off & xx & l0 & square g) (reify atom) unfold follows in tt, lin (off & xx & l0 & square g) (reify atom) unfold follows in tt) in
+    let r = one _ (g * g) _ (mul_made binary64 (gap_to e a) (gap_to e a) G G) h gg in
+    let same = away_square e (val a) in
+    (lin (r & off & same & xx & l0) (reify atom) unfold follows in tt, lin (r & off & same & xx & l0) (reify atom) unfold follows in tt)
+
+-- ---- The sum and the root
+
+-- The three coordinates are finite, and no difference with an end overflows.
+abbrev pub Plain : PseudoBox → List Float → Type 0
+Plain b a =
+    let fine : Extent1d → Float → Type 0 = λ e x. IsFinite x × IsFinite e.min × IsFinite e.max × Fits e x in
+    fine (interval0 b) (first_of zero a) × fine (interval1 b) (second_of zero a) × fine (interval2 b) (third_of zero a)
+
+abbrev pub all_gaps : PseudoBox → List Float → ℚ
+all_gaps b a =
+    gaps (interval0 b) (interval1 b) (interval2 b) (val (first_of zero a)) (val (second_of zero a)) (val (third_of zero a))
+
+square_nonneg : (x : Float) → IsFinite (Ops.◌*◌ x x) → 𝟘 ≤ val (Ops.◌*◌ x x)
+square_nonneg x h =
+    let (X, _) = finite_product x x h in
+    subst⁻¹ (λ v. 𝟘 ≤ v) (rounds _ _ (mul_made binary64 x x X X) h) (fl_nonneg binary64 _ (square (val x)))
+
+sum_nonneg : (x y : Float) → IsFinite (Ops.◌+◌ x y) → 𝟘 ≤ val x → 𝟘 ≤ val y → 𝟘 ≤ val (Ops.◌+◌ x y)
+sum_nonneg x y h x0 y0 =
+    let (X, Y) = finite_sum x y h in
+    subst⁻¹ (λ v. 𝟘 ≤ v) (rounds _ _ (add_made binary64 x y X Y) h) (fl_nonneg binary64 _ (lin (x0 & y0) (reify atom) unfold follows in tt))
+
+minus_zero_is : IsFinite minus_zero × (val minus_zero ≡ 𝟘)
+unfolding val ◌//◌ neg
+minus_zero_is = (tt, refl)
+
+pub sum_near : (b : PseudoBox) (a : List Float) → Plain b a → IsFinite (gaps_squared b a)
+    → (𝟘 ≤ val (gaps_squared b a)) × In (val (gaps_squared b a) - all_gaps b a) (1 // (2 ^ 48) * all_gaps b a + nat 40 * least)
+sum_near b a ((A, A1, A2, AF), (B, B1, B2, BF), (C, C1, C2, CF)) h =
+    let (S2, Z) = finite_sum _ _ h in
+    let (S1, Y) = finite_sum _ _ S2 in
+    let (M, X) = finite_sum minus_zero (gap_squared (interval0 b) (first_of zero a)) S1 in
+    let x = square_near (interval0 b) (first_of zero a) A A1 A2 AF X in
+    let y = square_near (interval1 b) (second_of zero a) B B1 B2 BF Y in
+    let z = square_near (interval2 b) (third_of zero a) C C1 C2 CF Z in
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    let qx = square (val (first_of zero a) - held (interval0 b) (val (first_of zero a))) in
+    let qy = square (val (second_of zero a) - held (interval1 b) (val (second_of zero a))) in
+    let qz = square (val (third_of zero a) - held (interval2 b) (val (third_of zero a))) in
+    let m = nat 2 * all_gaps b a + nat 40 * least in
+    let k = minus_zero_is.1 in
+    let m0 : 𝟘 ≤ val minus_zero = lin k (reify atom) unfold follows in tt in
+    let r1 = one _ (val minus_zero + val (gap_squared (interval0 b) (first_of zero a))) m (add_made binary64 _ _ M X) S1
+          (below _ _ (lin (k & x & qx & qy & qz & l0) (reify atom) unfold follows in tt, lin (k & x & qx & qy & qz & l0) (reify atom) unfold follows in tt)) in
+    let r2 = one _ (val (Ops.◌+◌ minus_zero (gap_squared (interval0 b) (first_of zero a))) + val (gap_squared (interval1 b) (second_of zero a))) m
+          (add_made binary64 _ _ S1 Y) S2 (below _ _ (lin (k & x & y & r1 & qx & qy & qz & l0) (reify atom) unfold follows in tt, lin (k & x & y & r1 & qx & qy & qz & l0) (reify atom) unfold follows in tt)) in
+    let r3 = one _ (val (Ops.◌+◌ (Ops.◌+◌ minus_zero (gap_squared (interval0 b) (first_of zero a))) (gap_squared (interval1 b) (second_of zero a)))
+              + val (gap_squared (interval2 b) (third_of zero a))) m
+          (add_made binary64 _ _ S2 Z) h (below _ _ (lin (k & x & y & z & r1 & r2 & qx & qy & qz & l0) (reify atom) unfold follows in tt, lin (k & x & y & z & r1 & r2 & qx & qy & qz & l0) (reify atom) unfold follows in tt)) in
+    ( sum_nonneg _ _ h
+        (sum_nonneg _ _ S2 (sum_nonneg _ _ S1 m0 (square_nonneg (gap_to (interval0 b) (first_of zero a)) X))
+          (square_nonneg (gap_to (interval1 b) (second_of zero a)) Y))
+        (square_nonneg (gap_to (interval2 b) (third_of zero a)) Z)
+    , (lin (k & x & y & z & r1 & r2 & r3 & qx & qy & qz & l0) (reify atom) unfold follows in tt, lin (k & x & y & z & r1 & r2 & r3 & qx & qy & qz & l0) (reify atom) unfold follows in tt) )
+
+-- The square of the float root is near the exact sum of the squares.
+pub root_near_gaps : (b : PseudoBox) (a : List Float) → Plain b a → IsFinite (gaps_squared b a)
+    → let d = root (gaps_squared b a) in
+      IsFinite d × (𝟘 ≤ val d) × In (sq (val d) - all_gaps b a) (1 // (2 ^ 46) * all_gaps b a + nat 50 * least)
+root_near_gaps b a plain h =
+    let s = gaps_squared b a in
+    let (s0, near) = sum_near b a plain h in
+    let good : Good s = (h, add-fits binary64
+          (Ops.◌+◌ (Ops.◌+◌ minus_zero (gap_squared (interval0 b) (first_of zero a))) (gap_squared (interval1 b) (second_of zero a)))
+          (gap_squared (interval2 b) (third_of zero a))) in
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    elim (one_step s good s0) [
+      | inl none ↦
+          let is : root s ≡ zero = cond_ind (λ d. d ≡ zero) (le s zero) _ _ (λ _. refl)
+                (λ never. absurd (never ((le_iff s zero h zero_is.0).1 (lin (none & zero_is.1) (reify atom) unfold follows in tt)))) in
+          subst⁻¹ (λ d. IsFinite d × (𝟘 ≤ val d) × In (sq (val d) - all_gaps b a) (1 // (2 ^ 46) * all_gaps b a + nat 50 * least)) is
+            ( zero_is.0, lin zero_is.1 (reify atom) unfold follows in tt
+            , (let e = ap sq zero_is.1 in (lin (e & none & near & l0) (reify atom) unfold follows in tt, lin (e & none & near & l0) (reify atom) unfold follows in tt)) )
+      | inr some ↦
+          let (_, high) = Good_in_range s good in
+          let (D, d0, _, d1, d2) = root_any s h some (lin high (reify atom) unfold follows in tt) in
+          (D, d0, (lin (d1 & d2 & near & s0 & l0) (reify atom) unfold follows in tt, lin (d1 & d2 & near & s0 & l0) (reify atom) unfold follows in tt))
+    ]
+
+-- ---- The distance
+
+-- The exact square of the length of each vector is 1 within 2e-12. This is a hypothesis, because `BoxBasis::new` can give a
+-- vector with another length: the square of a very small vector is subnormal, and its root has a large error.
+abbrev pub UnitLengths : BoxBasis → Type 0
+UnitLengths b =
+    In (inner (vector0 b) (vector0 b) - 𝟙) (2 // (10 ^ 12)) × In (inner (vector1 b) (vector1 b) - 𝟙) (2 // (10 ^ 12))
+    × In (inner (vector2 b) (vector2 b) - 𝟙) (2 // (10 ^ 12))
+
+pub axes_lengths : UnitLengths axes
+axes_lengths =
+    let o = ap (λ v. v * v) one_is.1 in
+    let n = ap (λ v. v * v) zero_is.1 in
+    ((lin (o & n) (reify atom) unfold follows in tt, lin (o & n) (reify atom) unfold follows in tt), (lin (o & n) (reify atom) unfold follows in tt, lin (o & n) (reify atom) unfold follows in tt), (lin (o & n) (reify atom) unfold follows in tt, lin (o & n) (reify atom) unfold follows in tt))
+
+square_dot : (a b : Vec3 Float) → FiniteV a → FiniteV b → Two a → Two b → is_square a b ≡ true → In (inner a b) (2 // (10 ^ 12))
+square_dot a b A B (ax, ay, az) (bx, by, bz) test =
+    let (D, near) = dot_near a b A B (three _ ax, three _ ay, three _ az) (three _ bx, three _ by, three _ bz) in
+    let (F, is) = abs_is (dot a b) D in
+    let small : abs (val (dot a b)) ≤ 11 // (10 ^ 13) = lin (less _ eff_zero F eff_zero_is.0 test & is & eff_zero_is.1) (reify atom) unfold follows in tt in
+    let size = abs_in _ _ small in
+    (lin (size & near) (reify atom) unfold follows in tt, lin (size & near) (reify atom) unfold follows in tt)
+  where
+    three : (v : ℚ) → In v (nat 2) → In v (nat 3)
+    three v h = (lin (h) (reify atom) unfold follows in tt, lin (h) (reify atom) unfold follows in tt)
+
+-- The flag `orthogonal` and the lengths make the basis orthonormal within 2e-12.
+pub flag_square : (b : BoxBasis) → Regular b → UnitLengths b → b.orthogonal ≡ true
+    → NearSquare (vector0 b) (vector1 b) (vector2 b) (2 // (10 ^ 12))
+flag_square b reg (l0, l1, l2) flag =
+    let (uv, vw, wu) = by b.vectors b.det b.orthogonal reg flag (regular_two b reg) in
+    (l0, l1, l2, uv, vw, wu)
+  where
+    by : (vs : List (Vec3 Float)) (d : Float) (o : Bool) → Regular (record { vectors = vs; det = d; orthogonal = o }) → o ≡ true
+        → Two (first_of no_vector vs) × Two (second_of no_vector vs) × Two (third_of no_vector vs)
+        → In (inner (first_of no_vector vs) (second_of no_vector vs)) (2 // (10 ^ 12))
+          × In (inner (second_of no_vector vs) (third_of no_vector vs)) (2 // (10 ^ 12))
+          × In (inner (third_of no_vector vs) (first_of no_vector vs)) (2 // (10 ^ 12))
+    by (u ∷ v ∷ w ∷ []) _ _ (U, V, W, tests) is (u2, v2, w2) =
+        let (uv, vw, wu) = tests is in
+        (square_dot u v U.0 V.0 u2 v2 uv, square_dot v w V.0 W.0 v2 w2 vw, square_dot w u W.0 U.0 w2 u2 wu)
+    by [] _ _ h _ _ = absurd h
+    by (_ ∷ []) _ _ h _ _ = absurd h
+    by (_ ∷ _ ∷ []) _ _ h _ _ = absurd h
+    by (_ ∷ _ ∷ _ ∷ _ ∷ _) _ _ h _ _ = absurd h
+
+-- The exact square of the distance between the point with the coordinates `a` and the point of the box with the coordinates
+-- `x`, `y`, `z`
+abbrev pub apart_square : PseudoBox → List Float → ℚ → ℚ → ℚ → ℚ
+apart_square b a x y z =
+    norm (vector0 b.basis) (vector1 b.basis) (vector2 b.basis) (val (first_of zero a) - x) (val (second_of zero a) - y)
+      (val (third_of zero a) - z)
+
+-- `d` is near the distance to the nearest point of the box: no point of the box is nearer, and the point whose coordinates
+-- are held in the intervals has this distance.
+abbrev pub NearestIs : PseudoBox → List Float → Float → Type 0
+NearestIs b a d =
+    let e0 = interval0 b in
+    let e1 = interval1 b in
+    let e2 = interval2 b in
+    IsFinite d × (𝟘 ≤ val d)
+    × ((x y z : ℚ) → Three e0 e1 e2 x y z → sq (val d) ≤ (𝟙 + 1 // (10 ^ 11)) * apart_square b a x y z + nat 60 * least)
+    × (Three e0 e1 e2 (held e0 (val (first_of zero a))) (held e1 (val (second_of zero a))) (held e2 (val (third_of zero a)))
+      × ((𝟙 - 1 // (10 ^ 11)) * apart_square b a (held e0 (val (first_of zero a))) (held e1 (val (second_of zero a))) (held e2 (val (third_of zero a)))
+          ≤ sq (val d) + nat 60 * least))
+
+root_nearest : (b : PseudoBox) (a : List Float) → Regular b.basis → UnitLengths b.basis → b.basis.orthogonal ≡ true → Plain b a
+    → IsFinite (gaps_squared b a) → NearestIs b a (root (gaps_squared b a))
+root_nearest b a reg lengths flag plain h =
+    let (D, d0, near) = root_near_gaps b a plain h in
+    let (F0, F1, F2) = plain in
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    let qx = square (val (first_of zero a) - held (interval0 b) (val (first_of zero a))) in
+    let qy = square (val (second_of zero a) - held (interval1 b) (val (second_of zero a))) in
+    let qz = square (val (third_of zero a) - held (interval2 b) (val (third_of zero a))) in
+    let (all_, one_) = nearest (vector0 b.basis) (vector1 b.basis) (vector2 b.basis) (2 // (10 ^ 12)) (interval0 b) (interval1 b) (interval2 b)
+          (val (first_of zero a)) (val (second_of zero a)) (val (third_of zero a)) (flag_square b.basis reg lengths flag) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+    ( D, d0
+    , λ x y z inside. let r = all_ x y z inside in lin (r & near & qx & qy & qz & l0) (reify atom) unfold follows in tt
+    , ( ( held_inside (interval0 b) _ F0.3.2, held_inside (interval1 b) _ F1.3.2, held_inside (interval2 b) _ F2.3.2 )
+      , lin (one_ & near & qx & qy & qz & l0) (reify atom) unfold follows in tt ) )
+
+-- `distance_to_point` for a basis with the flag `orthogonal` and a point that does not pass the tests of the intervals
+pub distance_nearest : (b : PseudoBox) (p : Point3 Float) → Regular b.basis → UnitLengths b.basis → b.basis.orthogonal ≡ true
+    → finite_point p ≡ true → contains b p zero ≡ false → Plain b (coordinates b.basis p)
+    → IsFinite (gaps_squared b (coordinates b.basis p)) → NearestIs b (coordinates b.basis p) (distance b p)
+distance_nearest b p reg lengths flag fine out plain h =
+    let r = root_nearest b (coordinates b.basis p) reg lengths flag plain h in
+    subst⁻¹ (NearestIs b (coordinates b.basis p)) (is r.0) r
+  where
+    d : Float
+    d = root (gaps_squared b (coordinates b.basis p))
+
+    gap_is : gap_from b p ≡ d
+    gap_is = subst⁻¹ (λ t. cond t zero (cond b.basis.orthogonal d (least_flat b p 26)) ≡ d) out
+      (subst⁻¹ (λ t. cond t d (least_flat b p 26) ≡ d) flag refl)
+
+    is : IsFinite d → distance b p ≡ d
+    is D = subst⁻¹ (λ t. cond t (cond (F.finite (gap_from b p)) (gap_from b p) (from_shrunk (gap_from b p) p (shrunk b))) not_a_number ≡ d) fine
+      (subst⁻¹ (λ g. cond (F.finite g) g (from_shrunk g p (shrunk b)) ≡ d) gap_is
+        (subst⁻¹ (λ t. cond t d (from_shrunk d p (shrunk b)) ≡ d) (finite_is d D) refl))
+
+-- ---- A point inside the box
+
+-- The ends of the three intervals are finite doubles.
+abbrev pub GoodEnd : Extent1d → Type 0
+GoodEnd e = Good e.min × Good e.max
+
+abbrev pub GoodEnds : PseudoBox → Type 0
+GoodEnds b = GoodEnd (interval0 b) × GoodEnd (interval1 b) × GoodEnd (interval2 b)
+
+inside_exact : (e : Extent1d) (a : Float) → GoodEnd e → IsFinite a → contains_value e a zero ≡ true → Inside e (val a)
+inside_exact e a (L, H) A is =
+    let (low, high) = both (le (Ops.◌-◌ e.min zero) a) _ is in
+    ( (le_iff e.min a L.0 A).0 (le_trans e.min (Ops.◌-◌ e.min zero) a (less_zero e.min L) low)
+    , (le_iff a e.max A H.0).0 (le_trans a (Ops.◌+◌ e.max zero) e.max high (plus_zero e.max H)) )
+  where
+    both : (p q : Bool) → (p && q) ≡ true → T p × T q
+    both true true _ = (tt, tt)
+    both true false h = absurd (false≢true h)
+    both false _ h = absurd (false≢true h)
+
+held_same : (e : Extent1d) (a : ℚ) → Inside e a → held e a ≡ a
+held_same e a (low, high) = elim (held_where e a) [
+    | inl (h, is) ↦ lin (h & is & low) (reify atom) unfold follows in tt
+    | inr (inl (h, is)) ↦ lin (h & is & high) (reify atom) unfold follows in tt
+    | inr (inr (_, _, is)) ↦ lin is (reify atom) unfold follows in tt
+  ]
+
+zero_nearest : (b : PseudoBox) (a : List Float)
+    → Three (interval0 b) (interval1 b) (interval2 b) (val (first_of zero a)) (val (second_of zero a)) (val (third_of zero a))
+    → NearestIs b a zero
+zero_nearest b a (X, Y, Z) =
+    let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+    let sx = held_same (interval0 b) _ X in
+    let sy = held_same (interval1 b) _ Y in
+    let sz = held_same (interval2 b) _ Z in
+    let z = ap sq zero_is.1 in
+    ( zero_is.0, lin zero_is.1 (reify atom) unfold follows in tt
+    , λ x y w _. lin (z & l0 & norm_nonneg (vector0 b.basis) (vector1 b.basis) (vector2 b.basis) (val (first_of zero a) - x)
+        (val (second_of zero a) - y) (val (third_of zero a) - w)) (reify atom) unfold follows in tt
+    , ( ( subst⁻¹ (Inside (interval0 b)) sx X, subst⁻¹ (Inside (interval1 b)) sy Y, subst⁻¹ (Inside (interval2 b)) sz Z )
+      , subst⁻¹ (λ x. (𝟙 - 1 // (10 ^ 11)) * apart_square b a x (held (interval1 b) (val (second_of zero a))) (held (interval2 b) (val (third_of zero a)))
+            ≤ sq (val zero) + nat 60 * least) sx
+        (subst⁻¹ (λ y. (𝟙 - 1 // (10 ^ 11)) * apart_square b a (val (first_of zero a)) y (held (interval2 b) (val (third_of zero a)))
+              ≤ sq (val zero) + nat 60 * least) sy
+          (subst⁻¹ (λ w. (𝟙 - 1 // (10 ^ 11)) * apart_square b a (val (first_of zero a)) (val (second_of zero a)) w ≤ sq (val zero) + nat 60 * least)
+            sz (lin (z & l0) (reify atom) unfold follows in tt))) ) )
+  where
+    norm_nonneg : (u v w : Vec3 Float) (x y z : ℚ) → 𝟘 ≤ norm u v w x y z
+    norm_nonneg u v w x y z =
+        lin (square (val u.x * x + val v.x * y + val w.x * z) & square (val u.y * x + val v.y * y + val w.y * z)
+          & square (val u.z * x + val v.z * y + val w.z * z)) (reify atom) unfold follows in tt
+
+-- `distance_to_point` for a basis with the flag `orthogonal` and unit vectors: the result is near the distance to the
+-- nearest point of the box, inside and outside.
+pub distance_is_nearest : (b : PseudoBox) (p : Point3 Float) → Regular b.basis → UnitLengths b.basis → b.basis.orthogonal ≡ true
+    → finite_point p ≡ true → GoodEnds b → Plain b (coordinates b.basis p)
+    → IsFinite (gaps_squared b (coordinates b.basis p)) → NearestIs b (coordinates b.basis p) (distance b p)
+distance_is_nearest b p reg lengths flag fine (G0, G1, G2) plain h = go (contains b p zero) refl
+  where
+    a : List Float
+    a = coordinates b.basis p
+
+    three : (p0 p1 p2 : Bool) → (p0 && p1 && p2) ≡ true → (p0 ≡ true) × (p1 ≡ true) × (p2 ≡ true)
+    three true true true _ = (refl, refl, refl)
+    three true true false x = absurd (false≢true x)
+    three true false _ x = absurd (false≢true x)
+    three false _ _ x = absurd (false≢true x)
+
+    go : (t : Bool) → contains b p zero ≡ t → NearestIs b a (distance b p)
+    go false is = distance_nearest b p reg lengths flag fine is plain h
+    go true is =
+        let (X, Y, Z) = three (contains_value (interval0 b) (first_of zero a) zero) (contains_value (interval1 b) (second_of zero a) zero)
+              (contains_value (interval2 b) (third_of zero a) zero) is in
+        let inside : Three (interval0 b) (interval1 b) (interval2 b) (val (first_of zero a)) (val (second_of zero a)) (val (third_of zero a))
+                   = ( inside_exact (interval0 b) (first_of zero a) G0 plain.0.0 X
+                     , inside_exact (interval1 b) (second_of zero a) G1 plain.1.0 Y
+                     , inside_exact (interval2 b) (third_of zero a) G2 plain.2.0 Z ) in
+        subst⁻¹ (NearestIs b a) none (zero_nearest b a inside)
+      where
+        gap_is : gap_from b p ≡ zero
+        gap_is = subst⁻¹ (λ t. cond t zero (cond b.basis.orthogonal (root (gaps_squared b a)) (least_flat b p 26)) ≡ zero) is refl
+
+        none : distance b p ≡ zero
+        none = subst⁻¹ (λ t. cond t (cond (F.finite (gap_from b p)) (gap_from b p) (from_shrunk (gap_from b p) p (shrunk b))) not_a_number ≡ zero) fine
+          (subst⁻¹ (λ g. cond (F.finite g) g (from_shrunk g p (shrunk b)) ≡ zero) gap_is
+            (subst⁻¹ (λ t. cond t zero (from_shrunk zero p (shrunk b)) ≡ zero) (finite_is zero zero_is.0) refl))

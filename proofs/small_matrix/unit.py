@@ -3,7 +3,7 @@ from units import Unit
 
 NAMES = (
     "vec_triple_product", "determinate_3x3", "inverse_3x3", "determinate_4x4", "determinant_3x3", "mult_4x4",
-    "inverse_4x4", "minor_3x3",
+
 )
 
 UNIT = Unit(
@@ -22,6 +22,10 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
         " use errors::{NumError, NumFailure, Result}; use ranges::is_zero; type Real = MaybeNan<f64>;",
+    },
+    different={
+        ("lib", "minor_3x3"): ("small_matrix", "two iterators with `next` stand for the two `zip` with a filtered iterator"),
+        ("lib", "inverse_4x4"): ("small_matrix", "it is the same, and it calls `minor_3x3`"),
     },
     complete=("small_matrix",),
 )

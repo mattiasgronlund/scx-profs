@@ -1,9 +1,9 @@
 """The unit of `proofs/motion2` for `compare.py`."""
 from units import Unit
 
-RIGID = ("new", "along", "angle", "shift", "vector", "point", "then", "shifted", "inverse")
+RIGID = ("angle", "shift", "vector", )
 SIMILARITY = (
-    "new", "scale", "angle", "mirrored", "shift", "vector", "point", "preimage", "direction_angle", "sweep",
+    "scale", "angle", "mirrored", "shift", "vector", "direction_angle", "sweep",
 )
 
 UNIT = Unit(
@@ -28,13 +28,31 @@ UNIT = Unit(
         " f64::from_bits(x.to_bits())).to_bits(),)) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
-        " use vectors::{FloatTests, Point2, UnitVec2, Vec2}; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ FloatTests, Point2, UnitVec2,'
+        " Vec2 }; type Real = MaybeNan<f64>; impl Rigid2 {} impl Similarity2 {}",
     },
     structs={("lib", "Rigid2"): "motion2", ("lib", "Similarity2"): "motion2"},
-    consts={("lib", "Rigid2::IDENTITY"): "motion2"},
+    unlike={("lib", "const Rigid2::IDENTITY"): ("motion2", "`NOUGHT`, which is `Vec2::new(0.0, 0.0)`, stands for `Vec2::ZERO`")},
     impls={("lib", "<Similarity2 as From<Rigid2>>"): ("motion2", ())},
     left_out={"motion2": ("fn Rigid2::onto",)},
+    different={
+        ("lib", "Rigid2::point"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
+        ("lib", "Rigid2::then"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
+        ("lib", "Rigid2::shifted"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
+        ("lib", "Similarity2::point"): ("motion2", "`.plus(v)` of the trait `PlaneVec` stands for `+ v`: only `//vectors` can have an operator of `Vec2`"),
+        ("lib", "Rigid2::inverse"): ("motion2", "`Vec2::new(0.0, 0.0)` stands for `Vec2::ZERO`"),
+        ("lib", "Rigid2::new"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Rigid2::along"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Similarity2::new"): ("motion2", "it is the same, but it calls the copy `<Vec2 as PlaneVec>::is_finite` of the crate, which no unit compares"),
+        ("lib", "Similarity2::preimage"): ("motion2", "it is the same, but it calls the copy `<Point2 as PlanePoint>::to_vec` of the crate, which no unit compares"),
+    },
+    helpers={
+        ("lib", "const NOUGHT"): "`Rigid2::IDENTITY` and `Rigid2::inverse` use it for `Vec2::ZERO`",
+        ("lib", "trait PlaneVec"): "it has the functions of `Vec2` that `//vectors` does not have",
+        ("lib", "impl for <Vec2 as PlaneVec>"): "it has the functions of `Vec2` that `//vectors` does not have",
+        ("lib", "trait PlanePoint"): "it has the function of `Point2` that `//vectors` does not have",
+        ("lib", "impl for <Point2 as PlanePoint>"): "it has the function of `Point2` that `//vectors` does not have",
+    },
     complete=("motion2",),
     not_proved=("`Rigid2::onto`: it has no copy in Rattle (`fmath_unit` proves `fmath::unit2`, which it calls)",),
 )

@@ -11,12 +11,22 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
-PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs")  # Files whose `pub use` the rule 56 follows.
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs", "crates/scx-algo/src/cdt.rs")  # Files whose `pub use` the rule 56 follows.
+# Functions of `different` that a Rust file does not call, though it has a call with the same name. The Rust text of these functions
+# is not in this repository. A run with a checkout of SCX does not use this list: there the texts show it.
+NOT_CALLED = {
+    "crates/scx-num/src/interval.rs": ("Rigid2::then",),
+    "crates/scx-algo/src/krawczyk.rs": ("<Bounded as Algebra>::scale", "Bounded::scale", "Found::range", "Poly3::dot", "Poly3::scale", "Poly3::cross", "Ser::scale", "VSer::cross", "VSer::dot"),
+}
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
     "fn at<T: Copy + Default, const N: usize>(table: &[T; N], i: usize) -> T"
     " { table.get(i).copied().unwrap_or_default() }"
 )
+
+
+LOADED = {}  # The text of each Rust file that a unit has read.
+TREE = {}  # `root` is the checkout with those files.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -69,7 +79,10 @@ class Unit:
         paths |= {k: scx / p for k, p in {**self.rust, **self.plain}.items()}
         if self.generic:
             paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
-        return dataclasses.replace(self, text={k: p.read_bytes().decode() for k, p in paths.items()})
+        text = {k: p.read_bytes().decode() for k, p in paths.items()}
+        LOADED.update({p: text[k] for k, p in self.rust.items()})
+        TREE["root"] = scx
+        return dataclasses.replace(self, text=text)
 
     def changed(self, file, text):
         return dataclasses.replace(self, text={**self.text, file: text})
@@ -1617,6 +1630,8 @@ INTERVAL = Unit(
         ("lib", "Ivl::mig"): "interval",
         ("lib", "Ivl::mid"): "interval",
         ("lib", "Ivl::hull"): "interval",
+        ("lib", "Ivl::meet"): "interval",
+        ("lib", "Ivl::narrowed"): "interval",
         ("lib", "Ivl::difference"): "interval",
         ("lib", "Ivl::pointwise_min"): "interval",
         ("lib", "Ivl::is_finite"): "interval",

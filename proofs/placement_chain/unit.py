@@ -12,7 +12,7 @@ METHODS = {
     "Seen": ("effect_of_turn",),
     "Ready": ("new", "step"),
     "Chain": (
-        "new", "links", "inputs", "placements", "effects", "cost", "check_count", "points", "check_ranges",
+        "new", "links", "inputs", "placements", "cost", "check_count", "points", "check_ranges",
     ),
 }
 
@@ -43,14 +43,18 @@ UNIT = Unit(
     taken={("lib", "PI"): "rt_vectors"},
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use affine::Affine;'
-        " use chain_search::{Extreme, Range, Reached, Reading, numbered}; use datum::Line; use errors::ErrorKind;"
-        " use interval::{Ivl, cmax, cmin, round_up}; use trig::Trig;"
-        " use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use affine::Affine; use'
+        " chain_search::{ Extreme, Range, Reached, Reading, numbered }; use datum::Line; use"
+        " errors::ErrorKind; use interval::{ Ivl, cmax, cmin, round_up }; use trig::Trig; use vectors::{"
+        " FloatTests, PI, Point3, UnitVec3, Vec3 }; type Real = MaybeNan<f64>; impl ChainError {} impl Turned"
+        " {} impl Measure {} impl Sight {} impl Seen {} impl Ready {} impl Chain {}",
     },
     structs={("lib", n): "chain" for n in ("Effects", "Chain", "Turned", "Step", "Question", "Seen", "Base")},
     enums={("lib", n): "chain" for n in ("Link", "Measure", "ChainError", "Ready", "Moved", "Sight")},
-    consts={("lib", "UNIT"): "chain"},
+    consts={
+        ("lib", "UNIT"): "chain",
+        ("lib", "MAX_PARTS"): "chain",
+    },
     underived={
         ("lib", "Link"): ("PartialEq",),
         ("lib", "Effects"): ("PartialEq",),
@@ -68,6 +72,7 @@ UNIT = Unit(
             "Rust makes `steps` with `.map(..).collect()`, and the closure writes to `end`. In Rattle, `collect` does"
             " not say what is in `end` after it. Rattle has a `for` loop with the same body",
         ),
+        ("lib", "Chain::effects"): ("chain", "it is the same, and it calls `Chain::read`"),
     },
     left_out={
         "chain": (
@@ -78,6 +83,11 @@ UNIT = Unit(
             "fn Extreme::gap",
             "fn Range::proved",
         ),
+    },
+    helpers={
+        ("lib", "const INFINITY"): "the functions of `different` use it for `f64::INFINITY`",
+        ("lib", "fn extreme_gap"): "it is `Extreme::gap` of Rust: the type is in the crate `chain_search`, and a crate cannot add a function to a type of another one",
+        ("lib", "fn range_proved"): "it is `Range::proved` of Rust: the type is in the crate `chain_search`, and a crate cannot add a function to a type of another one",
     },
     complete=("chain",),
     not_proved=(

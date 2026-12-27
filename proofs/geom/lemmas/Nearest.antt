@@ -1,0 +1,345 @@
+-- `nearest_part` gives the first of the nearest pieces, and `point_at` gives a point on a piece.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.geom.specs.OnLine use EachLong, EndBefore, HasLost, IsNearestPart, IsOnNearest, IsOnPiece, IsPointAt, far_from, part_in
+from Rattle.geom.specs.Lemmas.FloatSigns use
+    Held, NotAbove, NotBelow, clamped_part, difference_up, from_minus, is_false, least_part, less_than, less_twice, minus_held, never_below, other_side, is_true, part_of_length, past_behind,
+    product_up, quotient_up, root_up, still_behind, still_past, sum_down, sum_held, sum_up, zero_held
+from Rattle.geom.specs.NumLine use line_param, segment_distance
+from Rattle.geom.specs.Polyline use Piece, closer, first, last, minus_zero, nearest_from, nearest_part, part_of, path_length, pieces, point_at, reach, summed, whole_length
+from Rattle.geom.specs.Common use IfSome, and_then, given
+from Rattle.vectors.specs use gap, length_squared, moved, one, scaled, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, fin, finite, inf, is_nan, le, lt, nan
+from RattleFloats.Value use IsFinite
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+finite_number : (x : Float) → finite x ≡ true → is_nan x ≡ false
+finite_number (nan _ _ _) h = absurd (false≢true h)
+finite_number (inf _) _ = refl
+finite_number (fin _ _ _) _ = refl
+
+is_finite : (x : Float) → finite x ≡ true → IsFinite x
+is_finite (nan _ _ _) h = absurd (false≢true h)
+is_finite (inf _) h = absurd (false≢true h)
+is_finite (fin _ _ _) _ = tt
+
+split_and : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split_and true b h = (refl, h)
+split_and false b h = absurd (false≢true h)
+
+no_length : (l : Float) {A : Type 0} → lt zero l ≡ false → lt zero l ≡ true → A
+no_length l short long = absurd (false≢true (sym short ∙ long))
+
+abbrev Best : Type 0
+Best = Float × Float
+
+abbrev NoLong : List Piece → Type 0
+NoLong = EachLong (λ _. ⊥)
+
+mod _ (total : Float) (at : Point3 Float) where
+  -- The best pair so far stays: no piece is nearer.
+  abbrev Stays : Option Best → List Piece → Float → Type 0
+  Stays best ps t =
+      (b : Best) × (best ≡ Some b) × (t ≡ least (b.1 / total) one) × EachLong (λ q. lt (far_from at q) b.0 ≡ false) ps
+
+  -- A piece is nearer than the best pair so far.
+  abbrev Finds : Float → Option Best → List Piece → Float → Type 0
+  Finds before best ps t =
+      (earlier : List Piece) × (p : Piece) × (later : List Piece) × (ps ≡ earlier ++ p ∷ later) × (lt zero p.2 ≡ true)
+      × (t ≡ least ((summed before earlier + part_in at p * p.2) / total) one)
+      × EachLong (λ q. lt (far_from at p) (far_from at q) ≡ true) earlier
+      × EachLong (λ q. lt (far_from at q) (far_from at p) ≡ false) later
+      × IfSome (λ b. lt (far_from at p) b.0 ≡ true) best
+
+  abbrev Outcome : Float → Option Best → List Piece → Option Float → Type 0
+  Outcome before best ps None = HasLost at ps ⊎ ((best ≡ None) × NoLong ps)
+  Outcome before best ps (Some t) =
+      EachLong (λ q. finite (far_from at q) ≡ true) ps × (Stays best ps t ⊎ Finds before best ps t)
+
+  abbrev Known : Option Best → Type 0
+  Known = IfSome (λ b. finite b.0 ≡ true)
+
+  lost_on : (p : Piece) (rest : List Piece) → HasLost at rest → HasLost at (p ∷ rest)
+  lost_on p rest (earlier, q, later, parts, long, bad) = (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, long, bad)
+
+  -- After a piece with no length.
+  skip : (before : Float) (best : Option Best) (p : Piece) (rest : List Piece) (r : Option Float) → lt zero p.2 ≡ false
+      → Outcome (before + p.2) best rest r → Outcome before best (p ∷ rest) r
+  skip before best p rest None short (inl lost) = inl (lost_on p rest lost)
+  skip before best p rest None short (inr (none_is, no_long)) = inr (none_is, (no_length p.2 short, no_long))
+  skip before best p rest (Some t) short (good, inl (b, is, t_is, each)) =
+      ((no_length p.2 short, good), inl (b, is, t_is, (no_length p.2 short, each)))
+  skip before best p rest (Some t) short (good, inr (earlier, q, later, parts, long, t_is, far, near, less)) =
+      ((no_length p.2 short, good),
+        inr (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, long, t_is, (no_length p.2 short, far), near, less))
+
+  -- After a piece that becomes the best one.
+  take : (before : Float) (best : Option Best) (p : Piece) (rest : List Piece) (r : Option Float) → lt zero p.2 ≡ true
+      → finite (far_from at p) ≡ true → IfSome (λ b. lt (far_from at p) b.0 ≡ true) best
+      → Outcome (before + p.2) (Some (far_from at p, before + part_in at p * p.2)) rest r → Outcome before best (p ∷ rest) r
+  take before best p rest None long good less (inl lost) = inl (lost_on p rest lost)
+  take before best p rest None long good less (inr (never, _)) = absurd (some_none never)
+    where
+      some_none : {b : Best} → Some b ≡ None → ⊥
+      some_none e = grind_qf only e
+  take before best p rest (Some t) long good less (all, inl (b, is, t_is, each)) =
+      ((λ _. good, all),
+        inr ([], p, rest, refl, long, t_is ∙ ap (λ b. least (b / total) one) (sym (second is)), tt,
+          subst (λ f. EachLong (λ q. lt (far_from at q) f ≡ false) rest) (sym (first is)) each, less))
+    where
+      first : {a b : Best} → Some a ≡ Some b → a.0 ≡ b.0
+      first {a} {b} e = grind_qf only e
+      second : {a b : Best} → Some a ≡ Some b → a.1 ≡ b.1
+      second {a} {b} e = grind_qf only e
+  take before best p rest (Some t) long good less (all, inr (earlier, q, later, parts, q_long, t_is, far, near, nearer)) =
+      ((λ _. good, all),
+        inr (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, q_long, t_is, (λ _. nearer, far), near, onward best less))
+    where
+      onward : (best : Option Best) → IfSome (λ b. lt (far_from at p) b.0 ≡ true) best → IfSome (λ b. lt (far_from at q) b.0 ≡ true) best
+      onward None _ = tt
+      onward (Some b) h = less_twice (far_from at q) (far_from at p) b.0 nearer h
+
+  -- After a piece that is not nearer than the best one.
+  leave : (before : Float) (b : Best) (p : Piece) (rest : List Piece) (r : Option Float)
+      → finite (far_from at p) ≡ true → finite b.0 ≡ true → lt (far_from at p) b.0 ≡ false
+      → Outcome (before + p.2) (Some b) rest r → Outcome before (Some b) (p ∷ rest) r
+  leave before b p rest None good known far (inl lost) = inl (lost_on p rest lost)
+  leave before b p rest None good known far (inr (never, _)) = absurd (some_none never)
+    where
+      some_none : {b : Best} → Some b ≡ None → ⊥
+      some_none e = grind_qf only e
+  leave before b p rest (Some t) good known far (all, inl (c, is, t_is, each)) =
+      ((λ _. good, all), inl (c, is, t_is, (λ _. ap (lt (far_from at p)) (sym (first is)) ∙ far, each)))
+    where
+      first : {a b : Best} → Some a ≡ Some b → a.0 ≡ b.0
+      first {a} {b} e = grind_qf only e
+  leave before b p rest (Some t) good known far (all, inr (earlier, q, later, parts, q_long, t_is, farther, near, nearer)) =
+      ((λ _. good, all),
+        inr (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, q_long, t_is,
+          (λ _. less_than (far_from at q) b.0 (far_from at p) (finite_number _ known) (finite_number _ good) nearer far, farther), near, nearer))
+
+  -- The pair of a piece.
+  abbrev pair : Float → Piece → Best
+  pair before p = (far_from at p, before + part_in at p * p.2)
+
+  abbrev Onward : Float → Piece → List Piece → Type 0
+  Onward before p rest =
+      (best : Option Best) → Known best → Outcome (before + p.2) best rest (nearest_from total at (before + p.2) best rest)
+
+  by_test : (before : Float) (b : Best) (p : Piece) (rest : List Piece) → Onward before p rest → finite b.0 ≡ true
+      → lt zero p.2 ≡ true → finite (far_from at p) ≡ true → (c : Bool) → lt (far_from at p) b.0 ≡ c
+      → Outcome before (Some b) (p ∷ rest)
+          (nearest_from total at (before + p.2) (cond c (Some (pair before p)) (Some b)) rest)
+  by_test before b p rest next known long good true less =
+      take before (Some b) p rest _ long good less (next (Some (pair before p)) good)
+  by_test before b p rest next known long good false far = leave before b p rest _ good known far (next (Some b) known)
+
+  by_best : (before : Float) (best : Option Best) (p : Piece) (rest : List Piece) → Onward before p rest → Known best
+      → lt zero p.2 ≡ true → finite (far_from at p) ≡ true
+      → Outcome before best (p ∷ rest) (nearest_from total at (before + p.2) (closer (pair before p) best) rest)
+  by_best before None p rest next _ long good = take before None p rest _ long good tt (next (Some (pair before p)) good)
+  by_best before (Some b) p rest next known long good = by_test before b p rest next known long good (lt (far_from at p) b.0) refl
+
+  by_finite : (before : Float) (best : Option Best) (p : Piece) (rest : List Piece) → Onward before p rest → Known best
+      → lt zero p.2 ≡ true → (c : Bool) → finite (far_from at p) ≡ c
+      → Outcome before best (p ∷ rest)
+          (cond c (nearest_from total at (before + p.2) (closer (pair before p) best) rest) None)
+  by_finite before best p rest next known long true good = by_best before best p rest next known long good
+  by_finite before best p rest next known long false bad = inl ([], p, rest, refl, long, bad)
+
+  by_length : (before : Float) (best : Option Best) (p : Piece) (rest : List Piece) → Onward before p rest → Known best
+      → (c : Bool) → lt zero p.2 ≡ c
+      → Outcome before best (p ∷ rest) (cond c
+          (cond (finite (far_from at p)) (nearest_from total at (before + p.2) (closer (pair before p) best) rest) None)
+          (nearest_from total at (before + p.2) best rest))
+  by_length before best p rest next known false short = skip before best p rest _ short (next best known)
+  by_length before best p rest next known true long = by_finite before best p rest next known long (finite (far_from at p)) refl
+
+  walk : (before : Float) (best : Option Best) (ps : List Piece) → Known best → Outcome before best ps (nearest_from total at before best ps)
+  walk before None [] known = inr (refl, tt)
+  walk before (Some b) [] known = (tt, inl (b, refl, refl, tt))
+  walk before best (p ∷ rest) known =
+      by_length before best p rest (λ best known. walk (before + p.2) best rest known) known (lt zero p.2) refl
+
+-- ---- The part is from 0 to 1
+
+abbrev AllUp : List Piece → Type 0
+AllUp [] = Unit
+AllUp (p ∷ rest) = NotBelow p.2 × AllUp rest
+
+sum_of : (before : Float) (ps : List Piece) → NotBelow before → AllUp ps → NotBelow (summed before ps)
+sum_of before [] up _ = up
+sum_of before (p ∷ rest) up (p_up, rest_up) = sum_of (before + p.2) rest (sum_up before p.2 up p_up) rest_up
+
+lengths_up : (line : List (Point3 Float)) → AllUp (pieces line)
+lengths_up [] = tt
+lengths_up (_ ∷ []) = tt
+lengths_up (p ∷ q ∷ rest) = (root_up (length_squared (gap p q)), lengths_up (q ∷ rest))
+
+none_long : (before : Float) (ps : List Piece) → NotAbove before → NoLong ps → NotAbove (summed before ps)
+none_long before [] low _ = low
+none_long before (p ∷ rest) low (short, others) = none_long (before + p.2) rest (sum_down before p.2 low (by (lt zero p.2) short)) others
+  where
+    by : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+    by true h = absurd (h refl)
+    by false _ = refl
+
+parts_up : (earlier : List Piece) (p : Piece) (later : List Piece) → AllUp (earlier ++ p ∷ later) → AllUp earlier × NotBelow p.2
+parts_up [] p later all = (tt, all.0)
+parts_up (q ∷ earlier) p later all = let more = parts_up earlier p later all.1 in ((all.0, more.0), more.1)
+
+-- `nearest_part` gives a part from 0 to 1 that is on the first of the nearest pieces.
+pub nearest_part_is : (line : List (Point3 Float)) (at : Point3 Float) → IsNearestPart line at (nearest_part line at)
+nearest_part_is line at = by_whole (lt zero (whole_length line) && finite (whole_length line)) refl
+  where
+    total : Float
+    total = whole_length line
+    by_part : (r : Option Float) → path_length line ≡ Some total → lt zero total ≡ true
+        → Outcome total at zero None (pieces line) r → IsNearestPart line at r
+    by_part None is above (inl lost) = inr lost
+    by_part None is above (inr (_, no_long)) =
+        absurd (false≢true (sym (none_long minus_zero (pieces line) refl no_long) ∙ above))
+    by_part (Some t) is above (_, inl (b, never, _, _)) = absurd (never_some never)
+      where
+        never_some : {b : Best} → None ≡ Some b → ⊥
+        never_some e = grind_qf only e
+    by_part (Some t) is above (all, inr (earlier, p, later, parts, long, t_is, far, near, _)) =
+        let ups = parts_up earlier p later (subst AllUp parts (lengths_up line)) in
+        let up = quotient_up (summed zero earlier + part_in at p * p.2) total
+              (sum_up (summed zero earlier) (part_in at p * p.2) (sum_of zero earlier refl ups.0)
+                (product_up (part_in at p) p.2 (clamped_part (line_param p.0 (gap p.1 p.0) at)) ups.1)) above in
+        let range = least_part ((summed zero earlier + part_in at p * p.2) / total) up in
+        (ap (le zero) t_is ∙ range.0, ap (λ t. le t one) t_is ∙ range.1, all, total, is, (earlier, p, later, parts, long, t_is, far, near))
+    by_whole : (b : Bool) → lt zero (whole_length line) && finite (whole_length line) ≡ b
+        → IsNearestPart line at (and_then (cond b (Some (whole_length line)) None) λ total. nearest_from total at zero None (pieces line))
+    by_whole false h = inl (ap (λ b. cond b (Some (whole_length line)) None) h)
+    by_whole true h =
+        by_part _ (ap (λ b. cond b (Some (whole_length line)) None) h) (split_and _ _ h).0 (walk total at zero None (pieces line) tt)
+
+-- ---- The point at a part
+
+mod _ (goal : Float) (end : Option (Point3 Float)) where
+  -- The place is on a piece, or all pieces with a length end before it.
+  abbrev Reached : Float → List Piece → Option (Point3 Float) → Type 0
+  Reached before ps r =
+      ((x : Point3 Float) × (r ≡ Some x) × IsOnPiece goal before ps x)
+      ⊎ (NoLong ps ⊎ (le goal (summed before ps) ≡ false))
+
+  beyond : (before : Float) (ps : List Piece) → Held before → NotBelow before → AllUp ps → NoLong ps → le goal before ≡ false
+      → le goal (summed before ps) ≡ false
+  beyond before [] _ _ _ _ past = past
+  beyond before (p ∷ rest) held up (p_up, rest_up) (short, others) past =
+      beyond (before + p.2) rest (sum_held before p.2) (sum_up before p.2 up p_up) rest_up others
+        (still_past goal before p.2 held up (is_false _ short) past)
+
+  abbrev there : Float → Piece → Point3 Float
+  there before p = moved p.0 (scaled (gap p.1 p.0) ((goal - before) / p.2))
+
+  by_piece : (before : Float) (p : Piece) (rest : List Piece) → Held before → NotBelow before → lt goal before ≡ false
+      → AllUp (p ∷ rest) → (lt goal (before + p.2) ≡ false → Reached (before + p.2) rest (reach goal end (before + p.2) rest))
+      → (c : Bool) → lt zero p.2 ≡ c → (d : Bool) → le goal (before + p.2) ≡ d
+      → Reached before (p ∷ rest) (cond (c && d) (Some (there before p)) (reach goal end (before + p.2) rest))
+  by_piece before p rest held up behind ups next true long true ends =
+      inl (there before p, refl,
+        ([], p, rest, refl, long, ends, tt, quotient_up (goal - before) p.2 (difference_up goal before behind) long, refl))
+  by_piece before p rest held up behind ups next true long false short =
+      onward (next (past_behind goal (before + p.2) short))
+    where
+      onward : {r : Option (Point3 Float)} → Reached (before + p.2) rest r → Reached before (p ∷ rest) r
+      onward (inl (x, is, (earlier, q, later, parts, q_long, ends, before_all, up, x_is))) =
+          inl (x, is, (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, q_long, ends, ((λ _. short), before_all), up, x_is))
+      onward (inr (inl no_long)) =
+          inr (inr (beyond (before + p.2) rest (sum_held before p.2) (sum_up before p.2 up ups.0) ups.1 no_long short))
+      onward (inr (inr past)) = inr (inr past)
+  by_piece before p rest held up behind ups next false short d _ =
+      onward (next (still_behind goal before p.2 held up short behind))
+    where
+      onward : {r : Option (Point3 Float)} → Reached (before + p.2) rest r → Reached before (p ∷ rest) r
+      onward (inl (x, is, (earlier, q, later, parts, q_long, ends, before_all, up, x_is))) =
+          inl (x, is, (p ∷ earlier, q, later, ap (λ l. p ∷ l) parts, q_long, ends, (no_length p.2 short, before_all), up, x_is))
+      onward (inr (inl no_long)) = inr (inl (no_length p.2 short, no_long))
+      onward (inr (inr past)) = inr (inr past)
+
+  climb : (before : Float) (ps : List Piece) → Held before → NotBelow before → lt goal before ≡ false → AllUp ps
+      → Reached before ps (reach goal end before ps)
+  climb before [] _ _ _ _ = inr (inl tt)
+  climb before (p ∷ rest) held up behind ups =
+      by_piece before p rest held up behind ups
+        (λ behind. climb (before + p.2) rest (sum_held before p.2) (sum_up before p.2 up ups.0) behind ups.1)
+        (lt zero p.2) refl (le goal (before + p.2)) refl
+
+held_sum : (before : Float) (ps : List Piece) → Held before → Held (summed before ps)
+held_sum before [] held = held
+held_sum before (p ∷ rest) _ = held_sum (before + p.2) rest (sum_held before p.2)
+
+-- The sum from -0 is the sum from 0.
+same_total : (line : List (Point3 Float)) → lt zero (whole_length line) ≡ true → summed zero (pieces line) ≡ whole_length line
+same_total [] h = absurd (false≢true h)
+same_total (_ ∷ []) h = absurd (false≢true h)
+same_total (p ∷ q ∷ rest) _ = ap (λ x. summed x (pieces (q ∷ rest))) (sym (from_minus (length_squared (gap p q))))
+
+first_is : (line : List (Point3 Float)) → lt zero (whole_length line) ≡ true
+    → ((a : Point3 Float) × (first line ≡ Some a)) × ((b : Point3 Float) × (last line ≡ Some b))
+first_is [] h = absurd (false≢true h)
+first_is (p ∷ rest) _ = ((p, refl), ends p rest)
+  where
+    ends : (p : Point3 Float) (rest : List (Point3 Float)) → (b : Point3 Float) × (last (p ∷ rest) ≡ Some b)
+    ends p [] = (p, refl)
+    ends p (q ∷ rest) = ends q rest
+
+-- `point_at` gives an end of the line, or a point on the first piece that does not end before the place.
+pub point_at_is : (line : List (Point3 Float)) (t : Float) → IsPointAt line t (point_at line t)
+point_at_is line t = by_whole (lt zero (whole_length line) && finite (whole_length line)) refl
+  where
+    total : Float
+    total = whole_length line
+    goal : Float
+    goal = total * t
+    on_piece : path_length line ≡ Some total → lt zero total ≡ true → finite total ≡ true → finite t ≡ true
+        → lt zero t ≡ true → lt t one ≡ true → IsPointAt line t (reach goal (last line) zero (pieces line))
+    on_piece is above size t_is t_up t_low =
+        by_reach (climb goal (last line) zero (pieces line) zero_held refl goal_up (lengths_up line))
+      where
+        t_plus : NotBelow t
+        t_plus = grind_qf only (t_up, less_twice t zero t, never_below t)
+        whole_plus : NotBelow total
+        whole_plus = grind_qf only (above, less_twice total zero total, never_below total)
+        goal_up : lt goal zero ≡ false
+        goal_up = product_up total t whole_plus t_plus
+        within : le goal (summed zero (pieces line)) ≡ true
+        within = ap (le goal) (same_total line above) ∙ is_true _ (part_of_length total t (held_sum minus_zero (pieces line) minus_held)
+              (is_finite total size) above t_up t_low)
+        by_reach : {r : Option (Point3 Float)} → Reached goal (last line) zero (pieces line) r → IsPointAt line t r
+        by_reach (inl (x, x_is, found)) = subst (IsPointAt line t) (sym x_is) (t_is, total, is, inr (inr (t_up, t_low, found)))
+        by_reach (inr (inl no_long)) =
+            absurd (false≢true (sym (none_long minus_zero (pieces line) refl no_long) ∙ above))
+        by_reach (inr (inr past)) = absurd (false≢true (sym past ∙ within))
+    by_end : path_length line ≡ Some total → lt zero total ≡ true → finite total ≡ true → finite t ≡ true
+        → (c d : Bool) → le t zero ≡ c → le one t ≡ d
+        → IsPointAt line t (cond c (first line) (cond d (last line) (reach goal (last line) zero (pieces line))))
+    by_end is above size t_is true d low _ =
+        let (p, p_is) = (first_is line above).0 in
+        subst (IsPointAt line t) (sym p_is) (t_is, total, is, inl (low, p_is))
+    by_end is above size t_is false true _ up =
+        let (p, p_is) = (first_is line above).1 in
+        subst (IsPointAt line t) (sym p_is) (t_is, total, is, inr (inl (up, p_is)))
+    by_end is above size t_is false false low up = 
+        on_piece is above size t_is (other_side t zero (finite_number t t_is) refl low) (other_side one t refl (finite_number t t_is) up)
+    by_t : path_length line ≡ Some total → lt zero total ≡ true → finite total ≡ true → (b : Bool) → finite t ≡ b
+        → IsPointAt line t (cond b (cond (le t zero) (first line) (cond (le one t) (last line) (reach goal (last line) zero (pieces line)))) None)
+    by_t is above size true t_is = by_end is above size t_is (le t zero) (le one t) refl refl
+    by_t is above size false t_is = inr t_is
+    by_whole : (b : Bool) → lt zero (whole_length line) && finite (whole_length line) ≡ b
+        → IsPointAt line t (and_then (cond b (Some (whole_length line)) None) λ total.
+            cond (finite t)
+              (cond (le t zero) (first line) (cond (le one t) (last line) (reach (total * t) (last line) zero (pieces line))))
+              None)
+    by_whole false h = inl (ap (λ b. cond b (Some (whole_length line)) None) h)
+    by_whole true h =
+        let (above, size) = split_and _ _ h in
+        by_t (ap (λ b. cond b (Some (whole_length line)) None) h) above size (finite t) refl

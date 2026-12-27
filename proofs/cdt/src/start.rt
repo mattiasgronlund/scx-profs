@@ -1,0 +1,131 @@
+//! The first triangulation: the enclosing triangle with no point in it, and the test that it encloses the points.
+//! Also the circle through three points and the circle on a segment, in rounded arithmetic.
+
+use core::cmp::Ordering;
+
+use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};
+use exact_signs::orient2d;
+use ranges::FloatTests;
+use vectors::Point2;
+
+const QUARTER: Real = 0.25;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const THREE: Real = 3.0;
+const FOUR: Real = 4.0;
+
+impl Cdt {
+    #[total]
+    pub(super) fn new(points: &[Point2]) -> Result<Self, CdtError>
+        ensures made {
+            (g : types.Cdt) → result ≡ Ok g
+            → length points.now < 4294967292 × specs.Finite points.now × (g ≡ specs.first points.now)
+        }
+        ensures valid { (g : types.Cdt) → result ≡ Ok g → specs.Cornered g.p × (specs.Placed g.p → specs.Valid g) }
+        ensures empties { (g : types.Cdt) → result ≡ Ok g → specs.Empty g }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) × (length points.now < 4294967292 → specs.Finite points.now → ⊥)
+        }
+    {
+        let n = u32::try_from(points.len())
+            .ok()
+            .filter(|&n| n < NONE - 3)
+            .ok_or(CdtError::Lost)?;
+        let (mut lo, mut hi) = (Point2::new(MAX, MAX), Point2::new(MIN, MIN));
+        for q in points {
+            if !(q.x.is_finite() && q.y.is_finite()) {
+                return Err(CdtError::Lost);
+            }
+            lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+            hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+        }
+        let (cx, cy) = (HALF * lo.x + HALF * hi.x, HALF * lo.y + HALF * hi.y);
+        let span = (hi.x - lo.x).max(hi.y - lo.y);
+        let m = if span > 0.0 { FOUR * span } else { ONE };
+        let mut p = Vec::with_capacity(points.len() + 3);
+        p.push(Point2::new(cx - m, cy - m));
+        p.push(Point2::new(cx + THREE * m, cy - m));
+        p.push(Point2::new(cx - m, cy + THREE * m));
+        p.extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
+        let mut at = Vec::with_capacity(p.len());
+        at.extend([0; 3]);
+        at.resize(p.len(), NONE);
+        let mut tris = Vec::with_capacity(2 * points.len() + 1);
+        tris.push(Tri {
+            v: OUTER,
+            n: [NONE; 3],
+            c: [0; 3],
+        });
+        Ok(Self {
+            p,
+            n,
+            tris,
+            at,
+            last: 0,
+        })
+    }
+
+    #[total]
+    pub(super) fn check_enclosed(&self) -> Result<(), CdtError>
+        ensures holds { specs.FinitePoints self.now.p → result ≡ Ok tt → specs.Cornered self.now.p → specs.Placed self.now.p }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (3 ≤ length self.now.p → specs.Placed self.now.p → ⊥)
+        }
+    {
+        let [s0, s1, s2, points @ ..] = self.p.as_slice() else {
+            return Err(CdtError::Lost);
+        };
+        let (s0, s1, s2) = (*s0, *s1, *s2);
+        if ![s0, s1, s2]
+            .iter()
+            .all(|s| s.x.is_finite() && s.y.is_finite())
+        {
+            return Err(CdtError::Lost);
+        }
+        let hi = points
+            .iter()
+            .fold(s0, |hi, q| Point2::new(hi.x.max(q.x), hi.y.max(q.y)));
+        if points.iter().all(|q| q.x > s0.x && q.y > s0.y)
+            && orient2d(s1, s2, hi) == Ordering::Greater
+        {
+            return Ok(());
+        }
+        let holds = |&q: &Point2| {
+            [(s0, s1), (s1, s2), (s2, s0)]
+                .iter()
+                .all(|&(a, b)| orient2d(a, b, q) == Ordering::Greater)
+        };
+        if points.iter().all(holds) {
+            Ok(())
+        } else {
+            Err(CdtError::Lost)
+        }
+    }
+}
+
+#[total]
+fn circumcentre(a: Point2, b: Point2, c: Point2) -> Option<Point2>
+    ensures { result ≡ specs.circumcentre a b c }
+{
+    let (bx, by) = (b.x - a.x, b.y - a.y);
+    let (cx, cy) = (c.x - a.x, c.y - a.y);
+    let d = TWO * (bx * cy - by * cx);
+    if d == 0.0 || !d.is_finite() {
+        return None;
+    }
+    let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
+    let x = a.x + (cy * b2 - by * c2) / d;
+    let y = a.y + (bx * c2 - cx * b2) / d;
+    (x.is_finite() && y.is_finite()).then(|| Point2::new(x, y))
+}
+
+#[total]
+pub(super) fn encroaches(a: Point2, b: Point2, q: Point2) -> bool
+    ensures { result ≡ specs.encroaches a b q }
+{
+    let (mx, my) = (HALF * (a.x + b.x), HALF * (a.y + b.y));
+    let r2 = QUARTER * ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+    (q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) < r2
+}

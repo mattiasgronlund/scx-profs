@@ -3,8 +3,8 @@ from units import Unit
 
 FUNCTIONS = (
     "rad_to_deg", "det3", "far_dot", "parallelogram_point", "offset_quad", "orthonormal_frame", "axis_squared_frame",
-    "rect_of_aspect", "fit_aspect", "rectangle_corner", "rectangle_frame", "rectangle_three_point_dimensions",
-    "rectangle_three_point", "own_direction", "box_extent_along", "axis_along_own_axes", "plane_offset_square_to",
+    "rect_of_aspect", "fit_aspect", "rectangle_corner",
+    "plane_offset_square_to",
     "centroid_and_mean_radius",
 )
 
@@ -29,7 +29,20 @@ UNIT = Unit(
     },
     structs={("lib", "RectangleFrame"): "math", ("lib", "PointSetSummary"): "math"},
     enums={("lib", "AxisRefusal"): "math"},
+    consts={("lib", "OP_CENTROID"): "math"},
     closures={("lib", "axis_squared_frame"): ("clean = |v: Vec3| -> Option<Vec3>", "c = |a: Real| -> Real")},
+    different={
+        ("lib", "rectangle_frame"): ("math", "`hypot` of the crate stands for `fmath::hypot`"),
+        ("lib", "rectangle_three_point_dimensions"): ("math", "it is the same, and it calls `rectangle_frame`"),
+        ("lib", "rectangle_three_point"): ("math", "it is the same, and it calls `rectangle_frame`"),
+        ("lib", "own_direction"): ("math", "it is the same, and it calls `Affine::inverse`"),
+        ("lib", "box_extent_along"): ("math", "it is the same, and it calls `own_direction`"),
+        ("lib", "axis_along_own_axes"): ("math", "it is the same, and it calls `own_direction`"),
+    },
+    helpers={
+        ("lib", "const MINUS_ONE"): "a name for `- 1.0`: only a function of `different` uses it",
+        ("lib", "const BILLIONTH"): "a name for `1e-09`: only a function of `different` uses it",
+    },
     not_proved=(
         "`math`: all items outside the lines 865 to 1285, apart from `rad_to_deg` and `det3`",
         "the name of the operation in the errors of `centroid_and_mean_radius`",

@@ -8,26 +8,37 @@ UNIT = Unit(
     rust={"solution": "crates/scx-algo/src/solution.rs", "math": "crates/scx-num/src/math.rs"},
     rattle={"lib": "proofs/solution/src/lib.rt"},
     functions={
-        ("lib", name): "solution"
-        for name in (
-            *(f"Contact::{n}" for n in ("merged", "absorbed")),
-            *(f"SolutionEnd::{n}" for n in ("new", "param")),
-            "EndClass::is_at_or_within",
-            *(
-                f"Solution::{n}"
-                for n in (
-                    "blank point range nodes with_objects with_nodes kind variables start start_mut end end_mut value objects tree_nodes"
-                    " make_range set_ends same_objects classify_end object_for_parameter parameter_interval"
-                    " object_tolerance parameters_match is_equal"
-                ).split()
-            ),
-            "options",
-            "max3",
-            "are_sequential",
-            "identical",
-            "add_sorted",
-        )
-    },
+            ("lib", "Contact::merged"): "solution",
+            ("lib", "Contact::absorbed"): "solution",
+            ("lib", "SolutionEnd::new"): "solution",
+            ("lib", "SolutionEnd::param"): "solution",
+            ("lib", "EndClass::is_at_or_within"): "solution",
+            ("lib", "Solution::blank"): "solution",
+            ("lib", "Solution::point"): "solution",
+            ("lib", "Solution::range"): "solution",
+            ("lib", "Solution::nodes"): "solution",
+            ("lib", "Solution::with_objects"): "solution",
+            ("lib", "Solution::with_nodes"): "solution",
+            ("lib", "Solution::kind"): "solution",
+            ("lib", "Solution::variables"): "solution",
+            ("lib", "Solution::start"): "solution",
+            ("lib", "Solution::start_mut"): "solution",
+            ("lib", "Solution::end"): "solution",
+            ("lib", "Solution::end_mut"): "solution",
+            ("lib", "Solution::value"): "solution",
+            ("lib", "Solution::objects"): "solution",
+            ("lib", "Solution::tree_nodes"): "solution",
+            ("lib", "Solution::make_range"): "solution",
+            ("lib", "Solution::set_ends"): "solution",
+            ("lib", "Solution::same_objects"): "solution",
+            ("lib", "Solution::classify_end"): "solution",
+            ("lib", "Solution::object_for_parameter"): "solution",
+            ("lib", "Solution::parameter_interval"): "solution",
+            ("lib", "Solution::object_tolerance"): "solution",
+            ("lib", "options"): "solution",
+            ("lib", "max3"): "solution",
+            ("lib", "are_sequential"): "solution",
+        },
     imports={
         "solution": {
             "NodeId": "crate::split_tree",
@@ -58,13 +69,21 @@ UNIT = Unit(
     rattle_only={("lib", "<ContactId as Model>"): "impl Model for ContactId {}"},
     left_out={
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
         ),
+    },
+    different={
+        ("lib", "Solution::parameters_match"): ("solution", "the closure of `map_or` has a type and a contract"),
+        ("lib", "add_sorted"): ("solution", "a counter `ii` stands for `enumerate`"),
+        ("lib", "Solution::is_equal"): ("solution", "it is the same, and it calls `Solution::parameters_match`"),
+        ("lib", "identical"): ("solution", "it is the same, and it calls `Solution::parameters_match`"),
+    },
+    helpers={
+        ("lib", "const PART"): "a name for `0.0001`: only a function of `different` uses it",
+        ("lib", "const HUNDRED"): "a name for `100.0`: only a function of `different` uses it",
     },
     complete=("solution",),
 )

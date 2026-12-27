@@ -1,13 +1,13 @@
 # Proofs of `scx-algo`: state
 
 The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-proofs`
-of SCX, which is not public. It starts from the public commit `c17f2a3c4e`. It changes these files:
+of SCX, which is not public. It contains the public `main` up to `d9d18e1004`. It changes these files:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs`, `cdt.rs` and `polynomial.rs`. The changes are faster code and three repairs.
 - `scx-num`: `expansion.rs`, `predicates.rs` and `fmath`.
 
-All other files of the two crates have the text of `c17f2a3c4e`. The `main` of SCX (`d9d18e1004`) has later changes in `geom/chain.rs`, `krawczyk.rs`,
-`extent2d.rs` and `interval.rs`: the proofs do not include them yet.
+All other files of the two crates have the text of `d9d18e1004`. One text is not up to date: `stretch_count` of `geom/chain.rs` calls
+`union_find` there, and `proofs/chain` has the text before that change.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py`.
 `python3 proofs/compare.py` alone needs no other repository.
@@ -63,6 +63,10 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `geom/datum_system` | `datum_system` | part: the geometry of the seats is in work, and the function `datum_system` has no copy yet |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
+
+**A known fault for a NaN:** the crates `datum`, `geom` and `point_set` have a model of `f64::total_cmp` that sorts each NaN last. Rust sorts
+a NaN with the sign bit first. So a contract that needs this order can be false for the Rust code when a compared number is a NaN. Where no
+compared number is a NaN, this fault has no effect. A repair is in work.
 
 ## Results that a reader must know
 

@@ -94,8 +94,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 ## Pilot: the Krawczyk test
 
 This part is not about `fmath`. It is a copy of the Krawczyk test of `crates/scx-algo/src/krawczyk.rs`, and of the
-interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `c17f2a3c4e`. The `main` of SCX has later changes in
-both files: `newton_until` also stops when its steps go round, and `Ivl` has `meet` and `narrowed`. `ALGO.md` has the state of
+interval type `Ivl` of `crates/scx-num/src/interval.rs`, from SCX commit `d9d18e1004`. `ALGO.md` has the state of
 the proofs for the other files of `scx-algo`, and `NUM.md` that for `scx-num`.
 
 **What is proved:** if `krawczyk_region_refined`, `krawczyk_region`, `krawczyk_by_component` or `krawczyk` returns a
@@ -104,7 +103,7 @@ The proof includes each rounding, overflow, infinity and NaN.
 
 | Folder | What |
 |---|---|
-| `interval/` | `Ivl` with `+`, `-`, `*`, `/`, `square` and `sqrt`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end |
+| `interval/` | `Ivl` with `+`, `-`, `*`, `/`, `square` and `sqrt`, and the helpers for the rounding: each result holds the exact result for all numbers in the operands. Also `outward_ulp`: the next double out at each end, which holds each number that rounds to that end. `meet` holds exactly the numbers that are in the two intervals, and `narrowed` holds each of them |
 | `krawczyk_real/` | the mathematics, with real numbers and without code: `one_root` in `specs/Theorem.antt`. `specs/Statement.antt` has the statement |
 | `krawczyk/` | the code of the test, for all sizes `N`. `specs/Contracts.antt` has the promises. `OneRoot` is the main one |
 
@@ -112,6 +111,11 @@ The proof includes each rounding, overflow, infinity and NaN.
 returns a matrix of intervals. For each two points of the box, this matrix must hold a real matrix that takes the step
 between the points to the step of the system. By the mean value theorem, an enclosure of all derivatives on the box is
 sufficient. The proof does not contain this last step. `refine` must keep this property.
+
+**Newton's iteration:** `newton_until` and `newton_in_systems` stop when a pair of neighbouring iterates comes again. They
+return the iterate at which the 40 steps would end. `round_ends` in `krawczyk/specs/Rounds.antt` proves this for a function
+and an inverse with one result for each argument. Before this return the code does not test that the iterate is finite. Thus a
+`Some` can have an infinity or a NaN, where all 40 steps would give `None`.
 
 **What the proof does not cover:**
 

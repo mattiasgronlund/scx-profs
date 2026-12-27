@@ -1,0 +1,194 @@
+-- Numbers of limited size that separate the samples also separate the roots.
+from Prim.Native.Nat use suc, ◌-◌, ◌≤◌
+from Rattle.polynomial.crate.proofs.Bracketed use if_, le_trans
+from Rattle.polynomial.crate.proofs.Counting use Crosses, Empty, no_zero
+from Rattle.polynomial.crate.proofs.Ordering use Pushed, fewer, finite_front, le_self
+from Rattle.polynomial.specs.Contracts use pushed_distinct, same_last
+from Rattle.polynomial.specs.Order use AllFinite, Near, Parted, Rising, Separated, Stays
+from Rattle.polynomial.specs.Model use infinity
+from Rattle.polynomial.types use Sample
+from Rattle.core.specs.Sequences.Slice use HasAt
+from RattleFloats.Ieee use Float, inf, le
+from RattleFloats.Support.Numbers use T, leb
+from RattleFloats.Value use IsFinite
+from RattleIntegers.Integer use ltb_ℤ, pos, ℤ, ◌*ℤ◌, ◌<ℤ◌
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A near number is between two neighbours, and the last number is not above b.
+unfoldable pub Parts : Float → List Float → Float → Type 0
+Parts K [] b = Unit {0}
+Parts K (x ∷ []) b = T (le x b)
+Parts K (x ∷ y ∷ xs) b = ((m : Float) × Near K m × T (le x m) × T (le m y)) × Parts K (y ∷ xs) b
+
+parted : (K : Float) (xs : List Float) (b : Float) → Parts K xs b → Parted K xs
+unfolding Parts Parted
+parted K [] b _ = tt
+parted K (x ∷ []) b _ = tt
+parted K (x ∷ y ∷ xs) b (one, rest) = (one, parted K (y ∷ xs) b rest)
+
+raised : (K : Float) (xs : List Float) (b u : Float) → T (le b u) → Parts K xs b → Parts K xs u
+unfolding Parts
+raised K [] b u up _ = tt
+raised K (x ∷ []) b u up under = le_trans x b u under up
+raised K (x ∷ y ∷ xs) b u up (one, rest) = (one, raised K (y ∷ xs) b u up rest)
+
+abbrev Open : (K : Float) (xs : List Float) (b : Float) → Type 0
+Open K xs b = Near K b ⊎ (xs ≡ [])
+
+joined : (K : Float) (xs : List Float) (x b u : Float) → Parts K xs b → Open K xs b → T (le b x) → T (le x u) → Parts K (xs ++ (x ∷ [])) u
+unfolding Parts
+joined K [] x b u _ _ _ under = under
+joined K (y ∷ []) x b u low (inl near) up under = ((b, near, low, up), under)
+joined K (y ∷ []) x b u low (inr is) up under = absurd (omega only (ap length is))
+joined K (y ∷ z ∷ ys) x b u (one, rest) (inl near) up under = (one, joined K (z ∷ ys) x b u rest (inl near) up under)
+joined K (y ∷ z ∷ ys) x b u _ (inr is) up under = absurd (omega only (ap length is))
+
+pushed_part : (K : Float) (xs : List Float) (x b u : Float) → Parts K xs b → Open K xs b → T (le b u) → (IsFinite x → T (le b x) × T (le x u))
+    → AllFinite (pushed_distinct xs x) → Parts K (pushed_distinct xs x) u
+pushed_part K xs x b u low clear up in-it =
+    if_ (λ l. AllFinite l → Parts K l u) (same_last xs x) (λ _ _. raised K xs b u up low)
+      λ _. if_ (λ l. AllFinite l → Parts K l u) (leb 4 (length xs)) (λ _ _. raised K xs b u up low)
+        (λ _ all. let (l, h) = in-it (finite_front xs x all).1 in joined K xs x b u low clear l h)
+
+-- ---- The loop over the samples
+unfoldable pub LastIs : List Sample → Sample → Type 0
+LastIs [] t = Unit {0}
+LastIs (s ∷ []) t = s ≡ t
+LastIs (s ∷ next ∷ ss) t = LastIs (next ∷ ss) t
+
+abbrev IsOn : Sample → Type 0
+IsOn s = s.sign ≡ pos 0 → ⊥
+
+-- Before the sample s: a limit m for the roots that are there. After the last sample t: the roots are separated.
+unfoldable pub Passed : (K : Float) (roots : List Float) (l : List Sample) (t : Sample) → Type 0
+Passed K roots [] t = Parted K roots × (IsOn t → Near K t.x × Parts K roots t.x)
+Passed K roots (s ∷ _) t = (m : Float) × Open K roots m × Parts K roots m × T (le m s.x)
+
+abbrev pub Gate : (K : Float) (roots : List Float) (l : List Sample) (rs : List (Option Float)) (t : Sample) → Type 0
+Gate K roots l rs t = Crosses l rs × Rising l × Separated K l × LastIs l t × (AllFinite roots → Passed K roots l t)
+
+abbrev First : (s : Sample) (roots mid : List Float) → Type 0
+First s roots mid = ((mid ≡ pushed_distinct roots s.x) × (s.sign ≡ pos 0)) ⊎ ((mid ≡ roots) × IsOn s)
+
+abbrev MidGate : (K : Float) (s : Sample) (mid : List Float) → Type 0
+MidGate K s mid = Parts K mid s.x × (IsOn s ⊎ (s.sign ≡ pos 0))
+
+no_zero_right : (n : ℤ) → n *ℤ pos 0 <ℤ pos 0 → ⊥
+no_zero_right n less = grind only less
+
+some_none : {x : Float} → some x ≡ none → ⊥
+some_none is = subst (λ o. elim o [ | none ↦ ⊥ | some _ ↦ Unit {0} ]) is tt
+
+one_gate : (s : Sample) (l : List Sample) (r : Option Float) (rs : List (Option Float)) (roots mid out : List Float) (K : Float) (t : Sample)
+    → Gate K roots (s ∷ l) (r ∷ rs) t → First s roots mid → Pushed mid r out → Gate K out l rs t
+unfolding Crosses Rising Separated Empty LastIs Passed
+one_gate s l r rs roots mid out K t (crosses, rising, held, ends, passed) first second = by_rest l crosses rising held ends
+  where
+    before : AllFinite mid → AllFinite roots
+    before = elim first [
+      | inl (is, _) ↦ λ all. fewer roots s.x (subst AllFinite is all)
+      | inr (is, _) ↦ subst AllFinite is
+    ]
+    at_sample : IsFinite s.x → AllFinite mid → MidGate K s mid
+    at_sample X all =
+        let (m, clear, parts, up) = passed (before all) in
+        elim first [
+          | inl (is, zero) ↦ (subst (λ l. Parts K l s.x) (sym is) (pushed_part K roots s.x m s.x parts clear up (λ _. (up, le_self s.x X)) (subst AllFinite is all)), inr zero)
+          | inr (is, on) ↦ (subst (λ l. Parts K l s.x) (sym is) (raised K roots m s.x up parts), inl on)
+        ]
+    by_rest : (l : List Sample) → Crosses (s ∷ l) (r ∷ rs) → Rising (s ∷ l) → Separated K (s ∷ l) → LastIs (s ∷ l) t → Gate K out l rs t
+    by_rest [] (empty, rest) X near ends = (rest, tt, tt, tt, elim second [
+        | inl (x, is, _) ↦ absurd (some_none (sym is ∙ empty))
+        | inr (_, is) ↦ λ all.
+            let (parts, _) = at_sample X (subst AllFinite is all) in
+            subst (λ l. Parted K l × (IsOn t → Near K t.x × Parts K l t.x)) (sym is)
+              (parted K mid s.x parts, subst (λ (t : Sample). IsOn t → Near K t.x × Parts K mid t.x) ends (λ on. (near on, parts)))
+      ])
+    by_rest (next ∷ l) (crossing, rest) (X, up, rising) (near, (m, small, over, under), held) ends = (rest, rising, held, ends, elim second [
+        | inl (x, is, out-is) ↦ λ all.
+            let N = first_finite next l rising in
+            let (less, stay) = subst (λ (r : Option Float). elim r [ | none ↦ Unit {0} | some x ↦ (s.sign *ℤ next.sign <ℤ pos 0) × (IsFinite s.x × IsFinite next.x × T (le s.x next.x) → Stays s.x next.x x) ]) is crossing in
+            let on : IsOn s = λ zero. no_zero next.sign (subst (λ z. z *ℤ next.sign <ℤ pos 0) zero less) in
+            let next-on : IsOn next = λ zero. no_zero_right s.sign (subst (λ z. s.sign *ℤ z <ℤ pos 0) zero less) in
+            let all' = subst AllFinite out-is all in
+            let (parts, _) = at_sample X (fewer mid x all') in
+            (next.x, inl (first_near next l held next-on), subst (λ l. Parts K l next.x) (sym out-is) (pushed_part K mid x s.x next.x parts (inl (near on)) up (stay (X, N, up)) all'), le_self next.x N)
+        | inr (_, is) ↦ λ all.
+            let (parts, sign) = at_sample X (subst AllFinite is all) in
+            subst (λ l. (m : Float) × Open K l m × Parts K l m × T (le m next.x)) (sym is) (m, inl small, raised K mid s.x m over parts, under)
+      ])
+      where
+        first_finite : (s : Sample) (l : List Sample) → Rising (s ∷ l) → IsFinite s.x
+        first_finite s [] X = X
+        first_finite s (_ ∷ _) (X, _, _) = X
+        first_near : (s : Sample) (l : List Sample) → Separated K (s ∷ l) → IsOn s → Near K s.x
+        first_near s [] near = near
+        first_near s (_ ∷ _) (near, _, _) = near
+
+pub gate_on : (l l' : List Sample) (rs rs' : List (Option Float)) (s : Sample) (r : Option Float) (roots mid out : List Float) (K : Float) (t : Sample)
+    → l ≡ s ∷ l' → rs ≡ r ∷ rs' → First s roots mid → Pushed mid r out → Gate K roots l rs t → Gate K out l' rs' t
+gate_on l l' rs rs' s r roots mid out K t l-is rs-is first second gate =
+    one_gate s l' r rs' roots mid out K t (subst (λ l. Gate K roots l (r ∷ rs') t) l-is (subst (λ rs. Gate K roots l rs t) rs-is gate)) first second
+
+pub first_gate : (l : List Sample) (rs : List (Option Float)) (first t : Sample) (left : Option Float) (out : List Float) (K : Float)
+    → Crosses l rs → Rising l → Separated K l → LastIs l t → HasAt l 0 first → ((x : Float) → left ≡ some x → IsFinite first.x → Stays (inf true) first.x x)
+    → ((x : Float) → left ≡ some x → IsOn first) → Pushed [] left out → Gate K out l rs t
+unfolding Rising Separated Parts Passed
+first_gate [] rs first t left out K _ _ _ _ at _ _ _ = absurd (subst (λ (o : Option Sample). elim o [ | none ↦ Unit {0} | some _ ↦ ⊥ ]) at tt)
+first_gate (s ∷ l) rs first t left out K crosses rising held ends at stays on pushes = (crosses, rising, held, ends, elim pushes [
+    | inl (x, is, out-is) ↦ λ all.
+        let X = here l rising in
+        (s.x, inl (near l held (subst IsOn (sym same) (on x is))), subst (λ m. Parts K m s.x) (sym out-is)
+          (pushed_part K [] x (inf true) s.x tt (inr refl) (low s.x X)
+            (subst (λ (s : Sample). IsFinite s.x → Stays (inf true) s.x x) (sym same) (stays x is) X) (subst AllFinite out-is all)), le_self s.x X)
+    | inr (_, is) ↦ λ _. (inf true, inr is, subst (λ m. Parts K m (inf true)) (sym is) tt, low s.x (here l rising))
+  ])
+  where
+    same : s ≡ first
+    same = ap (λ (o : Option Sample). elim o [ | none ↦ s | some s ↦ s ]) at
+    here : (l : List Sample) → Rising (s ∷ l) → IsFinite s.x
+    here [] X = X
+    here (_ ∷ _) (X, _, _) = X
+    near : (l : List Sample) → Separated K (s ∷ l) → IsOn s → Near K s.x
+    near [] is = is
+    near (_ ∷ _) (is, _, _) = is
+    low : (x : Float) → IsFinite x → T (le (inf true) x)
+    low x X = grind_qf only X
+
+pub gate_end : (l : List Sample) (rs : List (Option Float)) (roots : List Float) (K : Float) (t : Sample) → (l ≡ []) ⊎ (rs ≡ []) → Gate K roots l rs t
+    → AllFinite roots → Parted K roots × (IsOn t → Near K t.x × Parts K roots t.x)
+unfolding Crosses LastIs Passed Separated Rising
+gate_end [] rs roots K t _ (_, _, _, _, passed) = passed
+gate_end (s ∷ []) rs roots K t _ (_, _, near, ends, passed) = λ all.
+    let (m, _, parts, up) = passed all in
+    (parted K roots m parts, subst (λ (t : Sample). IsOn t → Near K t.x × Parts K roots t.x) ends (λ on. (near on, raised K roots m s.x up parts)))
+gate_end (s ∷ next ∷ l) rs roots K t (inl is) _ = absurd (omega only (ap length is))
+gate_end (s ∷ next ∷ l) [] roots K t (inr _) (never, _, _, _, _) = absurd never
+gate_end (s ∷ next ∷ l) (r ∷ rs) roots K t (inr is) _ = absurd (omega only (ap length is))
+
+pub last_gate : (t : Sample) (right : Option Float) (roots out : List Float) (K : Float)
+    → (AllFinite roots → Parted K roots × (IsOn t → Near K t.x × Parts K roots t.x)) → ((x : Float) → right ≡ some x → (ltb_ℤ t.sign (pos 0) ≡ true) × Stays t.x infinity x)
+    → Pushed roots right out → AllFinite out → Parted K out
+last_gate t right roots out K done stays (inr (_, is)) all = subst (Parted K) (sym is) (done (subst AllFinite is all)).0
+last_gate t right roots out K done stays (inl (x, is, out-is)) all =
+    let all' = subst AllFinite out-is all in
+    let (below, stay) = stays x is in
+    let on : IsOn t = λ zero. grind only (below, zero) in
+    let (near, parts) = (done (fewer roots x all')).1 on in
+    subst (Parted K) (sym out-is) (parted K _ infinity (pushed_part K roots x t.x infinity parts (inl near) (high t.x K near) stay all'))
+  where
+    high : (x K : Float) → Near K x → T (le x infinity)
+    high x K near = grind_qf only near.0
+
+pub last_is : (l : List Sample) (last : Sample) → HasAt l (length l - 1) last → LastIs l last
+unfolding LastIs
+last_is [] last _ = tt
+last_is (s ∷ []) last at = ap (λ (o : Option Sample). elim o [ | none ↦ s | some s ↦ s ]) at
+last_is (s ∷ next ∷ l) last at =
+    let second : get_elem? (s ∷ next ∷ l) (suc (length l)) ≡ some last = subst (λ n. HasAt (s ∷ next ∷ l) n last) {y = suc (length l)} omega at in
+    last_is (next ∷ l) last (subst (λ n. HasAt (next ∷ l) n last) omega second)

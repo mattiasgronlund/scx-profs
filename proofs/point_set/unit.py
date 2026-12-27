@@ -7,8 +7,8 @@ FIT = "crate::geom::fit"
 BOX = "crate::pseudo_box"
 
 SET = (
-    "new", "with_normal", "with_frame", "points", "tol_3d", "set_type", "centroid", "frame", "normal", "deviations", "bbox",
-    "pbox", "tight_pbox", "tight_pbox_about", "tighten",
+    "with_normal", "with_frame", "points", "tol_3d", "set_type", "centroid", "frame", "normal", "deviations", "bbox",
+    "pbox",
 )
 LOOP = ("new", "set", "area", "quadrant", "containment")
 
@@ -28,6 +28,10 @@ UNIT = Unit(
             "`dyn Fn` has no contract in Rattle. Each of the three calls of the closure `arg` is its body `(1..m).fold(..)`,"
             " with the key in its place. No rule accepts that",
         ),
+        ("lib", "PointSet::tighten"): ("point_set", "it is the same, and it calls `least_area_direction`"),
+        ("lib", "PointSet::tight_pbox"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
+        ("lib", "PointSet::tight_pbox_about"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
+        ("lib", "PointSet::new"): ("point_set", "it is the same, and it calls `best_fit_plane`"),
     },
     imports={
         "point_set": {
