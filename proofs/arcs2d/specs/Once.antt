@@ -4,7 +4,7 @@ from Rattle.arcs2d.specs.Holds use Near, real
 from Rattle.arcs2d.specs.Low use size_fits
 from Rattle.arcs2d.specs.Points use epsilon, rounded_once_bound, smallest
 from Rattle.arcs2d.specs.Rooms use rounds, t, u
-from Rattle.arcs2d.specs.Steps use sized
+from Rattle.arcs2d.specs.Steps use sized, widen
 use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
 from Rattle.arcs2d.specs.Touch use IsRoot
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
@@ -75,12 +75,18 @@ bound_is v V =
     }
 
 -- ---- One rounding
+-- What one rounding needs: a little more than half of `rounded_once_bound`
+abbrev pub slim : ℚ → ℚ
+slim w = 17 // 16 * (u * abs w + t)
+
+pub slim_in : (v : Float) → Bound v → slim (val v) ≤ val (rounded_once_bound v)
+slim_in v B = lin (B.wide & abs_nonneg ℚ_algebra (val v)) (reify atom) unfold follows in tt
+
 abbrev pub near_part : ℚ
 near_part = 1 // (2 ^ 80)
 
-once_room : (w q n b : ℚ) → w ≡ fl binary64 q → n ≤ near_part * abs q
-    → (nat 2 * u - nat 6 * (u * u)) * abs w + 15 // 8 * t ≤ b → (w - q + n ≤ b) × (q - w + n ≤ b)
-once_room w q n b is small wide =
+once_room : (w q n : ℚ) → w ≡ fl binary64 q → n ≤ near_part * abs q → (w - q + n ≤ slim w) × (q - w + n ≤ slim w)
+once_room w q n is small =
     let r = rounded_to q in
     let size : u * abs (fl binary64 q) ≡ u * abs w = ap (λ z. u * abs z) (sym is) in
     let low : neg (u * abs w + t) ≤ w - q = lin (r.0 & is & size) (reify atom) unfold follows in tt in
@@ -88,26 +94,36 @@ once_room w q n b is small wide =
     let a₊ = abs_nonneg ℚ_algebra w in
     let reach : abs q ≤ abs w + u * abs w + t =
       to_abs q _ (lin (low & high & ≤-abs ℚ_algebra w & neg-≤-abs ℚ_algebra w) (reify atom) unfold follows in tt) in
-    ( lin (high & small & reach & wide & a₊) (reify atom) unfold follows in tt
-    , lin (low & small & reach & wide & a₊) (reify atom) unfold follows in tt )
+    ( lin (high & small & reach & a₊) (reify atom) unfold follows in tt
+    , lin (low & small & reach & a₊) (reify atom) unfold follows in tt )
 
--- v is one rounding of q, and x is within a small part of q: v is within the bound of x.
-pub once_near : (v : Float) (q : ℚ) (x : ℝ) → v ≡ round_rat binary64 q → IsFinite v → Near q (near_part * abs q) x
-    → IsFinite (rounded_once_bound v) × Near (val v) (val (rounded_once_bound v)) x
-once_near v q x is fine (p1, p2) =
+good_of : (v : Float) (q : ℚ) → v ≡ round_rat binary64 q → IsFinite v → Good v × (val v ≡ fl binary64 q)
+good_of v q is fine =
     let held = subst (λ z. RattleFloats.Support.Numbers.T (RattleFloats.Ieee.fits binary64 z)) (sym is) (round_rat-fits binary64 q) in
-    let v_is = ap val is ∙ val-round_rat binary64 q (subst IsFinite is fine) in
-    let B = bound_is v (fine, held) in
-    let b = val (rounded_once_bound v) in
+    ((fine, held), ap val is ∙ val-round_rat binary64 q (subst IsFinite is fine))
+
+-- v is one rounding of q, and x is within a small part of q.
+pub once_slim : (v : Float) (q : ℚ) (x : ℝ) → v ≡ round_rat binary64 q → IsFinite v → Near q (near_part * abs q) x
+    → Good v × Near (val v) (slim (val v)) x
+once_slim v q x is fine (p1, p2) =
+    let (V, v_is) = good_of v q is fine in
     let n = near_part * abs q in
-    let (r1, r2) = once_room (val v) q n b v_is (lin tt (reify atom) unfold follows in tt) B.wide in
+    let (r1, r2) = once_room (val v) q n v_is (lin tt (reify atom) unfold follows in tt) in
     let e1 : real (val v - q + n) ≡ R.◌+◌ (R.◌-◌ (real (val v)) (real q)) (real n) =
       rat-add (val v - q) n ∙ ap (λ z. R.◌+◌ z (real n)) (rat-sub (val v) q) in
     let e2 : real (q - val v + n) ≡ R.◌+◌ (R.◌-◌ (real q) (real (val v))) (real n) =
       rat-add (q - val v) n ∙ ap (λ z. R.◌+◌ z (real n)) (rat-sub q (val v)) in
-    (B.good.0,
+    (V,
     ( RS.lin (p1 RS.& rat_mono _ _ r1 RS.& RS.of_≡ e1) (reify RS.atom) unfold RS.follows in tt
     , RS.lin (p2 RS.& rat_mono _ _ r2 RS.& RS.of_≡ e2) (reify RS.atom) unfold RS.follows in tt ))
+
+-- Thus v is within the bound of x.
+pub once_near : (v : Float) (q : ℚ) (x : ℝ) → v ≡ round_rat binary64 q → IsFinite v → Near q (near_part * abs q) x
+    → IsFinite (rounded_once_bound v) × Near (val v) (val (rounded_once_bound v)) x
+once_near v q x is fine near =
+    let (V, slim_near) = once_slim v q x is fine near in
+    let B = bound_is v V in
+    (B.good.0, widen _ _ _ x (slim_in v B) slim_near)
 
 -- ---- A quotient
 -- From q d near p to q near p / d
@@ -164,6 +180,13 @@ quotient_near part p d v x small some fine (q, is, near) over =
     let close : abs (q - c) ≤ small_part * abs c =
       lin (near' & small ✕ abs_nonneg ℚ_algebra c) (reify atom) unfold follows in tt in
     once_near v q x is fine (near_real q c _ x (ratio_is p d x some over) (turn_part q c close))
+
+pub one_slim : (part p : ℚ) (v : Float) → part ≤ small_part → IsFinite v
+    → (q : ℚ) × (v ≡ round_rat binary64 q) × Close part q p → Good v × Near (val v) (slim (val v)) (real p)
+one_slim part p v small fine (q, is, near) =
+    let close : abs (q - p) ≤ small_part * abs p =
+      lin (near & small ✕ abs_nonneg ℚ_algebra p) (reify atom) unfold follows in tt in
+    once_slim v q (real p) is fine (near_real q p _ (real p) refl (turn_part q p close))
 
 -- v is one rounding of a number near p: v is within the bound of p.
 pub one_near : (part p : ℚ) (v : Float) → part ≤ small_part → IsFinite v
