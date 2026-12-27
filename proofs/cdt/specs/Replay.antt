@@ -1,0 +1,84 @@
+-- What a block of the cache does to a triangulation, and what the trace of an insertion notes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use left
+from Rattle.budget.types use Budget
+from Rattle.cdt.specs.Mesh use slot
+from Rattle.cdt.specs.Steps use Misses, written
+from Rattle.cdt.types use Cdt, Tri, replay-Block as Block, replay-Trace as Trace
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Every : {B : Type 0} → (B → Type 0) → List B → Type 0
+Every M [] = Unit {0}
+Every M (x ∷ xs) = M x × Every M xs
+
+-- ---- A block
+-- The point v has a mark: the cached point at its place is the same.
+abbrev pub Stable : List Bool → ℕ → Type 0
+Stable same v = get_elem? same (slot v) ≡ some true
+
+-- The state has the triangle at this name, and the corners of the triangle are the same points as in the cache.
+abbrev pub Kept : List Tri → List Bool → ℕ × Tri → Type 0
+Kept tris same w = (get_elem? tris w.0 ≡ some w.1) × Every (Stable same) w.1.v
+
+-- All that `apply` compares: the work, the start of the walk, the points in their order, and each triangle that the walk read
+pub record Fits (b : Block) (g : Cdt) (order : List ℕ) (same : List Bool) (budget : Budget) : Type 0 where
+  pub work : b.work ≤ left budget
+  pub start : g.last ≡ b.start
+  pub names : order ≡ b.order
+  pub points : Every (Stable same) order
+  pub before : Every (Kept g.tris same) b.before
+
+-- Triangles written one after the other
+abbrev pub rewritten : List (ℕ × Tri) → List Tri → List Tri
+rewritten [] tris = tris
+rewritten (w ∷ ws) tris = rewritten ws (set tris w.0 w.1)
+
+-- The state after the replay of the block
+abbrev pub replayed : Block → Cdt → Cdt
+replayed b g = record {
+  p = g.p;
+  n = g.n;
+  tris = rewritten b.changed g.tris ++ b.added;
+  at = written b.anchors g.at;
+  last = b.end;
+}
+
+-- One of the names is not less than the size.
+abbrev pub Beyond : List (ℕ × Tri) → (size : ℕ) → Type 0
+Beyond [] _ = ⊥
+Beyond (w ∷ ws) size = (size ≤ w.0) ⊎ Beyond ws size
+
+-- The block writes a triangle or a point that the state does not have. No block of a cache does this.
+abbrev pub Strays : Block → Cdt → Type 0
+Strays b g = Beyond b.changed (length g.tris) ⊎ Misses b.anchors (length g.at)
+
+-- ---- The trace
+-- The mark at place i is there, and it is not the one of this block.
+abbrev pub fresh : (base : ℕ) → List ℕ → (i : ℕ) → Bool
+fresh base marks i = elim (get_elem? marks i) [ some mark ↦ cond (eqb mark base) false true | none ↦ false ]
+
+-- The first read of an old triangle in a block: its name and its value go into the list.
+abbrev pub saw : (i : ℕ) → Tri → Trace → Trace
+saw i tri w = cond (ltb i w.base) (cond (fresh w.base w.seen i) (record {
+  base = w.base;
+  seen = set w.seen i w.base;
+  anchored = w.anchored;
+  before = w.before ++ (i, tri) ∷ [];
+  vertices = w.vertices;
+}) w) w
+
+-- The first write of an anchor in a block: the name of the point goes into the list.
+abbrev pub noted : (v : ℕ) → Trace → Trace
+noted v w = cond (fresh w.base w.anchored (slot v)) (record {
+  base = w.base;
+  seen = w.seen;
+  anchored = set w.anchored (slot v) w.base;
+  before = w.before;
+  vertices = w.vertices ++ v ∷ [];
+}) w

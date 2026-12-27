@@ -40,8 +40,18 @@ UNIT = Unit(
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
-    | {("watch", f"Watch::{name}"): "replay" for name in ("read", "write")},
+    | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
+    | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")},
     imports={
+        "replay": {
+            "Budget": "super",
+            "Cdt": "super",
+            "CdtError": "super",
+            "Point2": "super",
+            "Tri": "super",
+            "slot": "super",
+            "Arc": "std::sync",
+        },
         "cdt": {
             "InsertionCache": "replay",
             "Watch": "replay",
@@ -62,11 +72,13 @@ UNIT = Unit(
         " use budget::{Budget, Exhausted}; use errors::ErrorKind; use exact_signs::{incircle, orient2d};"
         " use ranges::FloatTests; use vectors::Point2; type Real = MaybeNan<f64>;"
         " impl CdtError {} impl Tri {} impl Triangulation {} impl Cdt {}",
-        "watch": "use crate::Tri;",
+        "watch": "use crate::{Cdt, CdtError, Tri, slot}; use budget::Budget; use std::sync::Arc; use vectors::Point2;"
+        " impl Block {} impl InsertionCache {}",
     },
-    structs={("lib", n): "cdt" for n in ("Tri", "Cdt", "Round", "Triangulation")},
+    structs={("lib", n): "cdt" for n in ("Tri", "Cdt", "Round", "Triangulation")}
+    | {("watch", n): "replay" for n in ("Block", "InsertionCache", "Trace")},
     enums={("lib", n): "cdt" for n in ("CdtError", "Lenient", "Found")},
-    impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ())},
+    impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ()), ("watch", "<Trace as Watch>"): ("replay", ())},
     traits={("watch", "Watch"): ("replay", ("read", "write"), ())},
     left_out={
         "cdt": (
@@ -106,10 +118,12 @@ UNIT = Unit(
             "fn Cdt::inside",
             "enum Walk",
         ),
-        "replay": ("<Trace as Watch>",),
+        "replay": ("fn InsertionCache::build",),
     },
-    complete=("cdt",),
+    complete=("cdt", "replay"),
     not_proved=(
+        "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
+        "`Block::apply`: `replays` is about the runs of `specs/ReplayRuns.antt`; no contract says yet that `insert_recording` makes such a run",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
         "a triangulation with sides that are locally Delaunay has empty circles",
         "the triangles cover the enclosing triangle and do not overlap",

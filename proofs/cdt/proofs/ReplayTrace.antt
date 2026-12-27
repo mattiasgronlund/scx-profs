@@ -1,0 +1,307 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ReplayTrace ⦃this_target : ThisTarget⦄ where
+
+-- The trace has each name one time, with its value at the first read.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.ReplayTwins use in_end, in_front, in_snoc, noted_either, noted_mark, saw_either, touched?
+from Rattle.cdt.specs.Mesh use slot
+from Rattle.cdt.specs.Replay use fresh, noted, saw
+from Rattle.cdt.specs.ReplayRuns use Blank, In, Note, Traces, first_read, first_write, heard, reads, writes
+from Rattle.cdt.types use Tri, replay-Trace as Trace
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_end, at_front, at_set_other, at_set_same, has_some
+from native.List use get_elem?, length, length-append, length-set, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌↔◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A list with one place for each key
+abbrev Once : {B : Type 0} (key : B → ℕ) → List B → Type 0
+Once key l = (n m : ℕ) (x y : _) → get_elem? l n ≡ some x → get_elem? l m ≡ some y → key x ≡ key y → n ≡ m
+
+once_more : {B : Type 0} (key : B → ℕ) (l : List B) (z : B) → Once key l → ((x : B) → In x l → key x ≢ key z) → Once key (l ++ z ∷ [])
+once_more key l z once other n m x y at at' same =
+    let where_ : (n : ℕ) (x : _) → get_elem? (l ++ z ∷ []) n ≡ some x → (get_elem? l n ≡ some x) ⊎ ((n ≡ length l) × (x ≡ z)) =
+      λ n x at. elim (low? n (length l)) [
+        | inl low ↦ inl (sym (at_front l (z ∷ []) n low) ∙ at)
+        | inr high ↦
+          let n_is : n ≡ length l = omega only (high, at_bound (l ++ z ∷ []) n at, length-append l (z ∷ [])) in
+          inr (n_is, grind only (at, n_is, at_end l z))
+      ] in
+    elim (where_ n x at) [
+  | inl one ↦ elim (where_ m y at') [
+    | inl two ↦ once n m x y one two same
+    | inr (_, y_is) ↦ absurd (other x (n, one) (same ∙ ap key y_is))
+  ]
+  | inr (n_is, x_is) ↦ elim (where_ m y at') [
+    | inl two ↦ absurd (other y (m, two) (sym same ∙ ap key x_is))
+    | inr (m_is, _) ↦ n_is ∙ sym m_is
+  ]
+]
+
+-- The trace in the middle of a block
+record Whole (base many : ℕ) (w : Trace) : Type 0 where
+  mark : w.base ≡ base
+  room : base ≤ length w.seen
+  size : length w.anchored ≡ many
+  before : (i : ℕ) (x : Tri) → In (i, x) w.before → (i < base) × (get_elem? w.seen i ≡ some base)
+  vertices : (v : ℕ) → In v w.vertices → get_elem? w.anchored (slot v) ≡ some base
+  once : Once (λ (e : ℕ × Tri). e.0) w.before
+  once' : Once slot w.vertices
+
+-- A read: the trace has the name already, or this is the first read of an old name.
+abbrev Read : (base many i : ℕ) → Tri → Trace → Type 0
+Read base many i tri w =
+    ((saw i tri w ≡ w) × ((base ≤ i) ⊎ (get_elem? w.seen i ≡ some base)))
+    ⊎ ((i < base) × (get_elem? w.seen i ≢ some base) × Whole base many (saw i tri w)
+      × ((saw i tri w).before ≡ w.before ++ (i, tri) ∷ []) × ((saw i tri w).seen ≡ set w.seen i base)
+      × ((saw i tri w).anchored ≡ w.anchored) × ((saw i tri w).vertices ≡ w.vertices))
+
+read_is : (base many i : ℕ) (tri : Tri) (w : Trace) → Whole base many w → Read base many i tri w
+read_is base many i tri w whole = elim (touched? base w.seen i whole.room) [
+  | inl yet ↦ inl (elim yet [
+    | inl high ↦ (let high' : w.base ≤ i = omega only (high, whole.mark) in grind (high'))
+    | inr has ↦ (let has' : get_elem? w.seen i ≡ some w.base = has ∙ ap some (sym whole.mark) in grind (has'))
+    ], yet)
+  | inr (low, mark, is, other) ↦
+    let new : saw i tri w ≡ record {
+        base = w.base; seen = set w.seen i w.base; anchored = w.anchored; before = w.before ++ (i, tri) ∷ []; vertices = w.vertices } =
+      (let low' : i < w.base = omega only (low, whole.mark) in
+       let other' : mark ≢ w.base = λ e. other (e ∙ whole.mark) in grind (low', is, other')) in
+    let never : get_elem? w.seen i ≢ some base = λ has. other (grind only (has, is)) in
+    let here_ : get_elem? (set w.seen i w.base) i ≡ some base = at_set_same w.seen i w.base (at_bound w.seen i is) ∙ ap some whole.mark in
+    inr (low, never,
+      subst (Whole base many) (sym new) (record {
+        mark = whole.mark;
+        room = omega only (whole.room, length-set w.seen i w.base);
+        size = whole.size;
+        before = λ j x has. elim (in_snoc (j, x) (i, tri) w.before has) [
+          | inl old ↦ let (a, b) = whole.before j x old in (a, elim (same? j i) [
+            | inl e ↦ ap (get_elem? (set w.seen i w.base)) e ∙ here_
+            | inr e ↦ at_set_other w.seen i j w.base e ∙ b
+          ])
+          | inr e ↦ let j_is : j ≡ i = ap (λ (e : ℕ × Tri). e.0) e in
+            (omega only (j_is, low), ap (get_elem? (set w.seen i w.base)) j_is ∙ here_)
+        ];
+        vertices = whole.vertices;
+        once = once_more (λ (e : ℕ × Tri). e.0) w.before (i, tri) whole.once
+          (λ e has same. never (ap (get_elem? w.seen) (sym same) ∙ (whole.before e.0 e.1 has).1));
+        once' = whole.once';
+      }),
+      ap (λ (w : Trace). w.before) new, ap (λ (w : Trace). w.seen) new ∙ ap (set w.seen i) whole.mark,
+      ap (λ (w : Trace). w.anchored) new, ap (λ (w : Trace). w.vertices) new)
+]
+
+abbrev Write : (base many v : ℕ) → Trace → Type 0
+Write base many v w =
+    ((noted v w ≡ w) × ((many ≤ slot v) ⊎ (get_elem? w.anchored (slot v) ≡ some base)))
+    ⊎ ((slot v < many) × (get_elem? w.anchored (slot v) ≢ some base) × Whole base many (noted v w)
+      × ((noted v w).before ≡ w.before) × ((noted v w).seen ≡ w.seen)
+      × ((noted v w).anchored ≡ set w.anchored (slot v) base) × ((noted v w).vertices ≡ w.vertices ++ v ∷ []))
+
+write_is : (base many v : ℕ) (w : Trace) → Whole base many w → Write base many v w
+write_is base many v w whole = elim (low? (slot v) many) [
+  | inr high ↦ elim (noted_either v w) [
+    | inl is ↦ inl (is, inl high)
+    | inr (low, _) ↦ absurd (omega only (low, high, whole.size))
+  ]
+  | inl low ↦
+    let low' : slot v < length w.anchored = omega only (low, whole.size) in
+    let (mark, is) = has_some w.anchored (slot v) low' in
+    elim (same? mark base) [
+    | inl same ↦
+      let has : get_elem? w.anchored (slot v) ≡ some w.base = is ∙ ap some (same ∙ sym whole.mark) in
+      inl (grind (has), inr (is ∙ ap some same))
+    | inr other ↦
+      let new : noted v w ≡ record {
+          base = w.base; seen = w.seen; anchored = set w.anchored (slot v) w.base; before = w.before; vertices = w.vertices ++ v ∷ [] } =
+        (let other' : mark ≢ w.base = λ e. other (e ∙ whole.mark) in grind (is, other')) in
+      let never : get_elem? w.anchored (slot v) ≢ some base = λ has. other (grind only (has, is)) in
+      let here_ : get_elem? (set w.anchored (slot v) w.base) (slot v) ≡ some base =
+        at_set_same w.anchored (slot v) w.base low' ∙ ap some whole.mark in
+      inr (low, never,
+        subst (Whole base many) (sym new) (record {
+          mark = whole.mark;
+          room = whole.room;
+          size = length-set w.anchored (slot v) w.base ∙ whole.size;
+          before = whole.before;
+          vertices = λ x has. elim (in_snoc x v w.vertices has) [
+            | inl old ↦ elim (same? (slot x) (slot v)) [
+              | inl e ↦ ap (get_elem? (set w.anchored (slot v) w.base)) e ∙ here_
+              | inr e ↦ at_set_other w.anchored (slot v) (slot x) w.base e ∙ whole.vertices x old
+            ]
+            | inr e ↦ ap (λ x. get_elem? (set w.anchored (slot v) w.base) (slot x)) e ∙ here_
+          ];
+          once = whole.once;
+          once' = once_more slot w.vertices v whole.once'
+            (λ x has same. never (ap (get_elem? w.anchored) (sym same) ∙ whole.vertices x has));
+        }),
+        ap (λ (w : Trace). w.before) new, ap (λ (w : Trace). w.seen) new,
+        ap (λ (w : Trace). w.anchored) new ∙ ap (set w.anchored (slot v)) whole.mark, ap (λ (w : Trace). w.vertices) new)
+  ]
+]
+
+heard_whole : (es : List Note) (base many : ℕ) (w : Trace) → Whole base many w → Whole base many (heard es w)
+heard_whole [] base many w whole = whole
+heard_whole (reads i tri ∷ es) base many w whole = heard_whole es base many (saw i tri w) (elim (read_is base many i tri w whole) [
+  | inl (is, _) ↦ subst (Whole base many) (sym is) whole
+  | inr (_, _, now, _, _, _, _) ↦ now
+])
+heard_whole (writes v ∷ es) base many w whole = heard_whole es base many (noted v w) (elim (write_is base many v w whole) [
+  | inl (is, _) ↦ subst (Whole base many) (sym is) whole
+  | inr (_, _, now, _, _, _, _) ↦ now
+])
+
+-- What the list of the reads has at the end
+abbrev Late : (base i : ℕ) → Tri → List Note → Trace → Type 0
+Late base i x es w = In (i, x) w.before ⊎ ((i < base) × (get_elem? w.seen i ≢ some base) × (first_read i es ≡ some x))
+
+late : (es : List Note) (base many : ℕ) (w : Trace) → Whole base many w → (i : ℕ) (x : Tri)
+    → In (i, x) (heard es w).before ↔ Late base i x es w
+late [] base many w whole i x = (λ has. inl has, λ which. elim which [ inl has ↦ has | inr (_, _, never) ↦ absurd (grind only never) ])
+late (reads j tri ∷ es) base many w whole i x = elim (read_is base many j tri w whole) [
+  | inl (is, yet) ↦
+    let (into, back) = subst (λ w'. In (i, x) (heard es w').before ↔ Late base i x es w) (sym is) (late es base many w whole i x) in
+    let other : i < base → get_elem? w.seen i ≢ some base → i ≢ j = λ low never e. elim yet [
+        | inl high ↦ omega only (low, high, e)
+        | inr has ↦ never (ap (get_elem? w.seen) e ∙ has)
+      ] in
+    ( λ has. elim (into has) [
+      | inl old ↦ inl old
+      | inr (low, never, at) ↦ inr (low, never, (let e = other low never in grind (at, e)))
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl old
+      | inr (low, never, at) ↦ inr (low, never, (let e = other low never in grind (at, e)))
+    ]) )
+  | inr (low, never, now, before, seen, _, _) ↦
+    let (into, back) = late es base many (saw j tri w) now i x in
+    ( λ has. elim (into has) [
+      | inl some_ ↦ elim (in_snoc (i, x) (j, tri) w.before (subst (In (i, x)) before some_)) [
+        | inl old ↦ inl old
+        | inr e ↦
+          let i_is : i ≡ j = ap (λ (e : ℕ × Tri). e.0) e in
+          let x_is : x ≡ tri = ap (λ (e : ℕ × Tri). e.1) e in
+          inr (omega only (i_is, low), (λ has. never (ap (get_elem? w.seen) (sym i_is) ∙ has)), grind (i_is, x_is))
+      ]
+      | inr (low', never', at) ↦
+        let other : i ≢ j = λ e. never' (ap (λ l. get_elem? l i) seen ∙ ap (get_elem? (set w.seen j base)) e
+          ∙ at_set_same w.seen j base (omega only (low, whole.room))) in
+        inr (low', (λ has. never' (ap (λ l. get_elem? l i) seen ∙ at_set_other w.seen j i base other ∙ has)), grind (at, other))
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl (subst (In (i, x)) (sym before) (in_front (i, x) w.before ((j, tri) ∷ []) old))
+      | inr (low', never', at) ↦ elim (same? i j) [
+        | inl e ↦
+          let x_is : tri ≡ x = grind (at, e) in
+          inl (subst (In (i, x)) (sym before)
+            (subst (λ (y : ℕ × Tri). In y (w.before ++ (j, tri) ∷ [])) (λ k. (sym e k, x_is k)) (in_end (j, tri) w.before)))
+        | inr other ↦
+          inr (low', (λ has. never' (sym (ap (λ l. get_elem? l i) seen ∙ at_set_other w.seen j i base other) ∙ has)), grind (at, other))
+      ]
+    ]) )
+]
+late (writes v ∷ es) base many w whole i x = elim (write_is base many v w whole) [
+  | inl (is, _) ↦ subst (λ w'. In (i, x) (heard es w').before ↔ Late base i x es w) (sym is) (late es base many w whole i x)
+  | inr (_, _, now, before, seen, _, _) ↦
+    let (into, back) = late es base many (noted v w) now i x in
+    ( λ has. elim (into has) [
+      | inl old ↦ inl (subst (In (i, x)) before old)
+      | inr (low, never, at) ↦ inr (low, (λ has. never (ap (λ l. get_elem? l i) seen ∙ has)), at)
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl (subst (In (i, x)) (sym before) old)
+      | inr (low, never, at) ↦ inr (low, (λ has. never (sym (ap (λ l. get_elem? l i) seen) ∙ has)), at)
+    ]) )
+]
+
+-- What the list of the writes has at the end
+abbrev Late' : (base many v : ℕ) → List Note → Trace → Type 0
+Late' base many v es w =
+    In v w.vertices ⊎ ((slot v < many) × (get_elem? w.anchored (slot v) ≢ some base) × (first_write (slot v) es ≡ some v))
+
+late' : (es : List Note) (base many : ℕ) (w : Trace) → Whole base many w → (v : ℕ)
+    → In v (heard es w).vertices ↔ Late' base many v es w
+late' [] base many w whole v = (λ has. inl has, λ which. elim which [ inl has ↦ has | inr (_, _, never) ↦ absurd (grind only never) ])
+late' (reads j tri ∷ es) base many w whole v = elim (read_is base many j tri w whole) [
+  | inl (is, _) ↦ subst (λ w'. In v (heard es w').vertices ↔ Late' base many v es w) (sym is) (late' es base many w whole v)
+  | inr (_, _, now, _, _, anchored, vertices) ↦
+    let (into, back) = late' es base many (saw j tri w) now v in
+    ( λ has. elim (into has) [
+      | inl old ↦ inl (subst (In v) vertices old)
+      | inr (low, never, at) ↦ inr (low, (λ has. never (ap (λ l. get_elem? l (slot v)) anchored ∙ has)), at)
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl (subst (In v) (sym vertices) old)
+      | inr (low, never, at) ↦ inr (low, (λ has. never (sym (ap (λ l. get_elem? l (slot v)) anchored) ∙ has)), at)
+    ]) )
+]
+late' (writes u ∷ es) base many w whole v = elim (write_is base many u w whole) [
+  | inl (is, yet) ↦
+    let (into, back) = subst (λ w'. In v (heard es w').vertices ↔ Late' base many v es w) (sym is) (late' es base many w whole v) in
+    let other : slot v < many → get_elem? w.anchored (slot v) ≢ some base → slot v ≢ slot u = λ low never e. elim yet [
+        | inl high ↦ omega only (low, high, e)
+        | inr has ↦ never (ap (get_elem? w.anchored) e ∙ has)
+      ] in
+    ( λ has. elim (into has) [
+      | inl old ↦ inl old
+      | inr (low, never, at) ↦ inr (low, never, later (slot v) u es v (other low never) at)
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl old
+      | inr (low, never, at) ↦ inr (low, never, earlier (slot v) u es v (other low never) at)
+    ]) )
+  | inr (low, never, now, _, _, anchored, vertices) ↦
+    let (into, back) = late' es base many (noted u w) now v in
+    ( λ has. elim (into has) [
+      | inl some_ ↦ elim (in_snoc v u w.vertices (subst (In v) vertices some_)) [
+        | inl old ↦ inl old
+        | inr e ↦ inr (subst (λ s. s < many) (ap slot (sym e)) low, (λ has. never (ap (λ x. get_elem? w.anchored (slot x)) (sym e) ∙ has)),
+            at_once (slot v) u es (ap slot e) ∙ ap some (sym e))
+      ]
+      | inr (low', never', at) ↦
+        let other : slot v ≢ slot u = λ e. never' (ap (λ l. get_elem? l (slot v)) anchored ∙ ap (get_elem? (set w.anchored (slot u) base)) e
+          ∙ at_set_same w.anchored (slot u) base (omega only (low, whole.size))) in
+        inr (low', (λ has. never' (ap (λ l. get_elem? l (slot v)) anchored ∙ at_set_other w.anchored (slot u) (slot v) base other ∙ has)),
+          later (slot v) u es v other at)
+    ]
+    , λ which. back (elim which [
+      | inl old ↦ inl (subst (In v) (sym vertices) (in_front v w.vertices (u ∷ []) old))
+      | inr (low', never', at) ↦ elim (same? (slot v) (slot u)) [
+        | inl e ↦
+          let v_is : u ≡ v = grind only (at_once (slot v) u es e, at) in
+          inl (subst (In v) (sym vertices) (subst (λ y. In y (w.vertices ++ u ∷ [])) v_is (in_end u w.vertices)))
+        | inr other ↦
+          inr (low', (λ has. never' (sym (ap (λ l. get_elem? l (slot v)) anchored ∙ at_set_other w.anchored (slot u) (slot v) base other) ∙ has)),
+            earlier (slot v) u es v other at)
+      ]
+    ]) )
+] where
+  at_once : (j u : ℕ) (es : List Note) → j ≡ slot u → first_write j (writes u ∷ es) ≡ some u
+  at_once j u es is = grind (is)
+  later : (j u : ℕ) (es : List Note) (v : ℕ) → j ≢ slot u → first_write j es ≡ some v → first_write j (writes u ∷ es) ≡ some v
+  later j u es v other at = grind (other, at)
+  earlier : (j u : ℕ) (es : List Note) (v : ℕ) → j ≢ slot u → first_write j (writes u ∷ es) ≡ some v → first_write j es ≡ some v
+  earlier j u es v other at = grind (other, at)
+
+pub traces : Traces
+traces es w blank =
+    let no_read : (i : ℕ) (x : Tri) → In (i, x) w.before → ⊥ = λ i x (n, is). absurd (grind only (ap (λ l. get_elem? l n) blank.before, is)) in
+    let no_write : (v : ℕ) → In v w.vertices → ⊥ = λ v (n, is). absurd (grind only (ap (λ l. get_elem? l n) blank.vertices, is)) in
+    let whole : Whole w.base (length w.anchored) w = record {
+        mark = refl; room = blank.room; size = refl;
+        before = λ i x has. absurd (no_read i x has);
+        vertices = λ v has. absurd (no_write v has);
+        once = λ n m x y at _ _. absurd (no_read x.0 x.1 (n, at));
+        once' = λ n m x y at _ _. absurd (no_write x (n, at));
+      } in
+    let end = heard_whole es w.base (length w.anchored) w whole in
+    ( (λ i x. let (into, back) = late es w.base (length w.anchored) w whole i x in
+        ( (λ has. elim (into has) [ inl old ↦ absurd (no_read i x old) | inr (low, _, at) ↦ (low, at) ])
+        , λ (low, at). back (inr (low, (λ has. blank.seen i w.base has refl), at)) ))
+    , (λ n m i x y at at'. end.once n m (i, x) (i, y) at at' refl)
+    , (λ v. let (into, back) = late' es w.base (length w.anchored) w whole v in
+        ( (λ has. elim (into has) [ inl old ↦ absurd (no_write v old) | inr (low, _, at) ↦ (low, at) ])
+        , λ (low, at). back (inr (low, (λ has. blank.anchored (slot v) w.base has refl), at)) ))
+    , λ n m v at at'. end.once' n m v v at at' refl )
