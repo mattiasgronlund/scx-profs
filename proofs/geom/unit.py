@@ -86,7 +86,13 @@ UNIT = Unit(
         ("polyline_rt", "point_at"): "polyline",
         ("polyline_rt", "nearest_part"): "polyline",
         ("polyline_rt", "stop_between"): "polyline",
-        ("segment_band_rt", "contact"): "segment_band",
+    },
+    different={
+        ("segment_band_rt", "contact"): (
+            "segment_band",
+            "`.flat_map(Point2::to_array).all(f64::is_finite)` is `.all(|p| p.x.is_finite() && p.y.is_finite())` in Rattle,"
+            " and `f64::total_cmp` is the one of `FloatOrder`",
+        ),
     },
     imports={
         "ball": {"Point3": VECTOR3, "Vec3": VECTOR3},
@@ -110,19 +116,18 @@ UNIT = Unit(
             "Vec3": "crate::vector3d",
         },
     },
-    fixed={},
+    fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) } }"},
     structs={("ball_rt", "Ball"): "ball", ("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
-        " pub mod ball; pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
+        " mod ball; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band;"
         " type Real = MaybeNan<f64>;",
         "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{Point3, Vec3};"
-        " use crate::{TWO, ZERO}; type Real = MaybeNan<f64>;"
-        " const FLAT: Real = 1e-14; const THIN: Real = 1e-7;",
+        " use crate::{TWO, ZERO}; type Real = MaybeNan<f64>; impl Ball {}",
         "line_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, Vec3};"
-        " pub use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
+        " use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
         " segment_point_distance, segment_point_distance_2d,}; type Real = MaybeNan<f64>;",
         "plane_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, UnitVec3, Vec3};"
         " use crate::{INFINITY, ONE}; type Real = MaybeNan<f64>; impl Plane {}",

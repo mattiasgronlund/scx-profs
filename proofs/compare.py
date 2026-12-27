@@ -3593,10 +3593,13 @@ def another_text(unit, file, name, used):
     rust_file, _ = unit.different[file, name]
     item = one(unit, file, "fn", name)
     a, b = Generic(one(unit, rust_file, "fn", name), False), Generic(item, True)
-    if not item.total or (file, name) in unit.functions:
-        raise Differs("the Rattle function is not `#[total]`, or it is also in `functions`")
+    if item.total == ((file, name) in unit.partial) or (file, name) in unit.functions:
+        raise Differs("the Rattle function is not `#[total]` and not in `partial`, or it is also in `functions`")
+    for n, ((p, t), (q, _)) in enumerate(zip(a.params, b.params)):  # The names of a pattern have a meaning only in the body.
+        if p[0] == "pattern" and q[0] == "id":
+            a.params[n] = (q, t)
     for f in (a, b):
-        f.body, f.kept, f.local, f.heads = [], [], {}, []
+        f.body, f.kept, f.local, f.heads, f.patterns = [], [], {}, [], []
     texts = [generic_text(unit, f, x.plain(), used) for f, x in ((rust_file, a), (file, b))]
     equal("the signatures are not the same", *texts)
     same_names(unit, file, rust_file, name, a.every(), b.every(), used)
