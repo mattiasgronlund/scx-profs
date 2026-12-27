@@ -85,7 +85,8 @@ UNIT = Unit(
         " For coefficients that split: finite roots are distinct and ascend."
         " For a cubic that does not split: the roots of the balanced coefficients are distinct and ascend, when they are finite,"
         " and finite products with 2^j do not descend. Open: that the roots of the balanced coefficients are always finite,"
-        " and that no two products are equal. For a quartic, also the entry above",
+        " and that no two products are equal. For a quartic, the derivative of the balanced coefficients has the limited size of the"
+        " entry above, and the condition of that entry stays",
     ),
     left_out={
         "math": (
