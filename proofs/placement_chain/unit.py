@@ -81,6 +81,6 @@ UNIT = Unit(
     },
     complete=("chain",),
     not_proved=(
-        "`direction`, `Turned::nearest`, `Ready::new`, `Measure::question`: no promise that the boxes hold the exact chain (`IsExact`)",
+        "`Turned::nearest`, `Ready::new`, `Measure::question`: no promise that the boxes hold the exact chain (`IsExact`)",
     ),
 )
