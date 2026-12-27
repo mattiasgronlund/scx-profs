@@ -1,0 +1,92 @@
+-- What the solver knows at each place, over the calls so far: the latest call is the first of the log.
+from RattleGenerated.Prelude use ThisTarget
+mod Knowing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.local_solve1d.specs.Calls use Calls, Each
+from Rattle.local_solve_nd.specs.Calls use Answer, Call, Hit, Known, Mild, Why
+from Rattle.local_solve_nd.specs.Formulas use least, next_part, sum
+from Rattle.local_solve_nd.types use TerminationReason
+from Rattle.matrix.types use Matrix
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, lt
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, []
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ap, subst⁻¹, ◌∙◌, ◌≡◌
+
+abbrev pub Log : Type 0 → Type 0
+Log E = List (Call E)
+
+-- An evaluation at `x`, and the sum of its values.
+abbrev pub Valued : {E : Type 0} → Log E → (x : List Float) (s : Float) → Type 0
+Valued log x s = (f : List Float) × (jac : List (List Float)) × Known log x f jac × (s ≡ sum f)
+
+-- The point, the best point, and what each count and mark says about the calls.
+abbrev pub Facts : {E : Type 0} (ends : E → Bool) (domain : List ParamDomain) (log : Log E) (x values : List Float) (jac : List (List Float))
+    (sum_f best_sum : Float) (best_guess : List Float) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (hits all : ℕ) → Type 0
+Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all =
+    Each (Mild ends) log × (Known log x values jac × (sum_f ≡ sum values)) × Valued log best_guess best_sum
+    × (reason ≡ TerminationReason.UnableToConverge) × (clamped ≡ true → Hit domain log)
+    × Each (λ c. (c ≡ 0 → ⊥) → Hit domain log) counts × (0 < hits → Hit domain log) × (0 < all → Hit domain log)
+
+abbrev pub Sized : ℕ → Matrix → Type 0
+Sized n m = (m.rows ≡ n) × (m.cols ≡ n) × (length m.«data» ≡ n * n)
+
+-- The start of an iteration.
+abbrev pub Going {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (n : ℕ) (domain : List ParamDomain) (most : ℕ) (before now : State) (iteration : ℕ) (x values : List Float) (jac : List (List Float))
+    → (sum_f best_sum : Float) (best_guess : List Float) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (hits all : ℕ) (m : Matrix) → Type ℓ
+Going {E = E} post ends n domain most before now iteration x values jac sum_f best_sum best_guess reason clamped counts hits all m =
+    (log : Log E) × Calls post before log now
+    × Lift {0, ℓ} ((length log ≤ 18 * iteration + 1) × (iteration ≤ most) × (hits ≤ n * iteration) × (all ≤ iteration) × Sized n m
+        × Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all)
+
+-- How many times the line search takes a new part of the step.
+pub cuts : (fuel : ℕ) → Float → ℕ
+cuts zero _ = 0
+cuts (suc n) s = cond (lt least (abs s)) (suc (cuts n (next_part s))) 0
+
+abbrev pub Cuts : ℕ → Float → Type 0
+Cuts zero s = lt least (abs s) ≡ false
+Cuts (suc n) s = (lt least (abs s) ≡ true) × Cuts n (next_part s)
+
+-- The start of a turn of the line search, with at most `k` more turns after it.
+abbrev pub Searching {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (domain : List ParamDomain) (before now : State) (iteration : ℕ) (x values : List Float) (jac : List (List Float))
+    → (sum_f best_sum : Float) (best_guess : List Float) (reason : TerminationReason) (clamped : Bool) (counts : List ℕ) (hits all : ℕ) (s : Float) → Type ℓ
+Searching {E = E} post ends domain before now iteration x values jac sum_f best_sum best_guess reason clamped counts hits all s =
+    (log : Log E) × Calls post before log now
+    × Lift {0, ℓ} ((k : ℕ) × Cuts k s × (k ≤ 8) × (length log + 2 * k ≤ 18 * iteration + 17)
+        × Facts ends domain log x values jac sum_f best_sum best_guess reason clamped counts hits all)
+
+-- After the iterations.
+abbrev pub Finished {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (n : ℕ) (domain : List ParamDomain) (acceptable : Float) (most : ℕ) (before now : State) (iteration : ℕ) (x : List Float)
+    → (sum_f best_sum : Float) (best_guess : List Float) (reason : TerminationReason) → Type ℓ
+Finished {E = E} post ends n domain acceptable most before now iteration x sum_f best_sum best_guess reason =
+    (log : Log E) × Calls post before log now
+    × Lift {0, ℓ} ((length log ≤ 18 * most + 1) × (iteration ≤ most) × Each (Mild ends) log × Valued log x sum_f × Valued log best_guess best_sum
+        × (Why n domain log reason
+            ⊎ ((reason ≡ TerminationReason.FoundAnswerClose) × (lt sum_f (Ops.◌/◌ acceptable (lit 4636737291354636288)) ≡ true))))
+
+-- The measure of the line search falls.
+counts_cuts : (n fuel : ℕ) (s : Float) → n < fuel → Cuts n s → cuts fuel s ≡ n
+unfolding cuts
+counts_cuts n zero s more _ = grind only more
+counts_cuts zero (suc m) s _ ends = ap (λ b. cond b (suc (cuts m (next_part s))) 0) ends
+counts_cuts (suc n) (suc m) s more (goes, rest) =
+    ap (λ b. cond b (suc (cuts m (next_part s))) 0) goes ∙ ap suc (counts_cuts n m (next_part s) (omega only more) rest)
+
+pub cuts_less : (k : ℕ) (s s' : Float) → Cuts k s → k ≤ 8 → s' ≡ next_part s → lt least (abs s) ≡ true → cuts 9 s' < cuts 9 s
+cuts_less zero s s' stops _ _ more = absurd (grind only (stops, more))
+cuts_less (suc k) s s' (goes, down) small is more =
+    let old = counts_cuts (suc k) 9 s (let l : suc k < 9 = omega only small in l) (goes, down) in
+    let new = counts_cuts k 9 s' (let l : k < 9 = omega only small in l) (subst⁻¹ (Cuts k) is down) in
+    (let l : cuts 9 s' < cuts 9 s = grind only (old, new) in l)
+
