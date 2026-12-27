@@ -10,10 +10,10 @@ UNIT = Unit(
     imports={"dense": {"Matrix": "crate::matrix"}},
     fixed={},
     not_proved=(
-        "`affine_solutions`: the numbers of the elimination. The contract gives only the sizes, and a wrong sign in `x -= f * p` passes",
-        "`affine_solutions`: the cause of `None`, and that no read fails",
-        "`affine_solutions`: on exact numbers, the solutions solve the equations",
-        "`least_squares`, `triangular_factor`: on exact numbers, the result of all the reflections. The law is for one reflection",
+        "The rounding: the contracts give the formulas on floats, and the laws are for the same formulas on exact numbers",
+        "`affine_solutions`: a finite result. A `Some` can have infinite numbers or NaNs for finite input",
+        "`affine_solutions`: a bound for the miss in the scale of `A`. The bounds are for the scaled rows after the elimination",
+        "`least_squares`, `triangular_factor`: the laws take an exact root of each sum of squares as a hypothesis",
     ),
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use matrix::Matrix; use vectors::FloatTests; type Real = MaybeNan<f64>;',
