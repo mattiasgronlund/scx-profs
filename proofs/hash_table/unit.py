@@ -26,6 +26,7 @@ UNIT = Unit(
                 "used_bucket_item_count",
                 "removed_bucket_item_count",
                 "add",
+                "rec",
             ),
             "<ObjsInVoxels as Default>": ("default",),
             "ObjsInVoxels": (
@@ -72,7 +73,6 @@ UNIT = Unit(
     impls={("lib", "<ObjsInVoxels as Default>"): ("hash_table", ())},
     left_out={
         "hash_table": (
-            "HashTable::rec",
             "HashTable::remove",
             "FindPairsOptions",
             "CoincidentPairs",
