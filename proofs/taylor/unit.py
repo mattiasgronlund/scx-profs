@@ -36,7 +36,7 @@ UNIT = Unit(
         ("lib", "<TmN as Sub>"): ("taylor", ()),
         ("lib", "<TmN as Mul>"): ("taylor", ()),
         ("lib", "<TmN as Div>"): ("taylor", ()),
-        ("lib"): ("taylor", ()),
+        ("lib", "<TmN as Ring>"): ("taylor", ()),
     },
     left_out={
         "taylor": (
