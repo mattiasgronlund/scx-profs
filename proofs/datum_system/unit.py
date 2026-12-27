@@ -104,7 +104,6 @@ UNIT = Unit(
     closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
-        "that `datum_system` gives the frame of the last seat: its contract says that the frame is finite",
         "a bound for the roundings of `Way::over`, `Way::length` and `Way::unit`: the contracts give the formula",
     ),
 )
