@@ -26,6 +26,9 @@ pub(super) fn pow2(k: i32) -> f64 {
 /// `x * 2^k` for any `k`, rounding once: exact whenever the result is normal, correctly
 /// rounded when it is subnormal, infinite when it overflows. Zero, infinities and NaN come
 /// back unchanged (no sign is read from a NaN).
+// perf: exact sums (`expansion`) call it tens of millions of times in one sweep, where a call
+// instead of the few operations of `scale_normal` is 1.5% of the whole sweep.
+#[inline]
 pub(crate) fn scale(x: f64, k: i32) -> f64 {
     match scale_normal(x, k) {
         Some(r) => r,
@@ -34,7 +37,8 @@ pub(crate) fn scale(x: f64, k: i32) -> f64 {
 }
 
 /// [`scale`] in full.
-#[inline]
+#[cold]
+#[inline(never)]
 fn scale_far(x: f64, k: i32) -> f64 {
     // y is exact, so only the product rounds.
     if k < 0 {
@@ -240,8 +244,8 @@ pub(super) fn rounds_to_hi(hi: f64, lo: f64, e: f64) -> bool {
 ///
 /// First [`rounds_to_hi`] with `e = 1 + 2^54 r`, whose `eps = 2^-54 (1 - (1 + 2^-53)/e)`
 /// is above `r (1 - 2^54 r) - 2^-107`. The bound must be below that: half of `r` always is,
-/// and for a smaller `r` nearly all of it. Three operations. When it fails, [`round_ball`]
-/// (whether the ends' bits agree, a little sharper), then the accurate phase.
+/// and for a smaller `r` nearly all of it. Three operations. When it fails, [`round_ball`] (whether the ends' bits agree, a little
+/// sharper), then the accurate phase.
 #[inline]
 pub(super) fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64 {
     match round_if(hi, lo, r) {
@@ -265,10 +269,42 @@ fn round_ball_far(hi: f64, lo: f64, err: f64) -> Option<f64> {
     round_ball(hi, lo, err)
 }
 
-/// [`round_if`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
+/// [`round_ball`], else `accurate()`, for an error stated absolutely (`err` as [`round_ball`]
+/// needs it).
+#[inline]
+pub(super) fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64) -> f64 {
+    match round_ball(hi, lo, err) {
+        Some(v) => v,
+        None => cold(accurate),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cold(accurate: impl FnOnce() -> f64) -> f64 {
+    accurate()
+}
+
+/// [`round_or`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
 /// overflows (the test is on the unscaled pair; [`round_ball_scaled`] then rounds the
 /// ends as scaled reals).
 #[allow(clippy::inline_always)] // `#[inline]` left it out of line in `powf` (7 instructions a call)
+#[inline(always)]
+pub(super) fn round_scaled_or(
+    hi: f64,
+    lo: f64,
+    r: f64,
+    k: i32,
+    accurate: impl FnOnce() -> f64,
+) -> f64 {
+    match round_scaled_if(hi, lo, r, k) {
+        Some(v) => v,
+        None => accurate(),
+    }
+}
+
+/// [`round_scaled_or`], with `None` where it needs `accurate()`.
+#[allow(clippy::inline_always)] // As `round_scaled_or`.
 #[inline(always)]
 pub(super) fn round_scaled_if(hi: f64, lo: f64, r: f64, k: i32) -> Option<f64> {
     if rounds_to_hi(hi, lo, 1.0 + r * TWO_54)
@@ -287,8 +323,8 @@ const TWO_54: f64 = 18_014_398_509_481_984.0;
 ///
 /// Rounding is monotone, so it suffices that the two ends round alike. The ends are
 /// computed: `lo -/+ err` is rounded once (by at most `2^-53 (|lo| + err)`, below `2^-104
-/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (the
-/// proofs check it), so the computed ends lie outside the exact
+/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (research
+/// note 70, section 4, has the margins), so the computed ends lie outside the exact
 /// ones; `hi + (lo -/+ err)` then rounds them as the reals they are.
 #[inline]
 pub(super) fn round_ball(hi: f64, lo: f64, err: f64) -> Option<f64> {
