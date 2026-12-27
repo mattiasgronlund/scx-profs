@@ -1,0 +1,112 @@
+-- Which triangles the refinement leaves as they are, and why: the tests of the code, with the operations of the machine
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.specs.Mesh use Corner, Valid, point
+from Rattle.cdt.specs.Regions use Refuses, RegionsOf, circumcentre, half, is_inner, squared
+from Rattle.cdt.specs.Steps use plain
+from Rattle.cdt.specs.Tiles use Tiled
+from Rattle.cdt.types use Cdt, Tri
+use Rattle.cdt.types as T
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as O
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.fmath_trig.specs use Within465
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Ieee use Float, lt
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- ---- The formulas of the code
+-- s is the sine of the angle, within 465 / 1000 of a last place.
+abbrev pub IsSine : (angle s : Float) → Type 0
+IsSine angle s = Within465 (elementary.sin angle) s
+
+-- The squared distance from p to q
+abbrev pub gap : (p q : Point2) → Float
+gap p q = squared (p.x O.- q.x) (p.y O.- q.y)
+
+-- The area of the triangle, from its rounded sides at a
+abbrev pub area_of : (a b c : Point2) → Float
+area_of a b c = half O.* abs (((b.x O.- a.x) O.* (c.y O.- a.y)) O.- ((b.y O.- a.y) O.* (c.x O.- a.x)))
+
+-- The squared length of the shortest side
+abbrev pub shortest : (a b c : Point2) → Float
+shortest a b c = least (least (gap a b) (gap b c)) (gap c a)
+
+-- The square of 1 / (2 s): the most that the squared radius can be for each unit of the squared shortest side,
+-- when s is the sine of the least angle. `sharp` in `specs/RefineExact.antt` proves this for exact numbers.
+abbrev pub limit_of : (s : Float) → Float
+limit_of s = (half O./ s) O.* (half O./ s)
+
+-- ---- The meshes of the refinement
+-- The points of the mesh `old` stay in the mesh `new`, and more points come after them.
+abbrev pub After : (old new : Cdt) → Type 0
+After old new = (points : List Point2) × (new.p ≡ old.p ++ map plain points) × (new.n ≡ old.n + length points)
+
+-- The triangle t has a corner that the refinement added.
+abbrev pub NewAt : (old now : Cdt) (t : ℕ) → Type 0
+NewAt old now t = (tri : Tri) × (v : ℕ) × (get_elem? now.tris t ≡ some tri) × Corner tri v × (old.n ≤ v) × (v < now.n)
+
+-- The triangle t has the corners that it had in the mesh `old`, in the same order.
+abbrev pub SameAt : (old now : Cdt) (t : ℕ) → Type 0
+SameAt old now t = (tri was : Tri) × (get_elem? now.tris t ≡ some tri) × (get_elem? old.tris t ≡ some was) × (tri.v ≡ was.v)
+
+-- The triangles that the refinement must improve: each triangle with a new corner,
+-- and each triangle of the region `first` of the mesh `old` that has its old corners.
+abbrev pub Worked : (old now : Cdt) (first : List Bool) (t : ℕ) → Type 0
+Worked old now first t = NewAt old now t ⊎ ((is_inner first t ≡ true) × SameAt old now t)
+
+-- The list `inner` marks these triangles, and no other ones.
+pub record Marks (old now : Cdt) (first inner : List Bool) : Type 0 where
+  pub size : length inner ≡ length now.tris
+  pub says : (t : ℕ) → is_inner inner t ≡ true → Worked old now first t
+  pub has : (t : ℕ) → Worked old now first t → is_inner inner t ≡ true
+
+-- The refinement went from the mesh `old` through the mesh `mid` to the mesh `new`, and `inner` was its list at `mid`.
+pub record Passed (old mid new : Cdt) (first inner : List Bool) : Type 0 where
+  pub valid : Valid mid
+  pub tiled : Tiled mid
+  pub before : After old mid
+  pub after : After mid new
+  pub marks : Marks old mid first inner
+
+-- Why the refinement leaves the triangle t with the corners v as it is. Its corners are the points a, b and c.
+pub data Cause (old new : Cdt) (first : List Bool) (small limit : Float) (t : ℕ) (v : List ℕ) (a b c : Point2) : Type 0 where
+  -- The formula of the centre gives no point.
+  flat : circumcentre a b c ≡ none → Cause old new first small limit t v a b c
+  -- The area is below the least area.
+  little : lt (area_of a b c) small ≡ true → Cause old new first small limit t v a b c
+  -- The squared distance from the centre to a is not above the limit: the angles are large enough.
+  wide : (q : Point2) → circumcentre a b c ≡ some q → lt (limit O.* shortest a b c) (gap q a) ≡ false
+    → Cause old new first small limit t v a b c
+  -- The region refused the centre. The test read an earlier mesh that had this triangle with the same corners.
+  refused : (q : Point2) → circumcentre a b c ≡ some q → (mid : Cdt) (inner : List Bool) → Passed old mid new first inner
+    → (tri : Tri) → get_elem? mid.tris t ≡ some tri → tri.v ≡ v → Refuses mid.p mid.tris inner t q
+    → Cause old new first small limit t v a b c
+  -- The centre is a new point w of the mesh, and the triangle stayed. Its exact circle does not have the rounded centre
+  -- strictly inside. This occurs for a triangle that is almost flat.
+  present : (q : Point2) → circumcentre a b c ≡ some q → (w : ℕ) → old.n ≤ w → w < new.n → point new.p w ≡ plain q
+    → Cause old new first small limit t v a b c
+
+abbrev pub Caused : (old new : Cdt) (first : List Bool) (small limit : Float) (t : ℕ) → Type 0
+Caused old new first small limit t =
+    (tri : Tri) (a b c : ℕ) → get_elem? new.tris t ≡ some tri → tri.v ≡ a ∷ b ∷ c ∷ []
+    → Cause old new first small limit t tri.v (point new.p a) (point new.p b) (point new.p c)
+
+-- Each triangle has a new corner, or it has its old corners.
+abbrev pub Formed : (old now : Cdt) → Type 0
+Formed old now = (t : ℕ) → t < length now.tris → NewAt old now t ⊎ SameAt old now t
+
+-- The refinement ended before it had `most` new points. For a sine s of the angle above zero,
+-- each triangle that it must improve has a cause to stay.
+unfoldable pub Angled : (angle small : Float) (old new : Cdt) → Type 0
+Angled angle small old new =
+    (s : Float) × IsSine angle s
+    × (lt (lit 0) s ≡ true
+      → (first : List Bool) × RegionsOf old.n old.tris old.at T.No first × Formed old new
+        × ((t : ℕ) → Worked old new first t → Caused old new first small (limit_of s) t))
