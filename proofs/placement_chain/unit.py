@@ -138,8 +138,8 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`Chain::placements`: the distance of the frames from the exact ones",
-        "`Chain::effects`: that `by_input` holds the slopes of the exact result at the inputs. The contract is for the value, and"
-        " for the number of the effects",
+        "`Chain::new` and the measures: which vectors that are not along x, y or z have no direction",
+        "`placements` and `effects`: for which finite values the errors `TooLarge` and `NoSlope` occur",
+        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it",
     ),
 )

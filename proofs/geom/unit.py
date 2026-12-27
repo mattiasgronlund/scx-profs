@@ -47,7 +47,12 @@ UNIT = Unit(
     | {("footprint_rt", n): "lib" for n in ("INFINITY", "MINUS_ZERO", "ZERO")}
     | {("ball_rt", n): "lib" for n in ("TWO", "ZERO")},
     functions={
+        ("ball_rt", "exponent"): "ball",
+        ("ball_rt", "scaled"): "ball",
         ("ball_rt", "Ball::enclosing"): "ball",
+        ("ball_rt", "Ball::scaled"): "ball",
+        ("ball_rt", "Ball::smallest"): "ball",
+        ("ball_rt", "Ball::covers"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
         ("ball_rt", "through"): "ball",
@@ -102,7 +107,7 @@ UNIT = Unit(
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
-        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3},
+        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational"},
         "footprint": {"Point2": "scx_num::vector2d"},
         "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
         | {n: "scx_num::line" for n in LINES},
@@ -130,7 +135,9 @@ UNIT = Unit(
         " else { xs.sort_by(NumberOrder::total_cmp); } }",
     },
     structs={("ball_rt", "Ball"): "ball", ("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
+    closures={("ball_rt", "scaled"): ("by = |x| -> Real",)},
     consts={
+        ("ball_rt", "PLAIN"): "ball",
         ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
     },
     types={("footprint_rt", "Region"): "footprint"},
@@ -141,8 +148,9 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan; mod ball; mod'
         " footprint; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band; type Real"
         " = MaybeNan<f64>;",
-        "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{ Point3,"
-        " Vec3 }; use crate::{ TWO, ZERO }; type Real = MaybeNan<f64>; impl Ball {}",
+        "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec;"
+        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3 }; use crate::{ TWO, ZERO };"
+        " type Real = MaybeNan<f64>; impl Ball {}",
         "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
         " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
         " use crate::{INFINITY, MINUS_ZERO, NumberOrder, ZERO}; type Real = MaybeNan<f64>;",
@@ -175,6 +183,7 @@ UNIT = Unit(
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(
         # False in rare cases: the rounding can give a wrong support.
-        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point.",
+        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point. It can miss a point that comes"
+        " before the fourth point of a ball through four, in the order of `shuffle`.",
     ),
 )

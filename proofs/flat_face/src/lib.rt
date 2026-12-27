@@ -17,6 +17,7 @@ use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec2, Vec3};
 type Real = MaybeNan<f64>;
 
 const PARALLEL: Real = 1e-9;
+const COS_ROUNDING: Real = MaybeNan::new(6.0 * f64::EPSILON);
 // `1.0` is an `f64` where it stands before a `-`.
 const ONE: Real = 1.0;
 
@@ -51,9 +52,10 @@ impl FlatOutline {
         ensures { result ≡ specs.shadow self.now plane.now }
         // The ends of the box are finite and in order.
         ensures valid { specs.IfSome specs.Valid2 result }
-        // Each coordinate that is not a NaN is between the two sides of the box, and each side is the coordinate of a point.
+        // The box holds each point and the two corners of each rim, also with a NaN in the code: there is then no box.
+        // Each side is the coordinate of one of them.
         ensures tight { specs.IfSome (specs.Tight (specs.cover self.now plane.now)) result }
-        // The cause of `None`.
+        // `None` exactly for an empty outline, or if a coordinate of a point or a corner is not finite.
         ensures cause { specs.ShadowOf self.now plane.now result }
         // For coordinates of at most M: the box is the exact one within M / 2^45, and `None` is only for an empty outline.
         ensures near { specs.NearShadow self.now plane.now result }
@@ -64,14 +66,25 @@ impl FlatOutline {
             let q = plane.to_local(p);
             Point2::new(q.x, q.y)
         };
-        let mut area = Hull2d::default();
-        for &p in &self.points {
-            area.add(seen(p));
-        }
-        for rim in &self.rims {
+        let points = self.points.iter().map(|&p| seen(p));
+        let rims = self.rims.iter().flat_map(|rim| {
             let (c, r) = (seen(rim.centre), Vec2::new(rim.radius, rim.radius));
-            area.add(c - r);
-            area.add(c + r);
+            [c - r, c + r]
+        });
+        let mut area = Hull2d::default();
+        // Rust has one loop over `points.chain(rims)`. The library does not promise that a `chain` with a `flat_map` ends.
+        for p in points {
+            // The hull ignores a NaN, and the box would then not cover the outline.
+            if p.x.is_nan() || p.y.is_nan() {
+                return None;
+            }
+            area.add(p);
+        }
+        for p in rims {
+            if p.x.is_nan() || p.y.is_nan() {
+                return None;
+            }
+            area.add(p);
         }
         area.finish()
     }
@@ -145,8 +158,15 @@ pub fn flush_gap(moving: &FlatOutline, by: Vec3, target: &FlushTarget, facing: R
     ensures flush { specs.Flush moving.now by target.now facing result }
     // For coordinates of at most M the gap is within 3M / 2^48 of the exact height of the moved anchor over the target.
     ensures near { specs.NearGap moving.now by target.now result }
+    // A `facing` that is a NaN gives no gap. A `facing` of 0 takes all normals that are exactly opposite, for all lengths of at
+    // least 1e-12. With a gap for a `facing` of 0, the normals are less than 7.2e-8 radians from opposite.
+    ensures faces { specs.Faces moving.now.normal.field-0 target.now.plane.z.field-0 facing result }
 {
-    if moving.normal.dot(*target.plane.z()) > facing - 1.0 {
+    let from = moving.normal.normalized()?;
+    let onto = target.plane.z().normalized()?;
+    // A NaN makes this false.
+    let faces = from.dot(*onto) <= facing - 1.0 + COS_ROUNDING;
+    if !faces {
         return None;
     }
     let moved = moving.moved(by);
@@ -189,7 +209,9 @@ pub enum FaceOntoPlane {
 #[total]
 pub fn face_onto_plane(at: Point3, normal: UnitVec3, target: &Frame) -> Option<FaceOntoPlane>
     ensures { specs.Onto at normal target.now result }
-    // For unit normals: `None` exactly for a point that is not finite. A turn is from 0 to a quarter turn.
+    // For all arguments: the numbers of the motion are finite.
+    ensures parts { specs.FiniteParts result }
+    // For unit normals: `None` exactly for a point, an offset or a move that is not finite. A turn is from 0 to a quarter turn.
     ensures moves { specs.Moves at normal target.now result }
     // For unit normals: the axis, the angle, the offset and the move are near the exact ones.
     ensures near { specs.MovesNear at normal target.now result }
@@ -200,16 +222,18 @@ pub fn face_onto_plane(at: Point3, normal: UnitVec3, target: &Frame) -> Option<F
     let to_target = target.origin() - at;
     let along = normal.dot(*target.z());
     if along.abs() >= ONE - PARALLEL {
-        return Some(FaceOntoPlane::Offset(to_target.dot(*normal)));
+        let offset = to_target.dot(*normal);
+        return offset.is_finite().then_some(FaceOntoPlane::Offset(offset));
     }
     let to = if along < 0.0 { -target.z() } else { target.z() };
     let (sine, axis) = normal.cross(*to).length_and_unit()?;
-    Some(FaceOntoPlane::Turn {
+    let translate = to * to_target.dot(*to);
+    translate.is_finite().then(|| FaceOntoPlane::Turn {
         origin: at,
         axis,
         angle: MaybeNan::new(f64::from_bits(
             fmath_angle::atan2(f64::from_bits(sine.to_bits()), f64::from_bits(normal.dot(*to).to_bits())).to_bits(),
         )),
-        translate: to * to_target.dot(*to),
+        translate,
     })
 }

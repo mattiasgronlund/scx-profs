@@ -113,8 +113,9 @@ UNIT = Unit(
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
     not_proved=(
-        "for the last step of `LocalSolve1d::solve_by_brent`, a distance as a number when the step goes half-way to an end of the bracket",
-        "for Newton's method in a periodic domain, a half line or the unbounded domain, a limit for the values and the derivatives that"
-        " excludes a call at a NaN: runs of the Rust code with values of 1e308 give such a call in each of the three",
+        "with `Minimize` or `Maximize`, that no call is at a NaN when `max_iter * desired_accuracy` is 1 or more: the clause `no_nan_search` of `solve`"
+        " and `solve_traced` needs a smaller product",
+        "on a half line and in the unbounded domain, that no call is at a NaN for a function without a limit, for example `t - 0.5`:"
+        " the clauses `no_nan` and `no_nan_search` need values of at most 2^900 in size at each parameter of at most 2^1000 in size",
     ),
 )

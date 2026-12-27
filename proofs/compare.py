@@ -233,7 +233,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     function: then `units.py` fixes its text.
 108. At the start of a Rust body, `const { assert!(..) };` has no effect: the compiler evaluates it, and a program that it refuses does not run.
 109. `let x: T = E;` is `let x = E;`, also for a pattern `(a, b)`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays. `E` then has the
-    type `T` without that help: it has no function of `GUESSED`, no `new` and no `None`, and the Rust file has no `f32`.
+    type `T` without that help: when `T` is `[X; N]` and `E` writes lists, one list has `N` items, it has no function of `GUESSED`, no `new` and no `None`, and the Rust file has no `f32`.
 110. `let mut l = X; for p in I { let Some(q) = l.next() else { break }; B }` is `for (p, q) in I.zip(X) { B }`, where `I` ends with
     `.iter()` or `.iter_mut()`, `l` has no other use, and `X` and `I` have no closure, `?` or macro. `zip` also asks `I` first, and then `X`.
     `X` can be `v.into_iter()` for `v`: `zip` calls that function. The rest of `X` can live longer in Rattle, which has no effect
@@ -408,6 +408,34 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     one has too, or is an integer literal. The one argument `1` of `.checked_sub(1)`, also of `checked_add`, `checked_mul`, and of the same with `saturating` and `wrapping`, has the type of the value before it.
 182. `let v = i.into_iter().all(|p| { B; E });` in Rust is `let mut v = true; for p in i { B; v = E; if !v { break; } }`, where `i` is a name. `all` takes the items in their order, and it stops after the first item with `false`:
     the loop does the same, and then `v` is `false`. For no item, `v` is `true` in the two. `B` and `E` do not have `v`, `return`, `?`, `break`, `continue`, a loop or `await`. So they do not leave the closure or the loop.
+183. A type parameter `F: Fn(A) -> R` of Rattle with the one use `Option<F>`, as the type of a parameter, is `Option<&dyn Fn(A) -> R>` of Rust. The bodies are the same text, and no type in them names `F`.
+    A call of the function in the `Option` runs the same closure in the two texts.
+184. The argument `no_start(|| x)` of Rattle is `None`, where `x` is a name that the function binds. `fixed` has the text of `no_start`: `fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }`.
+    It does not call the closure. Rattle needs a type for the `F` of `Option<F>` (rule 183), and the closure gives one.
+185. `chosen` in `units.py` names the last parameter `p: fn(&[f64; N]) -> R` of a Rust function `g`, and has the text of a function `p`:
+    `fn p<const N: usize>(x: &[f64; N]) -> R { match *x.as_slice() { [a, b] => f2(&[a, b]), [a, b, c] => f3(&[a, b, c]), _ => E, } }`. The parameter and the last argument of each call of `g` go away, and `p` is
+    a compared function. The arms have different sizes. `g` only calls `p`, with one argument. Each use of `g` in the file is a call, and its last argument is the name of a function of one arm, which no binding
+    of the caller hides. That function has the one parameter `&[f64; n]` with the size `n` of its arm, and the result `R`. So `N` is `n` in this call, and `p` calls the same function with the same numbers.
+    The arm `_` never runs. The Rust file has no other item or import with the name `p`.
+186. `v.iter_mut().zip(s).rev()` after `in` in Rust is `v[..s.len()].iter_mut().rev().zip(s.iter().rev())`, and `for (e, _) in v.iter_mut().zip(s) {` is `for e in v[..s.len()].iter_mut() {`. `v.iter_mut()` can be
+    `v.iter()`. The text shows that `v` is an array (rule 179) and that `s` is a `&[T]`: a parameter, or `s` in `Some((&x, s))` for the value `..split_last()` or `..split_first()`. Only one binding has the name `s`.
+    Rattle proves that the index is in bounds, so `s` is not longer than `v`. From the back, `zip` first leaves out the last items of `v` that have no partner: these are the items after `s.len()`.
+187. `let q = self.a.iter().copied().zip(self.b).enumerate().skip(1);` and then `q.rev().map(..)` in Rust is `let p = self.a[1..].iter().copied().rev().zip(self.b[1..].iter().copied().rev());`,
+    `let q = (1..N).rev().zip(p);` and then `q.map(..)`. `a` and `b` are fields with the type `[f64; N]` of the `struct S<const N: usize>` of the method, which has `&self`. `p` and `q` have one binding and one use each.
+    The two texts give `(i, (a[i], b[i]))` for `i` from `N - 1` to 1. Rattle proves that the index `1..` is in bounds. Rule 84 is then also for a closure with a contract.
+188. `g(v)` is `v.is_sorted_by(|a, b| a.x <= b.x)` or `v.sort_by(|a, b| a.x.total_cmp(&b.x))`, where `v` is a name, by the text of `g` in `fixed`. The parameter of `g` is a slice of a compared `struct`.
+    The first text gives `false` for the first two neighbours without `a.x <= b.x`, and `true` if there are none. The second one sorts with `FloatTests::total_cmp` or with `NumberOrder::total_cmp`, and
+    `rattle_only` shows that each of them is `f64::total_cmp`, as in rule 130.
+189. `let l = g(&v);` goes away, `l.len()` is `v.iter().flatten().count()`, and `l.iter().copied()` is `v.iter().flatten().copied()`. The text shows that `v` is an array of `N` items, where `N` is a literal. `fixed` has the
+    text of `g`: it pushes each number of `v` in its order into a new list. The `struct` of the list is `{ values: [f64; N], len: usize }`, and `new`, `push`, `as_slice` and `deref` have the texts that `HOLDS` has. So it
+    has room for each number. Between the `let` and the last use of `l`, nothing names `v`. `l` has one binding and only these uses. No text of the unit has `size_hint`, which could tell the two iterators apart.
+190. Rule 100 has two more forms. A first parameter of the head can be a name `x` that the function binds with one `let x = ..;` before the closure, without `mut`. The block of this `let` has the closure in it, and
+    nothing else binds `x`. So `x` has the same value at each call. The type of `x` in the head has no integer type and no `f32`, because no text shows such a type of a literal. And a parameter `f: &dyn Fn(A) -> R`
+    of the closure can be `f: impl Fn(A) -> R` in the head. The closure only calls `f`. Then a call can also give it `&name`, and this argument stays.
+191. `for ((slot, a), b) in v.iter_mut().zip(s).zip(s.iter().skip(1)) { B; *slot = E; C }` in Rust is `let mut slots = v.iter_mut(); for (a, b) in s.iter().zip(s.iter().skip(1)) { let slot = slots.next(); B;
+    if let Some(slot) = slot { *slot = E; } C }`. The text shows that `v` is an array of `N` items, and that `s` has `M` items or fewer, where `M <= N` are literals: `s` has the three bindings `let mut s = [X; M];`,
+    `let s = s.get_mut(..E).unwrap_or(&mut []);` and `let s = &*s;`. So each step has a slot, and the `if` always runs its block. The assignment can be in a block of the body. `slots` and `slot` have no other use, the body
+    does not name `v`, and the six names are different.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2350,9 +2378,16 @@ SORT_FLOATS = toks(
 )
 
 
+def total_orders(u, f, traits):  # rules 130 and 188
+    """Whether the file `f` of `u` has the two `traits` in `rattle_only`, and their `total_cmp` for `f64` is `f64::total_cmp`."""
+    same = next(toks(x) for x in REPLACED if x.startswith("fn total_cmp("))
+    given = [with_f64(toks(u.rattle_only.get((f, f"<f64 as {x}>"), ""))) for x in traits if (f, x) in u.rattle_only]
+    return [any(x[i : i + len(same)] == same for i in range(len(x))) for x in given] == [True, True]
+
+
 def sorts_floats(unit, file):  # rule 130
     """Whether `sort_floats` of a Rattle file is `xs.sort_by(f64::total_cmp)`: the text in `fixed` of the unit that has the function."""
-    full, same = found_in(unit, file).get("sort_floats"), next(toks(x) for x in REPLACED if x.startswith("fn total_cmp("))
+    full = found_in(unit, file).get("sort_floats")
     for u in (unit, *ALL):
         for f, name in u.fixed:
             if name == "sort_floats" and f in u.rattle and full == f"{module(u.rattle[f])}::{name}":
@@ -2360,9 +2395,7 @@ def sorts_floats(unit, file):  # rule 130
                 if len(ts) != len(SORT_FLOATS):
                     return False
                 traits = {t[1]: x[1] for t, x in zip(SORT_FLOATS, ts) if t in (word("A"), word("B"))}
-                given = [with_f64(toks(u.rattle_only.get((f, f"<f64 as {x}>"), ""))) for x in traits.values() if (f, x) in u.rattle_only]
-                has = [any(x[i : i + len(same)] == same for i in range(len(x))) for x in given]
-                return has == [True, True] and ts == [word(traits.get(t[1], t[1])) if t[0] == "id" else t for t in SORT_FLOATS]
+                return total_orders(u, f, traits.values()) and ts == [word(traits.get(t[1], t[1])) if t[0] == "id" else t for t in SORT_FLOATS]
     return False
 
 
@@ -3023,6 +3056,11 @@ class Generic:
                 name, t = self.params[uses[0]]
                 self.params[uses[0]] = (name, [*t[:-1], word("impl"), *x[2:]])
                 self.types.remove(x)
+            maybe = [n for n, (_, t) in enumerate(self.params) if t[t[:1] == [word("mut")] :] == [word("Option"), ("p", "<"), x[0], ("p", ">")]]
+            if rattle and starts(x, 1, ": Fn(") and ts_at(x, k) in (None, P["->"]) and not more and len(maybe) == 1 and self.uses(x[0], rattle) == 2:  # rule 183
+                name, t = self.params[maybe[0]]
+                self.params[maybe[0]] = (name, [*t[:-3], ("p", "<"), *toks("&dyn"), *x[2:], ("p", ">")])
+                self.types.remove(x)
             changed = [n for n, (_, t) in enumerate(self.params) if t == [P["&"], word("mut"), x[0]]]
             if starts(x, 1, ": FnMut(") and ts_at(x, k) in (None, P["->"]) and not more and len(changed) == 1 and self.uses(x[0], rattle) == 2:
                 self.params[changed[0]] = (self.params[changed[0]][0], [P["&"], word("mut"), word("impl"), *x[2:]])
@@ -3174,7 +3212,9 @@ class Generic:
                 body = [t for n, t in enumerate(body) if not (t == ("p", "*") and ts_at(body, n + 1) == x[0])]
                 x = [P["&"], *x]
             names += [*x, P[","]]
-        return [*ts[i:c], BAR, *names[:-1], BAR, P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]], stop
+        made = [BAR, *names[:-1], BAR, P["{"], *scan(body, functools.partial(self.stated, rattle)), P["}"]]
+        pattern = self.closure_pattern([P["("], *made], 1) if rattle else None  # Rule 84, for a closure with a contract.
+        return [*ts[i:c], *(pattern[0] if pattern else made)], stop
 
     @staticmethod
     def of_bools(ts, i):  # rule 157
@@ -3974,12 +4014,27 @@ def of_counter(ts, i):  # rule 132
     return [*ts[i : i + 6], word("for"), P["("], n, P[","], *ts[j:m], P[")"], *ts[m:k], *toks(".enumerate() {"), *text, P["}"]], e
 
 
+def is_kind(t):
+    """Whether `t` is the text of a type with only `f64`, `bool`, `Vec`, tuples, slices and arrays."""
+    if len(t) == 1:
+        return t[0] in (word("f64"), word("bool"))
+    if t[:2] == toks("Vec<"):
+        return angles(t, 1) == len(t) and is_kind(t[2:-1])
+    if not t or t[0] not in (P["("], P["["]) or end(t, 0) != len(t):
+        return False
+    if t[0] == P["("]:
+        return all(is_kind(x) for x in type_split(t[1:-1], P[","]))
+    x = split(t[1:-1], P[";"])
+    return is_kind(x[0]) and (len(x) == 1 or len(x) == 2 and len(x[1]) == 1 and x[1][0][0] == "i")
+
+
 def of_floats(ts, i):  # rule 109
     """`let x: T = E;` is `let x = E;`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays."""
     n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
     if ts[i] != word("let") or ts_at(ts, n) is None or ts[n][0] != "id" and ts[n] != P["("]:
         return None
-    n = end(ts, n) if ts[n] == P["("] else n + 1
+    k, n = n, end(ts, n) if ts[n] == P["("] else n + 1
+    names = ts[k + 1 : n - 1]  # Those of a tuple pattern.
     if ts_at(ts, n) != P[":"]:
         return None
     j = find(ts, (P["="], P[";"]), n)
@@ -3989,8 +4044,14 @@ def of_floats(ts, i):  # rule 109
     marks = [*toks("()[],;<>"), word("f64"), word("bool"), word("Vec")]
     if not all(t in marks or t[0] == "i" for t in kind) or not {word("f64"), word("bool")} & {*kind}:
         return None
-    if any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
+    if not is_kind(kind) or any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
         return None
+    if names and (kind[0] != P["("] or len(split(kind[1:-1], P[","])) != len(split(names, P[","]))):
+        return None
+    if kind[0] == P["["] and kind[-2][0] == "i":  # The lists that `value` writes: one of them has this number of items.
+        lists = [split(value[m + 1 : end(value, m) - 1], P[","]) for m, t in enumerate(value) if t == P["["] and not has_operand(value, m)]
+        if lists and kind[-2][1] not in [x[0][-1][1] if x[0][-2:-1] == [P[";"]] else len([y for y in x if y]) for x in lists]:
+            return None
     return ts[i:n], j
 
 
@@ -4990,6 +5051,8 @@ def of_min_by(f, ts, i):  # rule 161
     if not of or of[5] != names[0] or len({*of}) != 7 or not {of[1], of[3]} <= {*slices(f)}:
         return None
     a, e, b, p, y, least, x = of
+    if ts[i + 6 : k - 1] != [P["("], *slices(f)[e], P[","], *slices(f)[p], P[")"]]:
+        return None
     k += 3 + len(toks("for &_1 in _2 { for &_3 in _4 { let _5 = (_1, _3); _6 = match _6 { Some(_7) if"))
     j = next((m for m in range(k, len(ts)) if starts(ts, m, "!= Ordering::Greater =>")), None)
     test = ts[k:j] if j else []
@@ -5132,7 +5195,7 @@ def has_part(ts, part):
     return any(ts[m : m + len(part)] == part for m in range(len(ts) - len(part) + 1))
 
 
-OWN_ITEMS = r"\bfn\s+(into_iter|iter|iter_mut|skip|rev|zip|enumerate|copied|flatten|count|all|find|map|len|next|next_back|split_last)\b"
+OWN_ITEMS = r"\bfn\s+(into_iter|iter|iter_mut|skip|rev|zip|enumerate|copied|flatten|count|all|find|map|len|next|next_back|split_last|split_first|is_sorted_by|sort_by|get_mut|unwrap_or)\b"
 
 
 def bound_times(f, v):
@@ -5194,6 +5257,13 @@ def of_numbered(f, rust, ts, i):  # rule 180
     return (out, stop) if has_part(rust, [*out, P["{"]]) else None
 
 
+def block_end(ts, i):
+    """The place of the `}` that ends the block of the token at `i`, or that of the end of `ts`."""
+    while i < len(ts) and ts[i] != P["}"]:
+        i = end(ts, i) if ts[i] in CLOSE else i + 1
+    return i
+
+
 def reads(ts, v):
     """How many times `ts` has the name `v`, but not as the name of a field or a method: `a.v`."""
     return sum(t == v and ts_at(ts, n - 1) != P["."] for n, t in enumerate(ts))
@@ -5216,6 +5286,228 @@ def of_all(rust, ts, i):  # rule 182
         return None
     out = [word("let"), v, P["="], name, *toks(".into_iter().all("), BAR, *p, BAR, P["{"], *before, *value[:-1], *toks("});")]
     return (out, stop) if has_part(rust, out) else None
+
+
+def own_text(unit, file, f, name):
+    """The text in `fixed` of the function `name` of the Rattle file, if the body of `f` means that function, or an empty list."""
+    own = found_in(unit, file).get(name) == f"{module(unit.rattle[file])}::{name}"
+    return toks(unit.fixed.get((file, name), "")) if own and not bound_times(f, word(name)) else []
+
+
+NO_START = toks("fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }")
+
+
+def of_no_start(unit, file, f, ts, i):  # rule 184
+    """The argument `no_start(|| x)` is `None`."""
+    fine = starts(ts, i, "no_start(||") and ts_at(ts, i + 3)[0] == "id" and bound_times(f, ts[i + 3]) and starts(ts, i + 4, ")")
+    if not fine or ts_at(ts, i - 1) not in (P["("], P[","]) or ts_at(ts, i + 5) not in (P[")"], P[","]):
+        return None
+    return ([word("None")], i + 5) if own_text(unit, file, f, "no_start") == NO_START else None
+
+
+def filled(text, like):
+    """The tokens of `text` that are at the places of `_1`, `_2` .. in the text `like`, if the rest is the same, or None."""
+    got, like = {}, toks(like)
+    for x, y in zip(text, like):
+        if y[0] == "id" and re.fullmatch(r"_\d", y[1]):
+            if x[0] != "id" or got.setdefault(y, x) != x:
+                return None
+        elif x != y:
+            return None
+    return [got[y] for y in sorted(got)] if len(text) == len(like) else None
+
+
+IN_ORDER = "(_3: &[_1]) -> bool { for (a, b) in _3.iter().zip(_3.iter().skip(1)) { if !(a._2 <= b._2) { return false; } } true }"
+SORTS = (
+    "(_5: &mut [_1]) { if _5.iter().any(|s| { s._2.is_nan() }) { _5.sort_by(|a, b| { _3::total_cmp(&a._2, &b._2) }); }"
+    " else { _5.sort_by(|a, b| { _4::total_cmp(&a._2, &b._2) }); } }"
+)
+
+
+def in_places(unit, file, f, rust, ts, i):  # rule 188
+    """`g(v)` is `v.is_sorted_by(|a, b| a.x <= b.x)` or `v.sort_by(|a, b| a.x.total_cmp(&b.x))`, by the text of `g`."""
+    if ts[i][0] != "id" or ts_at(ts, i - 1) in (P["."], P["::"], word("fn")) or not starts(ts, i + 1, "(") or not starts(ts, i + 3, ")") or ts[i + 2][0] != "id":
+        return None
+    text = own_text(unit, file, f, ts[i][1])
+    if found := filled(text[2:], IN_ORDER):
+        out = holes_in(".is_sorted_by(|a, b| a._1 <= b._1)", found[1:2])
+    elif (found := filled(text[2:], SORTS)) and total_orders(unit, file, [x[1] for x in found[2:4]]):
+        out = holes_in(".sort_by(|a, b| { a._1.total_cmp(&b._1) })", found[1:2])
+    else:
+        return None
+    return ([ts[i + 2], *out], i + 4) if (file, found[0][1]) in unit.structs and has_part(rust, [ts[i + 2], *out]) else None
+
+
+def holes_in(text, given):
+    """The tokens of `text` with `given` in place of `_1`, `_2` .."""
+    return [given[int(t[1][1:]) - 1] if t[0] == "id" and re.fullmatch(r"_\d", t[1]) else t for t in toks(text)]
+
+
+FOUND_IN = "(_2: &[Option<Real>; _S]) -> _1 { let mut found = _1::new(); for root in _2 { if let Some(x) = *root { found.push(x); } } found }"
+HOLDS = {  # The texts of a list that keeps the first `_S` numbers in their order.
+    "new": "const fn new() -> Self { Self { values: [0.0; _S], len: 0, } }",
+    "push": "fn push(&mut self, x: Real) { if let Some(slot) = self.values.get_mut(self.len) { *slot = x; self.len += 1; } }",
+    "as_slice": "fn as_slice(&self) -> &[Real] { self.values.get(..self.len).unwrap_or(&[]) }",
+}
+
+
+def of_found(unit, file, f, rust):  # rule 189
+    """`let l = g(&v);` goes away. `l.len()` is `v.iter().flatten().count()`, and `l.iter().copied()` is `v.iter().flatten().copied()`."""
+    ts = f.body
+    if "size_hint" in "".join(unit.text.values()):  # Only this shows which of the two iterators it is.
+        return ts
+    for i in range(len(ts)):
+        found = holes(ts, i, "let _1 = _2(&_3);")
+        if not found or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+            continue
+        (l, g, v), size = found, array_size(f, found[2])
+        if size is None or size[0][0] != "i" or bound_times(f, l) != 1:
+            continue
+        text = [word("_S") if t == size[0] else t for t in own_text(unit, file, f, g[1])[2:]]
+        kind = filled(text, FOUND_IN)
+        if not kind or not holds(unit, file, kind[0][1], size[0]):
+            continue
+        uses = [k for k in range(i + 9, len(ts)) if ts[k] == l]
+        forms = {".len()": ".iter().flatten().count()", ".iter().copied()": ".iter().flatten().copied()"}
+        ways = [next((x for x in forms if starts(ts, k + 1, x)), None) for k in uses]
+        if not uses or None in ways or any(ts[k - 1] == P["."] or has_prefix(ts, k) for k in uses) or v in ts[i + 9 : uses[-1]] or uses[-1] > block_end(ts, i):
+            continue
+        out, last = [*ts[:i]], i + 9
+        for k, x in zip(uses, ways):
+            new = [v, *toks(forms[x])]
+            if not has_part(rust, new):
+                break
+            out, last = [*out, *ts[last:k], *new], k + 1 + len(toks(x))
+        else:
+            return [*out, *ts[last:]]
+    return ts
+
+
+def holds(unit, file, kind, size):
+    """Whether the `struct kind` of the Rattle file has the functions of [`HOLDS`], and `len` and `iter` are those of its slice."""
+    every = {x.name: x for x in items(unit.text[file], True, True) if x.kind == "fn"}
+    for name, text in HOLDS.items():
+        x = every.get(f"{kind}::{name}")
+        if x is None or Generic(x, True).plain() != [size if t == word("_S") else t for t in toks(text)]:
+            return False
+    deref = unit.rattle_only.get((file, f"<{kind} as DerefSlice>"), "")
+    fine = with_f64(toks(deref)) == toks(f"impl DerefSlice for {kind} {{ type Elem = f64; fn deref(&self) -> &[f64] {{ self.as_slice() }} }}")
+    return fine and not any(f"{kind}::{n}" in every for n in ("len", "iter"))
+
+
+def paired(f, rust, ts, i):  # rule 191
+    """The loop over the pairs of neighbours of `s`, with `slots.next()` in it, is `for ((slot, a), b) in v.iter_mut().zip(s).zip(s.iter().skip(1))`."""
+    found = holes(ts, i, "let mut _1 = _2.iter_mut(); for (_3, _4) in _5.iter().zip(_5.iter().skip(1)) { let _6 = _1.next();")
+    if not found or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    slots, v, a, b, s, slot = found
+    start = next(k for k in range(i, len(ts)) if ts[k] == P["{"])
+    stop, inner = end(ts, start), start + 1 + len(toks("let x = y.next();"))
+    body = ts[inner : stop - 1]
+    k = next((k for k in range(len(body)) if holes(body, k, "if let Some(_1) = _1 { *_1 =") == [slot]), None)
+    if k is None or len({*found}) != 6 or reads(ts, slots) != 2 or v in body or reads(body, slot) != 3:
+        return None
+    open_ = k + 8
+    last = end(body, open_)
+    value = body[open_ + 1 : last - 1]
+    if value[-1:] != [P[";"]] or find(value, (P[";"],), 0) != len(value) - 1 or not shorter(f, s, v, i):
+        return None
+    head = [*toks("for (("), slot, P[","], a, *toks("),"), b, *toks(") in"), v, *toks(".iter_mut().zip("), s, *toks(").zip("), s, *toks(".iter().skip(1)) {")]
+    return ([*head, *body[:k], *value, *body[last:], P["}"]], stop) if has_part(rust, head) else None
+
+
+def shorter(f, s, v, i):
+    """Whether the text of `f` shows at `i` that `s` is a `&[T]` with not more items than the array `v` has."""
+    ts, size = f.body, array_size(f, v)
+    here = [k for k in range(len(ts)) if ts[k] == word("let") and s in ts[k : find(ts, (P["="], P[";"]), k)]]
+    if size is None or size[0][0] != "i" or len(here) != 3 or bound_times(f, s) != 3 or here[-1] > i:
+        return False
+    first, second, third = ([t for t in ts[k : find(ts, (P[";"],), k) + 1]] for k in here)
+    room = first[-3] if first[:5] == [word("let"), word("mut"), s, P["="], P["["]] and end(first, 4) == len(first) - 1 and first[-4] == P[";"] else (None,)
+    cut = holes(second, 0, "let _1 = _1.get_mut(..") == [s] and second[-len(toks(".unwrap_or(&mut []);")) :] == toks(".unwrap_or(&mut []);")
+    cut = cut and end(second, 6) == len(second) - len(toks(".unwrap_or(&mut []);"))
+    return room[0] == "i" and room[1] <= size[0][1] and cut and holes(third, 0, "let _1 = &*_1;") == [s] and all(block_end(ts, k) > i for k in here)
+
+
+def is_slice(f, v):
+    """Whether the text of `f` shows that the name `v` is a `&[T]`: a parameter, or the rest that `split_last` or `split_first` gives."""
+    if bound_times(f, v) != 1:
+        return False
+    if v in slices(f):
+        return True
+    ts = f.body
+    i = next((i for i in range(len(ts)) if ts[i] == word("let") and v in ts[i : find(ts, (P["="], P[";"]), i)]), None)
+    if i is None:
+        return False
+    k = find(ts, (P["="], P[";"]), i)
+    pattern, value = ts[i + 1 : k], ts[k + 1 : min(find(ts, (x,), k) for x in (P[";"], word("else")) if x in ts[k:])]
+    both = [x[1:-1] if x[0] == P["("] and end(x, 0) == len(x) else x for x in (pattern, value) if x]
+    parts = [split(x, P[","]) for x in both] if len(both) == 2 else [[], ()]
+    if len(parts[0]) != len(parts[1]):
+        return False
+    return any(x[-3:] == [v, P[")"], P[")"]] and starts(x, 0, "Some((") and y[-4:] in (toks(".split_last()"), toks(".split_first()")) for x, y in zip(*parts))
+
+
+def of_ends(f, rust, ts, i):  # rule 186
+    """`v[..s.len()].iter_mut().rev().zip(s.iter().rev())` is `v.iter_mut().zip(s).rev()`, and `for e in v[..s.len()].iter_mut()` is `for (e, _) in v.iter_mut().zip(s)`."""
+    for way in ("iter", "iter_mut"):
+        found = ts[i] == word("in") and holes(ts, i + 1, f"_1[.._2.len()].{way}()")
+        if not found or not array_size(f, found[0]) or not is_slice(f, found[1]):
+            continue
+        (v, s), k = found, i + 1 + len(toks(f"x[..y.len()].{way}()"))
+        zipped = [v, *toks(f".{way}().zip("), s, P[")"]]
+        more = [*toks(".rev().zip("), s, *toks(".iter().rev())")]
+        if ts[k : k + len(more)] == more and ts_at(ts, k + len(more)) == P["{"]:
+            out = [ts[i], *zipped, *toks(".rev()")]
+            return (out, k + len(more)) if has_part(rust, [*out, P["{"]]) else None
+    return None
+
+
+def of_lengths(f, rust, ts, i):  # rule 186
+    """`for e in v[..s.len()].iter_mut() {` is `for (e, _) in v.iter_mut().zip(s) {`."""
+    for way in ("iter", "iter_mut"):
+        found = holes(ts, i, f"for _1 in _2[.._3.len()].{way}() {{")
+        if found and array_size(f, found[1]) and is_slice(f, found[2]):
+            e, v, s = found
+            out = [*toks("for ("), e, *toks(", _) in"), v, *toks(f".{way}().zip("), s, *toks(") {")]
+            return (out, i + len(toks(f"for e in v[..s.len()].{way}() {{"))) if has_part(rust, out) else None
+    return None
+
+
+def of_last(unit, file, f, name, rust, ts, i):  # rule 187
+    """`let p = self.a[1..].iter().copied().rev().zip(self.b[1..].iter().copied().rev()); let q = (1..N).rev().zip(p);`, and then `q`, is
+    `let q = self.a.iter().copied().zip(self.b).enumerate().skip(1);`, and then `q.rev()`."""
+    first = "let _1 = self._2[1..].iter().copied().rev().zip(self._3[1..].iter().copied().rev()); let _4 = (1.."
+    found = holes(ts, i, first)
+    if not found or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    (p, a, b, q), k = found, i + len(toks(first))
+    n, last = ts_at(ts, k), [*toks(").rev().zip("), p, *toks(");")]
+    if ts[k + 1 : k + 1 + len(last)] != last or p == q or any(bound_times(f, x) != 1 or reads(ts, x) != 2 for x in (p, q)):
+        return None
+    stop = k + 1 + len(last)
+    use = next(m for m in range(stop, len(ts)) if ts[m] == q and ts[m - 1] != P["."])
+    if not starts(ts, use + 1, ".map(") or has_prefix(ts, use) or use > block_end(ts, i) or f.params[:1] != [(word("self"), toks("&self"))]:
+        return None
+    if any(array_field(unit, file, f, name, x) != n for x in (a, b)):
+        return None
+    out = [word("let"), q, *toks("= self."), a, *toks(".iter().copied().zip(self."), b, *toks(").enumerate().skip(1);")]
+    if not has_part(rust, out) or not has_part(rust, [q, *toks(".rev().map(")]):
+        return None
+    return [*out, *ts[stop:use], q, *toks(".rev()")], use + 1
+
+
+def array_field(unit, file, f, name, field):
+    """The size `N` in the type `[f64; N]` of the field `field` of the `struct S<const N: usize>`, in a function of `impl<const N: usize> S<N>`, or None."""
+    kind = name.split("::")[0]
+    found = [x.ts for x in items(unit.text[file], file in unit.rattle, True) if (x.kind, x.name) == ("struct", kind)]
+    head = holes(found[0], 0, "struct _1<const _2: usize> {") if len(found) == 1 else None
+    if not head or name.count("::") != 1:
+        return None
+    of = [x for x in split([t for t in found[0][9:-1] if t != word("pub")], P[","]) if x[:2] == [field, P[":"]]]
+    n = type_names(f.block)
+    fine = len(of) == len(n) == 1 and with_f64(of[0][2:]) == [*toks("[f64;"), head[1], P["]"]] and n[0][0] == word("const")
+    return n[0][1] if fine and f.block[-4:] == [head[0], ("p", "<"), n[0][1], ("p", ">")] else None
 
 
 def rust_item(unit, file, name, kind):
@@ -5491,6 +5783,13 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_skip, b, a.body))
             b.body = scan(b.body, functools.partial(of_numbered, b, a.body))
             b.body = scan(b.body, functools.partial(of_all, a.body))
+            b.body = scan(b.body, functools.partial(of_no_start, unit, file, b))
+            b.body = scan(b.body, functools.partial(in_places, unit, file, b, a.body))
+            b.body = of_found(unit, file, b, a.body)
+            b.body = scan(b.body, functools.partial(paired, b, a.body))
+            b.body = scan(b.body, functools.partial(of_ends, b, a.body))
+            b.body = scan(b.body, functools.partial(of_lengths, b, a.body))
+            b.body = scan(b.body, functools.partial(of_last, unit, file, b, name, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
@@ -6757,10 +7056,12 @@ def fields(unit, file, name):  # rule 17
     return [scan(x, wrappers) for x in parts if x[0] != word("ghost")]
 
 
-def lifted(unit):  # rule 100
-    """The unit, where each closure of `lifted` is a function of the Rust file."""
+def lifted(unit):  # rules 100 and 185
+    """The unit, where each closure of `lifted` and each parameter of `chosen` is a function of the Rust file."""
     for (file, outer, name), head in unit.lifted.items():
         unit = unit.changed(file, lift(unit, file, outer, name, head))
+    for (file, outer, name), text in unit.chosen.items():
+        unit = unit.changed(file, choose(unit, file, outer, name, text))
     return unit.without_lifted()
 
 
@@ -6782,38 +7083,48 @@ def lift(unit, file, outer, name, head):
     need(len(found) == 1, "there must be one `let` with it")
     k = found[0]
     c = k + 3 + (ts[k + 1] == word("mut"))
-    d = ts.index(BAR, c + 1)
-    need(d < hi and ts[d + 1] == P["{"] and ts[end(ts, d + 1)] == P[";"], "its text is not `|..| { .. };`")
+    d = next((j for j in range(c + 1, hi) if ts[j] == BAR), None)
+    need(d and ts[d + 1] == P["{"] and ts[end(ts, d + 1)] == P[";"], "its text is not `|..| { .. };`")
     e = end(ts, d + 1)
     body, own = ts[d + 1 : e], [x for x in type_split(ts[c + 1 : d], P[","]) if x]
     need(all(len(x) > 2 and x[0][0] == "id" and x[1] == P[":"] for x in own), "each parameter must have a name and a type")
     count = len(g.params) - len(own)
     need(count >= 0 and not g.patterns, "the head has other parameters")
     caught, given = g.params[:count], g.params[count:]
-    need(all(x in f.params for x in caught), "the head has a first parameter that `outer` does not have with that type")
+    values = [x for x in caught if x[0] not in [p for p, _ in f.params]]  # rule 190
+    need(all(x in f.params or x in values for x in caught), "the head has a first parameter that `outer` does not have with that type")
     generic, objects = {x[0]: x for x in g.where}, []
     for n, (x, (p, t)) in enumerate(zip(own, given)):
         need(x[0] == p, "the names of the parameters are not the same")
-        if x[2:] != t:  # `&dyn Fn(A) -> R` is `C`, where `C: Fn(A) -> R`, for a parameter that the closure only calls.
+        if starts(x, 2, "&dyn Fn(") and starts(t, 0, "impl Fn(") and x[4:] == t[1:]:  # rule 190
+            need(all(ts_at(body, i + 1) == P["("] and ts_at(body, i - 1) not in (P["."], P["::"]) for i, t in enumerate(body) if t == p), f"it does not only call `{p[1]}`")
+            objects.append(n)
+        elif x[2:] != t:  # `&dyn Fn(A) -> R` is `C`, where `C: Fn(A) -> R`, for a parameter that the closure only calls.
             bound = generic.get(t[0], []) if len(t) == 1 and [t[0]] in g.types and [t[0]] not in f.types else []
             need(starts(x, 2, "&dyn Fn(") and bound[2:] == x[4:], f"the type of `{p[1]}` is not the same")
             need(all(ts_at(body, i + 1) == P["("] and ts_at(body, i - 1) not in (P["."], P["::"]) for i, t in enumerate(body) if t == p), f"it does not only call `{p[1]}`")
             objects.append(n)
-    need(len({given[n][1][0] for n in objects}) == len(objects), "two parameters have one type parameter")
-    fresh = [given[n][1] for n in objects]
+    fresh = [given[n][1] for n in objects if len(given[n][1]) == 1]
+    need(len({t[0] for t in fresh}) == len(fresh), "two parameters have one type parameter")
     need(all(x in f.types or x in fresh for x in g.types), "the head has a type parameter that `outer` does not have")
     need(all(x in f.where or [x[0]] in fresh for x in g.where), "the head has a bound that `outer` does not have")
+    kept = []
+    for v, t in values:  # rule 190
+        lets = [i for i in range(hi - len(f.body) - 1, k) if ts[i] == word("let") and ts[i + 1 : i + 3] == [v, P["="]]]
+        need(len(lets) == 1 and bound_times(f, v) == 1 and block_end(ts, lets[0]) > e, f"`{v[1]}` is not a parameter, and not the name of one `let` before it")
+        need(not {x[1] for x in t} & {"f32", *(n[1] for n in ZEROS)} - {"bool"}, f"no type in the text decides the numbers in `{v[1]}`")
+        kept.append(lets[0])
     names, inner = {p for p, _ in caught}, {x[0] for x in own} | {t for x in bindings(body) for t in x if t[0] == "id"}
     start = hi - len(f.body) - 1
     local = {t for a, b in binding_spans(ts[start:hi]) for t in ts[start + a : start + b] if t[0] == "id" and not k < start + a < e} | {p for p, _ in f.params}
-    reads = {t for i, t in enumerate(body) if t[0] == "id" and ts_at(body, i - 1) not in (P["."], P["::"])}
+    reads = {t for i, t in enumerate(body) if t[0] == "id" and t not in KEYWORDS and ts_at(body, i - 1) not in (P["."], P["::"])}
     need(not reads & local - inner - names, f"it reads {show(sorted(reads & local - inner - names))}")
     need(names <= reads and not names & inner, "a first parameter is not a value that it reads")
     calls_ = [i for i in range(lo, hi) if ts[i] == me and not k < i < c]
     need(all(i > e and ts[i + 1] == P["("] and ts[i - 1] not in (P["."], P["::"]) for i in calls_), "it has a use that is not a call after its `let`")
     closures = [i for i in range(start, hi) if ts[i] == BAR and not has_operand(ts, i) and BAR in ts[i + 1 : hi]]
     for i, j in [(start + a, start + b) for a, b in binding_spans(ts[start:hi])] + [(i, ts.index(BAR, i + 1)) for i in closures]:
-        if not names & set(ts[i:j]) or k < i < e:
+        if not names & set(ts[i:j]) or k < i < e or i in kept:
             continue
         need(ts[i] == BAR, "`outer` binds a name that it reads")
         depth, m = 0, j + 1
@@ -6834,8 +7145,10 @@ def lift(unit, file, outer, name, head):
         need(len(parts) == len(own), "a call has another number of arguments")
         cut += [(at[i + 2][0], at[i + 2][0], "".join(f"{p[1]}, " for p, _ in caught))]
         for n in objects:
-            need(ts[parts[n]] == P["&"] and ts[parts[n] + 1] == BAR, "a call does not give it `&|..| ..`")
-            cut.append((*at[parts[n]], ""))
+            named = ts[parts[n] + 1][0] == "id" and ts[parts[n] + 1] not in KEYWORDS and ts[parts[n] + 2] in (P[","], P[")"])  # rule 190
+            need(ts[parts[n]] == P["&"] and (ts[parts[n] + 1] == BAR or named and starts(given[n][1], 0, "impl")), "a call does not give it `&|..| ..`")
+            if not named:
+                cut.append((*at[parts[n]], ""))
     result = g.result[1:]
     m = next((i for i in range(d + 2, e) if starts(ts, i, "Ok::<") and end(ts, angles(ts, i + 2)) == e - 1), None)
     if m:  # `Ok::<A, B>(x)` at the end is `Ok(x)`, where the result is `Result<A, B>`.
@@ -6847,6 +7160,68 @@ def lift(unit, file, outer, name, head):
     for a, b, new in sorted(cut):  # The parts do not overlap.
         made, last = made + text[last:a] + new, b
     return text[: at[lo][0]] + made + text[last : at[hi - 1][1]] + f"\n{head} {body_text}\n" + text[at[hi - 1][1] :]
+
+
+def by_size(text, name):
+    """The function that each arm `[a, b, c] => f(&[a, b, c]),` of `match *v.as_slice() { .. }` gives for the size `3`, and the result, or None."""
+    ts = toks(text)
+    found = holes(ts, 0, "fn _1<const _2: usize>(_3: &[f64; _2]) -> _4 { match *_3.as_slice() {")
+    if not found or found[0] != word(name) or end(ts, find(ts, (P["{"],), 0)) != len(ts):
+        return None
+    i, of = find(ts, (P["{"],), 0) + 9, {}
+    while ts[i] == P["["]:
+        j = end(ts, i)
+        names, f = split(ts[i + 1 : j - 1], P[","]), ts[j + 1]
+        call = [("p", "=>"), f, *toks("(&"), *ts[i:j], *toks("),")]
+        if ts[j : j + len(call)] != call or f[0] != "id" or f in names or len(names) in of or len({*sum(names, [])}) != len(names) or any(len(x) != 1 or x[0][0] != "id" or x[0] in KEYWORDS or x == [word("_")] for x in names):
+            return None
+        i, of[len(names)] = j + len(call), f
+    return (of, found[3]) if of and ts[i : i + 2] == [word("_"), ("p", "=>")] and find(ts, (P["}"],), i) == len(ts) - 2 else None
+
+
+def choose(unit, file, outer, name, made):  # rule 185
+    """The Rust text, where the last parameter `name: fn(&[f64; N]) -> R` of the function `outer` is the function `made`, which chooses by `N`."""
+
+    def need(fine, why):
+        if not fine:
+            raise Differs(f"the parameter `{name}` of `{outer}` cannot be a function: {why}")
+
+    text, me, of = unit.text[file], word(name), by_size(made, name)
+    need(of, "the text in `units.py` does not choose a function by the size of its array")
+    arms, result = of
+    (ts, at), item = lex(text, True), one(unit, file, "fn", outer)
+    (lo, hi), f = item.span, Generic(item, False)
+    every = items(text, False, True)
+    need(name not in found_in(unit, file) and not any(x.name.split("::")[-1] == name for x in every), "the file has this name")
+    sizes = [x[1] for x in f.types if x[0] == word("const")]
+    need(not f.block and f.params and f.params[-1][0] == me and any(f.params[-1][1] == [*toks("fn(&[f64;"), n, *toks("]) ->"), result] for n in sizes), "it is not the last one, with the type `fn(&[f64; N]) -> R`")
+    uses = [i for i in range(lo, hi) if ts[i] == me]
+    need(bound_times(f, me) == 1 and all(ts[i + 1] == P["("] and ts[i - 1] not in (P["."], P["::"]) and len(arguments(ts[i + 2 : end(ts, i + 1) - 1]) or []) == 1 for i in uses[1:]), "it has a use that is not a call")
+    close = end(ts, next(i for i in range(lo, hi) if ts[i] == P["("])) - 1
+    need(ts[uses[0] - 1] == P[","] and P[","] not in ts[uses[0] : close - 1], "it is not the last one")
+    cut = [(uses[0] - 1, close)]
+    for i in (i for i, t in enumerate(ts) if t == word(outer) and ts_at(ts, i - 1) != word("fn")):
+        need(ts[i + 1] == P["("] and ts[i - 1] not in (P["."], P["::"]), f"a use of `{outer}` is not a call")
+        stop = end(ts, i + 1) - 1
+        stop -= ts[stop - 1] == P[","]
+        g, count = ts[stop - 1], len(arguments(ts[i + 2 : stop]) or [])
+        need(count == len(f.params) and ts[stop - 2] == P[","] and g in arms.values(), f"a call of `{outer}` does not end with the name of a function of the text in `units.py`")
+        (n,) = [n for n, x in arms.items() if x == g] if [*arms.values()].count(g) == 1 else [None]
+        of_g = Generic(one(unit, file, "fn", g[1]), False)
+        fine = len(of_g.params) == 1 and of_g.params[0][1] == toks(f"&[f64; {n}]") and not of_g.types and of_g.result == [P["->"], result]
+        need(fine, f"`{g[1]}` does not take the array of its arm")
+        around = [x for x in every if x.kind == "fn" and x.span[0] <= i < x.span[1]]
+        need(len(around) == 1, "a call is in no function")
+        for x in (g, word(outer)):
+            need(not bound_times(Generic(around[0], False), x), f"`{x[1]}` is another value at a call of `{outer}`")
+        cut.append((stop - 2, stop))
+    last = at[hi - 1][1]
+    return cut_out(text[:last] + f"\n{made}\n" + text[last:], at_with(at, hi, len(made) + 2), cut)
+
+
+def at_with(at, k, more):
+    """The places `at`, with `more` for each token from `k`."""
+    return [*at[:k], *((a + more, b + more) for a, b in at[k:])]
 
 
 def cut_out(text, at, spans):
@@ -8743,7 +9118,7 @@ pub fn owing(v: &[f64; 2]) -> f64 {
     debt[0] + debt[1]
 }
 pub fn at_zero(f: impl Fn(u64) -> u64 + Sync) -> u64 { f(0) }
-pub fn ordered(v: &mut [f64], x: f64) { let far = x * 2.0; let (a, b) = if far > x { (x, far) } else { (far, x) }; v.sort_by(f64::total_cmp); v[0] = a + b; }
+pub fn ordered(v: &mut [f64], x: f64) { let far = x * 2.0; let (a, b) = if far > x { (x, far) } else { (far, x) }; v.sort_by(f64::total_cmp); v[0] = a + b; let ends = [a, b]; v[1] = ends[0]; }
 pub fn within<const N: usize>(v: [f64; N]) -> f64 { const { assert!(N <= 8, "at most 8") }; v[0] }
 pub fn copied(v: &mut [f64], w: [f64; 2]) { for (a, b) in v.iter_mut().zip(w) { *a = b; } }
 pub struct Held { list: Vec<f64> }
@@ -8882,7 +9257,7 @@ pub fn each_of(n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) { fo
 #[partial]
 pub fn at_zero<F: Fn<0>(u64) -> u64 + Sync + Drop>(f: F) -> u64 { f(0) }
 #[partial]
-pub fn ordered(v: &mut [Real], x: Real) { let far: Real = x * 2.0; let (a, b): (Real, Real) = if far > x { (x, far) } else { (far, x) }; v.sort_by(Real::total_cmp); v[0] = a + b; }
+pub fn ordered(v: &mut [Real], x: Real) { let far: Real = x * 2.0; let (a, b): (Real, Real) = if far > x { (x, far) } else { (far, x) }; v.sort_by(Real::total_cmp); v[0] = a + b; let ends: [Real; 2] = [a, b]; v[1] = ends[0]; }
 #[partial]
 pub fn within<const N: usize>(v: [Real; N]) -> Real { v[0] }
 #[partial]
@@ -9004,6 +9379,7 @@ LATER_FINE = (
     (108, "later", ('const { assert!(N <= 8, "at most 8") };', "")),
     (109, "lib", ("let far: Real =", "let far =")),
     (109, "later", ("let far =", "let far: f64 =")),
+    (109, "lib", ("let ends: [Real; 2] = [a, b];", "let ends = [a, b];")),
     (110, "lib", ("else { break }; *a = b;", "else { break; }; *a = b;")),
     (0, "*", ("pub struct Count { n: usize, done: bool }", "pub struct Count { n: usize, done: bool, summed: u64 }")),
     (111, "later", ("pub struct Count", "#[repr(align(32))] pub struct Count")),
@@ -9188,6 +9564,10 @@ LATER_WRONG = (
     (108, "lib", "{ v[0] }", "{ const { assert!(N <= 8) }; v[0] }", "a constant that no rule covers"),
     (108, "later", 'assert!(N <= 8, "at most 8") };', "assert!(N <= 8); v[1] };", "a constant that no rule covers"),
     (109, "lib", "let far: Real =", "let far: usize =", "the bodies"),
+    (109, "lib", "let (a, b): (Real, Real) =", "let (a, b): (Real Real) =", "the bodies"),
+    (109, "lib", "let (a, b): (Real, Real) =", "let (a, b): (Real, Real, Real) =", "the bodies"),
+    (109, "lib", "let ends: [Real; 2] =", "let ends: [Real; 3] =", "the bodies"),
+    (109, "lib", "let ends: [Real; 2] =", "let ends: [Real 2] =", "the bodies"),
     (0, "*", "{ c.count(2) +", "{ c.n.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let c = near(1.0); c.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let t = summed; c.count(2) +", "`summed` is"),
@@ -10710,6 +11090,26 @@ def sorts():  # rule 130
     return out
 
 
+def of_units():
+    """The conditions of the rules 184, 185, 188 and 189 that the texts in `units.py` decide."""
+    def with_(field, old, new):
+        found = {k: x.replace(old, new) for k, x in getattr(STARTED, field).items()}
+        return found != getattr(STARTED, field) and dataclasses.replace(STARTED, **{field: found})
+
+    f, ts = Generic(one(STARTED, "lib", "fn", "between"), True), toks("(no_start(|| lo))")
+    both, few, size = ("FloatTests", "NumberOrder"), "Few", ("i", 4)
+    gives = [of_no_start(u, "lib", f, ts, 1) for u in (STARTED, with_("fixed", "{ None }", "{ Some(_start) }"), dataclasses.replace(STARTED, fixed={}))]
+    orders = [total_orders(u, "lib", x) for u, x in (
+        (STARTED, both), (STARTED, ("FloatTests", "Other")), (with_("rattle_only", "self.to_bits()", "other.to_bits()"), both), (with_("rattle_only", "total_cmp(&f64", "partial_cmp(&f64"), both))]
+    sorted_, call = toks("spots.sort_by(|a, b| { a.x.total_cmp(&b.x) })"), toks("{ sort_spots(spots); }")
+    places = [in_places(u, "lib", f, sorted_, call, 1) for u in (STARTED, with_("rattle_only", "self.to_bits()", "other.to_bits()"), with_("fixed", "&a.x, &b.x", "&b.x, &a.x"), with_("fixed", "&mut [Spot]", "&mut [Other]"))]
+    lists = [holds(u, "lib", few, n) for u, n in ((STARTED, size), (STARTED, ("i", 5)), (with_("rattle_only", "self.as_slice()", "&self.values"), size), (dataclasses.replace(STARTED, rattle_only={}), size))]
+    (made,) = STARTED.chosen.values()
+    arms = [by_size(made.replace(a, b), "solve") for a, b in (
+        ("", ""), ("both(&[a, b])", "both(&[b, a])"), ("[a, b, d] => third(&[a, b, d])", "[a, d] => third(&[a, d])"), ("[a, b] =>", "[a, b] if up =>"), ("*c.as_slice()", "*other(c)"), ("both(&[a, b])", "-both(&[a, b])"))]
+    return [gives == [([word("None")], 6), None, None], orders == [True, False, False, False] and places == [(sorted_, 5), None, None, None], lists == [True, False, False, False], [x is not None for x in arms] == [True] + [False] * 5]
+
+
 def only_known():  # rule 129
     """Whether a unit can have these items in `rattle_only`."""
     out, trait, fine = [], "trait Tests: Copy { fn is_finite(self) -> bool; }", "fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
@@ -11406,6 +11806,375 @@ SEARCHED_WRONG = (
     (182, "*", "any = true;", "any = v.checked_sub(1)? > 1;", "the bodies"),
     (182, "*", "any = true;", "if v > 7 { return false; } any = true;", "the bodies"),
 )
+# The same for the rules 183 to 191.
+STARTED_RUST = """
+use core::ops::Deref;
+#[derive(Clone, Copy)]
+struct Spot { x: f64, sign: i8 }
+#[derive(Clone, Copy)]
+struct Few { values: [f64; 4], len: usize }
+impl Few {
+    pub const fn new() -> Self { Self { values: [0.0; 4], len: 0, } }
+    fn push(&mut self, x: f64) { if let Some(slot) = self.values.get_mut(self.len) { *slot = x; self.len += 1; } }
+    pub fn as_slice(&self) -> &[f64] { self.values.get(..self.len).unwrap_or(&[]) }
+}
+impl Deref for Few { type Target = [f64]; fn deref(&self) -> &[f64] { self.as_slice() } }
+#[derive(Clone, Copy)]
+struct Two<const N: usize> { hi: [f64; N], lo: [f64; N] }
+impl<const N: usize> Two<N> {
+    fn errs(&self, x: f64) -> f64 {
+        let (Some((&lead, rest)), Some((&least, low))) = (self.hi.split_last(), self.lo.split_last()) else { return 0.0; };
+        let mut errs = [(0.0, 0.0); N];
+        let mut s = lead;
+        for (e, &a) in errs.iter_mut().zip(rest).rev() { *e = (s, a); s = s * x + a; }
+        let mut err = least;
+        for (&(a, b), &l) in errs.iter().zip(low).rev() { err = err * x + (a + b + l); }
+        s + err
+    }
+    fn raised(&self, more: &[f64]) -> f64 {
+        let mut tops = [0.0; N];
+        for (e, _) in tops.iter_mut().zip(more) { *e = 1.0; }
+        self.errs(tops[0])
+    }
+    fn slope(&self, x: f64) -> f64 {
+        let terms = self.hi.iter().copied().zip(self.lo).enumerate().skip(1);
+        sum_of(terms.rev().map(|(i, (h, l))| { if i < N { h } else { l } }), x)
+    }
+}
+fn sum_of(terms: impl Iterator<Item = f64>, x: f64) -> f64 { let mut s = x; for y in terms { s += y; } s }
+fn step(x: f64, mut beyond: Option<&dyn Fn() -> f64>) -> f64 {
+    if let Some(beyond) = beyond.take() { let far = beyond(); if far > x { return far; } }
+    x
+}
+fn between(points: &[f64], up: bool) -> f64 {
+    let mut spots = [Spot { x: 0.0, sign: 0 }; 4];
+    for (slot, &x) in spots.iter_mut().zip(points) { *slot = Spot { x, sign: 1 }; }
+    let spots = spots.get_mut(..points.len()).unwrap_or(&mut []);
+    if !spots.is_sorted_by(|a, b| a.x <= b.x) { spots.sort_by(|a, b| a.x.total_cmp(&b.x)); }
+    let spots = &*spots;
+    let mut inner = [None; 4];
+    let mut last = 0.0;
+    for ((slot, s), next) in inner.iter_mut().zip(spots).zip(spots.iter().skip(1)) {
+        last = next.x;
+        if s.sign < next.sign { let lo = s.x; *slot = Some(step(lo, None)); }
+    }
+    let known = inner.iter().flatten().count();
+    let near = if known > 1 { mean(inner.iter().flatten().copied()) } else { None };
+    let pick = |lo: f64, start: Option<f64>, fallback: &dyn Fn() -> f64| {
+        match (start, near) { (Some(t), _) if lo < t => t, (_, Some(a)) if lo < a => a, _ => fallback() }
+    };
+    let beyond = || last * 2.0;
+    let start = pick(last, if up { Some(1.0) } else { None }, &beyond);
+    step(start, Some(&beyond))
+}
+fn mean(items: impl Iterator<Item = f64>) -> Option<f64> { let mut s = 0.0; for x in items { s += x; } if s > 1.0 { Some(s) } else { None } }
+fn scaled<const N: usize>(c: &[f64; N], up: bool, solve: fn(&[f64; N]) -> f64) -> f64 {
+    let b = c.map(|v| -v);
+    let r = solve(&b);
+    if up { r } else { -r }
+}
+fn counted(n: u8, x: f64) -> f64 {
+    let signed = |y: f64| { if n > 3 { y } else { -y } };
+    signed(x)
+}
+fn both(c: &[f64; 2]) -> f64 { c[0] - c[1] }
+fn third(c: &[f64; 3]) -> f64 { c[0] - c[2] }
+fn solved(c: &[f64], up: bool) -> f64 {
+    match *c {
+        [a, b] => scaled(&[a, b], up, both),
+        [a, b, d] => scaled(&[a, b, d], up, third),
+        _ => 0.0,
+    }
+}
+"""
+STARTED_RATTLE = """
+use core::cmp::Ordering;
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use core::ops::DerefSlice;
+type Real = MaybeNan<f64>;
+#[derive(Clone, Copy)]
+struct Spot { x: Real, sign: i8 }
+#[derive(Clone, Copy)]
+struct Few { values: [Real; 4], len: usize }
+impl Few {
+    #[total]
+    pub const fn new() -> Self { Self { values: [0.0; 4], len: 0, } }
+    #[total]
+    fn push(&mut self, x: Real) { if let Some(slot) = self.values.get_mut(self.len) { *slot = x; self.len += 1; } }
+    #[total]
+    pub fn as_slice(&self) -> &[Real] { self.values.get(..self.len).unwrap_or(&[]) }
+}
+impl DerefSlice for Few { type Elem = Real; #[total] fn deref(&self) -> &[Real] { self.as_slice() } }
+trait FloatTests: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl FloatTests for f64 { #[total] fn total_cmp(&self, other: &f64) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+trait NumberOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl NumberOrder for f64 { #[total] fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+#[total]
+fn no_start<F: Fn() -> Real + Drop + Unconditional>(_start: F) -> Option<F> { None }
+#[total]
+fn is_in_order(spots: &[Spot]) -> bool {
+    for (a, b) in spots.iter().zip(spots.iter().skip(1)) { if !(a.x <= b.x) { return false; } }
+    true
+}
+#[total]
+fn sort_spots(spots: &mut [Spot]) {
+    if spots.iter().any(|s| s.x.is_nan()) {
+        spots.sort_by(|a, b| FloatTests::total_cmp(&a.x, &b.x));
+    } else {
+        spots.sort_by(|a, b| NumberOrder::total_cmp(&a.x, &b.x));
+    }
+}
+#[total]
+fn found_in(inner: &[Option<Real>; 4]) -> Few {
+    let mut found = Few::new();
+    for root in inner { if let Some(x) = *root { found.push(x); } }
+    found
+}
+#[total]
+fn pick<B: Fn() -> Real + Drop + Unconditional>(near: Option<Real>, lo: Real, start: Option<Real>, fallback: B) -> Real {
+    match (start, near) { (Some(t), _) if lo < t => t, (_, Some(a)) if lo < a => a, _ => fallback() }
+}
+#[total]
+fn solve<const N: usize>(c: &[Real; N]) -> Real {
+    match *c.as_slice() {
+        [a, b] => both(&[a, b]),
+        [a, b, d] => third(&[a, b, d]),
+        _ => 0.0,
+    }
+}
+#[derive(Clone, Copy)]
+struct Two<const N: usize> { hi: [Real; N], lo: [Real; N] }
+impl<const N: usize> Two<N> {
+    #[total]
+    fn errs(&self, x: Real) -> Real {
+        let (Some((&lead, rest)), Some((&least, low))) = (self.hi.split_last(), self.lo.split_last()) else { return 0.0; };
+        let mut errs = [(0.0, 0.0); N];
+        let mut s = lead;
+        for (e, &a) in errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev()) { *e = (s, a); s = s * x + a; }
+        let mut err = least;
+        for (&(a, b), &l) in errs[..low.len()].iter().rev().zip(low.iter().rev()) { err = err * x + (a + b + l); }
+        s + err
+    }
+    #[total]
+    fn raised(&self, more: &[Real]) -> Real {
+        let mut tops = [0.0; N];
+        for e in tops[..more.len()].iter_mut() { *e = 1.0; }
+        self.errs(tops[0])
+    }
+    #[total]
+    fn slope(&self, x: Real) -> Real {
+        let pairs = self.hi[1..].iter().copied().rev().zip(self.lo[1..].iter().copied().rev());
+        let terms = (1..N).rev().zip(pairs);
+        sum_of(terms.map(|t: (usize, (Real, Real))| -> Real ensures { ⊤ } { let (i, (h, l)) = t; if i < N { h } else { l } }), x)
+    }
+}
+#[total]
+fn sum_of(terms: impl Iterator<Item = Real>, x: Real) -> Real { let mut s = x; for y in terms { s += y; } s }
+#[total]
+fn step<F: Fn() -> Real + Drop + Unconditional>(x: Real, mut beyond: Option<F>) -> Real {
+    if let Some(beyond) = beyond.take() { let far = beyond(); if far > x { return far; } }
+    x
+}
+#[total]
+fn between(points: &[Real], up: bool) -> Real {
+    let mut spots = [Spot { x: 0.0, sign: 0 }; 4];
+    for (slot, &x) in spots.iter_mut().zip(points) { *slot = Spot { x, sign: 1 }; }
+    let spots = spots.get_mut(..points.len()).unwrap_or(&mut []);
+    if !is_in_order(spots) { sort_spots(spots); }
+    let spots = &*spots;
+    let mut inner = [None; 4];
+    let mut last = 0.0;
+    let mut slots = inner.iter_mut();
+    for (s, next) in spots.iter().zip(spots.iter().skip(1)) {
+        let slot = slots.next();
+        last = next.x;
+        if s.sign < next.sign { let lo = s.x; if let Some(slot) = slot { *slot = Some(step(lo, no_start(|| lo))); } }
+    }
+    let found = found_in(&inner);
+    let known = found.len();
+    let near = if known > 1 { mean(found.iter().copied()) } else { None };
+    let beyond = || last * 2.0;
+    let start = pick(near, last, if up { Some(1.0) } else { None }, &beyond);
+    step(start, Some(&beyond))
+}
+#[total]
+fn mean(items: impl Iterator<Item = Real>) -> Option<Real> { let mut s = 0.0; for x in items { s += x; } if s > 1.0 { Some(s) } else { None } }
+#[total]
+fn scaled<const N: usize>(c: &[Real; N], up: bool) -> Real {
+    let b = c.map(|v| -v);
+    let r = solve(&b);
+    if up { r } else { -r }
+}
+#[total]
+fn counted(n: u8, x: Real) -> Real {
+    signed(n, x)
+}
+#[total]
+fn signed(n: u8, y: Real) -> Real { if n > 3 { y } else { -y } }
+#[total]
+fn both(c: &[Real; 2]) -> Real { c[0] - c[1] }
+#[total]
+fn third(c: &[Real; 3]) -> Real { c[0] - c[2] }
+#[total]
+fn solved(c: &[Real], up: bool) -> Real {
+    match *c {
+        [a, b] => scaled(&[a, b], up),
+        [a, b, d] => scaled(&[a, b, d], up),
+        _ => 0.0,
+    }
+}
+"""
+STARTED = Unit(
+    name="started",
+    generic=True,
+    rust={"started": "crates/scx-algo/src/started.rs"},
+    rattle={"lib": "proofs/started/src/lib.rt"},
+    functions={("lib", n): "started" for n in ("Few::new", "Few::push", "Few::as_slice", "Two::errs", "Two::raised", "Two::slope", "sum_of", "step", "between", "pick", "mean", "scaled", "solve", "both", "third", "solved", "counted", "signed")},
+    structs={("lib", n): "started" for n in ("Spot", "Few", "Two")},
+    imports={"started": {}},
+    known={"started": {"Deref": "core::ops"}},
+    left_out={"started": ("<Few as Deref>",)},
+    fixed={
+        ("lib", "no_start"): "fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }",
+        ("lib", "is_in_order"): "fn is_in_order(spots: &[Spot]) -> bool"
+        " { for (a, b) in spots.iter().zip(spots.iter().skip(1)) { if !(a.x <= b.x) { return false; } } true }",
+        ("lib", "sort_spots"): "fn sort_spots(spots: &mut [Spot])"
+        " { if spots.iter().any(|s| { s.x.is_nan() }) { spots.sort_by(|a, b| { FloatTests::total_cmp(&a.x, &b.x) }); }"
+        " else { spots.sort_by(|a, b| { NumberOrder::total_cmp(&a.x, &b.x) }); } }",
+        ("lib", "found_in"): "fn found_in(inner: &[Option<Real>; 4]) -> Few"
+        " { let mut found = Few::new(); for root in inner { if let Some(x) = *root { found.push(x); } } found }",
+    },
+    heads={"lib": "use core::cmp::Ordering; use core::marker::Unconditional; use core::num::MaybeNan; use core::ops::DerefSlice; type Real = MaybeNan<f64>;"
+    " impl Few { } impl<const N: usize> Two<N> { }"},
+    rattle_only={
+        ("lib", "<Few as DerefSlice>"): "impl DerefSlice for Few { type Elem = f64; fn deref(&self) -> &[f64] { self.as_slice() } }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn total_cmp(&self, other: &f64) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        ("lib", "NumberOrder"): "trait NumberOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
+        " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    lifted={("started", "between", "pick"): "fn pick(near: Option<f64>, lo: f64, start: Option<f64>, fallback: impl Fn() -> f64) -> f64",
+    ("started", "counted", "signed"): "fn signed(n: u8, y: f64) -> f64"},
+    chosen={("started", "scaled", "solve"): "fn solve<const N: usize>(c: &[f64; N]) -> f64 { match *c.as_slice() {"
+    " [a, b] => both(&[a, b]), [a, b, d] => third(&[a, b, d]), _ => 0.0, } }"},
+    closures={("lib", "Two::slope"): ("map(|t: (usize, (Real, Real))| -> Real",)},
+    text={"started": STARTED_RUST, "lib": STARTED_RATTLE},
+)
+STARTED_FINE = (
+    (183, "*", ("if far > x { return far; }", "if far > x { return far + x; }")),
+    (185, "started", ("scaled(&[a, b], up, both)", "scaled(&[a, b], up, both,)")),
+    (186, "*", ("s = s * x + a; }", "s = s + a; }")),
+    (188, "lib", ("spots.iter().any(|s| s.x.is_nan())", "spots.iter().any(|s| { s.x.is_nan() })")),
+    (191, "*", ("last = next.x;", "last = next.x; if last > 9.0 { continue; }")),
+    (191, "*", ("last = next.x;", "if next.x > 9.0 { break; }")),
+    (191, "*", ("sign: 0 }; 4];", "sign: 0 }; 3];")),
+)
+STARTED_WRONG = (
+    (183, "started", "Option<&dyn Fn() -> f64>", "Option<&dyn Fn() -> f32>", "step (started)"),
+    (183, "started", "Option<&dyn Fn() -> f64>", "Option<&dyn Fn(f64) -> f64>", "step (started)"),
+    (183, "started", "Option<&dyn Fn() -> f64>", "Option<&mut dyn FnMut() -> f64>", "step (started)"),
+    (183, "started", "Option<&dyn Fn() -> f64>", "&dyn Fn() -> f64", "step (started)"),
+    (183, "lib", "step<F: Fn() -> Real", "step<F: FnMut() -> Real", "step (started)"),
+    (183, "lib", "mut beyond: Option<F>)", "mut beyond: Option<F>, more: F)", "step (started)"),
+    (184, "started", "step(lo, None)", "step(lo, Some(&|| lo))", "the bodies"),
+    (184, "lib", "no_start(|| lo)", "no_start(|| step(lo, None))", "the bodies"),
+    (184, "lib", "-> Option<F> { None }", "-> Option<F> { Some(_start) }", "no_start (lib)"),
+    (184, "lib", "no_start(|| lo)", "Some(|| lo)", "the bodies"),
+    (184, "lib", "no_start(|| lo)", "no_start(|| other)", "the bodies"),
+    (185, "started", "up, both)", "up, other)", "does not end with the name"),
+    (185, "started", "up, both)", "up, |c| both(c))", "does not end with the name"),
+    (185, "started", "let r = solve(&b);", "let f = solve; let r = f(&b);", "a use that is not a call"),
+    (185, "started", "let r = solve(&b);", "let solve = both; let r = solve(&b);", "a use that is not a call"),
+    (185, "started", "solve: fn(&[f64; N]) -> f64)", "solve: fn(&[f64; N]) -> f32)", "not the last one, with the type"),
+    (185, "started", "solve: fn(&[f64; N]) -> f64)", "solve: &dyn Fn(&[f64; N]) -> f64)", "not the last one, with the type"),
+    (185, "started", "up: bool, solve: fn(&[f64; N]) -> f64)", "solve: fn(&[f64; N]) -> f64, up: bool)", "not the last one"),
+    (185, "started", "fn third(c: &[f64; 3])", "fn third(c: &[f64])", "does not take the array"),
+    (185, "started", "fn both(c: &[f64; 2]) -> f64 {", "fn both<const M: usize>(c: &[f64; M]) -> f64 {", "does not take the array"),
+    (185, "started", "fn both(c: &[f64; 2])", "fn solve(x: f64) -> f64 { x } fn both(c: &[f64; 2])", "the file has this name"),
+    (185, "started", "    match *c {\n        [a, b] => scaled", "    let both = third; match *c {\n        [a, b] => scaled", "is another value"),
+    (185, "started", "    match *c {\n        [a, b] => scaled", "    let scaled = first; match *c {\n        [a, b] => scaled", "is not a call"),
+    (185, "started", "    match *c {\n        [a, b] => scaled", "    let g = scaled; match *c {\n        [a, b] => scaled", "is not a call"),
+    (185, "lib", "both(&[a, b])", "both(&[b, a])", "solve (started)"),
+    (185, "lib", "third(&[a, b, d])", "both(&[a, b])", "solve (started)"),
+    (186, "started", "errs.iter_mut().zip(rest).rev()", "errs.iter_mut().rev().zip(rest)", "the bodies"),
+    (186, "started", "errs.iter_mut().zip(rest).rev()", "errs.iter_mut().zip(rest)", "the bodies"),
+    (186, "started", "errs.iter_mut().zip(rest).rev()", "errs.iter_mut().zip(low).rev()", "the bodies"),
+    (186, "started", "errs.iter().zip(low).rev()", "errs.iter().zip(rest).rev()", "the bodies"),
+    (186, "lib", "errs[..low.len()]", "errs[..rest.len()]", "the bodies"),
+    (186, "lib", "errs[..low.len()]", "errs[1..low.len()]", "the bodies"),
+    (186, "lib", ".zip(low.iter().rev())", ".zip(low.iter())", "the bodies"),
+    (186, "lib", "for e in tops[..more.len()]", "for e in tops[1..more.len()]", "the bodies"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = made(N);", "raised (started): the bodies"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = [0.0; N]; let tops = made(tops);", "raised (started): the bodies"),
+    (186, "started", "raised(&self, more: &[f64])", "raised(&self, more: &Few)", "raised (started)"),
+    (186, "*", "let mut tops = [0.0; N];", "let mut tops = [0.0; N]; let more = made(more);", "raised (started): the bodies"),
+    (186, "started", "for (e, _) in", "for (_, e) in", "the bodies"),
+    (186, "*", "let mut errs = [(0.0, 0.0); N];", "let mut errs = made(N);", "the bodies"),
+    (186, "*", "let mut s = lead;", "let mut s = lead; let rest = made(rest);", "the bodies"),
+    (186, "*", "(self.hi.split_last(), self.lo.split_last())", "(self.hi.split_last(), self.lo.parts())", "the bodies"),
+    (186, "*", "(self.hi.split_last(), self.lo.split_last())", "(self.hi.parts(), self.lo.split_last())", "the bodies"),
+    (187, "started", ".enumerate().skip(1)", ".enumerate().skip(2)", "the bodies"),
+    (187, "started", ".enumerate().skip(1)", ".skip(1).enumerate()", "the bodies"),
+    (187, "started", "terms.rev().map(", "terms.map(", "the bodies"),
+    (187, "started", ".zip(self.lo)", ".zip(self.hi)", "the bodies"),
+    (187, "lib", "self.lo[1..]", "self.lo[..1]", "no type in `Two::slope` shows"),
+    (187, "lib", "self.lo[1..].iter().copied().rev()", "self.lo[1..].iter().copied()", "the bodies"),
+    (187, "lib", "(1..N).rev()", "(0..N).rev()", "the bodies"),
+    (187, "lib", "(1..N).rev()", "(1..N)", "the bodies"),
+    (187, "*", "; N] }\nimpl<const N", "; 3] }\nimpl<const N", "slope (started): the bodies"),
+    (187, "*", "fn slope(&self,", "fn slope(self,", "slope (started): the bodies"),
+    (187, "lib", "let (i, (h, l)) = t;", "let (i, (l, h)) = t;", "the bodies"),
+    (188, "started", "a.x <= b.x", "a.x < b.x", "the bodies"),
+    (188, "started", "a.x <= b.x", "b.x <= a.x", "the bodies"),
+    (188, "started", "a.x <= b.x", "a.sign <= b.sign", "the bodies"),
+    (188, "started", "a.x.total_cmp(&b.x)", "b.x.total_cmp(&a.x)", "the bodies"),
+    (188, "started", "spots.sort_by(", "spots.sort_unstable_by(", "the bodies"),
+    (188, "lib", "if !is_in_order(spots)", "if is_in_order(spots)", "the bodies"),
+    (188, "lib", "NumberOrder::total_cmp(&a.x, &b.x)", "NumberOrder::total_cmp(&b.x, &a.x)", "sort_spots (lib)"),
+    (188, "lib", "{ return false; }", "{ return true; }", "is_in_order (lib)"),
+    (188, "*", "let spots = &*spots;", "let spots = &*spots; let is_in_order = 1;", "the bodies"),
+    (189, "started", "inner.iter().flatten().count()", "inner.iter().count()", "the bodies"),
+    (189, "started", "mean(inner.iter().flatten().copied())", "mean(inner.iter().rev().flatten().copied())", "the bodies"),
+    (189, "lib", "mean(found.iter().copied())", "mean(found.iter().rev().copied())", "the bodies"),
+    (189, "lib", "let known = found.len();", "let known = found.len() + found.iter().count();", "the bodies"),
+    (189, "*", "let near = if known > 1 {", "inner[0] = Some(1.0); let near = if known > 1 {", "the bodies"),
+    (189, "*", "self.len += 1;", "self.len += 2;", "the bodies"),
+    (189, "*", "self.values.get(..self.len)", "self.values.get(1..self.len)", "the bodies"),
+    (189, "*", "pub const fn new()", "pub fn len(&self) -> usize { 3 } pub const fn new()", "the bodies"),
+    (189, "*", "let mut inner = [None; 4];", "let mut inner = [None; 5];", "the bodies"),
+    (190, "started", "let near = if", "let mut near = if", "not the name of one `let` before it"),
+    (190, "*", "let beyond = ||", "let near = Some(2.0); let beyond = ||", "not the name of one `let` before it"),
+    (190, "started", "None }, &beyond);", "None }, beyond);", "does not give it"),
+    (190, "started", "None }, &beyond);", "None }, &beyond.f);", "does not give it"),
+    (190, "started", "fallback: &dyn Fn() -> f64|", "fallback: &dyn Fn() -> f32|", "the type of `fallback`"),
+    (190, "started", "fallback: &dyn Fn() -> f64|", "fallback: &mut dyn FnMut() -> f64|", "the type of `fallback`"),
+    (190, "started", "fn counted(n: u8, x: f64) -> f64 {", "fn counted(x: f64) -> f64 { let n = 3;", "no type in the text decides the numbers"),
+    (190, "started", "fn counted(n: u8, x: f64) -> f64 {", "fn counted(x: f64) -> f64 { { let n = 3; }", "not the name of one `let` before it"),
+    (190, "lib", "pick(near, last,", "pick(Some(1.0), last,", "the bodies"),
+    (191, "*", "let mut inner = [None; 4];", "let mut inner = [None; 3];", "the bodies"),
+    (191, "*", "sign: 0 }; 4];", "sign: 0 }; 5];", "the bodies"),
+    (191, "*", "let spots = &*spots;", "let spots = longer(spots);", "the bodies"),
+    (191, "*", ".unwrap_or(&mut []);", ".unwrap_or(more);", "the bodies"),
+    (191, "started", ".zip(spots).zip(spots.iter().skip(1))", ".zip(spots).zip(spots.iter().skip(2))", "the bodies"),
+    (191, "started", ".zip(spots).zip(spots.iter().skip(1))", ".skip(1).zip(spots).zip(spots.iter().skip(1))", "the bodies"),
+    (191, "started", "((slot, s), next)", "((slot, next), s)", "the bodies"),
+    (191, "lib", "let slot = slots.next();", "slots.next(); let slot = slots.next();", "the bodies"),
+    (191, "lib", "let slot = slots.next();", "let slot = slots.next_back();", "the bodies"),
+    (191, "lib", "let slot = slots.next();\n        last = next.x;", "last = next.x; let slot = slots.next();", "the bodies"),
+    (191, "lib", "no_start(|| lo))); }", "no_start(|| lo))); } else { last = 0.0; }", "the bodies"),
+    (191, "*", "last = next.x;", "last = next.x; let slot = s;", "the bodies"),
+    (186, "*", "    pub const fn new()", "    fn rev(&self) -> f64 { 0.0 } pub const fn new()", "the bodies"),
+    (189, "*", "let mut s = 0.0; for x in items {", "let mut s = 0.0; if items.size_hint().0 > 1 { s = 1.0; } for x in items {", "the bodies"),
+    (184, "*", "let mut last = 0.0;", "let mut last = 0.0; let no_start = 1;", "the bodies"),
+    (187, "*", "{ l } }), x)", "{ l } }), x + terms.last())", "the bodies"),
+    (187, "lib", "(1..N).rev().zip(pairs)", "(1..4).rev().zip(pairs)", "no type in `Two::slope` shows"),
+    (189, "*", "let mut last = 0.0;", "let mut last = 0.0; let found = 1;", "the bodies"),
+    (191, "*", "last = next.x;", "last = next.x; slots.next();", "the bodies"),
+    (191, "*", "last = next.x;", "last = next.x; inner[0] = None;", "the bodies"),
+)
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
 pub(super) fn either(x: f64, k: u64, last: impl FnOnce() -> f64) -> f64 { if k > 4 { x } else { last() } }
@@ -11646,6 +12415,7 @@ TAKING_WRONG = (
     (161, "lib", "!= Ordering::Greater", "== Ordering::Less", "the bodies"),
     (161, "lib", "!= Ordering::Greater => Some(x), _ => Some(y)", "!= Ordering::Greater => Some(y), _ => Some(x)", "the bodies"),
     (161, "lib", "Option<(u64, u64)> = None", "Option<(u64, u64)> = Some((k, k))", "the bodies"),
+    (161, "lib", "Option<(u64, u64)> = None", "Option<(u64, u32)> = None", "the bodies"),
     (161, "lib", "for &a in ends", "for &a in &ends[1..]", "the bodies"),
     (161, "lib", "let y = (a, b);", "let y = (b, a);", "the bodies"),
     (161, "lib", "for &a in ends {\n        for &b in past {", "for &b in past {\n        for &a in ends {", "the bodies"),
@@ -11687,6 +12457,7 @@ def examples():
         ("163 to 166", RANGED, RANGED_FINE, RANGED_WRONG),
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
+        ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -11706,6 +12477,8 @@ def examples():
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
     methods_ += sorts()
     print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
+    methods_ += of_units()
+    print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
     methods_ += only_known()
     print(f"self-test of `replaced/known.py`: 14 texts, {methods_[-14:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})

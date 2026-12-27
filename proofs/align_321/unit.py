@@ -41,7 +41,10 @@ UNIT = Unit(
         " those of `IsSteady` (2^499 and 2^-450), the caller must give the limit for the angle between this way and the normal.",
         "For fitted points, the distance of the normal from that of the exact least-squares plane: this is a subject of `fit`. The exact"
         " source frame here has the normal of the fitted plane.",
-        "That `rms` is finite: it can be infinite for finite points.",
+        "That `rms` is finite when the sum of the squares of the distances from the center is above 2^1024 - 2^1007, or when there are"
+        " more than 2^32 points. No case is known where it is infinite.",
+        "That the sum of the squares of the distances from the plane is not above `spread`, as a comment in `fit_primary` says. The comment"
+        " says the same for the eigenvalues of the matrix of the fit, and there it is false by some roundings.",
         "The text of the errors (`Display`).",
     ),
 )

@@ -131,7 +131,8 @@ UNIT = Unit(
         ("lib", "union_of"),
     ),
     not_proved=(
-        "`Item::new`: that the centre is 0 past the last axis",
+        "`Item::new`: that the centre is 0 past the last axis. The library of Rattle does not have two laws for `zip`: `Zips` does not say that"
+        " the left item that `Zip::next` drops keeps its value, and `Zip` has a model, so `dropped` says nothing about the slots that stay",
     ),
     complete=("box_tree",),
 )
