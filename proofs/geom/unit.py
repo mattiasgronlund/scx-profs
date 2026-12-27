@@ -1,0 +1,89 @@
+# Written for solidcorex. Apache-2.0.
+"""The unit of `proofs/geom` for `compare.py`."""
+from units import Unit
+
+GEOM = "crates/scx-algo/src/geom"
+MATH = "scx_num::math"
+VECTOR3 = "scx_num::vector3d"
+
+LINES = (
+    "line_closest_point",
+    "line_point_distance",
+    "line_point_distance_2d",
+    "segment_point_angle_to_perp",
+    "segment_point_distance",
+    "segment_point_distance_2d",
+)
+
+UNIT = Unit(
+    name="geom",
+    generic=True,
+    rust={
+        "line": f"{GEOM}/line.rs",
+        "plane": f"{GEOM}/plane.rs",
+        "num_line": "crates/scx-num/src/line.rs",
+        "math": "crates/scx-num/src/math.rs",
+    },
+    rattle={
+        "lib": "proofs/geom/src/lib.rt",
+        "line_rt": "proofs/geom/src/line.rt",
+        "plane_rt": "proofs/geom/src/plane.rt",
+        "num_line_rt": "proofs/geom/src/num_line.rt",
+    },
+    others={"rt_vectors": "proofs/vectors/src/lib.rt"},
+    taken={(f, n): "rt_vectors" for f in ("line_rt", "plane_rt", "num_line_rt") for n in ("EFF_ZERO", "EFF_ZERO_SQ")}
+    | {(f, n): "lib" for f in ("plane_rt", "num_line_rt") for n in ("INFINITY", "NAN", "ONE", "ZERO")},
+    functions={
+        ("line_rt", "line_line_closest_point"): "line",
+        ("line_rt", "line_plane_intersect"): "line",
+        ("line_rt", "line_plane_intersect_uv"): "line",
+        ("plane_rt", "Plane::new"): "plane",
+        ("plane_rt", "Plane::distance_to"): "plane",
+        ("plane_rt", "intersect_three_planes"): "plane",
+        ("plane_rt", "cramer"): "plane",
+        ("plane_rt", "intersect_two_planes"): "plane",
+        ("plane_rt", "point_project_to_plane"): "plane",
+        ("plane_rt", "project_general"): "plane",
+        ("num_line_rt", "param_along"): "num_line",
+        ("num_line_rt", "param_along_general"): "num_line",
+        ("num_line_rt", "length"): "num_line",
+        ("num_line_rt", "line_closest_point"): "num_line",
+        ("num_line_rt", "line_point_distance"): "num_line",
+        ("num_line_rt", "line_param"): "num_line",
+        ("num_line_rt", "segment_param"): "num_line",
+        ("num_line_rt", "segment_point_distance"): "num_line",
+        ("num_line_rt", "nearest_on_segment"): "num_line",
+        ("num_line_rt", "nearest_on_segment_2d"): "num_line",
+        ("num_line_rt", "line_point_distance_2d"): "num_line",
+        ("num_line_rt", "segment_point_distance_2d"): "num_line",
+        ("num_line_rt", "lift"): "num_line",
+    },
+    imports={
+        "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
+        | {n: "scx_num::line" for n in LINES},
+        "plane": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "UnitVec3": VECTOR3, "Vec3": VECTOR3},
+        "num_line": {
+            "EFF_ZERO_SQ": "crate::math",
+            "Point2": "crate::vector2d",
+            "Point3": "crate::vector3d",
+            "Vec3": "crate::vector3d",
+        },
+    },
+    fixed={},
+    structs={("plane_rt", "Plane"): "plane"},
+    enums={("plane_rt", "PlanesIntersection"): "plane"},
+    known={"num_line": {"HALF_PI": "crate::math"}},
+    heads={
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; pub mod line; pub mod num_line; pub mod plane;'
+        " type Real = MaybeNan<f64>;",
+        "line_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, Vec3};"
+        " pub use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
+        " segment_point_distance, segment_point_distance_2d,}; type Real = MaybeNan<f64>;",
+        "plane_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, UnitVec3, Vec3};"
+        " use crate::{INFINITY, ONE}; type Real = MaybeNan<f64>; impl Plane {}",
+        "num_line_rt": "use core::num::MaybeNan; use ranges::FloatTests; use vectors::{EFF_ZERO_SQ, Point2, Point3, Vec2, Vec3};"
+        " use crate::{INFINITY, NAN, ZERO}; type Real = MaybeNan<f64>;",
+    },
+    left_out={"num_line": ("fn in_range", "fn segment_point_angle_to_perp")},
+    complete=("line", "plane", "num_line"),
+)
