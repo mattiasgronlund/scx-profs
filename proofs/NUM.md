@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the other circles and arcs (from line 1864) in work; lines 869 to 1280, `rad_to_deg` and `det3` in work (crate `plane_frames`) |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the other circles and arcs (from line 1864) in work; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | fits | text and proofs in work |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
@@ -93,6 +93,15 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
 - `Affine::axis_lengths`: "each within `gamma_4` of exact, relatively" is false where the squares underflow or overflow: the scale 1e-170 gives 0, and 1e155 gives inf.
   `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
+- `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
+  - `orthonormal_frame`: "Errors: Non-finite coordinates" is false: X with (NaN, 0, 0) gives `Ok([X, Y])`. (1e-13, 0, 0) gives `NoDirection`.
+  - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
+  - `plane_offset_square_to` moves the normal as a vector. With z stretched by 2, the normal (1,0,1) and the axis (1,0,2) give `Some(0.0)`, but the placed
+    plane is not square to this axis. The true normal (2,0,1) gives `None`. A flat map gives `Some`, and an overflow gives `Some(inf)`.
+  - `rectangle_three_point`, not a square: a cursor on the base line gives a sliver in 12142 of 39204 integer cases, not `None`.
+  - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
+  - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
+    `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
 
 ## Functions with no proof that they end
 
@@ -126,3 +135,4 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
 - `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
+- `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
