@@ -272,13 +272,19 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `ordered_solve`: `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
-- `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
+- `arcs2d`, filters: `tangent_arc_filtered` is within its bounds for all finite inputs (`TangentSafe`). `circle_filtered` and `bisector_filtered` are within
+  their bounds if each coordinate is zero, or at least 2^-917 in size (`CentreInput`, `CircleFilter.circle_input`, `BisectorInput`). For the bisector, only the
+  coordinates of the two ends need this. Open: smaller coordinates that are not zero, in the second tries. A test of 357173 answers found no error above its bound.
 - `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
-  `RadiusLaws`, `UnitLaws`). Open: that the selected middle of the two radius functions is the exact nearest one (the laws say "one of the four exact
-  middles"), and the bound of `third_by_radius_exact` for sizes between about 2^-1023 and 2^-1019.
-- `arcs2d`, false promise (repeated with the real Rust code): the bound of `third_by_radius_exact` is too small for sizes below about 2^-1023. In units of
-  2^-1074, s = (1,0), e = (1,4), h = (40,-40), r = 3 give (4,2) with the bound 2; the nearest exact middle is 2.236 units away. Proved in its place: the error
-  is at most the bound plus 2^-1073.
+  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). `third_by_radius_exact` selects a middle that
+  is almost the nearest: no other try with a finite computed distance is nearer by more than `extra` (`RadiusNearest`).
+- `arcs2d`, false promises of `third_by_radius_exact` (repeated with the real Rust code), with inputs s, e, h, r:
+  - "The first on a tie": (-5,-2), (0,-5), (-20,7), 10 gives the third middle, not the second.
+  - "The nearest", when the distances overflow: (1e308,1), (1e308,-1), (-1.2e308,0), 1e307 gives a farther middle.
+  - "The nearest", when the nearest middle is not representable: (1.7e308,1), (1.7e308,-1), (1.79e308,0), 5e306 gives another middle, not `Unrepresentable`.
+  - The bound can be too small below 2^-1023. In units of 2^-1074, (1,0), (1,4), (40,-40), 3 give (4,2) with the bound 2; the nearest exact middle is 2.236
+    units away. The bound is correct if a coordinate of the answer is above 2^-1023 in size, or if the exact distance from the middle of the chord is at least
+    2^-1024 + 2^-1073. With no condition, the error is at most the bound plus 2^-1073.
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
