@@ -1,6 +1,11 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare.py` compares: one `Unit` for each proved crate of `proofs/`."""
+"""What `compare.py` compares: one `Unit` for each proved crate of `proofs/`.
+
+A crate for a module of `crates/scx-algo` or `crates/scx-num` has its unit in its own folder, in `unit.py`:
+`from units import Unit`, and then `UNIT = Unit(..)`. `--part algo` compares all of them.
+"""
 import dataclasses
+import importlib.util
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -1841,3 +1846,21 @@ PARTS = {
     "log1p": (LOG1P_PART,),
     "exact": (*EXACT, EXACT_DD, INTERVAL),
 }
+
+
+def crate_unit(path):
+    """The `UNIT` of the file `unit.py` of a crate."""
+    spec = importlib.util.spec_from_file_location(f"unit_{path.parent.name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.UNIT
+
+
+# The files import this module, so this must be its last statement.
+PARTS["algo"] = (
+    *EXACT,
+    EXACT_DD,
+    INTERVAL,
+    KRAWCZYK,
+    *(crate_unit(p) for p in sorted((ROOT / "proofs").glob("*/unit.py"))),
+)

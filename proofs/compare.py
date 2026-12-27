@@ -1155,7 +1155,8 @@ def linked_enums(units):
     return {(f"{module(u.rust[f])}::{n}", f"{module(u.rattle[r])}::{n}") for u in units for (r, n), f in u.enums.items()}
 
 
-ALL = [*UNITS, *EXACT]  # The self-test adds the unit of the examples.
+# The self-test adds the unit of the examples.
+ALL = [*UNITS, *EXACT, *(u for u in PARTS["algo"] if u.name not in {x.name for x in (*UNITS, *EXACT, *PARTS["exact"])})]
 LINKED = linked(ALL)
 ENUMS = linked_enums(ALL)
 STRUCTS = {n for u in ALL if u.generic for _, n in u.structs}
