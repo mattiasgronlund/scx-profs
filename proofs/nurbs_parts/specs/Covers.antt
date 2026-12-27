@@ -10,8 +10,9 @@ from Rattle.ranges.types use Extent1d
 from RattleFloats.Ieee use Float, inf, le, lt
 from native.List use length
 from std.Bool use Bool, cond, false, true
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 is_or_not : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
@@ -34,12 +35,12 @@ mod _ (degree : ℕ) (knots : List Float) (domain : Extent1d) (sound : IsKnots d
       let size = sound.2 in
       subst (λ x. le (U i) x ≡ true) (sym sound.6) (sound.4 i (length knots - 1 - degree) omega omega)
 
-  low_side : (side : Approach) (i : ℕ) (u : Float) → After side domain.min (U i) u → (le (U i) domain.min ≡ true) ⊎ (le (U i) u ≡ true)
+  pub low_side : (side : Approach) (i : ℕ) (u : Float) → After side domain.min (U i) u → (le (U i) domain.min ≡ true) ⊎ (le (U i) u ≡ true)
   low_side Below i u (inl it) = inl it
   low_side Below i u (inr it) = inr (weaker (U i) u it)
   low_side Above i u it = it
 
-  high_side : (side : Approach) (i : ℕ) (u : Float) → Before side domain.max (U i) u → (le domain.max (U i) ≡ true) ⊎ (le u (U i) ≡ true)
+  pub high_side : (side : Approach) (i : ℕ) (u : Float) → Before side domain.max (U i) u → (le domain.max (U i) ≡ true) ⊎ (le u (U i) ≡ true)
   high_side Below i u it = it
   high_side Above i u (inl it) = inl it
   high_side Above i u (inr it) = inr (weaker u (U i) it)
@@ -163,3 +164,58 @@ mod _ (degree : ℕ) (knots : List Float) (domain : Extent1d) (sound : IsKnots d
               | inr less ↦ high_any (U (suc last)) (up hi (U (suc last)) q (fine (suc last) omega) less below)
             ] in
           search start last spans_ordered omega end
+
+-- ---- The pieces and a number
+
+-- A piece whose span has the number in its limits: the range clipped to the span, or the range itself for one point
+abbrev pub Placed : {N : Type 0} → (N → Float → Float → N → Type 0) → List Float → Extent1d → N → List (ℕ × N)
+    → (Lo Hi : Float → Type 0) → Type 0
+Placed {N} clips knots domain u out Lo Hi =
+    (k : ℕ) × (i : ℕ) × (part : N) × HasAt out k (i, part)
+    × ((part ≡ u) ⊎ clips u (low_limit domain (knot knots i)) (high_limit domain (knot knots (suc i))) part)
+    × Lo (low_limit domain (knot knots i)) × Hi (high_limit domain (knot knots (suc i)))
+
+mod _ (M : Type 0 → Type 0) (pure : (A : Type 0) → A → M A) (bind : (A B : Type 0) → M A → (A → M B) → M B)
+    (Lo Hi : Float → Type 0) (free_lo : Lo (inf true)) (free_hi : Hi (inf false))
+    (down : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → Lo b → Lo a)
+    (up : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → Hi a → Hi b)
+    (sides : (k : Float) → IsFinite k → M (Hi k ⊎ Lo k))
+    {N : Type 0} (clips : N → Float → Float → N → Type 0)
+    (degree : ℕ) (knots : List Float) (domain : Extent1d) (sound : IsKnots degree knots domain) (u : N) (side : Approach)
+    (e : Float × Float) (out : List (ℕ × N)) where
+  low_limit_at : (a : Float) → IsFinite a → Lo e.0 → IsFinite e.0 → (le a domain.min ≡ true) ⊎ (le a e.0 ≡ true) → Lo (low_limit domain a)
+  low_limit_at a p above q which = elim (is_or_not (le a domain.min)) [
+      | inl yes_it ↦ subst (λ t. Lo (cond t (inf true) a)) (sym yes_it) free_lo
+      | inr no_it ↦ subst (λ t. Lo (cond t (inf true) a)) (sym no_it) (elim which [
+          | inl before ↦ clash before no_it
+          | inr less ↦ down a e.0 p q less above
+        ])
+    ]
+
+  high_limit_at : (b : Float) → IsFinite b → Hi e.1 → IsFinite e.1 → (le domain.max b ≡ true) ⊎ (le e.1 b ≡ true) → Hi (high_limit domain b)
+  high_limit_at b p below q which = elim (is_or_not (le domain.max b)) [
+      | inl yes_it ↦ subst (λ t. Hi (cond t (inf false) b)) (sym yes_it) free_hi
+      | inr no_it ↦ subst (λ t. Hi (cond t (inf false) b)) (sym no_it) (elim which [
+          | inl past ↦ clash past no_it
+          | inr less ↦ up e.1 b q p less below
+        ])
+    ]
+
+  pub place : Tells clips degree knots domain u side e (some out) → Lo e.0 → Hi e.1 → M (Placed clips knots domain u out Lo Hi)
+  place (order, inl (same, (i, at, is))) above below =
+      let inside : suc i < length knots = omega only at.0.1 in
+      let back = not_lt e.0 e.1 order.0 order.1 same in
+      pure _ (0, i, u, subst (λ l. HasAt l 0 (i, u)) (sym is) refl, inl refl,
+        low_limit_at (knot knots i) (sound.3 i (omega only inside)) above order.0 (low_side degree knots domain sound side i e.0 at.1),
+        high_limit_at (knot knots (suc i)) (sound.3 (suc i) inside) below order.1
+          (elim (high_side degree knots domain sound side (suc i) e.0 at.2) [
+            | inl past ↦ inl past
+            | inr less ↦ inr (trans e.1 e.0 (knot knots (suc i)) back less)
+          ]))
+  place (order, inr (more, (first, last, _, at_lo, at_hi, (members, all)))) above below =
+      bind _ _
+        (find degree knots domain sound side e.0 e.1 more first last at_lo at_hi M pure bind Lo Hi free_lo free_hi down up sides
+          order.0 order.1 above below)
+        (λ (i, after, before, wide, low, high).
+          let (k, part, has) = all i after (omega only before) wide in
+          pure _ (k, i, part, has, inr (members k (i, part) has).3, low, high))
