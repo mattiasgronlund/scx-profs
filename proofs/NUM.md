@@ -25,7 +25,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `affine_fit.rs` | 12 | 154 | fits | text and proofs in work |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
 | `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
-| `dense.rs` | 6 | 146 | solve, dense2 | proved, but `affine_solutions` promises only sizes (in work); the text waits for rules in `compare.py` |
+| `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
 | `qp.rs` | 17 | 388 | qp | text and proofs in work |
 | `jet/interval.rs` | 29 | 158 | - | not started |
@@ -114,12 +114,13 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
 - `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
-  but no invariant connects the formulas to the loops. A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+  but no invariant connects the formulas to the loops (in work). A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
-- `dense`: `affine_solutions` has no promise on the numbers of the elimination or on `None`, and a wrong sign there passes the proof. `scx-blend` calls it.
-  `least_squares` and `triangular_factor`: the law on exact numbers is for one reflection, not for all together.
-- `regularized`: no law on exact numbers for the damped normal equations.
+- `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
+  results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
+  The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
+- `regularized`: no law on exact numbers for the damped normal equations (in work).
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
   has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
