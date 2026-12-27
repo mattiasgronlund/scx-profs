@@ -50,13 +50,15 @@ UNIT = Unit(
         "`Solved(y)`: each number of `y` is finite, and each row passes the test of the code on doubles. It is FALSE that each"
         " row holds within `tol`: the slack has the added rounding bound `(n + 1) eps size` (`Faults.wide`)."
         " `Certificate.RowLaw` is the exact promise, for a finite `tol`.",
-        "`Solved(y)` is not proved to be the minimum of the objective. The law `MinimumLaw` is for exact numbers and for a point"
-        " that balances the active rows.",
+        "`Solved(y)` is the minimum only on exact numbers (`Reading.ReadingLaw`): the roots are exact, `tol` is 0, and only a zero pivot"
+        " is not usable. The contract `path` of `run` gives the same steps on doubles. There is no bound on the error of the doubles.",
+        "The contracts of `solve` and `dual_qp` do not carry the steps: no contract says that `run` gets the state of the start, or of the"
+        " round before. They do not exclude a mistake in the multipliers that `solve` gives to `run` between two rounds.",
         "`Infeasible { proven: true }`: `Certificate.CertificateLaw` is the exact promise: no `y` whose `|y_k|` add up to 1 or less"
         " meets the rows exactly. It has no condition on the roundings. It does not exclude a larger `y` (`Excludes.small_row`:"
         " `1e-15 y >= 1` is `proven`, and `y = 1e15` meets it), or a `y` that meets the rows only within `tol`.",
-        "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
-        " `J` passes the trial.",
+        "The contract `path` of `run` speaks only about `Solved`. For `Infeasible` it says nothing about the steps. No law says that the"
+        " method ends before the step limit.",
         "`Infeasible { proven: false }`: nothing about the rows. It comes from a slack that is not finite, a step or a pivot that is not usable,"
         " a certificate test that is false, the step limit, the limit of the rounds, a `y` that is not finite, or a NaN `tol`.",
         "The factor, `J` and the start are the formulas of the code on doubles. The laws of `specs/Minimum.antt` give"
