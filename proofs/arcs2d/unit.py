@@ -18,6 +18,7 @@ BISECTOR = ("bisector_centre_2d", "bisector_exact")
 TANGENT = ("tangent_arc_centre_2d", "tangent_arc_exact")
 THREE = ("three_point_circle_2d", "three_point_exact", "three_point_filtered")
 THIRD = ("shorter_piece_middle_2d", "third_by_sweep_exact", "third_by_sweep_filtered")
+RADIUS = ("third_by_radius_exact",)
 UNITS = ("unit_2d", "unit_between_2d", "left_normal_between_2d")
 
 UNIT = Unit(
@@ -31,6 +32,7 @@ UNIT = Unit(
             "tangent": "proofs/arcs2d/src/tangent.rt",
             "three": "proofs/arcs2d/src/three.rt",
             "third": "proofs/arcs2d/src/third.rt",
+            "radius": "proofs/arcs2d/src/radius.rt",
             "fmath": "proofs/arcs2d/src/fmath.rt"},
     functions={
         **{("lib", n): "math" for n in LIB},
@@ -43,6 +45,7 @@ UNIT = Unit(
         **{("tangent", n): "math" for n in TANGENT},
         **{("three", n): "math" for n in THREE},
         **{("third", n): "math" for n in THIRD},
+        **{("radius", n): "math" for n in RADIUS},
     },
     structs={
         **{("lib", n): "math" for n in ("ArcPoint2", "ArcCircle2", "ThreePointArc2")},
@@ -68,7 +71,7 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
-        " use expansion::Expansion as X; use expansion::{Approx, Expansion}; use vectors::FloatTests; pub mod bisector; mod circle; pub mod tangent; pub mod third; pub mod three; pub mod filter; mod filtered; mod fmath; pub mod square; pub mod units;"
+        " use expansion::Expansion as X; use expansion::{Approx, Expansion}; use vectors::FloatTests; pub mod bisector; mod circle; pub mod tangent; pub mod third; pub mod three; pub mod filter; mod filtered; mod fmath; pub mod radius; pub mod square; pub mod units;"
         " type Real = MaybeNan<f64>;",
         "filter": "use core::num::MaybeNan; use fmath_dd::{two_prod, two_sum}; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>;",
@@ -95,6 +98,9 @@ UNIT = Unit(
         " use crate::filtered::{fe_add_2d, fe_sub_2d, fitted_point}; use crate::units::unit_between_2d;"
         " use crate::{ArcPoint2, ArcRefusal, arc_finite, exact_len2, exact_sub_2d, rounded_once_bound, tan_error};"
         " type Real = MaybeNan<f64>;",
+        "radius": "use core::cmp::Ordering; use core::num::MaybeNan; use expansion::Expansion as X; use expansion::{Approx, Expansion};"
+        " use vectors::FloatTests;"
+        " use crate::{ArcPoint2, ArcRefusal, exact_len2, exact_sub_2d, length_2d, rounded_once_bound, sub_2d}; type Real = MaybeNan<f64>;",
         "fmath": "use crate::Real; use core::num::MaybeNan;",
         "units": "use core::num::MaybeNan; use vectors::FloatTests;"
         " use crate::{ArcRefusal, arc_finite, left_2d, length_2d, sub_2d}; type Real = MaybeNan<f64>;",

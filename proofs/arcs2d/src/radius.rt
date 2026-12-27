@@ -1,0 +1,101 @@
+//! The third point of an arc for a radius.
+//!
+//! The functions follow `crates/scx-num/src/math.rs`. The closure of `filter_map`, its loop and the
+//! closure of `min_by` are functions here. `specs/Radius.antt` has the promises.
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use expansion::Expansion as X;
+use expansion::{Approx, Expansion};
+use vectors::FloatTests;
+
+use crate::{ArcPoint2, ArcRefusal, exact_len2, exact_sub_2d, length_2d, rounded_once_bound, sub_2d};
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const ROUNDED_ONCE: Real = EPSILON;
+
+/// The body of the loop over the two coordinates.
+#[total]
+fn radius_coordinate(mi: &Expansion, ti: Approx, size: Approx, length: Approx, half: Approx, sign: Real) -> Option<Real>
+    requires { specs.Sized 1102 mi.now × specs.Fits 1104 ti × specs.Fits 3322 size × specs.Fits 2214 length × specs.Live length × specs.Fits 1104 half }
+    ensures { specs.IsCoordinate (specs.exactly mi.now) (specs.worth ti) (specs.worth size) (specs.worth length) (specs.worth half) sign result }
+{
+    let offset = sign * ti.mul(size).div(length).mul(half).round();
+    if !offset.is_finite() {
+        return None;
+    }
+    Some(TWO * mi.pow2(-2).add(&X::of(offset)).approx().round())
+}
+
+/// The closure of `filter_map`.
+#[total]
+fn radius_try(m: &[Expansion; 2], turned: [Approx; 2], length: Approx, half: Approx, error: Approx, size: Approx, sign: Real) -> Option<ArcPoint2>
+    requires { specs.Both 1102 (specs.first_of m.now) (specs.second_of m.now) m.now × specs.Fits2 1104 turned × specs.Fits 3322 size × specs.Fits 2214 length × specs.Live length × specs.Fits 1104 half × specs.Fits 1104 error }
+    ensures { specs.IsTry (specs.first_of m.now) (specs.second_of m.now) (specs.worth_0 turned) (specs.worth_1 turned) (specs.worth size) (specs.worth length) (specs.worth half) (specs.worth error) sign result }
+{
+    let x = radius_coordinate(&m[0], turned[0], size, length, half, sign)?;
+    let y = radius_coordinate(&m[1], turned[1], size, length, half, sign)?;
+    let point = [x, y];
+    let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
+        + size.mul(error).round();
+    if point.iter().all(|v| v.is_finite()) && bound.is_finite() {
+        Some(ArcPoint2 { point, bound })
+    } else {
+        None
+    }
+}
+
+/// One step of `min_by`: the first of two equal points stays.
+#[total]
+fn nearer(h: [Real; 2], best: Option<ArcPoint2>, next: Option<ArcPoint2>) -> Option<ArcPoint2>
+    ensures { specs.IsNearer h best next result }
+{
+    let Some(x) = best else {
+        return next;
+    };
+    let Some(y) = next else {
+        return best;
+    };
+    let far = length_2d(sub_2d(x.point, h));
+    let near = length_2d(sub_2d(y.point, h));
+    match f64::from_bits(far.to_bits()).total_cmp(&f64::from_bits(near.to_bits())) {
+        Ordering::Greater => Some(y),
+        _ => Some(x),
+    }
+}
+
+/// The middle for a radius `r >= 0` exactly in expansions but for `k`, each coordinate
+/// rounded once.
+#[total]
+pub fn third_by_radius_exact(s: [Real; 2], e: [Real; 2], h: [Real; 2], r: Real) -> Result<ArcPoint2, ArcRefusal>
+    requires { specs.Finite2 s × specs.Finite2 e × specs.IsFinite r × specs.NotBelow r × specs.same_point s e ≡ specs.no }
+    ensures { specs.IsExactRadius s e h r result }
+{
+    let [cx, cy] = exact_sub_2d(e, s);
+    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
+    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
+    let rx = X::of(r);
+    // 4 k^2 = 4 r^2 - |c|^2
+    let k4 = rx.mul(&rx).pow2(2).sub(&c2);
+    if k4.sign() < 0 {
+        return Err(ArcRefusal::RadiusTooSmall);
+    }
+    let k = k4.pow2(-2).approx().sqrt().round();
+    let big = rx.add(&X::of(k)).approx();
+    let small = c2.pow2(-2).approx().div(big);
+    let length = c2.approx().sqrt();
+    let half = X::of(0.5).approx();
+    let turned = [cy.neg().approx(), cx.approx()];
+    let error = X::of(TWO * ROUNDED_ONCE).approx();
+    // The pin's order: k + r, k - r, r - k, -k - r.
+    let a = radius_try(&m, turned, length, half, error, big, ONE);
+    let b = radius_try(&m, turned, length, half, error, small, -ONE);
+    let c = radius_try(&m, turned, length, half, error, small, ONE);
+    let d = radius_try(&m, turned, length, half, error, big, -ONE);
+    nearer(h, nearer(h, nearer(h, a, b), c), d).ok_or(ArcRefusal::Unrepresentable)
+}
