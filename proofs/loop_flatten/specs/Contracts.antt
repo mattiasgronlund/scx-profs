@@ -1,14 +1,18 @@
 from Prim.Native.Nat use suc, ℕ
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌
 from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
 from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
-from Rattle.loop_flatten.types use LoopPlane, Places
-from Rattle.std.specs.Collections.Hashed use lookup
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.loop_flatten.specs.Counts use is_closed
+from Rattle.loop_flatten.types use Flat, LoopPlane, Places
+from Rattle.std.specs.Collections.Hashed use Map, lookup
 from Rattle.vectors.specs.Formulas use dot, gap, zero
 from Rattle.vectors.types use Point3
-from RattleFloats.Ieee use Float
-from native.List use length
-from std.Bool use Bool, cond
+from RattleFloats.Ieee use Float, lt
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -56,3 +60,87 @@ Adds keys p old new i =
     (k : List ℕ) × IsKey p k
     × (((place k keys ≡ some i) × Indexes keys new × (new.at ≡ old.at))
       ⊎ ((place k keys ≡ none) × (i ≡ length keys) × Indexes (keys ++ [ k ]) new × (new.at ≡ old.at ++ [ p ])))
+
+-- The points that the indices lead to.
+abbrev pub present : List (Point3 Float) → List ℕ → List (Point3 Float)
+present _ [] = []
+present places (i ∷ ring) = elim (get_elem? places i) [ some p ↦ p ∷ present places ring | none ↦ present places ring ]
+
+-- The largest height of the points, as the floats give it. A height that is NaN does not count.
+-- The largest absolute height over the plane, from `most` on. A height that is NaN does not count.
+abbrev pub tallest : LoopPlane → Float → List (Point3 Float) → Float
+tallest _ most [] = most
+tallest plane most (p ∷ rest) = tallest plane (greatest most (abs (height plane p))) rest
+
+-- The rounded value of `Flat::residual`.
+abbrev pub residual : Flat → List (Point3 Float) → Float
+residual l places = tallest l.plane zero (present places l.ring)
+
+-- The same number of lines, each with the same number of points.
+abbrev pub SameSizes : (old new : List (MutValue (List (Point3 Float)))) → Type 0
+SameSizes [] [] = Unit
+SameSizes (x ∷ xs) (y ∷ ys) = (length x.old ≡ length y.old) × SameSizes xs ys
+SameSizes _ _ = ⊥
+
+-- `R` is true for each two points at the same position, and the two lists have the same length.
+abbrev pub EachPoint : (Point3 Float → Point3 Float → Type 0) → (old new : List (Point3 Float)) → Type 0
+EachPoint _ [] [] = Unit
+EachPoint R (p ∷ ps) (q ∷ qs) = R p q × EachPoint R ps qs
+EachPoint _ _ _ = ⊥
+
+-- The same for the points of all lines. The number of the lines is the same too.
+abbrev pub EachLine : (Point3 Float → Point3 Float → Type 0) → (old new : List (MutValue (List (Point3 Float)))) → Type 0
+EachLine _ [] [] = Unit
+EachLine R (x ∷ xs) (y ∷ ys) = EachPoint R x.old y.old × EachLine R xs ys
+EachLine _ _ _ = ⊥
+
+-- The corners of all loops, one after the other.
+abbrev pub rings : List Flat → List ℕ
+rings [] = []
+rings (l ∷ rest) = l.ring ++ rings rest
+
+-- If the list has the number.
+abbrev pub index_in : ℕ → List ℕ → Bool
+index_in _ [] = false
+index_in n (i ∷ rest) = cond (is_eq (nat_cmp i n)) true (index_in n rest)
+
+-- The point after the call. If the map has the key, and its index is a corner of a loop, then it is the place of that index.
+-- Else it is the point itself.
+abbrev pub landed : Map (List ℕ) ℕ → List Flat → List (Point3 Float) → List ℕ → Point3 Float → Point3 Float
+landed index loops places k p =
+    elim (lookup index (same k)) [
+      | some i ↦ cond (index_in i (rings loops)) (elim (get_elem? places i) [ some to ↦ to | none ↦ p ]) p
+      | none ↦ p
+    ]
+
+-- The new point is what the map gives for a key of the old point.
+abbrev pub Lands : Map (List ℕ) ℕ → List Flat → List (Point3 Float) → (old new : Point3 Float) → Type 0
+Lands index loops places p q = (k : List ℕ) × IsKey p k × (q ≡ landed index loops places k p)
+
+-- The loops come from different closed lines, in the order of the lines. A ring has one corner for each point of
+-- its line but the last one.
+abbrev pub Kept : List Flat → List (MutValue (List (Point3 Float))) → Type 0
+Kept loops [] = loops ≡ []
+Kept loops (line ∷ rest) =
+    Kept loops rest
+    ⊎ ((l : Flat) × (others : List Flat) × (loops ≡ l ∷ others) × (is_closed line.old ≡ true)
+      × (length line.old ≡ suc (length l.ring)) × Kept others rest)
+
+-- 1e-6 as a float, by its bits.
+abbrev pub limit : Float
+limit = lit 4517329193108106637
+
+-- The test of the function at its end, for one loop: the residual is a number, and it is not above the limit.
+abbrev pub IsFlat : List (Point3 Float) → Flat → Type 0
+IsFlat places l = (is_nan (residual l places) ≡ false) × (lt limit (residual l places) ≡ false)
+
+-- Each kept loop passes the test.
+abbrev pub AllFlat : List (Point3 Float) → List Flat → Type 0
+AllFlat _ [] = Unit
+AllFlat places (l ∷ rest) = IsFlat places l × AllFlat places rest
+
+-- One map of the keys, one list of kept loops and one list of settled places explain the result and all points.
+abbrev pub Settles : (kept : ℕ) → (old new : List (MutValue (List (Point3 Float)))) → Type 0
+Settles n old new =
+    (index : Map (List ℕ) ℕ) × (loops : List Flat) × (places : List (Point3 Float))
+    × (length loops ≡ n) × Kept loops old × AllFlat places loops × EachLine (Lands index loops places) old new
