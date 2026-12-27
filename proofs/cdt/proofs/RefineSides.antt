@@ -1,0 +1,363 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RefineSides ⦃this_target : ThisTarget⦄ where
+
+-- A side that segments use stays when a point comes into the mesh, or the point divides it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.ClearSwaps use base, repointed_at
+from Rattle.cdt.crate.proofs.Ends use app_at, app_length, app_low, app_next
+from Rattle.cdt.crate.proofs.Flips use Alike, Facts, facts, full_all, shape_of, triple, turn_alike
+from Rattle.cdt.crate.proofs.Joined use same_point
+from Rattle.cdt.crate.proofs.Repoints use same?
+from Rattle.cdt.crate.proofs.Retile use Full
+from Rattle.cdt.specs.Mesh use Corner, Has, NONE, Valid, point, slot, turned
+from Rattle.cdt.specs.Refine use Chain, KeepsSides, parts, whole
+from Rattle.cdt.specs.Steps use Flips, Holds, Pair, Quad, Split, aimed, flipped, next, redirect, repointed, same, split3, split4, tri3
+from Rattle.cdt.specs.Walks use Used
+from Rattle.cdt.types use Cdt, Inside, OnSide, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from Rattle.predicates.specs.Determinants use inside, turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use val
+from native.Bool use eqb
+from native.List use get_elem?, length, length-set, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Triangles with three entries in each list. A mesh between two flips has only this property here.
+abbrev pub AllFull : List Tri → Type 0
+AllFull tris = (i : ℕ) (tri : Tri) → get_elem? tris i ≡ some tri → Full tri
+
+redirect_length : (old new : ℕ) (l : List ℕ) → length (redirect old new l) ≡ length l
+redirect_length old new [] = refl
+redirect_length old new (x ∷ l) =
+    elim (eqb x old) as (λ b. length (cond b (new ∷ l) (x ∷ redirect old new l)) ≡ suc (length l)) [
+      | true ↦ refl
+      | false ↦ ap suc (redirect_length old new l)
+    ]
+
+aimed_full : (old new : ℕ) (tri : Tri) → Full tri → Full (aimed old new tri)
+aimed_full old new tri (a, b, c, na, nb, nc, ca, cb, cc, is) =
+    let (na', nb', nc', n-is) = triple (redirect old new tri.n) (redirect_length old new tri.n ∙ ap (λ (t : Tri). length t.n) is) in
+    (a, b, c, na', nb', nc', ca, cb, cc, grind only (n-is, is))
+
+set_full : (tris : List Tri) (w : ℕ) (one : Tri) → AllFull tris → Full one → AllFull (set tris w one)
+set_full tris w one full new i tri at = elim (same? i w) [
+  | inl is ↦
+    let low : w < length tris = omega only (at_bound (set tris w one) i at, length-set tris w one, is) in
+    subst Full (some-injective one tri (sym (at_set_same tris w one low) ∙ ap (get_elem? (set tris w one)) (sym is) ∙ at)) new
+  | inr other ↦ full i tri (sym (at_set_other tris w i one other) ∙ at)
+]
+
+repointed_full : (w old new : ℕ) (tris : List Tri) → AllFull tris → AllFull (repointed w old new tris)
+repointed_full w old new tris full = pick (eqb w NONE) (get_elem? tris w) refl where
+    pick : (b : Bool) (o : Option Tri) → get_elem? tris w ≡ o → AllFull (cond b tris (elim o [ some was ↦ set tris w (aimed old new was) | none ↦ tris ]))
+    pick true o e = full
+    pick false none e = full
+    pick false (some was) e = set_full tris w (aimed old new was) full (aimed_full old new was (full w was e))
+
+app_full : (tris : List Tri) (one : Tri) → AllFull tris → Full one → AllFull (tris ++ one ∷ [])
+app_full [] one full new zero tri at = subst Full (some-injective one tri at) new
+app_full [] one full new (suc i) tri at = absurd (grind only (at))
+app_full (x ∷ tris) one full new zero tri at = full zero tri at
+app_full (x ∷ tris) one full new (suc i) tri at = app_full tris one (λ i tri at. full (suc i) tri at) new i tri at
+
+app_two : (tris : List Tri) (one two : Tri) → (tris ++ one ∷ []) ++ two ∷ [] ≡ tris ++ one ∷ two ∷ []
+app_two [] one two = refl
+app_two (x ∷ tris) one two = ap (λ l. x ∷ l) (app_two tris one two)
+
+-- ---- A write to a neighbour changes no corner and no count.
+near_has : (one other : Tri) → Full one → (other.v ≡ one.v) × (other.c ≡ one.c) × (length other.n ≡ length one.n)
+    → (x y w m : ℕ) → Has one x y w m → (w' : ℕ) × Has other x y w' m
+near_has one other (a, b, c, na, nb, nc, ca, cb, cc, is) (v-is, c-is, n-is) x y w m has =
+    let (na', nb', nc', n-is') = triple other.n (n-is ∙ ap (λ (tri : Tri). length tri.n) is) in
+    let now : other ≡ tri3 a b c na' nb' nc' ca cb cc = grind (v-is, c-is, n-is', is) in
+    elim (subst (λ (tri : Tri). Has tri x y w m) is has) [
+      | inl (ex, ey, _, em) ↦ (na', subst (λ (tri : Tri). Has tri x y na' m) (sym now) (inl (ex, ey, refl, em)))
+      | inr (inl (ex, ey, _, em)) ↦ (nb', subst (λ (tri : Tri). Has tri x y nb' m) (sym now) (inr (inl (ex, ey, refl, em))))
+      | inr (inr (ex, ey, _, em)) ↦ (nc', subst (λ (tri : Tri). Has tri x y nc' m) (sym now) (inr (inr (ex, ey, refl, em))))
+    ]
+
+repointed_used : (w old new : ℕ) (tris : List Tri) → AllFull tris → (x y m : ℕ) → Used tris x y m → Used (repointed w old new tris) x y m
+repointed_used w old new tris full x y m (i, tri, u, at, has) =
+    let (now, at', near) = repointed_at w old new tris i tri at in
+    let (u', has') = near_has tri now (full i tri at) near x y u m has in
+    (i, now, u', at', has')
+
+-- ---- A flip of a side that no segment uses
+off_corner : (a b c : Point2) → (inside a b c a ≡ 𝟘) × (inside a b c b ≡ 𝟘) × (inside a b c c ≡ 𝟘)
+off_corner a b c = (ring (reify atom) unfold alike in tt, ring (reify atom) unfold alike in tt, ring (reify atom) unfold alike in tt)
+
+-- The circle test shows that the two triangles are not the same one.
+two_triangles : (p : List Point2) (tris : List Tri) → AllFull tris → (t k : ℕ) (q : Quad) → Pair tris t k q
+    → 𝟘 Q.< inside (point p q.a) (point p q.b) (point p q.c) (point p q.d) → t ≢ q.u
+two_triangles p tris full t k q (tri, other, j, at, eq, (at', _), eq') deep is =
+    let one = turn_alike tri k (full t tri at) (tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc) eq in
+    let two = turn_alike other j (full q.u other at') (tri3 q.d q.c q.b t q.mc q.mb q.m q.uc q.ub) eq' in
+    let same' : other ≡ tri = some-injective other tri (sym at' ∙ ap (get_elem? tris) (sym is) ∙ at) in
+    let (za, zb, zc) = off_corner (point p q.a) (point p q.b) (point p q.c) in
+    let no : (v : ℕ) → q.d ≡ v → inside (point p q.a) (point p q.b) (point p q.c) (point p v) ≡ 𝟘 → ⊥ = λ v e z.
+      let z' = subst (λ v. inside (point p q.a) (point p q.b) (point p q.c) (point p v) ≡ 𝟘) (sym e) z in
+      lin (deep & z') (reify atom) unfold follows in tt in
+    elim (one.corner q.d (subst (λ (s : Tri). Corner s q.d) same' (two.corner_back q.d (inl refl)))) [
+      | inl e ↦ no q.a e za
+      | inr (inl e) ↦ no q.b e zb
+      | inr (inr (inl e)) ↦ no q.c e zc
+      | inr (inr (inr never)) ↦ absurd never
+    ]
+
+base_full : (g : Cdt) (t : ℕ) (q : Quad) → AllFull g.tris → AllFull (base g t q)
+base_full g t q full =
+    set_full (set g.tris t (tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc)) q.u (tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0)
+      (set_full g.tris t (tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc) full (_, _, _, _, _, _, _, _, _, refl)) (_, _, _, _, _, _, _, _, _, refl)
+
+flip_full : (g : Cdt) (t : ℕ) (q : Quad) → AllFull g.tris → AllFull (flipped g t q).tris
+flip_full g t q full =
+    repointed_full q.nb t q.u (repointed q.mc q.u t (base g t q)) (repointed_full q.mc q.u t (base g t q) (base_full g t q full))
+
+flip_used : (g : Cdt) → AllFull g.tris → (t k : ℕ) (q : Quad) → Pair g.tris t k q → t ≢ q.u → q.m ≡ 0
+    → (x y m : ℕ) → 0 < m → Used g.tris x y m → Used (flipped g t q).tris x y m
+flip_used g full t k q (tri, other, j, at, eq, (at', _), eq') split free x y m pos (i, here, w, at-i, has) =
+    let one = turn_alike tri k (full t tri at) (tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc) eq in
+    let two = turn_alike other j (full q.u other at') (tri3 q.d q.c q.b t q.mc q.mb q.m q.uc q.ub) eq' in
+    let one' : Tri = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc in
+    let two' : Tri = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0 in
+    let low = at_bound g.tris t at in
+    let low' = at_bound g.tris q.u at' in
+    let at-t : get_elem? (base g t q) t ≡ some one' = at_set_other (set g.tris t one') q.u t two' split ∙ at_set_same g.tris t one' low in
+    let at-u : get_elem? (base g t q) q.u ≡ some two' = at_set_same (set g.tris t one') q.u two' (omega only (low', length-set g.tris t one')) in
+    let full₀ = base_full g t q full in
+    let on : Used (base g t q) x y m → Used (flipped g t q).tris x y m = λ used.
+      repointed_used q.nb t q.u (repointed q.mc q.u t (base g t q)) (repointed_full q.mc q.u t (base g t q) full₀) x y m
+        (repointed_used q.mc q.u t (base g t q) full₀ x y m used) in
+    elim (same? i t) [
+      | inl is ↦
+        let same' : here ≡ tri = some-injective here tri (sym at-i ∙ ap (get_elem? g.tris) is ∙ at) in
+        elim (one.to x y w m (subst (λ (s : Tri). Has s x y w m) same' has)) [
+          | inl (_, _, _, em) ↦ absurd (omega only (em, free, pos))
+          | inr (inl (ex, ey, _, em)) ↦ on (q.u, two', q.nb, at-u, inr (inl (ex, ey, refl, em)))
+          | inr (inr (ex, ey, _, em)) ↦ on (t, one', q.nc, at-t, inr (inr (ex, ey, refl, em)))
+        ]
+      | inr not-t ↦ elim (same? i q.u) [
+        | inl is ↦
+          let same' : here ≡ other = some-injective here other (sym at-i ∙ ap (get_elem? g.tris) is ∙ at') in
+          elim (two.to x y w m (subst (λ (s : Tri). Has s x y w m) same' has)) [
+            | inl (_, _, _, em) ↦ absurd (omega only (em, free, pos))
+            | inr (inl (ex, ey, _, em)) ↦ on (t, one', q.mc, at-t, inl (ex, ey, refl, em))
+            | inr (inr (ex, ey, _, em)) ↦ on (q.u, two', q.mb, at-u, inl (ex, ey, refl, em))
+          ]
+        | inr not-u ↦ on (i, here, w, at_set_other (set g.tris t one') q.u i two' not-u ∙ at_set_other g.tris t i one' not-t ∙ at-i, has)
+      ]
+    ]
+
+-- ---- Chains
+pub chain_on : (g h : Cdt) (m : ℕ) → h.p ≡ g.p → ((x y : ℕ) → Used g.tris x y m → Chain h m x y) → (x y : ℕ) → Chain g m x y → Chain h m x y
+chain_on g h m p-is on x y (whole _ _ used) = on x y used
+chain_on g h m p-is on x y (parts _ _ w line one two) =
+    parts x y w (subst (λ p. turn2 (point p x) (point p y) (point p w) ≡ 𝟘) (sym p-is) line) (chain_on g h m p-is on x w one) (chain_on g h m p-is on w y two)
+
+through : (g h : Cdt) → Flips g h → AllFull g.tris → AllFull h.tris × (h.p ≡ g.p) × ((x y m : ℕ) → 0 < m → Used g.tris x y m → Used h.tris x y m)
+through g _ same full = (full, refl, λ x y m pos used. used)
+through g _ (next h t k q before pair free deep) full =
+    let (full', p-is, stay) = through g h before full in
+    let split = two_triangles h.p h.tris full' t k q pair deep in
+    (flip_full h t q full', p-is, λ x y m pos used. flip_used h full' t k q pair split free x y m pos (stay x y m pos used))
+
+-- ---- The split
+low_used : (tris more : List Tri) (x y m : ℕ) → Used tris x y m → Used (tris ++ more) x y m
+low_used tris more x y m (i, tri, w, at, has) = (i, tri, w, app_low tris more i (at_bound tris i at) ∙ at, has)
+
+mod _ (g : Cdt) (valid : Valid g) (t e a b c na nb nc ca cb cc : ℕ) (at : get_elem? g.tris t ≡ some (tri3 a b c na nb nc ca cb cc)) where
+
+  abbrev one : Tri
+  one = tri3 e b c na (length g.tris) (length g.tris + 1) ca 0 0
+
+  abbrev two : Tri
+  two = tri3 e c a nb (length g.tris + 1) t cb 0 0
+
+  abbrev three : Tri
+  three = tri3 e a b nc t (length g.tris) cc 0 0
+
+  abbrev three_now : List Tri
+  three_now = set g.tris t one ++ two ∷ three ∷ []
+
+  three_full : AllFull three_now
+  three_full = subst AllFull (app_two (set g.tris t one) two three)
+      (app_full (set g.tris t one ++ two ∷ []) three
+        (app_full (set g.tris t one) two (set_full g.tris t one (full_all g valid) (_, _, _, _, _, _, _, _, _, refl)) (_, _, _, _, _, _, _, _, _, refl))
+        (_, _, _, _, _, _, _, _, _, refl))
+
+  split3_full : AllFull (split3 g t e a b c na nb nc ca cb cc).tris
+  split3_full = repointed_full nc t (length g.tris + 1) (repointed nb t (length g.tris) three_now) (repointed_full nb t (length g.tris) three_now three_full)
+
+  split3_used : (x y m : ℕ) → Used g.tris x y m → Used (split3 g t e a b c na nb nc ca cb cc).tris x y m
+  split3_used x y m (i, tri, w, at-i, has) =
+      let on : Used three_now x y m → Used (split3 g t e a b c na nb nc ca cb cc).tris x y m = λ used.
+        repointed_used nc t (length g.tris + 1) (repointed nb t (length g.tris) three_now) (repointed_full nb t (length g.tris) three_now three_full) x y m
+          (repointed_used nb t (length g.tris) three_now three_full x y m used) in
+      let size = length-set g.tris t one in
+      elim (same? i t) [
+        | inl is ↦
+          let same' : tri ≡ tri3 a b c na nb nc ca cb cc = some-injective tri _ (sym at-i ∙ ap (get_elem? g.tris) is ∙ at) in
+          elim (subst (λ (s : Tri). Has s x y w m) same' has) [
+            | inl (ex, ey, _, em) ↦
+              on (low_used (set g.tris t one) (two ∷ three ∷ []) x y m (t, one, na, at_set_same g.tris t one (at_bound g.tris t at), inl (ex, ey, refl, em)))
+            | inr (inl (ex, ey, _, em)) ↦ on (length (set g.tris t one), two, nb, app_at (set g.tris t one) two (three ∷ []), inl (ex, ey, refl, em))
+            | inr (inr (ex, ey, _, em)) ↦ on (suc (length (set g.tris t one)), three, nc, app_next (set g.tris t one) two three [], inl (ex, ey, refl, em))
+          ]
+        | inr not-t ↦ on (low_used (set g.tris t one) (two ∷ three ∷ []) x y m (i, tri, w, at_set_other g.tris t i one not-t ∙ at-i, has))
+      ]
+
+swapped : (b c e : Point2) → turn2 b c e ≡ 𝟘 → turn2 c b e ≡ 𝟘
+swapped b c e z =
+    let s : turn2 c b e Q.+ turn2 b c e ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    lin (s & z) (reify atom) unfold follows in tt
+
+mod _ (g : Cdt) (valid : Valid g) (t k e : ℕ) (q : Quad) (pair : Pair g.tris t k q)
+    (line : turn2 (point g.p q.b) (point g.p q.c) (point g.p e) ≡ 𝟘) where
+
+  abbrev f : Facts g t q
+  f = facts g valid t k q pair
+
+  abbrev A : Tri
+  A = tri3 q.a q.b e (length g.tris + 1) (length g.tris) q.nc q.m 0 q.cc
+
+  abbrev B : Tri
+  B = tri3 q.a e q.c q.u q.nb t q.m q.cb 0
+
+  abbrev C : Tri
+  C = tri3 q.d q.c e (length g.tris) (length g.tris + 1) q.mb q.m 0 q.ub
+
+  abbrev D : Tri
+  D = tri3 q.d e q.b t q.mc q.u q.m q.uc 0
+
+  abbrev mid : List Tri
+  mid = set g.tris t A ++ B ∷ []
+
+  abbrev four_now : List Tri
+  four_now = set mid q.u C ++ D ∷ []
+
+  four_full : AllFull four_now
+  four_full = app_full (set mid q.u C) D
+      (set_full mid q.u C
+        (app_full (set g.tris t A) B (set_full g.tris t A (full_all g valid) (_, _, _, _, _, _, _, _, _, refl)) (_, _, _, _, _, _, _, _, _, refl))
+        (_, _, _, _, _, _, _, _, _, refl))
+      (_, _, _, _, _, _, _, _, _, refl)
+
+  split4_full : AllFull (split4 g t e q).tris
+  split4_full = repointed_full q.mc q.u (length g.tris + 1) (repointed q.nb t (length g.tris) four_now) (repointed_full q.nb t (length g.tris) four_now four_full)
+
+  size : length (set g.tris t A) ≡ length g.tris
+  size = length-set g.tris t A
+
+  size' : length mid ≡ length g.tris + 1
+  size' = app_length (set g.tris t A) (B ∷ []) ∙ omega only (size)
+
+  -- A triangle before the last one, at another place than u
+  stays : (i : ℕ) (tri : Tri) → i ≢ q.u → i < length mid → get_elem? mid i ≡ some tri → get_elem? four_now i ≡ some tri
+  stays i tri not-u low at = app_low (set mid q.u C) (D ∷ []) i (omega only (low, length-set mid q.u C)) ∙ at_set_other mid q.u i C not-u ∙ at
+
+  at-A : get_elem? four_now t ≡ some A
+  at-A = stays t A f.split (omega only (f.low, size'))
+      (app_low (set g.tris t A) (B ∷ []) t (omega only (f.low, size)) ∙ at_set_same g.tris t A f.low)
+
+  at-B : get_elem? four_now (length (set g.tris t A)) ≡ some B
+  at-B = stays (length (set g.tris t A)) B (λ e. omega only (e, f.low', size)) (omega only (size, size')) (app_at (set g.tris t A) B [])
+
+  at-C : get_elem? four_now q.u ≡ some C
+  at-C = app_low (set mid q.u C) (D ∷ []) q.u (omega only (f.low', size', length-set mid q.u C)) ∙ at_set_same mid q.u C (omega only (f.low', size'))
+
+  at-D : get_elem? four_now (length (set mid q.u C)) ≡ some D
+  at-D = app_at (set mid q.u C) D []
+
+  split4_chain : (x y m : ℕ) → Used g.tris x y m → Chain (split4 g t e q) m x y
+  split4_chain x y m (i, tri, w, at-i, has) =
+      let on : (x y : ℕ) → Used four_now x y m → Chain (split4 g t e q) m x y = λ x y used.
+        whole x y (repointed_used q.mc q.u (length g.tris + 1) (repointed q.nb t (length g.tris) four_now) (repointed_full q.nb t (length g.tris) four_now four_full) x y m
+          (repointed_used q.nb t (length g.tris) four_now four_full x y m used)) in
+      let bc : m ≡ q.m → Chain (split4 g t e q) m q.b q.c = λ em. parts q.b q.c e line
+        (on q.b e (t, A, length g.tris + 1, at-A, inl (refl, refl, refl, em)))
+        (on e q.c (length (set g.tris t A), B, q.u, at-B, inl (refl, refl, refl, em))) in
+      let cb : m ≡ q.m → Chain (split4 g t e q) m q.c q.b = λ em. parts q.c q.b e (swapped (point g.p q.b) (point g.p q.c) (point g.p e) line)
+        (on q.c e (q.u, C, length g.tris, at-C, inl (refl, refl, refl, em)))
+        (on e q.b (length (set mid q.u C), D, t, at-D, inl (refl, refl, refl, em))) in
+      elim (same? i t) [
+        | inl is ↦
+          let same' : tri ≡ f.tri = some-injective tri f.tri (sym at-i ∙ ap (get_elem? g.tris) is ∙ f.at) in
+          elim (f.one.to x y w m (subst (λ (s : Tri). Has s x y w m) same' has)) [
+            | inl (ex, ey, _, em) ↦ subst (λ x. Chain (split4 g t e q) m x y) (sym ex) (subst (λ y. Chain (split4 g t e q) m q.b y) (sym ey) (bc em))
+            | inr (inl (ex, ey, _, em)) ↦ on x y (length (set g.tris t A), B, q.nb, at-B, inr (inl (ex, ey, refl, em)))
+            | inr (inr (ex, ey, _, em)) ↦ on x y (t, A, q.nc, at-A, inr (inr (ex, ey, refl, em)))
+          ]
+        | inr not-t ↦ elim (same? i q.u) [
+          | inl is ↦
+            let same' : tri ≡ f.other = some-injective tri f.other (sym at-i ∙ ap (get_elem? g.tris) is ∙ f.at') in
+            elim (f.two.to x y w m (subst (λ (s : Tri). Has s x y w m) same' has)) [
+              | inl (ex, ey, _, em) ↦ subst (λ x. Chain (split4 g t e q) m x y) (sym ex) (subst (λ y. Chain (split4 g t e q) m q.c y) (sym ey) (cb em))
+              | inr (inl (ex, ey, _, em)) ↦ on x y (length (set mid q.u C), D, q.mc, at-D, inr (inl (ex, ey, refl, em)))
+              | inr (inr (ex, ey, _, em)) ↦ on x y (q.u, C, q.mb, at-C, inr (inr (ex, ey, refl, em)))
+            ]
+          | inr not-u ↦
+            let low = at_bound g.tris i at-i in
+            on x y (i, tri, w, stays i tri not-u (omega only (low, size'))
+              (app_low (set g.tris t A) (B ∷ []) i (omega only (low, size)) ∙ at_set_other g.tris t i A not-t ∙ at-i), has)
+        ]
+      ]
+
+-- ---- One new point
+split_sides : (g h : Cdt) (e : ℕ) → Valid g → Split g e h → AllFull h.tris × (h.p ≡ g.p) × ((x y m : ℕ) → Used g.tris x y m → Chain h m x y)
+split_sides g h e valid (inl (t, a, b, c, na, nb, nc, ca, cb, cc, at, _, is)) =
+    subst (λ (h : Cdt). AllFull h.tris × (h.p ≡ g.p) × ((x y m : ℕ) → Used g.tris x y m → Chain h m x y)) (sym is)
+      (split3_full g valid t e a b c na nb nc ca cb cc at, refl, λ x y m used. whole x y (split3_used g valid t e a b c na nb nc ca cb cc at x y m used))
+split_sides g h e valid (inr (t, k, q, pair, (tri, at, _, on), is)) =
+    let (tri', _, _, at', eq, _, _) = pair in
+    let same' : tri' ≡ tri = some-injective tri' tri (sym at' ∙ at) in
+    let (line, _, _) = on q.a q.b q.c (ap (λ (s : Tri). s.v) (subst (λ (s : Tri). turned s k ≡ tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc) same' eq)) in
+    subst (λ (h : Cdt). AllFull h.tris × (h.p ≡ g.p) × ((x y m : ℕ) → Used g.tris x y m → Chain h m x y)) (sym is)
+      (split4_full g valid t k e q pair line, refl, split4_chain g valid t k e q pair line)
+
+pub insert_sides : (g h new : Cdt) (e : ℕ) → Valid g → Split g e h → Flips h new → KeepsSides g new
+insert_sides g h new e valid split flips x y m pos used =
+    let (full, _, chains) = split_sides g h e valid split in
+    let (_, p-is, stay) = through h new flips full in
+    chain_on h new m p-is (λ x y used. whole x y (stay x y m pos used)) x y (chains x y m used)
+
+pub same_sides : (g : Cdt) → KeepsSides g g
+same_sides g x y m pos used = whole x y used
+
+-- ---- More points at the end of the list
+-- The ends of a chain are corners of triangles: they are points of the mesh.
+chain_low : (g : Cdt) → Valid g → (m x y : ℕ) → Chain g m x y → (slot x < length g.p) × (slot y < length g.p)
+chain_low g valid m x y (whole _ _ (i, tri, w, at, has)) =
+    let (a, b, c, na, nb, nc, ca, cb, cc, is) = full_all g valid i tri at in
+    let had = subst (λ (s : Tri). Has s x y w m) is has in
+    let corner : (v : ℕ) → (v ≡ a) ⊎ (v ≡ b) ⊎ (v ≡ c) ⊎ ⊥ → slot v < length g.p = λ v h.
+      let (_, low) = shape_of valid i tri at v (subst (λ (s : Tri). Corner s v) (sym is) h) in omega only (low, valid.sized.points) in
+    elim had [
+      | inl (ex, ey, _, _) ↦ (corner x (inr (inl ex)), corner y (inr (inr (inl ey))))
+      | inr (inl (ex, ey, _, _)) ↦ (corner x (inr (inr (inl ex))), corner y (inl ey))
+      | inr (inr (ex, ey, _, _)) ↦ (corner x (inl ex), corner y (inr (inl ey)))
+    ]
+chain_low g valid m x y (parts _ _ w _ one two) = ((chain_low g valid m x w one).0, (chain_low g valid m w y two).1)
+
+-- The sides that stay from old to g, and from g to h, stay from old to h.
+pub sides_on : (old g h : Cdt) (more : List Point2) → Valid g → h.p ≡ g.p ++ more → KeepsSides old g
+    → ((x y m : ℕ) → 0 < m → Used g.tris x y m → Chain h m x y) → KeepsSides old h
+sides_on old g h more valid p-is first then' x y m pos used = go x y (first x y m pos used) where
+    go : (x y : ℕ) → Chain g m x y → Chain h m x y
+    go x y (whole _ _ used) = then' x y m pos used
+    go x y (parts _ _ w line one two) =
+        let (lx, lw) = chain_low g valid m x w one in
+        let (_, ly) = chain_low g valid m w y two in
+        let at : (v : ℕ) → slot v < length g.p → point g.p v ≡ point h.p v = λ v low.
+          sym (ap (λ p. point p v) p-is ∙ same_point g.p more v low) in
+        let line' : turn2 (point h.p x) (point h.p y) (point h.p w) ≡ 𝟘 =
+          subst (λ q. turn2 q (point h.p y) (point h.p w) ≡ 𝟘) (at x lx)
+            (subst (λ q. turn2 (point g.p x) q (point h.p w) ≡ 𝟘) (at y ly)
+              (subst (λ q. turn2 (point g.p x) (point g.p y) q ≡ 𝟘) (at w lw) line)) in
+        parts x y w line' (go x w one) (go w y two)
