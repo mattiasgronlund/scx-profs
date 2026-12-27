@@ -2867,6 +2867,8 @@ def casts(free, bare, ts, i):  # rule 79
     elif ts_at(ts, i - 1) in (P["."], P["::"]):
         return None
     elif ts[i] == ("p", "<") and starts(ts, i + 2, "as FloatCast<") and starts(ts, i + 6, ">>::cast("):
+        if ts[i + 1][1] not in {*WHOLE, "f64"}:
+            return None
         to, k = ts[i + 5], i + 9
     elif starts(ts, i, "FloatCast::<") and starts(ts, i + 4, ">::cast("):
         to, k = ts[i + 3], i + 7
@@ -5763,6 +5765,7 @@ LATER_FINE = (
     (98, "lib", ("Item = T> + Drop + '_", "Item = T> + '_")),
 )
 LATER_WRONG = (
+    (79, "lib", "<usize as FloatCast<Real>>::cast(v.len())", "<other as FloatCast<Real>>::cast(v.len())", "the bodies"),
     (50, "lib", "const P: usize = 6;", "const P: usize = 7;", "six (later): the bodies"),
     (50, "lib", "const P: usize = 6;", "const P: u64 = 6;", "six (later): the bodies"),
     (50, "*", "six(x: usize) -> usize {", "six<P>(x: usize) -> usize {", "no rule covers"),
