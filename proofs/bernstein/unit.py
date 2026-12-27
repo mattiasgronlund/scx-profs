@@ -37,9 +37,8 @@ UNIT = Unit(
     rust={
         "bernstein": "crates/scx-algo/src/bernstein.rs",
         "certified": "crates/scx-num/src/certified.rs",
-        "error": "crates/scx-num/src/error.rs",
     },
-    rattle={"lib": "proofs/bernstein/src/lib.rt", "rt_error": "proofs/bernstein/src/error.rt"},
+    rattle={"lib": "proofs/bernstein/src/lib.rt"},
     functions={
         ("lib", "gamma"): "certified",
         **{("lib", n): "bernstein" for n in PLAIN},
@@ -50,7 +49,6 @@ UNIT = Unit(
         **{("lib", f"Bernstein3::{n}"): "bernstein" for n in BERNSTEIN3},
         **{("lib", f"Bounded3::{n}"): "bernstein" for n in BOUNDED3},
         **{("lib", f"<{t} as Algebra>::{n}"): "bernstein" for t in ("Bernstein2", "Bounded") for n in ALGEBRA},
-        ("rt_error", "NumError::invalid_input"): "error",
     },
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
              ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein", ("lib", "Poly3"): "bernstein"},
@@ -69,8 +67,8 @@ UNIT = Unit(
     imports={},
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] mod error; use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use error::{Invalid, NumError, Result}; use std::borrow::Cow; use vectors::Vec3; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
+        " use errors::{Invalid, NumError, Result}; use std::borrow::Cow; use vectors::Vec3; type Real = MaybeNan<f64>;",
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
