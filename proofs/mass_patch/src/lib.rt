@@ -254,6 +254,61 @@ fn add_grid(cc: &mut Vec<Vec<Ivl>>, bu: &[Ivl], rc: &[Ivl])
     }
 }
 
+/// `ControlNet::get`: the net is a list of its rows here.
+#[total]
+fn entry<T>(rows: &[Vec<T>], i: usize, j: usize) -> Option<&T>
+    ensures { specs.IsEntry rows.now i j result }
+{
+    let Some(row) = rows.get(i) else {
+        return None;
+    };
+    row.get(j)
+}
+
+/// `w (P - o)` from the homogeneous point `w P`, then `w`: a block of `nurbs`.
+#[total]
+fn values(pt: &[Real; 3], o: &[Real; 3], wt: Option<Real>) -> Vec<Ivl>
+    ensures { length result ≡ specs.width_of wt }
+    ensures holds { specs.HoldsValues pt.now o.now wt result }
+{
+    let w = Ivl::from(wt.unwrap_or(ONE));
+    let [x, y, z] = *pt;
+    let [ox, oy, oz] = *o;
+    let mut vals = vec![
+        Ivl::from(x) - w * Ivl::from(ox),
+        Ivl::from(y) - w * Ivl::from(oy),
+        Ivl::from(z) - w * Ivl::from(oz),
+    ];
+    if let Some(w) = wt {
+        vals.push(Ivl::from(w));
+    }
+    vals
+}
+
+/// The loop of `nurbs` over the points of the row `at` of the net. The numbers go to `row`, and the weights to `local_w`.
+#[total]
+fn net_row(points: &[Vec<[Real; 3]>], weights: Option<&[Vec<Real>]>, o: &[Real; 3], at: usize, j0: usize, nv: &[Vec<Ivl>], row: &mut Vec<Vec<Ivl>>, local_w: &mut Vec<Real>) -> Result<(), PatchFail>
+    requires { j0 + length nv.now < 2 ^ 64 }
+    requires { specs.Shaped row.old (specs.width_of weights) (length nv.now) }
+    requires { specs.Shaped nv.now (length nv.now) (length nv.now) }
+    ensures { elim result [ Ok _ ↦ specs.AddsRow points.now weights o.now at j0 nv.now row.old local_w.old row.new local_w.new | Err e ↦ (e ≡ types.PatchFail.Table) ] }
+{
+    for (b, bv) in nv.iter().enumerate() {
+        let pt = entry(points, at, j0 + b).ok_or(PatchFail::Table)?;
+        let wt = match weights {
+            Some(ws) => {
+                let w = *entry(ws, at, j0 + b).ok_or(PatchFail::Table)?;
+                local_w.push(w);
+                Some(w)
+            }
+            None => None,
+        };
+        let vals = values(pt, o, wt);
+        add_point(row, bv, &vals);
+    }
+    Ok(())
+}
+
 /// The powers 0 to `q` of `dv`: a block of `nurbs`.
 #[total]
 fn powers<level l, const L: usize>(dv: &Ser<L>, q: usize) -> Vec<Ser<L>>
