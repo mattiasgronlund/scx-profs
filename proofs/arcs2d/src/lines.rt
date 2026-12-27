@@ -1,10 +1,19 @@
-//! The refusals of the circle of short lines.
+//! The circle of short lines, and its refusals.
 //!
 //! The functions follow `crates/scx-num/src/math.rs`. `specs/Lines.antt` has the promises.
 
-use errors::ErrorKind;
+use core::num::MaybeNan;
 
-use crate::ArcRefusal;
+use errors::ErrorKind;
+use vectors::FloatTests;
+
+use crate::three::three_point_circle_2d;
+use crate::{ArcCircle2, ArcRefusal, length_2d, sub_2d};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
 
 /// Why the lines are not the chords of one circle.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,4 +50,92 @@ impl LinesOnCircleRefusal {
             Self::LineLongerThanRadius => "lines_on_circle_line_longer_than_radius",
         }
     }
+}
+
+/// The closure `distance`: `|p - q|`.
+#[total]
+fn distance_2d(p: [Real; 2], q: [Real; 2]) -> Real
+    ensures { specs.IsDistance q p result }
+{
+    length_2d(sub_2d(p, q))
+}
+
+/// The closure of `fold`: the last of equal maxima, as the pin's `max_by` keeps.
+#[total]
+fn further(best: Option<([Real; 2], Real)>, p: [Real; 2], d: Real) -> Option<([Real; 2], Real)>
+    ensures { result ≡ specs.further best p d }
+{
+    match best {
+        Some((_, far)) if far > d => best,
+        _ => Some((p, d)),
+    }
+}
+
+/// The end furthest from `a`, with its distance.
+#[total]
+fn furthest_from(lines: &[[[Real; 2]; 2]], a: [Real; 2]) -> Option<([Real; 2], Real)>
+    ensures { specs.IsFold (specs.IsDistance a) (specs.ends lines.now) specs.nothing result }
+{
+    let mut best = None;
+    for &[p, q] in lines {
+        best = further(best, p, distance_2d(p, a));
+        best = further(best, q, distance_2d(q, a));
+    }
+    best
+}
+
+/// The end furthest from both `a` and `b`, with the smaller of its two distances.
+#[total]
+fn furthest_from_both(lines: &[[[Real; 2]; 2]], a: [Real; 2], b: [Real; 2]) -> Option<([Real; 2], Real)>
+    ensures { specs.IsFold (specs.IsFromBoth a b) (specs.ends lines.now) specs.nothing result }
+{
+    let mut best = None;
+    for &[p, q] in lines {
+        best = further(best, p, distance_2d(p, a).min(distance_2d(p, b)));
+        best = further(best, q, distance_2d(q, a).min(distance_2d(q, b)));
+    }
+    best
+}
+
+/// The circle that the short lines `lines` are chords of, as a curve drawn as its chords is.
+///
+/// # Errors
+///
+/// `TooFewLines`, `BadTolerance`, `NotFinite`, `NoCircle`, `OffCircle` and `LineLongerThanRadius`.
+#[total]
+pub fn lines_on_circle_2d(lines: &[[[Real; 2]; 2]], tol: Real) -> Result<ArcCircle2, LinesOnCircleRefusal>
+    ensures { specs.IsLinesCircle lines.now tol result }
+{
+    if lines.len() < 3 {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    }
+    if !(tol.is_finite() && tol >= ZERO) {
+        return Err(LinesOnCircleRefusal::BadTolerance);
+    }
+    if !lines.iter().all(|line| line.iter().all(|[x, y]| x.is_finite() && y.is_finite())) {
+        return Err(LinesOnCircleRefusal::NotFinite);
+    }
+    let Some(&[a, _]) = lines.first() else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let Some((b, _)) = furthest_from(lines, a) else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let Some((c, _)) = furthest_from_both(lines, a, b) else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let circle = three_point_circle_2d(a, b, c)
+        .map_err(|cause| LinesOnCircleRefusal::NoCircle(cause))?
+        .circle;
+    let near = tol * (ONE + distance_2d(a, b));
+    if !near.is_finite() {
+        return Err(LinesOnCircleRefusal::NoCircle(ArcRefusal::Unrepresentable));
+    }
+    if !lines.iter().all(|line| line.iter().all(|&p| (distance_2d(p, circle.centre) - circle.radius).abs() <= near)) {
+        return Err(LinesOnCircleRefusal::OffCircle);
+    }
+    if !lines.iter().all(|&[p, q]| distance_2d(p, q) <= circle.radius) {
+        return Err(LinesOnCircleRefusal::LineLongerThanRadius);
+    }
+    Ok(circle)
 }
