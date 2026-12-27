@@ -8,12 +8,16 @@
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
+use core::num::casts::FloatCast;
 
 use affine::Affine;
+use errors::{Invalid, NumError};
 use expansion::Expansion;
 use vectors::{FloatTests, PI, Point2, Point3, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
+
+const OP_CENTROID: &str = "math::centroid_and_mean_radius";
 
 const ZERO: Real = 0.0;
 
@@ -450,4 +454,65 @@ pub fn plane_offset_square_to(
     Ok(Some(
         placement.apply(origin).distance_along(Point3::ORIGIN, axis),
     ))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct PointSetSummary {
+    pub centroid: Point2,
+    pub mean_distance: Real,
+}
+
+#[total]
+pub fn centroid_and_mean_radius(points: &[Point2]) -> errors::Result<PointSetSummary>
+    // The formulas, or the reason of the first test that fails.
+    ensures {
+        elim result [
+            | Ok s ↦ specs.IsSummary points.now s.centroid s.mean_distance
+            | Err e ↦ specs.SummaryFails points.now e
+        ]
+    }
+{
+    if points.is_empty() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Empty));
+    }
+    if points
+        .iter()
+        .any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::NotFinite));
+    }
+
+    let (mut x, mut y) = (ZERO, ZERO);
+    for point in points {
+        x += point.x;
+        y += point.y;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+    }
+    let count = <usize as FloatCast<Real>>::cast(points.len());
+    let centroid = Point2::new(x / count, y / count);
+    if !centroid.x.is_finite() || !centroid.y.is_finite() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+    }
+
+    let mut total_distance = ZERO;
+    for point in points {
+        let distance = point.distance(centroid);
+        if !distance.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+        total_distance += distance;
+        if !total_distance.is_finite() {
+            return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+        }
+    }
+    let mean_distance = total_distance / count;
+    if !mean_distance.is_finite() {
+        return Err(NumError::invalid_input(OP_CENTROID, Invalid::Overflows));
+    }
+    Ok(PointSetSummary {
+        centroid,
+        mean_distance,
+    })
 }
