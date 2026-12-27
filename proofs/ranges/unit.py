@@ -28,6 +28,7 @@ UNIT = Unit(
         ("lib", "<Hull1d as Default>::default"): "extent1d",
         ("lib", "Inversion::is_success"): "extent1d",
         ("lib", "wrap"): "extent1d",
+        ("lib", "turned_in"): "extent1d",
         **{("lib", f"ExtentNd::{n}"): "extent1d" for n in ("new", "dimension", "get", "get_mut", "clamp_vector")},
         ("lib", "ordered"): "extent1d",
         ("lib", "Reach::new"): "domain",
@@ -114,12 +115,11 @@ UNIT = Unit(
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
     not_proved=(
         "`ParamDomain::turned_back`: that each end is exact where the difference is a double is false: `moved_example` in `specs/Carried.antt`. `turned_back_holds` proves that the result holds each value moved by whole periods, on exact numbers",
-        "`ParamDomain::wrapped`: that the parts hold each parameter is false for about 2^57 periods: (-1e18, -1e18) in [0, TURN] gives (0, 0). `wrapped_holds` in `specs/Wraps.antt` proves it for at most 2^51 periods, with an explicit margin at the high end. Nothing is proved between",
-        "`ParamDomain::wrapped`: that a part is in the period is proved only for a part whose ends are numbers. (1e308, 1e308) in a period of 1e-300 gives an end that is NaN",
+        "`ParamDomain::wrapped`: `wrapped_holds` in `specs/Wraps.antt` proves that the parts are finite, are in the period and hold each parameter, for all finite `lo` and `hi` with `lo <= hi`, with an explicit margin at the high end. Its conditions are on the period only: a base of at most 2^996 and a period of at most 2^946 in size. For a larger base or period, the contract gives the parts that the method finds, and that a part is in the period if its ends are numbers",
         "`ParamDomain::turns`: that the value comes to the period is false for a large value: `turns_far` in `specs/Wraps.antt` has 13 periods. `turns_found` in `specs/Counts.antt` proves it for at most 2^51 periods, up to the rounding of the end. Nothing is proved between",
         "`ParamDomain::negated`: that the end of the new period is finite is false for the lowest double as base: `negated_counterexample` in `specs/Turnings.antt`, which also has the exact condition. That the negation is exact is false: the end of the old period is a rounded sum",
         "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
-        "`Extent1d::periodic_wrap`: `wrapped_inside` in `specs/Landed.antt` proves that the result is in the interval, up to 1e-12 and the rounding at the size of the ends, for sizes of at most 2^50 periods. It is false for a little more than 2^52 periods: `outside_counterexample` in `specs/Extremes.antt`. Nothing is proved between. For a length that overflows, a value outside gives a NaN",
+        "`Extent1d::periodic_wrap`: `wrapped_anywhere` in `specs/Distant.antt` proves for each finite value that the result is the value itself, when one period does not change it, or is in the interval, up to 1e-12 and the rounding at the size of the ends. The period is above 1e-12, and the sum of the sizes of the ends is at most 2^50 periods and 2^940. That the result is the value plus or minus whole periods is proved only for sizes of at most 2^50 periods (`wrapped_lands`). For a length that overflows, a value outside gives a NaN. When the length of the periods overflows, the answer is an infinity (`far_periods_example` in `specs/Extremes.antt`)",
         "`Extent1d::evaluate`: nothing for a length that overflows",
     ),
 )
