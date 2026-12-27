@@ -47,8 +47,8 @@ UNIT = Unit(
         " the limits `leftover` and `fit_error`, for `n` points and the largest coordinate `M`. The limits also have an absolute part of about"
         " 2^-900, thus they say nothing for a set of a size below about 2^-450",
         "The angle of the direction is a lemma from the contracts (`best_is_near` and `plane_is_near` in `specs/BestFits.antt`), and not a clause:"
-        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. No proof says that an"
-        " exact best direction exists",
+        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. It is proved that it is not"
+        " possible that there is no exact best direction (`line_exists` and `plane_exists` in `specs/Witness.antt`), but no proof gives that direction",
         "The limits hold for 2 to 2^32 points with finite coordinates: at most 2^480 for the centroid, the scatter matrix and the reported gaps"
         " (`specs/Distance.antt`, `specs/Gaps.antt`, `specs/LineLimits.antt`), and at most 2^200 for the best line, the best plane and the angle",
     ),
