@@ -42,7 +42,7 @@ The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but fo
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
 In work: the accuracy of the Jacobi solver (lane `jacobi2`), the bounds of the exact paths of `arcs2d` (lane
-`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (lanes `inv950` and
+`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
 `svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -208,6 +208,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
 - `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
 
+- `Affine::inverse` (SCX #950, repeated with the real Rust code):
+  - The calculated determinant can be exactly 0 for a map with the verdict `Yes` (cancellation; two maps in `num-inv950`). `main` then gives infinite entries, #950 gives
+    `None`. It can be 0 or have the wrong sign only if the exact scaled determinant is at most 247/2^53 (`Accuracy.sign_is_right`). No map with a wrong sign is known.
+  - "This changes no bit of an inverse whose products stay in the range without it" is false: columns [k,k,k], [k,t,0], [k,0,t], k = 1e90, t = 1e-90 give -5e-271 on
+    `main` and -0 in #950.
 - `Frame::transformed` (measured with the real Rust code):
   - "`None` when the image is not finite or `a` flattens the frame" is false: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives `None` for k = 2^511, 2^600,
     2^-400 and 2^-540.
