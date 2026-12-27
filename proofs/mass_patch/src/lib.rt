@@ -8,6 +8,7 @@ use core::num::MaybeNan;
 
 use interval::{Ivl, Ring};
 use mass_series::{Capacity, Ser};
+use ranges::ParamDomain;
 
 ghost { from Rattle.interval.types use Ivl };
 
@@ -15,6 +16,30 @@ type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+const FOUR: Real = 4.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `scx_num::consts::EPS_REL`.
+const EPS_REL: Real = 1.0e-12;
+/// `f64::EPSILON`.
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
 
 /// Why a patch cannot be evaluated.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +49,63 @@ pub enum PatchFail {
     Kind,
     /// A NURBS table read failed.
     Table,
+}
+
+/// `scx_num::domain::cut_rounding`.
+#[total]
+fn cut_rounding(period: Real, at: Real) -> Real
+    ensures { result ≡ specs.cut_rounding period at }
+{
+    EPS_REL * period + FOUR * EPSILON * at.abs()
+}
+
+/// `ParamDomain::up_to_cut`.
+#[total]
+fn up_to_cut(this: &ParamDomain, lo: Real, hi: Real) -> (Real, Real)
+    ensures { result ≡ specs.up_to_cut this.now lo hi }
+{
+    let ParamDomain::Periodic { period, base, .. } = *this else {
+        return (lo, hi);
+    };
+    let end = base + period;
+    let at = |cut: Real, past: Real, x: Real| {
+        if ZERO < past && past <= cut_rounding(period, cut) {
+            cut
+        } else {
+            x
+        }
+    };
+    (at(base, base - lo, lo), at(end, hi - end, hi))
+}
+
+/// A closed net's parameter series moved by whole periods onto the net's own knots, with `near`.
+#[total]
+pub fn own_copy<const L: usize>(d: ParamDomain, knots: &[Real], x: Ser<L>, near: Real) -> (Ser<L>, Real)
+where
+    (): Capacity<L>,
+    requires { specs.ValidDomain d }
+    ensures { (result ≡ (x, near)) ⊎ specs.IsMoved d x.n x.c near result.0.n result.0.c result.1 }
+{
+    let ParamDomain::Periodic { period, base, .. } = d else {
+        return (x, near);
+    };
+    let m = ((near - base) / period).floor();
+    if base <= near && knots.last().is_some_and(|&end| near < end) {
+        return (x, near);
+    }
+    if m == 0.0 || !m.is_finite() {
+        return (x, near);
+    }
+    let shift = Ivl::from(m) * Ivl::from(period);
+    let moved = x - Ser::constant(shift, Ser::<L>::TOP());
+    let c = moved.at(0, 0);
+    let (lo, hi) = up_to_cut(&d, c.lo, c.hi);
+    let end = base + period;
+    if base <= lo && hi <= end {
+        (moved, (near - m * period).clamp(base, end))
+    } else {
+        (x, near)
+    }
 }
 
 /// A polynomial in `d = x - m`: its coefficients, lowest first.
