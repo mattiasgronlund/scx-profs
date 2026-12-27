@@ -1,0 +1,104 @@
+-- The loops that write each item of a list with its number, and those that read each item with its number.
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌
+from Rattle.core.specs.Traits.Iterator use Compares, CountsDown, Enumerates, Enumerating, IsSum, Lending, Lifted, Precedes, YieldsFirstMut, YieldsFirstRef
+from Rattle.qp.crate.proofs.Lists use drop_step
+from Rattle.qp.specs.Contracts use at, float, zero
+from Rattle.qp.specs.Formulas use less
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget, usize_bits
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_or, get_or-drop, length, lengths
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Muts : Type 0
+Muts = Enumerating (Lending Float)
+
+abbrev pub Refs : Type 0
+Refs = Enumerating (List Float)
+
+pub down_some : (s e s' e' : ℕ) (r : Option ℕ) (x : ℕ) → CountsDown Compares Precedes s e r s' e' → r ≡ Some x
+    → (s < e) × (e ≡ suc x) × (s' ≡ s) × (e' ≡ x)
+down_some s e s' e' r x step is =
+    let (before, last, same, next) = subst (λ r. CountsDown Compares Precedes s e r s' e') is step in (omega only before, omega only (last, before), same, next)
+
+pub down_none : (s e s' e' : ℕ) (r : Option ℕ) → CountsDown Compares Precedes s e r s' e' → r ≡ None → e ≤ s
+down_none s e s' e' r step is = let (before, _, _) = subst (λ r. CountsDown Compares Precedes s e r s' e') is step in omega only before
+
+-- The items before `now.count` are written: item `i` is `goal i`. Those after it are zero.
+abbrev pub Written : (goal : ℕ → Float) (n : ℕ) (now first : Muts) → Type 0
+Written goal n now first =
+    (now.count + length now.source.rest.old ≡ n)
+    × ((i : ℕ) → at now.source.rest.old i ≡ zero)
+    × ((i : ℕ) → at first.source.rest.new (now.count + i) ≡ at now.source.rest.new i)
+    × ((i : ℕ) → i < now.count → at first.source.rest.new i ≡ goal i)
+
+-- `v` after the items before `now.count`
+abbrev pub Read : (value v : Float) (term : ℕ → Float) (t : List Float) (now : Refs) → Type 0
+Read value v term t now =
+    (now.count ≤ length t) × (now.source ≡ drop now.count t) × (v ≡ less float value (λ c. term c ⊠ at t c) now.count)
+
+mod _ {ℓ} ⦃this_target : ThisTarget⦄ where
+  abbrev pub StepM : Muts → Option (ℕ × MutValue Float) → Muts → Type ℓ
+  StepM = Enumerates (Lifted {ℓ} YieldsFirstMut)
+
+  abbrev pub StepR : Refs → Option (ℕ × RefValue Float) → Refs → Type ℓ
+  StepR = Enumerates (Lifted {ℓ} YieldsFirstRef)
+
+  pub written_item : (goal : ℕ → Float) (n : ℕ) (before after first : Muts) (r : Option (ℕ × MutValue Float)) (x : ℕ × MutValue Float)
+      → StepM before r after → r ≡ Some x → Written goal n before first → (x.0 < n) × (x.0 ≡ before.count) × (x.1.old ≡ zero)
+  written_item goal n before after first r x step is (long, zeros, _, _) =
+      let (item, number, _) = subst (λ r. StepM before r after) is step in
+      (omega only (long, number, ap length item.lower.0), number, sym (ap (λ l. at l 0) item.lower.0) ∙ zeros 0)
+
+  pub written_next : (goal : ℕ → Float) (n : ℕ) (before after first : Muts) (r : Option (ℕ × MutValue Float)) (x : ℕ × MutValue Float)
+      → n < 2 ^ usize_bits → StepM before r after → r ≡ Some x → x.1.new ≡ goal x.0 → Written goal n before first → Written goal n after first
+  written_next goal n before after first r x small step is wrote (long, zeros, later, done) =
+      let (item, number, sum) = subst (λ r. StepM before r after) is step in
+      let old = item.lower.0 in
+      let new = item.lower.1 in
+      let count : after.count ≡ suc before.count = elim sum [ | inl plain ↦ omega only plain | inr over ↦ absurd (omega only (over, small, long, ap length old)) ] in
+      ( omega only (count, long, ap length old)
+      , (λ i. sym (ap (λ l. at l (suc i)) old) ∙ zeros (suc i))
+      , (λ i. ap (at first.source.rest.new) (omega only count) ∙ later (suc i) ∙ ap (λ l. at l (suc i)) new)
+      , λ i less. elim (this_or i (omega only (less, count))) [
+          | inl same ↦ ap (at first.source.rest.new) (omega only same) ∙ later 0 ∙ ap (λ l. at l 0) new ∙ wrote ∙ ap goal (number ∙ sym same)
+          | inr earlier ↦ done i earlier
+        ] )
+    where
+      this_or : (i : ℕ) → i < suc before.count → (i ≡ before.count) ⊎ (i < before.count)
+      this_or i less = omega only less
+
+  pub written_done : (goal : ℕ → Float) (n : ℕ) (before after first : Muts) (r : Option (ℕ × MutValue Float))
+      → StepM before r after → r ≡ None → Written goal n before first → (i : ℕ) → i < n → at first.source.rest.new i ≡ goal i
+  written_done goal n before after first r step is (long, zeros, later, done) i less =
+      let (none, _) = subst (λ r. StepM before r after) is step in
+      done i (omega only (less, long, ap length none.lower.0.0))
+
+  pub read_item : (value v : Float) (term : ℕ → Float) (t : List Float) (before after : Refs) (r : Option (ℕ × RefValue Float)) (x : ℕ × RefValue Float)
+      → StepR before r after → r ≡ Some x → Read value v term t before
+      → (x.0 < length t) × (x.0 ≡ before.count) × (x.1.now ≡ at t before.count) × (after.source ≡ drop (suc before.count) t)
+  read_item value v term t before after r x step is (low, rest, _) =
+      let (item, number, _) = subst (λ r. StepR before r after) is step in
+      let (inside, here, more) = drop_step t before.count x.1.now after.source zero (sym rest ∙ item.lower) in
+      (omega only (inside, number), number, sym here, more)
+
+  pub read_next : (value v w : Float) (term : ℕ → Float) (t : List Float) (before after : Refs) (r : Option (ℕ × RefValue Float)) (x : ℕ × RefValue Float)
+      → length t < 2 ^ usize_bits → StepR before r after → r ≡ Some x → w ≡ v ⊟ (term x.0 ⊠ x.1.now) → Read value v term t before → Read value w term t after
+  read_next value v w term t before after r x small step is w_is read =
+      let (_, _, sum) = subst (λ r. StepR before r after) is step in
+      let (inside, number, here, more) = read_item value v term t before after r x step is read in
+      let count : after.count ≡ suc before.count = elim sum [ | inl plain ↦ omega only plain | inr over ↦ absurd (omega only (over, small, inside, number)) ] in
+      ( omega only (count, inside, number)
+      , more ∙ ap (λ c. drop c t) (sym count)
+      , w_is ∙ (λ i. read.2 i ⊟ (term (number i) ⊠ here i)) ∙ ap (less float value (λ c. term c ⊠ at t c)) (sym count) )
+
+  pub read_done : (value v : Float) (term : ℕ → Float) (t : List Float) (before after : Refs) (r : Option (ℕ × RefValue Float))
+      → StepR before r after → r ≡ None → Read value v term t before → v ≡ less float value (λ c. term c ⊠ at t c) (length t)
+  read_done value v term t before after r step is (low, rest, sum) =
+      let (none, _) = subst (λ r. StepR before r after) is step in
+      let long : length before.source ≡ length t - before.count = ap length rest ∙ (grind only lengths) in
+      let count : before.count ≡ length t = omega only (low, long, ap length none.lower.0) in
+      sum ∙ ap (less float value (λ c. term c ⊠ at t c)) count
