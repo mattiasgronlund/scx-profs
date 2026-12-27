@@ -33,6 +33,8 @@ const ZERO: Real = 0.0;
 const HALF: Real = 0.5;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
+const THIRTY_TWO: Real = 32.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 const MINUS_TWO: Real = -2.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -719,42 +721,69 @@ impl PseudoBox {
         })
     }
 
-    // True exactly when one plane passes the float test for all corners.
+    // The rounded ends of `n · x` over the points `x` of the box.
     #[total]
-    fn some_plane_separates(planes: &[Plane; 6], corners: &[Point3; 8]) -> bool
-        ensures { result ≡ specs.separated planes.now corners.now }
+    fn span_along(&self, n: Vec3) -> (Real, Real)
+        ensures { result ≡ specs.span_along self.now n }
     {
-        planes.iter().any(|pl| -> bool
-            ensures { result ≡ specs.all_outside pl.now corners.now }
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        let ends = |b: Vec3, i: &Extent1d| -> (Real, Real)
+            ensures { result ≡ specs.ends n.now b i.now }
         {
-            let d = pl.point.to_vec().dot(*pl.normal);
-            corners
-                .iter()
-                .all(|c| -> bool ensures { result ≡ specs.is_past pl.now c.now d.now } {
-                    pl.normal.dot(c.to_vec()) - d >= EFF_ZERO
-                })
+            let h = n.dot(b);
+            let (p, q) = (i.min() * h, i.max() * h);
+            if p < q { (p, q) } else { (q, p) }
+        };
+        let (l0, h0) = ends(b0, i0);
+        let (l1, h1) = ends(b1, i1);
+        let (l2, h2) = ends(b2, i2);
+        (l0 + l1 + l2, h0 + h1 + h2)
+    }
+
+    // The sum of the largest coordinates of the box.
+    #[total]
+    fn reach(&self) -> Real
+        ensures { result ≡ specs.reach self.now }
+    {
+        let [i0, i1, i2] = &self.intervals;
+        i0.max_dimension() + i1.max_dimension() + i2.max_dimension()
+    }
+
+    // True exactly when the rounded spans along one of the three face normals pass the test for the limit.
+    #[total]
+    fn face_normal_separates(&self, other: &Self, limit: Real) -> bool
+        ensures { result ≡ specs.face_splits self.now other.now limit }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        [(b1, b2), (b2, b0), (b0, b1)].into_iter().any(|q|
+            ensures { result ≡ specs.splits self.now other.now limit.now (specs.cross q.0 q.1) }
+        {
+            let (u, v) = q;
+            let n = u.cross(v);
+            let (lo, hi) = self.span_along(n);
+            let (other_lo, other_hi) = other.span_along(n);
+            let gap = (other_lo - hi).max(lo - other_hi);
+            // `n` is not a unit vector, thus the limit has its length. An infinite gap is an
+            // overflow and proves nothing. A NaN fails the two comparisons.
+            gap < INFINITY && gap >= limit * sqrt(n.length_squared())
         })
     }
 
-    // True exactly when a face plane of one box passes the float test for all corners of the other box.
+    // True exactly when a face normal of one of the two boxes passes the test.
     #[total]
     pub fn are_disjoint(&self, other: &Self) -> bool
         ensures { result ≡ specs.disjoint self.now other.now }
-        ensures parted { result ≡ true → specs.Parted self.now other.now ⊎ specs.Parted other.now self.now }
     {
-        // all of other's corners outside one of this box's planes
-        Self::some_plane_separates(&self.planes(), &other.corners())
-            // and the other way round
-            || Self::some_plane_separates(&other.planes(), &self.corners())
+        // 64 u = 32 EPSILON; upstream's limit applies where it is larger
+        let limit = EFF_ZERO.max(THIRTY_TWO * EPSILON * (self.reach() + other.reach()));
+        self.face_normal_separates(other, limit) || other.face_normal_separates(self, limit)
     }
 
     // True exactly when the two projections succeed and `are_disjoint` is true for them.
     #[total]
     pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool
         ensures { result ≡ specs.both_disjoint (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
-        ensures parted {
-            result ≡ true → specs.BothParted (specs.projected self.now proj.now) (specs.projected other.now proj.now)
-        }
     {
         match (self.project_to_plane(proj), other.project_to_plane(proj)) {
             (Ok(this), Ok(that)) => this.are_disjoint(&that),
