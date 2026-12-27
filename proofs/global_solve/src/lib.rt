@@ -1,0 +1,512 @@
+//! The search over the branches of split trees: `crates/scx-algo/src/global_solve.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use extents::Extent3d;
+use geom::plane::point_project_to_plane;
+use ranges::is_zero;
+use solution::{
+    End, EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject, SortKey,
+    identical,
+};
+use split_tree::{Node, NodeId, SplitTree};
+use vectors::{Point3, UnitVec3, Vec3, sqrt};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+pub const EFF_ZERO: Real = 1.0e-12;
+pub const EFF_ZERO_SQRT: Real = 1.0e-6;
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Operation {
+    Intersect,
+    IntersectWireframe,
+    IntersectionTest,
+    Minimize,
+    Maximize,
+    Normalize,
+    AtDistance(Real),
+    Find,
+    Rayfire {
+        direction: Vec3,
+    },
+    Signed3dDirectedMinimize {
+        direction: Vec3,
+    },
+    Signed3dDirectedMaximize,
+    SignedDirectedMinimize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    DirectedMinimize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    DirectedMaximize {
+        normal: Vec3,
+        direction: Vec3,
+    },
+    ProjectedMinimize {
+        normal: Vec3,
+    },
+    ProjectedMaximize {
+        normal: Vec3,
+    },
+    ProjectedIntersect {
+        normal: UnitVec3,
+    },
+    RotatedProjectedIntersect {
+        point: Point3,
+        axis: UnitVec3,
+        x_axis: UnitVec3,
+    },
+    PerspectiveIntersect {
+        plane_point: Point3,
+        normal: UnitVec3,
+        eye: Point3,
+    },
+    SurfaceProjectedIntersect,
+    AngleMinimize,
+    SignedAngleMinimize,
+    ProjectedTangency,
+    SignedPivotMinimize {
+        axis: Vec3,
+        pivot: Point3,
+    },
+    ProjectedTangentThroughPoint,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Goal {
+    Minimize,
+    Maximize,
+    Signed,
+    Other,
+}
+
+impl Operation {
+    #[must_use]
+    #[total]
+    pub const fn maximizes(&self) -> bool
+        ensures { result ≡ specs.maximizes self.now }
+    {
+        matches!(
+            self,
+            Self::Maximize | Self::DirectedMaximize { .. } | Self::ProjectedMaximize { .. }
+        )
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn goal(&self) -> Goal
+        ensures { result ≡ specs.goal self.now }
+    {
+        match self {
+            Self::DirectedMinimize { .. }
+            | Self::ProjectedMinimize { .. }
+            | Self::Minimize
+            | Self::AngleMinimize
+            | Self::Rayfire { .. } => Goal::Minimize,
+            Self::DirectedMaximize { .. } | Self::ProjectedMaximize { .. } | Self::Maximize => {
+                Goal::Maximize
+            }
+            Self::SignedDirectedMinimize { .. }
+            | Self::SignedAngleMinimize
+            | Self::SignedPivotMinimize { .. }
+            | Self::Signed3dDirectedMinimize { .. }
+            | Self::Signed3dDirectedMaximize => Goal::Signed,
+            _ => Goal::Other,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn is_projected(&self) -> bool
+        ensures { result ≡ specs.is_projected self.now }
+    {
+        matches!(
+            self,
+            Self::SignedDirectedMinimize { .. }
+                | Self::DirectedMinimize { .. }
+                | Self::ProjectedMinimize { .. }
+                | Self::SignedAngleMinimize
+                | Self::DirectedMaximize { .. }
+                | Self::ProjectedMaximize { .. }
+                | Self::SignedPivotMinimize { .. }
+                | Self::Signed3dDirectedMaximize
+        )
+    }
+
+    #[total]
+    const fn trims_to_best(&self) -> bool
+        ensures { result ≡ specs.trims_to_best self.now }
+    {
+        matches!(
+            self,
+            Self::Minimize
+                | Self::Maximize
+                | Self::Rayfire { .. }
+                | Self::Signed3dDirectedMinimize { .. }
+                | Self::DirectedMinimize { .. }
+                | Self::DirectedMaximize { .. }
+                | Self::ProjectedMinimize { .. }
+                | Self::ProjectedMaximize { .. }
+                | Self::SignedDirectedMinimize { .. }
+                | Self::SignedPivotMinimize { .. }
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Keep {
+    All,
+    Best,
+    Nodes,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct SolveOptions {
+    pub operation: Operation,
+    pub keep: Keep,
+    pub tolerance: Real,
+    pub incumbent_sq: Option<Real>,
+}
+
+impl SolveOptions {
+    #[must_use]
+    #[total]
+    pub const fn new(operation: Operation, tolerance: Real) -> Self
+        ensures { result ≡ record { operation = operation; keep = types.Keep.All; tolerance = tolerance; incumbent_sq = None } }
+    {
+        Self {
+            operation,
+            keep: Keep::All,
+            tolerance,
+            incumbent_sq: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Join {
+    Overlapping,
+    Touching,
+}
+
+#[derive(Drop, Clone)]
+pub struct Accumulator<O> {
+    options: SolveOptions,
+    best_sq: Real,
+    solutions: Vec<Solution<O>>,
+}
+
+impl<O: SolutionObject> Accumulator<O> {
+    #[must_use]
+    #[total]
+    pub fn new(options: SolveOptions) -> Self
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = [] } }
+    {
+        Self::with_solutions(options, Vec::new())
+    }
+
+    #[must_use]
+    #[total]
+    pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions } }
+    {
+        let none = if options.operation.maximizes() {
+            ZERO
+        } else {
+            INFINITY
+        };
+        let best_sq = options.incumbent_sq.unwrap_or(none);
+        Self {
+            options,
+            best_sq,
+            solutions,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn options(&self) -> &SolveOptions
+        ensures { result.now ≡ self.now.options }
+    {
+        &self.options
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn best_sq(&self) -> Real
+        ensures { result ≡ self.now.best_sq }
+    {
+        self.best_sq
+    }
+
+    #[must_use]
+    #[total]
+    pub fn solutions(&self) -> &[Solution<O>]
+        ensures { result.now ≡ self.now.solutions }
+    {
+        &self.solutions
+    }
+
+    #[must_use]
+    #[total]
+    pub fn into_solutions(self) -> Vec<Solution<O>>
+        ensures { result ≡ self.solutions }
+    {
+        self.solutions
+    }
+
+    #[total]
+    pub fn push(&mut self, solution: Solution<O>)
+        ensures { self.new ≡ record self.old { solutions = self.old.solutions ++ solution ∷ [] } }
+    {
+        self.solutions.push(solution);
+    }
+
+    #[total]
+    fn track_best(&mut self, v: Real) -> bool
+        ensures kept { result ≡ specs.keeps self.old.options self.old.best_sq v }
+        ensures tracked { self.new ≡ record self.old { best_sq = specs.next_best self.old.options.operation self.old.best_sq v } }
+    {
+        let op = self.options.operation;
+        let tol = self.options.tolerance;
+        let v_sq = v * v;
+        // one square root here saves several below
+        let best = sqrt(self.best_sq.abs());
+        let (better, far) = match op.goal() {
+            Goal::Signed => {
+                let sgn = if v >= 0.0 { ONE } else { -ONE };
+                let best_sign = if self.best_sq < 0.0 { -ONE } else { ONE };
+                ((sgn * v_sq) < self.best_sq, v > best_sign * best + tol)
+            }
+            // (upstream tests the angle and pivot minimisations by category only)
+            Goal::Minimize if !matches!(op, Operation::AngleMinimize) => {
+                (v_sq < self.best_sq, v > best + tol)
+            }
+            Goal::Maximize => (v_sq > self.best_sq, v < best - tol),
+            _ => (false, false),
+        };
+        if better {
+            self.best_sq = v_sq;
+        } else if far {
+            return false;
+        }
+        true
+    }
+
+    #[total]
+    fn trim_to_best(&mut self, tol: Real)
+        ensures { self.new ≡ record self.old { solutions = specs.trimmed O-SolutionObject.zone self.old.options.operation tol self.old.solutions } }
+    {
+        let (Some(first), Some(last)) = (self.solutions.first(), self.solutions.last()) else {
+            return;
+        };
+        let first_value = first.value();
+        let this_tol = if matches!(self.options.operation, Operation::Rayfire { .. }) {
+            // to match the old behaviour, the distance between the points on the ray
+            max2(tol, first.object_tolerance(0) + last.object_tolerance(0))
+        } else {
+            tol
+        };
+        while self.solutions.len() > 1
+            && self
+                .solutions
+                .last()
+                .is_some_and(|s: &Solution<O>| -> bool
+                    ensures { result ≡ specs.is_far first_value.now this_tol.now s.now }
+                { (first_value - s.value()).abs() > this_tol })
+        {
+            self.solutions.pop();
+        }
+    }
+}
+
+#[total]
+const fn max2(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.larger a b }
+{
+    if a > b { a } else { b }
+}
+
+#[total]
+fn goes_before<O>(maximizes: bool, key: SortKey, new: &Solution<O>, held: &Solution<O>) -> bool
+where
+    O: Copy,
+    ensures { result ≡ specs.goes_before maximizes key new.now held.now }
+{
+    let by_value = |held_v: Real, new_v: Real| -> bool
+        ensures { result ≡ specs.by_value maximizes.now held_v new_v }
+    {
+        if maximizes {
+            // the best answer is the largest
+            held_v < new_v
+        } else {
+            held_v > new_v
+        }
+    };
+    let (held_v, new_v) = (held.value(), new.value());
+    let (h, n) = (held.start(), new.start());
+    match key {
+        SortKey::BySolutionValue => by_value(held_v, new_v),
+        SortKey::ByFirstTwoParameters => h.param(0) > n.param(0) && h.param(1) > n.param(1),
+        SortKey::ByFirstParameter => {
+            let (t0, s0) = (h.param(0), n.param(0));
+            // a point goes before a range with the same start (closed curves)
+            let scale = (ONE + t0) * EFF_ZERO;
+            t0 > s0 || ((t0 - s0).abs() < scale && held.kind() == SolutionKind::Range)
+        }
+        SortKey::ByValueWithParameter => {
+            if is_zero(held_v - new_v) {
+                by_all_parameters(held, new)
+            } else {
+                by_value(held_v, new_v)
+            }
+        }
+        SortKey::ByAllParameters => by_all_parameters(held, new),
+    }
+}
+
+#[total]
+fn by_all_parameters<O: Copy>(held: &Solution<O>, new: &Solution<O>) -> bool
+    ensures { result ≡ specs.first_later held.now.start new.now.start held.now.variables 0 false false }
+{
+    let (h, n) = (held.start(), new.start());
+    let mut before = false;
+    let mut decided = false;
+    for j in 0..held.variables() {
+        let (tj, sj) = (h.param(j), n.param(j));
+        // the first parameter that differs at all gives the default answer
+        if !decided {
+            if tj > sj {
+                decided = true;
+                before = true;
+            } else if tj < sj {
+                decided = true;
+                before = false;
+            }
+        }
+        // a bigger tolerance than the duplicate test's
+        let scale = (ONE + tj) * EFF_ZERO_SQRT;
+        if (tj - sj).abs() > scale {
+            break;
+        }
+        // a tie so far: the next parameter may settle it
+        if j + 1 < held.variables() {
+            let (tn, sn) = (h.param(j + 1), n.param(j + 1));
+            let scale = (ONE + tn) * EFF_ZERO_SQRT;
+            if (tn - sn).abs() > scale {
+                before = tn > sn;
+                break;
+            }
+        }
+    }
+    before
+}
+
+#[total]
+fn combine<O: SolutionObject>(
+    op: Operation,
+    min: &mut Solution<O>,
+    max: &mut Solution<O>,
+    join: Join,
+) -> Option<Solution<O>>
+    ensures { (min.new, max.new, result) ≡ specs.combined O-PartialEq.eq op join min.old max.old }
+{
+    // (not upstream) the contact of a range the two make, or one takes the other into
+    let both = min.contact.absorbed(max.contact);
+    let ranged = |mut s: Solution<O>| -> Solution<O>
+        ensures { result ≡ specs.ranged both.now s }
+    {
+        s.contact = both;
+        s.unique = None;
+        s.shared_contact = None;
+        s
+    };
+    if min.kind() == SolutionKind::Range {
+        if max.kind() == SolutionKind::Point {
+            let class = min.classify_end(max, End::Start);
+            let intersect = matches!(op, Operation::Intersect);
+            return match class {
+                EndClass::AtStart | EndClass::AtEnd => Some(ranged(*min)),
+                EndClass::Within if !intersect => Some(ranged(*min)),
+                EndClass::Within => {
+                    // an intersection point inside a range: when the point is tight,
+                    // two contiguous ranges
+                    let pt_dev = max.value();
+                    let (min_dev, max_dev) = (min.start().value, min.end().value);
+                    if pt_dev < min_dev * 100.0 || pt_dev < max_dev * 100.0 {
+                        let (min_end, max_start) = (*min.end(), *max.start());
+                        max.make_range(min_end);
+                        max.contact = both;
+                        max.unique = None;
+                        max.shared_contact = None;
+                        min.set_ends(*min.start(), max_start);
+                        min.contact = both;
+                        min.unique = None;
+                        min.shared_contact = None;
+                        None
+                    } else {
+                        Some(ranged(*min))
+                    }
+                }
+                _ => None,
+            };
+        }
+        // both ranges: where max's start and end lie against min
+        let class1 = min.classify_end(max, End::Start);
+        let class2 = min.classify_end(max, End::End);
+        if class1 == EndClass::Inconsistent || class2 == EndClass::Inconsistent {
+            return None;
+        }
+        // disjoint
+        if class1 == EndClass::AboveEnd || class2 == EndClass::BelowStart {
+            return None;
+        }
+        // touching, unless asked
+        if join == Join::Overlapping
+            && ((class1 == EndClass::AtEnd && class2 == EndClass::AboveEnd)
+                || (class1 == EndClass::BelowStart && class2 == EndClass::AtStart))
+        {
+            return None;
+        }
+        let mut combined = ranged(*min);
+        if class1 == EndClass::Within && class2 == EndClass::Within {
+            return Some(combined);
+        }
+        let start = if class1 == EndClass::BelowStart {
+            *max.start()
+        } else {
+            *min.start()
+        };
+        let end = if class2 == EndClass::AboveEnd {
+            *max.end()
+        } else {
+            *min.end()
+        };
+        combined.set_ends(start, end);
+        return Some(combined);
+    }
+    // a point (or nodes) in a range
+    if max.kind() == SolutionKind::Range && max.classify_end(min, End::Start).is_at_or_within() {
+        return Some(ranged(*max));
+    }
+    None
+}

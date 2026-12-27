@@ -1,0 +1,246 @@
+-- What the global solver promises. The formulas are float operations in the order of the code.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, ◌/◌, abs, lit, neg
+from Rattle.extents.specs.Formulas use infinity
+from Rattle.global_solve.types use Accumulator, Goal, Join, Operation, SolveOptions
+from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, one, two, within, zero as nought
+from Rattle.solution.specs.Formulas use absorbed, classified, hundred, is_point, is_range, param, tolerance_of, touches
+from Rattle.solution.types use Contact, End-Type, EndClass, Solution, SolutionEnd, SolutionKind, SortKey
+from Rattle.vectors.specs.Formulas use larger, root
+from RattleFloats.Ieee use Float, finite, le, lt
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- ---- The operations
+
+abbrev pub maximizes : Operation → Bool
+maximizes Operation.Maximize = true
+maximizes (Operation.DirectedMaximize _ _) = true
+maximizes (Operation.ProjectedMaximize _) = true
+maximizes _ = false
+
+abbrev pub goal : Operation → Goal
+goal (Operation.DirectedMinimize _ _) = Goal.Minimize
+goal (Operation.ProjectedMinimize _) = Goal.Minimize
+goal Operation.Minimize = Goal.Minimize
+goal Operation.AngleMinimize = Goal.Minimize
+goal (Operation.Rayfire _) = Goal.Minimize
+goal (Operation.DirectedMaximize _ _) = Goal.Maximize
+goal (Operation.ProjectedMaximize _) = Goal.Maximize
+goal Operation.Maximize = Goal.Maximize
+goal (Operation.SignedDirectedMinimize _ _) = Goal.Signed
+goal Operation.SignedAngleMinimize = Goal.Signed
+goal (Operation.SignedPivotMinimize _ _) = Goal.Signed
+goal (Operation.Signed3dDirectedMinimize _) = Goal.Signed
+goal Operation.Signed3dDirectedMaximize = Goal.Signed
+goal _ = Goal.Other
+
+abbrev pub is_projected : Operation → Bool
+is_projected (Operation.SignedDirectedMinimize _ _) = true
+is_projected (Operation.DirectedMinimize _ _) = true
+is_projected (Operation.ProjectedMinimize _) = true
+is_projected Operation.SignedAngleMinimize = true
+is_projected (Operation.DirectedMaximize _ _) = true
+is_projected (Operation.ProjectedMaximize _) = true
+is_projected (Operation.SignedPivotMinimize _ _) = true
+is_projected Operation.Signed3dDirectedMaximize = true
+is_projected _ = false
+
+abbrev pub is_rayfire : Operation → Bool
+is_rayfire (Operation.Rayfire _) = true
+is_rayfire _ = false
+
+abbrev pub is_intersect : Operation → Bool
+is_intersect Operation.Intersect = true
+is_intersect _ = false
+
+-- The operations that keep only the solutions near the best one.
+abbrev pub trims_to_best : Operation → Bool
+trims_to_best Operation.Minimize = true
+trims_to_best Operation.Maximize = true
+trims_to_best (Operation.Rayfire _) = true
+trims_to_best (Operation.Signed3dDirectedMinimize _) = true
+trims_to_best (Operation.DirectedMinimize _ _) = true
+trims_to_best (Operation.DirectedMaximize _ _) = true
+trims_to_best (Operation.ProjectedMinimize _) = true
+trims_to_best (Operation.ProjectedMaximize _) = true
+trims_to_best (Operation.SignedDirectedMinimize _ _) = true
+trims_to_best (Operation.SignedPivotMinimize _ _) = true
+trims_to_best _ = false
+
+-- ---- The best value
+
+-- The best value before the solve: the given one, or 0 for a maximum and infinity for the other goals.
+abbrev pub first_best : SolveOptions → Float
+first_best o = elim o.incumbent_sq [ Some best ↦ best | None ↦ cond (maximizes o.operation) nought infinity ]
+
+-- The kind of the best that `track_best` follows: it does not follow an angle.
+abbrev pub followed : Operation → Goal
+followed Operation.AngleMinimize = Goal.Other
+followed op = goal op
+
+abbrev pub sign_of : Bool → Float
+sign_of up = cond up one (neg one)
+
+-- The square of the value is better than the best one. For a signed goal the test has the sign of the value.
+abbrev pub is_better : Goal → (best v : Float) → Bool
+is_better Goal.Signed best v = lt (sign_of (le nought v) ⊛ (v ⊛ v)) best
+is_better Goal.Minimize best v = lt (v ⊛ v) best
+is_better Goal.Maximize best v = lt best (v ⊛ v)
+is_better Goal.Other _ _ = false
+
+-- The value is worse than the best one by more than the tolerance.
+abbrev pub too_far : Goal → (tol best v : Float) → Bool
+too_far Goal.Signed tol best v = lt ((sign_of (not (lt best nought)) ⊛ root (abs best)) ⊕ tol) v
+too_far Goal.Minimize tol best v = lt (root (abs best) ⊕ tol) v
+too_far Goal.Maximize tol best v = lt v (root (abs best) ⊖ tol)
+too_far Goal.Other _ _ _ = false
+
+abbrev pub keeps : SolveOptions → (best v : Float) → Bool
+keeps o best v = is_better (followed o.operation) best v || not (too_far (followed o.operation) o.tolerance best v)
+
+-- The new best is the square with no sign, also for a signed goal.
+abbrev pub next_best : Operation → (best v : Float) → Float
+next_best op best v = cond (is_better (followed op) best v) (v ⊛ v) best
+
+-- ---- The order of the solutions
+
+abbrev pub by_value : Bool → (held new : Float) → Bool
+by_value largest held new = cond largest (lt held new) (lt new held)
+
+-- The answer after one more parameter: the first one that differs gives it.
+abbrev pub first_differs : (t s : Float) → (before decided : Bool) → Bool × Bool
+first_differs t s before decided =
+    cond decided (before, true) (cond (lt s t) (true, true) (cond (lt t s) (false, true) (before, false)))
+
+-- The two parameters differ by more than about 1e-6. A parameter below -1 has a scale below 0: then each value differs.
+abbrev pub differs : (t s : Float) → Bool
+differs t s = lt ((one ⊕ t) ⊛ eff_zero_sqrt) (abs (t ⊖ s))
+
+-- The parameters of the held end and the new end, at `n` indices from `j`.
+abbrev pub first_later : SolutionEnd → SolutionEnd → (n j : ℕ) → (before decided : Bool) → Bool
+first_later _ _ zero _ before _ = before
+first_later h w (suc n) j before decided =
+    let next = first_differs (param h j) (param w j) before decided in
+    cond (differs (param h j) (param w j)) next.0
+        (cond (ltb 0 n && differs (param h (suc j)) (param w (suc j))) (lt (param w (suc j)) (param h (suc j)))
+            (first_later h w n (suc j) next.0 next.1))
+
+mod _ {O : Type 0} where
+  -- Whether the new solution goes before the held one.
+  abbrev pub goes_before : Bool → SortKey → Solution O ℕ → Solution O ℕ → Bool
+  goes_before largest SortKey.BySolutionValue new held = by_value largest held.start.value new.start.value
+  goes_before _ SortKey.ByFirstTwoParameters new held =
+      lt (param new.start 0) (param held.start 0) && lt (param new.start 1) (param held.start 1)
+  goes_before _ SortKey.ByFirstParameter new held =
+      let t = param held.start 0 in
+      let s = param new.start 0 in
+      lt s t || (lt (abs (t ⊖ s)) ((one ⊕ t) ⊛ eff_zero) && is_range held.kind)
+  goes_before largest SortKey.ByValueWithParameter new held =
+      cond (within (held.start.value ⊖ new.start.value) eff_zero)
+          (first_later held.start new.start held.variables 0 false false)
+          (by_value largest held.start.value new.start.value)
+  goes_before _ SortKey.ByAllParameters new held = first_later held.start new.start held.variables 0 false false
+
+  -- ---- Two solutions that become one
+
+  -- A solution that took in another one: the contact is that of the two, and the marks of a point go away.
+  abbrev pub ranged : Contact → Solution O ℕ → Solution O ℕ
+  ranged both s = record s { contact = both; unique = None; shared_contact = None }
+
+  -- The value of the point is less than 100 times that of an end of the range.
+  abbrev pub is_tight : (point range : Solution O ℕ) → Bool
+  is_tight p r = lt p.start.value (r.start.value ⊛ hundred) || lt p.start.value (r.end.value ⊛ hundred)
+
+  -- A range and a point. A tight intersection inside the range cuts it: then the two solutions become two ranges.
+  abbrev pub takes_point : Operation → Contact → (min max : Solution O ℕ) → EndClass
+      → Solution O ℕ × Solution O ℕ × Option (Solution O ℕ)
+  takes_point _ both min max EndClass.AtStart = (min, max, Some (ranged both min))
+  takes_point _ both min max EndClass.AtEnd = (min, max, Some (ranged both min))
+  takes_point op both min max EndClass.Within =
+      cond (is_intersect op && is_tight max min)
+          (record (ranged both min) { end = max.start }, record (ranged both max) { kind = SolutionKind.Range; end = min.end }, None)
+          (min, max, Some (ranged both min))
+  takes_point _ _ min max _ = (min, max, None)
+
+  -- The two ranges have no common part, or nothing tells how they lie.
+  abbrev pub is_apart : (start end : EndClass) → Bool
+  is_apart EndClass.Inconsistent _ = true
+  is_apart EndClass.AboveEnd _ = true
+  is_apart _ EndClass.Inconsistent = true
+  is_apart _ EndClass.BelowStart = true
+  is_apart _ _ = false
+
+  -- The two ranges have only an end in common.
+  abbrev pub only_touch : (start end : EndClass) → Bool
+  only_touch EndClass.AtEnd EndClass.AboveEnd = true
+  only_touch EndClass.BelowStart EndClass.AtStart = true
+  only_touch _ _ = false
+
+  abbrev pub is_overlapping : Join → Bool
+  is_overlapping Join.Overlapping = true
+  is_overlapping Join.Touching = false
+
+  abbrev pub is_below : EndClass → Bool
+  is_below EndClass.BelowStart = true
+  is_below _ = false
+
+  abbrev pub is_above : EndClass → Bool
+  is_above EndClass.AboveEnd = true
+  is_above _ = false
+
+  -- Two ranges: the start and the end are those of the range that goes farther.
+  abbrev pub takes_range : Join → Contact → (min max : Solution O ℕ) → (start end : EndClass) → Option (Solution O ℕ)
+  takes_range join both min max start end =
+      cond (is_apart start end || (is_overlapping join && only_touch start end)) None
+          (Some (record (ranged both min) {
+            start = cond (is_below start) max.start min.start;
+            end = cond (is_above end) max.end min.end;
+          }))
+
+  -- The two solutions after the test, and the one that takes their place, if there is one.
+  abbrev pub combined : (O → O → Bool) → Operation → Join → (min max : Solution O ℕ)
+      → Solution O ℕ × Solution O ℕ × Option (Solution O ℕ)
+  combined eq op join min max =
+      let both = absorbed min.contact max.contact in
+      cond (is_range min.kind)
+          (cond (is_point max.kind) (takes_point op both min max (classified eq min max End-Type.Start))
+              (min, max, takes_range join both min max (classified eq min max End-Type.Start) (classified eq min max End-Type.End)))
+          (min, max, cond (is_range max.kind && touches (classified eq max min End-Type.Start)) (Some (ranged both max)) None)
+
+  -- ---- The end of the list
+
+  abbrev pub is_far : (first tol : Float) → Solution O ℕ → Bool
+  is_far first tol s = lt tol (abs (first ⊖ s.start.value))
+
+  -- The solutions at the end that are far go away. The first one stays.
+  abbrev pub cut_far : (first tol : Float) → List (Solution O ℕ) → List (Solution O ℕ)
+  cut_far _ _ [] = []
+  cut_far first tol (s ∷ rest) =
+      elim (cut_far first tol rest) [
+        | [] ↦ cond (is_far first tol s) [] (s ∷ [])
+        | (r ∷ more) ↦ s ∷ r ∷ more
+      ]
+
+  -- The same with the first solution apart.
+  abbrev pub cut_after : (first tol : Float) → List (Solution O ℕ) → List (Solution O ℕ)
+  cut_after _ _ [] = []
+  cut_after first tol (s ∷ rest) = s ∷ cut_far first tol rest
+
+  -- For a ray, the tolerance is that of the objects of the two solutions, if it is larger.
+  abbrev pub trim_tolerance : (O → Float) → Operation → Float → (first last : Solution O ℕ) → Float
+  trim_tolerance zone op tol first last =
+      cond (is_rayfire op) (larger tol (tolerance_of zone first 0 ⊕ tolerance_of zone last 0)) tol
+
+  abbrev pub trimmed : (O → Float) → Operation → Float → List (Solution O ℕ) → List (Solution O ℕ)
+  trimmed zone op tol l =
+      elim (get_elem? l 0) [
+        | Some first ↦ elim (get_elem? l (length l - 1)) [
+            | Some last ↦ cut_after first.start.value (trim_tolerance zone op tol first last) l
+            | None ↦ l
+          ]
+        | None ↦ l
+      ]
