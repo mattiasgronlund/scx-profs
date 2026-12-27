@@ -1,0 +1,298 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FanFlips ⦃this_target : ThisTarget⦄ where
+
+-- A flip keeps one turn at each input point.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.FanTurn use On, comes_once, corner_place, ends_of, step_of
+from Rattle.cdt.crate.proofs.Faces use Known, apart
+from Rattle.cdt.crate.proofs.Flips use Facts, facts, flip_valid, full_all, known_all
+from Rattle.cdt.crate.proofs.MarkCounts use place_low
+from Rattle.cdt.crate.proofs.Repoints use cut_new, cut_stays, repointed_length, same?, swap
+from Rattle.cdt.crate.proofs.Retile use Full, Renamed
+from Rattle.cdt.specs.Fans use At, OneTurn, Walked
+from Rattle.cdt.specs.Mesh use Corner, Has, In, NONE, Valid, turn
+from Rattle.cdt.specs.Steps use Convex, Pair, Quad, flipped, place, repointed, tri3
+from Rattle.cdt.types use Cdt, Round, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some
+from native.Bool use eqb
+from native.List use get_elem?, length, length-set, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A walk round v, as steps from triangle to triangle
+pub data Path (g : Cdt) (v : ℕ) : (s w : ℕ) → Type 0 where
+  stop : (s : ℕ) → Path g v s s
+  on : (s u w : ℕ) (tri : Tri) (z m : ℕ) → get_elem? g.tris s ≡ some tri → Has tri z v u m → Path g v u w → Path g v s w
+
+pub and_then : (g : Cdt) (v s u w : ℕ) → Path g v s u → Path g v u w → Path g v s w
+and_then g v _ _ w (Path.stop s) two = two
+and_then g v _ _ w (Path.on s x u tri z m at has one) two = Path.on s x w tri z m at has (and_then g v x u w one two)
+
+pub path_of : (g : Cdt) → Valid g → (v s : ℕ) (rs : List Round) (w : ℕ) → Walked g.tris v s rs w → Path g v s w
+path_of g valid v s [] w is = subst (Path g v s) is (Path.stop s)
+path_of g valid v s (r ∷ rs) w (is, (u, one, rest)) =
+    let s' = step_of g valid v r u one in
+    subst (λ s. Path g v s w) is (Path.on r.t u w s'.tri s'.z s'.m s'.at s'.back (path_of g valid v u rs w rest))
+
+head : (a b c i : ℕ) → i < 3 → (u : ℕ) × (get_elem? (turn (a ∷ b ∷ c ∷ []) ((i + 1) % 3)) 0 ≡ some u)
+head a b c zero _ = (b, refl)
+head a b c (suc zero) _ = (c, refl)
+head a b c (suc (suc zero)) _ = (a, refl)
+head a b c (suc (suc (suc _))) low = absurd (omega only low)
+
+round_of : (g : Cdt) → Valid g → (v t : ℕ) (tri : Tri) → get_elem? g.tris t ≡ some tri → Corner tri v
+    → (r : Round) × (u : ℕ) × At g.tris v r u × (r.t ≡ t)
+round_of g valid v t tri at corner =
+    let (a, b, c, na, nb, nc, ca, cb, cc, is) = full_all g valid t tri at in
+    elim (place v tri.v) as (λ o. place v tri.v ≡ o → (r : Round) × (u : ℕ) × At g.tris v r u × (r.t ≡ t)) [
+      | none ↦ λ e. absurd (corner_place v tri.v corner e)
+      | some i ↦ λ e.
+        let low : i < 3 = subst (λ l. i < l) (valid.sized.shape t tri at).corners (place_low v tri.v i e) in
+        let (u, next) = head na nb nc i low in
+        (record { t = t; i = i; v = turn tri.v i }, u,
+          (tri, at, e, refl, subst (λ (tri : Tri). get_elem? (turn tri.n ((i + 1) % 3)) 0 ≡ some u) (sym is) next), refl)
+    ] refl
+
+pub walked_of : (g : Cdt) → Valid g → (v s w : ℕ) → Path g v s w → (rs : List Round) × Walked g.tris v s rs w
+walked_of g valid v _ _ (Path.stop s) = ([], refl)
+walked_of g valid v _ _ (Path.on s u w tri z m at has rest) =
+    let (r, u', at', is) = round_of g valid v s tri at (ends_of g valid s tri at z v u m has).1 in
+    let s' = step_of g valid v r u' at' in
+    let same : s'.tri ≡ tri = grind only (s'.at, at, is) in
+    let e : u' ≡ u = (comes_once g valid v s tri at s'.z z u' s'.m u m (subst (λ tri. Has tri s'.z v u' s'.m) same s'.back) has).1 in
+    let (rs, walk) = walked_of g valid v u w rest in
+    (r ∷ rs, (is, (u, subst (At g.tris v r) e at', walk)))
+
+one-of? : (t u i : ℕ) → ((i ≡ t) ⊎ (i ≡ u)) ⊎ ((i ≡ t) ⊎ (i ≡ u) → ⊥)
+one-of? t u i = elim (same? i t) [
+  | inl e ↦ inl (inl e)
+  | inr n ↦ elim (same? i u) [ inl e ↦ inl (inr e) | inr n' ↦ inr λ h. elim h [ inl e ↦ n e | inr e ↦ n' e ] ]
+]
+
+-- ---- The flip
+mod _ (g : Cdt) (valid : Valid g) (t k : ℕ) (q : Quad) (pair : Pair g.tris t k q) (convex : Convex g.p q) (v : ℕ) (low : v < g.n) where
+
+  f : Facts g t q
+  f = facts g valid t k q pair
+
+  abbrev new : Cdt
+  new = flipped g t q
+
+  valid' : Valid new
+  valid' = flip_valid g valid t k q pair convex
+
+  abbrev Gone : ℕ → Type 0
+  Gone i = (i ≡ t) ⊎ (i ≡ q.u)
+
+  abbrev one' : Tri
+  one' = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc
+
+  abbrev two' : Tri
+  two' = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0
+
+  abbrev base : List Tri
+  base = set (set g.tris t one') q.u two'
+
+  kept : (i : ℕ) → i < length g.tris → (Gone i → ⊥) → get_elem? base i ≡ get_elem? g.tris i
+  kept i _ out =
+      at_set_other (set g.tris t one') q.u i two' (λ e. out (inr e)) ∙ at_set_other g.tris t i one' (λ e. out (inl e))
+
+  near₁ : q.nb ≢ NONE → (q.nb < length g.tris) × (Gone q.nb → ⊥)
+  near₁ w = ((f.near-b w).0, λ h. grind (h, f.far-b))
+
+  near₂ : q.mc ≢ NONE → (q.mc < length g.tris) × (Gone q.mc → ⊥)
+  near₂ w = ((f.near-c' w).0, λ h. grind (h, f.far-c'))
+
+  abbrev ρ : ℕ → ℕ → ℕ
+  ρ i r = swap q.nb t q.u i (swap q.mc q.u t i r)
+
+  keeps : (i : ℕ) (tri : Tri) → get_elem? g.tris i ≡ some tri → (Gone i → ⊥)
+      → (now : Tri) × (get_elem? new.tris i ≡ some now) × Full now × Renamed (ρ i) tri now
+  keeps = cut_stays g.p g.tris base Gone q.nb t q.u q.mc q.u t valid.linked (known_all g valid) (full_all g valid) valid.sized.few
+      (one-of? t q.u) kept near₁ near₂ (λ w. (f.near-b w).2) f.real f.real'
+
+  new-t : get_elem? new.tris t ≡ some one'
+  new-t = cut_new g.p g.tris base Gone q.nb t q.u q.mc q.u t valid.linked (known_all g valid) (full_all g valid) valid.sized.few
+      (one-of? t q.u) kept near₁ near₂ (λ w. (f.near-b w).2) f.real f.real' t (inl (inl refl))
+      ∙ at_set_other (set g.tris t one') q.u t two' f.split ∙ at_set_same g.tris t one' f.low
+
+  new-u : get_elem? new.tris q.u ≡ some two'
+  new-u = cut_new g.p g.tris base Gone q.nb t q.u q.mc q.u t valid.linked (known_all g valid) (full_all g valid) valid.sized.few
+      (one-of? t q.u) kept near₁ near₂ (λ w. (f.near-b w).2) f.real f.real' q.u (inl (inr refl))
+      ∙ at_set_same (set g.tris t one') q.u two' (omega only (f.low', length-set g.tris t one'))
+
+  -- An input point is on no outer side, so a triangle is across.
+  across : (s : ℕ) (tri : Tri) → get_elem? g.tris s ≡ some tri → (z w m : ℕ) → Has tri z v w m
+      → (other : Tri) × (get_elem? g.tris w ≡ some other) × Has other v z s m
+  across s tri at z w m has = elim (valid.linked s tri at z v w m has) [
+    | inl (_, out) ↦ absurd (grind only (out, low, valid.sized.room))
+    | inr there ↦ there
+  ]
+
+  far : (q.a ≢ q.b) × (q.b ≢ q.c) × (q.c ≢ q.a)
+  far = apart g.p q.a q.b q.c f.turns
+
+  far' : (q.d ≢ q.c) × (q.c ≢ q.b) × (q.b ≢ q.d)
+  far' = apart g.p q.d q.c q.b f.turns'
+
+  -- The triangle at v that takes the place of s
+  abbrev φ : ℕ → ℕ
+  φ s = cond (eqb s t) (cond (eqb v q.c) q.u t) (cond (eqb s q.u) (cond (eqb v q.b) t q.u) s)
+
+  φ-kept : (s : ℕ) → (Gone s → ⊥) → φ s ≡ s
+  φ-kept s out = let e₁ : s ≢ t = λ e. out (inl e) in let e₂ : s ≢ q.u = λ e. out (inr e) in grind (e₁, e₂)
+
+  φ-t : v ≢ q.c → φ t ≡ t
+  φ-t h = grind (h)
+
+  φ-tc : v ≡ q.c → φ t ≡ q.u
+  φ-tc h = grind (h)
+
+  φ-u : v ≢ q.b → φ q.u ≡ q.u
+  φ-u h = grind (h, f.split)
+
+  φ-ub : v ≡ q.b → φ q.u ≡ t
+  φ-ub h = grind (h, f.split)
+
+  between : (s s' w w' : ℕ) → s ≡ s' → w ≡ w' → Path new v s' w' → Path new v s w
+  between s s' w w' e e' path = subst (λ s. Path new v s w) (sym e) (subst (Path new v s') (sym e') path)
+
+  go : (s u z m : ℕ) (tri : Tri) → get_elem? new.tris s ≡ some tri → Has tri z v u m → Path new v s u
+  go s u z m tri at has = Path.on s u u tri z m at has (Path.stop u)
+
+  t-u : v ≡ q.a → Path new v t q.u
+  t-u e = go t q.u q.d 0 one' new-t (inr (inl (refl, e, refl, refl)))
+
+  u-t : v ≡ q.d → Path new v q.u t
+  u-t e = go q.u t q.a 0 two' new-u (inr (inr (refl, e, refl, refl)))
+
+  t-nc : v ≡ q.b → Path new v t q.nc
+  t-nc e = go t q.nc q.a q.cc one' new-t (inr (inr (refl, e, refl, refl)))
+
+  t-mc : v ≡ q.d → Path new v t q.mc
+  t-mc e = go t q.mc q.b q.uc one' new-t (inl (refl, e, refl, refl))
+
+  u-nb : v ≡ q.a → Path new v q.u q.nb
+  u-nb e = go q.u q.nb q.c q.cb two' new-u (inr (inl (refl, e, refl, refl)))
+
+  u-mb : v ≡ q.c → Path new v q.u q.mb
+  u-mb e = go q.u q.mb q.d q.ub two' new-u (inl (refl, e, refl, refl))
+
+  -- A step of the old mesh is a walk of the new mesh.
+  moves : (s : ℕ) (tri : Tri) → get_elem? g.tris s ≡ some tri → (z w m : ℕ) → Has tri z v w m → Path new v (φ s) (φ w)
+  moves s tri at z w m has = elim (one-of? t q.u s) [
+    | inl (inl es) ↦
+      let same : tri ≡ f.tri = grind only (at, es, f.at) in
+      let from : φ s ≡ φ t = ap φ es in
+      elim (f.one.to z v w m (subst (λ (s : Tri). Has s z v w m) same has)) [
+        | inl (_, e, ew, _) ↦
+          between _ _ _ _ (from ∙ φ-tc e) (ap φ ew ∙ φ-u (λ e'. far.1 (sym e' ∙ e))) (Path.stop q.u)
+        | inr (inl (_, e, ew, _)) ↦
+          between _ _ _ _ (from ∙ φ-t (λ e'. far.2 (sym e' ∙ e))) (ap φ ew ∙ φ-kept q.nb (λ h. grind (h, f.far-b)))
+            (and_then new v t q.u q.nb (t-u e) (u-nb e))
+        | inr (inr (_, e, ew, _)) ↦
+          between _ _ _ _ (from ∙ φ-t (λ e'. far.1 (sym e ∙ e'))) (ap φ ew ∙ φ-kept q.nc (λ h. grind (h, f.far-c))) (t-nc e)
+      ]
+    | inl (inr es) ↦
+      let same : tri ≡ f.other = grind only (at, es, f.at') in
+      let from : φ s ≡ φ q.u = ap φ es in
+      elim (f.two.to z v w m (subst (λ (s : Tri). Has s z v w m) same has)) [
+        | inl (_, e, ew, _) ↦ between _ _ _ _ (from ∙ φ-ub e) (ap φ ew ∙ φ-t (λ e'. far.1 (sym e ∙ e'))) (Path.stop t)
+        | inr (inl (_, e, ew, _)) ↦
+          between _ _ _ _ (from ∙ φ-u (λ e'. far'.2 (sym e' ∙ e))) (ap φ ew ∙ φ-kept q.mc (λ h. grind (h, f.far-c')))
+            (and_then new v q.u t q.mc (u-t e) (t-mc e))
+        | inr (inr (_, e, ew, _)) ↦
+          between _ _ _ _ (from ∙ φ-u (λ e'. far.1 (sym e' ∙ e))) (ap φ ew ∙ φ-kept q.mb (λ h. grind (h, f.far-b'))) (u-mb e)
+      ]
+    | inr out ↦
+      let (other, there, back) = across s tri at z w m has in
+      let (now, is, _, (_, onto, _)) = keeps s tri at out in
+      let real : s ≢ NONE = λ e. omega only (at_bound g.tris s at, valid.sized.few, e) in
+      let step : φ w ≡ ρ s w → Path new v (φ s) (φ w) =
+        λ e. between _ _ _ _ (φ-kept s out) e (go s (ρ s w) z m now is (onto z v w m has)) in
+      elim (one-of? t q.u w) [
+        | inl (inl ew) ↦
+          let same : other ≡ f.tri = grind only (there, ew, f.at) in
+          elim (f.one.to v z s m (subst (λ (o : Tri). Has o v z s m) same back)) [
+            | inl (_, _, es, _) ↦ absurd (out (inr es))
+            | inr (inl (e, _, es, _)) ↦
+              let name : ρ s w ≡ q.u = grind (es, ew, real, f.near-b, f.near-c', f.split) in
+              step (ap φ ew ∙ φ-tc e ∙ sym name)
+            | inr (inr (e, _, es, _)) ↦
+              let name : ρ s w ≡ t = grind (es, ew, real, f.near-b, f.near-c', f.split) in
+              step (ap φ ew ∙ φ-t (λ e'. far.2 (sym e' ∙ e)) ∙ sym name)
+          ]
+        | inl (inr ew) ↦
+          let same : other ≡ f.other = grind only (there, ew, f.at') in
+          elim (f.two.to v z s m (subst (λ (o : Tri). Has o v z s m) same back)) [
+            | inl (_, _, es, _) ↦ absurd (out (inl es))
+            | inr (inl (e, _, es, _)) ↦
+              let name : ρ s w ≡ t = grind (es, ew, real, f.near-b, f.near-c', f.split) in
+              step (ap φ ew ∙ φ-ub e ∙ sym name)
+            | inr (inr (e, _, es, _)) ↦
+              let name : ρ s w ≡ q.u = grind (es, ew, real, f.near-b, f.near-c', f.split) in
+              step (ap φ ew ∙ φ-u (λ e'. far'.2 (sym e' ∙ e)) ∙ sym name)
+          ]
+        | inr out' ↦
+          let e₁ : w ≢ t = λ e. out' (inl e) in
+          let e₂ : w ≢ q.u = λ e. out' (inr e) in
+          let name : ρ s w ≡ w = grind (e₁, e₂) in
+          step (φ-kept w out' ∙ sym name)
+      ]
+  ]
+
+  maps : (s w : ℕ) → Path g v s w → Path new v (φ s) (φ w)
+  maps _ _ (Path.stop s) = Path.stop (φ s)
+  maps _ _ (Path.on s u w tri z m at has rest) = and_then new v (φ s) (φ u) (φ w) (moves s tri at z u m has) (maps u w rest)
+
+  -- A walk goes from each new triangle at v to the place of an old one, and from the place of an old one to it.
+  abbrev Tied : ℕ → Type 0
+  Tied s = ((r : ℕ) × On g v r × Path new v s (φ r)) × ((r : ℕ) × On g v r × Path new v (φ r) s)
+
+  stands : (s r : ℕ) → On g v r → φ r ≡ s → Tied s
+  stands s r here is = ((r, here, between s s (φ r) s refl is (Path.stop s)), (r, here, between (φ r) s s s is refl (Path.stop s)))
+
+  tied : (s : ℕ) (tri : Tri) → get_elem? new.tris s ≡ some tri → Corner tri v → Tied s
+  tied s tri at corner = elim (one-of? t q.u s) [
+    | inl (inl es) ↦
+      let same : tri ≡ one' = grind only (at, es, new-t) in
+      subst Tied (sym es) (elim (subst (λ (tri : Tri). Corner tri v) same corner) [
+        | inl e ↦ stands t t (f.tri, f.at, f.one.corner_back v (inl e)) (φ-t (λ e'. far.2 (sym e' ∙ e)))
+        | inr (inl e) ↦ stands t t (f.tri, f.at, f.one.corner_back v (inr (inl e))) (φ-t (λ e'. far.1 (sym e ∙ e')))
+        | inr (inr (inl e)) ↦
+          let (other, there, back) = across q.u f.other f.at' q.b q.mc q.uc (f.two.back q.b v q.mc q.uc (inr (inl (refl, e, refl, refl)))) in
+          ((q.mc, (other, there, (ends_of g valid q.mc other there v q.b q.u q.uc back).0),
+              between _ _ _ _ refl (φ-kept q.mc (λ h. grind (h, f.far-c'))) (t-mc e)),
+            (q.u, (f.other, f.at', f.two.corner_back v (inl e)), between _ _ _ _ (φ-u (λ e'. far'.2 (sym e' ∙ e))) refl (u-t e)))
+        | inr (inr (inr no')) ↦ absurd no'
+      ])
+    | inl (inr es) ↦
+      let same : tri ≡ two' = grind only (at, es, new-u) in
+      subst Tied (sym es) (elim (subst (λ (tri : Tri). Corner tri v) same corner) [
+        | inl e ↦
+          let (other, there, back) = across t f.tri f.at q.c q.nb q.cb (f.one.back q.c v q.nb q.cb (inr (inl (refl, e, refl, refl)))) in
+          ((q.nb, (other, there, (ends_of g valid q.nb other there v q.c t q.cb back).0),
+              between _ _ _ _ refl (φ-kept q.nb (λ h. grind (h, f.far-b))) (u-nb e)),
+            (t, (f.tri, f.at, f.one.corner_back v (inl e)), between _ _ _ _ (φ-t (λ e'. far.2 (sym e' ∙ e))) refl (t-u e)))
+        | inr (inl e) ↦ stands q.u q.u (f.other, f.at', f.two.corner_back v (inl e)) (φ-u (λ e'. far'.2 (sym e' ∙ e)))
+        | inr (inr (inl e)) ↦ stands q.u q.u (f.other, f.at', f.two.corner_back v (inr (inl e))) (φ-u (λ e'. far.1 (sym e' ∙ e)))
+        | inr (inr (inr no')) ↦ absurd no'
+      ])
+    | inr out ↦
+      let size : length new.tris ≡ length g.tris =
+        repointed_length q.nb t q.u (repointed q.mc q.u t base) ∙ repointed_length q.mc q.u t base ∙ length-set (set g.tris t one') q.u two' ∙ length-set g.tris t one' in
+      let (was, there) = has_some g.tris s (omega only (at_bound new.tris s at, size)) in
+      let (now, is, _, (corners, _, _)) = keeps s was there out in
+      let same : now ≡ tri = grind only (is, at) in
+      stands s s (was, there, subst (In v) (ap (λ (tri : Tri). tri.v) (sym same) ∙ corners) corner) (φ-kept s out)
+  ]
+
+  pub flip_turn : OneTurn g v → OneTurn new v
+  flip_turn one s w tri other at at' corner corner' =
+      let ((r, (tri₀, at₀, corner₀), first), _) = tied s tri at corner in
+      let (_, (r', (tri₁, at₁, corner₁), last)) = tied w other at' corner' in
+      let (rs, walk) = one r r' tri₀ tri₁ at₀ at₁ corner₀ corner₁ in
+      walked_of new valid' v s w (and_then new v s (φ r) w first (and_then new v (φ r) (φ r') w (maps r r' (path_of g valid v r rs r' walk)) last))
