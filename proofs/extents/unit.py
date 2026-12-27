@@ -5,7 +5,11 @@ from units import Unit
 UNIT = Unit(
     name="extents",
     generic=True,
-    rust={"extent3d": "crates/scx-num/src/extent3d.rs", "extent2d": "crates/scx-num/src/extent2d.rs"},
+    rust={
+        "extent3d": "crates/scx-num/src/extent3d.rs",
+        "extent2d": "crates/scx-num/src/extent2d.rs",
+        "math": "crates/scx-num/src/math.rs",
+    },
     rattle={"lib": "proofs/extents/src/lib.rt"},
     functions={
         ("lib", "Hull3d::add"): "extent3d",
@@ -192,6 +196,21 @@ UNIT = Unit(
             "fn Extent2d::y_length",
             "fn normalise",
         ),
+        "math": (
+            "<Affine as Default>",
+            "<Affine as TryFrom<[[f64; 4]; 4]>>",
+            "<Affine as core::ops::Mul>",
+            "<ArcRefusal as core::fmt::Display>",
+            "<ArcRefusal as std::error::Error>",
+            "<LinesOnCircleRefusal as core::fmt::Display>",
+            "<LinesOnCircleRefusal as std::error::Error>",
+            "<[[f64; 4]; 4] as From<Affine>>",
+        ),
+    },
+    closures={
+        ("lib", "Extent3d::spanning"): ("sorted = |a: Real, b: Real| -> (Real, Real)",),
+        ("lib", "Extent3d::min_distance_squared"): ("gap = |lo: Real, hi: Real, other_lo: Real, other_hi: Real| -> Real",),
+        ("lib", "Extent3d::is_point_on_boundary"): ("axis = |pc: Real, lo: Real, hi: Real, on: &mut bool| -> Real",),
     },
     partial=(("lib", "Extent3d::hull"), ("lib", "<Hull3d as FromIterator<Point3>>::from_iter")),
     complete=("extent3d", "extent2d"),
