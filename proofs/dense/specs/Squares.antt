@@ -1,0 +1,228 @@
+-- The rounded sum of the squares of a list of doubles, and what a test of its size says.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌✕ᶠ◌, ◌+◌ as ◌⊞◌
+from Rattle.dense.specs.Contracts use float
+from Rattle.dense.specs.Formulas use squares_from
+from Rattle.fmath_shared.specs.Steps use of_abs, rounded_to, tiny, to_abs, ◌≤±◌
+from RattleFloats.Ieee use Float, binary64, canonical_nan, fin, inf, nan
+use RattleFloats.Ieee as F
+from RattleFloats.Proofs.FloatOps use add_made, mul_made, Gives, round_gives, Made
+from RattleFloats.Proofs.Rounding use fl-fl, fl_mono, fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, square, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, eqb
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIeee.Arithmetic use unlike
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatFacts use nat-suc
+from reals.Rational.RatLaws use //_nonneg, mul_nonneg, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg, ≤-abs
+from std.Bool use Bool, beq, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- `2^-53`
+abbrev pub u : ℚ
+u = 1 // (2 ^ 53)
+
+-- `in_plain_range squares`: true exactly from 2^-128 to 2^128, and false for an infinity and for a NaN.
+abbrev pub InRange : Float → Type 0
+InRange sum = IsFinite sum × (1 // (2 ^ 128) ≤ val sum) × (val sum ≤ nat (2 ^ 128))
+
+abbrev pub PlainRange : Float → Bool → Type 0
+PlainRange sum result = (result ≡ true → InRange sum) × (InRange sum → result ≡ true)
+
+-- The exact sum of `q` and the squares
+abbrev pub exact_from : ℚ → List Float → ℚ
+exact_from q [] = q
+exact_from q (x ∷ xs) = exact_from (q + val x * val x) xs
+
+abbrev pub count : List Float → ℚ
+count [] = 𝟘
+count (x ∷ xs) = 𝟙 + count xs
+
+-- No entry, no square and no partial sum leaves the range.
+abbrev pub Runs : Float → List Float → Type 0
+Runs s [] = IsFinite s
+Runs s (x ∷ xs) = IsFinite s × IsFinite x × IsFinite (x ✕ᶠ x) × Runs (s ⊞ x ✕ᶠ x) xs
+
+-- The sum starts at -0, as in Rust.
+abbrev pub squares : List Float → Float
+squares xs = squares_from float float.start xs
+
+-- ---- A finite result has finite operands.
+not_finite : (b s : Bool) → IsFinite (cond b canonical_nan (inf s)) → ⊥
+not_finite true _ never = never
+not_finite false _ never = never
+
+nor_finite : (b s : Bool) → IsFinite (cond b (inf s) canonical_nan) → ⊥
+nor_finite true _ never = never
+nor_finite false _ never = never
+
+of_add : (x y : Float) → IsFinite (F.add binary64 x y) → IsFinite x × IsFinite y
+of_add (nan _ _ _) _ never = absurd never
+of_add (inf s) (nan _ _ _) never = absurd never
+of_add (inf s) (inf t) h = absurd (nor_finite (beq s t) s h)
+of_add (inf s) (fin _ _ _) never = absurd never
+of_add (fin _ _ _) (nan _ _ _) never = absurd never
+of_add (fin _ _ _) (inf _) never = absurd never
+of_add (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+of_mul : (x y : Float) → IsFinite (F.mul binary64 x y) → IsFinite x × IsFinite y
+of_mul (nan _ _ _) _ never = absurd never
+of_mul (inf s) (nan _ _ _) never = absurd never
+of_mul (inf s) (inf t) never = absurd never
+of_mul (inf s) (fin t n _) h = absurd (not_finite (eqb n 0) (unlike s t) h)
+of_mul (fin _ _ _) (nan _ _ _) never = absurd never
+of_mul (fin s m _) (inf t) h = absurd (not_finite (eqb m 0) (unlike s t) h)
+of_mul (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+
+made : {r : Float} {x : ℚ} → Made binary64 r x → Gives binary64 r x
+made (s, a, c, positive, result, value) =
+    subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive)
+
+-- The last sum is finite, so all are.
+pub runs : (s : Float) (xs : List Float) → IsFinite (squares_from float s xs) → Runs s xs
+runs s [] h = h
+runs s (x ∷ xs) h =
+    let rest = runs (s ⊞ x ✕ᶠ x) xs h in
+    let (S, P) = of_add s (x ✕ᶠ x) (start_of _ xs rest) in
+    (S, (of_mul x x P).0, P, rest)
+  where
+    start_of : (s : Float) (xs : List Float) → Runs s xs → IsFinite s
+    start_of s [] h = h
+    start_of s (x ∷ xs) h = h.0
+
+-- ---- The error
+-- `s` is a rounded sum of `k + 1` rounded squares with the exact sum `p`. The exact sum of the exact squares is `q`.
+record Near (k : ℚ) (s : Float) (q : ℚ) : Type 0 where
+  p : ℚ
+  some : 𝟘 ≤ k
+  up : 𝟘 ≤ val s
+  held : fl binary64 (val s) ≡ val s
+  adds : val s - p ≤± k * u * val s + k * tiny
+  products : p - q ≤± u * p + (k + 𝟙) * tiny
+
+squared : (x : Float) → IsFinite x → IsFinite (x ✕ᶠ x)
+    → (val (x ✕ᶠ x) ≡ fl binary64 (val x * val x)) × (𝟘 ≤ val (x ✕ᶠ x))
+      × (val (x ✕ᶠ x) - val x * val x ≤± u * val (x ✕ᶠ x) + tiny)
+squared x X P =
+    let (_, v) = made (mul_made binary64 x x X X) (inr P) in
+    let q = val x * val x in
+    let up = fl_nonneg binary64 q (square (val x)) in
+    let (a, b) = rounded_to q in
+    let size = abs_of_nonneg ℚ_algebra _ up in
+    (v, lin (up & v) (reify atom) unfold follows in tt,
+      (lin (a & v & multiple u size & multiple u v) (reify atom) unfold follows in tt,
+        lin (b & v & multiple u size & multiple u v) (reify atom) unfold follows in tt))
+
+first : (s x : Float) (q : ℚ) → val s ≡ 𝟘 → q ≡ 𝟘 → IsFinite s → IsFinite x → IsFinite (x ✕ᶠ x) → IsFinite (s ⊞ x ✕ᶠ x)
+    → Near 𝟘 (s ⊞ x ✕ᶠ x) (q + val x * val x)
+first s x q none empty S X P H =
+    let (v, up, near) = squared x X P in
+    let (_, w) = made (add_made binary64 s (x ✕ᶠ x) S P) (inr H) in
+    let sum : val s + val (x ✕ᶠ x) ≡ val (x ✕ᶠ x) = lin none (reify atom) unfold follows in tt in
+    let own : fl binary64 (val (x ✕ᶠ x)) ≡ val (x ✕ᶠ x) = ap (fl binary64) v ∙ fl-fl binary64 _ ∙ sym v in
+    let same : val (s ⊞ x ✕ᶠ x) ≡ val (x ✕ᶠ x) = w ∙ ap (fl binary64) sum ∙ own in
+    record {
+      p = val (x ✕ᶠ x);
+      some = lin tt (reify atom) unfold follows in tt;
+      up = lin (up & same) (reify atom) unfold follows in tt;
+      held = ap (fl binary64) same ∙ own ∙ sym same;
+      adds = (lin same (reify atom) unfold follows in tt, lin same (reify atom) unfold follows in tt);
+      products = (lin (near.0 & empty) (reify atom) unfold follows in tt, lin (near.1 & empty) (reify atom) unfold follows in tt);
+    }
+
+next : (k : ℚ) (s x : Float) (q : ℚ) → Near k s q → IsFinite s → IsFinite x → IsFinite (x ✕ᶠ x) → IsFinite (s ⊞ x ✕ᶠ x)
+    → Near (k + 𝟙) (s ⊞ x ✕ᶠ x) (q + val x * val x)
+next k s x q old S X P H =
+    let (v, up, near) = squared x X P in
+    let r = val (x ✕ᶠ x) in
+    let e = val s + r in
+    let (_, w) = made (add_made binary64 s (x ✕ᶠ x) S P) (inr H) in
+    let n = val (s ⊞ x ✕ᶠ x) in
+    let more : val s ≤ n =
+      lin (fl_mono binary64 (val s) e (lin up (reify atom) unfold follows in tt) & old.held & w) (reify atom) unfold follows in tt in
+    let plus : 𝟘 ≤ n = lin (more & old.up) (reify atom) unfold follows in tt in
+    let size : abs (fl binary64 e) ≡ n = ap abs (sym w) ∙ abs_of_nonneg ℚ_algebra n plus in
+    let (a, b) = rounded_to e in
+    let U : 𝟘 ≤ u = //_nonneg 1 (2 ^ 53) in
+    let grown : 𝟘 ≤ k * u * (n - val s) =
+      mul_nonneg _ _ (mul_nonneg _ _ old.some U) (lin more (reify atom) unfold follows in tt) in
+    record {
+      p = old.p + r;
+      some = lin old.some (reify atom) unfold follows in tt;
+      up = plus;
+      held = ap (fl binary64) w ∙ fl-fl binary64 e ∙ sym w;
+      adds =
+        (lin (a & w & multiple u size & old.adds.0 & grown) (reify atom) unfold follows in tt,
+          lin (b & w & multiple u size & old.adds.1 & grown) (reify atom) unfold follows in tt);
+      products =
+        (lin (near.0 & old.products.0) (reify atom) unfold follows in tt,
+          lin (near.1 & old.products.1) (reify atom) unfold follows in tt);
+    }
+
+all : (k : ℚ) (s : Float) (q : ℚ) (xs : List Float) → Near k s q → Runs s xs
+    → Near (k + count xs) (squares_from float s xs) (exact_from q xs)
+all k s q [] old _ = subst (λ z. Near z s q) (lin tt (reify atom) unfold follows in tt) old
+all k s q (x ∷ xs) old (S, X, P, rest) =
+    subst (λ z. Near z (squares_from float (s ⊞ x ✕ᶠ x) xs) (exact_from (q + val x * val x) xs))
+      (lin tt (reify atom) unfold follows in tt)
+      (all (k + 𝟙) _ _ xs (next k s x q old S X P (start_of _ xs rest)) rest)
+  where
+    start_of : (s : Float) (xs : List Float) → Runs s xs → IsFinite s
+    start_of s [] h = h
+    start_of s (x ∷ xs) h = h.0
+
+count_some : (xs : List Float) → 𝟘 ≤ count xs
+count_some [] = lin tt (reify atom) unfold follows in tt
+count_some (x ∷ xs) = lin (count_some xs) (reify atom) unfold follows in tt
+
+-- With `room`, the part of the subnormal numbers is below `u` squares of the sum.
+settled : (n : ℚ) (s : Float) (q : ℚ) → 𝟘 ≤ n → Near n s q → 1 // (2 ^ 128) ≤ val s
+    → val s - q ≤± (n + 𝟙) * u * (𝟙 + nat 2 * u) * val s
+settled n s q some it room =
+    let U : 𝟘 ≤ u = //_nonneg 1 (2 ^ 53) in
+    let a = it.adds in
+    let b = it.products in
+    let few = some ✕ room in
+    let grown = mul_nonneg _ _ some it.up in
+    (lin (a.0 & b.0 & a.1 & room & few & grown & some & it.up) (reify atom) unfold follows in tt,
+      lin (a.1 & b.1 & a.0 & room & few & grown & some & it.up) (reify atom) unfold follows in tt)
+
+start-zero : val float.start ≡ 𝟘
+unfolding val
+start-zero = lin tt (reify atom) unfold follows in tt
+
+-- What a sum that passes the test says, for any number of entries, with no hypothesis on them: each entry is finite, no
+-- square and no partial sum overflows, and the sum of n squares is within n u (1 + 2 u) of the exact one, relatively.
+pub law : (xs : List Float) → InRange (squares xs)
+    → Runs float.start xs × (abs (val (squares xs) - exact_from 𝟘 xs) ≤ count xs * u * (𝟙 + nat 2 * u) * val (squares xs))
+law [] (_, least, _) = absurd (lin (least & start-zero) (reify atom) unfold follows in tt)
+law (x ∷ xs) (H, least, _) =
+    let whole = runs float.start (x ∷ xs) H in
+    let (S, X, P, rest) = whole in
+    let near = all 𝟘 _ _ xs (first float.start x 𝟘 start-zero refl S X P (start_of _ xs rest)) rest in
+    let n = count xs in
+    let near' = subst (λ z. Near z (squares (x ∷ xs)) (exact_from 𝟘 (x ∷ xs))) (lin tt (reify atom) unfold follows in tt) near in
+    let (a, b) = settled n _ _ (count_some xs) near' least in
+    (whole, to_abs _ _ (lin a (reify atom) unfold follows in tt, lin b (reify atom) unfold follows in tt))
+  where
+    start_of : (s : Float) (xs : List Float) → Runs s xs → IsFinite s
+    start_of s [] h = h
+    start_of s (x ∷ xs) h = h.0
+
+-- The same error against the exact sum: with E = n u (1 + 2 u), `|s - q| (1 - E) ≤ E q`.
+pub relative : (xs : List Float) → InRange (squares xs)
+    → let e = count xs * u * (𝟙 + nat 2 * u) in
+      abs (val (squares xs) - exact_from 𝟘 xs) * (𝟙 - e) ≤ e * exact_from 𝟘 xs
+relative xs room =
+    let (_, near) = law xs room in
+    let s = val (squares xs) in
+    let q = exact_from 𝟘 xs in
+    let e = count xs * u * (𝟙 + nat 2 * u) in
+    let U : 𝟘 ≤ u * (𝟙 + nat 2 * u) = lin tt (reify atom) unfold follows in tt in
+    let E : 𝟘 ≤ e = lin (count_some xs ✕ U) (reify atom) unfold follows in tt in
+    let far : s - q ≤ abs (s - q) = ≤-abs ℚ_algebra _ in
+    lin (near & far ✕ E) (reify atom) unfold follows in tt
