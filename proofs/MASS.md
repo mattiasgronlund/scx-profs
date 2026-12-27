@@ -13,10 +13,11 @@ The Rust text is that of SCX commit `3c5dafa1b9`, with one exception: `mass_clos
 | `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell | no |
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | no, `unit_pending.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | no, `unit_pending.py` |
-| `enclose.rs`: strips beside a line or a cut | `mass_strip` | bounds for the flux that a strip misses where a path crosses a knot line, a cut or a slit. Only the function `apart` has a Rattle text: no proof connects the other Rust code to these bounds | no, `unit_pending.py` |
+| `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `seams`, `speeds` and `cap_area`. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | by a script that is not in this repository |
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`. `DIR` is an SCX checkout. The script does not read a
-`unit_pending.py`: it has no rules for these texts yet. So for the last four crates, only a review connects the Rust text to the proved text.
+`unit_pending.py`: it has no rules for these texts yet. So for `mass_cell`, `mass_closed` and `mass_patch`, only a review connects the Rust text to the
+proved text. For `mass_strip`, a script that is not in this repository compares the texts token by token, with a list of accepted differences.
 
 The crate `mass_joins` is about SCX commit `2734e06d2c`, which is not in SCX `main` yet. It has copies of `joins` and `curve_joins` of `breaks.rs`,
 of `short_of` and `knot_inside` of `patch.rs`, of `KnotVector::span`, and of `within`, `middle`, `Engine::joins` and parts of `piece_ends`, `build`,
