@@ -8,6 +8,9 @@
 
 use core::num::MaybeNan;
 
+pub mod certified;
+
+use certified::{Bounded, Verdict, gamma};
 use errors::{ErrorKind, Invalid, NumError};
 use vectors::{FloatTests, Point3, UnitVec3, Vec3};
 
@@ -28,7 +31,36 @@ impl Default for Affine {
     }
 }
 
+const ZERO: Real = 0.0;
+
 const ONE: Real = 1.0;
+
+const TWO: Real = 2.0;
+
+const UNITS: Real = 256.0;
+
+const LEAST_ENTRY: Real = 1e-100;
+
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_infinite` of `f64`, which `MaybeNan<f64>` does not have.
+trait InfiniteTest: Copy {
+    ghost infinite: { Self → Bool };
+
+    fn is_infinite(self) -> bool
+        ensures { result ≡ infinite self };
+}
+
+impl InfiniteTest for Real {
+    ghost infinite = { specs.is_infinite };
+
+    #[total]
+    fn is_infinite(self) -> bool {
+        self.abs() == INFINITY
+    }
+}
 
 const OP_MAPS: &str = "math::Affine";
 
@@ -107,6 +139,73 @@ impl Affine {
     }
 
     #[total]
+    pub fn reflection(origin: Point3, normal: Vec3) -> errors::Result<Self>
+        // The mirror, or which of the three tests refuses it.
+        ensures {
+            elim result [
+                | Ok m ↦ specs.IsMirror origin normal m × (specs.all_finite m ≡ true)
+                | Err e ↦ specs.MirrorFails origin normal e
+            ]
+        }
+        // Each entry of the mirror is finite.
+        ensures finite_fields { elim result [ | Ok m ↦ specs.FiniteA m | Err _ ↦ Unit ] }
+    {
+        if !(origin.is_finite() && normal.is_finite()) {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::NotFinite));
+        }
+        let n = normal
+            .normalized()
+            .ok_or(NumError::invalid_input(OP_MAPS, Invalid::ZeroLength))?
+            .as_vec();
+        let column = |e: Vec3, ni: Real| -> Vec3
+            ensures { result ≡ specs.mirror_column e n.now ni }
+        {
+            e - n * (TWO * ni)
+        };
+        Self::from_axes(
+            column(Vec3::X, n.x),
+            column(Vec3::Y, n.y),
+            column(Vec3::Z, n.z),
+            (n * far_dot(origin.to_vec(), n) * 2.0).to_point(),
+        )
+        .represented()
+    }
+
+    #[total]
+    pub fn into_plane_frame(origin: Point3, x: Vec3, y: Vec3) -> errors::Result<Self>
+        // The map, or which of the three tests refuses it.
+        ensures {
+            elim result [
+                | Ok m ↦ specs.InPlaneFrame origin x y m × (specs.all_finite m ≡ true)
+                | Err e ↦ specs.IntoFrameFails origin x y e
+            ]
+        }
+        // Each entry of the map is finite.
+        ensures finite_fields { elim result [ | Ok m ↦ specs.FiniteA m | Err _ ↦ Unit ] }
+    {
+        if !(origin.is_finite() && x.is_finite() && y.is_finite()) {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::NotFinite));
+        }
+        let none = NumError::invalid_input(OP_MAPS, Invalid::DependentAxes);
+        let x = x.normalized().ok_or_else(|| none.clone())?.as_vec();
+        let y = y.normalized().ok_or_else(|| none.clone())?;
+        let n = x.cross(*y).normalized().ok_or(none)?.as_vec();
+        let y = n.cross(x);
+        Self::from_axes(
+            Vec3::new(x.x, y.x, n.x),
+            Vec3::new(x.y, y.y, n.y),
+            Vec3::new(x.z, y.z, n.z),
+            (-Vec3::new(
+                far_dot(origin.to_vec(), x),
+                far_dot(origin.to_vec(), y),
+                far_dot(origin.to_vec(), n),
+            ))
+            .to_point(),
+        )
+        .represented()
+    }
+
+    #[total]
     fn represented(self) -> errors::Result<Self>
         ensures {
             elim result [
@@ -159,6 +258,103 @@ impl Affine {
         ensures means { result ≡ true ↔ specs.FiniteA self.now }
     {
         self.axes.iter().all(|a| a.is_finite()) && self.shift.is_finite()
+    }
+
+    #[total]
+    pub fn is_regular(&self, ratio: Real) -> Verdict
+        // The verdict of the formulas, for the entries times one power of two.
+        ensures formula { specs.Regular self.now ratio result }
+    {
+        if !self.is_finite() || ratio.is_nan() || ratio < 0.0 || ratio.is_infinite() {
+            return Verdict::No;
+        }
+        let src = self.axes.map(Vec3::to_array);
+        let big = src.iter().fold(ZERO, |b: Real, row| -> Real
+            ensures { result ≡ specs.larger_in b row.now }
+        { row.iter().fold(b, |b: Real, v| b.max(v.abs())) });
+        if big == 0.0 {
+            return Verdict::No;
+        }
+        let pre = if big < MIN_POSITIVE {
+            powi(2.0, 600)
+        } else {
+            ONE
+        };
+        let e = ((big * pre).to_bits() >> 52) as i32 - 1023;
+        let scale = powi(2.0, -e);
+        let mut m = [[ZERO; 3]; 3];
+        let mut tiny_entry = false;
+        for (row, src) in m.iter_mut().zip(&src) {
+            for (r, &v) in row.iter_mut().zip(src) {
+                *r = (v * pre) * scale;
+                // from the source entry: one the scaling flushes to 0 counts too
+                tiny_entry |= v != 0.0 && (v * pre).abs() < LEAST_ENTRY / scale;
+            }
+        }
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2])
+            - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2])
+            + m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2]);
+        let size = m[0][0].abs() * ((m[1][1] * m[2][2]).abs() + (m[2][1] * m[1][2]).abs())
+            + m[1][0].abs() * ((m[0][1] * m[2][2]).abs() + (m[2][1] * m[0][2]).abs())
+            + m[2][0].abs() * ((m[0][1] * m[1][2]).abs() + (m[1][1] * m[0][2]).abs());
+        let q = |c: &[Real; 3]| -> Real
+            ensures { result ≡ specs.square_in c.now }
+        { c[0] * c[0] + c[1] * c[1] + c[2] * c[2] };
+        let (q0, q1, q2) = (q(&m[0]), q(&m[1]), q(&m[2]));
+        let f = q0 + q1 + q2;
+        let c = q0 * q1 + q0 * q2 + q1 * q2;
+        let floor = ratio * (f * c).sqrt();
+        let value = det.abs() - floor;
+        let tiny = if tiny_entry {
+            UNITS * MaybeNan::new(f64::from_bits(1))
+        } else {
+            ZERO
+        };
+        let lower = Bounded {
+            value,
+            bound: gamma(5) * size * (ONE + gamma(8))
+                + gamma(15) * floor
+                + ratio * 1e-150
+                + gamma(1) * value.abs()
+                + tiny,
+        }
+        .above(0.0);
+        if lower == Verdict::Yes {
+            return Verdict::Yes;
+        }
+        let (q_min, q_max) = (q0.min(q1).min(q2), q0.max(q1).max(q2));
+        let flat = size == 0.0 && !tiny_entry;
+        let thin =
+            ratio * ratio * q_max * (ONE - gamma(8)) - 1e-320 > q_min * (ONE + gamma(4)) + 1e-320;
+        if flat || thin {
+            Verdict::No
+        } else {
+            Verdict::Undecided
+        }
+    }
+
+    #[total]
+    pub fn inverse(&self) -> Option<Self>
+        // The formula, or the verdict of `is_regular` for the ratio 0 that is not `Yes`. The test is relative to the
+        // size of the entries; `specs/Contracts.antt` says what it is.
+        ensures formula { elim result [ | Some m ↦ specs.Inverted self.now m | None ↦ specs.NoInverse self.now ] }
+    {
+        if !self.is_regular(0.0).is_yes() {
+            return None;
+        }
+        let [a, b, c] = self.axes;
+        let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
+        let s = ONE / a.dot(bc);
+        let linear = Self::from_axes(
+            Vec3::new(bc.x, ca.x, ab.x) * s,
+            Vec3::new(bc.y, ca.y, ab.y) * s,
+            Vec3::new(bc.z, ca.z, ab.z) * s,
+            Point3::ORIGIN,
+        );
+        Some(Self {
+            shift: -linear.apply_vec(self.shift),
+            ..linear
+        })
     }
 
     #[total]
@@ -406,4 +602,25 @@ impl Frame {
     {
         Affine::from_axes(*self.x, *self.y(), *self.z, self.origin)
     }
+}
+
+// from `crates/scx-num/src/math.rs`
+#[total]
+fn far_dot(p: Vec3, u: Vec3) -> Real
+    ensures { result ≡ specs.far_dot p u }
+{
+    let d = p.dot(u);
+    if d.is_finite() {
+        d
+    } else {
+        (p * 0.125).dot(u) * 8.0
+    }
+}
+
+/// `fmath::powi` for a `Real`.
+#[total]
+fn powi(x: Real, n: i32) -> Real
+    ensures { specs.IsPowi x n result }
+{
+    MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits()))
 }
