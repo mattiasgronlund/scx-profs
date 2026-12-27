@@ -1,0 +1,430 @@
+-- The tangent `t` of the solver nearly solves its equation: `t² x + t h - x` is near 0, where `h` is the difference of the two values.
+-- This holds for the tangent from `theta`. It holds also for the short formula `x / h`, if `x` is not larger than `h`.
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use Rattle.core.specs.Numbers.F64 as F64
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.matrix.specs.Lemmas.JacobiLaws use rest, times
+from Rattle.matrix.specs.Lemmas.JacobiSteps use root_of
+from Rattle.matrix.specs.Lemmas.Rotations use Near, Small, divided, inverse, least, one_is, product, rounded, size, small, tangent_small, top, ulp, zero_is
+from Rattle.matrix.specs.Sweeps use hides, hundred, tangent, two
+from Rattle.vectors.specs.Formulas use eff_zero, one, root, zero
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, le, lt
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite, in_range
+from RattleFloats.Proofs.FloatOps use abs_val, add_val, div_val, le_iff, lt_iff, mul_val, neg_val, root_nonneg, root_squares, root_to_round_near, sqrt_val, sub_val
+from RattleFloats.Proofs.Held use Held, Held-abs, fl_nearest
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, root_to_round, val
+use RattleFloats.Value as V
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub by_cases : {A : Type 0} → (P : A → Type 0) (b : Bool) (x y : A) → (b ≡ true → P x) → (b ≡ false → P y) → P (cond b x y)
+by_cases P true x y yes_ no_ = yes_ refl
+by_cases P false x y yes_ no_ = no_ refl
+
+-- The limits of a size `N` of the entries
+abbrev pub Room : ℚ → Type 0
+Room N = (𝟙 ≤ N) × (N ≤ nat (2 ^ 440))
+
+-- 1e-12
+pub limit_is : IsFinite eff_zero × (1 // (2 ^ 40) ≤ val eff_zero) × (val eff_zero ≤ 1 // (2 ^ 39))
+unfolding val
+limit_is = (tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+hundred_is : IsFinite hundred × (val hundred ≡ nat 100)
+unfolding val
+hundred_is = (tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+two_is : IsFinite two × (val two ≡ nat 2)
+unfolding val
+two_is = (tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+-- 100 times the size of `x`
+gauge : (x : Float) (N : ℚ) → Room N → IsFinite x → Small (val x) N → let g = Ops.◌*◌ hundred (F64.abs x) in
+    IsFinite g × Small (val g - nat 100 * abs (val x)) (ulp * (nat 100 * N) + least) × (𝟘 ≤ val g)
+gauge x N (_, N1) X few =
+    let (H, h_is) = hundred_is in
+    let (A, a_is) = abs_val x X in
+    let a0 = Order.abs_nonneg ℚ_algebra (val x) in
+    let m = size _ _ few in
+    let is : val hundred * val (F64.abs x) ≡ nat 100 * abs (val x) = lin (ap (λ n. n * val (F64.abs x)) h_is & a_is) (reify atom) unfold follows in tt in
+    let sz : abs (val hundred * val (F64.abs x)) ≤ nat 100 * N =
+      size _ _ (lin (is & m) (reify atom) unfold follows in tt, lin (is & a0 & m) (reify atom) unfold follows in tt) in
+    let (G, g_is) = mul_val binary64 hundred (F64.abs x) H A (in_range _ (lin (sz & N1) (reify atom) unfold follows in tt)) in
+    let (g1, g2) = rounded _ _ sz in
+    let pos = fl_nonneg binary64 (val hundred * val (F64.abs x)) (lin (is & a0) (reify atom) unfold follows in tt) in
+    (G, (lin (g_is & g1 & is) (reify atom) unfold follows in tt, lin (g_is & g2 & is) (reify atom) unfold follows in tt),
+      lin (g_is & pos) (reify atom) unfold follows in tt)
+
+-- The parts of `hides`: `A` is the rounded sum, and `B` the rounded difference.
+abbrev Parts : Float → Float → ℚ → Type 0
+Parts h g N =
+    let A = Ops.◌+◌ (F64.abs h) g in
+    let B = Ops.◌-◌ A (F64.abs h) in
+    IsFinite B × (val A ≡ fl binary64 (abs (val h) + val g)) × Small (val B - (val A - abs (val h))) (ulp * (nat 200 * N) + least)
+    × Small (val A - (abs (val h) + val g)) (ulp * (nat 104 * N) + least)
+
+parts : (h g : Float) (N : ℚ) → Room N → IsFinite h → IsFinite g → Small (val h) (nat 3 * N) → 𝟘 ≤ val g → val g ≤ nat 101 * N → Parts h g N
+parts h g N (N0, N1) H G few g0 g1 =
+    let (P, p_is) = abs_val h H in
+    let p0 = Order.abs_nonneg ℚ_algebra (val h) in
+    let p1 = size _ _ few in
+    let s : abs (val (F64.abs h) + val g) ≤ nat 104 * N = size _ _ (lin (p_is & p1 & g1) (reify atom) unfold follows in tt,
+      lin (p_is & p0 & g0 & N0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (A, a_is) = add_val binary64 (F64.abs h) g P G (in_range _ (lin (s & N1) (reify atom) unfold follows in tt)) in
+    let (a1, a2) = rounded _ _ s in
+    let a = val (Ops.◌+◌ (F64.abs h) g) in
+    let t : abs (a - val (F64.abs h)) ≤ nat 200 * N = size _ _ (lin (a_is & a1 & p_is & g1 & N0 & //_nonneg 1 1) (reify atom) unfold follows in tt,
+      lin (a_is & a2 & g0 & N0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (B, b_is) = sub_val binary64 (Ops.◌+◌ (F64.abs h) g) (F64.abs h) A P (in_range _ (lin (t & N1) (reify atom) unfold follows in tt)) in
+    let (b1, b2) = rounded _ _ t in
+    (B, a_is ∙ ap (λ n. fl binary64 (n + val g)) p_is,
+      (lin (b_is & b1 & p_is) (reify atom) unfold follows in tt, lin (b_is & b2 & p_is) (reify atom) unfold follows in tt),
+      (lin (a_is & a1 & p_is) (reify atom) unfold follows in tt, lin (a_is & a2 & p_is) (reify atom) unfold follows in tt))
+
+-- An entry that `h` hides is small.
+pub hidden_small : (h x : Float) (N : ℚ) → Room N → IsFinite h → IsFinite x → Small (val h) (nat 3 * N) → Small (val x) N
+    → hides h (Ops.◌*◌ hundred (F64.abs x)) ≡ true → Small (val x) (1 // (2 ^ 45) * N * (7 // 8))
+hidden_small h x N room H X hs xs seen =
+    let (N0, N1) = room in
+    let g = Ops.◌*◌ hundred (F64.abs x) in
+    let (G, (g1, g2), g0) = gauge x N room X xs in
+    let m = size _ _ xs in
+    let (B, _, (b1, b2), (a1, a2)) = parts h g N room H G hs g0 (lin (g1 & m & N0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let b = Ops.◌-◌ (Ops.◌+◌ (F64.abs h) g) (F64.abs h) in
+    let (E, _, e1) = limit_is in
+    let (C, c_is) = abs_val b B in
+    let below = (le_iff (F64.abs b) eff_zero C E).0 (T_of_true _ (sym (ap (λ n. le n eff_zero) (canonicalize_finite _ C)) ∙ seen)) in
+    let above = Order.≤-abs ℚ_algebra (val b) in
+    let few : abs (val x) ≤ 1 // (2 ^ 45) * N * (7 // 8) = lin (g2 & a2 & b2 & above & c_is & below & e1 & N0) (reify atom) unfold follows in tt in
+    small _ _ few
+
+-- An entry that `h` does not hide is not very small.
+pub seen_large : (h x : Float) (N : ℚ) → Room N → IsFinite h → IsFinite x → Held binary64 (val h) → Small (val h) (nat 3 * N) → Small (val x) N
+    → hides h (Ops.◌*◌ hundred (F64.abs x)) ≡ false → 1 // (2 ^ 48) ≤ abs (val x)
+seen_large h x N room H X held hs xs seen =
+    let (N0, N1) = room in
+    let g = Ops.◌*◌ hundred (F64.abs x) in
+    let (H1, h_is) = hundred_is in
+    let (G, (g1, g2), g0) = gauge x N room X xs in
+    let m = size _ _ xs in
+    let (B, a_is, _, _) = parts h g N room H G hs g0 (lin (g1 & m & N0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let sum = Ops.◌+◌ (F64.abs h) g in
+    let b = Ops.◌-◌ sum (F64.abs h) in
+    let (E, e0, _) = limit_is in
+    let (C, c_is) = abs_val b B in
+    let hh = abs (val h) in
+    -- the rounded sum is not farther from the exact sum than `h`
+    let near = fl_nearest binary64 (hh + val g) hh (Held-abs binary64 (val h) held) in
+    let flat : abs (hh - (hh + val g)) ≤ val g = size _ _ (lin g0 (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt) in
+    let (n1, n2) = small (fl binary64 (hh + val g) - (hh + val g)) (val g) (lin (near & flat) (reify atom) unfold follows in tt) in
+    let wide : abs (val sum - hh) ≤ nat 2 * val g = size _ _ (lin (a_is & n1) (reify atom) unfold follows in tt, lin (a_is & n2 & g0) (reify atom) unfold follows in tt) in
+    let gg : val g ≤ nat 101 * abs (val x) + least = gauge_relative x N room X xs in
+    elim (≤_dec (1 // (2 ^ 48)) (abs (val x))) [
+      | inl yes_ ↦ yes_
+      | inr tiny ↦ absurd (
+          let g_few : val g ≤ 1 // (2 ^ 41) = lin (gg & tiny) (reify atom) unfold follows in tt in
+          let (P, p_is) = abs_val h H in
+          let few : abs (val sum - val (F64.abs h)) ≤ 1 // (2 ^ 40) - 1 // (2 ^ 50) =
+            size _ _ (lin (p_is & Order.≤-abs ℚ_algebra (val sum - hh) & wide & gg & tiny) (reify atom) unfold follows in tt,
+              lin (p_is & Order.neg-≤-abs ℚ_algebra (val sum - hh) & wide & gg & tiny) (reify atom) unfold follows in tt) in
+          let (b1, b2) = rounded _ _ few in
+          let (A, _) = add_val binary64 (F64.abs h) g P G (in_range _ (size _ _
+            (lin (p_is & size _ _ hs & g_few & N1) (reify atom) unfold follows in tt,
+              lin (p_is & Order.abs_nonneg ℚ_algebra (val h) & g0) (reify atom) unfold follows in tt))) in
+          let (_, b_is) = sub_val binary64 sum (F64.abs h) A P (in_range _ (lin few (reify atom) unfold follows in tt)) in
+          let (f1, f2) = small _ _ few in
+          let bs : abs (val b) ≤ 1 // (2 ^ 40) = size _ _ (lin (b_is & b1 & f1) (reify atom) unfold follows in tt, lin (b_is & b2 & f2) (reify atom) unfold follows in tt) in
+          false≢true (sym seen ∙ ap (λ n. le n eff_zero) (canonicalize_finite _ C) ∙ true_of_T _ ((le_iff (F64.abs b) eff_zero C E).1 (lin (c_is & bs & e0) (reify atom) unfold follows in tt))))
+    ]
+  where
+    gauge_relative : (x : Float) (N : ℚ) → Room N → IsFinite x → Small (val x) N → val (Ops.◌*◌ hundred (F64.abs x)) ≤ nat 101 * abs (val x) + least
+    gauge_relative x N (_, N1) X few =
+      let (H, h_is) = hundred_is in
+      let (A, a_is) = abs_val x X in
+      let a0 = Order.abs_nonneg ℚ_algebra (val x) in
+      let m = size _ _ few in
+      let is : val hundred * val (F64.abs x) ≡ nat 100 * abs (val x) = lin (ap (λ n. n * val (F64.abs x)) h_is & a_is) (reify atom) unfold follows in tt in
+      let sz : abs (val hundred * val (F64.abs x)) ≤ nat 100 * abs (val x) =
+        size _ _ (lin is (reify atom) unfold follows in tt, lin (is & a0) (reify atom) unfold follows in tt) in
+      let (_, g_is) = mul_val binary64 hundred (F64.abs x) H A (in_range _ (lin (sz & m & N1) (reify atom) unfold follows in tt)) in
+      let (g1, _) = rounded _ _ sz in
+      lin (g_is & g1 & is & a0) (reify atom) unfold follows in tt
+
+-- ---- The quotient `x / h`
+
+-- The rounded number `z`, times `X`
+scaled_error : (z X y m n : ℚ) → z * X ≡ y → abs y ≤ m → abs X ≤ n → Small (fl binary64 z * X - y) (ulp * m + least * n)
+scaled_error z X y m n is few less =
+    let (a, b) = fl_error binary64 z in
+    let one_ : abs (fl binary64 z - z) ≤ ulp * abs z + least = size _ _ (lin a (reify atom) unfold follows in tt, lin b (reify atom) unfold follows in tt) in
+    let p = Order.abs-mul ℚ_algebra (fl binary64 z - z) X in
+    let q = Order.abs-mul ℚ_algebra z X in
+    let same = ap abs is in
+    let whole : abs ((fl binary64 z - z) * X) ≤ ulp * m + least * n =
+      lin (p & one_ ✕ Order.abs_nonneg ℚ_algebra X & q & same & few & less) (reify atom) unfold follows in tt in
+    let (c, d) = small _ _ whole in
+    (lin (c & is) (reify atom) unfold follows in tt, lin (d & is) (reify atom) unfold follows in tt)
+
+-- The short formula is safe: `h` is not 0, and the entry is not larger than `h`.
+abbrev pub Calm : Float → Float → Type 0
+Calm h x = (lt zero (F64.abs h) ≡ true) × (le (F64.abs x) (F64.abs h) ≡ true)
+
+quotient_near : (h x : Float) → IsFinite h → IsFinite x → Calm h x
+    → IsFinite (Ops.◌/◌ x h) × Small (val (Ops.◌/◌ x h)) top × Small (val (Ops.◌/◌ x h) * val h - val x) ((ulp + least) * abs (val h))
+quotient_near h x H X (some, less) =
+    let (P, p_is) = abs_val h H in
+    let (Q, q_is) = abs_val x X in
+    let (Z, z_is) = zero_is in
+    let pos = (lt_iff zero (F64.abs h) Z P).0 (T_of_true _ some) in
+    let few = (le_iff (F64.abs x) (F64.abs h) Q P).0 (T_of_true _ less) in
+    let nonzero : ¬ (val h ≡ 𝟘) = λ e. pos (lin (p_is & z_is & ap abs e & size 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt) in
+    let J = inv (val h) in
+    let unit = mul-inv (val h) nonzero in
+    let j0 = Order.abs_nonneg ℚ_algebra J in
+    let u : abs (val h) * abs J ≡ 𝟙 = sym (Order.abs-mul ℚ_algebra (val h) J) ∙ ap abs unit ∙ Order.abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1) in
+    let one_ : abs (val x * J) ≤ 𝟙 = lin (Order.abs-mul ℚ_algebra (val x) J & few ✕ j0 & ap (λ n. n * abs J) p_is & ap (λ n. n * abs J) q_is & u) (reify atom) unfold follows in tt in
+    let (T, t_is) = div_val binary64 x h X H nonzero (in_range _ (lin one_ (reify atom) unfold follows in tt)) in
+    let (t1, t2) = rounded _ _ one_ in
+    let (o1, o2) = small _ _ one_ in
+    let back : (val x * J) * val h ≡ val x = lin (ap (λ n. val x * n) unit) (reify atom) unfold follows in tt in
+    let (e1, e2) = scaled_error (val x * J) (val h) (val x) (abs (val h)) (abs (val h)) back (lin (few & p_is & q_is) (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) in
+    let same : val (Ops.◌/◌ x h) * val h ≡ fl binary64 (val x * J) * val h = ap (λ n. n * val h) t_is in
+    (T, (lin (t_is & t1 & o1) (reify atom) unfold follows in tt, lin (t_is & t2 & o2) (reify atom) unfold follows in tt),
+      (lin (same & e1) (reify atom) unfold follows in tt, lin (same & e2) (reify atom) unfold follows in tt))
+
+-- What a tangent needs: it is finite, at most `top`, and the rest is small.
+abbrev pub Fine : ℚ → Float → Float → ℚ → Type 0
+Fine N t x D = IsFinite t × Small (val t) top × Small (rest (val t) (val x) D) (1 // (2 ^ 45) * N)
+
+quotient_fine : (h x : Float) (N D : ℚ) → Room N → IsFinite h → IsFinite x → Small (val h) (nat 3 * N) → Small (val x) N
+    → Small (val h - D) (1 // (2 ^ 50) * N) → hides h (Ops.◌*◌ hundred (F64.abs x)) ≡ true → Calm h x → Fine N (Ops.◌/◌ x h) x D
+quotient_fine h x N D room H X hs xs near seen calm =
+    let (N0, _) = room in
+    let (T, few, (e1, e2)) = quotient_near h x H X calm in
+    let t = val (Ops.◌/◌ x h) in
+    let tiny = hidden_small h x N room H X hs xs seen in
+    let (a1, a2) = times (t * t) (val x) _ _ (times t t _ _ few few) tiny in
+    let (b1, b2) = times t (val h - D) _ _ few near in
+    let m = size _ _ hs in
+    (T, few, (lin (a1 & b2 & e1 & m & N0) (reify atom) unfold follows in tt, lin (a2 & b1 & e2 & m & N0) (reify atom) unfold follows in tt))
+
+-- ---- The tangent from `theta`
+
+-- The float root of a number from 1/2 on, with a relative error
+wide_root : (s : Float) → IsFinite s → 1 // 2 ≤ val s → val s ≤ nat (2 ^ 1002)
+    → IsFinite (root s) × Small (val (root s) * val (root s) - val s) (3 // 1 * ulp * val s) × (𝟘 ≤ val (root s)) × (val (root s) ≤ nat (2 ^ 502))
+wide_root s finite some few =
+    let G = val s in
+    let G0 : 𝟘 ≤ G = lin some (reify atom) unfold follows in tt in
+    let r = V.root G in
+    let r0 = root_nonneg G in
+    let (low, high) = root_squares G G0 in
+    let (above, below) = root_to_round_near G in
+    let half : 7 // 10 ≤ r + root_slack =
+      Order.≤_of_squares ℚ_algebra (7 // 10) (r + root_slack) (lin (r0 & //_nonneg 1 (2 ^ 2271)) (reify atom) unfold follows in tt)
+        (lin (high & some) (reify atom) unfold follows in tt) in
+    let r1 : 1 // 2 ≤ r = lin half (reify atom) unfold follows in tt in
+    let most : r ≤ nat (2 ^ 501) = Order.≤_of_squares ℚ_algebra r (nat (2 ^ 501)) (//_nonneg (2 ^ 501) 1) (lin (low & few) (reify atom) unfold follows in tt) in
+    let o = root_to_round G in
+    let same : abs o ≡ o = Order.abs_of_nonneg ℚ_algebra o (lin (half & above) (reify atom) unfold follows in tt) in
+    let (D, is) = sqrt_val binary64 s finite G0 (in_range _ (lin (same & most & below) (reify atom) unfold follows in tt)) in
+    let (a, b) = fl_error binary64 o in
+    let d = val (F.sqrt binary64 s) in
+    let e = 17 // 16 * ulp in
+    let up : d ≤ r + e * r = lin (is & a & same & below & r1) (reify atom) unfold follows in tt in
+    let down : r - e * r ≤ d = lin (is & b & same & above & below & r1) (reify atom) unfold follows in tt in
+    let d0 : 𝟘 ≤ d = lin (down & r1) (reify atom) unfold follows in tt in
+    let square : r * r ≤ G = low in
+    let back : G ≤ r * r + 1 // (2 ^ 1000) * (r * r) = lin (high & r1 ✕ r1 & r1 ✕ r0 & r1) (reify atom) unfold follows in tt in
+    let found : IsFinite (F.sqrt binary64 s) × Small (d * d - G) (3 // 1 * ulp * G) × (𝟘 ≤ d) × (d ≤ nat (2 ^ 502)) =
+      (D, (lin (up ✕ d0 & up ✕ r0 & square & G0) (reify atom) unfold follows in tt,
+           lin (down ✕ d0 & down ✕ r0 & square & back & G0) (reify atom) unfold follows in tt), d0, lin (up & most) (reify atom) unfold follows in tt) in
+    cond_ind (λ r. IsFinite r × Small (val r * val r - G) (3 // 1 * ulp * G) × (𝟘 ≤ val r) × (val r ≤ nat (2 ^ 502))) (le s zero) _ _
+      (λ less. absurd (lin ((le_iff s zero finite zero_is.0).0 less & zero_is.1 & some) (reify atom) unfold follows in tt))
+      (λ _. found)
+
+-- The equation of the tangent, for `q` at least 0
+equation : (T q R : ℚ) → 𝟘 ≤ T → 𝟘 ≤ q → 𝟘 ≤ R → Small (T * (q + R) - 𝟙) (8 // 1 * ulp) → Small (R * R - (𝟙 + q * q)) (8 // 1 * ulp * (𝟙 + q * q))
+    → Small (T * T + nat 2 * (T * q) - 𝟙) (30 // 1 * ulp)
+equation T q R T0 q0 R0 e (r1, r2) =
+    let P = T * q in
+    let B = T * R in
+    let P0 : 𝟘 ≤ P = lin (T0 ✕ q0) (reify atom) unfold follows in tt in
+    let B0 : 𝟘 ≤ B = lin (T0 ✕ R0) (reify atom) unfold follows in tt in
+    let TT = Order.square_nonneg ℚ_algebra T in
+    let G = T * T * (𝟙 + q * q) in
+    let p1 : P ≤ 𝟙 + 8 // 1 * ulp = lin (e.0 & B0) (reify atom) unfold follows in tt in
+    let b1 : B ≤ 𝟙 + 8 // 1 * ulp = lin (e.0 & P0) (reify atom) unfold follows in tt in
+    let bb : B * B ≤ 𝟙 + 1 // (2 ^ 48) = lin (b1 ✕ B0 & b1) (reify atom) unfold follows in tt in
+    let g1 : B * B - G ≤ 8 // 1 * ulp * G = lin (r1 ✕ TT) (reify atom) unfold follows in tt in
+    let g2 : G - B * B ≤ 8 // 1 * ulp * G = lin (r2 ✕ TT) (reify atom) unfold follows in tt in
+    let g3 : G ≤ 𝟙 + 1 // (2 ^ 47) = lin (g2 & bb) (reify atom) unfold follows in tt in
+    let d = T * (q + R) - 𝟙 in
+    let (h1, h2) = times d (nat 2 + d - nat 2 * P) _ (nat 2 + 1 // (2 ^ 47)) e
+      (lin (e.0 & P0) (reify atom) unfold follows in tt, lin (e.1 & p1) (reify atom) unfold follows in tt) in
+    (lin (g2 & g3 & h1) (reify atom) unfold follows in tt, lin (g1 & g3 & h2) (reify atom) unfold follows in tt)
+
+-- `1 / (|theta| + root (1 + theta²))` with the roundings
+abbrev bare : Float → Float
+bare theta = Ops.◌/◌ one (Ops.◌+◌ (F64.abs theta) (root (Ops.◌+◌ one (Ops.◌*◌ theta theta))))
+
+bare_near : (theta : Float) → IsFinite theta → abs (val theta) ≤ nat (2 ^ 500) → IsFinite (bare theta)
+    × Small (val (bare theta) * val (bare theta) + nat 2 * (val (bare theta) * abs (val theta)) - 𝟙) (30 // 1 * ulp)
+bare_near theta H few =
+    let (O, o_is) = one_is in
+    let q = abs (val theta) in
+    let q0 = Order.abs_nonneg ℚ_algebra (val theta) in
+    let y = val theta * val theta in
+    let y0 = Order.square_nonneg ℚ_algebra (val theta) in
+    let square : q * q ≡ y = lin (Order.abs-mul ℚ_algebra (val theta) (val theta) & Order.abs_of_nonneg ℚ_algebra y y0) (reify atom) unfold follows in tt in
+    let ys : abs y ≤ nat (2 ^ 1000) = lin (Order.abs_of_nonneg ℚ_algebra y y0 & square & few ✕ q0 & few) (reify atom) unfold follows in tt in
+    let (Q, q_is) = mul_val binary64 theta theta H H (in_range _ (lin ys (reify atom) unfold follows in tt)) in
+    let sq = Ops.◌*◌ theta theta in
+    let (q1, q2) = fl_error binary64 y in
+    let flat = Order.abs_of_nonneg ℚ_algebra y y0 in
+    let s0 = fl_nonneg binary64 y y0 in
+    let same = Order.abs_of_nonneg ℚ_algebra (val one + val sq) (lin (o_is & q_is & s0) (reify atom) unfold follows in tt) in
+    let (U, u_is) = add_val binary64 one sq O Q (in_range _ (lin (same & o_is & q_is & q1 & ys & flat) (reify atom) unfold follows in tt)) in
+    let (u1, u2) = fl_error binary64 (val one + val sq) in
+    let s = val (Ops.◌+◌ one sq) in
+    let W = 𝟙 + y in
+    let su : s ≤ W + 3 // 1 * ulp * W = lin (u_is & u1 & same & o_is & q_is & q1 & flat & y0) (reify atom) unfold follows in tt in
+    let sd : W - 3 // 1 * ulp * W ≤ s = lin (u_is & u2 & same & o_is & q_is & q1 & q2 & flat & y0) (reify atom) unfold follows in tt in
+    let (R, (r1, r2), R0, R1) = wide_root (Ops.◌+◌ one sq) U (lin (sd & y0) (reify atom) unfold follows in tt)
+      (lin (su & ys & flat) (reify atom) unfold follows in tt) in
+    let rf = root (Ops.◌+◌ one sq) in
+    let r = val rf in
+    let near : Small (r * r - (𝟙 + q * q)) (8 // 1 * ulp * (𝟙 + q * q)) =
+      (lin (r1 & su & sd & square & y0) (reify atom) unfold follows in tt, lin (r2 & su & sd & square & y0) (reify atom) unfold follows in tt) in
+    let half : 1 // 2 ≤ r = Order.≤_of_squares ℚ_algebra (1 // 2) r R0 (lin (near.1 & square & y0) (reify atom) unfold follows in tt) in
+    let (A, a_is) = abs_val theta H in
+    let same2 = Order.abs_of_nonneg ℚ_algebra (val (F64.abs theta) + r) (lin (a_is & q0 & R0) (reify atom) unfold follows in tt) in
+    let (M, m_is) = add_val binary64 (F64.abs theta) rf A R (in_range _ (lin (same2 & a_is & few & R1) (reify atom) unfold follows in tt)) in
+    let (m1, m2) = fl_error binary64 (val (F64.abs theta) + r) in
+    let mf = Ops.◌+◌ (F64.abs theta) rf in
+    let w = q + r in
+    let mu : val mf ≤ w + 9 // 8 * ulp * w = lin (m_is & m1 & same2 & a_is & half & q0) (reify atom) unfold follows in tt in
+    let md : w - 9 // 8 * ulp * w ≤ val mf = lin (m_is & m2 & same2 & a_is & half & q0) (reify atom) unfold follows in tt in
+    let mh : 1 // 4 ≤ val mf = lin (md & half & q0) (reify atom) unfold follows in tt in
+    let nonzero : ¬ (val mf ≡ 𝟘) = λ e. lin (e & mh) (reify atom) unfold follows in tt in
+    let unit = mul-inv (val mf) nonzero in
+    let J = inv (val mf) in
+    let J0 : 𝟘 ≤ J = elim (≤_dec 𝟘 J) [
+      | inl h ↦ h
+      | inr h ↦ absurd (lin (unit & h & h ✕ mh) (reify atom) unfold follows in tt) ] in
+    let J1 : J ≤ nat 4 = lin (unit & mh ✕ J0) (reify atom) unfold follows in tt in
+    let whole : val one * J ≡ J = lin (ap (λ n. n * J) o_is) (reify atom) unfold follows in tt in
+    let sz : abs (val one * J) ≤ nat 4 = size _ _ (lin (whole & J1) (reify atom) unfold follows in tt, lin (whole & J0) (reify atom) unfold follows in tt) in
+    let (T, t_is) = div_val binary64 one mf O M nonzero (in_range _ (lin sz (reify atom) unfold follows in tt)) in
+    let t = val (bare theta) in
+    let back : (val one * J) * val mf ≡ 𝟙 = lin (ap (λ n. n * val mf) whole & unit) (reify atom) unfold follows in tt in
+    let m0 : abs (val mf) ≤ nat (2 ^ 504) = size _ _ (lin (mu & few & R1) (reify atom) unfold follows in tt, lin mh (reify atom) unfold follows in tt) in
+    let (e1, e2) = scaled_error (val one * J) (val mf) 𝟙 𝟙 _ back (lin (Order.abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1)) (reify atom) unfold follows in tt) m0 in
+    let tm : t * val mf ≡ fl binary64 (val one * J) * val mf = ap (λ n. n * val mf) t_is in
+    let t0 : 𝟘 ≤ t = lin (t_is & fl_nonneg binary64 (val one * J) (lin (whole & J0) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+    let tw0 : t * w ≤ nat 2 = lin (tm & e1 & md ✕ t0) (reify atom) unfold follows in tt in
+    let unit2 : Small (t * w - 𝟙) (8 // 1 * ulp) =
+      (lin (tm & e1 & md ✕ t0 & tw0) (reify atom) unfold follows in tt, lin (tm & e2 & mu ✕ t0 & tw0) (reify atom) unfold follows in tt) in
+    (T, equation t q r t0 q0 R0 unit2 near)
+
+-- `theta` is near `h / (2 x)`.
+theta_near : (h x : Float) (N : ℚ) → Room N → IsFinite h → IsFinite x → Small (val h) (nat 3 * N) → Small (val x) N → 1 // (2 ^ 48) ≤ abs (val x)
+    → let theta = Ops.◌/◌ (Ops.◌/◌ h two) x in
+      IsFinite theta × (abs (val theta) ≤ nat (2 ^ 500)) × Small (nat 2 * (val theta * val x) - val h) (8 // 1 * ulp * N)
+theta_near h x N (N0, N1) H X hs xs some =
+    let (O, o_is) = two_is in
+    let (D, d_is) = divided_two in
+    let half = Ops.◌/◌ h two in
+    let (d1, d2) = rounded (val h * inv (val two)) (3 // 2 * N) sizes in
+    let near : Small (val half - 1 // 2 * val h) (ulp * (3 // 2 * N) + least) =
+      (lin (d_is & d1 & is) (reify atom) unfold follows in tt, lin (d_is & d2 & is) (reify atom) unfold follows in tt) in
+    let few : abs (val half) ≤ nat 2 * N = size _ _ (lin (near.0 & hs.0 & N0) (reify atom) unfold follows in tt, lin (near.1 & hs.1 & N0) (reify atom) unfold follows in tt) in
+    let nonzero : ¬ (val x ≡ 𝟘) = λ e. lin (some & ap abs e & size 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+    let J = inv (val x) in
+    let unit = mul-inv (val x) nonzero in
+    let u : abs (val x) * abs J ≡ 𝟙 = sym (Order.abs-mul ℚ_algebra (val x) J) ∙ ap abs unit ∙ Order.abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1) in
+    let j0 = Order.abs_nonneg ℚ_algebra J in
+    let j1 : abs J ≤ nat (2 ^ 48) = lin (u & some ✕ j0) (reify atom) unfold follows in tt in
+    let q = Order.abs-mul ℚ_algebra (val half) J in
+    let sz : abs (val half * J) ≤ nat (2 ^ 499) = lin (q & few ✕ j0 & j1 & j1 ✕ N0 & N1) (reify atom) unfold follows in tt in
+    let (T, t_is) = div_val binary64 half x D X nonzero (in_range _ (lin sz (reify atom) unfold follows in tt)) in
+    let (t1, t2) = rounded _ _ sz in
+    let (z1, z2) = small _ _ sz in
+    let back : (val half * J) * val x ≡ val half = lin (ap (λ n. val half * n) unit) (reify atom) unfold follows in tt in
+    let (e1, e2) = scaled_error (val half * J) (val x) (val half) _ _ back few (size _ _ xs) in
+    let same : val (Ops.◌/◌ half x) * val x ≡ fl binary64 (val half * J) * val x = ap (λ n. n * val x) t_is in
+    (T, size _ _ (lin (t_is & t1 & z1) (reify atom) unfold follows in tt, lin (t_is & t2 & z2) (reify atom) unfold follows in tt),
+      (lin (same & e1 & near.0 & N0) (reify atom) unfold follows in tt, lin (same & e2 & near.1 & N0) (reify atom) unfold follows in tt))
+  where
+    nonzero2 : ¬ (val two ≡ 𝟘)
+    nonzero2 = λ e. lin (e & two_is.1) (reify atom) unfold follows in tt
+    is : val h * inv (val two) ≡ 1 // 2 * val h
+    is = lin (ap (λ n. val h * n) (mul-inv (val two) nonzero2) & ap (λ n. val h * (n * inv (val two))) two_is.1) (reify atom) unfold follows in tt
+    sizes : abs (val h * inv (val two)) ≤ 3 // 2 * N
+    sizes = size _ _ (lin (is & hs.0) (reify atom) unfold follows in tt, lin (is & hs.1) (reify atom) unfold follows in tt)
+    divided_two : IsFinite (Ops.◌/◌ h two) × (val (Ops.◌/◌ h two) ≡ fl binary64 (val h * inv (val two)))
+    divided_two = div_val binary64 h two H two_is.0 nonzero2 (in_range _ (lin (sizes & N1) (reify atom) unfold follows in tt))
+
+-- The rest, for the two signs of `theta`: `z` is `theta`, and `T` is the size of the tangent.
+rest_small : (N T t x z D : ℚ) → 𝟙 ≤ N → Small x N → Small t top → Small (nat 2 * (z * x) - D) (1 // (2 ^ 49) * N) → t * t + nat 2 * (t * z) - 𝟙 ≡ T
+    → Small T (30 // 1 * ulp) → Small (rest t x D) (1 // (2 ^ 45) * N)
+rest_small N T t x z D N0 xs ts near is few =
+    let (a1, a2) = times T x _ _ few xs in
+    let (b1, b2) = times t (nat 2 * (z * x) - D) _ _ ts near in
+    let e = ap (λ n. n * x) is in
+    (lin (a1 & b2 & e & N0) (reify atom) unfold follows in tt, lin (a2 & b1 & e & N0) (reify atom) unfold follows in tt)
+
+-- The tangent of the solver
+pub tangent_fine : (h x : Float) (N D : ℚ) → Room N → IsFinite h → IsFinite x → Held binary64 (val h) → Small (val h) (nat 3 * N) → Small (val x) N
+    → Small (val h - D) (1 // (2 ^ 50) * N) → (hides h (Ops.◌*◌ hundred (F64.abs x)) ≡ true → Calm h x)
+    → Fine N (tangent h (Ops.◌*◌ hundred (F64.abs x)) x) x D
+tangent_fine h x N D room H X held hs xs near calm =
+    by_cases (λ t. Fine N t x D) (hides h g) _ _
+      (λ seen. quotient_fine h x N D room H X hs xs near seen (calm seen))
+      (λ seen. by_theta seen)
+  where
+    g : Float
+    g = Ops.◌*◌ hundred (F64.abs x)
+    theta : Float
+    theta = Ops.◌/◌ (Ops.◌/◌ h two) x
+    by_theta : hides h g ≡ false → Fine N (cond (lt theta zero) (Ops.neg (bare theta)) (bare theta)) x D
+    by_theta seen =
+      let (H', few, (e1, e2)) = theta_near h x N room H X hs xs (seen_large h x N room H X held hs xs seen) in
+      let (T, eq) = bare_near theta H' few in
+      let (_, ts) = tangent_small h g x seen H' few in
+      let N0 = room.0 in
+      let t = val (bare theta) in
+      let z = val theta in
+      let off : Small (nat 2 * (z * val x) - D) (1 // (2 ^ 49) * N) = (lin (e1 & near.0) (reify atom) unfold follows in tt, lin (e2 & near.1) (reify atom) unfold follows in tt) in
+      let ts' = subst (λ b. abs (val (cond b (Ops.◌/◌ x h) (cond (lt theta zero) (Ops.neg (bare theta)) (bare theta)))) ≤ top) seen ts in
+      let (Z, z_is) = zero_is in
+      by_cases (λ t. abs (val t) ≤ top → Fine N t x D) (lt theta zero) _ _
+        (λ less bound.
+          let low = (lt_iff theta zero H' Z).0 (T_of_true _ less) in
+          let (N1, n_is0) = neg_val (bare theta) T in
+          let same = canonicalize_finite _ N1 in
+          let n_is : val (Ops.neg (bare theta)) ≡ neg t = ap val same ∙ n_is0 in
+          let flat : abs z ≡ neg z = sym (Order.abs-neg ℚ_algebra z) ∙ Order.abs_of_nonneg ℚ_algebra (neg z) (lin (low & z_is) (reify atom) unfold follows in tt) in
+          let whole : val (Ops.neg (bare theta)) * val (Ops.neg (bare theta)) + nat 2 * (val (Ops.neg (bare theta)) * z) - 𝟙 ≡ t * t + nat 2 * (t * abs z) - 𝟙 =
+            lin (ap (λ n. n * n) n_is & ap (λ n. n * z) n_is & ap (λ n. t * n) flat) (reify atom) unfold follows in tt in
+          (subst⁻¹ IsFinite same N1, small _ _ bound, rest_small N _ _ (val x) z D N0 xs (small _ _ bound) off whole eq))
+        (λ less bound.
+          let high : 𝟘 ≤ z = elim (≤_dec 𝟘 z) [
+            | inl h ↦ h
+            | inr h ↦ absurd (false≢true (sym less ∙ true_of_T _ ((lt_iff theta zero H' Z).1 (λ k. h (lin (k & z_is) (reify atom) unfold follows in tt))))) ] in
+          let flat = Order.abs_of_nonneg ℚ_algebra z high in
+          let whole : t * t + nat 2 * (t * z) - 𝟙 ≡ t * t + nat 2 * (t * abs z) - 𝟙 = lin (ap (λ n. t * n) flat) (reify atom) unfold follows in tt in
+          (T, small _ _ bound, rest_small N _ _ (val x) z D N0 xs (small _ _ bound) off whole eq))
+        ts'
