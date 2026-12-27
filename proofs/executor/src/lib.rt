@@ -44,7 +44,7 @@ impl Serial {
         }
         ensures { specs.Calls F-FnMut.post f.old 0 n f.new }
         total_if { (state : _) (i : _) → F-FnMut.call_mut-total_if this-call state i }
-        panics_only_if { (state : _) × (i : _) × F-FnMut.call_mut-allows this-call state i panic }
+        panics_only_if { (state : specs.MutValue F) × (i : ℕ) × (i < n) × specs.Calls F-FnMut.post f.old 0 i state.old × F-FnMut.call_mut-allows this-call state i panic }
     {
         for i in 0..n {
             f(i);
@@ -87,7 +87,7 @@ impl Scoped {
     fn run<F: Fn<0>(usize) + Sync>(&self, n: usize, f: &F)
         requires { (i : ℕ) → i < n → F-Fn.pre f.now i }
         ensures { (i : ℕ) → i < n → F-Fn.post f.now i tt }
-        panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
+        panics_only_if { (0 < n) × (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
     {
         let threads = self.workers.get().min(n);
         if threads <= 1 {
@@ -179,7 +179,7 @@ impl Scoped {
         let Some((entry, rest)) = lanes.split_first_mut() else { return };
         let lane = Kept::new(entry);
         if std::thread::Builder::new().spawn_scoped(s, move ||
-            requires { specs.CanStart (F-Fn.pre lane.value.f.now) next.now lane.value.items lane.value.log }
+            requires { specs.CanStart (F-Fn.pre lane.old.value.f.now) next.now lane.old.value.items lane.old.value.log }
             panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
         {
             lane.with(|lane|
@@ -227,7 +227,7 @@ impl<'a, F: Fn<0>(usize, Ticket)> Lane<'a, F> {
         requires { specs.CanStart (F-Fn.pre self.old.f.now) next.now self.old.items self.old.log }
         ensures same { (self.new.f.now ≡ self.old.f.now) × (self.new.items ≡ self.old.items) × (specs.log_key self.new.log ≡ specs.log_key self.old.log) }
         ensures past { (log : _) → self.new.log ≡ Some log → (turn : ℕ) × specs.took log.turns turn × self.new.items ≤ turn }
-        panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+        panics_only_if { specs.PanicsFor (λ call. F-Fn.call-allows this-call (record { now = self.old.f.now }) call panic) next.now self.old.items }
     {
         let Some(mut log) = self.log.take() else { return };
         loop {
@@ -256,7 +256,7 @@ impl Runner<'_> {
     /// `executor.scope(n, f)`. Each item is called, and each call is complete at the return.
     fn scope<F: Fn<0>(usize) + Unconditional + Drop + Sync>(&self, n: usize, f: &F)
         ensures { specs.calls_all self.now → (i : ℕ) → i < n → F-Fn.post f.now i tt }
-        panics_only_if { Unit {0} }
+        panics_only_if { (specs.calls_all self.now → ⊥) ⊎ ((0 < n) × (g : _) × (i : _) × F-Fn.call-allows this-call g i panic) }
     {
         match self {
             Runner::Known(_) => Serial::each(n, &mut &*f),
@@ -347,7 +347,7 @@ impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
     fn call(&self, i: usize) -> T
         requires { i < length self.now.all }
         ensures { F-Fn.post self.now.f.now i result }
-        panics_only_if { Unit {0} }
+        panics_only_if { F-Fn.call-allows this-call (record { now = self.now.f.now }) i panic }
     {
         (self.f)(i)
     }
@@ -407,6 +407,7 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     fn set(&self, value: T) -> Result<(), T>
         requires { F-Gives.gives self.now.cell.first.f.now self.now.cell.first.index value }
         ensures { self.now.cell.first.filled.1.new.1 ≡ true }
+        ensures back { (it : T) → result ≡ Err it → it ≡ value }
         panics_only_if { Unit {0} }
     {
         self.cell.with(|held|
@@ -414,6 +415,7 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
             ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
             ensures flags { held.new.filled ≡ held.old.filled }
             ensures filled { held.old.filled.1.new.1 ≡ true }
+            ensures back { (it : T) → result ≡ Err it → it ≡ value }
             panics_only_if { Unit {0} }
         {
             if held.value.is_some() {

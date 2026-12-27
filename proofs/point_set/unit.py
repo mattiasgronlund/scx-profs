@@ -63,6 +63,9 @@ UNIT = Unit(
     not_proved=(
         "that the vertices of `convex_hull` are the exact convex hull, or are not more than the points: the two are false for"
         " the rounded turn test",
+        "that `convex_hull` makes its two passes over the points in the order of `total_cmp`: the contract accepts the passes over the points in"
+        " another order, and then the vertices can miss a corner. The same is true for the hull in the contracts of `tighten`, `tight_pbox` and"
+        " `tight_pbox_about`",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
         "that the sum in `containment` is the exact winding number: this is false for a diagonal step with a rounded cross product",
     ),
