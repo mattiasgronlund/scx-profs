@@ -87,7 +87,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `math::arc_third_point_2d` with a radius: "the one whose middle is nearest the cursor" is false if the distances are larger than `f64::MAX`. All distances are
   then infinite, and the first arc wins. In one real case the distance to its middle is 2.12e16 * 2^970, and the nearest middle is at 1.89e16 * 2^970.
 - `affine_fit::between`, "a rigid motion where one fits" is false for points on one line: (0,0,0), (1,0,0) to (0,0,0), (0,1,0) gives `None`.
-  "Else a proper affine map" is false for small sets: the corners times 5e-5 give `None`, because the floor 1e-12 of the determinant has no scale.
+  "Else a proper affine map" is false for a map that makes a set much smaller: the unit corners to 5e-5 of their size give `None`, because the
+  determinant 1.25e-13 is below the fixed floor 1e-12.
   `Fit::Rigid` does not keep each distance for very small sets: corners of size 1e-10 give `Rigid` for a mirror and for a scale of 5.
 - `union_find`: `join` joins nothing if a root is outside the slice. "changes no set and no root" (`root`) is false on a cycle.
 - `Extent3d::max_distance_squared` is the square of the diagonal of the union, not "the largest squared distance": 2.0 for 1.25. It is an upper bound.
@@ -95,6 +96,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Extent3d::sphere_bound`: the sphere can fail to hold the box. [1+e, 1+2e]^3 with e = 2^-52 gives the radius 0 at the upper corner, and
   [0, 1e-170]^3 gives the radius 0.
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
+  `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
 - `Extent3d::intersect_line`: an axis with a slow direction counts as parallel. Box [0, 1e15] x [0, 1] x [0, 1], point (0, -499.5, 0.5) and direction
   (1, 1e-12, 0) give `Through { 0, 1e15 }`, but at 0 the line is outside. The box +-1e30 gives an end at 1e20.
