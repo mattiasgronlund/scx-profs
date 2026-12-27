@@ -10,6 +10,9 @@ UNIT = Unit(
     functions={
         ("lib", "LoopPlane::height"): "loop_flatten",
         ("lib", "Places::key"): "loop_flatten",
+        ("lib", "LoopPlane::of"): "loop_flatten",
+        ("lib", "Places::add"): "loop_flatten",
+        ("lib", "flatten_closed_loops"): "loop_flatten",
         ("lib", "Places::find"): "loop_flatten",
         ("lib", "Flat::residual"): "loop_flatten",
         ("lib", "settle"): "loop_flatten",
@@ -37,11 +40,6 @@ UNIT = Unit(
         ("lib", "Flat"): "loop_flatten",
     },
     closures={("lib", "Places::key"): ("map(|v: Real| -> u64",)},
-    different={
-        ("lib", "LoopPlane::of"): ("loop_flatten", "Rust has `f64::sqrt`, which gives a NaN for a negative number. Rattle has `sqrt` of `proofs/vectors`, which gives 0 for it. The argument is a sum of squares"),
-        ("lib", "Places::add"): ("loop_flatten", "a `match` of the entry stands for `or_insert_with`"),
-        ("lib", "flatten_closed_loops"): ("loop_flatten", "it is the same, and it calls `LoopPlane::of`"),
-    },
     consts={
         ("lib", "PLANAR_RESIDUAL"): "loop_flatten",
         ("lib", "LEAST_NORMAL"): "loop_flatten",

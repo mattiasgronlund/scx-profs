@@ -33,6 +33,9 @@ UNIT = Unit(
             ("lib", "Walls::bound"): "local",
             ("lib", "Solve1dState::at"): "local",
             ("lib", "LocalSolve1d::new"): "local",
+            ("lib", "LocalSolve1d::run"): "local",
+            ("lib", "LocalSolve1d::solve"): "local",
+            ("lib", "LocalSolve1d::solve_traced"): "local",
             ("lib", "LocalSolve1d::with_convergence"): "local",
             ("lib", "LocalSolve1d::solve_by_brent"): "local",
             ("lib", "LocalSolve1d::solve_by_bisection"): "local",
@@ -108,10 +111,5 @@ UNIT = Unit(
         ("lib", "<Values<'f, F> as FnMut<(f64,)>>"): "impl<'f, E, F> FnMut<(f64,)> for Values<'f, F>"
         " where F: FnMut<(f64,), Output = Result<(f64, f64), E>> + Unconditional, { type Output = Result<f64, E>;"
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
-    },
-    different={
-        ("lib", "LocalSolve1d::run"): ("local", "it is the same, and it calls `LocalSolveNd::solve`"),
-        ("lib", "LocalSolve1d::solve"): ("local", "it is the same, and it calls `LocalSolve1d::run`"),
-        ("lib", "LocalSolve1d::solve_traced"): ("local", "it is the same, and it calls `LocalSolve1d::run`"),
     },
 )
