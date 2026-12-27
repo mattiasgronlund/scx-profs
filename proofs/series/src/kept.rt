@@ -1,0 +1,93 @@
+//! `enumerate().take(n)` and `zip` for a lent slice.
+//!
+//! The items are those of the library's `Take`, `Enumerate` and `Zip`. The library does not say what the end
+//! of these three does with the items that are left, so nothing is known about the entries of the slice that
+//! such a loop does not reach. These two say that it lets the inner iterator go, and `IterMut` then says that
+//! the entries that are left stay as they are.
+
+use core::marker::Model;
+
+pub struct Kept<I> {
+    iter: I,
+    count: usize,
+    left: usize,
+}
+
+impl<I> Model for Kept<I> {
+    ghost Value = { specs.Counting (specs.Enumerating I) };
+    ghost Kept = { λ iter count left. record { source = record { source = iter; count = count }; count = left } };
+}
+
+impl<level m, I: Drop<m> + Unconditional> Drop<m> for Kept<I> {
+    ghost dropped = { λ it. I-Drop.dropped it.source.source };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+/// `iter.enumerate().take(left)`
+#[total]
+pub fn kept<I>(iter: I, left: usize) -> Kept<I>
+    ensures { result ≡ record { source = record { source = iter; count = 0 }; count = left } }
+{
+    Kept { iter, count: 0, left }
+}
+
+impl<T, I: Iterator<Item = T> + Unconditional> Iterator for Kept<I> {
+    type Item = (usize, T);
+
+    ghost next_gives = { specs.Limits (specs.Enumerates I-Iterator.next_gives) };
+    ghost remaining = { specs.remaining.limiting (specs.Enumerates I-Iterator.next_gives) };
+
+    #[total]
+    fn next(&mut self) -> Option<(usize, T)> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let item = self.iter.next()?;
+        let index = self.count;
+        self.count = index.wrapping_add(1);
+        Some((index, item))
+    }
+}
+
+pub struct Zipped<A, B> {
+    left: A,
+    right: B,
+}
+
+impl<A, B> Model for Zipped<A, B> {
+    ghost Value = { specs.Zipping A B };
+    ghost Zipped = { λ left right. record { left = left; right = right } };
+}
+
+impl<level m, A: Drop<m> + Unconditional, B: Drop<m> + Unconditional> Drop<m> for Zipped<A, B> {
+    ghost dropped = { λ it. A-Drop.dropped it.left };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+/// `left.zip(right)`
+#[total]
+pub fn zipped<A, B: IntoIterator>(left: A, right: B) -> Zipped<A, B::IntoIter>
+    ensures left { result.left ≡ left }
+    ensures right { B-IntoIterator.into_iter_gives right result.right }
+{
+    Zipped { left, right: right.into_iter() }
+}
+
+impl<T: Drop + Unconditional, U, A: Iterator<Item = T> + Unconditional, B: Iterator<Item = U> + Unconditional> Iterator for Zipped<A, B> {
+    type Item = (T, U);
+
+    ghost next_gives = { specs.Zips A-Iterator.next_gives B-Iterator.next_gives };
+    ghost remaining = { specs.remaining.zipping A-Iterator.remaining B-Iterator.remaining };
+
+    #[total]
+    fn next(&mut self) -> Option<(T, U)> {
+        let left = self.left.next()?;
+        let right = self.right.next()?;
+        Some((left, right))
+    }
+}
