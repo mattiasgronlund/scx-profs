@@ -9,7 +9,7 @@
 //! (some hundred times slower).
 
 use super::accurate;
-use super::dd::{self, round_ball_or, round_if, round_scaled_if};
+use super::dd::{self, at, round_ball_or, round_if, round_scaled_if};
 use super::log::{LN_1P_ERR, ln_1p_dd, ln_dd, ln_radius};
 use super::tables::{HALF_LN_2PI_LESS_HALF, LN_GAMMA_2, LN_GAMMA_2_TAIL};
 use crate::eft::two_sum;
@@ -85,52 +85,85 @@ pub(super) fn ln_gamma(x: f64) -> f64 {
 /// below `2^-71.6`, and the doubles' roundings, `2 (n - 9) + 2` units of `2^-53` for the term in
 /// `z^n`, below `2^-71.5`.
 fn series(z: f64) -> (f64, f64) {
-    let tail = LN_GAMMA_2_TAIL.iter().rev().fold(0.0, |s, b| b + z * s);
-    LN_GAMMA_2
-        .iter()
-        .rev()
-        .fold((tail, 0.0), |s, &b| dd::add(b, dd::mul(s, (z, 0.0))))
+    let mut tail = 0.0;
+    let mut i = LN_GAMMA_2_TAIL.len();
+    while i > 0 {
+        i -= 1;
+        tail = f64::from_bits(at(&LN_GAMMA_2_TAIL, i)) + z * tail;
+    }
+    let mut sum = (tail, 0.0);
+    let mut n = LN_GAMMA_2.len();
+    while n > 0 {
+        n -= 1;
+        sum = with_term(n, sum, z);
+    }
+    sum
+}
+
+/// `b_n + z sum`, with `b_n` from [`LN_GAMMA_2`].
+#[inline]
+fn with_term(n: usize, sum: (f64, f64), z: f64) -> (f64, f64) {
+    let (high, low) = at(&LN_GAMMA_2, n);
+    dd::add((high, low), dd::mul(sum, (z, 0.0)))
+}
+
+/// `ln Gamma(2 + z)` for `|z| <= 1/2`.
+#[inline]
+fn near_2(z: f64) -> (f64, f64) {
+    dd::mul(series(z), (z, 0.0))
 }
 
 /// `ln |Gamma(x)|` for `-1/2 < x < 16` but 0, 1 and 2: `ln Gamma(2 + z)` and the logarithms of the
 /// factors between, `z` exact in each case: the value as a double-double, and the rounding
 /// test's radius. That is absolute, from each part's size, so what cancels between the parts
 /// is counted.
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the copy that is proved"
+)]
 fn below_16(x: f64) -> (f64, f64, f64) {
-    let of = |z: f64| dd::mul(series(z), (z, 0.0));
-    if (1.5..2.5).contains(&x) {
-        let (h, l) = of(x - 2.0);
+    if 1.5 <= x && x < 2.5 {
+        let (h, l) = near_2(x - 2.0);
         return (h, l, SERIES_ERR * h.abs());
     }
-    let (s, a, b, b_err);
     if x < 0.5 {
         // Gamma(x) = Gamma(2 + x) / (x (1 + x))
-        s = of(x);
-        a = neg(ln_dd(x.abs()));
-        b = if x.abs() < TINY {
+        let b = if x.abs() < TINY {
             (-x, 0.0)
         } else {
             neg(ln_1p_dd(x, 0.0))
         };
-        b_err = LN_1P_ERR * b.0.abs();
-    } else if x < 1.5 {
-        // Gamma(x) = Gamma(1 + x) / x
-        s = of(x - 1.0);
-        a = neg(ln_dd(x));
-        (b, b_err) = ((0.0, 0.0), 0.0);
-    } else {
-        // Gamma(x) = (x - 1) (x - 2) ... y Gamma(y), y in [1.5, 2.5)
-        let mut y = x - 1.0;
-        let mut product = (y, 0.0);
-        while y >= 2.5 {
-            y -= 1.0;
-            product = dd::mul(product, (y, 0.0));
-        }
-        s = of(y - 2.0);
-        a = ln_dd(product.0);
-        // ln(p + q) = ln p + q/p, but for (q/p)^2 < 2^-104
-        (b, b_err) = ((product.1 / product.0, 0.0), 0.0);
+        return joined(near_2(x), neg(ln_dd(x.abs())), b, LN_1P_ERR * b.0.abs());
     }
+    if x < 1.5 {
+        // Gamma(x) = Gamma(1 + x) / x
+        return joined(near_2(x - 1.0), neg(ln_dd(x)), (0.0, 0.0), 0.0);
+    }
+    let (y, product) = lowered(x);
+    // ln(p + q) = ln p + q/p, but for (q/p)^2 < 2^-104
+    joined(
+        near_2(y - 2.0),
+        ln_dd(product.0),
+        (product.1 / product.0, 0.0),
+        0.0,
+    )
+}
+
+/// `y` in `[1.5, 2.5)` and the product with `Gamma(x) = (x - 1) (x - 2) ... y Gamma(y)`.
+#[inline]
+fn lowered(x: f64) -> (f64, (f64, f64)) {
+    let mut y = x - 1.0;
+    let mut product = (y, 0.0);
+    while y >= 2.5 {
+        y -= 1.0;
+        product = dd::mul(product, (y, 0.0));
+    }
+    (y, product)
+}
+
+/// The sum of the three parts, and the radius from the size of each.
+#[inline]
+fn joined(s: (f64, f64), a: (f64, f64), b: (f64, f64), b_err: f64) -> (f64, f64, f64) {
     let (h, l) = dd::add(dd::add(s, a), b);
     let err = SERIES_ERR * s.0.abs()
         + ln_radius(a.0)
@@ -139,8 +172,9 @@ fn below_16(x: f64) -> (f64, f64, f64) {
     (h, l, err)
 }
 
-fn neg((h, l): (f64, f64)) -> (f64, f64) {
-    (-h, -l)
+#[inline]
+fn neg(v: (f64, f64)) -> (f64, f64) {
+    (-v.0, -v.1)
 }
 
 /// `ln Gamma(x)` for `16 <= x < 2^1015`, rounded.
@@ -367,7 +401,8 @@ mod tests {
             if let Some(&got) = LN_GAMMA_2.get(i) {
                 assert_eq!(got, pair(want), "{i}");
             } else {
-                assert_eq!(LN_GAMMA_2_TAIL[i - LN_GAMMA_2.len()], want.to_f64(), "{i}");
+                let got = f64::from_bits(LN_GAMMA_2_TAIL[i - LN_GAMMA_2.len()]);
+                assert_eq!(got, want.to_f64(), "{i}");
             }
         }
         let half_ln_pi = accurate::ln_gamma_big(0.5, 8);

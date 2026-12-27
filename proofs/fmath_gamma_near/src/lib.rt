@@ -1,0 +1,149 @@
+//! `series` and `below_16` of solidcorex's `fmath/gamma.rs`: `ln |Gamma(x)|` for `-1/2 < x < 16`, as a
+//! double-double and the radius of its rounding test.
+//!
+//! The functions follow the Rust text line by line. `Real` is an `f64` whose operations need no proof that
+//! they give no NaN. `specs/Promises.antt` has the promises.
+
+mod tables;
+
+use core::num::MaybeNan;
+use fmath_dd::{add, mul};
+use fmath_log_rare::{ln_1p_dd, ln_dd, ln_radius};
+use tables::{LN_GAMMA_2, LN_GAMMA_2_TAIL};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const HALF: Real = 0.5;
+const LOW: Real = 1.5;
+const HIGH: Real = 2.5;
+/// `2^-54`.
+const TINY: Real = MaybeNan::new(f64::from_bits(0x3c90_0000_0000_0000));
+/// `2^-69`.
+const SERIES_ERR: Real = MaybeNan::new(f64::from_bits(0x3ba0_0000_0000_0000));
+/// `2^-95`.
+const PARTS_ERR: Real = MaybeNan::new(f64::from_bits(0x3a00_0000_0000_0000));
+/// `2^-65`.
+const LN_1P_ERR: Real = MaybeNan::new(f64::from_bits(0x3be0_0000_0000_0000));
+
+#[total]
+#[inline]
+fn row(high: u64, low: u64) -> (Real, Real)
+    ensures { result ≡ (specs.model.from_bits high, specs.model.from_bits low) }
+{
+    (MaybeNan::new(f64::from_bits(high)), MaybeNan::new(f64::from_bits(low)))
+}
+
+/// `B(z)` of `ln Gamma(2 + z) = z B(z)`, for `|z| <= 1/2`.
+#[total]
+fn series(z: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.series z }
+{
+    let mut tail = ZERO;
+    let mut i = LN_GAMMA_2_TAIL.len();
+    while i > 0 {
+        i -= 1;
+        tail = Real::new(f64::from_bits(LN_GAMMA_2_TAIL[i])) + z * tail;
+    }
+    let mut sum = (tail, ZERO);
+    let mut n = LN_GAMMA_2.len();
+    while n > 0 {
+        n -= 1;
+        sum = with_term(n, sum, z);
+    }
+    sum
+}
+
+/// `b_n + z sum`, with `b_n` from `LN_GAMMA_2`.
+#[total]
+#[inline]
+fn with_term(n: usize, sum: (Real, Real), z: Real) -> (Real, Real)
+    requires { n < 9 }
+    ensures { result ≡ specs.model.with_term n sum z }
+{
+    let [high, low] = LN_GAMMA_2[n];
+    let (high, low) = row(high, low);
+    add((high, low), mul(sum, (z, ZERO)))
+}
+
+/// `ln Gamma(2 + z)` for `|z| <= 1/2`.
+#[total]
+#[inline]
+fn near_2(z: Real) -> (Real, Real)
+    ensures { result ≡ specs.model.near_2 z }
+{
+    mul(series(z), (z, ZERO))
+}
+
+/// `ln |Gamma(x)|` for `-1/2 < x < 16` but 0, 1 and 2, and the radius of the rounding test.
+#[total]
+pub fn below_16(x: Real) -> (Real, Real, Real)
+    requires { specs.IsMiddle x }
+    ensures { specs.IsLogGamma x result }
+{
+    if LOW <= x && x < HIGH {
+        let (h, l) = near_2(x - TWO);
+        return (h, l, SERIES_ERR * h.abs());
+    }
+    if x < HALF {
+        // Gamma(x) = Gamma(2 + x) / (x (1 + x))
+        let b = if x.abs() < TINY {
+            (-x, ZERO)
+        } else {
+            neg(ln_1p_dd(x, ZERO))
+        };
+        return joined(near_2(x), neg(ln_dd(x.abs())), b, LN_1P_ERR * b.0.abs());
+    }
+    if x < LOW {
+        // Gamma(x) = Gamma(1 + x) / x
+        return joined(near_2(x - ONE), neg(ln_dd(x)), (ZERO, ZERO), ZERO);
+    }
+    let (y, product) = lowered(x);
+    // ln(p + q) = ln p + q/p, but for (q/p)^2 < 2^-104
+    joined(
+        near_2(y - TWO),
+        ln_dd(product.0),
+        (product.1 / product.0, ZERO),
+        ZERO,
+    )
+}
+
+/// `y` in `[1.5, 2.5)` and the product with `Gamma(x) = (x - 1) (x - 2) ... y Gamma(y)`.
+#[total]
+#[inline]
+fn lowered(x: Real) -> (Real, (Real, Real))
+    requires { specs.IsHigh x }
+    ensures { specs.IsLowered x result.0 result.1 }
+{
+    let mut y = x - ONE;
+    let mut product = (y, ZERO);
+    while y >= HIGH {
+        y -= ONE;
+        product = mul(product, (y, ZERO));
+    }
+    (y, product)
+}
+
+/// The sum of the three parts, and the radius from the size of each.
+#[total]
+#[inline]
+fn joined(s: (Real, Real), a: (Real, Real), b: (Real, Real), b_err: Real) -> (Real, Real, Real)
+    ensures { result ≡ specs.model.joined s a b b_err }
+{
+    let (h, l) = add(add(s, a), b);
+    let err = SERIES_ERR * s.0.abs()
+        + ln_radius(a.0)
+        + b_err
+        + PARTS_ERR * (s.0.abs() + a.0.abs() + b.0.abs());
+    (h, l, err)
+}
+
+#[total]
+#[inline]
+fn neg(v: (Real, Real)) -> (Real, Real)
+    ensures { result ≡ specs.model.negated v }
+{
+    (-v.0, -v.1)
+}
