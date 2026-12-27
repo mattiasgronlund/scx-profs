@@ -1,0 +1,160 @@
+//! Truncated derivative jets of surfaces and curves: `crates/scx-num/src/jet/surface.rs` and
+//! `crates/scx-num/src/jet/curve.rs`.
+
+#![never_panics]
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use vectors::{Point2, Point3, Vec2, Vec3};
+
+type Real = MaybeNan<f64>;
+
+/// The partials `∂^(i+j)/∂u^i∂v^j` of one value up to total order `D`, the triangle
+/// `i + j <= D`; no other index exists.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct SurfaceJet<V, const D: usize> {
+    point: V,
+    u: [V; D],
+    rest: [[V; D]; D],
+}
+
+impl<V: Copy, const D: usize> SurfaceJet<V, D> {
+    /// The jet with partial `f(i, j)` for each `i + j <= D`, `f` called once per partial:
+    /// `i` ascending and, for each `i`, `j` ascending, `(0, 0)` first.
+    #[total]
+    pub fn from_fn<F: FnMut(usize, usize) -> V + Drop>(mut f: F) -> Self
+        requires {
+            specs.MayStep F-FnMut.pre F-FnMut.post f (specs.triangle D)
+        }
+        ensures {
+            (values : List V) × (last : F)
+            × specs.StepsTo F-FnMut.post f (specs.triangle D) values last
+            × specs.Lists D result values
+            × F-Drop.dropped last
+        }
+    {
+        let point = f(0, 0);
+        let mut jet = Self {
+            point,
+            u: [point; D],
+            rest: [[point; D]; D],
+        };
+        for i in 0..=D {
+            for j in 0..=D - i {
+                if (i, j) != (0, 0)
+                    && let Some(e) = jet.get_mut(i, j)
+                {
+                    *e = f(i, j);
+                }
+            }
+        }
+        jet
+    }
+
+    /// The order `D`.
+    #[total]
+    pub const fn order(&self) -> usize
+        ensures { result ≡ D }
+    {
+        D
+    }
+
+    /// The value `S`.
+    #[total]
+    pub const fn point(&self) -> V
+        ensures { specs.partial self.now 0 0 ≡ Some result }
+    {
+        self.point
+    }
+
+    /// The partial `∂^(i+j)/∂u^i∂v^j`, or `None` for `i + j > D`.
+    #[total]
+    pub fn get(&self, i: usize, j: usize) -> Option<V>
+        ensures { specs.Reads D self.now i j result }
+    {
+        match (i, j) {
+            _ if i.checked_add(j)? > D => None,
+            (0, 0) => Some(self.point),
+            (i, 0) => self.u.get(i - 1).copied(),
+            (i, j) => self.rest.get(i)?.get(j - 1).copied(),
+        }
+    }
+
+    /// As [`get`](Self::get), mutably.
+    #[total]
+    pub fn get_mut(&mut self, i: usize, j: usize) -> Option<&mut V>
+        ensures {
+            elim result [
+                | Some e ↦ specs.Lends D self.old self.new i j e.old e.new
+                | None ↦ (D < i + j) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        match (i, j) {
+            _ if i.checked_add(j)? > D => None,
+            (0, 0) => Some(&mut self.point),
+            (i, 0) => self.u.get_mut(i - 1),
+            (i, j) => self.rest.get_mut(i)?.get_mut(j - 1),
+        }
+    }
+
+    /// The partials with their orders `(i, j)`, in the order of
+    /// [`Self::from_fn`].
+    #[total]
+    pub fn iter(&self) -> impl Iterator<Item = ((usize, usize), V)> + Drop + '_
+        ensures {
+            (items : List ((ℕ × ℕ) × V)) → specs.Drains result-Iterator.next_gives result items
+            → specs.Walks D self.now items
+        }
+    {
+        (0..=D)
+            .flat_map(|i|
+                ensures {
+                    result ≡ record { source = record { start = 0; end = D - i; is_exhausted = false }; function = record { i = i } }
+                }
+            {
+                (0..=D.saturating_sub(i)).map(move |j|
+                    ensures made { result ≡ (i, j) }
+                    ensures keeps { after.i ≡ i }
+                { (i, j) })
+            })
+            .filter_map(|ij|
+                ensures picks { (value : Option V) × specs.Reads D self.now ij.0 ij.1 value × (result ≡ specs.beside ij value) }
+                ensures keeps { after.self ≡ self }
+            { Some((ij, self.get(ij.0, ij.1)?)) })
+    }
+
+    /// The jet with `f` applied to every partial, in the order of [`from_fn`](Self::from_fn).
+    #[total]
+    pub fn map<W: Copy, F: FnMut(V) -> W + Drop>(&self, mut f: F) -> SurfaceJet<W, D>
+        requires {
+            (values : List V) → specs.Lists D self.now values → specs.MayStep F-FnMut.pre F-FnMut.post f values
+        }
+        ensures {
+            (values : List V) × (results : List W) × (last : F)
+            × specs.Lists D self.now values
+            × specs.StepsTo F-FnMut.post f values results last
+            × specs.Lists D result results
+        }
+    {
+        SurfaceJet::from_fn(|i, j| f(self.get(i, j).unwrap_or(self.point)))
+    }
+}
+
+/// A curve point and its derivatives up to order `D` (`d[k]` is the `k + 1`-th).
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct CurveJet<const D: usize, T = Real> {
+    pub point: Point3<T>,
+    pub d: [Vec3<T>; D],
+}
+
+/// As [`CurveJet`], in the parameter plane.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct CurveJet2<const D: usize, T = Real> {
+    pub point: Point2<T>,
+    pub d: [Vec2<T>; D],
+}
