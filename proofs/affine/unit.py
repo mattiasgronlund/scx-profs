@@ -103,7 +103,7 @@ UNIT = Unit(
     complete=("frame",),
     not_proved=(
         "`Affine::recentred_pair`: not that the bound is one, only that it is finite",
-        "`Affine::is_regular`: its formula and the argument on exact numbers (`specs/Conditioning.antt`) are proved here, not yet the rounding between them",
+        "`Affine::is_regular`: its formula is proved, and that `Yes` is true on the exact values of the scaled entries (`specs/Decided.antt`, with two conditions); not yet the scale, nor the rounding for `No`",
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
     ),
