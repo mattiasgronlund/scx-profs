@@ -26,7 +26,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use affine::{Affine, Frame}; use errors::ErrorKind; use fit::{PointSetType, best_fit_plane};"
-        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl Align321Error {}",
     },
     underived={("lib", n): ("PartialEq",) for n in ("Primary", "Secondary", "PrimaryFit", "Aligned")},
     left_out={"align_321": ("<Align321Error as fmt::Display>", "<Align321Error as std::error::Error>")},
