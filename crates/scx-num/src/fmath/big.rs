@@ -17,8 +17,7 @@
 //! do not depend on the platform; the exponent is an `i64`, so nothing overflows or underflows
 //! on the way (`sinh 710` squares `e^710`).
 //!
-//! `proofs/fmath_big` has a copy of this file, up to [`round_ball_abs`], with proofs.
-//! `proofs/compare.py` keeps the two the same.
+//! This file has a proof, up to [`round_ball_abs`] (research note 70, section 4.0, says where).
 
 use core::cmp::Ordering;
 

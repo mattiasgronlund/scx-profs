@@ -29,6 +29,8 @@ UNIT = Unit(
         ("lib", "Fit::reached"): "chain",
         ("lib", "Fit::next_fit"): "chain",
         ("lib", "gap_probe"): "chain",
+        ("lib", "Fit::grow"): "chain",
+        ("lib", "Chain::of"): "chain",
     },
     imports={
         "chain": {
@@ -40,10 +42,6 @@ UNIT = Unit(
         }
     },
     fixed={
-    },
-    different={
-        ("lib", "Fit::grow"): ("chain", "`back.then(|| self.reached(path, left, gap, false)).flatten()` is an `if` with an `else` of `None` here"),
-        ("lib", "Chain::of"): ("chain", "it calls `Fit::grow`, and that function has another text here. Its own text is the same"),
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::cmp::Ordering; use'
@@ -81,5 +79,13 @@ UNIT = Unit(
         ("lib", "MAX_SHORT"): "chain",
         ("lib", "LEAST_SHARE"): "chain",
     },
+    not_proved=(
+        "`Chain::of`: that the path it gives is the closest one. The contract says that the path goes one time through each piece, and that no gap is"
+        " above the reach. It does not say that each other path through all the pieces has a larger sum of gaps",
+        "`Chain::of`: why the ways are `Ambiguous` where at most six pieces are short. The contract says that one path goes through all the pieces."
+        " It does not say that a second path is as close",
+        "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
+        " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
+    ),
     complete=("chain",),
 )

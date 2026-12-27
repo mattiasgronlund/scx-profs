@@ -1,0 +1,122 @@
+-- `unit_scale`: a power of two that takes a size into a range where squares are safe.
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌ as ◌*ⁿ◌, ◌+◌ as ◌+ⁿ◌, ◌-◌ as ◌-ⁿ◌, ◌/◌ as ◌/ⁿ◌, ◌<◌ as ◌<ⁿ◌, ◌^◌, ◌≤◌ as ◌≤ⁿ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use from_bits
+from Rattle.fmath_dd.specs.Fields use reads
+from RattleFloats.Ieee use Float, binary64, fits
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize-fits, canonicalize_finite
+from RattleFloats.Proofs.Patterns use of_bits_power
+from RattleFloats.Proofs.Rounding use step_pos
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow-add, pow_pos
+from RattleFloats.Value use IsFinite, least_normal, step, val
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use nat-suc
+from reals.Rational.RatLaws use //-mul, nat-mul, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- The result is 2^(k - 1023) exactly, for each `largest`, also for an infinity and for a NaN. It is finite and above 0.
+abbrev pub IsPowerOfTwo : Float → Type 0
+IsPowerOfTwo r = (k : ℕ) × (1 ≤ⁿ k) × (k ≤ⁿ 2046) × Good r × (val r ≡ (2 ^ k) // (2 ^ 1023))
+
+abbrev pub UnitScale : (largest result : Float) → Type 0
+UnitScale largest r =
+    IsPowerOfTwo r
+    × (IsFinite largest → 𝟘 < val largest
+      → (1 // (2 ^ 51) ≤ val largest * val r) × (val largest * val r < nat 4)
+        × (least_normal binary64 ≤ val largest → 𝟙 ≤ val largest * val r)
+        × (val largest < nat (2 ^ 1023) → val largest * val r < nat 2))
+
+-- ---- A step times the scale
+powers : (j k n : ℕ) → j +ⁿ k ≡ n → nat (2 ^ j) * nat (2 ^ k) ≡ nat (2 ^ n)
+powers j k n is = sym (nat-mul (2 ^ j) (2 ^ k)) ∙ ap nat (sym (pow-add 2 j k) ∙ ap {A = ℕ} (λ (n : ℕ). 2 ^ n) is)
+
+unit : (j k : ℕ) → j +ⁿ k ≡ 2045 → step binary64 j * (2 ^ k) // (2 ^ 1023) ≡ 1 // (2 ^ 52)
+unit j k is =
+    let y = (2 ^ k) // (2 ^ 1023) in
+    lin (multiple y (//-mul (2 ^ j) (2 ^ 1074) (pow_pos 1074)) & multiple (nat (2 ^ j)) (//-mul (2 ^ k) (2 ^ 1023) (pow_pos 1023))
+        & powers j k 2045 is) (reify atom) unfold follows in tt
+
+double_unit : (j k : ℕ) → j +ⁿ k ≡ 2046 → step binary64 j * (2 ^ k) // (2 ^ 1023) ≡ 1 // (2 ^ 51)
+double_unit j k is =
+    let y = (2 ^ k) // (2 ^ 1023) in
+    lin (multiple y (//-mul (2 ^ j) (2 ^ 1074) (pow_pos 1074)) & multiple (nat (2 ^ j)) (//-mul (2 ^ k) (2 ^ 1023) (pow_pos 1023))
+        & powers j k 2046 is) (reify atom) unfold follows in tt
+
+-- What the promise says of the product
+abbrev Lands : (x w : ℚ) → Type 0
+Lands x w =
+    (1 // (2 ^ 51) ≤ x * w) × (x * w < nat 4) × (least_normal binary64 ≤ x → 𝟙 ≤ x * w) × (x < nat (2 ^ 1023) → x * w < nat 2)
+
+pub scaled : (b k : ℕ) (x r : Float)
+    → from_bits b ≡ x
+    → b <ⁿ 2 ^ 64
+    → k ≡ max (2046 -ⁿ b /ⁿ 2 ^ 52 % 2048) 1
+    → r ≡ from_bits (k *ⁿ 2 ^ 52)
+    → UnitScale x r
+scaled b k x r made few k-is r-is =
+    let f = b /ⁿ 2 ^ 52 % 2048 in
+    let m = b % 2 ^ 52 in
+    let lo : 1 ≤ⁿ k = grind_qf only (k-is) in
+    let hi : k ≤ⁿ 2046 = grind_qf only (k-is) in
+    let (G, v) = of_bits_power k lo hi in
+    let w = val r in
+    let is : w ≡ (2 ^ k) // (2 ^ 1023) = ap val r-is ∙ ap val (canonicalize_finite _ G.0) ∙ v in
+    let good : Good r = subst Good (sym (r-is ∙ canonicalize_finite _ G.0)) G in
+    ((k, lo, hi, good, is), λ X above.
+      let fit = subst (λ z. T (fits binary64 z)) made (canonicalize-fits _ (of_bits-fits binary64 b)) in
+      let size = abs_of_nonneg ℚ_algebra (val x) (lin above (reify atom) unfold follows in tt) in
+      elim (reads x b (X, fit) made few) [
+        | inl (one, most, value) ↦
+            let j = f -ⁿ 1 in
+            let n = 2 ^ 52 +ⁿ m in
+            let x-is : val x ≡ nat n * step binary64 j = sym size ∙ value in
+            let A = nat_mono (2 ^ 52) n omega in
+            let B = nat_mono (suc n) (2 ^ 53) omega in
+            elim (last f one most) [
+              | inl below ↦
+                  let e = unit j k (grind_qf only (k-is, below, one)) in
+                  let product : val x * w ≡ nat n * 1 // (2 ^ 52) =
+                    lin (multiple w x-is & multiple (nat n * step binary64 j) is & multiple (nat n) e) (reify atom) unfold follows in tt in
+                  usual (val x) w n product A B
+              | inr top ↦
+                  let e = double_unit j k (grind_qf only (k-is, top)) in
+                  let product : val x * w ≡ nat n * 1 // (2 ^ 51) =
+                    lin (multiple w x-is & multiple (nat n * step binary64 j) is & multiple (nat n) e) (reify atom) unfold follows in tt in
+                  let place : j ≡ 2045 = omega only (top) in
+                  let large : nat (2 ^ 1023) ≤ val x =
+                    lin (x-is & A ✕ step_pos binary64 j & ap (step binary64) place) (reify atom) unfold follows in tt in
+                  highest (val x) w n product A B large
+            ]
+        | inr (none, value) ↦
+            let e = double_unit 0 k (grind_qf only (k-is, none)) in
+            let x-is : val x ≡ nat m * step binary64 0 = sym size ∙ value in
+            let product : val x * w ≡ nat m * 1 // (2 ^ 51) =
+              lin (multiple w x-is & multiple (nat m * step binary64 0) is & multiple (nat m) e) (reify atom) unfold follows in tt in
+            lowest (val x) w m product x-is above omega
+      ])
+  where
+    last : (f : ℕ) → 1 ≤ⁿ f → f ≤ⁿ 2046 → (f ≤ⁿ 2045) ⊎ (f ≡ 2046)
+    last f _ h = omega only (h)
+    usual : (x w : ℚ) (n : ℕ) → x * w ≡ nat n * 1 // (2 ^ 52) → nat (2 ^ 52) ≤ nat n → nat (suc n) ≤ nat (2 ^ 53) → Lands x w
+    usual x w n is a b =
+        let c = nat-suc n in
+        (lin (is & a) (reify atom) unfold follows in tt, λ h. lin (is & b & c & h) (reify atom) unfold follows in tt,
+          λ _. lin (is & a) (reify atom) unfold follows in tt, λ _ h. lin (is & b & c & h) (reify atom) unfold follows in tt)
+    highest : (x w : ℚ) (n : ℕ) → x * w ≡ nat n * 1 // (2 ^ 51) → nat (2 ^ 52) ≤ nat n → nat (suc n) ≤ nat (2 ^ 53)
+        → nat (2 ^ 1023) ≤ x → Lands x w
+    highest x w n is a b large =
+        let c = nat-suc n in
+        (lin (is & a) (reify atom) unfold follows in tt, λ h. lin (is & b & c & h) (reify atom) unfold follows in tt,
+          λ _. lin (is & a) (reify atom) unfold follows in tt, λ low. absurd (low large))
+    lowest : (x w : ℚ) (m : ℕ) → x * w ≡ nat m * 1 // (2 ^ 51) → x ≡ nat m * step binary64 0 → 𝟘 < x → m <ⁿ 2 ^ 52 → Lands x w
+    lowest x w zero _ is above _ = absurd (lin (is & above) (reify atom) unfold follows in tt)
+    lowest x w (suc m) is x-is _ few =
+        let a = nat_mono 1 (suc m) omega in
+        let b = nat_mono (suc (suc m)) (2 ^ 52) few in
+        let c = nat-suc (suc m) in
+        (lin (is & a) (reify atom) unfold follows in tt, λ h. lin (is & b & c & h) (reify atom) unfold follows in tt,
+          λ normal. absurd (lin (normal & x-is & b & c) (reify atom) unfold follows in tt),
+          λ _ h. lin (is & b & c & h) (reify atom) unfold follows in tt)

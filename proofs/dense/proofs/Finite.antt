@@ -1,18 +1,69 @@
--- The goals of `finite` and `columns_of`
+-- The goals of `finite`
 from RattleGenerated.Prelude use ThisTarget
 mod Finite ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_or, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.core.specs.Lemmas.Traits.Listing.Items use items
-from Rattle.core.specs.Lemmas.Traits.Listing.Results use all_pass
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use lists_keep
 from Rattle.core.specs.Numbers.F64.Plain use is_finite
-from Rattle.dense.crate.needs use finite-returns-goal
-from RattleFloats.Ieee use Float
+from Rattle.dense.crate.needs use finite-fold-seen-requires-overflow_add-result-goal, finite-returns-goal
+from Rattle.dense.specs.FiniteBits use size_bits, turn_finite
+from RattleFloats.Ieee use Float, binary64, canonicalize, of_bits, to_bits, with_sign
+from RattleLanguage.Options use all
 from RattleOwnership.References use RefValue
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from native.Bool use eqb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
+-- The bits of the size of `from_bits r`
+bits_of : {r b : ℕ} (y z : Float) → y ≡ of_bits binary64 r → z ≡ with_sign false y → b ≡ to_bits binary64 z
+    → b ≡ to_bits binary64 (with_sign false (of_bits binary64 r))
+bits_of y z y_is z_is b_is = b_is ∙ ap (to_bits binary64) (z_is ∙ ap (with_sign false) y_is)
+
+pub finite-fold-seen-requires-overflow_add-result {𝓁} : finite-fold-seen-requires-overflow_add-result-goal {𝓁}
+finite-fold-seen-requires-overflow_add-result known state kept item reached = record { lower = λ facts. 
+    let (_, room, _) = size_bits (of_bits binary64 facts.to_bits.result) (of_bits-fits binary64 facts.to_bits.result) in
+    subst (λ (b : ℕ). b + 2 ^ 52 < 2 ^ 64) (sym (bits_of {r = facts.to_bits.result} facts.from_bits.result facts.abs.result facts.from_bits.ensures facts.abs.ensures facts.to_bits-2.ensures)) room }
+
+-- What is left decides about all.
+Decides : (all_of : Bool) → List Float → ℕ → Type 0
+Decides all_of left seen = eqb (seen / 2 ^ 63) 0 && all is_finite left ≡ all_of
+
+one_more : (all_of : Bool) (kept r next : ℕ) (x : Float) (later : List Float) → Decides all_of (x ∷ later) kept
+    → next ≡ bit_or kept (to_bits binary64 (with_sign false (of_bits binary64 r)) + 2 ^ 52)
+    → canonicalize (of_bits binary64 r) ≡ x → Decides all_of later next
+unfolding Decides
+one_more all_of kept r next x later held next_is x_is =
+    ap (λ (n : ℕ). eqb (n / 2 ^ 63) 0 && all is_finite later) next_is
+    ∙ ap (λ b. b && all is_finite later) (turn_finite kept r x x_is)
+    ∙ grouped (eqb (kept / 2 ^ 63) 0) (is_finite x) (all is_finite later) ∙ held
+  where
+    grouped : (a b c : Bool) → (a && b) && c ≡ a && (b && c)
+    grouped true _ _ = refl
+    grouped false _ _ = refl
+
+no_more : (all_of : Bool) (seen : ℕ) (left : List Float) → left ≡ [] → Decides all_of left seen → eqb (seen / 2 ^ 63) 0 ≡ all_of
+unfolding Decides
+no_more all_of seen left none_left held =
+    sym (last (eqb (seen / 2 ^ 63) 0) ∙ refl) ∙ ap (λ l. eqb (seen / 2 ^ 63) 0 && all is_finite l) (sym none_left) ∙ held
+  where
+    last : (a : Bool) → a && true ≡ a
+    last true = refl
+    last false = refl
+
 pub finite-returns {𝓁} : finite-returns-goal {𝓁}
+unfolding Decides
 finite-returns known =
-    all_pass {view = λ (r : RefValue Float). r.now} {test = is_finite} known.all.ensures.value (items known.iter.ensures.value)
-      ((λ x g h. (h.lower.end-value, sym h.lower.is_finite.ensures.bits ∙ sym h.lower.self-returns)),
-        λ x g h. sym h.lower.is_finite.ensures.bits ∙ sym h.lower.self-returns)
+    let lists = items known.iter.ensures.value in
+    let (rest, f, runs, after, ended) = known.fold-seen.ensures.value in
+    let (later, has, same) =
+      lists_keep lists (λ left _ seen. Decides (all is_finite known.args.x.now) left seen) lists.starts refl
+        (λ x later f kept g next held turned. 
+          let t = turned.lower in
+          one_more (all is_finite known.args.x.now) kept t.to_bits.result next x.now later held
+            (t.self-returns ∙ ap (λ (b : ℕ). bit_or kept (b + 2 ^ 52)) (bits_of {r = t.to_bits.result} t.from_bits.result t.abs.result t.from_bits.ensures t.abs.ensures t.to_bits-2.ensures))
+            t.to_bits.ensures)
+        runs in
+    no_more _ _ later (lists.ends rest later after has ended) same
