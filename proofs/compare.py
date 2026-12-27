@@ -284,6 +284,10 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 129. `rattle_only` can have a function for `f64` only if its text is in `REPLACED` of `replaced/known.py`. In Rust, a call of that name is the function of `f64`, and
     the comparison sees only the name. The program `replaced/check.py` compares each text of `REPLACED` with the function of Rust for many
     numbers. This is not a proof. The check is for an `impl` of each type that can be `f64`, and for a function that a trait gives such a type.
+130. `sort_floats(&mut v);` or `sort_floats(v);` is `v.sort_by(f64::total_cmp);`, where `sort_floats` is a function of a Rattle file whose text is in `fixed` of a unit. The
+    text is the one of [`SORT_FLOATS`]: two branches with `xs.sort_by(A::total_cmp)` and `xs.sort_by(B::total_cmp)`. `A` and `B` are traits of the same
+    file in `rattle_only`, and the text of `total_cmp` that they give to `f64` is the one of `REPLACED`: it is `f64::total_cmp`. So the two branches do the same, and
+    only their contracts are different. The first contract is for a list with a NaN: it says that the items are the same, and it does not say their order.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2173,6 +2177,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue  # The rules 72 and 107 have the only forms that are possible.
         if unit.generic and not x and y in {f"{here}::Real::{f}" for f in OF_BOTH} and real_is_f64(unit, file):
             continue  # Rule 128 has the only form that is possible.
+        if unit.generic and not x and n == "sort_floats" and sorts_floats(unit, file):
+            continue  # Rule 130 has the only form that is possible.
         if unit.generic and not x and n.split("::")[0] == "Vec" and y == f"std::vec::{n}":
             continue  # The `Vec` of Rust that no import names is this one.
         if not x and (n, y) == ("FloatCast::cast", "core::num::casts::FloatCast::cast"):
@@ -2192,6 +2198,35 @@ def real_is_f64(unit, file):  # rule 128
     of = [x.ts for x in items(unit.text[file], True, True) if (x.kind, x.name) == ("type", "Real")]
     own = [x.name for f in unit.rattle for x in items(unit.text[f], True, True) if x.name.split("::")[0].split("<")[0] in ("Real", "MaybeNan") and "::" in x.name]
     return of == [toks("type Real = MaybeNan<f64>;")] and found_in(unit, file).get("MaybeNan") == "core::num::MaybeNan" and not own
+
+
+SORT_FLOATS = toks(
+    "fn sort_floats(xs: &mut [Real]) { if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(A::total_cmp); } else { xs.sort_by(B::total_cmp); } }"
+)
+
+
+def sorts_floats(unit, file):  # rule 130
+    """Whether `sort_floats` of a Rattle file is `xs.sort_by(f64::total_cmp)`: the text in `fixed` of the unit that has the function."""
+    full, same = found_in(unit, file).get("sort_floats"), next(toks(x) for x in REPLACED if x.startswith("fn total_cmp("))
+    for u in (unit, *ALL):
+        for f, name in u.fixed:
+            if name == "sort_floats" and f in u.rattle and full == f"{module(u.rattle[f])}::{name}":
+                ts = toks(u.fixed[f, name])
+                if len(ts) != len(SORT_FLOATS):
+                    return False
+                traits = {t[1]: x[1] for t, x in zip(SORT_FLOATS, ts) if t in (word("A"), word("B"))}
+                given = [with_f64(toks(u.rattle_only.get((f, f"<f64 as {x}>"), ""))) for x in traits.values() if (f, x) in u.rattle_only]
+                has = [any(x[i : i + len(same)] == same for i in range(len(x))) for x in given]
+                return has == [True, True] and ts == [word(traits.get(t[1], t[1])) if t[0] == "id" else t for t in SORT_FLOATS]
+    return False
+
+
+def sort_call(ts, i):  # rule 130
+    """`sort_floats(&mut v);` is `v.sort_by(f64::total_cmp);`."""
+    j = i + 2 + 2 * starts(ts, i + 2, "&mut")
+    if starts(ts, i, "sort_floats(") and ts_at(ts, i - 1) in (None, P["{"], P["}"], P[";"]) and ts_at(ts, j)[0] == "id" and starts(ts, j + 1, ");"):
+        return [ts[j], *toks(".sort_by(f64::total_cmp)")], j + 2
+    return None
 
 
 def both_default(unit, file, rust_file, x, y):  # rule 91
@@ -3956,6 +3991,8 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
         if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
             b.body = scan(b.body, failed_call)
+        if word("sort_floats") in b.body and word("sort_floats") not in {*b.bound(), *sum(bindings(b.body), [])} and sorts_floats(unit, file):
+            b.body = scan(b.body, sort_call)
         b.body = scan(scan(b.body, functools.partial(lent, unit, file)), functools.partial(turbofish, unit, file, rust_file))
         a.body = scan(a.body, functools.partial(empty, unit, rust_file))
         a.body = scan(a.body, functools.partial(added_to, unit, rust_file, b.body))
@@ -8080,27 +8117,51 @@ ROOTS_RUST = """
 pub trait Root: Copy { fn sqrt(self) -> Self; }
 impl Root for f64 { #[inline] fn sqrt(self) -> Self { f64::sqrt(self) } }
 pub fn size(x: f64, y: f64) -> f64 { f64::abs(f64::mul_add(x, x, y)) + 1.0 }
+pub fn placed(v: &mut [f64]) { v.sort_by(f64::total_cmp); }
+pub fn sorted(v: &[f64]) -> Vec<f64> { let mut out = v.to_vec(); out.sort_by(f64::total_cmp); out }
 """
 ROOTS_RATTLE = """
 pub trait Root: Copy { fn sqrt(self) -> Self; }
 impl Root for Real { #[total] #[inline] fn sqrt(self) -> Self { Real::sqrt(self) } }
 #[total]
 pub fn size(x: Real, y: Real) -> Real { Real::abs(Real::mul_add(x, x, y)) + 1.0 }
+trait AnyOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl AnyOrder for Real { #[total] fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+trait Order: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl Order for Real { #[total] fn total_cmp(&self, other: &Real) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+#[total]
+fn sort_floats(xs: &mut [Real]) ensures { specs.HasSameItems xs } {
+    if xs.iter().any(|x| x.is_nan()) { xs.sort_by(AnyOrder::total_cmp); } else { xs.sort_by(Order::total_cmp); }
+}
+#[total]
+pub fn placed(v: &mut [Real]) { sort_floats(v); }
+#[total]
+pub fn sorted(v: &[Real]) -> Vec<Real> { let mut out = v.to_vec(); sort_floats(&mut out); out }
 """
+_ORDER = "{ fn total_cmp(&self, other: &NUMBER) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }"
+_BRANCHES = "if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(AnyOrder::total_cmp); } else { xs.sort_by(Order::total_cmp); }"
 ROOTS = Unit(
     name="roots",
     generic=True,
     rust={"roots": "crates/scx-num/src/roots.rs"},
     rattle={"lib": "proofs/roots/src/lib.rt"},
-    functions={("lib", n): "roots" for n in ("size", "<f64 as Root>::sqrt")},
+    functions={("lib", n): "roots" for n in ("size", "<f64 as Root>::sqrt", "placed", "sorted")},
     imports={},
-    fixed={},
-    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    fixed={("lib", "sort_floats"): f"fn sort_floats(xs: &mut [Real]) {{ {_BRANCHES} }}"},
+    heads={"lib": "use core::cmp::Ordering; use core::num::MaybeNan; use std::vec::Vec; type Real = MaybeNan<f64>;"},
+    rattle_only={
+        **{("lib", n): f"trait {n}: Copy {{ fn total_cmp(&self, other: &Self) -> Ordering; }}" for n in ("AnyOrder", "Order")},
+        ("lib", "<f64 as AnyOrder>"): f"impl AnyOrder for f64 {_ORDER.replace('NUMBER', 'Self')}",
+        ("lib", "<f64 as Order>"): f"impl Order for f64 {_ORDER.replace('NUMBER', 'f64')}",
+    },
     traits={("lib", "Root"): ("roots", ("sqrt",), ())},
     impls={("lib", "<f64 as Root>"): ("roots", ())},
-    text={"roots": ROOTS_RUST, "lib": "use core::num::MaybeNan;\ntype Real = MaybeNan<f64>;" + ROOTS_RATTLE},
+    text={"roots": ROOTS_RUST, "lib": "use core::cmp::Ordering;\nuse core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;" + ROOTS_RATTLE},
 )
-ROOTS_FINE = ((128, "*", ("::abs(", "::floor(")),)
+ROOTS_FINE = (
+    (128, "*", ("::abs(", "::floor(")),
+    (130, "lib", ("{ sort_floats(v); }", "{ v.sort_by(Real::total_cmp); }")),
+)
 ROOTS_WRONG = (
     (128, "lib", "Real::sqrt(self)", "Real::abs(self)", "the bodies"),
     (128, "lib", "Real::sqrt(self)", "Root::sqrt(self)", "the bodies"),
@@ -8110,7 +8171,36 @@ ROOTS_WRONG = (
     (128, "lib", "type Real = MaybeNan<f64>;", "type Real = MaybeNan<f32>;", "no unit compares the two"),
     (128, "lib", "use core::num::MaybeNan;", "use other::MaybeNan;", "no unit compares the two"),
     (128, "lib", "#[total]\npub fn size", "impl Real { #[total] fn mul_add(self, a: Self, b: Self) -> Self { a } }\n#[total]\npub fn size", "no unit compares the two"),
+    (130, "roots", "{ v.sort_by(f64::total_cmp); }", "{ v.sort_unstable_by(f64::total_cmp); }", "the bodies"),
+    (130, "roots", "{ v.sort_by(f64::total_cmp); }", "{ v.sort_by(f64::partial_cmp); }", "the bodies"),
+    (130, "roots", "out.sort_by(f64::total_cmp); out }", "v.sort_by(f64::total_cmp); out }", "the bodies"),
+    (130, "lib", "sort_floats(&mut out);", "sort_floats(&mut out[1..]);", "the bodies"),
+    (130, "lib", "{ sort_floats(v); }", "{ let sort_floats = other; sort_floats(v); }", "the bodies"),
+    (130, "lib", "{ sort_floats(v); }", "{ crate::sort_floats(v); }", "the bodies"),
+    (130, "lib", "any(|x| x.is_nan())", "any(|x| !x.is_nan())", "sort_floats"),
+    (130, "lib", "xs.sort_by(Order::total_cmp)", "xs.sort_by(Other::total_cmp)", "sort_floats"),
 )
+
+
+def sorts():  # rule 130
+    """Whether `sort_floats` can have this text in `fixed`, or an `impl` this text in `rattle_only`."""
+    fixed_, impl = ("lib", "sort_floats"), ("lib", "<f64 as Order>")
+    changes = (
+        (fixed_, "xs", "xs", True),
+        (fixed_, "AnyOrder", "Order", True),
+        (fixed_, "AnyOrder", "Real", False),
+        (fixed_, "(Order::total_cmp)", "(|a, b| Order::total_cmp(b, a))", False),
+        (fixed_, "(Order::total_cmp)", "(Order::partial_cmp)", False),
+        (fixed_, "} else {", "} if xs.len() > 1 {", False),
+        (fixed_, "xs.sort_by(Order", "xs[1..].sort_by(Order", False),
+        (impl, "self.to_bits()", "other.to_bits()", False),
+        (impl, "fn total_cmp", "fn partial_cmp", False),
+    )
+    out = []
+    for at, old, new, fine in changes:
+        changed = [{**x, at: x[at].replace(old, new)} if at in x else x for x in (ROOTS.fixed, ROOTS.rattle_only)]
+        out.append(sorts_floats(dataclasses.replace(ROOTS, fixed=changed[0], rattle_only=changed[1]), "lib") == fine)
+    return out
 
 
 def only_known():  # rule 129
@@ -8210,7 +8300,7 @@ def examples():
         ("116 to 118", MADE, MADE_FINE, MADE_WRONG),
         ("119, and of `different`", KNOWN, KNOWN_FINE, KNOWN_WRONG),
         ("126 and 127", SUMS, SUMS_FINE, SUMS_WRONG),
-        ("128", ROOTS, ROOTS_FINE, ROOTS_WRONG),
+        ("128 and 130", ROOTS, ROOTS_FINE, ROOTS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -8228,6 +8318,8 @@ def examples():
     print(f"self-test of the calls that a text shows: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += not_called()
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
+    methods_ += sorts()
+    print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += only_known()
     print(f"self-test of `replaced/known.py`: 10 texts, {methods_[-10:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
