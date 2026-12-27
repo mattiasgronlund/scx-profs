@@ -33,8 +33,9 @@ Accepted differences, each one with the same bits as its result:
 12. `f64::from(E)` is `(E) as f64`, where `E` ends with `as u32`, or is a name `e` whose last `let` is
     `let (m, e): (f64, i32) = ..`.
 13. A parameter may have another name.
-14. `two_prod_err` is its branch for processors with an FMA.
-15. `two_prod` is its branch for processors with an FMA, which calls `two_prod_fma`.
+14. `two_prod_err` is its branch for processors with an FMA. In a unit with `without_fma`, it is the other branch.
+15. `two_prod` is its branch for processors with an FMA, which calls `two_prod_fma`: it has the body of that
+    function. In a unit with `without_fma`, it is the other branch, and its calls stay.
 16. A function of `impl T { .. }` has the name `T::name`, and `self` or `&self` is a parameter with that name.
 17. A `struct` has the same fields. A `ghost` field of Rattle has no effect: only the proof reads it.
 18. `fn g<F: Fn(A) -> R + Drop>(f: F)` is `fn g(f: impl Fn(A) -> R)`, where `F` is the type of exactly
@@ -43,6 +44,7 @@ Accepted differences, each one with the same bits as its result:
 20. `at(&T, FloatCast::cast(i))` is `at(&T, i as usize)`, where `T` is a table and `i` is a name. The type of
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
+22. `const fn` is `fn`: it only permits more calls.
 
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
@@ -71,8 +73,12 @@ from units import FMATH, PARTS, ROOT, UNITS
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
 # Attributes with no effect on a result.
 PLAIN = {"inline", "cold", "must_use", "expect", "allow", "total"}
-PLAIN_CFG = ('cfg_attr(target_arch = "wasm32", inline)', 'cfg_attr(target_feature = "avx2", inline(never))')
-NOT_PROVED = ("`two_prod_err` without an FMA, which wasm32 uses",)
+PLAIN_CFG = (
+    'cfg_attr(target_arch = "wasm32", inline)',
+    'cfg_attr(target_feature = "avx2", inline(never))',
+    f"cfg_attr({FMA}, allow(dead_code))",
+)
+NOT_PROVED = ("for wasm32: that each call of `two_prod_err` has factors that `fmath_split` permits",)
 
 
 class Differs(Exception):
@@ -249,7 +255,7 @@ def items_from(ts, i, stop, rattle, owner):
             raise Differs("an item has no name")
         kind, name = ts[i][1], ts[i + 1][1]
         if kind == "const" and ts[i + 1] == word("fn"):
-            kind, name = "fn", ts[i + 2][1]
+            kind, name, start = "fn", ts[i + 2][1], i + 1  # rule 22
         i = find(ts, (P[";"], P["{"]), i)
         if kind == "fn" and rattle:
             while of_contract(ts, i):
@@ -675,7 +681,7 @@ def from_dd(unit, file, ts, i):  # rule 19
     return [ts[i + 2]], i + 3
 
 
-def with_fma(ts):  # rule 14
+def branch(ts, without_fma):  # rule 14
     a = toks(f"#[cfg({FMA})]")
     b = toks(f"#[cfg(not({FMA}))]")
     if ts[: len(a)] != a:
@@ -683,11 +689,11 @@ def with_fma(ts):  # rule 14
     j = end(ts, len(a))
     if ts[j : j + len(b)] != b or end(ts, j + len(b)) != len(ts):
         raise Differs("a product has a form that no rule covers")
-    return ts[len(a) + 1 : j - 1]
+    return ts[j + len(b) + 1 : -1] if without_fma else ts[len(a) + 1 : j - 1]
 
 
 def with_call(unit, f):  # rule 15
-    if with_fma(f.body) != toks(f"two_prod_fma({', '.join(p[1] for p, _ in f.params)})"):
+    if branch(f.body, False) != toks(f"two_prod_fma({', '.join(p[1] for p, _ in f.params)})"):
         raise Differs("the branch of `two_prod` for an FMA has a form that no rule covers")
     inner = Function(one(unit, "eft", "fn", "two_prod_fma"), False)
     if (inner.params, inner.result) != (f.params, f.result):
@@ -834,8 +840,10 @@ def rust_function(unit, file, name, params, phase, used):
     f = Function(one(unit, file, "fn", name), False)
     if f.phase != phase:
         raise Differs("only one of the two texts has `<const P: bool>`")
-    body = with_fma(f.body) if name == "two_prod_err" else f.body
-    if name == "two_prod":
+    body = f.body
+    if name == "two_prod_err" or name == "two_prod" and unit.without_fma:
+        body = branch(body, unit.without_fma)
+    elif name == "two_prod":
         body = with_call(unit, f)
     if P["#"] in body:
         raise Differs("a statement has an attribute, which no rule covers")
@@ -1224,7 +1232,7 @@ def changes(unit, used):
     """Each compared token in turn: taken out, and put in another form."""
     places = [(f, "fn", n) for (_, n), f in unit.functions.items()]
     places += [(f, "fn", n) for f, n in (*unit.functions, *unit.fixed)]
-    if ("lib", "two_prod") in unit.functions:
+    if ("lib", "two_prod") in unit.functions and not unit.without_fma:
         places.append(("eft", "fn", "two_prod_fma"))
     places += [(f, "const", n) for f, n in sorted(used)]
     places += [(f, "const", n) for f in unit.table_files for n in unit.tables]
@@ -1237,7 +1245,8 @@ def changes(unit, used):
         lo, hi = item.span
         skip = set()
         i = lo
-        while i < hi:  # Contracts, and the branch without an FMA, are not compared.
+        other = "#[cfg(any" if unit.without_fma else "#[cfg(not"
+        while i < hi:  # Contracts, and the branch that the unit does not take, are not compared.
             if file in unit.rattle and ts[i] in CONTRACT and (start := next((k for k in (i + 1, i + 2) if of_contract(ts, k)), 0)):
                 j = end(list(ts), start)
                 skip |= set(range(i, j))
@@ -1246,7 +1255,7 @@ def changes(unit, used):
                 j = end(list(ts), i + 3)
                 skip |= set(range(i + 1, j))
                 i = j
-            elif name in ("two_prod_err", "two_prod") and starts(list(ts[i:i + 5]), 0, "#[cfg(not"):
+            elif name in ("two_prod_err", "two_prod") and starts(list(ts[i:i + 5]), 0, other):
                 j = end(list(ts), end(list(ts), i + 1))
                 skip |= set(range(end(list(ts), i + 1) + 1, j - 1))
                 i = j

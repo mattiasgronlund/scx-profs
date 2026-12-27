@@ -31,6 +31,7 @@ class Unit:
     others: dict = dataclasses.field(default_factory=dict)  # The path of each Rattle file of another crate.
     taken: dict = dataclasses.field(default_factory=dict)  # A Rattle file and a constant: the file of `others` that has it.
     known: dict = dataclasses.field(default_factory=dict)  # More imports that a Rust file can have, like `imports`.
+    without_fma: bool = False  # Whether `two_prod` and `two_prod_err` are their branches for wasm32.
     part: bool = False  # Whether the Rattle files have more than the functions here.
     text: dict = dataclasses.field(default_factory=dict)
 
@@ -817,10 +818,28 @@ DD = Unit(
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
     not_proved=(
-        "`two_prod` without an FMA (`split_is_exact` and `two_prod_split` in `eft.rs`), which wasm32 uses",
         "of `round_or`, `round_ball_or` and `round_scaled_or` in `dd.rs`, the call of the closure (the proofs"
         " are about `round_if`, `round_ball` and `round_scaled_if`, which these three call)",
     ),
+)
+
+# The two products without an FMA, which wasm32 uses.
+SPLIT = Unit(
+    name="split",
+    rust={"eft": EFT},
+    rattle={"lib": "proofs/fmath_split/src/lib.rt"},
+    functions={
+        ("lib", "split_is_exact"): "eft",
+        ("lib", "split"): "eft",
+        ("lib", "two_prod_split"): "eft",
+        ("lib", "two_prod_fma"): "eft",
+        ("lib", "two_prod"): "eft",
+        ("lib", "two_prod_err"): "eft",
+    },
+    imports={"eft": {}},
+    fixed={("eft", "fma"): FMA_TEXT},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    without_fma=True,
 )
 
 BASE = Unit(
@@ -1423,6 +1442,7 @@ UNITS = (
     POWI,
     BIG,
     DD,
+    SPLIT,
     BASE,
     EXP_RARE,
     EXP_LAST,
