@@ -1,0 +1,130 @@
+-- The pieces of an interval: none is empty or reversed, and each is in the interval and in its span.
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌+◌, ◌<◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use not_lt, same_le, trans, weaker
+from Rattle.knots.specs.Knots use IsFinite, IsKnots, IsSpan, knot
+from Rattle.knots.types use Approach
+from Rattle.nurbs_parts.specs.Covers use high_side, low_side
+from Rattle.nurbs_parts.specs.Pieces use InOrder, Tells, high_limit, low_limit
+from Rattle.ranges.specs.Order use finite_number, greatest_left, greatest_right, least_left, least_right
+from Rattle.ranges.types use Extent1d
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from RattleFloats.Ieee use Float, inf, le, lt
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- The ends of a piece: finite and in order, in the ends `e` of the range, and in the limits of the span `i`
+abbrev pub WellPlaced : (degree : ℕ) → List Float → Extent1d → Float × Float → (i : ℕ) → Ivl → Type 0
+WellPlaced degree knots domain e i part =
+    IsSpan degree knots i × InOrder (part.lo, part.hi) × (le e.0 part.lo ≡ true) × (le part.hi e.1 ≡ true)
+    × (le (low_limit domain (knot knots i)) part.lo ≡ true) × (le part.hi (high_limit domain (knot knots (suc i))) ≡ true)
+
+either : (P : Float → Type 0) (t : Bool) {x y : Float} → P x → P y → P (cond t x y)
+either P true p _ = p
+either P false _ q = q
+
+is_or_not : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+is_or_not true = inl refl
+is_or_not false = inr refl
+
+above_all : (v : Float) → IsFinite v → le (inf true) v ≡ true
+above_all v fine = grind_qf only fine
+
+below_all : (v : Float) → IsFinite v → le v (inf false) ≡ true
+below_all v fine = grind_qf only fine
+
+high_past : (domain : Extent1d) (v b : Float) → IsFinite v → (le domain.max b ≡ true) ⊎ (le v b ≡ true) → le v (high_limit domain b) ≡ true
+high_past domain v b fine (inl past) = subst (λ t. le v (cond t (inf false) b) ≡ true) (sym past) (below_all v fine)
+high_past domain v b fine (inr less) = either (λ x. le v x ≡ true) (le domain.max b) (below_all v fine) less
+
+low_past : (domain : Extent1d) (v a : Float) → IsFinite v → (le a domain.min ≡ true) ⊎ (le a v ≡ true) → le (low_limit domain a) v ≡ true
+low_past domain v a fine (inl before) = subst (λ t. le (cond t (inf true) a) v ≡ true) (sym before) (above_all v fine)
+low_past domain v a fine (inr less) = either (λ x. le x v ≡ true) (le a domain.min) (above_all v fine) less
+
+limits : (domain : Extent1d) (a b : Float) → IsFinite a → IsFinite b → le a b ≡ true → le (low_limit domain a) (high_limit domain b) ≡ true
+limits domain a b p q less =
+    either (λ x. le x (high_limit domain b) ≡ true) (le a domain.min)
+      (either (λ y. le (inf true) y ≡ true) (le domain.max b) refl (above_all b q))
+      (either (λ y. le a y ≡ true) (le domain.max b) (below_all a p) less)
+
+low_number : (domain : Extent1d) (a : Float) → IsFinite a → NotNan (low_limit domain a)
+low_number domain a fine = either NotNan (le a domain.min) tt (finite_number a fine)
+
+high_number : (domain : Extent1d) (b : Float) → IsFinite b → NotNan (high_limit domain b)
+high_number domain b fine = either NotNan (le domain.max b) tt (finite_number b fine)
+
+-- A number between a finite one and a finite one is finite.
+between : (a x b : Float) → IsFinite a → IsFinite b → le a x ≡ true → le x b ≡ true → IsFinite x
+between a x b p q one two = grind_qf only (p, q, one, two)
+
+mod _ (degree : ℕ) (knots : List Float) (domain : Extent1d) (sound : IsKnots degree knots domain) (u : Ivl) (side : Approach)
+    (e : Float × Float) (ends : HasBoth u e) (out : List (ℕ × Ivl)) (tells : Tells Clips degree knots domain u side e (some out)) where
+  clipped : (i : ℕ) (part : Ivl) → IsSpan degree knots i → InOrder e
+      → Clips u (low_limit domain (knot knots i)) (high_limit domain (knot knots (suc i))) part
+      → le (low_limit domain (knot knots i)) e.1 ≡ true → le e.0 (high_limit domain (knot knots (suc i))) ≡ true
+      → WellPlaced degree knots domain e i part
+  clipped i part span (p, q, order) (l, h) low high =
+      let fa = sound.3 i (omega only span.1) in
+      let fb = sound.3 (suc i) (omega only span.1) in
+      let a = low_limit domain (knot knots i) in
+      let b = high_limit domain (knot knots (suc i)) in
+      let na = low_number domain (knot knots i) fa in
+      let nb = high_number domain (knot knots (suc i)) fb in
+      let l' : part.lo ≡ greatest e.0 a = l ∙ ap (λ e. greatest e.0 a) (sym ends) in
+      let h' : part.hi ≡ least e.1 b = h ∙ ap (λ e. least e.1 b) (sym ends) in
+      let wide = limits domain (knot knots i) (knot knots (suc i)) fa fb (weaker (knot knots i) (knot knots (suc i)) span.2) in
+      let ordered : le part.lo part.hi ≡ true = subst₂ (λ x y. le x y ≡ true) (sym l') (sym h')
+        (either (λ x. le x (least e.1 b) ≡ true) _ (either (λ y. le e.0 y ≡ true) _ order high) (either (λ y. le a y ≡ true) _ low wide)) in
+      let inside_low : le e.0 part.lo ≡ true =
+        subst (λ x. le e.0 x ≡ true) (sym l') (is_true _ (greatest_left e.0 a (finite_number e.0 p) na)) in
+      let inside_high : le part.hi e.1 ≡ true =
+        subst (λ x. le x e.1 ≡ true) (sym h') (is_true _ (least_left e.1 b (finite_number e.1 q) nb)) in
+      ( span
+      , ( between e.0 part.lo e.1 p q inside_low (trans part.lo part.hi e.1 ordered inside_high)
+        , between e.0 part.hi e.1 p q (trans e.0 part.lo part.hi inside_low ordered) inside_high, ordered )
+      , inside_low, inside_high
+      , subst (λ x. le a x ≡ true) (sym l') (is_true _ (greatest_right e.0 a (finite_number e.0 p) na))
+      , subst (λ x. le x b ≡ true) (sym h') (is_true _ (least_right e.1 b (finite_number e.1 q) nb)) )
+
+  the_one : (k : ℕ) (one it : ℕ × Ivl) → HasAt (one ∷ []) k it → it ≡ one
+  the_one zero one it has = grind only has
+  the_one (suc k) one it has = absurd (grind only has)
+
+  pub well_placed : (k i : ℕ) (part : Ivl) → HasAt out k (i, part) → WellPlaced degree knots domain e i part
+  well_placed k i part has = elim tells.1 [
+      | inl (same, (j, at, is)) ↦
+          let it : (i, part) ≡ (j, u) = the_one k (j, u) (i, part) (subst (λ l. HasAt l k (i, part)) is has) in
+          let inside : suc j < length knots = omega only at.0.1 in
+          let (p, q, order) = tells.0 in
+          let back = not_lt e.0 e.1 p q same in
+          subst (λ it. WellPlaced degree knots domain e it.0 it.1) (sym it)
+            (subst (λ d. WellPlaced degree knots domain e j (record { lo = d.0; hi = d.1; })) ends
+              ( at.0, (p, q, order), same_le e.0 p, same_le e.1 q
+              , low_past domain e.0 (knot knots j) p (low_side degree knots domain sound side j e.0 at.1)
+              , high_past domain e.1 (knot knots (suc j)) q (elim (high_side degree knots domain sound side (suc j) e.0 at.2) [
+                  | inl past ↦ inl past
+                  | inr less ↦ inr (trans e.1 e.0 (knot knots (suc j)) back less)
+                ]) ))
+      | inr (more, (first, last, _, at_lo, at_hi, (members, all))) ↦
+          let (after, before, wide, clips) = members k (i, part) has in
+          let (p, q, order) = tells.0 in
+          let span : IsSpan degree knots i = (omega only (at_lo.0.0, after), omega only (at_hi.0.1, before), wide) in
+          clipped i part span tells.0 clips
+            (low_past domain e.1 (knot knots i) q (elim (low_side degree knots domain sound side last e.1 at_hi.1) [
+              | inl start ↦ inl (trans (knot knots i) (knot knots last) domain.min (sound.4 i last before (omega only at_hi.0.1)) start)
+              | inr less ↦ inr (trans (knot knots i) (knot knots last) e.1 (sound.4 i last before (omega only at_hi.0.1)) less)
+            ]))
+            (high_past domain e.0 (knot knots (suc i)) p (elim (high_side degree knots domain sound side (suc first) e.0 at_lo.2) [
+              | inl past ↦ inl (trans domain.max (knot knots (suc first)) (knot knots (suc i)) past (sound.4 (suc first) (suc i) (omega only after) (omega only span.1)))
+              | inr less ↦ inr (trans e.0 (knot knots (suc first)) (knot knots (suc i)) less (sound.4 (suc first) (suc i) (omega only after) (omega only span.1)))
+            ]))
+    ]
