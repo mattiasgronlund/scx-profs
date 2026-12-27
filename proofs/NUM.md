@@ -36,11 +36,11 @@ Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_
 `pythag`, `vget`, `vset`, `from_row_major`, `num_rows`, `num_columns`, `as_slice`, `row`, `row_mut`, `set_size`.
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`). `round_or` and `unit2` are proved in `fmath_unit`.
+remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): next, on a branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
 `Rigid2::onto` can now use `fmath_unit`.
 
-Base for the `fmath` parts: `main` after the merge of `ln_gamma` (now `erfc-1`). That merge removes `round_ball_or` and
-`round_scaled_or`, so they need no proof. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
+Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
+A trial merge of `gamma-1` into `num-proofs` has one conflict, in `proofs/units.py`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
 `fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
 
 After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
