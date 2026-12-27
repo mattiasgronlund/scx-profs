@@ -7,11 +7,12 @@ from RattleFloats.Ieee use Float, add, binary64, div, is_nan, le, lt, mul, neg, 
 from RattleIntegers.Integer use pos
 
 from Rattle.errors.specs use Name
+from Rattle.ode.types use CashKarp
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
 from Rattle.ode.specs.Names use many_components, operation, operation_integrand, operation_step_control
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use leb
-from native.List use get_elem?, length, set
+from native.List use get_elem?, get_or, length, replicate, set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌
 from RattleOwnership.References use RefValue
@@ -160,3 +161,61 @@ Sampled j before after (Err e) result = (result ≡ Err (solve-SolveError.Eval e
 Sampled j before after (Ok bs) result =
     (result ≡ checked (all_of finite bs) integrand_failed)
     × (all_of finite bs ≡ true → Placed j before bs after) × (all_of finite bs ≡ false → after ≡ before)
+
+-- ---- One step of Cash and Karp. `at s i` is the sample of stage i + 1.
+
+abbrev pub int : ℕ → Float
+int n = of_int binary64 (pos n)
+abbrev pub ratio : ℕ → ℕ → Float
+ratio a b = int a ⊘ int b
+abbrev pub at : List Float → ℕ → Float
+at s i = get_or s i zero
+
+-- The state at each stage, from the start `y` of a component and its samples
+abbrev pub stage_2 : (h y : Float) → List Float → Float
+stage_2 h y s = y ⊕ ratio 1 5 ⊗ h ⊗ at s 0
+abbrev pub stage_3 : (h y : Float) → List Float → Float
+stage_3 h y s = y ⊕ h ⊗ (ratio 3 40 ⊗ at s 0 ⊕ ratio 9 40 ⊗ at s 1)
+abbrev pub stage_4 : (h y : Float) → List Float → Float
+stage_4 h y s = y ⊕ h ⊗ (ratio 3 10 ⊗ at s 0 ⊖ ratio 9 10 ⊗ at s 1 ⊕ ratio 6 5 ⊗ at s 2)
+abbrev pub stage_5 : (h y : Float) → List Float → Float
+stage_5 h y s =
+    y ⊕ h ⊗ ((neg (int 11) ⊘ int 54) ⊗ at s 0 ⊕ ratio 5 2 ⊗ at s 1 ⊕ (neg (int 70) ⊘ int 27) ⊗ at s 2 ⊕ ratio 35 27 ⊗ at s 3)
+abbrev pub stage_6 : (h y : Float) → List Float → Float
+stage_6 h y s =
+    y ⊕ h ⊗ (ratio 1631 55296 ⊗ at s 0 ⊕ ratio 175 512 ⊗ at s 1 ⊕ ratio 575 13824 ⊗ at s 2 ⊕ ratio 44275 110592 ⊗ at s 3
+      ⊕ ratio 253 4096 ⊗ at s 4)
+-- The result of order 5
+abbrev pub fifth : (h y : Float) → List Float → Float
+fifth h y s = y ⊕ h ⊗ (ratio 37 378 ⊗ at s 0 ⊕ ratio 250 621 ⊗ at s 2 ⊕ ratio 125 594 ⊗ at s 3 ⊕ ratio 512 1771 ⊗ at s 5)
+
+-- The place of a stage: x + c h, but never outside the range from x to `end`
+abbrev pub node : (x h end c : Float) → Float
+node x h end c = cond (le zero h) (least (greatest (x ⊕ c ⊗ h) x) end) (greatest (least (x ⊕ c ⊗ h) x) end)
+
+-- One value for each component
+abbrev pub staged : (Float → List Float → Float) → List Float → List (List Float) → List Float
+staged g (y ∷ ys) (s ∷ ss) = g y s ∷ staged g ys ss
+staged g _ _ = []
+
+-- One evaluation: the callback gets the place and the state of the stage, and its values, all finite, go to place j.
+abbrev pub Evaluated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (g : Float → List Float → Float) (j : ℕ) (place : Float) (y : List Float) (s s' : List (List Float)) (f f' : F) → Type ℓ
+Evaluated post g j place y s s' f f' =
+    (a : List Float) × post f (place, record { now = staged g y s }) (Ok a) f' × (all_of finite a ≡ true) × Placed j s a s'
+
+-- A step that ends has five evaluations, in this order. All values and errors are finite.
+abbrev pub Estimated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x h end : Float) (f f' : F) → Result CashKarp (solve-SolveError E) → Type ℓ
+Estimated post y dydx x h end f f' (Err _) = Unit {_}
+Estimated {F} post y dydx x h end f f' (Ok ck) =
+    (s1 : List (List Float)) × (s2 : List (List Float)) × (s3 : List (List Float)) × (s4 : List (List Float)) × (s5 : List (List Float))
+    × (f1 : F) × (f2 : F) × (f3 : F) × (f4 : F)
+    × Placed 0 (replicate (length dydx) (replicate 6 zero)) dydx s1
+    × Evaluated post (stage_2 h) 1 (node x h end (ratio 1 5)) y s1 s2 f f1
+    × Evaluated post (stage_3 h) 2 (node x h end (ratio 3 10)) y s2 s3 f1 f2
+    × Evaluated post (stage_4 h) 3 (node x h end (ratio 3 5)) y s3 s4 f2 f3
+    × Evaluated post (stage_5 h) 4 end y s4 s5 f3 f4
+    × Evaluated post (stage_6 h) 5 (node x h end (ratio 7 8)) y s5 ck.samples f4 f'
+    × (ck.values ≡ staged (fifth h) y ck.samples) × (all_of finite ck.values ≡ true)
+    × (ck.errors ≡ map (weighted embedded_weights h) ck.samples) × (all_of finite ck.errors ≡ true)
