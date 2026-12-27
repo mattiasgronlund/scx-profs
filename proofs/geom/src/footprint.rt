@@ -1,0 +1,101 @@
+//! Whether a path in a plane runs through the inside of a region: `crates/scx-algo/src/geom/footprint.rs`.
+
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+use std::vec::Vec;
+
+use vectors::Point2;
+
+use crate::num_line::nearest_on_segment_2d;
+use crate::MINUS_ZERO;
+
+type Real = MaybeNan<f64>;
+
+pub type Region = Vec<Vec<Point2>>;
+
+const RUN_CLEARANCE_FLOOR: Real = 1e-9;
+
+#[total]
+fn midpoint(a: Point2, b: Point2) -> Point2
+    ensures { result ≡ specs.midpoint a b }
+{
+    Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+}
+
+// The first point at half the length of the run is in the region, and farther from the outline than the least clearance.
+#[total]
+fn run_crosses<H: Fn(Point2) -> bool + Drop + Unconditional, C: Fn(Point2) -> Real + Drop + Unconditional>(
+    run: &[(Point2, Point2)],
+    held: H,
+    clear: C,
+) -> bool
+    ensures {
+        (length : _) × specs.Adds specs.minus_zero run.now length
+        × specs.Crosses (H-Fn.post held) (C-Fn.post clear) (specs.least_clearance length) (specs.halved length) run.now result
+    }
+{
+    let length: Real = run.iter().map(|(a, b)| a.distance(*b)).fold(MINUS_ZERO, |sum, l| sum + l);
+    let mut left = length / 2.0;
+    for &(a, b) in run {
+        let step = a.distance(b);
+        if left <= step {
+            let m = if step > 0.0 {
+                a + (b - a) * (left / step)
+            } else {
+                a
+            };
+            return held(m) && clear(m) > (length / 4.0).max(RUN_CLEARANCE_FLOOR);
+        }
+        left -= step;
+    }
+    false
+}
+
+// Each corner with the next one, the last with the first.
+#[total]
+fn loop_edges(corners: &[Point2]) -> impl Iterator<Item = (Point2, Point2)> + Drop + '_
+    ensures {
+        result ≡ record {
+            source = record { left = corners.now; right = record { source = record { whole = corners.now; rest = corners.now }; count = 1 } };
+            function = record { }
+        }
+    }
+{
+    let next = corners.iter().cycle().skip(1);
+    corners.iter().zip(next).map(|p| ensures { result ≡ (p.0.now, p.1.now) } {
+        let (&a, &b) = p;
+        (a, b)
+    })
+}
+
+// In the first loop and in no other one.
+#[total]
+fn in_region(region: &[Vec<Point2>], q: Point2) -> bool
+    ensures { result ≡ specs.in_region region.now q }
+{
+    match region.split_first() {
+        Some((outer, holes)) => in_loop(outer, q) && !holes.iter().any(|h| in_loop(h, q)),
+        None => false,
+    }
+}
+
+// The number of edges that pass the test of a crossing is odd.
+#[total]
+fn in_loop(corners: &[Point2], q: Point2) -> bool
+    ensures { result ≡ specs.in_loop q corners.now }
+{
+    loop_edges(corners)
+        .filter(|&(a, b)| {
+            (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+#[total]
+fn to_segment(q: Point2, a: Point2, b: Point2) -> Real
+    ensures { specs.IsToSegment q a b result }
+{
+    q.distance(nearest_on_segment_2d(q, a, b).0)
+}
