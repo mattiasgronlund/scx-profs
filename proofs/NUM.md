@@ -45,13 +45,13 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 
 | Branch | Commit | SCX pull request |
 |---|---|---|
-| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
+| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`); its files in `rational` are older than those here: keep the files here |
 | `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
 | `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
 | `num-knots1` | in work | `KnotVector` and `pieces`, the base for the proof of `NurbsSurface::parts` (#1011) |
-| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
+| `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`). The maintainers replace the scaled rows and columns: plain doubles for entries from 2^-128 to 2^128, exponents without a limit for all others. This branch does not agree with that text: a new lane starts at the landing, and only the first part can use this proof |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
 | `num-qp3` | `05b15131` | #976, on top of #894 (`dual_qp`; contains `num-qp2` and `num-land1`). The maintainers add more corrections: move it to the landed text |
