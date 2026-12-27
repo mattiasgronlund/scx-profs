@@ -138,18 +138,9 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`Chain::new` and the measures: that a vector that is not along x, y or z has a direction when its length is from 1e-12"
-        " to 2^497. The module `Reaching` proves that the interval of such a length is finite and above 0 (`box_is_bounded`)."
-        " But the promise of `Vec3::<Ivl>::unit` for `None` does not have the bits of its interval (`Norms`, not `NormBits`)",
-        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measures `Distance`,"
-        " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
-        " `enough` gives a limit only for the measure `Along` with a direction along x, y or z. For the other three measures"
-        " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
-        "`effects`: the clause `enough` for a chain with a slanted axis, or with a fixed placement that has other numbers than"
-        " 0, 1 and -1. The clause has the premise `fits` on the prepared links. For links along x, y or z, `plain_reach` in"
-        " `proofs/Plain.antt` gives this premise from the clauses of `Chain::new`",
-        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
-        " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
-        " gives no fact on it",
+        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measure `Angle`."
+        " The clause `cause` gives the test of the computed reading that fails. The clause `enough` gives a limit for"
+        " `Along`, `Distance` and `AxisOffset`. For `Angle`, `enough` says nothing, because the contract of"
+        " `Trig::atan2` for an interval does not say that the ends are finite for finite operands",
     ),
 )
