@@ -1,0 +1,118 @@
+-- The fitted line is almost the best line, and the fitted plane is almost the best plane: the promises, on exact numbers.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.errors.types use NumError
+from Rattle.fit.specs use scatter_of
+from Rattle.fit.specs.Distance use Cloud, mean_limit, mean_of, scatter, scatter_limit
+from Rattle.fit.specs.Lemmas.Totals use count, total
+from Rattle.fit.types use LineFit, PlaneFit, PointSetType
+from Rattle.matrix.specs use Starts
+from Rattle.matrix.specs.Eigen use Gentle, residue
+from Rattle.matrix.specs.Sweeps use Unsettled
+from Rattle.matrix.types use Matrix
+from Rattle.vectors.specs use eff_zero
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use Err, Ok, Option, Result, Some
+from reals.Rational.Rat use nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use true
+from std.List use List
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- ---- Exact points and directions
+
+pub record Exact : Type 0 where
+  pub x : ℚ
+  pub y : ℚ
+  pub z : ℚ
+
+abbrev pub at_point : Point3 Float → Exact
+at_point p = record { x = val p.x; y = val p.y; z = val p.z }
+
+abbrev pub along : Vec3 Float → Exact
+along v = record { x = val v.x; y = val v.y; z = val v.z }
+
+abbrev pub inner : Exact → Exact → ℚ
+inner u v = u.x * v.x + u.y * v.y + u.z * v.z
+
+abbrev pub from : Exact → Point3 Float → Exact
+from q p = record { x = val p.x - q.x; y = val p.y - q.y; z = val p.z - q.z }
+
+abbrev pub cross : Exact → Exact → Exact
+cross u v = record { x = u.y * v.z - u.z * v.y; y = u.z * v.x - u.x * v.z; z = u.x * v.y - u.y * v.x }
+
+-- The sum of the squared distances of the points from the line through `q` along `u`, times the square of the length of `u`
+abbrev pub line_squares : List (Point3 Float) → Exact → Exact → ℚ
+line_squares points q u = total (λ p. inner (cross u (from q p)) (cross u (from q p))) points
+
+-- The sum of the squared distances of the points from the plane through `q` with the normal `u`, times the square of the length of `u`
+abbrev pub plane_squares : List (Point3 Float) → Exact → Exact → ℚ
+plane_squares points q u = total (λ p. inner u (from q p) * inner u (from q p)) points
+
+-- ---- The error
+
+-- The size of the exact scatter matrix: the sum of the squared distances of the points from their exact mean
+abbrev pub spread_of : List (Point3 Float) → ℚ
+spread_of points =
+    scatter (λ p. val p.x) (λ p. val p.x) (mean_of (λ p. val p.x) points) (mean_of (λ p. val p.x) points) points
+    + scatter (λ p. val p.y) (λ p. val p.y) (mean_of (λ p. val p.y) points) (mean_of (λ p. val p.y) points) points
+    + scatter (λ p. val p.z) (λ p. val p.z) (mean_of (λ p. val p.z) points) (mean_of (λ p. val p.z) points) points
+
+-- What an eigenvector of the solver leaves, for the exact scatter matrix: `residue` for the float matrix, and the error of that matrix.
+-- `i` is the number of the sweeps, and `sum` is the last sum above the diagonal. The part of `residue` with `sum` and the part
+-- `(i + 1) / 2^31` do not follow the size of the points: for points very near each other they are larger than the scatter matrix.
+abbrev pub leftover : List (Point3 Float) → ℚ → ℕ → Float → ℚ
+leftover points M i sum =
+    residue i (spread_of points + scatter_limit (count points) M) sum + nat 2 * scatter_limit (count points) M
+
+-- The error of the sum of the squared distances, for coordinates of at most `M`
+abbrev pub fit_error : List (Point3 Float) → ℚ → ℕ → Float → ℚ
+fit_error points M i sum =
+    nat 8 * leftover points M i sum + nat 3 * (count points * (mean_limit (count points) M * mean_limit (count points) M))
+
+-- ---- The solver
+
+-- The rotations of the first `i` sweeps are safe for the scatter matrix about `c`. This is the only place with `Gentle`.
+abbrev pub SolverGentle : List (Point3 Float) → Point3 Float → ℕ → Type 0
+SolverGentle points c i = (m e : Matrix) → scatter_of points c m → Starts m e → Gentle m e i
+
+-- The solver made its 50 sweeps, and no sum above the diagonal was below 1e-12 before one of them.
+abbrev pub NeverSettled : List (Point3 Float) → Point3 Float → Type 0
+NeverSettled points c = (m : Matrix) × (e : Matrix) × scatter_of points c m × Starts m e × Unsettled m e 50
+
+-- `P i sum` holds for a number of sweeps and a last sum below 1e-12, if the rotations were safe. If the solver never settled, there is
+-- no promise.
+abbrev pub WhenSettled : List (Point3 Float) → Point3 Float → (ℕ → Float → Type 0) → Type 0
+WhenSettled points c P =
+    NeverSettled points c ⊎ ((i : ℕ) × (sum : Float) × (i < 50) × (lt sum eff_zero ≡ true) × (SolverGentle points c i → P i sum))
+
+-- ---- The promises. `c` is the reported point, and `d` is the reported direction.
+
+-- No other line, through any point `q` along any direction `u`, has a smaller sum of squared distances, but for the error.
+abbrev pub GoodLine : List (Point3 Float) → Point3 Float → UnitVec3 → Type 0
+GoodLine points c d = WhenSettled points c (λ i sum. (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
+    → line_squares points (at_point c) (along d.field-0) * inner u u
+      ≤ (line_squares points q u + fit_error points M i sum * inner u u) * inner (along d.field-0) (along d.field-0))
+
+-- No other plane, through any point `q` with any normal `u`, has a smaller sum of squared distances, but for the error.
+abbrev pub GoodPlane : List (Point3 Float) → Point3 Float → UnitVec3 → Type 0
+GoodPlane points c d = WhenSettled points c (λ i sum. (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
+    → plane_squares points (at_point c) (along d.field-0) * inner u u
+      ≤ (plane_squares points q u + fit_error points M i sum * inner u u) * inner (along d.field-0) (along d.field-0))
+
+-- For `line_fit`
+unfoldable pub LineIsGood : List (Point3 Float) → Result (LineFit × Option (List (Vec3 Float))) NumError → Type 0
+LineIsGood points (Ok found) = (d : UnitVec3) → found.0.direction ≡ Some d → GoodLine points found.0.point d
+LineIsGood points (Err _) = Unit
+
+-- For `best_fit_line`
+unfoldable pub BestLineIsGood : List (Point3 Float) → Result LineFit NumError → Type 0
+BestLineIsGood points (Ok line) = (d : UnitVec3) → line.direction ≡ Some d → GoodLine points line.point d
+BestLineIsGood points (Err _) = Unit
+
+-- For `best_fit_plane`: the direction of a linear set is the one of its line. For each other set it is the normal of the plane.
+unfoldable pub BestPlaneIsGood : List (Point3 Float) → Result PlaneFit NumError → Type 0
+BestPlaneIsGood points (Ok plane) = (d : UnitVec3) → plane.direction ≡ Some d →
+    (plane.set_type ≡ PointSetType.Linear → GoodLine points plane.point d) × (plane.set_type ≢ PointSetType.Linear → GoodPlane points plane.point d)
+BestPlaneIsGood points (Err _) = Unit
