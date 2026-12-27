@@ -1,5 +1,5 @@
 -- What the functions of `ode.rs` promise. Each formula is the one that the text calculates, with rounded operations.
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use ℕ, suc, zero as none_yet, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 pub from RattleFloats.Ieee use finite
@@ -11,7 +11,7 @@ from Rattle.ode.types use Accepted, OdeStep, CashKarp, OdeIntegrator, Quadrature
 use Rattle.core.specs.Numbers.Elementary as elementary
 from Rattle.fmath_power.specs use Within465
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
-from Rattle.ode.specs.Names use many_components, operation, operation_integrand, operation_step_control
+from Rattle.ode.specs.Names use bad_scale, bad_step, many_components, unachievable, operation, operation_integrand, operation_step_control
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use leb
 from native.List use get_elem?, get_or, length, replicate, set
@@ -327,35 +327,107 @@ Next h errmax next = if_true (lt (of_bits binary64 4551104893276692675) errmax)
     ((p : Float) × IsPower errmax (neg (ratio 1 5)) p × (next ≡ ratio 9 10 ⊗ h ⊗ p))
     (next ≡ int 5 ⊗ h)
 
--- An accepted step is one `cash_karp` of the length `taken` whose largest error ratio is at most the accuracy. It ends at
--- `end`, or at the rounded `x + taken` if a larger trial step failed first. The sizes `sizes` of the scale are those of
--- the caller, where one below `1e-12` can be `1e-12`.
-abbrev pub Accepts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
-    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f' : F)
-    → Result Accepted (solve-SolveError E) → Type ℓ
-Accepts post y dydx x htry end accuracy scale control f' (Err _) = Unit {_}
-Accepts {F} post y dydx x htry end accuracy scale control f' (Ok step) =
-    (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
-    × Estimated post y dydx x step.taken step.x before f' (Ok ck)
-    × (step.values ≡ ck.values)
-    × (step.x ≡ cond (eq step.taken htry) end (x ⊕ step.taken))
-    × (finite step.taken ≡ true)
+-- The first of two checks that fails
+abbrev pub and_then : {E : Type 0} → Result (Unit {0}) (solve-SolveError E) → Result (Unit {0}) (solve-SolveError E) → Result (Unit {0}) (solve-SolveError E)
+and_then (Ok _) next = next
+and_then (Err e) _ = Err e
+
+-- The checks of the arguments, in their order: sizes and finite values, no NaN in the scale and in the accuracy, and
+-- finite places.
+abbrev pub step_inputs : {E : Type 0} → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) → Result (Unit {0}) (solve-SolveError E)
+step_inputs y dydx x htry end accuracy scale =
+    and_then (validate 4096 y) (and_then (validate 4096 dydx) (and_then (checked (scale_is_good 4096 scale) (invalid bad_scale))
+      (checked (all_of finite (x ∷ htry ∷ end ∷ []) && not (is_nan accuracy)) (invalid bad_step))))
+
+-- The end of a trial step of the length `h`: `end` for the first one, or the rounded `x + h`
+abbrev pub end_of : (x htry end h : Float) → Float
+end_of x htry end h = cond (eq h htry) end (x ⊕ h)
+
+abbrev pub rule_of : StepControl → (accuracy h : Float) → Rule
+rule_of control accuracy h = (control.estimate, control.rate, accuracy, control.rounding, h)
+
+-- The trial step after one of the length `h` with the error ratio `errmax` above 1. It is not below a tenth of `h`.
+abbrev pub Shorter : (h errmax h' : Float) → Type 0
+Shorter h errmax h' =
+    (p : Float) × IsPower errmax (neg (ratio 1 4)) p
+    × (h' ≡ cond (le zero h) (greatest (ratio 9 10 ⊗ h ⊗ p) (ratio 1 10 ⊗ h)) (least (ratio 9 10 ⊗ h ⊗ p) (ratio 1 10 ⊗ h)))
+
+-- A trial step of the length `h` that gives values, and the largest error ratios: of the embedded estimates, and of all.
+-- The sizes `sizes` of the scale are those of the caller, where one below `1e-12` can be `1e-12`.
+abbrev pub Tried {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (h : Float) (f f' : F)
+    → (ck : CashKarp) (sizes : List Float) (embedded largest : Float) → Type ℓ
+Tried post y dydx x htry end accuracy scale control h f f' ck sizes embedded largest =
+    Estimated post y dydx x h (end_of x htry end h) f f' (Ok ck)
     × (map floor_of sizes ≡ map floor_of scale)
-    × ((embedded, largest) ≡ ratios (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
-        sizes ck.values y ck.errors ck.samples (zero, zero))
-    × (step.owed ≡ owed_errors (control.estimate, control.rate, accuracy, control.rounding, step.taken) 0
-        sizes ck.values y ck.errors ck.samples)
+    × ((embedded, largest) ≡ ratios (rule_of control accuracy h) 0 sizes ck.values y ck.errors ck.samples (zero, zero))
+
+-- `n` trial steps, the first of the length `htry`, had an error above the accuracy. The next one has the length `h`.
+abbrev pub Refused {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (start : F)
+    → ℕ → (h : Float) (f : F) → Type ℓ
+Refused post y dydx x htry end accuracy scale control start none_yet h f = Lift ((h ≡ htry) × (f ≡ start))
+Refused {E} {F} post y dydx x htry end accuracy scale control start (suc n) h f =
+    (h0 : Float) × (f0 : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
+    × Refused post y dydx x htry end accuracy scale control start n h0 f0
+    × Tried post y dydx x htry end accuracy scale control h0 f0 f ck sizes embedded largest
+    × (le accuracy (embedded ⊗ eff_zero) ≡ false) × (le (largest ⊘ accuracy) (int 1) ≡ false)
+    × Shorter h0 (largest ⊘ accuracy) h × (finite h ≡ true) × (are_same (x ⊕ h) x ≡ false)
+
+-- Why the trial step of the length `h` ends the search with an error:
+-- - the step itself gives the error;
+-- - an estimate of the quadrature rule is not finite;
+-- - the accuracy is not above `1e-12` of the largest embedded error;
+-- - the error is above the accuracy, and the next trial step is not finite or does not move `x`.
+abbrev pub Stops {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (h : Float) (f f' : F)
+    → solve-SolveError E → Type ℓ
+Stops post y dydx x htry end accuracy scale control h f f' e =
+    Estimated post y dydx x h (end_of x htry end h) f f' (Err e)
+    ⊎ ((ck : CashKarp) × Estimated post y dydx x h (end_of x htry end h) f f' (Ok ck) × (control.estimate ≡ StepEstimate.Quadrature)
+        × (all_of finite (map (weighted quadrature_weights h) ck.samples) ≡ false) × (e ≡ integrand_failed))
+    ⊎ ((ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
+        × Tried post y dydx x htry end accuracy scale control h f f' ck sizes embedded largest
+        × ( ((le accuracy (embedded ⊗ eff_zero) ≡ true) × (e ≡ invalid unachievable))
+          ⊎ ((le accuracy (embedded ⊗ eff_zero) ≡ false) × (le (largest ⊘ accuracy) (int 1) ≡ false)
+            × (next : Float) × Shorter h (largest ⊘ accuracy) next
+            × ((finite next && not (are_same (x ⊕ next) x)) ≡ false) × (e ≡ step_control_failed solve-StepControlFailure.StepUnderflow))))
+
+-- An accepted step is one `cash_karp` of the length `taken` whose largest error ratio is at most the accuracy, after
+-- fewer than 1024 refused ones. It ends at `end`, or at the rounded `x + taken` if a larger trial step failed first.
+-- An error is that of the checks, or 1024 trial steps are refused, or a trial step after fewer ends the search.
+abbrev pub Accepts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f f' : F)
+    → Result Accepted (solve-SolveError E) → Type ℓ
+Accepts {E} {F} post y dydx x htry end accuracy scale control f f' (Err e) =
+    Lift {0, ℓ} ((step_inputs {E = E} y dydx x htry end accuracy scale ≡ Err e) × (f' ≡ f))
+    ⊎ ((step_inputs {E = E} y dydx x htry end accuracy scale ≡ Ok tt)
+      × ( ((h : Float) × Refused post y dydx x htry end accuracy scale control f 1024 h f'
+            × (e ≡ step_control_failed solve-StepControlFailure.RetriesExhausted))
+        ⊎ ((n : ℕ) × (h : Float) × (before : F) × (n < 1024) × Refused post y dydx x htry end accuracy scale control f n h before
+            × Stops post y dydx x htry end accuracy scale control h before f' e)))
+Accepts {E} {F} post y dydx x htry end accuracy scale control f f' (Ok step) =
+    (n : ℕ) × (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
+    × (step_inputs {E = E} y dydx x htry end accuracy scale ≡ Ok tt)
+    × (n < 1024) × Refused post y dydx x htry end accuracy scale control f n step.taken before
+    × Tried post y dydx x htry end accuracy scale control step.taken before f' ck sizes embedded largest
+    × (step.values ≡ ck.values)
+    × (step.x ≡ end_of x htry end step.taken)
+    × (finite step.taken ≡ true)
+    × (step.owed ≡ owed_errors (rule_of control accuracy step.taken) 0 sizes ck.values y ck.errors ck.samples)
     × (le accuracy (embedded ⊗ eff_zero) ≡ false)
     × (le (largest ⊘ accuracy) (int 1) ≡ true)
     × Next step.taken (largest ⊘ accuracy) step.next
 
 -- A single step is an accepted step from `x` to the rounded `x + htry`, with the embedded estimate alone and without a
 -- rounding bound and a rate.
+abbrev pub plain : StepControl
+plain = record { estimate = StepEstimate.Embedded; rounding = none; rate = none }
+
 abbrev pub Stepped {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
-    → (y dydx : List Float) (x htry accuracy : Float) (scale : List Float) → Result OdeStep (solve-SolveError E) → Type ℓ
-Stepped post y dydx x htry accuracy scale (Err _) = Unit {_}
-Stepped {F} post y dydx x htry accuracy scale (Ok step) =
+    → (y dydx : List Float) (x htry accuracy : Float) (scale : List Float) (f : F) → Result OdeStep (solve-SolveError E) → Type ℓ
+Stepped {F} post y dydx x htry accuracy scale f (Err e) = (f' : F) × Accepts post y dydx x htry (x ⊕ htry) accuracy scale plain f f' (Err e)
+Stepped {F} post y dydx x htry accuracy scale f (Ok step) =
     (f' : F) × (accepted : Accepted)
-    × Accepts post y dydx x htry (x ⊕ htry) accuracy scale
-        (record { estimate = StepEstimate.Embedded; rounding = none; rate = none }) f' (Ok accepted)
+    × Accepts post y dydx x htry (x ⊕ htry) accuracy scale plain f f' (Ok accepted)
     × (step.values ≡ accepted.values) × (step.x ≡ accepted.x) × (step.taken ≡ accepted.taken) × (step.next ≡ accepted.next)
