@@ -1,0 +1,423 @@
+//! The constraints of `crates/scx-algo/src/cdt.rs`: the triangles round a point, the sides, and the segments.
+//!
+//! `specs/Fans.antt` has the turn round a point, `specs/Walks.antt` has the marks and the walk along a segment.
+
+use std::collections::VecDeque;
+
+use core::cmp::Ordering;
+
+use budget::Budget;
+
+use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn};
+
+#[derive(Drop)]
+enum Walk {
+    Hit(u32),
+    Crossed(Vec<(u32, u32)>),
+}
+
+/// `|r| out.push(r)`. The contract of a closure does not say what its end leaves in a captured borrow.
+struct Pushes<'a> {
+    out: &'a mut Vec<Round>,
+}
+
+impl<'a, level m> Drop<m> for Pushes<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.out.new ≡ it.out.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Pushes<'a> {
+    type Output = ();
+
+    ghost post = {
+        λ it r _ after. Lift {0, m} ((after.out.old ≡ it.out.old ++ r ∷ []) × (after.out.new ≡ it.out.new))
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        self.out.push(r.0)
+    }
+}
+
+/// `|r| if side.is_none() && r.v[1] == y { side = Some((r.t, (r.i + 2) % 3)); }`: the side from the pivot to y
+struct Leaves<'a> {
+    side: &'a mut Option<(u32, usize)>,
+    y: u32,
+}
+
+impl<'a, level m> Drop<m> for Leaves<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.side.new ≡ it.side.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Leaves<'a> {
+    type Output = ();
+
+    ghost pre = { λ _ r. Lift {0, m} (r.i < 3) };
+    ghost post = {
+        λ it r _ after. Lift {0, m} (
+            (after.side.old ≡ specs.first_leaving it.y it.side.old r) × (after.side.new ≡ it.side.new) × (after.y ≡ it.y)
+        )
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        let r = r.0;
+        if self.side.is_none() && r.v[1] == self.y {
+            *self.side = Some((r.t, (r.i + 2) % 3));
+        }
+    }
+}
+
+/// `|r| if side.is_none() && r.v[2] == x { side = Some((r.t, (r.i + 1) % 3)); }`: the side from x to the pivot
+struct Comes<'a> {
+    side: &'a mut Option<(u32, usize)>,
+    x: u32,
+}
+
+impl<'a, level m> Drop<m> for Comes<'a> {
+    ghost dropped = { λ it. Lift {0, m} (it.side.new ≡ it.side.old) };
+
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a, level m> FnMut<m, (Round,)> for Comes<'a> {
+    type Output = ();
+
+    ghost pre = { λ _ r. Lift {0, m} (r.i < 3) };
+    ghost post = {
+        λ it r _ after. Lift {0, m} (
+            (after.side.old ≡ specs.first_coming it.x it.side.old r) × (after.side.new ≡ it.side.new) × (after.x ≡ it.x)
+        )
+    };
+
+    #[total]
+    fn call_mut(&mut self, r: (Round,)) {
+        let r = r.0;
+        if self.side.is_none() && r.v[2] == self.x {
+            *self.side = Some((r.t, (r.i + 1) % 3));
+        }
+    }
+}
+
+impl Cdt {
+    fn visit_fan<F: FnMut(Round) + Drop>(&self, v: u32, mut visit: F) -> Result<(), CdtError>
+        total_if { ((state : _) (r : _) → F-FnMut.call_mut-total_if this-call state r) × ((state : _) → F-Drop.drop-total_if this-call state) }
+        panics_only_if {
+            ((state : _) × (r : _) × F-FnMut.call_mut-allows this-call state r panic) ⊎ ((state : _) × F-Drop.drop-allows this-call state panic)
+        }
+        requires valid { specs.Valid self.now }
+        requires accepts { (state : F) (r : types.Round) → r.i < 3 → F-FnMut.pre state r }
+        ensures ends {
+            result ≡ Ok tt
+            → (start : ℕ) × (rounds : List types.Round) × (after : F)
+              × specs.FullTurn self.now v start rounds
+              × specs.Called F-FnMut.post visit rounds after × F-Drop.dropped after
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now v → ⊥) }
+    {
+        let start = *self.at.get(slot(v)).ok_or(CdtError::Lost)?;
+        let mut t = start;
+        for _ in 0..=self.tris.len() {
+            let tri = self.tri(t)?;
+            let i = tri.v.iter().position(|x| panics_only_if { ⊥ } { *x == v }).ok_or(CdtError::Lost)?;
+            visit(Round {
+                t,
+                i,
+                v: turn(tri.v, i),
+            });
+            t = nth(tri.n, (i + 1) % 3);
+            if t == start {
+                return Ok(());
+            }
+            if t == NONE {
+                return Err(CdtError::Lost);
+            }
+        }
+        Err(CdtError::Lost)
+    }
+
+    #[total]
+    fn fan(&self, v: u32) -> Result<Vec<Round>, CdtError>
+        requires valid { specs.Valid self.now }
+        ensures ends { (rounds : List types.Round) → result ≡ Ok rounds → (start : ℕ) × specs.FullTurn self.now v start rounds }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now v → ⊥) }
+    {
+        let mut out = Vec::new();
+        self.visit_fan(v, Pushes { out: &mut out })?;
+        Ok(out)
+    }
+
+    #[total]
+    fn side(&self, x: u32, y: u32) -> Result<Option<(u32, usize)>, CdtError>
+        requires valid { specs.Valid self.now }
+        ensures ends { (o : Option (ℕ × ℕ)) → result ≡ Ok o → specs.SideOf self.now x y o }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (specs.Inside self.now (specs.pivot self.now x y) → ⊥) }
+    {
+        let mut side = None;
+        if x < self.n {
+            self.visit_fan(x, Leaves { side: &mut side, y })?;
+        } else {
+            self.visit_fan(y, Comes { side: &mut side, x })?;
+        }
+        Ok(side)
+    }
+
+    #[total]
+    fn mark(&mut self, t: u32, k: usize) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old }
+        requires corner { k < 3 }
+        ensures ends { result ≡ Ok tt → specs.Recounted specs.once_more t k self.old self.new }
+        ensures keeps { specs.Valid self.new }
+        ensures same { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) × (length self.new.tris ≡ length self.old.tris) }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × specs.Edge self.old.tris t k }
+    {
+        let u = nth(self.tri(t)?.n, k);
+        self.tri_mut(t)?.bump(k);
+        if u == NONE {
+            return Err(CdtError::Lost);
+        }
+        let (_, j) = self.facing(t, u)?;
+        self.tri_mut(u)?.bump(j);
+        Ok(())
+    }
+
+    #[total]
+    fn unmark(&mut self, a: u32, b: u32) -> Result<u8, CdtError>
+        requires valid { specs.Valid self.old }
+        ensures ends { (uses : ℕ) → result ≡ Ok uses → specs.Unmarked a b uses self.old self.new }
+        ensures keeps { (uses : ℕ) → result ≡ Ok uses → specs.Valid self.new }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) × (self.new ≡ self.old)
+              × ((specs.Inside self.old (specs.pivot self.old a b) → ⊥)
+                ⊎ ((t k : ℕ) × specs.SideOf self.old a b (Some (t, k)) × specs.Edge self.old.tris t k))
+        }
+    {
+        let Some((t, k)) = self.side(a, b)? else {
+            return Ok(0);
+        };
+        let uses = nth(self.tri(t)?.c, k);
+        if uses == 0 {
+            return Ok(0);
+        }
+        let u = nth(self.tri(t)?.n, k);
+        if u == NONE {
+            return Err(CdtError::Lost);
+        }
+        let (_, j) = self.facing(t, u)?;
+        for (x, i) in [(t, k), (u, j)] {
+            let [c0, c1, c2] = &mut self.tri_mut(x)?.c;
+            *match i % 3 {
+                0 => c0,
+                1 => c1,
+                _ => c2,
+            } = 0;
+        }
+        Ok(uses)
+    }
+
+    #[total]
+    fn ahead(&self, a: u32, b: u32, w: u32) -> Result<bool, CdtError>
+        requires { specs.Finite self.now.p }
+        ensures ends {
+            (r : Bool) → result ≡ Ok r → specs.Sees (specs.point self.now.p a) (specs.point self.now.p b) (specs.point self.now.p w) r
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) × ((specs.slot a < length self.now.p) → (specs.slot b < length self.now.p) → (specs.slot w < length self.now.p) → ⊥)
+        }
+    {
+        let (a, b, w) = (self.pt(a)?, self.pt(b)?, self.pt(w)?);
+        Ok(if a.x == b.x {
+            (w.y > a.y) == (b.y > a.y)
+        } else {
+            (w.x > a.x) == (b.x > a.x)
+        })
+    }
+
+    #[total]
+    fn crossed(&self, a: u32, b: u32) -> Result<Walk, CdtError>
+        requires valid { specs.Valid self.now }
+        ensures hits { (w : ℕ) → result ≡ Ok (types.Hit w) → specs.Touches self.now a b w }
+        ensures reaches { (sides : List (ℕ × ℕ)) → result ≡ Ok (types.Crossed sides) → specs.Reaches self.now a b sides × (length sides ≤ length self.now.tris + 1) }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → ((e ≡ types.Crossing) × specs.Blocked self.now a b) ⊎ (e ≡ types.Lost) }
+    {
+        let mut start = None;
+        for r in self.fan(a)? {
+            let [_, y, z] = r.v;
+            let (sy, sz) = (self.orient(a, b, y)?, self.orient(a, b, z)?);
+            if sy == Ordering::Equal && self.ahead(a, b, y)? {
+                return Ok(Walk::Hit(y));
+            }
+            if sz == Ordering::Equal && self.ahead(a, b, z)? {
+                return Ok(Walk::Hit(z));
+            }
+            if sy == Ordering::Less && sz == Ordering::Greater {
+                start = Some(r);
+                break;
+            }
+        }
+        let Round {
+            mut t,
+            i: mut k,
+            v: [_, mut r, mut l],
+        } = start.ok_or(CdtError::Lost)?;
+        let mut sides = Vec::new();
+        for _ in 0..=self.tris.len() {
+            let Tri {
+                n: [u, ..],
+                c: [m, ..],
+                ..
+            } = self.tri(t)?.turned(k);
+            if m > 0 {
+                return Err(CdtError::Crossing);
+            }
+            sides.push((r, l));
+            if u == NONE {
+                return Err(CdtError::Lost);
+            }
+            let (ut, j) = self.facing(t, u)?;
+            let [w, ..] = ut.v;
+            if w == b {
+                return Ok(Walk::Crossed(sides));
+            }
+            // u is (w, l, r).
+            match self.orient(a, b, w)? {
+                Ordering::Equal => return Ok(Walk::Hit(w)),
+                // Next the side (r, w), opposite l.
+                Ordering::Greater => {
+                    l = w;
+                    k = (j + 1) % 3;
+                }
+                // Next the side (w, l), opposite r.
+                Ordering::Less => {
+                    r = w;
+                    k = (j + 2) % 3;
+                }
+            }
+            t = u;
+        }
+        Err(CdtError::Lost)
+    }
+
+    #[total]
+    fn clear(
+        &mut self,
+        a: u32,
+        b: u32,
+        sides: Vec<(u32, u32)>,
+        budget: &mut Budget,
+    ) -> Result<Vec<(u32, u32)>, CdtError>
+        requires valid { specs.Valid self.old }
+        requires crossing { specs.AllParted self.old.p a b sides }
+        requires small { 16 * length sides * length sides + 64 < 18446744073709551616 }
+        ensures valid { specs.Valid self.new }
+        ensures same { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) × (length self.new.tris ≡ length self.old.tris) }
+        ensures ends { (made : List (ℕ × ℕ)) → result ≡ Ok made → specs.Clears self.old a b (specs.Steady self.old × specs.Idle self.old.tris sides) self.new made × (length made ≡ length sides) }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((made : List (ℕ × ℕ)) × specs.Clears self.old a b (specs.Steady self.old × specs.Idle self.old.tris sides) self.new made)
+              × ((e ≡ types.Lost) ⊎ (e ≡ types.Exhausted (record { limit = budget.old.limit })))
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let cap = 16 * sides.len() * sides.len() + 64;
+        let mut queue: VecDeque<(u32, u32)> = sides.into();
+        let mut made = Vec::new();
+        let mut turns = 0;
+        while let Some((x, y)) = queue.pop_front() {
+            turns += 1;
+            if turns > cap {
+                return Err(CdtError::Lost);
+            }
+            let (t, k) = match self.side(x, y)? {
+                Some(s) => s,
+                None => self.side(y, x)?.ok_or(CdtError::Lost)?,
+            };
+            let Tri {
+                v: [p, x, y],
+                n: [u, ..],
+                ..
+            } = self.tri(t)?.turned(k);
+            let [q, ..] = self.facing(t, u)?.0.v;
+            // The quadrilateral (p, x, q, y), counter-clockwise; strictly convex when both
+            // new triangles are.
+            let convex = self.orient(p, x, q)? == Ordering::Greater
+                && self.orient(q, y, p)? == Ordering::Greater;
+            if !convex {
+                queue.push_back((x, y));
+                continue;
+            }
+            self.flip(t, k, budget, &mut ())?;
+            let (sp, sq) = (self.orient(a, b, p)?, self.orient(a, b, q)?);
+            let crosses = (sp == Ordering::Less && sq == Ordering::Greater)
+                || (sp == Ordering::Greater && sq == Ordering::Less);
+            if crosses {
+                queue.push_back((p, q));
+            } else {
+                made.push((p, q));
+            }
+        }
+        Ok(made)
+    }
+    // It is not `#[total]`: the end needs that no point lies in a triangle of which it is not a corner.
+    fn constrain(
+        &mut self,
+        a: u32,
+        b: u32,
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old }
+        requires small { 16 * (length self.old.tris + 1) * (length self.old.tris + 1) + 64 < 18446744073709551616 }
+        ensures lays { result ≡ Ok tt → specs.Lays lenient self.old self.new a b }
+        ensures marks {
+            result ≡ Ok tt → specs.Steady self.old
+            → (parts : List (ℕ × ℕ)) × specs.Drawn lenient self.new a b parts × specs.Draws parts self.old self.new
+        }
+        ensures turns { result ≡ Ok tt → specs.OneTurns self.old → specs.OneTurns self.new }
+        ensures keeps {
+            specs.Valid self.new × (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) × (length self.new.tris ≡ length self.old.tris)
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → (e ≡ types.Lost) ⊎ ((e ≡ types.Crossing) × (lenient ≡ types.No)) ⊎ (e ≡ types.Exhausted (record { limit = budget.old.limit }))
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let mut todo = vec![(a, b)];
+        while let Some((a, b)) = todo.pop() {
+            if let Some((t, k)) = self.side(a, b)? {
+                self.mark(t, k)?;
+                continue;
+            }
+            // `crossed` only reads, so a piece left out changes nothing.
+            let walk = match self.crossed(a, b) {
+                Err(CdtError::Crossing) if lenient == Lenient::Yes => continue,
+                walk => walk?,
+            };
+            match walk {
+                Walk::Hit(w) => todo.extend([(w, b), (a, w)]),
+                Walk::Crossed(sides) => {
+                    let made = self.clear(a, b, sides, budget)?;
+                    let (t, k) = self.side(a, b)?.ok_or(CdtError::Lost)?;
+                    self.mark(t, k)?;
+                    let mut again = Vec::new();
+                    for (x, y) in made {
+                        if let Some(s) = self.side(x, y)? {
+                            again.push(s);
+                        }
+                    }
+                    self.legalize(&mut again, true, budget, &mut ())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
