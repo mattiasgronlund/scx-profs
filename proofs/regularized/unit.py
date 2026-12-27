@@ -10,7 +10,10 @@ UNIT = Unit(
     enums={("lib", "RegularizedError"): "regularized"},
     imports={"regularized": {"fmt": "core", "ErrorKind": "crate::error"}},
     fixed={},
-    not_proved=("on exact numbers, the solution solves the damped normal equations",),
+    not_proved=(
+        "The rounding: the contract gives the formulas on floats, and the laws are for the same formulas on exact numbers",
+        "the laws take an exact root of each pivot, and no pivot that is zero, as a hypothesis",
+    ),
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::ErrorKind; type Real = MaybeNan<f64>;',
     },
