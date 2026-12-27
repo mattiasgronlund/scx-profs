@@ -1,0 +1,189 @@
+-- The loops of `jacobi` against the formulas of `specs/Sweeps.antt`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌ as ◌✕◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌÷◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.matrix.crate.proofs.Reducing use iterate_next, iterate_up
+from Rattle.errors.types use NumError, NumFailure
+from Rattle.matrix.specs use FailedBy, IsIdentity, Rotated, Same, Starts, cell
+from Rattle.matrix.specs.Elimination use entry, iterate, write
+from Rattle.matrix.specs.Sweeps use
+    Sweeping, Unsettled, after, all_pairs, cosine, hides, hundred, less_at, limit_of, more_at, off, off_after, pair_step, rotation, settled, sums, sweep, tangent, turned, turned_cells, turned_vectors, two
+from Rattle.matrix.types use Matrix
+from Rattle.ranges.specs.Formulas use within
+from Rattle.vectors.specs.Formulas use eff_zero, one, root, zero as nought
+from RattleFloats.Ieee use Float, lt
+from RattleOwnership.References use MutValue
+from native.Bool use ltb
+from native.List use get_or, length, replicate
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub state : Matrix → Matrix → List Float → List Float → List Float → ℕ → Sweeping
+state m v d b z rotations = record { cells = m.«data»; v = v.«data»; d = d; b = b; z = z; rotations = rotations }
+
+-- The rests of the three lists at the end of a sweep: if they end as `settled` says, the whole lists do too.
+abbrev pub Settled : MutValue (List Float) → MutValue (List Float) → MutValue (List Float) → Type 0
+Settled b d z = (b.new ≡ sums b.old z.old) × (d.new ≡ sums b.old z.old) × (z.new ≡ replicate (length b.old) nought)
+
+abbrev pub Settling : (b0 d0 z0 b d z : MutValue (List Float)) → Type 0
+Settling b0 d0 z0 b d z =
+    (length d.old ≡ length b.old) × (length z.old ≡ length b.old) × (length d.new ≡ length d.old) × (length z.new ≡ length z.old)
+    × (Settled b d z → Settled b0 d0 z0)
+
+-- One more step of a loop
+pub loop_next : {S : Type 0} → (step : ℕ → S → S) (from k : ℕ) {start s new : S} → from ≤ k
+    → s ≡ iterate step from (k - from) start → new ≡ step k s → new ≡ iterate step from ((k + 1) - from) start
+loop_next step from k {start} low old is = is ∙ ap (step k) old ∙ sym (iterate_next step from k start low)
+
+pub loop_up : {S : Type 0} → (step : ℕ → S → S) (k : ℕ) {start s new : S}
+    → s ≡ iterate step 0 k start → new ≡ step k s → new ≡ iterate step 0 (k + 1) start
+loop_up step k {start} old is = is ∙ ap (step k) old ∙ sym (iterate_up step k start)
+
+pub rotated_entries : (n : ℕ) (a b : Matrix) (s tau : Float) (ij kl : ℕ × ℕ) → a.cols ≡ n → Rotated a s tau ij kl b (Ok tt)
+    → b.«data» ≡ turned n s tau ij.0 ij.1 kl.0 kl.1 a.«data»
+rotated_entries n a b s tau ij kl cols (_, _, m, first, second) =
+    let new = cell a kl.0 kl.1 ⊞ s ✕ (cell a ij.0 ij.1 ⊟ cell a kl.0 kl.1 ✕ tau) in
+    second.2 ∙ (λ i. write (first.1 i) (first.2 i) kl.0 kl.1 new) ∙ ap (λ w. turned w s tau ij.0 ij.1 kl.0 kl.1 a.«data») cols
+
+pub tangent_small : (h g x : Float) → hides h g ≡ true → x ÷ h ≡ tangent h g x
+tangent_small h g x is =
+    let theta = (h ÷ two) ÷ x in
+    let t = one ÷ (abs theta ⊞ root (one ⊞ theta ✕ theta)) in
+    ap (λ b. cond b (x ÷ h) (cond (lt theta nought) (neg t) t)) (sym is)
+
+pub tangent_large : (h g x theta a r u t : Float) → hides h g ≡ false → theta ≡ (h ÷ two) ÷ x → a ≡ abs theta → r ≡ root (one ⊞ theta ✕ theta)
+    → u ≡ one ÷ (a ⊞ r) → t ≡ cond (lt theta nought) (neg u) u → t ≡ tangent h g x
+tangent_large h g x theta a r u t is at_theta at_a at_r at_u at_t =
+    let size : Float → Float = λ theta. one ÷ (abs theta ⊞ root (one ⊞ theta ✕ theta)) in
+    let signed : Float → Float = λ theta. cond (lt theta nought) (neg (size theta)) (size theta) in
+    let whole : u ≡ size theta = at_u ∙ (λ i. one ÷ (at_a i ⊞ at_r i)) in
+    at_t ∙ ap (λ u. cond (lt theta nought) (neg u) u) whole ∙ ap signed at_theta ∙ ap (λ b. cond b (x ÷ h) (signed ((h ÷ two) ÷ x))) (sym is)
+
+-- The parts of a rotation together
+pub rotation_is : (n p q : ℕ) (x t : Float) (s : Sweeping) {t' sine tau h : Float} {c0 c1 c2 c3 v d1 d2 z1 z2 : List Float} {rotations : ℕ}
+    → t' ≡ t → sine ≡ t' ✕ cosine t' → tau ≡ sine ÷ (one ⊞ cosine t') → h ≡ t' ✕ x
+    → c0 ≡ write n s.cells p q nought → c1 ≡ iterate (λ j. turned n sine tau j p j q) 0 p c0
+    → c2 ≡ iterate (λ j. turned n sine tau p j j q) (p + 1) (q - (p + 1)) c1
+    → c3 ≡ iterate (λ j. turned n sine tau p j q j) (q + 1) (n - (q + 1)) c2
+    → v ≡ turned_vectors n sine tau p q n s.v → d1 ≡ less_at p h s.d → d2 ≡ more_at q h d1 → z1 ≡ less_at p h s.z → z2 ≡ more_at q h z1
+    → rotations ≡ s.rotations + 1
+    → record { cells = c3; v = v; d = d2; b = s.b; z = z2; rotations = rotations } ≡ rotation n p q x t s
+rotation_is n p q x t s {t'} {sine} {tau} {h} {c3 = c3} {v = v} {d2 = d2} {z2 = z2} {rotations = rotations} at_t at_sine at_tau at_h one_ two_ three four vs d1 d2' z1 z2' more =
+    let cells : c3 ≡ turned_cells n sine tau p q s.cells =
+      four ∙ ap (iterate (λ j. turned n sine tau p j q j) (q + 1) (n - (q + 1)))
+        (three ∙ ap (iterate (λ j. turned n sine tau p j j q) (p + 1) (q - (p + 1)))
+          (two_ ∙ ap (iterate (λ j. turned n sine tau j p j q) 0 p) one_)) in
+    let with_t : Float → Float → Float → Sweeping = λ sine tau h. record {
+        cells = turned_cells n sine tau p q s.cells; v = turned_vectors n sine tau p q n s.v;
+        d = more_at q h (less_at p h s.d); b = s.b; z = more_at q h (less_at p h s.z); rotations = s.rotations + 1 } in
+    let whole : record { cells = c3; v = v; d = d2; b = s.b; z = z2; rotations = rotations } ≡ with_t sine tau h =
+      λ i. record { cells = cells i; v = vs i; d = (d2' ∙ ap (more_at q h) d1) i; b = s.b; z = (z2' ∙ ap (more_at q h) z1) i; rotations = more i } in
+    whole ∙ ap (λ u. with_t sine u h) at_tau ∙ ap (λ u. with_t u (u ÷ (one ⊞ cosine t')) h) at_sine
+      ∙ ap (λ u. with_t (t' ✕ cosine t') ((t' ✕ cosine t') ÷ (one ⊞ cosine t')) u) at_h
+      ∙ ap (λ t. with_t (t ✕ cosine t) ((t ✕ cosine t) ÷ (one ⊞ cosine t)) (t ✕ x)) at_t
+
+pub unsettled_next : (a e : Matrix) (i : ℕ) (sum : Float) → Unsettled a e i → sum ≡ off_after a e i → lt sum eff_zero ≡ false → Unsettled a e (i + 1)
+unsettled_next a e i sum old is high k low = elim (same_or_not k i) [
+    | inl one ↦ subst (λ k. lt (off_after a e k) eff_zero ≡ false) (sym one) (subst (λ x. lt x eff_zero ≡ false) is high)
+    | inr other ↦ old k (omega only (low, other))
+  ]
+
+pub after_next : (a e : Matrix) (i : ℕ) → sweep a.rows i (after a e i) ≡ after a e (i + 1)
+after_next a e i = sym (iterate_up (sweep a.rows) i _)
+
+abbrev pub when_true : {A : Type 0} → {b : Bool} → (x y : A) → b ≡ true → cond b x y ≡ x
+when_true x y is = ap (λ b. cond b x y) is
+
+abbrev pub when_false : {A : Type 0} → {b : Bool} → (x y : A) → b ≡ false → cond b x y ≡ y
+when_false x y is = ap (λ b. cond b x y) is
+
+pub hides_by : (h g a b : Float) (r : Bool) → a ≡ abs h → b ≡ abs h → r ≡ within ((a ⊞ g) ⊟ b) eff_zero → hides h g ≡ r
+hides_by h g a b r at_a at_b is = sym (is ∙ (λ i. within ((at_a i ⊞ g) ⊟ at_b i) eff_zero))
+
+-- The two conditions of a step of a pair
+pub pair_ways : (n i p q : ℕ) (limit : Float) (s : Sweeping) (x g dp dq : Float) → x ≡ entry n s.cells p q → g ≡ hundred ✕ abs x
+    → dp ≡ get_or s.d p nought → dq ≡ get_or s.d q nought
+    → pair_step n i limit p q s ≡ cond (not (ltb i 3) && hides dp g && hides dq g)
+      (record { cells = write n s.cells p q nought; v = s.v; d = s.d; b = s.b; z = s.z; rotations = s.rotations })
+      (cond (lt limit (abs x)) (rotation n p q x (tangent (dq ⊟ dp) g x) s) s)
+pair_ways n i p q limit s x g dp dq at_x at_g at_p at_q = sym (
+    let way : Float → Float → Float → Float → Sweeping = λ x g dp dq. cond (not (ltb i 3) && hides dp g && hides dq g)
+      (record { cells = write n s.cells p q nought; v = s.v; d = s.d; b = s.b; z = s.z; rotations = s.rotations })
+      (cond (lt limit (abs x)) (rotation n p q x (tangent (dq ⊟ dp) g x) s) s) in
+    ap (λ g. way x g dp dq) at_g ∙ ap (λ x. way x (hundred ✕ abs x) dp dq) at_x
+      ∙ ap (λ dp. way (entry n s.cells p q) (hundred ✕ abs (entry n s.cells p q)) dp dq) at_p
+      ∙ ap (way (entry n s.cells p q) (hundred ✕ abs (entry n s.cells p q)) (get_or s.d p nought)) at_q)
+
+pub step_hidden : (n i p q : ℕ) (limit : Float) (s : Sweeping) (x g dp dq : Float) → x ≡ entry n s.cells p q → g ≡ hundred ✕ abs x
+    → dp ≡ get_or s.d p nought → dq ≡ get_or s.d q nought → not (ltb i 3) && hides dp g && hides dq g ≡ true
+    → record { cells = write n s.cells p q nought; v = s.v; d = s.d; b = s.b; z = s.z; rotations = s.rotations } ≡ pair_step n i limit p q s
+step_hidden n i p q limit s x g dp dq at_x at_g at_p at_q is = sym (pair_ways n i p q limit s x g dp dq at_x at_g at_p at_q ∙ when_true _ _ is)
+
+pub step_turns : (n i p q : ℕ) (limit : Float) (s : Sweeping) (x g dp dq : Float) → x ≡ entry n s.cells p q → g ≡ hundred ✕ abs x
+    → dp ≡ get_or s.d p nought → dq ≡ get_or s.d q nought → not (ltb i 3) && hides dp g && hides dq g ≡ false → lt limit (abs x) ≡ true
+    → rotation n p q x (tangent (dq ⊟ dp) g x) s ≡ pair_step n i limit p q s
+step_turns n i p q limit s x g dp dq at_x at_g at_p at_q is above =
+    sym (pair_ways n i p q limit s x g dp dq at_x at_g at_p at_q ∙ when_false _ _ is ∙ when_true _ _ above)
+
+pub step_stays : (n i p q : ℕ) (limit : Float) (s : Sweeping) (x g dp dq : Float) → x ≡ entry n s.cells p q → g ≡ hundred ✕ abs x
+    → dp ≡ get_or s.d p nought → dq ≡ get_or s.d q nought → not (ltb i 3) && hides dp g && hides dq g ≡ false → lt limit (abs x) ≡ false
+    → s ≡ pair_step n i limit p q s
+step_stays n i p q limit s x g dp dq at_x at_g at_p at_q is above =
+    sym (pair_ways n i p q limit s x g dp dq at_x at_g at_p at_q ∙ when_false _ _ is ∙ when_false _ _ above)
+
+pub sums_long : (b z : List Float) → length z ≡ length b → length (sums b z) ≡ length b
+sums_long [] z _ = refl
+sums_long (x ∷ b) [] is = is
+sums_long (x ∷ b) (y ∷ z) is = ap suc (sums_long b z (omega only is))
+
+pub seen_both : (i : ℕ) (dp dq g a b c d : Float) (r t : Bool) → 3 ≤ i → a ≡ abs dp → b ≡ abs dp → r ≡ within ((a ⊞ g) ⊟ b) eff_zero
+    → c ≡ abs dq → d ≡ abs dq → t ≡ within ((c ⊞ g) ⊟ d) eff_zero → r ≡ true → t ≡ true → not (ltb i 3) && hides dp g && hides dq g ≡ true
+seen_both i dp dq g a b c d r t late at_a at_b is_r at_c at_d is_t yes_r yes_t =
+    let first = hides_by dp g a b r at_a at_b is_r ∙ yes_r in
+    let second = hides_by dq g c d t at_c at_d is_t ∙ yes_t in
+    grind only (first, second, late)
+
+-- One more element of each of the three lists at the end of a sweep
+pub settling_next : (b0 d0 z0 b d z b' d' z' : MutValue (List Float)) (x y w : MutValue Float)
+    → b.old ≡ x.old ∷ b'.old → b.new ≡ x.new ∷ b'.new → d.old ≡ y.old ∷ d'.old → d.new ≡ y.new ∷ d'.new
+    → z.old ≡ w.old ∷ z'.old → z.new ≡ w.new ∷ z'.new
+    → x.new ≡ x.old ⊞ w.old → y.new ≡ x.old ⊞ w.old → w.new ≡ nought → Settling b0 d0 z0 b d z → Settling b0 d0 z0 b' d' z'
+unfolding replicate
+settling_next b0 d0 z0 b d z b' d' z' x y w b_old b_new d_old d_new z_old z_new at_x at_y at_w (long_d, long_z, same_d, same_z, old) =
+    (omega only (long_d, ap length b_old, ap length d_old), omega only (long_z, ap length b_old, ap length z_old),
+      omega only (same_d, ap length d_old, ap length d_new), omega only (same_z, ap length z_old, ap length z_new),
+      λ (bs, ds, zs). old (
+        b_new ∙ (λ i. at_x i ∷ bs i) ∙ (λ i. sums (sym b_old i) (sym z_old i)),
+        d_new ∙ (λ i. at_y i ∷ ds i) ∙ (λ i. sums (sym b_old i) (sym z_old i)),
+        z_new ∙ (λ i. at_w i ∷ zs i) ∙ ap (λ l. replicate (length l) nought) (sym b_old)))
+
+pub settled_end : (b d z : MutValue (List Float)) → b.old ≡ [] → z.old ≡ [] → b.new ≡ [] → d.new ≡ [] → z.new ≡ [] → Settled b d z
+unfolding replicate
+settled_end b d z b_old z_old b_new d_new z_new =
+    (b_new ∙ (λ i. sums (sym b_old i) (sym z_old i)), d_new ∙ (λ i. sums (sym b_old i) (sym z_old i)),
+      z_new ∙ ap (λ l. replicate (length l) nought) (sym b_old))
+
+-- The whole sweep: the pairs, then the sums
+pub sweep_is : (n i ip : ℕ) (limit : Float) (s : Sweeping) (m v : Matrix) (d z b' d' z' : List Float) (rotations : ℕ)
+    → state m v d s.b z rotations ≡ all_pairs n i limit ip s → ip ≡ n → limit ≡ limit_of n i (off n s.cells) → length s.b ≡ n
+    → b' ≡ sums s.b z → d' ≡ sums s.b z → z' ≡ replicate (length s.b) nought → state m v d' b' z' rotations ≡ sweep n i s
+sweep_is n i ip limit s m v d z b' d' z' rotations pairs all at_limit long at_b at_d at_z =
+    (λ j. record { cells = m.«data»; v = v.«data»; d = at_d j; b = at_b j; z = (at_z ∙ ap (λ k. replicate k nought) long) j; rotations = rotations })
+      ∙ ap (settled n) (pairs ∙ (λ j. all_pairs n i (at_limit j) (all j) s))
+
+abbrev pub Identified : Matrix → Matrix → Result ⊤ NumError → Type 0
+Identified v e (Ok _) = (v.rows ≡ v.cols) × IsIdentity v e
+Identified v e (Err x) = (v.rows ≢ v.cols) × Same v e × FailedBy (NumFailure.NotSquare v.rows v.cols) x
+
+pub starts_from : (a v e : Matrix) {r : Result ⊤ NumError} {t : ⊤} → Identified v e r → r ≡ Ok t → v.rows ≡ a.rows → v.cols ≡ a.rows → Starts a e
+starts_from a v e said ok rows cols =
+    let found = subst (Identified v e) ok said in
+    let size = found.1.0 in
+    let is = found.1.1 in
+    (size.0 ∙ rows, size.1 ∙ cols, ((refl, refl), λ r c low right. is r c (omega only (low, size.0)) (omega only (right, size.0))))
