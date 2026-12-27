@@ -1,0 +1,105 @@
+-- The search for the roots of a polynomial of one parameter
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.bernstein.specs.Bounds use half
+from Rattle.bernstein.specs.Curves use backwards, ends_with, first_or_nought, firsts, last_or_nought, lasts, middle, on_side, with_new
+from Rattle.bernstein.specs.Pascal use nought, one
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from RattleFloats.Ieee use Float, add, binary64, eq, lt, mul, sub
+from native.List use length
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- The bracket of one root
+
+abbrev pub mean : Float → Float → Float
+mean a b = middle (a ∷ b ∷ [])
+
+-- `[low, high]` after `n` halvings of `[a, b]`. The computed value has the sign of `first` at each new low end, and not at
+-- each new high end.
+pub data Halves (c : List Float) (first a b : Float) : ℕ → (low high : Float) → Type 0 where
+  whole : Halves c first a b 0 a b
+  later : (n : ℕ) (low high : Float) → Halves c first a b n low high
+      → lt low (mean low high) ≡ true → lt (mean low high) high ≡ true
+      → on_side c first (mean low high) ≡ true → Halves c first a b (suc n) (mean low high) high
+  sooner : (n : ℕ) (low high : Float) → Halves c first a b n low high
+      → lt low (mean low high) ≡ true → lt (mean low high) high ≡ true
+      → on_side c first (mean low high) ≡ false → Halves c first a b (suc n) low (mean low high)
+
+-- The middle of the bracket after 64 halvings, or of one with no float in the middle of it
+unfoldable pub Bracketed : List Float → (first a b result : Float) → Type 0
+Bracketed c first a b result =
+    (n : ℕ) × (low high : Float) × Halves c first a b n low high
+    × ((n ≡ 64) ⊎ (lt low (mean low high) && lt (mean low high) high ≡ false))
+    × (result ≡ mean low high)
+
+-- The two ends in `[0, 1]` where the search for the one root starts
+abbrev pub Starts : List Float → (first a b : Float) → Type 0
+Starts c first a b =
+    ((a ≡ nought) × (b ≡ one))
+    ⊎ (((a ≡ nought) ⊎ (lt nought a ≡ true)) × ((b ≡ one) ⊎ (lt b one ≡ true))
+      × (on_side c first a ≡ true) × (on_side c first b ≡ false))
+
+unfoldable pub OneRoot : List Float → (first result : Float) → Type 0
+OneRoot c first result = (a b : Float) × Starts c first a b × Bracketed c first a b result
+
+-- ---- The pieces of the range
+
+-- Whether each coefficient that is not 0 is above 0
+abbrev pub signs : List Float → List Bool
+signs c = map (lt nought) (kept (λ x. not (eq x nought)) c)
+
+abbrev pub changes : List Bool → ℕ
+changes (a ∷ b ∷ more) = cond (beq a b) 0 1 + changes (b ∷ more)
+changes _ = 0
+
+-- How the search goes through a piece
+pub data Pieces : Type 0 where
+  quiet : Pieces
+  single : Float → Pieces
+  undecided : Pieces
+  halved : Pieces → Pieces → Pieces
+
+abbrev pub low_half : List Float → List Float
+low_half c = firsts (length c) c
+
+abbrev pub high_half : List Float → List Float
+high_half c = backwards (lasts (length c) c)
+
+-- A quiet piece has no change of sign. A piece with a single root has one, and its two ends are not 0.
+abbrev pub Searched : Pieces → List Float → Type 0
+Searched quiet c = changes (signs c) ≡ 0
+Searched (single r) c =
+    (changes (signs c) ≡ 1) × (eq (first_or_nought c) nought ≡ false) × (eq (last_or_nought c) nought ≡ false)
+    × OneRoot c (first_or_nought c) r
+Searched undecided c = 0 < changes (signs c)
+Searched (halved l r) c = (0 < changes (signs c)) × Searched l (low_half c) × Searched r (high_half c)
+
+abbrev pub also : Bool → List Float → Float → List Float
+also true c x = with_new c x
+also false c _ = c
+
+-- The places of the piece `[lo, hi]` after those in `before`
+abbrev pub places : Pieces → List Float → (lo hi : Float) → List Float → List Float
+places quiet _ _ _ before = before
+places (single r) _ lo hi before = with_new before (add binary64 lo (mul binary64 (sub binary64 hi lo) r))
+places undecided _ lo hi before = with_new (with_new before lo) hi
+places (halved l r) c lo hi before =
+    let mid = mean lo hi in
+    let left = places l (low_half c) lo mid before in
+    places r (high_half c) mid hi (also (ends_with (low_half c) nought) left mid)
+
+abbrev pub open_pieces : Pieces → (lo hi : Float) → List (List Float) → List (List Float)
+open_pieces quiet _ _ before = before
+open_pieces (single _) _ _ before = before
+open_pieces undecided lo hi before = before ++ (lo ∷ hi ∷ []) ∷ []
+open_pieces (halved l r) lo hi before = open_pieces r (mean lo hi) hi (open_pieces l lo (mean lo hi) before)
+
+abbrev pub begins_with : List Float → Float → Bool
+begins_with [] _ = false
+begins_with (a ∷ _) x = eq a x
+
+-- The places for the full range: those of the pieces, and its two ends where the coefficient is 0
+abbrev pub all_places : Pieces → List Float → (lo hi : Float) → List Float
+all_places p c lo hi = also (ends_with c nought) (places p c lo hi (also (begins_with c nought) [] lo)) hi
