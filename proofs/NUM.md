@@ -38,7 +38,8 @@ Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
 remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`, `round_ball_or`, `round_scaled_or`).
 
-Base for the `fmath` parts: `main` at the tag `slow-2`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
+Base for the `fmath` parts: `main` after the merge of `ln_gamma` (now `erfc-1`). That merge removes `round_ball_or`, and perhaps `round_or` and
+`round_scaled_or`: they need a proof only if the Rust text keeps them. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
 `fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
 The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `triangle` now.
 
