@@ -1,0 +1,156 @@
+-- What the bounds of `|D|` promise, for a vector `D` with its jets over a piece.
+from Rattle.interval.specs use Above, AddsQ, adds, AtMost, Holds, IsNumber, LostHigh, muls
+from Rattle.interval.types use Ivl
+from Rattle.jet.specs.Bounds use ReadsEnd, eighth, half, quarter
+from Rattle.jet.specs.Boxes use Box, IsLength
+from Rattle.jet.specs.Contracts use ProductJet, SumJet
+from Rattle.jet.specs.Lengths use Counted
+from Rattle.jet.specs.Triples use doubled, products
+from Rattle.interval.specs.Reals use high
+from Rattle.jet.types use Jet2
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from RattleFloats.Ieee use Float, binary64, sub
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from std.List use List, [], map, ◌∷◌
+from std.HLevel use ⊥_prop
+from std.Logic use Lift, ∥∥₁_elim
+from RattleFloats.Solve.Real use atom, follows, lin, to_≡
+from std.Path use subst, sym, ◌≡◌
+
+abbrev pub values : List Jet2 → List Ivl
+values = map λ j. j.f
+
+abbrev pub firsts : List Jet2 → List Ivl
+firsts = map λ j. j.d1
+
+abbrev pub seconds : List Jet2 → List Ivl
+seconds = map λ j. j.d2
+
+-- The value of a coordinate and its first two derivatives, at one place
+pub record Triple : Type 1 where
+  pub f : ℝ
+  pub d1 : ℝ
+  pub d2 : ℝ
+
+unfoldable pub JetBox : List Jet2 → List Triple → Type 0
+JetBox [] [] = Unit {0}
+JetBox (j ∷ d) (t ∷ ts) = (Holds j.f t.f × Holds j.d1 t.d1 × Holds j.d2 t.d2) × JetBox d ts
+JetBox _ _ = ⊥
+
+-- `(|D|^2)'' = 2 (|D'|^2 + D . D'')`, added from left to right
+unfoldable pub plus_seconds : ℝ → List Triple → ℝ
+plus_seconds k [] = k
+plus_seconds k (t ∷ ts) = plus_seconds (k + (𝟙 + 𝟙) * (t.d1 * t.d1 + t.f * t.d2)) ts
+
+-- `q` is the jet of `|D|^2`, as the code makes it.
+unfoldable pub JetsAdded : (kept : Jet2) (d : List Jet2) (q : Jet2) → Type 0
+JetsAdded kept [] q = q ≡ kept
+JetsAdded kept (j ∷ d) q = (p next : Jet2) × ProductJet j j p × SumJet kept p next × JetsAdded next d q
+
+-- For no jets the code takes `Jet2::lift(0.0)`. The contract of `lift` is that of `Ring`, and says nothing about the derivatives.
+unfoldable pub JetsSum : (d : List Jet2) (q : Jet2) → Type 0
+JetsSum [] _ = Unit {0}
+JetsSum (j ∷ d) q = (first : Jet2) × ProductJet j j first × JetsAdded first d q
+
+pub square_second : (j p : Jet2) (t : Triple) → ProductJet j j p → Holds j.f t.f × Holds j.d1 t.d1 × Holds j.d2 t.d2
+    → Holds p.d2 ((𝟙 + 𝟙) * (t.d1 * t.d1 + t.f * t.d2))
+square_second j p t made held = subst (Holds p.d2) (to_≡ (lin tt (reify atom) unfold follows in tt))
+    (products j j p made t.f t.d1 t.d2 t.f t.d1 t.d2 held held).2
+
+jets_added : (d : List Jet2) (kept q : Jet2) (k : ℝ) (ts : List Triple) → JetsAdded kept d q → JetBox d ts → Holds kept.d2 k
+    → Holds q.d2 (plus_seconds k ts)
+unfolding JetsAdded JetBox plus_seconds
+jets_added [] kept q k [] same _ h = subst (λ j. Holds j.d2 k) (sym same) h
+jets_added [] _ _ _ (_ ∷ _) _ never _ = absurd never
+jets_added (_ ∷ _) _ _ _ [] _ never _ = absurd never
+jets_added (j ∷ d) kept q k (t ∷ ts) (p, next, made, sum, others) (held, box) h =
+    jets_added d next q _ ts others box (adds kept.d2 p.d2 next.d2 sum.2 k _ h (square_second j p t made held))
+
+-- The second derivative of the jet holds `(|D|^2)''` for all triples of the box.
+pub seconds_held : (j : Jet2) (d : List Jet2) (q : Jet2) (ts : List Triple) → JetsSum (j ∷ d) q → JetBox (j ∷ d) ts → Holds q.d2 (plus_seconds 𝟘 ts)
+unfolding JetsSum JetBox plus_seconds
+seconds_held _ _ _ [] _ never = absurd never
+seconds_held j d q (t ∷ ts) (first, made, others) (held, box) =
+    jets_added d first q _ ts others box (subst (Holds first.d2) (to_≡ (lin tt (reify atom) unfold follows in tt)) (square_second j first t made held))
+
+-- A sum of two intervals that hold a number has a NaN high end only after a low end that is not finite. So `mag` is safe for it.
+sum_counted : (a b r : Ivl) (x y : ℝ) → AddsQ a b r → Holds a x → Holds b y → Counted r
+sum_counted a b r x y made (l, h) (l', h') not number =
+    ∥∥₁_elim (high a.lo a.hi x l h) ⊥_prop λ (p, P, P', _). ∥∥₁_elim (high b.lo b.hi y l' h') ⊥_prop λ (q, Q, Q', _).
+      made.1 p q (P, P') (Q, Q') not number
+
+square_counted : (j p : Jet2) (t : Triple) → ProductJet j j p → Holds j.f t.f × Holds j.d1 t.d1 × Holds j.d2 t.d2 → Counted p.d2
+square_counted j p t (_, _, (_, _, _, _, P, D, S, U, V)) (F, F1, F2) =
+    sum_counted _ _ p.d2 _ _ V (adds _ _ _ S _ _ (muls _ _ _ P t.d2 t.f F2 F) (doubled _ _ _ D t.d1 t.d1 F1 F1)) (muls _ _ _ U t.f t.d2 F F2)
+
+added_counted : (d : List Jet2) (kept q : Jet2) (k : ℝ) (ts : List Triple) → JetsAdded kept d q → JetBox d ts → Holds kept.d2 k → Counted kept.d2
+    → Counted q.d2
+unfolding JetsAdded JetBox
+added_counted [] kept q k [] same _ _ counted = subst (λ j. Counted j.d2) (sym same) counted
+added_counted [] _ _ _ (_ ∷ _) _ never _ _ = absurd never
+added_counted (_ ∷ _) _ _ _ [] _ never _ _ = absurd never
+added_counted (j ∷ d) kept q k (t ∷ ts) (p, next, made, sum, others) (held, box) h _ =
+    let square = square_second j p t made held in
+    added_counted d next q _ ts others box (adds kept.d2 p.d2 next.d2 sum.2 k _ h square) (sum_counted kept.d2 p.d2 next.d2 k _ sum.2 h square)
+
+pub total_counted : (j : Jet2) (d : List Jet2) (q : Jet2) (ts : List Triple) → JetsSum (j ∷ d) q → JetBox (j ∷ d) ts → Counted q.d2
+unfolding JetsSum JetBox
+total_counted _ _ _ [] _ never = absurd never
+total_counted j d q (t ∷ ts) (first, made, others) (held, box) =
+    added_counted d first q _ ts others box (square_second j first t made held) (square_counted j first t made held)
+
+-- `p` and `q` are the lengths of `D` at the ends, `c` is the length of the piece, `v` is the length of a vector `xs` of the box
+-- of values, and `j` is the sum of the lengths of all jumps of `D'` inside the piece. For each `w` above `p` and `q`:
+-- `v` is at most `w + c j / 4 + c^2 k / 8`, where `k` limits `|D''|`, and
+-- `v^2` is at most `w^2 + c^2 k / 8 + c s j / 2`, where `k` limits the size of `(|D|^2)''` and, for a `j` above 0, `s` limits `|D|`.
+abbrev pub KinkedLaw : (d : List Jet2) (ends : Ivl × Ivl) (h kink result : Float) → Type 1
+KinkedLaw d ends h kink r = (p q c j v : ℝ) (xs : List ℝ)
+    → Holds ends.0 p → Holds ends.1 q → 𝟘 ≤ p → 𝟘 ≤ c → AtMost h c → 𝟘 ≤ j → AtMost kink j
+    → Box (values d) xs → IsLength xs v
+    → ((w k : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → ((ys : List ℝ) (n : ℝ) → Box (seconds d) ys → IsLength ys n → n ≤ k)
+      → v ≤ w + c * j * quarter + c * c * k * eighth)
+    → ((w k s : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → 𝟘 ≤ s → ((ts : List Triple) → JetBox d ts → plus_seconds 𝟘 ts ≤± k)
+      → (¬ (j ≤ 𝟘) → (ys : List ℝ) (n : ℝ) → Box (values d) ys → IsLength ys n → n ≤ s)
+      → v * v ≤ w * w + c * c * k * eighth + c * s * j * half)
+    → AtMost r v
+
+-- The code of the kink puts its part on the largest end, and gives `chord` the point with that number.
+abbrev pub KinkedBound : (d : List Jet2) (ends : Ivl × Ivl) (h kink result : Float) → Type 1
+KinkedBound d ends h kink r = IsNumber r × (ReadsEnd ends.0 → ReadsEnd ends.1 → IsNumber kink → KinkedLaw d ends h kink r)
+
+abbrev pub VectorBound : (d : List Jet2) (ends : Ivl × Ivl) (h result : Float) → Type 1
+VectorBound d ends h r = KinkedBound d ends h (lit 0) r
+
+-- ---- The bound that does not read the second derivative
+
+-- `z - y` for two vectors `y` and `z` of the box of the first derivatives, where no coordinate of `y` is above that of `z`. The
+-- box also has the vectors with exchanged coordinates, so these differences have the lengths of all differences.
+unfoldable pub Differences : List Jet2 → List ℝ → Type 1
+Differences [] [] = Unit {1}
+Differences (j ∷ d) (x ∷ xs) = ((y z : ℝ) × Holds j.d1 y × Holds j.d1 z × (y ≤ z) × (z - y ≡ x)) × Differences d xs
+Differences _ _ = Lift ⊥
+
+-- The code: from 0 to the width, moved up.
+unfoldable pub Widths : List Jet2 → List Ivl → Type 0
+Widths [] [] = Unit {0}
+Widths (j ∷ d) (w ∷ ws) = ((w.lo ≡ lit 0) × Above (sub binary64 j.d1.hi j.d1.lo) w.hi × (IsNumber (sub binary64 j.d1.hi j.d1.lo) → LostHigh (sub binary64 j.d1.hi j.d1.lo) w.hi)) × Widths d ws
+Widths _ _ = ⊥
+
+unfoldable pub NoNans : List Jet2 → Type 0
+NoNans [] = Unit {0}
+NoNans (j ∷ d) = (IsNumber j.d1.lo × IsNumber j.d1.hi) × NoNans d
+
+-- For each `w` above `p` and `q`, and each `k` that limits the length of all differences of two derivatives in the box:
+-- `v` is at most `w + c k / 4`.
+abbrev pub LipschitzLaw : (d : List Jet2) (ends : Ivl × Ivl) (h result : Float) → Type 1
+LipschitzLaw d ends h r = (p q c v : ℝ) (xs : List ℝ)
+    → Holds ends.0 p → Holds ends.1 q → 𝟘 ≤ c → AtMost h c → Box (values d) xs → IsLength xs v
+    → ((w k : ℝ) → p ≤ w → q ≤ w → 𝟘 ≤ k → ((ys : List ℝ) (n : ℝ) → Differences d ys → IsLength ys n → n ≤ k)
+      → v ≤ w + c * k * quarter)
+    → AtMost r v
+
+-- No derivative can have a NaN end. The width of such an interval is a NaN, and `norm` counts it as 0: the result is then too small.
+abbrev pub LipschitzBound : (d : List Jet2) (ends : Ivl × Ivl) (h result : Float) → Type 1
+LipschitzBound d ends h r = IsNumber r × (ReadsEnd ends.0 → ReadsEnd ends.1 → NoNans d → LipschitzLaw d ends h r)

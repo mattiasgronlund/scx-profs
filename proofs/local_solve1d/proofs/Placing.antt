@@ -13,8 +13,8 @@ from Rattle.local_solve1d.crate.proofs.Entering use Entry, not_over, not_under
 from Rattle.local_solve1d.crate.proofs.Solver use Backed, Holding
 from Rattle.local_solve1d.crate.proofs.SolverSteps use lent_halves, lent_search
 from Rattle.local_solve1d.specs.Contracts use ValidWalls
-from Rattle.local_solve1d.specs.Domain use Allowed, Ending, Placed, Sampled, Within, half, nudge, placing, thousand
-from Rattle.local_solve1d.specs.Formulas use better, cut, goal_of, hair, high, interval_of, kept_in, low, nearer, tight, two as divisor, walled
+from Rattle.local_solve1d.specs.Domain use Allowed, Ending, Factor, Placed, Sampled, Within, half, nudge, placing, thousand
+from Rattle.local_solve1d.specs.Formulas use better, cut, goal_of, hair, high, interval_of, kept_in, limited, low, nearer, tight, two as divisor, walled
 from Rattle.local_solve1d.specs.Solver use Also, BestBy, Brackets, Firsts, Halved, RootBy, Seen, Solves
 from Rattle.local_solve1d.types use Goal, Outcome, Lent, Sample, SolverAlgorithm, Values, Walls
 from Rattle.ranges.specs.Contracts use IfSome
@@ -131,14 +131,22 @@ next_below bounds algorithm e guess t size next new here held entry is long next
     subst⁻¹ (Allowed bounds algorithm) at (subst⁻¹ (λ s. contains e (Ops.◌+◌ t (Ops.◌/◌ s thousand)) nought ≡ false → Allowed bounds algorithm (Ops.◌-◌ t (Ops.◌/◌ s thousand))) long
       (second_below bounds algorithm e guess t held entry is) out)
 
+-- With an interval, the loop uses the limited step.
+pub limited_at : (bounds : Walls) (at : Option Extent1d) (delta d : Float) → at ≡ interval_of bounds
+    → ((e : Extent1d) × (at ≡ Some e) × (delta ≡ limited d e)) ⊎ (at ≡ None) → (e : Extent1d) → bounds ≡ Walls.Wrap e → delta ≡ limited d e
+limited_at bounds at delta d is (inl (e', some, long)) e turns =
+    subst (λ e. delta ≡ limited d e) (some_same (sym some ∙ is ∙ ap interval_of turns)) long
+limited_at bounds at delta d is (inr none) e turns = absurd (grind only (none, is, turns))
+
 -- The walls put each parameter in the domain. A NaN stays.
-pub at_wall : (bounds : Walls) (t : Float) → T (fits binary64 t) → ValidWalls bounds → Placed bounds (walled bounds t)
-at_wall (Walls.Wrap e) t held valid = by_test _ refl
+pub at_wall : (bounds : Walls) (t : Float) → T (fits binary64 t) → ValidWalls bounds
+    → ((e : Extent1d) → bounds ≡ Walls.Wrap e → Placed bounds (wrapped e.min e.max t)) → Placed bounds (walled bounds t)
+at_wall (Walls.Wrap e) t held valid turned = by_test _ refl
   where
     by_test : (b : Bool) → contains e t nought ≡ b → Placed (Walls.Wrap e) (cond b t (wrapped e.min e.max t))
     by_test true is = Placed.inside _ held (inr is)
-    by_test false is = Placed.wraps e t refl
-at_wall (Walls.Clamp e) t held valid = by_test _ _ _ _ refl refl refl refl
+    by_test false is = turned e refl
+at_wall (Walls.Clamp e) t held valid turned = by_test _ _ _ _ refl refl refl refl
   where
     by_test : (b c d n : Bool) → contains e t nought ≡ b → lt t e.min ≡ c → lt e.max t ≡ d → is_nan t ≡ n
         → Placed (Walls.Clamp e) (cond b t (cond c e.min (cond d e.max t)))
@@ -147,19 +155,19 @@ at_wall (Walls.Clamp e) t held valid = by_test _ _ _ _ refl refl refl refl
     by_test false false true _ _ _ _ _ = Placed.at_end _ (inr refl)
     by_test false false false true _ _ _ is = Placed.no_number _ is
     by_test false false false false _ under over is = Placed.inside _ held (inl (not_under t e.min valid.0 is under, not_over t e.max valid.1 is over))
-at_wall (Walls.Below a) t held valid = by_test _ _ refl refl
+at_wall (Walls.Below a) t held valid turned = by_test _ _ refl refl
   where
     by_test : (c n : Bool) → lt t a ≡ c → is_nan t ≡ n → Placed (Walls.Below a) (cond c a t)
     by_test true _ _ _ = Placed.at_end _ refl
     by_test false true _ is = Placed.no_number _ is
     by_test false false under is = Placed.inside _ held (not_under t a valid is under)
-at_wall (Walls.Above a) t held valid = by_test _ _ refl refl
+at_wall (Walls.Above a) t held valid turned = by_test _ _ refl refl
   where
     by_test : (c n : Bool) → lt a t ≡ c → is_nan t ≡ n → Placed (Walls.Above a) (cond c a t)
     by_test true _ _ _ = Placed.at_end _ refl
     by_test false true _ is = Placed.no_number _ is
     by_test false false over is = Placed.inside _ held (not_over t a valid is over)
-at_wall Walls.Free t held valid = Placed.inside _ held tt
+at_wall Walls.Free t held valid turned = Placed.inside _ held tt
 
 mod _ (bounds : Walls) (algorithm : SolverAlgorithm) where
 
@@ -176,8 +184,12 @@ mod _ (bounds : Walls) (algorithm : SolverAlgorithm) where
   pub at_half : (a b new : Float) → new ≡ Ops.◌*◌ half (Ops.◌+◌ a b) → P a → P b → P new
   at_half a b new is one two newton valid = subst⁻¹ (Placed bounds) is (Placed.half_way a b (one newton valid) (two newton valid))
 
-  pub at_step : (t new : Float) → T (fits binary64 t) → new ≡ walled bounds t → P new
-  at_step t new held is newton valid = subst⁻¹ (Placed bounds) is (at_wall bounds t held valid)
+  pub at_step : (a d g delta t new : Float) → P a → Factor g → ((e : Extent1d) → bounds ≡ Walls.Wrap e → delta ≡ limited d e)
+      → t ≡ Ops.◌+◌ a (Ops.◌*◌ delta g) → T (fits binary64 t) → new ≡ walled bounds t → P new
+  at_step a d g delta t new from factor limit moved held is newton valid =
+      subst⁻¹ (Placed bounds) is (at_wall bounds t held valid (λ e turns.
+        subst⁻¹ (λ v. Placed bounds (wrapped e.min e.max v)) (moved ∙ ap (λ s. Ops.◌+◌ a (Ops.◌*◌ s g)) (limit e turns))
+          (Placed.wraps e a d g turns (from newton valid) factor)))
 
   pub at_goal : (goal : Goal) → goal_of algorithm ≡ Some goal → (t : Float) → P t
   at_goal goal is t none _ = absurd (grind only (is, none))
@@ -223,6 +235,10 @@ mod _ (bounds : Walls) (algorithm : SolverAlgorithm) where
     seen_at start sampled t v before after log calls (inl first) = sampled t v first
     seen_at start sampled t v before after log calls (inr known) = call_at t v before after log calls known
 
+    pub curr_at : (start : List (Float × Float)) → Sampled P start → (count : ℕ) (before now : State) (t f : Float) (lower upper : Option Sample)
+        → Holding (placing post P) start count before now t f lower upper → P t
+    curr_at start sampled count before now t f lower upper (log, calls, holds) = seen_at start sampled t f before now log calls holds.lower.1
+
     -- The two ends of a bisection, from the brackets of a state.
     pub ends_at : (start : List (Float × Float)) → Sampled P start → (count : ℕ) (before now : State) (lower upper : Option Sample) (lo hi : Sample)
         → Backed (placing post P) start count before now lower upper → lower ≡ Some lo → upper ≡ Some hi → P lo.t × P hi.t
@@ -254,13 +270,20 @@ mod _ (bounds : Walls) (algorithm : SolverAlgorithm) where
     search_placed passes goal is most before after result (log, calls, ends) =
         (log, calls_placed (λ t none _. absurd (grind only (is, none))) before after log calls, ends)
 
+    -- The calls without a promise for each parameter.
+    calls_only : {Lent Out : Type 0} (post' : Lent → Float → Out → Lent → Type ℓ) (Q : Float → Type 0) (before after : Lent) (log : List (Float × Out))
+        → Calls (placing post' Q) before log after → Calls post' before log after
+    calls_only post' Q before after [] calls = calls
+    calls_only post' Q before after (call ∷ log) (now, calls, (made, _)) = (now, calls_only post' Q before now log calls, made)
+
     -- A search with a borrow of the function.
-    pub placed_search : (passes : E → Bool) (goal : Goal) (most : ℕ) (before borrow : State) (after : Lent State) (result : Result Sample (solve-SolveError E))
+    pub placed_search : {Q : Float → Type 0} (passes : E → Bool) (goal : Goal) (most : ℕ) (before borrow : State) (after : Lent State) (result : Result Sample (solve-SolveError E))
         → (made : Result Sample (solve-SolveError E)) → result ≡ made → (last : State) → last ≡ borrow → Lift {0, ℓ} (after.f.new ≡ after.f.old)
-        → Searched (λ it t r now. post it.f.old t r now.f.old × Lift {0, ℓ} (now.f.new ≡ it.f.new)) passes goal most (record { f = record { old = before; new = borrow } }) result after
+        → Searched (placing (λ it t r now. post it.f.old t r now.f.old × Lift {0, ℓ} (now.f.new ≡ it.f.new)) Q) passes goal most (record { f = record { old = before; new = borrow } }) result after
         → goal_of algorithm ≡ Some goal → Searched (placing post P) passes goal most before made last
-    placed_search passes goal most before borrow after result made is last at ends course there =
-        search_placed passes goal there most before last made (lent_search post passes goal most before borrow after result made is last at ends course)
+    placed_search passes goal most before borrow after result made is last at ends (log, calls, found) there =
+        search_placed passes goal there most before last made (lent_search post passes goal most before borrow after result made is last at ends
+          (log, calls_only (λ it t r now. post it.f.old t r now.f.old × Lift {0, ℓ} (now.f.new ≡ it.f.new)) _ _ _ log calls, found))
 
     mod _ (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) where
 

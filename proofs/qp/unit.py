@@ -15,7 +15,8 @@ UNIT = Unit(
         ("lib", "QpError::kind"): "qp",
         ("lib", "DenseRows::new"): "qp",
         ("lib", "State::run"): "qp",
-        **{("lib", f"<DenseRows<'_> as QpRows>::{n}"): "qp" for n in ("slot_count", "rows_built", "row", "violated")},
+        ("lib", "QpRows::violated"): "qp",
+        **{("lib", f"<DenseRows<'_> as QpRows>::{n}"): "qp" for n in ("slot_count", "rows_built", "row")},
     },
     imports={"qp": {"ErrorKind": "crate::error", "fmath": "crate", "Matrix": "crate::matrix", "sqrt": "crate::vector3d"}},
     known={"qp": {"fmt": "core"}},
@@ -40,16 +41,20 @@ UNIT = Unit(
     left_out={"qp": ("<QpError as fmt::Display>", "<QpError as std::error::Error>")},
     complete=("qp",),
     not_proved=(
+        "`QpRows::rows_built`: the body `0` that Rust gives agrees only with a source that does not count. It is in `impl QpRows for"
+        " DenseRows`, with the promise that the count is 0.",
         "The `Display` and `Debug` impls and the tests have no copy.",
         "`Solved(y)`: each row is \"not violated\" as the code calculates it on doubles, and a NaN is not violated. There is no"
         " bound on the exact slack: the bound of `violation` does not include underflow.",
-        "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite.",
+        "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite. The law `MinimumLaw` is"
+        " for exact numbers and for a point that balances the active rows.",
         "`Infeasible { proven: true }`: only the test of the code on doubles, with the limit 1e-9. It does not say that no `y`"
         " meets the rows. The law `NoneMeets` is for exact numbers and for a row that is exactly the combination.",
         "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
         " `J` passes the trial.",
         "`Infeasible { proven: false }`: nothing about the rows.",
-        "The factor, `J` and the start are the formulas of the code on doubles. That the formulas give `L L' = G` and the"
-        " minimum on exact numbers has no law here.",
+        "The factor, `J` and the start are the formulas of the code on doubles. The laws of `specs/Minimum.antt` give"
+        " `L L' = G`, `J' G J = I` and that the start is the minimum without rows, on exact numbers. There is no bound on the error"
+        " of the doubles.",
     ),
 )

@@ -1,0 +1,134 @@
+-- A bisection in an interval: each call and the result are in the interval, or they are a NaN. There is no limit for a rounding.
+from Prim.Native.Nat use suc, zero, ℕ
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.errors.specs use Name, called
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.specs.Bounded use Roomy, Stays, stays_placed
+from Rattle.local_solve1d.specs.Calls use Bisects
+from Rattle.local_solve1d.specs.Domain use Placed
+from Rattle.local_solve1d.specs.Formulas use better, cut, hair, high, kept_in, low, nearer, tight, two
+from Rattle.local_solve1d.types use Sample, Walls
+from Rattle.ranges.specs.Contracts use Valid
+from Rattle.ranges.specs.Formulas use zero as nought
+from Rattle.ranges.types use Extent1d
+from RattleFloats.Ieee use Float, binary64, eq, fin, fits, inf, lt, nan
+from RattleFloats.Support.Numbers use T
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use Lift, inl, inr
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+above_low : (x : Float) → lt x low ≡ false → lt x nought ≡ false
+above_low (nan _ _ _) above = grind_qf
+above_low (inf _) above = grind_qf
+above_low (fin true zero e) above = grind_qf
+above_low (fin true (suc m) e) above = grind_qf
+above_low (fin false zero e) above = grind_qf
+above_low (fin false (suc m) e) above = grind_qf
+
+pub kept_part : (x : Float) → (lt (kept_in x) nought ≡ false) × (lt hair (kept_in x) ≡ false)
+kept_part x = by_low _ refl
+  where
+    by_high : (b : Bool) → lt high x ≡ b → lt x low ≡ false → (lt (cond b high x) nought ≡ false) × (lt hair (cond b high x) ≡ false)
+    by_high true is above = (grind_qf, grind_qf)
+    by_high false is above = (above_low x above, not_over x is)
+      where
+        not_over : (x : Float) → lt high x ≡ false → lt hair x ≡ false
+        not_over x is = grind_qf
+    by_low : (b : Bool) → lt x low ≡ b → (lt (kept_in x) nought ≡ false) × (lt hair (kept_in x) ≡ false)
+    by_low true is = subst⁻¹ (λ b. let y = cond b low x in (lt (cond (lt high y) high y) nought ≡ false) × (lt hair (cond (lt high y) high y) ≡ false)) is (grind_qf, grind_qf)
+    by_low false is = subst⁻¹ (λ b. let y = cond b low x in (lt (cond (lt high y) high y) nought ≡ false) × (lt hair (cond (lt high y) high y) ≡ false)) is (by_high _ refl is)
+
+pub ok_same : {A E : Type 0} {a b : A} → ◌≡◌ {A = Result A E} (Ok a) (Ok b) → a ≡ b
+ok_same is = grind only is
+
+raise {ℓ} : {A : Type 0} → A → Lift {0, ℓ} A
+raise x = record { lower = x }
+
+-- A call at a parameter of the interval.
+abbrev pub staying {ℓ} : {State Out : Type 0} (post : State → Float → Out → State → Type ℓ) (e : Extent1d) → State → Float → Out → State → Type ℓ
+staying post e before t answer after = post before t answer after × Lift {0, ℓ} (Stays e t)
+
+abbrev pub Sampling : {E : Type 0} → Extent1d → Result Sample (solve-SolveError E) → Type 0
+Sampling e (Ok s) = Stays e s.t
+Sampling e (Err _) = Unit {0}
+
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result Float E → State → Type ℓ) (passes : E → Bool) (says : Float → Float → Bool → Type ℓ)
+    (e : Extent1d) (roomy : Roomy e) (valid : Valid e) where
+
+  abbrev P : Float → Type 0
+  P = Placed (Walls.Clamp e)
+
+  cut_placed : (lo hi : Sample) → P lo.t → P hi.t → P (cut lo hi)
+  cut_placed lo hi one other = let (up, down) = kept_part (Ops.◌/◌ (Ops.neg lo.f) (Ops.◌-◌ hi.f lo.f)) in Placed.part_way _ _ _ one other up down
+
+  better_placed : (b : Bool) (lo hi : Sample) → P lo.t → P hi.t → P (cond b lo hi).t
+  better_placed true _ _ one _ = one
+  better_placed false _ _ _ other = other
+
+  nearer_placed : (b c : Bool) (lo hi : Sample) → P lo.t → P hi.t → P (cond b lo (cond c hi (record { t = Ops.◌/◌ (Ops.◌+◌ lo.t hi.t) two; f = Ops.◌/◌ (Ops.◌+◌ lo.f hi.f) two }))).t
+  nearer_placed true _ _ _ one _ = one
+  nearer_placed false true _ _ _ other = other
+  nearer_placed false false _ _ one other = Placed.middle _ _ one other
+
+  gives_placed : (result : Result Sample (solve-SolveError E)) (s : Sample) → result ≡ Ok s → P s.t → Sampling e result
+  gives_placed result s is at = subst⁻¹ (Sampling e) is (stays_placed e s.t roomy valid at)
+
+  halves_placed : (steps : ℕ) (lo hi : Sample) (before after : State) (result : Result Sample (solve-SolveError E)) → P lo.t → P hi.t
+      → Bisects post passes says steps lo hi before result after → Bisects (staying post e) passes says steps lo hi before result after × Sampling e result
+  halves_placed zero lo hi before after result one other course = (course, gives_placed result (better lo hi) course.lower.0 (better_placed _ lo hi one other))
+  halves_placed (suc most) lo hi before after result one other course =
+      by_end (λ lo' hi' now. halves_placed most lo' hi' now after result) (tight lo hi (cut lo hi)) course
+    where
+      at : P (cut lo hi)
+      at = cut_placed lo hi one other
+      by_value : ((lo' hi' : Sample) (now : State) → P lo'.t → P hi'.t → Bisects post passes says most lo' hi' now result after
+              → Bisects (staying post e) passes says most lo' hi' now result after × Sampling e result)
+          → (v : Float) (now : State) (done above : Bool) → cond done
+            (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+            (cond above
+                (Bisects post passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                (Bisects post passes says most (record { t = cut lo hi; f = v }) hi now result after))
+          → cond done
+            (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+            (cond above
+                (Bisects (staying post e) passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                (Bisects (staying post e) passes says most (record { t = cut lo hi; f = v }) hi now result after)) × Sampling e result
+      by_value again v now true _ rest = (rest, gives_placed result (record { t = cut lo hi; f = v }) rest.lower.0 at)
+      by_value again v now false true rest = again lo (record { t = cut lo hi; f = v }) now one at rest
+      by_value again v now false false rest = again (record { t = cut lo hi; f = v }) hi now at other rest
+      by_end : ((lo' hi' : Sample) (now : State) → P lo'.t → P hi'.t → Bisects post passes says most lo' hi' now result after
+              → Bisects (staying post e) passes says most lo' hi' now result after × Sampling e result)
+          → (ends : Bool)
+          → cond ends (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
+            ((answer : Result Float E) × (now : State) × post before (cut lo hi) answer now × elim answer [
+                | Err e ↦ Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (after ≡ now))
+                | Ok v ↦ (solved : Bool) × says (cut lo hi) v solved × cond (solved || eq v nought)
+                    (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                    (cond (lt nought v)
+                        (Bisects post passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                        (Bisects post passes says most (record { t = cut lo hi; f = v }) hi now result after)) ])
+          → cond ends (Lift {0, ℓ} ((result ≡ Ok (nearer lo hi)) × (after ≡ before)))
+            ((answer : Result Float E) × (now : State) × staying post e before (cut lo hi) answer now × elim answer [
+                | Err e ↦ Lift {0, ℓ} ((operation : Name) × (result ≡ Err (called passes operation e)) × (after ≡ now))
+                | Ok v ↦ (solved : Bool) × says (cut lo hi) v solved × cond (solved || eq v nought)
+                    (Lift {0, ℓ} ((result ≡ Ok (record { t = cut lo hi; f = v })) × (after ≡ now)))
+                    (cond (lt nought v)
+                        (Bisects (staying post e) passes says most lo (record { t = cut lo hi; f = v }) now result after)
+                        (Bisects (staying post e) passes says most (record { t = cut lo hi; f = v }) hi now result after)) ]) × Sampling e result
+      by_end again true course = (course, gives_placed result (nearer lo hi) course.lower.0 (nearer_placed _ _ lo hi one other))
+      by_end again false (Err cause, now, call, rest) =
+          ((Err cause, now, (call, raise (stays_placed e (cut lo hi) roomy valid at)), rest), subst⁻¹ (Sampling e) rest.lower.1 tt)
+      by_end again false (Ok v, now, call, (solved, said, rest)) =
+          let (course, gives) = by_value again v now (solved || eq v nought) (lt nought v) rest in
+          ((Ok v, now, (call, raise (stays_placed e (cut lo hi) roomy valid at)), (solved, said, course)), gives)
+
+  -- For the promise of `solve_by_bisection`. The two start points are doubles in the interval, in one of the two orders, or they are a NaN.
+  pub halves_stay : (steps : ℕ) (lo hi : Sample) (before after : State) (result : Result Sample (solve-SolveError E))
+      → T (fits binary64 lo.t) → T (fits binary64 hi.t) → Stays e lo.t → Stays e hi.t
+      → Bisects post passes says steps lo hi before result after → Bisects (staying post e) passes says steps lo hi before result after × Sampling e result
+  halves_stay steps lo hi before after result fit fit' one other = halves_placed steps lo hi before after result (start lo.t fit one) (start hi.t fit' other)
+    where
+      start : (t : Float) → T (fits binary64 t) → Stays e t → P t
+      start t fit (inl here) = Placed.inside t fit (inr here)
+      start t fit (inr is) = Placed.no_number t is

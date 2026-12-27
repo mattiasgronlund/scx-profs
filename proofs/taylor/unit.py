@@ -21,6 +21,9 @@ UNIT = Unit(
         ("lib", "TmN::points"): "taylor",
         ("lib", "TmN::middles"): "taylor",
         ("lib", "TmN::recip"): "taylor",
+        **{("lib", f"TmN::{n}"): "taylor" for n in ("from_poly", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "sqrt_tm")},
+        **{("lib", f"<TmN<N> as TayScalar>::{n}"): "taylor" for n in ("sqrt_s", "acos_s", "sin_cos_s")},
+        **{("lib", f"<TmN<N> as GnScalar>::{n}"): "taylor" for n in ("of", "is_positive", "sqrt")},
         ("lib", "<TmN<N> as Add>::add"): "taylor",
         ("lib", "<TmN<N> as Sub>::sub"): "taylor",
         ("lib", "<TmN<N> as Mul>::mul"): "taylor",
@@ -39,11 +42,12 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{Add, Div, Mul, Sub}; use interval::{Ivl, Ring};'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{Add, Div, Mul, Sub}; use interval::{Ivl, Ring}; use series::GnScalar; use trig::ring::TayScalar;'
         " ghost { from Rattle.interval.types use Ivl }; ghost { use Rattle.interval.specs as interval_specs };"
-        " ghost { from std.Option use none }; type Real = MaybeNan<f64>; impl<const N: usize> TmN<N> {}",
+        " ghost { use Rattle.series.specs as series_specs }; ghost { use Rattle.trig.specs as trig_specs }; ghost { from std.Option use none }; type Real = MaybeNan<f64>; impl<const N: usize> TmN<N> {}",
     },
     structs={("lib", "TmN"): "taylor"},
+    types={("lib", "Tm"): "taylor"},
     traits={},
     impls={
         ("lib", "<TmN<N> as Add>"): ("taylor", ()),
@@ -51,13 +55,8 @@ UNIT = Unit(
         ("lib", "<TmN<N> as Mul>"): ("taylor", ()),
         ("lib", "<TmN<N> as Div>"): ("taylor", ()),
         ("lib", "<TmN<N> as Ring>"): ("taylor", ()),
-    },
-    left_out={
-        "taylor": (
-            *(f"<TmN<N> as {n}>" for n in ("TayScalar", "GnScalar")),
-            *(f"fn TmN::{f}" for f in ("from_poly", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "sqrt_tm")),
-            "type Tm",
-        ),
+        ("lib", "<TmN<N> as TayScalar>"): ("taylor", ()),
+        ("lib", "<TmN<N> as GnScalar>"): ("taylor", ()),
     },
     complete=("taylor",),
     rattle_only={

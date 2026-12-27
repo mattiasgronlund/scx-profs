@@ -9,7 +9,7 @@ UNIT = Unit(
     generic=True,
     rust={"cdt": CDT, "replay": "crates/scx-algo/src/cdt/replay.rs"},
     rattle={"lib": "proofs/cdt/src/lib.rt", "watch": "proofs/cdt/src/replay.rt"}
-    | {name: f"proofs/cdt/src/{name}.rt" for name in ("constrain", "order", "start", "inside")},
+    | {name: f"proofs/cdt/src/{name}.rt" for name in ("constrain", "order", "start", "inside", "refine")},
     functions={
         ("lib", name): "cdt"
         for name in (
@@ -70,10 +70,14 @@ UNIT = Unit(
             "Point2": "scx_num::vector2d",
         }
     },
-    fixed={},
+    fixed={
+        ("refine", "sin"): "fn sin(x: Real) -> Real"
+        " { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; mod constrain; mod order; mod start; mod'
-        " inside; use order::hilbert_order; use core::cmp::Ordering; use core::num::MaybeNan; use budget::{"
+        " inside; mod refine; use order::hilbert_order; use refine::Refine; use core::cmp::Ordering;"
+        " use core::num::MaybeNan; use budget::{"
         " Budget, Exhausted }; use errors::ErrorKind; use exact_signs::{ incircle, orient2d }; use"
         " ranges::FloatTests; use vectors::Point2; ghost { from Prim.Native.Nat use ◌ - ◌ }; ghost { from"
         " native.List use get_elem? }; ghost { from native.List use take }; ghost { from native.Bool use eqb"
@@ -87,10 +91,14 @@ UNIT = Unit(
         " use crate::{MAX, MIN, Real}; use vectors::Point2;",
         "start": "use core::cmp::Ordering; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
         " use exact_signs::orient2d; use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
+        "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
+        " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, Round, Triangulation,"
+        " check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
         "inside": "use core::cmp::Ordering; use exact_signs::{incircle, orient2d}; use vectors::Point2;"
         " use crate::start::encroaches; use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER}; impl Cdt {}",
     },
     structs={("lib", n): "cdt" for n in ("Tri", "Cdt", "Round", "Triangulation")}
+    | {("refine", "Refine"): "cdt"}
     | {("watch", n): "replay" for n in ("Block", "InsertionCache", "Trace")},
     enums={("lib", n): "cdt" for n in ("CdtError", "Lenient", "Found")} | {("constrain", "Walk"): "cdt"},
     impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ()), ("watch", "<Trace as Watch>"): ("replay", ())},
@@ -105,6 +113,7 @@ UNIT = Unit(
         ("constrain", "Cdt::visit_fan"),
         ("constrain", "Cdt::constrain"),
         ("lib", "Triangulation::split"),
+        ("refine", "Triangulation::refine_kept_observing"),
     ),
     left_out={
         "cdt": (
@@ -112,16 +121,13 @@ UNIT = Unit(
             "<CdtError as std::error::Error>",
             "<Triangulation as fmt::Debug>",
             "fn Triangulation::new_cached",
-            "fn Triangulation::refine_kept",
-            "fn Triangulation::refine_kept_observing",
-            "struct Refine",
         ),
-        "replay": ("fn InsertionCache::build",),
     },
     consts={
         ("lib", "NONE"): "cdt",
         ("lib", "OUTER"): "cdt",
         ("order", "SIDE"): "cdt",
+        ("watch", "BLOCK"): "replay",
     },
     different={
         ("lib", "Cdt::repoint"): ("cdt", "a `for` loop with `break` stands for `iter_mut().find(..)`"),
@@ -133,7 +139,7 @@ UNIT = Unit(
         ("constrain", "Cdt::constrain"): ("cdt", "it is the same, and it calls `Cdt::legalize`"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Cdt::constrain`"),
         ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
-        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
+        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `Triangulation::new_cached` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
         ("constrain", "Cdt::fan"): ("cdt", "the value `Pushes` with its own `impl FnMut` stands for the closure"),
         ("constrain", "Cdt::side"): ("cdt", "the values `Leaves` and `Comes` with their own `impl FnMut` stand for the closures"),
@@ -148,6 +154,9 @@ UNIT = Unit(
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
         ("constrain", "Cdt::unmark"): ("cdt", "it is the same, and it calls `Cdt::side`"),
         ("constrain", "Cdt::crossed"): ("cdt", "it is the same, and it calls `Cdt::fan`"),
+        ("watch", "InsertionCache::build"): ("replay", "it is the same, and it calls `Cdt::insert` and `Cdt::insert_recording`"),
+        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the value `Takes` with its own `impl FnMut` stands for the closure of the fan. The range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust. `HALF` stands for `0.5`, `sin` for `fmath::sin`, and the parameters of the closure of `filter_map` have types here"),
+        ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
         ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
     },
     helpers={
@@ -162,6 +171,10 @@ UNIT = Unit(
         ("constrain", "struct Pushes"): "`Cdt::fan` uses it in place of a closure",
         ("constrain", "struct Leaves"): "`Cdt::side` uses it in place of a closure",
         ("constrain", "struct Comes"): "`Cdt::side` uses it in place of a closure",
+        ("refine", "impl for <Takes<'a> as Drop>"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
+        ("refine", "impl for <Takes<'a> as FnMut<(Round,)>>"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
+        ("refine", "struct Takes"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
+        ("refine", "const HALF"): "a name for `0.5`: only a function of `different` uses it",
         ("order", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
         ("start", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
         ("start", "const THREE"): "a name for `3.0`: only a function of `different` uses it",
@@ -172,8 +185,12 @@ UNIT = Unit(
     ),
     complete=("cdt", "replay"),
     not_proved=(
-        "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
-        "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy, because they use `InsertionCache::build`",
+        "`InsertionCache::build`: the new cache is true again (`Sound`). The caller must know that the old cache is true. An empty cache is true",
+        "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
+        "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
+        " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
+        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
+        "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
         "`Triangulation::build`: which sides are locally Delaunay after all insertions and constraints",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
         "a triangulation with sides that are locally Delaunay has empty circles",
