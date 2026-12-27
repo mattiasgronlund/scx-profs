@@ -38,19 +38,16 @@ UNIT = Unit(
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
     | {
         ("constrain", f"Cdt::{name}"): "cdt"
-        for name in ("visit_fan", "mark", "ahead", )
+        for name in ("visit_fan", "mark", "ahead")
     }
-    | {("inside", f"Cdt::{name}"): "cdt" for name in ("sees", )}
-    | {
-        }
+    | {("inside", "Cdt::sees"): "cdt"}
     | {("start", name): "cdt" for name in ("Cdt::check_enclosed", "circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")}
     | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::insert_recording", "Cdt::insert", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
     | {("constrain", n): "cdt" for n in ("Cdt::clear", "Cdt::constrain", "Cdt::fan", "Cdt::side", "Cdt::unmark", "Cdt::crossed",)}
     | {("inside", n): "cdt" for n in ("Cdt::parity", "Cdt::inside", "Cdt::sides",)}
-    | {("start", n): "cdt" for n in ("Cdt::new",)}
-    | {("watch", n): "replay" for n in ("InsertionCache::build",)},
+    | {("start", n): "cdt" for n in ("Cdt::new",)},
     imports={
         "replay": {
             "Budget": "super",
@@ -80,8 +77,8 @@ UNIT = Unit(
         " { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; mod constrain; mod order; mod start; mod'
-        " inside; mod refine; use order::hilbert_order; use refine::Refine; use core::cmp::Ordering;"
+        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; use replay::InsertionCache; mod constrain; mod order;'
+        " mod start; mod inside; mod refine; use order::hilbert_order; use refine::Refine; use core::cmp::Ordering;"
         " use core::num::MaybeNan; use budget::{"
         " Budget, Exhausted }; use errors::ErrorKind; use exact_signs::{ incircle, orient2d }; use"
         " ranges::FloatTests; use vectors::Point2; ghost { from Prim.Native.Nat use ◌ - ◌ }; ghost { from"
@@ -125,7 +122,6 @@ UNIT = Unit(
             "<CdtError as fmt::Display>",
             "<CdtError as std::error::Error>",
             "<Triangulation as fmt::Debug>",
-            "fn Triangulation::new_cached",
         ),
     },
     consts={
@@ -135,14 +131,16 @@ UNIT = Unit(
         ("watch", "BLOCK"): "replay",
     },
     different={
-        ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
-        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `Triangulation::new_cached` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
+        ("lib", "Triangulation::new"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
+        ("lib", "Triangulation::new_cached"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
+        ("lib", "Triangulation::build"): ("cdt", "the range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
         ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
         ("order", "hilbert_order"): ("cdt", "the range `0..u64::MAX` stands for `0..`, `v % (1 << 32)` stands for `v as u32`, `*a >> 32` stands for `a >> 32` with `a: &u64`, and the result of the closure `at` has a type here"),
         ("order", "hilbert_keys"): ("cdt", "the result of the closure `cell` has a type here, `FloatCast::cast` with a `let` stands for the cast to `u32` before `.min(..)`, and `y.iter_mut()` stands for `&mut y`"),
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
+        ("watch", "InsertionCache::build"): ("replay", "`writer.vertices.clear()` comes after the `collect` of the anchors: `drain(..)` leaves an empty list, but the contract of `collect` in Rattle does not say it"),
         ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
         ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
@@ -163,16 +161,19 @@ UNIT = Unit(
         ("refine", "const HALF"): "a name for `0.5`: only a function of `different` uses it",
         ("order", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
     },
-    signatures=(
-        ("lib", "Triangulation::build"),
-    ),
     complete=("cdt", "replay"),
     not_proved=(
-        "`InsertionCache::build`: the new cache is true again (`Sound`). The caller must know that the old cache is true. An empty cache is true",
-        "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
-        "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
-        " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
-        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
+        "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
+        "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
+        " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
+        " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
+        "`Cdt::insert`, `InsertionCache::build`: for the error `Lost`, the contracts give no cause. The proofs show that no lookup of `InsertionCache::build` itself fails",
+        "`refine_kept`, `refine_kept_observing`: a limit for the rounding error in the test of the angle. `specs/RefineAngles.antt` gives the cause"
+        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` and `specs/RefineReal.antt` give the angle for exact numbers",
+        "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
+        " They are the triangles with a new point, and the triangles of the first region that did not change",
+        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
+        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is not at the place of an end of that side. The proof says that it is on the line and not past an end",
         "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",

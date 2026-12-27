@@ -1,0 +1,436 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RefineTested ⦃this_target : ThisTarget⦄ where
+
+-- Each triangle that the refinement must improve waits in the queue, or it was tested in its present form.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cdt.contracts use refine-Takes-Value as Takes
+from Rattle.cdt.crate.proofs.FanTurn use all_in, ends_of, step_of
+from Rattle.cdt.crate.proofs.Repoints use same?
+from Rattle.cdt.specs.Fans use Called, Met, OneTurn, Walked
+from Rattle.cdt.specs.Mesh use Corner, In, Valid, point, slot
+from Rattle.cdt.specs.Refine use Touched
+from Rattle.cdt.specs.RefineAngles use After, Cause, Caused, Formed, Marks, NewAt, Passed, SameAt, Worked, flat, little, present, refused, wide
+from Rattle.cdt.specs.Regions use RegionsOf, Sided, circumcentre, is_inner, region
+from Rattle.cdt.specs.Steps use plain, point_at, tri_at
+from Rattle.cdt.types use Cdt, Lenient, Round, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use Ok
+from native.List use drop, get_elem?, length, length-set, replicate, set, take
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], append_assoc, append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+in_left : (xs ys : List ℕ) (t : ℕ) → In t xs → In t (xs ++ ys)
+in_left [] ys t h = absurd h
+in_left (x ∷ xs) ys t (inl is) = inl is
+in_left (x ∷ xs) ys t (inr h) = inr (in_left xs ys t h)
+
+in_right : (xs ys : List ℕ) (t : ℕ) → In t ys → In t (xs ++ ys)
+in_right [] ys t h = h
+in_right (x ∷ xs) ys t h = inr (in_right xs ys t h)
+
+abbrev pub names : List Round → List ℕ
+names = map (λ (r : Round). r.t)
+
+met_name : (rs : List Round) (t : ℕ) → Met t rs → In t (names rs)
+met_name [] t h = absurd h
+met_name (r ∷ rs) t (inl is) = inl is
+met_name (r ∷ rs) t (inr h) = inr (met_name rs t h)
+
+taken_off : (queue : List ℕ) (t s : ℕ) → get_elem? queue 0 ≡ some t → In s queue → (s ≡ t) ⊎ In s (drop 1 queue)
+taken_off [] t s first h = absurd h
+taken_off (x ∷ queue) t s first (inl is) = inl (is ∙ some-injective x t first)
+taken_off (x ∷ queue) t s first (inr h) = inr h
+
+known_at : (l : List Bool) (t : ℕ) → is_inner l t ≡ true → get_elem? l t ≡ some true
+known_at l t is = pick (get_elem? l t) is where
+    pick : (o : Option Bool) → elim o [ some b ↦ b | none ↦ false ] ≡ true → o ≡ some true
+    pick (some b) h = ap some h
+    pick none h = absurd (false≢true h)
+
+inner_at : (l : List Bool) (t : ℕ) → get_elem? l t ≡ some true → is_inner l t ≡ true
+inner_at l t is = grind only is
+
+pub inner_low : (l : List Bool) (t : ℕ) → is_inner l t ≡ true → t < length l
+inner_low l t is = at_bound l t (known_at l t is)
+
+pub more_false : (l : List Bool) (n t : ℕ) → is_inner (l ++ replicate n false) t ≡ is_inner l t
+unfolding replicate
+more_false [] zero t = refl
+more_false [] (suc n) zero = refl
+more_false [] (suc n) (suc t) = more_false [] n t
+more_false (x ∷ l) n zero = refl
+more_false (x ∷ l) n (suc t) = more_false l n t
+
+set_true : (l : List Bool) (i t : ℕ) → is_inner l t ≡ true → is_inner (set l i true) t ≡ true
+set_true l i t is = elim (same? t i) [
+  | inl e ↦ inner_at (set l i true) t (ap (get_elem? (set l i true)) e ∙ at_set_same l i true (subst (λ t. t < length l) e (inner_low l t is)))
+  | inr other ↦ inner_at (set l i true) t (at_set_other l i t true other ∙ known_at l t is)
+]
+
+set_false : (l : List Bool) (i t : ℕ) → is_inner (set l i true) t ≡ true → (t ≡ i) ⊎ (is_inner l t ≡ true)
+set_false l i t is = elim (same? t i) [
+  | inl e ↦ inl e
+  | inr other ↦ inr (inner_at l t (sym (at_set_other l i t true other) ∙ known_at (set l i true) t is))
+]
+
+-- ---- The visits of the triangles round a new point
+-- One visit marks the triangle and puts it in the queue.
+pub record Visits (it : Takes) (rounds : List Round) (after : Takes) : Type 0 where
+  pub size : length after.inner.old ≡ length it.inner.old
+  pub queue : after.queue.old ≡ it.queue.old ++ names rounds
+  pub kept : (t : ℕ) → is_inner it.inner.old t ≡ true → is_inner after.inner.old t ≡ true
+  pub marked : (t : ℕ) → Met t rounds → t < length it.inner.old → is_inner after.inner.old t ≡ true
+  pub only : (t : ℕ) → is_inner after.inner.old t ≡ true → Met t rounds ⊎ (is_inner it.inner.old t ≡ true)
+  pub ends : (after.inner.new ≡ it.inner.new) × (after.queue.new ≡ it.queue.new)
+
+abbrev pub Taken : (it : Takes) (r : Round) (after : Takes) → Type 0
+Taken it r after =
+    (after.queue.old ≡ it.queue.old ++ r.t ∷ []) × (after.queue.new ≡ it.queue.new) × (after.inner.new ≡ it.inner.new)
+    × (length after.inner.old ≡ length it.inner.old) × (after.inner.old ≡ set it.inner.old r.t true)
+
+pub visited {ℓ} : (post : Takes → Round → Unit {0} → Takes → Type ℓ)
+    → ((it : Takes) (r : Round) (after : Takes) → post it r tt after → Taken it r after)
+    → (it : Takes) (rounds : List Round) (after : Takes) → Called post it rounds after → Visits it rounds after
+visited post gives it [] after same = subst (Visits it []) (sym same.lower) (record {
+  size = refl;
+  queue = sym (append-nil it.queue.old);
+  kept = λ t is. is;
+  marked = λ t met. absurd met;
+  only = λ t is. inr is;
+  ends = (refl, refl);
+})
+visited post gives it (r ∷ rs) after (next, first, rest) =
+    let (one, still, still', size, sets) = gives it r next first in
+    let all = visited post gives next rs after rest in
+    let at : (t : ℕ) → is_inner (set it.inner.old r.t true) t ≡ true → is_inner next.inner.old t ≡ true =
+        λ t is. subst (λ l. is_inner l t ≡ true) (sym sets) is in
+    record {
+      size = all.size ∙ size;
+      queue = all.queue ∙ ap (λ l. l ++ names rs) one ∙ append_assoc it.queue.old (r.t ∷ []) (names rs);
+      kept = λ t is. all.kept t (at t (set_true it.inner.old r.t t is));
+      marked = λ t met low. elim met [
+        | inl is ↦ all.kept t (at t (inner_at (set it.inner.old r.t true) t
+            (ap (get_elem? (set it.inner.old r.t true)) is ∙ at_set_same it.inner.old r.t true (subst (λ t. t < length it.inner.old) is low))))
+        | inr met ↦ all.marked t met (subst (λ n. t < n) (sym size) low)
+      ];
+      only = λ t is. elim (all.only t is) [
+        | inl met ↦ inl (inr met)
+        | inr is ↦ elim (set_false it.inner.old r.t t (subst (λ l. is_inner l t ≡ true) sets is)) [
+          | inl e ↦ inl (inl e)
+          | inr was ↦ inr was
+        ]
+      ];
+      ends = (all.ends.0 ∙ still', all.ends.1 ∙ still);
+    }
+
+-- ---- The corners
+met_corner : (g : Cdt) → Valid g → (v s : ℕ) (rs : List Round) (u t : ℕ) → Walked g.tris v s rs u → Met t rs
+    → (tri : Tri) × (get_elem? g.tris t ≡ some tri) × Corner tri v
+met_corner g valid v s [] u t walk met = absurd met
+met_corner g valid v s (r ∷ rs) u t (is, (w, first, rest)) (inl here) =
+    let one = step_of g valid v r w first in
+    (one.tri, ap (get_elem? g.tris) here ∙ one.at, (ends_of g valid r.t one.tri one.at one.z v w one.m one.back).1)
+met_corner g valid v s (r ∷ rs) u t (is, (w, first, rest)) (inr met) = met_corner g valid v w rs u t rest met
+
+in_front : (p more : List Point2) (i : ℕ) (q : Point2) → get_elem? p i ≡ some q → get_elem? (p ++ more) i ≡ some q
+in_front [] more i q is = absurd (grind only is)
+in_front (x ∷ p) more zero q is = is
+in_front (x ∷ p) more (suc i) q is = in_front p more i q is
+
+point_stays : (p more : List Point2) (v : ℕ) → slot v < length p → point (p ++ more) v ≡ point p v
+point_stays p more v low = let (q, is) = has_some p (slot v) low in grind only (is, in_front p more (slot v) q is)
+
+at_end : (p : List Point2) (i : ℕ) (q : Point2) → i ≡ length p → get_elem? (p ++ q ∷ []) i ≡ some q
+at_end [] zero q is = refl
+at_end [] (suc i) q is = absurd (omega only is)
+at_end (x ∷ p) zero q is = absurd (omega only is)
+at_end (x ∷ p) (suc i) q is = at_end p i q (omega only is)
+
+new_point : (p : List Point2) (n : ℕ) (q : Point2) → length p ≡ n + 3 → n < 4294967293 → point (p ++ plain q ∷ []) n ≡ plain q
+new_point p n q long few = grind only (at_end p (slot n) (plain q) (omega only (long, few)))
+
+-- A corner of a triangle is a point of the mesh, and it stays where it is.
+corner_stays : (old new : Cdt) → Valid old → After old new → (t : ℕ) (tri : Tri) → get_elem? old.tris t ≡ some tri → (v : ℕ) → Corner tri v
+    → point new.p v ≡ point old.p v
+corner_stays old new valid (points, p-is, _) t tri at v corner =
+    let (_, low) = (valid.sized.shape t tri at).known v corner in
+    ap (λ p. point p v) p-is ∙ point_stays old.p (map plain points) v (omega only (low, valid.sized.points))
+
+plain_all : (xs ys : List Point2) → map plain (xs ++ ys) ≡ map plain xs ++ map plain ys
+plain_all [] ys = refl
+plain_all (x ∷ xs) ys = ap (λ l. plain x ∷ l) (plain_all xs ys)
+
+long_both : (xs ys : List Point2) → length (xs ++ ys) ≡ length xs + length ys
+long_both [] ys = omega
+long_both (x ∷ xs) ys = omega only (long_both xs ys)
+
+pub after_after : (a b c : Cdt) → After a b → After b c → After a c
+after_after a b c (xs, p-is, n-is) (ys, p-is', n-is') =
+    (xs ++ ys, p-is' ∙ ap (λ p. p ++ map plain ys) p-is ∙ append_assoc a.p (map plain xs) (map plain ys) ∙ ap (λ l. a.p ++ l) (sym (plain_all xs ys)),
+      omega only (n-is, n-is', long_both xs ys))
+
+pub after_self : (g : Cdt) → After g g
+after_self g = ([], sym (append-nil g.p), omega)
+
+-- ---- What stays true when the mesh gets more points
+later_new : (old now next : Cdt) → After now next → (t : ℕ) (tri was : Tri) → get_elem? next.tris t ≡ some tri → get_elem? now.tris t ≡ some was
+    → tri.v ≡ was.v → NewAt old now t → NewAt old next t
+later_new old now next (points, _, n-is) t tri was at at' same (tri', v, at'', corner, low, high) =
+    let is : tri' ≡ was = some-injective tri' was (sym at'' ∙ at') in
+    (tri, v, at, subst (In v) (ap (λ (t : Tri). t.v) is ∙ sym same) corner, low, omega only (high, n-is))
+
+later_same : (old now next : Cdt) (t : ℕ) (tri was : Tri) → get_elem? next.tris t ≡ some tri → get_elem? now.tris t ≡ some was
+    → tri.v ≡ was.v → SameAt old now t → SameAt old next t
+later_same old now next t tri was at at' same (tri', first, at'', there, same') =
+    let is : tri' ≡ was = some-injective tri' was (sym at'' ∙ at') in
+    (tri, first, at, there, same ∙ ap (λ (t : Tri). t.v) (sym is) ∙ same')
+
+earlier_same : (old now next : Cdt) (t : ℕ) (tri was : Tri) → get_elem? next.tris t ≡ some tri → get_elem? now.tris t ≡ some was
+    → tri.v ≡ was.v → SameAt old next t → SameAt old now t
+earlier_same old now next t tri was at at' same (tri', first, at'', there, same') =
+    let is : tri' ≡ tri = some-injective tri' tri (sym at'' ∙ at) in
+    (was, first, at', there, sym same ∙ ap (λ (t : Tri). t.v) (sym is) ∙ same')
+
+passed_later : (old mid now next : Cdt) (first inner : List Bool) → After now next → Passed old mid now first inner → Passed old mid next first inner
+passed_later old mid now next first inner more so = record {
+  valid = so.valid;
+  tiled = so.tiled;
+  before = so.before;
+  after = after_after mid now next so.after more;
+  marks = so.marks;
+}
+
+cause_later : (old now next : Cdt) (first : List Bool) (small limit : Float) (t : ℕ) (v : List ℕ) (a b c : Point2) → Valid now → After now next
+    → Cause old now first small limit t v a b c → Cause old next first small limit t v a b c
+cause_later old now next first small limit t v a b c valid more (flat is) = flat is
+cause_later old now next first small limit t v a b c valid more (little is) = little is
+cause_later old now next first small limit t v a b c valid more (wide q is far) = wide q is far
+cause_later old now next first small limit t v a b c valid more (refused q is mid inner so tri at same stops) =
+    refused q is mid inner (passed_later old mid now next first inner more so) tri at same stops
+cause_later old now next first small limit t v a b c valid (points, p-is, n-is) (present q is w low high there) =
+    present q is w low (omega only (high, n-is))
+      (ap (λ p. point p w) p-is ∙ point_stays now.p (map plain points) w (omega only (high, valid.sized.points, valid.sized.room)) ∙ there)
+-- The points of the corners do not change.
+caused_later : (old now next : Cdt) (first : List Bool) (small limit : Float) (t : ℕ) → Valid now → After now next
+    → (tri was : Tri) → get_elem? next.tris t ≡ some tri → get_elem? now.tris t ≡ some was → tri.v ≡ was.v
+    → Caused old now first small limit t → Caused old next first small limit t
+caused_later old now next first small limit t valid more tri was at at' same cause tri' a b c there corners =
+    let is : tri' ≡ tri = some-injective tri' tri (sym there ∙ at) in
+    let v-is : was.v ≡ tri'.v = sym (ap (λ (t : Tri). t.v) is ∙ same) in
+    let corners' : was.v ≡ a ∷ b ∷ c ∷ [] = v-is ∙ corners in
+    let stays : (v : ℕ) → In v (a ∷ b ∷ c ∷ []) → point now.p v ≡ point next.p v =
+        λ v h. sym (corner_stays now next valid more t was at' v (subst (In v) (sym corners') h)) in
+    let so = cause_later old now next first small limit t was.v _ _ _ valid more (cause was a b c at' corners') in
+    let so = subst (λ v. Cause old next first small limit t v (point now.p a) (point now.p b) (point now.p c)) v-is so in
+    let so = subst (λ p. Cause old next first small limit t tri'.v p (point now.p b) (point now.p c)) (stays a (inl refl)) so in
+    let so = subst (λ p. Cause old next first small limit t tri'.v (point next.p a) p (point now.p c)) (stays b (inr (inl refl))) so in
+    subst (λ p. Cause old next first small limit t tri'.v (point next.p a) (point next.p b) p) (stays c (inr (inr (inl refl)))) so
+
+-- ---- The state of the loop
+pub record Tested (old now : Cdt) (first inner : List Bool) (queue : List ℕ) (small limit : Float) : Type 0 where
+  pub marks : Marks old now first inner
+  pub forms : Formed old now
+  pub causes : (t : ℕ) → is_inner inner t ≡ true → In t queue ⊎ Caused old now first small limit t
+
+region_long : (n : ℕ) (tris : List Tri) (side : List ℕ) → length side ≡ length tris → length (region n tris side) ≡ length tris
+region_long n [] side is = refl
+region_long n (tri ∷ tris) [] is = absurd (omega only is)
+region_long n (tri ∷ tris) (s ∷ side) is = omega only (region_long n tris side (omega only is))
+
+pub regions_long : (old : Cdt) (lenient : Lenient) (first : List Bool) → RegionsOf old.n old.tris old.at lenient first → length first ≡ length old.tris
+regions_long old lenient first (side, sided, is) = ap length is ∙ region_long old.n old.tris side sided.size
+
+-- Before the loop all triangles of the region wait.
+pub tested_first : (old : Cdt) (lenient : Lenient) (first : List Bool) (queue : List ℕ) (small limit : Float) → RegionsOf old.n old.tris old.at lenient first
+    → ((t : ℕ) → is_inner first t ≡ true → In t queue) → Tested old old first first queue small limit
+tested_first old lenient first queue small limit (side, sided, is) all =
+    let size : length first ≡ length old.tris = regions_long old lenient first (side, sided, is) in
+    let same : (t : ℕ) → t < length old.tris → SameAt old old t = λ t low. let (tri, at) = has_some old.tris t low in (tri, tri, at, at, refl) in
+    record {
+      marks = record {
+        size = size;
+        says = λ t is. inr (is, same t (omega only (inner_low first t is, size)));
+        has = λ t (h : Worked old old first t). elim h [
+          | inl (_, _, _, _, low, high) ↦ absurd (omega only (low, high))
+          | inr (is, _) ↦ is
+        ];
+      };
+      forms = λ t low. inr (same t low);
+      causes = λ t is. inl (all t is);
+    }
+
+mod _ (old now : Cdt) (first inner : List Bool) (small limit : Float) where
+  -- The first triangle of the queue leaves it. It has a cause, or the list does not mark it.
+  pub tested_off : (queue rest : List ℕ) (t : ℕ) → get_elem? queue 0 ≡ some t → rest ≡ drop 1 queue
+      → Tested old now first inner queue small limit → (is_inner inner t ≡ true → Caused old now first small limit t)
+      → Tested old now first inner rest small limit
+  tested_off queue rest t head is so cause = record {
+    marks = so.marks;
+    forms = so.forms;
+    causes = λ s marked. elim (so.causes s marked) [
+      | inr has ↦ inr has
+      | inl waits ↦ elim (taken_off queue t s head waits) [
+        | inl same ↦ inr (subst (Caused old now first small limit) (sym same) (cause (subst (λ s. is_inner inner s ≡ true) same marked)))
+        | inr later ↦ inl (subst (In s) (sym is) later)
+      ]
+    ];
+  }
+
+  -- One new point q: the triangles round it wait, and the other triangles stay.
+  pub tested_more : (next : Cdt) (q : Point2) (queue rest : List ℕ) (t start : ℕ) (rounds : List Round) (it after : Takes)
+      → Valid now → Valid next → next.p ≡ now.p ++ map plain (q ∷ []) → next.n ≡ now.n + 1 → old.n ≤ now.n
+      → Touched now.n now.tris next.tris → length now.tris ≤ length next.tris → OneTurn next now.n
+      → rounds ≢ [] → Walked next.tris now.n start rounds start
+      → length it.inner.old ≡ length next.tris → ((s : ℕ) → is_inner it.inner.old s ≡ is_inner inner s) → it.queue.old ≡ rest
+      → Visits it rounds after
+      → get_elem? queue 0 ≡ some t → rest ≡ drop 1 queue
+      → ((tri : Tri) (a b c : ℕ) → get_elem? now.tris t ≡ some tri → tri.v ≡ a ∷ b ∷ c ∷ []
+        → circumcentre (point now.p a) (point now.p b) (point now.p c) ≡ some q)
+      → Tested old now first inner queue small limit
+      → Tested old next first after.inner.old after.queue.old small limit
+  unfolding Touched
+  tested_more next q queue rest t start rounds it after valid valid' p-is n-is grew touched longer one some_round walk size same queue-is visits head rest-is centre so =
+      let more : After now next = (q ∷ [], p-is, n-is) in
+      let round : (s : ℕ) (tri : Tri) → get_elem? next.tris s ≡ some tri → Corner tri now.n → Met s rounds =
+          λ s tri at corner. all_in next valid' now.n one start rounds some_round walk s tri at corner in
+      let marks : Marks old next first after.inner.old = record {
+        size = visits.size ∙ size;
+        says = λ s is. elim (visits.only s is) [
+          | inl met ↦ let (tri, at, corner) = met_corner next valid' now.n start rounds start s walk met in
+            inl (tri, now.n, at, corner, grew, omega only n-is)
+          | inr was ↦
+            let was : is_inner inner s ≡ true = sym (same s) ∙ was in
+            let (tri, at) = has_some next.tris s (omega only (inner_low inner s was, so.marks.size, longer)) in
+            elim (touched s tri at) [
+              | inl corner ↦ inl (tri, now.n, at, corner, grew, omega only n-is)
+              | inr (tri', at', v-is) ↦ elim (so.marks.says s was) [
+                | inl new ↦ inl (later_new old now next more s tri tri' at at' v-is new)
+                | inr (is, stays) ↦ inr (is, later_same old now next s tri tri' at at' v-is stays)
+              ]
+            ]
+        ];
+        has = λ s h.
+          let low : s < length next.tris = elim h [
+            | inl (tri, _, at, _, _, _) ↦ at_bound next.tris s at
+            | inr (_, (tri, _, at, _, _)) ↦ at_bound next.tris s at ] in
+          let (tri, at) = has_some next.tris s low in
+          let round' : Corner tri now.n → is_inner after.inner.old s ≡ true = λ corner. visits.marked s (round s tri at corner) (omega only (low, size)) in
+          let stays : is_inner inner s ≡ true → is_inner after.inner.old s ≡ true = λ was. visits.kept s (same s ∙ was) in
+          elim (touched s tri at) [
+            | inl corner ↦ round' corner
+            | inr (tri', at', v-is) ↦ elim h [
+              | inl (tri'', v, at'', corner, low', high) ↦
+                let is : tri'' ≡ tri = some-injective tri'' tri (sym at'' ∙ at) in
+                let corner' : Corner tri v = subst (λ tri. Corner tri v) is corner in
+                elim (same? v now.n) [
+                  | inl last ↦ round' (subst (Corner tri) last corner')
+                  | inr other ↦ stays (so.marks.has s (inl (tri', v, at', subst (In v) v-is corner', low', omega only (high, n-is, other))))
+                ]
+              | inr (is, same) ↦ stays (so.marks.has s (inr (is, earlier_same old now next s tri tri' at at' v-is same)))
+            ]
+          ];
+      } in
+      record {
+        marks = marks;
+        forms = λ s low.
+          let (tri, at) = has_some next.tris s low in
+          elim (touched s tri at) [
+            | inl corner ↦ inl (tri, now.n, at, corner, grew, omega only n-is)
+            | inr (tri', at', v-is) ↦ elim (so.forms s (at_bound now.tris s at')) [
+              | inl new ↦ inl (later_new old now next more s tri tri' at at' v-is new)
+              | inr stays ↦ inr (later_same old now next s tri tri' at at' v-is stays)
+            ]
+          ];
+        causes = λ s is.
+          let (tri, at) = has_some next.tris s (omega only (inner_low after.inner.old s is, marks.size)) in
+          let waits : In s rest → In s after.queue.old = λ h. subst (In s) (sym (visits.queue ∙ ap (λ l. l ++ names rounds) queue-is)) (in_left rest (names rounds) s h) in
+          let turns : Met s rounds → In s after.queue.old =
+              λ met. subst (In s) (sym (visits.queue ∙ ap (λ l. l ++ names rounds) queue-is)) (in_right rest (names rounds) s (met_name rounds s met)) in
+          elim (visits.only s is) [
+            | inl met ↦ inl (turns met)
+            | inr was ↦
+              let was : is_inner inner s ≡ true = sym (same s) ∙ was in
+              elim (touched s tri at) [
+                | inl corner ↦ inl (turns (round s tri at corner))
+                | inr (tri', at', v-is) ↦ elim (so.causes s was) [
+                  | inr cause ↦ inr (caused_later old now next first small limit s valid more tri tri' at at' v-is cause)
+                  | inl waiting ↦ elim (taken_off queue t s head waiting) [
+                    | inr later ↦ inl (waits (subst (In s) (sym rest-is) later))
+                    | inl popped ↦ inr (stayed s popped tri tri' at at' v-is)
+                  ]
+                ]
+              ]
+          ];
+      }
+    where
+      stayed : (s : ℕ) → s ≡ t → (tri was : Tri) → get_elem? next.tris s ≡ some tri → get_elem? now.tris s ≡ some was → tri.v ≡ was.v
+          → Caused old next first small limit s
+      stayed s popped tri was at at' v-is tri' a b c there corners =
+          let is : tri' ≡ tri = some-injective tri' tri (sym there ∙ at) in
+          let corners' : was.v ≡ a ∷ b ∷ c ∷ [] = sym v-is ∙ ap (λ (t : Tri). t.v) (sym is) ∙ corners in
+          let stays : (v : ℕ) → In v (a ∷ b ∷ c ∷ []) → point next.p v ≡ point now.p v =
+              λ v h. corner_stays now next valid (q ∷ [], p-is, n-is) s was at' v (subst (In v) (sym corners') h) in
+          let known : circumcentre (point next.p a) (point next.p b) (point next.p c) ≡ some q =
+              grind only (centre was a b c (subst (λ s. get_elem? now.tris s ≡ some was) popped at') corners', stays a (inl refl), stays b (inr (inl refl)), stays c (inr (inr (inl refl)))) in
+          present q known now.n grew (omega only n-is) (ap (λ p. point p now.n) p-is ∙ new_point now.p now.n q valid.sized.points (omega only valid.sized.room))
+
+-- `resize` puts `false` at the new places.
+long_false : (l : List Bool) (n : ℕ) → length (l ++ replicate n false) ≡ length l + n
+unfolding replicate
+long_false [] zero = refl
+long_false [] (suc n) = omega only (long_false [] n)
+long_false (x ∷ l) n = omega only (long_false l n)
+
+whole : (n : ℕ) (l : List Bool) → length l ≤ n → take n l ≡ l
+whole zero [] _ = refl
+whole (suc n) [] _ = refl
+whole zero (x ∷ l) short = absurd (omega only short)
+whole (suc n) (x ∷ l) short = ap (λ l. x ∷ l) (whole n l (omega only short))
+
+pub resized : (inner new more : List Bool) (n : ℕ) → length inner ≤ n → more ≡ replicate (n - length inner) false → new ≡ take n inner ++ more
+    → (length new ≡ n) × ((s : ℕ) → is_inner new s ≡ is_inner inner s)
+resized inner new more n fits all is =
+    let made : new ≡ inner ++ replicate (n - length inner) false = is ∙ ap (λ l. l ++ more) (whole n inner fits) ∙ ap (λ l. inner ++ l) all in
+    (omega only (ap length made, long_false inner (n - length inner), fits),
+      λ s. ap (λ l. is_inner l s) made ∙ more_false inner (n - length inner) s)
+
+pub none_waits : (queue : List ℕ) → get_elem? queue 0 ≡ none → (t : ℕ) → In t queue → ⊥
+none_waits [] gone t h = absurd h
+none_waits (x ∷ queue) gone t h = absurd (grind only gone)
+
+-- ---- The triangle that the code tests
+-- The corners that the code reads
+pub corners_are : (g : Cdt) (t : ℕ) (tri : Tri) (a b c : ℕ) (pa pb pc : Point2) → tri_at g.tris t ≡ Ok tri
+    → get_elem? tri.v 0 ≡ some a → get_elem? tri.v 1 ≡ some b → get_elem? tri.v 2 ≡ some c
+    → point_at g.p a ≡ Ok pa → point_at g.p b ≡ Ok pb → point_at g.p c ≡ Ok pc
+    → (tri' : Tri) (a' b' c' : ℕ) → get_elem? g.tris t ≡ some tri' → tri'.v ≡ a' ∷ b' ∷ c' ∷ []
+    → (tri ≡ tri') × (pa ≡ point g.p a') × (pb ≡ point g.p b') × (pc ≡ point g.p c')
+corners_are g t tri a b c pa pb pc at ia ib ic ea eb ec tri' a' b' c' there corners =
+    let is : tri ≡ tri' = grind only (at, there) in
+    let v : tri.v ≡ a' ∷ b' ∷ c' ∷ [] = ap (λ (t : Tri). t.v) is ∙ corners in
+    let a-is : a ≡ a' = grind only (ia, v) in
+    let b-is : b ≡ b' = grind only (ib, v) in
+    let c-is : c ≡ c' = grind only (ic, v) in
+    (is, read a a' pa ea a-is, read b b' pb eb b-is, read c c' pc ec c-is)
+  where
+    read : (v v' : ℕ) (q : Point2) → point_at g.p v ≡ Ok q → v ≡ v' → q ≡ point g.p v'
+    read v v' q is same = sym (grind (is)) ∙ ap (point g.p) same
+
+pub caused_here : (g : Cdt) (t : ℕ) (tri : Tri) (a b c : ℕ) (pa pb pc : Point2) → tri_at g.tris t ≡ Ok tri
+    → get_elem? tri.v 0 ≡ some a → get_elem? tri.v 1 ≡ some b → get_elem? tri.v 2 ≡ some c
+    → point_at g.p a ≡ Ok pa → point_at g.p b ≡ Ok pb → point_at g.p c ≡ Ok pc
+    → (old : Cdt) (first : List Bool) (small limit : Float)
+    → (get_elem? g.tris t ≡ some tri → Cause old g first small limit t tri.v pa pb pc) → Caused old g first small limit t
+caused_here g t tri a b c pa pb pc at ia ib ic ea eb ec old first small limit cause tri' a' b' c' there corners =
+    let (is, ea', eb', ec') = corners_are g t tri a b c pa pb pc at ia ib ic ea eb ec tri' a' b' c' there corners in
+    let so = cause (there ∙ ap some (sym is)) in
+    let so = subst (λ (tri : Tri). Cause old g first small limit t tri.v pa pb pc) is so in
+    let so = subst (λ p. Cause old g first small limit t tri'.v p pb pc) ea' so in
+    let so = subst (λ p. Cause old g first small limit t tri'.v (point g.p a') p pc) eb' so in
+    subst (λ p. Cause old g first small limit t tri'.v (point g.p a') (point g.p b') p) ec' so

@@ -44,6 +44,7 @@ impl Block {
                 ⊎ ((e ≡ types.Exhausted (record { limit = budget.old.limit })) × (self.now.work ≡ 0) × (budget.old.limit < budget.old.used)))
         }
         ensures points { (t.new.p ≡ t.old.p) × (t.new.n ≡ t.old.n) }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
     {
         let stable = |v| same.get(slot(v)) == Some(&true);
         if self.work > budget.remaining()
@@ -74,6 +75,8 @@ pub struct InsertionCache {
     points: Arc<[Point2]>,
     blocks: Vec<Arc<Block>>,
     reused: usize,
+    // Each block is true at its place. The fields are private, and each function keeps this promise.
+    ghost sound: { specs.Truths points blocks },
 }
 
 impl InsertionCache {
@@ -110,12 +113,16 @@ impl InsertionCache {
         requires valid { specs.Valid t.old }
         requires few { length order.now < 536870911 }
         requires begins { length t.old.tris ≡ 1 }
-        requires sound { specs.Sound self.old }
         ensures inserts { result ≡ Ok tt → specs.Row specs.blind specs.mute t.old order.now tt budget.old t.new tt budget.new }
         ensures valid { result ≡ Ok tt → specs.Valid t.new }
         ensures points { (t.new.p ≡ t.old.p) × (t.new.n ≡ t.old.n) }
         ensures caches { result ≡ Ok tt → (self.new.points ≡ t.old.p) × (self.new.reused ≤ length order.now) }
         ensures fails { (e : types.CdtError) → result ≡ Err e → self.new ≡ self.old }
+        // An error is the first error of the single insertions. For `Lost`, the contract gives no cause: `Cdt::insert` gives none.
+        ensures stops {
+            (e : types.CdtError) → result ≡ Err e → specs.Stops t.old order.now budget.old t.new budget.new e
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
     {
         let same = self
             .points
@@ -179,6 +186,8 @@ impl InsertionCache {
                 .drain(..)
                 .map(|v| Ok((v, *t.at.get(slot(v)).ok_or(CdtError::Lost)?)))
                 .collect::<Result<Vec<_>, CdtError>>()?;
+            // Only in Rattle: `drain(..)` leaves an empty list, but the contract of `collect` does not say it.
+            writer.vertices.clear();
             footprint += writer.before.len();
             blocks.push(Arc::new(Block {
                 start,

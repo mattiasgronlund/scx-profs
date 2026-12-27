@@ -1,0 +1,162 @@
+from RattleGenerated.Prelude use ThisTarget
+mod CacheBlocks ⦃this_target : ThisTarget⦄ where
+
+-- Why the blocks of the new cache are true: a new block has the notes of its insertions, and an old block that fits stays
+-- true for the new points.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.Place use together
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.ReplayTheorem use replays
+from Rattle.cdt.specs.Cache use Marks, True, Truths
+from Rattle.cdt.specs.Mesh use Finite, Valid, point, slot
+from Rattle.cdt.specs.Regions use Same2
+from Rattle.cdt.specs.Replay use Every, Fits, Kept, Stable, Strays, replayed
+from Rattle.cdt.specs.ReplayRuns use Changes, Clean, Records, Row, blind, jots, mute, traces
+from Rattle.cdt.specs.Steps use Together
+from Rattle.cdt.types use Cdt, Tri, replay-Block as Block, replay-Trace as Trace
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Ieee use Float, eq, fin, inf, nan
+from RattleFloats.Proofs.Compare use eq_iff
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, length, length-append
+from std.Bool use Bool, false, true, false≢true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two lists of marks
+ands : List Bool → List Bool → List Bool
+ands [] _ = []
+ands (a ∷ l) [] = []
+ands (a ∷ l) (b ∷ r) = (a && b) ∷ ands l r
+
+ands_at : (l r : List Bool) (i : ℕ) → get_elem? l i ≡ some true → get_elem? r i ≡ some true → get_elem? (ands l r) i ≡ some true
+unfolding ands
+ands_at [] r i one two = absurd (grind only one)
+ands_at (a ∷ l) [] i one two = absurd (grind only two)
+ands_at (a ∷ l) (b ∷ r) zero one two = grind (one, two)
+ands_at (a ∷ l) (b ∷ r) (suc i) one two = ands_at l r i one two
+
+ands_from : (l r : List Bool) (i : ℕ) → get_elem? (ands l r) i ≡ some true → (get_elem? l i ≡ some true) × (get_elem? r i ≡ some true)
+unfolding ands
+ands_from [] r i at = absurd (grind only at)
+ands_from (a ∷ l) [] i at = absurd (grind only at)
+ands_from (true ∷ l) (true ∷ r) zero at = (refl, refl)
+ands_from (true ∷ l) (false ∷ r) zero at = absurd (grind only at)
+ands_from (false ∷ l) (b ∷ r) zero at = absurd (grind only at)
+ands_from (a ∷ l) (b ∷ r) (suc i) at = ands_from l r i at
+
+every_ands : (one two : List Bool) (l : List ℕ) → Every (Stable one) l → Every (Stable two) l → Every (Stable (ands one two)) l
+every_ands one two [] _ _ = tt
+every_ands one two (v ∷ l) (a, more) (b, more') = (ands_at one two (slot v) a b, every_ands one two l more more')
+
+kept_ands : (one two : List Bool) (tris tris' : List Tri) (l : List (ℕ × Tri)) → Every (Kept tris one) l → Every (Kept tris' two) l
+    → Every (Kept tris' (ands one two)) l
+kept_ands one two tris tris' [] _ _ = tt
+kept_ands one two tris tris' (x ∷ l) ((_, a), more) ((at, b), more') = ((at, every_ands one two x.1.v a b), kept_ands one two tris tris' l more more')
+
+-- ---- `==` of two floats
+truth : (b : Bool) → b ≡ true → T b
+truth b is = subst T (sym is) tt
+
+is_true : (b : Bool) → T b → b ≡ true
+is_true true _ = refl
+is_true false h = absurd h
+
+eq_finite : (a b : Float) → IsFinite b → eq a b ≡ true → IsFinite a
+eq_finite (fin s m e) b _ _ = tt
+eq_finite (inf s) (fin t n d) _ is = absurd (false≢true is)
+eq_finite (inf s) (inf t) never _ = absurd never
+eq_finite (inf s) (nan _ _ _) never _ = absurd never
+eq_finite (nan _ _ _) (fin t n d) _ is = absurd (false≢true is)
+eq_finite (nan _ _ _) (inf t) never _ = absurd never
+eq_finite (nan _ _ _) (nan _ _ _) never _ = absurd never
+
+eq_joins : (a b c : Float) → IsFinite b → IsFinite c → eq a b ≡ true → eq b c ≡ true → eq a c ≡ true
+eq_joins a b c fb fc one two =
+    let fa = eq_finite a b fb one in
+    is_true (eq a c) ((eq_iff a c fa fc).1 ((eq_iff a b fa fb).0 (truth (eq a b) one) ∙ (eq_iff b c fb fc).0 (truth (eq b c) two)))
+
+marks_join : (was now next : List Point2) (one two : List Bool) → Finite now → Finite next → Marks was now one → Marks now next two
+    → Marks was next (ands one two)
+marks_join was now next one two fine fine' first second i at =
+    let (at1, at2) = ands_from one two i at in
+    let (a, b, at-a, at-b, (x, y)) = first i at1 in
+    let (b', c, at-b', at-c, (x', y')) = second i at2 in
+    let same : b' ≡ b = grind only (at-b, at-b') in
+    let (bx, by) = fine i b at-b in
+    let (cx, cy) = fine' i c at-c in
+    (a, c, at-a, at-c, (eq_joins a.x b.x c.x bx cx x (subst (λ b. eq b.x c.x ≡ true) same x'),
+      eq_joins a.y b.y c.y by cy y (subst (λ b. eq b.y c.y ≡ true) same y')))
+
+-- ---- An old block that fits
+pub carried : (was now : List Point2) (size : ℕ) (b : Block) (same : List Bool) (g : Cdt) (order : List ℕ) (used : Budget) → Finite now
+    → Marks was now same → Fits b g order same used → True was size b → True now size b
+carried was now size b same g order used fine marks fits true_ g' order' same' used' valid' size' small' marks' fits' =
+    let named : order ≡ order' = fits.names ∙ sym fits'.names in
+    true_ g' order' (ands same same') used' valid' size' small' (marks_join was now g'.p same same' fine valid'.placed.finite marks marks')
+      (record {
+        work = fits'.work;
+        start = fits'.start;
+        names = fits'.names;
+        points = every_ands same same' order' (subst (Every (Stable same)) named fits.points) fits'.points;
+        before = kept_ands same same' g.tris g'.tris b.before fits.before fits'.before;
+      })
+
+-- ---- A new block
+same_point : (p p' : List Point2) (same : List Bool) → Finite p → Finite p' → Marks p p' same → (v : ℕ) → Stable same v
+    → Together (point p v) (point p' v) × (slot v < length p) × (slot v < length p')
+same_point p p' same fine fine' marks v stable =
+    let (a, b, at-a, at-b, (x, y)) = marks (slot v) stable in
+    let both = together a b (fine (slot v) a at-a) (fine' (slot v) b at-b) (λ i. x i && y i) in
+    let is-a : point p v ≡ a = grind (at-a) in
+    let is-b : point p' v ≡ b = grind (at-b) in
+    (subst (λ a. Together a (point p' v)) (sym is-a) (subst (Together a) (sym is-b) both), at_bound p (slot v) at-a, at_bound p' (slot v) at-b)
+
+pub recorded : (b : Block) (order : List ℕ) (g h : Cdt) (w after : Trace) (used left : Budget) → Valid g → Clean g w
+    → Row traces jots g order w used h after left → Records b g used after h left → left.used < WORD_MAX → b.order ≡ order
+    → (p : List Point2) → p ≡ g.p → (size : ℕ) → length g.tris ≡ size → True p size b
+recorded b order g h w after used left valid clean row records calm names p p-is size sized g' order' same used' valid' size' small marks fits =
+    let named : order' ≡ order = fits.names ∙ names in
+    let (run, _, then, inside) = replays b order same g h w after used left clean row records calm g' used' small
+      (subst (λ o. Fits b g' o same used') named fits) (size' ∙ sym sized)
+      (λ v stable.
+        let (both, low, low') = same_point g.p g'.p same valid.placed.finite valid'.placed.finite (subst (λ p. Marks p g'.p same) p-is marks) v stable in
+        (both, omega only (low, valid.sized.points, valid.sized.places), omega only (low', valid'.sized.points, valid'.sized.places))) in
+    let (valid'', long) = then valid' in
+    subst (λ o. Row blind mute g' o tt used' (replayed b g') tt (spent b.work used') × Valid (replayed b g')
+        × (length (replayed b g').tris ≡ length g'.tris + 2 * length o) × (Strays b g' → ⊥)) (sym named) (run, valid'', long, inside)
+
+-- ---- The list of the blocks
+pub truths_push : (p : List Point2) (blocks : List Block) (b : Block) (n : ℕ) → Truths p blocks → length blocks ≡ n → True p (1 + 32 * n) b
+    → Truths p (blocks ++ b ∷ [])
+truths_push p blocks b n all count new i b' at = elim (low? i (length blocks)) [
+  | inl low ↦ all i b' (sym (at_front blocks (b ∷ []) i low) ∙ at)
+  | inr high ↦
+    let is : i ≡ length blocks = omega only (high, at_bound (blocks ++ b ∷ []) i at, length-append blocks (b ∷ [])) in
+    let same : some b ≡ some b' = sym (at_end blocks b) ∙ ap (get_elem? (blocks ++ b ∷ [])) (sym is) ∙ at in
+    let same' : b ≡ b' = grind only (same) in
+    subst (True p (1 + 32 * i)) same' (subst (λ n. True p (1 + 32 * n) b) (sym (is ∙ count)) new)
+]
+
+-- ---- The list `changed`
+pub changes_none : (tris : List Tri) → Changes [] tris []
+changes_none tris = refl
+
+pub changes_skip : (done : List (ℕ × Tri)) (tris : List Tri) (changed : List (ℕ × Tri)) (e : ℕ × Tri) (now : Tri) → Changes done tris changed
+    → get_elem? tris e.0 ≡ some now → now ≡ e.1 → Changes (done ++ e ∷ []) tris changed
+changes_skip [] tris changed e now none' at is = (now, at, inl (is, none'))
+changes_skip (x ∷ done) tris changed e now (y, there, inl (same, rest)) at is = (y, there, inl (same, changes_skip done tris changed e now rest at is))
+changes_skip (x ∷ done) tris changed e now (y, there, inr (l, eq, rest)) at is = (y, there, inr (l, eq, changes_skip done tris l e now rest at is))
+
+pub changes_push : (done : List (ℕ × Tri)) (tris : List Tri) (changed : List (ℕ × Tri)) (e : ℕ × Tri) (now : Tri) → Changes done tris changed
+    → get_elem? tris e.0 ≡ some now → Changes (done ++ e ∷ []) tris (changed ++ (e.0, now) ∷ [])
+changes_push [] tris changed e now none' at = (now, at, inr ([], ap (λ l. l ++ (e.0, now) ∷ []) none', refl))
+changes_push (x ∷ done) tris changed e now (y, there, inl (same, rest)) at = (y, there, inl (same, changes_push done tris changed e now rest at))
+changes_push (x ∷ done) tris changed e now (y, there, inr (l, eq, rest)) at =
+    (y, there, inr (l ++ (e.0, now) ∷ [], ap (λ l. l ++ (e.0, now) ∷ []) eq, changes_push done tris l e now rest at))
