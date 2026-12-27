@@ -1,0 +1,87 @@
+-- The parts of a cut box: each one is in the box, and each place of the box is in one of them.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from Rattle.mass_rim.specs.Contracts use CutsBox, Fair, FiniteEnds, PartOf, Tiled, grid, row
+from Rattle.mass_rim.types use Patch
+from RattleFloats.Ieee use Float, fin, inf, nan
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_reflects
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from native.List use get_elem?
+from reals.Rational.Rat use ℚ, ◌≤◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+from reals.Field.FieldLaws use ≤_trans as R≤_trans
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+chain : (a b c : ℚ) → a ≤ b → b ≤ c → a ≤ c
+chain a b c h k = lin (h & k) (reify atom) unfold follows in tt
+
+-- The last end is not below the first one.
+tiled_up : (at to : Float) (l : List Ivl) → Tiled at to l → val at ≤ val to
+tiled_up at to [] h = absurd h
+tiled_up at to (x ∷ l) (first, (_, _, up), next) =
+    subst (λ f. val f ≤ val to) first (chain _ _ _ up (elim next [
+      | inl (_, last) ↦ subst (λ f. val x.hi ≤ val f) last (≤_refl ℚ_algebra _)
+      | inr more ↦ tiled_up x.hi to l more ]))
+
+piece_at : (of y : Ivl) (l : List Ivl) → PartOf of y → ((i : ℕ) (x : Ivl) → get_elem? l i ≡ some x → PartOf of x)
+    → (i : ℕ) (x : Ivl) → get_elem? (y ∷ l) i ≡ some x → PartOf of x
+piece_at of y l here later zero x is = subst (PartOf of) (some_inj.0 is) here
+piece_at of y l here later (suc i) x is = later i x is
+
+-- Each piece is a part of the side.
+pub tiled_part : (of : Ivl) (at : Float) (l : List Ivl) → val of.lo ≤ val at → Tiled at of.hi l → (i : ℕ) (x : Ivl) → get_elem? l i ≡ some x → PartOf of x
+tiled_part of at [] low h = absurd h
+tiled_part of at (y ∷ l) low (first, own, next) =
+    piece_at of y l (own, subst (λ f. val of.lo ≤ val f) (sym first) low, elim next [
+      | inl (_, last) ↦ subst (λ f. val y.hi ≤ val f) last (≤_refl ℚ_algebra _)
+      | inr more ↦ tiled_up y.hi of.hi l more ])
+      (λ i x is. elim next [
+        | inl (ended, _) ↦ absurd (grind only (ended, is))
+        | inr more ↦ tiled_part of y.hi l (chain _ _ _ (subst (λ f. val of.lo ≤ val f) (sym first) low) own.2) more i x is ])
+
+row_at : (a : Ivl) (vs : List Ivl) (i : ℕ) (q : Patch) → get_elem? (row a vs) i ≡ some q → (q.u ≡ a) × ((k : ℕ) × (get_elem? vs k ≡ some q.v))
+row_at a [] i q is = absurd (grind only is)
+row_at a (b ∷ vs) zero q is = let e = some_inj.0 is in (sym (ap (λ q. q.u) e), (0, ap (λ q. some q.v) e))
+row_at a (b ∷ vs) (suc i) q is = let (one, (k, at)) = row_at a vs i q is in (one, (suc k, at))
+
+split : (l m : List Patch) (i : ℕ) (q : Patch) → get_elem? (l ++ m) i ≡ some q → ((k : ℕ) × (get_elem? l k ≡ some q)) ⊎ ((k : ℕ) × (get_elem? m k ≡ some q))
+split [] m i q is = inr (i, is)
+split (x ∷ l) m zero q is = inl (0, is)
+split (x ∷ l) m (suc i) q is = elim (split l m i q is) [ inl (k, at) ↦ inl (suc k, at) | inr more ↦ inr more ]
+
+grid_at : (us vs : List Ivl) (i : ℕ) (q : Patch) → get_elem? (grid us vs) i ≡ some q
+    → ((j : ℕ) × (get_elem? us j ≡ some q.u)) × ((k : ℕ) × (get_elem? vs k ≡ some q.v))
+grid_at [] vs i q is = absurd (grind only is)
+grid_at (a ∷ us) vs i q is = elim (split (row a vs) (grid us vs) i q is) [
+    | inl (k, at) ↦ let (one, two) = row_at a vs k q at in ((0, ap some (sym one)), two)
+    | inr (k, at) ↦ let ((j, one), two) = grid_at us vs k q at in ((suc j, one), two) ]
+
+pub cuts_part : (u v : Ivl) (parts : List Patch) → CutsBox u v (some parts) → Fair u → Fair v
+    → (i : ℕ) (q : Patch) → get_elem? parts i ≡ some q → PartOf u q.u × PartOf v q.v
+cuts_part u v parts (_, _, made) u_up v_up i q at =
+    let (us, vs, tu, tv, is) = made u_up v_up in
+    let ((j, one), (k, two)) = grid_at us vs i q (subst (λ l. get_elem? l i ≡ some q) is at) in
+    (tiled_part u u.lo us (≤_refl ℚ_algebra _) tu j q.u one, tiled_part v v.lo vs (≤_refl ℚ_algebra _) tv k q.v two)
+
+-- A side with finite ends that holds a number has its ends in order.
+pub fair : (x : Ivl) (r : ℝ) → FiniteEnds x → Holds x r → Fair x
+unfolding AtLeast AtMost
+fair x r (low, high) (l, h) = rat_reflects _ _ (go x.lo x.hi low high l h)
+  where
+    go : (a b : Float) → IsFinite a → IsFinite b → AtLeast a r → AtMost b r → R.◌≤◌ {R = ℝ} (rat (val a)) (rat (val b))
+    go (fin _ _ _) (fin _ _ _) _ _ l h = R≤_trans _ _ _ l h
+    go (inf _) _ bad _ _ _ = absurd bad
+    go (nan _ _ _) _ bad _ _ _ = absurd bad
+    go (fin _ _ _) (inf _) _ bad _ _ = absurd bad
+    go (fin _ _ _) (nan _ _ _) _ bad _ _ = absurd bad
