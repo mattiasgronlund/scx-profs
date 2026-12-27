@@ -322,6 +322,14 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 143. `try_for_each(E, &mut f)` is `E.try_for_each(&mut f)`, where `fixed` has the text of the function: a loop that stops at the first `Break`. The last expression
     `E.try_for_each(f)` of a function is the same with `&mut f`, for a closure `f` without `move` of the body: nothing can use `f` after it. `Finding { found }` is
     `|i, _| { found.push(i); ControlFlow::Continue(()) }`, where the `struct` and its two `impl`s have the texts in `FINDING`.
+144. Rust can have `let b = if core::ptr::eq(self, o) { Some(a) } else { o.f() };` for `let b = o.f();`, as the first statement of the block of
+    `if let Some(a) = self.f() {`. `self` and `o` are two `&Self` of a `struct` whose fields are numbers, lists and arrays of numbers. Thus, with the same address
+    they have the same value, and nothing can change it between the two calls. `f` is `#[total]`, takes only `&self`, and its text calls only
+    methods of iterators and compared functions of the same type with this property. So `o.f()` has no effect, and gives `Some(a)` again.
+145. `debug_assert!(i + x.f.len() <= v.len()); let Some(p) = v.get_mut(i..i + x.f.len()) else { .. };` is `let Some(p) = v.get_mut(i..) else { .. };`, where the one
+    use of `p` is `p.iter_mut().zip(&x.f)`. The function is `#[total]`, so the proof shows the condition for each input: then the two calls of `get_mut` give
+    `Some`. `zip` ends after the `x.f.len()` items of `x.f`, so no place of `p` past them changes. `v` is a `vec![..]` of the body, and `x.f` is
+    a `Vec` or an array of a parameter `x: &Self`. Without the condition, the two texts differ: Rust uses a part of the row, and Rattle takes the `else`.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -4211,6 +4219,123 @@ def last_visit(g):  # rule 143
     return [*ts[:-2], *toks("&mut"), *ts[-2:]] if len(made) == 1 and alone else ts
 
 
+NUMBERS = set("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f64 bool Vec".split())
+# Methods of `core` that only read, or that change only the list that the body makes.
+READS = set("iter iter_mut zip enumerate rev copied chunks chunks_exact len get first last".split())
+
+
+def of_numbers(unit, file, name):  # rule 144
+    """The fields of a Rust `struct` as (name, type), or None if a type is not a number, or a `Vec` or an array of such types."""
+    ts = next(x.ts for x in items(unit.text[file], False, True) if (x.kind, x.name) == ("struct", name))
+    if ts[2:3] != [P["{"]]:
+        return None
+    parts = [x[x[0] == word("pub") :] for x in type_split(ts[3:-1], P[","]) if x]
+    if any(len(x) < 3 or x[0][0] != "id" or x[1] != P[":"] or any(t[0] == "id" and t[1] not in NUMBERS or t[0] == "p" and t[1] not in "<>>[;]" for t in x[2:]) for x in parts):
+        return None
+    return {x[0][1]: x[2:] for x in parts}
+
+
+def only_reads(unit, file, name, seen=()):  # rule 144
+    """Whether the value of the Rust function `S::f(&self)` is only a function of the value of `self`."""
+    of, kept = name.split("::")[0], [n for (_, n), f in unit.functions.items() if f == file]
+    if name in seen or name not in kept or any(n == name for _, n in unit.partial):
+        return False
+    g = Generic(one(unit, file, "fn", name), False)
+    if g.params != [(word("self"), toks("&self"))] or g.types or g.where or g.kept or g.local:
+        return False
+    for i, t in enumerate(g.body):
+        after, dot = ts_at(g.body, i + 1), ts_at(g.body, i - 1) == P["."]
+        if t[0] != "id" or t in NO_CALL and t != word("dyn"):
+            continue
+        if after in (P["::"], ("p", "!")) or t[1] in ("unsafe", "static", "dyn", "await"):
+            return False
+        if t[1][0].isupper() and t[1] not in ("Some", "None") and not any(n == t[1] and f == file for (_, n), f in unit.consts.items()):
+            return False
+        own = starts(g.body, i - 2, "self.") and ts_at(g.body, i - 3) != P["."]
+        if after == P["("] and not (own and only_reads(unit, file, f"{of}::{t[1]}", (*seen, name)) or dot and not own and t[1] in READS or t == word("Some")):
+            return False
+    return True
+
+
+def holes(ts, i, text):
+    """The names that stand for `_1`, `_2`, .. where `text` is at `i`, or None. The same number stands for the same name."""
+    want, out = toks(text), {}
+    if i < 0 or len(ts) < i + len(want):
+        return None
+    for t, u in zip(want, ts[i:]):
+        if t[0] == "id" and re.fullmatch(r"_\d", t[1]):
+            if u[0] != "id" or u in NO_CALL or out.setdefault(t[1], u) != u:
+                return None
+        elif t != u:
+            return None
+    return [out[n] for n in sorted(out)]
+
+
+def same_place(unit, file, name, g):  # rule 144
+    """`let b = if core::ptr::eq(self, o) { Some(a) } else { o.f() };` is `let b = o.f();` at the start of the block of `if let Some(a) = self.f() {`."""
+    names, of = [*g.bound(), *sum(bindings(g.body), [])], name.split("::")[0]
+    if "core" in found_in(unit, file) or word("core") in names or name.count("::") != 1 or name[0] == "<" or of not in {n for (_, n), f in unit.structs.items() if f == file}:
+        return g.body
+    first, text = "if let Some(_1) = self._2() {", "let _3 = if core::ptr::eq(self, _4) { Some(_1) } else { _4._2() };"
+
+    def rule(ts, i):
+        found = ts[i] == word("let") and holes(ts, i - len(toks(first)), f"{first} {text}")
+        if not found:
+            return None
+        a, f, b, o = found
+        if a == o or word("self") in (a, b, o) or g.params[0] != (word("self"), toks("&self")) or (o, toks("&Self")) not in g.params:
+            return None
+        if any(o in x for x in bindings(ts)) or not of_numbers(unit, file, of) or not only_reads(unit, file, f"{of}::{f[1]}"):
+            return None
+        return [word("let"), b, P["="], o, P["."], f, *toks("();")], i + len(toks(text))
+
+    return scan(g.body, rule)
+
+
+def is_open(ts, i, k):
+    """Whether the block that has the place `i` also has the later place `k`, or a block in it does."""
+    depth = 0
+    for t in ts[i:k]:
+        depth += (t in CLOSE) - (t in CLOSE.values())
+        if depth < 0:
+            return False
+    return True
+
+
+def open_end(unit, file, name, rust, g):  # rule 145
+    """`debug_assert!(i + x.f.len() <= v.len()); let Some(p) = v.get_mut(i..i + x.f.len()) else {` is `let Some(p) = v.get_mut(i..) else {`."""
+    if word("debug_assert") not in g.body:
+        return g.body
+    every = [x for f in unit.text for x in items(unit.text[f], f in unit.rattle or f in unit.others, True)]
+    traits = {x.name for x in every if x.kind == "trait"}  # A method of a trait of the file can hide the one of `core`.
+    own = {x.name.split("::")[-1] for x in every if x.name.startswith("<") or x.name.split("::")[0] in traits} & {"len", "get_mut", "iter_mut", "zip"}
+    of, text = name.split("::")[0], "debug_assert!(_1 + _2._3.len() <= _4.len()); let Some(_5) = _4.get_mut(_1.._1 + _2._3.len()) else {"
+    if own or (file, name) in unit.partial or name.count("::") != 1 or name[0] == "<" or (file, of) not in unit.structs:
+        return g.body
+
+    def rule(ts, i):
+        found = ts_at(ts, i - 1) in (P["{"], P["}"], P[";"]) and holes(ts, i, text)
+        if not found:
+            return None
+        n, x, f, v, p = found
+        row = (of_numbers(unit, unit.structs[file, of], of) or {}).get(f[1], [None])
+        out = [*toks("let Some("), p, *toks(") ="), v, *toks(".get_mut("), n, *toks("..) else {")]
+        if x == word("self") or (x, toks("&Self")) not in g.params or row[0] not in (word("Vec"), P["["]):
+            return None
+        made = [k for k, m in binding_spans(ts) if k < i and v in ts[k:m]][-1:]  # The last one, in a block that is open at `i`.
+        if not made or not starts(ts, made[0], "let mut") or not starts(ts, made[0] + 3, "= vec![") or not is_open(ts, made[0], i):
+            return None
+        if not any(rust[k : k + len(out)] == out for k in range(len(rust))) or any(x in y for y in bindings(ts)):
+            return None
+        used = [p, *toks(".iter_mut().zip(&"), x, P["."], f, P[")"]]
+        uses = [k for k, t in enumerate(ts) if t == p]
+        if len({n, x, v, p}) != 4 or len(uses) != 2 or ts[uses[1] + 1 : uses[1] + len(used)] != used[1:] or uses[1] < i or ts_at(ts, uses[1] - 1) != word("in"):
+            return None
+        return out, i + len(toks(text))
+
+    return scan(g.body, rule)
+
+
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -4297,6 +4422,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
             b.body = scan(b.body, failed_call)
         b.body = of_visit(unit, file, of_low_half(unit, file, of_signs(unit, file, rust_file, b)))
+        a.body, b.body = same_place(unit, rust_file, name, a), open_end(unit, file, name, a.body, b)
         a.body = last_visit(a)
         a.body, b.body = (loops(x.body, x.result) for x in (a, b))
         if word("sort_floats") in b.body and word("sort_floats") not in {*b.bound(), *sum(bindings(b.body), [])} and sorts_floats(unit, file):
@@ -9195,6 +9321,78 @@ PLACED_WRONG = (
     (64, "lib", "FnMut() -> Result<(), E> + Unconditional", "FnMut() -> Result<usize, E> + Unconditional", "the types of the parameters"),
 )
 
+SPARED_RUST = """
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grid { n: usize, c: Vec<f64> }
+impl Grid {
+    fn values(&self) -> &[f64] { &self.c }
+    fn held(&self) -> Option<[f64; 2]> { if self.n != 2 { return None; } let mut out = [0.0; 2]; for (slot, &x) in out.iter_mut().zip(self.values()) { *slot = x; } Some(out) }
+    pub fn times(&self, other: &Self) -> Option<f64> { if let Some(a) = self.held() { let b = if core::ptr::eq(self, other) { Some(a) } else { other.held() }; if let Some(b) = b { return Some(dot(&a, &b)); } } None }
+    pub fn spread(&self, other: &Self) -> Vec<f64> { let mut out = vec![0.0; self.n + other.n]; for (i, &x) in self.c.iter().enumerate() { let Some(p) = out.get_mut(i..) else { continue; }; for (slot, &y) in p.iter_mut().zip(&other.c) { *slot += x * y; } } out }
+}
+fn dot(a: &[f64; 2], b: &[f64; 2]) -> f64 { a[0] * b[0] + a[1] * b[1] }
+"""
+SPARED_RATTLE = """
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grid { n: usize, c: Vec<Real> }
+impl Grid {
+    #[total]
+    fn values(&self) -> &[Real] { &self.c }
+    #[total]
+    fn held(&self) -> Option<[Real; 2]> { if self.n != 2 { return None; } let mut out = [0.0; 2]; for (slot, &x) in out.iter_mut().zip(self.values()) { *slot = x; } Some(out) }
+    #[total]
+    pub fn times(&self, other: &Self) -> Option<Real> { if let Some(a) = self.held() { let b = other.held(); if let Some(b) = b { return Some(dot(&a, &b)); } } None }
+    #[total]
+    pub fn spread(&self, other: &Self) -> Vec<Real> { let mut out = vec![0.0; self.n + other.n]; for (i, &x) in self.c.iter().enumerate() { debug_assert!(i + other.c.len() <= out.len()); let Some(p) = out.get_mut(i..i + other.c.len()) else { continue; }; for (slot, &y) in p.iter_mut().zip(&other.c) { *slot += x * y; } } out }
+}
+#[total]
+fn dot(a: &[Real; 2], b: &[Real; 2]) -> Real { a[0] * b[0] + a[1] * b[1] }
+"""
+_SPARED_USES = "use core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;"
+SPARED = Unit(
+    name="spared",
+    generic=True,
+    rust={"spared": "crates/scx-algo/src/spared.rs"},
+    rattle={"lib": "proofs/spared/src/lib.rt"},
+    functions={("lib", n): "spared" for n in ("Grid::values", "Grid::held", "Grid::times", "Grid::spread", "dot")},
+    structs={("lib", "Grid"): "spared"},
+    imports={},
+    fixed={},
+    heads={"lib": _SPARED_USES + " impl Grid {}"},
+    text={"spared": SPARED_RUST, "lib": _SPARED_USES + SPARED_RATTLE},
+)
+SPARED_FINE = (
+    (145, "spared", ("out.get_mut(i..) else", "out.get_mut(i..i + other.c.len()) else"), ("let Some(p) =", "debug_assert!(i + other.c.len() <= out.len()); let Some(p) =")),
+)
+SPARED_WRONG = (
+    (144, "spared", "eq(self, other) { Some(a) }", "eq(self, other) { None }", "the bodies"),
+    (144, "spared", "eq(self, other)", "eq(other, other)", "the bodies"),
+    (144, "spared", "core::ptr::eq(self, other)", "self.n == other.n", "the bodies"),
+    (144, "spared", "else { other.held() }", "else { self.held() }", "the bodies"),
+    (144, "lib", "let b = other.held();", "let b = self.held();", "the bodies"),
+    (144, "*", "if let Some(a) = self.held() {", "if let Some(a) = self.held() { let a = [1.0; 2];", "the bodies"),  # Then `a` has another value.
+    (144, "*", "if let Some(a) = self.held() {", "if let Some(a) = other.held() {", "the bodies"),
+    (144, "*", "{ n: usize, c", "{ n: usize, k: Cell<usize>, c", "the bodies"),  # Then a call can change the value.
+    (144, "*", "self.values()) { *slot = x; }", "self.values()) { *slot = x * count(); }", "the bodies"),  # Nothing shows what `count` reads.
+    (144, "*", "Some(out) }", "Some(self.next(out)) }", "the bodies"),
+    (144, "*", "times(&self, other: &Self)", "times(&self, other: &impl Held)", "the bodies"),
+    (144, "spared", "pub struct Grid", "mod core { } pub struct Grid", "the bodies"),
+    (145, "lib", "debug_assert!(i + other.c.len() <= out.len());", "", "the bodies"),  # Then Rust can use a part of a row that Rattle does not use.
+    (145, "lib", "debug_assert!(i + other.c.len() <=", "debug_assert!(i <=", "the bodies"),
+    (145, "lib", "<= out.len());", "<= self.c.len());", "the bodies"),
+    (145, "lib", "debug_assert!(i +", "let i = 0; debug_assert!(i +", "the bodies"),
+    (145, "lib", "<= out.len());", "<= out.len()); let i = 0;", "the bodies"),
+    (145, "lib", "get_mut(i..i +", "get_mut(i..1 +", "the bodies"),
+    (145, "lib", "get_mut(i..i + other.c.len())", "get_mut(i..i + self.c.len())", "the bodies"),
+    (145, "*", "p.iter_mut().zip(&other.c)", "p.iter_mut().zip(&self.c)", "the bodies"),
+    (145, "*", "p.iter_mut().zip(&other.c)", "p.iter_mut().rev().zip(&other.c)", "the bodies"),
+    (145, "*", "p.iter_mut().zip(&other.c)", "p.iter_mut().chain(&mut other.c)", "the bodies"),
+    (145, "*", "{ *slot += x * y; }", "{ *slot += x * y; p.fill(0.0); }", "the bodies"),
+    (145, "*", "let mut out = vec![0.0; self.n + other.n];", "let mut out = self.made(other);", "the bodies"),
+    (145, "*", "spread(&self, other: &Self)", "spread(&self, other: &mut Self)", "the bodies"),
+    (145, "lib", "#[total]\nfn dot", "trait Len { fn len(self) -> usize; }\n#[total]\nfn dot", "the bodies"),
+)
+
 def sorts():  # rule 130
     """Whether `sort_floats` can have this text in `fixed`, or an `impl` this text in `rattle_only`."""
     fixed_, impl = ("lib", "sort_floats"), ("lib", "<f64 as Order>")
@@ -9321,6 +9519,7 @@ def examples():
         ("57, 81, and 131 to 135", SPELT, SPELT_FINE, SPELT_WRONG),
         ("136 and 137", SIZED, SIZED_FINE, SIZED_WRONG),
         ("64, and 138 to 143", PLACED, PLACED_FINE, PLACED_WRONG),
+        ("144 and 145", SPARED, SPARED_FINE, SPARED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
