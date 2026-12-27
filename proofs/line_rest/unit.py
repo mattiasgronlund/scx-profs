@@ -34,5 +34,20 @@ UNIT = Unit(
         "`in_range`: that it is sufficient for `Vec3::angle_between` is false. It scales a vector only when its square overflows,"
         " but `angle_between` also takes the square of the product: from about 1e77 for the two lengths this square overflows."
         " The result for a point at 45 degrees is then that of a square angle",
+        "`triangle_point_distance_2d`, how far a point with the answer 0 can be from the triangle, on doubles. `specs/Rounded.antt`"
+        " proves only: the point is in the box of the corners, and no exact turn is on the wrong side by more than `slack`"
+        " (coordinates of 2^500 at most). A random test (237300 cases) measured 1.08 * (2^-53 * size + 2^-536) at most, where"
+        " `size` is the larger side of the box",
+        "`triangle_point_distance_2d`, the answer for a point in the triangle that is not `clearly_inside`: it can be more than 0."
+        " A random test (71 such cases) measured 2.03 * (2^-53 * size + 2^-536) at most",
+        "`triangle_point_distance_2d`, the error of an answer that is not 0: no law gives a limit. The laws of `specs/Reach.antt`"
+        " are for exact numbers, and `nearest_on_segment_2d` and `distance` have no limit for their error here",
+        "`triangle_point_distance_2d` is the distance to the triangle: false for very small and very large numbers. A point outside"
+        " can get 0 when the products of a turn become 0 (corners (0, 0), (1e-162, 0), (0, 1e-162), point (1e-162, 1e-162))."
+        " From about 1e154 the square of a side overflows and the answer is wrong by the size of the triangle: the point (1e154, -1)"
+        " at the triangle (0, 0), (1.5e154, 0), (0, 1.5e154) gets about 5e153, not 1. When the three distances are NaN the answer is"
+        " infinity, also for a point in the triangle: (0, 0) in (-1e155, -1e155), (1e155, -1e155), (0, 1e155)",
+        "`triangle_point_distance_2d` shows a NaN of the input: false. A point with a NaN gets infinity. A corner with a NaN is"
+        " passed over, and the answer is the distance to the other side",
     ),
 )
