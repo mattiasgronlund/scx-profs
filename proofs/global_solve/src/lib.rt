@@ -843,38 +843,25 @@ where
     ensures covers { result ≡ Ok tt → specs.AllCovered (S-BranchSolver.settled hooks.new found.new) trees }
     ensures causes { (error : _) → result ≡ Err error → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new error }
 {
-    let invalid = |reason: &'static str| -> SolveError<S::Error> {
-        SolveError::InvalidInput {
-            operation: OP,
-            reason,
-        }
+    let invalid = |reason| SolveError::InvalidInput {
+        operation: OP,
+        reason,
     };
-    let stopped = |failure: SolveFailure| -> SolveError<S::Error> {
-        SolveError::Failed {
-            operation: OP,
-            failure,
-        }
+    let stopped = |failure| SolveError::Failed {
+        operation: OP,
+        failure,
     };
-    let mut root: [Option<NodeId>; N] = [None; N];
-    let mut trees_left = trees.into_iter();
-    for slot in root.iter_mut() {
-        let Some(tree) = trees_left.next() else {
-            break;
-        };
+    let mut root = [None; N];
+    for (slot, tree) in root.iter_mut().zip(trees) {
         *slot = tree.root();
     }
-    let Some(&Some(any)) = root.first() else {
+    let Some(&any) = root.iter().flatten().next() else {
         return Err(invalid("a tree is empty"));
     };
-    if root.iter().any(|r: &Option<NodeId>| -> bool
-        ensures { result ≡ elim r.now [ Some _ ↦ false | None ↦ true ] }
-    { r.is_none() }) {
+    if root.iter().any(Option::is_none) {
         return Err(invalid("a tree is empty"));
     }
-    let roots = root.map(|r: Option<NodeId>| -> NodeId
-        ensures { result ≡ elim r [ Some id ↦ id | None ↦ any.now ] }
-    { r.unwrap_or(any) });
-    let mut stack = vec![roots];
+    let mut stack = vec![root.map(|r| r.unwrap_or(any))];
     while let Some(ids) = stack.pop() {
         if budget.charge(1).is_err() {
             return Err(stopped(SolveFailure::BranchesExhausted {
@@ -884,9 +871,7 @@ where
         if stop.is_set() {
             return Err(stopped(SolveFailure::Cancelled));
         }
-        let Some(branch) = Branch::new(trees, ids) else {
-            return Err(invalid("a node is not in its tree"));
-        };
+        let branch = Branch::new(trees, ids).ok_or_else(|| invalid("a node is not in its tree"))?;
         // no answers in this branch
         if !hooks.may_contain(&branch, found)? {
             continue;
@@ -895,13 +880,11 @@ where
             continue;
         }
         let Split { tree, order } = hooks.split_choice(&branch, found)?;
-        let halves = match branch.nodes().get(tree) {
-            Some(n) => n.children(),
-            None => None,
-        };
-        let Some([a, b]) = halves else {
-            return Err(invalid("the split chosen is of a leaf or of no tree"));
-        };
+        let [a, b] = branch
+            .nodes()
+            .get(tree)
+            .and_then(|n| n.children())
+            .ok_or_else(|| invalid("the split chosen is of a leaf or of no tree"))?;
         let (first, second) = match order {
             ChildOrder::Given => (a, b),
             ChildOrder::Swapped => (b, a),

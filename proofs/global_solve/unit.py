@@ -86,10 +86,6 @@ UNIT = Unit(
     },
     closures={
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
-        ("lib", "search"): (
-            "invalid = |reason: &'static str| -> SolveError<S::Error>",
-            "stopped = |failure: SolveFailure| -> SolveError<S::Error>",
-        ),
         ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
         ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
     },
@@ -109,8 +105,8 @@ UNIT = Unit(
         ("lib", "Accumulator::add_sorted"): ("global_solve", "it is the same, and it calls `Accumulator::join_ranges`"),
         ("lib", "Accumulator::add_sorted_by"): ("global_solve", "it is the same, and it calls `Accumulator::join_ranges`"),
         ("lib", "Accumulator::join_ranges"): ("global_solve", "it is the same: `compare.py` reads `while !done` as a macro"),
-        ("lib", "solve"): ("global_solve", "the type parameter for the function has `?Sized` only in Rust"),
-        ("lib", "search"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust, and the closures `invalid`, `stopped`, and those of `any` and `map` have types and contracts"),
+        ("lib", "solve"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust: the bodies agree"),
+        ("lib", "search"): ("global_solve", "the type parameter `S` has `?Sized` only in Rust: the bodies agree"),
         ("lib", "closest_t"): ("global_solve", "`geom` is a module of an import in Rust and a crate in Rattle, and no rule covers `geom::line::line_closest_point`"),
         ("lib", "may_contain_two"): ("global_solve", "it is the same, and it calls `closest_t`"),
         ("lib", "rayfire"): ("global_solve", "it is the same, and it calls `closest_t`"),
