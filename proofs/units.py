@@ -1568,6 +1568,16 @@ LOG_RARE_PART = dataclasses.replace(
     part=True,
 )
 
+# The double-double exponential alone, which `erfc` calls.
+EXP_CORE_PART = dataclasses.replace(
+    EXP_RARE,
+    name="exp_core_part",
+    rust={k: f for k, f in EXP_RARE.rust.items() if k != "hyper"},
+    functions={("lib", "exp_reduced"): "exp", ("lib", "exp_core"): "exp"},
+    imports={"exp": EXP_RARE.imports["exp"]},
+    part=True,
+)
+
 PARTS = {
     "exp": (EXP_PART,),
     "trig": (TRIG_PART,),
@@ -1591,4 +1601,5 @@ PARTS = {
     "slow-exp": (EXP, EXP_RARE, LOG_RARE),
     "slow-trig": (TRIG, TRIG_RARE, DEGREES_RARE),
     "slow-inverse": (ANGLE, ANGLE_RARE),
+    "erfc": (ERF, ERF_LAST, EXP_CORE_PART),
 }
