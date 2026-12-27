@@ -54,7 +54,8 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
 | `num-qp3` | `05b15131` | #976, on top of #894 (`dual_qp`; contains `num-qp2` and `num-land1`). The maintainers add more corrections: move it to the landed text |
 | `num-wrap` | `682d9041` | #997 (`Extent1d::periodic_wrap`; changes `ranges` and `local_solve1d`) |
-| `num-spans2` | `efb75e00` | no pull request yet: the SCX branch `num-far-turns` (`ParamDomain::wrapped`; contains `num-wrap`) |
+| `num-frame-small` | `4259bc08` | `Frame::transformed` at small scales (the SCX branch has the same name) |
+| `num-spans2` | `efb75e00` | #1011 (`ParamDomain::wrapped`; contains `num-wrap`, so it needs #997 too) |
 | `num-cert-cut` | `3d6a59f8` | on SCX `main`; merge it when the SCX branch `algo-proofs` moves |
 
  After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
