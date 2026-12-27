@@ -2,10 +2,11 @@
 
 use core::cmp::Ordering;
 
-use exact_signs::orient2d;
+use exact_signs::{incircle, orient2d};
 use vectors::Point2;
 
-use crate::{turn, Cdt, CdtError, Lenient, Tri, NONE};
+use crate::start::encroaches;
+use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER};
 
 impl Cdt {
     #[total]
@@ -126,5 +127,94 @@ impl Cdt {
             t = u;
         }
         Err(CdtError::Lost)
+    }
+
+    #[total]
+    fn takes(
+        &self,
+        from: u32,
+        q: Point2,
+        inner: &[bool],
+        todo: &mut Vec<(u32, usize)>,
+    ) -> Result<Option<Found>, CdtError>
+        requires valid { specs.Valid self.now }
+        requires finite { specs.Finite2 q }
+        ensures takes { (found : _) → result ≡ Ok (Some found) → specs.Takes self.now.p self.now.tris inner.now from q found }
+        ensures refuses { result ≡ Ok None → specs.Refuses self.now.p self.now.tris inner.now from q }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        let is_inner = |t: u32| -> bool
+            ensures { result ≡ specs.is_inner inner.now t }
+        {
+            inner.get(t as usize).copied().unwrap_or(false)
+        };
+        let [s0, s1, s2] = OUTER.map(|v| self.pt(v));
+        let (s0, s1, s2) = (s0?, s1?, s2?);
+        if [(s0, s1), (s1, s2), (s2, s0)]
+            .iter()
+            .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+        {
+            return Ok(None);
+        }
+        let Some(seen) = self.sees(from, q)? else {
+            return Ok(None);
+        };
+        todo.clear();
+        let (t, on) = match self.locate_from(seen, q)? {
+            Found::Inside(t) => (t, None),
+            Found::OnSide(t, k) => (t, Some(k)),
+        };
+        match on {
+            None => {
+                if !is_inner(t) {
+                    return Ok(None);
+                }
+                todo.extend([(t, 0), (t, 1), (t, 2)]);
+            }
+            Some(k) => {
+                let tri = self.tri(t)?.turned(k);
+                let [u, ..] = tri.n;
+                if !is_inner(t) || tri.c[0] > 0 || u == NONE {
+                    return Ok(None);
+                }
+                for v in tri.v {
+                    let corner = self.pt(v)?;
+                    if corner.x == q.x && corner.y == q.y {
+                        return Ok(None);
+                    }
+                }
+                let (_, j) = self.facing(t, u)?;
+                todo.extend([
+                    (t, (k + 1) % 3),
+                    (t, (k + 2) % 3),
+                    (u, (j + 1) % 3),
+                    (u, (j + 2) % 3),
+                ]);
+            }
+        }
+        let mut steps = 4 * self.tris.len() + 8;
+        while let Some((t, k)) = todo.pop() {
+            steps = steps.checked_sub(1).ok_or(CdtError::Lost)?;
+            let Tri {
+                v: [_, b, c],
+                n: [u, ..],
+                c: [m, ..],
+            } = self.tri(t)?.turned(k);
+            if m > 0 || u == NONE {
+                if encroaches(self.pt(b)?, self.pt(c)?, q) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let (ut, j) = self.facing(t, u)?;
+            let [d, ..] = ut.v;
+            if incircle(self.pt(d)?, self.pt(c)?, self.pt(b)?, q) == Ordering::Greater {
+                todo.extend([(u, (j + 1) % 3), (u, (j + 2) % 3)]);
+            }
+        }
+        Ok(Some(match on {
+            None => Found::Inside(t),
+            Some(k) => Found::OnSide(t, k),
+        }))
     }
 }
