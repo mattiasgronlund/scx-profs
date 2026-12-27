@@ -745,6 +745,59 @@ impl<C: Converged1d + Drop> LocalSolve1d<C> {
         Ok((outcome, run.st))
     }
 }
+/// The function of a caller that a solver lends to a search. The contract of `&mut F` as an `FnMut` does not say
+/// that the borrow stays the same, and the contract of a closure does not say what its end leaves.
+struct Lent<'f, F> {
+    f: &'f mut F,
+}
+
+impl<'f, level m, F> Drop<m> for Lent<'f, F> {
+    ghost dropped = { λ it. Lift {0, m} (it.f.new ≡ it.f.old) };
+
+    fn drop(&mut self);
+}
+
+impl<'f, level m, E, F> FnMut<m, (Real,)> for Lent<'f, F>
+where
+    F: FnMut<m, (Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{
+    type Output = Result<(Real, Real), E>;
+
+    ghost post = {
+        λ it t result after. F-FnMut.post it.f.old t result after.f.old × Lift {0, m} (after.f.new ≡ it.f.new)
+    };
+
+    fn call_mut(&mut self, t: (Real,)) -> Result<(Real, Real), E> {
+        (self.f)(t.0)
+    }
+}
+
+/// `|t| f(t).map(|(v, _)| v)`.
+struct Values<'f, F> {
+    f: &'f mut F,
+}
+
+impl<'f, level m, F> Drop<m> for Values<'f, F> {
+    ghost dropped = { λ it. Lift {0, m} (it.f.new ≡ it.f.old) };
+
+    fn drop(&mut self);
+}
+
+impl<'f, level m, E, F> FnMut<m, (Real,)> for Values<'f, F>
+where
+    F: FnMut<m, (Real,), Output = Result<(Real, Real), E>> + Unconditional,
+{
+    type Output = Result<Real, E>;
+
+    ghost post = {
+        λ it t result after. specs.Firsts F-FnMut.post it.f.old t result after.f.old × Lift {0, m} (after.f.new ≡ it.f.new)
+    };
+
+    fn call_mut(&mut self, t: (Real,)) -> Result<Real, E> {
+        (self.f)(t.0).map(|(v, _)| v)
+    }
+}
+
 #[derive(Drop)]
 struct Run<'o, C> {
     o: &'o LocalSolve1d<C>,
@@ -825,9 +878,7 @@ impl<C: Converged1d + Drop> Run<'_, C> {
             }
         }
         if let (Some(lo), Some(hi)) = (self.st.lower, self.st.upper) {
-            let r = self
-                .o
-                .solve_by_bisection(|t| f(t).map(|(v, _)| v), lo, hi, 40);
+            let r = self.o.solve_by_bisection(Values { f }, lo, hi, 40);
             if let Some(s) = ignored(r)? {
                 self.st.curr.t = s.t;
                 self.st.curr.f = s.f;
@@ -849,7 +900,7 @@ impl<C: Converged1d + Drop> Run<'_, C> {
             };
             let s = self
                 .o
-                .solve_by_brent(&mut *f, bracket, self.o.desired_accuracy, goal)?;
+                .solve_by_brent(Lent { f }, bracket, self.o.desired_accuracy, goal)?;
             self.st.curr.t = s.t;
         } else if best_interior.f.abs() < self.st.curr.f.abs() {
             self.st.curr.t = best_interior.t;
@@ -1064,9 +1115,7 @@ impl<C: Converged1d + Drop> Run<'_, C> {
             self.st.iter += 1;
         }
         if let (Some(lo), Some(hi)) = (self.st.lower, self.st.upper) {
-            let r = self
-                .o
-                .solve_by_bisection(|t| f(t).map(|(v, _)| v), lo, hi, 20);
+            let r = self.o.solve_by_bisection(Values { f }, lo, hi, 20);
             if let Some(s) = ignored(r)? {
                 self.st.curr.t = s.t;
                 self.st.curr.f = s.f;
