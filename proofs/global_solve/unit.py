@@ -121,5 +121,10 @@ UNIT = Unit(
     complete=("global_solve",),
     not_proved=(
         "`global_solve`: what the hooks of the caller promise: `solve` and `search` take the promises of `BranchSolver` as true",
+        "`may_contain`: that the operations with a direction keep a pair of points when the tolerance is less than 2^-40 of the largest"
+        " coordinate: the clause `reaches` has this margin, so with the tolerance 1e-9 it says nothing for coordinates from 1100 on",
+        "`may_contain`: that `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize` keep a pair when a coordinate is above 128:"
+        " this is false for coordinates near 1e5, where the fixed margin 1e-6 of the code is less than the rounding of a square",
+        "`may_contain`: that `PerspectiveIntersect` keeps a pair with a common projected point: this is false",
     ),
 )
