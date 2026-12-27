@@ -137,6 +137,102 @@ fn binomials(n: usize) -> &'static [Real]
     }
 }
 
+/// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
+/// ([`Bernstein2::bicubic`]): the same sums in the same order as [`accumulate_any`], in arrays of the
+/// known sizes, then over the product's binomials; the coefficients row by row.
+#[total]
+fn bicubic_product(a: &[[Real; 4]; 4], b: &[[Real; 4]; 4]) -> Vec<Real>
+    ensures { specs.Grid 7 7 (specs.bicubic_product a.now b.now) result }
+{
+    let mut out = [[ZERO; 7]; 7];
+    for (ia, ra) in a.iter().enumerate() {
+        for (ib, rb) in b.iter().enumerate() {
+            let Some(row) = out.get_mut(ia + ib) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = row.get_mut(ja..ja + 4) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+    let [.., b6] = &LOW;
+    let mut flat = Vec::with_capacity(49);
+    for (row, &bi) in out.iter().zip(b6) {
+        flat.extend(row.iter().zip(b6).map(|(&x, &bj)| x / (bi * bj)));
+    }
+    flat
+}
+
+/// [`Bernstein2::mul_within`]'s sums for `b`'s rows `N` long: `a`'s coefficients times their
+/// binomials, each times all of `b` (scaled already), into `out`'s rows `w` long. The terms of
+/// a coefficient of the product come in `a`'s order, row by row.
+#[inline(never)]
+#[total]
+fn accumulate<const N: usize>(a: &Bernstein2, b: &[Real], w: usize, out: &mut [Real])
+    requires { specs.Fits (a.now.dv + 1) N w (a.now.du + 1) (length b.now / N) b.now out.old }
+    ensures {
+        specs.Accumulates (specs.weighted a.now.du a.now.dv (specs.coeff a.now)) (a.now.dv + 1) N w (a.now.du + 1)
+          (length b.now / N) b.now out.old out.new
+    }
+{
+    let (bu, bv) = (binomials(a.du), binomials(a.dv));
+    for (ia, (ra, &bi)) in a.rows().zip(bu).enumerate() {
+        for (ja, (&x, &bj)) in ra.iter().zip(bv).enumerate() {
+            let x = x * bi * bj;
+            for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
+                let at = (ia + ib) * w + ja;
+                // The contract of `<&mut [Real; N]>::try_from` does not say that the slice gets back what the array ends as.
+                let Some(slots) = out.get_mut(at..at + N) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
+/// [`accumulate`] for `b`'s rows of any length `wb` and `a`'s rows `wa` long, `a` scaled too.
+#[total]
+fn accumulate_any(a: &[Real], b: &[Real], widths: (usize, usize, usize), out: &mut [Real])
+    requires {
+        0 < widths.0 × widths.0 ≤ 513 × length a.now ≤ 513 * widths.0
+        × (length a.now ≡ length a.now / widths.0 * widths.0)
+        × specs.Fits widths.0 widths.1 widths.2 (length a.now / widths.0) (length b.now / widths.1) b.now out.old
+    }
+    ensures {
+        specs.Accumulates (specs.flat a.now widths.0) widths.0 widths.1 widths.2 (length a.now / widths.0)
+          (length b.now / widths.1) b.now out.old out.new
+    }
+{
+    let (wa, wb, w) = widths;
+    if wa == 0 || wb == 0 {
+        return;
+    }
+    for (ia, ra) in a.chunks_exact(wa).enumerate() {
+        for (ib, rb) in b.chunks_exact(wb).enumerate() {
+            let row = (ia + ib) * w;
+            let Some(dst) = out.get_mut(row..row + w) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = dst.get_mut(ja..ja + wb) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
 /// A tensor-product Bernstein polynomial on `[0, 1]^2`.
 #[derive(Clone)]
 #[total]
@@ -227,6 +323,25 @@ impl Bernstein2 {
         eval_1d(&column, u, &mut scratch)
     }
 
+    /// A bicubic's coefficients times their binomials, as [`Self::mul_within`] scales them
+    /// (`(c C(3, i)) C(3, j)`); `None` for other degrees.
+    #[total]
+    fn bicubic(&self) -> Option<[[Real; 4]; 4]>
+        ensures { specs.Bicubic self.now result }
+    {
+        if (self.du, self.dv) != (3, 3) {
+            return None;
+        }
+        let [_, _, _, b, ..] = &LOW;
+        let mut out = [[ZERO; 4]; 4];
+        for ((row, r), &bi) in out.iter_mut().zip(self.rows()).zip(b) {
+            for ((slot, &x), &bj) in row.iter_mut().zip(r).zip(b) {
+                *slot = x * bi * bj;
+            }
+        }
+        Some(out)
+    }
+
     /// The smallest coefficient: a lower bound of the polynomial on the square.
     #[total]
     pub fn min_coefficient(&self) -> Real
@@ -261,6 +376,133 @@ impl Bernstein2 {
             dv: self.dv,
             c: self.c.iter().map(|c| c * x).collect(),
         }
+    }
+
+    /// The product `self * other`, of degrees the sums of theirs.
+    #[total]
+    pub fn mul(&self, other: &Self) -> Result<Self>
+        ensures { specs.Multiplies 128 self.now other.now result }
+    {
+        self.mul_within(other, MAX_DEGREE)
+    }
+
+    /// [`Self::mul`] for a product of degrees up to [`MAX_WIDE_DEGREE`]: the same arithmetic.
+    #[total]
+    pub fn mul_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.Multiplies 512 self.now other.now result }
+    {
+        self.mul_within(other, MAX_WIDE_DEGREE)
+    }
+
+    /// The coefficient `(i, j)` of [`Self::mul`]'s product, alone and with the same bits: the
+    /// same terms (each factor's coefficient times its binomials) summed in the same order,
+    /// `self`'s coefficients row by row, then over the product's binomials.
+    #[total]
+    pub fn mul_coefficient(&self, other: &Self, i: usize, j: usize) -> Result<Real>
+        ensures { specs.GivesOne self.now other.now i j result }
+    {
+        let (du, dv) = (self.du + other.du, self.dv + other.dv);
+        if du > MAX_DEGREE || dv > MAX_DEGREE {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if i > du || j > dv {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        let (av, bv) = (binomials(self.dv), binomials(other.dv));
+        let (first, last) = (j.saturating_sub(other.dv), j.min(self.dv));
+        let mut sum = ZERO;
+        for ia in i.saturating_sub(other.du)..=i.min(self.du) {
+            let ib = i - ia;
+            let (Some(ra), Some(rb)) = (self.rows().nth(ia), other.rows().nth(ib)) else {
+                return Err(invalid(Invalid::SizeMismatch));
+            };
+            let (ai, bi) = (binomial(self.du, ia), binomial(other.du, ib));
+            // `self`'s columns `first..=last` meet `other`'s from `j - first` down
+            let xs = ra.iter().zip(av).take(last + 1).skip(first);
+            let ys = rb.iter().zip(bv).take(j - first + 1).rev();
+            for ((&x, &aj), (&y, &bj)) in xs.zip(ys) {
+                sum += (x * ai * aj) * (y * bi * bj);
+            }
+        }
+        Ok(sum / (binomial(du, i) * binomial(dv, j)))
+    }
+
+    /// The product, refused past `bound` in either direction.
+    #[total]
+    fn mul_within(&self, other: &Self, bound: usize) -> Result<Self>
+        requires { bound ≤ 512 }
+        ensures { specs.Multiplies bound self.now other.now result }
+    {
+        let (du, dv) = (self.du + other.du, self.dv + other.dv);
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if dv == 0 || du == 0 {
+            // A polynomial in just one direction (e.g. the weights of a
+            // section's fourth derivative). The other binomials are all
+            // one. Convolve the coefficients in the tensor product's
+            // order without building either scaled table.
+            let (a, b) = (binomials(self.du + self.dv), binomials(other.du + other.dv));
+            let mut out = vec![ZERO; du + dv + 1];
+            for (i, (&x, &bi)) in self.c.iter().zip(a).enumerate() {
+                let Some(dst) = out.get_mut(i..) else {
+                    continue;
+                };
+                let x = x * bi;
+                for ((slot, &y), &bj) in dst.iter_mut().zip(&other.c).zip(b) {
+                    *slot += x * (y * bj);
+                }
+            }
+            for (slot, &bi) in out.iter_mut().zip(binomials(du + dv)) {
+                *slot /= bi;
+            }
+            return Self::new_within(du, dv, out, bound);
+        }
+        if let Some(a) = self.bicubic() {
+            // a square's factors are one: scaled once
+            let b = other.bicubic();
+            if let Some(b) = b {
+                return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
+            }
+        }
+        // a factor's coefficients times their binomials: `(c C(du, i)) C(dv, j)`
+        let scaled = |f: &Self| -> Vec<Real>
+            ensures { specs.Grid (f.now.du + 1) (f.now.dv + 1) (specs.weighted f.now.du f.now.dv (specs.coeff f.now)) result }
+        {
+            let (bu, bv) = (binomials(f.du), binomials(f.dv));
+            let mut out = f.c.clone();
+            for (row, &bi) in out.chunks_mut(f.dv + 1).zip(bu) {
+                for (x, &bj) in row.iter_mut().zip(bv) {
+                    *x = *x * bi * bj;
+                }
+            }
+            out
+        };
+        let (wa, wb, w) = (self.dv + 1, other.dv + 1, dv + 1);
+        let b = scaled(other);
+        let mut out = vec![ZERO; (du + 1) * w];
+        match wb {
+            2 => accumulate::<2>(self, &b, w, &mut out),
+            3 => accumulate::<3>(self, &b, w, &mut out),
+            4 => accumulate::<4>(self, &b, w, &mut out),
+            5 => accumulate::<5>(self, &b, w, &mut out),
+            6 => accumulate::<6>(self, &b, w, &mut out),
+            7 => accumulate::<7>(self, &b, w, &mut out),
+            8 => accumulate::<8>(self, &b, w, &mut out),
+            9 => accumulate::<9>(self, &b, w, &mut out),
+            10 => accumulate::<10>(self, &b, w, &mut out),
+            11 => accumulate::<11>(self, &b, w, &mut out),
+            12 => accumulate::<12>(self, &b, w, &mut out),
+            13 => accumulate::<13>(self, &b, w, &mut out),
+            _ => accumulate_any(&scaled(self), &b, (wa, wb, w), &mut out),
+        }
+        let (bu, bv) = (binomials(du), binomials(dv));
+        for (row, &bi) in out.chunks_mut(w).zip(bu) {
+            for (slot, &bj) in row.iter_mut().zip(bv) {
+                *slot /= bi * bj;
+            }
+        }
+        Self::new_within(du, dv, out, bound)
     }
 
     /// The partial derivative in the first parameter.

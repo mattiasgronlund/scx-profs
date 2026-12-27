@@ -1,0 +1,100 @@
+-- The product of two polynomials: each coefficient is one formula, the sum of its terms from left to right.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.bernstein.specs.Pascal use binomial, nought, one
+from Rattle.bernstein.specs.Poly use Has, Refuses, coeff
+from Rattle.bernstein.types use Bernstein2, SizeMismatch, Unrepresentable, error-NumError
+from RattleFloats.Ieee use Float, add, binary64, div, mul
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use get_or, length
+from native.Bool use leb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Whether the row (or column) `k` of the first factor has a term for the row `i` of the product: `i - k` is a row of
+-- the second factor, whose last one is `last`.
+abbrev pub meets : (k last i : ℕ) → Bool
+meets k last i = leb k i && leb i (k + last)
+
+-- `s`, and then the terms of the first `n` columns of one row
+abbrev pub along : (xs ys : ℕ → Float) (last j n : ℕ) → Float → Float
+along xs ys last j zero s = s
+along xs ys last j (suc n) s =
+    let before = along xs ys last j n s in
+    cond (meets n last j) (add binary64 before (mul binary64 (xs n) (ys (j - n)))) before
+
+-- `s`, and then the terms of the first `n` rows, row by row: `f` and `g` are the factors, `f` has `w` columns, and the
+-- last row and the last column of `g` are `gu` and `gv`.
+abbrev pub sums_from : (f g : ℕ → ℕ → Float) (w gu gv i j n : ℕ) → Float → Float
+sums_from f g w gu gv i j zero s = s
+sums_from f g w gu gv i j (suc n) s =
+    let before = sums_from f g w gu gv i j n s in
+    cond (meets n gu i) (along (f n) (g (i - n)) gv j w before) before
+
+-- (c C(du, i)) C(dv, j)
+abbrev pub weighted : (du dv : ℕ) (c : ℕ → ℕ → Float) → ℕ → ℕ → Float
+weighted du dv c i j = mul binary64 (mul binary64 (c i j) (binomial du i)) (binomial dv j)
+
+-- The sum of the terms from +0, by the product of the binomials
+abbrev pub product_of : (au av bu bv : ℕ) (a b : ℕ → ℕ → Float) → ℕ → ℕ → Float
+product_of au av bu bv a b i j =
+    div binary64 (sums_from (weighted au av a) (weighted bu bv b) (av + 1) bu bv i j (au + 1) nought)
+      (mul binary64 (binomial (au + bu) i) (binomial (av + bv) j))
+
+abbrev pub product : (a b : Bernstein2) → ℕ → ℕ → Float
+product a b = product_of a.du a.dv b.du b.dv (coeff a) (coeff b)
+
+-- The number in row `i` and column `j` of a list with rows of `w` numbers
+abbrev pub flat : List Float → ℕ → ℕ → ℕ → Float
+flat list w i j = get_or list (i * w + j) nought
+
+-- `list` has `rows` rows of `w` numbers, that `f` gives.
+abbrev pub Grid : (rows w : ℕ) (f : ℕ → ℕ → Float) (list : List Float) → Type 0
+Grid rows w f list =
+    (length list ≡ rows * w) × ((i j : ℕ) → i < rows → j < w → flat list w i j ≡ f i j)
+
+-- The number in row `i` and column `j`
+abbrev pub cell : List (List Float) → ℕ → ℕ → Float
+cell m i j = get_or (get_or m i []) j nought
+
+-- A polynomial of the degrees `du` and `dv` with the coefficients `f`, or a refusal because a degree is above `bound`
+abbrev pub Gives : (bound du dv : ℕ) (f : ℕ → ℕ → Float) → Result Bernstein2 error-NumError → Type 0
+Gives bound du dv f (Ok p) = du ≤ bound × dv ≤ bound × Has p du dv f
+Gives bound du dv f (Err e) = (bound < du ⊎ bound < dv) × Refuses Unrepresentable e
+
+abbrev pub Multiplies : (bound : ℕ) (a b : Bernstein2) → Result Bernstein2 error-NumError → Type 0
+Multiplies bound a b = Gives bound (a.du + b.du) (a.dv + b.dv) (product a b)
+
+-- One coefficient of the product, or the refusal of a degree above 128 or of a place past the degrees
+abbrev pub GivesOne : (a b : Bernstein2) (i j : ℕ) → Result Float error-NumError → Type 0
+GivesOne a b i j (Ok x) =
+    a.du + b.du ≤ 128 × a.dv + b.dv ≤ 128 × i ≤ a.du + b.du × j ≤ a.dv + b.dv × (x ≡ product a b i j)
+GivesOne a b i j (Err e) =
+    ((128 < a.du + b.du ⊎ 128 < a.dv + b.dv) × Refuses Unrepresentable e)
+    ⊎ (a.du + b.du ≤ 128 × a.dv + b.dv ≤ 128 × (a.du + b.du < i ⊎ a.dv + b.dv < j) × Refuses SizeMismatch e)
+
+-- The scaled coefficients of a bicubic; nothing for other degrees
+abbrev pub Bicubic : Bernstein2 → Option (List (List Float)) → Type 0
+Bicubic p (some m) =
+    (p.du ≡ 3) × (p.dv ≡ 3) × ((i j : ℕ) → i < 4 → j < 4 → cell m i j ≡ weighted 3 3 (coeff p) i j)
+Bicubic p none = ¬ ((p.du ≡ 3) × (p.dv ≡ 3))
+
+-- The product of two bicubics from their scaled coefficients
+abbrev pub bicubic_product : (a b : List (List Float)) → ℕ → ℕ → Float
+bicubic_product a b i j =
+    div binary64 (sums_from (cell a) (cell b) 4 3 3 i j 4 nought) (mul binary64 (binomial 6 i) (binomial 6 j))
+
+-- `b` has `rows` rows of `n` numbers, and `out` has place for the rows of the product, which have `w` numbers.
+abbrev pub Fits : (wa n w rows_a rows : ℕ) (b out : List Float) → Type 0
+Fits wa n w rows_a rows b out =
+    0 < n × n ≤ 513 × 0 < rows × rows ≤ 513 × (length b ≡ rows * n) × (w + 1 ≡ wa + n)
+    × (length out ≡ (rows_a + rows - 1) * w)
+
+-- `new` is `old`, with the terms of the product of `f` and `b` added to each number.
+abbrev pub Accumulates : (f : ℕ → ℕ → Float) (wa n w rows_a rows : ℕ) (b old new : List Float) → Type 0
+Accumulates f wa n w rows_a rows b old new =
+    Grid (rows_a + rows - 1) w
+      (λ i j. sums_from f (flat b n) wa (rows - 1) (n - 1) i j rows_a (flat old w i j))
+      new

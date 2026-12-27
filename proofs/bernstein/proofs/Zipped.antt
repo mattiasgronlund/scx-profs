@@ -1,0 +1,81 @@
+-- Loops over a slice that is lent out together with a list, and counted loops over what is left of a list
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, drop-drop, get_or, get_or-drop, length, length-drop
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `h` at each pair of items. The items past the end of the other list stay.
+abbrev pub zip_with : {A B : Type 0} → (A → B → A) → List A → List B → List A
+zip_with h [] _ = []
+zip_with h (x ∷ xs) [] = x ∷ xs
+zip_with h (x ∷ xs) (y ∷ ys) = h x y ∷ zip_with h xs ys
+
+pub length_zip : {A B : Type 0} (h : A → B → A) (xs : List A) (ys : List B)
+    → length (zip_with h xs ys) ≡ length xs
+length_zip h [] _ = refl
+length_zip h (_ ∷ _) [] = refl
+length_zip h (_ ∷ xs) (_ ∷ ys) = ap suc (length_zip h xs ys)
+
+pub entry_zip : {A B : Type 0} (h : A → B → A) (xs : List A) (ys : List B) (k : ℕ) (d : A) (e : B)
+    → k < length xs → k < length ys
+    → get_or (zip_with h xs ys) k d ≡ h (get_or xs k d) (get_or ys k e)
+entry_zip h [] _ _ _ _ less _ = absurd (omega only (less))
+entry_zip h (_ ∷ _) [] _ _ _ _ less = absurd (omega only (less))
+entry_zip h (_ ∷ _) (_ ∷ _) zero _ _ _ _ = refl
+entry_zip h (_ ∷ xs) (_ ∷ ys) (suc k) d e less more = entry_zip h xs ys k d e (omega only (less)) (omega only (more))
+
+mod _ {A B : Type 0} where
+  -- The slice gets back `h` at each pair.
+  abbrev pub Finishes : (A → B → A) → Zipping (Lending A) (List B) → Type 0
+  Finishes h it = it.left.rest.new ≡ zip_with h it.left.rest.old it.right
+
+  -- What is left to do gives what the loop does in all, and each item of the slice has a partner. (The contract of
+  -- `zip` does not say what an item without a partner ends as.)
+  abbrev pub Applies : (A → B → A) → (first now : Zipping (Lending A) (List B)) → Type 0
+  Applies h first now =
+      (Finishes h now → Finishes h first) × length now.left.rest.old ≤ length now.right
+
+  abbrev pub NextLent {ℓ} : Zipping (Lending A) (List B) → Option (MutValue A × RefValue B)
+      → Zipping (Lending A) (List B) → Type ℓ
+  NextLent = Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)
+
+  pub applies_on {ℓ} : (h : A → B → A) (first now after : Zipping (Lending A) (List B))
+      (result : Option (MutValue A × RefValue B)) (item : MutValue A × RefValue B)
+      → Applies h first now → NextLent {ℓ} now result after → result ≡ some item
+      → item.0.new ≡ h item.0.old item.1.now
+      → Applies h first after
+  applies_on h first now after result item (all, fits) step is writes =
+      let (p, q) = subst (λ x. NextLent now x after) is step in
+      ( λ finished. all (p.lower.1 ∙ ap₂ (λ x xs. x ∷ xs) writes finished ∙ sym (ap₂ (zip_with h) p.lower.0 q.lower))
+      , omega only (fits, ap length p.lower.0, ap length q.lower))
+
+  ended {ℓ} : (h : A → B → A) (now after : Zipping (Lending A) (List B))
+      → length now.left.rest.old ≤ length now.right → NextLent {ℓ} now none after → Finishes h now
+  ended h now after _ (inl (p, _)) = p.lower.1.0 ∙ sym (ap (λ l. zip_with h l now.right) p.lower.0.0)
+  ended h now after fits (inr (_, p, q)) =
+      absurd (omega only (fits, ap length p.lower.0, ap length q.lower.0))
+
+  pub applies_end {ℓ} : (h : A → B → A) (first now after : Zipping (Lending A) (List B))
+      (result : Option (MutValue A × RefValue B))
+      → Applies h first now → NextLent {ℓ} now result after → result ≡ none
+      → Finishes h first
+  applies_end h first now after result (all, fits) step is =
+      all (ended h now after fits (subst (λ x. NextLent now x after) is step))
+
+mod _ {A : Type 0} where
+  -- The item that comes next, if the list has still its items from `k` on
+  pub next_of : (list : List A) (k : ℕ) (left : List A) (x : A) (rest : List A) (d : A)
+      → left ≡ drop k list → left ≡ x ∷ rest
+      → k < length list × (x ≡ get_or list k d) × (rest ≡ drop (k + 1) list)
+  next_of list k left x rest d is gives =
+      let parts : drop k list ≡ x ∷ rest = sym is ∙ gives in
+      (omega only (ap length parts, length-drop k list),
+        sym (ap (λ l. get_or l 0 d) parts) ∙ get_or-drop k list 0 d ∙ ap (λ n. get_or list n d) (omega),
+        sym (ap (drop 1) parts) ∙ drop-drop 1 k list)
+
+  pub none_of : (list : List A) (k : ℕ) (left : List A) → left ≡ drop k list → left ≡ [] → length list ≤ k
+  none_of list k left is empty = omega only (ap length (sym is ∙ empty), length-drop k list)
