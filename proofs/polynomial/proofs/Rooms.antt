@@ -1,7 +1,7 @@
 -- The limits that the iterator `above` of `roots_between` gives, and the rooms of the samples.
 from RattleGenerated.Prelude use ThisTarget
 mod Rooms ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists
 from Rattle.core.specs.Lemmas.Traits.Listing.Items use chained, items, mapped, skipped, zipped
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌
@@ -13,10 +13,17 @@ from Rattle.polynomial.specs.Contracts use StaysWith
 from Rattle.polynomial.specs.Model use half, infinity
 from Rattle.polynomial.specs.Rooms use HaveRooms, limit
 from Rattle.polynomial.types use Sample
-from RattleFloats.Ieee use Float
+from Rattle.polynomial.crate.proofs.Bracketed use le_trans
+from Rattle.polynomial.crate.proofs.Middle use Good, halfway
+from Rattle.polynomial.specs.Order use Rising, Spaced
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleFloats.Ieee use Float, binary64, fits, le
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
 from RattleLanguage.Options use pair_up
 from RattleOwnership.References use MutValue, RefValue
-from native.List use drop, length
+from native.List use drop, length, take
 from std.Bool use Bool
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -96,6 +103,15 @@ WalkSteps N = Zips (SlotSteps {ℓ}) (Limits {ℓ} N)
 abbrev pub Level {ℓ} : (N : ℕ) (all : List Float) (it : Walk) → Type 0
 Level N all it = (left : List Float) × (all_limits {ℓ} N all).Has it.right left × ((it.left.right ≡ []) ⊎ (left ≡ limits it.left.right))
 
+finite_place : (x y : Float) → IsFinite x → IsFinite y ⊎ (y ≡ x) → IsFinite y
+finite_place x y X (inl Y) = Y
+finite_place x y X (inr is) = subst IsFinite (sym is) X
+
+first_finite : (x : Float) (xs : List Float) → Spaced (x ∷ xs) → IsFinite x
+unfolding Spaced
+first_finite x [] X = X
+first_finite x (_ ∷ _) (X, _, _, _) = X
+
 first_limit : (x : Float) (xs rest : List Float) (y : Float) → limits (x ∷ xs) ≡ y ∷ rest → (y ≡ limit x xs) × ((xs ≡ []) ⊎ (rest ≡ limits xs))
 first_limit x [] rest y is = (sym (ap (λ l. elim l [ | [] ↦ y | z ∷ _ ↦ z ]) is), inl refl)
 first_limit x (z ∷ xs) rest y is = (sym (ap (λ l. elim l [ | [] ↦ y | z ∷ _ ↦ z ]) is), inr (sym (ap (drop 1) is)))
@@ -144,7 +160,46 @@ rooms_end below (x ∷ xs) (s ∷ new) (inl is) = absurd (omega only (ap length 
 rooms_end below (x ∷ xs) (s ∷ new) (inr is) = absurd (omega only (ap length is))
 
 -- What the first loop gives at its end.
-pub slots_end {ℓ} : (N : ℕ) (all hi lo : List Float) (extremum : Bool) {whole : Type 0} (it after : Walk) {r : _}
-    → Level {ℓ} N all it × (AreClassified hi lo extremum it.left.right it.left.left.rest.new → whole) → WalkSteps {ℓ} N it r after → r ≡ none → whole
-slots_end N all hi lo extremum it after (level, back) step is =
-    back (classified_end hi lo extremum _ _ (level_end {ℓ} N all it after level (subst (λ r. WalkSteps {ℓ} N it r after) is step)))
+pub slots_end {ℓ} : (N : ℕ) (all hi lo : List Float) (extremum : Bool) (below : Float) {whole rooms : Type 0} (it after : Walk) {r : _}
+    → Level {ℓ} N all it × (AreClassified hi lo extremum it.left.right it.left.left.rest.new → whole)
+      × (HaveRooms below it.left.right it.left.left.rest.new → rooms)
+    → WalkSteps {ℓ} N it r after → r ≡ none → whole × rooms
+slots_end N all hi lo extremum below it after (level, back, up) step is =
+    let ended = level_end {ℓ} N all it after level (subst (λ r. WalkSteps {ℓ} N it r after) is step) in
+    (back (classified_end hi lo extremum _ _ ended), up (rooms_end below _ _ ended))
+
+taken_rooms : (below : Float) (xs : List Float) (all : List Sample) (n : ℕ) → HaveRooms below xs all → HaveRooms below xs (take n all)
+unfolding HaveRooms
+taken_rooms below [] all n _ = tt
+taken_rooms below (x ∷ xs) all zero _ = tt
+taken_rooms below (x ∷ xs) [] (suc n) _ = tt
+taken_rooms below (x ∷ xs) (s ∷ all) (suc n) (one, rest) = (one, taken_rooms (limit x xs) xs all n rest)
+
+pub part_rooms : (below : Float) (xs : List Float) (all : List Sample) (n : ℕ) {Fits : Type 0} (got : Option (RefValue (List Sample))) (l : RefValue (List Sample))
+    → HaveRooms below xs all → Gets Fits (λ (part : RefValue (List Sample)). part.now ≡ take n all) got
+    → l ≡ elim got [ | some part ↦ part | none ↦ record { now = [] } ]
+    → HaveRooms below xs l.now
+part_rooms below xs all n none l _ _ is = subst (λ (l : RefValue (List Sample)). HaveRooms below xs l.now) (sym is) (rooms_end below xs [] (inr refl))
+part_rooms below xs all n (some part) l rooms (_, taken) is =
+    subst (HaveRooms below xs) (sym (ap (λ (l : RefValue (List Sample)). l.now) is ∙ taken)) (taken_rooms below xs all n rooms)
+
+-- The middle of two ascending numbers is between them, when it is finite.
+middle_in : (x y : Float) → Good x → Good y → T (le x y) → IsFinite (half * (x + y)) → T (le x (half * (x + y))) × T (le (half * (x + y)) y)
+middle_in x y X Y up M =
+    let (l, h) = halfway x y X Y M ((le_iff x y X.0 Y.0).0 up) in
+    ((le_iff x _ X.0 M).1 l, (le_iff _ y M Y.0).1 h)
+
+pub rising : (below : Float) (xs : List Float) (ss : List Sample) → HaveRooms below xs ss → Spaced xs → ((i : ℕ) (x : Float) → HasAt xs i x → T (fits binary64 x))
+    → length ss ≤ length xs → Rising ss
+unfolding HaveRooms Spaced Rising
+rising below xs [] _ _ _ _ = tt
+rising below [] (s ∷ ss) _ _ _ few = absurd (omega only few)
+rising below (x ∷ []) (s ∷ []) ((_, _, moved, _), _) X _ _ = finite_place x s.x X moved
+rising below (x ∷ []) (s ∷ next ∷ ss) _ _ _ few = absurd (omega only few)
+rising below (x ∷ y ∷ xs) (s ∷ []) ((_, _, moved, _), _) (X, _, _, _) _ _ = finite_place x s.x X moved
+rising below (x ∷ y ∷ xs) (s ∷ next ∷ ss) ((_, over, moved, _), rest) (X, up, M, spaced) fit few =
+    let Y = first_finite y xs spaced in
+    let (low, high) = middle_in x y (X, fit 0 x refl) (Y, fit 1 y refl) up M in
+    ( finite_place x s.x X moved
+    , le_trans s.x _ next.x (over low) (rest.0.0 high)
+    , rising (half * (x + y)) (y ∷ xs) (next ∷ ss) rest spaced (λ i z has. fit (suc i) z has) (omega only few) )

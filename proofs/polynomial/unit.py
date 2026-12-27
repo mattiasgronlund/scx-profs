@@ -78,8 +78,8 @@ UNIT = Unit(
     },
     not_proved=(
         "`merged` when an input is a NaN: it promises nothing then, and `total_cmp` can differ",
-        "the order of the roots of `solve_cubic` and `solve_quartic`: `solve` promises it only when the samples of `classify`"
-        " do not descend; they can descend, and `solve_quartic` then loses a root and gives another one twice",
+        "the order of the roots of `solve_cubic` and `solve_quartic`: `solve` promises it only when the critical points"
+        " are finite and do not descend, and the sum of two neighbours does not overflow",
     ),
     left_out={
         "math": (
