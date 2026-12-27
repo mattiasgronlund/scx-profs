@@ -1,0 +1,109 @@
+-- The formulas of `src/radius_fit.rt`.
+from Rattle.arcs2d.specs.Formulas use Fe, fe_add, fe_div, fe_mul, fe_neg, fe_of, fe_scale, fe_sign, fe_sqrt, fe_sub, grow, slop
+from Rattle.arcs2d.specs.Filtered use fe_add_2d, fe_len2, fe_sub_2d, fitted_point
+from Rattle.arcs2d.specs.Points use epsilon
+from Rattle.arcs2d.types use ArcPoint2, ArcRefusal, radius_fit-FeCandidate
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, lit, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Cmp use Ordering
+from RattleFloats.Ieee use Float, finite, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Candidate : Type 0
+Candidate = radius_fit-FeCandidate
+
+abbrev pub candidate_of : (x y distance size : Fe) → Candidate
+candidate_of x y distance size =
+    record { point = x ∷ y ∷ []; distance = distance;
+      reach = (lit 0x4010000000000000 * epsilon * (greatest (abs x.v) (abs y.v) + greatest x.e y.e + size.v + size.e + distance.v + distance.e) + slop) * grow; }
+
+abbrev pub candidate_at : (x y : Fe) (a b : Float) (size : Fe) → Candidate
+candidate_at x y a b size = candidate_of x y (fe_sqrt (fe_len2 (fe_sub x (fe_of a) ∷ fe_sub y (fe_of b) ∷ []))) size
+
+abbrev pub fe_along : (half unit size sign : Fe) → Fe
+fe_along half unit size sign = fe_add half (fe_mul unit (fe_mul size sign))
+
+abbrev pub radius_candidate : (half unit : List Fe) → List Float → (size sign : Fe) → Candidate
+radius_candidate (p ∷ q ∷ []) (u ∷ v ∷ []) (a ∷ b ∷ []) size sign = candidate_at (fe_along p u size sign) (fe_along q v size sign) a b size
+radius_candidate _ _ _ size _ = candidate_of size size size size
+
+-- 1e307
+abbrev pub large : Float
+large = lit 0x7fac7b1f3cac7433
+
+abbrev pub part_finite : List Fe → Bool → Bool
+part_finite (x ∷ y ∷ []) b = lt (abs x.v) large && (finite x.e && (lt (abs y.v) large && (finite y.e && b)))
+part_finite _ _ = false
+
+abbrev pub candidate_finite : Candidate → Bool
+candidate_finite c = part_finite c.point (finite c.distance.v && (finite c.distance.e && finite c.reach))
+
+abbrev pub beyond : Candidate → Float → Bool
+beyond c far = lt far (c.distance.v - c.distance.e - c.reach)
+
+abbrev pub far_end : Candidate → Float
+far_end c = c.distance.v + c.distance.e + c.reach
+
+-- The three tests say which one is the nearest.
+abbrev pub clear_of : (second third fourth : Bool) (a b c d : Candidate) → Float → Bool
+clear_of second third fourth a b c d far =
+    ((not second && (not third && not fourth)) || beyond a far)
+      && (((second && (not third && not fourth)) || beyond b far)
+      && (((third && not fourth) || beyond c far)
+      && (fourth || beyond d far)))
+
+abbrev pub closer : (a b : Candidate) → Bool
+closer a b = lt b.distance.v a.distance.v
+
+abbrev pub chosen : (a b : Candidate) → Candidate
+chosen a b = cond (closer a b) b a
+
+abbrev pub nearest_candidate : (a b c d : Candidate) → Option Candidate
+nearest_candidate a b c d =
+    cond (clear_of (closer a b) (closer (chosen a b) c) (closer (chosen (chosen a b) c) d) a b c d (far_end (chosen (chosen (chosen a b) c) d)))
+      (some (chosen (chosen (chosen a b) c) d)) none
+
+abbrev pub as_found : Option ArcPoint2 → Option (Result ArcPoint2 ArcRefusal)
+as_found (some p) = some (Ok p)
+as_found none = none
+
+abbrev pub fitted_nearest : Option Candidate → Option (Result ArcPoint2 ArcRefusal)
+fitted_nearest (some c) = as_found (fitted_point c.point)
+fitted_nearest none = none
+
+abbrev pub nearest_of_four : (a b c d : Candidate) → Option (Result ArcPoint2 ArcRefusal)
+nearest_of_four a b c d =
+    cond (candidate_finite a && (candidate_finite b && (candidate_finite c && candidate_finite d))) (fitted_nearest (nearest_candidate a b c d)) none
+
+abbrev pub four_of : (half unit : List Fe) → List Float → (big small : Fe) → Option (Result ArcPoint2 ArcRefusal)
+four_of half unit h big small =
+    nearest_of_four (radius_candidate half unit h big (fe_of (lit 0x3ff0000000000000))) (radius_candidate half unit h small (fe_of (lit 0xbff0000000000000)))
+      (radius_candidate half unit h small (fe_of (lit 0x3ff0000000000000))) (radius_candidate half unit h big (fe_of (lit 0xbff0000000000000)))
+
+abbrev pub halves_of : List Fe → List Fe
+halves_of (x ∷ y ∷ []) = fe_scale x (lit 0x3fe0000000000000) ∷ fe_scale y (lit 0x3fe0000000000000) ∷ []
+halves_of _ = []
+
+abbrev pub turned_unit : List Fe → Fe → List Fe
+turned_unit (x ∷ y ∷ []) l = fe_div (fe_neg y) l ∷ fe_div x l ∷ []
+turned_unit _ _ = []
+
+abbrev pub signed_by : Option Ordering → Option (Result ArcPoint2 ArcRefusal) → Option (Result ArcPoint2 ArcRefusal)
+signed_by none _ = none
+signed_by (some Ordering.Less) _ = some (Err ArcRefusal.RadiusTooSmall)
+signed_by (some Ordering.Equal) r = r
+signed_by (some Ordering.Greater) r = r
+
+abbrev pub fit_from : (c m : List Fe) (h : List Float) (rf k4 c2 big : Fe) → Option (Result ArcPoint2 ArcRefusal)
+fit_from c m h rf k4 c2 big = signed_by (fe_sign k4) (four_of (halves_of m) (turned_unit c (fe_sqrt c2)) h big (fe_div (fe_scale c2 (lit 0x3fd0000000000000)) big))
+
+abbrev pub k4_of : (rf c2 : Fe) → Fe
+k4_of rf c2 = fe_sub (fe_scale (fe_mul rf rf) (lit 0x4010000000000000)) c2
+
+abbrev pub third_by_radius_filtered : (s e h : List Float) → Float → Option (Result ArcPoint2 ArcRefusal)
+third_by_radius_filtered s e h r =
+    fit_from (fe_sub_2d e s) (fe_add_2d s e) h (fe_of r) (k4_of (fe_of r) (fe_len2 (fe_sub_2d e s))) (fe_len2 (fe_sub_2d e s))
+      (fe_add (fe_of r) (fe_sqrt (fe_scale (k4_of (fe_of r) (fe_len2 (fe_sub_2d e s))) (lit 0x3fd0000000000000))))

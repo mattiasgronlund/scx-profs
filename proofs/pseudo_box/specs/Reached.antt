@@ -1,0 +1,205 @@
+-- Each end of an interval of `bounding` is a coordinate of one of the points, so no box of this basis that holds the
+-- points is smaller.
+from RattleFloats.Ieee use Float, finite, is_nan, le
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Formulas use empty
+from Rattle.pseudo_box.specs.Contracts use Every, HoldsAll, HoldsEach, HoldsNumber, IsOneOf, Smallest, Tight, TightOn, Around, Around3, ValidBox
+from Rattle.pseudo_box.specs.Formulas use
+    bounding, coordinates, finished, first_of, infinity, second_of, sized, sized_all, started, third_of, zero, interval0, interval1, interval2
+from Rattle.pseudo_box.specs.Rough use finite_of
+from Rattle.pseudo_box.types use BoxBasis, PseudoBox, Sizer
+from RattleFloats.Value use IsFinite
+from Rattle.ranges.specs.Contracts use Holds, IfSome, Valid
+from Rattle.ranges.specs.Formulas use checked, grown
+from Rattle.ranges.types use Extent1d, Hull1d
+from Rattle.vectors.types use Point3
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use false, true
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- One coordinate
+
+least_one : (a x : Float) → (least a x ≡ a) ⊎ (least a x ≡ x)
+least_one a x = grind_qf
+
+pub greatest_one : (a x : Float) → (greatest a x ≡ a) ⊎ (greatest a x ≡ x)
+greatest_one a x = grind_qf
+
+mod _ (f : Point3 Float → Float) where
+  low_end : (ps : List (Point3 Float)) (h : Hull1d)
+      → ((foldl grown h (map f ps)).min ≡ h.min) ⊎ IsOneOf f ps (foldl grown h (map f ps)).min
+  low_end [] h = inl refl
+  low_end (p ∷ ps) h = elim (low_end ps (grown h (f p))) [
+      | inr later ↦ inr (inr later)
+      | inl same ↦ elim (least_one h.min (f p)) [
+          | inl old ↦ inl (same ∙ old)
+          | inr new_ ↦ inr (inl (same ∙ new_))
+        ]
+    ]
+
+  high_end : (ps : List (Point3 Float)) (h : Hull1d)
+      → ((foldl grown h (map f ps)).max ≡ h.max) ⊎ IsOneOf f ps (foldl grown h (map f ps)).max
+  high_end [] h = inl refl
+  high_end (p ∷ ps) h = elim (high_end ps (grown h (f p))) [
+      | inr later ↦ inr (inr later)
+      | inl same ↦ elim (greatest_one h.max (f p)) [
+          | inl old ↦ inl (same ∙ old)
+          | inr new_ ↦ inr (inl (same ∙ new_))
+        ]
+    ]
+
+  -- A hull that starts empty and has finite ends took them from the points.
+  tight_on : (ps : List (Point3 Float)) (e : Extent1d)
+      → checked (foldl grown empty (map f ps)).min (foldl grown empty (map f ps)).max ≡ Some e → TightOn f ps e
+  tight_on ps e is = (low, high)
+    where
+      ends : (a b : Float) → checked a b ≡ Some e → (finite a ≡ true) × (finite b ≡ true) × (e.min ≡ a) × (e.max ≡ b)
+      ends a b is = grind_qf only is
+
+      facts : (finite (foldl grown empty (map f ps)).min ≡ true) × (finite (foldl grown empty (map f ps)).max ≡ true)
+          × (e.min ≡ (foldl grown empty (map f ps)).min) × (e.max ≡ (foldl grown empty (map f ps)).max)
+      facts = ends _ _ is
+
+      low : IsOneOf f ps e.min
+      low = elim (low_end ps empty) [
+          | inr one ↦ subst⁻¹ (IsOneOf f ps) facts.2 one
+          | inl start ↦ absurd (grind_qf only (facts.0, start))
+        ]
+
+      high : IsOneOf f ps e.max
+      high = elim (high_end ps empty) [
+          | inr one ↦ subst⁻¹ (IsOneOf f ps) facts.3 one
+          | inl start ↦ absurd (grind_qf only (facts.1, start))
+        ]
+
+-- ---- The three coordinates
+
+mod _ (b : BoxBasis) where
+  abbrev c0 : Point3 Float → Float
+  c0 p = first_of zero (coordinates b p)
+
+  abbrev c1 : Point3 Float → Float
+  c1 p = second_of zero (coordinates b p)
+
+  abbrev c2 : Point3 Float → Float
+  c2 p = third_of zero (coordinates b p)
+
+  abbrev Three : (h0 h1 h2 : Hull1d) → Sizer
+  Three h0 h1 h2 = record { basis = b; hulls = h0 ∷ h1 ∷ h2 ∷ [] }
+
+  apart : (ps : List (Point3 Float)) (h0 h1 h2 : Hull1d)
+      → foldl sized (Three h0 h1 h2) ps
+        ≡ Three (foldl grown h0 (map c0 ps)) (foldl grown h1 (map c1 ps)) (foldl grown h2 (map c2 ps))
+  apart [] _ _ _ = refl
+  apart (p ∷ ps) h0 h1 h2 = apart ps (grown h0 (c0 p)) (grown h1 (c1 p)) (grown h2 (c2 p))
+
+  -- What holds for each interval of three hulls holds for the box.
+  closed : (P0 P1 P2 : Extent1d → Type 0) (h0 h1 h2 : Hull1d)
+      → ((e : Extent1d) → checked h0.min h0.max ≡ Some e → P0 e)
+      → ((e : Extent1d) → checked h1.min h1.max ≡ Some e → P1 e)
+      → ((e : Extent1d) → checked h2.min h2.max ≡ Some e → P2 e)
+      → (box : PseudoBox) → finished (Three h0 h1 h2) ≡ Some box
+      → (box.basis ≡ b) × P0 (interval0 box) × P1 (interval1 box) × P2 (interval2 box)
+  closed P0 P1 P2 h0 h1 h2 t0 t1 t2 box = pick _ _ _ refl refl refl
+    where
+      pick : (o0 o1 o2 : Option Extent1d) → checked h0.min h0.max ≡ o0 → checked h1.min h1.max ≡ o1 → checked h2.min h2.max ≡ o2
+          → finished (Three h0 h1 h2) ≡ Some box
+          → (box.basis ≡ b) × P0 (interval0 box) × P1 (interval1 box) × P2 (interval2 box)
+      pick (Some e0) (Some e1) (Some e2) i0 i1 i2 is =
+          let whole : box ≡ record { basis = b; intervals = e0 ∷ e1 ∷ e2 ∷ [] } = grind only (i0, i1, i2, is) in
+          subst⁻¹ (λ x. (x.basis ≡ b) × P0 (interval0 x) × P1 (interval1 x) × P2 (interval2 x)) whole (refl, t0 e0 i0, t1 e1 i1, t2 e2 i2)
+      pick None o1 o2 i0 i1 i2 is = absurd (grind only (i0, is))
+      pick (Some _) None o2 i0 i1 i2 is = absurd (grind only (i0, i1, is))
+      pick (Some _) (Some _) None i0 i1 i2 is = absurd (grind only (i0, i1, i2, is))
+
+  tight_box : (ps : List (Point3 Float)) (box : PseudoBox) → bounding b ps ≡ Some box → Tight box ps
+  tight_box ps box is =
+      let split : finished (Three (foldl grown empty (map c0 ps)) (foldl grown empty (map c1 ps)) (foldl grown empty (map c2 ps))) ≡ Some box =
+          ap finished (sym (apart ps empty empty empty)) ∙ is in
+      let (same, t0, t1, t2) = closed (TightOn c0 ps) (TightOn c1 ps) (TightOn c2 ps) (foldl grown empty (map c0 ps)) (foldl grown empty (map c1 ps)) (foldl grown empty (map c2 ps))
+            (tight_on c0 ps) (tight_on c1 ps) (tight_on c2 ps) box split in
+      subst⁻¹ (λ basis. TightOn (λ p. first_of zero (coordinates basis p)) ps (interval0 box)
+          × TightOn (λ p. second_of zero (coordinates basis p)) ps (interval1 box)
+          × TightOn (λ p. third_of zero (coordinates basis p)) ps (interval2 box)) same (t0, t1, t2)
+
+-- Each end of an interval of `bounding` is the float coordinate of one of the points.
+pub bounding_tight : (b : BoxBasis) (ps : List (Point3 Float)) → IfSome (λ box. Tight box ps) (bounding b ps)
+bounding_tight b ps = pick (bounding b ps) refl
+  where
+    pick : (o : Option PseudoBox) → bounding b ps ≡ o → IfSome (λ box. Tight box ps) o
+    pick (Some box) is = tight_box b ps box is
+    pick None _ = tt
+
+checked_valid : (a b : Float) (e : Extent1d) → checked a b ≡ Some e → Valid e
+checked_valid a b e is =
+    let (fa, fb, order, low, high) = facts in
+    ( subst⁻¹ IsFinite low (finite_of a fa), subst⁻¹ IsFinite high (finite_of b fb)
+    , ap (λ x. le x e.max) low ∙ ap (λ x. le a x) high ∙ order )
+  where
+    facts : (finite a ≡ true) × (finite b ≡ true) × (le a b ≡ true) × (e.min ≡ a) × (e.max ≡ b)
+    facts = grind_qf only is
+
+-- ---- The smallest box
+
+number : (x : Float) → finite x ≡ true → is_nan x ≡ false
+number _ ok = grind_qf only ok
+
+one_held : (f : Point3 Float → Float) (ps : List (Point3 Float)) (x : Float) (P : Float → Type 0) → IsOneOf f ps x
+    → Every (λ p. P (f p)) ps → P x
+one_held f [] x P never _ = absurd never
+one_held f (p ∷ ps) x P (inl is) (here, _) = subst⁻¹ P is here
+one_held f (p ∷ ps) x P (inr later) (_, others) = one_held f ps x P later others
+
+kept : {A : Type 0} {P Q : A → Type 0} → ((x : A) → P x → Q x) → (xs : List A) → Every P xs → Every Q xs
+kept turn [] _ = tt
+kept turn (x ∷ xs) (here, others) = (turn x here, kept turn xs others)
+
+around : (f : Point3 Float → Float) (ps : List (Point3 Float)) (o i : Extent1d) → Valid i → TightOn f ps i
+    → Every (λ p. HoldsNumber o (f p)) ps → Around o i
+around f ps o i (low, high, _) (from_low, from_high) held =
+    ( (one_held f ps i.min (HoldsNumber o) from_low held (number i.min (grind_qf only low))).0
+    , (one_held f ps i.max (HoldsNumber o) from_high held (number i.max (grind_qf only high))).1 )
+
+-- A box with finite ends, and each of them from one of the points, is the smallest one of its basis that holds the points.
+pub tight_smallest : (b : PseudoBox) (ps : List (Point3 Float)) → ValidBox b → Tight b ps → Smallest b ps
+tight_smallest b ps (v0, v1, v2) tight c same held =
+    let (t0, t1, t2) = subst⁻¹ (λ basis. TightOn (λ p. first_of zero (coordinates basis p)) ps (interval0 b)
+          × TightOn (λ p. second_of zero (coordinates basis p)) ps (interval1 b)
+          × TightOn (λ p. third_of zero (coordinates basis p)) ps (interval2 b)) same tight in
+    ( around (c0 c.basis) ps (interval0 c) (interval0 b) v0 t0 (kept (λ _ h. h.0) ps held)
+    , around (c1 c.basis) ps (interval1 c) (interval1 b) v1 t1 (kept (λ _ h. h.1) ps held)
+    , around (c2 c.basis) ps (interval2 c) (interval2 b) v2 t2 (kept (λ _ h. h.2) ps held) )
+
+-- The two promises for the result of `bounding`, `union` and the projection onto a plane.
+pub bounding_smallest : (b : BoxBasis) (ps : List (Point3 Float)) → IfSome ValidBox (bounding b ps)
+    → IfSome (λ box. Smallest box ps) (bounding b ps)
+bounding_smallest b ps = pick (bounding b ps) (bounding_tight b ps)
+  where
+    pick : (o : Option PseudoBox) → IfSome (λ box. Tight box ps) o → IfSome ValidBox o → IfSome (λ box. Smallest box ps) o
+    pick (Some box) tight valid = tight_smallest box ps valid tight
+    pick None _ _ = tt
+
+-- The ends of `bounding` are finite and in order.
+pub bounding_valid : (b : BoxBasis) (ps : List (Point3 Float)) → IfSome ValidBox (bounding b ps)
+bounding_valid b ps = pick (bounding b ps) refl
+  where
+    fine : (h : Hull1d) (e : Extent1d) → checked h.min h.max ≡ Some e → Valid e
+    fine h e is = checked_valid h.min h.max e is
+
+    pick : (o : Option PseudoBox) → bounding b ps ≡ o → IfSome ValidBox o
+    pick (Some box) is =
+        let split = ap finished (sym (apart b ps empty empty empty)) ∙ is in
+        let (_, v0, v1, v2) = closed b Valid Valid Valid (foldl grown empty (map (c0 b) ps)) (foldl grown empty (map (c1 b) ps)) (foldl grown empty (map (c2 b) ps))
+              (fine (foldl grown empty (map (c0 b) ps))) (fine (foldl grown empty (map (c1 b) ps)))
+              (fine (foldl grown empty (map (c2 b) ps))) box split in
+        (v0, v1, v2)
+    pick None _ = tt
+
+-- `bounding` keeps the basis.
+pub bounding_basis : (b : BoxBasis) (ps : List (Point3 Float)) (box : PseudoBox) → bounding b ps ≡ Some box → box.basis ≡ b
+bounding_basis b ps box is =
+    let split = ap finished (sym (apart b ps empty empty empty)) ∙ is in
+    (closed b (λ _. Unit) (λ _. Unit) (λ _. Unit) (foldl grown empty (map (c0 b) ps)) (foldl grown empty (map (c1 b) ps)) (foldl grown empty (map (c2 b) ps))
+      (λ _ _. tt) (λ _ _. tt) (λ _ _. tt) box split).0

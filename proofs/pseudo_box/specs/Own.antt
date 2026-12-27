@@ -1,0 +1,414 @@
+-- The own coordinate of a corner is the coordinate of its face: the corners and the points of the face planes agree in the
+-- coordinate of the box, within a small error.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.pseudo_box.specs.Contracts use Regular, Usual
+from Rattle.pseudo_box.specs.Ends use
+    Choice, FiniteP, chosen, corner_at, end_of, high_in, least, low_in, low_near, low_part, mixed, reach, reach_nonneg, reaches,
+    side, side_wide, step_near, span_in, walk_near
+from Rattle.geom.types use plane-Plane as Plane
+from Rattle.pseudo_box.specs.Formulas use
+    first_of, interval0, interval1, interval2, low_vector, no_vector, normal0, normal1, normal2, pair, planes, side0, side1,
+    side2, zero, second_of, third_of, to_vec, vector0, vector1, vector2
+from Rattle.pseudo_box.specs.Past use below, one
+from Rattle.pseudo_box.specs.Rough use In
+from Rattle.pseudo_box.specs.Units use finite_product, finite_sum
+from Rattle.pseudo_box.types use BoxBasis, PseudoBox
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.specs.Formulas use half
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, lt
+from RattleFloats.Proofs.FloatOps use add_made, mul_made
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+-- ---- The basis
+
+-- The exact determinant of three vectors
+abbrev pub triple : Vec3 Float → Vec3 Float → Vec3 Float → ℚ
+triple a b c =
+    val a.x * (val b.y * val c.z - val b.z * val c.y) + val a.y * (val b.z * val c.x - val b.x * val c.z)
+    + val a.z * (val b.x * val c.y - val b.y * val c.x)
+
+abbrev pub Two : Vec3 Float → Type 0
+Two v = In (val v.x) (nat 2) × In (val v.y) (nat 2) × In (val v.z) (nat 2)
+
+usual_two : (v : Vec3 Float) → Usual v → Two v
+usual_two v (_, _, most) =
+    let x = square (val v.x) in
+    let y = square (val v.y) in
+    let z = square (val v.z) in
+    ( root_two _ (lin (most & x & y & z) (reify atom) unfold follows in tt)
+    , root_two _ (lin (most & x & y & z) (reify atom) unfold follows in tt)
+    , root_two _ (lin (most & x & y & z) (reify atom) unfold follows in tt) )
+  where
+    root_two : (q : ℚ) → q * q ≤ nat 4 → In q (nat 2)
+    root_two q h =
+        ( Order.≤_of_squares ℚ_algebra q (nat 2) (//_nonneg 2 1) (lin h (reify atom) unfold follows in tt)
+        , Order.≤_of_squares ℚ_algebra (neg q) (nat 2) (//_nonneg 2 1) (lin h (reify atom) unfold follows in tt) )
+
+pub regular_two : (b : BoxBasis) → Regular b → Two (vector0 b) × Two (vector1 b) × Two (vector2 b)
+regular_two b = by b.vectors b.det b.orthogonal
+  where
+    by : (vs : List (Vec3 Float)) (d : Float) (o : Bool) → Regular (record { vectors = vs; det = d; orthogonal = o })
+        → Two (first_of no_vector vs) × Two (second_of no_vector vs) × Two (third_of no_vector vs)
+    by (u ∷ v ∷ w ∷ []) d o (U, V, W, _) = (usual_two u U, usual_two v V, usual_two w W)
+    by [] _ _ h = absurd h
+    by (_ ∷ []) _ _ h = absurd h
+    by (_ ∷ _ ∷ []) _ _ h = absurd h
+    by (_ ∷ _ ∷ _ ∷ _ ∷ _) _ _ h = absurd h
+
+-- ---- The own coordinates
+
+-- The three numbers of Cramer's rule: each is the coordinate of the point times the determinant.
+abbrev pub own0 : BoxBasis → Point3 Float → ℚ
+own0 b p = triple (to_vec p) (vector1 b) (vector2 b)
+
+abbrev pub own1 : BoxBasis → Point3 Float → ℚ
+own1 b p = triple (vector0 b) (to_vec p) (vector2 b)
+
+abbrev pub own2 : BoxBasis → Point3 Float → ℚ
+own2 b p = triple (vector0 b) (vector1 b) (to_vec p)
+
+abbrev pub exact_det : BoxBasis → ℚ
+exact_det b = triple (vector0 b) (vector1 b) (vector2 b)
+
+-- The point is within `e` of the exact combination in each field.
+abbrev pub Close : (b : BoxBasis) (p : Point3 Float) (a0 a1 a2 e : ℚ) → Type 0
+Close b p a0 a1 a2 e =
+    In (val p.x - mixed (val (vector0 b).x) (val (vector1 b).x) (val (vector2 b).x) a0 a1 a2) e
+    × In (val p.y - mixed (val (vector0 b).y) (val (vector1 b).y) (val (vector2 b).y) a0 a1 a2) e
+    × In (val p.z - mixed (val (vector0 b).z) (val (vector1 b).z) (val (vector2 b).z) a0 a1 a2) e
+
+-- The own coordinates of the point, each times the determinant
+abbrev pub Owns : (b : BoxBasis) (p : Point3 Float) (a0 a1 a2 e : ℚ) → Type 0
+Owns b p a0 a1 a2 e =
+    In (own0 b p - a0 * exact_det b) e × In (own1 b p - a1 * exact_det b) e × In (own2 b p - a2 * exact_det b) e
+
+minor_in : (a b c d : ℚ) → In a (nat 2) → In b (nat 2) → In c (nat 2) → In d (nat 2) → In (a * b - c * d) (nat 8)
+minor_in a b c d (a1, a2) (b1, b2) (c1, c2) (d1, d2) =
+    ( lin (a1 ✕ b2 & a2 ✕ b1 & c1 ✕ d1 & c2 ✕ d2) (reify atom) unfold follows in tt
+    , lin (a1 ✕ b1 & a2 ✕ b2 & c1 ✕ d2 & c2 ✕ d1) (reify atom) unfold follows in tt )
+
+part_in : (r m e : ℚ) → In r e → In m (nat 8) → In (r * m) (nat 8 * e)
+part_in r m e (a, b) (c, d) =
+    ( lin (a ✕ c & a ✕ d & b ✕ c & b ✕ d & a & b & c & d) (reify atom) unfold follows in tt
+    , lin (a ✕ c & a ✕ d & b ✕ c & b ✕ d & a & b & c & d) (reify atom) unfold follows in tt )
+
+pub close_owns : (b : BoxBasis) (p : Point3 Float) (a0 a1 a2 e : ℚ) → Regular b → Close b p a0 a1 a2 e → Owns b p a0 a1 a2 (nat 24 * e)
+close_owns b p a0 a1 a2 e reg (X, Y, Z) =
+    let ((ux, uy, uz), (vx, vy, vz), (wx, wy, wz)) = regular_two b reg in
+    let (x0, x1, x2) = three _ _ X (minor_in _ _ _ _ vy wz vz wy) (minor_in _ _ _ _ uz wy uy wz) (minor_in _ _ _ _ uy vz uz vy) in
+    let (y0, y1, y2) = three _ _ Y (minor_in _ _ _ _ vz wx vx wz) (minor_in _ _ _ _ ux wz uz wx) (minor_in _ _ _ _ uz vx ux vz) in
+    let (z0, z1, z2) = three _ _ Z (minor_in _ _ _ _ vx wy vy wx) (minor_in _ _ _ _ uy wx ux wy) (minor_in _ _ _ _ ux vy uy vx) in
+    ( (lin (x0 & y0 & z0) (reify atom) unfold follows in tt, lin (x0 & y0 & z0) (reify atom) unfold follows in tt)
+    , (lin (x1 & y1 & z1) (reify atom) unfold follows in tt, lin (x1 & y1 & z1) (reify atom) unfold follows in tt)
+    , (lin (x2 & y2 & z2) (reify atom) unfold follows in tt, lin (x2 & y2 & z2) (reify atom) unfold follows in tt) )
+  where
+    three : (r e : ℚ) {m0 m1 m2 : ℚ} → In r e → In m0 (nat 8) → In m1 (nat 8) → In m2 (nat 8)
+        → In (r * m0) (nat 8 * e) × In (r * m1) (nat 8 * e) × In (r * m2) (nat 8 * e)
+    three r e h a b c = (part_in r _ e h a, part_in r _ e h b, part_in r _ e h c)
+
+-- ---- The points of the faces
+
+pub half_is : IsFinite half × (val half ≡ 1 // 2)
+unfolding val
+half_is = (tt, refl)
+
+-- The middle of an interval, exact
+abbrev pub mid : Extent1d → ℚ
+mid e = 1 // 2 * (val e.min + val e.max)
+
+mod _ (v0 v1 v2 : Float) (e0 e1 e2 : Extent1d) (S0 : In (val v0) (nat 2)) (S1 : In (val v1) (nat 2)) (S2 : In (val v2) (nat 2)) where
+  abbrev w : ℚ
+  w = reaches (val v0) (val v1) (val v2) e0 e1 e2
+
+  abbrev low : Float
+  low = low_part v0 v1 v2 e0 e1 e2 S0 S1 S2
+
+  abbrev m : ℚ
+  m = mixed (val v0) (val v1) (val v2) (val e0.min) (val e1.min) (val e2.min)
+
+  abbrev Side : Float → ℚ → Type 0
+  Side a a1 = (IsFinite a → In (val a - a1) (1 // (2 ^ 51) * w + nat 4 * least)) × In a1 w
+
+  w_nonneg : 𝟘 ≤ w
+  w_nonneg = lin (reach_nonneg (val v0) e0 & reach_nonneg (val v1) e1 & reach_nonneg (val v2) e2) (reify atom) unfold follows in tt
+
+  low_wide : In m w
+  low_wide =
+      let a0 = low_in (val v0) e0 in
+      let a1 = low_in (val v1) e1 in
+      let a2 = low_in (val v2) e2 in
+      (lin (a0 & a1 & a2) (reify atom) unfold follows in tt, lin (a0 & a1 & a2) (reify atom) unfold follows in tt)
+
+  -- One field of the point of the low face
+  face_near : (a b : Float) (a1 b1 : ℚ) → Side a a1 → Side b b1 → IsFinite (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half))
+      → In (val (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half)) - (m + 1 // 2 * (a1 + b1))) (1 // (2 ^ 48) * w + nat 40 * least)
+  face_near a b a1 b1 (near_a, in_a) (near_b, in_b) h =
+      let (L, M) = finite_sum low (Ops.◌*◌ (Ops.◌+◌ a b) half) h in
+      let (P, H) = finite_product (Ops.◌+◌ a b) half M in
+      let (A, B) = finite_sum a b P in
+      let fl_ = low_near v0 v1 v2 e0 e1 e2 S0 S1 S2 L in
+      let fa = near_a A in
+      let fb = near_b B in
+      let w0 = w_nonneg in
+      let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+      let is = half_is.1 in
+      let halved : val (Ops.◌+◌ a b) * val half ≡ 1 // 2 * val (Ops.◌+◌ a b) =
+        lin (ap (λ h. val (Ops.◌+◌ a b) * h) is) (reify atom) unfold follows in tt in
+      let wide = nat 4 * w + nat 100 * least in
+      let r1 = one _ (val a + val b) wide (add_made binary64 a b A B) P (below _ _ (lin (fa & fb & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt, lin (fa & fb & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt)) in
+      let r2 = one _ (val (Ops.◌+◌ a b) * val half) wide (mul_made binary64 (Ops.◌+◌ a b) half P H) M
+            (below _ _ (lin (r1 & halved & fa & fb & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt, lin (r1 & halved & fa & fb & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt)) in
+      let r3 = one _ (val low + val (Ops.◌*◌ (Ops.◌+◌ a b) half)) wide (add_made binary64 low (Ops.◌*◌ (Ops.◌+◌ a b) half) L M) h
+            (below _ _ (lin (r2 & halved & r1 & fa & fb & fl_ & low_wide & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt, lin (r2 & halved & r1 & fa & fb & fl_ & low_wide & in_a & in_b & w0 & l0) (reify atom) unfold follows in tt)) in
+      (lin (r3 & r2 & halved & r1 & fa & fb & fl_ & w0 & l0) (reify atom) unfold follows in tt, lin (r3 & r2 & halved & r1 & fa & fb & fl_ & w0 & l0) (reify atom) unfold follows in tt)
+
+  -- One field of the point of the high face
+  far_near : (p c : Float) (p1 c1 : ℚ) → (IsFinite p → In (val p - p1) (1 // (2 ^ 48) * w + nat 40 * least)) → In p1 w → Side c c1
+      → IsFinite (Ops.◌+◌ p c) → In (val (Ops.◌+◌ p c) - (p1 + c1)) (1 // (2 ^ 47) * w + nat 80 * least)
+  far_near p c p1 c1 near_p in_p (near_c, in_c) h =
+      let w0 = w_nonneg in
+      let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+      let r = step_near true p c p1 c1 w (1 // (2 ^ 48) * w + nat 40 * least) h w0 (lin (w0 & l0) (reify atom) unfold follows in tt) (lin (w0 & l0) (reify atom) unfold follows in tt)
+            near_p in_p near_c in_c in
+      (lin (r) (reify atom) unfold follows in tt, lin (r) (reify atom) unfold follows in tt)
+
+  side_is0 : Side (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v0 e0) (val v0 * (val e0.max - val e0.min))
+  side_is0 =
+      let most : reach (val v0) e0 ≤ w = lin (reach_nonneg (val v1) e1 & reach_nonneg (val v2) e2) (reify atom) unfold follows in tt in
+      (side_wide v0 v1 v2 e0 e1 e2 S0 S1 S2 v0 e0 S0 most, span_in v0 v1 v2 e0 e1 e2 S0 S1 S2 (val v0) e0 most)
+
+  side_is1 : Side (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v1 e1) (val v1 * (val e1.max - val e1.min))
+  side_is1 =
+      let most : reach (val v1) e1 ≤ w = lin (reach_nonneg (val v0) e0 & reach_nonneg (val v2) e2) (reify atom) unfold follows in tt in
+      (side_wide v0 v1 v2 e0 e1 e2 S0 S1 S2 v1 e1 S1 most, span_in v0 v1 v2 e0 e1 e2 S0 S1 S2 (val v1) e1 most)
+
+  side_is2 : Side (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v2 e2) (val v2 * (val e2.max - val e2.min))
+  side_is2 =
+      let most : reach (val v2) e2 ≤ w = lin (reach_nonneg (val v0) e0 & reach_nonneg (val v1) e1) (reify atom) unfold follows in tt in
+      (side_wide v0 v1 v2 e0 e1 e2 S0 S1 S2 v2 e2 S2 most, span_in v0 v1 v2 e0 e1 e2 S0 S1 S2 (val v2) e2 most)
+
+  -- The low and the high face across one of the three intervals, one field: `a` and `b` are the sides of the face.
+  abbrev Face : (a b c : Float) (l0 l1 l2 h0 h1 h2 : ℚ) → Type 0
+  Face a b c l0 l1 l2 h0 h1 h2 =
+      (IsFinite (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half))
+        → In (val (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half)) - mixed (val v0) (val v1) (val v2) l0 l1 l2) (1 // (2 ^ 47) * w + nat 80 * least))
+      × (IsFinite (Ops.◌+◌ (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half)) c)
+        → In (val (Ops.◌+◌ (Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half)) c) - mixed (val v0) (val v1) (val v2) h0 h1 h2) (1 // (2 ^ 47) * w + nat 80 * least))
+
+  face_of : (a b c : Float) (a1 b1 c1 l0 l1 l2 h0 h1 h2 : ℚ) → Side a a1 → Side b b1 → Side c c1
+      → m + 1 // 2 * (a1 + b1) ≡ mixed (val v0) (val v1) (val v2) l0 l1 l2
+      → m + 1 // 2 * (a1 + b1) + c1 ≡ mixed (val v0) (val v1) (val v2) h0 h1 h2
+      → In (mixed (val v0) (val v1) (val v2) l0 l1 l2) w
+      → Face a b c l0 l1 l2 h0 h1 h2
+  face_of a b c a1 b1 c1 l0 l1 l2 h0 h1 h2 A B C low_is high_is wide =
+      let w0 = w_nonneg in
+      let s0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+      let p = Ops.◌+◌ low (Ops.◌*◌ (Ops.◌+◌ a b) half) in
+      let near = face_near a b a1 b1 A B in
+      ( λ h. let r = near h in (lin (r & low_is & w0 & s0) (reify atom) unfold follows in tt, lin (r & low_is & w0 & s0) (reify atom) unfold follows in tt)
+      , λ h.
+          let r = far_near p c (m + 1 // 2 * (a1 + b1)) c1 near (lin (wide & low_is) (reify atom) unfold follows in tt, lin (wide & low_is) (reify atom) unfold follows in tt) C h in
+          (lin (r & high_is) (reify atom) unfold follows in tt, lin (r & high_is) (reify atom) unfold follows in tt) )
+
+  mid_in : (v : ℚ) (e : Extent1d) → In (v * mid e) (reach v e)
+  mid_in v e =
+      let a = low_in v e in
+      let b = high_in v e in
+      (lin (a & b) (reify atom) unfold follows in tt, lin (a & b) (reify atom) unfold follows in tt)
+
+  face0 : Face (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v1 e1) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v2 e2) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v0 e0)
+      (val e0.min) (mid e1) (mid e2) (val e0.max) (mid e1) (mid e2)
+  face0 = face_of _ _ _ _ _ _ _ _ _ _ _ _ side_is1 side_is2 side_is0 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (let a = low_in (val v0) e0 in let b = mid_in (val v1) e1 in let c = mid_in (val v2) e2 in (lin (a & b & c) (reify atom) unfold follows in tt, lin (a & b & c) (reify atom) unfold follows in tt))
+
+  face1 : Face (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v2 e2) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v0 e0) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v1 e1)
+      (mid e0) (val e1.min) (mid e2) (mid e0) (val e1.max) (mid e2)
+  face1 = face_of _ _ _ _ _ _ _ _ _ _ _ _ side_is2 side_is0 side_is1 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (let a = low_in (val v1) e1 in let b = mid_in (val v0) e0 in let c = mid_in (val v2) e2 in (lin (a & b & c) (reify atom) unfold follows in tt, lin (a & b & c) (reify atom) unfold follows in tt))
+
+  face2 : Face (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v0 e0) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v1 e1) (side v0 v1 v2 e0 e1 e2 S0 S1 S2 v2 e2)
+      (mid e0) (mid e1) (val e2.min) (mid e0) (mid e1) (val e2.max)
+  face2 = face_of _ _ _ _ _ _ _ _ _ _ _ _ side_is0 side_is1 side_is2 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (let a = low_in (val v2) e2 in let b = mid_in (val v0) e0 in let c = mid_in (val v1) e1 in (lin (a & b & c) (reify atom) unfold follows in tt, lin (a & b & c) (reify atom) unfold follows in tt))
+
+-- ---- The box
+
+-- The sizes of the vector fields times the sizes of the interval ends
+abbrev pub scale : PseudoBox → ℚ
+scale b =
+    let u = vector0 b.basis in
+    let v = vector1 b.basis in
+    let w = vector2 b.basis in
+    reaches (val u.x) (val v.x) (val w.x) (interval0 b) (interval1 b) (interval2 b)
+    + reaches (val u.y) (val v.y) (val w.y) (interval0 b) (interval1 b) (interval2 b)
+    + reaches (val u.z) (val v.z) (val w.z) (interval0 b) (interval1 b) (interval2 b)
+
+abbrev pub slack : PseudoBox → ℚ
+slack b = 1 // (2 ^ 47) * scale b + nat 80 * least
+
+-- The points of the low and of the high face across each interval, as `planes` gives them
+abbrev pub points_of : Plane × Plane → Point3 Float × Point3 Float
+points_of p = (p.0.point, p.1.point)
+
+abbrev pub face_point0 : PseudoBox → Point3 Float × Point3 Float
+face_point0 b = points_of (pair (lt zero b.basis.det) (low_vector b) (normal0 b.basis) (side1 b) (side2 b) (side0 b))
+
+abbrev pub face_point1 : PseudoBox → Point3 Float × Point3 Float
+face_point1 b = points_of (pair (lt zero b.basis.det) (low_vector b) (normal1 b.basis) (side2 b) (side0 b) (side1 b))
+
+abbrev pub face_point2 : PseudoBox → Point3 Float × Point3 Float
+face_point2 b = points_of (pair (lt zero b.basis.det) (low_vector b) (normal2 b.basis) (side0 b) (side1 b) (side2 b))
+
+-- The point of a face has the end of the interval as its coordinate there: `own` is its coordinate times the determinant.
+abbrev pub OnEnd : (b : PseudoBox) (own : Point3 Float → ℚ) (end : Float) → Plane → Type 0
+OnEnd b own end pl = FiniteP pl.point → In (own pl.point - val end * exact_det b.basis) (nat 24 * slack b)
+
+abbrev pub Faces : PseudoBox → List Plane → Type 0
+Faces b (p0 ∷ p1 ∷ q0 ∷ q1 ∷ r0 ∷ r1 ∷ []) =
+    OnEnd b (own0 b.basis) (interval0 b).min p0 × OnEnd b (own0 b.basis) (interval0 b).max p1
+    × OnEnd b (own1 b.basis) (interval1 b).min q0 × OnEnd b (own1 b.basis) (interval1 b).max q1
+    × OnEnd b (own2 b.basis) (interval2 b).min r0 × OnEnd b (own2 b.basis) (interval2 b).max r1
+Faces _ _ = ⊥
+
+mod _ (b : PseudoBox) (reg : Regular b.basis) where
+  s0 : Two (vector0 b.basis)
+  s0 = (regular_two b.basis reg).0
+
+  s1 : Two (vector1 b.basis)
+  s1 = (regular_two b.basis reg).1
+
+  s2 : Two (vector2 b.basis)
+  s2 = (regular_two b.basis reg).2
+
+  nonneg : (u v w : Float) → 𝟘 ≤ reaches (val u) (val v) (val w) (interval0 b) (interval1 b) (interval2 b)
+  nonneg u v w =
+      lin (reach_nonneg (val u) (interval0 b) & reach_nonneg (val v) (interval1 b) & reach_nonneg (val w) (interval2 b)) (reify atom) unfold follows in tt
+
+  -- The error of one field is at most the error of the box.
+  wide : (r wx wy wz : ℚ) → 𝟘 ≤ wx → 𝟘 ≤ wy → 𝟘 ≤ wz → In r (1 // (2 ^ 47) * wx + nat 80 * least)
+      → In r (1 // (2 ^ 47) * (wx + wy + wz) + nat 80 * least)
+  wide r wx wy wz x0 y0 z0 h = (lin (h & x0 & y0 & z0) (reify atom) unfold follows in tt, lin (h & x0 & y0 & z0) (reify atom) unfold follows in tt)
+
+  nx : 𝟘 ≤ reaches (val (vector0 b.basis).x) (val (vector1 b.basis).x) (val (vector2 b.basis).x) (interval0 b) (interval1 b) (interval2 b)
+  nx = nonneg _ _ _
+
+  ny : 𝟘 ≤ reaches (val (vector0 b.basis).y) (val (vector1 b.basis).y) (val (vector2 b.basis).y) (interval0 b) (interval1 b) (interval2 b)
+  ny = nonneg _ _ _
+
+  nz : 𝟘 ≤ reaches (val (vector0 b.basis).z) (val (vector1 b.basis).z) (val (vector2 b.basis).z) (interval0 b) (interval1 b) (interval2 b)
+  nz = nonneg _ _ _
+
+  corner_close : (t : Choice) → FiniteP (corner_at b t)
+      → Close b.basis (corner_at b t) (val (end_of (interval0 b) t.0)) (val (end_of (interval1 b) t.1)) (val (end_of (interval2 b) t.2)) (slack b)
+  corner_close t (X, Y, Z) =
+      let l0 : 𝟘 ≤ least = //_nonneg 1 (2 ^ 1075) in
+      let rx = walk_near (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0) t X in
+      let ry = walk_near (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1) t Y in
+      let rz = walk_near (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2) t Z in
+      ( (lin (rx & l0 & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & l0 & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & l0 & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & l0 & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & l0 & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & l0 & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  low_close0 : FiniteP (face_point0 b).0 → Close b.basis (face_point0 b).0 (val (interval0 b).min) (mid (interval1 b)) (mid (interval2 b)) (slack b)
+  low_close0 (X, Y, Z) =
+      let rx = (face0 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).0 X in
+      let ry = (face0 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).0 Y in
+      let rz = (face0 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).0 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  high_close0 : FiniteP (face_point0 b).1 → Close b.basis (face_point0 b).1 (val (interval0 b).max) (mid (interval1 b)) (mid (interval2 b)) (slack b)
+  high_close0 (X, Y, Z) =
+      let rx = (face0 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).1 X in
+      let ry = (face0 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).1 Y in
+      let rz = (face0 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).1 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  low_close1 : FiniteP (face_point1 b).0 → Close b.basis (face_point1 b).0 (mid (interval0 b)) (val (interval1 b).min) (mid (interval2 b)) (slack b)
+  low_close1 (X, Y, Z) =
+      let rx = (face1 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).0 X in
+      let ry = (face1 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).0 Y in
+      let rz = (face1 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).0 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  high_close1 : FiniteP (face_point1 b).1 → Close b.basis (face_point1 b).1 (mid (interval0 b)) (val (interval1 b).max) (mid (interval2 b)) (slack b)
+  high_close1 (X, Y, Z) =
+      let rx = (face1 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).1 X in
+      let ry = (face1 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).1 Y in
+      let rz = (face1 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).1 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  low_close2 : FiniteP (face_point2 b).0 → Close b.basis (face_point2 b).0 (mid (interval0 b)) (mid (interval1 b)) (val (interval2 b).min) (slack b)
+  low_close2 (X, Y, Z) =
+      let rx = (face2 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).0 X in
+      let ry = (face2 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).0 Y in
+      let rz = (face2 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).0 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+  high_close2 : FiniteP (face_point2 b).1 → Close b.basis (face_point2 b).1 (mid (interval0 b)) (mid (interval1 b)) (val (interval2 b).max) (slack b)
+  high_close2 (X, Y, Z) =
+      let rx = (face2 (vector0 b.basis).x (vector1 b.basis).x (vector2 b.basis).x (interval0 b) (interval1 b) (interval2 b) (s0.0) (s1.0) (s2.0)).1 X in
+      let ry = (face2 (vector0 b.basis).y (vector1 b.basis).y (vector2 b.basis).y (interval0 b) (interval1 b) (interval2 b) (s0.1) (s1.1) (s2.1)).1 Y in
+      let rz = (face2 (vector0 b.basis).z (vector1 b.basis).z (vector2 b.basis).z (interval0 b) (interval1 b) (interval2 b) (s0.2) (s1.2) (s2.2)).1 Z in
+      ( (lin (rx & nx & ny & nz) (reify atom) unfold follows in tt, lin (rx & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (ry & nx & ny & nz) (reify atom) unfold follows in tt, lin (ry & nx & ny & nz) (reify atom) unfold follows in tt)
+      , (lin (rz & nx & ny & nz) (reify atom) unfold follows in tt, lin (rz & nx & ny & nz) (reify atom) unfold follows in tt) )
+
+-- Each corner has the chosen ends as its three coordinates, each one times the determinant.
+pub corners_own : (b : PseudoBox) → Regular b.basis → (t : Choice) → FiniteP (corner_at b t)
+    → Owns b.basis (corner_at b t) (val (end_of (interval0 b) t.0)) (val (end_of (interval1 b) t.1)) (val (end_of (interval2 b) t.2))
+        (nat 24 * slack b)
+corners_own b reg t h = close_owns b.basis (corner_at b t) _ _ _ (slack b) reg (corner_close b reg t h)
+
+pub planes_own : (b : PseudoBox) → Regular b.basis → Faces b (planes b)
+planes_own b reg =
+    ( λ h. (close_owns b.basis (face_point0 b).0 (val (interval0 b).min) (mid (interval1 b)) (mid (interval2 b)) (slack b) reg (low_close0 b reg h)).0
+    , λ h. (close_owns b.basis (face_point0 b).1 (val (interval0 b).max) (mid (interval1 b)) (mid (interval2 b)) (slack b) reg (high_close0 b reg h)).0
+    , λ h. (close_owns b.basis (face_point1 b).0 (mid (interval0 b)) (val (interval1 b).min) (mid (interval2 b)) (slack b) reg (low_close1 b reg h)).1
+    , λ h. (close_owns b.basis (face_point1 b).1 (mid (interval0 b)) (val (interval1 b).max) (mid (interval2 b)) (slack b) reg (high_close1 b reg h)).1
+    , λ h. (close_owns b.basis (face_point2 b).0 (mid (interval0 b)) (mid (interval1 b)) (val (interval2 b).min) (slack b) reg (low_close2 b reg h)).2
+    , λ h. (close_owns b.basis (face_point2 b).1 (mid (interval0 b)) (mid (interval1 b)) (val (interval2 b).max) (slack b) reg (high_close2 b reg h)).2 )
+
+-- Each corner lies on its three faces: it has the coordinate of the point of the face, each one times the determinant.
+abbrev pub OnFace : (b : PseudoBox) (own : Point3 Float → ℚ) (t : Bool) (corner : Point3 Float) → Plane → Plane → Type 0
+OnFace b own t corner low high =
+    let pl = cond t high low in
+    FiniteP pl.point → In (own corner - own pl.point) (nat 48 * slack b)
+
+abbrev pub OnFaces : (b : PseudoBox) → Choice → List Plane → Type 0
+OnFaces b t (p0 ∷ p1 ∷ q0 ∷ q1 ∷ r0 ∷ r1 ∷ []) =
+    OnFace b (own0 b.basis) t.0 (corner_at b t) p0 p1 × OnFace b (own1 b.basis) t.1 (corner_at b t) q0 q1
+    × OnFace b (own2 b.basis) t.2 (corner_at b t) r0 r1
+OnFaces _ _ _ = ⊥
+
+pub corners_on_faces : (b : PseudoBox) → Regular b.basis → (t : Choice) → FiniteP (corner_at b t) → OnFaces b t (planes b)
+corners_on_faces b reg t h =
+    let (c0, c1, c2) = corners_own b reg t h in
+    let (p0, p1, q0, q1, r0, r1) = planes_own b reg in
+    ( meet (own0 b.basis) (interval0 b) t.0 _ _ c0 p0 p1
+    , meet (own1 b.basis) (interval1 b) t.1 _ _ c1 q0 q1
+    , meet (own2 b.basis) (interval2 b) t.2 _ _ c2 r0 r1 )
+  where
+    meet : (own : Point3 Float → ℚ) (e : Extent1d) (t_ : Bool) (low high : Plane)
+        → In (own (corner_at b t) - val (end_of e t_) * exact_det b.basis) (nat 24 * slack b)
+        → OnEnd b own e.min low → OnEnd b own e.max high → OnFace b own t_ (corner_at b t) low high
+    meet own e true low high c _ q = λ k. let r = q k in (lin (c & r) (reify atom) unfold follows in tt, lin (c & r) (reify atom) unfold follows in tt)
+    meet own e false low high c q _ = λ k. let r = q k in (lin (c & r) (reify atom) unfold follows in tt, lin (c & r) (reify atom) unfold follows in tt)

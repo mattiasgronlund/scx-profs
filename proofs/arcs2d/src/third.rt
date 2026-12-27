@@ -1,0 +1,85 @@
+//! The middle of a shorter piece of a circle, and the third point of an arc.
+//!
+//! The functions follow `crates/scx-num/src/math.rs` line by line. `specs/Third.antt` has the promises.
+
+use core::num::MaybeNan;
+
+use expansion::Expansion as X;
+use vectors::FloatTests;
+
+use crate::filter::Fe;
+use crate::filtered::{fe_add_2d, fe_sub_2d, fitted_point};
+use crate::units::unit_between_2d;
+use crate::{ArcPoint2, ArcRefusal, arc_finite, exact_len2, exact_sub_2d, rounded_once_bound, tan_error};
+
+type Real = MaybeNan<f64>;
+
+/// The middle of the shorter of the two pieces of a circle, on the side of `toward`.
+#[total]
+pub fn shorter_piece_middle_2d(c: [Real; 2], r: Real, toward: [Real; 2], x: [Real; 2]) -> Result<[Real; 2], ArcRefusal>
+    ensures { specs.IsShorterPiece c r toward x result }
+{
+    if !r.is_finite() {
+        return Err(ArcRefusal::NotFinite);
+    }
+    arc_finite(&[c, toward, x])?;
+    let u = unit_between_2d(c, toward)?;
+    let [xx, xy] = exact_sub_2d(x, c);
+    let [tx, ty] = exact_sub_2d(toward, c);
+    let k = if xx.mul(&tx).add(&xy.mul(&ty)).sign() >= 0 {
+        r.abs()
+    } else {
+        -r.abs()
+    };
+    let p = [c[0] + k * u[0], c[1] + k * u[1]];
+    if p.iter().all(|v| v.is_finite()) {
+        Ok(p)
+    } else {
+        Err(ArcRefusal::Unrepresentable)
+    }
+}
+
+/// The middle for a sweep in `Fe`, the error of `tan` in its bound.
+#[total]
+fn third_by_sweep_filtered(s: [Real; 2], e: [Real; 2], tan: Real) -> Option<ArcPoint2>
+    ensures { result ≡ specs.third_by_sweep_filtered s e tan }
+{
+    let c = fe_sub_2d(e, s);
+    let m = fe_add_2d(s, e);
+    let t = Fe {
+        v: tan,
+        e: tan_error(tan),
+    };
+    fitted_point([
+        m[0].sub(c[1].mul(t)).scale(0.5),
+        m[1].add(c[0].mul(t)).scale(0.5),
+    ])
+}
+
+/// The middle for a sweep, exactly in expansions but for `tan`, each coordinate rounded once.
+#[total]
+fn third_by_sweep_exact(s: [Real; 2], e: [Real; 2], tan: Real) -> Result<ArcPoint2, ArcRefusal>
+    requires { specs.Finite2 s × specs.Finite2 e × specs.IsFinite tan × specs.IsFinite (specs.tan_error tan) }
+    ensures { specs.IsExactSweep s e tan result }
+{
+    let [cx, cy] = exact_sub_2d(e, s);
+    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
+    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
+    let tx = X::of(tan);
+    let point = [
+        m[0].sub(&cy.mul(&tx)).pow2(-1).approx().round(),
+        m[1].add(&cx.mul(&tx)).pow2(-1).approx().round(),
+    ];
+    // tan within 2^-53 relative and the subnormals' step moves each coordinate by at
+    // most |c| / 2 times that.
+    let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
+        + c2.approx()
+            .sqrt()
+            .mul(X::of(tan_error(tan)).approx())
+            .round();
+    if point.iter().all(|v| v.is_finite()) && bound.is_finite() {
+        Ok(ArcPoint2 { point, bound })
+    } else {
+        Err(ArcRefusal::Unrepresentable)
+    }
+}

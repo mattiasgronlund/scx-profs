@@ -1,12 +1,18 @@
 -- What the voxel hash promises when it takes an item.
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], length, refl, false, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+    Bool, Err, List, None, Ok, Option, Result, Some, ThisTarget, [], length, refl, false, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, NumError
 from Rattle.hash_table.specs.Contracts use Adds, AddsUnique, Removes, facts
-from Rattle.hash_table.specs.Grid use Hits, cell
-from Rattle.hash_table.types use ObjsInVoxels, PointItem, VoxelHit
+from Rattle.extents.specs.Formulas use near
+from Rattle.hash_table.specs.Grid use Hits, Maps, cell
+from Rattle.hash_table.types use BucketItem, HashTable, ObjsInVoxels, PointItem, VoxelHit
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
 from RattleOwnership.References use MutValue
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use cond, not, ◌&&◌
 from std.List use map
 
 -- The voxels of `vs` come last in the list, each one time, if the list does not have them.
@@ -33,13 +39,34 @@ abbrev pub places_of : {A : Type 0} → (A → Bool) → ℕ → List A → List
 places_of _ _ [] = []
 places_of test n (x ∷ rest) = elim (test x) [ true ↦ n ∷ places_of test (n + 1) rest | false ↦ places_of test (n + 1) rest ]
 
+-- The voxels on one axis beside the voxel `v` with the index i of n. `far` is the distance of two such voxels in the table.
+-- The voxel before it if the point is near the lower side. Only if not, the voxel after it if the point is near the upper side.
+abbrev pub one_side : Bool → ℕ → List ℕ
+one_side test w = cond test (w ∷ []) []
+
+abbrev pub on_axis : (i n far v : ℕ) → (c lo hi tol : Float) → List ℕ
+on_axis i n far v c lo hi tol =
+    one_side (not (near c lo tol) && near c hi tol && ltb (i + 1) n) (v + far) ++ one_side (near c lo tol && ltb 0 i) (v - far)
+
+-- All voxels beside the one of the hit that take the item, in the order of the code.
+abbrev pub beside : (nx ny nz : ℕ) → VoxelHit → Point3 Float → Float → List ℕ
+beside nx ny nz hit p tol =
+    on_axis hit.ix nx 1 hit.index p.x hit.extent.min.x hit.extent.max.x tol
+    ++ (on_axis hit.iy ny nx hit.index p.y hit.extent.min.y hit.extent.max.y tol
+      ++ on_axis hit.iz nz (nx * ny) hit.index p.z hit.extent.min.z hit.extent.max.z tol)
+
+-- `count` is the number of the point items. Each record is for one point item: its item and its id are the index of that point item. No two records are for the same one.
+abbrev pub Paired : HashTable → ℕ → Type 0
+Paired t count =
+    ((n : ℕ) (r : BucketItem) → get_elem? t.bucket_items n ≡ Some r → (r.item ≡ Some r.item_id) × r.item_id < count)
+    × ((n k : ℕ) (r s : BucketItem) → get_elem? t.bucket_items n ≡ Some r → get_elem? t.bucket_items k ≡ Some s → r.item_id ≡ s.item_id → n ≡ k)
+
 mod _ {T : Type 0} where
   -- The model has one more copy of the item for each voxel of `vs`, and the record of the copy is in that voxel.
   abbrev pub Enters : ObjsInVoxels T → PointItem T → List ℕ → ObjsInVoxels T → Type 0
   Enters old pi vs new =
       (new.point_items ≡ old.point_items ++ map (λ _. pi) vs)
-      × (length old.hash.bucket_items ≡ length old.point_items →
-          map facts new.hash.bucket_items ≡ map facts old.hash.bucket_items ++ entries (length old.point_items) vs)
+      × (map facts new.hash.bucket_items ≡ map facts old.hash.bucket_items ++ entries (length old.point_items) vs)
       × (new.x_cnt ≡ old.x_cnt) × (new.y_cnt ≡ old.y_cnt) × (new.z_cnt ≡ old.z_cnt) × (new.bbox ≡ old.bbox)
       × (new.removed_point_item_count ≡ old.removed_point_item_count) × (length new.hash.buckets ≡ length old.hash.buckets)
 
@@ -48,7 +75,8 @@ mod _ {T : Type 0} where
 
   abbrev pub Puts : ObjsInVoxels T → PointItem T → ℕ → ObjsInVoxels T → Result ⊤ NumError → Type 0
   Puts old pi v new (Ok _) = v < length old.hash.buckets × Enters old pi (v ∷ []) new
-  Puts old _ v _ (Err e) = length old.hash.buckets ≤ v × Outside e
+  Puts old pi v new (Err e) =
+      length old.hash.buckets ≤ v × Outside e × (new ≡ record old { point_items = old.point_items ++ pi ∷ [] })
 
   -- The voxel of `hit`, or one that shares a face with it.
   abbrev pub Near : ObjsInVoxels T → VoxelHit → ℕ → Type 0
@@ -56,16 +84,28 @@ mod _ {T : Type 0} where
       (ix : ℕ) × (iy : ℕ) × (iz : ℕ) × ix < m.x_cnt × iy < m.y_cnt × iz < m.z_cnt × (v ≡ cell m.x_cnt m.y_cnt ix iy iz)
       × ix ≤ hit.ix + 1 × hit.ix ≤ ix + 1 × iy ≤ hit.iy + 1 × hit.iy ≤ iy + 1 × iz ≤ hit.iz + 1 × hit.iz ≤ iz + 1
 
-  -- The item goes in the voxel of the point first, and then in voxels beside it.
-  abbrev pub Puts7 : ObjsInVoxels T → PointItem T → ObjsInVoxels T → Result (Option ℕ) NumError → Type 0
-  Puts7 old _ new (Ok None) = (old.bbox ≡ None) × (new ≡ old)
-  Puts7 old pi new (Ok (Some v)) =
-      (hit : VoxelHit) × (vs : List ℕ)
-      × Hits old (Some hit) × (hit.index ≡ v) × Enters old pi (v ∷ vs) new × Each (Near old hit) vs × length vs ≤ 6
-  Puts7 old _ new (Err e) =
+  abbrev pub item_at : T → Point3 Float → Float → PointItem T
+  item_at item p tol = record { item = item; placed = Some (record { point = p; zone_tol = tol }) }
+
+  -- The item goes in the voxel of the point first, and then in the voxels of `beside`.
+  -- `Err(NoVoxels)` changes nothing. `Err(Outside)` occurs only without buckets (after an `Err` of `set_size`): then the point item
+  -- is in the list, but no voxel has it.
+  abbrev pub Puts7 : ⦃this_target : ThisTarget⦄ → ObjsInVoxels T → T → Point3 Float → Float → ObjsInVoxels T → Result (Option ℕ) NumError → Type 0
+  Puts7 old _ _ _ new (Ok None) = (old.bbox ≡ None) × (new ≡ old)
+  Puts7 old item p tol new (Ok (Some v)) =
+      (hit : VoxelHit) × Hits old (Some hit) × Maps old p (Some hit) × (hit.index ≡ v)
+      × Enters old (item_at item p tol) (v ∷ beside old.x_cnt old.y_cnt old.z_cnt hit p tol) new
+      × Each (Near old hit) (beside old.x_cnt old.y_cnt old.z_cnt hit p tol) × length (beside old.x_cnt old.y_cnt old.z_cnt hit p tol) ≤ 3
+  Puts7 old item p tol new (Err e) =
       (old.bbox ≡ None → ⊥)
-      × ((((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.NoVoxels)) × (new ≡ old))
-        ⊎ (Outside e × (old.hash.buckets ≡ [])))
+      × ((((operation : Name) × (e ≡ NumError.InvalidInput operation Invalid.NoVoxels)) × Maps old p None × (new ≡ old))
+        ⊎ (Outside e × (old.hash.buckets ≡ [])
+          × (new
+              ≡ record old {
+                  hash = record old.hash { capacity = new.hash.capacity };
+                  point_items = old.point_items ++ item_at item p tol ∷ [];
+                  point_capacity = new.point_capacity
+                })))
 
   -- The model with other capacities.
   abbrev pub Roomier : ObjsInVoxels T → ObjsInVoxels T → Type 0

@@ -1,0 +1,129 @@
+//! The third point of an arc for a radius, in `Fe`.
+//!
+//! The functions follow `crates/scx-num/src/math.rs`. The closure `candidate`, the closure `finite`
+//! and the steps of the iterators are functions here. `specs/RadiusFit.antt` has the promises.
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use vectors::FloatTests;
+
+use crate::filter::{FE_GROW, FE_SLOP, Fe};
+use crate::filtered::{fe_add_2d, fe_len2, fe_sub_2d, fitted_point};
+use crate::{ArcPoint2, ArcRefusal};
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const FOUR: Real = 4.0;
+const HALF: Real = 0.5;
+const QUARTER: Real = 0.25;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const LARGE: Real = 1e307;
+
+/// A middle, its distance from the cursor and the error of the exact path's distance.
+#[derive(Clone, Copy)]
+#[total]
+pub(crate) struct FeCandidate {
+    point: [Fe; 2],
+    distance: Fe,
+    reach: Real,
+}
+
+/// The closure `candidate`.
+#[total]
+fn radius_candidate(half: [Fe; 2], unit: [Fe; 2], h: [Real; 2], size: Fe, sign: Fe) -> FeCandidate
+    ensures { result ≡ specs.radius_candidate half unit h size sign }
+{
+    let along = size.mul(sign);
+    let point = [
+        half[0].add(unit[0].mul(along)),
+        half[1].add(unit[1].mul(along)),
+    ];
+    let distance = fe_len2([point[0].sub(Fe::of(h[0])), point[1].sub(Fe::of(h[1]))]).sqrt();
+    let reach = point[0].v.abs().max(point[1].v.abs())
+        + point[0].e.max(point[1].e)
+        + size.v
+        + size.e
+        + distance.v
+        + distance.e;
+    FeCandidate {
+        point,
+        distance,
+        reach: (FOUR * EPSILON * reach + FE_SLOP) * FE_GROW,
+    }
+}
+
+/// The closure `finite`.
+#[total]
+fn candidate_finite(c: FeCandidate) -> bool
+    ensures { result ≡ specs.candidate_finite c }
+{
+    let [x, y] = c.point;
+    x.v.abs() < LARGE
+        && x.e.is_finite()
+        && y.v.abs() < LARGE
+        && y.e.is_finite()
+        && c.distance.v.is_finite()
+        && c.distance.e.is_finite()
+        && c.reach.is_finite()
+}
+
+/// The candidate is further from the cursor than `far`, with its error.
+#[total]
+fn beyond(c: FeCandidate, far: Real) -> bool
+    ensures { result ≡ specs.beyond c far }
+{
+    c.distance.v - c.distance.e - c.reach > far
+}
+
+/// The nearest of the four, when each other one is clearly further.
+#[total]
+fn nearest_candidate(a: FeCandidate, b: FeCandidate, c: FeCandidate, d: FeCandidate) -> Option<FeCandidate>
+    ensures { result ≡ specs.nearest_candidate a b c d }
+{
+    let second = b.distance.v < a.distance.v;
+    let ab = if second { b } else { a };
+    let third = c.distance.v < ab.distance.v;
+    let abc = if third { c } else { ab };
+    let fourth = d.distance.v < abc.distance.v;
+    let nearest = if fourth { d } else { abc };
+    let far = nearest.distance.v + nearest.distance.e + nearest.reach;
+    let clear = ((!second && !third && !fourth) || beyond(a, far))
+        && ((second && !third && !fourth) || beyond(b, far))
+        && ((third && !fourth) || beyond(c, far))
+        && (fourth || beyond(d, far));
+    if clear { Some(nearest) } else { None }
+}
+
+/// The middle for a radius in `Fe`; `None` leaves it to the exact path.
+#[total]
+pub(crate) fn third_by_radius_filtered(s: [Real; 2], e: [Real; 2], h: [Real; 2], r: Real) -> Option<Result<ArcPoint2, ArcRefusal>>
+    ensures { result ≡ specs.third_by_radius_filtered s e h r }
+{
+    let c = fe_sub_2d(e, s);
+    let m = fe_add_2d(s, e);
+    let c2 = fe_len2(c);
+    let rf = Fe::of(r);
+    let k4 = rf.mul(rf).scale(FOUR).sub(c2);
+    if k4.sign()? == Ordering::Less {
+        return Some(Err(ArcRefusal::RadiusTooSmall));
+    }
+    let k = k4.scale(QUARTER).sqrt();
+    let big = rf.add(k);
+    let small = c2.scale(QUARTER).div(big);
+    let length = c2.sqrt();
+    let unit = [c[1].neg().div(length), c[0].div(length)];
+    let half = [m[0].scale(HALF), m[1].scale(HALF)];
+    let (plus, minus) = (Fe::of(ONE), Fe::of(-ONE));
+    // The pin's order: k + r, k - r, r - k, -k - r.
+    let first = radius_candidate(half, unit, h, big, plus);
+    let second = radius_candidate(half, unit, h, small, minus);
+    let third = radius_candidate(half, unit, h, small, plus);
+    let fourth = radius_candidate(half, unit, h, big, minus);
+    if !(candidate_finite(first) && candidate_finite(second) && candidate_finite(third) && candidate_finite(fourth)) {
+        return None;
+    }
+    let nearest = nearest_candidate(first, second, third, fourth)?;
+    fitted_point(nearest.point).map(|found| Ok(found))
+}
