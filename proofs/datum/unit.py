@@ -102,7 +102,7 @@ UNIT = Unit(
         "datum": ("<DatumError as fmt::Display>", "<DatumError as std::error::Error>"),
     },
     different={
-        ("lib", "path_directions"): ("datum", "`k as u32 as f64 / 16 as u32 as f64` stands for `k as f64 / 16 as f64`, where `k` is less than 17"),
+        ("lib", "path_directions"): ("datum", "`Real::new(PATH_STEPS as f64)` stands for `f64::from(PATH_STEPS)`. No rule reads `Real::new(E as f64)` where `E` is a constant"),
         ("lib", "plane_along_path"): ("datum", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
     },
     helpers={
