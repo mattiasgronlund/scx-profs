@@ -1,0 +1,349 @@
+//! Real roots of quadratic, cubic and quartic polynomials: `crates/scx-algo/src/polynomial.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Unconditional;
+use core::num::MaybeNan;
+
+use fmath_dd::{two_prod, two_sum};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const SESQUI: Real = 1.5;
+const TWO: Real = 2.0;
+const THREE: Real = 3.0;
+const FOUR: Real = 4.0;
+const SIX: Real = 6.0;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EFF_ZERO_SQRT: Real = 1.0e-6;
+
+/// `2^-26`.
+const SURE: Real = 1.4901161193847656e-8;
+
+// The fit of `smooth_inner`.
+const FIT_0: Real = 0.577_352_449_811_064_3;
+const FIT_1: Real = 0.110_810_816_906_093_87;
+const FIT_2: Real = 0.060_031_781_812_350_5;
+const FIT_3: Real = 0.019_305_341_360_908_265;
+const FIT_4: Real = 0.211_289_159_249_565_65;
+const FIT_5: Real = 0.303_350_715_091_017_7;
+const FIT_6: Real = 0.232_047_409_306_649_58;
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+// `sqrt` and `cbrt` of `crates/scx-num/src/vector3d.rs`, until the crate `vectors` has them.
+
+/// `sm_sqrt` (`smos_SquareRoot`): square root clamped to zero for `x <= 0`.
+#[total]
+#[inline]
+fn sqrt(x: Real) -> Real
+    ensures { result ≡ specs.model.root x }
+{
+    if x <= ZERO { 0.0 } else { x.sqrt() }
+}
+
+/// Up to four real roots.
+#[derive(Clone, Copy)]
+pub struct Roots {
+    values: [Real; 4],
+    len: usize,
+    ghost few: { len ≤ 4 },
+}
+
+impl Roots {
+    /// No roots.
+    #[total]
+    pub const fn new() -> Self
+        ensures { specs.listed result ≡ [] }
+    {
+        Self {
+            values: [0.0; 4],
+            len: 0,
+        }
+    }
+
+    /// The roots as a slice.
+    #[total]
+    pub fn as_slice(&self) -> &[Real]
+        ensures { result.now ≡ specs.listed self.now }
+    {
+        self.values.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Appends a root (ignored once four roots are stored, which no solver
+    /// reaches).
+    #[total]
+    fn push(&mut self, x: Real)
+        ensures { specs.listed self.new ≡ specs.pushed (specs.listed self.old) x }
+    {
+        if let Some(slot) = self.values.get_mut(self.len) {
+            *slot = x;
+            self.len += 1;
+        }
+    }
+
+    /// Every root times `factor`, where the products are known to be normal or zero.
+    #[total]
+    #[inline]
+    fn times(mut self, factor: Real) -> Self
+        ensures { specs.listed result ≡ specs.scaled_by factor (specs.listed self) }
+    {
+        let len = self.len;
+        for x in self.values.iter_mut().take(len) {
+            *x *= factor;
+        }
+        self
+    }
+
+    /// Appends a root unless it equals the last one stored.
+    #[total]
+    fn push_distinct(&mut self, x: Real)
+        ensures { specs.listed self.new ≡ specs.pushed_distinct (specs.listed self.old) x }
+    {
+        if self.as_slice().last() != Some(&x) {
+            self.push(x);
+        }
+    }
+}
+
+/// Solves `A x^2 + B x + C = 0` with `coefficients = [C, B, A]`.
+#[total]
+pub fn solve_quadratic(coefficients: &[Real; 3], zero_tol: Real) -> Roots
+    ensures { specs.IsQuadratic coefficients.now zero_tol (specs.listed result) }
+{
+    let [c0, c1, c2] = *coefficients;
+    let mut roots = Roots::new();
+
+    if c2.abs() < zero_tol {
+        // No quadratic term: constant (no meaningful solution) or linear.
+        if c1.abs() < zero_tol {
+            // Independent of x.
+        } else {
+            roots.push(-c0 / c1);
+        }
+    } else if c0.abs() < zero_tol {
+        // x * (Ax + B) = 0: x = 0, and -B/A unless that is also zero.
+        roots.push(0.0);
+        if c1.abs() < zero_tol {
+            // Second root is also zero.
+        } else {
+            roots.push(-c1 / c2);
+        }
+    } else {
+        let p = c1 / (TWO * c2);
+        let q = c0 / c2;
+
+        let disc = p * p - q;
+
+        if disc.abs() < zero_tol || (disc < 0.0 && disc.abs() < EFF_ZERO_SQRT) {
+            // One 'grazing' solution.
+            roots.push(-p);
+        } else if disc < 0.0 {
+            // Imaginary roots.
+        } else {
+            let sqrt_disc = sqrt(disc);
+            roots.push(sqrt_disc - p);
+            roots.push(-sqrt_disc - p);
+        }
+    }
+    roots
+}
+
+/// `-1`, `0` or `1`.
+#[total]
+fn sign_of(v: Real) -> i8
+    ensures { result ≡ specs.model.sign_of v }
+{
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// The unit roundoff, `2^-53`.
+const U: Real = MaybeNan::new(f64::EPSILON / 2.0);
+
+/// `2^-30`.
+const PLAIN_STEP: Real = 9.313225746154785e-10;
+
+/// `2^-51`.
+const FINE_STEP: Real = 4.440892098500626e-16;
+
+/// Newton steps per root at most, from near the root. A guard, not a budget.
+const MAX_STEPS: usize = 100;
+
+/// Plain Newton steps per root at most, from its start.
+const PLAIN_STEPS: usize = 8192;
+
+/// `c2^2 - 3 c3 c1`, in twice the working precision when it cancels badly (a near-triple
+/// root), so that its sign is right.
+#[total]
+fn derivative_discriminant(c1: Real, c2: Real, c3: Real) -> Real
+    ensures { result ≡ specs.model.derivative_discriminant c1 c2 c3 }
+{
+    let (a, b) = (c2 * c2, c3 * c1);
+    let disc = a - THREE * b;
+    // `2^-26`: far above the `3u` relative error of the plain form
+    if disc.abs() > SURE * (a + THREE * b.abs()) {
+        return disc;
+    }
+    let (ah, al) = two_prod(c2, c2);
+    let (bh, bl) = two_prod(c3, c1);
+    let (s1, e1) = two_sum(ah, -bh);
+    let (s2, e2) = two_sum(s1, -bh);
+    let (s3, e3) = two_sum(s2, -bh);
+    s3 + ((e1 + e2 + e3) + (al - THREE * bl))
+}
+
+/// The inner root of the model cubic.
+#[total]
+fn smooth_inner(v1: Real, v2: Real, converge: bool) -> (Real, bool)
+    ensures { result ≡ specs.model.smooth_inner v1 v2 converge }
+{
+    let w = v1 - v2;
+    let (q, flip) = if v1.abs() <= v2.abs() {
+        (v1 / w, false)
+    } else {
+        (-v2 / w, true)
+    };
+    let z = q.sqrt();
+    let z2 = z * z;
+    let fit = (FIT_0 + FIT_1 * z)
+        + z2 * ((FIT_2 - FIT_3 * z)
+            + z2 * ((FIT_4 - FIT_5 * z)
+                + z2 * FIT_6));
+    let t = z * fit;
+    if !converge {
+        return (t, flip);
+    }
+    let t = scalar_newton(t, |t| (t * t * (THREE - TWO * t) - q, SIX * t * (ONE - t)));
+    (t, flip)
+}
+
+/// `u > 0` with `3 u^2 + 2 u^3 = q`, given the inner root `t`.
+#[total]
+fn outer_beyond(q: Real, t: Real) -> Real
+    ensures { result ≡ specs.model.outer_beyond q t }
+{
+    let (sigma, p) = (SESQUI - t, q / (TWO * t));
+    TWO * p / (sigma + (sigma * sigma + FOUR * p).sqrt())
+}
+
+/// `t` in `(0, 1)` with `v1 + (v2 - v1) s(t) + k t^2 (1 - t)^2 = 0`.
+#[total]
+fn quartic_inner(t: Real, v1: Real, v2: Real, k: Real) -> Real
+    ensures { result ≡ specs.model.quartic_inner t v1 v2 k }
+{
+    let w = v2 - v1;
+    let r = scalar_newton(t, |t| {
+        let m = t * (ONE - t);
+        (
+            v1 + w * t * t * (THREE - TWO * t) + k * m * m,
+            SIX * w * m + TWO * k * m * (ONE - TWO * t),
+        )
+    });
+    if r > 0.0 && r < ONE { r } else { t }
+}
+
+/// `u > 0` with `3 u^2 + 2 u^3 = q` (`q > 0`), in plain arithmetic.
+#[total]
+fn smooth_outer(q: Real) -> Real
+    ensures { specs.IsOuter q result }
+{
+    let u = (q / THREE).sqrt().min(cbrt_estimate(HALF * q));
+    scalar_newton(u, |u| (u * u * (THREE + TWO * u) - q, SIX * u * (ONE + u)))
+}
+
+/// Newton's method on a scalar function `f` (value and slope) from `t`, until the step is
+/// below `2^-30` of `t`, in at most eight steps.
+#[total]
+fn scalar_newton<F: Fn(Real) -> (Real, Real) + Drop + Unconditional>(mut t: Real, f: F) -> Real
+    ensures { specs.IsNewton (F-Fn.post f) 8 t result }
+{
+    for _ in 0..8 {
+        let (v, d) = f(t);
+        let step = v / d;
+        t -= step;
+        // a NaN step stops too
+        if step.is_nan() || step.abs() <= PLAIN_STEP * t.abs() {
+            break;
+        }
+    }
+    t
+}
+
+/// A cube root to within a few percent (Kahan's bit trick), for a start point.
+#[total]
+fn cbrt_estimate(r: Real) -> Real
+    ensures { specs.IsEstimate r result }
+{
+    MaybeNan::new(f64::from_bits(r.to_bits() / 3 + 0x2a9f_7893_0000_0000))
+}
+
+/// A Newton search's bracket: the root is in `(a, b)`, within the search's `(lo, hi)`
+/// (one end may be infinite), and `p` rises through it if `rising`.
+#[derive(Clone, Copy)]
+struct Bracket {
+    lo: Real,
+    hi: Real,
+    a: Real,
+    b: Real,
+    rising: bool,
+}
+
+impl Bracket {
+    /// The bracket shrunk to `x` (where `p` is `p`, its sign sure) and the next point with
+    /// the step's length: Newton's from `x`, or, when that leaves the bracket, its midpoint
+    /// (or, with an infinite end, twice the distance from the finite one). `None` when the
+    /// step does not move `x`.
+    #[total]
+    fn step(&mut self, x: Real, p: Real, d: Real) -> Option<(Real, Real)>
+        ensures bracket { self.new ≡ specs.shrunk self.old x p }
+        ensures next { result ≡ specs.next (specs.shrunk self.old x p) x p d }
+    {
+        if (p > 0.0) == self.rising {
+            self.b = x;
+        } else {
+            self.a = x;
+        }
+        let mut next = x - p / d;
+        if next == x {
+            return None;
+        }
+        if !(next > self.a && next < self.b) {
+            next = if self.a.is_finite() && self.b.is_finite() {
+                self.a + HALF * (self.b - self.a)
+            } else if self.a.is_finite() {
+                self.lo + TWO * (x - self.lo)
+            } else {
+                self.hi + TWO * (x - self.hi)
+            };
+        }
+        Some((next, (next - x).abs()))
+    }
+}
