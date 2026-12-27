@@ -1,7 +1,7 @@
 -- Chains that grow by a step at one end.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.chain.crate.proofs.Lists use Rising, differs, in_back, in_either, in_front, in_moved, kept_items, taken_out
-from Rattle.chain.specs use AreChains, HasLowest, NoneGoesBefore, NoneGoesOn, all_indices, first_end, last_end, way_back, way_on, GoesOn, In, Linked, Near, Runs, against, along, ends_at, ends_of, first_of, from_of, indices, last_of,
+from Rattle.chain.specs use AreChains, IsFirstWay, IsMade, TakesFirst, onto, HasLowest, NoneGoesBefore, NoneGoesOn, all_indices, first_end, last_end, way_back, way_on, GoesOn, In, Linked, Near, Runs, against, along, ends_at, ends_of, first_of, from_of, indices, last_of,
     meet, meets, starts_at, to_of, way
 from Rattle.chain.types use Step
 from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
@@ -31,12 +31,12 @@ picks false false _ _ _ _ _ is = absurd (grind only is)
 pub way_is : (test : Step → Bool) (i : ℕ) (s : Step) → way test i ≡ some s → (s.index ≡ i) × (test s ≡ true)
 way_is test i s is = picks _ _ test i s refl refl is
 
-pub found_way : (test : Step → Bool) (left : List ℕ) (s : Step) {result : Option Step}
-    → ((result ≡ none) × ((i : ℕ) → In i left → way test i ≡ none)) ⊎ ((i : ℕ) × In i left × (way test i ≡ result) × (result ≢ none))
-    → result ≡ some s → In s.index left × (test s ≡ true)
-found_way _ _ _ (inl nothing) is = absurd (grind only (nothing.0, is))
-found_way test left s (inr (i, within, same, _)) is =
-    let (at, passes) = way_is test i s (same ∙ is) in (subst (λ it. In it left) (sym at) within, passes)
+pub first_way : (test : Step → Bool) (left : List ℕ) (s : Step)
+    → (i : ℕ) × In i left × (way test i ≡ some s) × ((y : ℕ) → In y left → y < i → way test y ≡ none)
+    → In s.index left × (test s ≡ true) × IsFirstWay (way test) s left
+first_way test left s (i, within, same, lower) =
+    let (at, passes) = way_is test i s same in
+    (subst (λ it. In it left) (sym at) within, passes, (ap (way test) at ∙ same, λ y there less. lower y there (subst (λ it. y < it) at less)))
 
 last_at : (c : List Step) (s : Step) → get_elem? c (length c - 1) ≡ some s → last_of c ≡ some s
 last_at [] _ is = absurd (grind only is)
@@ -150,6 +150,79 @@ pub none_on_before : (tol : Float) (runs : Runs) (c : List Step) (t : Step) (lef
 none_on_before _ _ [] _ _ _ within _ _ _ _ _ _ _ _ = elim within [ ]
 none_on_before _ _ (_ ∷ _) _ _ _ _ nothing fewer_in s at last end i within = nothing s at last end i (fewer_in i within)
 
+-- ---- Which run goes on
+
+in_more : (more : List Step) (t : Step) (pool fewer : List ℕ) → In t.index pool → ((i : ℕ) → In i fewer → In i pool)
+    → (i : ℕ) → In i (indices (more ++ [ t ]) ++ fewer) → In i (indices more ++ pool)
+in_more more t pool fewer there less i is = elim (in_either (indices (more ++ [ t ])) fewer is) [
+    | inl it ↦ elim (in_either (indices more) [ t.index ] (subst (In i) (indices_after more t) it)) [
+        | inl old ↦ in_front (indices more) pool old
+        | inr (inl same) ↦ in_back (indices more) pool (subst (λ it. In it pool) (sym same) there)
+        | inr (inr never) ↦ elim never [ ]
+      ]
+    | inr it ↦ in_back (indices more) pool (less i it)
+  ]
+
+pub in_rest : (c : List Step) (pool fewer : List ℕ) → ((i : ℕ) → In i fewer → In i pool) → (i : ℕ) → In i (indices c ++ fewer) → In i (indices c ++ pool)
+in_rest c pool fewer less i is = elim (in_either (indices c) fewer is) [
+    | inl it ↦ in_front (indices c) pool it
+    | inr it ↦ in_back (indices c) pool (less i it)
+  ]
+
+mod _ (end_of : Step → Option (Point3 Float)) (ways : Point3 Float → ℕ → Option Step) where
+  pub takes_fewer : (s : Step) (steps : List Step) (pool fewer : List ℕ) → ((i : ℕ) → In i fewer → In i pool)
+      → TakesFirst end_of ways s steps pool → TakesFirst end_of ways s steps fewer
+  takes_fewer s [] pool fewer less _ = tt
+  takes_fewer s (t ∷ more) pool fewer less ((at, end, (gives, lower)), rest) =
+      ((at, end, (gives, λ i is. lower i (in_rest more pool fewer less i is))), takes_fewer t more pool fewer less rest)
+
+  pub takes_one_more : (s : Step) (steps : List Step) (t u : Step) (at : Point3 Float) (pool fewer : List ℕ)
+      → TakesFirst end_of ways s steps pool → last_of (s ∷ steps) ≡ some u → end_of u ≡ some at → IsFirstWay (ways at) t pool
+      → In t.index pool → ((i : ℕ) → In i fewer → In i pool) → TakesFirst end_of ways s (steps ++ [ t ]) fewer
+  takes_one_more s [] t u at pool fewer _ last end (gives, lower) there less =
+      ((at, ap end_of (grind only last) ∙ end, (gives, λ i is. lower i (less i is))), tt)
+  takes_one_more s (x ∷ more) t u at pool fewer ((at', end', (gives', lower')), rest) last end first there less =
+      ((at', end', (gives', λ i is. lower' i (in_more more t pool fewer there less i is))),
+        takes_one_more x more t u at pool fewer rest last end first there less)
+
+pub onto_end : (before : List Step) (t : Step) (c : List Step) → onto (before ++ [ t ]) c ≡ t ∷ onto before c
+onto_end [] t c = refl
+onto_end (x ∷ more) t c = onto_end more t (x ∷ c)
+
+pub first_onto : (before : List Step) (s : Step) (c : List Step) → first_of (onto before (s ∷ c)) ≡ last_of (s ∷ before)
+first_onto [] s c = refl
+first_onto (t ∷ more) s c = first_onto more t (s ∷ c)
+
+-- What the first loop keeps: the chain is its lowest run and the steps that go on from it.
+abbrev pub GrownOn : Float → Runs → ℕ → List Step → List ℕ → Type 0
+GrownOn tol runs f c left = (on : List Step) × (c ≡ along f ∷ on) × TakesFirst (to_of runs) (way_on tol runs) (along f) on left
+
+-- What the second loop keeps: the chain has steps before that, too.
+abbrev pub GrownBack : Float → Runs → ℕ → List Step → List ℕ → Type 0
+GrownBack tol runs f c left =
+    (on : List Step) × (before : List Step) × (c ≡ onto before (along f ∷ on))
+    × TakesFirst (to_of runs) (way_on tol runs) (along f) on (indices before ++ left)
+    × NoneGoesOn tol runs c (indices before ++ left)
+    × TakesFirst (from_of runs) (way_back tol runs) (along f) before left
+
+pub grown_on : (tol : Float) (runs : Runs) (f : ℕ) (c : List Step) (left fewer : List ℕ) (s t : Step) (at : Point3 Float)
+    → GrownOn tol runs f c left → last_of c ≡ some s → to_of runs s ≡ some at → IsFirstWay (way_on tol runs at) t left → In t.index left
+    → ((i : ℕ) → In i fewer → In i left) → GrownOn tol runs f (c ++ [ t ]) fewer
+grown_on tol runs f c left fewer s t at (on, is, takes) last end first there less =
+    (on ++ [ t ], ap (λ c. c ++ [ t ]) is,
+      takes_one_more (to_of runs) (way_on tol runs) (along f) on t s at left fewer takes (subst (λ c. last_of c ≡ some s) is last) end first there less)
+
+pub grown_back : (tol : Float) (runs : Runs) (f : ℕ) (c : List Step) (left fewer : List ℕ) (s t : Step) (at : Point3 Float)
+    → In (along f) c → GrownBack tol runs f c left → first_of c ≡ some s → from_of runs s ≡ some at → IsFirstWay (way_back tol runs at) t left → In t.index left
+    → ((i : ℕ) → In i fewer → In i left) → GrownBack tol runs f (t ∷ c) fewer
+grown_back tol runs f c left fewer s t at lowest (on, before, is, takes, nothing, back) first start way there less =
+    let pool = in_more before t left fewer there less in
+    (on, before ++ [ t ], ap (λ c. t ∷ c) is ∙ sym (onto_end before t (along f ∷ on)),
+      takes_fewer (to_of runs) (way_on tol runs) (along f) on _ _ pool takes,
+      none_on_before tol runs c t (indices before ++ left) _ lowest nothing pool,
+      takes_one_more (from_of runs) (way_back tol runs) (along f) before t s at left fewer back
+        (sym (first_onto before (along f) on) ∙ subst (λ c. first_of c ≡ some s) is first) start way there less)
+
 same_length : {A : Type 0} {a b : List A} → Permᴰ a b → length a ≡ length b
 same_length Permᴰ.nil = refl
 same_length (Permᴰ.cons _ rest) = ap suc (same_length rest)
@@ -177,10 +250,10 @@ least (x ∷ rest) f (above, _) is i (inl same) = grind only (is, same)
 least (x ∷ rest) f (above, _) is i (inr later) = let more = above i later in grind only (is, more)
 
 pub chains_after : (tol : Float) (runs : Runs) (out : List (List Step)) (c : List Step) (left whole : List ℕ) → Permᴰ (indices c ++ left) whole
-    → AreChains tol runs out whole → Linked tol runs c × HasLowest c left × NoneGoesOn tol runs c left × NoneGoesBefore tol runs c left
+    → AreChains tol runs out whole → Linked tol runs c × HasLowest c left × NoneGoesOn tol runs c left × NoneGoesBefore tol runs c left × IsMade tol runs c left
     → AreChains tol runs (out ++ [ c ]) left
 chains_after _ _ [] _ _ _ _ _ facts = (facts, tt)
-chains_after tol runs (d ∷ later) c left whole perm ((linked, (f, within, lowest), on, before), others) facts =
+chains_after tol runs (d ∷ later) c left whole perm ((linked, (f, within, lowest), on, before, (g, steps, back, is, low, takes, nothing, takes_back)), others) facts =
     let fewer : (i : ℕ) → In i (all_indices (later ++ [ c ]) ++ left) → In i (all_indices later ++ whole) =
       λ i is. in_moved (all_after later c left whole perm) is in
     ((linked,
@@ -189,7 +262,11 @@ chains_after tol runs (d ∷ later) c left whole perm ((linked, (f, within, lowe
         | inr it ↦ in_back (indices d) _ (fewer i it)
       ])),
       (λ s at last end i is. on s at last end i (fewer i is)),
-      (λ s at first start i is. before s at first start i (fewer i is))),
+      (λ s at first start i is. before s at first start i (fewer i is)),
+      (g, steps, back, is, (λ i there. low i (in_rest d _ _ fewer i there)),
+        takes_fewer (to_of runs) (way_on tol runs) (along g) steps _ _ (in_rest back _ _ fewer) takes,
+        (λ s at last end i there. nothing s at last end i (in_rest back _ _ fewer i there)),
+        takes_fewer (from_of runs) (way_back tol runs) (along g) back _ _ fewer takes_back)),
       chains_after tol runs later c left whole perm others facts)
 
 pub whole_after : (out : List (List Step)) (c : List Step) (left whole : List ℕ) {all : List ℕ} → Permᴰ (indices c ++ left) whole
