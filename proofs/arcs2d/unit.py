@@ -13,7 +13,7 @@ FILTERED = (
 )
 
 SQUARE = ("square_exact", "is_square_to_radius_2d")
-CIRCLE = ("circle_checks",)
+CIRCLE = ("circle_checks", "circle_parts", "circle_centre", "circumcentre_2d")
 UNITS = ("unit_2d", "unit_between_2d", "left_normal_between_2d")
 
 UNIT = Unit(
@@ -35,6 +35,7 @@ UNIT = Unit(
         **{("lib", n): "math" for n in ("ArcPoint2", "ArcCircle2", "ThreePointArc2")},
         **{("filter", n): "math" for n in ("Fe", "Dw")},
         ("filtered", "FeCircle"): "math",
+        ("circle", "CircleParts"): "math",
     },
     enums={("lib", "ArcRefusal"): "math"},
     imports={"math": {}},
@@ -58,7 +59,10 @@ UNIT = Unit(
         "square": "use core::num::MaybeNan; use expansion::Expansion as X; use vectors::FloatTests;"
         " use crate::filtered::{SQUARE_TOL, square_filtered}; use crate::{ArcRefusal, arc_finite, exact_len2, exact_sub_2d};"
         " type Real = MaybeNan<f64>;",
-        "circle": "use core::num::MaybeNan; use crate::{ArcRefusal, arc_finite}; type Real = MaybeNan<f64>;",
+        "circle": "use core::cmp::Ordering; use core::num::MaybeNan; use exact_signs::orient2d; use expansion::Expansion;"
+        " use expansion::Expansion as X; use vectors::Point2; use crate::filtered::circle_filtered;"
+        " use crate::{ArcPoint2, ArcRefusal, arc_finite, exact_len2, exact_sub_2d, round_ratio, rounded_once_bound};"
+        " type Real = MaybeNan<f64>;",
         "units": "use core::num::MaybeNan; use vectors::FloatTests;"
         " use crate::{ArcRefusal, arc_finite, left_2d, length_2d, sub_2d}; type Real = MaybeNan<f64>;",
     },
