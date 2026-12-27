@@ -41,7 +41,7 @@ UNIT = Unit(
         for name in ("visit_fan", "mark", "ahead")
     }
     | {("inside", "Cdt::sees"): "cdt"}
-    | {("start", name): "cdt" for name in ("Cdt::check_enclosed", "circumcentre", "encroaches")}
+    | {("start", name): "cdt" for name in ("circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")}
     | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::insert_recording", "Cdt::insert", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
@@ -91,8 +91,8 @@ UNIT = Unit(
         " use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn}; impl Cdt {}",
         "order": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
         " use crate::{MAX, MIN, Real}; use vectors::Point2;",
-        "start": "use core::cmp::Ordering; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
-        " use exact_signs::orient2d; use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
+        "start": "use core::num::MaybeNan; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
+        " use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
         "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
         " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, Round, Triangulation,"
         " check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
@@ -106,6 +106,10 @@ UNIT = Unit(
     impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ()), ("watch", "<Trace as Watch>"): ("replay", ())},
     traits={("watch", "Watch"): ("replay", ("read", "write"), ())},
     rattle_only={
+        # `next_up` of `f64`, which `Real` does not have.
+        ("start", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; }",
+        ("start", "<f64 as Steps>"): "impl Steps for f64 { fn next_up(self) -> Self {"
+        " MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
         # `total_cmp` of `f64`, which `Real` does not have.
         ("order", "TotalOrder"): "trait TotalOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("order", "<f64 as TotalOrder>"): "impl TotalOrder for f64 { fn total_cmp(&self, other: &f64) -> Ordering {"
