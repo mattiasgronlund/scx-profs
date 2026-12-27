@@ -21,23 +21,35 @@ const TWO: Real = 2.0;
 const GROW: Real = 1.5;
 const LEAST_PART: Real = 1e-12;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const LEAST_NORMAL: Real = MaybeNan::new(f64::MIN_POSITIVE);
 const NAN: Real = MaybeNan::new(f64::NAN);
 
-/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+/// The tests of `f64` that `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
+    ghost Normal: { Self → Type 0 };
 
     fn is_finite(self) -> bool
         ensures { result ≡ true ↔ Finite self };
+
+    fn is_normal(self) -> bool
+        ensures { result ≡ true ↔ Normal self };
 }
 
 impl FloatTests for Real {
     ghost Finite = { specs.IsFinite };
+    ghost Normal = { specs.IsNormal };
 
     #[total]
     #[inline]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
+    }
+
+    #[total]
+    #[inline]
+    fn is_normal(self) -> bool {
+        self.abs() < INFINITY && self.abs() >= LEAST_NORMAL
     }
 }
 
@@ -116,6 +128,91 @@ fn worst(q: Real, row: Real) -> Real
         NAN
     } else {
         cmax(q, row)
+    }
+}
+
+pub fn column_scales<const N: usize>(jm: &[[Real; N]; N]) -> Option<[Real; N]>
+    ensures { elim result [ Some d ↦ specs.Scales jm.now d | None ↦ specs.NoScales N jm.now ] }
+{
+    let mut d = [ZERO_R; N];
+    for (j, dj) in d.iter_mut().enumerate() {
+        let mut big = ZERO_R;
+        for row in jm {
+            let v = row.get(j).copied().unwrap_or(NAN).abs();
+            if !v.is_finite() {
+                return None;
+            }
+            big = cmax(big, v);
+        }
+        let scale = ONE / big;
+        if !(scale.is_normal() && scale > ZERO_R) {
+            return None;
+        }
+        *dj = scale;
+    }
+    Some(d)
+}
+
+pub fn scaled_contraction<level l, T: KNumber, const N: usize>(c: &[[T; N]; N], d: &[Real; N]) -> Real
+where l >= 1, logic l,
+    ensures { specs.ScaledWithin T-Ring.holds N c.now d.now result }
+{
+    let mut q = ZERO_R;
+    for (ci, &di) in c.iter().zip(d) {
+        let mut row = ZERO_R;
+        for (cij, &dj) in ci.iter().zip(d) {
+            row = round_up(row + round_up(mag_or_nan(cij.hull()) * round_up(dj / di)));
+        }
+        q = worst(q, row);
+    }
+    q
+}
+
+pub fn contraction_in<level l, T: KNumber, const N: usize>(
+    y: &[[Real; N]; N],
+    jac: &[[T; N]; N],
+    jm: &[[Real; N]; N],
+) -> ([[T; N]; N], Real, Option<[Real; N]>)
+where l >= 1, logic l,
+    ensures { specs.Contracted T-Ring.holds N y.now jac.now result.0 }
+    ensures within { specs.WithinIn T-Ring.holds N jm.now result.0 result.1 result.2 }
+    ensures choice { specs.Chosen T-Ring.holds N jm.now result.0 result.1 result.2 }
+{
+    let (cm, q) = contraction(y, jac);
+    if q < ONE {
+        return (cm, q, None);
+    }
+    let Some(d) = column_scales(jm) else {
+        return (cm, q, None);
+    };
+    let qd = scaled_contraction(&cm, &d);
+    if qd < q {
+        (cm, qd, Some(d))
+    } else {
+        (cm, q, None)
+    }
+}
+
+pub fn radii_in<level l, const N: usize>(b_mag: &[Real; N], gap: Real, scales: Option<&[Real; N]>) -> [Real; N]
+where l >= 1, logic l,
+    ensures { specs.Radii N b_mag.now gap (elim scales [ Some d ↦ Some d.now | None ↦ None ]) result }
+{
+    match scales {
+        None => {
+            let mut rho = ZERO_R;
+            for &b in b_mag {
+                rho = cmax(rho, b);
+            }
+            [round_up(rho / gap); N]
+        }
+        Some(d) => {
+            let mut rho = ZERO_R;
+            for (&b, &di) in b_mag.iter().zip(d) {
+                rho = cmax(rho, round_up(b / di));
+            }
+            let rho = round_up(rho / gap);
+            d.map(|dj| round_up(rho * dj))
+        }
     }
 }
 
