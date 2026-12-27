@@ -1,0 +1,290 @@
+-- What the functions promise on doubles.
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleFloats.Ieee use Float, eq, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIntegers.Integer use pos
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, lit, neg, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.core.specs.Numbers.F64 use rounded
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.errors.types use ErrorKind
+from Rattle.matrix.types use Matrix
+from Rattle.qp.specs.Formulas use Numbers, entry, inverted, left_over, less, lowest, magnitude, pivot, pulled, reach, slack, total
+from Rattle.qp.types use DenseRows, QpError, QpOutcome, QpWork, Solve, State
+from Rattle.vectors.specs use IsHypot
+from native.Bool use ltb
+from native.List use drop, get_elem?, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub zero : Float
+zero = lit 0
+
+abbrev pub one : Float
+one = lit 4607182418800017408
+
+-- 2^-52
+abbrev pub epsilon : Float
+epsilon = lit 4372995238176751616
+
+-- `NONE`, 1e-14
+abbrev pub least_step : Float
+least_step = lit 4397347889687374747
+
+-- `PROOF`, 1e-9
+abbrev pub relative : Float
+relative = lit 4472406533629990549
+
+abbrev pub endless : Float
+endless = lit 9218868437227405312
+
+abbrev pub float : Numbers Float
+float = record {
+  nought = zero;
+  one = one;
+  plus = ◌⊞◌;
+  minus = ◌⊟◌;
+  times = ◌⊠◌;
+  over = ◌⟋◌;
+  negated = neg;
+  size = abs;
+}
+
+abbrev pub at : List Float → ℕ → Float
+at l i = get_or l i zero
+
+-- The entry in row `r` and column `c` of a table with `n` columns
+abbrev pub tall : List Float → (n r c : ℕ) → Float
+tall l n r c = at l (r * n + c)
+
+abbrev pub kind_of : QpError → ErrorKind
+kind_of QpError.Dimensions = ErrorKind.Refused
+kind_of QpError.Defect = ErrorKind.Defect
+
+-- ---- Reads and writes
+
+abbrev pub Got : (l : List Float) (i : ℕ) → Result Float QpError → Type 0
+Got l i (Ok v) = (i < length l) × (v ≡ at l i)
+Got l i (Err e) = (length l ≤ i) × (e ≡ QpError.Defect)
+
+abbrev pub Lent : (l : MutValue (List Float)) (i : ℕ) → Result (MutValue Float) QpError → Type 0
+Lent l i (Ok v) = (i < length l.old) × (v.old ≡ at l.old i) × (l.new ≡ set l.old i v.new)
+Lent l i (Err e) = (length l.old ≤ i) × (l.new ≡ l.old) × (e ≡ QpError.Defect)
+
+abbrev pub row_at : (cm : List Float) (n i : ℕ) → List Float
+row_at cm n i = take n (drop (i * n) cm)
+
+abbrev pub Slices : (cm : List Float) (i n : ℕ) → Result (RefValue (List Float)) QpError → Type 0
+Slices cm i n (Ok r) = (i * n + n ≤ length cm) × (r.now ≡ row_at cm n i)
+Slices cm i n (Err e) = (length cm < i * n + n) × (e ≡ QpError.Defect)
+
+-- ---- The test of a row
+
+-- The slack `c y - b` of a row, plus `(n + 1) eps (Σ |c_k y_k| + |b|)`, in the order of the code
+abbrev pub violation : (row : List Float) (b : Float) (y : List Float) → Float
+violation row b y = slack float row b y ⊞ ((rounded (pos (length y + 1)) ⊠ epsilon) ⊠ magnitude float row b y)
+
+-- The code takes the row as violated at `y`.
+abbrev pub violated : (tol : Float) (y : List Float) (row : List Float) (b : Float) → Bool
+violated tol y row b = lt (violation row b y) (neg tol)
+
+abbrev pub held : (cm b y : List Float) (n i : ℕ) → Float
+held cm b y n i = violation (row_at cm n i) (at b i) y
+
+-- Row `i` is in the tables.
+abbrev pub Present : (cm b : List Float) (n i : ℕ) → Type 0
+Present cm b n i = (i * n + n ≤ length cm) × (i < length b)
+
+-- The first four rows from `i`, at most `lanes`: each one has its `violation`. The error is for a row that is not in the tables.
+abbrev pub Scans : (cm b y : List Float) (i lanes n : ℕ) → Result (List Float) QpError → Type 0
+Scans cm b y i lanes n (Ok out) =
+    (length out ≡ 4) × ((j : ℕ) → j < lanes → j < 4 → Present cm b n (i + j) × (at out j ≡ held cm b y n (i + j)))
+Scans cm b y i lanes n (Err e) = (e ≡ QpError.Defect) × ((j : ℕ) × (j < lanes) × (j < 4) × (Present cm b n (i + j) → ⊥))
+
+-- ---- A source of rows
+
+-- What a slot holds: the coefficients and the right side, or no row
+abbrev pub Slot : Type 0
+Slot = Option (List Float × Float)
+
+-- The answer of `row` for a slot
+abbrev pub RowOf : (slot : Slot) (scratch : List Float) → Option Float → Type 0
+RowOf slot scratch (Some b) = slot ≡ Some (scratch, b)
+RowOf slot scratch None = slot ≡ None
+
+abbrev pub Pair : Type 0
+Pair = Float × ℕ
+
+-- `(s, slot)` is a row that is not taken and that is violated, and `s` is its `violation`.
+abbrev pub Violates : (slots : ℕ) (row : ℕ → Slot) (y : List Float) (tol : Float) (taken : List Bool) → Pair → Type 0
+Violates slots row y tol taken (s, slot) =
+    (slot < slots) × (get_elem? taken slot ≡ Some false)
+    × ((c : List Float) × (b : Float) × (row slot ≡ Some (c, b)) × (length c ≡ length y) × (s ≡ violation c b y) × (violated tol y c b ≡ true))
+
+-- A row that is not taken and that has not the length of `y`
+abbrev pub Uneven : (slots : ℕ) (row : ℕ → Slot) (size : ℕ) (taken : List Bool) → Type 0
+Uneven slots row size taken =
+    (slot : ℕ) × (slot < slots) × (get_elem? taken slot ≡ Some false)
+    × ((c : List Float) × (b : Float) × (row slot ≡ Some (c, b)) × (length c ≡ size → ⊥))
+
+-- The answer of `violated`: all the violated rows that are not taken, and no other pair. The error is for a row of
+-- another length. If `taken` has not one mark for each slot, then nothing is promised about the error.
+abbrev pub Flagged : (slots : ℕ) (row : ℕ → Slot) (y : List Float) (tol : Float) (taken : List Bool) → Result (List Pair) QpError → Type 0
+Flagged slots row y tol taken (Ok found) =
+    ((k : ℕ) (p : Pair) → get_elem? found k ≡ Some p → Violates slots row y tol taken p)
+    × ((slot : ℕ) (c : List Float) (b : Float) → slot < slots → get_elem? taken slot ≡ Some false → row slot ≡ Some (c, b)
+        → (length c ≡ length y) × (violated tol y c b ≡ true → (k : ℕ) × (get_elem? found k ≡ Some (violation c b y, slot))))
+Flagged slots row y tol taken (Err e) = length taken ≡ slots → (e ≡ QpError.Dimensions) × Uneven slots row (length y) taken
+
+-- ---- The dense rows
+
+abbrev pub dense_row : DenseRows → ℕ → Slot
+dense_row rows slot = cond (ltb slot rows.c.now.rows && ltb slot (length rows.b.now)) (Some (row_at rows.c.now.«data» rows.c.now.cols slot, at rows.b.now slot)) None
+
+abbrev pub Built : (c : RefValue Matrix) (b : RefValue (List Float)) → Option DenseRows → Type 0
+Built c b (Some rows) = (c.now.rows ≡ length b.now) × (rows.c ≡ c) × (rows.b ≡ b)
+Built c b None = c.now.rows ≡ length b.now → ⊥
+
+-- ---- `start`
+
+-- The first `c` columns of the lower factor of `g`: each pivot is positive.
+abbrev pub Factor : (g l : List Float) (n c : ℕ) → Type 0
+Factor g l n c =
+    (length l ≡ n * n)
+    × ((j : ℕ) → j < c
+        → (lt zero (pivot float (tall g n) (tall l n) j) ≡ true) × (tall l n j j ≡ sqrt (pivot float (tall g n) (tall l n) j))
+          × ((i : ℕ) → j < i → i < n → tall l n i j ≡ entry float (tall g n) (tall l n) i j))
+
+abbrev pub Inverse : (l jm : List Float) (n : ℕ) → Type 0
+Inverse l jm n = (length jm ≡ n * n) × ((i c : ℕ) → i < n → c < n → tall jm n i c ≡ inverted float (tall l n) (tall jm n) n i c)
+
+-- `y = -J J' g`
+abbrev pub Lowest : (jm g : List Float) (n : ℕ) (y : List Float) → Type 0
+Lowest jm g n y =
+    (length y ≡ n)
+    × ((r : ℕ) → r < n → at y r ≡ lowest float (tall jm n) (pulled float (tall jm n) (at g) n) n r)
+
+-- `G = L L'`, `J = L^-T`, `y = -J J' g`, and no active row
+abbrev pub Begins : (gm g : List Float) (n : ℕ) → State → Type 0
+Begins gm g n s =
+    (s.n ≡ n) × (s.active ≡ []) × (s.u ≡ []) × (s.rm ≡ replicate (n * n) zero)
+    × ((l : List Float) × Factor gm l n n × Inverse l s.jm n) × Lowest s.jm g n s.y
+
+-- The factor has a first pivot that is not positive. This includes a NaN.
+abbrev pub Indefinite : (gm : List Float) (n : ℕ) → Type 0
+Indefinite gm n = (l : List Float) × (c : ℕ) × (c < n) × Factor gm l n c × (lt zero (pivot float (tall gm n) (tall l n) c) ≡ false)
+
+abbrev pub Started : (gm g : List Float) (n : ℕ) → Result (Option State) QpError → Type 0
+Started gm g n (Ok (Some s)) = Begins gm g n s
+Started gm g n (Ok None) = Indefinite gm n
+Started gm g n (Err e) = ⊥
+
+-- ---- A rotation
+
+-- `h` is the float nearest to the length of `(a, b)`. If it is not zero, the pair becomes `(h, 0)`.
+abbrev pub Turned : (a b : MutValue Float) → Float × Float → Type 0
+Turned a b (cs, sn) =
+    (h : Float) × IsHypot (record { x = a.old; y = b.old }) h
+    × (((eq h zero ≡ true) × (cs ≡ one) × (sn ≡ zero) × (a.new ≡ a.old) × (b.new ≡ b.old))
+      ⊎ ((eq h zero ≡ false) × (cs ≡ a.old ⟋ h) × (sn ≡ b.old ⟋ h) × (a.new ≡ h) × (b.new ≡ zero)))
+
+-- ---- `run`
+
+-- The sizes of the tables of a state, and the active rows are among the first `m` rows.
+abbrev pub Ready : (n m : ℕ) → State → Type 0
+Ready n m s =
+    (s.n ≡ n) × (length s.jm ≡ n * n) × (length s.y ≡ n) × (length s.rm ≡ n * n) × (length s.active ≤ n)
+    × (length s.u ≡ length s.active) × ((k i : ℕ) → get_elem? s.active k ≡ Some i → i < m)
+
+abbrev pub largest : (value : Float) (term : ℕ → Float) (n : ℕ) → Float
+largest value term nil = value
+largest value term (suc n) = greatest (largest value term n) (term n)
+
+-- The multiplier `r` gives no step: it is not positive, or its quotient is not less than infinity.
+abbrev pub NoStep : Float → Type 0
+NoStep r = (lt zero r ≡ false) ⊎ ((u : Float) × (lt (u ⟋ r) endless ≡ false))
+
+-- What the code calls "shown infeasible from the rows themselves": row `p` is near the combination `r` of `q` other rows, each
+-- multiplier gives no step, and `b_p` is more than the combination of the right sides. ALL of it is on doubles, with the
+-- relative limit 1e-9. It is NOT a proof that no `y` meets the rows: see `specs/Exact.antt`.
+abbrev pub Refuted : (n : ℕ) (coef : ℕ → ℕ → Float) (rhs : ℕ → Float) (good : ℕ → Type 0) → Type 0
+Refuted n coef rhs good =
+    (q : ℕ) × (p : ℕ) × (act : ℕ → ℕ) × (r : ℕ → Float) × good p × ((a : ℕ) → a < q → good (act a)) × ((a : ℕ) → a < q → NoStep (r a))
+    × ((k : ℕ) → k < n → lt (relative ⊠ largest one (λ a. abs (r a)) q) (abs (left_over float coef act r q p k)) ≡ false)
+    × (lt (relative ⊠ (largest one (λ a. abs (r a)) q ⊞ abs (rhs p))) (rhs p ⊟ reach float rhs act r q) ≡ true)
+
+-- The answer of `run` for the rows of the tables: a solution is the state's `y`, and no row is violated there.
+abbrev pub Reached : (cm b : List Float) (n : ℕ) (tol : Float) (after : State) → Result QpOutcome QpError → Type 0
+Reached cm b n tol after (Ok (QpOutcome.Solved y)) =
+    (y ≡ after.y) × ((i : ℕ) → i < length b → lt (held cm b y n i) (neg tol) ≡ false)
+Reached cm b n tol after (Ok (QpOutcome.Infeasible proven)) = proven ≡ true → Refuted n (tall cm n) (at b) (λ i. i < length b)
+Reached cm b n tol after (Ok QpOutcome.NotDefinite) = ⊥
+Reached cm b n tol after (Err e) = ⊥
+
+-- At most one more step for each turn of the outer loop
+abbrev pub Counts : (m n : ℕ) (steps : MutValue ℕ) → Type 0
+Counts m n steps = (steps.old ≤ steps.new) × (steps.new ≤ steps.old + (50 * (m + n) + 1000))
+
+-- ---- The programme
+
+-- The row in a slot has the length `n`.
+abbrev pub Rowed : (slots : ℕ) (row : ℕ → Slot) (n slot : ℕ) → Type 0
+Rowed slots row n slot = (slot < slots) × ((c : List Float) × (b : Float) × (row slot ≡ Some (c, b)) × (length c ≡ n))
+
+abbrev pub coef_of : Slot → ℕ → Float
+coef_of (Some (c, _)) k = at c k
+coef_of None _ = zero
+
+abbrev pub rhs_of : Slot → Float
+rhs_of (Some (_, b)) = b
+rhs_of None = zero
+
+-- No row is violated at `y`, in the sense of the code. A NaN is not "violated".
+abbrev pub Meets : (slots : ℕ) (row : ℕ → Slot) (tol : Float) (y : List Float) → Type 0
+Meets slots row tol y =
+    (slot : ℕ) (c : List Float) (b : Float) → slot < slots → row slot ≡ Some (c, b) → (length c ≡ length y) × (violated tol y c b ≡ false)
+
+-- Some row has not `n` coefficients.
+abbrev pub Ragged : (slots : ℕ) (row : ℕ → Slot) (n : ℕ) → Type 0
+Ragged slots row n = (slot : ℕ) × (slot < slots) × ((c : List Float) × (b : Float) × (row slot ≡ Some (c, b)) × (length c ≡ n → ⊥))
+
+abbrev pub Definite : (gm : List Float) (n : ℕ) → Type 0
+Definite gm n = (l : List Float) × Factor gm l n n
+
+abbrev pub Comes : (gm g : List Float) (slots : ℕ) (row : ℕ → Slot) (tol : Float) → QpOutcome → Type 0
+Comes gm g slots row tol (QpOutcome.Solved y) = Definite gm (length g) × (length y ≡ length g) × Meets slots row tol y
+Comes gm g slots row tol (QpOutcome.Infeasible proven) =
+    Definite gm (length g)
+    × (proven ≡ true → Refuted (length g) (λ slot. coef_of (row slot)) (λ slot. rhs_of (row slot)) (Rowed slots row (length g)))
+Comes gm g slots row tol QpOutcome.NotDefinite = Indefinite gm (length g)
+
+-- The answer of `solve`, for a `G` with `n * n` entries
+abbrev pub Settles : (gm g : List Float) (slots : ℕ) (row : ℕ → Slot) (tol : Float) → Result QpOutcome QpError → Type 0
+Settles gm g slots row tol (Ok outcome) = Comes gm g slots row tol outcome
+Settles gm g slots row tol (Err e) = (e ≡ QpError.Dimensions) × Definite gm (length g) × Ragged slots row (length g)
+
+-- `NotDefinite` counts nothing. Each other answer has one step or more, and at most 200 rounds of 2000 rows.
+abbrev pub Worked : (n : ℕ) → QpOutcome → QpWork → Type 0
+Worked n QpOutcome.NotDefinite work = (work.steps ≡ 0) × (work.peak_rows_held ≡ 0)
+Worked n _ work = (1 ≤ work.steps) × (work.steps ≤ 1 + 200 * (50 * (400000 + n) + 1000)) × (work.peak_rows_held ≤ 400000)
+
+abbrev pub Works : (n : ℕ) → QpWork → Result QpOutcome QpError → Type 0
+Works n work (Ok outcome) = Worked n outcome work
+Works n work (Err _) = Unit {0}
+
+abbrev pub fresh : QpWork
+fresh = record { rows_built = 0; peak_rows_held = 0; steps = 0 }
+
+abbrev pub Square : Matrix → ℕ → Type 0
+Square gm n = (gm.rows ≡ n) × (gm.cols ≡ n)
+
+-- The answer of `dual_qp`. `Dimensions` is the only error. `built` is what the source says of its count.
+abbrev pub Answered : (gm : Matrix) (g : List Float) (slots : ℕ) (row : ℕ → Slot) (built : ℕ → Type 0) (tol : Float) → Result Solve QpError → Type 0
+Answered gm g slots row built tol (Ok solve) =
+    Square gm (length g) × Comes gm.«data» g slots row tol solve.outcome × Worked (length g) solve.outcome solve.work
+    × ((before after : ℕ) × built before × built after × (solve.work.rows_built ≡ after - before))
+Answered gm g slots row built tol (Err e) =
+    (e ≡ QpError.Dimensions)
+    × ((Square gm (length g) → ⊥) ⊎ (Square gm (length g) × Definite gm.«data» (length g) × Ragged slots row (length g)))
