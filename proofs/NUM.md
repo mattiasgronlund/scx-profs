@@ -27,7 +27,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
-| `qp.rs` | 17 | 388 | qp | text and proofs in work |
+| `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
 | `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | text and proofs in work |
@@ -104,6 +104,11 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
 - `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
+- `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
+  - `Infeasible { proven: true }` is false for G=[1], g=[0] and the row 1e-15 y >= 1, which y = 1e15 meets. The relative limit `PROOF` ignores the small coefficient.
+  - `Solved` can hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
+    A slack of NaN counts as "not violated".
+  - `Infeasible { proven: false }` for G=[1e14], g=[0], y >= 1, because the limit `NONE` is absolute. The rounding limit of `violation` ignores underflow.
 
 ## Functions with no proof that they end
 
@@ -140,3 +145,5 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
 - The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,
   `polygon::signed_area` and `eft::exact_product` on the SCX branch `num-solvers-finite` (from `d9d18e1004`). The proofs of these functions must follow the new text.
+- `qp`: not proved: that `Solved(y)` is the minimum, that `y` is finite, or anything about `J`, `R` and `u` after a step of `run` except their lengths.
+  A wrong sign in the rotation of `J` in `run` passes the proof. No proof that `SectorRows` (`scx-blend`) meets the conditions of the trait.
