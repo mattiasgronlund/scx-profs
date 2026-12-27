@@ -96,6 +96,6 @@ UNIT = Unit(
     complete=("matrix",),
     not_proved=(
         "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
-        " `proofs/Rotations.antt` has the bound of one turned pair of the Jacobi solver, but not of a sweep.",
+        " `lemmas/Rotations.antt` has the bound of one turned pair of the Jacobi solver, but not of a sweep.",
     ),
 )
