@@ -20,6 +20,21 @@ pub struct Serial;
 
 impl Executor for Serial {
     fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+        Self::each(n, &mut &*f);
+    }
+}
+
+impl Serial {
+    /// The body of `Serial::scope`. A contract cannot see the calls of a `dyn Fn`, thus this one has a
+    /// function type, and `FnMut` lets a caller count the calls.
+    fn each<F: FnMut(usize)>(n: usize, f: &mut F)
+        requires {
+            (i : ℕ) (state : F) → i < n → specs.Calls F-FnMut.post f.old 0 i state → F-FnMut.pre state i
+        }
+        ensures { specs.Calls F-FnMut.post f.old 0 n f.new }
+        total_if { (state : _) (i : _) → F-FnMut.call_mut-total_if this-call state i }
+        panics_only_if { (state : _) × (i : _) × F-FnMut.call_mut-allows this-call state i panic }
+    {
         for i in 0..n {
             f(i);
         }
@@ -49,20 +64,38 @@ impl Scoped {
 
 impl Executor for Scoped {
     fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+        self.run(n, &f);
+    }
+}
+
+impl Scoped {
+    /// The body of `Scoped::scope`: no call is outside `0..n`.
+    fn run<F: Fn(usize) + Sync>(&self, n: usize, f: &F)
+        requires { (i : ℕ) → i < n → F-Fn.pre f.now i }
+        panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
+    {
         let threads = self.workers.get().min(n);
         if threads <= 1 {
-            Serial.scope(n, f);
+            Serial::each(n, &mut &*f);
             return;
         }
         let next = AtomicUsize::new(0);
-        let work = || loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            if i >= n {
-                break;
+        let work = ||
+            requires { (i : ℕ) → i < n.now → F-Fn.pre f.now i }
+            panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
+        {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                f(i);
             }
-            f(i);
         };
-        std::thread::scope(|s| {
+        std::thread::scope(|s|
+            requires { (i : ℕ) → i < work.now.n.now → F-Fn.pre work.now.f.now i }
+            panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
+        {
             for _ in 1..threads {
                 if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
                     break;
