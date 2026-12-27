@@ -5633,7 +5633,7 @@ def main():
     unknown = set(a.self_test or ()) - {u.name for u in units}
     if unknown:
         ap.error(f"no unit {', '.join(sorted(unknown))}")
-    good = True
+    good, agreed = True, []
     try:
         modules_of({p for u in units for p in (*u.rust.values(), *u.plain.values())}, a.scx)
     except Differs as e:
@@ -5652,19 +5652,20 @@ def main():
             print(f"{u.name}: the Rust and the Rattle text do not agree:\n{e}")
             good = False
             continue
+        agreed.append(u.name)
         constants = len({n for f, n in used if f in u.rust}) + len(u.consts)
         more = f" No rule accepts {len(u.different)} more functions: see `Not proved`." if u.different else ""
         print(f"{u.name}: the texts agree: {len(u.functions)} functions, {constants} constants, {len(u.tables)} tables.{more}")
-    if not good:
+    if not good and not (a.self_test and set(a.self_test) <= set(agreed)):  # A named unit that agrees can have its self-test.
         return 1
     print("Not proved:")
-    for n in (n for u in units for n in (*u.not_proved, *gaps(u))):
+    for n in (n for u in units if u.name in agreed for n in (*u.not_proved, *gaps(u))):
         print(f"  - {n}")
     if not has_algo(a.scx) and any(p.startswith("crates/scx-algo/") for u in units for p in u.rust.values()):
         print(f"Not compared: `{ALGO}`, which is not in this repository. `--scx DIR` also reads that file.")
     if a.self_test is None:
         return 0
-    return 0 if all([examples(), *(self_test(u) for u in units if not a.self_test or u.name in a.self_test)]) else 1
+    return 0 if all([good, examples(), *(self_test(u) for u in units if not a.self_test or u.name in a.self_test)]) else 1
 
 
 if __name__ == "__main__":
