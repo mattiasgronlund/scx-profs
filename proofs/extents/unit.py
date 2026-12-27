@@ -255,5 +255,13 @@ UNIT = Unit(
         "`Extent3d::min_distance_to_point` and `max_distance_to_point`: the squares can underflow and overflow. `min_distance_to_point` ends, and it panics only for a box whose ends are not in order",
         "`Extent3d::span_along`: only the float sums; they can overflow",
         "`Extent3d::is_point_on_boundary`: that the point is near the box is false; `specs/Sides.antt` has the point of the plane of a side",
+        "`Extent2d::centred_within`: that the box fits inside `limit` is false for a limit so much smaller than the size that the factor is below the smallest normal number. `specs/Planar.antt` has the formula",
+        "`Extent2d::contains_point_dist`: that the second result is the distance is false: an axis that is outside by not more than `tol` does not count, and the squares can underflow and overflow",
+        "`Extent2d::inversion` and `point_map_to_domain`: that the result has the normalised coordinates is false for a side shorter than 1e-6, where the coordinate is 1, and for a side whose length overflows",
+        "`Extent2d::evaluate`: `specs.at2` has the formula, and the result is in the box. The place is false for a side whose length overflows",
+        "`Extent2d::relative`: with `least` 0, a flat side gives a NaN",
+        "`Extent2d::clip_line`: that the result is the first crossing is false for a point outside the box, where it can be below 0. `specs/Planar.antt` has the formula",
+        "`Extent2d::intersect_with_infinite_line`: that `None` is a miss is false for a direction of 1e-12 and below, and the interval ends at the sides that `tol_u` and `tol_v` do not move. `specs/Planar.antt` has the walk",
+        "`Extent2d::x_left_eval` and `y_left_eval`: that `true` is the lower half is false where the sum of the ends overflows",
     ),
 )
