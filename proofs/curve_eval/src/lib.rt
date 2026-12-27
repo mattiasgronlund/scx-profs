@@ -141,6 +141,79 @@ where
     Some(out)
 }
 
+/// The closure `boxed` of `hodograph_boxes`: the hull of the points that are there.
+#[total]
+fn boxed(q: &[Option<Box2>]) -> Option<Box2>
+    ensures { result ≡ specs.hull_from None q.now }
+{
+    let mut boxed: Option<Box2> = None;
+    for &c in q {
+        if let Some(c) = c {
+            boxed = Some(match boxed {
+                None => c,
+                Some(acc) => Box2 { x: acc.x.hull(c.x), y: acc.y.hull(c.y) },
+            });
+        }
+    }
+    boxed
+}
+
+/// One turn of the outer loop of `hodograph_boxes`: the points of the order `k` from those of the order `k - 1`, in place. This is the repaired text: only a point
+/// whose two knots are equal is left out.
+#[total]
+fn level_up(curve: &NurbsCurve, start: usize, k: usize, q: &mut Vec<Option<Box2>>) -> Option<()>
+    requires { specs.CurveWell curve.now }
+    requires { 1 ≤ k × k ≤ curve.now.knots.degree }
+    requires { start + length q.old + curve.now.knots.degree < length curve.now.knots.knots }
+    requires { specs.LevelAt curve.now start (k - 1) q.old }
+    ensures { result ≡ Some tt → specs.LevelAt curve.now start k q.new × (length q.new + 1 ≡ length q.old) }
+{
+    let knots = curve.knot_vector().knots();
+    let p = curve.knot_vector().degree();
+    let scale = Ivl::from(<usize as FloatCast<Real>>::cast(p - k + 1));
+    for j in 0..q.len().checked_sub(1)? {
+        let i = start + j;
+        let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
+        let next = *q.get(j + 1)?;
+        let row = q.get_mut(j)?;
+        *row = match (*row, next) {
+            (Some(c0), Some(c1)) if below < above => {
+                let gap = Ivl::from(above) - Ivl::from(below);
+                Some(Box2 { x: (c1.x - c0.x) * scale / gap, y: (c1.y - c0.y) * scale / gap })
+            }
+            _ => None,
+        };
+    }
+    q.pop();
+    Some(())
+}
+
+/// [`derivatives`]' boxes of orders `0..=p` over `[a, b]` inside the domain, of the control points of `curve`.
+#[total]
+fn hodograph_boxes(curve: &NurbsCurve, a: Real, b: Real) -> Option<Vec<Box2>>
+    requires { specs.CurveWell curve.now }
+    ensures { elim result [ Some boxes ↦ specs.HodographBoxes curve.now a b boxes | None ↦ ⊤ ] }
+{
+    let kv = curve.knot_vector();
+    let p = kv.degree();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?.max(first);
+    let start = first.checked_sub(p)?;
+    let points = curve.points();
+    let mut q: Vec<Option<Box2>> = Vec::new();
+    for i in start..=last {
+        let pt = *points.get(i)?;
+        q.push(Some(Box2 { x: Ivl::from(pt.x), y: Ivl::from(pt.y) }));
+    }
+    let mut boxes = Vec::new();
+    boxes.push(boxed(&q)?);
+    for k in 1..=p {
+        level_up(curve, start, k, &mut q)?;
+        boxes.push(boxed(&q)?);
+    }
+    Some(boxes)
+}
+
 /// `*x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`: a block of `spans`.
 #[total]
 fn grown(x: Ivl, v: Ivl) -> Ivl
