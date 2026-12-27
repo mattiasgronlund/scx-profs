@@ -1,0 +1,734 @@
+//! The results of a solver: `crates/scx-algo/src/solution.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+use std::marker::Model;
+
+use ranges::Extent1d;
+use split_tree::NodeId;
+
+ghost {
+    from RattleIeee.Float use Float
+};
+ghost {
+    from Rattle.ranges.types use Extent1d as Interval
+};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const PART: Real = 0.0001;
+const HUNDRED: Real = 100.0;
+
+const EFF_ZERO: Real = 1.0e-12;
+const EFF_ZERO_SQRT: Real = 1.0e-6;
+
+pub const MAX_OBJECTS: usize = 5;
+pub const MAX_PARAMS: usize = 2 * MAX_OBJECTS;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum SolutionKind {
+    Nodes,
+    Point,
+    Range,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum SortKey {
+    BySolutionValue,
+    ByFirstParameter,
+    ByFirstTwoParameters,
+    ByValueWithParameter,
+    ByAllParameters,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Contact {
+    Unclassified,
+    Crossing,
+    Touching,
+    Undecided,
+}
+
+impl Contact {
+    #[must_use]
+    #[total]
+    pub const fn merged(self, other: Self) -> Self
+        ensures { result ≡ specs.merged self other }
+    {
+        match (self, other) {
+            (Self::Unclassified, Self::Unclassified) => Self::Unclassified,
+            (Self::Touching, Self::Touching) => Self::Touching,
+            _ => Self::Undecided,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn absorbed(self, other: Self) -> Self
+        ensures { result ≡ specs.absorbed self other }
+    {
+        match (self, other) {
+            (Self::Unclassified, Self::Unclassified) => Self::Unclassified,
+            _ => Self::Undecided,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[total]
+pub struct ContactId(pub core::num::NonZeroU32);
+
+/// A contract sees an id as its number.
+impl Model for ContactId {
+    ghost Value = { ℕ };
+    ghost ContactId = { λ n. n };
+}
+
+/// `small`: a solution has at most 10 parameters, and an object with more than 3 of them does not exist.
+pub trait SolutionObject: Copy + PartialEq + Drop {
+    ghost counts: { Self → Option ℕ };
+    ghost intervals: { Self → ℕ → Option Interval };
+    ghost zone: { Self → Float };
+
+    fn parameter_count(&self) -> Option<usize>
+        ensures { result ≡ counts self.now }
+        ensures small { specs.AtMostThree result };
+
+    fn parameter_interval(&self, axis: usize) -> Option<Extent1d>
+        ensures { result ≡ intervals self.now axis };
+
+    fn tolerance(&self) -> Real
+        ensures { result ≡ zone self.now };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct SolutionEnd {
+    pub value: Real,
+    pub params: [Real; MAX_PARAMS],
+}
+
+impl Default for SolutionEnd {
+    ghost is_default = { λ e. e ≡ specs.no_end };
+
+    #[total]
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            params: [0.0; MAX_PARAMS],
+        }
+    }
+}
+
+impl SolutionEnd {
+    #[must_use]
+    #[total]
+    pub fn new<const V: usize>(value: Real, params: [Real; V]) -> Self
+        requires { V ≤ types.MAX_PARAMS }
+        ensures { result ≡ specs.end_of value params }
+    {
+        let mut all = [ZERO; MAX_PARAMS];
+        let mut left = params.into_iter();
+        for a in all.iter_mut() {
+            let Some(p) = left.next() else { break };
+            *a = p;
+        }
+        Self { value, params: all }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn param(&self, i: usize) -> Real
+        ensures { result ≡ specs.param self.now i }
+    {
+        self.params.get(i).copied().unwrap_or(0.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum End {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum EndClass {
+    BelowStart,
+    AtStart,
+    Within,
+    AtEnd,
+    AboveEnd,
+    Inconsistent,
+}
+
+impl EndClass {
+    #[must_use]
+    #[total]
+    pub const fn is_at_or_within(self) -> bool
+        ensures { result ≡ specs.touches self }
+    {
+        matches!(self, Self::AtStart | Self::Within | Self::AtEnd)
+    }
+}
+
+#[derive(Drop, Clone, Copy, PartialEq)]
+#[total]
+pub struct Solution<O> {
+    kind: SolutionKind,
+    variables: usize,
+    start: SolutionEnd,
+    end: SolutionEnd,
+    object_count: usize,
+    objects: [Option<O>; MAX_OBJECTS],
+    nodes: [Option<NodeId>; MAX_OBJECTS],
+    pub contact: Contact,
+    pub unique: Option<[[Real; 2]; 2]>,
+    pub shared_contact: Option<ContactId>,
+}
+
+#[total]
+fn options<const K: usize, A: Copy>(items: [A; K]) -> [Option<A>; MAX_OBJECTS]
+    requires { K ≤ types.MAX_OBJECTS }
+    ensures { result ≡ specs.slots (specs.all_some items) }
+{
+    let mut all = [None; MAX_OBJECTS];
+    let mut left = items.into_iter();
+    for a in all.iter_mut() {
+        let Some(i) = left.next() else { break };
+        *a = Some(i);
+    }
+    all
+}
+
+impl<O: Copy> Solution<O> {
+    #[total]
+    fn blank(kind: SolutionKind, variables: usize, start: SolutionEnd, end: SolutionEnd) -> Self
+        ensures { result ≡ specs.blank kind variables start end }
+    {
+        Self {
+            kind,
+            variables,
+            start,
+            end,
+            object_count: 0,
+            objects: [None; MAX_OBJECTS],
+            nodes: [None; MAX_OBJECTS],
+            contact: Contact::Unclassified,
+            unique: None,
+            shared_contact: None,
+        }
+    }
+
+    #[must_use]
+    #[total]
+    pub fn point<const V: usize>(value: Real, params: [Real; V]) -> Self
+        requires { V ≤ types.MAX_PARAMS }
+        ensures { result ≡ specs.blank types.SolutionKind.Point V (specs.end_of value params) (specs.end_of value params) }
+    {
+        let e = SolutionEnd::new(value, params);
+        Self::blank(SolutionKind::Point, V, e, e)
+    }
+
+    #[must_use]
+    #[total]
+    pub fn range<const V: usize>(start: (Real, [Real; V]), end: (Real, [Real; V])) -> Self
+        requires { V ≤ types.MAX_PARAMS }
+        ensures { result ≡ specs.blank types.SolutionKind.Range V (specs.end_of start.0 start.1) (specs.end_of end.0 end.1) }
+    {
+        Self::blank(
+            SolutionKind::Range,
+            V,
+            SolutionEnd::new(start.0, start.1),
+            SolutionEnd::new(end.0, end.1),
+        )
+    }
+
+    #[must_use]
+    #[total]
+    pub fn nodes<const K: usize>(nodes: [NodeId; K]) -> Self
+        requires { K ≤ types.MAX_OBJECTS }
+        ensures { result ≡ specs.of_nodes nodes }
+    {
+        let mut s = Self::blank(
+            SolutionKind::Nodes,
+            0,
+            SolutionEnd::default(),
+            SolutionEnd::default(),
+        );
+        s.nodes = options(nodes);
+        s
+    }
+
+    #[must_use]
+    #[total]
+    pub fn with_objects<const K: usize>(mut self, objects: [Option<O>; K]) -> Self
+        requires { K ≤ types.MAX_OBJECTS }
+        ensures { result ≡ record self { objects = specs.slots objects; object_count = K } }
+    {
+        let mut all = [None; MAX_OBJECTS];
+        let mut left = objects.into_iter();
+        for a in all.iter_mut() {
+            let Some(o) = left.next() else { break };
+            *a = o;
+        }
+        self.objects = all;
+        self.object_count = K;
+        self
+    }
+
+    #[must_use]
+    #[total]
+    pub fn with_nodes<const K: usize>(mut self, nodes: [NodeId; K]) -> Self
+        requires { K ≤ types.MAX_OBJECTS }
+        ensures { result ≡ record self { nodes = specs.slots (specs.all_some nodes) } }
+    {
+        self.nodes = options(nodes);
+        self
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn kind(&self) -> SolutionKind
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn variables(&self) -> usize
+        ensures { result ≡ self.now.variables }
+    {
+        self.variables
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn start(&self) -> &SolutionEnd
+        ensures { result.now ≡ self.now.start }
+    {
+        &self.start
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn end(&self) -> &SolutionEnd
+        ensures { result.now ≡ self.now.end }
+    {
+        &self.end
+    }
+
+    #[total]
+    pub fn start_mut(&mut self) -> &mut SolutionEnd
+        ensures now { result.old ≡ self.old.start }
+        ensures after { self.new ≡ record self.old { start = result.new } }
+    {
+        &mut self.start
+    }
+
+    #[total]
+    pub fn end_mut(&mut self) -> &mut SolutionEnd
+        ensures now { result.old ≡ self.old.end }
+        ensures after { self.new ≡ record self.old { end = result.new } }
+    {
+        &mut self.end
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn value(&self) -> Real
+        ensures { result ≡ self.now.start.value }
+    {
+        self.start.value
+    }
+
+    #[must_use]
+    #[total]
+    pub fn objects(&self) -> &[Option<O>]
+        ensures { result.now ≡ specs.named self.now }
+    {
+        self.objects.get(..self.object_count).unwrap_or(&[])
+    }
+
+    #[must_use]
+    #[total]
+    pub const fn tree_nodes(&self) -> &[Option<NodeId>; MAX_OBJECTS]
+        ensures { result.now ≡ self.now.nodes }
+    {
+        &self.nodes
+    }
+
+    #[total]
+    pub fn make_range(&mut self, end: SolutionEnd)
+        ensures { self.new ≡ record self.old { kind = types.SolutionKind.Range; end = end } }
+    {
+        self.kind = SolutionKind::Range;
+        self.end = end;
+    }
+
+    #[total]
+    pub fn set_ends(&mut self, start: SolutionEnd, end: SolutionEnd)
+        ensures { self.new ≡ record self.old { start = start; end = end } }
+    {
+        self.start = start;
+        self.end = end;
+    }
+}
+
+#[total]
+fn are_sequential(a: Real, b: Real, c: Real) -> bool
+    ensures { result ≡ specs.sequential a b c }
+{
+    (a < b && b < c) || (a > b && b > c)
+}
+
+#[total]
+pub(crate) fn max3(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.greatest_of a b c }
+{
+    if a > b {
+        if a > c { a } else { c }
+    } else if b > c {
+        b
+    } else {
+        c
+    }
+}
+
+impl<O: SolutionObject> Solution<O> {
+    #[total]
+    fn same_objects(&self, other: &Self) -> bool
+        ensures { result ≡ specs.all_same O-PartialEq.eq (specs.named self.now) (specs.named other.now) }
+    {
+        self.objects()
+            .iter()
+            .zip(other.objects())
+            .all(|(a, b)| a == b)
+    }
+
+    #[must_use]
+    #[total]
+    pub fn classify_end(&self, other: &Self, which: End) -> EndClass
+        ensures { result ≡ specs.classified O-PartialEq.eq self.now other.now which }
+    {
+        // can't compare different variable or object counts, or different objects
+        if self.variables != other.variables
+            || self.object_count != other.object_count
+            || !self.same_objects(other)
+        {
+            return EndClass::Inconsistent;
+        }
+        let e = if which == End::Start || other.kind == SolutionKind::Point {
+            &other.start
+        } else {
+            &other.end
+        };
+        let n = self.variables;
+        if self.kind == SolutionKind::Point {
+            let mut ret = EndClass::Inconsistent;
+            // can't compare unequal solution values
+            if EFF_ZERO_SQRT < (self.start.value - e.value).abs() {
+                return ret;
+            }
+            for (&s, &o) in self.start.params.iter().zip(&e.params).take(n) {
+                let scaled_zero = EFF_ZERO * (ONE + s.abs());
+                if (s - o).abs() < scaled_zero {
+                    if ret != EndClass::Inconsistent && ret != EndClass::Within {
+                        continue;
+                    }
+                    ret = EndClass::Within;
+                    continue;
+                }
+                // had a match and lost it
+                if ret == EndClass::Within {
+                    return EndClass::Inconsistent;
+                }
+                // lower or higher, by the first parameter (as upstream)
+                ret = if e.param(0) < self.start.param(0) {
+                    EndClass::BelowStart
+                } else {
+                    EndClass::AboveEnd
+                };
+                break;
+            }
+            return ret;
+        }
+        // a range (or a nodes-only solution, read as one, as upstream)
+        let mut ret = EndClass::Inconsistent;
+        for ((&s, &t), &o) in self
+            .start
+            .params
+            .iter()
+            .zip(&self.end.params)
+            .zip(&e.params)
+            .take(n)
+        {
+            let scaled_zero = (ONE + o.abs()).abs() * EFF_ZERO;
+            // a degenerate parameter range: ambiguous, go on
+            if (s - o).abs() < scaled_zero && (t - o).abs() < scaled_zero {
+                continue;
+            }
+            if (s - o).abs() < scaled_zero {
+                if matches!(
+                    ret,
+                    EndClass::BelowStart | EndClass::AboveEnd | EndClass::AtEnd
+                ) {
+                    return EndClass::Inconsistent;
+                }
+                if ret != EndClass::Inconsistent && ret != EndClass::AtStart {
+                    continue;
+                }
+                if (self.start.value - e.value).abs() > EFF_ZERO_SQRT {
+                    return EndClass::Inconsistent;
+                }
+                ret = EndClass::AtStart;
+                continue;
+            }
+            if (t - o).abs() < scaled_zero {
+                if matches!(
+                    ret,
+                    EndClass::BelowStart | EndClass::AboveEnd | EndClass::AtStart
+                ) {
+                    return EndClass::Inconsistent;
+                }
+                if ret != EndClass::Inconsistent && ret != EndClass::AtEnd {
+                    continue;
+                }
+                if (self.end.value - e.value).abs() > EFF_ZERO_SQRT {
+                    return EndClass::Inconsistent;
+                }
+                ret = EndClass::AtEnd;
+                continue;
+            }
+            let class = if are_sequential(s, o, t) {
+                EndClass::Within
+            } else if are_sequential(o, s, t) {
+                EndClass::BelowStart
+            } else if are_sequential(s, t, o) {
+                EndClass::AboveEnd
+            } else {
+                return EndClass::Inconsistent;
+            };
+            if ret != EndClass::Inconsistent && ret != class {
+                return EndClass::Inconsistent;
+            }
+            ret = class;
+        }
+        ret
+    }
+
+    #[must_use]
+    #[total]
+    pub fn object_for_parameter(&self, index: usize) -> Option<(usize, usize)>
+        ensures { result ≡ specs.object_for O-SolutionObject.counts self.now index }
+    {
+        if index >= self.variables {
+            return None;
+        }
+        let mut first = 0;
+        for (i, object) in self.objects().iter().enumerate() {
+            // some solvers do not store an object for every parameter
+            let count = (*object)?.parameter_count()?;
+            if index < first + count {
+                return Some((i, index - first));
+            }
+            first += count;
+        }
+        None
+    }
+
+    #[must_use]
+    #[total]
+    pub fn parameter_interval(&self, index: usize) -> Option<Extent1d>
+        ensures { result ≡ specs.interval_for O-SolutionObject.counts O-SolutionObject.intervals self.now index }
+    {
+        let (object, axis) = self.object_for_parameter(index)?;
+        (*self.objects().get(object)?)?.parameter_interval(axis)
+    }
+
+    #[must_use]
+    #[total]
+    pub fn object_tolerance(&self, index: usize) -> Real
+        ensures { result ≡ specs.tolerance_of O-SolutionObject.zone self.now index }
+    {
+        match self.objects().get(index) {
+            Some(Some(o)) => o.tolerance(),
+            _ => 0.0,
+        }
+    }
+
+    #[total]
+    fn parameters_match(&self, other: &Self, factor: Real) -> bool
+        ensures { result ≡ specs.agree O-SolutionObject.counts O-SolutionObject.intervals self.now other.now factor self.now.variables 0 }
+    {
+        let n = self.variables;
+        for i in 0..n {
+            let length = |s: &Self| -> Real
+                ensures { result ≡ specs.slack O-SolutionObject.counts O-SolutionObject.intervals s.now i.now }
+            {
+                s.parameter_interval(i).map_or(ZERO, |v: Extent1d| -> Real
+                    ensures { result ≡ specs.part_of v }
+                { PART * v.length() })
+            };
+            let a = self.start.param(i);
+            let scaled_zero = max3(
+                (ONE + a.abs()).abs() * factor * EFF_ZERO,
+                length(self),
+                length(other),
+            );
+            if (a - other.start.param(i)).abs() > scaled_zero
+                || (self.kind == SolutionKind::Range
+                    && (self.end.param(i) - other.end.param(i)).abs() > scaled_zero)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[must_use]
+    #[total]
+    pub fn is_equal(&self, other: &Self) -> bool
+        ensures { result ≡ specs.equal O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals self.now other.now }
+    {
+        self.object_count == other.object_count
+            && self.variables == other.variables
+            && self.kind == other.kind
+            && EFF_ZERO_SQRT >= (self.start.value - other.start.value).abs()
+            && self.same_objects(other)
+            && self.parameters_match(other, ONE)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Pairing {
+    Identical(Prefer),
+    DifferentCounts,
+    DifferentObjects,
+    DifferentParameters,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[total]
+pub enum Prefer {
+    First,
+    Second,
+}
+
+#[must_use]
+#[total]
+pub fn identical<O: SolutionObject>(
+    a: &Solution<O>,
+    b: &Solution<O>,
+    larger_is_better: bool,
+) -> Pairing
+    ensures { result ≡ specs.paired O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals a.now b.now larger_is_better }
+{
+    if a.object_count != b.object_count
+        || a.variables != b.variables
+        || a.kind != b.kind
+        || EFF_ZERO_SQRT < (a.start.value - b.start.value).abs()
+    {
+        return Pairing::DifferentCounts;
+    }
+    if !a.same_objects(b) {
+        return Pairing::DifferentObjects;
+    }
+    // (SM_EFF_ZERO is too small to use here)
+    if !a.parameters_match(b, HUNDRED) {
+        return Pairing::DifferentParameters;
+    }
+    let first = if larger_is_better {
+        a.start.value > b.start.value
+    } else {
+        a.start.value < b.start.value
+    };
+    Pairing::Identical(if first { Prefer::First } else { Prefer::Second })
+}
+
+#[total]
+pub fn add_sorted<O: SolutionObject>(
+    solutions: &mut Vec<Solution<O>>,
+    new: &Solution<O>,
+    key: SortKey,
+) -> Option<usize>
+    ensures list { solutions.new ≡ specs.added O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals key new.now solutions.old }
+    ensures place { result ≡ specs.place O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals key new.now 0 solutions.old }
+    ensures order { specs.OneNumber key → (i : ℕ) → result ≡ Some i → specs.InOrder key solutions.old → specs.InOrder key solutions.new }
+{
+    let mut at = None;
+    let mut ii = 0;
+    for old in solutions.iter_mut() {
+        if old.is_equal(new) {
+            let contact = old.contact.merged(new.contact);
+            if new.start.value.abs() < old.start.value.abs() {
+                *old = *new;
+            }
+            old.contact = contact;
+            old.shared_contact = None;
+            return None;
+        }
+        let (old_v, new_v) = (old.start.value, new.start.value);
+        let by_value = |old_v: Real, new_v: Real| -> bool
+            ensures { result ≡ specs.lt new_v old_v }
+        { old_v > new_v };
+        let by_parameters = |old: &Solution<O>| -> bool
+            ensures { result ≡ specs.later old.now.variables old.now.start.params new.now.start.params }
+        {
+            for (&o, &n) in old
+                .start
+                .params
+                .iter()
+                .zip(&new.start.params)
+                .take(old.variables)
+            {
+                let scale = (ONE + o) * EFF_ZERO_SQRT;
+                if o > n + scale {
+                    return true;
+                } else if o < n - scale {
+                    return false;
+                }
+            }
+            false
+        };
+        let before = match key {
+            SortKey::BySolutionValue => by_value(old_v, new_v),
+            SortKey::ByFirstParameter => old.start.param(0) > new.start.param(0),
+            SortKey::ByFirstTwoParameters => {
+                let (o0, n0) = (old.start.param(0), new.start.param(0));
+                let scale = (ONE + o0) * EFF_ZERO_SQRT;
+                o0 > n0 + scale
+                    || ((o0 - n0).abs() < scale && old.start.param(1) > new.start.param(1))
+            }
+            SortKey::ByValueWithParameter => {
+                let scale = (ONE + old_v) * EFF_ZERO_SQRT;
+                if (old_v - new_v).abs() > scale {
+                    by_value(old_v, new_v)
+                } else {
+                    by_parameters(old)
+                }
+            }
+            SortKey::ByAllParameters => by_parameters(old),
+        };
+        if before {
+            at = Some(ii);
+            break;
+        }
+        ii += 1;
+    }
+    let at = at.unwrap_or(solutions.len());
+    solutions.insert(at, *new);
+    Some(at)
+}
