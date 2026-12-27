@@ -1470,6 +1470,8 @@ INTERVAL = Unit(
         ("lib", "Ivl::div_ulp"): "interval",
         ("lib", "Ivl::sqrt_ulp"): "interval",
         ("lib", "Ivl::times_point"): "interval",
+        ("lib", "norm3_upper"): "interval",
+        ("lib", "wide"): "ring",
         ("lib", "<Ivl as Div>::div"): "interval",
         ("lib", "<Ivl as Neg>::neg"): "trig",
         ("lib", "<Ivl as Add>::add"): "interval",
@@ -1497,7 +1499,7 @@ INTERVAL = Unit(
         " type Real = MaybeNan<f64>; impl Ivl {} impl Ivl {}",
     },
     structs={("lib", "Ivl"): "interval"},
-    traits={("lib", "Ring"): ("ring", ("lift",), ("Div<Output = Self>", "range_ends", "join_padded", "div_pair"))},
+    traits={("lib", "Ring"): ("ring", ("lift",), ("range_ends", "join_padded", "div_pair"))},
     impls={
         ("lib", "<Ivl as From<f64>>"): ("interval", ()),
         ("lib", "<Ivl as Add>"): ("interval", ()),
