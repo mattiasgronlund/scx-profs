@@ -285,7 +285,8 @@ pub mod past {
             ensures { elim result [ Some it ↦ Parts self.now u v it | None ↦ ⊤ ] };
 
         fn formula(&self, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
-            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (partials self.now near a b) };
+            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (partials self.now near a b) }
+            ensures first { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (partials self.now near a b) };
     }
 
     fn patches<level l, Surface: Evaluated<l>>(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
@@ -302,6 +303,7 @@ pub mod past {
         pub fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
         where l >= 1, logic l,
             ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (Surface-Evaluated.partials s.now near a b) }
+            ensures first { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (Surface-Evaluated.partials s.now near a b) }
         {
             s.formula(x, y, near)
         }
@@ -474,5 +476,118 @@ pub mod past {
             value = value + either_way(off, w);
         }
         value
+    }
+
+    /// The slits of a closed net: `seams` and what it calls.
+    pub mod seam {
+        use core::num::MaybeNan;
+        use core::num::casts::FloatCast;
+
+        use interval::Ivl;
+        use mass_series::{Capacity, Ser};
+        use ranges::ParamDomain;
+
+        use super::{Evaluated, PatchFail, norm, padded, patch, patches};
+        use super::super::{Dir, FloatTests, INFINITY, ParamAxis, Real, TWO, ZERO};
+
+        const SMALL: usize = 21;
+        const HALF: Real = 0.5;
+
+        /// The box of a face in the parameters.
+        #[derive(Clone, Copy)]
+        pub struct Extent2d {
+            lo: (Real, Real),
+            hi: (Real, Real),
+        }
+
+        impl Extent2d {
+            fn x_min(&self) -> Real
+                ensures { result ≡ self.now.lo.0 }
+            {
+                self.lo.0
+            }
+
+            fn y_min(&self) -> Real
+                ensures { result ≡ self.now.lo.1 }
+            {
+                self.lo.1
+            }
+
+            fn x_max(&self) -> Real
+                ensures { result ≡ self.now.hi.0 }
+            {
+                self.hi.0
+            }
+
+            fn y_max(&self) -> Real
+                ensures { result ≡ self.now.hi.1 }
+            {
+                self.hi.1
+            }
+        }
+
+        /// The box of a surface in space, by the largest `|z - z0|` in it.
+        #[derive(Clone, Copy)]
+        pub struct Extent3d {
+            tall: Real,
+        }
+
+        fn reach(b: &Extent3d) -> Real
+            ensures { result ≡ b.now.tall }
+        {
+            b.tall
+        }
+
+        /// What `seams` reads of a face and of its surface.
+        pub trait Seamed<level l>: Evaluated<l>
+        where l >= 1, logic l,
+        {
+            ghost Lines: { Self → types.Dir → Ivl → List specs.Float → Type 0 };
+            ghost Slips: { Self → types.Dir → specs.Float × specs.Float → specs.Float → Type 0 };
+            ghost Covers: { Self → types.past-seam-Extent2d → Type 0 };
+            ghost Tall: { Self → types.past-seam-Extent2d → types.past-seam-Extent3d → Type 0 };
+
+            fn copies(&self, axis: ParamAxis) -> ParamDomain;
+
+            fn cover(&self) -> Option<Extent2d>
+                ensures { elim result [ Some uv ↦ Covers self.now uv | None ↦ ⊤ ] };
+
+            fn slip(&self, dir: Dir, ends: (Real, Real)) -> Real
+                ensures { Slips self.now dir ends result };
+
+            fn box_over(&self, uv: Extent2d) -> Option<Extent3d>
+                ensures { elim result [ Some far ↦ Tall self.now uv far | None ↦ ⊤ ] };
+
+            fn lines(&self, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+                ensures { Lines self.now dir (record { lo = lo; hi = hi }) result };
+        }
+
+        /// The largest speeds of `face`'s surface along `u` and `v` over the box `[u] x [v]`, the formula
+        /// of each patch it meets read over all of it.
+        fn speeds<level l, Surface: Evaluated<l>>(face: &Surface, at: [Ivl; 2]) -> Result<[Ivl; 2], PatchFail>
+        where l >= 1, logic l,
+            ensures { (out : _) → result ≡ Ok out → specs.IsSpeeds (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) at out }
+        {
+            let [u, v] = at;
+            let Some(parts) = patches(face, u, v) else {
+                return Ok([Ivl::whole(); 2]);
+            };
+            let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+            let mut out = [Ivl::from(ZERO); 2];
+            for q in &parts {
+                let p = patch::eval(face, &us, &vs, q.near())?;
+                out[0] = out[0].hull(norm(p.map(|c| c.at(1, 0))));
+                out[1] = out[1].hull(norm(p.map(|c| c.at(0, 1))));
+            }
+            Ok(out)
+        }
+
+        /// A bound on the area of a surface spanning a closed curve of length `perimeter`.
+        fn cap_area(perimeter: Ivl) -> Ivl
+            ensures { (p : specs.ℚ) → specs.HoldsQ perimeter (specs.twice_of p) → specs.HoldsQ result (specs.square_of p) }
+        {
+            let half = perimeter * Ivl::from(HALF);
+            half * half
+        }
     }
 }
