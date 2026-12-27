@@ -32,5 +32,10 @@ UNIT = Unit(
         "ordered_solve": ("<SolveError as fmt::Display>", "<SolveError as std::error::Error>"),
     },
     complete=("ordered_solve",),
-    not_proved=("The `Display` and `Debug` impls and the tests have no copy.",),
+    not_proved=(
+        "The `Display` and `Debug` impls and the tests have no copy.",
+        "`BlockNormal::solve`: the contract gives the sizes and finite numbers, not that the answer solves the system."
+        " `specs/Exact.antt` has the law of the elimination, but no contract connects it to the loops.",
+        "The laws on exact numbers use the formulas of the contracts. There is no limit for the rounding error.",
+    ),
 )
