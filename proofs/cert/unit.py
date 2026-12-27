@@ -60,6 +60,7 @@ UNIT = Unit(
         "debts_rt": "proofs/cert/src/debts.rt",
         "fork_rt": "proofs/cert/src/fork.rt",
         "owed_rt": "proofs/cert/src/owed.rt",
+        "unique_rt": "proofs/cert/src/unique.rt",
     },
     macros={"cert": ("owed_class", "owed_kinds", "owed_sites")},
     functions={
@@ -71,13 +72,14 @@ UNIT = Unit(
         },
         **{("owed_rt", n): "cert" for n in _OF_TABLE},
         ("lib", "Owed::from_name"): "cert",
+        **{("unique_rt", n): "cert" for n in ("count_u8", "same", "count_str")},
         ("fork_rt", "run"): "fork",
         ("fork_rt", "lesser"): "fork",
     },
     imports={},
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total(derives)] use units::{Accuracy, Length}; mod debts; mod fork; mod owed;'
+        "lib": '#![targets("x86_64-linux")] #![total(derives)] use units::{Accuracy, Length}; mod debts; mod fork; mod owed; mod unique;'
         " use debts::{Debts, SeveralDebts}; use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};"
         " use owed::{BoundSite, DecisionSite, Owed}; impl Reads {} impl Proofs {} impl Basis {} impl Owed {} impl Recorded {}",
         "debts_rt": "use crate::Basis; use crate::owed::Owed; impl Debts {} impl SeveralDebts {}",
@@ -114,7 +116,7 @@ UNIT = Unit(
         ("debts_rt", "SeveralDebts::new"): ("map(|_| -> Self",),
     },
     left_out={
-        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique"),
+        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique"),
         "fork": ("<Licence<'_> as fmt::Debug>",),
     },
     complete=("cert", "debts", "fork"),
@@ -125,8 +127,8 @@ UNIT = Unit(
         *(("debts_rt", n) for n in ("Debts::iter", "Debts::lead", "Debts::basis", "SeveralDebts::new")),
     ),
     not_proved=(
-        "The `Display` and `Debug` impls, the tests, `owed_unique`, `unique` and the `const _` of `cert.rs` have no copy. The last three only"
-        " let the compiler refuse a table with two equal record codes or words.",
+        "The `Display` and `Debug` impls, the tests, `owed_unique` and the `const _` of `cert.rs` have no copy. The last two only"
+        " let the compiler refuse a table with two equal record codes or words, with `count_u8` and `count_str`.",
         "The functions that use the iterator of `Debts::kinds` have no proof that they end.",
     ),
 )
