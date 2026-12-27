@@ -47,7 +47,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. After `build`, `insert` and `constrain`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, adds at most `most` points, and keeps the mesh locally Delaunay. When it ends before `most`, each triangle that it had to improve passes the test of the angle, or has one of four causes to stay: no circumcentre, an area below `least_area`, a refused circumcentre, or a circumcentre that is already a point of the mesh. For exact numbers, the test gives the angle of the rule. `InsertionCache::build` gives the same mesh and the same use of the budget as the insertions without a cache, and the new cache is true again. No caller must show anything for this. An error is the first error of the insertions without a cache, and the cache stays as it was. `new_cached` has each promise of `new`. Open: a rounding limit for the test of the angle, that `new_cached` and `new` give the same result, and a walk of `locate_from` that ends with `Lost` |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
@@ -81,7 +81,9 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
 - `Scoped` calls an item a second time if `n` + the number of workers is more than 2^64. This has no practical effect.
 - `Triangle::on_face` and `crossing_x`: the promises are for finite inputs only.
 - `Extent1d` has no invariant in its type: a caller must carry the fact that it is valid.
-- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has the repair.
+- `solve_quartic` lost real roots near a triple critical point, or gave one root two times. The branch `algo-proofs` of SCX has a repair of the main cause.
+  The review of SCX PR #880 found that a few aimed quartics still break the contract with this repair: 8 of 200 million near a triple or a quadruple
+  critical point. The next version of SCX has a further repair.
 - `solve_linear_system` can give infinities for a matrix that is regular.
 - `solve4` and `inverse4` can give a finite result that is wrong when an entry is above 2^1021: the elimination overflows, and the result is an `Ok`.
 - `elevate` stopped the program for very large degrees. The branch `algo-proofs` of SCX has the repair.
