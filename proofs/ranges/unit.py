@@ -87,4 +87,8 @@ UNIT = Unit(
     },
     partial=(("lib", "scaled_zero"),),
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",)},
+    not_proved=(
+        "`Extent1d::periodic_wrap`: that the result is in the interval is false by the rounding for a value outside it; `specs/Turns.antt` has the margin, for sizes of at most 2^50 periods. Nothing is proved past that, or for a period that overflows",
+        "`Extent1d::evaluate`: nothing for a length that overflows",
+    ),
 )
