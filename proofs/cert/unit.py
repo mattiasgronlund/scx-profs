@@ -60,6 +60,7 @@ UNIT = Unit(
         "debts_rt": "proofs/cert/src/debts.rt",
         "fork_rt": "proofs/cert/src/fork.rt",
         "owed_rt": "proofs/cert/src/owed.rt",
+        "unique_rt": "proofs/cert/src/unique.rt",
     },
     macros={"cert": ("owed_class", "owed_kinds", "owed_sites")},
     functions={
@@ -77,7 +78,7 @@ UNIT = Unit(
     imports={},
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total(derives)] use units::{Accuracy, Length}; mod debts; mod fork; mod owed;'
+        "lib": '#![targets("x86_64-linux")] #![total(derives)] use units::{Accuracy, Length}; mod debts; mod fork; mod owed; mod unique;'
         " use debts::{Debts, SeveralDebts}; use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};"
         " use owed::{BoundSite, DecisionSite, Owed}; impl Reads {} impl Proofs {} impl Basis {} impl Owed {} impl Recorded {}",
         "debts_rt": "use crate::Basis; use crate::owed::Owed; impl Debts {} impl SeveralDebts {}",
@@ -85,6 +86,7 @@ UNIT = Unit(
         " impl Site {} impl Licence<'_> {} impl<T> Unproved<T> {} impl Mark {} impl<T> Decision<T> {} impl<T> Estimate<T> {} impl Stamp {}"
         " impl Proofs {}",
         "owed_rt": "use crate::fork::Site; impl Owed {} impl BoundSite {} impl DecisionSite {}",
+        "unique_rt": "",
     },
     structs={
         **{("lib", n): "cert" for n in ("Reads", "Cert", "Recorded")},
@@ -117,6 +119,11 @@ UNIT = Unit(
         "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique"),
         "fork": ("<Licence<'_> as fmt::Debug>",),
     },
+    # The two texts are the same, but `compare.py` does not read a module that is inside a Rust file.
+    helpers={
+        ("unique_rt", f"fn {n}"): f"it is `unique::{n}` of `cert.rs`, a module inside the file"
+        for n in ("count_u8", "same", "count_str")
+    },
     complete=("cert", "debts", "fork"),
     partial=(
         *(("lib", f"Basis::{n}") for n in ("owed", "deferred", "decided", "owes", "lead", "join")),
@@ -125,8 +132,8 @@ UNIT = Unit(
         *(("debts_rt", n) for n in ("Debts::iter", "Debts::lead", "Debts::basis", "SeveralDebts::new")),
     ),
     not_proved=(
-        "The `Display` and `Debug` impls, the tests, `owed_unique`, `unique` and the `const _` of `cert.rs` have no copy. The last three only"
-        " let the compiler refuse a table with two equal record codes or words.",
+        "The `Display` and `Debug` impls, the tests, `owed_unique` and the `const _` of `cert.rs` have no copy. The last two only"
+        " let the compiler refuse a table with two equal record codes or words, with `count_u8` and `count_str`.",
         "The functions that use the iterator of `Debts::kinds` have no proof that they end.",
     ),
 )
