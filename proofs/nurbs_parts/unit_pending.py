@@ -81,9 +81,11 @@ UNIT = Unit(
         " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl NurbsSurface {}"
     },
     # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt`. These are open:
-    # the place of a double in a range that is shorter than a period by less than `amiss`, or with an error above 3/8 of a period.
-    # `specs/Exact.antt` has the exact copies `v - m * p`. Open: that the ends of the moved range are numbers (`Ring::lift` of `Ivl`
-    # says only that its value holds the number, not that its ends are numbers); and the copies in the margin at the cut.
+    # the place of a double in a range below a period that `wrapped` moves and that does not meet `Margin`: one with an error above
+    # 3/8 of a period, or one over the end of the domain that is shorter than a period by less than `amiss`.
+    # `specs/Exact.antt`: a piece holds each number of a range in the period, and an exact copy `v - m * p` of any other range is in
+    # a part that `wrapped` gives. Open: that a piece holds this copy (`Ring for Ivl` leaves `lifted` at its default, thus no contract
+    # tells which interval `lift` gives, and its ends can be NaN); and the copies in the margin at the cut.
     not_proved=(
         *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
         *("about", "moved", "tensor", "join"),
