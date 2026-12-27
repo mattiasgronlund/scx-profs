@@ -68,7 +68,7 @@ UNIT = Unit(
         " Real = MaybeNan<f64>; impl Operation {} impl SolveOptions {} impl<O: SolutionObject> Accumulator<O>"
         " {} impl<'a, T, const N: usize> Branch<'a, T, N> {}",
     },
-    structs={("lib", n): "global_solve" for n in ("SolveOptions", "Accumulator", "Branch", "Split")},
+    structs={("lib", n): "global_solve" for n in ("SolveOptions", "Accumulator", "Branch", "Split", "Unfinished")},
     enums={("lib", n): "global_solve" for n in ("Operation", "Goal", "Keep", "Join", "ChildOrder", "Next")},
     consts={
         ("lib", "OP"): "global_solve",
@@ -82,8 +82,7 @@ UNIT = Unit(
         )
     },
     unlike={
-        ("lib", "struct Unfinished"): ("global_solve", "it has `Clone` and `PartialEq` only in Rust"),
-        ("lib", "impl for <SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", "Rattle has the bound `O: Drop`"),
+        ("lib", "impl for <SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", "Rattle has the bound `O: Drop`, and rule 98 does not read the head of an `impl` of a trait"),
     },
     closures={
         ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
