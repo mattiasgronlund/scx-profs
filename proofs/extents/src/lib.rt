@@ -11,9 +11,10 @@
 
 use core::num::MaybeNan;
 
-use errors::{Invalid, NumError, Result};
-use ranges::{Extent1d, FloatTests, Hull1d};
-use vectors::{Axis, Point2, Point3, Vec3, sqrt};
+use errors::{Invalid, NumError, NumFailure, Result};
+use interval::{Ivl, norm3_upper};
+use ranges::{Extent1d, ExtentPointType, FloatTests, Hull1d, are_same, are_same_to_tol, is_zero_to_tol};
+use vectors::{Axis, Point2, Point3, Vec2, Vec3, sqrt};
 
 ghost {
     from RattleIeee.Float use Float
@@ -27,7 +28,27 @@ const HALF: Real = 0.5;
 
 pub const EFF_ZERO: Real = 1.0e-12;
 pub const EFF_ZERO_SQ: Real = 1.0e-24;
+pub const EFF_ZERO_SQRT: Real = 1.0e-6;
 pub const BIG_DOUBLE: Real = 1.0e20;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait Neighbour: Copy {
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
+}
+
+impl Neighbour for Real {
+    ghost Down = { specs.IsStepDown };
+
+    #[total]
+    fn next_down(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+    }
+}
 
 // ---- `extent3d.rs`
 
@@ -41,6 +62,19 @@ pub enum LineHit {
         enter: Real,
         exit: Real,
     },
+}
+
+impl LineHit {
+    #[total]
+    pub const fn count(self) -> u32
+        ensures { result ≡ specs.places self }
+    {
+        match self {
+            Self::Miss => 0,
+            Self::Touch { .. } => 1,
+            Self::Through { .. } => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -282,27 +316,100 @@ impl Extent3d {
         self.max.midpoint(self.min)
     }
 
+    #[total]
+    pub fn separation_lower(&self, p: Point3) -> Real
+        // The result is a finite number from 0. No exact point of the box is nearer to `p`.
+        ensures { specs.IsNearer self.now p result }
+    {
+        let gap = |x: Real, lo: Real, hi: Real| -> Real
+            ensures { specs.IsGap x lo hi result }
+        {
+            (lo - x).max(x - hi).next_down()
+        };
+        ZERO
+            .max(gap(p.x, self.min.x, self.max.x))
+            .max(gap(p.y, self.min.y, self.max.y))
+            .max(gap(p.z, self.min.z, self.max.z))
+    }
+
+    #[total]
+    pub fn radius_upper(&self, center: Point3) -> Real
+        ensures { specs.ReachesOver self.now center result }
+    {
+        let reach = |a: Real, b: Real, c: Real| -> Real
+            ensures { specs.IsReach a b c result }
+        {
+            Ivl::new(a, b).sub_ulp(Ivl::from(c)).mag()
+        };
+        norm3_upper([
+            reach(self.min.x, self.max.x, center.x),
+            reach(self.min.y, self.max.y, center.y),
+            reach(self.min.z, self.max.z, center.z),
+        ])
+    }
+
+    #[total]
+    pub const fn x_min(&self) -> Real
+        ensures { result ≡ self.now.min.x }
+    {
+        self.min.x
+    }
+
+    #[total]
+    pub const fn x_max(&self) -> Real
+        ensures { result ≡ self.now.max.x }
+    {
+        self.max.x
+    }
+
+    #[total]
+    pub const fn y_min(&self) -> Real
+        ensures { result ≡ self.now.min.y }
+    {
+        self.min.y
+    }
+
+    #[total]
+    pub const fn y_max(&self) -> Real
+        ensures { result ≡ self.now.max.y }
+    {
+        self.max.y
+    }
+
+    #[total]
+    pub const fn z_min(&self) -> Real
+        ensures { result ≡ self.now.min.z }
+    {
+        self.min.z
+    }
+
+    #[total]
+    pub const fn z_max(&self) -> Real
+        ensures { result ≡ self.now.max.z }
+    {
+        self.max.z
+    }
+
     /// The Rust function has `self.min[axis]`; `vectors` has no `Index`.
     #[total]
     pub fn min_at(&self, axis: Axis) -> Real
         ensures { result ≡ specs.coordinate self.now.min axis }
     {
-        match axis {
-            Axis::X => self.min.x,
-            Axis::Y => self.min.y,
-            Axis::Z => self.min.z,
-        }
+        self.min[axis]
     }
 
     #[total]
     pub fn max_at(&self, axis: Axis) -> Real
         ensures { result ≡ specs.coordinate self.now.max axis }
     {
-        match axis {
-            Axis::X => self.max.x,
-            Axis::Y => self.max.y,
-            Axis::Z => self.max.z,
-        }
+        self.max[axis]
+    }
+
+    #[total]
+    pub fn max_length(&self) -> Real
+        ensures { result ≡ specs.longest self.now }
+    {
+        self.x_length().max(self.y_length()).max(self.z_length())
     }
 
     #[total]
@@ -327,6 +434,40 @@ impl Extent3d {
         ensures valid { specs.Valid3 self.now → specs.Valid result }
     {
         Extent1d::from_ordered(self.min.z, self.max.z)
+    }
+
+    #[total]
+    pub const fn with_x_interval(self, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.box3 ivl (specs.y_side self) (specs.z_side self) }
+        ensures valid { specs.Valid3 self → specs.Valid ivl → specs.Valid3 result }
+    {
+        Self::from_intervals(ivl, self.y_interval(), self.z_interval())
+    }
+
+    #[total]
+    pub const fn with_y_interval(self, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.box3 (specs.x_side self) ivl (specs.z_side self) }
+        ensures valid { specs.Valid3 self → specs.Valid ivl → specs.Valid3 result }
+    {
+        Self::from_intervals(self.x_interval(), ivl, self.z_interval())
+    }
+
+    #[total]
+    pub const fn with_z_interval(self, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.box3 (specs.x_side self) (specs.y_side self) ivl }
+        ensures valid { specs.Valid3 self → specs.Valid ivl → specs.Valid3 result }
+    {
+        Self::from_intervals(self.x_interval(), self.y_interval(), ivl)
+    }
+
+    #[total]
+    pub fn max_dimension(&self) -> Real
+        ensures { result ≡ specs.largest3 self.now }
+    {
+        let (x, y, z) = (self.x_interval(), self.y_interval(), self.z_interval());
+        x.max_dimension()
+            .max(y.max_dimension())
+            .max(z.max_dimension())
     }
 
     #[total]
@@ -364,6 +505,29 @@ impl Extent3d {
     }
 
     #[total]
+    pub fn intersect(self, other: Self) -> Option<Self>
+        ensures { result ≡ specs.shared3 self other }
+        // The result holds exactly the points that are in both, and `None` says that there is no such point.
+        ensures common { specs.Valid3 self → specs.Valid3 other → specs.IsCommon3 self other result }
+    {
+        if self.are_disjoint(&other, 0.0) {
+            return None;
+        }
+        Some(Self {
+            min: Point3::new(
+                self.min.x.max(other.min.x),
+                self.min.y.max(other.min.y),
+                self.min.z.max(other.min.z),
+            ),
+            max: Point3::new(
+                self.max.x.min(other.max.x),
+                self.max.y.min(other.max.y),
+                self.max.z.min(other.max.z),
+            ),
+        })
+    }
+
+    #[total]
     #[inline]
     pub fn max_distance_squared(&self, other: &Self) -> Real
         ensures { result ≡ specs.far_squared self.now other.now }
@@ -396,6 +560,79 @@ impl Extent3d {
     }
 
     #[total]
+    pub fn max_distance(&self, other: &Self) -> Real
+        ensures { result ≡ specs.root (specs.far_squared self.now other.now) }
+    {
+        sqrt(self.max_distance_squared(other))
+    }
+
+    #[total]
+    pub fn max_distance_to_point(&self, p: Point3) -> Real
+        ensures { result ≡ specs.vector_length (specs.farthest self.now p) }
+    {
+        let far = |lo: Real, hi: Real, x: Real| -> Real
+            ensures { result ≡ specs.farther lo hi x }
+        {
+            if (x - lo).abs() >= (hi - x).abs() {
+                x - lo
+            } else {
+                hi - x
+            }
+        };
+        Vec3::new(
+            far(self.min.x, self.max.x, p.x),
+            far(self.min.y, self.max.y, p.y),
+            far(self.min.z, self.max.z, p.z),
+        )
+        .length()
+    }
+
+    pub fn min_distance_to_point(&self, p: Point3) -> Real
+        total_if { ⊤ }
+        // `clamp` panics when the ends of an axis are not in order.
+        panics_only_if { specs.ordered3 self.now ≡ false }
+        ensures { result ≡ specs.vector_length (specs.outside self.now p) }
+    {
+        let out = |lo: Real, hi: Real, x: Real| -> Real
+            total_if { ⊤ }
+            panics_only_if { specs.le lo hi ≡ false }
+            ensures { result ≡ specs.beyond lo hi x }
+        {
+            x - x.clamp(lo, hi)
+        };
+        Vec3::new(
+            out(self.min.x, self.max.x, p.x),
+            out(self.min.y, self.max.y, p.y),
+            out(self.min.z, self.max.z, p.z),
+        )
+        .length()
+    }
+
+    #[total]
+    pub fn span_along(&self, origin: Point3, direction: Vec3) -> [Real; 2]
+        ensures { result ≡ specs.spans self.now origin direction }
+    {
+        let (mut low, mut high): (Real, Real) = (0.0, 0.0);
+        for axis in Axis::ALL {
+            let d = direction[axis];
+            let ends = [
+                (self.min_at(axis) - origin[axis]) * d,
+                (self.max_at(axis) - origin[axis]) * d,
+            ];
+            low += ends[0].min(ends[1]);
+            high += ends[0].max(ends[1]);
+        }
+        [low, high]
+    }
+
+    #[total]
+    pub fn min_distance(&self, other: &Self) -> Real
+        ensures { result ≡ specs.root (specs.near_squared self.now other.now) }
+    {
+        sqrt(self.min_distance_squared(other))
+    }
+
+    #[total]
     pub fn expanded(self, d: Real) -> Option<Self>
         ensures { result ≡ specs.expanded3 self d }
         ensures valid { specs.Valid3 self → specs.IfSome specs.Valid3 result }
@@ -405,6 +642,29 @@ impl Extent3d {
             self.y_interval().expanded(d)?,
             self.z_interval().expanded(d)?,
         ))
+    }
+
+    #[total]
+    pub fn shrunk(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.shrunk3 self d }
+        ensures valid { specs.IfSome specs.Valid3 result }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().shrunk(d)?,
+            self.y_interval().shrunk(d)?,
+            self.z_interval().shrunk(d)?,
+        ))
+    }
+
+    #[total]
+    pub fn size(&self) -> Vec3
+        ensures { result ≡ specs.gap self.now.max self.now.min }
+    {
+        Vec3::new(
+            self.max.x - self.min.x,
+            self.max.y - self.min.y,
+            self.max.z - self.min.z,
+        )
     }
 
     #[total]
@@ -421,6 +681,59 @@ impl Extent3d {
             self.evaluate(1.0, 0.0, 1.0),
             self.evaluate(1.0, 1.0, 1.0),
         ]
+    }
+
+    #[total]
+    pub fn edges(&self) -> [Point3; 24]
+        ensures { result ≡ specs.edges self.now }
+    {
+        const N: [[Real; 3]; 24] = [
+            // x == 0 plane
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            // x == 1 plane
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            // edges from x == 0 to x == 1
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        N.map(|[x, y, z]| self.evaluate(x, y, z))
+    }
+
+    #[total]
+    pub fn planes(&self) -> ([Point3; 6], [Vec3; 6])
+        ensures { result ≡ specs.planes self.now }
+    {
+        (
+            [self.min, self.min, self.min, self.max, self.max, self.max],
+            [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(-1.0, 0.0, 0.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+            ],
+        )
     }
 
     #[total]
@@ -442,6 +755,34 @@ impl Extent3d {
         ensures { result ≡ specs.length (specs.z_side self.now) }
     {
         self.max.z - self.min.z
+    }
+
+    #[total]
+    pub fn distance_to_plane(&self, plane_point: Point3, plane_unit_normal: Vec3) -> Real
+        ensures { result ≡ specs.plane_distance self.now plane_point plane_unit_normal }
+    {
+        let mut min_dist = BIG_DOUBLE;
+        let mut x = self.min.x;
+        for _ in 0..2 {
+            let mut y = self.min.y;
+            for _ in 0..2 {
+                let mut z = self.min.z;
+                for _ in 0..2 {
+                    let this_pt = Point3::new(x, y, z);
+                    let this_dist = plane_unit_normal.dot(this_pt - plane_point);
+                    if min_dist < BIG_DOUBLE - 1.0 && this_dist * min_dist <= 0.0 {
+                        return 0.0; // opposite sides of (or in) plane
+                    }
+                    if this_dist.abs() < min_dist.abs() {
+                        min_dist = this_dist;
+                    }
+                    z = self.max.z;
+                }
+                y = self.max.y;
+            }
+            x = self.max.x;
+        }
+        min_dist
     }
 
     #[total]
@@ -475,8 +816,37 @@ impl Extent3d {
     }
 
     #[total]
+    pub fn is_contained_by(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.inside3 self.now other.now tol }
+        // As in `contains_point`.
+        ensures kept { specs.Valid3 other.now → specs.le specs.origin tol ≡ true → specs.Inside3 self.now other.now → result ≡ true }
+        ensures exact {
+            specs.Valid3 self.now → specs.Valid3 other.now → tol ≡ specs.origin → result ≡ true → specs.Inside3 self.now other.now
+        }
+    {
+        !(self.min.x < other.min.x - tol
+            || self.min.y < other.min.y - tol
+            || self.min.z < other.min.z - tol
+            || self.max.x > other.max.x + tol
+            || self.max.y > other.max.y + tol
+            || self.max.z > other.max.z + tol)
+    }
+
+    #[total]
+    pub fn is_point_sized(&self, tol: Real) -> bool
+        ensures { result ≡ specs.small3 self.now tol }
+    {
+        !((self.max.x - self.min.x).abs() > tol
+            || (self.max.y - self.min.y).abs() > tol
+            || (self.max.z - self.min.z).abs() > tol)
+    }
+
+    #[total]
     pub fn contains_point(&self, p: Point3, tol: Real) -> bool
         ensures { result ≡ specs.contains3 self.now p tol }
+        // A tolerance that is not below 0 refuses no point of the box, and the tolerance 0 is exact.
+        ensures kept { specs.Valid3 self.now → specs.le specs.origin tol ≡ true → specs.Holds3 self.now p → result ≡ true }
+        ensures exact { specs.Valid3 self.now → specs.Finite3 p → tol ≡ specs.origin → result ≡ true → specs.Holds3 self.now p }
     {
         !(p.x < self.min.x - tol
             || p.y < self.min.y - tol
@@ -484,6 +854,15 @@ impl Extent3d {
             || p.x > self.max.x + tol
             || p.y > self.max.y + tol
             || p.z > self.max.z + tol)
+    }
+
+    #[total]
+    pub fn contains_line_seg(&self, start: Point3, end: Point3, tol: Real) -> bool
+        ensures { result ≡ (specs.contains3 self.now start tol || specs.contains3 self.now end tol) }
+    {
+        let a = self.contains_point(start, tol);
+        let b = self.contains_point(end, tol);
+        a | b
     }
 
     #[total]
@@ -563,9 +942,120 @@ impl Extent3d {
         }
         Ok(LineHit::Miss)
     }
+
+    #[total]
+    pub fn meets_ray(&self, origin: Point3, dir: Vec3, tolerance: Real) -> bool
+        ensures { result ≡ specs.is_some (specs.entry self.now origin dir tolerance) }
+    {
+        self.ray_entry(origin, dir, tolerance).is_some()
+    }
+
+    #[total]
+    pub fn can_meet_ray(&self, origin: Point3, dir: Vec3) -> bool
+        // `false` is a proof that no point of the exact ray is in the box.
+        ensures { result ≡ false → specs.Misses self.now origin dir }
+        ensures unknown { (specs.finite3 origin && specs.is_finite dir) ≡ false → result ≡ true }
+    {
+        if !origin.is_finite() || !dir.is_finite() {
+            return true;
+        }
+        let (mut t_lo, mut t_hi) = (ZERO, INFINITY);
+        for (oo, dd, min, max) in [
+            (origin.x, dir.x, self.min.x, self.max.x),
+            (origin.y, dir.y, self.min.y, self.max.y),
+            (origin.z, dir.z, self.min.z, self.max.z),
+        ] {
+            if dd == 0.0 {
+                if oo < min || oo > max {
+                    return false;
+                }
+                continue;
+            }
+            let t = Ivl::new(min, max).sub_ulp(oo.into()).div_ulp(dd.into());
+            t_lo = t_lo.max(t.lo);
+            t_hi = t_hi.min(t.hi);
+            if t_lo > t_hi {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[total]
+    pub fn ray_entry(&self, origin: Point3, dir: Vec3, tolerance: Real) -> Option<Real>
+        ensures { result ≡ specs.entry self.now origin dir tolerance }
+    {
+        if !origin.is_finite() || !dir.is_finite() {
+            return Some(0.0);
+        }
+        let tol_pad = if tolerance.is_finite() && tolerance > 0.0 {
+            tolerance * 10.0
+        } else {
+            ZERO
+        };
+        let pad = (self.size().length() * 1e-6).max(tol_pad).max(1e-4);
+        if !pad.is_finite() {
+            return Some(0.0);
+        }
+        let lo = Vec3::new(self.min.x - pad, self.min.y - pad, self.min.z - pad);
+        let hi = Vec3::new(self.max.x + pad, self.max.y + pad, self.max.z + pad);
+        if !lo.is_finite() || !hi.is_finite() {
+            return Some(0.0);
+        }
+        let (mut t_lo, mut t_hi) = (ZERO, INFINITY);
+        for (oo, dd, min, max) in [
+            (origin.x, dir.x, lo.x, hi.x),
+            (origin.y, dir.y, lo.y, hi.y),
+            (origin.z, dir.z, lo.z, hi.z),
+        ] {
+            if dd == 0.0 {
+                if !(min..=max).contains(&oo) {
+                    return None;
+                }
+                continue;
+            }
+            let (a, c) = ((min - oo) / dd, (max - oo) / dd);
+            if a.is_nan() || c.is_nan() {
+                return Some(0.0);
+            }
+            t_lo = t_lo.max(a.min(c));
+            t_hi = t_hi.min(a.max(c));
+            if t_lo > t_hi {
+                return None;
+            }
+        }
+        let along = t_lo * dir.length();
+        Some(if along.is_finite() { along } else { ZERO })
+    }
 }
 
 // ---- `extent2d.rs`
+
+pub const SS_NONE: u32 = 0;
+pub const SS_UMIN: u32 = 1;
+pub const SS_VMIN: u32 = 2;
+pub const SS_UMAX: u32 = 4;
+pub const SS_VMAX: u32 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ParamOrder {
+    #[default]
+    Kept,
+    Swapped,
+}
+
+#[total]
+fn normalise(num: Real, den: Real) -> Real
+    ensures { result ≡ specs.quotient num den }
+{
+    if !is_zero_to_tol(den, EFF_ZERO_SQRT) {
+        num / den
+    } else if is_zero_to_tol(num, EFF_ZERO_SQRT) {
+        1.0
+    } else {
+        -1.0
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 #[total]
@@ -630,6 +1120,45 @@ impl Default for Hull2d {
     #[total]
     fn default() -> Self {
         Self::EMPTY
+    }
+}
+
+/// `collect` of Rattle starts with `start_collecting` and calls `collect_one` for each item; it does not call `from_iter`.
+impl FromIterator<Point2> for Hull2d {
+    ghost start_gives = { λ it. it ≡ Some specs.empty2 };
+    ghost collect_one_gives = { specs.Becomes specs.grown2 };
+
+    #[partial]
+    fn from_iter<I>(points: I) -> Self
+    where
+        I: IntoIterator<Item = Point2> + Drop,
+        I::IntoIter: Drop,
+    {
+        let mut h = Self::EMPTY;
+        for p in points {
+            h.add(p);
+        }
+        h
+    }
+
+    #[total]
+    fn start_collecting() -> Option<Self> {
+        Some(Self::EMPTY)
+    }
+
+    #[total]
+    fn collect_one(collected: &mut Self, item: Point2, _more: usize) -> bool {
+        collected.add(item);
+        true
+    }
+}
+
+impl From<Extent3d> for Extent2d {
+    ghost from_gives = { λ e r. (r ≡ specs.box2 (specs.x_side e) (specs.y_side e)) × (specs.Valid3 e → specs.Valid2 r) };
+
+    #[total]
+    fn from(e: Extent3d) -> Self {
+        Self::from_extent3d(&e)
     }
 }
 
@@ -778,5 +1307,553 @@ impl Extent2d {
             || self.min.y > other.max.y + tol
             || self.max.x < other.min.x - tol
             || self.max.y < other.min.y - tol
+    }
+
+    /// The iterator gives the points `items`, in that order, and then it ends.
+    pub fn hull<I: IntoIterator<Item = Point2>>(points: I) -> Option<Self>
+    where
+        I::IntoIter: Drop,
+        ensures {
+            (made : I-IntoIter) × I-IntoIterator.into_iter_gives points made
+            × (items : List (specs.Point2 Float)) × specs.Drains I-IntoIter-Iterator.next_gives made items
+            × (result ≡ specs.hull2 items) × specs.IfSome specs.Valid2 result
+        }
+        total_if {
+            I-IntoIterator.into_iter-total_if this-call points
+            × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives points made
+              → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+            × ((x : _) → I-IntoIter-Iterator.size_hint-total_if this-call x)
+            × ((x : _) → I-IntoIter-Drop.drop-total_if this-call x)
+        }
+    {
+        points.into_iter().collect::<Hull2d>().finish()
+    }
+
+    #[total]
+    pub fn from_extent3d(e: &Extent3d) -> Self
+        ensures { result ≡ specs.box2 (specs.x_side e.now) (specs.y_side e.now) }
+        ensures valid { specs.Valid3 e.now → specs.Valid2 result }
+    {
+        Self::from_intervals(e.x_interval(), e.y_interval())
+    }
+
+    #[total]
+    pub fn are_same(&self, other: &Self) -> bool
+        ensures { result ≡ specs.same2 self.now other.now }
+    {
+        are_same(self.min.x, other.min.x)
+            && are_same(self.min.y, other.min.y)
+            && are_same(self.max.x, other.max.x)
+            && are_same(self.max.y, other.max.y)
+    }
+
+    #[total]
+    pub const fn with_x_interval(self, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.box2 ivl (specs.y_side2 self) }
+        ensures valid { specs.Valid ivl → specs.Valid2 self → specs.Valid2 result }
+    {
+        Self::from_intervals(ivl, self.y_interval())
+    }
+
+    #[total]
+    pub const fn with_y_interval(self, ivl: Extent1d) -> Self
+        ensures { result ≡ specs.box2 (specs.x_side2 self) ivl }
+        ensures valid { specs.Valid ivl → specs.Valid2 self → specs.Valid2 result }
+    {
+        Self::from_intervals(self.x_interval(), ivl)
+    }
+
+    #[total]
+    pub const fn transposed(self) -> Self
+        ensures { result ≡ specs.box2 (specs.y_side2 self) (specs.x_side2 self) }
+        ensures valid { specs.Valid2 self → specs.Valid2 result }
+    {
+        Self::from_intervals(self.y_interval(), self.x_interval())
+    }
+
+    #[total]
+    pub fn centred_within(centre: Point2, size: Vec2, limit: Vec2) -> Option<Self>
+        ensures { result ≡ specs.centred centre size limit }
+        ensures valid { specs.IfSome (λ e. specs.Valid2 e × specs.has_sides e ≡ true) result }
+    {
+        let positive = |v: Vec2| -> bool { v.is_finite() && v.x > 0.0 && v.y > 0.0 };
+        if !(centre.is_finite() && positive(size) && positive(limit)) {
+            return None;
+        }
+        let fit = (limit.x / size.x).min(limit.y / size.y).min(1.0);
+        let half = size * (fit * 0.5);
+        Self::from_corners(centre - half, centre + half)
+            .filter(|b| b.min.x < b.max.x && b.min.y < b.max.y)
+    }
+
+    #[total]
+    pub fn relative(&self, p: Point2, least: Real) -> Point2
+        ensures { result ≡ specs.relative2 self.now p least }
+    {
+        Point2::new(
+            (p.x - self.min.x) / self.x_length().max(least),
+            (p.y - self.min.y) / self.y_length().max(least),
+        )
+    }
+
+    #[total]
+    pub fn expanded(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded2 self d d }
+        ensures valid { specs.Valid2 self → specs.IfSome specs.Valid2 result }
+    {
+        self.expanded_vec(Vec2::new(d, d))
+    }
+
+    #[total]
+    pub fn expanded_vec(self, d: Vec2) -> Option<Self>
+        ensures { result ≡ specs.expanded2 self d.x d.y }
+        ensures valid { specs.Valid2 self → specs.IfSome specs.Valid2 result }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().expanded(d.x)?,
+            self.y_interval().expanded(d.y)?,
+        ))
+    }
+
+    #[total]
+    pub fn shrunk(self, d: Real) -> Option<Self>
+        ensures { result ≡ specs.widened2 self (specs.neg d) }
+        ensures valid { specs.IfSome specs.Valid2 result }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().shrunk(d)?,
+            self.y_interval().shrunk(d)?,
+        ))
+    }
+
+    #[total]
+    pub fn scaled(self, s: Real) -> Option<Self>
+        ensures { result ≡ specs.scaled_box self s s }
+        ensures valid { specs.IfSome specs.Valid2 result }
+    {
+        self.scaled_xy(s, s)
+    }
+
+    #[total]
+    pub fn scaled_xy(self, sx: Real, sy: Real) -> Option<Self>
+        ensures { result ≡ specs.scaled_box self sx sy }
+        ensures valid { specs.IfSome specs.Valid2 result }
+    {
+        Some(Self::from_intervals(
+            self.x_interval().scaled(sx)?,
+            self.y_interval().scaled(sy)?,
+        ))
+    }
+
+    #[total]
+    pub fn max_dimension(&self) -> Real
+        ensures { result ≡ specs.largest2 self.now }
+    {
+        let (x, y) = (self.x_interval(), self.y_interval());
+        x.max_dimension().max(y.max_dimension())
+    }
+
+    #[total]
+    pub fn size(&self) -> Vec2
+        ensures { result ≡ specs.gap2 self.now.max self.now.min }
+    {
+        Vec2::new(self.max.x - self.min.x, self.max.y - self.min.y)
+    }
+
+    #[total]
+    pub fn x_length(&self) -> Real
+        ensures { result ≡ specs.length (specs.x_side2 self.now) }
+    {
+        self.max.x - self.min.x
+    }
+
+    #[total]
+    pub fn y_length(&self) -> Real
+        ensures { result ≡ specs.length (specs.y_side2 self.now) }
+    {
+        self.max.y - self.min.y
+    }
+
+    #[total]
+    pub fn intersect(self, other: Self) -> Option<Self>
+        ensures { result ≡ specs.shared2 self other }
+        // The result holds exactly the points that are in both, and `None` says that there is no such point.
+        ensures common { specs.Valid2 self → specs.Valid2 other → specs.IsCommon2 self other result }
+    {
+        if self.are_disjoint(&other, 0.0) {
+            return None;
+        }
+        Some(Self {
+            min: Point2::new(self.min.x.max(other.min.x), self.min.y.max(other.min.y)),
+            max: Point2::new(self.max.x.min(other.max.x), self.max.y.min(other.max.y)),
+        })
+    }
+
+    #[total]
+    pub fn max_boundary_dist(&self, other: &Self) -> Real
+        ensures { result ≡ specs.widest_gap self.now other.now }
+    {
+        let mut d: Real = 0.0;
+        for t in [
+            (self.min.x - other.min.x).abs(),
+            (self.max.x - other.max.x).abs(),
+            (self.min.y - other.min.y).abs(),
+            (self.max.y - other.max.y).abs(),
+        ] {
+            if t > d {
+                d = t;
+            }
+        }
+        d
+    }
+
+    #[total]
+    pub fn overlaps(&self, other: &Self) -> bool
+        ensures { result ≡ specs.overlap2 self.now other.now }
+        ensures sees { specs.SeesInterior2 self.now other.now result }
+    {
+        self.min.x < other.max.x
+            && other.min.x < self.max.x
+            && self.min.y < other.max.y
+            && other.min.y < self.max.y
+    }
+
+    #[total]
+    pub fn are_equal(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.equal2 self.now other.now tol }
+    {
+        are_same_to_tol(self.min.x, other.min.x, tol)
+            && are_same_to_tol(self.min.y, other.min.y, tol)
+            && are_same_to_tol(self.max.x, other.max.x, tol)
+            && are_same_to_tol(self.max.y, other.max.y, tol)
+    }
+
+    #[total]
+    pub fn is_degenerate(&self, tol: Real) -> bool
+        ensures { result ≡ specs.thin self.now tol }
+    {
+        self.min.x >= self.max.x - tol || self.min.y >= self.max.y - tol
+    }
+
+    #[total]
+    pub fn is_contained_by(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.inside2 self.now other.now tol }
+        // As in `contains_point`.
+        ensures kept { specs.Valid2 other.now → specs.le specs.origin tol ≡ true → specs.Inside2 self.now other.now → result ≡ true }
+        ensures exact {
+            specs.Valid2 self.now → specs.Valid2 other.now → tol ≡ specs.origin → result ≡ true → specs.Inside2 self.now other.now
+        }
+    {
+        !(self.min.x < other.min.x - tol
+            || self.min.y < other.min.y - tol
+            || self.max.x > other.max.x + tol
+            || self.max.y > other.max.y + tol)
+    }
+
+    #[total]
+    pub fn contains_point(&self, p: Point2, tol: Real) -> bool
+        ensures { result ≡ specs.contains2 self.now p tol }
+        // A tolerance that is not below 0 refuses no point of the box, and the tolerance 0 is exact.
+        ensures kept { specs.Valid2 self.now → specs.le specs.origin tol ≡ true → specs.Holds2 self.now p → result ≡ true }
+        ensures exact { specs.Valid2 self.now → specs.Finite2 p → tol ≡ specs.origin → result ≡ true → specs.Holds2 self.now p }
+    {
+        !(p.x + tol < self.min.x
+            || p.x - tol > self.max.x
+            || p.y + tol < self.min.y
+            || p.y - tol > self.max.y)
+    }
+
+    #[total]
+    pub fn contains_point_dist(&self, p: Point2, tol: Real) -> (bool, Real)
+        ensures { result ≡ (specs.contains2 self.now p tol, specs.root (specs.outside_squared self.now p tol)) }
+    {
+        let mut inside = true;
+        let mut d2: Real = 0.0;
+        if p.x + tol < self.min.x {
+            inside = false;
+            d2 += (self.min.x - p.x) * (self.min.x - p.x);
+        } else if p.x - tol > self.max.x {
+            inside = false;
+            d2 += (p.x - self.max.x) * (p.x - self.max.x);
+        }
+        if p.y + tol < self.min.y {
+            inside = false;
+            d2 += (self.min.y - p.y) * (self.min.y - p.y);
+        } else if p.y - tol > self.max.y {
+            inside = false;
+            d2 += (p.y - self.max.y) * (p.y - self.max.y);
+        }
+        (inside, sqrt(d2))
+    }
+
+    #[total]
+    pub fn classify_point(
+        &self,
+        p: Point2,
+        tol_u: Real,
+        tol_v: Option<Real>,
+    ) -> (ExtentPointType, ExtentPointType)
+        ensures { result ≡ (specs.classified (specs.x_side2 self.now) p.x tol_u, specs.classified (specs.y_side2 self.now) p.y (specs.given_or tol_v tol_u)) }
+    {
+        let tol_v = tol_v.unwrap_or(tol_u);
+        (
+            self.x_interval().classify_point(p.x, tol_u),
+            self.y_interval().classify_point(p.y, tol_v),
+        )
+    }
+
+    #[total]
+    pub fn is_point_on_boundary(&self, p: Point2, tol: Real) -> (bool, Vec2)
+        ensures { result ≡ (specs.on_edge self.now p tol, specs.into_box self.now p tol) }
+    {
+        let within = |v: Real, lo: Real, hi: Real| -> bool { v >= lo - tol && v <= hi + tol };
+        let x_in = within(p.x, self.min.x, self.max.x);
+        let y_in = within(p.y, self.min.y, self.max.y);
+        let mut on = false;
+        let (mut du, mut dv): (Real, Real) = (0.0, 0.0);
+        if y_in && (p.x - self.min.x).abs() <= tol {
+            on = true;
+            du = 1.0;
+        } else if y_in && (p.x - self.max.x).abs() <= tol {
+            on = true;
+            du = -1.0;
+        }
+        if x_in && (p.y - self.min.y).abs() <= tol {
+            on = true;
+            dv = 1.0;
+        } else if x_in && (p.y - self.max.y).abs() <= tol {
+            on = true;
+            dv = -1.0;
+        }
+        (on, Vec2::new(du, dv))
+    }
+
+    #[total]
+    pub fn point_boundaries(&self, p: Point2, tol: Real) -> u32
+        ensures { result ≡ specs.sides_of self.now p tol }
+    {
+        let mut b = SS_NONE;
+        if (p.x - self.min.x).abs() <= tol {
+            b |= SS_UMIN;
+        }
+        if (p.y - self.min.y).abs() <= tol {
+            b |= SS_VMIN;
+        }
+        if (p.x - self.max.x).abs() <= tol {
+            b |= SS_UMAX;
+        }
+        if (p.y - self.max.y).abs() <= tol {
+            b |= SS_VMAX;
+        }
+        b
+    }
+
+    #[total]
+    pub fn evaluate(&self, nx: Real, ny: Real) -> Point2
+        ensures { result ≡ specs.at2 self.now nx ny }
+        // The result is in the box, but for a NaN.
+        ensures holds { specs.Valid2 self.now → specs.is_nan result.x ≡ false → specs.is_nan result.y ≡ false → specs.Holds2 self.now result }
+    {
+        self.clamp_point(Point2::new(
+            self.x_interval().evaluate(nx),
+            self.y_interval().evaluate(ny),
+        ))
+    }
+
+    #[total]
+    pub fn inversion(&self, p: Point2, tol: Real) -> Result<Point2>
+        ensures { specs.has_place self.now p tol ≡ true → result ≡ Ok (specs.place self.now p tol) }
+        ensures refused { specs.has_place self.now p tol ≡ false → (name : specs.Name) × (result ≡ specs.no_place name p) }
+    {
+        let err = || {
+            NumError::failed(
+                "geom::extent2d::Extent2d::inversion",
+                NumFailure::PointOutsideExtent { u: p.x, v: p.y },
+            )
+        };
+        if !self.contains_point(p, tol) {
+            return Err(err());
+        }
+        let snap = |v: Real, lo: Real, hi: Real| -> Real {
+            if v < lo && v + tol >= lo {
+                lo
+            } else if v > hi && v - tol <= hi {
+                hi
+            } else {
+                v
+            }
+        };
+        let pnt = Point2::new(
+            snap(p.x, self.min.x, self.max.x),
+            snap(p.y, self.min.y, self.max.y),
+        );
+        let n = Point2::new(
+            normalise(pnt.x - self.min.x, self.max.x - self.min.x),
+            normalise(pnt.y - self.min.y, self.max.y - self.min.y),
+        );
+        if n.x == -1.0 || n.y == -1.0 {
+            return Err(err());
+        }
+        let unit = Self {
+            min: Point2::new(0.0, 0.0),
+            max: Point2::new(1.0, 1.0),
+        };
+        Ok(unit.clamp_point(n))
+    }
+
+    #[total]
+    pub fn clamp_point(&self, p: Point2) -> Point2
+        ensures { result ≡ specs.held2 self.now p }
+        ensures holds { specs.Valid2 self.now → specs.is_nan p.x ≡ false → specs.is_nan p.y ≡ false → specs.Holds2 self.now result }
+    {
+        let mut r = p;
+        if p.x < self.min.x {
+            r.x = self.min.x;
+        }
+        if p.y < self.min.y {
+            r.y = self.min.y;
+        }
+        if p.x > self.max.x {
+            r.x = self.max.x;
+        }
+        if p.y > self.max.y {
+            r.y = self.max.y;
+        }
+        r
+    }
+
+    #[total]
+    pub fn clip_line(&self, p: Point2, v: Vec2, t: Real) -> Real
+        ensures { result ≡ specs.clipped2 self.now p v t }
+    {
+        let sign: Real = if t < 0.0 { -1.0 } else { 1.0 };
+        let out_tol = EFF_ZERO * 100.0;
+        if (are_same(self.min.x, p.x) && v.x * sign < -out_tol)
+            || (are_same(self.min.y, p.y) && v.y * sign < -out_tol)
+            || (are_same(self.max.x, p.x) && v.x * sign > out_tol)
+            || (are_same(self.max.y, p.y) && v.y * sign > out_tol)
+        {
+            return 0.0;
+        }
+
+        let mut r = t;
+        let ps_tol = EFF_ZERO_SQRT / 10000.00;
+        let mut end = p + v * r;
+        if self.contains_point(end, ps_tol) {
+            return r;
+        }
+
+        if end.x < self.min.x - ps_tol {
+            if (end.x - p.x).abs() < EFF_ZERO * (self.min.x - p.x).abs() {
+                return BIG_DOUBLE;
+            }
+            r = r * (self.min.x - p.x) / (end.x - p.x);
+            end = p + v * r;
+        } else if end.x > self.max.x + ps_tol {
+            if (end.x - p.x).abs() < EFF_ZERO * (self.max.x - p.x).abs() {
+                return BIG_DOUBLE;
+            }
+            r = r * (self.max.x - p.x) / (end.x - p.x);
+            end = p + v * r;
+        }
+
+        if end.y < self.min.y - ps_tol {
+            if (end.y - p.y).abs() < EFF_ZERO * (self.min.y - p.y).abs() {
+                return BIG_DOUBLE;
+            }
+            r = r * (self.min.y - p.y) / (end.y - p.y);
+        } else if end.y > self.max.y + ps_tol {
+            if (end.y - p.y).abs() < EFF_ZERO * (self.max.y - p.y).abs() {
+                return BIG_DOUBLE;
+            }
+            r = r * (self.max.y - p.y) / (end.y - p.y);
+        }
+        r
+    }
+
+    #[total]
+    pub fn intersect_with_infinite_line(
+        &self,
+        p: Point2,
+        v: Vec2,
+        tol_u: Option<Real>,
+        tol_v: Option<Real>,
+    ) -> Option<Extent1d>
+        ensures { result ≡ specs.line_part self.now p v tol_u tol_v }
+        ensures valid { specs.IfSome specs.Valid result }
+    {
+        let mut ivl = Hull1d::EMPTY;
+        let tol_u = tol_u.unwrap_or(EFF_ZERO * 100.0);
+        let tol_v = tol_v.unwrap_or(tol_u);
+        let min_x = self.min.x - tol_u;
+        let max_x = self.max.x + tol_u;
+        let min_y = self.min.y - tol_v;
+        let max_y = self.max.y + tol_v;
+
+        if v.x.abs() > EFF_ZERO {
+            for bound in [self.min.x, self.max.x] {
+                let prm = (bound - p.x) / v.x;
+                let int = p.y + prm * v.y;
+                if int >= min_y && int <= max_y {
+                    ivl.add(prm);
+                }
+            }
+        }
+        if v.y.abs() > EFF_ZERO {
+            for bound in [self.min.y, self.max.y] {
+                let prm = (bound - p.y) / v.y;
+                let int = p.x + prm * v.x;
+                if int >= min_x && int <= max_x {
+                    ivl.add(prm);
+                }
+            }
+        }
+
+        let ivl = ivl.finish()?;
+        (ivl.length() > -tol_u.max(tol_v)).then_some(ivl)
+    }
+
+    #[total]
+    pub fn x_left_eval(&self, u: Real) -> bool
+        ensures { result ≡ specs.in_low_half self.now.min.x self.now.max.x u }
+    {
+        let mid = (self.min.x + self.max.x) / 2.0;
+        u <= mid || u.is_nan() || mid.is_nan()
+    }
+
+    #[total]
+    pub fn y_left_eval(&self, v: Real) -> bool
+        ensures { result ≡ specs.in_low_half self.now.min.y self.now.max.y v }
+    {
+        let mid = (self.min.y + self.max.y) / 2.0;
+        v <= mid || v.is_nan() || mid.is_nan()
+    }
+
+    #[total]
+    pub fn point_map_to_domain(
+        &self,
+        p: Point2,
+        other: &Self,
+        order: ParamOrder,
+    ) -> Result<Point2>
+        ensures {
+            specs.has_place self.now p specs.eff_zero ≡ true
+            → result ≡ Ok (specs.carried other.now order (specs.place self.now p specs.eff_zero))
+        }
+        ensures refused {
+            specs.has_place self.now p specs.eff_zero ≡ false → (name : specs.Name) × (result ≡ specs.no_place name p)
+        }
+    {
+        let n = self.inversion(p, EFF_ZERO).map_err(|_| {
+            NumError::failed(
+                "geom::extent2d::Extent2d::point_map_to_domain",
+                NumFailure::PointOutsideExtent { u: p.x, v: p.y },
+            )
+        })?;
+        Ok(if order == ParamOrder::Swapped {
+            other.evaluate(n.y, n.x)
+        } else {
+            other.evaluate(n.x, n.y)
+        })
     }
 }
