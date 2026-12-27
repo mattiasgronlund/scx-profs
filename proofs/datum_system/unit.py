@@ -17,7 +17,15 @@ SETS = (
     "Motions::is_empty", "Motions::without", "Motions::iter", "Free::motions",
 )
 
+# The functions that seat a reference.
+SEATS = (
+    "Given::new", "Given::is_lost", "Over::is_none", "Over::parallel", "Over::square", "seat_first", "seat_next", "seat",
+    "turns", "fixes", "slides", "axes_toward", "axes_along", "on_plane", "on_axis", "on_point", "stop_turn", "stop_shift",
+    "met", "nearest", "beside", "toward", "past",
+)
+
 # These call `Way::length`, which has another text.
+LENGTHS_LIB = ("Over::parallel", "Over::square", "past")
 LENGTHS = ("Way::cosine", "Way::sine", "Offset::is_past", "Place::apart")
 
 UNIT = Unit(
@@ -27,7 +35,7 @@ UNIT = Unit(
     rattle={"place_rt": "proofs/datum_system/src/place.rt", "lib": "proofs/datum_system/src/lib.rt"},
     functions={
         **{("place_rt", n): "place" for n in PLACE},
-        **{("lib", n): "system" for n in SETS},
+        **{("lib", n): "system" for n in SETS + SEATS if n not in LENGTHS_LIB},
     },
     imports={
         "place": {
@@ -64,27 +72,34 @@ UNIT = Unit(
     heads={
         "place_rt": "use core::num::MaybeNan; use expansion::Expansion; use vectors::{FloatTests, Point3, UnitVec3, Vec3};"
         " type Real = MaybeNan<f64>;",
-        "lib": '#![targets("x86_64-linux")] #![total] use affine::Frame; use datum::{DatumError, Line}; use errors::ErrorKind;'
-        " use vectors::{Axis, Point3, UnitVec3, Vec3}; mod place;",
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use affine::Frame;'
+        " use datum::{DatumError, Line, Result as DatumResult, Tolerances, check_finite, frame, moved, plane_from_axes, plane_from_normal};"
+        " use errors::ErrorKind; use expansion::Expansion; use place::{Offset, Place, Share, TILT_ROUNDING, Way, exceeds};"
+        " use vectors::{Axis, Point3, UnitVec3, Vec3}; mod place; type Real = MaybeNan<f64>;",
     },
     structs={
         **{("place_rt", n): "place" for n in ("Way", "Share", "Offset", "Place")},
-        ("lib", "Motions"): "system",
+        **{("lib", n): "system" for n in ("Motions", "Given", "Seated", "Over")},
     },
-    consts={("lib", n): "system" for n in ("Motion::ALL", "Motions::NONE", "Motions::ALL")},
+    consts={("lib", n): "system" for n in ("Motion::ALL", "Motions::NONE", "Motions::ALL", "MAX_REFERENCES", "PLACE_COS")},
     left_out={"system": ("<DatumSystemError as fmt::Display>", "<DatumSystemError as std::error::Error>", "<Motions as fmt::Debug>")},
-    enums={("lib", n): "system" for n in ("DatumReference", "Motion", "Free")},
+    enums={("lib", n): "system" for n in ("DatumReference", "Motion", "Free", "DatumSystemError")},
     # `Axis` of `proofs/vectors` and `Frame` have no total `==` and no `Hash`.
     underived={("lib", "Motion"): ("Eq", "Hash", "PartialEq"), ("lib", "Motions"): ("Hash",),
-        ("lib", "DatumReference"): ("PartialEq",), ("lib", "Free"): ("Eq", "PartialEq")},
+        ("lib", "DatumReference"): ("PartialEq",), ("lib", "Free"): ("Eq", "PartialEq"),
+        ("lib", "DatumSystemError"): ("PartialEq",)},
     # `Expansion::of` takes a finite number. The contracts of `proofs/expansion` do not say that the length is finite.
     different={
         ("place_rt", "Way::length"): ("place", "`finite_or_zero` stands for `Expansion::of`"),
         **{("place_rt", n): ("place", "it is the same, and it calls `Way::length`") for n in LENGTHS},
+        **{("lib", n): ("system", "it is the same, and it calls `Way::length`") for n in LENGTHS_LIB},
     },
+    closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
-        "the functions of `datum_system.rs` that seat the references, and `datum_system`",
+        "`datum_system`, `widest`, `ordinal`, `DatumSystemError::kind` and `DatumSystemError::name`",
+        "the formulas of the origin and of the axes of a seat. The contracts of `on_plane`, `on_axis`, `on_point`, `stop_turn` and"
+        " `stop_shift` say what can be free after them, that the numbers are finite, and the sizes of the numbers",
         "that the length in `Way::length` is finite: Rust has `Expansion::of(..)` there, which panics for an infinity and a NaN."
         " For this, `add`, `sub`, `mul` and `difference` of `proofs/expansion` must promise `Firm`",
         "that `Way::unit` gives `None` and `Way::length` gives 0 only for a way of the length 0",
