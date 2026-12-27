@@ -55,10 +55,10 @@ fn pascal_rows(from: &[Real], count: usize) -> Vec<Vec<Real>>
     let mut row = from.to_vec();
     for _ in 0..count {
         let next: Vec<Real> = core::iter::once(ONE)
-            .chain(row.windows(2).map(|w| -> Real ensures { result ≡ specs.pair w.now } { match *w {
+            .chain(row.windows(2).map(|w| match *w {
                 [a, b] => a + b,
                 _ => ZERO,
-            }}))
+            }))
             .chain(core::iter::once(ONE))
             .collect();
         rows.push(row);
@@ -438,9 +438,7 @@ impl Bernstein2 {
         ensures { result ≡ specs.eval self.now u v }
     {
         let mut scratch = Vec::new();
-        let column: Vec<Real> = self.rows().map(|r| -> Real ensures { result ≡ specs.casteljau v.now r.now } {
-            eval_1d(r, v, &mut scratch)
-        }).collect();
+        let column: Vec<Real> = self.rows().map(|r| eval_1d(r, v, &mut scratch)).collect();
         eval_1d(&column, u, &mut scratch)
     }
 
@@ -752,10 +750,10 @@ impl Bernstein2 {
         // perf: one vector filled in place, no vector per row (row PF6106)
         let mut c = Vec::with_capacity(self.c.len() - (self.du + 1));
         for r in self.rows() {
-            c.extend(r.windows(2).map(|w| -> Real ensures { result ≡ specs.slope_of k.now w.now } { match *w {
+            c.extend(r.windows(2).map(|w| match *w {
                 [x, y] => k * (y - x),
                 _ => ZERO,
-            }}));
+            }));
         }
         Self {
             du: self.du,
@@ -1385,9 +1383,11 @@ trait FloatTests: Copy {
     fn is_finite(self) -> bool
         ensures { result ≡ specs.is_finite (value self) };
 
-    fn next_up(self) -> Self;
+    fn next_up(self) -> Self
+        ensures { (next : specs.ieee.Float) × specs.IsNextUp specs.ieee.binary64 (value self) next × (value result ≡ specs.forget_nan_bits next) };
 
-    fn next_down(self) -> Self;
+    fn next_down(self) -> Self
+        ensures { (next : specs.ieee.Float) × specs.IsNextDown specs.ieee.binary64 (value self) next × (value result ≡ specs.forget_nan_bits next) };
 }
 
 impl FloatTests for Real {
@@ -1777,7 +1777,7 @@ fn bernstein_halves(c: &[Real]) -> (Vec<Real>, Vec<Real>)
         right.push(l);
         b = b
             .windows(2)
-            .map(|w| -> Real ensures { result ≡ specs.middle w.now } { if let [x, y] = w { HALF * (x + y) } else { ZERO } })
+            .map(|w| if let [x, y] = w { HALF * (x + y) } else { ZERO })
             .collect();
     }
     right.reverse();
@@ -1821,6 +1821,8 @@ impl RootLimits {
 }
 
 impl Default for RootLimits {
+    ghost is_default = { λ it. it ≡ record { depth = 48; subdivisions = 4096 } };
+
     #[total]
     fn default() -> Self {
         Self::DEFAULT
@@ -1842,7 +1844,13 @@ pub struct Roots {
 /// The roots in `[lo, hi]` of the polynomial with Bernstein coefficients `c` there, within `limits`.
 #[total]
 pub fn bernstein_roots(c: &[Real], lo: Real, hi: Real, limits: RootLimits) -> Roots
-    ensures { (result.isolated ≡ true ↔ result.undecided ≡ []) × specs.Apart result.places }
+    ensures pieces {
+        (p : specs.Pieces) × specs.Searched p c.now × (specs.height p ≤ limits.depth) × (result.places ≡ specs.all_places p c.now lo hi)
+        × (result.undecided ≡ specs.open_pieces p lo hi [])
+    }
+    ensures isolated { result.isolated ≡ true ↔ result.undecided ≡ [] }
+    ensures apart { specs.Apart result.places }
+    ensures order { lo ≡ specs.nought → hi ≡ specs.one → limits.depth ≤ 52 → specs.InUnits result.places × specs.Increasing result.places }
 {
     let mut found = Roots {
         places: Vec::new(),
@@ -1864,7 +1872,12 @@ pub fn bernstein_roots(c: &[Real], lo: Real, hi: Real, limits: RootLimits) -> Ro
 /// `bernstein_roots` on one piece `[lo, hi]`, `work` the halvings left, the roots appended to `out`.
 #[total]
 fn roots_in(c: &[Real], piece: [Real; 2], depth: u32, work: &mut usize, out: &mut Roots)
-    ensures { specs.Apart out.old.places → specs.Apart out.new.places }
+    ensures pieces {
+        (p : specs.Pieces) × specs.Searched p c.now × (specs.height p ≤ depth)
+        × (out.new.places ≡ specs.places p c.now (specs.first_or_nought piece) (specs.last_or_nought piece) out.old.places)
+        × (out.new.undecided ≡ specs.open_pieces p (specs.first_or_nought piece) (specs.last_or_nought piece) out.old.undecided)
+    }
+    ensures apart { specs.Apart out.old.places → specs.Apart out.new.places }
 {
     let [lo, hi] = piece;
     let (Some(&first), Some(&last)) = (c.first(), c.last()) else {
@@ -1909,7 +1922,7 @@ const CERTIFICATE_ULPS: usize = 4;
 #[total]
 fn simple_root(c: &[Real], first: Real) -> Real
     requires { 0 < length c.now }
-    ensures { specs.Bracketed c.now first specs.nought specs.one result }
+    ensures { specs.OneRoot c.now first result }
 {
     let mut scratch = Vec::with_capacity(c.len());
     if let Some(x) = newton_root(c, first) {
@@ -1992,7 +2005,10 @@ fn polygon_crossing(c: &[Real], first: Real) -> Option<Real>
 #[total]
 fn value_and_slope(c: &[Real], t: Real) -> (Real, Real)
     requires { 0 < length c.now }
-    ensures { 1 < length c.now → length c.now < 258 → result ≡ specs.value_and_slope t c.now }
+    ensures {
+        (1 < length c.now → length c.now < 258 → result ≡ specs.value_and_slope t c.now)
+        × ((length c.now ≡ 1) ⊎ (257 < length c.now) → (specs.ieee.is_nan result.0 ≡ true) × (specs.ieee.is_nan result.1 ≡ true))
+    }
 {
     let n = c.len() - 1;
     let s = ONE - t;
