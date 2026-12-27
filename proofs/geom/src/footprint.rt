@@ -4,16 +4,100 @@ use core::marker::Unconditional;
 use core::num::MaybeNan;
 use std::vec::Vec;
 
-use vectors::Point2;
+use vectors::{FloatTests, Point2};
 
 use crate::num_line::nearest_on_segment_2d;
-use crate::MINUS_ZERO;
+use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO};
 
 type Real = MaybeNan<f64>;
 
 pub type Region = Vec<Vec<Point2>>;
 
 const RUN_CLEARANCE_FLOOR: Real = 1e-9;
+
+// The answer is `true` only if some point is in one of the regions.
+#[partial]
+#[never_panics]
+pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: Real) -> bool
+    ensures inside { result ≡ true → specs.HasInside regions.now }
+{
+    let edges: Vec<(Point2, Point2)> = regions
+        .iter()
+        .flatten()
+        .flat_map(|l| loop_edges(l))
+        .collect();
+    let held = |q: Point2| regions.iter().any(|r| in_region(r, q));
+    let clear = |q: Point2| {
+        edges
+            .iter()
+            .map(|&(a, b)| to_segment(q, a, b))
+            .fold(INFINITY, Real::min)
+    };
+    if let [q] = path[..] {
+        return held(q) && clear(q) > margin;
+    }
+    // The pieces of `path` between where it meets the outline, in order, each with whether it
+    // lies in a region.
+    let mut pieces: Vec<(Point2, Point2, bool)> = Vec::new();
+    for w in path.windows(2) {
+        let &[p, q] = w else { continue };
+        let r = q - p;
+        let len2 = r.length_squared();
+        let mut ts: Vec<Real> = vec![0.0, 1.0];
+        for &(a, b) in &edges {
+            let s = b - a;
+            let den = r.x * s.y - r.y * s.x;
+            let o = a - p;
+            if den != 0.0 {
+                ts.push((o.x * s.y - o.y * s.x) / den);
+            }
+            if len2 > 0.0 {
+                ts.push(o.dot(r) / len2);
+            }
+        }
+        ts.retain(|t| ZERO <= *t && *t <= 1.0);
+        ts.sort_by(Real::total_cmp);
+        for t in ts.windows(2) {
+            let &[t0, t1] = t else { continue };
+            let (a, b) = (p + r * t0, p + r * t1);
+            let m = midpoint(a, b);
+            let inside = held(m);
+            if inside && clear(m) > margin {
+                return true;
+            }
+            pieces.push((a, b, inside));
+        }
+    }
+    let closed = match (path.first(), path.last()) {
+        (Some(&first), Some(&last)) => first.distance(last) <= margin,
+        _ => false,
+    };
+    // A closed path is read from a piece outside every region, so no run is cut at its seam;
+    // an open one from its start, so a run that starts there has no crossing before it.
+    let from = if closed {
+        match pieces.iter().position(|&(_, _, inside)| !inside) {
+            Some(i) => i,
+            None => return false,
+        }
+    } else {
+        0
+    };
+    let mut run: Vec<(Point2, Point2)> = Vec::new();
+    let mut crossed = closed;
+    for &(a, b, inside) in pieces.iter().cycle().skip(from).take(pieces.len()) {
+        if inside {
+            run.push((a, b));
+        } else {
+            if crossed && run_crosses(&run, held, clear) {
+                return true;
+            }
+            run.clear();
+            crossed = true;
+        }
+    }
+    // A closed path's last run ends at the piece it was read from, outside every region.
+    closed && run_crosses(&run, held, clear)
+}
 
 #[total]
 fn midpoint(a: Point2, b: Point2) -> Point2
