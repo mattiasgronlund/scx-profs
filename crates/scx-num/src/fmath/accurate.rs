@@ -863,11 +863,13 @@ const STIRLING_TERMS: usize = 51;
 /// `ln |Gamma(x)|`, correctly rounded, for a finite `x` that is neither zero, a negative
 /// integer, 1 nor 2.
 ///
-/// The error is stated against `max(|v|, 1)`, as the value has zeros (at 1, at 2 and between
-/// the integers below -2) next to which its terms cancel. For `|x| < 192` every term is below
-/// `2^11` and the budget below `2^17` units, absolute; from there on the value is above a
-/// quarter of its largest term. Both are far inside [`C`].
+/// The error is stated against `1 + |v|`, as the value has zeros (at 1, at 2 and between
+/// the integers below -2) next to which its terms cancel. The proof gives an error of
+/// [`ln_gamma_big`] below `2^45` units of `2^(-64p) (1 + |v|)`, and below `2^34` for `x > 0`.
+/// The ball of [`C`] has `2^47` units of `2^(-64p) max(|v|, 1)`, so it contains the value. If no
+/// rung decides, the result is the rounding of a number within `2^-467 (1 + |v|)` of the value.
 ///
+/// The rest is tested and not proved.
 /// No value here is below `2^-54` in size, so that error stays far below the spacing of the
 /// doubles at the result, whether or not a rung decides:
 ///
@@ -883,7 +885,8 @@ const STIRLING_TERMS: usize = 51;
 #[cold]
 #[inline(never)]
 pub(super) fn ln_gamma(x: f64) -> f64 {
-    ziv_abs(&FROM_192, C, |p| ln_gamma_big(x, p))
+    // These are the precisions of `FROM_192`.
+    ziv_abs(&[3, LADDER[1]], C, |p| ln_gamma_big(x, p))
 }
 
 /// `ln |Gamma(x)|` at precision `p`, within the error [`ln_gamma`] states.
