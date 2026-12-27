@@ -39,5 +39,7 @@ UNIT = Unit(
         "`math`: all items outside the lines 875 to 1326, apart from `rad_to_deg` and `det3`",
         "the name of the operation in the errors of `centroid_and_mean_radius`",
         "the name of the operation in the error of `orthonormal_frame` for a `y` that is not finite",
+        "the comment of `HEIGHT_KEPT` gives some 2^-30 of the height as the error: the proof gives 2^-29",
+        "the rounding errors of `box_extent_along` and `plane_offset_square_to`: the laws are for their formulas on exact numbers",
     ),
 )
