@@ -1,0 +1,334 @@
+//! Maps of the plane that keep shapes: `crates/scx-num/src/motion2.rs`.
+//!
+//! The functions follow the Rust file line by line, but for `Rigid2::onto`, which has no copy: no proved crate has
+//! `fmath::unit2`. `specs/Formulas.antt` has the formulas, and `specs/Laws.antt` says what they mean on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use vectors::{FloatTests, Point2, UnitVec2, Vec2};
+
+
+type Real = MaybeNan<f64>;
+
+const NOUGHT: Vec2 = Vec2::new(0.0, 0.0);
+
+/// The functions of `Vec2` that `//vectors` does not have.
+trait PlaneVec: Copy {
+    ghost tests: { Self → Bool };
+    ghost same: { Self → specs.PointF → Type 0 };
+    ghost sums: { Self → Self → Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ tests self };
+    fn to_point(self) -> Point2
+        ensures { same self result };
+    /// `self + o` in Rust: an operator of `Vec2` can only stand in `//vectors`.
+    fn plus(self, o: Self) -> Self
+        ensures { sums self o result };
+}
+
+impl PlaneVec for Vec2 {
+    ghost tests = { specs.is_finite2 };
+    ghost same = { λ v p. p ≡ specs.point_of v };
+    ghost sums = { λ a b r. r ≡ specs.plus specs.float a b };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    #[total]
+    fn to_point(self) -> Point2 {
+        Point2::new(self.x, self.y)
+    }
+
+    #[total]
+    fn plus(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y)
+    }
+}
+
+/// The function of `Point2` that `//vectors` does not have.
+trait PlanePoint: Copy {
+    ghost same: { Self → specs.VecF → Type 0 };
+
+    fn to_vec(self) -> Vec2
+        ensures { same self result };
+}
+
+impl PlanePoint for Point2 {
+    ghost same = { λ p v. v ≡ specs.vector_of p };
+
+    #[total]
+    fn to_vec(self) -> Vec2 {
+        Vec2::new(self.x, self.y)
+    }
+}
+
+/// `fmath::sin_cos` for a `Real`.
+#[total]
+fn sin_cos(x: Real) -> (Real, Real)
+    ensures { specs.IsSin x result.0 × specs.IsCos x result.1 }
+{
+    let (s, c) = fmath_trig::sin_cos(f64::from_bits(x.to_bits()));
+    (MaybeNan::new(f64::from_bits(s.to_bits())), MaybeNan::new(f64::from_bits(c.to_bits())))
+}
+
+/// `fmath::atan2` for a `Real`.
+#[total]
+fn atan2(y: Real, x: Real) -> Real
+    ensures { specs.IsAngle y x result }
+{
+    MaybeNan::new(f64::from_bits(
+        fmath_angle::atan2(f64::from_bits(y.to_bits()), f64::from_bits(x.to_bits())).to_bits(),
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Rigid2 {
+    cos: Real,
+    sin: Real,
+    shift: Vec2,
+}
+
+impl Rigid2 {
+    pub const IDENTITY: Self = Self {
+        cos: 1.0,
+        sin: 0.0,
+        shift: Vec2 { x: 0.0, y: 0.0 },
+    };
+
+    #[total]
+    pub fn new(angle: Real, shift: Vec2) -> Option<Self>
+        // `None` exactly when the angle or the shift is not finite.
+        ensures {
+            elim result [
+                | Some m ↦ (specs.can_turn angle shift ≡ true) × specs.IsCos angle m.cos × specs.IsSin angle m.sin
+                    × (m.shift ≡ shift)
+                | None ↦ specs.can_turn angle shift ≡ false
+            ]
+        }
+        ensures finite_fields { elim result [ | Some m ↦ specs.FiniteR m | None ↦ Unit ] }
+    {
+        if !(angle.is_finite() && shift.is_finite()) {
+            return None;
+        }
+        let (sin, cos) = sin_cos(angle);
+        Some(Self { cos, sin, shift })
+    }
+
+    #[total]
+    pub fn along(dir: UnitVec2, shift: Vec2) -> Option<Self>
+        // `None` exactly when the shift is not finite. The cosine and the sine are the fields of the direction.
+        ensures { result ≡ specs.along dir.field-0 shift }
+    {
+        shift.is_finite().then_some(Self {
+            cos: dir.x,
+            sin: dir.y,
+            shift,
+        })
+    }
+
+    #[total]
+    pub fn angle(&self) -> Real
+        ensures { specs.IsAngle self.now.sin self.now.cos result }
+    {
+        atan2(self.sin, self.cos)
+    }
+
+    #[total]
+    pub const fn shift(&self) -> Vec2
+        ensures { result ≡ self.now.shift }
+    {
+        self.shift
+    }
+
+    #[total]
+    pub fn vector(&self, v: Vec2) -> Vec2
+        ensures { result ≡ specs.turned specs.float self.now.cos self.now.sin v }
+    {
+        Vec2::new(
+            self.cos * v.x - self.sin * v.y,
+            self.sin * v.x + self.cos * v.y,
+        )
+    }
+
+    #[total]
+    pub fn point(&self, p: Point2) -> Point2
+        ensures { result ≡ specs.moved specs.float (specs.motion self.now) p }
+    {
+        self.vector(p.to_vec()).plus(self.shift).to_point()
+    }
+
+    #[total]
+    pub fn then(&self, next: &Self) -> Self
+        ensures { specs.motion result ≡ specs.then specs.float (specs.motion self.now) (specs.motion next.now) }
+    {
+        Self {
+            cos: next.cos * self.cos - next.sin * self.sin,
+            sin: next.sin * self.cos + next.cos * self.sin,
+            shift: next.vector(self.shift).plus(next.shift),
+        }
+    }
+
+    #[total]
+    pub fn shifted(self, by: Vec2) -> Self
+        ensures { specs.motion result ≡ specs.shifted specs.float (specs.motion self) by }
+    {
+        Self {
+            shift: self.shift.plus(by),
+            ..self
+        }
+    }
+
+    #[total]
+    pub fn inverse(&self) -> Self
+        ensures { specs.motion result ≡ specs.inverse specs.float (specs.motion self.now) }
+    {
+        let back = Self {
+            cos: self.cos,
+            sin: -self.sin,
+            shift: NOUGHT,
+        };
+        Self {
+            shift: -back.vector(self.shift),
+            ..back
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Similarity2 {
+    scale: Real,
+    angle: Real,
+    mirrored: bool,
+    shift: Vec2,
+    cos: Real,
+    sin: Real,
+}
+
+impl Similarity2 {
+    #[total]
+    pub fn new(scale: Real, angle: Real, mirrored: bool, shift: Vec2) -> Option<Self>
+        // `None` exactly when a number is not finite or the scale is not above 0.
+        ensures {
+            elim result [
+                | Some m ↦ (specs.can_scale scale angle shift ≡ true) × specs.IsSimilar scale angle mirrored shift m
+                | None ↦ specs.can_scale scale angle shift ≡ false
+            ]
+        }
+    {
+        if !(scale.is_finite() && scale > 0.0 && angle.is_finite() && shift.is_finite()) {
+            return None;
+        }
+        let (sin, cos) = sin_cos(angle);
+        Some(Self {
+            scale,
+            angle,
+            mirrored,
+            shift,
+            cos: cos * scale,
+            sin: sin * scale,
+        })
+    }
+
+    #[total]
+    pub const fn scale(&self) -> Real
+        ensures { result ≡ self.now.scale }
+    {
+        self.scale
+    }
+
+    #[total]
+    pub const fn angle(&self) -> Real
+        ensures { result ≡ self.now.angle }
+    {
+        self.angle
+    }
+
+    #[total]
+    pub const fn mirrored(&self) -> bool
+        ensures { result ≡ self.now.mirrored }
+    {
+        self.mirrored
+    }
+
+    #[total]
+    pub const fn shift(&self) -> Vec2
+        ensures { result ≡ self.now.shift }
+    {
+        self.shift
+    }
+
+    #[total]
+    pub fn vector(&self, v: Vec2) -> Vec2
+        ensures { result ≡ specs.similar specs.float self.now.mirrored self.now.cos self.now.sin v }
+    {
+        let y = if self.mirrored { -v.y } else { v.y };
+        Vec2::new(self.cos * v.x - self.sin * y, self.sin * v.x + self.cos * y)
+    }
+
+    #[total]
+    pub fn point(&self, p: Point2) -> Point2
+        ensures { result ≡ specs.placed specs.float self.now.mirrored (specs.similarity self.now) p }
+    {
+        self.vector(p.to_vec()).plus(self.shift).to_point()
+    }
+
+    #[total]
+    pub fn preimage(&self, p: Point2) -> Point2
+        ensures {
+            result ≡ specs.preimage specs.float self.now.mirrored
+                (specs.larger (specs.abs self.now.cos) (specs.abs self.now.sin)) (specs.similarity self.now) p
+        }
+        // Where `p` less the shift is not finite, the first field of the result is not finite.
+        ensures past { specs.is_finite2 (specs.gap p self.now.shift) ≡ false → specs.finite result.x ≡ false }
+    {
+        let d = p.to_vec() - self.shift;
+        let large = self.cos.abs().max(self.sin.abs());
+        let (c, s) = (self.cos / large, self.sin / large);
+        let square = c * c + s * s;
+        let (c, s) = (c / square, s / square);
+        let y = (c * d.y - s * d.x) / large;
+        Point2::new(
+            (c * d.x + s * d.y) / large,
+            if self.mirrored { -y } else { y },
+        )
+    }
+
+    #[total]
+    pub fn direction_angle(&self, a: Real) -> Real
+        ensures { result ≡ specs.direction_angle specs.float self.now.mirrored self.now.angle a }
+    {
+        if self.mirrored {
+            self.angle - a
+        } else {
+            self.angle + a
+        }
+    }
+
+    #[total]
+    pub fn sweep(&self, sweep: Real) -> Real
+        ensures { result ≡ specs.sweep specs.float self.now.mirrored sweep }
+    {
+        if self.mirrored { -sweep } else { sweep }
+    }
+}
+
+impl From<Rigid2> for Similarity2 {
+    ghost from_gives = { specs.Similar };
+
+    #[total]
+    fn from(m: Rigid2) -> Self {
+        Self {
+            scale: 1.0,
+            angle: m.angle(),
+            mirrored: false,
+            shift: m.shift,
+            cos: m.cos,
+            sin: m.sin,
+        }
+    }
+}

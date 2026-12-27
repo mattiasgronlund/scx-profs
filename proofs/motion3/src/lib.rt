@@ -1,0 +1,197 @@
+//! Two placements of space compared, and the pose on the way between them: `crates/scx-num/src/motion3.rs`.
+//!
+//! The functions follow the Rust file line by line. The two methods of `Affine` are methods of the trait `Motions`, because
+//! an `impl Affine` can only stand in `//affine`. `specs/Laws.antt` says what the formulas mean on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use affine::Affine;
+use vectors::{FloatTests, Point3, Vec3};
+
+ghost {
+    from RattleIeee.Float use Float
+};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const QUARTER: Real = 0.25;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const NEARLY_EQUAL: Real = 0.9995;
+
+/// `fmath::sin` for a `Real`.
+#[total]
+fn sin(x: Real) -> Real
+    ensures { specs.IsSin x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// `fmath::acos` for a `Real`.
+#[total]
+fn acos(x: Real) -> Real
+    ensures { specs.IsAcos x result }
+{
+    MaybeNan::new(f64::from_bits(fmath_angle::acos(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// The functions of `Affine` in `motion3.rs`.
+trait Motions: Copy {
+    ghost turned: { Self → Self → specs.PointF → specs.VecF → Float → Float → Bool };
+    ghost eased: { Self → Self → specs.PointF → Float → Self → Type 0 };
+
+    fn turned_about_line(&self, to: &Self, on: Point3, dir: Vec3, reach: Real, tol: Real) -> bool
+        ensures { result ≡ turned self.now to.now on dir reach tol };
+
+    fn eased_towards(&self, to: &Self, centre: Point3, t: Real) -> Self
+        ensures { eased self.now to.now centre t result };
+}
+
+impl Motions for Affine {
+    ghost turned = { specs.turned_about };
+    ghost eased = { specs.Eased };
+
+    #[total]
+    fn turned_about_line(&self, to: &Self, on: Point3, dir: Vec3, reach: Real, tol: Real) -> bool {
+        let Some((_, dir)) = dir.length_and_unit() else {
+            return false;
+        };
+        let Ok([along, side, _]) = dir.make_unit_ortho_vectors(None) else {
+            return false;
+        };
+        let (far, off) = (on + *along * reach, on + *side * reach);
+        if !(tol.is_finite() && reach > 0.0 && far.is_finite() && off.is_finite())
+            || far == on
+            || off == on
+        {
+            return false;
+        }
+        let still = |p: Point3| -> bool
+            ensures { result ≡ specs.still self.now to.now tol.now p }
+        { self.apply(p).distance(to.apply(p)) <= tol };
+        let (off_from, off_to) = (self.apply(off), to.apply(off));
+        let as_far = |p: Point3| -> bool
+            ensures { result ≡ specs.as_far self.now off_from.now off_to.now tol.now p }
+        {
+            let p = self.apply(p);
+            (off_from.distance(p) - off_to.distance(p)).abs() <= tol
+        };
+        still(on) && still(far) && as_far(on) && as_far(far)
+    }
+
+    #[total]
+    fn eased_towards(&self, to: &Self, centre: Point3, t: Real) -> Self {
+        if t >= 1.0 {
+            return *to;
+        }
+        let left = ONE - t.max(0.0);
+        let part = ONE - left * left * left;
+        let [x, y, z] = Turn::of(self).towards(Turn::of(to), part).axes();
+        let (a, b) = (self.apply(centre), to.apply(centre));
+        let at = a + (b - a) * part;
+        let turned = x * centre.x + y * centre.y + z * centre.z;
+        Self::from_axes(x, y, z, at - turned)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Turn([Real; 4]);
+
+impl Turn {
+    #[total]
+    fn of(m: &Affine) -> Self
+        ensures { result.field-0 ≡ specs.read specs.float (specs.first m.now) (specs.second m.now) (specs.third m.now) }
+    {
+        let (a, b, c) = (m.x_axis(), m.y_axis(), m.z_axis());
+        let trace = a.x + b.y + c.z;
+        Self::unit(if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            [QUARTER * s, (b.z - c.y) / s, (c.x - a.z) / s, (a.y - b.x) / s]
+        } else if a.x > b.y && a.x > c.z {
+            let s = (ONE + a.x - b.y - c.z).sqrt() * 2.0;
+            [(b.z - c.y) / s, QUARTER * s, (b.x + a.y) / s, (c.x + a.z) / s]
+        } else if b.y > c.z {
+            let s = (ONE + b.y - a.x - c.z).sqrt() * 2.0;
+            [(c.x - a.z) / s, (b.x + a.y) / s, QUARTER * s, (c.y + b.z) / s]
+        } else {
+            let s = (ONE + c.z - a.x - b.y).sqrt() * 2.0;
+            [(a.y - b.x) / s, (c.x + a.z) / s, (c.y + b.z) / s, QUARTER * s]
+        })
+    }
+
+    #[total]
+    fn unit(q: [Real; 4]) -> Self
+        ensures { result.field-0 ≡ specs.unit specs.float q }
+    {
+        let l = dot(q, q).sqrt();
+        Self(if l > 0.0 {
+            q.map(|v| v / l)
+        } else {
+            [ONE, ZERO, ZERO, ZERO]
+        })
+    }
+
+    #[total]
+    fn towards(self, to: Self, t: Real) -> Self
+        ensures { specs.Towards self.field-0 to.field-0 t result.field-0 }
+    {
+        let d = dot(self.0, to.0);
+        // `q` and `-q` are one turn: the one on this side is the nearer.
+        let (d, to) = if d < 0.0 {
+            (-d, to.0.map(|v| -v))
+        } else {
+            (d, to.0)
+        };
+        let mix = |ka: Real, kb: Real| -> Self
+            ensures { result.field-0 ≡ specs.mixed specs.float self-0.now to.now ka kb }
+        {
+            let ([aw, ax, ay, az], [bw, bx, by, bz]) = (self.0, to);
+            Self::unit([
+                aw * ka + bw * kb,
+                ax * ka + bx * kb,
+                ay * ka + by * kb,
+                az * ka + bz * kb,
+            ])
+        };
+        if d > NEARLY_EQUAL {
+            return mix(ONE - t, t);
+        }
+        let arc = acos(d.clamp(-1.0, 1.0));
+        let s = sin(arc);
+        mix(sin((ONE - t) * arc) / s, sin(t * arc) / s)
+    }
+
+    #[total]
+    fn axes(self) -> [Vec3; 3]
+        ensures { result ≡ specs.axes specs.float self.field-0 }
+    {
+        let [w, x, y, z] = self.0;
+        [
+            Vec3::new(
+                ONE - TWO * (y * y + z * z),
+                TWO * (x * y + w * z),
+                TWO * (x * z - w * y),
+            ),
+            Vec3::new(
+                TWO * (x * y - w * z),
+                ONE - TWO * (x * x + z * z),
+                TWO * (y * z + w * x),
+            ),
+            Vec3::new(
+                TWO * (x * z + w * y),
+                TWO * (y * z - w * x),
+                ONE - TWO * (x * x + y * y),
+            ),
+        ]
+    }
+}
+
+#[total]
+fn dot(a: [Real; 4], b: [Real; 4]) -> Real
+    ensures { result ≡ specs.dot specs.float a b }
+{
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+}
