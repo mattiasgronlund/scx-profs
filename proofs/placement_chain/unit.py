@@ -145,7 +145,9 @@ UNIT = Unit(
         " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
         " `enough` gives a limit only for the measure `Along` with a direction along x, y or z. For the other three measures"
         " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
-        "`effects`: the premise `fits` of the clause `enough` is on the prepared links. No clause of `Chain::new` gives it",
+        "`effects`: the clause `enough` for a chain with a slanted axis, or with a fixed placement that has other numbers than"
+        " 0, 1 and -1. The clause has the premise `fits` on the prepared links. For links along x, y or z, `plain_reach` in"
+        " `proofs/Plain.antt` gives this premise from the clauses of `Chain::new`",
         "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
         " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
         " gives no fact on it",
