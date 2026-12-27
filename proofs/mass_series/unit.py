@@ -11,7 +11,7 @@ UNIT = Unit(
         **{
             ("lib", f"Ser::{n}"): "tseries"
             for n in (
-                "constant", "var_t", "var_s", "in_t", "set", "degree", "at", "clip_constant", "deriv_t", "deriv_s", "scale",
+                "constant", "var_t", "var_s", "in_t", "set", "at", "live", "clip_constant", "deriv_t", "deriv_s", "scale",
                 "product", "product_top", "sum", "difference", "recip", "quotient",
             )
         },
@@ -22,7 +22,7 @@ UNIT = Unit(
         **{("lib", f"<Ser<L> as Ring>::{n}"): "tseries" for n in ("lift", "div_pair")},
         **{("lib", f"<Ser<L> as Ring>::{n}"): "ring" for n in ("range_ends", "join_padded")},
     },
-    imports={"tseries": {**{n: "core::ops" for n in ("Add", "Div", "Mul", "Sub")}, "Ivl": "scx_num", "Ring": "scx_num"}},
+    imports={"tseries": {**{n: "core::ops" for n in ("Add", "Div", "Mul", "Sub")}, "Ivl": "scx_num::interval", "Ring": "scx_num::ring"}},
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{Add, Div, Mul, Sub}; use interval::{Ivl, Ring};'
@@ -30,6 +30,7 @@ UNIT = Unit(
         " ghost { from std.Option use none }; type Real = MaybeNan<f64>;",
     },
     structs={("lib", "Ser"): "tseries"},
+    consts={("lib", n): "tseries" for n in ("MAX", "LEN", "SMALL_TOP", "SMALL")},
     traits={},
     impls={("lib", f"<Ser<L> as {n}>"): ("tseries", ()) for n in ("Add", "Sub", "Mul", "Div", "Ring")},
     left_out={"tseries": ()},
