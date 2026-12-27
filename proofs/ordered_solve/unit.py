@@ -26,7 +26,7 @@ UNIT = Unit(
         " errors::ErrorKind; use vectors::FloatTests; type Real = MaybeNan<f64>; impl Band {} impl Normal {}"
         " impl BlockNormal {} impl SolveError {}",
     },
-    structs={("lib", n): "ordered_solve" for n in ("Band", "Normal", "BlockNormal")},
+    structs={("lib", n): "ordered_solve" for n in ("Band", "Dense", "Normal", "BlockNormal")},
     enums={("lib", n): "ordered_solve" for n in ("Storage", "SolveError")},
     types={("lib", n): "ordered_solve" for n in ("Result", "SolvedPart")},
     left_out={
@@ -43,6 +43,9 @@ UNIT = Unit(
         " the callers for both halves, and no contract does.",
         "`Normal::solve` has no such law for the whole call: the contracts of `Band` and of `cholesky` give the formulas,"
         " and `specs/Exact.antt` has the laws of these formulas.",
+        "`Dense`: the text says that the storage does not change which matrices have a solution. `specs/Marks.antt` proves"
+        " that `Band` and `Dense` refuse the same entries. No proof says that the two factorisations of doubles stop for"
+        " the same matrices.",
         "The laws on exact numbers use the formulas of the contracts. There is no limit for the rounding error.",
     ),
 )

@@ -1,0 +1,268 @@
+-- The vectors of the solver are an almost orthonormal frame of the exact scatter matrix about the exact mean.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.fit.specs use as_float, mean, scatter_of
+from Rattle.fit.specs.Best use Exact, along, from as from_, inner, leftover, plane_squares, spread_of
+from Rattle.fit.specs.Distance use Cloud, NearSums, counted, matrix_near, mean_of, scatter, scatter_limit
+from Rattle.fit.specs.Lemmas.Settling use Finite3, settles_finite
+from Rattle.fit.specs.Lemmas.Solver use EigenQ, FramePart, Leaves
+from Rattle.fit.specs.Lemmas.Squares use Entries, Small, about, center_of, form, moved, offset, plane_form, trace, trace_moves
+from Rattle.fit.specs.Lemmas.Totals use Each, count, count_low, each_map, total, total_size
+from Rattle.matrix.specs use AllFinite, Ordered, Settles, Starts, column
+from Rattle.matrix.specs.Eigen use AtMost, Eigenvectors3, Gentle, Orthonormal3, residue, tilt, upper
+from Rattle.matrix.specs.Entries use cell
+from Rattle.matrix.specs.Lemmas.JacobiResult use settles_accurate
+from Rattle.matrix.types use Matrix
+from Rattle.vectors.specs use FiniteV, zero
+from Rattle.vectors.specs.Lemmas.Near use small
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from native.List use get_or, length
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use nat_mono, ≤_dec, ℚ_algebra
+use reals.Solver.Order as Order
+from std.Bool use false, false≢true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+own : (a : ℚ) → 𝟘 ≤ a * a
+own = Order.square_nonneg ℚ_algebra
+
+-- ---- The exact scatter matrix
+
+sum_low : (f : Point3 Float → ℚ) (points : List (Point3 Float)) → ((p : Point3 Float) → 𝟘 ≤ f p) → 𝟘 ≤ total f points
+sum_low f [] h = lin tt (reify atom) unfold follows in tt
+sum_low f (p ∷ rest) h = lin (h p & sum_low f rest h) (reify atom) unfold follows in tt
+
+form_low : (points : List (Point3 Float)) (q u : Exact) → 𝟘 ≤ form (about points q) u
+form_low points q u = lin (plane_form points q u & sum_low (λ p. inner u (from_ q p) * inner u (from_ q p)) points (λ p. own _)) (reify atom) unfold follows in tt
+
+-- No entry is larger than the sum of the squared distances from the center.
+abbrev AllSmall : Entries → ℚ → Type 0
+AllSmall A S = Small A.xx S × Small A.xy S × Small A.xz S × Small A.yy S × Small A.yz S × Small A.zz S
+
+entries_small : (A : Entries) → ((u : Exact) → 𝟘 ≤ form A u) → (𝟘 ≤ trace A) × AllSmall A (trace A)
+entries_small A low =
+    let x = low (record { x = 𝟙; y = 𝟘; z = 𝟘 }) in
+    let y = low (record { x = 𝟘; y = 𝟙; z = 𝟘 }) in
+    let z = low (record { x = 𝟘; y = 𝟘; z = 𝟙 }) in
+    let xy1 = low (record { x = 𝟙; y = 𝟙; z = 𝟘 }) in
+    let xy2 = low (record { x = 𝟙; y = neg 𝟙; z = 𝟘 }) in
+    let xz1 = low (record { x = 𝟙; y = 𝟘; z = 𝟙 }) in
+    let xz2 = low (record { x = 𝟙; y = 𝟘; z = neg 𝟙 }) in
+    let yz1 = low (record { x = 𝟘; y = 𝟙; z = 𝟙 }) in
+    let yz2 = low (record { x = 𝟘; y = 𝟙; z = neg 𝟙 }) in
+    (lin (x & y & z) (reify atom) unfold follows in tt,
+      ((lin (y & z) (reify atom) unfold follows in tt, lin (x & y & z) (reify atom) unfold follows in tt),
+      (lin (x & y & z & xy2) (reify atom) unfold follows in tt, lin (x & y & z & xy1) (reify atom) unfold follows in tt),
+      (lin (x & y & z & xz2) (reify atom) unfold follows in tt, lin (x & y & z & xz1) (reify atom) unfold follows in tt),
+      (lin (x & z) (reify atom) unfold follows in tt, lin (x & y & z) (reify atom) unfold follows in tt),
+      (lin (x & y & z & yz2) (reify atom) unfold follows in tt, lin (x & y & z & yz1) (reify atom) unfold follows in tt),
+      (lin (x & y) (reify atom) unfold follows in tt, lin (x & y & z) (reify atom) unfold follows in tt)))
+
+square_size : (M a : ℚ) → 𝟘 ≤ M → abs a ≤ M → abs ((a - 𝟘) * (a - 𝟘)) ≤ M * M
+square_size M a M0 h =
+    let (p, q) = small _ _ h in
+    Order.abs-≤ ℚ_algebra _ _ (lin (p ✕ q) (reify atom) unfold follows in tt) (lin (own a & own M) (reify atom) unfold follows in tt)
+
+-- The sum of the squared distances from the mean is at most the one from the origin.
+spread_high : (points : List (Point3 Float)) (M : ℚ) → Cloud M points → spread_of points ≤ nat 3 * (count points * (M * M))
+spread_high points M cloud =
+    let (n2, _, _, _) = counted points cloud.some cloud.few in
+    let O : Exact = record { x = 𝟘; y = 𝟘; z = 𝟘 } in
+    let part : (f : Point3 Float → Float) → Each (λ p. abs (val (f p)) ≤ M) points → scatter (λ p. val (f p)) (λ p. val (f p)) 𝟘 𝟘 points ≤ count points * (M * M) = λ f h.
+      (small _ _ (total_size (λ p. (val (f p) - 𝟘) * (val (f p) - 𝟘)) (M * M) points (each_map (λ p a. square_size M (val (f p)) cloud.low a) points h))).0 in
+    let x = part (λ p. p.x) (each_map (λ p (_, a, b, c). a) points cloud.inside) in
+    let y = part (λ p. p.y) (each_map (λ p (_, a, b, c). b) points cloud.inside) in
+    let z = part (λ p. p.z) (each_map (λ p (_, a, b, c). c) points cloud.inside) in
+    let o = offset points O in
+    lin (trace_moves points O n2 & x & y & z & count_low points ✕ own o.x & count_low points ✕ own o.y & count_low points ✕ own o.z) (reify atom) unfold follows in tt
+
+-- The entries of the float matrix fit in the limit of the solver.
+limit_fits : (n M T : ℚ) → 𝟘 ≤ n → n ≤ nat (2 ^ 32) → 𝟘 ≤ M → M ≤ nat (2 ^ 200) → T ≤ nat 3 * (n * (M * M))
+    → (𝟘 ≤ scatter_limit n M) × (T + scatter_limit n M ≤ nat (2 ^ 437))
+limit_fits n M T n0 n1 M0 M1 T1 =
+    let Q0 = own M in
+    let Q1 : M * M ≤ nat (2 ^ 400) = lin (M1 ✕ M0 & M1) (reify atom) unfold follows in tt in
+    let nQ0 : 𝟘 ≤ n * (M * M) = lin (n0 ✕ Q0) (reify atom) unfold follows in tt in
+    let nQ1 : n * (M * M) ≤ nat (2 ^ 432) = lin (n1 ✕ Q0 & Q1) (reify atom) unfold follows in tt in
+    let nnQ1 : n * (n * (M * M)) ≤ nat (2 ^ 32) * nat (2 ^ 432) = lin (n1 ✕ nQ0 & nQ1) (reify atom) unfold follows in tt in
+    (lin (n0 ✕ nQ0 & nQ0) (reify atom) unfold follows in tt, lin (T1 & nQ1 & nnQ1) (reify atom) unfold follows in tt)
+
+-- ---- The float matrix
+
+-- Each entry is near the exact one.
+record NearMatrix (L : ℚ) (m : Matrix) (A : Entries) : Type 0 where
+  xx : abs (upper m 0 0 - A.xx) ≤ L
+  xy : abs (upper m 0 1 - A.xy) ≤ L
+  xz : abs (upper m 0 2 - A.xz) ≤ L
+  yy : abs (upper m 1 1 - A.yy) ≤ L
+  yz : abs (upper m 1 2 - A.yz) ≤ L
+  zz : abs (upper m 2 2 - A.zz) ≤ L
+
+near_entry : (u v a L : ℚ) → u ≡ v → abs (v - a) ≤ L → abs (u - a) ≤ L
+near_entry u v a L is h = subst (λ (x : ℚ). abs (x - a) ≤ L) (sym is) h
+
+within_sum : (x a T L : ℚ) → abs (x - a) ≤ L → Small a T → Small x (T + L)
+within_sum x a T L near (h, k) =
+    let (p, q) = small _ _ near in
+    (lin (p & h) (reify atom) unfold follows in tt, lin (q & k) (reify atom) unfold follows in tt)
+
+matrix_facts : (points : List (Point3 Float)) (M T : ℚ) (m : Matrix) → Cloud M points → M ≤ nat (2 ^ 480) → scatter_of points (mean (as_float (length points)) points) m
+    → let A = about points (center_of points) in let L = scatter_limit (count points) M in
+      AllSmall A T → NearMatrix L m A × AtMost (T + L) m
+matrix_facts points M T m cloud M1 made (a, b, c, d, e, f) =
+    let (rows, cols, _) = made in
+    let (s, is, near) = matrix_near points M m cloud M1 made in
+    let A = about points (center_of points) in
+    let L = scatter_limit (count points) M in
+    let (_, sxx) = near.near_xx in
+    let (_, sxy) = near.near_xy in
+    let (_, sxz) = near.near_xz in
+    let (_, syy) = near.near_yy in
+    let (_, syz) = near.near_yz in
+    let (_, szz) = near.near_zz in
+    let at : (r c : ℕ) → val (cell m r c) ≡ val (get_or (s.xx ∷ s.xy ∷ s.xz ∷ s.xy ∷ s.yy ∷ s.yz ∷ s.xz ∷ s.yz ∷ s.zz ∷ []) (r N.* 3 N.+ c) zero) =
+      λ r c t. val (get_or (is t) (r N.* cols t N.+ c) zero) in
+    ( record {
+        xx = near_entry _ _ A.xx L (at 0 0) sxx; xy = near_entry _ _ A.xy L (at 0 1) sxy; xz = near_entry _ _ A.xz L (at 0 2) sxz;
+        yy = near_entry _ _ A.yy L (at 1 1) syy; yz = near_entry _ _ A.yz L (at 1 2) syz; zz = near_entry _ _ A.zz L (at 2 2) szz }
+    , subst (λ (l : List Float). (k : ℕ) → k < length l → Small (val (get_or l k zero)) (T + L)) (sym is)
+        (nine _ _ _ _ _ _ (within_sum _ A.xx T L sxx a) (within_sum _ A.xy T L sxy b) (within_sum _ A.xz T L sxz c) (within_sum _ A.yy T L syy d)
+          (within_sum _ A.yz T L syz e) (within_sum _ A.zz T L szz f)) )
+  where
+    nine : (a b c d e f : Float) → Small (val a) (T + scatter_limit (count points) M) → Small (val b) (T + scatter_limit (count points) M) → Small (val c) (T + scatter_limit (count points) M)
+        → Small (val d) (T + scatter_limit (count points) M) → Small (val e) (T + scatter_limit (count points) M) → Small (val f) (T + scatter_limit (count points) M)
+        → (k : ℕ) → k < 9 → Small (val (get_or (a ∷ b ∷ c ∷ b ∷ d ∷ e ∷ c ∷ e ∷ f ∷ []) k zero)) (T + scatter_limit (count points) M)
+    nine a b c d e f ha hb hc hd he hf nil _ = ha
+    nine a b c d e f ha hb hc hd he hf (suc nil) _ = hb
+    nine a b c d e f ha hb hc hd he hf (suc (suc nil)) _ = hc
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc nil))) _ = hb
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc nil)))) _ = hd
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc nil))))) _ = he
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc nil)))))) _ = hc
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc nil))))))) _ = he
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc (suc nil)))))))) _ = hf
+    nine a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) less = absurd (omega only less)
+
+-- ---- What an eigenvector of the float matrix leaves for the exact one
+
+slip : (u a v L : ℚ) → abs (u - a) ≤ L → Small ((u - a) * v) (L * (v * v + 1 // 4))
+slip u a v L h =
+    let (p, q) = small _ _ h in
+    (lin (p ✕ own (v + 1 // 2) & q ✕ own (v - 1 // 2)) (reify atom) unfold follows in tt,
+      lin (q ✕ own (v + 1 // 2) & p ✕ own (v - 1 // 2)) (reify atom) unfold follows in tt)
+
+exact_left : (k L u0 u1 u2 a0 a1 a2 v0 v1 v2 y : ℚ) → 𝟘 ≤ L → Small (u0 * v0 + u1 * v1 + u2 * v2 - y) k → abs (u0 - a0) ≤ L → abs (u1 - a1) ≤ L → abs (u2 - a2) ≤ L
+    → v0 * v0 + v1 * v1 + v2 * v2 - 𝟙 ≤ 1 // 1024 → Small (a0 * v0 + a1 * v1 + a2 * v2 - y) (k + nat 2 * L)
+exact_left k L u0 u1 u2 a0 a1 a2 v0 v1 v2 y L0 (p, q) h0 h1 h2 long =
+    let (x0, y0) = slip u0 a0 v0 L h0 in
+    let (x1, y1) = slip u1 a1 v1 L h1 in
+    let (x2, y2) = slip u2 a2 v2 L h2 in
+    let room : L * (v0 * v0 + 1 // 4) + L * (v1 * v1 + 1 // 4) + L * (v2 * v2 + 1 // 4) ≤ nat 2 * L = lin (L0 ✕ long & L0) (reify atom) unfold follows in tt in
+    (lin (p & y0 & y1 & y2 & room) (reify atom) unfold follows in tt, lin (q & x0 & x1 & x2 & room) (reify atom) unfold follows in tt)
+
+leaves_one : (k L : ℚ) (m : Matrix) (A : Entries) (values : List Float) (turned : Matrix) (i : ℕ) → i < 3 → 𝟘 ≤ L → NearMatrix L m A → Eigenvectors3 k m values turned
+    → FramePart (1 // 1024) (along (column turned i)) (along (column turned i)) 𝟙 → Leaves (k + nat 2 * L) A (along (column turned i)) (val (get_or values i zero))
+leaves_one k L m A values turned i less L0 near solved long =
+    let v = along (column turned i) in
+    let d = val (get_or values i zero) in
+    (exact_left k L _ _ _ A.xx A.xy A.xz v.x v.y v.z (v.x * d) L0 (solved 0 i omega less) near.xx near.xy near.xz long.0,
+      exact_left k L _ _ _ A.xy A.yy A.yz v.x v.y v.z (v.y * d) L0 (solved 1 i omega less) near.xy near.yy near.yz long.0,
+      exact_left k L _ _ _ A.xz A.yz A.zz v.x v.y v.z (v.z * d) L0 (solved 2 i omega less) near.xz near.yz near.zz long.0)
+
+-- ---- The sizes
+
+pub steps_sizes : (i : ℕ) (T L : ℚ) (sum : Float) → i < 50 → 𝟘 ≤ T → 𝟘 ≤ L → 𝟘 ≤ val sum → let k = residue i (T + L) sum + nat 2 * L in
+    (𝟘 ≤ tilt i) × (tilt i ≤ 1 // 1024) × (𝟘 ≤ k) × (T ≤ 536870912 // 1 * k) × (tilt i * T ≤ 1 // 256 * k)
+steps_sizes i T L sum less T0 L0 sum0 =
+    let i0 = nat_mono 0 i omega in
+    let i1 = nat_mono i 50 (omega only less) in
+    (lin i0 (reify atom) unfold follows in tt, lin i1 (reify atom) unfold follows in tt,
+      lin (i0 ✕ T0 & i0 ✕ L0 & i0 & T0 & L0 & sum0) (reify atom) unfold follows in tt,
+      lin (i0 ✕ T0 & i0 ✕ L0 & i0 & T0 & L0 & sum0) (reify atom) unfold follows in tt,
+      lin (i0 ✕ T0 & i0 ✕ L0 & i0 & T0 & L0 & sum0) (reify atom) unfold follows in tt)
+
+ascends : (values : List Float) (i j : ℕ) → Ordered values → length values ≡ 3 → ((i : ℕ) → i < 3 → IsFinite (get_or values i zero)) → i < j → j < 3
+    → val (get_or values i zero) ≤ val (get_or values j zero)
+ascends values i j order long finite less few =
+    elim (≤_dec (val (get_or values i zero)) (val (get_or values j zero))) [
+      | inl h ↦ h
+      | inr h ↦ absurd (false≢true (sym (order i j less (omega only (few, long)))
+          ∙ true_of_T _ ((lt_iff (get_or values j zero) (get_or values i zero) (finite j few) (finite i (omega only (less, few)))).1 h)))
+    ]
+
+-- ---- The frame, and the same frame for the other end of the values
+
+abbrev pub minus : Entries → Entries
+minus A = record { xx = neg A.xx; xy = neg A.xy; xz = neg A.xz; yy = neg A.yy; yz = neg A.yz; zz = neg A.zz }
+
+pub form_minus : (A : Entries) (u : Exact) → form (minus A) u ≡ neg (form A u)
+form_minus A u = ring (reify atom) unfold alike in tt
+
+flip : (a k : ℚ) → Small a k → Small (neg a) k
+flip a k (h, l) = (l, lin h (reify atom) unfold follows in tt)
+
+turn : (k a b c u v w x d : ℚ) → Small (a * u + b * v + c * w - x * d) k → Small (neg a * u + neg b * v + neg c * w - x * neg d) k
+turn k a b c u v w x d (h, l) = (lin l (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt)
+
+turned_leaves : (k : ℚ) (A : Entries) (v : Exact) (d : ℚ) → Leaves k A v d → Leaves k (minus A) v (neg d)
+turned_leaves k A v d (x, y, z) =
+    (turn k A.xx A.xy A.xz v.x v.y v.z v.x d x, turn k A.xy A.yy A.yz v.x v.y v.z v.y d y, turn k A.xz A.yz A.zz v.x v.y v.z v.z d z)
+
+-- What the fits take from the solver. `k` is what an eigenvector leaves for the exact scatter matrix.
+pub record Framed (points : List (Point3 Float)) (k e : ℚ) (values : List Float) (turned : Matrix) : Type 0 where
+  pub finite : Finite3 values turned
+  pub sorted : (val (get_or values 0 zero) ≤ val (get_or values 1 zero)) × (val (get_or values 1 zero) ≤ val (get_or values 2 zero))
+  pub largest : EigenQ e k (spread_of points) (about points (center_of points)) (along (column turned 0)) (along (column turned 1)) (along (column turned 2))
+      (val (get_or values 0 zero)) (val (get_or values 1 zero)) (val (get_or values 2 zero))
+  pub smallest : EigenQ e k (spread_of points) (minus (about points (center_of points))) (along (column turned 2)) (along (column turned 1)) (along (column turned 0))
+      (neg (val (get_or values 2 zero))) (neg (val (get_or values 1 zero))) (neg (val (get_or values 0 zero)))
+
+long_enough : (e : ℚ) (v : Exact) → e ≤ 1 // 1024 → FramePart e v v 𝟙 → FramePart (1 // 1024) v v 𝟙
+long_enough e v h (a, b) = (lin (a & h) (reify atom) unfold follows in tt, lin (b & h) (reify atom) unfold follows in tt)
+
+pub framed : (points : List (Point3 Float)) (M : ℚ) (m e : Matrix) (i : ℕ) (values : List Float) (turned : Matrix) (rotations : ℕ) (sum : Float)
+    → Cloud M points → M ≤ nat (2 ^ 200) → scatter_of points (mean (as_float (length points)) points) m → AllFinite m → Starts m e
+    → Settles m e i values turned rotations sum → length values ≡ 3 → Ordered values → Gentle m e i → Framed points (leftover points M i sum) (tilt i) values turned
+framed points M m e i values turned rotations sum cloud M1 made fine starts settles long order gentle =
+    let A = about points (center_of points) in
+    let T = spread_of points in
+    let L = scatter_limit (count points) M in
+    let k = leftover points M i sum in
+    let (n2, n32, _, _) = counted points cloud.some cloud.few in
+    let (T0, small_) = entries_small A (form_low points (center_of points)) in
+    let (L0, fits) = limit_fits (count points) M T (count_low points) n32 cloud.low M1 (spread_high points M cloud) in
+    let (near, most) = matrix_facts points M T m cloud (lin M1 (reify atom) unfold follows in tt) made small_ in
+    let S0 : 𝟘 ≤ T + L = lin (T0 & L0) (reify atom) unfold follows in tt in
+    let (rows, cols, is) = made in
+    let sized : length m.«data» ≡ m.rows N.* m.cols = ap length is ∙ λ t. sym rows t N.* sym cols t in
+    let (up, solved) = settles_accurate (T + L) m e i values turned rotations sum rows cols sized S0 fits fine most starts gentle settles in
+    let (finite, sum0) = settles_finite (T + L) m e i values turned rotations sum rows cols sized S0 fits fine most starts gentle settles in
+    let (e0, e1, k0, rough, close) = steps_sizes i T L sum settles.0 T0 L0 sum0 in
+    let v0 = along (column turned 0) in
+    let v1 = along (column turned 1) in
+    let v2 = along (column turned 2) in
+    let left0 = leaves_one _ L m A values turned 0 omega L0 near solved (long_enough (tilt i) v0 e1 (up 0 0 omega omega)) in
+    let left1 = leaves_one _ L m A values turned 1 omega L0 near solved (long_enough (tilt i) v1 e1 (up 1 1 omega omega)) in
+    let left2 = leaves_one _ L m A values turned 2 omega L0 near solved (long_enough (tilt i) v2 e1 (up 2 2 omega omega)) in
+    let p1 = ascends values 0 1 order long finite.0 omega omega in
+    let p2 = ascends values 1 2 order long finite.0 omega omega in
+    record {
+      finite = finite; sorted = (p1, p2);
+      largest = record {
+        e_low = e0; e_high = e1; k_low = k0; S_low = T0; coarse = rough; fine = close; entries = small_;
+        ones = (up 0 0 omega omega, up 1 1 omega omega, up 2 2 omega omega); zeros = (up 0 1 omega omega, up 0 2 omega omega, up 1 2 omega omega);
+        left_a = left0; left_b = left1; left_c = left2; under_p = lin (p1 & p2) (reify atom) unfold follows in tt; under_q = p2 };
+      smallest = record {
+        e_low = e0; e_high = e1; k_low = k0; S_low = T0; coarse = rough; fine = close;
+        entries = (flip _ _ small_.0, flip _ _ small_.1, flip _ _ small_.2, flip _ _ small_.3, flip _ _ small_.4, flip _ _ small_.5);
+        ones = (up 2 2 omega omega, up 1 1 omega omega, up 0 0 omega omega); zeros = (up 2 1 omega omega, up 2 0 omega omega, up 1 0 omega omega);
+        left_a = turned_leaves k A v2 _ left2; left_b = turned_leaves k A v1 _ left1; left_c = turned_leaves k A v0 _ left0;
+        under_p = lin (p1 & p2) (reify atom) unfold follows in tt; under_q = lin p1 (reify atom) unfold follows in tt } }

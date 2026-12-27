@@ -1,10 +1,9 @@
-//! The first triangulation: the enclosing triangle with no point in it, and the test that it encloses the points.
+//! The first triangulation: the triangle that encloses the points, with no point in it yet.
 //! Also the circle through three points and the circle on a segment, in rounded arithmetic.
 
-use core::cmp::Ordering;
+use core::num::MaybeNan;
 
 use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};
-use exact_signs::orient2d;
 use ranges::FloatTests;
 use vectors::Point2;
 
@@ -15,18 +14,38 @@ const TWO: Real = 2.0;
 const THREE: Real = 3.0;
 const FOUR: Real = 4.0;
 
+/// `next_up` of `f64`, which `MaybeNan<f64>` does not have.
+trait Steps: Copy {
+    ghost Up: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+}
+
+impl Steps for Real {
+    ghost Up = { specs.StepUp };
+
+    #[inline]
+    #[total]
+    fn next_up(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+}
+
 impl Cdt {
     #[total]
     pub(super) fn new(points: &[Point2]) -> Result<Self, CdtError>
         ensures made {
             (g : types.Cdt) → result ≡ Ok g
-            → length points.now < 4294967292 × specs.Finite points.now × (g ≡ specs.first points.now)
+            → length points.now < 4294967292 × specs.Finite points.now × specs.Finite (specs.frame points.now)
+              × (g ≡ specs.first points.now)
         }
-        ensures valid { (g : types.Cdt) → result ≡ Ok g → specs.Cornered g.p × (specs.Placed g.p → specs.Valid g) }
+        ensures valid { (g : types.Cdt) → result ≡ Ok g → specs.Valid g }
         ensures empties { (g : types.Cdt) → result ≡ Ok g → specs.Empty g }
         ensures fails {
             (e : types.CdtError) → result ≡ Err e
-            → (e ≡ types.Lost) × (length points.now < 4294967292 → specs.Finite points.now → ⊥)
+            → ((e ≡ types.Lost) × (length points.now < 4294967292 → specs.Finite points.now → ⊥))
+              ⊎ ((e ≡ types.TooFar) × specs.Overflows points.now)
         }
     {
         let n = u32::try_from(points.len())
@@ -43,11 +62,19 @@ impl Cdt {
         }
         let (cx, cy) = (HALF * lo.x + HALF * hi.x, HALF * lo.y + HALF * hi.y);
         let span = (hi.x - lo.x).max(hi.y - lo.y);
-        let m = if span > 0.0 { FOUR * span } else { ONE };
+        let c = cx.abs().max(cy.abs());
+        let room = if span > 0.0 { FOUR * span } else { ONE };
+        let m = room.max(FOUR * (c.next_up() - c));
+        let outer = [
+            Point2::new(cx - m, cy - m),
+            Point2::new(cx + THREE * m, cy - m),
+            Point2::new(cx - m, cy + THREE * m),
+        ];
+        if !outer.iter().all(|s| s.x.is_finite() && s.y.is_finite()) {
+            return Err(CdtError::TooFar);
+        }
         let mut p = Vec::with_capacity(points.len() + 3);
-        p.push(Point2::new(cx - m, cy - m));
-        p.push(Point2::new(cx + THREE * m, cy - m));
-        p.push(Point2::new(cx - m, cy + THREE * m));
+        p.extend(outer);
         p.extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
         let mut at = Vec::with_capacity(p.len());
         at.extend([0; 3]);
@@ -65,43 +92,6 @@ impl Cdt {
             at,
             last: 0,
         })
-    }
-
-    #[total]
-    pub(super) fn check_enclosed(&self) -> Result<(), CdtError>
-        ensures holds { specs.FinitePoints self.now.p → result ≡ Ok tt → specs.Cornered self.now.p → specs.Placed self.now.p }
-        ensures fails {
-            (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × (3 ≤ length self.now.p → specs.Placed self.now.p → ⊥)
-        }
-    {
-        let [s0, s1, s2, points @ ..] = self.p.as_slice() else {
-            return Err(CdtError::Lost);
-        };
-        let (s0, s1, s2) = (*s0, *s1, *s2);
-        if ![s0, s1, s2]
-            .iter()
-            .all(|s| s.x.is_finite() && s.y.is_finite())
-        {
-            return Err(CdtError::Lost);
-        }
-        let hi = points
-            .iter()
-            .fold(s0, |hi, q| Point2::new(hi.x.max(q.x), hi.y.max(q.y)));
-        if points.iter().all(|q| q.x > s0.x && q.y > s0.y)
-            && orient2d(s1, s2, hi) == Ordering::Greater
-        {
-            return Ok(());
-        }
-        let holds = |&q: &Point2| {
-            [(s0, s1), (s1, s2), (s2, s0)]
-                .iter()
-                .all(|&(a, b)| orient2d(a, b, q) == Ordering::Greater)
-        };
-        if points.iter().all(holds) {
-            Ok(())
-        } else {
-            Err(CdtError::Lost)
-        }
     }
 }
 

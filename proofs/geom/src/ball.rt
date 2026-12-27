@@ -1,13 +1,15 @@
 //! The smallest ball that holds points: `crates/scx-algo/src/geom/ball.rs`.
 //!
 //! The ball does not always hold all points, and it is not always the smallest: the rounding can give a wrong support.
+//! It can miss a point that came before the fourth point of a ball through four: no test looks at it again.
 //! `specs.IsEnclosing` tells what is true.
 
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use std::vec::Vec;
 
-use vectors::{Point3, Vec3};
+use rational::scale_by_pow2;
+use vectors::{FloatTests, Point3, Vec3};
 
 use crate::{TWO, ZERO};
 
@@ -24,24 +26,79 @@ const ROUNDING: Real = 1e-12;
 const FLAT: Real = 1e-14;
 const THIN: Real = 1e-7;
 
+// The sizes that need no scale.
+const PLAIN: core::ops::RangeInclusive<Real> = 1e-60..=1e60;
+
+// 0 for a size that needs no scale, and else the exponent of the power of two that is not above the size. For a
+// subnormal size it is -1023.
+#[total]
+fn exponent(size: Real) -> i64
+    ensures { specs.IsExponent size result }
+{
+    if PLAIN.contains(&size) || size <= 0.0 || !size.is_finite() {
+        return 0;
+    }
+    (size.to_bits() >> 52).cast_signed() - 1023
+}
+
+// Each coordinate has the promise of `scale_by_pow2`.
+#[total]
+fn scaled(p: Point3, exp: i64) -> Point3
+    ensures { specs.IsScaledPoint p exp result }
+{
+    let by = |x| -> Real ensures { specs.IsScaledBy x exp.now result } { scale_by_pow2(x, exp) };
+    Point3::new(by(p.x), by(p.y), by(p.z))
+}
+
 impl Ball {
-    // `None` exactly when no point is finite. The radius is a number that is not negative.
+    // `None` if no point is finite, and else only if the ball of the scaled points is too large for a double.
+    // The radius is a number that is not negative.
+    // `encloses`: the ball of the finite points, or the ball of the scaled points, scaled back.
+    #[total]
+    pub fn enclosing(points: &[Point3]) -> Option<Ball>
+        ensures refuses { specs.NoBall (specs.finite_points points.now) result }
+        ensures finds { specs.HasRadius result }
+        ensures encloses { specs.IsScaledEnclosing (specs.finite_points points.now) result }
+    {
+        let mut p: Vec<Point3> = points.iter().copied().filter(|q| q.is_finite()).collect();
+        let exp = exponent(p.iter().map(|q| q.max_dimension()).fold(ZERO, MaybeNan::max));
+        if exp == 0 {
+            return Self::smallest(p);
+        }
+        for q in &mut p {
+            *q = scaled(*q, -exp);
+        }
+        let ball = Self::smallest(p)?.scaled(exp);
+        (ball.center.is_finite() && ball.radius.is_finite()).then_some(ball)
+    }
+
+    // The centre and the radius have the promise of `scale_by_pow2`.
+    #[total]
+    fn scaled(self, exp: i64) -> Self
+        ensures { specs.IsScaledBall self exp result }
+    {
+        Self {
+            center: scaled(self.center, exp),
+            radius: scale_by_pow2(self.radius, exp),
+        }
+    }
+
+    // `None` exactly for no points. The radius is a number that is not negative.
     // `encloses`: the ball is a point, or `through` gave it for 2, 3 or 4 of the points. It holds each point that comes
     // after the last replacement. No test covers the points before the fourth point of a ball through four.
     #[total]
-    pub fn enclosing(points: &[Point3]) -> Option<Ball>
-        ensures refuses { result ≡ None ↔ specs.finite_points points.now ≡ [] }
+    fn smallest(mut p: Vec<Point3>) -> Option<Ball>
+        ensures refuses { result ≡ None ↔ p ≡ [] }
         ensures finds { specs.HasRadius result }
-        ensures encloses { specs.IsEnclosing (specs.finite_points points.now) result }
+        ensures encloses { specs.IsEnclosing p result }
     {
-        let mut p: Vec<Point3> = points.iter().copied().filter(|q| q.is_finite()).collect();
         shuffle(&mut p);
         let mut ball = Ball {
             center: *p.first()?,
             radius: 0.0,
         };
         for (i, &pi) in p.iter().enumerate().skip(1) {
-            if ball.holds(pi) {
+            if ball.covers(pi) {
                 continue;
             }
             ball = Ball {
@@ -49,17 +106,17 @@ impl Ball {
                 radius: 0.0,
             };
             for (j, &pj) in p.iter().enumerate().take(i) {
-                if ball.holds(pj) {
+                if ball.covers(pj) {
                     continue;
                 }
                 ball = through(&[pi, pj]);
                 for (k, &pk) in p.iter().enumerate().take(j) {
-                    if ball.holds(pk) {
+                    if ball.covers(pk) {
                         continue;
                     }
                     ball = through(&[pi, pj, pk]);
                     for &pl in p.iter().take(k) {
-                        if !ball.holds(pl) {
+                        if !ball.covers(pl) {
                             ball = through(&[pi, pj, pk, pl]);
                         }
                     }
@@ -77,10 +134,22 @@ impl Ball {
         TWO * self.radius
     }
 
-    // The test with its rounding, in this order of operations.
+    // The test with its rounding, for the ball and the point, or for the two after the scale.
     #[total]
     pub fn holds(&self, p: Point3) -> bool
-        ensures { result ≡ specs.holds self.now p }
+        ensures { specs.Holds self.now p result }
+    {
+        let size = p.max_dimension().max(self.center.max_dimension());
+        match exponent(size.max(self.radius)) {
+            0 => self.covers(p),
+            exp => self.scaled(-exp).covers(scaled(p, -exp)),
+        }
+    }
+
+    // The test with its rounding, in this order of operations.
+    #[total]
+    fn covers(&self, p: Point3) -> bool
+        ensures { result ≡ specs.covers self.now p }
     {
         p.distance(self.center)
             <= self.radius + ROUNDING * (self.radius + self.center.to_vec().length())
@@ -156,12 +225,12 @@ fn circumcentre4(o: Point3, b: Point3, c: Point3, d: Point3) -> Option<Point3>
 #[total]
 fn smallest_holding(r: &[Point3]) -> Ball
     ensures reaches { result ≡ specs.with_center result.center r.now }
-    ensures holds { specs.holds_all result r.now ≡ true ⊎ result.center ≡ specs.mean r.now }
+    ensures holds { specs.covers_all result r.now ≡ true ⊎ result.center ≡ specs.mean r.now }
     ensures smallest { specs.IsSmallestHolding r.now result }
 {
     let mut best: Option<Ball> = None;
     let mut consider = |ball: Ball| {
-        if r.iter().all(|q| ball.holds(*q)) && best.is_none_or(|b| ball.radius < b.radius) {
+        if r.iter().all(|q| ball.covers(*q)) && best.is_none_or(|b| ball.radius < b.radius) {
             best = Some(ball);
         }
     };

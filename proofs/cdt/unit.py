@@ -41,7 +41,7 @@ UNIT = Unit(
         for name in ("visit_fan", "mark", "ahead")
     }
     | {("inside", "Cdt::sees"): "cdt"}
-    | {("start", name): "cdt" for name in ("Cdt::check_enclosed", "circumcentre", "encroaches")}
+    | {("start", name): "cdt" for name in ("circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
     | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")}
     | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::insert_recording", "Cdt::insert", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
@@ -91,8 +91,8 @@ UNIT = Unit(
         " use crate::{Cdt, CdtError, Lenient, NONE, Round, Tri, nth, slot, turn}; impl Cdt {}",
         "order": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
         " use crate::{MAX, MIN, Real}; use vectors::Point2;",
-        "start": "use core::cmp::Ordering; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
-        " use exact_signs::orient2d; use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
+        "start": "use core::num::MaybeNan; use crate::{Cdt, CdtError, MAX, MIN, NONE, OUTER, Real, Tri};"
+        " use ranges::FloatTests; use vectors::Point2; impl Cdt {}",
         "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
         " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, Round, Triangulation,"
         " check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
@@ -106,6 +106,10 @@ UNIT = Unit(
     impls={("lib", "<CdtError as From<Exhausted>>"): ("cdt", ()), ("watch", "<() as Watch>"): ("replay", ()), ("watch", "<Trace as Watch>"): ("replay", ())},
     traits={("watch", "Watch"): ("replay", ("read", "write"), ())},
     rattle_only={
+        # `next_up` of `f64`, which `Real` does not have.
+        ("start", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; }",
+        ("start", "<f64 as Steps>"): "impl Steps for f64 { fn next_up(self) -> Self {"
+        " MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
         # `total_cmp` of `f64`, which `Real` does not have.
         ("order", "TotalOrder"): "trait TotalOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("order", "<f64 as TotalOrder>"): "impl TotalOrder for f64 { fn total_cmp(&self, other: &f64) -> Ordering {"
@@ -167,16 +171,21 @@ UNIT = Unit(
         "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
-        "`Cdt::insert`, `InsertionCache::build`: for the error `Lost`, the contracts give no cause. The proofs show that no lookup of `InsertionCache::build` itself fails",
-        "`refine_kept`, `refine_kept_observing`: a limit for the rounding error in the test of the angle. `specs/RefineAngles.antt` gives the cause"
-        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` and `specs/RefineReal.antt` give the angle for exact numbers",
-        "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
-        " They are the triangles with a new point, and the triangles of the first region that did not change",
-        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
-        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is not at the place of an end of that side. The proof says that it is on the line and not past an end",
-        "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
+        "`Triangulation::new`, `Triangulation::insert`, `Triangulation::split`, `refine_kept`, `refine_kept_observing`: when there are segments, the contracts"
+        " give no cause for the error `Lost`. Without segments it is impossible: `Triangulation::new` does not give it if no segment is between two different"
+        " points, and `Triangulation::insert` does not give it if no segment uses a side, each side is locally Delaunay, and there are names for the new"
+        " triangles (`Refused` and `Declines` in `specs/Meshes.antt`)",
+        "`Cdt::constrain` and its functions `crossed` and `clear`: for the error `Lost`, the contracts give no cause",
+        "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
+        " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
+        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh, if `encroaches` has no rounding error."
+        " With the rounding this is false: a second call with the same rule can add this centre. The proof is about the mesh at the test",
+        "`encroaches`: the answer when a coordinate is above 2^400, or when each difference of the coordinates is below 2^-400. For the other points,"
+        " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
-        "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
+        "`locate_from`, `locate_recording`: in a mesh where a side is locally Delaunay only because of its segments, `Lost` is a possible answer."
+        " In a mesh where each side is locally Delaunay without the segments, a walk from a triangle of the mesh finds each finite point that is"
+        " strictly inside the enclosing triangle (`Adrift` in `specs/Locates.antt`)",
     ),
 )

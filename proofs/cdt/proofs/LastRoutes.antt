@@ -1,0 +1,234 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LastRoutes ⦃this_target : ThisTarget⦄ where
+
+-- The parity of a triangle stays when the mesh changes: a path to it before the change gives a path to it after the change,
+-- and the two paths cross the same number of segments, modulo 2.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.ParityFacts use route_small
+from Rattle.cdt.crate.proofs.Retile use Full, Retile, alike
+from Rattle.cdt.specs.Mesh use Corner, Has, Linked, NONE
+from Rattle.cdt.specs.Regions use Listed, Next, Route, here, step
+from Rattle.cdt.specs.Steps use tri3
+from Rattle.cdt.types use Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Steps of a path
+pub to_has : (tri : Tri) → Full tri → (u m : ℕ) → Listed tri.n tri.c u m → (x y : ℕ) × Has tri x y u m
+to_has tri (a, b, c, na, nb, nc, ca, cb, cc, is) u m listed = elim (subst (λ (t : Tri). Listed t.n t.c u m) is listed) [
+  | inl (e, e') ↦ (b, c, subst (λ t. Has t b c u m) (sym is) (inl (refl, refl, e, e')))
+  | inr (inl (e, e')) ↦ (c, a, subst (λ t. Has t c a u m) (sym is) (inr (inl (refl, refl, e, e'))))
+  | inr (inr (inl (e, e'))) ↦ (a, b, subst (λ t. Has t a b u m) (sym is) (inr (inr (refl, refl, e, e'))))
+  | inr (inr (inr none')) ↦ absurd none'
+]
+
+pub from_has : (tri : Tri) → Full tri → (x y u m : ℕ) → Has tri x y u m → Listed tri.n tri.c u m
+from_has tri (a, b, c, na, nb, nc, ca, cb, cc, is) x y u m has = subst (λ (t : Tri). Listed t.n t.c u m) (sym is) (elim (subst (λ t. Has t x y u m) is has) [
+  | inl (_, _, e, e') ↦ inl (e, e')
+  | inr (inl (_, _, e, e')) ↦ inr (inl (e, e'))
+  | inr (inr (_, _, e, e')) ↦ inr (inr (inl (e, e')))
+])
+
+-- A step across a side that no segment uses
+pub level : (tris : List Tri) (s0 t u s : ℕ) → Route tris s0 t s → Next tris t u 0 → Route tris s0 u s
+level tris s0 t u s route next =
+    subst (Route tris s0 u) (omega only (route_small tris s0 t s route)) (step t s u 0 route next)
+
+pub move : (tris : List Tri) (s0 t s u : ℕ) → t ≡ u → Route tris s0 t s → Route tris s0 u s
+move tris s0 t s u is = subst (λ t. Route tris s0 t s) is
+
+-- Two paths after each other
+add_parity : (p s m : ℕ) → (p + ((s + m) % 2)) % 2 ≡ (((p + s) % 2) + m) % 2
+add_parity p s m = omega only tt
+
+pub joined : (tris : List Tri) (a b c p s : ℕ) → Route tris a b p → Route tris b c s → Route tris a c ((p + s) % 2)
+joined tris a b _ p _ one here = subst (Route tris a b) (omega only (route_small tris a b p one)) one
+joined tris a b c p _ one (step t s _ m two next) =
+    subst (Route tris a c) (sym (add_parity p s m)) (step t ((p + s) % 2) c m (joined tris a b t p s one two) next)
+
+-- Each side has the same count from the two triangles: a path goes back.
+pub back_step : (tris : List Tri) → Linked tris → ((i : ℕ) (tri : Tri) → get_elem? tris i ≡ some tri → Full tri) → length tris ≤ NONE
+    → (t u m : ℕ) → Next tris t u m → Next tris u t m
+back_step tris linked full few t u m (tri, at, listed, real) =
+    let (x, y, has) = to_has tri (full t tri at) u m listed in
+    elim (linked t tri at x y u m has) [
+      | inl outer ↦ absurd (real outer.0)
+      | inr (other, there, back) ↦ (other, there, from_has other (full u other there) y x t m back, λ e. omega only (e, at_bound tris t at, few))
+    ]
+
+pub turned_back : (tris : List Tri) → Linked tris → ((i : ℕ) (tri : Tri) → get_elem? tris i ≡ some tri → Full tri) → length tris ≤ NONE
+    → (a b p : ℕ) → Route tris a b p → Route tris b a p
+turned_back tris linked full few a _ _ here = here
+turned_back tris linked full few a b _ (step t s _ m route next) =
+    let one : Route tris b t ((0 + m) % 2) = step b 0 t m here (back_step tris linked full few t b m next) in
+    subst (Route tris b a) (omega only tt) (joined tris b t a ((0 + m) % 2) s one (turned_back tris linked full few a t s route))
+
+-- ---- A change of some triangles
+-- What a change must keep in addition to `Retile`: each new name is a name of a triangle that went, or it is after all names.
+-- The sides inside the area have no segment, and the triangles of the area are connected.
+pub record Quiet (old new : List Tri) (Gone New : ℕ → Type 0) (Hull : (x y w m r g : ℕ) → Type 0) (s0 : ℕ) : Type 0 where
+  pub keep : (i : ℕ) → Gone i → New i
+  pub come : (i : ℕ) → New i → Gone i ⊎ (length old ≤ i)
+  pub ends : (x y w m r g : ℕ) → Hull x y w m r g → Gone r × New g
+  pub low : (i : ℕ) → Gone i → i < length old
+  pub calm : (r : ℕ) (tri : Tri) → Gone r → get_elem? old r ≡ some tri → (x y w m : ℕ) → Has tri x y w m → Gone w → m ≡ 0
+  pub calm' : (g : ℕ) (tri : Tri) → New g → get_elem? new g ≡ some tri → (x y w m : ℕ) → Has tri x y w m
+    → ((r : ℕ) × Hull x y w m r g) ⊎ (New w × (m ≡ 0))
+  pub mates : (a b s : ℕ) → Gone a → Gone b → Route old s0 a s → Route old s0 b s
+  pub longer : length old ≤ length new
+  pub mates' : (a b s : ℕ) → New a → a < length new → New b → b < length new → Route new s0 a s → Route new s0 b s
+
+-- Each path to an old name stays, and there is no other path to an old name.
+abbrev pub Even : (old new : List Tri) (s0 : ℕ) → Type 0
+Even old new s0 = (t p : ℕ) → (Route old s0 t p → Route new s0 t p) × (t < length old → Route new s0 t p → Route old s0 t p)
+
+pub even_self : (tris : List Tri) (s0 : ℕ) → Even tris tris s0
+even_self tris s0 t p = (λ r. r, λ _ r. r)
+
+pub record Moves (old new : List Tri) (s0 : ℕ) (Gone Fresh : ℕ → Type 0) : Type 0 where
+  pub longer : length old ≤ length new
+  pub one : (w : ℕ) × Gone w
+  pub even : Even old new s0
+  pub parts : (i : ℕ) (tri : Tri) → get_elem? new i ≡ some tri
+    → ((was : Tri) × (get_elem? old i ≡ some was) × (tri.v ≡ was.v))
+      ⊎ (((v : ℕ) → Corner tri v → Fresh v ⊎ ((w : ℕ) × (was : Tri) × Gone w × (get_elem? old w ≡ some was) × Corner was v))
+        × ((w : ℕ) → Gone w → (p : ℕ) → Route old s0 w p → Route new s0 i p)
+        × ((w : ℕ) → Gone w → (p : ℕ) → Route new s0 i p → Route old s0 w p))
+
+mod _ {old new : List Tri} {Gone New : ℕ → Type 0} {Hull : (x y w m r g : ℕ) → Type 0} {ρ : ℕ → ℕ → ℕ} (s0 : ℕ)
+    (it : Retile old new Gone New Hull ρ) (so : Quiet old new Gone New Hull s0) (linked : Linked old)
+    (full : (i : ℕ) (tri : Tri) → get_elem? old i ≡ some tri → Full tri) (full' : (i : ℕ) (tri : Tri) → get_elem? new i ≡ some tri → Full tri)
+    (few' : length new ≤ NONE) where
+
+  real : (i : ℕ) (tri : Tri) → get_elem? old i ≡ some tri → i ≢ NONE
+  real i tri at e = omega only (at_bound old i at, it.few, e)
+
+  long : (i : ℕ) → i < length old → i < length new
+  long i low = omega only (low, so.longer)
+
+  pub forth : (t p : ℕ) → Route old s0 t p → Route new s0 t p
+  forth _ _ here = here
+  forth u _ (step t s _ m route (tri, at, listed, real-u)) =
+      let before : Route new s0 t s = forth t s route in
+      let (x, y, has) = to_has tri (full t tri at) u m listed in
+      elim (it.gone? t) [
+        | inl gone ↦ elim (it.all_old t tri gone at x y u m has) [
+          | inl (g, hull) ↦
+            let (tri', at', has') = it.is x y u m t g hull in
+            step g s u m (so.mates' t g s (so.keep t gone) (long t (so.low t gone)) (so.ends x y u m t g hull).1 (at_bound new g at') before) (tri', at', from_has tri' (full' g tri' at') x y u m has', real-u)
+          | inr gone' ↦
+            let flat : m ≡ 0 = so.calm t tri gone at x y u m has gone' in
+            subst (Route new s0 u) (omega only (flat, route_small new s0 t s before)) (so.mates' t u s (so.keep t gone) (long t (so.low t gone)) (so.keep u gone') (long u (so.low u gone')) before)
+        ]
+        | inr stays ↦
+          let (now, is, whole, (_, onto, _)) = it.stays t tri at stays in
+          let has' : Has now x y (ρ t u) m = onto x y u m has in
+          elim (it.gone? u) [
+            | inr out ↦
+              let same : ρ t u ≡ u = it.same t u out in
+              step t s u m before (now, is, from_has now whole x y u m (subst (λ w. Has now x y w m) same has'), real-u)
+            | inl gone' ↦ elim (linked t tri at x y u m has) [
+              | inl outer ↦ absurd (real-u outer.0)
+              | inr (other, there, back) ↦ elim (it.all_old u other gone' there y x t m back) [
+                | inr h ↦ absurd (stays h)
+                | inl (g, hull) ↦
+                  let same : g ≡ ρ t u = it.named y x t m u g hull (real t tri at) in
+                  let (tri', at', _) = it.is y x t m u g hull in
+                  let real-g : g ≢ NONE = λ e. omega only (at_bound new g at', few', e) in
+                  so.mates' g u ((s + m) % 2) (so.ends y x t m u g hull).1 (at_bound new g at') (so.keep u gone') (long u (so.low u gone'))
+                    (step t s g m before (now, is, from_has now whole x y g m (subst (λ w. Has now x y w m) (sym same) has'), real-g))
+              ]
+            ]
+          ]
+      ]
+
+  -- A new name has the parity of the triangles that went.
+  abbrev Was : (t p : ℕ) → Type 0
+  Was t p = (t < length old → Route old s0 t p) × (New t → (g : ℕ) → Gone g → Route old s0 g p)
+
+  was_new : (r t p : ℕ) → New t → Gone r → Route old s0 r p → Was t p
+  was_new r t p new gone route =
+      (λ low. elim (so.come t new) [
+          | inl gone' ↦ so.mates r t p gone gone' route
+          | inr high ↦ absurd (omega only (low, high))
+        ],
+        λ _ g gone'. so.mates r g p gone gone' route)
+
+  was_old : (t p : ℕ) → (Gone t → ⊥) → t < length old → Route old s0 t p → Was t p
+  was_old t p kept low route = (λ _. route, λ new. elim (so.come t new) [ inl gone ↦ absurd (kept gone) | inr high ↦ absurd (omega only (low, high)) ])
+
+  pub before : s0 < length old → (t p : ℕ) → Route new s0 t p → Was t p
+  before low0 _ _ here = elim (it.gone? s0) [
+    | inl gone ↦ was_new s0 s0 0 (so.keep s0 gone) gone here
+    | inr kept ↦ was_old s0 0 kept low0 here
+  ]
+  before low0 u _ (step t s _ m route (tri', at', listed, real-u)) =
+      let (x, y, has) = to_has tri' (full' t tri' at') u m listed in
+      let was : Was t s = before low0 t s route in
+      elim (it.parts t tri' at') [
+        | inl new' ↦ elim (so.calm' t tri' new' at' x y u m has) [
+          | inl (r, hull) ↦
+            let gone = (so.ends x y u m r t hull).0 in
+            let (tri, at, had) = it.was x y u m r t hull in
+            let route' : Route old s0 u ((s + m) % 2) = step r s u m (was.1 new' r gone) (tri, at, from_has tri (full r tri at) x y u m had, real-u) in
+            elim (linked r tri at x y u m had) [
+              | inl outer ↦ absurd (real-u outer.0)
+              | inr (other, there, _) ↦ was_old u ((s + m) % 2) (it.out x y u m r t hull) (at_bound old u there) route'
+            ]
+          | inr (new-u, flat) ↦
+            let same : s ≡ (s + m) % 2 = omega only (flat, route_small new s0 t s route) in
+            (λ low. elim (so.come u new-u) [
+                | inl gone ↦ subst (Route old s0 u) same (was.1 new' u gone)
+                | inr high ↦ absurd (omega only (low, high))
+              ],
+              λ _ g gone. subst (Route old s0 g) same (was.1 new' g gone))
+        ]
+        | inr (tri, at, kept) ↦
+          let (now, is, _, (_, _, from')) = it.stays t tri at kept in
+          let (r, had, name) = from' x y u m (subst (λ t. Has t x y u m) (alike new t tri' now at' is) has) in
+          let route : Route old s0 t s = was.0 (at_bound old t at) in
+          elim (it.gone? r) [
+            | inr stays ↦
+              let same : u ≡ r = name ∙ it.same t r stays in
+              elim (linked t tri at x y r m had) [
+                | inl outer ↦ absurd (real-u (same ∙ outer.0))
+                | inr (other, there, _) ↦
+                  subst (λ u. Was u ((s + m) % 2)) (sym same)
+                    (was_old r ((s + m) % 2) stays (at_bound old r there) (step t s r m route (tri, at, from_has tri (full t tri at) x y r m had, λ e. real-u (same ∙ e))))
+              ]
+            | inl gone ↦ elim (linked t tri at x y r m had) [
+              | inl outer ↦ absurd (it.real r gone outer.0)
+              | inr (other, there, back) ↦ elim (it.all_old r other gone there y x t m back) [
+                | inr h ↦ absurd (kept h)
+                | inl (g, hull) ↦
+                  let same : u ≡ g = name ∙ sym (it.named y x t m r g hull (real t tri at)) in
+                  subst (λ u. Was u ((s + m) % 2)) (sym same)
+                    (was_new r g ((s + m) % 2) (so.ends y x t m r g hull).1 gone (step t s r m route (tri, at, from_has tri (full t tri at) x y r m had, it.real r gone)))
+              ]
+            ]
+          ]
+      ]
+
+  -- ---- What the change does to each triangle
+  -- A triangle after the change has its old name and corners, or it has the parity of each triangle that went.
+  pub moves : s0 < length old → (Fresh : ℕ → Type 0) → (w : ℕ) × Gone w
+      → ((i : ℕ) (tri : Tri) → New i → get_elem? new i ≡ some tri → (v : ℕ) → Corner tri v
+        → Fresh v ⊎ ((w : ℕ) × (was : Tri) × Gone w × (get_elem? old w ≡ some was) × Corner was v))
+      → Moves old new s0 Gone Fresh
+  moves low0 Fresh one corners = record {
+    longer = so.longer;
+    one = one;
+    even = λ t p. (forth t p, λ low route. (before low0 t p route).0 low);
+    parts = λ i tri at. elim (it.parts i tri at) [
+      | inl new' ↦ inr (corners i tri new' at,
+          λ w gone p route. so.mates' w i p (so.keep w gone) (long w (so.low w gone)) new' (at_bound new i at) (forth w p route),
+          λ w gone p route. (before low0 i p route).1 new' w gone)
+      | inr (was, there, kept) ↦
+        let (now, is, _, (same, _, _)) = it.stays i was there kept in
+        inl (was, there, ap (λ (t : Tri). t.v) (alike new i tri now at is) ∙ same)
+    ];
+  }

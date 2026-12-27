@@ -3,15 +3,20 @@
 from units import Unit
 
 FUNCTIONS = (
-    "FlatOutline::plane", "FlatOutline::anchor", "FlatOutline::moved",
-    "looks_the_same_way",
+    "FlatOutline::plane", "FlatOutline::anchor", "FlatOutline::moved", "FlatOutline::shadow",
+    "FlatOutline::flush_target", "FlatOutline::centre", "looks_the_same_way", "flush_gap",
 )
 
 UNIT = Unit(
     name="flat_face",
     generic=True,
-    rust={"flat_face": "crates/scx-algo/src/geom/flat_face.rs"},
+    rust={
+        "flat_face": "crates/scx-algo/src/geom/flat_face.rs",
+        "extent2d": "crates/scx-num/src/extent2d.rs",
+        "extent1d": "crates/scx-num/src/extent1d.rs",
+    },
     rattle={"lib": "proofs/flat_face/src/lib.rt"},
+    others={"rt_extents": "proofs/extents/src/lib.rt"},
     functions={("lib", n): "flat_face" for n in (*FUNCTIONS, "face_onto_plane")},
     enums={("lib", "FaceOntoPlane"): "flat_face"},
     structs={("lib", n): "flat_face" for n in ("Rim", "FlatOutline", "FlushTarget")},
@@ -37,15 +42,12 @@ UNIT = Unit(
         ("lib", "FlatOutline::shadow"): ("seen = |p: Point3| -> Point2",),
         ("lib", "FlatOutline::moved"): ("rim = |r: &Rim| -> Rim",),
     },
-    different={
-        ("lib", "FlatOutline::shadow"): ("flat_face", "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two"),
-        ("lib", "FlatOutline::flush_target"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
-        ("lib", "flush_gap"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
-        ("lib", "FlatOutline::centre"): ("flat_face", "it is the same, and it calls `FlatOutline::flush_target`"),
-    },
     complete=("flat_face",),
     not_proved=(
         "The distance from the exact geometry for coordinates above 2^988: for 1e308 and -1e308 the difference is infinite. Also the"
-        " distance of the gap, the height test and the motion for normals that are not unit vectors.",
+        " distance of the gap, the height test and the motion for a `UnitVec3` whose exact square is more than 2^-48 from 1."
+        " `UnitVec3::checked` takes no such vector (`checked` in `proofs/Facing.antt`).",
+        "The test of `flush_gap` for a `facing` that is not 0: the formula is proved, and not the exact angle. For a `facing` of 0 the exact"
+        " angle is proved for each length from 1e-12 to about 1e154.",
     ),
 )

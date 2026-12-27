@@ -11,12 +11,12 @@ from Rattle.extents.specs.Formulas use empty2, finished2, grown2, infinity
 from Rattle.extents.specs.Order use greatest_left, greatest_right, le_same, le_trans, least_left, least_right
 from Rattle.extents.types use Extent2d, Hull2d
 from Rattle.flat_face.specs.Contracts use Any, Between, Each, Tight
-from Rattle.flat_face.specs.Formulas use hull_from
+from Rattle.flat_face.specs.Formulas use any_nan, boxed, hull_from
 from Rattle.ranges.specs.Contracts use IfSome
 from Rattle.ranges.specs.Formulas use checked
 from Rattle.vectors.types use Point2
 from RattleGenerated.Prelude use None, Option, Some
-from std.Bool use Bool, false, false≢true, true, ◌&&◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -132,7 +132,18 @@ all_four : {A : Type 0} {P Q R S : A → Type 0} {G : A → Type 0} (ps : List A
 all_four [] _ _ _ _ _ = tt
 all_four (p ∷ ps) f (a, a_rest) (b, b_rest) (c, c_rest) (d, d_rest) = (f p a b c d, all_four ps f a_rest b_rest c_rest d_rest)
 
-both_ends : (a b x : Float) → (is_nan x ≡ true) ⊎ (le a x ≡ true) → (is_nan x ≡ true) ⊎ (le x b ≡ true) → Between a b x
+-- `x` is between the two ends, or it is a NaN.
+abbrev Loose : Float → Float → Float → Type 0
+Loose a b x = (is_nan x ≡ true) ⊎ Between a b x
+
+-- What the hull gives for a list that can have a NaN
+abbrev Held : List (Point2 Float) → Extent2d → Type 0
+Held ps e =
+    Each (λ p. Loose e.min.x e.max.x p.x × Loose e.min.y e.max.y p.y) ps
+    × Any (λ p. e.min.x ≡ p.x) ps × Any (λ p. e.max.x ≡ p.x) ps
+    × Any (λ p. e.min.y ≡ p.y) ps × Any (λ p. e.max.y ≡ p.y) ps
+
+both_ends : (a b x : Float) → (is_nan x ≡ true) ⊎ (le a x ≡ true) → (is_nan x ≡ true) ⊎ (le x b ≡ true) → Loose a b x
 both_ends a b x (inl n) _ = inl n
 both_ends a b x (inr _) (inl n) = inl n
 both_ends a b x (inr p) (inr q) = inr (p, q)
@@ -154,7 +165,7 @@ Fine h = (finite h.x.min ≡ true) × (finite h.x.max ≡ true) × (finite h.y.m
 abbrev box_of : Hull2d → Extent2d
 box_of h = record { min = record { x = h.x.min; y = h.y.min }; max = record { x = h.x.max; y = h.y.max } }
 
-tight_box : (ps : List (Point2 Float)) → Fine (walked empty2 ps) → Tight ps (box_of (walked empty2 ps))
+tight_box : (ps : List (Point2 Float)) → Fine (walked empty2 ps) → Held ps (box_of (walked empty2 ps))
 tight_box ps (a, b, c, d) =
     ( all_four ps (λ p l h l' h'. (both_ends _ _ p.x l h, both_ends _ _ p.y l' h'))
         (low_all X infinity ps tt) (high_all X (neg infinity) ps tt) (low_all Y infinity ps tt) (high_all Y (neg infinity) ps tt)
@@ -184,7 +195,43 @@ finished h P holds = step _ _ refl refl
 pub valid_hull : (h : Hull2d) → IfSome Valid2 (finished2 h)
 valid_hull h = finished h Valid2 (λ _ valid. valid)
 
-pub tight_hull : (ps : List (Point2 Float)) → IfSome (Tight ps) (finished2 (hull_from empty2 ps))
+tight_hull : (ps : List (Point2 Float)) → IfSome (Held ps) (finished2 (hull_from empty2 ps))
 tight_hull ps =
-    subst (λ h. IfSome (Tight ps) (finished2 h)) (sym (walks empty2 ps))
-      (finished (walked empty2 ps) (Tight ps) (λ fine _. tight_box ps fine))
+    subst (λ h. IfSome (Held ps) (finished2 h)) (sym (walks empty2 ps))
+      (finished (walked empty2 ps) (Held ps) (λ fine _. tight_box ps fine))
+
+-- ---- The box of a list without a NaN
+
+pub not_one : (a b c : Bool) → ((a || b) || c) ≡ false → (a ≡ false) × (b ≡ false) × (c ≡ false)
+not_one false false c h = (refl, refl, h)
+not_one false true _ h = absurd (false≢true (sym h))
+not_one true _ _ h = absurd (false≢true (sym h))
+
+sure : (a b x : Float) → is_nan x ≡ false → Loose a b x → Between a b x
+sure a b x n (inl h) = absurd (false≢true (sym n ∙ h))
+sure a b x _ (inr h) = h
+
+all_held : (ps : List (Point2 Float)) (e : Extent2d) → any_nan ps ≡ false
+    → Each (λ p. Loose e.min.x e.max.x p.x × Loose e.min.y e.max.y p.y) ps
+    → Each (λ p. Between e.min.x e.max.x p.x × Between e.min.y e.max.y p.y) ps
+all_held [] _ _ _ = tt
+all_held (p ∷ ps) e none ((x, y), rest) =
+    let (a, b, c) = not_one _ _ _ none in
+    ((sure _ _ _ a x, sure _ _ _ b y), all_held ps e c rest)
+
+pub valid_cover : (ps : List (Point2 Float)) → IfSome Valid2 (boxed ps)
+valid_cover ps = by_nan (any_nan ps)
+  where
+    by_nan : (b : Bool) → IfSome Valid2 (cond b None (finished2 (hull_from empty2 ps)))
+    by_nan true = tt
+    by_nan false = valid_hull (hull_from empty2 ps)
+
+pub tight_cover : (ps : List (Point2 Float)) → IfSome (Tight ps) (boxed ps)
+tight_cover ps = by_nan (any_nan ps) refl
+  where
+    each_box : any_nan ps ≡ false → (r : Option Extent2d) → IfSome (Held ps) r → IfSome (Tight ps) r
+    each_box _ None _ = tt
+    each_box is (Some e) (all, a, b, c, d) = (all_held ps e is all, a, b, c, d)
+    by_nan : (b : Bool) → any_nan ps ≡ b → IfSome (Tight ps) (cond b None (finished2 (hull_from empty2 ps)))
+    by_nan true _ = tt
+    by_nan false is = each_box is (finished2 (hull_from empty2 ps)) (tight_hull ps)

@@ -121,5 +121,21 @@ UNIT = Unit(
     complete=("global_solve",),
     not_proved=(
         "`global_solve`: what the hooks of the caller promise: `solve` and `search` take the promises of `BranchSolver` as true",
+        "`may_contain` with `PerspectiveIntersect`: the answer is that of the formula, and there is no promise that a pair is kept."
+        " The test can refuse two boxes with a common projected point: `proofs/Eye.antt` has an example, and Rust gives the same answer",
+        "`may_contain` with `Rayfire` and a direction that is not a unit vector (within 2^-49 for the square of the length): there"
+        " is no promise. With a shorter direction, the test can refuse a box that holds the start of the ray: `proofs/Limits.antt`"
+        " has an example, and Rust gives the same answer. With"
+        " a unit direction, a point is kept if it is in the tolerance of the ray, in front of the start, and nearer than the sum"
+        " of the best distance and the tolerance, each with the margin of `specs/Reaches.antt`",
+        "`may_contain` with `DirectedMinimize`, `SignedDirectedMinimize` and `DirectedMaximize`: the answer does not depend on the"
+        " tolerance (`proofs/Limits.antt`). For two unit vectors with a computed cross product of length 1 (each within 2^-49 for"
+        " the square), a pair is kept if it is better than the best one by the margin of"
+        " `specs/Reaches.antt`, and in the plane of the normal and the direction but for this margin. There is no promise for a"
+        " pair that is worse than the best one, or out of this plane, by less than the tolerance",
+        "`may_contain`: that the operations with a direction keep a pair of points when the tolerance is less than 2^-40 of the largest"
+        " coordinate: the clause `reaches` has this margin, so with the tolerance 1e-9 it says nothing for coordinates from 1100 on",
+        "`may_contain`: that `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize` keep a pair when a coordinate is above 128:"
+        " this is false for coordinates near 1e5, where the fixed margin 1e-6 of the code is less than the rounding of a square",
     ),
 )

@@ -1,0 +1,153 @@
+-- The points that an iterator over the points and then the rims of an outline has left. `Invariants.antt` uses this file.
+mod Walk where
+from Rattle.affine.types use Frame
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Traits.Iterator use
+    Chaining, Chains, Flattening, Flattens, Fuses, Lifted, Mapping, Maps, Refills, Steps, YieldsFirst, YieldsFirstBy
+from Rattle.flat_face.specs.Formulas use any_nan, cover_of, high_corner, hull_from, low_corner, rim_corners, seen
+from Rattle.flat_face.types use Rim
+from Rattle.extents.specs.Formulas use empty2
+from Rattle.extents.types use Hull2d
+from Rattle.vectors.types use Point2, Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Traits.Iterator.Ending use endless
+from native.List use length, length-append
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Inside : Type 0 → Type 0
+Inside G = Flattening (Mapping (List Rim) G) (List (Point2 Float))
+
+abbrev pub rims_left : {G : Type 0} → Frame → Option (Mapping (List Rim) G) → List (Point2 Float)
+rims_left plane none = []
+rims_left plane (some it) = rim_corners plane it.source
+
+abbrev pub corners_left : Option (List (Point2 Float)) → List (Point2 Float)
+corners_left none = []
+corners_left (some it) = it
+
+abbrev pub inside_left : {G : Type 0} → Frame → Inside G → List (Point2 Float)
+inside_left plane it = corners_left it.front ++ rims_left plane it.source
+
+-- The points `left` make the hull `h` into the hull of all points `ps`, and no point before them has a NaN.
+abbrev pub Makes : Hull2d → List (Point2 Float) → List (Point2 Float) → Type 0
+Makes h left ps = (hull_from h left ≡ hull_from empty2 ps) × (any_nan left ≡ any_nan ps)
+
+-- The first loop: the corners of the rims `rs` come after the points.
+abbrev pub Points : {F : Type 0} → Frame → F → Mapping (List (Point3 Float)) F → Hull2d → List Rim → List (Point2 Float) → Type 0
+Points plane f it h rs ps = (it.function ≡ f) × Makes h (map (seen plane) it.source ++ rim_corners plane rs) ps
+
+abbrev pub Same : {G : Type 0} → G → Option (Mapping (List Rim) G) → Type 0
+Same g none = Unit {0}
+Same g (some it) = it.function ≡ g
+
+abbrev pub SameInside : {G : Type 0} → G → Inside G → Type 0
+SameInside g it = Same g it.source × (it.back ≡ none)
+
+-- The second loop
+abbrev pub Corners : {G : Type 0} → Frame → G → Inside G → Hull2d → List (Point2 Float) → Type 0
+Corners plane g it h ps = SameInside g it × Makes h (inside_left plane it) ps × (length (inside_left plane it) < endless)
+
+abbrev pub slice {ℓ} : {A : Type 0} → Steps {ℓ} (List A) (RefValue A)
+slice = Lifted (YieldsFirstBy (λ r. r.now))
+
+mod _ {ℓ} {F : Type 0} (plane : Frame) (f : F) (post_f : F → RefValue (Point3 Float) → Point2 Float → F → Type ℓ)
+    (says_f : (x : RefValue (Point3 Float)) (y : Point2 Float) (after : F) → post_f f x y after → (after ≡ f) × (y ≡ seen plane x.now)) where
+
+  pub points_give : (before : Mapping (List (Point3 Float)) F) (y : Point2 Float) (after : Mapping (List (Point3 Float)) F)
+      → before.function ≡ f → Maps slice post_f before (some y) after
+      → (after.function ≡ f) × (map (seen plane) before.source ≡ y ∷ map (seen plane) after.source)
+  points_give it y next same (x, step, called) =
+      let (kept, value) = says_f x y next.function (subst (λ h. post_f h x y next.function) same called) in
+      (kept, ap (map (seen plane)) step.lower ∙ ap (λ p. p ∷ map (seen plane) next.source) (sym value))
+
+  pub points_end : (before after : Mapping (List (Point3 Float)) F) → Maps slice post_f before none after → before.source ≡ []
+  points_end it next (step, _) = step.lower.0
+
+mod _ {ℓ} {G : Type 0} (plane : Frame) (g : G) (post_g : G → RefValue Rim → List (Point2 Float) → G → Type ℓ)
+    (says_g : (r : RefValue Rim) (l : List (Point2 Float)) (after : G) → post_g g r l after
+      → (after ≡ g) × (l ≡ low_corner plane r.now ∷ high_corner plane r.now ∷ [])) where
+
+  abbrev pub Rims : Steps {ℓ} (Inside G) (Point2 Float)
+  Rims = Flattens (Lifted {ℓ} YieldsFirst) (λ (c : List (Point2 Float)) made. made ≡ c) (Maps slice post_g)
+
+  rim_gives : (before : Option (Mapping (List Rim) G)) (c : List (Point2 Float)) (after : Option (Mapping (List Rim) G))
+      → Same g before → Fuses (Maps slice post_g) before (some c) after → Same g after × (rims_left plane before ≡ c ++ rims_left plane after)
+  rim_gives none c after _ step = absurd (grind only step.lower.0)
+  rim_gives (some it) c after same (next, (r, step, called), is) =
+      let (kept, value) = says_g r c next.function (subst (λ h. post_g h r c next.function) same called) in
+      ( subst (Same g) (sym is) kept
+      , ap (rim_corners plane) step.lower ∙ ap (λ l. l ++ rim_corners plane next.source) (sym value) ∙ ap (λ s. c ++ rims_left plane s) (sym is) )
+
+  rims_end : (before after : Option (Mapping (List Rim) G)) → Fuses (Maps slice post_g) before none after → (rims_left plane before ≡ []) × (after ≡ none)
+  rims_end none after step = (refl, step.lower.1)
+  rims_end (some it) after (next, (step, _), is) = (ap (rim_corners plane) step.lower.0, is)
+
+  corner_gives : (before : Option (List (Point2 Float))) (y : Point2 Float) (after : Option (List (Point2 Float)))
+      → Fuses (Lifted {ℓ} YieldsFirst) before (some y) after → corners_left before ≡ y ∷ corners_left after
+  corner_gives none y after step = absurd (grind only step.lower.0)
+  corner_gives (some it) y after (next, step, is) = step.lower ∙ ap (λ s. y ∷ corners_left s) (sym is)
+
+  corners_end : (before after : Option (List (Point2 Float))) → Fuses (Lifted {ℓ} YieldsFirst) before none after
+      → (corners_left before ≡ []) × (after ≡ none)
+  corners_end none after step = (refl, step.lower.1)
+  corners_end (some it) after (next, step, is) = (step.lower.0, is)
+
+  abbrev Beside : List (Point2 Float) → Option (Mapping (List Rim) G) → Option (List (Point2 Float)) → Type 0
+  Beside left source front = Same g source × (left ≡ corners_left front ++ rims_left plane source)
+
+  one_rim : (left : List (Point2 Float)) (source : Option (Mapping (List Rim) G)) (front : Option (List (Point2 Float))) (c : List (Point2 Float))
+      (after : Option (Mapping (List Rim) G)) (next : Option (List (Point2 Float)))
+      → Beside left source front → Fuses (Maps slice post_g) source (some c) after
+      → Refills (Lifted {ℓ} YieldsFirst) (λ (c : List (Point2 Float)) made. made ≡ c) tt front c next tt → Beside left after next
+  one_rim left source front c after next (same, is) step ((ended, over), made, made_is, next_is) =
+      let (kept, parts) = rim_gives source c after same step in
+      ( kept
+      , is ∙ ap (λ l. l ++ rims_left plane source) (corners_end front ended over).0 ∙ parts ∙ ap (λ l. l ++ rims_left plane after) (sym made_is)
+        ∙ ap (λ s. corners_left s ++ rims_left plane after) (sym next_is) )
+
+  pub rims_step : (before : (Inside G)) (it : Option (Point2 Float)) (after : (Inside G)) → SameInside g before → Rims before it after
+      → elim it [ | some y ↦ SameInside g after × (inside_left plane before ≡ y ∷ inside_left plane after) | none ↦ inside_left plane before ≡ [] ]
+  rims_step before (some y) after (same, back) (rest, kept, runs, which) =
+      let (still, parts) = runs_keep _ _ _ _ _ (λ s _ k. Beside (inside_left plane before) s k) (same, refl)
+        (λ s _ k c after _ next so_far step turned. one_rim _ s k c after next so_far step turned) runs in
+      elim which [
+        | inl (_, step, source_is, back_is) ↦
+            ( (subst (Same g) (sym source_is) still, back_is ∙ back)
+            , parts ∙ ap (λ l. l ++ rims_left plane rest) (corner_gives kept y after.front step)
+              ∙ ap (λ s. y ∷ (corners_left after.front ++ rims_left plane s)) (sym source_is) )
+        | inr (_, _, last) ↦ absurd (grind only (subst (λ f. Fuses (Lifted {ℓ} YieldsFirst) f (some y) after.back) back last).lower.0)
+      ]
+  rims_step before none after (same, back) (rest, kept, runs, which) =
+      let (still, parts) = runs_keep _ _ _ _ _ (λ s _ k. Beside (inside_left plane before) s k) (same, refl)
+        (λ s _ k c after _ next so_far step turned. one_rim _ s k c after next so_far step turned) runs in
+      elim which [
+        | inl (never, _, _, _) ↦ absurd (never refl)
+        | inr (ended, over, _) ↦ parts ∙ ap (λ l. l ++ rims_left plane rest) (corners_end kept after.front ended).0 ∙ (rims_end rest after.source over).0
+      ]
+
+pub rims_length : (f : Frame) (rs : List Rim) → length (rim_corners f rs) ≡ length rs + length rs
+rims_length f [] = refl
+rims_length f (r ∷ rs) = let it = rims_length f rs in omega only it
+
+pub cover_length : (f : Frame) (ps : List (Point3 Float)) (rs : List Rim) → length (cover_of f ps rs) ≡ length ps + (length rs + length rs)
+cover_length f [] rs = let it = rims_length f rs in omega only it
+cover_length f (p ∷ ps) rs = let it = cover_length f ps rs in omega only it
+
+-- The rims that are left are not more than the points that are left.
+pub rims_finite : {G : Type 0} (f : Frame) (it : Inside G) → length (inside_left f it) < endless
+    → (rims : Mapping (List Rim) G) → it.source ≡ some rims → length rims.source < endless
+rims_finite f it few rims rims_is =
+    let part = length-append (corners_left it.front) (rims_left f it.source) in
+    let all = ap (λ s. length (rims_left f s)) rims_is in
+    let two = rims_length f rims.source in
+    omega only (few, part, all, two)
+
+-- All points, then the corners of all rims
+pub whole : (f : Frame) (ps : List (Point3 Float)) (rs : List Rim) → map (seen f) ps ++ rim_corners f rs ≡ cover_of f ps rs
+whole f [] rs = refl
+whole f (p ∷ ps) rs = ap (λ l. seen f p ∷ l) (whole f ps rs)
