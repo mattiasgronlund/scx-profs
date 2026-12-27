@@ -20,6 +20,7 @@ from Rattle.vectors.types use Axis, Point3, UnitVec3, Vec3
 from RattleFloats.Ieee use Float, finite, is_nan, le, lt
 from RattleFloats.Support.Numbers use eqb
 from RattleGenerated.Prelude use None, Option, Some
+from RattleLanguage.Options use all, any, pair_up
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
@@ -484,6 +485,13 @@ is_past pl c d = le eff_zero (dot pl.normal.field-0 (to_vec c) - d)
 abbrev pub outside : Plane → Point3 Float → Bool
 outside pl c = is_past pl c (dot (to_vec pl.point) pl.normal.field-0)
 
+abbrev pub all_outside : Plane → List (Point3 Float) → Bool
+all_outside pl cs = all (outside pl) cs
+
+-- One of the planes has all points outside, by the float test.
+abbrev pub separated : List Plane → List (Point3 Float) → Bool
+separated pls cs = any (λ pl. all_outside pl cs) pls
+
 -- ---- The axes
 
 abbrev pub over_length : Vec3 Float → Vec3 Float
@@ -499,24 +507,31 @@ abbrev pub or_else : {A : Type 0} → Option A → Option A → Option A
 or_else (Some a) _ = Some a
 or_else None o = o
 
-abbrev pub first_axis : Vec3 Float → List (Vec3 Float) → Option SignedAxis
-first_axis b refs =
-    or_else (along_axis b (vector.length b) Axis.X (first_of no_vector refs))
-      (or_else (along_axis b (vector.length b) Axis.Y (second_of no_vector refs))
-        (along_axis b (vector.length b) Axis.Z (third_of no_vector refs)))
+abbrev pub first_some : {A B : Type 0} → (A → Option B) → List A → Option B
+first_some _ [] = None
+first_some f (x ∷ xs) = or_else (f x) (first_some f xs)
+
+abbrev pub first_axis : List (Vec3 Float) → Vec3 Float → Option SignedAxis
+first_axis refs b =
+    first_some {A = Axis × Vec3 Float} (λ q. along_axis b (vector.length b) q.0 q.1) (pair_up (λ a r. (a, r)) (Axis.X ∷ Axis.Y ∷ Axis.Z ∷ []) refs)
+
+abbrev pub if_both : {A : Type 0} → Option A → Option (List A) → Option (List A)
+if_both (Some a) (Some more) = Some (a ∷ more)
+if_both _ _ = None
+
+-- The values, if no one is `None`.
+abbrev pub gathered : {A B : Type 0} → (A → Option B) → List A → Option (List B)
+gathered _ [] = Some []
+gathered f (x ∷ xs) = if_both (f x) (gathered f xs)
 
 abbrev pub signed_axes : PseudoBox → List (Vec3 Float) → Option (List SignedAxis)
-signed_axes b refs =
-    all_three three (first_axis (vector0 b.basis) refs) (first_axis (vector1 b.basis) refs) (first_axis (vector2 b.basis) refs)
+signed_axes b refs = gathered (first_axis refs) b.basis.vectors
 
 abbrev pub axis_map : PseudoBox → Option (List SignedAxis)
 axis_map b = cond b.basis.orthogonal (signed_axes b (unit_x ∷ unit_y ∷ unit_z ∷ [])) None
 
 abbrev pub alignment : PseudoBox → PseudoBox → Option (List SignedAxis)
-alignment b other =
-    cond b.basis.orthogonal
-      (signed_axes b (over_length (vector0 other.basis) ∷ over_length (vector1 other.basis) ∷ over_length (vector2 other.basis) ∷ []))
-      None
+alignment b other = cond b.basis.orthogonal (signed_axes b (map over_length other.basis.vectors)) None
 
 -- ---- The corners
 
@@ -527,6 +542,23 @@ corners b =
     let c2 = moved c1 (side1 b) in
     let c3 = moved c0 (side1 b) in
     c0 ∷ c1 ∷ c2 ∷ c3 ∷ moved c0 (side2 b) ∷ moved c1 (side2 b) ∷ moved c2 (side2 b) ∷ moved c3 (side2 b) ∷ []
+
+-- A face plane of one box has all corners of the other box outside, by the float test.
+abbrev pub disjoint : PseudoBox → PseudoBox → Bool
+disjoint a b = separated (planes a) (corners b) || separated (planes b) (corners a)
+
+abbrev pub both_disjoint : Option PseudoBox → Option PseudoBox → Bool
+both_disjoint (Some a) (Some b) = disjoint a b
+both_disjoint _ _ = false
+
+abbrev pub all_inside : PseudoBox → Float → List (Point3 Float) → Bool
+all_inside b tol cs = all (λ c. contains b c tol) cs
+
+-- The two ends of an edge, from two triples of numbers.
+abbrev pub edge_of : PseudoBox → List Float × List Float → Point3 Float × Point3 Float
+edge_of b (p, q) =
+    ( evaluate b (first_of zero p) (second_of zero p) (third_of zero p)
+    , evaluate b (first_of zero q) (second_of zero q) (third_of zero q) )
 
 abbrev pub edges : PseudoBox → List (Point3 Float × Point3 Float)
 edges b =
@@ -586,13 +618,9 @@ abbrev pub is_behind : ℤ → Bool
 is_behind (negsuc n) = eqb n 0
 is_behind _ = false
 
-abbrev pub all_of : {A : Type 0} → (A → Bool) → List A → Bool
-all_of f [] = true
-all_of f (x ∷ xs) = f x && all_of f xs
-
 abbrev pub is_seen : Projection → List (Point3 Float) → Bool
 is_seen (Projection.Perspective _ n eye) cs =
-    all_of (λ c. is_front (side eye n.field-0 c)) cs || all_of (λ c. is_behind (side eye n.field-0 c)) cs
+    all (λ c. is_front (side eye n.field-0 c)) cs || all (λ c. is_behind (side eye n.field-0 c)) cs
 is_seen _ _ = true
 
 abbrev pub image : Projection → Vec3 Float → Vec3 Float
@@ -767,7 +795,7 @@ more_points _ _ _ = []
 
 abbrev pub boxed : Projection → List (Point3 Float) → Option BoxBasis → Option PseudoBox
 boxed _ _ None = None
-boxed proj cs (Some b) = cond (all_of finite_point cs) (bounding b (cs ++ more_points proj b cs)) None
+boxed proj cs (Some b) = cond (all finite_point cs) (bounding b (cs ++ more_points proj b cs)) None
 
 abbrev pub projected : PseudoBox → Projection → Option PseudoBox
 projected b proj =
