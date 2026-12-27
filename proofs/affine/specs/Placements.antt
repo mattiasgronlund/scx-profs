@@ -1,0 +1,236 @@
+-- The formulas and the promises of the other functions of `frame.rs`: `Sense`, the frames toward a hint, the half turns, the
+-- image of a frame under a map, and the frame of the plane.
+from Rattle.affine.specs.Contracts use FrameOf, GoodFrame
+from Rattle.affine.specs.Formulas use
+    apply, apply_vec, axis_tolerance, first, is_near_one, makes_frame, second, third, unit_x, vector_of, x_toward, y_of
+from Rattle.affine.types use Affine, Frame, Frame2, FrameAxis, FrameError, Sense
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
+from Rattle.interval.specs use Differs, Ordered
+from Rattle.interval.types use Ivl
+from Rattle.vectors.specs use FiniteV2, IsCos, IsSin, IsUnitized2, is_short2
+from Rattle.vectors.specs.Arcs use minus_one
+from Rattle.vectors.specs.Formulas use
+    cross, direction, dot, dot2, has_direction, has_toward, is_finite, length, length_squared, minus, moved, plus, reversed, scaled,
+    scaled_length, unit, unit_y, unit_z, zero, one
+from Rattle.vectors.specs.Space use length_sorted
+from Rattle.vectors.types use Point2, Point3, UnitVec2, UnitVec3, Vec2, Vec3
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from RattleFloats.Value use IsFinite
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- `Sense`
+
+abbrev pub other_sense : Sense → Sense
+other_sense Sense.Forward = Sense.Reversed
+other_sense Sense.Reversed = Sense.Forward
+
+abbrev pub sign_of : Sense → Float
+sign_of Sense.Forward = one
+sign_of Sense.Reversed = minus_one
+
+-- ---- `Frame`
+
+-- The frame with these fields.
+abbrev pub frame_at : Point3 Float → Vec3 Float → Vec3 Float → Frame
+frame_at p x z = record { origin = p; x = record { field-0 = x }; z = record { field-0 = z } }
+
+-- What `Frame::new` gives.
+abbrev pub new_frame : Point3 Float → Vec3 Float → Vec3 Float → Option Frame
+new_frame p z hint = cond (makes_frame p z hint) (Some (frame_at p (x_toward z hint) (unit z))) None
+
+-- The first hint that has a direction and is not along `z`.
+abbrev pub first_toward : Vec3 Float → List (Vec3 Float) → Option (Vec3 Float)
+first_toward z [] = None
+first_toward z (h ∷ hs) = cond (has_toward z h) (Some h) (first_toward z hs)
+
+-- What `Frame::toward_first` gives: `None` exactly for an origin that is not finite, or where no hint has a frame. Else it is
+-- the frame that `Frame::new` gives for the first hint that has one.
+abbrev pub TowardFirst : Point3 Float → Vec3 Float → List (Vec3 Float) → Option Frame → Type 0
+TowardFirst p z hints (Some f) =
+    (is_finite (vector_of p) ≡ true)
+    × ((h : Vec3 Float) × (first_toward z hints ≡ Some h) × FrameOf f p (x_toward z h) (unit z))
+TowardFirst p z hints None = (is_finite (vector_of p) ≡ false) ⊎ (first_toward z hints ≡ None)
+
+-- Sixteen last places of 1.
+abbrev pub frame_lean : Float
+frame_lean = lit 4391009636686233600
+
+-- The part of the unit vector of `hint` that is square to the unit vector of `z`, and the first axis of `Frame::toward_y`.
+abbrev pub square_part : Vec3 Float → Vec3 Float → Vec3 Float
+square_part z hint = minus (direction hint) (scaled (direction z) (dot (direction hint) (direction z)))
+
+abbrev pub beside_y : Vec3 Float → Vec3 Float → Vec3 Float
+beside_y z hint = cross (direction (square_part z hint)) (direction z)
+
+-- Whether `Frame::toward_y` gives a frame.
+abbrev pub makes_toward_y : Point3 Float → Vec3 Float → Vec3 Float → Bool
+makes_toward_y p z hint =
+    is_finite (vector_of p) && has_direction z && has_direction hint && has_direction (square_part z hint)
+    && not (le (scaled_length (square_part z hint)) frame_lean) && has_direction (beside_y z hint)
+
+abbrev pub toward_y : Point3 Float → Vec3 Float → Vec3 Float → Option Frame
+toward_y p z hint = cond (makes_toward_y p z hint) (Some (frame_at p (direction (beside_y z hint)) (direction z))) None
+
+abbrev pub half_turn_x : Frame → Frame
+half_turn_x f = frame_at f.origin f.x.field-0 (reversed f.z.field-0)
+
+abbrev pub half_turn_y : Frame → Frame
+half_turn_y f = frame_at f.origin (reversed f.x.field-0) (reversed f.z.field-0)
+
+abbrev pub offset_origin : Frame → Float → Point3 Float
+offset_origin f d = moved f.origin (scaled f.z.field-0 d)
+
+abbrev pub offset : Frame → Float → Option Frame
+offset f d =
+    cond (is_finite (vector_of (offset_origin f d))) (Some (frame_at (offset_origin f d) f.x.field-0 f.z.field-0)) None
+
+-- The hint of `Frame::turned`, for the cosine `c` and the sine `s`.
+abbrev pub turned_hint : Frame → Float → Float → Vec3 Float
+turned_hint f c s = plus (scaled f.x.field-0 c) (scaled (y_of f) s)
+
+-- What `Frame::turned` gives: `None` for an angle that is not finite. Else it is what `Frame::new` gives for the origin and the z
+-- axis of the frame and the hint `x cos + y sin`.
+abbrev pub TurnedBy : Frame → Float → Option Frame → Type 0
+TurnedBy f angle r =
+    (¬ IsFinite angle → r ≡ None)
+    × (IsFinite angle → (c : Float) × (s : Float) × IsCos angle c × IsSin angle s
+        × (r ≡ new_frame f.origin f.z.field-0 (turned_hint f c s)))
+
+-- ---- `signed_axis_offsets`
+
+abbrev pub is_axis : Vec3 Float → (x y z : Float) → Bool
+is_axis a x y z = eq a.x x && eq a.y y && eq a.z z
+
+-- For an axis that is a coordinate axis with a sign: the two coordinates whose difference is the offset of `p` from `c` along it.
+abbrev pub offset_ends : (p c : Point3 Float) → Vec3 Float → Option (Float × Float)
+offset_ends p c a =
+    cond (is_axis a one zero zero) (Some (p.x, c.x))
+      (cond (is_axis a minus_one zero zero) (Some (c.x, p.x))
+      (cond (is_axis a zero one zero) (Some (p.y, c.y))
+      (cond (is_axis a zero minus_one zero) (Some (c.y, p.y))
+      (cond (is_axis a zero zero one) (Some (p.z, c.z))
+      (cond (is_axis a zero zero minus_one) (Some (c.z, p.z)) None)))))
+
+-- The enclosure of that difference, with finite ends in order.
+abbrev pub OffsetIs : (p c : Point3 Float) → Vec3 Float → Ivl → Type 0
+OffsetIs p c a d = (u : Float) × (v : Float) × (offset_ends p c a ≡ Some (u, v)) × Differs u v d × Ordered d.lo d.hi
+
+-- The axis is not one of the six, or the enclosure of the difference does not have finite ends in order.
+abbrev pub NoOffset : (p c : Point3 Float) → Vec3 Float → Type 0
+NoOffset p c a = (offset_ends p c a ≡ None)
+    ⊎ ((u : Float) × (v : Float) × (d : Ivl) × (offset_ends p c a ≡ Some (u, v)) × Differs u v d × ¬ Ordered d.lo d.hi)
+
+abbrev pub OffsetAlong : (p c : Point3 Float) → Vec3 Float → Option Ivl → Type 0
+OffsetAlong p c a (Some d) = OffsetIs p c a d
+OffsetAlong p c a None = NoOffset p c a
+
+abbrev pub SignedOffsets : Frame → Point3 Float → Option (Vec3 Ivl) → Type 0
+SignedOffsets f p (Some d) =
+    OffsetIs p f.origin f.x.field-0 d.x × OffsetIs p f.origin (y_of f) d.y × OffsetIs p f.origin f.z.field-0 d.z
+SignedOffsets f p None = NoOffset p f.origin f.x.field-0 ⊎ (NoOffset p f.origin (y_of f) ⊎ NoOffset p f.origin f.z.field-0)
+
+-- ---- The image of a frame
+
+-- The derived `==` of vectors.
+abbrev pub same_fields : Vec3 Float → Vec3 Float → Bool
+same_fields a b = eq a.x b.x && (eq a.y b.y && (eq a.z b.z && true))
+
+-- The matrix is a positive number times the identity.
+abbrev pub is_multiple : Affine → Bool
+is_multiple a =
+    let k = (first a).x in
+    lt zero k && same_fields (first a) (scaled unit_x k) && same_fields (second a) (scaled unit_y k)
+    && same_fields (third a) (scaled unit_z k)
+
+-- The side of the image of z on the plane of the images of x and y.
+abbrev pub image_normal : Frame → Affine → Vec3 Float
+image_normal f a = cross (apply_vec a f.x.field-0) (apply_vec a (y_of f))
+
+abbrev pub image_side : Frame → Affine → Float
+image_side f a = dot (apply_vec a f.z.field-0) (image_normal f a)
+
+abbrev pub sense_of : Float → Option Sense
+sense_of side = cond (lt zero side) (Some Sense.Forward) (cond (lt side zero) (Some Sense.Reversed) None)
+
+-- The images of x and z over their own stretch.
+abbrev pub square_x : Frame → Vec3 Float → Vec3 Float
+square_x f ax = scaled ax (length_sorted f.x.field-0 / length_sorted ax)
+
+abbrev pub square_z : Frame → Vec3 Float → Sense → Vec3 Float
+square_z f az s = scaled az (sign_of s * length_sorted f.z.field-0 / length_sorted az)
+
+-- The tests of `Frame::square_image` for the axes `x` and `z`.
+abbrev pub is_square_frame : Point3 Float → (x ay z : Vec3 Float) → Bool
+is_square_frame p x ay z =
+    is_finite (vector_of p) && is_finite x && is_finite z && is_near_one (length_squared x) && is_near_one (length_squared z)
+    && le (abs (dot x z)) axis_tolerance && le (abs (dot ay z)) (axis_tolerance * length ay)
+
+abbrev pub square_image : Frame → Point3 Float → (ax ay az : Vec3 Float) → Sense → Option Frame
+square_image f p ax ay az s =
+    cond (is_square_frame p (square_x f ax) ay (square_z f az s)) (Some (frame_at p (square_x f ax) (square_z f az s))) None
+
+abbrev pub with_sense : Sense → Option Frame → Option (Frame × Sense)
+with_sense s None = None
+with_sense s (Some g) = Some (g, s)
+
+-- The first frame if there is one, else the second one.
+abbrev pub or_else : Option Frame → Option Frame → Option Frame
+or_else None b = b
+or_else (Some g) _ = Some g
+
+-- The frame of `transformed` for a map that does not flatten the frame.
+abbrev pub image_frame : Frame → Affine → Sense → Option Frame
+image_frame f a s =
+    let p = apply a f.origin in
+    let ax = apply_vec a f.x.field-0 in
+    cond (is_multiple a && is_finite (vector_of p)) (Some (frame_at p f.x.field-0 f.z.field-0))
+        (or_else (square_image f p ax (apply_vec a (y_of f)) (apply_vec a f.z.field-0) s) (new_frame p (image_normal f a) ax))
+
+abbrev pub transformed_by : Frame → Affine → Option Sense → Option (Frame × Sense)
+transformed_by f a None = None
+transformed_by f a (Some s) = with_sense s (image_frame f a s)
+
+abbrev pub transformed : Frame → Affine → Option (Frame × Sense)
+transformed f a = transformed_by f a (sense_of (image_side f a))
+
+-- ---- `FrameError`
+
+abbrev pub error_name : FrameError → List ℕ
+error_name FrameError.NotFinite = bytes "frame_not_finite"
+error_name (FrameError.NotUnit _ _) = bytes "frame_not_unit"
+error_name (FrameError.NotSquare _) = bytes "frame_not_square"
+
+-- ---- `Frame2`
+
+abbrev pub is_finite2 : Vec2 Float → Bool
+is_finite2 v = finite v.x && finite v.y
+
+abbrev pub from_origin2 : Point2 Float → Vec2 Float
+from_origin2 p = record { x = p.x; y = p.y }
+
+abbrev pub GivesUnit2 : Type 0 → Type 1
+GivesUnit2 V = V → Option UnitVec2 → Type 0
+
+-- What `Vec2::normalized` gives: `None` exactly for a field that is not finite, or for a square below 1e-24.
+abbrev pub Unitized2 : Vec2 Float → Option UnitVec2 → Type 0
+Unitized2 v (Some r) = FiniteV2 v × (is_short2 v ≡ false) × IsUnitized2 v r.field-0
+Unitized2 v None = FiniteV2 v → is_short2 v ≡ true
+
+abbrev pub Frame2Of : Frame2 → Point2 Float → Vec2 Float → Type 0
+Frame2Of f p x = (f.origin ≡ p) × (f.x.field-0 ≡ x)
+
+-- The first test of `Frame2::from_axis` that fails.
+abbrev pub axis_error : Point2 Float → Vec2 Float → Option FrameError
+axis_error p x =
+    cond (is_finite2 (from_origin2 p) && is_finite2 x)
+        (cond (is_near_one (dot2 x x)) None (Some (FrameError.NotUnit FrameAxis.X (dot2 x x))))
+        (Some FrameError.NotFinite)
+
+abbrev pub moved_to : Frame2 → Point2 Float → Option Frame2
+moved_to f p = cond (is_finite2 (from_origin2 p)) (Some (record { origin = p; x = f.x })) None

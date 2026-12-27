@@ -187,9 +187,12 @@ UNIT = Unit(
         " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
         " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
         "`Cdt::insert`, `InsertionCache::build`: for the error `Lost`, the contracts give no cause. The proofs show that no lookup of `InsertionCache::build` itself fails",
-        "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
-        " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
-        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is between the ends of that side. The proof says only that it is on the line",
+        "`refine_kept`, `refine_kept_observing`: a limit for the rounding error in the test of the angle. `specs/RefineAngles.antt` gives the cause"
+        " why each triangle stays, on the formulas of the machine. `specs/RefineExact.antt` and `specs/RefineReal.antt` give the angle for exact numbers",
+        "`refine_kept`, `refine_kept_observing`: the triangles that have a cause (`Worked` in `specs/RefineAngles.antt`) are the region of the last mesh."
+        " They are the triangles with a new point, and the triangles of the first region that did not change",
+        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
+        "`refine_kept`, `refine_kept_observing`: a new point on a constrained side is not at the place of an end of that side. The proof says that it is on the line and not past an end",
         "`encroaches`: a limit for the rounding error, and the answer when a product or a sum is out of the range of `f64`",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",

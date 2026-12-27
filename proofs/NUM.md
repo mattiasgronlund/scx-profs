@@ -1,42 +1,50 @@
 # Proofs for the rest of `scx-num`: state
 
+Coverage at `15d2deb`: 1515 of the 1603 functions outside `fmath` (94.5 %), and 94.6 % of the lines.
+
+"The text agrees" means that `compare.py` finds no difference at `03e41a6`. A crate can have functions that no rule of the tool accepts:
+its `unit.py` names each of them with the cause (for example 17 functions of `series` and 6 of `matrix`).
+
 Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies, without comments and tests.
 `line` and the first part of `matrix` belong to the work on `scx-algo`.
 
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
-| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text waits for rules in `compare.py` |
-| `units.rs` | 22 | 69 | cert | proved; the text waits for rules in `compare.py` |
-| `invert.rs` | 4 | 16 | cert | proved; the text waits for rules in `compare.py` |
-| `cert.rs` | 22 | 130 | cert | proved; the text waits for rules in `compare.py` |
-| `cert/owed.rs` | 0 | 0 | cert | proved; the text waits for rules in `compare.py` |
-| `cert/debts.rs` | 13 | 87 | cert | proved; the text waits for rules in `compare.py` |
-| `cert/fork.rs` | 37 | 253 | cert | proved; the text waits for rules in `compare.py` |
-| `small_matrix.rs` | 8 | 124 | small | proved; the text waits for rules in `compare.py` |
-| `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
-| `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
-| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text waits for rules in `compare.py` |
-| `transform.rs` | 32 | 224 | place | proved; the text waits for rules in `compare.py` |
-| `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
-| `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
+| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text agrees |
+| `units.rs` | 22 | 69 | cert | proved; the text agrees |
+| `invert.rs` | 4 | 16 | cert | proved; the text agrees |
+| `cert.rs` | 22 | 130 | cert | proved; the text agrees |
+| `cert/owed.rs` | 0 | 0 | cert | proved; the text agrees |
+| `cert/debts.rs` | 13 | 87 | cert | proved; the text agrees |
+| `cert/fork.rs` | 37 | 253 | cert | proved; the text agrees |
+| `small_matrix.rs` | 8 | 124 | small | proved; the text agrees |
+| `polygon.rs` | 3 | 26 | small | proved; the text agrees |
+| `exact_sum.rs` | 6 | 26 | small | proved; the text agrees |
+| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text agrees |
+| `transform.rs` | 32 | 224 | place | proved; the text agrees |
+| `motion2.rs` | 21 | 129 | motion | proved, with `onto`; the text agrees |
+| `motion3.rs` | 7 | 112 | motion | proved; the text agrees |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
-| `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
-| `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text waits for rules in `compare.py` |
-| `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text agrees |
+| `periodic_extent1d.rs` | 20 | 295 | place | proved; the text agrees |
+| `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text agrees |
+| `regularized.rs` | 5 | 127 | solve | proved on doubles; the text agrees |
 | `ordered_solve.rs` | 20 | 436 | ordered, normal2 | proved, with a law on exact numbers for the full answer of `BlockNormal::solve`; the text agrees but for five functions |
-| `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
-| `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
-| `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
+| `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text agrees |
+| `banded.rs` | 5 | 124 | solve | proved; the text agrees |
+| `qp.rs` | 17 | 388 | qp | proved, with laws on exact numbers for the start; no promise that the answer is the minimum; the text agrees |
 | `jet/interval.rs` | 29 | 158 | jet | proved, with laws of analysis; the text agrees |
 | `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | jet | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
 | `union_find.rs` (new on SCX `main`, `d9d18e1004`) | 2 | 18 | fits | proved; the source is on SCX `main` `d9d18e1004`, and `compare.py` must read it there |
-| `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
+| `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text agrees |
 
-Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions of `fmath` and `eft`: `sin_cos_terms`, `exact_product` and `less_product` are proved in
-the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved in `fmath_unit`.
-`Rigid2::onto` can now use `fmath_unit`.
+The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
+`less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
+
+In work: the accuracy of the Jacobi solver (lane `jacobi2`), the bounds of the exact paths of `arcs2d` (lane
+`arcs5`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (lanes `inv950` and
+`svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
+`same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
 `compare.py` stops with an error.
@@ -47,8 +55,8 @@ the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved i
 `vector2d.rs` and `vector3d.rs` are complete (180 functions with the parts of `math.rs` and `tol.rs`), and the texts agree.
 `certified.rs` is complete (crate `certified`, 18 functions), and the text agrees.
 
-The SCX issue https://github.com/tangency-labs/scx/issues/878 is about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`. The maintainers want one
-pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The proofs of these three functions must follow when it is on `main`.
+The SCX issue https://github.com/tangency-labs/scx/issues/878 is about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`. The SCX pull request
+https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direction`. The proofs of the four functions must follow when it is on `main`.
 
 ## Differences between doc comments and code
 
@@ -188,6 +196,25 @@ pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The 
   the bound is 0, but the exact quotient is 1.5u. `certified` proves the bound with 2^-1000 more, for `w_min - err` >= 2^-60.
   Callers: `scx-forms-clearance` (`target.rs`) and `scx-surface` (`pieces.rs`).
 
+- `Rigid2::onto`: "`point` puts `from` exactly on `to`" is false for doubles: (1e20, 1) to (5, 5) gives (0, 0). The proved limit in each coordinate is 2^-52 times the
+  sum of the sizes of the shift and of `to`.
+- `tol.rs`. Only tests call the two functions:
+  - `is_degenerate`: "true when `v` is shorter than `tol`" is false: the zero vector gives `false` for the tolerance 1e-170, and `true` for -1.
+  - `map_to_1d`: a derivative that is a NaN gives a NaN, and the tolerance 1e300 with the derivative 1e-12 gives infinity.
+- `are_perpendicular` has the faults of `angle_between` for long or very unlike vectors.
+- `Extent3d::cone_bound_to`, "the cone holds each direction": from the point 0, the box (8e153, -8e153, 0) to (2.4e154, 8e153, 0) gives the angle 0.0, but a corner is at
+  45 degrees. By rounding, the box (9, -43, 0) to (19, -5, 0) gives an angle one ulp below pi/4, and its corner (19, -5, 0) is at exactly pi/4.
+- `line::in_range` is not sufficient for `angle_between`, which also squares the dot product. `segment_point_angle_to_perp` for the line 0 to (s, 0, 0) and the
+  point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
+- `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
+
+- `Frame::transformed` (measured with the real Rust code):
+  - "`None` when the image is not finite or `a` flattens the frame" is false: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives `None` for k = 2^511, 2^600,
+    2^-400 and 2^-540.
+  - "A scale by any positive number keeps the axes to the bit" is false: a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) gives `None` for e = -1023 to
+    -359 and 516 to 1020. `scx-surface` (`edit.rs`) then says `MapFlattens`.
+- `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
+
 ## Functions with no proof that they end
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
@@ -199,20 +226,19 @@ pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The 
 
 - `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Open: that `turned_back` and
   `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
-  `Accuracy` and `ParamTol`, and `are_parallel` and `are_perpendicular` have no copy.
-- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `Extent3d::cone_bound_to` (it needs `vector3d::asin`, now in `vectors`). Many
-  contracts are formulas on doubles. Open: that `Reach::covering` holds the box on exact numbers, and laws for `ray_entry`, `distance_to_plane` and `planes`.
-  A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
-  Open: `radius_upper` is not below the exact radius (it needs the clause of `Ivl::sub_ulp` about NaN ends).
+  `Accuracy` and `ParamTol` have a copy in `tolerances`.
+- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
+  `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps`, `evaluate`, `cone_bound_to` (`cone_holds`, with explicit error terms),
+  `planes` (`planes_are_box`), `distance_to_plane` (`plane_nearest`, on computed distances) and `radius_upper` (`above`). Open: that `Reach::covering` holds the box on
+  exact numbers, a law for `ray_entry`, and that `radius_upper` is not a NaN for finite input (it needs a promise of `norm3_upper` in `interval`).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
 - `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` still has its own copy of the parts that it uses; it can use the crate `certified`. (`Verdict` of `placement_chain` is another type.)
-  Open: the exact claim of `scaled`. It is proved with the bound times 1 + 2^-51 and 2^-1073 more; 60000 random cases gave no counterexample.
-- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: a rounding limit for `Affine::about` and for
-  the translation of `Affine::rotation`, `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
+  `scaled` holds the exact product from the size 2^-968 (`scaled_holds`). It is open between 2^-970 and 2^-968, and false for some smaller products.
+- Weak contracts from the audit of the `scx-algo` work (its rows 7, 12, 17 to 20 and 27): the rows of `vectors` and `affine` are proved, with these open: `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding. The rows 13, 14, 15, 25 and 30 (`extents`, `ranges`) are proved, with these open:
   `intersect_line` (that `Miss` is correct, the parallel case, `Touch`), `wrap` above 2^50 periods, and results that overflow.
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
@@ -238,7 +264,8 @@ pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The 
 - `num-solve` has one commit that does not build (`d512271`); the next one, `e4fd387`, corrects it.
 - `Affine::is_regular`: `Yes` and `No` are proved for the exact values of the scaled entries, under conditions. Open: that the scale is exact, that its result
   has these conditions, the effect of an entry that the scale flushes to 0, and `Yes` for a ratio between 0 and 2^-500.
-- `Affine::recentred_pair`: the bound is proved finite, but not that it is an upper bound (needs a promise of `Ivl::sub_ulp` in `interval`).
+- `frame.rs`: that `turned` never gives `None` for a good frame and a finite angle, a range of scales that always gives a frame for `transformed`, and the branch of
+  `Affine::about` with the factor 0.125.
 - `Affine::keeps_sizes` has no proof that it ends (`Flatten`).
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
 - The `fmath` session repairs defects of `ordered_solve`, `dense`, `Affine::axis_lengths`, `mesh_edit::crossing`, `PeriodicExtent1d::add_interval`,

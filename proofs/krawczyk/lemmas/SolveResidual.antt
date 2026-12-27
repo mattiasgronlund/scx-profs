@@ -1,0 +1,563 @@
+-- The residuals of `solve4` and `inverse4`, from the inputs only.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+N◌, ◌<◌, ◌^◌
+use Rattle.core.specs.Numbers.F64 as F64
+from Rattle.krawczyk.specs.Elimination use back, backs, columns, eliminated, entry, inverse_rows, joined, nth, row_at, solution, tiny_pivot, turn4, with_unit
+from Rattle.krawczyk.specs.Inverses use largest_of, scale_from, singular, smax, zero_float
+from Rattle.krawczyk.specs.Lemmas.FiniteSolution use finite_system
+from Rattle.krawczyk.specs.Lemmas.Residuals use rows_near, solved
+from Rattle.krawczyk.specs.Lemmas.RoundedRows use Inv, IsLimit, limit
+from Rattle.krawczyk.specs.Lemmas.RoundedSteps use Fine, held_power, small_product, wide_range
+from Rattle.krawczyk.specs.Lemmas.RowSteps use item, not_ok, ok_inj
+from Rattle.krawczyk.specs.Residual use
+    AllFinite, AtMost, InvertsFinitely, Moderate, NearlyInverts, NearlySolves, RowsAtMost, SolvesFinitely, applied, column_of,
+    residual_limit, total, unit_entry
+from Rattle.krawczyk.specs.Scaled use one
+from RattleFloats.Ieee use Float, binary64, fin, fits, lt, mul
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use abs_val, lt_iff, mul_val, val-zero
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use pos
+from native.List use get_elem?, length, replicate, set, take
+from native.Rat.Dec use T
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs_nonneg, abs_of_nonneg
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The largest entry
+
+-- `r` is a float, at least `m` and at least the size of each number `v` with `P v`. It is not above a limit of all these.
+record Largest (m : Float) (P : Float → Type 0) (r : Float) : Type 0 where
+  pub good : Good r
+  pub from : val m ≤ val r
+  pub each : (v : Float) → P v → abs (val v) ≤ val r
+  pub least : (G : ℚ) → val m ≤ G → ((v : Float) → P v → abs (val v) ≤ G) → val r ≤ G
+
+abs_good : (x : Float) → Good x → Good (F64.abs x) × (val (F64.abs x) ≡ abs (val x))
+unfolding fits
+abs_good (fin s n e) X = let (finite, is) = abs_val (fin s n e) X.0 in ((finite, X.1), is)
+abs_good (RattleFloats.Ieee.nan _ _ _) X = absurd X.0
+abs_good (RattleFloats.Ieee.inf _) X = absurd X.0
+
+larger : (m x : Float) → Good m → Good x → Largest m (λ v. v ≡ x) (smax m (F64.abs x))
+larger m x M X =
+    let (A, is) = abs_good x X in go (lt (F64.abs x) m) refl A is
+  where
+    not_less : lt (F64.abs x) m ≡ false → Good (F64.abs x) → ¬ (¬ (val m ≤ val (F64.abs x)))
+    not_less test A less = subst T test ((lt_iff (F64.abs x) m A.0 M.0).1 less)
+
+    go : (t : Bool) → lt (F64.abs x) m ≡ t → Good (F64.abs x) → val (F64.abs x) ≡ abs (val x) → Largest m (λ v. v ≡ x) (cond t m (F64.abs x))
+    go true test A is = record {
+        good = M;
+        from = lin tt (reify atom) unfold follows in tt;
+        each = λ v same. lin (ap (λ v. abs (val v)) same & is & (lt_iff (F64.abs x) m A.0 M.0).0 (T_of_true _ test)) (reify atom) unfold follows in tt;
+        least = λ G low _. low;
+      }
+    go false test A is = record {
+        good = A;
+        from = lin (not_less test A) (reify atom) unfold follows in tt;
+        each = λ v same. lin (ap (λ v. abs (val v)) same & is) (reify atom) unfold follows in tt;
+        least = λ G _ all. lin (is & all x refl) (reify atom) unfold follows in tt;
+      }
+
+abbrev In : List Float → Float → Type 0
+In row v = (j : ℕ) × (get_elem? row j ≡ some v)
+
+abbrev InRows : List (List Float) → Float → Type 0
+InRows a v = (i : ℕ) × (row : List Float) × (get_elem? a i ≡ some row) × In row v
+
+largest_is : (m : Float) (row : List Float) → Good m → ((v : Float) → In row v → Good v) → Largest m (In row) (largest_of m row)
+largest_is m [] M all = record {
+    good = M;
+    from = lin tt (reify atom) unfold follows in tt;
+    each = λ v (j, at). absurd (grind only (at));
+    least = λ G low _. low;
+  }
+largest_is m (x ∷ row) M all =
+    let first = larger m x M (all x (0, refl)) in
+    let next = largest_is (smax m (F64.abs x)) row first.good (λ v (j, at). all v (suc j, at)) in
+    record {
+      good = next.good;
+      from = lin (first.from & next.from) (reify atom) unfold follows in tt;
+      each = λ v (j, at). each j v at first next;
+      least = λ G low every. next.least G (first.least G low (λ v same. every v (0, ap some (sym same)))) (λ v (j, at). every v (suc j, at));
+    }
+  where
+    each : (j : ℕ) (v : Float) → get_elem? (x ∷ row) j ≡ some v → Largest m (λ v. v ≡ x) (smax m (F64.abs x))
+        → Largest (smax m (F64.abs x)) (In row) (largest_of (smax m (F64.abs x)) row) → abs (val v) ≤ val (largest_of (smax m (F64.abs x)) row)
+    each zero v at first next = lin (first.each v (sym (some_inj.0 at)) & next.from) (reify atom) unfold follows in tt
+    each (suc j) v at first next = next.each v (j, at)
+
+take_four : (row more : List Float) → length row ≡ 4 → take 4 (row ++ more) ≡ row
+take_four [] more four = absurd omega
+take_four (x₀ ∷ []) more four = absurd omega
+take_four (x₀ ∷ x₁ ∷ []) more four = absurd omega
+take_four (x₀ ∷ x₁ ∷ x₂ ∷ []) more four = absurd omega
+take_four (x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ []) more four = refl
+take_four (x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ _ ∷ _) more four = absurd omega
+
+abbrev Fours : List (List Float) → Type 0
+Fours a = (i : ℕ) (row : List Float) → get_elem? a i ≡ some row → length row ≡ 4
+
+scale_is : (m : Float) (a : List (List Float)) → Good m → Fours a → ((v : Float) → InRows a v → Good v) → Largest m (InRows a) (scale_from m a)
+scale_is m [] M wide all = record {
+    good = M;
+    from = lin tt (reify atom) unfold follows in tt;
+    each = λ v (i, row, at, _). absurd (grind only (at));
+    least = λ G low _. low;
+  }
+scale_is m (row ∷ a) M wide all =
+    let same : largest_of m (take 4 row) ≡ largest_of m row = ap (largest_of m) (whole row (wide 0 row refl)) in
+    let first = largest_is m row M (λ v at. all v (0, row, refl, at)) in
+    subst (λ l. Largest m (InRows (row ∷ a)) (scale_from l a)) (sym same)
+      (joined_up first (scale_is (largest_of m row) a first.good (λ i. wide (suc i)) (λ v (i, r, at, in_row). all v (suc i, r, at, in_row))))
+  where
+    whole : (row : List Float) → length row ≡ 4 → take 4 row ≡ row
+    whole row four = ap (take 4) (sym (none_after row)) ∙ take_four row [] four
+      where
+        none_after : (l : List Float) → l ++ [] ≡ l
+        none_after [] = refl
+        none_after (x ∷ l) = ap (λ l. x ∷ l) (none_after l)
+
+    joined_up : Largest m (In row) (largest_of m row) → Largest (largest_of m row) (InRows a) (scale_from (largest_of m row) a)
+        → Largest m (InRows (row ∷ a)) (scale_from (largest_of m row) a)
+    joined_up first next = record {
+        good = next.good;
+        from = lin (first.from & next.from) (reify atom) unfold follows in tt;
+        each = λ v (i, r, at, in_row). each i r v at in_row;
+        least = λ G low every. next.least G (first.least G low (λ v at. every v (0, row, refl, at))) (λ v (i, r, at, in_row). every v (suc i, r, at, in_row));
+      }
+      where
+        each : (i : ℕ) (r : List Float) (v : Float) → get_elem? (row ∷ a) i ≡ some r → In r v → abs (val v) ≤ val (scale_from (largest_of m row) a)
+        each zero r v at in_row = lin (first.each v (subst (λ r. In r v) (sym (some_inj.0 at)) in_row) & next.from) (reify atom) unfold follows in tt
+        each (suc i) r v at in_row = next.each v (i, r, at, in_row)
+
+zero_val : val zero_float ≡ 𝟘
+zero_val = val-zero false (pos 0)
+
+zero_good : Good zero_float
+unfolding fits
+zero_good = (tt, tt)
+
+-- A float up to 2^1020 is a limit for the elimination.
+limit_is : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ nat (2 ^ 1020) → IsLimit (val s)
+limit_is s S low high = (λ c. held_power s c S, low, high)
+
+-- 1e-13 times the scale
+tiny_val : (𝟘 ≤ val tiny_pivot) × (val tiny_pivot ≤ 𝟙)
+unfolding val
+tiny_val = (//_nonneg _ _, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+test_is : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ nat (2 ^ 1020)
+    → IsFinite (mul binary64 tiny_pivot s) × (𝟘 ≤ val (mul binary64 tiny_pivot s))
+test_is s S low high =
+    let (t_0, t_1) = tiny_val in
+    let size = small_product (val tiny_pivot) (val s) (nat (2 ^ 1020))
+          (lin (abs_of_nonneg ℚ_algebra (val tiny_pivot) t_0 & t_1) (reify atom) unfold follows in tt)
+          (lin (abs_of_nonneg ℚ_algebra (val s) low & high) (reify atom) unfold follows in tt) in
+    let (finite, is) = mul_val binary64 tiny_pivot s tt S.0 (wide_range _ (lin (size & //_nonneg (2 ^ 1020) 1) (reify atom) unfold follows in tt)) in
+    (finite, subst (λ x. 𝟘 ≤ x) (sym is) (fl_nonneg binary64 _ (lin (t_0 ✕ low) (reify atom) unfold follows in tt)))
+
+-- ---- A matrix with right sides
+
+nth_first : (x y : List Float) (j : ℕ) → j < length x → nth (x ++ y) j ≡ nth x j
+nth_first [] y j less = absurd omega
+nth_first (v ∷ x) y zero less = refl
+nth_first (v ∷ x) y (suc j) less = nth_first x y j omega
+
+nth_second : (x y : List Float) (n k : ℕ) → length x ≡ n → nth (x ++ y) (n +N k) ≡ nth y k
+nth_second [] y n k is = ap (nth y) (omega only (is))
+nth_second (v ∷ x) y zero k is = absurd omega
+nth_second (v ∷ x) y (suc n) k is =
+    ap (nth (v ∷ (x ++ y))) {x = suc n +N k} {y = suc (n +N k)} omega ∙ nth_second x y n k omega
+
+length_both : (x y : List Float) → length (x ++ y) ≡ length x +N length y
+length_both [] y = omega
+length_both (v ∷ x) y = let is = length_both x y in omega only (is)
+
+-- The four numbers of a back substitution
+back_total : (u : List (List Float)) (k : ℕ) → total (back u k 4) ≡ abs (solved u k 0) + (abs (solved u k 1) + (abs (solved u k 2) + (abs (solved u k 3) + 𝟘)))
+unfolding back
+back_total u k = refl
+
+back_applied : (u : List (List Float)) (k : ℕ) (row : List Float) → length row ≡ 4
+    → applied row (back u k 4)
+      ≡ val (nth row 0) * solved u k 0 + (val (nth row 1) * solved u k 1 + (val (nth row 2) * solved u k 2 + (val (nth row 3) * solved u k 3 + 𝟘)))
+unfolding back
+back_applied u k [] four = absurd omega
+back_applied u k (x₀ ∷ []) four = absurd omega
+back_applied u k (x₀ ∷ x₁ ∷ []) four = absurd omega
+back_applied u k (x₀ ∷ x₁ ∷ x₂ ∷ []) four = absurd omega
+back_applied u k (x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ []) four = refl
+back_applied u k (x₀ ∷ x₁ ∷ x₂ ∷ x₃ ∷ _ ∷ _) four = absurd omega
+
+mod _ (a m : List (List Float)) (e : ℕ → List Float) (k n : ℕ) (k_n : k < n) (four : length a ≡ 4) (wide : Fours a) (four_m : length m ≡ 4)
+    (m_is : (i : ℕ) → i < 4 → row_at m i ≡ row_at a i ++ e i) (e_n : (i : ℕ) → i < 4 → length (e i) ≡ n)
+    (a_good : (v : Float) → InRows a v → Good v) (B : ℚ) (B_limit : IsLimit B) (right : (i : ℕ) → i < 4 → Fine B (nth (e i) k))
+    (same_scale : scale_from zero_float m ≡ scale_from zero_float a) (small : val (scale_from zero_float a) ≤ nat (2 ^ 1020)) where
+  abbrev s : Float
+  s = scale_from zero_float a
+
+  largest : Largest zero_float (InRows a) s
+  largest = scale_is zero_float a zero_good wide a_good
+
+  s_0 : 𝟘 ≤ val s
+  s_0 = lin (largest.from & zero_val) (reify atom) unfold follows in tt
+
+  row_4 : (i : ℕ) → i < 4 → length (row_at a i) ≡ 4
+  row_4 i less =
+      let (row, at) = item a i (omega only (less, four)) in
+      ap (λ o. length (elim o [ some row ↦ row | none ↦ [] ])) at ∙ wide i row at
+
+  in_rows : (i j : ℕ) → i < 4 → j < 4 → InRows a (entry a i j)
+  in_rows i j i_4 j_4 =
+      let (row, at) = item a i (omega only (i_4, four)) in
+      let is : row_at a i ≡ row = ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) at in
+      let (v, at_v) = item row j (omega only (j_4, wide i row at)) in
+      let is_v : nth row j ≡ v = ap (λ o. elim o [ some v ↦ v | none ↦ zero_float ]) at_v in
+      (i, row, at, (j, at_v ∙ ap some (sym is_v ∙ ap (λ row. nth row j) (sym is))))
+
+  left_is : (i j : ℕ) → i < 4 → j < 4 → entry m i j ≡ entry a i j
+  left_is i j i_4 j_4 = ap (λ row. nth row j) (m_is i i_4) ∙ nth_first (row_at a i) (e i) j (omega only (j_4, row_4 i i_4))
+
+  right_is : (i : ℕ) → i < 4 → entry m i (4 +N k) ≡ nth (e i) k
+  right_is i i_4 = ap (λ row. nth row (4 +N k)) (m_is i i_4) ∙ nth_second (row_at a i) (e i) 4 k (row_4 i i_4)
+
+  once : (x : Float) (M : ℚ) → Fine M x → Fine (nat (2 ^ 0) * M) x
+  once x M (X, size) = (X, lin size (reify atom) unfold follows in tt)
+
+  left_fine : (i j : ℕ) → i < 4 → j < 4 → Fine (nat (2 ^ 0) * val s) (entry m i j)
+  left_fine i j i_4 j_4 =
+      let there = in_rows i j i_4 j_4 in
+      subst (Fine (nat (2 ^ 0) * val s)) (sym (left_is i j i_4 j_4)) (once (entry a i j) (val s) (a_good _ there, largest.each _ there))
+
+  start : Inv (4 +N k) (4 +N n) (val s) B 0 m
+  start = record {
+      rows = four_m;
+      wide = λ i less. ap length (m_is i less) ∙ length_both (row_at a i) (e i) ∙ (let x = row_4 i less in let y = e_n i less in omega only (x, y));
+      open_ = λ i j _ i_4 _ used. elim used [
+        | inl j_4 ↦ subst (λ M. Fine (nat (2 ^ 0) * M) (entry m i j)) (sym (Rattle.krawczyk.specs.Lemmas.Residuals.limit_left (val s) B j j_4)) (left_fine i j i_4 j_4)
+        | inr is ↦ subst (λ j. Fine (nat (2 ^ 0) * limit (val s) B j) (entry m i j)) (sym is)
+            (subst (λ M. Fine (nat (2 ^ 0) * M) (entry m i (4 +N k))) (sym (Rattle.krawczyk.specs.Lemmas.Residuals.limit_right (val s) B (4 +N k) omega))
+              (subst (Fine (nat (2 ^ 0) * B)) (sym (right_is i i_4)) (once _ B (right i i_4))))
+      ];
+      closed = λ i j less. absurd omega;
+      diagonal = λ i less. absurd omega;
+    }
+
+  pub system_near : (u : List (List Float)) → eliminated m ≡ Ok u → ((j : ℕ) → j < 4 → IsFinite (nth (back u k 4) j))
+      → (i : ℕ) → i < 4
+      → abs (applied (row_at a i) (back u k 4) - val (nth (e i) k)) ≤ residual_limit (val s) B (total (back u k 4))
+  system_near u is finite i less =
+      let (t, t_0) = test_is s largest.good s_0 small in
+      let near = rows_near k (4 +N n) (val s) B (omega only (k_n)) (limit_is s largest.good s_0 small) B_limit s t t_0 m u
+            (ap (λ s. columns s 4 m) (sym same_scale) ∙ is) start finite i less in
+      let same : (j : ℕ) → j < 4 → val (entry a i j) ≡ val (entry m i j) = λ j j_4. ap val (sym (left_is i j less j_4)) in
+      moved _ _ _ _ _ _
+        (back_applied u k (row_at a i) (row_4 i less)
+          ∙ (λ h. same 0 omega h * solved u k 0 + (same 1 omega h * solved u k 1 + (same 2 omega h * solved u k 2 + (same 3 omega h * solved u k 3 + 𝟘)))))
+        (ap val (sym (right_is i less))) (back_total u k) near
+    where
+      moved : (x x' y y' z z' : ℚ) → x ≡ x' → y ≡ y' → z ≡ z' → abs (x' - y') ≤ residual_limit (val s) B z' → abs (x - y) ≤ residual_limit (val s) B z
+      moved x x' y y' z z' ex ey ez h =
+          subst (λ x. abs (x - y) ≤ residual_limit (val s) B z) (sym ex)
+            (subst (λ y. abs (x' - y) ≤ residual_limit (val s) B z) (sym ey) (subst (λ z. abs (x' - y') ≤ residual_limit (val s) B z) (sym ez) h))
+
+  pub system_finite : 1 // (2 ^ 400) ≤ val (scale_from zero_float a) → val (scale_from zero_float a) ≤ nat (2 ^ 400) → B ≤ nat (2 ^ 400)
+      → (u : List (List Float)) → eliminated m ≡ Ok u → (j : ℕ) → j < 4 → IsFinite (nth (back u k 4) j)
+  system_finite low high B_high u is =
+      let (t, t_0) = test_is s largest.good s_0 small in
+      finite_system k (4 +N n) B (omega only (k_n)) s largest.good low high B_limit B_high t t_0 m u (ap (λ s. columns s 4 m) (sym same_scale) ∙ is) start
+
+-- ---- `solve4`
+
+abbrev pub Fits : List Float → Type 0
+Fits b = (i : ℕ) (v : Float) → get_elem? b i ≡ some v → T (fits binary64 v)
+
+abbrev pub FitRows : List (List Float) → Type 0
+FitRows a = (i : ℕ) (row : List Float) → get_elem? a i ≡ some row → Fits row
+
+limit_mono : (g G b B X : ℚ) → g ≤ G → b ≤ B → 𝟘 ≤ X → residual_limit g b X ≤ residual_limit G B X
+limit_mono g G b B X first second X_0 = lin (first & second & X_0 ✕ first) (reify atom) unfold follows in tt
+
+total_nonneg : (x : List Float) → 𝟘 ≤ total x
+total_nonneg [] = //_nonneg 0 1
+total_nonneg (v ∷ x) = lin (abs_nonneg ℚ_algebra (val v) & total_nonneg x) (reify atom) unfold follows in tt
+
+-- The scale of the matrix is at most a limit of its entries.
+scale_least : (a : List (List Float)) (G : ℚ) → length a ≡ 4 → Fours a → FitRows a → RowsAtMost G a
+    → ((v : Float) → InRows a v → Good v) × (val (scale_from zero_float a) ≤ G)
+scale_least a G four wide fit most =
+    let (row, at) = item a 0 (omega only (four)) in
+    let (v, at_v) = item row 0 (omega only (wide 0 row at)) in
+    let G_0 : val zero_float ≤ G = lin (zero_val & abs_nonneg ℚ_algebra (val v) & (most 0 0 v (row, at, at_v)).1) (reify atom) unfold follows in tt in
+    let good : (v : Float) → InRows a v → Good v = λ v (i, row, at, (j, at_v)). ((most i j v (row, at, at_v)).0, fit i row at j v at_v) in
+    (good, (scale_is zero_float a zero_good wide good).least G G_0 (λ v (i, row, at, (j, at_v)). (most i j v (row, at, at_v)).1))
+
+row_joined : (a : List (List Float)) (b : List Float) (i : ℕ) → length a ≡ length b → i < length a → row_at (joined a b) i ≡ row_at a i ++ [ nth b i ]
+row_joined [] b i same less = absurd omega
+row_joined (row ∷ a) [] i same less = absurd omega
+row_joined (row ∷ a) (v ∷ b) zero same less = refl
+row_joined (row ∷ a) (v ∷ b) (suc i) same less = row_joined a b i omega omega
+
+length_joined : (a : List (List Float)) (b : List Float) → length a ≡ length b → length (joined a b) ≡ length a
+length_joined [] b same = refl
+length_joined (row ∷ a) [] same = absurd omega
+length_joined (row ∷ a) (v ∷ b) same = ap suc (length_joined a b omega)
+
+take_more : (row more : List Float) → length row ≡ 4 → take 4 (row ++ more) ≡ take 4 row
+take_more row more four = take_four row more four ∙ sym (ap (take 4) (sym (whole row)) ∙ take_four row [] four)
+  where
+    whole : (l : List Float) → l ++ [] ≡ l
+    whole [] = refl
+    whole (x ∷ l) = ap (λ l. x ∷ l) (whole l)
+
+-- The first four columns decide the scale.
+scale_joined : (a : List (List Float)) (b : List Float) (m : Float) → length a ≡ length b → Fours a → scale_from m (joined a b) ≡ scale_from m a
+scale_joined [] b m same wide = refl
+scale_joined (row ∷ a) [] m same wide = absurd omega
+scale_joined (row ∷ a) (v ∷ b) m same wide =
+    ap (λ l. scale_from (largest_of m l) (joined a b)) (take_more row [ v ] (wide 0 row refl))
+    ∙ scale_joined a b (largest_of m (take 4 row)) omega (λ i. wide (suc i))
+
+back_item : (u : List (List Float)) (k j : ℕ) → j < 4 → get_elem? (back u k 4) j ≡ some (nth (back u k 4) j)
+unfolding back
+back_item u k zero less = refl
+back_item u k (suc zero) less = refl
+back_item u k (suc (suc zero)) less = refl
+back_item u k (suc (suc (suc zero))) less = refl
+back_item u k (suc (suc (suc (suc j)))) less = absurd omega
+
+row_is : (a : List (List Float)) (i : ℕ) (row : List Float) → get_elem? a i ≡ some row → row_at a i ≡ row
+row_is a i row at = ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) at
+
+item_is : (b : List Float) (i : ℕ) (v : Float) → get_elem? b i ≡ some v → nth b i ≡ v
+item_is b i v at = ap (λ o. elim o [ some v ↦ v | none ↦ zero_float ]) at
+
+-- The scale is at least each entry.
+scale_low : (a : List (List Float)) → length a ≡ 4 → Fours a → FitRows a → Moderate a → 1 // (2 ^ 400) ≤ val (scale_from zero_float a)
+scale_low a four wide fit (most, (i, j, v, (row, at, at_v), low)) =
+    let (good, _) = scale_least a (nat (2 ^ 400)) four wide fit most in
+    lin (low & (scale_is zero_float a zero_good wide good).each v (i, row, at, (j, at_v))) (reify atom) unfold follows in tt
+
+high_top : nat (2 ^ 400) ≤ nat (2 ^ 1020)
+high_top = lin tt (reify atom) unfold follows in tt
+
+back_length : (u : List (List Float)) (k : ℕ) → length (back u k 4) ≡ 4
+unfolding back
+back_length u k = refl
+
+finite_items : (u : List (List Float)) (k : ℕ) → ((j : ℕ) → j < 4 → IsFinite (nth (back u k 4) j)) → AllFinite (back u k 4)
+finite_items u k each j v at =
+    let less : j < 4 = subst (λ n. j < n) (back_length u k) (Rattle.krawczyk.specs.Lemmas.RowSteps.below_length (back u k 4) j v at) in
+    subst IsFinite (some_inj.0 (sym (back_item u k j less) ∙ at)) (each j less)
+
+mod _ (a : List (List Float)) (b : List Float) (four : length a ≡ 4) (wide : Fours a) (four_b : length b ≡ 4) (fit : FitRows a) (fit_b : Fits b)
+    (G B : ℚ) (G_top : G ≤ nat (2 ^ 1020)) (B_top : B ≤ nat (2 ^ 1020)) (most : RowsAtMost G a) (most_b : AtMost B b)
+    (u : List (List Float)) (is : eliminated (joined a b) ≡ Ok u) where
+  good : (v : Float) → InRows a v → Good v
+  good = (scale_least a G four wide fit most).0
+
+  scale : val (scale_from zero_float a) ≤ G
+  scale = (scale_least a G four wide fit most).1
+
+  -- The largest entry of b
+  abbrev l : Float
+  l = largest_of zero_float b
+
+  of_b : Largest zero_float (In b) l
+  of_b = largest_is zero_float b zero_good (λ v (j, at). ((most_b j v at).0, fit_b j v at))
+
+  l_B : val l ≤ B
+  l_B =
+      let (v, at) = item b 0 (omega only (four_b)) in
+      of_b.least B (lin (zero_val & abs_nonneg ℚ_algebra (val v) & (most_b 0 v at).1) (reify atom) unfold follows in tt) (λ v (j, at). (most_b j v at).1)
+
+  l_limit : IsLimit (val l)
+  l_limit = limit_is l of_b.good (lin (of_b.from & zero_val) (reify atom) unfold follows in tt) (lin (l_B & B_top) (reify atom) unfold follows in tt)
+
+  same : length a ≡ length b
+  same = four ∙ sym four_b
+
+  right : (i : ℕ) → i < 4 → Fine (val l) (nth b i)
+  right i less =
+      let (v, at) = item b i (omega only (less, four_b)) in
+      subst (Fine (val l)) (sym (item_is b i v at)) (((most_b i v at).0, fit_b i v at), of_b.each v (i, at))
+
+  rows_joined : (i : ℕ) → i < 4 → row_at (joined a b) i ≡ row_at a i ++ [ nth b i ]
+  rows_joined i less = row_joined a b i same (omega only (less, four))
+
+  small : val (scale_from zero_float a) ≤ nat (2 ^ 1020)
+  small = lin (scale & G_top) (reify atom) unfold follows in tt
+
+  solved_near : AllFinite (back u 0 4) → (i : ℕ) (row : List Float) (v : Float) → get_elem? a i ≡ some row → get_elem? b i ≡ some v
+      → abs (applied row (back u 0 4) - val v) ≤ residual_limit G B (total (back u 0 4))
+  solved_near finite i row v at at_b =
+      let i_4 : i < 4 = subst (λ n. i < n) four (Rattle.krawczyk.specs.Lemmas.RowSteps.below_length a i row at) in
+      let near = system_near a (joined a b) (λ i. [ nth b i ]) 0 1 omega four wide (length_joined a b same ∙ four) rows_joined (λ i less. refl) good (val l)
+            l_limit right (scale_joined a b zero_float same wide) small u is (λ j less. finite j _ (back_item u 0 j less)) i i_4 in
+      let limit = limit_mono (val (scale_from zero_float a)) G (val l) B (total (back u 0 4)) scale l_B (total_nonneg (back u 0 4)) in
+      subst (λ row. abs (applied row (back u 0 4) - val v) ≤ residual_limit G B (total (back u 0 4))) (row_is a i row at)
+        (subst (λ v. abs (applied (row_at a i) (back u 0 4) - val v) ≤ residual_limit G B (total (back u 0 4))) (item_is b i v at_b)
+          (lin (near & limit) (reify atom) unfold follows in tt))
+
+  solved_finite : 1 // (2 ^ 400) ≤ val (scale_from zero_float a) → G ≤ nat (2 ^ 400) → B ≤ nat (2 ^ 400) → AllFinite (back u 0 4)
+  solved_finite low G_high B_high = finite_items u 0
+      (system_finite a (joined a b) (λ i. [ nth b i ]) 0 1 omega four wide (length_joined a b same ∙ four) rows_joined (λ i less. refl) good (val l)
+        l_limit right (scale_joined a b zero_float same wide) small low (lin (scale & G_high) (reify atom) unfold follows in tt)
+        (lin (l_B & B_high) (reify atom) unfold follows in tt) u is)
+
+-- What holds for the back substitution of each `Ok` holds for the result.
+of_solution : (P : List Float → Type 0) (a : List (List Float)) (b x : List Float) → solution a b ≡ Ok x
+    → ((u : List (List Float)) → eliminated (joined a b) ≡ Ok u → P (back u 0 4)) → P x
+of_solution P a b x is each = go (eliminated (joined a b)) refl is
+  where
+    go : (r : Result (List (List Float)) Float) → eliminated (joined a b) ≡ r
+        → elim r [ Ok m ↦ Ok (back m 0 4) | Err pivot ↦ Err (singular pivot) ] ≡ Ok x → P x
+    go (Err pivot) at is = absurd (not_ok is)
+    go (Ok u) at is = subst P (ok_inj is) (each u at)
+
+pub solve_near : (a : List (List Float)) (b x : List Float) → length a ≡ 4 → Fours a → length b ≡ 4 → FitRows a → Fits b
+    → solution a b ≡ Ok x → NearlySolves a b x
+solve_near a b x four wide four_b fit fit_b is = of_solution (NearlySolves a b) a b x is
+    (λ u is G B G_top B_top most most_b. solved_near a b four wide four_b fit fit_b G B G_top B_top most most_b u is)
+
+pub solve_finite : (a : List (List Float)) (b x : List Float) → length a ≡ 4 → Fours a → length b ≡ 4 → FitRows a → Fits b
+    → solution a b ≡ Ok x → SolvesFinitely a b x
+solve_finite a b x four wide four_b fit fit_b is = of_solution (SolvesFinitely a b) a b x is
+    (λ u is moderate most_b. let (most, some_) = moderate in
+      solved_finite a b four wide four_b fit fit_b (nat (2 ^ 400)) (nat (2 ^ 400)) high_top high_top most most_b u is
+        (scale_low a four wide fit moderate) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt))
+
+-- ---- `inverse4`
+
+abbrev unit_row : ℕ → List Float
+unit_row i = set (replicate 4 zero_float) i one
+
+one_val : val one ≡ 𝟙
+unfolding val
+one_val = refl
+
+one_good : Good one
+unfolding fits
+one_good = (tt, tt)
+
+one_top : 𝟙 ≤ nat (2 ^ 1020)
+one_top = lin tt (reify atom) unfold follows in tt
+
+unit_limit : IsLimit 𝟙
+unit_limit = subst IsLimit one_val (limit_is one one_good (lin one_val (reify atom) unfold follows in tt) (lin (one_val & one_top) (reify atom) unfold follows in tt))
+
+unit_length : (i : ℕ) → length (unit_row i) ≡ 4
+unfolding replicate
+unit_length zero = refl
+unit_length (suc zero) = refl
+unit_length (suc (suc zero)) = refl
+unit_length (suc (suc (suc zero))) = refl
+unit_length (suc (suc (suc (suc i)))) = refl
+
+zero_fine : Fine 𝟙 zero_float
+zero_fine = (zero_good, subst (λ x. abs x ≤ 𝟙) (sym zero_val) (lin (abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1)) (reify atom) unfold follows in tt))
+
+one_fine : Fine 𝟙 one
+one_fine = (one_good, subst (λ x. abs x ≤ 𝟙) (sym one_val) (lin (abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1)) (reify atom) unfold follows in tt))
+
+unit_fine : (i k : ℕ) → i < 4 → k < 4 → Fine 𝟙 (nth (unit_row i) k) × (val (nth (unit_row i) k) ≡ unit_entry i k)
+unfolding replicate
+unit_fine zero zero _ _ = (one_fine, one_val)
+unit_fine zero (suc zero) _ _ = (zero_fine, zero_val)
+unit_fine zero (suc (suc zero)) _ _ = (zero_fine, zero_val)
+unit_fine zero (suc (suc (suc zero))) _ _ = (zero_fine, zero_val)
+unit_fine (suc zero) zero _ _ = (zero_fine, zero_val)
+unit_fine (suc zero) (suc zero) _ _ = (one_fine, one_val)
+unit_fine (suc zero) (suc (suc zero)) _ _ = (zero_fine, zero_val)
+unit_fine (suc zero) (suc (suc (suc zero))) _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc zero)) zero _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc zero)) (suc zero) _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc zero)) (suc (suc zero)) _ _ = (one_fine, one_val)
+unit_fine (suc (suc zero)) (suc (suc (suc zero))) _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc (suc zero))) zero _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc (suc zero))) (suc zero) _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc (suc zero))) (suc (suc zero)) _ _ = (zero_fine, zero_val)
+unit_fine (suc (suc (suc zero))) (suc (suc (suc zero))) _ _ = (one_fine, one_val)
+unit_fine (suc (suc (suc (suc i)))) _ less _ = absurd omega
+unit_fine _ (suc (suc (suc (suc k)))) _ less = absurd omega
+
+row_unit : (i₀ : ℕ) (a : List (List Float)) (i : ℕ) → i < length a → row_at (with_unit i₀ a) i ≡ row_at a i ++ unit_row (i +N i₀)
+row_unit i₀ [] i less = absurd omega
+row_unit i₀ (row ∷ a) zero less = ap (λ n. row ++ unit_row n) {x = i₀} {y = 0 +N i₀} omega
+row_unit i₀ (row ∷ a) (suc i) less = row_unit (suc i₀) a i omega ∙ ap (λ n. row_at a i ++ unit_row n) omega
+
+length_unit : (i₀ : ℕ) (a : List (List Float)) → length (with_unit i₀ a) ≡ length a
+length_unit i₀ [] = refl
+length_unit i₀ (row ∷ a) = ap suc (length_unit (suc i₀) a)
+
+scale_unit : (i₀ : ℕ) (a : List (List Float)) (m : Float) → Fours a → scale_from m (with_unit i₀ a) ≡ scale_from m a
+scale_unit i₀ [] m wide = refl
+scale_unit i₀ (row ∷ a) m wide =
+    ap (λ l. scale_from (largest_of m l) (with_unit (suc i₀) a)) (take_more row (unit_row i₀) (wide 0 row refl))
+    ∙ scale_unit (suc i₀) a (largest_of m (take 4 row)) (λ i. wide (suc i))
+
+-- Column k of the result is the back substitution for the right side k.
+column_is : (u : List (List Float)) (k : ℕ) → k < 4 → column_of (turn4 (backs u)) k ≡ back u k 4
+unfolding back
+column_is u zero less = refl
+column_is u (suc zero) less = refl
+column_is u (suc (suc zero)) less = refl
+column_is u (suc (suc (suc zero))) less = refl
+column_is u (suc (suc (suc (suc k)))) less = absurd omega
+
+mod _ (a : List (List Float)) (four : length a ≡ 4) (wide : Fours a) (fit : FitRows a) (G : ℚ) (G_top : G ≤ nat (2 ^ 1020)) (most : RowsAtMost G a)
+    (u : List (List Float)) (is : eliminated (with_unit 0 a) ≡ Ok u) (k : ℕ) (k_4 : k < 4) where
+  rows_unit : (i : ℕ) → i < 4 → row_at (with_unit 0 a) i ≡ row_at a i ++ unit_row i
+  rows_unit i less = row_unit 0 a i (omega only (less, four)) ∙ ap (λ n. row_at a i ++ unit_row n) omega
+
+  scale_1 : val (scale_from zero_float a) ≤ nat (2 ^ 1020)
+  scale_1 = lin ((scale_least a G four wide fit most).1 & G_top) (reify atom) unfold follows in tt
+
+  column_near : AllFinite (back u k 4) → (i : ℕ) (row : List Float) → get_elem? a i ≡ some row
+      → abs (applied row (back u k 4) - unit_entry i k) ≤ residual_limit G 𝟙 (total (back u k 4))
+  column_near finite i row at =
+      let i_4 : i < 4 = subst (λ n. i < n) four (Rattle.krawczyk.specs.Lemmas.RowSteps.below_length a i row at) in
+      let (good, scale) = scale_least a G four wide fit most in
+      let near = system_near a (with_unit 0 a) unit_row k 4 k_4 four wide (length_unit 0 a ∙ four) rows_unit (λ i _. unit_length i) good 𝟙 unit_limit
+            (λ i less. (unit_fine i k less k_4).0) (scale_unit 0 a zero_float wide) scale_1 u is (λ j less. finite j _ (back_item u k j less)) i i_4 in
+      let limit = limit_mono (val (scale_from zero_float a)) G 𝟙 𝟙 (total (back u k 4)) scale (lin tt (reify atom) unfold follows in tt) (total_nonneg (back u k 4)) in
+      subst (λ row. abs (applied row (back u k 4) - unit_entry i k) ≤ residual_limit G 𝟙 (total (back u k 4))) (row_is a i row at)
+        (subst (λ v. abs (applied (row_at a i) (back u k 4) - v) ≤ residual_limit G 𝟙 (total (back u k 4))) (unit_fine i k i_4 k_4).1
+          (lin (near & limit) (reify atom) unfold follows in tt))
+
+  column_finite : 1 // (2 ^ 400) ≤ val (scale_from zero_float a) → G ≤ nat (2 ^ 400) → AllFinite (back u k 4)
+  column_finite low G_high = finite_items u k
+      (system_finite a (with_unit 0 a) unit_row k 4 k_4 four wide (length_unit 0 a ∙ four) rows_unit (λ i _. unit_length i) (scale_least a G four wide fit most).0
+        𝟙 unit_limit (λ i less. (unit_fine i k less k_4).0) (scale_unit 0 a zero_float wide) scale_1 low
+        (lin ((scale_least a G four wide fit most).1 & G_high) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) u is)
+
+of_inverse : (P : List (List Float) → Type 0) (a rows : List (List Float)) → inverse_rows a ≡ Ok rows
+    → ((u : List (List Float)) → eliminated (with_unit 0 a) ≡ Ok u → P (turn4 (backs u))) → P rows
+of_inverse P a rows is each = go (eliminated (with_unit 0 a)) refl is
+  where
+    go : (r : Result (List (List Float)) Float) → eliminated (with_unit 0 a) ≡ r
+        → elim r [ Ok m ↦ Ok (turn4 (backs m)) | Err pivot ↦ Err (singular pivot) ] ≡ Ok rows → P rows
+    go (Err pivot) at is = absurd (not_ok is)
+    go (Ok u) at is = subst P (ok_inj is) (each u at)
+
+pub inverse_near : (a rows : List (List Float)) → length a ≡ 4 → Fours a → FitRows a → inverse_rows a ≡ Ok rows → NearlyInverts a rows
+inverse_near a rows four wide fit is = of_inverse (NearlyInverts a) a rows is
+    (λ u is G G_top most k k_4 finite i row at.
+      subst (λ x. abs (applied row x - unit_entry i k) ≤ residual_limit G 𝟙 (total x)) (sym (column_is u k k_4))
+        (column_near a four wide fit G G_top most u is k k_4 (subst AllFinite (column_is u k k_4) finite) i row at))
+
+pub inverse_finite : (a rows : List (List Float)) → length a ≡ 4 → Fours a → FitRows a → inverse_rows a ≡ Ok rows → InvertsFinitely a rows
+inverse_finite a rows four wide fit is = of_inverse (InvertsFinitely a) a rows is
+    (λ u is moderate k k_4.
+      subst AllFinite (sym (column_is u k k_4))
+        (column_finite a four wide fit (nat (2 ^ 400)) high_top moderate.0 u is k k_4 (scale_low a four wide fit moderate) (lin tt (reify atom) unfold follows in tt)))

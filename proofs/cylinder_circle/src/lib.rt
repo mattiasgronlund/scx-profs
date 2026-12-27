@@ -11,7 +11,7 @@ use std::vec::Vec;
 
 use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes};
 use geom::sort_floats;
-use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt};
+use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3};
 
 type Real = MaybeNan<f64>;
 
@@ -53,6 +53,8 @@ impl Cylinder {
     #[total]
     pub fn height(&self, p: Point3) -> Real
         ensures { result ≡ specs.height self.now p }
+        // The error is at most 2^-47 * W for numbers of the size `W`.
+        ensures near { specs.NearHeight self.now p result }
     {
         (p - self.origin).dot(*self.axis)
     }
@@ -60,6 +62,8 @@ impl Cylinder {
     #[total]
     pub fn centre_at(&self, p: Point3) -> Point3
         ensures { result ≡ specs.centre_at self.now p }
+        // Each coordinate is within 2^-46 * W of the exact point of the axis.
+        ensures near { specs.NearCentre self.now p result }
     {
         self.origin + *self.axis * self.height(p)
     }
@@ -79,6 +83,8 @@ impl Cylinder {
     #[total]
     pub fn on_circle(&self, p: Point3, height: Real, tol: Real) -> bool
         ensures { result ≡ specs.on_circle self.now p height tol }
+        // The answer is correct for the exact distances, except where a distance is within 2^-44 * W of `tol`.
+        ensures near { specs.NearRound self.now p height tol result }
     {
         (self.height(p) - height).abs() <= tol && self.on_wall(p, tol)
     }
@@ -93,6 +99,8 @@ impl Cylinder {
         tol: Real,
     ) -> bool
         ensures { result ≡ specs.is_circle_at self.now origin frame.0 frame.1 radius height tol }
+        // The answer is correct for the exact lengths, except where one is within 2^-44 * W of its limit.
+        ensures near { specs.NearCircleAt self.now origin frame.0 frame.1 radius height tol result }
     {
         let (x_axis, y_axis) = frame;
         x_axis.cross(y_axis).cross(*self.axis).length() <= tol / radius.max(1.0)
@@ -104,6 +112,8 @@ impl Cylinder {
     #[total]
     pub fn same_circle(&self, p: Point3, q: Point3, tol: Real) -> bool
         ensures { result ≡ specs.same_circle self.now p q tol }
+        // The answer is correct for the exact heights, except within 2^-44 * W of `tol`.
+        ensures near { specs.NearLevels self.now p q tol result }
     {
         (self.height(p) - self.height(q)).abs() <= tol
     }
@@ -111,6 +121,8 @@ impl Cylinder {
     #[total]
     pub fn is_ruling(&self, start: Point3, end: Point3, tol: Real) -> bool
         ensures { result ≡ specs.is_ruling self.now start end tol }
+        // The answer is correct for the exact distance, except within 2^-44 * W of `tol`.
+        ensures near { specs.NearRuling self.now start end tol result }
     {
         (end - start).cross(*self.axis).length() <= tol
     }
@@ -140,6 +152,8 @@ impl Cylinder {
     #[total]
     pub fn same_cylinder(&self, other: &Self, tol: Real) -> bool
         ensures { result ≡ specs.same_cylinder self.now other.now tol }
+        // The answer is correct for the exact lengths, except where one is within 2^-44 * W of `tol`.
+        ensures near { specs.NearSame self.now other.now tol result }
     {
         let across = other.origin - self.origin;
         (self.radius - other.radius).abs() <= tol
@@ -150,17 +164,25 @@ impl Cylinder {
     #[total]
     pub fn on_wall(&self, p: Point3, tol: Real) -> bool
         ensures { result ≡ specs.on_wall self.now p tol }
+        // The answer is correct for the exact distance, except within 2^-44 * W of `tol`.
+        ensures near { specs.NearWall self.now p tol result }
     {
         (p.distance(self.centre_at(p)) - self.radius).abs() <= tol
     }
 
-    // Empty for a line along the axis, else the points at the parameters of the circle, in the order of `total_cmp` if no
-    // parameter is a NaN.
+    // Empty for a line along the axis, else the points at the parameters of the circle, in the order of `total_cmp`. The two
+    // parameters are both numbers, or both a NaN, for each input. So the order has no condition.
     #[total]
     pub fn line_hits(&self, p0: Point3, u: UnitVec3, tol: Real) -> Vec<Point3>
         ensures { specs.LineHits self.now p0 u.field-0 tol result }
         // Each hit is near the cylinder: the error limits grow with the size of the input and of the hit.
         ensures near { specs.NearHits self.now p0 u.field-0 tol result }
+        // Each hit is near the exact line.
+        ensures on_line { specs.OnTheLine p0 u.field-0 result }
+        // No hit is lost: a line that crosses the cylinder with a margin has two hits, one on each side of each point in it.
+        ensures crosses { specs.Crosses self.now p0 u.field-0 tol result }
+        // A line that misses the cylinder with a margin has no hit.
+        ensures misses { specs.Misses self.now p0 u.field-0 tol result }
     {
         let u = *u;
         if (u - *self.axis * u.dot(*self.axis)).length() * self.radius <= tol {
@@ -191,7 +213,8 @@ impl Cylinder {
     }
 }
 
-// The parameters of no point, one point or two points, by the tests of the code.
+// The parameters of no point, one point or two points, by the tests of the code. `root`: the code never takes the root of a
+// number below 0. The argument is a number that is at least 0, or a NaN.
 #[total]
 fn line_coplanar_circle_hits(
     line_pnt: Point3,
@@ -202,6 +225,10 @@ fn line_coplanar_circle_hits(
     tol: Real,
 ) -> Vec<Real>
     ensures { result ≡ specs.circle_hits line_pnt line_vec centre normal radius tol }
+    ensures root { specs.HasRoot line_pnt line_vec centre normal radius }
+    // Each parameter gives a point near the circle. A line that crosses the circle with a margin has two, and a line that misses it
+    // with a margin has none.
+    ensures near { specs.NearCircle line_pnt line_vec centre normal radius tol result }
 {
     let line_pnt = line_pnt.project_point_to_plane(centre, normal);
     let along = line_vec.project_to_plane(normal);
@@ -219,7 +246,7 @@ fn line_coplanar_circle_hits(
     if off >= radius {
         return vec![t / scale];
     }
-    let half = sqrt((radius + off) * (radius - off));
+    let half = Real::sqrt((radius + off) * (radius - off));
     if off <= radius - tol {
         return vec![(t - half) / scale, (t + half) / scale];
     }

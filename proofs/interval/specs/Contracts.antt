@@ -1,14 +1,15 @@
 -- What the other functions of `interval.rs` promise.
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
-from Rattle.interval.specs.Ends use QuotientEnds, QuotientWhole, WholeEnds
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.interval.specs.Ends use QuotientEnds, WholeEnds
 from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
-from Rattle.interval.specs.Rounded use IsFinite, IsNumber, NotFinite, Whole, cmax, cmin, size_of
+from Rattle.interval.specs.Rounded use GeneralProduct, Grown, IsFinite, IsNumber, NotFinite, Whole, cmax, cmin, grown_down, grown_up, mag, size_of
+from Rattle.interval.specs.Neighbours use IsAbove, IsUnder, Ordered
 from Rattle.interval.types use Ivl
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, binary64, canonicalize, inf, is_nan, le, lt
 from RattleFloats.Value use val
-from reals.Rational.Rat use abs, ℚ, 𝟘, neg, ◌//◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, neg, ◌//◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleFloats.Support.Numbers use T
 from Prim.Native.Nat use ◌^◌
 from std.Bool use Bool, cond, false, true
@@ -84,6 +85,10 @@ abbrev pub Roots : (a result : Ivl) → Type 0
 Roots a result = (q y : ℚ) → HoldsQ a q → 𝟘 ≤ y
     → (y * y ≤ q → AtMostQ result.hi y) × (q ≤ y * y → AtLeastQ result.lo y)
 
+-- The ends of the root where the high end is at or above 0. For each other high end, the result is [-inf, inf] (`AllNegative`).
+abbrev pub RootBits : (a r : Ivl) → Type 0
+RootBits a r = le (lit 0) a.hi ≡ true → Grown (sqrt (cmax a.lo (lit 0))) (sqrt a.hi) r
+
 -- When the ends of the root are numbers. The high end always is one, and it is at or above 0. The low end is never +inf. It is
 -- a NaN only where the low end of `a` is +inf and the high end is at or above 0: +inf moved down is a NaN.
 abbrev pub RootNumbers : (a result : Ivl) → Type 0
@@ -94,19 +99,61 @@ RootNumbers a result = IsNumber result.hi × T (le (lit 0) result.hi) × ¬ (res
 abbrev pub Squares : (a result : Ivl) → Type 0
 Squares a result = (q : ℚ) → HoldsQ a q → HoldsQ result (q * q)
 
+-- The ends of the square of an interval with finite ends in order. For each other interval, the result is [-inf, inf].
+abbrev pub SquareBits : (a r : Ivl) → Type 0
+SquareBits a r = Ordered a.lo a.hi
+    → (s : Ivl) × Grown (mig a *ᶠ mig a) (mag a *ᶠ mag a) s × (r.lo ≡ greatest s.lo (lit 0)) × (r.hi ≡ s.hi)
+
 -- It holds the exact difference of two finite floats, and everything if one of them is not finite.
 abbrev pub Differs : (x y : Float) → Ivl → Type 0
 Differs x y result = (IsFinite x → IsFinite y → HoldsQ result (val x - val y))
     × (NotFinite x → Whole result) × (NotFinite y → Whole result)
+
+-- The ends of `difference`: the rounded difference, and the next double on the side of the error.
+abbrev pub DeltaBits : (x y : Float) (r : Ivl) → Type 0
+DeltaBits x y r = IsFinite x → IsFinite y → abs (val x) ≤ nat (2 ^ 1000) → abs (val y) ≤ nat (2 ^ 1000)
+    → ((r.lo ≡ x -ᶠ y) ⊎ IsUnder (x -ᶠ y) r.lo) × ((r.hi ≡ x -ᶠ y) ⊎ IsAbove (x -ᶠ y) r.hi)
+
+-- Which one of the two each end is. An end moves only where the rounded difference is on the wrong side of the exact one,
+-- thus at most one end moves.
+abbrev pub DeltaSides : (x y : Float) (r : Ivl) → Type 0
+DeltaSides x y r = IsFinite x → IsFinite y → abs (val x) ≤ nat (2 ^ 1000) → abs (val y) ≤ nat (2 ^ 1000)
+    → (val (x -ᶠ y) ≤ val x - val y → r.lo ≡ x -ᶠ y) × (val x - val y < val (x -ᶠ y) → IsUnder (x -ᶠ y) r.lo)
+      × (val x - val y ≤ val (x -ᶠ y) → r.hi ≡ x -ᶠ y) × (val (x -ᶠ y) < val x - val y → IsAbove (x -ᶠ y) r.hi)
 
 -- It holds each `z` with `z * y ≡ x`. For a `y` of 0 there is such a `z` only where `x` is 0, thus this law does not say
 -- that a divisor that holds 0 gives the whole line. `QuotientWhole` says it for `/`, and `DividesSteps` for `div_ulp`.
 abbrev pub DividesLaw : (a b result : Ivl) → Type 0
 DividesLaw a b result = (x y z : ℚ) → HoldsQ a x → HoldsQ b y → z * y ≡ x → HoldsQ result z
 
--- What `/` promises: the law, where a NaN end comes from, and what gives everything.
+-- The ends of `/` for a divisor above 0: `s` is 1 / b as `checked` gives it, and the result is the general product of `a` and `s`.
+unfoldable pub QuotientBits : (a b r : Ivl) → Type 0
+QuotientBits a b r = lt (lit 0) b.lo ≡ true
+    → (s : Ivl) × Grown (lit 0x3ff0000000000000 /ᶠ b.hi) (lit 0x3ff0000000000000 /ᶠ b.lo) s × GeneralProduct a s r
+
+-- The same formula for a divisor below 0
+unfoldable pub QuotientBitsBelow : (a b r : Ivl) → Type 0
+QuotientBitsBelow a b r = lt b.hi (lit 0) ≡ true
+    → (s : Ivl) × Grown (lit 0x3ff0000000000000 /ᶠ b.hi) (lit 0x3ff0000000000000 /ᶠ b.lo) s × GeneralProduct a s r
+
+-- A divisor that shows no sign gives [-inf, inf], also one with a NaN end or with its ends in the wrong order.
+unfoldable pub QuotientNone : (a b r : Ivl) → Type 0
+QuotientNone a b r = lt (lit 0) b.lo ≡ false → lt b.hi (lit 0) ≡ false → WholeEnds r
+
+-- The third part of the promise of `/`: the five parts of `QuotientWhole` in their order, then the bits of the ends. It is one
+-- flat tuple, thus the promise stays a triple and each present path, such as `made.2.0`, stays correct.
+abbrev pub QuotientParts : (a b result : Ivl) → Type 0
+QuotientParts a b result =
+    (HoldsQ b 𝟘 → (q : ℚ) → HoldsQ result q)
+    × (T (is_nan b.lo) → (q : ℚ) → HoldsQ result q)
+    × (T (is_nan b.hi) → (q : ℚ) → HoldsQ result q)
+    × (b.lo ≡ inf false → b.hi ≡ inf false → (x : ℚ) → HoldsQ a x → HoldsQ result 𝟘)
+    × (HoldsQ b 𝟘 → WholeEnds result)
+    × QuotientBits a b result × QuotientBitsBelow a b result × QuotientNone a b result
+
+-- What `/` promises: the law, where a NaN end comes from, what gives everything, and the bits of the ends.
 abbrev pub DividesQ : (a b result : Ivl) → Type 0
-DividesQ a b result = DividesLaw a b result × QuotientEnds a b result × QuotientWhole a b result
+DividesQ a b result = DividesLaw a b result × QuotientEnds a b result × QuotientParts a b result
 
 -- The ends are the negatives of the ends, exchanged. A NaN end gives the one NaN of `MaybeNan`.
 abbrev pub NegatesQ : (a result : Ivl) → Type 0
@@ -150,6 +197,12 @@ abbrev pub HoldsPadded : (a b : Ivl) (pad : Float) (result : Ivl) → Type 0
 HoldsPadded a b pad result = IsNumber a.lo → IsNumber a.hi → IsNumber b.lo → IsNumber b.hi → IsFinite pad
     → (q p : ℚ) → HoldsQ a q ⊎ HoldsQ b q → neg (val pad) ≤ p → p ≤ val pad → HoldsQ result (q + p)
 
+-- The ends of `join_padded`, each one where its rounded number is not a NaN
+unfoldable pub JoinBits : (a b : Ivl) (pad : Float) (r : Ivl) → Type 0
+JoinBits a b pad r =
+    (IsNumber (least a.lo b.lo -ᶠ pad) → r.lo ≡ grown_down (least a.lo b.lo -ᶠ pad))
+    × (IsNumber (greatest a.hi b.hi +ᶠ pad) → r.hi ≡ grown_up (greatest a.hi b.hi +ᶠ pad))
+
 -- For finite ends: the low end is at or below each of the two low ends less `pad`, and the high end is at or above
 -- each of the two high ends plus `pad`. A NaN end of one of the two is lost, so there is no promise for it.
 abbrev pub JoinsPadded : (a b : Ivl) (pad : Float) (result : Ivl) → Type 0
@@ -158,4 +211,4 @@ JoinsPadded a b pad result =
       → (val a.lo - val pad ≤ q) ⊎ (val b.lo - val pad ≤ q) → AtLeastQ result.lo q)
     × (IsFinite a.hi → IsFinite b.hi → IsFinite pad → (q : ℚ)
       → (q ≤ val a.hi + val pad) ⊎ (q ≤ val b.hi + val pad) → AtMostQ result.hi q)
-    × HoldsPadded a b pad result
+    × (HoldsPadded a b pad result × JoinBits a b pad result)
