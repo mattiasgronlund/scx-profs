@@ -1,0 +1,450 @@
+-- The accuracy of the vectors and the values of the solver for a matrix of 3 rows
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use Rattle.core.specs.Numbers.F64 as F64
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.matrix.specs.Contracts use AllFinite, IsIdentity, Moves, RunsOut, Settles, Starts, count, up_from
+from Rattle.matrix.specs.Eigen use AtMost, Eigenvectors3, Gentle, Orthonormal3, Steady, Within, residue, tilt, upper
+from Rattle.matrix.specs.Elimination use iterate
+from Rattle.matrix.specs.Entries use cell
+from Rattle.matrix.specs.Lemmas.JacobiEnds use Solves, Upright, solves, upright
+from Rattle.matrix.specs.Lemmas.JacobiLaws use times
+from Rattle.matrix.specs.Lemmas.JacobiSteps use Good, Limits, Row, Six, eta, row, six, six_small, weight, weight_small
+from Rattle.matrix.specs.Lemmas.JacobiTangent use Room
+from Rattle.matrix.specs.Lemmas.JacobiTurn use Drifts, Held_, Pair, all_small, entries, omega_, row0, row1, row2
+from Rattle.matrix.specs.Lemmas.JacobiRuns use After, Fixed, laid, runs, steps, steps_few, steps_is
+from Rattle.matrix.specs.Lemmas.Rotations use Near, Small, least, one_is, rounded, size, small, ulp, zero_is
+from Rattle.matrix.specs.Sweeps use Sweeping, after, diagonal, off, off_after, sweep, vectors_after
+from Rattle.matrix.types use Matrix
+from Rattle.vectors.specs.Formulas use one, zero
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use abs_val, add_val
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from native.Bool use eqb, eqb-eq-false_iff, ltb
+from native.List use Perm-length-eq, get_or, get_or-eq_default, length, replicate
+from native.Nat use ℕ_set
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, nat_mono, ℚ_algebra
+use reals.Solver.Order as Order
+from std.Bool use cond, true
+from std.List use List, Perm, [], foldr, ◌∷◌
+from std.List.Perm use foldr-eq
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A list of known length
+
+abbrev tab : ℕ → (ℕ → Float) → List Float
+tab nil f = []
+tab (suc n) f = f 0 ∷ tab n (λ i. f (suc i))
+
+tab_is : (n : ℕ) (l : List Float) → length l ≡ n → l ≡ tab n (λ i. get_or l i zero)
+tab_is nil [] is = refl
+tab_is nil (x ∷ l) is = absurd (omega only is)
+tab_is (suc n) [] is = absurd (omega only is)
+tab_is (suc n) (x ∷ l) is = ap (λ t. x ∷ t) (tab_is n l (omega only is))
+
+-- The same for a list that can be longer
+abbrev past : ℕ → List Float → List Float
+past nil l = l
+past (suc n) [] = []
+past (suc n) (x ∷ l) = past n l
+
+abbrev tab_to : ℕ → (ℕ → Float) → List Float → List Float
+tab_to nil f t = t
+tab_to (suc n) f t = f 0 ∷ tab_to n (λ i. f (suc i)) t
+
+tab_to_is : (n : ℕ) (l : List Float) → n ≤ℕ length l → l ≡ tab_to n (λ i. get_or l i zero) (past n l)
+tab_to_is nil l is = refl
+tab_to_is (suc n) [] is = absurd (omega only is)
+tab_to_is (suc n) (x ∷ l) is = ap (λ t. x ∷ t) (tab_to_is n l (omega only is))
+
+-- ---- The first state
+
+-- The state after `i` sweeps, from the lists
+abbrev start : ℕ → List Float → List Float → Sweeping
+start n d v = record { cells = d; v = v; d = diagonal n d n; b = diagonal n d n; z = replicate n zero; rotations = 0 }
+
+abbrev state : ℕ → List Float → List Float → ℕ → Sweeping
+state n d v i = iterate (sweep n) 0 i (start n d v)
+
+abbrev first_ : List Float → List Float → Pair
+first_ d v = record {
+    dp = get_or d 0 zero; dq = get_or d 4 zero; dr = get_or d 8 zero; x = get_or d 1 zero; y = get_or d 2 zero; w = get_or d 5 zero;
+    a0 = get_or v 0 zero; b0 = get_or v 1 zero; c0 = get_or v 2 zero;
+    a1 = get_or v 3 zero; b1 = get_or v 4 zero; c1 = get_or v 5 zero;
+    a2 = get_or v 6 zero; b2 = get_or v 7 zero; c2 = get_or v 8 zero;
+    bp = get_or d 0 zero; bq = get_or d 4 zero; br = get_or d 8 zero; zp = zero; zq = zero; zr = zero }
+
+abbrev fixed : List Float → List Float → Fixed
+fixed d v = record { m00 = get_or d 0 zero; m10 = get_or d 3 zero; m11 = get_or d 4 zero; m20 = get_or d 6 zero; m21 = get_or d 7 zero; m22 = get_or d 8 zero; rest = past 9 v }
+
+start_laid : (d v : List Float) → length d ≡ 9 → 9 ≤ℕ length v → start 3 d v ≡ laid (fixed d v) (first_ d v) 0
+unfolding native.List.replicate native.List.set
+start_laid d v p q =
+    ap (λ (l : List Float). of_lists l v) (tab_is 9 d p) ∙ ap (λ (l : List Float). of_lists (tab 9 (λ i. get_or d i zero)) l) (tab_to_is 9 v q)
+  where
+    of_lists : List Float → List Float → Sweeping
+    of_lists c w = record { cells = c; v = w; d = diagonal 3 d 3; b = diagonal 3 d 3; z = replicate 3 zero; rotations = 0 }
+
+-- The rows of the identity
+Identity_ : List Float → Type 0
+Identity_ v =
+    (get_or v 0 zero ≡ one) × (get_or v 1 zero ≡ zero) × (get_or v 2 zero ≡ zero)
+    × (get_or v 3 zero ≡ zero) × (get_or v 4 zero ≡ one) × (get_or v 5 zero ≡ zero)
+    × (get_or v 6 zero ≡ zero) × (get_or v 7 zero ≡ zero) × (get_or v 8 zero ≡ one)
+
+abbrev Few : List Float → ℚ → ℕ → Type 0
+Few d S i = IsFinite (get_or d i zero) × Small (val (get_or d i zero)) S
+
+begun : (N Q : ℚ) (m : Six) → weight m ≤ Q → Good N Q m 𝟘 (row 𝟙 𝟘 𝟘) (row 𝟘 𝟙 𝟘) (row 𝟘 𝟘 𝟙) m
+begun N Q m l = record {
+    g00 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    g11 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    g22 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    g01 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    g02 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    g12 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f00 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f11 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f22 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f01 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f02 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    f12 = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt);
+    total = lin l (reify atom) unfold follows in tt }
+
+row_is : (a b c a' b' c' : ℚ) → a ≡ a' → b ≡ b' → c ≡ c' → row a' b' c' ≡ row a b c
+row_is a b c a' b' c' e f g = sym (ap (λ x. row x b c) e ∙ ap (λ x. row a' x c) f ∙ ap (λ x. row a' b' x) g)
+
+placed : (N Q : ℚ) (m : Six) (u v w u' v' w' : Row) → u ≡ u' → v ≡ v' → w ≡ w' → Good N Q m 𝟘 u v w m → Good N Q m 𝟘 u' v' w' m
+placed N Q m u v w u' v' w' e f g h =
+    subst (λ (x : Row). Good N Q m 𝟘 u' v' x m) g (subst (λ (x : Row). Good N Q m 𝟘 u' x w m) f (subst (λ (x : Row). Good N Q m 𝟘 x v w m) e h))
+
+first_held : (S : ℚ) (d v : List Float) → 𝟘 ≤ S → ((i : ℕ) → i < 9 → Few d S i) → Identity_ v
+    → let N = nat 4 * S + 𝟙 in Held_ N (3 // 4 * (N * N)) (entries (first_ d v)) 𝟘 𝟘 (first_ d v)
+unfolding Identity_
+first_held S d v S0 few (i0, i1, i2, i3, i4, i5, i6, i7, i8) =
+    let N = nat 4 * S + 𝟙 in
+    let (O, o) = one_is in
+    let (Z, z) = zero_is in
+    let is_one : (x : Float) → x ≡ one → IsFinite x × (val x ≡ 𝟙) = λ x e. (subst IsFinite (sym e) O, ap val e ∙ o) in
+    let is_zero : (x : Float) → x ≡ zero → IsFinite x × (val x ≡ 𝟘) = λ x e. (subst IsFinite (sym e) Z, ap val e ∙ z) in
+    let (F0, e0) = is_one _ i0 in
+    let (F1, e1) = is_zero _ i1 in
+    let (F2, e2) = is_zero _ i2 in
+    let (F3, e3) = is_zero _ i3 in
+    let (F4, e4) = is_one _ i4 in
+    let (F5, e5) = is_zero _ i5 in
+    let (F6, e6) = is_zero _ i6 in
+    let (F7, e7) = is_zero _ i7 in
+    let (F8, e8) = is_one _ i8 in
+    let (D0, d0) = few 0 omega in
+    let (D4, d4) = few 4 omega in
+    let (D8, d8) = few 8 omega in
+    let (D1, d1) = few 1 omega in
+    let (D2, d2) = few 2 omega in
+    let (D5, d5) = few 5 omega in
+    let s = first_ d v in
+    let drift : (x : Float) → IsFinite x → Small (val x) S → Drifts N 𝟘 x zero x = λ x X xs.
+      (X, Z, (lin (xs.0 & S0 & //_nonneg 1 1) (reify atom) unfold follows in tt, lin (xs.1 & S0 & //_nonneg 1 1) (reify atom) unfold follows in tt),
+        (lin z (reify atom) unfold follows in tt, lin z (reify atom) unfold follows in tt)) in
+    record {
+      good = placed N (3 // 4 * (N * N)) (entries s) _ _ _ (row0 s) (row1 s) (row2 s) (row_is _ _ _ _ _ _ e0 e1 e2) (row_is _ _ _ _ _ _ e3 e4 e5) (row_is _ _ _ _ _ _ e6 e7 e8)
+        (begun N (3 // 4 * (N * N)) (entries s)
+          (lin (sq _ d0 & sq _ d4 & sq _ d8 & sq _ d1 & sq _ d2 & sq _ d5 & S0 & S0 ✕ S0 & //_nonneg 1 1) (reify atom) unfold follows in tt));
+      cells = (D0, D4, D8, D1, D2, D5); first = (F0, F1, F2); second = (F3, F4, F5); third = (F6, F7, F8);
+      driftp = drift _ D0 d0; driftq = drift _ D4 d4; driftr = drift _ D8 d8 }
+  where
+    sq : (a : ℚ) → Small a S → a * a ≤ S * S
+    sq a h = lin ((times a a S S h h).0) (reify atom) unfold follows in tt
+
+-- ---- The last sum is not less than an entry above the diagonal, but for the rounding.
+
+-- The sum `u` with one more size
+plus_abs : (u x : Float) (N m : ℚ) → Room N → IsFinite u → IsFinite x → 𝟘 ≤ val u → val u ≤ m * N → 𝟘 ≤ m → m ≤ nat 3 → Small (val x) N
+    → let r = Ops.◌+◌ u (F64.abs x) in
+      IsFinite r × (𝟘 ≤ val r) × (val r ≤ (m + 𝟙 + 1 // 4) * N) × (𝟘 ≤ abs (val x)) × Small (val r - (val u + abs (val x))) (1 // (2 ^ 50) * N)
+plus_abs u x N m (N1, N2) U X u0 u1 m0 m1 few =
+    let (A, a) = abs_val x X in
+    let N0 : 𝟘 ≤ N = lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt in
+    let x0 = Order.abs_nonneg ℚ_algebra (val x) in
+    let x1 = size _ _ few in
+    let s : abs (val u + val (F64.abs x)) ≤ nat 4 * N = size _ _ (lin (a & u1 & x1 & m1 ✕ N0) (reify atom) unfold follows in tt,
+      lin (a & u0 & x0 & N0) (reify atom) unfold follows in tt) in
+    let (R, is) = add_val binary64 u (F64.abs x) U A (in_range _ (lin (s & N2) (reify atom) unfold follows in tt)) in
+    let (e1, e2) = rounded _ _ s in
+    let r0 = fl_nonneg binary64 (val u + val (F64.abs x)) (lin (a & u0 & x0) (reify atom) unfold follows in tt) in
+    (R, lin (is & r0) (reify atom) unfold follows in tt, lin (is & a & e1 & u1 & x1 & N1) (reify atom) unfold follows in tt, x0,
+      (lin (is & a & e1 & N1) (reify atom) unfold follows in tt, lin (is & a & e2 & N1) (reify atom) unfold follows in tt))
+
+abbrev Sum3 : Float → Float → Float → Float
+Sum3 x y w = Ops.◌+◌ (Ops.◌+◌ (Ops.◌+◌ zero (F64.abs x)) (F64.abs y)) (F64.abs w)
+
+sum_large : (N : ℚ) (x y w : Float) → Room N → IsFinite x → IsFinite y → IsFinite w → Small (val x) N → Small (val y) N → Small (val w) N
+    → let o = val (Sum3 x y w) + 1 // (2 ^ 48) * N in IsFinite (Sum3 x y w) × Small (val x) o × Small (val y) o × Small (val w) o
+sum_large N x y w room X Y W xs ys ws =
+    let N1 = room.0 in
+    let N0 : 𝟘 ≤ N = lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt in
+    let (Z, z) = zero_is in
+    let x0 = Order.abs_nonneg ℚ_algebra (val x) in
+    let y0 = Order.abs_nonneg ℚ_algebra (val y) in
+    let w0 = Order.abs_nonneg ℚ_algebra (val w) in
+    let (x1, x2) = small (val x) (abs (val x)) (lin tt (reify atom) unfold follows in tt) in
+    let (y1, y2) = small (val y) (abs (val y)) (lin tt (reify atom) unfold follows in tt) in
+    let (w1, w2) = small (val w) (abs (val w)) (lin tt (reify atom) unfold follows in tt) in
+    let one_ = plus_abs zero x N 𝟘 room Z X (lin z (reify atom) unfold follows in tt) (lin z (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) xs in
+    let (S1, lo1, hi1, p1, (a1, a2)) = one_ in
+    let (S2, lo2, hi2, p2, (b1, b2)) = plus_abs _ y N (𝟘 + 𝟙 + 1 // 4) room S1 Y lo1 hi1 (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) ys in
+    let (S3, lo3, hi3, p3, (c1, c2)) = plus_abs _ w N (𝟘 + 𝟙 + 1 // 4 + 𝟙 + 1 // 4) room S2 W lo2 hi2 (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) ws in
+    (S3, (lin (x1 & z & a2 & b2 & c2 & y0 & w0 & N0) (reify atom) unfold follows in tt, lin (x2 & z & a2 & b2 & c2 & y0 & w0 & N0) (reify atom) unfold follows in tt),
+      (lin (y1 & z & a2 & b2 & c2 & x0 & w0 & N0) (reify atom) unfold follows in tt, lin (y2 & z & a2 & b2 & c2 & x0 & w0 & N0) (reify atom) unfold follows in tt),
+      (lin (w1 & z & a2 & b2 & c2 & y0 & x0 & N0) (reify atom) unfold follows in tt, lin (w2 & z & a2 & b2 & c2 & y0 & x0 & N0) (reify atom) unfold follows in tt))
+
+-- ---- The accuracy, for a table `V` of the vectors, a table `A` of the matrix and the values `D`
+
+abbrev Upright_ : ℚ → (ℕ → ℕ → ℚ) → Type 0
+Upright_ e V = (i j : ℕ) → i < 3 → j < 3 → Within (V 0 i * V 0 j + V 1 i * V 1 j + V 2 i * V 2 j - cond (eqb i j) 𝟙 𝟘) e
+
+abbrev Solves_ : ℚ → (ℕ → ℕ → ℚ) → (ℕ → ℚ) → (ℕ → ℕ → ℚ) → Type 0
+Solves_ e A D V = (r i : ℕ) → r < 3 → i < 3 → Within (A r 0 * V 0 i + A r 1 * V 1 i + A r 2 * V 2 i - V r i * D i) e
+
+abbrev table : List Float → ℕ → ℕ → ℚ
+table l r c = val (get_or l (r *ℕ 3 +ℕ c) zero)
+
+abbrev mirror : ℕ → List Float → ℕ → ℕ → ℚ
+mirror n d r c = val (cond (ltb c r) (get_or d (c *ℕ n +ℕ r) zero) (get_or d (r *ℕ n +ℕ c) zero))
+
+wider : (a b e f : ℚ) → Small a e → b ≡ a → e ≤ f → Within b f
+wider a b e f (h, k) is l = (lin (h & is & l) (reify atom) unfold follows in tt, lin (k & is & l) (reify atom) unfold follows in tt)
+
+laid_upright : (f : Fixed) (s : Pair) (n : ℕ) (e g : ℚ) → Upright e (row0 s) (row1 s) (row2 s) → e ≤ g → Upright_ g (table (laid f s n).v)
+laid_upright f s n e g h l nil nil _ _ = wider (val s.a0 * val s.a0 + val s.a1 * val s.a1 + val s.a2 * val s.a2 - 𝟙) (val s.a0 * val s.a0 + val s.a1 * val s.a1 + val s.a2 * val s.a2 - 𝟙) e g h.0 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l nil (suc nil) _ _ = wider (val s.a0 * val s.b0 + val s.a1 * val s.b1 + val s.a2 * val s.b2) (val s.a0 * val s.b0 + val s.a1 * val s.b1 + val s.a2 * val s.b2 - 𝟘) e g h.3 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l nil (suc (suc nil)) _ _ = wider (val s.a0 * val s.c0 + val s.a1 * val s.c1 + val s.a2 * val s.c2) (val s.a0 * val s.c0 + val s.a1 * val s.c1 + val s.a2 * val s.c2 - 𝟘) e g h.4 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc nil) nil _ _ = wider (val s.a0 * val s.b0 + val s.a1 * val s.b1 + val s.a2 * val s.b2) (val s.b0 * val s.a0 + val s.b1 * val s.a1 + val s.b2 * val s.a2 - 𝟘) e g h.3 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc nil) (suc nil) _ _ = wider (val s.b0 * val s.b0 + val s.b1 * val s.b1 + val s.b2 * val s.b2 - 𝟙) (val s.b0 * val s.b0 + val s.b1 * val s.b1 + val s.b2 * val s.b2 - 𝟙) e g h.1 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc nil) (suc (suc nil)) _ _ = wider (val s.b0 * val s.c0 + val s.b1 * val s.c1 + val s.b2 * val s.c2) (val s.b0 * val s.c0 + val s.b1 * val s.c1 + val s.b2 * val s.c2 - 𝟘) e g h.5 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc (suc nil)) nil _ _ = wider (val s.a0 * val s.c0 + val s.a1 * val s.c1 + val s.a2 * val s.c2) (val s.c0 * val s.a0 + val s.c1 * val s.a1 + val s.c2 * val s.a2 - 𝟘) e g h.4 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc (suc nil)) (suc nil) _ _ = wider (val s.b0 * val s.c0 + val s.b1 * val s.c1 + val s.b2 * val s.c2) (val s.c0 * val s.b0 + val s.c1 * val s.b1 + val s.c2 * val s.b2 - 𝟘) e g h.5 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc (suc nil)) (suc (suc nil)) _ _ = wider (val s.c0 * val s.c0 + val s.c1 * val s.c1 + val s.c2 * val s.c2 - 𝟙) (val s.c0 * val s.c0 + val s.c1 * val s.c1 + val s.c2 * val s.c2 - 𝟙) e g h.2 (lin tt (reify atom) unfold follows in tt) l
+laid_upright f s n e g h l (suc (suc (suc i))) _ less _ = absurd (omega only less)
+laid_upright f s n e g h l _ (suc (suc (suc j))) _ less = absurd (omega only less)
+
+laid_solves : (d v : List Float) (s : Pair) (n : ℕ) (e g : ℚ) → (let A = entries (first_ d v) in
+      Solves e A (val s.a0) (val s.a1) (val s.a2) (val s.dp) × Solves e A (val s.b0) (val s.b1) (val s.b2) (val s.dq) × Solves e A (val s.c0) (val s.c1) (val s.c2) (val s.dr))
+    → e ≤ g → Solves_ g (mirror 3 d) (λ c. val (get_or (laid (fixed d v) s n).d c zero)) (table (laid (fixed d v) s n).v)
+laid_solves d v s n e g h l nil nil _ _ = wider _ _ e g h.0.0 refl l
+laid_solves d v s n e g h l nil (suc nil) _ _ = wider _ _ e g h.1.0 refl l
+laid_solves d v s n e g h l nil (suc (suc nil)) _ _ = wider _ _ e g h.2.0 refl l
+laid_solves d v s n e g h l (suc nil) nil _ _ = wider _ _ e g h.0.1 refl l
+laid_solves d v s n e g h l (suc nil) (suc nil) _ _ = wider _ _ e g h.1.1 refl l
+laid_solves d v s n e g h l (suc nil) (suc (suc nil)) _ _ = wider _ _ e g h.2.1 refl l
+laid_solves d v s n e g h l (suc (suc nil)) nil _ _ = wider _ _ e g h.0.2 refl l
+laid_solves d v s n e g h l (suc (suc nil)) (suc nil) _ _ = wider _ _ e g h.1.2 refl l
+laid_solves d v s n e g h l (suc (suc nil)) (suc (suc nil)) _ _ = wider _ _ e g h.2.2 refl l
+laid_solves d v s n e g h l (suc (suc (suc r))) _ less _ = absurd (omega only less)
+laid_solves d v s n e g h l _ (suc (suc (suc i))) _ less = absurd (omega only less)
+
+raw : (S : ℚ) (d v : List Float) (i : ℕ) → 𝟘 ≤ S → S ≤ nat (2 ^ 437) → i ≤ℕ 50 → length d ≡ 9 → 9 ≤ℕ length v
+    → ((k : ℕ) → k < 9 → Few d S k) → Identity_ v → ((k p q : ℕ) → k < i → p < q → q < 3 → Steady 3 k p q (state 3 d v k))
+    → let s = state 3 d v i in
+      (length s.d ≡ 3) × Upright_ (tilt i) (table s.v) × Solves_ (residue i S (off 3 s.cells)) (mirror 3 d) (λ c. val (get_or s.d c zero)) (table s.v)
+raw S d v i S0 S1 few long tall small_ unit safe =
+    let N = nat 4 * S + 𝟙 in
+    let Q = 3 // 4 * (N * N) in
+    let A = entries (first_ d v) in
+    let N1 : 𝟙 ≤ N = lin S0 (reify atom) unfold follows in tt in
+    let N0 : 𝟘 ≤ N = lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt in
+    let room : Room N = (N1, lin S1 (reify atom) unfold follows in tt) in
+    let lims : (k : ℚ) → 𝟘 ≤ k → k ≤ nat 200 → Limits N Q k = λ k a b. (N1, lin tt (reify atom) unfold follows in tt, a, b) in
+    let is = start_laid d v long tall in
+    let (s, n, now, h) = runs N Q A (fixed d v) (first_ d v) i room (lims 𝟘 (lin tt (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt))
+      few (first_held S d v S0 small_ unit)
+      (λ k p q less. subst (λ (b : Sweeping). p < q → q < 3 → Steady 3 k p q (iterate (sweep 3) 0 k b)) is (safe k p q less)) in
+    let here : state 3 d v i ≡ laid (fixed d v) s n = ap (iterate (sweep 3) 0 i) is ∙ now in
+    let (k0, k1) = steps_few i few in
+    let (P, Q', R, X, Y, W) = six_small (entries s) N N0 (weight_small N Q (steps i) (entries s) (lims _ k0 k1) h.good.total) in
+    let (T, x, y, w) = sum_large N s.x s.y s.w room h.cells.3 h.cells.4 h.cells.5 X Y W in
+    let o = val (Sum3 s.x s.y s.w) + 1 // (2 ^ 48) * N in
+    let up = upright N Q A (steps i) (row0 s) (row1 s) (row2 s) (entries s) k0 h.good in
+    let all = solves N Q A (steps i) o (row0 s) (row1 s) (row2 s) (entries s) (lims _ k0 k1) h.good x y w in
+    let k_is = steps_is i in
+    subst (λ (u : Sweeping). (length u.d ≡ 3) × Upright_ (tilt i) (table u.v) × Solves_ (residue i S (off 3 u.cells)) (mirror 3 d) (λ c. val (get_or u.d c zero)) (table u.v)) (sym here)
+      (refl, laid_upright (fixed d v) s n (nat 3 * (steps i * eta)) (tilt i) up (lin k_is (reify atom) unfold follows in tt),
+        laid_solves d v s n _ (residue i S (Sum3 s.x s.y s.w)) all (lin (ap (λ a. a * N) k_is & N0) (reify atom) unfold follows in tt))
+
+-- ---- The order of the values
+
+power : ℕ → ℕ
+power nil = 1
+power (suc nil) = 4
+power (suc (suc nil)) = 16
+power (suc (suc (suc _))) = 64
+
+power_is : (n : ℕ) → ((n ≡ 0) × (power n ≡ 1)) ⊎ ((n ≡ 1) × (power n ≡ 4)) ⊎ ((n ≡ 2) × (power n ≡ 16)) ⊎ ((3 ≤ℕ n) × (power n ≡ 64))
+unfolding power
+power_is nil = inl (refl, refl)
+power_is (suc nil) = inr (inl (refl, refl))
+power_is (suc (suc nil)) = inr (inr (inl (refl, refl)))
+power_is (suc (suc (suc n))) = inr (inr (inr (omega, refl)))
+
+abbrev total : List ℕ → ℕ
+total l = foldr (λ x s. power x +ℕ s) 0 l
+
+same_total : (l m : List ℕ) → Perm l m → total l ≡ total m
+same_total l m p = foldr-eq ℕ_set (λ x s. power x +ℕ s) (λ a b x. omega) p 0
+
+-- The three numbers are 0, 1 and 2 in some order.
+abbrev Mixed : (ℕ → ℕ) → Type 0
+Mixed o = ((i : ℕ) → i < 3 → o i < 3) × ((i j : ℕ) → i < 3 → j < 3 → eqb (o i) (o j) ≡ eqb i j)
+
+eqb_same : (n : ℕ) → eqb n n ≡ true
+eqb_same n = grind
+
+abbrev Kind : ℕ → Type 0
+Kind n = ((n ≡ 0) × (power n ≡ 1)) ⊎ ((n ≡ 1) × (power n ≡ 4)) ⊎ ((n ≡ 2) × (power n ≡ 16)) ⊎ ((3 ≤ℕ n) × (power n ≡ 64))
+
+apart : (a b c : ℕ) → Kind a → Kind b → Kind c → power a +ℕ (power b +ℕ (power c +ℕ 0)) ≡ 21 → Mixed (λ i. get_or (a ∷ b ∷ c ∷ []) i 0)
+apart a b c ka kb kc is =
+    let a3 : a < 3 = omega only (ka, kb, kc, is) in
+    let b3 : b < 3 = omega only (ka, kb, kc, is) in
+    let c3 : c < 3 = omega only (ka, kb, kc, is) in
+    let ab : ¬ (a ≡ b) = λ e. omega only (ka, kb, kc, is, e) in
+    let ac : ¬ (a ≡ c) = λ e. omega only (ka, kb, kc, is, e) in
+    let bc : ¬ (b ≡ c) = λ e. omega only (ka, kb, kc, is, e) in
+    (below a3 b3 c3, places ab ac bc)
+  where
+    below : a < 3 → b < 3 → c < 3 → (i : ℕ) → i < 3 → get_or (a ∷ b ∷ c ∷ []) i 0 < 3
+    below x y z nil _ = x
+    below x y z (suc nil) _ = y
+    below x y z (suc (suc nil)) _ = z
+    below x y z (suc (suc (suc i))) less = absurd (omega only less)
+    places : ¬ (a ≡ b) → ¬ (a ≡ c) → ¬ (b ≡ c) → (i j : ℕ) → i < 3 → j < 3 → eqb (get_or (a ∷ b ∷ c ∷ []) i 0) (get_or (a ∷ b ∷ c ∷ []) j 0) ≡ eqb i j
+    places x y z nil nil _ _ = (eqb_same a)
+    places x y z nil (suc nil) _ _ = (eqb-eq-false_iff _ _).1 x
+    places x y z nil (suc (suc nil)) _ _ = (eqb-eq-false_iff _ _).1 y
+    places x y z (suc nil) nil _ _ = (eqb-eq-false_iff _ _).1 (λ e. x (sym e))
+    places x y z (suc nil) (suc nil) _ _ = (eqb_same b)
+    places x y z (suc nil) (suc (suc nil)) _ _ = (eqb-eq-false_iff _ _).1 z
+    places x y z (suc (suc nil)) nil _ _ = (eqb-eq-false_iff _ _).1 (λ e. y (sym e))
+    places x y z (suc (suc nil)) (suc nil) _ _ = (eqb-eq-false_iff _ _).1 (λ e. z (sym e))
+    places x y z (suc (suc nil)) (suc (suc nil)) _ _ = (eqb_same c)
+    places x y z (suc (suc (suc i))) _ less _ = absurd (omega only less)
+    places x y z _ (suc (suc (suc j))) _ less = absurd (omega only less)
+
+mixed : (l : List ℕ) → Perm l (0 ∷ 1 ∷ 2 ∷ []) → Mixed (λ i. get_or l i 0)
+unfolding power
+mixed l p = by_length l (Perm-length-eq p) (same_total l _ p)
+  where
+    by_length : (l : List ℕ) → length l ≡ 3 → total l ≡ 21 → Mixed (λ i. get_or l i 0)
+    by_length [] is _ = absurd (omega only is)
+    by_length (a ∷ []) is _ = absurd (omega only is)
+    by_length (a ∷ b ∷ []) is _ = absurd (omega only is)
+    by_length (a ∷ b ∷ c ∷ e ∷ l) is _ = absurd (omega only is)
+    by_length (a ∷ b ∷ c ∷ []) _ is = apart a b c (power_is a) (power_is b) (power_is c) is
+
+-- ---- The matrices of the solver
+
+Facts : ℚ → ℕ → List Float → ℕ → Sweeping → Type 0
+Facts S i d n s =
+    (length s.d ≡ 3) × Upright_ (tilt i) (table s.v) × Solves_ (residue i S (off n s.cells)) (mirror 3 d) (λ c. val (get_or s.d c zero)) (table s.v)
+
+at_three : (S : ℚ) (d v : List Float) (i n : ℕ) → n ≡ 3 → 𝟘 ≤ S → S ≤ nat (2 ^ 437) → i ≤ℕ 50 → length d ≡ 9 → 9 ≤ℕ length v
+    → ((k : ℕ) → k < 9 → Few d S k) → Identity_ v → ((k p q : ℕ) → k < i → p < q → q < n → Steady n k p q (state n d v k))
+    → Facts S i d n (state n d v i)
+unfolding Facts
+at_three S d v i n is S0 S1 few long tall small_ unit =
+    subst (λ (n : ℕ). ((k p q : ℕ) → k < i → p < q → q < n → Steady n k p q (state n d v k)) → Facts S i d n (state n d v i)) (sym is)
+      (raw S d v i S0 S1 few long tall small_ unit)
+
+nine : (m : Matrix) → m.rows ≡ 3 → m.cols ≡ 3 → length m.«data» ≡ m.rows *ℕ m.cols → length m.«data» ≡ 9
+nine m p q sized = sized ∙ λ t. p t *ℕ q t
+
+-- The last entry of the identity is not 0, thus it is in the list.
+unit_long : (v : List Float) → Identity_ v → 9 ≤ℕ length v
+unfolding Identity_
+unit_long v unit = elim (split 8 (length v)) [
+    | inl less ↦ omega only less
+    | inr more ↦
+      let same : 𝟙 ≡ 𝟘 = sym one_is.1 ∙ ap val (sym unit.8 ∙ get_or-eq_default v zero more) ∙ zero_is.1 in
+      absurd (lin (//_nonneg 1 1 & same) (reify atom) unfold follows in tt)
+  ]
+  where
+    split : (a b : ℕ) → (a < b) ⊎ (b ≤ℕ a)
+    split a b = omega
+
+unit_rows : (e : Matrix) → e.rows ≡ 3 → e.cols ≡ 3 → IsIdentity e e → Identity_ e.«data»
+unfolding Identity_
+unit_rows e p q (_, is) =
+    let at : (r c : ℕ) → r < 3 → c < 3 → get_or e.«data» (r *ℕ 3 +ℕ c) zero ≡ cond (eqb r c) one zero =
+      λ r c a b. (λ t. get_or e.«data» (r *ℕ sym q t +ℕ c) zero) ∙ is r c (omega only (a, p)) (omega only (b, p)) in
+    (at 0 0 omega omega, at 0 1 omega omega, at 0 2 omega omega, at 1 0 omega omega, at 1 1 omega omega, at 1 2 omega omega,
+      at 2 0 omega omega, at 2 1 omega omega, at 2 2 omega omega)
+
+after_facts : (S : ℚ) (a e : Matrix) (i : ℕ) → a.rows ≡ 3 → a.cols ≡ 3 → length a.«data» ≡ a.rows *ℕ a.cols → 𝟘 ≤ S → S ≤ nat (2 ^ 437) → AllFinite a → AtMost S a → Starts a e → i ≤ℕ 50 → Gentle a e i
+    → Facts S i a.«data» a.rows (after a e i)
+after_facts S a e i p q sized S0 S1 finite few (rows, cols, unit) less safe =
+    let long = nine a p q sized in
+    let unit_ = unit_rows e (rows ∙ p) (cols ∙ p) unit in
+    at_three S a.«data» e.«data» i a.rows p S0 S1 less long (unit_long e.«data» unit_)
+      (λ k l. (T_of_true _ (finite k (omega only (l, long))), few k (omega only (l, long)))) unit_ safe
+
+-- The columns in an other order
+moved_upright : (e : ℚ) (V W : ℕ → ℕ → ℚ) (o : ℕ → ℕ) → Mixed o → ((r i : ℕ) → r < 3 → i < 3 → W r i ≡ V r (o i)) → Upright_ e V → Upright_ e W
+moved_upright e V W o (low, apart_) is h i j a b =
+    let p : (r : ℕ) → r < 3 → W r i ≡ V r (o i) = λ r l. is r i l a in
+    let q : (r : ℕ) → r < 3 → W r j ≡ V r (o j) = λ r l. is r j l b in
+    let p0 = p 0 omega in
+    let p1 = p 1 omega in
+    let p2 = p 2 omega in
+    let q0 = q 0 omega in
+    let q1 = q 1 omega in
+    let q2 = q 2 omega in
+    let same = apart_ i j a b in
+    subst (λ (x : ℚ). Within x e) (λ t. sym p0 t * sym q0 t + sym p1 t * sym q1 t + sym p2 t * sym q2 t - cond (same t) 𝟙 𝟘) (h (o i) (o j) (low i a) (low j b))
+
+moved_solves : (e : ℚ) (A B V W : ℕ → ℕ → ℚ) (D E : ℕ → ℚ) (o : ℕ → ℕ) → Mixed o → ((r c : ℕ) → B r c ≡ A r c) → ((r i : ℕ) → r < 3 → i < 3 → W r i ≡ V r (o i))
+    → ((i : ℕ) → i < 3 → E i ≡ D (o i)) → Solves_ e A D V → Solves_ e B E W
+moved_solves e A B V W D E o (low, _) same is vals h r i a b =
+    let p0 = is 0 i omega b in
+    let p1 = is 1 i omega b in
+    let p2 = is 2 i omega b in
+    let pr = is r i a b in
+    let d = vals i b in
+    let a0 = same r 0 in
+    let a1 = same r 1 in
+    let a2 = same r 2 in
+    subst (λ (x : ℚ). Within x e) (λ t. sym a0 t * sym p0 t + sym a1 t * sym p1 t + sym a2 t * sym p2 t - sym pr t * sym d t) (h r (o i) a (low i b))
+
+Accurate : ℚ → ℕ → Matrix → Float → List Float → Matrix → Type 0
+Accurate S i a sum values vectors = Orthonormal3 (tilt i) vectors × Eigenvectors3 (residue i S sum) a values vectors
+
+-- From the state to the answer, when the columns and the values moved together
+answer : (S : ℚ) (a e : Matrix) (i : ℕ) (v : Matrix) (values : List Float) (vectors : Matrix) → a.rows ≡ 3 → a.cols ≡ 3 → Facts S i a.«data» a.rows (after a e i)
+    → vectors_after a e i v → Moves (after a e i).d v values vectors → Accurate S i a (off_after a e i) values vectors
+unfolding Facts Accurate
+answer S a e i v values vectors p q (long, up, solved) (_, cols, is) (order, perm, vals, columns) =
+    let o : ℕ → ℕ = λ i. get_or order i 0 in
+    let mix : Mixed o = mixed order (subst (λ (n : ℕ). Perm order (count n)) long perm) in
+    let wide = cols ∙ p in
+    let s = after a e i in
+    let place : (r c : ℕ) → r < 3 → c < 3 → val (cell vectors r c) ≡ table s.v r (o c) = λ r c x y.
+      ap val (columns r c (omega only (x, long)) (omega only (y, long))) ∙ λ t. val (get_or (is t) (r *ℕ wide t +ℕ o c) zero) in
+    (moved_upright _ (table s.v) (λ r c. val (cell vectors r c)) o mix place up,
+      moved_solves _ (mirror 3 a.«data») (upper a) (table s.v) (λ r c. val (cell vectors r c)) (λ c. val (get_or s.d c zero)) (λ c. val (get_or values c zero)) o mix
+        (λ r c t. mirror (q t) a.«data» r c) place (λ c y. ap val (vals c (omega only (y, long)))) solved)
+
+-- What a caller of `eigen_system_jacobi` or `jacobi` gets for a matrix of 3 rows, from the contract `Settles`
+pub settles_accurate : (S : ℚ) (a e : Matrix) (i : ℕ) (values : List Float) (vectors : Matrix) (rotations : ℕ) (sum : Float)
+    → a.rows ≡ 3 → a.cols ≡ 3 → length a.«data» ≡ a.rows *ℕ a.cols → 𝟘 ≤ S → S ≤ nat (2 ^ 437) → AllFinite a → AtMost S a → Starts a e → Gentle a e i
+    → Settles a e i values vectors rotations sum
+    → Orthonormal3 (tilt i) vectors × Eigenvectors3 (residue i S sum) a values vectors
+unfolding Accurate
+settles_accurate S a e i values vectors rotations sum p q sized S0 S1 finite few starts safe (less, _, last, _, _, v, at, moves) =
+    let facts = after_facts S a e i p q sized S0 S1 finite few starts (omega only less) safe in
+    subst (λ (x : Float). Orthonormal3 (tilt i) vectors × Eigenvectors3 (residue i S x) a values vectors) (sym last)
+      (answer S a e i v values vectors p q facts at moves)
