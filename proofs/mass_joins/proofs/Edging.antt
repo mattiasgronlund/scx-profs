@@ -1,0 +1,119 @@
+-- The goal of `strip_joins`: the joins of the pcurve stay, and each knot of the edge that is less than 4 times smooth is there.
+from RattleGenerated.Prelude use ThisTarget
+mod Edging ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ⁿ◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists, filtered, items
+from Rattle.core.specs.Traits.Iterator use Drains, Steps
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.mass_cuts.specs.Lines use Inside
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.crate.closures use cells-strip_joins-closure-1-FnMut-members
+from Rattle.mass_joins.crate.needs use cells-strip_joins-returns-goal
+from Rattle.mass_joins.crate.proofs.Gathering use at_left, each_get, each_map
+from Rattle.mass_joins.crate.proofs.Sorting use from_items
+from Rattle.mass_joins.specs.Joins use Each, HasJoin, InOrder, IsKnot, Join, JoinsOf, smoothness, times
+from Rattle.mass_joins.specs.Moved use EdgeJoins
+from Rattle.mass_joins.specs.Runs use knot_finite, times_place
+from Rattle.mass_joins.specs.Strips use AllFinite, PutInOrder, StripJoins
+from Rattle.mass_joins.types use cells-Strip, cells-Target, moved-Curve, moved-NurbsCurve
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use IsFinite, val
+from RattleOwnership.References use RefValue
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What an iterator gives until its end. `drained` of the library is not public.
+drained {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} (lists : Lists steps view source list)
+    (before : S) (left : List B) (xs : List A) → lists.Has before left → Drains steps before xs → map view xs ≡ left
+drained lists before left [] has (after, ended) = sym (lists.ends before left after has ended)
+drained {view = view} lists before left (x ∷ xs) has (next, step, others) =
+    let (rest, has_rest, parts) = lists.gives before left x next has step in
+    ap (λ l. view x ∷ l) (drained lists next rest xs has_rest others) ∙ sym parts
+
+all_drained {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} (lists : Lists steps view source list)
+    (xs : List A) → Drains steps source xs → map view xs ≡ list
+all_drained {source = source} {list = list} lists xs drains = drained lists source list xs lists.starts drains
+
+abbrev rough : List Join → List Join
+rough l = kept (λ (j : Join). ltb j.1 4) l
+
+in_rough : (l : List Join) (i : ℕ) (j : Join) → get_elem? l i ≡ some j → ltb j.1 4 ≡ true → (i' : ℕ) × (get_elem? (rough l) i' ≡ some j)
+in_rough [] i j at _ = absurd (grind only at)
+in_rough (k ∷ l) zero j at small =
+    let same : k ≡ j = some_inj.0 at in
+    (0, ap (λ t. get_elem? (cond t (k ∷ rough l) (rough l)) 0) (ap (λ (k : Join). ltb k.1 4) same ∙ small) ∙ at)
+in_rough (k ∷ l) (suc i) j at small = go (ltb k.1 4) (in_rough l i j at small)
+  where
+    go : (t : Bool) → (i' : ℕ) × (get_elem? (rough l) i' ≡ some j) → (i' : ℕ) × (get_elem? (cond t (k ∷ rough l) (rough l)) i' ≡ some j)
+    go true (i, at) = (suc i, at)
+    go false found = found
+
+each_rough : {P : Join → Type 0} (l : List Join) → Each P l → Each P (rough l)
+each_rough [] _ = tt
+each_rough {P = P} (k ∷ l) (p, g) = go (ltb k.1 4) (each_rough l g)
+  where
+    go : (t : Bool) → Each P (rough l) → Each P (cond t (k ∷ rough l) (rough l))
+    go true more = (p, more)
+    go false more = more
+
+each_both : {P : Join → Type 0} (l m : List Join) → Each P l → Each P m → Each P (l ++ m)
+each_both [] m _ h = h
+each_both (_ ∷ l) m (p, g) h = (p, each_both l m g h)
+
+at_right : (l m : List Join) (i : ℕ) (j : Join) → get_elem? m i ≡ some j → (i' : ℕ) × (get_elem? (l ++ m) i' ≡ some j)
+at_right [] m i j at = (i, at)
+at_right (_ ∷ l) m i j at = let (i', at') = at_right l m i j at in (suc i', at')
+
+abbrev For : List Join → cells-Strip → List Join → moved-Curve → Type 0
+For js st l c = elim c [
+  | moved-Curve.Smooth ↦ InOrder js → InOrder l × ((i : ℕ) (j : Join) → get_elem? js i ≡ some j → HasJoin l j.0)
+  | moved-Curve.Nurbs n ↦ InOrder js → Rising n.knots.knots → InOrder l × ((i : ℕ) (j : Join) → get_elem? js i ≡ some j → HasJoin l j.0)
+      × ((x : Float) → IsKnot n.knots.knots x → Inside st.lo st.hi x → smoothness n.knots.knots n.knots.degree x <ⁿ 4 → HasJoin l x) ]
+
+joined : (c : moved-Curve) (st : cells-Strip) (js edge mid l : List Join) → EdgeJoins c st.lo st.hi edge → mid ≡ js ++ rough edge → PutInOrder mid l
+    → For js st l c
+joined moved-Curve.Smooth st js edge mid l none_ is put = λ order.
+    let mid_is : mid ≡ js ++ [] = is ∙ ap (λ e. js ++ rough e) none_ in
+    let (order', keep, _) = put (subst AllFinite (sym mid_is) (each_both js [] order.0 tt)) in
+    (order', λ i j at. let (i', k, at', same, _) = keep i j (subst (λ l. get_elem? l i ≡ some j) (sym mid_is) (at_left js [] i j at)) in (i', k, at', same))
+joined (moved-Curve.Nurbs n) st js edge mid l made is put = λ order up.
+    let knots = n.knots.knots in
+    let (each, _, all) = made up in
+    let finite : AllFinite mid = subst AllFinite (sym is) (each_both js (rough edge) order.0 (each_rough edge (each_map edge (λ j (_, own, _). knot_finite knots up.0 j.0 own) each))) in
+    let (order', keep, _) = put finite in
+    (order'
+    , (λ i j at. let (i', k, at', same, _) = keep i j (subst (λ l. get_elem? l i ≡ some j) (sym is) (at_left js (rough edge) i j at)) in (i', k, at', same))
+    , λ x own on small.
+        let (i, j, at, same) = all x own on in
+        let (_, own', smooth) = each_get edge each i j at in
+        let X = knot_finite knots up.0 x own in
+        let J = knot_finite knots up.0 j.0 own' in
+        let j_is : j.1 ≡ smoothness knots n.knots.degree x = smooth ∙ ap (λ t. n.knots.degree - t) (times_place knots j.0 x up.0 J X same) in
+        let (i2, at2) = in_rough edge i j at (grind only (j_is, small)) in
+        let (i3, at3) = at_right js (rough edge) i2 j at2 in
+        let (i4, k, at4, same4, _) = keep i3 j (subst (λ l. get_elem? l i3 ≡ some j) (sym is) at3) in
+        (i4, k, at4, same4 ∙ same))
+
+pub cells-strip_joins-returns {𝓁} : cells-strip_joins-returns-goal {𝓁}
+cells-strip_joins-returns known =
+    let js = known.args.joins in
+    let st = known.args.st.now in
+    elim known.after-match-edge.branch [
+      | inl way ↦
+          let edge = way.edge_joins-edge.result in
+          let (made, made_is, (xs, drains, new)) = way.extend.ensures.value in
+          let mid_is : way.borrow-extend.new ≡ js ++ rough edge = new ∙ ap (λ l. js ++ l)
+            (all_drained (filtered (λ (j : Join). ltb j.1 4)
+                (made_is ∙ way.filter.ensures.value ∙ ap (λ s. record { source = s; function = record {} }) way.into_iter.ensures.value) (items refl)
+                ((λ x f' called. (called.lower.end-value, sym called.lower.self-returns)), (λ x after called. (called.lower.end-value, sym called.lower.self-returns))))
+              xs drains) in
+          subst (StripJoins js st) (sym way.joins-is)
+            (subst (λ w. elim w [ cells-Target.Point ↦ way.borrow-in_order.new ≡ js | cells-Target.Curve c ↦ For js st way.borrow-in_order.new c.now ]) (sym way.in-Curve.is)
+              (joined way.in-Curve.field-0.now st js edge way.borrow-extend.new way.borrow-in_order.new way.edge_joins-edge.ensures.value mid_is way.in_order.ensures.value))
+      | inr way ↦ subst (StripJoins js st) (sym way.joins-is)
+            (subst (λ w. elim w [ cells-Target.Point ↦ js ≡ js | cells-Target.Curve c ↦ For js st js c.now ]) (sym way.in-Point.is) refl) ]

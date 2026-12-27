@@ -1,0 +1,125 @@
+-- The strips: their joins, the runs of a cell, and the sum of the runs.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ⁿ◌, ◌≤◌ as ◌≤ⁿ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌
+from Rattle.core.specs.Numbers.F64.Methods use total_cmp
+from Rattle.core.specs.Traits.Cmp use IsAtMost, Ordering, and_then, nat_cmp
+from Rattle.interval.specs use AddsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.specs.Lines use Inside
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.specs.Cells use CellJoins, PieceJoins
+from Rattle.mass_joins.specs.Joins use Each, HasJoin, InOrder, IsKnot, Join, smoothness
+from Rattle.mass_joins.specs.Moved use CurveWell, NoTrueCorner
+from Rattle.mass_joins.types use cells-Cell, cells-FaceData, cells-Kind, cells-Path, cells-Piece, cells-Set, cells-Strip, cells-Target, moved-Curve
+from RattleFloats.Ieee use Float, binary64, eq, is_nan
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- The joins of a strip
+-- The first join of each place, for a list in order. `last` is the place that was kept before.
+abbrev pub thin : (last : Option Float) → List Join → List Join
+thin last [] = []
+thin none (j ∷ l) = j ∷ thin (some j.0) l
+thin (some a) (j ∷ l) = cond (eq a j.0) (thin (some a) l) (j ∷ thin (some j.0) l)
+
+abbrev pub AllFinite : List Join → Type 0
+AllFinite l = Each (λ j. IsFinite j.0) l
+
+-- In order, each place one time. Each place stays, as rough as the roughest join there. No join is new.
+abbrev pub PutInOrder : (before after : List Join) → Type 0
+PutInOrder old new = AllFinite old → InOrder new
+    × ((i : ℕ) (j : Join) → get_elem? old i ≡ some j → (i' : ℕ) × (k : Join) × (get_elem? new i' ≡ some k) × (val k.0 ≡ val j.0) × (k.1 ≤ⁿ j.1))
+    × ((i : ℕ) (k : Join) → get_elem? new i ≡ some k → (i' : ℕ) × (get_elem? old i' ≡ some k))
+
+-- The joins of the pcurve stay, and each knot of the edge with a smoothness below 4 is there.
+abbrev pub StripJoins : List Join → cells-Strip → List Join → Type 0
+StripJoins js st l = elim st.edge [
+  | cells-Target.Point ↦ l ≡ js
+  | cells-Target.Curve c ↦ elim c.now [
+    | moved-Curve.Smooth ↦ InOrder js → InOrder l × ((i : ℕ) (j : Join) → get_elem? js i ≡ some j → HasJoin l j.0)
+    | moved-Curve.Nurbs n ↦ InOrder js → Rising n.knots.knots → InOrder l × ((i : ℕ) (j : Join) → get_elem? js i ≡ some j → HasJoin l j.0)
+        × ((x : Float) → IsKnot n.knots.knots x → Inside st.lo st.hi x → smoothness n.knots.knots n.knots.degree x <ⁿ 4 → HasJoin l x) ] ]
+
+-- What `build` keeps of a face: the list of each piece has its joins, and the list of each strip has those of its pcurve and of its edge. The
+-- pieces and the strips stay.
+abbrev pub strip_piece : cells-Strip → cells-Piece
+strip_piece s = record { path = cells-Path.Curve s.pcurve; lo = s.lo; hi = s.hi; sign = lit 0x3ff0000000000000 }
+
+abbrev pub Keeps : (before after : cells-FaceData) → Type 0
+Keeps before after =
+    (after.pieces ≡ before.pieces) × (after.strips ≡ before.strips)
+    × ((i : ℕ) (p : cells-Piece) → get_elem? before.pieces i ≡ some p → (l : List Join) × (get_elem? after.piece_joins i ≡ some l) × PieceJoins p l)
+    × ((i : ℕ) (s : cells-Strip) → get_elem? before.strips i ≡ some s → (l js : List Join) × (get_elem? after.strip_joins i ≡ some l) × PieceJoins (strip_piece s) js × StripJoins js s l)
+
+-- ---- The runs of a cell
+abbrev pub ends_of : List Join → Float → List Float
+ends_of [] b = b ∷ []
+ends_of (j ∷ l) b = j.0 ∷ ends_of l b
+
+-- The joins in the cell and its own end. A start cell (its depth is 0) can have its own end only.
+abbrev pub StripEnds : cells-Set → cells-Cell → (at : ℕ × ℕ) → List Float → Type 0
+StripEnds e c at r = (l : List Join) × CellJoins e c.kind c.t0 c.t1 l × (split : Bool) × (0 <ⁿ c.depth → split ≡ true) × (r ≡ ends_of (cond split l []) c.t1)
+
+abbrev pub strip_at : cells-Set → (at : ℕ × ℕ) → Option cells-Strip
+strip_at e at = elim (get_elem? e.faces at.0) [ none ↦ none | some f ↦ get_elem? f.strips at.1 ]
+
+-- No true corner of the strip's pcurve is inside, if its parameter is moved.
+abbrev pub NoStripCorner : cells-Set → (at : ℕ × ℕ) → (t0 t1 : Float) → Type 0
+NoStripCorner e at t0 t1 = elim (strip_at e at) [ none ↦ Unit {0} | some s ↦ CurveWell s.pcurve.now → IsFinite t0 → IsFinite t1 → NoTrueCorner s.pcurve.now t0 t1 4 ]
+
+-- What the bound of a run says of its value and of its remainder
+abbrev pub RunBound : Type 1
+RunBound = (t0 t1 : Float) → (coarse : Bool) → (value : Ivl) → (rem : Float) → Type 0
+
+abbrev pub SamePlace : (before after : cells-Cell) → Type 0
+SamePlace c d = (d.kind ≡ c.kind) × (d.t0 ≡ c.t0) × (d.t1 ≡ c.t1) × (d.depth ≡ c.depth)
+
+abbrev pub Valued : RunBound → (coarse : Bool) → (before after : cells-Cell) → Type 0
+Valued B coarse c d = SamePlace c d × B c.t0 c.t1 coarse d.value d.rem
+
+-- The sum so far, with one more value
+abbrev pub Plus : Option Ivl → Ivl → Ivl → Type 0
+Plus none v m = m ≡ v
+Plus (some x) v m = AddsQ x v m
+
+-- From `a` over the ends of the runs. Each run has its bound. One that is not `coarse` has no join inside, and no true corner.
+abbrev pub Walk : (B : RunBound) (e : cells-Set) (k : cells-Kind) (at : ℕ × ℕ) (a : Float) → List Float → (sum : Option Ivl) (rem : Float) (sum' : Option Ivl) (rem' : Float) → Type 0
+Walk B e k at a [] sum rem sum' rem' = (sum' ≡ sum) × (rem' ≡ rem)
+Walk B e k at a (b ∷ l) sum rem sum' rem' =
+    (coarse : Bool) × (v : Ivl) × (q : Float) × (m : Ivl) × B a b coarse v q × (coarse ≡ false → CellJoins e k a b [] × NoStripCorner e at a b)
+    × Plus sum v m × Walk B e k at b l (some m) q sum' rem'
+
+abbrev pub SumOfRuns : (B : cells-Set → (at : ℕ × ℕ) → RunBound) → cells-Set → (at : ℕ × ℕ) → (ends : List Float) → (before after : cells-Cell) → Type 0
+SumOfRuns B e at ends c d = SamePlace c d × (sum : Option Ivl) × Walk (B e at) e c.kind at c.t0 ends none c.rem sum d.rem
+    × elim sum [ none ↦ Unit {0} | some v ↦ d.value ≡ v ]
+
+-- The charges: one of the order 4 for each run
+abbrev pub charges : (face : ℕ) → List Float → List (ℕ × ℕ) → List (ℕ × ℕ)
+charges face [] c = c
+charges face (_ ∷ l) c = charges face l ((face, 4) ∷ c)
+
+-- ---- The sort of `in_order`
+abbrev pub IsNumber : Float → Type 0
+IsNumber x = is_nan x ≡ false
+
+abbrev pub number_order : Float → Float → Ordering
+number_order x y = total_cmp binary64 x y
+
+abbrev pub AllNumbers : List Join → Type 0
+AllNumbers l = Each (λ j. IsNumber j.0) l
+
+abbrev pub HasSameJoins : (before after : List Join) → Type 0
+HasSameJoins old new = ((i : ℕ) (j : Join) → get_elem? old i ≡ some j → (i' : ℕ) × (get_elem? new i' ≡ some j))
+    × ((i : ℕ) (j : Join) → get_elem? new i ≡ some j → (i' : ℕ) × (get_elem? old i' ≡ some j))
+
+-- By the place with -0.0 taken as 0.0, and then by the smoothness
+abbrev pub join_order : Join → Join → Ordering
+join_order a b = and_then (total_cmp binary64 (a.0 + lit 0) (b.0 + lit 0)) (nat_cmp a.1 b.1)
+
+abbrev pub Sorted : List Join → Type 0
+Sorted [] = Unit {0}
+Sorted (j ∷ l) = Each (λ k. IsAtMost join_order j k) l × Sorted l

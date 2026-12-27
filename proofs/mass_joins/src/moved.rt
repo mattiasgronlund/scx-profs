@@ -2,12 +2,18 @@
 //! `crates/scx-mass/src/breaks.rs`, with the parts of `Curve`, `NurbsCurve` and `ParamShift` of `crates/scx-curve` and `crates/scx-nurbs` that
 //! they read.
 
+use core::cmp::Ordering;
+
 use super::{Joins, Real, joins};
-use super::cells::Curve2;
+use super::cells::{Curve2, curve_joins};
 use super::knots::KnotVector;
+use core::num::MaybeNan;
 use interval::Ivl;
 
 ghost { from RattleFloats.Value use IsFinite };
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 
 /// How a transformed curve's parameter relates to the original's: the image of the point
 /// at `t` is at `(t + by) / stretch` on the image. `specs.ShiftWell` has what `ParamShift::try_affine` makes sure of.
@@ -101,6 +107,41 @@ pub fn unmoved(shift: ParamShift, lo: Real, hi: Real) -> Ivl
     Ivl::new(lo, hi) * Ivl::from(shift.stretch()) - Ivl::from(shift.by())
 }
 
+/// [`curve_joins`] with a join between two floats given as two, one on either side of it, far
+/// enough off that a range which ends there does not reach the knot by rounding. What lies
+/// between the two is read as [`loose`] says.
+///
+/// The contract says nothing of the place of the two joins, since 64 steps are not enough for each shift: no theorem reads that place.
+#[partial]
+pub fn sure_joins(c: &Curve2, lo: Real, hi: Real) -> Joins
+    ensures { specs.SureJoins c.now lo hi result }
+{
+    let Some((knots, p, shift)) = moved(c) else {
+        return curve_joins(c, lo, hi);
+    };
+    let mut out = Vec::new();
+    for (k, smooth) in joins(knots, p, NEG_INFINITY, INFINITY) {
+        let at = (Ivl::from(k) + Ivl::from(shift.by())) / Ivl::from(shift.stretch());
+        // The rounding is of the shift's size, which can be many floats of a small parameter.
+        let read = unmoved(shift, at.lo, at.lo);
+        let least = (read.hi - read.lo) / shift.stretch() / 8.0;
+        let (mut a, mut b, mut step) = (at.lo, at.hi, (at.hi - at.lo).max(least));
+        for _ in 0..64 {
+            let (below, above) = (unmoved(shift, a, a).hi <= k, unmoved(shift, b, b).lo >= k);
+            if below && above {
+                break;
+            }
+            a = if below { a } else { a - step };
+            b = if above { b } else { b + step };
+            step *= 2.0;
+        }
+        out.extend([a, b].map(|t| (t, smooth)));
+    }
+    out.retain(|j| lo < j.0 && j.0 < hi);
+    in_order(&mut out);
+    out
+}
+
 /// Whether a join rougher than `C^n` of a moved pcurve may lie strictly inside `(lo, hi)`: no
 /// float says where, so only the derivatives' hull over the range holds both sides of it.
 #[total]
@@ -114,6 +155,81 @@ pub fn loose(c: &Curve2, lo: Real, hi: Real, n: usize) -> bool
         let inside = knots.get(from..to).unwrap_or(&[]);
         joins(inside, p, at.lo, at.hi).iter().any(|j| j.1 < n)
     })
+}
+
+/// `joins` sorted, each place once and as rough as its roughest (`-0.0` and `0.0` are one place).
+#[partial]
+pub fn in_order(joins: &mut Joins)
+    ensures { specs.PutInOrder joins.old joins.new }
+{
+    sort_joins(joins);
+    one_each(joins);
+}
+
+/// `f64::total_cmp`. The type does not tell the sign and the bits of a NaN, so the place of a NaN is open.
+trait FloatOrder: Copy {
+    fn total_cmp(&self, other: &Self) -> Ordering;
+}
+
+impl FloatOrder for Real {
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// `f64::total_cmp` where there is no NaN.
+trait NumberOrder: Copy {
+    ghost Numbers: { Self → Self → Type 0 };
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        requires { Numbers self.now other.now }
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl NumberOrder for Real {
+    ghost Numbers = { λ x y. specs.IsNumber x × specs.IsNumber y };
+    ghost ordered = { specs.number_order };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// The first two statements of `in_order`. The two branches have the text of the sort in Rust. Only the contracts of `total_cmp` are
+/// different: with a NaN no order is right for all calls.
+#[partial]
+fn sort_joins(joins: &mut Joins)
+    ensures permutes { specs.HasSameJoins joins.old joins.new }
+    ensures sorts { specs.AllNumbers joins.old → specs.Sorted joins.new }
+{
+    // `-0.0 + 0.0` is `0.0`
+    let at = |j: &(Real, usize)| j.0 + 0.0;
+    if joins.iter().any(|j| j.0.is_nan()) {
+        joins.sort_by(|a, b| FloatOrder::total_cmp(&at(a), &at(b)).then(a.1.cmp(&b.1)));
+    } else {
+        joins.sort_by(|a, b| NumberOrder::total_cmp(&at(a), &at(b)).then(a.1.cmp(&b.1)));
+    }
+}
+
+/// `joins.dedup_by(|b, a| a.0 == b.0)`: it keeps the first join of each place. The contract of `dedup_by` in Rattle says only that the list
+/// is not longer.
+#[partial]
+fn one_each(joins: &mut Joins)
+    ensures { joins.new ≡ specs.thin None joins.old }
+{
+    let mut out: Joins = Vec::new();
+    let mut last: Option<Real> = None;
+    for &b in joins.iter() {
+        if last.is_some_and(|a| a == b.0) {
+            continue;
+        }
+        last = Some(b.0);
+        out.push(b);
+    }
+    *joins = out;
 }
 
 /// [`curve_joins`] of an edge's curve.
