@@ -12980,6 +12980,284 @@ JOINED_WRONG = (
     (35, "lib", "match number { 0 => q.x", "match number { 0 if 1.0 < 2.0 => q.x", "beside (joined)"),
     (35, "lib", "|number: usize, both: bool|", "|number: u64, both: bool|", "beside (joined)"),
 )
+# The same for the rules 200 to 206. The Rattle text has two files: `Cells::new` is not in the file of `Cells`, and `mixed` not in the file of `turn`.
+LIMITED_RUST = """
+const NONE: u32 = u32::MAX;
+const WIDE: u64 = 7;
+fn turn(a: u32) -> u32 { a ^ 1 }
+fn keys(p: &[f64]) -> Vec<u32> { let mut out = Vec::new(); for _ in p { out.push(3); } out }
+fn far(p: &[f64]) -> Vec<f64> { p.to_vec() }
+pub fn curved(x: f64) -> f64 { let sin = crate::fmath::sin(x); sin * 2.0 }
+pub fn numbered(p: &[f64]) -> Vec<u64> { (0..p.len()).map(|_| 1).collect() }
+pub fn order(p: &[f64]) -> Vec<u32> {
+    let mut keyed: Vec<u64> = (0..).zip(keys(p)).map(|(i, k): (u64, u32)| u64::from(k) << 32 | i).collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|v| v as u32).collect()
+}
+pub fn mixed(a: u32, p: &[f64]) -> Vec<u32> {
+    let mut x: Vec<u32> = keys(p);
+    let mut y = vec![0_u32; p.len()];
+    for (x, y) in x.iter_mut().zip(&mut y) {
+        let turn = if *x == 1 { a } else { 0 };
+        *y = *x ^ turn;
+    }
+    y
+}
+pub fn both(a: u32) -> u32 { turn(a) }
+pub struct Cells { size: usize }
+impl Cells {
+    pub fn new(size: usize) -> Self { Self { size } }
+    fn marks(&self, most: usize) -> Result<Vec<bool>, usize> { if self.size > most { return Err(most); } Ok(vec![true; self.size]) }
+}
+pub fn cells(size: usize) -> Cells { Cells::new(size) }
+pub struct Grid { cells: Cells }
+impl Grid {
+    pub fn marked(&self, most: usize) -> Result<Vec<u32>, usize> {
+        let mut inner = self.cells.marks(most)?;
+        let out: Vec<u32> = (0..).zip(&inner).filter_map(|(t, &i): (u32, &bool)| i.then_some(t)).collect();
+        inner.clear();
+        Ok(out)
+    }
+}
+pub fn first(p: &[f64]) -> Option<u32> {
+    if let Some(at) = (0..).zip(p).find_map(|(i, x): (u32, &f64)| (*x > 1.0).then_some(i)) { return Some(at); }
+    None
+}
+pub fn ranks(p: &[f64]) -> Vec<u32> {
+    let line = order(p);
+    let mut rank = vec![0_u32; p.len()];
+    for (r, &i) in (0..).zip(&line) {
+        if let Some(slot) = rank.get_mut(i as usize) { *slot = r; }
+    }
+    rank
+}
+pub fn placed(n: u32, p: &[f64]) -> f64 {
+    let mut s = 0.0;
+    for (v, x) in (n..).zip(p) { if v > 4 { s = s + *x; } }
+    s
+}
+pub struct Store { parts: Vec<f64>, count: usize }
+pub fn moved(p: &[f64]) -> Option<usize> {
+    let mut store = Store { parts: p.to_vec(), count: 0 };
+    for x in p {
+        let all = store.parts.drain(..).map(|y| (y > *x).then_some(y)).collect::<Option<Vec<_>>>()?;
+        store.count += all.len();
+    }
+    Some(store.count)
+}
+"""
+LIMITED_RATTLE = """use core::num::MaybeNan;
+mod start;
+type Real = MaybeNan<f64>;
+const NONE: u32 = u32::MAX;
+const WIDE: u64 = 7;
+#[total]
+fn turn(a: u32) -> u32 { a ^ 1 }
+#[total]
+fn keys(p: &[Real]) -> Vec<u32> { let mut out = Vec::new(); for _ in p { out.push(3); } out }
+#[total]
+fn far(p: &[Real]) -> Vec<Real> { p.to_vec() }
+#[total]
+fn sin(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }
+#[total]
+pub fn curved(x: Real) -> Real { let sin = sin(x); sin * 2.0 }
+#[total]
+pub fn numbered(p: &[Real]) -> Vec<u64> { (0..p.len()).map(|_| 1).collect() }
+#[total]
+fn has_room(_first: u32, _count: usize, _most: u32) requires { _first + _count < _most } {}
+#[total]
+pub fn order(p: &[Real]) -> Vec<u32> {
+    let mut keyed: Vec<u64> = (0..u64::MAX).zip(keys(p)).map(|(i, k): (u64, u32)| u64::from(k) << 32 | i).collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|v| (v % (1 << 32)) as u32).collect()
+}
+#[total]
+pub fn both(a: u32) -> u32 { turn(a) }
+pub struct Cells { size: usize }
+impl Cells {
+    #[total]
+    fn marks(&self, most: usize) -> Result<Vec<bool>, usize> { if self.size > most { return Err(most); } Ok(vec![true; self.size]) }
+}
+#[total]
+pub fn cells(size: usize) -> Cells { Cells::new(size) }
+pub struct Grid { cells: Cells }
+impl Grid {
+    #[total]
+    pub fn marked(&self, most: usize) -> Result<Vec<u32>, usize>
+        requires { most < 9 }
+    {
+        let mut inner = self.cells.marks(most)?;
+        has_room(0, inner.len(), NONE);
+        let out: Vec<u32> = (0..NONE).zip(&inner).filter_map(|(t, &i): (u32, &bool)| i.then_some(t)).collect();
+        inner.clear();
+        Ok(out)
+    }
+}
+#[total]
+pub fn first(p: &[Real]) -> Option<u32>
+    requires { length p.now < 9 }
+{
+    has_room(0, p.len(), NONE);
+    if let Some(at) = (0..NONE).zip(p).find_map(|(i, x): (u32, &Real)| (*x > 1.0).then_some(i)) { return Some(at); }
+    None
+}
+#[total]
+pub fn ranks(p: &[Real]) -> Vec<u32>
+    requires { length p.now < 9 }
+{
+    let line = order(p);
+    let mut rank = vec![0_u32; p.len()];
+    has_room(0, line.len(), NONE);
+    for (r, &i) in (0..NONE).zip(&line) {
+        if let Some(slot) = rank.get_mut(i as usize) { *slot = r; }
+    }
+    rank
+}
+#[total]
+pub fn placed(n: u32, p: &[Real]) -> Real
+    requires { n + length p.now < 9 }
+{
+    let mut s = 0.0;
+    has_room(n, p.len(), NONE);
+    for (v, x) in (n..NONE).zip(p) { if v > 4 { s = s + *x; } }
+    s
+}
+pub struct Store { parts: Vec<Real>, count: usize }
+#[total]
+pub fn moved(p: &[Real]) -> Option<usize> {
+    let mut store = Store { parts: p.to_vec(), count: 0 };
+    for x in p {
+        let all = store.parts.drain(..).map(|y| (y > *x).then_some(y)).collect::<Option<Vec<_>>>()?;
+        store.parts.clear();
+        store.count += all.len();
+    }
+    Some(store.count)
+}
+"""
+LIMITED_START = """use core::num::MaybeNan;
+use crate::{Cells, far, keys};
+type Real = MaybeNan<f64>;
+impl Cells {
+    #[total]
+    pub fn new(size: usize) -> Self { Self { size } }
+}
+#[total]
+pub fn mixed(a: u32, p: &[Real]) -> Vec<u32> {
+    let mut x: Vec<u32> = keys(p);
+    let mut y = vec![0_u32; p.len()];
+    for (x, y) in x.iter_mut().zip(y.iter_mut()) {
+        let turn = if *x == 1 { a } else { 0 };
+        *y = *x ^ turn;
+    }
+    y
+}
+"""
+LIMITED = Unit(
+    name="limited",
+    generic=True,
+    rust={"limited": "crates/scx-num/src/limited.rs"},
+    rattle={"lib": "proofs/limited/src/lib.rt", "start": "proofs/limited/src/start.rt"},
+    functions={
+        **{("lib", n): "limited" for n in ("turn", "keys", "far", "curved", "numbered", "order", "both", "Cells::marks", "cells", "Grid::marked", "first", "ranks", "placed", "moved")},
+        **{("start", n): "limited" for n in ("Cells::new", "mixed")},
+    },
+    structs={("lib", n): "limited" for n in ("Cells", "Grid", "Store")},
+    consts={("lib", n): "limited" for n in ("NONE", "WIDE")},
+    helpers={("lib", "fn has_room"): "rule 204"},
+    imports={"limited": {}},
+    fixed={("lib", "sin"): "fn sin(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }"},
+    heads={"lib": "use core::num::MaybeNan; mod start; type Real = MaybeNan<f64>; impl Cells {} impl Grid {}", "start": "use core::num::MaybeNan; use crate::{Cells, far, keys}; type Real = MaybeNan<f64>; impl Cells {}"},
+    text={"limited": LIMITED_RUST, "lib": LIMITED_RATTLE, "start": LIMITED_START},
+)
+LIMITED_FINE = (
+    (86, "*", ("sin * 2.0", "sin * sin")),
+    (200, "lib", ("(v % (1 << 32)) as u32", "v as u32")),
+    (201, "*", ("u64::from(k) << 32 | i", "u64::from(k) << 31 | i")),
+    (202, "start", (".zip(y.iter_mut())", ".zip(&mut y)")),
+    (202, "*", ("let mut y = vec![0_u32; p.len()];", "let mut y: Vec<u32> = keys(p);")),
+    (203, "*", ("let turn = if", "let turn: u32 = if")),
+    (204, "*", ("let line = order(p);", "let mut line = order(p);")),
+    (204, "lib", ("has_room(0, inner.len(), NONE);\n", ""), ("(0..NONE).zip(&inner)", "(0..).zip(&inner)")),
+    (205, "*", ("{ Cells::new(size) }", "{ Cells::new(size + 1) }")),
+    (206, "lib", ("store.parts.clear();\n", "")),
+)
+LIMITED_WRONG = (
+    (86, "*", "sin * 2.0", "{ let sin = 1.0; sin * 2.0 }", "curved (limited)"),
+    (86, "lib", "let sin = sin(x);", "let sin = sin(sin(x));", "curved (limited)"),
+    (86, "lib", "let sin = sin(x);", "let sin = |x: Real| x; let sin = sin(x);", "curved (limited)"),
+    (86, "limited", "crate::fmath::sin(x)", "crate::fmath::cos(x)", "curved (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v % (1 << 31)) as u32", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v % (1 << 32)) as u16", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v / (1 << 32)) as u32", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v + 1 % (1 << 32)) as u32", "order (limited)"),
+    (200, "limited", "v as u32", "(v >> 1) as u32", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(1..u64::MAX)", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(0..WIDE)", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(0..u32::MAX)", "order (limited)"),
+    (201, "limited", "(0..).zip(keys(p))", "(1..).zip(keys(p))", "order (limited)"),
+    (201, "*", ".zip(keys(p))", ".zip(p)", "order (limited)"),
+    (201, "*", ".zip(keys(p))", ".zip(keys(p).iter())", "order (limited)"),
+    (201, "*", "|(i, k): (u64, u32)|", "|(i, k)|", "order (limited)"),
+    (201, "*", "|(i, k): (u64, u32)|", "|(i, k): (u8, u32)|", "order (limited)"),
+    (201, "*", "let mut keyed: Vec<u64>", "let keys = turn; let mut keyed: Vec<u64>", "order (limited)"),
+    (202, "start", ".zip(y.iter_mut())", ".zip(y.iter())", "mixed (limited)"),
+    (202, "start", ".zip(y.iter_mut())", ".zip(x.iter_mut())", "mixed (limited)"),
+    (202, "limited", ".zip(&mut y)", ".zip(&y)", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "let mut y = far(p);", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "let mut y = vec![0_u32; p.len()]; let mut y = far(p);", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "{ let mut y = vec![0_u32; p.len()]; }", "mixed (limited)"),
+    (202, "limited", "const WIDE: u64 = 7;", "const WIDE: u64 = 7; struct Vec;", "mixed (limited)"),
+    (203, "*", "*y = *x ^ turn;", "*y = *x ^ turn(a);", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "{ let turn = if *x == 1 { a } else { 0 }; }", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "let turn = if *x == 1 { a } else { turn };", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "let turn = if *x == 1 { a } else { 0 }; let turn = 3;", "mixed (limited)"),
+    (204, "lib", "    has_room(0, line.len(), NONE);\n", "", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, rank.len(), NONE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(1, line.len(), NONE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, line.len(), WIDE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "debug_assert!(line.len() < NONE as usize);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, line.len(), NONE); rank.clear();", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(1..NONE).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..=NONE).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..7).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..NONE).zip(&rank)", "ranks (limited)"),
+    (204, "limited", "(0..).zip(&line)", "(1..).zip(&line)", "ranks (limited)"),
+    (204, "limited", "(0..).zip(&line)", "(0..9).zip(&line)", "ranks (limited)"),
+    (204, "lib", "{ _first + _count < _most }", "{ _first + _count ≤ _most }", "ranks (limited)"),
+    (204, "lib", "{ _first + _count < _most }", "{ _count < _most }", "placed (limited)"),
+    (204, "lib", "requires { _first + _count < _most }", "ensures { _first + _count < _most }", "ranks (limited)"),
+    (204, "lib", "#[total]\nfn has_room(", "fn has_room(", "ranks (limited)"),
+    (204, "lib", "_first: u32, _count: usize, _most: u32", "_first: u32, _most: usize, _count: u32", "ranks (limited)"),
+    (204, "lib", "const NONE: u32 = u32::MAX;", "const NONE: u32 = 7;", "NONE"),
+    (204, "*", "const NONE: u32 = u32::MAX;", "const NONE: u16 = u16::MAX;", "ranks (limited)"),
+    (204, "*", "*slot = r;", "*slot = i;", "ranks (limited)"),
+    (204, "*", "let mut rank = vec![0_u32; p.len()];", "let mut rank = vec![0; p.len()];", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = Some(order(p));", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = order(p).iter();", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = order(p); let line = turn;", "ranks (limited)"),
+    (204, "*", "|(t, &i): (u32, &bool)|", "|(t, &i)|", "Grid::marked (limited)"),
+    (204, "*", "|(t, &i): (u32, &bool)|", "|(t, &i): (u8, &bool)|", "Grid::marked (limited)"),
+    (204, "*", "self.cells.marks(most)?", "self.cells.marks(most).unwrap()", "Grid::marked (limited)"),
+    (204, "*", "-> Result<Vec<bool>, usize>", "-> Result<Cells, usize>", "Grid::marked (limited)"),
+    (204, "*", "pub struct Grid { cells: Cells }", "pub struct Grid { cells: Store }", "Grid::marked (limited)"),
+    (204, "lib", "has_room(n, p.len(), NONE);", "has_room(0, p.len(), NONE);", "placed (limited)"),
+    (204, "lib", "(n..NONE)", "(0..NONE)", "placed (limited)"),
+    (204, "limited", "(n..)", "(0..)", "placed (limited)"),
+    (204, "*", "placed(n: u32,", "placed(n: impl Step,", "placed (limited)"),
+    (204, "*", "let mut s = 0.0;", "let mut s = 0.0; let NONE = 7;", "placed (limited)"),
+    (205, "start", "Self { size }", "Self { size: 1 }", "Cells::new (limited)"),
+    (205, "limited", "{ Cells::new(size) }", "{ Grid::new(size) }", "cells (limited)"),
+    (205, "start", "{Cells, far, keys}", "{Grid as Cells, far, keys}", "cells (limited): `Cells::new` is"),
+    (205, "start", "use crate::{Cells, far, keys};", "use crate::{far, keys}; pub struct Cells { size: usize }", "start"),
+    (206, "lib", "store.parts.clear();", "store.count = 0;", "moved (limited)"),
+    (206, "lib", "store.parts.clear();", "store.parts.clear(); store.parts.clear();", "moved (limited)"),
+    (206, "lib", "store.parts.clear();\n        store.count += all.len();", "store.count += all.len(); store.parts.clear();", "moved (limited)"),
+    (206, "lib", "store.parts.clear();", "all.clear();", "moved (limited)"),
+    (206, "*", "store.parts.drain(..)", "store.parts.drain(1..)", "moved (limited)"),
+    (206, "*", "store.parts.drain(..)", "store.parts.iter()", "moved (limited)"),
+    (206, "*", "pub struct Store { parts: Vec<", "pub struct Store { parts: List<", "moved (limited)"),
+    (206, "*", "let mut store = Store {", "let store = &mut Store {", "moved (limited)"),
+)
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
 pub(super) fn either(x: f64, k: u64, last: impl FnOnce() -> f64) -> f64 { if k > 4 { x } else { last() } }
@@ -13264,6 +13542,7 @@ def examples():
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
         ("169, and 192 to 198", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("86, and 200 to 206", LIMITED, LIMITED_FINE, LIMITED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
