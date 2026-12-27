@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 74 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 75 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY`,
     `f64::MAX` and `f64::MIN` can be in a constant.
@@ -160,6 +160,9 @@ The rules 22 to 74 are only for the units with `generic` in `units.py`. There, r
 74. A call `x.f(..)` can have the name of a function `T::f` of a trait that no unit compares, if `x` is a parameter of the type
     `f64` and `f` is in `OF_F64`: Rust takes a method of `impl f64` before the one of a trait. The path `crate::m::f` of a
     module `m` is never `T::f`.
+75. A function of a trait can have a body in Rust and none in Rattle, where the trait has no parameters. Then the text of `f` in
+    an `impl T for S` of Rattle is that body, if the `impl` of Rust does not have `f`. One `impl` or more must
+    show the body like this. `functions` names the file of the trait.
 
 `#[cfg(doc)] use ..;` has no effect on a program.
 An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
@@ -352,6 +355,7 @@ def starts(ts, i, text):
 class Item:
     def __init__(self, kind, name, ts, span):
         self.kind, self.name, self.ts, self.span = kind, name, ts, span
+        self.short = None  # From `one_of`.
         self.block = []  # The head of the `impl S` that has the item.
 
 
@@ -513,10 +517,30 @@ def type_split(ts, sep):
     return parts + [ts[start:]]
 
 
+def provided(unit, file, kind, name):  # rule 75
+    """For a function of a Rust trait that has a body: its signature `T::f`, and the function `<S as T>::f` of an `impl` without it."""
+    made = re.fullmatch(r"(?:<\w+ as )?(\w+)>?::(\w+)", name)
+    if not made or (kind, name[0] == "<") not in (("signature", False), ("fn", True)) or made[1] not in {n for _, n in unit.traits}:
+        return []
+    every = items(unit.text[file], False, True)
+    if not any((x.kind, x.name) == ("trait", made[1]) for x in every):
+        return []
+    out = []
+    for x in every:
+        if (x.kind, x.name) == ("fn", f"{made[1]}::{made[2]}"):
+            head = next(i for i in range(len(x.ts)) if x.ts[i] == P["{"] and end(x.ts, i) == len(x.ts))
+            ts = x.ts if kind == "fn" else [*x.ts[:head], P[";"]]
+            out.append(Item(kind, name, ts, x.span))
+            out[-1].odd, out[-1].total = x.odd, False
+    return out
+
+
 def one(unit, file, kind, name):
     """The only item `name` of a file."""
     rattle = file in unit.rattle or file in unit.others
     found = [x for x in items(unit.text[file], rattle, unit.generic) if (x.kind, x.name) == (kind, name)]
+    if not found and unit.generic and not rattle:
+        found = provided(unit, file, kind, name)
     if len(found) != 1:
         raise Differs(f"{len(found)} items `{kind} {name}`, and there must be one")
     if found[0].odd:
@@ -2295,7 +2319,8 @@ def last_commas(ts):  # rule 71
 def generic_text(unit, file, ts, used, body=None):
     """`ts` with the rules for the text of its language. A `body` is the function that has `ts` as its body."""
     rattle = file in unit.rattle
-    ts = scan([t for i, t in enumerate(ts) if i not in last_commas(ts)], of_core)
+    commas = last_commas(ts)
+    ts = scan([t for i, t in enumerate(ts) if i not in commas] if commas else ts, of_core)
     if not rattle and body:
         ts = scan(ts, lints)
         if P["#"] in ts:
@@ -2523,6 +2548,12 @@ def methods(unit, ts, file, name):
 
 def one_of(item):
     """[`Generic`] without its body: a function that no unit compares can have any form there."""
+    if item.short is None:  # perf: `methods` asks for each function of a file again.
+        item.short = without_body(item)
+    return item.short
+
+
+def without_body(item):
     ts = item.ts
     if ts[-1] == P["}"]:
         j = next(i for i in range(len(ts)) if ts[i] == P["{"] and end(ts, i) == len(ts))
@@ -2735,6 +2766,18 @@ def block(unit, file, name, used, kind, rust_file, left_out):  # rules 27 and 28
                 raise Differs(f"`{x.name}` is not `#[total]`, or has an attribute that no rule covers")
             equal("the text must be the one in `ONLY_IN_RATTLE`", Generic(x, True).plain(), toks(text))
             del theirs[x.name]
+    for n, x in theirs.items():  # rule 75
+        if kind == "trait" and x.kind == "signature" and n in mine and mine[n].kind == "fn":
+            own = {x.name for x in items(unit.text[rust_file], False, True)}
+            takes = f" as {name}>::{n.split('::')[-1]}"
+            if not any(g.endswith(takes) and f == rust_file and g not in own for (_, g), f in unit.functions.items()):
+                raise Differs(f"`{n}` has a body in Rust that no `impl` of Rattle shows")
+            mine[n] = one(unit, rust_file, "signature", n)
+        elif kind == "impl for" and x.kind == "fn" and n in mine and unit.functions.get((file, n), rust_file) != rust_file:
+            raise Differs(f"`functions` must name the file `{rust_file}` for `{n}`")
+        elif kind == "impl for" and x.kind == "fn" and n not in mine:
+            of = [f for (r, t), (f, *_) in unit.traits.items() if name.endswith(f" as {t}>") and unit.functions.get((file, n)) == f]
+            mine |= {n: y for f in of for y in provided(unit, f, "fn", n)}
     if set(theirs) - set(mine):
         raise Differs(f"Rust does not have {', '.join(sorted(set(theirs) - set(mine)))}")
     missing += [n.split("::")[-1] for n in mine if n not in theirs]
@@ -3436,7 +3479,7 @@ WRONG = (
     (27, "example", "+ Div<Output = Self> {", "{", "Rattle does not have"),
     (27, "example", "fn half(self) -> Self { self }", "", "Rattle does not have"),
     (27, "example", "fn half(self) -> Self { self }", "fn half(self) -> Self { self } fn more(self) -> Self { self }", "Rattle does not have"),
-    (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> Self { Self::lift(x) }", "a form that no rule covers"),
+    (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> Self { Self::lift(x) }", "has a body in Rust"),
     (27, "example", "fn lift(x: f64) -> Self;", "fn lift(x: f64) -> f64;", "the types of the results"),
     (27, "lib", "Add<Output = Self> {\n    ghost", "Add<Output = Self> + Sized {\n    ghost", "the heads"),
     (27, "lib", "ghost holds: { Self → ℝ → Type 0 };", "ghost holds: { Self → ℝ → Type 0 }; fn more(self) -> Self;", "Rust does not have"),
@@ -4198,6 +4241,9 @@ pub fn sorted(v: &[u64]) -> Vec<usize> {
 }
 pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|&x| x < n); v }
 pub const fn shifted(x: u64) -> u64 { x + 1 }
+pub trait Grows: Copy { fn base(n: u64) -> Self; #[must_use] fn grown(self, _n: u64) -> Self { self } }
+impl Grows for u64 { fn base(n: u64) -> Self { n } }
+impl Grows for Side { fn base(_n: u64) -> Self { Side::Left } fn grown(self, n: u64) -> Self { if n > 1 { Side::Right } else { self } } }
 pub fn root(x: f64) -> f64 { x.sqrt() }
 pub fn longer(x: f64) -> f64 { crate::paths::root(x) }
 pub fn below(x: f64) -> bool { let w = [x, 1.0]; w.iter().all(|c| *c < 2.0) }
@@ -4258,6 +4304,9 @@ pub fn sorted(v: &[u64]) -> Vec<usize> {
 pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|x: &u64| -> bool ensures { result ≡ x.now <? n } { *x < n }); v }
 #[total]
 pub fn shifted(x: u64) -> u64 { x + 1 }
+pub trait Grows: Copy { fn base(n: u64) -> Self; fn grown(self, _n: u64) -> Self; }
+impl Grows for u64 { #[total] fn base(n: u64) -> Self { n } #[total] fn grown(self, _n: u64) -> Self { self } }
+impl Grows for Side { #[total] fn base(_n: u64) -> Self { Side::Left } #[total] fn grown(self, n: u64) -> Self { if n > 1 { Side::Right } else { self } } }
 #[total]
 pub fn root(x: Real) -> Real { x.sqrt() }
 #[total]
@@ -4305,12 +4354,13 @@ PATHS = Unit(
     rust={"paths": "crates/scx-num/src/paths.rs", "far": "crates/scx-num/src/far.rs"},
     left_out={"far": ("struct Far", "Roots")},
     rattle={"lib": "proofs/paths/src/lib.rt"},
-    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "turn", "first", "minus", "same", "each", "sorted", "kept", "most", "twice", "shifted", "least", "edges", "root", "longer", "below", "One::add", "<One as FromIterator<u64>>::from_iter")},
+    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "turn", "first", "minus", "same", "each", "sorted", "kept", "most", "twice", "shifted", "least", "edges", "root", "longer", "<u64 as Grows>::base", "<u64 as Grows>::grown", "<Side as Grows>::base", "<Side as Grows>::grown", "below", "One::add", "<One as FromIterator<u64>>::from_iter")},
     imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Deref": "core::ops", "Minus": "core::ops::Neg as Minus"}},
     fixed={},
     heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}, num::MaybeNan}; type Real = MaybeNan<f64>; impl One {} impl One {}"},
     structs={("lib", "One"): "paths", ("lib", "Out"): "paths"},
-    impls={("lib", "<Out as Deref>"): ("paths", ()), ("lib", "<One as FromIterator<u64>>"): ("paths", ())},
+    traits={("lib", "Grows"): ("paths", ("base", "grown"), ())},
+    impls={("lib", "<u64 as Grows>"): ("paths", ()), ("lib", "<Side as Grows>"): ("paths", ()), ("lib", "<Out as Deref>"): ("paths", ()), ("lib", "<One as FromIterator<u64>>"): ("paths", ())},
     enums={("lib", "Side"): "paths"},
     consts={("lib", "One::ZERO"): "paths", ("lib", "HALF_TURN"): "paths", ("lib", "One::EMPTY"): "paths"},
     underived={("lib", "Side"): ("Hash",)},
@@ -4418,6 +4468,13 @@ PATHS_WRONG = (
     (74, "paths", "{ x.sqrt() }", "{ f64::sqrt(x) }", "the bodies"),
     (74, "paths", "crate::paths::root(x)", "crate::far::root(x)", "no unit compares"),
     (74, "paths", "crate::paths::root(x)", "crate::far::Roots::root(x)", "the bodies"),
+    (75, "lib", "fn grown(self, _n: u64) -> Self { self }", "fn grown(self, _n: u64) -> Self { _n }", "the bodies"),
+    (75, "lib", "{ if n > 1 { Side::Right } else { self } }", "{ self }", "the bodies"),
+    (75, "paths", "fn grown(self, _n: u64) -> Self { self }", "fn grown(self, _n: u64) -> Self;", "0 items"),
+    (75, "paths", "fn grown(self, _n: u64) -> Self { self }", "fn grown(self, _n: u32) -> Self { self }", "the types of the parameters"),
+    (75, "paths", "fn grown(self, _n: u64) -> Self { self }", "fn grown(self) -> Self { self }", "the names of the parameters"),
+    (75, "paths", "Self { n } }", "Self { n } fn grown(self, _n: u64) -> Self { self + 1 } }", "the bodies"),
+    (75, "lib", "#[total] fn grown(self, _n: u64) -> Self { self }", "", "0 items"),
     (68, "paths", "const HALF_TURN", "mod core { } const HALF_TURN", "the constants are not"),
 )
 
@@ -4442,7 +4499,7 @@ def examples():
         ("47", SHAPES, SHAPES_FINE, SHAPES_WRONG),
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
-        ("64 to 74", PATHS, PATHS_FINE, PATHS_WRONG),
+        ("64 to 75", PATHS, PATHS_FINE, PATHS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
