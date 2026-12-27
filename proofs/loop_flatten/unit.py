@@ -55,9 +55,12 @@ UNIT = Unit(
     complete=("loop_flatten",),
     not_proved=(
         "`flatten_closed_loops`: that the index which the map gives for the key of a point is the corner that"
-        " `Places::add` gave for this same point. Rattle says nothing about the state that a closure captured by"
-        " `&mut` has after `collect`. Thus the contract says: a changed point has the settled place of some corner of a"
-        " kept loop, and two points with one key at such a corner stay equal",
+        " `Places::add` gave for this same point. Thus the contract says: a changed point has the settled place of some"
+        " corner of a kept loop, and two points with one key at such a corner stay equal. Rattle lacks two laws for"
+        " `ring.iter().map(|&p| corners.add(p)).collect()`. The contract of the closure gives each step: `corners.new` stays"
+        " the same, and `corners.old` becomes the state after `add`. But the `ensures` of `Iterator::collect` has only"
+        " `Collects`, and not `Self-Drop.dropped` of the last iterator. And the `dropped` of a closure is `Unit`, and not"
+        " `new ≡ old` for each capture by `&mut`. With both laws, the map after `collect` is the map after the last `add`",
         "`LoopPlane::of`: the distance from the exact plane for more than 2^20 corners, for a corner above 2^240, and for a"
         " square of the sum that overflows. Then the normal can be zero or NaN: for finite corners of about 1e78, `Some` has a"
         " zero normal. In the other cases the promise is a limit for the centre, for the sum and for the normal",
