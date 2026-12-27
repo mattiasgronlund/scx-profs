@@ -4,10 +4,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.budget.types use Budget
 from native.List use length
-from Rattle.chain_search.specs.Hunts use Holding, IsBest, IsBox, IsDone, IsPart, Kept, Room, SameHunt, Spends, f_of, far_of, is_broken, measure, turned
+from Rattle.chain_search.specs.Hunts use Good, Holding, IsBest, IsBox, IsDone, IsPart, Kept, Room, SameHunt, Spends, f_of, far_of, is_broken, measure, turned
 from Rattle.chain_search.specs.Statement use AllOrdered, In, IsNumber, Points
 from Rattle.chain_search.types use Ask, End, Found, Hunt, Part, Reached, Work
-from Rattle.budget.specs use left
+from Rattle.budget.specs use WORD_MAX, left
+from Rattle.chain_search.specs.Cells use load, owed
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.core.specs.Traits.Iterator use IsCounted
@@ -50,12 +51,20 @@ pub record IsHalf (n : ℕ) (box half : List Ivl) : Type 1 where
   pub ordered : AllOrdered half
   pub within : (x : Points) → In half x → In box x
 
+mod _ {C Q : Type 0} (size : C → ℕ) where
+  -- `Room`, while the boxes of `rest` still wait for their parts
+  abbrev pub Halfroom : Ask C Q → (made : ℕ) → (parts : List Part) → Budget → (rest : List (List Ivl)) → Type 0
+  Halfroom ask made parts b rest = ((b.limit < WORD_MAX) × (made + left b ≤ WORD_MAX))
+      ⊎ (((p : Part) → Mem p parts → Good size ask p) × ((half : List Ivl) → Mem half rest → IsBox size ask half)
+        × (made + (load parts + owed rest) ≤ WORD_MAX))
+
 mod _ {C Q : Type 0} (size : C → ℕ) (value : C → Q → Points → ℝ) where
   -- `divide` took `part` from the hunt `old`. The boxes of `rest` still hold points that no part of `now` keeps.
   pub record Halfway (old : Hunt C Q) (before : Budget) (part : Part) (now : Hunt C Q) (after : Budget) (rest : List (List Ivl)) : Type 1 where
     pub same : SameHunt old now
     pub spends : Spends old.made now.made before after
-    pub falls : measure now after < measure old before
+    pub falls : measure now < measure old
+    pub room : Halfroom size old.ask.now now.made now.parts after rest
     pub hunts : (box : List Ivl) → IsBox size old.ask.now box → Holding size value old.ask.now box old
         → IsPart (size old.ask.now.chain.now) box (λ x. turned old.end (f_of value old.ask.now x)) part
         × ((half : List Ivl) → Mem half rest → IsHalf (size old.ask.now.chain.now) part.inputs half)
@@ -95,10 +104,10 @@ mod _ {C Q : Type 0} where
   abbrev pub Lent : Type 0
   Lent = MutValue (Hunt C Q)
 
-  -- The count of the open parts of all these hunts
+  -- What the steps of all these hunts can still use
   abbrev pub total : List Lent → ℕ
   total [] = 0
-  total (m ∷ rest) = length m.old.parts + total rest
+  total (m ∷ rest) = measure m.old + total rest
 
   -- The hunts of `it`, as the function borrowed them
   abbrev pub both : MutValue (Found C Q) → (highest lowest : Hunt C Q) → List Lent
@@ -111,17 +120,27 @@ mod _ {C Q : Type 0} where
   abbrev pub AllDone : (s m : Lent) → Type 1
   AllDone _ m = Lift {0, 1} (IsDone m.old)
 
+-- No claim about the room, for a function that returns
+abbrev pub Free : {C Q : Type 0} → Hunt C Q → Type 0
+Free _ = Unit {0}
+
+-- Room in the budget `b`
+abbrev pub At : {C Q : Type 0} (size : C → ℕ) → Budget → Hunt C Q → Type 0
+At size b h = Room size h b
+
 mod _ {C Q : Type 0} (size : C → ℕ) (value : C → Q → Points → ℝ) (ask : Ask C Q) (box : List Ivl) where
   -- `m` is the hunt `s` after some steps, and it holds what a hunt must hold.
-  pub record Sound (b : Budget) (s m : MutValue (Hunt C Q)) : Type 1 where
+  pub record Sound (P : Hunt C Q → Type 0) (s m : MutValue (Hunt C Q)) : Type 1 where
     pub same : SameHunt s.old m.old
     pub ending : m.new ≡ s.new
-    pub room : Room m.old.made b
+    pub room : P m.old
     pub holds : IsBox size ask box → s.old.ask.now ≡ ask → Holding size value ask box m.old
 
   -- The hunt has no part and no point yet.
-  pub record New (b : Budget) (s m : MutValue (Hunt C Q)) : Type 1 where
-    pub sound : Sound b s m
+  pub record New (s m : MutValue (Hunt C Q)) : Type 1 where
+    pub sound : Sound Free s m
+    pub own : m.old.ask.now ≡ ask
+    pub none_made : m.old.made ≡ 0
     pub empty : m.old.parts ≡ []
     pub fresh : m.old.best ≡ none
 
@@ -174,26 +193,26 @@ impl-Hunt-a-C-Question-bounded generics = record {
 abbrev pub impl-Found-C-Question-hunt {𝓁} : ⦃the-collections-binary_heap-BinaryHeap-read : collections-binary_heap-BinaryHeap-read-Hidden {(𝓁 ⊔ 1)}⦄ → (generics : _) → impl-Found-C-Question-hunt-given {𝓁, 1} generics
 impl-Found-C-Question-hunt generics = record {
   loop-hunt = λ now.
-    let N = New generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now now.work.old.budget.old in
+    let N = New generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now in
     IsCounted now.hunt-iterator
     × Walk N N (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new;
   loop-hunt-2 = λ now.
     IsCounted now.hunt-iterator × Paid now.args.work.old now.work.old
-    × Walk (New generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now now.work.old.budget.old)
-        (Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now now.work.old.budget.old)
+    × Walk (New generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now)
+        (Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now (At generics.C-Chain.size now.work.old.budget.old))
         (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new;
   loop-hunts = λ now. Paid now.args.work.old now.work.old
-    × Each (Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now now.work.old.budget.old)
+    × Each (Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now (At generics.C-Chain.size now.work.old.budget.old))
         (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts;
-  loop-hunts-measure = λ now. left now.work.budget.old + left now.work.budget.old + total now.hunts;
+  loop-hunts-measure = λ now. total now.hunts;
   loop-hunt-3 = λ now.
-    let S = Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now now.work.old.budget.old in
+    let S = Sound generics.C-Chain.size generics.C-Chain.value now.ask.now now.inputs.now (At generics.C-Chain.size now.work.old.budget.old) in
     IsCounted now.hunt-iterator × Paid now.args.work.old now.work.old
     × Walk S S (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new
-    × (cond now.divided 1 0 + (left now.work.old.budget.old + left now.work.old.budget.old + (total now.hunts + total now.hunt-iterator.rest.old))
-        ≤ left now.work-initial.old.budget.old + left now.work-initial.old.budget.old + (total now.hunt-iterator-initial.rest.old + total now.hunt-iterator.rest.new))
+    × (cond now.divided 1 0 + (total now.hunts + total now.hunt-iterator.rest.old)
+        ≤ total now.hunt-iterator-initial.rest.old + total now.hunt-iterator.rest.new)
     × (now.divided ≡ false → Walk Any AllDone (both now.args.self now.self.old.highest now.self.old.lowest) now.hunts now.hunt-iterator.rest.old now.hunt-iterator.rest.new); }
 
--- More than two budgets and the parts of the hunts
+-- More than the counts and the parts of two hunts
 abbrev pub impl-Found-C-Question-hunt-loop-hunts-bound {𝓁} : ⦃the-collections-binary_heap-BinaryHeap-read : collections-binary_heap-BinaryHeap-read-Hidden {(𝓁 ⊔ 1)}⦄ → (generics : _) → impl-Found-C-Question-hunt-loop-hunts-bound-given {𝓁} generics
 impl-Found-C-Question-hunt-loop-hunts-bound _ = 2 ^ 70
