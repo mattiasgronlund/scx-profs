@@ -138,6 +138,7 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
+        "`Chain::new` and the measures: which vectors that are not along x, y or z have no direction",
         "`placements` and `effects`: for which finite values the errors `TooLarge` and `NoSlope` occur",
         "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it",
     ),
