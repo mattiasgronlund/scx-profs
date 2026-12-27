@@ -60,6 +60,7 @@ UNIT = Unit(
     | {("lib", "triangulate_as"): "cdt"}
     | {("lib", "triangulate"): "cdt"}
     | {("watch", "InsertionCache::build"): "replay"}
+    | {("inside", "Cdt::takes"): "cdt"}
     | {("start", n): "cdt" for n in ("Cdt::new",)},
     imports={
         "replay": {
@@ -148,7 +149,6 @@ UNIT = Unit(
         ("watch", "BLOCK"): "replay",
     },
     different={
-        ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
         ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`, the struct `Takes` stands for the closure of `visit_fan`, `HALF` stands for `0.5`, and it calls `Cdt::takes`"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
     },
