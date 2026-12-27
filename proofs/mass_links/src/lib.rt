@@ -1,0 +1,100 @@
+//! The parts of `Engine::span` of `crates/scx-mass/src/enclose.rs` that decide if `Engine::rim` reads a cell: the list `cuts`, the choice of the
+//! chord, what `slivers` leaves, and `hidden`. The functions follow the Rust file line by line, and call the proved functions of `mass_joins` and
+//! `mass_rim`.
+//!
+//! `specs/Linked.antt` has the theorem: where `rim` reads the cell, no knot of the trim across which it is less than `n` times smooth is inside,
+//! also for a pcurve whose parameter is moved. `specs/Strips.antt` has the same for a strip that is not coarse.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_joins::cells::{Path, Piece, Trace};
+use mass_joins::moved::loose;
+use mass_rim::{Cells, span};
+
+ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.mass_rim.types as rim_types };
+ghost { from std.List use List };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from Rattle.mass_joins.types use cells-Trace as cells_Trace };
+
+type Real = MaybeNan<f64>;
+
+/// `cuts` and the trace after the choice of the chord: `joins` are the trim's joins inside the cell, and `constant` tells that the two ends of
+/// the span are constant.
+#[total]
+pub fn traced(joins: &[(Real, usize)], n: usize, constant: bool) -> (Trace, Vec<Real>)
+    ensures { specs.TracedAs joins.now n constant result }
+{
+    let cuts: Vec<Real> = joins
+        .iter()
+        .filter(|j| j.1 < n)
+        .map(|j| j.0)
+        .collect();
+    if constant && !cuts.is_empty() {
+        (Trace::Chord, Vec::new())
+    } else {
+        (Trace::Trim, cuts)
+    }
+}
+
+/// `cuts` after `slivers`, which leaves `rest` of the cell.
+#[total]
+pub fn retained(mut cuts: Vec<Real>, rest: Option<(Real, Real)>) -> Vec<Real>
+    ensures { result ≡ specs.left_of cuts rest }
+{
+    if let Some((t0, t1)) = rest {
+        cuts.retain(|&c| t0 < c && c < t1);
+    }
+    cuts
+}
+
+/// `hidden`: whether a join may lie inside `[t0, t1]`, at no float.
+#[total]
+pub fn hidden(trace: Trace, p: &Piece<'_>, on: bool, t0: Real, t1: Real, n: usize) -> bool
+    ensures { on ≡ true → result ≡ false → specs.NoHidden trace p.now t0 t1 n }
+{
+    match (trace, p.path) {
+        (Trace::Trim, Path::Curve(c)) => on && loose(c, t0, t1, n),
+        _ => false,
+    }
+}
+
+/// The part of `Engine::span` from its joins to its value. `slivers` runs only for a trim: `rest` is what it leaves of the cell.
+#[total]
+pub fn near_line<level l, F: Cells>(
+    fc: F,
+    p: &Piece<'_>,
+    joins: &[(Real, usize)],
+    n: usize,
+    constant: bool,
+    cell: (Real, Real),
+    rest: Option<(Real, Real)>,
+    place: (Ivl, Ivl),
+    rate: (Ivl, Ivl),
+    size: (Ivl, Ivl),
+    sw: Real,
+    w: Real,
+    sliver: Ivl,
+    on: bool,
+    net: bool,
+) -> Result<Ivl, F::Fail>
+where
+    l >= 1,
+    logic l,
+    ensures {
+        (r : Ivl) → result ≡ Ok r → F-Face.Fine fc → (trace : cells_Trace) × (trace ≡ cells_Trace.Chord → constant ≡ true) × (among : Option (List rim_types.Patch)) × ((among ≡ None) ⊎ F-Face.Parts fc place.0 place.1 among)
+        × specs.HoldsLinked trace p.now joins.now n cell rest (F-Face.formula fc) among (F-Cells.Crude fc) (F-Cells.Series fc) place.0 place.1 rate.0 rate.1 size.0 size.1 sw w sliver on r
+    }
+{
+    let (trace, mut cuts) = traced(joins, n, constant);
+    let (mut t0, mut t1) = cell;
+    if let (Trace::Trim, Some((ta, tb))) = (trace, rest) {
+        (t0, t1) = (ta, tb);
+        cuts = retained(cuts, rest);
+    }
+    let hidden = hidden(trace, p, on, t0, t1, n);
+    span(fc, place, rate, size, sw, w, sliver, on, &cuts, hidden, net)
+}
