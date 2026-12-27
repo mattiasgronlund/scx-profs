@@ -1,7 +1,7 @@
 # Proofs for the rest of `scx-num`: state
 
 Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies, without comments and tests.
-`line` and the first part of `matrix` (all but the singular value decomposition) belong to the work on `scx-algo`.
+`line` and the first part of `matrix` belong to the work on `scx-algo`.
 
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
@@ -30,13 +30,10 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `qp.rs` | 17 | 388 | - | not started |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
-| `matrix.rs` | 33 | 795 | svd | the part of `scx-algo` is proved; the rest is in work |
-
-Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_system_jacobi`, the singular value decomposition, `transpose`,
-`pythag`, `vget`, `vset`, `from_row_major`, `num_rows`, `num_columns`, `as_slice`, `row`, `row_mut`, `set_size`.
+| `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): next, on a branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
+remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): in work, on the branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
 `Rigid2::onto` can now use `fmath_unit`.
 
 Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
@@ -72,6 +69,9 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   the entries, and the determinant after it does not.
 - `Vec3::rotate_vec_about_axis`: "`axis` need not be unit length" is false for a very short or a very long axis. A quarter turn of Y about
   (1e-13, 0, 0) gives (-1, 0, 0), the turn about Z. A quarter turn of X about (0, 0, 1e155) gives (6e-17, 0, 0), not (0, 1, 0).
+- `Matrix::sv_decompose` gives a wrong decomposition with `Ok`. For [[0,1,0],[0,1,1],[0,0,0]] the values are 0, 1.785 and 0.560, and `U W V^T` is
+  wrong by 0.207. 416 of the 729 matrices 3x3 with a zero first column and entries -1, 0, 1 are wrong. The cancellation step has no
+  `rv1[i1] = c * rv1[i1]`. A finite input can also give `IndexOutside` ([[1e308],[1e308]]), a value of NaN, or a negative value (at 1e153). Only tests call it.
 
 ## Functions with no proof that they end
 
@@ -89,4 +89,6 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12 to 15, 17 to 20, 25, 27 and 30): `vectors`, `affine`, `extents`, `ranges`.
-  The rows of `matrix` (2, 3, 4, 35) go to that session after the lane `svd`.
+  The rows of `matrix` (2, 3, 4, 35) go to that session, from the merge of the lane `svd`.
+- `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
+  The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
