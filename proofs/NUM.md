@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine | the arc filters are proved (crate `arcs2d`); the other circles and arcs (from line 1864) and the rest of `Affine` in work; lines 869 to 1280 are not started |
+| `math.rs` | 123 | 1597 | arcs, affine | the arc filters are proved (crate `arcs2d`); the other circles and arcs (from line 1864) and the rest of `Affine` in work; lines 869 to 1280, `rad_to_deg` and `det3` in work (crate `plane_frames`) |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
@@ -33,7 +33,8 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `matrix.rs` | 33 | 795 | svd | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text waits for rules in `compare.py` |
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): in work, on the branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
+remaining functions of `fmath` and `eft`: `sin_cos_terms`, `exact_product` and `less_product` are proved on the branch `num-terms` (`6e7405f`, from
+`gamma-1`), in the crates `fmath_terms` and `eft_products`. They come to `num-proofs` with `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
 `Rigid2::onto` can now use `fmath_unit`.
 
 Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
@@ -84,6 +85,10 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   `dense::triangular_factor`: [1e-200] gives [0], and [1e200] gives [-inf].
 - `regularized::damped_least_squares`: the damping 1e-6 is lost against 1e10, so a repeated constraint gives `IllConditioned`.
   `banded::solve_banded`: `NoDiagonal` has other cases than its doc comment says.
+- `eft::less_product`: "`err` is 0 where `x` is exact" and "at most about an ulp of `x`" are false for |c w| below 2^-968:
+  `less_product(0, 2^-500, 2^-500)` gives (-2^-1000, 2^-1022). The enclosure is correct for all doubles.
+- `eft::exact_product` gives `true` for (inf, 0, 0) and (NaN, 0, 0), and `false` for the exact product (0, 1, 0). For finite factors, `true` is correct.
+- `fmath::sin_cos_terms` gives finite numbers without a meaning for an infinite `x` or NaN; its doc comment asks for a finite `x`.
 
 ## Functions with no proof that they end
 
