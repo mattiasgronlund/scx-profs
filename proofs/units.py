@@ -1219,6 +1219,33 @@ ANGLE_LAST = Unit(
     heads={"lib": "use fmath_base::{negligible, one, ziv}; use fmath_big::Big;"},
 )
 
+# The Stirling part of the double-double phase of `ln_gamma`.
+GAMMA = Unit(
+    name="gamma",
+    rust={"gamma": f"{FMATH}/gamma.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_gamma/src/lib.rt"},
+    functions={("lib", "stirling_sum"): "gamma"},
+    imports={
+        "gamma": {
+            "accurate": "super",
+            "self": "super::dd",
+            "round_ball_or": "super::dd",
+            "round_or": "super::dd",
+            "round_scaled_or": "super::dd",
+            "LN_1P_ERR": "super::log",
+            "ln_1p_dd": "super::log",
+            "ln_dd": "super::log",
+            "ln_radius": "super::log",
+            "HALF_LN_2PI_LESS_HALF": "super::tables",
+            "LN_GAMMA_2": "super::tables",
+            "LN_GAMMA_2_TAIL": "super::tables",
+            "two_sum": "crate::eft",
+        },
+    },
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; use fmath_dd::{add, mul, recip, two_sum}; use fmath_log_rare::ln_dd; type Real = MaybeNan<f64>;"},
+)
+
 GAMMA_LAST = Unit(
     name="gamma_last",
     rust={"accurate": f"{FMATH}/accurate.rs", "tables": f"{FMATH}/tables.rs"},
@@ -1453,6 +1480,7 @@ UNITS = (
     LOG_RARE,
     LOG_LAST,
     ANGLE_LAST,
+    GAMMA,
     GAMMA_LAST,
     POWER_LAST,
     DEGREES_RARE,

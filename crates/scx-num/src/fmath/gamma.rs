@@ -28,14 +28,15 @@ const DOWN: i32 = 200;
 const TINY: f64 = 5.551115123125783e-17; // 2^-54
 
 /// The rounding tests' error radii (`docs/research/70-fmath-correct-rounding.md`), each at
-/// least twice its bound: [`series`]'s `2^-70.5`, relative.
+/// least twice its bound, but for [`STIRLING_ERR`]: [`series`]'s `2^-70.5`, relative.
 const SERIES_ERR: f64 = 1.6940658945086007e-21; // 2^-69
 /// The double-double sums, and [`below_16`]'s product (up to 13 factors, each within
 /// `2^-102`), against the size of the parts: `2^-97`.
 const PARTS_ERR: f64 = 2.524354896707238e-29; // 2^-95
-/// [`stirling`]'s: at 16, the worst, `ln x` within `2^-73.5` gives `2^-74.3` of the value, the
-/// first term left out `2^-75.2` and the terms in doubles, within 9 units of `2^-53` of
-/// `1/(360 x^3)`, `2^-75.1`; together `2^-73.2`.
+/// [`stirling`]'s. This radius is less than twice the proved bound. 16 is the worst argument.
+/// There the parts are, in units of `2^-76` of the value: `ln x`, within `2^-72.76`, gives 5.3,
+/// the first term left out gives 1.7, and the terms in doubles give 5.5 at most. Together they
+/// are below 14 units, which is 7/8 of the radius. The rounding test is safe up to that part.
 const STIRLING_ERR: f64 = 2.117582368135751e-22; // 2^-72
 
 /// `1/12` as a double-double.
@@ -155,7 +156,7 @@ fn stirling(x: f64) -> f64 {
     round_or(h, l, STIRLING_ERR, accurate)
 }
 
-/// `ln Gamma(x)` for `16 <= x < 2^900`, within half of [`STIRLING_ERR`]:
+/// `ln Gamma(x)` for `16 <= x < 2^900`, within 7/8 of [`STIRLING_ERR`]:
 /// `(x - 1/2) (ln x - 1) + (ln(2 pi) - 1)/2 + 1/(12 x) - 1/(360 x^3) + ...`, eight terms of the
 /// series, the first of them in double-double. The first term left out, `43867/(244188 x^17)`,
 /// bounds the rest.
