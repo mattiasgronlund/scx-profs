@@ -19,6 +19,10 @@ ghost { from Rattle.krawczyk.types use Residual };
 ghost { from RattleFloats.Ieee use Float };
 ghost { from reals.Dedekind use ℝ };
 
+pub mod elimination;
+
+use elimination::{eliminate4, inverse4};
+
 type Real = MaybeNan<f64>;
 
 const ZERO_R: Real = 0.0;
@@ -27,7 +31,6 @@ const TWO: Real = 2.0;
 const GROW: Real = 1.5;
 const HALF: Real = 0.5;
 const NEG_ZERO: Real = -0.0;
-const TINY_PIVOT: Real = 1.0e-13;
 const NEWTON_STEPS: usize = 40;
 const LEAST_PART: Real = 1e-12;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
@@ -718,7 +721,7 @@ impl Invert for [[Real; 3]; 3] {
 }
 
 impl Invert for [[Real; 4]; 4] {
-    ghost Inverse = { λ _ r. specs.FiniteOrNone r };
+    ghost Inverse = { λ m r. specs.Inverse4x4 m r };
 
     #[total]
     fn inverse_of_columns(&self) -> Option<Self> {
@@ -1003,50 +1006,6 @@ fn smax(a: Real, b: Real) -> Real
 }
 
 #[total]
-fn eliminate4<const W: usize>(a: &mut [[Real; W]; 4]) -> Result<(), NumError>
-    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × (e ≡ specs.singular pivot) × specs.TooSmall a.old pivot ] }
-{
-    let mut scale = ZERO_R;
-    for row in a.iter() {
-        for &x in row.iter().take(4) {
-            scale = smax(scale, x.abs());
-        }
-    }
-    let at = |a: &[[Real; W]; 4], i: usize, j: usize| {
-        a.get(i).and_then(|r| r.get(j)).copied().unwrap_or(ZERO_R)
-    };
-    for c in 0..4 {
-        let mut p = c;
-        for r in (c + 1)..4 {
-            if at(a, r, c).abs() > at(a, p, c).abs() {
-                p = r;
-            }
-        }
-        let pivot = at(a, p, c).abs();
-        let regular = pivot > TINY_PIVOT * scale;
-        if !regular {
-            // "the blend's system is singular at a station (its faces' normals agree there)"
-            return Err(NumError::failed(
-                OP,
-                NumFailure::Singular { measure: pivot },
-            ));
-        }
-        a.swap(c, p);
-        let Some(&top) = a.get(c) else {
-            continue;
-        };
-        let lead = top.get(c).copied().unwrap_or(ZERO_R);
-        for row in a.iter_mut().skip(c + 1) {
-            let m = row.get(c).copied().unwrap_or(ZERO_R) / lead;
-            for (x, &y) in row.iter_mut().zip(&top).skip(c) {
-                *x -= m * y;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[total]
 fn back4<const W: usize>(a: &[[Real; W]; 4], k: usize) -> [Real; 4]
     requires { k < 4 }
     ensures { result ≡ specs.back a.now k 4 }
@@ -1070,6 +1029,7 @@ fn back4<const W: usize>(a: &[[Real; W]; 4], k: usize) -> [Real; 4]
 #[total]
 pub fn solve4(ca: &[[Real; 4]; 4], cb: &[Real; 4]) -> Result<[Real; 4], NumError>
     ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × (e ≡ specs.singular pivot) × specs.TooSmall ca.now pivot ] }
+    ensures exact { result ≡ specs.solution ca.now cb.now }
 {
     // a[i][j], a[i][4] = b[i]
     let mut a = [[ZERO_R; 5]; 4];
@@ -1084,30 +1044,3 @@ pub fn solve4(ca: &[[Real; 4]; 4], cb: &[Real; 4]) -> Result<[Real; 4], NumError
     eliminate4(&mut a)?;
     Ok(back4(&a, 0))
 }
-
-#[total]
-pub fn inverse4(a: &[[Real; 4]; 4]) -> Result<[[Real; 4]; 4], NumError>
-    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × (e ≡ specs.singular pivot) × specs.TooSmall a.now pivot ] }
-{
-    let mut m = [[ZERO_R; 8]; 4];
-    for (i, (row, ar)) in m.iter_mut().zip(a).enumerate() {
-        for (x, &y) in row.iter_mut().zip(ar) {
-            *x = y;
-        }
-        if let Some(x) = row.get_mut(4 + i) {
-            *x = ONE;
-        }
-    }
-    eliminate4(&mut m)?;
-    let mut y = [[ZERO_R; 4]; 4];
-    for j in 0..4 {
-        let col = back4(&m, j);
-        for (row, &c) in y.iter_mut().zip(&col) {
-            if let Some(x) = row.get_mut(j) {
-                *x = c;
-            }
-        }
-    }
-    Ok(y)
-}
-
