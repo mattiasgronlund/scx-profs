@@ -7,12 +7,14 @@ from Rattle.local_solve1d.specs.Contracts use Between, ValidWalls
 from Rattle.local_solve1d.specs.Formulas use goal_of, hair, interval_of, limited, two, walls
 from Rattle.local_solve1d.types use Outcome, SolverAlgorithm, Walls
 from Rattle.ranges.specs.Contracts use ValidDomain
-from Rattle.ranges.specs.Formulas use contains, length, one, wrapped, zero as nought
+from Prim.Native.Nat use ◌^◌
+from Rattle.ranges.specs.Formulas use contains, eff_zero, length, one, wrapped, zero as nought
 from Rattle.ranges.types use Extent1d, ParamDomain
-from RattleFloats.Ieee use Float, binary64, fits, is_nan, lt
+from RattleFloats.Ieee use Float, binary64, fits, is_nan, le, lt
 from RattleFloats.Support.Numbers use T
-from RattleFloats.Value use IsFinite
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from reals.Rational.Rat use abs, nat, neg, ℚ, ◌+◌, ◌*◌, ◌≤◌
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use Lift, ◌⊎◌
@@ -71,24 +73,70 @@ Good x = IsFinite x × T (fits binary64 x)
 abbrev pub Roomy : Extent1d → Type 0
 Roomy e = T (fits binary64 e.min) × T (fits binary64 e.max) × IsFinite (Ops.◌+◌ e.min e.min) × IsFinite (Ops.◌+◌ e.max e.max)
 
--- What a solve in a bounded domain needs, so that no parameter is a NaN: the guess is not a NaN, `desired` is above 0, the interval is
--- `Roomy`, and each value and each derivative that the function gives is a finite double. An error of the function is permitted.
+-- The sizes of the two ends together.
+abbrev pub ends : Extent1d → ℚ
+ends e = abs (val e.min) + abs (val e.max)
+
+-- The ends are doubles. The period is above 1e-12, and it is above 3.6e-15 of the sizes of the ends. The ends are below 2^998.
+-- A run of the Rust code shows that the first limit of the period is necessary, because `wrap` does nothing for a period of at most 1e-12:
+-- with the base 13.456900539641838 and the period 7.12866798339057e-13, a call is at 13.456900539638207, 3.6e-12 below the base.
+-- In 1786029 random solves with `Long`, no call was outside the domain. Thus the margin can be larger than necessary.
+abbrev pub Long : Extent1d → Type 0
+Long e = T (fits binary64 e.min) × T (fits binary64 e.max) × (le (length e) eff_zero ≡ false)
+    × (ends e ≤ nat (2 ^ 48) * val (length e)) × (ends e ≤ nat (2 ^ 998))
+
+-- A finite number whose size is at most `most`.
+abbrev pub Sized : ℚ → Float → Type 0
+Sized most x = IsFinite x × (neg most ≤ val x) × (val x ≤ most)
+
+-- The limit for the size of a number in a domain without an interval: a half line, or the unbounded domain. With an interval, there is no limit.
+abbrev pub Small : Walls → ℚ → Float → Type 0
+Small (Walls.Wrap _) _ _ = Unit {0}
+Small (Walls.Clamp _) _ _ = Unit {0}
+Small (Walls.Below _) most x = Sized most x
+Small (Walls.Above _) most x = Sized most x
+Small Walls.Free most x = Sized most x
+
+-- In a domain without an interval, a parameter is at most 2^1000 in size, and a value of the function is at most 2^900 in size.
+abbrev pub farthest : ℚ
+farthest = nat (2 ^ 1000)
+
+abbrev pub largest_value : ℚ
+largest_value = nat (2 ^ 900)
+
+-- A value of the function: a finite double, with the limit of its size.
+abbrev pub Worth : Walls → Float → Type 0
+Worth bounds v = Good v × Small bounds largest_value v
+
+-- What each kind of domain needs, with the guess.
+abbrev pub Suits : Walls → Float → Type 0
+Suits (Walls.Wrap e) _ = Long e
+Suits (Walls.Clamp e) _ = Roomy e
+Suits (Walls.Below a) guess = T (fits binary64 a) × Sized farthest a × Sized farthest guess
+Suits (Walls.Above b) guess = T (fits binary64 b) × Sized farthest b × Sized farthest guess
+Suits Walls.Free guess = Sized farthest guess
+
+-- What a solve needs, so that no parameter is a NaN: the guess is not a NaN, `desired` is above 0, the domain is as `Suits` says, and
+-- each value and each derivative that the function gives is a finite double. In a domain without an interval, a value is at most 2^900 in
+-- size. There is no lower limit for a derivative, because the code uses 1 or -1 for a derivative of at most 1e-12 in size.
+-- An error of the function is permitted.
 abbrev pub Sound {ℓ} : {State E : Type 0} → (post : State → Float → Result (Float × Float) E → State → Type ℓ) → Walls → (desired guess : Float) → Type ℓ
 Sound {State} {E} post bounds desired guess =
-    Lift {0, ℓ} ((is_nan guess ≡ false) × (lt nought desired ≡ true) × ((e : Extent1d) × (bounds ≡ Walls.Clamp e) × Roomy e))
-    × ((before : State) (t v d : Float) (after : State) → post before t (Ok (v, d)) after → Good v × Good d)
+    Lift {0, ℓ} ((is_nan guess ≡ false) × (lt nought desired ≡ true) × Suits bounds guess)
+    × ((before : State) (t v d : Float) (after : State) → post before t (Ok (v, d)) after → Worth bounds v × Good d)
 
 -- The parameters that Newton's method uses, for valid walls. A parameter is a double in the domain, or an end of it, or a NaN; or `wrap` gave it
 -- from one step, of not more than 8% of the period and 1e-12, from one of these parameters; or
 -- it is the second guess, one `nudge` below the first guess; or it is a part `g` of the way between two of these parameters,
 -- with `g` not below 0 and not above 0.99; or it is the middle of two of them, in one of the two forms of the code. Thus only
 -- the rounding or an overflow in one of these formulas can give a parameter outside the domain.
--- When `S` holds, no parameter and no part is a NaN. `S` is `Sound` for a solve.
+-- When `S` holds, no parameter, no step and no part is a NaN, and a parameter has the limit of `Small`. `S` is `Sound` for a solve.
 pub data Placed {ℓ} (S : Type ℓ) (bounds : Walls) : Float → Type ℓ where
-  inside : (t : Float) → T (fits binary64 t) → Within bounds t → Placed S bounds t
+  inside : (t : Float) → T (fits binary64 t) → Within bounds t → (S → Small bounds farthest t) → Placed S bounds t
   at_end : (t : Float) → End bounds t → Placed S bounds t
   no_number : (t : Float) → is_nan t ≡ true → ¬ S → Placed S bounds t
-  wraps : (e : Extent1d) (a d g : Float) → bounds ≡ Walls.Wrap e → Placed S bounds a → Factor g → Placed S bounds (wrapped e.min e.max (stepped e a d g))
+  wraps : (e : Extent1d) (a d g : Float) → bounds ≡ Walls.Wrap e → Placed S bounds a → Factor g → (S → (is_nan d ≡ false) × (is_nan g ≡ false))
+      → Placed S bounds (wrapped e.min e.max (stepped e a d g))
   nudged : (e : Extent1d) (t : Float) → T (fits binary64 t) → interval_of bounds ≡ Some e → Within bounds t ⊎ ((is_nan t ≡ true) × ¬ S)
       → contains e (Ops.◌+◌ t (nudge e)) nought ≡ false → Placed S bounds (Ops.◌-◌ t (nudge e))
   part_way : (a b g : Float) → Placed S bounds a → Placed S bounds b → lt g nought ≡ false → lt hair g ≡ false → (S → is_nan g ≡ false)

@@ -113,7 +113,6 @@ UNIT = Unit(
         " fn call_mut(&mut self, t: (f64,)) -> Result<f64, E> { (self.f)(t.0).map(|(v, _)| { v }) } }",
     },
     not_proved=(
-        "for Newton's method in a periodic domain, a half line or the unbounded domain, a limit for the values and the derivatives that"
-        " excludes a call at a NaN: runs of the Rust code with values of 1e308 give such a call in each of the three",
+        "with `Minimize` or `Maximize`, that no call is at a NaN: the clause `no_nan` of `solve` and `solve_traced` is for Newton's method",
     ),
 )
