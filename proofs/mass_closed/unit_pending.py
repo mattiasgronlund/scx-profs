@@ -1,8 +1,10 @@
 # Written for solidcorex. Apache-2.0.
 """The unit of `proofs/mass_closed` for `compare.py`: `closed.rs`, and the turned frame of `flux.rs`.
 
-The name is not `unit.py`: `compare.py` accepts only the paths of `scx-num` and `scx-algo`, and it stops for all units at a path of
-`scx-mass`. Give this file the name `unit.py` when `compare.py` accepts `crates/scx-mass`.
+The name is not `unit.py`: `compare.py` accepts all functions but it finds that `Surface` is `scx_surface::Surface` in Rust and
+`mass_closed::surface::Surface` in Rattle. Give this file the name `unit.py` when a unit compares the two.
+
+The Rust text is that of the repair of issue #953. Compare with a tree that has it: SCX main 3c5dafa1b9 has an older `closed.rs`.
 """
 from units import Unit
 
@@ -17,7 +19,7 @@ UNIT = Unit(
     },
     rattle={"lib": "proofs/mass_closed/src/lib.rt", "rt_flux": "proofs/mass_closed/src/flux.rt"},
     functions={
-        **{("lib", n): "closed" for n in ("rect", "rect_angles", "rect_on", "arc_angle", "i", "Trigs::of")},
+        **{("lib", n): "closed" for n in ("rect", "rect_angles", "rect_on", "arc_angle", "i", "cross_last", "Trigs::of")},
         **{("lib", f"Kind::{n}"): "closed" for n in METHODS},
         ("rt_flux", "Flux::coord"): "flux",
         ("rt_flux", "Flux::turn"): "flux",
