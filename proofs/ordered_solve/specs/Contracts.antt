@@ -1,11 +1,12 @@
 -- What the functions promise on doubles.
 from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
-from RattleFloats.Ieee use Float, eq
+from RattleFloats.Ieee use Float, eq, finite, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌⊞◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
 from Rattle.errors.specs use Filled
 from Rattle.errors.types use ErrorKind
+from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward, pivot
 from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, replicate
@@ -87,3 +88,55 @@ name SolveError.PatchNonFinite = bytes "ordered_solve_patch_not_finite"
 name SolveError.PatchSingular = bytes "ordered_solve_patch_singular"
 name (SolveError.SharedLimit _) = bytes "ordered_solve_shared_limit"
 name SolveError.TooLarge = bytes "ordered_solve_too_large"
+
+-- ---- The factor and the substitutions
+
+abbrev pub float : Numbers Float
+float = record {
+  nought = zero;
+  minus = λ a b. a ⊟ b;
+  times = λ a b. a ⊠ b;
+  over = λ a b. a ⟋ b;
+  root = sqrt;
+  vanishes = λ a. eq a zero;
+}
+
+abbrev pub at : List Float → ℕ → Float
+at l i = get_or l i zero
+
+-- The matrix as the band holds it: its entries with `r ≤ s`
+abbrev pub half : Band-Type → ℕ → ℕ → Float
+half m = upper m.n m.bw m.a
+
+abbrev pub Factors : Band-Type → Result Band-Type SolveError → Type 0
+Factors m (Ok f) =
+    SameSize m f
+    × ((k : ℕ) → k < m.n → lt zero (pivot float m.n m.bw (half m) k) ≡ true)
+    × ((r s : ℕ) → in_band m.n m.bw r s ≡ true → half f r s ≡ factored float m.n m.bw (half m) m.n r s)
+Factors m (Err e) =
+    ((e ≡ SolveError.FitSingular)
+        × ((k : ℕ) × (k < m.n) × (lt zero (pivot float m.n m.bw (half m) k) ≡ false)
+            × ((j : ℕ) → j < k → lt zero (pivot float m.n m.bw (half m) j) ≡ true)))
+    ⊎ (e ≡ SolveError.Allocation)
+
+-- `y` and `x` are the answers of the two substitutions with the factor `u`.
+abbrev pub Substituted : (u : Band-Type) (b x : List Float) → Type 0
+Substituted u b x =
+    (y : List Float) × (length y ≡ u.n) × (length x ≡ u.n)
+    × ((r : ℕ) → r < u.n → at y r ≡ forward float u.n u.bw (cell u) (at b) (at y) r)
+    × ((r : ℕ) → r < u.n → at x r ≡ backward float u.n u.bw (cell u) (at y) (at x) r)
+
+abbrev pub Finite : List Float → Type 0
+Finite x = (r : ℕ) → r < length x → finite (at x r) ≡ true
+
+abbrev pub Substitutes : (u : Band-Type) (b : List Float) → Result (List Float) SolveError → Type 0
+Substitutes u b (Ok x) = (length b ≡ u.n) × Substituted u b x × Finite x
+Substitutes u b (Err e) =
+    ((length b ≡ u.n → ⊥) × (e ≡ SolveError.InvalidShape))
+    ⊎ ((length b ≡ u.n) × (e ≡ SolveError.FitNonFinite)
+        × ((x : List Float) × Substituted u b x × ((r : ℕ) × (r < u.n) × (finite (at x r) ≡ false))))
+
+abbrev pub Solves : (m : Band-Type) (b : List Float) → Result (List Float) SolveError → Type 0
+Solves m b result =
+    ((e : SolveError) × Factors m (Err e) × (result ≡ Err e))
+    ⊎ ((f : Band-Type) × Factors m (Ok f) × Substitutes f b result)
