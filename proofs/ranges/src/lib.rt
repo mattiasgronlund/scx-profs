@@ -11,6 +11,8 @@
 
 use core::num::MaybeNan;
 
+use errors::{Invalid, NumError, NumFailure, Result};
+
 ghost {
     from RattleIeee.Float use Float
 };
@@ -27,6 +29,7 @@ const TWO: Real = 2.0;
 pub const EFF_ZERO: Real = 1.0e-12;
 pub const EFF_ZERO_SQ: Real = 1.0e-24;
 pub const EFF_ZERO_SQRT: Real = 1.0e-6;
+pub const EFF_ZERO_DEG: Real = 1.0e-4;
 pub const BIG_DOUBLE: Real = 1.0e20;
 
 /// `is_finite` and `clamp` of `f64`, which `MaybeNan<f64>` does not have.
@@ -78,6 +81,36 @@ pub enum ExtentPointType {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub struct Inversion {
+    pub parameter: Option<Real>,
+    pub contained: bool,
+}
+
+impl Inversion {
+    #[total]
+    pub const fn is_success(&self) -> bool
+        ensures { result ≡ specs.succeeds self.now }
+    {
+        self.contained && self.parameter.is_some()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct PeriodicContainment {
+    pub contained: bool,
+    pub periodic_value: Real,
+    pub dist_to_min: Real,
+    pub dist_to_max: Real,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AtSeam {
+    #[default]
+    Join,
+    Split,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Extent1d {
     min: Real,
     max: Real,
@@ -87,6 +120,15 @@ pub struct Extent1d {
 pub struct Hull1d {
     min: Real,
     max: Real,
+}
+
+impl Default for Hull1d {
+    ghost is_default = { λ h. h ≡ specs.nothing_added };
+
+    #[total]
+    fn default() -> Self {
+        Self::EMPTY
+    }
 }
 
 impl Hull1d {
@@ -132,6 +174,36 @@ impl Hull1d {
     }
 }
 
+/// `collect` of Rattle starts with `start_collecting` and calls `collect_one` for each item; it does not call `from_iter`.
+impl FromIterator<Real> for Hull1d {
+    ghost start_gives = { λ it. it ≡ Some specs.nothing_added };
+    ghost collect_one_gives = { specs.Becomes specs.grown };
+
+    #[partial]
+    fn from_iter<I>(values: I) -> Self
+    where
+        I: IntoIterator<Item = Real> + Drop,
+        I::IntoIter: Drop,
+    {
+        let mut h = Self::EMPTY;
+        for v in values {
+            h.add(v);
+        }
+        h
+    }
+
+    #[total]
+    fn start_collecting() -> Option<Self> {
+        Some(Self::EMPTY)
+    }
+
+    #[total]
+    fn collect_one(collected: &mut Self, item: Real, _more: usize) -> bool {
+        collected.add(item);
+        true
+    }
+}
+
 impl Extent1d {
     #[inline]
     #[total]
@@ -173,6 +245,24 @@ impl Extent1d {
         ensures { result ≡ record { min = min; max = max } }
     {
         Self { min, max }
+    }
+
+    /// The iterator gives the numbers `items`, in that order, and then it ends.
+    pub fn hull<I: IntoIterator<Item = Real>>(values: I) -> Option<Self>
+    where
+        I::IntoIter: Drop,
+        ensures {
+            (made : I-IntoIter) × I-IntoIterator.into_iter_gives values made
+            × (items : List Float) × specs.Drains I-IntoIter-Iterator.next_gives made items
+            × (result ≡ specs.hull items) × specs.IfSome specs.Valid result
+        }
+        total_if {
+            I-IntoIterator.into_iter-total_if this-call values
+            × ((made : I-IntoIter) → I-IntoIterator.into_iter_gives values made
+              → specs.RunsOut I-IntoIter-Iterator.remaining (I-IntoIter-Iterator.next-total_if this-call) made)
+        }
+    {
+        values.into_iter().collect::<Hull1d>().finish()
     }
 
     #[total]
@@ -247,6 +337,14 @@ impl Extent1d {
     }
 
     #[total]
+    pub fn t_left_eval(&self, t: Real) -> bool
+        ensures { result ≡ specs.in_left_half self.now t }
+    {
+        let mid = (self.min + self.max) / 2.0;
+        t <= mid
+    }
+
+    #[total]
     pub fn clamp_value(&self, v: Real) -> Real
         ensures { result ≡ specs.clamped v self.now.min self.now.max }
         // A NaN stays a NaN. Each other value goes into the interval.
@@ -255,6 +353,23 @@ impl Extent1d {
         if v < self.min {
             self.min
         } else if v > self.max {
+            self.max
+        } else {
+            v
+        }
+    }
+
+    #[total]
+    pub fn snap_value(&self, v: Real, tol: Real) -> Real
+        ensures { result ≡ specs.snapped_to self.now v tol }
+        // Not for a tolerance that is a NaN or below zero: then a value outside can stay outside.
+        ensures holds {
+            specs.Valid self.now → specs.is_nan v ≡ false → specs.le specs.zero tol ≡ true → specs.Holds self.now result
+        }
+    {
+        if v < self.min + tol {
+            self.min
+        } else if v > self.max - tol {
             self.max
         } else {
             v
@@ -289,6 +404,37 @@ impl Extent1d {
         }
     }
 
+    #[total]
+    pub fn distance_from(&self, v: Real) -> Real
+        ensures { result ≡ specs.away self.now v }
+        ensures inside { specs.Holds self.now v → result ≡ specs.zero }
+        ensures not_negative { specs.Valid self.now → specs.le specs.zero result ≡ true }
+    {
+        if v < self.min {
+            return self.min - v;
+        }
+        if v > self.max {
+            return v - self.max;
+        }
+        0.0
+    }
+
+    #[total]
+    pub fn intersect(self, other: Self) -> Option<Self>
+        ensures { result ≡ specs.common self other }
+        ensures valid { specs.Valid self → specs.Valid other → specs.IfSome specs.Valid result }
+        // The result holds exactly the numbers that the two hold. It is `None` only when there is no such number.
+        ensures exact { specs.Valid self → specs.Valid other → specs.CommonPart self other result }
+    {
+        if self.are_disjoint(&other, 0.0) {
+            return None;
+        }
+        Some(Self {
+            min: self.min.max(other.min),
+            max: self.max.min(other.max),
+        })
+    }
+
     #[inline]
     #[total]
     fn moved_out(self, d: Real) -> Option<Self>
@@ -319,6 +465,21 @@ impl Extent1d {
         self.moved_out(-d)
     }
 
+    #[total]
+    pub fn expanded_relative(self, factor: Real) -> Option<Self>
+        ensures { result ≡ specs.expanded_by_part self factor }
+        ensures valid { specs.Valid self → specs.IfSome specs.Valid result }
+        ensures holds {
+            specs.Valid self → specs.IfSome (λ e. (v : _) → specs.Holds self v → specs.Holds e v) result
+        }
+    {
+        if factor > 0.0 {
+            self.moved_out((self.max - self.min) * factor)
+        } else {
+            Some(self)
+        }
+    }
+
     #[inline]
     #[total]
     pub fn scaled(self, s: Real) -> Option<Self>
@@ -329,6 +490,24 @@ impl Extent1d {
     }
 
     #[total]
+    pub fn inversion(&self, v: Real) -> Inversion
+        ensures { result ≡ specs.inverted self.now v }
+    {
+        let contained = self.contains_value(v, 0.0);
+        let numer = v - self.min;
+        let denom = self.max - self.min;
+        let parameter = if denom <= numer.abs() * EFF_ZERO {
+            None
+        } else {
+            Some(numer / denom)
+        };
+        Inversion {
+            parameter,
+            contained,
+        }
+    }
+
+    #[total]
     pub fn are_disjoint(&self, other: &Self, tol: Real) -> bool
         ensures { result ≡ specs.apart self.now other.now tol }
     {
@@ -336,10 +515,53 @@ impl Extent1d {
     }
 
     #[total]
+    pub fn are_equal(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ (specs.same_to_tol self.now.min other.now.min tol && specs.same_to_tol self.now.max other.now.max tol) }
+    {
+        self.are_equal_bounds(other.min, other.max, tol)
+    }
+
+    #[total]
+    pub fn are_equal_bounds(&self, min: Real, max: Real, tol: Real) -> bool
+        ensures { result ≡ (specs.same_to_tol self.now.min min tol && specs.same_to_tol self.now.max max tol) }
+    {
+        are_same_to_tol(self.min, min, tol) && are_same_to_tol(self.max, max, tol)
+    }
+
+    #[total]
+    pub fn is_contained_by(&self, other: &Self, tol: Real) -> bool
+        ensures { result ≡ specs.is_inside self.now other.now tol }
+    {
+        other.min - tol <= self.min && other.max + tol >= self.max
+    }
+
+    #[total]
     pub fn contains_value(&self, v: Real, tol: Real) -> bool
         ensures { result ≡ specs.contains self.now v tol }
     {
         v >= self.min - tol && v <= self.max + tol
+    }
+
+    #[total]
+    pub fn is_value_on_boundary(&self, v: Real, tol: Real) -> (bool, Real)
+        ensures { result ≡ specs.on_end self.now v tol }
+    {
+        let del_min = (v - self.min).abs();
+        let del_max = (v - self.max).abs();
+        let on_min = del_min < tol;
+        let on_max = del_max < tol;
+        let other = if on_min && on_max {
+            if del_min < del_max {
+                self.max
+            } else {
+                self.min
+            }
+        } else if on_min {
+            self.max
+        } else {
+            self.min
+        };
+        (on_min || on_max, other)
     }
 
     #[total]
@@ -360,10 +582,244 @@ impl Extent1d {
     }
 
     #[total]
+    pub fn is_degenerate(&self, tol: Real) -> bool
+        ensures { result ≡ specs.is_short self.now tol }
+    {
+        (self.min >= self.max - tol) && (self.min <= self.max + tol)
+    }
+
+    #[total]
+    pub fn are_same(&self, other: &Self) -> bool
+        ensures { result ≡ (specs.same self.now.min other.now.min && specs.same self.now.max other.now.max) }
+    {
+        are_same(self.min, other.min) && are_same(self.max, other.max)
+    }
+
+    #[total]
+    pub fn are_disjoint_periodic(&self, other: &Self, period: Real, tol: Real) -> bool
+        ensures { result ≡ specs.apart_periodic self.now other.now period tol }
+    {
+        !self
+            .contains_periodic_value(other.min, period, tol)
+            .contained
+            && !self
+                .contains_periodic_value(other.max, period, tol)
+                .contained
+            && !other
+                .contains_periodic_value(self.min, period, tol)
+                .contained
+            && !other
+                .contains_periodic_value(self.max, period, tol)
+                .contained
+    }
+
+    #[total]
     pub fn periodic_wrap(&self, v: Real) -> Real
         ensures { result ≡ specs.wrapped self.now.min self.now.max v }
     {
         wrap(self.min, self.max, v)
+    }
+
+    #[total]
+    pub fn intersect_periodic(
+        &self,
+        other: &Self,
+        period: Real,
+        at_seam: AtSeam,
+    ) -> Result<Vec<Self>>
+        ensures { specs.Intersects self.now other.now period at_seam result }
+        // Each piece is an interval.
+        ensures valid { specs.Valid self.now → specs.Valid other.now → specs.IfOk (specs.All specs.Valid) result }
+    {
+        let dont_cross = at_seam == AtSeam::Split;
+        let mut out = Vec::new();
+        if !period.is_finite() {
+            return Err(NumError::InvalidInput {
+                operation: "geom::extent1d::Extent1d::intersect_periodic",
+                reason: Invalid::NotFinite,
+            });
+        }
+        if period == 0.0 {
+            out.push(self.intersect(*other).ok_or_else(|| {
+                NumError::failed(
+                    "geom::extent1d::Extent1d::intersect_periodic",
+                    NumFailure::Disjoint {
+                        a: [self.min, self.max],
+                        b: [other.min, other.max],
+                    },
+                )
+            })?);
+            return Ok(out);
+        }
+
+        let (lo, hi) = ordered(self.min, self.min + period);
+        let this_min = self.min;
+        let this_max = self.max;
+        let mut other_min = wrap(lo, hi, other.min);
+        let mut other_max = wrap(lo, hi, other.max);
+        // a piece of the answer: `None` where a non-finite `period` left an end non-finite
+        let piece = |a: Real, b: Real| -> Result<Self>
+            ensures { specs.IsPiece a b result }
+        {
+            Self::spanning(a, b).ok_or(NumError::InvalidInput {
+                operation: "geom::extent1d::Extent1d::intersect_periodic",
+                reason: Invalid::Overflows,
+            })
+        };
+
+        if other_min < other_max - EFF_ZERO {
+            if (this_min <= other_max + EFF_ZERO) && (this_max >= other_min - EFF_ZERO) {
+                let min = this_min.max(other_min);
+                let mut max = this_max.min(other_max);
+                if are_same(min, max) {
+                    max = min;
+                }
+                out.push(piece(min, max)?);
+            }
+            if !self.is_closed(period)
+                && !other.is_closed(period)
+                && are_same(other_max, this_min + period)
+            {
+                out.push(piece(this_min, this_min)?);
+            }
+        } else if other_min > other_max + EFF_ZERO {
+            let this_closed = self.is_closed(period);
+            if this_closed && !dont_cross {
+                out.push(*other);
+            } else {
+                if this_min <= other_max + EFF_ZERO {
+                    if this_min > other_max {
+                        other_max = this_min;
+                    }
+                    if !(this_closed && are_same(this_min, other_max)) {
+                        out.push(piece(this_min, this_max.min(other_max))?);
+                    }
+                }
+                if this_max >= other_min - EFF_ZERO {
+                    if this_max < other_min {
+                        other_min = this_max;
+                    }
+                    if !(this_closed && are_same(this_max, other_min)) {
+                        out.push(piece(this_min.max(other_min), this_max)?);
+                    }
+                }
+            }
+        } else if other.is_closed(period) {
+            if dont_cross {
+                if self.contains_value(other_min, -EFF_ZERO) {
+                    out.push(piece(this_min, other_max)?);
+                    out.push(piece(other_min, this_max)?);
+                } else {
+                    out.push(*self);
+                }
+            } else {
+                out.push(*self);
+            }
+        } else if other_min <= this_max {
+            out.push(piece(other_min, other_min)?);
+        }
+        Ok(out)
+    }
+
+    #[total]
+    pub fn clamp_periodic_value(&self, v: Real, period: Real, tol: Real) -> Real
+        ensures { result ≡ specs.clamped_periodic self.now v period tol }
+        // The result can be outside the interval by the tolerance.
+        ensures near { specs.Valid self.now → specs.contains self.now result (specs.margin tol) ≡ true }
+    {
+        let c = self.contains_periodic_value(v, period, tol);
+        if c.contained {
+            c.periodic_value
+        } else if c.dist_to_min < c.dist_to_max {
+            self.min
+        } else {
+            self.max
+        }
+    }
+
+    #[total]
+    pub fn contains_periodic_value(&self, v: Real, period: Real, tol: Real) -> PeriodicContainment
+        ensures { result ≡ specs.contained_periodic self.now v period tol }
+        ensures near {
+            specs.Valid self.now → result.contained ≡ true
+            → specs.contains self.now result.periodic_value (specs.margin tol) ≡ true
+        }
+    {
+        let zero = if tol > 0.0 { tol } else { EFF_ZERO_DEG };
+        let mut contained = self.contains_value(v, zero);
+        if contained || period == 0.0 {
+            return PeriodicContainment {
+                contained,
+                periodic_value: v,
+                dist_to_min: (v - self.min).abs(),
+                dist_to_max: (v - self.max).abs(),
+            };
+        }
+
+        let (lo, hi) = ordered(self.min, self.min + period);
+        let mut map = v;
+        if !(v >= lo - zero && v <= hi + zero) {
+            map = wrap(lo, hi, v);
+        }
+
+        contained = map > self.min - zero && map < self.max + zero;
+
+        let mut kept_down = false;
+        if !contained && are_same_to_tol(map, hi, zero) {
+            // a period down, kept where it lies in the interval; the C++ sets it to the
+            // start instead (WR-509, #1518; tangency-labs/smlib#46)
+            let down = map - period;
+            if down > self.min - zero && down < self.max + zero {
+                map = down;
+                contained = true;
+                kept_down = true;
+            }
+        }
+
+        let periodic_value =
+            if contained && ((v - self.min).abs() < zero || (v - self.max).abs() < zero) {
+                v
+            } else if contained && map > self.max + zero {
+                map - period
+            } else {
+                map
+            };
+        let mut dist_to_min = map - self.min;
+        if kept_down {
+            // it can lie up to the tolerance below the start: its distance from it, not a
+            // signed offset (assert_valid takes the smaller of the two). Only this new case: other
+            // inputs keep the signed value upstream gives them.
+            dist_to_min = dist_to_min.abs();
+        }
+        if dist_to_min > period / 2.0 {
+            dist_to_min = period - dist_to_min;
+        }
+        let mut dist_to_max = (self.max - map).abs();
+        if dist_to_max > period / 2.0 {
+            dist_to_max = period - dist_to_max;
+        }
+        PeriodicContainment {
+            contained,
+            periodic_value,
+            dist_to_min,
+            dist_to_max,
+        }
+    }
+
+    #[total]
+    pub fn is_closed(&self, period: Real) -> bool
+        ensures { result ≡ specs.closed self.now period }
+    {
+        period != 0.0 && are_same(self.max - self.min, period)
+    }
+
+    #[total]
+    pub fn is_value_on_periodic_boundary(&self, v: Real, period: Real, tol: Real) -> (bool, Real)
+        ensures { result ≡ specs.on_periodic_end self.now v period tol }
+    {
+        let c = self.contains_periodic_value(v, period, tol);
+        let on = c.dist_to_min < tol || c.dist_to_max < tol;
+        (on, c.dist_to_min.min(c.dist_to_max))
     }
 }
 
@@ -411,6 +867,13 @@ fn wrap(min: Real, max: Real, v: Real) -> Real
         v = max;
     }
     v
+}
+
+#[total]
+fn ordered(a: Real, b: Real) -> (Real, Real)
+    ensures { result ≡ specs.ordered a b }
+{
+    if a > b { (b, a) } else { (a, b) }
 }
 
 // ---- `domain.rs`
