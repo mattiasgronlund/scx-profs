@@ -33,6 +33,8 @@ UNIT = Unit(
                 "validate_rounding",
                 "validate",
                 "cash_karp",
+                "stage",
+                "sample",
                 "weighted",
                 "estimate_rounding",
                 "floored",
@@ -42,6 +44,12 @@ UNIT = Unit(
                 "Quadrature::integrate",
             )
         },
+    },
+    lifted={
+        ("ode", "cash_karp", "stage"): "fn stage<C, const N: usize>(y: &[f64; N], samples: &[[f64; 6]; N], combine: C) -> [f64; N]"
+        " where C: Fn(f64, &[f64; 6]) -> f64",
+        ("ode", "cash_karp", "sample"): "fn sample<E, F, const N: usize>(f: &mut F, samples: &mut [[f64; 6]; N], j: usize, at: f64,"
+        " temp: &[f64; N]) -> Result<(), SolveError<E>> where F: FnMut(f64, &[f64; N]) -> Result<[f64; N], E>",
     },
     imports={
         "ode": {
@@ -92,9 +100,9 @@ UNIT = Unit(
     # Each of them calls the callback, which need not end.
     partial=tuple(
         ("lib", name)
-        for name in ("OdeIntegrator::integrate", "step", "step_in", "cash_karp", "Quadrature::integrate")
+        for name in ("OdeIntegrator::integrate", "step", "step_in", "cash_karp", "sample", "Quadrature::integrate")
     ),
-    consts={("lib", n): "ode" for n in ("OP_STEP_CONTROL", "OP_INTEGRAND", "OP", "UNACHIEVABLE", "OdeIntegrator::DEFAULT_MAX_STEPS")},
+    consts={("lib", n): "ode" for n in ("OP_STEP_CONTROL", "OP_INTEGRAND", "OP", "UNACHIEVABLE", "OdeIntegrator::DEFAULT_MAX_STEPS", "DIVIDED_DIFFERENCE_5")},
     left_out={
         "math": (
             "<Affine as TryFrom<[[f64; 4]; 4]>>",

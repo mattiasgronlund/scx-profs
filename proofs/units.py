@@ -58,6 +58,7 @@ class Unit:
     defaulted: dict = dataclasses.field(default_factory=dict)  # Like `structs`, for each `impl Default` of rule 58.
     different: dict = dataclasses.field(default_factory=dict)  # A function with another text: its Rust file, and the reason.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
+    lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -70,6 +71,9 @@ class Unit:
 
     def changed(self, file, text):
         return dataclasses.replace(self, text={**self.text, file: text})
+
+    def without_lifted(self):
+        return dataclasses.replace(self, lifted={})
 
 
 EXP = Unit(
