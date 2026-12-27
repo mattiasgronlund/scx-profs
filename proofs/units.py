@@ -5,6 +5,7 @@ A crate for a module of `crates/scx-algo` or `crates/scx-num` has its unit in it
 `from units import Unit`, and then `UNIT = Unit(..)`. `--part algo` compares all of them.
 """
 import dataclasses
+import functools
 import importlib.util
 import pathlib
 
@@ -15,7 +16,6 @@ PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/
 # Functions of `different` that a Rust file does not call, though it has a call with the same name. The Rust text of these functions
 # is not in this repository. A run with a checkout of SCX does not use this list: there the texts show it.
 NOT_CALLED = {
-    "crates/scx-num/src/interval.rs": ("Rigid2::then",),
     "crates/scx-algo/src/krawczyk.rs": ("<Bounded as Algebra>::scale", "Bounded::scale", "Found::range", "Poly3::dot", "Poly3::scale", "Poly3::cross", "Ser::scale", "VSer::cross", "VSer::dot"),
 }
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
@@ -27,6 +27,13 @@ AT_TEXT = (
 
 LOADED = {}  # The text of each Rust file that a unit has read.
 TREE = {}  # `root` is the checkout with those files.
+EXPANDS = {}  # `expanded` is the function of `compare.py` for the rule 116.
+
+
+@functools.lru_cache
+def reader(folder):
+    """What gives the text of a file that `include!` names."""
+    return lambda name: (folder / name).read_bytes().decode()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,6 +78,7 @@ class Unit:
     unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
+    macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -80,6 +88,8 @@ class Unit:
         if self.generic:
             paths |= {f"={p}": scx / p for p in PASSES_ON if (scx / p).is_file()}
         text = {k: p.read_bytes().decode() for k, p in paths.items()}
+        for k, names in self.macros.items():
+            text[k] = EXPANDS["expanded"](text[k], tuple(names), reader((scx / self.rust[k]).parent))
         LOADED.update({p: text[k] for k, p in self.rust.items()})
         TREE["root"] = scx
         return dataclasses.replace(self, text=text)

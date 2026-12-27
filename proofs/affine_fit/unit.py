@@ -21,7 +21,7 @@ UNIT = Unit(
             "Vec3": "crate::vector3d",
         },
     },
-    fixed={},
+    fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) } }"},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::clone::ExactClone; use core::cmp::Ordering;'
         " use core::num::MaybeNan; use affine::Affine; use affine::certified::Verdict; use expansion::Expansion;"
