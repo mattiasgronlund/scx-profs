@@ -45,8 +45,7 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 
 | Branch | Commit | SCX pull request |
 |---|---|---|
-| `num-crossing` | `9f7c3056` | #898 (`mesh_edit`); its files in `rational` are older than those here: keep the files here |
-| `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
+| `num-crossing`, `num-land1` | merged | #898 is on `main` (`b7851c5d88`): `mesh_edit`, `eft`, `polygon` and `periodic_extent1d` are here since 2026-12-27. The `qp` part of `num-land1` (`cc328390`, `f9ba564e`) waits for #894: take it with `num-qp3` |
 | `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
 | `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
 | `num-axis1` | see its last merge | complete: `Affine::axis_lengths` of #899, on top of `num-dense4`; the scx-algo session merges it |
@@ -328,6 +327,5 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   pivot is not usable. `Method.antt`, `Frame.antt` and `Minimum.antt` do not depend on the text of the code; the other modules must follow the landed text.
   Open: the contracts of `solve` and `dual_qp` do not carry the steps, there is no bound on the error of the doubles, `path` says nothing for `Infeasible`, and
   there is no proof that the method ends before the step limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
-- SCX PR #884 (`num-frames-checked`, `ddfe5df8a7`) changes the bodies of `orthonormal_frame` (refuses a second vector that is not finite) and
-  `rectangle_three_point` (`None` where the exact cross product is 0 and the shape is not a square). The proofs in `plane_frames` must follow when it lands.
+- SCX PR #884 is on `main` (`3ff43a4995`), with changes of the maintainer (`47f57fbfa2`, `252d659686`): the lane `num-plane884` moves `plane_frames` to it.
 - The entries of `less_product` and `exact_product` for `compare.py` (unit `EFT_PRODUCTS`, rule 106) must be made again on `main` `057075e`, after the change of `exact_product`.
