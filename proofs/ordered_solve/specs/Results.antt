@@ -1,0 +1,209 @@
+-- What each result means when it is not `Allocation`.
+-- The reservation of memory can fail at each time, and the library does not say when. So no contract here says when a function gives
+-- `Allocation`: a function that always gives it for input in the limits also meets the contracts. These laws say all the rest. They
+-- have one line for each kind of input. A function that does not give `Allocation` gives the answer, or the error of its line.
+from Prim.Native.Nat use max, ℕ, ◌<◌, ◌≤◌
+from Rattle.ordered_solve.specs.Blocks use Key, Solution, dealt, reach, spots
+from Rattle.ordered_solve.specs.Contracts use
+    BandStarts, BlockSolves, Factors, Finite, InShape, OffShape, PatchStops, Solves, Starts, Stops, StopsBy, Substituted,
+    at, doubles, float, good, half, unplaced, width
+from Rattle.ordered_solve.specs.Formulas use pivot
+from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
+from RattleFloats.Ieee use Float, finite
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use get_or, length
+from std.Bool use false, false≢true, true
+from std.List use List, [], map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Unless : {T : Type 0} → Result T SolveError → Type 0 → Type 0
+Unless result P = (result ≡ Err SolveError.Allocation) ⊎ P
+
+-- ---- `Band::new` and `Normal::new`
+
+abbrev pub NewLaw : {M : Type 0} (Promise : ℕ → ℕ → Result M SolveError → Type 0) → Type 0
+NewLaw {M} Promise =
+    (n bw : ℕ) (result : Result M SolveError) → Promise n bw result
+    → (18000 < n → result ≡ Err SolveError.TooLarge)
+      × (n ≤ 18000 → 18000 < bw → result ≡ Err SolveError.InvalidShape)
+      × (n ≤ 18000 → bw ≤ 18000 → Unless result ((m : M) × (result ≡ Ok m) × Promise n bw (Ok m)))
+
+refused_start : (n bw : ℕ) (e : SolveError) → BandStarts n bw (Err e)
+    → (18000 < n → e ≡ SolveError.TooLarge)
+      × (n ≤ 18000 → 18000 < bw → e ≡ SolveError.InvalidShape)
+      × (n ≤ 18000 → bw ≤ 18000 → e ≡ SolveError.Allocation)
+refused_start n bw e (inl (many, is)) = (λ _. is, λ few. absurd (omega only (many, few)), λ few. absurd (omega only (many, few)))
+refused_start n bw e (inr (inl (few, wide, is))) =
+    (λ many. absurd (omega only (many, few)), λ _ _. is, λ _ thin. absurd (omega only (wide, thin)))
+refused_start n bw e (inr (inr (few, thin, is))) =
+    (λ many. absurd (omega only (many, few)), λ _ wide. absurd (omega only (wide, thin)), λ _ _. is)
+
+pub band_new : NewLaw BandStarts
+band_new n bw (Ok m) starts =
+    (λ many. absurd (omega only (many, starts.0)), λ _ wide. absurd (omega only (wide, starts.1)), λ _ _. inr (m, refl, starts))
+band_new n bw (Err e) starts =
+    let (a, b, c) = refused_start n bw e starts in
+    (λ many. ap Err (a many), λ few wide. ap Err (b few wide), λ few thin. inl (ap Err (c few thin)))
+
+-- The sizes of a matrix that `Normal::new` gives
+sizes : (n bw : ℕ) (m : Normal) → Starts n bw (Ok m) → (n ≤ 18000) × (bw ≤ 18000)
+sizes n bw (record { field-0 = Storage.Band m }) (_, (_, starts)) = (starts.0, starts.1)
+sizes n bw (record { field-0 = Storage.Dense m }) (_, starts) = (starts.2, starts.1)
+sizes n bw (record { field-0 = Storage.Blocks m }) (_, never) = absurd never
+
+pub normal_new : NewLaw Starts
+normal_new n bw (Ok m) starts =
+    let (few, thin) = sizes n bw m starts in
+    (λ many. absurd (omega only (many, few)), λ _ wide. absurd (omega only (wide, thin)), λ _ _. inr (m, refl, starts))
+normal_new n bw (Err e) starts =
+    let (a, b, c) = refused_start n bw e starts in
+    (λ many. ap Err (a many), λ few wide. ap Err (b few wide), λ few thin. inl (ap Err (c few thin)))
+
+-- ---- `Band::factor_rows` and `Band::solve`
+
+abbrev pub AllGood : Band-Type → Type 0
+AllGood m = (k : ℕ) → k < m.n → good (pivot float m.n m.bw (half m) k) ≡ true
+
+abbrev pub BadPivot : Band-Type → Type 0
+BadPivot m = (k : ℕ) × (k < m.n) × (good (pivot float m.n m.bw (half m) k) ≡ false)
+
+abbrev pub FactorsLaw : Type 0
+FactorsLaw =
+    (m : Band-Type) (result : Result Band-Type SolveError) → Factors m result
+    → (m.outside ≡ true → result ≡ Err SolveError.InvalidShape)
+      × (m.outside ≡ false → BadPivot m → Unless result (result ≡ Err SolveError.FitSingular))
+      × (m.outside ≡ false → AllGood m → Unless result ((f : Band-Type) × (result ≡ Ok f) × Factors m (Ok f)))
+
+factor_stops : (m : Band-Type) (e : SolveError) → Factors m (Err e)
+    → (m.outside ≡ true → e ≡ SolveError.InvalidShape)
+      × (m.outside ≡ false → BadPivot m → (e ≡ SolveError.Allocation) ⊎ (e ≡ SolveError.FitSingular))
+      × (m.outside ≡ false → AllGood m → e ≡ SolveError.Allocation)
+factor_stops m e (inl (out, is)) =
+    (λ _. is, λ whole. absurd (false≢true (sym whole ∙ out)), λ whole. absurd (false≢true (sym whole ∙ out)))
+factor_stops m e (inr (inl (whole, is, (k, low, bad, _)))) =
+    (λ out. absurd (false≢true (sym whole ∙ out)), λ _ _. inr is, λ _ all. absurd (false≢true (sym bad ∙ all k low)))
+factor_stops m e (inr (inr (whole, is))) = (λ out. absurd (false≢true (sym whole ∙ out)), λ _ _. inl is, λ _ _. is)
+
+unless_err : {T : Type 0} (e d : SolveError) → (e ≡ SolveError.Allocation) ⊎ (e ≡ d) → (let stopped : Result T SolveError = Err e in Unless stopped (stopped ≡ Err d))
+unless_err e d (inl is) = inl (ap Err is)
+unless_err e d (inr is) = inr (ap Err is)
+
+pub factor_rows : FactorsLaw
+factor_rows m (Ok f) made =
+    ( λ out. absurd (false≢true (sym made.0 ∙ out))
+    , λ _ (k, low, bad). absurd (false≢true (sym bad ∙ made.3 k low))
+    , λ _ _. inr (f, refl, made) )
+factor_rows m (Err e) stops =
+    let (a, c, d) = factor_stops m e stops in
+    (λ out. ap Err (a out), λ whole bad. unless_err e _ (c whole bad), λ whole all. inl (ap Err (d whole all)))
+
+-- The answers of the two substitutions with the factor of `m`: all numbers are finite, or one is not.
+abbrev pub Answered : (m : Band-Type) (b : List Float) → Result (List Float) SolveError → Type 0
+Answered m b result =
+    (f : Band-Type) × Factors m (Ok f) × (x : List Float) × Substituted f b x
+    × (((result ≡ Ok x) × Finite x)
+      ⊎ ((result ≡ Err SolveError.FitNonFinite) × ((r : ℕ) × (r < f.n) × (finite (at x r) ≡ false))))
+
+abbrev pub SolvesLaw : Type 0
+SolvesLaw =
+    (m : Band-Type) (b : List Float) (result : Result (List Float) SolveError) → Solves m b result
+    → (m.outside ≡ true → result ≡ Err SolveError.InvalidShape)
+      × (m.outside ≡ false → BadPivot m → Unless result (result ≡ Err SolveError.FitSingular))
+      × (m.outside ≡ false → AllGood m → (length b ≡ m.n → ⊥) → Unless result (result ≡ Err SolveError.InvalidShape))
+      × (m.outside ≡ false → AllGood m → length b ≡ m.n → Unless result (Answered m b result))
+
+pub band_solve : SolvesLaw
+band_solve m b result (inl (e, stops, is)) =
+    let (a, c, d) = factor_stops m e stops in
+    ( λ out. is ∙ ap Err (a out)
+    , λ whole bad. elim (c whole bad) [ | inl early ↦ inl (is ∙ ap Err early) | inr early ↦ inr (is ∙ ap Err early) ]
+    , λ whole all _. inl (is ∙ ap Err (d whole all))
+    , λ whole all _. inl (is ∙ ap Err (d whole all)) )
+band_solve m b (Ok x) (inr (f, made, (long, sums, fine))) =
+    ( λ out. absurd (false≢true (sym made.0 ∙ out))
+    , λ _ (k, low, bad). absurd (false≢true (sym bad ∙ made.3 k low))
+    , λ _ _ short. absurd (short (long ∙ made.2.0))
+    , λ _ _ _. inr (f, made, x, sums, inl (refl, fine)) )
+band_solve m b (Err e) (inr (f, made, inl (short, is))) =
+    ( λ out. absurd (false≢true (sym made.0 ∙ out))
+    , λ _ (k, low, bad). absurd (false≢true (sym bad ∙ made.3 k low))
+    , λ _ _ _. inr (ap Err is)
+    , λ _ _ long. absurd (short (long ∙ sym made.2.0)) )
+band_solve m b (Err e) (inr (f, made, inr (long, is, (x, sums, bad_at)))) =
+    ( λ out. absurd (false≢true (sym made.0 ∙ out))
+    , λ _ (k, low, bad). absurd (false≢true (sym bad ∙ made.3 k low))
+    , λ _ _ short. absurd (short (long ∙ made.2.0))
+    , λ _ _ _. inr (f, made, x, sums, inr (ap Err is, bad_at)) )
+
+-- ---- `BlockNormal::solve`
+
+-- The causes for a patch without `Allocation`: a size past the limit, a pivot, or an answer that is not finite
+abbrev pub PatchReason : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0
+PatchReason k b blk couple e =
+    ((18000 < max k 1) × (e ≡ SolveError.TooLarge))
+    ⊎ ((18000 < reach doubles blk) × (e ≡ SolveError.InvalidShape))
+    ⊎ PatchStops k b blk couple e
+
+abbrev pub BlockLaw : Type 0
+BlockLaw =
+    (m : BlockNormal) (b : List Float) (result : Result (List Float) SolveError) → BlockSolves m b result
+    → (OffShape m b → result ≡ Err SolveError.InvalidShape)
+      × (InShape m b → 4000 < width m b → Unless result (result ≡ Err (SolveError.SharedLimit (width m b))))
+      × (InShape m b → width m b ≤ 4000 → Unless result (
+          ((x : List Float) × (result ≡ Ok x) × Solution doubles m.owner m.entries b unplaced x × (length x ≡ length m.owner) × Finite x)
+          ⊎ ((e : SolveError) × (result ≡ Err e) × StopsBy m b PatchReason e)))
+
+pub one_shape : (m : BlockNormal) (b : List Float) → InShape m b → OffShape m b → ⊥
+one_shape m b (whole, long, inside) (inl marked) = false≢true (sym whole ∙ marked)
+one_shape m b (whole, long, inside) (inr (inl short)) = short long
+one_shape m b (whole, long, inside) (inr (inr out)) = false≢true (sym inside ∙ out)
+
+reason : {k : ℕ} {b : List Float} {blk couple : List (Key × Float)} (e : SolveError)
+    → Stops k b blk couple e → (e ≡ SolveError.Allocation) ⊎ PatchReason k b blk couple e
+reason e (inl is) = inl is
+reason e (inr (inl (inl large))) = inr (inl large)
+reason e (inr (inl (inr (inl (_, wide, is))))) = inr (inr (inl (wide, is)))
+reason e (inr (inl (inr (inr (_, _, is))))) = inl is
+reason e (inr (inr stops)) = inr (inr (inr stops))
+
+patch_reason : (m : BlockNormal) (b : List Float) (p : ℕ) (e : SolveError) → (
+      let mine = get_or (spots doubles m.owner m.entries b unplaced).1 p [] in
+      let parts = dealt doubles m.owner m.entries b unplaced in
+      Stops (length mine) (map (at b) mine) (get_or parts.1 p []) (get_or parts.2 p []) e
+        → (e ≡ SolveError.Allocation) ⊎ PatchReason (length mine) (map (at b) mine) (get_or parts.1 p []) (get_or parts.2 p []) e)
+patch_reason m b p e =
+    let mine = get_or (spots doubles m.owner m.entries b unplaced).1 p [] in
+    let parts = dealt doubles m.owner m.entries b unplaced in
+    reason {k = length mine} {b = map (at b) mine} {blk = get_or parts.1 p []} {couple = get_or parts.2 p []} e
+
+pub block_solve : BlockLaw
+block_solve m b (Ok x) (shape, few, solved, long, fine) =
+    ( λ off. absurd (one_shape m b shape off)
+    , λ _ many. absurd (omega only (many, few))
+    , λ _ _. inr (inl (x, refl, solved, long, fine)) )
+block_solve m b (Err e) (inl (is, off)) =
+    (λ _. ap Err is, λ shape. absurd (one_shape m b shape off), λ shape. absurd (one_shape m b shape off))
+block_solve m b (Err e) (inr (shape, inl is)) = (λ off. absurd (one_shape m b shape off), λ _ _. inl (ap Err is), λ _ _. inl (ap Err is))
+block_solve m b (Err e) (inr (shape, inr (inl (many, is)))) =
+    (λ off. absurd (one_shape m b shape off), λ _ _. inr (ap Err is), λ _ few. absurd (omega only (many, few)))
+block_solve m b (Err e) (inr (shape, inr (inr (few, inl (p, low, shrunk, stops))))) =
+    ( λ off. absurd (one_shape m b shape off), λ _ many. absurd (omega only (many, few))
+    , λ _ _. elim (patch_reason m b p e stops) [
+        | inl is ↦ inl (ap Err is)
+        | inr why ↦ inr (inr (e, refl, inl (p, low, shrunk, why)))
+      ] )
+block_solve m b (Err e) (inr (shape, inr (inr (few, inr later)))) =
+    (λ off. absurd (one_shape m b shape off), λ _ many. absurd (omega only (many, few)), λ _ _. inr (inr (e, refl, inr later)))
+
+-- The last line of `BlockLaw` names a true cause: none of its causes gives `Allocation`.
+pub cause_is_not_early : (m : BlockNormal) (b : List Float) (e : SolveError) → StopsBy m b PatchReason e → (e ≡ SolveError.Allocation) → ⊥
+cause_is_not_early m b e (inl (p, _, _, inl (_, is))) early = grind only (is, early)
+cause_is_not_early m b e (inl (p, _, _, inr (inl (_, is)))) early = grind only (is, early)
+cause_is_not_early m b e (inl (p, _, _, inr (inr (inl (_, is, _))))) early = grind only (is, early)
+cause_is_not_early m b e (inl (p, _, _, inr (inr (inr (_, is, _, _))))) early = grind only (is, early)
+cause_is_not_early m b e (inr (inl (_, _, _, _, inl (_, is)))) early = grind only (is, early)
+cause_is_not_early m b e (inr (inl (_, _, _, _, inr (inl (_, _, is))))) early = grind only (is, early)
+cause_is_not_early m b e (inr (inl (_, _, _, _, inr (inr (inl (_, _, is, _)))))) early = grind only (is, early)
+cause_is_not_early m b e (inr (inl (_, _, _, _, inr (inr (inr (_, _, is, _)))))) early = grind only (is, early)
+cause_is_not_early m b e (inr (inr (is, _))) early = grind only (is, early)
