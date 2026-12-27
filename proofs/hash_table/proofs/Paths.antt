@@ -1,0 +1,276 @@
+-- Paths along a link that is a function of the index. A list of records gives such a function.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.hash_table.specs.Contracts use Chain, In, is_same, without
+from Rattle.hash_table.types use BucketItem
+from native.List use get_elem?, set
+from std.Bool use cond, false≢true
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Link : Type 0
+Link = ℕ → Option (Option ℕ)
+
+abbrev pub Path : Link → Option ℕ → List ℕ → Option ℕ → Type 0
+Path _ start [] stop = start ≡ stop
+Path g start (j ∷ l) stop = (m : Option ℕ) × (start ≡ Some j) × (g j ≡ Some m) × Path g m l stop
+
+abbrev pub Different : List ℕ → Type 0
+Different [] = ⊤
+Different (j ∷ l) = (In j l → ⊥) × Different l
+
+pub in_front : (a b : List ℕ) (i : ℕ) → In i a → In i (a ++ b)
+in_front [] _ _ never = absurd never
+in_front (_ ∷ _) _ _ (inl here) = inl here
+in_front (_ ∷ a) b i (inr there) = inr (in_front a b i there)
+
+pub in_back : (a b : List ℕ) (i : ℕ) → In i b → In i (a ++ b)
+in_back [] _ _ it = it
+in_back (_ ∷ a) b i it = inr (in_back a b i it)
+
+pub in_either : (a b : List ℕ) (i : ℕ) → In i (a ++ b) → In i a ⊎ In i b
+in_either [] _ _ it = inr it
+in_either (_ ∷ _) _ _ (inl here) = inl (inl here)
+in_either (_ ∷ a) b i (inr there) = elim (in_either a b i there) [ inl x ↦ inl (inr x) | inr y ↦ inr y ]
+
+-- The parts of a list without a number that comes two times.
+pub apart : (a b : List ℕ) (i : ℕ) → Different (a ++ i ∷ b)
+    → (In i a → ⊥) × (In i b → ⊥) × ((j : ℕ) → In j a → In j b → ⊥)
+apart [] _ _ (not, _) = (λ never. never, not, λ _ never _. never)
+apart (k ∷ a) b i (not, more) =
+    let (x, y, z) = apart a b i more in
+    ((λ at. elim at [ inl here ↦ not (in_back a (i ∷ b) k (inl (sym here))) | inr there ↦ x there ]),
+      y,
+      λ j at too. elim at [
+        | inl here ↦ not (in_back a (i ∷ b) k (inr (subst (λ v. In v b) here too)))
+        | inr there ↦ z j there too
+      ])
+
+pub same_self : (i : ℕ) → is_same i i ≡ true
+same_self zero = refl
+same_self (suc i) = same_self i
+
+pub not_same : (i j : ℕ) → i ≢ j → is_same i j ≡ false
+not_same zero zero differs = absurd (differs refl)
+not_same zero (suc _) _ = refl
+not_same (suc _) zero _ = refl
+not_same (suc i) (suc j) differs = not_same i j (λ e. differs (ap suc e))
+
+pub without_none : (i : ℕ) (l : List ℕ) → (In i l → ⊥) → without i l ≡ l
+without_none _ [] _ = refl
+without_none i (j ∷ l) not =
+    ap (λ b. cond b (without i l) (j ∷ without i l)) (not_same i j (λ e. not (inl e))) ∙ ap (λ m. j ∷ m) (without_none i l (λ at. not (inr at)))
+
+pub without_one : (i : ℕ) (a b : List ℕ) → (In i a → ⊥) → (In i b → ⊥) → without i (a ++ i ∷ b) ≡ a ++ b
+without_one i [] b _ not = ap (λ c. cond c (without i b) (i ∷ without i b)) (same_self i) ∙ without_none i b not
+without_one i (j ∷ a) b first not =
+    ap (λ c. cond c (without i (a ++ i ∷ b)) (j ∷ without i (a ++ i ∷ b))) (not_same i j (λ e. first (inl e)))
+    ∙ ap (λ m. j ∷ m) (without_one i a b (λ at. first (inr at)) not)
+
+pub in_without : (i : ℕ) (l : List ℕ) (k : ℕ) → In k (without i l) → In k l × (k ≢ i)
+in_without _ [] _ never = absurd never
+in_without i (j ∷ l) k at = elim (same_or_not i j) [
+  | inl is ↦
+    let (x, y) = in_without i l k (subst (λ c. In k (cond c (without i l) (j ∷ without i l))) (ap (is_same i) (sym is) ∙ same_self i) at) in
+    (inr x, y)
+  | inr other ↦ elim (subst (λ c. In k (cond c (without i l) (j ∷ without i l))) (not_same i j other) at) [
+    | inl here ↦ (inl here, λ e. other (sym e ∙ here))
+    | inr there ↦ let (x, y) = in_without i l k there in (inr x, y)
+  ]
+]
+
+pub without_in : (i : ℕ) (l : List ℕ) (k : ℕ) → In k l → k ≢ i → In k (without i l)
+without_in _ [] _ never _ = absurd never
+without_in i (j ∷ l) k at differs = elim (same_or_not i j) [
+  | inl is ↦ subst (λ c. In k (cond c (without i l) (j ∷ without i l))) (sym (ap (is_same i) (sym is) ∙ same_self i))
+      (elim at [ inl here ↦ absurd (differs (here ∙ sym is)) | inr there ↦ without_in i l k there differs ])
+  | inr other ↦ subst (λ c. In k (cond c (without i l) (j ∷ without i l))) (sym (not_same i j other))
+      (elim at [ inl here ↦ inl here | inr there ↦ inr (without_in i l k there differs) ])
+]
+
+mod _ (g : Link) where
+  pub keep_path : (h : Link) (s e : Option ℕ) (l : List ℕ) → ((i : ℕ) → In i l → h i ≡ g i) → Path g s l e → Path h s l e
+  keep_path _ _ _ [] _ it = it
+  keep_path h _ e (j ∷ l) same (m, start, at, tail) = (m, start, same j (inl refl) ∙ at, keep_path h m e l (λ i there. same i (inr there)) tail)
+
+  pub join : (s m e : Option ℕ) (a b : List ℕ) → Path g s a m → Path g m b e → Path g s (a ++ b) e
+  join s m e [] b is it = subst (λ v. Path g v b e) (sym is) it
+  join _ m e (_ ∷ a) b (n, start, at, tail) it = (n, start, at, join n m e a b tail it)
+
+  -- The two parts of a path at one of its numbers.
+  abbrev pub Cut : Option ℕ → List ℕ → Option ℕ → ℕ → Type 0
+  Cut s l e i =
+      (a b : List ℕ) × (l ≡ a ++ i ∷ b) × Path g s a (Some i) × (m : Option ℕ) × (g i ≡ Some m) × Path g m b e
+
+  pub cut : (s e : Option ℕ) (l : List ℕ) (i : ℕ) → In i l → Path g s l e → Cut s l e i
+  cut _ _ [] _ never _ = absurd never
+  cut s e (j ∷ l) i (inl here) (m, start, at, tail) =
+      ([], l, ap (λ v. v ∷ l) (sym here), start ∙ ap (λ v. Some v) (sym here), m, ap g here ∙ at, tail)
+  cut s e (j ∷ l) i (inr there) (m, start, at, tail) =
+      let (a, b, is, front, n, link, rest) = cut m e l i there tail in
+      (j ∷ a, b, ap (λ v. j ∷ v) is, (m, start, at, front), n, link, rest)
+
+  pub one_path : (s : Option ℕ) (l m : List ℕ) → Path g s l None → Path g s m None → l ≡ m
+  one_path _ [] [] _ _ = refl
+  one_path _ [] (_ ∷ _) stop (_, start, _, _) = absurd (grind only (stop, start))
+  one_path _ (_ ∷ _) [] (_, start, _, _) stop = absurd (grind only (stop, start))
+  one_path s (j ∷ l) (k ∷ m) (x, start, at, tail) (y, other, too, end) =
+      let same : j ≡ k = some-injective j k (sym start ∙ other) in
+      let next : y ≡ x = some-injective y x (sym too ∙ ap g (sym same) ∙ at) in
+      let rest = one_path x l m tail (subst (λ v. Path g v m None) next end) in
+      λ i. same i ∷ rest i
+
+  pub no_twice : (s : Option ℕ) (l : List ℕ) → Path g s l None → Different l
+  no_twice _ [] _ = tt
+  no_twice s (j ∷ l) (m, start, at, tail) =
+      (λ back.
+            let (a, b, is, _, n, there, rest) = cut m None l j back tail in
+            let same = one_path (Some j) (j ∷ l) (j ∷ b) (m, refl, at, tail) (n, refl, there, rest) in
+            omega (ap length same, ap length is, size a b j),
+        no_twice m l tail)
+    where
+      size : (a b : List ℕ) (j : ℕ) → length (a ++ j ∷ b) ≡ length a + suc (length b)
+      size [] _ _ = omega
+      size (_ ∷ a) b j = omega (size a b j)
+
+  -- The search for the record before i, with the part of the path that is done.
+  abbrev pub Search : Option ℕ → List ℕ → ℕ → Option ℕ → Type 0
+  Search s l i cur = (a b : List ℕ) × (l ≡ a ++ b) × Path g s a cur × Path g cur b None × In i b × (cur ≢ Some i)
+
+  pub search_first : (s : Option ℕ) (l : List ℕ) (i : ℕ) → Path g s l None → In i l → s ≢ Some i → Search s l i s
+  search_first s l i it at not = ([], l, refl, refl, it, at, not)
+
+  pub shift : (a : List ℕ) (c : ℕ) (b : List ℕ) → a ++ c ∷ b ≡ (a ++ c ∷ []) ++ b
+  shift [] _ _ = refl
+  shift (k ∷ a) c b = ap (λ l. k ∷ l) (shift a c b)
+
+  pub search_next : (s : Option ℕ) (l : List ℕ) (i c : ℕ) (n : Option ℕ) → Search s l i (Some c) → g c ≡ Some n → n ≢ Some i → Search s l i n
+  search_next _ _ _ _ _ (_, [], _, _, _, never, _) _ _ = absurd never
+  search_next s l i c n (a, k ∷ b, is, front, (m, start, at, tail), there, not) link other =
+      let same : c ≡ k = some-injective c k start in
+      let next : m ≡ n = some-injective m n (sym at ∙ ap g (sym same) ∙ link) in
+      (a ++ c ∷ [], b, is ∙ ap (λ v. a ++ v ∷ b) (sym same) ∙ shift a c b,
+        join s (Some c) n a (c ∷ []) front (n, refl, link, refl), subst (λ v. Path g v b None) next tail,
+        elim there [ inl here ↦ absurd (not (ap (λ v. Some v) (same ∙ sym here))) | inr later ↦ later ], other)
+
+  -- The search does not come to the end of the path.
+  pub search_goes : (s : Option ℕ) (l : List ℕ) (i : ℕ) (cur : Option ℕ) → Search s l i cur → cur ≡ None → ⊥
+  search_goes _ _ _ _ (_, [], _, _, _, never, _) _ = never
+  search_goes _ _ _ _ (_, _ ∷ _, _, _, (_, start, _, _), _, _) none = absurd (grind only (none, start))
+
+  pub search_there : (s : Option ℕ) (l : List ℕ) (i c : ℕ) → Search s l i (Some c) → (m : Option ℕ) × (g c ≡ Some m)
+  search_there _ _ _ _ (_, [], _, _, _, never, _) = absurd never
+  search_there _ _ _ c (_, k ∷ _, _, _, (m, start, at, _), _, _) = (m, ap g (some-injective c k start) ∙ at)
+
+  pub search_in : (s : Option ℕ) (l : List ℕ) (i c : ℕ) → Search s l i (Some c) → In c l
+  search_in _ _ _ _ (_, [], _, _, _, never, _) = absurd never
+  search_in _ l _ c (a, k ∷ b, is, _, (m, start, at, _), _, _) =
+      subst (In c) (sym is) (in_back a (k ∷ b) c (inl (some-injective c k start)))
+
+  -- The record c is the one before i.
+  pub search_found : (s : Option ℕ) (l : List ℕ) (i c : ℕ) → Search s l i (Some c) → g c ≡ Some (Some i)
+      → (a b : List ℕ) × (l ≡ (a ++ c ∷ []) ++ i ∷ b) × Path g s a (Some c)
+  search_found _ _ _ _ (_, [], _, _, _, never, _) _ = absurd never
+  search_found _ _ _ _ (_, _ ∷ [], _, _, (m, start, at, tail), inl here, not) link = absurd (not (start ∙ ap (λ v. Some v) (sym here)))
+  search_found _ _ _ _ (_, _ ∷ [], _, _, (m, start, at, tail), inr never, not) link = absurd never
+  search_found s l i c (a, k ∷ j ∷ b, is, front, (m, start, at, (_, next, _, _)), _, _) link =
+      let same : c ≡ k = some-injective c k start in
+      let other : i ≡ j = some-injective i j (some-injective _ _ (sym link ∙ ap g same ∙ at) ∙ next) in
+      (a, b, is ∙ ap (λ v. a ++ v ∷ j ∷ b) (sym same) ∙ ap (λ v. a ++ c ∷ v ∷ b) (sym other) ∙ shift a c (i ∷ b), front)
+
+  -- The number of the steps from `s`, and not more than the fuel.
+  abbrev pub steps : ℕ → Option ℕ → ℕ
+  steps zero _ = zero
+  steps (suc _) None = zero
+  steps (suc f) (Some c) = suc (elim (g c) [ Some m ↦ steps f m | None ↦ zero ])
+
+  pub steps_all : (f : ℕ) (s : Option ℕ) (l : List ℕ) → Path g s l None → length l ≤ f → steps f s ≡ length l
+  steps_all zero _ [] _ _ = refl
+  steps_all zero _ (_ ∷ _) _ low = absurd omega
+  steps_all (suc f) s [] stop _ = ap (steps (suc f)) stop
+  steps_all (suc f) s (j ∷ l) (m, start, at, tail) low =
+      ap (steps (suc f)) start ∙ ap suc (ap (λ o. elim o [ Some n ↦ steps f n | None ↦ zero ]) at ∙ steps_all f m l tail omega)
+
+pub is_in : (i : ℕ) (l : List ℕ) → In i l ⊎ (In i l → ⊥)
+is_in _ [] = inr (λ never. never)
+is_in i (j ∷ l) = elim (same_or_not i j) [
+  | inl here ↦ inl (inl here)
+  | inr other ↦ elim (is_in i l) [ inl there ↦ inl (inr there) | inr not ↦ inr (λ at. elim at [ inl e ↦ other e | inr t ↦ not t ]) ]
+]
+
+parts : (i : ℕ) (l : List ℕ) → In i l → (a b : List ℕ) × (l ≡ a ++ i ∷ b)
+parts _ [] never = absurd never
+parts i (j ∷ l) (inl here) = ([], l, ap (λ v. v ∷ l) (sym here))
+parts i (j ∷ l) (inr there) = let (a, b, is) = parts i l there in (j ∷ a, b, ap (λ v. j ∷ v) is)
+
+thin : (a b : List ℕ) (i : ℕ) → Different (a ++ i ∷ b) → Different (a ++ b)
+thin [] _ _ (_, more) = more
+thin (j ∷ a) b i (not, more) =
+    (λ at. not (elim (in_either a b j at) [ inl x ↦ in_front a (i ∷ b) j x | inr y ↦ in_back a (i ∷ b) j (inr y) ]), thin a b i more)
+
+long : (a b : List ℕ) (i : ℕ) → length (a ++ i ∷ b) ≡ suc (length (a ++ b))
+long [] _ _ = refl
+long (_ ∷ a) b i = ap suc (long a b i)
+
+-- A list of different numbers below n has at most n numbers.
+pub few : (n : ℕ) (l : List ℕ) → Different l → ((i : ℕ) → In i l → i < n) → length l ≤ n
+few zero [] _ _ = omega
+few zero (j ∷ _) _ low = absurd (omega (low j (inl refl)))
+few (suc n) l d low = elim (is_in n l) [
+  | inl at ↦
+    let (a, b, is) = parts n l at in
+    let e = subst Different is d in
+    let (x, y, _) = apart a b n e in
+    let rest = few n (a ++ b) (thin a b n e) (λ i there.
+          let small = low i (subst (In i) (sym is) (elim (in_either a b i there) [ inl u ↦ in_front a (n ∷ b) i u | inr v ↦ in_back a (n ∷ b) i (inr v) ])) in
+          let other : i ≢ n = λ same. elim (in_either a b i there) [ inl u ↦ x (subst (λ k. In k a) same u) | inr v ↦ y (subst (λ k. In k b) same v) ] in
+          omega (small, other)) in
+    omega (rest, ap length is, long a b n)
+  | inr not ↦ let rest = few n l d (λ i at. let other : i ≢ n = λ same. not (subst (λ k. In k l) same at) in omega (low i at, other)) in omega rest
+]
+
+-- The value of a field for each index.
+mod _ {A : Type 0} (f : BucketItem → A) where
+  abbrev pub look : List BucketItem → ℕ → Option A
+  look l j = elim (get_elem? l j) [ Some r ↦ Some (f r) | None ↦ None ]
+
+  pub look_at : (l : List BucketItem) (j : ℕ) (r : BucketItem) → get_elem? l j ≡ Some r → look l j ≡ Some (f r)
+  look_at _ _ _ at = ap (λ o. elim o [ Some r ↦ Some (f r) | None ↦ None ]) at
+
+  from_look : (o : Option BucketItem) (v : A) → elim o [ Some r ↦ Some (f r) | None ↦ None ] ≡ Some v → (r : BucketItem) × (o ≡ Some r) × (f r ≡ v)
+  from_look (Some r) v is = (r, refl, some-injective (f r) v is)
+  from_look None _ is = absurd (grind only is)
+
+  pub look_back : (l : List BucketItem) (j : ℕ) (v : A) → look l j ≡ Some v → (r : BucketItem) × (get_elem? l j ≡ Some r) × (f r ≡ v)
+  look_back l j v is = from_look (get_elem? l j) v is
+
+  pub look_other : (l : List BucketItem) (k : ℕ) (x : BucketItem) (j : ℕ) → j ≢ k → look (set l k x) j ≡ look l j
+  look_other l k x j differs = ap (λ o. elim o [ Some r ↦ Some (f r) | None ↦ None ]) (at_set_other l k j x differs)
+
+  pub look_same : (l : List BucketItem) (k : ℕ) (x r : BucketItem) → get_elem? l k ≡ Some r → look (set l k x) k ≡ Some (f x)
+  look_same l k x r at = look_at (set l k x) k x (at_set_same l k x (at_bound l k at))
+
+  pub look_keep : (l : List BucketItem) (k : ℕ) (x r : BucketItem) → get_elem? l k ≡ Some r → f x ≡ f r → (j : ℕ) → look (set l k x) j ≡ look l j
+  look_keep l k x r at same j = elim (same_or_not j k) [
+    | inl is ↦ ap (look (set l k x)) is ∙ look_same l k x r at ∙ ap (λ v. Some v) same ∙ sym (look_at l k r at) ∙ ap (look l) (sym is)
+    | inr differs ↦ look_other l k x j differs
+  ]
+
+mod _ (next : BucketItem → Option ℕ) (all : List BucketItem) where
+  pub to_path : (s : Option ℕ) (l : List ℕ) → Chain next all s l → Path (look next all) s l None
+  to_path None [] _ = refl
+  to_path (Some i) (j ∷ l) (r, first, at, tail) =
+      (next r, ap (λ v. Some v) first, look_at next all j r (subst (λ v. get_elem? all v ≡ Some r) first at), to_path (next r) l tail)
+  to_path None (_ ∷ _) never = absurd never
+  to_path (Some _) [] never = absurd never
+
+  pub to_chain : (s : Option ℕ) (l : List ℕ) → Path (look next all) s l None → Chain next all s l
+  to_chain None [] _ = tt
+  to_chain (Some _) [] stop = absurd (grind only stop)
+  to_chain None (_ ∷ _) (_, start, _, _) = absurd (grind only start)
+  to_chain (Some i) (j ∷ l) (m, start, at, tail) =
+      let same = some-injective i j start in
+      let (r, there, is) = look_back next all j m at in
+      (r, same, subst (λ v. get_elem? all v ≡ Some r) (sym same) there, to_chain (next r) l (subst (λ v. Path (look next all) v l None) (sym is) tail))

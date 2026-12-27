@@ -27,6 +27,7 @@ UNIT = Unit(
                 "removed_bucket_item_count",
                 "add",
                 "rec",
+                "remove",
             ),
             "<ObjsInVoxels<T> as Default>": ("default",),
             "ObjsInVoxels": (
@@ -49,6 +50,8 @@ UNIT = Unit(
                 "find_point_items",
                 "place",
                 "add",
+                "remove",
+                "find_coincident_pairs",
             ),
         }.items()
         for name in names
@@ -69,17 +72,8 @@ UNIT = Unit(
         " use errors::{Invalid, Limit, NumError, Result}; use extents::Extent3d; use ranges::FloatTests; use vectors::Point3;"
         " type Real = MaybeNan<f64>; impl BucketItem {} impl HashTable {} impl<T: Copy + PartialEq> ObjsInVoxels<T> {}"
     },
-    structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "ObjsInVoxels")},
+    structs={("lib", n): "hash_table" for n in ("BucketItem", "HashTable", "PointItem", "Placed", "VoxelHit", "FindPairsOptions", "CoincidentPairs", "ObjsInVoxels")},
     impls={("lib", "<ObjsInVoxels<T> as Default>"): ("hash_table", ())},
-    left_out={
-        "hash_table": (
-            "fn HashTable::remove",
-            "struct FindPairsOptions",
-            "struct CoincidentPairs",
-            "fn ObjsInVoxels::remove",
-            "fn ObjsInVoxels::find_coincident_pairs",
-        )
-    },
     closures={("lib", "ObjsInVoxels::map_voxel_index_to_bbox"): ("end = |lo: Real, hi: Real, i: usize, n: usize| -> Real",)},
     consts={("lib", n): "hash_table" for n in ("MAX_ITEMS_PER_ADD", "GAP_HISTOGRAM_BUCKETS")},
     complete=("hash_table",),

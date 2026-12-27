@@ -53,6 +53,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] mod fmath; use core::num::MaybeNan; use core::num::casts::FloatCast;'
         " use core::ops::Neg; use interval::{Ivl, Ring, cmax, cmin, wide};"
         " ghost { from RattleIeee.Float use Float }; ghost { from Rattle.interval.types use Ivl };"
+        " ghost { from reals.Dedekind use ℝ };"
         " type Real = MaybeNan<f64>;",
         "fmath": "use crate::Real; use core::num::MaybeNan;",
     },

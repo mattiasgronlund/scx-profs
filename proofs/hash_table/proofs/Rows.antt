@@ -1,0 +1,180 @@
+-- The records of a walk, and the loops that read them.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, ThisTarget, [], inl, inr, length, refl, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.hash_table.crate.proofs.Loops use linked_of, short
+from Rattle.hash_table.crate.proofs.Paths use to_path
+from Rattle.hash_table.specs.Contracts use Chain, Heads, In, Tidy, Walks, in_bucket, in_used
+from Rattle.hash_table.specs.Pairs use Both, Counts, Meeting, Reads, Voxel, kept, meets, meets_in
+from Rattle.hash_table.types use BucketItem, HashTable, PointItem
+from RattleOwnership.References use MutValue
+from native.List use get_elem?
+from std.List use map
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub fetch : {A : Type 0} → List A → Option ℕ → Option A
+fetch _ None = None
+fetch all (Some i) = get_elem? all i
+
+-- The records from `start` along the link, to the end.
+abbrev pub From : (BucketItem → Option ℕ) → List BucketItem → Option BucketItem → List BucketItem → Type 0
+From _ _ None [] = ⊤
+From next all (Some r) (s ∷ l) = (r ≡ s) × From next all (fetch all (next s)) l
+From _ _ None (_ ∷ _) = ⊥
+From _ _ (Some _) [] = ⊥
+
+-- The number of the records from `start`, if there are at most `most`.
+abbrev pub count : (BucketItem → Option ℕ) → List BucketItem → ℕ → Option BucketItem → ℕ
+count _ _ zero _ = 0
+count _ _ (suc _) None = 0
+count next all (suc most) (Some r) = 1 + count next all most (fetch all (next r))
+
+pub count_is : (next : BucketItem → Option ℕ) (all : List BucketItem) (most : ℕ) (start : Option BucketItem) (l : List BucketItem)
+    → From next all start l → length l ≤ most → count next all most start ≡ length l
+count_is _ _ zero _ [] _ _ = refl
+count_is _ _ zero _ (_ ∷ _) _ low = absurd (omega low)
+count_is _ _ (suc _) None [] _ _ = refl
+count_is _ _ (suc _) None (_ ∷ _) never _ = absurd never
+count_is _ _ (suc _) (Some _) [] never _ = absurd never
+count_is next all (suc most) (Some r) (s ∷ l) (is, from) low =
+    let rest = count_is next all most (fetch all (next s)) l from (omega low) in
+    let same = ap (λ v. count next all most (fetch all (next v))) is in
+    omega (rest, same)
+
+pub from_one : (next : BucketItem → Option ℕ) (all : List BucketItem) (start : Option BucketItem) (l m : List BucketItem)
+    → From next all start l → From next all start m → l ≡ m
+from_one _ _ None [] [] _ _ = refl
+from_one _ _ None [] (_ ∷ _) _ never = absurd never
+from_one _ _ None (_ ∷ _) _ never _ = absurd never
+from_one _ _ (Some _) [] _ never _ = absurd never
+from_one _ _ (Some _) (_ ∷ _) [] _ never = absurd never
+from_one next all (Some r) (s ∷ l) (t ∷ m) (is, from) (too, more) =
+    let same = sym is ∙ too in
+    ap (λ v. v ∷ l) same ∙ ap (λ k. t ∷ k) (from_one next all (fetch all (next t)) l m (subst (λ v. From next all (fetch all (next v)) l) same from) more)
+
+-- The first record, and the records after it.
+pub from_first : (next : BucketItem → Option ℕ) (all : List BucketItem) (start : Option BucketItem) (r : BucketItem) (l : List BucketItem)
+    → From next all start l → start ≡ Some r → (m : List BucketItem) × (l ≡ r ∷ m) × From next all (fetch all (next r)) m
+from_first next all start r l from is = first l (subst (λ v. From next all v l) is from)
+  where
+    first : (l : List BucketItem) → From next all (Some r) l → (m : List BucketItem) × (l ≡ r ∷ m) × From next all (fetch all (next r)) m
+    first [] never = absurd never
+    first (s ∷ l) (same, more) = (l, ap (λ v. v ∷ l) (sym same), subst (λ v. From next all (fetch all (next v)) l) (sym same) more)
+
+pub from_none : (next : BucketItem → Option ℕ) (all : List BucketItem) (start : Option BucketItem) (l : List BucketItem)
+    → From next all start l → start ≡ None → l ≡ []
+from_none next all start [] _ _ = refl
+from_none next all start (r ∷ l) from is = absurd (subst (λ v. From next all v (r ∷ l)) is from)
+
+-- The records of a chain.
+pub records : (next : BucketItem → Option ℕ) (all : List BucketItem) (s : Option ℕ) (l : List ℕ) → Chain next all s l
+    → (rs : List BucketItem) × Both (λ i r. get_elem? all i ≡ Some r) l rs × From next all (fetch all s) rs × (length rs ≡ length l)
+records _ _ None [] _ = ([], tt, tt, refl)
+records _ _ None (_ ∷ _) never = absurd never
+records _ _ (Some _) [] never = absurd never
+records next all (Some i) (j ∷ l) (r, is, at, chain) =
+    let (rs, both, from, long) = records next all (next r) l chain in
+    (r ∷ rs, (ap (get_elem? all) (sym is) ∙ at, both), subst (λ v. From next all v (r ∷ rs)) (sym at) (refl, from), omega long)
+
+pub chain_short : (next : BucketItem → Option ℕ) (all : List BucketItem) (s : Option ℕ) (l : List ℕ) → Chain next all s l → length l ≤ length all
+chain_short next all s l chain = short next all s l (to_path next all s l chain)
+
+-- The rows that the function reads from these first records.
+abbrev pub Ready : List BucketItem → Option ℕ → List BucketItem → Type 0
+Ready all h row = From in_bucket all (fetch all h) row × length row ≤ length all
+
+abbrev pub Prepared : HashTable → Option (List ℕ) → List (Option ℕ) → Type 0
+Prepared t buckets heads = (rows : List (List BucketItem)) × Reads t buckets rows × Both (Ready t.bucket_items) heads rows
+
+one_row : (t : HashTable) → Tidy t → (b : ℕ) (h : Option ℕ) → get_elem? t.buckets b ≡ Some h
+    → (row : List BucketItem) × Voxel t b row × Ready t.bucket_items h row
+one_row t tidy b h at =
+    let (l, (chain, _, _)) = (linked_of t b tidy (at_bound t.buckets b at)).0 b h at in
+    let (row, both, from, long) = records in_bucket t.bucket_items h l chain in
+    (row, (l, (h, at, chain), both), (from, omega (long, chain_short in_bucket t.bucket_items h l chain)))
+
+pub rows_listed : (t : HashTable) → Tidy t → (bs : List ℕ) (hs : List (Option ℕ)) → Both (λ b h. get_elem? t.buckets b ≡ Some h) bs hs
+    → Prepared t (Some bs) hs
+rows_listed _ _ [] [] _ = ([], tt, tt)
+rows_listed _ _ [] (_ ∷ _) never = absurd never
+rows_listed _ _ (_ ∷ _) [] never = absurd never
+rows_listed t tidy (b ∷ bs) (h ∷ hs) (at, more) =
+    let (rows, reads, ready) = rows_listed t tidy bs hs more in
+    let (row, voxel, first) = one_row t tidy b h at in
+    (row ∷ rows, (voxel, reads), (first, ready))
+
+pub rows_used : (t : HashTable) → Tidy t → (l : List ℕ) → Walks in_used t.bucket_items t.used_buckets (Heads t.buckets) l
+    → Prepared t None (map (λ i. Some i) l)
+rows_used t tidy l walks =
+    let (rows, reads, ready) = go l walks.1 in (rows, (l, walks, reads), ready)
+  where
+    go : (l : List ℕ) → ((i : ℕ) → In i l → Heads t.buckets i)
+        → (rows : List (List BucketItem)) × Both (λ i row. (b : ℕ) × (get_elem? t.buckets b ≡ Some (Some i)) × Voxel t b row) l rows
+          × Both (Ready t.bucket_items) (map (λ i. Some i) l) rows
+    go [] _ = ([], tt, tt)
+    go (i ∷ l) heads =
+        let (b, at) = heads i (inl refl) in
+        let (row, voxel, first) = one_row t tidy b (Some i) at in
+        let (rows, reads, ready) = go l (λ j there. heads j (inr there)) in
+        (row ∷ rows, ((b, at, voxel), reads), (first, ready))
+
+-- The walk of the used buckets: `heads` has the first part of `l`, and the rest starts at `cur`.
+abbrev pub Using : HashTable → List (Option ℕ) → Option ℕ → Type 0
+Using t heads cur =
+    (l : List ℕ) × (e : List ℕ) × Walks in_used t.bucket_items t.used_buckets (Heads t.buckets) l
+    × Chain in_used t.bucket_items cur e × length e ≤ length t.bucket_items × (heads ++ map (λ i. Some i) e ≡ map (λ i. Some i) l)
+
+pub use_begin : (t : HashTable) → Tidy t → Using t [] t.used_buckets
+use_begin t (inl (_, (l, walks, _, _), _), _) = (l, l, walks, walks.0, chain_short in_used t.bucket_items t.used_buckets l walks.0, refl)
+use_begin t (inr (none, start), _) =
+    ([], [], (subst (λ v. Chain in_used t.bucket_items v []) (sym start) tt, λ i never. absurd never, λ i (b, at). nothing b i (subst (λ v. get_elem? v b ≡ Some (Some i)) none at)),
+      subst (λ v. Chain in_used t.bucket_items v []) (sym start) tt, omega, refl)
+  where
+    nothing : (b i : ℕ) → get_elem? [] b ≡ Some (Some i) → ⊥
+    nothing b i at = grind only at
+
+moved : {A : Type 0} (l : List A) (x : A) (m : List A) → (l ++ x ∷ []) ++ m ≡ l ++ x ∷ m
+moved [] _ _ = refl
+moved (y ∷ l) x m = ap (λ k. y ∷ k) (moved l x m)
+
+pub use_next : (t : HashTable) (heads : List (Option ℕ)) (cur : Option ℕ) (c : ℕ) → Using t heads cur → cur ≡ Some c
+    → (r : BucketItem) × (get_elem? t.bucket_items c ≡ Some r) × Using t (heads ++ Some c ∷ []) r.next_used_bucket
+      × (count in_used t.bucket_items (length t.bucket_items) (fetch t.bucket_items r.next_used_bucket)
+          < count in_used t.bucket_items (length t.bucket_items) (fetch t.bucket_items cur))
+use_next t heads cur c (l, [], walks, chain, _, _) is = absurd (subst (λ v. Chain in_used t.bucket_items v []) is chain)
+use_next t heads cur c (l, j ∷ e, walks, chain, low, parts) is =
+    let (r, same, at, more) = subst (λ v. Chain in_used t.bucket_items v (j ∷ e)) is chain in
+    let (rs, _, from, long) = records in_used t.bucket_items cur (j ∷ e) chain in
+    let (rs', _, from', long') = records in_used t.bucket_items r.next_used_bucket e more in
+    let here = count_is in_used t.bucket_items (length t.bucket_items) (fetch t.bucket_items cur) rs from (omega (long, low)) in
+    let there = count_is in_used t.bucket_items (length t.bucket_items) (fetch t.bucket_items r.next_used_bucket) rs' from' (omega (long', low)) in
+    (r, at, (l, e, walks, more, omega low, moved heads (Some c) (map (λ i. Some i) e) ∙ ap (λ v. heads ++ Some v ∷ map (λ i. Some i) e) same ∙ parts),
+      omega (here, there, long, long'))
+
+pub use_end : (t : HashTable) (heads : List (Option ℕ)) (cur : Option ℕ) → Tidy t → Using t heads cur → cur ≡ None → Prepared t None heads
+use_end t heads cur tidy (l, [], walks, _, _, parts) _ =
+    subst (Prepared t None) (sym parts ∙ whole heads) (rows_used t tidy l walks)
+  where
+    whole : (hs : List (Option ℕ)) → hs ++ [] ≡ hs
+    whole [] = refl
+    whole (h ∷ hs) = ap (λ k. h ∷ k) (whole hs)
+use_end t heads cur tidy (l, j ∷ e, _, chain, _, _) is = absurd (subst (λ v. Chain in_used t.bucket_items v (j ∷ e)) is chain)
+
+pub both_more : {A B : Type 0} (P : A → B → Type 0) (l : List A) (m : List B) (a : A) (b : B) → Both P l m → P a b → Both P (l ++ a ∷ []) (m ++ b ∷ [])
+both_more _ [] [] _ _ _ it = (it, tt)
+both_more _ [] (_ ∷ _) _ _ never _ = absurd never
+both_more _ (_ ∷ _) [] _ _ never _ = absurd never
+both_more P (_ ∷ l) (_ ∷ m) a b (first, more) it = (first, both_more P l m a b more it)
+
+-- A lookup of an optional index, from its three cases.
+pub fetched : {A : Type 0} (all : List A) (s : Option ℕ) (out : Option A) → (s ≡ None → out ≡ None)
+    → ((i : ℕ) (r : A) → s ≡ Some i → get_elem? all i ≡ Some r → i < length all → out ≡ Some r)
+    → ((i : ℕ) → s ≡ Some i → get_elem? all i ≡ None → out ≡ None) → out ≡ fetch all s
+fetched _ None _ none _ _ = none refl
+fetched {A} all (Some i) out _ found lost = by_case (get_elem? all i) refl
+  where
+    by_case : (o : Option A) → get_elem? all i ≡ o → out ≡ get_elem? all i
+    by_case (Some r) at = found i r refl at (at_bound all i at) ∙ sym at
+    by_case None at = lost i refl at ∙ sym at

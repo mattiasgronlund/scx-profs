@@ -1,0 +1,131 @@
+-- What the voxel hash promises about the pairs that share a voxel.
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, ThisTarget, [], false, length, true, ℕ, ⊤, ◌%◌, ◌+◌, ◌++◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, sqrt
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.errors.types use NumError
+from Rattle.hash_table.specs.Contracts use Bucket, Heads, In, Walks, in_used
+from Rattle.hash_table.specs.Gaps use InBucket
+from Rattle.hash_table.specs.Placing use Outside
+from Rattle.hash_table.types use BucketItem, CoincidentPairs, FindPairsOptions, HashTable, ObjsInVoxels, Placed, PointItem
+from Rattle.vectors.specs.Formulas use gap, length_squared
+from RattleFloats.Ieee use Float, add, binary64, lt
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, set
+from std.Bool use cond, not, ◌&&◌, ◌||◌
+
+-- The two lists have the same length, and `P` is true of each two that are at the same index.
+abbrev pub Both : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Both _ [] [] = ⊤
+Both P (a ∷ l) (b ∷ m) = P a b × Both P l m
+Both _ [] (_ ∷ _) = ⊥
+Both _ (_ ∷ _) [] = ⊥
+
+-- The records of the bucket b, in the order of the walk.
+abbrev pub Voxel : HashTable → ℕ → List BucketItem → Type 0
+Voxel t b row = (l : List ℕ) × Bucket t b l × Both (λ i r. get_elem? t.bucket_items i ≡ Some r) l row
+
+-- One row for each bucket of the list. Without a list, one row for each bucket that is not empty.
+abbrev pub Reads : HashTable → Option (List ℕ) → List (List BucketItem) → Type 0
+Reads t (Some buckets) rows = Both (Voxel t) buckets rows
+Reads t None rows =
+    (l : List ℕ) × Walks in_used t.bucket_items t.used_buckets (Heads t.buckets) l
+    × Both (λ i row. (b : ℕ) × (get_elem? t.buckets b ≡ Some (Some i)) × Voxel t b row) l rows
+
+abbrev pub below : ℕ → ℕ → Bool
+below _ zero = false
+below zero (suc _) = true
+below (suc i) (suc n) = below i n
+
+-- Both items have an id below the limit.
+abbrev pub is_old : Option ℕ → BucketItem → BucketItem → Bool
+is_old None _ _ = false
+is_old (Some n) b e = below b.item_id n && below e.item_id n
+
+abbrev pub gap_squared : Placed → Placed → Float
+gap_squared p q = length_squared (gap p.point q.point)
+
+abbrev pub zone : Placed → Placed → Float
+zone p q = abs (add binary64 p.zone_tol q.zone_tol)
+
+-- The float test of the distance: the squared gap is below the squared sum of the tolerances.
+abbrev pub is_close : Placed → Placed → Bool
+is_close p q = lt (gap_squared p q) (zone p q * zone p q)
+
+-- The histogram has one more in the bucket of each gap. The counts are 64-bit words.
+abbrev pub one_more : ℕ → List ℕ → List ℕ
+one_more i counts = elim (get_elem? counts i) [ None ↦ counts | Some c ↦ set counts i ((c + 1) % 2 ^ 64) ]
+
+mod _ {T : Type 0} where
+  -- Two point items that are compared: their indices, their items and their places.
+  abbrev pub Meeting : Type 0
+  Meeting = ℕ × ℕ × T × T × Placed × Placed
+
+  abbrev pub meeting : ℕ → ℕ → PointItem T → PointItem T → Option Meeting
+  meeting i j x y = elim x.placed [ None ↦ None | Some p ↦ elim y.placed [ None ↦ None | Some q ↦ Some (i, j, x.item, y.item, p, q) ] ]
+
+  abbrev pub meeting_at : List (PointItem T) → ℕ → ℕ → Option Meeting
+  meeting_at items i j = elim (get_elem? items i) [ None ↦ None | Some x ↦ elim (get_elem? items j) [ None ↦ None | Some y ↦ meeting i j x y ] ]
+
+  -- Two records are compared if one is not old, and if both have a point item with a place.
+  abbrev pub visit : Option ℕ → List (PointItem T) → BucketItem → BucketItem → Option Meeting
+  visit limit items b e = elim b.item [
+      | None ↦ None
+      | Some i ↦ elim e.item [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ]
+    ]
+
+  -- The record b with each record after it, then the other pairs.
+  abbrev pub meets_after : Option ℕ → List (PointItem T) → BucketItem → List BucketItem → List Meeting → List Meeting
+  meets_after _ _ _ [] rest = rest
+  meets_after limit items b (e ∷ l) rest =
+      elim (visit limit items b e) [ None ↦ meets_after limit items b l rest | Some m ↦ m ∷ meets_after limit items b l rest ]
+
+  abbrev pub meets_in : Option ℕ → List (PointItem T) → List BucketItem → List Meeting → List Meeting
+  meets_in _ _ [] rest = rest
+  meets_in limit items (b ∷ l) rest = meets_after limit items b l (meets_in limit items l rest)
+
+  -- Each pair of records that share a row, one time.
+  abbrev pub meets : Option ℕ → List (PointItem T) → List (List BucketItem) → List Meeting
+  meets _ _ [] = []
+  meets limit items (row ∷ rows) = meets_in limit items row (meets limit items rows)
+
+  -- The items a and b are those of a pair in the lists, in one of the two orders.
+  abbrev pub is_pair : (T → T → Bool) → T → T → Option (PointItem T) → Option (PointItem T) → Bool
+  is_pair eq a b (Some x) (Some y) = (eq x.item a && eq y.item b) || (eq y.item a && eq x.item b)
+  is_pair _ _ _ (Some _) None = false
+  is_pair _ _ _ None _ = false
+
+  abbrev pub is_known : (T → T → Bool) → List (PointItem T) → List ℕ → List ℕ → T → T → Bool
+  is_known eq items (i ∷ first) (j ∷ second) a b =
+      cond (is_pair eq a b (get_elem? items i) (get_elem? items j)) true (is_known eq items first second a b)
+  is_known _ _ [] _ _ _ = false
+  is_known _ _ (_ ∷ _) [] _ _ = false
+
+  -- A pair comes last if it is close and if its items are not a pair in the lists.
+  abbrev pub keep : (T → T → Bool) → List (PointItem T) → Meeting → List ℕ × List ℕ → List ℕ × List ℕ
+  keep eq items m s =
+      cond (is_close m.4 m.5 && not (is_known eq items s.0 s.1 m.2 m.3)) (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) s
+
+  abbrev pub kept : (T → T → Bool) → List (PointItem T) → List Meeting → List ℕ × List ℕ → List ℕ × List ℕ
+  kept _ _ [] s = s
+  kept eq items (m ∷ ms) s = kept eq items ms (keep eq items m s)
+
+  abbrev pub Counts : ⦃this_target : ThisTarget⦄ → List ℕ → List Meeting → List ℕ → Type 0
+  Counts old [] new = new ≡ old
+  Counts old (m ∷ ms) new = (i : ℕ) × InBucket (sqrt (gap_squared m.4 m.5)) i × Counts (one_more i old) ms new
+
+  abbrev pub Tallies : ⦃this_target : ThisTarget⦄ → Option (MutValue (List ℕ)) → List Meeting → Type 0
+  Tallies None _ = ⊤
+  Tallies (Some h) ms = Counts h.old ms h.new
+
+  -- The pairs are those that `kept` takes from all pairs of records that share a row, and the histogram has each gap.
+  -- An `Err` tells that a bucket of the list is not in the table.
+  abbrev pub Finds : ⦃this_target : ThisTarget⦄ → (T → T → Bool) → ObjsInVoxels T → Option ℕ → Option (List ℕ) → Option (MutValue (List ℕ))
+      → Result CoincidentPairs NumError → Type 0
+  Finds eq m limit buckets histogram (Ok out) =
+      (rows : List (List BucketItem)) × Reads m.hash buckets rows
+      × ((out.first, out.second) ≡ kept eq m.point_items (meets limit m.point_items rows) ([], []))
+      × Tallies histogram (meets limit m.point_items rows)
+  Finds _ m _ buckets histogram (Err e) =
+      Outside {T = T} e × Tallies histogram [] × ((l : List ℕ) × (buckets ≡ Some l) × ((b : ℕ) × In b l × length m.hash.buckets ≤ b))
