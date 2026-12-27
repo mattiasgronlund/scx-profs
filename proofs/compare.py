@@ -125,7 +125,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     text `units.py` fixes as `m::g(..)`, with the same parameters, is `crate::fmath::m::g`. A Rattle path to a name that a
     module of another crate takes with `use crate::` is the item that this `use` names.
 57. `MaybeNan::new(f64::from_bits(fmath_x::f(E, ..).to_bits()))` is `fmath::f(A, ..)`, where each `E` is
-    `f64::from_bits(A.to_bits())`: the functions of `fmath_x` have the type `f64`, and these conversions keep the bits.
+    `f64::from_bits(A.to_bits())`: the functions of `fmath_x` have the type `f64`, and these conversions keep the bits. `E` can also be an
+    integer literal, which is then `A`: the exponent of `powi` needs no conversion.
 58. For a compared `struct S { f: T, .. }` that derives `Default` in Rust, Rattle can have `impl Default for S`, which gives
     `S { f: v, .. }`: `v` is `0` where `T` is an integer type, `0.0` where `T` is `f64`, `false` where `T` is `bool`, and `[w; N]` where `T`
     is `[W; N]` and `w` is the value for the type `W`. The derived function gives the same values. `defaulted` in `units.py` names `S`. No other type of a field has this rule.
@@ -181,7 +182,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     literal: then only the compared types and signatures decide the type. `a / (x as T)` is `a / x as T`.
 80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, in a unit with no `f32` in the Rust file.
 81. `.fold(-0.0, |s, x| s + x)` and `.sum::<f64>()` are `.sum()`: the sum of `f64` in Rust starts at `-0.0`, and adds each item in turn.
-    The pattern can be `&x`: the sum of `&f64` adds the same numbers.
+    The pattern can be `&x`: the sum of `&f64` adds the same numbers. The closure can have the type `f64` for `s` and for `x`.
 82. `.iter().all(|r| r.iter().all(|x| E))` is `.iter().flatten().all(|x| E)`, where `E` does not have `r`.
 83. The argument `|e| T::f(e)` is `T::f`.
 84. The argument `|p| { let (a, b) = p; E }` of Rattle is `|(a, b)| E`, where `E` does not have `p`. The pattern can have `&`.
@@ -288,6 +289,17 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     text is the one of [`SORT_FLOATS`]: two branches with `xs.sort_by(A::total_cmp)` and `xs.sort_by(B::total_cmp)`. `A` and `B` are traits of the same
     file in `rattle_only`, and the text of `total_cmp` that they give to `f64` is the one of `REPLACED`: it is `f64::total_cmp`. So the two branches do the same, and
     only their contracts are different. The first contract is for a list with a NaN: it says that the items are the same, and it does not say their order.
+131. `if let Some(p) = *o { if let Some(l) = v.get_mut(p) { B } }` is `if let Some(l) = o.and_then(|p| v.get_mut(p)) { B }`, where `o` and `v` are names, no `if` has
+    an `else`, and `B` does not have the name `p`. `and_then` calls the closure for `Some(p)` only, so `B` runs for the same values with the same `l`.
+132. `let mut at = None; let mut n = 0; for x in v.iter_mut() { B; n += 1; } let at = at.unwrap_or(v.len());` is the same text with
+    `for (n, x) in v.iter_mut().enumerate() { B }`, also for `v.iter()`. The only other use of `n` is one `at = Some(n);` in `B`, so no code after the loop sees `n`,
+    and `v.len()` shows that `n` is a `usize`, as in `enumerate`. `B` has no `continue`, so each turn that goes on adds 1.
+133. `if let Some(c) = v.get(p) { for x in c { B } }` is `for x in v.get(p).into_iter().flatten() { B }`, where `v`, `p` and `c` are names, no `if` has an `else`, and
+    `B` does not have the name `c`. An `Option` gives one item or none, and `flatten` calls `into_iter` of that item, as the inner `for` does.
+134. `if let Some(x) = match E { Some(i) => v.get_mut(i), None => None } {` is `if let Some(x) = E.and_then(|i| v.get_mut(i)) {`, where `v` is a name or a field, and `E` is one
+    operand: a name or an expression in `(` and `)`, with its calls and fields. `None => None` shows that `E` is an `Option`, and this is the text of its `and_then`.
+135. `if c { if let P = E { B } }` is `if c && let P = E { B }`, where no `if` has an `else`. `c` only has names, fields, integers, comparisons and `&&`: thus it makes no
+    value that a `drop` could see, and `c && let ..` has the same parts.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -3211,7 +3223,7 @@ def of_item(unit, file, ts, i):  # rule 55
 
 
 def of_f64(unit, file, ts, i):  # rule 57
-    """`MaybeNan::new(f64::from_bits(fmath_x::f(E, ..).to_bits()))` is `fmath_x::f(A, ..)`, where each `E` is `f64::from_bits(A.to_bits())`."""
+    """`MaybeNan::new(f64::from_bits(fmath_x::f(E, ..).to_bits()))` is `fmath_x::f(A, ..)`, where each `E` is `f64::from_bits(A.to_bits())`, or an integer literal `A`."""
 
     def inside(ts):
         """`A` of `f64::from_bits(A.to_bits())`, without the parentheses around all of `A`."""
@@ -3228,7 +3240,7 @@ def of_f64(unit, file, ts, i):  # rule 57
     call = inside(ts[i + 4 : j - 1])
     if not call or not of_item(unit, file, call, 0) or ts_at(call, 3) != P["("] or end(call, 3) != len(call):
         return None
-    parts = [inside(x) for x in split(call[4:-1], P[","])]
+    parts = [x if len(x) == 1 and x[0][0] == "i" else inside(x) for x in split(call[4:-1], P[","])]
     if not all(parts):
         return None
     given = sum(([*scan(x, functools.partial(of_f64, unit, file)), P[","]] for x in parts), [])[:-1]
@@ -3630,6 +3642,122 @@ def of_next(ts, i):  # rule 110
     return [word("for"), *pattern, word("in"), *over, *toks(".zip("), *given, *toks(") {")], n + 2
 
 
+def of_and_then(ts, i):  # rule 131
+    """`if let Some(p) = *o { if let Some(l) = v.get_mut(p) { B } }` is `if let Some(l) = o.and_then(|p| v.get_mut(p)) { B }`."""
+    if not starts(ts, i, "if let Some(") or len(ts) < i + 25:
+        return None
+    p, o, l, v = ts[i + 4], ts[i + 8], ts[i + 14], ts[i + 17]
+    head = [*toks("if let Some("), p, *toks(") = *"), o, *toks("{ if let Some("), l, *toks(") ="), v, *toks(".get_mut("), p, *toks(") {")]
+    if ts[i : i + len(head)] != head or any(t[0] != "id" for t in (p, o, l, v)) or p in (o, l, v):
+        return None
+    k = i + len(head) - 1
+    n = end(ts, k)
+    if ts_at(ts, n) != P["}"] or ts_at(ts, n + 1) == word("else") or p in ts[k:n]:
+        return None
+    return [*toks("if let Some("), l, *toks(") ="), o, *toks(".and_then(|"), p, BAR, v, *toks(".get_mut("), p, *toks(")) {")], k + 1, n
+
+
+def of_flatten(ts, i):  # rule 133
+    """`if let Some(c) = v.get(p) { for x in c { B } }` is `for x in v.get(p).into_iter().flatten() { B }`."""
+    if not starts(ts, i, "if let Some(") or len(ts) < i + 18:
+        return None
+    c, v, p = ts[i + 4], ts[i + 7], ts[i + 11]
+    head = [*toks("if let Some("), c, *toks(") ="), v, *toks(".get("), p, *toks(") { for")]
+    j = i + len(head)
+    if ts[i:j] != head or any(t[0] != "id" for t in (c, v, p)) or ts_at(ts, i - 1) == word("else"):
+        return None
+    m = find(ts, (word("in"),), j)
+    if ts[m + 1 : m + 3] != [c, P["{"]]:
+        return None
+    n = end(ts, m + 2)
+    if ts_at(ts, n) != P["}"] or ts_at(ts, n + 1) == word("else") or c in ts[m + 2 : n] or {c, v, p} & {*ts[j:m]}:
+        return None
+    return [word("for"), *ts[j : m + 1], v, *toks(".get("), p, *toks(").into_iter().flatten() {")], m + 3, n
+
+
+def of_arms(ts, i):  # rule 134
+    """`= match E { Some(i) => v.get_mut(i), None => None } {` is `= E.and_then(|i| v.get_mut(i)) {` after `if let Some(x)`."""
+    if not starts(ts, i, "= match") or i < 6 or ts[i - 6 : i - 3] != toks("if let Some") or ts[i - 3] != P["("] or ts[i - 1] != P[")"]:
+        return None
+    j = i + 2
+    n = end(ts, j) if ts_at(ts, j) == P["("] else j + 1 if ts_at(ts, j) and ts[j][0] == "id" else None
+    while n and ts_at(ts, n) == P["."] and ts_at(ts, n + 1) and ts[n + 1][0] == "id":
+        n = end(ts, n + 2) if ts_at(ts, n + 2) == P["("] else n + 2
+    if not n or not starts(ts, n, "{ Some(") or ts_at(ts, end(ts, n)) != P["{"]:
+        return None
+    k, name = end(ts, n), ts[n + 3]
+    arm = ts[n + 4 : k - 1]
+    m = find(arm, (P[","],), 0)
+    v, call = arm[2 : m - 5], [*toks(".get_mut("), name, P[")"]]
+    if arm[:2] != [P[")"], ("p", "=>")] or arm[m - 5 : m] != call or arm[m:] not in (toks(", None => None"), toks(", None => None,")):
+        return None
+    if name[0] != "id" or not v or not all(t == P["."] if x % 2 else t[0] == "id" for x, t in enumerate(v)) or len(v) % 2 == 0 or name in v:
+        return None
+    return [P["="], *ts[j:n], *toks(".and_then("), BAR, name, BAR, *v, *call, P[")"]], k
+
+
+def of_chain(ts, i):  # rule 135
+    """`if c { if let P = E { B } }` is `if c && let P = E { B }`."""
+    if ts[i] != word("if") or ts_at(ts, i + 1) in (None, word("let")) or ts_at(ts, i - 1) == word("else"):
+        return None
+    k = next((x for x in range(i, len(ts)) if ts[x] == P["{"]), len(ts))
+    marks = (P["."], *(("p", x) for x in ("<", "<=", ">", ">=", "==", "!=", "&&")))
+    if not starts(ts, k, "{ if let") or not all(t in marks or t[0] == "i" or t[0] == "id" and t not in (*KEYWORDS, *toks("break continue loop unsafe")) for t in ts[i + 1 : k]):
+        return None
+    m = k + 1
+    while m < len(ts) and ts[m] != P["{"]:
+        if ts[m] in (("p", "||"), ("p", "&&"), word("match"), BAR):
+            return None
+        m = end(ts, m) if ts[m] in (P["("], P["["]) else m + 1
+    if m == len(ts):
+        return None
+    n = end(ts, m)
+    if ts_at(ts, n) != P["}"] or ts_at(ts, n + 1) == word("else"):
+        return None
+    return [*ts[i:k], ("p", "&&"), *ts[k + 2 : m + 1]], m + 1, n
+
+
+def nested_ifs(ts):  # rules 131, 133 and 135
+    """`ts` with [`of_and_then`], [`of_flatten`] and [`of_chain`] at each place. The rules also take out the last `}` of the first `if`."""
+    i = 0
+    while i < len(ts):
+        if hit := of_and_then(ts, i) or of_flatten(ts, i) or of_chain(ts, i):
+            new, k, n = hit
+            ts = [*ts[:i], *new, *ts[k:n], *ts[n + 1 :]]
+        i += 1
+    return ts
+
+
+def of_counter(ts, i):  # rule 132
+    """`let mut at = None; let mut n = 0; for x in v.iter_mut() { B; n += 1; } let at = at.unwrap_or(v.len());` has `enumerate`."""
+    if not starts(ts, i, "let mut") or len(ts) < i + 12:
+        return None
+    at, n = ts[i + 2], ts[i + 8]
+    head = [*toks("let mut"), at, *toks("= None; let mut"), n, *toks("= 0; for")]
+    j = i + len(head)
+    if ts[i:j] != head:
+        return None
+    m = find(ts, (word("in"),), j)
+    v = ts_at(ts, m + 1)
+    if not v or any(t[0] != "id" for t in (at, n, v)) or len({at, n, v}) != 3 or ts.count(n) != 3:
+        return None
+    k = find(ts, (P["{"],), m)
+    if ts[m + 1 : k] not in ([v, *toks(".iter()")], [v, *toks(".iter_mut()")]) or ts_at(ts, k) != P["{"]:
+        return None
+    e = end(ts, k)
+    body, last = ts[k + 1 : e - 1], [n, *toks("+= 1;")]
+    text = body[: -len(last)]
+    use = [at, *toks("= Some("), n, *toks(");")]
+    after = [word("let"), at, P["="], at, *toks(".unwrap_or("), v, *toks(".len());")]
+    if body[-len(last) :] != last or text[-1:] not in ([P[";"]], [P["}"]]) or word("continue") in text or ts[e : e + len(after)] != after:
+        return None
+    if text.count(at) != 1 or at in ts[j:k] or v in text or not any(text[x : x + len(use)] == use for x in range(len(text))):
+        return None
+    if (x := ts_at(text, text.index(at) - 1)) not in (P["{"], P["}"], P[";"]):
+        return None
+    return [*ts[i : i + 6], word("for"), P["("], n, P[","], *ts[j:m], P[")"], *ts[m:k], *toks(".enumerate() {"), *text, P["}"]], e
+
+
 def of_floats(ts, i):  # rule 109
     """`let x: T = E;` is `let x = E;`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays."""
     n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
@@ -3665,6 +3793,8 @@ def sums(ts, i):  # rule 81
         del rest[3:5]
     if ts_at(rest, 4) == P["&"]:
         del rest[4]
+    elif starts(rest, 5, ": f64"):
+        del rest[5:7]
     if len(rest) < 5 or rest[2][0] != "id" or rest[4][0] != "id" or rest[2] == rest[4]:
         return None
     a, b = rest[2], rest[4]
@@ -3867,9 +3997,9 @@ def has_f32(unit, file):
 def forms(unit, file, ts):
     """The rules 79 to 83 for the body of a function, in the two languages."""
     short = not has_f32(unit, file)
-    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, *[of_floats] * short, of_next):
+    for rule in (*[of_literals] * short, from_whole, bare_cast, sums, of_rows, *[of_folds] * short, only_call, last_then, bare_closure, *[of_floats] * short, of_next, of_counter, of_arms):
         ts = scan(ts, rule)
-    return ts
+    return nested_ifs(ts)
 
 
 def same_names(unit, file, rust_file, name, rust, rattle, used, params=()):
@@ -8182,6 +8312,100 @@ ROOTS_WRONG = (
 )
 
 
+SPELT_RUST = """
+pub fn seen(o: &Option<usize>, lists: &mut Vec<Vec<usize>>, x: usize) { if let Some(list) = o.and_then(|p| lists.get_mut(p)) { list.push(x); } }
+pub fn placed(v: &mut Vec<f64>, new: f64) -> usize {
+    let mut at = None;
+    for (n, x) in v.iter_mut().enumerate() { if *x > new { at = Some(n); break; } *x = 0.0; }
+    let at = at.unwrap_or(v.len());
+    at
+}
+pub fn all(maps: &[Vec<f64>], p: usize) -> f64 { let mut s = 0.0; for x in maps.get(p).into_iter().flatten() { s += x; } s }
+pub fn put(v: &mut [f64], r: usize, s: usize, x: f64) { if r <= s && let Some(y) = r.checked_add(s).and_then(|i| v.get_mut(i)) { *y = x; } }
+pub fn total(v: &[f64]) -> f64 { v.iter().map(|x| x * 2.0).sum::<f64>() }
+pub fn square(x: f64) -> f64 { crate::fmath::powi(x, 2) }
+"""
+SPELT_RATTLE = """
+#[total]
+pub fn seen(o: &Option<usize>, lists: &mut Vec<Vec<usize>>, x: usize) { if let Some(p) = *o { if let Some(list) = lists.get_mut(p) { list.push(x); } } }
+#[total]
+pub fn placed(v: &mut Vec<Real>, new: Real) -> usize {
+    let mut at = None;
+    let mut n = 0;
+    for x in v.iter_mut() { if *x > new { at = Some(n); break; } *x = 0.0; n += 1; }
+    let at = at.unwrap_or(v.len());
+    at
+}
+#[total]
+pub fn all(maps: &[Vec<Real>], p: usize) -> Real { let mut s = 0.0; if let Some(row) = maps.get(p) { for x in row { s += x; } } s }
+#[total]
+pub fn put(v: &mut [Real], r: usize, s: usize, x: Real) {
+    if r <= s { if let Some(y) = match r.checked_add(s) { Some(i) => v.get_mut(i), None => None, } { *y = x; } }
+}
+#[total]
+pub fn total(v: &[Real]) -> Real { v.iter().map(|x| x * 2.0).fold(-0.0, |s: Real, t: Real| s + t) }
+#[total]
+pub fn square(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), 2).to_bits())) }
+"""
+SPELT = Unit(
+    name="spelt",
+    generic=True,
+    rust={"spelt": "crates/scx-num/src/spelt.rs"},
+    rattle={"lib": "proofs/spelt/src/lib.rt"},
+    functions={("lib", n): "spelt" for n in ("seen", "placed", "all", "put", "total", "square")},
+    imports={},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; use std::vec::Vec; type Real = MaybeNan<f64>;"},
+    text={"spelt": SPELT_RUST, "lib": "use core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;" + SPELT_RATTLE},
+)
+SPELT_FINE = (
+    (131, "lib", ("if let Some(p) = *o { if let Some(list) = lists.get_mut(p) { list.push(x); } }", "if let Some(list) = o.and_then(|p| lists.get_mut(p)) { list.push(x); }")),
+    (132, "*", ("v.iter_mut()", "v.iter()"), ("*x = 0.0;", "if *x < new { break; }")),
+    (132, "lib", ("let mut n = 0;\n    for x in v.iter_mut() {", "for (n, x) in v.iter_mut().enumerate() {"), ("*x = 0.0; n += 1;", "*x = 0.0;")),
+    (133, "*", ("s += x;", "if x > &s { break; }")),
+    (134, "lib", ("None => None, }", "None => None }")),
+    (135, "*", ("if r <= s", "if r <= s && s != 7")),
+    (81, "lib", ("t: Real| s + t", "t| s + t")),
+    (57, "*", (", 2)", ", 7)")),
+)
+SPELT_WRONG = (
+    (131, "lib", "list.push(x); } }", "list.push(x); } else { lists.clear(); } }", "the bodies"),
+    (131, "lib", "list.push(x); } }", "list.push(x); } } else { lists.clear(); }", "the bodies"),
+    (131, "lib", "list.push(x); } }", "list.push(x); } lists.clear(); }", "the bodies"),
+    (131, "*", "list.push(x);", "list.push(p);", "the bodies"),
+    (131, "lib", "lists.get_mut(p)", "lists.get_mut(x)", "the bodies"),
+    (131, "lib", "Some(p) = *o", "Some(p) = Some(x)", "the bodies"),
+    (132, "lib", "let mut n = 0;", "let mut n = 1;", "the bodies"),
+    (132, "lib", "n += 1;", "n += 2;", "the bodies"),
+    (132, "lib", "*x = 0.0; n += 1;", "n += 1; *x = 0.0;", "the bodies"),
+    (132, "lib", "at = Some(n);", "at = Some(n + 1);", "the bodies"),
+    (132, "*", "*x = 0.0;", "if *x < new { continue; } *x = 0.0;", "the bodies"),
+    (132, "*", "at = Some(n); break;", "let at = Some(n); break;", "the bodies"),
+    (132, "*", "unwrap_or(v.len());", "unwrap_or(7);", "the bodies"),
+    (132, "lib", "let at = at.unwrap_or(v.len());", "let at = at.unwrap_or(n);", "the bodies"),
+    (132, "lib", "unwrap_or(v.len());\n    at", "unwrap_or(v.len());\n    at + n", "the bodies"),
+    (132, "lib", "for x in v.iter_mut()", "for x in v.iter_mut().skip(1)", "the bodies"),
+    (133, "lib", "s += x; } }", "s += x; } } else { s = 1.0; }", "the bodies"),
+    (133, "lib", "s += x; } }", "s += x; } s = 1.0; }", "the bodies"),
+    (133, "lib", "in row {", "in row.iter().rev() {", "the bodies"),
+    (133, "*", "s += x;", "s += x + row[0];", "the bodies"),
+    (133, "lib", "maps.get(p) {", "maps.get(p + 1) {", "the bodies"),
+    (134, "lib", "None => None", "None => v.first_mut()", "the bodies"),
+    (134, "lib", "=> v.get_mut(i)", "=> v.get_mut(r)", "the bodies"),
+    (134, "lib", "=> v.get_mut(i)", "=> { return; }", "the bodies"),
+    (134, "lib", "match r.checked_add(s)", "match r + s.checked_add(s)", "the bodies"),
+    (134, "lib", "Some(i) => v", "Some(i) if i > r => v", "the bodies"),
+    (135, "lib", "*y = x; } }", "*y = x; } else { v.reverse(); } }", "the bodies"),
+    (135, "lib", "*y = x; } }", "*y = x; } } else { v.reverse(); }", "the bodies"),
+    (135, "*", "if r <= s", "if r <= s || s == 7", "the bodies"),
+    (135, "*", "if r <= s", "if r <= s.pow(2)", "the bodies"),
+    (81, "lib", "t: Real| s + t", "t: Real| t + s", "the bodies"),
+    (81, "lib", "fold(-0.0", "fold(0.0", "the bodies"),
+    (57, "lib", ", 2)", ", 3)", "the bodies"),
+    (57, "lib", ", 2)", ", 2 + 0)", "the bodies"),
+    (57, "lib", ", 2)", ", 2.0)", "the bodies"),
+)
+
 def sorts():  # rule 130
     """Whether `sort_floats` can have this text in `fixed`, or an `impl` this text in `rattle_only`."""
     fixed_, impl = ("lib", "sort_floats"), ("lib", "<f64 as Order>")
@@ -8301,6 +8525,7 @@ def examples():
         ("119, and of `different`", KNOWN, KNOWN_FINE, KNOWN_WRONG),
         ("126 and 127", SUMS, SUMS_FINE, SUMS_WRONG),
         ("128 and 130", ROOTS, ROOTS_FINE, ROOTS_WRONG),
+        ("57, 81, and 131 to 135", SPELT, SPELT_FINE, SPELT_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
