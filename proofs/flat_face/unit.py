@@ -3,8 +3,8 @@
 from units import Unit
 
 FUNCTIONS = (
-    "FlatOutline::plane", "FlatOutline::shadow", "FlatOutline::anchor", "FlatOutline::moved",
-    "FlatOutline::flush_target", "FlatOutline::centre", "flush_gap", "looks_the_same_way", "face_onto_plane",
+    "FlatOutline::plane", "FlatOutline::anchor", "FlatOutline::moved",
+    "looks_the_same_way",
 )
 
 UNIT = Unit(
@@ -36,6 +36,16 @@ UNIT = Unit(
     closures={
         ("lib", "FlatOutline::shadow"): ("seen = |p: Point3| -> Point2",),
         ("lib", "FlatOutline::moved"): ("rim = |r: &Rim| -> Rim",),
+    },
+    different={
+        ("lib", "FlatOutline::shadow"): ("flat_face", "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two"),
+        ("lib", "FlatOutline::flush_target"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
+        ("lib", "flush_gap"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
+        ("lib", "FlatOutline::centre"): ("flat_face", "it is the same, and it calls `FlatOutline::flush_target`"),
+        ("lib", "face_onto_plane"): ("flat_face", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
+    },
+    helpers={
+        ("lib", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
     },
     complete=("flat_face",),
     not_proved=(

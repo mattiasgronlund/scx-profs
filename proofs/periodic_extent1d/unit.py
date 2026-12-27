@@ -16,6 +16,8 @@ UNIT = Unit(
         "tol": "crates/scx-num/src/tol.rs",
     },
     rattle={"lib": "proofs/periodic_extent1d/src/lib.rt"},
+    others={"rt_ranges": "proofs/ranges/src/lib.rt"},
+    taken={("lib", "BIG_DOUBLE"): "rt_ranges"},
     functions={
         ("lib", "is_contained"): "periodic_extent1d",
         **{("lib", f"PeriodicExtent1d::{n}"): "periodic_extent1d" for n in METHODS},
@@ -32,7 +34,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
         " use errors::{Invalid, NumError, NumFailure, Result}; use ranges::{self as tol, BIG_DOUBLE, ScaledZero};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl PeriodicExtent1d {}",
     },
     structs={("lib", "PeriodicExtent1d"): "periodic_extent1d"},
     enums={("lib", "SeamCase"): "periodic_extent1d"},

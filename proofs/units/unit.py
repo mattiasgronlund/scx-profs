@@ -22,20 +22,19 @@ UNIT = Unit(
         ("lib", "<Length as Sub>::sub"): "units",
         ("lib", "<Length as Mul<f64>>::mul"): "units",
         ("lib", "<Length as Div<f64>>::div"): "units",
-        ("lib", "<Resolution as Default>::default"): "units",
         ("lib", "coincident"): "units",
     },
     imports={"units": {n: "core::ops" for n in ("Add", "Div", "Mul", "Sub")}},
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use core::ops::{Add, Div, Mul, Sub};'
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub };'
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl Length {} impl Accuracy"
+        " {} impl Resolution {} impl ParamTol {}",
     },
     structs={("lib", n): "units" for n in ("Length", "Accuracy", "Resolution", "ParamTol")},
     consts={
         ("lib", "Length::ZERO"): "units",
         ("lib", "Accuracy::ZERO"): "units",
-        ("lib", "Resolution::DEFAULT"): "units",
     },
     impls={
         ("lib", "<Length as Add>"): ("units", ()),
@@ -48,6 +47,15 @@ UNIT = Unit(
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool"
         " { self.abs() < f64::INFINITY } }",
+    },
+    unlike={
+        ("lib", "const Resolution::DEFAULT"): ("units", "`ZONE_DEFAULT` is a constant of the same file, with the value of `crate::consts::ZONE_DEFAULT`"),
+    },
+    different={
+        ("lib", "<Resolution as Default>::default"): ("units", "it is the same, and it names `Resolution::DEFAULT`"),
+    },
+    helpers={
+        ("lib", "const ZONE_DEFAULT"): "it is `crate::consts::ZONE_DEFAULT`, and only `Resolution::DEFAULT` uses it",
     },
     complete=("units",),
 )

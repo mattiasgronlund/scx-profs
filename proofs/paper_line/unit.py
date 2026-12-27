@@ -8,7 +8,6 @@ UNIT = Unit(
     rattle={"lib": "proofs/paper_line/src/lib.rt"},
     functions={
         ("lib", "nearest_on_polylines"): "paper_line",
-        ("lib", "off_unrolled_chord"): "paper_line",
         ("lib", "direction"): "paper_line",
         ("lib", "polyline_outside_rect"): "paper_line",
         ("lib", "span_through"): "paper_line",

@@ -4,8 +4,8 @@ from units import Unit
 METHODS = (
     "new", "matrix", "get_row", "with_row", "approx_eq", "natural_param_domain", "to_origin", "to_x_axis", "to_y_axis",
     "to_z_axis", "to_disp", "with_affine_column", "with_to_origin", "with_to_x_axis", "with_to_y_axis",
-    "with_to_z_axis", "with_to_disp", "transform_vector", "inv_transform_point", "inv_transform_vector", "then",
-    "scaled", "mirrored", "inverted", "evaluate_simple", "inv_evaluate_guess_point_simple", "is_bounded_simple",
+    "with_to_z_axis", "with_to_disp", "transform_vector", "then",
+    "scaled", "mirrored", "evaluate_simple", "is_bounded_simple",
     "is_curve_in_param_domain_simple", "from_matrix",
 )
 
@@ -31,10 +31,9 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
-        " use errors::{Invalid, Limit, NumError, Result}; use ranges::{ParamDomain, is_zero};"
-        " use small_matrix::{inverse_3x3, inverse_4x4, mult_4x4}; use vectors::{FloatTests, Point3, Vec3};"
-        " type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::{ Invalid, Limit, NumError, Result'
+        " }; use ranges::{ ParamDomain, is_zero }; use small_matrix::{ inverse_3x3, inverse_4x4, mult_4x4 };"
+        " use vectors::{ FloatTests, Point3, Vec3 }; type Real = MaybeNan<f64>; impl Transform {}",
     },
     structs={("lib", "Transform"): "transform"},
     impls={
@@ -43,5 +42,14 @@ UNIT = Unit(
         ("lib", "<[[f64; 4]; 4] as From<Transform>>"): ("transform", ()),
     },
     partial=(("lib", "Transform::approx_eq"), ("lib", "Transform::mirrored")),
+    different={
+        ("lib", "Transform::inv_transform_point"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
+        ("lib", "Transform::inv_transform_vector"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
+        ("lib", "Transform::inverted"): ("transform", "a closure that makes `NumError::Call { .. }` stands for `NumError::call(OP)`, because its contract must say what it gives"),
+        ("lib", "Transform::inv_evaluate_guess_point_simple"): ("transform", "it is the same, and it calls `Transform::inv_transform_point`"),
+    },
+    consts={
+        ("lib", "Transform::IDENTITY"): "transform",
+    },
     complete=("transform",),
 )

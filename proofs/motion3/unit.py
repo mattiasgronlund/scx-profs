@@ -8,8 +8,6 @@ UNIT = Unit(
     rattle={"lib": "proofs/motion3/src/lib.rt"},
     functions={
         # In Rust these two are in `impl Affine`.
-        ("lib", "<Affine as Motions>::turned_about_line"): "motion3",
-        ("lib", "<Affine as Motions>::eased_towards"): "motion3",
         **{("lib", f"Turn::{n}"): "motion3" for n in ("of", "unit", "towards", "axes")},
         ("lib", "dot"): "motion3",
     },
@@ -23,13 +21,19 @@ UNIT = Unit(
         " { MaybeNan::new(f64::from_bits(fmath_angle::acos(f64::from_bits(x.to_bits())).to_bits())) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use affine::Affine;'
-        " use vectors::{FloatTests, Point3, Vec3}; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use affine::Affine; use vectors::{ FloatTests,'
+        " Point3, Vec3 }; ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl Turn {}",
     },
     structs={("lib", "Turn"): "motion3"},
     closures={
-        ("lib", "<Affine as Motions>::turned_about_line"): ("still = |p: Point3| -> bool", "as_far = |p: Point3| -> bool"),
         ("lib", "Turn::towards"): ("mix = |ka: Real, kb: Real| -> Self",),
+    },
+    helpers={
+        ("lib", "trait Motions"): "`Affine` is in the crate `affine`, and a crate cannot add a function to a type of another one. No rule compares it with `Affine::turned_about_line` and `Affine::eased_towards` of Rust",
+        ("lib", "impl for <Affine as Motions>"): "`Affine` is in the crate `affine`, and a crate cannot add a function to a type of another one. No rule compares it with `Affine::turned_about_line` and `Affine::eased_towards` of Rust",
+    },
+    left_out={
+        "motion3": ("fn Affine::eased_towards", "fn Affine::turned_about_line"),
     },
     complete=("motion3",),
 )

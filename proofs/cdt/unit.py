@@ -29,14 +29,9 @@ UNIT = Unit(
             "Cdt::tri_mut",
             "Cdt::orient",
             "Cdt::facing",
-            "Cdt::repoint",
             "Cdt::anchor",
             "Cdt::locate_from",
             "Cdt::locate_recording",
-            "Cdt::insert",
-            "Cdt::insert_recording",
-            "Cdt::flip",
-            "Cdt::legalize",
         )
     }
     | {("lib", "<CdtError as From<Exhausted>>::from"): "cdt"}
@@ -68,10 +63,12 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; use core::cmp::Ordering; use core::num::MaybeNan;'
-        " use budget::{Budget, Exhausted}; use errors::ErrorKind; use exact_signs::{incircle, orient2d};"
-        " use ranges::FloatTests; use vectors::Point2; type Real = MaybeNan<f64>;"
-        " impl CdtError {} impl Tri {} impl Triangulation {} impl Cdt {}",
+        "lib": '#![targets("x86_64-linux")] mod replay; use replay::Watch; use core::cmp::Ordering; use'
+        " core::num::MaybeNan; use budget::{ Budget, Exhausted }; use errors::ErrorKind; use exact_signs::{"
+        " incircle, orient2d }; use ranges::FloatTests; use vectors::Point2; ghost { from Prim.Native.Nat use"
+        " ◌ - ◌ }; ghost { from native.List use get_elem? }; ghost { from native.List use take }; ghost { from"
+        " native.Bool use eqb }; ghost { from std.List use map }; type Real = MaybeNan<f64>; impl CdtError {}"
+        " impl Tri {} impl Triangulation {} impl Cdt {}",
         "watch": "use crate::{Cdt, CdtError, Tri, slot}; use budget::Budget; use std::sync::Arc; use vectors::Point2;"
         " impl Block {} impl InsertionCache {}",
     },
@@ -119,6 +116,21 @@ UNIT = Unit(
             "enum Walk",
         ),
         "replay": ("fn InsertionCache::build",),
+    },
+    consts={
+        ("lib", "NONE"): "cdt",
+        ("lib", "OUTER"): "cdt",
+    },
+    different={
+        ("lib", "Cdt::repoint"): ("cdt", "a `for` loop with `break` stands for `iter_mut().find(..)`"),
+        ("lib", "Cdt::insert_recording"): ("cdt", "two tests of coordinates stand for `==` of two `Point2`"),
+        ("lib", "Cdt::insert"): ("cdt", "it is the same, and it calls `Cdt::insert_recording`"),
+        ("lib", "Cdt::flip"): ("cdt", "it is the same, and it calls `Cdt::repoint`"),
+        ("lib", "Cdt::legalize"): ("cdt", "it is the same, and it calls `Cdt::flip`"),
+    },
+    helpers={
+        ("lib", "const MAX"): "the functions of `different` use it for `f64::MAX`",
+        ("lib", "const MIN"): "the functions of `different` use it for `f64::MIN`",
     },
     complete=("cdt", "replay"),
     not_proved=(

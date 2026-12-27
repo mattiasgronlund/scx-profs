@@ -56,7 +56,6 @@ UNIT = Unit(
         ("ball_rt", "circumcentre4"): "ball",
         ("ball_rt", "smallest_holding"): "ball",
         ("ball_rt", "shuffle"): "ball",
-        ("footprint_rt", "path_runs_inside"): "footprint",
         ("footprint_rt", "midpoint"): "footprint",
         ("footprint_rt", "run_crosses"): "footprint",
         ("footprint_rt", "loop_edges"): "footprint",
@@ -91,14 +90,11 @@ UNIT = Unit(
         ("polygon_rt", "triangle_decomposition"): "polygon",
         ("polygon_rt", "apex_foot"): "polygon",
         ("polygon_rt", "parallelogram_cross_vectors"): "polygon",
-        ("polyline_rt", "simplify"): "polyline",
         ("polyline_rt", "loop_turn"): "polyline",
-        ("polyline_rt", "simplify_indices"): "polyline",
         ("polyline_rt", "pieces"): "polyline",
         ("polyline_rt", "length"): "polyline",
         ("polyline_rt", "point_at"): "polyline",
         ("polyline_rt", "nearest_part"): "polyline",
-        ("polyline_rt", "stop_between"): "polyline",
     },
     different={
         ("segment_band_rt", "contact"): (
@@ -106,6 +102,10 @@ UNIT = Unit(
             "`.flat_map(Point2::to_array).all(f64::is_finite)` is `.all(|p| p.x.is_finite() && p.y.is_finite())` in Rattle,"
             " and `f64::total_cmp` is the one of `FloatOrder`",
         ),
+        ("footprint_rt", "path_runs_inside"): ("footprint", "`0.0 <= t && t <= 1.0` stands for `(0.0..=1.0).contains(&t)`"),
+        ("polyline_rt", "simplify_indices"): ("polyline", "a `match` stands for `turn.and_then(..)`, and `last` is a name for `n - 1`"),
+        ("polyline_rt", "simplify"): ("polyline", "it is the same, and it calls `simplify_indices`"),
+        ("polyline_rt", "stop_between"): ("polyline", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
     },
     imports={
         "ball": {"Point3": VECTOR3, "Vec3": VECTOR3},
@@ -132,18 +132,19 @@ UNIT = Unit(
     },
     fixed={("lib", "plain"): "fn plain(x: Real) -> f64 { if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) } }"},
     structs={("ball_rt", "Ball"): "ball", ("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
-    consts={("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint"},
+    consts={
+        ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
+    },
     types={("footprint_rt", "Region"): "footprint"},
     partial=(("footprint_rt", "path_runs_inside"), ("polyline_rt", "simplify")),
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
-        " pub mod ball; pub mod footprint; pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
-        " type Real = MaybeNan<f64>;",
-        "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{Point3, Vec3};"
-        " use crate::{TWO, ZERO}; type Real = MaybeNan<f64>;"
-        " const FLAT: Real = 1e-14; const THIN: Real = 1e-7; impl Ball {}",
+        "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan; mod ball; mod'
+        " footprint; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band; type Real"
+        " = MaybeNan<f64>;",
+        "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{ Point3,"
+        " Vec3 }; use crate::{ TWO, ZERO }; type Real = MaybeNan<f64>; impl Ball {}",
         "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
         " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
         " use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO}; type Real = MaybeNan<f64>;",
@@ -171,6 +172,9 @@ UNIT = Unit(
     },
     left_out={
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
+    },
+    helpers={
+        ("polyline_rt", "const MINUS_ONE"): "`simplify_indices` uses it for `-1.0`",
     },
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(

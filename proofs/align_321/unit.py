@@ -2,7 +2,7 @@
 
 from units import Unit
 
-FUNCTIONS = ("finite", "fit_primary", "in_plane", "source_frame", "frame_motion", "align_321", "Align321Error::kind")
+FUNCTIONS = ("finite", "in_plane", "source_frame", "frame_motion", "Align321Error::kind")
 
 UNIT = Unit(
     name="align_321",
@@ -30,6 +30,10 @@ UNIT = Unit(
     },
     underived={("lib", n): ("PartialEq",) for n in ("Primary", "Secondary", "PrimaryFit", "Aligned")},
     left_out={"align_321": ("<Align321Error as fmt::Display>", "<Align321Error as std::error::Error>")},
+    different={
+        ("lib", "fit_primary"): ("align_321", "it is the same, and it calls `best_fit_plane`"),
+        ("lib", "align_321"): ("align_321", "it is the same, and it calls `fit_primary`"),
+    },
     complete=("align_321",),
     not_proved=(
         "The distance of the motion from the exact rigid motion.",

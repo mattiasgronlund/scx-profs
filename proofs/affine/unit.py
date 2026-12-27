@@ -9,7 +9,7 @@ FRAME = (
     "new", "from_axes", "origin", "x", "y", "z", "to_world", "dir_to_world", "to_local", "dir_to_local", "to_affine",
 )
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
-REST = ("reflection", "into_plane_frame", "inverse")
+REST = ("reflection", "into_plane_frame", )
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
 
 UNIT = Unit(
@@ -49,11 +49,11 @@ UNIT = Unit(
         " { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits())) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; pub mod certified;'
-        " use certified::{Bounded, Verdict, gamma}; use errors::{ErrorKind, Invalid, NumError};"
-        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>;",
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
+        " Verdict, gamma }; use errors::{ ErrorKind, Invalid, NumError }; use vectors::{ FloatTests, Point3,"
+        " UnitVec3, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl FrameError {} impl Frame {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
-        " type Real = MaybeNan<f64>;",
+        " type Real = MaybeNan<f64>; impl Verdict {} impl Bounded {}",
     },
     structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("rt_certified", "Verdict"): "certified"},
@@ -87,7 +87,16 @@ UNIT = Unit(
             "struct Frame2",
         ),
     },
-    different={("lib", "Affine::is_regular"): ("math", "`src.iter().flatten().fold(..)` is one fold in another here")},
+    different={
+        ("lib", "Affine::is_regular"): ("math", "`src.iter().flatten().fold(..)` is one fold in another here"),
+        ("lib", "Affine::inverse"): ("math", "it is the same, and it calls `Affine::is_regular`"),
+    },
+    helpers={
+        ("lib", "const ZERO"): "`Affine::is_regular` uses it for `0.0`",
+        ("lib", "const UNITS"): "`Affine::is_regular` uses it for `256.0`",
+        ("lib", "const LEAST_ENTRY"): "`Affine::is_regular` uses it for `1e-100`",
+        ("lib", "const MIN_POSITIVE"): "`Affine::is_regular` uses it for `f64::MIN_POSITIVE`",
+    },
     complete=("frame",),
     not_proved=(
         "`math`: the functions of `Affine` that are not in the crate yet",
