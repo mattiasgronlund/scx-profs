@@ -1,0 +1,73 @@
+-- The counts of `settle`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Clone use AreClones, Relation, or_itself
+from Rattle.loop_flatten.specs use corners
+from Rattle.loop_flatten.types use Flat
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Sequences.Slice use GetsOr, HasAt, IsKept, LendsAt
+from native.List use length, replicate, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each count is at most `n`.
+abbrev pub Under : ℕ → List (Vec3 Float × ℕ) → Type 0
+Under _ [] = Unit
+Under n (s ∷ rest) = (s.1 ≤ n) × Under n rest
+
+pub under_more : (n m : ℕ) (sums : List (Vec3 Float × ℕ)) → n ≤ m → Under n sums → Under m sums
+under_more _ _ [] _ _ = tt
+under_more n m (s ∷ rest) more (first, others) = (omega only (more, first), under_more n m rest more others)
+
+pub corners_append : (loops : List Flat) (l : Flat) → corners (loops ++ [ l ]) ≡ corners loops + length l.ring
+corners_append [] l = omega
+corners_append (x ∷ loops) l = omega only (corners_append loops l)
+
+pub corners_parts : (loops later : List Flat) → corners (loops ++ later) ≡ corners loops + corners later
+corners_parts [] _ = omega
+corners_parts (x ∷ loops) later = omega only (corners_parts loops later)
+
+-- The change of one count.
+pub under_set : (n : ℕ) (sums : List (Vec3 Float × ℕ)) (i : ℕ) (s : Vec3 Float × ℕ)
+    → Under n sums → s.1 ≤ n → Under n (set sums i s)
+under_set _ [] _ _ _ _ = tt
+under_set _ (_ ∷ _) zero _ (_, others) fits = (fits, others)
+under_set n (_ ∷ rest) (suc i) s (first, others) fits = (first, under_set n rest i s others fits)
+
+pub under_at : (n : ℕ) (sums : List (Vec3 Float × ℕ)) (i : ℕ) (s : Vec3 Float × ℕ)
+    → Under n sums → HasAt sums i s → s.1 ≤ n
+under_at _ [] _ _ _ has = absurd (grind only has)
+under_at n (x ∷ _) zero s (first, _) has = grind only (first, has)
+under_at n (_ ∷ rest) (suc i) s (_, others) has = under_at n rest i s others has
+
+pub under_nothing : (is_clone : Relation (Vec3 Float × ℕ)) (s : Vec3 Float × ℕ) (n : ℕ) (sums : List (Vec3 Float × ℕ))
+    → s.1 ≡ 0
+    → ((x : Vec3 Float × ℕ) → is_clone s x → x.1 ≡ s.1)
+    → AreClones is_clone (replicate n s) sums → Under 0 sums
+unfolding replicate
+under_nothing _ _ zero [] _ _ _ = tt
+under_nothing _ _ zero (_ ∷ _) _ _ never = absurd never
+under_nothing _ _ (suc _) [] _ _ never = absurd never
+under_nothing is_clone s (suc n) (x ∷ sums) is keeps (first, rest) =
+    (omega only (keeps x first, is), under_nothing is_clone s n sums is keeps rest)
+
+-- A part that is lent, and comes back with a count of at most `m`.
+pub under_lent : (n m : ℕ) (whole : MutValue (List (Vec3 Float × ℕ))) (i : ℕ) (part : MutValue (Vec3 Float × ℕ))
+    → Under n whole.old → LendsAt whole i part → n ≤ m → part.new.1 ≤ m → Under m whole.new
+under_lent n m whole i part under (_, back) more fits =
+    subst (Under m) (sym back) (under_set m whole.old i part.new (under_more n m whole.old more under) fits)
+
+-- No part is lent, or it comes back as it was.
+pub under_kept : (Fits : Type 0) (n : ℕ) (whole : MutValue (List (Vec3 Float × ℕ))) (i : ℕ)
+    (result : Option (MutValue (Vec3 Float × ℕ)))
+    → GetsOr Fits (LendsAt whole i) (IsKept whole) result
+    → ((part : MutValue (Vec3 Float × ℕ)) → result ≡ some part → part.new ≡ part.old)
+    → Under n whole.old → Under n whole.new
+under_kept _ n whole _ none (_, kept) _ under = subst (Under n) (sym kept) under
+under_kept _ n whole i (some part) (_, lends) same under =
+    under_lent n n whole i part under lends omega
+      (subst (λ it. it.1 ≤ n) (sym (same part refl)) (under_at n whole.old i part.old under lends.0))
