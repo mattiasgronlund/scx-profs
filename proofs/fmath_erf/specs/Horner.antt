@@ -1,0 +1,257 @@
+-- The rounding errors of Horner's rule, in doubles and in pairs. The bounds are numbers that a computation gives from
+-- the coefficients, so one proof is enough for all rows of the tables.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+use Rattle.fmath_dd.specs.Model as DD
+from Rattle.fmath_dd.specs.Model use Double, from_bits
+from Rattle.fmath_dd.specs.Add use added
+from Rattle.fmath_dd.specs.Mul use multiplied_pairs
+from Rattle.fmath_dd.specs.Promises use Loose, Normal, Pair, tight, unit, value
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌
+from Rattle.fmath_erf.specs.Model use floats, horner, horner_pairs, pair_of, pairs
+use Rattle.fmath_shared.specs.Computed as Float
+from Rattle.fmath_shared.specs.Computed use u, v
+from Rattle.fmath_shared.specs.About use within_size
+from Rattle.fmath_shared.specs.Rows use All, all, each
+from Rattle.fmath_shared.specs.Steps use of_abs, to_abs, ◌≤±◌
+from RattleFloats.Ieee use Float, binary64, finite, fits, of_bits
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize_finite
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, leb, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- c_0 + t (c_1 + t (.. + t s)), exact
+abbrev pub poly : (t s : ℚ) → List ℚ → ℚ
+poly t s [] = s
+poly t s (c ∷ others) = c + t * poly t s others
+
+abbrev pub raw : ℕ → ℚ
+raw c = val (of_bits binary64 c)
+
+abbrev pub raw_pair : ℕ × ℕ → ℚ
+raw_pair c = raw c.0 + raw c.1
+
+abbrev pub values : List ℕ → List ℚ
+values [] = []
+values (c ∷ others) = raw c ∷ values others
+
+abbrev pub pair_values : List (ℕ × ℕ) → List ℚ
+pair_values [] = []
+pair_values (c ∷ others) = raw_pair c ∷ pair_values others
+
+-- ---- Doubles
+-- One step: from bounds for the size and the error of the sum so far, those of the next sum
+abbrev pub step : (T D C : ℚ) → ℚ × ℚ → ℚ × ℚ
+step T D C now =
+    let P = T * now.0 in
+    let A = C + P + u * P + v in
+    (A + u * A + v, T * now.1 + D * (now.0 + now.1) + u * P + u * A + nat 2 * v)
+
+abbrev pub bounds : (T D : ℚ) → List ℕ → ℚ × ℚ
+bounds T D [] = (𝟘, 𝟘)
+bounds T D (c ∷ others) = step T D (abs (raw c)) (bounds T D others)
+
+abbrev pub Passed : Bool → Type 0
+Passed b = T b
+
+both : (a b : Bool) → T a → T b → T (a && b)
+both true _ _ h = h
+both false _ never _ = absurd never
+
+again : (tests : List Bool) → All tests → T (all tests)
+again [] _ = tt
+again (b ∷ others) (h, more) = both b _ h (again others more)
+
+abbrev pub fine : (T D : ℚ) → List ℕ → List Bool
+fine T D [] = []
+fine T D (c ∷ others) =
+    finite (of_bits binary64 c) ∷ fits binary64 (of_bits binary64 c)
+      ∷ leb (bounds T D (c ∷ others)).0 (nat 4) ∷ fine T D others
+
+pub record Close (x : Float) (exact limit error : ℚ) : Type 0 where
+  pub good : Good x
+  pub most : val x ≤± limit
+  pub near : val x - exact ≤± error
+
+pub good_zero : Good (lit 0) × (val (lit 0) ≡ 𝟘)
+unfolding tests
+good_zero = ((tt, tt), QL.≤_antisymm _ _ tt tt)
+
+pub nonneg : (x : Float) (M : ℚ) → val x ≤± M → 𝟘 ≤ M
+nonneg x M h = lin h (reify atom) unfold follows in tt
+
+pub stepped : (t c s : Float) (τ T D C S V E : ℚ)
+    → Good t → val t ≤± T → val t - τ ≤± D
+    → Good c → val c ≤± C
+    → Close s S V E
+    → (step T D C (V, E)).0 ≤ nat 4
+    → Close (c +ᶠ t *ᶠ s) (val c + τ * S) (step T D C (V, E)).0 (step T D C (V, E)).1
+stepped t c s τ T D C S V E G a d K b now few =
+    let v₀ : 𝟘 ≤ v = Float.wide.2 in
+    let P = T * V in
+    let T₀ : 𝟘 ≤ T = nonneg t T a in
+    let V₀ : 𝟘 ≤ V = nonneg s V now.most in
+    let C₀ : 𝟘 ≤ C = nonneg c C b in
+    let P₀ : 𝟘 ≤ P = lin (T₀ ✕ V₀) (reify atom) unfold follows in tt in
+    let p₀ : val t * val s ≤± P = lin (a.0 ✕ now.most.0 & a.0 ✕ now.most.1 & a.1 ✕ now.most.0 & a.1 ✕ now.most.1) (reify atom) unfold follows in tt in
+    let (M, m) = Float.multiplied t s P G now.good p₀ (lin (few & P₀ & C₀ & v₀) (reify atom) unfold follows in tt) in
+    let A = C + P + u * P + v in
+    let sum : val c + val (t *ᶠ s) ≤± A = lin (b & p₀ & m) (reify atom) unfold follows in tt in
+    let (R, r) = Float.added c (t *ᶠ s) A K M sum (lin (few & P₀ & C₀ & v₀) (reify atom) unfold follows in tt) in
+    let S' : S ≤± V + E = lin (now.most & now.near) (reify atom) unfold follows in tt in
+    let e₁ : val t * (val s - S) ≤± T * E = lin (a.0 ✕ now.near.0 & a.0 ✕ now.near.1 & a.1 ✕ now.near.0 & a.1 ✕ now.near.1) (reify atom) unfold follows in tt in
+    let e₂ : (val t - τ) * S ≤± D * (V + E) = lin (d.0 ✕ S'.0 & d.0 ✕ S'.1 & d.1 ✕ S'.0 & d.1 ✕ S'.1) (reify atom) unfold follows in tt in
+    record {
+      good = R;
+      most = lin (r & sum) (reify atom) unfold follows in tt;
+      near = lin (r & m & e₁ & e₂) (reify atom) unfold follows in tt;
+    }
+
+pub plain : (c : ℕ) → T (finite (of_bits binary64 c)) → T (fits binary64 (of_bits binary64 c)) → Good (from_bits c) × (val (from_bits c) ≡ raw c)
+plain c a b = rw (canonicalize_finite (of_bits binary64 c) a) ((a, b), refl)
+
+pub horner_near : (t : Float) (τ T D : ℚ) (cs : List ℕ)
+    → Good t → val t ≤± T → val t - τ ≤± D
+    → Passed (all (fine T D cs))
+    → Close (horner t (floats cs)) (poly τ 𝟘 (values cs)) (bounds T D cs).0 (bounds T D cs).1
+horner_near t τ T D [] G a d _ =
+    let z = good_zero.1 in
+    record {
+      good = good_zero.0;
+      most = lin z (reify atom) unfold follows in tt;
+      near = lin z (reify atom) unfold follows in tt;
+    }
+horner_near t τ T D (c ∷ others) G a d pass =
+    let (f, (g, (h, more))) = each (fine T D (c ∷ others)) pass in
+    let (K, k) = plain c f g in
+    let now = horner_near t τ T D others G a d (again _ more) in
+    let next = stepped t (from_bits c) (horner t (floats others)) τ T D (abs (raw c)) _ _ _ G a d K
+      (lin (k & within_size (raw c)) (reify atom) unfold follows in tt) now (QL.leb→≤ _ _ h) in
+    record { good = next.good; most = next.most; near = lin (next.near & k) (reify atom) unfold follows in tt; }
+
+-- ---- Pairs
+-- A part of the size of the sum that is above all errors of one step, and a bound for the parts below the normal floats
+abbrev pub w : ℚ
+w = 1 // (2 ^ 101)
+
+abbrev pub tiny : ℚ
+tiny = 1 // (2 ^ 1000)
+
+abbrev pub pair_step : (T C : ℚ) → ℚ × ℚ → ℚ × ℚ
+pair_step T C now =
+    let A = C + T * now.0 in
+    (A + w * A + tiny, T * now.1 + w * A + tiny)
+
+abbrev pub pair_bounds : (T : ℚ) → ℚ × ℚ → List (ℕ × ℕ) → ℚ × ℚ
+pair_bounds T start [] = start
+pair_bounds T start (c ∷ others) = pair_step T (abs (raw_pair c)) (pair_bounds T start others)
+
+abbrev pub pairs_fine : (T : ℚ) → ℚ × ℚ → List (ℕ × ℕ) → List Bool
+pairs_fine T start [] = []
+pairs_fine T start (c ∷ others) =
+    finite (of_bits binary64 c.0) ∷ fits binary64 (of_bits binary64 c.0)
+      ∷ finite (of_bits binary64 c.1) ∷ fits binary64 (of_bits binary64 c.1)
+      ∷ leb (abs (raw c.1)) (unit * abs (raw c.0))
+      ∷ leb (pair_bounds T start (c ∷ others)).0 (nat 4) ∷ pairs_fine T start others
+
+pub record ClosePair (x : Double) (exact limit error : ℚ) : Type 0 where
+  pub pair : Pair x
+  pub most : value x ≤± limit
+  pub near : value x - exact ≤± error
+
+-- The parts of a pair are not much larger than its value.
+pub high_size : (x : Double) (M : ℚ) → Pair x → value x ≤± M → abs (val x.0) ≤ M + 1 // (2 ^ 52) * M
+high_size x M p h =
+    let L = p.low in
+    let z = size (val x.1) in
+    let H = size (val x.0) in
+    let a = to_abs (val x.0) (M + unit * abs (val x.0)) (lin (h & z & L) (reify atom) unfold follows in tt) in
+    lin (a & H.0) (reify atom) unfold follows in tt
+
+pub loose : (x : Double) → Pair x → Loose x
+loose x p = record { good = p.good; low = lin (p.low & size (val x.0)) (reify atom) unfold follows in tt; }
+
+small_enough : (tiny ≤ 1 // 2) × (nat 40 ≤ nat (2 ^ 990)) × (1 // (2 ^ 1070) * nat 4 ≤ tiny) × (𝟘 ≤ tiny)
+    × (tight ≤ 65 // (2 ^ 109)) × (𝟘 ≤ tight)
+unfolding tests
+small_enough = (tt, tt, tt, tt, tt, tt)
+
+pub pair_stepped : (t c s : Double) (S T C V E : ℚ)
+    → Pair t → value t ≤± T → T ≤ 𝟙
+    → Pair c → value c ≤± C
+    → ClosePair s S V E
+    → (pair_step T C (V, E)).0 ≤ nat 4
+    → ClosePair (DD.add c (DD.mul s t)) (value c + value t * S) (pair_step T C (V, E)).0 (pair_step T C (V, E)).1
+      × Normal (DD.add c (DD.mul s t))
+pair_stepped t c s S T C V E G a one K b now few =
+    let (_, room, low, y₀, tight₁, tight₀) = small_enough in
+    let T₀ : 𝟘 ≤ T = lin a (reify atom) unfold follows in tt in
+    let V₀ : 𝟘 ≤ V = lin now.most (reify atom) unfold follows in tt in
+    let C₀ : 𝟘 ≤ C = lin b (reify atom) unfold follows in tt in
+    let P = T * V in
+    let P₀ : 𝟘 ≤ P = lin (T₀ ✕ V₀) (reify atom) unfold follows in tt in
+    let P₄ : P ≤ nat 4 = lin (few & P₀ & C₀ & y₀) (reify atom) unfold follows in tt in
+    let C₄ : C ≤ nat 4 = lin (few & P₀ & C₀ & y₀) (reify atom) unfold follows in tt in
+    let s₀ = high_size s V now.pair now.most in
+    let t₀ = high_size t T G a in
+    let sz = size (val s.0) in
+    let tz = size (val t.0) in
+    let k : 1 // (2 ^ 52) ≤ 1 // 4 = lin tt (reify atom) unfold follows in tt in
+    let hs : val s.0 ≤± V + 1 // 4 * V = lin (s₀ & sz & V₀) (reify atom) unfold follows in tt in
+    let ht : val t.0 ≤± T + 1 // 4 * T = lin (t₀ & tz & T₀) (reify atom) unfold follows in tt in
+    let big : abs (val s.0 * val t.0) ≤ nat (2 ^ 990) =
+      to_abs _ _ (lin (hs.0 ✕ ht.0 & hs.0 ✕ ht.1 & hs.1 ✕ ht.0 & hs.1 ✕ ht.1 & P₄ & room) (reify atom) unfold follows in tt) in
+    let p₀ : value s * value t ≤± P =
+      lin (a.0 ✕ now.most.0 & a.0 ✕ now.most.1 & a.1 ✕ now.most.0 & a.1 ✕ now.most.1) (reify atom) unfold follows in tt in
+    let (M, m) = multiplied_pairs s t now.pair G big in
+    let pz = to_abs _ _ p₀ in
+    let m' : value (DD.mul s t) - value s * value t ≤± 65 // (2 ^ 109) * P + 1 // (2 ^ 1070) =
+      lin (m & pz ✕ tight₀ & tight₁ ✕ P₀) (reify atom) unfold follows in tt in
+    let Q = P + 65 // (2 ^ 109) * P + 1 // (2 ^ 1070) in
+    let q : value (DD.mul s t) ≤± Q = lin (m' & p₀) (reify atom) unfold follows in tt in
+    let Q₈ : Q ≤ nat 8 = lin (P₄ & low & small_enough.0) (reify atom) unfold follows in tt in
+    let r₀ = high_size (DD.mul s t) Q M.pair q in
+    let c₀ = high_size c C K b in
+    let (R, r) = added c (DD.mul s t) (loose c K) (loose (DD.mul s t) M.pair)
+      (lin (c₀ & C₄ & room) (reify atom) unfold follows in tt) (lin (r₀ & Q₈ & room) (reify atom) unfold follows in tt) in
+    let A = C + P in
+    let both₀ : abs (val c.0 + val (DD.mul s t).0) ≤ C + 1 // (2 ^ 52) * C + Q + 1 // (2 ^ 52) * Q =
+      to_abs _ _ (lin (c₀ & r₀ & size (val c.0) & size (val (DD.mul s t).0)) (reify atom) unfold follows in tt) in
+    let err : value (DD.add c (DD.mul s t)) - (value c + value s * value t) ≤± w * A + tiny =
+      lin (r & both₀ & K.low & M.pair.low & c₀ & r₀ & m' & low & C₀ & P₀) (reify atom) unfold follows in tt in
+    let e₁ : value t * (value s - S) ≤± T * E =
+      lin (a.0 ✕ now.near.0 & a.0 ✕ now.near.1 & a.1 ✕ now.near.0 & a.1 ✕ now.near.1) (reify atom) unfold follows in tt in
+    (record {
+      pair = R.pair;
+      most = lin (err & b & p₀) (reify atom) unfold follows in tt;
+      near = lin (err & e₁) (reify atom) unfold follows in tt;
+    }, R)
+
+pub plain_pair : (T : ℚ) (start : ℚ × ℚ) (c : ℕ × ℕ) (others : List (ℕ × ℕ)) → Passed (all (pairs_fine T start (c ∷ others)))
+    → Pair (pair_of c) × (value (pair_of c) ≡ raw_pair c)
+plain_pair T start c others pass =
+    let (f, (g, (f', (g', (low, _))))) = each (pairs_fine T start (c ∷ others)) pass in
+    let (K, k) = plain c.0 f g in
+    let (L, l) = plain c.1 f' g' in
+    (record { good = (K, L); low = rw (k, l) (QL.leb→≤ _ _ low); }, lin (k & l) (reify atom) unfold follows in tt)
+
+pub pairs_near : (t : Double) (s : Double) (S T : ℚ) (start : ℚ × ℚ) (cs : List (ℕ × ℕ))
+    → Pair t → value t ≤± T → T ≤ 𝟙
+    → ClosePair s S start.0 start.1
+    → Passed (all (pairs_fine T start cs))
+    → ClosePair (horner_pairs t s (pairs cs)) (poly (value t) S (pair_values cs)) (pair_bounds T start cs).0 (pair_bounds T start cs).1
+pairs_near t s S T start [] G a one first _ = first
+pairs_near t s S T start (c ∷ others) G a one first pass =
+    let (_, (_, (_, (_, (_, (few, more)))))) = each (pairs_fine T start (c ∷ others)) pass in
+    let (K, k) = plain_pair T start c others pass in
+    let now = pairs_near t s S T start others G a one first (again _ more) in
+    let (next, _) = pair_stepped t (pair_of c) (horner_pairs t s (pairs others)) _ T (abs (raw_pair c)) _ _ G a one K
+      (lin (k & within_size (raw_pair c)) (reify atom) unfold follows in tt) now (QL.leb→≤ _ _ few) in
+    record { pair = next.pair; most = next.most; near = lin (next.near & k) (reify atom) unfold follows in tt; }
