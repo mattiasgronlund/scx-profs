@@ -20,6 +20,7 @@ CRATE = Crate(
         "enclose": "crates/scx-mass/src/enclose.rs",
         "patch": "crates/scx-mass/src/patch.rs",
         "knots": "crates/scx-nurbs/src/knots.rs",
+        "surface": "crates/scx-nurbs-surface/src/surface.rs",
     },
     rattle={"lib": "src/lib.rt", "rates": "src/rates.rt", "coeffs": "src/coeffs.rt", "knots": "src/knots.rt"},
     consts=(Const("MAX_PATCHES", "enclose", "lib"),),
@@ -188,8 +189,13 @@ CRATE = Crate(
             ),
             ("if let Some(index) = knots.iter().position(|k|", "index: index + 1 }); }"),
         ),
+        # The types
+        *(Pair("breaks", n, "lib", n) for n in ("enum Dir", "enum Lines")),
+        Pair("surface", "enum ParamAxis", "lib", "enum ParamAxis"),
+        Pair("enclose", "enum End", "rates", "enum End"),
     ),
     own={
+        "Sided": "a surface and a flux as one value: Rust has them apart",
         "TotalCmp": "the trait of `total_cmp`",
         "TotalCmp for Real": "`total_cmp` of `f64`, by its bits",
         "NurbsSurface": "a model of the net: only its knots",

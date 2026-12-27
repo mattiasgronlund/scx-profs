@@ -12,6 +12,7 @@ LOW = "each caller in the proof has `top = false`: the proof does not cover `tru
 WEIGHT = "`sw` is `p.sign * w`"
 VALUE = "the function gives the value, and does not write it in the cell"
 SPLIT = "the direction of the next split has no part in the value"
+UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
 HEAD = "a part of a Rust function is a function in Rattle"
 END = "the end of the function of the part"
 
@@ -93,7 +94,11 @@ CRATE = Crate(
                 ),
                 Diff("Self::rim(fc, flux, (u, vr), (du, vb - va), area)", "rim(fc, place, rate, size)", "the same arguments by their names"),
                 Diff("on_u || on_v", "on", "`on` is `on_u || on_v`"),
-                Diff(Cut("let dv = vb - va; let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo); let from_s", "cell.split_t = k.hi - k.lo < h; }", "7aae1768cc87d213"), "let range = fc.crude()?;", CELLS + ". Without the parts of the box, the value is the whole line"),
+                Diff(
+                    Cut("let dv = vb - va; let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo); let from_s", "cell.split_t = k.hi - k.lo < h; }", "7aae1768cc87d213"),
+                    "let range = fc.crude()?;",
+                    CELLS + ". Without the parts of the box, the value is the whole line",
+                ),
                 Diff("(Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0))", "size.0 * size.1", "`size` has the two lengths"),
                 Diff("p.sign * w", "sw", WEIGHT),
                 Diff("cell.value =", "return Ok(", VALUE),
@@ -146,6 +151,29 @@ CRATE = Crate(
                 Diff("Axis::X", "Self::X", "the same name"),
                 Diff("Axis::Y", "Self::Y", "the same name"),
                 Diff("Axis::Z", "Self::Z", "the same name"),
+            ),
+        ),
+        # The types
+        *(Pair("enclose", n, "lib", n) for n in ("struct Patch", "type Rim")),
+        Pair("flux", "struct Flux", "lib", "struct Flux"),
+        Pair(
+            "enclose",
+            "struct Cell",
+            "lib",
+            "struct Cell",
+            (Diff("kind: Kind, t0: f64, t1: f64, depth: u32,", "", UNREAD), Diff(", rem: f64, split_t: bool", "", UNREAD)),
+        ),
+        Pair(
+            "enclose",
+            "struct Engine",
+            "lib",
+            "struct Engine",
+            (
+                Diff("<'a, 'm>", "", "the lifetimes of the fields that are not there"),
+                Diff("set: Set<'a>, meter: Meter<'m>,", "", UNREAD),
+                Diff("heap: BinaryHeap<Entry>, seq: u64,", "", UNREAD),
+                Diff("open: usize,", "", UNREAD),
+                Diff(", memo: Memo<'a>, spans: BTreeMap<(usize, usize, usize), Option<Ivl>>", "", UNREAD),
             ),
         ),
     ),

@@ -6,7 +6,7 @@ NAMED = "a pattern in the parameters is a name in Rattle, and the first line of 
 
 CRATE = Crate(
     commit="2734e06d2c",
-    rust={"enclose": "crates/scx-mass/src/enclose.rs"},
+    rust={"enclose": "crates/scx-mass/src/enclose.rs", "surface": "crates/scx-nurbs-surface/src/surface.rs"},
     rattle={"lib": "src/lib.rt"},
     consts=(Const("MAX_PATCHES", "enclose", "lib"),),
     pairs=(
@@ -63,6 +63,9 @@ CRATE = Crate(
                 ),
             ),
         ),
+        # The types
+        Pair("enclose", "enum End", "lib", "enum End"),
+        Pair("surface", "enum ParamAxis", "lib", "enum ParamAxis"),
     ),
     own={
         "Reads": "a premise: the ranges that `memo.coeffs` and `span_g` give",

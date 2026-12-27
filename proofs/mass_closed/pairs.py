@@ -2,6 +2,7 @@
 """What `compare_mass.py` compares of `mass_closed`: `closed.rs`, and the turned frame of `flux.rs`, at the commit of SCX #962."""
 from compare_mass import Const, Crate, Diff, Pair
 
+UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
 FIELDS = {
     "Sphere": ("frame", "radius", "sense"),
     "Cylinder": ("frame", "radius", "sense"),
@@ -16,6 +17,7 @@ CRATE = Crate(
         "flux": "crates/scx-mass/src/flux.rs",
         "extent": "crates/scx-num/src/extent3d.rs",
         "frame": "crates/scx-num/src/frame.rs",
+        "surface": "crates/scx-surface/src/surface.rs",
         **{k: f"crates/scx-surface/src/{k}.rs" for k in ("sphere", "cylinder", "cone", "torus")},
     },
     rattle={"lib": "src/lib.rt", "flux": "src/flux.rt", "surface": "src/surface.rt"},
@@ -73,6 +75,22 @@ CRATE = Crate(
         ),
         Pair("frame", "Sense::sign", "surface", "Sense::sign"),
         *(Pair(s.lower(), f"{s}::{f}", "surface", f"{s}::{f}") for s, names in FIELDS.items() for f in names),
+        # The types
+        *(Pair("closed", n, "lib", n) for n in ("struct Kind", "enum VAxis", "enum Shape", "struct Trigs")),
+        Pair("flux", "struct Flux", "flux", "struct Flux"),
+        Pair("frame", "enum Sense", "surface", "enum Sense", (Diff("#[default]", "", "no compared text takes a default"),)),
+        *(Pair(s.lower(), f"struct {s}", "surface", f"struct {s}") for s in ("Sphere", "Cylinder", "Torus")),
+        Pair("cone", "struct Cone", "surface", "struct Cone", (Diff("half_angle: f64,", "", UNREAD),)),
+        Pair(
+            "surface",
+            "enum Surface",
+            "surface",
+            "enum Surface",
+            (
+                Diff("Plane(Plane),", "", "`Other` stands for this: the compared text has one arm `_` for all of them"),
+                Diff("Nurbs(Arc<NurbsSurface<3>>), Procedural(Arc<Procedural>)", "Other", "`Other` stands for these two and for the plane"),
+            ),
+        ),
     ),
     own={
         "FloatSteps for Real": "`next_up` and `next_down` of `f64`, by its bits",

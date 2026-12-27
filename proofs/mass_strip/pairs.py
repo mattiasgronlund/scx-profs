@@ -11,6 +11,10 @@ MEMO = "a function of the trait `Memo`: its promise is a premise"
 CRUDE = "the function `crude_value` has these lines (see its pair)"
 FORMULA = "the function `formula_value` has these lines (see its pair)"
 PAST = "the function `past_value` has these lines (see its pair)"
+UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
+POINT = "each value here has the type `f64`"
+SHAPE = "`line_hits` does not read the numbers of this curve"
+MODEL_CURVES = "the curves are type parameters: the text reads them only by the functions of the traits"
 HEAD = "a part of `strip_value` is a function in Rattle"
 END = "the end of the function of the part"
 WITHIN = "`strip_value` has this closure at the top"
@@ -24,6 +28,9 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "surface": "crates/scx-nurbs-surface/src/surface.rs",
         "flux": "crates/scx-mass/src/flux.rs",
+        "patch": "crates/scx-mass/src/patch.rs",
+        **{k: f"crates/scx-num/src/{k}.rs" for k in ("vector2d", "vector3d", "extent2d", "extent3d")},
+        "curves": "crates/scx-curve/src/curve.rs",
     },
     rattle={"lib": "src/lib.rt", "capped": "src/capped.rt"},
     consts=(
@@ -284,21 +291,107 @@ CRATE = Crate(
                 ),
             ),
         ),
+        # The types
+        Pair("breaks", "enum Dir", "lib", "enum Dir"),
+        Pair("surface", "enum ParamAxis", "lib", "enum ParamAxis"),
+        Pair(
+            "surface",
+            "struct NurbsSurface",
+            "lib",
+            "struct NurbsSurface",
+            (
+                Diff("<const D: usize>", "", "the dimension has no part in the knots"),
+                Diff(Cut(", points: Net<[f64; D]>", "sides: [SideOrigin<D>; 4]", "a691fefa43bc5561"), "", UNREAD + ". The surface of the model has the period"),
+            ),
+        ),
+        Pair("patch", "enum PatchFail", "lib", "past::enum PatchFail"),
+        *(Pair("enclose", f"struct {n}", "lib", f"past::struct {n}") for n in ("Patch", "Past")),
+        Pair("vector3d", "enum Axis", "lib", "past::seam::enum Axis"),
+        Pair("flux", "struct Flux", "lib", "past::seam::struct Flux"),
+        *(
+            Pair(k, f"struct {n}", "lib", at, (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(count))))
+            for k, n, at, count in (
+                ("vector2d", "Point2", "past::struct Point2", 2),
+                ("vector3d", "Point3", "past::seam::struct Point3", 3),
+                ("vector3d", "Point3", "strip::struct Point3", 3),
+            )
+        ),
+        Pair(
+            "curves",
+            "enum Curve2",
+            "lib",
+            "breaks::enum Curve2",
+            (
+                Diff("", "<N>", MODEL_CURVES),
+                *(Diff(f"({k}2)", "(Shape)", SHAPE) for k in ("Line", "Circle", "Ellipse", "Parabola", "Hyperbola")),
+                Diff("Arc<NurbsCurve<2>>", "N", MODEL_CURVES),
+                *(Diff(f"({k}2)", "(Shape)", SHAPE) for k in ("AngleLine", "AngleWave", "BoostLine")),
+                Diff("(Arc<OnChart>)", "(Shape)", SHAPE),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "enum Target",
+            "lib",
+            "strip::enum Target",
+            (Diff("<'a>", "<E>", MODEL_CURVES), Diff("&'a Curve", "E", MODEL_CURVES)),
+        ),
+        Pair(
+            "enclose",
+            "struct Strip",
+            "lib",
+            "strip::struct Strip",
+            (
+                Diff("<'a>", "<N, E>", MODEL_CURVES),
+                Diff("&'a Curve2", "Curve2<N>", MODEL_CURVES),
+                Diff("Target<'a>", "Target<E>", MODEL_CURVES),
+                Diff("lo: f64, hi: f64,", "", UNREAD),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "struct FaceData",
+            "lib",
+            "strip::struct FaceData",
+            (
+                Diff("<'a>", "<Surface, N, E>", MODEL_CURVES),
+                Diff("Face<'a>", "Surface", MODEL),
+                Diff("base: f64,", "", UNREAD),
+                Diff("pieces: Vec<Piece<'a>>,", "", UNREAD),
+                Diff("Strip<'a>", "Strip<N, E>", MODEL_CURVES),
+                Diff(", piece_joins: Vec<Joins>, strip_joins: Vec<Joins>, piece_brackets: Vec<Vec<Bracket>>", "", UNREAD),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "struct Set",
+            "lib",
+            "strip::struct Set",
+            (
+                Diff("<'a>", "<Surface, N, E>", MODEL_CURVES),
+                Diff("FaceData<'a>", "FaceData<Surface, N, E>", MODEL_CURVES),
+                Diff(", caps: Ivl, whole: Ivl, corners: f64, recharted: bool", "", UNREAD),
+            ),
+        ),
+        Pair("enclose", "struct Cell", "lib", "strip::struct Cell", (Diff("kind: Kind,", "", UNREAD),)),
     ),
     own={
         "FloatTests": "the trait of `is_finite`, `next_up` and `next_down`",
         "FloatTests for Real": "`is_finite` of `f64`, and `next_up` and `next_down` by its bits",
+        "Surface": "a model of `scx-surface`: the net and the two domains",
+        "breaks::Shape": "a curve whose numbers `line_hits` does not read",
+        "Walked": "what `walk` and `seams` give for one face, and the weight",
         "KnotVector": "a model of `scx-nurbs`: the knots and the ends of the domain",
         "patch": "a model of `net_of` and `copies`",
         "breaks::Spline": "a premise: the degree and the number of the joins of a NURBS curve",
         "breaks::curve_joins": "a model: `mass_joins` has the text of Rust",
-        "past::Point2": "a model of `scx_num::vector2d::Point2`",
+        "past::Point2::new": "it gives the two fields",
         "past::Evaluated": "a premise: what `patches` and `patch::eval` give",
         "past::patches": "the function of `Evaluated` by its Rust name",
         "past::patch": "the function of `Evaluated` by its Rust name",
         "past::turn": "a statement about the test of `strip_value` for `hits`: no compared function calls it",
-        "past::seam::Extent2d": "a model of `scx_num::extent2d::Extent2d`",
-        "past::seam::Extent3d": "a model of `scx_num::extent3d::Extent3d`",
+        "past::seam::Extent2d": "a model of `scx_num::extent2d::Extent2d`: each function gives one of the four numbers",
+        "past::seam::Extent3d": "a model of `scx_num::extent3d::Extent3d`: `min` and `max` give the two corners",
         "past::seam::Seamed": "a premise: the box, the slips and the lines of a face",
         "past::seam::patch": "the function of `Seamed` by its Rust name",
         "past::seam::slip": "the function of `Seamed` by its Rust name",

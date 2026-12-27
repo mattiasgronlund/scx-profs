@@ -36,8 +36,29 @@ text is compared with such a function.
 `--self-test` changes each token of each compared Rust text one time, and each compared token of the Rattle text. It counts the changes
 that the comparison accepts. It also leaves out each accepted difference one time.
 
-What the program does not show: that two functions, types or traits with the same name in the two texts are the same thing. The fields
-of the types are not compared. Read the first lines of each Rattle file for the parts that a trait stands for.
+A type has a pair too: `struct S`, `enum S` or `type S`. The fields and the variants must have the same names, types and order, but for the
+listed differences. `pub` has no effect in a type. A trait that only the Rattle type derives is an error, but for `Clone`, `Copy` and
+`Drop`, which do not change a value.
+
+What the program does not show:
+
+- that two functions, types or traits with the same name in the two texts are the same thing;
+- that a premise is true: what a trait of the Rattle text promises of the Rust code that it stands for;
+- what only the Rust type derives, and the functions and the types that `own` names;
+- the contracts. A review must read them.
+
+How to add a crate `mass_new`:
+
+ 1. Write `mass_new/pairs.py` with `CRATE = Crate(..)`: the commit, the Rust files (paths from the root of SCX) and the Rattle files (paths from
+    `mass_new`). `mass_slivers/pairs.py` is a short example.
+ 2. Write a `Pair` without differences for each function, constant (`Const`) and type. Put the traits and the models in `own`.
+ 3. Run `compare_mass.py --scx DIR --crate mass_new`. The output shows the first place where two texts differ, and each Rattle function and
+    type without a pair. If the difference is correct, add a `Diff` with its reason. If not, correct the Rattle text and its proof.
+ 4. For a long Rust text that is not in the Rattle function, use a `Cut` with the digest "?": the error gives the digest. Read the text
+    before you accept it.
+ 5. Run with `--self-test`. It must see each change. Then put the crate in the table of `MASS.md`.
+
+The program finds each `mass_*/pairs.py`, so there is no list to change.
 """
 import argparse
 import hashlib
@@ -177,17 +198,20 @@ def after_contract(t, i):
 
 
 def items(t):
-    """The functions and the constants of a file: path to a list of (first token, token after the last one, has `cfg`)."""
+    """The functions, the constants and the types of a file: path to a list of (first token, token after the last one, has `cfg`).
+    The path of a type ends with `struct S`, `enum S` or `type S`. A type has a fourth part: the traits that it derives."""
     out = {}
 
-    def walk(i, end, path):
-        cfg = False
+    def walk(i, end, path, module=True):
+        cfg, derives = False, set()
         while i < end:
             x = t[i]
             if x == "#":
                 j = i + 2 if t[i + 1] == "!" else i + 1
                 e = close(t, j)
                 cfg |= "cfg" in t[j:e] and t[i + 1] != "!"
+                if t[j + 1] == "derive":
+                    derives |= {x for x in t[j + 3 : e - 1] if x != ","}
                 i = e + 1
                 continue
             if x == "ghost":
@@ -196,13 +220,13 @@ def items(t):
                 i = close(t, i) + 1
                 continue
             if x in ("mod", "trait") and re.match(r"\w+$", t[i + 1]):
-                name = t[i + 1]
+                name, inner = t[i + 1], x == "mod"
                 while t[i] not in ("{", ";"):
                     i += 1
                 if t[i] == "{":
                     e = close(t, i)
                     if not cfg:
-                        walk(i + 1, e, path + (name,))
+                        walk(i + 1, e, path + (name,), inner)
                     i = e
                 cfg = False
             elif x == "impl":
@@ -222,7 +246,7 @@ def items(t):
                 e = close(t, k)
                 name = " for ".join(n[-1] if n else "_" for n in names)
                 if not cfg:
-                    walk(k + 1, e, path + (name,))
+                    walk(k + 1, e, path + (name,), False)
                 i, cfg = e, False
             elif x == "fn" and re.match(r"\w+$", t[i + 1]):
                 k = i + 2
@@ -241,10 +265,17 @@ def items(t):
                     e = close(t, e) + 1 if t[e] in OPEN else e + 1
                 out.setdefault("::".join(path + (t[i + 1],)), []).append((i, e + 1, cfg))
                 i, cfg = e, False
+            elif x in ("struct", "enum", "type") and module and re.match(r"\w+$", t[i + 1]):
+                e = i
+                while t[e] not in ("{", ";"):
+                    e = close(t, e) + 1 if t[e] in OPEN else e + 1
+                e = close(t, e) if t[e] == "{" else e
+                out.setdefault("::".join(path + (f"{x} {t[i + 1]}",)), []).append((i, e + 1, cfg, derives))
+                i, cfg, derives = e, False, set()
             elif x in OPEN:
                 i, cfg = close(t, i), False
             elif x == ";":
-                cfg = False
+                cfg, derives = False, set()
             i += 1
 
     walk(0, len(t), ())
@@ -260,10 +291,29 @@ class File:
         found = self.items.get(name, [])
         if len(found) != 1:
             raise Refused(f"`{name}` is {len(found)} times in {self.name}")
-        first, end, cfg = found[0]
+        first, end, cfg = found[0][:3]
         if cfg:
             raise Refused(f"`{name}` of {self.name} has an attribute with `cfg`")
         return self.tokens[first:end]
+
+    def derives(self, name):
+        return self.items[name][0][3]
+
+
+def is_type(t):
+    return bool(t) and t[0] in ("struct", "enum", "type")
+
+
+def no_pub(t):
+    """A type without `pub` and `pub(..)`: they permit uses, and do not change a value."""
+    out, i = [], 0
+    while i < len(t):
+        if t[i] == "pub":
+            i = close(t, i + 1) + 1 if t[i + 1] == "(" else i + 1
+        else:
+            out.append(t[i])
+            i += 1
+    return out
 
 
 def no_last_comma(t):
@@ -361,7 +411,7 @@ def values(files, named):
     out = {}
     for f in files:
         for spots in f.items.values():
-            for first, end, _ in spots:
+            for first, end, *_ in spots:
                 t = f.tokens[first:end]
                 if t[0] != "const" or t[2:5] != [":", "Real", "="] or t[1] in named:
                     continue
@@ -460,19 +510,25 @@ class Unit:
         named, used, out = {(p.at, p.copy) for p in self.crate.pairs}, set(), []
         for at, f in self.own_files().items():
             for name, spots in f.items.items():
-                if (at, name) in named or f.tokens[spots[0][0]] != "fn":
+                kind = f.tokens[spots[0][0]]
+                if (at, name) in named or kind not in ("fn", "struct", "enum", "type") or name == "type Real":
                     continue
-                steps = name.split("::")
+                steps = [x.split(" ")[-1] if kind != "fn" else x for x in name.split("::")]
                 keys = [k for k in ("::".join(steps[:n]) for n in range(1, len(steps) + 1)) if k in self.crate.own]
                 used.update(keys)
                 if not keys:
-                    out.append(f"the Rattle function `{name}` of {f.name} has no pair, and `own` does not name it")
-        return out + [f"`own` names `{k}`, but there is no such function without a pair" for k in self.crate.own if k not in used]
+                    out.append(f"the Rattle {'function' if kind == 'fn' else 'type'} `{name}` of {f.name} has no pair, and `own` does not name it")
+        return out + [f"`own` names `{k}`, but there is no such function or type without a pair" for k in self.crate.own if k not in used]
 
     def check(self, p, a=None, b=None, diffs=None):
         """Compares one pair. `a` and `b` are the tokens of the two texts."""
         if a is None:
             a, b = self.texts(p)
+        if is_type(a) and is_type(b):
+            a, b = no_pub(a), no_pub(b)
+            more = self.rattle[p.at].derives(p.copy) - self.rust[p.file].derives(p.name) - {"Clone", "Copy", "Drop"}
+            if more:
+                raise Refused(f"DIFFERENT: only the Rattle type derives {', '.join(sorted(more))}")
         a = no_last_comma(a)
         same(a, self.right(b), self.diffs(p) if diffs is None else diffs)
         own = {x for r, _ in (self.diffs(p) if diffs is None else diffs) for x in r}

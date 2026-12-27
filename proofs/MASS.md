@@ -6,8 +6,8 @@ the parts below, and each crate builds with no open goal.
 
 The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
 `main` yet: `mass_closed` is about SCX #962, `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and `mass_patch`
-about SCX #1030. `mass_rim`, `mass_cuts` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. The file `pairs.py` of a
-crate has the commit.
+about SCX #1030. `mass_cell`, `mass_rim`, `mass_cuts` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. The file
+`pairs.py` of a crate has the commit.
 
 An agent that did not write the proofs has looked for contracts that say less than their text. It repaired three clauses. "Proved" here never
 means that a range is narrow: the whole line is always a correct answer.
@@ -15,8 +15,8 @@ means that a range is narrow: the whole line is always a correct answer.
 | Part of `crates/scx-mass/src` | Crate | What is proved | Text comparison |
 |---|---|---|---|
 | `enclose.rs`: the signs, the bounds and the sum | `mass_sum` | the sum of the cells holds the sum of the exact values, and a sign is given only when the range decides it | yes, `unit.py` |
-| `tseries.rs` | `mass_series` | each operation on two-variable series holds the exact operation, also for division | yes, `unit.py` |
-| `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell | yes, `pairs.py` |
+| `tseries.rs` | `mass_series` | each operation on two-variable series holds the exact operation, also for division. A coefficient that is exactly 0 has one correct result, and `specs/Refused.antt` has examples of a result that the promise refuses | yes, `unit.py` |
+| `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell, with the Taylor form about any finite centre. The code takes `middle`: for two finite ends in order, it is at the low end or above it, and below the high end (`smooth_run` in `specs/Enclosure.antt`) | yes, `pairs.py` |
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | yes, `pairs.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | yes, `pairs.py` |
 | `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area that `seams` returns holds the sum of the bounds of all slits and corners; that this sum holds the flux over a face is not proved yet. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
@@ -38,11 +38,10 @@ What `compare_mass.py` does not show:
 - the parts of a function that a crate does not have. The output has the number of the tokens. For example, `mass_rim` has `integrand` only for
   `top = false`, and `mass_strip` does not have `largest`, `taylor` and `ruled_part`;
 - the order in which `near_line` of `mass_links` calls the parts of `span`. Only a review connects this order to the Rust text;
-- one text for all crates: they are about different commits. In SCX #1040, `series_part_in` and `strip_value` take the middle of a cell from the
-  function `middle`. `mass_cell` and `mass_strip` have the older line `t0 + (t1 - t0) / 2.0` there. All other functions of these two crates have the
-  same text in SCX #1040.
+- one text for all crates: they are about different commits. In SCX #1040, `strip_value` takes the middle of a cell from the function `middle`.
+  `mass_strip` has the older line `t0 + (t1 - t0) / 2.0` there. All its other functions have the same text in SCX #1040.
 
-The files `unit_pending.py` are older notes. No program reads them.
+The program also compares the fields and the variants of the types. A field that a crate does not have is a listed difference.
 
 The crate `mass_joins` has the text of SCX commit `3b3fa5c5fd`. The first lines of `src/lib.rt` have the list of the copied functions. The theorems:
 

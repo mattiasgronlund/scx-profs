@@ -1,7 +1,10 @@
 # Written for solidcorex. Apache-2.0.
 """What `compare_mass.py` compares of `mass_patch`: the arithmetic of `patch.rs`, at the commit of SCX #1030.
 
-`nurbs` is in blocks in Rattle. The pair of `nurbs` has the text of each block as a `Cut`, and the pair of each block compares that text."""
+`nurbs` is in blocks in Rattle. The pair of `nurbs` has the text of each block as a `Cut`, and the pair of each block compares that text.
+
+Not proved in `mass_patch`: that the number `m` of `own_copy` is a whole number (the contract says that it is the floor of the quotient, or one
+less or more); when `nurbs` returns `Err` (only that the error is `Table`); and that `KnotVector` and `NurbsSurface` guarantee `IsSurface`."""
 from compare_mass import Crate, Cut, Diff, Pair
 
 CAPACITY = "Rattle's trait `Capacity` stands for the calculation of `TOP` when Rust compiles"
@@ -355,6 +358,8 @@ CRATE = Crate(
             f"fn around{CONST_L}(s: &Ser<L>, r: &Ser<L>, oc: f64, d: f64) -> Ser<L> where (): Capacity<L>,",
             Diff("s * r + Ser::lift(oc) + Ser::lift(d)", "*s * *r + lift(oc) + lift(d)", LIFT + "; the arguments are references"),
         ),
+        # The types
+        *(Pair("patch", n, "lib", n) for n in ("enum PatchFail", "type Poly")),
     ),
     own={
         "FloatTests": "the trait of `is_finite`",
