@@ -21,6 +21,7 @@ const TWO: Real = 2.0;
 const THREE: Real = 3.0;
 const FOUR: Real = 4.0;
 const SIX: Real = 6.0;
+const EIGHT: Real = 8.0;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const EFF_ZERO_SQRT: Real = 1.0e-6;
 
@@ -76,6 +77,12 @@ fn sqrt(x: Real) -> Real
     ensures { result ≡ specs.model.root x }
 {
     if x <= ZERO { 0.0 } else { x.sqrt() }
+}
+
+/// `sm_cbrt` (`smos_CubeRoot`): cube root.
+#[total]
+fn cbrt(x: Real) -> Real {
+    MaybeNan::new(f64::from_bits(fmath_root::cbrt(f64::from_bits(x.to_bits())).to_bits()))
 }
 
 /// Up to four real roots.
@@ -826,5 +833,85 @@ impl<const N: usize> Poly<N> {
             }),
             x,
         )
+    }
+}
+
+/// The sign of `p` at `x`: plainly when the value clears Horner's error bound, else by
+/// compensated Horner. An `extremum` is first moved onto the derivative's root by
+/// compensated Newton steps, and the test then also allows for the distance still left to
+/// it. A value within the bound is zero: a double root, or a pair of roots or of complex
+/// roots too close to tell apart.
+#[total]
+fn classify<const N: usize>(c: &Poly<N>, x: Real, extremum: bool) -> Sample
+    requires { specs.HasDegree N }
+    ensures { specs.IsClassified c.now.hi c.now.lo x extremum result }
+{
+    let g = gamma::<N>();
+    let (value, _, size) = horner(&c.hi, x);
+    if value.abs() > g * size {
+        return Sample {
+            x,
+            sign: sign_of(value),
+            value,
+        };
+    }
+    let mut x = x;
+    if extremum {
+        for _ in 0..MAX_STEPS {
+            let (slope, curvature) = c.compensated_slope(x);
+            let next = x - slope / curvature;
+            if !next.is_finite() || next == x {
+                break;
+            }
+            let step = (next - x).abs();
+            x = next;
+            if step <= FINE_STEP * x.abs() {
+                break;
+            }
+        }
+    }
+    let taylor = taylor(&c.hi, x);
+    let (size, slope_size) = magnitudes(&c.hi, x);
+    let (value, _, _) = c.compensated(x);
+    let mut tol = TWO * (U * value.abs() + g * g * size);
+    if extremum {
+        // The derivative (degree `m`) has a root within `delta` of `x`: for each `j`, one
+        // within `(C(m, j) |p'(x)| / |p'^(j)(x) / j!|)^(1/j)`, where `p'^(j)(x) / j!` is
+        // `(j + 1) t_(j+1)`, taken at its least after the Taylor coefficient's error
+        // (`2 γ` of the same sums over `|c_i|` at `|x|`). `p` there differs from `p(x)` by
+        // at most the Taylor terms' magnitudes at that distance.
+        let (slope, _) = c.compensated_slope(x);
+        let slope = slope.abs() + TWO * (U * slope.abs() + g * g * slope_size);
+        let scales = self::taylor(&c.hi.map(|v: Real| v.abs()), x.abs());
+        let m = N.saturating_sub(2);
+        let (mut delta, mut binom) = (INFINITY, ONE);
+        for j in 1..=m {
+            binom = binom * MaybeNan::new((m + 1 - j) as f64) / MaybeNan::new(j as f64);
+            let (Some(&t), Some(&e)) = (taylor.get(j + 1), scales.get(j + 1)) else {
+                break;
+            };
+            let least = MaybeNan::new((j + 1) as f64) * (t.abs() - TWO * g * e);
+            if least > ZERO {
+                let r = binom * slope / least;
+                let d = match j {
+                    1 => r,
+                    2 => r.sqrt(),
+                    _ => cbrt(r),
+                };
+                delta = delta.min(d * (ONE + EIGHT * U));
+            }
+        }
+        tol += slope * delta;
+        let mut power = delta;
+        for (&t, &e) in taylor.iter().zip(&scales).skip(2) {
+            power *= delta;
+            tol += (t.abs() + TWO * g * e) * power;
+        }
+    }
+    Sample {
+        x,
+        // a NaN bound (an infinite distance times a zero term) is no bound: zero
+        sign: if value.abs() > tol { sign_of(value) } else { 0 },
+        value,
     }
 }

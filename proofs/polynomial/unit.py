@@ -6,6 +6,7 @@ PLAIN = (
     "solve_quadratic", "exponent", "pow2", "scale", "scale_far", "sign_of", "derivative_discriminant", "smooth_inner",
     "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "newton", "polish", "magnitudes",
     "horner_rule", "taylor", "compensated", "gamma", "horner", "outer_start", "deflated_roots", "monotone_start",
+    "classify",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -16,6 +17,7 @@ UNIT = Unit(
     rattle={"lib": "proofs/polynomial/src/lib.rt"},
     functions={
         ("lib", "sqrt"): "vector3d",
+        ("lib", "cbrt"): "vector3d",
         **{("lib", n): "polynomial" for n in PLAIN},
         **{("lib", f"Roots::{n}"): "polynomial" for n in ("new", "as_slice", "push", "times", "scaled", "push_distinct")},
         ("lib", "Bracket::step"): "polynomial",
@@ -77,7 +79,6 @@ UNIT = Unit(
                     "split",
                     "cubic_roots",
                     "roots_between",
-                    "classify",
                 )
             ),
         ),
