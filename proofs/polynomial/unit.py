@@ -122,7 +122,8 @@ UNIT = Unit(
         " `CubicWhole` has one more condition, `AreAside`: the first sample is not far above the point of inflection, and the last one is not far below it."
         " Open: that each cubic with two critical points meets `AreAside`, a cubic with no two critical points, a critical point that is not `IsClear`,"
         " a sample with the sign 0, and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
-        " Also open: that the one change of sign in the interval of a search is near the root that this search gives",
+        " With `finish`, no sample with the sign 0, and returned roots that are `IsRoomy`, each change of the sign of the exact p is near a returned root"
+        " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with 2^-79 S in place of 2^-90 S",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
