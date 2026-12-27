@@ -81,6 +81,6 @@ UNIT = Unit(
     },
     complete=("chain",),
     not_proved=(
-        "`unit_or_any`: no promise, so `Chain::read` promises slopes only for `Measure::Along`",
+        "`Turned::nearest`: no promise that the columns hold the turn of a fixed placement with other numbers than 0, 1 and -1 (`TurnHeld`)",
     ),
 )
