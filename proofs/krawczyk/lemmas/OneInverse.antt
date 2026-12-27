@@ -1,0 +1,459 @@
+-- Gauss and Jordan's elimination gives one result, also where the order of a NaN is open. If the search for a pivot meets a
+-- NaN, the result is `none` for each choice: the NaN is the pivot, or it goes into a row of the inverse and stays there.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.core.specs.Traits.Iterator.Results use greater
+from Rattle.krawczyk.specs.Elimination use
+    Both, Compares, GaussJordan, IsTurned, Largest, Pivoted, cleared, divided, entry, exchanged, less_times, nth, one_pivot, one_row, row_at,
+    started, unit_rows
+from Rattle.krawczyk.specs.Inverses use all_finite, finite_rows, kept, regular, zero_float
+from Rattle.krawczyk.specs.Lemmas.RowSteps use at_c, at_other, at_p, below_length, came_from, item, length_same, set_here, set_other, went_to
+from RattleFloats.Ieee use Float, binary64, div, eq, fin, finite, inf, is_nan, mul, nan, sub
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, length, length-set, replicate, set
+from std.Bool use Bool, cond, false, true, ◌&&◌
+
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A NaN stays a NaN
+
+abbrev NaN : Float → Type 0
+NaN x = is_nan x ≡ true
+
+not_both : {b : Bool} → b ≡ true → b ≡ false → ⊥
+not_both a b = absurd (grind only (a, b))
+
+nan_sub : (x y : Float) → NaN x → NaN (sub binary64 x y)
+nan_sub (nan s q p) (nan _ _ _) is = refl
+nan_sub (nan s q p) (inf _) is = refl
+nan_sub (nan s q p) (fin _ _ _) is = refl
+nan_sub (inf s) y is = absurd (not_both is refl)
+nan_sub (fin s n e) y is = absurd (not_both is refl)
+
+nan_taken : (x y : Float) → NaN y → NaN (sub binary64 x y)
+nan_taken (nan _ _ _) (nan s q p) is = refl
+nan_taken (inf _) (nan s q p) is = refl
+nan_taken (fin _ _ _) (nan s q p) is = refl
+nan_taken x (inf s) is = absurd (not_both is refl)
+nan_taken x (fin s n e) is = absurd (not_both is refl)
+
+nan_mul : (x y : Float) → NaN x → NaN (mul binary64 x y)
+nan_mul (nan s q p) (nan _ _ _) is = refl
+nan_mul (nan s q p) (inf _) is = refl
+nan_mul (nan s q p) (fin _ _ _) is = refl
+nan_mul (inf s) y is = absurd (not_both is refl)
+nan_mul (fin s n e) y is = absurd (not_both is refl)
+
+nan_div : (x y : Float) → NaN x → NaN (div binary64 x y)
+nan_div (nan s q p) (nan _ _ _) is = refl
+nan_div (nan s q p) (inf _) is = refl
+nan_div (nan s q p) (fin _ _ _) is = refl
+nan_div (inf s) y is = absurd (not_both is refl)
+nan_div (fin s n e) y is = absurd (not_both is refl)
+
+nan_abs : (x : Float) → is_nan (abs x) ≡ is_nan x
+nan_abs (nan s q p) = refl
+nan_abs (inf s) = refl
+nan_abs (fin s n e) = refl
+
+nan_eq : (x : Float) → NaN x → eq x zero_float ≡ false
+nan_eq (nan s q p) is = refl
+nan_eq (inf s) is = absurd (not_both is refl)
+nan_eq (fin s n e) is = absurd (not_both is refl)
+
+nan_finite : (x : Float) → NaN x → finite x ≡ false
+nan_finite (nan s q p) is = refl
+nan_finite (inf s) is = absurd (not_both is refl)
+nan_finite (fin s n e) is = absurd (not_both is refl)
+
+nan_regular : (x : Float) → NaN x → regular x ≡ false
+nan_regular (nan s q p) is = refl
+nan_regular (inf s) is = absurd (not_both is refl)
+nan_regular (fin s n e) is = absurd (not_both is refl)
+
+-- ---- Entries
+
+entry_here : (l : List (List Float)) (i j : ℕ) (v : List Float) → i < length l → entry (set l i v) i j ≡ nth v j
+entry_here l i j v less = ap (λ o. nth (elim o [ some row ↦ row | none ↦ [] ]) j) (set_here l i v less)
+
+entry_other : (l : List (List Float)) (i q j : ℕ) (v : List Float) → ¬ (q ≡ i) → entry (set l i v) q j ≡ entry l q j
+entry_other l i q j v other = ap (λ o. nth (elim o [ some row ↦ row | none ↦ [] ]) j) (set_other l i q v other)
+
+entry_moved : (a b : List (List Float)) (i i' j : ℕ) → get_elem? a i ≡ get_elem? b i' → entry a i j ≡ entry b i' j
+entry_moved a b i i' j same = ap (λ o. nth (elim o [ some row ↦ row | none ↦ [] ]) j) same
+
+-- A row with a NaN is there.
+nan_there : (l : List (List Float)) (q j : ℕ) → NaN (entry l q j) → q < length l
+nan_there l q j is = go (get_elem? l q) refl (subst (λ x. NaN x) refl is)
+  where
+    go : (o : Option (List Float)) → get_elem? l q ≡ o → NaN (nth (elim o [ some row ↦ row | none ↦ [] ]) j) → q < length l
+    go (some row) at is = below_length l q row at
+    go none at is = absurd (not_both is refl)
+
+nan_less : (f : Float) (row top : List Float) → NaN (nth row 0) → NaN (nth (less_times f row top) 0)
+nan_less f [] top is = is
+nan_less f (x ∷ row) [] is = is
+nan_less f (x ∷ row) (y ∷ top) is = nan_sub x (mul binary64 f y) is
+
+nan_factor : (f : Float) (row top : List Float) → NaN f → 0 < length row → 0 < length top → NaN (nth (less_times f row top) 0)
+nan_factor f [] top is long long' = absurd omega
+nan_factor f (x ∷ row) [] is long long' = absurd omega
+nan_factor f (x ∷ row) (y ∷ top) is long long' = nan_taken x (mul binary64 f y) (nan_mul f y is)
+
+nan_divided : (p : Float) (row : List Float) → NaN (nth row 0) → NaN (nth (divided p row) 0)
+nan_divided p [] is = is
+nan_divided p (x ∷ row) is = nan_div x p is
+
+-- ---- The shape of the two matrices
+
+-- `n` rows, and none of them is empty
+abbrev Rows : (n : ℕ) → List (List Float) → Type 0
+Rows n l = (length l ≡ n) × ((i : ℕ) (row : List Float) → get_elem? l i ≡ some row → 0 < length row)
+
+abbrev Full : (n : ℕ) → Both → Type 0
+Full n m = (length m.a ≡ n) × Rows n m.inv
+
+length_less : (f : Float) (row top : List Float) → length (less_times f row top) ≡ length row
+length_less f [] top = refl
+length_less f (x ∷ row) [] = refl
+length_less f (x ∷ row) (y ∷ top) = ap suc (length_less f row top)
+
+length_divided : (p : Float) (row : List Float) → length (divided p row) ≡ length row
+length_divided p [] = refl
+length_divided p (x ∷ row) = ap suc (length_divided p row)
+
+row_long : (n : ℕ) (l : List (List Float)) (i : ℕ) → Rows n l → i < n → 0 < length (row_at l i)
+row_long n l i (count, long) less =
+    let (row, at) = item l i (omega only (less, count)) in
+    subst (λ row. 0 < length row) (sym (ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) at)) (long i row at)
+
+rows_set : (n : ℕ) (l : List (List Float)) (i : ℕ) (v : List Float) → Rows n l → (i < n → 0 < length v) → Rows n (set l i v)
+rows_set n l i v (count, long) v_long = (length-set l i v ∙ count, each)
+  where
+    each : (j : ℕ) (row : List Float) → get_elem? (set l i v) j ≡ some row → 0 < length row
+    each j row at = elim (ℕ_discrete j i) [
+      | yes e ↦
+          let less : i < length l = let less = below_length (set l i v) j row at in let same = length-set l i v in omega only (less, same, e) in
+          let is : v ≡ row = some_inj.0 (sym (set_here l i v less) ∙ ap (get_elem? (set l i v)) (sym e) ∙ at) in
+          subst (λ row. 0 < length row) is (v_long (omega only (less, count)))
+      | no other ↦ long j row (sym (set_other l i j v other) ∙ at)
+    ]
+
+rows_exchanged : (n : ℕ) (l : List (List Float)) (k p : ℕ) → Rows n l → k < n → p < n → Rows n (exchanged l k p)
+rows_exchanged n l k p (count, long) k_n p_n =
+    let k_in : k < length l = omega only (k_n, count) in
+    let p_in : p < length l = omega only (p_n, count) in
+    (length_same l k p k_in p_in ∙ count, λ i row at. let (j, from_, _) = came_from l k p k_in p_in i in long j row (sym from_ ∙ at))
+
+full_row : (n k : ℕ) (ak ik : List Float) (i : ℕ) (m : Both) → Full n m → Full n (one_row k ak ik i m)
+full_row n k ak ik i m full = go (eqb i k) (eq (entry m.a i k) zero_float)
+  where
+    go : (b z : Bool) → Full n (cond b m (cond z m
+        (record { a = set m.a i (less_times (entry m.a i k) (row_at m.a i) ak); inv = set m.inv i (less_times (entry m.a i k) (row_at m.inv i) ik) })))
+    go true z = full
+    go false true = full
+    go false false = (length-set m.a i _ ∙ full.0,
+      rows_set n m.inv i _ full.1 (λ less. let long = row_long n m.inv i full.1 less in let same = length_less (entry m.a i k) (row_at m.inv i) ik in omega only (long, same)))
+
+full_cleared : (n k : ℕ) (ak ik : List Float) (i : ℕ) (m : Both) → Full n m → Full n (cleared k ak ik i m)
+unfolding cleared
+full_cleared n k ak ik zero m full = full
+full_cleared n k ak ik (suc i) m full = full_row n k ak ik i (cleared k ak ik i m) (full_cleared n k ak ik i m full)
+
+-- ---- The rows below and above a pivot
+
+-- Row `q` of the inverse so far starts with a NaN.
+abbrev Bad : Both → ℕ → Type 0
+Bad m q = NaN (entry m.inv q 0)
+
+bad_row : (k : ℕ) (ak ik : List Float) (i q : ℕ) (m : Both) → Bad m q → Bad (one_row k ak ik i m) q
+bad_row k ak ik i q m bad = go (eqb i k) (eq (entry m.a i k) zero_float)
+  where
+    go : (b z : Bool) → Bad (cond b m (cond z m
+        (record { a = set m.a i (less_times (entry m.a i k) (row_at m.a i) ak); inv = set m.inv i (less_times (entry m.a i k) (row_at m.inv i) ik) }))) q
+    go true z = bad
+    go false true = bad
+    go false false = elim (ℕ_discrete q i) [
+      | yes e ↦
+          let bad_i : NaN (entry m.inv i 0) = subst (λ q. NaN (entry m.inv q 0)) e bad in
+          subst (λ q. NaN (entry (set m.inv i (less_times (entry m.a i k) (row_at m.inv i) ik)) q 0)) (sym e)
+            (subst (λ x. NaN x) (sym (entry_here m.inv i 0 _ (nan_there m.inv i 0 bad_i))) (nan_less (entry m.a i k) (row_at m.inv i) ik bad_i))
+      | no other ↦ subst (λ x. NaN x) (sym (entry_other m.inv i q 0 _ other)) bad
+    ]
+
+bad_cleared : (k : ℕ) (ak ik : List Float) (i q : ℕ) (m : Both) → Bad m q → Bad (cleared k ak ik i m) q
+unfolding cleared
+bad_cleared k ak ik zero q m bad = bad
+bad_cleared k ak ik (suc i) q m bad = bad_row k ak ik i q (cleared k ak ik i m) (bad_cleared k ak ik i q m bad)
+
+-- Another row than `i` keeps its entries of A.
+kept_row : (k : ℕ) (ak ik : List Float) (i q : ℕ) (m : Both) → ¬ (q ≡ i) → entry (one_row k ak ik i m).a q k ≡ entry m.a q k
+kept_row k ak ik i q m other = go (eqb i k) (eq (entry m.a i k) zero_float)
+  where
+    go : (b z : Bool) → entry (cond b m (cond z m
+        (record { a = set m.a i (less_times (entry m.a i k) (row_at m.a i) ak); inv = set m.inv i (less_times (entry m.a i k) (row_at m.inv i) ik) }))).a q k
+        ≡ entry m.a q k
+    go true z = refl
+    go false true = refl
+    go false false = entry_other m.a i q k _ other
+
+kept_cleared : (k : ℕ) (ak ik : List Float) (i q : ℕ) (m : Both) → i ≤ q → entry (cleared k ak ik i m).a q k ≡ entry m.a q k
+unfolding cleared
+kept_cleared k ak ik zero q m le = refl
+kept_cleared k ak ik (suc i) q m le =
+    kept_row k ak ik i q (cleared k ak ik i m) (λ e. absurd (omega only (e, le))) ∙ kept_cleared k ak ik i q m omega
+
+-- A NaN in the column of the pivot goes into the inverse when its row is cleared.
+gets_bad : (k : ℕ) (ak ik : List Float) (q : ℕ) (m : Both) → ¬ (q ≡ k) → NaN (entry m.a q k) → q < length m.inv
+    → 0 < length (row_at m.inv q) → 0 < length ik → Bad (one_row k ak ik q m) q
+gets_bad k ak ik q m other is there long long' = go (eqb q k) (eq (entry m.a q k) zero_float) ((eqb-eq-false_iff q k).1 other) (nan_eq (entry m.a q k) is)
+  where
+    go : (b z : Bool) → b ≡ false → z ≡ false → Bad (cond b m (cond z m
+        (record { a = set m.a q (less_times (entry m.a q k) (row_at m.a q) ak); inv = set m.inv q (less_times (entry m.a q k) (row_at m.inv q) ik) }))) q
+    go true z no_b no_z = absurd (not_both refl no_b)
+    go false true no_b no_z = absurd (not_both refl no_z)
+    go false false _ _ = subst (λ x. NaN x) (sym (entry_here m.inv q 0 _ there)) (nan_factor (entry m.a q k) (row_at m.inv q) ik is long long')
+
+bad_later : (n k : ℕ) (ak ik : List Float) (q : ℕ) (m : Both) → Full n m → q < n → ¬ (q ≡ k) → NaN (entry m.a q k) → 0 < length ik
+    → (i : ℕ) → q < i → Bad (cleared k ak ik i m) q
+unfolding cleared
+bad_later n k ak ik q m full q_n other is long zero less = absurd omega
+bad_later n k ak ik q m full q_n other is long (suc i) less = elim (ℕ_discrete q i) [
+    | yes e ↦
+        let before = cleared k ak ik q m in
+        let shape = full_cleared n k ak ik q m full in
+        subst (λ i. Bad (one_row k ak ik i (cleared k ak ik i m)) q) e
+          (gets_bad k ak ik q before other (subst (λ x. NaN x) (sym (kept_cleared k ak ik q q m omega)) is)
+            (let count = shape.1.0 in omega only (q_n, count)) (row_long n before.inv q shape.1 q_n) long)
+    | no later ↦ bad_row k ak ik i q (cleared k ak ik i m)
+        (bad_later n k ak ik q m full q_n other is long i (let far : ¬ (q ≡ i) = later in omega only (less, far)))
+  ]
+
+-- ---- One pivot
+
+-- The state has a row of the inverse that starts with a NaN, or the elimination stopped.
+abbrev Spoilt : Option Both → Type 0
+Spoilt none = Unit
+Spoilt (some m) = (q : ℕ) × Bad m q
+
+abbrev FullOr : (n : ℕ) → Option Both → Type 0
+FullOr n none = Unit
+FullOr n (some m) = Full n m
+
+either : (P : Option Both → Type 0) (b : Bool) (x : Both) → P (some x) → P none → P (cond b (some x) none)
+either P true x yes_ no_ = yes_
+either P false x yes_ no_ = no_
+
+mod _ (n k p : ℕ) (m : Both) (full : Full n m) (k_n : k < n) (p_n : p < n) where
+  abbrev a₁ : List (List Float)
+  a₁ = exchanged m.a k p
+
+  abbrev inv₁ : List (List Float)
+  inv₁ = exchanged m.inv k p
+
+  abbrev ak : List Float
+  ak = divided (entry a₁ k k) (row_at a₁ k)
+
+  abbrev ik : List Float
+  ik = divided (entry a₁ k k) (row_at inv₁ k)
+
+  abbrev turned : Both
+  turned = record { a = set a₁ k ak; inv = set inv₁ k ik }
+
+  k_a : k < length m.a
+  k_a = omega only (k_n, full.0)
+
+  p_a : p < length m.a
+  p_a = omega only (p_n, full.0)
+
+  inv₁_rows : Rows n inv₁
+  inv₁_rows = rows_exchanged n m.inv k p full.1 k_n p_n
+
+  ik_long : 0 < length ik
+  ik_long = let long = row_long n inv₁ k inv₁_rows k_n in let same = length_divided (entry a₁ k k) (row_at inv₁ k) in omega only (long, same)
+
+  turned_full : Full n turned
+  turned_full = (length-set a₁ k ak ∙ length_same m.a k p k_a p_a ∙ full.0, rows_set n inv₁ k ik inv₁_rows (λ _. ik_long))
+
+  pivot_full : FullOr n (one_pivot n k p m)
+  pivot_full = either (FullOr n) (regular (entry a₁ k k)) (cleared k ak ik n turned) (full_cleared n k ak ik n turned turned_full) tt
+
+  -- A NaN of the inverse so far stays there.
+  stays_bad : (q : ℕ) → Bad m q → Spoilt (one_pivot n k p m)
+  stays_bad q bad =
+      let k_inv : k < length m.inv = let count = full.1.0 in omega only (k_n, count) in
+      let p_inv : p < length m.inv = let count = full.1.0 in omega only (p_n, count) in
+      let (q', to_) = went_to m.inv k p k_inv p_inv q in
+      let bad₁ : NaN (entry inv₁ q' 0) = subst (λ x. NaN x) (sym (entry_moved inv₁ m.inv q' q 0 to_)) bad in
+      let bad₂ : Bad turned q' = elim (ℕ_discrete q' k) [
+            | yes e ↦
+                let bad_k : NaN (entry inv₁ k 0) = subst (λ q. NaN (entry inv₁ q 0)) e bad₁ in
+                subst (λ q. NaN (entry (set inv₁ k ik) q 0)) (sym e)
+                  (subst (λ x. NaN x) (sym (entry_here inv₁ k 0 ik (nan_there inv₁ k 0 bad_k))) (nan_divided (entry a₁ k k) (row_at inv₁ k) bad_k))
+            | no other ↦ subst (λ x. NaN x) (sym (entry_other inv₁ k q' 0 ik other)) bad₁
+          ] in
+      either Spoilt (regular (entry a₁ k k)) (cleared k ak ik n turned) (q', bad_cleared k ak ik n q' turned bad₂) tt
+
+  -- A NaN in the column of the pivot, not above it: it is the pivot, or it goes into the inverse.
+  becomes_bad : (q : ℕ) → k ≤ q → q < n → k ≤ p → NaN (entry m.a q k) → Spoilt (one_pivot n k p m)
+  becomes_bad q k_q q_n k_p is = elim (ℕ_discrete q p) [
+      | yes e ↦
+          let is_p : NaN (entry a₁ k k) =
+                subst (λ x. NaN x) (sym (entry_moved a₁ m.a k p k (at_c m.a k p k_a p_a))) (subst (λ q. NaN (entry m.a q k)) e is) in
+          subst (λ b. Spoilt (cond b (some (cleared k ak ik n turned)) none)) (sym (nan_regular (entry a₁ k k) is_p)) tt
+      | no other ↦ elim (ℕ_discrete q k) [
+          | yes e ↦ later p p_n (λ p_k. other (e ∙ sym p_k))
+              (subst (λ x. NaN x) (sym (entry_moved a₁ m.a p k k (at_p m.a k p k_a p_a))) (subst (λ q. NaN (entry m.a q k)) e is))
+          | no off ↦ later q q_n off (subst (λ x. NaN x) (sym (entry_moved a₁ m.a q q k (at_other m.a k p k_a p_a q other off))) is)
+        ]
+    ]
+    where
+      later : (q : ℕ) → q < n → ¬ (q ≡ k) → NaN (entry a₁ q k) → Spoilt (one_pivot n k p m)
+      later q q_n other is =
+          either Spoilt (regular (entry a₁ k k)) (cleared k ak ik n turned)
+            (q, bad_later n k ak ik q turned turned_full q_n other (subst (λ x. NaN x) (sym (entry_other a₁ k q k ak other)) is) ik_long n q_n) tt
+
+-- ---- The search for a pivot
+
+one_of : (o : Ordering) (P : ℕ → Type 0) (q j : ℕ) → P q → P j → P (greater o q j)
+one_of Less P q j at_q at_j = at_j
+one_of Equal P q j at_q at_j = at_j
+one_of Greater P q j at_q at_j = at_q
+
+largest_in : (a : List (List Float)) (k n p : ℕ) → Largest a k n p → (k ≤ p) × (p ≤ k + n)
+largest_in a k zero p is = (omega only (is), omega only (is))
+largest_in a k (suc n) p (q, before, order, _, is) =
+    let (low, high) = largest_in a k n q before in
+    subst (λ p. (k ≤ p) × (p ≤ k + suc n)) (sym is) (one_of order (λ p. (k ≤ p) × (p ≤ k + suc n)) q (suc k + n) (low, omega only (high)) (omega, omega))
+
+-- One row, or a NaN among the numbers that the search compares
+same_largest : (a : List (List Float)) (k n p p' : ℕ) → Largest a k n p → Largest a k n p'
+    → (p ≡ p') ⊎ ((q : ℕ) × (k ≤ q) × (q ≤ k + n) × NaN (entry a q k))
+same_largest a k zero p p' is is' = inl (is ∙ sym is')
+same_largest a k (suc n) p p' (q, before, order, how, is) (q', before', order', how', is') =
+    elim (same_largest a k n q q' before before') [
+      | inr (r, low, high, nan_) ↦ inr (r, low, omega only (high), nan_)
+      | inl e ↦ first (is_nan (entry a q k)) refl (is_nan (entry a (suc k + n) k)) refl e
+    ]
+  where
+    first : (b : Bool) → is_nan (entry a q k) ≡ b → (b' : Bool) → is_nan (entry a (suc k + n) k) ≡ b' → q ≡ q'
+        → (p ≡ p') ⊎ ((q : ℕ) × (k ≤ q) × (q ≤ k + suc n) × NaN (entry a q k))
+    first true at b' at' e = let (low, high) = largest_in a k n q before in inr (q, low, omega only (high), at)
+    first false at true at' e = inr (suc k + n, omega, omega, at')
+    first false at false at' e =
+        let one_order : order ≡ order' =
+              how (nan_abs (entry a q k) ∙ at) (nan_abs (entry a (suc k + n) k) ∙ at')
+              ∙ sym (subst (λ q. Compares (abs (entry a q k)) (abs (entry a (suc k + n) k)) order') (sym e) how' (nan_abs (entry a q k) ∙ at)
+                  (nan_abs (entry a (suc k + n) k) ∙ at')) in
+        inl (is ∙ ap₂ (λ o q. greater o q (suc k + n)) one_order e ∙ sym is')
+
+-- ---- All pivots
+
+pivoted_full : (n k : ℕ) (m : Both) (r : Option Both) → k ≤ n → Full n m → Pivoted n k m r → FullOr n r
+pivoted_full n zero m r le full is = subst (FullOr n) (sym is) full
+pivoted_full n (suc k) m r le full (none, before, is) = subst (FullOr n) (sym is) tt
+pivoted_full n (suc k) m r le full (some b, before, (p, search, is)) =
+    let (low, high) = largest_in b.a k (n - suc k) p search in
+    subst (FullOr n) (sym is) (pivot_full n k p b (pivoted_full n k m (some b) omega full before) omega (omega only (high, le)))
+
+abbrev Step : (n k : ℕ) → Option Both → Option Both → Type 0
+Step n k before result = elim before [
+    | some b ↦ (p : ℕ) × Largest b.a k (n - suc k) p × (result ≡ one_pivot n k p b)
+    | none ↦ result ≡ none
+  ]
+
+-- The same state, or a NaN in the inverse of each
+pub same_pivots : (n k : ℕ) (m : Both) (r r' : Option Both) → k ≤ n → Full n m → Pivoted n k m r → Pivoted n k m r'
+    → (r ≡ r') ⊎ (Spoilt r × Spoilt r')
+same_pivots n zero m r r' le full is is' = inl (is ∙ sym is')
+same_pivots n (suc k) m r r' le full (o, before, step) (o', before', step') = elim (same_pivots n k m o o' omega full before before') [
+    | inl e ↦ one o (pivoted_full n k m o omega full before) step (subst (λ o. Step n k o r') (sym e) step')
+    | inr (bad, bad') ↦ inr (spoils o r (pivoted_full n k m o omega full before) bad step, spoils o' r' (pivoted_full n k m o' omega full before') bad' step')
+  ]
+  where
+    spoils : (o r : Option Both) → FullOr n o → Spoilt o → Step n k o r → Spoilt r
+    spoils none r _ _ is = subst Spoilt (sym is) tt
+    spoils (some b) r shape (q, bad) (p, search, is) =
+        let (low, high) = largest_in b.a k (n - suc k) p search in
+        subst Spoilt (sym is) (stays_bad n k p b shape omega (omega only (high, le)) q bad)
+
+    one : (o : Option Both) → FullOr n o → Step n k o r → Step n k o r' → (r ≡ r') ⊎ (Spoilt r × Spoilt r')
+    one none _ is is' = inl (is ∙ sym is')
+    one (some b) shape (p, search, is) (p', search', is') = elim (same_largest b.a k (n - suc k) p p' search search') [
+        | inl e ↦ inl (is ∙ ap (λ p. one_pivot n k p b) e ∙ sym is')
+        | inr (q, low, high, nan_) ↦
+            let (low₁, high₁) = largest_in b.a k (n - suc k) p search in
+            let (low₂, high₂) = largest_in b.a k (n - suc k) p' search' in
+            let q_n : q < n = omega only (high, le) in
+            inr (subst Spoilt (sym is) (becomes_bad n k p b shape omega (omega only (high₁, le)) q low q_n low₁ nan_),
+              subst Spoilt (sym is') (becomes_bad n k p' b shape omega (omega only (high₂, le)) q low q_n low₂ nan_))
+      ]
+
+and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+bad_rows : (l : List (List Float)) (q : ℕ) → NaN (entry l q 0) → finite_rows l ≡ false
+bad_rows [] q is = absurd (not_both is refl)
+bad_rows ([] ∷ l) zero is = absurd (not_both is refl)
+bad_rows ((x ∷ row) ∷ l) zero is = ap (λ b. (b && all_finite row) && finite_rows l) (nan_finite x is)
+bad_rows (row ∷ l) (suc q) is = ap (λ b. all_finite row && b) (bad_rows l q is) ∙ and_false (all_finite row)
+
+bad_result : (r : Option Both) → Spoilt r → elim r [ some m ↦ kept m.inv | none ↦ none ] ≡ none
+bad_result none _ = refl
+bad_result (some m) (q, bad) = ap (λ b. cond b (some m.inv) none) (bad_rows m.inv q bad)
+
+-- The elimination of a matrix with `n` rows decides its result.
+pub one_result : (n : ℕ) (a : List (List Float)) (r r' : Option (List (List Float))) → length a ≡ n → Rows n (unit_rows n)
+    → GaussJordan n a r → GaussJordan n a r' → r ≡ r'
+one_result n a r r' count units (last, path, is) (last', path', is') =
+    elim (same_pivots n n (started n a) last last' omega (count, units) path path') [
+      | inl e ↦ is ∙ ap (λ last. elim last [ some m ↦ kept m.inv | none ↦ none ]) e ∙ sym is'
+      | inr (bad, bad') ↦ is ∙ bad_result last bad ∙ sym (is' ∙ bad_result last' bad')
+    ]
+
+pub units_6 : Rows 6 (unit_rows 6)
+unfolding replicate
+units_6 = (refl, each)
+  where
+    each : (i : ℕ) (row : List Float) → get_elem? (unit_rows 6) i ≡ some row → 0 < length row
+    each zero row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc zero) row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc (suc zero)) row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc (suc (suc zero))) row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc (suc (suc (suc zero)))) row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc (suc (suc (suc (suc zero))))) row at = subst (λ row. 0 < length row) (some_inj.0 at) omega
+    each (suc (suc (suc (suc (suc (suc i)))))) row at = absurd (grind only (at))
+
+-- ---- One matrix has these columns
+
+same_items : {A : Type 0} (x y : List A) → length x ≡ length y → ((i : ℕ) → i < length x → get_elem? x i ≡ get_elem? y i) → x ≡ y
+same_items [] [] count same = refl
+same_items [] (_ ∷ _) count same = absurd omega
+same_items (_ ∷ _) [] count same = absurd omega
+same_items (v ∷ x) (w ∷ y) count same = ap₂ (λ v x. v ∷ x) (some_inj.0 (same 0 omega)) (same_items x y omega (λ i less. same (suc i) omega))
+
+pub one_turned : (n : ℕ) (columns rows rows' : List (List Float)) → IsTurned n columns rows → IsTurned n columns rows' → rows ≡ rows'
+one_turned n columns rows rows' (count, wide, is) (count', wide', is') = same_items rows rows' (count ∙ sym count') each
+  where
+    row_is : (l : List (List Float)) (i : ℕ) (row : List Float) → get_elem? l i ≡ some row → (j : ℕ) → entry l i j ≡ nth row j
+    row_is l i row at j = ap (λ o. nth (elim o [ some row ↦ row | none ↦ [] ]) j) at
+
+    each : (i : ℕ) → i < length rows → get_elem? rows i ≡ get_elem? rows' i
+    each i less =
+        let (row, at) = item rows i less in
+        let (row', at') = item rows' i (omega only (less, count, count')) in
+        let same : row ≡ row' = same_items row row' (wide i row at ∙ sym (wide' i row' at')) (λ j j_in.
+              let (v, at_v) = item row j j_in in
+              let (v', at_v') = item row' j (let w = wide i row at in let w' = wide' i row' at' in omega only (j_in, w, w')) in
+              let same_v : v ≡ v' =
+                    sym (ap (λ o. elim o [ some v ↦ v | none ↦ zero_float ]) at_v)
+                    ∙ sym (row_is rows i row at j) ∙ is i j ∙ sym (is' i j) ∙ row_is rows' i row' at' j
+                    ∙ ap (λ o. elim o [ some v ↦ v | none ↦ zero_float ]) at_v' in
+              at_v ∙ ap some same_v ∙ sym at_v') in
+        at ∙ ap some same ∙ sym at'

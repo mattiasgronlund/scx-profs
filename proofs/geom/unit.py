@@ -178,9 +178,6 @@ UNIT = Unit(
         ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
-    left_out={
-        "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
-    },
     helpers={
         ("polyline_rt", "const MINUS_ONE"): "`simplify_indices` uses it for `-1.0`",
     },

@@ -36,7 +36,9 @@ UNIT = Unit(
     },
     complete=("align_321",),
     not_proved=(
-        "The distance of the motion from the exact rigid motion.",
+        "The distance of the motion from the exact rigid motion for origins above 2^498, or for a target frame whose axes are not"
+        " within 11 / 2^52 of unit and square (`specs/Distance.antt` has the limits for the other frames).",
+        "The distance of the source frame from the frame that exact arithmetic gives for the same features.",
         "That `rms` is finite: it can be infinite for finite points.",
         "The text of the errors (`Display`).",
     ),

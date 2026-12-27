@@ -1,0 +1,372 @@
+-- The elimination of `eliminate4` in rounded numbers, one column after the other.
+--
+-- `Step c a new` says what one column does where it gives `Ok`. `Inv c a` holds the sizes of the entries after `c` columns: an
+-- entry has at most twice the size after each column, because the multiplier has at most the size 1. `rest` is a sum over a
+-- part of a row.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+N◌, ◌<◌, ◌≤◌ as ◌≤N◌, ◌^◌
+use Rattle.core.specs.Numbers.F64 as F64
+from Rattle.krawczyk.specs.Elimination use columns, entry, exchanged, less_times, nth, one_column, pivot_row, reduced, reduced_from, row_at, tiny_pivot
+from Rattle.krawczyk.specs.Lemmas.RoundedSteps use Fine, entry_step, multiplier, tiny, u
+from Rattle.krawczyk.specs.Lemmas.RowSteps use at_c, at_other, at_p, came_from, item, length_after, length_same, not_ok, ok_inj, row_after, row_before
+from RattleFloats.Ieee use Float, binary64, div, lt, mul, sub
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use abs_val, lt_iff
+from RattleFloats.Proofs.Held use Held
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Decide use ℕ_discrete, dec_lt
+from native.List use drop, get_elem?, length, take
+from native.Rat.Dec use T
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, nat-mul, nat_mono, ℚ_algebra
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Entries of a reduced row
+
+nth_less : (f : Float) (row top : List Float) (j : ℕ) → length row ≡ length top → j < length row
+    → nth (less_times f row top) j ≡ sub binary64 (nth row j) (mul binary64 f (nth top j))
+nth_less f [] top j same less = absurd omega
+nth_less f (x ∷ row) [] j same less = absurd omega
+nth_less f (x ∷ row) (y ∷ top) zero same less = refl
+nth_less f (x ∷ row) (y ∷ top) (suc j) same less = nth_less f row top j omega omega
+
+nth_later : (c : ℕ) (f : Float) (row top : List Float) (j : ℕ) → length row ≡ length top → c ≤N j → j < length row
+    → nth (take c row ++ less_times f (drop c row) (drop c top)) j ≡ sub binary64 (nth row j) (mul binary64 f (nth top j))
+nth_later zero f row top j same le less = nth_less f row top j same less
+nth_later (suc c) f [] top j same le less = absurd omega
+nth_later (suc c) f (x ∷ row) [] j same le less = absurd omega
+nth_later (suc c) f (x ∷ row) (y ∷ top) zero same le less = absurd omega
+nth_later (suc c) f (x ∷ row) (y ∷ top) (suc j) same le less = nth_later c f row top j omega omega omega
+
+length_less : (f : Float) (row top : List Float) → length (less_times f row top) ≡ length row
+length_less f [] top = refl
+length_less f (x ∷ row) [] = refl
+length_less f (x ∷ row) (y ∷ top) = ap suc (length_less f row top)
+
+length_later : (c : ℕ) (f : Float) (row rest : List Float) → length (take c row ++ less_times f (drop c row) rest) ≡ length row
+length_later zero f row rest = length_less f row rest
+length_later (suc c) f [] rest = refl
+length_later (suc c) f (v ∷ row) rest = ap suc (length_later c f row rest)
+
+-- ---- The pivot
+
+-- The pivot has the largest size of the column, from the row `c` on.
+pub pivot_largest : (a : List (List Float)) (c n : ℕ) → ((q : ℕ) → c ≤N q → q ≤N c +N n → IsFinite (entry a q c))
+    → (c ≤N pivot_row a c n) × (pivot_row a c n ≤N c +N n)
+      × ((q : ℕ) → c ≤N q → q ≤N c +N n → abs (val (entry a q c)) ≤ abs (val (entry a (pivot_row a c n) c)))
+unfolding pivot_row
+pivot_largest a c zero finite =
+    (omega, omega, λ q from to. subst (λ q. abs (val (entry a q c)) ≤ abs (val (entry a c c))) (omega only (from, to)) (same _))
+  where
+    same : (x : ℚ) → x ≤ x
+    same x = lin tt (reify atom) unfold follows in tt
+pivot_largest a c (suc n) finite =
+    let (from, to, largest) = pivot_largest a c n (λ q from to. finite q from (omega only (to))) in
+    let p = pivot_row a c n in
+    let new = suc c +N n in
+    let (P, p_is) = abs_val (entry a p c) (finite p from (omega only (to))) in
+    let (Q, q_is) = abs_val (entry a new c) (finite new omega omega) in
+    let test = lt_iff (F64.abs (entry a p c)) (F64.abs (entry a new c)) P Q in
+    go (lt (F64.abs (entry a p c)) (F64.abs (entry a new c))) refl from to largest
+      (λ is. subst (λ x. ¬ (x ≤ abs (val (entry a p c)))) q_is (subst (λ y. ¬ (val (F64.abs (entry a new c)) ≤ y)) p_is (test.0 (T_of_true _ is))))
+      (λ is less. absurd (true_no _ is (subst (λ x. ¬ (x ≤ val (F64.abs (entry a p c)))) (sym q_is) (subst (λ y. ¬ (abs (val (entry a new c)) ≤ y)) (sym p_is) less)) test.1))
+  where
+    true_no : (t : Bool) → t ≡ false → {A : Type 0} → A → (A → T t) → ⊥
+    true_no t is x f = subst T is (f x)
+
+    go : (t : Bool) → lt (F64.abs (entry a (pivot_row a c n) c)) (F64.abs (entry a (suc c +N n) c)) ≡ t
+        → c ≤N pivot_row a c n → pivot_row a c n ≤N c +N n
+        → ((q : ℕ) → c ≤N q → q ≤N c +N n → abs (val (entry a q c)) ≤ abs (val (entry a (pivot_row a c n) c)))
+        → (t ≡ true → ¬ (abs (val (entry a (suc c +N n) c)) ≤ abs (val (entry a (pivot_row a c n) c))))
+        → (t ≡ false → ¬ (¬ (abs (val (entry a (suc c +N n) c)) ≤ abs (val (entry a (pivot_row a c n) c)))))
+        → let r = cond t (suc c +N n) (pivot_row a c n) in
+          (c ≤N r) × (r ≤N c +N suc n) × ((q : ℕ) → c ≤N q → q ≤N c +N suc n → abs (val (entry a q c)) ≤ abs (val (entry a r c)))
+    go true is from to largest above below =
+        ( omega, omega, λ q from' to'. elim (ℕ_discrete q (suc c +N n)) [
+            | yes e ↦ subst (λ q. abs (val (entry a q c)) ≤ abs (val (entry a (suc c +N n) c))) (sym e) (lin tt (reify atom) unfold follows in tt)
+            | no ne ↦ lin (largest q from' (omega only (to', ne)) & above refl) (reify atom) unfold follows in tt ] )
+    go false is from to largest above below =
+        ( from, omega only (to), λ q from' to'. elim (ℕ_discrete q (suc c +N n)) [
+            | yes e ↦ subst (λ q. abs (val (entry a q c)) ≤ abs (val (entry a (pivot_row a c n) c))) (sym e) (lin (below refl) (reify atom) unfold follows in tt)
+            | no ne ↦ largest q from' (omega only (to', ne)) ] )
+
+-- ---- One column
+
+-- What a column does where it gives `Ok`: the row `p` has the largest entry, and it is not 0.
+pub record Step (c : ℕ) (a new : List (List Float)) : Type 0 where
+  pub p : ℕ
+  pub from : c ≤N p
+  pub inside : p < 4
+  pub largest : (q : ℕ) → c ≤N q → q < 4 → abs (val (entry a q c)) ≤ abs (val (entry a p c))
+  pub some_pivot : ¬ (val (entry a p c) ≡ 𝟘)
+  pub is : new ≡ reduced_from (suc c) (row_at (exchanged a c p) c) c (exchanged a c p)
+
+-- The step, and the limit that the pivot is above
+pub column_step_above : (s : Float) (c : ℕ) (a new : List (List Float)) → c < 4 → IsFinite (mul binary64 tiny_pivot s)
+    → 𝟘 ≤ val (mul binary64 tiny_pivot s) → ((q : ℕ) → c ≤N q → q < 4 → IsFinite (entry a q c))
+    → one_column s c a ≡ Ok new → (step : Step c a new) × (val (mul binary64 tiny_pivot s) ≤ abs (val (entry a step.p c)))
+unfolding one_column
+column_step_above s c a new less limit above_0 finite is =
+    let n = Prim.Native.Nat.◌-◌ 3 c in
+    let (from, to, largest) = pivot_largest a c n (λ q from to. finite q from (omega only (to, less))) in
+    let p = pivot_row a c n in
+    let p_in : p < 4 = omega only (to, less) in
+    go (lt (mul binary64 tiny_pivot s) (F64.abs (entry a p c))) refl from p_in (λ q from to. largest q from (omega only (to, less))) is
+  where
+    nought : abs 𝟘 ≡ 𝟘
+    nought = reals.Solver.Order.abs_of_nonneg ℚ_algebra 𝟘 (//_nonneg 0 1)
+
+    go : (t : Bool) → lt (mul binary64 tiny_pivot s) (F64.abs (entry a (pivot_row a c (Prim.Native.Nat.◌-◌ 3 c)) c)) ≡ t
+        → let p = pivot_row a c (Prim.Native.Nat.◌-◌ 3 c) in
+          let b = exchanged a c p in
+          c ≤N p → p < 4 → ((q : ℕ) → c ≤N q → q < 4 → abs (val (entry a q c)) ≤ abs (val (entry a p c)))
+        → cond t (Ok (reduced_from (suc c) (row_at b c) c b)) (Err (F64.abs (entry a p c))) ≡ Ok new
+        → (step : Step c a new) × (val (mul binary64 tiny_pivot s) ≤ abs (val (entry a step.p c)))
+    go false test from inside largest is = absurd (not_ok is)
+    go true test from inside largest is =
+        let p = pivot_row a c (Prim.Native.Nat.◌-◌ 3 c) in
+        let (P, p_is) = abs_val (entry a p c) (finite p from inside) in
+        let above = (lt_iff (mul binary64 tiny_pivot s) (F64.abs (entry a p c)) limit P).0 (T_of_true _ test) in
+        ( record {
+            p = p; from = from; inside = inside; largest = largest;
+            some_pivot = λ nil. above (lin (above_0 & p_is & ap abs nil & nought) (reify atom) unfold follows in tt);
+            is = sym (ok_inj is);
+          }, lin (above & p_is) (reify atom) unfold follows in tt )
+
+pub column_step : (s : Float) (c : ℕ) (a new : List (List Float)) → c < 4 → IsFinite (mul binary64 tiny_pivot s)
+    → 𝟘 ≤ val (mul binary64 tiny_pivot s) → ((q : ℕ) → c ≤N q → q < 4 → IsFinite (entry a q c))
+    → one_column s c a ≡ Ok new → Step c a new
+column_step s c a new less limit above_0 finite is = (column_step_above s c a new less limit above_0 finite is).0
+
+pub columns_before : (s : Float) (n : ℕ) (a u : List (List Float)) → columns s (suc n) a ≡ Ok u
+    → (b : List (List Float)) × (columns s n a ≡ Ok b) × (one_column s n b ≡ Ok u)
+unfolding columns
+columns_before s n a u is = go (columns s n a) refl is
+  where
+    go : (r : Result (List (List Float)) Float) → columns s n a ≡ r → elim r [ Ok b ↦ one_column s n b | Err pivot ↦ Err pivot ] ≡ Ok u
+        → (b : List (List Float)) × (columns s n a ≡ Ok b) × (one_column s n b ≡ Ok u)
+    go (Err pivot) before is = absurd (not_ok is)
+    go (Ok b) before is = (b, before, is)
+
+pub no_columns : (s : Float) (a u : List (List Float)) → columns s 0 a ≡ Ok u → a ≡ u
+unfolding columns
+no_columns s a u is = ok_inj is
+
+-- ---- The rows after a step
+
+row_of : (a : List (List Float)) (i : ℕ) (row : List Float) → get_elem? a i ≡ some row → row_at a i ≡ row
+row_of a i row at = ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) at
+
+mod _ (w c : ℕ) (a new : List (List Float)) (four : length a ≡ 4) (wide : (i : ℕ) → i < 4 → length (row_at a i) ≡ w)
+    (step : Step c a new) where
+  abbrev p : ℕ
+  p = step.p
+
+  abbrev b : List (List Float)
+  b = exchanged a c p
+
+  p_in : p < length a
+  p_in = omega only (step.inside, four)
+
+  c_in : c < length a
+  c_in = omega only (step.from, step.inside, four)
+
+  same_row : (x y : List (List Float)) (i j : ℕ) → get_elem? x i ≡ get_elem? y j → row_at x i ≡ row_at y j
+  same_row x y i j is = ap (λ o. elim o [ some row ↦ row | none ↦ [] ]) is
+
+  pub top_b : row_at b c ≡ row_at a p
+  top_b = same_row b a c p (at_c a c p c_in p_in)
+
+  length_b : length b ≡ 4
+  length_b = length_same a c p c_in p_in ∙ four
+
+  pub rows_new : length new ≡ 4
+  rows_new = ap length step.is ∙ length_after (suc c) (reduced (row_at b c) c) b ∙ length_b
+
+  stays_b : (i : ℕ) → i ≤N c → row_at new i ≡ row_at b i
+  stays_b i less = ap (λ l. row_at l i) step.is ∙ same_row _ b i i (row_before (suc c) (reduced (row_at b c) c) b i omega)
+
+  pub stays : (i : ℕ) → i < c → row_at new i ≡ row_at a i
+  stays i less =
+      let (j, is, from) = came_from a c p c_in p_in i in
+      stays_b i omega ∙ same_row b a i j is ∙ ap (row_at a) ((from step.from).1 less)
+
+  pub top_new : row_at new c ≡ row_at a p
+  top_new = stays_b c omega ∙ top_b
+
+  changed : (i : ℕ) → c < i → i < 4 → row_at new i ≡ reduced (row_at a p) c (row_at b i)
+  changed i more less =
+      let (row, at) = item b i (omega only (less, length_b)) in
+      ap (λ l. row_at l i) step.is
+      ∙ row_of _ i (reduced (row_at b c) c row) (row_after (suc c) (reduced (row_at b c) c) b i omega
+          ∙ ap (λ o. elim o [ some row ↦ some (reduced (row_at b c) c row) | none ↦ none ]) at)
+      ∙ ap (λ t. reduced t c row) top_b ∙ ap (reduced (row_at a p) c) (sym (row_of b i row at))
+
+  -- Each row below the pivot's row comes from a row of `a`,
+  pub comes : (i : ℕ) → c < i → i < 4 → (q : ℕ) × c ≤N q × q < 4 × (row_at new i ≡ reduced (row_at a p) c (row_at a q))
+  comes i more less =
+      let (j, is, from) = came_from a c p c_in p_in i in
+      let same = same_row b a i j is in
+      let inside : j < 4 = elim (dec_lt j 4) [
+            | yes h ↦ h
+            | no h ↦ absurd (outside j is h)
+          ] in
+      (j, (from step.from).0 omega, inside, changed i more less ∙ ap (reduced (row_at a p) c) same)
+    where
+      outside : (j : ℕ) → get_elem? b i ≡ get_elem? a j → ¬ (j < 4) → ⊥
+      outside j is h =
+          let (row, at) = item b i (omega only (less, length_b)) in
+          let into = Rattle.krawczyk.specs.Lemmas.RowSteps.below_length a j row (sym is ∙ at) in
+          h (omega only (into, four))
+
+  -- and each row of `a` is the pivot's row or becomes a row below it.
+  pub goes : (q : ℕ) → c ≤N q → q < 4 → (q ≡ p) ⊎ ((i : ℕ) × c < i × i < 4 × (row_at new i ≡ reduced (row_at a p) c (row_at a q)))
+  goes q from less = elim (ℕ_discrete q p) [
+    | yes e ↦ inl e
+    | no no_p ↦ elim (ℕ_discrete q c) [
+        | yes e ↦
+            let more : c < p = omega only (e, no_p, step.from) in
+            inr (p, more, step.inside, changed p more step.inside
+              ∙ ap (reduced (row_at a p) c) (same_row b a p q (at_p a c p c_in p_in ∙ ap (λ i. get_elem? a i) (sym e))))
+        | no no_c ↦
+            let more : c < q = omega only (from, no_c) in
+            inr (q, more, less, changed q more less ∙ ap (reduced (row_at a p) c) (same_row b a q q (at_other a c p c_in p_in q no_p no_c))) ]
+  ]
+
+  pub wide_new : (i : ℕ) → i < 4 → length (row_at new i) ≡ w
+  wide_new i less = elim (dec_lt c i) [
+    | yes more ↦
+        let (q, _, inside, is) = comes i more less in
+        ap length is ∙ length_later c _ (row_at a q) _ ∙ wide q inside
+    | no more ↦ elim (ℕ_discrete i c) [
+        | yes e ↦ ap (λ i. length (row_at new i)) e ∙ ap length top_new ∙ wide p step.inside
+        | no ne ↦ ap length (stays i (omega only (more, ne))) ∙ wide i less ]
+  ]
+
+-- ---- The sizes of the entries
+
+-- The limit of column `j`: G for the four columns of the matrix and B for a right side
+abbrev pub limit : (G B : ℚ) → ℕ → ℚ
+limit G B zero = G
+limit G B (suc zero) = G
+limit G B (suc (suc zero)) = G
+limit G B (suc (suc (suc zero))) = G
+limit G B (suc (suc (suc (suc _)))) = B
+
+-- The columns that matter: the matrix and the right side in column `t`
+abbrev pub Used : (t j : ℕ) → Type 0
+Used t j = (j < 4) ⊎ (j ≡ t)
+
+-- `2 ^ c` times the limit is a float for each `c`, and the limit is far from the overflow.
+abbrev pub IsLimit : ℚ → Type 0
+IsLimit M = ((c : ℕ) → Held binary64 (nat (2 ^ c) * M)) × (𝟘 ≤ M) × (M ≤ nat (2 ^ 1020))
+
+pub twice_power : (c : ℕ) (M : ℚ) → nat (2 ^ suc c) * M ≡ nat 2 * (nat (2 ^ c) * M)
+twice_power c M = lin (multiple M (ap nat (doubled c) ∙ nat-mul 2 (2 ^ c))) (reify atom) unfold follows in tt
+  where
+    doubled : (c : ℕ) → 2 ^ suc c ≡ Prim.Native.Nat.◌*◌ 2 (2 ^ c)
+    doubled c = ap (λ (n : ℕ). 2 ^ n) {x = suc c} {y = 1 +N c} omega ∙ RattleFloats.Support.Numbers.pow-add 2 1 c
+
+power_most : (c : ℕ) → c < 3 → nat (2 ^ suc c) ≤ nat 8
+power_most c less = nat_mono _ _ (RattleFloats.Support.Numbers.pow_mono {i = suc c} {j = 3} less)
+
+power_nonneg : (c : ℕ) (M : ℚ) → 𝟘 ≤ M → 𝟘 ≤ nat (2 ^ c) * M
+power_nonneg c M above_0 = lin (//_nonneg (2 ^ c) 1 ✕ above_0) (reify atom) unfold follows in tt
+
+-- A step doubles the limit of an entry, and it adds an error of three units of the limit.
+abbrev pub added : (c : ℕ) (M : ℚ) → ℚ
+added c M = nat 3 * u * (nat (2 ^ c) * M) + nat 2 * tiny
+
+mod _ (w c : ℕ) (row top : List Float) (M : ℚ) (row_w : length row ≡ w) (top_w : length top ≡ w) (less : c < 3)
+    (is_limit : IsLimit M) (m_good : Good (div binary64 (nth row c) (nth top c)))
+    (m_small : abs (val (div binary64 (nth row c) (nth top c))) ≤ 𝟙) where
+  pub entry_after : (j : ℕ) → c < j → j < w → Fine (nat (2 ^ c) * M) (nth row j) → Fine (nat (2 ^ c) * M) (nth top j)
+      → Fine (nat (2 ^ suc c) * M) (nth (reduced top c row) j)
+        × (abs (val (nth row j) - val (nth (reduced top c row) j) - val (div binary64 (nth row c) (nth top c)) * val (nth top j)) ≤ added c M)
+  entry_after j more inside V Y =
+      let N = nat (2 ^ c) * M in
+      let (held, above_0, range) = is_limit in
+      let held₂ : Held binary64 (nat 2 * N) = subst (Held binary64) (twice_power c M) (held (suc c)) in
+      let wide : nat 2 * N ≤ nat (2 ^ 1023) =
+            lin (twice_power c M & power_most c less ✕ above_0 & range) (reify atom) unfold follows in tt in
+      let is = nth_later c (div binary64 (nth row c) (nth top c)) row top j (row_w ∙ sym top_w) (omega only (more)) (subst (λ w. j < w) (sym row_w) inside) in
+      let ((good, size), near) = entry_step (nth row j) (div binary64 (nth row c) (nth top c)) (nth top j) N (held c) held₂ wide V Y m_good m_small in
+      subst (λ x. Fine (nat (2 ^ suc c) * M) x × (abs (val (nth row j) - val x - val (div binary64 (nth row c) (nth top c)) * val (nth top j)) ≤ added c M)) (sym is)
+        ((good, lin (size & twice_power c M) (reify atom) unfold follows in tt), near)
+
+-- The sizes after `c` columns
+pub record Inv (t w : ℕ) (G B : ℚ) (c : ℕ) (a : List (List Float)) : Type 0 where
+  pub rows : length a ≡ 4
+  pub wide : (i : ℕ) → i < 4 → length (row_at a i) ≡ w
+  pub open_ : (i j : ℕ) → c ≤N i → i < 4 → c ≤N j → Used t j → Fine (nat (2 ^ c) * limit G B j) (entry a i j)
+  pub closed : (i j : ℕ) → i < c → i < 4 → i ≤N j → Used t j → Fine (nat (2 ^ i) * limit G B j) (entry a i j)
+  pub diagonal : (i : ℕ) → i < c → i < 4 → ¬ (val (entry a i i) ≡ 𝟘)
+
+mod _ (t w : ℕ) (G B : ℚ) (t_4 : 4 ≤N t) (t_w : t < w) (G_limit : IsLimit G) (B_limit : IsLimit B) where
+  pub limit_of : (j : ℕ) → IsLimit (limit G B j)
+  limit_of zero = G_limit
+  limit_of (suc zero) = G_limit
+  limit_of (suc (suc zero)) = G_limit
+  limit_of (suc (suc (suc zero))) = G_limit
+  limit_of (suc (suc (suc (suc _)))) = B_limit
+
+  used_w : (j : ℕ) → Used t j → j < w
+  used_w j used = elim used [ inl h ↦ omega only (h, t_4, t_w) | inr e ↦ omega only (e, t_w) ]
+
+  mod _ (c : ℕ) (a new : List (List Float)) (inv : Inv t w G B c a) (step : Step c a new) where
+    abbrev P : ℕ
+    P = step.p
+
+    -- The multiplier of the row `q`
+    abbrev pub factor : ℕ → Float
+    factor q = div binary64 (entry a q c) (entry a P c)
+
+    column : (q : ℕ) → c ≤N q → q < 4 → Good (entry a q c)
+    column q from less = (inv.open_ q c from less omega (inl (omega only (from, less)))).0
+
+    pub factor_fine : (q : ℕ) → c ≤N q → q < 4
+        → Good (factor q) × (abs (val (factor q)) ≤ 𝟙)
+          × (abs (val (entry a q c) - val (factor q) * val (entry a P c)) ≤ nat 2 * u * abs (val (entry a P c)))
+    factor_fine q from less =
+        multiplier (entry a q c) (entry a P c) (column q from less) (column P step.from step.inside) step.some_pivot (step.largest q from less)
+
+    pub below : (q j : ℕ) → c < 3 → c ≤N q → q < 4 → c < j → Used t j
+        → Fine (nat (2 ^ suc c) * limit G B j) (nth (reduced (row_at a P) c (row_at a q)) j)
+          × (abs (val (entry a q j) - val (nth (reduced (row_at a P) c (row_at a q)) j) - val (factor q) * val (entry a P j)) ≤ added c (limit G B j))
+    below q j c_3 from less more used =
+        let (good, small, _) = factor_fine q from less in
+        entry_after w c (row_at a q) (row_at a P) (limit G B j) (inv.wide q less) (inv.wide P step.inside) c_3 (limit_of j) good small j more (used_w j used)
+          (inv.open_ q j from less (omega only (more)) used) (inv.open_ P j step.from step.inside (omega only (more)) used)
+
+    pub forward : Inv t w G B (suc c) new
+    forward = record {
+        rows = rows_new w c a new inv.rows inv.wide step;
+        wide = wide_new w c a new inv.rows inv.wide step;
+        open_ = λ i j from less from_j used.
+          let (q, from_q, q_4, is) = comes w c a new inv.rows inv.wide step i (omega only (from)) less in
+          subst (λ row. Fine (nat (2 ^ suc c) * limit G B j) (nth row j)) (sym is)
+            (below q j (omega only (from, less)) from_q q_4 (omega only (from_j)) used).0;
+        closed = λ i j less i_4 from used. elim (ℕ_discrete i c) [
+          | yes e ↦
+              subst (λ i. Fine (nat (2 ^ i) * limit G B j) (entry new i j)) (sym e)
+                (subst (λ row. Fine (nat (2 ^ c) * limit G B j) (nth row j)) (sym (top_new w c a new inv.rows inv.wide step))
+                  (inv.open_ P j step.from step.inside (omega only (from, e)) used))
+          | no ne ↦
+              subst (λ row. Fine (nat (2 ^ i) * limit G B j) (nth row j)) (sym (stays w c a new inv.rows inv.wide step i (omega only (less, ne))))
+                (inv.closed i j (omega only (less, ne)) i_4 from used)
+        ];
+        diagonal = λ i less i_4. elim (ℕ_discrete i c) [
+          | yes e ↦
+              subst (λ i. ¬ (val (entry new i i) ≡ 𝟘)) (sym e)
+                (subst (λ row. ¬ (val (nth row c) ≡ 𝟘)) (sym (top_new w c a new inv.rows inv.wide step)) step.some_pivot)
+          | no ne ↦
+              subst (λ row. ¬ (val (nth row i) ≡ 𝟘)) (sym (stays w c a new inv.rows inv.wide step i (omega only (less, ne))))
+                (inv.diagonal i (omega only (less, ne)) i_4)
+        ];
+      }

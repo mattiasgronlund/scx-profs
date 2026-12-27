@@ -5,7 +5,7 @@ from units import Unit
 PLAIN = (
     "solve_quadratic", "exponent", "pow2", "scale", "scale_far", "sign_of", "derivative_discriminant", "smooth_inner",
     "outer_beyond", "quartic_inner", "smooth_outer", "scalar_newton", "cbrt_estimate", "magnitudes",
-    "horner_rule", "compensated", "gamma", "horner", "deflated_roots",
+    "horner_rule", "compensated", "gamma", "horner", "deflated_roots", "merged",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -35,7 +35,11 @@ UNIT = Unit(
         },
     },
     known={"polynomial": {"Deref": "core::ops"}},
-    fixed={},
+    # Rule 130: it is `xs.sort_by(f64::total_cmp)`.
+    fixed={
+        ("lib", "sort_floats"): "fn sort_floats(xs: &mut [Real]) { if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(FloatTests::total_cmp); }"
+        " else { xs.sort_by(NumberOrder::total_cmp); } }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional; use core::num::MaybeNan;'
         " use core::num::casts::FloatCast; use core::ops::DerefSlice;"
@@ -60,7 +64,6 @@ UNIT = Unit(
     },
     closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     helpers={
-        ("lib", "fn sort_floats"): "it is `xs.sort_by(f64::total_cmp)`: `merged` calls it",
         ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
         ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
         ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
@@ -68,11 +71,6 @@ UNIT = Unit(
         ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
     },
     different={
-        ("lib", "merged"): (
-            "polynomial",
-            "`sort_floats(all)` is `all.sort_by(f64::total_cmp)` in Rust. The helper has this call in two branches, because the contract"
-            " of the sort tells the order only for items that are not NaNs",
-        ),
         ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
         ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
         ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
