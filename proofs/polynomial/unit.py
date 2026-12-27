@@ -76,6 +76,7 @@ UNIT = Unit(
         " let two = if other.is_nan() { f64::NAN } else { f64::from_bits(other.to_bits()) };"
         " one.total_cmp(&two) } }",
     },
+    closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     not_proved=(
         "`merged` when an input is a NaN: it promises only that one of the results is not finite, and `total_cmp` can differ",
         "the order of the roots of a quartic with no condition. For a derivative with coefficients of 8 in size at most,"
@@ -91,9 +92,7 @@ UNIT = Unit(
     ),
     left_out={
         "math": (
-            "<Affine as Default>",
             "<Affine as TryFrom<[[f64; 4]; 4]>>",
-            "<Affine as core::ops::Mul>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",

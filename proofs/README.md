@@ -142,9 +142,13 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in `round_or`. The proof is about `round_if`, which `round_or` calls. Only `unit2` uses it.
-- **`sin_cos_terms` and `unit2`.** `fmath_trig_last` proves the terms that `sin_cos_terms` returns, but not
-  that function. `unit2` has no copy in Rattle.
+- **The closure call** in the `round_or` of this repository. The proof in `fmath_dd/` is about `round_if`, which `round_or`
+  calls. Only `unit2` uses it. `fmath_unit/` proves another text of `round_or`, the one of SCX, with the closure call.
+- **`sin_cos_terms`.** `fmath_trig_last` proves the terms that `sin_cos_terms` returns, but not that function.
+- **`unit2` of this repository.** `fmath_unit/` proves the `unit2` of SCX, which `compare.py --part algo --scx DIR` compares:
+  for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to
+  even. The text in `fmath/root.rs` of this repository is older. If the quotient is the least normal number, it does not look
+  for a midpoint, and the proof does not cover it.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.

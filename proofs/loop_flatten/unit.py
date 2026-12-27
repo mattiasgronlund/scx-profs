@@ -28,23 +28,22 @@ UNIT = Unit(
     fixed={
         ("lib", "<f64 as TotalCmp>::total_cmp"): "fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
-        ("lib", "<Flattened as Default>::default"): "fn default() -> Self { Self { flattened: 0, left: 0 } }",
-        ("lib", "<Places as Default>::default"): "fn default() -> Self"
-        " { Self { index: HashMap::with_hasher(FixedState), at: Vec::new(), } }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use core::num::casts::FloatCast; use hash::FixedState; use std::collections::HashMap;"
         " use std::collections::hash_map::Entry; use vectors::{Point3, Vec3, sqrt}; type Real = MaybeNan<f64>;"
-        " trait TotalCmp {} impl TotalCmp for Real {} impl Default for Flattened {} impl LoopPlane {}"
-        " impl Default for Places {} impl Places {} impl Flat {}"
+        " trait TotalCmp {} impl TotalCmp for Real {} impl LoopPlane {}"
+        " impl Places {} impl Flat {}"
     },
+    defaulted={("lib", "Flattened"): "loop_flatten", ("lib", "Places"): "loop_flatten"},
     structs={
         ("lib", "Flattened"): "loop_flatten",
         ("lib", "LoopPlane"): "loop_flatten",
         ("lib", "Places"): "loop_flatten",
         ("lib", "Flat"): "loop_flatten",
     },
+    closures={("lib", "Places::key"): ("map(|v: Real| -> u64",)},
     complete=("loop_flatten",),
     not_proved=(
         "`flatten_closed_loops`: that the index which the map gives for the key of a point is the corner that"

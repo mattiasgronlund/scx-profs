@@ -5,7 +5,7 @@ from units import FMATH, Unit
 UNIT = Unit(
     name="fmath_unit",
     generic=True,
-    rust={"root": f"{FMATH}/root.rs", "dd": f"{FMATH}/dd.rs", "accurate": f"{FMATH}/accurate.rs"},
+    rust={"root": f"{FMATH}/root.rs", "dd": f"{FMATH}/dd.rs", "accurate": f"{FMATH}/accurate.rs", "mod": f"{FMATH}/mod.rs"},
     rattle={"lib": "proofs/fmath_unit/src/lib.rt", "rt_accurate": "proofs/fmath_unit/src/accurate.rt"},
     functions={
         ("lib", "unit2"): "root",
@@ -34,7 +34,7 @@ UNIT = Unit(
             "dd": "super",
         },
     },
-    fixed={},
+    fixed={("mod", "unit2"): "fn unit2(x: f64, y: f64) -> (f64, f64) { root::unit2(x, y) }"},
     closures={("lib", "unit2"): ("comp = |c: Real| -> Real",)},
     heads={
         "lib": "mod accurate; use core::num::MaybeNan;"

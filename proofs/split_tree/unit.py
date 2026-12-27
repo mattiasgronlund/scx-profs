@@ -12,7 +12,7 @@ UNIT = Unit(
         for owner, names in {
             "NodeId": ("index",),
             "Node": ("new", "diagonal_squared", "middle", "bbox", "children", "is_leaf", "height", "item"),
-            "<SplitTree as Default>": ("default",),
+            "<SplitTree<T> as Default>": ("default",),
             "SplitTree": ("new", "with_capacity", "push", "leaf", "split", "get", "root", "nodes", "len", "is_empty"),
         }.items()
         for name in names
@@ -22,9 +22,10 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use std::marker::Model;'
         " use extents::Extent3d; use vectors::Point3; ghost { from std.List use map };"
-        " type Real = MaybeNan<f64>; impl NodeId {} impl Node {} impl SplitTree {}"
+        " type Real = MaybeNan<f64>; impl NodeId {} impl<T> Node<T> {} impl<T> SplitTree<T> {}"
     },
     structs={("lib", n): "split_tree" for n in ("NodeId", "Node", "SplitTree")},
-    impls={("lib", "<SplitTree as Default>"): ("split_tree", ())},
+    impls={("lib", "<SplitTree<T> as Default>"): ("split_tree", ())},
+    rattle_only={("lib", "<SplitTree<T> as Model>"): "impl<T> Model for SplitTree<T> {}"},
     complete=("split_tree",),
 )

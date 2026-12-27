@@ -34,20 +34,6 @@ _FUNCTIONS = {
         ),
         "<Infallible as MarkSampled>": ("sampled", "unmark"),
     },
-    "owed": {
-        "Owed": (
-            "name",
-            "pin_method",
-            "record_code",
-            "record_word",
-            "from_record_code",
-            "from_record_word",
-            "pending",
-            "site",
-        ),
-        "BoundSite": ("owed", "in_place"),
-        "DecisionSite": ("owed",),
-    },
 }
 
 UNIT = Unit(
@@ -57,13 +43,11 @@ UNIT = Unit(
         "cert": "crates/scx-num/src/cert.rs",
         "debts": "crates/scx-num/src/cert/debts.rs",
         "fork": "crates/scx-num/src/cert/fork.rs",
-        "owed": "crates/scx-num/src/cert/owed.rs",
     },
     rattle={
         "lib": "proofs/cert/src/lib.rt",
         "debts_rt": "proofs/cert/src/debts.rt",
         "fork_rt": "proofs/cert/src/fork.rt",
-        "owed_rt": "proofs/cert/src/owed.rt",
     },
     functions={
         **{
@@ -90,7 +74,6 @@ UNIT = Unit(
     enums={
         **{("lib", n): "cert" for n in ("Claim", "EdgeEnd", "Method", "Basis", "Proofs")},
         ("fork_rt", "Site"): "fork",
-        **{("owed_rt", n): "owed" for n in ("Owed", "BoundSite", "DecisionSite")},
     },
     partial=(
         *(("lib", f"Basis::{n}") for n in ("owed", "deferred", "decided", "owes", "lead", "join")),
@@ -99,6 +82,9 @@ UNIT = Unit(
         *(("debts_rt", n) for n in ("Debts::iter", "Debts::lead", "Debts::basis", "SeveralDebts::new")),
     ),
     not_proved=(
+        "This script does not read `cert/owed.rs` and `owed.rt`. The first is a table that `cert.rs` takes with `include!`, not a module. "
+        "`proofs/cert/owed_table.py` writes the second from it, and `owed_table.py --scx SCX --check` compares the two. "
+        "No program compares the macros of `cert.rs` with the functions that `owed_table.py` writes for them.",
         "The `Display` and `Debug` impls, the tests, `owed_unique` and `unique` have no copy.",
         "The functions that use the iterator of `Debts::kinds` have no proof that they end.",
     ),

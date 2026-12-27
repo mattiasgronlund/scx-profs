@@ -44,6 +44,5 @@ UNIT = Unit(
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; type Real = MaybeNan<f64>;",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
-    left_out={"math": ("<Affine as Default>", "<Affine as core::ops::Mul>", "struct Affine")},
     complete=("cylinder_circle",),
 )
