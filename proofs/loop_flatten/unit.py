@@ -58,9 +58,10 @@ UNIT = Unit(
         " `Places::add` gave for this same point. Rattle says nothing about the state that a closure captured by"
         " `&mut` has after `collect`. Thus the contract says: a changed point has the settled place of some corner of a"
         " kept loop, and two points with one key at such a corner stay equal",
-        "`flatten_closed_loops`: that the residual at the end says something about the exact distance to the plane. It is"
-        " the rounded height of the settled places. `f64::max` drops a NaN height, so a loop with only NaN heights passes",
-        "`LoopPlane::of`: that the plane is near the exact plane of the ring. The promise is the formula of the code on"
-        " the rounded numbers. It is false if the square of the normal overflows",
+        "`LoopPlane::of`: that the rounded sum and the rounded centre are near the exact ones. The promise is: the centre and"
+        " the sum are the formulas of the code on the rounded numbers, and the normal is a unit vector along this sum if the"
+        " square of the sum does not overflow. If it overflows, the normal is zero or NaN, and there is no such promise",
+        "`flatten_closed_loops`: the exact distance to the plane for a corner that is not finite, that is above 2^990, or"
+        " whose plane has no unit normal. The rounded height can be NaN there. `f64::max` drops it, and the corner passes",
     ),
 )
