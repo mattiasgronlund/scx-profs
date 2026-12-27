@@ -7,9 +7,9 @@ VECTOR3 = "scx_num::vector3d"
 
 PLACE = (
     "Way::of", "Way::dot", "Way::cross", "Way::scaled", "Way::sub", "Way::square_to", "Way::over", "Way::size",
-    "Way::unit", "Way::part", "magnitude", "exceeds", "Share::exceeds",
-    "Share::is_within", "Offset::converted", "Offset::unit", "Place::seen", "Place::in_world",
-    "Place::way_from", "Place::from", "Place::crossing", "Place::foot", "Place::off", "Place::is_lost",
+    "Way::unit", "Way::length", "Way::cosine", "Way::sine", "Way::part", "magnitude", "exceeds", "Share::exceeds",
+    "Share::is_within", "Offset::converted", "Offset::is_past", "Offset::unit", "Place::seen", "Place::in_world",
+    "Place::way_from", "Place::from", "Place::crossing", "Place::foot", "Place::off", "Place::apart", "Place::is_lost",
 )
 
 SETS = (
@@ -25,10 +25,6 @@ SEATS = (
     "datum_system",
 )
 
-# These call `Way::length`, which has another text.
-LENGTHS_LIB = ("Over::parallel", "Over::square", "past")
-LENGTHS = ("Way::cosine", "Way::sine", "Offset::is_past", "Place::apart")
-
 UNIT = Unit(
     name="datum_system",
     generic=True,
@@ -36,7 +32,7 @@ UNIT = Unit(
     rattle={"place_rt": "proofs/datum_system/src/place.rt", "lib": "proofs/datum_system/src/lib.rt"},
     functions={
         **{("place_rt", n): "place" for n in PLACE},
-        **{("lib", n): "system" for n in SETS + SEATS if n not in LENGTHS_LIB},
+        **{("lib", n): "system" for n in SETS + SEATS},
     },
     imports={
         "place": {
@@ -66,10 +62,7 @@ UNIT = Unit(
             "plane_from_normal": "super::datum",
         },
     },
-    fixed={
-        ("place_rt", "finite_or_zero"): "fn finite_or_zero(x: Real) -> Expansion {"
-        " if x.is_finite() { Expansion::of(x) } else { Expansion::of(0.0) } }",
-    },
+    fixed={},
     heads={
         "place_rt": "use core::num::MaybeNan; use expansion::Expansion; use vectors::{FloatTests, Point3, UnitVec3, Vec3};"
         " type Real = MaybeNan<f64>;",
@@ -89,21 +82,12 @@ UNIT = Unit(
     underived={("lib", "Motion"): ("Eq", "Hash", "PartialEq"), ("lib", "Motions"): ("Hash",),
         ("lib", "DatumReference"): ("PartialEq",), ("lib", "Free"): ("Eq", "PartialEq"),
         ("lib", "DatumSystemError"): ("PartialEq",), ("lib", "DatumSystem"): ("PartialEq",)},
-    # `Expansion::of` takes a finite number. The contracts of `proofs/expansion` do not say that the length is finite.
-    different={
-        ("place_rt", "Way::length"): ("place", "`finite_or_zero` stands for `Expansion::of`"),
-        **{("place_rt", n): ("place", "it is the same, and it calls `Way::length`") for n in LENGTHS},
-        ("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`"),
-        **{("lib", n): ("system", "it is the same, and it calls `Way::length`") for n in LENGTHS_LIB},
-    },
+    different={("lib", "widest"): ("system", "two loops stand for the `fold` of the `flat_map`")},
     closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
         "the formulas of the origin and of the axes of a seat. The contracts of `on_plane`, `on_axis`, `on_point`, `stop_turn` and"
         " `stop_shift` say what can be free after them, that the numbers are finite, and the sizes of the numbers",
-        "that the length in `Way::length` is finite: Rust has `Expansion::of(..)` there, which panics for an infinity and a NaN."
-        " For this, `add`, `sub`, `mul` and `difference` of `proofs/expansion` must promise `Firm`",
-        "that `Way::unit` gives `None` and `Way::length` gives 0 only for a way of the length 0",
         "a bound for the roundings of `Way::over`, `Way::length` and `Way::unit`: the contracts give the formula",
     ),
 )
