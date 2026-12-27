@@ -1253,6 +1253,33 @@ POWER_LAST = Unit(
     taken={("lib", "LADDER"): "rt_base"},
 )
 
+ERF_LAST = Unit(
+    name="erf_last",
+    rust={"accurate": f"{FMATH}/accurate.rs", "big": f"{FMATH}/big.rs", "tables": f"{FMATH}/tables.rs"},
+    rattle={"lib": "proofs/fmath_erf_last/src/lib.rt"},
+    functions={
+        ("lib", "gauss"): "accurate",
+        ("lib", "erf_series"): "accurate",
+        ("lib", "erfc_tail"): "accurate",
+        ("lib", "erfc_big"): "accurate",
+        ("lib", "erfc"): "accurate",
+    },
+    imports={
+        "accurate": {
+            "Big": "super::big",
+            "LADDER": "super::big",
+            "ziv_on": "super::big",
+            "PIO2_BIG": "super::tables",
+        },
+    },
+    fixed={},
+    heads={
+        "lib": "use fmath_base::{exp_parts, negligible, one, ziv_on, LADDER}; use fmath_big::Big;",
+    },
+    others={"rt_base": "proofs/fmath_base/src/lib.rt"},
+    taken={("lib", "LADDER"): "rt_base"},
+)
+
 DEGREES_RARE = Unit(
     name="degrees_rare",
     rust={"degrees": f"{FMATH}/degrees.rs", "trig": f"{FMATH}/trig.rs", "dd": f"{FMATH}/dd.rs", "eft": EFT},
@@ -1432,6 +1459,7 @@ UNITS = (
     LOG_LAST,
     ANGLE_LAST,
     POWER_LAST,
+    ERF_LAST,
     DEGREES_RARE,
     POWER_RARE,
 )

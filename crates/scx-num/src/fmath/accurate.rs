@@ -780,7 +780,8 @@ const ERFC_TAIL: f64 = 6.0;
 #[cold]
 #[inline(never)]
 pub(super) fn erfc(x: f64) -> f64 {
-    ziv_on(&FROM_192, ERFC_C, |p| erfc_big(x, p))
+    // These are the precisions of `FROM_192`.
+    ziv_on(&[3, LADDER[1]], ERFC_C, |p| erfc_big(x, p))
 }
 
 /// `erfc x` at precision `p`, within the error of [`ERFC_C`], for a finite nonzero `x < 28`.
