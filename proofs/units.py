@@ -1441,6 +1441,7 @@ INTERVAL = Unit(
         ("lib", "round_down"): "interval",
         ("lib", "round_up"): "interval",
         ("lib", "widening"): "interval",
+        ("lib", "direct_widening"): "interval",
         ("lib", "integer_of"): "interval",
         ("lib", "tie_of"): "interval",
         ("lib", "widening_scaled"): "interval",
@@ -1450,6 +1451,7 @@ INTERVAL = Unit(
         ("lib", "Ivl::new"): "interval",
         ("lib", "Ivl::whole"): "interval",
         ("lib", "Ivl::checked"): "interval",
+        ("lib", "Ivl::checked_slow"): "interval",
         ("lib", "Ivl::mag"): "interval",
         ("lib", "Ivl::outward_ulp"): "interval",
         ("lib", "<Ivl as Add>::add"): "interval",
@@ -1561,6 +1563,7 @@ KRAWCZYK = Unit(
         "krawczyk": (
             "<TmN<M> as KNumber>",
             "Invert",
+            "<[[f64; 0]; 0] as Invert>",
             "<[[f64; 1]; 1] as Invert>",
             "<[[f64; 2]; 2] as Invert>",
             "<[[f64; 3]; 3] as Invert>",
