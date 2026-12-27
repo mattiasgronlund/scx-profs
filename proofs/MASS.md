@@ -6,7 +6,10 @@ the parts below, and each crate builds with no open goal.
 
 The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
 `main` yet: `mass_closed` is about SCX #962, `mass_joins` about SCX #1020 and #1029, and `mass_strip` about SCX #1030. `mass_rim`, `mass_cuts` and
-`mass_links` are about the next repair on top of them, the cells of a face along a line of its net. It has no pull request yet.
+`mass_links` are about SCX #1040, the cells of a face along a line of its net.
+
+An agent that did not write the proofs has looked for contracts that say less than their text. It repaired three clauses. "Proved" here never
+means that a range is narrow: the whole line is always a correct answer.
 
 | Part of `crates/scx-mass/src` | Crate | What is proved | Text comparison |
 |---|---|---|---|
@@ -15,9 +18,9 @@ The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are ab
 | `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell | no |
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | no, `unit_pending.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | no, `unit_pending.py` |
-| `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `seams`, `speeds` and `cap_area`. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | by a script that is not in this repository |
+| `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area that `seams` returns holds the sum of the bounds of all slits and corners; that this sum holds the flux over a face is not proved yet. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | by a script that is not in this repository |
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | by a script that is not in this repository |
-| `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part | by a script that is not in this repository |
+| `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part. That it goes through each copy of a knot is proved for a range at most 2^20 periods away, and a knot more than 2^-28 periods past the first one. For a surface that is not a net, nothing is said about its lines | by a script that is not in this repository |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | by a script that is not in this repository |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | by a script that is not in this repository |
 
@@ -28,7 +31,8 @@ proved text. For `mass_strip`, a script that is not in this repository compares 
 The crate `mass_joins` has the text of SCX commit `3b3fa5c5fd`. The first lines of `src/lib.rt` have the list of the
 copied functions. The comparison script is not in this repository, thus `compare.py` does not read this crate. The theorems:
 
-- `specs/Runs.antt`: no corner of a trim is inside a run of a span cell, where the parameter of the trim is not moved.
+- `specs/Runs.antt`: no corner of a trim is inside a run of a span cell, where the parameter of the trim is not moved. The runs cover only the part
+  of a cell that `slivers` leaves. A corner in a narrow part that `slivers` takes off is not covered yet.
 - `specs/Moved.antt`: `loose` is false only if no true corner of a moved pcurve is inside the run. The true corner is the exact place, which in
   general is not a float. The proof does not use the places that `sure_joins` gives.
 - `specs/Summed.antt`: a run of a strip cell has no corner of the pcurve or of the edge inside, or it takes the coarse bound. If each run has a
