@@ -1,0 +1,220 @@
+-- The float operations of each function, in the order of the code.
+from Rattle.affine.specs.Formulas use all_finite, apply, apply_vec, columns, first_of, no_vector, rest_of, translation, vector_of
+from Rattle.affine.specs.Shapes use Map
+from Rattle.affine.types use Affine
+from Rattle.affine_fit.specs.Shapes use carried, in_frame, placed, stretched, volume
+from Rattle.affine_fit.types use Fit
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌-◌, ◌/◌, lit
+from Rattle.core.specs.Numbers.F64 use abs, sqrt
+from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.vectors.specs.Formulas use
+    cross, divided, dot, gap, is_finite, length, length_squared, one, root, scaled, unit_y, unit_z, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, finite, is_nan, le, lt
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub direction_eps : Float
+direction_eps = lit 4472406533629990549
+
+abbrev pub residual : Float
+residual = lit 4487126258331716666
+
+abbrev pub same_shift : Float
+same_shift = lit 4472406533629990549
+
+abbrev pub determinant_floor : Float
+determinant_floor = lit 4427486594234968593
+
+-- The bits of `f64::NAN` for each NaN
+abbrev pub plain : Float → Float
+plain x = cond (is_nan x) (lit 9221120237041090560) x
+
+abbrev pub order_of : Float → Float → Ordering
+order_of a b = total_cmp binary64 (plain a) (plain b)
+
+-- The vector over its length, and none for a length that is not above 1e-9 or not finite
+abbrev pub unit : Vec3 Float → Option (Vec3 Float)
+unit v = cond (lt direction_eps (length v) && finite (length v)) (Some (divided v (length v))) None
+
+abbrev pub axis_x : List (Vec3 Float) → Vec3 Float
+axis_x = first_of
+
+abbrev pub axis_y : List (Vec3 Float) → Vec3 Float
+axis_y axes = first_of (rest_of axes)
+
+abbrev pub axis_z : List (Vec3 Float) → Vec3 Float
+axis_z axes = first_of (rest_of (rest_of axes))
+
+abbrev pub near_unit : Float → Vec3 Float → Bool
+near_unit tol v = is_finite v && le (abs (length_squared v - one)) tol
+
+abbrev pub proper_axes : List (Vec3 Float) → Float → Bool
+proper_axes axes tol =
+    let x = axis_x axes in
+    let y = axis_y axes in
+    let z = axis_z axes in
+    finite tol && (le zero tol && lt tol one) && (near_unit tol x && near_unit tol y && near_unit tol z)
+    && le (abs (dot x y)) tol && le (abs (dot y z)) tol && le (abs (dot z x)) tol
+    && le (one - tol) (dot (cross x y) z)
+
+abbrev pub and_then : {A B : Type 0} → Option A → (A → Option B) → Option B
+and_then None _ = None
+and_then (Some a) f = f a
+
+abbrev pub frame : Vec3 Float → Vec3 Float → Option (List (Vec3 Float))
+frame x xy =
+    and_then (unit x) (λ x. and_then (unit (cross x xy)) (λ z. Some (x ∷ cross z x ∷ z ∷ [])))
+
+abbrev pub mapped_axes : Affine → List (Vec3 Float) → Option (List (Vec3 Float))
+mapped_axes m axes = frame (apply_vec m (axis_x axes)) (apply_vec m (axis_y axes))
+
+abbrev pub frame_vector : List (Vec3 Float) → Vec3 Float → Vec3 Float
+frame_vector axes v = in_frame float (axis_x axes) (axis_y axes) (axis_z axes) v
+
+-- ---- `rigid_motion`
+
+abbrev pub accepts_motion : (translation : Vec3 Float) (origin : Point3 Float) (angle tol : Float) → Bool
+accepts_motion t origin angle tol =
+    is_finite t && is_finite (vector_of origin) && finite angle && finite tol && not (lt tol zero)
+
+-- The axis over its length for an angle above the tolerance in size, else z
+abbrev pub turning_axis : (axis : Vec3 Float) (angle tol : Float) → Option (Vec3 Float)
+turning_axis axis angle tol = cond (lt tol (abs angle)) (unit axis) (Some unit_z)
+
+abbrev pub if_finite : Affine → Option Affine
+if_finite m = cond (all_finite m) (Some m) None
+
+-- ---- `between`
+
+abbrev pub Spot : Type 0
+Spot = Point3 Float
+
+abbrev pub Measure : Type 0
+Measure = Spot → Float
+
+abbrev pub Pair : Type 0
+Pair = Point3 Float × Point3 Float
+
+abbrev pub is_above : Ordering → Bool
+is_above Ordering.Greater = true
+is_above _ = false
+
+-- `new` replaces `best` unless `best` is above it: of equal ones the last one stays.
+abbrev pub further : (measure : Point3 Float → Float) (best new : Pair) → Pair
+further measure best new = cond (is_above (order_of (measure best.0) (measure new.0))) best new
+
+abbrev pub farthest_from : (measure : Point3 Float → Float) (best : Pair) → List Pair → Pair
+farthest_from _ best [] = best
+farthest_from measure best (p ∷ rest) = farthest_from measure (further measure best p) rest
+
+abbrev pub farthest : (measure : Point3 Float → Float) → List Pair → Option Pair
+farthest _ [] = None
+farthest measure (p ∷ rest) = Some (farthest_from measure p rest)
+
+abbrev pub all_of : {A : Type 0} (test : A → Bool) → List A → Bool
+all_of _ [] = true
+all_of test (p ∷ rest) = test p && all_of test rest
+
+abbrev pub distance : Point3 Float → Point3 Float → Float
+distance p q = root (length_squared (gap p q))
+
+-- The map takes the first point within the residual of the second one.
+abbrev pub lands : Affine → Pair → Bool
+lands m (p, q) = lt (distance (apply m p) q) residual
+
+abbrev pub fit_pairs : List Pair → Affine → Option Affine
+fit_pairs pairs m = cond (all_of (lands m) pairs) (Some m) None
+
+abbrev pub as_affine : Map Float → Affine
+as_affine m = columns m.x m.y m.z m.shift
+
+abbrev pub off_line : (a : Point3 Float) (e : Vec3 Float) → Point3 Float → Float
+off_line a e p = length_squared (cross (gap p a) e)
+
+-- The motion from the frame of `x`, `z` at `a` to the frame of `u`, `w` at `b`
+abbrev pub motion : (a b : Point3 Float) (x z u w : Vec3 Float) → Affine
+motion a b x z u w =
+    as_affine (placed float one (carried float x (cross z x) z u (cross w u) w) (vector_of a) (vector_of b))
+
+abbrev pub rigid : List Pair → (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
+rigid pairs a b e1 d1 =
+    and_then (unit e1) λ x.
+    and_then (farthest (off_line a x) pairs) λ third.
+    and_then (unit (cross x (gap third.0 a))) λ z.
+    and_then (unit d1) λ u.
+    and_then (unit (cross u (gap third.1 b))) λ w.
+    fit_pairs pairs (motion a b x z u w)
+
+abbrev pub height : (a : Point3 Float) (n : Vec3 Float) → Point3 Float → Float
+height a n p = abs (dot (gap p a) n)
+
+-- The third edge and its image: those of the fourth pair if that is off the plane, else the two normals
+abbrev pub third_edge : (a b : Point3 Float) (e1 e2 d1 d2 n : Vec3 Float) → Pair → Option (Vec3 Float × Vec3 Float)
+third_edge a b e1 e2 d1 d2 n fourth =
+    cond (lt residual (abs (dot (gap fourth.0 a) n)))
+      (Some (gap fourth.0 a, gap fourth.1 b))
+      (and_then (unit (cross d1 d2)) λ m. Some (n, scaled m (sqrt (length (cross d1 d2) / length (cross e1 e2)))))
+
+abbrev pub is_thick : (e1 e2 e3 : Vec3 Float) → Bool
+is_thick e1 e2 e3 =
+    let d = volume float e1 e2 e3 in
+    finite d && not (lt (abs d) (determinant_floor * length e1 * length e2 * length e3))
+
+abbrev pub stretch : (a b : Point3 Float) (e1 e2 e3 d1 d2 d3 : Vec3 Float) → Affine
+stretch a b e1 e2 e3 d1 d2 d3 =
+    as_affine (placed float one (stretched float e1 e2 e3 d1 d2 d3) (vector_of a) (vector_of b))
+
+-- The affine map that `between` tests, for the first pair `a`, `b` and the second edge `e1`, `d1`
+abbrev pub candidate : List Pair → (a b : Point3 Float) (e1 d1 : Vec3 Float) → Option Affine
+candidate pairs a b e1 d1 =
+    and_then (farthest (off_line a e1) pairs) λ third.
+    let e2 = gap third.0 a in
+    let d2 = gap third.1 b in
+    and_then (unit (cross e1 e2)) λ n.
+    and_then (farthest (height a n) pairs) λ fourth.
+    and_then (third_edge a b e1 e2 d1 d2 n fourth) λ last.
+    cond (is_thick e1 e2 last.0) (Some (stretch a b e1 e2 last.0 d1 d2 last.1)) None
+
+abbrev pub is_finite_pair : Pair → Bool
+is_finite_pair (p, q) = is_finite (vector_of p) && is_finite (vector_of q)
+
+abbrev pub moves_by : (shift : Vec3 Float) → Pair → Bool
+moves_by shift (p, q) =
+    let d = gap q p in
+    lt (length (record { x = d.x - shift.x; y = d.y - shift.y; z = d.z - shift.z })) same_shift
+
+-- What `between` does with the pairs: it gives this answer, or it tests this map.
+pub data Course : Type 0 where
+  Ends : Option Fit → Course
+  Tests : Affine → Course
+
+abbrev pub tested : Option Affine → Course
+tested None = Course.Ends None
+tested (Some m) = Course.Tests m
+
+abbrev pub or_test : Option Affine → Option Affine → Course
+or_test (Some m) _ = Course.Ends (Some (Fit.Rigid m))
+or_test None c = tested c
+
+abbrev pub off_first : List Pair → (a b : Point3 Float) → Option Pair → Course
+off_first _ _ _ None = Course.Ends None
+off_first pairs a b (Some (p, q)) =
+    or_test (rigid pairs a b (gap p a) (gap q b)) (candidate pairs a b (gap p a) (gap q b))
+
+abbrev pub course : List Pair → Course
+course [] = Course.Ends None
+course ((a, b) ∷ rest) =
+    let pairs = (a, b) ∷ rest in
+    cond (all_of is_finite_pair pairs)
+      (cond (all_of (moves_by (gap b a)) pairs)
+        (Course.Ends (Some (Fit.Rigid (translation (gap b a)))))
+        (off_first pairs a b (farthest (λ p. distance p a) pairs)))
+      (Course.Ends None)
+
+abbrev pub as_stretch : Option Affine → Option Fit
+as_stretch None = None
+as_stretch (Some m) = Some (Fit.Affine m)
