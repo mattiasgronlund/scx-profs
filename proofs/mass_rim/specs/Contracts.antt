@@ -1,0 +1,135 @@
+-- What `rim` promises, with the premises on the cell and on the parts of its box.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.specs.Rounded use IsFinite
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from Rattle.mass_rim.specs.Rim use Cell, Same, across, flux
+from Rattle.mass_rim.types use Patch
+from Rattle.mass_sum.specs.Bounds use NanWell
+from Rattle.vectors.types use Point2
+from RattleFloats.Ieee use Float, inf, is_nan, lt
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from native.List use get_elem?
+from reals.Analysis.Continuous use HasDeriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use In, rat, ◌≤±◌
+use reals.Rational.Rat as Q
+from Rattle.interval.specs.Contracts use mid
+from reals.Rational.Rat use ℚ, ◌-◌, ◌≤◌
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The code of `middle`: the middle of `x`, or its low end where the middle rounds onto the high one.
+abbrev pub middle_of : Ivl → Float
+middle_of x = let m = x.lo +ᶠ (x.hi -ᶠ x.lo) /ᶠ lit 0x4000000000000000 in cond (lt m x.hi) m x.lo
+
+abbrev pub near_of : Patch → Point2 Float
+near_of q = record { x = middle_of q.u; y = middle_of q.v }
+
+-- The part `x` of `of` has finite ends in `of`.
+abbrev pub PartOf : (of x : Ivl) → Type 0
+PartOf of x = Ordered x.lo x.hi × (val of.lo ≤ val x.lo) × (val x.hi ≤ val of.hi)
+
+-- P3, the part for `patches`: a box that is cut has finite ends, and each part is in it.
+abbrev pub CutsBox : (u v : Ivl) → Option (List Patch) → Type 0
+CutsBox u v none = Unit {0}
+CutsBox u v (some parts) = Ordered u.lo u.hi × Ordered v.lo v.hi
+    × ((i : ℕ) (q : Patch) → get_elem? parts i ≡ some q → PartOf u q.u × PartOf v q.v)
+
+-- A NaN end comes only with an infinite end on the other side.
+abbrev pub Tame : Ivl → Type 0
+Tame r = (T (is_nan r.lo) → r.hi ≡ inf false) × (T (is_nan r.hi) → r.lo ≡ inf true)
+
+-- P4: `r` holds the formula at each place of the box [u] x [v].
+abbrev pub HoldsFormula : (f : ℝ → ℝ → ℝ) (u v r : Ivl) → Type 1
+HoldsFormula f u v r = (x y : ℝ) → Holds u x → Holds v y → Holds r (f x y)
+
+-- P1 and P2: a path along `t` from `a` to `b`, and `s` from `c` to `d`, with their ranges
+pub record Runs (u v du long dt ds : Ivl) (a b c d : ℚ) (p p' y z : ℝ → ℝ) : Type 1 where
+  pub t_up : a ≤ b
+  pub s_up : c ≤ d
+  pub t_size : HoldsQ dt (b - a)
+  pub s_size : HoldsQ ds (d - c)
+  pub deriv : HasDeriv (rat a) (rat b) p p'
+  pub on_u : (t : ℝ) → In (rat a) (rat b) t → Holds u (p t)
+  pub on_v : (t s : ℝ) → In (rat a) (rat b) t → In (rat c) (rat d) s → Holds v (across y z t s)
+  pub speed : (t : ℝ) → In (rat a) (rat b) t → Holds du (p' t)
+  pub length : (t : ℝ) → In (rat a) (rat b) t → Holds long (R.◌-◌ (z t) (y t))
+  -- `mag` loses a NaN high end.
+  pub speed_well : NanWell du
+  pub length_well : NanWell long
+
+-- P3, the part for the surface: at each place of the cell, the integrand is the formula of one of the parts that have the place.
+abbrev pub Reads : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (a b c d : ℚ) (p y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) → Type 1
+Reads formula parts a b c d p y z g = (t s : ℝ) → In (rat a) (rat b) t → In (rat c) (rat d) s
+    → ∥ ((i : ℕ) × (q : Patch) × (get_elem? parts i ≡ some q) × Holds q.u (p t) × Holds q.v (across y z t s) × (g t s ≡ formula (near_of q) (p t) (across y z t s))) ∥₁
+
+-- `value` holds the integral of the cell.
+abbrev pub HoldsCell : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : Option (List Patch)) (u v du long dt ds value : Ivl) → Type 1
+HoldsCell formula none u v du long dt ds value = (x : ℝ) → Holds value x
+HoldsCell formula (some parts) u v du long dt ds value =
+    (a b c d : ℚ) (p p' y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) (x : ℝ) → Runs u v du long dt ds a b c d p p' y z
+    → Reads formula parts a b c d p y z g → Cell (rat a) (rat b) (rat c) (rat d) (flux g p' y z) x → Holds value x
+
+-- Where the cell has a place on one patch: `out` holds a bound for what the integral changes when the formula of this patch reads all of
+-- the cell. The integrand on the part of this patch must be that of its formula, also on the ends of the part.
+abbrev pub HoldsRim : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : Option (List Patch)) (u v du long dt ds : Ivl)
+    → Option (Point2 Float × Ivl × Bool) → Type 1
+HoldsRim formula _ u v du long dt ds none = Unit
+HoldsRim formula none u v du long dt ds (some _) = (A : Type 0) → A
+HoldsRim formula (some parts) u v du long dt ds (some (near, out, _)) =
+    (i : ℕ) × (q : Patch) × (get_elem? parts i ≡ some q) × (near ≡ near_of q)
+    × ((a b c d : ℚ) (p p' y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) (x w : ℝ) → Runs u v du long dt ds a b c d p p' y z
+        → Reads formula parts a b c d p y z g
+        → Same (rat a) (rat b) (rat c) (rat d) p y z (rat (val q.u.lo)) (rat (val q.u.hi)) (rat (val q.v.lo)) (rat (val q.v.hi))
+            g (λ t s. formula near (p t) (across y z t s))
+        → Cell (rat a) (rat b) (rat c) (rat d) (flux g p' y z) x
+        → Cell (rat a) (rat b) (rat c) (rat d) (flux (λ t s. formula near (p t) (across y z t s)) p' y z) w
+        → ∥ ((e : ℚ) × HoldsQ out e × (R.◌-◌ x w ≤± rat e)) ∥₁)
+
+-- ---- `span`
+
+-- The point of the formula where the box is on no line
+abbrev pub middle_place : (u v : Ivl) → Point2 Float
+middle_place u v = record { x = mid u; y = mid v }
+
+-- What the readings of one cell promise, where `g` is the integrand's surface part. A range of `crude` holds the integrand (the premise of
+-- the loop over the clipped patches). A range of `series` holds the integral of the formula at its place.
+pub record Read (formula : Point2 Float → ℝ → ℝ → ℝ) (Crude : Ivl → Type 0) (Series : Point2 Float → Ivl → Type 0)
+    (a b c d : ℚ) (p p' y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) : Type 1 where
+  pub crude : (r : Ivl) → Crude r → (t s : ℝ) → In (rat a) (rat b) t → In (rat c) (rat d) s → Holds r (flux g p' y z t s)
+  pub series : (near : Point2 Float) (r : Ivl) (w : ℝ) → Series near r
+      → Cell (rat a) (rat b) (rat c) (rat d) (flux (λ t s. formula near (p t) (across y z t s)) p' y z) w → Holds r w
+
+-- The parts of the box: the integrand is that of one of them at each place. For each part there is a `g'` that takes the side of the part
+-- on the lines, with the same integral `x`, and the formula of the part has an integral `w` over the cell. The integrand itself cannot
+-- take the sides of two parts on a line that the two have, where the surface has a crease.
+abbrev pub OnParts : (formula : Point2 Float → ℝ → ℝ → ℝ) (among : Option (List Patch)) (a b c d : ℚ) (p p' y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) (x : ℝ) → Type 1
+OnParts formula none a b c d p p' y z g x = Unit
+OnParts formula (some parts) a b c d p p' y z g x =
+    Reads formula parts a b c d p y z g
+    × ((i : ℕ) (q : Patch) → get_elem? parts i ≡ some q
+        → ∥ ((g' : ℝ → ℝ → ℝ) × (w : ℝ) × Reads formula parts a b c d p y z g'
+            × Same (rat a) (rat b) (rat c) (rat d) p y z (rat (val q.u.lo)) (rat (val q.u.hi)) (rat (val q.v.lo)) (rat (val q.v.hi))
+                g' (λ t s. formula (near_of q) (p t) (across y z t s))
+            × Cell (rat a) (rat b) (rat c) (rat d) (flux g' p' y z) x
+            × Cell (rat a) (rat b) (rat c) (rat d) (flux (λ t s. formula (near_of q) (p t) (across y z t s)) p' y z) w) ∥₁)
+
+-- `result` holds the weighted integral of the cell and the part `σ` that was taken off before. Where the box is on no line, the formula at
+-- its middle is that of the surface.
+abbrev pub HoldsSpan : (formula : Point2 Float → ℝ → ℝ → ℝ) (among : Option (List Patch)) (Crude : Ivl → Type 0) (Series : Point2 Float → Ivl → Type 0)
+    (u v du long dt ds : Ivl) (sw w : Float) (sliver : Ivl) (on : Bool) (result : Ivl) → Type 1
+HoldsSpan formula among Crude Series u v du long dt ds sw w sliver on result =
+    IsFinite sw → IsFinite w → Q.abs (val sw) ≡ Q.abs (val w)
+    → (a b c d : ℚ) (p p' y z : ℝ → ℝ) (g : ℝ → ℝ → ℝ) (x σ : ℝ) → Runs u v du long dt ds a b c d p p' y z
+    → Read formula Crude Series a b c d p p' y z g → OnParts formula among a b c d p p' y z g x
+    → (on ≡ false → Cell (rat a) (rat b) (rat c) (rat d) (flux (λ t s. formula (middle_place u v) (p t) (across y z t s)) p' y z) x)
+    → Cell (rat a) (rat b) (rat c) (rat d) (flux g p' y z) x → Holds sliver σ
+    → Holds result (R.◌+◌ (R.◌*◌ (rat (val sw)) x) σ)
