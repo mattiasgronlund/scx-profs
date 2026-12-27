@@ -44,6 +44,7 @@ only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` pr
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
 | `fmath_shared/` | lemmas that more than one proof uses; it has no code. `specs/Complete.antt` has the promise of a complete function, `Within465` |
+| `fmath_split/` | `two_prod` and `two_prod_err` of `eft.rs` without an FMA, for wasm32. `specs/Promises.antt` has the range and the promises. `specs/Ranges.antt` has simple conditions for the callers |
 | `fmath_series/` | the mathematics of `fmath/accurate.rs`: error units, constants, series with their errors, and the reduction of an angle; it has no code. Its `gen_tables.py` writes its `specs/Tables.antt` |
 | `fmath_exact_log/` | `log` by an exact search. No other crate uses it now. Most files are parts of Rattle's `core`, which does not export them |
 | `fmath_log_rare/` | `fmath/log.rs` and `fmath/hyper.rs`, the rare paths of the logarithms, `asinh`, `acosh` and `atanh`: the special values, and that each value of the double-double phase is the nearest double. `fmath_log_last` has the last phase. `fmath_log` calls it. Its `gen_tables.py` writes its tables |
@@ -95,7 +96,14 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.
-- **`two_prod` and `two_prod_err` without an FMA**, which wasm32 uses.
+- **`cbrt` and `hypot` without an FMA**, for wasm32. `fmath_split` proves the two products that wasm32 uses.
+  `two_prod` is proved for all doubles. `two_prod_err` is proved for factors in its range, and for a small first factor.
+  The contracts of `fmath_exp`, `fmath_log`, `fmath_trig`, `fmath_angle`, `fmath_power` and `fmath_powi` show that each
+  call is in one of these two cases, or that no result uses the error (`power` in `powi`). For the calls in
+  `fmath_root`, there is no such proof.
+- **The link between the contracts of `two_prod_err`.** Each of these crates has its own copy, with the body for an FMA.
+  `fmath_power` uses that of `fmath_exp`. The contract of `fmath_split` gives the contract of each copy, but no script
+  checks this. If you change one of these contracts, compare it with `IsError` in `fmath_split/specs/Promises.antt`.
 - **`erfc` and `ln_gamma`.** They have no copy in Rattle.
 
 Tests cover these parts.

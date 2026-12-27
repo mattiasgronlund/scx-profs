@@ -22,7 +22,8 @@ All functions of `fmath` except `erfc` and `ln_gamma`, from the first test to th
 
 ## What is not proved
 
-- The product without a fused multiply-add, which the wasm32 build uses. Tests cover it.
+- `cbrt` and `hypot` without a fused multiply-add, for the wasm32 build. Tests cover them. For the other functions,
+  the proofs also cover the products that wasm32 uses.
 - The rules of `compare.py`, which connect the Rust text to the proved text.
 - `erfc` and `ln_gamma`.
 

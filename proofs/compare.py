@@ -78,7 +78,7 @@ PLAIN_CFG = (
     'cfg_attr(target_feature = "avx2", inline(never))',
     f"cfg_attr({FMA}, allow(dead_code))",
 )
-NOT_PROVED = ("for wasm32: that each call of `two_prod_err` has factors that `fmath_split` permits",)
+NOT_PROVED = ("for wasm32: that the calls of `two_prod_err` in `cbrt` and `hypot` have factors that `fmath_split` permits",)
 
 
 class Differs(Exception):
