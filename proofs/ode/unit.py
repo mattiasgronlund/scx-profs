@@ -73,15 +73,6 @@ UNIT = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
-    # Each of them calls the callback, which need not end.
-    partial=(
-        "OdeIntegrator::integrate",
-        "step",
-        "step_in",
-        "sample",
-        "cash_karp",
-        "Quadrature::integrate",
-    ),
     left_out={
         "tol": (
             "<Extent1d as ScaledZero>",

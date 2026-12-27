@@ -1,0 +1,231 @@
+-- What a step-control error of `integrate` says. Each of its values comes from one test of the code, and `Because` states
+-- what that test found.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.errors.specs use Name
+from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
+from Rattle.ode.specs.Contracts use
+    Accepts, Estimated, Fails, Refused, Refuses, Shorter, Stage, Stops, Tried, all_of, and_then, any_of, are_same, checked, eff_zero, finite, good_bound, int,
+    integrand_failed, invalid, scale_is_good, stages, step_control_failed, step_inputs, validate, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+from Rattle.ode.specs.Names use bad_budget, bad_control, bad_rounding, bad_scale, bad_step, many_components, operation, unachievable
+from Rattle.ode.specs.Run use
+    Continues, Ends, Integrated, Renamed, Trial, Turn, Turns, affordable, budget_inputs, control_inputs, control_of, rounding_check, scale_check, scales
+from Rattle.ode.types use CashKarp, OdeIntegrator, StepControl
+from RattleFloats.Ieee use Float, le
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The step-control failure that an error reports, if it reports one
+abbrev pub limit_of : {E : Type 0} → solve-SolveError E → Option solve-StepControlFailure
+limit_of (solve-SolveError.Failed _ (solve-SolveFailure.StepControl why)) = some why
+limit_of _ = none
+
+-- An error that is no step-control failure, and does not become one
+abbrev Quiet : {E : Type 0} → solve-SolveError E → Type 0
+Quiet {E} e = (limit_of e ≡ none) × ((where_ : Name) → e ≡ solve-SolveError.InvalidInput where_ unachievable → ⊥)
+
+first_err : {E : Type 0} (b : Bool) (e1 e : solve-SolveError E) (next : Result (Unit {0}) (solve-SolveError E))
+    → and_then (checked b e1) next ≡ Err e → (e ≡ e1) ⊎ (next ≡ Err e)
+first_err true e1 e next is = inr is
+first_err false e1 e next is = inl (grind only (is))
+
+last_err : {E : Type 0} (b : Bool) (e1 e : solve-SolveError E) → checked b e1 ≡ Err e → e ≡ e1
+last_err true e1 e is = absurd (grind only (is))
+last_err false e1 e is = grind only (is)
+
+quiet_as : {E : Type 0} (e e1 : solve-SolveError E) → e ≡ e1 → Quiet e1 → Quiet e
+quiet_as e e1 is = subst Quiet (sym is)
+
+quiet_integrand : {E : Type 0} → Quiet {E = E} integrand_failed
+quiet_integrand = (refl, λ where_ is. grind only (is))
+quiet_scale : {E : Type 0} → Quiet {E = E} (invalid bad_scale)
+quiet_scale = (refl, λ where_ is. grind only (is))
+quiet_step : {E : Type 0} → Quiet {E = E} (invalid bad_step)
+quiet_step = (refl, λ where_ is. grind only (is))
+quiet_eval : {E : Type 0} (x : E) → Quiet {E = E} (solve-SolveError.Eval x)
+quiet_eval x = (refl, λ where_ is. grind only (is))
+
+quiet_many : {E : Type 0} → Quiet {E = E} (invalid many_components)
+quiet_many = (refl, λ where_ is. grind only (is))
+
+quiet_values : {E : Type 0} (small good : Bool) (e : solve-SolveError E) (next : Result (Unit {0}) (solve-SolveError E))
+    → and_then (cond small (checked good integrand_failed) (Err (invalid many_components))) next ≡ Err e → Quiet e ⊎ (next ≡ Err e)
+quiet_values true true e next is = inr is
+quiet_values true false e next is = inl (quiet_as e _ (grind only (is)) quiet_integrand)
+quiet_values false _ e next is = inl (quiet_as e _ (grind only (is)) quiet_many)
+
+quiet_inputs : {E : Type 0} (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (e : solve-SolveError E)
+    → step_inputs {E = E} y dydx x htry end accuracy scale ≡ Err e → Quiet e
+quiet_inputs y dydx x htry end accuracy scale e is =
+    elim (quiet_values (leb (length y) 4096) (all_of finite y) e _ is) [
+      | inl quiet ↦ quiet
+      | inr is ↦ elim (quiet_values (leb (length dydx) 4096) (all_of finite dydx) e _ is) [
+          | inl quiet ↦ quiet
+          | inr is ↦ elim (first_err (scale_is_good 4096 scale) _ e _ is) [
+              | inl bad ↦ quiet_as e _ bad quiet_scale
+              | inr is ↦ quiet_as e _ (last_err (all_of finite (x ∷ htry ∷ end ∷ []) && not (is_nan accuracy)) _ e is) quiet_step
+            ]
+        ]
+    ]
+
+quiet_called : {E : Type 0} (b : Bool) (where_ : Name) (x : E) → limit_of (cond b (solve-SolveError.Eval x) (solve-SolveError.CallFailed where_ x)) ≡ none
+quiet_called true where_ x = refl
+quiet_called false where_ x = refl
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) where
+  quiet_fails : (h : Float) (y : List Float) (all : List Stage) (s : List (List Float)) (f f' : F) (e : solve-SolveError E)
+      → Fails post h y all s f f' e → Quiet e
+  quiet_fails h y [] s f f' e last = quiet_as e _ last.lower.1 quiet_integrand
+  quiet_fails h y ((j, place, g) ∷ rest) s f f' e (inl (Err x, _, why)) = quiet_as e _ why (quiet_eval x)
+  quiet_fails h y ((j, place, g) ∷ rest) s f f' e (inl (Ok a, _, (_, why))) = quiet_as e _ why quiet_integrand
+  quiet_fails h y ((j, place, g) ∷ rest) s f f' e (inr (s1, f1, _, later)) = quiet_fails h y rest s1 f1 f' e later
+
+  -- ---- One search for a step
+
+  mod _ (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f f' : F) where
+    -- A trial step that no step length can repair: the accuracy is not above `1e-12` of the largest embedded error.
+    abbrev pub TooAccurate : Type ℓ
+    TooAccurate = (n : ℕ) × (h : Float) × (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float)
+        × (n < 1024) × Refused post y dydx x htry end accuracy scale control f n h before
+        × Tried post y dydx x htry end accuracy scale control h before f' ck sizes embedded largest
+        × (le accuracy (embedded ⊗ eff_zero) ≡ true)
+
+    -- 1024 trial steps had an error above the accuracy.
+    abbrev pub TooMany : Type ℓ
+    TooMany = (h : Float) × Refused post y dydx x htry end accuracy scale control f 1024 h f'
+
+    -- The error of a trial step is above the accuracy, and the next one is not finite or does not move `x`.
+    abbrev pub TooShort : Type ℓ
+    TooShort = (n : ℕ) × (h : Float) × (before : F) × (ck : CashKarp) × (sizes : List Float) × (embedded : Float) × (largest : Float) × (next : Float)
+        × (n < 1024) × Refused post y dydx x htry end accuracy scale control f n h before
+        × Tried post y dydx x htry end accuracy scale control h before f' ck sizes embedded largest
+        × (le (largest ⊘ accuracy) (int 1) ≡ false) × Shorter h (largest ⊘ accuracy) next
+        × ((finite next && not (are_same (x ⊕ next) x)) ≡ false)
+
+    -- The four kinds of errors of `step_in`
+    pub searched : (e : solve-SolveError E) → Accepts post y dydx x htry end accuracy scale control f f' (Err e)
+        → Quiet e ⊎ ((e ≡ invalid unachievable) × TooAccurate) ⊎ ((e ≡ step_control_failed solve-StepControlFailure.RetriesExhausted) × TooMany)
+          ⊎ ((e ≡ step_control_failed solve-StepControlFailure.StepUnderflow) × TooShort)
+    searched e (inl refused) = inl (quiet_inputs y dydx x htry end accuracy scale e refused.lower.0)
+    searched e (inr (_, inl (h, all, is))) = inr (inr (inl (is, (h, all))))
+    searched e (inr (_, inr (n, h, before, few, some_, inl (s1, _, why)))) = inl (quiet_fails h y (stages x h _) s1 before f' e why)
+    searched e (inr (_, inr (n, h, before, few, some_, inr (inl (ck, _, _, _, is))))) = inl (quiet_as e _ is quiet_integrand)
+    searched e (inr (_, inr (n, h, before, few, some_, inr (inr (ck, sizes, embedded, largest, last, inl (bad, is)))))) =
+        inr (inl (is, (n, h, before, ck, sizes, embedded, largest, few, some_, last, bad)))
+    searched e (inr (_, inr (n, h, before, few, some_, inr (inr (ck, sizes, embedded, largest, last, inr (_, above, next, shorter, bad, is)))))) =
+        inr (inr (inr (is, (n, h, before, ck, sizes, embedded, largest, next, few, some_, last, above, shorter, bad))))
+
+  -- ---- The whole range
+
+  mod _ (passes : E → Bool) (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) where
+    -- After fewer than `max_steps` steps the callback gives finite values at `x`, and the search for the next step fails.
+    abbrev pub Searching : ((y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f f' : F) → Type ℓ) → Type ℓ
+    Searching Why = (n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (f : F)
+        × (dydx : List Float) × (f1 : F) × (h : Float) × (end : Float) × (f' : F)
+        × (n < self.max_steps) × Turns post self size x1 x2 start n x plan y debt f × post f (x, record { now = y }) (Ok dydx) f1
+        × Trial x1 x2 x plan h end × Why y dydx x h end self.accuracy (scales self plan y dydx) (control_of self) f1 f'
+
+    -- After fewer than `max_steps` steps one more step leads to `x`, with the plan `plan`.
+    abbrev pub Arrived : ((x plan : Float) (y debt : List Float) → Type 0) → Type ℓ
+    Arrived Why = (n : ℕ) × (x0 : Float) × (plan0 : Float) × (y0 : List Float) × (debt0 : List Float) × (f0 : F)
+        × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (f : F)
+        × (n < self.max_steps) × Turns post self size x1 x2 start n x0 plan0 y0 debt0 f0
+        × Turn post self x1 x2 x0 plan0 y0 f0 debt0 x plan y debt f × Why x plan y debt
+
+    abbrev pub Because : solve-StepControlFailure → Type ℓ
+    Because solve-StepControlFailure.Unachievable = Searching TooAccurate
+    Because solve-StepControlFailure.RetriesExhausted = Searching TooMany
+    Because solve-StepControlFailure.StepUnderflow = Searching TooShort
+    Because solve-StepControlFailure.BelowMinimumStep =
+        Arrived (λ x plan y debt. (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ false) × (le (abs plan) self.minimum_step ≡ true))
+    Because solve-StepControlFailure.ErrorOwed =
+        Arrived (λ x plan y debt. (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ true) × (affordable self x1 x2 0 debt y ≡ false))
+    Because solve-StepControlFailure.StepsExhausted =
+        (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (f : F)
+        × Turns post self size x1 x2 start self.max_steps x plan y debt f × Continues self x1 x2 self.max_steps x plan
+    Because solve-StepControlFailure.Overflow =
+        (n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (f : F) × (dydx : List Float) × (f1 : F)
+        × (n < self.max_steps) × Turns post self size x1 x2 start n x plan y debt f × post f (x, record { now = y }) (Ok dydx) f1
+        × (any_of is_nan (scales self plan y dydx) ≡ true)
+
+    reads : (e : solve-SolveError E) (why real : solve-StepControlFailure) → limit_of e ≡ some why → e ≡ step_control_failed real → Because real → Because why
+    reads e why real says is it =
+        let same : real ≡ why = grind only (sym (ap limit_of is) ∙ says) in
+        subst Because same it
+
+    nothing : {A : Type ℓ} (e : solve-SolveError E) (why : solve-StepControlFailure) → limit_of e ≡ some why → limit_of e ≡ none → A
+    nothing e why says quiet = absurd (grind only (says, quiet))
+
+    -- An error that is quiet stays quiet under its new name.
+    still_quiet : (from to : solve-SolveError E) → Quiet from → Renamed passes from to → limit_of to ≡ none
+    still_quiet (solve-SolveError.InvalidInput where_ reason) to (_, other) (inl (is, _)) = absurd (other where_ (ap (solve-SolveError.InvalidInput where_) is))
+    still_quiet (solve-SolveError.InvalidInput where_ reason) to _ (inr (_, is)) = ap limit_of is
+    still_quiet (solve-SolveError.Eval x) to _ is = ap limit_of is ∙ quiet_called (passes x) operation x
+    still_quiet (solve-SolveError.Failed where_ failure) to (quiet, _) is = ap limit_of is ∙ quiet
+    still_quiet (solve-SolveError.Num error) to _ is = ap limit_of is
+    still_quiet (solve-SolveError.CallFailed where_ x) to _ is = ap limit_of is
+
+    unachievable_named : (to : solve-SolveError E) → Renamed passes (invalid unachievable) to → to ≡ step_control_failed solve-StepControlFailure.Unachievable
+    unachievable_named to (inl (_, is)) = is
+    unachievable_named to (inr (other, _)) = absurd (other refl)
+
+    no_control : (e : solve-SolveError E) → control_inputs {E = E} self x1 x2 ≡ Err e → limit_of e ≡ none
+    no_control e is = elim (first_err _ (invalid bad_control) e _ is) [
+        | inl bad ↦ ap limit_of bad
+        | inr is ↦ rest self.scale self.rounding is
+      ]
+      where
+        bounds : (r : Option (List Float)) → rounding_check {E = E} r ≡ Err e → limit_of e ≡ none
+        bounds none is = absurd (grind only (is))
+        bounds (some r) is = ap limit_of (last_err (all_of good_bound r) (invalid bad_rounding) e is)
+        rest : (s r : Option (List Float)) → and_then (scale_check {E = E} s) (rounding_check r) ≡ Err e → limit_of e ≡ none
+        rest none r is = bounds r is
+        rest (some s) r is = elim (first_err (scale_is_good 4096 s) (invalid bad_scale) e _ is) [
+            | inl bad ↦ ap limit_of bad
+            | inr is ↦ bounds r is
+          ]
+
+    no_budget : (e : solve-SolveError E) → budget_inputs {E = E} self size ≡ Err e → limit_of e ≡ none
+    no_budget e is = elim (first_err (leb self.max_steps 1000000 && finite self.tiny) (invalid bad_budget) e _ is) [
+        | inl bad ↦ ap limit_of bad
+        | inr is ↦ ap limit_of (last_err (leb size 4096) (invalid many_components) e is)
+      ]
+
+    -- A step-control error of `integrate` has the reason that its value names.
+    pub because : (e : solve-SolveError E) (why : solve-StepControlFailure) → Integrated post passes self size x1 x2 start (Err e)
+        → limit_of e ≡ some why → Because why
+    because e why (inl refused) says = elim refused.lower [
+        | inl bad ↦ nothing e why says (no_budget e bad)
+        | inr (_, _, bad) ↦ nothing e why says (no_control e bad)
+      ]
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inl all)) says =
+        reads e why solve-StepControlFailure.StepsExhausted says all.lower.1
+          ( x, plan, y, debt, f, subst (λ n. Turns post self size x1 x2 start n x plan y debt f) all.lower.0 before
+          , subst (λ n. Continues self x1 x2 n x plan) all.lower.0 goes )
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inl (a, f1, _, is)))) says = nothing e why says (ap limit_of is)
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inr (inl (dydx, f1, _, _, is))))) says = nothing e why says (ap limit_of is)
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inr (inr (inl (dydx, f1, called, _, nan, is)))))) says =
+        let same : solve-StepControlFailure.Overflow ≡ why = grind only (sym (ap limit_of is) ∙ says) in
+        subst Because same (n, x, plan, y, debt, f, dydx, f1, few, before, called, nan)
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inr (inr (inr (inl (dydx, f1, h, end, f', e', called, _, _, trial, failed, named))))))) says =
+        elim (searched y dydx x h end self.accuracy (scales self plan y dydx) (control_of self) f1 f' e' failed) [
+          | inl quiet ↦ nothing e why says (still_quiet e' e quiet named)
+          | inr (inl (is, reason)) ↦ reads e why solve-StepControlFailure.Unachievable says
+              (unachievable_named e (subst (λ e'. Renamed passes e' e) is named))
+              (n, x, plan, y, debt, f, dydx, f1, h, end, f', few, before, called, trial, reason)
+          | inr (inr (inl (is, reason))) ↦ reads e why solve-StepControlFailure.RetriesExhausted says (subst (λ e'. Renamed passes e' e) is named)
+              (n, x, plan, y, debt, f, dydx, f1, h, end, f', few, before, called, trial, reason)
+          | inr (inr (inr (is, reason))) ↦ reads e why solve-StepControlFailure.StepUnderflow says (subst (λ e'. Renamed passes e' e) is named)
+              (n, x, plan, y, debt, f, dydx, f1, h, end, f', few, before, called, trial, reason)
+        ]
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inr (inr (inr (inr (x', plan', y', debt', f', last, inl (past, owes, is))))))))
+        says = reads e why solve-StepControlFailure.ErrorOwed says is (n, x, plan, y, debt, f, x', plan', y', debt', f', few, before, last, (past, owes))
+    because e why (inr (n, x, plan, y, debt, f, _, _, _, before, goes, inr (few, inr (inr (inr (inr (x', plan', y', debt', f', last, inr (short, small, is))))))))
+        says = reads e why solve-StepControlFailure.BelowMinimumStep says is (n, x, plan, y, debt, f, x', plan', y', debt', f', few, before, last, (short, small))

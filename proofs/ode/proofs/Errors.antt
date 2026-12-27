@@ -1,0 +1,611 @@
+-- The errors of `integrate`: the checks, the end of the step budget, and the turn that ends the run.
+from RattleGenerated.Prelude use ThisTarget
+mod Errors ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.errors.types use solve-SolveError
+from Rattle.ode.crate.closures use
+    impl-OdeIntegrator-N-integrate-closure-1-FnMut-members, impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members,
+    impl-OdeIntegrator-N-integrate-closure-4-FnMut-members, impl-OdeIntegrator-N-integrate-closure-6-FnOnce-members
+from Rattle.ode.crate.needs use
+    impl-OdeIntegrator-N-integrate-returns-then-is_some_and-goal,
+    impl-OdeIntegrator-N-integrate-returns-in_err-validate_scale-goal,
+    impl-OdeIntegrator-N-integrate-returns-in_err-validate_rounding-goal,
+    impl-OdeIntegrator-N-integrate-returns-goal,
+    impl-OdeIntegrator-N-integrate-returns-in_err-dydx-goal,
+    impl-OdeIntegrator-N-integrate-returns-in_err-finite-goal,
+    impl-OdeIntegrator-N-integrate-returns-then-any-goal,
+    impl-OdeIntegrator-N-integrate-returns-in_err-step-goal,
+    impl-OdeIntegrator-N-integrate-returns-then-owed-accuracy-goal,
+    impl-OdeIntegrator-N-integrate-returns-then-abs-minimum_step-goal
+from Rattle.ode.specs use
+    Accepts, Renamed, Turns, Continues, added, affordable, all_of, and_then, any_of, are_same, budget_inputs, checked, control_inputs, finite,
+    good_bound, good_rate, int, invalid, lent_bounds, no_range, own_scale, raised, rounding_check, scale_check, scale_is_good, scales, size_at, sized
+from Rattle.ode.specs.Contracts use ◌⊕◌, ◌⊖◌, ◌⊗◌
+from Rattle.ode.specs.Names use bad_budget, bad_control, bad_rounding, bad_scale
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.ode.crate.proofs.Lists use all_checks, any_checks
+from Rattle.ode.crate.proofs.Steps use both_bad, ended, passes, stops
+from Rattle.ode.crate.proofs.Run use bounds_are, inside, none_own, not_mapped, one_turn, past, three_end
+from Rattle.ode.types use Accepted, OdeIntegrator, StepControl
+from RattleFloats.Ieee use Float, is_nan, le, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from Rattle.core.specs.Traits.Iterator use Enumerates, Lifted, YieldsFirstMut, YieldsFirstRef, Zips
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `map_err` gives an `Err` only for an `Err` of the call.
+mapped {ℓ} : {A E G : Type 0} {D : Type ℓ} (P : E → G → Type ℓ) (got : Result A E) (out : Result A G) (e : G)
+    → elim got [
+        | Ok value ↦ (out ≡ Ok value) × D
+        | Err error ↦ (mapped : G) × (out ≡ Err mapped) × P error mapped
+      ] → out ≡ Err e → (a : E) × (got ≡ Err a) × P a e
+mapped P (Ok b) out e (is, _) bad = absurd (grind only (is, bad))
+mapped P (Err a) out e (m, is, made) bad = (a, refl, subst (P a) (grind only (is, bad)) made)
+
+-- ---- The checks
+
+rate_is {κ} : (P : Float → Bool → Type κ) {D : Type κ} → ((v : Float) (b : Bool) → P v b → b ≡ not (good_bound v))
+    → (rate : Option Float) (bad : Bool) → elim rate [ | some v ↦ P v bad | none ↦ (bad ≡ false) × D ] → bad ≡ not (good_rate rate)
+rate_is P law (some v) bad called = law v bad called
+rate_is P law none bad (is, _) = is
+
+mod _ {E : Type 0} (self : OdeIntegrator) (x1 x2 : Float) where
+  first_check : Bool → Bool → Bool → Result (Unit {0}) (solve-SolveError E)
+  first_check all nan rate = checked (all && not nan && rate) (invalid bad_control)
+
+  to_scale : (all nan bad : Bool) → all ≡ all_of finite (x1 ∷ x2 ∷ self.initial_step ∷ self.minimum_step ∷ []) → all ≡ true
+      → nan ≡ is_nan self.accuracy → nan ≡ false → bad ≡ not (good_rate self.rate) → bad ≡ false
+      → control_inputs {E = E} self x1 x2 ≡ and_then (scale_check self.scale) (rounding_check self.rounding)
+  to_scale all nan bad is good is' number is'' fine =
+      let a : all_of finite (x1 ∷ x2 ∷ self.initial_step ∷ self.minimum_step ∷ []) ≡ true = sym is ∙ good in
+      let b : is_nan self.accuracy ≡ false = sym is' ∙ number in
+      let c : good_rate self.rate ≡ true = grind only (is'', fine) in
+      ap (λ g. and_then (checked g (invalid bad_control)) (and_then (scale_check self.scale) (rounding_check self.rounding)))
+        (ap₂ (λ a b. a && not b && good_rate self.rate) a b ∙ c)
+
+  no_control : (all_of finite (x1 ∷ x2 ∷ self.initial_step ∷ self.minimum_step ∷ []) ≡ false) ⊎ (is_nan self.accuracy ≡ true) ⊎ (good_rate self.rate ≡ false)
+      → control_inputs {E = E} self x1 x2 ≡ Err (invalid bad_control)
+  no_control why =
+      let bad : (all_of finite (x1 ∷ x2 ∷ self.initial_step ∷ self.minimum_step ∷ []) && not (is_nan self.accuracy) && good_rate self.rate) ≡ false = elim why [
+        | inl bad ↦ grind only (bad)
+        | inr (inl nan) ↦ grind only (nan)
+        | inr (inr bad) ↦ grind only (bad)
+      ] in
+      ap (λ g. and_then (checked g (invalid bad_control)) (and_then (scale_check self.scale) (rounding_check self.rounding))) bad
+
+-- ---- A turn that ends the run
+
+failed_step {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) (self : OdeIntegrator)
+    (y dydx : List Float) (x h end : Float) (scale scale' : List Float) (r r' : Option (RefValue (List Float))) (f1 f' : F) (got got' : Result Accepted (solve-SolveError E))
+    → scale ≡ scale' → r ≡ r' → got ≡ got'
+    → Accepts post y dydx x h end self.accuracy scale (record { estimate = self.estimate; rounding = r; rate = self.rate }) f1 f' got
+    → Accepts post y dydx x h end self.accuracy scale' (record { estimate = self.estimate; rounding = r'; rate = self.rate }) f1 f' got'
+failed_step post self y dydx x h end scale scale' r r' f1 f' got got' scales_ bounds results it =
+    subst (Accepts post y dydx x h end self.accuracy scale' (record { estimate = self.estimate; rounding = r'; rate = self.rate }) f1 f') results
+      (subst (λ r. Accepts post y dydx x h end self.accuracy scale' (record { estimate = self.estimate; rounding = r; rate = self.rate }) f1 f' got) bounds
+        (subst (λ s. Accepts post y dydx x h end self.accuracy s (record { estimate = self.estimate; rounding = r; rate = self.rate }) f1 f' got) scales_ it))
+
+abbrev capped : Option (List Float) → ℕ → Float → Float
+capped scale i base = elim scale [ | none ↦ base | some lower ↦ elim (get_elem? lower i) [ | none ↦ base | some l ↦ greatest base l ] ]
+
+capped_is {κ} : (P : RefValue (List Float) → Option (RefValue Float) → Type κ) {D : Type κ} (i : ℕ)
+    → ((l : RefValue (List Float)) (got : Option (RefValue Float)) → P l got → Gets (i < length l.now) (λ x. get_elem? l.now i ≡ some x.now) got)
+    → (scale : Option (List Float)) (lent : Option (RefValue (List Float))) (got : Option (RefValue Float)) (base out : Float)
+    → scale ≡ elim lent [ | some v ↦ some v.now | none ↦ none ] → elim lent [ | some l ↦ P l got | none ↦ (got ≡ none) × D ]
+    → ((l : RefValue Float) × (got ≡ some l) × (out ≡ greatest base l.now)) ⊎ ((got ≡ none) × (out ≡ base)) → out ≡ capped scale i base
+capped_is P i law scale none got base out whose (is, _) (inl (l, other, _)) = absurd (grind only (is, other))
+capped_is P i law scale none got base out whose (is, _) (inr (_, same)) = same ∙ sym (ap (λ s. capped s i base) whose)
+capped_is P i law scale (some l) (some v) base out whose called (inl (v', is, same)) =
+    let here : v'.now ≡ v.now = grind only (is) in
+    same ∙ ap (greatest base) here ∙ sym (ap (λ g. elim g [ | none ↦ base | some l ↦ greatest base l ]) (law l (some v) called).1)
+      ∙ sym (ap (λ s. capped s i base) whose)
+capped_is P i law scale (some l) (some v) base out whose called (inr (is, _)) = absurd (grind only (is))
+capped_is P i law scale (some l) none base out whose called (inl (v', is, _)) = absurd (grind only (is))
+capped_is P i law scale (some l) none base out whose called (inr (_, same)) =
+    let misses = law l none called in
+    let gone : get_elem? l.now i ≡ none = grind only (get_elem?-eq-none, misses) in
+    same ∙ sym (ap (λ g. elim g [ | none ↦ base | some l ↦ greatest base l ]) gone) ∙ sym (ap (λ s. capped s i base) whose)
+
+not_paid : (self : OdeIntegrator) (x1 x2 : Float) (i : ℕ) (ds ys : List Float) (d y : Float) (ds' ys' : List Float) → ds ≡ d ∷ ds' → ys ≡ y ∷ ys'
+    → lt (self.accuracy ⊗ size_at self x1 x2 i y) d ≡ true → affordable self x1 x2 i ds ys ≡ false
+not_paid self x1 x2 i ds ys d y ds' ys' is is' more =
+    ap₂ (affordable self x1 x2 i) is is' ∙ ap (λ b. not b && affordable self x1 x2 (i + 1) ds' ys') more
+
+pub impl-OdeIntegrator-N-integrate-returns-then-is_some_and {𝓁} : impl-OdeIntegrator-N-integrate-returns-then-is_some_and-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-then-is_some_and generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    inl (record { lower = inr (budget, range, no_control {E = generics.E.Value} self known.args.x1 known.args.x2 (elim known.after-if-not-all-2.branch [
+        | inl w ↦ elim w.after-if-not-all-3.branch [
+            | inl v ↦ inl (sym numbers ∙ v.if-not-all.is)
+            | inr v ↦ inr (inl (sym v.is_nan.ensures.value ∙ v.if-is_nan.is))
+          ]
+        | inr w ↦
+            let bad = rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate w.is_some_and.result w.is_some_and.ensures.value in
+            inr (inr (grind only (bad, w.if-is_some_and.is)))
+      ]) ∙ ap Err (sym known.invalid-then-is_some_and.ensures.value)) })
+
+pub impl-OdeIntegrator-N-integrate-returns-in_err-validate_scale {𝓁} : impl-OdeIntegrator-N-integrate-returns-in_err-validate_scale-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-in_err-validate_scale generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    inl (record { lower = inr (budget, range, to_scale_
+        ∙ ap (λ s. and_then (scale_check s) (rounding_check self.rounding)) known.in-Some.is
+        ∙ ap (λ r. and_then r (rounding_check self.rounding)) (sym known.validate_scale.ensures.value ∙ known.in_err-validate_scale.is)) })
+
+pub impl-OdeIntegrator-N-integrate-returns-in_err-validate_rounding {𝓁} : impl-OdeIntegrator-N-integrate-returns-in_err-validate_rounding-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-in_err-validate_rounding generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    inl (record { lower = inr (budget, range, to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok
+        ∙ ap rounding_check known.in-Some-rounding.is ∙ sym known.validate_rounding.ensures.value ∙ known.in_err-validate_rounding.is) })
+
+pub impl-OdeIntegrator-N-integrate-returns {𝓁} : impl-OdeIntegrator-N-integrate-returns-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let all_turns : known.loop-f.for-counter ≡ self.max_steps = grind only (known.loop-f-test.is, known.loop-f.is-between) in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inl (record { lower = (all_turns, known.step_control_failed-2.ensures.value) }) )
+
+pub impl-OdeIntegrator-N-integrate-returns-in_err-dydx {𝓁} : impl-OdeIntegrator-N-integrate-returns-in_err-dydx-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-in_err-dydx generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let (a, got, turned) = mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_err-dydx.is in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inl (a, known.borrow-f.new
+            , subst (λ r. generics.F-FnMut.post known.loop-f.f (known.loop-f.x, record { now = known.loop-f.y }) r known.borrow-f.new) got known.f.ensures.value
+            , turned.lower.self-returns)) )
+
+pub impl-OdeIntegrator-N-integrate-returns-in_err-finite {𝓁} : impl-OdeIntegrator-N-integrate-returns-in_err-finite-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-in_err-finite generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let call = subst (λ r. generics.F-FnMut.post known.loop-f.f (known.loop-f.x, record { now = known.loop-f.y }) r known.borrow-f.new)
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is) known.f.ensures.value in
+    let (bad, why) = stops _ _ _ (sym known.finite.ensures.value ∙ known.in_err-finite.is) in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inr (inl (known.in_ok-dydx.field-0, known.borrow-f.new, call, bad, why))) )
+
+pub impl-OdeIntegrator-N-integrate-returns-then-any {𝓁} : impl-OdeIntegrator-N-integrate-returns-then-any-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-then-any generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let good = passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is) in
+    let call = subst (λ r. generics.F-FnMut.post known.loop-f.f (known.loop-f.x, record { now = known.loop-f.y }) r known.borrow-f.new)
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is) known.f.ensures.value in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let any = any_checks (impl-OdeIntegrator-N-integrate-closure-4-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post is_nan
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_nan.ensures)
+          _ _ _ _ known.any.ensures.value
+        ∙ ap (any_of is_nan) (known.iter-2.ensures.value ∙ sizes) in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inr (inr (inl (known.in_ok-dydx.field-0, known.borrow-f.new, call, good, sym any ∙ known.if-any.is, refl)))) )
+
+pub impl-OdeIntegrator-N-integrate-returns-in_err-step {𝓁} : impl-OdeIntegrator-N-integrate-returns-in_err-step-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-in_err-step generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let good = passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is) in
+    let call = subst (λ r. generics.F-FnMut.post known.loop-f.f (known.loop-f.x, record { now = known.loop-f.y }) r known.borrow-f.new)
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is) known.f.ensures.value in
+    let ends = ap (λ e. lt (int 0) ((e ⊖ known.args.x2) ⊗ (e ⊖ known.args.x1))) (sym known.end.is) in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let any = any_checks (impl-OdeIntegrator-N-integrate-closure-4-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post is_nan
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_nan.ensures)
+          _ _ _ _ known.any.ensures.value
+        ∙ ap (any_of is_nan) (known.iter-2.ensures.value ∙ sizes) in
+    let (e', got, turned) = mapped _ _ _ _ known.map_err-step.ensures.value known.in_err-step.is in
+    let it = turned.lower in
+    let named : Renamed generics.E-EvalError.passes e' known.in_err-step.field-0 = elim it.after-match-e.branch [
+          | inl w ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym w.in-InvalidInput.is)
+              (inl (grind only (w.eq.ensures, w.if-eq.is), it.self-returns ∙ w.value-is ∙ w.step_control_failed.ensures.value))
+          | inr (inl w) ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym w.in-Eval.is)
+              (it.self-returns ∙ w.value-is ∙ w.call_failed.ensures.value)
+          | inr (inr w) ↦ elim w.match-e.branch [
+              | inl v ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym v.in-InvalidInput.is)
+                  (inr (grind only (v.eq.ensures, v.if-eq.is), it.self-returns ∙ w.value-is ∙ v.in-InvalidInput.is))
+              | inr v ↦ elim v.in_default.is [
+                  | inl d ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym d.is) (it.self-returns ∙ w.value-is ∙ d.is)
+                  | inr (inl d) ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym d.is) (it.self-returns ∙ w.value-is ∙ d.is)
+                  | inr (inr d) ↦ subst (λ t. Renamed generics.E-EvalError.passes t known.in_err-step.field-0) (sym d.is) (it.self-returns ∙ w.value-is ∙ d.is)
+                ]
+            ]
+        ] in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inr (inr (inr (inl (known.in_ok-dydx.field-0, known.borrow-f.new, known.if-end-ZERO.h, known.if-end-ZERO.end, known.borrow-step_in.new, e', call, good
+            , sym any ∙ known.if-any.is
+            , (elim known.if-end-ZERO.branch [
+            | inl way ↦ past _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) (way.h-is ∙ way.h.is) way.end-is
+            | inr way ↦ inside _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) way.h-is (way.end-is ∙ known.end.is)
+          ])
+            , failed_step generics.F-FnMut.post self _ _ _ _ _ _ _ _ _ _ _ _ _ sizes (bounds_are _ _ known.as_ref.ensures.value) got known.step_in.ensures.value
+            , named))))) )
+
+pub impl-OdeIntegrator-N-integrate-returns-then-owed-accuracy {𝓁} : impl-OdeIntegrator-N-integrate-returns-then-owed-accuracy-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-then-owed-accuracy generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let ends = ap (λ e. lt (int 0) ((e ⊖ known.args.x2) ⊗ (e ⊖ known.args.x1))) (sym known.end.is) in
+    let (same, back) = known.loop-total.invariant.lower in
+    let (no_old, no_new, no_value) = ended {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) known.loop-total.total-iterator r known.borrow-next-2.new)
+            known.in-None-next-3.is known.next-2.ensures.value) same in
+    let lent = known.iter_mut-2.ensures.value.0 in
+    let paid : known.borrow-iter_mut-2.new ≡ added known.loop-f.debt known.in_ok-step.field-0.owed =
+          sym (ap (λ z. z.rest.new) known.zip-3.ensures.left ∙ ap (λ z. z.new) lent)
+          ∙ back (no_new ∙ sym (ap (λ l. added l known.loop-total.total-iterator.right) no_old))
+          ∙ ap₂ added (ap (λ z. z.rest.old) known.zip-3.ensures.left ∙ ap (λ z. z.old) lent) known.zip-3.ensures.right in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let turn = one_turn generics.F-FnMut.post known.args.self.now known.args.x1 known.args.x2 known.loop-f.x known.loop-f.h _ _ _ _ _ _ _ _ _ _ known.loop-f.debt known.borrow-iter_mut-2.new _ _
+          known.f.ensures.value
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is)
+          (passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is))
+          (elim known.if-end-ZERO.branch [
+            | inl way ↦ past _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) (way.h-is ∙ way.h.is) way.end-is
+            | inr way ↦ inside _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) way.h-is (way.end-is ∙ known.end.is)
+          ])
+          known.step_in.ensures.value
+          (not_mapped _ _ _ _ known.map_err-step.ensures.value known.in_ok-step.is) refl refl (bounds_are _ _ known.as_ref.ensures.value) sizes paid in
+    let (_, _, tested) = known.loop-i.invariant.lower in
+    let next = subst (λ r. Enumerates (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-i.i-iterator r known.borrow-next-then-x-ZERO.new)
+          known.in-Some-next-4.is known.next-then-x-ZERO.ensures.value in
+    let place : known.in-Some-next-4.field-0.0 ≡ known.loop-i.i-iterator.count = next.1 in
+    let all = ap (λ e. e.source) known.enumerate.ensures.value in
+    let from_debt = ap (λ z. z.left) all ∙ known.zip-then-x-ZERO.ensures.left ∙ known.iter-then-x-ZERO.ensures.value in
+    let from_values = ap (λ z. z.right) all ∙ known.zip-then-x-ZERO.ensures.right in
+    let base : known.after-match-rate.size ≡ elim self.rate [
+          | none ↦ abs known.in-Some-next-4.field-0.1.1.now
+          | some rate ↦ abs known.in-Some-next-4.field-0.1.1.now ⊕ rate ⊗ abs (known.args.x2 ⊖ known.args.x1) ] = elim known.after-match-rate.branch [
+          | inl w ↦ w.size-is ∙ w.size.is ∙ ap₂ (λ a b. a ⊕ w.in-Some-rate.field-0 ⊗ b) known.abs-size.ensures.value w.abs-in-Some.ensures.value
+              ∙ sym (ap (λ r. elim r [ | none ↦ abs known.in-Some-next-4.field-0.1.1.now
+                  | some rate ↦ abs known.in-Some-next-4.field-0.1.1.now ⊕ rate ⊗ abs (known.args.x2 ⊖ known.args.x1) ]) w.in-Some-rate.is)
+          | inr w ↦ w.size-is ∙ known.abs-size.ensures.value
+              ∙ sym (ap (λ r. elim r [ | none ↦ abs known.in-Some-next-4.field-0.1.1.now
+                  | some rate ↦ abs known.in-Some-next-4.field-0.1.1.now ⊕ rate ⊗ abs (known.args.x2 ⊖ known.args.x1) ]) w.in-None-rate.is)
+        ] in
+    let size : known.after-match-and_then.size ≡ size_at self known.args.x1 known.args.x2 known.in-Some-next-4.field-0.0 known.in-Some-next-4.field-0.1.1.now =
+          capped_is ((impl-OdeIntegrator-N-integrate-closure-6-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post
+              record { i = record { now = known.in-Some-next-4.field-0.0 } }) known.in-Some-next-4.field-0.0
+            (λ l got turned. subst (Gets (known.in-Some-next-4.field-0.0 < length l.now) (λ x. get_elem? l.now known.in-Some-next-4.field-0.0 ≡ some x.now))
+              (sym turned.lower.self-returns) turned.lower.get.ensures)
+            self.scale known.as_ref-then-x-ZERO.result known.and_then.result known.after-match-rate.size _ known.as_ref-then-x-ZERO.ensures.value known.and_then.ensures.value
+            (elim known.after-match-and_then.branch [
+              | inl w ↦ inl (w.in-Some-and_then.field-0, w.in-Some-and_then.is, w.size-is ∙ w.max-size.ensures.value)
+              | inr w ↦ inr (w.in-None-and_then.is, w.size-is)
+            ])
+          ∙ ap (capped self.scale known.in-Some-next-4.field-0.0) base in
+    let more = ap (λ s. lt (self.accuracy ⊗ s) known.in-Some-next-4.field-0.1.0.now) (sym size) ∙ known.if-owed-accuracy.is in
+    let owes = not_paid self known.args.x1 known.args.x2 known.loop-i.i-iterator.count _ _ _ known.in-Some-next-4.field-0.1.1.now _ _ next.0.0.lower next.0.1.lower
+          (ap (λ i. lt (self.accuracy ⊗ size_at self known.args.x1 known.args.x2 i known.in-Some-next-4.field-0.1.1.now) known.in-Some-next-4.field-0.1.0.now) (sym place) ∙ more) in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inr (inr (inr (inr (known.in_ok-step.field-0.x, known.in_ok-step.field-0.next, known.in_ok-step.field-0.values, known.borrow-iter_mut-2.new, known.borrow-step_in.new
+            , turn, inl (known.if-x-ZERO.is
+              , ap₂ (affordable self known.args.x1 known.args.x2 0) (sym from_debt) (sym from_values) ∙ sym tested ∙ owes
+              , known.step_control_failed.ensures.value)))))) )
+
+pub impl-OdeIntegrator-N-integrate-returns-then-abs-minimum_step {𝓁} : impl-OdeIntegrator-N-integrate-returns-then-abs-minimum_step-goal {𝓁}
+impl-OdeIntegrator-N-integrate-returns-then-abs-minimum_step generics known =
+    let self = known.args.self.now in
+    let budget : budget_inputs {E = generics.E.Value} self generics.N ≡ Ok tt =
+          grind only (known.if-max_steps-gt1000000.is, known.is_finite.ensures.value, known.if-not-is_finite.is, known.if-gt4096.is) in
+    let range : no_range self known.args.x1 known.args.x2 ≡ false =
+          grind only (known.are_same.ensures.value, known.if-are_same.is, known.are_same-else-are_same.ensures.value, known.if-are_same-else-are_same.is) in
+    let numbers = all_checks (impl-OdeIntegrator-N-integrate-closure-1-FnMut-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post finite
+          (λ f g x b turned. turned.lower.self-returns ∙ turned.lower.is_finite.ensures)
+          _ _ _ _ known.all.ensures.value
+        ∙ ap (all_of finite) known.iter.ensures.value in
+    let to_scale_ = to_scale {E = generics.E.Value} self known.args.x1 known.args.x2 _ _ _ numbers known.if-not-all.is known.is_nan.ensures.value known.if-is_nan.is
+          (rate_is ((impl-OdeIntegrator-N-integrate-closure-2-FnOnce-members {𝓁} generics.N generics.E.Value generics.F.Value generics.E-EvalError generics.E-Drop generics.F-FnMut generics.F-Drop _).post record { })
+              (λ v b turned. turned.lower.self-returns ∙ ap not (grind only (turned.lower.is_finite.ensures, turned.lower.after-if-is_finite)))
+              self.rate known.is_some_and.result known.is_some_and.ensures.value) known.if-is_some_and.is in
+    let scale_ok : scale_check {E = generics.E.Value} self.scale ≡ Ok tt = elim known.after-match-scale.branch [
+          | inl w ↦ ap scale_check w.in-Some.is ∙ sym w.validate_scale.ensures.value ∙ w.in_ok-validate_scale.is
+          | inr w ↦ ap scale_check w.in-None.is
+        ] in
+    let bounds_ok : rounding_check {E = generics.E.Value} self.rounding ≡ Ok tt = elim known.after-match-rounding.branch [
+          | inl w ↦ ap rounding_check w.in-Some-rounding.is ∙ sym w.validate_rounding.ensures.value ∙ w.in_ok-validate_rounding.is
+          | inr w ↦ ap rounding_check w.in-None-rounding.is
+        ] in
+    let controls = to_scale_ ∙ ap (λ r. and_then r (rounding_check self.rounding)) scale_ok ∙ bounds_ok in
+    let (counted, bound, before, goes) = known.loop-f.invariant in
+    let ends = ap (λ e. lt (int 0) ((e ⊖ known.args.x2) ⊗ (e ⊖ known.args.x1))) (sym known.end.is) in
+    let (same, back) = known.loop-total.invariant.lower in
+    let (no_old, no_new, no_value) = ended {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) known.loop-total.total-iterator r known.borrow-next-2.new)
+            known.in-None-next-3.is known.next-2.ensures.value) same in
+    let lent = known.iter_mut-2.ensures.value.0 in
+    let paid : known.borrow-iter_mut-2.new ≡ added known.loop-f.debt known.in_ok-step.field-0.owed =
+          sym (ap (λ z. z.rest.new) known.zip-3.ensures.left ∙ ap (λ z. z.new) lent)
+          ∙ back (no_new ∙ sym (ap (λ l. added l known.loop-total.total-iterator.right) no_old))
+          ∙ ap₂ added (ap (λ z. z.rest.old) known.zip-3.ensures.left ∙ ap (λ z. z.old) lent) known.zip-3.ensures.right in
+    let (even_y, even_d, own_back) = known.loop-s.invariant.lower in
+    let (none_s, none_new) = three_end {1 ⊔ 𝓁} _ _
+          (subst (λ r. Zips (Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef)) (Lifted YieldsFirstRef) known.loop-s.s-iterator r known.borrow-next.new)
+            known.in-None-next.is known.next.ensures.value) even_y even_d in
+    let firsts = ap (λ z. z.left) known.zip-2.ensures.left in
+    let own : known.borrow-iter_mut.new ≡ own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          sym (ap (λ z. z.left.rest.new) known.zip-2.ensures.left ∙ ap (λ z. z.rest.new) known.zip.ensures.left ∙ ap (λ z. z.new) known.iter_mut.ensures.value.0)
+          ∙ own_back (none_new ∙ sym (none_own _ _ _ _ _ (sym (ap length none_s) ∙ even_y)))
+          ∙ ap₂ (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h)
+              (ap (λ z. z.right) known.zip-2.ensures.left ∙ known.zip.ensures.right) known.zip-2.ensures.right in
+    let sizes : known.after-match-scale-2.scale ≡ scales known.args.self.now known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0 =
+          elim known.after-match-scale-2.branch [
+            | inl way ↦
+                let (even, back) = way.loop-s-in-Some.invariant.lower in
+                let (no_old, no_new, _) = ended {1 ⊔ 𝓁} _ _
+                      (subst (λ r. Zips (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) way.loop-s-in-Some.s-iterator r way.borrow-next-in-Some.new)
+                        way.in-None-next-2.is way.next-in-Some.ensures.value) even in
+                let lent = way.iter_mut-in-Some.ensures.value.0 in
+                way.scale-is ∙ sym (ap (λ z. z.rest.new) way.zip-in-Some.ensures.left ∙ ap (λ z. z.new) lent)
+                ∙ back (no_new ∙ sym (ap (λ l. raised l way.loop-s-in-Some.s-iterator.right) no_old))
+                ∙ ap₂ raised (ap (λ z. z.rest.old) way.zip-in-Some.ensures.left ∙ ap (λ z. z.old) lent ∙ own) way.zip-in-Some.ensures.right
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-Some-scale.is)
+            | inr way ↦ way.scale-is ∙ own
+                ∙ sym (ap (λ o. sized o (own_scale known.args.self.now.rate known.args.self.now.tiny known.loop-f.h known.loop-f.y known.in_ok-dydx.field-0))
+                    way.in-None-scale.is)
+          ] in
+    let turn = one_turn generics.F-FnMut.post known.args.self.now known.args.x1 known.args.x2 known.loop-f.x known.loop-f.h _ _ _ _ _ _ _ _ _ _ known.loop-f.debt known.borrow-iter_mut-2.new _ _
+          known.f.ensures.value
+          (not_mapped _ _ _ _ known.map_err-dydx.ensures.value known.in_ok-dydx.is)
+          (passes _ _ _ (sym known.finite.ensures.value ∙ known.in_ok-finite.is))
+          (elim known.if-end-ZERO.branch [
+            | inl way ↦ past _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) (way.h-is ∙ way.h.is) way.end-is
+            | inr way ↦ inside _ _ _ _ _ _ (ends ∙ way.if-end-ZERO.is) way.h-is (way.end-is ∙ known.end.is)
+          ])
+          known.step_in.ensures.value
+          (not_mapped _ _ _ _ known.map_err-step.ensures.value known.in_ok-step.is) refl refl (bounds_are _ _ known.as_ref.ensures.value) sizes paid in
+    inr ( known.loop-f.for-counter, known.loop-f.x, known.loop-f.h, known.loop-f.y, known.loop-f.debt, known.loop-f.f, budget, range, controls, before, goes
+        , inr (known.loop-f-test.is, inr (inr (inr (inr (known.in_ok-step.field-0.x, known.in_ok-step.field-0.next, known.in_ok-step.field-0.values, known.borrow-iter_mut-2.new, known.borrow-step_in.new
+            , turn, inr (known.if-x-ZERO.is
+              , ap (λ a. le a self.minimum_step) (sym known.abs-2.ensures.value) ∙ known.if-abs-minimum_step.is
+              , known.step_control_failed-then-abs-minimum_step.ensures.value)))))) )
+
