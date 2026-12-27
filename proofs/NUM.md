@@ -41,7 +41,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-In work: the accuracy of the Jacobi solver (lane `jacobi2`), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
+In work: a repair of the tangent in `Matrix::jacobi` (lane `jacobi3`, SCX branch `num-jacobi-small-turn`, local), and the new texts of the SCX pull requests #898 and #899 (`num-crossing` `9f7c3056` and `num-dense3` `08a894d3`, complete) and #950 (`num-inv950` `a67dd51c`, complete, and the lane
 `svd950`). These four wait for the landing. After the landing, `to_unit_size` in `dense` gets the promise `IsScaledBy` of `rational` in place of `Unknown`. All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`,
 `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -162,6 +162,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
+- `Matrix::jacobi` (repeated with the real Rust code): `is_zero((h.abs() + g) - h.abs())` is true for each entry below about 1e-14, thus `t = x / h` can be very large. A 5x5
+  matrix with entries below 1.7e-8 (the block [[2e-12, 1e-14], [1e-14, 2.0000000000000004e-12]] and a 3x3 block that needs four sweeps) gives `Ok` with the values
+  +-0.2476. For 3 rows the accuracy is proved (`JacobiResult`) with the condition `Gentle`, which is proved for at most three sweeps. No bad case with 3 rows is known.
 - `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
 - `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
