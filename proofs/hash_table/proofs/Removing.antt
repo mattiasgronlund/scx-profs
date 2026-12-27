@@ -1,0 +1,289 @@
+-- The table after one record goes out of its bucket.
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, length, refl, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.hash_table.crate.proofs.Paths use
+    Different, Link, Path, Search, apart, cut, in_back, in_either, in_front, in_without, is_in, join, keep_path, look, look_at, look_back, look_keep, look_other, look_same,
+    no_twice, one_path, search_found, to_chain, to_path
+from Rattle.hash_table.crate.proofs.Slots use past
+from Rattle.hash_table.crate.proofs.Unlinking use Buckets, Counts, Firsts, buckets_on, first_own, firsts_go, firsts_stay, only, order, second_own
+from Rattle.hash_table.specs.Contracts use Bucket, Chain, Held, Heads, In, Linked, Tidy, facts, gone, in_bucket, in_used, without
+from Rattle.hash_table.types use BucketItem, HashTable
+from native.List use get_elem?, length-set, set
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub owner : BucketItem → Option ℕ
+owner r = r.bucket_index
+
+abbrev pub Heads_of : HashTable → Link
+Heads_of t c = get_elem? t.buckets c
+
+abbrev pub Sound : HashTable → Type 0
+Sound t = Buckets (Heads_of t) (look in_bucket t.bucket_items) (look owner t.bucket_items) × Firsts (Heads_of t) (look in_used t.bucket_items) t.used_buckets t.used_bucket_count
+
+pub to_sound : (t : HashTable) → Linked t.buckets t.bucket_items t.used_buckets t.used_bucket_count → Sound t
+to_sound t (buckets, (u, (walk, has, every), count, _), _) =
+    ((λ c s at. let (l, (path, own, all)) = buckets c s at in
+          (l, to_path in_bucket t.bucket_items s l path,
+            (λ k k_in. let (r, r_at, is) = own k k_in in look_at owner t.bucket_items k r r_at ∙ ap (λ v. Some v) is),
+            λ k k_own. all k (look_back owner t.bucket_items k (Some c) k_own))),
+      (u, to_path in_used t.bucket_items t.used_buckets u walk, has, (λ k c at. every k (c, at)), count))
+
+pub from_sound : (t : HashTable) → t.used_bucket_count ≤ length t.bucket_items
+    → ((c k : ℕ) → look owner t.bucket_items k ≡ Some (Some c) → c < length t.buckets)
+    → Sound t → Linked t.buckets t.bucket_items t.used_buckets t.used_bucket_count
+from_sound t low inside (buckets, (u, path, has, every, count)) =
+    ((λ c s at. let (l, way, own, all) = buckets c s at in
+          (l, (to_chain in_bucket t.bucket_items s l way,
+            (λ k k_in. look_back owner t.bucket_items k (Some c) (own k k_in)),
+            λ k held. all k (look_at owner t.bucket_items k held.0 held.1 ∙ ap (λ v. Some v) held.2)))),
+      (u, (to_chain in_used t.bucket_items t.used_buckets u path, has, λ k head. every k head.0 head.1), count, low),
+      λ c k (r, r_at, is). inside c k (look_at owner t.bucket_items k r r_at ∙ ap (λ v. Some v) is))
+
+-- The order of the walks, without the record i.
+abbrev pub Order : HashTable → HashTable → Link → ℕ → Type 0
+Order t t2 g i =
+    (c : ℕ) (s : Option ℕ) (l : List ℕ) → get_elem? t.buckets c ≡ Some s → Path (look in_bucket t.bucket_items) s l None
+    → (s' : Option ℕ) × (get_elem? t2.buckets c ≡ Some s') × Path g s' (without i l) None
+
+-- The links of `t2` go past the record i. The record i itself has not changed.
+abbrev pub Past : HashTable → HashTable → ℕ → Type 0
+Past t t2 i =
+    (length t2.buckets ≡ length t.buckets) × (length t2.bucket_items ≡ length t.bucket_items) × (t2.capacity ≡ t.capacity)
+    × (t2.removed_bucket_item_count ≡ t.removed_bucket_item_count) × (t2.used_bucket_count ≤ t.used_bucket_count)
+    × ((k : ℕ) → look facts t2.bucket_items k ≡ look facts t.bucket_items k)
+    × ((g h own : Link)
+        → ((k : ℕ) → k ≢ i → g k ≡ look in_bucket t2.bucket_items k) → ((k : ℕ) → k ≢ i → h k ≡ look in_used t2.bucket_items k)
+        → own i ≡ Some None → ((k : ℕ) → k ≢ i → own k ≡ look owner t.bucket_items k)
+        → Buckets (Heads_of t2) g own × Firsts (Heads_of t2) h t2.used_buckets t2.used_bucket_count × Order t t2 g i)
+
+pub same_heads : (heads g own : Link) → Buckets heads g own → (c d k : ℕ) → heads c ≡ Some (Some k) → heads d ≡ Some (Some k) → c ≡ d
+same_heads heads g own it c d k p q =
+    some-injective c d (some-injective (Some c) (Some d) (sym (first_own heads g own it c k p) ∙ first_own heads g own it d k q))
+
+mod _ (t : HashTable) (sound : Sound t) (i b : ℕ) (x : Option ℕ) (s : Option ℕ) (at : get_elem? t.buckets b ≡ Some s)
+    (here : look owner t.bucket_items i ≡ Some (Some b)) (link : look in_bucket t.bucket_items i ≡ Some x) where
+  -- The record c before i gets the link of i.
+  pub past_inner : (l : List ℕ) (c : ℕ) (r : BucketItem) (t2 : HashTable) → s ≢ Some i
+      → Path (look in_bucket t.bucket_items) s l None → Search (look in_bucket t.bucket_items) s l i (Some c)
+      → get_elem? t.bucket_items c ≡ Some r → r.next_bucket_item ≡ Some i
+      → t2 ≡ record t { bucket_items = set t.bucket_items c (record r { next_bucket_item = x }) }
+      → Past t t2 i
+  past_inner l c r t2 other path search r_at next is =
+      let g0 = look in_bucket t.bucket_items in
+      let (a, p, parts, front) = search_found g0 s l i c search (look_at in_bucket t.bucket_items c r r_at ∙ ap (λ v. Some v) next) in
+      let whole = subst (λ m. Path g0 s m None) parts path in
+      let diff = no_twice g0 s ((a ++ c ∷ []) ++ i ∷ p) whole in
+      let (no_a, _, _) = apart (a ++ c ∷ []) p i diff in
+      let new = record r { next_bucket_item = x } in
+      let items : t2.bucket_items ≡ set t.bucket_items c new = ap (λ v. v.bucket_items) is in
+      let c_not : c ≢ i = λ e. no_a (in_back a (c ∷ []) i (inl (sym e))) in
+      let c_not_a : In c a → ⊥ = λ c_in. (apart a (i ∷ p) c (subst (λ m. Different m) (sym (one a c (i ∷ p))) diff)).0 c_in in
+      (ap (λ v. length v.buckets) is, ap length items ∙ length-set t.bucket_items c new, ap (λ v. v.capacity) is,
+        ap (λ v. v.removed_bucket_item_count) is, omega (ap (λ v. v.used_bucket_count) is),
+        (λ k. ap (λ m. look facts m k) items ∙ look_keep facts t.bucket_items c new r r_at refl k),
+        λ g h own gs hs gone_i owns.
+          let heads : (d : ℕ) → get_elem? t2.buckets d ≡ get_elem? t.buckets d = λ d. ap (λ v. get_elem? v.buckets d) is in
+          let g_other : (k : ℕ) → k ≢ i → k ≢ c → g k ≡ g0 k =
+                λ k ki kc. gs k ki ∙ ap (λ m. look in_bucket m k) items ∙ look_other in_bucket t.bucket_items c new k kc in
+          let g_c : g c ≡ Some x = gs c c_not ∙ ap (λ m. look in_bucket m c) items ∙ look_same in_bucket t.bucket_items c new r r_at in
+          let new_front = join g s (Some c) x a (c ∷ [])
+                (keep_path g0 g s (Some c) a (λ k k_in. g_other k (λ e. no_a (in_front a (c ∷ []) i (subst (λ v. In v a) e k_in)))
+                        (λ e. c_not_a (subst (λ v. In v a) e k_in))) front) (x, refl, g_c, refl) in
+          let keeps : (k : ℕ) → k ≢ i → (In k (a ++ c ∷ []) → ⊥) → g k ≡ g0 k = λ k ki kn. g_other k ki (λ e. kn (in_back a (c ∷ []) k (inl e))) in
+          let own0 = look owner t.bucket_items in
+          (buckets_on (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns (λ d _. heads d)
+              (a ++ c ∷ []) p whole s (heads b ∙ at) new_front keeps,
+            subst (Firsts (Heads_of t2) h t2.used_buckets) (sym (ap (λ v. v.used_bucket_count) is))
+              (subst (λ u. Firsts (Heads_of t2) h u t.used_bucket_count) (sym (ap (λ v. v.used_buckets) is))
+                (firsts_stay (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns (λ d _. heads d)
+                  (look in_used t.bucket_items) h t.used_buckets t.used_bucket_count other heads
+                  (λ k ki. hs k ki ∙ ap (λ m. look in_used m k) items ∙ look_keep in_used t.bucket_items c new r r_at refl k) sound.1)),
+            order (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns (λ d _. heads d)
+              (a ++ c ∷ []) p whole s (heads b ∙ at) new_front keeps))
+    where
+      one : (a : List ℕ) (c : ℕ) (m : List ℕ) → a ++ c ∷ m ≡ (a ++ c ∷ []) ++ m
+      one [] _ _ = refl
+      one (k ∷ a) c m = ap (λ l. k ∷ l) (one a c m)
+
+  -- The record i is the first one of its bucket.
+  pub past_first : (t2 : HashTable) → s ≡ Some i → t2.buckets ≡ set t.buckets b x
+      → (length t2.bucket_items ≡ length t.bucket_items) → (t2.capacity ≡ t.capacity) → (t2.removed_bucket_item_count ≡ t.removed_bucket_item_count)
+      → ((k : ℕ) → look facts t2.bucket_items k ≡ look facts t.bucket_items k)
+      → ((k : ℕ) → look in_bucket t2.bucket_items k ≡ look in_bucket t.bucket_items k)
+      → (a p : List ℕ) (u : Option ℕ) → look in_used t.bucket_items i ≡ Some u → Path (look in_used t.bucket_items) t.used_buckets (a ++ i ∷ p) None
+      → Path (look in_used t2.bucket_items) t2.used_buckets (a ++ only x) u
+      → ((k : ℕ) → (In k (a ++ only x) → ⊥) → look in_used t2.bucket_items k ≡ look in_used t.bucket_items k)
+      → Counts x t.used_bucket_count t2.used_bucket_count
+      → Past t t2 i
+  past_first t2 first buckets size room count same links a p u u_at whole front keeps counts =
+      let g0 = look in_bucket t.bucket_items in
+      let own0 = look owner t.bucket_items in
+      let (l, path, _, _) = sound.0 b s at in
+      let (q, l_is) = headed g0 l (subst (λ v. Path g0 v l None) first path) in
+      let whole_b : Path g0 s (i ∷ q) None = subst (λ m. Path g0 s m None) l_is path in
+      let others : (d : ℕ) → d ≢ b → get_elem? t2.buckets d ≡ get_elem? t.buckets d =
+            λ d differs. ap (λ m. get_elem? m d) buckets ∙ at_set_other t.buckets b d x differs in
+      let b_new : get_elem? t2.buckets b ≡ Some x = ap (λ m. get_elem? m b) buckets ∙ at_set_same t.buckets b x (at_bound t.buckets b at) in
+      let (no_a, _, _) = apart a p i (no_twice (look in_used t.bucket_items) t.used_buckets (a ++ i ∷ p) whole) in
+      let not_i : (k : ℕ) → In k (a ++ only x) → k ≢ i = λ k k_in e. elim (in_either a (only x) k k_in) [
+        | inl k_a ↦ no_a (subst (λ v. In v a) e k_a)
+        | inr k_o ↦ only_not x link k k_o e
+      ] in
+      (ap length buckets ∙ length-set t.buckets b x, size, room, count, lower x t.used_bucket_count t2.used_bucket_count counts, same,
+        λ g h own gs hs gone_i owns.
+          let g_keeps : (k : ℕ) → k ≢ i → (In k [] → ⊥) → g k ≡ g0 k = λ k ki _. gs k ki ∙ links k in
+          (buckets_on (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns others [] q whole_b x b_new refl g_keeps,
+            firsts_go (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns others
+              (look in_used t.bucket_items) h t.used_buckets t2.used_buckets t.used_bucket_count t2.used_bucket_count first b_new a p u u_at whole
+              (keep_path (look in_used t2.bucket_items) h t2.used_buckets u (a ++ only x) (λ k k_in. hs k (not_i k k_in)) front)
+              (λ k ki kn. hs k ki ∙ keeps k kn) counts sound.1,
+            order (Heads_of t) (Heads_of t2) g0 g own0 own sound.0 i b x s at here link gone_i owns others [] q whole_b x b_new refl g_keeps))
+    where
+      headed : (g : Link) (l : List ℕ) → Path g (Some i) l None → (q : List ℕ) × (l ≡ i ∷ q)
+      headed _ [] stop = absurd (grind only stop)
+      headed _ (j ∷ q) (_, start, _, _) = (q, ap (λ v. v ∷ q) (sym (some-injective i j start)))
+
+      lower : (x : Option ℕ) (old new : ℕ) → Counts x old new → new ≤ old
+      lower (Some _) _ _ is = omega is
+      lower None _ _ is = omega is
+
+      only_not : (y : Option ℕ) → look in_bucket t.bucket_items i ≡ Some y → (k : ℕ) → In k (only y) → k ≢ i
+      only_not None _ _ never = absurd never
+      only_not (Some n) l_at k (inl e) = λ same_k.
+          (second_own (Heads_of t) (look in_bucket t.bucket_items) (look owner t.bucket_items) sound.0 b i n (at ∙ ap (λ v. Some v) first) l_at).1 (sym e ∙ same_k)
+      only_not (Some _) _ _ (inr never) = absurd never
+
+-- The four ways to take the first record of a bucket out. The record n after it becomes the first one, if there is one.
+mod _ (t : HashTable) (sound : Sound t) (i b : ℕ) (u : Option ℕ) (at : get_elem? t.buckets b ≡ Some (Some i))
+    (here : look owner t.bucket_items i ≡ Some (Some b)) (u_at : look in_used t.bucket_items i ≡ Some u) where
+  h0 : Link
+  h0 = look in_used t.bucket_items
+
+  used_front : t.used_buckets ≡ Some i → (p : List ℕ) × Path (look in_used t.bucket_items) t.used_buckets (i ∷ p) None
+  used_front first =
+      let (l, path, _, _, _) = sound.1 in
+      let (q, is) = headed l (subst (λ v. Path (look in_used t.bucket_items) v l None) first path) in
+      (q, subst (λ m. Path (look in_used t.bucket_items) t.used_buckets m None) is path)
+    where
+      headed : (l : List ℕ) → Path (look in_used t.bucket_items) (Some i) l None → (q : List ℕ) × (l ≡ i ∷ q)
+      headed [] stop = absurd (grind only stop)
+      headed (j ∷ q) (_, start, _, _) = (q, ap (λ v. v ∷ q) (sym (some-injective i j start)))
+
+  pub past_used_none : (t2 : HashTable) (m : ℕ) → look in_bucket t.bucket_items i ≡ Some None → t.used_buckets ≡ Some i → suc m ≡ t.used_bucket_count
+      → t2 ≡ record t { buckets = set t.buckets b None; used_buckets = u; used_bucket_count = m }
+      → Past t t2 i
+  past_used_none t2 m link first count is =
+      let (p, whole) = used_front first in
+      let items : t2.bucket_items ≡ t.bucket_items = ap (λ v. v.bucket_items) is in
+      past_first t sound i b None (Some i) at here link t2 refl (ap (λ v. v.buckets) is) (ap length items) (ap (λ v. v.capacity) is)
+        (ap (λ v. v.removed_bucket_item_count) is) (λ k. ap (λ m. look facts m k) items) (λ k. ap (λ m. look in_bucket m k) items)
+        [] p u u_at whole (ap (λ v. v.used_buckets) is) (λ k _. ap (λ m. look in_used m k) items) (ap suc (ap (λ v. v.used_bucket_count) is) ∙ count)
+
+  pub past_used_some : (t2 : HashTable) (n : ℕ) (r : BucketItem) → look in_bucket t.bucket_items i ≡ Some (Some n) → t.used_buckets ≡ Some i
+      → get_elem? t.bucket_items n ≡ Some r
+      → t2 ≡ record t {
+          buckets = set t.buckets b (Some n); bucket_items = set t.bucket_items n (record r { next_used_bucket = u }); used_buckets = Some n }
+      → Past t t2 i
+  past_used_some t2 n r link first r_at is =
+      let (p, whole) = used_front first in
+      let new = record r { next_used_bucket = u } in
+      let items : t2.bucket_items ≡ set t.bucket_items n new = ap (λ v. v.bucket_items) is in
+      past_first t sound i b (Some n) (Some i) at here link t2 refl (ap (λ v. v.buckets) is) (ap length items ∙ length-set t.bucket_items n new)
+        (ap (λ v. v.capacity) is) (ap (λ v. v.removed_bucket_item_count) is)
+        (λ k. ap (λ m. look facts m k) items ∙ look_keep facts t.bucket_items n new r r_at refl k)
+        (λ k. ap (λ m. look in_bucket m k) items ∙ look_keep in_bucket t.bucket_items n new r r_at refl k)
+        [] p u u_at whole
+        (u, ap (λ v. v.used_buckets) is, ap (λ m. look in_used m n) items ∙ look_same in_used t.bucket_items n new r r_at, refl)
+        (λ k not. ap (λ m. look in_used m k) items ∙ look_other in_used t.bucket_items n new k (λ e. not (inl e)))
+        (ap (λ v. v.used_bucket_count) is)
+
+  -- The record c is before i in the used list.
+  mod _ (l : List ℕ) (c : ℕ) (rc : BucketItem) (path : Path (look in_used t.bucket_items) t.used_buckets l None)
+      (search : Search (look in_used t.bucket_items) t.used_buckets l i (Some c)) (c_at : get_elem? t.bucket_items c ≡ Some rc)
+      (next : rc.next_used_bucket ≡ Some i) where
+    before_i : (a p : List ℕ) × Path (look in_used t.bucket_items) t.used_buckets ((a ++ c ∷ []) ++ i ∷ p) None
+        × Path (look in_used t.bucket_items) t.used_buckets a (Some c) × (In c a → ⊥)
+    before_i =
+        let (a, p, is, front) = search_found (look in_used t.bucket_items) t.used_buckets l i c search
+              (look_at in_used t.bucket_items c rc c_at ∙ ap (λ v. Some v) next) in
+        let whole = subst (λ m. Path (look in_used t.bucket_items) t.used_buckets m None) is path in
+        let whole_c = subst (λ m. Path (look in_used t.bucket_items) t.used_buckets m None) (sym (one a c (i ∷ p))) whole in
+        (a, p, whole, front, (apart a (i ∷ p) c (no_twice (look in_used t.bucket_items) t.used_buckets (a ++ c ∷ i ∷ p) whole_c)).0)
+      where
+        one : (a : List ℕ) (c : ℕ) (m : List ℕ) → a ++ c ∷ m ≡ (a ++ c ∷ []) ++ m
+        one [] _ _ = refl
+        one (k ∷ a) c m = ap (λ l. k ∷ l) (one a c m)
+
+    pub past_later_none : (t2 : HashTable) (m : ℕ) → look in_bucket t.bucket_items i ≡ Some None → suc m ≡ t.used_bucket_count
+        → t2 ≡ record t { buckets = set t.buckets b None; bucket_items = set t.bucket_items c (record rc { next_used_bucket = u }); used_bucket_count = m }
+        → Past t t2 i
+    past_later_none t2 m link count is =
+        let (a, p, whole, front, c_not) = before_i in
+        let new = record rc { next_used_bucket = u } in
+        let items : t2.bucket_items ≡ set t.bucket_items c new = ap (λ v. v.bucket_items) is in
+        let h2 = look in_used t2.bucket_items in
+        let stays : (k : ℕ) → k ≢ c → h2 k ≡ look in_used t.bucket_items k =
+              λ k differs. ap (λ m. look in_used m k) items ∙ look_other in_used t.bucket_items c new k differs in
+        let used : t2.used_buckets ≡ t.used_buckets = ap (λ v. v.used_buckets) is in
+        past_first t sound i b None (Some i) at here link t2 refl (ap (λ v. v.buckets) is) (ap length items ∙ length-set t.bucket_items c new)
+          (ap (λ v. v.capacity) is) (ap (λ v. v.removed_bucket_item_count) is)
+          (λ k. ap (λ m. look facts m k) items ∙ look_keep facts t.bucket_items c new rc c_at refl k)
+          (λ k. ap (λ m. look in_bucket m k) items ∙ look_keep in_bucket t.bucket_items c new rc c_at refl k)
+          (a ++ c ∷ []) p u u_at whole
+          (join h2 t2.used_buckets u u (a ++ c ∷ []) []
+            (join h2 t2.used_buckets (Some c) u a (c ∷ [])
+              (subst (λ v. Path h2 v a (Some c)) (sym used)
+                (keep_path (look in_used t.bucket_items) h2 t.used_buckets (Some c) a
+                  (λ k k_in. stays k (λ e. c_not (subst (λ v. In v a) e k_in))) front))
+              (u, refl, ap (λ m. look in_used m c) items ∙ look_same in_used t.bucket_items c new rc c_at, refl)) refl)
+          (λ k not. stays k (λ e. not (in_front (a ++ c ∷ []) [] k (in_back a (c ∷ []) k (inl e)))))
+          (ap suc (ap (λ v. v.used_bucket_count) is) ∙ count)
+
+    pub past_later_some : (t2 : HashTable) (n : ℕ) (rn r2 : BucketItem) → look in_bucket t.bucket_items i ≡ Some (Some n)
+        → get_elem? t.bucket_items n ≡ Some rn
+        → get_elem? (set t.bucket_items n (record rn { next_used_bucket = u })) c ≡ Some r2
+        → t2 ≡ record t {
+            buckets = set t.buckets b (Some n);
+            bucket_items = set (set t.bucket_items n (record rn { next_used_bucket = u })) c (record r2 { next_used_bucket = Some n }) }
+        → Past t t2 i
+    past_later_some t2 n rn r2 link n_at two_at is =
+        let (a, p, whole, front, c_not) = before_i in
+        let first = record rn { next_used_bucket = u } in
+        let new = record r2 { next_used_bucket = Some n } in
+        let mid = set t.bucket_items n first in
+        let items : t2.bucket_items ≡ set mid c new = ap (λ v. v.bucket_items) is in
+        let g0 = look in_bucket t.bucket_items in
+        let own0 = look owner t.bucket_items in
+        let h2 = look in_used t2.bucket_items in
+        -- The record n is not the first one of a bucket, thus it is not in the used list.
+        let n_out : In n ((a ++ c ∷ []) ++ i ∷ p) → ⊥ = λ n_in.
+              let (l0, path0, has, _, _) = sound.1 in
+              let same = one_path (look in_used t.bucket_items) t.used_buckets l0 ((a ++ c ∷ []) ++ i ∷ p) path0 whole in
+              let (d, d_at) = has n (subst (In n) (sym same) n_in) in
+              let (mine, differs) = second_own (Heads_of t) g0 own0 sound.0 b i n at link in
+              let is_b = some-injective d b (some-injective (Some d) (Some b) (sym (first_own (Heads_of t) g0 own0 sound.0 d n d_at) ∙ mine)) in
+              differs (some-injective n i (some-injective (Some n) (Some i) (sym d_at ∙ ap (Heads_of t) is_b ∙ at))) in
+        let n_not_c : n ≢ c = λ e. n_out (in_front (a ++ c ∷ []) (i ∷ p) n (in_back a (c ∷ []) n (inl e))) in
+        let stays : (k : ℕ) → k ≢ c → k ≢ n → h2 k ≡ look in_used t.bucket_items k = λ k kc kn.
+              ap (λ m. look in_used m k) items ∙ look_other in_used mid c new k kc ∙ look_other in_used t.bucket_items n first k kn in
+        let used : t2.used_buckets ≡ t.used_buckets = ap (λ v. v.used_buckets) is in
+        past_first t sound i b (Some n) (Some i) at here link t2 refl (ap (λ v. v.buckets) is)
+          (ap length items ∙ length-set mid c new ∙ length-set t.bucket_items n first)
+          (ap (λ v. v.capacity) is) (ap (λ v. v.removed_bucket_item_count) is)
+          (λ k. ap (λ m. look facts m k) items ∙ look_keep facts mid c new r2 two_at refl k ∙ look_keep facts t.bucket_items n first rn n_at refl k)
+          (λ k. ap (λ m. look in_bucket m k) items ∙ look_keep in_bucket mid c new r2 two_at refl k ∙ look_keep in_bucket t.bucket_items n first rn n_at refl k)
+          (a ++ c ∷ []) p u u_at whole
+          (join h2 t2.used_buckets (Some n) u (a ++ c ∷ []) (n ∷ [])
+            (join h2 t2.used_buckets (Some c) (Some n) a (c ∷ [])
+              (subst (λ v. Path h2 v a (Some c)) (sym used)
+                (keep_path (look in_used t.bucket_items) h2 t.used_buckets (Some c) a
+                  (λ k k_in. stays k (λ e. c_not (subst (λ v. In v a) e k_in))
+                    (λ e. n_out (in_front (a ++ c ∷ []) (i ∷ p) n (in_front a (c ∷ []) n (subst (λ v. In v a) e k_in))))) front))
+              (Some n, refl, ap (λ m. look in_used m c) items ∙ look_same in_used mid c new r2 two_at, refl))
+            (u, refl,
+              ap (λ m. look in_used m n) items ∙ look_other in_used mid c new n n_not_c ∙ look_same in_used t.bucket_items n first rn n_at, refl))
+          (λ k not. stays k (λ e. not (in_front (a ++ c ∷ []) (n ∷ []) k (in_back a (c ∷ []) k (inl e))))
+            (λ e. not (in_back (a ++ c ∷ []) (n ∷ []) k (inl e))))
+          (ap (λ v. v.used_bucket_count) is)

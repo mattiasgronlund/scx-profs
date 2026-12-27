@@ -1,0 +1,251 @@
+-- The steps of the loops that compare the records.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, ThisTarget, [], false, length, refl, true, ℕ, ◌%◌, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, set
+from std.Bool use cond, ◌&&◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use sqrt
+from Rattle.hash_table.crate.proofs.Rows use From, Ready, count, count_is, fetch, from_first, from_none, from_one
+from Rattle.hash_table.specs.Contracts use in_bucket
+from Rattle.hash_table.specs.Gaps use InBucket
+from Rattle.hash_table.specs.Pairs use below, is_old, meeting, meeting_at, Both, Counts, Meeting, Reads, Tallies, gap_squared, keep, kept, meets, meets_after, meets_in, one_more, visit
+from Rattle.hash_table.types use BucketItem, HashTable, PointItem
+from RattleOwnership.References use MutValue
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub below_is : (i n : ℕ) → ((below i n ≡ true) × i < n) ⊎ ((below i n ≡ false) × n ≤ i)
+below_is zero zero = inr (refl, omega)
+below_is (suc _) zero = inr (refl, omega)
+below_is zero (suc _) = inl (refl, omega)
+below_is (suc i) (suc n) = elim (below_is i n) [ inl (is, low) ↦ inl (is, omega low) | inr (is, high) ↦ inr (is, omega high) ]
+
+-- The result of the test of the limit, from its cases.
+pub old_is : (limit : Option ℕ) (b e : BucketItem) (r : Bool) → (limit ≡ None → r ≡ false)
+    → ((n : ℕ) → limit ≡ Some n → b.item_id < n → e.item_id < n → r ≡ true)
+    → ((n : ℕ) → limit ≡ Some n → n ≤ b.item_id → r ≡ false) → ((n : ℕ) → limit ≡ Some n → n ≤ e.item_id → r ≡ false) → is_old limit b e ≡ r
+old_is None _ _ _ none _ _ _ = sym (none refl)
+old_is (Some n) b e r _ both first second = elim (below_is b.item_id n) [
+    | inr (is, high) ↦ ap (λ v. v && below e.item_id n) is ∙ sym (first n refl high)
+    | inl (is, low) ↦ ap (λ v. v && below e.item_id n) is ∙ elim (below_is e.item_id n) [
+        | inr (is', high) ↦ is' ∙ sym (second n refl high)
+        | inl (is', low') ↦ is' ∙ sym (both n refl low low')
+      ]
+  ]
+
+pub more_none : (i : ℕ) (l m : List ℕ) → length l ≤ i → m ≡ l → m ≡ one_more i l
+more_none i l m high same = by_case (get_elem? l i) refl
+  where
+    by_case : (o : Option ℕ) → get_elem? l i ≡ o → m ≡ one_more i l
+    by_case None at = same ∙ sym (ap (λ o. elim o [ None ↦ l | Some c ↦ set l i ((c + 1) % 2 ^ 64) ]) at)
+    by_case (Some c) at = absurd (omega (at_bound l i at, high))
+
+pub more_some : (i : ℕ) (l m : List ℕ) (c d : ℕ) → get_elem? l i ≡ Some c → d ≡ (c + 1) % 2 ^ 64 → m ≡ set l i d → m ≡ one_more i l
+more_some i l m c d at next new =
+    new ∙ ap (set l i) next ∙ sym (ap (λ o. elim o [ None ↦ l | Some c ↦ set l i ((c + 1) % 2 ^ 64) ]) at)
+
+mod _ ⦃this_target : ThisTarget⦄ {T : Type 0} (eq : T → T → Bool) (limit : Option ℕ) (items : List (PointItem T)) where
+  -- The histogram `now` still takes `left`, when `start` takes `all`.
+  abbrev pub Behind : Option (MutValue (List ℕ)) → List (Meeting {T = T}) → Option (MutValue (List ℕ)) → List (Meeting {T = T}) → Type 0
+  Behind None _ now _ = now ≡ None
+  Behind (Some h0) all now left =
+      (h : MutValue (List ℕ)) × (now ≡ Some h) × (h.new ≡ h0.new) × ((z : List ℕ) → Counts h.old left z → Counts h0.old all z)
+
+  pub behind_same : (h : Option (MutValue (List ℕ))) (ms : List (Meeting {T = T})) → Behind h ms h ms
+  behind_same None _ = refl
+  behind_same (Some h) _ = (h, refl, refl, λ _ c. c)
+
+  pub behind_on : (h0 h1 h2 : Option (MutValue (List ℕ))) (m0 m1 m2 : List (Meeting {T = T})) → Behind h0 m0 h1 m1 → Behind h1 m1 h2 m2 → Behind h0 m0 h2 m2
+  behind_on None None _ _ _ _ _ b = b
+  behind_on None (Some _) _ _ _ _ a _ = absurd (grind only a)
+  behind_on (Some _) None _ _ _ _ (_, is, _, _) _ = absurd (grind only is)
+  behind_on (Some h0) (Some h1) h2 m0 m1 m2 (h, is, last, on) (k, is', last', on') =
+      let same : h1 ≡ h = grind only is in
+      (k, is', last' ∙ ap (λ v. v.new) same ∙ last, λ z c. on z (subst (λ v. Counts v.old m1 z) same (on' z c)))
+
+  -- The pairs `s` and the histogram `h` still take `ms`, when `s0` and `h0` take `ms0`. The end is the same.
+  abbrev pub Goes : List ℕ × List ℕ → Option (MutValue (List ℕ)) → List (Meeting {T = T}) → List ℕ × List ℕ → Option (MutValue (List ℕ))
+      → List (Meeting {T = T}) → Type 0
+  Goes s0 h0 ms0 s h ms = (kept eq items ms s ≡ kept eq items ms0 s0) × Behind h0 ms0 h ms
+
+  pub goes_same : (s : List ℕ × List ℕ) (h : Option (MutValue (List ℕ))) (ms : List (Meeting {T = T})) → Goes s h ms s h ms
+  goes_same s h ms = (refl, behind_same h ms)
+
+  pub goes_on : (s0 s1 s2 : List ℕ × List ℕ) (h0 h1 h2 : Option (MutValue (List ℕ))) (m0 m1 m2 : List (Meeting {T = T}))
+      → Goes s0 h0 m0 s1 h1 m1 → Goes s1 h1 m1 s2 h2 m2 → Goes s0 h0 m0 s2 h2 m2
+  goes_on _ _ _ h0 h1 h2 m0 m1 m2 (a, b) (c, d) = (c ∙ a, behind_on h0 h1 h2 m0 m1 m2 b d)
+
+  -- One loop over the records from `start`. The records from `cur` are left.
+  abbrev pub Turning : List BucketItem → (List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      → List ℕ × List ℕ → Option (MutValue (List ℕ)) → Option BucketItem → List ℕ × List ℕ → Option (MutValue (List ℕ)) → Option BucketItem → Type 0
+  Turning all f s0 h0 start s h cur =
+      (l0 : List BucketItem) × (l : List BucketItem) × From in_bucket all start l0 × From in_bucket all cur l × length l ≤ length all
+      × ((rest : List (Meeting {T = T})) → Goes s0 h0 (f l0 rest) s h (f l rest))
+
+  pub turn_begin : (all : List BucketItem) (f : List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      (s : List ℕ × List ℕ) (h : Option (MutValue (List ℕ))) (start : Option BucketItem) (l : List BucketItem)
+      → From in_bucket all start l → length l ≤ length all → Turning all f s h start s h start
+  turn_begin all f s h start l from low = (l, l, from, from, low, λ rest. goes_same s h (f l rest))
+
+  pub turn_next : (all : List BucketItem) (f : List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      (s0 s s' : List ℕ × List ℕ) (h0 h h' : Option (MutValue (List ℕ))) (start cur next : Option BucketItem) (e : BucketItem)
+      → Turning all f s0 h0 start s h cur → cur ≡ Some e → next ≡ fetch all e.next_bucket_item
+      → ((l : List BucketItem) → From in_bucket all next l → (rest : List (Meeting {T = T})) → Goes s h (f (e ∷ l) rest) s' h' (f l rest))
+      → Turning all f s0 h0 start s' h' next
+  turn_next all f s0 s s' h0 h h' start cur next e (l0, l, from0, from, low, on) is link step =
+      let (m, first, more) = from_first in_bucket all cur e l from is in
+      let there = subst (λ v. From in_bucket all v m) (sym link) more in
+      (l0, m, from0, there, omega (low, ap length first),
+        λ rest. goes_on s0 s s' h0 h h' (f l0 rest) (f (e ∷ m) rest) (f m rest)
+          (subst (λ v. Goes s0 h0 (f l0 rest) s h (f v rest)) first (on rest)) (step m there rest))
+
+  pub turn_smaller : (all : List BucketItem) (f : List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      (s0 s : List ℕ × List ℕ) (h0 h : Option (MutValue (List ℕ))) (start cur next : Option BucketItem) (e : BucketItem)
+      → Turning all f s0 h0 start s h cur → cur ≡ Some e → next ≡ fetch all e.next_bucket_item
+      → count in_bucket all (length all) next < count in_bucket all (length all) cur
+  turn_smaller all f s0 s h0 h start cur next e (l0, l, from0, from, low, on) is link =
+      let (m, first, more) = from_first in_bucket all cur e l from is in
+      let there = subst (λ v. From in_bucket all v m) (sym link) more in
+      let long = ap length first in
+      let a = count_is in_bucket all (length all) cur l from low in
+      let b = count_is in_bucket all (length all) next m there (omega (low, long)) in
+      omega (a, b, long)
+
+  pub turn_end : (all : List BucketItem) (f : List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      (s0 s : List ℕ × List ℕ) (h0 h : Option (MutValue (List ℕ))) (start cur : Option BucketItem) (l : List BucketItem)
+      → Turning all f s0 h0 start s h cur → cur ≡ None → From in_bucket all start l → ((rest : List (Meeting {T = T})) → f [] rest ≡ rest)
+      → (rest : List (Meeting {T = T})) → Goes s0 h0 (f l rest) s h rest
+  turn_end all f s0 s h0 h start cur l (l0, m, from0, from, _, on) is mine nothing rest =
+      let none = from_none in_bucket all cur m from is in
+      subst (λ v. Goes s0 h0 (f v rest) s h rest) (from_one in_bucket all start l0 l from0 mine)
+        (subst (λ v. Goes s0 h0 (f l0 rest) s h v) (ap (λ v. f v rest) none ∙ nothing rest) (on rest))
+
+  pub passed : (b e : BucketItem) (l : List BucketItem) (rest : List (Meeting {T = T})) → visit limit items b e ≡ None
+      → meets_after limit items b (e ∷ l) rest ≡ meets_after limit items b l rest
+  passed b e l rest is = ap (λ o. elim o [ None ↦ meets_after limit items b l rest | Some m ↦ m ∷ meets_after limit items b l rest ]) is
+
+  -- A record without a point item meets nothing.
+  pub no_item : (b : BucketItem) (l : List BucketItem) (rest : List (Meeting {T = T})) → b.item ≡ None → meets_after limit items b l rest ≡ rest
+  no_item _ [] _ _ = refl
+  no_item b (e ∷ l) rest is = passed b e l rest (unseen b e is) ∙ no_item b l rest is
+    where
+      unseen : (b e : BucketItem) → b.item ≡ None → visit limit items b e ≡ None
+      unseen b e is = ap (λ o. visit limit items (record b { item = o }) e) is
+
+  pub met : (b e : BucketItem) (m : Meeting {T = T}) (l : List BucketItem) (rest : List (Meeting {T = T})) → visit limit items b e ≡ Some m
+      → meets_after limit items b (e ∷ l) rest ≡ m ∷ meets_after limit items b l rest
+  met b e m l rest is = ap (λ o. elim o [ None ↦ meets_after limit items b l rest | Some m ↦ m ∷ meets_after limit items b l rest ]) is
+
+  -- The rows that are left.
+  abbrev pub Rowing : HashTable → Option (List ℕ) → Option (MutValue (List ℕ)) → List ℕ × List ℕ → Option (MutValue (List ℕ)) → List (Option ℕ) → Type 0
+  Rowing t buckets h0 s h heads =
+      (rows0 : List (List BucketItem)) × (rows : List (List BucketItem)) × Reads t buckets rows0 × Both (Ready t.bucket_items) heads rows
+      × Goes ([], []) h0 (meets limit items rows0) s h (meets limit items rows)
+
+  pub both_first : (t : HashTable) (heads rest : List (Option ℕ)) (head : Option ℕ) (rows : List (List BucketItem))
+      → Both (Ready t.bucket_items) heads rows → heads ≡ head ∷ rest
+      → (row : List BucketItem) × (more : List (List BucketItem)) × (rows ≡ row ∷ more) × Ready t.bucket_items head row × Both (Ready t.bucket_items) rest more
+  both_first t heads rest head rows ready first = go rows (subst (λ v. Both (Ready t.bucket_items) v rows) first ready)
+    where
+      go : (rows : List (List BucketItem)) → Both (Ready t.bucket_items) (head ∷ rest) rows
+          → (row : List BucketItem) × (more : List (List BucketItem)) × (rows ≡ row ∷ more) × Ready t.bucket_items head row × Both (Ready t.bucket_items) rest more
+      go [] never = absurd never
+      go (row ∷ more) (it, others) = (row, more, refl, it, others)
+
+  pub row_first : (t : HashTable) (buckets : Option (List ℕ)) (h0 : Option (MutValue (List ℕ))) (s : List ℕ × List ℕ) (h : Option (MutValue (List ℕ)))
+      (heads rest : List (Option ℕ)) (head : Option ℕ) (start : Option BucketItem) → Rowing t buckets h0 s h heads → heads ≡ head ∷ rest
+      → start ≡ fetch t.bucket_items head → Turning t.bucket_items (meets_in limit items) s h start s h start
+  row_first t buckets h0 s h heads rest head start (rows0, rows, reads, ready, goes) first is =
+      let (row, more, _, (from, low), _) = both_first t heads rest head rows ready first in
+      turn_begin t.bucket_items (meets_in limit items) s h start row (subst (λ v. From in_bucket t.bucket_items v row) (sym is) from) low
+
+  pub row_next : (t : HashTable) (buckets : Option (List ℕ)) (h0 : Option (MutValue (List ℕ))) (s s' : List ℕ × List ℕ) (h h' : Option (MutValue (List ℕ)))
+      (heads rest : List (Option ℕ)) (head : Option ℕ) (start cur : Option BucketItem) → Rowing t buckets h0 s h heads → heads ≡ head ∷ rest
+      → start ≡ fetch t.bucket_items head → Turning t.bucket_items (meets_in limit items) s h start s' h' cur → cur ≡ None
+      → Rowing t buckets h0 s' h' rest
+  row_next t buckets h0 s s' h h' heads rest head start cur (rows0, rows, reads, ready, goes) first is turning done =
+      let (row, more, parts, (from, _), others) = both_first t heads rest head rows ready first in
+      let end = turn_end t.bucket_items (meets_in limit items) s s' h h' start cur row turning done
+            (subst (λ v. From in_bucket t.bucket_items v row) (sym is) from) (λ _. refl) (meets limit items more) in
+      (rows0, more, reads, others,
+        goes_on ([], []) s s' h0 h h' (meets limit items rows0) (meets limit items (row ∷ more)) (meets limit items more)
+          (subst (λ v. Goes ([], []) h0 (meets limit items rows0) s h (meets limit items v)) parts goes) end)
+
+  -- At the end the histogram has all gaps.
+  pub tallied : (h0 h : Option (MutValue (List ℕ))) (ms : List (Meeting {T = T})) → Behind h0 ms h []
+      → ((m : MutValue (List ℕ)) → h ≡ Some m → m.new ≡ m.old) → Tallies h0 ms
+  tallied None _ _ _ _ = tt
+  tallied (Some h0) h ms (m, is, last, on) still = on h0.new (sym last ∙ still m is)
+
+  abbrev pub Added : Meeting {T = T} → Option (MutValue (List ℕ)) → Option (MutValue (List ℕ)) → Type 0
+  Added _ None h' = h' ≡ None
+  Added m (Some h) h' =
+      (k : MutValue (List ℕ)) × (h' ≡ Some k) × (k.new ≡ h.new) × (i : ℕ) × InBucket (sqrt (gap_squared m.4 m.5)) i × (k.old ≡ one_more i h.old)
+
+  behind_one : (m : Meeting {T = T}) (rest : List (Meeting {T = T})) (h h' : Option (MutValue (List ℕ))) → Added m h h' → Behind h (m ∷ rest) h' rest
+  behind_one _ _ None _ is = is
+  behind_one m rest (Some h) h' (k, is, last, i, in_i, more) = (k, is, last, λ z c. (i, in_i, subst (λ v. Counts v rest z) more c))
+
+  -- One pair of records goes to the pairs and to the histogram.
+  pub one_met : (m : Meeting {T = T}) (rest : List (Meeting {T = T})) (s s' : List ℕ × List ℕ) (h h' : Option (MutValue (List ℕ)))
+      → s' ≡ keep eq items m s → Added m h h' → Goes s h (m ∷ rest) s' h' rest
+  one_met m rest s s' h h' is added = (ap (kept eq items rest) is, behind_one m rest h h' added)
+
+  pub noted : (m : Meeting {T = T}) (h h' r : Option (MutValue (List ℕ))) → (h ≡ None → h' ≡ None)
+      → ((v : MutValue (List ℕ)) → h ≡ Some v
+          → (target : MutValue (List ℕ)) × (last : MutValue (List ℕ)) × (r ≡ Some target) × (h' ≡ Some last)
+            × (target.old ≡ v.old) × (last.old ≡ target.new) × (last.new ≡ v.new))
+      → ((target : MutValue (List ℕ)) → r ≡ Some target → (i : ℕ) × InBucket (sqrt (gap_squared m.4 m.5)) i × (target.new ≡ one_more i target.old))
+      → Added m h h'
+  noted _ None _ _ none _ _ = none refl
+  noted m (Some v) h' r _ some more =
+      let (target, last, is, new, a, b, c) = some v refl in
+      let (i, in_i, one) = more target is in
+      (last, new, c, i, in_i, b ∙ one ∙ ap (one_more i) a)
+
+  pub goes_passed : (s : List ℕ × List ℕ) (h : Option (MutValue (List ℕ))) (m m' : List (Meeting {T = T})) → m ≡ m' → Goes s h m s h m'
+  goes_passed s h m m' is = subst (λ v. Goes s h v s h m') (sym is) (goes_same s h m')
+
+  pub turn_after : (all : List BucketItem) (f : List BucketItem → List (Meeting {T = T}) → List (Meeting {T = T}))
+      (s0 s : List ℕ × List ℕ) (h0 h : Option (MutValue (List ℕ))) (start cur next : Option BucketItem) (e : BucketItem)
+      → Turning all f s0 h0 start s h cur → cur ≡ Some e → next ≡ fetch all e.next_bucket_item
+      → (l : List BucketItem) × From in_bucket all next l × length l ≤ length all
+  turn_after all f s0 s h0 h start cur next e (l0, l, from0, from, low, on) is link =
+      let (m, first, more) = from_first in_bucket all cur e l from is in
+      (m, subst (λ v. From in_bucket all v m) (sym link) more, omega (low, ap length first))
+
+  pub visit_old : (b e : BucketItem) → is_old limit b e ≡ true → visit limit items b e ≡ None
+  visit_old b e old = first b.item e.item
+    where
+      first : (o o' : Option ℕ) → elim o [ None ↦ None | Some i ↦ elim o' [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ] ] ≡ None
+      first None _ = refl
+      first (Some _) None = refl
+      first (Some i) (Some j) = ap (λ c. cond c None (meeting_at items i j)) old
+
+  pub visit_none : (b e : BucketItem) → e.item ≡ None → visit limit items b e ≡ None
+  visit_none b e is = first b.item ∙ refl
+    where
+      first : (o : Option ℕ) → elim o [ None ↦ None | Some i ↦ elim e.item [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ] ] ≡ None
+      first None = refl
+      first (Some i) = ap (λ o. elim o [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ]) is
+
+  pub visit_at : (b e : BucketItem) (i j : ℕ) → b.item ≡ Some i → e.item ≡ Some j → is_old limit b e ≡ false → visit limit items b e ≡ meeting_at items i j
+  visit_at b e i j is is' old =
+      ap (λ o. elim o [ None ↦ None | Some i ↦ elim e.item [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ] ]) is
+      ∙ ap (λ o. elim o [ None ↦ None | Some j ↦ cond (is_old limit b e) None (meeting_at items i j) ]) is'
+      ∙ ap (λ c. cond c None (meeting_at items i j)) old
+
+  pub at_second : (i j : ℕ) → get_elem? items j ≡ None → meeting_at items i j ≡ None
+  at_second i j is = first (get_elem? items i)
+    where
+      first : (o : Option (PointItem T)) → elim o [ None ↦ None | Some x ↦ elim (get_elem? items j) [ None ↦ None | Some y ↦ meeting i j x y ] ] ≡ None
+      first None = refl
+      first (Some x) = ap (λ o. elim o [ None ↦ None | Some y ↦ meeting i j x y ]) is
+
+  pub at_first : (i j : ℕ) → get_elem? items i ≡ None → meeting_at items i j ≡ None
+  at_first i j is = ap (λ o. elim o [ None ↦ None | Some x ↦ elim (get_elem? items j) [ None ↦ None | Some y ↦ meeting i j x y ] ]) is
+
+  pub at_both : (i j : ℕ) (x y : PointItem T) → get_elem? items i ≡ Some x → get_elem? items j ≡ Some y → meeting_at items i j ≡ meeting i j x y
+  at_both i j x y is is' =
+      ap (λ o. elim o [ None ↦ None | Some x ↦ elim (get_elem? items j) [ None ↦ None | Some y ↦ meeting i j x y ] ]) is
+      ∙ ap (λ o. elim o [ None ↦ None | Some y ↦ meeting i j x y ]) is'

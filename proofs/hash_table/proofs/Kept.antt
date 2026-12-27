@@ -1,0 +1,284 @@
+-- What the pairs that `kept` takes are: each is close, each close pair is there, and none is there two times.
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Some, ThisTarget, [], false, length, refl, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr
+from Rattle.hash_table.specs.Pairs use Both, Finds, Meeting, Reads, is_close, is_known, is_old, is_pair, keep, kept, meeting, meeting_at, meets, meets_after, meets_in, visit
+from Rattle.hash_table.types use BucketItem, CoincidentPairs, ObjsInVoxels, Placed, PointItem
+from RattleOwnership.References use MutValue
+from Prim.Native.Nat use suc
+from native.List use get_elem?
+from std.Bool use cond, not, ◌&&◌, ◌||◌
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Has : {A : Type 0} → A → List A → Type 0
+Has _ [] = ⊥
+Has a (b ∷ l) = (a ≡ b) ⊎ Has a l
+
+-- The record b comes before the record e in the row.
+abbrev pub Before : {A : Type 0} → A → A → List A → Type 0
+Before _ _ [] = ⊥
+Before b e (c ∷ l) = ((b ≡ c) × Has e l) ⊎ Before b e l
+
+both_end : {A B : Type 0} {P : A → B → Type 0} (l : List A) (m : List B) (a : A) (b : B) → Both P l m → P a b → Both P (l ++ a ∷ []) (m ++ b ∷ [])
+both_end [] [] _ _ _ p = (p, tt)
+both_end (_ ∷ l) (_ ∷ m) a b (q, qs) p = (q, both_end l m a b qs p)
+both_end [] (_ ∷ _) _ _ never _ = absurd never
+both_end (_ ∷ _) [] _ _ never _ = absurd never
+
+both_map : {A B : Type 0} {P Q : A → B → Type 0} → ((a : A) (b : B) → P a b → Q a b) → (l : List A) (m : List B) → Both P l m → Both Q l m
+both_map f [] [] _ = tt
+both_map f (a ∷ l) (b ∷ m) (p, ps) = (f a b p, both_map f l m ps)
+both_map f [] (_ ∷ _) never = absurd never
+both_map f (_ ∷ _) [] never = absurd never
+
+mod _ {T : Type 0} (eq : T → T → Bool) (limit : Option ℕ) (items : List (PointItem T)) where
+  abbrev pub From : List (Meeting {T = T}) → ℕ → ℕ → Type 0
+  From ms i j = (m : Meeting {T = T}) × Has m ms × (m.0 ≡ i) × (m.1 ≡ j) × (is_close m.4 m.5 ≡ true)
+
+  keep_cases : (m : Meeting {T = T}) (s : List ℕ × List ℕ)
+      → ((is_close m.4 m.5 ≡ true) × (is_known eq items s.0 s.1 m.2 m.3 ≡ false) × (keep eq items m s ≡ (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ [])))
+        ⊎ ((keep eq items m s ≡ s) × ((is_close m.4 m.5 ≡ true) → is_known eq items s.0 s.1 m.2 m.3 ≡ true))
+  keep_cases m s = by_case (is_close m.4 m.5) (is_known eq items s.0 s.1 m.2 m.3) refl refl
+    where
+      both : (c k : Bool) → is_close m.4 m.5 ≡ c → is_known eq items s.0 s.1 m.2 m.3 ≡ k
+          → keep eq items m s ≡ cond (c && not k) (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) s
+      both c k is is' =
+          ap (λ v. cond (v && not (is_known eq items s.0 s.1 m.2 m.3)) (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) s) is
+          ∙ ap (λ v. cond (c && not v) (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) s) is'
+      by_case : (c k : Bool) → is_close m.4 m.5 ≡ c → is_known eq items s.0 s.1 m.2 m.3 ≡ k
+          → ((is_close m.4 m.5 ≡ true) × (is_known eq items s.0 s.1 m.2 m.3 ≡ false) × (keep eq items m s ≡ (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ [])))
+            ⊎ ((keep eq items m s ≡ s) × ((is_close m.4 m.5 ≡ true) → is_known eq items s.0 s.1 m.2 m.3 ≡ true))
+      by_case true false is is' = inl (is, is', both true false is is')
+      by_case true true is is' = inr (both true true is is', λ _. is')
+      by_case false k is is' = inr (both false k is is', λ is''. absurd (grind only (is, is'')))
+
+  sound_from : (all ms : List (Meeting {T = T})) → ((m : Meeting {T = T}) → Has m ms → Has m all) → (s : List ℕ × List ℕ)
+      → Both (From all) s.0 s.1 → Both (From all) (kept eq items ms s).0 (kept eq items ms s).1
+  sound_from _ [] _ _ b = b
+  sound_from all (m ∷ ms) into s b =
+      sound_from all ms (λ n has. into n (inr has)) (keep eq items m s) (elim (keep_cases m s) [
+          | inr (is, _) ↦ subst (λ v. Both (From all) v.0 v.1) (sym is) b
+          | inl (close, _, is) ↦
+            subst (λ v. Both (From all) v.0 v.1) (sym is) (both_end s.0 s.1 m.0 m.1 b (m, into m (inl refl), refl, refl, close))
+        ])
+
+  -- Each pair in the result is a close pair of `ms`.
+  pub sound : (ms : List (Meeting {T = T})) → Both (From ms) (kept eq items ms ([], [])).0 (kept eq items ms ([], [])).1
+  sound ms = sound_from ms ms (λ _ has. has) ([], []) tt
+
+  known_front : (l r : List ℕ) (i j : ℕ) (a b : T) → is_known eq items l r a b ≡ true → is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b ≡ true
+  known_front (x ∷ l) (y ∷ r) i j a b is = by_case (known_front l r i j a b) (is_pair eq a b (get_elem? items x) (get_elem? items y)) refl
+    where
+      by_case : (is_known eq items l r a b ≡ true → is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b ≡ true) → (c : Bool) → is_pair eq a b (get_elem? items x) (get_elem? items y) ≡ c
+          → is_known eq items (x ∷ l ++ i ∷ []) (y ∷ r ++ j ∷ []) a b ≡ true
+      by_case _ true at = ap (λ v. cond v true (is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b)) at
+      by_case next false at = ap (λ v. cond v true (is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b)) at
+          ∙ next (sym (ap (λ v. cond v true (is_known eq items l r a b)) at) ∙ is)
+  known_front [] _ _ _ _ _ is = absurd (grind only is)
+  known_front (_ ∷ _) [] _ _ _ _ is = absurd (grind only is)
+
+  known_end : (l r : List ℕ) (i j : ℕ) (a b : T) → length l ≡ length r → is_pair eq a b (get_elem? items i) (get_elem? items j) ≡ true
+      → is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b ≡ true
+  known_end [] [] _ _ _ _ _ is = ap (λ v. cond v true false) is
+  known_end (x ∷ l) (y ∷ r) i j a b same is = by_case (known_end l r i j a b (omega same) is) (is_pair eq a b (get_elem? items x) (get_elem? items y)) refl
+    where
+      by_case : (is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b ≡ true) → (c : Bool) → is_pair eq a b (get_elem? items x) (get_elem? items y) ≡ c
+          → is_known eq items (x ∷ l ++ i ∷ []) (y ∷ r ++ j ∷ []) a b ≡ true
+      by_case _ true at = ap (λ v. cond v true (is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b)) at
+      by_case next false at = ap (λ v. cond v true (is_known eq items (l ++ i ∷ []) (r ++ j ∷ []) a b)) at ∙ next
+  known_end [] (_ ∷ _) _ _ _ _ same _ = absurd (omega same)
+  known_end (_ ∷ _) [] _ _ _ _ same _ = absurd (omega same)
+
+  longer : (l r : List ℕ) (i j : ℕ) → length l ≡ length r → length (l ++ i ∷ []) ≡ length (r ++ j ∷ [])
+  longer [] [] _ _ _ = refl
+  longer (_ ∷ l) (_ ∷ r) i j same = ap suc (longer l r i j (omega same))
+  longer [] (_ ∷ _) _ _ same = absurd (omega same)
+  longer (_ ∷ _) [] _ _ same = absurd (omega same)
+
+  known_on : (ms : List (Meeting {T = T})) (s : List ℕ × List ℕ) (a b : T) → is_known eq items s.0 s.1 a b ≡ true
+      → is_known eq items (kept eq items ms s).0 (kept eq items ms s).1 a b ≡ true
+  known_on [] _ _ _ is = is
+  known_on (m ∷ ms) s a b is = known_on ms (keep eq items m s) a b (elim (keep_cases m s) [
+      | inr (same, _) ↦ ap (λ v. is_known eq items v.0 v.1 a b) same ∙ is
+      | inl (_, _, new) ↦ ap (λ v. is_known eq items v.0 v.1 a b) new ∙ known_front s.0 s.1 m.0 m.1 a b is
+    ])
+
+  -- The indices of the pair have its items, and `eq` is true of each of them and itself.
+  abbrev pub Real : Meeting {T = T} → Type 0
+  Real m = is_pair eq m.2 m.3 (get_elem? items m.0) (get_elem? items m.1) ≡ true
+
+  complete_from : (ms : List (Meeting {T = T})) (s : List ℕ × List ℕ) → length s.0 ≡ length s.1 → (m : Meeting {T = T}) → Has m ms → Real m
+      → is_close m.4 m.5 ≡ true → is_known eq items (kept eq items ms s).0 (kept eq items ms s).1 m.2 m.3 ≡ true
+  complete_from [] _ _ _ never _ _ = absurd never
+  complete_from (n ∷ ms) s same m (inr has) real close = complete_from ms (keep eq items n s) (elim (keep_cases n s) [
+      | inr (is, _) ↦ ap (λ v. length v.0) is ∙ same ∙ sym (ap (λ v. length v.1) is)
+      | inl (_, _, is) ↦ ap (λ v. length v.0) is ∙ longer s.0 s.1 n.0 n.1 same ∙ sym (ap (λ v. length v.1) is)
+    ]) m has real close
+  complete_from (n ∷ ms) s same m (inl is) real close = known_on ms (keep eq items n s) m.2 m.3 (elim (keep_cases m s) [
+      | inr (is', old) ↦ ap (λ v. is_known eq items (keep eq items v s).0 (keep eq items v s).1 m.2 m.3) (sym is)
+          ∙ ap (λ v. is_known eq items v.0 v.1 m.2 m.3) is' ∙ old close
+      | inl (_, _, is') ↦ ap (λ v. is_known eq items (keep eq items v s).0 (keep eq items v s).1 m.2 m.3) (sym is)
+          ∙ ap (λ v. is_known eq items v.0 v.1 m.2 m.3) is' ∙ known_end s.0 s.1 m.0 m.1 m.2 m.3 same real
+    ])
+
+  -- The items of each close pair of `ms` are in the result.
+  pub complete : (ms : List (Meeting {T = T})) (m : Meeting {T = T}) → Has m ms → Real m → is_close m.4 m.5 ≡ true
+      → is_known eq items (kept eq items ms ([], [])).0 (kept eq items ms ([], [])).1 m.2 m.3 ≡ true
+  complete ms = complete_from ms ([], []) refl
+
+  -- No pair in the lists has the items of a pair before it.
+  abbrev pub Single : List ℕ → List ℕ → List (Meeting {T = T}) → Type 0
+  Single _ _ [] = ⊤
+  Single l r (m ∷ ms) = (is_known eq items l r m.2 m.3 ≡ false) × Single (l ++ m.0 ∷ []) (r ++ m.1 ∷ []) ms
+
+  abbrev pub firsts : List ℕ → List (Meeting {T = T}) → List ℕ
+  firsts l [] = l
+  firsts l (m ∷ ms) = firsts (l ++ m.0 ∷ []) ms
+
+  abbrev pub seconds : List ℕ → List (Meeting {T = T}) → List ℕ
+  seconds r [] = r
+  seconds r (m ∷ ms) = seconds (r ++ m.1 ∷ []) ms
+
+  -- The result is a list of pairs, and the items of each are not a pair before it.
+  pub single : (ms : List (Meeting {T = T})) (s : List ℕ × List ℕ)
+      → (out : List (Meeting {T = T})) × (kept eq items ms s ≡ (firsts s.0 out, seconds s.1 out)) × Single s.0 s.1 out
+  single [] s = ([], refl, tt)
+  single (m ∷ ms) s = elim (keep_cases m s) [
+      | inr (same, _) ↦ let (out, is, one) = single ms s in (out, ap (kept eq items ms) same ∙ is, one)
+      | inl (_, new, more) ↦
+        let (out, is, one) = single ms (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) in
+        (m ∷ out, ap (kept eq items ms) more ∙ is, (new, one))
+    ]
+
+mod _ {T : Type 0} (limit : Option ℕ) (items : List (PointItem T)) where
+  -- The pair m comes from two records of one row.
+  abbrev pub Shared : List (List BucketItem) → Meeting {T = T} → Type 0
+  Shared rows m = (row : List BucketItem) × (b e : BucketItem) × Has row rows × Before b e row × (visit limit items b e ≡ Some m)
+
+  after_split : (b : BucketItem) (l : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) → Has m (meets_after limit items b l rest)
+      → ((e : BucketItem) × Has e l × (visit limit items b e ≡ Some m)) ⊎ Has m rest
+  after_split _ [] _ _ has = inr has
+  after_split b (e ∷ l) rest m has = by_case (after_split b l rest m) (visit limit items b e) refl
+    where
+      wider : ((x : BucketItem) × Has x l × (visit limit items b x ≡ Some m)) ⊎ Has m rest
+          → ((x : BucketItem) × Has x (e ∷ l) × (visit limit items b x ≡ Some m)) ⊎ Has m rest
+      wider (inl (x, there, is)) = inl (x, inr there, is)
+      wider (inr there) = inr there
+      by_case : (Has m (meets_after limit items b l rest) → ((x : BucketItem) × Has x l × (visit limit items b x ≡ Some m)) ⊎ Has m rest)
+          → (o : Option (Meeting {T = T})) → visit limit items b e ≡ o
+          → ((x : BucketItem) × Has x (e ∷ l) × (visit limit items b x ≡ Some m)) ⊎ Has m rest
+      by_case next None at = wider (next (subst (λ o. Has m (elim o [ None ↦ meets_after limit items b l rest | Some n ↦ n ∷ meets_after limit items b l rest ])) at has))
+      by_case next (Some n) at = elim (subst (λ o. Has m (elim o [ None ↦ meets_after limit items b l rest | Some n ↦ n ∷ meets_after limit items b l rest ])) at has) [
+          | inl is ↦ inl (e, inl refl, at ∙ ap Some (sym is))
+          | inr there ↦ wider (next there)
+        ]
+
+  in_split : (row : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) → Has m (meets_in limit items row rest)
+      → ((b e : BucketItem) × Before b e row × (visit limit items b e ≡ Some m)) ⊎ Has m rest
+  in_split [] _ _ has = inr has
+  in_split (b ∷ l) rest m has = elim (after_split b l (meets_in limit items l rest) m has) [
+      | inl (e, there, is) ↦ inl (b, e, inl (refl, there), is)
+      | inr later ↦ elim (in_split l rest m later) [ inl (c, e, there, is) ↦ inl (c, e, inr there, is) | inr last ↦ inr last ]
+    ]
+
+  -- Each compared pair comes from two records that share a row.
+  pub shared : (rows : List (List BucketItem)) (m : Meeting {T = T}) → Has m (meets limit items rows) → Shared rows m
+  shared [] _ never = absurd never
+  shared (row ∷ rows) m has = elim (in_split row (meets limit items rows) m has) [
+      | inl (b, e, there, is) ↦ (row, b, e, inl refl, there, is)
+      | inr later ↦ let (r, b, e, one, there, is) = shared rows m later in (r, b, e, inr one, there, is)
+    ]
+
+  after_rest : (b : BucketItem) (l : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) → Has m rest → Has m (meets_after limit items b l rest)
+  after_rest _ [] _ _ has = has
+  after_rest b (e ∷ l) rest m has = by_case (after_rest b l rest m has) (visit limit items b e)
+    where
+      by_case : Has m (meets_after limit items b l rest) → (o : Option (Meeting {T = T}))
+          → Has m (elim o [ None ↦ meets_after limit items b l rest | Some n ↦ n ∷ meets_after limit items b l rest ])
+      by_case has None = has
+      by_case has (Some _) = inr has
+
+  after_has : (b : BucketItem) (l : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) (e : BucketItem) → Has e l
+      → visit limit items b e ≡ Some m → Has m (meets_after limit items b l rest)
+  after_has _ [] _ _ _ never _ = absurd never
+  after_has b (x ∷ l) rest m e (inl same) is =
+      subst (λ o. Has m (elim o [ None ↦ meets_after limit items b l rest | Some n ↦ n ∷ meets_after limit items b l rest ]))
+        (sym (ap (visit limit items b) (sym same) ∙ is)) (inl refl)
+  after_has b (x ∷ l) rest m e (inr there) is = by_case (after_has b l rest m e there is) (visit limit items b x)
+    where
+      by_case : Has m (meets_after limit items b l rest) → (o : Option (Meeting {T = T}))
+          → Has m (elim o [ None ↦ meets_after limit items b l rest | Some n ↦ n ∷ meets_after limit items b l rest ])
+      by_case has None = has
+      by_case has (Some _) = inr has
+
+  in_rest : (row : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) → Has m rest → Has m (meets_in limit items row rest)
+  in_rest [] _ _ has = has
+  in_rest (b ∷ l) rest m has = after_rest b l (meets_in limit items l rest) m (in_rest l rest m has)
+
+  in_has : (row : List BucketItem) (rest : List (Meeting {T = T})) (m : Meeting {T = T}) (b e : BucketItem) → Before b e row
+      → visit limit items b e ≡ Some m → Has m (meets_in limit items row rest)
+  in_has [] _ _ _ _ never _ = absurd never
+  in_has (c ∷ l) rest m b e (inl (same, there)) is =
+      after_has c l (meets_in limit items l rest) m e there (ap (λ v. visit limit items v e) (sym same) ∙ is)
+  in_has (c ∷ l) rest m b e (inr there) is = after_rest c l (meets_in limit items l rest) m (in_has l rest m b e there is)
+
+  -- Each two records that share a row are compared.
+  pub compared : (rows : List (List BucketItem)) (m : Meeting {T = T}) → Shared rows m → Has m (meets limit items rows)
+  compared [] _ (_, _, _, never, _, _) = absurd never
+  compared (row ∷ rows) m (r, b, e, inl same, there, is) = in_has row (meets limit items rows) m b e (subst (Before b e) same there) is
+  compared (row ∷ rows) m (r, b, e, inr later, there, is) = in_rest row (meets limit items rows) m (compared rows m (r, b, e, later, there, is))
+
+  -- `eq` is true of the items of a compared pair, if it is true of each item and itself.
+  pub real : (eq : T → T → Bool) → ((a : T) → eq a a ≡ true) → (b e : BucketItem) (m : Meeting {T = T}) → visit limit items b e ≡ Some m → Real eq limit items m
+  real eq same b e m is = by_item b.item e.item (is_old limit b e) is
+    where
+      placed : (i j : ℕ) (x y : PointItem T) (p q : Option Placed) → get_elem? items i ≡ Some x → get_elem? items j ≡ Some y
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim p [ None ↦ None | Some p ↦ elim q [ None ↦ None | Some q ↦ Some (i, j, x.item, y.item, p, q) ] ]) (Some m)
+          → Real eq limit items m
+      placed i j x y (Some p) (Some q) at at' is = subst (Real eq limit items) (some-injective _ m is) (
+          ap (λ o. is_pair eq x.item y.item o (get_elem? items j)) at ∙ ap (is_pair eq x.item y.item (Some x)) at'
+          ∙ ap (λ v. (v && eq y.item y.item) || (eq y.item x.item && eq x.item y.item)) (same x.item)
+          ∙ ap (λ v. v || (eq y.item x.item && eq x.item y.item)) (same y.item))
+      placed _ _ _ _ None _ _ _ never = absurd (grind only never)
+      placed _ _ _ _ (Some _) None _ _ never = absurd (grind only never)
+      found : (i j : ℕ) (o o' : Option (PointItem T)) → get_elem? items i ≡ o → get_elem? items j ≡ o'
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim o [ None ↦ None | Some x ↦ elim o' [ None ↦ None | Some y ↦ meeting i j x y ] ]) (Some m)
+          → Real eq limit items m
+      found i j (Some x) (Some y) at at' is = placed i j x y x.placed y.placed at at' is
+      found _ _ None _ _ _ never = absurd (grind only never)
+      found _ _ (Some _) None _ _ never = absurd (grind only never)
+      by_item : (o o' : Option ℕ) (old : Bool)
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim o [ None ↦ None | Some i ↦ elim o' [ None ↦ None | Some j ↦ cond old None (meeting_at items i j) ] ]) (Some m)
+          → Real eq limit items m
+      by_item (Some i) (Some j) false is = found i j (get_elem? items i) (get_elem? items j) refl refl is
+      by_item (Some _) (Some _) true never = absurd (grind only never)
+      by_item None _ _ never = absurd (grind only never)
+      by_item (Some _) None _ never = absurd (grind only never)
+
+mod _ ⦃this_target : ThisTarget⦄ {T : Type 0} (eq : T → T → Bool) (m : ObjsInVoxels T) (limit : Option ℕ) (out : CoincidentPairs) where
+  -- The two indices are those of two records that share a row and pass the test of the distance.
+  abbrev pub Close : List (List BucketItem) → ℕ → ℕ → Type 0
+  Close rows i j = (n : Meeting {T = T}) × Shared limit m.point_items rows n × (n.0 ≡ i) × (n.1 ≡ j) × (is_close n.4 n.5 ≡ true)
+
+  -- Each pair is close and shares a row. The items of each such pair are in the lists. No pair has the items of a pair before it.
+  abbrev pub Exact : List (List BucketItem) → Type 0
+  Exact rows =
+      Both (Close rows) out.first out.second
+      × (((a : T) → eq a a ≡ true) → (n : Meeting {T = T}) → Shared limit m.point_items rows n → is_close n.4 n.5 ≡ true
+          → is_known eq m.point_items out.first out.second n.2 n.3 ≡ true)
+      × ((pairs : List (Meeting {T = T})) × (out.first ≡ firsts eq limit m.point_items [] pairs) × (out.second ≡ seconds eq limit m.point_items [] pairs)
+          × Single eq limit m.point_items [] [] pairs)
+
+  pub exact : (buckets : Option (List ℕ)) (histogram : Option (MutValue (List ℕ))) → Finds eq m limit buckets histogram (Ok out)
+      → (rows : List (List BucketItem)) × Reads m.hash buckets rows × Exact rows
+  exact buckets histogram (rows, reads, is, _) =
+      let items = m.point_items in
+      let ms = meets limit items rows in
+      let (pairs, lists, one) = single eq limit items ms ([], []) in
+      (rows, reads,
+        (subst (λ v. Both (Close rows) v.0 v.1) (sym is)
+            (both_map (λ i j (n, has, first, second, close). (n, shared limit items rows n has, first, second, close)) _ _ (sound eq limit items ms)),
+          (λ same n share close. ap (λ v. is_known eq items v.0 v.1 n.2 n.3) is
+            ∙ complete eq limit items ms n (compared limit items rows n share)
+                (real limit items eq same share.1 share.2 n share.5) close),
+          (pairs, ap (λ v. v.0) (is ∙ lists), ap (λ v. v.1) (is ∙ lists), one)))
