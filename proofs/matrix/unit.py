@@ -90,6 +90,7 @@ UNIT = Unit(
     },
     complete=("matrix",),
     not_proved=(
+        "`Matrix::jacobi`: that the solver converges in its 50 sweeps. `fit` depends on this (`NeverSettled`).",
         "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
         " For the Jacobi solver and a matrix of 3 rows, `lemmas/JacobiResult.antt` has a bound (`Accurate3`)."
         " After the third sweep it has the hypothesis `Gentle`, which the contract does not give.",
