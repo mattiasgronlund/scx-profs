@@ -12,7 +12,7 @@ UNIT = Unit(
     generic=True,
     rust={"flat_face": "crates/scx-algo/src/geom/flat_face.rs"},
     rattle={"lib": "proofs/flat_face/src/lib.rt"},
-    functions={("lib", n): "flat_face" for n in FUNCTIONS},
+    functions={("lib", n): "flat_face" for n in (*FUNCTIONS, "face_onto_plane")},
     enums={("lib", "FaceOntoPlane"): "flat_face"},
     structs={("lib", n): "flat_face" for n in ("Rim", "FlatOutline", "FlushTarget")},
     consts={("lib", "PARALLEL"): "flat_face"},
@@ -42,10 +42,6 @@ UNIT = Unit(
         ("lib", "FlatOutline::flush_target"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "flush_gap"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "FlatOutline::centre"): ("flat_face", "it is the same, and it calls `FlatOutline::flush_target`"),
-        ("lib", "face_onto_plane"): ("flat_face", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
-    },
-    helpers={
-        ("lib", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
     },
     complete=("flat_face",),
     not_proved=(

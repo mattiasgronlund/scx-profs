@@ -45,7 +45,12 @@ UNIT = Unit(
         }
     | {("start", name): "cdt" for name in ("Cdt::check_enclosed", "circumcentre", "encroaches")}
     | {("watch", f"<{of} as Watch>::{name}"): "replay" for of in ("()", "Trace") for name in ("read", "write")}
-    | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")},
+    | {("watch", name): "replay" for name in ("Block::apply", "InsertionCache::len", "InsertionCache::is_empty", "InsertionCache::reused")}
+    | {("lib", n): "cdt" for n in ("Cdt::repoint", "Cdt::insert_recording", "Cdt::insert", "Cdt::flip", "Cdt::legalize", "Triangulation::triangles",)}
+    | {("constrain", n): "cdt" for n in ("Cdt::clear", "Cdt::constrain", "Cdt::fan", "Cdt::side", "Cdt::unmark", "Cdt::crossed",)}
+    | {("inside", n): "cdt" for n in ("Cdt::parity", "Cdt::inside", "Cdt::sides",)}
+    | {("start", n): "cdt" for n in ("Cdt::new",)}
+    | {("watch", n): "replay" for n in ("InsertionCache::build",)},
     imports={
         "replay": {
             "Budget": "super",
@@ -130,38 +135,19 @@ UNIT = Unit(
         ("watch", "BLOCK"): "replay",
     },
     different={
-        ("lib", "Cdt::repoint"): ("cdt", "a `for` loop with `break` stands for `iter_mut().find(..)`"),
-        ("lib", "Cdt::insert_recording"): ("cdt", "two tests of coordinates stand for `==` of two `Point2`"),
-        ("lib", "Cdt::insert"): ("cdt", "it is the same, and it calls `Cdt::insert_recording`"),
-        ("lib", "Cdt::flip"): ("cdt", "it is the same, and it calls `Cdt::repoint`"),
-        ("lib", "Cdt::legalize"): ("cdt", "it is the same, and it calls `Cdt::flip`"),
-        ("constrain", "Cdt::clear"): ("cdt", "it is the same, and it calls `Cdt::flip`"),
-        ("constrain", "Cdt::constrain"): ("cdt", "it is the same, and it calls `Cdt::legalize`"),
-        ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Cdt::constrain`"),
         ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
         ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `Triangulation::new_cached` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
+        ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
-        ("constrain", "Cdt::fan"): ("cdt", "the value `Pushes` with its own `impl FnMut` stands for the closure"),
-        ("constrain", "Cdt::side"): ("cdt", "the values `Leaves` and `Comes` with their own `impl FnMut` stand for the closures"),
-        ("inside", "Cdt::parity"): ("cdt", "`matches!(lenient, Lenient::No)` stands for `lenient == Lenient::No`"),
-        ("inside", "Cdt::inside"): ("cdt", "`matches!(lenient, Lenient::Yes)` stands for `lenient == Lenient::Yes`"),
-        ("inside", "Cdt::sides"): ("cdt", "it calls `Cdt::parity`, and no rule shows that its local `slot` is not the function `slot`"),
-        ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, and two tests of coordinates stand for `==` of two `Point2`"),
-        ("order", "hilbert_order"): ("cdt", "the result of the closure `at` has a type here"),
-        ("order", "hilbert_keys"): ("cdt", "the parameters and the result of the closure `cell` have types here"),
-        ("start", "Cdt::new"): ("cdt", "the constants `MAX` and `MIN` of the crate stand for `f64::MAX` and `f64::MIN`"),
-        ("lib", "Triangulation::triangles"): ("cdt", "it is the same, and it calls `Cdt::inside`"),
+        ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
+        ("order", "hilbert_order"): ("cdt", "the range `0..u64::MAX` stands for `0..`, `v % (1 << 32)` stands for `v as u32`, `*a >> 32` stands for `a >> 32` with `a: &u64`, and the result of the closure `at` has a type here"),
+        ("order", "hilbert_keys"): ("cdt", "the result of the closure `cell` has a type here, `FloatCast::cast` with a `let` stands for the cast to `u32` before `.min(..)`, and `y.iter_mut()` stands for `&mut y`"),
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
-        ("constrain", "Cdt::unmark"): ("cdt", "it is the same, and it calls `Cdt::side`"),
-        ("constrain", "Cdt::crossed"): ("cdt", "it is the same, and it calls `Cdt::fan`"),
-        ("watch", "InsertionCache::build"): ("replay", "it is the same, and it calls `Cdt::insert` and `Cdt::insert_recording`"),
-        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the value `Takes` with its own `impl FnMut` stands for the closure of the fan. The range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust. `HALF` stands for `0.5`, `sin` for `fmath::sin`, and the parameters of the closure of `filter_map` have types here"),
+        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
         ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
     },
     helpers={
-        ("lib", "const MAX"): "the functions of `different` use it for `f64::MAX`",
-        ("lib", "const MIN"): "the functions of `different` use it for `f64::MIN`",
         ("constrain", "impl for <Pushes<'a> as Drop>"): "`Cdt::fan` uses it in place of a closure",
         ("constrain", "impl for <Pushes<'a> as FnMut<(Round,)>>"): "`Cdt::fan` uses it in place of a closure",
         ("constrain", "impl for <Leaves<'a> as Drop>"): "`Cdt::side` uses it in place of a closure",
@@ -176,9 +162,6 @@ UNIT = Unit(
         ("refine", "struct Takes"): "`Triangulation::refine_kept_observing` uses it in place of a closure",
         ("refine", "const HALF"): "a name for `0.5`: only a function of `different` uses it",
         ("order", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
-        ("start", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
-        ("start", "const THREE"): "a name for `3.0`: only a function of `different` uses it",
-        ("start", "const FOUR"): "a name for `4.0`: only a function of `different` uses it",
     },
     signatures=(
         ("lib", "Triangulation::build"),
