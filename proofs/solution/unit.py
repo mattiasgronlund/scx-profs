@@ -82,9 +82,5 @@ UNIT = Unit(
     different={
         ("lib", "add_sorted"): ("solution", "a counter `ii` stands for `enumerate`: the drop of `Enumerate` does not say that the entries that are left stay the same"),
     },
-    helpers={
-        ("lib", "const PART"): "a name for `0.0001`: only a function of `different` uses it",
-        ("lib", "const HUNDRED"): "a name for `100.0`: only a function of `different` uses it",
-    },
     complete=("solution",),
 )
