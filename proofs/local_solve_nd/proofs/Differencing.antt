@@ -1,0 +1,252 @@
+-- One column of the Jacobian by differences.
+from RattleGenerated.Prelude use ThisTarget
+mod Differencing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌ as ◌⊕◌, ◌-◌
+from Rattle.core.specs.Traits.Iterator use Enumerates, Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.errors.specs use Name
+from Rattle.errors.types use solve-SolveError, solve-SolveFailure
+from Rattle.local_solve1d.specs.Formulas use bounded, walls
+from Rattle.local_solve1d.types use Walls
+from Rattle.local_solve_nd.crate.closures use jacobian-closure-1-FnOnce-members, jacobian-closure-2-FnOnce-members
+use Rattle.local_solve_nd.crate.needs as needs
+from Rattle.local_solve_nd.specs.Calls use Differences
+from Rattle.local_solve_nd.specs.Formulas use column, high, low, reach, span
+from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, one
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+raise {ℓ} : {A : Type 0} → A → Lift {0, ℓ} A
+raise x = record { lower = x }
+
+-- What `map_err(|e| SolveError::Eval(e))` keeps.
+pub mapped_error {ℓ} : {A E : Type 0} (r : Result A E) (made : Result A (solve-SolveError E)) (e : solve-SolveError E)
+    (Same : Type ℓ) (Becomes : E → solve-SolveError E → Type ℓ)
+    → elim r [
+        | Ok v ↦ (made ≡ Ok v) × Same
+        | Err error ↦ (mapped : solve-SolveError E) × (made ≡ Err mapped) × Becomes error mapped
+      ] → made ≡ Err e → (cause : E) × (r ≡ Err cause) × Becomes cause e
+mapped_error (Ok v) made e Same Becomes (is, _) gave = absurd (grind only (is, gave))
+mapped_error (Err cause) made e Same Becomes (mapped, is, becomes) gave =
+    let same : mapped ≡ e = grind only (is, gave) in (cause, refl, subst (Becomes cause) same becomes)
+
+pub mapped_value {ℓ} : {A E : Type 0} (r : Result A E) (made : Result A (solve-SolveError E)) (v : A)
+    (Same : Type ℓ) (Becomes : E → solve-SolveError E → Type ℓ)
+    → elim r [
+        | Ok v ↦ (made ≡ Ok v) × Same
+        | Err error ↦ (mapped : solve-SolveError E) × (made ≡ Err mapped) × Becomes error mapped
+      ] → made ≡ Ok v → r ≡ Ok v
+mapped_value (Ok w) made v Same Becomes (is, _) gave = grind only (is, gave)
+mapped_value (Err cause) made v Same Becomes (mapped, is, _) gave = absurd (grind only (is, gave))
+
+called {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Result (List Float) E → State → Type ℓ) (x : List Float) (j : ℕ)
+    → (now after : State) (p : List Float) (answer answer' : Result (List Float) E) (v v' : Float)
+    → p ≡ set x j v → v ≡ v' → answer ≡ answer' → post now (record { now = p }) answer after → post now (record { now = set x j v' }) answer' after
+called post x j now after p answer answer' v v' e₁ e₂ e₃ call =
+    subst (λ a. post now (record { now = set x j v' }) a after) e₃
+      (subst (λ l. post now (record { now = l }) answer after) (e₁ ∙ ap (set x j) e₂) call)
+
+mod _ {ℓ} {State E : Type 0} (post : State → RefValue (List Float) → Result (List Float) E → State → Type ℓ)
+    (x : List Float) (j : ℕ) (base : Float) (dom : ParamDomain) (jac : List (List Float)) (before : State) where
+
+  -- The course from the column `j` on, when `base` and `dom` are the first of the rest.
+  opened : (count : ℕ) (all bases : List Float) (all_doms doms : List ParamDomain) (result : _) (after : State)
+      → j ≡ count → all ≡ base ∷ bases → all_doms ≡ dom ∷ doms
+      → Differences post x j (base ∷ bases) (dom ∷ doms) jac before result after → Differences post x count all all_doms jac before result after
+  opened count all bases all_doms doms result after e₁ e₂ e₃ course =
+      subst (λ c. Differences post x c all all_doms jac before result after) e₁
+        (subst⁻¹ (λ l. Differences post x j l all_doms jac before result after) e₂
+          (subst⁻¹ (λ l. Differences post x j (base ∷ bases) l jac before result after) e₃ course))
+
+  mod _ (bases : List Float) (doms : List ParamDomain) where
+
+    first_failed : (e : E) (made : _) (middle after : State) → post before (record { now = set x j (low dom base) }) (Err e) middle
+        → made ≡ solve-SolveError.Eval e → after ≡ middle
+        → Differences post x j (base ∷ bases) (dom ∷ doms) jac before (Err made) after
+    first_failed e made middle after call is same = (Err e, middle, call, raise (ap Err is, same))
+
+    mod _ (lows : List Float) (middle : State) (call : post before (record { now = set x j (low dom base) }) (Ok lows) middle) where
+      second_failed : (e : E) (made : _) (now after : State) → post middle (record { now = set x j (high dom base) }) (Err e) now
+          → made ≡ solve-SolveError.Eval e → after ≡ now
+          → Differences post x j (base ∷ bases) (dom ∷ doms) jac before (Err made) after
+      second_failed e made now after call' is same = (Ok lows, middle, call, (Err e, now, call', raise (ap Err is, same)))
+
+      mod _ (highs : List Float) (now : State) (call' : post middle (record { now = set x j (high dom base) }) (Ok highs) now) where
+        no_step : (operation : Name) (after : State) → lt (abs (span dom base)) eff_zero ≡ true → after ≡ now
+            → Differences post x j (base ∷ bases) (dom ∷ doms) jac before
+                (Err (solve-SolveError.Failed operation (solve-SolveFailure.ZeroDifferenceStep j base))) after
+        no_step operation after small same =
+            ( Ok lows, middle, call, (Ok highs, now, call'
+            , subst⁻¹ (λ b. cond b (Lift {0, ℓ} ((operation' : Name) × (after ≡ now)
+                        × (◌≡◌ {A = Result (List (List Float)) (solve-SolveError E)} (Err (solve-SolveError.Failed operation (solve-SolveFailure.ZeroDifferenceStep j base)))
+                            (Err (solve-SolveError.Failed operation' (solve-SolveFailure.ZeroDifferenceStep j base))))))
+                  (Differences post x (suc j) bases doms (column j (span dom base) highs lows jac) now
+                    (Err (solve-SolveError.Failed operation (solve-SolveFailure.ZeroDifferenceStep j base))) after)) small
+                (raise (operation, same, refl))) )
+
+        next_column : (result : _) (after : State) → lt (abs (span dom base)) eff_zero ≡ false
+            → Differences post x (suc j) bases doms (column j (span dom base) highs lows jac) now result after
+            → Differences post x j (base ∷ bases) (dom ∷ doms) jac before result after
+        next_column result after large rest =
+            ( Ok lows, middle, call, (Ok highs, now, call'
+            , subst⁻¹ (λ b. cond b (Lift {0, ℓ} ((operation : Name) × (after ≡ now)
+                        × (result ≡ Err (solve-SolveError.Failed operation (solve-SolveFailure.ZeroDifferenceStep j base)))))
+                  (Differences post x (suc j) bases doms (column j (span dom base) highs lows jac) now result after)) large rest) )
+
+-- The two parameters of the code.
+ends_are : (dom : ParamDomain) (base lo hi delta size : Float) → delta ≡ eff_zero_sqrt * (one ⊕ size) → size ≡ abs base
+    → ((dom ≡ ParamDomain.Unbounded) × (lo ≡ base - delta) × (hi ≡ base ⊕ delta))
+        ⊎ ((w : Walls) × (w ≡ walls dom) × (lo ≡ bounded w (base - delta)) × (hi ≡ bounded w (base ⊕ delta)))
+    → (lo ≡ low dom base) × (hi ≡ high dom base)
+ends_are dom base lo hi delta size wide sized = by_place
+  where
+    wide' : delta ≡ reach base
+    wide' = wide ∙ ap (λ a. eff_zero_sqrt * (one ⊕ a)) sized
+    by_place : ((dom ≡ ParamDomain.Unbounded) × (lo ≡ base - delta) × (hi ≡ base ⊕ delta))
+        ⊎ ((w : Walls) × (w ≡ walls dom) × (lo ≡ bounded w (base - delta)) × (hi ≡ bounded w (base ⊕ delta))) → (lo ≡ low dom base) × (hi ≡ high dom base)
+    by_place (inl (is, below, above)) =
+        ( below ∙ ap (λ d. base - d) wide' ∙ sym (ap (λ d. bounded (walls d) (base - reach base)) is)
+        , above ∙ ap (λ d. base ⊕ d) wide' ∙ sym (ap (λ d. bounded (walls d) (base ⊕ reach base)) is) )
+    by_place (inr (w, is, below, above)) =
+        ( below ∙ ap₂ (λ w d. bounded w (base - d)) is wide'
+        , above ∙ ap₂ (λ w d. bounded w (base ⊕ d)) is wide' )
+
+next_count : (count count' n left top top' : ℕ) → (count' ≡ count + 1) ⊎ (top' ≤ count + 1) → count + suc left ≡ n → n < top → top ≡ top'
+    → (count' ≡ suc count) × (count' + left ≡ n)
+next_count count count' n left top top' (inl is) all small same =
+    ((let e : count' ≡ suc count = omega only (is) in e), (let e : count' + left ≡ n = omega only (is, all) in e))
+next_count count count' n left top top' (inr past) all small same = absurd (omega only (past, all, small, same))
+
+abbrev Rows : Type 0
+Rows = Zipping (Lending (List Float)) (Zipping (List Float) (List Float))
+
+column_none : (j : ℕ) (delta : Float) (hs ls : List Float) (rows : List (List Float)) → rows ≡ [] → column j delta hs ls rows ≡ []
+column_none j delta [] ls [] _ = refl
+column_none j delta (_ ∷ _) [] [] _ = refl
+column_none j delta (_ ∷ _) (_ ∷ _) [] _ = refl
+column_none j delta hs ls (_ ∷ _) is = absurd (grind only (is))
+
+-- The loop over the rows ends with all three lists.
+rows_end {ℓ} : (j : ℕ) (delta : Float) (W : Type 0) (before after : Rows)
+    → Zips (Lifted {ℓ} YieldsFirstMut) (Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)) before none after
+    → (length before.left.rest.old ≡ length before.right.left) × (length before.left.rest.old ≡ length before.right.right)
+      × (before.left.rest.new ≡ column j delta before.right.left before.right.right before.left.rest.old → W) → W
+rows_end j delta W before after (inl (rows, _)) (same, same', back) =
+    let no_rows = rows.lower.0.0 in
+    back (rows.lower.1.0 ∙ sym (column_none j delta _ _ _ no_rows))
+rows_end j delta W before after (inr (x, rows, inl (highs, _))) (same, same', back) =
+    let some_row = rows.lower.0 in
+    let none_high = highs.lower.0 in
+    absurd (grind only (some_row, none_high, same))
+rows_end j delta W before after (inr (x, rows, inr (h, highs, lows))) (same, same', back) =
+    let some_row = rows.lower.0 in
+    let none_low = lows.lower.0 in
+    absurd (grind only (some_row, none_low, same'))
+
+columns_end {ℓ} : (j : ℕ) (delta : Float) (start before after : Rows) (old new : List (List Float)) (highs lows iter : List Float)
+    (lent : Lending (List Float)) (pair : Zipping (List Float) (List Float))
+    → lent.rest ≡ record { old = old; new = new } → start.left ≡ lent → start.right ≡ pair → pair.left ≡ iter → pair.right ≡ lows → iter ≡ highs
+    → Zips (Lifted {ℓ} YieldsFirstMut) (Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)) before none after
+    → (length before.left.rest.old ≡ length before.right.left) × (length before.left.rest.old ≡ length before.right.right)
+      × (before.left.rest.new ≡ column j delta before.right.left before.right.right before.left.rest.old
+          → start.left.rest.new ≡ column j delta start.right.left start.right.right start.left.rest.old)
+    → new ≡ column j delta highs lows old
+columns_end j delta start before after old new highs lows iter lent pair e₁ e₂ e₃ e₄ e₅ e₆ walk rest =
+    let news : start.left.rest.new ≡ new = ap (λ l. l.rest.new) e₂ ∙ ap (λ l. l.new) e₁ in
+    let olds : start.left.rest.old ≡ old = ap (λ l. l.rest.old) e₂ ∙ ap (λ l. l.old) e₁ in
+    let firsts : start.right.left ≡ highs = ap (λ l. l.left) e₃ ∙ e₄ ∙ e₆ in
+    let seconds : start.right.right ≡ lows = ap (λ l. l.right) e₃ ∙ e₅ in
+    sym news ∙ rows_end j delta _ before after walk rest
+      ∙ ap (λ h. column j delta h start.right.right start.left.rest.old) firsts
+      ∙ ap₂ (column j delta highs) seconds olds
+
+tail_lengths : (all bases : List Float) (all_doms doms : List ParamDomain) (base : Float) (dom : ParamDomain)
+    → all ≡ base ∷ bases → all_doms ≡ dom ∷ doms → length all ≡ length all_doms → length bases ≡ length doms
+tail_lengths all bases all_doms doms base dom e₁ e₂ same = grind only (e₁, e₂, same)
+
+later {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Result (List Float) E → State → Type ℓ) (x : List Float) (j j' : ℕ)
+    (bases : List Float) (doms : List ParamDomain) (highs lows : List Float) (jac jac' : List (List Float)) (delta delta' : Float) (now : State) (result : _) (after : State)
+    → j' ≡ suc j → jac' ≡ column j delta highs lows jac → delta ≡ delta'
+    → Differences post x j' bases doms jac' now result after → Differences post x (suc j) bases doms (column j delta' highs lows jac) now result after
+later post x j j' bases doms highs lows jac jac' delta delta' now result after e₁ e₂ e₃ course =
+    subst (λ d. Differences post x (suc j) bases doms (column j d highs lows jac) now result after) e₃
+      (subst (λ m. Differences post x (suc j) bases doms m now result after) e₂
+        (subst (λ i. Differences post x i bases doms jac' now result after) e₁ course))
+
+mod _ {𝓁} where
+  pub jacobian-returns-in_err-f_hi : needs.jacobian-returns-in_err-f_hi-goal {𝓁}
+  jacobian-returns-in_err-f_hi generics known =
+      let post = generics.F-FnMut.post in
+      let ((bases, doms), is_j, sums) = subst (λ r. Enumerates (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-jj.jj-iterator r known.borrow-next.new)
+            known.in-Some.is known.next.ensures.value in
+      let (below, above) = ends_are _ _ _ _ _ _ known.delta.is known.abs.ensures.value (elim known.match-dom.branch [
+            | inl way ↦ inl (way.in-Unbounded.is, way.value-field-0-is, way.value-field-1-is)
+            | inr way ↦ inr (_, way.of-walls.ensures.value, way.value-field-0-is ∙ way.bound.ensures.value, way.value-field-1-is ∙ way.bound-in_default.ensures.value)
+          ]) in
+      let good = mapped_value _ _ _ _ _ known.map_err-f_lo.ensures.value known.in_ok-f_lo.is in
+      let first = called post known.args.x _ _ _ _ _ _ _ _ known.replaced.ensures.value below good known.f.ensures.value in
+      let (cause, failed, made) = mapped_error _ _ _ _ _ known.map_err-f_hi.ensures.value known.in_err-f_hi.is in
+      known.loop-jj.invariant.1 _ _
+        (opened post known.args.x _ _ _ _ _ _ _ _ _ _ _ _ is_j bases.lower doms.lower
+          (second_failed post known.args.x _ known.in-Some.field-0.1.0.now known.in-Some.field-0.1.1.now known.loop-jj.jac _ known.borrow-next.new.source.left known.borrow-next.new.source.right _ _ first cause _ _ _
+            (called post known.args.x _ _ _ _ _ _ _ _ known.replaced-2.ensures.value above failed known.f-2.ensures.value)
+            made.lower.self-returns known.end-f))
+
+  pub jacobian-returns-then-abs-EFF_ZERO : needs.jacobian-returns-then-abs-EFF_ZERO-goal {𝓁}
+  jacobian-returns-then-abs-EFF_ZERO generics known =
+      let post = generics.F-FnMut.post in
+      let ((bases, doms), is_j, sums) = subst (λ r. Enumerates (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-jj.jj-iterator r known.borrow-next.new)
+            known.in-Some.is known.next.ensures.value in
+      let (below, above) = ends_are _ _ _ _ _ _ known.delta.is known.abs.ensures.value (elim known.match-dom.branch [
+            | inl way ↦ inl (way.in-Unbounded.is, way.value-field-0-is, way.value-field-1-is)
+            | inr way ↦ inr (_, way.of-walls.ensures.value, way.value-field-0-is ∙ way.bound.ensures.value, way.value-field-1-is ∙ way.bound-in_default.ensures.value)
+          ]) in
+      let good = mapped_value _ _ _ _ _ known.map_err-f_lo.ensures.value known.in_ok-f_lo.is in
+      let first = called post known.args.x _ _ _ _ _ _ _ _ known.replaced.ensures.value below good known.f.ensures.value in
+      let good' = mapped_value _ _ _ _ _ known.map_err-f_hi.ensures.value known.in_ok-f_hi.is in
+      let second = called post known.args.x _ _ _ _ _ _ _ _ known.replaced-2.ensures.value above good' known.f-2.ensures.value in
+      let step_is : known.delta-2.result ≡ span known.in-Some.field-0.1.1.now known.in-Some.field-0.1.0.now = known.delta-2.is ∙ ap₂ (λ h l. h - l) above below in
+      let size_is = known.abs-2.ensures.value ∙ ap abs step_is in
+      known.loop-jj.invariant.1 _ _
+        (opened post known.args.x _ _ _ _ _ _ _ _ _ _ _ _ is_j bases.lower doms.lower
+          (no_step post known.args.x _ known.in-Some.field-0.1.0.now known.in-Some.field-0.1.1.now known.loop-jj.jac _ known.borrow-next.new.source.left known.borrow-next.new.source.right _ _ first _ _ second _ _
+            (sym (ap (λ s. lt s eff_zero) size_is) ∙ known.if-abs-EFF_ZERO.is) known.end-f))
+
+  pub jacobian-loop-jj-preserved : needs.jacobian-loop-jj-preserved-goal {𝓁}
+  jacobian-loop-jj-preserved generics known =
+      let post = generics.F-FnMut.post in
+      let ((bases, doms), is_j, sums) = subst (λ r. Enumerates (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-jj.jj-iterator r known.borrow-next.new)
+            known.in-Some.is known.next.ensures.value in
+      let (below, above) = ends_are _ _ _ _ _ _ known.delta.is known.abs.ensures.value (elim known.match-dom.branch [
+            | inl way ↦ inl (way.in-Unbounded.is, way.value-field-0-is, way.value-field-1-is)
+            | inr way ↦ inr (_, way.of-walls.ensures.value, way.value-field-0-is ∙ way.bound.ensures.value, way.value-field-1-is ∙ way.bound-in_default.ensures.value)
+          ]) in
+      let good = mapped_value _ _ _ _ _ known.map_err-f_lo.ensures.value known.in_ok-f_lo.is in
+      let first = called post known.args.x _ _ _ _ _ _ _ _ known.replaced.ensures.value below good known.f.ensures.value in
+      let good' = mapped_value _ _ _ _ _ known.map_err-f_hi.ensures.value known.in_ok-f_hi.is in
+      let second = called post known.args.x _ _ _ _ _ _ _ _ known.replaced-2.ensures.value above good' known.f-2.ensures.value in
+      let step_is : known.delta-2.result ≡ span known.in-Some.field-0.1.1.now known.in-Some.field-0.1.0.now = known.delta-2.is ∙ ap₂ (λ h l. h - l) above below in
+      let size_is = known.abs-2.ensures.value ∙ ap abs step_is in
+      let (same, all) = known.loop-jj.invariant.0.lower in
+      let (count, all') = next_count _ _ _ _ _ _ sums (sym (ap (λ l. known.loop-jj.jj-iterator.count + length l) bases.lower) ∙ all) known.ranges.generics-N known.target-width in
+      let written = columns_end {𝓁} _ _ _ _ _ _ _ _ _ _ _ _ known.iter_mut.ensures.value.0 known.zip-3.ensures.left known.zip-3.ensures.right
+            known.zip-2.ensures.left known.zip-2.ensures.right known.iter-2.ensures.value
+            (subst (λ r. Zips (Lifted YieldsFirstMut) (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef)) known.loop-row.row-iterator r known.borrow-next-2.new)
+              known.in-None.is known.next-2.ensures.value) known.loop-row.invariant.lower in
+      ( raise (tail_lengths _ _ _ _ _ _ bases.lower doms.lower same, all')
+      , λ result after rest. known.loop-jj.invariant.1 _ _
+        (opened post known.args.x _ _ _ _ _ _ _ _ _ _ _ _ is_j bases.lower doms.lower
+          (next_column post known.args.x _ known.in-Some.field-0.1.0.now known.in-Some.field-0.1.1.now known.loop-jj.jac _ known.borrow-next.new.source.left known.borrow-next.new.source.right _ _ first _ _ second _ _
+            (sym (ap (λ s. lt s eff_zero) size_is) ∙ known.if-abs-EFF_ZERO.is)
+            (later post known.args.x _ _ known.borrow-next.new.source.left known.borrow-next.new.source.right
+                known.in_ok-f_hi.field-0 known.in_ok-f_lo.field-0 known.loop-jj.jac known.borrow-iter_mut.new _ _ _ _ _ (count ∙ ap suc (sym is_j)) written step_is rest))) )

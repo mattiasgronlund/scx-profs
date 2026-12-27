@@ -1,0 +1,146 @@
+-- The values of the short functions, as float operations in the order of the code.
+from Prim.Native.Nat use ℕ, zero as nil, suc, ◌+◌, ◌%◌, ◌^◌
+from Rattle.core.specs.Numbers.F64 use abs
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.errors.types use NumError, solve-SolveError
+from Rattle.local_solve1d.specs.Formulas use bounded, walls
+from Rattle.local_solve_nd.types use BoundaryHandler, Clamped, LocalSolveNd, Outcome, Residual
+from Rattle.ranges.specs.Contracts use Holds, Valid
+from Rattle.ranges.specs.Formulas use clamped, eff_zero, eff_zero_sqrt, one, wrapped, zero
+from Rattle.ranges.types use Extent1d, ParamDomain
+from RattleFloats.Ieee use Float, is_nan, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from native.Bool use eqb
+from native.List use length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- The error says that the system has no solution: the status `SM_ERR` of the old code.
+abbrev pub is_bad : NumError → Bool
+is_bad (NumError.Failed _ _) = true
+is_bad (NumError.Call _ _) = true
+is_bad _ = false
+
+abbrev pub value_of : {A : Type 0} → Outcome A → A
+value_of (Outcome.Root v) = v
+value_of (Outcome.Best v) = v
+
+abbrev pub root_of : {A : Type 0} → Outcome A → Option A
+root_of (Outcome.Root v) = Some v
+root_of (Outcome.Best _) = None
+
+abbrev pub is_root : {A : Type 0} → Outcome A → Bool
+is_root (Outcome.Root _) = true
+is_root (Outcome.Best _) = false
+
+-- The sum of the sizes, from the front, in floats.
+abbrev pub sum_from : Float → List Float → Float
+sum_from s [] = s
+sum_from s (x ∷ xs) = sum_from (Ops.◌+◌ s (abs x)) xs
+
+abbrev pub sum : List Float → Float
+sum xs = sum_from zero xs
+
+-- An evaluation that failed gives nothing, but an error that ends the solve stays.
+abbrev pub evaluated : {T E : Type 0} (ends : E → Bool) → Result T E → Result (Option T) (solve-SolveError E)
+evaluated _ (Ok v) = Ok (Some v)
+evaluated ends (Err e) = cond (ends e) (Err (solve-SolveError.Eval e)) (Ok None)
+
+abbrev pub ten : Float
+ten = lit 4621819117588971520
+
+abbrev pub defaults : ℕ → LocalSolveNd Residual
+defaults n = record {
+  domain = replicate n ParamDomain.Unbounded; desired_accuracy = Ops.◌/◌ eff_zero ten; acceptable_accuracy = eff_zero;
+  max_iter = 100; boundary_handler = BoundaryHandler.HitsAllBoundaries; step_cutting = false; converged = record { };
+}
+
+-- ---- The Jacobian by differences
+
+-- 1e-6 of one more than the size of the parameter.
+abbrev pub reach : Float → Float
+reach base = Ops.◌*◌ eff_zero_sqrt (Ops.◌+◌ one (abs base))
+
+-- The two parameters of a difference, inside the walls of the domain.
+abbrev pub low : ParamDomain → Float → Float
+low dom base = bounded (walls dom) (Ops.◌-◌ base (reach base))
+
+abbrev pub high : ParamDomain → Float → Float
+high dom base = bounded (walls dom) (Ops.◌+◌ base (reach base))
+
+abbrev pub span : ParamDomain → Float → Float
+span dom base = Ops.◌-◌ (high dom base) (low dom base)
+
+abbrev pub zeros : ℕ → List (List Float)
+zeros n = replicate n (replicate n zero)
+
+-- Column `j` of the matrix gets the differences of the values over the difference `delta` of the parameters.
+abbrev pub column : (j : ℕ) (delta : Float) (highs lows : List Float) → List (List Float) → List (List Float)
+column j delta (h ∷ hs) (l ∷ ls) (row ∷ rows) = set row j (Ops.◌/◌ (Ops.◌-◌ h l) delta) ∷ column j delta hs ls rows
+column _ _ _ _ rows = rows
+
+-- ---- The clamp
+
+-- The change is larger than 1e-12.
+abbrev pub moved : (v to : Float) → Bool
+moved v to = lt eff_zero (abs (Ops.◌-◌ to v))
+
+-- A bounded parameter goes to the nearest value of its interval, and a parameter with one end to that end. A periodic one is wrapped.
+abbrev pub into : ParamDomain → Float → Float
+into (ParamDomain.Bounded e) v = clamped v e.min e.max
+into (ParamDomain.Periodic p b) v = wrapped b (Ops.◌+◌ b p) v
+into (ParamDomain.AtLeast from) v = cond (lt v from) from v
+into (ParamDomain.AtMost to) v = cond (lt to v) to v
+into ParamDomain.Unbounded v = v
+
+-- Only a clamp by more than 1e-12 is a hit.
+abbrev pub hits : ParamDomain → Float → Bool
+hits (ParamDomain.Periodic _ _) _ = false
+hits ParamDomain.Unbounded _ = false
+hits dom v = moved v (into dom v)
+
+abbrev pub all_into : List ParamDomain → List Float → List Float
+all_into (dom ∷ doms) (v ∷ vs) = into dom v ∷ all_into doms vs
+all_into _ _ = []
+
+abbrev pub all_hits : List ParamDomain → List Float → List Bool
+all_hits (dom ∷ doms) (v ∷ vs) = hits dom v ∷ all_hits doms vs
+all_hits _ _ = []
+
+abbrev pub clamped_to : List ParamDomain → List Float → Clamped
+clamped_to doms vs = record { x = all_into doms vs; hit = all_hits doms vs }
+
+abbrev pub HeldOne : ParamDomain → (v to : Float) → Type 0
+HeldOne (ParamDomain.Bounded e) v to = Valid e → is_nan v ≡ false → Holds e to
+HeldOne _ _ _ = Unit {0}
+
+-- Each bounded parameter is in its interval, if its value was a number.
+abbrev pub Held : List ParamDomain → (vs to : List Float) → Type 0
+Held (dom ∷ doms) (v ∷ vs) (t ∷ ts) = HeldOne dom v t × Held doms vs ts
+Held [] [] [] = Unit {0}
+Held _ _ _ = ⊥
+
+abbrev pub any_of : List Bool → Bool
+any_of [] = false
+any_of (b ∷ bs) = b || any_of bs
+
+-- One more for each hit, modulo 2^64.
+abbrev pub counted : List ℕ → List Bool → List ℕ
+counted (n ∷ ns) (b ∷ bs) = cond b ((n + 1) % 2 ^ 64) n ∷ counted ns bs
+counted _ _ = []
+
+-- ---- The line search
+
+abbrev pub thousandth : Float
+thousandth = lit 4562254508917369340
+
+abbrev pub least : Float
+least = lit 4547007122018943789
+
+-- The next part of the step: a tenth, and after 0.001 the whole step in the other direction.
+abbrev pub next_part : Float → Float
+next_part s =
+    let t = Ops.◌/◌ s ten in
+    cond (lt zero t) (cond (lt t thousandth) (lit 13830554455654793216) t) t
