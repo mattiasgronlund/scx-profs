@@ -1,0 +1,137 @@
+-- What `all` gives over the items of a matrix, and over the pairs of items of two matrices
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Traits.Iterator use Answers, Flattening, Flattens, Fuses, Lifted, Refills, Runs, Steps, YieldsFirstRef, Zipping, Zips
+from Rattle.core.specs.Traits.Iterator.Results use Checks
+from Rattle.small_matrix.specs.Formulas use paired
+from Rattle.transform.specs.Contracts use all, joined
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {S A B : Type 0} (steps : Steps {ℓ} S A) (shown : S → List B) (view : A → B)
+    (one : (s : S) (x : A) (t : S) → steps s (some x) t → shown s ≡ view x ∷ shown t)
+    (last : (s t : S) → steps s none t → shown s ≡ []) where
+  -- `all` gives the test of each item that is left.
+  pub all_is : {F : Type 0} (post : F → A → Bool → F → Type ℓ) (f : F) (test : B → Bool)
+      → ((x : A) (r : Bool) (g : F) → post f x r g → (g ≡ f) × (r ≡ test (view x)))
+      → (source : S) (result : Bool) (after : S) → Checks steps post true source f result after
+      → result ≡ all test (shown source)
+  all_is post f test gives source result after (rest, g, kept, runs, end_) =
+      let Kept = λ (rest : S) (g : _) (_ : Unit {0}). (g ≡ f) × (all test (shown source) ≡ all test (shown rest)) in
+      let (same, so_far) = runs_keep steps (Answers post true) source f tt Kept (refl, refl)
+        (λ rest g _ x after h _ (same, so_far) step turn.
+          let (still, good) = gives x true h (subst (λ g. post g x true h) same turn) in
+          (still, so_far ∙ ap (all test) (one rest x after step) ∙ ap (λ b. b && all test (shown after)) (sym good)))
+        runs in
+      elim end_ [
+        | inl (done, is) ↦ is.lower ∙ sym (so_far ∙ ap (all test) (last rest after done))
+        | inr (x, step, (is, h, turn)) ↦
+            let (_, bad) = gives x result h (subst (λ g. post g x result h) same turn) in
+            is ∙ sym (so_far ∙ ap (all test) (one rest x after step) ∙ ap (λ b. b && all test (shown after)) (sym bad ∙ is))
+      ]
+
+abbrev opened : {A : Type 0} → Option (List A) → List A
+opened none = []
+opened (some r) = r
+
+abbrev rows : {A : Type 0} → Option (List (List A)) → List A
+rows none = []
+rows (some m) = joined m
+
+mod _ {ℓ} {A : Type 0} where
+  abbrev inner : Steps {ℓ} (List A) (RefValue A)
+  inner = Lifted {ℓ} YieldsFirstRef
+
+  abbrev outer : Steps {ℓ} (List (List A)) (RefValue (List A))
+  outer = Lifted {ℓ} YieldsFirstRef
+
+  abbrev becomes : RefValue (List A) → List A → Type 0
+  becomes it made = made ≡ it.now
+
+  -- The items that are left
+  abbrev pub pending : Flattening (List (List A)) (List A) → List A
+  pending it = (opened it.front ++ rows it.source) ++ opened it.back
+
+  after_none : (l : List A) → l ++ [] ≡ l
+  after_none [] = refl
+  after_none (x ∷ xs) = ap (λ l. x ∷ l) (after_none xs)
+
+  pub pending_start : (m : List (List A)) → pending (record { source = some m; front = none; back = none }) ≡ joined m
+  pending_start m = after_none (joined m)
+
+  gone : {T B : Type 0} {steps : Steps {ℓ} T B} (before after : Option T) → Fuses steps before none after → after ≡ none
+  gone none _ step = step.lower.1
+  gone (some _) _ step = step.2
+
+  row_one : (s : Option (List A)) (x : RefValue A) (t : Option (List A)) → Fuses inner s (some x) t → opened s ≡ x.now ∷ opened t
+  row_one none _ _ step = absurd (grind only step.lower.0)
+  row_one (some s) x t (next, step, is) = step.lower ∙ ap (λ l. x.now ∷ opened l) (sym is)
+
+  row_last : (s t : Option (List A)) → Fuses inner s none t → opened s ≡ []
+  row_last none _ _ = refl
+  row_last (some s) t (next, step, is) = step.lower.0
+
+  outer_one : (s : Option (List (List A))) (x : RefValue (List A)) (t : Option (List (List A))) → Fuses outer s (some x) t → rows s ≡ x.now ++ rows t
+  outer_one none _ _ step = absurd (grind only step.lower.0)
+  outer_one (some s) x t (next, step, is) = ap joined step.lower ∙ ap (λ l. x.now ++ rows l) (sym is)
+
+  outer_last : (s t : Option (List (List A))) → Fuses outer s none t → rows s ≡ []
+  outer_last none _ _ = refl
+  outer_last (some s) t (next, step, is) = ap joined step.lower.0
+
+  refilled : {source : Option (List (List A))} {near : Option (List A)} {rest : Option (List (List A))} {f : Unit {0}} {kept : Option (List A)}
+      → Runs (Fuses outer) (Refills inner becomes) source tt near rest f kept
+      → opened near ++ rows source ≡ opened kept ++ rows rest
+  refilled {source = source} {near = near} runs =
+      runs_keep (Fuses outer) (Refills inner becomes) source tt near (λ rest _ kept. opened near ++ rows source ≡ opened kept ++ rows rest) refl
+        (λ rest _ kept x after _ next so_far step ((_, gone), made, is, is_next).
+          so_far ∙ ap₂ (λ a b. a ++ b) (row_last kept _ gone) (outer_one rest x after step)
+            ∙ ap (λ l. l ++ rows after) (sym is) ∙ ap (λ l. opened l ++ rows after) (sym is_next)) runs
+
+  pub flat_one : (s : Flattening (List (List A)) (List A)) (x : RefValue A) (t : Flattening (List (List A)) (List A))
+      → Flattens inner becomes outer s (some x) t → pending s ≡ x.now ∷ pending t
+  flat_one s x t (rest, kept, runs, how) =
+      let start : pending s ≡ (opened kept ++ rows rest) ++ opened s.back = ap (λ l. l ++ opened s.back) (refilled runs) in
+      elim how [
+        | inl (_, step, source, back) ↦
+            start ∙ ap₂ (λ a b. (a ++ rows b) ++ opened s.back) (row_one kept x t.front step) (sym source)
+              ∙ ap (λ b. x.now ∷ ((opened t.front ++ rows t.source) ++ opened b)) (sym back)
+        | inr (near, source, step) ↦
+            start ∙ ap₂ (λ a b. (a ++ b) ++ opened s.back) (row_last kept t.front near) (outer_last rest t.source source)
+              ∙ row_one s.back x t.back step
+              ∙ ap₂ (λ a b. x.now ∷ ((opened a ++ rows b) ++ opened t.back)) (sym (gone kept t.front near)) (sym (gone rest t.source source))
+      ]
+
+  pub flat_last : (s t : Flattening (List (List A)) (List A))
+      → Flattens inner becomes outer s none t → pending s ≡ []
+  flat_last s t (rest, kept, runs, how) =
+      let start : pending s ≡ (opened kept ++ rows rest) ++ opened s.back = ap (λ l. l ++ opened s.back) (refilled runs) in
+      elim how [
+        | inl (some_, _, _, _) ↦ absurd (some_ refl)
+        | inr (near, source, step) ↦
+            start ∙ ap₂ (λ a b. (a ++ b) ++ opened s.back) (row_last kept t.front near) (outer_last rest t.source source)
+              ∙ row_last s.back t.back step
+      ]
+
+  -- The pairs of items of two flat lists
+  abbrev pub Flat : Type 0
+  Flat = Flattening (List (List A)) (List A)
+
+  abbrev pub flat : Steps {ℓ} Flat (RefValue A)
+  flat = Flattens inner becomes outer
+
+  abbrev pub both : Zipping Flat Flat → List (A × A)
+  both it = paired (pending it.left) (pending it.right)
+
+  abbrev pub seen : RefValue A × RefValue A → A × A
+  seen it = (it.0.now, it.1.now)
+
+  pub zip_one : (s : Zipping Flat Flat) (x : RefValue A × RefValue A) (t : Zipping Flat Flat) → Zips flat flat s (some x) t → both s ≡ seen x ∷ both t
+  zip_one s x t (left, right) = ap₂ paired (flat_one s.left x.0 t.left left) (flat_one s.right x.1 t.right right)
+
+  pub zip_last : (s t : Zipping Flat Flat) → Zips flat flat s none t → both s ≡ []
+  zip_last s t (inl (left, _)) = ap (λ l. paired l (pending s.right)) (flat_last s.left t.left left)
+  zip_last s t (inr (x, left, right)) = ap₂ paired (flat_one s.left x t.left left) (flat_last s.right t.right right)

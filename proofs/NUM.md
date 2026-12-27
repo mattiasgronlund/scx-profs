@@ -1,0 +1,85 @@
+# Proofs for the rest of `scx-num`: state
+
+Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies, without comments and tests.
+`line` and the first part of `matrix` (all but the singular value decomposition) belong to the work on `scx-algo`.
+
+| Module | Functions | Lines | Lane | State |
+|---|---|---|---|---|
+| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text waits for rules in `compare.py` |
+| `units.rs` | 22 | 69 | cert | proved; the text waits for rules in `compare.py` |
+| `invert.rs` | 4 | 16 | cert | proved; the text waits for rules in `compare.py` |
+| `cert.rs` | 22 | 130 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/owed.rs` | 0 | 0 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/debts.rs` | 13 | 87 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/fork.rs` | 37 | 253 | cert | proved; the text waits for rules in `compare.py` |
+| `small_matrix.rs` | 8 | 124 | small | proved; the text waits for rules in `compare.py` |
+| `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
+| `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
+| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text waits for rules in `compare.py` |
+| `transform.rs` | 32 | 224 | place | proved; the text waits for rules in `compare.py` |
+| `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
+| `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
+| `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
+| `math.rs` | 123 | 1597 | arcs, affine | the circles and arcs (from line 1281) and the rest of `Affine` in work; lines 869 to 1280 are not started |
+| `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
+| `affine_fit.rs` | 12 | 154 | - | not started |
+| `regularized.rs` | 5 | 127 | solve | text and proofs in work |
+| `ordered_solve.rs` | 20 | 436 | ordered | text and proofs in work |
+| `dense.rs` | 6 | 146 | solve | text and proofs in work |
+| `banded.rs` | 5 | 124 | solve | text and proofs in work |
+| `qp.rs` | 17 | 388 | - | not started |
+| `jet/interval.rs` | 29 | 158 | - | not started |
+| `jet/surface.rs` | 7 | 48 | - | not started |
+| `matrix.rs` | 33 | 795 | svd | the part of `scx-algo` is proved; the rest is in work |
+
+Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_system_jacobi`, the singular value decomposition, `transpose`,
+`pythag`, `vget`, `vset`, `from_row_major`, `num_rows`, `num_columns`, `as_slice`, `row`, `row_mut`, `set_size`.
+
+Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
+remaining functions `sin_cos_terms` (`fmath`), `exact_product` and `less_product` (`eft`): next, on a branch `num-terms` from `gamma-1`. `round_or` and `unit2` are proved in `fmath_unit`.
+`Rigid2::onto` can now use `fmath_unit`.
+
+Base for the `fmath` parts: the tag `gamma-1` (`4551889`) of `main`. `round_ball_or` and `round_scaled_or` are gone there, so they need no proof.
+A trial merge of `gamma-1` into `num-proofs` has one conflict, in `proofs/units.py`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
+`fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
+
+After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
+with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
+
+## Differences between doc comments and code
+
+- `polygon::signed_area`: "0 for fewer than three points" is false. The point (1e200, 1e200) alone gives NaN, and the empty ring gives -0.0.
+- `small_matrix::inverse_3x3`: the error comes for |det| <= 1e-12, not only for a zero determinant: diag(1e-5, 1e-5, 1e-5) gives an error.
+- `exact_sum::divided_by`: "within one unit in the last place" is proved only when the last term of the exact sum is not too large against the
+  total (`Firm n`; the size of the error grows with n). There is no condition on the divisor. No counterexample in the Rust code is known.
+- `Affine::eased_towards`: "this map up to 0" is false for a mirrored placement. `is_rigid` accepts a mirror, and the part 0 of a mirror gives the identity.
+- `Affine::turned_about_line` gives `true` for a mirror through the axis, which is not a turn.
+- `mesh_edit::crossing`: "`None` for a point not finite" is false: [1, 2, 3] to [inf, 6, 3] gives [0, 2, 3]. An overflow of the difference also
+  gives a wrong point: [-1e308, 2, 3] to [1e308, 6, 3] gives [0, 2, 3], and the exact point is [0, 4, 3].
+- `Rigid2`: "finite by construction" is false for `then`, `shifted` and `inverse` near the end of the range. `shifted` and `then` can differ in the
+  sign of a zero, so "to the bit" is false.
+- `Resolution::net_goal`: a zone of 5e-324 gives the goal 0 (calculated with doubles in Python).
+- `BigUint::div_exact`: "`None` if it is even or does not divide `self`" is false: 4 / 2 gives 2, 0 / 2^128 gives 0, and 2^129 / 2^128 gives `None`.
+  The function is private and its callers use odd divisors.
+- `Transform::scaled` does not scale about `center`: the centre goes to the displacement. A test in the Rust code fixes this value.
+- `Transform::then` is not the composition on points when column 3 is not (0, 0, 0, 1). `inverted` refuses a uniform scale of 1e-4, and it gives
+  `Ok` for a NaN map.
+- `PeriodicExtent1d::add_interval`: [0.5, 0.1] with 0.9 to 0.5 gives the one point 0.5, but the union is the full circle. The report of the lane
+  `place` has 12 more cases; the laws in `proofs/periodic_extent1d` name the conditions. Only comparison tests call these two modules.
+- `InvSqrtSeries::update` asks that `x` holds the lower coefficients. It also needs that the lower coefficients are computed before or in the same
+  call: x = 1 + 2s with the order 2 before the order 1 gives 1, -1, 0, and the correct series is 1, -1, 3/2. Only tests call it.
+
+## Functions with no proof that they end
+
+`Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
+
+`Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, the four functions of `Recorded`,
+`Stamp::join` and `Proofs::accepts` of `cert`. The cause is `core::iter::FromFn`, which has no `remaining` in Rattle.
+
+## Open parts
+
+- `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
+- `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
+  A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
+- `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
+- `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.

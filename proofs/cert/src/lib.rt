@@ -1,0 +1,259 @@
+//! Certificates: `crates/scx-num/src/cert.rs`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use units::{Accuracy, Length};
+
+mod debts;
+mod fork;
+mod owed;
+
+pub use debts::{Debts, SeveralDebts};
+pub use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};
+pub use owed::{BoundSite, DecisionSite, Owed};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Claim {
+    PcurveOnSurface,
+    CurveToIntersection,
+    CurveOnSurfaces,
+    NetToDefinition,
+    EndsAtVertex(EdgeEnd),
+    Outward,
+    BackwardTangent,
+    CutAtBoundary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EdgeEnd {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Method {
+    Interval,
+    Bernstein,
+    Taylor,
+    Krawczyk,
+}
+
+pub const MAX_READS: usize = 4;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Reads {
+    keys: [u64; MAX_READS],
+    len: u8,
+}
+
+impl Reads {
+    pub const NONE: Self = Self {
+        keys: [0; MAX_READS],
+        len: 0,
+    };
+
+    #[total]
+    pub fn new(keys: &[u64]) -> Option<Self>
+        ensures { specs.Kept keys.now result }
+    {
+        let len = u8::try_from(keys.len())
+            .ok()
+            .filter(|&n| usize::from(n) <= MAX_READS)?;
+        let mut out = Self {
+            keys: [0; MAX_READS],
+            len,
+        };
+        for (d, s) in out.keys.iter_mut().zip(keys) {
+            *d = *s;
+        }
+        Some(out)
+    }
+
+    #[total]
+    pub fn keys(&self) -> &[u64]
+        ensures { result.now ≡ specs.given self.now }
+    {
+        self.keys.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Cert {
+    pub claim: Claim,
+    pub bound: Length,
+    pub method: Method,
+    pub reads: Reads,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Basis {
+    Measured,
+    Certified(Cert),
+    Unproven(Cert),
+    Stated,
+    Sampled {
+        owed: Owed,
+    },
+    Deferred {
+        owed: Owed,
+    },
+    Decided {
+        owed: Owed,
+    },
+    Several(SeveralDebts),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Proofs {
+    #[default]
+    Prove,
+    Defer,
+    Sample,
+}
+
+impl Proofs {
+    pub const ALL: [Self; 3] = [Self::Prove, Self::Defer, Self::Sample];
+
+    #[total]
+    pub const fn proves(self) -> bool
+        ensures { result ≡ specs.proves self }
+    {
+        matches!(self, Self::Prove)
+    }
+
+    #[total]
+    pub const fn defers(self) -> bool
+        ensures { result ≡ not (specs.proves self) }
+    {
+        !self.proves()
+    }
+
+    #[total]
+    pub const fn samples(self) -> bool
+        ensures { result ≡ specs.samples self }
+    {
+        matches!(self, Self::Sample)
+    }
+}
+
+impl Basis {
+    pub fn owed(&self) -> Option<Owed>
+        ensures { result ≡ specs.as_owed (specs.lead self.now) }
+    {
+        match self.lead() {
+            Self::Sampled { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    pub fn deferred(&self) -> Option<Owed>
+        ensures { result ≡ specs.as_deferred (specs.lead self.now) }
+    {
+        match self.lead() {
+            Self::Deferred { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    pub fn decided(&self) -> Option<Owed>
+        ensures { result ≡ specs.as_decided (specs.lead self.now) }
+    {
+        match self.lead() {
+            Self::Decided { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    pub fn owes(&self) -> Option<Owed>
+        ensures { result ≡ specs.as_owes (specs.lead self.now) }
+    {
+        match self.lead() {
+            Self::Sampled { owed } | Self::Deferred { owed } | Self::Decided { owed } => Some(owed),
+            Self::Measured
+            | Self::Certified(_)
+            | Self::Unproven(_)
+            | Self::Stated
+            | Self::Several(_) => None,
+        }
+    }
+
+    #[total]
+    pub const fn proof(&self) -> Option<Cert>
+        ensures { result ≡ specs.proof self.now }
+    {
+        match *self {
+            Self::Certified(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn lead(self) -> Self
+        ensures { result ≡ specs.lead self }
+    {
+        match self {
+            Self::Several(several) => several.debts().lead().unwrap_or(self),
+            _ => self,
+        }
+    }
+
+    #[total]
+    pub fn debts(self) -> Debts
+        ensures ways { (n : ℕ) → n < 256 → specs.way_at result n ≡ specs.basis_way self n }
+    {
+        Debts::of(self)
+    }
+
+    pub fn join(self, other: Self) -> Self
+        ensures { specs.Joined self other result }
+    {
+        match (self.owes().is_some(), other.owes().is_some()) {
+            (_, false) => self,
+            (false, true) => other,
+            (true, true) => self.debts().with(other.debts()).basis().unwrap_or(self),
+        }
+    }
+}
+
+impl Owed {
+    #[total]
+    pub fn from_name(name: &str) -> Option<Self>
+        ensures { result ≡ specs.first_named specs.name specs.all name.now }
+    {
+        Self::ALL.into_iter().find(|o| o.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Recorded {
+    pub acc: Accuracy,
+    pub basis: Basis,
+}
+
+impl Recorded {
+    pub fn stated(&self) -> Option<Accuracy>
+        ensures { result ≡ specs.stated self.now }
+    {
+        (self.acc > Accuracy::ZERO || self.basis.owes().is_none()).then_some(self.acc)
+    }
+
+    pub fn larger_covers(a: Option<&Self>, b: Option<&Self>, zone: Length) -> bool
+        ensures { result ≡ specs.covers (specs.stated_ref a) (specs.stated_ref b) zone }
+    {
+        match (a.and_then(Self::stated), b.and_then(Self::stated)) {
+            (Some(one), None) | (None, Some(one)) => one.length() >= zone,
+            (Some(_), Some(_)) | (None, None) => true,
+        }
+    }
+
+    pub fn beyond(&self, zone: Length) -> bool
+        ensures { result ≡ specs.beyond self.now zone }
+    {
+        self.acc.length() > zone || self.basis.owes().is_some()
+    }
+
+    pub fn tells(&self, zone: Length) -> bool
+        ensures { result ≡ specs.tells self.now zone }
+    {
+        self.beyond(zone) || !matches!(self.basis, Basis::Unproven(_))
+    }
+}

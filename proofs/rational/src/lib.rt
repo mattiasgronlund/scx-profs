@@ -1,0 +1,1003 @@
+// Written for solidcorex. Apache-2.0.
+//! A copy of `rational.rs` of `scx-num`. `proofs/compare.py` keeps the two the same.
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { specs.IsFinite };
+
+    #[total]
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// The bound on a numerator's or a denominator's size, in bits (the pin's `512` limbs of `32`).
+pub const MAX_BITS: usize = MAX_LIMBS * 64;
+
+/// Maximum `u64` limbs per `BigUint` (`256 * 64 = 16,384` bits).
+const MAX_LIMBS: usize = 256;
+
+/// Why a [`Rational`] operation gave no value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// An intermediate passed [`MAX_BITS`], or the power of two passed `i32`.
+    TooLarge,
+    /// A quotient by zero.
+    DivideByZero,
+    /// A double that is NaN or infinite.
+    NotFinite,
+}
+
+/// Fallible preallocation: a capacity that cannot be had refuses, never aborts.
+#[total]
+fn try_vec<T: Drop>(capacity: usize) -> Option<Vec<T>>
+    ensures { (v : List T) → result ≡ Some v → v ≡ [] }
+{
+    let mut out = Vec::new();
+    out.try_reserve_exact(capacity).ok()?;
+    Some(out)
+}
+
+/// Unsigned integer of at most [`MAX_BITS`] bits, held in one way only (so two equal values are
+/// equal structurally): up to 128 bits in place, past that in little-endian base-`2^64` limbs,
+/// at least three, the last one not zero.
+///
+/// perf: a double's 53 bits and the product of two are in place, with no allocation; the pin
+/// holds every value in a vector of `u32` limbs.
+#[derive(Clone, PartialEq, Eq, Drop)]
+enum BigUint {
+    Small(u128),
+    Big(Vec<u64>),
+}
+
+/// The two limbs of a value held in place.
+#[total]
+const fn split(v: u128) -> [u64; 2]
+    ensures { result ≡ [ v % 2 ^ 64, v / 2 ^ 64 ] }
+{
+    [(v % 0x1_0000_0000_0000_0000) as u64, (v >> 64) as u64]
+}
+
+/// `a + b + carry` and the carry out.
+#[total]
+const fn carrying_add(a: u64, b: u64, carry: bool) -> (u64, bool)
+    ensures { result.0 + 2 ^ 64 * specs.bit result.1 ≡ a + b + specs.bit carry }
+{
+    let (s, c0) = a.overflowing_add(b);
+    let (s, c1) = s.overflowing_add(carry as u64);
+    (s, c0 | c1)
+}
+
+/// `a - b - borrow` and the borrow out.
+#[total]
+const fn borrowing_sub(a: u64, b: u64, borrow: bool) -> (u64, bool)
+    ensures { result.0 + b + specs.bit borrow ≡ a + 2 ^ 64 * specs.bit result.1 }
+{
+    let (d, b0) = a.overflowing_sub(b);
+    let (d, b1) = d.overflowing_sub(borrow as u64);
+    (d, b0 | b1)
+}
+
+/// `limbs` without its zero limbs at the end.
+#[total]
+fn trimmed(mut limbs: &[u64]) -> &[u64]
+    ensures { specs.IsTrimmed limbs.now result.now }
+{
+    while let Some((&0, rest)) = limbs.split_last() {
+        limbs = rest;
+    }
+    limbs
+}
+
+/// The order of two trimmed limb strings.
+#[total]
+fn cmp_limbs(a: &[u64], b: &[u64]) -> Ordering
+    requires { specs.Trim a.now × specs.Trim b.now }
+    ensures { specs.Orders (specs.amount a.now) (specs.amount b.now) result }
+{
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+/// `a -= b` in place for `a >= b`.
+#[total]
+fn sub_in_place(a: &mut [u64], b: &[u64])
+    requires { specs.amount b.now ≤ specs.amount a.old }
+    ensures { (length a.new ≡ length a.old) × (specs.amount a.new + specs.amount b.now ≡ specs.amount a.old) }
+{
+    let mut borrow = false;
+    let mut b = b.iter();
+    for x in a {
+        let y = match b.next() {
+            Some(&y) => y,
+            None if borrow => 0,
+            None => return,
+        };
+        (*x, borrow) = borrowing_sub(*x, y, borrow);
+    }
+}
+
+/// `a >>= bits` in place, the zero limbs this leaves at the end taken off.
+#[total]
+fn shr_in_place(a: &mut Vec<u64>, bits: usize)
+    ensures {
+        (specs.amount a.new ≡ specs.amount a.old / 2 ^ bits) × specs.Trim a.new × (length a.new ≤ length a.old)
+    }
+{
+    let (words, bits) = (bits / 64, bits % 64);
+    a.drain(..words.min(a.len()));
+    if bits > 0 {
+        let mut above = 0;
+        for x in a.iter_mut().rev() {
+            let low = *x << (64 - bits);
+            *x = (*x >> bits) | above;
+            above = low;
+        }
+    }
+    a.truncate(trimmed(a).len());
+}
+
+/// The zero bits below the lowest set one (of a zero string, all of them).
+#[total]
+fn trailing_zeros(limbs: &[u64]) -> usize
+    requires { length limbs.now < 2 ^ 57 }
+    ensures { specs.CountsZeros limbs.now result }
+{
+    let mut total = 0;
+    for &w in limbs {
+        total += w.trailing_zeros() as usize;
+        if w != 0 {
+            break;
+        }
+    }
+    total
+}
+
+impl BigUint {
+    #[total]
+    const fn zero() -> Self
+        ensures { specs.Is 0 result }
+    {
+        Self::Small(0)
+    }
+
+    #[total]
+    const fn one() -> Self
+        ensures { specs.Is 1 result }
+    {
+        Self::Small(1)
+    }
+
+    #[total]
+    const fn is_zero(&self) -> bool
+        requires { specs.Sound self.now }
+        ensures { result ≡ eqb (specs.whole self.now) 0 }
+    {
+        matches!(self, Self::Small(0))
+    }
+
+    #[total]
+    const fn is_one(&self) -> bool
+        requires { specs.Sound self.now }
+        ensures { result ≡ eqb (specs.whole self.now) 1 }
+    {
+        matches!(self, Self::Small(1))
+    }
+
+    /// The value of `limbs`; `None` past [`MAX_BITS`].
+    #[total]
+    fn of(mut limbs: Vec<u64>) -> Option<Self>
+        ensures {
+            elim result [
+                | Some r ↦ specs.Is (specs.amount limbs) r
+                | None ↦ 2 ^ 16384 ≤ specs.amount limbs
+            ]
+        }
+    {
+        limbs.truncate(trimmed(&limbs).len());
+        Some(match *limbs.as_slice() {
+            [] => Self::zero(),
+            [lo] => Self::Small(u128::from(lo)),
+            [lo, hi] => Self::Small(u128::from(lo) | (u128::from(hi) << 64)),
+            _ if limbs.len() > MAX_LIMBS => return None,
+            _ => Self::Big(limbs),
+        })
+    }
+
+    /// The limbs, those of a value held in place written to `room`; trimmed.
+    #[total]
+    fn limbs<'a>(&'a self, room: &'a mut [u64; 2]) -> &'a [u64]
+        ensures { specs.IsLimbs self.now result.now }
+    {
+        match self {
+            Self::Small(v) => {
+                *room = split(*v);
+                trimmed(room)
+            }
+            Self::Big(limbs) => limbs,
+        }
+    }
+
+    #[total]
+    fn bit_len(&self) -> usize
+        requires { specs.Sound self.now }
+        ensures { specs.HasBits (specs.whole self.now) result }
+    {
+        match self {
+            Self::Small(v) => (128 - v.leading_zeros()) as usize,
+            Self::Big(limbs) => {
+                let top = limbs.last().map_or(0, |w| w.leading_zeros() as usize);
+                limbs.len() * 64 - top
+            }
+        }
+    }
+
+    /// The zero bits below the lowest set one; 0 for zero.
+    #[total]
+    fn trailing_zeros(&self) -> usize
+        requires { specs.Sound self.now }
+        ensures zero { specs.whole self.now ≡ 0 → result ≡ 0 }
+        ensures some { specs.whole self.now ≢ 0 → specs.HasZeros (specs.whole self.now) result }
+    {
+        match self {
+            Self::Small(0) => 0,
+            Self::Small(v) => v.trailing_zeros() as usize,
+            Self::Big(limbs) => trailing_zeros(limbs),
+        }
+    }
+
+    #[total]
+    fn shl_bits(&self, bits: usize) -> Option<Self>
+        requires { specs.Sound self.now }
+        ensures { specs.Gives (specs.whole self.now * 2 ^ bits) (specs.whole self.now * 2 ^ bits) result }
+    {
+        if self.is_zero() || bits == 0 {
+            return Some(self.clone());
+        }
+        if let Self::Small(v) = self
+            && bits <= v.leading_zeros() as usize
+        {
+            return Some(Self::Small(v << bits));
+        }
+        if self.bit_len().checked_add(bits)? > MAX_BITS {
+            return None;
+        }
+        let mut room = [0; 2];
+        let limbs = self.limbs(&mut room);
+        let (words, bits) = (bits / 64, bits % 64);
+        let mut out = try_vec(limbs.len().checked_add(words)?.checked_add(1)?)?;
+        out.resize(words, 0);
+        if bits == 0 {
+            out.extend_from_slice(limbs);
+        } else {
+            let mut below = 0;
+            for &w in limbs {
+                out.push((w << bits) | below);
+                below = w >> (64 - bits);
+            }
+            out.push(below);
+        }
+        Self::of(out)
+    }
+
+    #[total]
+    fn shr_bits(self, bits: usize) -> Self
+        requires { specs.Sound self }
+        ensures { specs.Is (specs.whole self / 2 ^ bits) result }
+    {
+        match self {
+            Self::Small(v) => Self::Small(
+                u32::try_from(bits)
+                    .ok()
+                    .and_then(|b| v.checked_shr(b))
+                    .unwrap_or(0),
+            ),
+            Self::Big(mut limbs) => {
+                shr_in_place(&mut limbs, bits);
+                match *limbs.as_slice() {
+                    [] => Self::zero(),
+                    [lo] => Self::Small(u128::from(lo)),
+                    [lo, hi] => Self::Small(u128::from(lo) | (u128::from(hi) << 64)),
+                    _ => Self::Big(limbs),
+                }
+            }
+        }
+    }
+
+    #[total]
+    fn cmp_val(&self, other: &Self) -> Ordering
+        requires { specs.Sound self.now × specs.Sound other.now }
+        ensures { specs.Orders (specs.whole self.now) (specs.whole other.now) result }
+    {
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => a.cmp(b),
+            (Self::Small(_), Self::Big(_)) => Ordering::Less,
+            (Self::Big(_), Self::Small(_)) => Ordering::Greater,
+            (Self::Big(a), Self::Big(b)) => cmp_limbs(a, b),
+        }
+    }
+
+    #[total]
+    fn add(&self, other: &Self) -> Option<Self>
+        requires { specs.Sound self.now × specs.Sound other.now }
+        ensures { specs.Gives (specs.whole self.now + specs.whole other.now) (specs.whole self.now + specs.whole other.now) result }
+    {
+        if let (Self::Small(a), Self::Small(b)) = (self, other)
+            && let Some(sum) = a.checked_add(*b)
+        {
+            return Some(Self::Small(sum));
+        }
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (a, b) = (self.limbs(&mut ra), other.limbs(&mut rb));
+        let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+        let mut out = try_vec(a.len().checked_add(1)?)?;
+        let mut carry = false;
+        for (x, y) in a.iter().zip(b.iter().chain(core::iter::repeat(&0))) {
+            let (s, c) = carrying_add(*x, *y, carry);
+            out.push(s);
+            carry = c;
+        }
+        out.push(u64::from(carry));
+        Self::of(out)
+    }
+
+    /// Computes `self - other`; returns `None` if `self < other`.
+    #[total]
+    fn sub(&self, other: &Self) -> Option<Self>
+        requires { specs.Sound self.now × specs.Sound other.now }
+        ensures { specs.IsDifference (specs.whole self.now) (specs.whole other.now) result }
+    {
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => a.checked_sub(*b).map(|v| Self::Small(v)),
+            (Self::Small(_), Self::Big(_)) => None,
+            (Self::Big(a), _) => {
+                if self.cmp_val(other) == Ordering::Less {
+                    return None;
+                }
+                let mut out = try_vec(a.len())?;
+                out.extend_from_slice(a);
+                sub_in_place(&mut out, other.limbs(&mut [0; 2]));
+                Self::of(out)
+            }
+        }
+    }
+
+    #[total]
+    fn mul(&self, other: &Self) -> Option<Self>
+        requires { specs.Sound self.now × specs.Sound other.now }
+        ensures { specs.IsProduct (specs.whole self.now) (specs.whole other.now) result }
+    {
+        if let (Self::Small(a), Self::Small(b)) = (self, other)
+            && let Some(product) = a.checked_mul(*b)
+        {
+            return Some(Self::Small(product));
+        }
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (a, b) = (self.limbs(&mut ra), other.limbs(&mut rb));
+        // The product has one limb fewer than this at the least.
+        let len = a.len().checked_add(b.len())?;
+        if len > MAX_LIMBS + 1 {
+            return None;
+        }
+        let mut out = try_vec(len)?;
+        out.resize(len, 0u64);
+        for (i, &x) in a.iter().enumerate() {
+            let mut carry = 0u64;
+            let row = out.get_mut(i..)?;
+            let mut ys = b.iter().chain(core::iter::once(&0));
+            for slot in row.iter_mut() {
+                let Some(&y) = ys.next() else { break };
+                let [lo, hi] =
+                    split(u128::from(x) * u128::from(y) + u128::from(*slot) + u128::from(carry));
+                *slot = lo;
+                carry = hi;
+            }
+        }
+        Self::of(out)
+    }
+
+    /// Exact integer division `self / divisor` by an odd `divisor`; `None` if it is even or
+    /// does not divide `self`.
+    ///
+    /// perf: past 128 bits the quotient is found from its lowest limb up by the divisor's
+    /// inverse modulo `2^64`, one multiplication a limb pair, where the pin shifts and
+    /// subtracts once a bit.
+    #[total]
+    fn div_exact(&self, divisor: &Self) -> Option<Self>
+        requires { specs.Sound self.now × specs.Sound divisor.now }
+        ensures { specs.IsQuotient (specs.whole self.now) (specs.whole divisor.now) result }
+    {
+        if divisor.is_one() {
+            return Some(self.clone());
+        }
+        if let (Self::Small(a), Self::Small(b)) = (self, divisor) {
+            if let (Ok(a), Ok(b)) = (u64::try_from(*a), u64::try_from(*b)) {
+                return (a.checked_rem(b)? == 0).then_some(Self::Small(u128::from(a / b)));
+            }
+            return (a.checked_rem(*b)? == 0).then_some(Self::Small(a / b));
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        let mut room = [0; 2];
+        let d = divisor.limbs(&mut room);
+        let &low = d.first()?;
+        if low & 1 == 0 {
+            return None;
+        }
+        // Newton's step doubles the good bits: `low` inverts itself modulo 8.
+        let mut inverse = low;
+        for _ in 0..5 {
+            inverse = inverse.wrapping_mul(2u64.wrapping_sub(low.wrapping_mul(inverse)));
+        }
+        let mut rem_room = [0; 2];
+        let mut rem = self.limbs(&mut rem_room).to_vec();
+        let count = (rem.len() + 1).checked_sub(d.len())?;
+        let mut quotient = try_vec(count)?;
+        for i in 0..count {
+            let tail = rem.get_mut(i..)?;
+            let q = tail.first()?.wrapping_mul(inverse);
+            quotient.push(q);
+            let (mut carry, mut borrow) = (0u64, false);
+            for (slot, &y) in tail.iter_mut().zip(d.iter().chain(core::iter::repeat(&0))) {
+                let [lo, hi] = split(u128::from(q) * u128::from(y) + u128::from(carry));
+                (*slot, borrow) = borrowing_sub(*slot, lo, borrow);
+                carry = hi;
+            }
+            if carry != 0 || borrow {
+                return None;
+            }
+        }
+        if !trimmed(&rem).is_empty() {
+            return None;
+        }
+        Self::of(quotient)
+    }
+
+    /// The greatest common divisor of two nonzero odd integers.
+    #[total]
+    fn gcd_odd(a: &Self, b: &Self) -> Option<Self>
+        requires { specs.Sound a.now × specs.Sound b.now }
+        requires { (specs.whole a.now % 2 ≡ 1) × (specs.whole b.now % 2 ≡ 1) }
+        ensures { specs.Always (specs.gcd (specs.whole a.now) (specs.whole b.now)) result }
+    {
+        if a.is_zero() || b.is_zero() {
+            return None;
+        }
+        if a.is_one() || b.is_one() {
+            return Some(Self::one());
+        }
+        if let (Self::Small(a), Self::Small(b)) = (a, b) {
+            return Some(Self::Small(gcd_small(*a, *b)));
+        }
+        // Stein's steps in place until both are held in 128 bits.
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (mut u, mut v) = (a.limbs(&mut ra).to_vec(), b.limbs(&mut rb).to_vec());
+        while u.len() > 2 || v.len() > 2 {
+            match cmp_limbs(&u, &v) {
+                Ordering::Equal => return Self::of(u),
+                Ordering::Less => core::mem::swap(&mut u, &mut v),
+                Ordering::Greater => {}
+            }
+            sub_in_place(&mut u, &v);
+            let zeros = trailing_zeros(&u);
+            shr_in_place(&mut u, zeros);
+        }
+        let join = |w: &[u64]| {
+            w.iter()
+                .rev()
+                .fold(0, |v: u128, &limb| (v << 64) | u128::from(limb))
+        };
+        Some(Self::Small(gcd_small(join(&u), join(&v))))
+    }
+
+    /// Approximate conversion to `f64` using the top 64 bits and shift exponent.
+    #[allow(clippy::cast_precision_loss)]
+    #[total]
+    fn to_f64_with_shift(&self) -> (Real, i32)
+        requires { specs.Sound self.now }
+    {
+        let shift = self.bit_len().saturating_sub(64);
+        let top = match self {
+            Self::Small(v) => (v >> shift) as u64,
+            Self::Big(limbs) => {
+                let (words, bits) = (shift / 64, shift % 64);
+                let lo = limbs.get(words).copied().unwrap_or(0);
+                let hi = limbs.get(words + 1).copied().unwrap_or(0);
+                (((u128::from(lo) | (u128::from(hi) << 64)) >> bits) % 0x1_0000_0000_0000_0000) as u64
+            }
+        };
+        (<u64 as FloatCast<Real>>::cast(top), shift as i32)
+    }
+}
+
+/// The greatest common divisor of two nonzero integers (Euclid).
+#[total]
+fn gcd_small(mut u: u128, mut v: u128) -> u128
+    ensures { result ≡ specs.gcd u v }
+{
+    loop {
+        if let (Ok(mut u), Ok(mut v)) = (u64::try_from(u), u64::try_from(v)) {
+            while v != 0 {
+                (u, v) = (v, u % v);
+            }
+            return u128::from(u);
+        }
+        if v == 0 {
+            return u;
+        }
+        (u, v) = (v, u % v);
+    }
+}
+
+/// An exact rational `(-1)^neg * (num / den) * 2^exp2`, held canonical: zero is
+/// `neg = false, num = 0, den = 1, exp2 = 0`; any other value has `num` and `den` odd,
+/// positive and coprime. Equal values are therefore equal structurally (`==`).
+#[derive(Clone, PartialEq, Eq, Drop)]
+pub struct Rational {
+    neg: bool,
+    num: BigUint,
+    den: BigUint,
+    exp2: i32,
+
+    ghost canonical: { specs.Canonical neg num den exp2 },
+}
+
+/// The pin's `None` from a limb-level step, read as the size bound (the steps that are not
+/// a size failure are guarded before they are reached).
+#[total]
+fn big<T>(x: Option<T>) -> Result<T, Refusal>
+    ensures { result ≡ elim x [ Some it ↦ Ok it | None ↦ Err types.TooLarge ] }
+{
+    x.ok_or(Refusal::TooLarge)
+}
+
+impl Rational {
+    /// Zero.
+    #[must_use]
+    #[total]
+    pub fn zero() -> Self
+        ensures { specs.value result ≡ specs.𝟘 }
+    {
+        Self {
+            neg: false,
+            num: BigUint::zero(),
+            den: BigUint::one(),
+            exp2: 0,
+        }
+    }
+
+    /// One.
+    #[must_use]
+    #[total]
+    pub fn one() -> Self
+        ensures { specs.value result ≡ specs.𝟙 }
+    {
+        Self {
+            neg: false,
+            num: BigUint::one(),
+            den: BigUint::one(),
+            exp2: 0,
+        }
+    }
+
+    /// The integer `v`.
+    #[must_use]
+    #[total]
+    pub fn from_u128(v: u128) -> Self
+        ensures { specs.value result ≡ specs.nat v }
+    {
+        if v == 0 {
+            return Self::zero();
+        }
+        let tz = v.trailing_zeros();
+        let odd = v >> tz;
+        Self {
+            neg: false,
+            num: BigUint::Small(odd),
+            den: BigUint::one(),
+            exp2: tz as i32,
+        }
+    }
+
+    /// `x` exactly, subnormals and extreme exponents included; [`Refusal::NotFinite`] for
+    /// NaN or an infinity.
+    #[total]
+    pub fn from_f64(x: Real) -> Result<Self, Refusal>
+        ensures { specs.IsRead x result }
+    {
+        if !x.is_finite() {
+            return Err(Refusal::NotFinite);
+        }
+        let bits = x.to_bits();
+        if bits.trailing_zeros() >= 63 {
+            return Ok(Self::zero());
+        }
+        let neg = (bits >> 63) != 0;
+        let biased = ((bits >> 52) & 0x7ff) as i32;
+        let frac = bits & 0x000f_ffff_ffff_ffff;
+        let (mut sig, mut exp2) = if biased == 0 {
+            (frac, -1074_i32)
+        } else {
+            ((1u64 << 52) | frac, biased - 1075_i32)
+        };
+        let tz = sig.trailing_zeros();
+        sig >>= tz;
+        exp2 += tz as i32;
+        Ok(Self {
+            neg,
+            num: BigUint::Small(u128::from(sig)),
+            den: BigUint::one(),
+            exp2,
+        })
+    }
+
+    /// Whether this is zero.
+    #[must_use]
+    #[total]
+    pub fn is_zero(&self) -> bool
+        ensures { specs.IsNought (specs.value self.now) result }
+    {
+        self.num.is_zero()
+    }
+
+    /// `-1`, `0` or `1`.
+    #[must_use]
+    #[total]
+    pub fn signum(&self) -> i8
+        ensures { specs.IsSignum (specs.value self.now) result }
+    {
+        if self.is_zero() {
+            0
+        } else if self.neg {
+            -1
+        } else {
+            1
+        }
+    }
+
+    /// `-self`.
+    #[must_use]
+    #[total]
+    pub fn negated(&self) -> Self
+        ensures { specs.value result ≡ specs.neg (specs.value self.now) }
+    {
+        if self.is_zero() {
+            Self::zero()
+        } else {
+            Self {
+                neg: !self.neg,
+                num: self.num.clone(),
+                den: self.den.clone(),
+                exp2: self.exp2,
+            }
+        }
+    }
+
+    /// `|self|`.
+    #[must_use]
+    #[total]
+    pub fn abs(&self) -> Self
+        ensures { specs.value result ≡ specs.abs (specs.value self.now) }
+    {
+        if self.neg {
+            self.negated()
+        } else {
+            self.clone()
+        }
+    }
+
+    #[total]
+    fn canonicalize(neg: bool, mut num: BigUint, mut den: BigUint, mut exp2: i32) -> Option<Self>
+        requires { specs.Sound num × specs.Sound den × (specs.whole den ≢ 0) }
+        ensures { specs.Maybe (specs.ratio neg num den exp2) result }
+    {
+        if den.is_zero() {
+            return None;
+        }
+        if num.is_zero() {
+            return Some(Self::zero());
+        }
+        let tz_n = num.trailing_zeros();
+        if tz_n > 0 {
+            num = num.shr_bits(tz_n);
+            exp2 = exp2.checked_add(i32::try_from(tz_n).ok()?)?;
+        }
+        let tz_d = den.trailing_zeros();
+        if tz_d > 0 {
+            den = den.shr_bits(tz_d);
+            exp2 = exp2.checked_sub(i32::try_from(tz_d).ok()?)?;
+        }
+        let g = BigUint::gcd_odd(&num, &den)?;
+        if !g.is_one() {
+            num = num.div_exact(&g)?;
+            den = den.div_exact(&g)?;
+        }
+        Some(Self {
+            neg,
+            num,
+            den,
+            exp2,
+        })
+    }
+
+    /// `self * other`, exactly.
+    #[total]
+    pub fn try_mul(&self, other: &Self) -> Result<Self, Refusal>
+        ensures { specs.Exact (specs.times (specs.value self.now) (specs.value other.now)) result }
+    {
+        big(self.mul_opt(other))
+    }
+
+    #[total]
+    fn mul_opt(&self, other: &Self) -> Option<Self>
+        ensures { specs.Maybe (specs.times (specs.value self.now) (specs.value other.now)) result }
+    {
+        if self.is_zero() || other.is_zero() {
+            return Some(Self::zero());
+        }
+        let neg = self.neg ^ other.neg;
+        let exp2 = self.exp2.checked_add(other.exp2)?;
+        if self.num.is_one() && self.den.is_one() {
+            return Some(Self {
+                neg,
+                num: other.num.clone(),
+                den: other.den.clone(),
+                exp2,
+            });
+        }
+        if other.num.is_one() && other.den.is_one() {
+            return Some(Self {
+                neg,
+                num: self.num.clone(),
+                den: self.den.clone(),
+                exp2,
+            });
+        }
+        let g1 = BigUint::gcd_odd(&self.num, &other.den)?;
+        let g2 = BigUint::gcd_odd(&other.num, &self.den)?;
+        let n1 = if g1.is_one() {
+            self.num.clone()
+        } else {
+            self.num.div_exact(&g1)?
+        };
+        let d2 = if g1.is_one() {
+            other.den.clone()
+        } else {
+            other.den.div_exact(&g1)?
+        };
+        let n2 = if g2.is_one() {
+            other.num.clone()
+        } else {
+            other.num.div_exact(&g2)?
+        };
+        let d1 = if g2.is_one() {
+            self.den.clone()
+        } else {
+            self.den.div_exact(&g2)?
+        };
+        let num = n1.mul(&n2)?;
+        let den = d1.mul(&d2)?;
+        Some(Self {
+            neg,
+            num,
+            den,
+            exp2,
+        })
+    }
+
+    /// `self / other`, exactly; [`Refusal::DivideByZero`] where `other` is zero.
+    #[total]
+    pub fn try_div(&self, other: &Self) -> Result<Self, Refusal>
+        ensures { specs.Divides (specs.value self.now) (specs.value other.now) result }
+    {
+        if other.is_zero() {
+            return Err(Refusal::DivideByZero);
+        }
+        if self.is_zero() {
+            return Ok(Self::zero());
+        }
+        let recip = Self {
+            neg: other.neg,
+            num: other.den.clone(),
+            den: other.num.clone(),
+            exp2: big(other.exp2.checked_neg())?,
+        };
+        self.try_mul(&recip)
+    }
+
+    /// `self + other`, exactly.
+    #[total]
+    pub fn try_add(&self, other: &Self) -> Result<Self, Refusal>
+        ensures { specs.Exact (specs.plus (specs.value self.now) (specs.value other.now)) result }
+    {
+        big(self.add_opt(other))
+    }
+
+    #[total]
+    fn add_opt(&self, other: &Self) -> Option<Self>
+        ensures { specs.Maybe (specs.plus (specs.value self.now) (specs.value other.now)) result }
+    {
+        if self.is_zero() {
+            return Some(other.clone());
+        }
+        if other.is_zero() {
+            return Some(self.clone());
+        }
+        let min_exp = self.exp2.min(other.exp2);
+        let shift_a = usize::try_from(i64::from(self.exp2) - i64::from(min_exp)).ok()?;
+        let shift_b = usize::try_from(i64::from(other.exp2) - i64::from(min_exp)).ok()?;
+        let g_den = BigUint::gcd_odd(&self.den, &other.den)?;
+        let d1_red = if g_den.is_one() {
+            self.den.clone()
+        } else {
+            self.den.div_exact(&g_den)?
+        };
+        let d2_red = if g_den.is_one() {
+            other.den.clone()
+        } else {
+            other.den.div_exact(&g_den)?
+        };
+        let t1 = self.num.mul(&d2_red)?.shl_bits(shift_a)?;
+        let t2 = other.num.mul(&d1_red)?.shl_bits(shift_b)?;
+        let common_den = self.den.mul(&d2_red)?;
+        let (neg, sum) = if self.neg == other.neg {
+            (self.neg, t1.add(&t2)?)
+        } else {
+            match t1.cmp_val(&t2) {
+                Ordering::Equal => return Some(Self::zero()),
+                Ordering::Greater => (self.neg, t1.sub(&t2)?),
+                Ordering::Less => (other.neg, t2.sub(&t1)?),
+            }
+        };
+        Self::canonicalize(neg, sum, common_den, min_exp)
+    }
+
+    /// `self - other`, exactly.
+    #[total]
+    pub fn try_sub(&self, other: &Self) -> Result<Self, Refusal>
+        ensures { specs.Exact (specs.minus (specs.value self.now) (specs.value other.now)) result }
+    {
+        self.try_add(&other.negated())
+    }
+
+    /// The exact order of two rationals (the pin's `cmp_val`).
+    #[total]
+    pub fn try_cmp(&self, other: &Self) -> Result<Ordering, Refusal>
+        ensures { specs.SortsOr (specs.value self.now) (specs.value other.now) result }
+    {
+        big(self.cmp_opt(other))
+    }
+
+    #[total]
+    fn cmp_opt(&self, other: &Self) -> Option<Ordering>
+        ensures { specs.MaybeSorts (specs.value self.now) (specs.value other.now) result }
+    {
+        match self.signum().cmp(&other.signum()) {
+            Ordering::Equal => {}
+            ord => return Some(ord),
+        }
+        if self.is_zero() {
+            return Some(Ordering::Equal);
+        }
+        let lhs = self.num.mul(&other.den)?;
+        let rhs = other.num.mul(&self.den)?;
+        let lhs_top = i64::try_from(lhs.bit_len()).ok()? + i64::from(self.exp2);
+        let rhs_top = i64::try_from(rhs.bit_len()).ok()? + i64::from(other.exp2);
+        let mag_ord = match lhs_top.cmp(&rhs_top) {
+            Ordering::Equal => {
+                let min_exp = self.exp2.min(other.exp2);
+                let sa = usize::try_from(i64::from(self.exp2) - i64::from(min_exp)).ok()?;
+                let sb = usize::try_from(i64::from(other.exp2) - i64::from(min_exp)).ok()?;
+                lhs.shl_bits(sa)?.cmp_val(&rhs.shl_bits(sb)?)
+            }
+            ord => ord,
+        };
+        Some(if self.neg { mag_ord.reverse() } else { mag_ord })
+    }
+
+    /// [`Self::try_add`], the refusal dropped.
+    #[must_use]
+    #[total]
+    pub fn checked_add(&self, other: &Self) -> Option<Self>
+        ensures { specs.Maybe (specs.plus (specs.value self.now) (specs.value other.now)) result }
+    {
+        self.add_opt(other)
+    }
+
+    /// [`Self::try_sub`], the refusal dropped.
+    #[must_use]
+    #[total]
+    pub fn checked_sub(&self, other: &Self) -> Option<Self>
+        ensures { specs.Maybe (specs.minus (specs.value self.now) (specs.value other.now)) result }
+    {
+        self.add_opt(&other.negated())
+    }
+
+    /// [`Self::try_mul`], the refusal dropped.
+    #[must_use]
+    #[total]
+    pub fn checked_mul(&self, other: &Self) -> Option<Self>
+        ensures { specs.Maybe (specs.times (specs.value self.now) (specs.value other.now)) result }
+    {
+        self.mul_opt(other)
+    }
+
+    /// [`Self::try_div`], the refusal dropped.
+    #[must_use]
+    #[total]
+    pub fn checked_div(&self, other: &Self) -> Option<Self>
+        ensures { specs.MaybeDivides (specs.value self.now) (specs.value other.now) result }
+    {
+        self.try_div(other).ok()
+    }
+
+    /// [`Self::try_cmp`], the refusal dropped.
+    #[must_use]
+    #[total]
+    pub fn checked_cmp(&self, other: &Self) -> Option<Ordering>
+        ensures { specs.MaybeSorts (specs.value self.now) (specs.value other.now) result }
+    {
+        self.cmp_opt(other)
+    }
+
+    /// A double near this value (top 64 bits of each part, then one division): for
+    /// reporting and for candidates only, never inside an exact decision.
+    #[must_use]
+    #[total]
+    pub fn to_f64_approx(&self) -> Real {
+        if self.is_zero() {
+            return 0.0;
+        }
+        let (nf, ns) = self.num.to_f64_with_shift();
+        let (df, ds) = self.den.to_f64_with_shift();
+        let ratio = nf / df;
+        let total_exp = i64::from(self.exp2) + i64::from(ns) - i64::from(ds);
+        let scaled = scale_by_pow2(ratio, total_exp);
+        if self.neg { -scaled } else { scaled }
+    }
+}
+
+/// `x 2^exp` in `f64` without `ldexp` (the same on every target): exact unless the result
+/// overflows or falls below the normal range (it is then the rounded steps' product).
+#[must_use]
+#[total]
+pub fn scale_by_pow2(mut x: Real, mut exp: i64) -> Real {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    while exp > 1023 {
+        x *= Real::new(f64::from_bits(0x7fe0_0000_0000_0000)); // 2^1023
+        exp -= 1023;
+        if !x.is_finite() {
+            return x;
+        }
+    }
+    while exp < -1022 {
+        x *= Real::new(f64::from_bits(0x0010_0000_0000_0000)); // 2^-1022
+        exp += 1022;
+        if x == 0.0 {
+            return x;
+        }
+    }
+    let factor = Real::new(f64::from_bits(((exp + 1023) as u64) << 52));
+    x * factor
+}

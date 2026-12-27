@@ -1,0 +1,309 @@
+-- The loops of `Debts::less`: each settled kind loses its two bits.
+from RattleGenerated.Prelude use ThisTarget
+mod Settling ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, bit_and
+from Rattle.cert.crate.proofs.Bits {0} use one_bit
+from Rattle.cert.crate.proofs.Table use at_place
+from Rattle.cert.specs.Codes use nth_of
+from Rattle.cert.specs.Table use all, place
+from Rattle.cert.specs.Ways use Settles, Way, bit, clear, way, way_at, way_of_bits, word_at
+from Rattle.cert.types use debts-Debts, owed-Owed
+from Rattle.core.specs.Sequences.Slice use GetsOr, HasAt, IsKept, LendsAt
+from Rattle.core.specs.Traits.Iterator use
+    Answers, Copies, Flattening, Flattens, Fuses, Lifted, Mapping, Refills, Runs, Seeks, YieldsFirst, YieldsFirstRef,
+    begins, listed, turns
+from RattleOwnership.References use MutValue, RefValue
+from native.Bits use bit_not, test_bit, test_bit-bit_and, test_bit-bit_not, test_bit-two-pow, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.Nat use mod-eq_of_lt, mod-lt
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true, ◌&&◌, not
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The inner loop: the items that `flatten` still gives
+
+mod _ {A : Type 0} (P : A → Type 0) where
+  abbrev pub Each : List A → Type 0
+  Each [] = Unit {0}
+  Each (x ∷ xs) = P x × Each xs
+
+  abbrev pub EachPart : List (Option A) → Type 0
+  EachPart [] = Unit {0}
+  EachPart (x ∷ xs) = Each (listed x) × EachPart xs
+
+  abbrev pub Kept : Option (List A) → Type 0
+  Kept none = Unit {0}
+  Kept (some l) = Each l
+
+  abbrev pub KeptParts : Option (List (Option A)) → Type 0
+  KeptParts none = Unit {0}
+  KeptParts (some l) = EachPart l
+
+  -- What the iterator still gives has the property.
+  abbrev pub Left : Flattening (List (Option A)) (List A) → Type 0
+  Left it = KeptParts it.source × Kept it.front × Kept it.back
+
+  mod _ {ℓ} where
+    abbrev Inner : Option (List A) → Option A → Option (List A) → Type ℓ
+    Inner = Fuses {ℓ} (Lifted {ℓ} YieldsFirst)
+
+    abbrev Outer : Option (List (Option A)) → Option (Option A) → Option (List (Option A)) → Type ℓ
+    Outer = Fuses {ℓ} (Lifted {ℓ} YieldsFirst)
+
+    inner_none : (k k' : Option (List A)) → Inner k none k' → Kept k
+    inner_none none _ _ = tt
+    inner_none (some l) _ (next, step, _) = subst Each (sym step.lower.0) tt
+
+    inner_some : (k : Option (List A)) (x : A) (k' : Option (List A)) → Inner k (some x) k' → P x → Kept k' → Kept k
+    inner_some none _ _ _ _ _ = tt
+    inner_some (some l) x _ (next, step, is) holds rest =
+        subst Each (sym step.lower) (holds, subst Kept is rest)
+
+    outer_none : (s s' : Option (List (Option A))) → Outer s none s' → KeptParts s
+    outer_none none _ _ = tt
+    outer_none (some l) _ (next, step, _) = subst EachPart (sym step.lower.0) tt
+
+    outer_some : (s : Option (List (Option A))) (x : Option A) (s' : Option (List (Option A)))
+        → Outer s (some x) s' → Each (listed x) → KeptParts s' → KeptParts s
+    outer_some none _ _ _ _ _ = tt
+    outer_some (some l) x _ (next, step, is) holds rest =
+        subst EachPart (sym step.lower) (holds, subst KeptParts is rest)
+
+    abbrev Becomes : Option A → List A → Type 0
+    Becomes it made = made ≡ listed it
+
+    back_over : (source : Option (List (Option A))) (near : Option (List A))
+        {rest : Option (List (Option A))} {f : Unit {0}} {kept : Option (List A)}
+        → Runs Outer (Refills {ℓ} (Lifted {ℓ} YieldsFirst) Becomes) source tt near rest f kept
+        → KeptParts rest → Kept kept → KeptParts source × Kept near
+    back_over _ _ begins parts here = (parts, here)
+    back_over source near (turns rest f kept x after g next runs step ((ended, last), made, is, same)) parts here =
+        back_over source near runs
+          (outer_some rest x after step (subst Each is (subst Kept same here)) parts)
+          (inner_none kept ended last)
+
+    pub one_more : (before : Flattening (List (Option A)) (List A)) (x : A) (after : Flattening (List (Option A)) (List A))
+        → Flattens {ℓ} (Lifted {ℓ} YieldsFirst) Becomes (Lifted {ℓ} YieldsFirst) before (some x) after
+        → P x → Left after → Left before
+    one_more before x after (rest, kept, runs, inl (_, step, source, back)) holds (parts, near, far) =
+        let (p, k) = back_over before.source before.front runs (subst KeptParts source parts)
+          (inner_some kept x after.front step holds near) in
+        (p, k, subst Kept back far)
+    one_more before x after (rest, kept, runs, inr (ended, no_part, step)) holds (parts, near, far) =
+        let (p, k) = back_over before.source before.front runs (outer_none rest after.source no_part)
+          (inner_none kept after.front ended) in
+        (p, k, inner_some before.back x after.back step holds far)
+
+    pub no_more : (before after : Flattening (List (Option A)) (List A))
+        → Flattens {ℓ} (Lifted {ℓ} YieldsFirst) Becomes (Lifted {ℓ} YieldsFirst) before none after
+        → Left before
+    no_more before after (rest, kept, runs, inl (never, _, _, _)) = absurd (never refl)
+    no_more before after (rest, kept, runs, inr (ended, no_part, step)) =
+        let (p, k) = back_over before.source before.front runs (outer_none rest after.source no_part)
+          (inner_none kept after.front ended) in
+        (p, k, inner_none before.back after.back step)
+
+mod _ {ℓ} {A : Type 0} (P : A → Type 0) (before after : Flattening (List (Option A)) (List A)) {r : Option A}
+    (step : Flattens {ℓ} (Lifted {ℓ} YieldsFirst) (λ it made. made ≡ listed it) (Lifted {ℓ} YieldsFirst) before r after) where
+  pub then_one : (x : A) → r ≡ some x → P x → Left P after → Left P before
+  then_one x is = one_more P before x after
+      (subst (λ r. Flattens {ℓ} (Lifted {ℓ} YieldsFirst) (λ it made. made ≡ listed it) (Lifted {ℓ} YieldsFirst) before r after) is step)
+
+  pub then_none : r ≡ none → Left P before
+  then_none is = no_more P before after
+      (subst (λ r. Flattens {ℓ} (Lifted {ℓ} YieldsFirst) (λ it made. made ≡ listed it) (Lifted {ℓ} YieldsFirst) before r after) is step)
+
+-- The two parts that the loop gets
+pub both_parts : {A : Type 0} (P : A → Type 0) (it : Flattening (List (Option A)) (List A)) (l parts : List (Option A))
+    → it ≡ record { source = some l; front = none; back = none } → l ≡ parts → Left P it → EachPart P parts
+both_parts P it l parts is same left = subst (EachPart P) same (subst (Left P) is left).0
+
+-- The loop clears a bit of the word.
+abbrev pub Masked : (b : ℕ) → MutValue ℕ → Type 0
+Masked b m = m.new ≡ bit_and m.old (2 ^ 64 - 1 - b)
+
+-- ---- One word of a list
+
+word_of_set : (l : List ℕ) (i x k : ℕ) → i < length l → word_at (set l i x) k ≡ cond (eqb i k) x (word_at l k)
+word_of_set [] i x k h = absurd (omega only h)
+word_of_set (a ∷ l) zero x zero _ = refl
+word_of_set (a ∷ l) zero x (suc k) _ =
+    ap (λ b. cond b x (word_at l k)) (sym ((eqb-eq-false_iff 0 (suc k)).1 (λ is. absurd (omega only is))))
+word_of_set (a ∷ l) (suc i) x zero _ =
+    ap (λ b. cond b x a) (sym ((eqb-eq-false_iff (suc i) 0).1 (λ is. absurd (omega only is))))
+word_of_set (a ∷ l) (suc i) x (suc k) h =
+    word_of_set l i x k (omega only h) ∙ ap (λ b. cond b x (word_at l k)) (next i k)
+  where
+    next : (i k : ℕ) → eqb i k ≡ eqb (suc i) (suc k)
+    next i k = grind only
+
+word_there : (l : List ℕ) (i x : ℕ) → HasAt l i x → x ≡ word_at l i
+word_there [] i x h = absurd (grind only h)
+word_there (a ∷ l) zero x h = grind only h
+word_there (a ∷ l) (suc i) x h = word_there l i x h
+
+-- A list after the loop: bit `p` is off, and each other bit is as before.
+pub bit_cleared : (whole : MutValue (List ℕ)) (r : Option (MutValue ℕ)) (v w p n : ℕ)
+    → length whole.old ≡ 4 → p < 256 → v ≡ p → w ≡ p
+    → GetsOr (v / 64 < length whole.old) (LendsAt whole (v / 64)) (IsKept whole) r
+    → Each (Masked ((1 * 2 ^ (w % 64)) % 2 ^ 64)) (listed r)
+    → bit whole.new n ≡ (bit whole.old n && not (eqb p n))
+bit_cleared whole none v w p n four small is_v is_w (out, _) _ = absurd (out (omega only (four, small, is_v)))
+bit_cleared whole (some m) v w p n four small is_v is_w (inside, (has, now)) (masked, _) =
+    ap (λ l. bit l n) now
+    ∙ ap (λ x. test_bit x (n % 64)) (word_of_set whole.old (v / 64) m.new (n / 64) inside)
+    ∙ at (eqb (v / 64) (n / 64)) refl
+  where
+    one : (1 * 2 ^ (w % 64)) % 2 ^ 64 ≡ 2 ^ (p % 64)
+    one = ap (λ x. (1 * 2 ^ (x % 64)) % 2 ^ 64) is_w ∙ one_bit p
+    new_bit : test_bit m.new (n % 64) ≡ (test_bit m.old (n % 64) && not (eqb (n % 64) (p % 64)))
+    new_bit =
+        ap (λ x. test_bit x (n % 64)) (masked ∙ ap (λ b. bit_and m.old (2 ^ 64 - 1 - b)) (sym (ap (λ b. b % 2 ^ 64) (sym one) ∙ again)))
+        ∙ test_bit-bit_and m.old (bit_not 64 (2 ^ (p % 64))) (n % 64)
+        ∙ ap (λ b. test_bit m.old (n % 64) && b)
+            (test_bit-bit_not 64 (2 ^ (p % 64)) (n % 64)
+              ∙ ap (λ b. ltb (n % 64) 64 && not b) (test_bit-two-pow (p % 64) (n % 64)) ∙ grind only)
+      where
+        again : ((1 * 2 ^ (w % 64)) % 2 ^ 64) % 2 ^ 64 ≡ (1 * 2 ^ (w % 64)) % 2 ^ 64
+        again = mod-eq_of_lt (mod-lt (1 * 2 ^ (w % 64)) (two-pow-pos 64))
+    at : (b : Bool) → eqb (v / 64) (n / 64) ≡ b
+        → test_bit (cond b m.new (word_at whole.old (n / 64))) (n % 64) ≡ (bit whole.old n && not (eqb p n))
+    at true same =
+        new_bit
+        ∙ (λ i. test_bit ((word_there whole.old (v / 64) m.old has ∙ ap (λ k. word_at whole.old k) ((eqb-eq-true_iff (v / 64) (n / 64)).0 same)) i) (n % 64)
+            && not (same_bit i))
+      where
+        same_bit : eqb (n % 64) (p % 64) ≡ eqb p n
+        same_bit = grind only (same, is_v)
+    at false differ = grind only (differ, is_v)
+
+way_cleared : (a b t : Bool) → way_of_bits (a && not t) (b && not t) ≡ cond t clear (way_of_bits a b)
+way_cleared true true true = refl
+way_cleared true true false = refl
+way_cleared true false true = refl
+way_cleared true false false = refl
+way_cleared false true true = refl
+way_cleared false true false = refl
+way_cleared false false true = refl
+way_cleared false false false = refl
+
+abbrev pub Cleared : (x : owed-Owed) (before after : debts-Debts) → Type 0
+Cleared x before after = (n : ℕ) → way_at after n ≡ cond (eqb (place x) n) clear (way_at before n)
+
+pub cleared : (x : owed-Owed) (lo hi : MutValue (List ℕ)) (r s : Option (MutValue ℕ)) (v w : ℕ)
+    → length lo.old ≡ 4 → length hi.old ≡ 4 → place x < 256 → v ≡ place x → w ≡ place x
+    → GetsOr (v / 64 < length lo.old) (LendsAt lo (v / 64)) (IsKept lo) r
+    → GetsOr (v / 64 < length hi.old) (LendsAt hi (v / 64)) (IsKept hi) s
+    → EachPart (Masked ((1 * 2 ^ (w % 64)) % 2 ^ 64)) (r ∷ s ∷ [])
+    → Cleared x (record { lo = lo.old; hi = hi.old }) (record { lo = lo.new; hi = hi.new })
+cleared x lo hi r s v w four_lo four_hi small is_v is_w low high (l, (h, _)) n =
+    (λ i. way_of_bits (bit_cleared lo r v w (place x) n four_lo small is_v is_w low l i)
+      (bit_cleared hi s v w (place x) n four_hi small is_v is_w high h i))
+    ∙ way_cleared (bit lo.old n) (bit hi.old n) (eqb (place x) n)
+
+-- ---- The outer loop: each kind is settled already, or it waits
+
+abbrev pub Among : owed-Owed → List owed-Owed → Type 0
+Among k [] = ⊥
+Among k (x ∷ xs) = (k ≡ x) ⊎ Among k xs
+
+mod _ {ℓ} (Ans : owed-Owed → Bool → Type ℓ) (start : debts-Debts) where
+  pub data Stage (out : debts-Debts) (rest : List owed-Owed) (k : owed-Owed) : Type ℓ where
+    done : Settles (Ans k) (way start k) (way out k) → Stage out rest k
+    waits : Among k rest → way out k ≡ way start k → Stage out rest k
+
+  abbrev pub Stages : debts-Debts → List owed-Owed → Type ℓ
+  Stages out rest = (k : owed-Owed) → Stage out rest k
+
+among : (l : List owed-Owed) (n : ℕ) (k : owed-Owed) → nth_of l n ≡ some k → Among k l
+among [] n k is = absurd (grind only is)
+among (x ∷ xs) zero k is = inl (grind only is)
+among (x ∷ xs) (suc n) k is = inr (among xs n k is)
+
+pub all_wait {ℓ} : (Ans : owed-Owed → Bool → Type ℓ) (start : debts-Debts) → Stages Ans start start all
+all_wait _ _ k = waits (among all (place k) k (at_place k)) refl
+
+pub all_done {ℓ} : (Ans : owed-Owed → Bool → Type ℓ) (start out : debts-Debts) (rest : List owed-Owed) → rest ≡ []
+    → Stages Ans start out rest → (k : owed-Owed) → Settles (Ans k) (way start k) (way out k)
+all_done Ans start out rest is stages k = at (stages k)
+  where
+    at : Stage Ans start out rest k → Settles (Ans k) (way start k) (way out k)
+    at (done s) = s
+    at (waits a _) = absurd (subst (Among k) is a)
+
+same_kind : (x k : owed-Owed) → place x ≡ place k → x ≡ k
+same_kind x k is = grind only (at_place x, at_place k, ap (nth_of all) is)
+
+skip {ℓ} : (Ans : owed-Owed → Bool → Type ℓ) (start out : debts-Debts) (x : owed-Owed) (rest : List owed-Owed)
+    → Ans x false → Stages Ans start out (x ∷ rest) → Stages Ans start out rest
+skip Ans start out x rest refused stages k = at (stages k)
+  where
+    at : Stage Ans start out (x ∷ rest) k → Stage Ans start out rest k
+    at (done s) = done s
+    at (waits (inl is) same) = done (false, subst (λ k. Ans k false) (sym is) refused, same)
+    at (waits (inr later) same) = waits later same
+
+settle {ℓ} : (Ans : owed-Owed → Bool → Type ℓ) (start out new : debts-Debts) (x : owed-Owed) (rest : List owed-Owed)
+    → Ans x true → Cleared x out new → Stages Ans start out (x ∷ rest) → Stages Ans start new rest
+settle Ans start out new x rest agreed clears stages k = at (eqb (place x) (place k)) refl (stages k)
+  where
+    at : (b : Bool) → eqb (place x) (place k) ≡ b → Stage Ans start out (x ∷ rest) k → Stage Ans start new rest k
+    at true e _ =
+        done (true, subst (λ k. Ans k true) (same_kind x k ((eqb-eq-true_iff (place x) (place k)).0 e)) agreed,
+          clears (place k) ∙ ap (λ b. cond b clear (way out k)) e)
+    at false e (done (b, a, is)) = done (b, a, clears (place k) ∙ ap (λ b. cond b clear (way out k)) e ∙ is)
+    at false e (waits (inl is) same) = absurd ((eqb-eq-false_iff (place x) (place k)).0 e (ap place (sym is)))
+    at false e (waits (inr later) same) = waits later (clears (place k) ∙ ap (λ b. cond b clear (way out k)) e ∙ same)
+
+mod _ {ℓ} {F : Type 0} (Ans : owed-Owed → Bool → Type ℓ) (post : F → owed-Owed → Bool → F → Type ℓ) (f0 : F)
+    (reads : (x : owed-Owed) (b : Bool) (g : F) → post f0 x b g → (g ≡ f0) × Ans x b) (start : debts-Debts) where
+  abbrev Source : List owed-Owed → Option owed-Owed → List owed-Owed → Type ℓ
+  Source = Copies {ℓ} (Lifted {ℓ} YieldsFirstRef)
+
+  passes : (out : debts-Debts) (source : List owed-Owed) (f : F) {rest : List owed-Owed} {g : F} {u : Unit {0}}
+      → Runs Source (Answers post false) source f tt rest g u
+      → f ≡ f0 → Stages Ans start out source → (g ≡ f0) × Stages Ans start out rest
+  passes out source f begins same stages = (same, stages)
+  passes out source f (turns rest h kept x after g next runs step turned) same stages =
+      let (is, here) = passes out source f runs same stages in
+      let (still, refused) = reads x false g (subst (λ h. post h x false g) is turned) in
+      (still, skip Ans start out x after refused (subst (Stages Ans start out) step.lower here))
+
+  pub next_kind : (out new : debts-Debts) (before : Mapping (List owed-Owed) F) (x : owed-Owed)
+      (after : Mapping (List owed-Owed) F)
+      → Seeks Source post true before (some x) after → before.function ≡ f0 → Stages Ans start out before.source
+      → Cleared x out new
+      → (after.function ≡ f0) × Stages Ans start new after.source
+  next_kind out new before x after (rest, f, kept, runs, inr (y, step, (is, called))) same stages clears =
+      let (now, here) = passes out before.source before.function runs same stages in
+      let x_is : x ≡ y = grind only is in
+      let (still, agreed) = reads y true after.function (subst (λ f. post f y true after.function) now called) in
+      (still, settle Ans start out new x after.source (subst (λ y. Ans y true) (sym x_is) agreed) clears
+        (subst (Stages Ans start out) (step.lower ∙ ap (λ y. y ∷ after.source) (sym x_is)) here))
+  next_kind out new before x after (rest, f, kept, runs, inl (step, never)) same stages clears =
+      absurd (grind only never.lower.0)
+
+  pub last_kind : (out : debts-Debts) (before after : Mapping (List owed-Owed) F)
+      → Seeks Source post true before none after → before.function ≡ f0 → Stages Ans start out before.source
+      → (k : owed-Owed) → Settles (Ans k) (way start k) (way out k)
+  last_kind out before after (rest, f, kept, runs, inl (step, _)) same stages =
+      all_done Ans start out rest step.lower.0 (passes out before.source before.function runs same stages).1
+  last_kind out before after (rest, f, kept, runs, inr (y, step, (is, called))) same stages =
+      absurd (grind only is)
+
+  pub then_kind : (out new : debts-Debts) (before : Mapping (List owed-Owed) F) {r : Option owed-Owed} (x : owed-Owed)
+      (after : Mapping (List owed-Owed) F)
+      → Seeks Source post true before r after → r ≡ some x → before.function ≡ f0
+      → Stages Ans start out before.source → Cleared x out new
+      → (after.function ≡ f0) × Stages Ans start new after.source
+  then_kind out new before x after step is =
+      next_kind out new before x after (subst (λ r. Seeks Source post true before r after) is step)
+
+  pub then_end : (out : debts-Debts) (before after : Mapping (List owed-Owed) F) {r : Option owed-Owed}
+      → Seeks Source post true before r after → r ≡ none → before.function ≡ f0
+      → Stages Ans start out before.source
+      → (k : owed-Owed) → Settles (Ans k) (way start k) (way out k)
+  then_end out before after step is = last_kind out before after (subst (λ r. Seeks Source post true before r after) is step)

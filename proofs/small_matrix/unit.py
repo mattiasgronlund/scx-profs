@@ -1,0 +1,27 @@
+"""The unit of `proofs/small_matrix` for `compare.py`."""
+from units import Unit
+
+NAMES = (
+    "vec_triple_product", "determinate_3x3", "inverse_3x3", "determinate_4x4", "determinant_3x3", "mult_4x4",
+    "inverse_4x4", "minor_3x3",
+)
+
+UNIT = Unit(
+    name="small_matrix",
+    generic=True,
+    rust={"small_matrix": "crates/scx-num/src/small_matrix.rs"},
+    rattle={"lib": "proofs/small_matrix/src/lib.rt"},
+    functions={("lib", n): "small_matrix" for n in NAMES},
+    imports={
+        "small_matrix": {
+            **{n: "crate::error" for n in ("NumError", "NumFailure", "Result")},
+            "is_zero": "crate::tol",
+        }
+    },
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
+        " use errors::{NumError, NumFailure, Result}; use ranges::is_zero; type Real = MaybeNan<f64>;",
+    },
+    complete=("small_matrix",),
+)

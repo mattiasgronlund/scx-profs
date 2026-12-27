@@ -1,0 +1,196 @@
+-- The loops that change the entries of a lent list: `iter_mut().enumerate().take(limit)`, also with a `zip`.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Lent ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use
+    Counting, Enumerates, Enumerating, IsSum, Lending, Lifted, Limits, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.series.crate.proofs.Cells use has_below
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  -- `rest` is `list` from the entry `i` on.
+  abbrev pub Rest : List A → ℕ → List A → Type 0
+  Rest list i rest = (k : ℕ) → get_elem? rest k ≡ get_elem? list (i + k)
+
+  pub rest_start : (list rest : List A) (i : ℕ) → rest ≡ list → i ≡ 0 → Rest list i rest
+  rest_start list rest i e at_0 k = ap (λ l. get_elem? l k) e ∙ ap (get_elem? list) (omega only at_0)
+
+  pub rest_head : (list : List A) (i : ℕ) (rest : List A) {x : A} {after : List A}
+      → Rest list i rest → rest ≡ x ∷ after → HasAt list i x
+  rest_head list i rest left e = ap (get_elem? list) omega ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) e
+
+  pub rest_tail : (list : List A) (i j : ℕ) (rest : List A) {x : A} {after : List A}
+      → Rest list i rest → rest ≡ x ∷ after → j ≡ suc i → Rest list j after
+  rest_tail list i j rest left e next k =
+      sym (ap (λ l. get_elem? l (suc k)) e) ∙ left (suc k) ∙ ap (get_elem? list) (omega only next)
+
+  pub rest_none : (list : List A) (i : ℕ) (rest : List A) → Rest list i rest → rest ≡ [] → length list ≤ i
+  rest_none list i rest left e =
+      ends list i (sym (ap (get_elem? list) omega) ∙ sym (left 0) ∙ ap (λ l. get_elem? l 0) e)
+    where
+      ends : (l : List A) (i : ℕ) → get_elem? l i ≡ none → length l ≤ i
+      ends [] _ _ = omega
+      ends (_ ∷ _) zero found = absurd (grind only found)
+      ends (_ ∷ l) (suc i) found = omega only (ends l i found)
+
+  -- The entries of `old` and `new` that are left at the entry `i`
+  abbrev pub Loan : (old new : List A) → ℕ → Lending A → Type 0
+  Loan old new i it = Rest old i it.rest.old × Rest new i it.rest.new
+
+  -- All entries, and those below `n`, changed as `P` says.
+  abbrev pub Each {ℓ} : (P : ℕ → A → A → Type ℓ) (old new : List A) → Type ℓ
+  Each P old new = (k : ℕ) (x y : A) → HasAt old k x → HasAt new k y → P k x y
+
+  abbrev pub Below {ℓ} : (P : ℕ → A → A → Type ℓ) (old new : List A) (n : ℕ) → Type ℓ
+  Below P old new n = (k : ℕ) (x y : A) → k < n → HasAt old k x → HasAt new k y → P k x y
+
+  pub below_none {ℓ} : (P : ℕ → A → A → Type ℓ) (old new : List A) (n : ℕ) → n ≡ 0 → Below P old new n
+  below_none P old new n e k x y low _ _ = absurd (omega only (e, low))
+
+  pub below_next {ℓ} : (P : ℕ → A → A → Type ℓ) (old new : List A) (n m : ℕ) (x y : A)
+      → Below P old new n → HasAt old n x → HasAt new n y → P n x y → m ≡ suc n → Below P old new m
+  below_next P old new n m x y done at_x at_y here next k x' y' low is_x is_y = elim (split k n low next) [
+      | inl less ↦ done k x' y' less is_x is_y
+      | inr same ↦
+          let at_x' = ap (get_elem? old) (sym same) ∙ is_x in
+          let at_y' = ap (get_elem? new) (sym same) ∙ is_y in
+          subst (λ k. P k x' y') (sym same)
+            (subst (λ x. P n x y') (some_inj.0 (sym at_x ∙ at_x'))
+              (subst (λ y. P n x y) (some_inj.0 (sym at_y ∙ at_y')) here))
+    ]
+    where
+      split : (k n : ℕ) → k < m → m ≡ suc n → (k < n) ⊎ (k ≡ n)
+      split k n low next = omega
+
+  -- After the loop: it passed the end, or it took all that it can take and the others did not change.
+  abbrev pub Settled : (old new : List A) (limit n : ℕ) → Type 0
+  Settled old new limit n =
+      (length old ≤ n) ⊎ (limit ≤ n × ((k : ℕ) → n ≤ k → get_elem? new k ≡ get_elem? old k))
+
+  pub unchanged : (old new : List A) (n : ℕ) (it : Lending A) → Loan old new n it → it.rest.new ≡ it.rest.old
+      → (k : ℕ) → n ≤ k → get_elem? new k ≡ get_elem? old k
+  unchanged old new n it (l, m) same k past =
+      let (d, e) = apart n k past in
+      ap (get_elem? new) e ∙ sym (m d) ∙ ap (λ r. get_elem? r d) same ∙ l d ∙ ap (get_elem? old) (sym e)
+    where
+      apart : (n k : ℕ) → n ≤ k → (d : ℕ) × (k ≡ n + d)
+      apart zero k _ = (k, omega)
+      apart (suc n) zero past = absurd (omega only past)
+      apart (suc n) (suc k) past = let (d, e) = apart n k (omega only past) in (d, omega only e)
+
+  pub finish {ℓ} : (P : ℕ → A → A → Type ℓ) (old new : List A) (limit n : ℕ)
+      → Below P old new n → Settled old new limit n → ((k : ℕ) (x : A) → limit ≤ k → P k x x) → Each P old new
+  finish P old new limit n done (inl past) out k x y is_x is_y =
+      done k x y (omega only (past, has_below old k x is_x)) is_x is_y
+  finish P old new limit n done (inr (all, same)) out k x y is_x is_y = elim (split k n) [
+      | inl low ↦ done k x y low is_x is_y
+      | inr high ↦ subst (P k x) (some_inj.0 (sym is_x ∙ sym (same k high) ∙ is_y)) (out k x (omega only (all, high)))
+    ]
+    where
+      split : (k n : ℕ) → (k < n) ⊎ (n ≤ k)
+      split k n = omega
+
+  counted : (n limit count left m : ℕ) → limit < 2 ^ usize_bits → n + count ≡ limit → left + 1 ≡ count → IsSum n 1 m
+      → (m ≡ suc n) × (n < limit) × (m + left ≡ limit)
+  counted n limit count left m small sum next (inl e) = (omega only e, omega only (sum, next), omega only (e, sum, next))
+  counted n limit count left m small sum next (inr over) = absurd (omega only (small, sum, next, over))
+
+  -- ---- `iter_mut().enumerate().take(limit)`
+
+  abbrev pub One : Type 0
+  One = Counting (Enumerating (Lending A))
+
+  abbrev pub Taken : (old new : List A) (limit : ℕ) → One → Type 0
+  Taken old new limit it = Loan old new it.source.count it.source.source × (it.source.count + it.count ≡ limit)
+
+  abbrev pub NextOne {ℓ} : One → Option (ℕ × MutValue A) → One → Type ℓ
+  NextOne = Limits {ℓ} (Enumerates {ℓ} (Lifted {ℓ} YieldsFirstMut))
+
+  pub one_start : (it : One) (limit : ℕ) → it.source.count ≡ 0 → it.count ≡ limit
+      → Taken it.source.source.rest.old it.source.source.rest.new limit it
+  one_start it limit at_0 all =
+      ((rest_start _ _ _ refl at_0, rest_start _ _ _ refl at_0), omega only (at_0, all))
+
+  pub one_next {ℓ} : (old new : List A) (limit : ℕ) (it after : One) (result : Option (ℕ × MutValue A)) (item : ℕ × MutValue A)
+      → limit < 2 ^ usize_bits → Taken old new limit it → NextOne {ℓ} it result after → result ≡ some item
+      → (item.0 ≡ it.source.count) × (it.source.count < limit)
+        × HasAt old it.source.count item.1.old × HasAt new it.source.count item.1.new
+        × Taken old new limit after × (after.source.count ≡ suc it.source.count)
+  one_next old new limit it after result item small ((l, m), sum) step is =
+      elim (subst (λ x. NextOne it x after) is step) [
+        | inl (_, no_, _) ↦ absurd (grind only no_)
+        | inr ((p, same, plus), left) ↦
+            let (next, low, total) = counted _ _ _ _ _ small sum left plus in
+            (same, low, rest_head _ _ _ l p.lower.0, rest_head _ _ _ m p.lower.1
+              , ((rest_tail _ _ _ _ l p.lower.0 next, rest_tail _ _ _ _ m p.lower.1 next), total), next)
+      ]
+
+  pub one_end {ℓ} : (old new : List A) (limit : ℕ) (it after : One) (result : Option (ℕ × MutValue A))
+      → Taken old new limit it → NextOne {ℓ} it result after → result ≡ none
+      → after.source.source.rest.new ≡ after.source.source.rest.old → Settled old new limit it.source.count
+  one_end old new limit it after result (loan, sum) step is dropped =
+      elim (subst (λ x. NextOne it x after) is step) [
+        | inl (over, _, same) ↦
+            inr (omega only (sum, over)
+              , unchanged old new _ it.source.source loan
+                  (subst (λ (it : One). it.source.source.rest.new ≡ it.source.source.rest.old) same dropped))
+        | inr ((e, _), _) ↦ inl (rest_none _ _ _ loan.0 e.lower.0.0)
+      ]
+
+mod _ {A B : Type 0} where
+  -- ---- `iter_mut().zip(..).enumerate().take(limit)`
+
+  abbrev pub Two : Type 0
+  Two = Counting (Enumerating (Zipping (Lending A) (List B)))
+
+  abbrev pub TakenBoth : (old new : List A) (other : List B) (limit : ℕ) → Two → Type 0
+  TakenBoth old new other limit it =
+      Loan old new it.source.count it.source.source.left × Rest other it.source.count it.source.source.right
+      × (it.source.count + it.count ≡ limit)
+
+  abbrev pub NextTwo {ℓ} : Two → Option (ℕ × (MutValue A × RefValue B)) → Two → Type ℓ
+  NextTwo = Limits {ℓ} (Enumerates {ℓ} (Zips {ℓ} (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)))
+
+  pub two_start : (it : Two) (limit : ℕ) → it.source.count ≡ 0 → it.count ≡ limit
+      → TakenBoth it.source.source.left.rest.old it.source.source.left.rest.new it.source.source.right limit it
+  two_start it limit at_0 all =
+      ((rest_start _ _ _ refl at_0, rest_start _ _ _ refl at_0), rest_start _ _ _ refl at_0, omega only (at_0, all))
+
+  pub two_next {ℓ} : (old new : List A) (other : List B) (limit : ℕ) (it after : Two)
+      (result : Option (ℕ × (MutValue A × RefValue B))) (item : ℕ × (MutValue A × RefValue B))
+      → limit < 2 ^ usize_bits → TakenBoth old new other limit it → NextTwo {ℓ} it result after → result ≡ some item
+      → (item.0 ≡ it.source.count) × (it.source.count < limit)
+        × HasAt old it.source.count item.1.0.old × HasAt new it.source.count item.1.0.new
+        × HasAt other it.source.count item.1.1.now
+        × TakenBoth old new other limit after × (after.source.count ≡ suc it.source.count)
+  two_next old new other limit it after result item small ((l, m), r, sum) step is =
+      elim (subst (λ x. NextTwo it x after) is step) [
+        | inl (_, no_, _) ↦ absurd (grind only no_)
+        | inr (((p, q), same, plus), left) ↦
+            let (next, low, total) = counted {A = A} _ _ _ _ _ small sum left plus in
+            (same, low, rest_head _ _ _ l p.lower.0, rest_head _ _ _ m p.lower.1, rest_head _ _ _ r q.lower
+              , ((rest_tail _ _ _ _ l p.lower.0 next, rest_tail _ _ _ _ m p.lower.1 next)
+                , rest_tail _ _ _ _ r q.lower next, total), next)
+      ]
+
+  pub two_end {ℓ} : (old new : List A) (other : List B) (limit : ℕ) (it after : Two)
+      (result : Option (ℕ × (MutValue A × RefValue B)))
+      → length other ≡ length old → TakenBoth old new other limit it → NextTwo {ℓ} it result after → result ≡ none
+      → after.source.source.left.rest.new ≡ after.source.source.left.rest.old → Settled old new limit it.source.count
+  two_end old new other limit it after result long (loan, r, sum) step is dropped =
+      elim (subst (λ x. NextTwo it x after) is step) [
+        | inl (over, _, same) ↦
+            inr (omega only (sum, over)
+              , unchanged old new _ it.source.source.left loan
+                  (subst (λ (it : Two). it.source.source.left.rest.new ≡ it.source.source.left.rest.old) same dropped))
+        | inr stop ↦ elim stop.0.0 [
+            | inl (e, _) ↦ inl (rest_none _ _ _ loan.0 e.lower.0.0)
+            | inr (_, _, e) ↦ inl (omega only (long, rest_none _ _ _ r e.lower.0))
+          ]
+      ]
