@@ -22,6 +22,7 @@ UNIT = Unit(
         ("lib", "Sample::taylor"): "polynomial",
         ("lib", "Poly::exact"): "polynomial",
         ("lib", "Poly::compensated"): "polynomial",
+        ("lib", "Poly::compensated_slope"): "polynomial",
     },
     structs={("lib", n): "polynomial" for n in ("Roots", "Bracket", "Sample", "Poly")},
     imports={
@@ -36,6 +37,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::num::MaybeNan;'
+        " use core::num::casts::FloatCast;"
         " use fmath_dd::{two_prod, two_sum}; type Real = MaybeNan<f64>; impl Roots { } impl Bracket { }"
         " impl Sample { } impl<const N: usize> Poly<N> { }",
     },
@@ -73,7 +75,6 @@ UNIT = Unit(
                     "merged",
                     "balanced",
                     "split",
-                    "Poly::compensated_slope",
                     "cubic_roots",
                     "roots_between",
                     "classify",
