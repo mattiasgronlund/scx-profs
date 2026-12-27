@@ -1,8 +1,9 @@
 -- What the rounded numbers say about the exact ones: the normal of a plane, and the height of a corner over it.
+use Prim.Native.Nat as N
 from Prim.Native.Nat use ◌^◌
 from Rattle.core.specs.Numbers.F64 use is_nan
 from Rattle.loop_flatten.specs.Contracts use height, limit, present
-from Rattle.loop_flatten.specs.Moves use centre, has_no_side, newell
+from Rattle.loop_flatten.specs.Moves use centre, edges_of, has_no_side, newell
 from Rattle.loop_flatten.types use Flat, LoopPlane
 use Rattle.vectors.specs.Formulas as V
 from Rattle.vectors.specs.Contracts use FiniteP, FiniteV, IsLength, IsNearUnit
@@ -12,7 +13,7 @@ from RattleFloats.Ieee use Float
 from RattleFloats.Value use IsFinite, val
 from native.Bool use ltb
 from native.List use length
-from reals.Rational.Rat use abs, nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
@@ -26,20 +27,62 @@ Along n u =
     FiniteV u × IsNearUnit u × IsLength n (V.length n)
     × Reaches (1 // (2 ^ 52)) (1 // (2 ^ 1000) * val (V.length n)) u (val (V.length n)) n
 
--- What the plane of a ring is. There is none for less than three corners, or for a normal that is NaN or not longer
--- than 1e-9. The normal is a unit vector only if the square of the length of the sum does not overflow. For finite
--- corners of about 1e78 it does: then the length is infinite, and the normal is zero or NaN.
-abbrev pub IsPlane : List (Point3 Float) → Option LoopPlane → Type 0
-IsPlane ring none = (ltb (length ring) 3 ≡ true) ⊎ (has_no_side (newell (centre ring) ring) ≡ true)
-IsPlane ring (some l) =
-    (ltb (length ring) 3 ≡ false) × (l.at ≡ centre ring)
-    × (IsFinite (V.length_squared (newell l.at ring)) → Along (newell l.at ring) l.normal)
-
--- ---- The height of a corner
-
 -- All coordinates are finite, and their size is at most `M`.
 abbrev pub Within : ℚ → Point3 Float → Type 0
 Within M p = FiniteP p × (abs (val p.x) ≤ M) × (abs (val p.y) ≤ M) × (abs (val p.z) ≤ M)
+
+abbrev pub Every : {A : Type 0} → (A → Type 0) → List A → Type 0
+Every _ [] = Unit
+Every P (a ∷ rest) = P a × Every P rest
+
+-- ---- The exact ring
+
+-- The exact sum over a list.
+abbrev pub total : {A : Type 0} → (A → ℚ) → List A → ℚ
+total _ [] = 𝟘
+total f (a ∷ rest) = f a + total f rest
+
+abbrev pub coordinate_sum : (Point3 Float → Float) → List (Point3 Float) → ℚ
+coordinate_sum u ring = total (λ p. val (u p)) ring
+
+-- The exact sum of the cross products of each corner with the next one, for two axes: twice the signed area of the ring
+-- in the plane of the two axes. The three sums make the normal of the ring. It does not depend on a centre.
+abbrev pub cross_sum : (u v : Point3 Float → Float) → List (Point3 Float) → ℚ
+cross_sum u v ring = total (λ e. val (u e.0) * val (v e.1) - val (v e.0) * val (u e.1)) (edges_of ring)
+
+-- From 1 to 2^20 corners, with finite coordinates of at most `M`. The size `M` is from 2^-200 to 2^240.
+abbrev pub Fits : ℚ → List (Point3 Float) → Type 0
+Fits M ring = (1 // (2 ^ 200) ≤ M) × (M ≤ nat (2 ^ 240)) × N.◌≤◌ 1 (length ring) × N.◌≤◌ (length ring) (2 ^ 20) × Every (Within M) ring
+
+-- For `N` corners of at most `M`: the centre times `N` is the sum of the corners within N * (N + 1) * M / 2^52, nothing
+-- overflows, and the rounded sum is the exact normal of the ring within N^2 * M^2 / 2^47.
+abbrev pub NearRing : List (Point3 Float) → Type 0
+NearRing ring =
+    let at = centre ring in
+    let n = newell at ring in
+    let N = nat (length ring) in
+    (M : ℚ) → Fits M ring
+    → FiniteP at
+      × (abs (val at.x * N - coordinate_sum (λ p. p.x) ring) ≤ 1 // (2 ^ 52) * (N * (N + 𝟙) * M))
+      × (abs (val at.y * N - coordinate_sum (λ p. p.y) ring) ≤ 1 // (2 ^ 52) * (N * (N + 𝟙) * M))
+      × (abs (val at.z * N - coordinate_sum (λ p. p.z) ring) ≤ 1 // (2 ^ 52) * (N * (N + 𝟙) * M))
+      × IsFinite (V.length_squared n)
+      × (abs (val n.x - cross_sum (λ p. p.y) (λ p. p.z) ring) ≤ 1 // (2 ^ 47) * (N * N * (M * M)))
+      × (abs (val n.y - cross_sum (λ p. p.z) (λ p. p.x) ring) ≤ 1 // (2 ^ 47) * (N * N * (M * M)))
+      × (abs (val n.z - cross_sum (λ p. p.x) (λ p. p.y) ring) ≤ 1 // (2 ^ 47) * (N * N * (M * M)))
+
+-- What the plane of a ring is. There is none for less than three corners, or for a normal that is NaN or not longer
+-- than 1e-9. The normal is a unit vector only if the square of the length of the sum does not overflow. `NearRing` says
+-- that it does not for corners of at most 2^240. For finite corners of about 1e78 it does: then the length is infinite,
+-- and the normal is zero or NaN.
+abbrev pub IsPlane : List (Point3 Float) → Option LoopPlane → Type 0
+IsPlane ring none = (ltb (length ring) 3 ≡ true) ⊎ ((has_no_side (newell (centre ring) ring) ≡ true) × NearRing ring)
+IsPlane ring (some l) =
+    (ltb (length ring) 3 ≡ false) × (l.at ≡ centre ring)
+    × (IsFinite (V.length_squared (newell l.at ring)) → Along (newell l.at ring) l.normal)
+    × NearRing ring
+
+-- ---- The height of a corner
 
 -- The exact distance from the plane through `at`, times the exact length of the normal. That length is 1 within 2^-49.
 abbrev pub exact_height : LoopPlane → Point3 Float → ℚ
