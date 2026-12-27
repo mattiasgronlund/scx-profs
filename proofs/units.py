@@ -1460,9 +1460,10 @@ INTERVAL = Unit(
     name="interval",
     generic=True,
     rust={"interval": "crates/scx-num/src/interval.rs", "ring": "crates/scx-num/src/ring.rs",
-          "trig": "crates/scx-num/src/trig.rs"},
+          "trig": "crates/scx-num/src/trig.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
     rattle={"lib": "proofs/interval/src/lib.rt"},
     functions={
+        ("lib", "sqrt"): "vector3d",
         ("lib", "cmin"): "interval",
         ("lib", "cmax"): "interval",
         ("lib", "round_down"): "interval",

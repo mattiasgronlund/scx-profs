@@ -56,9 +56,7 @@ UNIT = Unit(
     # The upper searches have no copy yet.
     left_out={
         "math": (
-            "<Affine as Default>",
             "<Affine as TryFrom<[[f64; 4]; 4]>>",
-            "<Affine as core::ops::Mul>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",

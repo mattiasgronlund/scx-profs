@@ -2391,7 +2391,8 @@ def same_names(unit, file, rust_file, name, rust, rattle, used):
 def found_in(unit, file):
     """The names of a file, from [`scope`]."""
     rattle = file in unit.rattle
-    names, modules = scope(unit.text[file], (unit.rattle if rattle else unit.rust)[file], rattle, True)
+    rattle = rattle or file in unit.others
+    names, modules = scope(unit.text[file], {**unit.rust, **unit.others, **unit.rattle}[file], rattle, True)
     return {**modules, **names}
 
 
