@@ -10,9 +10,12 @@ use core::num::casts::FloatCast;
 
 use errors::{Invalid, Limit, NumError, Result};
 use extents::Extent3d;
+use ranges::FloatTests;
 use vectors::Point3;
 
 type Real = MaybeNan<f64>;
+
+const MAX_ITEMS_PER_ADD: usize = 7;
 
 #[total]
 fn voxel_along(offset: Real, step: Real, n: usize) -> usize
@@ -236,6 +239,15 @@ pub struct Placed {
     pub zone_tol: Real,
 }
 
+#[derive(Clone, Copy)]
+pub struct VoxelHit {
+    pub index: usize,
+    pub extent: Extent3d,
+    pub ix: usize,
+    pub iy: usize,
+    pub iz: usize,
+}
+
 #[derive(Drop, Clone)]
 pub struct ObjsInVoxels<T> {
     hash: HashTable,
@@ -247,6 +259,7 @@ pub struct ObjsInVoxels<T> {
     point_items: Vec<PointItem<T>>,
     point_capacity: usize,
     ghost tidy: { specs.Tidy hash },
+    ghost sized: { specs.Sized (x_cnt * y_cnt * z_cnt) hash },
 }
 
 impl<T> Default for ObjsInVoxels<T> {
@@ -430,5 +443,58 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             .wrapping_sub(iz.wrapping_mul(xy))
             .wrapping_sub(iy.wrapping_mul(self.x_cnt));
         Ok((ix, iy, iz))
+    }
+
+    #[total]
+    pub fn map_point_to_voxel(&self, p: Point3) -> Option<VoxelHit>
+        ensures { specs.Hits self.now result }
+    {
+        let bbox = self.bbox?;
+        if self.voxel_count() == 0 {
+            return None;
+        }
+        let dx = bbox.x_length() / <usize as FloatCast<Real>>::cast(self.x_cnt);
+        let dy = bbox.y_length() / <usize as FloatCast<Real>>::cast(self.y_cnt);
+        let dz = bbox.z_length() / <usize as FloatCast<Real>>::cast(self.z_cnt);
+        let ix = voxel_along(p.x - bbox.min().x, dx, self.x_cnt);
+        let iy = voxel_along(p.y - bbox.min().y, dy, self.y_cnt);
+        let iz = voxel_along(p.z - bbox.min().z, dz, self.z_cnt);
+        let index = self.map_indices_to_voxel_index(ix, iy, iz);
+        Some(VoxelHit {
+            index,
+            extent: self.map_voxel_index_to_bbox(index)?,
+            ix,
+            iy,
+            iz,
+        })
+    }
+
+    #[total]
+    pub fn map_voxel_index_to_bbox(&self, index: usize) -> Option<Extent3d>
+        requires { self.now.x_cnt * self.now.y_cnt % 2 ^ 64 ≡ 1 → index + 1 < 2 ^ 64 }
+        ensures { self.now.bbox ≡ None ⊎ self.now.x_cnt * self.now.y_cnt * self.now.z_cnt ≡ 0 → result ≡ None }
+        ensures valid { specs.IfSome specs.Valid3 result }
+    {
+        let bbox = self.bbox?;
+        if self.voxel_count() == 0 {
+            return None;
+        }
+        let (ix, iy, iz) = self.map_voxel_index_to_indices(index).ok()?;
+        let (lo, hi) = (bbox.min(), bbox.max());
+        let end = |lo: Real, hi: Real, i: usize, n: usize| -> Real {
+            let e = lo
+                + <usize as FloatCast<Real>>::cast(i)
+                    * ((hi - lo) / <usize as FloatCast<Real>>::cast(n));
+            if i == n && !e.is_finite() { hi } else { e }
+        };
+        let (nx, ny, nz) = (self.x_cnt, self.y_cnt, self.z_cnt);
+        Extent3d::from_bounds(
+            end(lo.x, hi.x, ix, nx),
+            end(lo.y, hi.y, iy, ny),
+            end(lo.z, hi.z, iz, nz),
+            end(lo.x, hi.x, ix + 1, nx),
+            end(lo.y, hi.y, iy + 1, ny),
+            end(lo.z, hi.z, iz + 1, nz),
+        )
     }
 }
