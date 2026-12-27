@@ -1,0 +1,179 @@
+from RattleGenerated.Prelude use ThisTarget
+mod CacheTraces ⦃this_target : ThisTarget⦄ where
+
+-- What the trace of `InsertionCache::build` keeps from block to block
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.CacheStates use Between
+from Rattle.cdt.crate.proofs.Repoints use same?
+from Rattle.cdt.crate.proofs.ReplayTwins use noted_either, saw_either
+from Rattle.cdt.specs.Mesh use Valid, point, slot
+from Rattle.cdt.specs.Replay use noted, saw
+from Rattle.cdt.specs.ReplayRuns use Aims, Clean, Cuts, Inserts, Marks, Row, Settles, Walks, cut3, cut4, jots, pushed, swapped, traces
+from Rattle.cdt.specs.Steps use flipped, repointed
+from Rattle.cdt.types use Cdt, Found, Tri, replay-Trace as Trace
+use Rattle.cdt.types as T
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from Rattle.predicates.specs.Points use Point2
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) where
+  -- Two lists of points, one after the other
+  pub row_follow : (g s h : Cdt) (one two : List ℕ) (w m after : W) (b c left : Budget) → Row sees notes g one w b s m c
+      → Row sees notes s two m c h after left → Row sees notes g (one ++ two) w b h after left
+  row_follow g s h [] two w m after b c left (is, same, paid) row =
+      subst (λ g. Row sees notes g two w b h after left) is
+        (subst (λ w. Row sees notes s two w b h after left) same (subst (λ b. Row sees notes s two m b h after left) paid row))
+  row_follow g s h (e ∷ one) two w m after b c left (x, y, d, first, rest) row =
+      (x, y, d, first, row_follow x s h one two y m after d c left rest row)
+
+  -- A property that each read and each write keeps stays true in a run.
+  mod _ (P : W → Type 0) (see : (w : W) (i : ℕ) (tri : Tri) (m : W) → P w → sees w i tri m → P m)
+      (note : (w : W) (v : ℕ) (m : W) → P w → notes w v m → P m) where
+    marks_keep : (xs : List (ℕ × ℕ)) (w m : W) → Marks sees notes xs w m → P w → P m
+    marks_keep [] w m is p = subst P (sym is) p
+    marks_keep (x ∷ xs) w m (y, one, rest) p = marks_keep xs y m rest (note w x.0 y p one)
+
+    aims_keep : (tris : List Tri) (of : ℕ) (w m : W) → Aims sees notes tris of w m → P w → P m
+    aims_keep tris of w m (inl (_, is)) p = subst P (sym is) p
+    aims_keep tris of w m (inr (_, tri, _, one)) p = see w of tri m p one
+
+    walks_keep : (n : ℕ) (g : Cdt) (q : Point2) (t : ℕ) (w : W) (found : Found) (m : W) → Walks sees notes n g q t w found m → P w → P m
+    walks_keep zero g q t w found m never p = absurd never
+    walks_keep (suc n) g q t w found m (tri, _, y, one, inl (_, is)) p = subst P (sym is) (see w t tri y p one)
+    walks_keep (suc n) g q t w found m (tri, _, y, one, inr (u, _, rest)) p = walks_keep n g q u y found m rest (see w t tri y p one)
+
+    settles_keep : (n : ℕ) (all : Bool) (g : Cdt) (todo : List (ℕ × ℕ)) (w : W) (b : Budget) (h : Cdt) (m : W) (left : Budget)
+        → Settles sees notes n all g todo w b h m left → P w → P m
+    settles_keep zero all g todo w b h m left (_, _, is, _) p = subst P (sym is) p
+    settles_keep (suc n) all g todo w b h m left (l, t, k, tri, _, _, inl (_, rest)) p = settles_keep n all g l w b h m left rest p
+    settles_keep (suc n) all g todo w b h m left (l, t, k, tri, _, _, inr (q, _, _, _, other, _, y, one, inl (_, rest))) p =
+        settles_keep n all g l y b h m left rest (see w q.u other y p one)
+    settles_keep (suc n) all g todo w b h m left
+        (l, t, k, tri, _, _, inr (q, _, _, _, other, _, y, one, inr (_, z, (a, c, marks, first, second), rest))) p =
+        settles_keep n all (flipped g t q) (l ++ pushed all t q.u) z (spent 1 b) h m left rest
+          (aims_keep (repointed q.mc q.u t (swapped g t q)) q.nb c z second
+            (aims_keep (swapped g t q) q.mc a c first
+              (marks_keep ((q.b, t) ∷ (q.a, q.u) ∷ (q.d, q.u) ∷ (q.c, q.u) ∷ []) y a marks (see w q.u other y p one))))
+
+    cuts_keep : (g : Cdt) (e : ℕ) (found : Found) (w : W) (h : Cdt) (m : W) (todo : List (ℕ × ℕ)) → Cuts sees notes g e found w h m todo → P w → P m
+    cuts_keep g e (T.Inside t) w h m todo (a, b, c, na, nb, nc, ca, cb, cc, _, _, x, y, marks, one, two, _) p =
+        aims_keep (repointed nb t (length g.tris) (cut3 g t e a b c na nb nc ca cb cc)) nc y m two
+          (aims_keep (cut3 g t e a b c na nb nc ca cb cc) nb x y one
+            (marks_keep ((c, length g.tris) ∷ (e, length g.tris + 1) ∷ (a, length g.tris + 1) ∷ (b, length g.tris + 1) ∷ []) w x marks p))
+    cuts_keep g e (T.OnSide t k) w h m todo (q, _, _, _, other, _, z, saw_, x, y, marks, one, two, _) p =
+        aims_keep (repointed q.nb t (length g.tris) (cut4 g t e q)) q.mc y m two
+          (aims_keep (cut4 g t e q) q.nb x y one
+            (marks_keep ((q.a, length g.tris) ∷ (q.c, q.u) ∷ (q.d, length g.tris + 1) ∷ (e, length g.tris + 1) ∷ (q.b, length g.tris + 1) ∷ [])
+              z x marks (see w q.u other z p saw_)))
+
+    pub row_keep : (g : Cdt) (order : List ℕ) (w : W) (b : Budget) (h : Cdt) (m : W) (left : Budget) → Row sees notes g order w b h m left → P w → P m
+    row_keep g [] w b h m left (_, is, _) p = subst P (sym is) p
+    row_keep g (e ∷ es) w b h m left (s, y, c, (n, found, x, walk, k, z, todo, cut, turns, settle, _, _, _), rest) p =
+        row_keep s es y c h m left rest
+          (settles_keep turns _ k todo z (spent 1 b) s y c settle
+            (cuts_keep g e found x k z todo cut (walks_keep n g (point g.p e) g.last w found x walk p)))
+
+-- ---- The marks of the trace
+record Held (base rooms places : ℕ) (w : Trace) : Type 0 where
+  mark : w.base ≡ base
+  room : length w.seen ≡ rooms
+  place : length w.anchored ≡ places
+  seen : (i mark : ℕ) → get_elem? w.seen i ≡ some mark → mark ≤ base
+  anchored : (i mark : ℕ) → get_elem? w.anchored i ≡ some mark → mark ≤ base
+
+set_low : (l : List ℕ) (j x base : ℕ) → x ≤ base → ((i mark : ℕ) → get_elem? l i ≡ some mark → mark ≤ base)
+    → (i mark : ℕ) → get_elem? (set l j x) i ≡ some mark → mark ≤ base
+set_low l j x base low all i mark at = elim (same? i j) [
+  | inr other ↦ all i mark (sym (at_set_other l j i x other) ∙ at)
+  | inl is ↦
+    let inside : j < length l = omega only (is, at_bound (set l j x) i at, length-set l j x) in
+    let same : some x ≡ some mark = sym (at_set_same l j x inside) ∙ ap (get_elem? (set l j x)) (sym is) ∙ at in
+    let same' : x ≡ mark = grind only (same) in
+    omega only (same', low)
+]
+
+held_saw : (base rooms places : ℕ) (w : Trace) (i : ℕ) (tri : Tri) (m : Trace) → Held base rooms places w → traces w i tri m → Held base rooms places m
+held_saw base rooms places w i tri m held is = subst (Held base rooms places) (sym is) (elim (saw_either i tri w) [
+  | inl still ↦ subst (Held base rooms places) (sym still) held
+  | inr new ↦ subst (Held base rooms places) (sym new) (record {
+      mark = held.mark;
+      room = length-set w.seen i w.base ∙ held.room;
+      place = held.place;
+      seen = set_low w.seen i w.base base (omega only (held.mark)) held.seen;
+      anchored = held.anchored;
+    })
+])
+
+held_noted : (base rooms places : ℕ) (w : Trace) (v : ℕ) (m : Trace) → Held base rooms places w → jots w v m → Held base rooms places m
+held_noted base rooms places w v m held is = subst (Held base rooms places) (sym is) (elim (noted_either v w) [
+  | inl still ↦ subst (Held base rooms places) (sym still) held
+  | inr (_, new) ↦ subst (Held base rooms places) (sym new) (record {
+      mark = held.mark;
+      room = held.room;
+      place = length-set w.anchored (slot v) w.base ∙ held.place;
+      seen = held.seen;
+      anchored = set_low w.anchored (slot v) w.base base (omega only (held.mark)) held.anchored;
+    })
+])
+
+-- With the new base, the trace is clean.
+pub cleaned : (g : Cdt) (order : List ℕ) (w w' : Trace) → Valid g → Between g order w → length g.tris ≤ 2 * length order + 1
+    → w' ≡ record { base = length g.tris; seen = w.seen; anchored = w.anchored; before = w.before; vertices = w.vertices } → Clean g w'
+cleaned g order w w' valid between few is = subst (Clean g) (sym is) (record {
+  base = refl;
+  room = omega only (few, between.room);
+  places = between.places ∙ valid.sized.points ∙ sym valid.sized.places;
+  seen = λ i mark at same. omega only (between.seen i mark at, same);
+  anchored = λ i mark at same. omega only (between.anchored i mark at, same);
+  before = between.before;
+  vertices = between.vertices;
+})
+
+-- After the block, the lists are empty again. The old marks and the base are less than the new number of triangles.
+pub between : (g h : Cdt) (order seq : List ℕ) (w0 w w' : Trace) (used left : Budget) → Clean g w0 → Row traces jots g seq w0 used h w left
+    → length g.tris < length h.tris → (length w0.seen ≡ 2 * length order + 1) → h.p ≡ g.p → Valid g
+    → ((i mark : ℕ) → get_elem? w0.seen i ≡ some mark → mark < length g.tris) → ((i mark : ℕ) → get_elem? w0.anchored i ≡ some mark → mark < length g.tris)
+    → w'.seen ≡ w.seen → w'.anchored ≡ w.anchored → w'.before ≡ [] → w'.vertices ≡ [] → Between h order w'
+between g h order seq w0 w w' used left clean row more room points valid seen anchored seen-is anchored-is before vertices =
+    let base = length g.tris in
+    let held = row_keep traces jots (Held base (length w0.seen) (length w0.anchored)) (held_saw base (length w0.seen) (length w0.anchored))
+      (held_noted base (length w0.seen) (length w0.anchored)) g seq w0 used h w left row (record {
+        mark = clean.base; room = refl; place = refl;
+        seen = λ i mark at. omega only (seen i mark at);
+        anchored = λ i mark at. omega only (anchored i mark at);
+      }) in
+    record {
+      seen = λ i mark at. omega only (held.seen i mark (ap (λ l. get_elem? l i) (sym seen-is) ∙ at), more);
+      anchored = λ i mark at. omega only (held.anchored i mark (ap (λ l. get_elem? l i) (sym anchored-is) ∙ at), more);
+      room = ap length seen-is ∙ held.room ∙ room;
+      places = ap length anchored-is ∙ held.place ∙ clean.places ∙ valid.sized.places ∙ sym valid.sized.points ∙ ap length (sym points);
+      before = before;
+      vertices = vertices;
+    }
+
+-- Without a new block, more triangles change nothing.
+pub still_between : (g h : Cdt) (order : List ℕ) (w : Trace) → length g.tris ≤ length h.tris → h.p ≡ g.p → Between g order w → Between h order w
+still_between g h order w more points b = record {
+  seen = λ i mark at. omega only (b.seen i mark at, more);
+  anchored = λ i mark at. omega only (b.anchored i mark at, more);
+  room = b.room;
+  places = b.places ∙ ap length (sym points);
+  before = b.before;
+  vertices = b.vertices;
+}
+
+-- The insertions do not change the base of the trace.
+pub base_stays : (g : Cdt) (order : List ℕ) (w0 : Trace) (used : Budget) (h : Cdt) (w : Trace) (left : Budget) → Row traces jots g order w0 used h w left
+    → w.base ≡ w0.base
+base_stays g order w0 used h w left row =
+    row_keep traces jots (λ (w : Trace). w.base ≡ w0.base)
+      (λ w i tri m same is. ap (λ (w : Trace). w.base) is ∙ elim (saw_either i tri w) [ inl still ↦ ap (λ (w : Trace). w.base) still | inr new ↦ ap (λ (w : Trace). w.base) new ] ∙ same)
+      (λ w v m same is. ap (λ (w : Trace). w.base) is ∙ elim (noted_either v w) [ inl still ↦ ap (λ (w : Trace). w.base) still | inr (_, new) ↦ ap (λ (w : Trace). w.base) new ] ∙ same)
+      g order w0 used h w left row refl

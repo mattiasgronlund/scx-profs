@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod CacheSteps ⦃this_target : ThisTarget⦄ where
+
+-- The counts of the loops of `InsertionCache::build`
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.CacheRuns use Step
+from Rattle.cdt.crate.proofs.CacheBlocks use truths_push
+from Rattle.cdt.crate.proofs.CacheStates use Between, Blocks, Compared, Recording, Traced, Truths
+from Rattle.cdt.crate.proofs.CacheTraces use row_follow
+from Rattle.cdt.specs.Cache use True
+from Rattle.cdt.specs.ReplayRuns use Changes, Cuts, Inserts, Row, Settles, blind, jots, mute, traces
+from Rattle.cdt.types use Cdt, Tri, replay-Block as CacheBlock, replay-Trace as Trace
+from Rattle.core.specs.Sequences.Slice.Chunks use Cutting
+from Rattle.core.specs.Traits.Iterator use Enumerating, Lifted, YieldsFirstRef
+from Rattle.predicates.specs.Points use Point2
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length, length-append, length-take, length-drop, replicate, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A full counter stays full.
+spent_full : (n : ℕ) (b : Budget) → b.used ≡ WORD_MAX → (spent n b).used ≡ WORD_MAX
+spent_full n b full = grind only (full)
+
+settles_full : (n : ℕ) (all : _) (g : Cdt) (todo : List (ℕ × ℕ)) (b : Budget) (h : Cdt) (left : Budget) → Settles blind mute n all g todo tt b h tt left
+    → b.used ≡ WORD_MAX → left.used ≡ WORD_MAX
+settles_full zero all g todo b h left (_, _, _, paid) full = ap (λ (b : Budget). b.used) paid ∙ full
+settles_full (suc n) all g todo b h left (l, t, k, tri, _, _, inl (_, rest)) full = settles_full n all g l b h left rest full
+settles_full (suc n) all g todo b h left (l, t, k, tri, _, _, inr (q, _, _, _, _, _, m, _, inl (_, rest))) full = settles_full n all g l b h left rest full
+settles_full (suc n) all g todo b h left (l, t, k, tri, _, _, inr (q, _, _, _, _, _, m, _, inr (_, m', _, rest))) full =
+    settles_full n all _ _ (spent 1 b) h left rest (spent_full 1 b full)
+
+pub row_full : (g : Cdt) (l : List ℕ) (b : Budget) (h : Cdt) (left : Budget) → Row blind mute g l tt b h tt left → b.used ≡ WORD_MAX → left.used ≡ WORD_MAX
+row_full g [] b h left (_, _, paid) full = ap (λ (b : Budget). b.used) paid ∙ full
+row_full g (e ∷ l) b h left (s, m, c, (_, _, _, _, s', _, todo, _, turns, settle, _, _, _), rest) full =
+    row_full s l c h left rest (settles_full turns _ s' todo (spent 1 b) s c settle (spent_full 1 b full))
+
+-- ---- The counts at a block
+pub record Counts (order : List ℕ) (it it' : Enumerating (Cutting ℕ)) (x : ℕ × RefValue (List ℕ)) : Type 0 where
+  pub now : x.0 ≡ it.count
+  pub next : it'.count ≡ it.count + 1
+  pub some_left : 0 < length x.1.now
+
+pub count_next {ℓ} : (g s : Cdt) (b c : Budget) (order : List ℕ) (it it' : Enumerating (Cutting ℕ)) (r : Option (ℕ × RefValue (List ℕ)))
+    (x : ℕ × RefValue (List ℕ)) (reused : ℕ) → r ≡ some x → Step {ℓ} it r it' → Blocks g s b c order it reused
+    → length order < 536870911 → 536870912 ≤ 2 ^ usize_bits → Counts order it it' x
+count_next g s b c order it it' r x reused is step (done, eq, size, so, low, count) few room =
+    let (cut, at, sum) = subst (λ r. Step it r it') is step in
+    let (some_left, chunk, _) = cut.lower in
+    let long : length x.1.now ≡ min it.source.size (length it.source.rest) = ap length chunk ∙ length-take it.source.size it.source.rest in
+    let all : length order ≡ length done + length it.source.rest = ap length eq ∙ length-append done it.source.rest in
+    record {
+      now = at;
+      next = elim sum [
+        | inl next' ↦ next'
+        | inr large ↦ elim count [
+          | inl even ↦ absurd (omega only (large, room, few, all, even))
+          | inr none' ↦ absurd (omega only (some_left, ap length none')) ] ];
+      some_left = omega only (long, some_left, size);
+    }
+
+-- The mesh between two blocks is not larger than the lists of the trace.
+pub few_triangles : (g s : Cdt) (b c : Budget) (order : List ℕ) (it : Enumerating (Cutting ℕ)) (reused : ℕ) → Blocks g s b c order it reused
+    → length g.tris ≡ 1 → length s.tris ≤ 2 * length order + 1
+few_triangles g s b c order it reused (done, eq, size, so, low, count) one =
+    omega only (ap length eq, length-append done it.source.rest, so.size, one)
+
+-- ---- The empty trace
+zeros_low : (n i mark m : ℕ) → get_elem? (replicate n 0) i ≡ some mark → 0 < m → mark < m
+unfolding replicate
+zeros_low zero i mark m at low = absurd (grind only at)
+zeros_low (suc n) zero mark m at low = grind only (at, low)
+zeros_low (suc n) (suc i) mark m at low = zeros_low n i mark m at low
+
+pub begins : (g : Cdt) (order : List ℕ) (w : Trace) → length g.tris ≡ 1 → w.seen ≡ replicate (2 * length order + 1) 0 → w.anchored ≡ replicate (length g.p) 0
+    → length w.seen ≡ 2 * length order + 1 → length w.anchored ≡ length g.p → w.before ≡ [] → w.vertices ≡ [] → Between g order w
+begins g order w one seen anchored room places before vertices = record {
+  seen = λ i mark at. zeros_low _ i mark (length g.tris) (subst (λ l. get_elem? l i ≡ some mark) seen at) (omega only one);
+  anchored = λ i mark at. zeros_low _ i mark (length g.tris) (subst (λ l. get_elem? l i ≡ some mark) anchored at) (omega only one);
+  room = room;
+  places = places;
+  before = before;
+  vertices = vertices;
+}
+
+pub no_truths : (p : List Point2) → Truths p []
+no_truths p i b at = absurd (grind only at)
+
+-- ---- One block more in the list
+pub truths_more : (p : List Point2) (blocks blocks' : List CacheBlock) (b : CacheBlock) (n : ℕ) → blocks' ≡ blocks ++ b ∷ [] → Truths p blocks
+    → length blocks ≡ n → True p (1 + 32 * n) b → Truths p blocks'
+truths_more p blocks blocks' b n is all count one = subst (Truths p) (sym is) (truths_push p blocks b n all count one)
+
+pub longer : (blocks blocks' : List CacheBlock) (b : CacheBlock) (n n' : ℕ) → blocks' ≡ blocks ++ b ∷ [] → length blocks ≡ n → n' ≡ n + 1 → length blocks' ≡ n'
+longer blocks blocks' b n n' is count next = ap length is ∙ length-append blocks (b ∷ []) ∙ omega only (count, next)
+
+-- While the size and the counter permit it, the list has all the blocks.
+pub recording : (g : Cdt) (order : List ℕ) (count : ℕ) (blocks : List CacheBlock) (w : Trace) (footprint used : ℕ) → footprint ≤ 6 * length order
+    → (used ≡ WORD_MAX → ⊥) → Recording g order count blocks w footprint used → (length blocks ≡ count) × Between g order w
+recording g order count blocks w footprint used small free (inl now) = now
+recording g order count blocks w footprint used small free (inr (inl far)) = absurd (omega only (small, far))
+recording g order count blocks w footprint used small free (inr (inr full)) = absurd (free full)
+
+-- ---- One point more in a block, with the trace
+pub traced_more : (g s h : Cdt) (e : ℕ) (b c d left : Budget) (seq rest rest' : List ℕ) (w0 w after : Trace) → rest ≡ e ∷ rest'
+    → Traced g s b c seq rest w0 w → d ≡ spent 1 c → Inserts traces jots s e w d h after left → Traced g h b left seq rest' w0 after
+traced_more g s h e b c d left seq rest rest' w0 w after is (one, eq, row) paid run =
+    (one ++ e ∷ [], eq ∙ ap (λ l. one ++ l) is ∙ sym (append_assoc one (e ∷ []) rest'),
+      row_follow traces jots g s h one (e ∷ []) w0 w after b c left row
+        (h, after, left, subst (λ d. Inserts traces jots s e w d h after left) paid run, (refl, refl, refl)))
+
+pub traced_whole : (g h : Cdt) (b left : Budget) (seq rest : List ℕ) (w after : Trace) → rest ≡ [] → Traced g h b left seq rest w after
+    → Row traces jots g seq w b h after left
+traced_whole g h b left seq rest w after is (one, eq, row) =
+    subst (λ l. Row traces jots g l w b h after left) (sym (append-nil one) ∙ sym (ap (λ l. one ++ l) is) ∙ sym eq) row
+
+pub compared_whole : (before rest : List (ℕ × Tri)) (tris : List Tri) (changed : List (ℕ × Tri)) → rest ≡ [] → Compared before rest tris changed
+    → Changes before tris changed
+compared_whole before rest tris changed is (one, eq, all) =
+    subst (λ l. Changes l tris changed) (sym (append-nil one) ∙ sym (ap (λ l. one ++ l) is) ∙ sym eq) all
+
+-- One step of a loop over a list
+pub item {ℓ} : {A : Type 0} (before after : List A) (r : Option (RefValue A)) (x : RefValue A) → r ≡ some x → Lifted {ℓ} YieldsFirstRef before r after
+    → before ≡ x.now ∷ after
+item before after r x is step = (subst (λ r. Lifted YieldsFirstRef before r after) is step).lower
+
+pub no_item {ℓ} : {A : Type 0} (before after : List A) (r : Option (RefValue A)) → r ≡ none → Lifted {ℓ} YieldsFirstRef before r after → before ≡ []
+no_item before after r is step = (subst (λ r. Lifted YieldsFirstRef before r after) is step).lower.0

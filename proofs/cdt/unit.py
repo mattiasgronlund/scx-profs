@@ -154,7 +154,7 @@ UNIT = Unit(
         ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
         ("constrain", "Cdt::unmark"): ("cdt", "it is the same, and it calls `Cdt::side`"),
         ("constrain", "Cdt::crossed"): ("cdt", "it is the same, and it calls `Cdt::fan`"),
-        ("watch", "InsertionCache::build"): ("replay", "it is the same, and it calls `Cdt::insert` and `Cdt::insert_recording`"),
+        ("watch", "InsertionCache::build"): ("replay", "`writer.vertices.clear()` comes after the `collect` of the anchors: `drain(..)` leaves an empty list, but the contract of `collect` in Rattle does not say it. It calls `Cdt::insert` and `Cdt::insert_recording`"),
         ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the value `Takes` with its own `impl FnMut` stands for the closure of the fan. The range `0..u32::MAX` stands for `0..`: a mesh has `u32::MAX` triangles at most. With exactly that number, `0..` goes out of its range in Rust. `HALF` stands for `0.5`, `sin` for `fmath::sin`, and the parameters of the closure of `filter_map` have types here"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
         ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
@@ -185,7 +185,7 @@ UNIT = Unit(
     ),
     complete=("cdt", "replay"),
     not_proved=(
-        "`InsertionCache::build`: the new cache is true again (`Sound`). The caller must know that the old cache is true. An empty cache is true",
+        "`InsertionCache::build`: the caller must know that the old cache is true (`Sound`). An empty cache is true, and a cache after `build` is true, also after an error",
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
         "`refine_kept`, `refine_kept_observing`: which triangles can have a smaller angle than the rule asks for after `Ok`."
         " The causes in the code are the limit `most`, an area below `least_area`, no circumcentre, and a circumcentre that a constrained side refuses",
