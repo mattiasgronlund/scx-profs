@@ -189,7 +189,8 @@ UNIT = Unit(
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
         " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
-        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh. The proof is about the mesh at the test",
+        "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh, if `encroaches` has no rounding error."
+        " With the rounding this is false: a second call with the same rule can add this centre. The proof is about the mesh at the test",
         "`encroaches`: the answer when a coordinate is above 2^400, or when each difference of the coordinates is below 2^-400. For the other points,"
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
