@@ -48,15 +48,15 @@ UNIT = Unit(
         " DenseRows`, with the promise that the count is 0.",
         "The `Display` and `Debug` impls and the tests have no copy.",
         "`Solved(y)`: each number of `y` is finite, and each row passes the test of the code on doubles. It is FALSE that each"
-        " row holds within `tol`: the slack `+inf` passes the test (`Faults.overflow`), and a finite slack has the added rounding"
-        " bound `(n + 1) eps size` (`Faults.wide`). `Certificate.RowLaw` is the exact promise for a row with a finite slack.",
+        " row holds within `tol`: the slack has the added rounding bound `(n + 1) eps size` (`Faults.wide`)."
+        " `Certificate.RowLaw` is the exact promise, for a finite `tol`.",
         "`Solved(y)` is not proved to be the minimum of the objective. The law `MinimumLaw` is for exact numbers and for a point"
         " that balances the active rows.",
         "`Infeasible { proven: true }`: `Certificate.CertificateLaw` is the exact promise, with the rounding of the check as a stated"
         " term. That term is not small for each input: `Faults.met` has rows that pass the test and that `y = (1, 0)` meets.",
         "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
         " `J` passes the trial.",
-        "`Infeasible { proven: false }`: nothing about the rows. It comes from a NaN slack, a step or a pivot that is not usable,"
+        "`Infeasible { proven: false }`: nothing about the rows. It comes from a slack that is not finite, a step or a pivot that is not usable,"
         " a certificate test that is false, the step limit, the limit of the rounds, a `y` that is not finite, or a NaN `tol`.",
         "The factor, `J` and the start are the formulas of the code on doubles. The laws of `specs/Minimum.antt` give"
         " `L L' = G`, `J' G J = I` and that the start is the minimum without rows, on exact numbers. There is no bound on the error"
