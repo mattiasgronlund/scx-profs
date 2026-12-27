@@ -1273,22 +1273,6 @@ fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Re
         .is_none_or(|ray_box| !ray_box.are_disjoint(b1, 0.0))
 }
 
-/// `Node::diagonal_squared` of the crate `split_tree` is not public there: this is the same formula.
-#[total]
-fn diagonal_squared<T>(node: &Node<T>) -> Real
-    ensures { result ≡ specs.diagonal node.now }
-{
-    (node.bbox().max() - node.bbox().min()).length_squared()
-}
-
-/// `Node::middle` of the crate `split_tree` is not public there: this is the same formula.
-#[total]
-fn middle<T>(node: &Node<T>) -> Point3
-    ensures { result ≡ specs.middle node.now }
-{
-    node.bbox().evaluate(0.5, 0.5, 0.5)
-}
-
 #[must_use]
 #[total]
 pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>) -> Option<Split>
@@ -1300,7 +1284,7 @@ pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>
         if node.is_leaf() {
             continue;
         }
-        let size = diagonal_squared(node);
+        let size = node.diagonal_squared();
         if size >= max_size {
             max_size = size;
             best = Some(i);
@@ -1309,56 +1293,40 @@ pub fn split_choice<T, const N: usize>(op: &Operation, branch: &Branch<'_, T, N>
     let tree = best?;
     let nodes = branch.nodes();
     // the middles of the node's halves
-    let halves = match nodes.get(tree) {
-        Some(n) => match n.children() {
-            Some([a, b]) => match branch.trees().get(tree) {
-                Some(t) => match (t.get(a), t.get(b)) {
-                    (Some(x), Some(y)) => Some((middle(x), middle(y))),
-                    _ => None,
-                },
-                None => None,
-            },
-            None => None,
-        },
-        None => None,
-    };
+    let halves = nodes
+        .get(tree)
+        .and_then(|n| n.children())
+        .and_then(|[a, b]| {
+            let t = branch.trees().get(tree)?;
+            Some((t.get(a)?.middle(), t.get(b)?.middle()))
+        });
     // the other node of a two-tree ordering
     let other = if tree < 2 { nodes.get(1 - tree) } else { None };
     let swapped = match (op, halves) {
-        (Operation::Rayfire { direction }, Some((h1, h2))) => match nodes.first() {
-            Some(n) => {
-                let p = n.bbox().min();
+        (Operation::Rayfire { direction }, Some((h1, h2))) => {
+            let start = nodes.first().map(|n| n.bbox().min());
+            start.is_some_and(|p| closest_t(p, *direction, h2) < closest_t(p, *direction, h1))
+        }
+        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => {
+            other.is_some_and(|o| {
+                let p = o.middle();
                 closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
-            }
-            None => false,
-        },
-        (Operation::Signed3dDirectedMinimize { direction }, Some((h1, h2))) => match other {
-            Some(o) => {
-                let p = middle(o);
-                closest_t(p, *direction, h2) < closest_t(p, *direction, h1)
-            }
-            None => false,
-        },
+            })
+        }
         (
             Operation::Minimize
             | Operation::DirectedMinimize { .. }
             | Operation::SignedDirectedMinimize { .. }
             | Operation::ProjectedMinimize { .. },
             Some((h1, h2)),
-        ) => match other {
-            Some(o) => {
-                let p = middle(o);
-                (h2 - p).length_squared() < (h1 - p).length_squared()
-            }
-            None => false,
-        },
-        (_, Some((h1, h2))) if op.maximizes() => match other {
-            Some(o) => {
-                let p = middle(o);
-                (h2 - p).length_squared() > (h1 - p).length_squared()
-            }
-            None => false,
-        },
+        ) => other.is_some_and(|o| {
+            let p = o.middle();
+            (h2 - p).length_squared() < (h1 - p).length_squared()
+        }),
+        (_, Some((h1, h2))) if op.maximizes() => other.is_some_and(|o| {
+            let p = o.middle();
+            (h2 - p).length_squared() > (h1 - p).length_squared()
+        }),
         _ => false,
     };
     Some(Split {

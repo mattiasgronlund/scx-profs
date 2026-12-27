@@ -114,7 +114,7 @@ UNIT = Unit(
         ("lib", "closest_t"): ("global_solve", "`geom` is a module of an import in Rust and a crate in Rattle, and no rule covers `geom::line::line_closest_point`"),
         ("lib", "may_contain_two"): ("global_solve", "it is the same, and it calls `closest_t`"),
         ("lib", "rayfire"): ("global_solve", "it is the same, and it calls `closest_t`"),
-        ("lib", "split_choice"): ("global_solve", "`match` stands for `and_then`, `map` and `is_some_and`; the functions `middle` and `diagonal_squared` stand for the functions of `Extent3d` and `Node`"),
+        ("lib", "split_choice"): ("global_solve", "it is the same, and it calls `closest_t`"),
         ("lib", "may_contain"): ("global_solve", "it is the same, and it calls `may_contain_two`"),
     },
     signatures=(
@@ -125,8 +125,6 @@ UNIT = Unit(
         ("lib", "fn boxes_may_contain"): "it is the body that `BranchSolver::may_contain` has in Rust",
         ("lib", "fn all_leaves"): "it is the body that `BranchSolver::is_ready` has in Rust",
         ("lib", "fn split_largest"): "it is the body that `BranchSolver::split_choice` has in Rust",
-        ("lib", "fn diagonal_squared"): "it stands for `Node::diagonal_squared`, which is not public in the crate `split_tree`",
-        ("lib", "fn middle"): "it stands for `Node::middle`, which is not public in the crate `split_tree`",
         ("lib", "fn <SolveError<E> as From<Unfinished<O, E>>>::from"): "the `impl` is in `unlike`",
         ("lib", "const TWO"): "a name for `2.0`: only a function of `different` uses it",
     },
