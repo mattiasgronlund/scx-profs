@@ -41,10 +41,11 @@ the crates `fmath_terms` and `eft_products`. `round_or` and `unit2` are proved i
 `num-proofs` contains `main` up to `807fe9f`. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in `fmath_links`, or
 `compare.py` stops with an error.
 
-The lane `tay2` of the `scx-algo` work is merged (it changed `Ring::holds`). Thus these can start: `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
-with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
+`ring.rs`, `trig.rs` and `taylor_model.rs` are complete but for `GnScalar for TmN` (lane rings, in work). `compare.py` needs three changes for them: the
+requests are with the `scx-algo` session.
 
-The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintainers about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`.
+The SCX issue https://github.com/tangency-labs/scx/issues/878 is about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`. The maintainers want one
+pull request for the three corrections (SCX branch `num-inverse-axis-svd`). The proofs of these three functions must follow when it is on `main`.
 
 ## Differences between doc comments and code
 
@@ -166,6 +167,13 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
     only if `kink` limits the sum of the jumps: slopes -1, 0, 1 on a piece of length 2 with kink = 1 give 0.5, and |g| comes near to 1. The caller gives the
     largest jump of one station (`Screw::su_jump`), which is a few ulps.
   - `SurfaceJet`: for D >= 2, two jets with the same partials can be different for `==`.
+
+- `taylor_model.rs` (each result still holds the function):
+  - `sqrt_tm` gives a constant for some positive ranges too: 1 + 4t^2 with N = 5 gives [1, 2.24]. The model can be much wider than the constant:
+    1 + 100t^2 with N = 3 gives the range [-1249, 51], and the constant is [1, 10.05]. Callers: `scx-bodyq` (`along.rs`) and `scx-make` (`circle_hull/support.rs`).
+  - `mid_poly` gives [inf, inf] for the finite coefficient [1e308, 1.7e308], and ignores the remainder. Caller: `scx-weld` (`foot/bound.rs`).
+  - `from_poly` puts the terms past N in the remainder, not the terms past `TM_DEG`. With N = 0, `constant` and `add_ivl` lose the number; no caller uses N = 0.
+- `ring.rs`: `join` for `f64` compares bits, thus `join(0.0, -0.0)` is NaN, but the doc comment says "the same value".
 
 ## Functions with no proof that they end
 
