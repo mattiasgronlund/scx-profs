@@ -33,22 +33,24 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `error` | `errors` | proved |
 | `executor` | `executor` | part: `Scoped` has three open promises, see its `unit.py` |
 | `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` is a lane |
-| `bernstein` | `bernstein` | part: `Poly3`, `Bounded3`, elevated sums and the meaning of `det*` are a lane |
+| `bernstein` | `bernstein` | proved; the meaning of the error bound is proved for sums, products and determinants, and is a lane for the other operations |
 | `ode` | `ode` | proved |
 | `local_solve1d` | `local_solve1d` | proved |
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code |
-| `cdt` | `cdt` | part: the mesh, the location and the insertion are proved; the constraints, the order and `cdt/replay` are lanes |
-| `box_tree` | `box_tree` | lane |
+| `cdt` | `cdt` | part: the mesh, the location and the insertion are proved; the constraints, the order, `cdt/replay` and the end of the flips without a budget are lanes |
+| `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | lane |
-| `local_solve_nd`, `global_solve`, `solution` | same names | lane |
+| `global_solve`, `solution` | same names | proved |
+| `local_solve_nd` | `local_solve_nd` | lane |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
-| `geom/{footprint, polyline, cylinder_circle}` | `geom`, `cylinder_circle` | lane |
+| `geom/{footprint, polyline}` | `geom` | part: `path_runs_inside` and the end of `simplify` are a lane |
+| `geom/{cylinder_circle, flat_face}` | same names | proved |
 | `geom/{triangle, loop_flatten, endpoint_incidence, fit, plane_gap, align_321, datum}` | same names | proved |
 | `geom/chain`, `geom/paper_line` | `chain`, `paper_line` | part: the rest is a lane |
 | `geom/placement_chain/search` | `chain_search` | proved: the law of the readings of `Chain` is an assumption |
-| `geom/placement_chain`, `geom/datum_system`, `geom/flat_face` | same names | lane |
+| `geom/placement_chain`, `geom/datum_system` | same names | lane |
 
 The list `not_proved` in each `unit.py` gives the promises that a proved crate does not make.
 
@@ -75,6 +77,9 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
   quadratic in the wrong order, and `are_disjoint` can be true for flat boxes that cross, far from the origin.
 - `ObjsInVoxels::find_coincident_pairs` finds only the pairs that share a voxel.
 - `TmN::recip` can give a coefficient that holds no number; the remainder then has no limit in all cases that were found.
+- `flat_face`: `shadow` leaves out a local coordinate that is a NaN; `flush_gap` with `facing` 0 can refuse an exactly opposite normal, because of rounding;
+  `face_onto_plane` near 1.7e308 can give an infinite offset or a turn with a NaN.
+- `solution::add_sorted` does not always keep the order that its doc comment gives.
 
 A proof does not say all about the Rust code:
 
