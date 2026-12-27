@@ -81,6 +81,6 @@ UNIT = Unit(
     },
     complete=("chain",),
     not_proved=(
-        "`Turned::nearest`: no promise that the columns hold the turn of a fixed placement (`TurnHeld`)",
+        "`Turned::nearest`: no promise that the columns hold the turn of a fixed placement with other numbers than 0, 1 and -1 (`TurnHeld`)",
     ),
 )
