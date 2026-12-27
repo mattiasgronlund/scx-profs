@@ -1,0 +1,340 @@
+-- The walk of `net_lines` reaches each copy of an inner knot in the range, for a range and a net that are some 2 ^ 20 periods apart at most.
+-- The parts on whole numbers are copies from `proofs/mass_strip/specs/Reached.antt`, which another crate cannot name.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use to_whole, toward_negative
+from Rattle.mass_patch.specs.Copies use one_float
+from Rattle.mass_patch.specs.Cuts use Turn, here, later
+from Rattle.mass_cuts.specs.Lines use Inside
+from Rattle.mass_cuts.specs.Missed use CopyLine, Has, Met, Rising, first_copy, last_copy
+from Rattle.mass_strip.specs.Reached use near_fl
+from Rattle.mass_strip.specs.Walk use Whole, apart, one_fits, one_more
+from RattleFloats.Ieee use Float, binary64, eq, fits, down, fin, inf, le, lt, nan, ratio_ceil, ratio_floor, up, neg as neg_float
+from RattleFloats.Proofs.Compare use eq_iff, le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, add_good, div-fits, in_range, mul_good, sub_good
+from RattleFloats.Proofs.Exact use Multiple, Multiple-neg, fl_of_Multiple
+from RattleFloats.Proofs.FloatOps use div_val, neg_val
+from RattleFloats.Proofs.Held use Multiple-nat, Multiple-sub
+from RattleFloats.Proofs.Rounding use fl_error, reach
+from RattleFloats.Proofs.Shapes use neg-round
+from RattleFloats.Proofs.Whole use floor_whole
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, signed, step, val
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use mul-inv, nat-add, nat_mono, nat_reflects, //_nonneg, ≤_trans, ≤_antisymm, ≤_dec, ℚ_algebra
+from reals.Solver.Order use abs-neg, mul_cancel, abs-≤, neg-≤-abs, ≤-abs, ≤_refl
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌, of_abs, to_abs
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.mass_cuts.types use Lines
+from Rattle.ranges.types use ParamDomain
+from native.List use get_elem?, length
+from std.Option use some as one_of
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- To a whole number, up or down
+
+whole_multiple : (s : Bool) (n : ℕ) → Multiple binary64 1074 (signed s (nat n))
+whole_multiple s n =
+    let one : step binary64 1074 ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+    let m : Multiple binary64 1074 (nat n) = subst (Multiple binary64 1074) (lin (multiple (nat n) one) (reify atom) unfold follows in tt) (Multiple-nat binary64 1074 n) in
+    elim s as (λ b. Multiple binary64 1074 (signed b (nat n))) [ false ↦ m | true ↦ Multiple-neg binary64 1074 _ m ]
+
+-- `r` is the whole number at or next below (or above) `x`.
+floor_is : (x : Float) → Good x → abs (val x) ≤ nat (2 ^ 52) → Whole (to_whole toward_negative binary64 x) × (val (to_whole toward_negative binary64 x) ≤ val x) × (val x ≤ val (to_whole toward_negative binary64 x) + 𝟙)
+floor_is x good size =
+    let (s, n, (fine, is), (below, over)) = floor_whole x good size in
+    ((fine, subst (Multiple binary64 1074) (sym is) (whole_multiple s n)), subst (λ v. v ≤ val x) (sym is) below, subst (λ v. val x ≤ v + 𝟙) (sym is) over)
+
+-- ---- The premises
+
+-- At most 2 ^ 20 periods between the first knot, the range and 0. The first knot is the base of the domain, and the last one is one period
+-- past it, by a quarter of a period.
+pub record WithinCopies (p b first last lo hi : Float) : Type 0 where
+  pub good_p : Good p
+  pub good_b : Good b
+  pub good_last : Good last
+  pub good_lo : Good lo
+  pub good_hi : Good hi
+  pub least_p : 1 // (2 ^ 900) ≤ val p
+  pub most_p : val p ≤ nat (2 ^ 900)
+  pub first_is : first ≡ b
+  pub base : val b ≤± nat (2 ^ 20) * val p
+  pub low : val lo - val b ≤± nat (2 ^ 20) * val p
+  pub high : val hi - val b ≤± nat (2 ^ 20) * val p
+  pub ends : val last - (val b + val p) ≤± 1 // 4 * val p
+
+one_is : val one_float ≡ 𝟙
+unfolding tests val
+one_is = ≤_antisymm _ _ tt tt
+
+zero_is : val (lit 0) ≡ 𝟘
+unfolding tests val
+zero_is = ≤_antisymm _ _ tt tt
+
+mod _ (p b first last lo hi : Float) (turns : WithinCopies p b first last lo hi) where
+  open turns use good_p, good_b, good_last, good_lo, good_hi, least_p, most_p, first_is, base, low, high, ends
+
+  abbrev P : ℚ
+  P = val p
+
+  some_p : 𝟘 < P
+  some_p h =
+      let never : 1 // (2 ^ 900) ≤ 𝟘 = ≤_trans _ _ _ least_p h in
+      unfold reals.Rational.Rat.computes in never
+
+  -- The least error is far below a period.
+  small_error : 1 // (2 ^ 1075) ≤ 1 // (2 ^ 40) * P
+  small_error = ≤_trans _ (1 // (2 ^ 40) * (1 // (2 ^ 900))) _ (unfold reals.Rational.Rat.computes in tt) (lin least_p (reify atom) unfold follows in tt)
+
+  some : 𝟘 ≤ P
+  some = lin (least_p & small_error) (reify atom) unfold follows in tt
+
+  room : (n : ℚ) → n ≤ nat (2 ^ 60) → n * P ≤ nat (2 ^ 1020)
+  room n h =
+      let one : n * P ≤ nat (2 ^ 60) * P = lin (h ✕ some) (reify atom) unfold follows in tt in
+      let two : nat (2 ^ 60) * P ≤ nat (2 ^ 60) * nat (2 ^ 900) = lin most_p (reify atom) unfold follows in tt in
+      ≤_trans _ _ _ one (≤_trans _ _ _ two (unfold reals.Rational.Rat.computes in tt))
+
+  -- ---- The place of a copy
+
+  -- A number `k` up to two periods from the first knot, on the copy `m`
+  copy_at : (k m : Float) → Good k → Good m → val m ≤± nat (2 ^ 21) → val k - val b ≤± nat 2 * P
+      → Good (k +ᶠ m *ᶠ p) × (val (k +ᶠ m *ᶠ p) - (val k + val m * P) ≤± 1 // (2 ^ 30) * P) × (abs (val k + val (m *ᶠ p)) ≤ nat (2 ^ 1020))
+  copy_at k m K good size near_k =
+      let wide : val m * P ≤± nat (2 ^ 21) * P = (lin (size.0 ✕ some) (reify atom) unfold follows in tt, lin (size.1 ✕ some) (reify atom) unfold follows in tt) in
+      let (X, x_is) = mul_good m p good good_p (≤_trans _ _ _ (to_abs _ _ wide) (room (nat (2 ^ 21)) (unfold reals.Rational.Rat.computes in tt))) in
+      let near : val (m *ᶠ p) - val m * P ≤± 1 // (2 ^ 32) * P + 1 // (2 ^ 40) * P = subst (λ v. v - val m * P ≤± 1 // (2 ^ 32) * P + 1 // (2 ^ 40) * P) (sym x_is)
+            (let (l, u) = near_fl _ _ wide in (lin (l & small_error) (reify atom) unfold follows in tt, lin (u & small_error) (reify atom) unfold follows in tt)) in
+      let sum : val k + val (m *ᶠ p) ≤± nat (2 ^ 22) * P =
+            (lin (base.0 & wide.0 & near.0 & near_k.0 & some) (reify atom) unfold follows in tt, lin (base.1 & wide.1 & near.1 & near_k.1 & some) (reify atom) unfold follows in tt) in
+      let few = ≤_trans _ _ _ (to_abs _ _ sum) (room (nat (2 ^ 22)) (unfold reals.Rational.Rat.computes in tt)) in
+      let (Y, y_is) = add_good k (m *ᶠ p) K X few in
+      (Y, subst (λ v. v - (val k + val m * P) ≤± 1 // (2 ^ 30) * P) (sym y_is)
+        (let (l, u) = near_fl _ _ sum in
+          (lin (l & near.0 & small_error & some) (reify atom) unfold follows in tt, lin (u & near.1 & small_error & some) (reify atom) unfold follows in tt))
+      , few)
+
+  -- Two floats for one number `m` give one place.
+  same_copy : (k m n : Float) → Good k → Good m → Good n → val m ≤± nat (2 ^ 21) → val k - val b ≤± nat 2 * P → val n ≡ val m
+      → val (k +ᶠ n *ᶠ p) ≡ val (k +ᶠ m *ᶠ p)
+  same_copy k m n K M N size near_k is =
+      let (_, _, few) = copy_at k m K M size near_k in
+      let (_, _, few') = copy_at k n K N (subst (λ v. v ≤± nat (2 ^ 21)) (sym is) size) near_k in
+      let small : (v : ℚ) → v ≡ val m → abs (v * P) ≤ nat (2 ^ 1020) = λ v e. ≤_trans _ _ _ (to_abs _ _ (wide v e)) (room (nat (2 ^ 21)) (unfold reals.Rational.Rat.computes in tt)) in
+      let (X, x_is) = mul_good m p M good_p (small _ refl) in
+      let (X', x_is') = mul_good n p N good_p (small _ is) in
+      let same : val (n *ᶠ p) ≡ val (m *ᶠ p) = x_is' ∙ ap (λ v. fl binary64 (v * P)) is ∙ sym x_is in
+      (add_good k (n *ᶠ p) K X' few').1 ∙ ap (λ v. fl binary64 (val k + v)) same ∙ sym (add_good k (m *ᶠ p) K X few).1
+    where
+      wide : (v : ℚ) → v ≡ val m → v * P ≤± nat (2 ^ 21) * P
+      wide v e = subst (λ v. v * P ≤± nat (2 ^ 21) * P) (sym e) (lin (size.0 ✕ some) (reify atom) unfold follows in tt, lin (size.1 ✕ some) (reify atom) unfold follows in tt)
+
+  -- `x` is a number of periods from the first cut, rounded two times.
+  turns_of : (x : Float) → Good x → val x - val b ≤± nat (2 ^ 20) * P
+      → Good ((x -ᶠ b) /ᶠ p) × (val ((x -ᶠ b) /ᶠ p) ≤± nat (2 ^ 21)) × (val ((x -ᶠ b) /ᶠ p) * P - (val x - val b) ≤± 1 // (2 ^ 30) * P)
+  turns_of x good far =
+      let (D, d_is) = sub_good x b good good_b (≤_trans _ _ _ (to_abs _ _ far) (room (nat (2 ^ 20)) (unfold reals.Rational.Rat.computes in tt))) in
+      let d = val (x -ᶠ b) in
+      let near : d - (val x - val b) ≤± 1 // (2 ^ 32) * P = subst (λ v. v - (val x - val b) ≤± 1 // (2 ^ 32) * P) (sym d_is)
+            (let (l, u) = near_fl _ _ far in (lin (l & small_error & some) (reify atom) unfold follows in tt, lin (u & small_error & some) (reify atom) unfold follows in tt)) in
+      let q = d * inv P in
+      let back : q * P ≡ d = undo d P (inv P) (mul-inv P λ none. some_p (subst (λ z. z ≤ 𝟘) (sym none) (≤_refl ℚ_algebra 𝟘))) in
+      let size : q ≤± nat (2 ^ 20) + 𝟙 =
+            ( mul_cancel ℚ_algebra _ _ P some_p (lin (back & near.0 & far.0 & some) (reify atom) unfold follows in tt)
+            , mul_cancel ℚ_algebra _ _ P some_p (lin (back & near.1 & far.1 & some) (reify atom) unfold follows in tt) ) in
+      let (fine, is) = div_val binary64 (x -ᶠ b) p D.0 good_p.0 (λ none. some_p (subst (λ z. z ≤ 𝟘) (sym none) (≤_refl ℚ_algebra 𝟘)))
+            (in_range q (≤_trans _ _ _ (to_abs _ _ size) (unfold reals.Rational.Rat.computes in tt))) in
+      let (l, u) = near_fl _ _ size in
+      let e : val ((x -ᶠ b) /ᶠ p) - q ≤± 1 // (2 ^ 32) = subst (λ v. v - q ≤± 1 // (2 ^ 32)) (sym is)
+            (lin (l & tiny_ones) (reify atom) unfold follows in tt, lin (u & tiny_ones) (reify atom) unfold follows in tt) in
+      ( (fine, div-fits binary64 (x -ᶠ b) p)
+      , (lin (e.0 & size.0) (reify atom) unfold follows in tt, lin (e.1 & size.1) (reify atom) unfold follows in tt)
+      , (lin (e.0 ✕ some & back & near.0 & some) (reify atom) unfold follows in tt, lin (e.1 ✕ some & back & near.1 & some) (reify atom) unfold follows in tt) )
+    where
+      undo : (d p i : ℚ) → p * i ≡ 𝟙 → d * i * p ≡ d
+      undo d p i h = lin (multiple d h) (reify atom) unfold follows in tt
+      tiny_ones : 1 // (2 ^ 1075) ≤ 1 // (2 ^ 40)
+      tiny_ones = unfold reals.Rational.Rat.computes in tt
+
+
+  -- ---- One turn of the walk, down from a whole number
+
+  exact_small : (x : ℚ) → Multiple binary64 1074 x → x ≤± nat (2 ^ 52) + nat 2 → fl binary64 x ≡ x
+  exact_small x whole size = fl_of_Multiple binary64 1074 x whole λ far.
+      let top_is : reach binary64 1074 ≡ nat (2 ^ 53) = ring (reify atom) unfold alike in tt in
+      let never : nat (2 ^ 53) ≤ nat (2 ^ 52) + nat 2 = ≤_trans _ _ _ (subst (λ r. r ≤ abs x) top_is far) (to_abs _ _ size) in
+      unfold reals.Rational.Rat.computes in never
+
+  one_whole : Multiple binary64 1074 𝟙
+  one_whole = (1, 0, ring (reify atom) unfold alike in tt)
+
+  one_less : (m : Float) → Whole m → val m ≤± nat (2 ^ 52) + 𝟙 → Whole (m -ᶠ one_float) × (val (m -ᶠ one_float) ≡ val m - 𝟙)
+  one_less m (good, whole) size =
+      let near : val m - val one_float ≤± nat (2 ^ 52) + nat 2 =
+            (lin (size.0 & one_is & twos) (reify atom) unfold follows in tt, lin (size.1 & one_is & twos) (reify atom) unfold follows in tt) in
+      let (fine, is) = sub_good m one_float good (tt, one_fits) (≤_trans _ _ _ (to_abs _ _ near) (unfold reals.Rational.Rat.computes in tt)) in
+      let less : Multiple binary64 1074 (val m - 𝟙) = Multiple-sub binary64 1074 _ _ whole one_whole in
+      let v = is ∙ ap (λ o. fl binary64 (val m - o)) one_is ∙ exact_small _ less (subst (λ o. val m - o ≤± nat (2 ^ 52) + nat 2) one_is near) in
+      ((fine, subst (Multiple binary64 1074) (sym v) less), v)
+    where
+      twos : nat 2 ≡ 𝟙 + 𝟙
+      twos = ring (reify atom) unfold alike in tt
+
+  by_whole : (x y : Float) → Whole x → Whole y → (val y + 𝟙 ≤ val x → ⊥) → val x ≤ val y
+  by_whole x y X Y away = ℚ_algebra.stable _ _ λ over. away (apart y x Y X λ h. over h)
+
+  -- From `m` each whole number up to the end is a turn.
+  reached : (end : Float) → Whole end → val end ≤ nat (2 ^ 52) + nat 2 → (n : ℕ) (m : Float) → Whole m → neg (nat (2 ^ 52) + nat 2) ≤ val m → (z : ℚ) → z ≡ val m + nat n → z ≤ val end
+      → (k : Float) × Turn end m k × Good k × (val k ≡ z)
+  reached end E most zero m M least z is under =
+      let same : val m ≡ z = lin is (reify atom) unfold follows in tt in
+      (m, here m ((le_iff m end M.0.0 E.0.0).1 (subst (λ v. v ≤ val end) (sym same) under)), M.0, same)
+  reached end E most (suc n) m M least z is under =
+      let step_ : nat (suc n) ≡ 𝟙 + nat n = ap nat omega ∙ nat-add 1 n in
+      let less : val m + 𝟙 ≤ val end = lin (is & step_ & under & //_nonneg n 1) (reify atom) unfold follows in tt in
+      let (N, n_is) = one_more m M (≤_trans _ _ _ (unfold reals.Rational.Rat.computes in tt) least)
+            (≤_trans _ _ _ less (≤_trans _ _ _ most (unfold reals.Rational.Rat.computes in tt))) in
+      let (k, turn, good, v) = reached end E most n (m +ᶠ one_float) N (lin (n_is & least) (reify atom) unfold follows in tt) z (lin (is & step_ & n_is) (reify atom) unfold follows in tt) under in
+      (k, later m k ((le_iff m end M.0.0 E.0.0).1 (lin less (reify atom) unfold follows in tt)) turn, good, v)
+
+  -- Whole numbers have a whole distance.
+  way_to : (m k : Float) → Whole m → Whole k → val m ≤ val k → (n : ℕ) × (val k ≡ val m + nat n)
+  way_to m k M K low =
+      let (x, y, is) = Multiple-sub binary64 1074 _ _ K.1 M.1 in
+      let unit : step binary64 1074 ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+      let is' : val k - val m ≡ nat x - nat y = is ∙ ap (λ s. (nat x - nat y) * s) unit ∙ lin tt (reify atom) unfold follows in tt in
+      let order : N.◌≤◌ y x = nat_reflects _ _ (lin (is' & low) (reify atom) unfold follows in tt) in
+      let parts : nat x ≡ nat (N.◌-◌ x y) + nat y = ap nat omega ∙ nat-add (N.◌-◌ x y) y in
+      (N.◌-◌ x y, lin (is' & parts) (reify atom) unfold follows in tt)
+
+  -- ---- The law
+
+  -- An inner knot, more than 2 ^ -28 periods past the first one, and its copy `m` in the range
+  mod _ (k m : Float) (K : Good k) (M : Whole m) (size : val m ≤± nat (2 ^ 21)) (gap : 1 // (2 ^ 28) * P ≤ val k - val b) (inner : val k ≤ val last)
+      (on : Inside lo hi (k +ᶠ m *ᶠ p)) where
+    x : Float
+    x = k +ᶠ m *ᶠ p
+
+    placed : Good (k +ᶠ m *ᶠ p) × (val (k +ᶠ m *ᶠ p) - (val k + val m * P) ≤± 1 // (2 ^ 30) * P) × (abs (val k + val (m *ᶠ p)) ≤ nat (2 ^ 1020))
+    placed = copy_at k m K M.0 size (lin (gap & some) (reify atom) unfold follows in tt, lin (inner & ends.0 & ends.1 & some) (reify atom) unfold follows in tt)
+
+    above : val lo < val (k +ᶠ m *ᶠ p)
+    above = (lt_iff lo _ good_lo.0 placed.0.0).0 on.0
+
+    below : val (k +ᶠ m *ᶠ p) < val hi
+    below = (lt_iff _ hi placed.0.0 good_hi.0).0 on.1
+
+    starts : Whole (first_copy p b lo) × (val (first_copy p b lo) ≤ val m) × (neg (nat (2 ^ 21) + nat 2) ≤ val (first_copy p b lo))
+    starts =
+        let (Q, q_size, q_is) = turns_of lo good_lo low in
+        let (N0, under, over) = floor_is ((lo -ᶠ b) /ᶠ p) Q (≤_trans _ _ _ (to_abs _ _ q_size) (unfold reals.Rational.Rat.computes in tt)) in
+        let q = val ((lo -ᶠ b) /ᶠ p) in
+        let place : q ≤ val m + 13 // 10 = mul_cancel ℚ_algebra _ _ P some_p (lin (q_is.0 & q_is.1 & above & placed.1.0 & placed.1.1 & inner & ends.0 & ends.1 & some) (reify atom) unfold follows in tt) in
+        let (N1, m_is) = one_less _ N0 (wide (val ((lo -ᶠ b) /ᶠ p)) _ q_size under over) in
+        (N1, by_whole _ m N1 M (λ far. let never : 𝟙 ≤ 3 // 10 = lin (far & m_is & under & place) (reify atom) unfold follows in tt in unfold reals.Rational.Rat.computes in never)
+        , lin (m_is & over & q_size.0 & q_size.1) (reify atom) unfold follows in tt)
+
+      where
+        wide : (q n : ℚ) → q ≤± nat (2 ^ 21) → n ≤ q → q ≤ n + 𝟙 → n ≤± nat (2 ^ 52) + 𝟙
+        wide q n h k l =
+            let more : nat (2 ^ 21) + 𝟙 ≤ nat (2 ^ 52) + 𝟙 = unfold reals.Rational.Rat.computes in tt in
+            (lin (h.0 & h.1 & k & l & more) (reify atom) unfold follows in tt, lin (h.0 & h.1 & k & l & more) (reify atom) unfold follows in tt)
+
+    stops : Whole (last_copy p b hi) × (val m ≤ val (last_copy p b hi)) × (val (last_copy p b hi) ≤ nat (2 ^ 21) + nat 2)
+    stops =
+        let (Q, q_size, q_is) = turns_of hi good_hi high in
+        let (N0, under, over) = floor_is ((hi -ᶠ b) /ᶠ p) Q (≤_trans _ _ _ (to_abs _ _ q_size) (unfold reals.Rational.Rat.computes in tt)) in
+        let q = val ((hi -ᶠ b) /ᶠ p) in
+        let place : val m + 1 // (2 ^ 29) ≤ q = mul_cancel ℚ_algebra _ _ P some_p (lin (q_is.0 & q_is.1 & below & placed.1.0 & placed.1.1 & gap & some) (reify atom) unfold follows in tt) in
+        ( N0
+        , by_whole m _ M N0 (λ far. let never : 1 // (2 ^ 29) ≤ 𝟘 = lin (far & over & place) (reify atom) unfold follows in tt in unfold reals.Rational.Rat.computes in never)
+        , lin (under & q_size.0 & q_size.1) (reify atom) unfold follows in tt )
+
+    -- The walk comes to a float with the value of `m`.
+    pub comes_to : (n : Float) × Turn (last_copy p b hi) (first_copy p b lo) n × Good n × (val n ≡ val m)
+    comes_to =
+        let (F, f_low, f_least) = starts in
+        let (E, e_high, e_most) = stops in
+        let (n, n_is) = way_to _ m F M f_low in
+        reached _ E (≤_trans _ _ _ e_most (unfold reals.Rational.Rat.computes in tt)) n _ F (≤_trans _ _ _ (unfold reals.Rational.Rat.computes in tt) f_least) (val m) n_is e_high
+
+    -- THE LAW OF `net_lines` for the copies. `m` is a whole number that is not 0, and `k` is an inner knot. Where the copy `m` of `k` is strictly
+    -- inside its copy of the net and strictly inside the range, the list has its place.
+    pub copy_reached : (knots l : List Float) (i : ℕ) → get_elem? knots i ≡ one_of k → Rising knots → get_elem? knots 0 ≡ one_of first → get_elem? knots (N.◌-◌ (length knots) 1) ≡ one_of last
+        → Met knots (ParamDomain.Periodic p b) Lines.Inner lo hi l → (val m ≡ 𝟘 → ⊥) → lt ((hi -ᶠ lo) /ᶠ p) (lit 0x4050000000000000) ≡ true
+        → T (lt (first +ᶠ m *ᶠ p) (k +ᶠ m *ᶠ p)) → T (lt (k +ᶠ m *ᶠ p) (last +ᶠ m *ᶠ p)) → Has l (k +ᶠ m *ᶠ p)
+    copy_reached knots l i at rising f_at l_at met other few after before =
+        let (n, turn, N, is) = comes_to in
+        let near_k : val k - val b ≤± nat 2 * P = (lin (gap & some) (reify atom) unfold follows in tt, lin (inner & ends.0 & ends.1 & some) (reify atom) unfold follows in tt) in
+        let near_f : val first - val b ≤± nat 2 * P = subst (λ f. val f - val b ≤± nat 2 * P) (sym first_is) (lin some (reify atom) unfold follows in tt, lin some (reify atom) unfold follows in tt) in
+        let near_l : val last - val b ≤± nat 2 * P = (lin (ends.0 & ends.1 & some) (reify atom) unfold follows in tt, lin (ends.0 & ends.1 & some) (reify atom) unfold follows in tt) in
+        let F : Good first = subst Good (sym first_is) good_b in
+        let size' = subst (λ v. v ≤± nat (2 ^ 21)) (sym is) size in
+        let xs = same_copy k m n K M.0 N size near_k is in let fs = same_copy first m n F M.0 N size near_f is in let ls = same_copy last m n good_last M.0 N size near_l is in
+        let X = (copy_at k n K N size' near_k).0 in let F' = (copy_at first n F N size' near_f).0 in let L' = (copy_at last n good_last N size' near_l).0 in
+        let moved : (a b a' b' : Float) → Good a → Good b → Good a' → Good b' → val a' ≡ val a → val b' ≡ val b → T (lt a b) → T (lt a' b') =
+          λ a b a' b' A B A' B' e e' h. (lt_iff a' b' A'.0 B'.0).1 (subst₂ (λ v w. v < w) (sym e) (sym e') ((lt_iff a b A.0 B.0).0 h)) in
+        let FM = (copy_at first m F M.0 size near_f).0 in let LM = (copy_at last m good_last M.0 size near_l).0 in
+        let not_zero : eq n (lit 0) ≡ false = off (eq n (lit 0)) λ h. other (sym is ∙ (eq_iff n (lit 0) N.0 tt).0 h ∙ zero_is) in
+        let (j, y, there, same) = met refl rising first last f_at l_at (k +ᶠ n *ᶠ p) (inr
+              ( ((lt_true (lit 0) p ((lt_iff (lit 0) p tt good_p.0).1 (subst (λ v. v < P) (sym zero_is) some_p))), few, starts.0.0.0, stops.0.0.0)
+              , inl (n, turn, not_zero, ((i, k, at, refl), moved _ _ _ _ FM placed.0 F' X fs xs after, moved _ _ _ _ placed.0 LM X L' xs ls before,
+                  (moved _ _ _ _ good_lo placed.0 good_lo X refl xs on.0, moved _ _ _ _ placed.0 good_hi X good_hi xs refl on.1))) )) in
+        (j, y, there, same ∙ xs)
+      where
+        off : (c : Bool) → (T c → ⊥) → c ≡ false
+        off false _ = refl
+        off true no_ = absurd (no_ tt)
+        lt_true : (a b : Float) → T (lt a b) → lt a b ≡ true
+        lt_true a b h = go (lt a b) h
+          where
+            go : (c : Bool) → T c → c ≡ true
+            go true _ = refl
+            go false bad = absurd bad
+
+  -- ---- The loop ends
+
+  -- `m` after `n` turns of `m += 1.0`
+  abbrev pub after_turns : ℕ → Float → Float
+  after_turns zero m = m
+  after_turns (suc n) m = after_turns n (m +ᶠ one_float)
+
+  counts : (n : ℕ) (m : Float) → Whole m → neg (nat (2 ^ 53)) ≤ val m → val m + nat n ≤ nat (2 ^ 53) → Whole (after_turns n m) × (val (after_turns n m) ≡ val m + nat n)
+  counts zero m M _ _ = (M, lin tt (reify atom) unfold follows in tt)
+  counts (suc n) m M low high =
+      let step_ : nat (suc n) ≡ 𝟙 + nat n = ap nat omega ∙ nat-add 1 n in
+      let (N, n_is) = one_more m M low (lin (high & step_ & //_nonneg n 1) (reify atom) unfold follows in tt) in
+      let (E, e_is) = counts n (m +ᶠ one_float) N (lin (n_is & low) (reify atom) unfold follows in tt) (lin (n_is & step_ & high) (reify atom) unfold follows in tt) in
+      (E, lin (e_is & n_is & step_) (reify atom) unfold follows in tt)
+
+  -- The test `m <= m1` is false after some number of turns.
+  pub loop_ends : (n : ℕ) × (le (after_turns n (first_copy p b lo)) (last_copy p b hi) ≡ false)
+  loop_ends =
+      let (Q, q_size, _) = turns_of lo good_lo low in
+      let (N0, under, over) = floor_is ((lo -ᶠ b) /ᶠ p) Q (≤_trans _ _ _ (to_abs _ _ q_size) (unfold reals.Rational.Rat.computes in tt)) in
+      let (Q', q_size', _) = turns_of hi good_hi high in
+      let (E, under', over') = floor_is ((hi -ᶠ b) /ᶠ p) Q' (≤_trans _ _ _ (to_abs _ _ q_size') (unfold reals.Rational.Rat.computes in tt)) in
+      let far : nat (2 ^ 21) + nat 2 + nat 2 ≤ nat (2 ^ 53) = unfold reals.Rational.Rat.computes in tt in
+      let two : nat 2 ≡ 𝟙 + 𝟙 = ring (reify atom) unfold alike in tt in
+      let (F, f_is) = one_less _ N0 (lin (under & over & q_size.0 & q_size.1 & far & two) (reify atom) unfold follows in tt, lin (under & over & q_size.0 & q_size.1 & far & two) (reify atom) unfold follows in tt) in
+      elim (≤_dec (val (first_copy p b lo)) (val (last_copy p b hi))) [
+        | inl on ↦
+            let (n, n_is) = way_to _ _ F E on in
+            let one : nat (suc n) ≡ 𝟙 + nat n = ap nat omega ∙ nat-add 1 n in
+            let (W, w_is) = counts (suc n) _ F (lin (f_is & under & over & q_size.0 & q_size.1 & far & two) (reify atom) unfold follows in tt)
+                  (lin (one & n_is & under' & over' & q_size'.0 & q_size'.1 & far & two) (reify atom) unfold follows in tt) in
+            (suc n, no_more _ _ W.0 E.0 λ h. let never : 𝟙 ≤ 𝟘 = lin (h & w_is & one & n_is) (reify atom) unfold follows in tt in unfold reals.Rational.Rat.computes in never)
+        | inr over_ ↦ (0, no_more _ _ F.0 E.0 λ h. over_ h)
+      ]
+    where
+      no_more : (a b : Float) → Good a → Good b → (val a ≤ val b → ⊥) → le a b ≡ false
+      no_more a b A B not = go (le a b) λ h. not ((le_iff a b A.0 B.0).0 h)
+        where
+          go : (c : Bool) → (T c → ⊥) → c ≡ false
+          go false _ = refl
+          go true bad = absurd (bad tt)
