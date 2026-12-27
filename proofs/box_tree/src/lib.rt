@@ -6,6 +6,7 @@
 #![targets("x86_64-linux")]
 #![total]
 
+use core::marker::Unconditional;
 use core::num::MaybeNan;
 use core::ops::ControlFlow;
 
@@ -18,6 +19,9 @@ ghost {
 };
 
 type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 
 /// The ghost members are the ends, the union and the test, as functions of the box, and the laws that a search needs.
 pub trait Bounds: Copy {
@@ -184,10 +188,530 @@ impl Bounds for Extent3d {
     }
 }
 
+/// The most items in a leaf.
+const LEAF: usize = 4;
+
+/// The most axes a box may have (checked when a tree's build is compiled).
+const DIMS: usize = 3;
+
+#[derive(Debug, Clone, Copy)]
+struct Node<B> {
+    /// The union of the items' boxes.
+    bounds: B,
+    /// The items: `order[start..end]`, their boxes `boxes[start..end]`.
+    start: usize,
+    end: usize,
+    /// The first of the two children, which are neighbours; zero (the root, no node's
+    /// child) for a leaf.
+    left: usize,
+}
+
+impl<B> Node<B> {
+    /// The two children, or `None` for a leaf.
+    #[total]
+    #[inline]
+    fn children(&self) -> Option<(usize, usize)>
+        requires { self.now.left + 1 < 2 ^ 64 }
+        ensures leaf { self.now.left ≡ 0 → result ≡ None }
+        ensures inner { self.now.left ≢ 0 → result ≡ Some (self.now.left, self.now.left + 1) }
+    {
+        (self.left != 0).then_some((self.left, self.left + 1))
+    }
+}
+
+/// A static box tree over a slice of boxes. See the module documentation for the contract.
+#[derive(Debug, Clone)]
+pub struct BoxTree<B> {
+    nodes: Vec<Node<B>>,
+    /// The items by place: the placed items grouped by node, then the items with a NaN
+    /// bound, ascending, which are tested one by one.
+    order: Vec<usize>,
+    /// The box of each place: `boxes[p]` is item `order[p]`'s.
+    boxes: Vec<B>,
+    /// The count of placed items.
+    placed: usize,
+    /// Each node's parent and each item's place and leaf, for [`BoxTree::refit`]; found on
+    /// the first refit, so a tree that is never refitted does not hold them.
+    links: Option<Links>,
+}
+
+
+/// No node: the root's parent, an unplaced item's leaf.
+const NONE: usize = usize::MAX;
+
+/// Where each node and item sits in a tree.
+#[derive(Debug, Clone)]
+struct Links {
+    /// Each node's parent, [`NONE`] for the root.
+    parent: Vec<usize>,
+    /// Each item's place and leaf, [`NONE`] for an unplaced item's leaf.
+    item: Vec<(usize, usize)>,
+}
+
+
 #[total]
 fn has_nan<B: Bounds>(b: &B) -> bool
+    ensures { (result ≡ false) ↔ specs.Clean B-Bounds.low B-Bounds.high b.now }
 {
     B::axes()
         .iter()
         .any(|&a| b.lo(a).is_nan() || b.hi(a).is_nan())
+}
+
+/// Some bound of `b` is `-0.0`.
+#[total]
+fn has_negative_zero<B: Bounds>(b: &B) -> bool {
+    let negative_zero = |x: Real| x.to_bits() == (-0.0_f64).to_bits();
+    B::axes()
+        .iter()
+        .any(|&a| negative_zero(b.lo(a)) || negative_zero(b.hi(a)))
+}
+
+/// The union of `boxes`, folded in their order, or `None` when there are none.
+#[total]
+fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -> Option<B> {
+    let first = *boxes.next()?;
+    Some(boxes.fold(first, |u, b| u.union(b)))
+}
+
+#[total]
+fn centre<B: Bounds>(b: &B, axis: B::Axis) -> Real {
+    Real::new(0.5) * (b.lo(axis) + b.hi(axis))
+}
+
+/// An item to place: its box's centre, which the build splits by.
+#[derive(Clone, Copy)]
+struct Item {
+    /// The centre on each axis of [`Bounds::AXES`], zero past them.
+    centre: [Real; DIMS],
+    index: usize,
+}
+
+impl Item {
+    #[total]
+    fn new<B: Bounds>(index: usize, b: &B) -> Self {
+        // Rust has here: const { assert!(B::AXES.len() <= DIMS) };
+        let mut c = [Real::new(0.0); DIMS];
+        for (slot, &a) in c.iter_mut().zip(B::axes()) {
+            *slot = centre(b, a);
+        }
+        Self { centre: c, index }
+    }
+
+    /// The split key on `axis`: the centre in the order of [`f64::total_cmp`], then the item
+    /// index. The keys of distinct items differ, so their order is a strict total order.
+    #[total]
+    #[inline]
+    fn key(&self, axis: usize) -> u128 {
+        let bits = self.centre.get(axis).copied().unwrap_or(Real::new(0.0)).to_bits();
+        // a negative value's bits are all flipped, another's only the sign
+        let flip = ((bits as i64 >> 63) as u64) | (1 << 63);
+        (u128::from(bits ^ flip) << 64) | self.index as u128
+    }
+}
+
+/// The axis, of the first `dims`, on which the centres spread most (max minus min), the
+/// first of the widest.
+#[total]
+fn widest(items: &[Item], dims: usize) -> usize {
+    let mut ends = [(INFINITY, NEG_INFINITY); DIMS];
+    for item in items {
+        for ((lo, hi), &c) in ends.iter_mut().zip(&item.centre) {
+            // The ends `f64::min` and `max` give (a NaN value fails both tests, as they skip
+            // it), but for the sign of a zero end, which cannot change a comparison of spreads.
+            *lo = if c < *lo { c } else { *lo };
+            *hi = if c > *hi { c } else { *hi };
+        }
+    }
+    let mut axis = 0;
+    let mut spread = NEG_INFINITY;
+    for (a, (lo, hi)) in ends.iter().enumerate().take(dims) {
+        if hi - lo > spread {
+            spread = hi - lo;
+            axis = a;
+        }
+    }
+    axis
+}
+
+/// Moves the items whose key on `axis` is below `pivot` in front of the others.
+#[total]
+fn partition(items: &mut [Item], axis: usize, pivot: u128) {
+    let mut low = 0;
+    for p in 0..items.len() {
+        let below = items.get(p).is_some_and(|t| t.key(axis) < pivot);
+        // swapped either way, so the loop does not branch on the key
+        items.swap(low, p);
+        low += usize::from(below);
+    }
+}
+
+/// A build in progress.
+struct Build<'a, B> {
+    /// The box of each item.
+    boxes: &'a [B],
+    /// Some box holds a `-0.0`, so a union's bits may depend on the order of its fold.
+    negative_zero: bool,
+    /// The placed items, a node's in its places but in no order there.
+    items: Vec<Item>,
+    /// The item of each place, set leaf by leaf.
+    order: Vec<usize>,
+    nodes: Vec<Node<B>>,
+    /// A node's keys, reused.
+    keys: Vec<u128>,
+}
+
+impl<B: Bounds> Build<'_, B> {
+    /// Builds the subtree of node `k`, whose items stand in their places, and returns its
+    /// box. `axis` is the one its parent split on, `None` for the root. (`None` is returned
+    /// only for a range that holds no item, which no split makes. The depth is the
+    /// logarithm of the count of items, as each split halves them.)
+    #[total]
+    fn subtree(&mut self, k: usize, axis: Option<usize>) -> Option<B> {
+        let &Node { start, end, .. } = self.nodes.get(k)?;
+        let bounds = if end - start <= LEAF {
+            let items = self.order.get(start..end)?;
+            union_of(items.iter().filter_map(|&i| self.boxes.get(i)))?
+        } else {
+            let (mid, split) = self.split(start, end)?;
+            let left = self.nodes.len();
+            for (start, end) in [(start, mid), (mid, end)] {
+                self.nodes.push(Node {
+                    // set by the child's own call
+                    bounds: *self.boxes.first()?,
+                    start,
+                    end,
+                    left: 0,
+                });
+            }
+            self.nodes.get_mut(k)?.left = left;
+            let low = self.subtree(left, Some(split))?;
+            let high = self.subtree(left + 1, Some(split))?;
+            let u = low.union(&high);
+            if self.negative_zero && self.zero_tie(start, end, &u) {
+                self.union_in_order(start, end, axis)?
+            } else {
+                u
+            }
+        };
+        self.nodes.get_mut(k)?.bounds = bounds;
+        Some(bounds)
+    }
+
+    /// Some bound of `u`, the union of the boxes of `start..end`, is a zero that an item
+    /// holds with the other sign: the one case in which the union's bits depend on the order
+    /// of the fold.
+    #[total]
+    fn zero_tie(&self, start: usize, end: usize, u: &B) -> bool {
+        let differs = |x: Real, y: Real| x == 0.0 && y == 0.0 && x.to_bits() != y.to_bits();
+        B::axes().iter().any(|&a| {
+            (u.lo(a) == 0.0 || u.hi(a) == 0.0)
+                && self
+                    .items
+                    .get(start..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|t| self.boxes.get(t.index))
+                    .any(|b| differs(u.lo(a), b.lo(a)) || differs(u.hi(a), b.hi(a)))
+        })
+    }
+
+    /// The union of the boxes of `start..end`, folded in the order of the items' keys on
+    /// `axis`, or of their indices without one.
+    #[total]
+    fn union_in_order(&mut self, start: usize, end: usize, axis: Option<usize>) -> Option<B> {
+        let items = self.items.get(start..end)?;
+        self.keys.clear();
+        self.keys.extend(
+            items
+                .iter()
+                .map(|t| axis.map_or(t.index as u128, |a| t.key(a))),
+        );
+        self.keys.sort_unstable();
+        // the low half of a key is the item's index
+        let items = self.keys.iter().map(|&key| key as usize);
+        union_of(items.filter_map(|i| self.boxes.get(i)))
+    }
+
+    /// Splits the more than [`LEAF`] items of `start..end` at the median of their keys on
+    /// the axis where the centres spread most: moves the items of the lower half in front,
+    /// and writes the items of a half that is a leaf to `order`, by their keys. Returns the
+    /// first place of the upper half, and the axis. (Where both halves are leaves the items
+    /// need not move, as no split reads them again.)
+    #[total]
+    fn split(&mut self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let items = self.items.get_mut(start..end)?;
+        let half = items.len() / 2;
+        let axis = widest(items, B::axes().len());
+        self.keys.clear();
+        self.keys.extend(items.iter().map(|t| t.key(axis)));
+        if items.len() > 2 * LEAF {
+            let (_, &mut pivot, _) = self.keys.select_nth_unstable(half);
+            partition(items, axis, pivot);
+        } else {
+            // both halves are leaves, so no split reads the items again
+            self.keys.sort_unstable();
+        }
+        // The key is a strict total order, so selection puts the same keys in each half as a
+        // full sort.
+        let (low, high) = self.keys.split_at_mut(half);
+        for (at, part) in [(start, low), (start + half, high)] {
+            if part.len() <= LEAF {
+                part.sort_unstable();
+                for (slot, &key) in self.order.get_mut(at..)?.iter_mut().zip(&*part) {
+                    // the low half of a key is the item's index
+                    *slot = key as usize;
+                }
+            }
+        }
+        Some((start + half, axis))
+    }
+}
+
+/// The working space of repeated [`BoxTree::overlapping_in`] queries: the walk's stack and
+/// the answer, kept between queries. It holds no state a query reads: each query clears
+/// it first, so any space gives the same answer.
+#[derive(Debug, Clone, Default)]
+pub struct Overlaps {
+    stack: Vec<usize>,
+    found: Vec<usize>,
+}
+
+impl Overlaps {
+    /// An empty space; its buffers grow on the first queries.
+    #[total]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            stack: Vec::new(),
+            found: Vec::new(),
+        }
+    }
+}
+
+impl<B: Bounds> BoxTree<B> {
+    /// The tree over `boxes`; item `i` is `boxes[i]`.
+    #[total]
+    #[must_use]
+    pub fn new(boxes: &[B]) -> Self
+        ensures tree { specs.IsTree B-Bounds.low B-Bounds.high boxes.now result }
+        ensures unlinked { result.links ≡ None }
+    {
+        let mut items = Vec::with_capacity(boxes.len());
+        let mut order = Vec::with_capacity(boxes.len());
+        let mut unplaced = Vec::new();
+        let mut negative_zero = false;
+        for (i, b) in boxes.iter().enumerate() {
+            negative_zero |= has_negative_zero(b);
+            if has_nan(b) {
+                unplaced.push(i);
+            } else {
+                items.push(Item::new(i, b));
+                order.push(i);
+            }
+        }
+        let placed = items.len();
+        let mut build = Build {
+            boxes,
+            negative_zero,
+            // A node splits only above `LEAF` items, so every leaf but a lone item's holds
+            // at least two: at most `n` nodes for `n` items.
+            nodes: Vec::with_capacity(placed),
+            keys: Vec::new(),
+            items,
+            order,
+        };
+        if let Some(&bounds) = boxes.first()
+            && placed > 0
+        {
+            build.nodes.push(Node {
+                bounds,
+                start: 0,
+                end: placed,
+                left: 0,
+            });
+            build.subtree(0, None);
+        }
+        let Build {
+            nodes, mut order, ..
+        } = build;
+        order.append(&mut unplaced);
+        // Into one allocation of the known size, which a filtered `collect` does not know.
+        let mut by_place = Vec::with_capacity(boxes.len());
+        by_place.extend(order.iter().filter_map(|&i| boxes.get(i)));
+        Self {
+            nodes,
+            boxes: by_place,
+            order,
+            placed,
+            links: None,
+        }
+    }
+
+    /// The number of items.
+    #[total]
+    #[must_use]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.boxes }
+    {
+        self.boxes.len()
+    }
+
+    /// No items.
+    #[total]
+    #[must_use]
+    pub fn is_empty(&self) -> bool
+        ensures { (result ≡ true) ↔ (self.now.boxes ≡ []) }
+    {
+        self.boxes.is_empty()
+    }
+
+    /// The union of the placed boxes (those without a NaN bound), if there are any.
+    #[total]
+    #[must_use]
+    pub fn bounds(&self) -> Option<B>
+        ensures none { self.now.nodes ≡ [] → result ≡ None }
+        ensures union {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → (u : B) → result ≡ Some u → specs.IsUnion B-Bounds.low B-Bounds.high self.now.boxes 0 self.now.placed u
+        }
+    {
+        self.nodes.first().map(|n| n.bounds)
+    }
+
+    /// The items at the places `start..end`, each with its box.
+    #[total]
+    fn at(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+        let items = self.order.get(start..end).unwrap_or(&[]);
+        let boxes = self.boxes.get(start..end).unwrap_or(&[]);
+        items.iter().copied().zip(boxes)
+    }
+
+    /// The items of node `n`, each with its box.
+    #[total]
+    fn items(&self, n: &Node<B>) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+        self.at(n.start, n.end)
+    }
+
+    /// The items with a NaN bound, each with its box.
+    #[total]
+    fn unplaced(&self) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+        self.at(self.placed, self.order.len())
+    }
+
+    /// The items whose box is not disjoint from `q` within `tol`, ascending.
+    #[total]
+    #[must_use]
+    pub fn overlapping(&self, q: &B, tol: Real) -> Vec<usize>
+        requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
+        ensures {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → specs.Answers B-Bounds.apart items q.now tol result
+        }
+    {
+        let mut space = Overlaps::new();
+        self.walk(q, tol, &mut space);
+        space.found
+    }
+
+    /// [`overlapping`](Self::overlapping), its answer held in `space`, whose buffers are
+    /// kept from one query to the next: a loop of queries allocates only when an answer or
+    /// the walk outgrows every earlier one. The answer is the same as `overlapping`'s.
+    #[total]
+    pub fn overlapping_in<'s>(&self, q: &B, tol: Real, space: &'s mut Overlaps) -> &'s [usize]
+        requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
+        ensures {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → specs.Answers B-Bounds.apart items q.now tol result.now
+        }
+    {
+        self.walk(q, tol, space);
+        &space.found
+    }
+
+    /// The query: `space.found` cleared and filled with the answer, ascending.
+    #[total]
+    fn walk(&self, q: &B, tol: Real, space: &mut Overlaps)
+        requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
+        ensures {
+            (items : List B) → specs.IsTree B-Bounds.low B-Bounds.high items self.now
+            → specs.Answers B-Bounds.apart items q.now tol space.new.found
+        }
+    {
+        let Overlaps { stack, found } = space;
+        found.clear();
+        // the visit never breaks, so the walk reads every overlap
+        match self.descend(q, tol, stack, |i, _| {
+            found.push(i);
+            ControlFlow::Continue(())
+        }) {
+            ControlFlow::Continue(()) | ControlFlow::Break(()) => {}
+        }
+        found.sort_unstable();
+    }
+
+    /// Calls `visit` with each item whose box is not disjoint from `q` within `tol`, and
+    /// that box, until it breaks; returns its break. The items are
+    /// [`overlapping`](Self::overlapping)'s, in an order that depends only on the boxes the
+    /// tree was built over: for a question whose answer does not depend on the order, asked
+    /// without collecting and sorting the items.
+    #[total]
+    pub fn visit<T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop + Unconditional>(
+        &self,
+        q: &B,
+        tol: Real,
+        space: &mut Overlaps,
+        visit: F,
+    ) -> ControlFlow<T>
+        requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
+        ensures { specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result }
+    {
+        self.descend(q, tol, &mut space.stack, visit)
+    }
+
+    /// The one descent behind every query of a box.
+    #[total]
+    fn descend<T: Drop, F: FnMut(usize, &B) -> ControlFlow<T> + Drop + Unconditional>(
+        &self,
+        q: &B,
+        tol: Real,
+        stack: &mut Vec<usize>,
+        mut visit: F,
+    ) -> ControlFlow<T>
+        requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
+        ensures { specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result }
+    {
+        let mut offer = |(i, b): (usize, &B)| {
+            if b.are_disjoint(q, tol) {
+                ControlFlow::Continue(())
+            } else {
+                visit(i, b)
+            }
+        };
+        let met = |k: usize| self.nodes.get(k).filter(|n| !n.bounds.are_disjoint(q, tol));
+        stack.clear();
+        let mut at = met(0);
+        // `at` is a node whose box meets the query, the stack the second children still to
+        // test: a first child is gone into without passing through it.
+        while let Some(n) = at {
+            at = if let Some((a, b)) = n.children() {
+                let first = met(a);
+                if first.is_some() {
+                    stack.push(b);
+                    first
+                } else {
+                    met(b)
+                }
+            } else {
+                self.items(n).try_for_each(&mut offer)?;
+                None
+            };
+            while at.is_none()
+                && let Some(k) = stack.pop()
+            {
+                at = met(k);
+            }
+        }
+        self.unplaced().try_for_each(offer)
+    }
 }
