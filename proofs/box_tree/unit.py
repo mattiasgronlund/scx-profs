@@ -10,6 +10,10 @@ UNIT = Unit(
     functions={
         ("lib", n): "box_tree"
         for n in (
+            "BoxTree::at",
+            "BoxTree::items",
+            "BoxTree::unplaced",
+            "union_of",
             "join_if_met",
             "met",
             "<Extent3d as Bounds>::are_disjoint",
@@ -88,10 +92,6 @@ UNIT = Unit(
         ("lib", "widest"): ("box_tree", "`Real::new(*hi - lo)` stands for `hi - lo`: the differences are of the type `f64` there"),
         ("lib", "Build::union_in_order"): ("box_tree", "`low_half(key)`, which is `(key % 2^64) as usize`, stands for `key as usize`"),
         ("lib", "Build::split"): ("box_tree", "`low_half(key)`, which is `(key % 2^64) as usize`, stands for `key as usize`, and `B::axes()` for `B::AXES`"),
-        ("lib", "union_of"): ("box_tree", "its closure or iterator has `Drop` or `Unconditional` in a place that no rule covers"),
-        ("lib", "BoxTree::at"): ("box_tree", "its closure or iterator has `Drop` or `Unconditional` in a place that no rule covers"),
-        ("lib", "BoxTree::items"): ("box_tree", "its closure or iterator has `Drop` or `Unconditional` in a place that no rule covers"),
-        ("lib", "BoxTree::unplaced"): ("box_tree", "its closure or iterator has `Drop` or `Unconditional` in a place that no rule covers"),
         ("lib", "BoxTree::walk"): ("box_tree", "the `struct` `Finding` stands for the closure that puts `i` in `found`"),
         ("lib", "BoxTree::descend"): ("box_tree", "the function `try_for_each` of this file stands for the one of `Iterator`"),
         ("lib", "BoxTree::visit_pruned"): ("box_tree", "a `for` loop with `?` stands for `try_for_each`"),
@@ -100,7 +100,6 @@ UNIT = Unit(
         ("lib", "push_self_pair"): ("box_tree", "the closure has the type parameter `F` in place of `impl FnMut`"),
         ("lib", "BoxTree::refit"): ("box_tree", "`B::axes()` stands for the constant `B::AXES`, because a constant of a trait cannot have a contract"),
         ("lib", "partition"): ("box_tree", "it is the same, and it calls `Item::key`"),
-        ("lib", "Build::subtree"): ("box_tree", "it is the same, and it calls `union_of`"),
         ("lib", "BoxTree::new"): ("box_tree", "it is the same, and it calls `Item::new`"),
         ("lib", "BoxTree::overlapping_in"): ("box_tree", "it is the same, and it calls `BoxTree::walk`"),
         ("lib", "BoxTree::visit"): ("box_tree", "it is the same, and it calls `BoxTree::descend`"),
@@ -108,11 +107,9 @@ UNIT = Unit(
         ("lib", "BoxTree::self_pairs"): ("box_tree", "it is the same, and it calls `BoxTree::self_pairs_until`"),
         ("lib", "BoxTree::overlapping"): ("box_tree", "it is the same, and it calls `BoxTree::walk`"),
         ("lib", "BoxTree::groups"): ("box_tree", "it is the same, and it calls `BoxTree::joined`"),
+        ("lib", "Build::subtree"): ("box_tree", "it is the same, and it calls `Build::zero_tie`"),
     },
     signatures=(
-        ("lib", "BoxTree::at"),
-        ("lib", "BoxTree::items"),
-        ("lib", "BoxTree::unplaced"),
         ("lib", "push_self_pair"),
     ),
     consts={
