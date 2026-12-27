@@ -457,3 +457,83 @@ fn taylor<const N: usize>(c: &[Real; N], x: Real) -> [Real; N]
     }
     t
 }
+
+/// Higham's `γ_k = k u / (1 - k u)` for `k = 2 N - 1`.
+#[total]
+const fn gamma<const N: usize>() -> Real
+    requires { specs.HasDegree N }
+    ensures { result ≡ specs.model.gamma N }
+{
+    let ku = MaybeNan::new((2 * N - 1) as f64) * U;
+    ku / (ONE - ku)
+}
+
+/// `p(x)`, `p'(x)` and `S(x)` in plain arithmetic: for degrees three and four by Estrin's
+/// scheme, by Horner's rule otherwise, and past `2^250`.
+#[total]
+fn horner<const N: usize>(c: &[Real; N], x: Real) -> (Real, Real, Real)
+    ensures { result ≡ specs.model.horner x c.now }
+{
+    // `2^250`
+    const FAR: Real = MaybeNan::new(f64::from_bits((1023 + 250) << 52));
+    let ax = x.abs();
+    if ax > FAR {
+        return horner_rule(c, x);
+    }
+    let (x2, a2) = (x * x, ax * ax);
+    if let [c0, c1, c2, c3, c4] = *c.as_slice() {
+        let p = (c0 + c1 * x) + x2 * ((c2 + c3 * x) + x2 * c4);
+        let d = (c1 + TWO * c2 * x) + x2 * (THREE * c3 + FOUR * c4 * x);
+        let s = (c0.abs() + c1.abs() * ax) + a2 * ((c2.abs() + c3.abs() * ax) + a2 * c4.abs());
+        return (p, d, s);
+    }
+    if let [c0, c1, c2, c3] = *c.as_slice() {
+        let p = (c0 + c1 * x) + x2 * (c2 + c3 * x);
+        let d = c1 + x * (TWO * c2 + THREE * c3 * x);
+        let s = (c0.abs() + c1.abs() * ax) + a2 * (c2.abs() + c3.abs() * ax);
+        return (p, d, s);
+    }
+    horner_rule(c, x)
+}
+
+/// A sample point of a polynomial: where it is, the sign of the value there (zero when the
+/// value cannot be told from zero), and the value (compensated when the sign needed it).
+#[derive(Clone, Copy)]
+struct Sample {
+    x: Real,
+    sign: i8,
+    value: Real,
+}
+
+impl Sample {
+    /// The Taylor coefficients of `c` here, the value first (as sampled).
+    #[total]
+    fn taylor<const N: usize>(&self, c: &[Real; N]) -> [Real; N]
+        ensures { result ≡ specs.model.taylor_of self.now.value self.now.x c.now }
+    {
+        let mut t = taylor(c, self.x);
+        if let Some(t0) = t.first_mut() {
+            *t0 = self.value;
+        }
+        t
+    }
+}
+
+/// The root of a monotone cubic from its Taylor form `taylor` at the inflection point `x`,
+/// `v + t1 d + t3 d^3` (no `d^2` term): `d = k u` with `k = sqrt(t1 / t3)` and
+/// `u + u^3 = -v / (t1 k)`, in plain arithmetic.
+#[total]
+fn monotone_start<const N: usize>(x: Real, taylor: &[Real; N]) -> Option<Real>
+    ensures { specs.IsMonotoneStart x taylor.now result }
+{
+    let (&v, &t1, &t3) = (taylor.first()?, taylor.get(1)?, taylor.get(3)?);
+    if !(t1 > 0.0 && t3 > 0.0) {
+        return Some(x + cbrt_estimate((v / t3).abs()).copysign(f64::from_bits((-v).to_bits())));
+    }
+    let k = (t1 / t3).sqrt();
+    let q = (v / (t1 * k)).abs();
+    let u = scalar_newton(q.min(cbrt_estimate(q)), |u| {
+        (u * (ONE + u * u) - q, ONE + THREE * u * u)
+    });
+    Some(x + (k * u).copysign(f64::from_bits((-v).to_bits())))
+}
