@@ -283,7 +283,7 @@ fn centre<B: Bounds>(b: &B, axis: B::Axis) -> Real {
 #[derive(Clone, Copy)]
 struct Item {
     /// The centre on each axis of [`Bounds::AXES`], zero past them.
-    centre: [Real; DIMS],
+    centre: [f64; DIMS],
     index: usize,
 }
 
@@ -291,9 +291,10 @@ impl Item {
     #[total]
     fn new<B: Bounds>(index: usize, b: &B) -> Self {
         // Rust has here: const { assert!(B::AXES.len() <= DIMS) };
-        let mut c = [Real::new(0.0); DIMS];
+        let mut c = [0.0; DIMS];
         for (slot, &a) in c.iter_mut().zip(B::axes()) {
-            *slot = centre(b, a);
+            // The bits are chosen here one time: a NaN keeps them, and each call of `key` reads the same value.
+            *slot = f64::from_bits(centre(b, a).to_bits());
         }
         Self { centre: c, index }
     }
@@ -302,10 +303,13 @@ impl Item {
     /// index. The keys of distinct items differ, so their order is a strict total order.
     #[total]
     #[inline]
-    fn key(&self, axis: usize) -> u128 {
-        let bits = self.centre.get(axis).copied().unwrap_or(Real::new(0.0)).to_bits();
+    fn key(&self, axis: usize) -> u128
+        ensures value { result ≡ specs.key axis self.now }
+        ensures low { result % 2 ^ 64 ≡ self.now.index }
+    {
+        let bits = self.centre.get(axis).copied().unwrap_or(0.0).to_bits();
         // a negative value's bits are all flipped, another's only the sign
-        let flip = ((bits as i64 >> 63) as u64) | (1 << 63);
+        let flip = (bits.cast_signed() >> 63).cast_unsigned() | (1 << 63);
         (u128::from(bits ^ flip) << 64) | self.index as u128
     }
 }
@@ -314,7 +318,7 @@ impl Item {
 /// first of the widest.
 #[total]
 fn widest(items: &[Item], dims: usize) -> usize {
-    let mut ends = [(INFINITY, NEG_INFINITY); DIMS];
+    let mut ends = [(f64::INFINITY, f64::NEG_INFINITY); DIMS];
     for item in items {
         for ((lo, hi), &c) in ends.iter_mut().zip(&item.centre) {
             // The ends `f64::min` and `max` give (a NaN value fails both tests, as they skip
@@ -326,17 +330,28 @@ fn widest(items: &[Item], dims: usize) -> usize {
     let mut axis = 0;
     let mut spread = NEG_INFINITY;
     for (a, (lo, hi)) in ends.iter().enumerate().take(dims) {
-        if hi - lo > spread {
-            spread = hi - lo;
+        if Real::new(*hi) - Real::new(*lo) > spread {
+            spread = Real::new(*hi) - Real::new(*lo);
             axis = a;
         }
     }
     axis
 }
 
+/// `key as usize`: the index in a key.
+#[total]
+fn low_half(key: u128) -> usize
+    ensures { result ≡ key % 2 ^ 64 }
+{
+    (key % (1 << 64)) as usize
+}
+
 /// Moves the items whose key on `axis` is below `pivot` in front of the others.
 #[total]
-fn partition(items: &mut [Item], axis: usize, pivot: u128) {
+fn partition(items: &mut [Item], axis: usize, pivot: u128)
+    ensures moves { specs.Perm items.old items.new }
+    ensures parts { specs.Parted (λ t. specs.is_below axis pivot t) items.new }
+{
     let mut low = 0;
     for p in 0..items.len() {
         let below = items.get(p).is_some_and(|t| t.key(axis) < pivot);
@@ -429,7 +444,7 @@ impl<B: Bounds> Build<'_, B> {
         );
         self.keys.sort_unstable();
         // the low half of a key is the item's index
-        let items = self.keys.iter().map(|&key| key as usize);
+        let items = self.keys.iter().map(|&key| low_half(key));
         union_of(items.filter_map(|i| self.boxes.get(i)))
     }
 
@@ -460,12 +475,35 @@ impl<B: Bounds> Build<'_, B> {
                 part.sort_unstable();
                 for (slot, &key) in self.order.get_mut(at..)?.iter_mut().zip(&*part) {
                     // the low half of a key is the item's index
-                    *slot = key as usize;
+                    *slot = low_half(key);
                 }
             }
         }
         Some((start + half, axis))
     }
+}
+
+/// `items.try_for_each(f)`. The contract of the method in `core` does not say in which state `f` ends.
+#[partial]
+#[never_panics]
+fn try_for_each<I: Iterator + Drop, T: Drop, F: FnMut(I::Item) -> ControlFlow<T> + Unconditional>(
+    mut items: I,
+    f: &mut F,
+) -> ControlFlow<T>
+    ensures { specs.Tries I-Iterator.next_gives F-FnMut.post items f result }
+    total_if {
+        specs.RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) items
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+        × ((g : _) (x : _) → F-FnMut.call_mut-total_if this-call g x)
+        × ((x : _) → T-Drop.drop-total_if this-call x)
+    }
+{
+    while let Some(item) = items.next() {
+        if let ControlFlow::Break(stop) = f(item) {
+            return ControlFlow::Break(stop);
+        }
+    }
+    ControlFlow::Continue(())
 }
 
 /// The working space of repeated [`BoxTree::overlapping_in`] queries: the walk's stack and
@@ -581,7 +619,14 @@ impl<B: Bounds> BoxTree<B> {
 
     /// The items at the places `start..end`, each with its box.
     #[total]
-    fn at(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+    fn at(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &B)> + Clone + Drop
+        ensures left {
+            start ≤ end → end ≤ length self.now.order → result.left ≡ specs.between self.now.order start end
+        }
+        ensures right {
+            start ≤ end → end ≤ length self.now.boxes → result.right ≡ specs.between self.now.boxes start end
+        }
+    {
         let items = self.order.get(start..end).unwrap_or(&[]);
         let boxes = self.boxes.get(start..end).unwrap_or(&[]);
         items.iter().copied().zip(boxes)
@@ -589,13 +634,30 @@ impl<B: Bounds> BoxTree<B> {
 
     /// The items of node `n`, each with its box.
     #[total]
-    fn items(&self, n: &Node<B>) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+    fn items(&self, n: &Node<B>) -> impl Iterator<Item = (usize, &B)> + Clone + Drop
+        ensures left {
+            n.now.start ≤ n.now.end → n.now.end ≤ length self.now.order → result.left ≡ specs.between self.now.order n.now.start n.now.end
+        }
+        ensures right {
+            n.now.start ≤ n.now.end → n.now.end ≤ length self.now.boxes → result.right ≡ specs.between self.now.boxes n.now.start n.now.end
+        }
+    {
         self.at(n.start, n.end)
     }
 
     /// The items with a NaN bound, each with its box.
     #[total]
-    fn unplaced(&self) -> impl Iterator<Item = (usize, &B)> + Clone + Drop {
+    fn unplaced(&self) -> impl Iterator<Item = (usize, &B)> + Clone + Drop
+        ensures left {
+            self.now.placed ≤ length self.now.order
+            → result.left ≡ specs.between self.now.order self.now.placed (length self.now.order)
+        }
+        ensures right {
+            self.now.placed ≤ length self.now.order
+            → length self.now.order ≡ length self.now.boxes
+            → result.right ≡ specs.between self.now.boxes self.now.placed (length self.now.order)
+        }
+    {
         self.at(self.placed, self.order.len())
     }
 
@@ -664,7 +726,10 @@ impl<B: Bounds> BoxTree<B> {
         visit: F,
     ) -> ControlFlow<T>
         requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
-        ensures { specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result after
+        }
     {
         self.descend(q, tol, &mut space.stack, visit)
     }
@@ -679,7 +744,10 @@ impl<B: Bounds> BoxTree<B> {
         mut visit: F,
     ) -> ControlFlow<T>
         requires tree { specs.IsSound B-Bounds.low B-Bounds.high self.now }
-        ensures { specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result }
+        ensures {
+            (after : F) × F-Drop.dropped after
+            × specs.Offers F-FnMut.post visit (specs.met B-Bounds.apart self.now.order self.now.boxes q.now tol) result after
+        }
     {
         let mut offer = |(i, b): (usize, &B)| {
             if b.are_disjoint(q, tol) {
@@ -703,7 +771,7 @@ impl<B: Bounds> BoxTree<B> {
                     met(b)
                 }
             } else {
-                self.items(n).try_for_each(&mut offer)?;
+                try_for_each(self.items(n), &mut offer)?;
                 None
             };
             while at.is_none()
@@ -712,6 +780,6 @@ impl<B: Bounds> BoxTree<B> {
                 at = met(k);
             }
         }
-        self.unplaced().try_for_each(offer)
+        try_for_each(self.unplaced(), &mut offer)
     }
 }
