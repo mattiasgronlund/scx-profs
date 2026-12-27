@@ -11,9 +11,9 @@ UNIT = Unit(
         ("lib", "off_unrolled_chord"): "paper_line",
     },
     different={
-        ("lib", "direction"): ("paper_line", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
-        ("lib", "span_through"): ("paper_line", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
-        ("lib", "reach_from_middle"): ("paper_line", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
+        ("lib", "direction"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
+        ("lib", "span_through"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
+        ("lib", "reach_from_middle"): ("paper_line", "it is the same, and it calls `Vec2::length_and_unit`, which is in `different` of `vectors` because of `fmath_unit::unit2`"),
         ("lib", "polyline_outside_rect"): ("paper_line", "it is the same, and it calls `direction`"),
         ("lib", "reading_way"): ("paper_line", "it is the same, and it calls `direction`"),
         ("lib", "end_directions"): ("paper_line", "it is the same, and it calls `direction`"),

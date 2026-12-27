@@ -1,0 +1,206 @@
+//! Tolerances of a contact, of a coincidence and of a size: the parts of `crates/scx-num/src/tol.rs` that need a
+//! type of `//units` or a vector. `//ranges` has the other parts.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no proof that they give
+//! no NaN. `specs/Formulas.antt` has the formulas of float operations.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use certified::gamma;
+use ranges::Extent1d;
+use units::{Accuracy, Length, ParamTol, Resolution, coincident};
+use vectors::Vec3;
+
+ghost {
+    from RattleIeee.Float use Float
+};
+ghost { from Rattle.units.types use Length as Size };
+
+type Real = MaybeNan<f64>;
+
+// The first number of a range is a constant, because Rattle takes a literal there as an `f64`.
+const SIZE_1: Real = 0.00005;
+const SIZE_2: Real = 0.005;
+const SIZE_3: Real = 0.5;
+const SIZE_4: Real = 500.0;
+const SIZE_5: Real = 50000.0;
+
+// from `crates/scx-num/src/math.rs`
+const EFF_ZERO: Real = 1.0e-12;
+
+#[total]
+fn powf(x: Real, y: Real) -> Real
+    ensures { specs.IsPower x y result }
+{
+    Real::new(fmath_power::powf(f64::from_bits(x.to_bits()), f64::from_bits(y.to_bits())))
+}
+
+#[total]
+fn log10(x: Real) -> Real
+    ensures { specs.IsLog10 x result }
+{
+    Real::new(fmath_log::log10(f64::from_bits(x.to_bits())))
+}
+
+#[total]
+#[must_use]
+pub fn zone_for_size(size: Real) -> Length
+    // The zone of the table, or `10^floor(log10(|size|) / 2) * 1e-5` for a size that the table does not have.
+    ensures { specs.IsZone size result }
+    ensures nan { specs.is_nan size ≡ true → specs.is_nan result.field-0 ≡ true }
+    ensures none { specs.eq size specs.zero ≡ true → result ≡ specs.length specs.zero }
+    // The documentation does not tell this: an infinite size gives an infinite zone, which is not a `Resolution`.
+    ensures endless { specs.abs size ≡ specs.endless → result ≡ specs.length specs.endless }
+{
+    Length::from_mm(if (SIZE_3..=500.0).contains(&size) {
+        1.0e-5
+    } else if (SIZE_4..=50000.0).contains(&size) {
+        1.0e-4
+    } else if (SIZE_2..=0.5).contains(&size) {
+        1.0e-6
+    } else if (SIZE_5..=5e6).contains(&size) {
+        1.0e-3
+    } else if (SIZE_1..=0.005).contains(&size) {
+        1.0e-7
+    } else {
+        (powf(10.0, (log10(size.abs()) / 2.0).floor()) * 1.0e-5).abs()
+    })
+}
+
+/// `Resolution::contact`: only `//units` can have a function of `Resolution`.
+pub trait Contacts: Copy {
+    ghost contact_of: { Self → Size };
+
+    fn contact(self) -> Length
+        ensures { result ≡ contact_of self };
+}
+
+impl Contacts for Resolution {
+    ghost contact_of = { λ r. r.field-0 };
+
+    #[total]
+    fn contact(self) -> Length {
+        self.zone()
+    }
+}
+
+#[total]
+#[must_use]
+pub fn within_contact_tol(distance: Real, contact: Length, size: Real) -> bool
+    ensures { result ≡ specs.within distance (specs.reach contact size) }
+    // A NaN is not within a tolerance.
+    ensures nan { specs.is_nan distance || specs.is_nan contact.field-0 || specs.is_nan size ≡ true → result ≡ false }
+    // The rounding makes the tolerance no smaller.
+    ensures at {
+        specs.IsFinite contact.field-0 → specs.is_nan size ≡ false → specs.le distance contact.field-0 ≡ true
+        → result ≡ true
+    }
+{
+    distance <= (contact + rounding_of_copies(size)).mm()
+}
+
+#[total]
+#[must_use]
+pub fn rounding_of_copies(size: Real) -> Length
+    ensures { result ≡ specs.rounding size }
+    ensures not_negative { specs.is_nan size ≡ false → specs.Below specs.none result }
+{
+    Length::from_mm(gamma(32) * size.abs())
+}
+
+#[total]
+#[must_use]
+pub fn coincidence_reach_3d(res: Resolution, a: Accuracy, b: Accuracy, size: Real) -> Length
+    ensures { result ≡ specs.reach (specs.coincident res a b) size }
+    // Each double within the resolution or within one of the two accuracies is within the result.
+    ensures covers {
+        specs.ValidResolution res → specs.ValidAccuracy a → specs.ValidAccuracy b → specs.is_nan size ≡ false
+        → specs.Covers res.field-0 result × specs.Covers a.field-0 result × specs.Covers b.field-0 result
+    }
+{
+    coincident(res, a, b) + rounding_of_copies(size)
+}
+
+#[total]
+#[must_use]
+pub fn zone_reach_3d(zone: Length, size: Real) -> Length
+    ensures { result ≡ specs.reach zone size }
+    ensures nan { specs.is_nan zone.field-0 || specs.is_nan size ≡ true → specs.is_nan result.field-0 ≡ true }
+    // Each double within `zone` is within the result.
+    ensures covers { specs.IsFinite zone.field-0 → specs.is_nan size ≡ false → specs.Covers zone result }
+{
+    zone + rounding_of_copies(size)
+}
+
+#[total]
+#[must_use]
+pub fn within_coincidence_tol(
+    res: Resolution,
+    distance: Real,
+    a: Accuracy,
+    b: Accuracy,
+    size: Real,
+) -> bool
+    ensures { result ≡ specs.within distance (specs.reach (specs.coincident res a b) size) }
+    ensures nan { specs.is_nan distance || specs.is_nan size ≡ true → result ≡ false }
+    // Two places within the resolution or within one of the two accuracies are one place.
+    ensures at {
+        specs.ValidResolution res → specs.ValidAccuracy a → specs.ValidAccuracy b → specs.is_nan size ≡ false
+        → specs.OneOf (specs.le distance) res.field-0.field-0 a.field-0.field-0 b.field-0.field-0 → result ≡ true
+    }
+{
+    distance <= coincidence_reach_3d(res, a, b, size).mm()
+}
+
+#[total]
+#[must_use]
+pub fn is_degenerate(v: Vec3, tol: Length) -> bool
+    // The test compares the squares on doubles, thus it is not `|v| < tol` when a square is too large or too small, or
+    // when `tol` is negative.
+    ensures { result ≡ specs.is_shorter v tol.field-0 }
+{
+    v.is_zero(tol.mm())
+}
+
+#[total]
+#[must_use]
+pub fn are_parallel(v1: Vec3, v2: Vec3, max_angle: Real) -> bool
+    // The two directions or a direction and the reverse of the other are nearer than `max_angle`.
+    ensures {
+        (a : specs.Alignment) × specs.IsAlignment v1 v2 max_angle a
+        × (result ≡ elim a [ | specs.Alignment.Neither ↦ false | _ ↦ true ])
+    }
+{
+    v1.is_parallel_to(v2, max_angle)
+}
+
+#[total]
+#[must_use]
+pub fn are_perpendicular(v1: Vec3, v2: Vec3, max_angle: Real) -> bool
+    // The angle is nearer to a quarter turn than `max_angle`. No answer is true for a vector of 1e-12 or shorter.
+    ensures {
+        (specs.long v1 && specs.long v2 ≡ false → result ≡ false)
+        × (specs.long v1 && specs.long v2 ≡ true
+            → (t : Float) × specs.IsBetween3 v1 v2 t × (result ≡ specs.is_square_angle t max_angle))
+    }
+{
+    v1.is_perpendicular_to(v2, max_angle)
+}
+
+#[total]
+#[must_use]
+pub fn map_to_1d(tol: Length, deriv: Vec3, natural_interval: &Extent1d) -> ParamTol
+    ensures { result ≡ specs.mapped tol deriv natural_interval.now }
+    // It is not negative, or it is a NaN.
+    ensures not_negative { specs.is_nan result.field-0 ≡ false → specs.le specs.zero result.field-0 ≡ true }
+{
+    let deriv_size = deriv.length();
+    ParamTol::new(if deriv_size < EFF_ZERO {
+        (natural_interval.length() / 100.0).abs()
+    } else {
+        (tol.mm() / deriv_size).abs()
+    })
+}

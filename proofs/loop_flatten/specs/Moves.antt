@@ -1,0 +1,137 @@
+-- What the loops of the code compute, in the order of the float operations.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.F64 use is_nan
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.loop_flatten.specs.Contracts use height
+from Rattle.loop_flatten.types use Flat, LoopPlane
+use Rattle.vectors.specs.Formulas as V
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, le, lt, of_int
+from RattleIntegers.Integer use pos
+from native.List use length
+from native.Bool use ltb
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A count as a float. It is exact up to 2^53.
+abbrev pub as_float : ℕ → Float
+as_float n = of_int binary64 (pos n)
+
+abbrev pub as_vec : Point3 Float → Vec3 Float
+as_vec p = record { x = p.x; y = p.y; z = p.z }
+
+abbrev pub origin : Vec3 Float
+origin = record { x = V.zero; y = V.zero; z = V.zero }
+
+-- ---- The plane of a ring. The definitions of the edges are the ones of `proofs/polygon`.
+
+-- The ring from its second point on, and then its first point.
+abbrev pub turned : {A : Type 0} → List A → List A
+turned [] = []
+turned (x ∷ xs) = xs ++ [ x ]
+
+abbrev pub paired : {A B : Type 0} → List A → List B → List (A × B)
+paired [] _ = []
+paired (_ ∷ _) [] = []
+paired (x ∷ xs) (y ∷ ys) = (x, y) ∷ paired xs ys
+
+-- Each point with the point after it. The last point comes before the first one.
+abbrev pub edges_of : {A : Type 0} → List A → List (A × A)
+edges_of ring = paired ring (turned ring)
+
+-- The sum of the corners over their number.
+abbrev pub centre : List (Point3 Float) → Point3 Float
+centre ring =
+    let sum = foldl (λ s p. V.plus s (as_vec p)) origin ring in
+    record { x = sum.x / as_float (length ring); y = sum.y / as_float (length ring); z = sum.z / as_float (length ring) }
+
+-- The cross product of two corners from `at`, added term by term.
+abbrev pub newell_step : Point3 Float → Vec3 Float → Point3 Float × Point3 Float → Vec3 Float
+newell_step at s (p, q) = record {
+  x = s.x + (V.gap p at).y * (V.gap q at).z - (V.gap p at).z * (V.gap q at).y;
+  y = s.y + (V.gap p at).z * (V.gap q at).x - (V.gap p at).x * (V.gap q at).z;
+  z = s.z + (V.gap p at).x * (V.gap q at).y - (V.gap p at).y * (V.gap q at).x
+}
+
+abbrev pub newell : Point3 Float → List (Point3 Float) → Vec3 Float
+newell at ring = foldl (newell_step at) origin (edges_of ring)
+
+-- 1e-9 as a float, by its bits.
+abbrev pub least_normal : Float
+least_normal = lit 4472406533629990549
+
+abbrev pub has_no_side : Vec3 Float → Bool
+has_no_side n = is_nan (V.length n) || le (V.length n) least_normal
+
+-- The plane that the code makes: none for less than three corners, or for a normal that is NaN or not longer than 1e-9.
+abbrev pub plane_of : List (Point3 Float) → Option LoopPlane
+plane_of ring =
+    let at = centre ring in
+    let n = newell at ring in
+    cond (ltb (length ring) 3 || has_no_side n) none (some (record { at = at; normal = V.divided n (V.length n) }))
+
+-- ---- The rounds of `settle`
+
+-- The point goes along the normal to the plane.
+abbrev pub projected : LoopPlane → Point3 Float → Point3 Float
+projected plane p = V.moved_back p (V.scaled plane.normal (height plane p))
+
+-- A sum of points and their number.
+abbrev pub Share : Type 0
+Share = Vec3 Float × ℕ
+
+abbrev pub nothing : Share
+nothing = (origin, 0)
+
+abbrev pub one_more : LoopPlane → Point3 Float → Share → Share
+one_more plane p s = (V.plus s.0 (as_vec (projected plane p)), s.1 +ℕ 1)
+
+-- One projection for each time that the ring has the corner `i`.
+abbrev pub ring_share : LoopPlane → (i : ℕ) → Point3 Float → Share → List ℕ → Share
+ring_share _ _ _ s [] = s
+ring_share plane i p s (j ∷ ring) = ring_share plane i p (cond (is_eq (nat_cmp j i)) (one_more plane p s) s) ring
+
+-- The projections of the corner `i`, which is now at `p`, onto the planes of all loops that have it.
+abbrev pub share : (i : ℕ) → Point3 Float → Share → List Flat → Share
+share _ _ s [] = s
+share i p s (l ∷ loops) = share i p (ring_share l.plane i p s l.ring) loops
+
+-- The mean of the projections. A corner without a loop stays.
+abbrev pub averaged : Share → Point3 Float → Point3 Float
+averaged (_, zero) p = p
+averaged (sum, suc n) _ = record { x = sum.x / as_float (suc n); y = sum.y / as_float (suc n); z = sum.z / as_float (suc n) }
+
+-- The largest size of a coordinate of a move, from `most` on. A NaN does not count.
+abbrev pub farther : Share → Point3 Float → Float → Float
+farther (_, zero) _ most = most
+farther (sum, suc n) p most =
+    greatest most (let d = V.gap (averaged (sum, suc n) p) p in V.largest d.x d.y d.z)
+
+-- One round: each corner goes to the mean of its projections. It depends only on its own place and its own loops.
+abbrev pub round_from : List Flat → (i : ℕ) → List (Point3 Float) → List (Point3 Float)
+round_from _ _ [] = []
+round_from loops i (p ∷ rest) = averaged (share i p nothing loops) p ∷ round_from loops (suc i) rest
+
+abbrev pub widest_from : List Flat → (i : ℕ) → Float → List (Point3 Float) → Float
+widest_from _ _ most [] = most
+widest_from loops i most (p ∷ rest) = widest_from loops (suc i) (farther (share i p nothing loops) p most) rest
+
+-- 1e-12 as a float, by its bits.
+abbrev pub still : Float
+still = lit 4427486594234968593
+
+-- No corner moves by 1e-12 or more along an axis in the round that starts at these places.
+abbrev pub is_still : List Flat → List (Point3 Float) → Bool
+is_still loops places = lt (widest_from loops 0 V.zero places) still
+
+-- At most `n` rounds. The first round without a large move is the last one.
+unfoldable pub settled : (n : ℕ) → List Flat → List (Point3 Float) → List (Point3 Float)
+settled zero _ places = places
+settled (suc n) loops places =
+    cond (is_still loops places) (round_from loops 0 places) (settled n loops (round_from loops 0 places))
+
+abbrev pub rounds : ℕ
+rounds = 500

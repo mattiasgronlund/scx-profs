@@ -1,20 +1,25 @@
 -- What `separation_lower`, `radius_upper` and `can_meet_ray` promise of the exact points.
-from RattleFloats.Ieee use Float, binary64, canonicalize
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, inf, nan
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
 from RattleFloats.Value use IsFinite, val
 from Rattle.core.specs.Numbers.F64.Methods use IsNextDown
 from Rattle.extents.specs.Contracts use Valid3
 from Rattle.extents.specs.Distances use Exact, In3, apart_squared
 from Rattle.extents.types use Extent3d
-from Rattle.interval.specs.Contracts use BoundsNorm
+from Rattle.interval.specs.Contracts use AllFinite, BoundsNorm, squares_of
 from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ
 from Rattle.interval.specs.Laws use SubsLaw
 from Rattle.interval.specs.Rounded use Magnitude
 from Rattle.interval.types use Ivl
+from Rattle.interval.specs.Ulps use NumberEnds
 from Rattle.vectors.types use Point3, Vec3
 from Rattle.vectors.specs.Contracts use FiniteP, FiniteV
-from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use abs, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use neg-≤-abs, ≤-abs
 from std.List use List, [], ◌∷◌
-from std.Path use ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst⁻¹, ◌≡◌
 
 abbrev pub exact : Point3 Float → Exact
 exact p = record { x = val p.x; y = val p.y; z = val p.z }
@@ -42,13 +47,18 @@ IsNearer e p r = Valid3 e → FiniteP p
 
 -- `m` is the size of an interval that holds each `x - c`.
 abbrev pub IsReach : (a b c m : Float) → Type 0
-IsReach a b c m = (i : Ivl) × SubsLaw (record { lo = a; hi = b }) (record { lo = c; hi = c }) i × Magnitude i m
+IsReach a b c m = (i : Ivl) × SubsLaw (record { lo = a; hi = b }) (record { lo = c; hi = c }) i
+    × NumberEnds i × Magnitude i m
 
 abbrev pub ReachesOver : Extent3d → Point3 Float → Float → Type 0
 ReachesOver e c r =
     (x : Float) × (y : Float) × (z : Float)
     × IsReach e.min.x e.max.x c.x x × IsReach e.min.y e.max.y c.y y × IsReach e.min.z e.max.z c.z z
     × BoundsNorm (x ∷ y ∷ z ∷ []) r
+
+-- `r` is not below the exact distance from the centre to each exact point of the box. `d` is a number not above this distance.
+abbrev pub IsNotBelow : Extent3d → Point3 Float → Float → Type 0
+IsNotBelow e c r = Valid3 e → FiniteP c → (q : Exact) (d : ℚ) → In3 e q → 𝟘 ≤ d → d * d ≤ apart_squared (exact c) q → AtMostQ r d
 
 -- The point at `t` of a ray meets a pair of planes. The parts are the origin, the direction and the two ends.
 abbrev pub Between : ℚ → Float × Float × Float × Float → Type 0
@@ -58,3 +68,62 @@ Between t (o, d, a, b) =
 abbrev pub Follows : ℚ → (lo hi : Float) → List (Float × Float × Float × Float) → Type 0
 Follows t lo hi [] = AtLeastQ lo t × AtMostQ hi t
 Follows t lo hi (s ∷ rest) = Between t s × Follows t lo hi rest
+
+-- ---- The upper bound
+
+-- A finite end is not above `d`, and the difference with the centre is between the ends of the interval.
+at_least : (x : Float) (q : ℚ) → IsFinite x → val x ≤ q → AtLeastQ x q
+unfolding AtLeastQ ◌≤◌
+at_least (fin _ _ _) _ _ h = h
+at_least (inf _) _ never _ = absurd never
+at_least (nan _ _ _) _ never _ = absurd never
+
+at_most : (x : Float) (q : ℚ) → IsFinite x → q ≤ val x → AtMostQ x q
+unfolding AtMostQ ◌≤◌
+at_most (fin _ _ _) _ _ h = h
+at_most (inf _) _ never _ = absurd never
+at_most (nan _ _ _) _ never _ = absurd never
+
+most_finite : (x : Float) (q : ℚ) → IsFinite x → AtMostQ x q → q ≤ val x
+unfolding AtMostQ ◌≤◌
+most_finite (fin _ _ _) _ _ h = h
+most_finite (inf _) _ never _ = absurd never
+most_finite (nan _ _ _) _ never _ = absurd never
+
+finite_or : (x : Float) → IsFinite x ⊎ (¬ IsFinite x)
+finite_or (fin _ _ _) = inl tt
+finite_or (inf _) = inr λ never. never
+finite_or (nan _ _ _) = inr λ never. never
+
+axis_over : (a b c m : Float) (q : ℚ) → IsReach a b c m → IsFinite a → IsFinite b → IsFinite c → val a ≤ q → q ≤ val b → IsFinite m
+    → (val c - q) * (val c - q) ≤ val m * val m
+axis_over a b c m q (i, subs, ends, size) A B C low high M =
+    let self_low : val c ≤ val c = lin tt (reify atom) unfold follows in tt in
+    let held = subs q (val c) (at_least a q A low, at_most b q B high)
+      (at_least c (val c) C self_low, at_most c (val c) C self_low) in
+    let over = most_finite m _ M (size ends.0 ends.1 _ held) in
+    let v = q - val c in
+    let one : 𝟘 ≤ val m - v = lin (over & ≤-abs ℚ_algebra v) (reify atom) unfold follows in tt in
+    let two : 𝟘 ≤ val m + v = lin (over & neg-≤-abs ℚ_algebra v) (reify atom) unfold follows in tt in
+    lin (one ✕ two) (reify atom) unfold follows in tt
+
+pub not_below : (e : Extent3d) (c : Point3 Float) (r : Float) → ReachesOver e c r → IsNotBelow e c r
+unfolding squares_of AllFinite AtMostQ
+not_below e c r (x, y, z, X, Y, Z, bound) (vx, vy, vz) (cx, cy, cz) q d (qx, qy, qz) d0 d_low =
+    elim (finite_or x) [
+      | inr bad ↦ lost λ all. bad all.0
+      | inl fx ↦ elim (finite_or y) [
+          | inr bad ↦ lost λ all. bad all.1.0
+          | inl fy ↦ elim (finite_or z) [
+              | inr bad ↦ lost λ all. bad all.1.1.0
+              | inl fz ↦
+                  let ax = axis_over _ _ _ x q.x X vx.0 vx.1 cx qx.0 qx.1 fx in
+                  let ay = axis_over _ _ _ y q.y Y vy.0 vy.1 cy qy.0 qy.1 fy in
+                  let az = axis_over _ _ _ z q.z Z vz.0 vz.1 cz qz.0 qz.1 fz in
+                  bound.0 d d0 (lin (d_low & ax & ay & az) (reify atom) unfold follows in tt)
+            ]
+        ]
+    ]
+  where
+    lost : ¬ AllFinite (x ∷ y ∷ z ∷ []) → AtMostQ r d
+    lost bad = subst⁻¹ (λ r. AtMostQ r d) (bound.1 bad) tt

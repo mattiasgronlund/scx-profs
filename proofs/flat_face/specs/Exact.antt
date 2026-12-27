@@ -1,0 +1,255 @@
+-- How far the rounded results are from the exact geometry. `M` is a limit for the size of the coordinates.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.affine.specs.Formulas use point_of
+from Rattle.affine.specs.Contracts use GoodFrame
+from Rattle.affine.types use Frame
+from Rattle.datum.specs.Formulas use level
+from Rattle.extents.types use Extent2d
+from Rattle.flat_face.specs.Contracts use Any, Each, Fine
+from Rattle.flat_face.specs.Formulas use anchor, facing_side, flush_target
+from Rattle.flat_face.types use FaceOntoPlane, FlatOutline, FlushTarget, Rim
+from Rattle.vectors.specs.Contracts use FiniteP
+from Rattle.vectors.specs.Formulas use cross, dot, scaled_length, unit
+from Rattle.vectors.specs.Promises use Reaches
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Option, Some
+from reals.Analysis.Atan use atan2, norm
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as Reals
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The coordinates are finite, and their size is at most `M`.
+abbrev pub Sized : ℚ → Point3 Float → Type 0
+Sized M p = FiniteP p × (abs (val p.x) ≤ M) × (abs (val p.y) ≤ M) × (abs (val p.z) ≤ M)
+
+-- For coordinates up to this size nothing overflows. Above about 2^1023 the difference of two coordinates can be infinite:
+-- for 1e308 and -1e308 it is.
+abbrev pub most : ℚ
+most = nat (2 ^ 988)
+
+abbrev pub exact_dot : Vec3 Float → Vec3 Float → ℚ
+exact_dot a b = val a.x * val b.x + val a.y * val b.y + val a.z * val b.z
+
+-- The exact height of `p` over the plane through `o` with the normal `u`, times the exact length of `u`. That length is 1
+-- within 2^-49 for a `Fine` vector.
+abbrev pub height : Vec3 Float → Point3 Float → Point3 Float → ℚ
+height u o p = val u.x * (val p.x - val o.x) + val u.y * (val p.y - val o.y) + val u.z * (val p.z - val o.z)
+
+-- The error of a computed height.
+abbrev pub height_error : ℚ → ℚ
+height_error M = 1 // (2 ^ 47) * M + 1 // (2 ^ 990)
+
+-- The error of the computed cosine of two `Fine` vectors.
+abbrev pub cosine_error : ℚ
+cosine_error = 1 // (2 ^ 50)
+
+-- ---- The gap of two faces
+
+-- The gap is the exact height of the moved anchor over the plane of the target.
+abbrev pub NearGap : FlatOutline → Vec3 Float → FlushTarget → Option Float → Type 0
+NearGap o by t None = Unit {0}
+NearGap o by t (Some d) =
+    let n = t.plane.z.field-0 in
+    (M : ℚ) (p : Point3 Float) → M ≤ most → Fine n → anchor o ≡ Some p
+    → Sized M p → Sized M (point_of by) → Sized M t.plane.origin
+    → abs (val d - (height n t.plane.origin p + exact_dot n by)) ≤ 3 // (2 ^ 48) * M + 1 // (2 ^ 990)
+
+-- ---- The test of a point and a normal
+
+-- The exact cosine is above the limit and the exact height is not above its limit, within the two errors. For `false` one of
+-- the two is not so.
+abbrev pub Looks : Vec3 Float → Vec3 Float → ℚ → Float → Float → ℚ → Bool → Type 0
+Looks n z h least_cos highest e true = (val least_cos - cosine_error < exact_dot n z) × (abs h ≤ val highest + e)
+Looks n z h least_cos highest e false = (exact_dot n z ≤ val least_cos + cosine_error) ⊎ (val highest - e < abs h)
+
+abbrev pub NearLooks : Frame → Point3 Float → UnitVec3 → Float → Float → Bool → Type 0
+NearLooks f p n least_cos highest result =
+    (M : ℚ) → M ≤ most → Fine n.field-0 → Fine f.z.field-0 → Sized M p → Sized M f.origin → IsFinite least_cos → IsFinite highest
+    → Looks n.field-0 f.z.field-0 (height f.z.field-0 f.origin p) least_cos highest (height_error M) result
+
+-- ---- The motion
+
+-- The exact cross product of `a` and `b`, one component each.
+abbrev pub cross_x : Vec3 Float → Vec3 Float → ℚ
+cross_x a b = val a.y * val b.z - val a.z * val b.y
+
+abbrev pub cross_y : Vec3 Float → Vec3 Float → ℚ
+cross_y a b = val a.z * val b.x - val a.x * val b.z
+
+abbrev pub cross_z : Vec3 Float → Vec3 Float → ℚ
+cross_z a b = val a.x * val b.y - val a.y * val b.x
+
+-- The vector `u` times `L` is the exact cross product of `a` and `b`, and `L` is its length. As `L` is at least 2^-15, `u` is
+-- within 2^-34 of the exact unit vector.
+abbrev pub IsAxis : Vec3 Float → ℚ → Vec3 Float → Vec3 Float → Type 0
+IsAxis u L a b =
+    (1 // (2 ^ 15) ≤ L)
+    × (abs (L * L - (cross_x a b * cross_x a b + cross_y a b * cross_y a b + cross_z a b * cross_z a b)) ≤ 1 // (2 ^ 48))
+    × (abs (val u.x * L - cross_x a b) ≤ 1 // (2 ^ 49)) × (abs (val u.y * L - cross_y a b) ≤ 1 // (2 ^ 49))
+    × (abs (val u.z * L - cross_z a b) ≤ 1 // (2 ^ 49))
+
+-- The exact length of the cross product.
+abbrev pub exact_sine : Vec3 Float → Vec3 Float → ℝ
+exact_sine a b = sqrt (Reals.rat (cross_x a b * cross_x a b + cross_y a b * cross_y a b + cross_z a b * cross_z a b))
+
+-- The computed angle is within 2^-31 of the exact angle from `a` to `b`. The exact angle is `atan2` of the exact length of the
+-- cross product and the exact scalar product. That `atan2` has a value because the sum `C + norm C S` is above 0.
+abbrev pub NearTurn : Vec3 Float → Vec3 Float → Float → Type 0
+NearTurn a b angle =
+    let C = Reals.rat {R = ℝ} (exact_dot a b) in
+    (h : Reals.◌<◌ Reals.𝟘 (Reals.◌+◌ C (norm C (exact_sine a b))))
+    × Reals.◌≤±◌ (Reals.◌-◌ (Reals.rat (val angle)) (atan2 (exact_sine a b) C h)) (Reals.rat (1 // (2 ^ 31)))
+
+-- An offset is the exact height of the target over the face, and the exact cosine of the two normals is within 1e-9 of 1 or
+-- -1. For a turn the exact cosine is not that near, the side of the target is the one that the face looks to, and the move is
+-- along the normal of the target, by the exact height of the target. All numbers are within the rounding errors. The angle is
+-- within 2^-31 of the exact angle.
+abbrev pub NearMotion : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+NearMotion at n t None = ⊥
+NearMotion at n t (Some (FaceOntoPlane.Offset d)) =
+    (𝟙 - 1 // (10 ^ 9) - 1 // (2 ^ 49) ≤ abs (exact_dot n.field-0 t.z.field-0))
+    × ((M : ℚ) → M ≤ most → Sized M at → Sized M t.origin
+      → abs (val d - height n.field-0 at t.origin) ≤ height_error M)
+NearMotion at n t (Some (FaceOntoPlane.Turn _ axis angle translate)) =
+    let to = facing_side n.field-0 t.z.field-0 in
+    (abs (exact_dot n.field-0 t.z.field-0) ≤ 𝟙 - 1 // (10 ^ 9) + 1 // (2 ^ 49)) × (neg (1 // (2 ^ 50)) ≤ exact_dot n.field-0 to)
+    × (abs (val (dot n.field-0 to) - exact_dot n.field-0 to) ≤ 1 // (2 ^ 50))
+    × IsAxis axis.field-0 (val (scaled_length (cross n.field-0 to))) n.field-0 to
+    × NearTurn n.field-0 to angle
+    × ((M : ℚ) → M ≤ most → Sized M at → Sized M t.origin
+      → (abs (val translate.x - val to.x * height to at t.origin) ≤ nat 2 * height_error M)
+        × (abs (val translate.y - val to.y * height to at t.origin) ≤ nat 2 * height_error M)
+        × (abs (val translate.z - val to.z * height to at t.origin) ≤ nat 2 * height_error M))
+
+abbrev pub MovesNear : Point3 Float → UnitVec3 → Frame → Option FaceOntoPlane → Type 0
+MovesNear at n t result = FiniteP at → Fine n.field-0 → Fine t.z.field-0 → NearMotion at n t result
+
+-- ---- The plane of an outline
+
+-- The normal of the plane times `L` is the normal of the outline, and `L` is the length of that normal: the two directions
+-- are the same within the part 2^-50 of each component.
+abbrev pub SameDirection : Vec3 Float → Vec3 Float → Type 0
+SameDirection z n =
+    (L : ℚ) × (𝟘 ≤ L) × (abs (L * L - exact_dot n n) ≤ 1 // (2 ^ 47) * exact_dot n n)
+    × Reaches (1 // (2 ^ 50)) (1 // (2 ^ 980) * L) z L n
+
+-- `x` times `L` is the part of the vector `(a, b, c)` that is square to `z`, within 2^-43. For the exact unit vector `z`, that
+-- part is the vector minus its projection on `z`.
+abbrev pub IsFirst : (x z : Vec3 Float) → (a b c : ℚ) → Type 0
+IsFirst x z a b c =
+    let s = exact_dot z z in
+    let d = val z.x * a + val z.y * b + val z.z * c in
+    (L : ℚ) × (𝟘 ≤ L) × (abs (val x.x * L - (a * s - d * val z.x)) ≤ 1 // (2 ^ 43))
+    × (abs (val x.y * L - (b * s - d * val z.y)) ≤ 1 // (2 ^ 43)) × (abs (val x.z * L - (c * s - d * val z.z)) ≤ 1 // (2 ^ 43))
+
+-- The first axis has the direction of the world axis x for a normal that is almost vertical, else that of `(0, 0, 1) × z`.
+abbrev pub FirstAxis : Vec3 Float → Vec3 Float → Vec3 Float → Type 0
+FirstAxis x z n =
+    ((lt level (Ops.abs (unit n).z) ≡ true) × IsFirst x z 𝟙 𝟘 𝟘)
+    ⊎ ((lt level (Ops.abs (unit n).z) ≡ false) × IsFirst x z (neg (val z.y)) (val z.x) 𝟘)
+
+abbrev pub NearPlane : FlatOutline → Option Frame → Type 0
+NearPlane o None = Unit {0}
+NearPlane o (Some f) = SameDirection f.z.field-0 o.normal.field-0 × FirstAxis f.x.field-0 f.z.field-0 o.normal.field-0
+
+-- ---- The moved outline
+
+-- Each finite coordinate is the exact sum, within the part 2^-53 of it.
+abbrev pub MovedNear : Vec3 Float → Point3 Float → Point3 Float → Type 0
+MovedNear by p q =
+    (IsFinite q.x → abs (val q.x - (val p.x + val by.x)) ≤ 1 // (2 ^ 53) * abs (val p.x + val by.x) + 1 // (2 ^ 1000))
+    × (IsFinite q.y → abs (val q.y - (val p.y + val by.y)) ≤ 1 // (2 ^ 53) * abs (val p.y + val by.y) + 1 // (2 ^ 1000))
+    × (IsFinite q.z → abs (val q.z - (val p.z + val by.z)) ≤ 1 // (2 ^ 53) * abs (val p.z + val by.z) + 1 // (2 ^ 1000))
+
+-- The two lists have the same length, and each pair has the property.
+abbrev pub Pairs : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Pairs R [] [] = Unit {0}
+Pairs R (a ∷ rest) (b ∷ bs) = R a b × Pairs R rest bs
+Pairs R [] (_ ∷ _) = ⊥
+Pairs R (_ ∷ _) [] = ⊥
+
+abbrev pub NearMoved : FlatOutline → Vec3 Float → FlatOutline → Type 0
+NearMoved o by m =
+    (m.normal ≡ o.normal) × Pairs (MovedNear by) o.points m.points
+    × Pairs (λ r s. MovedNear by r.centre s.centre × (s.radius ≡ r.radius)) o.rims m.rims
+
+-- ---- The shadow
+
+-- The exact second coordinate of a point in a frame. The second axis is the exact cross product of the third and the first.
+abbrev pub across : Frame → Point3 Float → ℚ
+across f p =
+    let z = f.z.field-0 in
+    let x = f.x.field-0 in
+    cross_x z x * (val p.x - val f.origin.x) + cross_y z x * (val p.y - val f.origin.y) + cross_z z x * (val p.z - val f.origin.z)
+
+-- The exact points that the box is made from: each point, and the two corners of the square about each rim.
+abbrev pub exact_corners : Frame → List Rim → List (ℚ × ℚ)
+exact_corners f [] = []
+exact_corners f (r ∷ rs) =
+    let u = height f.x.field-0 f.origin r.centre in
+    let v = across f r.centre in
+    (u - val r.radius, v - val r.radius) ∷ (u + val r.radius, v + val r.radius) ∷ exact_corners f rs
+
+abbrev pub exact_cover : Frame → List (Point3 Float) → List Rim → List (ℚ × ℚ)
+exact_cover f [] rs = exact_corners f rs
+exact_cover f (p ∷ ps) rs = (height f.x.field-0 f.origin p, across f p) ∷ exact_cover f ps rs
+
+abbrev pub shadow_error : ℚ → ℚ
+shadow_error M = 1 // (2 ^ 45) * M + 1 // (2 ^ 990)
+
+-- The box of the exact points: it holds all of them, and each side is the coordinate of one of them, within `e`.
+abbrev pub TightNear : ℚ → List (ℚ × ℚ) → Extent2d → Type 0
+TightNear e qs b =
+    Each (λ q. (val b.min.x - e ≤ q.0) × (q.0 ≤ val b.max.x + e) × (val b.min.y - e ≤ q.1) × (q.1 ≤ val b.max.y + e)) qs
+    × Any (λ q. abs (val b.min.x - q.0) ≤ e) qs × Any (λ q. abs (val b.max.x - q.0) ≤ e) qs
+    × Any (λ q. abs (val b.min.y - q.1) ≤ e) qs × Any (λ q. abs (val b.max.y - q.1) ≤ e) qs
+
+abbrev pub SizedRim : ℚ → Rim → Type 0
+SizedRim M r = Sized M r.centre × IsFinite r.radius × (abs (val r.radius) ≤ M)
+
+abbrev pub SizedOutline : ℚ → FlatOutline → Type 0
+SizedOutline M o = Each (Sized M) o.points × Each (SizedRim M) o.rims
+
+-- Such an outline has a shadow if it has a point or a rim, and the shadow is the exact box within the error.
+abbrev pub NearShadow : FlatOutline → Frame → Option Extent2d → Type 0
+NearShadow o f None = (M : ℚ) → M ≤ most → GoodFrame f → Sized M f.origin → SizedOutline M o → (o.points ≡ []) × (o.rims ≡ [])
+NearShadow o f (Some b) =
+    (M : ℚ) → M ≤ most → GoodFrame f → Sized M f.origin → SizedOutline M o → TightNear (shadow_error M) (exact_cover f o.points o.rims) b
+
+-- The plane and the shadow of a target are near the exact ones.
+abbrev pub NearTarget : FlatOutline → Option FlushTarget → Type 0
+NearTarget o None = Unit {0}
+NearTarget o (Some t) = NearPlane o (Some t.plane) × NearShadow o t.plane (Some t.shadow)
+
+-- ---- The centre
+
+abbrev pub SizedBox : ℚ → Extent2d → Type 0
+SizedBox M b = (abs (val b.min.x) ≤ M) × (abs (val b.min.y) ≤ M) × (abs (val b.max.x) ≤ M) × (abs (val b.max.y) ≤ M)
+
+-- The point `p` is the exact middle of the box in the plane of the frame, within `e`.
+abbrev pub IsMiddle : ℚ → FlushTarget → Point3 Float → Type 0
+IsMiddle e t p =
+    let o = t.plane.origin in
+    let x = t.plane.x.field-0 in
+    let z = t.plane.z.field-0 in
+    let u = 1 // 2 * (val t.shadow.min.x + val t.shadow.max.x) in
+    let v = 1 // 2 * (val t.shadow.min.y + val t.shadow.max.y) in
+    (abs (val p.x - (val o.x + (val x.x * u + cross_x z x * v))) ≤ e)
+    × (abs (val p.y - (val o.y + (val x.y * u + cross_y z x * v))) ≤ e)
+    × (abs (val p.z - (val o.z + (val x.z * u + cross_z z x * v))) ≤ e)
+
+-- An outline whose target is not too large has a centre.
+abbrev pub NearCentre : FlatOutline → Option (Point3 Float) → Type 0
+NearCentre o None = (t : FlushTarget) (M : ℚ) → flush_target o ≡ Some t → M ≤ most → Sized M t.plane.origin → SizedBox M t.shadow → ⊥
+NearCentre o (Some p) =
+    (t : FlushTarget) (M : ℚ) → flush_target o ≡ Some t → M ≤ most → Sized M t.plane.origin → SizedBox M t.shadow
+    → IsMiddle (height_error M) t p

@@ -129,7 +129,7 @@ UNIT = Unit(
     part=True,
     different={
         ("lib", "det3"): ("bernstein", "it is the same, and it calls `Bernstein2::mul`"),
-        ("lib", "Bernstein2::mul_within"): ("bernstein", "`get_mut(i..i + other.c.len())` stands for `get_mut(i..)`, and Rattle does not have the case `core::ptr::eq(self, other)`, which only saves the second call of `bicubic`"),
+        ("lib", "Bernstein2::mul_within"): ("bernstein", "`get_mut(i..i + other.c.len())` stands for `get_mut(i..)`: the row then has no place past the end of the `zip`, whose contract does not say that such a place keeps its value. The `debug_assert!` before it, which the proof shows, says that the row fits. `other.bicubic()` stands for the `if` with `core::ptr::eq(self, other)`, which only saves that call: in a contract a reference has no address"),
         ("lib", "det4_minors"): ("bernstein", "it is the same, and it calls `det3`"),
         ("lib", "Bernstein2::mul"): ("bernstein", "it is the same, and it calls `Bernstein2::mul_within`"),
         ("lib", "Bernstein2::mul_wide"): ("bernstein", "it is the same, and it calls `Bernstein2::mul_within`"),
