@@ -1,10 +1,12 @@
 //! The smallest ball that holds points: `crates/scx-algo/src/geom/ball.rs`.
 //!
-//! `Ball::enclosing`, `through`, `smallest_holding` and `shuffle` are not here yet.
+//! The rounding stops a proof that the ball holds all points and is the smallest.
 
 use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use std::vec::Vec;
 
-use vectors::Point3;
+use vectors::{Point3, Vec3};
 
 use crate::{TWO, ZERO};
 
@@ -22,6 +24,47 @@ const FLAT: Real = 1e-14;
 const THIN: Real = 1e-7;
 
 impl Ball {
+    // `None` exactly when no point is finite. The radius is a number that is not negative.
+    #[total]
+    pub fn enclosing(points: &[Point3]) -> Option<Ball>
+        ensures refuses { result ≡ None ↔ specs.finite_points points.now ≡ [] }
+        ensures finds { specs.HasRadius result }
+    {
+        let mut p: Vec<Point3> = points.iter().copied().filter(|q| q.is_finite()).collect();
+        shuffle(&mut p);
+        let mut ball = Ball {
+            center: *p.first()?,
+            radius: 0.0,
+        };
+        for (i, &pi) in p.iter().enumerate().skip(1) {
+            if ball.holds(pi) {
+                continue;
+            }
+            ball = Ball {
+                center: pi,
+                radius: 0.0,
+            };
+            for (j, &pj) in p.iter().enumerate().take(i) {
+                if ball.holds(pj) {
+                    continue;
+                }
+                ball = through(&[pi, pj]);
+                for (k, &pk) in p.iter().enumerate().take(j) {
+                    if ball.holds(pk) {
+                        continue;
+                    }
+                    ball = through(&[pi, pj, pk]);
+                    for &pl in p.iter().take(k) {
+                        if !ball.holds(pl) {
+                            ball = through(&[pi, pj, pk, pl]);
+                        }
+                    }
+                }
+            }
+        }
+        Some(ball)
+    }
+
     // The formula, in this order of operations.
     #[total]
     pub fn diameter(&self) -> Real
@@ -37,6 +80,24 @@ impl Ball {
     {
         p.distance(self.center)
             <= self.radius + ROUNDING * (self.radius + self.center.to_vec().length())
+    }
+}
+
+// The ball about its centre that reaches the farthest of `r`. The centre is the exact one where that has a formula.
+#[total]
+fn through(r: &[Point3]) -> Ball
+    ensures reaches { result ≡ specs.with_center result.center r.now }
+    ensures exact { specs.IsAt (specs.exact_center r.now) result.center }
+{
+    let exact = match r {
+        [a, b] => Some(a.midpoint(*b)),
+        [o, b, c] => circumcentre3(*o, *b, *c),
+        [o, b, c, d] => circumcentre4(*o, *b, *c, *d),
+        _ => None,
+    };
+    match exact {
+        Some(center) => with_center(center, r),
+        None => smallest_holding(r),
     }
 }
 
@@ -82,5 +143,49 @@ fn circumcentre4(o: Point3, b: Point3, c: Point3, d: Point3) -> Option<Point3>
         )
     } else {
         None
+    }
+}
+
+// The ball holds all of `r` by its own test, or it is the ball about the mean.
+#[total]
+fn smallest_holding(r: &[Point3]) -> Ball
+    ensures reaches { result ≡ specs.with_center result.center r.now }
+    ensures holds { specs.holds_all result r.now ≡ true ⊎ result.center ≡ specs.mean r.now }
+{
+    let mut best: Option<Ball> = None;
+    let mut consider = |ball: Ball| {
+        if r.iter().all(|q| ball.holds(*q)) && best.is_none_or(|b| ball.radius < b.radius) {
+            best = Some(ball);
+        }
+    };
+    for (i, &a) in r.iter().enumerate() {
+        for (j, &b) in r.iter().enumerate().skip(i + 1) {
+            consider(with_center(a.midpoint(b), r));
+            for &c in r.iter().skip(j + 1) {
+                if let Some(c) = circumcentre3(a, b, c) {
+                    consider(with_center(c, r));
+                }
+            }
+        }
+    }
+    best.unwrap_or_else(|| {
+        let sum = r.iter().fold(Vec3::ZERO, |s, q| s + q.to_vec());
+        with_center((sum / <usize as FloatCast<Real>>::cast(r.len().max(1))).to_point(), r)
+    })
+}
+
+// The same points in another order.
+#[total]
+fn shuffle(p: &mut [Point3])
+    ensures { specs.Shuffled p.new p.old }
+{
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    for i in (1..p.len()).rev() {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        p.swap(i, (z % (i as u64 + 1)) as usize);
     }
 }

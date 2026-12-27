@@ -44,11 +44,15 @@ UNIT = Unit(
     | {("polyline_rt", n): "lib" for n in ("MINUS_ZERO", "ZERO")}
     | {("ball_rt", n): "lib" for n in ("TWO", "ZERO")},
     functions={
+        ("ball_rt", "Ball::enclosing"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
+        ("ball_rt", "through"): "ball",
         ("ball_rt", "with_center"): "ball",
         ("ball_rt", "circumcentre3"): "ball",
         ("ball_rt", "circumcentre4"): "ball",
+        ("ball_rt", "smallest_holding"): "ball",
+        ("ball_rt", "shuffle"): "ball",
         ("line_rt", "line_line_closest_point"): "line",
         ("line_rt", "line_plane_intersect"): "line",
         ("line_rt", "line_plane_intersect_uv"): "line",
@@ -114,7 +118,8 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
         " pub mod ball; pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
         " type Real = MaybeNan<f64>;",
-        "ball_rt": "use core::num::MaybeNan; use vectors::Point3; use crate::{TWO, ZERO}; type Real = MaybeNan<f64>;"
+        "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{Point3, Vec3};"
+        " use crate::{TWO, ZERO}; type Real = MaybeNan<f64>;"
         " const FLAT: Real = 1e-14; const THIN: Real = 1e-7;",
         "line_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, Vec3};"
         " pub use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
@@ -138,7 +143,6 @@ UNIT = Unit(
         " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
     },
     left_out={
-        "ball": ("fn Ball::enclosing", "fn through", "fn smallest_holding", "fn shuffle"),
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
         "polyline": ("fn loop_turn", "fn simplify", "fn simplify_indices"),
     },
