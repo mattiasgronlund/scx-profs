@@ -8,7 +8,8 @@ from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists
 from Rattle.core.specs.Lemmas.Traits.Listing.Items use enumerated, items, skipped, taken
 from Rattle.core.specs.Traits.Iterator use Counting, Enumerates, Enumerating, Lifted, Limits, Skips, Steps, YieldsFirstBy
 from Rattle.geom.crate.proofs.Thinning use AllPass
-from Rattle.geom.specs use farness, infinity, nth, numbered, segment_distance
+from Rattle.geom.specs use IsSplit, apart_from, farness, infinity, nth, numbered, segment_distance
+from Rattle.vectors.specs use zero
 from Rattle.vectors.types use Point3
 from RattleFloats.Ieee use Float, fin, inf, is_nan, le, lt, nan
 from RattleLanguage.Options use pair_up
@@ -109,19 +110,29 @@ not_above x y one two under = known _ (le_of_not-lt x y (grind_qf) (grind_qf) (g
 pub below_too : (x y : Float) → lt x y ≡ true → le x y ≡ true
 below_too x y under = grind_qf
 
+-- What is at most `y` is below what is above `y`.
+under_lt : (x y z : Float) → is_nan x ≡ false → is_nan z ≡ false → le x y ≡ true → lt y z ≡ true → lt x z ≡ true
+under_lt x y z one two first second = by_case (lt x z) refl
+  where
+    strict : lt y z ≡ true → le z y ≡ true → ⊥
+    strict above back = grind_qf
+    by_case : (b : Bool) → lt x z ≡ b → lt x z ≡ true
+    by_case true is = is
+    by_case false is = absurd (strict second (trans_le z x y (not_above x z one two is) first))
+
 pub farness_number : (d : Float) → is_nan (farness d) ≡ false
 farness_number (nan _ _ _) = refl
 farness_number (inf _) = refl
 farness_number (fin _ _ _) = refl
 
-abbrev pub apart_at : List (Point3 Float) → ℕ → ℕ → ℕ → Float
-apart_at points a b j = farness (segment_distance (nth points a) (nth points b) (nth points j)).0
-
--- `far` is a point strictly between, and no earlier one is farther.
+-- `far` is a point strictly between, and no earlier one is farther. Each point before `far` is nearer. The start value is not
+-- above zero.
 abbrev pub Farthest : List (Point3 Float) → ℕ → ℕ → ℕ × Float → ℕ → Type 0
 Farthest points a b far k =
     (a < far.0) × (far.0 < b) × (is_nan far.1 ≡ false)
-    × ((j : ℕ) → a < j → j < k → j < b → le (apart_at points a b j) far.1 ≡ true)
+    × ((j : ℕ) → a < j → j < k → j < b → le (apart_from points a b j) far.1 ≡ true)
+    × ((far.1 ≡ apart_from points a b far.0) ⊎ (le far.1 zero ≡ true))
+    × ((j : ℕ) → a < j → j < far.0 → lt (apart_from points a b j) far.1 ≡ true) × (far.0 ≤ k)
 
 -- The walk stands at `k`.
 abbrev pub Walks : List (Point3 Float) → ℕ → ℕ → Row → ℕ × Float → Type 0
@@ -130,30 +141,41 @@ Walks points a b at far =
     → (k : ℕ) × (all_places points (a + 1) b fits).Has at (drop k (take b (numbered 0 points))) × (a < k) × Farthest points a b far k
 
 pub farther : (points : List (Point3 Float)) (a b k : ℕ) (far next : ℕ × Float) (d : Float) → Farthest points a b far k
-    → a < k → k < b → d ≡ apart_at points a b k
+    → a < k → k < b → d ≡ apart_from points a b k
     → ((lt far.1 d ≡ true) × (next.0 ≡ k) × (next.1 ≡ d)) ⊎ ((lt far.1 d ≡ false) × (next.0 ≡ far.0) × (next.1 ≡ far.1))
     → Farthest points a b next (suc k)
-farther points a b k far next d (above, below, number, so_far) after before is (inl (more, index, value)) =
+farther points a b k far next d (above, below, number, so_far, found, nearer, seen_far) after before is (inl (more, index, value)) =
     (omega only (index, after), omega only (index, before), ap is_nan (value ∙ is) ∙ farness_number _,
       λ j from to inside. elim (last_or j to) [
         | inl earlier ↦
             trans_le _ far.1 next.1 (so_far j from earlier inside) (subst (λ x. le far.1 x ≡ true) (sym value) (below_too far.1 d more))
-        | inr same ↦ grind_qf only (value, is, same, self_le (apart_at points a b k) (farness_number _))
-      ])
+        | inr same ↦ grind_qf only (value, is, same, self_le (apart_from points a b k) (farness_number _))
+      ],
+      inl (value ∙ is ∙ ap (apart_from points a b) (sym index)),
+      (λ j from to. subst (λ x. lt (apart_from points a b j) x ≡ true) (sym value)
+        (under_lt (apart_from points a b j) far.1 d (farness_number _) (ap is_nan is ∙ farness_number _)
+          (so_far j from (omega only (to, index)) (omega only (to, index, before))) more)),
+      omega only index)
   where
     last_or : (j : ℕ) → j < suc k → (j < k) ⊎ (j ≡ k)
     last_or j less = omega
     self_le : (x : Float) → is_nan x ≡ false → le x x ≡ true
     self_le x is_number = not_above x x is_number is_number (grind_qf)
-farther points a b k far next d (above, below, number, so_far) after before is (inr (less, index, value)) =
+farther points a b k far next d (above, below, number, so_far, found, nearer, seen_far) after before is (inr (less, index, value)) =
     (omega only (index, above), omega only (index, below), ap is_nan value ∙ number,
       λ j from to inside. elim (last_or j to) [
-        | inl earlier ↦ subst (λ x. le (apart_at points a b j) x ≡ true) (sym value) (so_far j from earlier inside)
+        | inl earlier ↦ subst (λ x. le (apart_from points a b j) x ≡ true) (sym value) (so_far j from earlier inside)
         | inr same ↦
-            subst (λ i. le (apart_at points a b i) next.1 ≡ true) (sym same)
-              (subst (λ x. le (apart_at points a b k) x ≡ true) (sym value)
-                (not_above far.1 (apart_at points a b k) number (farness_number _) (ap (lt far.1) (sym is) ∙ less)))
-      ])
+            subst (λ i. le (apart_from points a b i) next.1 ≡ true) (sym same)
+              (subst (λ x. le (apart_from points a b k) x ≡ true) (sym value)
+                (not_above far.1 (apart_from points a b k) number (farness_number _) (ap (lt far.1) (sym is) ∙ less)))
+      ],
+      (elim found [
+        | inl at ↦ inl (value ∙ at ∙ ap (apart_from points a b) (sym index))
+        | inr low ↦ inr (subst (λ x. le x zero ≡ true) (sym value) low)
+      ]),
+      (λ j from to. subst (λ x. lt (apart_from points a b j) x ≡ true) (sym value) (nearer j from (omega only (to, index)))),
+      omega only (index, seen_far))
   where
     last_or : (j : ℕ) → j < suc k → (j < k) ⊎ (j ≡ k)
     last_or j less = omega
@@ -161,5 +183,17 @@ farther points a b k far next d (above, below, number, so_far) after before is (
 -- If the farthest point is within the tolerance, all are.
 pub all_near : (points : List (Point3 Float)) (tol : Float) (a b k : ℕ) (far : ℕ × Float) → Farthest points a b far k → b ≤ k
     → is_nan tol ≡ false → lt tol far.1 ≡ false → AllPass points tol a b
-all_near points tol a b k far (above, below, number, so_far) done tol_number near = λ j from to.
-    trans_le (apart_at points a b j) far.1 tol (so_far j from (omega only (to, done)) to) (not_above tol far.1 tol_number number near)
+all_near points tol a b k far (above, below, number, so_far, _, _, _) done tol_number near = λ j from to.
+    trans_le (apart_from points a b j) far.1 tol (so_far j from (omega only (to, done)) to) (not_above tol far.1 tol_number number near)
+
+-- If the farthest point is not within the tolerance, it is a split.
+pub is_split : (points : List (Point3 Float)) (tol : Float) (a b k : ℕ) (far : ℕ × Float) → Farthest points a b far k → b ≤ k
+    → le tol zero ≡ false → lt tol far.1 ≡ true → IsSplit points tol a b far.0
+is_split points tol a b k far (above, below, number, so_far, found, nearer, _) done positive fails =
+    let is : far.1 ≡ apart_from points a b far.0 = elim found [
+        | inl at ↦ at
+        | inr low ↦ absurd (grind_qf only (positive, trans_le tol far.1 zero (below_too tol far.1 fails) low))
+      ] in
+    (above, below, subst (λ x. lt tol x ≡ true) is fails,
+      (λ j from to. subst (λ x. lt (apart_from points a b j) x ≡ true) is (nearer j from to)),
+      λ j from to. subst (λ x. le (apart_from points a b j) x ≡ true) is (so_far j (omega only (from, above)) (omega only (to, done)) to))

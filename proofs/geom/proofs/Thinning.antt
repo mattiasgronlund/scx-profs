@@ -4,7 +4,8 @@ mod Thinning where
 
 from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
-from Rattle.geom.specs use IsIn, KeepsTurn, Passes, Thinned, Thins
+from Rattle.geom.crate.proofs.Cutting use Cuts, Stays, is_kept, kept_from, more_cuts, no_cuts, turn_cuts
+from Rattle.geom.specs use IsIn, IsSplit, KeepsTurn, Passes, Thinned, Thins
 from Rattle.vectors.types use Point3
 from RattleFloats.Ieee use Float
 from native.Bool use eqb
@@ -16,10 +17,6 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub Pair : Type 0
 Pair = ℕ × ℕ
-
--- The index has its flag, or it is the first or the last.
-abbrev pub Stays : List Bool → ℕ → ℕ → Type 0
-Stays keep end i = (get_or keep i false ≡ true) ⊎ ((i ≡ 0) ⊎ (i ≡ end))
 
 abbrev pub NoneStays : List Bool → ℕ → ℕ → ℕ → Type 0
 NoneStays keep end a b = (j : ℕ) → a < j → j < b → Stays keep end j → ⊥
@@ -56,7 +53,7 @@ pile (p ∷ rest) = pile rest ++ [ p ]
 abbrev pub Holds : List (Point3 Float) → Float → Option ℕ → List Bool → List Pair → List Pair → Type 0
 Holds points tol turn keep stack spans =
     (stack ≡ pile spans) × (length keep ≡ length points) × Down keep (length points - 1) spans (length points - 1)
-    × Covers points tol keep (length points - 1) spans × HasFlag turn keep
+    × Covers points tol keep (length points - 1) spans × Cuts points tol turn keep × HasFlag turn keep
 
 -- ---- The stack
 
@@ -136,13 +133,13 @@ mod _ (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) where
       → Holds points tol turn keep stack (p ∷ rest)
       → AllPass points tol p.0 p.1
       → Holds points tol turn keep (pile rest) rest
-  thin_goes keep stack rest p (_, sizes, (under, span, more), covers, flag) pass =
+  thin_goes keep stack rest p (_, sizes, (under, span, more), covers, cuts, flag) pass =
       (refl, sizes, down_from keep (length points - 1) rest p.0 (length points - 1) (omega only (under, span.0)) more,
         (λ a b less inside at_a at_b none. elim (covers a b less inside at_a at_b none) [
           | inl thin ↦ inl thin
           | inr (inl (is_a, is_b)) ↦ inl (subst (λ x. AllPass points tol x b) (sym is_a) (subst (λ y. AllPass points tol p.0 y) (sym is_b) pass))
           | inr (inr waits) ↦ inr waits
-        ]), flag)
+        ]), cuts, flag)
 
 -- ---- One more flag
 
@@ -191,9 +188,11 @@ mod _ (keep : List Bool) (end f : ℕ) (fits : f < length keep) where
 -- The span at the top is divided at a point that stays from now on.
 pub divided : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (keep : List Bool) (stack rest : List Pair) (p : Pair) (f : ℕ)
     → Holds points tol turn keep stack (p ∷ rest)
-    → p.0 < f → f < p.1 → f < length keep
+    → IsSplit points tol p.0 p.1 f → f < length keep
     → Holds points tol turn (set keep f true) (pile ((f, p.1) ∷ (p.0, f) ∷ rest)) ((f, p.1) ∷ (p.0, f) ∷ rest)
-divided points tol turn keep stack rest p f (_, sizes, (under, (up, first, second, none), more), covers, flag) after before fits =
+divided points tol turn keep stack rest p f (_, sizes, (under, (up, first, second, none), more), covers, cuts, flag) split fits =
+    let after = split.0 in
+    let before = split.1 in
     let end = length points - 1 in
     let now = set keep f true in
     let high : NoneStays now end f p.1 =
@@ -210,8 +209,12 @@ divided points tol turn keep stack rest p f (_, sizes, (under, (up, first, secon
       (under, (omega only before, stays_now keep end f fits, stays_more keep end f fits p.1 second, high),
         (omega, (omega only after, stays_more keep end f fits p.0 first, stays_now keep end f fits, low),
           down_more keep end f fits rest p.0 (omega only after) more)),
-      covered, flag_more keep end f fits turn flag)
+      covered, more_cuts points tol turn keep p.0 p.1 f fits first second none split cuts, flag_more keep end f fits turn flag)
   where
+    after : p.0 < f
+    after = split.0
+    before : f < p.1
+    before = split.1
     at_first : (b : ℕ) → f < b → Stays (set keep f true) (length points - 1) b
         → NoneStays (set keep f true) (length points - 1) f b → b ≡ p.1
     at_first b less at_b nobody = elim (apart b p.1) [
@@ -269,15 +272,16 @@ only_ends n i (inl has) = absurd (true_not_false (sym has ∙ nothing_set n i))
 only_ends n i (inr ends) = ends
 
 pub starts : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) → 2 < length points → HasFlag turn (replicate (length points) false)
+    → ((t : ℕ) → turn ≡ Some t → t < length points → ⊥)
     → Holds points tol turn (replicate (length points) false) [ (0, length points - 1) ] [ (0, length points - 1) ]
-starts points tol turn many flag =
+starts points tol turn many flag no_turn =
     let n = length points in
     (refl, length-replicate n false,
       (omega, (omega, inr (inl refl), inr (inr refl),
           λ j above below stays. absurd (omega only (above, below, only_ends n j stays))), tt),
       (λ a b less inside at_a at_b nobody.
         inr (inl (omega only (less, inside, only_ends n a at_a, only_ends n b at_b), omega only (less, inside, only_ends n a at_a, only_ends n b at_b)))),
-      flag)
+      no_cuts points tol turn no_turn, flag)
 
 pub starts_at : (points : List (Point3 Float)) (tol : Float) (t : ℕ) → 2 < length points → t < length points
     → Holds points tol (Some t) (set (replicate (length points) false) t true)
@@ -295,7 +299,7 @@ starts_at points tol t many inside_all =
           λ j above below stays. absurd (omega only (above, below, ends j stays, inside_all))), tt)),
       (λ a b less inside at_a at_b nobody. inr (either a b less inside (ends a at_a) (ends b at_b)
         (λ above below. nobody t above below (stays_now keep (n - 1) t fits)))),
-      (λ _. get_or-set_same keep t true false fits))
+      turn_cuts points tol t inside_all, (λ _. get_or-set_same keep t true false fits))
   where
     either : (a b : ℕ) → a < b → b ≤ length points - 1 → (a ≡ t) ⊎ ((a ≡ 0) ⊎ (a ≡ length points - 1))
         → (b ≡ t) ⊎ ((b ≡ 0) ⊎ (b ≡ length points - 1)) → (a < t → t < b → ⊥)
@@ -311,14 +315,6 @@ starts_at points tol t many inside_all =
       ]
 
 -- ---- The indices that stay
-
-abbrev pub is_kept : ℕ → ℕ → Bool → Bool
-is_kept end k flag = flag || eqb k 0 || eqb k end
-
-abbrev pub kept_from : ℕ → ℕ → List Bool → List ℕ
-kept_from end k [] = []
-kept_from end k (flag ∷ flags) =
-    cond (is_kept end k flag) (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags)
 
 is_kept_stays : (end k : ℕ) (flag : Bool) → is_kept end k flag ≡ true → (flag ≡ true) ⊎ ((k ≡ 0) ⊎ (k ≡ end))
 is_kept_stays end k true is = inl refl

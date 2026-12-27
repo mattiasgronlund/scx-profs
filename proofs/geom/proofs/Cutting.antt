@@ -1,0 +1,191 @@
+-- The splits of `simplify_indices` in `polyline.rt`: the flags are those of the turn and of the splits so far.
+from RattleGenerated.Prelude use None, Option, Some
+mod Cutting where
+
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.geom.specs use AreSplits, Divides, IsCut, IsIn, IsSplit, Remains
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from native.Bool use eqb
+from native.List use get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-replicate, length-set, replicate, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The index has its flag, or it is the first or the last.
+abbrev pub Stays : List Bool → ℕ → ℕ → Type 0
+Stays keep end i = (get_or keep i false ≡ true) ⊎ ((i ≡ 0) ⊎ (i ≡ end))
+
+abbrev pub Cuts : List (Point3 Float) → Float → Option ℕ → List Bool → Type 0
+Cuts points tol turn keep =
+    (splits : List ℕ) × AreSplits points tol turn splits
+    × ((i : ℕ) → Stays keep (length points - 1) i → Remains points turn splits i)
+    × ((i : ℕ) → Remains points turn splits i → Stays keep (length points - 1) i)
+
+apart : (a b : ℕ) → (a ≡ b) ⊎ ((a < b) ⊎ (b < a))
+apart a b = omega
+
+blank : (n i : ℕ) → get_or (replicate n false) i false ≡ false
+unfolding replicate
+blank nothing i = refl
+blank (suc n) nothing = refl
+blank (suc n) (suc i) = blank n i
+
+-- Before the first split only the ends stay, and no turn is the index of a point.
+pub no_cuts : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) → ((t : ℕ) → turn ≡ Some t → t < length points → ⊥)
+    → Cuts points tol turn (replicate (length points) false)
+no_cuts points tol turn none = ([], tt, to, from)
+  where
+    to : (i : ℕ) → Stays (replicate (length points) false) (length points - 1) i → Remains points turn [] i
+    to i (inl has) = absurd (grind_qf only (has, blank (length points) i))
+    to i (inr ends) = inl ends
+    from : (i : ℕ) → Remains points turn [] i → Stays (replicate (length points) false) (length points - 1) i
+    from i (inl ends) = inr ends
+    from i (inr (inl (is, inside))) = absurd (none i is inside)
+    from i (inr (inr never)) = absurd never
+
+-- The turn has its flag from the start.
+pub turn_cuts : (points : List (Point3 Float)) (tol : Float) (t : ℕ) → t < length points
+    → Cuts points tol (Some t) (set (replicate (length points) false) t true)
+turn_cuts points tol t inside = ([], tt, to, from)
+  where
+    fits : t < length (replicate (length points) false)
+    fits = omega only (inside, length-replicate (length points) false)
+    to : (i : ℕ) → Stays (set (replicate (length points) false) t true) (length points - 1) i → Remains points (Some t) [] i
+    to i (inr ends) = inl ends
+    to i (inl has) = elim (apart i t) [
+        | inl same ↦ inr (inl (ap Some (sym same), omega only (same, inside)))
+        | inr other ↦ absurd (grind_qf only (has, blank (length points) i, get_or-set-ne (replicate (length points) false) t i true false (omega only other)))
+      ]
+    from : (i : ℕ) → Remains points (Some t) [] i → Stays (set (replicate (length points) false) t true) (length points - 1) i
+    from i (inl ends) = inr ends
+    from i (inr (inl (is, _))) =
+        let same : t ≡ i = grind_qf only is in
+        inl (subst (λ j. get_or (set (replicate (length points) false) t true) j false ≡ true) same (get_or-set_same (replicate (length points) false) t true false fits))
+    from i (inr (inr never)) = absurd never
+
+-- One more split.
+pub more_cuts : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (keep : List Bool) (a b f : ℕ) → f < length keep
+    → Stays keep (length points - 1) a → Stays keep (length points - 1) b
+    → ((j : ℕ) → a < j → j < b → Stays keep (length points - 1) j → ⊥) → IsSplit points tol a b f
+    → Cuts points tol turn keep → Cuts points tol turn (set keep f true)
+more_cuts points tol turn keep a b f fits at_a at_b nobody split (splits, are, to, from) =
+    (f ∷ splits, ((a, b, to a at_a, to b at_b, (λ j above below stays. nobody j above below (from j stays)), split), are), to_more, from_more)
+  where
+    wider : (i : ℕ) → Remains points turn splits i → Remains points turn (f ∷ splits) i
+    wider i (inl ends) = inl ends
+    wider i (inr (inl is)) = inr (inl is)
+    wider i (inr (inr found)) = inr (inr (inr found))
+    to_more : (i : ℕ) → Stays (set keep f true) (length points - 1) i → Remains points turn (f ∷ splits) i
+    to_more i (inr ends) = inl ends
+    to_more i (inl has) = elim (apart i f) [
+        | inl same ↦ inr (inr (inl same))
+        | inr other ↦ wider i (to i (inl (sym (get_or-set-ne keep f i true false (omega only other)) ∙ has)))
+      ]
+    now : (i : ℕ) → i ≡ f → Stays (set keep f true) (length points - 1) i
+    now i same = inl (subst (λ j. get_or (set keep f true) j false ≡ true) (sym same) (get_or-set_same keep f true false fits))
+    more : (i : ℕ) → Stays keep (length points - 1) i → Stays (set keep f true) (length points - 1) i
+    more i (inr ends) = inr ends
+    more i (inl has) = elim (apart i f) [
+        | inl same ↦ now i same
+        | inr other ↦ inl (get_or-set-ne keep f i true false (omega only other) ∙ has)
+      ]
+    from_more : (i : ℕ) → Remains points turn (f ∷ splits) i → Stays (set keep f true) (length points - 1) i
+    from_more i (inl ends) = more i (from i (inl ends))
+    from_more i (inr (inl is)) = more i (from i (inr (inl is)))
+    from_more i (inr (inr (inl same))) = now i same
+    from_more i (inr (inr (inr found))) = more i (from i (inr (inr found)))
+
+-- ---- The indices that stay
+
+abbrev pub is_kept : ℕ → ℕ → Bool → Bool
+is_kept end k flag = flag || eqb k 0 || eqb k end
+
+abbrev pub kept_from : ℕ → ℕ → List Bool → List ℕ
+kept_from end k [] = []
+kept_from end k (flag ∷ flags) =
+    cond (is_kept end k flag) (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags)
+
+-- The list from `m` has no index below `m`.
+past : (end i m : ℕ) (rest : List Bool) → i < m → IsIn i (kept_from end m rest) → ⊥
+past end i m [] less never = never
+past end i m (r ∷ rest) less found = inner (is_kept end m r) (past end i (suc m) rest (omega only less)) found
+  where
+    inner : (c : Bool) → (IsIn i (kept_from end (suc m) rest) → ⊥)
+        → IsIn i (cond c (m ∷ kept_from end (suc m) rest) (kept_from end (suc m) rest)) → ⊥
+    inner true later (inl is) = absurd (omega only (is, less))
+    inner true later (inr found) = later found
+    inner false later found = later found
+
+-- An index `k + j` is in the list exactly when it stays.
+in_list : (end k j : ℕ) (flags : List Bool) → IsIn (k + j) (kept_from end k flags) → (get_or flags j false ≡ true) ⊎ ((k + j ≡ 0) ⊎ (k + j ≡ end))
+in_list end k j [] never = absurd never
+in_list end k nothing (flag ∷ flags) found = first (is_kept end k flag) refl found
+  where
+    first : (c : Bool) → is_kept end k flag ≡ c → IsIn (k + 0) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))
+        → (flag ≡ true) ⊎ ((k + 0 ≡ 0) ⊎ (k + 0 ≡ end))
+    first false is found = absurd (past end (k + 0) (suc k) flags omega found)
+    first true is found = stands flag refl
+      where
+        stands : (b : Bool) → flag ≡ b → (flag ≡ true) ⊎ ((k + 0 ≡ 0) ⊎ (k + 0 ≡ end))
+        stands true same = inl same
+        stands false same = inr (grind_qf)
+in_list end k (suc j) (flag ∷ flags) found =
+    let moved : k + suc j ≡ suc k + j = omega in
+    first (is_kept end k flag)
+      (λ found. subst (λ i. (get_or flags j false ≡ true) ⊎ ((i ≡ 0) ⊎ (i ≡ end))) (sym moved)
+        (in_list end (suc k) j flags (subst (λ i. IsIn i (kept_from end (suc k) flags)) moved found)))
+      found
+  where
+    first : (c : Bool) → (IsIn (k + suc j) (kept_from end (suc k) flags) → (get_or flags j false ≡ true) ⊎ ((k + suc j ≡ 0) ⊎ (k + suc j ≡ end)))
+        → IsIn (k + suc j) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))
+        → (get_or flags j false ≡ true) ⊎ ((k + suc j ≡ 0) ⊎ (k + suc j ≡ end))
+    first true later (inl is) = absurd (omega only is)
+    first true later (inr found) = later found
+    first false later found = later found
+
+on_list : (end k j : ℕ) (flags : List Bool) → j < length flags → (get_or flags j false ≡ true) ⊎ ((k + j ≡ 0) ⊎ (k + j ≡ end))
+    → IsIn (k + j) (kept_from end k flags)
+on_list end k j [] inside stays = absurd (omega only inside)
+on_list end k nothing (flag ∷ flags) inside stays =
+    let kept : is_kept end k flag ≡ true = by_way stays in
+    subst (λ c. IsIn (k + 0) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))) (sym kept) (inl omega)
+  where
+    by_way : (flag ≡ true) ⊎ ((k + 0 ≡ 0) ⊎ (k + 0 ≡ end)) → is_kept end k flag ≡ true
+    by_way way = grind_qf
+on_list end k (suc j) (flag ∷ flags) inside stays =
+    let moved : suc k + j ≡ k + suc j = omega in
+    let later : IsIn (k + suc j) (kept_from end (suc k) flags) =
+      subst (λ i. IsIn i (kept_from end (suc k) flags)) moved
+        (on_list end (suc k) j flags (omega only inside) (subst (λ i. (get_or flags j false ≡ true) ⊎ ((i ≡ 0) ⊎ (i ≡ end))) (sym moved) stays)) in
+    elim (is_kept end k flag) as (λ c. IsIn (k + suc j) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))) [
+      | true ↦ inr later
+      | false ↦ later
+    ]
+
+pub is_cut : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (keep : List Bool) → 2 < length points → length keep ≡ length points
+    → Cuts points tol turn keep → IsCut points tol turn (kept_from (length points - 1) 0 keep)
+is_cut points tol turn keep many sizes (splits, are, to, from) =
+    (splits, are,
+      (λ i found. to i (back i (in_list (length points - 1) 0 i keep (subst (λ j. IsIn j (kept_from (length points - 1) 0 keep)) (sym (start i)) found)))),
+      (λ i stays. subst (λ j. IsIn j (kept_from (length points - 1) 0 keep)) (start i)
+        (on_list (length points - 1) 0 i keep (inside i (from i stays)) (moved i (from i stays)))))
+  where
+    start : (i : ℕ) → 0 + i ≡ i
+    start i = omega
+    moved : (i : ℕ) → Stays keep (length points - 1) i → (get_or keep i false ≡ true) ⊎ ((0 + i ≡ 0) ⊎ (0 + i ≡ length points - 1))
+    moved i (inl has) = inl has
+    moved i (inr (inl is)) = inr (inl (omega only is))
+    moved i (inr (inr is)) = inr (inr (omega only is))
+    back : (i : ℕ) → (get_or keep i false ≡ true) ⊎ ((0 + i ≡ 0) ⊎ (0 + i ≡ length points - 1)) → Stays keep (length points - 1) i
+    back i (inl has) = inl has
+    back i (inr (inl is)) = inr (inl (omega only is))
+    back i (inr (inr is)) = inr (inr (omega only is))
+    beyond : (l : List Bool) (i : ℕ) → get_or l i false ≡ true → i < length l
+    beyond [] i has = absurd (grind_qf)
+    beyond (b ∷ l) nothing has = omega
+    beyond (b ∷ l) (suc i) has = omega only (beyond l i has)
+    inside : (i : ℕ) → Stays keep (length points - 1) i → i < length keep
+    inside i (inl has) = beyond keep i has
+    inside i (inr ends) = omega only (ends, many, sizes)
