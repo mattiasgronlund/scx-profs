@@ -1,15 +1,121 @@
-//! Places along a polyline by length: `crates/scx-algo/src/geom/polyline.rs`.
-//!
-//! `simplify`, `loop_turn` and `simplify_indices` of that file are not here.
+//! A polyline thinned within a tolerance, and places along it by length: `crates/scx-algo/src/geom/polyline.rs`.
 
 use core::num::MaybeNan;
+use std::vec::Vec;
 
 use vectors::{FloatTests, Point3, Vec3};
 
-use crate::{MINUS_ZERO, ZERO};
+use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO};
 use crate::num_line::segment_point_distance;
 
 type Real = MaybeNan<f64>;
+
+const MINUS_ONE: Real = MaybeNan::new(-1.0);
+
+// The points at some indices, in order: the first, the last and the turn stay, and each other point passes the test.
+// The contract of `peekable` asks that each method of its source ends. That of `filter_map` promises this for no source.
+#[partial]
+#[never_panics]
+pub fn simplify(points: &[Point3], tol: Real, min_step: Real) -> Vec<Point3>
+    ensures thins { specs.IsThinner points.now tol result }
+{
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let turn = loop_turn(points);
+    let mut vertices = simplify_indices(points, tol, turn)
+        .into_iter()
+        .filter_map(|i| points.get(i).map(|&point| (i, point)))
+        .peekable();
+    let Some((mut previous_index, mut previous)) = vertices.next() else {
+        return Vec::new();
+    };
+    let mut simplified = vec![previous];
+    while let Some((index, point)) = vertices.next() {
+        let can_merge = Some(index) != turn
+            && min_step > 0.0
+            && point.distance(previous) < min_step
+            && vertices.peek().is_some_and(|&(next_index, next)| {
+                points
+                    .iter()
+                    .take(next_index)
+                    .skip(previous_index + 1)
+                    .all(|&point| segment_point_distance(previous, next, point).0 <= tol)
+            });
+        if !can_merge {
+            simplified.push(point);
+            (previous_index, previous) = (index, point);
+        }
+    }
+    simplified
+}
+
+// `None` for no points, for two ends that differ, and for fewer than three points.
+#[total]
+fn loop_turn(points: &[Point3]) -> Option<usize>
+    ensures { result ≡ specs.loop_turn points.now }
+{
+    let start = points
+        .first()
+        .filter(|start| Some(*start) == points.last())?;
+    points
+        .iter()
+        .enumerate()
+        .take(points.len() - 1)
+        .skip(1)
+        .max_by(|(_, a), (_, b)| a.distance(*start).total_cmp(&b.distance(*start)))
+        .map(|(index, _)| index)
+}
+
+// The first, the last and the turn stay, and each point that goes away passes the test.
+#[total]
+fn simplify_indices(points: &[Point3], tol: Real, turn: Option<usize>) -> Vec<usize>
+    ensures thins { specs.Thinned points.now tol result }
+    ensures turn { specs.KeepsTurn points.now turn result }
+    ensures whole { specs.all_stay points.now tol ≡ true → result ≡ specs.count_from 0 (length points.now) }
+{
+    let n = points.len();
+    if n <= 2 || tol <= 0.0 || tol.is_nan() {
+        return (0..n).collect();
+    }
+    let mut keep = vec![false; n];
+    // A closed loop's ends coincide. Start with the two spans to its farthest point.
+    let mut stack = vec![(0, n - 1)];
+    if let Some((index, flag)) = match turn {
+        Some(index) => keep.get_mut(index).map(|flag| (index, flag)),
+        None => None,
+    } {
+        *flag = true;
+        stack = vec![(0, index), (index, n - 1)];
+    }
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let Some((&pa, &pb)) = points.get(a).zip(points.get(b)) else {
+            continue;
+        };
+        let mut far = (a + 1, MINUS_ONE);
+        for (i, p) in points.iter().enumerate().take(b).skip(a + 1) {
+            let (d, _) = segment_point_distance(pa, pb, *p);
+            // A distance that is not a number keeps its point.
+            let d = if d.is_nan() { INFINITY } else { d };
+            if d > far.1 {
+                far = (i, d);
+            }
+        }
+        if let Some(flag) = keep.get_mut(far.0).filter(|_| far.1 > tol) {
+            *flag = true;
+            stack.push((a, far.0));
+            stack.push((far.0, b));
+        }
+    }
+    let last = n - 1;
+    keep.into_iter()
+        .enumerate()
+        .filter_map(|(index, keep)| (keep || index == 0 || index == last).then_some(index))
+        .collect()
+}
 
 // Each point with the next one and their distance, in order.
 #[total]

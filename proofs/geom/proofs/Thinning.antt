@@ -1,0 +1,431 @@
+-- The stack of `simplify_indices` in `polyline.rt`: two neighbours that stay have a thin span, or their span waits on the stack.
+from RattleGenerated.Prelude use None, Option, Some
+mod Thinning where
+
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.geom.specs use IsIn, KeepsTurn, Passes, Thinned, Thins
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from native.Bool use eqb
+from native.List use get_elem?, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-replicate, length-set, replicate, set, take, take_left
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Pair : Type 0
+Pair = ℕ × ℕ
+
+-- The index has its flag, or it is the first or the last.
+abbrev pub Stays : List Bool → ℕ → ℕ → Type 0
+Stays keep end i = (get_or keep i false ≡ true) ⊎ ((i ≡ 0) ⊎ (i ≡ end))
+
+abbrev pub NoneStays : List Bool → ℕ → ℕ → ℕ → Type 0
+NoneStays keep end a b = (j : ℕ) → a < j → j < b → Stays keep end j → ⊥
+
+abbrev pub Span : List Bool → ℕ → Pair → Type 0
+Span keep end p = (p.0 ≤ p.1) × Stays keep end p.0 × Stays keep end p.1 × NoneStays keep end p.0 p.1
+
+-- The spans from the top of the stack go down from `c`.
+abbrev pub Down : List Bool → ℕ → List Pair → ℕ → Type 0
+Down keep end [] c = Unit {0}
+Down keep end (p ∷ rest) c = (p.1 ≤ c) × Span keep end p × Down keep end rest p.0
+
+abbrev pub Waits : ℕ → ℕ → List Pair → Type 0
+Waits a b [] = ⊥
+Waits a b (p ∷ rest) = ((a ≡ p.0) × (b ≡ p.1)) ⊎ Waits a b rest
+
+abbrev pub AllPass : List (Point3 Float) → Float → ℕ → ℕ → Type 0
+AllPass points tol a b = (i : ℕ) → a < i → i < b → Passes points tol a b i
+
+abbrev pub Covers : List (Point3 Float) → Float → List Bool → ℕ → List Pair → Type 0
+Covers points tol keep end spans =
+    (a b : ℕ) → a < b → b ≤ end → Stays keep end a → Stays keep end b → NoneStays keep end a b
+    → AllPass points tol a b ⊎ Waits a b spans
+
+abbrev pub HasFlag : Option ℕ → List Bool → Type 0
+HasFlag (Some t) keep = t < length keep → get_or keep t false ≡ true
+HasFlag None keep = Unit {0}
+
+-- The stack from the bottom, with the spans from the top.
+abbrev pub pile : List Pair → List Pair
+pile [] = []
+pile (p ∷ rest) = pile rest ++ [ p ]
+
+abbrev pub Holds : List (Point3 Float) → Float → Option ℕ → List Bool → List Pair → List Pair → Type 0
+Holds points tol turn keep stack spans =
+    (stack ≡ pile spans) × (length keep ≡ length points) × Down keep (length points - 1) spans (length points - 1)
+    × Covers points tol keep (length points - 1) spans × HasFlag turn keep
+
+-- ---- The stack
+
+last_of : (xs : List Pair) (p : Pair) → get_elem? (xs ++ [ p ]) (length xs) ≡ Some p
+last_of [] p = refl
+last_of (x ∷ xs) p = last_of xs p
+
+length_more : (xs : List Pair) (p : Pair) → length (xs ++ [ p ]) ≡ suc (length xs)
+length_more [] p = refl
+length_more (x ∷ xs) p = ap suc (length_more xs p)
+
+some_same : {x y : Pair} → Some x ≡ Some y → x ≡ y
+some_same {x} e = ap (λ o. elim o [ Some z ↦ z | None ↦ x ]) e
+
+pub popped : (stack spans : List Pair) (p : Pair) → stack ≡ pile spans
+    → Some p ≡ get_elem? stack (length stack - 1)
+    → (rest : List Pair) × (spans ≡ p ∷ rest) × (take (length stack - 1) stack ≡ pile rest)
+popped stack [] p is got = absurd (grind_qf)
+popped stack (q ∷ rest) p is got =
+    let less : length (pile rest ++ [ q ]) - 1 ≡ length (pile rest) = omega only (length_more (pile rest) q) in
+    let top : Some p ≡ Some q =
+      got ∙ ap (λ s. get_elem? s (length s - 1)) is ∙ ap (get_elem? (pile rest ++ [ q ])) less ∙ last_of (pile rest) q in
+    (rest, ap (λ x. x ∷ rest) (sym (some_same top)),
+      ap (λ s. take (length s - 1) s) is ∙ ap (λ n. take n (pile rest ++ [ q ])) less ∙ take_left (pile rest) [ q ])
+
+-- When `pop` gives nothing, no span waits.
+pub none_left : (stack spans : List Pair) → stack ≡ pile spans → None ≡ get_elem? stack (length stack - 1) → spans ≡ []
+none_left stack [] is none = refl
+none_left stack (q ∷ rest) is none =
+    let less : length (pile rest ++ [ q ]) - 1 ≡ length (pile rest) = omega only (length_more (pile rest) q) in
+    let top : None ≡ Some q =
+      none ∙ ap (λ s. get_elem? s (length s - 1)) is ∙ ap (get_elem? (pile rest ++ [ q ])) less ∙ last_of (pile rest) q in
+    absurd (grind_qf only top)
+
+-- The size of the work that waits.
+abbrev pub weight : Pair → ℕ
+weight p = 1 + 2 * (p.1 - p.0 - 1)
+
+abbrev pub work : List Pair → ℕ
+work [] = 0
+work (p ∷ rest) = weight p + work rest
+
+pub work_more : (xs : List Pair) (p : Pair) → work (xs ++ [ p ]) ≡ work xs + weight p
+work_more [] p = omega
+work_more (x ∷ xs) p = omega only (work_more xs p)
+
+-- The state after a `pop`.
+pub taken_off : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (keep : List Bool) (stack after : List Pair) (top : Option Pair) (p : Pair)
+    → (spans : List Pair) × Holds points tol turn keep stack spans
+    → top ≡ get_elem? stack (length stack - 1) → after ≡ take (length stack - 1) stack → top ≡ Some p
+    → (rest : List Pair) × Holds points tol turn keep stack (p ∷ rest) × (after ≡ pile rest)
+taken_off points tol turn keep stack after top p (spans, held) last left is =
+    let (rest, parts, others) = popped stack spans p held.0 (sym is ∙ last) in
+    (rest, subst (Holds points tol turn keep stack) parts held, left ∙ others)
+
+pub less_work : (stack after rest : List Pair) (p : Pair) → stack ≡ pile (p ∷ rest) → after ≡ pile rest → work stack ≡ work after + weight p
+less_work stack after rest p is left = ap work is ∙ work_more (pile rest) p ∙ ap (λ s. work s + weight p) (sym left)
+
+pub two_more : (after : List Pair) (p q : Pair) → work ((after ++ [ p ]) ++ [ q ]) ≡ work after + weight p + weight q
+two_more after p q = omega only (work_more (after ++ [ p ]) q, work_more after p)
+
+pub heavy : (p : Pair) → 0 < weight p
+heavy p = omega
+
+pub lighter : (a f b : ℕ) → a < f → f < b → weight (a, f) + weight (f, b) < weight (a, b)
+lighter a f b above below = omega
+
+-- ---- One step
+
+pub down_from : (keep : List Bool) (end : ℕ) (spans : List Pair) (c d : ℕ) → c ≤ d → Down keep end spans c → Down keep end spans d
+down_from keep end [] c d less down = tt
+down_from keep end (p ∷ rest) c d less (under, span, more) = (omega only (under, less), span, more)
+
+mod _ (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) where
+  -- A span with no point that fails goes away.
+  pub thin_goes : (keep : List Bool) (stack rest : List Pair) (p : Pair)
+      → Holds points tol turn keep stack (p ∷ rest)
+      → AllPass points tol p.0 p.1
+      → Holds points tol turn keep (pile rest) rest
+  thin_goes keep stack rest p (_, sizes, (under, span, more), covers, flag) pass =
+      (refl, sizes, down_from keep (length points - 1) rest p.0 (length points - 1) (omega only (under, span.0)) more,
+        (λ a b less inside at_a at_b none. elim (covers a b less inside at_a at_b none) [
+          | inl thin ↦ inl thin
+          | inr (inl (is_a, is_b)) ↦ inl (subst (λ x. AllPass points tol x b) (sym is_a) (subst (λ y. AllPass points tol p.0 y) (sym is_b) pass))
+          | inr (inr waits) ↦ inr waits
+        ]), flag)
+
+-- ---- One more flag
+
+apart : (a b : ℕ) → (a ≡ b) ⊎ ((a < b) ⊎ (b < a))
+apart a b = omega
+
+mod _ (keep : List Bool) (end f : ℕ) (fits : f < length keep) where
+  pub stays_now : Stays (set keep f true) end f
+  stays_now = inl (get_or-set_same keep f true false fits)
+
+  pub stays_more : (j : ℕ) → Stays keep end j → Stays (set keep f true) end j
+  stays_more j (inr ends) = inr ends
+  stays_more j (inl has) = elim (apart j f) [
+      | inl same ↦ subst (Stays (set keep f true) end) (sym same) stays_now
+      | inr other ↦ inl (get_or-set-ne keep f j true false (omega only other) ∙ has)
+    ]
+
+  pub stays_back : (j : ℕ) → Stays (set keep f true) end j → (j ≡ f) ⊎ Stays keep end j
+  stays_back j (inr ends) = inr (inr ends)
+  stays_back j (inl has) = elim (apart j f) [
+      | inl same ↦ inl same
+      | inr other ↦ inr (inl (sym (get_or-set-ne keep f j true false (omega only other)) ∙ has))
+    ]
+
+  none_more : (a b : ℕ) → (f ≤ a) ⊎ (b ≤ f) → NoneStays keep end a b → NoneStays (set keep f true) end a b
+  none_more a b out none j after before stays = elim (stays_back j stays) [
+      | inl same ↦ absurd (omega only (same, out, after, before))
+      | inr was ↦ none j after before was
+    ]
+
+  down_more : (spans : List Pair) (c : ℕ) → c ≤ f → Down keep end spans c → Down (set keep f true) end spans c
+  down_more [] c below down = tt
+  down_more (p ∷ rest) c below (under, (up, first, second, none), more) =
+      (under, (up, stays_more p.0 first, stays_more p.1 second, none_more p.0 p.1 (inr (omega only (under, below))) none),
+        down_more rest p.0 (omega only (under, below, up)) more)
+
+  flag_more : (turn : Option ℕ) → HasFlag turn keep → HasFlag turn (set keep f true)
+  flag_more None flag = tt
+  flag_more (Some t) flag = λ inside.
+      let was : get_or keep t false ≡ true = flag (omega only (inside, length-set keep f true)) in
+      elim (apart t f) [
+        | inl same ↦ subst (λ i. get_or (set keep f true) i false ≡ true) (sym same) (get_or-set_same keep f true false fits)
+        | inr other ↦ get_or-set-ne keep f t true false (omega only other) ∙ was
+      ]
+
+-- The span at the top is divided at a point that stays from now on.
+pub divided : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (keep : List Bool) (stack rest : List Pair) (p : Pair) (f : ℕ)
+    → Holds points tol turn keep stack (p ∷ rest)
+    → p.0 < f → f < p.1 → f < length keep
+    → Holds points tol turn (set keep f true) (pile ((f, p.1) ∷ (p.0, f) ∷ rest)) ((f, p.1) ∷ (p.0, f) ∷ rest)
+divided points tol turn keep stack rest p f (_, sizes, (under, (up, first, second, none), more), covers, flag) after before fits =
+    let end = length points - 1 in
+    let now = set keep f true in
+    let high : NoneStays now end f p.1 =
+      λ j above below stays. elim (stays_back keep end f fits j stays) [
+        | inl same ↦ absurd (omega only (same, above))
+        | inr was ↦ none j (omega only (after, above)) below was
+      ] in
+    let low : NoneStays now end p.0 f =
+      λ j above below stays. elim (stays_back keep end f fits j stays) [
+        | inl same ↦ absurd (omega only (same, below))
+        | inr was ↦ none j above (omega only (before, below)) was
+      ] in
+    (refl, length-set keep f true ∙ sizes,
+      (under, (omega only before, stays_now keep end f fits, stays_more keep end f fits p.1 second, high),
+        (omega, (omega only after, stays_more keep end f fits p.0 first, stays_now keep end f fits, low),
+          down_more keep end f fits rest p.0 (omega only after) more)),
+      covered, flag_more keep end f fits turn flag)
+  where
+    at_first : (b : ℕ) → f < b → Stays (set keep f true) (length points - 1) b
+        → NoneStays (set keep f true) (length points - 1) f b → b ≡ p.1
+    at_first b less at_b nobody = elim (apart b p.1) [
+        | inl same ↦ same
+        | inr (inl under_end) ↦ elim (stays_back keep (length points - 1) f fits b at_b) [
+            | inl same ↦ absurd (omega only (same, less))
+            | inr was ↦ absurd (none b (omega only (after, less)) under_end was)
+          ]
+        | inr (inr past) ↦ absurd (nobody p.1 before past (stays_more keep (length points - 1) f fits p.1 second))
+      ]
+    at_second : (a : ℕ) → a < f → Stays (set keep f true) (length points - 1) a
+        → NoneStays (set keep f true) (length points - 1) a f → a ≡ p.0
+    at_second a less at_a nobody = elim (apart a p.0) [
+        | inl same ↦ same
+        | inr (inl past) ↦ absurd (nobody p.0 past after (stays_more keep (length points - 1) f fits p.0 first))
+        | inr (inr above) ↦ elim (stays_back keep (length points - 1) f fits a at_a) [
+            | inl same ↦ absurd (omega only (same, less))
+            | inr was ↦ absurd (none a above (omega only (before, less)) was)
+          ]
+      ]
+    covered : Covers points tol (set keep f true) (length points - 1) ((f, p.1) ∷ (p.0, f) ∷ rest)
+    covered a b less inside at_a at_b nobody =
+        elim (stays_back keep (length points - 1) f fits a at_a) [
+          | inl a_is ↦
+              inr (inl (a_is, at_first b (omega only (a_is, less)) at_b
+                (subst (λ x. NoneStays (set keep f true) (length points - 1) x b) a_is nobody)))
+          | inr a_was ↦ elim (stays_back keep (length points - 1) f fits b at_b) [
+              | inl b_is ↦
+                  inr (inr (inl (at_second a (omega only (b_is, less)) at_a
+                    (subst (λ x. NoneStays (set keep f true) (length points - 1) a x) b_is nobody), b_is)))
+              | inr b_was ↦
+                  elim (covers a b less inside a_was b_was
+                    (λ j above below was. nobody j above below (stays_more keep (length points - 1) f fits j was))) [
+                    | inl thin ↦ inl thin
+                    | inr (inl (is_a, is_b)) ↦
+                        absurd (nobody f (omega only (is_a, after)) (omega only (is_b, before)) (stays_now keep (length points - 1) f fits))
+                    | inr (inr waits) ↦ inr (inr (inr waits))
+                  ]
+            ]
+        ]
+
+-- ---- The start
+
+nothing_set : (n i : ℕ) → get_or (replicate n false) i false ≡ false
+unfolding replicate
+nothing_set nothing i = refl
+nothing_set (suc n) nothing = refl
+nothing_set (suc n) (suc i) = nothing_set n i
+
+only_ends : (n i : ℕ) → Stays (replicate n false) (n - 1) i → (i ≡ 0) ⊎ (i ≡ n - 1)
+only_ends n i (inl has) = absurd (true_not_false (sym has ∙ nothing_set n i))
+  where
+    true_not_false : true ≡ false → ⊥
+    true_not_false e = grind_qf
+only_ends n i (inr ends) = ends
+
+pub starts : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) → 2 < length points → HasFlag turn (replicate (length points) false)
+    → Holds points tol turn (replicate (length points) false) [ (0, length points - 1) ] [ (0, length points - 1) ]
+starts points tol turn many flag =
+    let n = length points in
+    (refl, length-replicate n false,
+      (omega, (omega, inr (inl refl), inr (inr refl),
+          λ j above below stays. absurd (omega only (above, below, only_ends n j stays))), tt),
+      (λ a b less inside at_a at_b nobody.
+        inr (inl (omega only (less, inside, only_ends n a at_a, only_ends n b at_b), omega only (less, inside, only_ends n a at_a, only_ends n b at_b)))),
+      flag)
+
+pub starts_at : (points : List (Point3 Float)) (tol : Float) (t : ℕ) → 2 < length points → t < length points
+    → Holds points tol (Some t) (set (replicate (length points) false) t true)
+        ((0, t) ∷ (t, length points - 1) ∷ []) ((t, length points - 1) ∷ (0, t) ∷ [])
+starts_at points tol t many inside_all =
+    let n = length points in
+    let keep = replicate n false in
+    let fits : t < length keep = omega only (inside_all, length-replicate n false) in
+    let ends : (j : ℕ) → Stays (set keep t true) (n - 1) j → (j ≡ t) ⊎ ((j ≡ 0) ⊎ (j ≡ n - 1)) =
+      λ j stays. elim (stays_back keep (n - 1) t fits j stays) [ | inl is ↦ inl is | inr was ↦ inr (only_ends n j was) ] in
+    (refl, length-set keep t true ∙ length-replicate n false,
+      (omega, (omega only inside_all, stays_now keep (n - 1) t fits, inr (inr refl),
+          λ j above below stays. absurd (omega only (above, below, ends j stays))),
+        (omega, (omega, inr (inl refl), stays_now keep (n - 1) t fits,
+          λ j above below stays. absurd (omega only (above, below, ends j stays, inside_all))), tt)),
+      (λ a b less inside at_a at_b nobody. inr (either a b less inside (ends a at_a) (ends b at_b)
+        (λ above below. nobody t above below (stays_now keep (n - 1) t fits)))),
+      (λ _. get_or-set_same keep t true false fits))
+  where
+    either : (a b : ℕ) → a < b → b ≤ length points - 1 → (a ≡ t) ⊎ ((a ≡ 0) ⊎ (a ≡ length points - 1))
+        → (b ≡ t) ⊎ ((b ≡ 0) ⊎ (b ≡ length points - 1)) → (a < t → t < b → ⊥)
+        → Waits a b ((t, length points - 1) ∷ (0, t) ∷ [])
+    either a b less inside from to nobody = elim (apart b t) [
+        | inl same ↦ inr (inl (omega only (same, less, inside, from, inside_all), same))
+        | inr (inl under) ↦ absurd (omega only (under, less, inside, from, to, inside_all))
+        | inr (inr past) ↦ elim (apart a t) [
+            | inl same ↦ inl (same, omega only (past, less, to))
+            | inr (inl before) ↦ absurd (nobody before past)
+            | inr (inr after) ↦ absurd (omega only (after, less, inside, from, to, inside_all))
+          ]
+      ]
+
+-- ---- The indices that stay
+
+abbrev pub is_kept : ℕ → ℕ → Bool → Bool
+is_kept end k flag = flag || eqb k 0 || eqb k end
+
+abbrev pub kept_from : ℕ → ℕ → List Bool → List ℕ
+kept_from end k [] = []
+kept_from end k (flag ∷ flags) =
+    cond (is_kept end k flag) (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags)
+
+is_kept_stays : (end k : ℕ) (flag : Bool) → is_kept end k flag ≡ true → (flag ≡ true) ⊎ ((k ≡ 0) ⊎ (k ≡ end))
+is_kept_stays end k true is = inl refl
+is_kept_stays end k false is = grind_qf
+
+not_kept : (end k : ℕ) (flag : Bool) → is_kept end k flag ≡ false → (flag ≡ false) × (k ≡ 0 → ⊥) × (k ≡ end → ⊥)
+not_kept end k flag is = grind_qf
+
+mod _ (points : List (Point3 Float)) (tol : Float) (keep : List Bool) (sizes : length keep ≡ length points)
+    (covers : Covers points tol keep (length points - 1) []) where
+  abbrev Rest : ℕ → List Bool → Type 0
+  Rest k flags = ((j : ℕ) → get_or keep (k + j) false ≡ get_or flags j false) × (k + length flags ≡ length points)
+
+  next_rest : (k : ℕ) (flag : Bool) (flags : List Bool) → Rest k (flag ∷ flags) → Rest (suc k) flags × (get_or keep k false ≡ flag)
+  next_rest k flag flags (same, all) =
+      let moved : (j : ℕ) → suc k + j ≡ k + suc j = λ j. omega in
+      let here : k ≡ k + 0 = omega in
+      (((λ j. ap (λ i. get_or keep i false) (moved j) ∙ same (suc j)), omega only all),
+        ap (λ i. get_or keep i false) here ∙ same 0)
+
+  thins_from : (flags : List Bool) (k a : ℕ) → Rest k flags → a < k → Stays keep (length points - 1) a
+      → NoneStays keep (length points - 1) a k → Thins points tol a (kept_from (length points - 1) k flags)
+  thins_from [] k a (_, all) less at_a nobody = elim (apart (suc a) (length points)) [
+      | inl same ↦ same
+      | inr (inl under) ↦ absurd (nobody (length points - 1) (omega only under) (omega only (under, all)) (inr (inr refl)))
+      | inr (inr past) ↦ absurd (omega only (past, less, all))
+    ]
+  thins_from (flag ∷ flags) k a rest less at_a nobody =
+      let (more, here) = next_rest k flag flags rest in
+      step (is_kept (length points - 1) k flag) refl more here (λ b. thins_from flags (suc k) b more)
+    where
+      step : (c : Bool) → is_kept (length points - 1) k flag ≡ c → Rest (suc k) flags → get_or keep k false ≡ flag
+          → ((b : ℕ) → b < suc k → Stays keep (length points - 1) b → NoneStays keep (length points - 1) b (suc k)
+            → Thins points tol b (kept_from (length points - 1) (suc k) flags))
+          → Thins points tol a (cond c (k ∷ kept_from (length points - 1) (suc k) flags) (kept_from (length points - 1) (suc k) flags))
+      step true is more here onward =
+          let stays : Stays keep (length points - 1) k = elim (is_kept_stays (length points - 1) k flag is) [
+            | inl has ↦ inl (here ∙ has)
+            | inr ends ↦ inr ends
+          ] in
+          let thin : AllPass points tol a k = elim (covers a k less (omega only more.1) at_a stays nobody) [
+            | inl thin ↦ thin
+            | inr waits ↦ absurd waits
+          ] in
+          (less, thin, onward k omega stays (λ j above below _. absurd (omega only (above, below))))
+      step false is more here onward =
+          let (unset, not_first, not_last) = not_kept (length points - 1) k flag is in
+          onward a (omega only less) at_a
+            (λ j above below stays. elim (apart j k) [
+              | inl same ↦ elim (subst (Stays keep (length points - 1)) same stays) [
+                  | inl has ↦ absurd (grind only (has, here, unset))
+                  | inr (inl first) ↦ absurd (not_first first)
+                  | inr (inr last) ↦ absurd (not_last last)
+                ]
+              | inr other ↦ nobody j above (omega only (below, other)) stays
+            ])
+
+  pub thinned : 2 < length points → Thinned points tol (kept_from (length points - 1) 0 keep)
+  thinned many = go keep refl
+    where
+      go : (flags : List Bool) → keep ≡ flags → Thinned points tol (kept_from (length points - 1) 0 flags)
+      go [] is = absurd (omega only (ap length is, sizes, many))
+      go (flag ∷ flags) is =
+          let from_start : (j : ℕ) → 0 + j ≡ j = λ j. omega in
+          let rest : Rest 0 (flag ∷ flags) = ((λ j. ap (λ i. get_or keep i false) (from_start j) ∙ ap (λ l. get_or l j false) is), omega only (ap length is, sizes)) in
+          let kept : is_kept (length points - 1) 0 flag ≡ true = grind_qf in
+          subst (λ c. Thinned points tol (cond c (0 ∷ kept_from (length points - 1) 1 flags) (kept_from (length points - 1) 1 flags)))
+            (sym kept)
+            (refl, thins_from flags 1 0 (next_rest 0 flag flags rest).0 omega (inr (inl refl))
+              (λ j above below _. absurd (omega only (above, below))))
+
+in_kept : (end k t : ℕ) (flags : List Bool) → get_or flags t false ≡ true → IsIn (k + t) (kept_from end k flags)
+in_kept end k t [] has = absurd (grind_qf)
+in_kept end k nothing (flag ∷ flags) has =
+    let kept : is_kept end k flag ≡ true = grind_qf in
+    subst (λ c. IsIn (k + 0) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))) (sym kept) (inl omega)
+in_kept end k (suc t) (flag ∷ flags) has =
+    let later : IsIn (k + suc t) (kept_from end (suc k) flags) =
+      subst (λ i. IsIn i (kept_from end (suc k) flags)) (omega) (in_kept end (suc k) t flags has) in
+    elim (is_kept end k flag) as (λ c. IsIn (k + suc t) (cond c (k ∷ kept_from end (suc k) flags) (kept_from end (suc k) flags))) [
+      | true ↦ inr later
+      | false ↦ later
+    ]
+
+pub turn_stays : (points : List (Point3 Float)) (turn : Option ℕ) (keep : List Bool) (end : ℕ) → length keep ≡ length points
+    → HasFlag turn keep → KeepsTurn points turn (kept_from end 0 keep)
+turn_stays points None keep end sizes flag = tt
+turn_stays points (Some t) keep end sizes flag = λ inside.
+    subst (λ i. IsIn i (kept_from end 0 keep)) (omega) (in_kept end 0 t keep (flag (omega only (inside, sizes))))
+
+-- ---- All indices
+
+pub all_thin : (points : List (Point3 Float)) (tol : Float) (a m : ℕ) → suc a + m ≡ length points
+    → Thins points tol a (count_from (suc a) m)
+all_thin points tol a nothing all = omega only all
+all_thin points tol a (suc m) all =
+    let more : suc (suc a) ≡ suc a + 1 = omega in
+    (omega, (λ i above below. absurd (omega only (above, below))),
+      subst (λ k. Thins points tol (suc a) (count_from k m)) more (all_thin points tol (suc a) m (omega only all)))
+
+pub all_thinned : (points : List (Point3 Float)) (tol : Float) → Thinned points tol (count_from 0 (length points))
+all_thinned [] tol = refl
+all_thinned (p ∷ ps) tol = (refl, all_thin (p ∷ ps) tol 0 (length ps) omega)
+
+pub all_in : (k n t : ℕ) → k ≤ t → t < k + n → IsIn t (count_from k n)
+all_in k nothing t from to = absurd (omega only (from, to))
+all_in k (suc n) t from to = elim (apart t k) [
+    | inl same ↦ inl same
+    | inr other ↦ inr (all_in (k + 1) n t (omega only (from, other)) (omega only to))
+  ]
