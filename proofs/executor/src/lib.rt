@@ -11,7 +11,7 @@ mod tickets;
 pub use tickets::{Ticket, Tickets};
 
 use core::num::NonZeroUsize;
-use std::cell::HasKey;
+use std::cell::{HasKey, Seen};
 use std::sync::KeyedMutex;
 
 pub trait Executor: Sync {
@@ -132,6 +132,26 @@ impl Scoped {
     }
 }
 
+/// An executor whose type is known, or `Any`. `Executor::scope` takes a `dyn Fn`, and the contract of a
+/// `dyn Fn` does not show what a call did. Thus `Executor::scope` cannot promise that it calls each item.
+#[derive(Drop)]
+enum Runner<'a> {
+    Known(&'a Serial),
+    Any(&'a dyn Executor),
+}
+
+impl Runner<'_> {
+    /// `executor.scope(n, f)`. Each item is called, and each call is complete at the return.
+    fn scope<F: Fn(usize) + Unconditional + Drop + Sync>(&self, n: usize, f: &F)
+        ensures { specs.calls_all self.now → (i : ℕ) → i < n → F-Fn.post f.now i tt }
+    {
+        match self {
+            Runner::Known(_) => Serial::each(n, &mut &*f),
+            Runner::Any(executor) => executor.scope(n, f),
+        }
+    }
+}
+
 /// `f(i)` for each `i` in `0..n`, run by `executor`, in index order. `None` when the
 /// executor did not call some item (a broken executor).
 ///
@@ -144,8 +164,23 @@ pub fn map<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
     requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
     ensures { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
 {
+    map_on(Runner::Any(executor), n, f)
+}
+
+/// The body of `map`, for an executor with a type. The result is not `None` if the executor calls each item.
+fn map_on<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
+    executor: Runner<'_>,
+    n: usize,
+    f: F,
+) -> Option<Vec<T>>
+    requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
+    ensures gives { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
+    ensures complete { specs.calls_all executor → result ≡ None → ⊥ }
+{
     let slots: Slots<'_, T, F> = Slots { f: &f, all: (0..n).map(|i| Slot::new(i, &f)).collect() };
-    executor.scope(n, &|i| {
+    executor.scope(n, &|i|
+        ensures { (slot : _) → get_elem? slots.now.all i ≡ Some slot → slot.cell.first.filled.1.new.1 ≡ true }
+    {
         if let Some(slot) = slots.get(i) {
             slot.set(slots.call(i)).ok();
         }
@@ -179,6 +214,8 @@ impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
     #[total]
     fn get(&self, i: usize) -> Option<&Slot<'a, T, F>>
         ensures inside { (slot : _) → result ≡ Some slot → i < length self.now.all }
+        ensures found { (slot : _) → result ≡ Some slot → get_elem? self.now.all i ≡ Some slot.now }
+        ensures finds { i < length self.now.all → result ≡ None → ⊥ }
         ensures keyed {
             (slot : _) → result ≡ Some slot →
               (slot.now.cell.first.index ≡ i) × (slot.now.cell.first.f.now ≡ self.now.f.now)
@@ -203,37 +240,66 @@ struct Slot<'a, T, F: Gives<T>> {
     cell: KeyedMutex<Held<'a, T, F>>,
 }
 
+/// A fact that a proof knows before it is true: `.new` is the last value. It takes no memory on the heap.
+type Flag<'a> = &'a mut Seen<bool>;
+
+/// `filled` becomes true when `set` puts a value here. Before that, `unset` has the right to write it.
 #[derive(Drop)]
 #[keyed_by(Gives)]
 struct Held<'a, T, F: Gives<T>> {
     index: usize,
     f: &'a F,
     value: Option<T>,
+    unset: Option<Flag<'a>>,
+    filled: Seen<Flag<'a>>,
     ghost is_right: { (it : T) → value ≡ Some it → F-Gives.gives f.now index it },
+    ghost is_full: { (it : T) → value ≡ Some it → filled.1.new.1 ≡ true },
+    ghost is_unset: { (flag : _) → unset ≡ Some flag → (flag.old.1 ≡ false) × (flag.new ≡ filled.1.new) },
 }
 
 impl<'a, T, F: Gives<T>> HasKey for Held<'a, T, F> {
-    ghost Key = { ℕ × F };
-    ghost key = { λ held. (held.index, held.f.now) };
+    ghost Key = { ℕ × F × Bool };
+    ghost key = { λ held. (held.index, held.f.now, held.filled.1.new.1) };
+}
+
+/// A flag that is false now, and a name for its last value.
+fn flag<'a>() -> (Option<Flag<'a>>, Seen<Flag<'a>>)
+    ensures starts { result.0 ≡ None → ⊥ }
+    ensures named { (flag : _) → result.0 ≡ Some flag → (flag.old.1 ≡ false) × (flag.new ≡ result.1.1.new) }
+{
+    let unset = Some(Box::leak(Box::new(Seen::of(&false))));
+    let filled = match &unset {
+        Some(flag) => Seen::of(flag),
+        None => unreachable!(),
+    };
+    (unset, filled)
 }
 
 impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     fn new(index: usize, f: &'a F) -> Self
         ensures { (result.cell.first.index ≡ index) × (result.cell.first.f.now ≡ f.now) }
     {
-        Slot { cell: KeyedMutex::new(Held { index, f, value: None }) }
+        let (unset, filled) = flag();
+        Slot { cell: KeyedMutex::new(Held { index, f, value: None, unset: unset, filled }) }
     }
 
     /// The value comes back if there is one already.
     fn set(&self, value: T) -> Result<(), T>
         requires { F-Gives.gives self.now.cell.first.f.now self.now.cell.first.index value }
+        ensures { self.now.cell.first.filled.1.new.1 ≡ true }
     {
         self.cell.with(|held|
             requires { F-Gives.gives held.old.f.now held.old.index value }
-            ensures { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures flags { held.new.filled ≡ held.old.filled }
+            ensures filled { held.old.filled.1.new.1 ≡ true }
         {
             if held.value.is_some() {
                 return Err(value);
+            }
+            match held.unset.take() {
+                Some(unset) => *unset = Seen::of(&true),
+                None => unreachable!(), // `into_inner` was here, and it takes the slot
             }
             held.value = Some(value);
             Ok(())
@@ -241,13 +307,23 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     }
 
     fn into_inner(self) -> Option<T>
-        ensures { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
+        ensures right { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
+        ensures filled { self.cell.first.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
     {
         self.cell.with(|held|
             ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures flags { held.new.filled ≡ held.old.filled }
             ensures right { (it : T) → result ≡ Some it → F-Gives.gives held.old.f.now held.old.index it }
+            ensures filled { held.old.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
         {
-            held.value.take()
+            let value = held.value.take();
+            if value.is_none() {
+                match held.unset.take() {
+                    Some(_) => {}
+                    None => unreachable!(), // `into_inner` was here, and it takes the slot
+                }
+            }
+            value
         })
     }
 }

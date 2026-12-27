@@ -48,8 +48,11 @@ UNIT = Unit(
             "<Scoped as Executor>::scope",
             "Scoped::run",
             "Scoped::share",
+            "Runner::scope",
             "map",
+            "map_on",
             "Slots::call",
+            "flag",
             "Slot::new",
             "Slot::set",
             "Slot::into_inner",
@@ -59,6 +62,7 @@ UNIT = Unit(
         "`Scoped::scope`: each item is called at least one time",
         "`Scoped::scope`: the counter does not go all the way round, thus no item is called again",
         "`Scoped::scope`: all calls are complete at the return, and the function ends",
-        "`map`: the result is not `None` for `Serial` and `Scoped`",
+        "`map`: the result is not `None` for `Serial` and `Scoped` (for `Serial`, `map_on` promises it, but `map` does not:"
+        " it takes a `&dyn Executor`)",
     ),
 )
