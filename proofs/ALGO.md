@@ -2,6 +2,7 @@
 
 The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the local branch `algo-proofs`
 of SCX. `python3 proofs/compare.py --scx DIR --part algo` compares the texts. Each crate has its unit in `proofs/CRATE/unit.py`.
+That branch is not public, so only a person who has it can run this command. `python3 proofs/compare.py` alone needs no other repository.
 
 States: **proved** (the crate builds with no open goal; functions that `scx-algo` does not call are left out), **part** (some functions are open),
 **lane** (work in progress), **-** (not started). A state says nothing about the comparison of the texts: see the last part.

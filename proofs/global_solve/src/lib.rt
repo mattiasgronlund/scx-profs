@@ -694,6 +694,8 @@ pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
     type Error;
     ghost after: { Self → types.Accumulator O → ℕ → Type 0 };
     ghost settled: { Self → types.Accumulator O → specs.Nodes T → Type 0 };
+    ghost raises: { specs.SolveError Self-Error → Type 0 };
+    ghost chooses: { types.Split-Type → specs.Nodes T → Type 0 };
 
     fn local_solve(
         &mut self,
@@ -704,7 +706,8 @@ pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
         ensures counts { (n : ℕ) → after self.old found.old n → after self.new found.new n }
         ensures pays { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
         ensures settles { result ≡ Ok types.Next.Done → settled self.new found.new branch.now.nodes }
-        ensures stays { (nodes : _) → settled self.old found.old nodes → settled self.new found.new nodes };
+        ensures stays { (nodes : _) → settled self.old found.old nodes → settled self.new found.new nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
 
     fn may_contain(
         &mut self,
@@ -713,7 +716,8 @@ pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
     ) -> Result<bool, SolveError<Self::Error>>
         ensures counts { (n : ℕ) → after self.old found.now n → after self.new found.now (n + 1) }
         ensures settles { result ≡ Ok false → settled self.new found.now branch.now.nodes }
-        ensures stays { (nodes : _) → settled self.old found.now nodes → settled self.new found.now nodes };
+        ensures stays { (nodes : _) → settled self.old found.now nodes → settled self.new found.now nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
 
     fn is_ready(&self, branch: &Branch<'_, T, N>) -> bool;
 
@@ -721,7 +725,9 @@ pub trait BranchSolver<T, O: SolutionObject, const N: usize> {
         &self,
         branch: &Branch<'_, T, N>,
         found: &Accumulator<O>,
-    ) -> Result<Split, SolveError<Self::Error>>;
+    ) -> Result<Split, SolveError<Self::Error>>
+        ensures picks { (split : _) → result ≡ Ok split → chooses split branch.now.nodes }
+        ensures fails { (error : _) → result ≡ Err error → raises error };
 }
 
 #[total]
@@ -731,6 +737,9 @@ pub fn boxes_may_contain<T, O: SolutionObject, E, const N: usize>(
 ) -> Result<bool, SolveError<E>>
     ensures {
         result ≡ Ok (specs.may_contain found.now.options.operation found.now.options.tolerance found.now.best_sq (specs.boxes branch.now.nodes))
+    }
+    ensures safe {
+        result ≡ Ok false → specs.Safe found.now.options.operation found.now.options.tolerance found.now.best_sq (specs.boxes branch.now.nodes) false
     }
 {
     let o = found.options();
@@ -762,6 +771,8 @@ pub fn split_largest<T, O: SolutionObject, E: Drop, const N: usize>(
           | None ↦ specs.no_node N result
         ]
     }
+    ensures whole { (split : _) → result ≡ Ok split → specs.SplitsAll branch.now.trees branch.now.ids branch.now.nodes split.tree }
+    ensures fails { (error : _) → result ≡ Err error → specs.NoneToSplit branch.now.nodes }
 {
     split_choice(&found.options().operation, branch).ok_or(SolveError::Failed {
         operation: "global_solve::split_choice",
@@ -814,6 +825,9 @@ where
         specs.Visits (S-BranchSolver.after hooks.old found) (S-BranchSolver.after hooks.new (specs.found_of result)) budget.old budget.new
     }
     ensures covers { (all : _) → result ≡ Ok all → specs.AllCovered (S-BranchSolver.settled hooks.new all) trees }
+    ensures causes {
+        (stopped : _) → result ≡ Err stopped → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new stopped.error
+    }
 {
     match search(trees, &mut found, hooks, budget, stop) {
         Ok(()) => Ok(found),
@@ -838,6 +852,7 @@ where
         specs.Visits (S-BranchSolver.after hooks.old found.old) (S-BranchSolver.after hooks.new found.new) budget.old budget.new
     }
     ensures covers { result ≡ Ok tt → specs.AllCovered (S-BranchSolver.settled hooks.new found.new) trees }
+    ensures causes { (error : _) → result ≡ Err error → specs.Cause S-BranchSolver.raises S-BranchSolver.chooses trees budget.new error }
 {
     let invalid = |reason: &'static str| -> SolveError<S::Error> {
         SolveError::InvalidInput {
@@ -961,6 +976,8 @@ fn max_projected_radius_sq(
 #[total]
 pub fn may_contain(op: &Operation, boxes: &[Extent3d], tolerance: Real, best_sq: Real) -> bool
     ensures { result ≡ specs.may_contain op.now tolerance best_sq boxes.now }
+    ensures safe { specs.Safe op.now tolerance best_sq boxes.now result }
+    ensures level { specs.KeepsLevel op.now boxes.now result }
 {
     // no natural test for a single tree: a hook's job
     let [b0, b1, ..] = boxes else {

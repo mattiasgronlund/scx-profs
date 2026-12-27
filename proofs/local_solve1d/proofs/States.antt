@@ -1,0 +1,212 @@
+-- The state that a solve leaves, for more calls.
+from RattleGenerated.Prelude use ThisTarget
+mod States ⦃this_target : ThisTarget⦄ where
+
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.local_solve1d.crate.proofs.Search use Log
+from Rattle.local_solve1d.crate.proofs.Solver use Backed, Gone, Over, Passed, Under
+from Rattle.local_solve1d.specs.Calls use Among
+from Rattle.local_solve1d.specs.Solver use Brackets, Crossed, Leaves, SameSide, Seen, listed
+from Rattle.local_solve1d.specs.Formulas use reason
+from Rattle.local_solve1d.types use Outcome, Sample, Solve1dState, SolverAlgorithm, TerminationReason
+from Rattle.ranges.specs.Contracts use IfSome
+from Rattle.ranges.specs.Formulas use zero as nought
+from RattleFloats.Ieee use Float, fin, inf, le, lt, nan
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.local_solve1d.crate.proofs.Courses use calls_join
+from Rattle.local_solve1d.crate.proofs.SolverSteps use seen_later
+from RattleGenerated.Prelude use None, Option, Result, Some, inl, inr
+from native.List use length, length-append
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleFloats.Support.Numbers use T
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub below_too : (x : Float) → lt x nought ≡ true → le x nought ≡ true
+below_too (nan _ _ _) is = absurd (grind only is)
+below_too (inf true) is = refl
+below_too (inf false) is = absurd (grind only is)
+below_too (fin s m e) is = grind only is
+
+truly : (b : Bool) → T b → b ≡ true
+truly true _ = refl
+truly false x = absurd x
+
+-- A product that is not above 0 has no NaN.
+pub not_above : (x y : Float) → le (Ops.◌*◌ x y) nought ≡ true → lt nought x ≡ false → le x nought ≡ true
+not_above (nan _ _ _) y is _ = absurd (grind only is)
+not_above (inf s) y is under = truly _ (le_of_not-lt nought (inf s) tt tt (subst⁻¹ (λ b. T (not b)) under tt))
+not_above (fin s m e) y is under = truly _ (le_of_not-lt nought (fin s m e) tt tt (subst⁻¹ (λ b. T (not b)) under tt))
+
+pub same_side_self : (x : Float) → SameSide x x
+same_side_self x = (grind only, grind only)
+
+mod _ (seen seen' : Float → Float → Type 0) (moves : (t v : Float) → seen t v → seen' t v) where
+
+  pub crossed_carry : (lo hi : Sample) → Crossed seen lo hi → Crossed seen' lo hi
+  crossed_carry lo hi (low, high, inl signs) = (moves _ _ low, moves _ _ high, inl signs)
+  crossed_carry lo hi (low, high, inr (mid, curr, at_mid, at_curr, product, rest)) =
+      (moves _ _ low, moves _ _ high, inr (mid, curr, moves _ _ at_mid, moves _ _ at_curr, product, rest))
+
+  sign_carry : (Sign : Float → Type 0) (s : Option Sample) → IfSome (λ s. Sign s.f × seen s.t s.f) s → IfSome (λ s. Sign s.f × seen' s.t s.f) s
+  sign_carry Sign None _ = tt
+  sign_carry Sign (Some s) (is, at) = (is, moves _ _ at)
+
+  pub brackets_carry : (lower upper : Option Sample) → Brackets seen lower upper → Brackets seen' lower upper
+  brackets_carry lower upper (inl (low, high)) =
+      inl (sign_carry (λ f. lt f nought ≡ true) lower low, sign_carry (λ f. lt nought f ≡ true) upper high)
+  brackets_carry lower upper (inr (lo, hi, is, is', crossed)) = inr (lo, hi, is, is', crossed_carry lo hi crossed)
+
+  pub leaves_carry {ℓ} : (says : Float → Float → Bool → Type ℓ) (algorithm : SolverAlgorithm) (desired acceptable : Float) (first first' last : Solve1dState)
+      → first.found_accuracy ≡ first'.found_accuracy → first.termination_reason ≡ first'.termination_reason → (o : Outcome Float) (v : Float)
+      → Leaves says algorithm desired acceptable first last seen o v → Leaves says algorithm desired acceptable first' last seen' o v
+  leaves_carry says algorithm desired acceptable first first' last found why (Outcome.Root t) v (brackets, inl told) =
+      (record { lower = brackets_carry _ _ brackets.lower }, inl told)
+  leaves_carry says algorithm desired acceptable first first' last found why (Outcome.Root t) v (brackets, inr silent) =
+      ( record { lower = brackets_carry _ _ brackets.lower }
+      , inr (record { lower = ((silent.lower.0.0 ∙ found, silent.lower.0.1 ∙ why), elim silent.lower.1 [
+          | inl holds ↦ inl holds
+          | inr (goal, is, at) ↦ inr (goal, is, moves _ _ at) ]) }) )
+  leaves_carry says algorithm desired acceptable first first' last found why (Outcome.Best t) v told =
+      let (brackets, holds, how) = told.lower in
+      record { lower = (brackets_carry _ _ brackets, holds, elim how [
+          | inl (is, large, reason) ↦ inl (is, large, elim reason [ | inl same ↦ inl (same ∙ why) | inr other ↦ inr other ])
+          | inr (silent, large) ↦ inr ((silent.0 ∙ found, silent.1 ∙ why), large) ]) }
+
+pub crossed_of : (seen : Float → Float → Type 0) (lower upper : Option Sample) (lo hi : Sample) → lower ≡ Some lo → upper ≡ Some hi
+    → Brackets seen lower upper → Crossed seen lo hi
+crossed_of seen lower upper lo hi is is' (inl (low, high)) =
+    let low' = subst (IfSome (λ s. (lt s.f nought ≡ true) × seen s.t s.f)) is low in
+    let high' = subst (IfSome (λ s. (lt nought s.f ≡ true) × seen s.t s.f)) is' high in
+    (low'.1, high'.1, inl (below_too lo.f low'.0, high'.0))
+crossed_of seen lower upper lo hi is is' (inr (lo', hi', at, at', crossed)) =
+    let one : lo' ≡ lo = grind only (at, is) in
+    let two : hi' ≡ hi = grind only (at', is') in
+    subst (λ s. Crossed seen s hi) one (subst (λ s. Crossed seen lo' s) two crossed)
+
+-- The two ends that an oscillation picks: a parameter `mid` between the steps, one of the steps, or a bracket of the state.
+pub picked : (seen : Float → Float → Type 0) (mid curr end lo hi : Sample) (lower upper : Option Sample)
+    → seen mid.t mid.f → seen curr.t curr.f → seen end.t end.f → SameSide end.f curr.f → le (Ops.◌*◌ mid.f curr.f) nought ≡ true
+    → IfSome (λ s. (lt s.f nought ≡ true) × seen s.t s.f) lower → IfSome (λ s. (lt nought s.f ≡ true) × seen s.t s.f) upper
+    → ((lt nought mid.f ≡ true) × ((lo ≡ end) ⊎ (lower ≡ Some lo)) × ((hi ≡ mid) ⊎ (upper ≡ Some hi)))
+      ⊎ ((lt nought mid.f ≡ false) × ((lo ≡ mid) ⊎ (lower ≡ Some lo)) × ((hi ≡ end) ⊎ (upper ≡ Some hi)))
+    → Crossed seen lo hi
+picked seen mid curr end lo hi lower upper at_mid at_curr at_end side product low high ways =
+    let from_lower : lower ≡ Some lo → (le lo.f nought ≡ true) × seen lo.t lo.f =
+          λ is. (let it = subst (IfSome (λ s. (lt s.f nought ≡ true) × seen s.t s.f)) is low in (below_too lo.f it.0, it.1)) in
+    let from_upper : upper ≡ Some hi → (lt nought hi.f ≡ true) × seen hi.t hi.f =
+          λ is. subst (IfSome (λ s. (lt nought s.f ≡ true) × seen s.t s.f)) is high in
+    elim ways [
+      | inl (above, los, his) ↦
+          let top : (lt nought hi.f ≡ true) × seen hi.t hi.f = elim his [
+                | inl is ↦ subst⁻¹ (λ s. (lt nought s.f ≡ true) × seen s.t s.f) is (above, at_mid)
+                | inr is ↦ from_upper is ] in
+          elim los [
+            | inl is ↦ subst⁻¹ (λ s. Crossed seen s hi) is (at_end, top.1, inr (mid, curr, at_mid, at_curr, product, inl (above, top.0, side)))
+            | inr is ↦ (let it = from_lower is in (it.1, top.1, inl (it.0, top.0))) ]
+      | inr (under, los, his) ↦
+          let bottom : (le lo.f nought ≡ true) × seen lo.t lo.f = elim los [
+                | inl is ↦ subst⁻¹ (λ s. (le s.f nought ≡ true) × seen s.t s.f) is (not_above mid.f curr.f product under, at_mid)
+                | inr is ↦ from_lower is ] in
+          elim his [
+            | inl is ↦ subst⁻¹ (λ s. Crossed seen lo s) is (bottom.1, at_end, inr (mid, curr, at_mid, at_curr, product, inr (under, bottom.0, side)))
+            | inr is ↦ (let it = from_upper is in (bottom.1, it.1, inl (bottom.0, it.0))) ]
+    ]
+
+-- The samples of the list that the solve gives to an oscillation.
+pub begun_lower : {E : Type 0} (Sign : Float → Type 0) (c p : Float × Float) (lower upper : Option Sample) (log : Log E) → IfSome (λ s. Sign s.f) lower
+    → IfSome (λ s. Sign s.f × Seen (c ∷ p ∷ listed lower (listed upper [])) log s.t s.f) lower
+begun_lower Sign c p None upper log _ = tt
+begun_lower Sign c p (Some s) upper log is = (is, inl (inr (inr (inl refl))))
+
+pub begun_upper : {E : Type 0} (Sign : Float → Type 0) (c p : Float × Float) (lower upper : Option Sample) (log : Log E) → IfSome (λ s. Sign s.f) upper
+    → IfSome (λ s. Sign s.f × Seen (c ∷ p ∷ listed lower (listed upper [])) log s.t s.f) upper
+begun_upper Sign c p lower None log _ = tt
+begun_upper Sign c p None (Some s) log is = (is, inl (inr (inr (inl refl))))
+begun_upper Sign c p (Some _) (Some s) log is = (is, inl (inr (inr (inr (inl refl)))))
+
+pub begun_brackets : {E : Type 0} (c p : Float × Float) (lower upper : Option Sample) (log : Log E)
+    → IfSome (λ s. lt s.f nought ≡ true) lower → IfSome (λ s. lt nought s.f ≡ true) upper
+    → Brackets (Seen (c ∷ p ∷ listed lower (listed upper [])) log) lower upper
+begun_brackets c p lower upper log low high =
+    inl (begun_lower (λ f. lt f nought ≡ true) c p lower upper log low, begun_upper (λ f. lt nought f ≡ true) c p lower upper log high)
+
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (start : List (Float × Float)) where
+
+  pub backed_gone : (count : ℕ) (before now : State) (lower upper : Option Sample) → Backed post start count before now lower upper → Gone post count before now
+  backed_gone count before now lower upper (log, calls, holds) = (log, calls, record { lower = holds.lower.0 })
+
+  -- The brackets for the log of the calls that `gone` gives.
+  pub backs : (count : ℕ) (before now : State) (lower upper : Option Sample) (b : Backed post start count before now lower upper)
+      → Brackets (Seen start (backed_gone count before now lower upper b).0) lower upper
+  unfolding backed_gone
+  backs count before now lower upper b = b.2.lower.1
+
+  pub backed_same : (count count' : ℕ) (before now now' : State) (lower upper lower' upper' : Option Sample)
+      → count ≤ count' → now' ≡ now → lower' ≡ lower → upper' ≡ upper → Backed post start count before now lower upper → Backed post start count' before now' lower' upper'
+  backed_same count count' before now now' lower upper lower' upper' le e₁ e₂ e₃ (log, calls, holds) =
+      subst⁻¹ (λ x. Backed post start count' before x lower' upper') e₁
+        (subst⁻¹ (λ x. Backed post start count' before now x upper') e₂
+        (subst⁻¹ (λ x. Backed post start count' before now lower x) e₃
+          (log, calls, record { lower = ((let less : length log ≤ count' = grind only (holds.lower.0, le) in less), holds.lower.1) })))
+
+  pub backed_more : (count more : ℕ) (before now after : State) (lower upper : Option Sample) → Backed post start count before now lower upper
+      → Gone post more now after → Backed post start (count + more) before after lower upper
+  backed_more count more before now after lower upper (log, calls, holds) (log', calls', few) =
+      ( log' ++ log, calls_join post before now after log log' calls calls'
+      , record { lower = ( (let less : length (log' ++ log) ≤ count + more = grind only (length-append log' log, few.lower, holds.lower.0) in less)
+                         , brackets_carry _ _ (λ t v. seen_later start t v log log') lower upper holds.lower.1) } )
+
+-- What the solve knows of the samples that it gives to an oscillation.
+pub handed : {E : Type 0} (start : List (Float × Float)) (log : Log E) (c p : Float × Float) (lower upper : Option Sample)
+    → Seen start log c.0 c.1 → Seen start log p.0 p.1 → IfSome (Under start log) lower → IfSome (Over start log) upper
+    → (t v : Float) → Among (λ sample. sample ≡ (t, v)) (c ∷ p ∷ listed lower (listed upper [])) → Seen start log t v
+handed start log c p lower upper at_c at_p low high t v (inl is) = subst (λ s. Seen start log s.0 s.1) is at_c
+handed start log c p lower upper at_c at_p low high t v (inr (inl is)) = subst (λ s. Seen start log s.0 s.1) is at_p
+handed start log c p None None at_c at_p low high t v (inr (inr none)) = absurd none.lower
+handed start log c p None (Some s) at_c at_p low high t v (inr (inr (inl is))) = subst (λ s. Seen start log s.0 s.1) is high.1
+handed start log c p None (Some s) at_c at_p low high t v (inr (inr (inr none))) = absurd none.lower
+handed start log c p (Some s) None at_c at_p low high t v (inr (inr (inl is))) = subst (λ s. Seen start log s.0 s.1) is low.1
+handed start log c p (Some s) None at_c at_p low high t v (inr (inr (inr none))) = absurd none.lower
+handed start log c p (Some s) (Some b) at_c at_p low high t v (inr (inr (inl is))) = subst (λ s. Seen start log s.0 s.1) is low.1
+handed start log c p (Some s) (Some b) at_c at_p low high t v (inr (inr (inr (inl is)))) = subst (λ s. Seen start log s.0 s.1) is high.1
+handed start log c p (Some s) (Some b) at_c at_p low high t v (inr (inr (inr (inr none)))) = absurd none.lower
+
+never : (b : Bool) → (b ≡ true → (s : Sample) × (None ≡ Some s)) → b ≡ false
+never true has = absurd (let (s, is) = has refl in grind only is)
+never false has = refl
+
+pub sides : {E : Type 0} (start : List (Float × Float)) (log : Log E) (lower upper : Option Sample) (t f t' f' : Float)
+    → Passed start log lower upper t f → Passed start log lower upper t' f'
+    → ((lo : Sample) × (hi : Sample) × (lower ≡ Some lo) × (upper ≡ Some hi)) ⊎ SameSide f f'
+sides start log (Some lo) (Some hi) t f t' f' _ _ = inl (lo, hi, refl, refl)
+sides start log None upper t f t' f' (_, low, _) (_, low', _) =
+    let one = never (lt f nought) low in let two = never (lt f' nought) low' in inr (grind only one, grind only two)
+sides start log (Some lo) None t f t' f' (_, _, high) (_, _, high') =
+    let one = never (lt nought f) high in let two = never (lt nought f') high' in inr (grind only two, grind only one)
+
+pub just_signs : (Sign : Float → Type 0) (seen : Float → Float → Type 0) (held : Option Sample) → IfSome (λ s. Sign s.f × seen s.t s.f) held → IfSome (λ s. Sign s.f) held
+just_signs Sign seen None _ = tt
+just_signs Sign seen (Some s) (is, _) = is
+
+pub must : (held : Option Sample) → (held ≡ None → ⊥) → (s : Sample) × (held ≡ Some s)
+must None no_none = absurd (no_none refl)
+must (Some s) _ = (s, refl)
+
+-- The reason that the solve records for a value below the acceptable accuracy.
+pub reason_agrees : (desired acceptable size : Float) → lt size acceptable ≡ true
+    → ((reason desired acceptable size ≡ TerminationReason.FoundAnswerConverged) × (lt size desired ≡ true))
+        ⊎ ((reason desired acceptable size ≡ TerminationReason.FoundAnswerClose) × (lt size desired ≡ false))
+reason_agrees desired acceptable size small = by_test (lt size desired) refl
+  where
+    by_test : (b : Bool) → lt size desired ≡ b
+        → ((reason desired acceptable size ≡ TerminationReason.FoundAnswerConverged) × (lt size desired ≡ true))
+            ⊎ ((reason desired acceptable size ≡ TerminationReason.FoundAnswerClose) × (lt size desired ≡ false))
+    by_test true is = inl (grind only is, is)
+    by_test false is = inr (grind only (is, small), is)
+
+pub reason_large : (desired acceptable size : Float) → lt size acceptable ≡ false → lt size desired ≡ false
+    → reason desired acceptable size ≡ TerminationReason.UnableToConverge
+reason_large desired acceptable size large large' = grind only (large, large')

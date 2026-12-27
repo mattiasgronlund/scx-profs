@@ -78,9 +78,17 @@ UNIT = Unit(
     },
     closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     not_proved=(
-        "`merged` when an input is a NaN: it promises nothing then, and `total_cmp` can differ",
-        "the order of the roots of `solve_cubic` and `solve_quartic`: `solve` promises it only when the samples of `classify`"
-        " do not descend; they can descend, and `solve_quartic` then loses a root and gives another one twice",
+        "`merged` when an input is a NaN: it promises only that one of the results is not finite, and `total_cmp` can differ",
+        "the order of the roots of a quartic with no condition. For a derivative with coefficients of 8 in size at most,"
+        " finite roots have critical points that are finite, distinct and ascend. One condition stays: no sum of two critical"
+        " points that are neighbours overflows. No proof limits the steps of Newton's method in a room with one infinite end",
+        "the order of the roots of `solve_cubic` and `solve_quartic` with no condition. `origin` names the way of the result."
+        " For coefficients that split: finite roots are distinct and ascend."
+        " For a cubic that does not split: the roots of the balanced coefficients are distinct and ascend, when they are finite,"
+        " and finite products with 2^j do not descend. Open: that the roots of the balanced coefficients are always finite,"
+        " that no two products are equal, and that `scaled` keeps the order (it is the way for an exponent j above 950 in size,"
+        " or for an end below 2^-60). For a quartic, the derivative of the balanced coefficients has the limited size of the"
+        " entry above, and the condition of that entry stays",
     ),
     left_out={
         "math": (
