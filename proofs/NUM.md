@@ -70,6 +70,8 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   call: x = 1 + 2s with the order 2 before the order 1 gives 1, -1, 0, and the correct series is 1, -1, 3/2. Only tests call it.
 - `Affine::inverse` gives `Some` with a map that is not finite for a uniform scale of 1e-103, and entries of 0 for 1e103: the test of `is_regular` scales
   the entries, and the determinant after it does not.
+- `Vec3::rotate_vec_about_axis`: "`axis` need not be unit length" is false for a very short or a very long axis. A quarter turn of Y about
+  (1e-13, 0, 0) gives (-1, 0, 0), the turn about Z. A quarter turn of X about (0, 0, 1e155) gives (6e-17, 0, 0), not (0, 1, 0).
 
 ## Functions with no proof that they end
 
