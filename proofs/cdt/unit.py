@@ -110,7 +110,8 @@ UNIT = Unit(
     },
     complete=("cdt",),
     not_proved=(
-        "`legalize`, `insert`, `insert_recording`: a result that is Delaunay",
+        "`insert`, `insert_recording`: a result that is Delaunay",
+        "`legalize` without `all`: the sides that end at the new point are locally Delaunay",
         "the triangles cover the enclosing triangle and do not overlap",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),

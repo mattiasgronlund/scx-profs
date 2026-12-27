@@ -1,0 +1,333 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Waiting ⦃this_target : ThisTarget⦄ where
+
+-- One turn of `legalize`: what its list holds before and after it
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.Faces use apart, turns_of
+from Rattle.cdt.crate.proofs.Flips use Facts, Hull, facts, new-t, new-u, retiled
+from Rattle.cdt.crate.proofs.Settles use crossed_inside, crossed_inside', pop_settled, retile_settled
+from Rattle.cdt.specs.Circles use Alone, Delaunay, Fine, Free, Looks, Queued, Ready, Settled, Star, Waits
+from Rattle.cdt.specs.Mesh use Corner, In, Valid, point, turn, turned
+from Rattle.cdt.specs.Steps use Convex, Faces, Pair, Quad, flipped, place, tri3
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.predicates.specs.Determinants use inside
+from Rattle.predicates.specs.Points use Point2
+from native.List use get_elem?, length, take
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+pub queued_split : (one two : List (ℕ × ℕ)) (t k : ℕ) → Queued t k (one ++ two) → Queued t k one ⊎ Queued t k two
+queued_split [] two t k h = inr h
+queued_split (w ∷ one) two t k (inl h) = inl (inl h)
+queued_split (w ∷ one) two t k (inr h) = elim (queued_split one two t k h) [ inl h ↦ inl (inr h) | inr h ↦ inr h ]
+
+pub queued_left : (one two : List (ℕ × ℕ)) (t k : ℕ) → Queued t k one → Queued t k (one ++ two)
+queued_left [] two t k h = absurd h
+queued_left (w ∷ one) two t k (inl h) = inl h
+queued_left (w ∷ one) two t k (inr h) = inr (queued_left one two t k h)
+
+pub queued_right : (one two : List (ℕ × ℕ)) (t k : ℕ) → Queued t k two → Queued t k (one ++ two)
+queued_right [] two t k h = h
+queued_right (w ∷ one) two t k h = inr (queued_right one two t k h)
+
+abbrev pub Parted : (one two : List (ℕ × ℕ)) → Type 0
+Parted one two = (t i j : ℕ) → Queued t i one → Queued t j two → ⊥
+
+pub alone_split : (one two : List (ℕ × ℕ)) → Alone (one ++ two) → Alone one × Alone two × Parted one two
+alone_split [] two h = (tt, h, λ t i j a _. absurd a)
+alone_split (w ∷ one) two (first, h) =
+    let (a, b, parted) = alone_split one two h in
+    ((λ k q. first k (queued_left one two w.0 k q), a), b,
+      λ t i j q r. elim q [
+        | inl (e, _) ↦ first j (queued_right one two w.0 j (subst (λ t. Queued t j two) e r))
+        | inr q ↦ parted t i j q r
+      ])
+
+pub alone_join : (one two : List (ℕ × ℕ)) → Alone one → Alone two → Parted one two → Alone (one ++ two)
+alone_join [] two _ h _ = h
+alone_join (w ∷ one) two (first, a) b parted =
+    (λ k q. elim (queued_split one two w.0 k q) [
+      | inl q ↦ first k q
+      | inr q ↦ parted w.0 w.1 k (inl (refl, refl)) q
+    ], alone_join one two a b (λ t i j q r. parted t i j (inr q) r))
+
+-- A pop takes the last entry off.
+last_off : (n : ℕ) (list : List (ℕ × ℕ)) (w : ℕ × ℕ) → length list ≡ suc n → get_elem? list n ≡ some w → list ≡ take n list ++ (w ∷ [])
+last_off zero (x ∷ []) w _ h = let e : x ≡ w = grind only h in ap (λ w. w ∷ []) e
+last_off zero (x ∷ y ∷ l) w n _ = absurd (omega only n)
+last_off (suc n) (x ∷ l) w e h = ap (λ l. x ∷ l) (last_off n l w (omega only e) h)
+last_off zero [] w e _ = absurd (omega only e)
+last_off (suc n) [] w e _ = absurd (omega only e)
+
+pub popped : (list : List (ℕ × ℕ)) (w : ℕ × ℕ) → get_elem? list (length list - 1) ≡ some w → list ≡ take (length list - 1) list ++ (w ∷ [])
+popped list w h = let low = at_bound list (length list - 1) h in last_off (length list - 1) list w (omega only low) h
+
+-- ---- The list of an insertion
+star_pop : (e : ℕ) (tris : List Tri) (rest last : List (ℕ × ℕ)) → Star e tris (rest ++ last) → Star e tris rest
+star_pop e tris rest last (each, alone) = (λ t k h. each t k (queued_left rest last t k h), (alone_split rest last alone).0)
+
+pub ready_pop : (all : Bool) (o : Option ℕ) (tris : List Tri) (rest last : List (ℕ × ℕ)) → Ready all o tris (rest ++ last) → Ready all o tris rest
+ready_pop all none tris rest last h = h
+ready_pop all (some e) tris rest last (h, star) = (h, star_pop e tris rest last star)
+
+head_in : (l : List ℕ) (k e : ℕ) → get_elem? (turn l k) 0 ≡ some e → In e l
+head_in [] k e h = absurd (grind only h)
+head_in (x ∷ []) k e h = inl (grind only h)
+head_in (x ∷ y ∷ []) k e h = inl (grind only h)
+head_in (x ∷ y ∷ z ∷ []) zero e h = inl (grind only h)
+head_in (x ∷ y ∷ z ∷ []) (suc zero) e h = inr (inl (grind only h))
+head_in (x ∷ y ∷ z ∷ []) (suc (suc _)) e h = inr (inr (inl (grind only h)))
+head_in (x ∷ _ ∷ _ ∷ _ ∷ _) k e h = inl (grind only h)
+
+-- ---- A flip
+mod _ (g : Cdt) (valid : Valid g) (t k : ℕ) (q : Quad) (pair : Pair g.tris t k q) (convex : Convex g.p q)
+    (valid' : Valid (flipped g t q)) (circ : 𝟘 Q.< inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d))
+    (rest : List (ℕ × ℕ)) where
+
+  abbrev fa : Facts g t q
+  fa = facts g valid t k q pair
+
+  abbrev h : Cdt
+  h = flipped g t q
+
+  abbrev one' : Tri
+  one' = tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc
+
+  abbrev two' : Tri
+  two' = tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0
+
+  at-one : get_elem? h.tris t ≡ some one'
+  at-one = new-t g valid t k q pair convex
+
+  at-two : get_elem? h.tris q.u ≡ some two'
+  at-two = new-u g valid t k q pair convex
+
+  -- The sides of the two new triangles
+  fresh : (o : Option ℕ) (new : List (ℕ × ℕ)) → Queued t 0 new → Queued q.u 0 new → Free o q.a q.b ⊎ Queued t 2 new → Free o q.c q.a ⊎ Queued q.u 1 new
+      → (s i : ℕ) (r : Quad) → (s ≡ t) ⊎ (s ≡ q.u) → i < 3 → Pair h.tris s i r → Fine h.p r ⊎ Free o r.b r.c ⊎ Queued s i new
+  fresh o new q₁ q₂ q₃ q₄ s i r (inl e) small (tri, other, j, at, is, (at', near), is') =
+      let same : tri ≡ one' = grind only (at, ap (get_elem? h.tris) e, at-one) in
+      let is₁ : turned one' i ≡ tri3 r.a r.b r.c r.u r.nb r.nc r.m r.cb r.cc = ap (λ t. turned t i) (sym same) ∙ is in
+      elim i as (λ i. i < 3 → turned one' i ≡ tri3 r.a r.b r.c r.u r.nb r.nc r.m r.cb r.cc → Fine h.p r ⊎ Free o r.b r.c ⊎ Queued s i new) [
+        | zero ↦ λ _ _. inr (inr (subst (λ s. Queued s 0 new) (sym e) q₁))
+        | suc zero ↦ λ _ is₁.
+          let eu : r.u ≡ q.u = grind only is₁ in
+          let same' : other ≡ two' = grind only (at', ap (get_elem? h.tris) eu, at-two) in
+          let ed : r.d ≡ q.c = inner-two s r j other same' e near is' in
+          inl (inr (low-one r (grind only is₁) (grind only is₁) (grind only is₁) ed))
+        | suc (suc zero) ↦ λ _ is₁.
+          let eb : q.a ≡ r.b = grind only is₁ in
+          let ec : q.b ≡ r.c = grind only is₁ in
+          elim q₃ [
+            | inl free ↦ inr (inl (subst (λ y. Free o r.b y) ec (subst (λ x. Free o x q.b) eb free)))
+            | inr there ↦ inr (inr (subst (λ s. Queued s 2 new) (sym e) there))
+          ]
+        | suc (suc (suc _)) ↦ λ small _. absurd (omega only small)
+      ] small is₁
+    where
+      inner-two : (s : ℕ) (r : Quad) (j : ℕ) (other : Tri) → other ≡ two' → s ≡ t → place s other.n ≡ some j
+          → turned other j ≡ tri3 r.d r.c r.b s r.mc r.mb r.m r.uc r.ub → r.d ≡ q.c
+      inner-two s r j other same e near is' = grind (same, e, near, is', fa.far-b, fa.far-b')
+      low-one : (r : Quad) → r.a ≡ q.b → r.b ≡ q.d → r.c ≡ q.a → r.d ≡ q.c → inside (point g.p r.a) (point g.p r.b) (point g.p r.c) (point g.p r.d) Q.≤ 𝟘
+      low-one r ea eb ec ed = subst (λ x. x Q.≤ 𝟘) (sym (ap (λ v. inside (point g.p v) (point g.p r.b) (point g.p r.c) (point g.p r.d)) ea
+          ∙ ap (λ v. inside (point g.p q.b) (point g.p v) (point g.p r.c) (point g.p r.d)) eb
+          ∙ ap (λ v. inside (point g.p q.b) (point g.p q.d) (point g.p v) (point g.p r.d)) ec
+          ∙ ap (λ v. inside (point g.p q.b) (point g.p q.d) (point g.p q.a) (point g.p v)) ed))
+        (crossed_inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d) circ)
+  fresh o new q₁ q₂ q₃ q₄ s i r (inr e) small (tri, other, j, at, is, (at', near), is') =
+      let same : tri ≡ two' = grind only (at, ap (get_elem? h.tris) e, at-two) in
+      let is₁ : turned two' i ≡ tri3 r.a r.b r.c r.u r.nb r.nc r.m r.cb r.cc = ap (λ t. turned t i) (sym same) ∙ is in
+      elim i as (λ i. i < 3 → turned two' i ≡ tri3 r.a r.b r.c r.u r.nb r.nc r.m r.cb r.cc → Fine h.p r ⊎ Free o r.b r.c ⊎ Queued s i new) [
+        | zero ↦ λ _ _. inr (inr (subst (λ s. Queued s 0 new) (sym e) q₂))
+        | suc zero ↦ λ _ is₁.
+          let eb : q.c ≡ r.b = grind only is₁ in
+          let ec : q.a ≡ r.c = grind only is₁ in
+          elim q₄ [
+            | inl free ↦ inr (inl (subst (λ y. Free o r.b y) ec (subst (λ x. Free o x q.a) eb free)))
+            | inr there ↦ inr (inr (subst (λ s. Queued s 1 new) (sym e) there))
+          ]
+        | suc (suc zero) ↦ λ _ is₁.
+          let eu : r.u ≡ t = grind only is₁ in
+          let same' : other ≡ one' = grind only (at', ap (get_elem? h.tris) eu, at-one) in
+          let ed : r.d ≡ q.b = inner-one s r j other same' e near is' in
+          inl (inr (low-two r (grind only is₁) (grind only is₁) (grind only is₁) ed))
+        | suc (suc (suc _)) ↦ λ small _. absurd (omega only small)
+      ] small is₁
+    where
+      inner-one : (s : ℕ) (r : Quad) (j : ℕ) (other : Tri) → other ≡ one' → s ≡ q.u → place s other.n ≡ some j
+          → turned other j ≡ tri3 r.d r.c r.b s r.mc r.mb r.m r.uc r.ub → r.d ≡ q.b
+      inner-one s r j other same e near is' = grind (same, e, near, is', fa.far-c, fa.far-c')
+      low-two : (r : Quad) → r.a ≡ q.c → r.b ≡ q.a → r.c ≡ q.d → r.d ≡ q.b → inside (point g.p r.a) (point g.p r.b) (point g.p r.c) (point g.p r.d) Q.≤ 𝟘
+      low-two r ea eb ec ed = subst (λ x. x Q.≤ 𝟘) (sym (ap (λ v. inside (point g.p v) (point g.p r.b) (point g.p r.c) (point g.p r.d)) ea
+          ∙ ap (λ v. inside (point g.p q.c) (point g.p v) (point g.p r.c) (point g.p r.d)) eb
+          ∙ ap (λ v. inside (point g.p q.c) (point g.p q.a) (point g.p v) (point g.p r.d)) ec
+          ∙ ap (λ v. inside (point g.p q.c) (point g.p q.a) (point g.p q.d) (point g.p v)) ed))
+        (crossed_inside' (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d) circ)
+
+  flip_keeps : (o : Option ℕ) (new : List (ℕ × ℕ)) → ((s i : ℕ) → Queued s i rest → Queued s i new)
+      → Queued t 0 new → Queued q.u 0 new → Free o q.a q.b ⊎ Queued t 2 new → Free o q.c q.a ⊎ Queued q.u 1 new
+      → Settled g.p g.tris (rest ++ ((t, k) ∷ [])) o → Settled h.p h.tris new o
+  flip_keeps o new more q₁ q₂ q₃ q₄ settled =
+      retile_settled g h valid valid' refl (retiled g valid t k q pair convex) hulls o (rest ++ ((t, k) ∷ [])) new passes
+        (fresh o new q₁ q₂ q₃ q₄) settled
+    where
+      hulls : (x y w m r i : ℕ) → Hull g valid t k q pair convex x y w m r i → (i ≡ t) ⊎ (i ≡ q.u)
+      hulls x y w m r i hull = elim hull [
+        | inl (_, _, e) ↦ inl e
+        | inr (inl (_, _, e)) ↦ inl e
+        | inr (inr (inl (_, _, e))) ↦ inr e
+        | inr (inr (inr (_, _, e))) ↦ inr e
+      ]
+      passes : (s i : ℕ) → Queued s i (rest ++ ((t, k) ∷ [])) → ((s ≡ t) ⊎ (s ≡ q.u) → ⊥) → Queued s i new
+      passes s i there out = elim (queued_split rest ((t, k) ∷ []) s i there) [
+        | inl there ↦ more s i there
+        | inr (inl (e, _)) ↦ absurd (out (inl e))
+        | inr (inr none') ↦ absurd none'
+      ]
+
+  -- The new point e is the first corner of the pair, and the triangle across is not in the list.
+  star_flips : (e : ℕ) → Star e g.tris (rest ++ ((t, k) ∷ [])) → (q.a ≡ e) × Star e h.tris (rest ++ ((t, 0) ∷ (q.u, 0) ∷ []))
+  star_flips e (each, alone) =
+      let (tri, _, _, at, is, _, _) = pair in
+      let (tri', at', head) = each t k (queued_right rest ((t, k) ∷ []) t k (inl (refl, refl))) in
+      let v : turn tri'.v k ≡ q.a ∷ q.b ∷ q.c ∷ [] = ap (λ s. turn s.v k) (alike' tri' tri at' at) ∙ ap (λ t. t.v) is in
+      let a : q.a ≡ e = grind only (head, v) in
+      let (alone₁, _, parted) = alone_split rest ((t, k) ∷ []) alone in
+      let far = apart g.p q.a q.b q.c fa.turns in
+      let far' = apart g.p q.a q.b q.d (turns_of g.p q.a q.b q.d convex.0) in
+      let out : (s i : ℕ) → Queued s i rest → (s ≡ t) ⊎ (s ≡ q.u) → ⊥ = λ s i there gone. elim gone [
+        | inl e' ↦ parted s i k there (inl (e', refl))
+        | inr e' ↦
+          let (was, at₀, head₀) = each s i (queued_left rest ((t, k) ∷ []) s i there) in
+          let same : was ≡ fa.other = grind only (at₀, ap (get_elem? g.tris) e', fa.at') in
+          let corner : Corner fa.other q.a = subst (λ v. Corner fa.other v) (sym a) (subst (λ t. In e t.v) same (head_in was.v i e head₀)) in
+          elim (fa.two.corner q.a corner) [
+            | inl x ↦ far'.2 (sym x)
+            | inr (inl x) ↦ far.2 (sym x)
+            | inr (inr (inl x)) ↦ far.0 x
+            | inr (inr (inr x)) ↦ absurd x
+          ]
+      ] in
+      (a, (λ s i there. elim (queued_split rest ((t, 0) ∷ (q.u, 0) ∷ []) s i there) [
+        | inl there ↦
+          let (was, at₀, head₀) = each s i (queued_left rest ((t, k) ∷ []) s i there) in
+          let (now, at₁, _, (v, _, _)) = (retiled g valid t k q pair convex).stays s was at₀ (out s i there) in
+          (now, at₁, subst (λ v. get_elem? (turn v i) 0 ≡ some e) (sym v) head₀)
+        | inr (inl (es, ei)) ↦ (one', ap (get_elem? h.tris) es ∙ at-one, subst (λ i. get_elem? (turn one'.v i) 0 ≡ some e) (sym ei) (ap some a))
+        | inr (inr (inl (es, ei))) ↦ (two', ap (get_elem? h.tris) es ∙ at-two, subst (λ i. get_elem? (turn two'.v i) 0 ≡ some e) (sym ei) (ap some a))
+        | inr (inr (inr none')) ↦ absurd none'
+      ], alone_join rest ((t, 0) ∷ (q.u, 0) ∷ []) alone₁
+        ((λ i there. elim there [ inl (x, _) ↦ fa.split x | inr x ↦ absurd x ]), ((λ i there. absurd there), tt))
+        (λ s i j one two. elim two [
+          | inl (x, _) ↦ out s i one (inl x)
+          | inr (inl (x, _)) ↦ out s i one (inr x)
+          | inr (inr x) ↦ absurd x
+        ])))
+    where
+      alike' : (one two : Tri) → get_elem? g.tris t ≡ some one → get_elem? g.tris t ≡ some two → one ≡ two
+      alike' one two a b = grind only (a, b)
+
+  abbrev near : List (ℕ × ℕ)
+  near = rest ++ ((t, 0) ∷ (q.u, 0) ∷ [])
+
+  abbrev pub After : Option ℕ → List (ℕ × ℕ) → Type 0
+  After o new = Settled h.p h.tris new o
+
+  pub turn_flips : (all : Bool) (o : Option ℕ) (new : List (ℕ × ℕ))
+      → (all ≡ false → new ≡ near)
+      → (all ≡ true → new ≡ near ++ ((t, 2) ∷ (q.u, 1) ∷ []))
+      → Ready all o g.tris (rest ++ ((t, k) ∷ [])) → Settled g.p g.tris (rest ++ ((t, k) ∷ [])) o
+      → Ready all o h.tris new × Settled h.p h.tris new o
+  turn_flips all none new _ full ready settled =
+      let is = full ready in
+      let last' = (t, 2) ∷ (q.u, 1) ∷ [] in
+      let q₁ = queued_right rest ((t, 0) ∷ (q.u, 0) ∷ []) t 0 (inl (refl, refl)) in
+      let q₂ = queued_right rest ((t, 0) ∷ (q.u, 0) ∷ []) q.u 0 (inr (inl (refl, refl))) in
+      (ready, subst (λ new. Settled h.p h.tris new none) (sym is)
+        (flip_keeps none (near ++ last') (λ s i there. queued_left near last' s i (queued_left rest ((t, 0) ∷ (q.u, 0) ∷ []) s i there))
+          (queued_left near last' t 0 q₁) (queued_left near last' q.u 0 q₂)
+          (inr (queued_right near last' t 2 (inl (refl, refl)))) (inr (queued_right near last' q.u 1 (inr (inl (refl, refl))))) settled))
+  turn_flips all (some e) new given _ (only, star) settled =
+      let is = given only in
+      let (a, star') = star_flips e star in
+      ((only, subst (Star e h.tris) (sym is) star'), subst (λ new. Settled h.p h.tris new (some e)) (sym is)
+        (flip_keeps (some e) near (λ s i there. queued_left rest ((t, 0) ∷ (q.u, 0) ∷ []) s i there)
+          (queued_right rest ((t, 0) ∷ (q.u, 0) ∷ []) t 0 (inl (refl, refl))) (queued_right rest ((t, 0) ∷ (q.u, 0) ∷ []) q.u 0 (inr (inl (refl, refl))))
+          (inl (inl a)) (inl (inr a)) settled))
+
+-- ---- A turn without a flip
+pub turn_pops : (g : Cdt) → Valid g → (all : Bool) (o : Option ℕ) (t k : ℕ) (rest : List (ℕ × ℕ))
+    → ((q : Quad) → Pair g.tris t k q → Fine g.p q)
+    → Ready all o g.tris (rest ++ ((t, k) ∷ [])) → Settled g.p g.tris (rest ++ ((t, k) ∷ [])) o
+    → Ready all o g.tris rest × Settled g.p g.tris rest o
+turn_pops g valid all o t k rest fine ready settled =
+    (ready_pop all o g.tris rest ((t, k) ∷ []) ready,
+      pop_settled g valid o t k (rest ++ ((t, k) ∷ [])) rest
+        (λ s i there. elim (queued_split rest ((t, k) ∷ []) s i there) [
+          | inl there ↦ inl there
+          | inr (inl is) ↦ inr is
+          | inr (inr none') ↦ absurd none'
+        ]) fine settled)
+
+-- ---- The end: the list is empty.
+pub all_settled : (p : List Point2) (tris : List Tri) (o : Option ℕ) → Settled p tris [] o → Delaunay p tris o
+all_settled p tris o settled t k q pair = elim k as (λ k. Pair tris t k q → Fine p q ⊎ Free o q.b q.c) [
+  | zero ↦ λ pair. none-waits 0 (settled t 0 q omega pair)
+  | suc zero ↦ λ pair. none-waits 1 (settled t 1 q omega pair)
+  | suc (suc i) ↦ λ pair. none-waits 2 (settled t 2 q omega (two i pair))
+] pair
+  where
+    none-waits : (k : ℕ) → Fine p q ⊎ Free o q.b q.c ⊎ Waits tris [] t k q.u → Fine p q ⊎ Free o q.b q.c
+    none-waits k h = elim h [
+      | inl h ↦ inl h
+      | inr (inl h) ↦ inr h
+      | inr (inr (inl h)) ↦ absurd h
+      | inr (inr (inr (_, h, _))) ↦ absurd h
+    ]
+    same-turn : {A : Type 0} (l : List A) (i : ℕ) → turn l (suc (suc i)) ≡ turn l 2
+    same-turn [] i = refl
+    same-turn (_ ∷ []) i = refl
+    same-turn (_ ∷ _ ∷ []) i = refl
+    same-turn (_ ∷ _ ∷ _ ∷ []) i = refl
+    same-turn (_ ∷ _ ∷ _ ∷ _ ∷ _) i = refl
+    two : (i : ℕ) → Pair tris t (suc (suc i)) q → Pair tris t 2 q
+    two i (tri, other, j, at, is, there, back) =
+        (tri, other, j, at, sym (grind (same-turn tri.v i, same-turn tri.n i, same-turn tri.c i)) ∙ is, there, back)
+
+-- ---- A turn, in the words of the loop: `g` and `todo` are the state before it, `g'` and `todo'` the state after it.
+abbrev pub Keeps : (all : Bool) (o : Option ℕ) → Cdt → List (ℕ × ℕ) → Type 0
+Keeps all o g todo = Ready all o g.tris todo × Settled g.p g.tris todo o
+
+taken_off : (todo rest : List (ℕ × ℕ)) (t k : ℕ) → get_elem? todo (length todo - 1) ≡ some (t, k) → rest ≡ take (length todo - 1) todo
+    → todo ≡ rest ++ ((t, k) ∷ [])
+taken_off todo rest t k last is = popped todo (t, k) last ∙ ap (λ l. l ++ ((t, k) ∷ [])) (sym is)
+
+pub turn_only : (g g' : Cdt) → Valid g → (all : Bool) (o : Option ℕ) (t k : ℕ) (todo rest todo' : List (ℕ × ℕ))
+    → get_elem? todo (length todo - 1) ≡ some (t, k) → rest ≡ take (length todo - 1) todo
+    → ((q : Quad) → Pair g.tris t k q → Fine g.p q) → g' ≡ g → todo' ≡ rest → Keeps all o g todo → Keeps all o g' todo'
+turn_only g g' valid all o t k todo rest todo' last is fine same same' keeps =
+    let (ready, settled) = subst (Keeps all o g) (taken_off todo rest t k last is) keeps in
+    subst (λ g. Keeps all o g todo') (sym same) (subst (Keeps all o g) (sym same') (turn_pops g valid all o t k rest fine ready settled))
+
+pub turn_flip : (g g' : Cdt) → Valid g → (all : Bool) (o : Option ℕ) (t k u : ℕ) (todo rest near todo' : List (ℕ × ℕ)) (q : Quad)
+    → get_elem? todo (length todo - 1) ≡ some (t, k) → rest ≡ take (length todo - 1) todo
+    → Pair g.tris t k q → Convex g.p q → 𝟘 Q.< inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d)
+    → u ≡ q.u → g' ≡ flipped g t q → Valid g'
+    → near ≡ rest ++ ((t, 0) ∷ (u, 0) ∷ [])
+    → (all ≡ false → todo' ≡ near) → (all ≡ true → todo' ≡ near ++ ((t, 2) ∷ (u, 1) ∷ []))
+    → Keeps all o g todo → Keeps all o g' todo'
+turn_flip g g' valid all o t k u todo rest near todo' q last is pair convex circ eu same valid' near-is short long keeps =
+    let (ready, settled) = subst (Keeps all o g) (taken_off todo rest t k last is) keeps in
+    let near-is' = near-is ∙ ap (λ u. rest ++ ((t, 0) ∷ (u, 0) ∷ [])) eu in
+    subst (λ g. Keeps all o g todo') (sym same)
+      (turn_flips g valid t k q pair convex (subst Valid same valid') circ rest all o todo'
+        (λ e. short e ∙ near-is')
+        (λ e. long e ∙ ap (λ u. near ++ ((t, 2) ∷ (u, 1) ∷ [])) eu ∙ ap (λ l. l ++ ((t, 2) ∷ (q.u, 1) ∷ [])) near-is')
+        ready settled)
