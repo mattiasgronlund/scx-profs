@@ -7,10 +7,10 @@ from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
 from Rattle.interval.types use Ivl
 from Rattle.knots.specs.Knots use IsFinite, IsKnots
 from Rattle.knots.types use Approach
-from Rattle.nurbs_parts.specs.Copies use HoldsReal, copy_held
+from Rattle.nurbs_parts.specs.Copies use HoldsReal, copy_held, own_held
 from Rattle.nurbs_parts.specs.Counted use InPart, in_parts, next_count
 from Rattle.nurbs_parts.specs.Homes use Near, along, domain_by, furthest_copy, in_place, period_of
-from Rattle.nurbs_parts.specs.Parts use Copies, Copy, PartsOf
+from Rattle.nurbs_parts.specs.Parts use Copies, Copy, Includes, PartsOf
 from Rattle.nurbs_parts.specs.Promise use Stays
 from Rattle.nurbs_parts.specs.Reaches use IvlAt, IvlMoved
 from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
@@ -97,27 +97,37 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
       × ((val b ≤ v - (val k + 𝟙) * val p) → (v - (val k + 𝟙) * val p ≤ val (b +ᶠ p)) → (val (b +ᶠ p) - val p < v - (val k + 𝟙) * val p)
           → InPiece p (k +ᶠ one) (v - (val k + 𝟙) * val p))
 
-  pub exact_held : eq t.lo t.hi ≡ false
-      → ((p : Float) → period_of s axis ≡ Some p → Usual p b × Wrappable p b t.lo t.hi × (le p (t.hi -ᶠ t.lo) ≡ false))
-      → Stays s axis t side out ⊎ ((p k : Float) × (period_of s axis ≡ Some p) × CountsTurns p b t.lo k × ExactCopies p k)
-  exact_held differ fair = elim gives [
+  -- A range in the period is its own copy: a piece holds each number of it.
+  abbrev pub OwnCopies : Type 0
+  OwnCopies = (v : ℚ) → val t.lo ≤ v → v ≤ val t.hi → ¬ ¬ HoldsReal (along s axis) side sound t out (rat v)
+
+  pub exact_held : IsFinite t.lo → IsFinite t.hi → eq t.lo t.hi ≡ false
+      → ((p : Float) → period_of s axis ≡ Some p → (le p (t.hi -ᶠ t.lo) ≡ false)
+          × (is_out p b t.lo t.hi ≡ true → Usual p b × Wrappable p b t.lo t.hi))
+      → Stays s axis t side out ⊎ OwnCopies ⊎ ((p k : Float) × (period_of s axis ≡ Some p) × CountsTurns p b t.lo k × ExactCopies p k)
+  exact_held Lo Hi differ fair = elim gives [
         | inl (none, _) ↦ inl (inl none)
         | inr (p, e, is, ends, which) ↦
             let e_is : e ≡ (t.lo, t.hi) = ends in
             elim which [
               | inl (same, _, _) ↦ absurd (unlike _ (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same) differ)
               | inr (inl (same, _, _)) ↦ absurd (unlike _ (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same) differ)
-              | inr (inr (inl (_, how, _))) ↦ inl (elim how [
-                  | inl here ↦ inr (inl (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is here))
-                  | inr inside ↦ inr (inr (p, is, subst (λ (e : Float × Float). is_out p b e.0 e.1 ≡ false) e_is inside))
-                ])
-              | inr (inr (inr (_, _, _, near, long))) ↦
-                  let (usual, z, short) = fair p is in
+              | inr (inr (inl (_, how, _))) ↦ inl (inr (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is how))
+              | inr (inr (inr (_, _, near, long))) ↦
+                  let (short, room) = fair p is in
                   let near : Near s axis t.lo = subst (λ (e : Float × Float). Near s axis e.0) e_is near in
                   let (k, counted, few) = near_count s axis p t.lo is near in
-                  let copies : Copies HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) p t.lo t.hi out =
-                        subst (λ (f : Float × Float). (le p (f.1 -ᶠ f.0) ≡ false) → Copies HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) p f.0 f.1 out) e_is long.2 short in
-                  inr (p, k, is, counted, exact p k usual z short counted few e.0 copies)
+                  let copies : Copies HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) p t.lo t.hi out
+                        ⊎ ((is_out p b t.lo t.hi ≡ false) × Includes HasBoth Clips Joins (IvlAt t e.0) (along s axis) side out t) =
+                        subst (λ (f : Float × Float). (le p (f.1 -ᶠ f.0) ≡ false) → Copies HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) p f.0 f.1 out
+                          ⊎ ((is_out p b f.0 f.1 ≡ false) × Includes HasBoth Clips Joins (IvlAt t e.0) (along s axis) side out t)) e_is long.2 short in
+                  inr (elim copies [
+                    | inr (_, has) ↦ inl (λ v from_lo to_hi.
+                        own_held (along s axis) side sound t out (IvlAt t e.0) t has (rat v) (at_least t.lo v Lo from_lo, at_most t.hi v Hi to_hi))
+                    | inl copies ↦
+                        let (usual, z) = room copies.3.0 in
+                        inr (p, k, is, counted, exact p k usual z short counted few e.0 copies)
+                  ])
             ]
       ]
     where
