@@ -31,6 +31,9 @@ UNIT = Unit(
             ("lib", "Solution::make_range"): "solution",
             ("lib", "Solution::set_ends"): "solution",
             ("lib", "Solution::same_objects"): "solution",
+            ("lib", "Solution::parameters_match"): "solution",
+            ("lib", "Solution::is_equal"): "solution",
+            ("lib", "identical"): "solution",
             ("lib", "Solution::classify_end"): "solution",
             ("lib", "Solution::object_for_parameter"): "solution",
             ("lib", "Solution::parameter_interval"): "solution",
@@ -60,6 +63,7 @@ UNIT = Unit(
     traits={("lib", "SolutionObject"): ("solution", ("parameter_count", "parameter_interval", "tolerance"), ())},
     defaulted={("lib", "SolutionEnd"): "solution"},
     closures={
+        ("lib", "Solution::parameters_match"): ("length = |s: &Self| -> Real",),
         ("lib", "add_sorted"): (
             "by_value = |old_v: Real, new_v: Real| -> bool",
             "by_parameters = |old: &Solution<O>| -> bool",
@@ -76,10 +80,7 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Solution::parameters_match"): ("solution", "the closure of `map_or` has a type and a contract"),
         ("lib", "add_sorted"): ("solution", "a counter `ii` stands for `enumerate`"),
-        ("lib", "Solution::is_equal"): ("solution", "it is the same, and it calls `Solution::parameters_match`"),
-        ("lib", "identical"): ("solution", "it is the same, and it calls `Solution::parameters_match`"),
     },
     helpers={
         ("lib", "const PART"): "a name for `0.0001`: only a function of `different` uses it",
