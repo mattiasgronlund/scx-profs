@@ -1,12 +1,12 @@
 -- What the functions promise on doubles.
 from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
-from RattleFloats.Ieee use Float, eq, lt
+from RattleFloats.Ieee use Float, eq, is_nan, le, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleIntegers.Integer use pos
 from RattleOwnership.References use MutValue, RefValue
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
 from Rattle.core.specs.Numbers.F64 use abs, rounded
-from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Numbers.F64.Plain use greatest, is_finite
 from Rattle.errors.types use ErrorKind
 from Rattle.matrix.types use Matrix
 from Rattle.qp.specs.Formulas use Numbers, entry, inverted, left_over, less, lowest, magnitude, pivot, pulled, reach, slack, total
@@ -14,7 +14,7 @@ from Rattle.qp.types use DenseRows, QpError, QpOutcome, QpWork, Solve, State
 from Rattle.vectors.specs use IsHypot
 from native.Bool use ltb
 from native.List use drop, get_elem?, get_or, length, replicate, set, take
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, []
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
@@ -86,9 +86,13 @@ Slices cm i n (Err e) = (length cm < i * n + n) × (e ≡ QpError.Defect)
 abbrev pub violation : (row : List Float) (b : Float) (y : List Float) → Float
 violation row b y = slack float row b y ⊞ ((rounded (pos (length y + 1)) ⊠ epsilon) ⊠ magnitude float row b y)
 
+-- The test of a slack: less than `-tol`, or a NaN. The slack `+inf` passes the test: see `specs/Faults.antt`.
+abbrev pub fails : (tol s : Float) → Bool
+fails tol s = lt s (neg tol) || is_nan s
+
 -- The code takes the row as violated at `y`.
 abbrev pub violated : (tol : Float) (y : List Float) (row : List Float) (b : Float) → Bool
-violated tol y row b = lt (violation row b y) (neg tol)
+violated tol y row b = fails tol (violation row b y)
 
 abbrev pub held : (cm b y : List Float) (n i : ℕ) → Float
 held cm b y n i = violation (row_at cm n i) (at b i) y
@@ -202,23 +206,28 @@ abbrev pub largest : (value : Float) (term : ℕ → Float) (n : ℕ) → Float
 largest value term nil = value
 largest value term (suc n) = greatest (largest value term n) (term n)
 
--- The multiplier `r` gives no step: it is not positive, or its quotient is not less than infinity.
-abbrev pub NoStep : Float → Type 0
-NoStep r = (lt zero r ≡ false) ⊎ ((u : Float) × (lt (u ⟋ r) endless ≡ false))
-
--- What the code calls "shown infeasible from the rows themselves": row `p` is near the combination `r` of `q` other rows, each
--- multiplier gives no step, and `b_p` is more than the combination of the right sides. ALL of it is on doubles, with the
--- relative limit 1e-9. It is NOT a proof that no `y` meets the rows: the row `1e-15 y >= 1` alone gets it with `G = 1`, `g = 0`.
-abbrev pub Refuted : (n : ℕ) (coef : ℕ → ℕ → Float) (rhs : ℕ → Float) (good : ℕ → Type 0) → Type 0
-Refuted n coef rhs good =
-    (q : ℕ) × (p : ℕ) × (act : ℕ → ℕ) × (r : ℕ → Float) × good p × ((a : ℕ) → a < q → good (act a)) × ((a : ℕ) → a < q → NoStep (r a))
+-- The tests of the certificate, all on doubles: no multiplier is positive, each number `s_k` and the combination of the right
+-- sides are finite, each `|s_k|` is in the limit, and `b_p` is more than the combination of the right sides by the limit.
+abbrev pub Tests : (n : ℕ) (coef : ℕ → ℕ → Float) (rhs : ℕ → Float) (q p : ℕ) (act : ℕ → ℕ) (r : ℕ → Float) → Type 0
+Tests n coef rhs q p act r =
+    ((a : ℕ) → a < q → le (r a) zero ≡ true)
+    × ((k : ℕ) → k < n → is_finite (left_over float coef act r q p k) ≡ true)
+    × (is_finite (reach float rhs act r q) ≡ true)
     × ((k : ℕ) → k < n → lt (relative ⊠ largest one (λ a. abs (r a)) q) (abs (left_over float coef act r q p k)) ≡ false)
     × (lt (relative ⊠ (largest one (λ a. abs (r a)) q ⊞ abs (rhs p))) (rhs p ⊟ reach float rhs act r q) ≡ true)
+
+-- What the code calls "shown infeasible from the rows themselves": row `p` is near the combination `r` of `q` other rows, no
+-- multiplier is positive, and `b_p` is more than the combination of the right sides. ALL of it is on doubles, with the
+-- relative limit 1e-9. It is NOT a proof that no `y` meets the rows: the row `1e-15 y >= 1` alone gets it with `G = 1`, `g = 0`,
+-- and `specs/Faults.antt` has rows that a small `y` meets exactly. `specs/Certificate.antt` says what it excludes.
+abbrev pub Refuted : (n : ℕ) (coef : ℕ → ℕ → Float) (rhs : ℕ → Float) (good : ℕ → Type 0) → Type 0
+Refuted n coef rhs good =
+    (q : ℕ) × (p : ℕ) × (act : ℕ → ℕ) × (r : ℕ → Float) × good p × ((a : ℕ) → a < q → good (act a)) × Tests n coef rhs q p act r
 
 -- The answer of `run` for the rows of the tables: a solution is the state's `y`, and no row is violated there.
 abbrev pub Reached : (cm b : List Float) (n : ℕ) (tol : Float) (after : State) → Result QpOutcome QpError → Type 0
 Reached cm b n tol after (Ok (QpOutcome.Solved y)) =
-    (y ≡ after.y) × ((i : ℕ) → i < length b → lt (held cm b y n i) (neg tol) ≡ false)
+    (y ≡ after.y) × ((i : ℕ) → i < length b → fails tol (held cm b y n i) ≡ false)
 Reached cm b n tol after (Ok (QpOutcome.Infeasible proven)) = proven ≡ true → Refuted n (tall cm n) (at b) (λ i. i < length b)
 Reached cm b n tol after (Ok QpOutcome.NotDefinite) = ⊥
 Reached cm b n tol after (Err e) = ⊥
@@ -241,7 +250,7 @@ abbrev pub rhs_of : Slot → Float
 rhs_of (Some (_, b)) = b
 rhs_of None = zero
 
--- No row is violated at `y`, in the sense of the code. A NaN is not "violated".
+-- No row is violated at `y`, in the sense of the code. A row with a NaN slack is violated.
 abbrev pub Meets : (slots : ℕ) (row : ℕ → Slot) (tol : Float) (y : List Float) → Type 0
 Meets slots row tol y =
     (slot : ℕ) (c : List Float) (b : Float) → slot < slots → row slot ≡ Some (c, b) → (length c ≡ length y) × (violated tol y c b ≡ false)
@@ -254,7 +263,9 @@ abbrev pub Definite : (gm : List Float) (n : ℕ) → Type 0
 Definite gm n = (l : List Float) × Factor gm l n n
 
 abbrev pub Comes : (gm g : List Float) (slots : ℕ) (row : ℕ → Slot) (tol : Float) → QpOutcome → Type 0
-Comes gm g slots row tol (QpOutcome.Solved y) = Definite gm (length g) × (length y ≡ length g) × Meets slots row tol y
+Comes gm g slots row tol (QpOutcome.Solved y) = 
+    Definite gm (length g) × (length y ≡ length g) × Meets slots row tol y × ((k : ℕ) → k < length y → is_finite (at y k) ≡ true)
+    × (is_nan tol ≡ false)
 Comes gm g slots row tol (QpOutcome.Infeasible proven) =
     Definite gm (length g)
     × (proven ≡ true → Refuted (length g) (λ slot. coef_of (row slot)) (λ slot. rhs_of (row slot)) (Rowed slots row (length g)))
