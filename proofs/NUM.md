@@ -102,6 +102,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
+- `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
+  wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
 
 ## Functions with no proof that they end
 
@@ -119,7 +121,7 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
 - `certified.rs`: `affine` has its own copy of the parts that it uses. Plan: one crate `certified`. (`chain_search::Verdict` is another type.)
 - Weak contracts from the audit of the `scx-algo` work (its rows 7, 12 to 15, 17 to 20, 25, 27 and 30): `vectors`, `affine`, `extents`, `ranges`.
-  The rows of `matrix` (2, 3, 4, 35) go to that session, from the merge of the lane `svd`.
+  The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
 - `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
