@@ -1,9 +1,11 @@
 -- No root of a cubic is lost: the sign of the exact p at all rational places.
 from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ
 from Rattle.core.specs.Sequences.Slice use HasAt
-from Rattle.polynomial.specs.Exact use ArePairs, exact, size_at, weight
+from Rattle.polynomial.specs.Contracts use IsReached, slope_bound
+from Rattle.polynomial.specs.Exact use ArePairs, exact, size_at, spread, weight
 from Rattle.polynomial.specs.Kept use AreClear, IsHeavy, IsKept
-from Rattle.polynomial.specs.Model use cubic_points, has_extrema, nought
+from Rattle.polynomial.specs.Model use cubic_points, gamma, has_extrema, nought, taylor
 from Rattle.polynomial.specs.Order use IsModerate
 from Rattle.polynomial.specs.Promise use turn_at
 from Rattle.polynomial.specs.Slopes use exact_bend, exact_slope
@@ -11,12 +13,13 @@ from Rattle.polynomial.specs.Sourced use IsSourced
 from Rattle.polynomial.types use Sample
 from RattleFloats.Ieee use Float, binary64
 from RattleFloats.Proofs.ErrorFree use Good
-from RattleFloats.Value use fl, val
+from RattleFloats.Value use IsFinite, fl, val
+from RattleLanguage.Options use pair_up
 from RattleIntegers.Integer use negsuc, pos
-from native.List use get_or
-from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+from native.List use drop, get_or, length
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 
@@ -80,11 +83,15 @@ abbrev pub allowance : (hi : List Float) (r : ℚ) → ℚ
 allowance hi r = 1 // 2 ^ 79 * size_at r hi + 1 // 2 ^ 700 * weight r hi
 
 -- One of the roots is near a place z between u and v: a place w rounds to this root r, and z is not further from w than the
--- pseudo-zero radius for the size `allowance`.
-abbrev pub IsCaught : (hi lo roots : List Float) (u v : ℚ) → Type 0
-IsCaught hi lo roots u v =
+-- pseudo-zero radius for the given size at r.
+abbrev pub IsWithin : (hi lo roots : List Float) (size : ℚ → ℚ) (u v : ℚ) → Type 0
+IsWithin hi lo roots size u v =
     (i : ℕ) × (r : Float) × HasAt roots i r × (w : ℚ) × (z : ℚ)
-      × (fl binary64 w ≡ val r) × IsMid u v z × IsCloseTo hi lo w z (allowance hi (val r))
+      × (fl binary64 w ≡ val r) × IsMid u v z × IsCloseTo hi lo w z (size (val r))
+
+-- The same for the size `allowance`
+abbrev pub IsCaught : (hi lo roots : List Float) (u v : ℚ) → Type 0
+IsCaught hi lo roots u v = IsWithin hi lo roots (allowance hi) u v
 
 -- Each change of the sign of the exact p is near one of the roots. Thus each exact real root is: take u and v near to it, on its two sides.
 abbrev pub AllCaught : (hi lo roots : List Float) → Type 0
@@ -95,19 +102,42 @@ unfoldable pub AreOn : List Sample → Type 0
 AreOn [] = Unit {0}
 AreOn (s ∷ ss) = ¬ (s.sign ≡ pos 0) × AreOn ss
 
+-- The size that p can have at a sample with the sign 0, for the distance delta of `IsReached`. This is the limit of `IsNear`. At a double
+-- root it is about 2^-96 S.
+abbrev pub leeway : (hi lo : List Float) (x delta : Float) → ℚ
+leeway hi lo x delta =
+    1 // 2 ^ 97 * size_at (val x) hi
+      + (𝟙 + 1 // 2 ^ 40) * (val (slope_bound hi lo x) * val delta
+          + spread (val (gamma (length hi))) (val delta) (drop 2 (pair_up {C = Float × Float} (λ x y. (x, y)) (taylor x hi) (taylor (absᶠ x) (map absᶠ hi)))) (val delta))
+
+-- At each sample with the sign 0 the tolerance is finite, and E is not below the size that p can have there. The tolerance
+-- and the distance are those that the code computes: `IsReached` has only one for a cubic.
+abbrev pub HaveLimit : (hi lo : List Float) (E : ℚ) → List Sample → Type 0
+HaveLimit hi lo E samples =
+    (i : ℕ) (s : Sample) → HasAt samples i s → s.sign ≡ pos 0 → (tol : Float) (reached : IsReached hi lo s.x s.value tol)
+      → IsFinite tol × (leeway hi lo s.x reached.0 ≤ E)
+
+-- Each change of the sign of the exact p is near one of the roots, for the size `allowance` and 2^8 E more.
+abbrev pub AllNear : (hi lo : List Float) (E : ℚ) (roots : List Float) → Type 0
+AllNear hi lo E roots =
+    (u v : ℚ) → exact u hi lo ≤ 𝟘 → 𝟘 ≤ exact v hi lo → IsWithin hi lo roots (λ r. allowance hi r + nat (2 ^ 8) * E) u v
+
 -- Each root is a finite number, and no operation overflows there: this is true for each root below 2^300 in size.
 abbrev pub HaveRoom : (hi roots : List Float) → Type 0
 HaveRoom hi roots = (i : ℕ) (r : Float) → HasAt roots i r → Good r × (weight (val r) hi ≤ nat (2 ^ 980))
 
 -- No root of a cubic with a positive leading coefficient is lost. The samples are those of the code: the roots come from them
 -- as `IsSourced` says, with one search for each part of the line where `AreWhole` says that the sign changes. Then each change
--- of the sign is near a root: see `AllCaught`.
+-- of the sign is near a root: see `AllCaught`. A sample with the sign 0 is a root. The changes of the sign in the two parts next to it are
+-- near it, or near an other root: see `AllNear`.
 abbrev pub CubicWhole : (hi lo : List Float) (finish : Bool) (roots : List Float) → Type 0
 CubicWhole hi lo finish roots =
     ArePairs hi lo → IsModerate hi lo → IsHeavy hi → 𝟘 ≤ val (get_or hi 3 nought) → has_extrema hi lo ≡ true
       → (samples : List Sample) × IsSourced hi lo true finish (cubic_points hi lo) roots samples
           × (AreClear hi samples → AreAside hi lo samples → AreWhole hi lo samples)
           × (AreClear hi samples → AreAside hi lo samples → finish ≡ true → AreOn samples → HaveRoom hi roots → AllCaught hi lo roots)
+          × (AreClear hi samples → AreAside hi lo samples → finish ≡ true → HaveRoom hi roots
+              → (E : ℚ) → 𝟘 ≤ E → HaveLimit hi lo E samples → AllNear hi lo E roots)
 
 -- The slope of p is not far below 0: the exact discriminant C2^2 - 3 C3 C1 of p' is not above 2^-72 c2^2, but for a number that is
 -- far below each coefficient of the code. Each cubic that rises everywhere is so.

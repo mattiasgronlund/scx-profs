@@ -123,11 +123,13 @@ UNIT = Unit(
         " `SingleWhole` says the same for a cubic with no two critical points for the code, also when its one sample has the sign 0."
         " `NeverFalls` is proved for each such cubic: the exact discriminant of p' is not above 2^-72 c2^2 + 2^-1000."
         " Open: that each cubic with two critical points meets `AreAside`,"
-        " a sample that is not `IsClear`, a critical point with the sign 0,"
+        " a sample that is not `IsClear`,"
         " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
         " With `finish`, no critical point with the sign 0, and returned roots below about 2^300 in size, each change of the sign of the exact p is near a returned root"
         " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S."
-        " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0",
+        " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0."
+        " A critical point with the sign 0 is a returned root. `AllNear` is for this case: the radius is that for `allowance` and 2^8 E more. The number E is"
+        " not below `leeway`, the limit of `IsNear` for |p| at each such point, and the tolerance of `classify` is finite there (`HaveLimit`)",
         "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
         " `QuarticKept` and the entries below say what is proved and what is open",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
