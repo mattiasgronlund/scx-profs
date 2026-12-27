@@ -11,6 +11,10 @@ use interval::Ivl;
 use mass_strip::past::Past;
 use mass_strip::{either_way, intersect, strays};
 
+ghost { from native.List use get_elem? };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
 type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
@@ -54,4 +58,207 @@ where l >= 1, logic l,
         value = value + either_way(off, w);
     }
     value
+}
+
+/// The gap of a cut and the pads of the lines: `Slits`, and the functions that read it.
+pub mod slits {
+    use core::num::MaybeNan;
+
+    use interval::{Ivl, round_down, round_up};
+    use mass_series::{Capacity, Ser};
+    use mass_strip::Dir;
+    use mass_strip::past::seam::Seamed;
+    use mass_strip::past::{Evaluated, Patch, PatchFail, Point2, norm};
+
+    use super::{Real, ZERO};
+
+    const SMALL: usize = 21;
+    const TWO: Real = 2.0;
+    const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+    /// `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+    trait FloatSteps: Copy {
+        ghost Up: { Self → Self → Type 0 };
+        ghost Down: { Self → Self → Type 0 };
+
+        fn next_up(self) -> Self
+            ensures { Up self result };
+
+        fn next_down(self) -> Self
+            ensures { Down self result };
+    }
+
+    impl FloatSteps for Real {
+        ghost Up = { specs.NextUp };
+        ghost Down = { specs.NextDown };
+
+        #[total]
+        fn next_up(self) -> Real {
+            MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+        }
+
+        #[total]
+        fn next_down(self) -> Real {
+            MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+        }
+    }
+
+    /// How far apart the two sides of a line are where a face passes it.
+    #[derive(Clone, Copy)]
+    pub struct Slits {
+        /// How far the lines that the face reaches may lie from their places, along `u` and along `v`.
+        pub slips: [Real; 2],
+        /// How far a box of the surface may be from the side of a cut that a trim along it is read on.
+        pub beside: Real,
+        /// How far apart the two sides of a cut are at most, along `u` and along `v`.
+        pub open: [Real; 2],
+        /// The ranges of the face's loops along `u` and along `v`, their joins included.
+        pub range: Option<[Ivl; 2]>,
+    }
+
+    /// The one of `[along u, along v]` that is along `dir`.
+    fn of<T: Copy>(x: [T; 2], dir: Dir) -> T
+        ensures { get_elem? x (specs.place_of dir) ≡ some result }
+    {
+        match dir {
+            Dir::U => x[0],
+            Dir::V => x[1],
+        }
+    }
+
+    /// `x` a float further each way: what is strictly inside is in `x`, its ends included.
+    fn ends_too(x: Ivl) -> (Real, Real)
+        ensures { specs.NextDown x.lo result.0 × specs.NextUp x.hi result.1 }
+    {
+        (x.lo.next_down(), x.hi.next_up())
+    }
+
+    impl Slits {
+        /// The ranges `x` of a trim met with the face's own.
+        pub fn read(&self, x: [Ivl; 2]) -> [Ivl; 2]
+            ensures { specs.ReadAs self.now.range x result }
+        {
+            let Some([u, v]) = self.range else {
+                return x;
+            };
+            let one = |x: Ivl, of: Ivl| ensures { specs.ReadOne x of result } {
+                let end = if x.lo > of.hi { of.hi } else { of.lo };
+                let x = x.meet(of).unwrap_or(Ivl::from(end));
+                if x.lo == of.hi {
+                    Ivl::new(x.hi.next_down(), x.hi)
+                } else {
+                    x
+                }
+            };
+            [one(x[0], u), one(x[1], v)]
+        }
+
+        /// What the two sides of the line `c` across `dir` are apart at most over the other
+        /// parameter's range `y`: the gap of an open cut, and the way that each side's formula has
+        /// from the line's float to its place.
+        pub fn apart<level l, Surface: Cut<l>>(&self, s: &Surface, dir: Dir, c: Real, y: Ivl) -> Real
+        where l >= 1, logic l,
+            ensures { specs.ApartAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (specs.pads_of self.now.slips) (specs.GapAs (Surface-Cut.Cuts s.now) (Surface-Cut.Long s.now) self.now.open self.now.range dir c) dir c y result }
+        {
+            let (open, slip) = (self.at(s, dir, c), of(self.slips, dir));
+            if slip == ZERO {
+                return open;
+            }
+            let sides = Ivl::new(c.next_down(), c.next_up());
+            let turned = |x: Ivl, y: Ivl| ensures { result ≡ specs.turned dir.now x y } {
+                match dir {
+                    Dir::U => (x, y),
+                    Dir::V => (y, x),
+                }
+            };
+            let (u, v) = turned(sides, y);
+            let Some(parts) = patches(s, u, v) else {
+                return INFINITY;
+            };
+            let mut fast = Ivl::from(ZERO);
+            for q in &parts {
+                let (u, v) = turned(sides, turned(q.u, q.v).1);
+                let u = Ser::<SMALL>::var_t(padded(u, self.slips[0]), 1);
+                let v = Ser::var_s(padded(v, self.slips[1]), 1);
+                let Ok(p) = eval(s, &u, &v, q.near()) else {
+                    return INFINITY;
+                };
+                fast = fast.hull(norm(p.map(|c| match dir {
+                    Dir::U => c.at(1, 0),
+                    Dir::V => c.at(0, 1),
+                })));
+            }
+            (Ivl::from(TWO * slip) * fast + Ivl::from(open)).hi
+        }
+
+        /// The gap of the line `c` across `dir`: nothing where it is no open cut, or where the whole
+        /// face is on one side of it. In a face too many periods long to tell its lines ([`long`]) `c`
+        /// stands for the lines of all copies ([`Passed`]).
+        pub fn at<level l, Surface: Cut<l>>(&self, s: &Surface, dir: Dir, c: Real) -> Real
+        where l >= 1, logic l,
+            ensures { specs.GapAs (Surface-Cut.Cuts s.now) (Surface-Cut.Long s.now) self.now.open self.now.range dir c result }
+        {
+            let open = of(self.open, dir);
+            let inside = (self.range.map(|r| of(r, dir)))
+                .is_none_or(|x| long(s, dir, ends_too(x)) || (x.lo < c && c < x.hi));
+            if open == ZERO || !inside || cuts(s, dir, ends_too(Ivl::from(c))) == ZERO {
+                ZERO
+            } else {
+                open
+            }
+        }
+    }
+
+    /// What `at` reads of a surface: `cuts` and `long`.
+    pub trait Cut<level l>: Seamed<l>
+    where l >= 1, logic l,
+    {
+        ghost Cuts: { Self → specs.Dir → specs.Float × specs.Float → specs.Float → Type 0 };
+        ghost Long: { Self → specs.Dir → specs.Float × specs.Float → Bool };
+
+        fn cuts_of(&self, dir: Dir, range: (Real, Real)) -> Real
+            ensures { Cuts self.now dir range result };
+
+        fn long_of(&self, dir: Dir, range: (Real, Real)) -> bool
+            ensures { result ≡ Long self.now dir range };
+    }
+
+    fn cuts<level l, Surface: Cut<l>>(s: &Surface, dir: Dir, range: (Real, Real)) -> Real
+    where l >= 1, logic l,
+        ensures { Surface-Cut.Cuts s.now dir range result }
+    {
+        s.cuts_of(dir, range)
+    }
+
+    fn long<level l, Surface: Cut<l>>(s: &Surface, dir: Dir, range: (Real, Real)) -> bool
+    where l >= 1, logic l,
+        ensures { result ≡ Surface-Cut.Long s.now dir range }
+    {
+        s.long_of(dir, range)
+    }
+
+    fn patches<level l, Surface: Evaluated<l>>(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+    where l >= 1, logic l,
+        ensures { elim result [ Some it ↦ Surface-Evaluated.Parts s.now u v it | None ↦ ⊤ ] }
+    {
+        s.parts(u, v)
+    }
+
+    fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+    where l >= 1, logic l,
+        ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (Surface-Evaluated.partials s.now near a b) }
+    {
+        s.formula(x, y, near)
+    }
+
+    /// `v` widened by `pad` both ways.
+    fn padded(v: Ivl, pad: Real) -> Ivl
+        ensures { specs.Pads v pad result }
+    {
+        if pad == ZERO {
+            v
+        } else {
+            Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
+        }
+    }
 }
