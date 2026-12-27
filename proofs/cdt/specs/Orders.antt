@@ -1,0 +1,140 @@
+-- The order along the Hilbert curve: the exact keys, and what the order of the points promises.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as O
+from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Ieee use Float, is_nan, lt
+from RattleGenerated.Prelude use bit_and, bit_or, bit_xor, min
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond, false
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- The box of the points
+abbrev pub lowest : Point2 → Point2 → Point2
+lowest lo q = record { x = least lo.x q.x; y = least lo.y q.y }
+
+abbrev pub highest : Point2 → Point2 → Point2
+highest hi q = record { x = greatest hi.x q.x; y = greatest hi.y q.y }
+
+-- `f64::MAX` and `f64::MIN`
+abbrev pub largest : Float
+largest = lit 9218868437227405311
+
+abbrev pub smallest : Float
+smallest = lit 18442240474082181119
+
+abbrev pub low_end : List Point2 → Point2
+low_end p = foldl lowest (record { x = largest; y = largest }) p
+
+abbrev pub high_end : List Point2 → Point2
+high_end p = foldl highest (record { x = smallest; y = smallest }) p
+
+-- ---- One key
+-- The column of v among 65536 columns from lo to hi. A width that is not above zero, or a NaN, gives column 0.
+unfoldable pub cell : (v lo hi : Float) → ℕ
+cell v lo hi =
+    cond (lt (lit 0) (hi O.- lo)) (min (float_as_unsigned 32 (((v O.- lo) O./ (hi O.- lo)) O.* lit 4679240012837945344)) 65535) 0
+
+-- A place in a square of the curve, and the key of the squares above it
+pub record Spot : Type 0 where
+  pub x : ℕ
+  pub y : ℕ
+  pub d : ℕ
+
+abbrev pub bit_at : (n level : ℕ) → ℕ
+bit_at n level = bit_and (n / 2 ^ level) 1
+
+-- One level down: the two bits give the quarter, and the square turns.
+abbrev pub turned_by : (rx ry : ℕ) → (x y d : ℕ) → Spot
+turned_by rx ry x y d =
+    let t = cond (eqb rx 1) (cond (eqb ry 0) 65535 0) 0 in
+    record {
+      x = cond (eqb ry 0) (bit_xor y t) (bit_xor x t);
+      y = cond (eqb ry 0) (bit_xor x t) (bit_xor y t);
+      d = bit_or (d * 4 % 4294967296) (bit_xor (3 * rx) ry);
+    }
+
+abbrev pub down : (level : ℕ) → Spot → Spot
+down level s = turned_by (bit_at s.x level) (bit_at s.y level) s.x s.y s.d
+
+-- The levels n - 1, .., 0
+abbrev pub descend : (n : ℕ) → Spot → Spot
+descend zero s = s
+descend (suc n) s = descend n (down n s)
+
+abbrev pub start : (lo hi q : Point2) → Spot
+start lo hi q = record { x = cell q.x lo.x hi.x; y = cell q.y lo.y hi.y; d = 0 }
+
+abbrev pub key_in : (lo hi q : Point2) → ℕ
+key_in lo hi q = (descend 16 (start lo hi q)).d
+
+-- The place of q on the curve over the box of p
+abbrev pub key : List Point2 → Point2 → ℕ
+key p q = key_in (low_end p) (high_end p) q
+
+abbrev pub keys : List Point2 → List ℕ
+keys p = map (key p) p
+
+-- ---- Points without a NaN
+abbrev pub Number : Float → Type 0
+Number x = is_nan x ≡ false
+
+abbrev pub Numbers : Point2 → Type 0
+Numbers q = Number q.x × Number q.y
+
+abbrev pub Numbered : List Point2 → Type 0
+Numbered p = (i : ℕ) (q : Point2) → HasAt p i q → Numbers q
+
+-- r is the order of x and y in `f64::total_cmp`, if they are no NaN.
+abbrev pub Ranks : (x y : Float) → Ordering → Type 0
+Ranks x y r = Number x → Number y → r ≡ total_cmp binary64 x y
+
+-- ---- The sorted numbers: the key above the index
+abbrev pub keyed : (k i : ℕ) → ℕ
+keyed k i = bit_or (k * 2 ^ 32 % 2 ^ 64) i
+
+abbrev pub high : ℕ → ℕ
+high v = v / 2 ^ 32
+
+abbrev pub low : ℕ → ℕ
+low v = v % 4294967296
+
+abbrev pub place_of : List Point2 → ℕ → Float × Float
+place_of p v = elim (get_elem? p (low v)) [ some q ↦ (q.x, q.y) | none ↦ (lit 0, lit 0) ]
+
+-- First s, and t if s gives `Equal`
+abbrev pub after : Ordering → Ordering → Ordering
+after Equal t = t
+after Less t = Less
+after Greater t = Greater
+
+abbrev pub by_place : (a b : Float × Float) → Ordering
+by_place a b = after (total_cmp binary64 a.0 b.0) (total_cmp binary64 a.1 b.1)
+
+abbrev pub in_cell : List Point2 → (a b : ℕ) → Ordering
+in_cell p a b = by_place (place_of p a) (place_of p b)
+
+-- ---- The order
+-- The point u with the index i stands before the point v with the index j: a lesser key, or the same key
+-- and a lesser (x, y) in the order of `total_cmp`, or the same point and a lesser index.
+abbrev pub Comes : List Point2 → (i : ℕ) (u : Point2) (j : ℕ) (v : Point2) → Type 0
+Comes p i u j v =
+    (key p u < key p v)
+    ⊎ ((key p u ≡ key p v)
+      × ((by_place (u.x, u.y) (v.x, v.y) ≡ Less) ⊎ ((by_place (u.x, u.y) (v.x, v.y) ≡ Equal) × i < j)))
+
+-- Each entry of the order stands before all entries behind it.
+abbrev pub AlongCurve : List Point2 → List ℕ → Type 0
+AlongCurve p order =
+    (a b i j : ℕ) (u v : Point2)
+    → a < b → HasAt order a i → HasAt order b j → HasAt p i u → HasAt p j v
+    → Comes p i u j v
