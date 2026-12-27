@@ -15,12 +15,12 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `small_matrix.rs` | 8 | 124 | small | proved; the text waits for rules in `compare.py` |
 | `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
 | `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
-| `series.rs` | 43 | 340 | series | text and proofs in work |
+| `series.rs` | 43 | 340 | series | proved, with two open laws for `update`; the text waits for rules in `compare.py` |
 | `transform.rs` | 32 | 224 | place | proved; the text waits for rules in `compare.py` |
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs | lines 1281 to 2693 (circles and arcs) in work; the rest is not started |
+| `math.rs` | 123 | 1597 | arcs, affine | the circles and arcs (from line 1281) and the rest of `Affine` in work; lines 869 to 1280 are not started |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | text and proofs in work |
@@ -66,6 +66,8 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   `Ok` for a NaN map.
 - `PeriodicExtent1d::add_interval`: [0.5, 0.1] with 0.9 to 0.5 gives the one point 0.5, but the union is the full circle. The report of the lane
   `place` has 12 more cases; the laws in `proofs/periodic_extent1d` name the conditions. Only comparison tests call these two modules.
+- `InvSqrtSeries::update` asks that `x` holds the lower coefficients. It also needs that the lower coefficients are computed before or in the same
+  call: x = 1 + 2s with the order 2 before the order 1 gives 1, -1, 0, and the correct series is 1, -1, 3/2. Only tests call it.
 
 ## Functions with no proof that they end
 
@@ -80,3 +82,4 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
+- `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
