@@ -121,7 +121,7 @@ UNIT = Unit(
         "the name of the operation in the errors of `Affine::rotation`",
         "`Affine::about` and `Affine::rotation`: that they keep the point has a rounding bound only for coordinates of at most `2^497`, and for `about` only for entries of at most `1 + 2^-40`; there is no bound for the branch with the factor 0.125",
         "`Frame::turned`: that a finite angle and a good frame always give a frame, and a bound between the old and the new z axis",
-        "`Frame::half_turn_about_x`: the new y is the negated y as a number (`specs/PlacementLaws.antt`), but not to the bit: the signs of zeros can differ",
+        "`Frame::half_turn_about_x`: that the new y is the negated y is proved on exact numbers (`specs/PlacementLaws.antt`); on floats it is false for the signs of zeros (`half_turn_x_zero`, `specs/PlacementBounds.antt`)",
         "`Frame::transformed`: a similarity with a very large or a very small scale can give `None`; there is no proved range of scales that always gives a frame",
         "`Affine::mul`: each entry has a rounding bound (`mul_near`, `specs/Bounded.antt`); there is no bound for `apply` of a product against two calls of `apply`",
         "`Frame::to_local` before `Frame::to_world`: only on exact numbers; the other order has a rounding bound (`there_and_back`)",
