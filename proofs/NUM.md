@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; 15 of the 17 other functions for circles and arcs are proved, `arc_third_point_2d` and `lines_on_circle_2d` have no text yet (they wait for the merge of `algo-total`); lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
+| `math.rs` | 123 | 1597 | arcs, affine, plane | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `is_regular` and `recentred_pair`; the 17 other functions for circles and arcs are proved; lines 869 to 1280, `rad_to_deg` and `det3` are proved (crate `plane_frames`), the text waits for rules in `compare.py` |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | fits, normal2 | proved; the place of a NaN distance in the order is open; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
@@ -137,6 +137,11 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Vec3::make_unit_ortho_vectors` with a reference that is almost parallel to `self`: the first and the third axis are not square. A real case has a dot product of
   8.15e-5; the proved limit is 2^-8. `scx-algo/src/pseudo_box.rs` calls it with a reference. Without a reference, the limit is 5/2^52.
 - `Vec3::length` and `Point3::distance` give inf for 1e155 and 0 for 1e-162. No doc comment says this.
+- `math.rs`, `lines_on_circle_2d` (no caller outside `scx-num`):
+  - "`NoCircle` (the cause from `three_point_circle_2d`)" is false if the tolerance times the size overflows. Ends on a circle of radius 1.7e308 give
+    `NoCircle(Unrepresentable)`, but `three_point_circle_2d` gives `Ok` for the same points.
+  - "whose rounding is ... far under any such tolerance" is false for a flat arc: four ends exactly on one circle of radius 5.05e10, 5.5 units long, give `OffCircle` for
+    the tolerance 1e-6. The bound of the centre is 7.9e-6 there.
 - `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
   - `orthonormal_frame`: "Errors: Non-finite coordinates" is false: X with (NaN, 0, 0) gives `Ok([X, Y])`. (1e-13, 0, 0) gives `NoDirection`.
   - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
