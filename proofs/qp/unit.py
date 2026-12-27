@@ -54,6 +54,7 @@ UNIT = Unit(
         " `J` passes the trial.",
         "`Infeasible { proven: false }`: nothing about the rows.",
         "The factor, `J` and the start are the formulas of the code on doubles. The laws of `specs/Minimum.antt` give"
-        " `L L' = G` and `L' J = I` on exact numbers. There is no bound on the error of the doubles.",
+        " `L L' = G`, `J' G J = I` and that the start is the minimum without rows, on exact numbers. There is no bound on the error"
+        " of the doubles.",
     ),
 )
