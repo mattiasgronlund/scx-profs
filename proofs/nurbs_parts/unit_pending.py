@@ -82,7 +82,8 @@ UNIT = Unit(
     },
     # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt`. These are open:
     # the place of a double in a range that is shorter than a period by less than `amiss`, or with an error above 3/8 of a period.
-    # `specs/Exact.antt` has the exact copies `v - m * p`. Open: that the ends of the moved range are numbers; the margin at the cut.
+    # `specs/Exact.antt` has the exact copies `v - m * p`. Open: that the ends of the moved range are numbers (`Ring::lift` of `Ivl`
+    # says only that its value holds the number, not that its ends are numbers); and the copies in the margin at the cut.
     not_proved=(
         *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
         *("about", "moved", "tensor", "join"),
