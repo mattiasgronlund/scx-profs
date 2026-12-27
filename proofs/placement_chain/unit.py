@@ -137,9 +137,5 @@ UNIT = Unit(
         ),
     },
     complete=("chain", "search"),
-    not_proved=(
-        "`Chain::placements`: the distance of the frames from the exact ones",
-        "`Chain::effects`: that `by_input` holds the slopes of the exact result at the inputs. The contract is for the value, and"
-        " for the number of the effects",
-    ),
+    not_proved=(),
 )
