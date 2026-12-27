@@ -14,6 +14,8 @@ use errors::{NumError, NumFailure};
 use interval::{Ivl, Ring, cmax, round_up};
 use vectors::Vec3;
 
+ghost { from Rattle.krawczyk.types use Residual };
+ghost { from RattleFloats.Ieee use Float };
 ghost { from reals.Dedekind use ℝ };
 
 type Real = MaybeNan<f64>;
@@ -23,7 +25,9 @@ const ONE: Real = 1.0;
 const TWO: Real = 2.0;
 const GROW: Real = 1.5;
 const HALF: Real = 0.5;
+const NEG_ZERO: Real = -0.0;
 const TINY_PIVOT: Real = 1.0e-13;
+const NEWTON_STEPS: usize = 40;
 const LEAST_PART: Real = 1e-12;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const LEAST_NORMAL: Real = MaybeNan::new(f64::MIN_POSITIVE);
@@ -704,6 +708,152 @@ fn gauss_jordan<const N: usize>(mut a: [[Real; N]; N]) -> Option<[[Real; N]; N]>
         }
     }
     inv.iter().all(|r| r.iter().all(|x| x.is_finite())).then_some(inv)
+}
+
+#[total]
+pub fn newton<E, F, const N: usize>(start: [Real; N], at: F) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Linearised<N>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (now ≡ 0) × (s t : F) × F-FnMut.post s y (Ok (Some (f, j))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (⊥) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_until(start, Settle::Step, at)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    Step,
+    Residual,
+}
+
+#[total]
+pub fn newton_until<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    mut at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Linearised<N>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (now ≡ 0) × (s t : F) × F-FnMut.post s y (Ok (Some (f, j))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_back(start, settle, 0, |y| Ok(at(y)?.map(|(f, j)| (f, j, 0))))
+}
+
+const NEWTON_HALVINGS: u32 = 20;
+
+#[total]
+pub fn newton_in_systems<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Option<([Real; N], [[Real; N]; N], u8)>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (s t : F) × F-FnMut.post s y (Ok (Some (f, j, now))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_back(start, settle, NEWTON_HALVINGS, at)
+}
+
+#[total]
+fn newton_back<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    halvings: u32,
+    mut at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Option<([Real; N], [[Real; N]; N], u8)>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (s t : F) × F-FnMut.post s y (Ok (Some (f, j, now))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    let mut y = start;
+    let mut last = INFINITY;
+    let mut last_f = INFINITY;
+    let mut system = None;
+    // the iterate before `y`
+    let mut from = None;
+    for _ in 0..NEWTON_STEPS {
+        let mut read = at(y)?;
+        if let Some(from) = from {
+            let from: [Real; N] = from;
+            for _ in 0..halvings {
+                if read.is_some() {
+                    break;
+                }
+                for (to, back) in y.iter_mut().zip(from) {
+                    *to = HALF * (*to + back);
+                }
+                read = at(y)?;
+            }
+        }
+        let Some((f, j, now)) = read else {
+            return Ok(None);
+        };
+        if system.is_some_and(|was| was != now) {
+            last = INFINITY;
+            last_f = INFINITY;
+        }
+        system = Some(now);
+        let Some(c) = j.inverse_of_columns() else {
+            return Ok(None);
+        };
+        let mut size = ZERO_R;
+        let mut next = y;
+        for (yi, row) in next.iter_mut().zip(&c) {
+            let step: Real = row.iter().zip(&f).map(|(r, x)| r * x).fold(NEG_ZERO, |sum, x| sum + x);
+            if !step.is_finite() {
+                return Ok(None);
+            }
+            size = size.max(step.abs());
+            *yi -= step;
+        }
+        let size_f = f.iter().fold(ZERO_R, |m, x| m.max(x.abs()));
+        // settled: the step no longer shrinks, at the rounding of `F` wherever the part
+        // lies (no stop relative to `y`, which a part far from the origin never meets)
+        let stalls = match settle {
+            Settle::Step => true,
+            Settle::Residual => size_f >= last_f,
+        };
+        if size == ZERO_R || (size >= last && stalls) {
+            return Ok(Some(y));
+        }
+        from = Some(y);
+        y = next;
+        last = size;
+        last_f = size_f;
+    }
+    // a start only: Krawczyk's box decides whether a root is near
+    Ok(y.iter().all(|x| x.is_finite()).then_some(y))
 }
 
 #[total]

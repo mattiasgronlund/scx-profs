@@ -1,0 +1,208 @@
+-- What the loops of Newton's iteration keep, and what its folds give.
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Iterator use Folds, Lending, Lifted, Mapping, Maps, Steps, Zipping, Zips
+from Rattle.core.specs.Traits.Iterator.Results use Combines
+from Rattle.interval.specs use IsFinite
+from Rattle.krawczyk.crate.proofs.FlatSteps use first_ref
+from Rattle.krawczyk.crate.proofs.MatrixLoops use NextLent
+from Rattle.krawczyk.specs.Inverses use all_finite, zero_float
+from Rattle.krawczyk.specs.Newton use NoRoot, Reading, Root, Settled, finite_steps, largest_from, minus_zero, products, size_from, step
+from RattleFloats.Ieee use Float, add, binary64, eq, fin, finite, inf, le, mul, nan
+from RattleFloats.Support.Numbers use T
+from RattleOwnership.References use MutValue, RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) where
+  -- No step was made and `y` is the start, or the function had a value at the start.
+  abbrev pub Before : (start y : List Float) (before : Option (List Float)) (steps : ℕ) → Type ℓ
+  Before start y before steps =
+      ((before ≡ none) × (steps ≡ 0) × (y ≡ start))
+      ⊎ ((f : List Float) × (j : List (List Float)) × (now : ℕ) × gives start f j now)
+
+  -- `last` and `last_f` are infinite, or the sizes at an iterate before this one in the same system.
+  abbrev pub LastStep : (inverse : List (List Float) → Option (List (List Float)) → Type 0)
+      (system : Option ℕ) (last last_f : Float) → Type ℓ
+  LastStep inverse system last last_f =
+      ((last ≡ inf false) × (last_f ≡ inf false))
+      ⊎ ((y : List Float) × (now : ℕ) × (system ≡ some now) × Reading gives inverse y now last last_f)
+
+-- The rows that are left decide the size and the test of all the steps.
+abbrev pub StepsLeft : (f : List Float) (c : List (List Float)) (size : Float) (old : List Float) (rest : List (List Float))
+    → Type 0
+StepsLeft f c size old rest =
+    (length old ≡ length rest) × IsFinite size
+    × (size_from f size rest ≡ size_from f zero_float c) × (finite_steps f rest ≡ finite_steps f c)
+
+-- `row.iter().zip(&f).map(|(r, x)| r * x).fold(-0.0, |sum, x| sum + x)` is `step row f`.
+pub step_is {ℓ} : {F G : Type 0} (times : F → RefValue Float × RefValue Float → Float → F → Type ℓ)
+    (plus : G → Float × Float → Float → G → Type ℓ)
+    → ((s : F) (x : _) (r : Float) (t : F) → times s x r t → r ≡ mul binary64 x.0.now x.1.now)
+    → ((s : G) (x : _) (r : Float) (t : G) → plus s x r t → r ≡ add binary64 x.0 x.1)
+    → (source : Mapping (Zipping (List Float) (List Float)) F) (g : G) (result : Float)
+    → Folds (Maps (Zips first_ref first_ref) times) (Combines plus) source g minus_zero result
+    → result ≡ step source.source.left source.source.right
+step_is times plus is_times is_plus source g result (rest, _, runs, _, stop) =
+    done rest.source.left rest.source.right stop.0
+    ∙ runs_keep _ (Combines plus) source g minus_zero
+        (λ rest _ kept. products kept rest.source.left rest.source.right ≡ step source.source.left source.source.right) refl
+        (λ rest s kept x after t next held (p, (l, r), turn) add_.
+          ap (λ k. products k after.source.left after.source.right)
+              (is_plus s (kept, x) next t add_ ∙ ap (add binary64 kept) (is_times _ _ _ _ turn))
+            ∙ sym (ap₂ (products kept) l.lower r.lower) ∙ held) runs
+  where
+    done : (l r : List Float) {after : Zipping (List Float) (List Float)}
+        → Zips (first_ref {ℓ}) (first_ref {ℓ}) (record { left = l; right = r }) none after
+        → result ≡ products result l r
+    done [] _ _ = refl
+    done (_ ∷ _) [] _ = refl
+    done (_ ∷ _) (_ ∷ _) (inl (bad, _)) = absurd (grind only bad.lower.0)
+    done (_ ∷ _) (_ ∷ _) (inr (_, _, bad)) = absurd (grind only bad.lower.0)
+
+-- `f.iter().fold(0.0, |m, x| m.max(x.abs()))` is `largest_from 0 f`.
+pub largest_is {ℓ} : {G : Type 0} (post : G → Float × RefValue Float → Float → G → Type ℓ)
+    → ((s : G) (x : _) (r : Float) (t : G) → post s x r t → r ≡ greatest x.0 (abs x.1.now))
+    → (f : List Float) (g : G) (result : Float)
+    → Folds first_ref (Combines post) f g zero_float result
+    → result ≡ largest_from zero_float f
+largest_is post is f g result (rest, _, runs, _, stop) =
+    sym (ap (largest_from result) stop.lower.0)
+    ∙ runs_keep _ (Combines post) f g zero_float
+        (λ rest _ kept. largest_from kept rest ≡ largest_from zero_float f) refl
+        (λ rest s kept x after t next held one turn.
+          ap (λ k. largest_from k after) (is s (kept, x) next t turn) ∙ sym (ap (largest_from kept) one.lower) ∙ held) runs
+
+-- The larger of a finite number and a finite absolute value is finite.
+finite_larger : (m x : Float) → IsFinite m → finite x ≡ true → IsFinite (greatest m (abs x))
+finite_larger m x m_fin e = either _ (abs_fin x (subst T (sym e) tt))
+  where
+    abs_fin : (x : Float) → IsFinite x → IsFinite (abs x)
+    abs_fin (fin _ _ _) _ = tt
+    abs_fin (inf _) bad = absurd bad
+    abs_fin (nan _ _ _) bad = absurd bad
+    either : (b : Bool) → IsFinite (abs x) → IsFinite (cond b m (abs x))
+    either true _ = m_fin
+    either false x_fin = x_fin
+
+mod _ (f : List Float) (c : List (List Float)) (size : Float) (old : List Float) (rest : List (List Float)) where
+  -- One more row
+  pub steps_next : {o : Float} {old' : List Float} {row : List Float} {rest' : List (List Float)} (s r : Float)
+      → StepsLeft f c size old rest → old ≡ o ∷ old' → rest ≡ row ∷ rest'
+      → s ≡ step row f → finite s ≡ true → r ≡ greatest size (abs s) → StepsLeft f c r old' rest'
+  steps_next {row} {rest'} s r (long, fin_, sized, tested) at_old at_rest is s_fin r_is =
+      ( omega only (long, ap length at_old, ap length at_rest)
+      , subst IsFinite (sym r_is) (finite_larger size s fin_ s_fin)
+      , ap (λ m. size_from f m rest') (r_is ∙ ap (λ s. greatest size (abs s)) is) ∙ sym (ap (size_from f size) at_rest) ∙ sized
+      , ap (λ b. b && finite_steps f rest') (sym s_fin ∙ ap finite is) ∙ sym (ap (finite_steps f) at_rest) ∙ tested )
+
+  -- A row whose step is not finite
+  pub steps_stop : {row : List Float} {rest' : List (List Float)} (s : Float)
+      → StepsLeft f c size old rest → rest ≡ row ∷ rest' → s ≡ step row f → finite s ≡ false → finite_steps f c ≡ false
+  steps_stop {rest'} s (_, _, _, tested) at_rest is bad =
+      sym tested ∙ ap (finite_steps f) at_rest ∙ ap (λ b. b && finite_steps f rest') (sym (ap finite is) ∙ bad)
+
+  -- No row is left.
+  pub steps_done : StepsLeft f c size old rest → (old ≡ []) ⊎ (rest ≡ [])
+      → IsFinite size × (size ≡ size_from f zero_float c) × (finite_steps f c ≡ true)
+  steps_done (long, fin_, sized, tested) way =
+      let gone = empty rest (elim way [ | inl e ↦ sym long ∙ ap length e | inr e ↦ ap length e ]) in
+      (fin_, sym (ap (size_from f size) gone) ∙ sized, sym tested ∙ ap (finite_steps f) gone)
+    where
+      empty : (l : List (List Float)) → length l ≡ 0 → l ≡ []
+      empty [] _ = refl
+      empty (_ ∷ _) e = absurd (omega only e)
+
+-- A finite number is not at least infinity.
+pub below_infinity : (size : Float) → IsFinite size → le (inf false) size ≡ true → ⊥
+below_infinity (fin _ _ _) _ e = grind only e
+below_infinity (inf _) bad _ = bad
+below_infinity (nan _ _ _) bad _ = bad
+
+-- `then_some`
+abbrev pub kept_if : Bool → List Float → Option (List Float)
+kept_if b y = elim b [ true ↦ some y | false ↦ none ]
+
+-- The `zip` ended, so one of its lists is empty.
+pub rows_end {ℓ} : (it after : Zipping (Lending Float) (List (List Float))) (result : Option (MutValue Float × RefValue (List Float)))
+    → NextLent {ℓ} it result after → result ≡ none → (it.left.rest.old ≡ []) ⊎ (it.right ≡ [])
+rows_end it after result stop is = elim (subst (λ x. NextLent it x after) is stop) [
+    | inl (e, _) ↦ inl e.lower.0.0
+    | inr (_, _, e) ↦ inr e.lower.0
+  ]
+
+-- A call that gave the value `v` at `y`
+pub valued {ℓ} : {F V : Type 0} (post : F → List Float → Option V → F → Type ℓ) (s t : F) (y y' : List Float)
+    (r r' : Option V) (v : V) → y ≡ y' → r ≡ r' → r ≡ some v → post s y' r' t → post s y (some v) t
+valued post s t y y' r r' v at_y at_r is called =
+    subst (λ y. post s y (some v) t) (sym at_y) (subst (λ r. post s y' r t) (sym at_r ∙ is) called)
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) where
+  -- The function had a value at the start.
+  pub began : (start y y' : List Float) (before : Option (List Float)) (steps : ℕ) (f : List Float) (j : List (List Float))
+      (now : ℕ) → Before gives start y before steps → gives y' f j now
+      → ((b : List Float) × (before ≡ some b)) ⊎ (y' ≡ y)
+      → (f : List Float) × (j : List (List Float)) × (now : ℕ) × gives start f j now
+  began start y y' before steps f j now (inr had) _ _ = had
+  began start y y' before steps f j now (inl (gone, _, _)) _ (inl (b, is)) = absurd (grind only (gone, is))
+  began start y y' before steps f j now (inl (_, _, first)) read (inr same) =
+      (f, j, now, subst (λ y. gives y f j now) (same ∙ first) read)
+
+  -- After the test of the system, `last` and `last_f` are of the system `now`.
+  pub restarted : (system : Option ℕ) (now : ℕ) (last last_f last' last_f' : Float) (changed : Bool)
+      → LastStep gives inverse system last last_f
+      → ((was : ℕ) → system ≡ some was → changed ≡ false → was ≡ now)
+      → ((changed ≡ true) × (last' ≡ inf false) × (last_f' ≡ inf false))
+        ⊎ ((changed ≡ false) × (last' ≡ last) × (last_f' ≡ last_f))
+      → LastStep gives inverse (some now) last' last_f'
+  restarted system now last last_f last' last_f' changed _ _ (inl (_, p, q)) = inl (p, q)
+  restarted system now last last_f last' last_f' changed (inl (p, q)) _ (inr (_, p', q')) = inl (p' ∙ p, q' ∙ q)
+  restarted system now last last_f last' last_f' changed (inr (y, n, is, read)) same (inr (stays, p, q)) =
+      inr (y, n, ap some (sym (same n is stays))
+        , subst (λ l. Reading gives inverse y n l last_f') (sym p) (subst (Reading gives inverse y n last) (sym q) read))
+
+  -- The two stops of the loop
+  pub settled : (both : Type 0) (y : List Float) (now : ℕ) (size residual last last_f : Float)
+      → Reading gives inverse y now size residual → IsFinite size → LastStep gives inverse (some now) last last_f
+      → (eq size zero_float ≡ true) ⊎ ((le last size ≡ true) × (both → le last_f residual ≡ true))
+      → Settled gives inverse both y
+  settled both y now size residual last last_f read _ _ (inl zero_) = (now, size, residual, read, inl zero_)
+  settled both y now size residual last last_f read fin_ (inl (is, _)) (inr (large, _)) =
+      absurd (below_infinity size fin_ (subst (λ l. le l size ≡ true) is large))
+  settled both y now size residual last last_f read _ (inr (y', n, is, before)) (inr stops) =
+      (now, size, residual, read
+        , inr (y', last, last_f, subst (λ n. Reading gives inverse y' n last last_f) (sym (some_inj.0 is)) before, stops.0, stops.1))
+
+  -- After all the steps
+  pub ended : (no_value : List Float → Type ℓ) (both : Type 0) (start y : List Float) (before : Option (List Float))
+      (steps : ℕ) (b : Bool) (result : Option (List Float))
+      → Before gives start y before steps → 40 ≤ steps → b ≡ all_finite y
+      → result ≡ kept_if b y
+      → elim result [ some y ↦ Root gives inverse both start y | none ↦ NoRoot gives inverse no_value ]
+  ended no_value both start y before steps b result begun many is what =
+      subst (λ r. elim r [ some y ↦ Root gives inverse both start y | none ↦ NoRoot gives inverse no_value ])
+        (sym what) (go b is)
+    where
+      had : Before gives start y before steps
+          → (f : List Float) × (j : List (List Float)) × (now : ℕ) × gives start f j now
+      had (inr it) = it
+      had (inl (_, none_yet, _)) = absurd (omega only (none_yet, many))
+      go : (b : Bool) → b ≡ all_finite y
+          → elim (kept_if b y) [ some y ↦ Root gives inverse both start y | none ↦ NoRoot gives inverse no_value ]
+      go true is = (had begun, inr (sym is))
+      go false is = (y, inr (inr (sym is)))
+
+-- The test of the system said that it did not change.
+pub same_system {ℓ} : (post : ℕ → Bool → Type ℓ) (other : Type ℓ) (system : Option ℕ) (was now : ℕ) (changed : Bool)
+    → ((w : ℕ) → post w changed → changed ≡ false → w ≡ now)
+    → elim system [ some w ↦ post w changed | none ↦ other ]
+    → system ≡ some was → changed ≡ false → was ≡ now
+same_system post other system was now changed same fact is stays =
+    same was (subst (λ o. elim o [ some w ↦ post w changed | none ↦ other ]) is fact) stays
