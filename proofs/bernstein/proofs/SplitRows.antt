@@ -1,0 +1,210 @@
+-- The goals of `halve_rows`
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod SplitRows {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌
+from Rattle.bernstein.crate.proofs.Blends use
+    Filling, Levels, Mixing, filling_on, filling_start, levels_first, levels_start, mixing_on, mixing_start, row_on
+from Rattle.bernstein.crate.proofs.Entries use entry
+from Rattle.bernstein.crate.proofs.Halvings use
+    Halved, Halving, Rowing, halved_empty, halving_on, halving_start, row_length, rowing_end
+from Rattle.bernstein.specs.Splits use HalvedRows, blend, low
+from Rattle.bernstein.specs.Pascal use nought
+from RattleLanguage.Target use address_space
+use Rattle.bernstein.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt, LendsHalves
+from Rattle.core.specs.Sequences.Slice.Chunks use CutsMut, CuttingMut
+from Rattle.core.specs.Traits.Iterator use Enumerates, Enumerating, IsSum, Lending, Lifted, YieldsFirstMut, Zipping, Zips
+from RattleFloats.Ieee use Float, add, binary64, mul
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, length, length-take_of_le, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One step of the outer loop
+abbrev NextRows : Zipping (CuttingMut Float) (CuttingMut Float) → Option (MutValue (List Float) × MutValue (List Float))
+    → Zipping (CuttingMut Float) (CuttingMut Float) → Type 𝓁
+NextRows = Zips {𝓁} (Lifted {𝓁} CutsMut) (Lifted {𝓁} CutsMut)
+
+abbrev NextSlot : Enumerating (Lending Float) → Option (ℕ × MutValue Float) → Enumerating (Lending Float) → Type 𝓁
+NextSlot = Enumerates {𝓁} (Lifted {𝓁} YieldsFirstMut)
+
+-- Both rows that a step gives have `w` entries.
+row_sizes : (t : Float) (w : ℕ) (left_all right_all : MutValue (List Float)) (it next : Zipping (CuttingMut Float) (CuttingMut Float))
+    (low row : MutValue (List Float))
+    → it.left.size ≡ w → it.right.size ≡ w → Halving t w left_all right_all it.left.rest it.right.rest
+    → NextRows it (some (low, row)) next → (length low.old ≡ w) × (length row.old ≡ w)
+row_sizes t w left_all right_all it next low row size_left size_right before (left, right) =
+    (row_length w before.rows it.left.rest.old low.old left.lower.0 before.size_left
+        (left.lower.1.0 ∙ ap (λ n. take n it.left.rest.old) size_left)
+      , row_length w before.rows it.right.rest.old row.old right.lower.0 before.size_right
+        (right.lower.1.0 ∙ ap (λ n. take n it.right.rest.old) size_right))
+
+-- The first entry, or zero
+first_entry : (list : List Float) (found : Option (RefValue Float)) (copy : Option Float) (x : Float)
+    → Gets (0 < length list) (λ it. HasAt list 0 it.now) found
+    → copy ≡ elim found [ some value ↦ some value.now | none ↦ none ]
+    → x ≡ elim copy [ some value ↦ value | none ↦ nought ]
+    → x ≡ entry list 0
+first_entry [] none copy x _ is value = value ∙ ap (λ c. elim c [ some value ↦ value | none ↦ nought ]) is
+first_entry [] (some _) _ _ (less, _) _ _ = absurd (omega only (less))
+first_entry (_ ∷ _) none _ _ never _ _ = absurd (never (omega))
+first_entry (y ∷ _) (some it) copy x (_, at) is value =
+    value ∙ ap (λ c. elim c [ some value ↦ value | none ↦ nought ]) is ∙ sym (some_inj.0 at)
+
+-- No sum of the count wraps around.
+counted : (count after n : ℕ) → IsSum count 1 after → count < n → 2 * n < 2 ^ usize_bits → after ≡ count + 1
+counted count after n (inl is) _ _ = is
+counted count after n (inr wraps) less small = absurd (omega only (wraps, less, small))
+
+pub halve_rows-loop-low-init : needs.halve_rows-loop-low-init-goal
+halve_rows-loop-low-init it =
+    let (rows, size_left, size_right) = it.requires.unnamed-2 in
+    (grind (auto), grind (auto),
+      halving_start _ _ rows _ _ _ _ refl refl (grind (auto)) (grind (auto)) (grind (auto)) (grind (auto)))
+
+pub halve_rows-loop-k-init : needs.halve_rows-loop-k-init-goal
+halve_rows-loop-k-init it = record {
+  levels = levels_start _ _ _ _ _ (grind (auto)) (λ _ _. refl);
+  filling = filling_start _ _ _ _ refl (grind (auto));
+}
+
+pub halve_rows-loop-i-init : needs.halve_rows-loop-i-init-goal
+halve_rows-loop-i-init it = mixing_start _ _ _ _ refl refl
+
+-- A list of two entries, read from the front
+two_entries : (list rest : List Float) (a b : Float) → length list ≡ 2 → list ≡ a ∷ rest → rest ≡ b ∷ drop 1 rest → list ≡ a ∷ b ∷ []
+two_entries list rest a b two first second =
+    first ∙ ap (λ l. a ∷ l) (second ∙ ap (λ l. b ∷ l) (none_left (drop 1 rest) (omega only (two, ap length first, ap length second))))
+  where
+    none_left : (l : List Float) → length l ≡ 0 → l ≡ []
+    none_left [] _ = refl
+    none_left (_ ∷ _) empty = absurd (omega only (empty))
+
+pub halve_rows-loop-i-preserved : needs.halve_rows-loop-i-preserved-goal
+halve_rows-loop-i-preserved it =
+    elim it.after-match-get_mut.branch [
+      | inl way ↦
+          let part = way.in-Some-get_mut.field-0 in
+          let a = way.split_first_mut-a.result.0 in
+          let b = way.element-value.value in
+          let rest = way.split_first_mut-a.result.1 in
+          let i = it.loop-i.i in
+          let lent : (part.old ≡ drop (i - 1) (take (i + 1) it.loop-i.level))
+              × (it.borrow-get_mut-then-k-gt0.new
+                  ≡ (take (i - 1) (take (i + 1) it.loop-i.level) ++ part.new) ++ drop (i + 1) it.loop-i.level) =
+            grind (auto) in
+          let olds : part.old ≡ a.old ∷ b ∷ [] =
+            two_entries _ rest.old _ _ way.if-len-eq2.is way.split_first_mut-a.ensures.before way.element-value.starts in
+          let rest_is : rest.old ≡ b ∷ [] = grind only (olds, way.split_first_mut-a.ensures.before) in
+          let part_new : part.new ≡ way.borrow-split_first_mut.new = grind (auto) in
+          let news : part.new ≡ a.new ∷ b ∷ [] =
+            part_new ∙ way.split_first_mut-a.ensures.after ∙ ap (λ l. a.new ∷ l)
+              (way.end-value ∙ ap₂ (λ l x. set l 0 x) (rest_is) way.end-b) in
+          let next : (i + 1) % address_space it.target ≡ i + 1 = grind (auto) in
+          subst (Mixing it.args.t it.unwrap_or-level.result.old it.borrow-get_mut-then-k-gt0.new) (sym next)
+            (mixing_on it.args.t _ it.loop-i.level _ i a.old b a.new it.loop-i.invariant it.loop-i.is-between.0
+              (sym lent.0 ∙ olds)
+              (lent.1 ∙ ap (λ l. (take (i - 1) (take (i + 1) it.loop-i.level) ++ l) ++ drop (i + 1) it.loop-i.level) news)
+              (way.end-a ∙ ap (λ s. add binary64 (mul binary64 s a.old) (mul binary64 it.args.t b)) it.s.is))
+      | inr way ↦ elim way.not-in-Some.branch [ inl none_there ↦ absurd (grind (auto)) | inr other ↦ absurd (grind (auto)) ]
+    ]
+
+pub halve_rows-loop-k-preserved : needs.halve_rows-loop-k-preserved-goal
+halve_rows-loop-k-preserved it =
+    let step : NextSlot it.loop-k.k-iterator (some it.in-Some-next.field-0) it.borrow-next-2.new =
+      subst (λ r. NextSlot it.loop-k.k-iterator r it.borrow-next-2.new) it.in-Some-next.is it.next-2.ensures.value in
+    let (items, same, sum) = step in
+    let rows : NextRows it.loop-low.low-iterator (some it.in-Some.field-0) it.borrow-next.new =
+      subst (λ r. NextRows it.loop-low.low-iterator r it.borrow-next.new) it.in-Some.is it.next.ensures.value in
+    let (size_left, size_right, outer) = it.loop-low.invariant in
+    let sizes = row_sizes it.args.t it.args.w it.zip.result.left.rest it.zip.result.right.rest it.loop-low.low-iterator it.borrow-next.new
+      it.in-Some.field-0.0 it.in-Some.field-0.1 size_left size_right outer rows in
+    let slot = it.in-Some-next.field-0.1 in
+    let k = it.loop-k.k-iterator.count in
+    let before = it.loop-k.invariant in
+    let was = it.in-Some.field-0.1.old in
+    let place = before.filling.place in
+    let size_row : length was ≡ it.args.w = sizes.1 in
+    let size_slots : length it.enumerate.result.source.rest.old ≡ it.args.w = grind (auto, sizes) in
+    let less : k < it.args.w = omega only (place, size_slots, ap length items.lower.0) in
+    let next : it.borrow-next-2.new.count ≡ k + 1 = counted _ _ it.args.w sum less (grind (auto, sizes)) in
+    let levels : Levels it.args.t it.args.w (entry was) (k + 1) (entry it.if-k-gt0.row) =
+      elim it.if-k-gt0.branch [ 
+        | inl way ↦
+            let level = way.unwrap_or-level.result in
+            let n = it.args.w - it.in-Some-next.field-0.0 + 1 in
+            let room : n ≤ length it.loop-k.row = omega only (it.loop-k.row-keeps_length, size_row, way.if-k-gt0.is, same, less) in
+            let lent : (level.old ≡ take n it.loop-k.row) × (it.if-k-gt0.row ≡ level.new ++ drop n it.loop-k.row) = grind (auto) in
+            let some_level : 0 < k = omega only (way.if-k-gt0.is, same) in
+            row_on it.args.t it.args.w (entry was) it.loop-k.row it.if-k-gt0.row level.old way.loop-i.level k way.loop-i.i
+              some_level less (it.loop-k.row-keeps_length ∙ size_row) before.levels
+              (lent.0 ∙ ap (λ m. take (it.args.w - m + 1) it.loop-k.row) same)
+              (lent.1 ∙ ap₂ (λ l m. l ++ drop (it.args.w - m + 1) it.loop-k.row) way.end-level same)
+              way.loop-i.invariant
+              (omega only (ap length lent.0, length-take_of_le n it.loop-k.row room, way.len.ensures.value,
+                way.loop-i.is-between.0, way.loop-i.is-between.1, way.loop-i-test.is, less, same, some_level))
+        | inr way ↦ λ i inside.
+            ap (λ l. entry l i) way.row-is ∙ before.levels i inside
+            ∙ ap (λ m. blend it.args.t m (entry was) i) (omega only (way.if-k-gt0.is, same))
+      ] in
+    let slot_is : slot.new ≡ entry it.if-k-gt0.row 0 = first_entry _ _ _ _ it.first.ensures.value it.copied.ensures.value (it.end-slot ∙ it.unwrap_or-slot.ensures.chooses) in
+    subst (λ n. Rowing it.args.t it.args.w was it.if-k-gt0.row n it.enumerate.result.source.rest it.borrow-next-2.new.source.rest) (sym next)
+      (record {
+        levels = levels;
+        filling = filling_on _ _ _ _ k slot before.filling items.lower.0 items.lower.1
+          (slot_is ∙ levels_first _ _ _ (entry it.if-k-gt0.row) k less levels);
+      })
+
+pub halve_rows-loop-low-preserved : needs.halve_rows-loop-low-preserved-goal
+halve_rows-loop-low-preserved it =
+    let step : NextRows it.loop-low.low-iterator (some it.in-Some.field-0) it.borrow-next.new =
+      subst (λ r. NextRows it.loop-low.low-iterator r it.borrow-next.new) it.in-Some.is it.next.ensures.value in
+    let slots : NextSlot it.loop-k.k-iterator none it.borrow-next-2.new =
+      subst (λ r. NextSlot it.loop-k.k-iterator r it.borrow-next-2.new) it.in-None-next.is it.next-2.ensures.value in
+    let (size_left, size_right, before) = it.loop-low.invariant in
+    let (_, lent_left, kept_left) = step.0.lower in
+    let (some_right, lent_right, kept_right) = step.1.lower in
+    let low = it.in-Some.field-0.0 in
+    let row = it.in-Some.field-0.1 in
+    let left = it.loop-low.low-iterator.left in
+    let right = it.loop-low.low-iterator.right in
+    let halves_left : LendsHalves left.rest it.args.w low it.borrow-next.new.left.rest =
+      subst (λ n. LendsHalves left.rest n low it.borrow-next.new.left.rest) size_left lent_left in
+    let halves_right : LendsHalves right.rest it.args.w row it.borrow-next.new.right.rest =
+      subst (λ n. LendsHalves right.rest n row it.borrow-next.new.right.rest) size_right lent_right in
+    let size_low = row_length _ before.rows _ low.old (omega only (some_right, before.size_left, before.size_right)) before.size_left halves_left.0 in
+    let size_row = row_length _ before.rows _ row.old some_right before.size_right halves_right.0 in
+    let whole : it.enumerate.result.source.rest ≡ record { old = low.old; new = it.borrow-iter_mut.new } = grind (auto) in
+    let done : Halved it.args.t it.args.w row.old low.new row.new =
+      subst (λ l. Halved it.args.t it.args.w row.old low.new l) (sym it.end-row)
+        (subst (λ l. Halved it.args.t it.args.w row.old l it.loop-k.row) (ap (λ m. m.new) whole ∙ sym it.end-low)
+          (rowing_end _ _ _ _ _ _ _ it.loop-k.invariant
+            (ap (λ m. length m.old) whole ∙ size_low)
+            (ap (λ m. length m.new) whole ∙ it.borrow-iter_mut.length ∙ size_low)
+            (it.loop-k.row-keeps_length ∙ size_row) slots.0.lower.0.0)) in
+    (kept_left.0 ∙ size_left, kept_right.0 ∙ size_right,
+      halving_on _ _ _ _ _ _ low row _ _ before some_right halves_left halves_right done)
+
+pub halve_rows-returns : needs.halve_rows-returns-goal
+halve_rows-returns it =
+    let step : NextRows it.loop-low.low-iterator none it.borrow-next.new =
+      subst (λ r. NextRows it.loop-low.low-iterator r it.borrow-next.new) it.in-None-next-2.is it.next.ensures.value in
+    let (_, _, before) = it.loop-low.invariant in
+    let left = it.loop-low.low-iterator.left.rest in
+    let right = it.loop-low.low-iterator.right.rest in
+    let ended : length left.old ≡ 0 = elim step [
+      | inl (none_left, _) ↦ none_left.lower.0
+      | inr (_, _, none_right) ↦ before.size_left ∙ sym before.size_right ∙ none_right.lower.0
+    ] in
+    let none_right : length right.old ≡ 0 = before.size_right ∙ sym before.size_left ∙ ended in
+    let whole_left : it.zip.result.left.rest ≡ record { old = it.args.left.old; new = it.borrow-chunks_mut.new } = grind (auto) in
+    let whole_right : it.zip.result.right.rest ≡ record { old = it.args.right.old; new = it.borrow-chunks_mut-2.new } = grind (auto) in
+    let all : HalvedRows it.args.t it.args.w it.args.right.old it.borrow-chunks_mut.new it.borrow-chunks_mut-2.new =
+      subst (λ m. HalvedRows it.args.t it.args.w it.args.right.old m.new it.borrow-chunks_mut-2.new) whole_left
+        (subst (λ m. HalvedRows it.args.t it.args.w m.old it.zip.result.left.rest.new m.new) whole_right
+          (before.all (halved_empty _ _ _ _ _ none_right (before.kept_left ∙ ended) (before.kept_right ∙ none_right)))) in
+    subst (HalvedRows it.args.t it.args.w it.args.right.old it.args.left.new) (sym it.end-right)
+      (subst (λ l. HalvedRows it.args.t it.args.w it.args.right.old l it.borrow-chunks_mut-2.new) (sym it.end-left) all)
