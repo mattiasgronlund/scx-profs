@@ -92,11 +92,11 @@ UNIT = Unit(
     },
     enums={("rt_units", "SmallTopoType"): "tol", ("lib", "DatumError"): "datum"},
     types={("lib", "Result"): "datum"},
-    # `f64::total_cmp` for `Real`, which has none. `plain` gives each NaN the bits of `f64::NAN`.
+    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
     rattle_only={
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
-        " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
+        " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     left_out={
         "datum": ("<DatumError as fmt::Display>", "<DatumError as std::error::Error>"),
@@ -107,7 +107,6 @@ UNIT = Unit(
     },
     helpers={
         ("lib", "const HALF"): "the functions of `different` use it for `0.5`",
-        ("lib", "fn plain"): "the `impl` of `FloatOrder` for `f64` calls it",
         ("lib", "const MINUS_ZERO"): "a name for `MaybeNan :: new ( - 0.0 )`: only a function of `different` uses it",
     },
     complete=("datum",),
