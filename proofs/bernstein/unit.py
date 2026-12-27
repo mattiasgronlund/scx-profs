@@ -6,15 +6,22 @@ POLY = (
     "new", "new_wide", "new_within", "constant", "degrees", "coefficients", "rows", "min_coefficient",
     "max_coefficient", "max_abs_coefficient", "scale", "deriv_u", "deriv_v", "transpose_uv", "flip_v",
     "one_minus_v", "div_v1", "transpose", "eval",
+    "mul", "mul_wide", "mul_coefficient", "mul_within", "bicubic", "elevate", "elevate_wide", "elevate_within",
+    "add_scaled", "raised", "add", "sub", "det3", "det4_minors", "det4_along",
 )  # fmt: skip
 BOUNDED = (
     "exact", "is_finite", "mul_bounded", "scale", "deriv_u", "deriv_v", "halving_error", "transpose_uv", "flip_v",
     "div_v1",
+    "mul", "mul_wide", "add_scaled", "plus_scaled", "sub", "add", "det3", "det4_minors", "det4_along",
+)  # fmt: skip
+ALGEBRA = (
+    "mul", "add_scaled", "constant", "add", "sub", "deriv_u", "deriv_v", "scale", "transpose_uv", "flip_v", "div_v1",
 )  # fmt: skip
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
     "invalid", "eval_1d", "push_new", "bernstein_halves", "bisect", "bernstein_roots", "roots_in", "simple_root",
     "newton_root", "polygon_crossing", "value_and_slope",
+    "accumulate", "accumulate_any", "bicubic_product", "det3", "det4_minors", "det4_along",
 )  # fmt: skip
 
 UNIT = Unit(
@@ -32,6 +39,7 @@ UNIT = Unit(
         **{("lib", f"Bernstein2::{n}"): "bernstein" for n in POLY},
         ("lib", "Half::range"): "bernstein",
         **{("lib", f"Bounded::{n}"): "bernstein" for n in BOUNDED},
+        **{("lib", f"<{t} as Algebra>::{n}"): "bernstein" for t in ("Bernstein2", "Bounded") for n in ALGEBRA},
         ("rt_error", "NumError::invalid_input"): "error",
     },
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
@@ -41,7 +49,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] mod error; use core::num::MaybeNan; use core::num::casts::FloatCast;'
-        " use error::{Invalid, NumError, Result}; type Real = MaybeNan<f64>;",
+        " use error::{Invalid, NumError, Result}; use std::borrow::Cow; type Real = MaybeNan<f64>;",
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
