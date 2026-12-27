@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | arcs, affine | the circles and arcs (from line 1281) and the rest of `Affine` in work; lines 869 to 1280 are not started |
+| `math.rs` | 123 | 1597 | arcs, affine | the arc filters are proved (crate `arcs2d`); the other circles and arcs (from line 1864) and the rest of `Affine` in work; lines 869 to 1280 are not started |
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | text and proofs in work |
@@ -75,6 +75,9 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `ordered_solve`: an infinite pivot is refused in the dense form (`PatchSingular`), but the band form gives `Ok([0.0])`. An entry outside the band
   is lost with no error: for the diagonal 4 and one entry 1 outside the band, n = 4 and n = 5 give different answers. `Band` reads the upper half only,
   the dense form the lower half only. `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
+- `math.rs`, steps of the arc filters: `Dw::mul` can give an error limit that is too small, because `16.0 * DW_U2 * |a.hi|` underflows before the
+  product with `|b.hi|` (|a.hi| = 5.2e-306, |b.hi| = 7.1e75: limit 8e-323, error 7.9e-263). `Fe::div` and `Fe::scale` have such cases near 1e-308 too.
+  No wrong answer of a complete filter is known: about 300000 answers in a Python model were all in their limits.
 
 ## Functions with no proof that they end
 
@@ -97,3 +100,5 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
 - `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
   but no invariant connects the formulas to the loops. A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+- `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
+  Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
