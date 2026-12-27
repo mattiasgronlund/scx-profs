@@ -81,7 +81,7 @@ UNIT = Unit(
         "the order of the roots of `solve_cubic` and `solve_quartic` with no condition. `origin` names the way of the result."
         " For coefficients that split: finite roots are distinct and ascend."
         " For coefficients that do not split: the roots of the balanced coefficients are distinct and ascend, when they are finite."
-        " Then `scaled` gives finite results that are distinct and ascend. Finite results of `times` do not descend,"
+        " Then the results of `scaled` are distinct and ascend, and each of them is always finite. Finite results of `times` do not descend,"
         " and two of them can be equal only when the two are at most 2^-1022 in size."
         " Open: that the roots of the balanced coefficients are always finite, and that `times` gets no two roots so small"
         " (its factor is at least 2^-950, thus the two roots are at most 2^-72 in size)",
