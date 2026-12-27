@@ -1,0 +1,185 @@
+-- What `overrun` returns: the steps of its loop over the patches of a box, one for each patch.
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌ as ◌≤ℕ◌, ◌+◌ as ◌+ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.interval.specs.Contracts use Joins, mid
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Rounded use Multiplies
+from Rattle.interval.types use Ivl
+from Rattle.mass_series.specs.Made use cell
+from Rattle.mass_series.specs.Meaning use HoldsSer, plus_s, plus_t
+from Rattle.mass_series.types use Ser
+from Rattle.mass_strip.specs.Vectors use Size, Vector, less
+from Rattle.mass_strip.types use past-Patch as Patch, past-Point2 as Point2
+from Rattle.mass_sum.specs.Bounds use NanWell, Pads
+from RattleFloats.Ieee use Float, eq, le, lt
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌, not
+from Rattle.core.specs.Sequences.Slice use HasAt
+from RattleFloats.Support.Numbers use T
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- The formula of a patch
+
+-- The coefficients of `dt^i ds^j`, a vector for each `i` and `j`: at `1, 0` and `0, 1` the partials along u and v, at `1, 1` the mixed one.
+abbrev pub Taylor : Type 1
+Taylor = ℕ → ℕ → Vector
+
+-- The series `c` of degree `n` holds the numbers `a`. No high end is a NaN after a finite low end: `Ivl::mag` loses it.
+abbrev pub HoldsWell : ℕ → List Ivl → (ℕ → ℕ → ℝ) → Type 0
+HoldsWell n c a = (i j : ℕ) → i +ℕ j ≤ℕ n → NanWell (cell c i j) × Holds (cell c i j) (a i j)
+
+abbrev pub HoldsTaylor : List Ser → Taylor → Type 0
+HoldsTaylor (x ∷ y ∷ z ∷ []) a =
+    ((x.n ≡ 2) × (y.n ≡ 2) × (z.n ≡ 2)) × HoldsWell x.n x.c (λ i j. (a i j).x) × HoldsWell y.n y.c (λ i j. (a i j).y)
+      × HoldsWell z.n z.c (λ i j. (a i j).z)
+HoldsTaylor _ _ = ⊥
+
+-- ---- The parts of the code
+
+abbrev pub middle : Ivl → Float
+middle x = let m = x.lo +ᶠ (x.hi -ᶠ x.lo) /ᶠ lit 0x4000000000000000 in cond (lt m x.hi) m x.lo
+
+abbrev pub near : Patch → Point2
+near q = record { x = middle q.u; y = middle q.v }
+
+abbrev pub same : (a b : Ivl) → Bool
+same a b = eq a.lo b.lo && (eq a.hi b.hi && true)
+
+abbrev pub Point : Float → Ivl → Type 0
+Point f i = (i.lo ≡ f) × (i.hi ≡ f)
+
+-- `r` is a point, not below the length of each vector that `P` permits. Where it is not a finite float, it says nothing.
+abbrev pub Longest : (P : Vector → Type 1) (r : Ivl) → Type 1
+Longest P r = (r.lo ≡ r.hi) × (IsFinite r.hi → (a : Vector) → P a → Size a (rat (val r.hi)))
+
+abbrev pub pads_of : List Float → Float × Float
+pads_of (a ∷ b ∷ []) = (a, b)
+pads_of _ = (lit 0, lit 0)
+
+-- The places that `padded` holds
+abbrev pub Reaches : (part : Ivl) (pad : Float) (a : ℝ) → Type 0
+Reaches part pad a = (w : Ivl) → Pads part pad w → Holds w a
+
+-- A coefficient of the formula of `q` at a place of the part `q`
+abbrev pub OfPart : (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (q : Patch) (i j : ℕ) → Vector → Type 1
+OfPart F pads q i j d = (a : ℝ) × (b : ℝ) × Reaches q.u pads.0 a × Reaches q.v pads.1 b × (d ≡ F (near q) a b i j)
+
+-- The same, less that of the formula of `own` at the same place
+abbrev pub OfJump : (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (own q : Patch) (i j : ℕ) → Vector → Type 1
+OfJump F pads own q i j d = (a : ℝ) × (b : ℝ) × Reaches q.u pads.0 a × Reaches q.v pads.1 b × (d ≡ less (F (near q) a b i j) (F (near own) a b i j))
+
+-- The difference of a coefficient of any two that the two sets of series hold
+abbrev pub OfPair : (there here : List Ser) (i j : ℕ) → Vector → Type 1
+OfPair there here i j d = (a : Taylor) × (b : Taylor) × HoldsTaylor there a × HoldsTaylor here b × (d ≡ less (a i j) (b i j))
+
+-- `bound + a0 * x0 + a1 * x1`
+abbrev pub Grows : (bound a0 a1 x0 x1 result : Ivl) → Type 0
+Grows bound a0 a1 x0 x1 result = (p : Ivl) × (q : Ivl) × (s : Ivl) × Multiplies a0 x0 p × AddsQ bound p s × Multiplies a1 x1 q × AddsQ s q result
+
+abbrev pub IsGrown : (bound : Ivl) (per by : List Ivl) (result : Ivl) → Type 0
+IsGrown bound (a0 ∷ a1 ∷ []) (x0 ∷ x1 ∷ []) result = Grows bound a0 a1 x0 x1 result
+IsGrown _ _ _ _ = ⊥
+
+-- The way of a part along one direction: none where it is the one of `own`, else from its low end to its high end
+abbrev pub IsRun : (x of : Ivl) (run : Ivl) → Type 0
+IsRun x of run = cond (same x of) (Point (lit 0) run) ((h : Ivl) × (l : Ivl) × Point x.hi h × Point x.lo l × SubsQ h l run)
+
+-- How fast the difference of the partials across a line changes along it
+abbrev pub IsAlong : (met : Bool) (P : Vector → Type 1) (across run result : Ivl) → Type 1
+IsAlong met P across run result = cond met ((j : Ivl) × Longest P j × Multiplies j run result) (Lift (result ≡ across))
+
+-- ---- The loop
+
+pub record State : Type 0 where
+  pub fast_u : Ivl
+  pub fast_v : Ivl
+  pub lines_u : Ivl
+  pub lines_v : Ivl
+  pub off : Ivl
+  pub turn : Ivl
+
+abbrev pub Counts : (on : Bool) (before after : Ivl) → Type 0
+Counts on before after = (k : Ivl) × Point (cond on (lit 0x3ff0000000000000) (lit 0)) k × AddsQ before k after
+
+abbrev is_zero : Float → Bool
+is_zero x = eq x (lit 0)
+
+-- What a part past a line adds
+pub record Adds (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (du dv : Ivl) (own q : Patch) (s t : State) : Type 1 where
+  pub across_u : Ivl
+  pub across_v : Ivl
+  pub along_u : Ivl
+  pub along_v : Ivl
+  pub run_u : Ivl
+  pub run_v : Ivl
+  pub size_u : Ivl
+  pub size_v : Ivl
+  pub jump_u : Longest (OfJump F pads own q 1 0) across_u
+  pub jump_v : Longest (OfJump F pads own q 0 1) across_v
+  pub way_u : IsRun q.u own.u run_u
+  pub way_v : IsRun q.v own.v run_v
+  pub beside_u : IsAlong (same q.u own.u && is_zero pads.1) (OfJump F pads own q 1 1) across_u run_v along_u
+  pub beside_v : IsAlong (same q.v own.v && is_zero pads.0) (OfJump F pads own q 1 1) across_v run_u along_v
+  pub covers_u : Rattle.mass_sum.specs.Bounds.Covers du size_u
+  pub covers_v : Rattle.mass_sum.specs.Bounds.Covers dv size_v
+  pub off : Grows s.off across_u across_v run_u run_v t.off
+  pub turn : Grows s.turn along_u along_v size_u size_v t.turn
+  pub lines_u : Counts (not (same q.u own.u)) s.lines_u t.lines_u
+  pub lines_v : Counts (not (same q.v own.v)) s.lines_v t.lines_v
+
+abbrev pub Stays : (s t : State) → Type 0
+Stays s t = (t.off ≡ s.off) × (t.turn ≡ s.turn) × (t.lines_u ≡ s.lines_u) × (t.lines_v ≡ s.lines_v)
+
+-- One turn of the loop
+abbrev pub Passes : (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (du dv : Ivl) (own : Patch) (s : State) (q : Patch) (t : State) → Type 1
+Passes F pads du dv own s q t =
+    ((u : Ivl) × Longest (OfPart F pads q 1 0) u × Joins s.fast_u u t.fast_u)
+    × ((v : Ivl) × Longest (OfPart F pads q 0 1) v × Joins s.fast_v v t.fast_v)
+    × cond (same q.u own.u && same q.v own.v) (Lift (Stays s t)) (Adds F pads du dv own q s t)
+
+abbrev pub Runs {ℓ} : {A K : Type 0} (step : K → A → K → Type ℓ) → K → List A → K → Type ℓ
+Runs step start [] result = Lift (start ≡ result)
+Runs step start (x ∷ xs) result = (next : _) × step start x next × Runs step next xs result
+
+-- ---- The end
+
+abbrev pub nil : Ivl
+nil = record { lo = lit 0; hi = lit 0 }
+
+abbrev pub begins : State
+begins = record { fast_u = nil; fast_v = nil; lines_u = nil; lines_v = nil; off = nil; turn = nil }
+
+-- `2 * slip * fast`
+abbrev pub Slipped : (slip : Float) (fast result : Ivl) → Type 0
+Slipped slip fast result = (k : Ivl) × Point (lit 0x4000000000000000 *ᶠ slip) k × Multiplies k fast result
+
+abbrev pub IsStep : (pads : Float × Float) (s : State) (step : Ivl) → Type 0
+IsStep pads s step = cond (is_zero pads.0 && (is_zero pads.1 && true)) (step ≡ nil)
+    ((a : Ivl) × (b : Ivl) × Slipped pads.0 s.fast_u a × Slipped pads.1 s.fast_v b × Grows nil s.lines_u s.lines_v a b step)
+
+abbrev pub Has : (x : Ivl) (m : Float) → Type 0
+Has x m = T (le x.lo m) × T (le m x.hi)
+
+abbrev pub HoldsMiddle : (u v : Ivl) (q : Patch) → Type 0
+HoldsMiddle u v q = Has q.u (mid u) × Has q.v (mid v)
+
+pub record Result : Type 0 where
+  pub own : Patch
+  pub off : Ivl
+  pub turn : Ivl
+  pub step : Ivl
+
+-- What `overrun` returns for the list `parts` of patches. A list of one patch has no line in the box.
+abbrev pub IsOverrun : (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (u v du dv : Ivl) (parts : List Patch) (past : Result) → Type 1
+IsOverrun F pads u v du dv parts past =
+    ((k : ℕ) × HasAt parts k past.own) × HoldsMiddle u v past.own
+    × ( Lift {0, 1} ((length parts ≡ 1) × (past.off ≡ nil) × (past.turn ≡ nil) × (past.step ≡ nil))
+      ⊎ ((s : State) × Runs (Passes F pads du dv past.own) begins parts s × IsStep pads s past.step × AddsQ s.off past.step past.off
+          × (past.turn ≡ s.turn)) )

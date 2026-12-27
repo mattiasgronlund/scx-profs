@@ -80,6 +80,7 @@ where l >= 1, logic l,
 /// `bound` and, along `u` and along `v`, `per` for each unit of `by`.
 pub fn grown(bound: Ivl, per: [Ivl; 2], by: [Ivl; 2]) -> Ivl
     ensures { specs.HoldsGrown bound per by result }
+    ensures made { specs.IsGrown bound per by result }
 {
     bound + per[0] * by[0] + per[1] * by[1]
 }
@@ -211,4 +212,211 @@ pub fn slip(s: &Surface, dir: Dir, ends: (Real, Real)) -> Real
     }
     let far = lo.abs().max(hi.abs()).max(first.abs()).max(last.abs());
     FOUR * EPSILON * far
+}
+
+/// What the box passes: `overrun` and what it calls.
+pub mod past {
+    use core::num::MaybeNan;
+
+    use interval::{Ivl, round_down, round_up};
+    use mass_series::{Capacity, Ser};
+
+    use super::{ONE, Real, TWO, ZERO, grown};
+
+    const SMALL: usize = 21;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum PatchFail {
+        Kind,
+        Table,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Point2 {
+        pub x: Real,
+        pub y: Real,
+    }
+
+    impl Point2 {
+        pub fn new(x: Real, y: Real) -> Self
+            ensures { (result.x ≡ x) × (result.y ≡ y) }
+        {
+            Self { x, y }
+        }
+    }
+
+    /// A patch's part of a box.
+    #[derive(Clone, Copy)]
+    pub struct Patch {
+        pub u: Ivl,
+        pub v: Ivl,
+    }
+
+    impl Patch {
+        /// The point its formula is taken about.
+        fn near(&self) -> Point2
+            ensures { result ≡ specs.near self.now }
+        {
+            let middle = |x: Ivl| {
+                let m = x.lo + (x.hi - x.lo) / TWO;
+                if m < x.hi { m } else { x.lo }
+            };
+            Point2::new(middle(self.u), middle(self.v))
+        }
+    }
+
+    /// What `overrun` reads of a surface. `partials` has the Taylor coefficients of the formula of the patch about a point.
+    pub trait Evaluated<level l>
+    where l >= 1, logic l,
+    {
+        ghost Parts: { Self → Ivl → Ivl → List types.past-Patch → Type 0 };
+        ghost partials: { Self → types.past-Point2 → specs.ℝ → specs.ℝ → specs.Taylor };
+
+        fn parts(&self, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+            ensures { elim result [ Some it ↦ Parts self.now u v it | None ↦ ⊤ ] };
+
+        fn formula(&self, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (partials self.now near a b) };
+    }
+
+    fn patches<level l, Surface: Evaluated<l>>(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+    where l >= 1, logic l,
+        ensures { elim result [ Some it ↦ Surface-Evaluated.Parts s.now u v it | None ↦ ⊤ ] }
+    {
+        s.parts(u, v)
+    }
+
+    mod patch {
+        use super::{Evaluated, PatchFail, Point2, SMALL};
+        use mass_series::Ser;
+
+        pub fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+        where l >= 1, logic l,
+            ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (Surface-Evaluated.partials s.now near a b) }
+        {
+            s.formula(x, y, near)
+        }
+    }
+
+    /// The magnitude bound of `x` as an interval.
+    fn mag(x: Ivl) -> Ivl
+        ensures { specs.Covers x result }
+    {
+        Ivl::from(x.mag())
+    }
+
+    /// An upper bound of `|x|` as an interval.
+    fn norm(x: [Ivl; 3]) -> Ivl
+        ensures { specs.BoundsLength x result }
+        ensures point { result.lo ≡ result.hi }
+    {
+        let s = x.iter().fold(Ivl::from(ZERO), |a, &c| {
+            let m = mag(c);
+            a + m * m
+        });
+        Ivl::from(s.sqrt().hi)
+    }
+
+    /// `v` widened by `pad` both ways.
+    fn padded(v: Ivl, pad: Real) -> Ivl
+        ensures { specs.Pads v pad result }
+    {
+        if pad == ZERO {
+            v
+        } else {
+            Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
+        }
+    }
+
+    /// What the formula of the patch `own` leaves out over a box that passes some lines.
+    pub struct Past {
+        pub own: Patch,
+        /// How far the surface stands from the formula, at most.
+        pub off: Ivl,
+        /// How fast that changes along the path, at most.
+        pub turn: Ivl,
+        /// How far apart the two sides of the lines are on them, a part of `off`.
+        pub step: Ivl,
+    }
+
+    /// How far the surface over the box `[u] x [v]` stands from the formula of its middle's patch.
+    pub fn overrun<level l, Surface: Evaluated<l>>(s: &Surface, at: (Ivl, Ivl), by: (Ivl, Ivl), slips: [Real; 2]) -> Option<Past>
+    where l >= 1, logic l,
+        ensures { (past : _) → result ≡ Some past → (parts : List types.past-Patch) × Surface-Evaluated.Parts s.now at.0 at.1 parts × specs.IsOverrun (Surface-Evaluated.partials s.now) (specs.pads_of slips) at.0 at.1 by.0 by.1 parts (record { own = past.own; off = past.off; turn = past.turn; step = past.step }) }
+    {
+        let (u, v) = at;
+        let (du, dv) = by;
+        let parts = patches(s, u, v)?;
+        let holds = |x: Ivl, m: Real| x.lo <= m && m <= x.hi;
+        let own = *parts
+            .iter()
+            .find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()))?;
+        let zero = Ivl::from(ZERO);
+        let (mut off, mut turn) = (zero, zero);
+        if parts.len() == 1 {
+            return Some(Past {
+                own,
+                off,
+                turn,
+                step: zero,
+            });
+        }
+        // The largest speeds on any patch, and the lines passed along each direction.
+        let (mut fast, mut lines) = ([zero; 2], [zero; 2]);
+        for q in &parts {
+            let x = Ser::<SMALL>::var_t(padded(q.u, slips[0]), 2);
+            let y = Ser::var_s(padded(q.v, slips[1]), 2);
+            let there = patch::eval(s, &x, &y, q.near()).ok()?;
+            fast[0] = fast[0].hull(norm(there.map(|c| c.at(1, 0))));
+            fast[1] = fast[1].hull(norm(there.map(|c| c.at(0, 1))));
+            // Whether `q` lies past a line, and how far past it reaches.
+            let past = |x: Ivl, of: Ivl| {
+                if x == of {
+                    (false, zero)
+                } else {
+                    (true, Ivl::from(x.hi) - Ivl::from(x.lo))
+                }
+            };
+            let ((on_u, run_u), (on_v, run_v)) = (past(q.u, own.u), past(q.v, own.v));
+            if !(on_u || on_v) {
+                continue;
+            }
+            let here = patch::eval(s, &x, &y, own.near()).ok()?;
+            let jump = |i: usize, j: usize| requires { i + j ≤ 2 } ensures { specs.Longest (specs.OfPair there.now here.now i j) result } {
+                norm([0, 1, 2].map(|k: usize| match (there.get(k), here.get(k)) {
+                    (Some(a), Some(b)) => a.at(i, j) - b.at(i, j),
+                    _ => Ivl::whole(),
+                }))
+            };
+            let (across_u, across_v) = (jump(1, 0), jump(0, 1));
+            // On a line where the two sides meet, the partials along it are one.
+            let along = |met: bool, across: Ivl, run: Ivl| {
+                if met { jump(1, 1) * run } else { across }
+            };
+            let along_u = along(!on_u && slips[1] == ZERO, across_u, run_v);
+            let along_v = along(!on_v && slips[0] == ZERO, across_v, run_u);
+            off = grown(off, [across_u, across_v], [run_u, run_v]);
+            turn = grown(turn, [along_u, along_v], [mag(du), mag(dv)]);
+            for (n, on) in lines.iter_mut().zip([on_u, on_v]) {
+                *n = *n + Ivl::from(if on { ONE } else { ZERO });
+            }
+        }
+        let slipped = [
+            Ivl::from(TWO * slips[0]) * fast[0],
+            Ivl::from(TWO * slips[1]) * fast[1],
+        ];
+        // Exactly zero where the lines are in their place: `Ivl` rounds the products out.
+        let step = if slips == [ZERO; 2] {
+            zero
+        } else {
+            grown(zero, lines, slipped)
+        };
+        off = off + step;
+        Some(Past {
+            own,
+            off,
+            turn,
+            step,
+        })
+    }
 }
