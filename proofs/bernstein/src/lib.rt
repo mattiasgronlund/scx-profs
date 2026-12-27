@@ -16,6 +16,8 @@ type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const HALF: Real = 0.5;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
@@ -212,6 +214,30 @@ impl Bernstein2 {
         self.c.chunks(self.dv + 1)
     }
 
+    /// The smallest coefficient: a lower bound of the polynomial on the square.
+    #[total]
+    pub fn min_coefficient(&self) -> Real
+        ensures { result ≡ specs.smallest self.now.c }
+    {
+        self.c.iter().copied().fold(INFINITY, Real::min)
+    }
+
+    /// The largest coefficient: an upper bound of the polynomial on the square.
+    #[total]
+    pub fn max_coefficient(&self) -> Real
+        ensures { result ≡ specs.largest self.now.c }
+    {
+        self.c.iter().copied().fold(NEG_INFINITY, Real::max)
+    }
+
+    /// The largest coefficient magnitude: a bound of the polynomial's magnitude on the square.
+    #[total]
+    pub fn max_abs_coefficient(&self) -> Real
+        ensures { result ≡ specs.magnitude self.now.c }
+    {
+        self.c.iter().fold(ZERO, |m, x| m.max(x.abs()))
+    }
+
     /// `x` times the polynomial.
     #[total]
     pub fn scale(&self, x: Real) -> Self
@@ -378,4 +404,170 @@ fn rounded_up(x: Real) -> Real
     ensures { result ≡ specs.rounded_up x }
 {
     x * (ONE + gamma(16)) + MIN_POSITIVE
+}
+
+/// Which half of `[0, 1]` a `Bounded::quarter` keeps in one parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    /// `[0, 1/2]`.
+    Lower,
+    /// `[1/2, 1]`.
+    Upper,
+}
+
+impl Half {
+    /// The half's ends.
+    #[total]
+    pub const fn range(self) -> (Real, Real)
+        ensures { result ≡ specs.ends self }
+    {
+        match self {
+            Self::Lower => (ZERO, HALF),
+            Self::Upper => (HALF, ONE),
+        }
+    }
+}
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost value: { Self → specs.ieee.Float };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ specs.is_finite (value self) };
+}
+
+impl FloatTests for Real {
+    ghost value = { λ x. x };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// A polynomial as floating point computed it, and `err`, a bound of every coefficient's distance
+/// from the coefficient the same operations on the exact operands give.
+#[derive(Clone)]
+#[total]
+pub struct Bounded {
+    /// The polynomial as computed.
+    pub f: Bernstein2,
+    /// The bound of its coefficients' distance from the exact ones.
+    pub err: Real,
+}
+
+impl Bounded {
+    /// `f`, exact.
+    #[total]
+    pub const fn exact(f: Bernstein2) -> Self
+        ensures { result ≡ record { f = f; err = specs.nought } }
+    {
+        Self { f, err: ZERO }
+    }
+
+    /// Whether every coefficient and the bound are finite.
+    #[total]
+    pub fn is_finite(&self) -> bool
+        ensures { result ≡ specs.all_finite self.now }
+    {
+        self.err.is_finite() && self.f.coefficients().iter().all(|x| -> bool ensures { result ≡ specs.is_finite x.now } { x.is_finite() })
+    }
+
+    /// The product `f` of `self` and `other` with its error bound.
+    #[total]
+    fn mul_bounded(&self, other: &Self, f: Bernstein2) -> Self
+        ensures { (result.f ≡ f) × (result.err ≡ specs.product_error self.now other.now f) }
+    {
+        let (ma, mb) = (self.f.max_abs_coefficient(), other.f.max_abs_coefficient());
+        let (du, dv) = f.degrees();
+        let carried = ma * other.err + self.err * mb + self.err * other.err;
+        // `ma * mb` first: `gamma * ma` alone can underflow before the larger factor
+        let err = rounded_up(carried + gamma(product_rounding(du, dv)) * (ma * mb));
+        Self { f, err }
+    }
+
+    /// `x * self`: one rounding.
+    #[total]
+    pub fn scale(&self, x: Real) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv (specs.scaled self.now.f x)
+            × (result.err ≡ specs.scale_error self.now x result.f)
+        }
+    {
+        let f = self.f.scale(x);
+        let err = rounded_up(x.abs() * self.err + gamma(1) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    /// The first-parameter derivative.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures {
+            specs.Has result.f (self.now.f.du - 1) self.now.f.dv (specs.slope_u self.now.f)
+            × (result.err ≡ specs.slope_error self.now.f.du self.now.err result.f)
+        }
+    {
+        let f = self.f.deriv_u();
+        let n: Real = FloatCast::cast(self.f.degrees().0);
+        let err = rounded_up(TWO * n * self.err + gamma(2) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    /// The second-parameter derivative, as `Self::deriv_u`.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du (self.now.f.dv - 1) (specs.slope_v self.now.f)
+            × (result.err ≡ specs.slope_error self.now.f.dv self.now.err result.f)
+        }
+    {
+        let f = self.f.deriv_v();
+        let n: Real = FloatCast::cast(self.f.degrees().1);
+        let err = rounded_up(TWO * n * self.err + gamma(2) * f.max_abs_coefficient());
+        Self { f, err }
+    }
+
+    #[total]
+    fn halving_error(&self, levels: usize) -> Real
+        ensures { result ≡ specs.halving_error self.now levels }
+    {
+        rounded_up(self.err + gamma(levels) * self.f.max_abs_coefficient())
+    }
+
+    /// `self(v, u)` with the same error bound.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.dv self.now.f.du (specs.swapped self.now.f) × (result.err ≡ self.now.err)
+        }
+    {
+        Self {
+            f: self.f.transpose_uv(),
+            err: self.err,
+        }
+    }
+
+    /// `self(u, 1 - v)` with the same error bound.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures {
+            specs.Has result.f self.now.f.du self.now.f.dv (specs.flipped self.now.f) × (result.err ≡ self.now.err)
+        }
+    {
+        Self {
+            f: self.f.flip_v(),
+            err: self.err,
+        }
+    }
+
+    /// The exact quotient `self / (1 - v)` where the exact polynomial vanishes identically on `v = 1`.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.DividesBounded self.now result }
+    {
+        let f = self.f.div_v1()?;
+        let dv: Real = FloatCast::cast(self.f.degrees().1);
+        let err = rounded_up(dv * self.err + gamma(2) * f.max_abs_coefficient());
+        Some(Self { f, err })
+    }
 }
