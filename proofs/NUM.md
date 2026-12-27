@@ -261,9 +261,15 @@ Open: the error of an answer that is not 0.
 
 ## Contracts that say less than they seem to (audit of 2026-12-27)
 The check: try to prove the contract for a wrong implementation. The main laws of all crates of `scx-num` have content. These contracts accept a wrong implementation:
-- Always `None`: `affine_solutions`, `triangular_factor` (`dense`, lane `num-weak1`), and `Vec3::<Ivl>::unit` (`vectors`, repair in the scx-algo session).
-- Always an error: `dual_qp` (`Infeasible { proven: false }`), `sv_decompose` (`Exhausted`), and `Allocation` in five functions of `ordered_solve` (lane `num-weak1`).
-- The full line as the result: the product, `sqrt_tm`, `from_poly` and `from_points` of `taylor` (lane `num-weak3`), and `sqrt` of `Ivl` in `series` (lane `num-weak2`).
+- Always `None`, now repaired: `triangular_factor` (`none_refused` in `dense/specs/Witness.antt`) and `affine_solutions` (`nothing_refused`, for each sound input whose
+  equations are met, whose solutions stay in the limit with 8 bytes for a double, and whose numbers are finite). `Vec3::<Ivl>::unit` is repaired too: `NoUnitBox`
+  has the bits of the length, and `box_is_bounded` in `placement_chain` refuses `None` for each vector up to 2^497 with a unit vector.
+- Always an error: `dual_qp` (`Infeasible { proven: false }`) and `sv_decompose` (`Exhausted`). Five functions of `ordered_solve` accept always `Allocation`, because an
+  allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
+- The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
+  the coefficients and how the remainder is made; `specs/Witness.antt` refuses the full line for small examples) and for `sqrt` of `Ivl` in `series` (`RootEnds`).
+  No contract limits the width of a result. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
+  those that `wide` makes from the two function values, finite and from -1 to 4 or from -1 to 2 (`ArcLimits`, `QuarterLimits`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
 - `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
 - The source of the first group is `errors`: `Fits`, `Reserves` and `Refuses` have a free size.
@@ -313,8 +319,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   their bounds if each coordinate is zero, or at least 2^-917 in size (`CentreInput`, `CircleFilter.circle_input`, `BisectorInput`). For the bisector, only the
   coordinates of the two ends need this. Open: smaller coordinates that are not zero, in the second tries. A test of 357173 answers found no error above its bound.
 - `arcs2d`, exact paths and radius paths: each answer is within its bound of the exact value (`Once`, `ExactLaws`, `SweepAngle`, `SweepLaws`, `RadiusSafe`,
-  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). the answer of `third_by_radius_exact` is
-  near one of the four exact middles. That this middle is almost the nearest is open: `ExactNearest` does not connect its tries to the code (audit of 2026-12-27, lane `num-weak2`).
+  `RadiusLaws`, `UnitLaws`). `third_by_radius_filtered` selects the strictly nearest exact middle (`RadiusChoice`). `third_by_radius_exact` selects a middle that
+  is almost the nearest: for each run of its contract, the exact distance from the hint to the selected middle is at most the distance to each other middle whose
+  try has a point and a finite computed distance, plus `extra` (`RadiusNearest`, on the tries of `Run`; example in `Witness`). It says nothing on the other tries.
   For a sweep, the exact value is the one for a tangent within `tan_error` of the computed tangent.
 - `arcs2d`, false promises of `third_by_radius_exact` (repeated with the real Rust code), with inputs s, e, h, r:
   - "The first on a tie": (-5,-2), (0,-5), (-20,7), 10 gives the third middle, not the second.

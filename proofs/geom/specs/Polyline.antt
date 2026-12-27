@@ -10,11 +10,12 @@ from Rattle.vectors.specs use direction, dot, gap, has_direction, is_finite, len
 from Rattle.vectors.types use Point3, Vec3
 from Rattle.geom.types use polyline-PathStop as PathStop
 from RattleGenerated.Prelude use None, Option, Some
-from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌-◌ as ◌∸◌, ◌<◌, ◌≤◌
+from RattleLanguage.Options use all
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌ as ◌∔◌, ◌-◌ as ◌∸◌, ◌<◌, ◌≤◌
 from native.List use drop, get_or, length as count, take
 from std.Path use ◌≡◌
-from native.Bool use leb
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌
 from std.Logic use ◌⊎◌
 
@@ -220,8 +221,76 @@ IsTurnFrom (Some start) points turn =
 abbrev pub IsTurn : List (Point3 Float) → Option ℕ → Type 0
 IsTurn points turn = IsTurnFrom (first points) points turn
 
--- The points at indices that `Thinned` describes, with the turn of a closed loop.
-abbrev pub IsThinner : List (Point3 Float) → Float → List (Point3 Float) → Type 0
-IsThinner points tol result =
+-- The distance of the point `i` from the segment from the point `a` to the point `b`, as the test reads it.
+abbrev pub apart_from : List (Point3 Float) → ℕ → ℕ → ℕ → Float
+apart_from points a b i = farness (segment_distance (nth points a) (nth points b) (nth points i)).0
+
+-- The point `f` between `a` and `b` fails the test, and it is the first of those that are farthest from the segment.
+abbrev pub IsSplit : List (Point3 Float) → Float → ℕ → ℕ → ℕ → Type 0
+IsSplit points tol a b f =
+    (a < f) × (f < b) × (lt tol (apart_from points a b f) ≡ true)
+    × ((j : ℕ) → a < j → j < f → lt (apart_from points a b j) (apart_from points a b f) ≡ true)
+    × ((j : ℕ) → f < j → j < b → le (apart_from points a b j) (apart_from points a b f) ≡ true)
+
+-- The index is one of the two ends, the turn, or one of the splits.
+abbrev pub Remains : List (Point3 Float) → Option ℕ → List ℕ → ℕ → Type 0
+Remains points turn splits i =
+    ((i ≡ 0) ⊎ (i ≡ count points ∸ 1)) ⊎ (((turn ≡ Some i) × (i < count points)) ⊎ IsIn i splits)
+
+-- `f` divides the piece between two neighbours of the indices that remain with `splits`.
+abbrev pub Divides : List (Point3 Float) → Float → Option ℕ → List ℕ → ℕ → Type 0
+Divides points tol turn splits f =
+    (a : ℕ) × (b : ℕ) × Remains points turn splits a × Remains points turn splits b
+    × ((j : ℕ) → a < j → j < b → Remains points turn splits j → ⊥) × IsSplit points tol a b f
+
+-- The splits, the last one first: each one divides a piece that the ones before it leave.
+abbrev pub AreSplits : List (Point3 Float) → Float → Option ℕ → List ℕ → Type 0
+AreSplits points tol turn [] = Unit {0}
+AreSplits points tol turn (f ∷ before) = Divides points tol turn before f × AreSplits points tol turn before
+
+-- The indices are exactly the two ends, the turn and the splits.
+abbrev pub IsCut : List (Point3 Float) → Float → Option ℕ → List ℕ → Type 0
+IsCut points tol turn kept =
+    (splits : List ℕ) × AreSplits points tol turn splits
+    × ((i : ℕ) → IsIn i kept → Remains points turn splits i) × ((i : ℕ) → Remains points turn splits i → IsIn i kept)
+
+-- Each point between `a` and `b` is within `tol` of their segment. A distance that is a NaN fails.
+abbrev pub all_near : List (Point3 Float) → Float → ℕ → ℕ → Bool
+all_near points tol a b =
+    all (λ p. le (segment_distance (nth points a) (nth points b) p).0 tol) (drop (a ∔ 1) (take b points))
+
+abbrev pub is_turn : Option ℕ → ℕ → Bool
+is_turn None i = false
+is_turn (Some t) i = eqb i t
+
+-- The point `i` goes away: it is not the turn, it is nearer to `at` than `min_step`, and the next index of `rest` takes its place.
+abbrev pub goes_away : List (Point3 Float) → Float → Option ℕ → Float → ℕ → ℕ → List ℕ → Bool
+goes_away points tol turn min_step at i [] = false
+goes_away points tol turn min_step at i (next ∷ rest) =
+    not (is_turn turn i) && lt zero min_step && lt (step (nth points i) (nth points at)) min_step && all_near points tol at next
+
+-- The indices that stay after `at`.
+abbrev pub merged_after : List (Point3 Float) → Float → Option ℕ → Float → ℕ → List ℕ → List ℕ
+merged_after points tol turn min_step at [] = []
+merged_after points tol turn min_step at (i ∷ rest) =
+    cond (goes_away points tol turn min_step at i rest)
+        (merged_after points tol turn min_step at rest)
+        (i ∷ merged_after points tol turn min_step i rest)
+
+abbrev pub merged : List (Point3 Float) → Float → Option ℕ → Float → List ℕ → List ℕ
+merged points tol turn min_step [] = []
+merged points tol turn min_step (a ∷ rest) = a ∷ merged_after points tol turn min_step a rest
+
+-- The indices are the ones of the cut without the ones that go away.
+abbrev pub IsMerged : List (Point3 Float) → Float → Option ℕ → Float → List ℕ → Type 0
+IsMerged points tol turn min_step kept =
+    (cut : List ℕ) × (kept ≡ merged points tol turn min_step cut) × Thinned points tol cut
+    × (all_stay points tol ≡ true → cut ≡ count_from 0 (count points))
+    × (all_stay points tol ≡ false → IsCut points tol turn cut)
+
+-- The points at indices that `Thinned` describes, with the turn of a closed loop. `IsMerged` fixes the indices.
+abbrev pub IsThinner : List (Point3 Float) → Float → Float → List (Point3 Float) → Type 0
+IsThinner points tol min_step result =
     (kept : List ℕ) × (turn : Option ℕ)
     × Thinned points tol kept × IsTurn points turn × KeepsTurn points turn kept × (result ≡ map (nth points) kept)
+    × IsMerged points tol turn min_step kept
