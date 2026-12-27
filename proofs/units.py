@@ -1625,27 +1625,6 @@ KRAWCZYK = Unit(
         "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
     ),
     complete=("krawczyk",),
-    partial=tuple(
-        ("lib", n)
-        for n in (
-            "contraction",
-            "scaled_contraction",
-            "contraction_in",
-            "mag_or_nan",
-            "worst",
-            "start_minus_y",
-            "plus_c_times",
-            "k_operator",
-            "krawczyk",
-            "krawczyk_region",
-            "krawczyk_region_refined",
-            "first_radius",
-            "krawczyk_by_component",
-            "attempt",
-            "grown",
-            "inflate",
-        )
-    ),
 )
 
 PREDICATES = Unit(
