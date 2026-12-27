@@ -1,0 +1,220 @@
+-- `step_up` gives a double above a finite one. The fields of a pattern are those of `interval/proofs/OutwardOrder.antt`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use native.Nat as Nat
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, nan, of_fields, to_bits, canonicalize, eq, lt, of_bits
+from Rattle.affine.specs.Boxes use step_up
+from Rattle.vectors.specs use zero as nothing
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue
+from RattleFloats.Proofs.Fractions use //_le_iff, zero-//
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T, pow_mono, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, signed, val
+from RattleIntegers.Integer use pos
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, to_bits-lt, to_bits-of_bits
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Fields use fields_of, to_bits-of_fields
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use 𝟘, ◌//◌, ◌<◌ as ◌<ℚ◌
+from reals.Rational.RatLaws use //_nonneg, ≤_antisymm
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The fields of a pattern
+
+-- The number of least steps in the size, from the field of the exponent and the digits
+abbrev pub steps_of : (e t : ℕ) → ℕ
+steps_of zero t = t * 2 ^ 0
+steps_of (suc k) t = (2 ^ 52 + t) * 2 ^ k
+
+abbrev pub place : (e t : ℕ) → ℕ
+place e t = e * 2 ^ 52 + t
+
+under_next : (t k : ℕ) → t < 2 ^ 52 → (2 ^ 52 + t) * 2 ^ k < 2 ^ 52 * 2 ^ suc k
+under_next t k short =
+    let more : (2 ^ 52 + t) * 2 ^ k < (2 ^ 52 * 2) * 2 ^ k = Nat.mul-lt-mul_of_pos_right omega (pow_pos k) in
+    omega only (more, Nat.pow-suc 2 k)
+
+lead_most : (u k : ℕ) → 2 ^ 52 * 2 ^ k ≤ (2 ^ 52 + u) * 2 ^ k
+lead_most u k = Nat.mul-le-mul_right (2 ^ k) omega
+
+-- A higher place has a larger size.
+steps_up : (e t d u : ℕ) → t < 2 ^ 52 → u < 2 ^ 52 → place e t < place d u → steps_of e t < steps_of d u
+steps_up zero t zero u _ _ order = omega
+steps_up zero t (suc k) u short _ _ =
+    let one : 0 < 2 ^ k = pow_pos k in
+    let least : 2 ^ 52 * 1 ≤ 2 ^ 52 * 2 ^ k = Nat.mul-le-mul_left (2 ^ 52) one in
+    omega only (least, lead_most u k, short)
+steps_up (suc j) t zero u _ short order = absurd omega
+steps_up (suc j) t (suc k) u short low order =
+    let cases : ((j ≡ k) × (t < u)) ⊎ (suc j ≤ k) = omega in
+    elim cases [
+      | inl (same, less) ↦ rw same (Nat.mul-lt-mul_of_pos_right omega (pow_pos k))
+      | inr below ↦
+          let up : 2 ^ 52 * 2 ^ suc j ≤ 2 ^ 52 * 2 ^ k = Nat.mul-le-mul_left (2 ^ 52) (pow_mono below) in
+          omega only (under_next t j short, up, lead_most u k)
+    ]
+
+-- What the three fields say about a double, also about one that is not finite
+pub record Read (x : Float) : Type 0 where
+  pub negative : Bool
+  pub exponent : ℕ
+  pub digits : ℕ
+  pub few : exponent ≤ 2047
+  pub short : digits < 2 ^ 52
+  pub bits : to_bits binary64 x ≡ cond negative (2 ^ 63) 0 + place exponent digits
+  pub value : exponent < 2047 → HasVal x (signed negative (steps_of exponent digits // (2 ^ 1074)))
+  pub full : exponent ≡ 2047 → ¬ IsFinite x
+  pub huge : exponent ≡ 2047 → digits ≡ 0 → x ≡ inf negative
+
+field_value : (s : Bool) (e t : ℕ) → e < 2047 → HasValue (of_fields binary64 s e t) s (steps_of e t) (2 ^ 1074)
+field_value s zero t _ = odd_sign 53 s t 0 1074
+field_value s (suc k) t under =
+    let is = odd_sign 53 s (2 ^ 52 + t) k 1074 in grind_qf only (is, under)
+
+special : (s : Bool) (e t : ℕ) → e ≡ 2047 → ¬ IsFinite (of_fields binary64 s e t)
+special s e t is =
+    subst (λ n. ¬ IsFinite (of_fields binary64 s n t)) (sym is) (ends t)
+  where
+    ends : (t : ℕ) → ¬ IsFinite (of_fields binary64 s 2047 t)
+    ends zero never = never
+    ends (suc t) never = grind_qf
+
+pub read : (x : Float) → T (fits binary64 x) → Read x
+read x held =
+    let (s, e, t, within, is) = fields_of binary64 x held in
+    let bits : to_bits binary64 x ≡ cond s (2 ^ 63) 0 + (e * 2 ^ 52 + t) =
+      ap (to_bits binary64) (sym is) ∙ to_bits-of_fields binary64 s e t within in
+    record {
+      negative = s;
+      exponent = e;
+      digits = t;
+      few = within.0;
+      short = within.1;
+      bits = bits;
+      value = λ under.
+        subst (λ y. HasVal y (signed s (steps_of e t // (2 ^ 1074)))) is
+          (HasVal-of_HasValue _ s _ _ (pow_pos 1074) (field_value s e t under));
+      full = λ top. subst (λ y. ¬ IsFinite y) is (special s e t top);
+      huge = λ top none. sym is ∙ ap₂ (of_fields binary64 s) top none;
+    }
+
+-- ---- The order
+
+pub size_up : (e t d u : ℕ) → t < 2 ^ 52 → u < 2 ^ 52
+    → place e t < place d u → Q.◌<◌ (steps_of e t // (2 ^ 1074)) (steps_of d u // (2 ^ 1074))
+size_up e t d u short low order back =
+    let one = pow_pos 1074 in
+    let less = steps_up e t d u short low order in
+    let turned = (//_le_iff (steps_of d u) (2 ^ 1074) (steps_of e t) (2 ^ 1074) one one).0 back in
+    Nat.not-le_of_lt (Nat.mul-lt-mul_of_pos_right less one) turned
+
+-- The size, and the number with its sign
+abbrev worth : (s : Bool) (e t : ℕ) → Q.ℚ
+worth s e t = signed s (steps_of e t // (2 ^ 1074))
+
+below_top : (x : Float) (a : Read x) → IsFinite x → a.exponent < 2047
+below_top x a X =
+    let cases : (a.exponent ≡ 2047) ⊎ (a.exponent < 2047) = omega only a.few in
+    elim cases [ | inl top ↦ absurd (a.full top X) | inr under ↦ under ]
+
+-- The next pattern of a number above 0 and the pattern before it of a number below 0 are above the number.
+next_worth : (s r : Bool) (e t d u : ℕ) → e < 2047 → t < 2 ^ 52 → d < 2047 → u < 2 ^ 52
+    → (s ≡ false × (cond r (2 ^ 63) 0 + place d u ≡ (cond s (2 ^ 63) 0 + place e t) + 1))
+      ⊎ (s ≡ true × (1 ≤ place e t) × (cond r (2 ^ 63) 0 + place d u ≡ (cond s (2 ^ 63) 0 + place e t) - 1))
+    → Q.◌<◌ (worth s e t) (worth r d u)
+next_worth false false e t d u small short fine low (inl (_, is)) = size_up e t d u short low (omega only is)
+next_worth false true e t d u small short fine low (inl (_, is)) = absurd (omega only (is, small, short))
+next_worth true r e t d u small short fine low (inl (never, _)) = absurd (grind_qf only never)
+next_worth false r e t d u small short fine low (inr (never, _, _)) = absurd (grind_qf only never)
+next_worth true true e t d u small short fine low (inr (_, some, is)) =
+    lin (size_up d u e t low short (omega only (is, some))) (reify atom) unfold follows in tt
+next_worth true false e t d u small short fine low (inr (_, some, is)) = absurd (omega only (is, some, fine, low))
+
+nothing_is : val nothing ≡ 𝟘
+unfolding val
+nothing_is = refl
+
+-- The number with the pattern `k`, where `k` is one more than the pattern of a number above 0, or one less for one below 0
+next_pattern : (x : Float) (k : ℕ) → Good x → IsFinite (of_bits binary64 k)
+    → (lt nothing x ≡ true × (k ≡ to_bits binary64 x + 1)) ⊎ (lt x nothing ≡ true × (k ≡ to_bits binary64 x - 1))
+    → Q.◌<◌ (val x) (val (of_bits binary64 k))
+next_pattern x k X Y way =
+    let a = read x X.1 in
+    let b = read (of_bits binary64 k) (of_bits-fits binary64 k) in
+    let low = below_top x a X.0 in
+    let fine = below_top _ b Y in
+    let x_is = (a.value low).1 in
+    let y_is = (b.value fine).1 in
+    let xs = to_bits-lt binary64 x X.1 in
+    let signs : (a.negative ≡ false × (k ≡ to_bits binary64 x + 1)) ⊎ (a.negative ≡ true × (1 ≤ place a.exponent a.digits) × (k ≡ to_bits binary64 x - 1)) =
+      elim way [
+        | inl (above, is) ↦
+            inl (positive a.negative _ _ (subst₂ ◌<ℚ◌ nothing_is x_is ((lt_iff nothing x tt X.0).0 (subst⁻¹ T above tt))), is)
+        | inr (below, is) ↦
+            let sign = negative a.negative a.exponent a.digits (subst₂ ◌<ℚ◌ x_is nothing_is ((lt_iff x nothing X.0 tt).0 (subst⁻¹ T below tt))) in
+            inr (sign.0, sign.1, is)
+      ] in
+    let few : k < 2 ^ 64 = elim signs [
+      | inl (sign, is) ↦
+          let plain : to_bits binary64 x ≡ 0 + place a.exponent a.digits = a.bits ∙ ap (λ s. cond s (2 ^ 63) 0 + place a.exponent a.digits) sign in
+          omega only (is, plain, low, a.short)
+      | inr (_, _, is) ↦ omega only (is, xs)
+    ] in
+    let back : cond b.negative (2 ^ 63) 0 + place b.exponent b.digits ≡ k = sym b.bits ∙ to_bits-of_bits binary64 k few in
+    subst₂ Q.◌<◌ (sym x_is) (sym y_is)
+      (next_worth a.negative b.negative a.exponent a.digits b.exponent b.digits low a.short fine b.short (elim signs [
+          | inl (sign, is) ↦ inl (sign, back ∙ is ∙ ap (λ n. n + 1) a.bits)
+          | inr (sign, some, is) ↦ inr (sign, some, back ∙ is ∙ ap (λ n. n - 1) a.bits)
+        ]))
+  where
+    positive : (s : Bool) (e t : ℕ) → 𝟘 <ℚ worth s e t → s ≡ false
+    positive false e t _ = refl
+    positive true e t less = absurd (less (lin (//_nonneg (steps_of e t) (2 ^ 1074)) (reify atom) unfold follows in tt))
+    negative : (s : Bool) (e t : ℕ) → worth s e t <ℚ 𝟘 → (s ≡ true) × (1 ≤ place e t)
+    negative false e t less = absurd (less (//_nonneg (steps_of e t) (2 ^ 1074)))
+    negative true zero zero less = absurd (less (lin (zero-// (2 ^ 1074)) (reify atom) unfold follows in tt))
+    negative true zero (suc t) less = (refl, omega)
+    negative true (suc e) t less = (refl, omega)
+
+pub same_finite : (y : Float) → IsFinite (canonicalize y) → canonicalize y ≡ y
+same_finite (fin _ _ _) _ = refl
+same_finite (inf _) never = absurd never
+same_finite (nan _ _ _) never = absurd never
+
+finite_tests : (x : Float) → IsFinite x → (is_nan x || eq x (inf false)) ≡ false
+finite_tests (fin _ _ _) _ = refl
+finite_tests (inf _) never = absurd never
+finite_tests (nan _ _ _) never = absurd never
+
+least_value : IsFinite (of_bits binary64 1) × (𝟘 <ℚ val (of_bits binary64 1))
+unfolding val
+least_value = (tt, unfold Q.computes in λ never. never)
+
+-- `step_up` of a finite double is above it, where it is finite.
+pub step_above : (x : Float) → Good x → IsFinite (step_up x) → Q.◌<◌ (val x) (val (step_up x))
+step_above x X above = by_case (eq x nothing) (lt nothing x) refl refl
+  where
+    from : (y : Float) → step_up x ≡ canonicalize y → (IsFinite y → Q.◌<◌ (val x) (val y)) → Q.◌<◌ (val x) (val (step_up x))
+    from y is less =
+        let same = is ∙ same_finite y (subst IsFinite is above) in
+        subst⁻¹ (λ z. Q.◌<◌ (val x) (val z)) same (less (subst IsFinite same above))
+    by_case : (c d : Bool) → eq x nothing ≡ c → lt nothing x ≡ d → Q.◌<◌ (val x) (val (step_up x))
+    by_case true d is _ =
+        let none : val x ≡ 𝟘 = (eq_iff x nothing X.0 tt).0 (subst⁻¹ T is tt) ∙ nothing_is in
+        from (of_bits binary64 1) (grind only (finite_tests x X.0, is)) λ _.
+          subst⁻¹ (λ v. Q.◌<◌ v (val (of_bits binary64 1))) none least_value.1
+    by_case false true other up =
+        from (of_bits binary64 (to_bits binary64 x + 1)) (grind only (finite_tests x X.0, other, up)) λ Y.
+          next_pattern x _ X Y (inl (up, refl))
+    by_case false false other up =
+        let under : lt x nothing ≡ true =
+          true_of_T _ ((lt_iff x nothing X.0 tt).1 λ over.
+            let not_equal : ¬ (val x ≡ val nothing) = λ e. false≢true (sym other ∙ true_of_T _ ((eq_iff x nothing X.0 tt).1 e)) in
+            let not_more : ¬ (val nothing <ℚ val x) = λ m. false≢true (sym up ∙ true_of_T _ ((lt_iff nothing x tt X.0).1 m)) in
+            not_more λ back. not_equal (≤_antisymm _ _ back over)) in
+        from (of_bits binary64 (to_bits binary64 x - 1)) (grind only (finite_tests x X.0, other, up)) λ Y.
+          next_pattern x _ X Y (inr (under, refl))
