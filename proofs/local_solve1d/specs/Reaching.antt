@@ -1,0 +1,310 @@
+-- How far the search with Brent's method goes from its bracket: each small step can add one stride.
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from Rattle.core.specs.Numbers.F64 use abs as size_of
+from Rattle.local_solve1d.specs.Bounded use Good, half_is, product_room, round_to, two_inverse, two_is
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.specs.Calls use Calls, Each, Known, Searched
+from Rattle.local_solve1d.specs.Domain use half, placing
+from Rattle.local_solve1d.specs.Formulas use signed as signed_as, two
+from Rattle.local_solve1d.specs.HalfLine use part_between, self
+from Rattle.local_solve1d.specs.Periodic use eff_value, fine, half_between, neg_is
+from Rattle.local_solve1d.specs.Sought use Looked, Sought, least_step, sought_later
+from Rattle.local_solve1d.types use Bracket3, Goal, Sample
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.List use List, [], ◌∷◌
+from Rattle.ranges.specs.Formulas use eff_zero, eff_zero_sqrt, one, zero as nought
+from Rattle.ranges.specs.Rounded use tiny
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_sign_negative, le, lt, nan, round
+from RattleFloats.Proofs.Exact use fl-val, val_units
+from RattleFloats.Proofs.FloatOps use InRange, Made, abs_val, add_made, add_val, div_val, mul_made, sub_made
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, signed, val
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatFacts use nat-suc
+from reals.Rational.RatLaws use //_nonneg, mul_nonneg, ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_nonneg, mul_mono
+from RattleSep.Proofs.Ieee.Class use is_sign_negative-with_sign
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- The test of the code
+
+sign_of_round : (s : Bool) (a c : ℕ) → is_sign_negative (round binary64 s a c) ≡ s
+sign_of_round s a c = sym (ap is_sign_negative (with_sign-round s binary64 s a c)) ∙ is_sign_negative-with_sign s _
+
+above_sign : (r : Float) → lt nought r ≡ true → is_sign_negative r ≡ false
+above_sign (nan _ _ _) above = absurd (grind_qf only above)
+above_sign (inf false) _ = refl
+above_sign (inf true) above = absurd (grind_qf only above)
+above_sign (fin false _ _) _ = refl
+above_sign (fin true zero _) above = absurd (grind_qf only above)
+above_sign (fin true (suc _) _) above = absurd (grind_qf only above)
+
+-- The sign of a result, and the sign of the value before the rounding.
+side : (r : Float) (x : ℚ) → Made binary64 r x → (b : Bool) → is_sign_negative r ≡ b → 𝟘 ≤ signed b x
+side r x (s, a, c, positive, result, value) b is =
+    let same : s ≡ b = sym (ap is_sign_negative result ∙ sign_of_round s a c) ∙ is in
+    subst (λ b. 𝟘 ≤ signed b x) same (subst⁻¹ (λ v. 𝟘 ≤ signed s v) value (twice s))
+  where
+    twice : (s : Bool) → 𝟘 ≤ signed s (signed s (a // c))
+    twice false = //_nonneg a c
+    twice true = lin (//_nonneg a c) (reify atom) unfold follows in tt
+
+unlike_signs : (s : Bool) (m n : ℕ) (k j : _) → lt nought (Ops.◌*◌ (fin s m k) (fin (not s) n j)) ≡ true → ⊥
+unlike_signs s m n k j above =
+    let (sign, a, c, positive, result, value) = mul_made binary64 (fin s m k) (fin (not s) n j) tt tt in
+    let same : sign ≡ false = sym (ap is_sign_negative result ∙ sign_of_round sign a c) ∙ above_sign (Ops.◌*◌ (fin s m k) (fin (not s) n j)) above in
+    by_sign s same
+  where
+    by_sign : (s : Bool) → (mul_made binary64 (fin s m k) (fin (not s) n j) tt tt).0 ≡ false → ⊥
+    by_sign false is = grind only is
+    by_sign true is = grind only is
+
+no_end : (s : Bool) (a b : Float) → IsFinite a → IsFinite b → lt nought (Ops.◌*◌ (Ops.◌-◌ a (inf s)) (Ops.◌-◌ (inf s) b)) ≡ true → ⊥
+no_end false (fin _ _ _) (fin _ _ _) _ _ test = absurd (grind_qf only test)
+no_end true (fin _ _ _) (fin _ _ _) _ _ test = absurd (grind_qf only test)
+no_end _ (inf _) _ never _ _ = absurd never
+no_end _ (nan _ _ _) _ never _ _ = absurd never
+no_end _ (fin _ _ _) (inf _) _ never _ = absurd never
+no_end _ (fin _ _ _) (nan _ _ _) _ never _ = absurd never
+
+-- When a product is above 0, the two factors have the same sign.
+same_sign : (p q : Float) → lt nought (Ops.◌*◌ p q) ≡ true → is_sign_negative p ≡ is_sign_negative q
+same_sign (nan _ _ _) _ above = absurd (grind_qf only above)
+same_sign (inf _) (nan _ _ _) above = absurd (grind_qf only above)
+same_sign (fin _ _ _) (nan _ _ _) above = absurd (grind_qf only above)
+same_sign (inf false) (inf false) _ = refl
+same_sign (inf true) (inf true) _ = refl
+same_sign (inf false) (inf true) above = absurd (grind_qf only above)
+same_sign (inf true) (inf false) above = absurd (grind_qf only above)
+same_sign (inf false) (fin false _ _) _ = refl
+same_sign (inf true) (fin true _ _) _ = refl
+same_sign (inf false) (fin true zero _) above = absurd (grind_qf only above)
+same_sign (inf false) (fin true (suc _) _) above = absurd (grind_qf only above)
+same_sign (inf true) (fin false zero _) above = absurd (grind_qf only above)
+same_sign (inf true) (fin false (suc _) _) above = absurd (grind_qf only above)
+same_sign (fin false _ _) (inf false) _ = refl
+same_sign (fin true _ _) (inf true) _ = refl
+same_sign (fin true zero _) (inf false) above = absurd (grind_qf only above)
+same_sign (fin true (suc _) _) (inf false) above = absurd (grind_qf only above)
+same_sign (fin false zero _) (inf true) above = absurd (grind_qf only above)
+same_sign (fin false (suc _) _) (inf true) above = absurd (grind_qf only above)
+same_sign (fin false _ _) (fin false _ _) _ = refl
+same_sign (fin true _ _) (fin true _ _) _ = refl
+same_sign (fin false m k) (fin true n j) above = absurd (unlike_signs false m n k j above)
+same_sign (fin true m k) (fin false n j) above = absurd (unlike_signs true m n k j above)
+
+-- The size of a step, with one of the two signs.
+with_sign_of : (b : Bool) (s : Float) (S : ℚ) → IsFinite s → 𝟘 ≤ S → val (size_of s) ≤ S
+    → let w = cond b (Ops.abs s) (Ops.neg (Ops.abs s)) in IsFinite w × (neg S ≤ val w) × (val w ≤ S)
+with_sign_of b (inf _) _ never _ _ = absurd never
+with_sign_of b (nan _ _ _) _ never _ _ = absurd never
+with_sign_of true (fin s m k) S _ some top =
+    let size = abs_val (fin s m k) tt in
+    let up = abs_nonneg ℚ_algebra (val (fin s m k)) in
+    (tt, lin (size.1 & up & some) (reify atom) unfold follows in tt, top)
+with_sign_of false (fin s m k) S _ some top =
+    let size = abs_val (fin s m k) tt in
+    let up = abs_nonneg ℚ_algebra (val (fin s m k)) in
+    let turned = neg_is (size_of (fin s m k)) tt in
+    (tt, lin (turned.1 & top) (reify atom) unfold follows in tt, lin (turned.1 & size.1 & up & some) (reify atom) unfold follows in tt)
+
+-- One small step with its roundings, for parameters whose size is at most `R`.
+abbrev pub stride : (tol : Float) (R : ℚ) → ℚ
+stride tol R = (val tol + 1 // (2 ^ 50)) * R + (nat 1 + 1 // 1000) * val eff_zero
+
+mod _ (lo hi R : ℚ) (least : neg R ≤ lo) (most : hi ≤ R) (small : R ≤ nat (2 ^ 1000)) where
+
+  abbrev pub In : Float → Type 0
+  In t = Good t × (lo ≤ val t) × (val t ≤ hi)
+
+  -- A rounded number between two parameters.
+  hull : (a b r : Float) (x : ℚ) → In a → In b → T (fits binary64 r) → (InRange binary64 x → HasVal r (round_to x))
+      → ((val a ≤ x) × (x ≤ val b)) ⊎ ((val b ≤ x) × (x ≤ val a)) → In r
+  hull a b r x in_a in_b held is way = elim way [
+      | inl ahead ↦ one a b in_a in_b ahead.0 ahead.1
+      | inr behind ↦ one b a in_b in_a behind.0 behind.1
+    ]
+    where
+      one : (a b : Float) → In a → In b → val a ≤ x → x ≤ val b → In r
+      one a b in_a in_b up down =
+          let A = Good_in_range a in_a.0 in
+          let B = Good_in_range b in_b.0 in
+          let r_is = is (lin (up & A.0) (reify atom) unfold follows in tt, lin (down & B.1) (reify atom) unfold follows in tt) in
+          let low = fl_mono binary64 (val a) x up in
+          let high = fl_mono binary64 x (val b) down in
+          let a_same = fl-val binary64 a in_a.0.1 in_a.0.0 in
+          let b_same = fl-val binary64 b in_b.0.1 in_b.0.0 in
+          ((r_is.0, held), lin (r_is.1 & low & a_same & in_a.1) (reify atom) unfold follows in tt, lin (r_is.1 & high & b_same & in_b.2) (reify atom) unfold follows in tt)
+
+  -- A part of the way, with a factor from 0 to 0.99.
+  pub part_in_hull : (a b g : Float) → In a → In b → IsFinite g × (𝟘 ≤ val g) × (val g ≤ 99 // 100 + 1 // 1000) → In (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+  part_in_hull a b g in_a in_b (finite, up, down) =
+      let d = fine (Ops.◌-◌ b a) (val b - val a) (nat 2 * R) (sub_made binary64 b a in_b.0.0 in_a.0.0)
+            (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt) (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt) (lin small (reify atom) unfold follows in tt) in
+      let whole : ℚ = nat 3 * R + tiny in
+      let r = product_room (val b - val a) (val g) whole up down
+            (lin (d.0.1 & d.1 & d.2 & in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt)
+            (lin (d.0.1 & d.1 & d.2 & in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt)
+            (lin (in_a.1 & in_a.2 & least & most) (reify atom) unfold follows in tt) in
+      let p = fine (Ops.◌*◌ g (Ops.◌-◌ b a)) (val g * round_to (val b - val a)) whole (subst (Made binary64 _) (ap (λ v. val g * v) d.0.1) (mul_made binary64 g (Ops.◌-◌ b a) finite d.0.0))
+            r.0 r.1 (lin small (reify atom) unfold follows in tt) in
+      let between = part_between (val a) (val b) (val g) (fl-val binary64 a in_a.0.1 in_a.0.0) (fl-val binary64 b in_b.0.1 in_b.0.0)
+            (val_units binary64 a in_a.0.1 in_a.0.0) (val_units binary64 b in_b.0.1 in_b.0.0) up down in
+      let same : val a + round_to (val g * round_to (val b - val a)) ≡ val a + val (Ops.◌*◌ g (Ops.◌-◌ b a)) = ap (λ v. val a + v) (sym p.0.1) in
+      hull a b (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a))) (val a + val (Ops.◌*◌ g (Ops.◌-◌ b a))) in_a in_b (add-fits binary64 a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+            (add_val binary64 a (Ops.◌*◌ g (Ops.◌-◌ b a)) in_a.0.0 p.0.0) (subst (λ h. ((val a ≤ h) × (h ≤ val b)) ⊎ ((val b ≤ h) × (h ≤ val a))) same between)
+
+  way_in : (a b : Float) → In a → In b → In (Ops.◌+◌ a (Ops.◌*◌ half (Ops.◌-◌ b a)))
+  way_in a b in_a in_b = part_in_hull a b half in_a in_b (half_is.0, lin half_is.1 (reify atom) unfold follows in tt, lin half_is.1 (reify atom) unfold follows in tt)
+
+  pub middle_in : (a b : Float) → In a → In b → In (Ops.◌/◌ (Ops.◌+◌ a b) two)
+  middle_in a b in_a in_b =
+      let sum = fine (Ops.◌+◌ a b) (val a + val b) (nat 2 * R) (add_made binary64 a b in_a.0.0 in_b.0.0)
+            (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt) (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2 & least & most) (reify atom) unfold follows in tt) (lin small (reify atom) unfold follows in tt) in
+      let turn : 1 // 2 * val (Ops.◌+◌ a b) ≡ val (Ops.◌+◌ a b) * (1 // 2) = ring (reify atom) unfold alike in tt in
+      let same : 1 // 2 * round_to (val a + val b) ≡ val (Ops.◌+◌ a b) / val two =
+            ap (λ v. 1 // 2 * v) (sym sum.0.1) ∙ turn ∙ ap (λ h. val (Ops.◌+◌ a b) * h) (sym two_inverse) in
+      let some : ¬ (val two ≡ 𝟘) = λ zero. lin (sym two_is.1 ∙ zero) (reify atom) unfold follows in tt in
+      hull a b (Ops.◌/◌ (Ops.◌+◌ a b) two) (val (Ops.◌+◌ a b) / val two) in_a in_b (div-fits binary64 (Ops.◌+◌ a b) two) (div_val binary64 (Ops.◌+◌ a b) two sum.0.0 two_is.0 some)
+            (subst (λ h. ((val a ≤ h) × (h ≤ val b)) ⊎ ((val b ≤ h) × (h ≤ val a))) same (half_between a b in_a.0 in_b.0))
+
+  -- The test of the code: `t` is between the two parameters. An infinite `t` or a NaN does not pass it.
+  between_in : (a b t : Float) → In a → In b → T (fits binary64 t) → lt nought (Ops.◌*◌ (Ops.◌-◌ a t) (Ops.◌-◌ t b)) ≡ true → In t
+  between_in a b (nan _ _ _) _ _ _ test = absurd (grind_qf only test)
+  between_in a b (inf s) in_a in_b _ test = absurd (no_end s a b in_a.0.0 in_b.0.0 test)
+  between_in a b (fin s m k) in_a in_b fit test =
+      let t = fin s m k in
+      let signs = same_sign (Ops.◌-◌ a t) (Ops.◌-◌ t b) test in
+      by_sign (is_sign_negative (Ops.◌-◌ t b)) (side (Ops.◌-◌ a t) (val a - val t) (sub_made binary64 a t in_a.0.0 tt) _ signs) (side (Ops.◌-◌ t b) (val t - val b) (sub_made binary64 t b tt in_b.0.0) _ refl)
+    where
+      by_sign : (b' : Bool) → 𝟘 ≤ signed b' (val a - val (fin s m k)) → 𝟘 ≤ signed b' (val (fin s m k) - val b) → In (fin s m k)
+      by_sign false one other = ((tt, fit), lin (other & in_b.1) (reify atom) unfold follows in tt, lin (one & in_a.2) (reify atom) unfold follows in tt)
+      by_sign true one other = ((tt, fit), lin (one & in_a.1) (reify atom) unfold follows in tt, lin (other & in_b.2) (reify atom) unfold follows in tt)
+
+  -- One small step, with the roundings of its four operations.
+  step_in : (tol a d : Float) → IsFinite tol → 𝟘 ≤ val tol → val tol ≤ nat 1 → In a
+      → let t = Ops.◌+◌ a (signed_as (least_step tol a) d) in Good t × (lo - stride tol R ≤ val t) × (val t ≤ hi + stride tol R)
+  step_in tol a d finite up down in_a =
+      let A = val (size_of a) in
+      let size = abs_val a in_a.0.0 in
+      let some : 𝟘 ≤ A = lin (size.1 & abs_nonneg ℚ_algebra (val a)) (reify atom) unfold follows in tt in
+      let top : A ≤ R = lin (size.1 & abs-≤ ℚ_algebra (val a) R (lin (in_a.2 & most) (reify atom) unfold follows in tt) (lin (in_a.1 & least) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+      let some_r : 𝟘 ≤ R = lin (some & top) (reify atom) unfold follows in tt in
+      let one = mul_nonneg (val tol) A up some in
+      let two' = mul_mono ℚ_algebra A R (val tol) up top in
+      let three = mul_mono ℚ_algebra (val tol) (nat 1) R some_r down in
+      let e = eff_value in
+      let p = fine (Ops.◌*◌ tol (size_of a)) (val tol * A) R (mul_made binary64 tol (size_of a) finite size.0)
+            (lin (one & some_r) (reify atom) unfold follows in tt) (lin (two' & three) (reify atom) unfold follows in tt) (lin small (reify atom) unfold follows in tt) in
+      let s = least_step tol a in
+      let q = fine s (val (Ops.◌*◌ tol (size_of a)) + val eff_zero) (nat 2 * R + nat 2 * val eff_zero) (add_made binary64 (Ops.◌*◌ tol (size_of a)) eff_zero p.0.0 e.0)
+            (lin (one & some_r & p.1 & p.2 & e.1) (reify atom) unfold follows in tt) (lin (two' & three & some_r & p.1 & p.2 & e.1) (reify atom) unfold follows in tt) (lin (small & e.2) (reify atom) unfold follows in tt) in
+      let S = (val tol + 1 // (2 ^ 51)) * R + (nat 1 + 1 // 2000) * val eff_zero in
+      let size_s = abs_val s q.0.0 in
+      let some_s = abs_nonneg ℚ_algebra (val s) in
+      let top_s : abs (val s) ≤ S = abs-≤ ℚ_algebra (val s) S (lin (two' & some_r & p.1 & q.1 & e.1) (reify atom) unfold follows in tt) (lin (one & two' & some_r & p.2 & q.2 & e.1) (reify atom) unfold follows in tt) in
+      let w = signed_as s d in
+      let w_is : IsFinite w × (neg S ≤ val w) × (val w ≤ S) = with_sign_of (le nought d) s S q.0.0 (lin (some_s & top_s) (reify atom) unfold follows in tt) (lin (size_s.1 & top_s) (reify atom) unfold follows in tt) in
+      let r = fine (Ops.◌+◌ a w) (val a + val w) (nat 3 * R + nat 3 * val eff_zero) (add_made binary64 a w in_a.0.0 w_is.0)
+            (lin (in_a.1 & least & w_is.1 & three & some_r & e.1) (reify atom) unfold follows in tt) (lin (in_a.2 & most & w_is.2 & three & some_r & e.1) (reify atom) unfold follows in tt) (lin (small & e.2) (reify atom) unfold follows in tt) in
+      ( (r.0.0, add-fits binary64 a w)
+      , lin (in_a.1 & w_is.1 & r.2 & some_r & e.1) (reify atom) unfold follows in tt
+      , lin (in_a.2 & w_is.2 & r.1 & some_r & e.1) (reify atom) unfold follows in tt )
+
+-- ---- For a caller
+
+-- `t` is a double at most `count` strides away from the interval from `low` to `high`.
+abbrev pub Reached : (tol : Float) (low high R : ℚ) → ℕ → Float → Type 0
+Reached tol low high R count t = Good t × (low - nat count * stride tol R ≤ val t) × (val t ≤ high + nat count * stride tol R)
+
+-- The start points are doubles from `low` to `high`, the tolerance is from 0 to 1, and `most` strides away from the interval the size is
+-- not above `R`, which is at most 2^1000. In Rust, a function that an adversary made gave a call 13.99 times `tol * |t| + 1e-12` outside the
+-- bracket after 55 calls: thus a limit with a fixed number of steps is false.
+abbrev pub Fair : (bracket : Bracket3) (tol : Float) (low high R : ℚ) (most : ℕ) → Type 0
+Fair bracket tol low high R most =
+    (Good bracket.a × (low ≤ val bracket.a) × (val bracket.a ≤ high))
+    × (Good bracket.b × (low ≤ val bracket.b) × (val bracket.b ≤ high))
+    × (Good bracket.c × (low ≤ val bracket.c) × (val bracket.c ≤ high))
+    × IsFinite tol × (𝟘 ≤ val tol) × (val tol ≤ nat 1)
+    × (neg R ≤ low - nat most * stride tol R) × (high + nat most * stride tol R ≤ R) × (R ≤ nat (2 ^ 1000)) × (𝟘 ≤ R)
+
+nat_zero : (x : ℚ) → nat 0 * x ≡ 𝟘
+nat_zero x = lin tt (reify atom) unfold follows in tt
+
+mod _ (bracket : Bracket3) (tol : Float) (low high R : ℚ) where
+
+  abbrev D : ℚ
+  D = stride tol R
+
+  wider : (more n m : ℕ) → m ≡ more +ℕ n → 𝟘 ≤ D → nat n * D ≤ nat m * D
+  wider zero n m is up = subst (λ k. nat n * D ≤ nat k * D) (let same : n ≡ m = grind only is in same) (self (nat n * D))
+  wider (suc more) n m is up =
+      let one = wider more n (more +ℕ n) refl up in
+      subst (λ k. nat n * D ≤ nat k * D) (let same : suc (more +ℕ n) ≡ m = grind only is in same) (lin (one & up & multiple D (nat-suc (more +ℕ n))) (reify atom) unfold follows in tt)
+
+  reached : (count : ℕ) (t : Float) → Sought bracket tol count t → Fair bracket tol low high R count → 𝟘 ≤ D → Reached tol low high R count t
+  reached _ _ (Sought.given n t is) fair up =
+      let far = wider n zero n (let same : n ≡ n +ℕ zero = grind_qf in same) up in
+      let none = nat_zero D in
+      let widen : (x : Float) → t ≡ x → Good x × (low ≤ val x) × (val x ≤ high) → Reached tol low high R n t = λ x same start.
+            subst⁻¹ (Reached tol low high R n) same (start.0, lin (start.1 & far & none) (reify atom) unfold follows in tt, lin (start.2 & far & none) (reify atom) unfold follows in tt) in
+      elim is [ | inl a ↦ widen bracket.a a fair.0 | inr (inl b) ↦ widen bracket.b b fair.1 | inr (inr c) ↦ widen bracket.c c fair.2 ]
+  reached _ _ (Sought.between n a b t fit one other test) fair up =
+      between_in _ _ R fair.6 fair.7 fair.8 a b t (reached n a one fair up) (reached n b other fair up) fit test
+  reached _ _ (Sought.half_way n a b one other) fair up = way_in _ _ R fair.6 fair.7 fair.8 a b (reached n a one fair up) (reached n b other fair up)
+  reached _ _ (Sought.middle n a b one other) fair up = middle_in _ _ R fair.6 fair.7 fair.8 a b (reached n a one fair up) (reached n b other fair up)
+  reached _ _ (Sought.small_step n a d one) fair up =
+      let next = multiple D (nat-suc n) in
+      let least : neg R ≤ low - nat n * D = lin (fair.6 & next & up) (reify atom) unfold follows in tt in
+      let most : high + nat n * D ≤ R = lin (fair.7 & next & up) (reify atom) unfold follows in tt in
+      let start = reached n a one (fair.0, fair.1, fair.2, fair.3, fair.4, fair.5, least, most, fair.8, fair.9) up in
+      let step = step_in _ _ R least most fair.8 tol a d fair.3 fair.4 fair.5 start in
+      (step.0, lin (step.1 & next) (reify atom) unfold follows in tt, lin (step.2 & next) (reify atom) unfold follows in tt)
+
+  fits_all : (most count : ℕ) (t : Float) → count ≤ℕ most → Sought bracket tol count t → Fair bracket tol low high R most → Reached tol low high R most t
+  fits_all most count t few one fair =
+      let e = eff_value in
+      let some = mul_nonneg (val tol) R fair.4 fair.9 in
+      let same : most ≡ (most -ℕ count) +ℕ count = grind only few in
+      reached most t (sought_later (most -ℕ count) count most t same one) fair (lin (some & fair.9 & e.1) (reify atom) unfold follows in tt)
+
+-- For the promise of `solve_by_brent`: no call and no result is a NaN, and all are at most `most` strides away from the bracket.
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (bracket : Bracket3) (tol : Float)
+    (low high R : ℚ) (most : ℕ) (fair : Fair bracket tol low high R most) where
+
+  abbrev P : Float → Type 0
+  P = Reached tol low high R most
+
+  pub calls_reached : (before after : State) (log : List (Float × Result (Float × Float) E))
+      → Calls (placing post (Looked bracket tol most)) before log after → Each (λ call. P call.0) log
+  calls_reached before after [] _ = tt
+  calls_reached before after (call ∷ log) (now, calls, (_, at)) =
+      let (count, few, one) = at.lower in
+      (fits_all bracket tol low high R most count call.0 few one fair, calls_reached before now log calls)
+
+  known_reached : (t v : Float) (log : List (Float × Result (Float × Float) E)) → Known t v log → Each (λ call. P call.0) log → P t
+  known_reached t v [] never _ = absurd never.lower
+  known_reached t v (call ∷ log) (inl (d, is)) (one, _) = subst P (ap (λ call. call.0) is) one
+  known_reached t v (call ∷ log) (inr rest) (_, all) = known_reached t v log rest all
+
+  pub result_reached : (passes : E → Bool) (goal : Goal) (before after : State) (result : Result Sample (solve-SolveError E))
+      → (solved : Searched (placing post (Looked bracket tol most)) passes goal most before result after)
+      → elim result [ | Ok s ↦ P s.t | Err _ ↦ Unit {0} ]
+  result_reached passes goal before after (Ok s) (log, calls, found) =
+      let (v, _, known, _) = found.lower.1 in known_reached s.t v log known (calls_reached before after log calls)
+  result_reached passes goal before after (Err _) _ = tt
+
+-- An example: the bracket {0, 0.5, 1}, the tolerance 1e-6 and 55 iterations. All parameters are from -0.0002 to 1.0002.
+pub fair_example : Fair (record { a = nought; b = half; c = one }) eff_zero_sqrt 𝟘 (nat 1) (nat 2) 55 × (nat 55 * stride eff_zero_sqrt (nat 2) ≤ 2 // 10000)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌ fits neg ◌+◌ ◌*◌
+fair_example =
+    ( (((tt, tt), tt, tt), ((tt, tt), tt, tt), ((tt, tt), tt, tt), tt, tt, tt, tt, tt, tt, tt)
+    , tt )

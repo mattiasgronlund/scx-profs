@@ -130,7 +130,11 @@ UNIT = Unit(
             "Vec3": "crate::vector3d",
         },
     },
-    fixed={},
+    # Rule 130: it is `xs.sort_by(f64::total_cmp)`. `Cylinder::line_hits` of `cylinder_circle` calls it.
+    fixed={
+        ("lib", "sort_floats"): "fn sort_floats(xs: &mut [Real]) { if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(FloatOrder::total_cmp); }"
+        " else { xs.sort_by(NumberOrder::total_cmp); } }",
+    },
     structs={("ball_rt", "Ball"): "ball", ("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
     consts={
         ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
@@ -178,7 +182,6 @@ UNIT = Unit(
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
     },
     helpers={
-        ("lib", "fn sort_floats"): "it is `xs.sort_by(f64::total_cmp)`: `Cylinder::line_hits` of `cylinder_circle` calls it",
         ("polyline_rt", "const MINUS_ONE"): "`simplify_indices` uses it for `-1.0`",
     },
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),

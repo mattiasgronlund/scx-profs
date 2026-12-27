@@ -1,0 +1,284 @@
+-- One stage of the search over the flats of a skew box, in float numbers. A stage starts at a point of the box on a flat. The code
+-- accepts the flat, and then its length is almost not greater than the distance of the start; or the way to the best point of
+-- the flat stops at an end of an interval, and the next stage starts there. `d` is the limit for the error of one stage.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.extents.specs.Order use le_trans
+from Rattle.pseudo_box.specs.Contracts use inner
+from Rattle.pseudo_box.specs.Flats use Exact, along, end, less, size
+from Rattle.pseudo_box.specs.Formulas use contains_value, rest_length, zero
+from Rattle.pseudo_box.specs.Gaps use GoodEnd, inside_exact
+from Rattle.pseudo_box.specs.Nearest use Inside
+from Rattle.pseudo_box.specs.Range use EndsIn, ends_in
+from Rattle.pseudo_box.specs.Residual use Level, Span1, Unit2, dot_of, fcross, fsolve, nearest_line, nearest_on, solve_near
+from Rattle.pseudo_box.specs.Rough use In, zero_is
+from Rattle.pseudo_box.specs.Skew use merge, one_way, reach_falls
+from Rattle.pseudo_box.specs.Solved use All, times
+from Rattle.pseudo_box.specs.Overflow use AtMost, Overflows, Top, at_most_more, length_at_most, length_wide, summit
+from Rattle.pseudo_box.specs.Wide use Apart, IsLength, Units, between, shift, take_off3, vals
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.specs.Contracts use FiniteV
+from Rattle.vectors.specs.Formulas use dot, length, minus, scaled
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, binary64, le
+from RattleFloats.Proofs.FloatOps use add_made, le_iff, sub_made
+from Rattle.extents.specs.Order use made_above, made_under
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use None, Some
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ---- The test of the code for an interval
+
+pub inside_tests : (e : Extent1d) (a : Float) → GoodEnd e → IsFinite a → Inside e (val a) → contains_value e a zero ≡ true
+inside_tests e a (L, H) A (low, high) =
+    both _ _ (le_trans (Ops.◌-◌ e.min zero) e.min a (minus_under e.min L) ((le_iff e.min a L.0 A).1 low))
+      (le_trans a e.max (Ops.◌+◌ e.max zero) ((le_iff a e.max A H.0).1 high) (plus_above e.max H))
+  where
+    both : (p q : Bool) → T p → T q → (p && q) ≡ true
+    both true true _ _ = refl
+    both true false _ h = absurd h
+    both false _ h _ = absurd h
+
+    minus_under : (x : Float) → Good x → T (le (Ops.◌-◌ x zero) x)
+    minus_under x good = made_under x _ _ good (sub_made binary64 x zero good.0 zero_is.0) (lin zero_is.1 (reify atom) unfold follows in tt)
+
+    plus_above : (x : Float) → Good x → T (le x (Ops.◌+◌ x zero))
+    plus_above x good = made_above x _ _ good (add_made binary64 x zero good.0 zero_is.0) (lin zero_is.1 (reify atom) unfold follows in tt)
+
+-- ---- The limits of a stage
+
+pub turned : (a b : Exact) (e : ℚ) → Apart a b e → Apart b a e
+turned a b e (f, g, h) = ((lin (f & f) (reify atom) unfold follows in tt, lin (f & f) (reify atom) unfold follows in tt), (lin (g & g) (reify atom) unfold follows in tt, lin (g & g) (reify atom) unfold follows in tt), (lin (h & h) (reify atom) unfold follows in tt, lin (h & h) (reify atom) unfold follows in tt))
+
+-- `d` is not small against the size of the numbers and the solidity of the basis.
+abbrev pub Slack : (M j d : ℚ) → Type 0
+Slack M j d = Span1 M × Level j × (𝟘 ≤ d) × (2 // (10 ^ 10) * M ≤ d) × (nat 5 * ((5 // (10 ^ 11) * M) * (5 // (10 ^ 11) * M)) ≤ j * j * j * (d * d))
+
+abbrev pub Fine : (e : Extent1d) (M : ℚ) → Type 0
+Fine e M = EndsIn e M × GoodEnd e
+
+abbrev pub UnitLike : Vec3 Float → Type 0
+UnitLike v = FiniteV v × Units v × Unit2 (inner v v)
+
+abbrev pub Rest : Vec3 Float → ℚ → Type 0
+Rest r R = FiniteV r × All r R
+
+pub wider : (w : Vec3 Float) (R N : ℚ) → R ≤ N → All w R → All w N
+wider w R N h (x, y, z) = ((lin (x & h) (reify atom) unfold follows in tt, lin (x & h) (reify atom) unfold follows in tt), (lin (y & h) (reify atom) unfold follows in tt, lin (y & h) (reify atom) unfold follows in tt), (lin (z & h) (reify atom) unfold follows in tt, lin (z & h) (reify atom) unfold follows in tt))
+
+-- `L` is the length of a point of the flat, and it is almost not greater than `m`. It can be infinity if `m` is above 2^512.
+abbrev pub Accepts : Vec3 Float → List (Extent1d × Vec3 Float) → ℚ → Type 0
+Accepts r fs m = (L : Float) × (rest_length r fs ≡ Some L) × AtMost L m
+
+mod _ (M j d : ℚ) (slack : Slack M j d) where
+  M0 : 𝟘 ≤ M
+  M0 = lin (slack.0.0 & //_nonneg 1 (2 ^ 480)) (reify atom) unfold follows in tt
+
+  d0 : 𝟘 ≤ d
+  d0 = slack.2
+
+  pub tiny_ : 1 // (2 ^ 38) * M ≤ 1 // 50 * d
+  tiny_ = lin (slack.3 & d0 & M0) (reify atom) unfold follows in tt
+
+  tiny0 : 𝟘 ≤ 1 // 50 * d
+  tiny0 = lin d0 (reify atom) unfold follows in tt
+
+  -- Two vectors that differ by one or two rounded steps
+  pub close : (a b : Exact) (m e : ℚ) → e ≤ 1 // (2 ^ 38) * M → 𝟘 ≤ e → 𝟘 ≤ m → Apart b a e → size a ≤ m * m → size b ≤ (m + 1 // 25 * d) * (m + 1 // 25 * d)
+  close a b m e small e0 m0 near is =
+      let far = shift a b m e m0 e0 near is in
+      let up : m + nat 2 * e ≤ m + 1 // 25 * d = lin (small & tiny_) (reify atom) unfold follows in tt in
+      let x0 : 𝟘 ≤ m + nat 2 * e = lin (m0 & e0) (reify atom) unfold follows in tt in
+      let y0 : 𝟘 ≤ m + 1 // 25 * d = lin (m0 & d0) (reify atom) unfold follows in tt in
+      (lin (far & up ✕ x0 & up ✕ y0) (reify atom) unfold follows in tt)
+
+  room : (1 // (2 ^ 480) ≤ M) × (M ≤ nat (2 ^ 940))
+  room = slack.0
+
+  long : (w : Vec3 Float) → Rest w (nat 8 * M)
+      → (IsLength (vals w) (1 // (2 ^ 38) * M) (length w) × (val (length w) ≤ summit)) ⊎ Overflows (vals w) (1 // (2 ^ 38) * M) (length w)
+  long w (F, A) = length_wide w M room F A
+
+  -- One step of the code: `r - v s`
+  pub taken : (r v : Vec3 Float) (s : Float) (R : ℚ) → 𝟘 ≤ R → R ≤ nat 6 * M → Rest r R → UnitLike v → IsFinite s → In (val s) M
+      → Rest (minus r (scaled v s)) (R + 102 // 100 * M) × Apart (vals (minus r (scaled v s))) (less (vals r) (val s) v) (1 // (2 ^ 46) * M)
+  taken r v s R R0 most (F, A) (V, us, _) S_ small =
+      let (G, (x, y, z), B) = take_off3 r v s M R room R0 (lin (most & M0) (reify atom) unfold follows in tt) F S_ V A small us in
+      ((G, B), ((lin (x & M0) (reify atom) unfold follows in tt, lin (x & M0) (reify atom) unfold follows in tt), (lin (y & M0) (reify atom) unfold follows in tt, lin (y & M0) (reify atom) unfold follows in tt), (lin (z & M0) (reify atom) unfold follows in tt, lin (z & M0) (reify atom) unfold follows in tt)))
+
+  widen : (w : Vec3 Float) (R : ℚ) → R ≤ nat 8 * M → Rest w R → Rest w (nat 8 * M)
+  widen w R h (F, A) = (F, wider w R _ h A)
+
+  -- ---- A corner
+
+  pub corner_up : (r : Vec3 Float) (m : ℚ) → Rest r (nat 5 * M) → 𝟘 ≤ m → size (vals r) ≤ m * m → Accepts r [] (m + 1 // 50 * d)
+  corner_up r m R m0 h =
+      (length r, refl, at_most_more _ _ _ (lin tiny_ (reify atom) unfold follows in tt) (length_at_most r _ m (long r (widen r _ (lin M0 (reify atom) unfold follows in tt) R)) m0 h))
+
+  pub corner_low : (r : Vec3 Float) → Rest r (nat 5 * M)
+      → Top (length r) × (IsFinite (length r) → (𝟘 ≤ val (length r)) × (size (vals r) ≤ (val (length r) + 1 // 50 * d) * (val (length r) + 1 // 50 * d)))
+  corner_low r R = elim (long r (widen r _ (lin M0 (reify atom) unfold follows in tt) R)) [
+      | inl ((F, pos_, _, down), top) ↦
+          let up : val (length r) + 1 // (2 ^ 38) * M ≤ val (length r) + 1 // 50 * d = lin tiny_ (reify atom) unfold follows in tt in
+          let x0 : 𝟘 ≤ val (length r) + 1 // (2 ^ 38) * M = lin (pos_ & M0) (reify atom) unfold follows in tt in
+          let y0 : 𝟘 ≤ val (length r) + 1 // 50 * d = lin (pos_ & d0) (reify atom) unfold follows in tt in
+          (inr (F, top), λ _. (pos_, (lin (down & up ✕ x0 & up ✕ y0) (reify atom) unfold follows in tt)))
+      | inr (is, _) ↦ (inl is, λ F. absurd (subst IsFinite is F))
+    ]
+
+  -- ---- An edge
+
+  mod _ (r v : Vec3 Float) (e : Extent1d) (R : Rest r (16 // 5 * M)) (V : UnitLike v) (E : Fine e M) where
+    abbrev pub es : Float
+    es = dot r v
+
+    abbrev pub after : Vec3 Float
+    after = minus r (scaled v es)
+
+    ed : IsFinite es × In (val es - inner r v) (1 // (2 ^ 46) * M) × In (val es) (nat 16 * M)
+    ed = (dot_of r v M slack.0 R.0 V.0 R.1 V.1).0
+
+    ein : In (inner r v) (nat 10 * M)
+    ein = (dot_of r v M slack.0 R.0 V.0 R.1 V.1).1
+
+    left_over : In (along (less (vals r) (val es) v) v) (4 // (10 ^ 11) * M)
+    left_over =
+        let u = V.2 in
+        let (_, n, _) = ed in
+        let same : along (less (vals r) (val es) v) v ≡ (inner r v - val es) - (val es - inner r v) * (inner v v - 𝟙) - inner r v * (inner v v - 𝟙) = lin tt (reify atom) unfold follows in tt in
+        let a = times _ _ _ _ n u in
+        let b = times _ _ _ _ ein u in
+        (lin (same & n & a & b & M0) (reify atom) unfold follows in tt, lin (same & n & a & b & M0) (reify atom) unfold follows in tt)
+
+    edge_after : In (val es) M → Rest after (nat 5 * M) × Apart (vals after) (less (vals r) (val es) v) (1 // (2 ^ 46) * M)
+    edge_after small =
+        let (B, near) = taken r v es (16 // 5 * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) R V ed.0 small in
+        (widen5 _ B, near)
+      where
+        widen5 : (w : Vec3 Float) → Rest w (16 // 5 * M + 102 // 100 * M) → Rest w (nat 5 * M)
+        widen5 w (F, A) = (F, wider w _ _ (lin M0 (reify atom) unfold follows in tt) A)
+
+    pub edge_up : (y m : ℚ) → Inside e y → 𝟘 ≤ m → size (less (vals r) y v) ≤ m * m
+        → Accepts r ((e, v) ∷ []) (m + 1 // 2 * d) ⊎ ((k : Bool) × (size (less (vals r) (end e k) v) ≤ (m + 1 // 2 * d) * (m + 1 // 2 * d)))
+    edge_up y m Y m0 h =
+        let g = 4 // (10 ^ 11) * M in
+        let top = nearest_line (vals r) v (val es) y g m V.2 left_over (lin M0 (reify atom) unfold follows in tt) m0 h in
+        let n = m + nat 2 * g in
+        let n0 : 𝟘 ≤ n = lin (m0 & M0) (reify atom) unfold follows in tt in
+        let g_small : nat 2 * g ≤ 2 // 5 * d = lin (slack.3 & d0 & M0) (reify atom) unfold follows in tt in
+        elim (one_way e y (val es) Y) [
+          | inl (I, _) ↦
+              let (B, near) = edge_after (ends_in e _ M E.0 I) in
+              let c = close _ _ n (1 // (2 ^ 46) * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) n0 near top in
+              inl (length after, subst⁻¹ (λ t. cond t (Some (length after)) None ≡ Some (length after)) (inside_tests e es E.1 ed.0 I) refl
+                  , at_most_more _ _ _ (lin (tiny_ & g_small & d0) (reify atom) unfold follows in tt)
+                      (length_at_most after _ (n + 1 // 25 * d) (long after (widen _ _ (lin M0 (reify atom) unfold follows in tt) B)) (lin (n0 & d0) (reify atom) unfold follows in tt) c))
+          | inr (t, t0, t1, _, (k, is, _)) ↦
+              let small : m * m ≤ n * n = lin (m0 ✕ M0 & square M) (reify atom) unfold follows in tt in
+              let b = between (less (vals r) y v) (less (vals r) (val es) v) t (n * n) t0 t1 (lin (h & small) (reify atom) unfold follows in tt) top in
+              let there : size (less (vals r) (y + t * (val es - y)) v) ≤ n * n = lin b (reify atom) unfold follows in tt in
+              let up : n ≤ m + 1 // 2 * d = lin (g_small & d0) (reify atom) unfold follows in tt in
+              let y0 : 𝟘 ≤ m + 1 // 2 * d = lin (m0 & d0) (reify atom) unfold follows in tt in
+              inr (k, (lin (subst (λ x. size (less (vals r) x v) ≤ n * n) is there & up ✕ n0 & up ✕ y0) (reify atom) unfold follows in tt))
+        ]
+
+    pub edge_low : contains_value e es zero ≡ true
+        → Inside e (val es) × Top (length after)
+          × (IsFinite (length after) → (𝟘 ≤ val (length after))
+              × (size (less (vals r) (val es) v) ≤ (val (length after) + 1 // 10 * d) * (val (length after) + 1 // 10 * d)))
+    edge_low test =
+        let I = inside_exact e es E.1 ed.0 test in
+        let (B, near) = edge_after (ends_in e _ M E.0 I) in
+        let (top, low) = corner_low after B in
+        (I, top, λ F.
+          let (pos_, h) = low F in
+          let c = close _ _ _ (1 // (2 ^ 46) * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) (lin (pos_ & d0) (reify atom) unfold follows in tt) (turned _ _ _ near) h in
+          let D0 : 𝟘 ≤ val (length after) * d = lin (pos_ ✕ d0) (reify atom) unfold follows in tt in
+          (pos_, (lin (c & D0 & square d) (reify atom) unfold follows in tt)))
+
+  -- ---- A face
+
+  mod _ (r u v : Vec3 Float) (e f : Extent1d) (R : Rest r (52 // 25 * M)) (U : UnitLike u) (V : UnitLike v) (E : Fine e M) (F_ : Fine f M)
+      (gram : 19 // 20 * j ≤ inner u u * inner v v - inner u v * inner u v) where
+    abbrev pub fs : Float
+    fs = fsolve r u v
+
+    abbrev pub ft : Float
+    ft = Ops.◌/◌ (Ops.◌-◌ (dot r v) (Ops.◌*◌ (dot u v) (dot r u))) (fcross u v)
+
+    abbrev pub beyond : Vec3 Float
+    beyond = minus (minus r (scaled u fs)) (scaled v ft)
+
+    abbrev pub best : Exact
+    best = less (less (vals r) (val fs) u) (val ft) v
+
+    solved_ : IsFinite fs × IsFinite ft × In (j * along best u) (5 // (10 ^ 11) * M) × In (j * along best v) (5 // (10 ^ 11) * M)
+    solved_ =
+        let (x, y, z) = R.1 in
+        solve_near r u v M j slack.0 slack.1 R.0 U.0 V.0 ((lin (x & M0) (reify atom) unfold follows in tt, lin (x & M0) (reify atom) unfold follows in tt), (lin (y & M0) (reify atom) unfold follows in tt, lin (y & M0) (reify atom) unfold follows in tt), (lin (z & M0) (reify atom) unfold follows in tt, lin (z & M0) (reify atom) unfold follows in tt)) U.1 V.1 U.2 V.2 gram
+
+    face_after : In (val fs) M → In (val ft) M → Rest beyond (nat 5 * M) × Apart (vals beyond) best (1 // (2 ^ 45) * M)
+    face_after sx tx =
+        let (B, (a1, a2, a3)) = taken r u fs (52 // 25 * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) R U solved_.0 sx in
+        let ((G, (c1, c2, c3)), (b1, b2, b3)) = taken _ v ft (52 // 25 * M + 102 // 100 * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) B V solved_.1 tx in
+        ((G, wider beyond _ _ (lin M0 (reify atom) unfold follows in tt) (c1, c2, c3)), ((lin (a1 & b1) (reify atom) unfold follows in tt, lin (a1 & b1) (reify atom) unfold follows in tt), (lin (a2 & b2) (reify atom) unfold follows in tt, lin (a2 & b2) (reify atom) unfold follows in tt), (lin (a3 & b3) (reify atom) unfold follows in tt, lin (a3 & b3) (reify atom) unfold follows in tt)))
+
+    pub face_up : (y z m : ℚ) → Inside e y → Inside f z → 𝟘 ≤ m → size (less (less (vals r) y u) z v) ≤ m * m
+        → Accepts r ((e, u) ∷ (f, v) ∷ []) (m + 11 // 10 * d)
+          ⊎ ((k : Bool) × (z' : ℚ) × Inside f z' × (size (less (less (vals r) (end e k) u) z' v) ≤ (m + d) * (m + d)))
+          ⊎ ((k : Bool) × (y' : ℚ) × Inside e y' × (size (less (less (vals r) y' u) (end f k) v) ≤ (m + d) * (m + d)))
+    face_up y z m Y Z m0 h =
+        let (S_, T_, r1, r2) = solved_ in
+        let top = nearest_on (vals r) u v (val fs) (val ft) y z j (5 // (10 ^ 11) * M) d m U.2 V.2 slack.1 gram r1 r2 slack.4 m0 d0 h in
+        let n0 : 𝟘 ≤ m + d = lin (m0 & d0) (reify atom) unfold follows in tt in
+        let start : size (less (less (vals r) y u) z v) ≤ (m + d) * (m + d) = lin (h & m0 ✕ d0 & square d) (reify atom) unfold follows in tt in
+        let on = λ (t : ℚ) (t0 : 𝟘 ≤ t) (t1 : t ≤ 𝟙).
+              between (less (less (vals r) y u) z v) best t ((m + d) * (m + d)) t0 t1 start top in
+        elim (merge (reach_falls e y (val fs)) (reach_falls f z (val ft)) (one_way e y (val fs) Y) (one_way f z (val ft) Z)) [
+          | inl ((I, J), _) ↦
+              let (B, near) = face_after (ends_in e _ M E.0 I) (ends_in f _ M F_.0 J) in
+              let c = close _ _ (m + d) (1 // (2 ^ 45) * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) n0 near top in
+              inl (length beyond, subst⁻¹ (λ t. cond t (Some (length beyond)) None ≡ Some (length beyond))
+                      (tests _ _ (inside_tests e fs E.1 S_ I) (inside_tests f ft F_.1 T_ J)) refl
+                  , at_most_more _ _ _ (lin (tiny_ & d0) (reify atom) unfold follows in tt)
+                      (length_at_most beyond _ (m + d + 1 // 25 * d) (long beyond (widen _ _ (lin M0 (reify atom) unfold follows in tt) B)) (lin (n0 & d0) (reify atom) unfold follows in tt) c))
+          | inr (t, t0, t1, (_, q), inl (k, is, _)) ↦
+              let there : size (less (less (vals r) (y + t * (val fs - y)) u) (z + t * (val ft - z)) v) ≤ (m + d) * (m + d) = lin (on t t0 t1) (reify atom) unfold follows in tt in
+              inr (inl (k, z + t * (val ft - z), q t t0 (lin tt (reify atom) unfold follows in tt)
+                , subst (λ x. size (less (less (vals r) x u) (z + t * (val ft - z)) v) ≤ (m + d) * (m + d)) is there))
+          | inr (t, t0, t1, (q, _), inr (k, is, _)) ↦
+              let there : size (less (less (vals r) (y + t * (val fs - y)) u) (z + t * (val ft - z)) v) ≤ (m + d) * (m + d) = lin (on t t0 t1) (reify atom) unfold follows in tt in
+              inr (inr (k, y + t * (val fs - y), q t t0 (lin tt (reify atom) unfold follows in tt)
+                , subst (λ x. size (less (less (vals r) (y + t * (val fs - y)) u) x v) ≤ (m + d) * (m + d)) is there))
+        ]
+      where
+        tests : (p q : Bool) → p ≡ true → q ≡ true → (p && q) ≡ true
+        tests p q one_ two_ = ap (λ t. t && q) one_ ∙ two_
+
+    pub face_low : (contains_value e fs zero && contains_value f ft zero) ≡ true
+        → Inside e (val fs) × Inside f (val ft) × Top (length beyond)
+          × (IsFinite (length beyond) → (𝟘 ≤ val (length beyond))
+              × (size best ≤ (val (length beyond) + 1 // 10 * d) * (val (length beyond) + 1 // 10 * d)))
+    face_low test =
+        let (p, q) = split _ _ test in
+        let I = inside_exact e fs E.1 solved_.0 p in
+        let J = inside_exact f ft F_.1 solved_.1 q in
+        let (B, near) = face_after (ends_in e _ M E.0 I) (ends_in f _ M F_.0 J) in
+        let (top, low) = corner_low beyond B in
+        (I, J, top, λ F.
+          let (pos_, h) = low F in
+          let c = close _ _ _ (1 // (2 ^ 45) * M) (lin M0 (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt) (lin (pos_ & d0) (reify atom) unfold follows in tt) (turned _ _ _ near) h in
+          let D0 : 𝟘 ≤ val (length beyond) * d = lin (pos_ ✕ d0) (reify atom) unfold follows in tt in
+          (pos_, (lin (c & D0 & square d) (reify atom) unfold follows in tt)))
+      where
+        split : (p q : Bool) → (p && q) ≡ true → (p ≡ true) × (q ≡ true)
+        split true _ h = (refl, h)
+        split false _ h = absurd (false≢true h)

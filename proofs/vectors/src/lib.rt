@@ -8,11 +8,15 @@
 
 #![targets("x86_64-linux")]
 
-use core::num::MaybeNan;
-use core::ops::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};
+mod tol;
 
-use errors::{Invalid, NumError, Result};
+use core::num::MaybeNan;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+
+use errors::{Invalid, NumError, NumFailure, Result};
 use interval::Ivl;
+
+use crate::{acos as sm_acos, asin as sm_asin, sqrt as sm_sqrt};
 
 ghost {
     from RattleIeee.Float use Float
@@ -21,16 +25,21 @@ ghost {
 type Real = MaybeNan<f64>;
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
-
-const ZERO: Real = 0.0;
-
+const MAX: Real = MaybeNan::new(f64::MAX);
 const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const THREE: Real = 3.0;
+const HUNDRED: Real = 100.0;
+const ZERO: Real = 0.0;
 
 pub const PI: Real = 3.141592653589793;
 pub const EFF_ZERO: Real = 1.0e-12;
 pub const EFF_ZERO_SQ: Real = 1.0e-24;
 pub const EFF_ZERO_SQRT: Real = 1.0e-6;
 pub const BIG_DOUBLE: Real = 1.0e20;
+
+/// `AXIS_TOLERANCE` of `crates/scx-num/src/frame.rs`, `8 * f64::EPSILON`.
+const AXIS_TOLERANCE: Real = MaybeNan::new(8.0 * f64::EPSILON);
 
 /// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
 pub trait FloatTests: Copy {
@@ -66,6 +75,61 @@ pub fn cbrt(x: Real) -> Real
     ensures { specs.IsCubeRoot x result }
 {
     MaybeNan::new(f64::from_bits(fmath_root::cbrt(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+#[total]
+pub fn acos(x: Real) -> Real
+    ensures { specs.IsArcCosine x result }
+{
+    if x >= 1.0 {
+        return 0.0;
+    }
+    if x <= -1.0 {
+        return PI;
+    }
+    MaybeNan::new(f64::from_bits(fmath_angle::acos(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+#[total]
+pub fn asin(x: Real) -> Real
+    ensures { specs.IsArcSine x result }
+{
+    if x >= 1.0 {
+        return PI / 2.0;
+    }
+    if x <= -1.0 {
+        return -PI / 2.0;
+    }
+    MaybeNan::new(f64::from_bits(fmath_angle::asin(f64::from_bits(x.to_bits())).to_bits()))
+}
+
+/// `fmath::atan2` for a `Real`.
+#[total]
+fn atan2(y: Real, x: Real) -> Real
+    ensures { specs.IsAngle y x result }
+{
+    MaybeNan::new(f64::from_bits(
+        fmath_angle::atan2(f64::from_bits(y.to_bits()), f64::from_bits(x.to_bits())).to_bits(),
+    ))
+}
+
+/// `fmath::sin_cos` for a `Real`.
+#[total]
+fn sin_cos(x: Real) -> (Real, Real)
+    ensures { specs.IsSin x result.0 × specs.IsCos x result.1 }
+{
+    let (s, c) = fmath_trig::sin_cos(f64::from_bits(x.to_bits()));
+    (MaybeNan::new(f64::from_bits(s.to_bits())), MaybeNan::new(f64::from_bits(c.to_bits())))
+}
+
+#[total]
+fn is_valid_double(a: Real) -> bool
+    ensures { result ≡ specs.is_valid a }
+{
+    // `(a) == (a)` is `!a.is_nan()`.
+    !a.is_nan()
+        && (-MAX..=MAX).contains(&a)
+        && ((-BIG_DOUBLE / 100.0)..=(BIG_DOUBLE / 100.0)).contains(&a)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,8 +169,41 @@ pub enum Axis {
     Z,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Alignment {
+    Same,
+    Opposite,
+    Neither,
+}
+
 impl Axis {
     pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    // `cyclic_from_last` takes the result back: `last_back` in `specs/Space.antt`.
+    #[total]
+    pub fn cyclic_to_last<T>(self, xyz: [T; 3]) -> [T; 3]
+        ensures { (x : T) × (y : T) × (z : T) × (xyz ≡ [ x, y, z ]) × (result ≡ specs.to_last self x y z) }
+    {
+        let [x, y, z] = xyz;
+        match self {
+            Self::X => [y, z, x],
+            Self::Y => [z, x, y],
+            Self::Z => [x, y, z],
+        }
+    }
+
+    #[total]
+    pub fn cyclic_from_last<T>(self, uvh: [T; 3]) -> [T; 3]
+        ensures { (u : T) × (v : T) × (h : T) × (uvh ≡ [ u, v, h ]) × (result ≡ specs.from_last self u v h) }
+    {
+        let [u, v, h] = uvh;
+        match self {
+            Self::X => [h, u, v],
+            Self::Y => [v, h, u],
+            Self::Z => [u, v, h],
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +271,13 @@ impl<T: Copy> Vec3<T> {
     {
         [self.x, self.y, self.z]
     }
+
+    #[total]
+    pub const fn splat(v: T) -> Self
+        ensures { result.x ≡ v × result.y ≡ v × result.z ≡ v }
+    {
+        Self::new(v, v, v)
+    }
 }
 
 impl<T: Copy + Add<Output = T> + Mul<Output = T>> Vec3<T> {
@@ -231,6 +335,22 @@ impl<T> Point3<T> {
     }
 }
 
+impl<T: Copy> Point3<T> {
+    #[total]
+    pub const fn from_array(a: [T; 3]) -> Self
+        ensures { a ≡ [ result.x, result.y, result.z ] }
+    {
+        Self::new(a[0], a[1], a[2])
+    }
+
+    #[total]
+    pub const fn to_array(self) -> [T; 3]
+        ensures { result ≡ [ self.x, self.y, self.z ] }
+    {
+        [self.x, self.y, self.z]
+    }
+}
+
 #[total]
 fn finite(x: Real, y: Real, z: Real) -> bool
     ensures { result ≡ true ↔ specs.IsFinite x × specs.IsFinite y × specs.IsFinite z }
@@ -241,6 +361,13 @@ fn finite(x: Real, y: Real, z: Real) -> bool
 
 impl Point3 {
     pub const ORIGIN: Self = Self::new(0.0, 0.0, 0.0);
+
+    #[total]
+    pub fn is_invalid(self) -> bool
+        ensures { result ≡ specs.is_invalid (specs.from_origin self) }
+    {
+        self.to_vec().is_invalid()
+    }
 
     #[total]
     pub fn is_finite(self) -> bool
@@ -287,6 +414,23 @@ impl Point3 {
             || (self.y - o.y).abs() > max
             || (self.z - o.z).abs() > max
             || self.distance_squared(o) > max * max)
+    }
+
+    #[total]
+    pub fn approx_eq(self, o: Self) -> bool
+        ensures { result ≡ specs.is_near (specs.from_origin self) (specs.from_origin o) }
+    {
+        self.to_vec().approx_eq(o.to_vec())
+    }
+
+    #[total]
+    pub fn affine_combination(terms: &[(Self, Real)]) -> Self
+        // The terms go into the sum one after the other. `combination_moves` of `specs/Rates.antt` gives the law on exact numbers.
+        ensures { result ≡ specs.combined specs.origin terms.now }
+    {
+        terms.iter().fold(Self::ORIGIN, |s, &(p, w)| {
+            Self::new(s.x + p.x * w, s.y + p.y * w, s.z + p.z * w)
+        })
     }
 
     #[total]
@@ -353,6 +497,20 @@ impl UnitVec3 {
     }
 
     #[total]
+    pub fn checked(v: Vec3) -> Option<Self>
+        // The vector as it is, exactly when it is finite and its square is 1 within 2^-49.
+        ensures {
+            elim result [
+                | Some r ↦ (r.field-0 ≡ v) × (specs.is_checked v ≡ true)
+                | None ↦ specs.is_checked v ≡ false
+            ]
+        }
+    {
+        let ok = v.is_finite() && (v.length_squared() - 1.0).abs() <= AXIS_TOLERANCE;
+        ok.then_some(Self(v))
+    }
+
+    #[total]
     pub fn cross_square(self, other: Self) -> Self
         ensures { result.field-0 ≡ specs.cross self.field-0 other.field-0 }
     {
@@ -384,6 +542,16 @@ impl core::ops::Deref for UnitVec3 {
     }
 }
 
+impl From<UnitVec3> for Vec3 {
+    ghost from_gives = { λ u v. v ≡ u.field-0 };
+
+    #[total]
+    #[inline]
+    fn from(u: UnitVec3) -> Self {
+        u.0
+    }
+}
+
 impl Neg for UnitVec3 {
     type Output = Self;
 
@@ -406,15 +574,26 @@ impl Mul<Real> for UnitVec3 {
     }
 }
 
+impl Mul<UnitVec3> for Real {
+    type Output = Vec3;
+
+    ghost gives = { λ d u r. r ≡ specs.scaled u.field-0 d };
+
+    #[total]
+    fn mul(self, u: UnitVec3) -> Vec3 {
+        self * u.0
+    }
+}
+
 impl Vec3 {
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
     pub const X: Self = Self::new(1.0, 0.0, 0.0);
     pub const Y: Self = Self::new(0.0, 1.0, 0.0);
     pub const Z: Self = Self::new(0.0, 0.0, 1.0);
 
-    // The coordinate that decides is the first one that is large enough.
     #[total]
     pub fn canonical_axis_direction(self) -> Self
+        // The vector or its reverse, by the sign of the first field that is large.
         ensures { result ≡ specs.oriented self }
     {
         let coordinates = self.to_array();
@@ -431,11 +610,39 @@ impl Vec3 {
     }
 
     #[total]
+    pub fn unit_axis_direction(self, min_length: Real) -> Option<UnitVec3>
+        ensures {
+            elim result [
+                | Some r ↦ (specs.has_axis self min_length ≡ true) × (r.field-0 ≡ specs.oriented (specs.divided self (specs.length self)))
+                | None ↦ specs.has_axis self min_length ≡ false
+            ]
+        }
+    {
+        let length = self.length();
+        (length > min_length && length.is_finite())
+            .then(|| UnitVec3((self / length).canonical_axis_direction()))
+    }
+
+    #[total]
     pub fn is_finite(self) -> bool
         ensures { result ≡ true ↔ specs.FiniteV self }
         ensures bits { result ≡ specs.is_finite self }
     {
         finite(self.x, self.y, self.z)
+    }
+
+    #[total]
+    pub fn is_invalid(self) -> bool
+        ensures { result ≡ specs.is_invalid self }
+    {
+        !is_valid_double(self.x) || !is_valid_double(self.y) || !is_valid_double(self.z)
+    }
+
+    #[total]
+    pub fn is_zero(self, tol: Real) -> bool
+        ensures { result ≡ specs.is_shorter self tol }
+    {
+        self.length_squared() < tol * tol
     }
 
     #[total]
@@ -456,6 +663,23 @@ impl Vec3 {
         }
     {
         sqrt(self.length_squared())
+    }
+
+    #[total]
+    pub fn length_any_order(self) -> Real
+        ensures { result ≡ specs.length_sorted self }
+    {
+        let (mut a, mut b, mut c) = (self.x * self.x, self.y * self.y, self.z * self.z);
+        if a > b {
+            core::mem::swap(&mut a, &mut b);
+        }
+        if b > c {
+            core::mem::swap(&mut b, &mut c);
+        }
+        if a > b {
+            core::mem::swap(&mut a, &mut b);
+        }
+        sqrt((a + b) + c)
     }
 
     #[total]
@@ -556,6 +780,32 @@ impl Vec3 {
     }
 
     #[total]
+    pub fn any_perp(self) -> UnitVec3
+        ensures { result.field-0 ≡ specs.some_perp self }
+    {
+        let across = if self.x.abs() < 0.9 { Self::X } else { Self::Y };
+        self.cross(across).normalized().unwrap_or(UnitVec3::Z)
+    }
+
+    #[total]
+    pub fn direction_cosine(self, other: Self, min_length: Real) -> Option<Real>
+        ensures {
+            result ≡ cond (specs.has_cosine self other min_length) (Some (specs.dot (specs.direction self) (specs.direction other))) None
+        }
+    {
+        if !min_length.is_finite() || min_length < 0.0 {
+            return None;
+        }
+        let (la, a) = self.length_and_unit()?;
+        let (lb, b) = other.length_and_unit()?;
+        if !la.is_finite() || !lb.is_finite() || la <= min_length || lb <= min_length {
+            return None;
+        }
+        let cosine = a.dot(*b);
+        cosine.is_finite().then_some(cosine)
+    }
+
+    #[total]
     fn unitize_nonzero(self, len_sq: Real) -> Self
         ensures { result ≡ specs.unitized self len_sq }
     {
@@ -574,6 +824,152 @@ impl Vec3 {
         self.x * ((b.y * c.z) - (b.z * c.y))
             + self.y * ((b.z * c.x) - (b.x * c.z))
             + self.z * ((b.x * c.y) - (b.y * c.x))
+    }
+
+    #[total]
+    pub fn normal_in_plane(self, v: Self) -> Self
+        ensures { result ≡ specs.normal_in_plane self v }
+    {
+        let (x, y, z) = (self.x, self.y, self.z);
+        Self::new(
+            y * ((v.x * y) - (v.y * x)) - z * ((v.z * x) - (v.x * z)),
+            z * ((v.y * z) - (v.z * y)) - x * ((v.x * y) - (v.y * x)),
+            x * ((v.z * x) - (v.x * z)) - y * ((v.y * z) - (v.z * y)),
+        )
+    }
+
+    #[total]
+    pub fn min_dimension(self) -> Real
+        ensures { result ≡ specs.smallest self.x self.y self.z }
+    {
+        let mut d = if self.x.abs() < self.y.abs() {
+            self.x.abs()
+        } else {
+            self.y.abs()
+        };
+        if self.z.abs() < d {
+            d = self.z.abs();
+        }
+        d
+    }
+
+    #[total]
+    pub fn is_parallel_to(self, o: Self, max_angle: Real) -> bool
+        ensures {
+            (a : specs.Alignment) × specs.IsAlignment self o max_angle a
+            × (result ≡ elim a [ | specs.Alignment.Neither ↦ false | _ ↦ true ])
+        }
+    {
+        self.alignment(o, max_angle) != Alignment::Neither
+    }
+
+    #[total]
+    pub fn alignment(self, o: Self, max_angle: Real) -> Alignment
+        ensures { specs.IsAlignment self o max_angle result }
+    {
+        match self.angle_off_line(o) {
+            Some((ang, opposite)) if ang < max_angle => {
+                if opposite {
+                    Alignment::Opposite
+                } else {
+                    Alignment::Same
+                }
+            }
+            _ => Alignment::Neither,
+        }
+    }
+
+    #[total]
+    fn angle_off_line(self, o: Self) -> Option<(Real, bool)>
+        // `None` exactly when one of the two squares is at most 1e-24.
+        ensures {
+            elim result [
+                | Some r ↦ (specs.too_short self || specs.too_short o ≡ false)
+                    × (t : Float) × specs.IsBetween3 self o t × (r.0 ≡ specs.off_line t) × (r.1 ≡ specs.lt specs.right t)
+                | None ↦ specs.too_short self || specs.too_short o ≡ true
+            ]
+        }
+    {
+        if self.length_squared() <= EFF_ZERO_SQ || o.length_squared() <= EFF_ZERO_SQ {
+            return None;
+        }
+        // Both have a length, so only a non-finite one fails; it reads as angle 0, as the
+        // pin's ignored status left it.
+        let ang = self.angle_between(o).unwrap_or(0.0);
+        Some(if ang > PI / 2.0 {
+            (PI - ang, true)
+        } else {
+            (ang, false)
+        })
+    }
+
+    #[total]
+    pub fn with_sense_of(self, like: Self) -> Option<Self>
+        // `None` exactly when a field is not finite or a square is at most 1e-24. The angle is that of the scaled vectors.
+        ensures {
+            elim result [
+                | Some r ↦ (specs.has_sense self like ≡ true)
+                    × (t : Float) × specs.IsBetween3 (specs.to_one self) (specs.to_one like) t
+                    × (r ≡ cond (specs.lt specs.right t) (specs.reversed self) self)
+                | None ↦ specs.has_sense self like ≡ false
+            ]
+        }
+    {
+        if !self.is_finite() || !like.is_finite() {
+            return None;
+        }
+        if self.length_squared() <= EFF_ZERO_SQ || like.length_squared() <= EFF_ZERO_SQ {
+            return None;
+        }
+        let scaled = |v: Self| v * (ONE / v.x.abs().max(v.y.abs()).max(v.z.abs()));
+        let (_, opposite) = scaled(self).angle_off_line(scaled(like))?;
+        Some(if opposite { -self } else { self })
+    }
+
+    #[total]
+    pub fn is_perpendicular_to(self, o: Self, max_angle: Real) -> bool
+        // False for a square of at most 1e-24 or a square that is a NaN.
+        ensures {
+            (specs.long self && specs.long o ≡ false → result ≡ false)
+            × (specs.long self && specs.long o ≡ true
+                → (t : Float) × specs.IsBetween3 self o t × (result ≡ specs.is_square_angle t max_angle))
+        }
+    {
+        if self.length_squared() > EFF_ZERO_SQ && o.length_squared() > EFF_ZERO_SQ {
+            // SE(): a failed AngleBetween leaves 0.0.
+            let ang = self.angle_between(o).unwrap_or(0.0);
+            if (ang - PI / 2.0).abs() < max_angle {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[total]
+    pub fn is_parallel_within(self, o: Self, max_angle: Real) -> bool
+        ensures { specs.IsParallelWithin self o max_angle result }
+    {
+        self.angle_between(o)
+            .is_ok_and(|a| a <= max_angle || a >= PI - max_angle)
+    }
+
+    #[total]
+    pub fn square_or_parallel_to_any(self, normals: &[Self], max_angle: Real) -> bool
+        // True: one of the normals is parallel or square. False: none of them is.
+        ensures {
+            elim result [
+                | true ↦ specs.AnyOf (λ n. specs.IsParallelWithin self n max_angle true ⊎ specs.IsSquareWithin self n max_angle true) normals.now
+                | false ↦ specs.EachOf (λ n. specs.IsParallelWithin self n max_angle false × specs.IsSquareWithin self n max_angle false) normals.now
+            ]
+        }
+    {
+        let square = |n: Self| {
+            self.angle_between(n)
+                .is_ok_and(|a| (a - PI / 2.0).abs() <= max_angle)
+        };
+        normals
+            .iter()
+            .any(|&n| self.is_parallel_within(n, max_angle) || square(n))
     }
 
     #[total]
@@ -620,6 +1016,97 @@ impl Vec3 {
         let eye_vec_diff = base_point + self - eye_point;
         eye_vec_diff * (eye_plane_diff.dot(plane_normal) / eye_vec_diff.dot(plane_normal))
             - eye_point_diff * (eye_plane_diff.dot(plane_normal) / eye_point_diff.dot(plane_normal))
+    }
+
+    #[total]
+    pub fn multiply(self, o: Self) -> Self
+        ensures { result ≡ specs.multiplied self o }
+    {
+        Self::new(self.x * o.x, self.y * o.y, self.z * o.z)
+    }
+
+    #[total]
+    pub fn derivative_of_cross_product(
+        self,
+        other: Self,
+        self_prime: Self,
+        other_prime: Self,
+    ) -> Self
+        // `cross_rate` of `specs/Rates.antt` gives the law on exact numbers.
+        ensures { result ≡ specs.cross_derivative self other self_prime other_prime }
+    {
+        let (a, b, da, db) = (self, other, self_prime, other_prime);
+        Self::new(
+            da.y * b.z + a.y * db.z - (da.z * b.y + a.z * db.y),
+            da.z * b.x + a.z * db.x - (da.x * b.z + a.x * db.z),
+            da.x * b.y + a.x * db.y - (da.y * b.x + a.y * db.x),
+        )
+    }
+
+    #[total]
+    pub fn solve_two_linear_equations(self, o: Self) -> Result<Point2>
+        // The solution from the row with the larger first number, or the determinant. `solves` of `specs/Rates.antt` gives the law on exact numbers.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.has_solution self o ≡ true) × (r ≡ specs.solution self o)
+                | Err e ↦ (specs.has_solution self o ≡ false) × (e ≡ specs.singular (specs.determinant self o))
+            ]
+        }
+    {
+        let (x, y, z) = (self.x, self.y, self.z);
+        let denom = (o.y * x) - (o.x * y);
+        if denom.abs() >= EFF_ZERO_SQ {
+            let u = (o.z * x - o.x * z) / denom;
+            if (x >= EFF_ZERO_SQ || x <= -EFF_ZERO_SQ) && x.abs() > o.x.abs() {
+                return Ok(Point2::new((z - y * u) / x, u));
+            } else if o.x.abs() >= EFF_ZERO_SQ {
+                return Ok(Point2::new((o.z - o.y * u) / o.x, u));
+            }
+        }
+        Err(NumError::failed(
+            "geom::vector3d::Vec3::solve_two_linear_equations",
+            NumFailure::Singular { measure: denom },
+        ))
+    }
+
+    #[total]
+    pub fn approx_eq(self, o: Self) -> bool
+        ensures { result ≡ specs.is_near self o }
+    {
+        let scaled_zero = EFF_ZERO * (ONE + self.max_dimension());
+        let dist = (self.x - o.x).abs() + (self.y - o.y).abs() + (self.z - o.z).abs();
+        dist < scaled_zero
+    }
+
+    #[total]
+    pub fn is_inside_sector(self, bound1: Self, binormal1: Self, bound2: Self) -> bool
+        ensures {
+            (s : Float) × (t : Float) × specs.IsAround (specs.unit_or_z (specs.cross bound1 binormal1)) bound1 bound2 s
+            × specs.IsAround (specs.unit_or_z (specs.cross bound1 binormal1)) bound1 self t × (result ≡ specs.in_sector s t)
+        }
+    {
+        // SE(sNorm.Unitize()): a zero normal becomes (0,0,1).
+        let norm = bound1.cross(binormal1).unit_or_z();
+        // SE(...CCWAngleBetween(...)): it only fails through AngleBetween on
+        // zero-length projections, which it rejects (as 0.0) before that call, so the
+        // fallback is never used.
+        let mut sector_angle = norm.ccw_angle_between(bound1, bound2).unwrap_or(0.0);
+        let mut this_angle = norm.ccw_angle_between(bound1, self).unwrap_or(0.0);
+
+        // CCWAngleBetween() returns [-PI,PI], we need [0,2PI]
+        if sector_angle < 0.0 {
+            sector_angle += TWO * PI;
+        }
+        if this_angle < -EFF_ZERO {
+            this_angle += TWO * PI;
+        }
+
+        // Angles near 0 and near 2*PI are the same direction: call that inside.
+        if (this_angle - sector_angle).abs() >= TWO * PI - EFF_ZERO {
+            return true;
+        }
+
+        this_angle > -EFF_ZERO && this_angle < sector_angle + EFF_ZERO
     }
 
     // The error exactly when `normalized` gives `None`, else the frame.
@@ -726,6 +1213,278 @@ impl Vec3 {
 
         x_len * cos * x + x_len * sin * y + dot * z
     }
+
+    // `first_rate`, `second_rate` and `third_rate` of `specs/Rates.antt` give the laws on exact numbers.
+    #[total]
+    pub fn unitized_derivative(self, d1: Self) -> Self
+        ensures { result ≡ cond (specs.has_small_length self) d1 (specs.unit_first self d1) }
+    {
+        let mag = self.length();
+        if mag < EFF_ZERO {
+            return d1;
+        }
+        let unit = self / mag;
+        let mag_t = unit.dot(d1);
+        let mut unit_t = d1 - mag_t * unit;
+        unit_t /= mag;
+        unit_t
+    }
+
+    #[total]
+    pub fn unitized_derivative2(
+        self,
+        d1: Self,
+        d2: Self,
+    ) -> core::result::Result<[Self; 2], [Self; 2]>
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.has_small_length self ≡ false) × (r ≡ [ specs.unit_first self d1, specs.unit_second self d1 d2 ])
+                | Err e ↦ (specs.has_small_length self ≡ true) × (e ≡ [ d1, d2 ])
+            ]
+        }
+    {
+        let mag = self.length();
+        if mag < EFF_ZERO {
+            return Err([d1, d2]);
+        }
+
+        // 1st derivative
+        let unit = self / mag;
+        let mag_t = unit.dot(d1);
+        let mut unit_t = d1 - mag_t * unit;
+        unit_t /= mag;
+
+        // 2nd derivative
+        let mag_tt = unit_t.dot(d1) + unit.dot(d2);
+        let mut unit_tt = d2 - TWO * mag_t * unit_t - mag_tt * unit;
+        unit_tt /= mag;
+
+        Ok([unit_t, unit_tt])
+    }
+
+    #[total]
+    pub fn unitized_derivative3(
+        self,
+        d1: Self,
+        d2: Self,
+        d3: Self,
+    ) -> core::result::Result<[Self; 3], [Self; 3]>
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.has_small_length self ≡ false)
+                    × (r ≡ [ specs.unit_first self d1, specs.unit_second self d1 d2, specs.unit_third self d1 d2 d3 ])
+                | Err e ↦ (specs.has_small_length self ≡ true) × (e ≡ [ d1, d2, d3 ])
+            ]
+        }
+    {
+        let mag = self.length();
+        if mag < EFF_ZERO {
+            return Err([d1, d2, d3]);
+        }
+
+        let unit = self / mag;
+        let mag_t = unit.dot(d1);
+        let mut unit_t = d1 - mag_t * unit;
+        unit_t /= mag;
+
+        // 2nd deriv:
+        let mag_tt = unit_t.dot(d1) + unit.dot(d2);
+        let mut unit_tt = d2 - TWO * mag_t * unit_t - mag_tt * unit;
+        unit_tt /= mag;
+
+        // 3rd deriv:
+        let mag_ttt = unit_tt.dot(d1) + TWO * unit_t.dot(d2) + unit.dot(d3);
+        let mut unit_ttt = d3 - THREE * mag_t * unit_tt - THREE * mag_tt * unit_t - mag_ttt * unit;
+        unit_ttt /= mag;
+
+        Ok([unit_t, unit_tt, unit_ttt])
+    }
+
+    #[total]
+    pub fn angle_between(self, o: Self) -> Result<Real>
+        // The error exactly when the size of one of the two squares is at most 1e-24.
+        // `angle_ranges`: the angle is a NaN or from 0 to `PI`.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.no_length self || specs.no_length o ≡ false) × specs.IsBetween3 self o r
+                | Err e ↦ (specs.no_length self || specs.no_length o ≡ true) × (e ≡ specs.zero_length)
+            ]
+        }
+    {
+        let v1_len_sq = self.length_squared();
+        let v2_len_sq = o.length_squared();
+
+        if tol::is_zero_squared(v1_len_sq) || tol::is_zero_squared(v2_len_sq) {
+            return Err(NumError::InvalidInput {
+                operation: "geom::vector3d::Vec3::angle_between",
+                reason: Invalid::ZeroLength,
+            });
+        }
+        let dot_prep = self.dot(o);
+        let dot_sign = if dot_prep < 0.0 { -ONE } else { ONE };
+        let dot_squared = (dot_prep * dot_prep) / v1_len_sq / v2_len_sq;
+        let dot = dot_sign * sqrt(dot_squared);
+
+        if dot_squared < 0.81 {
+            Ok(acos(dot))
+        } else {
+            let crs = self.cross(o);
+            let crs_norm = crs.length_squared();
+            let mag = sqrt(crs_norm / v1_len_sq / v2_len_sq);
+            Ok(if dot < 0.0 { PI - asin(mag) } else { asin(mag) })
+        }
+    }
+
+    #[total]
+    pub fn signed_unit_angle(self, start: Self, end: Self) -> Result<Real>
+        // The error exactly when a square is not 1 within 1e-9 or a direction is not square to the normal within 1e-9.
+        // `signed_unit_ranges`: the angle is a NaN or from `-PI` to `PI`.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.are_square_units self start end ≡ true) × specs.IsSignedAngle self start end r
+                | Err e ↦ (specs.are_square_units self start end ≡ false) × (e ≡ specs.not_square)
+            ]
+        }
+    {
+        if ![self, start, end]
+            .iter()
+            .all(|v| (v.length_squared() - 1.0).abs() <= 1e-9)
+            || self.dot(start).abs() > 1e-9
+            || self.dot(end).abs() > 1e-9
+        {
+            return Err(NumError::InvalidInput {
+                operation: "geom::vector3d::Vec3::signed_unit_angle",
+                reason: Invalid::NotPerpendicular,
+            });
+        }
+        let sin = self.dot(start.cross(end));
+        let cos = start.dot(end).clamp(-1.0, 1.0);
+        Ok(if cos < 0.0 && sin.abs() < 1e-12 {
+            PI
+        } else {
+            atan2(sin, cos)
+        })
+    }
+
+    #[total]
+    pub fn ccw_angle_between(self, start: Self, end: Self) -> Result<Real>
+        // There is no error: a projection that is too short gives 0 first.
+        // `around_ranges`: the angle is a NaN or from `-PI` to `PI`.
+        ensures { elim result [ | Ok r ↦ specs.IsAround self start end r | Err _ ↦ ⊥ ] }
+    {
+        let start_proj = self.cross(start).cross(self);
+        if start_proj.length_squared() < HUNDRED * EFF_ZERO_SQ {
+            return Ok(0.0);
+        }
+        let end_proj = self.cross(end).cross(self);
+        if end_proj.length_squared() < HUNDRED * EFF_ZERO_SQ {
+            return Ok(0.0);
+        }
+
+        let mut proj_ang = start_proj.angle_between(end_proj)?;
+
+        // negate angle's sign when Cross(start,end) opposes this vector
+        if start_proj.cross(end_proj).dot(self) < 0.0 {
+            proj_ang = -proj_ang;
+        }
+        Ok(proj_ang)
+    }
+
+    #[total]
+    pub fn square_turn(self, normal: Self, line: Self) -> Result<Real>
+        // The first error exactly for a field that is not finite, and the second one for a direction along the axis.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.all_finite self normal line ≡ true) × (specs.along_axis self normal line ≡ false)
+                    × (t : Float) × specs.IsAround self (specs.over_one normal) (specs.cross self (specs.over_one line)) t
+                    × (r ≡ specs.folded t)
+                | Err e ↦ ((specs.all_finite self normal line ≡ false) × (e ≡ specs.not_finite))
+                    ⊎ ((specs.all_finite self normal line ≡ true) × (specs.along_axis self normal line ≡ true) × (e ≡ specs.on_axis))
+            ]
+        }
+    {
+        if !(self.is_finite() && normal.is_finite() && line.is_finite()) {
+            return Err(NumError::InvalidInput {
+                operation: "geom::vector3d::Vec3::square_turn",
+                reason: Invalid::NotFinite,
+            });
+        }
+        // Only their directions count: scaled to a largest component of 1, so squaring a huge
+        // (or tiny) finite vector can't overflow (or underflow) on the way.
+        let scaled = |v: Self| {
+            let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
+            if m > 0.0 { v / m } else { v }
+        };
+        let (normal, line) = (scaled(normal), scaled(line));
+        let target = self.cross(line);
+        if self.cross(normal).length_squared() < HUNDRED * EFF_ZERO_SQ
+            || target.length_squared() < HUNDRED * EFF_ZERO_SQ
+        {
+            return Err(NumError::InvalidInput {
+                operation: "geom::vector3d::Vec3::square_turn",
+                reason: Invalid::AlongAxis,
+            });
+        }
+        let turn = self.ccw_angle_between(normal, target)?;
+        Ok(if turn > PI / 2.0 {
+            turn - PI
+        } else if turn <= -PI / 2.0 {
+            turn + PI
+        } else {
+            turn
+        })
+    }
+
+    #[total]
+    pub fn is_colinear_with(self, end_vec: Self, start_pnt: Point3, end_pnt: Point3) -> bool
+        ensures { result ≡ specs.is_colinear self end_vec start_pnt end_pnt }
+    {
+        let vec = end_pnt - start_pnt;
+        if vec.length_squared() < EFF_ZERO_SQ {
+            return true;
+        }
+        let vec = vec.unit_or_z();
+        let dir1 = self.unit_or_z();
+        let dir2 = end_vec.unit_or_z();
+
+        ONE - vec.dot(dir1).abs() < EFF_ZERO && ONE - vec.dot(dir2).abs() < EFF_ZERO
+    }
+}
+
+impl<T: Copy> From<[T; 3]> for Vec3<T> {
+    ghost from_gives = { λ a v. a ≡ [ v.x, v.y, v.z ] };
+
+    #[total]
+    fn from(a: [T; 3]) -> Self {
+        Self::from_array(a)
+    }
+}
+
+impl<T: Copy> From<[T; 3]> for Point3<T> {
+    ghost from_gives = { λ a p. a ≡ [ p.x, p.y, p.z ] };
+
+    #[total]
+    fn from(a: [T; 3]) -> Self {
+        Self::from_array(a)
+    }
+}
+
+impl From<Vec2> for Vec3 {
+    ghost from_gives = { λ v r. (r.x ≡ v.x) × (r.y ≡ v.y) × (r.z ≡ specs.zero) };
+
+    #[total]
+    fn from(v: Vec2) -> Self {
+        Self::new(v.x, v.y, 0.0)
+    }
+}
+
+impl From<Point2> for Point3 {
+    ghost from_gives = { λ p r. (r.x ≡ p.x) × (r.y ≡ p.y) × (r.z ≡ specs.zero) };
+
+    #[total]
+    fn from(p: Point2) -> Self {
+        Self::new(p.x, p.y, 0.0)
+    }
 }
 
 impl<T: Neg<Output = T>> Neg for Vec3<T> {
@@ -816,6 +1575,17 @@ impl<T: SubAssign> SubAssign for Vec3<T> {
     }
 }
 
+impl<T: Copy + MulAssign> MulAssign<T> for Vec3<T> {
+    ghost gives = { λ a d r. T-MulAssign.gives a.x d r.x × T-MulAssign.gives a.y d r.y × T-MulAssign.gives a.z d r.z };
+
+    #[total]
+    fn mul_assign(&mut self, d: T) {
+        self.x *= d;
+        self.y *= d;
+        self.z *= d;
+    }
+}
+
 impl DivAssign<Real> for Vec3 {
     ghost gives = { λ a d r. r ≡ specs.divided_unless_small a d };
 
@@ -867,6 +1637,83 @@ impl<T: Sub<Output = T>> Sub for Point3<T> {
     }
 }
 
+impl UnitVec2 {
+    #[total]
+    pub const fn kept(v: Vec2) -> Self
+        ensures { result.field-0 ≡ v }
+    {
+        Self(v)
+    }
+
+    #[total]
+    pub const fn as_vec(self) -> Vec2
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+
+    pub const X: Self = Self(Vec2::new(1.0, 0.0));
+    pub const Y: Self = Self(Vec2::new(0.0, 1.0));
+
+    // The fields change places and one changes its sign, thus the length stays: `quarter_keeps` of `specs/Quarter.antt`.
+    #[total]
+    pub const fn perp(self) -> Self
+        ensures { result.field-0 ≡ specs.quarter self.field-0 }
+    {
+        Self(Vec2::new(-self.0.y, self.0.x))
+    }
+
+    #[total]
+    pub fn from_angle(angle: Real) -> Option<Self>
+        // `None` exactly for an angle that is not finite, else the cosine and the sine.
+        ensures {
+            elim result [
+                | Some r ↦ specs.IsFinite angle × specs.IsCos angle r.field-0.x × specs.IsSin angle r.field-0.y
+                | None ↦ ¬ specs.IsFinite angle
+            ]
+        }
+    {
+        if !angle.is_finite() {
+            return None;
+        }
+        let (sin, cos) = sin_cos(angle);
+        Some(Self(Vec2::new(cos, sin)))
+    }
+}
+
+impl<T: AddAssign> AddAssign<Vec3<T>> for Point3<T> {
+    ghost gives = { λ a b r. T-AddAssign.gives a.x b.x r.x × T-AddAssign.gives a.y b.y r.y × T-AddAssign.gives a.z b.z r.z };
+
+    #[total]
+    fn add_assign(&mut self, v: Vec3<T>) {
+        self.x += v.x;
+        self.y += v.y;
+        self.z += v.z;
+    }
+}
+
+impl<T: SubAssign> SubAssign<Vec3<T>> for Point3<T> {
+    ghost gives = { λ a b r. T-SubAssign.gives a.x b.x r.x × T-SubAssign.gives a.y b.y r.y × T-SubAssign.gives a.z b.z r.z };
+
+    #[total]
+    fn sub_assign(&mut self, v: Vec3<T>) {
+        self.x -= v.x;
+        self.y -= v.y;
+        self.z -= v.z;
+    }
+}
+
+impl Add<UnitVec3> for Point3 {
+    type Output = Self;
+
+    ghost gives = { λ p u r. r ≡ specs.moved p u.field-0 };
+
+    #[total]
+    fn add(self, u: UnitVec3) -> Self {
+        self + u.0
+    }
+}
+
 impl core::ops::Deref for UnitVec2 {
     type Target = Vec2;
 
@@ -875,6 +1722,15 @@ impl core::ops::Deref for UnitVec2 {
     #[total]
     fn deref(&self) -> &Vec2 {
         &self.0
+    }
+}
+
+impl From<UnitVec2> for Vec2 {
+    ghost from_gives = { λ u v. v ≡ u.field-0 };
+
+    #[total]
+    fn from(u: UnitVec2) -> Self {
+        u.0
     }
 }
 
@@ -896,6 +1752,16 @@ impl<T> Vec2<T> {
     {
         Self { x, y }
     }
+
+    #[total]
+    pub fn map<U, F: FnMut(T) -> U + Drop>(self, mut f: F) -> Vec2<U>
+        // The closure accepts the two fields one after the other.
+        requires { F-FnMut.pre f self.x × ((a : U) (g : F) → F-FnMut.post f self.x a g → F-FnMut.pre g self.y) }
+        // The fields are the results of the closure, called in the order x, y.
+        ensures { (g : F) × (h : F) × F-FnMut.post f self.x result.x g × F-FnMut.post g self.y result.y h }
+    {
+        Vec2::new(f(self.x), f(self.y))
+    }
 }
 
 impl<T> Point2<T> {
@@ -905,10 +1771,57 @@ impl<T> Point2<T> {
     {
         Self { x, y }
     }
+
+    #[total]
+    pub fn map<U, F: FnMut(T) -> U + Drop>(self, mut f: F) -> Point2<U>
+        // The closure accepts the two fields one after the other.
+        requires { F-FnMut.pre f self.x × ((a : U) (g : F) → F-FnMut.post f self.x a g → F-FnMut.pre g self.y) }
+        // The fields are the results of the closure, called in the order x, y.
+        ensures { (g : F) × (h : F) × F-FnMut.post f self.x result.x g × F-FnMut.post g self.y result.y h }
+    {
+        Point2::new(f(self.x), f(self.y))
+    }
 }
 
 impl Vec2 {
     pub const ZERO: Self = Self::new(0.0, 0.0);
+    pub const X: Self = Self::new(1.0, 0.0);
+    pub const Y: Self = Self::new(0.0, 1.0);
+
+    #[total]
+    pub const fn from_array(a: [Real; 2]) -> Self
+        ensures { a ≡ [ result.x, result.y ] }
+    {
+        Self::new(a[0], a[1])
+    }
+
+    #[total]
+    pub const fn to_array(self) -> [Real; 2]
+        ensures { result ≡ [ self.x, self.y ] }
+    {
+        [self.x, self.y]
+    }
+
+    #[total]
+    pub const fn from_xy(v: Vec3) -> Self
+        ensures { result.x ≡ v.x × result.y ≡ v.y }
+    {
+        Self::new(v.x, v.y)
+    }
+
+    #[total]
+    pub const fn to_point(self) -> Point2
+        ensures { result.x ≡ self.x × result.y ≡ self.y }
+    {
+        Point2::new(self.x, self.y)
+    }
+
+    #[total]
+    pub fn is_zero(self, tol: Real) -> bool
+        ensures { result ≡ specs.shorter2 self tol }
+    {
+        self.length_squared() < tol * tol
+    }
 
     #[total]
     pub fn length_squared(self) -> Real
@@ -948,6 +1861,155 @@ impl Vec2 {
     }
 
     #[total]
+    pub fn max_dimension(self) -> Real
+        ensures { result ≡ specs.largest2 self }
+    {
+        if self.x.abs() > self.y.abs() {
+            self.x.abs()
+        } else {
+            self.y.abs()
+        }
+    }
+
+    #[total]
+    pub fn normalized2(self) -> Option<UnitVec2>
+        // `Vec2::normalized` of Rust. `unit.py` says why the name is not the same.
+        // `None` exactly for a field that is not finite, or for a square below 1e-24.
+        ensures {
+            elim result [
+                | Some r ↦ specs.FiniteV2 self × (specs.is_short2 self ≡ false) × specs.IsUnitized2 self r.field-0
+                | None ↦ specs.FiniteV2 self → specs.is_short2 self ≡ true
+            ]
+        }
+    {
+        if !self.is_finite() {
+            return None;
+        }
+        let len_sq = self.length_squared();
+        if len_sq < EFF_ZERO_SQ {
+            return None;
+        }
+        if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
+            let (x, y) = fmath_unit::unit2(self.x, self.y);
+            return Some(UnitVec2(Self::new(x, y)));
+        }
+        Some(UnitVec2(self))
+    }
+
+    #[total]
+    pub const fn perp(self) -> Self
+        ensures { result ≡ specs.quarter self }
+    {
+        Self::new(-self.y, self.x)
+    }
+
+    #[total]
+    pub fn angle(self) -> Real
+        // `atan2_ranges`: the angle is a NaN or from `-PI` to `PI`.
+        ensures { specs.IsAngle self.y self.x result }
+    {
+        MaybeNan::new(f64::from_bits(
+            fmath_angle::atan2(f64::from_bits(self.y.to_bits()), f64::from_bits(self.x.to_bits())).to_bits(),
+        ))
+    }
+
+    #[total]
+    pub const fn swap_xy(self) -> Self
+        ensures { result.x ≡ self.y × result.y ≡ self.x }
+    {
+        Self::new(self.y, self.x)
+    }
+
+    #[total]
+    pub fn rotate(self, ang_rad: Real) -> Self
+        ensures { (c : Float) × (s : Float) × specs.IsCos ang_rad c × specs.IsSin ang_rad s × (result ≡ specs.rotated2 self c s) }
+    {
+        let cos = MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(ang_rad.to_bits())).to_bits()));
+        let sin = MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(ang_rad.to_bits())).to_bits()));
+        Self::new(cos * self.x - sin * self.y, sin * self.x + cos * self.y)
+    }
+
+    #[total]
+    pub fn approx_eq(self, o: Self) -> bool
+        ensures { result ≡ specs.lt (specs.apart2 self o) (specs.near_by2 self) }
+    {
+        let scale = ONE + self.max_dimension();
+        let dist = (self.x - o.x).abs() + (self.y - o.y).abs();
+        dist < EFF_ZERO * scale
+    }
+
+    #[total]
+    pub fn approx_ne(self, o: Self) -> bool
+        ensures { result ≡ specs.le (specs.near_by2 self) (specs.apart2 self o) }
+    {
+        let scale = ONE + self.max_dimension();
+        let dist = (self.x - o.x).abs() + (self.y - o.y).abs();
+        dist >= EFF_ZERO * scale
+    }
+
+    #[total]
+    pub fn angle_between(self, o: Self) -> Result<Real>
+        // The error exactly when the size of one of the two squares is at most 1e-24.
+        // `angle_ranges2`: the angle is a NaN or from 0 to `PI`.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.no_length2 self || specs.no_length2 o ≡ false) × specs.IsBetween2 self o r
+                | Err e ↦ (specs.no_length2 self || specs.no_length2 o ≡ true) × (e ≡ specs.zero_length2)
+            ]
+        }
+    {
+        let v1_len_sq = self.length_squared();
+        let v2_len_sq = o.length_squared();
+
+        if tol::is_zero_squared(v1_len_sq) || tol::is_zero_squared(v2_len_sq) {
+            return Err(NumError::InvalidInput {
+                operation: "geom::vector2d::Vec2::angle_between",
+                reason: Invalid::ZeroLength,
+            });
+        }
+        let dot_prep = self.dot(o);
+        let dot_sign = if dot_prep < 0.0 { -ONE } else { ONE };
+        let dot_squared = (dot_prep * dot_prep) / v1_len_sq / v2_len_sq;
+        let dot = dot_sign * sm_sqrt(dot_squared);
+
+        if dot_squared < 0.81 {
+            Ok(sm_acos(dot))
+        } else {
+            let cross_prep = self.x * o.y - self.y * o.x;
+            let cross = sm_sqrt((cross_prep * cross_prep) / v1_len_sq / v2_len_sq);
+            Ok(if dot < 0.0 {
+                PI - sm_asin(cross)
+            } else {
+                sm_asin(cross)
+            })
+        }
+    }
+
+    #[total]
+    pub fn ccw_angle_between(self, o: Self) -> Result<Real>
+        // The error exactly as in `angle_between`.
+        ensures {
+            elim result [
+                | Ok r ↦ (specs.no_length2 self || specs.no_length2 o ≡ false)
+                    × (a : Float) × specs.IsBetween2 self o a × (r ≡ specs.around2 self o a)
+                | Err e ↦ (specs.no_length2 self || specs.no_length2 o ≡ true) × (e ≡ specs.zero_length2)
+            ]
+        }
+    {
+        let mut ang = self.angle_between(o)?;
+        let a = o.max_dimension();
+        let b = self.max_dimension();
+        let scaled_zero = EFF_ZERO * (ONE + if a > b { a } else { b });
+        let cross = self.x * o.y - self.y * o.x;
+        if cross < -TWO * scaled_zero {
+            ang = TWO * PI - ang;
+        } else if cross < 0.0 {
+            ang = if ang.abs() < 0.1 { 0.0 } else { PI };
+        }
+        Ok(ang)
+    }
+
+    #[total]
     pub fn length_and_unit(self) -> Option<(Real, UnitVec2)>
         // `None` exactly for a vector without a direction (a field that is not finite, or both fields 0).
         ensures {
@@ -968,6 +2030,15 @@ impl Vec2 {
 }
 
 impl Point2 {
+    pub const ORIGIN: Self = Self::new(0.0, 0.0);
+
+    #[total]
+    pub const fn from_array(a: [Real; 2]) -> Self
+        ensures { a ≡ [ result.x, result.y ] }
+    {
+        Self::new(a[0], a[1])
+    }
+
     #[total]
     pub const fn to_array(self) -> [Real; 2]
         ensures { result ≡ [ self.x, self.y ] }
@@ -983,10 +2054,54 @@ impl Point2 {
     }
 
     #[total]
+    pub fn max_dimension(self) -> Real
+        ensures { result ≡ specs.largest2 (record { x = self.x; y = self.y }) }
+    {
+        self.to_vec().max_dimension()
+    }
+
+    #[total]
     pub fn distance(self, o: Self) -> Real
         ensures { specs.IsHypot (specs.gap2 self o) result }
     {
         (self - o).length()
+    }
+
+    #[total]
+    pub fn distance_squared(self, o: Self) -> Real
+        ensures { result ≡ specs.length_squared2 (specs.gap2 self o) }
+    {
+        (self - o).length_squared()
+    }
+
+    #[total]
+    pub fn closer_than(self, max: Real, o: Self) -> bool
+        ensures { result ≡ specs.closer_than2 self max o }
+    {
+        !((self.x - o.x).abs() > max
+            || (self.y - o.y).abs() > max
+            || ((self.x - o.x) * (self.x - o.x) + (self.y - o.y) * (self.y - o.y)) > max * max)
+    }
+
+    #[total]
+    pub const fn swap_xy(self) -> Self
+        ensures { result.x ≡ self.y × result.y ≡ self.x }
+    {
+        Self::new(self.y, self.x)
+    }
+
+    #[total]
+    pub fn approx_eq(self, o: Self) -> bool
+        ensures { result ≡ specs.lt (specs.apart2 (specs.from_origin2 self) (specs.from_origin2 o)) (specs.near_by2 (specs.from_origin2 self)) }
+    {
+        self.to_vec().approx_eq(o.to_vec())
+    }
+
+    #[total]
+    pub fn approx_ne(self, o: Self) -> bool
+        ensures { result ≡ specs.le (specs.near_by2 (specs.from_origin2 self)) (specs.apart2 (specs.from_origin2 self) (specs.from_origin2 o)) }
+    {
+        self.to_vec().approx_ne(o.to_vec())
     }
 
     #[total]
@@ -1001,6 +2116,24 @@ impl Point2 {
         ensures { result ≡ true ↔ specs.FiniteP2 self }
     {
         self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+impl From<[Real; 2]> for Vec2 {
+    ghost from_gives = { λ a v. a ≡ [ v.x, v.y ] };
+
+    #[total]
+    fn from(a: [Real; 2]) -> Self {
+        Self::from_array(a)
+    }
+}
+
+impl From<[Real; 2]> for Point2 {
+    ghost from_gives = { λ a p. a ≡ [ p.x, p.y ] };
+
+    #[total]
+    fn from(a: [Real; 2]) -> Self {
+        Self::from_array(a)
     }
 }
 
@@ -1048,6 +2181,64 @@ impl<T: Copy + Mul<Output = T>> Mul<T> for Vec2<T> {
     }
 }
 
+impl Mul<Vec2> for Real {
+    type Output = Vec2;
+
+    ghost gives = { λ d v r. r ≡ specs.scaled2 v d };
+
+    #[total]
+    fn mul(self, v: Vec2) -> Vec2 {
+        Vec2::new(v.x * self, v.y * self)
+    }
+}
+
+impl Div<Real> for Vec2 {
+    type Output = Self;
+
+    ghost gives = { λ v d r. r ≡ specs.divided2 v d };
+
+    #[total]
+    fn div(self, d: Real) -> Self {
+        if d.abs() < self.x.abs() * EFF_ZERO {
+            return self;
+        }
+        if d.abs() < self.y.abs() * EFF_ZERO {
+            return self;
+        }
+        Self::new(self.x / d, self.y / d)
+    }
+}
+
+impl AddAssign for Vec2 {
+    ghost gives = { λ a b r. r ≡ specs.plus2 a b };
+
+    #[total]
+    fn add_assign(&mut self, o: Self) {
+        self.x += o.x;
+        self.y += o.y;
+    }
+}
+
+impl SubAssign for Vec2 {
+    ghost gives = { λ a b r. r ≡ specs.minus2 a b };
+
+    #[total]
+    fn sub_assign(&mut self, o: Self) {
+        self.x -= o.x;
+        self.y -= o.y;
+    }
+}
+
+impl MulAssign<Real> for Vec2 {
+    ghost gives = { λ a d r. r ≡ specs.scaled2 a d };
+
+    #[total]
+    fn mul_assign(&mut self, d: Real) {
+        self.x *= d;
+        self.y *= d;
+    }
+}
+
 impl<T: Add<Output = T>> Add<Vec2<T>> for Point2<T> {
     type Output = Self;
 
@@ -1078,6 +2269,26 @@ impl<T: Sub<Output = T>> Sub for Point2<T> {
     #[total]
     fn sub(self, o: Self) -> Vec2<T> {
         Vec2::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl AddAssign<Vec2> for Point2 {
+    ghost gives = { λ p v r. r ≡ specs.moved2 p v };
+
+    #[total]
+    fn add_assign(&mut self, v: Vec2) {
+        self.x += v.x;
+        self.y += v.y;
+    }
+}
+
+impl SubAssign<Vec2> for Point2 {
+    ghost gives = { λ p v r. r ≡ specs.moved_back2 p v };
+
+    #[total]
+    fn sub_assign(&mut self, v: Vec2) {
+        self.x -= v.x;
+        self.y -= v.y;
     }
 }
 
@@ -1208,6 +2419,22 @@ fn square(x: Ivl) -> Ivl
 }
 
 impl Vec3<Ivl> {
+    // The square of the length of each vector in the box is in the result: `holds_square` in `specs/Space.antt`.
+    #[total]
+    pub fn norm_squared(self) -> Ivl
+        ensures { specs.SquareNorms self result }
+    {
+        let s = self.x.square() + self.y.square() + self.z.square();
+        Ivl::new(s.lo.max(0.0), s.hi)
+    }
+
+    #[total]
+    pub fn hull(self, o: Self) -> Self
+        ensures { specs.Joins self.x o.x result.x × specs.Joins self.y o.y result.y × specs.Joins self.z o.z result.z }
+    {
+        Self::new(self.x.hull(o.x), self.y.hull(o.y), self.z.hull(o.z))
+    }
+
     // The length of each vector in the box is in the result: `holds_length` in `specs/Boxes.antt`.
     #[total]
     pub fn norm(self) -> Ivl

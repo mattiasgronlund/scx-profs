@@ -34,6 +34,7 @@ UNIT = Unit(
             "three": "proofs/arcs2d/src/three.rt",
             "third": "proofs/arcs2d/src/third.rt",
             "lines": "proofs/arcs2d/src/lines.rt",
+            "third_point": "proofs/arcs2d/src/third_point.rt",
             "radius_fit": "proofs/arcs2d/src/radius_fit.rt",
             "radius": "proofs/arcs2d/src/radius.rt",
             "fmath": "proofs/arcs2d/src/fmath.rt"},
@@ -96,7 +97,7 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use errors::ErrorKind;'
         " use expansion::Expansion as X; use expansion::{ Approx, Expansion }; use vectors::FloatTests; mod"
-        " bisector; mod circle; mod tangent; mod third; mod three; mod filter; mod filtered; mod fmath; mod"
+        " bisector; mod circle; mod tangent; mod third; mod third_point; mod three; mod filter; mod filtered; mod fmath; mod"
         " lines; mod radius; mod radius_fit; mod square; mod units; type Real = MaybeNan<f64>; impl ArcRefusal"
         " {}",
         "filter": "use core::num::MaybeNan; use fmath_dd::{ two_prod, two_sum }; use vectors::FloatTests; type Real ="
@@ -124,7 +125,12 @@ UNIT = Unit(
         " use crate::filtered::{fe_add_2d, fe_sub_2d, fitted_point}; use crate::units::unit_between_2d;"
         " use crate::{ArcPoint2, ArcRefusal, arc_finite, exact_len2, exact_sub_2d, rounded_once_bound, tan_error};"
         " type Real = MaybeNan<f64>;",
-        "lines": "use errors::ErrorKind; use crate::ArcRefusal; impl LinesOnCircleRefusal {}",
+        "lines": "use core::num::MaybeNan; use errors::ErrorKind; use vectors::FloatTests; use crate::three::three_point_circle_2d;"
+        " use crate::{ArcCircle2, ArcRefusal, length_2d, sub_2d}; type Real = MaybeNan<f64>; impl LinesOnCircleRefusal {}",
+        "third_point": "use core::cmp::Ordering; use core::num::MaybeNan; use exact_signs::orient2d; use vectors::{FloatTests, Point2};"
+        " use crate::radius::third_by_radius_exact; use crate::radius_fit::third_by_radius_filtered;"
+        " use crate::third::{third_by_sweep_exact, third_by_sweep_filtered}; use crate::{ArcPoint2, ArcRefusal, arc_finite};"
+        " type Real = MaybeNan<f64>;",
         "radius_fit": "use core::cmp::Ordering; use core::num::MaybeNan; use vectors::FloatTests; use crate::filter::{FE_GROW, FE_SLOP, Fe};"
         " use crate::filtered::{fe_add_2d, fe_len2, fe_sub_2d, fitted_point}; use crate::{ArcPoint2, ArcRefusal}; type Real = MaybeNan<f64>;",
         "radius": "use core::cmp::Ordering; use core::num::MaybeNan; use expansion::Expansion as X; use expansion::{Approx, Expansion};"
@@ -139,10 +145,22 @@ UNIT = Unit(
         ("filtered", "dw_bisector"): ("coord = |mi: Dw, ti: Dw| -> Fe",),
     },
     different={
+        ("third_point", "arc_third_point_2d"): ("math", "the closure `|found| Ok(found)` stands for `Ok` as a function, and `orient2d` comes from the crate `exact_signs`"),
+        ("lines", "lines_on_circle_2d"): ("math", "nested `all` stands for `all` over `flatten`, the first line gives `a`, functions stand for the closures `distance` and `furthest`"),
         ("radius", "third_by_radius_exact"): ("math", "the functions `radius_coordinate`, `radius_try` and `nearer` of the crate stand for a closure, a loop and `min_by`"),
         ("radius_fit", "third_by_radius_filtered"): ("math", "functions of the crate stand for the closures, and four calls stand for the list of the candidates"),
     },
     helpers={
+        ("third_point", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
+        ("third_point", "const QUARTER"): "a name for `0.25`: only a function of `different` uses it",
+        ("third_point", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
+        ("third_point", "const TAU"): "a name for `core::f64::consts::TAU`: only a function of `different` uses it",
+        ("lines", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
+        ("lines", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
+        ("lines", "fn distance_2d"): "the closure `distance` of `lines_on_circle_2d`",
+        ("lines", "fn further"): "the closure of `fold` in `lines_on_circle_2d`",
+        ("lines", "fn furthest_from"): "the closure `furthest` for the first selection",
+        ("lines", "fn furthest_from_both"): "the closure `furthest` for the second selection",
         ("radius_fit", "const ONE"): "`third_by_radius_filtered` uses it",
         ("radius_fit", "const FOUR"): "`third_by_radius_filtered` uses it",
         ("radius_fit", "const HALF"): "`third_by_radius_filtered` uses it",

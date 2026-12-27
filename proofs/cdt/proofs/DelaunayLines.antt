@@ -1,0 +1,362 @@
+from RattleGenerated.Prelude use ThisTarget
+mod DelaunayLines ⦃this_target : ThisTarget⦄ where
+
+-- `clear` flips the sides that cross a segment. A side of the old mesh that is also a side of the new mesh stays locally Delaunay.
+--
+-- Let x, y be a side of the triangle (z, x, y) of the old mesh g and of the triangle (z', x, y) of the new mesh.
+-- Then z' is not in the circle of (z, x, y) (`sight`): else a segment hides z' from a place s in the two triangles (`circles_clear`).
+-- The side of this segment is in the new mesh too, and its triangle has a common place with (z', x, y) (`blocked`).
+-- The circle of the new triangle at one side of b, c is thus not larger at the other side than the circle of the old triangle (`exchange`).
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.cdt.crate.proofs.DelaunayCircles use circle_of, circle_on, on_first, outside, power, Power, rises, Rounds, rounds_on
+from Rattle.cdt.crate.proofs.DelaunayEmpty use circles_clear, inner
+from Rattle.cdt.crate.proofs.DelaunaySides use both, ccw_turn, deep_from, seat
+from Rattle.cdt.crate.proofs.DelaunayViews use up_of'
+from Rattle.cdt.crate.proofs.Flips use facts, flip_valid, full_all, pair_at, shape_of, turns_turned
+from Rattle.cdt.crate.proofs.Repoints use same?
+from Rattle.cdt.crate.proofs.Retile use Full
+from Rattle.cdt.crate.proofs.ClearSwaps use side_was
+from Rattle.cdt.crate.proofs.TileOverlap use Deep, no_overlap
+from Rattle.cdt.crate.proofs.TilePlace use common
+from Rattle.cdt.crate.proofs.TileSteps use clears_tiled
+from Rattle.cdt.specs.Circles use Delaunay
+from Rattle.cdt.specs.DelaunayHollow use Amid, Outside
+from Rattle.cdt.specs.Mesh use Ccw, Has, In, NONE, Valid, point, turn, turned
+from Rattle.cdt.specs.Steps use Convex, Pair, Quad, flipped, tri3
+from Rattle.cdt.specs.Tiles use Spot, Tiled, Tiles, spot, turnq
+from Rattle.cdt.specs.Voids use Live
+from Rattle.cdt.specs.Walks use Clears, Lone, Recounted, Used, count_after, once_more
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.predicates.specs.Determinants use inside, turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Solve.Rat use atom, follows, lin, ring, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SQ
+from RattleFloats.Value use val
+from native.Bool use eqb
+from native.List use get_elem?, length
+from reals.Rational.Rat use inv, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌ as ◌+q◌, ◌-◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use mul-inv
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev tn : (ax ay bx by cx cy : ℚ) → ℚ
+tn ax ay bx by cx cy = (ax - cx) * (by - cy) - (ay - cy) * (bx - cx)
+
+-- ---- The place where the line from s to v crosses the line from b to c
+mix : (ax ay bx by sx sy zx zy i p q : ℚ)
+    → tn ax ay bx by (i * (p * sx +q q * zx)) (i * (p * sy +q q * zy))
+      ≡ i * (p * tn ax ay bx by sx sy +q q * tn ax ay bx by zx zy) +q (𝟙 - (p +q q) * i) * tn ax ay bx by 𝟘 𝟘
+mix ax ay bx by sx sy zx zy i p q = ring (reify atom) unfold SQ.alike in tt
+
+two_ways : (bx by cx cy sx sy zx zy ux uy wx wy : ℚ)
+    → (𝟘 - tn bx by cx cy zx zy) * tn ux uy wx wy sx sy +q tn bx by cx cy sx sy * tn ux uy wx wy zx zy
+      ≡ tn sx sy zx zy cx cy * tn ux uy wx wy bx by +q (𝟘 - tn sx sy zx zy bx by) * tn ux uy wx wy cx cy
+two_ways bx by cx cy sx sy zx zy ux uy wx wy = ring (reify atom) unfold SQ.alike in tt
+
+crossing : (b c s v : Spot) → 𝟘 Q.< turnq b c s → turnq b c v Q.< 𝟘
+    → (y : Spot) × (turnq b c y ≡ 𝟘) × ((u w : Spot) → 𝟘 Q.< turnq u w s → 𝟘 Q.≤ turnq u w v → 𝟘 Q.< turnq u w y)
+      × ((u w : Spot) → turnq s v b Q.≤ 𝟘 → 𝟘 Q.≤ turnq s v c → 𝟘 Q.≤ turnq u w b → 𝟘 Q.≤ turnq u w c → 𝟘 Q.≤ turnq u w y)
+crossing b c s v left right =
+    let p : ℚ = 𝟘 - turnq b c v in
+    let q : ℚ = turnq b c s in
+    let hp : 𝟘 Q.< p = minus _ right in
+    let hd : 𝟘 Q.< p +q q = plus _ _ hp left in
+    let i : ℚ = inv (p +q q) in
+    let one : (p +q q) * i ≡ 𝟙 = mul-inv (p +q q) (λ e. not_zero _ hd e) in
+    let hi : 𝟘 Q.< i = up_of' (p +q q) i hd (start _ one) in
+    let at : (u w : Spot) → turnq u w (i * (p * s.0 +q q * v.0), i * (p * s.1 +q q * v.1)) ≡ i * (p * turnq u w s +q q * turnq u w v) =
+      λ u w. mix u.0 u.1 w.0 w.1 s.0 s.1 v.0 v.1 i p q ∙ clean _ _ _ one in
+    ((i * (p * s.0 +q q * v.0), i * (p * s.1 +q q * v.1)), at b c ∙ flat i (turnq b c v) (turnq b c s),
+      λ u w hs hv. subst (λ x. 𝟘 Q.< x) (sym (at u w)) (strict _ _ _ _ _ hi hp left hs hv),
+      λ u w lb lc hb hc. subst (λ x. 𝟘 Q.≤ x) (sym (at u w ∙ ap (λ x. i * x) (two_ways b.0 b.1 c.0 c.1 s.0 s.1 v.0 v.1 u.0 u.1 w.0 w.1)))
+        (weak _ _ _ _ _ hi lb lc hb hc))
+  where
+    minus : (x : ℚ) → x Q.< 𝟘 → 𝟘 Q.< 𝟘 - x
+    minus x h = lin (h) (reify atom) unfold follows in tt
+    plus : (x y : ℚ) → 𝟘 Q.< x → 𝟘 Q.< y → 𝟘 Q.< x +q y
+    plus x y h k = lin (h & k) (reify atom) unfold follows in tt
+    not_zero : (x : ℚ) → 𝟘 Q.< x → x ≡ 𝟘 → ⊥
+    not_zero x h e = lin (h & e) (reify atom) unfold follows in tt
+    start : (x : ℚ) → x ≡ 𝟙 → 𝟘 Q.< x
+    start x e = lin (e) (reify atom) unfold follows in tt
+    last : (x o : ℚ) → x +q (𝟙 - 𝟙) * o ≡ x
+    last x o = ring (reify atom) unfold SQ.alike in tt
+    clean : (x r o : ℚ) → r ≡ 𝟙 → x +q (𝟙 - r) * o ≡ x
+    clean x r o e = ap (λ r. x +q (𝟙 - r) * o) e ∙ last x o
+    flat : (i m n : ℚ) → i * ((𝟘 - m) * n +q n * m) ≡ 𝟘
+    flat i m n = ring (reify atom) unfold SQ.alike in tt
+    strict : (i p q x y : ℚ) → 𝟘 Q.< i → 𝟘 Q.< p → 𝟘 Q.< q → 𝟘 Q.< x → 𝟘 Q.≤ y → 𝟘 Q.< i * (p * x +q q * y)
+    strict i p q x y hi hp hq hx hy =
+        let h : 𝟘 Q.< p * x +q q * y = lin (hp ✕ hx & hq ✕ hy) (reify atom) unfold follows in tt in
+        lin (hi ✕ h) (reify atom) unfold follows in tt
+    weak : (i lb lc x y : ℚ) → 𝟘 Q.< i → lb Q.≤ 𝟘 → 𝟘 Q.≤ lc → 𝟘 Q.≤ x → 𝟘 Q.≤ y → 𝟘 Q.≤ i * (lc * x +q (𝟘 - lb) * y)
+    weak i lb lc x y hi hb hc hx hy =
+        let h : 𝟘 Q.≤ lc * x +q (𝟘 - lb) * y = lin (hc ✕ hx & hb ✕ hy) (reify atom) unfold follows in tt in
+        lin (hi ✕ h) (reify atom) unfold follows in tt
+
+-- ---- A triangle with the side from x to y and the corner z
+abbrev pub Rim : List Tri → (t z x y : ℕ) → Type 0
+Rim tris t z x y = (tri : Tri) × (k : ℕ) × (get_elem? tris t ≡ some tri) × (turn tri.v k ≡ z ∷ x ∷ y ∷ [])
+
+pub rim_of : (g : Cdt) → Valid g → (x y m : ℕ) → Used g.tris x y m → (t z : ℕ) × Rim g.tris t z x y
+rim_of g valid x y m (t, tri, w, at, has) =
+    let (z, k, is) = seat tri (full_all g valid t tri at) x y w m has in
+    (t, z, (tri, k, at, is))
+
+pub rim_up : (g : Cdt) → Valid g → (t z x y : ℕ) → Rim g.tris t z x y → 𝟘 Q.< turn2 (point g.p z) (point g.p x) (point g.p y)
+rim_up g valid t z x y (tri, k, at, is) = subst (Ccw g.p) is (ccw_turn g.p tri.v k (valid.upright t tri at))
+
+deep_to : (p : List Point2) (l : List ℕ) (k : ℕ) (w : Spot) → Deep p l w → Deep p (turn l k) w
+deep_to p [] k w h = h
+deep_to p (x ∷ []) k w h = h
+deep_to p (x ∷ y ∷ []) k w h = h
+deep_to p (x ∷ y ∷ z ∷ v ∷ l) k w h = h
+deep_to p (x ∷ y ∷ z ∷ []) zero w h = h
+deep_to p (x ∷ y ∷ z ∷ []) (suc zero) w (one, two, three) = (two, three, one)
+deep_to p (x ∷ y ∷ z ∷ []) (suc (suc _)) w (one, two, three) = (three, one, two)
+
+in_from : (l : List ℕ) (k v : ℕ) → In v (turn l k) → In v l
+in_from [] k v h = h
+in_from (x ∷ []) k v h = h
+in_from (x ∷ y ∷ []) k v h = h
+in_from (x ∷ y ∷ z ∷ w ∷ l) k v h = h
+in_from (x ∷ y ∷ z ∷ []) zero v h = h
+in_from (x ∷ y ∷ z ∷ []) (suc zero) v h = grind only (h)
+in_from (x ∷ y ∷ z ∷ []) (suc (suc _)) v h = grind only (h)
+
+-- A side from b to c of the mesh cannot be between a place s in the triangle (z, x, y) and the corner z.
+blocked : (g : Cdt) → Valid g → Tiles g → (p : List Point2) → g.p ≡ p → (i z x y : ℕ) → Rim g.tris i z x y → (j e b c : ℕ) → Rim g.tris j e b c
+    → (s : Spot) → Deep p (z ∷ x ∷ y ∷ []) s → 𝟘 Q.< turnq (spot (point p b)) (spot (point p c)) s
+    → turnq (spot (point p b)) (spot (point p c)) (spot (point p z)) Q.< 𝟘
+    → turnq s (spot (point p z)) (spot (point p b)) Q.≤ 𝟘 → 𝟘 Q.≤ turnq s (spot (point p z)) (spot (point p c)) → ⊥
+blocked g valid tiles p same i z x y rim j e b c rim' s (one, two, three) left right lb lc =
+    let (tri, k, at, is) = rim in
+    let (other, k', at', is') = rim' in
+    let X = spot (point p x) in
+    let Y = spot (point p y) in
+    let Z = spot (point p z) in
+    let B = spot (point p b) in
+    let C = spot (point p c) in
+    let E' = spot (point p e) in
+    let up : 𝟘 Q.< turnq Z X Y = subst (λ p. 𝟘 Q.< turn2 (point p z) (point p x) (point p y)) same (rim_up g valid i z x y rim) in
+    let up' : 𝟘 Q.< turnq E' B C = subst (λ p. 𝟘 Q.< turn2 (point p e) (point p b) (point p c)) same (rim_up g valid j e b c rim') in
+    let (w, flat, strict, weak) = crossing B C s Z left right in
+    let deep : Deep p (z ∷ x ∷ y ∷ []) w = (strict Z X one (at-start Z X), strict X Y two (at-far Z X Y up), strict Y Z three (at-end Y Z)) in
+    elim (same? i j) [
+      | inl i-is ↦
+        let tri-is : tri ≡ other = grind only (at, at', i-is) in
+        let deep₁ = deep_from p tri.v k w (subst (λ l. Deep p l w) (sym is) deep) in
+        let deep₂ : Deep p (e ∷ b ∷ c ∷ []) w = subst (λ l. Deep p l w) is' (deep_to p other.v k' w (subst (λ (t : Tri). Deep p t.v w) tri-is deep₁)) in
+        never _ flat deep₂.1
+      | inr far ↦
+        let (q, inE, inZ) = common E' B C w up' (weak E' B lb lc (at-end E' B) (above _ up')) (level _ flat)
+          (weak C E' lb lc (at-far' E' B C up') (at-start C E')) Z X Y deep.0 deep.1 deep.2 in
+        let back = λ (l : List ℕ) (h : Deep p l q). subst (λ p. Deep p l q) (sym same) h in
+        no_overlap g valid tiles i j tri other far at at' q
+          (back _ (deep_from p tri.v k q (subst (λ l. Deep p l q) (sym is) inZ))) (back _ (deep_from p other.v k' q (subst (λ l. Deep p l q) (sym is') inE)))
+    ]
+  where
+    at-start : (a b : Spot) → 𝟘 Q.≤ turnq a b a
+    at-start a b = lin tt (reify atom) unfold follows in tt
+    at-end : (a b : Spot) → 𝟘 Q.≤ turnq a b b
+    at-end a b = lin tt (reify atom) unfold follows in tt
+    at-far : (a b c : Spot) → 𝟘 Q.< turnq a b c → 𝟘 Q.≤ turnq b c a
+    at-far a b c h = lin (h) (reify atom) unfold follows in tt
+    at-far' : (a b c : Spot) → 𝟘 Q.< turnq a b c → 𝟘 Q.≤ turnq c a b
+    at-far' a b c h = lin (h) (reify atom) unfold follows in tt
+    above : (x : ℚ) → 𝟘 Q.< x → 𝟘 Q.≤ x
+    above x h = lin (h) (reify atom) unfold follows in tt
+    level : (x : ℚ) → x ≡ 𝟘 → 𝟘 Q.≤ x
+    level x h = lin (h) (reify atom) unfold follows in tt
+    never : (x : ℚ) → x ≡ 𝟘 → 𝟘 Q.< x → ⊥
+    never x e h = lin (e & h) (reify atom) unfold follows in tt
+
+-- ---- What the old triangle sees of the new one
+out_turn : (a b c z : Point2) → inside a b c z Q.≤ 𝟘 → inside b c a z Q.≤ 𝟘
+out_turn a b c z h =
+    subst (λ i. i Q.≤ 𝟘) (sym (circle_on (val a.x - val z.x) (val a.y - val z.y) (val b.x - val z.x) (val b.y - val z.y) (val c.x - val z.x) (val c.y - val z.y))) h
+
+outside_to : (p : List Point2) (l : List ℕ) (k : ℕ) (z : Point2) → Outside p l z → Outside p (turn l k) z
+outside_to p [] k z h = h
+outside_to p (a ∷ []) k z h = h
+outside_to p (a ∷ b ∷ []) k z h = h
+outside_to p (a ∷ b ∷ c ∷ d ∷ l) k z h = h
+outside_to p (a ∷ b ∷ c ∷ []) zero z h = h
+outside_to p (a ∷ b ∷ c ∷ []) (suc zero) z h = out_turn (point p a) (point p b) (point p c) z h
+outside_to p (a ∷ b ∷ c ∷ []) (suc (suc _)) z h = out_turn (point p b) (point p c) (point p a) z (out_turn (point p a) (point p b) (point p c) z h)
+
+amid_of : (p : List Point2) (l : List ℕ) (w : Spot) → Deep p l w → Amid p l w
+amid_of p [] w h = h
+amid_of p (a ∷ []) w h = h
+amid_of p (a ∷ b ∷ []) w h = h
+amid_of p (a ∷ b ∷ c ∷ d ∷ l) w h = h
+amid_of p (a ∷ b ∷ c ∷ []) w h = h
+
+-- The sides that a segment uses stay, and the corners of `cut` are corners of g.
+abbrev pub Keeps : (g cut : Cdt) → Type 0
+Keeps g cut = (cut.p ≡ g.p) × ((x y m : ℕ) → m ≢ 0 → Used g.tris x y m → (n : ℕ) × Used cut.tris x y n) × ((v : ℕ) → Live cut v → Live g v)
+
+mod _ (g cut : Cdt) (valid : Valid g) (tiled : Tiled g) (good : Delaunay g.p g.tris none) (valid' : Valid cut) (tiles' : Tiles cut) (keeps : Keeps g cut) where
+  sight : (i j z z' x y : ℕ) → Rim g.tris i z x y → Rim cut.tris j z' x y → inside (point g.p z) (point g.p x) (point g.p y) (point g.p z') Q.≤ 𝟘
+  sight i j z z' x y rim rim' =
+      let (tri, k, at, is) = rim in
+      let (other, k', at', is') = rim' in
+      let (same, marks, lives) = keeps in
+      let p = g.p in
+      let up = rim_up g valid i z x y rim in
+      let up' = subst (λ p. 𝟘 Q.< turn2 (point p z') (point p x) (point p y)) same (rim_up cut valid' j z' x y rim') in
+      let (s, deep, deep') = both (spot (point p z)) (spot (point p z')) (spot (point p x)) (spot (point p y)) up up' in
+      let live : Live g z' = lives z' (j, other, at', in_from other.v k' z' (subst (In z') (sym is') (inl refl))) in
+      elim (circles_clear g valid tiled good i tri z' s at live (amid_of p tri.v s (deep_from p tri.v k s (subst (λ l. Deep p l s) (sym is) deep)))) [
+        | inl out ↦ subst (λ l. Outside p l (point p z')) is (outside_to p tri.v k (point p z') out)
+        | inr (t, n, q, pair, real, left, right, lb, lc) ↦
+          let f = facts g valid t n q pair in
+          let (m', used) = marks q.b q.c q.m real (t, f.tri, q.u, f.at, f.one.back q.b q.c q.u q.m (inl (refl, refl, refl, refl))) in
+          let (j', e, rim'') = rim_of cut valid' q.b q.c m' used in
+          absurd (blocked cut valid' tiles' p same j z' x y rim' j' e q.b q.c rim'' s deep' left right lb lc)
+      ]
+
+  -- ---- The circles at the two sides of b, c
+  pub again : (i j i' j' a b c d a' d' : ℕ) → Rim g.tris i a b c → Rim g.tris j d c b → Rim cut.tris i' a' b c → Rim cut.tris j' d' c b
+      → inside (point g.p a) (point g.p b) (point g.p c) (point g.p d) Q.≤ 𝟘 → inside (point g.p a') (point g.p b) (point g.p c) (point g.p d') Q.≤ 𝟘
+  again i j i' j' a b c d a' d' one two one' two' out =
+      let (same, _, _) = keeps in
+      exchange (point g.p a) (point g.p b) (point g.p c) (point g.p d) (point g.p a') (point g.p d')
+        (rim_up g valid i a b c one) (rim_up g valid j d c b two)
+        (subst (λ p. 𝟘 Q.< turn2 (point p a') (point p b) (point p c)) same (rim_up cut valid' i' a' b c one'))
+        (subst (λ p. 𝟘 Q.< turn2 (point p d') (point p c) (point p b)) same (rim_up cut valid' j' d' c b two'))
+        out (sight i i' a a' b c one one') (sight j j' d d' c b two two')
+    where
+      exchange : (a b c d a' d' : Point2) → 𝟘 Q.< turn2 a b c → 𝟘 Q.< turn2 d c b → 𝟘 Q.< turn2 a' b c → 𝟘 Q.< turn2 d' c b
+          → inside a b c d Q.≤ 𝟘 → inside a b c a' Q.≤ 𝟘 → inside d c b d' Q.≤ 𝟘 → inside a' b c d' Q.≤ 𝟘
+      exchange a b c d a' d' abc dcb abc' dcb' out near far =
+          let (F, rf) = circle_of a b c abc in
+          let (G, rg) = circle_of d c b dcb in
+          let (S, rs) = circle_of a' b c abc' in
+          let (fa, fb, fc) = three F a b c abc rf in
+          let (gd, gc, gb) = three G d c b dcb rg in
+          let (sa, sb, sc) = three S a' b c abc' rs in
+          let high = trans _ _ (outside F a b c a' abc rf near) (rises F G a' b c d fb fc (outside F a b c d abc rf out) gb gc gd abc' dcb) in
+          let last = trans _ _ (outside G d c b d' dcb rg far) (rises G S d' c b a' gc gb high sc sb sa dcb' abc') in
+          low _ _ _ abc' (rs d') last
+        where
+          round : (a b c : Point2) → 𝟘 Q.< turn2 a b c → 𝟘 Q.< turn2 b c a
+          round a b c h = lin (h) (reify atom) unfold follows in tt
+          three : (F : Power) (a b c : Point2) → 𝟘 Q.< turn2 a b c → Rounds F a b c → (power F a ≡ 𝟘) × (power F b ≡ 𝟘) × (power F c ≡ 𝟘)
+          three F a b c up h =
+              let h' = rounds_on F a b c h in
+              (on_first F a b c up h, on_first F b c a (round a b c up) h', on_first F c a b (round b c a (round a b c up)) (rounds_on F b c a h'))
+          trans : (x y : ℚ) → 𝟘 Q.≤ x → x Q.≤ y → 𝟘 Q.≤ y
+          trans x y h k = lin (h & k) (reify atom) unfold follows in tt
+          low : (t x i : ℚ) → 𝟘 Q.< t → t * x ≡ 𝟘 - i → 𝟘 Q.≤ x → i Q.≤ 𝟘
+          low t x i up e h = lin (e & up ✕ h) (reify atom) unfold follows in tt
+
+-- ---- A side of g that no segment uses has two triangles, and it is locally Delaunay.
+names_of : (q : Quad) {a b c w nb nc m cb cc : ℕ} → tri3 a b c w nb nc m cb cc ≡ tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc → (b ≡ q.b) × (c ≡ q.c) × (m ≡ q.m)
+names_of q e = grind only (e)
+
+sit : (tri : Tri) → Full tri → (x y w m : ℕ) → Has tri x y w m → (z k nb nc cb cc : ℕ) × (turned tri k ≡ tri3 z x y w nb nc m cb cc)
+sit tri (a, b, c, na, nb, nc, ca, cb, cc, is) x y w m has = elim (subst (λ (tri : Tri). Has tri x y w m) is has) [
+  | inl (ex, ey, ew, em) ↦ (a, 0, nb, nc, cb, cc, ap (λ t. turned t 0) is ∙ grind only (ex, ey, ew, em))
+  | inr (inl (ex, ey, ew, em)) ↦ (b, 1, nc, na, cc, ca, ap (λ t. turned t 1) is ∙ grind only (ex, ey, ew, em))
+  | inr (inr (ex, ey, ew, em)) ↦ (c, 2, na, nb, ca, cb, ap (λ t. turned t 2) is ∙ grind only (ex, ey, ew, em))
+]
+
+abbrev Old : (g : Cdt) (b c : ℕ) → Type 0
+Old g b c = (i j a d : ℕ) × Rim g.tris i a b c × Rim g.tris j d c b × (inside (point g.p a) (point g.p b) (point g.p c) (point g.p d) Q.≤ 𝟘)
+
+pub old_pair : (g : Cdt) → Valid g → Delaunay g.p g.tris none → (b c m : ℕ) → Used g.tris b c 0 → Used g.tris c b m → Old g b c
+old_pair g valid good b c m (i, tri, w, at, has) used' =
+    let (a, k, nb, nc, cb, cc, is) = sit tri (full_all g valid i tri at) b c w 0 has in
+    elim (valid.linked i tri at b c w 0 has) [
+      | inl (_, out) ↦
+        let (j, d, rim) = rim_of g valid c b m used' in
+        let (other, k', at', is') = rim in
+        let ina = in_from tri.v k a (subst (In a) (sym (ap (λ (t : Tri). t.v) is)) (inl refl)) in
+        let ind = in_from other.v k' d (subst (In d) (sym is') (inl refl)) in
+        absurd (never (point g.p b) (point g.p c) (point g.p d) (rim_up g valid j d c b rim)
+          (inner g valid a b c d (shape_of valid i tri at a ina) (shape_of valid j other at' d ind) (turns_turned g valid i k tri at a b c w nb nc 0 cb cc is) out))
+      | inr (third, at'', _) ↦
+        let bound = at_bound g.tris w at'' in
+        let real : w ≢ NONE = λ e. omega only (bound, valid.sized.few, e) in
+        let (q, pair, front, _) = pair_at g valid i k tri (turned tri k) at refl w (ap (λ (t : Tri). get_elem? t.n 0) is) real in
+        let (eb, ec, em) = names_of q (sym is ∙ front) in
+        let (tri', other, j, at₁, eq, (at₂, _), eq') = pair in
+        elim (good i k q pair) [
+          | inl (inl far) ↦ absurd (far (sym em))
+          | inl (inr low) ↦ subst (λ b. Old g b c) (sym eb) (subst (λ c. Old g q.b c) (sym ec)
+              (i, q.u, q.a, q.d, (tri', k, at₁, ap (λ (t : Tri). t.v) eq), (other, j, at₂, ap (λ (t : Tri). t.v) eq'), low))
+          | inr none' ↦ absurd none'
+        ]
+    ]
+  where
+    never : (b c d : Point2) → 𝟘 Q.< turn2 d c b → 𝟘 Q.≤ turn2 b c d → ⊥
+    never b c d h k = lin (h & k) (reify atom) unfold follows in tt
+
+-- ---- The flips of `clear` make no new corner.
+leaves : (tri : Tri) → Full tri → (v : ℕ) → In v tri.v → (y w m : ℕ) × Has tri v y w m
+leaves tri (a, b, c, na, nb, nc, ca, cb, cc, is) v h = elim (subst (λ (t : Tri). In v t.v) is h) [
+  | inl e ↦ (b, nc, cc, subst (λ (t : Tri). Has t v b nc cc) (sym is) (inr (inr (e, refl, refl, refl))))
+  | inr (inl e) ↦ (c, na, ca, subst (λ (t : Tri). Has t v c na ca) (sym is) (inl (e, refl, refl, refl)))
+  | inr (inr (inl e)) ↦ (a, nb, cb, subst (λ (t : Tri). Has t v a nb cb) (sym is) (inr (inl (e, refl, refl, refl))))
+  | inr (inr (inr none')) ↦ absurd none'
+]
+
+starts : (tri : Tri) → Full tri → (x y w m : ℕ) → Has tri x y w m → In x tri.v
+starts tri (a, b, c, na, nb, nc, ca, cb, cc, is) x y w m has = subst (λ (t : Tri). In x t.v) (sym is) (elim (subst (λ (tri : Tri). Has tri x y w m) is has) [
+  | inl (ex, _, _, _) ↦ inr (inl ex)
+  | inr (inl (ex, _, _, _)) ↦ inr (inr (inl ex))
+  | inr (inr (ex, _, _, _)) ↦ inl ex
+])
+
+flip_live : (g : Cdt) → Valid g → (t k : ℕ) (q : Quad) → Pair g.tris t k q → Convex g.p q → (v : ℕ) → Live (flipped g t q) v → Live g v
+flip_live g valid t k q pair convex v (s, tri, at, corner) =
+    let f = facts g valid t k q pair in
+    let (y, w, m, has) = leaves tri (full_all (flipped g t q) (flip_valid g valid t k q pair convex) s tri at) v corner in
+    elim (side_was g valid t k q pair v y m (s, tri, w, at, has)) [
+      | inl (_, inl (e, _)) ↦ (t, f.tri, f.at, f.one.corner_back v (inl e))
+      | inl (_, inr (e, _)) ↦ (q.u, f.other, f.at', f.two.corner_back v (inl e))
+      | inr (i, was, w', at', has') ↦ (i, was, at', starts was (full_all g valid i was at') v y w' m has')
+    ]
+
+pub clears_live : (g : Cdt) (a b : ℕ) (F : Type 0) (h : Cdt) (made : List (ℕ × ℕ)) → Valid g → Tiled g → Clears g a b F h made → (v : ℕ) → Live h v → Live g v
+clears_live g a b F _ _ valid tiled Clears.start v live = live
+clears_live g a b F _ _ valid tiled (Clears.crosses h made t k q clears pair convex _ _ _) v live =
+    clears_live g a b F h made valid tiled clears v (flip_live h (clears_tiled g a b F h made valid tiled clears).0 t k q pair convex v live)
+clears_live g a b F _ _ valid tiled (Clears.clear h made t k q clears pair convex _ _ _) v live =
+    clears_live g a b F h made valid tiled clears v (flip_live h (clears_tiled g a b F h made valid tiled clears).0 t k q pair convex v live)
+
+-- ---- One more use of a side: the same sides, and a count 0 was 0 before.
+count_zero : (b₁ b₂ b₃ b₄ : Bool) (m : ℕ) → cond b₁ (cond b₂ (once_more m) m) (cond b₃ (cond b₄ (once_more m) m) m) ≡ 0 → m ≡ 0
+count_zero true true b₃ b₄ m e = absurd (omega only (e))
+count_zero true false b₃ b₄ m e = e
+count_zero false b₂ true true m e = absurd (omega only (e))
+count_zero false b₂ true false m e = e
+count_zero false b₂ false b₄ m e = e
+
+mod _ (t k : ℕ) (old new : Cdt) (valid : Valid old) (marked : Recounted once_more t k old new) where
+  pub mark_stays : (x y m : ℕ) → Used old.tris x y m → (n : ℕ) × Used new.tris x y n
+  mark_stays x y m (s, tri, w, at, has) =
+      let (q, _, _, _, _, _, _, counts) = marked in
+      let (now, at', _, _, all) = counts s tri at in
+      (count_after once_more t q.u s w m, (s, now, w, at', all x y w m has))
+
+  pub was_at : (s : ℕ) (now : Tri) → get_elem? new.tris s ≡ some now → (was : Tri) × (get_elem? old.tris s ≡ some was) × (now.v ≡ was.v)
+      × ((x y w m : ℕ) → Has was x y w m → (n : ℕ) × Has now x y w n × (n ≡ 0 → m ≡ 0))
+  was_at s now at =
+      let (q, _, _, _, _, _, size, counts) = marked in
+      let bound = at_bound new.tris s at in
+      let (was, at') = has_some old.tris s (omega only (bound, size)) in
+      let (now', at'', v, _, all) = counts s was at' in
+      let same : now' ≡ now = grind only (at, at'') in
+      (was, at', sym (ap (λ (t : Tri). t.v) same) ∙ v, λ x y w m has.
+        (count_after once_more t q.u s w m, subst (λ (tri : Tri). Has tri x y w (count_after once_more t q.u s w m)) same (all x y w m has),
+          count_zero (eqb s t) (eqb w q.u) (eqb s q.u) (eqb w t) m))
+
+  pub mark_live : (v : ℕ) → Live new v → Live old v
+  mark_live v (s, now, at, corner) = let (was, at', same, _) = was_at s now at in (s, was, at', subst (In v) same corner)
