@@ -1,0 +1,476 @@
+//! The branch and bound of `crates/scx-algo/src/geom/placement_chain/search.rs`, with the types of
+//! `placement_chain.rs` that it uses.
+//!
+//! The functions follow the Rust files line by line. The search uses only two functions of a chain, so `Chain` is a
+//! trait here: `Law` says what a reading has to hold, and each promise of the search follows from it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use std::collections::BinaryHeap;
+
+use budget::{Budget, Stop};
+use interval::{Ivl, cmax, cmin};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+
+const ZERO: Real = 0.0;
+
+const ROUNDINGS: Real = 4.0;
+
+/// `total_cmp` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost total: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ total self.now other.now };
+}
+
+impl FloatTests for Real {
+    ghost total = { specs.total };
+
+    #[total]
+    fn total_cmp(&self, other: &Real) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// What the search needs of a chain: `value` is the exact result of a question at a point.
+pub trait Chain<Question> {
+    ghost size: { Self → ℕ };
+    ghost value: { Self → Question → specs.Points → specs.ℝ };
+    ghost reads: { Self → Question → List specs.Ivl → specs.Reading → Type 0 };
+    ghost law: { specs.Law size value reads };
+
+    fn cost(&self) -> u64
+        ensures { 0 < result };
+
+    fn read(&self, question: &Question, inputs: &[Ivl]) -> Reading
+        ensures { reads self.now question.now inputs.now result };
+}
+
+#[derive(Clone, Copy)]
+pub enum ChainError {
+    Stopped,
+}
+
+#[derive(Drop)]
+pub struct Reached {
+    pub at: Vec<Real>,
+    pub value: Ivl,
+}
+
+#[derive(Drop)]
+pub struct Extreme {
+    pub bound: Real,
+    pub reached: Option<Reached>,
+}
+
+#[derive(Drop)]
+pub struct Range {
+    pub lowest: Extreme,
+    pub highest: Extreme,
+}
+
+#[derive(Drop)]
+pub enum Verdict {
+    Within(Range),
+    Outside(Reached),
+    Undecided(Range),
+}
+
+#[derive(Drop)]
+pub struct Reading {
+    pub value: Ivl,
+    pub by_input: Vec<Ivl>,
+}
+
+#[total]
+pub fn numbered(x: Ivl) -> Ivl
+    ensures { result ≡ specs.numbered x }
+{
+    Ivl::new(
+        if x.lo.is_nan() {
+            NEG_INFINITY
+        } else {
+            x.lo
+        },
+        if x.hi.is_nan() { INFINITY } else { x.hi },
+    )
+}
+
+pub struct Ask<'a, C, Question> {
+    pub chain: &'a C,
+    pub question: Question,
+    pub limits: Option<Ivl>,
+    pub gap: Real,
+    pub most_parts: usize,
+}
+
+#[derive(Drop)]
+pub struct Found<'a, C, Question> {
+    highest: Hunt<'a, C, Question>,
+    lowest: Hunt<'a, C, Question>,
+}
+
+#[derive(Clone, Copy)]
+enum Halt {
+    Spent,
+    Stopped,
+}
+
+#[derive(Drop)]
+struct Work<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl Work<'_> {
+    #[total]
+    fn read<Question: Drop, C: Chain<Question> + Drop>(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl]) -> Result<Reading, Halt> {
+        self.budget
+            .charge(ask.chain.cost())
+            .map_err(|_| Halt::Spent)?;
+        self.stop.check().map_err(|_| Halt::Stopped)?;
+        Ok(ask.chain.read(&ask.question, inputs))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Lowest,
+    Highest,
+}
+
+impl End {
+    #[total]
+    fn signed(self, x: Ivl) -> Ivl
+        ensures { specs.Signed self x result }
+    {
+        match self {
+            Self::Highest => x,
+            Self::Lowest => -x,
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Part {
+    bound: Real,
+    middle: Real,
+    made: u64,
+    inputs: Vec<Ivl>,
+    split: Option<usize>,
+}
+
+impl PartialEq for Part {
+    #[total]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Part {}
+
+impl PartialOrd for Part {
+    #[total]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Part {
+    #[total]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.bound
+            .total_cmp(&other.bound)
+            .then_with(|| self.middle.total_cmp(&other.middle))
+            .then_with(|| other.made.cmp(&self.made))
+    }
+}
+
+impl Part {
+    #[total]
+    fn halves(&self) -> Option<[Vec<Ivl>; 2]>
+
+    {
+        let split = self.split?;
+        let range = self.inputs.get(split).copied()?;
+        let m = middle(range);
+        Some([Ivl::new(range.lo, m), Ivl::new(m, range.hi)].map(|half| {
+            let mut inputs = self.inputs.clone();
+            if let Some(range) = inputs.get_mut(split) {
+                *range = half;
+            }
+            inputs
+        }))
+    }
+}
+
+#[total]
+fn middle(x: Ivl) -> Real
+    ensures { result ≡ specs.middle x }
+{
+    cmin(cmax(x.lo * 0.5 + x.hi * 0.5, x.lo), x.hi)
+}
+
+#[derive(Drop)]
+struct Hunt<'a, C, Question> {
+    ask: &'a Ask<'a, C, Question>,
+    end: End,
+    limit: Option<Real>,
+    parts: BinaryHeap<Part>,
+    settled: Real,
+    best: Option<(Real, Reached)>,
+    made: u64,
+}
+
+impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
+    #[total]
+    fn new(ask: &'a Ask<'a, C, Question>, end: End) -> Self {
+        Self {
+            ask,
+            end,
+            limit: ask.limits.map(|limits| end.signed(limits).hi),
+            parts: BinaryHeap::new(),
+            settled: INFINITY,
+            best: None,
+            made: 0,
+        }
+    }
+
+    #[total]
+    fn reached(&self) -> Real {
+        self.best
+            .as_ref()
+            .map_or(NEG_INFINITY, |(far, _)| *far)
+    }
+
+    #[total]
+    fn bound(&self) -> Real {
+        let open = self.parts.peek().map_or(NEG_INFINITY, |p| p.bound);
+        cmax(cmax(open, self.settled), self.reached())
+    }
+
+    #[total]
+    fn is_broken(&self) -> bool {
+        self.limit.is_some_and(|limit| self.reached() > limit)
+    }
+
+    #[total]
+    fn is_kept(&self) -> bool {
+        self.limit.is_some_and(|limit| self.bound() <= limit)
+    }
+
+    #[total]
+    fn is_done(&self) -> bool {
+        let Some(next) = self.parts.peek() else {
+            return true;
+        };
+        let rounding = self
+            .best
+            .as_ref()
+            .map_or(ZERO, |(_, best)| best.value.hi - best.value.lo);
+        let gap = cmax(self.ask.gap, ROUNDINGS * rounding);
+        self.is_kept()
+            || self.is_broken()
+            || self.bound() - self.reached() <= gap
+            || next.bound <= self.settled
+            || self.parts.len() + 2 > self.ask.most_parts
+    }
+
+    #[total]
+    fn know(&mut self, whole: &Reading) {
+        self.settled = self.end.signed(whole.value).hi;
+    }
+
+    #[total]
+    fn start(&mut self, inputs: &[Ivl], whole: &Reading, work: &mut Work<'_>) -> Result<(), Halt> {
+        let whole = self.bounded(inputs.to_vec(), whole, self.settled, work)?;
+        self.settled = NEG_INFINITY;
+        self.keep(whole);
+        Ok(())
+    }
+
+    #[total]
+    fn divide(&mut self, work: &mut Work<'_>) -> Result<(), Halt> {
+        let Some(part) = self.parts.pop() else {
+            return Ok(());
+        };
+        let Some(halves) = part.halves() else {
+            self.settled = cmax(self.settled, part.bound);
+            return Ok(());
+        };
+        for half in halves {
+            let half = work
+                .read(self.ask, &half)
+                .and_then(|over| self.bounded(half, &over, part.bound, work));
+            match half {
+                Ok(half) => self.keep(half),
+                Err(halt) => {
+                    self.parts.push(part);
+                    return Err(halt);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn keep(&mut self, part: Part) {
+        if part.bound > self.reached() {
+            self.parts.push(part);
+        }
+    }
+
+    #[total]
+    fn bounded(
+        &mut self,
+        mut inputs: Vec<Ivl>,
+        over: &Reading,
+        above: Real,
+        work: &mut Work<'_>,
+    ) -> Result<Part, Halt> {
+        let mut set = false;
+        for (range, effect) in inputs.iter_mut().zip(&over.by_input) {
+            let effect = self.end.signed(*effect);
+            if range.lo == range.hi {
+                continue;
+            }
+            if effect.lo >= 0.0 {
+                *range = Ivl::from(range.hi);
+                set = true;
+            } else if effect.hi <= 0.0 {
+                *range = Ivl::from(range.lo);
+                set = true;
+            }
+        }
+        let set = if set {
+            Some(work.read(self.ask, &inputs)?)
+        } else {
+            None
+        };
+        let over = set.as_ref().unwrap_or(over);
+        let at: Vec<Real> = inputs.iter().copied().map(middle).collect();
+        let point: Vec<Ivl> = at.iter().copied().map(Ivl::from).collect();
+        let value = work.read(self.ask, &point)?.value;
+        let there = self.end.signed(value);
+        let mut mean = there;
+        let mut split = None;
+        let mut most = ZERO;
+        for (i, ((range, m), effect)) in inputs.iter().zip(&at).zip(&over.by_input).enumerate() {
+            if range.lo == range.hi {
+                continue;
+            }
+            mean = mean + self.end.signed(*effect) * (*range - Ivl::from(*m));
+            let spread = effect.mag() * (range.hi - range.lo);
+            if range.lo < *m && *m < range.hi && spread > most {
+                (split, most) = (Some(i), spread);
+            }
+        }
+        if there.lo > self.reached() {
+            self.best = Some((there.lo, Reached { at, value }));
+        }
+        self.made += 1;
+        let own = cmin(self.end.signed(over.value).hi, numbered(mean).hi);
+        Ok(Part {
+            bound: cmin(own, above),
+            middle: there.lo,
+            made: self.made,
+            inputs,
+            split,
+        })
+    }
+
+    #[total]
+    fn extreme(self) -> Extreme {
+        let bound = self.end.signed(Ivl::from(self.bound())).lo;
+        Extreme {
+            bound,
+            reached: self.best.map(|(_, reached)| reached),
+        }
+    }
+}
+
+impl<'a, Question: Drop, C: Chain<Question> + Drop> Ask<'a, C, Question> {
+    #[total]
+    pub fn run(
+        &'a self,
+        inputs: &[Ivl],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Found<'a, C, Question>, ChainError> {
+        let mut found = Found {
+            highest: Hunt::new(self, End::Highest),
+            lowest: Hunt::new(self, End::Lowest),
+        };
+        match found.hunt(self, inputs, &mut Work { budget, stop }) {
+            Ok(()) | Err(Halt::Spent) => Ok(found),
+            Err(Halt::Stopped) => Err(ChainError::Stopped),
+        }
+    }
+}
+
+impl<Question: Drop, C: Chain<Question> + Drop> Found<'_, C, Question> {
+    #[total]
+    fn hunt(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt> {
+        let whole = work.read(ask, inputs)?;
+        let mut hunts = [&mut self.highest, &mut self.lowest];
+        for hunt in &mut hunts {
+            hunt.know(&whole);
+        }
+        for hunt in &mut hunts {
+            hunt.start(inputs, &whole, work)?;
+            if hunt.is_broken() {
+                return Ok(());
+            }
+        }
+        loop {
+            let mut divided = false;
+            for hunt in &mut hunts {
+                if hunt.is_done() {
+                    continue;
+                }
+                hunt.divide(work)?;
+                if hunt.is_broken() {
+                    return Ok(());
+                }
+                divided = true;
+            }
+            if !divided {
+                return Ok(());
+            }
+        }
+    }
+
+    #[total]
+    pub fn range(self) -> Range {
+        Range {
+            lowest: self.lowest.extreme(),
+            highest: self.highest.extreme(),
+        }
+    }
+
+    #[total]
+    pub fn verdict(mut self) -> Verdict {
+        for hunt in [&mut self.highest, &mut self.lowest] {
+            if hunt.is_broken()
+                && let Some((_, reached)) = hunt.best.take()
+            {
+                return Verdict::Outside(reached);
+            }
+        }
+        let kept = self.highest.is_kept() && self.lowest.is_kept();
+        let range = self.range();
+        if kept {
+            Verdict::Within(range)
+        } else {
+            Verdict::Undecided(range)
+        }
+    }
+}
