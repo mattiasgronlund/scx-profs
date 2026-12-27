@@ -47,8 +47,10 @@ Complete, but not merged here, because the SCX text is not on SCX `main` yet:
 |---|---|---|
 | `num-crossing` | `9f7c3056` | #898 (`mesh_edit`) |
 | `num-land1` | `f9ba564e` | #898 (`eft`, `polygon`, `periodic_extent1d`) and #894 (`qp`) |
-| `num-dense4` | in work | #899 landed on 2026-12-27 without the scale of the columns, so `num-dense3` is obsolete but for `unit_scale`. The base is `algo-land901` (`2c0e8acb`) |
-| `num-ordered2` | in work | #899 (`ordered_solve`), the same base. `Affine::axis_lengths` comes after these two |
+| `num-dense4` | `34aa7ce1` | complete for the text of #899 that landed; the base is `algo-land901` (`2c0e8acb`); the scx-algo session merges it. `num-dense3` is obsolete |
+| `num-ordered2` | `a2fb7c66` | complete for the text of #899 (`ordered_solve`), the same base; the scx-algo session merges it |
+| `num-axis1` | in work | `Affine::axis_lengths` of #899, on top of `num-dense4` |
+| `num-knots1` | in work | `KnotVector` and `pieces`, the base for the proof of `NurbsSurface::parts` (#1011) |
 | `num-inv950` | `a67dd51c` | #950 (`Affine::inverse`) |
 | `num-svd950` | `b7bdb7a4` | #950 (`sv_decompose`) |
 | `num-jacobi4` | `60f5dc5c` | #970 (`Matrix::jacobi`; contains `num-jacobi3`) |
