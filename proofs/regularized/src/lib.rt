@@ -1,0 +1,189 @@
+//! The damped least squares fit: `crates/scx-num/src/regularized.rs`.
+//!
+//! `specs/Formulas.antt` has the factor and the two substitutions for any numbers. The contract takes them
+//! on doubles.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use errors::ErrorKind;
+
+type Real = MaybeNan<f64>;
+
+/// The most columns (unknowns) a system may have (the pin's).
+pub const MAX_COLUMNS: usize = 768;
+/// The most rows (constraints) a system may have (the pin's).
+pub const MAX_ROWS: usize = 2304;
+/// A Cholesky pivot at most this is none: the system is too ill-conditioned (the pin's).
+const PIVOT_FLOOR: Real = 1e-18;
+
+const ZERO: Real = 0.0;
+const NEG_ZERO: Real = -0.0;
+const NAN: Real = MaybeNan::new(f64::NAN);
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost value: { Self → specs.ieee.Float };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ specs.is_finite (value self) };
+}
+
+impl FloatTests for Real {
+    ghost value = { λ x. x };
+
+    #[total]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+#[total]
+pub fn damped_least_squares(
+    coefficients: &[Vec<Real>],
+    rhs: &[Real],
+    columns: usize,
+    damping: Real,
+) -> Result<Vec<Real>, RegularizedError>
+    ensures { specs.Fitted coefficients.now rhs.now columns damping result }
+{
+    if !(1..=MAX_COLUMNS).contains(&columns)
+        || !(1..=MAX_ROWS).contains(&rhs.len())
+        || rhs.len() != coefficients.len()
+        || !damping.is_finite()
+        || damping <= 0.0
+        || coefficients.iter().any(|row| row.len() != columns)
+    {
+        return Err(RegularizedError::Shape {
+            rows: coefficients.len(),
+            columns,
+        });
+    }
+    if rhs.iter().any(|v| !v.is_finite())
+        || coefficients
+            .iter()
+            .any(|row| row.iter().any(|v| !v.is_finite()))
+    {
+        return Err(RegularizedError::NotFinite);
+    }
+    let column_space = columns < rhs.len();
+    let transposed: Vec<Vec<Real>>;
+    let gram: &[Vec<Real>] = if column_space {
+        transposed = (0..columns)
+            .map(|i| {
+                coefficients
+                    .iter()
+                    .map(|row| row.get(i).copied().unwrap_or(0.0))
+                    .collect()
+            })
+            .collect();
+        &transposed
+    } else {
+        coefficients
+    };
+    // The lower Cholesky factor of `G Gᵀ + damping I`, row `i` holding its `i + 1` entries.
+    let mut lower: Vec<Vec<Real>> = Vec::with_capacity(gram.len());
+    for (i, row) in gram.iter().enumerate() {
+        let mut entries = Vec::with_capacity(i + 1);
+        for (j, other) in gram.iter().enumerate().take(i + 1) {
+            let mut value = dot(row, other);
+            if i == j {
+                value += damping;
+                value -= dot(&entries, &entries);
+                if !value.is_finite() || value <= PIVOT_FLOOR {
+                    return Err(RegularizedError::IllConditioned { row: i });
+                }
+                entries.push(value.sqrt());
+            } else {
+                let previous = lower.get(j).map_or(&[][..], Vec::as_slice);
+                let (diagonal, prefix) = previous.split_last().unwrap_or((&NAN, &[]));
+                value -= dot(&entries, prefix);
+                entries.push(value / diagonal);
+            }
+        }
+        lower.push(entries);
+    }
+    let mut solution: Vec<Real> = if column_space {
+        gram.iter().map(|column| dot(column, rhs)).collect()
+    } else {
+        rhs.to_vec()
+    };
+    for (i, row) in lower.iter().enumerate() {
+        let (diagonal, prefix) = row.split_last().unwrap_or((&NAN, &[]));
+        let mut value = solution.get(i).copied().unwrap_or(0.0);
+        for (&a, &b) in prefix.iter().zip(&solution) {
+            value -= a * b;
+        }
+        if let Some(x) = solution.get_mut(i) {
+            *x = value / diagonal;
+        }
+    }
+    for (i, row) in lower.iter().enumerate().rev() {
+        let diagonal = row.last().copied().unwrap_or(NAN);
+        let mut value = solution.get(i).copied().unwrap_or(0.0);
+        for (other, &x) in lower.iter().zip(&solution).skip(i + 1) {
+            value -= other.get(i).copied().unwrap_or(0.0) * x;
+        }
+        if let Some(x) = solution.get_mut(i) {
+            *x = value / diagonal;
+        }
+    }
+    let result = if column_space {
+        solution
+    } else {
+        let mut result: Vec<Real> = vec![0.0; columns];
+        for (row, value) in coefficients.iter().zip(solution) {
+            for (out, a) in result.iter_mut().zip(row) {
+                *out += a * value;
+            }
+        }
+        result
+    };
+    if result.iter().any(|v| !v.is_finite()) {
+        return Err(RegularizedError::NotFinite);
+    }
+    Ok(result)
+}
+
+#[total]
+fn dot(a: &[Real], b: &[Real]) -> Real
+    ensures { result ≡ specs.dotted a.now b.now }
+{
+    a.iter().zip(b).map(|(a, b)| a * b).fold(NEG_ZERO, |s: Real, t| s + t)
+}
+
+/// Why a damped least squares fit is not solved.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegularizedError {
+    Shape {
+        rows: usize,
+        columns: usize,
+    },
+    NotFinite,
+    IllConditioned {
+        row: usize,
+    },
+}
+
+impl RegularizedError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.refused }
+    {
+        ErrorKind::Refused
+    }
+
+    #[total]
+    pub const fn name(&self) -> &'static str
+        ensures { result.now ≡ specs.name self.now }
+    {
+        match self {
+            Self::Shape { .. } => "regularized_shape",
+            Self::NotFinite => "regularized_not_finite",
+            Self::IllConditioned { .. } => "regularized_ill_conditioned",
+        }
+    }
+}
