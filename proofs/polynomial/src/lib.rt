@@ -241,6 +241,124 @@ pub fn solve_quadratic(coefficients: &[Real; 3], zero_tol: Real) -> Roots
     roots
 }
 
+/// Solves `A x^3 + B x^2 + C x + D = 0` with `coefficients = [D, C, B, A]`.
+///
+/// Falls back to [`solve_quadratic`] when `|A| < zero_tol` (or `A` is zero). Otherwise
+/// `zero_tol` is not read: the real roots are returned ascending and distinct, each within
+/// the bound of the module's contract. A coefficient that is not finite gives no roots.
+#[total]
+pub fn solve_cubic(coefficients: &[Real; 4], zero_tol: Real) -> Roots
+    // at most three roots, for each input
+    ensures { length (specs.listed result) ≤ 3 }
+{
+    let [c0, c1, c2, c3] = *coefficients;
+    if c3.abs() < zero_tol || c3 == 0.0 {
+        return solve_quadratic(&[c0, c1, c2], zero_tol);
+    }
+    if !coefficients.iter().all(|c| c.is_finite()) {
+        return Roots::new();
+    }
+    scaled_roots(coefficients)
+}
+
+/// Solves `A x^4 + B x^3 + C x^2 + D x + E = 0` with
+/// `coefficients = [E, D, C, B, A]`.
+///
+/// Falls back to [`solve_cubic`] when `|A| < zero_tol` (or `A` is zero). Otherwise
+/// `zero_tol` is not read: the real roots are returned ascending and distinct, each within
+/// the bound of the module's contract. A coefficient that is not finite gives no roots.
+#[total]
+pub fn solve_quartic(coefficients: &[Real; 5], zero_tol: Real) -> Roots
+    // at most four roots, for each input
+    ensures { length (specs.listed result) ≤ 4 }
+{
+    let [c0, c1, c2, c3, c4] = *coefficients;
+    if c4.abs() < zero_tol || c4 == 0.0 {
+        return solve_cubic(&[c0, c1, c2, c3], zero_tol);
+    }
+    if !coefficients.iter().all(|c| c.is_finite()) {
+        return Roots::new();
+    }
+    scaled_roots(coefficients)
+}
+
+/// The real roots of `c` (finite, the leading coefficient nonzero), ascending and
+/// distinct. Degrees one to four.
+#[total]
+fn exact_roots(c: &[Real]) -> Roots
+    // the last coefficient is not zero, and there are five at most
+    requires { specs.IsLed c.now }
+    // no more roots than the degree
+    ensures { length (specs.listed result) ≤ length c.now - 1 }
+{
+    match *c {
+        [c0, c1] => {
+            let mut roots = Roots::new();
+            let x = if c0 == 0.0 { ZERO } else { -c0 / c1 };
+            if x.is_finite() {
+                roots.push(x);
+            }
+            roots
+        }
+        [c0, c1, c2] => scaled_roots(&[c0, c1, c2]),
+        [c0, c1, c2, c3] => scaled_roots(&[c0, c1, c2, c3]),
+        [c0, c1, c2, c3, c4] => scaled_roots(&[c0, c1, c2, c3, c4]),
+        _ => Roots::new(),
+    }
+}
+
+/// The roots of `c` by `solve` (on the polynomial scaled by [`balanced`], with a positive
+/// leading coefficient), or, when the coefficients' sizes split the roots into two groups
+/// far apart ([`split`]), the roots of each group's part. The split is looked for only
+/// when an end coefficient is far below the largest after balancing, which it must be.
+///
+/// The Rust code gets `solve` as a pointer to a function. Rattle has no proof for a total
+/// function in a cycle that gets such a pointer, so [`solve`] finds the function by `N`.
+#[total]
+fn scaled_roots<const N: usize>(c: &[Real; N]) -> Roots
+    // the last coefficient is not zero, and there are five at most
+    requires { specs.IsLed c.now }
+    // no more roots than the degree
+    ensures { length (specs.listed result) ≤ N - 1 }
+{
+    // the same roots with a positive leading coefficient (negation is exact)
+    let c = if c.last().is_some_and(|&v| v < 0.0) {
+        c.map(|v| -v)
+    } else {
+        *c
+    };
+    let (b, j, ends) = balanced(&c);
+    if ends <= -60
+        && let Some(k) = split(&c)
+    {
+        let (low, high) = (c.get(..=k).unwrap_or(&[]), c.get(k..).unwrap_or(&[]));
+        return merged(&exact_roots(low), &exact_roots(high));
+    }
+    let roots = solve(&b);
+    // With both ends of `b` above `2^-60` (its largest coefficient below 2), every root is
+    // within `[2^-63, 2^62]` in size (Cauchy's bounds), so a scale back by at most `2^950`
+    // gives normal products: exact.
+    if ends > -60 && j.abs() <= 950 {
+        roots.times(pow2(j))
+    } else {
+        roots.scaled(j)
+    }
+}
+
+/// The function that each caller of [`scaled_roots`] gives to it in the Rust code.
+#[total]
+fn solve<const N: usize>(c: &[Real; N]) -> Roots
+    // no more roots than the degree
+    ensures { length (specs.listed result) ≤ N - 1 }
+{
+    match *c.as_slice() {
+        [c0, c1, c2] => quadratic_roots(&[c0, c1, c2]),
+        [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]),
+        [c0, c1, c2, c3, c4] => quartic_roots(&[c0, c1, c2, c3, c4]),
+        _ => Roots::new(),
+    }
+}
+
 /// The roots of a quadratic with a positive leading coefficient: its one critical point
 /// separates them.
 #[total]
