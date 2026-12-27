@@ -1,0 +1,88 @@
+-- The list that `filter_map` yields, and the boxes that it gets for some items.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌%◌, ◌^◌
+from Rattle.box_tree.specs.Building use CleanAt, numbers
+from Rattle.box_tree.specs.Items use key
+from Rattle.box_tree.types use Item
+from Rattle.box_tree.crate.proofs.Leasts use Shows
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists, lists_keep
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Mapping, Runs, RunsUntil, Steps, Turn
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.List use List, [], filter_map, ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌≢◌
+from std.Option use Option, none, some
+use std.Option as Options
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A C : Type 0} (h : A → Option C) where
+  nothing_left : filter_map h [] ≡ []
+  unfolding filter_map
+  nothing_left = refl
+
+  skips : (x : A) (list : List A) → h x ≡ none → filter_map h (x ∷ list) ≡ filter_map h list
+  unfolding filter_map
+  skips x list is = grind
+
+  takes : (x : A) (y : C) (list : List A) → h x ≡ some y → filter_map h (x ∷ list) ≡ y ∷ filter_map h list
+  unfolding filter_map
+  takes x y list is = grind
+
+-- `SeeksMapped`, with one variable for each use of the contract of the closure.
+abbrev pub Pulls {ℓ} : {S A C F : Type 0} (steps : Steps {ℓ} S A) (misses : Turn {ℓ} F (Unit {0}) A)
+    (Hits : F → A → Option C → Mapping S F → Type ℓ) → Steps {ℓ} (Mapping S F) C
+Pulls steps misses Hits before it after =
+    RunsUntil steps misses before.source before.function tt after.source
+      (λ f _. Lift {0, ℓ} ((it ≡ none) × (after.function ≡ f)))
+      λ f _ x. (it ≢ none) × Hits f x it after
+
+mod _ {ℓ} {S A C F : Type 0} {steps : Steps {ℓ} S A} {source : S} {list : List A} {function : F} where
+  pub pulled : (h : A → Option C) {misses : Turn {ℓ} F (Unit {0}) A} {Hits : F → A → Option C → Mapping S F → Type ℓ} {it : Mapping S F}
+      → it ≡ record { source = source; function = function }
+      → Lists steps (λ x. x) source list
+      → ((x : A) (g : F) → misses function tt x tt g → (g ≡ function) × (none ≡ h x))
+        × ((x : A) (y : Option C) (g : Mapping S F) → Hits function x y g → (g.function ≡ function) × (y ≡ h x))
+      → Lists (Pulls steps misses Hits) (λ x. x) it (filter_map h list)
+  pulled h {misses} {Hits} is lists (fails, gives) =
+      let passed_over =
+        λ (before : Mapping S F) (all : List A) (same : before.function ≡ function) (has : lists.Has before.source all)
+          (rest : S) (f : F) (runs : Runs steps misses before.source before.function tt rest f tt).
+          lists_keep lists (λ later g _. (g ≡ function) × (filter_map h later ≡ filter_map h all)) has (same, refl)
+            (λ x later f _ g _ held turned.
+              let (still, nothing) = fails x g (subst (λ f. misses f tt x tt g) held.0 turned) in
+              (still, sym (skips h x later (sym nothing)) ∙ held.1))
+            runs in
+      record {
+        Has = λ at left. (at.function ≡ function) × (all : List A) × lists.Has at.source all × (left ≡ filter_map h all);
+        starts = (ap (λ at. at.function) is, list, subst (λ at. lists.Has at.source list) (sym is) lists.starts, refl);
+        gives = λ before _ x after (same, all, has, is_kept) (rest, f, _, runs, how).
+            let (later, has_later, (still, skipped)) = passed_over before all same has rest f runs in
+            elim how [
+              | inl ended ↦ absurd (grind only ended.1.lower.0)
+              | inr (y, step, (_, called)) ↦
+                  let (others, has_others, parts) = lists.gives rest later y after.source has_later step in
+                  let (keeps, found) = gives y (some x) after (subst (λ g. Hits g y (some x) after) still called) in
+                  (filter_map h others, (keeps, others, has_others, refl),
+                    is_kept ∙ sym skipped ∙ ap (filter_map h) parts ∙ takes h y x others (sym found))
+            ];
+        ends = λ before _ after (same, all, has, is_kept) (rest, f, _, runs, how).
+            let (later, has_later, (_, skipped)) = passed_over before all same has rest f runs in
+            elim how [
+              | inl ended ↦ is_kept ∙ sym skipped ∙ ap (filter_map h) (lists.ends rest later after.source has_later ended.0) ∙ nothing_left h
+              | inr found ↦ absurd (found.2.0 refl)
+            ];
+      }
+
+abbrev pub get_box : {B : Type 0} → List B → ℕ → Option (RefValue B)
+get_box boxes i = Options.map (λ b. record { now = b }) (get_elem? boxes i)
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  pub shown : (boxes : List B) (is : List ℕ) → ((p i : ℕ) → HasAt is p i → CleanAt low high boxes i)
+      → Shows boxes is (filter_map (get_box boxes) is)
+  shown boxes [] _ = subst (Shows boxes []) (sym (nothing_left (get_box boxes))) tt
+  shown boxes (i ∷ is) clean =
+      let (b, at) = has_some boxes i (clean 0 i refl).0 in
+      subst (Shows boxes (i ∷ is)) (sym (takes (get_box boxes) i (record { now = b }) is (ap (Options.map (λ b. record { now = b })) at)))
+        (at, shown boxes is λ p j at. clean (suc p) j at)
