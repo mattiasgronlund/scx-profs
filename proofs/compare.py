@@ -457,6 +457,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 198. `let c = |g: fn(A) -> R, ..| { B };` with the calls `c(|q| E0, ..)`, `c(|q| E1, ..)` is `let c = |n: usize, ..| { let g = |q: A| -> R { match n { 0 => E0, .., _ => E } }; B };` with the calls `c(0, ..)`, `c(1, ..)`. The numbers
     are those of the calls in the order of the text, and there are two calls or more. So `g` calculates the `E` of the call. The closures, the uses of `g` and the name `n` are as in rule 197. `c` and `g` have one binding each. Each
     use of `c` is a call after its `let`, with such a closure as its first argument.
+199. `const _: T = E;` in Rust gives no name, and the compiler only runs `E`. So it can stop a build, and it has no other effect. `E` has no `impl`, no attribute, no `unsafe`, and no macro but `assert!`, `debug_assert!` and `matches!`: an `impl` in it is one of
+    the whole program. A unit that compares the file still names it (rule 108), or it is in `Not proved`.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -992,7 +994,10 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
                 out.append(Item(kind, owner + name, ts[start:i], (start, i)))
                 out[-1].odd, out[-1].total = [show(a) for a in attributes], False
                 continue
-        i = find(ts, (P[";"],) if generic and kind in ("const", "type") else (P[";"], P["{"]), i)
+        unnamed = kind == "const" and name == "_"  # rule 199
+        i = find(ts, (P[";"],) if unnamed or generic and kind in ("const", "type") else (P[";"], P["{"]), i)
+        if unnamed and not without_effect(ts[start:i]):
+            raise Differs(f"a `const _` can have an effect outside it: {show(ts[start:i][:12])}")
         if kind == "fn" and rattle:
             while of_contract(ts, i, generic):
                 i = find(ts, (P["{"], P[";"]) if generic else (P["{"],), end(ts, i))
@@ -1036,6 +1041,12 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
             x.odd = [*odd, *x.odd]
         out += inner
     return out
+
+
+def without_effect(ts):  # rule 199
+    """Whether a `const _` only has code that the compiler runs: no item in it is of the whole program, and each macro is one of `core` that checks."""
+    calls = {ts[k][1] for k in range(len(ts) - 1) if ts[k][0] == "id" and ts[k] not in KEYWORDS and ts[k + 1] == ("p", "!")}
+    return calls <= {"assert", "debug_assert", "matches"} and not any(word(k) in ts for k in ("impl", "macro_rules", "extern", "static", "unsafe", "include")) and P["#"] not in ts
 
 
 # What a file of a generic unit can have. `scope` gives the errors for the forms inside.
@@ -2027,17 +2038,17 @@ def table(unit, file, name, rattle):
 
 # The crates of SCX that a unit can have files of. In a full name, `crate` is `scx-num`, and the others have their own name. Each
 # one after `scx-num` depends on it, and `scx-num` depends on none of them.
-SCX_CRATES = ("scx-num", "scx-algo", "scx-mass")
+SCX_CRATES = ("scx-num", "scx-algo", "scx-nurbs", "scx-nurbs-surface", "scx-mass")
 OTHER_CRATES = tuple(c.replace("-", "_") for c in SCX_CRATES[1:])
 
 
 def module(path):
     """The name of the module that a file is, in Rust or in Rattle."""
-    of, crate, rest = re.fullmatch(r"(?:crates/scx-(\w+)|proofs/(\w+))/src/(.*)\.r[st]", path).groups()
+    of, crate, rest = re.fullmatch(r"(?:crates/scx-([\w-]+)|proofs/(\w+))/src/(.*)\.r[st]", path).groups()
     parts = [x for x in rest.split("/") if x not in ("lib", "mod")]
     if of and f"scx-{of}" not in SCX_CRATES:
         raise Differs(f"`{path}` is not a file of {', '.join(SCX_CRATES)}")
-    return "::".join([crate or ("crate" if of == "num" else f"scx_{of}"), *parts])
+    return "::".join([crate or ("crate" if of == "num" else f"scx_{of.replace('-', '_')}"), *parts])
 
 
 def linked(units):
@@ -2547,7 +2558,7 @@ def has_algo(scx):
 
 def parents(path):
     """The files whose `mod` lines lead to the file `path`, from `lib.rs`: `a/mod.rs` or `a.rs` for `a/b.rs`."""
-    src, rest = re.fullmatch(r"(crates/scx-\w+/src/)(.*)\.rs", path).groups()
+    src, rest = re.fullmatch(r"(crates/scx-[\w-]+/src/)(.*)\.rs", path).groups()
     parts = rest.split("/")
     if parts[-1] in ("lib", "mod"):
         parts.pop()
@@ -6316,6 +6327,14 @@ def ordered(cargo):
             raise Differs(f"`{SCX_CRATES[n]}` depends on {', '.join(sorted(of))}, so the order of the crates is not the one of `SCX_CRATES`")
 
 
+def is_read(text, generic):
+    """Whether the parser gives the import of `text` and no item of a `const _`."""
+    try:
+        return [x.kind for x in items(text, False, generic) if x.name != "_"] == ["use"]
+    except Differs:
+        return False
+
+
 def is_ordered(cargo):
     try:
         ordered(cargo)
@@ -10009,10 +10028,21 @@ SEES = {  # The modules that can give each one a type.
     "scx-mass/src/lone": ["scx-mass/src/lone"],
 }
 _ON_NUM = '[package]\nname = "x"\n[dependencies]\nscx-num = { path = "../scx-num" }\n'
-ORDERS = (  # The texts of the three `Cargo.toml`, and whether the order of the crates is the one of `SCX_CRATES`.
-    (("[dependencies]\n", _ON_NUM, _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n'), True),
-    (("", _ON_NUM + '\n[dev-dependencies]\nscx-testkit = { path = "../scx-testkit" }\n', _ON_NUM + "scx-algo.workspace = true\n"), True),
-    (("", _ON_NUM + 'scx-mass = { path = "../scx-mass" }\n', _ON_NUM), False),
+UNNAMED = (  # Files, and whether rule 199 reads them.
+    ("const _: () = { const fn ok<T: Send + Sync>() {} ok::<Flat>(); ok::<Wide<3>>(); }; pub use flat::Flat;", True),
+    ('const _: () = assert!(A <= B, "text"); pub use flat::Flat;', True),
+    ("const _: () = { let mut n = 0; while !(n == 3) { assert!(matches!(n, 0..3)); n += 1; } }; pub use flat::Flat;", True),
+    ("const _: () = { impl Drop for Flat { fn drop(&mut self) {} } }; pub use flat::Flat;", False),
+    ("const _: () = { made!(Flat); }; pub use flat::Flat;", False),
+    ("const _: () = { #[path = \"x.rs\"] mod x; }; pub use flat::Flat;", False),
+    ("const _: () = { ok::<Flat>(); } pub use flat::Flat;", False),
+)
+ORDERS = (  # The texts of each `Cargo.toml`, and whether the order of the crates is the one of `SCX_CRATES`.
+    (("[dependencies]\n", _ON_NUM, _ON_NUM, _ON_NUM, _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n'), True),
+    (("", _ON_NUM + '\n[dev-dependencies]\nscx-testkit = { path = "../scx-testkit" }\n', _ON_NUM, _ON_NUM, _ON_NUM + "scx-algo.workspace = true\n"), True),
+    (("", _ON_NUM, _ON_NUM, _ON_NUM + 'scx-nurbs = { path = "../scx-nurbs" }\n', _ON_NUM), True),
+    (("", _ON_NUM, _ON_NUM + 'scx-nurbs-surface = { path = "../scx-nurbs-surface" }\n', _ON_NUM, _ON_NUM), False),
+    (("", _ON_NUM + 'scx-mass = { path = "../scx-mass" }\n', _ON_NUM, _ON_NUM, _ON_NUM), False),
     (("", _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n', _ON_NUM), False),
     (("", _ON_NUM + "[dependencies.scx-curve]\nworkspace = true\n", _ON_NUM), False),
     (("[target.'cfg(unix)'.dependencies]\nscx-algo = \"1\"\n", _ON_NUM, _ON_NUM), False),
@@ -13038,6 +13068,8 @@ def examples():
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
     methods_ += [sorted(q[7:-3] for q in seen[f"crates/{p}.rs"]) == sorted(want) for p, want in SEES.items()]
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")
+    methods_ += [is_read(text, generic) == fine for text, fine in UNNAMED for generic in (False, True)]
+    print(f"self-test of the rule 199: {2 * len(UNNAMED)} texts, {methods_[-2 * len(UNNAMED):].count(False)} errors")
     methods_ += [is_ordered(cargo) == fine for cargo, fine in ORDERS]
     print(f"self-test of the order of the crates: {len(ORDERS)} texts, {methods_[-len(ORDERS):].count(False)} errors")
     return all([*(example(*x) for x in every), *methods_])

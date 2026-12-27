@@ -2,17 +2,20 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌ as ◌≤ℕ◌
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.core.specs.Sequences.Array use Steps
-from Rattle.interval.specs use Above, IsFinite, cmax
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirstRef, Zipping
+from Rattle.interval.specs use Above, IsFinite, cmax, grown_up
 from Rattle.interval.specs.Holding use AtMost
 from Rattle.interval.specs.Reals use from_above
+from Rattle.krawczyk.crate.proofs.MatrixLoops use NextBoth
 from Rattle.krawczyk.crate.proofs.MatrixSizes use cmax_limits, raised, worst_real
 from Rattle.krawczyk.specs.Lemmas.Weighed use Inverses, solution_within
 from Rattle.krawczyk.crate.proofs.ScaledSums use above_made, above_product, quotient_is
-from Rattle.krawczyk.specs.Scaled use Positive, Positives, Radii
+from Rattle.krawczyk.specs.Scaled use Positive, Positives, Radii, SizeAt, cmax_nan, most, most_over
 from Rattle.krawczyk.specs.Vectors use Matrix, Points
 use Prim.Native.Nat as Nat
 from RattleFloats.Ieee use Float, binary64, div, down, up, fin, finite, inf, is_nan, is_sign_negative, lt, mul, nan, round
-from RattleFloats.Proofs.FloatOps use Made, div_made, round_gives
+from RattleFloats.Proofs.FloatOps use Made, div_made, mul_made, round_gives
+from RattleFloats.Proofs.Fractions use zero-//
 from RattleFloats.Proofs.Shapes use Shape, Shape-round
 from RattleFloats.Tracking use tests
 from RattleFloats.Proofs.Real use rat-mul, rat_nonneg, rat_reflects, ℝ_algebra, ≤_refl
@@ -21,7 +24,10 @@ from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, �
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use largest, signed, val
 from RattleIntegers.Integer use pos
+from RattleOwnership.References use RefValue
+from native.Compare use is_eq
 from native.List use get_elem?, length, replicate
+use native.Nat as NatLaws
 from std.Option use Option, none, some, some_inj
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from reals.Dedekind use ℝ
@@ -36,7 +42,7 @@ from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
 from reals.Solver.Order use abs_nonneg
 from std.Bool use Bool, cond, false, false≢true, true
 from std.HLevel use ⊥_prop
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -95,32 +101,52 @@ cmax_number a b p q = go (lt a b)
     go true = q
     go false = p
 
+zero_is : val (fin false 0 (pos 0)) ≡ Q.𝟘
+unfolding val Q.◌*◌ Q.◌//◌
+zero_is = refl
+
+zero_limit : AtMost (fin false 0 (pos 0)) 𝟘
+unfolding AtMost
+zero_limit = lin (of_≡ (ap (rat {R = ℝ}) zero_is)) (reify atom) unfold follows in tt
+
 mod _ (b : List Float) where
-  -- `rho` limits what one of the first `k` numbers of the list limits.
+  -- `rho` is a number, it is not below 0, and it limits what one of the first `k` numbers of the list limits.
   abbrev pub Limits : (rho : Float) (k : ℕ) → Type 1
-  Limits rho k = ((i : ℕ) (v : Float) → HasAt b i v → is_nan v ≡ false)
-      → (is_nan rho ≡ false) × ((i : ℕ) (v : Float) → i < k → HasAt b i v → (z : ℝ) → AtMost v z → AtMost rho z)
+  Limits rho k = (is_nan rho ≡ false) × AtMost rho 𝟘
+      × ((i : ℕ) (v : Float) → i < k → HasAt b i v → (z : ℝ) → SizeAt v z → AtMost rho z)
 
   pub limits_none : Limits (fin false 0 (pos 0)) 0
-  limits_none _ = (refl, λ i v below. absurd (omega only below))
+  limits_none = (refl, zero_limit, λ i v below. absurd (omega only below))
 
   pub limits_next : (rho v r : Float) (k : ℕ) → HasAt b k v → r ≡ cmax rho v → Limits rho k → Limits r (suc k)
-  limits_next rho v r k at is before numbers =
-      let (number, limits) = before numbers in
-      let v_number = numbers k v at in
-      let worst = worst_real rho v _ (cmax_limits rho v number v_number) in
-      subst (λ r. (is_nan r ≡ false) × ((i : ℕ) (v : Float) → i < suc k → HasAt b i v → (z : ℝ) → AtMost v z → AtMost r z))
-        (sym is)
-        ( cmax_number rho v number v_number
-        , λ i u less at_u z held.
-            let cases : (i < k) ⊎ (i ≡ k) = omega in
-            elim cases [
-              | inl l ↦ worst z (inl (limits i u l at_u z held))
-              | inr e ↦ worst z (inr (subst (λ u. AtMost u z) (one u (subst (λ i. HasAt b i u) e at_u)) held))
-            ] )
+  limits_next rho v r k at is (number, low, limits) = go (is_nan v) refl
     where
       one : (u : Float) → HasAt b k u → u ≡ v
       one u at_u = cc
+      go : (lost : Bool) → is_nan v ≡ lost → Limits r (suc k)
+      go true lost = subst (λ r. Limits r (suc k)) (sym (is ∙ cmax_nan rho v lost))
+        ( number, low
+        , λ i u less at_u z size.
+            let cases : (i < k) ⊎ (i ≡ k) = omega in
+            elim cases [
+              | inl l ↦ limits i u l at_u z size
+              | inr e ↦
+                  let same : u ≡ v = one u (subst (λ i. HasAt b i u) e at_u) in
+                  subst (AtMost rho) (sym (size.1 (ap is_nan same ∙ lost))) low
+            ] )
+      go false v_number =
+          let worst = worst_real rho v _ (cmax_limits rho v number v_number) in
+          subst (λ r. Limits r (suc k)) (sym is)
+            ( cmax_number rho v number v_number
+            , worst 𝟘 (inl low)
+            , λ i u less at_u z size.
+                let cases : (i < k) ⊎ (i ≡ k) = omega in
+                elim cases [
+                  | inl l ↦ worst z (inl (limits i u l at_u z size))
+                  | inr e ↦
+                      let same : u ≡ v = one u (subst (λ i. HasAt b i u) e at_u) in
+                      worst z (inr (subst (λ u. AtMost u z) same (size.0 (ap is_nan same ∙ v_number))))
+                ] )
 
 -- rho / gap, moved up, limits each weighed size of the solution.
 pub radius_limits : (n : ℕ) (x b D W : Points) (C : Matrix) (q : ℝ) (rho gap s : Float) → Inverses n D W → Positive gap
@@ -153,14 +179,13 @@ radius_limits n x b D W C q rho gap s units (g_fin, g₊) most sizes rows fixed 
 -- The radii of the maximum norm
 pub plain_radii : (n k : ℕ) (mags : List Float) (rho gap s : Float) → length mags ≡ n → n ≤ℕ k → Limits mags rho k → Above (div binary64 rho gap) s
     → (r : List Float) → ((j : ℕ) (v : Float) → HasAt r j v → (j < n) × (v ≡ s)) → Radii n mags gap none r
-plain_radii n k mags rho gap s long most_done limits above r all x b D C q ones sizes gap₊ most rows fixed j v at =
+plain_radii n k mags rho gap s long most_done (_, _, limit) above r all x b D C q ones sizes gap₊ most rows fixed j v at =
     let (below, is) = all j v at in
-    let (_, limit) = limits (λ i v at. (sizes i v at).0) in
     let units : Inverses n D (λ _. 𝟙) = λ i _.
           (subst (λ d. 𝟘 ≤ d) (sym (ones i)) one₊, one₊, to_≡ (lin (of_≡ (ones i)) (reify atom) unfold follows in tt)) in
     let starts : (i : ℕ) → i < n → AtMost rho (abs (b i) * 𝟙) = λ i l.
           let (u, at_u) = has_some mags i omega in
-          lower_real rho _ (abs (b i)) (limit i u (omega (l, most_done)) at_u _ (sizes i u at_u).1) (lin tt (reify atom) unfold follows in tt) in
+          lower_real rho _ (abs (b i)) (limit i u (omega (l, most_done)) at_u _ (sizes i u at_u)) (lin tt (reify atom) unfold follows in tt) in
     subst (λ v. AtMost v (abs (x j))) (sym is)
       (lower_real s _ (abs (x j) * 𝟙)
         (radius_limits n x b D (λ _. 𝟙) C q rho gap s units gap₊ most starts rows fixed above j below)
@@ -227,7 +252,7 @@ quotient_number (inf true) _ _ _ _ _ held = absurd held
 quotient_number (nan _ _ _) _ is _ _ _ _ = absurd (false≢true (sym is))
 
 -- A number moved up is a number, but for -inf.
-kept_number : (x u : Float) → ((T (is_nan x) → ⊥) → T (is_nan u) → x ≡ inf true)
+pub kept_number : (x u : Float) → ((T (is_nan x) → ⊥) → T (is_nan u) → x ≡ inf true)
     → is_nan x ≡ false → ¬ (x ≡ inf true) → is_nan u ≡ false
 kept_number x u lost is above = refused (is_nan u) (λ h. above (lost (λ t. subst T is t) h))
   where
@@ -236,46 +261,75 @@ kept_number x u lost is above = refused (is_nan u) (λ h. above (lost (λ t. sub
     refused false _ = refl
 
 mod _ (b d : List Float) where
-  -- Each number of the list limits a size.
-  abbrev pub Sizes : Type 1
-  Sizes = (i : ℕ) (v : Float) → HasAt b i v → (is_nan v ≡ false) × ((z : ℝ) × (𝟘 ≤ z) × AtMost v z)
-
-  -- `rho` limits each of the first `k` sizes over its scale.
+  -- For positive scales: `rho` is a number, it is not below 0, and it limits each of the first `k` sizes over its scale.
   abbrev pub LimitsOver : (rho : Float) (k : ℕ) → Type 1
-  LimitsOver rho k = Positives d → Sizes
-      → (is_nan rho ≡ false) × ((i : ℕ) (v c : Float) → i < k → HasAt b i v → HasAt d i c
-          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → AtMost v y → AtMost rho (y * w))
+  LimitsOver rho k = Positives d
+      → (is_nan rho ≡ false) × AtMost rho 𝟘 × ((i : ℕ) (v c : Float) → i < k → HasAt b i v → HasAt d i c
+          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → 𝟘 ≤ y → SizeAt v y → AtMost rho (y * w))
 
   pub over_none : LimitsOver (fin false 0 (pos 0)) 0
-  over_none _ _ = (refl, λ i v c below. absurd (omega only below))
+  over_none _ = (refl, zero_limit, λ i v c below. absurd (omega only below))
 
   pub over_next : (rho v c u r : Float) (k : ℕ) → HasAt b k v → HasAt d k c → Above (div binary64 v c) u
       → ((T (is_nan (div binary64 v c)) → ⊥) → T (is_nan u) → div binary64 v c ≡ inf true)
       → r ≡ cmax rho u → LimitsOver rho k → LimitsOver r (suc k)
-  over_next rho v c u r k at at_c above keeps is before positives sizes =
-      let (number, limits) = before positives sizes in
-      let (v_number, (z, z₊, held)) = sizes k v at in
-      let c₊ = positives k c at_c in
-      let (q_number, above_low) = quotient_number v c v_number c₊ z z₊ held in
-      let u_number = kept_number _ u keeps q_number above_low in
-      let worst = worst_real rho u _ (cmax_limits rho u number u_number) in
-      subst (λ r. (is_nan r ≡ false) × ((i : ℕ) (v c : Float) → i < suc k → HasAt b i v → HasAt d i c
-          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → AtMost v y → AtMost r (y * w)))
-        (sym is)
-        ( cmax_number rho u number u_number
-        , λ i a e less at_a at_e y w unit w₊ held.
+  over_next rho v c u r k at at_c above keeps is before positives = go (is_nan u) refl
+    where
+      number : is_nan rho ≡ false
+      number = (before positives).0
+      low : AtMost rho 𝟘
+      low = (before positives).1
+      limits : (i : ℕ) (v c : Float) → i < k → HasAt b i v → HasAt d i c
+          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → 𝟘 ≤ y → SizeAt v y → AtMost rho (y * w)
+      limits = (before positives).2
+      one : (l : List Float) (u v : Float) → HasAt l k u → HasAt l k v → u ≡ v
+      one l u v at at_v = cc
+      at_zero : (y w : ℝ) → y ≡ 𝟘 → 𝟘 ≡ y * w
+      at_zero y w e = to_≡ (lin (multiple w (of_≡ e)) (reify atom) unfold follows in tt)
+      Next : Float → Type 1
+      Next r = (is_nan r ≡ false) × AtMost r 𝟘 × ((i : ℕ) (v c : Float) → i < suc k → HasAt b i v → HasAt d i c
+          → (y w : ℝ) → rat (val c) * w ≡ 𝟙 → 𝟘 ≤ w → 𝟘 ≤ y → SizeAt v y → AtMost r (y * w))
+      -- A quotient that `cmax` loses comes from a NaN in the list or from a number below 0, and then the size is 0.
+      no_size : is_nan u ≡ true → (y : ℝ) → 𝟘 ≤ y → SizeAt v y → y ≡ 𝟘
+      no_size lost y y₊ (held, none_) = by_kind (is_nan v) refl
+        where
+          by_kind : (kind : Bool) → is_nan v ≡ kind → y ≡ 𝟘
+          by_kind true v_lost = none_ v_lost
+          by_kind false v_number =
+              let (q_number, above_low) = quotient_number v c v_number (positives k c at_c) y y₊ (held v_number) in
+              absurd (false≢true (sym (kept_number _ u keeps q_number above_low) ∙ lost))
+      go : (lost : Bool) → is_nan u ≡ lost → Next r
+      go true lost = subst Next (sym (is ∙ cmax_nan rho u lost))
+        ( number, low
+        , λ i a e less at_a at_e y w unit w₊ y₊ size.
             let cases : (i < k) ⊎ (i ≡ k) = omega in
             elim cases [
-              | inl l ↦ worst (y * w) (inl (limits i a e l at_a at_e y w unit w₊ held))
+              | inl l ↦ limits i a e l at_a at_e y w unit w₊ y₊ size
               | inr same ↦
-                  let a_is : a ≡ v = one b k a v (subst (λ i. HasAt b i a) same at_a) at in
-                  let e_is : e ≡ c = one d k e c (subst (λ i. HasAt d i e) same at_e) at_c in
-                  worst (y * w) (inr (above_over v c u above c₊ y w (subst (λ e. rat (val e) * w ≡ 𝟙) e_is unit) w₊
-                    (subst (λ a. AtMost a y) a_is held)))
+                  let a_is : a ≡ v = one b a v (subst (λ i. HasAt b i a) same at_a) at in
+                  subst (AtMost rho) (at_zero y w (no_size lost y y₊ (subst (λ a. SizeAt a y) a_is size))) low
             ] )
-    where
-      one : (l : List Float) (k : ℕ) (u v : Float) → HasAt l k u → HasAt l k v → u ≡ v
-      one l k u v at at_v = cc
+      go false u_number =
+          let worst = worst_real rho u _ (cmax_limits rho u number u_number) in
+          subst Next (sym is)
+            ( cmax_number rho u number u_number
+            , worst 𝟘 (inl low)
+            , λ i a e less at_a at_e y w unit w₊ y₊ size.
+                let cases : (i < k) ⊎ (i ≡ k) = omega in
+                elim cases [
+                  | inl l ↦ worst (y * w) (inl (limits i a e l at_a at_e y w unit w₊ y₊ size))
+                  | inr same ↦
+                      let a_is : a ≡ v = one b a v (subst (λ i. HasAt b i a) same at_a) at in
+                      let e_is : e ≡ c = one d e c (subst (λ i. HasAt d i e) same at_e) at_c in
+                      by_kind i a y w w₊ worst (subst (λ e. rat (val e) * w ≡ 𝟙) e_is unit) (subst (λ a. SizeAt a y) a_is size) (is_nan v) refl
+                ] )
+        where
+          by_kind : (i : ℕ) (a : Float) (y w : ℝ) → 𝟘 ≤ w → ((z : ℝ) → AtMost rho z ⊎ AtMost u z → AtMost (cmax rho u) z)
+              → rat (val c) * w ≡ 𝟙 → SizeAt v y → (kind : Bool) → is_nan v ≡ kind → AtMost (cmax rho u) (y * w)
+          by_kind i a y w w₊ worst unit (_, none_) true v_lost =
+              subst (AtMost (cmax rho u)) (at_zero y w (none_ v_lost)) (worst 𝟘 (inl low))
+          by_kind i a y w w₊ worst unit (held, _) false v_number =
+              worst (y * w) (inr (above_over v c u above (positives k c at_c) y w unit w₊ (held v_number)))
 
 -- The item that gave the result `i` of a `map` whose closure does not change
 pub mapped_same {ℓ} : {S A B : Type 0} (gives : S → A → B → S → Type ℓ) (state : S)
@@ -306,15 +360,15 @@ pub scaled_radii : (n k : ℕ) (mags d : List Float) (rho gap s : Float) → len
 scaled_radii n k mags d rho gap s long long_d most_done limits above r all inside x b D C q (positives, values) sizes gap₊ most rows fixed j v at =
     let (c, at_c, moved) = all j v at in
     let below = inside j v at in
-    let (_, limit) = limits positives (λ i v at.
-          let (number, held) = sizes i v at in (number, (abs (b i), abs_nonneg ℝ_algebra (b i), held))) in
+    let (_, _, limit) = limits positives in
     let units : Inverses n D W = λ i l.
           let (u, at_u) = has_some d i omega in
           (nonneg i u at_u, W₊ i u at_u, ap (λ x. x * W i) (values i u at_u) ∙ unit_of i u at_u) in
     let starts : (i : ℕ) → i < n → AtMost rho (abs (b i) * W i) = λ i l.
           let (a, at_a) = has_some mags i omega in
           let (u, at_u) = has_some d i omega in
-          limit i a u (omega (l, most_done)) at_a at_u (abs (b i)) (W i) (unit_of i u at_u) (W₊ i u at_u) (sizes i a at_a).1 in
+          limit i a u (omega (l, most_done)) at_a at_u (abs (b i)) (W i) (unit_of i u at_u) (W₊ i u at_u) (abs_nonneg ℝ_algebra (b i))
+            (sizes i a at_a) in
     let t = radius_limits n x b D W C q rho gap s units gap₊ most starts rows fixed above j below in
     let (_, W_j, unit) = units j below in
     let t₊ : 𝟘 ≤ abs (x j) * W j = mul_nonneg _ _ (abs_nonneg ℝ_algebra (x j)) W_j in
@@ -336,3 +390,99 @@ scaled_radii n k mags d rho gap s long long_d most_done limits above r all insid
     unit_of : (i : ℕ) (u : Float) → HasAt d i u → rat (val u) * W i ≡ 𝟙
     unit_of i u at_u = ap (λ y. rat (val u) * y) (W_is i u at_u) ∙ sym (rat-mul (val u) (inv (val u)))
       ∙ ap rat (mul-inv_of_pos (val u) (positives i u at_u).1)
+
+-- ---- The radii are numbers
+
+-- What `round_up` gives for a quotient by a positive number: a number that is not below 0
+pub over_number : (rho gap s : Float) → is_nan rho ≡ false → AtMost rho 𝟘 → Positive gap → Above (div binary64 rho gap) s
+    → ((T (is_nan (div binary64 rho gap)) → ⊥) → T (is_nan s) → div binary64 rho gap ≡ inf true)
+    → (is_nan s ≡ false) × AtMost s 𝟘
+over_number rho gap s number low (g_fin, g₊) above keeps =
+    let (q_number, above_low) = quotient_number rho gap number (g_fin, g₊) 𝟘 (≤_refl _) low in
+    ( kept_number _ s keeps q_number above_low
+    , subst (AtMost s) (to_≡ (lin tt (reify atom) unfold follows in tt))
+        (above_over rho gap s above (g_fin, g₊) 𝟘 (rat (inv (val gap)))
+          (sym (rat-mul (val gap) (inv (val gap))) ∙ ap rat (mul-inv_of_pos (val gap) g₊))
+          (rat_nonneg _ (S.lin (inv-pos (val gap) g₊) (reify S.atom) unfold S.follows in tt)) low) )
+
+not_zero : (m : ℕ) → is_eq (Nat.compare (suc m) 0) ≡ false
+not_zero m = grind
+
+infinite_times : (c : Float) → Positive c → (is_nan (mul binary64 (inf false) c) ≡ false) × (¬ (mul binary64 (inf false) c ≡ inf true))
+unfolding val
+infinite_times (fin false zero e) (_, c₊) =
+    let nothing : Nat.◌*◌ zero (up e) Q.// down e ≡ Q.𝟘 = ap (λ n. n Q.// down e) (NatLaws.zero-mul (up e)) ∙ zero-// (down e) in
+    absurd (c₊ (S.lin nothing (reify S.atom) unfold S.follows in tt))
+infinite_times (fin false (suc m) e) _ =
+    let same : mul binary64 (inf false) (fin false (suc m) e) ≡ inf false =
+          ap (λ b. cond b (nan false true 0) (inf false)) (not_zero m) in
+    (ap is_nan same, λ bad. false≢true (ap is_sign_negative (sym same ∙ bad)))
+infinite_times (fin true m e) (_, c₊) =
+    absurd (c₊ (S.lin (//_nonneg (Nat.◌*◌ m (up e)) (down e)) (reify S.atom) unfold S.follows in tt))
+infinite_times (inf _) (bad, _) = absurd bad
+infinite_times (nan _ _ _) (bad, _) = absurd bad
+
+-- A number that is not below 0, times a scale, is a number, and it is not -inf.
+pub product_number : (s c : Float) → is_nan s ≡ false → Positive c → AtMost s 𝟘
+    → (is_nan (mul binary64 s c) ≡ false) × (¬ (mul binary64 s c ≡ inf true))
+unfolding AtMost
+product_number (fin s m e) c _ (c_fin, c₊) held =
+    let v = fin s m e in
+    let v₊ : Q.𝟘 Q.≤ val v = rat_reflects _ _ (lin held (reify atom) unfold follows in tt) in
+    made_number _ (val v Q.* val c) (mul_made binary64 v c tt c_fin) (product_nonneg (val v) (val c) v₊ c₊)
+  where
+    product_nonneg : (a c : ℚ) → Q.𝟘 Q.≤ a → 0 Q.// 1 Q.< c → Q.𝟘 Q.≤ a Q.* c
+    product_nonneg a c a₊ c₊ = S.lin (a₊ S.✕ c₊) (reify S.atom) unfold S.follows in tt
+product_number (inf false) c _ positive _ = infinite_times c positive
+product_number (inf true) _ _ _ held = absurd held
+product_number (nan _ _ _) _ is _ _ = absurd (false≢true (sym is))
+
+-- ---- The formula
+
+-- A `map` whose closure keeps its state and gives `f`
+pub mapped_list {ℓ} : {S A B : Type 0} (gives : S → A → B → S → Type ℓ) (f : A → B) (state : S)
+    → ((a : A) (b : B) (after : S) → gives state a b after → (after ≡ state) × (b ≡ f a))
+    → (items : List A) (results : List B) → Steps gives state items results → results ≡ map f items
+mapped_list gives f state is [] [] _ = refl
+mapped_list gives f state is [] (_ ∷ _) bad = absurd bad.lower
+mapped_list gives f state is (_ ∷ _) [] bad = absurd bad.lower
+mapped_list gives f state is (item ∷ items) (result ∷ results) (next, made, more) =
+    let (same, gives_f) = is item result next made in
+    ap (λ r. r ∷ results) gives_f
+      ∙ ap (λ l. f item ∷ l) (mapped_list gives f state is items results (subst (λ s. Steps gives s items results) same more))
+
+-- The steps of the two loops: the largest of what is left stays the same.
+pub most_next {ℓ} : (rho r : Float) (it after : List Float) (m : Float) (result : Option (RefValue Float)) (item : RefValue Float)
+    → most rho it ≡ m → Lifted {ℓ} YieldsFirstRef it result after → result ≡ some item
+    → r ≡ cmax rho item.now → most r after ≡ m
+most_next rho r it after m result item same step is found =
+    let p = subst (λ x. Lifted YieldsFirstRef it x after) is step in
+    ap (λ r. most r after) found ∙ sym (ap (most rho) p.lower) ∙ same
+
+pub most_end {ℓ} : (rho : Float) (it after : List Float) (m : Float) (result : Option (RefValue Float))
+    → most rho it ≡ m → Lifted {ℓ} YieldsFirstRef it result after → result ≡ none → rho ≡ m
+most_end rho it after m result same step is =
+    let p = subst (λ x. Lifted YieldsFirstRef it x after) is step in
+    sym (ap (most rho) p.lower.0) ∙ same
+
+pub over_step {ℓ} : (rho u r : Float) (it after : Zipping (List Float) (List Float)) (m : Float)
+    (result : Option (RefValue Float × RefValue Float)) (item : RefValue Float × RefValue Float)
+    → most_over rho it.left it.right ≡ m → NextBoth {ℓ} it result after → result ≡ some item
+    → u ≡ grown_up (div binary64 item.0.now item.1.now) → r ≡ cmax rho u → most_over r after.left after.right ≡ m
+over_step rho u r it after m result item same step is moved found =
+    let (p, q) = subst (λ x. NextBoth it x after) is step in
+    ap (λ r. most_over r after.left after.right) (found ∙ ap (cmax rho) moved)
+      ∙ sym (ap (λ l. most_over rho l it.right) p.lower ∙ ap (most_over rho (item.0.now ∷ after.left)) q.lower) ∙ same
+
+pub over_end {ℓ} : (rho : Float) (it after : Zipping (List Float) (List Float)) (m : Float)
+    (result : Option (RefValue Float × RefValue Float))
+    → most_over rho it.left it.right ≡ m → NextBoth {ℓ} it result after → result ≡ none → rho ≡ m
+over_end rho it after m result same step is =
+    ends it (subst (λ x. NextBoth it x after) is step) ∙ same
+  where
+    no_right : (l : List Float) → most_over rho l [] ≡ rho
+    no_right [] = refl
+    no_right (_ ∷ _) = refl
+    ends : (it : Zipping (List Float) (List Float)) → NextBoth {ℓ} it none after → rho ≡ most_over rho it.left it.right
+    ends it (inl (e, _)) = sym (ap (λ l. most_over rho l it.right) e.lower.0)
+    ends it (inr (_, _, e)) = sym (ap (most_over rho it.left) e.lower.0 ∙ no_right it.left)
