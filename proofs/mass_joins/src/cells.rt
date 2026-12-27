@@ -1,0 +1,246 @@
+//! The joins that the cells of the enclosure read: `curve_joins` of `crates/scx-mass/src/breaks.rs`, and of
+//! `crates/scx-mass/src/enclose.rs` the part of `piece_ends` and of `build` that makes and keeps the lists, `Engine::joins`, and the part of
+//! `Engine::span` that takes a cell apart at its joins.
+
+use super::{Joins, Real, joins, within};
+use super::knots::KnotVector;
+
+ghost { from native.List use get_elem? };
+
+/// A 3-D curve seen through a chart. It is a NURBS curve if `nurbs`. Its knots are moved by the shift of the parameter already.
+pub struct OnChart {
+    nurbs: bool,
+    moved: Vec<Real>,
+    degree: usize,
+}
+
+impl OnChart {
+    #[total]
+    pub fn knots(&self) -> Option<(&[Real], usize)>
+        ensures { elim result [ Some r ↦ (self.now.nurbs ≡ true) × (r.0.now ≡ self.now.moved) × (r.1 ≡ self.now.degree) | None ↦ self.now.nurbs ≡ false ] }
+    {
+        if self.nurbs { Some((&self.moved, self.degree)) } else { None }
+    }
+}
+
+/// `Curve2` of `scx_curve`: `Nurbs` has the knots only, and `Smooth` is each other kind.
+pub enum Curve2 {
+    Nurbs(KnotVector),
+    OnChart(OnChart),
+    Smooth,
+}
+
+/// What a piece of a loop runs along.
+#[derive(Clone, Copy)]
+pub enum Path<'a> {
+    /// A pcurve.
+    Curve(&'a Curve2),
+    /// A straight path.
+    Segment,
+}
+
+/// A piece of a face's boundary over `[lo, hi]`, counted with `sign`.
+#[derive(Clone, Copy)]
+pub struct Piece<'a> {
+    pub path: Path<'a>,
+    pub lo: Real,
+    pub hi: Real,
+    pub sign: Real,
+}
+
+/// A use's strip: its pcurve over `[lo, hi]`.
+#[derive(Clone, Copy)]
+pub struct Strip<'a> {
+    pub pcurve: &'a Curve2,
+    pub lo: Real,
+    pub hi: Real,
+}
+
+/// A face as the enclosure reads it.
+pub struct FaceData<'a> {
+    pub pieces: Vec<Piece<'a>>,
+    pub strips: Vec<Strip<'a>>,
+    /// Each piece's joins, and each strip's.
+    pub piece_joins: Vec<Joins>,
+    pub strip_joins: Vec<Joins>,
+}
+
+/// What a cell covers.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// A Taylor cell of the order `order`.
+    Span { face: usize, piece: usize, order: usize },
+    /// A strip's piece.
+    Strip { face: usize, strip: usize },
+    /// A whole column of a piece on a net.
+    Column { face: usize, piece: usize },
+}
+
+/// A cell.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub kind: Kind,
+    pub t0: Real,
+    pub t1: Real,
+}
+
+/// `curve_breaks`, each with how smooth the trim is across it: a NURBS curve of degree
+/// `p` is `C^(p - m)` across a knot of multiplicity `m` (`0` when `m >= p`), a rational
+/// one too, its numerator and weight each being so.
+#[total]
+pub fn curve_joins(c: &Curve2, lo: Real, hi: Real) -> Vec<(Real, usize)>
+    ensures { specs.TrimJoins c.now lo hi result }
+{
+    match c {
+        Curve2::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
+        // Its smoothness is its 3D curve's, at the parameter moved by its shift (which
+        // keeps the knots' order).
+        Curve2::OnChart(o) => o
+            .knots()
+            .map_or_else(Vec::new, |(knots, degree)| joins(&knots, degree, lo, hi)),
+        _ => Vec::new(),
+    }
+}
+
+/// A proved bracket `[lo, hi]` about a piece's crossing of a break line at the column end `at`.
+#[derive(Clone, Copy)]
+pub struct Bracket {
+    pub at: Real,
+    pub lo: Real,
+    pub hi: Real,
+}
+
+/// A piece's column ends, and apart its own joins (its trim's knots, see [`curve_joins`])
+/// and the proved brackets about its crossings of the break lines (sorted by `at`).
+type ColumnEnds = (Vec<Real>, Joins, Vec<Bracket>);
+
+/// A surface. `crossed` is the part of `piece_ends` that does not read the joins: the ends of the piece, and its crossings of the break
+/// lines with their brackets.
+pub trait Crossed: Copy {
+    fn crossed(self, p: &Piece<'_>, prove: bool) -> (Vec<Real>, Vec<Bracket>);
+}
+
+/// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins.
+#[partial]
+pub fn piece_ends<S: Crossed>(s: S, p: &Piece<'_>, prove: bool) -> ColumnEnds
+    ensures { specs.PieceJoins p.now result.1 }
+{
+    let joins = match p.path {
+        Path::Curve(c) => curve_joins(c, p.lo, p.hi),
+        Path::Segment { .. } => Vec::new(),
+    };
+    let (ends, brackets) = s.crossed(p, prove);
+    (ends, joins, brackets)
+}
+
+/// The part of `build` that keeps the joins of one face.
+#[partial]
+pub fn keep_joins<S: Crossed>(s: S, f: &mut FaceData<'_>)
+    ensures { specs.Keeps f.old f.new }
+{
+    let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p, true)).collect();
+    let strips: Vec<ColumnEnds> = f
+        .strips
+        .iter()
+        .map(|st| {
+            let p = Piece {
+                path: Path::Curve(st.pcurve),
+                lo: st.lo,
+                hi: st.hi,
+                sign: 1.0,
+            };
+            piece_ends(s, &p, false)
+        })
+        .collect();
+    let (piece_ends, strip_ends) = (pieces, strips);
+    // Also where every join is asked for: `merge_close` may have dropped one.
+    f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
+    f.strip_joins = strip_ends.into_iter().map(|(_, j, _)| j).collect();
+}
+
+/// The part of `Engine::slivers` that finds what is left of a cell `[t0, t1]` between the brackets about its ends.
+#[total]
+pub fn left(b0: Option<Bracket>, b1: Option<Bracket>, cell: (Real, Real)) -> Option<(Real, Real)>
+    ensures { specs.Apart cell.0 cell.1 → specs.PartOfCell cell result }
+{
+    let (t0, t1) = cell;
+    let (mut ta, mut tb) = (t0, t1);
+    let mut parts = Vec::with_capacity(2);
+    if let Some(b) = b0 {
+        let e = b.hi.min(t1);
+        if t0 < e {
+            parts.push((t0, e));
+            ta = e;
+        }
+    }
+    if let Some(b) = b1 {
+        let e = b.lo.max(t0);
+        if e < t1 {
+            parts.push((e, t1));
+            tb = e;
+        }
+    }
+    if ta >= tb || ta.is_nan() || tb.is_nan() || parts.is_empty() {
+        return None;
+    }
+    Some((ta, tb))
+}
+
+/// The runs of a span cell between its joins of a smoothness below `n`: `rest` is the part of the cell that `Engine::slivers` leaves.
+#[total]
+pub fn runs(joins: &[(Real, usize)], n: usize, cell: (Real, Real), rest: Option<(Real, Real)>) -> Vec<(Real, Real)>
+    ensures { result ≡ specs.runs_of joins.now n cell rest }
+{
+    let mut cuts: Vec<Real> = joins
+        .iter()
+        .filter(|j| j.1 < n)
+        .map(|j| j.0)
+        .collect();
+    let (mut t0, mut t1) = cell;
+    if let Some((ta, tb)) = rest {
+        (t0, t1) = (ta, tb);
+        cuts.retain(|&c| t0 < c && c < t1);
+    }
+    let mut parts = Vec::new();
+    let mut from = t0;
+    for to in cuts.iter().copied().chain([t1]) {
+        parts.push((from, to));
+        from = to;
+    }
+    parts
+}
+
+/// The faces of `Engine`.
+pub struct Engine<'a> {
+    pub faces: Vec<FaceData<'a>>,
+}
+
+impl<'a> Engine<'a> {
+    #[total]
+    fn face(&self, i: usize) -> Option<&FaceData<'a>>
+        ensures { elim result [ Some f ↦ get_elem? self.now.faces i ≡ Some f.now | None ↦ get_elem? self.now.faces i ≡ None ] }
+    {
+        self.faces.get(i)
+    }
+
+    /// The trim's joins strictly inside a cell: where a coarse column (laid across some of
+    /// a traced trim's knots at the start) has not yet been split down to its knots, and
+    /// where a knot lies too near another column end to be one (`merge_close`).
+    #[total]
+    pub fn joins(&self, c: &Cell) -> &[(Real, usize)]
+        ensures { specs.CellJoins self.now c.now result.now }
+    {
+        let (face, list, i) = match c.kind {
+            Kind::Span { face, piece, .. } | Kind::Column { face, piece } => (face, false, piece),
+            Kind::Strip { face, strip } => (face, true, strip),
+        };
+        let joins = self.face(face).and_then(|f| {
+            if list {
+                f.strip_joins.get(i)
+            } else {
+                f.piece_joins.get(i)
+            }
+        });
+        joins.map_or(&[], |j| within(j, c.t0, c.t1))
+    }
+}
