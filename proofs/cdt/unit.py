@@ -178,11 +178,22 @@ UNIT = Unit(
         " the error `Lost`. `check_size` counts only the points. If there are names, and the triangles cover each place one time, `Lost` is impossible"
         " (`Declines` in `specs/Meshes.antt`, `Halts` in `specs/Refine.antt`). `Triangulation::new` gives such a mesh, and the other functions keep it",
         "`refine_kept`, `refine_kept_observing`: the angles of a triangle with a side below 2^-300 or above 2^300, and of each triangle when the sine of the rule"
-        " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error",
+        " is below 2^-100. For the other triangles, `AngledSines` in `specs/LastAngles.antt` gives the exact angle with a limit for the rounding error."
+        " It says nothing when this limit is above 1: for a triangle that is almost flat, or with coordinates above 2^45 times its longest side",
         "`refine_kept`, `refine_kept_observing`: a centre that the region refused is refused also in the last mesh, if `encroaches` has no rounding error."
         " With the rounding this is false: a second call with the same rule can add this centre. The proof is about the mesh at the test",
         "`encroaches`: the answer when a coordinate is above 2^400, or when each difference of the coordinates is below 2^-400. For the other points,"
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
+        "`Lenient::Yes`: which segments stay. `Drawn` in `specs/Walks.antt` permits that each segment is absent."
+        " The Rust text says that only a segment, or a part of it, that crosses a segment already kept is absent",
+        "`CdtError::Crossing`: that two segments cross. The contracts say only that the triangulation is not lenient",
+        "The budget: how many units a call uses, and that `Exhausted` comes only after all units are used."
+        " The contracts say that the units left do not become more, and that the error has the limit of the budget",
+        "`triangulate`: that the order of the points and of the segments does not change the triangles",
+        "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
+        " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
+        " the point (1 + 2^-50, 1 + 2^-50) gives `Outside`",
+        "`Triangulation::new_cached`: what the cache holds after the call, and the number that `reused` gives",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
     ),
