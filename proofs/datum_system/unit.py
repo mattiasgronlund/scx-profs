@@ -104,6 +104,6 @@ UNIT = Unit(
     closures={("lib", "stop_turn"): ("by_direction = |direction: UnitVec3| -> DatumResult<Option<Seated>>",)},
     complete=("place",),
     not_proved=(
-        "a bound for the angle between a way and the result of `Way::unit`: the contract gives the formula",
+        "a bound for the distance from the frame to the exact one: the contracts limit the roundings of each `Way::over`, `Way::length` and `Way::unit`",
     ),
 )
