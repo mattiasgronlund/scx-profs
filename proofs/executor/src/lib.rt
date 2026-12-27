@@ -1,0 +1,194 @@
+//! Where the work of a parallel site runs: `crates/scx-algo/src/executor.rs`.
+//!
+//! The types and the functions follow the Rust file line by line.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+use core::num::NonZeroUsize;
+use std::cell::HasKey;
+use std::sync::KeyedMutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub trait Executor: Sync {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync));
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Serial;
+
+impl Executor for Serial {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+        for i in 0..n {
+            f(i);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scoped {
+    workers: NonZeroUsize,
+}
+
+impl Scoped {
+    #[total]
+    pub const fn new(workers: NonZeroUsize) -> Self
+        ensures { result.workers ≡ workers }
+    {
+        Self { workers }
+    }
+
+    #[total]
+    pub const fn workers(&self) -> NonZeroUsize
+        ensures { result ≡ self.now.workers }
+    {
+        self.workers
+    }
+}
+
+impl Executor for Scoped {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+        let threads = self.workers.get().min(n);
+        if threads <= 1 {
+            Serial.scope(n, f);
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let work = || loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            f(i);
+        };
+        std::thread::scope(|s| {
+            for _ in 1..threads {
+                if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                    break;
+                }
+            }
+            work();
+        });
+    }
+}
+
+/// `f(i)` for each `i` in `0..n`, run by `executor`, in index order. `None` when the
+/// executor did not call some item (a broken executor).
+///
+/// The proof knows nothing of `executor`: the promise holds for each one.
+pub fn map<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
+    executor: &dyn Executor,
+    n: usize,
+    f: F,
+) -> Option<Vec<T>>
+    requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
+    ensures { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
+{
+    let slots: Slots<'_, T, F> = Slots { f: &f, all: (0..n).map(|i| Slot::new(i, &f)).collect() };
+    executor.scope(n, &|i| {
+        if let Some(slot) = slots.get(i) {
+            slot.set(slots.call(i)).ok();
+        }
+    });
+    slots.all.into_iter().map(Slot::into_inner).collect()
+}
+
+/// The contract of the function of `map`, for the invariants of the types below.
+trait Gives<T> {
+    ghost accepts: { Self → ℕ → Type 0 };
+    ghost gives: { Self → ℕ → T → Type 0 };
+}
+
+impl<T, F: Fn<0>(usize) -> T> Gives<T> for F {
+    ghost accepts = { F-Fn.pre };
+    ghost gives = { F-Fn.post };
+}
+
+/// The slots of one call of `map`, with the function that it calls.
+#[derive(Drop)]
+#[keyed_by(Gives)]
+struct Slots<'a, T, F: Gives<T>> {
+    f: &'a F,
+    all: Vec<Slot<'a, T, F>>,
+    ghost keyed: { (i : ℕ) (slot : _) → get_elem? all i ≡ Some slot → (slot.cell.first.index ≡ i) × (slot.cell.first.f.now ≡ f.now) },
+    ghost accepts: { (i : ℕ) → i < length all → F-Gives.accepts f.now i },
+}
+
+impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
+    /// `self.all.get(i)`. A closure sees this fact, but not the invariant of `self`.
+    #[total]
+    fn get(&self, i: usize) -> Option<&Slot<'a, T, F>>
+        ensures inside { (slot : _) → result ≡ Some slot → i < length self.now.all }
+        ensures keyed {
+            (slot : _) → result ≡ Some slot →
+              (slot.now.cell.first.index ≡ i) × (slot.now.cell.first.f.now ≡ self.now.f.now)
+        }
+    {
+        self.all.get(i)
+    }
+
+    /// `f(i)`.
+    fn call(&self, i: usize) -> T
+        requires { i < length self.now.all }
+        ensures { F-Fn.post self.now.f.now i result }
+    {
+        (self.f)(i)
+    }
+}
+
+/// A `OnceLock` that knows its item: what it holds is what `f` gives for `index`.
+#[derive(Drop)]
+#[keyed_by(Gives)]
+struct Slot<'a, T, F: Gives<T>> {
+    cell: KeyedMutex<Held<'a, T, F>>,
+}
+
+#[derive(Drop)]
+#[keyed_by(Gives)]
+struct Held<'a, T, F: Gives<T>> {
+    index: usize,
+    f: &'a F,
+    value: Option<T>,
+    ghost is_right: { (it : T) → value ≡ Some it → F-Gives.gives f.now index it },
+}
+
+impl<'a, T, F: Gives<T>> HasKey for Held<'a, T, F> {
+    ghost Key = { ℕ × F };
+    ghost key = { λ held. (held.index, held.f.now) };
+}
+
+impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
+    fn new(index: usize, f: &'a F) -> Self
+        ensures { (result.cell.first.index ≡ index) × (result.cell.first.f.now ≡ f.now) }
+    {
+        Slot { cell: KeyedMutex::new(Held { index, f, value: None }) }
+    }
+
+    /// The value comes back if there is one already.
+    fn set(&self, value: T) -> Result<(), T>
+        requires { F-Gives.gives self.now.cell.first.f.now self.now.cell.first.index value }
+    {
+        self.cell.with(|held|
+            requires { F-Gives.gives held.old.f.now held.old.index value }
+            ensures { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+        {
+            if held.value.is_some() {
+                return Err(value);
+            }
+            held.value = Some(value);
+            Ok(())
+        })
+    }
+
+    fn into_inner(self) -> Option<T>
+        ensures { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
+    {
+        self.cell.with(|held|
+            ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures right { (it : T) → result ≡ Some it → F-Gives.gives held.old.f.now held.old.index it }
+        {
+            held.value.take()
+        })
+    }
+}

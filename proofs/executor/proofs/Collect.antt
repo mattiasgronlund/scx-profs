@@ -1,0 +1,76 @@
+-- What `collect` gives for `map`: a list where each value belongs to its item.
+from RattleGenerated.Prelude use ThisTarget
+mod Collect ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from, then_drains
+from Rattle.core.specs.Traits.Iterator use AddsSome, Collects, Drains, Mapping, Maps, Pushes, StartsAs, Steps, Takes
+from native.List use get_elem?, length, length-map
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `ys` has one value for each item of `xs`, and `R` is true for each pair.
+abbrev pub Pairs : {A B : Type 0} (R : A → B → Type 0) → List A → List B → Type 0
+Pairs {A} R xs ys =
+    (length ys ≡ length xs)
+    × ((i : ℕ) (y : _) → get_elem? ys i ≡ some y → (x : A) × (get_elem? xs i ≡ some x) × R x y)
+
+pairs_cons : {A B : Type 0} (R : A → B → Type 0) (x : A) (y : B) (xs : List A) (ys : List B)
+    → R x y → Pairs R xs ys → Pairs R (x ∷ xs) (y ∷ ys)
+pairs_cons R x y xs ys r (same, at) =
+    (ap suc same, λ i it is. elim i as (λ i. get_elem? (y ∷ ys) i ≡ some it → (a : _) × (get_elem? (x ∷ xs) i ≡ some a) × R a it) [
+      | zero ↦ λ is. (x, refl, subst (R x) (grind only is) r)
+      | suc i ↦ λ is. at i it is
+    ] is)
+
+-- An iterator that calls a function on each item: `R` is true for each item and its result.
+pub maps_pairs {ℓ} : {S A F B : Type 0} (steps : Steps {ℓ} S A) (post : F → A → B → F → Type ℓ)
+    (Holds : F → Type 0) (R : A → B → Type 0)
+    → ((f : F) (x : A) (y : B) (g : F) → Holds f → post f x y g → Holds g × R x y)
+    → (before : Mapping S F) (ys : List B)
+    → Holds before.function
+    → Drains (Maps steps post) before ys
+    → (xs : List A) × Drains steps before.source xs × Pairs R xs ys
+maps_pairs _ _ _ _ _ _ [] _ (after, ends) = ([], (after.source, ends.0), (refl, λ i y is. absurd (grind only is)))
+maps_pairs steps post Holds R acts before (y ∷ ys) holds (next, (x, step, called), others) =
+    let (keeps, gives) = acts before.function x y next.function holds called in
+    let (xs, rest, pairs) = maps_pairs steps post Holds R acts next ys keeps others in
+    (x ∷ xs, (next.source, step, rest), pairs_cons R x y xs ys gives pairs)
+
+-- The item at `i` of a range is its start plus `i`.
+pub count_at : (start count i x : ℕ) → get_elem? (count_from start count) i ≡ some x → x ≡ start + i
+count_at _ zero _ _ is = absurd (grind only is)
+count_at start (suc _) zero _ is = grind only is
+count_at start (suc count) (suc i) x is = let later = count_at (start + 1) count i x is in omega only later
+
+mod _ {A : Type 0} where
+  takes_some : (before : List A) (xs : List (Option A)) (after : List A)
+      → Takes (AddsSome Pushes) (some before) xs (some after)
+      → (ys : List A) × (xs ≡ map some ys) × (after ≡ before ++ ys)
+  takes_some before [] after same = ([], refl, grind only (same, append-nil before))
+  takes_some before (none ∷ _) _ (_, (never, _), _) = absurd (grind only never)
+  takes_some before (some x ∷ xs) after (next, (longer, (pushed, _), is), others) =
+      let (ys, same, all) = takes_some longer xs after
+        (subst (λ it. Takes (AddsSome Pushes) it xs (some after)) is others) in
+      (x ∷ ys, ap (λ it. some x ∷ it) same,
+        all ∙ ap (λ it. it ++ ys) pushed ∙ append_assoc before [ x ] ys)
+
+  -- A `collect` into an `Option` that gives a list: each item was `Some`, and the list has their values.
+  pub collects_some {ℓ} : {S : Type 0} (steps : Steps {ℓ} S (Option A)) (source : S) (items : List A)
+      → Collects (AddsSome Pushes) steps (StartsAs some (λ it. it ≡ some [])) source (some items)
+      → Drains steps source (map some items)
+  collects_some _ _ _ (inl never) = absurd (grind only never)
+  collects_some steps source items
+      (inr (_, _, so_far, (first, xs, (start, started, wrapped), yields, takes), inl (ends, result))) =
+      let empty : start ≡ [] = grind only started in
+      let (ys, same, all) = takes_some start xs items
+        (subst (λ it. Takes (AddsSome Pushes) (some start) xs it) (sym result)
+          (subst (λ it. Takes (AddsSome Pushes) it xs so_far) wrapped takes)) in
+      let equal : ys ≡ items = sym (all ∙ ap (λ it. it ++ ys) empty) in
+      subst (Drains steps source) (same ∙ ap (map some) equal) (then_drains steps source xs yields ends)
+  collects_some _ _ _ (inr (_, _, some _, _, inr (some _, _, (_, (_, never), _)))) = absurd (grind only never)
+  collects_some _ _ _ (inr (_, _, some _, _, inr (none, _, (_, never)))) = absurd (grind only never)
+  collects_some _ _ _ (inr (_, _, none, _, inr (_, _, (_, never)))) = absurd (grind only never)
