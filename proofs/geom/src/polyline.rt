@@ -1,0 +1,82 @@
+//! Places along a polyline by length: `crates/scx-algo/src/geom/polyline.rs`.
+//!
+//! `simplify`, `loop_turn`, `simplify_indices` and `stop_between` of that file are not here.
+
+use core::num::MaybeNan;
+
+use vectors::{FloatTests, Point3};
+
+use crate::{MINUS_ZERO, ZERO};
+use crate::num_line::segment_point_distance;
+
+type Real = MaybeNan<f64>;
+
+// Each point with the next one and their distance, in order.
+#[total]
+fn pieces(line: &[Point3]) -> impl Iterator<Item = (Point3, Point3, Real)> + Drop + '_
+    ensures { result ≡ record { source = record { left = line.now; right = record { source = line.now; count = 1 } }; function = record { } } }
+{
+    line.iter()
+        .zip(line.iter().skip(1))
+        .map(|p| ensures { result ≡ (p.0.now, p.1.now, specs.step p.0.now p.1.now) } {
+            let (a, b) = p;
+            (*a, *b, a.distance(*b))
+        })
+}
+
+// The sum of the distances from the first, exactly when it is above 0 and finite.
+#[total]
+fn length(line: &[Point3]) -> Option<Real>
+    ensures { result ≡ specs.path_length line.now }
+{
+    let total: Real = pieces(line).map(|(_, _, l)| l).fold(MINUS_ZERO, |sum, l| sum + l);
+    (total > 0.0 && total.is_finite()).then_some(total)
+}
+
+// The point at the length `t × total`, exactly when the path has a length and `t` is finite; an end for `t` outside `0..1`.
+#[total]
+pub fn point_at(line: &[Point3], t: Real) -> Option<Point3>
+    ensures { result ≡ specs.point_at line.now t }
+{
+    let total = length(line)?;
+    if !t.is_finite() {
+        return None;
+    }
+    if t <= 0.0 {
+        return line.first().copied();
+    }
+    if t >= 1.0 {
+        return line.last().copied();
+    }
+    let goal = total * t;
+    let mut before = ZERO;
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 && before + l >= goal {
+            return Some(a.lerp(b, (goal - before) / l));
+        }
+        before += l;
+    }
+    line.last().copied()
+}
+
+// The part of the first piece with the least gap; at most 1. `None` exactly for no length or a gap that is not finite.
+#[total]
+pub fn nearest_part(line: &[Point3], at: Point3) -> Option<Real>
+    ensures { result ≡ specs.nearest_part line.now at }
+{
+    let total = length(line)?;
+    let (mut before, mut best) = (ZERO, None::<(Real, Real)>);
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 {
+            let (gap, part) = segment_point_distance(a, b, at);
+            if !gap.is_finite() {
+                return None;
+            }
+            if best.is_none_or(|(least, _)| gap < least) {
+                best = Some((gap, before + part * l));
+            }
+        }
+        before += l;
+    }
+    best.map(|(_, along)| (along / total).min(1.0))
+}

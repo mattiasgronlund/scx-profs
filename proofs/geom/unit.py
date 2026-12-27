@@ -23,6 +23,7 @@ UNIT = Unit(
         "plane": f"{GEOM}/plane.rs",
         "num_line": "crates/scx-num/src/line.rs",
         "polygon": f"{GEOM}/polygon.rs",
+        "polyline": f"{GEOM}/polyline.rs",
         "segment_band": f"{GEOM}/segment_band.rs",
         "math": "crates/scx-num/src/math.rs",
     },
@@ -32,11 +33,13 @@ UNIT = Unit(
         "plane_rt": "proofs/geom/src/plane.rt",
         "num_line_rt": "proofs/geom/src/num_line.rt",
         "polygon_rt": "proofs/geom/src/polygon.rt",
+        "polyline_rt": "proofs/geom/src/polyline.rt",
         "segment_band_rt": "proofs/geom/src/segment_band.rt",
     },
     others={"rt_vectors": "proofs/vectors/src/lib.rt"},
     taken={(f, n): "rt_vectors" for f in ("line_rt", "plane_rt", "num_line_rt", "polygon_rt") for n in ("EFF_ZERO", "EFF_ZERO_SQ")}
-    | {(f, n): "lib" for f in ("plane_rt", "num_line_rt", "polygon_rt", "segment_band_rt") for n in ("INFINITY", "NAN", "ONE", "TWO", "ZERO")},
+    | {(f, n): "lib" for f in ("plane_rt", "num_line_rt", "polygon_rt", "segment_band_rt") for n in ("INFINITY", "NAN", "ONE", "TWO", "ZERO")}
+    | {("polyline_rt", n): "lib" for n in ("MINUS_ZERO", "ZERO")},
     functions={
         ("line_rt", "line_line_closest_point"): "line",
         ("line_rt", "line_plane_intersect"): "line",
@@ -66,6 +69,10 @@ UNIT = Unit(
         ("polygon_rt", "triangle_decomposition"): "polygon",
         ("polygon_rt", "apex_foot"): "polygon",
         ("polygon_rt", "parallelogram_cross_vectors"): "polygon",
+        ("polyline_rt", "pieces"): "polyline",
+        ("polyline_rt", "length"): "polyline",
+        ("polyline_rt", "point_at"): "polyline",
+        ("polyline_rt", "nearest_part"): "polyline",
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
@@ -80,6 +87,7 @@ UNIT = Unit(
             "Vec3": VECTOR3,
             "sqrt": VECTOR3,
         },
+        "polyline": {"Point3": VECTOR3, "Vec3": VECTOR3, "segment_point_distance": "super::line"},
         "segment_band": {"Point2": "scx_num::vector2d", "Vec2": "scx_num::vector2d"},
         "num_line": {
             "EFF_ZERO_SQ": "crate::math",
@@ -94,7 +102,7 @@ UNIT = Unit(
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
-        " pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod segment_band;"
+        " pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
         " type Real = MaybeNan<f64>;",
         "line_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, Vec3};"
         " pub use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
@@ -106,6 +114,8 @@ UNIT = Unit(
         "polygon_rt": "use core::num::MaybeNan; use ranges::is_zero;"
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; use crate::{ONE, TWO, ZERO};"
         " type Real = MaybeNan<f64>;",
+        "polyline_rt": "use core::num::MaybeNan; use vectors::{FloatTests, Point3}; use crate::{MINUS_ZERO, ZERO};"
+        " use crate::num_line::segment_point_distance; type Real = MaybeNan<f64>;",
         "segment_band_rt": "use core::num::MaybeNan; use ranges::FloatTests; use vectors::{Point2, Vec2};"
         " use crate::{FloatOrder, ONE, ZERO}; type Real = MaybeNan<f64>;",
     },
@@ -115,6 +125,9 @@ UNIT = Unit(
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { plain(*self).total_cmp(&plain(*other)) } }",
     },
-    left_out={"num_line": ("fn in_range", "fn segment_point_angle_to_perp")},
-    complete=("line", "plane", "num_line", "polygon", "segment_band"),
+    left_out={
+        "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
+        "polyline": ("fn loop_turn", "fn simplify", "fn simplify_indices", "fn stop_between", "struct PathStop"),
+    },
+    complete=("line", "plane", "num_line", "polygon", "polyline", "segment_band"),
 )
