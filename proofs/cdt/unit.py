@@ -104,11 +104,7 @@ UNIT = Unit(
     partial=(
         ("constrain", "Cdt::visit_fan"),
         ("constrain", "Cdt::constrain"),
-        ("lib", "Triangulation::new"),
-        ("lib", "Triangulation::build"),
         ("lib", "Triangulation::split"),
-        ("lib", "triangulate"),
-        ("lib", "triangulate_as"),
     ),
     left_out={
         "cdt": (
@@ -137,7 +133,7 @@ UNIT = Unit(
         ("constrain", "Cdt::constrain"): ("cdt", "it is the same, and it calls `Cdt::legalize`"),
         ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Cdt::constrain`"),
         ("lib", "Triangulation::new"): ("cdt", "it gives no cache to `Triangulation::build`, which has no parameter for one here"),
-        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy"),
+        ("lib", "Triangulation::build"): ("cdt", "it has no parameter `cache`, because `InsertionCache::build` has no copy. The range `0..u32::MAX` stands for `0..`: `check_size` permits less than `u32::MAX` points, and the function with `0..` has no proof that it ends"),
         ("lib", "Triangulation::insert"): ("cdt", "the range `n..u32::MAX` stands for `n..`"),
         ("constrain", "Cdt::fan"): ("cdt", "the value `Pushes` with its own `impl FnMut` stands for the closure"),
         ("constrain", "Cdt::side"): ("cdt", "the values `Leaves` and `Comes` with their own `impl FnMut` stand for the closures"),
@@ -180,7 +176,6 @@ UNIT = Unit(
         "`Triangulation::new_cached`, and `Triangulation::build` with a cache: they have no copy, because they use `InsertionCache::build`",
         "`Triangulation::build`: which sides are locally Delaunay after all insertions and constraints",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
-        "`Triangulation::{new, build}`, `triangulate`, `triangulate_as`: that they end. The cause is only `(0..)` in `build`: the library of Rattle does not say that `RangeFrom::next` ends. `constrain` ends for each segment of `build`",
         "a triangulation with sides that are locally Delaunay has empty circles",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
