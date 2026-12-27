@@ -2038,6 +2038,17 @@ GAMMA_NEAR = Unit(
     table_files=("tables", "rt_tables"),
 )
 
+# The three doubles for each of the sine and the cosine.
+TERMS = Unit(
+    name="terms",
+    rust={"mod": f"{FMATH}/mod.rs"},
+    rattle={"lib": "proofs/fmath_terms/src/lib.rt"},
+    functions={("lib", "sin_cos_terms"): "mod"},
+    imports={"mod": {}},
+    fixed={},
+    heads={"lib": "use fmath_trig_last as accurate;"},
+)
+
 UNITS = (
     EXP,
     ROOTS,
@@ -2068,6 +2079,7 @@ UNITS = (
     INTERVAL,
     KRAWCZYK,
     GAMMA_NEAR,
+    TERMS,
 )
 
 # `powi`, for the SCX change that brings only its fast path. That change has all functions of `POWI`, but its slow path is older.
