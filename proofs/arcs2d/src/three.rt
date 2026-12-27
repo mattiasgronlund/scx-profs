@@ -1,0 +1,106 @@
+//! The circle through three points, and the sweep of the arc.
+//!
+//! The functions follow `crates/scx-num/src/math.rs` line by line. `specs/Three.antt` has the promises.
+
+use core::num::MaybeNan;
+
+use vectors::FloatTests;
+
+use crate::circle::{circle_centre, circle_checks, circle_parts};
+use crate::filter::{FE_GROW, FILTER_REL};
+use crate::filtered::{circle_filtered, fe_len2, fe_sub_2d};
+use crate::{ArcCircle2, ArcRefusal, ThreePointArc2, exact_len2, exact_sub_2d, rounded_once_bound};
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const TWO: Real = 2.0;
+const FOUR: Real = 4.0;
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+/// The bound on the error of the sweep of the exact path.
+const SWEEP_BOUND: Real = FOUR * EPSILON;
+
+/// The circle through `s`, `e` and `t`: its centre, its radius and the sweep (radians) of the arc
+/// from `s` to `e` that passes through `t`.
+///
+/// # Errors
+///
+/// As [`circumcentre_2d`].
+#[total]
+pub fn three_point_circle_2d(s: [Real; 2], e: [Real; 2], t: [Real; 2]) -> Result<ThreePointArc2, ArcRefusal>
+    ensures { specs.IsThreePoint s e t result }
+{
+    circle_checks(s, e, t)?;
+    three_point_filtered(s, e, t).map_or_else(|| three_point_exact(s, e, t), |found| Ok(found))
+}
+
+/// `three_point_circle_2d` past its checks, exactly in expansions, each result rounded once.
+#[total]
+fn three_point_exact(s: [Real; 2], e: [Real; 2], t: [Real; 2]) -> Result<ThreePointArc2, ArcRefusal>
+    requires { specs.Finite2 s × specs.Finite2 e × specs.Finite2 t }
+    ensures { specs.IsExactArc s e t result }
+{
+    let parts = circle_parts(s, e, t)?;
+    let c2 = exact_len2(&exact_sub_2d(e, s));
+    let da = parts.d.approx();
+    let radius = parts
+        .a2
+        .approx()
+        .mul(parts.b2.approx())
+        .mul(c2.approx())
+        .div(da.mul(da))
+        .sqrt()
+        .round();
+    if !radius.is_finite() {
+        return Err(ArcRefusal::Unrepresentable);
+    }
+    let centre = circle_centre(&parts, t)?;
+    let [ax, ay] = &parts.a;
+    let [bx, by] = &parts.b;
+    let dot = ax.mul(bx).add(&ay.mul(by));
+    let (y, x) = parts.cross.abs().approx().together(dot.neg().approx());
+    Ok(ThreePointArc2 {
+        circle: ArcCircle2 {
+            centre,
+            radius,
+            centre_bound: rounded_once_bound(centre[0]).max(rounded_once_bound(centre[1])),
+            radius_bound: rounded_once_bound(radius),
+        },
+        sweep: TWO * crate::fmath::atan2(y, x),
+        sweep_bound: SWEEP_BOUND,
+    })
+}
+
+/// `three_point_circle_2d` in `Fe`: `None` unless every result fits.
+#[total]
+fn three_point_filtered(s: [Real; 2], e: [Real; 2], t: [Real; 2]) -> Option<ThreePointArc2>
+    ensures { specs.IsFilteredArc s e t result }
+{
+    let circle = circle_filtered(s, e, t)?;
+    let c2 = fe_len2(fe_sub_2d(e, s));
+    let radius = circle.a2.mul(circle.b2).mul(c2).sqrt().div(circle.d.abs());
+    let [ax, ay] = circle.a;
+    let [bx, by] = circle.b;
+    let x = ax.mul(bx).add(ay.mul(by)).neg();
+    let y = circle.cross.abs();
+    let delta = (x.e + y.e) * FE_GROW;
+    let r = x.v.abs().max(y.v);
+    let room = (r - delta) * (ONE - FOUR * EPSILON);
+    if room.is_nan() || room <= ZERO {
+        return None;
+    }
+    let sweep = TWO * crate::fmath::atan2(y.v, x.v);
+    let sweep_bound = TWO * (delta / room * FE_GROW + EPSILON) * FE_GROW;
+    (radius.fits() && sweep_bound <= FILTER_REL * sweep).then_some(ThreePointArc2 {
+        circle: ArcCircle2 {
+            centre: circle.centre.point,
+            radius: radius.v,
+            centre_bound: circle.centre.bound,
+            radius_bound: radius.e,
+        },
+        sweep,
+        sweep_bound,
+    })
+}
