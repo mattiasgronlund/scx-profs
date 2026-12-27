@@ -36,8 +36,8 @@ UNIT = Unit(
     closures={("lib", "rectangle_frame"): ("whole = |x: Real, of: [Real; 2]| -> bool",),
               ("lib", "axis_squared_frame"): ("clean = |v: Vec3| -> Option<Vec3>", "c = |a: Real| -> Real")},
     not_proved=(
-        "`math`: all items outside the lines 865 to 1285, apart from `rad_to_deg` and `det3`",
+        "`math`: all items outside the lines 875 to 1326, apart from `rad_to_deg` and `det3`",
         "the name of the operation in the errors of `centroid_and_mean_radius`",
-        "the error value of `orthonormal_frame`",
+        "the name of the operation in the error of `orthonormal_frame` for a `y` that is not finite",
     ),
 )
