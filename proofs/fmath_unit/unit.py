@@ -38,7 +38,7 @@ UNIT = Unit(
     closures={("lib", "unit2"): ("comp = |c: Real| -> Real",)},
     not_proved=(
         "correct rounding of `unit2`: the promise is near the unit vector (relative 2^-48 on the squares)",
-        "`unit_exact` and `nearest_root` give the nearest float: the promise is at most 4 floats from the start value",
+        "`unit_exact` gives the nearest float: the promise is at most 4 floats from the start value",
     ),
     heads={
         "lib": "mod accurate; use core::num::MaybeNan;"
