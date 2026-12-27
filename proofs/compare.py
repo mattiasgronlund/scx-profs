@@ -281,6 +281,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 128. The call `Real::f(..)` is `f64::f(..)`, where `f` is in `OF_BOTH`, and the Rattle file has `type Real = MaybeNan<f64>;` with `core::num::MaybeNan`. `OF_BOTH` has
     only functions that `core` of Rattle gives in `impl MaybeNan<f64>` and Rust in `impl f64`, with the same result. The two languages look
     in the `impl` of the type before each trait, so no trait of a file changes the function. Other names, as `is_finite`, come from a trait: no rule.
+129. `rattle_only` can have a function for `f64` only if its text is in `REPLACED` of `replaced/known.py`. In Rust, a call of that name is the function of `f64`, and
+    the comparison sees only the name. The program `replaced/check.py` compares each text of `REPLACED` with the function of Rust for many
+    numbers. This is not a proof. The check is for an `impl` of each type that can be `f64`, and for a function that a trait gives such a type.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -342,6 +345,7 @@ import re
 import struct
 import sys
 
+from replaced.known import REPLACED
 from units import EXACT, EXPANDS, FMATH, LOADED, NOT_CALLED, PARTS, PASSES_ON, ROOT, TREE, UNITS, Unit
 
 FMA = 'any(target_feature = "fma", target_arch = "aarch64", target_arch = "x86_64")'
@@ -4818,6 +4822,32 @@ def only_rattle(unit, file, name, text, used):  # rule 29
     ts = [word("f64") if t == word("Real") else t for t in [*ts, P["}"]]]  # The rest of rule 1 is not for this text.
     ts, want = ([t for n, t in enumerate(x) if t != P[","] or ts_at(x, n + 1) != P["}"]] for x in (ts, toks(text)))
     equal("the text must be the one in `units.py`", values(unit, file, ts, used), values(unit, file, want, set()))
+    for x in map(with_f64, for_f64(unit, file, kind, name)):
+        if x not in [values(unit, file, toks(text), set()) for text in REPLACED]:
+            raise Differs(f"`{x[1][1]}` is a function for `f64` that only Rattle has, and `replaced/known.py` does not have its text: {show(x)}")
+
+
+def can_be_f64(unit, item):  # rule 129
+    """Whether the type of an `impl` can be `f64`: not an array, a `Vec`, an integer, or a type of the unit. A type parameter can be."""
+    first = re.match(r"[\[\w]*", item.name[1:])[0]
+    own = {x.name for f in unit.rattle for x in items(unit.text[f], True, True) if x.kind in ("struct", "enum")}
+    parameters = item.ts[1 : angles(item.ts, 1)] if ts_at(item.ts, 1) == ("p", "<") else []
+    return word(first) in parameters or first[:1] != "[" and first not in own and word(first) not in {*ZEROS, word("Vec")}
+
+
+def for_f64(unit, file, kind, name):  # rule 129
+    """The text of each function that an item of `rattle_only` gives to `f64`, with the values of the constants. `replaced/check.py` also calls this."""
+    every = [one(unit, file, kind, name)]
+    if kind == "trait":  # A function with a body in the trait: each type of an `impl` takes it.
+        every = [x for f in unit.rattle for x in items(unit.text[f], True, True) if x.kind == "impl for"]
+        every = [x for x in every if re.sub(r"<.*", "", x.name[1:-1].rpartition(" as ")[2]).split("::")[-1] == name]
+    if not any(can_be_f64(unit, x) for x in every):
+        return []
+    return [values(unit, file, Generic(x, True).plain(), set()) for x in members(unit, file, name) if x.kind == "fn"]
+
+
+def with_f64(ts):
+    return [word("f64") if t in (word("Real"), word("Self")) else t for t in ts]
 
 
 ZEROS = {**{word(n): "0" for n in ("u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize")}, word("bool"): "false"}
@@ -8083,6 +8113,37 @@ ROOTS_WRONG = (
 )
 
 
+def only_known():  # rule 129
+    """Whether a unit can have these items in `rattle_only`."""
+    out, trait, fine = [], "trait Tests: Copy { fn is_finite(self) -> bool; }", "fn is_finite(self) -> bool { self.abs() < f64::INFINITY }"
+    of_t = "impl<T: Copy> Tests for T { fn is_finite(self) -> bool { true } }"
+    texts = (  # The trait, the type of the `impl`, the `impl`, more text of the file, and whether it is refused.
+        (trait, "f64", f"impl Tests for f64 {{ {fine} }}", "", False),
+        (trait, "f64", f"impl Tests for f64 {{ {fine.replace('f64::INFINITY', 'MOST')} }}", "const MOST: Real = MaybeNan::new(f64::INFINITY);", False),
+        (trait, "Pair", f"impl Tests for Pair {{ {fine.replace('<', '>')} }}", "", False),
+        (trait, "f64", f"impl Tests for f64 {{ {fine.replace('<', '<=')} }}", "", True),
+        (trait, "f64", f"impl Tests for f64 {{ {fine.replace('f64::INFINITY', 'MOST')} }}", "const MOST: Real = MaybeNan::new(f64::MAX);", True),
+        (trait.replace("is_finite", "is_big"), "f64", f"impl Tests for f64 {{ {fine.replace('is_finite', 'is_big')} }}", "", True),
+        (trait, "T", of_t, "", True),
+        (trait, "Pair", of_t.replace("T", "Pair").replace("Pairests", "Tests"), "", True),  # Here, `Pair` is a type parameter.
+        (f"trait Tests: Copy {{ {fine.replace('<', '>')} }}", "f64", "impl Tests for f64 { }", "", True),
+        (f"trait Tests: Copy {{ {fine.replace('<', '>')} }}", "Pair", "impl Tests for Pair { }", "", False),
+    )
+    for trait, of, block, more, wrong in texts:
+        names = {("lib", "Tests"): trait, ("lib", f"<{of} as Tests>"): block}
+        rattle = " ".join([EXAMPLE.text["lib"], *(x.replace("fn ", "#[total] fn ").replace("f64 {", "Real {") for x in names.values()), more])
+        unit = dataclasses.replace(EXAMPLE, rattle_only=names, text={**EXAMPLE.text, "lib": rattle})
+        try:
+            for file, name in names:
+                only_rattle(unit, file, name, names[file, name], set())
+            out.append(not wrong)
+        except Differs as e:
+            out.append(wrong and "`replaced/known.py` does not have its text" in str(e))
+            if not out[-1]:
+                print(f"  {of}: {e}")
+    return out
+
+
 def shown_calls():
     """Whether a body of `KNOWN` can call a function of `different`."""
     real, out = [*ALL], []
@@ -8167,6 +8228,8 @@ def examples():
     print(f"self-test of the calls that a text shows: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += not_called()
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
+    methods_ += only_known()
+    print(f"self-test of `replaced/known.py`: 10 texts, {methods_[-10:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
     methods_ += [sorted(q[7:-3] for q in seen[f"crates/{p}.rs"]) == sorted(want) for p, want in SEES.items()]
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")
