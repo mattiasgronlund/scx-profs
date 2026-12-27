@@ -1,13 +1,15 @@
 -- What the functions of `ode.rs` promise. Each formula is the one that the text calculates, with rounded operations.
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
-from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 pub from RattleFloats.Ieee use finite
-from RattleFloats.Ieee use Float, add, binary64, div, is_nan, le, lt, mul, neg, of_bits, of_int, sub
+from RattleFloats.Ieee use Float, add, binary64, div, eq, is_nan, le, lt, mul, neg, of_bits, of_int, sub
 from RattleIntegers.Integer use pos
 
 from Rattle.errors.specs use Name
-from Rattle.ode.types use CashKarp
+from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, Quadrature-Type, StepEstimate
+use Rattle.core.specs.Numbers.Elementary as elementary
+from Rattle.fmath_power.specs use Within465
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
 from Rattle.ode.specs.Names use many_components, operation, operation_integrand, operation_step_control
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -219,3 +221,42 @@ Estimated {F} post y dydx x h end f f' (Ok ck) =
     × Evaluated post (stage_6 h) 5 (node x h end (ratio 7 8)) y s5 ck.samples f4 f'
     × (ck.values ≡ staged (fifth h) y ck.samples) × (all_of finite ck.values ≡ true)
     × (ck.errors ≡ map (weighted embedded_weights h) ck.samples) × (all_of finite ck.errors ≡ true)
+
+-- The result of `powf`: within a part in `2^465` of the power, before the one rounding. `a` and `b` are `x` and `y`,
+-- where a NaN can have other bits.
+abbrev pub IsPower : Float → Float → Float → Type 0
+IsPower x y result = (a : Float) × (b : Float) × (r : Float)
+    × (forget_nan_bits a ≡ x) × (forget_nan_bits b ≡ y) × Within465 (elementary.powf a b) r × (result ≡ forget_nan_bits r)
+
+-- The controls that a caller gets from the two `new`: no floor of the scale, no rounding, no rate.
+abbrev pub integrator : Float → Float → Float → OdeIntegrator
+integrator accuracy initial_step minimum_step = record {
+  accuracy = accuracy; initial_step = initial_step; minimum_step = minimum_step;
+  scale = none; estimate = StepEstimate.Embedded; rounding = none; rate = none;
+  max_steps = 10000; tiny = of_bits binary64 4247835366853742247 }
+abbrev pub quadrature : Float → Quadrature-Type
+quadrature accuracy = record { accuracy = accuracy; rounding = none; rate = none }
+
+abbrev pub if_true {ℓ} : Bool → Type ℓ → Type ℓ → Type ℓ
+if_true true A B = A
+if_true false A B = B
+
+-- The next trial step after a step `h` with the largest error ratio `errmax`: five times `h`, or less for a larger error.
+abbrev pub Next : Float → Float → Float → Type 0
+Next h errmax next = if_true (lt (of_bits binary64 4551104893276692675) errmax)
+    ((p : Float) × IsPower errmax (neg (ratio 1 5)) p × (next ≡ ratio 9 10 ⊗ h ⊗ p))
+    (next ≡ int 5 ⊗ h)
+
+-- An accepted step is one `cash_karp` of the length `taken` whose error ratio is at most 1. It ends at `end`, or at the
+-- rounded `x + taken` if a larger trial step failed first.
+abbrev pub Accepts {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    → (y dydx : List Float) (x htry end : Float) (f' : F) → Result Accepted (solve-SolveError E) → Type ℓ
+Accepts post y dydx x htry end f' (Err _) = Unit {_}
+Accepts {F} post y dydx x htry end f' (Ok step) =
+    (before : F) × (ck : CashKarp) × (errmax : Float)
+    × Estimated post y dydx x step.taken step.x before f' (Ok ck)
+    × (step.values ≡ ck.values)
+    × (step.x ≡ cond (eq step.taken htry) end (x ⊕ step.taken))
+    × (finite step.taken ≡ true)
+    × (le errmax (int 1) ≡ true)
+    × Next step.taken errmax step.next
