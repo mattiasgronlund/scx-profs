@@ -283,6 +283,7 @@ def starts(ts, i, text):
 class Item:
     def __init__(self, kind, name, ts, span):
         self.kind, self.name, self.ts, self.span = kind, name, ts, span
+        self.block = []  # The head of the `impl S` that has the item.
 
 
 CONTRACT = (word("requires"), word("ensures"))
@@ -345,7 +346,8 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
             continue
         odd = [show(a) for a in attributes if a[0][1] not in PLAIN and a not in map(toks, PLAIN_CFG)]
         inner = []
-        if generic and (kind == "trait" or kind == "impl" and ts[start + 2] != P["{"]):  # rules 27 and 28
+        own = kind == "impl" and (inherent(ts[start:head]) if generic else ts[start + 2] == P["{"])
+        if generic and (kind == "trait" or kind == "impl" and not own):  # rules 27 and 28
             if not braces:
                 raise Differs(f"a trait or an `impl` has no block: {show(ts[start:i])}")
             if kind == "impl":
@@ -354,9 +356,12 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
             out.append(Item(kind, f"{owner}{name}", ts[start:head], (start, head)))
         elif generic and kind == "fn" and not braces:
             out.append(Item("signature", f"{owner}{name}", ts[start:i], (start, i)))
-        elif kind == "impl" and ts[start + 2] == P["{"]:  # rule 16
-            inner = items_from(ts, start + 3, i - 1, rattle, f"{name}::", generic)
-            out.append(Item(kind, name, [*ts[start : start + 3], P["}"]], (start, i)))
+        elif own:  # rule 16
+            name = own[1] if generic else name
+            inner = items_from(ts, head + 1, i - 1, rattle, f"{name}::", generic)
+            out.append(Item(kind, name, [*ts[start : head + 1], P["}"]], (start, i)))
+            for x in inner:
+                x.block = ts[start:head]
         else:
             out.append(Item(kind, f"{owner}{name}" if owner else name, ts[start:i], (start, i)))
         out[-1].odd, out[-1].total = odd, [word("total")] in attributes
@@ -382,13 +387,26 @@ def ghost(ts, i):
     return j + 1, ts[i + 1][1] if named else ""
 
 
+def inherent(head):
+    """The name `S` of `impl S`, `impl<T> S<T>` or `impl S<f64>`, with `where` or not, or None for another `impl`."""
+    i = angles(head, 1) if head[1] == ("p", "<") else 1
+    if ts_at(head, i) is None or head[i][0] != "id":
+        return None
+    j = angles(head, i + 1) if ts_at(head, i + 1) == ("p", "<") else i + 1
+    return head[i] if j == len(head) or head[j] == word("where") else None
+
+
 def of_trait(head):
     """The name of `impl T for S`: `<S as T>`, where `Real` is `f64`."""
     start = angles(head, 1) if head[1] == ("p", "<") else 1
     ts = [word("f64") if t == word("Real") else t for t in head[start:]]
-    if ts.count(word("for")) != 1:
+    places, i = [], 0
+    while i < len(ts):  # `for<'a>` can be inside `<` and `>`.
+        places += [i] if ts[i] == word("for") else []
+        i = angles(ts, i) if ts[i] == ("p", "<") else i + 1
+    if len(places) != 1 or word("where") in ts:
         raise Differs(f"an `impl` has a form that no rule covers: {show(head)}")
-    k = ts.index(word("for"))
+    k = places[0]
     return f"<{spell(ts[k + 1:])} as {spell(ts[:k])}>"
 
 
@@ -1139,13 +1157,13 @@ def module(path):
 def linked(units):
     """The pairs of items that the units compare: the full name in Rust, and the one in Rattle."""
     out = set()
-    homes = {n: (module(u.rust[f]), module(u.rattle[r])) for u in units if u.generic for (r, n), f in u.structs.items()}
+    homes = {n: (module(u.rust[f]), module(u.rattle[r])) for u in units if u.generic for (r, n), f in (*u.structs.items(), *u.enums.items())}
     for u in units:
         pairs = [(f, r, n) for (r, n), f in (*u.functions.items(), *u.structs.items(), *u.enums.items(), *u.consts.items())]
         for (r, n), (f, covered, _) in u.traits.items():
             pairs += [(f, r, x) for x in (n, *(f"{n}::{m}" for m in covered))]
         for _, n in u.functions:  # `S::f` is also a name of `<S as T>::f`.
-            made = re.fullmatch(r"<(\w+) as .*>::(\w+)", n)
+            made = re.fullmatch(r"<(\w+)(?:<.*>)? as .*>::(\w+)", n)
             if made and made[1] in homes:
                 a, b = homes[made[1]]
                 out.add((f"{a}::{made[1]}::{made[2]}", f"{b}::{made[1]}::{made[2]}"))
@@ -1415,11 +1433,17 @@ def in_braces(ts, i):  # rule 35
     return [*ts[i:j], P["{"], *scan(ts[j:k], in_braces), P["}"]], k
 
 
+def own_value(part):
+    """Whether a parameter is `self`, `mut self`, `&self`, `&mut self`, `&'a self` or `&'a mut self`."""
+    rest = part[1 + (ts_at(part, 1) is not None and part[1][0] == "p" and part[1][1][0] == "'") :] if part[:1] == [P["&"]] else part
+    return rest in (toks("self"), toks("mut self"))
+
+
 class Generic:
     """The parts of a function, or of a function of a trait that has no body. In Rattle, without what only the proof reads."""
 
     def __init__(self, item, rattle):
-        ts, self.name = item.ts, item.name
+        ts, self.name, self.block, self.patterns = item.ts, item.name, item.block, []
         i = 1 if ts[0] == word("const") else 0
         self.start = ts[: i + 2]  # `fn f` or `const fn f`
         if self.start[i] != word("fn"):
@@ -1433,8 +1457,12 @@ class Generic:
         self.params = []
         for part in type_split(ts[j + 1 : k - 1], P[","]):
             mut = part[:1] == [word("mut")]
-            if part in (toks("self"), toks("&self")) and not self.params:  # rule 16
+            if not self.params and own_value(part):  # rule 16
                 self.params.append((word("self"), part))
+            elif part and part[0] in (P["("], P["["]) and ts_at(part, end(part, 0)) == P[":"]:  # A pattern
+                k_ = end(part, 0)
+                self.patterns.append(part[:k_])
+                self.params.append((("pattern", show(part[:k_])), part[k_ + 1 :]))
             elif part:
                 if len(part) < 3 + mut or part[mut][0] != "id" or part[mut + 1] != P[":"]:
                     raise Differs(f"a parameter of `{item.name}` is not known: {show(part)}")
@@ -1459,9 +1487,13 @@ class Generic:
         inner = [t for t in self.body or [] if t in ITEMS]
         if inner:  # It can hide a constant or a function of the file.
             raise Differs(f"the body of `{item.name}` has an item: {show(inner[:1])}")
-        for names in [[p for p, _ in self.params], *bindings(self.body or [])]:
+        for names in [self.bound(), *bindings(self.body or [])]:
             if {word("pow2"), word("FloatCast")} & set(names):  # The rules use these names.
                 raise Differs(f"`{item.name}` gives another meaning to `pow2` or `FloatCast`")
+
+    def bound(self):
+        """The names that the parameters bind, with the other tokens of their patterns."""
+        return [*(p for p, _ in self.params), *sum(self.patterns, [])]
 
     def levels(self):  # rule 25
         """Takes out the level `l` of the logic: `<level l, ..>` and `where l >= 1, logic l`."""
@@ -1521,7 +1553,7 @@ class Generic:
                 raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(c)}")
             name, self.body = c[1], self.body[7:]
             near = [t for i, t in enumerate(self.body) if ts_at(self.body, i - 1) in (P["."], P["::"]) or ts_at(self.body, i + 1) == P["::"]]
-            if name in self.local or name in near or any(name in x for x in ([p for p, _ in self.params], *bindings(self.body))):
+            if name in self.local or name in near or any(name in x for x in (self.bound(), *bindings(self.body))):
                 raise Differs(f"`{self.name}` gives another meaning to `{name[1]}`")
             self.local[name] = ("k", c[5][1], c[3][1])
             self.body = [self.local.get(t, t) for t in self.body]
@@ -1535,7 +1567,7 @@ class Generic:
         if not fine or name[0] != "id" or not re.fullmatch(r"[A-Z][A-Z0-9_]+", name[1]) or name in self.local:
             raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(self.body[: stop + 1])}")
         uses = [i for i, t in enumerate(rest) if t == name]
-        if not uses or name in [p for p, _ in self.params] or not all(
+        if not uses or name in self.bound() or not all(
             starts(rest, i + 1, ".contains(") and ts_at(rest, i - 1) == BAR for i in uses
         ):
             raise Differs(f"`{self.name}` uses `{name[1]}` in a form that no rule covers")
@@ -1544,7 +1576,7 @@ class Generic:
 
     def every(self):
         """All tokens apart from the name, with a `;` after each part: `bool` and `!` of two parts are not a macro."""
-        parts = [*self.types, *(x for p, t in self.params for x in ([p], t)), self.result, *self.where, self.body or []]
+        parts = [self.block, *self.types, *self.patterns, *(x for p, t in self.params for x in ([p], t)), self.result, *self.where, self.body or []]
         return sum(([*x, P[";"]] for x in parts), [])
 
     def plain(self):
@@ -1553,7 +1585,7 @@ class Generic:
         def listed(parts):
             return sum(([P[","], *x] for x in parts), [])[1:]
 
-        if self.heads or self.local:
+        if self.heads or self.local or self.patterns:
             raise Differs(f"the text of `{self.name}` has a form that no rule covers here")
         ts = [*self.start]
         if self.types:
@@ -1632,7 +1664,7 @@ def whole_casts(f, body, ts, i):  # rule 36
         """Whether the only binding of `name` is `let name` and then `form`."""
         found = [n for n in range(len(body)) if body[n] == word("let") and ts_at(body, n + 1) == name]
         bound = sum(name in x for x in bindings(body))
-        return bound == len(found) == 1 and name not in [p for p, _ in f.params] and form(body[found[0] + 2 :])
+        return bound == len(found) == 1 and name not in f.bound() and form(body[found[0] + 2 :])
 
     def product(ts):
         return len(ts) > 4 and ts[0] == P["="] and ts[1] in floats and ts[2] == ("p", "*") and ts[3] in floats and ts[4] == P[";"]
@@ -1758,13 +1790,14 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     def listed(parts):
         return sum(([*x, P[","]] for x in parts), [])
 
+    same("the heads of the `impl` blocks", a.block, b.block)
     same("the first words", a.start, b.start)
     same("the type parameters", listed(a.types), listed(b.types))
     same("the types of the parameters", listed(t for _, t in a.params), listed(t for _, t in b.params))
     same("the types of the results", a.result, b.result)
     same("the bounds after `where`", listed(a.where), listed(b.where))
     same("the bodies", a.body or [], b.body or [], (a, b))
-    names = {x[x[0] == word("const")][1] for x in a.types}
+    names = {x[x[0] == word("const")][1] for x in (*a.types, *type_names(a.block))}
     for f in (rust_file, file):
         hidden = names & set(found_in(unit, f))
         if hidden:
@@ -1774,6 +1807,11 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         raise Differs("`Drop` or `Unconditional` is not the one of `core`")
     same_names(unit, file, rust_file, name, a.every(), b.every(), used)
     methods(unit, a.body or [])
+
+
+def type_names(block):
+    """The type parameters of `impl<T: A, const N: usize> ..`."""
+    return [x for x in type_split(block[2 : angles(block, 1) - 1], P[","]) if x] if block[1:2] == [("p", "<")] else []
 
 
 UNCONDITIONAL = "core::marker::Unconditional"
