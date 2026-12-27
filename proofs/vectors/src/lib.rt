@@ -11,6 +11,10 @@
 use core::num::MaybeNan;
 use core::ops::{Add, AddAssign, Deref, Div, DivAssign, Mul, Neg, Sub, SubAssign};
 
+ghost {
+    from RattleIeee.Float use Float
+};
+
 type Real = MaybeNan<f64>;
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
@@ -21,16 +25,32 @@ pub const EFF_ZERO_SQ: Real = 1.0e-24;
 pub const EFF_ZERO_SQRT: Real = 1.0e-6;
 pub const BIG_DOUBLE: Real = 1.0e20;
 
+/// The part of `crates/scx-num/src/error.rs` that `make_unit_ortho_vectors` gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Invalid {
+    NoDirection,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum NumError {
+    InvalidInput { operation: &'static str, reason: Invalid },
+}
+
+pub type Result<T, E = NumError> = core::result::Result<T, E>;
+
 /// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
 pub trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
+    ghost finite_bits: { Self → Bool };
 
     fn is_finite(self) -> bool
-        ensures { result ≡ true ↔ Finite self };
+        ensures { result ≡ true ↔ Finite self }
+        ensures bits { result ≡ finite_bits self };
 }
 
 impl FloatTests for Real {
     ghost Finite = { specs.IsFinite };
+    ghost finite_bits = { specs.finite };
 
     #[total]
     #[inline]
@@ -212,6 +232,7 @@ impl<T> Point3<T> {
 #[total]
 fn finite(x: Real, y: Real, z: Real) -> bool
     ensures { result ≡ true ↔ specs.IsFinite x × specs.IsFinite y × specs.IsFinite z }
+    ensures bits { result ≡ (specs.finite x && specs.finite y && specs.finite z) }
 {
     x.is_finite() && y.is_finite() && z.is_finite()
 }
@@ -378,6 +399,7 @@ impl Vec3 {
     #[total]
     pub fn is_finite(self) -> bool
         ensures { result ≡ true ↔ specs.FiniteV self }
+        ensures bits { result ≡ specs.is_finite self }
     {
         finite(self.x, self.y, self.z)
     }
@@ -401,6 +423,13 @@ impl Vec3 {
     #[total]
     #[inline]
     pub fn normalized(self) -> Option<UnitVec3>
+        // `None` exactly for a vector that is too short or has no direction, else its unit vector.
+        ensures formula {
+            elim result [
+                | Some r ↦ (specs.has_unit self ≡ true) × (r.field-0 ≡ specs.unit self)
+                | None ↦ specs.has_unit self ≡ false
+            ]
+        }
         // With a finite square: `None` exactly when the square is below 1e-24.
         ensures usual {
             specs.IsFinite (specs.length_squared self) → elim result [
@@ -436,6 +465,7 @@ impl Vec3 {
                 | None ↦ ¬ specs.HasDirection self
             ]
         }
+        ensures bits { elim result [ | Some r ↦ specs.has_direction self ≡ true | None ↦ specs.has_direction self ≡ false ] }
     {
         self.length_and_unit().map(|(_, unit)| unit)
     }
@@ -461,6 +491,7 @@ impl Vec3 {
                 | None ↦ ¬ specs.HasDirection self
             ]
         }
+        ensures bits { elim result [ | Some r ↦ specs.has_direction self ≡ true | None ↦ specs.has_direction self ≡ false ] }
     {
         let scale = self.max_dimension();
         if !(self.is_finite() && scale > 0.0) {
@@ -539,6 +570,73 @@ impl Vec3 {
         let eye_vec_diff = base_point + self - eye_point;
         eye_vec_diff * (eye_plane_diff.dot(plane_normal) / eye_vec_diff.dot(plane_normal))
             - eye_point_diff * (eye_plane_diff.dot(plane_normal) / eye_point_diff.dot(plane_normal))
+    }
+
+    // The error exactly when `normalized` gives `None`, else the frame.
+    #[total]
+    pub fn make_unit_ortho_vectors(self, y_reference: Option<Self>) -> Result<[UnitVec3; 3]>
+        ensures {
+            elim result [
+                | Ok frame ↦ (specs.has_unit self ≡ true)
+                    × elim y_reference [
+                        | Some y ↦ specs.IsFrame frame (specs.unit self) (specs.third_toward (specs.unit self) y)
+                        | None ↦ specs.IsFrame frame (specs.unit self) (specs.third (specs.unit self))
+                    ]
+                | Err _ ↦ specs.has_unit self ≡ false
+            ]
+        }
+    {
+        let x_axis = self.normalized().ok_or(NumError::InvalidInput {
+            operation: "geom::vector3d::Vec3::make_unit_ortho_vectors",
+            reason: Invalid::NoDirection,
+        })?;
+        let frame = |z_axis: UnitVec3| {
+            let y_axis = UnitVec3(z_axis.cross(*x_axis).unit_or_z());
+            [x_axis, y_axis, z_axis]
+        };
+        if let Some(z_axis) = y_reference
+            .and_then(Self::normalized)
+            .map(|y_ref| x_axis.cross(*y_ref))
+            .filter(|z_axis| z_axis.length_squared() > EFF_ZERO_SQ)
+            .and_then(Self::normalized)
+        {
+            return Ok(frame(z_axis));
+        }
+        // If made it to here choose arbitrary axis. A unit `x` is square to `(0,1,0)` or
+        // `(0,0,1)` within rounding, so one of the two crosses has length.
+        let mut z_axis = x_axis.cross(Self::Y);
+        if z_axis.length_squared() < EFF_ZERO_SQ {
+            z_axis = x_axis.cross(Self::Z);
+        }
+        Ok(frame(UnitVec3(z_axis.unit_or_z())))
+    }
+
+    #[total]
+    pub fn rotate_vec_about_axis(self, axis: Self, ang_rad: Real) -> Self
+        ensures {
+            (c : Float) × (s : Float) × specs.IsCos ang_rad c × specs.IsSin ang_rad s
+            × (result ≡ specs.rotated self (specs.unit_or_z axis) c s)
+        }
+    {
+        let cos: Real = MaybeNan::new(f64::from_bits(fmath_trig::cos(f64::from_bits(ang_rad.to_bits())).to_bits()));
+        let sin: Real = MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(ang_rad.to_bits())).to_bits()));
+
+        // avoid errors - unitize the input (status ignored)
+        let z = axis.unit_or_z();
+
+        // Get the component perp to the rotation axis
+        let dot = self.dot(z);
+        let mut x = self - dot * z;
+        let x_len = x.length();
+        if x_len < EFF_ZERO {
+            return self;
+        }
+        x /= x_len;
+
+        // get component perp to rotate and x axes
+        let y = z.cross(x);
+
+        x_len * cos * x + x_len * sin * y + dot * z
     }
 }
 
