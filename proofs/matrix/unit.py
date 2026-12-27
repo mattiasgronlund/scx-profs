@@ -8,15 +8,18 @@ METHODS = (
     "compute_3x3_eigen_vectors",
 )  # fmt: skip
 
+SHAPES = ("from_row_major", "num_rows", "num_columns", "as_slice", "set_size")
+
 UNIT = Unit(
     name="matrix",
     generic=True,
     rust={"matrix": "crates/scx-num/src/matrix.rs", "math": "crates/scx-num/src/math.rs"},
-    rattle={"lib": "proofs/matrix/src/lib.rt"},
+    rattle={"lib": "proofs/matrix/src/lib.rt", "shapes": "proofs/matrix/src/shapes.rt"},
     functions={
         ("lib", "out_of_range"): "matrix",
         ("lib", "sort_eigen_system"): "matrix",
         **{("lib", f"Matrix::{n}"): "matrix" for n in METHODS},
+        **{("shapes", f"Matrix::{n}"): "matrix" for n in SHAPES},
     },
     structs={("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
     imports={
@@ -56,13 +59,8 @@ UNIT = Unit(
             *(
                 f"fn Matrix::{n}"
                 for n in (
-                    "from_row_major",
-                    "num_rows",
-                    "num_columns",
-                    "as_slice",
                     "row",
                     "row_mut",
-                    "set_size",
                     "eigen_system_jacobi",
                     "transpose",
                     "sv_decompose",
