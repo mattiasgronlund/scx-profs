@@ -1,0 +1,195 @@
+-- A path over a grid of parts: what holds at each place where it crosses a line. The path has the coordinates `U` and `V`.
+from Prim.Native.Nat use suc, zero, ℕ
+use Prim.Native.Nat as N
+from Rattle.mass_strip.specs.Crossing use Moved, Triangle
+from Rattle.mass_strip.specs.Grid use Grid, all, off_grid
+from Rattle.mass_strip.specs.Joined use Edge
+from Rattle.mass_strip.specs.Overrun use Moves, moves_size, vector_same
+from Rattle.mass_strip.specs.Sides use Side
+from Rattle.mass_strip.specs.Vectors use Size, Vector, less, plus, size_more, size_plus
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from reals.Analysis.Continuous use HasDeriv, HasDeriv-narrow
+from reals.Analysis.Derivative use mean_value_inequality
+from reals.Analysis.Rules use HasDeriv-neg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use In, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_stable, ≤_trans
+from reals.Field.Size use ≤_cases, ≤±-mul, ≤±_more
+from std.Bool use Bool, not
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The change over a piece
+
+narrow : (a b x y : ℝ) (G G' : ℝ → Vector) → a ≤ x → y ≤ b → Moves a b G G' → Moves x y G G'
+narrow a b x y G G' l r d = record { x = HasDeriv-narrow a b x y _ _ l r d.x; y = HasDeriv-narrow a b x y _ _ l r d.y; z = HasDeriv-narrow a b x y _ _ l r d.z }
+
+pub glide : (a b j x y : ℝ) (G G' : ℝ → Vector) → Moves a b G G' → 𝟘 ≤ j → ((u : ℝ) → In a b u → Size (G' u) j) → a ≤ x → x ≤ y → y ≤ b → Size (less (G y) (G x)) (j * (y - x))
+glide a b j x y G G' d j₊ bound l m r = moves_size x y j G G' m j₊ (narrow a b x y G G' l r d) λ u k. bound u (≤_trans _ _ _ l k.0, ≤_trans _ _ _ k.1 r)
+
+turned : (a b : Vector) (m : ℝ) → Size (less a b) m → Size (less b a) m
+turned a b m h = record { sign = h.sign; size = subst (λ x. x ≤ m * m) (go a.x a.y a.z b.x b.y b.z) h.size }
+  where
+    go : (a b c d e f : ℝ) → (a - d) * (a - d) + (b - e) * (b - e) + (c - f) * (c - f) ≡ (d - a) * (d - a) + (e - b) * (e - b) + (f - c) * (f - c)
+    go a b c d e f = ring (reify atom) unfold alike in tt
+
+recast : {a b : Vector} {m : ℝ} → a ≡ b → Size a m → Size b m
+recast {m = m} is h = subst (λ v. Size v m) is h
+
+-- The two places have no order.
+pub glide_two : (a b j x y d : ℝ) (G G' : ℝ → Vector) → Moves a b G G' → 𝟘 ≤ j → ((u : ℝ) → In a b u → Size (G' u) j) → In a b x → In a b y → y - x ≤± d
+    → Size (less (G y) (G x)) (j * d)
+glide_two a b j x y d G G' moves j₊ bound X Y near = record
+  { sign = go _ _ _ j₊ near
+  ; size = ≤_cases x y (≤_stable _ _)
+      (λ h. (size_more _ _ _ (glide a b j x y G G' moves j₊ bound X.0 h Y.1) (more _ _ _ j₊ near.1)).size)
+      (λ h. (size_more _ _ _ (turned _ _ _ (glide a b j y x G G' moves j₊ bound Y.0 h X.1)) (more _ _ _ j₊ (lin near.0 (reify atom) unfold follows in tt))).size)
+  }
+  where
+    more : (j e d : ℝ) → 𝟘 ≤ j → e ≤ d → j * e ≤ j * d
+    more j e d j₊ h = lin (j₊ ✕ h) (reify atom) unfold follows in tt
+    go : (j e d : ℝ) → 𝟘 ≤ j → e ≤± d → 𝟘 ≤ j * d
+    go j e d j₊ (l, u) = let d₊ : 𝟘 ≤ d = lin (l & u) (reify atom) unfold follows in tt in lin (j₊ ✕ d₊) (reify atom) unfold follows in tt
+
+-- One coordinate of a path, `m` for each unit of `t` at most
+pub record Run (t0 t1 : ℝ) (U U' : ℝ → ℝ) (m : ℝ) : Type 1 where
+  pub deriv : HasDeriv t0 t1 U U'
+  pub m₊ : 𝟘 ≤ m
+  pub speed : (t : ℝ) → In t0 t1 t → U' t ≤± m
+
+pub run_law : (t0 t1 : ℝ) (U U' : ℝ → ℝ) (m : ℝ) → Run t0 t1 U U' m → (s t : ℝ) → t0 ≤ s → s ≤ t → t ≤ t1 → U t - U s ≤± m * (t - s)
+run_law t0 t1 U U' m run s t l h r =
+    let d = HasDeriv-narrow t0 t1 s t U U' l r run.deriv in
+    let bound : (x : ℝ) → In s t x → U' x ≤± m = λ x k. run.speed x (≤_trans _ _ _ l k.0, ≤_trans _ _ _ k.1 r) in
+    let low = mean_value_inequality s t U U' (R.neg m) h d λ x k. (bound x k).0 in
+    let top = mean_value_inequality s t _ _ (R.neg m) h (HasDeriv-neg _ _ _ _ d) λ x k. down _ _ (bound x k).1 in
+    (lin low (reify atom) unfold follows in tt, lin top (reify atom) unfold follows in tt)
+  where
+    down : (x e : ℝ) → x ≤ e → R.neg e ≤ R.neg x
+    down x e h = lin h (reify atom) unfold follows in tt
+
+-- ---- The crossings of the lines of u
+
+-- The way from the edge to the surface over a cell: the edge `C`, the way `D` to the formula of `own`, and over the part `a b` also `E a b`
+pub record Strip (t0 t1 z0 r most c s : ℝ) (edge : Edge) : Type 1 where
+  pub moves_C : Moves t0 t1 edge.C edge.C'
+  pub moves_D : Moves t0 t1 edge.D edge.D'
+  pub c₊ : 𝟘 ≤ c
+  pub s₊ : 𝟘 ≤ s
+  pub on_edge : (t : ℝ) → In t0 t1 t → Size (edge.C' t) c
+  pub on_slope : (t : ℝ) → In t0 t1 t → Size (edge.D' t) s
+  pub on_most : (t : ℝ) → In t0 t1 t → Size (edge.D t) most
+  pub low : (t : ℝ) → In t0 t1 t → (edge.C t).z - z0 ≤± r
+
+-- Where the path crosses the lines `U = hu a`, on the piece beside the row `b`: the places, with their directions
+pub record Meets (t0 t1 : ℝ) (U V : ℝ → ℝ) (m n : ℕ) (hu lv hv : ℕ → ℝ) : Type 1 where
+  pub times : ℕ → ℕ → ℕ
+  pub t : ℕ → ℕ → ℕ → ℝ
+  pub dir : ℕ → ℕ → ℕ → Bool
+  pub inside : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b n → N.◌<◌ i (times a b) → In t0 t1 (t a b i)
+  pub order : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b n → N.◌<◌ (suc i) (times a b) → t a b i ≤ t a b (suc i)
+  pub on_line : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b n → N.◌<◌ i (times a b) → U (t a b i) ≡ hu a
+  pub in_row : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b n → N.◌<◌ i (times a b) → In (lv b) (hv b) (V (t a b i))
+  pub turns_over : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b n → N.◌<◌ (suc i) (times a b) → dir a b (suc i) ≡ not (dir a b i)
+
+mod _ (t0 t1 z0 r most c s : ℝ) (edge : Edge) (nu nv p q : ℕ) (lu hu lv hv : ℕ → ℝ) (E Eu Ev : ℕ → ℕ → ℝ → ℝ → Vector) (ju jv : ℕ → ℕ → ℝ) (gu gv : ℝ) (own_u own_v : ℕ → Bool)
+    (g : Grid nu nv p q lu hu lv hv E Eu Ev ju jv gu gv own_u own_v) (strip : Strip t0 t1 z0 r most c s edge)
+    (U V V' : ℝ → ℝ) (mv : ℝ) (run : Run t0 t1 V V' mv) (cv : ℕ → ℕ → ℝ) (cv₊ : (a b : ℕ) → 𝟘 ≤ cv a b)
+    -- How fast the way changes along the line of u, on each part
+    (slow : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (x y : ℝ) → In (lu a) (hu a) x → In (lv b) (hv b) y → Size (Ev a b x y) (cv a b))
+    -- Both sides of a line are in the reach.
+    (high : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (t : ℝ) → In t0 t1 t → In (lu a) (hu a) (U t) → In (lv b) (hv b) (V t) → (edge.C t).z + ((edge.D t).z + (E a b (U t) (V t)).z) - z0 ≤± r)
+    (off turn : ℝ) (fits : all nu nv p q lu hu lv hv E Eu Ev ju jv gu gv own_u own_v g ≤ off) (under : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → cv a b * mv ≤ turn)
+    (m : ℕ) (m_is : suc m ≡ nu) (meets : Meets t0 t1 U V m nv hu lv hv) where
+
+  abbrev near : (a b i : ℕ) → Vector
+  near a b i = E a b (hu a) (V (meets.t a b i))
+
+  abbrev beyond : (a b i : ℕ) → Vector
+  beyond a b i = E (suc a) b (hu a) (V (meets.t a b i))
+
+  -- The place is in both parts.
+  left_in : (a : ℕ) → N.◌<◌ a m → In (lu a) (hu a) (hu a)
+  left_in a l = (g.order_u a omega, ≤_refl _)
+
+  right_in : (a : ℕ) → N.◌<◌ a m → In (lu (suc a)) (hu (suc a)) (hu a)
+  right_in a l =
+      let is = g.next_u a omega in
+      (subst (λ x. lu (suc a) ≤ x) (sym is) (≤_refl _), subst (λ x. x ≤ hu (suc a)) (sym is) (g.order_u (suc a) omega))
+
+  -- The way over one part between two crossings
+  slides : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (x : ℝ) → In (lu a) (hu a) x → (y y' len : ℝ) → In (lv b) (hv b) y → In (lv b) (hv b) y' → y' - y ≤± mv * len
+      → Size (less (E a b x y') (E a b x y)) (cv a b * mv * len)
+  slides a b l k x X y y' len Y Y' near_ =
+      subst (Size _) (go _ _ _) (glide_two (lv b) (hv b) (cv a b) y y' (mv * len) (λ y. E a b x y) (λ y. Ev a b x y) (g.moves_v a b l k x X) (cv₊ a b) (λ y Y. slow a b l k x y X Y) Y Y' near_)
+    where
+      go : (a b c : ℝ) → a * (b * c) ≡ a * b * c
+      go a b c = ring (reify atom) unfold alike in tt
+
+  high_at : (a b i : ℕ) → N.◌<◌ a m → N.◌<◌ b nv → N.◌<◌ i (meets.times a b) → (a' : ℕ) → N.◌<◌ a' nu → In (lu a') (hu a') (hu a)
+      → (edge.C (meets.t a b i)).z + ((edge.D (meets.t a b i)).z + (E a' b (hu a) (V (meets.t a b i))).z) - z0 ≤± r
+  high_at a b i l k j a' l' X =
+      let is = meets.on_line a b i l k j in
+      subst (λ x. (edge.C (meets.t a b i)).z + ((edge.D (meets.t a b i)).z + (E a' b x (V (meets.t a b i))).z) - z0 ≤± r) is
+        (high a' b l' k (meets.t a b i) (meets.inside a b i l k j) (subst (In (lu a') (hu a')) (sym is) X) (meets.in_row a b i l k j))
+
+  -- THE LAW OF ONE DIRECTION
+  pub side_law : Side t0 t1 z0 r (most + off) c (s + turn) edge m nv gu (λ a b. cv a b * mv + cv (suc a) b * mv)
+  side_law = record {
+      times = meets.times; t = meets.t; dir = meets.dir;
+      way = λ a b i. plus (edge.D (meets.t a b i)) (near a b i); step = λ a b i. less (beyond a b i) (near a b i);
+      inside = meets.inside; order = meets.order; turns_over = meets.turns_over; gap₊ = g.gu₊;
+      turns₊ = λ a b. sums _ _ _ (cv₊ a b) (cv₊ (suc a) b) run.m₊;
+      at = λ a b i l k j. record {
+        on_edge = strip.low _ (meets.inside a b i l k j);
+        on_near = high_at a b i l k j a omega (left_in a l);
+        on_far = subst (λ x. x ≤± r) (far_is _ _ _ _ _) (high_at a b i l k j (suc a) omega (right_in a l));
+        way = size_more _ _ _ (size_plus _ _ _ _ (strip.on_most _ (meets.inside a b i l k j))
+            (off_grid nu nv p q lu hu lv hv E Eu Ev ju jv gu gv own_u own_v g a b omega k (hu a) _ (left_in a l) (meets.in_row a b i l k j))) (lin fits (reify atom) unfold follows in tt);
+        apart = g.line_u a b omega k _ (meets.in_row a b i l k j) };
+      between = λ a b i l k j. go a b i l k j }
+    where
+      sums : (a b m : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ m → 𝟘 ≤ a * m + b * m
+      sums a b m a₊ b₊ m₊ = lin (a₊ ✕ m₊ & b₊ ✕ m₊) (reify atom) unfold follows in tt
+      far_is : (c d e f z : ℝ) → c + (d + f) - z ≡ c + (d + e) + (f - e) - z
+      far_is c d e f z = ring (reify atom) unfold alike in tt
+      go : (a b i : ℕ) (l : N.◌<◌ a m) (k : N.◌<◌ b nv) (j : N.◌<◌ (suc i) (meets.times a b))
+          → Moved c (s + turn) (cv a b * mv + cv (suc a) b * mv) (meets.t a b (suc i) - meets.t a b i)
+              (edge.C (meets.t a b i)) (plus (edge.D (meets.t a b i)) (near a b i)) (less (beyond a b i) (near a b i))
+              (edge.C (meets.t a b (suc i))) (plus (edge.D (meets.t a b (suc i))) (near a b (suc i))) (less (beyond a b (suc i)) (near a b (suc i)))
+      go a b i l k j =
+          let here = meets.inside a b i l k omega in let there = meets.inside a b (suc i) l k j in
+          let up = meets.order a b i l k j in
+          let len = meets.t a b (suc i) - meets.t a b i in
+          let len₊ : 𝟘 ≤ len = lin up (reify atom) unfold follows in tt in
+          let drift = run_law t0 t1 V V' mv run _ _ here.0 up there.1 in
+          let edge_ = glide t0 t1 c _ _ edge.C edge.C' strip.moves_C strip.c₊ strip.on_edge here.0 up there.1 in
+          let slope_ = glide t0 t1 s _ _ edge.D edge.D' strip.moves_D strip.s₊ strip.on_slope here.0 up there.1 in
+          let near_ = slides a b omega k (hu a) (left_in a l) _ _ len (meets.in_row a b i l k omega) (meets.in_row a b (suc i) l k j) drift in
+          let far_ = slides (suc a) b omega k (hu a) (right_in a l) _ _ len (meets.in_row a b i l k omega) (meets.in_row a b (suc i) l k j) drift in
+          record {
+            on_edge = edge_;
+            on_near = size_more _ _ _ (recast (one _ _ _ _) (size_plus _ _ _ _ slope_ near_)) (total _ _ _ _ len₊ (under a b omega k));
+            on_far = size_more _ _ _ (recast (two _ _ _ _ _ _) (size_plus _ _ _ _ slope_ far_)) (total _ _ _ _ len₊ (under (suc a) b omega k));
+            on_gap = size_more _ _ _ (recast (three _ _ _ _) (size_plus _ _ _ _ far_ (turned _ _ _ near_))) (rate_ _ _ _) }
+        where
+          total : (s x t l : ℝ) → 𝟘 ≤ l → x ≤ t → s * l + x * l ≤ (s + t) * l
+          total s x t l h k = lin (h ✕ k) (reify atom) unfold follows in tt
+          rate_ : (x y l : ℝ) → y * l + x * l ≤ (x + y) * l
+          rate_ x y l = lin tt (reify atom) unfold follows in tt
+          one : (d2 d1 e2 e1 : Vector) → plus (less d2 d1) (less e2 e1) ≡ less (plus d2 e2) (plus d1 e1)
+          one d2 d1 e2 e1 = vector_same _ _ (f d2.x d1.x e2.x e1.x) (f d2.y d1.y e2.y e1.y) (f d2.z d1.z e2.z e1.z)
+            where
+              f : (a b c d : ℝ) → a - b + (c - d) ≡ a + c - (b + d)
+              f a b c d = ring (reify atom) unfold alike in tt
+          two : (d2 d1 f2 f1 e2 e1 : Vector) → plus (less d2 d1) (less f2 f1) ≡ less (plus (plus d2 e2) (less f2 e2)) (plus (plus d1 e1) (less f1 e1))
+          two d2 d1 f2 f1 e2 e1 = vector_same _ _ (f d2.x d1.x f2.x f1.x e2.x e1.x) (f d2.y d1.y f2.y f1.y e2.y e1.y) (f d2.z d1.z f2.z f1.z e2.z e1.z)
+            where
+              f : (a b c d e g : ℝ) → a - b + (c - d) ≡ a + e + (c - e) - (b + g + (d - g))
+              f a b c d e g = ring (reify atom) unfold alike in tt
+          three : (f2 f1 e2 e1 : Vector) → plus (less f2 f1) (less e1 e2) ≡ less (less f2 e2) (less f1 e1)
+          three f2 f1 e2 e1 = vector_same _ _ (f f2.x f1.x e2.x e1.x) (f f2.y f1.y e2.y e1.y) (f f2.z f1.z e2.z e1.z)
+            where
+              f : (a b c d : ℝ) → a - b + (d - c) ≡ a - c - (b - d)
+              f a b c d = ring (reify atom) unfold alike in tt
