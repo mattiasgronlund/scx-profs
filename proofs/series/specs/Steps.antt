@@ -1,0 +1,203 @@
+-- The operations of a series as the steps of the operations of its number type, in the order of the code.
+--
+-- `Reading.antt` reads these steps on doubles and on real numbers.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.series.specs.Tables use Full, IsConstant, IsSet, Made, Merged, Table, at
+from Rattle.series.types use Trunc
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from RattleFloats.Ieee use Float, binary64, of_int
+from RattleIntegers.Integer use pos
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- An operation: what it gives for two operands
+abbrev pub Gives : Type 0 → Type 1
+Gives T = T → T → T → Type 0
+
+-- `n` steps, one after the other: the step `m` starts where the step `m - 1` ends.
+abbrev pub Repeats : {S : Type 0} (step : ℕ → S → S → Type 0) → (n : ℕ) → (first last : S) → Type 0
+Repeats step zero first last = last ≡ first
+Repeats {S} step (suc n) first last = (s : S) × Repeats step n first s × step n s last
+
+mod _ {T : Type 0} (add mul : Gives T) where
+  -- `r` is s + x y.
+  abbrev pub Plus : (x y s r : T) → Type 0
+  Plus x y s r = (p : T) × mul x y p × add s p r
+
+  mod _ (nought : T) (a b : Table T) (i k : ℕ) where
+    -- The term a[i1][k1] b[i - i1][k - k1] of the coefficient i, k of a product
+    abbrev pub Term : (i1 k1 : ℕ) → T → T → Type 0
+    Term i1 k1 = Plus (at nought a i1 k1) (at nought b (i - i1) (k - k1))
+
+    abbrev pub Row : (i1 : ℕ) → T → T → Type 0
+    Row i1 = Repeats (Term i1) (suc k)
+
+    -- The coefficient i, k of a product: the sum of all terms, i1 then k1 ascending, from 0
+    abbrev pub Cauchy : T → Type 0
+    Cauchy = Repeats Row (suc i) nought
+
+    -- The same without the terms where a factor is below its own degree: these add nothing.
+    abbrev pub ValuedTerm : (va vb i1 k1 : ℕ) → T → T → Type 0
+    ValuedTerm va vb i1 k1 s r =
+        (va ≤ i1 + k1 → vb ≤ (i - i1) + (k - k1) → Term i1 k1 s r)
+        × ((va ≤ i1 + k1 → vb ≤ (i - i1) + (k - k1) → ⊥) → r ≡ s)
+
+    abbrev pub ValuedRow : (va vb i1 : ℕ) → T → T → Type 0
+    ValuedRow va vb i1 = Repeats (ValuedTerm va vb i1) (suc k)
+
+    abbrev pub Valued : (va vb : ℕ) → T → Type 0
+    Valued va vb r =
+        (i + k < va + vb → r ≡ nought) × (va + vb ≤ i + k → Repeats (ValuedRow va vb) (suc i) nought r)
+
+  mod _ (nought : T) (tr : Trunc) where
+    abbrev pub Product : (a b new : Table T) → Type 0
+    Product a b new = Made nought tr (Cauchy nought a b) new
+
+    abbrev pub Products : (a b : Table T) (va vb : ℕ) (new : Table T) → Type 0
+    Products a b va vb new = Made nought tr (λ i k. Valued nought a b i k va vb) new
+
+    -- old + f b, from the degree v on
+    abbrev pub Sums : (b : Table T) (f : T) (v : ℕ) (old new : Table T) → Type 0
+    Sums b f v old new = Merged nought tr
+        (λ i k x y. (v ≤ i + k → Plus (at nought b i k) f x y) × (i + k < v → y ≡ x)) old new
+
+-- The double nearest to a whole number
+abbrev pub whole : ℕ → Float
+whole n = of_int binary64 (pos n)
+
+-- The binomial number of the order m + 1 from that of the order m: b (-1/2 - m) / (m + 1)
+abbrev pub next_binomial : (m : ℕ) → Float → Float
+next_binomial m b = b *ᶠ ((lit 0xbfe0000000000000 -ᶠ whole m) /ᶠ whole (suc m))
+
+abbrev pub Triple : Type 0 → Type 0
+Triple T = Table T × Table T × Float
+
+-- `lifted` is a double as a number of T, `root` is what the square root gives.
+mod _ {T : Type 0} (add mul div : Gives T) (lifted : Float → T) (root : T → T → Type 0) (tr : Trunc) where
+  abbrev Nought : T
+  Nought = lifted (lit 0)
+
+  abbrev One : T
+  One = lifted (lit 0x3ff0000000000000)
+
+  -- z = x / x0 without its constant coefficient, at the coefficients that are computed; `old` has the others.
+  abbrev pub Reduced : (x z : Table T) → Type 0
+  Reduced x z =
+      (inverse : T) × div One (at Nought x 0 0) inverse
+      × (scaled : Table T) × Made Nought tr (λ i k v. mul (at Nought x i k) inverse v) scaled
+      × IsSet Nought 0 0 Nought scaled z
+
+  -- The order m + 1: the next power of z, and its term in the sum of the binomial series
+  abbrev pub OnePower : (z : Table T) (m : ℕ) → (before after : Triple T) → Type 0
+  OnePower z m (pow, sum, binom) (pow', sum', binom') =
+      (binom' ≡ next_binomial m binom)
+      × Products add mul Nought tr pow z m 1 pow'
+      × Sums add mul Nought tr pow' (lifted binom') (suc m) sum sum'
+
+  -- out = sum / sqrt(x0)
+  abbrev pub Unscaled : (x sum out : Table T) → Type 0
+  Unscaled x sum out =
+      (r inverse : T) × root (at Nought x 0 0) r × div One r inverse
+      × Made Nought tr (λ i k v. mul (at Nought sum i k) inverse v) out
+
+  -- out = x0^(-1/2) (1 + z)^(-1/2) by the binomial series, up to the order s + e
+  abbrev pub Rooted : (x out : Table T) → Type 0
+  Rooted x out =
+      (z : Table T) × Reduced x z
+      × (first last : Triple T)
+      × IsConstant Nought One first.0 × IsConstant Nought One first.1 × (first.2 ≡ (lit 0x3ff0000000000000))
+      × Repeats (OnePower z) (tr.s + tr.e) first last
+      × Unscaled x last.1 out
+
+  -- ---- The kept steps of `InvSqrtSeries`. `table` gives the table of a series.
+
+  -- The coefficients that are computed come from `made`; `old` keeps the others.
+  abbrev pub Takes : (made old new : Table T) → Type 0
+  Takes made = Merged Nought tr (λ i k _ v. v ≡ at Nought made i k)
+
+  mod _ {S : Type 0} (table : S → Table T) where
+    -- The kept power j, or zero for a power that is not there yet
+    abbrev pub Held : (pow : List S) (j : ℕ) → Table T → Type 0
+    Held pow j t = elim (get_elem? pow j) [ | some s ↦ t ≡ table s | none ↦ IsConstant Nought Nought t ]
+
+    abbrev pub Kept : Type 0
+    Kept = List S × Table T × Float
+
+    -- The order m + 1: as `OnePower`, but only the coefficients that are computed change.
+    abbrev pub KeptPower : (z : Table T) (m : ℕ) → (before after : Kept) → Type 0
+    KeptPower z m (pow, sum, binom) (pow', sum', binom') =
+        (binom' ≡ next_binomial m binom)
+        × (last here : S) × (made before : Table T)
+        × (get_elem? pow m ≡ some last) × Products add mul Nought tr (table last) z m 1 made
+        × Held pow (suc m) before × Takes made before (table here)
+        × (get_elem? pow' (suc m) ≡ some here)
+        × ((j : ℕ) → (j ≡ suc m → ⊥) → get_elem? pow' j ≡ get_elem? pow j)
+        × Sums add mul Nought tr (table here) (lifted binom') (suc m) sum sum'
+
+    abbrev pub Updated : (x : Table T) (z : Table T) (pow : List S) (sum out : Table T)
+        (z' : Table T) (pow' : List S) (sum' out' : Table T) → Type 0
+    Updated x z pow sum out z' pow' sum' out' =
+        (inverse : T) × div One (at Nought x 0 0) inverse
+        × (scaled mixed : Table T) × Made Nought tr (λ i k v. mul (at Nought x i k) inverse v) scaled
+        × Takes scaled z mixed × IsSet Nought 0 0 Nought mixed z'
+        × (ones start : Table T) × IsConstant Nought One ones × Takes ones sum start
+        × (binom : Float)
+        × Repeats (KeptPower z') (tr.s + tr.e) (pow, start, lit 0x3ff0000000000000) (pow', sum', binom)
+        × (made : Table T) × Unscaled x sum' made × Takes made out out'
+
+mod _ {T : Type 0} (add sub mul : Gives T) (nought : T) (tr : Trunc) {S : Type 0} (table : S → Table T) where
+  abbrev pub IsSum : (a b new : Table T) → Type 0
+  IsSum a b new = Made nought tr (λ i k. add (at nought a i k) (at nought b i k)) new
+
+  abbrev pub IsDifference : (a b new : Table T) → Type 0
+  IsDifference a b new = Made nought tr (λ i k. sub (at nought a i k) (at nought b i k)) new
+
+  -- The three components
+  abbrev pub Each : (a b r : List S) → (Table T → Table T → Table T → Type 0) → Type 0
+  Each a b r Is = (j : ℕ) (p q out : S) → get_elem? a j ≡ some p → get_elem? b j ≡ some q → get_elem? r j ≡ some out
+      → Is (table p) (table q) (table out)
+
+  abbrev pub Adds : (a b r : List S) → Type 0
+  Adds a b r = Each a b r IsSum
+
+  abbrev pub Subtracts : (a b r : List S) → Type 0
+  Subtracts a b r = Each a b r IsDifference
+
+  -- r = a s
+  abbrev pub Times : (a : List S) (s : Table T) (r : List S) → Type 0
+  Times a s r = (j : ℕ) (p out : S) → get_elem? a j ≡ some p → get_elem? r j ≡ some out
+      → Product add mul nought tr (table p) s (table out)
+
+  -- r = a0 b0 + a1 b1 + a2 b2
+  abbrev pub Dots : (a b : List S) (r : Table T) → Type 0
+  Dots (a0 ∷ a1 ∷ a2 ∷ []) (b0 ∷ b1 ∷ b2 ∷ []) r =
+      (m0 m1 m2 s : Table T)
+      × Product add mul nought tr (table a0) (table b0) m0
+      × Product add mul nought tr (table a1) (table b1) m1
+      × IsSum m0 m1 s
+      × Product add mul nought tr (table a2) (table b2) m2
+      × IsSum s m2 r
+  Dots _ _ _ = ⊥
+
+  -- r = a b - c d
+  abbrev pub Minor : (a b c d r : S) → Type 0
+  Minor a b c d r =
+      (m n : Table T)
+      × Product add mul nought tr (table a) (table b) m
+      × Product add mul nought tr (table c) (table d) n
+      × IsDifference m n (table r)
+
+  abbrev pub Crosses : (a b r : List S) → Type 0
+  Crosses (a0 ∷ a1 ∷ a2 ∷ []) (b0 ∷ b1 ∷ b2 ∷ []) (r0 ∷ r1 ∷ r2 ∷ []) =
+      Minor a1 b2 a2 b1 r0 × Minor a2 b0 a0 b2 r1 × Minor a0 b1 a1 b0 r2
+  Crosses _ _ _ = ⊥
+
+-- Each series of the list has all its rows.
+abbrev pub AllFull : {S T : Type 0} (a : List S) (table : S → Table T) → Type 0
+AllFull {S} a table = (j : ℕ) (p : S) → get_elem? a j ≡ some p → Full (table p)
+
+-- What an `InvSqrtSeries` keeps: all tables have all their rows.
+abbrev pub AreFull : {S T : Type 0} (pow : List S) (table : S → Table T) (z sum out : Table T) → Type 0
+AreFull pow table z sum out = Full z × AllFull pow table × Full sum × Full out

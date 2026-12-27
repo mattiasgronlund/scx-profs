@@ -1,0 +1,784 @@
+//! Truncated power series in two variables, sigma and eps: `crates/scx-num/src/series.rs`.
+//!
+//! The functions follow the Rust file line by line. `specs/Tables.antt` says which coefficients a
+//! truncation computes and what a table holds after an operation. The contracts give each coefficient as
+//! the steps of the machine's operations. `specs/Reading.antt` reads these steps on doubles (the exact
+//! formula) and on real numbers (an interval holds the real coefficient).
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use core::ops::{Add, Div, Mul, Sub};
+
+use errors::{Limit, NumError, NumFailure, Result};
+use interval::Ivl;
+use vectors::Vec3;
+
+type Real = MaybeNan<f64>;
+
+const ONE: Real = 1.0;
+const MINUS_HALF: Real = -0.5;
+
+/// `SM_GN_MAXS`: the highest power of sigma a series holds.
+pub const MAX_S: usize = 7;
+/// `SM_GN_MAXE`: the highest power of eps a series holds.
+pub const MAX_E: usize = 4;
+/// `SM_GN_TAYLOR`: the Taylor form's order of the certificate's fourth s-derivatives (their
+/// Taylor polynomial of degree `TAYLOR - 1` at the span's middle, and the remainder bound
+/// over the span).
+pub const TAYLOR: usize = 2;
+/// `SM_GN_MAXK`: the highest order of a face's partial derivatives the series need.
+pub const MAX_K: usize = MAX_S + MAX_E + 2;
+/// The highest power of eps a series stores: one past [`MAX_E`], for the one truncation
+/// that keeps it, `(0, MAX_E + 1)` (`ContactOrderAt` at order 4). The fork's
+/// `c[SM_GN_MAXS + 1][SM_GN_MAXE + 1]` has no room for `c[0][5]` and writes it over
+/// `c[1][0]`, which a series truncated at sigma^0 never reads; this column holds it instead.
+pub const STORE_E: usize = MAX_E + 1;
+
+/// The number type of the fork's templates (`double` or `sm_Ivl`).
+pub trait GnScalar:
+    Copy
+    + PartialEq
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+{
+    /// Storage for a series' coefficients, inline for floating-point scalars and
+    /// heap-owned for enclosures, whose many inline tables exhaust small stacks.
+    type Storage: SeriesStorage<Self>;
+    /// Whether the blend's system takes each face's offset point `S + r N` as one Taylor
+    /// expansion in the foot's parameters (solidcore's `blend::fillet_section::station::offset_taylor`) rather than
+    /// as the sum of the expansions of `S` and of `r N`. The two are the same algebra; an
+    /// enclosure (an interval or a Taylor model) keeps the cancellation between `S` and
+    /// `r N` only in the first, which matters where the offset nears the face's focal
+    /// distance (a cylinder's chamfer near its radius), and it takes the first only there
+    /// (`station::offset_near_focal`). The floating-point jets keep the sum, as the fork
+    /// computes them.
+    const JOINT_OFFSET: bool = false;
+    ghost lifted: { specs.Float → Self };
+    ghost positive: { Self → Bool };
+    ghost root: { Self → Self → Type 0 };
+
+    /// `T(double)`.
+    fn of(d: Real) -> Self
+        ensures { result ≡ lifted d };
+    /// `sm_Positive`: (every number in) it is positive.
+    fn is_positive(self) -> bool
+        ensures { result ≡ positive self };
+    /// `sm_Sqrt`: `smos_Sqrt` for `double`, the enclosure for `sm_Ivl`.
+    #[must_use]
+    fn sqrt(self) -> Self
+        ensures { root self result };
+}
+
+impl GnScalar for Real {
+    type Storage = [[Self; STORE_E + 1]; MAX_S + 1];
+
+    ghost lifted = { λ d. d };
+    ghost positive = { specs.above_zero };
+    ghost root = { λ x r. r ≡ specs.root x };
+
+    #[total]
+    fn of(d: Real) -> Self {
+        d
+    }
+    #[total]
+    fn is_positive(self) -> bool {
+        self > 0.0
+    }
+    #[total]
+    fn sqrt(self) -> Self {
+        vectors::sqrt(self)
+    }
+}
+
+impl GnScalar for Ivl {
+    type Storage = Box<[[Self; STORE_E + 1]]>;
+    const JOINT_OFFSET: bool = true;
+
+    ghost lifted = { specs.point };
+    ghost positive = { specs.is_positive };
+    ghost root = { specs.Roots };
+
+    #[total]
+    fn of(d: Real) -> Self {
+        Ivl::from(d)
+    }
+    #[total]
+    fn is_positive(self) -> bool {
+        Ivl::is_positive(self)
+    }
+    #[total]
+    fn sqrt(self) -> Self {
+        Ivl::sqrt(self)
+    }
+}
+
+/// The fixed coefficient table of a series, independent of where it is allocated.
+pub trait SeriesStorage<T>: Clone + PartialEq + Drop {
+    /// The coefficients in ascending sigma and eps order.
+    ghost table: { Self → List (List T) };
+
+    /// Fill the table with `value`.
+    fn filled(value: T) -> Self
+        ensures { specs.Filled value (table result) };
+    /// Coefficients in ascending sigma and eps order.
+    fn rows(&self) -> &[[T; STORE_E + 1]]
+        ensures { result.now ≡ table self.now };
+    /// Mutable coefficients in the same order.
+    fn rows_mut(&mut self) -> &mut [[T; STORE_E + 1]]
+        ensures before { result.old ≡ table self.old }
+        ensures after { result.new ≡ table self.new };
+}
+
+impl<T: Copy + PartialEq> SeriesStorage<T> for [[T; STORE_E + 1]; MAX_S + 1] {
+    ghost table = { λ t. t };
+
+    #[total]
+    fn filled(value: T) -> Self {
+        [[value; STORE_E + 1]; MAX_S + 1]
+    }
+    #[total]
+    fn rows(&self) -> &[[T; STORE_E + 1]] {
+        self
+    }
+    #[total]
+    fn rows_mut(&mut self) -> &mut [[T; STORE_E + 1]] {
+        self
+    }
+}
+
+impl<T: Copy + PartialEq> SeriesStorage<T> for Box<[[T; STORE_E + 1]]> {
+    ghost table = { λ t. t };
+
+    /// Filled on the heap directly: no table of this size is ever built on the stack.
+    #[total]
+    fn filled(value: T) -> Self {
+        vec![[value; STORE_E + 1]; MAX_S + 1].into_boxed_slice()
+    }
+    #[total]
+    fn rows(&self) -> &[[T; STORE_E + 1]] {
+        self
+    }
+    #[total]
+    fn rows_mut(&mut self) -> &mut [[T; STORE_E + 1]] {
+        self
+    }
+}
+
+/// `sm_Trunc`: the highest powers of sigma (`s`) and eps (`e`) kept.
+///
+/// Not the fork's: a truncation may also leave out every coefficient past a total degree
+/// `i + k` and a power of eps ([`Trunc::computing`]): those are left 0, and nothing else
+/// changes. A coefficient of a sum or a product depends only on the operands' coefficients
+/// at the same or lower powers of both sigma and eps, so the coefficients computed are
+/// bit for bit those of the whole truncation; the loops the orders set (the binomial
+/// series' terms, a composition's powers) keep the whole truncation's counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Trunc {
+    s: usize,
+    e: usize,
+    /// The highest total degree `i + k` computed.
+    degree: usize,
+    /// The highest power of eps computed.
+    eps: usize,
+    /// The coefficients left as they are (bit [`Trunc::bit`] of `c[i][k]`), whatever the
+    /// rest computes: an incremental evaluation's coefficients already computed
+    /// ([`Trunc::skipping`]).
+    skip: u64,
+    ghost few_s: { s ≤ 7 },
+    ghost few_e: { e ≤ 5 },
+    ghost alone: { 4 < e → s ≡ 0 },
+}
+
+impl Trunc {
+    /// A truncation keeping `sigma^s` and `eps^e`; errors past [`MAX_S`] or [`MAX_E`]
+    /// (past [`STORE_E`] for `s = 0`).
+    #[total]
+    pub fn new(s: usize, e: usize) -> Result<Self>
+        ensures { elim result [ | Ok tr ↦ (specs.is_allowed s e ≡ true) × specs.truncated s e tr | Err failure ↦ (specs.is_allowed s e ≡ false) × specs.Exhausts s e failure ] }
+    {
+        let e_max = if s == 0 { STORE_E } else { MAX_E };
+        if s > MAX_S || e > e_max {
+            return Err(NumError::Exhausted {
+                operation: "blend::fillet_section::Trunc::new",
+                limit: Limit::SeriesOrder {
+                    s,
+                    e,
+                    limit_s: MAX_S,
+                    limit_e: e_max,
+                },
+            });
+        }
+        Ok(Self {
+            s,
+            e,
+            degree: s + e,
+            eps: e,
+            skip: 0,
+        })
+    }
+
+    /// This truncation, computing only the coefficients `c[i][k]` with `i + k <= degree`
+    /// and `k <= eps` (the rest left 0; see [`Trunc`]). The orders [`Trunc::s`] and
+    /// [`Trunc::e`] are this truncation's.
+    #[total]
+    #[must_use]
+    pub const fn computing(self, degree: usize, eps: usize) -> Self
+        ensures { specs.computing self degree eps result }
+    {
+        Self {
+            s: self.s,
+            e: self.e,
+            degree,
+            eps,
+            skip: self.skip,
+        }
+    }
+
+    /// This truncation, also leaving out the coefficients `c[i][k]` whose bit
+    /// ([`Trunc::bit`]) `mask` sets: an operation leaves them as they are (an operation
+    /// that returns a new series leaves them 0). Each coefficient computed is bit for bit
+    /// the same as without the mask, as it depends only on the operands' coefficients
+    /// (see [`Trunc`]); an incremental evaluation (`station::GnIncremental`) so computes
+    /// only the coefficients it has not kept from an earlier one.
+    #[total]
+    #[must_use]
+    pub const fn skipping(self, mask: u64) -> Self
+        ensures { specs.skipping self mask result }
+    {
+        Self {
+            s: self.s,
+            e: self.e,
+            degree: self.degree,
+            eps: self.eps,
+            skip: self.skip | mask,
+        }
+    }
+
+    /// The bit of `c[i][k]` in a [`Trunc::skipping`] mask (`i <= MAX_S`, `k <= STORE_E`).
+    #[total]
+    #[must_use]
+    pub const fn bit(i: usize, k: usize) -> u64
+        requires { specs.bit i k < 64 }
+        ensures { result ≡ 2 ^ specs.bit i k }
+    {
+        1_u64 << (i * (STORE_E + 1) + k)
+    }
+
+    /// Whether `c[i][k]` is computed.
+    #[total]
+    #[inline]
+    #[must_use]
+    pub const fn computes(self, i: usize, k: usize) -> bool
+        ensures { result ≡ specs.computes self i k }
+    {
+        i <= self.s
+            && k <= self.e
+            && k <= self.eps
+            && i + k <= self.degree
+            && self.skip & Self::bit(i, k) == 0
+    }
+
+    /// The [`Trunc::bit`]s of every coefficient computed.
+    #[total]
+    #[must_use]
+    pub fn computed_mask(self) -> u64
+        ensures { specs.mask_of self result }
+    {
+        let mut m = 0_u64;
+        for i in 0..=self.s {
+            for k in 0..=self.e {
+                if self.computes(i, k) {
+                    m |= Self::bit(i, k);
+                }
+            }
+        }
+        m
+    }
+
+    /// The highest total degree `i + k` computed.
+    #[total]
+    #[must_use]
+    pub const fn degree(self) -> usize
+        ensures { result ≡ self.degree }
+    {
+        self.degree
+    }
+
+    /// The highest power of sigma kept.
+    #[total]
+    #[must_use]
+    pub const fn s(self) -> usize
+        ensures { result ≡ self.s }
+    {
+        self.s
+    }
+
+    /// The highest power of eps kept.
+    #[total]
+    #[must_use]
+    pub const fn e(self) -> usize
+        ensures { result ≡ self.e }
+    {
+        self.e
+    }
+}
+
+/// `sm_Ser`: the coefficients `c[i][k]` of `sigma^i eps^k`.
+#[derive(Clone, PartialEq, Drop)]
+pub struct Ser<T: GnScalar> {
+    /// `c[i][k]`, `i <= MAX_S`, `k <= STORE_E`.
+    pub c: T::Storage,
+}
+
+impl<T: GnScalar> Copy for Ser<T> where T::Storage: Copy {}
+
+impl<T: GnScalar> Ser<T> {
+    /// `sm_SerConst`: the constant series `v`.
+    #[total]
+    #[must_use]
+    pub fn constant(v: T) -> Self
+        ensures { specs.IsConstant (T-GnScalar.lifted specs.nought) v (T-Storage-SeriesStorage.table result.c) }
+    {
+        let mut c = T::Storage::filled(T::of(0.0));
+        if let Some(c00) = c.rows_mut().first_mut().and_then(|row| row.first_mut()) {
+            *c00 = v;
+        }
+        Self { c }
+    }
+
+    /// The coefficient of `sigma^i eps^k` (0 past the series' size).
+    #[total]
+    #[must_use]
+    pub fn at(&self, i: usize, k: usize) -> T
+        ensures { result ≡ specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) i k }
+    {
+        self.c
+            .rows()
+            .get(i)
+            .and_then(|row| row.get(k))
+            .copied()
+            .unwrap_or_else(|| T::of(0.0))
+    }
+
+    /// Sets the coefficient of `sigma^i eps^k` (ignored past the series' size).
+    #[total]
+    pub fn set(&mut self, i: usize, k: usize, v: T)
+        ensures { specs.IsSet (T-GnScalar.lifted specs.nought) i k v (T-Storage-SeriesStorage.table self.old.c) (T-Storage-SeriesStorage.table self.new.c) }
+    {
+        if let Some(x) = self.c.rows_mut().get_mut(i).and_then(|row| row.get_mut(k)) {
+            *x = v;
+        }
+    }
+
+    /// The coefficients kept by `tr` set from `f(i, k)`, the rest 0 (the fork's
+    /// `sm_SerConst<T>(T(0.0))` then its loops over `i <= tr.s`, `k <= tr.e`), where `tr`
+    /// computes them ([`Trunc::computing`]).
+    #[total]
+    fn from_fn<level l, F>(tr: Trunc, mut f: F) -> Self
+    where
+        F: FnMut(usize, usize) -> T + Drop,
+        l >= 1,
+        logic l,
+        requires ready { (i k : ℕ) → specs.computes tr i k ≡ true → F-FnMut.pre f (i, k) }
+        requires steady { (i k : ℕ) (v : T) (after : F) → specs.computes tr i k ≡ true → F-FnMut.post f (i, k) v after → after ≡ f }
+        ensures {
+            (Is : ℕ → ℕ → T → Type 0)
+            → ((i k : ℕ) (v : T) (after : F) → specs.computes tr i k ≡ true → F-FnMut.post f (i, k) v after → Is i k v)
+            → specs.Made (T-GnScalar.lifted specs.nought) tr Is (T-Storage-SeriesStorage.table result.c)
+        }
+    {
+        let mut r = Self::constant(T::of(0.0));
+        for (i, row) in r.c.rows_mut().iter_mut().enumerate().take(tr.s + 1) {
+            for (k, x) in row.iter_mut().enumerate().take(tr.e + 1) {
+                if tr.computes(i, k) {
+                    *x = f(i, k);
+                }
+            }
+        }
+        r
+    }
+
+    /// `sm_SerAdd`.
+    #[total]
+    #[must_use]
+    pub fn add(&self, b: &Self, tr: Trunc) -> Self
+        ensures { specs.Made (T-GnScalar.lifted specs.nought) tr (λ i k v. T-Add.gives (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) i k) (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table b.now.c) i k) v) (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| self.at(i, k) + b.at(i, k))
+    }
+
+    /// `sm_SerSub`.
+    #[total]
+    #[must_use]
+    pub fn sub(&self, b: &Self, tr: Trunc) -> Self
+        ensures { specs.Made (T-GnScalar.lifted specs.nought) tr (λ i k v. T-Sub.gives (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) i k) (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table b.now.c) i k) v) (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| self.at(i, k) - b.at(i, k))
+    }
+
+    /// `self = self.add(&b.scale(f, tr), tr)` in place, for a `self` that is 0 at every
+    /// coefficient `tr` does not compute (as every result of these operations under `tr`
+    /// is): each computed coefficient is `c + b f`, rounded as the two operations round it.
+    #[total]
+    pub fn add_scaled(&mut self, b: &Self, f: T, tr: Trunc)
+        ensures { specs.Full (T-Storage-SeriesStorage.table b.now.c) → specs.Sums T-Add.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (T-Storage-SeriesStorage.table b.now.c) f 0 (T-Storage-SeriesStorage.table self.old.c) (T-Storage-SeriesStorage.table self.new.c) }
+    {
+        for (i, (row, rb)) in self
+            .c
+            .rows_mut()
+            .iter_mut()
+            .zip(b.c.rows())
+            .enumerate()
+            .take(tr.s + 1)
+        {
+            for (k, (x, &y)) in row.iter_mut().zip(rb).enumerate().take(tr.e + 1) {
+                if tr.computes(i, k) {
+                    *x = *x + y * f;
+                }
+            }
+        }
+    }
+
+    /// [`Ser::add_scaled`] for a `b` that is 0 by construction at every total degree
+    /// `i + k` below `v` (a product of `v` factors without constant terms): those
+    /// coefficients of `self` are left as they are, as adding an exact 0 leaves them; in
+    /// f64 bit for bit [`Ser::add_scaled`]'s, in intervals the same or narrower (b's stored
+    /// coefficients there are the rounding of exact zeros).
+    #[total]
+    pub fn add_scaled_from(&mut self, b: &Self, f: T, v: usize, tr: Trunc)
+        ensures { specs.Full (T-Storage-SeriesStorage.table b.now.c) → specs.Sums T-Add.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (T-Storage-SeriesStorage.table b.now.c) f v (T-Storage-SeriesStorage.table self.old.c) (T-Storage-SeriesStorage.table self.new.c) }
+    {
+        for (i, (row, rb)) in self
+            .c
+            .rows_mut()
+            .iter_mut()
+            .zip(b.c.rows())
+            .enumerate()
+            .take(tr.s + 1)
+        {
+            for (k, (x, &y)) in row.iter_mut().zip(rb).enumerate().take(tr.e + 1) {
+                if i + k >= v && tr.computes(i, k) {
+                    *x = *x + y * f;
+                }
+            }
+        }
+    }
+
+    /// Copies `src`'s coefficients that `tr` computes into `self`, leaving the rest: an
+    /// incremental evaluation's update of a kept series with the coefficients just
+    /// computed (or its accumulator's reset to its initial value there).
+    #[total]
+    pub fn merge_computed(&mut self, src: &Self, tr: Trunc)
+        ensures { specs.Full (T-Storage-SeriesStorage.table src.now.c) → specs.Merged (T-GnScalar.lifted specs.nought) tr (λ i k _ v. v ≡ specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table src.now.c) i k) (T-Storage-SeriesStorage.table self.old.c) (T-Storage-SeriesStorage.table self.new.c) }
+    {
+        for (i, (row, rs)) in self
+            .c
+            .rows_mut()
+            .iter_mut()
+            .zip(src.c.rows())
+            .enumerate()
+            .take(tr.s + 1)
+        {
+            for (k, (x, &y)) in row.iter_mut().zip(rs).enumerate().take(tr.e + 1) {
+                if tr.computes(i, k) {
+                    *x = y;
+                }
+            }
+        }
+    }
+
+    /// The coefficients `tr` computes, the rest 0.
+    #[total]
+    #[must_use]
+    pub fn masked(&self, tr: Trunc) -> Self
+        ensures { specs.Made (T-GnScalar.lifted specs.nought) tr (λ i k v. v ≡ specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) i k) (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| self.at(i, k))
+    }
+
+    /// `sm_SerScale`: each coefficient times `f`.
+    #[total]
+    #[must_use]
+    pub fn scale(&self, f: T, tr: Trunc) -> Self
+        ensures { specs.Made (T-GnScalar.lifted specs.nought) tr (λ i k v. T-Mul.gives (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) i k) f v) (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| self.at(i, k) * f)
+    }
+
+    /// `sm_SerMul`: the truncated product (the sum over `i1 <= i`, then `k1 <= k`).
+    #[total]
+    #[must_use]
+    pub fn mul(&self, b: &Self, tr: Trunc) -> Self
+        ensures { specs.Full (T-Storage-SeriesStorage.table self.now.c) → specs.Full (T-Storage-SeriesStorage.table b.now.c) → specs.Product T-Add.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (T-Storage-SeriesStorage.table self.now.c) (T-Storage-SeriesStorage.table b.now.c) (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| {
+            // c[i1][k1] b[i - i1][k - k1], i1 then k1 ascending
+            let mut sum = T::of(0.0);
+            let rows_b = b.c.rows().iter().take(i + 1).rev();
+            for (ra, rb) in self.c.rows().iter().take(i + 1).zip(rows_b) {
+                for (&x, &y) in ra.iter().take(k + 1).zip(rb.iter().take(k + 1).rev()) {
+                    sum = sum + x * y;
+                }
+            }
+            sum
+        })
+    }
+
+    /// [`Ser::mul`] for factors that are 0 by construction at every total degree below `va`
+    /// (`self`) and `vb` (`b`), as a power of a series without a constant term is: the
+    /// product is 0 below `va + vb`, and its sums leave out the terms with a factor below
+    /// its degree, in [`Ser::mul`]'s order. In f64 bit for bit [`Ser::mul`]'s (the terms
+    /// left out are signed zeros); in intervals the same enclosure of the same product or
+    /// a narrower one (the factors' stored coefficients there are the rounding of exact
+    /// zeros, and every term left out is one rounding less).
+    #[total]
+    #[must_use]
+    pub fn mul_valued(&self, b: &Self, va: usize, vb: usize, tr: Trunc) -> Self
+        requires { va + vb < 2 ^ usize_bits }
+        ensures { specs.Full (T-Storage-SeriesStorage.table self.now.c) → specs.Full (T-Storage-SeriesStorage.table b.now.c) → specs.Products T-Add.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (T-Storage-SeriesStorage.table self.now.c) (T-Storage-SeriesStorage.table b.now.c) va vb (T-Storage-SeriesStorage.table result.c) }
+    {
+        Self::from_fn(tr, |i, k| {
+            let mut sum = T::of(0.0);
+            if i + k < va + vb {
+                return sum;
+            }
+            // c[i1][k1] b[i - i1][k - k1], i1 then k1 ascending, both factors at or above
+            // their own degree
+            let rows_b = b.c.rows().iter().take(i + 1).rev();
+            for (i1, (ra, rb)) in self.c.rows().iter().take(i + 1).zip(rows_b).enumerate() {
+                let terms = ra.iter().take(k + 1).zip(rb.iter().take(k + 1).rev());
+                for (k1, (&x, &y)) in terms.enumerate() {
+                    if i1 + k1 >= va && (i - i1) + (k - k1) >= vb {
+                        sum = sum + x * y;
+                    }
+                }
+            }
+            sum
+        })
+    }
+
+    /// `sm_SerInvSqrt`: `x^(-1/2)` for a series whose constant term is positive,
+    /// `x0^(-1/2) (1 + z)^(-1/2)`, `z = x / x0 - 1`, summed as the binomial series in z
+    /// (which has no constant term) to `tr.s + tr.e` terms.
+    #[total]
+    pub fn inv_sqrt(&self, tr: Trunc) -> Result<Self>
+        ensures {
+            specs.Full (T-Storage-SeriesStorage.table self.now.c) → elim result [
+                | Ok out ↦ (T-GnScalar.positive (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) 0 0) ≡ true) × specs.Rooted T-Add.gives T-Mul.gives T-Div.gives T-GnScalar.lifted T-GnScalar.root tr (T-Storage-SeriesStorage.table self.now.c) (T-Storage-SeriesStorage.table out.c)
+                | Err failure ↦ (T-GnScalar.positive (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table self.now.c) 0 0) ≡ false) × specs.Vanishes failure
+            ]
+        }
+    {
+        let x0 = self.at(0, 0);
+        if !x0.is_positive() {
+            // SER_MSG(SM_ERR, "SmGnSectionFSG: a face's normal vanishes at a foot")
+            return Err(NumError::failed(
+                "blend::fillet_section::Ser::inv_sqrt",
+                NumFailure::VectorVanishes,
+            ));
+        }
+        let mut z = self.scale(T::of(1.0) / x0, tr);
+        z.set(0, 0, T::of(0.0));
+        let mut pow = Self::constant(T::of(1.0));
+        let mut sum = Self::constant(T::of(1.0));
+        let mut binom = ONE;
+        for m in 1..=(tr.s + tr.e) {
+            // dBinom *= (-0.5 - (m - 1)) / m, m an int
+            binom *= (MINUS_HALF - <usize as FloatCast<Real>>::cast(m - 1)) / <usize as FloatCast<Real>>::cast(m);
+            // z^m is 0 below degree m (z has no constant term)
+            pow = pow.mul_valued(&z, m - 1, 1, tr);
+            sum.add_scaled_from(&pow, T::of(binom), m, tr);
+        }
+        Ok(sum.scale(T::of(1.0) / x0.sqrt(), tr))
+    }
+}
+
+/// [`Ser::inv_sqrt`] evaluated incrementally: the series it takes (z, its powers, the
+/// binomial sum and the result) are kept between calls, and a call computes only the
+/// coefficients its truncation computes ([`Trunc::skipping`]: the caller leaves out those
+/// whose operands' coefficients are unchanged). Its operations, their order and so every
+/// coefficient are [`Ser::inv_sqrt`]'s, bit for bit; the two must change together.
+#[derive(Clone, Drop)]
+pub struct InvSqrtSeries<T: GnScalar> {
+    z: Ser<T>,
+    /// `z^m`, `m = 0..`: `pow[0]` is 1.
+    pow: Vec<Ser<T>>,
+    sum: Ser<T>,
+    out: Ser<T>,
+    ghost has_one: { 0 < length pow },
+}
+
+impl<T: GnScalar> Default for InvSqrtSeries<T> {
+    ghost is_default = {
+        λ it. specs.IsConstant (T-GnScalar.lifted specs.nought) (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table it.z.c)
+            × specs.IsConstant (T-GnScalar.lifted specs.nought) (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table it.sum.c)
+            × specs.IsConstant (T-GnScalar.lifted specs.nought) (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table it.out.c)
+            × ((j : ℕ) (p : _) → specs.HasAt it.pow j p → (j ≡ 0) × specs.IsConstant (T-GnScalar.lifted specs.nought) (T-GnScalar.lifted specs.one) (T-Storage-SeriesStorage.table p.c))
+    };
+
+    #[total]
+    fn default() -> Self {
+        let zero = Ser::constant(T::of(0.0));
+        Self {
+            z: zero.clone(),
+            pow: vec![Ser::constant(T::of(1.0))],
+            sum: zero.clone(),
+            out: zero,
+        }
+    }
+}
+
+impl<T: GnScalar> InvSqrtSeries<T> {
+    /// `x^(-1/2)` as [`Ser::inv_sqrt`], its coefficients that `tr` computes updated (the
+    /// rest kept from earlier calls). `x` must hold every coefficient below each one
+    /// computed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ser::inv_sqrt`].
+    #[total]
+    pub fn update(&mut self, x: &Ser<T>, tr: Trunc) -> Result<&Ser<T>>
+        ensures {
+            specs.Full (T-Storage-SeriesStorage.table x.now.c) → specs.AreFull self.old.pow (λ (s : _). T-Storage-SeriesStorage.table s.c) (T-Storage-SeriesStorage.table self.old.z.c) (T-Storage-SeriesStorage.table self.old.sum.c) (T-Storage-SeriesStorage.table self.old.out.c) → elim result [
+                | Ok out ↦ (T-GnScalar.positive (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table x.now.c) 0 0) ≡ true) × (out.now ≡ self.new.out) × specs.AreFull self.new.pow (λ (s : _). T-Storage-SeriesStorage.table s.c) (T-Storage-SeriesStorage.table self.new.z.c) (T-Storage-SeriesStorage.table self.new.sum.c) (T-Storage-SeriesStorage.table self.new.out.c) × specs.Updated T-Add.gives T-Mul.gives T-Div.gives T-GnScalar.lifted T-GnScalar.root tr (λ (s : _). T-Storage-SeriesStorage.table s.c) (T-Storage-SeriesStorage.table x.now.c) (T-Storage-SeriesStorage.table self.old.z.c) self.old.pow (T-Storage-SeriesStorage.table self.old.sum.c) (T-Storage-SeriesStorage.table self.old.out.c) (T-Storage-SeriesStorage.table self.new.z.c) self.new.pow (T-Storage-SeriesStorage.table self.new.sum.c) (T-Storage-SeriesStorage.table self.new.out.c)
+                | Err failure ↦ (T-GnScalar.positive (specs.at (T-GnScalar.lifted specs.nought) (T-Storage-SeriesStorage.table x.now.c) 0 0) ≡ false) × specs.Vanishes failure × (self.new ≡ self.old)
+            ]
+        }
+    {
+        let x0 = x.at(0, 0);
+        if !x0.is_positive() {
+            return Err(NumError::failed(
+                "blend::fillet_section::Ser::inv_sqrt",
+                NumFailure::VectorVanishes,
+            ));
+        }
+        self.z.merge_computed(&x.scale(T::of(1.0) / x0, tr), tr);
+        self.z.set(0, 0, T::of(0.0));
+        self.sum.merge_computed(&Ser::constant(T::of(1.0)), tr);
+        let mut binom = ONE;
+        for m in 1..=(tr.s + tr.e) {
+            binom *= (MINUS_HALF - <usize as FloatCast<Real>>::cast(m - 1)) / <usize as FloatCast<Real>>::cast(m);
+            let Some(prev) = self.pow.get(m - 1) else {
+                return Err(NumError::failed(
+                    "blend::fillet_section::Ser::inv_sqrt",
+                    NumFailure::Defect {
+                        why: "the kept powers of z lack the previous order: they start with \
+                              z^0 and each order pushes its own before the next is asked",
+                    },
+                ));
+            };
+            let next = prev.mul_valued(&self.z, m - 1, 1, tr);
+            if self.pow.len() <= m {
+                self.pow.push(Ser::constant(T::of(0.0)));
+            }
+            let Some(pm) = self.pow.get_mut(m) else {
+                return Err(NumError::failed(
+                    "blend::fillet_section::Ser::inv_sqrt",
+                    NumFailure::Defect {
+                        why: "the kept powers of z lack this order just after it was pushed",
+                    },
+                ));
+            };
+            pm.merge_computed(&next, tr);
+            self.sum.add_scaled_from(pm, T::of(binom), m, tr);
+        }
+        self.out
+            .merge_computed(&self.sum.scale(T::of(1.0) / x0.sqrt(), tr), tr);
+        Ok(&self.out)
+    }
+}
+
+/// `sm_VSer`: a vector of series.
+#[derive(Clone, PartialEq, Drop)]
+pub struct VSer<T: GnScalar> {
+    /// The x, y and z series.
+    pub a: [Ser<T>; 3],
+}
+
+impl<T: GnScalar> Copy for VSer<T> where T::Storage: Copy {}
+
+impl<T: GnScalar> VSer<T> {
+    /// `sm_VSerConst`. (`sm_V3` is [`Vec3<T>`]; `sm_V3From` is `v.map(T::of)`.)
+    #[total]
+    #[must_use]
+    pub fn constant(v: Vec3<T>) -> Self
+        ensures { (j : ℕ) (p : _) → specs.HasAt result.a j p → specs.IsConstant (T-GnScalar.lifted specs.nought) (specs.part v j) (T-Storage-SeriesStorage.table p.c) }
+    {
+        Self {
+            a: [Ser::constant(v.x), Ser::constant(v.y), Ser::constant(v.z)],
+        }
+    }
+
+    /// `sm_VSerAdd`.
+    #[total]
+    #[must_use]
+    pub fn add(&self, q: &Self, tr: Trunc) -> Self
+        ensures { specs.Adds T-Add.gives T-Sub.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (λ (s : _). T-Storage-SeriesStorage.table s.c) self.now.a q.now.a result.a }
+    {
+        let [p0, p1, p2] = &self.a;
+        let [q0, q1, q2] = &q.a;
+        Self {
+            a: [p0.add(q0, tr), p1.add(q1, tr), p2.add(q2, tr)],
+        }
+    }
+
+    /// `sm_VSerSub`.
+    #[total]
+    #[must_use]
+    pub fn sub(&self, q: &Self, tr: Trunc) -> Self
+        ensures { specs.Subtracts T-Add.gives T-Sub.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (λ (s : _). T-Storage-SeriesStorage.table s.c) self.now.a q.now.a result.a }
+    {
+        let [p0, p1, p2] = &self.a;
+        let [q0, q1, q2] = &q.a;
+        Self {
+            a: [p0.sub(q0, tr), p1.sub(q1, tr), p2.sub(q2, tr)],
+        }
+    }
+
+    /// `sm_VSerTimes`: each component times the series `s`.
+    #[total]
+    #[must_use]
+    pub fn times(&self, s: &Ser<T>, tr: Trunc) -> Self
+        ensures { specs.AllFull self.now.a (λ (s : _). T-Storage-SeriesStorage.table s.c) → specs.Full (T-Storage-SeriesStorage.table s.now.c) → specs.Times T-Add.gives T-Sub.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (λ (s : _). T-Storage-SeriesStorage.table s.c) self.now.a (T-Storage-SeriesStorage.table s.now.c) result.a }
+    {
+        let [p0, p1, p2] = &self.a;
+        Self {
+            a: [p0.mul(s, tr), p1.mul(s, tr), p2.mul(s, tr)],
+        }
+    }
+
+    /// `sm_VSerDot`: `(p0 q0 + p1 q1) + p2 q2`.
+    #[total]
+    #[must_use]
+    pub fn dot(&self, q: &Self, tr: Trunc) -> Ser<T>
+        ensures { specs.AllFull self.now.a (λ (s : _). T-Storage-SeriesStorage.table s.c) → specs.AllFull q.now.a (λ (s : _). T-Storage-SeriesStorage.table s.c) → specs.Dots T-Add.gives T-Sub.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (λ (s : _). T-Storage-SeriesStorage.table s.c) self.now.a q.now.a (T-Storage-SeriesStorage.table result.c) }
+    {
+        let [p0, p1, p2] = &self.a;
+        let [q0, q1, q2] = &q.a;
+        let r = p0.mul(q0, tr);
+        let r = r.add(&p1.mul(q1, tr), tr);
+        r.add(&p2.mul(q2, tr), tr)
+    }
+
+    /// `sm_VSerCross`.
+    #[total]
+    #[must_use]
+    pub fn cross(&self, q: &Self, tr: Trunc) -> Self
+        ensures { specs.AllFull self.now.a (λ (s : _). T-Storage-SeriesStorage.table s.c) → specs.AllFull q.now.a (λ (s : _). T-Storage-SeriesStorage.table s.c) → specs.Crosses T-Add.gives T-Sub.gives T-Mul.gives (T-GnScalar.lifted specs.nought) tr (λ (s : _). T-Storage-SeriesStorage.table s.c) self.now.a q.now.a result.a }
+    {
+        let [p0, p1, p2] = &self.a;
+        let [q0, q1, q2] = &q.a;
+        Self {
+            a: [
+                p1.mul(q2, tr).sub(&p2.mul(q1, tr), tr),
+                p2.mul(q0, tr).sub(&p0.mul(q2, tr), tr),
+                p0.mul(q1, tr).sub(&p1.mul(q0, tr), tr),
+            ],
+        }
+    }
+}
+
