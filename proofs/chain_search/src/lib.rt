@@ -23,21 +23,12 @@ const ZERO: Real = 0.0;
 
 const ROUNDINGS: Real = 4.0;
 
-/// `total_cmp` of `f64`, which `MaybeNan<f64>` does not have.
-trait FloatTests: Copy {
-    ghost total: { Self → Self → specs.Ordering };
-
-    fn total_cmp(&self, other: &Self) -> Ordering
-        ensures { result ≡ total self.now other.now };
-}
-
-impl FloatTests for Real {
-    ghost total = { specs.total };
-
-    #[total]
-    fn total_cmp(&self, other: &Real) -> Ordering {
-        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
-    }
+/// A `MaybeNan<f64>` as an `f64`: a NaN gets the bits of some NaN. A `Part` keeps each value with its bits.
+#[total]
+fn plain(x: Real) -> f64
+    ensures { specs.canonicalize result ≡ x }
+{
+    f64::from_bits(x.to_bits())
 }
 
 /// What the search needs of a chain: `value` is the exact result of a question at a point.
@@ -132,7 +123,18 @@ struct Work<'a> {
 
 impl Work<'_> {
     #[total]
-    fn read<Question: Drop, C: Chain<Question> + Drop>(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl]) -> Result<Reading, Halt> {
+    fn read<Question: Drop, C: Chain<Question> + Drop>(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl]) -> Result<Reading, Halt>
+        ensures reads { elim result [ Ok r ↦ C-Chain.reads ask.now.chain.now ask.now.question inputs.now r | Err _ ↦ Unit {0} ] }
+        ensures falls {
+            self.old.budget.old.limit < specs.WORD_MAX →
+            elim result [ Ok _ ↦ specs.left self.new.budget.old < specs.left self.old.budget.old | Err _ ↦ Unit {0} ]
+        }
+        ensures never_grows {
+            (self.new.budget.old.limit ≡ self.old.budget.old.limit)
+            × (specs.left self.new.budget.old ≤ specs.left self.old.budget.old)
+        }
+        ensures lent { self.new.budget.new ≡ self.old.budget.new }
+    {
         self.budget
             .charge(ask.chain.cost())
             .map_err(|_| Halt::Spent)?;
@@ -161,8 +163,8 @@ impl End {
 
 #[derive(Drop)]
 struct Part {
-    bound: Real,
-    middle: Real,
+    bound: f64,
+    middle: f64,
     made: u64,
     inputs: Vec<Ivl>,
     split: Option<usize>,
@@ -197,7 +199,7 @@ impl Ord for Part {
 impl Part {
     #[total]
     fn halves(&self) -> Option<[Vec<Ivl>; 2]>
-
+        ensures { specs.Halves self.now.inputs self.now.split result }
     {
         let split = self.split?;
         let range = self.inputs.get(split).copied()?;
@@ -232,7 +234,10 @@ struct Hunt<'a, C, Question> {
 
 impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
     #[total]
-    fn new(ask: &'a Ask<'a, C, Question>, end: End) -> Self {
+    fn new(ask: &'a Ask<'a, C, Question>, end: End) -> Self
+        ensures { (result.ask ≡ ask) × (result.end ≡ end) × (result.parts ≡ []) × (result.best ≡ None) × (result.settled ≡ specs.inf false) × (result.made ≡ 0) }
+        ensures limit { specs.IsLimit end ask.now.limits result.limit }
+    {
         Self {
             ask,
             end,
@@ -245,30 +250,40 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
     }
 
     #[total]
-    fn reached(&self) -> Real {
+    fn reached(&self) -> Real
+        ensures { result ≡ specs.reached self.now }
+    {
         self.best
             .as_ref()
             .map_or(NEG_INFINITY, |(far, _)| *far)
     }
 
     #[total]
-    fn bound(&self) -> Real {
-        let open = self.parts.peek().map_or(NEG_INFINITY, |p| p.bound);
+    fn bound(&self) -> Real
+        ensures { specs.IsBound self.now result }
+    {
+        let open = self.parts.peek().map_or(NEG_INFINITY, |p| MaybeNan::new(p.bound));
         cmax(cmax(open, self.settled), self.reached())
     }
 
     #[total]
-    fn is_broken(&self) -> bool {
+    fn is_broken(&self) -> bool
+        ensures { result ≡ specs.is_broken self.now }
+    {
         self.limit.is_some_and(|limit| self.reached() > limit)
     }
 
     #[total]
-    fn is_kept(&self) -> bool {
+    fn is_kept(&self) -> bool
+        ensures { result ≡ true → specs.IsKept self.now }
+    {
         self.limit.is_some_and(|limit| self.bound() <= limit)
     }
 
     #[total]
-    fn is_done(&self) -> bool {
+    fn is_done(&self) -> bool
+        ensures { result ≡ false → 0 < length self.now.parts }
+    {
         let Some(next) = self.parts.peek() else {
             return true;
         };
@@ -280,17 +295,32 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
         self.is_kept()
             || self.is_broken()
             || self.bound() - self.reached() <= gap
-            || next.bound <= self.settled
+            || MaybeNan::new(next.bound) <= self.settled
             || self.parts.len() + 2 > self.ask.most_parts
     }
 
     #[total]
-    fn know(&mut self, whole: &Reading) {
+    fn know(&mut self, whole: &Reading)
+        ensures { specs.Knows self.old whole.now self.new }
+    {
         self.settled = self.end.signed(whole.value).hi;
     }
 
     #[total]
-    fn start(&mut self, inputs: &[Ivl], whole: &Reading, work: &mut Work<'_>) -> Result<(), Halt> {
+    fn start<level l>(&mut self, inputs: &[Ivl], whole: &Reading, work: &mut Work<'_>) -> Result<(), Halt>
+    where l >= 1, logic l,
+        requires { specs.Room self.old.made work.old.budget.old }
+        ensures spends { specs.Spends self.old.made self.new.made work.old.budget.old work.new.budget.old }
+        ensures lent { work.new.budget.new ≡ work.old.budget.new }
+        ensures same { specs.SameHunt self.old self.new }
+        ensures hunts {
+            specs.IsBox C-Chain.size self.old.ask.now inputs.now →
+            C-Chain.reads self.old.ask.now.chain.now self.old.ask.now.question inputs.now whole.now →
+            (self.old.parts ≡ []) →
+            specs.Holding C-Chain.size C-Chain.value self.old.ask.now inputs.now self.old →
+            specs.Holding C-Chain.size C-Chain.value self.old.ask.now inputs.now self.new
+        }
+    {
         let whole = self.bounded(inputs.to_vec(), whole, self.settled, work)?;
         self.settled = NEG_INFINITY;
         self.keep(whole);
@@ -298,18 +328,33 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
     }
 
     #[total]
-    fn divide(&mut self, work: &mut Work<'_>) -> Result<(), Halt> {
+    fn divide<level l>(&mut self, work: &mut Work<'_>) -> Result<(), Halt>
+    where l >= 1, logic l,
+        requires { specs.Room self.old.made work.old.budget.old }
+        ensures spends { specs.Spends self.old.made self.new.made work.old.budget.old work.new.budget.old }
+        ensures lent { work.new.budget.new ≡ work.old.budget.new }
+        ensures same { specs.SameHunt self.old self.new }
+        ensures hunts {
+            (box : List specs.Ivl) → specs.IsBox C-Chain.size self.old.ask.now box →
+            specs.Holding C-Chain.size C-Chain.value self.old.ask.now box self.old →
+            specs.Holding C-Chain.size C-Chain.value self.old.ask.now box self.new
+        }
+        ensures falls {
+            0 < length self.old.parts → result ≡ Ok tt →
+            specs.measure self.new work.new.budget.old < specs.measure self.old work.old.budget.old
+        }
+    {
         let Some(part) = self.parts.pop() else {
             return Ok(());
         };
         let Some(halves) = part.halves() else {
-            self.settled = cmax(self.settled, part.bound);
+            self.settled = cmax(self.settled, MaybeNan::new(part.bound));
             return Ok(());
         };
         for half in halves {
             let half = work
                 .read(self.ask, &half)
-                .and_then(|over| self.bounded(half, &over, part.bound, work));
+                .and_then(|over| self.bounded(half, &over, MaybeNan::new(part.bound), work));
             match half {
                 Ok(half) => self.keep(half),
                 Err(halt) => {
@@ -322,20 +367,53 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
     }
 
     #[total]
-    fn keep(&mut self, part: Part) {
-        if part.bound > self.reached() {
+    fn keep(&mut self, part: Part)
+        ensures { specs.Keeps self.old part self.new }
+    {
+        if MaybeNan::new(part.bound) > self.reached() {
             self.parts.push(part);
         }
     }
 
     #[total]
-    fn bounded(
+    fn bounded<level l>(
         &mut self,
         mut inputs: Vec<Ivl>,
         over: &Reading,
         above: Real,
         work: &mut Work<'_>,
-    ) -> Result<Part, Halt> {
+    ) -> Result<Part, Halt>
+    where l >= 1, logic l,
+        requires { specs.Room self.old.made work.old.budget.old }
+        ensures spends { specs.Spends self.old.made self.new.made work.old.budget.old work.new.budget.old }
+        ensures falls {
+            elim result [
+                | Ok _ ↦ specs.left work.new.budget.old < specs.left work.old.budget.old
+                | Err _ ↦ Unit {0}
+            ]
+        }
+        ensures lent { work.new.budget.new ≡ work.old.budget.new }
+        ensures same { specs.SameHunt self.old self.new × (self.new.parts ≡ self.old.parts) × (self.new.settled ≡ self.old.settled) }
+        ensures best {
+            (box : List specs.Ivl) → specs.IsBox C-Chain.size self.old.ask.now inputs →
+            ((x : specs.Points) → specs.In inputs x → specs.In box x) → (length box ≡ length inputs) →
+            C-Chain.reads self.old.ask.now.chain.now self.old.ask.now.question inputs over.now →
+            specs.HasReached (specs.f_of C-Chain.value self.old.ask.now) box self.old →
+            specs.HasReached (specs.f_of C-Chain.value self.old.ask.now) box self.new
+            × specs.NotLess (specs.reached self.new) (specs.reached self.old)
+        }
+        ensures made {
+            specs.IsBox C-Chain.size self.old.ask.now inputs →
+            C-Chain.reads self.old.ask.now.chain.now self.old.ask.now.question inputs over.now →
+            specs.IsNumber above →
+            ((x : specs.Points) → specs.In inputs x →
+                specs.AtMost above (specs.turned self.old.end (specs.f_of C-Chain.value self.old.ask.now x))) →
+            elim result [
+                | Ok part ↦ specs.IsMade C-Chain.size C-Chain.value self.old inputs part
+                | Err _ ↦ specs.Lift (Unit {0})
+            ]
+        }
+    {
         let mut set = false;
         for (range, effect) in inputs.iter_mut().zip(&over.by_input) {
             let effect = self.end.signed(*effect);
@@ -379,8 +457,8 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
         self.made += 1;
         let own = cmin(self.end.signed(over.value).hi, numbered(mean).hi);
         Ok(Part {
-            bound: cmin(own, above),
-            middle: there.lo,
+            bound: plain(cmin(own, above)),
+            middle: plain(there.lo),
             made: self.made,
             inputs,
             split,
@@ -388,7 +466,13 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
     }
 
     #[total]
-    fn extreme(self) -> Extreme {
+    fn extreme<level l>(self) -> Extreme
+    where l >= 1, logic l,
+        ensures {
+            (box : List specs.Ivl) → specs.Holding C-Chain.size C-Chain.value self.ask.now box self →
+            specs.IsExtreme self.end (specs.f_of C-Chain.value self.ask.now) box result
+        }
+    {
         let bound = self.end.signed(Ivl::from(self.bound())).lo;
         Extreme {
             bound,
@@ -399,12 +483,23 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Hunt<'a, C, Question> {
 
 impl<'a, Question: Drop, C: Chain<Question> + Drop> Ask<'a, C, Question> {
     #[total]
-    pub fn run(
+    pub fn run<level l>(
         &'a self,
         inputs: &[Ivl],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Found<'a, C, Question>, ChainError> {
+    ) -> Result<Found<'a, C, Question>, ChainError>
+    where l >= 1, logic l,
+        requires { budget.old.limit < specs.WORD_MAX }
+        ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures found {
+            specs.IsBox C-Chain.size self.now inputs.now →
+            elim result [
+                | Ok it ↦ specs.IsFound C-Chain.size C-Chain.value self.now inputs.now it
+                | Err _ ↦ specs.Lift (Unit {0})
+            ]
+        }
+    {
         let mut found = Found {
             highest: Hunt::new(self, End::Highest),
             lowest: Hunt::new(self, End::Lowest),
@@ -418,7 +513,19 @@ impl<'a, Question: Drop, C: Chain<Question> + Drop> Ask<'a, C, Question> {
 
 impl<Question: Drop, C: Chain<Question> + Drop> Found<'_, C, Question> {
     #[total]
-    fn hunt(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt> {
+    fn hunt<level l>(&mut self, ask: &Ask<'_, C, Question>, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt>
+    where l >= 1, logic l,
+        requires { specs.Fresh self.old work.old.budget.old }
+        ensures spends { (work.new.budget.old.limit ≡ work.old.budget.old.limit) × (specs.left work.new.budget.old ≤ specs.left work.old.budget.old) }
+        ensures lent { work.new.budget.new ≡ work.old.budget.new }
+        ensures same { specs.SameHunt self.old.highest self.new.highest × specs.SameHunt self.old.lowest self.new.lowest }
+        ensures hunts {
+            specs.IsBox C-Chain.size ask.now inputs.now →
+            (self.old.highest.ask.now ≡ ask.now) → (self.old.lowest.ask.now ≡ ask.now) →
+            specs.Holding C-Chain.size C-Chain.value ask.now inputs.now self.new.highest
+            × specs.Holding C-Chain.size C-Chain.value ask.now inputs.now self.new.lowest
+        }
+    {
         let whole = work.read(ask, inputs)?;
         let mut hunts = [&mut self.highest, &mut self.lowest];
         for hunt in &mut hunts {
@@ -449,7 +556,14 @@ impl<Question: Drop, C: Chain<Question> + Drop> Found<'_, C, Question> {
     }
 
     #[total]
-    pub fn range(self) -> Range {
+    pub fn range<level l>(self) -> Range
+    where l >= 1, logic l,
+        ensures {
+            (ask : specs.Ask C Question) → (box : List specs.Ivl) →
+            specs.IsFound C-Chain.size C-Chain.value ask box self →
+            specs.IsRange (specs.f_of C-Chain.value ask) box result
+        }
+    {
         Range {
             lowest: self.lowest.extreme(),
             highest: self.highest.extreme(),
@@ -457,7 +571,14 @@ impl<Question: Drop, C: Chain<Question> + Drop> Found<'_, C, Question> {
     }
 
     #[total]
-    pub fn verdict(mut self) -> Verdict {
+    pub fn verdict<level l>(mut self) -> Verdict
+    where l >= 1, logic l,
+        ensures {
+            (ask : specs.Ask C Question) → (box : List specs.Ivl) →
+            specs.IsFound C-Chain.size C-Chain.value ask box self →
+            specs.IsVerdict (specs.f_of C-Chain.value ask) box ask.limits result
+        }
+    {
         for hunt in [&mut self.highest, &mut self.lowest] {
             if hunt.is_broken()
                 && let Some((_, reached)) = hunt.best.take()
