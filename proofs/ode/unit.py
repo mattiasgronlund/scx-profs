@@ -82,5 +82,25 @@ UNIT = Unit(
         "cash_karp",
         "Quadrature::integrate",
     ),
+    left_out={
+        "tol": (
+            "<Extent1d as ScaledZero>",
+            "<Extent3d as ScaledZero>",
+            "<Vec2 as ScaledZero>",
+            "<Vec3 as ScaledZero>",
+            "<f64 as ScaledZero>",
+            "ScaledZero",
+        ),
+        "math": (
+            "<Affine as Default>",
+            "<Affine as TryFrom<[[f64; 4]; 4]>>",
+            "<Affine as core::ops::Mul>",
+            "<ArcRefusal as core::fmt::Display>",
+            "<ArcRefusal as std::error::Error>",
+            "<LinesOnCircleRefusal as core::fmt::Display>",
+            "<LinesOnCircleRefusal as std::error::Error>",
+            "<[[f64; 4]; 4] as From<Affine>>",
+        ),
+    },
     not_proved=("`ode` for a target that is not `x86_64-linux`",),
 )
