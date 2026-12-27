@@ -1,0 +1,159 @@
+-- The set of debts: how each kind is owed, and the list of the debts.
+from Prim.Native.Nat use ℕ, suc, zero, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.cert.specs.Table use all, place
+from Rattle.cert.types use Basis, debts-Debts, debts-SeveralDebts, owed-Owed
+from RattleGenerated.Prelude use None, Option, Some, eqb
+from native.Bits use test_bit
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- How a kind is owed, from the weakest.
+pub data Way : Type 0 where
+  clear : Way
+  skipped : Way
+  sampled : Way
+  decided : Way
+
+abbrev pub way_of_bits : (lo hi : Bool) → Way
+way_of_bits false false = clear
+way_of_bits true false = skipped
+way_of_bits false true = sampled
+way_of_bits true true = decided
+
+-- The stronger of the two.
+abbrev pub stronger : Way → Way → Way
+stronger clear b = b
+stronger skipped clear = skipped
+stronger skipped skipped = skipped
+stronger skipped sampled = sampled
+stronger skipped decided = decided
+stronger sampled clear = sampled
+stronger sampled skipped = sampled
+stronger sampled sampled = sampled
+stronger sampled decided = decided
+stronger decided _ = decided
+
+abbrev pub is : Way → Way → Bool
+is clear clear = true
+is skipped skipped = true
+is sampled sampled = true
+is decided decided = true
+is _ _ = false
+
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at [] _ = 0
+word_at (w ∷ _) zero = w
+word_at (_ ∷ ws) (suc n) = word_at ws n
+
+-- Bit `n` of the words, 64 bits in each.
+abbrev pub bit : List ℕ → ℕ → Bool
+bit ws n = test_bit (word_at ws (n / 64)) (n % 64)
+
+-- How the debts have the kind with the place `n`.
+abbrev pub way_at : debts-Debts → ℕ → Way
+way_at d n = way_of_bits (bit d.lo n) (bit d.hi n)
+
+abbrev pub way : debts-Debts → owed-Owed → Way
+way d k = way_at d (place k)
+
+abbrev pub chosen : (owed-Owed → Bool) → List owed-Owed → List owed-Owed
+chosen f [] = []
+chosen f (k ∷ ks) = cond (f k) (k ∷ chosen f ks) (chosen f ks)
+
+-- The kinds that are owed in one way, in the order of the table.
+unfoldable pub owed_as : Way → debts-Debts → List owed-Owed
+owed_as w d = chosen (λ k. is (way d k) w) all
+
+-- Each debt as a basis: the decisions, the sampled debts, the skipped proofs.
+abbrev pub debts_list : debts-Debts → List Basis
+debts_list d =
+    (map (λ k. Basis.Decided k) (owed_as decided d) ++ map (λ k. Basis.Sampled k) (owed_as sampled d))
+    ++ map (λ k. Basis.Deferred k) (owed_as skipped d)
+
+abbrev pub first : {A : Type 0} → List A → Option A
+first [] = None
+first (x ∷ _) = Some x
+
+abbrev pub lead_debt : debts-Debts → Option Basis
+lead_debt d = first (debts_list d)
+
+-- Whether a list has two items or more.
+abbrev pub two : {A : Type 0} → List A → Bool
+two (_ ∷ _ ∷ _) = true
+two _ = false
+
+abbrev pub several : debts-Debts → Option debts-SeveralDebts
+several d = cond (two (debts_list d)) (Some (record { field-0 = d })) None
+
+abbrev pub basis : debts-Debts → Option Basis
+basis d = cond (two (debts_list d)) (Some (Basis.Several (record { field-0 = d }))) (lead_debt d)
+
+abbrev pub or_else : {A : Type 0} → Option A → A → A
+or_else (Some x) _ = x
+or_else None y = y
+
+abbrev pub empty : debts-Debts
+empty = record { lo = 0 ∷ 0 ∷ 0 ∷ 0 ∷ []; hi = 0 ∷ 0 ∷ 0 ∷ 0 ∷ [] }
+
+-- How a basis owes the kind with the place `n`.
+abbrev pub basis_way : Basis → ℕ → Way
+basis_way (Basis.Sampled k) n = cond (eqb (place k) n) sampled clear
+basis_way (Basis.Deferred k) n = cond (eqb (place k) n) skipped clear
+basis_way (Basis.Decided k) n = cond (eqb (place k) n) decided clear
+basis_way (Basis.Several s) n = way_at s.field-0 n
+basis_way _ _ = clear
+
+-- The debt that speaks for a basis.
+abbrev pub lead : Basis → Basis
+lead (Basis.Several s) = or_else (lead_debt s.field-0) (Basis.Several s)
+lead b = b
+
+abbrev pub as_owed : Basis → Option owed-Owed
+as_owed (Basis.Sampled k) = Some k
+as_owed _ = None
+
+abbrev pub as_deferred : Basis → Option owed-Owed
+as_deferred (Basis.Deferred k) = Some k
+as_deferred _ = None
+
+abbrev pub as_decided : Basis → Option owed-Owed
+as_decided (Basis.Decided k) = Some k
+as_decided _ = None
+
+abbrev pub as_owes : Basis → Option owed-Owed
+as_owes (Basis.Sampled k) = Some k
+as_owes (Basis.Deferred k) = Some k
+as_owes (Basis.Decided k) = Some k
+as_owes _ = None
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some (Some _) = true
+is_some None = false
+
+abbrev pub owes : Basis → Bool
+owes b = is_some (as_owes (lead b))
+
+-- A basis that has all the debts of both, and no other debt.
+abbrev pub HasBoth : (a b r : Basis) → Type 0
+HasBoth a b r = (n : ℕ) → n < 256 → basis_way r n ≡ stronger (basis_way a n) (basis_way b n)
+
+-- The result of a join: the bases that owe nothing keep the left side, and one that owes takes the place of one that
+-- does not. Two that owe give a basis with the debts of both.
+pub record BothDebts (a b r : Basis) : Type 0 where
+  pub d : debts-Debts
+  pub ways : (n : ℕ) → n < 256 → way_at d n ≡ stronger (basis_way a n) (basis_way b n)
+  pub is : r ≡ or_else (basis d) a
+
+abbrev pub joined : (a b : Bool) → (x y r : Basis) → Type 0
+joined _ false x y r = r ≡ x
+joined false true x y r = r ≡ y
+joined true true x y r = BothDebts x y r
+
+abbrev pub Joined : (a b r : Basis) → Type 0
+Joined a b r = joined (owes a) (owes b) a b r
+
+-- A kind that is settled is not owed. Each other kind is owed as before.
+abbrev pub Settles {ℓ} : (Bool → Type ℓ) → (before after : Way) → Type ℓ
+Settles answers before after = (settled : Bool) × answers settled × (after ≡ cond settled clear before)
