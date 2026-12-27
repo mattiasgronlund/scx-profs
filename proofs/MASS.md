@@ -4,7 +4,9 @@ The subject is the certified volume of SCX: `enclose_volume` and `volume_sign` i
 must be in it. These proofs are work in progress. **There is no proof yet that a complete range holds the volume of a body.** The proofs cover
 the parts below, and each crate builds with no open goal.
 
-The Rust text is that of SCX commit `3c5dafa1b9`, with one exception: `mass_closed` is about the repaired `closed.rs`, which is not in SCX yet.
+The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
+`main` yet: `mass_closed` is about SCX #962, `mass_joins` about SCX #1020 and #1029, and `mass_strip` about SCX #1030. `mass_rim`, `mass_cuts` and
+`mass_links` are about the next repair on top of them, the cells of a face along a line of its net. It has no pull request yet.
 
 | Part of `crates/scx-mass/src` | Crate | What is proved | Text comparison |
 |---|---|---|---|
@@ -14,12 +16,16 @@ The Rust text is that of SCX commit `3c5dafa1b9`, with one exception: `mass_clos
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | no, `unit_pending.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | no, `unit_pending.py` |
 | `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `seams`, `speeds` and `cap_area`. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | by a script that is not in this repository |
+| `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | by a script that is not in this repository |
+| `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part | by a script that is not in this repository |
+| `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | by a script that is not in this repository |
+| `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | by a script that is not in this repository |
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`. `DIR` is an SCX checkout. The script does not read a
 `unit_pending.py`: it has no rules for these texts yet. So for `mass_cell`, `mass_closed` and `mass_patch`, only a review connects the Rust text to the
 proved text. For `mass_strip`, a script that is not in this repository compares the texts token by token, with a list of accepted differences.
 
-The crate `mass_joins` is about SCX commit `3b3fa5c5fd`, which is not in SCX `main` yet. The first lines of `src/lib.rt` have the list of the
+The crate `mass_joins` has the text of SCX commit `3b3fa5c5fd`. The first lines of `src/lib.rt` have the list of the
 copied functions. The comparison script is not in this repository, thus `compare.py` does not read this crate. The theorems:
 
 - `specs/Runs.antt`: no corner of a trim is inside a run of a span cell, where the parameter of the trim is not moved.
@@ -31,13 +37,17 @@ copied functions. The comparison script is not in this repository, thus `compare
 
 The bound of one run (`Engine::strip_value`, `Engine::series_part`) is a premise. No proof connects these functions to `specs/Corners.antt`.
 
+`mass_links` connects `mass_joins` to `mass_rim` and `mass_strip`. One step stays a premise: that a NURBS curve has a derivative over a cell
+without such a knot inside.
+
 ## Where the Rust code does not do what it promises
 
 [SCX issue 953](https://github.com/tangency-labs/scx/issues/953) describes ranges that do not hold the exact volume, with their causes and
-programs that show them. The crates `mass_closed` and `mass_strip` are the first parts of the proofs for the repairs.
+programs that show them. The crates `mass_closed`, `mass_joins`, `mass_strip`, `mass_rim`, `mass_cuts` and `mass_links` are the
+first parts of the proofs for the repairs.
 
 ## Not covered
 
 - The walk over the faces, edges and vertices of a body, and that the boundary is closed.
-- `flux.rs`, except the parts that `mass_closed` uses, and `breaks.rs`.
+- `flux.rs`, except the parts that `mass_closed` uses, and the parts of `breaks.rs` that are not in the table.
 - The area, the centroid and the moments, which SCX gives as estimates.
