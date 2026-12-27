@@ -41,12 +41,12 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; use std::vec::Vec;'
         " use geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes}; use geom::sort_floats;"
-        " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
+        " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl Cylinder {} impl Arc {}",
     },
     structs={("lib", "Cylinder"): "cylinder_circle", ("lib", "Arc"): "cylinder_circle"},
     different={
-        ("lib", "line_coplanar_circle_hits"): ("cylinder_circle", "Rust has `f64::sqrt`, which gives a NaN for a negative number. Rattle has `sqrt` of `proofs/vectors`, which gives 0 for it. The argument is not negative at this point"),
-        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "`sort_floats(&mut ts)` of `proofs/geom` stands for `ts.sort_by(f64::total_cmp)`: it is that call. It also calls `line_coplanar_circle_hits`"),
+        ("lib", "line_coplanar_circle_hits"): ("cylinder_circle", "Only one word is different: Rust has the call `f64::sqrt(..)` and Rattle has `Real::sqrt(..)`. They are the same operation, but no rule accepts the path"),
+        ("lib", "Cylinder::line_hits"): ("cylinder_circle", "`sort_floats(&mut ts)` of `proofs/geom` stands for `ts.sort_by(f64::total_cmp)`: it is that call"),
     },
     complete=("cylinder_circle",),
 )
