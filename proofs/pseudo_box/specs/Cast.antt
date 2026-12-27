@@ -1,0 +1,268 @@
+-- The projection of a box: which points the new box holds, where its first axis runs, and what it means that two boxes
+-- are apart.
+from Prim.Native.Nat use ℕ, ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.geom.types use plane-Plane as Plane
+from Rattle.pseudo_box.specs.Contracts use Every, HoldsAll, Smallest, Tight, ValidBox
+from Rattle.pseudo_box.specs.Formulas use
+    all_outside, axes, basis_of, both_disjoint, bounding, boxed, corners, disjoint, finite_images, finite_point, frame_toward,
+    framed, image_sized, images, interval0, interval1, interval2, is_past, is_seen, more_points, or_axes, order2, order3,
+    out_basis, outside, planes, projected, reference, separated, shadow, Sized, to_vec, unit_or, unitised, vector0, vector1,
+    vector2
+from Rattle.pseudo_box.specs.Reached use bounding_basis, bounding_tight, bounding_valid, tight_smallest
+from Rattle.pseudo_box.types use BoxBasis, Projection, PseudoBox
+from Rattle.ranges.specs.Contracts use IfSome
+from Rattle.vectors.specs.Formulas use cross, eff_zero, eff_zero_sq, has_unit, length_squared, third_toward, unit, unit_or_z
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Support.Numbers use T
+from RattleGenerated.Prelude use None, Option, Some
+from RattleLanguage.Options use all, any
+from RattleSep.Proofs.Ieee.Chain use lt_of_lt_of_le
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- The promises
+
+-- The projected corners of the box
+abbrev pub shadows : PseudoBox → Projection → List (Point3 Float)
+shadows b proj = map (shadow proj) (corners b)
+
+-- The points that size the new box: the projected corners, and for a rotation the points of the turned edges.
+abbrev pub cast_points : PseudoBox → Projection → BoxBasis → List (Point3 Float)
+cast_points b proj o = shadows b proj ++ more_points proj o (shadows b proj)
+
+-- `a` is the projection of a basis vector with the length of its projected edge.
+abbrev pub IsImage : PseudoBox → Projection → Sized → Type 0
+IsImage b proj a =
+    (a ≡ image_sized proj (vector0 b.basis) (interval0 b)) ⊎ (a ≡ image_sized proj (vector1 b.basis) (interval1 b))
+    ⊎ (a ≡ image_sized proj (vector2 b.basis) (interval2 b))
+
+-- No projected edge is longer than `a`.
+abbrev pub Longest : PseudoBox → Projection → Sized → Type 0
+Longest b proj a =
+    IsImage b proj a
+    × (lt a.1 (image_sized proj (vector0 b.basis) (interval0 b)).1 ≡ false)
+    × (lt a.1 (image_sized proj (vector1 b.basis) (interval1 b)).1 ≡ false)
+    × (lt a.1 (image_sized proj (vector2 b.basis) (interval2 b)).1 ≡ false)
+
+-- `BoxBasis::new` refuses the frame of `a` and of a second projected vector that is not parallel to it.
+abbrev pub Refused : PseudoBox → Projection → Sized → Type 0
+Refused b proj a =
+    (s : Sized) × IsImage b proj s × (lt eff_zero_sq (length_squared (cross a.0 s.0)) ≡ true)
+    × (basis_of (unit_or a.0) (unit_or s.0) (unit_or (cross a.0 s.0)) ≡ None)
+
+-- The first axis of `o` is the unit vector of the longest projected edge. There are two other cases: that edge is
+-- shorter than 1e-12, or `BoxBasis::new` refuses the frame. Then `o` is `AXES`.
+abbrev pub AlongLongest : PseudoBox → Projection → BoxBasis → Type 0
+AlongLongest b proj o =
+    (a : Sized) × Longest b proj a
+    × ((vector0 o ≡ unitised (unit_or a.0)) ⊎ ((o ≡ axes) × ((lt a.1 eff_zero ≡ true) ⊎ Refused b proj a)))
+
+abbrev pub Among : Plane → List Plane → Type 0
+Among _ [] = ⊥
+Among p (q ∷ qs) = (p ≡ q) ⊎ Among p qs
+
+-- Each corner of `b` is outside one of the six face planes of `a`, by the float test.
+abbrev pub Parted : PseudoBox → PseudoBox → Type 0
+Parted a b = (pl : Plane) × Among pl (planes a) × Every (λ c. outside pl c ≡ true) (corners b)
+
+-- The two projections exist, and a face plane of one of them has the corners of the other one outside.
+abbrev pub BothParted : Option PseudoBox → Option PseudoBox → Type 0
+BothParted (Some a) (Some b) = Parted a b ⊎ Parted b a
+BothParted _ _ = ⊥
+
+-- ---- Lists
+
+pub all_every : {A : Type 0} (f : A → Bool) (xs : List A) → all f xs ≡ true → Every (λ x. f x ≡ true) xs
+all_every f [] _ = tt
+all_every f (x ∷ xs) h = (first _ _ h, all_every f xs (second _ _ h))
+  where
+    first : (p q : Bool) → (p && q) ≡ true → p ≡ true
+    first p q h = grind_qf
+
+    second : (p q : Bool) → (p && q) ≡ true → q ≡ true
+    second p q h = grind_qf
+
+pub every_first : {A : Type 0} {P : A → Type 0} (xs ys : List A) → Every P (xs ++ ys) → Every P xs
+every_first [] ys _ = tt
+every_first (x ∷ xs) ys (here, others) = (here, every_first xs ys others)
+
+either : (p q : Bool) → (p || q) ≡ true → (p ≡ true) ⊎ (q ≡ true)
+either true _ _ = inl refl
+either false _ h = inr h
+
+-- ---- Two boxes
+
+some_plane : (pls : List Plane) (cs : List (Point3 Float)) → separated pls cs ≡ true
+    → (pl : Plane) × Among pl pls × Every (λ c. outside pl c ≡ true) cs
+some_plane [] cs h = absurd (false≢true h)
+some_plane (pl ∷ pls) cs h = elim (either _ _ h) [
+      | inl this ↦ (pl, inl refl, all_every (outside pl) cs this)
+      | inr later ↦ let (q, among, out) = some_plane pls cs later in (q, inr among, out)
+    ]
+
+pub disjoint_parted : (a b : PseudoBox) → disjoint a b ≡ true → Parted a b ⊎ Parted b a
+disjoint_parted a b h = elim (either _ _ h) [
+      | inl this ↦ inl (some_plane (planes a) (corners b) this)
+      | inr that ↦ inr (some_plane (planes b) (corners a) that)
+    ]
+
+pub both_parted : (a b : Option PseudoBox) → both_disjoint a b ≡ true → BothParted a b
+both_parted (Some a) (Some b) h = disjoint_parted a b h
+both_parted (Some _) None h = absurd (false≢true h)
+both_parted None _ h = absurd (false≢true h)
+
+-- ---- The longest projected edge
+
+lt_le : (x y : Float) → T (lt x y) → T (RattleFloats.Ieee.le x y)
+lt_le _ _ passes = grind_qf
+
+never_below : (x : Float) → lt x x ≡ false
+never_below x = grind_qf
+
+lt_trans : (x y z : Float) → lt x y ≡ true → lt y z ≡ true → lt x z ≡ true
+lt_trans x y z h k = grind_qf only (h, k, lt_le y z, lt_of_lt_of_le x y z)
+
+not_both : (x y : Float) → lt x y ≡ true → lt y x ≡ false
+not_both x y h = grind_qf only (h, lt_trans x y x, never_below x)
+
+abbrev Tops : (a u v r : Sized) → Type 0
+Tops a u v r = ((a ≡ u) ⊎ (a ≡ v) ⊎ (a ≡ r)) × (lt a.1 u.1 ≡ false) × (lt a.1 v.1 ≡ false) × (lt a.1 r.1 ≡ false)
+
+abbrev three_by : (s w : Bool) (u v r : Sized) → Sized × Sized × Sized
+three_by s w u v r = cond s (r, u, v) (cond w (u, r, v) (u, v, r))
+
+abbrev two_by : Bool → Sized → Sized → Sized × Sized
+two_by t p q = cond t (q, p) (p, q)
+
+top : (u v r : Sized) → lt u.1 v.1 ≡ false → Tops (order3 (u, v) r).0 u v r
+top u v r h = by (lt u.1 r.1) (lt v.1 r.1) refl
+  where
+    by : (s w : Bool) → lt u.1 r.1 ≡ s → Tops (three_by s w u v r).0 u v r
+    by true w is = (inr (inr refl), not_both u.1 r.1 is, grind_qf only (h, is, lt_trans u.1 r.1 v.1), never_below r.1)
+    by false true is = (inl refl, never_below u.1, h, is)
+    by false false is = (inl refl, never_below u.1, h, is)
+
+pub first_longest : (b : PseudoBox) (proj : Projection) → Longest b proj (images proj b).0
+first_longest b proj = pick _ _ _
+  where
+    pick : (p q r : Sized) → Tops (order3 (order2 p q) r).0 p q r
+    pick p q r = by (lt p.1 q.1) refl
+      where
+        by : (t : Bool) → lt p.1 q.1 ≡ t → Tops (order3 (two_by t p q) r).0 p q r
+        by false is = top p q r is
+        by true is =
+            let (which, a, b, c) = top q p r (not_both p.1 q.1 is) in
+            ( elim which [ | inl one ↦ inr (inl one) | inr (inl two) ↦ inl two | inr (inr three) ↦ inr (inr three) ]
+            , b, a, c )
+
+-- ---- The first axis
+
+-- The second and the third projected vector
+later_images : (b : PseudoBox) (proj : Projection) → IsImage b proj (images proj b).1 × IsImage b proj (images proj b).2
+later_images b proj = pick _ _ _
+  where
+    pick : (p q r : Sized) → let s = order3 (order2 p q) r in
+        ((s.1 ≡ p) ⊎ (s.1 ≡ q) ⊎ (s.1 ≡ r)) × ((s.2 ≡ p) ⊎ (s.2 ≡ q) ⊎ (s.2 ≡ r))
+    pick p q r = by (lt p.1 q.1)
+      where
+        by_last : (u v : Sized) (s w : Bool) → let t = three_by s w u v r in
+            ((t.1 ≡ u) ⊎ (t.1 ≡ v) ⊎ (t.1 ≡ r)) × ((t.2 ≡ u) ⊎ (t.2 ≡ v) ⊎ (t.2 ≡ r))
+        by_last u v true _ = (inl refl, inr (inl refl))
+        by_last u v false true = (inr (inr refl), inr (inl refl))
+        by_last u v false false = (inr (inl refl), inr (inr refl))
+
+        swapped : (s : Sized) → (s ≡ q) ⊎ (s ≡ p) ⊎ (s ≡ r) → (s ≡ p) ⊎ (s ≡ q) ⊎ (s ≡ r)
+        swapped s (inl one) = inr (inl one)
+        swapped s (inr (inl two)) = inl two
+        swapped s (inr (inr three)) = inr (inr three)
+
+        by : (t : Bool) → let s = order3 (two_by t p q) r in
+            ((s.1 ≡ p) ⊎ (s.1 ≡ q) ⊎ (s.1 ≡ r)) × ((s.2 ≡ p) ⊎ (s.2 ≡ q) ⊎ (s.2 ≡ r))
+        by false = by_last p q (lt p.1 r.1) (lt q.1 r.1)
+        by true = let (one, two) = by_last q p (lt q.1 r.1) (lt p.1 r.1) in (swapped _ one, swapped _ two)
+
+-- The first vector of a basis from `BoxBasis::new`
+first_kept : (x y z : Vec3 Float) (o : BoxBasis) → basis_of x y z ≡ Some o → vector0 o ≡ unitised x
+first_kept x y z o is = grind (is)
+
+pub out_along : (b : PseudoBox) (proj : Projection) (o : BoxBasis) → out_basis proj (images proj b) ≡ Some o → AlongLongest b proj o
+out_along b proj o = by _ _ _ refl refl refl
+  where
+    a : Sized
+    a = (images proj b).0
+
+    p : Sized
+    p = (images proj b).1
+
+    q : Sized
+    q = (images proj b).2
+
+    long : Longest b proj a
+    long = first_longest b proj
+
+    turned_to : (s : Sized) → IsImage b proj s → lt eff_zero_sq (length_squared (cross a.0 s.0)) ≡ true
+        → (r : Option BoxBasis) → basis_of (unit_or a.0) (unit_or s.0) (unit_or (cross a.0 s.0)) ≡ r
+        → Some (or_axes r) ≡ Some o → AlongLongest b proj o
+    turned_to s image far (Some r) is same =
+        (a, long, inl (first_kept (unit_or a.0) (unit_or s.0) (unit_or (cross a.0 s.0)) o (is ∙ same)))
+    turned_to s image far None is same = (a, long, inr (grind_qf only same, inr (s, image, far, is)))
+
+    about : (t : Bool) → has_unit a.0 ≡ t → cond t (frame_toward (unit a.0) (third_toward (unit a.0) (reference proj a.0))) None ≡ Some o
+        → AlongLongest b proj o
+    about false _ never = absurd (grind_qf only never)
+    about true has made =
+        let z = third_toward (unit a.0) (reference proj a.0) in
+        (a, long, inl (first_kept (unit a.0) (unit_or_z (cross z (unit a.0))) z o made ∙ ap (λ t. unitised (cond t (unit a.0) Rattle.vectors.specs.Formulas.unit_z)) (sym has)))
+
+    by : (t u v : Bool) → lt a.1 eff_zero ≡ t → lt eff_zero_sq (length_squared (cross a.0 p.0)) ≡ u
+        → lt eff_zero_sq (length_squared (cross a.0 q.0)) ≡ v
+        → cond t (Some axes)
+            (cond u (Some (or_axes (basis_of (unit_or a.0) (unit_or p.0) (unit_or (cross a.0 p.0)))))
+              (cond v (Some (or_axes (basis_of (unit_or a.0) (unit_or q.0) (unit_or (cross a.0 q.0)))))
+                (framed a.0 (reference proj a.0)))) ≡ Some o
+        → AlongLongest b proj o
+    by true _ _ short _ _ same = (a, long, inr (grind_qf only same, inl short))
+    by false true _ _ far _ same = turned_to p (later_images b proj).0 far _ refl same
+    by false false true _ _ far same = turned_to q (later_images b proj).1 far _ refl same
+    by false false false _ _ _ same = about _ refl same
+
+-- ---- The projected box
+
+abbrev pub CastAt : PseudoBox → Projection → PseudoBox → BoxBasis → Type 0
+CastAt b proj box o = AlongLongest b proj o × Tight box (cast_points b proj o) × Smallest box (cast_points b proj o)
+
+-- What `project_to_plane` promises for the box that it gives. The points are for the basis of the new box.
+abbrev pub CastBox : PseudoBox → Projection → PseudoBox → Type 0
+CastBox b proj box = CastAt b proj box box.basis
+
+pub projected_cast : (b : PseudoBox) (proj : Projection) (box : PseudoBox) → projected b proj ≡ Some box
+    → (projected b proj ≡ bounding box.basis (cast_points b proj box.basis)) × CastBox b proj box
+projected_cast b proj box = by _ refl
+  where
+    P : Option PseudoBox → Type 0
+    P r = r ≡ Some box → (r ≡ bounding box.basis (cast_points b proj box.basis)) × CastBox b proj box
+
+    sized_by : (o : BoxBasis) → out_basis proj (images proj b) ≡ Some o → P (bounding o (cast_points b proj o))
+    sized_by o out is =
+        let valid = subst (IfSome ValidBox) is (bounding_valid o (cast_points b proj o)) in
+        let tight = subst (IfSome (λ x. Tight x (cast_points b proj o))) is (bounding_tight o (cast_points b proj o)) in
+        let same : box.basis ≡ o = bounding_basis o (cast_points b proj o) box is in
+        subst⁻¹ (λ k. (bounding o (cast_points b proj o) ≡ bounding k (cast_points b proj k)) × CastAt b proj box k) same
+          (refl, (out_along b proj o out, tight, tight_smallest box (cast_points b proj o) valid tight))
+
+    framed_by : (r : Option BoxBasis) → out_basis proj (images proj b) ≡ r → P (boxed proj (shadows b proj) r)
+    framed_by None _ = λ never. absurd (grind_qf only never)
+    framed_by (Some o) out = finite_by (all finite_point (shadows b proj)) refl
+      where
+        finite_by : (t : Bool) → all finite_point (shadows b proj) ≡ t → P (cond t (bounding o (cast_points b proj o)) None)
+        finite_by true _ = sized_by o out
+        finite_by false _ = λ never. absurd (grind_qf only never)
+
+    by : (t : Bool) → (is_seen proj (corners b) && finite_images (images proj b)) ≡ t
+        → P (cond t (boxed proj (shadows b proj) (out_basis proj (images proj b))) None)
+    by true _ = framed_by _ refl
+    by false _ = λ never. absurd (grind_qf only never)
