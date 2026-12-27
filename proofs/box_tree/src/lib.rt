@@ -17,6 +17,9 @@ use vectors::{Axis, Axis2};
 ghost {
     from RattleIeee.Float use Float
 };
+ghost {
+    from RattleOwnership.References use RefValue
+};
 
 type Real = MaybeNan<f64>;
 
@@ -32,6 +35,7 @@ pub trait Bounds: Copy {
     ghost apart: { Self → Self → Float → Bool };
     ghost joins: { specs.Joins low high joined };
     ghost parts: { specs.Parts low high apart };
+    ghost prunes: { specs.Prunes low high apart };
     ghost axes: { List Self-Axis };
     ghost every: { (x : Self-Axis) → specs.IsAmong axes x };
 
@@ -57,6 +61,7 @@ impl Bounds for Extent1d {
     ghost apart = { specs.apart };
     ghost joins = { specs.joins1 };
     ghost parts = { specs.parts1 };
+    ghost prunes = { specs.prunes1 };
     ghost axes = { [ tt ] };
     ghost every = { λ _. (0, refl) };
 
@@ -96,6 +101,7 @@ impl Bounds for Extent2d {
     ghost apart = { specs.apart2 };
     ghost joins = { specs.joins2 };
     ghost parts = { specs.parts2 };
+    ghost prunes = { specs.prunes2 };
     ghost axes = { specs.axes2 };
     ghost every = { specs.every2 };
 
@@ -144,6 +150,7 @@ impl Bounds for Extent3d {
     ghost apart = { specs.apart3 };
     ghost joins = { specs.joins3 };
     ghost parts = { specs.parts3 };
+    ghost prunes = { specs.prunes3 };
     ghost axes = { specs.axes3 };
     ghost every = { specs.every3 };
 
@@ -370,10 +377,25 @@ fn has_negative_zero<B: Bounds>(b: &B) -> bool {
 }
 
 /// The union of `boxes`, folded in their order, or `None` when there are none.
-#[total]
-fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -> Option<B> {
+#[partial]
+#[never_panics]
+fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B> + Drop) -> Option<B>
+    ensures {
+        (items : List (RefValue B)) × specs.Drains impl-Iterator-Iterator.next_gives boxes items
+        × (result ≡ specs.union_all B-Bounds.joined items)
+    }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) boxes
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+        × ((x : _) → B-Drop.drop-total_if this-call x)
+        × ((u b : RefValue B) → B-Bounds.union-total_if this-call u b)
+    }
+{
     let first = *boxes.next()?;
-    Some(boxes.fold(first, |u, b| u.union(b)))
+    Some(boxes.fold(first, |u: B, b: &B|
+    total_if { B-Bounds.union-total_if this-call (record { now = u }) b × B-Drop.drop-total_if this-call u }
+    panics_only_if { B-Bounds.union-allows this-call (record { now = u }) b panic ⊎ B-Drop.drop-allows this-call u panic }
+    { u.union(b) }))
 }
 
 #[total]
@@ -919,7 +941,7 @@ impl<B: Bounds> BoxTree<B> {
     ) -> ControlFlow<T>
         requires tree { (items : List B) × specs.IsKept B-Bounds.low B-Bounds.high items self.now }
         ensures {
-            specs.Prunes B-Bounds.low B-Bounds.high K-FnMut.post V-FnMut.post self.now keep visit state result
+            specs.VisitsPruned B-Bounds.low B-Bounds.high K-FnMut.post V-FnMut.post self.now keep visit state result
         }
     {
         let mut stack = vec![0];

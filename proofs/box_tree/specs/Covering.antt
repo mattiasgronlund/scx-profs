@@ -1,0 +1,135 @@
+-- How a join over pairs of nodes keeps its count: what it found, and what its stack still covers.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.box_tree.specs.Pairs use couple
+from Rattle.box_tree.types use BoxTree, Node
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.core.specs.Traits.Iterator use Zipping
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, true
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.List use ◌∷◌
+from std.Path use ◌≡◌
+
+-- How many times `x` is in the list.
+abbrev pub same_pair : (x y : ℕ × ℕ) → Bool
+same_pair (i, j) (k, l) = cond (eqb i k) (eqb j l) false
+
+abbrev pub tally : (x : ℕ × ℕ) → List (ℕ × ℕ) → ℕ
+tally _ [] = 0
+tally x (y ∷ more) = cond (same_pair x y) (suc (tally x more)) (tally x more)
+
+-- One for a place from `a` to `b`, and nothing for each other place.
+abbrev pub within : (a b p : ℕ) → ℕ
+within a b p = cond (ltb p a) 0 (cond (ltb p b) 1 0)
+
+-- One for a pair of places with the first in `a` to `b` and the second in `c` to `d`.
+abbrev pub box : (a b c d p q : ℕ) → ℕ
+box a b c d p q = cond (ltb p a) 0 (cond (ltb p b) (within c d q) 0)
+
+-- The same, for a pair of places in either order.
+abbrev pub cross : (a b c d p q : ℕ) → ℕ
+cross a b c d p q = box a b c d p q + box c d a b p q
+
+-- What an entry of the stack weighs, so that each step makes the stack lighter.
+abbrev pub size : {B : Type 0} → Node B → ℕ
+size n = n.end - n.start
+
+-- `left` says how many times a pair of places is still to come. `name` gives the pair of items that a pair
+-- of places stands for, if it is to be found.
+pub record IsHalfway (name : ℕ → ℕ → Option (ℕ × ℕ)) (left : ℕ → ℕ → ℕ) (out : List (ℕ × ℕ)) : Type 0 where
+  pub once : (p q : ℕ) (x : ℕ × ℕ) → name p q ≡ Some x → tally x out + left p q ≡ 1
+  pub named : (x : ℕ × ℕ) → 0 < tally x out → (p q : ℕ) × (name p q ≡ Some x)
+
+mod _ {B : Type 0} where
+  -- An entry of the stack of a join of two trees.
+  abbrev pub entry : (ones others : List (Node B)) → ℕ × ℕ → (p q : ℕ) → ℕ
+  entry ones others (ka, kb) p q = elim (get_elem? ones ka) [
+    | Some na ↦ elim (get_elem? others kb) [
+        | Some nb ↦ box na.start na.end nb.start nb.end p q
+        | None ↦ 0
+      ]
+    | None ↦ 0
+  ]
+
+  abbrev pub entries : (ones others : List (Node B)) → List (ℕ × ℕ) → (p q : ℕ) → ℕ
+  entries _ _ [] _ _ = 0
+  entries ones others (x ∷ more) p q = entry ones others x p q + entries ones others more p q
+
+  abbrev pub entry_weight : (ones others : List (Node B)) → ℕ × ℕ → ℕ
+  entry_weight ones others (ka, kb) = elim (get_elem? ones ka) [
+    | Some na ↦ elim (get_elem? others kb) [ Some nb ↦ suc (2 * (size na * size nb) - 2) | None ↦ 1 ]
+    | None ↦ 1
+  ]
+
+  abbrev pub weight : (ones others : List (Node B)) → List (ℕ × ℕ) → ℕ
+  weight _ _ [] = 0
+  weight ones others (x ∷ more) = entry_weight ones others x + weight ones others more
+
+  -- An entry of the stack of the join of a tree with itself.
+  abbrev pub self_entry : List (Node B) → ℕ × ℕ → (p q : ℕ) → ℕ
+  self_entry nodes (ka, kb) p q = elim (get_elem? nodes ka) [
+    | Some na ↦ elim (get_elem? nodes kb) [
+        | Some nb ↦ cond (eqb ka kb) (box na.start na.end na.start na.end p q)
+            (cross na.start na.end nb.start nb.end p q)
+        | None ↦ 0
+      ]
+    | None ↦ 0
+  ]
+
+  abbrev pub self_entries : List (Node B) → List (ℕ × ℕ) → (p q : ℕ) → ℕ
+  self_entries _ [] _ _ = 0
+  self_entries nodes (x ∷ more) p q = self_entry nodes x p q + self_entries nodes more p q
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) where
+  -- The pair that two places of two trees stand for, if the boxes there are not apart.
+  abbrev pub name_of : (order : List ℕ) (boxes : List B) (other_order : List ℕ) (other_boxes : List B)
+      → (p q : ℕ) → Option (ℕ × ℕ)
+  name_of order boxes other_order other_boxes p q = elim (get_elem? order p) [
+    | Some i ↦ elim (get_elem? boxes p) [
+        | Some a ↦ elim (get_elem? other_order q) [
+            | Some j ↦ elim (get_elem? other_boxes q) [
+                | Some b ↦ cond (apart a b tol) None (Some (i, j))
+                | None ↦ None
+              ]
+            | None ↦ None
+          ]
+        | None ↦ None
+      ]
+    | None ↦ None
+  ]
+
+  -- The same for two places of one tree, the lower place first.
+  abbrev pub self_name : (order : List ℕ) (boxes : List B) → (p q : ℕ) → Option (ℕ × ℕ)
+  self_name order boxes p q = cond (ltb p q)
+      (elim (get_elem? order p) [
+        | Some i ↦ elim (get_elem? boxes p) [
+            | Some a ↦ elim (get_elem? order q) [
+                | Some j ↦ elim (get_elem? boxes q) [ Some b ↦ couple apart tol i a j b | None ↦ None ]
+                | None ↦ None
+              ]
+            | None ↦ None
+          ]
+        | None ↦ None
+      ])
+      None
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (tol : Float) where
+  -- The state of the join of two trees.
+  abbrev pub PairsLeft : (tree other : BoxTree B) → (left : ℕ → ℕ → ℕ) → List (ℕ × ℕ) → Type 0
+  PairsLeft tree other = IsHalfway (name_of apart tol tree.order tree.boxes other.order other.boxes)
+
+  -- The state of the join of a tree with itself.
+  abbrev pub SelfLeft : (tree : BoxTree B) → (left : ℕ → ℕ → ℕ) → List (ℕ × ℕ) → Type 0
+  SelfLeft tree = IsHalfway (self_name apart tol tree.order tree.boxes)
+
+mod _ {B : Type 0} where
+  -- The pairs of places with a place behind the places of its tree.
+  abbrev pub behind : (tree other : BoxTree B) → (p q : ℕ) → ℕ
+  behind tree other p q =
+      box tree.placed (length tree.order) 0 (length other.order) p q
+      + box 0 tree.placed other.placed (length other.order) p q
+
+  -- An iterator over the items of the places from `s` to `e`.
+  abbrev pub Items : (tree : BoxTree B) (s e : ℕ) → Zipping (List ℕ) (List B) → Type 0
+  Items tree s e it = (it.left ≡ between tree.order s e) × (it.right ≡ between tree.boxes s e)
