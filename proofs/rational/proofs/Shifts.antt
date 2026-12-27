@@ -1,0 +1,206 @@
+-- The shift to the right, and the order of trimmed strings.
+from RattleGenerated.Prelude use ThisTarget
+mod Shifts ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsLastRef
+from Rattle.core.specs.Traits.Iterator.Results use Orders as OrdersItems, Ties
+from Rattle.rational.crate.proofs.Amounts use amount-append, amount-below, limbs-front, weight-add, weight-pos
+from Rattle.rational.crate.proofs.Forms use big_enough
+from Rattle.rational.specs.Contracts use Orders
+from Rattle.rational.specs.Value use AreLimbs, Trim, amount
+from RattleOwnership.References use RefValue
+from native.Bits use bit_or_comm, mul-two-pow-bit_or
+from native.List use drop, drop-length, length, length-append, length-take_of_le, take, take-append-drop
+from native.Nat use
+    add-mul-mod_self_left, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, div-eq_of_lt-le, div-lt_iff_lt-mul, mod-eq_of_lt,
+    mod-lt, mul-le-mul_left, pow-add, pow-le-pow_right
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- new is old and the bits c above it, without the low b bits.
+abbrev pub Shifted : (b c : ℕ) (old new : List ℕ) → Type 0
+Shifted b c old new =
+    (length new ≡ length old)
+    × ((r : ℕ) × (r < 2 ^ b) × (amount new * 2 ^ b + r ≡ amount old + c * 2 ^ (64 * length old)))
+
+pub shifted_none : (b c : ℕ) → c < 2 ^ b → Shifted b c [] []
+shifted_none b c small = (refl, (c, small, omega only))
+
+-- The two parts of a limb
+pub limb_parts : (b x c above : ℕ) → 0 < b → b < 64 → x < 2 ^ 64 → c < 2 ^ b → above ≡ c * 2 ^ (64 - b)
+    → (bit_or (x / 2 ^ b) above * 2 ^ b + x % 2 ^ b ≡ x + 2 ^ 64 * c)
+      × (x * 2 ^ (64 - b) % 2 ^ 64 ≡ (x % 2 ^ b) * 2 ^ (64 - b))
+limb_parts b x c above lo hi fit small is =
+    let sum : (64 - b) + b ≡ 64 = omega only hi in
+    let W : 2 ^ (64 - b) * 2 ^ b ≡ 2 ^ 64 = sym (pow-add 2 (64 - b) b) ∙ ap (λ n. 2 ^ n) sum in
+    let parts : 2 ^ b * (x / 2 ^ b) + x % 2 ^ b ≡ x = div-add-mod x (2 ^ b) in
+    let top : x / 2 ^ b < 2 ^ (64 - b) = (div-lt_iff_lt-mul (weight b)).1 (omega only (fit, W)) in
+    let joined : bit_or (x / 2 ^ b) above ≡ c * 2 ^ (64 - b) + x / 2 ^ b =
+        ap (bit_or (x / 2 ^ b)) is ∙ bit_or_comm (x / 2 ^ b) (c * 2 ^ (64 - b))
+        ∙ mul-two-pow-bit_or (64 - b) c (x / 2 ^ b) top in
+    let rest : x % 2 ^ b < 2 ^ b = mod-lt x (weight b) in
+    let low : (x % 2 ^ b) * 2 ^ (64 - b) < 2 ^ 64 =
+        subst (λ n. (x % 2 ^ b) * 2 ^ (64 - b) < n) W (less_mul (x % 2 ^ b) (2 ^ b) (2 ^ (64 - b)) rest (weight (64 - b))) in
+    let whole : x * 2 ^ (64 - b) ≡ (x % 2 ^ b) * 2 ^ (64 - b) + 2 ^ 64 * (x / 2 ^ b) =
+        ap (λ n. n * 2 ^ (64 - b)) (sym parts) ∙ omega only (ap (λ n. n * (x / 2 ^ b)) W) in
+    (ap (λ n. n * 2 ^ b + x % 2 ^ b) joined ∙ omega only (ap (λ n. n * c) W, parts),
+     ap (λ n. n % 2 ^ 64) whole ∙ add-mul-mod_self_left _ (2 ^ 64) (x / 2 ^ b) ∙ mod-eq_of_lt low)
+  where
+    weight : (k : ℕ) → 0 < 2 ^ k
+    weight k = pow-le-pow_right {n = 2} (omega only) {i = 0} {j = k} (omega only)
+    less_mul : (r p w : ℕ) → r < p → 0 < w → r * w < w * p
+    less_mul r p w less more = omega only (mul-le-mul_left {m = r + 1} {n = p} w (omega only less), more)
+
+pub shifted_more : (b c c' x x' : ℕ) (old new front front' : List ℕ)
+    → x' * 2 ^ b + c' ≡ x + 2 ^ 64 * c → old ≡ front ++ (x ∷ []) → new ≡ front' ++ (x' ∷ [])
+    → Shifted b c' front front' → Shifted b c old new
+shifted_more b c c' x x' old new front front' is before after (long, (r, small, sum)) =
+    let longs : length old ≡ length front + 1 = ap length before ∙ length-append front (x ∷ []) in
+    let longs' : length new ≡ length front' + 1 = ap length after ∙ length-append front' (x' ∷ []) in
+    let W : 2 ^ (64 * length old) ≡ 2 ^ (64 * length front) * 2 ^ 64 =
+        ap (λ n. 2 ^ (64 * n)) longs ∙ weight-add (length front) 1 in
+    let sum_old : amount old ≡ amount front + 2 ^ (64 * length front) * x =
+        ap amount before ∙ amount-append front (x ∷ []) ∙ omega only in
+    let sum_new : amount new ≡ amount front' + 2 ^ (64 * length front) * x' =
+        ap amount after ∙ amount-append front' (x' ∷ [])
+        ∙ ap (λ n. amount front' + 2 ^ (64 * n) * amount (x' ∷ [])) long ∙ omega only in
+    (omega only (long, longs, longs'), (r, small,
+      ap (λ n. n * 2 ^ b + r) sum_new
+      ∙ omega only (sum, ap (λ n. 2 ^ (64 * length front) * n) is)
+      ∙ sym (ap (λ n. amount old + c * n) W ∙ ap (λ n. n + c * (2 ^ (64 * length front) * 2 ^ 64)) sum_old)))
+
+pub shifted_all : (b : ℕ) (old new : List ℕ) → Shifted b 0 old new → amount new ≡ amount old / 2 ^ b
+shifted_all b old new (_, (r, small, sum)) =
+    sym (div-eq_of_lt-le (2 ^ b) (omega only sum) (omega only (sum, small)))
+
+pub limbs_take : (n : ℕ) (l : List ℕ) → AreLimbs l → AreLimbs (take n l)
+limbs_take zero l _ = tt
+limbs_take (suc n) [] _ = tt
+limbs_take (suc n) (x ∷ r) fit = (fit.0, limbs_take n r fit.1)
+
+trichotomy : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+trichotomy zero b = inl (omega only)
+trichotomy (suc a) zero = inr (omega only)
+trichotomy (suc a) (suc b) = elim (trichotomy a b) [ inl e ↦ inl (omega only e) | inr e ↦ inr (omega only e) ]
+
+-- Whole limbs that go away
+pub cut_words : (l : List ℕ) (w n : ℕ) → AreLimbs l → n ≡ min w (length l) → amount (drop n l) ≡ amount l / 2 ^ (64 * w)
+cut_words l w n fit is = by_size (trichotomy w (length l))
+  where
+    by_size : (w ≤ length l) ⊎ (length l < w) → amount (drop n l) ≡ amount l / 2 ^ (64 * w)
+    by_size (inl less) =
+        let e : n ≡ w = omega only (is, less) in
+        let long : length (take w l) ≡ w = length-take_of_le w l less in
+        let sum : amount l ≡ amount (take w l) + 2 ^ (64 * w) * amount (drop w l) =
+            ap amount (sym (take-append-drop w l)) ∙ amount-append (take w l) (drop w l)
+            ∙ ap (λ n. amount (take w l) + 2 ^ (64 * n) * amount (drop w l)) long in
+        let small : amount (take w l) < 2 ^ (64 * w) =
+            subst (λ n. amount (take w l) < 2 ^ (64 * n)) long (amount-below (take w l) (limbs_take w l fit)) in
+        ap (λ n. amount (drop n l)) e
+        ∙ sym (div-eq_of_lt-le (2 ^ (64 * w)) (omega only sum) (omega only (sum, small)))
+    by_size (inr more) =
+        let e : n ≡ length l = omega only (is, more) in
+        let up : 64 * length l ≤ 64 * w = omega only more in
+        ap (λ n. amount (drop n l)) e ∙ ap amount (drop-length l)
+        ∙ sym (div-eq_of_lt (omega only (amount-below l fit, pow-le-pow_right {n = 2} (omega only) up)))
+
+pub two_shifts : (n bits : ℕ) → n / 2 ^ (64 * (bits / 64)) / 2 ^ (bits % 64) ≡ n / 2 ^ bits
+two_shifts n bits =
+    let sum : 64 * (bits / 64) + bits % 64 ≡ bits = omega only in
+    div-div-eq-div-mul n (2 ^ (64 * (bits / 64))) (2 ^ (bits % 64))
+    ∙ ap (λ m. n / m) (sym (pow-add 2 (64 * (bits / 64)) (bits % 64)) ∙ ap (λ m. 2 ^ m) sum)
+
+-- ---- The order of two strings
+-- Two strings with the same end s and a first difference
+pub decides : (l r f g s : List ℕ) (x y : ℕ) → l ≡ f ++ (x ∷ s) → r ≡ g ++ (y ∷ s) → length l ≡ length r
+    → AreLimbs l → x < y → amount l < amount r
+decides l r f g s x y left right long fit less =
+    let same : length f ≡ length g = omega only (ap length left, ap length right, long,
+        length-append f (x ∷ s), length-append g (y ∷ s)) in
+    let small : amount f < 2 ^ (64 * length f) = amount-below f (limbs-front f (x ∷ s) (subst AreLimbs left fit)) in
+    let sum : amount l ≡ amount f + 2 ^ (64 * length f) * (x + 2 ^ 64 * amount s) =
+        ap amount left ∙ amount-append f (x ∷ s) in
+    let sum' : amount r ≡ amount g + 2 ^ (64 * length f) * (y + 2 ^ 64 * amount s) =
+        ap amount right ∙ amount-append g (y ∷ s)
+        ∙ ap (λ n. amount g + 2 ^ (64 * n) * (y + 2 ^ 64 * amount s)) (sym same) in
+    let up : 2 ^ (64 * length f) * (x + 1) ≤ 2 ^ (64 * length f) * y = mul-le-mul_left (2 ^ (64 * length f)) (omega only less) in
+    omega only (sum, sum', small, up)
+
+pub shorter_less : (l r : List ℕ) → AreLimbs l → Trim r → length l < length r → amount l < amount r
+shorter_less l r fit t less = omega only (amount-below l fit, big_enough r (length l) t less)
+
+pub cmp_less : (x y : ℕ) → nat_cmp x y ≡ Less → x < y
+cmp_less x y e = grind only e
+
+pub cmp_equal : (x y : ℕ) → nat_cmp x y ≡ Equal → x ≡ y
+cmp_equal x y e = grind only e
+
+pub cmp_greater : (x y : ℕ) → nat_cmp x y ≡ Greater → y < x
+cmp_greater x y e = grind only e
+
+mod _ {ℓ} where
+  -- What the comparison of two strings from the end says of two strings with the same length
+  pub ordered : (becomes : List ℕ → List ℕ → Type 0) → ((l r : List ℕ) → becomes l r → l ≡ r)
+      → (a b : List ℕ) → AreLimbs a → AreLimbs b → length a ≡ length b → (result : Ordering)
+      → OrdersItems {ℓ} (Lifted YieldsLastRef) becomes (Lifted YieldsLastRef) (λ x y. nat_cmp x.now y.now) a b result
+      → Orders (amount a) (amount b) result
+  ordered becomes same a b fit fit' long result (others, begin, (rest, f, kept, runs, end)) =
+      let (s, left, right) = runs_keep (Lifted YieldsLastRef) (Ties (Lifted YieldsLastRef) judge Equal) a tt others Holds
+          ([], sym (append-nil a), sym (append-nil b) ∙ ap (λ l. l ++ []) (same b others begin)) keeps runs in
+      elim end [
+        | inl ((after, last), (next, after', step, is)) ↦ nothing s rest kept after after' next left right last.lower.0 step.lower is
+        | inr (x, (after, last), (next, after', step, is)) ↦ something s rest kept x after after' next left right last.lower step.lower is
+      ]
+    where
+      judge : RefValue ℕ → RefValue ℕ → Ordering
+      judge x y = nat_cmp x.now y.now
+      Holds : List ℕ → Unit {0} → List ℕ → Type 0
+      Holds rest _ kept = (s : List ℕ) × (a ≡ rest ++ s) × (b ≡ kept ++ s)
+      keeps : (rest : List ℕ) (f : Unit {0}) (kept : List ℕ) (x : RefValue ℕ) (after : List ℕ) (g : Unit {0}) (next : List ℕ)
+          → Holds rest f kept → Lifted {ℓ} YieldsLastRef rest (some x) after
+          → Ties (Lifted {ℓ} YieldsLastRef) judge Equal f kept x next g → Holds after g next
+      keeps rest f kept x after g next (s, left, right) step (y, step', is) =
+          (x.now ∷ s,
+           left ∙ ap (λ l. l ++ s) step.lower ∙ append_assoc after (x.now ∷ []) s,
+           right ∙ ap (λ l. l ++ s) step'.lower ∙ append_assoc next (y.now ∷ []) s
+              ∙ ap (λ n. next ++ (n ∷ s)) (sym (cmp_equal x.now y.now is)))
+      nothing : (s rest kept after next : List ℕ) (it : Option (RefValue ℕ)) → a ≡ rest ++ s → b ≡ kept ++ s
+          → rest ≡ [] → YieldsLastRef kept it next → result ≡ elim it [ some _ ↦ Less | none ↦ Equal ]
+          → Orders (amount a) (amount b) result
+      nothing s rest kept after next none left right last step is =
+          subst (Orders (amount a) (amount b)) (sym is)
+            (ap amount (left ∙ ap (λ l. l ++ s) (last ∙ sym step.0) ∙ sym right))
+      nothing s rest kept after next (some y) left right last step is =
+          absurd (omega only (long, ap length left, ap length right, length-append rest s, length-append kept s,
+            ap length last, ap length step, length-append next (y.now ∷ [])))
+      something : (s rest kept : List ℕ) (x : RefValue ℕ) (after next : List ℕ) (it : Option (RefValue ℕ))
+          → a ≡ rest ++ s → b ≡ kept ++ s → rest ≡ after ++ (x.now ∷ []) → YieldsLastRef kept it next
+          → elim it [ some y ↦ (result ≡ judge x y) × (result ≢ Equal) | none ↦ result ≡ Greater ]
+          → Orders (amount a) (amount b) result
+      something s rest kept x after next none left right last step is =
+          absurd (omega only (long, ap length left, ap length right, length-append rest s, length-append kept s,
+            ap length last, ap length step.0, length-append after (x.now ∷ [])))
+      something s rest kept x after next (some y) left right last step (is, so) =
+          let left' : a ≡ after ++ (x.now ∷ s) = left ∙ ap (λ l. l ++ s) last ∙ append_assoc after (x.now ∷ []) s in
+          let right' : b ≡ next ++ (y.now ∷ s) = right ∙ ap (λ l. l ++ s) step ∙ append_assoc next (y.now ∷ []) s in
+          by result refl left' right'
+        where
+          by : (o : Ordering) → result ≡ o → a ≡ after ++ (x.now ∷ s) → b ≡ next ++ (y.now ∷ s)
+              → Orders (amount a) (amount b) o
+          by Less e left' right' = decides a b after next s x.now y.now left' right' long fit (cmp_less x.now y.now (sym is ∙ e))
+          by Equal e _ _ = absurd (so e)
+          by Greater e left' right' =
+              decides b a next after s y.now x.now right' left' (sym long) fit' (cmp_greater x.now y.now (sym is ∙ e))
+
+pub nat_orders : (x y : ℕ) → Orders x y (nat_cmp x y)
+nat_orders x y = by (nat_cmp x y) refl
+  where
+    by : (o : Ordering) → nat_cmp x y ≡ o → Orders x y o
+    by Less e = cmp_less x y e
+    by Equal e = cmp_equal x y e
+    by Greater e = cmp_greater x y e
