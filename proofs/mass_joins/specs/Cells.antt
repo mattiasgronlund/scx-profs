@@ -1,0 +1,67 @@
+-- The joins that a cell reads, and the runs between them.
+from Prim.Native.Nat use ℕ
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.specs.Joins use InOrder, Join, JoinsOf, inner
+from Rattle.mass_joins.types use cells-Cell, cells-Curve2, cells-Engine, cells-FaceData, cells-Kind, cells-OnChart, cells-Path, cells-Piece, cells-Strip
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Value use IsFinite
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The knots and the degree of a trim, if it has knots. Those of a curve on a chart are the moved ones.
+abbrev pub knots_of : cells-Curve2 → Option (List Float × ℕ)
+knots_of (cells-Curve2.Nurbs n) = some (n.knots, n.degree)
+knots_of (cells-Curve2.OnChart o) = cond o.nurbs (some (o.moved, o.degree)) none
+knots_of cells-Curve2.Smooth = none
+
+abbrev pub ListsKnots : Option (List Float × ℕ) → (lo hi : Float) → List Join → Type 0
+ListsKnots none lo hi l = l ≡ []
+ListsKnots (some (knots, p)) lo hi l = Rising knots → JoinsOf knots p lo hi l
+
+abbrev pub TrimJoins : cells-Curve2 → (lo hi : Float) → List Join → Type 0
+TrimJoins c lo hi l = ListsKnots (knots_of c) lo hi l
+
+abbrev pub PieceJoins : cells-Piece → List Join → Type 0
+PieceJoins p l = elim p.path [ cells-Path.Curve c ↦ TrimJoins c.now p.lo p.hi l | cells-Path.Segment ↦ l ≡ [] ]
+
+-- The places of the joins of a smoothness below `n`
+abbrev pub cuts_of : (n : ℕ) → List Join → List Float
+cuts_of n [] = []
+cuts_of n (j ∷ l) = cond (ltb j.1 n) (j.0 ∷ cuts_of n l) (cuts_of n l)
+
+abbrev pub inside_only : (a b : Float) → List Float → List Float
+inside_only a b [] = []
+inside_only a b (c ∷ l) = cond (lt a c && lt c b) (c ∷ inside_only a b l) (inside_only a b l)
+
+-- From `a` to `b`, with a stop at each cut
+abbrev pub runs_from : (a : Float) → List Float → (b : Float) → List (Float × Float)
+runs_from a [] b = (a, b) ∷ []
+runs_from a (c ∷ l) b = (a, c) ∷ runs_from c l b
+
+abbrev pub runs_of : List Join → (n : ℕ) → (cell : Float × Float) → (rest : Option (Float × Float)) → List (Float × Float)
+runs_of l n (t0, t1) none = runs_from t0 (cuts_of n l) t1
+runs_of l n _ (some (a, b)) = runs_from a (inside_only a b (cuts_of n l)) b
+
+-- The list that `build` keeps for the piece or the strip of a cell
+abbrev pub list_at : cells-Engine → cells-Kind → Option (List Join)
+list_at e k = elim k [
+  | cells-Kind.Span face piece _ ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.piece_joins piece ]
+  | cells-Kind.Column face piece ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.piece_joins piece ]
+  | cells-Kind.Strip face strip ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.strip_joins strip ] ]
+
+abbrev pub CellJoins : cells-Engine → cells-Cell → List Join → Type 0
+CellJoins e c r = elim (list_at e c.kind) [ none ↦ r ≡ [] | some l ↦ IsFinite c.t0 → IsFinite c.t1 → InOrder l → r ≡ inner c.t0 c.t1 l ]
+
+-- What `build` keeps of a face: the list of each piece and of each strip has its joins. The pieces and the strips stay.
+abbrev pub strip_piece : cells-Strip → cells-Piece
+strip_piece s = record { path = cells-Path.Curve s.pcurve; lo = s.lo; hi = s.hi }
+
+abbrev pub Keeps : (before after : cells-FaceData) → Type 0
+Keeps before after =
+    (after.pieces ≡ before.pieces) × (after.strips ≡ before.strips)
+    × ((i : ℕ) (p : cells-Piece) → get_elem? before.pieces i ≡ some p → (l : List Join) × (get_elem? after.piece_joins i ≡ some l) × PieceJoins p l)
+    × ((i : ℕ) (s : cells-Strip) → get_elem? before.strips i ≡ some s → (l : List Join) × (get_elem? after.strip_joins i ≡ some l) × PieceJoins (strip_piece s) l)
