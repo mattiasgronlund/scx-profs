@@ -34,7 +34,7 @@ UNIT = Unit(
         },
     },
     not_proved=(
-        "that the number `m` of `own_copy` is a whole number: the contract of `to_whole` does not say it",
+        "that the number `m` of `own_copy` is a whole number: the contract says that it is the floor of the quotient, or one less or more",
         "when `nurbs` returns `Err`: only that the error is `Table`",
         "that `KnotVector` and `NurbsSurface` guarantee `IsSurface`: `scx-nurbs` is not in Rattle",
     ),
