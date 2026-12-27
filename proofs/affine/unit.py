@@ -7,7 +7,10 @@ MAP = (
 )
 FRAME = (
     "new", "from_axes", "origin", "x", "y", "z", "to_world", "dir_to_world", "to_local", "dir_to_local", "to_affine",
+    "toward_first", "half_turn_about_x", "half_turn_about_y", "offset", "signed_axis_offsets", "turned", "transformed",
+    "square_image",
 )
+FRAME2 = ("new", "from_axis", "moved_to", "origin", "x", "y")
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
 REST = (
     "reflection", "into_plane_frame", "uniform_scaling", "apply_line", "pivot_displacement",
@@ -27,7 +30,11 @@ UNIT = Unit(
         ("lib", "<Affine as Default>::default"): "math",
         ("lib", "<Affine as core::ops::Mul>::mul"): "math",
         **{("lib", f"Frame::{n}"): "frame" for n in FRAME},
+        **{("lib", f"Frame2::{n}"): "frame" for n in FRAME2},
         ("lib", "FrameError::kind"): "frame",
+        ("lib", "FrameError::name"): "frame",
+        ("lib", "Sense::reversed"): "frame",
+        ("lib", "Sense::sign"): "frame",
         ("lib", "unit"): "frame",
         **{("lib", f"Affine::{n}"): "math" for n in REST},
         ("lib", "far_dot"): "math",
@@ -60,48 +67,43 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point3,"
-        " UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl FrameError {} impl Frame {}",
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
+        " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
+        " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>; impl Verdict {} impl Bounded {}",
     },
-    structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("rt_certified", "Bounded"): "certified"},
-    enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("rt_certified", "Verdict"): "certified"},
-    consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame"},
+    structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
+    enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("lib", "Sense"): "frame", ("rt_certified", "Verdict"): "certified"},
+    consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame", ("lib", "Frame2::WORLD"): "frame",
+            ("lib", "IMAGE_SQUARE"): "frame"},
     rattle_only={
+        # `vectors` has `Vec2::normalized` under the name `normalized2`.
+        ("lib", "Unitizes"): "trait Unitizes: Copy { fn normalized(self) -> Option<UnitVec2>; }",
+        ("lib", "<Vec2 as Unitizes>"): "impl Unitizes for Vec2 { fn normalized(self) -> Option<UnitVec2> { self.normalized2() } }",
         ("lib", "InfiniteTest"): "trait InfiniteTest: Copy { fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as InfiniteTest>"): "impl InfiniteTest for f64 { fn is_infinite(self) -> bool { self.abs() == INFINITY } }",
     },
     impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as core::ops::Mul>"): ("math", ()),
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
-    closures={("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",),
+    underived={("lib", "Sense"): ("Default",)},
+    closures={("lib", "Frame::signed_axis_offsets"): ("component = |axis: UnitVec3| -> Option<Ivl>",),
+              ("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",),
               ("lib", "Affine::reflection"): ("column = |e: Vec3, ni: Real| -> Vec3",),
               ("lib", "Affine::is_regular"): ("fold(|b: Real, row| -> Real", "q = |c: &[Real; 3]| -> Real")},
     left_out={
         "frame": (
             "<FrameError as fmt::Display>",
             "<FrameError as std::error::Error>",
-            "enum Sense",
-            "fn Frame::half_turn_about_x",
-            "fn Frame::half_turn_about_y",
-            "fn Frame::offset",
-            "fn Frame::signed_axis_offsets",
-            "fn Frame::square_image",
-            "fn Frame::toward_first",
-            "fn Frame::toward_y",
-            "fn Frame::transformed",
-            "fn Frame::turned",
-            "fn FrameError::name",
-            "fn Sense::reversed",
-            "fn Sense::sign",
-            "struct Frame2",
         ),
     },
     different={
+        ("lib", "Frame::toward_y"): ("frame", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
         ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
+        ("lib", "const FRAME_LEAN"): "`Frame::toward_y` uses it. It has the value `MaybeNan::new(16.0 * f64::EPSILON)`",
         ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
         ("lib", "const EPSILON"): "`Affine::keeps_sizes` uses it for `f64::EPSILON`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
