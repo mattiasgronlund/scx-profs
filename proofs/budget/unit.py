@@ -27,10 +27,11 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total] use core::sync::atomic::{AtomicBool, Ordering};'
+        "lib": '#![targets("x86_64-linux")] #![total] use core::marker::Owns; use core::sync::atomic::{AtomicBool, Ordering};'
         " use errors::ErrorKind; impl Budget {} impl Exhausted {} impl Stop {} impl Stopped {}"
     },
     structs={("lib", n): "budget" for n in ("Budget", "Exhausted", "Stop", "Stopped")},
+    defaulted={("lib", "Stop"): "budget"},
     left_out={
         "budget": (
             "<Exhausted as fmt::Display>",
@@ -40,5 +41,5 @@ UNIT = Unit(
         )
     },
     complete=("budget",),
-    not_proved=("`Stop`: a flag that is set stays set",),
+    not_proved=("`Stop`: `is_set` gives `true` after `set` (the order is `Relaxed`)",),
 )
