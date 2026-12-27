@@ -375,7 +375,7 @@ ROOTS = Unit(
             "fast_two_sum": "crate::eft",
             "two_prod_err": "crate::eft",
             "exact_root": "super",
-            "accurate": "super",  # Only `unit2` uses this one and the next two. `fmath_unit` proves a later text of it.
+            "accurate": "super",  # Only `unit2` uses this one and the next two. `fmath_unit` proves `unit2`.
             "dd": "super",
             "two_prod": "crate::eft",
         },
@@ -865,15 +865,12 @@ DD = Unit(
         ("lib", "round_scaled_if"): "dd",
     },
     imports={"dd": {"fast_two_sum": "crate::eft", "two_prod": "crate::eft", "two_sum": "crate::eft"}},
+    # `fmath_unit` proves `round_or` with the call of the closure.
     fixed={
         ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
         " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
-    not_proved=(
-        "of this text of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
-        " only `unit2` uses `round_or`, and `fmath_unit` proves another text of the two, with the call)",
-    ),
 )
 
 # The two products without an FMA, which wasm32 uses.
@@ -2263,7 +2260,7 @@ def crate_unit(path):
     return module.UNIT
 
 
-# The files import this module, so this must be its last statement.
+# The files import this module, so this must be after all that they import.
 PARTS["algo"] = (
     *EXACT,
     EXACT_DD,
@@ -2271,3 +2268,6 @@ PARTS["algo"] = (
     KRAWCZYK,
     *(crate_unit(p) for p in sorted((ROOT / "proofs").glob("*/unit.py"))),
 )
+
+# This repository also has the Rust text of `round_or` and `unit2`.
+UNITS = (*UNITS, *(u for u in PARTS["algo"] if u.name == "fmath_unit"))

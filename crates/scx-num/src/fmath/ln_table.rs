@@ -5,7 +5,8 @@
 //!
 //! The numbers `c` are those of Rattle (<https://github.com/anthropics/rattle>, commit
 //! `3237c149`), `rattle/library/core/src/num/elementary/tables/log.rt`. They have at most 9
-//! significant bits, so `c` times a double of 24 places is exact.
+//! significant bits, so `c` times a double of 24 places is exact. Rattle's table follows that of
+//! CORE-MATH (MIT; `NOTICE` has its notice).
 
 /// The bits of `(c, -ln(c) high, -ln(c) low)` with `c` near `1/m`, for each of the 128 parts
 /// of the doubles `m` from 0.708984375 to twice that: a new part starts where the bits of `m`
