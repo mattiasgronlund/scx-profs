@@ -65,8 +65,10 @@ UNIT = Unit(
     },
     left_out={"chain": ("<Branches as core::fmt::Display>", "<Branches as core::error::Error>", "<NotOnePath as core::fmt::Display>", "<NotOnePath as core::error::Error>")},
     different={
-        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`, and `quarter` is a name for the first quotient"),
-        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`"),
+        ("lib", "gap_probe"): ("chain", "two loops with `least` stand for `min_by` over a `flat_map`: the library of Rattle has no bound for the items of this"
+            " `flat_map`, so the end of `min_by` has no proof"),
+        ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`, which has the same cause as in `gap_probe`. The"
+            " loops add with `saturating_add`: Rattle does not know that two times the number of the pieces is less than 2^64"),
     },
     helpers={
         ("lib", "const EPSILON"): "`Fit::rounding` uses it for `f64::EPSILON`",
