@@ -1,0 +1,326 @@
+-- What the pairs of `find_coincident_pairs` are, said about point items and voxels.
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, ThisTarget, [], false, length, refl, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.errors.types use NumError
+from Rattle.hash_table.crate.proofs.Chains use at_either, no_return, one_walk
+from Rattle.hash_table.crate.proofs.Kept use Before, Has, Shared, exact, keep_cases, longer, shared
+from Rattle.hash_table.crate.proofs.Loops use linked_of
+from Rattle.hash_table.crate.proofs.Meeting use Goes, Rowing, at_both, tallied, visit_at
+from Rattle.hash_table.crate.proofs.Rows use Ready
+from Rattle.hash_table.specs.Contracts use Chain, Held, In, Tidy, Walks, in_bucket
+from Rattle.hash_table.specs.Pairs use
+    Both, Checked, Compared, Covers, Finds, Meeting, PairAt, Reads, Voxel, below, both_below, is_close, is_known, is_old, is_pair, keep, kept, meeting, meeting_at, meets, visit
+from Rattle.hash_table.specs.Placing use Paired
+from Rattle.hash_table.types use BucketItem, CoincidentPairs, HashTable, ObjsInVoxels, Placed, PointItem
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, take, take-append_of_le, take_left
+from std.Bool use cond, ◌&&◌, ◌||◌
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+both_at : {A B : Type 0} {P : A → B → Type 0} (l : List A) (m : List B) (n : ℕ) (a : A) (b : B) → Both P l m → get_elem? l n ≡ Some a → get_elem? m n ≡ Some b
+    → P a b
+both_at [] _ _ _ _ _ never _ = absurd (grind only never)
+both_at (_ ∷ _) [] _ _ _ never _ _ = absurd never
+both_at {P = P} (x ∷ _) (y ∷ _) zero a b (p, _) at at' = subst (λ b. P a b) (some-injective y b at') (subst (λ a. P a y) (some-injective x a at) p)
+both_at (_ ∷ l) (_ ∷ m) (suc n) a b (_, rest) at at' = both_at l m n a b rest at at'
+
+both_long : {A B : Type 0} {P : A → B → Type 0} (l : List A) (m : List B) → Both P l m → length l ≡ length m
+both_long [] [] _ = refl
+both_long (_ ∷ l) (_ ∷ m) (_, rest) = ap suc (both_long l m rest)
+both_long [] (_ ∷ _) never = absurd never
+both_long (_ ∷ _) [] never = absurd never
+
+mod _ (all : List BucketItem) where
+  abbrev At : ℕ → BucketItem → Type 0
+  At i r = get_elem? all i ≡ Some r
+
+  has_back : (l : List ℕ) (row : List BucketItem) (e : BucketItem) → Both At l row → Has e row → (k : ℕ) × At k e × In k l
+  has_back [] [] _ _ never = absurd never
+  has_back (k ∷ l) (r ∷ row) e (at, _) (inl is) = (k, at ∙ ap Some (sym is), inl refl)
+  has_back (_ ∷ l) (_ ∷ row) e (_, rest) (inr there) = let (k, at, inside) = has_back l row e rest there in (k, at, inr inside)
+  has_back [] (_ ∷ _) _ never _ = absurd never
+  has_back (_ ∷ _) [] _ never _ = absurd never
+
+  has_to : (l : List ℕ) (row : List BucketItem) (k : ℕ) (e : BucketItem) → Both At l row → In k l → At k e → Has e row
+  has_to [] _ _ _ _ never _ = absurd never
+  has_to (i ∷ l) (r ∷ row) k e (at, _) (inl is) at' = inl (some-injective e r (sym at' ∙ ap (get_elem? all) is ∙ at))
+  has_to (_ ∷ l) (_ ∷ row) k e (_, rest) (inr there) at = inr (has_to l row k e rest there at)
+  has_to (_ ∷ _) [] _ _ never _ _ = absurd never
+
+  -- Two records of a row are at two indices of its walk.
+  row_back : (start : Option ℕ) (l : List ℕ) (row : List BucketItem) (b e : BucketItem) → Chain in_bucket all start l → Both At l row → Before b e row
+      → (n k : ℕ) × At n b × At k e × In n l × In k l × (n ≡ k → ⊥)
+  row_back _ [] [] _ _ _ _ never = absurd never
+  row_back _ [] (_ ∷ _) _ _ _ never _ = absurd never
+  row_back _ (_ ∷ _) [] _ _ _ never _ = absurd never
+  row_back None (_ ∷ _) _ _ _ never _ _ = absurd never
+  row_back (Some i) (n ∷ l) (r ∷ row) b e chain (at, rest) (inl (is, there)) =
+      let (k, at', inside) = has_back l row e rest there in
+      (n, k, at ∙ ap Some (sym is), at', inl refl, inr inside, λ same. no_return in_bucket all i n l chain (subst (λ v. In v l) (sym same ∙ sym chain.1) inside))
+  row_back (Some _) (_ ∷ l) (_ ∷ row) b e (r, _, _, tail) (_, rest) (inr there) =
+      let (n, k, at, at', one, two, differs) = row_back (in_bucket r) l row b e tail rest there in
+      (n, k, at, at', inr one, inr two, differs)
+
+  row_to : (l : List ℕ) (row : List BucketItem) (n k : ℕ) (r s : BucketItem) → Both At l row → In n l → In k l → (n ≡ k → ⊥) → At n r → At k s
+      → Before r s row ⊎ Before s r row
+  row_to [] _ _ _ _ _ _ never _ _ _ _ = absurd never
+  row_to (_ ∷ _) [] _ _ _ _ never _ _ _ _ _ = absurd never
+  row_to (_ ∷ _) (_ ∷ _) _ _ _ _ _ (inl one) (inl two) differs _ _ = absurd (differs (one ∙ sym two))
+  row_to (i ∷ l) (q ∷ row) n k r s (at0, rest) (inl one) (inr two) _ at at' =
+      inl (inl (some-injective r q (sym at ∙ ap (get_elem? all) one ∙ at0), has_to l row k s rest two at'))
+  row_to (i ∷ l) (q ∷ row) n k r s (at0, rest) (inr one) (inl two) _ at at' =
+      inr (inl (some-injective s q (sym at' ∙ ap (get_elem? all) two ∙ at0), has_to l row n r rest one at))
+  row_to (_ ∷ l) (_ ∷ row) n k r s (_, rest) (inr one) (inr two) differs at at' = elim (row_to l row n k r s rest one two differs at at') [
+      | inl it ↦ inl (inr it)
+      | inr it ↦ inr (inr it)
+    ]
+
+-- The voxel b of a row: the walk of the row has exactly the records of b.
+abbrev Whole : HashTable → ℕ → List BucketItem → Type 0
+Whole t b row =
+    (head : Option ℕ) × (l : List ℕ) × (get_elem? t.buckets b ≡ Some head) × Walks in_bucket t.bucket_items head (Held t.bucket_items b) l
+    × Both (At t.bucket_items) l row
+
+whole : (t : HashTable) (b : ℕ) (row : List BucketItem) → Tidy t → Voxel t b row → Whole t b row
+whole t b row tidy (l, (head, at, chain), both) =
+    let (m, walks) = (linked_of t b tidy (at_bound t.buckets b at)).0 b head at in
+    let same = one_walk in_bucket t.bucket_items head m l walks.0 chain in
+    (head, l, at, subst (Walks in_bucket t.bucket_items head (Held t.bucket_items b)) same walks, both)
+
+-- Each row that the search reads is a voxel that it checks.
+row_voxel : (t : HashTable) (buckets : Option (List ℕ)) (rows : List (List BucketItem)) (row : List BucketItem) → Reads t buckets rows → Has row rows
+    → (b : ℕ) × Checked t buckets b × Voxel t b row
+row_voxel t (Some l) rows row reads has = go l rows reads has
+  where
+    go : (l : List ℕ) (rows : List (List BucketItem)) → Both (Voxel t) l rows → Has row rows → (b : ℕ) × In b l × Voxel t b row
+    go _ [] _ never = absurd never
+    go [] (_ ∷ _) never _ = absurd never
+    go (b ∷ _) (_ ∷ _) (it, _) (inl is) = (b, inl refl, subst (Voxel t b) (sym is) it)
+    go (_ ∷ l) (_ ∷ rows) (_, rest) (inr there) = let (b, inside, it) = go l rows rest there in (b, inr inside, it)
+row_voxel t None rows row (l, _, reads) has = go l rows reads has
+  where
+    go : (l : List ℕ) (rows : List (List BucketItem)) → Both (λ i row. (b : ℕ) × (get_elem? t.buckets b ≡ Some (Some i)) × Voxel t b row) l rows
+        → Has row rows → (b : ℕ) × b < length t.buckets × Voxel t b row
+    go _ [] _ never = absurd never
+    go [] (_ ∷ _) never _ = absurd never
+    go (_ ∷ _) (_ ∷ _) ((b, at, it), _) (inl is) = (b, at_bound t.buckets b at, subst (Voxel t b) (sym is) it)
+    go (_ ∷ l) (_ ∷ rows) (_, rest) (inr there) = go l rows rest there
+
+-- Each voxel that it checks and that has a record is a row.
+voxel_row : (t : HashTable) (buckets : Option (List ℕ)) (rows : List (List BucketItem)) (b n : ℕ) → Tidy t → Reads t buckets rows → Checked t buckets b
+    → Held t.bucket_items b n → (row : List BucketItem) × Has row rows × Whole t b row
+voxel_row t (Some l) rows b n tidy reads checked held =
+    let (row, has, it) = go l rows reads checked in (row, has, whole t b row tidy it)
+  where
+    go : (l : List ℕ) (rows : List (List BucketItem)) → Both (Voxel t) l rows → In b l → (row : List BucketItem) × Has row rows × Voxel t b row
+    go [] _ _ never = absurd never
+    go (_ ∷ _) [] never _ = absurd never
+    go (_ ∷ _) (row ∷ _) (it, _) (inl is) = (row, inl refl, subst (λ v. Voxel t v row) (sym is) it)
+    go (_ ∷ l) (_ ∷ rows) (_, rest) (inr there) = let (row, has, it) = go l rows rest there in (row, inr has, it)
+voxel_row t None rows b n tidy (l, walk, reads) checked held =
+    let (head, at) = has_some t.buckets b checked in
+    by_head head at
+  where
+    go : (h : ℕ) (l : List ℕ) (rows : List (List BucketItem)) → Both (λ i row. (b : ℕ) × (get_elem? t.buckets b ≡ Some (Some i)) × Voxel t b row) l rows
+        → In h l → (row : List BucketItem) × Has row rows × (c : ℕ) × (get_elem? t.buckets c ≡ Some (Some h)) × Voxel t c row
+    go _ [] _ _ never = absurd never
+    go _ (_ ∷ _) [] never _ = absurd never
+    go h (_ ∷ _) (row ∷ _) ((c, at, it), _) (inl is) = (row, inl refl, c, at ∙ ap (λ i. Some (Some i)) (sym is), it)
+    go h (_ ∷ l) (_ ∷ rows) (_, rest) (inr there) = let (row, has, c, at, it) = go h l rows rest there in (row, inr has, c, at, it)
+    -- The first record of a bucket is in the bucket.
+    first : (c h : ℕ) → get_elem? t.buckets c ≡ Some (Some h) → Held t.bucket_items c h
+    first c h at = let (m, walks) = (linked_of t c tidy (at_bound t.buckets c at)).0 c (Some h) at in start m walks
+      where
+        start : (m : List ℕ) → Walks in_bucket t.bucket_items (Some h) (Held t.bucket_items c) m → Held t.bucket_items c h
+        start [] (never, _, _) = absurd never
+        start (j ∷ _) (chain, each, _) = each h (inl chain.1)
+    by_head : (head : Option ℕ) → get_elem? t.buckets b ≡ Some head → (row : List BucketItem) × Has row rows × Whole t b row
+    by_head None at = let (m, walks) = (linked_of t b tidy (at_bound t.buckets b at)).0 b None at in absurd (none m walks)
+      where
+        none : (m : List ℕ) → Walks in_bucket t.bucket_items None (Held t.bucket_items b) m → ⊥
+        none [] (_, _, each) = each n held
+        none (_ ∷ _) (never, _, _) = never
+    by_head (Some h) at =
+        let (row, has, c, at', it) = go h l rows reads (walk.2 h (b, at)) in
+        let (r, at_r, in_b) = first b h at in
+        let (s, at_s, in_c) = first c h at' in
+        let same : c ≡ b = some-injective c b (sym in_c ∙ ap (λ v. v.bucket_index) (some-injective s r (sym at_s ∙ at_r)) ∙ in_b) in
+        (row, has, whole t b row tidy (subst (λ v. Voxel t v row) same it))
+
+both_below_swap : (limit : Option ℕ) (i j : ℕ) → both_below limit i j ≡ both_below limit j i
+both_below_swap None _ _ = refl
+both_below_swap (Some n) i j = turn (below i n) (below j n)
+  where
+    turn : (a b : Bool) → (a && b) ≡ (b && a)
+    turn true true = refl
+    turn true false = refl
+    turn false true = refl
+    turn false false = refl
+
+mod _ {T : Type 0} (eq : T → T → Bool) (limit : Option ℕ) (items : List (PointItem T)) where
+  known_swap : (l r : List ℕ) (a b : T) → is_known eq items l r a b ≡ is_known eq items l r b a
+  known_swap (i ∷ l) (j ∷ r) a b = λ k. cond (pair_swap (get_elem? items i) (get_elem? items j) k) true (known_swap l r a b k)
+    where
+      turn : (p q r s : Bool) → ((p && q) || (r && s)) ≡ ((s && r) || (q && p))
+      turn true true true true = refl
+      turn true true true false = refl
+      turn true true false true = refl
+      turn true true false false = refl
+      turn true false true true = refl
+      turn true false true false = refl
+      turn true false false true = refl
+      turn true false false false = refl
+      turn false true true true = refl
+      turn false true true false = refl
+      turn false true false true = refl
+      turn false true false false = refl
+      turn false false true true = refl
+      turn false false true false = refl
+      turn false false false true = refl
+      turn false false false false = refl
+      pair_swap : (o o' : Option (PointItem T)) → is_pair eq a b o o' ≡ is_pair eq b a o o'
+      pair_swap (Some x) (Some y) = turn (eq x.item a) (eq y.item b) (eq y.item a) (eq x.item b)
+      pair_swap (Some _) None = refl
+      pair_swap None _ = refl
+  known_swap [] _ _ _ = refl
+  known_swap (_ ∷ _) [] _ _ = refl
+
+  -- The two records and the point items of a compared pair.
+  abbrev Opened : BucketItem → BucketItem → Meeting {T = T} → Type 0
+  Opened b e m =
+      (b.item ≡ Some m.0) × (e.item ≡ Some m.1) × (is_old limit b e ≡ false)
+      × (get_elem? items m.0 ≡ Some (record { item = m.2; placed = Some m.4 })) × (get_elem? items m.1 ≡ Some (record { item = m.3; placed = Some m.5 }))
+
+  opened : (b e : BucketItem) (m : Meeting {T = T}) → visit limit items b e ≡ Some m → Opened b e m
+  opened b e m is = by_item b.item e.item (is_old limit b e) refl refl refl is
+    where
+      placed : (i j : ℕ) (x y : PointItem T) (p q : Option Placed) → b.item ≡ Some i → e.item ≡ Some j → is_old limit b e ≡ false
+          → get_elem? items i ≡ Some x → get_elem? items j ≡ Some y → x.placed ≡ p → y.placed ≡ q
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim p [ None ↦ None | Some p ↦ elim q [ None ↦ None | Some q ↦ Some (i, j, x.item, y.item, p, q) ] ]) (Some m)
+          → Opened b e m
+      placed i j x y (Some p) (Some q) one two old at at' px qy is = subst (Opened b e) (some-injective _ m is)
+          (one, two, old, at ∙ (λ k. Some (record { item = x.item; placed = px k })), at' ∙ (λ k. Some (record { item = y.item; placed = qy k })))
+      placed _ _ _ _ None _ _ _ _ _ _ _ _ never = absurd (grind only never)
+      placed _ _ _ _ (Some _) None _ _ _ _ _ _ _ never = absurd (grind only never)
+      found : (i j : ℕ) (o o' : Option (PointItem T)) → b.item ≡ Some i → e.item ≡ Some j → is_old limit b e ≡ false → get_elem? items i ≡ o → get_elem? items j ≡ o'
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim o [ None ↦ None | Some x ↦ elim o' [ None ↦ None | Some y ↦ meeting i j x y ] ]) (Some m)
+          → Opened b e m
+      found i j (Some x) (Some y) one two old at at' is = placed i j x y x.placed y.placed one two old at at' refl refl is
+      found _ _ None _ _ _ _ _ _ never = absurd (grind only never)
+      found _ _ (Some _) None _ _ _ _ _ never = absurd (grind only never)
+      by_item : (o o' : Option ℕ) (old : Bool) → b.item ≡ o → e.item ≡ o' → is_old limit b e ≡ old
+          → ◌≡◌ {A = Option (Meeting {T = T})} (elim o [ None ↦ None | Some i ↦ elim o' [ None ↦ None | Some j ↦ cond old None (meeting_at items i j) ] ]) (Some m)
+          → Opened b e m
+      by_item (Some i) (Some j) false one two old is = found i j (get_elem? items i) (get_elem? items j) one two old refl refl is
+      by_item (Some _) (Some _) true _ _ _ never = absurd (grind only never)
+      by_item None _ _ _ _ _ never = absurd (grind only never)
+      by_item (Some _) None _ _ _ _ never = absurd (grind only never)
+
+  -- The items of a pair are those of the point items at its two indices.
+  abbrev Good : Meeting {T = T} → Type 0
+  Good m = (x y : PointItem T) → get_elem? items m.0 ≡ Some x → get_elem? items m.1 ≡ Some y → (x.item ≡ m.2) × (y.item ≡ m.3)
+
+  -- No pair in the lists has the items of a pair before it.
+  abbrev Once : List ℕ × List ℕ → Type 0
+  Once s =
+      (n i j : ℕ) (x y : PointItem T) → get_elem? s.0 n ≡ Some i → get_elem? s.1 n ≡ Some j → get_elem? items i ≡ Some x → get_elem? items j ≡ Some y
+      → is_known eq items (take n s.0) (take n s.1) x.item y.item ≡ false
+
+  once_more : (m : Meeting {T = T}) (s : List ℕ × List ℕ) → length s.0 ≡ length s.1 → Good m → is_known eq items s.0 s.1 m.2 m.3 ≡ false → Once s
+      → Once (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ [])
+  once_more m s same good new it n i j x y at at' is is' = elim (at_either s.0 m.0 n at) [
+      | inl before ↦
+        let low = at_bound s.0 n before in
+        let before' : get_elem? s.1 n ≡ Some j = elim (at_either s.1 m.1 n at') [ inl b ↦ b | inr (here, _) ↦ absurd (omega (low, here, same)) ] in
+        (λ k. is_known eq items (take-append_of_le n s.0 (m.0 ∷ []) (omega low) k) (take-append_of_le n s.1 (m.1 ∷ []) (omega (low, same)) k) x.item y.item)
+          ∙ it n i j x y before before' is is'
+      | inr (here, one) ↦
+        let (here', two) : (n ≡ length s.1) × (j ≡ m.1) = elim (at_either s.1 m.1 n at') [ inl b ↦ absurd (omega (at_bound s.1 n b, here, same)) | inr last ↦ last ] in
+        let (first, second) = good x y (ap (get_elem? items) (sym one) ∙ is) (ap (get_elem? items) (sym two) ∙ is') in
+        (λ k. is_known eq items ((ap (λ n. take n (s.0 ++ m.0 ∷ [])) here ∙ take_left s.0 (m.0 ∷ [])) k)
+            ((ap (λ n. take n (s.1 ++ m.1 ∷ [])) here' ∙ take_left s.1 (m.1 ∷ [])) k) (first k) (second k)) ∙ new
+    ]
+
+  once : (ms : List (Meeting {T = T})) (s : List ℕ × List ℕ) → ((m : Meeting {T = T}) → Has m ms → Good m) → length s.0 ≡ length s.1 → Once s
+      → Once (kept eq items ms s)
+  once [] _ _ _ it = it
+  once (m ∷ ms) s good same it = elim (keep_cases eq limit items m s) [
+      | inr (is, _) ↦ subst (λ v. Once (kept eq items ms v)) (sym is) (once ms s (λ n has. good n (inr has)) same it)
+      | inl (_, new, is) ↦ subst (λ v. Once (kept eq items ms v)) (sym is)
+          (once ms (s.0 ++ m.0 ∷ [], s.1 ++ m.1 ∷ []) (λ n has. good n (inr has)) (longer eq limit items s.0 s.1 m.0 m.1 same)
+            (once_more m s same (good m (inl refl)) new it))
+    ]
+
+mod _ ⦃this_target : ThisTarget⦄ {T : Type 0} (eq : T → T → Bool) (m : ObjsInVoxels T) (limit : Option ℕ) (buckets : Option (List ℕ))
+    (tidy : Tidy m.hash) (paired : Paired m.hash (length m.point_items)) where
+  compared_of : (rows : List (List BucketItem)) (z : Meeting {T = T}) → Reads m.hash buckets rows → Shared limit m.point_items rows z
+      → Compared m limit buckets z.0 z.1 z.2 z.3 z.4 z.5
+  compared_of rows z reads (row, b, e, has, before, met) =
+      let (v, checked, it) = row_voxel m.hash buckets rows row reads has in
+      let (head, l, _, (chain, each, _), both) = whole m.hash v row tidy it in
+      let (n, k, at, at', one, two, differs) = row_back m.hash.bucket_items head l row b e chain both before in
+      let (item, item', old, x, y) = opened eq limit m.point_items b e z met in
+      let id : b.item_id ≡ z.0 = some-injective b.item_id z.0 (sym (paired.0 n b at).0 ∙ item) in
+      let id' : e.item_id ≡ z.1 = some-injective e.item_id z.1 (sym (paired.0 k e at').0 ∙ item') in
+      let sits : (n : ℕ) (b : BucketItem) (i : ℕ) → get_elem? m.hash.bucket_items n ≡ Some b → In n l → b.item ≡ Some i
+            → (n : ℕ) × (r : BucketItem) × (get_elem? m.hash.bucket_items n ≡ Some r) × (r.bucket_index ≡ Some v) × (r.item ≡ Some i)
+          = λ n b i at inside item. (let (r, at_r, in_v) = each n inside in (n, r, at_r, in_v, ap (λ r. r.item) (some-injective r b (sym at_r ∙ at)) ∙ item)) in
+      (λ same. differs (paired.1 n k b e at at' (id ∙ same ∙ sym id')),
+        (v, checked, sits n b z.0 at one item, sits k e z.1 at' two item'),
+        (λ k. both_below limit (sym id k) (sym id' k)) ∙ old, x, y)
+
+  met_of : (rows : List (List BucketItem)) (row : List BucketItem) (n k i j : ℕ) (r s : BucketItem) (x y : T) (p q : Placed)
+      → Has row rows → Before r s row → get_elem? m.hash.bucket_items n ≡ Some r → get_elem? m.hash.bucket_items k ≡ Some s → r.item ≡ Some i → s.item ≡ Some j
+      → both_below limit i j ≡ false
+      → get_elem? m.point_items i ≡ Some (record { item = x; placed = Some p }) → get_elem? m.point_items j ≡ Some (record { item = y; placed = Some q })
+      → Shared limit m.point_items rows (i, j, x, y, p, q)
+  met_of rows row n k i j r s x y p q has before at at' item item' old one two =
+      let id : r.item_id ≡ i = some-injective r.item_id i (sym (paired.0 n r at).0 ∙ item) in
+      let id' : s.item_id ≡ j = some-injective s.item_id j (sym (paired.0 k s at').0 ∙ item') in
+      (row, r, s, has, before,
+        visit_at eq limit m.point_items r s i j item item' ((λ k. both_below limit (id k) (id' k)) ∙ old) ∙ at_both eq limit m.point_items i j _ _ one two)
+
+  -- With no head left the search has all its pairs.
+  pub ended : (h0 h : Option (MutValue (List ℕ))) (s : List ℕ × List ℕ) (heads : List (Option ℕ)) → Rowing eq limit m.point_items m.hash buckets h0 s h heads
+      → heads ≡ [] → ((v : MutValue (List ℕ)) → h ≡ Some v → v.new ≡ v.old) → Finds eq m limit buckets h0 (Ok (record { first = s.0; second = s.1 }))
+  ended h0 h s heads (rows0, rows, reads, ready, goes) last still =
+      let none : rows ≡ [] = empty rows (subst (λ v. Both (Ready m.hash.bucket_items) v rows) last ready) in
+      let (same, behind) = subst (λ v. Goes eq limit m.point_items ([], []) h0 (meets limit m.point_items rows0) s h (meets limit m.point_items v)) none goes in
+      (rows0, reads, same, tallied eq limit m.point_items h0 h (meets limit m.point_items rows0) behind still)
+    where
+      empty : (rows : List (List BucketItem)) → Both (Ready m.hash.bucket_items) [] rows → rows ≡ []
+      empty [] _ = refl
+      empty (_ ∷ _) never = absurd never
+
+  pub covers : (histogram : Option (MutValue (List ℕ))) (result : Result CoincidentPairs NumError) → Finds eq m limit buckets histogram result
+      → Covers eq m limit buckets result
+  covers histogram (Err _) _ = tt
+  covers histogram (Ok out) found =
+      let (rows, reads, (close, all, _)) = exact eq m limit out buckets histogram found in
+      let long = both_long out.first out.second close in
+      let items = m.point_items in
+      let good : (z : Meeting {T = T}) → Has z (meets limit items found.0) → (x y : PointItem T) → get_elem? items z.0 ≡ Some x → get_elem? items z.1 ≡ Some y
+            → (x.item ≡ z.2) × (y.item ≡ z.3)
+          = λ z has x y at at'.
+              let (_, _, _, one, two) = compared_of found.0 z found.1 (shared limit items found.0 z has) in
+              (ap (λ v. v.item) (some-injective x _ (sym at ∙ one)), ap (λ v. v.item) (some-injective y _ (sym at' ∙ two))) in
+      (long,
+        (λ n i j (at, at').
+          let (z, share, first, second, near) = both_at out.first out.second n i j close at at' in
+          let it = compared_of rows z reads share in
+          let single = subst (Once eq limit items) (sym found.2) (once eq limit items (meets limit items found.0) ([], []) good refl
+                (λ n i j x y never _ _ _. absurd (grind only never))) in
+          (z.2, z.3, z.4, z.5, subst (λ j. Compared m limit buckets i j z.2 z.3 z.4 z.5) second (subst (λ i. Compared m limit buckets i z.1 z.2 z.3 z.4 z.5) first it), near,
+            single n i j (record { item = z.2; placed = Some z.4 }) (record { item = z.3; placed = Some z.5 }) at at'
+              (ap (get_elem? items) (sym first) ∙ it.3) (ap (get_elem? items) (sym second) ∙ it.4))),
+        λ same i j x y p q (differs, (b, checked, (n, r, at, in_b, item), (k, s, at', in_b', item')), old, one, two) near near'.
+          let (row, has, (head, l, _, (_, _, each), both)) = voxel_row m.hash buckets rows b n tidy reads checked (r, at, in_b) in
+          let apart : n ≡ k → ⊥ = λ is. differs (some-injective i j (sym item ∙ ap (λ v. v.item) (some-injective r s (sym at ∙ ap (get_elem? m.hash.bucket_items) is ∙ at')) ∙ item')) in
+          elim (row_to m.hash.bucket_items l row n k r s both (each n (r, at, in_b)) (each k (s, at', in_b')) apart at at') [
+            | inl before ↦ all same (i, j, x, y, p, q) (met_of rows row n k i j r s x y p q has before at at' item item' old one two) near
+            | inr before ↦ known_swap eq limit items out.first out.second x y
+                ∙ all same (j, i, y, x, q, p) (met_of rows row k n j i s r y x q p has before at' at item' item (both_below_swap limit j i ∙ old) two one) near'
+          ])
