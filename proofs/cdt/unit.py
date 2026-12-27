@@ -52,6 +52,14 @@ UNIT = Unit(
     | {("inside", n): "cdt" for n in ("Cdt::parity", "Cdt::inside", "Cdt::sides",)}
     | {("order", "hilbert_order"): "cdt"}
     | {("order", "hilbert_keys"): "cdt"}
+    | {("lib", "Triangulation::build"): "cdt"}
+    | {("lib", "Triangulation::insert"): "cdt"}
+    | {("lib", "Triangulation::new"): "cdt"}
+    | {("lib", "Triangulation::new_cached"): "cdt"}
+    | {("lib", "Triangulation::split"): "cdt"}
+    | {("lib", "triangulate_as"): "cdt"}
+    | {("lib", "triangulate"): "cdt"}
+    | {("watch", "InsertionCache::build"): "replay"}
     | {("start", n): "cdt" for n in ("Cdt::new",)},
     imports={
         "replay": {
@@ -140,17 +148,9 @@ UNIT = Unit(
         ("watch", "BLOCK"): "replay",
     },
     different={
-        ("lib", "Triangulation::new"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
-        ("lib", "Triangulation::new_cached"): ("cdt", "it is the same, and it calls `Triangulation::build`"),
-        ("lib", "Triangulation::build"): ("cdt", "the ranges `0..NONE` stand for `0..`, and it calls `hilbert_order`"),
-        ("lib", "Triangulation::split"): ("cdt", "it is the same, and it calls `Triangulation::insert`"),
-        ("lib", "Triangulation::insert"): ("cdt", "the range `n..NONE` stands for `n..`, and it calls `hilbert_order`"),
         ("inside", "Cdt::takes"): ("cdt", "a pair with an `Option` stands for `Found`, so a `match` of one value stands for the `match` of a pair, and the parameter of the closure `is_inner` has a type here"),
-        ("lib", "triangulate_as"): ("cdt", "it is the same, and it calls `Triangulation::new`"),
-        ("watch", "InsertionCache::build"): ("replay", "`writer.vertices.clear()` comes after the `collect` of the anchors: `drain(..)` leaves an empty list, but the contract of `collect` in Rattle does not say it"),
         ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`, the struct `Takes` stands for the closure of `visit_fan`, `HALF` stands for `0.5`, and it calls `Cdt::takes`"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
-        ("lib", "triangulate"): ("cdt", "it is the same, and it calls `triangulate_as`"),
     },
     helpers={
         ("constrain", "impl for <Pushes<'a> as Drop>"): "`Cdt::fan` uses it in place of a closure",

@@ -467,6 +467,16 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     is `iter_mut`.
 203. `let n = E;` gives `n` its meaning in the rest of its block, and not the function `n` of the file. The body has no other binding of `n`, and each other `n` comes after this `let` in the same block. It is not a call, a path
     or a macro. The two bodies have the same tokens, so this is true in the two texts.
+204. `debug_assert!(x.len() < N as usize); for (i, p) in (0..N).zip(&x)` is `for (i, p) in (0..).zip(&x)`, and `debug_assert!(n as usize + x.len() < N as usize); for (i, p) in (n..N).zip(&x)` is `for (i, p) in (n..).zip(&x)`.
+    The assertion comes directly before the statement, which can also start with `let` or `if let`, and it is not in the Rust text. Rattle refuses an `assert` that can be false in a function that does not panic, so the function is
+    `#[total]`, or its contract has `panics_only_if { ⊥ }`. Then `zip` ends before the range does, and Rust adds 1 to a number below `N` only. `N` is a compared constant with the type `u32`, `u64` or `usize`, and nothing in the body binds this name. `x` is a parameter `&[T]`, or the only `let` of `x` gives it
+    the value of a compared function of the Rust file: `g(..)` with a result `Vec<T>`, or `self.a.g(..)?` with a result `Result<Vec<T>, E>`, where the `struct` shows the type of `a`. So `x.len()` is the number of the items.
+    The Rust text shows the type of the range, which is the type of `N`: the known type of `n`, a closure `.map(|(i, p): (u32, T)|`, `.filter_map(..)` or `.find_map(..)` directly after the `zip`,
+    or `if let Some(s) = v.get_mut(E) { *s = i; }` in the loop, with `let mut v = vec![0_u32; E];`.
+205. `T::f` is the same function in the two texts if a unit compares the type `T`, and the function `T::f`. The `impl T` of Rattle can be in another file than `T`: the name `T` of this file, and of the Rust file with the function, is the compared type.
+    A type has only one function `f` that is not from a trait, and it comes before a function of a trait.
+206. `let p = x.v.drain(..).map(C).collect::<A>()?; x.v.clear();` is the same without `x.v.clear();`. `x.v` is a `Vec`: the only binding of `x` is `let mut x = S { .. }`, and the compared `struct S` has `v: Vec<T>`. `drain(..)` of Rust
+    sets the length to 0 before it gives an item, and nothing can use `x.v` before the `collect` ends. So `clear` finds an empty list. The contract of `collect` in Rattle does not say what a `drain` leaves.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2364,6 +2374,16 @@ for _u in ALL:
         GIVEN |= {f"{module(_u.rattle[_f])}::{_n}": _full for _n, _full in scope(_uses, _u.rattle[_f], True, True)[0].items()}
 
 
+def in_other_file(unit, x, y):  # rule 205
+    """Whether `x` and `y` are `T::f` of a compared type `T`, and the unit compares an `fn f` of an `impl T` that is in a file apart from the one of `T`."""
+    (a, t, f), (b, *of) = x.rsplit("::", 2), y.rsplit("::", 2)
+    if of != [t, f] or not any((n, module(unit.rattle[r]), module(unit.rust[q])) == (t, b, a) for (r, n), q in (*unit.structs.items(), *unit.enums.items())):
+        return False
+    homes = [(r, q) for (r, n), q in unit.functions.items() if n == f"{t}::{f}"]
+    texts = [(unit.text[k], path, rattle, full) for r, q in homes for k, path, rattle, full in ((r, unit.rattle[r], True, f"{b}::{t}"), (q, unit.rust[q], False, f"{a}::{t}"))]
+    return len(homes) == 1 and all(scope(text, path, rattle, True)[0].get(t) == full for text, path, rattle, full in texts)
+
+
 def agree(unit, file, rust_file, name, a, b, used):
     """The names `a` of the Rust text and `b` of the Rattle text, from [`meaning`], are the same items."""
     values_ = {f"{module({**unit.rust, **unit.rattle, **unit.others}[f])}::{n}" for f, n in used}
@@ -2388,6 +2408,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue  # Rule 91.
         if unit.generic and x and y and other_default(unit, x, y):
             continue  # Rule 195.
+        if unit.generic and x and y and min(x.count("::"), y.count("::")) > 1 and in_other_file(unit, x, y):
+            continue  # Rule 205.
         if not y and any(x == f"{module(unit.rust[f])}::{n}" for f, m in unit.fixed if m == n and f in unit.rust):
             continue  # `at` and `fma`.
         if not x and y.removesuffix("::new") in ("core::num::MaybeNan", f"{here}::Real"):
@@ -5996,6 +6018,121 @@ def of_lent_list(rust, ts, i):  # rule 202
     return out, i + 9
 
 
+def gives_list(unit, rust_file, name, f, ts, i, x):  # rule 204
+    """Whether the text shows that `x` is a slice or a `Vec` at `i`: a parameter `&[T]`, or the value of a compared function of the Rust file that gives a `Vec`."""
+    if bound_times(f, x) != 1:
+        return False
+    if any(p == x for p, _ in f.params):
+        return any(p == x and t[:2] == toks("&[") and end(t, 1) == len(t) for p, t in f.params)
+    k = last_binding(ts, i, x)
+    if k is None or ts[k] != word("let"):
+        return False
+    k += 1 + (ts_at(ts, k + 1) == word("mut"))
+    if ts[k : k + 2] != [x, P["="]]:
+        return False
+    value, of = ts[k + 2 : find(ts, (P[";"],), k)], name.split("::")[0]
+    g, want = value[0], "-> Vec<"
+    if starts(value, 0, "self.") and ts_at(value, 3) == P["."] and ts_at(value, 5) == P["("] and value[-1:] == [("p", "?")] and end(value, 5) == len(value) - 1:
+        fields = [y.ts for y in items(unit.text[rust_file], False, True) if (y.kind, y.name) == ("struct", of)]
+        typed = [[t for t in y if t != word("pub")] for y in type_split(fields[0][3:-1], P[","])] if len(fields) == 1 and fields[0][2:3] == [P["{"]] else []
+        owner = [y[2][1] for y in typed if len(y) == 3 and y[:2] == [value[2], P[":"]] and y[2][0] == "id"]
+        g, want = word(f"{owner[0]}::{value[4][1]}") if owner else g, "-> Result<Vec<"
+    elif g[0] != "id" or ts_at(value, 1) != P["("] or end(value, 1) != len(value) or bound_times(f, g):
+        return False
+    if rust_file not in {u for (_, n), u in unit.functions.items() if n == g[1]}:
+        return False
+    return starts(Generic(one(unit, rust_file, "fn", g[1]), False).result, 0, want)
+
+
+def no_panic(item):  # rule 204
+    """Whether the contract of a Rattle function says that it does not panic."""
+    return item.total or any(starts(item.ts, k, "panics_only_if { ⊥ }") for k in range(len(item.ts)))
+
+
+UNSIGNED = {"u32", "u64", "usize"}  # rule 204
+
+
+def without_end(unit, rust_file, name, f, rust, ts, i):  # rule 204
+    """`debug_assert!(x.len() < N as usize); for p in (0..N).zip(x) {` is `for p in (0..).zip(x) {`, also with `n as usize + x.len()` and `n..N`."""
+    if ts[i] != word("debug_assert") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    first, x, last = next(((n, *y) for n, y in ((None, holes(ts, i, "debug_assert!(_1.len() < _2 as usize);")),) if y), None) or holes(
+        ts, i, "debug_assert!(_1 as usize + _2.len() < _3 as usize);"
+    ) or (None, None, None)
+    homes = [q for (_, n), q in unit.consts.items() if x and n == last[1]]
+    if len(homes) != 1 or bound_times(f, last) or one(unit, homes[0], "const", last[1]).ts[2:4] not in [[P[":"], word(n)] for n in UNSIGNED] or not gives_list(unit, rust_file, name, f, ts, i, x):
+        return None
+    j = end(ts, i + 2) + 1
+    loop = ts_at(ts, j) == word("for")
+    if not loop and not starts(ts, j, "let") and not starts(ts, j, "if let"):
+        return None
+    k = find(ts, (word("in") if loop else P["="],), j) + 1
+    start, m = first or ("i", 0), k + 8
+    if ts[k:m] != [P["("], start, ("p", ".."), last, *toks(").zip(")]:
+        return None
+    m += ts_at(ts, m) == P["&"]
+    if ts[m : m + 2] != [x, P[")"]]:
+        return None
+    m += 2
+    if first:
+        typed, stop = f.known_type(first, (), ts), m
+    elif loop:
+        typed, stop = placed_number(f, rust, ts, j, k, m), m + 1
+    else:
+        of = ts_at(ts, m + 1)
+        typed = of in map(word, ("map", "filter_map", "find_map")) and starts(ts, m, f".{of[1]}(|(") and end(ts, m + 4) == m + 9 + (ts_at(ts, m + 7) == P["&"])
+        stop = end(ts, m + 4) + 4
+        typed = typed and starts(ts, stop - 4, ": (") and ts[stop - 2][0] == "id" and ts[stop - 2][1] in UNSIGNED and ts[stop - 1] == P[","]
+    out = [*ts[j:k], P["("], start, ("p", ".."), *toks(").zip(")]
+    return (out, k + 8) if typed and has_part(rust, [*out, *ts[k + 8 : stop]]) else None
+
+
+def placed_number(f, rust, ts, j, k, m):  # rule 204
+    """Whether the block of `for (r, p) in .. {` at `j` has `if let Some(s) = v.get_mut(E) { *s = r; }`, where `let mut v = vec![0_T; E];` shows the type of `r`."""
+    r = ts_at(ts, j + 2)
+    if ts_at(ts, j + 1) != P["("] or r[0] != "id" or ts_at(ts, j + 3) != P[","] or ts_at(ts, m) != P["{"] or bound_times(f, r) != 1:
+        return False
+    for n in range(m, end(ts, m)):
+        s, v = ts_at(ts, n + 4), ts_at(ts, n + 7)
+        if not starts(ts, n, "if let Some(") or not v or not starts(ts, n + 5, ") =") or not starts(ts, n + 8, ".get_mut(") or bound_times(f, s) != 1:
+            continue
+        a, of = end(ts, n + 10), last_binding(ts, j, v)
+        if ts[a : a + 7] != [P["{"], ("p", "*"), s, P["="], r, P[";"], P["}"]] or of is None:
+            continue
+        made = ts[of : of + 9]
+        if made[:3] == [*toks("let mut"), v] and made[3:7] == toks("= vec![") and ts[of + 7][0] == "k" and ts[of + 7][2] in UNSIGNED and ts[of + 8] == P[";"] and has_part(rust, made):
+            return True
+    return False
+
+
+def has_list(unit, rust_file, f, ts, i, x, field):  # rule 206
+    """Whether the text shows that `x.field` is a `Vec` at `i`: `let mut x = S { .. }`, and a compared struct `S` of the Rust file has `field: Vec<T>`."""
+    k = last_binding(ts, i, x)
+    if bound_times(f, x) != 1 or k is None or ts[k : k + 4] != [*toks("let mut"), x, P["="]] or ts_at(ts, k + 5) != P["{"]:
+        return False
+    made = [y.ts for y in items(unit.text[rust_file], False, True) if (y.kind, y.name) == ("struct", ts[k + 4][1])]
+    if len(made) != 1 or rust_file not in {q for (_, n), q in unit.structs.items() if n == ts[k + 4][1]} or made[0][2:3] != [P["{"]]:
+        return False
+    return any(y[:4] == [field, P[":"], *toks("Vec<")] for y in type_split(made[0][3:-1], P[","]))
+
+
+def emptied(unit, rust_file, f, rust, ts, i):  # rule 206
+    """`let p = x.v.drain(..).map(C).collect::<A>()?; x.v.clear();` is the same without `x.v.clear();`."""
+    found = holes(ts, i, "_1._2.clear();")
+    if not found or ts_at(ts, i - 1) != P[";"]:
+        return None
+    x, v = found
+    j = next((k for k in range(i - 1, -1, -1) if ts[k] == word("let") and find(ts, (P[";"],), k) == i - 1), None)
+    if j is None or ts_at(ts, j - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    if ts[j + 1][0] != "id" or not starts(ts, j + 2, f"= {x[1]}.{v[1]}.drain(..).map("):
+        return None
+    k = end(ts, j + 13)
+    if not starts(ts, k, ".collect::<") or ts[i - 4 : i] != toks("()?;") or ts[i - 5] not in (("p", ">"), ("p", ">>")) or P["("] in ts[k : i - 4]:
+        return None
+    return ([], i + 8) if has_list(unit, rust_file, f, ts, i, x, v) and has_part(rust, ts[j:i]) else None
+
+
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -6142,6 +6279,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if not {"Vec", "vec"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec":
             b.body = scan(b.body, functools.partial(of_all_numbers, unit, rust_file, b, a.body))
             b.body = scan(b.body, functools.partial(of_lent_list, a.body))
+            b.body = scan(b.body, functools.partial(emptied, unit, rust_file, b, a.body))
+            if no_panic(item):
+                b.body = scan(b.body, functools.partial(without_end, unit, rust_file, name, b, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
