@@ -6,7 +6,8 @@ from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Traits.Iterator use AddsOk, Collects, Enumerates, Enumerating, Lifted, Mapping, Maps, Pushes, StartsAs, Steps, Takes, Yields, YieldsFirstRef
 use Rattle.placement_chain.crate.needs {𝓁} as needs
 from Rattle.placement_chain.crate.closures {𝓁} use impl-Chain-new-closure-1-FnMut-members, impl-Chain-new-closure-1-Value
-from Rattle.placement_chain.specs.Contracts use ArePrepared, IsPrepared
+from Rattle.placement_chain.specs.Contracts use ArePrepared, IsPrepared, Paired
+from Rattle.placement_chain.specs.Prepared use Prepares
 from Rattle.placement_chain.types use ChainError, Link, Ready
 from RattleOwnership.References use RefValue
 from std.Bool use false, true, false≢true
@@ -26,19 +27,19 @@ ok_is {a} e = ap (inside a) e
 abbrev Links : Type 0
 Links = Enumerating (List Link)
 
-mod _ {ℓ} {F : Type 0} (post : F → ℕ × RefValue Link → Result Ready ChainError → F → Type ℓ) (f : F) (inputs : ℕ)
+mod _ {ℓ k} {F : Type 0} (post : F → ℕ × RefValue Link → Result Ready ChainError → F → Type ℓ) (f : F) (P : Link → Ready → Type k)
     (gives : (g : F) (p : ℕ × RefValue Link) (x : Result Ready ChainError) (h : F) → g ≡ f → post g p x h
-      → (h ≡ f) × elim x [ Ok r ↦ IsPrepared inputs p.1.now r | Err _ ↦ Unit {0} ]) where
+      → (h ≡ f) × elim x [ Ok r ↦ P p.1.now r | Err _ ↦ Unit {k} ]) where
 
   abbrev Walks : Steps {ℓ} (Mapping Links F) (Result Ready ChainError)
   Walks = Maps (Enumerates (Lifted {ℓ} YieldsFirstRef)) post
 
   all_of : (xs : List (Result Ready ChainError)) (source rest after : Mapping Links F) (mid out : List Ready)
       → source.function ≡ f → Yields Walks source xs rest → Walks rest None after → Takes (AddsOk Pushes) (Ok mid) xs (Ok out)
-      → (tail : List Ready) × (out ≡ mid ++ tail) × ArePrepared inputs source.source.source tail
+      → (tail : List Ready) × (out ≡ mid ++ tail) × Paired P source.source.source tail
   all_of [] source rest after mid out same yields ended takes =
       let empty : source.source.source ≡ [] = ap (λ (m : Mapping Links F). m.source.source) yields.lower ∙ ended.0.0.lower.0 in
-      ([], ok_is (sym takes) ∙ sym (append-nil mid), subst (λ l. ArePrepared inputs l []) (sym empty) tt)
+      ([], ok_is (sym takes) ∙ sym (append-nil mid), subst (λ l. Paired P l []) (sym empty) tt)
   all_of (Err e ∷ xs) source rest after mid out same yields ended (n, (stop, _), more) = absurd (false≢true (sym stop))
   all_of (Ok r ∷ xs) source rest after mid out same (next, (p, step, called), others) ended (n, (grown, (pushed, _), is), more) =
       let (still, good) = gives source.function p (Ok r) next.function same called in
@@ -46,31 +47,45 @@ mod _ {ℓ} {F : Type 0} (post : F → ℕ × RefValue Link → Result Ready Cha
         (subst (λ s. Takes (AddsOk Pushes) s xs (Ok out)) is more) in
       ( r ∷ tail
       , out_is ∙ ap (λ l. l ++ tail) pushed ∙ append_assoc mid [ r ] tail
-      , subst (λ l. ArePrepared inputs l (r ∷ tail)) (sym step.0.lower) (good, prepared) )
+      , subst (λ l. Paired P l (r ∷ tail)) (sym step.0.lower) (good, prepared) )
 
   collected : (source : Mapping Links F) (result : Result (List Ready) ChainError) (out : List Ready) → result ≡ Ok out
       → source.function ≡ f → Collects (AddsOk Pushes) Walks (StartsAs (λ it. Ok it) (λ it. it ≡ Some [])) source result
-      → ArePrepared inputs source.source.source out
+      → Paired P source.source.source out
   collected source result out is same (inl never) = absurd (grind only never)
   collected source result out is same (inr (rest, after, so_far, (start, xs, (first, empty, start_is), yields, takes), inl (ended, done))) =
       let from_empty : start ≡ Ok [] = grind only (start_is, empty) in
       let (tail, out_is, prepared) = all_of xs source rest after [] out same yields ended
         (subst (λ s. Takes (AddsOk Pushes) s xs (Ok out)) from_empty (subst (λ s. Takes (AddsOk Pushes) start xs s) (sym done ∙ is) takes)) in
-      subst (ArePrepared inputs source.source.source) (sym out_is) prepared
+      subst (Paired P source.source.source) (sym out_is) prepared
   collected source result out is same (inr (rest, after, Ok b, _, inr (Ok x, _, (n, (_, stop), _)))) = absurd (false≢true stop)
   collected source result out is same (inr (rest, after, Err e, _, inr (Ok x, _, (_, stop)))) = absurd (grind only (stop, is))
   collected source result out is same (inr (rest, after, Ok b, _, inr (Err x, _, (_, stop)))) = absurd (grind only (stop, is))
   collected source result out is same (inr (rest, after, Err e, _, inr (Err x, _, (_, stop)))) = absurd (grind only (stop, is))
 
+abbrev Given : ℕ → impl-Chain-new-closure-1-Value (RefValue ℕ)
+Given n = record { inputs = record { now = n } }
+
 pub impl-Chain-new-returns-clause-ready : needs.impl-Chain-new-returns-clause-ready-goal
 impl-Chain-new-returns-clause-ready known =
-    let f : impl-Chain-new-closure-1-Value (RefValue ℕ) = record { inputs = record { now = known.args.inputs } } in
     let of_links : known.map.result.source.source ≡ known.args.links =
       ap (λ m. m.source.source) known.map.ensures.value ∙ ap (λ e. e.source) known.enumerate.ensures.value
       ∙ known.iter.ensures.value ∙ known.deref.ensures.value in
     subst (λ l. ArePrepared known.args.inputs l known.in_ok-ready.field-0) of_links
-      (collected (impl-Chain-new-closure-1-FnMut-members record { }).post f known.args.inputs
+      (collected (impl-Chain-new-closure-1-FnMut-members record { }).post (Given known.args.inputs) (IsPrepared known.args.inputs)
         (λ g p x h same called. (called.lower.end-value ∙ same, subst (λ (c : impl-Chain-new-closure-1-Value (RefValue ℕ)). elim x [ Ok r ↦ IsPrepared c.inputs.now p.1.now r | Err _ ↦ Unit {0} ]) same
-          (subst (λ r. elim r [ Ok r ↦ IsPrepared g.inputs.now p.1.now r | Err _ ↦ Unit {0} ]) (sym called.lower.self-returns) called.lower.new.ensures)))
+          (subst (λ r. elim r [ Ok r ↦ IsPrepared g.inputs.now p.1.now r | Err _ ↦ Unit {0} ]) (sym called.lower.self-returns) called.lower.new.ensures.value)))
+        known.map.result known.collect-ready.result known.in_ok-ready.field-0 known.in_ok-ready.is (ap (λ m. m.function) known.map.ensures.value)
+        known.collect-ready.ensures.value)
+
+pub impl-Chain-new-returns-clause-exact : needs.impl-Chain-new-returns-clause-exact-goal
+impl-Chain-new-returns-clause-exact known =
+    let of_links : known.map.result.source.source ≡ known.args.links =
+      ap (λ m. m.source.source) known.map.ensures.value ∙ ap (λ e. e.source) known.enumerate.ensures.value
+      ∙ known.iter.ensures.value ∙ known.deref.ensures.value in
+    subst (λ l. Paired (Prepares known.args.inputs) l known.in_ok-ready.field-0) of_links
+      (collected (impl-Chain-new-closure-1-FnMut-members record { }).post (Given known.args.inputs) (Prepares known.args.inputs)
+        (λ g p x h same called. (called.lower.end-value ∙ same, subst (λ (c : impl-Chain-new-closure-1-Value (RefValue ℕ)). elim x [ Ok r ↦ Prepares c.inputs.now p.1.now r | Err _ ↦ Unit {1} ]) same
+          (subst (λ r. elim r [ Ok r ↦ Prepares g.inputs.now p.1.now r | Err _ ↦ Unit {1} ]) (sym called.lower.self-returns) called.lower.new.ensures.exact)))
         known.map.result known.collect-ready.result known.in_ok-ready.field-0 known.in_ok-ready.is (ap (λ m. m.function) known.map.ensures.value)
         known.collect-ready.ensures.value)

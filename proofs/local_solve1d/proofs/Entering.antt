@@ -7,7 +7,7 @@ from Rattle.local_solve1d.specs.Contracts use Between, ValidWalls
 from Rattle.local_solve1d.specs.Domain use Starts, Within
 from Rattle.local_solve1d.types use Walls
 from Rattle.ranges.specs.Contracts use Holds, Valid
-from Rattle.ranges.specs.Formulas use contains, zero as nought
+from Rattle.ranges.specs.Formulas use clamped, contains, zero as nought
 from Rattle.ranges.types use Extent1d
 from RattleFloats.Ieee use Float, fin, inf, is_nan, le, lt, nan
 from RattleFloats.Support.Numbers use T
@@ -15,7 +15,7 @@ from RattleFloats.Value use IsFinite
 from RattleSep.Proofs.Ieee.Chain use le_in, le_of_not-lt
 from RattleSep.Proofs.Ieee.Class use NotNan
 from native.Bool use eqb
-from std.Bool use Bool, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -33,39 +33,59 @@ le_same (fin s m e) _ = le_in s m e s m e omega
 le_same (inf _) _ = grind_qf
 le_same (nan _ _ _) never = absurd never
 
+pub itself : (x : Float) → IsFinite x → le x x ≡ true
+itself x finite = known _ (le_same x (finite_number x finite))
+
+-- A guess that is a number goes into the domain, and a NaN stays a NaN.
 abbrev pub Entry : Walls → (guess t : Float) → Type 0
-Entry bounds guess t = ValidWalls bounds → is_nan guess ≡ false → Within bounds t
+Entry bounds guess t = (ValidWalls bounds → is_nan guess ≡ false → Within bounds t) × (is_nan guess ≡ true → is_nan t ≡ true)
+
+nan_under : (x a : Float) → is_nan x ≡ true → lt x a ≡ false
+nan_under x a is = grind_qf
+
+nan_over : (x a : Float) → is_nan x ≡ true → lt a x ≡ false
+nan_over x a is = grind_qf
+
+not_both : {A : Type 0} {b : Bool} → b ≡ true → b ≡ false → A
+not_both one two = absurd (grind_qf only (one, two))
+
+nan_stays : (x t a b : Float) → t ≡ clamped x a b → is_nan x ≡ true → is_nan t ≡ true
+nan_stays x t a b at is =
+    subst⁻¹ (λ y. is_nan y ≡ true) at (subst⁻¹ (λ c. is_nan (cond c a (cond (lt b x) b x)) ≡ true) (nan_under x a is)
+      (subst⁻¹ (λ c. is_nan (cond c b x) ≡ true) (nan_over x b is) is))
 
 pub by_clamp : (bounds : Walls) (e : Extent1d) (guess t : Float) → (bounds ≡ Walls.Wrap e) ⊎ (bounds ≡ Walls.Clamp e)
-    → (Valid e → is_nan guess ≡ false → Holds e t) → Entry bounds guess t
-by_clamp bounds e guess t (inl is) holds = subst⁻¹ (λ b. Entry b guess t) is (λ valid number. inl (holds valid number))
-by_clamp bounds e guess t (inr is) holds = subst⁻¹ (λ b. Entry b guess t) is (λ valid number. inl (holds valid number))
+    → (Valid e → is_nan guess ≡ false → Holds e t) → t ≡ clamped guess e.min e.max → Entry bounds guess t
+by_clamp bounds e guess t (inl is) holds at = subst⁻¹ (λ b. Entry b guess t) is ((λ valid number. inl (holds valid number)), nan_stays guess t e.min e.max at)
+by_clamp bounds e guess t (inr is) holds at = subst⁻¹ (λ b. Entry b guess t) is ((λ valid number. inl (holds valid number)), nan_stays guess t e.min e.max at)
 
 pub by_test : (bounds : Walls) (e : Extent1d) (guess : Float) → (bounds ≡ Walls.Wrap e) ⊎ (bounds ≡ Walls.Clamp e)
     → contains e guess nought ≡ true → Entry bounds guess guess
-by_test bounds e guess (inl is) passes = subst⁻¹ (λ b. Entry b guess guess) is (λ _ _. inr passes)
-by_test bounds e guess (inr is) passes = subst⁻¹ (λ b. Entry b guess guess) is (λ _ _. inr passes)
+by_test bounds e guess (inl is) passes = subst⁻¹ (λ b. Entry b guess guess) is ((λ _ _. inr passes), λ it. it)
+by_test bounds e guess (inr is) passes = subst⁻¹ (λ b. Entry b guess guess) is ((λ _ _. inr passes), λ it. it)
 
-pub at_below : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Below a → Entry bounds guess a
-at_below bounds a guess is = subst⁻¹ (λ b. Entry b guess a) is (λ valid _. known _ (le_same a (finite_number a valid)))
+pub at_below : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Below a → lt guess a ≡ true → Entry bounds guess a
+at_below bounds a guess is under =
+    subst⁻¹ (λ b. Entry b guess a) is ((λ valid _. known _ (le_same a (finite_number a valid))), λ it. not_both under (nan_under guess a it))
 
-pub at_above : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Above a → Entry bounds guess a
-at_above bounds a guess is = subst⁻¹ (λ b. Entry b guess a) is (λ valid _. known _ (le_same a (finite_number a valid)))
+pub at_above : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Above a → lt a guess ≡ true → Entry bounds guess a
+at_above bounds a guess is over =
+    subst⁻¹ (λ b. Entry b guess a) is ((λ valid _. known _ (le_same a (finite_number a valid))), λ it. not_both over (nan_over guess a it))
 
-not_under : (x y : Float) → IsFinite y → is_nan x ≡ false → lt x y ≡ false → le y x ≡ true
+pub not_under : (x y : Float) → IsFinite y → is_nan x ≡ false → lt x y ≡ false → le y x ≡ true
 not_under x y finite number under = known _ (le_of_not-lt x y (grind_qf) (finite_number y finite) (grind_qf))
 
-not_over : (x y : Float) → IsFinite y → is_nan x ≡ false → lt y x ≡ false → le x y ≡ true
+pub not_over : (x y : Float) → IsFinite y → is_nan x ≡ false → lt y x ≡ false → le x y ≡ true
 not_over x y finite number over = known _ (le_of_not-lt y x (finite_number y finite) (grind_qf) (grind_qf))
 
 pub past_below : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Below a → lt guess a ≡ false → Entry bounds guess guess
-past_below bounds a guess is under = subst⁻¹ (λ b. Entry b guess guess) is (λ valid number. not_under guess a valid number under)
+past_below bounds a guess is under = subst⁻¹ (λ b. Entry b guess guess) is ((λ valid number. not_under guess a valid number under), λ it. it)
 
 pub past_above : (bounds : Walls) (a guess : Float) → bounds ≡ Walls.Above a → lt a guess ≡ false → Entry bounds guess guess
-past_above bounds a guess is over = subst⁻¹ (λ b. Entry b guess guess) is (λ valid number. not_over guess a valid number over)
+past_above bounds a guess is over = subst⁻¹ (λ b. Entry b guess guess) is ((λ valid number. not_over guess a valid number over), λ it. it)
 
 pub no_walls : (bounds : Walls) (guess : Float) → bounds ≡ Walls.Free → Entry bounds guess guess
-no_walls bounds guess is = subst⁻¹ (λ b. Entry b guess guess) is (λ _ _. tt)
+no_walls bounds guess is = subst⁻¹ (λ b. Entry b guess guess) is ((λ _ _. tt), λ it. it)
 
 abbrev pub kind : Walls → ℕ
 kind Walls.Free = 0

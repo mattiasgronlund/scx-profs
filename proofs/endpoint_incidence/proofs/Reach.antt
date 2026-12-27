@@ -1,0 +1,225 @@
+-- A station that is well inside the tolerance lies in the cell of the point or in a neighbour of that cell.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+
+from Rattle.endpoint_incidence.specs use InReach, IsInside, cell_of
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, div, down, fin, finite, inf, nan, to_signed, to_whole, toward_negative, up
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Exact use //_pos
+from RattleFloats.Proofs.FloatOps use Gives, Made, div_made, round_gives
+from RattleFloats.Proofs.Rounding use abs-fl, fl-fl, fl_error_in_binade, fl_mono, reach
+from RattleFloats.Proofs.Whole use floor_whole, int
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, largest, signed, step, val
+from RattleIntegers.Integer use magnitude, neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleSep.Proofs.Ieee.Fits use div-fits, down_pos
+use native.Nat as NatL
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra, ≤_antisymm, ≤_dec
+use reals.Solver.Order as Ord
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whole numbers
+
+signed_size : (s : Bool) (q : ℚ) → 𝟘 ≤ q → abs (signed s q) ≡ q
+signed_size false q h = Ord.abs_of_nonneg ℚ_algebra q h
+signed_size true q h = Ord.abs-neg ℚ_algebra q ∙ Ord.abs_of_nonneg ℚ_algebra q h
+
+int-neg : (k : ℕ) → int (neg_ℤ (pos k)) ≡ neg (nat k)
+int-neg zero = lin tt (reify atom) unfold follows in tt
+int-neg (suc k) = refl
+
+same_nat : (i j : ℕ) → nat i ≡ nat j → i ≡ j
+same_nat i j h =
+    NatL.le_antisymm (QL.nat_reflects i j (lin h (reify atom) unfold follows in tt))
+      (QL.nat_reflects j i (lin h (reify atom) unfold follows in tt))
+
+-- A double that is a whole number: the cast to an `i64` gives this number.
+cast_whole : (w : Float) (k : ℕ) → IsFinite w → N.◌≤◌ k (2 ^ 60) → abs (val w) ≡ nat k
+    → int (to_signed 63 w) ≡ val w
+unfolding val
+cast_whole (nan _ _ _) _ W _ _ = absurd W
+cast_whole (inf _) _ W _ _ = absurd W
+cast_whole (fin s m e) k _ few is = go s
+  where
+    a : ℕ
+    a = N.◌*◌ m (up e)
+    d : ℕ
+    d = down e
+    D : N.◌<◌ 0 d
+    D = down_pos e
+    size : a // d ≡ nat k
+    size = sym (signed_size s _ (QL.//_nonneg a d)) ∙ is
+    times : a ≡ N.◌*◌ k d
+    times = same_nat _ _ (sym (QL.//-mul a d D) ∙ ap (λ q. q * nat d) size ∙ sym (QL.nat-mul k d))
+    quotient : N.◌/◌ a d ≡ k
+    quotient = ap (λ n. N.◌/◌ n d) times ∙ NatL.mul-div_cancel k D
+    least : N.min (N.◌/◌ a d) (N.◌-◌ (2 ^ 63) 1) ≡ k
+    least = omega only (quotient, few)
+    least' : N.min (N.◌/◌ a d) (2 ^ 63) ≡ k
+    least' = omega only (quotient, few)
+    go : (s : Bool) → int (to_signed 63 (fin s m e)) ≡ signed s (a // d)
+    go false = ap nat least ∙ sym size
+    go true = ap (λ n. int (neg_ℤ (pos n))) least' ∙ int-neg k ∙ ap neg (sym size)
+
+small_int : (z : ℤ) → abs (int z) ≤ nat (2 ^ 51) → N.◌≤◌ (magnitude z) (2 ^ 51)
+small_int (pos n) h = QL.nat_reflects n (2 ^ 51) (lin (h & Ord.abs_of_nonneg ℚ_algebra (nat n) (QL.nat_mono 0 n omega)) (reify atom) unfold follows in tt)
+small_int (negsuc n) h =
+    QL.nat_reflects (suc n) (2 ^ 51)
+      (lin (h & Ord.abs-neg ℚ_algebra (nat (suc n)) & Ord.abs_of_nonneg ℚ_algebra (nat (suc n)) (QL.nat_mono 0 (suc n) omega)) (reify atom) unfold follows in tt)
+
+-- The floor of a float below 2 ^ 42, as an `i64`.
+record Floors (x : Float) (z : ℤ) : Type 0 where
+  low : int z ≤ val x
+  high : val x ≤ int z + 𝟙
+  few : N.◌≤◌ (magnitude z) (2 ^ 51)
+
+no_room : nat 1 ≤ nat 0 → ⊥
+no_room h = let never : N.◌≤◌ 1 0 = QL.nat_reflects 1 0 h in absurd (omega only never)
+
+limits : (nat (2 ^ 42) ≤ nat (2 ^ 52)) × (nat (2 ^ 42) + 𝟙 ≤ nat (2 ^ 51)) × (nat (2 ^ 40) + 𝟙 ≤ nat (2 ^ 41)) × (nat (2 ^ 41) + 𝟙 ≤ nat (2 ^ 42))
+limits =
+    (
+      QL.nat_mono (2 ^ 42) (2 ^ 52) omega,
+      lin (QL.nat_mono (N.◌+◌ (2 ^ 42) 1) (2 ^ 51) omega & QL.nat-add (2 ^ 42) 1) (reify atom) unfold follows in tt,
+      lin (QL.nat_mono (N.◌+◌ (2 ^ 40) 1) (2 ^ 41) omega & QL.nat-add (2 ^ 40) 1) (reify atom) unfold follows in tt,
+      lin (QL.nat_mono (N.◌+◌ (2 ^ 41) 1) (2 ^ 42) omega & QL.nat-add (2 ^ 41) 1) (reify atom) unfold follows in tt
+    )
+
+floors : (x : Float) → Good x → abs (val x) ≤ nat (2 ^ 42) → Floors x (float_as_signed 64 (to_whole toward_negative binary64 x))
+floors x X small =
+    let (wide, room, _, _) = limits in
+    let (s, n, (W, v), (low, high)) = floor_whole x X (lin (small & wide) (reify atom) unfold follows in tt) in
+    let w = to_whole toward_negative binary64 x in
+    let q = signed s (nat n) in
+    let size : abs q ≡ nat n = signed_size s (nat n) (QL.nat_mono 0 n omega) in
+    let bound : abs q ≤ nat (2 ^ 51) =
+      Ord.abs-≤ ℚ_algebra q _
+        (lin (low & small & room & Ord.≤-abs ℚ_algebra (val x)) (reify atom) unfold follows in tt)
+        (lin (high & small & room & Ord.neg-≤-abs ℚ_algebra (val x)) (reify atom) unfold follows in tt) in
+    let few : N.◌≤◌ n (2 ^ 51) = QL.nat_reflects n (2 ^ 51) (lin (size & bound) (reify atom) unfold follows in tt) in
+    let is : int (float_as_signed 64 w) ≡ q = cast_whole w n W.0 (omega only few) (ap abs v ∙ size) ∙ v in
+    record {
+      low = lin (is & low) (reify atom) unfold follows in tt;
+      high = lin (is & high) (reify atom) unfold follows in tt;
+      few = small_int _ (subst (λ z. abs z ≤ nat (2 ^ 51)) (sym is) bound);
+    }
+
+-- ---- The quotient
+
+closed : (step binary64 1062 ≡ 1 // 4096) × (reach binary64 1062 ≡ nat (2 ^ 41))
+unfolding tests
+closed = (≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt)
+
+in_range : nat (2 ^ 40) ≤ largest binary64
+unfolding tests
+in_range = tt
+
+gives_of : {r : Float} {x : ℚ} → Made binary64 r x → Gives binary64 r x
+gives_of (s, a, c, positive, result, value) =
+    subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive)
+
+-- The rounded quotient of a coordinate by the tolerance, and its floor.
+record Placed (t c : Float) (z : ℤ) : Type 0 where
+  times : val c / val t * val t ≡ val c
+  near : (val (div binary64 c t) ≤ val c / val t + 1 // 4096) × (val c / val t ≤ val (div binary64 c t) + 1 // 4096)
+  floor : Floors (div binary64 c t) z
+
+placed : (t c : Float) → IsFinite t → 𝟘 < val t → InReach t c → Placed t c (cell_of t c)
+placed t c T more (C, small) =
+    let some : ¬ (val t ≡ 𝟘) = λ z. more (lin z (reify atom) unfold follows in tt) in
+    let q = val c / val t in
+    let r = div binary64 c t in
+    let one : q * val t ≡ val c = lin (multiple (val c) (mul-inv (val t) some)) (reify atom) unfold follows in tt in
+    let size : abs q ≤ nat (2 ^ 40) =
+      Ord.abs-≤ ℚ_algebra q _
+        (Ord.mul_cancel ℚ_algebra _ _ _ more (lin (one & small & Ord.≤-abs ℚ_algebra (val c)) (reify atom) unfold follows in tt))
+        (Ord.mul_cancel ℚ_algebra _ _ _ more (lin (one & small & Ord.neg-≤-abs ℚ_algebra (val c)) (reify atom) unfold follows in tt)) in
+    let (R, v) = gives_of (div_made binary64 c t C T some)
+      (inl (lin (size & in_range & Ord.neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt,
+        lin (size & in_range & Ord.≤-abs ℚ_algebra q) (reify atom) unfold follows in tt)) in
+    let (_, _, half, wide) = limits in
+    let (s, far) = closed in
+    let less : abs q < reach binary64 1062 =
+      subst (λ z. abs q < z) (sym far) λ over. no_room (lin (over & size & half) (reify atom) unfold follows in tt) in
+    let error : (fl binary64 q ≤ q + 1 // 2 * step binary64 1062) × (q ≤ fl binary64 q + 1 // 2 * step binary64 1062) =
+      unfold tests in fl_error_in_binade binary64 1062 q less in
+    let near : (val r ≤ q + 1 // 4096) × (q ≤ val r + 1 // 4096) =
+      (lin (error & s & v) (reify atom) unfold follows in tt, lin (error & s & v) (reify atom) unfold follows in tt) in
+    record {
+      times = one;
+      near = near;
+      floor = floors r (R, div-fits binary64 c t)
+        (Ord.abs-≤ ℚ_algebra (val r) _
+          (lin (near & size & half & wide & Ord.≤-abs ℚ_algebra q) (reify atom) unfold follows in tt)
+          (lin (near & size & half & wide & Ord.neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt));
+    }
+
+-- If `d` is above `c` by less than the tolerance, its cell is at most one more.
+above_by_one : (t c d : Float) (x z : ℤ) → 𝟘 < val t → Placed t c x → Placed t d z
+    → val d - val c ≤ 1023 // 1024 * val t → int z < int x + nat 2
+above_by_one t c d x z more C D close over =
+    let v = val t in
+    let step : val d / v ≤ val c / v + 1023 // 1024 =
+      Ord.mul_cancel ℚ_algebra _ _ _ more (lin (C.times & D.times & close) (reify atom) unfold follows in tt) in
+    no_room
+      (lin (step & over & C.near & D.near & C.floor.high & D.floor.low) (reify atom) unfold follows in tt)
+
+-- ---- The neighbour cells
+
+parts : (n : ℤ) → int n ≡ nat (positive_part n) - nat (negative_part n)
+parts (pos n) = lin tt (reify atom) unfold follows in tt
+parts (negsuc n) = lin tt (reify atom) unfold follows in tt
+
+below_two : (x z : ℤ) → int z < int x + nat 2
+    → N.◌<◌ (N.◌+◌ (positive_part z) (negative_part x)) (N.◌+◌ (N.◌+◌ (positive_part x) (negative_part z)) 2)
+below_two x z less =
+    let a = N.◌+◌ (positive_part z) (negative_part x) in
+    let b = N.◌+◌ (positive_part x) (negative_part z) in
+    let left = QL.nat-add (positive_part z) (negative_part x) in
+    let right = QL.nat-add b 2 in
+    let right' = QL.nat-add (positive_part x) (negative_part z) in
+    elim (NatL.eq-zero-or-pos (N.◌-◌ (N.◌+◌ b 2) a)) [
+      | inr it ↦ omega only it
+      | inl over ↦ absurd (less (lin (parts x & parts z & left & right & right' & QL.nat_mono (N.◌+◌ b 2) a (omega only over)) (reify atom) unfold follows in tt))
+    ]
+
+abbrev pub Step : ℤ → Type 0
+Step d = (d ≡ negsuc 0) ⊎ ((d ≡ pos 0) ⊎ (d ≡ pos 1))
+
+next_to : (x z : ℤ) → int z < int x + nat 2 → int x < int z + nat 2 → (d : ℤ) × Step d × (z ≡ x +ℤ d)
+next_to x z up down =
+    let a = below_two x z up in
+    let b = below_two z x down in
+    let u = N.◌+◌ (positive_part z) (negative_part x) in
+    let v = N.◌+◌ (positive_part x) (negative_part z) in
+    elim (NatL.eq-zero-or-pos (N.◌-◌ v u)) [
+      | inr lower ↦ (negsuc 0, inl refl, omega only (a, b, lower, integers))
+      | inl least ↦ elim (NatL.eq-zero-or-pos (N.◌-◌ u v)) [
+          | inl most ↦ (pos 0, inr (inl refl), omega only (least, most, integers))
+          | inr higher ↦ (pos 1, inr (inr refl), omega only (a, b, higher, integers))
+        ]
+    ]
+
+not_saturated : (z : ℤ) → N.◌≤◌ (magnitude z) (2 ^ 51) → saturated 64 z ≡ z
+not_saturated (pos n) few = grind
+not_saturated (negsuc n) few = grind
+
+-- One of the three numbers around the cell of `c` is the cell of `d`.
+pub neighbour : (t c d : Float) → IsFinite t → 𝟘 < val t → InReach t c → InReach t d → IsInside t c d
+    → (δ : ℤ) × Step δ × (saturated 64 (cell_of t c +ℤ δ) ≡ cell_of t d)
+neighbour t c d T more C D inside =
+    let P = placed t c T more C in
+    let Q = placed t d T more D in
+    let (δ, step, is) = next_to (cell_of t c) (cell_of t d)
+      (above_by_one t c d _ _ more P Q (lin (inside & Ord.≤-abs ℚ_algebra (val d - val c)) (reify atom) unfold follows in tt))
+      (above_by_one t d c _ _ more Q P (lin (inside & Ord.neg-≤-abs ℚ_algebra (val d - val c)) (reify atom) unfold follows in tt)) in
+    (δ, step, ap (saturated 64) (sym is) ∙ not_saturated (cell_of t d) Q.floor.few)

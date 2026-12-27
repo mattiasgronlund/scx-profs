@@ -1,0 +1,117 @@
+-- The path of Newton's iteration: each iterate from the start, as the loop makes it.
+-- `gives y f j now`: a call of the caller's function at `y` gave these. `no_value y`: a call at `y` gave no value.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.krawczyk.specs.Inverses use all_finite, zero_float
+from Rattle.krawczyk.specs.Newton use finite_steps, largest_from, size_from, step
+from Rattle.krawczyk.specs.Scaled use one
+from RattleFloats.Ieee use Float, add, binary64, eq, fin, inf, le, mul, sub
+from RattleIntegers.Integer use pos, negsuc
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+-- The middle between two points: each entry is 0.5 * (x + b).
+abbrev pub halfway : (y b : List Float) → List Float
+halfway [] _ = []
+halfway (x ∷ y) [] = x ∷ y
+halfway (x ∷ y) (b ∷ back) = mul binary64 half (add binary64 x b) ∷ halfway y back
+
+-- The end `y` of a step from `b`, after `k` halvings of the step
+abbrev pub halved : (k : ℕ) (b y : List Float) → List Float
+halved zero b y = y
+halved (suc k) b y = halfway (halved k b y) b
+
+-- The iterate after `y`: each entry less its entry of the step
+abbrev pub moved : (f : List Float) (c : List (List Float)) (y : List Float) → List Float
+moved f _ [] = []
+moved f [] (x ∷ y) = x ∷ y
+moved f (row ∷ c) (x ∷ y) = sub binary64 x (step row f) ∷ moved f c y
+
+-- What the loop knows before a step: the iterate, the one before it, the system of the last step, and the sizes of the
+-- last step and of the last value
+pub record Iterate : Type 0 where
+  pub y : List Float
+  pub before : Option (List Float)
+  pub system : Option ℕ
+  pub last : Float
+  pub last_f : Float
+
+abbrev pub first : (start : List Float) → Iterate
+first start = record { y = start; before = none; system = none; last = inf false; last_f = inf false }
+
+-- The sizes that the next step is compared with: those of the last step, or infinity where the system changed
+abbrev pub Compared : (i : Iterate) (now : ℕ) (last last_f : Float) → Type 0
+Compared i now last last_f =
+    (((was : ℕ) → i.system ≡ some was → was ≡ now) × (last ≡ i.last) × (last_f ≡ i.last_f))
+    ⊎ ((was : ℕ) × (i.system ≡ some was) × (was ≢ now) × (last ≡ inf false) × (last_f ≡ inf false))
+
+-- The loop stops: the step is 0, or it is no smaller than the last one. With `both`, the value is no smaller either.
+abbrev pub Stops : (both : Type 0) (size residual last last_f : Float) → Type 0
+Stops both size residual last last_f =
+    (eq size zero_float ≡ true) ⊎ ((le last size ≡ true) × (both → le last_f residual ≡ true))
+
+abbrev pub GoesOn : (both : Type 0) (size residual last last_f : Float) → Type 0
+GoesOn both size residual last last_f =
+    (eq size zero_float ≡ false) × ((le last size ≡ false) ⊎ (both × (le last_f residual ≡ false)))
+
+mod _ {ℓ} (gives : (y f : List Float) (j : List (List Float)) (now : ℕ) → Type ℓ) (no_value : List Float → Type ℓ)
+    (inverse : List (List Float) → Option (List (List Float)) → Type 0) (both : Type 0) (halvings : ℕ) where
+  -- The function has no value at the end of the step, nor after each of the first `k` halvings but the last one.
+  -- `y` is the end after the `k` halvings. The start has no step to halve.
+  abbrev pub Halved : (i : Iterate) (y : List Float) → Type ℓ
+  Halved i y =
+      ((i.before ≡ none) × (y ≡ i.y))
+      ⊎ ((b : List Float) × (k : ℕ) × (i.before ≡ some b) × (k ≤ halvings) × (y ≡ halved k b i.y)
+        × ((l : ℕ) → l < k → no_value (halved l b i.y)))
+
+  -- The function has no value at the end of the step, nor after any of the halvings.
+  abbrev pub Lost : (i : Iterate) → Type ℓ
+  Lost i =
+      ((i.before ≡ none) × no_value i.y)
+      ⊎ ((b : List Float) × (i.before ≡ some b) × ((l : ℕ) → l ≤ halvings → no_value (halved l b i.y)))
+
+  -- One step from `i`, whose end is halved back to `y`: the value `f` and the matrix `j` of the system `now` at `y`,
+  -- the inverse `c`, the finite step `c f`, the sizes of the step and of the value, and the next iterate
+  abbrev pub Steps : (i : Iterate) (y : List Float) (now : ℕ) (size residual last last_f : Float) (next : List Float) → Type ℓ
+  Steps i y now size residual last last_f next =
+      Halved i y × (f : List Float) × (j c : List (List Float)) × gives y f j now × inverse j (some c)
+      × (finite_steps f c ≡ true) × (size ≡ size_from f zero_float c) × (residual ≡ largest_from zero_float f)
+      × (next ≡ moved f c y) × Compared i now last last_f
+
+  -- `i` is what the loop knows after exactly `n` steps from `start`, none of which stopped it.
+  abbrev pub After : (start : List Float) (n : ℕ) (i : Iterate) → Type ℓ
+  After start zero i = Lift (i ≡ first start)
+  After start (suc n) i =
+      (from_ : Iterate) × After start n from_
+      × (y : List Float) × (now : ℕ) × (last last_f : Float)
+      × Steps from_ y now i.last i.last_f last last_f i.y
+      × GoesOn both i.last i.last_f last last_f
+      × (i.before ≡ some y) × (i.system ≡ some now)
+
+  -- A `Some`: after fewer than 40 steps the loop stopped at `y`, or `y` is the finite iterate after exactly 40 steps.
+  abbrev pub RootAt : (start y : List Float) → Type ℓ
+  RootAt start y =
+      ((n : ℕ) × (n < 40) × (i : Iterate) × After start n i
+        × (now : ℕ) × (size residual last last_f : Float) × (next : List Float)
+        × Steps i y now size residual last last_f next × Stops both size residual last last_f)
+      ⊎ ((i : Iterate) × After start 40 i × (y ≡ i.y) × (all_finite y ≡ true))
+
+  -- A `None`: after fewer than 40 steps the function has no value, or the matrix no inverse, or the step is not finite;
+  -- or the iterate after exactly 40 steps is not finite.
+  abbrev pub NoRootAt : (start : List Float) → Type ℓ
+  NoRootAt start =
+      ((n : ℕ) × (n < 40) × (i : Iterate) × After start n i
+        × (Lost i
+          ⊎ ((y : List Float) × Halved i y × (f : List Float) × (j : List (List Float)) × (now : ℕ) × gives y f j now
+            × (inverse j none ⊎ ((c : List (List Float)) × inverse j (some c) × (finite_steps f c ≡ false))))))
+      ⊎ ((i : Iterate) × After start 40 i × (all_finite i.y ≡ false))
+
+  -- An `Err`: after fewer than 40 steps a call gave it.
+  abbrev pub ErrorAt : (fails : List Float → Type ℓ) (start : List Float) → Type ℓ
+  ErrorAt fails start =
+      (n : ℕ) × (n < 40) × (i : Iterate) × After start n i × (y : List Float) × Halved i y × fails y

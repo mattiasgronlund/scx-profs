@@ -1,0 +1,425 @@
+-- The voxel of a point holds the point, or it is the nearest voxel at the border.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Nearest ⦃this_target : ThisTarget⦄ where
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from Rattle.hash_table.specs.Grid use along, float_of, side, step
+from Rattle.hash_table.specs.Nearest use HasEnds, IsNearest, IsOrdinary
+from RattleFloats.Ieee use Float, add, binary64, div, down, fin, finite, inf, is_nan, lt, mul, nan, sub, up, with_sign
+from RattleFloats.Proofs.FloatOps use Gives, Made, abs_val, add_made, div_made, lt_iff, mul_made, round_gives, sub_made, val-zero
+from RattleFloats.Proofs.Fractions use //_le_iff, //_pos
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Proofs.Rounding use fl_error, fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, largest, val
+from RattleIntegers.Integer use neg_ℤ, pos, positive_part
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Bool use eqb
+use native.Nat as Nat
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The cast to a count
+
+none_left : (j : ℕ) → positive_part (neg_ℤ (pos j)) ≡ 0
+none_left zero = refl
+none_left (suc _) = refl
+
+-- The cast gives the whole part of a number that is not negative, or the largest count.
+record Whole (bits : ℕ) (x : Float) (k : ℕ) : Type 0 where
+  low : nat k ≤ val x
+  high : (N.◌+◌ k 1 ≡ 2 ^ bits) ⊎ (val x ≤ nat (N.◌+◌ k 1))
+
+whole : (bits : ℕ) (x : Float) → IsFinite x → 𝟘 ≤ val x → N.◌<◌ 0 (2 ^ bits) → Whole bits x (float_as_unsigned bits x)
+unfolding val
+whole _ (nan _ _ _) never _ _ = absurd never
+whole _ (inf _) never _ _ = absurd never
+whole bits (fin true m e) _ low some =
+    let none = none_left (N.min (N.◌/◌ (N.◌*◌ m (up e)) (down e)) (2 ^ bits)) in
+    subst (Whole bits (fin true m e)) (sym none)
+      (record { low = low; high = inr (lin (QL.//_nonneg (N.◌*◌ m (up e)) (down e)) (reify atom) unfold follows in tt) })
+whole bits (fin false m e) _ _ some =
+    let a = N.◌*◌ m (up e) in
+    let d = down e in
+    let k = N.◌/◌ a d in
+    let D = down_pos e in
+    let parts : N.◌+◌ (N.◌%◌ a d) (N.◌*◌ k d) ≡ a = Nat.mod-add-div' a d in
+    let rest = Nat.mod-lt a D in
+    let j = N.min k (N.◌-◌ (2 ^ bits) 1) in
+    let first : N.◌≤◌ j k = omega in
+    let least : N.◌≤◌ (N.◌*◌ j d) (N.◌*◌ k d) = Nat.mul-le-mul_right d first in
+    let next : N.◌*◌ (N.◌+◌ k 1) d ≡ N.◌+◌ (N.◌*◌ k d) d = Nat.add-mul k 1 d ∙ ap (N.◌+◌ (N.◌*◌ k d)) (Nat.one-mul d) in
+    record {
+      low = (//_le_iff j 1 a d omega D).1 (omega only (parts, least));
+      high = elim (Nat.eq-zero-or-pos (N.◌-◌ (N.◌+◌ k 1) (2 ^ bits))) [
+        | inl under ↦ inr (subst (λ z. a // d ≤ nat (N.◌+◌ z 1)) (omega only (under, some))
+            ((//_le_iff a d (N.◌+◌ k 1) 1 D omega).1 (omega only (parts, rest, next))))
+        | inr over ↦ inl (omega only (over, some))
+      ];
+    }
+
+-- ---- One rounding
+
+abbrev hair : ℚ
+hair = 1 // (2 ^ 50)
+
+abbrev Close : (x a t : ℚ) → Type 0
+Close x a t = (a - x ≤ hair * (abs x + t)) × (x - a ≤ hair * (abs x + t))
+
+-- A rounded number of ordinary size is near to the number.
+rounded : (x t : ℚ) → 1 // (2 ^ 970) ≤ t → Close x (fl binary64 x) t
+rounded x t some =
+    let error = fl_error binary64 x in
+    let size = Ord.abs_nonneg ℚ_algebra x in
+    (lin (error & size & some) (reify atom) unfold follows in tt, lin (error & size & some) (reify atom) unfold follows in tt)
+
+gives_of : {r : Float} {x : ℚ} → Made binary64 r x → Gives binary64 r x
+gives_of (s, a, c, positive, result, value) =
+    subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive)
+
+in_range : nat (2 ^ 1010) ≤ largest binary64
+unfolding tests
+in_range = tt
+
+-- A step with a result in the range of the doubles.
+one_step : {r : Float} {x : ℚ} (t : ℚ) → Made binary64 r x → x ≤ nat (2 ^ 1010) → neg x ≤ nat (2 ^ 1010) → 1 // (2 ^ 970) ≤ t
+    → IsFinite r × Close x (val r) t
+one_step {r} {x} t made high low some =
+    let (R, v) = gives_of made
+      (inl (lin (low & in_range) (reify atom) unfold follows in tt, lin (high & in_range) (reify atom) unfold follows in tt)) in
+    let near = rounded x t some in
+    (R, (lin (near & v) (reify atom) unfold follows in tt, lin (near & v) (reify atom) unfold follows in tt))
+
+tiny : 𝟘 < 1 // (2 ^ 972)
+tiny = //_pos 1 (2 ^ 972) omega omega
+
+no_room : nat 1 ≤ nat 0 → ⊥
+no_room h = let never : N.◌≤◌ 1 0 = QL.nat_reflects 1 0 h in absurd (omega only never)
+
+times : (x y : ℚ) → 𝟘 < y → x / y * y ≡ x
+times x y more =
+    let some : ¬ (y ≡ 𝟘) = λ z. more (lin z (reify atom) unfold follows in tt) in
+    lin (multiple x (mul-inv y some)) (reify atom) unfold follows in tt
+
+not_zero : (y : ℚ) → 𝟘 < y → ¬ (y ≡ 𝟘)
+not_zero y more z = more (lin z (reify atom) unfold follows in tt)
+
+-- The float of a count.
+count : (n : ℕ) → N.◌≤◌ n (2 ^ 64) → IsFinite (float_of n) × Close (nat n) (val (float_of n)) 𝟙
+count n few =
+    one_step 𝟙 (false, n, 1, omega, refl, refl)
+      (QL.nat_mono n (2 ^ 1010) (omega only few))
+      (lin (QL.nat_mono 0 n omega & QL.nat_mono 0 (2 ^ 1010) omega) (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt)
+
+a_number : (x : Float) → IsFinite x → is_nan x ≡ false
+a_number (fin _ _ _) _ = refl
+a_number (inf _) never = absurd never
+a_number (nan _ _ _) never = absurd never
+
+-- The two sides of a voxel are compared after the product with the number of the voxels.
+over_count : (i n : ℕ) (x y z : ℚ) → N.◌<◌ 0 n → nat i * x + y * nat n ≤ z * nat n → i // n * x + y ≤ z
+over_count i n x y z some under =
+    let n₀ : 𝟘 < nat n = λ none. no_room (lin (none & QL.nat_mono 1 n (omega only some)) (reify atom) unfold follows in tt) in
+    Ord.mul_cancel ℚ_algebra _ _ _ n₀
+      (lin (under & multiple x (QL.//-mul i n some)) (reify atom) unfold follows in tt)
+
+under_count : (i n : ℕ) (x y z : ℚ) → N.◌<◌ 0 n → z * nat n ≤ nat i * x + y * nat n → z ≤ i // n * x + y
+under_count i n x y z some over =
+    let n₀ : 𝟘 < nat n = λ none. no_room (lin (none & QL.nat_mono 1 n (omega only some)) (reify atom) unfold follows in tt) in
+    Ord.mul_cancel ℚ_algebra _ _ _ n₀
+      (lin (over & multiple x (QL.//-mul i n some)) (reify atom) unfold follows in tt)
+
+-- ---- The search on one axis
+
+mod _ (lo hi c : Float) (n : ℕ) (some : N.◌<◌ 0 n) (few : N.◌≤◌ n (2 ^ 64)) (is : IsOrdinary lo hi c) where
+  abbrev L : ℚ
+  L = val hi - val lo
+  abbrev P : ℚ
+  P = val c - val lo
+  abbrev M : ℚ
+  M = nat n
+  abbrev l : Float
+  l = sub binary64 hi lo
+  abbrev m : Float
+  m = float_of n
+  abbrev r : Float
+  r = div binary64 l m
+  abbrev s : Float
+  s = with_sign false r
+  abbrev o : Float
+  o = sub binary64 c lo
+  abbrev q : Float
+  q = div binary64 o s
+
+  L₀ : 𝟘 ≤ L
+  L₀ = lin (is.3) (reify atom) unfold follows in tt
+  L₁ : 1 // (2 ^ 900) ≤ L
+  L₁ = is.3
+  L₂ : L ≤ nat (2 ^ 900)
+  L₂ = is.4
+  M₁ : 𝟙 ≤ M
+  M₁ = lin (QL.nat_mono 1 n (omega only some)) (reify atom) unfold follows in tt
+  M₂ : M ≤ nat (2 ^ 64)
+  M₂ = QL.nat_mono n (2 ^ 64) few
+
+  length : IsFinite l × ((val l ≤ (𝟙 + 2 // 1 * hair) * L) × ((𝟙 - 2 // 1 * hair) * L ≤ val l))
+  length =
+      let (F, near) = one_step L (sub_made binary64 hi lo is.1 is.0)
+        (lin L₂ (reify atom) unfold follows in tt) (lin L₀ (reify atom) unfold follows in tt) (lin L₁ (reify atom) unfold follows in tt) in
+      let size = Ord.abs_of_nonneg ℚ_algebra L L₀ in
+      (F, (lin (near & size) (reify atom) unfold follows in tt, lin (near & size) (reify atom) unfold follows in tt))
+
+  number : IsFinite m × ((val m ≤ (𝟙 + 2 // 1 * hair) * M) × ((𝟙 - 2 // 1 * hair) * M ≤ val m))
+  number =
+      let (F, near) = count n few in
+      let size = Ord.abs_of_nonneg ℚ_algebra M (lin M₁ (reify atom) unfold follows in tt) in
+      (F, (lin (near & size & M₁) (reify atom) unfold follows in tt, lin (near & size & M₁) (reify atom) unfold follows in tt))
+
+  -- All steps together have the length of the box, with a small error.
+  raw : IsFinite r × ((1 // (2 ^ 972) ≤ val r) × ((𝟙 - 16 // 1 * hair) * L ≤ M * val r) × (M * val r ≤ (𝟙 + 16 // 1 * hair) * L))
+  raw =
+      let m₀ : 𝟘 < val m = λ none. no_room (lin (none & number.1 & M₁) (reify atom) unfold follows in tt) in
+      let w = val l / val m in
+      let one : w * val m ≡ val l = times (val l) (val m) m₀ in
+      let low : 1 // (2 ^ 970) ≤ w = Ord.mul_cancel ℚ_algebra _ _ _ m₀ (lin (one & number.1 & M₂ & length.1 & L₁) (reify atom) unfold follows in tt) in
+      let high : w ≤ nat (2 ^ 1010) = Ord.mul_cancel ℚ_algebra _ _ _ m₀ (lin (one & number.1 & M₁ & length.1 & L₂) (reify atom) unfold follows in tt) in
+      let (R, near) = one_step w (div_made binary64 l m length.0 number.0 (not_zero _ m₀)) high
+        (lin low (reify atom) unfold follows in tt) low in
+      let size = Ord.abs_of_nonneg ℚ_algebra w (lin low (reify atom) unfold follows in tt) in
+      let up : val r ≤ (𝟙 + 2 // 1 * hair) * w = lin (near & size) (reify atom) unfold follows in tt in
+      let down : (𝟙 - 2 // 1 * hair) * w ≤ val r = lin (near & size) (reify atom) unfold follows in tt in
+      let r₀ : 𝟘 ≤ val r = lin (down & low) (reify atom) unfold follows in tt in
+      let m₁ : 𝟘 ≤ val m = lin (number.1 & M₁) (reify atom) unfold follows in tt in
+      let known = one & (up ✕ m₁) & (down ✕ m₁) & (number.1.0 ✕ r₀) & (number.1.1 ✕ r₀) & length.1 & L₀ in
+      (R, (lin (down & low) (reify atom) unfold follows in tt, lin known (reify atom) unfold follows in tt, lin known (reify atom) unfold follows in tt))
+
+  -- The search takes the size of the step.
+  width : IsFinite s × ((1 // (2 ^ 972) ≤ val s) × ((𝟙 - 16 // 1 * hair) * L ≤ M * val s) × (M * val s ≤ (𝟙 + 16 // 1 * hair) * L))
+  width =
+      let (S, v) = abs_val r raw.0 in
+      let same : val s ≡ val r = v ∙ Ord.abs_of_nonneg ℚ_algebra (val r) (lin (raw.1.0 & tiny) (reify atom) unfold follows in tt) in
+      (S, subst (λ z. (1 // (2 ^ 972) ≤ z) × ((𝟙 - 16 // 1 * hair) * L ≤ M * z) × (M * z ≤ (𝟙 + 16 // 1 * hair) * L)) (sym same) raw.1)
+
+  size_P : (P ≤ nat (2 ^ 100) * L) × (neg P ≤ nat (2 ^ 100) * L)
+  size_P = (lin (is.5 & Ord.≤-abs ℚ_algebra P) (reify atom) unfold follows in tt, lin (is.5 & Ord.neg-≤-abs ℚ_algebra P) (reify atom) unfold follows in tt)
+
+  offset : IsFinite o × Close P (val o) L
+  offset =
+      one_step L (sub_made binary64 c lo is.2 is.0)
+        (lin (size_P & L₂) (reify atom) unfold follows in tt) (lin (size_P & L₂) (reify atom) unfold follows in tt) (lin L₁ (reify atom) unfold follows in tt)
+
+  s₀ : 𝟘 < val s
+  s₀ none = no_room (lin (width.1.0 & none & tiny) (reify atom) unfold follows in tt)
+
+  s₁ : 𝟘 ≤ val s
+  s₁ = lin (width.1.0 & tiny) (reify atom) unfold follows in tt
+
+  abbrev Q : ℚ
+  Q = val o / val s
+
+  back : Q * val s ≡ val o
+  back = times (val o) (val s) s₀
+
+  quotient : IsFinite q × Close Q (val q) 𝟙
+  quotient =
+      let known = back & offset.1 & size_P & width.1 & (M₂ ✕ s₁) & L₀ & is.5 in
+      one_step 𝟙 (div_made binary64 o s offset.0 width.0 (not_zero _ s₀))
+        (Ord.mul_cancel ℚ_algebra _ _ _ s₀ (lin known (reify atom) unfold follows in tt))
+        (Ord.mul_cancel ℚ_algebra _ _ _ s₀ (lin known (reify atom) unfold follows in tt))
+        (lin tt (reify atom) unfold follows in tt)
+
+  M₀ : 𝟘 ≤ M
+  M₀ = lin M₁ (reify atom) unfold follows in tt
+
+  above_first : 𝟘 ≤ val o → 𝟘 ≤ Q
+  above_first positive = Ord.mul_cancel ℚ_algebra _ _ _ s₀ (lin (back & positive) (reify atom) unfold follows in tt)
+
+  offset_high : 𝟘 ≤ val o → val o ≤ (𝟙 + hair) * P + 2 // 1 * hair * L
+  offset_high positive = elim (≤_dec 𝟘 P) [
+      | inl p ↦ lin (offset.1 & Ord.abs_of_nonneg ℚ_algebra P p & L₀) (reify atom) unfold follows in tt
+      | inr p ↦ lin (offset.1 & Ord.abs_of_nonneg ℚ_algebra (neg P) (lin p (reify atom) unfold follows in tt) & Ord.abs-neg ℚ_algebra P & positive & L₀) (reify atom) unfold follows in tt
+    ]
+
+  offset_low : 𝟘 ≤ P → (𝟙 - hair) * P ≤ val o + hair * L
+  offset_low p = lin (offset.1 & Ord.abs_of_nonneg ℚ_algebra P p) (reify atom) unfold follows in tt
+
+  abbrev limit : ℚ
+  limit = 1 // (2 ^ 45) * L
+
+  lower : (i : ℕ) → N.◌≤◌ i n → 𝟘 ≤ val o → nat i ≤ val q → val lo + i // n * L ≤ val c + limit
+  lower i inside positive under =
+      let K = nat i in
+      let k₀ : 𝟘 ≤ K = lin (QL.nat_mono 0 i omega) (reify atom) unfold follows in tt in
+      let first : K ≤ (𝟙 + hair) * Q + hair =
+        lin (under & quotient.1 & Ord.abs_of_nonneg ℚ_algebra Q (above_first positive)) (reify atom) unfold follows in tt in
+      let scaled : K * val s ≤ (𝟙 + hair) * val o + hair * val s = lin ((first ✕ s₁) & back) (reify atom) unfold follows in tt in
+      let known = (scaled ✕ M₀) & (offset_high positive ✕ M₀) & (width.1.1 ✕ k₀) & (QL.nat_mono i n inside ✕ L₀) & width.1.2 & (M₁ ✕ L₀) & L₀ in
+      let all : K * L + neg limit * M ≤ P * M = lin known (reify atom) unfold follows in tt in
+      lin (over_count i n L (neg limit) P some all) (reify atom) unfold follows in tt
+
+  upper : (j : ℕ) → N.◌≤◌ j n → 𝟘 ≤ val o → val q ≤ nat j → val c ≤ val lo + j // n * L + limit
+  upper j inside positive over = elim (≤_dec 𝟘 P) [
+      | inr p ↦ lin (p & (QL.//_nonneg j n ✕ L₀) & L₀) (reify atom) unfold follows in tt
+      | inl p ↦
+          let K = nat j in
+          let k₀ : 𝟘 ≤ K = lin (QL.nat_mono 0 j omega) (reify atom) unfold follows in tt in
+          let first : (𝟙 - hair) * Q ≤ K + hair =
+            lin (over & quotient.1 & Ord.abs_of_nonneg ℚ_algebra Q (above_first positive)) (reify atom) unfold follows in tt in
+          let scaled : (𝟙 - hair) * val o ≤ (K + hair) * val s = lin ((first ✕ s₁) & back) (reify atom) unfold follows in tt in
+          let known = (scaled ✕ M₀) & (offset_low p ✕ M₀) & (width.1.2 ✕ k₀) & (QL.nat_mono j n inside ✕ L₀) & width.1.2 & (M₁ ✕ L₀) & L₀ in
+          let all : P * M ≤ K * L + limit * M = lin known (reify atom) unfold follows in tt in
+          lin (under_count j n L limit P some all) (reify atom) unfold follows in tt
+    ]
+
+  -- A coordinate before the box is not after the first voxel.
+  before : (j : ℕ) → val o ≤ 𝟘 → val c ≤ val lo + j // n * L + limit
+  before j low = elim (≤_dec 𝟘 P) [
+      | inr p ↦ lin (p & (QL.//_nonneg j n ✕ L₀) & L₀) (reify atom) unfold follows in tt
+      | inl p ↦ lin (offset_low p & low & (QL.//_nonneg j n ✕ L₀) & L₀) (reify atom) unfold follows in tt
+    ]
+
+  not_below : 𝟘 ≤ val o → 𝟘 ≤ val q
+  not_below positive =
+      let v = (gives_of (div_made binary64 o s offset.0 width.0 (not_zero _ s₀)) (inr quotient.0)).1 in
+      lin (fl_mono binary64 𝟘 Q (above_first positive) & fl-nat binary64 0 omega & v) (reify atom) unfold follows in tt
+
+  abbrev whole_part : ℕ
+  whole_part = float_as_unsigned usize_bits q
+
+  abbrev chosen : ℕ
+  chosen = N.min whole_part (N.◌-◌ n 1)
+
+  held : 2 ^ usize_bits ≡ 2 ^ 64 → 𝟘 ≤ val o → IsNearest lo hi c n chosen
+  held word positive =
+      let W = whole usize_bits q quotient.0 (not_below positive) (omega only word) in
+      let least : N.◌≤◌ chosen whole_part = omega in
+      let inside : N.◌≤◌ (N.◌+◌ chosen 1) n = omega only some in
+      (
+        inr (lower chosen (omega only inside) positive (lin (W.low & QL.nat_mono chosen whole_part least) (reify atom) unfold follows in tt)),
+        elim (Nat.eq-zero-or-pos (N.◌-◌ (N.◌-◌ n 1) whole_part)) [
+          | inl last ↦ inl (omega only (last, some))
+          | inr between ↦ elim W.high [
+              | inl full ↦ absurd (omega only (full, between, word, few))
+              | inr over ↦ let same : whole_part ≡ chosen = omega only between in inr (upper (N.◌+◌ chosen 1) inside positive
+                  (subst (λ z. val q ≤ nat (N.◌+◌ z 1)) same over))
+            ]
+        ]
+      )
+
+  nearest : 2 ^ usize_bits ≡ 2 ^ 64 → IsNearest lo hi c n (along o (step lo hi n) n)
+  nearest word =
+      let zero_is : val (Ops.lit 0) ≡ 𝟘 = val-zero false _ in
+      let real = a_number o offset.0 in
+      let order = lt_iff o (Ops.lit 0) offset.0 tt in
+      by_bool (lt o (Ops.lit 0))
+        (λ low.
+          let test : is_nan o || lt o (Ops.lit 0) ≡ true = ap₂ ◌||◌ real low in
+          let less = order.0 (subst T (sym low) tt) in
+          subst (IsNearest lo hi c n) (sym (ap (λ b. cond b 0 chosen) test))
+            (inl refl, inr (before 1 (lin (less & zero_is) (reify atom) unfold follows in tt))))
+        λ high.
+          let test : is_nan o || lt o (Ops.lit 0) ≡ false = ap₂ ◌||◌ real high in
+          let positive : 𝟘 ≤ val o = elim (≤_dec 𝟘 (val o)) [
+              | inl it ↦ it
+              | inr under ↦ absurd (subst T high (order.1 (λ it. under (lin (it & zero_is) (reify atom) unfold follows in tt))))
+            ] in
+          subst (IsNearest lo hi c n) (sym (ap (λ b. cond b 0 chosen) test)) (held word positive)
+
+  -- ---- The box of a voxel
+
+  abbrev error : ℚ
+  error = 1 // (2 ^ 45) * (L + abs (val lo))
+
+  mod _ (low : abs (val lo) ≤ nat (2 ^ 100) * L) (i : ℕ) (inside : N.◌≤◌ i n) where
+    abbrev steps : Float
+    steps = mul binary64 (float_of i) r
+
+    abbrev end : Float
+    end = add binary64 lo steps
+
+    size_lo : (val lo ≤ abs (val lo)) × (neg (abs (val lo)) ≤ val lo)
+    size_lo = (Ord.≤-abs ℚ_algebra (val lo), lin (Ord.neg-≤-abs ℚ_algebra (val lo)) (reify atom) unfold follows in tt)
+
+    part_nonneg : 𝟘 ≤ i // n * L
+    part_nonneg = lin (QL.//_nonneg i n ✕ L₀) (reify atom) unfold follows in tt
+
+    exact : (val (float_of i) * val r ≤ i // n * L + 40 // 1 * hair * L) × (i // n * L ≤ val (float_of i) * val r + 40 // 1 * hair * L)
+        × (i // n * L ≤ L)
+    exact =
+        let K = nat i in
+        let part = i // n in
+        let r₀ : 𝟘 ≤ val r = lin (raw.1.0 & tiny) (reify atom) unfold follows in tt in
+        let k₀ : 𝟘 ≤ K = lin (QL.nat_mono 0 i omega) (reify atom) unfold follows in tt in
+        let part₀ = QL.//_nonneg i n in
+        let part₁ : part ≤ 𝟙 = (//_le_iff i n 1 1 some omega).1 (omega only inside) in
+        let (_, near) = count i (omega only (inside, few)) in
+        let size = Ord.abs_of_nonneg ℚ_algebra K k₀ in
+        let up : val (float_of i) ≤ (𝟙 + hair) * K + hair = lin (near & size) (reify atom) unfold follows in tt in
+        let down : (𝟙 - hair) * K ≤ val (float_of i) + hair = lin (near & size) (reify atom) unfold follows in tt in
+        let scaled : part * M * val r ≡ K * val r = ap (λ z. z * val r) (QL.//-mul i n some) in
+        let known = (up ✕ r₀) & (down ✕ r₀) & scaled & (raw.1.1 ✕ part₀) & (raw.1.2 ✕ part₀) & (part₁ ✕ L₀) & (M₁ ✕ r₀) & raw.1.2 & L₀ & part_nonneg in
+        (lin known (reify atom) unfold follows in tt, lin known (reify atom) unfold follows in tt, lin (part₁ ✕ L₀) (reify atom) unfold follows in tt)
+
+    product : IsFinite steps × Close (val (float_of i) * val r) (val steps) L
+    product =
+        let (F, _) = count i (omega only (inside, few)) in
+        let known = exact & part_nonneg & L₀ & L₂ in
+        one_step L (mul_made binary64 (float_of i) r F raw.0)
+          (lin known (reify atom) unfold follows in tt) (lin known (reify atom) unfold follows in tt) (lin L₁ (reify atom) unfold follows in tt)
+
+    -- The product has an error of a part in 2 ^ 43 of the box.
+    steps_near : (val steps ≤ i // n * L + 50 // 1 * hair * L) × (i // n * L ≤ val steps + 50 // 1 * hair * L)
+    steps_near =
+        let z = val (float_of i) * val r in
+        let top : abs z ≤ 2 // 1 * L = Ord.abs-≤ ℚ_algebra z _
+          (lin (exact & L₀) (reify atom) unfold follows in tt) (lin (exact & part_nonneg & L₀) (reify atom) unfold follows in tt) in
+        let known = product.1 & exact & top & L₀ in
+        (lin known (reify atom) unfold follows in tt, lin known (reify atom) unfold follows in tt)
+
+    end_near : IsFinite end × ((val end ≤ val lo + i // n * L + 2 // 1 * error) × (val lo + i // n * L ≤ val end + 2 // 1 * error))
+    end_near =
+        let z = val lo + val steps in
+        let known = steps_near & size_lo & exact.2 & part_nonneg & low & L₀ & L₂ in
+        let (E, near) = one_step L (add_made binary64 lo steps is.0 product.0)
+          (lin known (reify atom) unfold follows in tt) (lin known (reify atom) unfold follows in tt) (lin L₁ (reify atom) unfold follows in tt) in
+        let top : abs z ≤ abs (val lo) + 2 // 1 * L = Ord.abs-≤ ℚ_algebra z _
+          (lin known (reify atom) unfold follows in tt) (lin known (reify atom) unfold follows in tt) in
+        let all = near & top & known & Ord.abs_nonneg ℚ_algebra (val lo) in
+        (E, (lin all (reify atom) unfold follows in tt, lin all (reify atom) unfold follows in tt))
+
+    side_is : side lo hi i n ≡ end
+    side_is = never (eqb i n) (finite end) end_near.0
+      where
+        never : (b f : Bool) → T f → cond (b && not f) hi end ≡ end
+        never true true _ = refl
+        never false true _ = refl
+        never _ false wrong = absurd wrong
+
+  -- The two ends of the voxel i in the grid.
+  ends : abs (val lo) ≤ nat (2 ^ 100) * L → (i : ℕ) → N.◌<◌ i n → IsNearest lo hi c n i → HasEnds lo hi c n i (side lo hi i n) (side lo hi (N.◌+◌ i 1) n)
+  ends low i inside (first, last) =
+      let a = end_near low i (omega only inside) in
+      let b = end_near low (N.◌+◌ i 1) (omega only inside) in
+      let size = Ord.abs_nonneg ℚ_algebra (val lo) in
+      subst₂ (HasEnds lo hi c n i) (sym (side_is low i (omega only inside))) (sym (side_is low (N.◌+◌ i 1) (omega only inside)))
+        ((a.0, (lin a.1 (reify atom) unfold follows in tt, lin a.1 (reify atom) unfold follows in tt)),
+          (b.0, (lin b.1 (reify atom) unfold follows in tt, lin b.1 (reify atom) unfold follows in tt)),
+          elim first [ inl it ↦ inl it | inr it ↦ inr (lin (it & a.1 & size & L₀) (reify atom) unfold follows in tt) ],
+          elim last [ inl it ↦ inl it | inr it ↦ inr (lin (it & b.1 & size & L₀) (reify atom) unfold follows in tt) ])
+
+  pub holds : 2 ^ usize_bits ≡ 2 ^ 64 → (i : ℕ) → N.◌<◌ i n → along o (step lo hi n) n ≡ i
+      → IsNearest lo hi c n i × (abs (val lo) ≤ nat (2 ^ 100) * L → HasEnds lo hi c n i (side lo hi i n) (side lo hi (N.◌+◌ i 1) n))
+  holds word i inside at =
+      let near = subst (IsNearest lo hi c n) at (nearest word) in
+      (near, λ low. ends low i inside near)

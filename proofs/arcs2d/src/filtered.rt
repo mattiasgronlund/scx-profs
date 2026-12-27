@@ -1,0 +1,210 @@
+//! The arcs in `Fe`, with `Dw` as the second try: each `Some` holds the exact answer within its bound.
+//!
+//! The functions follow `crates/scx-num/src/math.rs` line by line. `specs/Filtered.antt` has the formulas, and
+//! `specs/Circle.antt`, `specs/Bisector.antt`, `specs/Tangent.antt` and `specs/Square.antt` say what `Some` means.
+
+use core::num::MaybeNan;
+
+use crate::filter::{Dw, Fe, dw_takes};
+use crate::{ArcCircle2, ArcPoint2};
+
+type Real = MaybeNan<f64>;
+
+const HALF: Real = 0.5;
+const TWO: Real = 2.0;
+
+/// The largest sine of the angle that `is_square_to_radius_2d` takes as square.
+pub const SQUARE_TOL: Real = 1e-6;
+
+/// `p - q` in `Fe`.
+#[total]
+pub(crate) fn fe_sub_2d(p: [Real; 2], q: [Real; 2]) -> [Fe; 2]
+    ensures { result ≡ specs.fe_sub_2d p q }
+{
+    [
+        Fe::of(p[0]).sub(Fe::of(q[0])),
+        Fe::of(p[1]).sub(Fe::of(q[1])),
+    ]
+}
+
+/// `p + q` in `Fe`.
+#[total]
+pub(crate) fn fe_add_2d(p: [Real; 2], q: [Real; 2]) -> [Fe; 2]
+    ensures { result ≡ specs.fe_add_2d p q }
+{
+    [
+        Fe::of(p[0]).add(Fe::of(q[0])),
+        Fe::of(p[1]).add(Fe::of(q[1])),
+    ]
+}
+
+/// `|v|^2` in `Fe`.
+#[total]
+pub(crate) fn fe_len2(v: [Fe; 2]) -> Fe
+    ensures { result ≡ specs.fe_len2 v }
+{
+    let [x, y] = v;
+    x.mul(x).add(y.mul(y))
+}
+
+/// The point, when both coordinates fit.
+#[total]
+pub(crate) fn fitted_point(p: [Fe; 2]) -> Option<ArcPoint2>
+    ensures { result ≡ specs.fitted_point p }
+{
+    let [x, y] = p;
+    (x.fits() && y.fits()).then_some(ArcPoint2 {
+        point: [x.v, y.v],
+        bound: x.e.max(y.e),
+    })
+}
+
+/// The centre of the circle through `s`, `e` and `t` in `Dw`.
+#[total]
+pub(crate) fn dw_circle_centre(s: [Real; 2], e: [Real; 2], t: [Real; 2]) -> Option<ArcPoint2>
+    ensures { result ≡ specs.dw_circle_centre s e t }
+{
+    if !dw_takes(&[s, e, t]) {
+        return None;
+    }
+    let a = [Dw::diff(s[0], t[0]), Dw::diff(s[1], t[1])];
+    let b = [Dw::diff(e[0], t[0]), Dw::diff(e[1], t[1])];
+    let d = a[0].mul(b[1]).sub(a[1].mul(b[0])).mul(Dw::of(TWO));
+    let a2 = a[0].mul(a[0]).add(a[1].mul(a[1]));
+    let b2 = b[0].mul(b[0]).add(b[1].mul(b[1]));
+    let n = [
+        b[1].mul(a2).sub(a[1].mul(b2)),
+        a[0].mul(b2).sub(b[0].mul(a2)),
+    ];
+    let fd = d.to_fe();
+    let coord = |ti: Real, ni: Dw| -> Fe
+        ensures { result ≡ specs.dw_coord ti d.now ni fd.now }
+    {
+        Dw::of(ti).mul(d).add(ni).to_fe().div(fd)
+    };
+    fitted_point([coord(t[0], n[0]), coord(t[1], n[1])])
+}
+
+/// The point of the bisector nearest `p` in `Dw`.
+#[total]
+pub(crate) fn dw_bisector(start: [Real; 2], end: [Real; 2], p: [Real; 2]) -> Option<ArcPoint2>
+    ensures { result ≡ specs.dw_bisector start end p }
+{
+    if !dw_takes(&[start, end, p]) {
+        return None;
+    }
+    let c = [Dw::diff(end[0], start[0]), Dw::diff(end[1], start[1])];
+    let turned = [c[1].neg(), c[0]];
+    let m = [Dw::sum(start[0], end[0]), Dw::sum(start[1], end[1])];
+    let two = Dw::of(TWO);
+    let q = [
+        Dw::of(p[0]).mul(two).sub(m[0]),
+        Dw::of(p[1]).mul(two).sub(m[1]),
+    ];
+    let along = turned[0].mul(q[0]).add(turned[1].mul(q[1]));
+    let l = c[0].mul(c[0]).add(c[1].mul(c[1]));
+    let den = l.mul(two).to_fe();
+    let coord = |mi: Dw, ti: Dw| -> Fe
+        ensures { result ≡ specs.dw_foot mi ti l.now along.now den.now }
+    {
+        mi.mul(l).add(ti.mul(along)).to_fe().div(den)
+    };
+    fitted_point([coord(m[0], turned[0]), coord(m[1], turned[1])])
+}
+
+/// The circle through `from` and `other` that touches `dir` at `from`, in `Fe`.
+#[total]
+pub(crate) fn tangent_arc_filtered(from: [Real; 2], other: [Real; 2], dir: [Real; 2]) -> Option<ArcCircle2>
+    ensures { result ≡ specs.tangent_arc_filtered from other dir }
+{
+    let w = fe_sub_2d(from, other);
+    let n = [Fe::of(-dir[1]), Fe::of(dir[0])];
+    let k = n[0].mul(w[0]).add(n[1].mul(w[1]));
+    k.sign()?;
+    let ratio = fe_len2(w).div(k.scale(TWO));
+    let centre = [
+        Fe::of(from[0]).sub(n[0].mul(ratio)),
+        Fe::of(from[1]).sub(n[1].mul(ratio)),
+    ];
+    let radius = fe_len2(n).sqrt().mul(ratio.abs());
+    let [x, y] = centre;
+    (x.fits() && y.fits() && radius.fits()).then_some(ArcCircle2 {
+        centre: [x.v, y.v],
+        radius: radius.v,
+        centre_bound: x.e.max(y.e),
+        radius_bound: radius.e,
+    })
+}
+
+/// The point of the perpendicular bisector of `start`-`end` nearest `p`, in `Fe`, then in `Dw`.
+#[total]
+pub(crate) fn bisector_filtered(start: [Real; 2], end: [Real; 2], p: [Real; 2]) -> Option<ArcPoint2>
+    ensures { result ≡ specs.bisector_filtered start end p }
+{
+    let c = fe_sub_2d(end, start);
+    let turned = [c[1].neg(), c[0]];
+    let m = fe_add_2d(start, end);
+    let q = [
+        Fe::of(p[0]).scale(TWO).sub(m[0]),
+        Fe::of(p[1]).scale(TWO).sub(m[1]),
+    ];
+    let along = turned[0].mul(q[0]).add(turned[1].mul(q[1]));
+    let t = along.div(fe_len2(c).scale(TWO));
+    fitted_point([
+        m[0].scale(HALF).add(turned[0].mul(t)),
+        m[1].scale(HALF).add(turned[1].mul(t)),
+    ])
+    .or_else(|| dw_bisector(start, end, p))
+}
+
+/// Whether `dir` is square to the radius from `centre` to `p`, in `Fe`.
+#[total]
+pub(crate) fn square_filtered(centre: [Real; 2], p: [Real; 2], dir: [Real; 2]) -> Option<bool>
+    ensures { result ≡ specs.square_filtered centre p dir }
+{
+    let w = fe_sub_2d(p, centre);
+    let d = [Fe::of(dir[0]), Fe::of(dir[1])];
+    let dw = d[0].mul(w[0]).add(d[1].mul(w[1]));
+    let tol = Fe::of(SQUARE_TOL);
+    let room = tol.mul(tol).mul(fe_len2(d)).mul(fe_len2(w));
+    room.sub(dw.mul(dw)).sign().map(|order| order == core::cmp::Ordering::Greater)
+}
+
+/// The parts of the circle in `Fe`, and its centre.
+pub(crate) struct FeCircle {
+    pub(crate) a: [Fe; 2],
+    pub(crate) b: [Fe; 2],
+    pub(crate) cross: Fe,
+    pub(crate) d: Fe,
+    pub(crate) a2: Fe,
+    pub(crate) b2: Fe,
+    pub(crate) centre: ArcPoint2,
+}
+
+/// The circle through `s`, `e` and `t`, `None` unless the sign of `a x b` is decided and the centre fits.
+#[total]
+pub(crate) fn circle_filtered(s: [Real; 2], e: [Real; 2], t: [Real; 2]) -> Option<FeCircle>
+    ensures { result ≡ specs.circle_filtered s e t }
+{
+    let a = fe_sub_2d(s, t);
+    let b = fe_sub_2d(e, t);
+    let cross = a[0].mul(b[1]).sub(a[1].mul(b[0]));
+    cross.sign()?;
+    let d = cross.scale(TWO);
+    let (a2, b2) = (fe_len2(a), fe_len2(b));
+    let n = [
+        b[1].mul(a2).sub(a[1].mul(b2)),
+        a[0].mul(b2).sub(b[0].mul(a2)),
+    ];
+    let centre = fitted_point([Fe::of(t[0]).add(n[0].div(d)), Fe::of(t[1]).add(n[1].div(d))])
+        .or_else(|| dw_circle_centre(s, e, t))?;
+    Some(FeCircle {
+        a,
+        b,
+        cross,
+        d,
+        a2,
+        b2,
+        centre,
+    })
+}

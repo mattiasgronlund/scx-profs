@@ -91,6 +91,6 @@ UNIT = Unit(
     },
     complete=("chain",),
     not_proved=(
-        "`unit_or_any`: no promise, so `Chain::read` promises slopes only for `Measure::Along`",
+        "`IsLinkOf`: that each placement has a rigid motion nearest to it; the promises are for each such motion",
     ),
 )

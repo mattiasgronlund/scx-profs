@@ -7,6 +7,11 @@
 
 mod replay;
 use replay::Watch;
+mod constrain;
+mod order;
+mod start;
+mod inside;
+use order::hilbert_order;
 
 use core::cmp::Ordering;
 use core::num::MaybeNan;
@@ -151,13 +156,127 @@ pub enum Lenient {
     Yes,
 }
 
-#[derive(Clone)]
+pub fn triangulate(
+    points: &[Point2],
+    segments: &[[u32; 2]],
+    budget: &mut Budget,
+) -> Result<Vec<[u32; 3]>, CdtError>
+    requires few { length points.now < 536870911 }
+    ensures inside { (out : _) → result ≡ Ok out → specs.Filled points.now segments.now types.No out }
+    ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Unfilled points.now segments.now types.No budget.old.limit e }
+    ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+{
+    triangulate_as(points, segments, Lenient::No, budget)
+}
+
+pub fn triangulate_as(
+    points: &[Point2],
+    segments: &[[u32; 2]],
+    lenient: Lenient,
+    budget: &mut Budget,
+) -> Result<Vec<[u32; 3]>, CdtError>
+    requires few { length points.now < 536870911 }
+    ensures inside { (out : _) → result ≡ Ok out → specs.Filled points.now segments.now lenient out }
+    ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Unfilled points.now segments.now lenient budget.old.limit e }
+    ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+{
+    Triangulation::new(points, segments, lenient, budget)?.triangles()
+}
+
+#[derive(Clone, Drop)]
 pub struct Triangulation {
     t: Cdt,
     lenient: Lenient,
 }
 
 impl Triangulation {
+    pub fn new(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Self, CdtError>
+        requires few { length points.now < 536870911 }
+        ensures built {
+            (out : types.Triangulation) → result ≡ Ok out → specs.Built points.now segments.now lenient out.t × (out.lenient ≡ lenient)
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Rejects points.now segments.now lenient budget.old.limit e }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        Self::build(points, segments, lenient, budget)
+    }
+
+    // The Rust function also has a `cache`. This is its text for `None`.
+    fn build(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Self, CdtError>
+        requires few { length points.now < 536870911 }
+        ensures built {
+            (out : types.Triangulation) → result ≡ Ok out → specs.Built points.now segments.now lenient out.t × (out.lenient ≡ lenient)
+        }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Rejects points.now segments.now lenient budget.old.limit e }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        check_size(points.len())?;
+        if let Some(point) = (0..)
+            .zip(points)
+            .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
+        {
+            return Err(CdtError::NotFinite { point });
+        }
+        if let Some(segment) = segments
+            .iter()
+            .position(|s| s.iter().any(|&v| v as usize >= points.len()))
+        {
+            return Err(CdtError::NoSuchPoint { segment });
+        }
+        let mut t = Cdt::new(points)?;
+        let pts = t.p.get(3..).ok_or(CdtError::Lost)?;
+        let order = hilbert_order(pts);
+        for w in order.windows(2) {
+            if let [i, j] = *w
+                && pts.get(i as usize) == pts.get(j as usize)
+            {
+                return Err(CdtError::Duplicate {
+                    first: i.min(j),
+                    second: i.max(j),
+                });
+            }
+        }
+        t.check_enclosed()?;
+        let mut todo = Vec::new();
+        for &i in &order {
+            budget.charge(1)?;
+            t.insert(i, &mut todo, budget)?;
+        }
+        let mut rank = vec![0_u32; order.len()];
+        for (r, &i) in (0..).zip(&order) {
+            if let Some(slot) = rank.get_mut(i as usize) {
+                *slot = r;
+            }
+        }
+        let mut segs = Vec::with_capacity(segments.len());
+        for &[a, b] in segments {
+            let (Some(&ra), Some(&rb)) = (rank.get(a as usize), rank.get(b as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            if a != b {
+                segs.push([ra.min(rb), ra.max(rb)]);
+            }
+        }
+        segs.sort_unstable();
+        for [ra, rb] in segs {
+            let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            t.constrain(a, b, lenient, budget)?;
+        }
+        Ok(Self { t, lenient })
+    }
+
     #[must_use]
     #[total]
     pub fn len(&self) -> usize
@@ -172,6 +291,83 @@ impl Triangulation {
         ensures { result ≡ eqb self.now.t.n 0 }
     {
         self.t.n == 0
+    }
+
+    #[total]
+    pub fn triangles(&self) -> Result<Vec<[u32; 3]>, CdtError>
+        ensures inside {
+            (out : _) → result ≡ Ok out → specs.InsideOf self.now.t.n self.now.t.tris self.now.t.at self.now.lenient out
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e → specs.NoInside self.now.t.n self.now.t.tris self.now.t.at self.now.lenient e
+        }
+    {
+        self.t.inside(self.lenient)
+    }
+
+    #[total]
+    pub fn insert(&mut self, points: &[Point2], budget: &mut Budget) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old.t }
+        requires room { length points.now < 9223372036854775808 }
+        ensures valid { specs.Valid self.new.t × (self.new.lenient ≡ self.old.lenient) }
+        ensures joins { result ≡ Ok tt → specs.Joins points.now self.old.t self.new.t }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.Declines self.old.t points.now budget.old.limit e }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let n = self.t.n;
+        let total = n as usize + points.len();
+        check_size(total)?;
+        let k = u32::try_from(points.len()).map_err(|_| CdtError::TooLarge { points: total })?;
+        let [s0, s1, s2] = OUTER.map(|v| self.t.pt(v));
+        let (s0, s1, s2) = (s0?, s1?, s2?);
+        for (i, q) in (n..u32::MAX).zip(points) {
+            if !(q.x.is_finite() && q.y.is_finite()) {
+                return Err(CdtError::NotFinite { point: i });
+            }
+            let q = Point2::new(q.x + 0.0, q.y + 0.0);
+            if [(s0, s1), (s1, s2), (s2, s0)]
+                .iter()
+                .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+            {
+                return Err(CdtError::Outside { point: i });
+            }
+        }
+        self.t.grow(points)?;
+        let order = hilbert_order(self.t.p.get(slot(n)..slot(n + k)).ok_or(CdtError::Lost)?);
+        let mut todo = Vec::new();
+        for i in order {
+            budget.charge(1)?;
+            self.t.insert(n + i, &mut todo, budget)?;
+        }
+        debug_assert_eq!(self.t.n, n + k);
+        Ok(())
+    }
+
+    // The Rust parameter is the pattern `[a, b]`.
+    pub fn split(&mut self, ends: [u32; 2], at: Point2, budget: &mut Budget) -> Result<(), CdtError>
+        requires valid { specs.Valid self.old.t }
+        requires small { 16 * (length self.old.t.tris + 3) * (length self.old.t.tris + 3) + 64 < 18446744073709551616 }
+        ensures valid { specs.Valid self.new.t × (self.new.lenient ≡ self.old.lenient) }
+        ensures halves {
+            result ≡ Ok tt → (a b : ℕ) → ends ≡ a ∷ b ∷ [] → specs.Halved a b at self.old.lenient self.old.t self.new.t
+        }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e → (a b : ℕ) → ends ≡ a ∷ b ∷ [] → specs.Whole a b at self.old.lenient budget.old.limit self.old.t e
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let [a, b] = ends;
+        let n = self.t.n;
+        if a >= n || b >= n {
+            return Err(CdtError::NoSuchPoint { segment: 0 });
+        }
+        let uses = if a == b { 0 } else { self.t.unmark(a, b)? };
+        self.insert(&[at], budget)?;
+        for _ in 0..uses {
+            self.t.constrain(a, n, self.lenient, budget)?;
+            self.t.constrain(n, b, self.lenient, budget)?;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -194,7 +390,7 @@ fn check_size(total: usize) -> Result<(), CdtError>
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Cdt {
     p: Vec<Point2>,
     n: u32,
@@ -354,6 +550,10 @@ impl Cdt {
         requires finite { specs.Finite2 q }
         ensures ends { (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
         ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+        ensures watched {
+            (found : _) → result ≡ Ok found
+            → (n : ℕ) × specs.Strolls impl-Watch-Watch.sees impl-Watch-Watch.notes n self.now q t watch.old found watch.new
+        }
     {
         for _ in 0..=4 * self.tris.len() + 8 {
             let tri = self.tri(t)?;
@@ -395,6 +595,7 @@ impl Cdt {
         requires valid { specs.Valid self.old }
         requires empty { todo.old ≡ [] }
         ensures ends { result ≡ Ok tt → (todo.new ≡ []) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new) }
+        ensures turns { result ≡ Ok tt → specs.Extends q self.old self.new × (specs.Absent self.old q → specs.OneTurns self.old → specs.OneTurns self.new) }
         ensures valid { specs.Valid self.new }
         ensures delaunay {
             result ≡ Ok tt → specs.Delaunay self.old.p self.old.tris None → specs.Delaunay self.new.p self.new.tris (Some q)
@@ -406,6 +607,7 @@ impl Cdt {
         }
         ensures points { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) }
         ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures runs { result ≡ Ok tt → specs.Inserts specs.blind specs.mute self.old q tt budget.old self.new tt budget.new }
     {
         self.insert_recording(q, todo, budget, &mut ())
     }
@@ -421,6 +623,7 @@ impl Cdt {
         requires valid { specs.Valid self.old }
         requires empty { todo.old ≡ [] }
         ensures ends { result ≡ Ok tt → (todo.new ≡ []) × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new) }
+        ensures turns { result ≡ Ok tt → specs.Extends q self.old self.new × (specs.Absent self.old q → specs.OneTurns self.old → specs.OneTurns self.new) }
         ensures valid { specs.Valid self.new }
         ensures delaunay {
             result ≡ Ok tt → specs.Delaunay self.old.p self.old.tris None → specs.Delaunay self.new.p self.new.tris (Some q)
@@ -432,6 +635,10 @@ impl Cdt {
         }
         ensures points { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) }
         ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures watched {
+            result ≡ Ok tt
+            → specs.Inserts impl-Watch-Watch.sees impl-Watch-Watch.notes self.old q watch.old budget.old self.new watch.new budget.new
+        }
     {
         debug_assert!(todo.is_empty());
         match self.locate_recording(self.last, self.pt(q)?, watch)? {
@@ -598,6 +805,10 @@ impl Cdt {
         }
         ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Exhausted (record { limit = budget.old.limit }) }
         ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures watched {
+            result ≡ Ok tt
+            → (n : ℕ) × specs.Settles impl-Watch-Watch.sees impl-Watch-Watch.notes n all self.old todo.old watch.old budget.old self.new watch.new budget.new
+        }
     {
         while let Some((t, k)) = todo.pop() {
             let Tri {

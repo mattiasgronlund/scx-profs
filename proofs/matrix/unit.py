@@ -8,23 +8,34 @@ METHODS = (
 
 )  # fmt: skip
 
+SHAPES = ("from_row_major", "num_rows", "num_columns", "as_slice", "row", "row_mut", "set_size")
+
 UNIT = Unit(
     name="matrix",
     generic=True,
     rust={"matrix": "crates/scx-num/src/matrix.rs", "math": "crates/scx-num/src/math.rs"},
-    rattle={"lib": "proofs/matrix/src/lib.rt"},
+    rattle={"lib": "proofs/matrix/src/lib.rt", "shapes": "proofs/matrix/src/shapes.rt", "eigen": "proofs/matrix/src/eigen.rt",
+            "transpose": "proofs/matrix/src/transpose.rt", "svd": "proofs/matrix/src/svd.rt"},
     functions={
         ("lib", "out_of_range"): "matrix",
         ("lib", "sort_eigen_system"): "matrix",
         **{("lib", f"Matrix::{n}"): "matrix" for n in METHODS},
+        **{("shapes", f"Matrix::{n}"): "matrix" for n in SHAPES},
+        ("transpose", "Matrix::transpose"): "matrix",
+        **{("svd", n): "matrix" for n in ("pythag", "vget", "vset", )},
+    },
+    structs={
+        **{("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
+        ("eigen", "EigenSystem"): "matrix",
     },
     different={
         ("lib", "Matrix::solve_linear_system"): ("matrix", "Rattle has the body of the closure of `NumError::call(OP)` for that call"),
         ("lib", "Matrix::make_identity"): ("matrix", "a `while` with the index `at` stands for `iter_mut().step_by(step)`"),
         ("lib", "Matrix::jacobi"): ("matrix", "it is the same, and it calls `Matrix::make_identity`"),
         ("lib", "Matrix::compute_3x3_eigen_vectors"): ("matrix", "it is the same, and it calls `Matrix::jacobi`"),
+        ("eigen", "Matrix::eigen_system_jacobi"): ("matrix", "it is the same, and it calls `Matrix::jacobi`"),
+        ("svd", "Matrix::sv_decompose"): ("matrix", "the texts have `let (mut c, mut f, mut h, mut s);` with no value, and no rule covers a `let` of a pair with no value"),
     },
-    structs={("lib", n): "matrix" for n in ("Matrix", "LuDecomposition", "LinearSolution", "JacobiState")},
     imports={
         "matrix": {
             "NumFailure": "crate::error",
@@ -39,6 +50,10 @@ UNIT = Unit(
         },
     },
     fixed={},
+    taken={
+        ("eigen", "JACOBI_MAX_SWEEPS"): "lib",
+        **{("svd", n): "lib" for n in ("ZERO", "ONE", "TWO")},
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use errors::{'
         " Invalid, Limit, NumError, NumFailure, Result }; use ranges::is_zero; use vectors::{ FloatTests,"
@@ -48,33 +63,10 @@ UNIT = Unit(
     # `scx-algo` does not call the functions of `matrix.rs` that are here.
     left_out={
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
-        ),
-        "matrix": (
-            "struct EigenSystem",
-            "fn pythag",
-            "fn vget",
-            "fn vset",
-            *(
-                f"fn Matrix::{n}"
-                for n in (
-                    "from_row_major",
-                    "num_rows",
-                    "num_columns",
-                    "as_slice",
-                    "row",
-                    "row_mut",
-                    "set_size",
-                    "eigen_system_jacobi",
-                    "transpose",
-                    "sv_decompose",
-                )
-            ),
         ),
     },
     closures={("lib", "Matrix::compute_3x3_eigen_vectors"): ("col = |c: usize| -> Result<Vec3>",)},
@@ -82,6 +74,7 @@ UNIT = Unit(
         ("lib", "Matrix"): ("PartialEq",),
         ("lib", "LuDecomposition"): ("Eq", "PartialEq"),
         ("lib", "LinearSolution"): ("PartialEq",),
+        ("eigen", "EigenSystem"): ("PartialEq",),
     },
     consts={
         ("lib", "MAX_MATRIX_SIZE"): "matrix",
@@ -93,5 +86,8 @@ UNIT = Unit(
         ("lib", "const HUNDRED"): "`Matrix::jacobi` uses it for `100.0`",
     },
     complete=("matrix",),
-    not_proved=("The error bounds of the solvers: how near a solution or an eigenvector is to the exact one.",),
+    not_proved=(
+        "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
+        " `proofs/Rotations.antt` has the bound of one turned pair of the Jacobi solver, but not of a sweep.",
+    ),
 )

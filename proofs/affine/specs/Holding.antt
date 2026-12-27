@@ -1,0 +1,365 @@
+-- Where no number on the way overflows, `transformed_box` holds the exact image of each point of the box.
+from Rattle.affine.specs.Boxes use
+    corner, ends, grown, margin, margin_of, no_ends, step_down, step_up, transformed_box
+from Rattle.affine.specs.Formulas use apply, first, second, third
+from Rattle.affine.specs.Images use finite_neg, image_near, sum_rounds
+from Rattle.affine.specs.Next use same_finite, step_above
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Formulas use all_three, box3, checked3
+from Rattle.extents.types use Extent3d
+from Rattle.ranges.specs.Formulas use interval
+from Rattle.ranges.types use Extent1d
+from Rattle.vectors.specs use zero as nothing
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, finite, fits, inf, is_nan, le, lt, nan, of_bits, to_bits
+use RattleFloats.Ieee as F
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, Held-val, canonicalize-fits
+from RattleFloats.Proofs.Rounding use fl-neg, fl_mono
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleIntegers.Integer use ℤ
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from RattleSep.Proofs.Ieee.Fits use add-fits, sub-fits
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from reals.Rational.Rat use neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use total, ≤_dec
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- One step past the last rounding
+
+up_fits : (x : Float) → T (fits binary64 x) → T (fits binary64 (step_up x))
+up_fits x h = choose (is_nan x || F.eq x (inf false)) h (choose (F.eq x nothing) (made 1) (choose (lt nothing x) (made (to_bits binary64 x +ℕ 1)) (made (to_bits binary64 x -ℕ 1))))
+  where
+    choose : (c : Bool) {a b : Float} → T (fits binary64 a) → T (fits binary64 b) → T (fits binary64 (cond c a b))
+    choose true a _ = a
+    choose false _ b = b
+    made : (n : ℕ) → T (fits binary64 (canonicalize (of_bits binary64 n)))
+    made n = canonicalize-fits _ (of_bits-fits binary64 n)
+
+over_up : (x : Float) (s q : ℚ) → Good x → IsFinite (step_up x) → val x ≡ fl binary64 s → q ≤ s → q ≤ val (step_up x)
+over_up x s q X N is under =
+    let next = val (step_up x) in
+    elim (≤_dec q next) [
+      | inl fine ↦ fine
+      | inr over ↦
+          let past = total q next over in
+          let held : fl binary64 next ≡ next = Held-val (step_up x) (N, up_fits x X.1) in
+          let back : next ≤ s = lin (past & under) (reify atom) unfold follows in tt in
+          absurd (step_above x X N (subst₂ ◌≤◌ held (sym is) (fl_mono binary64 next s back)))
+    ]
+
+under_down : (x : Float) (s q : ℚ) → Good x → IsFinite (step_down x) → val x ≡ fl binary64 s → s ≤ q → val (step_down x) ≤ q
+under_down (nan _ _ _) _ _ never _ _ _ = absurd never.0
+under_down (inf _) _ _ never _ _ _ = absurd never.0
+under_down (fin b m e) s q X N is over =
+    let x = fin b m e in
+    let up = step_up (F.neg x) in
+    let same : step_down x ≡ F.neg up = same_finite (F.neg up) N in
+    let M : IsFinite (F.neg up) = subst IsFinite same N in
+    let U : IsFinite up = finite_neg up M in
+    let X' = Good-neg x X in
+    let far : neg q ≤ val up =
+      over_up (F.neg x) (neg s) (neg q) X'.0 U (X'.1 ∙ ap neg is ∙ sym (fl-neg binary64 s))
+        (lin over (reify atom) unfold follows in tt) in
+    let is_up : val (step_down x) ≡ neg (val up) = ap val same ∙ (neg_val up U).1 in
+    lin (far & is_up) (reify atom) unfold follows in tt
+
+-- ---- The largest and the smallest number
+
+-- `q` is at most the end `h`. Each number is below the end `+inf`.
+abbrev Under : ℚ → Float → Type 0
+Under q (inf false) = ⊤
+Under q (fin s m e) = q ≤ val (fin s m e)
+Under q _ = ⊥
+
+abbrev Over : ℚ → Float → Type 0
+Over q (inf true) = ⊤
+Over q (fin s m e) = val (fin s m e) ≤ q
+Over q _ = ⊥
+
+mod _ (s t : Bool) (m n : ℕ) (e k : ℤ) where
+  abbrev x : Float
+  x = fin s m e
+  abbrev y : Float
+  y = fin t n k
+
+  in_order : lt y x ≡ true → val y ≤ val x
+  in_order less =
+      elim (≤_dec (val y) (val x)) [
+        | inl fine ↦ fine
+        | inr over ↦ absurd ((lt_iff y x tt tt).0 (subst⁻¹ T less tt) (total _ _ over))
+      ]
+
+  not_past : lt y x ≡ false → val x ≤ val y
+  not_past never =
+      elim (≤_dec (val x) (val y)) [
+        | inl fine ↦ fine
+        | inr more ↦ absurd (subst T never ((lt_iff y x tt tt).1 more))
+      ]
+
+  upper_new : (q : ℚ) (c : Bool) → lt y x ≡ c → q ≤ val y → Under q (cond (c || false) x y)
+  upper_new q true less up = lin (in_order less & up) (reify atom) unfold follows in tt
+  upper_new q false _ up = up
+
+  upper_kept : (q : ℚ) (c : Bool) → lt y x ≡ c → q ≤ val x → Under q (cond (c || false) x y)
+  upper_kept q true _ up = up
+  upper_kept q false never up = lin (not_past never & up) (reify atom) unfold follows in tt
+
+  lower_new : (q : ℚ) (c : Bool) → lt y x ≡ c → val x ≤ q → Over q (cond (c || false) y x)
+  lower_new q true less low = lin (in_order less & low) (reify atom) unfold follows in tt
+  lower_new q false _ low = low
+
+  lower_kept : (q : ℚ) (c : Bool) → lt y x ≡ c → val y ≤ q → Over q (cond (c || false) y x)
+  lower_kept q true _ low = low
+  lower_kept q false never low = lin (not_past never & low) (reify atom) unfold follows in tt
+
+greatest_new : (q : ℚ) (x y : Float) → IsFinite y → q ≤ val y → Under q (greatest x y)
+greatest_new q x (nan _ _ _) never _ = absurd never
+greatest_new q x (inf _) never _ = absurd never
+greatest_new q (nan _ _ _) (fin _ _ _) _ up = up
+greatest_new q (inf true) (fin _ _ _) _ up = up
+greatest_new q (inf false) (fin _ _ _) _ up = tt
+greatest_new q (fin s m e) (fin t n k) _ up = upper_new s t m n e k q _ refl up
+
+greatest_kept : (q : ℚ) (x y : Float) → IsFinite y → Under q x → Under q (greatest x y)
+greatest_kept q x (nan _ _ _) never _ = absurd never
+greatest_kept q x (inf _) never _ = absurd never
+greatest_kept q (nan _ _ _) (fin _ _ _) _ never = absurd never
+greatest_kept q (inf true) (fin _ _ _) _ never = absurd never
+greatest_kept q (inf false) (fin _ _ _) _ _ = tt
+greatest_kept q (fin s m e) (fin t n k) _ up = upper_kept s t m n e k q _ refl up
+
+least_new : (q : ℚ) (x y : Float) → IsFinite y → val y ≤ q → Over q (least x y)
+least_new q x (nan _ _ _) never _ = absurd never
+least_new q x (inf _) never _ = absurd never
+least_new q (nan _ _ _) (fin _ _ _) _ low = low
+least_new q (inf true) (fin _ _ _) _ low = tt
+least_new q (inf false) (fin _ _ _) _ low = low
+least_new q (fin s m e) (fin t n k) _ low = lower_new t s n m k e q _ refl low
+
+least_kept : (q : ℚ) (x y : Float) → IsFinite y → Over q x → Over q (least x y)
+least_kept q x (nan _ _ _) never _ = absurd never
+least_kept q x (inf _) never _ = absurd never
+least_kept q (nan _ _ _) (fin _ _ _) _ never = absurd never
+least_kept q (inf false) (fin _ _ _) _ never = absurd never
+least_kept q (inf true) (fin _ _ _) _ _ = tt
+least_kept q (fin s m e) (fin t n k) _ low = lower_kept t s n m k e q _ refl low
+
+-- ---- The corners
+
+pub data Side : Type 0 where
+  on_x : Side
+  on_y : Side
+  on_z : Side
+
+abbrev pub pick : Side → Point3 Float → Float
+pick on_x p = p.x
+pick on_y p = p.y
+pick on_z p = p.z
+
+abbrev pub part : Side → Vec3 Float → Float
+part on_x v = v.x
+part on_y v = v.y
+part on_z v = v.z
+
+-- One coordinate of the image of the point (`x`, `y`, `z`), on exact numbers
+abbrev pub exact : Side → Affine → (x y z : ℚ) → ℚ
+exact i m x y z =
+    val (part i m.shift) + x * val (part i (first m)) + y * val (part i (second m)) + z * val (part i (third m))
+
+abbrev pub image : Side → Affine → Point3 Float → Float
+image i m p =
+    part i m.shift +ᶠ p.x *ᶠ part i (first m) +ᶠ p.y *ᶠ part i (second m) +ᶠ p.z *ᶠ part i (third m)
+
+abbrev pub room : Side → Affine → Point3 Float → Float
+room i m p = margin_of p (part i m.shift) (part i (first m)) (part i (second m)) (part i (third m))
+
+-- No number that belongs to this corner on this axis is infinite or a NaN.
+pub record Numbers (i : Side) (m : Affine) (p : Point3 Float) : Type 0 where
+  pub image_is : IsFinite (image i m p)
+  pub room_is : IsFinite (room i m p)
+  pub sum_is : IsFinite (image i m p +ᶠ room i m p)
+  pub up_is : IsFinite (step_up (image i m p +ᶠ room i m p))
+  pub gap_is : IsFinite (image i m p -ᶠ room i m p)
+  pub down_is : IsFinite (step_down (image i m p -ᶠ room i m p))
+
+abbrev exact_of : Side → Affine → Point3 Float → ℚ
+exact_of i m p = exact i m (val p.x) (val p.y) (val p.z)
+
+corner_up : (i : Side) (m : Affine) (p : Point3 Float) → Numbers i m p
+    → exact_of i m p ≤ val (step_up (image i m p +ᶠ room i m p))
+corner_up i m p N =
+    let near = image_near p _ _ _ _ N.image_is N.room_is in
+    over_up (image i m p +ᶠ room i m p) (val (image i m p) + val (room i m p)) (exact_of i m p)
+      (N.sum_is, add-fits binary64 (image i m p) (room i m p)) N.up_is (sum_rounds _ _ N.sum_is).2.is
+      (lin near.0 (reify atom) unfold follows in tt)
+
+corner_down : (i : Side) (m : Affine) (p : Point3 Float) → Numbers i m p
+    → val (step_down (image i m p -ᶠ room i m p)) ≤ exact_of i m p
+corner_down i m p N =
+    let near = image_near p _ _ _ _ N.image_is N.room_is in
+    let back = neg_val (room i m p) N.room_is in
+    under_down (image i m p -ᶠ room i m p) (val (image i m p) - val (room i m p)) (exact_of i m p)
+      (N.gap_is, sub-fits binary64 (image i m p) (room i m p)) N.down_is
+      ((sum_rounds _ (F.neg (room i m p)) N.gap_is).2.is ∙ ap (λ v. fl binary64 (val (image i m p) + v)) back.1)
+      (lin near.1 (reify atom) unfold follows in tt)
+
+pub grown_low : (i : Side) (m : Affine) (p : Point3 Float) (e : Point3 Float × Point3 Float)
+    → pick i (grown m p e).0 ≡ least (pick i e.0) (step_down (image i m p -ᶠ room i m p))
+grown_low on_x _ _ _ = refl
+grown_low on_y _ _ _ = refl
+grown_low on_z _ _ _ = refl
+
+pub grown_high : (i : Side) (m : Affine) (p : Point3 Float) (e : Point3 Float × Point3 Float)
+    → pick i (grown m p e).1 ≡ greatest (pick i e.1) (step_up (image i m p +ᶠ room i m p))
+grown_high on_x _ _ _ = refl
+grown_high on_y _ _ _ = refl
+grown_high on_z _ _ _ = refl
+
+mod _ (i : Side) (m : Affine) (b : Extent3d) (all : (n : ℕ) → n <ℕ 8 → Numbers i m (corner b n)) where
+  held_high : (k n : ℕ) → k ≤ℕ 8 → n <ℕ k → Under (exact_of i m (corner b n)) (pick i (ends m b k).1)
+  unfolding ends
+  held_high zero n _ never = absurd (omega only never)
+  held_high (suc k) n fits_in under =
+      let N = all k (omega only fits_in) in
+      let new = subst⁻¹ (Under (exact_of i m (corner b k))) (grown_high i m (corner b k) (ends m b k))
+        (greatest_new _ (pick i (ends m b k).1) _ N.up_is (corner_up i m (corner b k) N)) in
+      let cases : (n ≡ k) ⊎ (n <ℕ k) = omega only under in
+      elim cases [
+        | inl same ↦ subst⁻¹ (λ j. Under (exact_of i m (corner b j)) (pick i (ends m b (suc k)).1)) same new
+        | inr before ↦
+            subst⁻¹ (Under (exact_of i m (corner b n))) (grown_high i m (corner b k) (ends m b k))
+              (greatest_kept _ (pick i (ends m b k).1) _ N.up_is (held_high k n (omega only fits_in) before))
+      ]
+
+  held_low : (k n : ℕ) → k ≤ℕ 8 → n <ℕ k → Over (exact_of i m (corner b n)) (pick i (ends m b k).0)
+  unfolding ends
+  held_low zero n _ never = absurd (omega only never)
+  held_low (suc k) n fits_in under =
+      let N = all k (omega only fits_in) in
+      let new = subst⁻¹ (Over (exact_of i m (corner b k))) (grown_low i m (corner b k) (ends m b k))
+        (least_new _ (pick i (ends m b k).0) _ N.down_is (corner_down i m (corner b k) N)) in
+      let cases : (n ≡ k) ⊎ (n <ℕ k) = omega only under in
+      elim cases [
+        | inl same ↦ subst⁻¹ (λ j. Over (exact_of i m (corner b j)) (pick i (ends m b (suc k)).0)) same new
+        | inr before ↦
+            subst⁻¹ (Over (exact_of i m (corner b n))) (grown_low i m (corner b k) (ends m b k))
+              (least_kept _ (pick i (ends m b k).0) _ N.down_is (held_low k n (omega only fits_in) before))
+      ]
+
+-- ---- From the corners to each point
+
+-- A value that is linear in `x` stays at or below `h` between two places where it does.
+line_up : (c a l u x h : ℚ) → l ≤ x → x ≤ u → c + l * a ≤ h → c + u * a ≤ h → c + x * a ≤ h
+line_up c a l u x h low high at_low at_high =
+    elim (≤_dec 𝟘 a) [
+      | inl up ↦ lin (at_high & up ✕ high) (reify atom) unfold follows in tt
+      | inr under ↦ let down = total _ _ under in lin (at_low & down ✕ low) (reify atom) unfold follows in tt
+    ]
+
+line_down : (c a l u x h : ℚ) → l ≤ x → x ≤ u → h ≤ c + l * a → h ≤ c + u * a → h ≤ c + x * a
+line_down c a l u x h low high at_low at_high =
+    elim (≤_dec 𝟘 a) [
+      | inl up ↦ lin (at_low & up ✕ low) (reify atom) unfold follows in tt
+      | inr under ↦ let down = total _ _ under in lin (at_high & down ✕ high) (reify atom) unfold follows in tt
+    ]
+
+mod _ (c a b d l u l' u' l'' u'' x y z h : ℚ)
+    (x0 : l ≤ x) (x1 : x ≤ u) (y0 : l' ≤ y) (y1 : y ≤ u') (z0 : l'' ≤ z) (z1 : z ≤ u'') where
+  abbrev at : (x y z : ℚ) → ℚ
+  at x y z = c + x * a + y * b + z * d
+
+  cube_up : at l l' l'' ≤ h → at u l' l'' ≤ h → at l u' l'' ≤ h → at u u' l'' ≤ h
+      → at l l' u'' ≤ h → at u l' u'' ≤ h → at l u' u'' ≤ h → at u u' u'' ≤ h → at x y z ≤ h
+  cube_up h0 h1 h2 h3 h4 h5 h6 h7 =
+      let row : (v w : ℚ) → at l v w ≤ h → at u v w ≤ h → at x v w ≤ h = λ v w p q.
+        lin (line_up (c + v * b + w * d) a l u x h x0 x1 (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+          (reify atom) unfold follows in tt in
+      let sheet : (w : ℚ) → at x l' w ≤ h → at x u' w ≤ h → at x y w ≤ h = λ w p q.
+        lin (line_up (c + x * a + w * d) b l' u' y h y0 y1 (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+          (reify atom) unfold follows in tt in
+      line_up (c + x * a + y * b) d l'' u'' z h z0 z1 (sheet l'' (row l' l'' h0 h1) (row u' l'' h2 h3))
+        (sheet u'' (row l' u'' h4 h5) (row u' u'' h6 h7))
+
+  cube_down : h ≤ at l l' l'' → h ≤ at u l' l'' → h ≤ at l u' l'' → h ≤ at u u' l''
+      → h ≤ at l l' u'' → h ≤ at u l' u'' → h ≤ at l u' u'' → h ≤ at u u' u'' → h ≤ at x y z
+  cube_down h0 h1 h2 h3 h4 h5 h6 h7 =
+      let row : (v w : ℚ) → h ≤ at l v w → h ≤ at u v w → h ≤ at x v w = λ v w p q.
+        lin (line_down (c + v * b + w * d) a l u x h x0 x1 (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+          (reify atom) unfold follows in tt in
+      let sheet : (w : ℚ) → h ≤ at x l' w → h ≤ at x u' w → h ≤ at x y w = λ w p q.
+        lin (line_down (c + x * a + w * d) b l' u' y h y0 y1 (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+          (reify atom) unfold follows in tt in
+      line_down (c + x * a + y * b) d l'' u'' z h z0 z1 (sheet l'' (row l' l'' h0 h1) (row u' l'' h2 h3))
+        (sheet u'' (row l' u'' h4 h5) (row u' u'' h6 h7))
+
+-- ---- The box
+
+some_none : {A : Type 0} {a : A} → None ≡ Some a → ⊥
+some_none same = false≢true (ap (λ o. elim o [ | Some _ ↦ true | None ↦ false ]) same)
+
+some_is : {A : Type 0} (a b : A) → Some a ≡ Some b → a ≡ b
+some_is a b same = ap (λ o. elim o [ | Some v ↦ v | None ↦ a ]) same
+
+abbrev when : Bool → Extent1d → Option Extent1d
+when c e = cond c (Some e) None
+
+opened : (c d f : Bool) (e g h : Extent1d) (r : Extent3d) → all_three box3 (when c e) (when d g) (when f h) ≡ Some r
+    → (c ≡ true) × (d ≡ true) × (f ≡ true) × (box3 e g h ≡ r)
+opened true true true e g h r same = (refl, refl, refl, some_is _ _ same)
+opened true true false _ _ _ _ same = absurd (some_none same)
+opened true false _ _ _ _ _ same = absurd (some_none same)
+opened false _ _ _ _ _ _ same = absurd (some_none same)
+
+ends_finite : (a b : Float) → (finite a && finite b && le a b) ≡ true → IsFinite a × IsFinite b
+ends_finite (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+ends_finite (fin _ _ _) (inf _) never = absurd (false≢true never)
+ends_finite (fin _ _ _) (nan _ _ _) never = absurd (false≢true never)
+ends_finite (inf _) _ never = absurd (false≢true never)
+ends_finite (nan _ _ _) _ never = absurd (false≢true never)
+
+pub box_is : (a b : Point3 Float) (r : Extent3d) → checked3 a b ≡ Some r
+    → (r.min ≡ a) × (r.max ≡ b) × ((i : Side) → IsFinite (pick i a) × IsFinite (pick i b))
+box_is a b r same =
+    let (x, y, z, is) = opened _ _ _ (interval a.x b.x) (interval a.y b.y) (interval a.z b.z) r same in
+    (sym (ap (λ e. e.min) is), sym (ap (λ e. e.max) is), λ i. elim i as (λ i. IsFinite (pick i a) × IsFinite (pick i b)) [
+      | on_x ↦ ends_finite a.x b.x x
+      | on_y ↦ ends_finite a.y b.y y
+      | on_z ↦ ends_finite a.z b.z z
+    ])
+
+under_is : (q : ℚ) (h : Float) → IsFinite h → Under q h → q ≤ val h
+under_is q (fin _ _ _) _ up = up
+under_is q (inf _) never _ = absurd never
+under_is q (nan _ _ _) never _ = absurd never
+
+over_is : (q : ℚ) (h : Float) → IsFinite h → Over q h → val h ≤ q
+over_is q (fin _ _ _) _ low = low
+over_is q (inf _) never _ = absurd never
+over_is q (nan _ _ _) never _ = absurd never
+
+-- Each point between the ends of `b`, with coordinates that are not necessarily doubles, has its exact image in the box.
+pub box_holds : (m : Affine) (b r : Extent3d) → ((i : Side) (n : ℕ) → n <ℕ 8 → Numbers i m (corner b n))
+    → transformed_box m b ≡ Some r
+    → (x y z : ℚ) → val b.min.x ≤ x → x ≤ val b.max.x → val b.min.y ≤ y → y ≤ val b.max.y → val b.min.z ≤ z → z ≤ val b.max.z
+    → (i : Side) → (val (pick i r.min) ≤ exact i m x y z) × (exact i m x y z ≤ val (pick i r.max))
+box_holds m b r all same x y z x0 x1 y0 y1 z0 z1 i =
+    let (low, high, fine) = box_is (ends m b 8).0 (ends m b 8).1 r same in
+    let above : (n : ℕ) → n <ℕ 8 → exact_of i m (corner b n) ≤ val (pick i (ends m b 8).1) =
+      λ n few. under_is _ _ (fine i).1 (held_high i m b (all i) 8 n omega few) in
+    let below : (n : ℕ) → n <ℕ 8 → val (pick i (ends m b 8).0) ≤ exact_of i m (corner b n) =
+      λ n few. over_is _ _ (fine i).0 (held_low i m b (all i) 8 n omega few) in
+    ( subst⁻¹ (λ e. val (pick i e) ≤ exact i m x y z) low
+        (cube_down _ _ _ _ _ _ _ _ _ _ x y z _ x0 x1 y0 y1 z0 z1
+          (below 0 omega) (below 1 omega) (below 2 omega) (below 3 omega) (below 4 omega) (below 5 omega) (below 6 omega) (below 7 omega))
+    , subst⁻¹ (λ e. exact i m x y z ≤ val (pick i e)) high
+        (cube_up _ _ _ _ _ _ _ _ _ _ x y z _ x0 x1 y0 y1 z0 z1
+          (above 0 omega) (above 1 omega) (above 2 omega) (above 3 omega) (above 4 omega) (above 5 omega) (above 6 omega) (above 7 omega)) )

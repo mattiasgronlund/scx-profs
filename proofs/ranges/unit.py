@@ -81,7 +81,6 @@ UNIT = Unit(
         " { if self < min { min } else if self > max { max } else { self } } }",
     },
     left_out={
-        "math": ("struct Fe",),
         "extent1d": ("<Hull1d as Default>", "<Hull1d as FromIterator<f64>>"),
         "tol": ("<Extent3d as ScaledZero>", "<Vec2 as ScaledZero>", "<Vec3 as ScaledZero>"),
     },

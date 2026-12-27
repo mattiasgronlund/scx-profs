@@ -69,12 +69,10 @@ UNIT = Unit(
     rattle_only={("lib", "<ContactId as Model>"): "impl Model for ContactId {}"},
     left_out={
         "math": (
-            "<Affine as TryFrom<[[f64; 4]; 4]>>",
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",
             "<LinesOnCircleRefusal as core::fmt::Display>",
             "<LinesOnCircleRefusal as std::error::Error>",
-            "<[[f64; 4]; 4] as From<Affine>>",
         ),
     },
     different={

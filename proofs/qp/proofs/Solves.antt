@@ -1,0 +1,351 @@
+-- What holds between the rounds of `solve`: which slots are held, and what each row of the tables is.
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept, LendsAt
+from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Limits, YieldsFirstRef
+from Rattle.qp.types use QpError, QpOutcome, QpWork, State
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.qp.crate.proofs.Lists use next_row
+from Rattle.qp.crate.proofs.States use Fs
+from Rattle.qp.specs.Contracts use Comes, Factor, Worked, Reached, Begins, Ready, Started, Flagged, Meets, Pair, Ragged, Refuted, RowOf, Rowed, Slot, Uneven, Violates, at, coef_of, float, held, largest, one, relative, rhs_of, row_at, tall, violated, violation, zero
+from Rattle.qp.specs.Formulas use left_over, reach
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use max, Err, None, Ok, Option, Result, Some, eqb
+from native.List use drop, elements, get_elem?, get_or, length, lengths, replicate, set, take
+from std.Bool use Bool, false, true
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A list whose items all have a property
+
+abbrev pub AllOf : {A : Type 0} (P : A → Type 0) → List A → Type 0
+AllOf P [] = Unit {0}
+AllOf P (x ∷ l) = P x × AllOf P l
+
+pub all_from : {A : Type 0} (P : A → Type 0) (l : List A) → ((k : ℕ) (x : A) → get_elem? l k ≡ Some x → P x) → AllOf P l
+all_from P [] each = tt
+all_from P (x ∷ l) each = (each 0 x refl, all_from P l (λ k. each (suc k)))
+
+pub all_moved : {A : Type 0} (P : A → Type 0) {a b : List A} → Permᴰ a b → AllOf P a → AllOf P b
+all_moved P Permᴰ.nil all = all
+all_moved P (Permᴰ.cons same rest) (first, all) = (subst P same first, all_moved P rest all)
+all_moved P (Permᴰ.swap one two) (first, (second, all)) = (subst P two second, (subst P one first, all))
+all_moved P (Permᴰ.trans one two) all = all_moved P two (all_moved P one all)
+
+-- ---- The held rows
+
+mod _ (slots : ℕ) (row : ℕ → Slot) (n : ℕ) where
+  -- Row `k` of the tables is the row in slot `at hs k`.
+  abbrev pub Copies : (sc sb : Fs) (hs : List ℕ) → ℕ → Type 0
+  Copies sc sb hs k = (get_or hs k 0 < slots) × (row (get_or hs k 0) ≡ Some (row_at sc n k, at sb k))
+
+  abbrev pub Held : (sc sb : Fs) (taken : List Bool) (hs : List ℕ) → Type 0
+  Held sc sb taken hs =
+      (length taken ≡ slots) × (length sc ≡ length sb * n) × (length hs ≡ length sb) × ((k : ℕ) → k < length sb → Copies sc sb hs k)
+      × ((slot : ℕ) → get_elem? taken slot ≡ Some true → (k : ℕ) × (k < length sb) × (get_or hs k 0 ≡ slot))
+
+  -- The slot of a pair has a row of `n` coefficients.
+  abbrev pub Fits : Pair → Type 0
+  Fits (_, slot) = (slot < slots) × ((c : Fs) × (b : Float) × (row slot ≡ Some (c, b)) × (length c ≡ n))
+
+  -- No held row is violated at `y`.
+  abbrev pub Holds : (sc sb y : Fs) (tol : Float) → Type 0
+  Holds sc sb y tol = (i : ℕ) → i < length sb → lt (held sc sb y n i) (neg tol) ≡ false
+
+  pub fits_all : (y : Fs) (tol : Float) (taken : List Bool) (found : List Pair) → length y ≡ n
+      → ((k : ℕ) (p : Pair) → get_elem? found k ≡ Some p → Violates slots row y tol taken p) → AllOf Fits found
+  fits_all y tol taken found long each =
+      all_from Fits found (λ k p here. let (inside, _, (c, b, is, even, _, _)) = each k p here in (inside, (c, b, is, even ∙ long)))
+
+  row_long : (sc : Fs) (m k : ℕ) → length sc ≡ m * n → k < m → length (row_at sc n k) ≡ n
+  row_long sc m k whole less = grind only (lengths, whole, next_row n k m less)
+
+  -- ---- One more row
+
+  row_before : (sc c : Fs) (m k : ℕ) → length sc ≡ m * n → k < m → row_at (sc ++ c) n k ≡ row_at sc n k
+  row_before sc c m k whole less = ap (drop (k * n)) (take_before sc c (k * n + n) (omega only (whole, next_row n k m less)))
+    where
+      take_before : (a b : Fs) (t : ℕ) → t ≤ length a → take t (a ++ b) ≡ take t a
+      take_before a b nil inside = refl
+      take_before [] b (suc t) inside = absurd (grind only (lengths, inside))
+      take_before (x ∷ a) b (suc t) inside = ap (λ l. x ∷ l) (take_before a b t (grind only (lengths, inside)))
+
+  row_new : (sc c : Fs) (m : ℕ) → length sc ≡ m * n → length c ≡ n → row_at (sc ++ c) n m ≡ c
+  row_new sc c m whole long = subst (λ t. drop t (take (t + n) (sc ++ c)) ≡ c) whole (there sc c n (length sc + n) refl long)
+    where
+      all_taken : (b : Fs) (t : ℕ) → t ≡ length b → take t b ≡ b
+      all_taken [] nil is = refl
+      all_taken [] (suc t) is = refl
+      all_taken (x ∷ b) nil is = absurd (grind only (lengths, is))
+      all_taken (x ∷ b) (suc t) is = ap (λ l. x ∷ l) (all_taken b t (grind only (lengths, is)))
+      there : (a b : Fs) (n t : ℕ) → t ≡ length a + n → length b ≡ n → drop (length a) (take t (a ++ b)) ≡ b
+      there [] b n t is long = all_taken b t (grind only (lengths, is, long))
+      there (x ∷ a) b n nil is long = absurd (grind only (lengths, is))
+      there (x ∷ a) b n (suc t) is long = there a b n t (grind only (lengths, is)) long
+
+  last_or : (k m : ℕ) → k < suc m → (k ≡ m) ⊎ (k < m)
+  last_or k m less = omega only less
+
+  mod _ {A : Type 0} where
+    before_last : (l : List A) (x d : A) (k : ℕ) → k < length l → get_or (l ++ (x ∷ [])) k d ≡ get_or l k d
+    before_last l x d k less = grind only (elements, lengths, less)
+
+    at_last : (l : List A) (x d : A) (k : ℕ) → k ≡ length l → get_or (l ++ (x ∷ [])) k d ≡ x
+    at_last l x d k is = grind only (elements, lengths, is)
+
+    long_last : (l : List A) (x : A) → length (l ++ (x ∷ [])) ≡ suc (length l)
+    long_last l x = grind only lengths
+
+  pub one_more : (sc sb : Fs) (taken : List Bool) (hs : List ℕ) (c : Fs) (b : Float) (slot : ℕ) → Held sc sb taken hs
+      → slot < slots → row slot ≡ Some (c, b) → length c ≡ n
+      → Held (sc ++ c) (sb ++ (b ∷ [])) (set taken slot true) (hs ++ (slot ∷ []))
+  one_more sc sb taken hs c b slot (marks, whole, many, copies, takes) inside is long =
+      let m = length sb in
+      let more : length (sb ++ (b ∷ [])) ≡ suc m = long_last sb b in
+      let kept : (k : ℕ) → k < m → get_or (hs ++ (slot ∷ [])) k 0 ≡ get_or hs k 0 = λ k less. before_last hs slot 0 k (omega only (less, many)) in
+      let new : get_or (hs ++ (slot ∷ [])) m 0 ≡ slot = at_last hs slot 0 m (sym many) in
+      ( set_long taken slot ∙ marks
+      , lengths_of sc c m whole long ∙ ap (λ m. m * n) (sym more)
+      , long_last hs slot ∙ ap suc many ∙ sym more
+      , λ k less. elim (last_or k m (omega only (less, more))) [
+          | inr before ↦
+              let (low, was) = copies k before in
+              ( subst (λ s. s < slots) (sym (kept k before)) low
+              , ap row (kept k before) ∙ was ∙ (λ i. Some (sym (row_before sc c m k whole before) i, sym (before_last sb b zero k before) i)) )
+          | inl here ↦
+              ( subst (λ s. s < slots) (sym (ap (λ k. get_or (hs ++ (slot ∷ [])) k 0) here ∙ new)) inside
+              , ap row (ap (λ k. get_or (hs ++ (slot ∷ [])) k 0) here ∙ new) ∙ is
+                ∙ (λ i. Some (sym (ap (row_at (sc ++ c) n) here ∙ row_new sc c m whole long) i, sym (at_last sb b zero k here) i)) )
+        ]
+      , λ s marked. elim (either s taken slot marked) [
+          | inl same ↦ (m, omega only more, new ∙ sym same)
+          | inr was ↦ let (k, low, at_k) = takes s was in (k, omega only (low, more), kept k low ∙ at_k)
+        ] )
+    where
+      set_long : (taken : List Bool) (slot : ℕ) → length (set taken slot true) ≡ length taken
+      set_long taken slot = grind only lengths
+      lengths_of : (sc c : Fs) (m : ℕ) → length sc ≡ m * n → length c ≡ n → length (sc ++ c) ≡ suc m * n
+      lengths_of sc c m whole long = grind only (lengths, whole, long)
+      either : (s : ℕ) (taken : List Bool) (slot : ℕ) → get_elem? (set taken slot true) s ≡ Some true → (s ≡ slot) ⊎ (get_elem? taken s ≡ Some true)
+      either s [] slot marked = absurd (grind only marked)
+      either nil (x ∷ l) nil marked = inl refl
+      either (suc s) (x ∷ l) nil marked = inr marked
+      either nil (x ∷ l) (suc slot) marked = inr marked
+      either (suc s) (x ∷ l) (suc slot) marked = elim (either s l slot marked) [ inl same ↦ inl (ap suc same) | inr was ↦ inr was ]
+
+  -- ---- The answers
+
+  marked_or : (taken : List Bool) (s : ℕ) → s < length taken → (get_elem? taken s ≡ Some true) ⊎ (get_elem? taken s ≡ Some false)
+  marked_or [] s less = absurd (grind only (lengths, less))
+  marked_or (true ∷ l) nil less = inl refl
+  marked_or (false ∷ l) nil less = inr refl
+  marked_or (x ∷ l) (suc s) less = marked_or l s (omega only less)
+
+  same_pair : (c d : Fs) (a b : Float) → ◌≡◌ {A = Slot} (Some (c, a)) (Some (d, b)) → (c ≡ d) × (a ≡ b)
+  same_pair c d a b is = grind only is
+
+  pub meets_all : (sc sb y : Fs) (tol : Float) (taken : List Bool) (hs : List ℕ) (found : List Pair) → Held sc sb taken hs → Holds sc sb y tol → length y ≡ n
+      → Flagged slots row y tol taken (Ok found) → length found ≡ 0 → Meets slots row tol y
+  meets_all sc sb y tol taken hs found (marks, whole, many, copies, takes) good long (_, all) none slot c b inside is =
+      elim (marked_or taken slot (omega only (inside, marks))) [
+        | inl marked ↦
+            let (k, low, at_k) = takes slot marked in
+            let (_, was) = copies k low in
+            let both : ◌≡◌ {A = Slot} (Some (c, b)) (Some (row_at sc n k, at sb k)) = sym is ∙ ap row (sym at_k) ∙ was in
+            let (c_is, b_is) = same_pair _ _ _ _ both in
+            ( ap length c_is ∙ row_long sc (length sb) k whole low ∙ sym long
+            , (λ i. lt (violation (c_is i) (b_is i) y) (neg tol)) ∙ good k low )
+        | inr free ↦
+            let (even, shown) = all slot c b inside free is in
+            (even, elim (split (violated tol y c b)) [ inr holds ↦ holds | inl fails ↦ let (k, here) = shown fails in absurd (nothing found k _ none here) ])
+      ]
+    where
+      split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+      split true = inl refl
+      split false = inr refl
+      nothing : (l : List Pair) (k : ℕ) (x : Pair) → length l ≡ 0 → get_elem? l k ≡ Some x → ⊥
+      nothing [] k x _ here = grind only here
+      nothing (y ∷ l) k x none _ = grind only (lengths, none)
+
+  -- The test on the tables is the test on the slots.
+  pub refuted_all : (sc sb : Fs) (taken : List Bool) (hs : List ℕ) → Held sc sb taken hs
+      → Refuted n (tall sc n) (at sb) (λ i. i < length sb)
+      → Refuted n (λ s. coef_of (row s)) (λ s. rhs_of (row s)) (Rowed slots row n)
+  refuted_all sc sb taken hs (marks, whole, many, copies, _) (q, p, act, r, p_low, act_low, none, small, over) =
+      let to : ℕ → ℕ = λ k. get_or hs k 0 in
+      let good : (k : ℕ) → k < length sb → Rowed slots row n (to k) = λ k low.
+            let (inside, is) = copies k low in (inside, (row_at sc n k, at sb k, is, row_long sc (length sb) k whole low)) in
+      let rhs : (k : ℕ) → k < length sb → at sb k ≡ rhs_of (row (to k)) = λ k low. let (_, is) = copies k low in sym (ap rhs_of is) in
+      let entry : (k : ℕ) → k < length sb → (c : ℕ) → c < n → tall sc n k c ≡ coef_of (row (to k)) c = λ k low c c_low.
+            let (_, is) = copies k low in entry_in sc (k * n) c c_low (omega only (whole, next_row n k (length sb) low)) ∙ sym (ap (λ s. coef_of s c) is) in
+      ( q, to p, (λ a. to (act a)), r, good p p_low, (λ a less. good (act a) (act_low a less)), none
+      , (λ k k_low. ap (λ x. lt (relative ⊠ largest one (λ a. abs (r a)) q) (abs x))
+            (sym (left_same (tall sc n) (λ s. coef_of (row s)) act r (to p) p k q (entry p p_low k k_low) (λ a less. entry (act a) (act_low a less) k k_low))) ∙ small k k_low)
+      , (λ i. lt (relative ⊠ (largest one (λ a. abs (r a)) q ⊞ abs (sym (rhs p p_low) i))) (sym (rhs p p_low) i ⊟ sym (reach_same (at sb) (λ s. rhs_of (row s)) act r q (λ a less. rhs (act a) (act_low a less))) i)) ∙ over )
+    where
+      entry_in : (sc : Fs) (s c : ℕ) → c < n → s + n ≤ length sc → at sc (s + c) ≡ at (drop s (take (s + n) sc)) c
+      entry_in sc s c low inside = grind only (elements, lengths, low, inside)
+      left_same : (f g : ℕ → ℕ → Float) (act : ℕ → ℕ) (r : ℕ → Float) (p' p k q : ℕ) → f p k ≡ g p' k → ((a : ℕ) → a < q → f (act a) k ≡ g (get_or hs (act a) 0) k)
+          → left_over float f act r q p k ≡ left_over float g (λ a. get_or hs (act a) 0) r q p' k
+      left_same f g act r p' p k nil first each = first
+      left_same f g act r p' p k (suc q) first each =
+          λ i. left_same f g act r p' p k q first (λ a less. each a (omega only less)) i ⊟ (r q ⊠ each q (omega) i)
+      reach_same : (f g : ℕ → Float) (act : ℕ → ℕ) (r : ℕ → Float) (q : ℕ) → ((a : ℕ) → a < q → f (act a) ≡ g (get_or hs (act a) 0))
+          → reach float f act r q ≡ reach float g (λ a. get_or hs (act a) 0) r q
+      reach_same f g act r nil each = refl
+      reach_same f g act r (suc q) each = λ i. reach_same f g act r q (λ a less. each a (omega only less)) i ⊞ (r q ⊠ each q (omega) i)
+
+  pub ragged_of : (y : Fs) (taken : List Bool) → length y ≡ n → Uneven slots row (length y) taken → Ragged slots row n
+  ragged_of y taken long (slot, inside, _, (c, b, is, odd)) = (slot, inside, (c, b, is, λ even. odd (even ∙ sym long)))
+
+-- The next pair of the sorted list, and the pairs after it
+pub next_pair : (P : Pair → Type 0) (before after : List Pair) (x : Pair) → before ≡ x ∷ after → AllOf P before → P x × AllOf P after
+next_pair P before after x is all = subst (AllOf P) is all
+
+mod _ {ℓ} where
+  -- One step of `violated.iter().take(BLOCK)`
+  abbrev pub StepI : Counting (List Pair) → Option (RefValue Pair) → Counting (List Pair) → Type ℓ
+  StepI = Limits (Lifted {ℓ} YieldsFirstRef)
+
+  pub pair_item : (before after : Counting (List Pair)) (r : Option (RefValue Pair)) (x : RefValue Pair) → StepI before r after → r ≡ Some x
+      → (before.source ≡ x.now ∷ after.source) × (after.count + 1 ≡ before.count)
+  pair_item before after r x step is = elim (subst (λ r. StepI before r after) is step) [
+    | inl (_, wrong, _) ↦ absurd (grind only wrong)
+    | inr (item, less) ↦ (item.lower, less)
+  ]
+
+-- `*taken.get_mut(i)? = true`
+pub marked : (l : MutValue (List Bool)) (i : ℕ) (o : Option (MutValue Bool)) (r : Result (MutValue Bool) QpError) (v : MutValue Bool)
+    → GetsOr (i < length l.old) (LendsAt l i) (IsKept l) o → r ≡ elim o [ | Some x ↦ Ok x | None ↦ Err QpError.Defect ] → r ≡ Ok v → v.new ≡ true
+    → l.new ≡ set l.old i true
+marked l i (Some x) r v (_, (_, back)) is ok set_ = back ∙ ap (set l.old i) (ap MutValue.new (same x v (sym is ∙ ok)) ∙ set_)
+  where
+    same : (x v : MutValue Bool) → ◌≡◌ {A = Result (MutValue Bool) QpError} (Ok x) (Ok v) → x ≡ v
+    same x v is = grind only is
+marked l i None r v _ is ok set_ = absurd (grind only (is, ok))
+
+pub row_there : (slot : Slot) (scratch : Fs) (o : Option Float) (r : Result Float QpError) (b : Float) → RowOf slot scratch o
+    → r ≡ elim o [ | Some x ↦ Ok x | None ↦ Err QpError.Defect ] → r ≡ Ok b → slot ≡ Some (scratch, b)
+row_there slot scratch (Some x) r b there is ok = there ∙ ap (λ b. Some (scratch, b)) (grind only (is, ok))
+row_there slot scratch None r b there is ok = absurd (grind only (is, ok))
+
+pub counted_on : (c a : ℕ) → c < 200 → a ≡ 2 ^ 64 → (c + 1) % a ≡ suc c
+counted_on c a small wide = subst (λ a. (c + 1) % a ≡ suc c) (sym wide) (omega only small)
+
+pub more_steps : (c n steps new m : ℕ) → steps ≤ 1 + c * (50 * (400000 + n) + 1000) → new ≤ steps + (50 * (m + n) + 1000) → m ≤ 400000
+    → new ≤ 1 + suc c * (50 * (400000 + n) + 1000)
+more_steps c n steps new m before more few = omega only (next (c * (50 * (400000 + n) + 1000)) before)
+  where
+    next : (t : ℕ) → steps ≤ 1 + t → new ≤ 1 + ((50 * (400000 + n) + 1000) + t)
+    next t before = omega only (before, more, few)
+
+pub all_steps : (c n steps : ℕ) → c ≤ 200 → steps ≤ 1 + c * (50 * (400000 + n) + 1000) → steps ≤ 1 + 200 * (50 * (400000 + n) + 1000)
+all_steps c n steps few less = grind only (few, less)
+
+-- ---- The first round
+
+pub begun : (gm g : Fs) (n : ℕ) (r : Result (Option State) QpError) (o : Option State) (s : State) → Started gm g n r → r ≡ Ok o → o ≡ Some s → Begins gm g n s
+begun gm g n r o s holds is some_ = subst (Started gm g n) (is ∙ ap Ok some_) holds
+
+pub ready_first : (gm g : Fs) (n m : ℕ) (s : State) → Begins gm g n s → Ready n m s
+ready_first gm g n m s (is_n, active, u, rm, (_, _, (jm_long, _)), (y_long, _)) =
+    ( is_n, jm_long, y_long, ap length rm ∙ grind only lengths, subst (λ l. length l ≤ n) (sym active) (omega), ap length u ∙ ap length (sym active)
+    , λ k i here. absurd (none k i (subst (λ l. get_elem? l k ≡ Some i) active here)) )
+  where
+    none : (k i : ℕ) → get_elem? {A = ℕ} [] k ≡ Some i → ⊥
+    none k i here = grind only here
+
+none_marked : (m slot : ℕ) → get_elem? (replicate m false) slot ≡ Some true → ⊥
+unfolding replicate
+none_marked nil slot marked = grind only marked
+none_marked (suc m) nil marked = grind only marked
+none_marked (suc m) (suc slot) marked = none_marked m slot marked
+
+pub held_first : (slots : ℕ) (row : ℕ → Slot) (n m : ℕ) (sc sb : Fs) (taken : List Bool) → sc ≡ [] → sb ≡ [] → taken ≡ replicate m false → length taken ≡ m → m ≡ slots
+    → Held slots row n sc sb taken []
+held_first slots row n m sc sb taken sc_is sb_is taken_is long same =
+    ( long ∙ same, ap length sc_is ∙ none (length sb) (ap length sb_is), ap length (sym sb_is)
+    , (λ k less. absurd (omega only (less, ap length sb_is)))
+    , λ slot marked. absurd (none_marked m slot (subst (λ l. get_elem? l slot ≡ Some true) taken_is marked)) )
+  where
+    none : (m : ℕ) → m ≡ 0 → 0 ≡ m * n
+    none m is = grind only is
+
+pub ready_more : (n m m' : ℕ) (s : State) → m ≤ m' → Ready n m s → Ready n m' s
+ready_more n m m' s more (a, b, c, d, e, f, all) = (a, b, c, d, e, f, λ k i here. omega only (all k i here, more))
+
+pub no_error : (cm b : Fs) (n : ℕ) (tol : Float) (after : State) (r : Result QpOutcome QpError) (e : QpError) → Reached cm b n tol after r → r ≡ Err e → ⊥
+no_error cm b n tol after r e holds is = subst (Reached cm b n tol after) is holds
+
+pub reached : (cm b : Fs) (n : ℕ) (tol : Float) (after : State) (r : Result QpOutcome QpError) (o : QpOutcome) → Reached cm b n tol after r → r ≡ Ok o → Reached cm b n tol after (Ok o)
+reached cm b n tol after r o holds is = subst (Reached cm b n tol after) is holds
+
+pub same_list : {A : Type 0} (a b : List A) → a ≡ b → length a ≡ length b
+same_list a b is = ap length is
+
+-- `violated` reads `y` and `taken` through slices.
+pub flagged_at : (slots : ℕ) (row : ℕ → Slot) (y y' : Fs) (tol : Float) (taken taken' : List Bool) (r : Result (List Pair) QpError) (found : List Pair)
+    → y' ≡ y → taken' ≡ taken → Flagged slots row y' tol taken' r → r ≡ Ok found → Flagged slots row y tol taken (Ok found)
+flagged_at slots row y y' tol taken taken' r found same marks holds is =
+    subst (λ y. Flagged slots row y tol taken (Ok found)) same (subst (λ t. Flagged slots row y' tol t (Ok found)) marks (subst (Flagged slots row y' tol taken') is holds))
+
+pub empty_is : (l : List Pair) (b : Bool) → b ≡ eqb (length l) 0 → b ≡ true → length l ≡ 0
+empty_is l b is yes_ = grind only (is, yes_)
+
+pub one_more_at : (slots : ℕ) (row : ℕ → Slot) (n : ℕ) (sc sb : Fs) (taken : List Bool) (hs : List ℕ) (c : Fs) (b : Float) (slot : ℕ) (sc' sb' : Fs) (taken' : List Bool)
+    → sc' ≡ sc ++ c → sb' ≡ sb ++ (b ∷ []) → taken' ≡ set taken slot true → Held slots row n sc sb taken hs
+    → slot < slots → row slot ≡ Some (c, b) → length c ≡ n → Held slots row n sc' sb' taken' (hs ++ (slot ∷ []))
+one_more_at slots row n sc sb taken hs c b slot sc' sb' taken' sc_is sb_is taken_is holds inside is long =
+    subst (λ sc'. Held slots row n sc' sb' taken' (hs ++ (slot ∷ []))) (sym sc_is)
+      (subst (λ sb'. Held slots row n (sc ++ c) sb' taken' (hs ++ (slot ∷ []))) (sym sb_is)
+        (subst (λ t. Held slots row n (sc ++ c) (sb ++ (b ∷ [])) t (hs ++ (slot ∷ []))) (sym taken_is) (one_more slots row n sc sb taken hs c b slot holds inside is long)))
+
+pub longer : (sb sb' : Fs) (b : Float) → sb' ≡ sb ++ (b ∷ []) → length sb' ≡ suc (length sb)
+longer sb sb' b is = ap length is ∙ grind only lengths
+
+pub holds_at : (slots : ℕ) (row : ℕ → Slot) (n : ℕ) (sc sc' sb sb' y y' : Fs) (tol : Float) (s : State) → sc' ≡ sc → sb' ≡ sb → y' ≡ s.y
+    → ((y' ≡ s.y) × ((i : ℕ) → i < length sb' → lt (held sc' sb' y' n i) (neg tol) ≡ false)) → Holds slots row n sc sb y' tol
+holds_at slots row n sc sc' sb sb' y y' tol s sc_is sb_is _ (_, good) =
+    subst (λ sc. Holds slots row n sc sb y' tol) sc_is (subst (λ sb. Holds slots row n sc' sb y' tol) sb_is good)
+
+-- An answer that is not `Solved` ends `solve`.
+pub refused : (cm b sc sb : Fs) (n : ℕ) (tol : Float) (after : State) (o : QpOutcome) (slots : ℕ) (row : ℕ → Slot) (taken : List Bool) (hs : List ℕ) (gm g l : Fs) (work : QpWork)
+    → cm ≡ sc → b ≡ sb → Reached cm b n tol after (Ok o) → ((proven : Bool) × (o ≡ QpOutcome.Infeasible proven)) ⊎ (o ≡ QpOutcome.NotDefinite) → length g ≡ n
+    → Held slots row n sc sb taken hs → Factor gm l n n → 1 ≤ work.steps → work.steps ≤ 1 + 200 * (50 * (400000 + n) + 1000) → work.peak_rows_held ≤ 400000
+    → Comes gm g slots row tol o × Worked n o work
+refused cm b sc sb n tol after o slots row taken hs gm g l work cm_is b_is reach (inr none) long holds factor one_ steps peak = absurd (subst (Reached cm b n tol after) (ap Ok none) reach)
+refused cm b sc sb n tol after o slots row taken hs gm g l work cm_is b_is reach (inl (proven, is)) long holds factor one_ steps peak =
+    subst (λ o. Comes gm g slots row tol o × Worked n o work) (sym is)
+      ( ( (l, subst (λ n. Factor gm l n n) (sym long) factor)
+        , λ yes_. subst (λ n. Refuted n (λ s. coef_of (row s)) (λ s. rhs_of (row s)) (Rowed slots row n)) (sym long)
+            (refuted_all slots row n sc sb taken hs holds
+              (subst (λ b. Refuted n (tall sc n) (at b) (λ i. i < length b)) b_is
+                (subst (λ cm. Refuted n (tall cm n) (at b) (λ i. i < length b)) cm_is (subst (Reached cm b n tol after) (ap Ok is) reach yes_)))) )
+      , (one_, steps, peak) )
+
+pub ready_own : (n m m' : ℕ) (s : State) → m ≤ m' → Ready n m s → Ready s.n m' s
+ready_own n m m' s more ready = subst (λ n. Ready n m' s) (sym ready.0) (ready_more n m m' s more ready)
+
+pub square_fits : (a l n n' : ℕ) → 2 * l < a → a ≡ 2 ^ 64 → l ≡ n * n → n' ≡ n → n' * n' < 2 ^ 63
+square_fits a l n n' small wide long same = subst (λ n'. n' * n' < 2 ^ 63) (sym same) (subst (λ l. l < 2 ^ 63) long (half l (subst (λ a. 2 * l < a) wide small)))
+  where
+    half : (l : ℕ) → 2 * l < 2 ^ 64 → l < 2 ^ 63
+    half l small = omega only small
+
+pub worked_at : (n : ℕ) (y : Fs) (w w' : QpWork) → w ≡ w' → 1 ≤ w'.steps → w'.steps ≤ 1 + 200 * (50 * (400000 + n) + 1000) → w'.peak_rows_held ≤ 400000
+    → Worked n (QpOutcome.Solved y) w
+worked_at n y w w' is one_ steps peak = subst (Worked n (QpOutcome.Solved y)) (sym is) (one_, steps, peak)
+
+pub same_rows : (n sl bl sl' bl' n' : ℕ) → sl' ≡ sl → bl' ≡ bl → sl ≡ bl * n → n' ≡ n → sl' ≡ bl' * n'
+same_rows n sl bl sl' bl' n' a b c d = a ∙ c ∙ (λ i. sym b i * sym d i)
+
+pub most : (r a b c : ℕ) → r ≡ max a b → a ≤ 2000 * c → b ≤ 2000 * suc c → r ≤ 2000 * suc c
+most r a b c is one_ two_ = omega only (is, one_, two_)
+
+pub ready_same : (n n' m m' : ℕ) (s : State) → n' ≡ n → m' ≡ m → Ready n' m' s → Ready n m s
+ready_same n n' m m' s one_ two_ ready = subst (λ n. Ready n m s) one_ (subst (λ m. Ready n' m s) two_ ready)
+
+pub steps_on : (steps new m n n' m' : ℕ) → m' ≡ m → n' ≡ n → new ≤ steps + (50 * (m' + n') + 1000) → new ≤ steps + (50 * (m + n) + 1000)
+steps_on steps new m n n' m' one_ two_ less = omega only (one_, two_, less)

@@ -1,0 +1,113 @@
+-- What the solve promises on doubles.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.banded.specs.Formulas use Numbers, banded, pivot, solution
+from Rattle.banded.types use BandedError
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.errors.types use ErrorKind
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from RattleFloats.Ieee use Float, eq, le, lt
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.core.specs.Numbers.F64.Plain use greatest, is_finite
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use get_or, length
+from RattleLanguage.Options use all
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub nought : Float
+nought = lit 0
+
+abbrev pub float : Numbers Float
+float = record {
+  nought = nought;
+  minus = λ a b. a ⊟ b;
+  times = λ a b. a ✕ b;
+  over = λ a b. a ⟋ b;
+  vanishes = λ a. eq a nought;
+}
+
+abbrev pub refused : ErrorKind
+refused = ErrorKind.Refused
+
+abbrev pub name : BandedError → List ℕ
+name (BandedError.Shape _ _) = bytes "banded_shape"
+name BandedError.NotFinite = bytes "banded_not_finite"
+name BandedError.NoDiagonal = bytes "banded_no_diagonal"
+name (BandedError.NotDefinite _ _) = bytes "banded_not_definite"
+
+-- The rows of one number, as a list
+abbrev pub singles : List (List Float) → List Float
+singles = flattened
+
+-- The largest size of the first `n` numbers of the diagonal
+abbrev pub largest_of : (band : ℕ) (rows : List Float) (n : ℕ) → Float
+largest_of band rows zero = nought
+largest_of band rows (suc n) = greatest (largest_of band rows n) (abs (get_or rows (n * (2 * band + 1) + band) nought))
+
+mod _ (N size band : ℕ) (rows : List Float) (right : ℕ → ℕ → Float) (numbers : List Float) (long : ℕ) (least : Float) where
+  -- The sizes and the least pivot are as the doc comment asks.
+  abbrev pub Shaped : Type 0
+  Shaped =
+      (0 < size) × (0 < N) × (size * (2 * band + 1) ≡ length rows) × (long ≡ size)
+      × (is_nan least ≡ false) × (le least nought ≡ false)
+
+  abbrev pub Clean : Type 0
+  Clean = all is_finite (rows ++ numbers) ≡ true
+
+  abbrev pub floor : Float
+  floor = largest_of band rows size ✕ least
+
+  abbrev pub Scaled : Type 0
+  Scaled = (lt nought (largest_of band rows size) ≡ true) × (lt nought floor ≡ true) × (is_finite floor ≡ true)
+
+  abbrev pub pivot_at : ℕ → Float
+  pivot_at = pivot float size band (banded float band rows)
+
+  -- The first `k` pivots pass the test.
+  abbrev pub Passes : ℕ → Type 0
+  Passes k = (i : ℕ) → i < k → (is_finite (pivot_at i) ≡ true) × (lt (pivot_at i) floor ≡ false)
+
+  -- The unknown `i` for the right side `c`
+  abbrev pub answer : (i c : ℕ) → Float
+  answer i c = solution float size band (banded float band rows) (λ r. right r c) i
+
+  abbrev pub AllFinite : Type 0
+  AllFinite = (i c : ℕ) → i < size → c < N → is_finite (answer i c) ≡ true
+
+  abbrev pub Solvable : Type 0
+  Solvable = Shaped × Clean × Scaled × Passes size × AllFinite
+
+  -- Each error comes in these cases and in no other.
+  abbrev pub Refuses : BandedError → Type 0
+  Refuses (BandedError.Shape n b) = (n ≡ size) × (b ≡ band) × (¬ Shaped)
+  Refuses BandedError.NotFinite =
+      Shaped × ((¬ Clean)
+        ⊎ (Clean × Scaled × (k : ℕ) × (k < size) × Passes k × (is_finite (pivot_at k) ≡ false))
+        ⊎ (Clean × Scaled × Passes size × (¬ AllFinite)))
+  Refuses BandedError.NoDiagonal = Shaped × Clean × (¬ Scaled)
+  Refuses (BandedError.NotDefinite k p) =
+      Shaped × Clean × Scaled × (k < size) × Passes k × (p ≡ pivot_at k) × (is_finite p ≡ true) × (lt p floor ≡ true)
+
+abbrev pub entry : List (List Float) → ℕ → ℕ → Float
+entry x i c = get_or (get_or x i []) c nought
+
+-- Each number of the result is the formula for its own right side. The other right sides do not change it.
+abbrev pub SolvedMany : (N size band : ℕ) (rows : List Float) (right : List (List Float)) (least : Float)
+    → Result (List (List Float)) BandedError → Type 0
+SolvedMany N size band rows right least (Ok x) =
+    Solvable N size band rows (entry right) (singles right) (length right) least
+    × (length x ≡ size) × ((i : ℕ) → i < size → length (get_or x i []) ≡ N)
+    × ((i c : ℕ) → i < size → c < N → entry x i c ≡ answer N size band rows (entry right) (singles right) (length right) least i c)
+SolvedMany N size band rows right least (Err e) =
+    Refuses N size band rows (entry right) (singles right) (length right) least e
+
+abbrev pub Solved : (size band : ℕ) (rows right : List Float) (least : Float) → Result (List Float) BandedError → Type 0
+Solved size band rows right least (Ok x) =
+    Solvable 1 size band rows (λ i _. get_or right i nought) right (length right) least
+    × (length x ≡ size)
+    × ((i : ℕ) → i < size → get_or x i nought ≡ answer 1 size band rows (λ i _. get_or right i nought) right (length right) least i 0)
+Solved size band rows right least (Err e) =
+    Refuses 1 size band rows (λ i _. get_or right i nought) right (length right) least e

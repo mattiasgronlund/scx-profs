@@ -1,0 +1,154 @@
+-- What the Jacobi solver computes, as formulas on lists of floats: each operation is the rounded one of the code, in its order.
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleFloats.Ieee use Float, binary64, lt, of_int
+from RattleIntegers.Integer use pos
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, ◌*◌ as ◌✕◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌÷◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.matrix.specs.Elimination use entry, iterate, write
+from Rattle.matrix.types use Matrix
+from Rattle.ranges.specs.Formulas use within
+from Rattle.vectors.specs.Formulas use eff_zero, one, root, zero
+from native.Bool use ltb
+from native.List use get_or, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+abbrev pub fifth : Float
+fifth = lit 4596373779694328218
+
+abbrev pub hundred : Float
+hundred = lit 4636737291354636288
+
+-- The sum of the sizes of the first `m` entries of row `p` after the diagonal, added to `s`
+abbrev pub off_row : ℕ → List Float → ℕ → ℕ → Float → Float
+off_row n d p m = iterate (λ q s. s ⊞ abs (entry n d p q)) (p + 1) m
+
+-- The sum of the sizes above the diagonal, in the first `m` rows
+abbrev pub off_rows : ℕ → List Float → ℕ → Float
+off_rows n d m = iterate (λ p. off_row n d p (n - (p + 1))) 0 m zero
+
+abbrev pub off : ℕ → List Float → Float
+off n d = off_rows n d (n - 1)
+
+-- The entries `(r, c)` and `(k, l)` are turned by the angle of `s` and `tau`.
+abbrev pub turned : ℕ → Float → Float → ℕ → ℕ → ℕ → ℕ → List Float → List Float
+turned n s tau r c k l d =
+    let g = entry n d r c in
+    let h = entry n d k l in
+    write n (write n d r c (g ⊟ s ✕ (h ⊞ g ✕ tau))) k l (h ⊞ s ✕ (g ⊟ h ✕ tau))
+
+-- `large` hides `small`: the sum of the two is as `large`, within 1e-12.
+abbrev pub hides : Float → Float → Bool
+hides large small = within ((abs large ⊞ small) ⊟ abs large) eff_zero
+
+-- The tangent of the angle that makes the entry `x` zero. `h` is the difference of the two values, and `g` is 100 times the size of `x`.
+abbrev pub tangent : Float → Float → Float → Float
+tangent h g x =
+    let theta = (h ÷ two) ÷ x in
+    let t = one ÷ (abs theta ⊞ root (one ⊞ theta ✕ theta)) in
+    cond (hides h g) (x ÷ h) (cond (lt theta zero) (neg t) t)
+
+abbrev pub cosine : Float → Float
+cosine t = one ÷ root (one ⊞ t ✕ t)
+
+abbrev pub less_at : ℕ → Float → List Float → List Float
+less_at i h l = set l i (get_or l i zero ⊟ h)
+
+abbrev pub more_at : ℕ → Float → List Float → List Float
+more_at i h l = set l i (get_or l i zero ⊞ h)
+
+-- `cells` is the matrix, and only its entries above the diagonal change. `d` has the values, and the columns of `v` are the vectors.
+-- `z` has the changes of the values in this sweep, and `b` has the values before the sweep.
+pub record Sweeping : Type 0 where
+  pub cells : List Float
+  pub v : List Float
+  pub d : List Float
+  pub b : List Float
+  pub z : List Float
+  pub rotations : ℕ
+
+-- The rows and columns `p` and `q` of the part above the diagonal are turned. The entry `(p, q)` becomes zero before that.
+abbrev pub turned_cells : ℕ → Float → Float → ℕ → ℕ → List Float → List Float
+turned_cells n s tau p q d =
+    iterate (λ j. turned n s tau p j q j) (q + 1) (n - (q + 1))
+      (iterate (λ j. turned n s tau p j j q) (p + 1) (q - (p + 1))
+        (iterate (λ j. turned n s tau j p j q) 0 p (write n d p q zero)))
+
+-- The columns `p` and `q` of the vectors are turned, in the first `m` rows.
+abbrev pub turned_vectors : ℕ → Float → Float → ℕ → ℕ → ℕ → List Float → List Float
+turned_vectors n s tau p q m = iterate (λ j. turned n s tau j p j q) 0 m
+
+-- One rotation, by the angle of the tangent `t`, that makes the entry `x` in the place `(p, q)` zero
+abbrev pub rotation : ℕ → ℕ → ℕ → Float → Float → Sweeping → Sweeping
+rotation n p q x t s =
+    let sine = t ✕ cosine t in
+    let tau = sine ÷ (one ⊞ cosine t) in
+    let h = t ✕ x in
+    record {
+      cells = turned_cells n sine tau p q s.cells;
+      v = turned_vectors n sine tau p q n s.v;
+      d = more_at q h (less_at p h s.d);
+      b = s.b;
+      z = more_at q h (less_at p h s.z);
+      rotations = s.rotations + 1 }
+
+-- The step of the pair `(p, q)`. After three sweeps, an entry that both values hide becomes zero without a rotation.
+-- An entry that is not above `limit` stays.
+abbrev pub pair_step : ℕ → ℕ → Float → ℕ → ℕ → Sweeping → Sweeping
+pair_step n i limit p q s =
+    let x = entry n s.cells p q in
+    let g = hundred ✕ abs x in
+    let dp = get_or s.d p zero in
+    let dq = get_or s.d q zero in
+    cond (not (ltb i 3) && hides dp g && hides dq g)
+      (record { cells = write n s.cells p q zero; v = s.v; d = s.d; b = s.b; z = s.z; rotations = s.rotations })
+      (cond (lt limit (abs x)) (rotation n p q x (tangent (dq ⊟ dp) g x) s) s)
+
+abbrev pub limit_of : ℕ → ℕ → Float → Float
+limit_of n i sum = cond (ltb i 3) ((fifth ✕ sum) ÷ of_int binary64 (pos (n * n))) zero
+
+-- The pairs of the first `m` rows, row by row
+abbrev pub row_pairs : ℕ → ℕ → Float → ℕ → ℕ → Sweeping → Sweeping
+row_pairs n i limit p m = iterate (pair_step n i limit p) (p + 1) m
+
+abbrev pub all_pairs : ℕ → ℕ → Float → ℕ → Sweeping → Sweeping
+all_pairs n i limit m = iterate (λ p. row_pairs n i limit p (n - (p + 1))) 0 m
+
+abbrev pub sums : List Float → List Float → List Float
+sums [] z = []
+sums (x ∷ b) [] = []
+sums (x ∷ b) (y ∷ z) = (x ⊞ y) ∷ sums b z
+
+-- The end of a sweep: the values are the ones before it plus their changes.
+abbrev pub settled : ℕ → Sweeping → Sweeping
+settled n s = record { cells = s.cells; v = s.v; d = sums s.b s.z; b = sums s.b s.z; z = replicate n zero; rotations = s.rotations }
+
+-- The sweep number `i`
+abbrev pub sweep : ℕ → ℕ → Sweeping → Sweeping
+sweep n i s = settled n (all_pairs n i (limit_of n i (off n s.cells)) n s)
+
+-- The first `m` entries of the diagonal, and zeros
+abbrev pub diagonal : ℕ → List Float → ℕ → List Float
+diagonal n d m = iterate (λ r l. set l r (entry n d r r)) 0 m (replicate n zero)
+
+-- The state after `i` sweeps, from the matrix `a` and the vectors `e`, which are the columns of the identity
+abbrev pub after : Matrix → Matrix → ℕ → Sweeping
+after a e i = iterate (sweep a.rows) 0 i (record {
+    cells = a.«data»; v = e.«data»; d = diagonal a.rows a.«data» a.rows; b = diagonal a.rows a.«data» a.rows;
+    z = replicate a.rows zero; rotations = 0 })
+
+-- The sum above the diagonal after `i` sweeps
+abbrev pub off_after : Matrix → Matrix → ℕ → Float
+off_after a e i = off a.rows (after a e i).cells
+
+-- The vectors after `i` sweeps
+abbrev pub vectors_after : Matrix → Matrix → ℕ → Matrix → Type 0
+vectors_after a e i v = (v.rows ≡ a.rows) × (v.cols ≡ a.rows) × (v.«data» ≡ (after a e i).v)
+
+-- No sum before the sweep `i` was below 1e-12.
+abbrev pub Unsettled : Matrix → Matrix → ℕ → Type 0
+Unsettled a e i = (k : ℕ) → k < i → lt (off_after a e k) eff_zero ≡ false

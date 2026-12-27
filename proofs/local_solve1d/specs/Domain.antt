@@ -1,14 +1,20 @@
--- The first call of a solve, and the domain of the solver.
-from Rattle.local_solve1d.specs.Contracts use Between
-from Rattle.local_solve1d.specs.Formulas use walls
-from Rattle.local_solve1d.types use Walls
+-- The calls and the result of a solve, and the domain of the solver.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.specs.Calls use Among
+from Rattle.local_solve1d.specs.Contracts use Between, ValidWalls
+from Rattle.local_solve1d.specs.Formulas use goal_of, hair, interval_of, two, walls
+from Rattle.local_solve1d.types use Outcome, SolverAlgorithm, Walls
 from Rattle.ranges.specs.Contracts use ValidDomain
-from Rattle.ranges.specs.Formulas use contains, zero as nought
+from Rattle.ranges.specs.Formulas use contains, length, wrapped, zero as nought
 from Rattle.ranges.types use Extent1d, ParamDomain
-from RattleFloats.Ieee use Float, is_nan
+from RattleFloats.Ieee use Float, binary64, fits, is_nan, lt
+from RattleFloats.Support.Numbers use T
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use ◌⊎◌
+from std.Logic use Lift, ◌⊎◌
 from std.Path use ◌≡◌
 
 -- In the domain, or the test `contains` with the tolerance 0 says so.
@@ -24,3 +30,61 @@ Starts {A} P log = (first : A) × (later : List A) × (log ≡ later ++ (first �
 -- A solve calls the function first at a parameter in the domain, also when the guess is not in the domain.
 abbrev pub Enters : {B : Type 0} → ParamDomain → (guess : Float) → List (Float × B) → Type 0
 Enters domain guess = Starts (λ call. ValidDomain domain → is_nan guess ≡ false → Within (walls domain) call.0)
+
+-- 0.5 and 1000, by their bits.
+abbrev pub half : Float
+half = lit 4602678819172646912
+
+abbrev pub thousand : Float
+thousand = lit 4652007308841189376
+
+-- The step to the second guess: a thousandth of the length.
+abbrev pub nudge : Extent1d → Float
+nudge e = Ops.◌/◌ (length e) thousand
+
+-- An end of the domain.
+abbrev pub End : Walls → Float → Type 0
+End (Walls.Wrap e) t = (t ≡ e.min) ⊎ (t ≡ e.max)
+End (Walls.Clamp e) t = (t ≡ e.min) ⊎ (t ≡ e.max)
+End (Walls.Below a) t = t ≡ a
+End (Walls.Above b) t = t ≡ b
+End Walls.Free _ = ⊥
+
+-- The parameters that Newton's method uses, for valid walls. A parameter is a double in the domain, or an end of it, or a NaN; or `wrap` gave it; or
+-- it is the second guess, one `nudge` below the first guess; or it is a part `g` of the way between two of these parameters,
+-- with `g` not below 0 and not above 0.99; or it is the middle of two of them, in one of the two forms of the code. Thus only
+-- the rounding or an overflow in one of these formulas can give a parameter outside the domain.
+pub data Placed (bounds : Walls) : Float → Type 0 where
+  inside : (t : Float) → T (fits binary64 t) → Within bounds t → Placed bounds t
+  at_end : (t : Float) → End bounds t → Placed bounds t
+  no_number : (t : Float) → is_nan t ≡ true → Placed bounds t
+  wraps : (e : Extent1d) (t : Float) → bounds ≡ Walls.Wrap e → Placed bounds (wrapped e.min e.max t)
+  nudged : (e : Extent1d) (t : Float) → T (fits binary64 t) → interval_of bounds ≡ Some e → Within bounds t ⊎ (is_nan t ≡ true)
+      → contains e (Ops.◌+◌ t (nudge e)) nought ≡ false → Placed bounds (Ops.◌-◌ t (nudge e))
+  part_way : (a b g : Float) → Placed bounds a → Placed bounds b → lt g nought ≡ false → lt hair g ≡ false
+      → Placed bounds (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+  half_way : (a b : Float) → Placed bounds a → Placed bounds b → Placed bounds (Ops.◌*◌ half (Ops.◌+◌ a b))
+  middle : (a b : Float) → Placed bounds a → Placed bounds b → Placed bounds (Ops.◌/◌ (Ops.◌+◌ a b) two)
+
+-- The promise for a parameter. It is for Newton's method: with a goal, the search with Brent's method can go over the ends by
+-- a small step.
+abbrev pub Allowed : Walls → SolverAlgorithm → Float → Type 0
+Allowed bounds algorithm t = goal_of algorithm ≡ None → ValidWalls bounds → Placed bounds t
+
+-- The calls of `post`, with the property `P` for each parameter.
+abbrev pub placing {ℓ} : {State Out : Type 0} (post : State → Float → Out → State → Type ℓ) (P : Float → Type 0)
+    → State → Float → Out → State → Type ℓ
+placing post P before t answer after = post before t answer after × Lift {0, ℓ} (P t)
+
+-- Each parameter of the samples has the property `P`.
+abbrev pub Sampled : (P : Float → Type 0) → List (Float × Float) → Type 0
+Sampled P start = (t v : Float) → Among (λ sample. sample ≡ (t, v)) start → P t
+
+abbrev pub Ending : {E : Type 0} (P : Float → Type 0) → Result (Outcome Float) (solve-SolveError E) → Type 0
+Ending P (Ok (Outcome.Root t)) = P t
+Ending P (Ok (Outcome.Best t)) = P t
+Ending P (Err _) = Unit {0}
+
+-- The result of a solve in `domain` has the promise of `Allowed`.
+abbrev pub Lands : {E : Type 0} → ParamDomain → SolverAlgorithm → Result (Outcome Float) (solve-SolveError E) → Type 0
+Lands domain algorithm result = Ending (Allowed (walls domain) algorithm) result

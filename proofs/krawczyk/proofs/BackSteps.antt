@@ -1,0 +1,113 @@
+-- The back substitution, from the facts that its loops keep.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use
+    Compares, CountsDown, Counting, Lifted, Limits, Precedes, Skips, SkipsThenYields, Steps, Yields, YieldsFirstRef, Zipping, Zips
+from Rattle.krawczyk.specs.Elimination use back, minus, nth, row_at
+from RattleFloats.Ieee use Float, binary64, div, mul, sub
+from RattleOwnership.References use RefValue
+from native.List use drop, drop-nil, length, set, take, take-nil
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Pairs : Type 0
+Pairs = Zipping (List Float) (List Float)
+
+abbrev pub Pair : Type 0
+Pair = RefValue Float × RefValue Float
+
+-- What the pairs that are left take from `v`
+abbrev pub owed : (v : Float) → Counting (Counting Pairs) → Float
+owed v it = minus v (drop it.count (take it.source.count it.source.source.left)) (drop it.count it.source.source.right)
+
+minus_nil : (v : Float) (row : List Float) → minus v row [] ≡ v
+minus_nil v [] = refl
+minus_nil v (_ ∷ _) = refl
+
+mod _ {ℓ} where
+  abbrev pub Four : Steps {ℓ} (Counting Pairs) Pair
+  Four = Limits (Zips (Lifted YieldsFirstRef) (Lifted YieldsFirstRef))
+
+  one : (n : ℕ) (v : Float) (it after : Counting Pairs) (x : Pair) → Four it (some x) after
+      → (take it.count it.source.left ≡ x.0.now ∷ take after.count after.source.left)
+        × (it.source.right ≡ x.1.now ∷ after.source.right)
+  one n v it after x (inl (_, bad, _)) = absurd (grind only (bad))
+  one n v it after x (inr ((l, r), less)) =
+      let more : it.count ≡ suc after.count = omega only (less) in
+      (ap₂ (λ c row. take c row) more l.lower, r.lower)
+
+  passed : (v : Float) (it after : Counting Pairs) (xs : List Pair) → Yields Four it xs after
+      → minus v (drop (length xs) (take it.count it.source.left)) (drop (length xs) it.source.right)
+        ≡ minus v (take after.count after.source.left) after.source.right
+  passed v it after [] is = ap (λ s. minus v (take s.count s.source.left) s.source.right) is.lower
+  passed v it after (x ∷ xs) (next, step, others) =
+      let (l, r) = one 0 v it next x step in
+      ap₂ (λ a b. minus v (drop (suc (length xs)) a) (drop (suc (length xs)) b)) l r ∙ passed v next after xs others
+
+  stopped : (n : ℕ) (v : Float) (it after : Counting Pairs) → Four it none after
+      → minus v (drop n (take it.count it.source.left)) (drop n it.source.right) ≡ v
+  stopped n v it after (inl (is, _, _)) =
+      ap (λ row. minus v row (drop n it.source.right)) (ap (λ c. drop n (take c it.source.left)) is ∙ drop-nil n)
+  stopped n v it after (inr (inl (l, _), _)) =
+      ap (λ row. minus v row (drop n it.source.right)) (ap (λ row. drop n (take it.count row)) l.lower.0 ∙ ap (drop n) (take-nil it.count) ∙ drop-nil n)
+  stopped n v it after (inr (inr (_, _, r), _)) =
+      ap (λ row. minus v (drop n (take it.count it.source.left)) row) (ap (drop n) r.lower.0 ∙ drop-nil n) ∙ minus_nil v _
+
+  ran_out : (n : ℕ) (v : Float) (it after : Counting Pairs) (xs : List Pair) (next : Counting Pairs)
+      → Yields Four it xs next → Four next none after → length xs ≤ n
+      → minus v (drop n (take it.count it.source.left)) (drop n it.source.right) ≡ v
+  ran_out n v it after [] next is last few =
+      stopped n v it after (subst (λ s. Four s none after) (sym is.lower) last)
+  ran_out zero v it after (x ∷ xs) next _ _ few = absurd (omega only (few))
+  ran_out (suc n) v it after (x ∷ xs) next (then_, step, others) last few =
+      let (l, r) = one 0 v it then_ x step in
+      ap₂ (λ a b. minus v (drop (suc n) a) (drop (suc n) b)) l r
+        ∙ ran_out n v then_ after xs next others last (omega only (few))
+
+  pub next_owed : (v : Float) (it after : Counting (Counting Pairs)) (x : Pair) (v' : Float)
+      → Skips Four it (some x) after
+      → v' ≡ sub binary64 v (mul binary64 x.0.now x.1.now)
+      → owed v it ≡ owed v' after
+  next_owed v it after x v' ((xs, (next, all, step), long), zero_) is =
+      let (l, r) = one 0 v next after.source x step in
+      ap (λ n. minus v (drop n (take it.source.count it.source.source.left)) (drop n it.source.source.right)) (sym long)
+        ∙ passed v it.source next xs all
+        ∙ ap₂ (λ a b. minus v a b) l r
+        ∙ ap (λ w. minus w (take after.source.count after.source.source.left) after.source.source.right) (sym is)
+        ∙ sym (ap (λ n. minus v' (drop n (take after.source.count after.source.source.left)) (drop n after.source.source.right)) zero_)
+
+  pub last_owed : (v : Float) (it after : Counting (Counting Pairs)) (result : Option Pair)
+      → Skips Four it result after → result ≡ none → owed v it ≡ v
+  last_owed v it after result step is =
+      go (subst (λ r. Skips Four it r after) is step)
+    where
+      go : Skips Four it none after → owed v it ≡ v
+      go ((xs, (next, all, last), few), _) = ran_out it.count v it.source after.source xs next all last few
+
+pub one_back : (a : List (List Float)) (k n c : ℕ) (row y new : List Float) (v₀ v d : Float)
+    → c ≡ 3 - n → row ≡ row_at a c → y ≡ back a k n → v₀ ≡ nth row (4 + k)
+    → v ≡ minus v₀ (drop (suc c) (take 4 row)) (drop (suc c) y) → d ≡ nth row c
+    → new ≡ set y c (div binary64 v d)
+    → new ≡ back a k (suc n)
+unfolding back
+one_back a k n c row y new v₀ v d at is_row is_y is_v₀ is_v is_d is =
+    is ∙ ap₂ (λ v d. set y c (div binary64 v d)) (is_v ∙ ap (λ v. minus v (drop (suc c) (take 4 row)) (drop (suc c) y)) is_v₀) is_d
+      ∙ ap (of_y c row) is_y ∙ ap (λ row. of_y c row (back a k n)) is_row
+      ∙ ap (λ c. of_y c (row_at a c) (back a k n)) at
+  where
+    of_y : ℕ → List Float → List Float → List Float
+    of_y c row y = set y c (div binary64 (minus (nth row (4 + k)) (drop (suc c) (take 4 row)) (drop (suc c) y)) (nth row c))
+
+-- What the range of the rows gives from its end
+pub from_end {ℓ} : {R : Type 0} (start end : R → ℕ) (it after : R) (result : Option ℕ) (c : ℕ)
+    → Lifted {ℓ} (λ before it after. CountsDown Compares Precedes (start before) (end before) it (start after) (end after)) it result after
+    → result ≡ some c → (suc c ≡ end it) × (start after ≡ start it) × (end after ≡ c)
+from_end start end it after none c step is = absurd (grind only (is))
+from_end start end it after (some x) c step is = (grind only (is, step.lower), grind only (step.lower), grind only (is, step.lower))
+
+pub at_front {ℓ} : {R : Type 0} (start end : R → ℕ) (it after : R) (result : Option ℕ)
+    → Lifted {ℓ} (λ before it after. CountsDown Compares Precedes (start before) (end before) it (start after) (end after)) it result after
+    → result ≡ none → end it ≤ start it
+at_front start end it after none step is = omega only (step.lower)
+at_front start end it after (some x) step is = absurd (grind only (is))

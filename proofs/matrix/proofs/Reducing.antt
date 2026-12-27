@@ -1,0 +1,121 @@
+-- The loops of `lu_decompose` against the formulas of `specs/Elimination.antt`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Ok, Result
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌
+from Rattle.errors.types use NumError
+from Rattle.matrix.specs use Read, Written, tiny
+from Rattle.matrix.specs.Elimination use
+    Reduction, Search, divided_by_pivot, entry, firm, exchange, exchanged, iterate, less_products, look, lower_part, reduce_column, reduced, scale_below, searched,
+    upper_part, with_pivot, write
+from Rattle.matrix.types use Matrix
+from Rattle.vectors.specs.Formulas use eff_zero, zero as nought
+from RattleFloats.Ieee use Float, le, lt
+from native.Bool use eqb
+from native.List use get_or, set
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The state before column `k`
+abbrev pub ReducedTo : Matrix → ℕ → Matrix → List Float → List ℕ → Bool → Type 0
+ReducedTo a k m scale index near =
+    record { cells = m.«data»; scale = scale; index = index; near_singular = near } ≡ reduced a k
+
+-- One more step of a loop that started at `from`
+pub iterate_next : {S : Type 0} → (step : ℕ → S → S) (from k : ℕ) (s : S) → from ≤ k
+    → iterate step from ((k + 1) - from) s ≡ step k (iterate step from (k - from) s)
+iterate_next step from k s low =
+    let more : (k + 1) - from ≡ suc (k - from) = omega only low in
+    let here : from + (k - from) ≡ k = omega only low in
+    ap (λ n. iterate step from n s) more ∙ ap (λ i. step i (iterate step from (k - from) s)) here
+
+pub iterate_none : {S : Type 0} → (step : ℕ → S → S) (from : ℕ) (s : S) → s ≡ iterate step from (from - from) s
+iterate_none step from s = let none : zero ≡ from - from = omega in ap (λ n. iterate step from n s) none
+
+pub iterate_up : {S : Type 0} → (step : ℕ → S → S) (k : ℕ) (s : S) → iterate step 0 (k + 1) s ≡ step k (iterate step 0 k s)
+iterate_up step k s =
+    let more : k + 1 ≡ suc k = omega in
+    let here : 0 + k ≡ k = omega in
+    ap (λ n. iterate step 0 n s) more ∙ ap (λ i. step i (iterate step 0 k s)) here
+
+pub read_entry : (n : ℕ) (m : Matrix) (r c : ℕ) {result : Result Float NumError} {x : Float} → m.cols ≡ n → Read m r c result → result ≡ Ok x
+    → x ≡ entry n m.«data» r c
+read_entry n m r c cols read is = (subst (Read m r c) is read).2 ∙ ap (λ w. entry w m.«data» r c) cols
+
+pub written_entry : (n : ℕ) (a b : Matrix) (r c : ℕ) (x : Float) → a.cols ≡ n → Written a r c x b → b.«data» ≡ write n a.«data» r c x
+written_entry n a b r c x cols new = new.2 ∙ ap (λ w. write w a.«data» r c x) cols
+
+pub products_next : (n : ℕ) (d : List Float) (r c k : ℕ) {s x y : Float} → s ≡ less_products n d r c k → x ≡ entry n d r k → y ≡ entry n d k c
+    → s ⊟ x ✕ y ≡ less_products n d r c (k + 1)
+products_next n d r c k old one two =
+    (λ i. old i ⊟ one i ✕ two i) ∙ sym (iterate_up (λ k s. s ⊟ entry n d r k ✕ entry n d k c) k (entry n d r c))
+
+pub upper_next : (n c r : ℕ) (first d new : List Float) (x : Float) → d ≡ upper_part n c r first → x ≡ less_products n d r c r
+    → new ≡ write n d r c x → new ≡ upper_part n c (r + 1) first
+upper_next n c r first d new x old sum is =
+    is ∙ ap (write n d r c) sum ∙ ap (λ d. write n d r c (less_products n d r c r)) old
+    ∙ sym (iterate_up (λ r d. write n d r c (less_products n d r c r)) r first)
+
+pub look_next : (n : ℕ) (scale : List Float) (c r : ℕ) (first : List Float) (s new : Search) → c ≤ r
+    → s ≡ lower_part n scale c (r - c) first → new ≡ look n scale c r s → new ≡ lower_part n scale c ((r + 1) - c) first
+look_next n scale c r first s new low old is =
+    is ∙ ap (look n scale c r) old ∙ sym (iterate_next (look n scale c) c r _ low)
+
+pub exchange_next : (n l c k : ℕ) (first d mid new : List Float) → d ≡ exchange n l c k first → mid ≡ write n d l k (entry n d c k)
+    → new ≡ write n mid c k (entry n d l k) → new ≡ exchange n l c (k + 1) first
+exchange_next n l c k first d mid new old one two =
+    two ∙ ap (λ m. write n m c k (entry n d l k)) one
+    ∙ ap (λ d. write n (write n d l k (entry n d c k)) c k (entry n d l k)) old
+    ∙ sym (iterate_up (λ k d. write n (write n d l k (entry n d c k)) c k (entry n d l k)) k first)
+
+pub scale_next : (n c r : ℕ) (inverse : Float) (first d new : List Float) → c + 1 ≤ r → d ≡ scale_below n c inverse (r - (c + 1)) first
+    → new ≡ write n d r c (entry n d r c ✕ inverse) → new ≡ scale_below n c inverse ((r + 1) - (c + 1)) first
+scale_next n c r inverse first d new low old is =
+    is ∙ ap (λ d. write n d r c (entry n d r c ✕ inverse)) old
+    ∙ sym (iterate_next (λ r d. write n d r c (entry n d r c ✕ inverse)) (c + 1) r first low)
+
+-- The parts of one column together
+pub column_next : (a : Matrix) (n c : ℕ) (s : Reduction) (mid : List Float) (found : Search) (swapped pivoted done scale : List Float)
+    (index : List ℕ) (near : Bool) → a.rows ≡ n → s ≡ reduced a c
+    → mid ≡ upper_part n c c s.cells → found ≡ lower_part n s.scale c (n - c) mid → swapped ≡ exchanged n c found
+    → scale ≡ cond (eqb c found.at) s.scale (set s.scale found.at (get_or s.scale c nought)) → index ≡ set s.index c found.at
+    → pivoted ≡ with_pivot n c swapped → near ≡ cond (tiny (entry n swapped c c)) true s.near_singular
+    → done ≡ divided_by_pivot n c pivoted
+    → record { cells = done; scale = scale; index = index; near_singular = near } ≡ reduced a (c + 1)
+column_next a n c s mid found swapped pivoted done scale index near rows old one two three four five six seven eight =
+    let look : found ≡ searched n c s = two ∙ ap (lower_part n s.scale c (n - c)) one in
+    let swap : swapped ≡ exchanged n c (searched n c s) = three ∙ ap (exchanged n c) look in
+    let new_cells : done ≡ (reduce_column n c s).cells = eight ∙ ap (divided_by_pivot n c) (six ∙ ap (with_pivot n c) swap) in
+    let new_scale : scale ≡ (reduce_column n c s).scale =
+      four ∙ ap (λ l. cond (eqb c l) s.scale (set s.scale l (get_or s.scale c nought))) (ap (λ f. f.at) look) in
+    let new_index : index ≡ (reduce_column n c s).index = five ∙ ap (λ f. set s.index c f.at) look in
+    let new_near : near ≡ (reduce_column n c s).near_singular = seven ∙ ap (λ d. cond (tiny (entry n d c c)) true s.near_singular) swap in
+    let step : record { cells = done; scale = scale; index = index; near_singular = near } ≡ reduce_column n c s =
+      λ i. record { cells = new_cells i; scale = new_scale i; index = new_index i; near_singular = new_near i } in
+    step ∙ ap (λ n. reduce_column n c s) (sym rows) ∙ ap (reduce_column a.rows c) old ∙ sym (iterate_up (reduce_column a.rows) c _)
+
+pub not_equal : (a b : ℕ) → (a ≡ b → ⊥) → eqb a b ≡ false
+not_equal a b other = grind only (other)
+
+pub is_equal : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+is_equal a b one = grind only (one)
+
+pub look_parts : (big size : Float) (at r : ℕ) (new_big : Float) (new_at : ℕ)
+    → ((le big size ≡ true) × (new_big ≡ size) × (new_at ≡ r)) ⊎ ((le big size ≡ false) × (new_big ≡ big) × (new_at ≡ at))
+    → (new_big ≡ cond (le big size) size big) × (new_at ≡ cond (le big size) r at)
+look_parts big size at r new_big new_at (inl (is, one, two)) =
+    (one ∙ ap (λ b. cond b size big) (sym is), two ∙ ap (λ b. cond b r at) (sym is))
+look_parts big size at r new_big new_at (inr (is, one, two)) =
+    (one ∙ ap (λ b. cond b size big) (sym is), two ∙ ap (λ b. cond b r at) (sym is))
+
+pub firm_up : (x : Float) → tiny x ≡ true → lt nought x ≡ true → eff_zero ≡ firm x
+firm_up x small up = ap (λ b. cond b eff_zero (neg eff_zero)) (sym up) ∙ ap (λ b. cond b (cond (lt nought x) eff_zero (neg eff_zero)) x) (sym small)
+
+pub firm_down : (x : Float) → tiny x ≡ true → lt nought x ≡ false → neg eff_zero ≡ firm x
+firm_down x small down = ap (λ b. cond b eff_zero (neg eff_zero)) (sym down) ∙ ap (λ b. cond b (cond (lt nought x) eff_zero (neg eff_zero)) x) (sym small)
+
+pub small_size : (x : Float) → lt (abs x) eff_zero ≡ tiny x
+small_size x = grind

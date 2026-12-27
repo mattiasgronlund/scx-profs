@@ -1,0 +1,409 @@
+-- For a bounded domain and Newton's method, each call and the result are in the domain, or they are a NaN.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.errors.types use solve-SolveError
+from Rattle.local_solve1d.specs.Calls use Calls, Each
+from Rattle.local_solve1d.specs.Domain use Allowed, Ending, Lands, Placed, Within, half, nudge, placing, thousand
+from Rattle.local_solve1d.specs.Formulas use goal_of, hair, two, walls
+from Rattle.local_solve1d.specs.Solver use Also, Solves
+from Rattle.local_solve1d.types use Outcome, SolverAlgorithm, Walls
+from Rattle.ranges.specs.Contracts use ValidDomain
+from Rattle.ranges.specs.Formulas use contains, length, zero as nought
+from Rattle.ranges.types use Extent1d, ParamDomain
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, le, lt, nan, round
+from RattleGenerated.Prelude use Err, None, Ok, Result
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-fl, Multiple-neg, Short, fl-val, fl_error_units, fl_of_Multiple, fl_scaled, val_units, zero_or_step
+from RattleFloats.Proofs.FloatOps use Gives, InRange, Made, add_made, add_val, div_val, le_iff, lt_iff, mul_val, sub_val, round_gives
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl-fl, fl-neg, fl_error, fl_mono, fl_nonneg, half_unit, reach, step_pos
+from RattleFloats.Solve.Rat use atom, follows, lin, ring, alike, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, step, underflow_error, unit_error, val
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Nan use is_nan-add, is_nan-div, is_nan-mul, is_nan-sub
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, sub-fits
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul_nonneg, ℚ_algebra, ≤_dec
+from reals.Solver.Order use abs_of_nonneg, mul_mono
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The formulas, on rational numbers
+
+abbrev round_to : ℚ → ℚ
+round_to = fl binary64
+
+abbrev Units : ℚ → Type 0
+Units = Multiple binary64 0
+
+-- A part of a rounded distance, rounded, is not more than the distance.
+shrinks : (whole g : ℚ) → Units whole → 𝟘 ≤ whole → 𝟘 ≤ g → g ≤ 99 // 100 + 1 // 1000
+    → (𝟘 ≤ round_to (g * round_to whole)) × (round_to (g * round_to whole) ≤ whole)
+shrinks whole g units up low high =
+    let d = round_to whole in
+    let d_up : 𝟘 ≤ d = fl_nonneg binary64 whole up in
+    let part_up : 𝟘 ≤ g * d = mul_nonneg g d low d_up in
+    let part_most : g * d ≤ (99 // 100 + 1 // 1000) * d = mul_mono ℚ_algebra g _ d d_up high in
+    ( fl_nonneg binary64 (g * d) part_up
+    , elim (≤_dec (reach binary64 0) whole) [
+        | inl large ↦
+            let near = fl_error_units binary64 whole units in
+            let near' = fl_error binary64 (g * d) in
+            let size = abs_of_nonneg ℚ_algebra whole up in
+            let size' = abs_of_nonneg ℚ_algebra (g * d) part_up in
+            lin (large & near.0 & near'.0 & size & size' & part_most & half_unit binary64 & step_pos binary64 0 & d_up) (reify atom) unfold follows in tt
+        | inr small ↦
+            let same : d ≡ whole = fl_of_Multiple binary64 0 whole units (λ over. small (lin (over & abs_of_nonneg ℚ_algebra whole up) (reify atom) unfold follows in tt)) in
+            lin (fl_mono binary64 (g * d) d (lin (part_most & d_up) (reify atom) unfold follows in tt) & fl-fl binary64 whole & same) (reify atom) unfold follows in tt
+      ] )
+
+-- A thousandth of the rounded length, two times, is not more than the length.
+nudge_small : (whole : ℚ) → Units whole → 𝟘 ≤ whole
+    → (𝟘 ≤ round_to (round_to whole * (1 // 1000))) × (nat 2 * round_to (round_to whole * (1 // 1000)) ≤ whole)
+nudge_small whole units up =
+    let d = round_to whole in
+    let d_up : 𝟘 ≤ d = fl_nonneg binary64 whole up in
+    let part_up : 𝟘 ≤ d * (1 // 1000) = lin d_up (reify atom) unfold follows in tt in
+    let q = round_to (d * (1 // 1000)) in
+    let q_up : 𝟘 ≤ q = fl_nonneg binary64 _ part_up in
+    let near = fl_error_units binary64 whole units in
+    let near' = fl_error binary64 (d * (1 // 1000)) in
+    let size = abs_of_nonneg ℚ_algebra whole up in
+    let size' = abs_of_nonneg ℚ_algebra (d * (1 // 1000)) part_up in
+    let size'' = abs_of_nonneg ℚ_algebra q q_up in
+    ( q_up
+    , elim (zero_or_step binary64 0 q (Multiple-fl binary64 _)) [
+        | inl none ↦ lin (none & up) (reify atom) unfold follows in tt
+        | inr some ↦ lin (some & near.0 & near'.0 & size & size' & size'' & half_unit binary64 & up & d_up) (reify atom) unfold follows in tt
+      ] )
+
+mod _ (low high : ℚ) (low_same : round_to low ≡ low) (high_same : round_to high ≡ high) where
+
+  abbrev In : ℚ → Type 0
+  In x = (low ≤ x) × (x ≤ high)
+
+  rounded_in : (x : ℚ) → In x → In (round_to x)
+  rounded_in x (up, down) =
+      ( lin (fl_mono binary64 low x up & low_same) (reify atom) unfold follows in tt
+      , lin (fl_mono binary64 x high down & high_same) (reify atom) unfold follows in tt )
+
+  part_in : (a b g : ℚ) → Units a → Units b → In a → In b → 𝟘 ≤ g → g ≤ 99 // 100 + 1 // 1000
+      → In (a + round_to (g * round_to (b - a)))
+  part_in a b g units_a units_b in_a in_b up down = elim (≤_dec a b) [
+      | inl ahead ↦
+          let units : Units (b - a) = subst Units (lin tt (reify atom) unfold follows in tt) (Multiple-add binary64 0 b (neg a) units_b (Multiple-neg binary64 0 a units_a)) in
+          let (least, most) = shrinks (b - a) g units (lin ahead (reify atom) unfold follows in tt) up down in
+          (lin (least & in_a.0) (reify atom) unfold follows in tt, lin (most & in_b.1) (reify atom) unfold follows in tt)
+      | inr behind ↦
+          let units : Units (a - b) = subst Units (lin tt (reify atom) unfold follows in tt) (Multiple-add binary64 0 a (neg b) units_a (Multiple-neg binary64 0 b units_b)) in
+          let (least, most) = shrinks (a - b) g units (lin behind (reify atom) unfold follows in tt) up down in
+          let turned : round_to (b - a) ≡ neg (round_to (a - b)) = ap round_to {x = b - a} {y = neg (a - b)} (lin tt (reify atom) unfold follows in tt) ∙ fl-neg binary64 (a - b) in
+          let turned' : round_to (g * round_to (b - a)) ≡ neg (round_to (g * round_to (a - b))) =
+              ap (λ d. round_to (g * d)) turned ∙ ap round_to {x = g * neg (round_to (a - b))} {y = neg (g * round_to (a - b))} (ring (reify atom) unfold alike in tt) ∙ fl-neg binary64 (g * round_to (a - b)) in
+          (lin (most & turned' & in_b.0) (reify atom) unfold follows in tt, lin (least & turned' & in_a.1) (reify atom) unfold follows in tt)
+    ]
+
+-- The product of a part and a rounded distance is in the range when the distance is.
+product_room : (whole g most : ℚ) → 𝟘 ≤ g → g ≤ 99 // 100 + 1 // 1000 → neg most ≤ round_to whole → round_to whole ≤ most → 𝟘 ≤ most
+    → (neg most ≤ g * round_to whole) × (g * round_to whole ≤ most)
+product_room whole g most up down least top some =
+    let one = mul_mono ℚ_algebra (neg most) (round_to whole) g up least in
+    let two' = mul_mono ℚ_algebra (round_to whole) most g up top in
+    let three = mul_mono ℚ_algebra g _ most some down in
+    (lin (one & three & some) (reify atom) unfold follows in tt, lin (two' & three & some) (reify atom) unfold follows in tt)
+
+-- ---- The formulas, on doubles
+
+hair_is : IsFinite hair × (val hair ≡ 4458563631096791 // 4503599627370496)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌
+hair_is = (tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+half_is : IsFinite half × (val half ≡ 1 // 2)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌
+half_is = (tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+two_is : IsFinite two × (val two ≡ nat 2)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌
+two_is = (tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+thousand_is : IsFinite thousand × (val thousand ≡ nat 1000)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌
+thousand_is = (tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+inverses : (inv (nat 2) ≡ 1 // 2) × (inv (nat 1000) ≡ 1 // 1000)
+unfolding inv nat ◌≤◌ reals.Rational.Rat.leb ◌//◌
+inverses = (ℚ_algebra.≤_antisymm _ _ tt tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+two_inverse : inv (val two) ≡ 1 // 2
+two_inverse = ap inv two_is.1 ∙ inverses.0
+
+thousand_inverse : inv (val thousand) ≡ 1 // 1000
+thousand_inverse = ap inv thousand_is.1 ∙ inverses.1
+
+nought_is : IsFinite nought × (val nought ≡ 𝟘)
+unfolding val ◌≤◌ reals.Rational.Rat.leb ◌//◌
+nought_is = (tt, ℚ_algebra.≤_antisymm _ _ tt tt)
+
+abbrev pub Good : Float → Type 0
+Good x = IsFinite x × T (fits binary64 x)
+
+gives : (r : Float) (x : ℚ) → Made binary64 r x → IsFinite r → val r ≡ round_to x
+gives r x (s, a, c, positive, result, value) finite =
+    (subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s a c positive) (inr finite)).1
+
+of_test : {b : Bool} → T b → b ≡ true
+of_test {b = true} _ = refl
+of_test {b = false} never = absurd never
+
+-- Two times a double, without an overflow.
+doubled : (x : Float) → Good x → IsFinite (Ops.◌+◌ x x) → (round_to (val x + val x) ≡ val x + val x) × InRange binary64 (val x + val x)
+doubled x good finite =
+    let twice : val x + val x ≡ nat (2 ^ 1) * val x = ring (reify atom) unfold alike in tt in
+    let same : round_to (val x + val x) ≡ val x + val x = subst⁻¹ (λ v. round_to v ≡ v) twice (fl_scaled binary64 x good.1 good.0 1) in
+    let is : val (Ops.◌+◌ x x) ≡ val x + val x = gives _ _ (add_made binary64 x x good.0 good.0) finite ∙ same in
+    (same, subst (InRange binary64) is (Good_in_range (Ops.◌+◌ x x) (finite, add-fits binary64 x x)))
+
+finite_number : (x : Float) → IsFinite x → NotNan x
+finite_number (fin _ _ _) _ = tt
+finite_number _ never = absurd never
+
+-- A part `g` that is not below 0 and not above 0.99 is a double from 0 to 0.99, or a NaN.
+part_is : (g : Float) → lt g nought ≡ false → lt hair g ≡ false
+    → (IsFinite g × (𝟘 ≤ val g) × (val g ≤ 99 // 100 + 1 // 1000)) ⊎ (is_nan g ≡ true)
+part_is (nan _ _ _) _ _ = inr refl
+part_is (inf false) _ over = absurd (grind_qf only over)
+part_is (inf true) under _ = absurd (grind_qf only under)
+part_is (fin s m e) under over =
+    let g = fin s m e in
+    let least = (le_iff nought g nought_is.0 tt).0 (le_of_not-lt g nought tt tt (grind_qf only under)) in
+    let most = (le_iff g hair tt hair_is.0).0 (le_of_not-lt hair g tt tt (grind_qf only over)) in
+    inl (tt, lin (least & nought_is.1) (reify atom) unfold follows in tt, lin (most & hair_is.1) (reify atom) unfold follows in tt)
+
+nan_sum : (x y : Float) → (is_nan x ≡ true) ⊎ (is_nan y ≡ true) → is_nan (Ops.◌+◌ x y) ≡ true
+nan_sum x y (inl is) = grind only (is_nan-add binary64 x y, is)
+nan_sum x y (inr is) = grind only (is_nan-add binary64 x y, is)
+
+nan_difference : (x y : Float) → (is_nan x ≡ true) ⊎ (is_nan y ≡ true) → is_nan (Ops.◌-◌ x y) ≡ true
+nan_difference x y (inl is) = grind only (is_nan-sub binary64 x y, is)
+nan_difference x y (inr is) = grind only (is_nan-sub binary64 x y, is)
+
+nan_product : (x y : Float) → (is_nan x ≡ true) ⊎ (is_nan y ≡ true) → is_nan (Ops.◌*◌ x y) ≡ true
+nan_product x y (inl is) = grind only (is_nan-mul binary64 x y, is)
+nan_product x y (inr is) = grind only (is_nan-mul binary64 x y, is)
+
+nan_quotient : (x y : Float) → is_nan x ≡ true → is_nan (Ops.◌/◌ x y) ≡ true
+nan_quotient x y is = grind only (is_nan-div binary64 x y, is)
+
+mod _ (e : Extent1d) (low_good : Good e.min) (high_good : Good e.max) (order : val e.min ≤ val e.max)
+    (low_room : IsFinite (Ops.◌+◌ e.min e.min)) (high_room : IsFinite (Ops.◌+◌ e.max e.max)) where
+
+  abbrev L : ℚ
+  L = val e.min
+
+  abbrev H : ℚ
+  H = val e.max
+
+  abbrev Here : Float → Type 0
+  Here t = Good t × (L ≤ val t) × (val t ≤ H)
+
+  abbrev Kept : Float → Type 0
+  Kept t = Here t ⊎ (is_nan t ≡ true)
+
+  low_same : round_to L ≡ L
+  low_same = fl-val binary64 e.min low_good.1 low_good.0
+
+  high_same : round_to H ≡ H
+  high_same = fl-val binary64 e.max high_good.1 high_good.0
+
+  -- No sum or difference of two numbers of the interval is out of the range.
+  room : (x : ℚ) → neg (H - L) ≤ x → x ≤ H - L → InRange binary64 x
+  room x least most =
+      let a = (doubled e.min low_good low_room).1 in
+      let b = (doubled e.max high_good high_room).1 in
+      (lin (least & a.0 & b.1 & order) (reify atom) unfold follows in tt, lin (most & a.0 & b.1 & order) (reify atom) unfold follows in tt)
+
+  room_in : (x : ℚ) → L ≤ x → x ≤ H → InRange binary64 x
+  room_in x least most =
+      let a = Good_in_range e.min low_good in
+      let b = Good_in_range e.max high_good in
+      (lin (least & a.0) (reify atom) unfold follows in tt, lin (most & b.1) (reify atom) unfold follows in tt)
+
+  here_of : (t : Float) (x : ℚ) → T (fits binary64 t) → HasVal t (round_to x) → L ≤ x → x ≤ H → Here t
+  here_of t x held is least most =
+      let (up, down) = rounded_in L H low_same high_same x (least, most) in
+      ((is.0, held), lin (up & is.1) (reify atom) unfold follows in tt, lin (down & is.1) (reify atom) unfold follows in tt)
+
+  kept_part : (a b g : Float) → Kept a → Kept b → lt g nought ≡ false → lt hair g ≡ false → Kept (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+  kept_part a b g (inr is) _ _ _ = inr (nan_sum _ _ (inl is))
+  kept_part a b g (inl _) (inr is) _ _ = inr (nan_sum a (Ops.◌*◌ g (Ops.◌-◌ b a)) (inr (nan_product g (Ops.◌-◌ b a) (inr (nan_difference b a (inl is))))))
+  kept_part a b g (inl in_a) (inl in_b) under over = by_part (part_is g under over)
+    where
+      by_part : (IsFinite g × (𝟘 ≤ val g) × (val g ≤ 99 // 100 + 1 // 1000)) ⊎ (is_nan g ≡ true) → Kept (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a)))
+      by_part (inr is) = inr (nan_sum _ _ (inr (nan_product _ _ (inl is))))
+      by_part (inl (finite, up, down)) =
+          let units_a = val_units binary64 a in_a.0.1 in_a.0.0 in
+          let units_b = val_units binary64 b in_b.0.1 in_b.0.0 in
+          let d_is = sub_val binary64 b a in_b.0.0 in_a.0.0 (room _ (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2) (reify atom) unfold follows in tt) (lin (in_a.1 & in_a.2 & in_b.1 & in_b.2) (reify atom) unfold follows in tt)) in
+          let inside = part_in L H low_same high_same (val a) (val b) (val g) units_a units_b (in_a.1, in_a.2) (in_b.1, in_b.2) up down in
+          let p_is = mul_val binary64 g (Ops.◌-◌ b a) finite d_is.0
+                (subst⁻¹ (λ v. InRange binary64 (val g * v)) d_is.1 (product_room _ (val g) (largest binary64) up down (subst (λ v. neg (largest binary64) ≤ v) d_is.1 (Good_in_range _ (d_is.0, sub-fits binary64 b a)).0) (subst (λ v. v ≤ largest binary64) d_is.1 (Good_in_range _ (d_is.0, sub-fits binary64 b a)).1) (//_nonneg _ _))) in
+          let p_same : val (Ops.◌*◌ g (Ops.◌-◌ b a)) ≡ round_to (val g * round_to (val b - val a)) = p_is.1 ∙ ap (λ v. round_to (val g * v)) d_is.1 in
+          let inside' = subst⁻¹ (λ v. (L ≤ val a + v) × (val a + v ≤ H)) p_same inside in
+          inl (here_of (Ops.◌+◌ a (Ops.◌*◌ g (Ops.◌-◌ b a))) (val a + val (Ops.◌*◌ g (Ops.◌-◌ b a))) (add-fits binary64 a (Ops.◌*◌ g (Ops.◌-◌ b a))) (add_val binary64 a (Ops.◌*◌ g (Ops.◌-◌ b a)) in_a.0.0 p_is.0 (room_in _ inside'.0 inside'.1)) inside'.0 inside'.1)
+
+  -- The sum of two numbers of the interval, rounded, is between the doubles of the ends.
+  sum_is : (a b : Float) → Here a → Here b
+      → Good (Ops.◌+◌ a b) × (L + L ≤ val (Ops.◌+◌ a b)) × (val (Ops.◌+◌ a b) ≤ H + H)
+  sum_is a b in_a in_b =
+      let one = doubled e.min low_good low_room in
+      let other = doubled e.max high_good high_room in
+      let v = val a + val b in
+      let least : L + L ≤ v = lin (in_a.1 & in_a.2 & in_b.1 & in_b.2) (reify atom) unfold follows in tt in
+      let most : v ≤ H + H = lin (in_a.1 & in_a.2 & in_b.1 & in_b.2) (reify atom) unfold follows in tt in
+      let is = add_val binary64 a b in_a.0.0 in_b.0.0 (lin (least & one.1.0) (reify atom) unfold follows in tt, lin (most & other.1.1) (reify atom) unfold follows in tt) in
+      ( (is.0, add-fits binary64 a b)
+      , lin (fl_mono binary64 _ _ least & one.0 & is.1) (reify atom) unfold follows in tt
+      , lin (fl_mono binary64 _ _ most & other.0 & is.1) (reify atom) unfold follows in tt )
+
+  kept_half : (a b : Float) → Kept a → Kept b → Kept (Ops.◌*◌ half (Ops.◌+◌ a b))
+  kept_half a b (inr is) _ = inr (nan_product half (Ops.◌+◌ a b) (inr (nan_sum a b (inl is))))
+  kept_half a b (inl _) (inr is) = inr (nan_product half (Ops.◌+◌ a b) (inr (nan_sum a b (inr is))))
+  kept_half a b (inl in_a) (inl in_b) =
+      let s = val (Ops.◌+◌ a b) in
+      let (good, least, most) = sum_is a b in_a in_b in
+      let inside : (L ≤ val half * s) × (val half * s ≤ H) =
+            subst⁻¹ (λ h. (L ≤ h * s) × (h * s ≤ H)) half_is.1 (lin least (reify atom) unfold follows in tt, lin most (reify atom) unfold follows in tt) in
+      inl (here_of (Ops.◌*◌ half (Ops.◌+◌ a b)) (val half * s) (mul-fits binary64 half (Ops.◌+◌ a b)) (mul_val binary64 half (Ops.◌+◌ a b) half_is.0 good.0 (room_in _ inside.0 inside.1)) inside.0 inside.1)
+
+  kept_middle : (a b : Float) → Kept a → Kept b → Kept (Ops.◌/◌ (Ops.◌+◌ a b) two)
+  kept_middle a b (inr is) _ = inr (nan_quotient (Ops.◌+◌ a b) two (nan_sum a b (inl is)))
+  kept_middle a b (inl _) (inr is) = inr (nan_quotient (Ops.◌+◌ a b) two (nan_sum a b (inr is)))
+  kept_middle a b (inl in_a) (inl in_b) =
+      let s = val (Ops.◌+◌ a b) in
+      let (good, least, most) = sum_is a b in_a in_b in
+      let inside : (L ≤ s / val two) × (s / val two ≤ H) =
+            subst⁻¹ (λ h. (L ≤ s * h) × (s * h ≤ H)) two_inverse (lin least (reify atom) unfold follows in tt, lin most (reify atom) unfold follows in tt) in
+      let some : ¬ (val two ≡ 𝟘) = λ zero. lin (sym two_is.1 ∙ zero) (reify atom) unfold follows in tt in
+      inl (here_of (Ops.◌/◌ (Ops.◌+◌ a b) two) (s / val two) (div-fits binary64 (Ops.◌+◌ a b) two) (div_val binary64 (Ops.◌+◌ a b) two good.0 two_is.0 some (room_in _ inside.0 inside.1)) inside.0 inside.1)
+
+  -- The test of the code, with the tolerance 0.
+  low_edge : HasVal (Ops.◌-◌ e.min nought) L
+  low_edge =
+      let same : L - val nought ≡ L = lin nought_is.1 (reify atom) unfold follows in tt in
+      let is = sub_val binary64 e.min nought low_good.0 nought_is.0 (subst⁻¹ (InRange binary64) same (Good_in_range e.min low_good)) in
+      (is.0, is.1 ∙ ap round_to same ∙ low_same)
+
+  high_edge : HasVal (Ops.◌+◌ e.max nought) H
+  high_edge =
+      let same : H + val nought ≡ H = lin nought_is.1 (reify atom) unfold follows in tt in
+      let is = add_val binary64 e.max nought high_good.0 nought_is.0 (subst⁻¹ (InRange binary64) same (Good_in_range e.max high_good)) in
+      (is.0, is.1 ∙ ap round_to same ∙ high_same)
+
+  passes : (t : Float) → Here t → contains e t nought ≡ true
+  passes t (good, least, most) =
+      let one = of_test ((le_iff (Ops.◌-◌ e.min nought) t low_edge.0 good.0).1 (lin (least & low_edge.1) (reify atom) unfold follows in tt)) in
+      let other = of_test ((le_iff t (Ops.◌+◌ e.max nought) good.0 high_edge.0).1 (lin (most & high_edge.1) (reify atom) unfold follows in tt)) in
+      grind only (one, other)
+
+  between : (x y t : Float) → IsFinite x → IsFinite y → T (fits binary64 t) → val x ≡ L → val y ≡ H → le x t ≡ true → le t y ≡ true → Here t
+  between x y (fin s m d) finite finite' held is is' up down =
+      let t = fin s m d in
+      let least = (le_iff x t finite tt).0 (subst⁻¹ T up tt) in
+      let most = (le_iff t y tt finite').0 (subst⁻¹ T down tt) in
+      ((tt, held), lin (least & is) (reify atom) unfold follows in tt, lin (most & is') (reify atom) unfold follows in tt)
+  between x y (inf false) _ finite' _ _ _ _ down = absurd (grind_qf only (finite', down))
+  between x y (inf true) finite _ _ _ _ up _ = absurd (grind_qf only (finite, up))
+  between x y (nan _ _ _) _ _ _ _ _ up _ = absurd (grind_qf only up)
+
+  here_by : (t : Float) → T (fits binary64 t) → Within (Walls.Clamp e) t → Here t
+  here_by t held (inl (up, down)) = between e.min e.max t low_good.0 high_good.0 held refl refl up down
+  here_by t held (inr test) =
+      between (Ops.◌-◌ e.min nought) (Ops.◌+◌ e.max nought) t low_edge.0 high_edge.0 held low_edge.1 high_edge.1 (grind only test) (grind only test)
+
+  kept_nudge : (t : Float) → Kept t → contains e (Ops.◌+◌ t (nudge e)) nought ≡ false → Kept (Ops.◌-◌ t (nudge e))
+  kept_nudge t (inr is) _ = inr (nan_difference _ _ (inl is))
+  kept_nudge t (inl in_t) out =
+      let units : Units (H - L) = subst Units (lin tt (reify atom) unfold follows in tt)
+            (Multiple-add binary64 0 H (neg L) (val_units binary64 e.max high_good.1 high_good.0) (Multiple-neg binary64 0 L (val_units binary64 e.min low_good.1 low_good.0))) in
+      let (up, small) = nudge_small (H - L) units (lin order (reify atom) unfold follows in tt) in
+      let d_is = sub_val binary64 e.max e.min high_good.0 low_good.0 (room _ (lin order (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+      let d_room = Good_in_range (length e) (d_is.0, sub-fits binary64 e.max e.min) in
+      let some : ¬ (val thousand ≡ 𝟘) = λ zero. lin (sym thousand_is.1 ∙ zero) (reify atom) unfold follows in tt in
+      let same : val (length e) / val thousand ≡ round_to (H - L) * (1 // 1000) =
+            ap (λ v. val (length e) * v) thousand_inverse ∙ ap (λ v. v * (1 // 1000)) d_is.1 in
+      let q_is = div_val binary64 (length e) thousand d_is.0 thousand_is.0 some
+            (subst⁻¹ (InRange binary64) (ap (λ v. val (length e) * v) thousand_inverse) (lin d_room (reify atom) unfold follows in tt, lin d_room (reify atom) unfold follows in tt)) in
+      let q_same : val (nudge e) ≡ round_to (round_to (H - L) * (1 // 1000)) = q_is.1 ∙ ap round_to same in
+      let beyond : ¬ (val t + val (nudge e) ≤ H) = λ under.
+            let least : L ≤ val t + val (nudge e) = lin (in_t.1 & in_t.2 & up & q_same) (reify atom) unfold follows in tt in
+            let here = here_of (Ops.◌+◌ t (nudge e)) (val t + val (nudge e)) (add-fits binary64 t (nudge e)) (add_val binary64 t (nudge e) in_t.0.0 q_is.0 (room_in _ least under)) least under in
+            grind_qf only (passes (Ops.◌+◌ t (nudge e)) here, out) in
+      let least : L ≤ val t - val (nudge e) = lin (beyond & small & q_same) (reify atom) unfold follows in tt in
+      let most : val t - val (nudge e) ≤ H = lin (in_t.1 & in_t.2 & up & q_same) (reify atom) unfold follows in tt in
+      inl (here_of (Ops.◌-◌ t (nudge e)) (val t - val (nudge e)) (sub-fits binary64 t (nudge e)) (sub_val binary64 t (nudge e) in_t.0.0 q_is.0 (room_in _ least most)) least most)
+
+  kept : (t : Float) → Placed (Walls.Clamp e) t → Kept t
+  kept _ (Placed.inside t held within) = inl (here_by t held within)
+  kept _ (Placed.at_end t (inl is)) = inl (subst⁻¹ Here is (low_good, lin tt (reify atom) unfold follows in tt, order))
+  kept _ (Placed.at_end t (inr is)) = inl (subst⁻¹ Here is (high_good, order, lin tt (reify atom) unfold follows in tt))
+  kept _ (Placed.no_number t is) = inr is
+  kept _ (Placed.wraps e' t is) = absurd (grind only is)
+  kept _ (Placed.nudged e' t held is within out) =
+      let same : e' ≡ e = grind only is in
+      let start : Kept t = elim within [ | inl here ↦ inl (here_by t held here) | inr number ↦ inr number ] in
+      subst⁻¹ (λ x. Kept (Ops.◌-◌ t (nudge x))) same (kept_nudge t start (subst (λ x. contains x (Ops.◌+◌ t (nudge x)) nought ≡ false) same out))
+  kept _ (Placed.part_way a b g one other under over) = kept_part a b g (kept a one) (kept b other) under over
+  kept _ (Placed.half_way a b one other) = kept_half a b (kept a one) (kept b other)
+  kept _ (Placed.middle a b one other) = kept_middle a b (kept a one) (kept b other)
+
+-- ---- For a caller
+
+-- The test of the code says that `t` is in the interval, or `t` is a NaN. A NaN is not excluded: for example, a value of the
+-- function that is not finite, or a guess that is a NaN, can give one.
+abbrev pub Stays : Extent1d → Float → Type 0
+Stays e t = (contains e t nought ≡ true) ⊎ (is_nan t ≡ true)
+
+-- The ends are doubles, and two times an end is not an overflow. Without this, `0.5 * (a + b)` can be infinite.
+-- Two runs of the Rust code show that the condition is necessary:
+-- - In [1e308, 1.7e308], Newton's method can oscillate. Then `0.5 * (a + b)` is infinite, and the result is `Best(inf)`.
+-- - In [-1e308, 1e308], the length is infinite. After an error of the first call, the next parameter is `-inf`.
+-- This module does not include a periodic domain. With a period of approximately 1e-12 or less, a parameter can be outside.
+abbrev pub Roomy : Extent1d → Type 0
+Roomy e = T (fits binary64 e.min) × T (fits binary64 e.max) × IsFinite (Ops.◌+◌ e.min e.min) × IsFinite (Ops.◌+◌ e.max e.max)
+
+pub stays : (e : Extent1d) (algorithm : SolverAlgorithm) (t : Float) → Roomy e → ValidDomain (ParamDomain.Bounded e) → goal_of algorithm ≡ None
+    → Allowed (walls (ParamDomain.Bounded e)) algorithm t → Stays e t
+stays e algorithm t (low_fits, high_fits, low_room, high_room) valid newton allowed =
+    let order = (le_iff e.min e.max valid.0 valid.1).0 (subst⁻¹ T valid.2 tt) in
+    elim (kept e (valid.0, low_fits) (valid.1, high_fits) order low_room high_room t (allowed newton valid)) [
+      | inl here ↦ inl (passes e (valid.0, low_fits) (valid.1, high_fits) order low_room high_room t here)
+      | inr number ↦ inr number
+    ]
+
+-- For the promise of `solve` and `solve_traced`: each call and the parameter of the result.
+mod _ {ℓ} {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ) (e : Extent1d) (algorithm : SolverAlgorithm)
+    (roomy : Roomy e) (valid : ValidDomain (ParamDomain.Bounded e)) (newton : goal_of algorithm ≡ None) where
+
+  pub calls_stay : (before after : State) (log : List (Float × Result (Float × Float) E))
+      → Calls (placing post (Allowed (walls (ParamDomain.Bounded e)) algorithm)) before log after → Each (λ call. Stays e call.0) log
+  calls_stay before after [] _ = tt
+  calls_stay before after (call ∷ log) (now, calls, (_, at)) = (stays e algorithm call.0 roomy valid newton at.lower, calls_stay before now log calls)
+
+  pub result_stays : (result : Result (Outcome Float) (solve-SolveError E)) → Lands (ParamDomain.Bounded e) algorithm result → Ending (Stays e) result
+  result_stays (Ok (Outcome.Root t)) at = stays e algorithm t roomy valid newton at
+  result_stays (Ok (Outcome.Best t)) at = stays e algorithm t roomy valid newton at
+  result_stays (Err _) _ = tt
+
+  -- The two clauses of the solver, for a solver with this domain.
+  pub solve_stays : (domain : ParamDomain) (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) (desired acceptable : Float) (also : Also {ℓ}) (most limit : ℕ)
+      (before after : State) (result : Result (Outcome Float) (solve-SolveError E)) → domain ≡ ParamDomain.Bounded e
+      → (solved : Solves (placing post (Allowed (walls domain) algorithm)) passes says algorithm desired acceptable also most limit [] before result after)
+      → Lands domain algorithm result → Each (λ call. Stays e call.0) solved.0 × Ending (Stays e) result
+  solve_stays domain passes says desired acceptable also most limit before after result is solved lands =
+      ( calls_stay before after solved.0 (subst (λ d. Calls (placing post (Allowed (walls d) algorithm)) before solved.0 after) is solved.1)
+      , result_stays result (subst (λ d. Lands d algorithm result) is lands) )

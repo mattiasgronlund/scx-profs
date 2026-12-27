@@ -673,7 +673,7 @@ def traits_in(unit, file):  # rule 75
 
 def provided(unit, file, kind, name):  # rule 75
     """For a function of a Rust trait that has a body: its signature `T::f`, and the function `<S as T>::f` of an `impl` without it."""
-    made = re.fullmatch(r"(?:<(?:\w+(?:<\w+>)?|\(\)) as )?(\w+)(?:<([\w, ]+)>)?>?::(\w+)", name)
+    made = re.fullmatch(r"(?:<(?:\w+(?:<'?\w+>)?|\(\)) as )?(\w+)(?:<([\w, ]+)>)?>?::(\w+)", name)
     if not made or (kind, name[0] == "<") not in (("signature", False), ("fn", True)) or made[1] not in traits_in(unit, file):
         return []
     every = items(unit.text[file], False, True)
@@ -3716,6 +3716,11 @@ def methods(unit, ts, file, name):
     compared |= {(u.rust[f], n) for u in ALL for (_, n), (f, _) in u.different.items()}  # `other_function` has the check of these.
     without = {n: "Hash::hash" for u in ALL for x in (u.underived or {}).values() if "Hash" in x for n in ("hash", "hash_slice")}
     without |= {n: f"{t}::{n}" for t, names in ONLY_IN_RATTLE.items() for n in names}
+    for r in unit.rattle:  # A function `<S as T>::f` of `helpers` can be what `x.f(..)` calls in Rattle.
+        ours = {n for f, n in unit.helpers if f == r}
+        for x in items(unit.text[r], True, True) if any(n.startswith(("fn <", "impl for ")) for n in ours) else ():
+            if x.kind == "fn" and x.name[0] == "<" and {f"fn {x.name}", f"impl for {x.name.rsplit('::', 1)[0]}"} & ours:
+                without[x.name.rsplit("::", 1)[1]] = x.name
     for i, t in enumerate(ts):  # rule 59, and the functions of `different`
         method = ts_at(ts, i - 1) == P["."] and ts_at(ts, i + 1) in (P["("], P["::"]) and "::" in without.get(t[1], "")
         if t[0] == "id" and t[1] in without and (ts_at(ts, i - 1) == P["::"] or method):
@@ -6529,6 +6534,15 @@ def examples():
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
     print(f"self-test of the rule 67: {len(methods_)} questions, {methods_.count(False)} errors")
+    ours = []
+    for text in ("{ x.weight() }", "{ Elem::weight(x) }", "{ x.size() }"):  # Only Rattle has `weight`, and `helpers` names it.
+        try:
+            methods(LATER, toks(text), "later", "tall")
+            ours.append("")
+        except Differs as e:
+            ours.append(str(e))
+    methods_ += [["`<Count as Elem>::weight`" in x for x in ours] == [True, True, False]]
+    print(f"self-test of a call of a function of `helpers`: 3 texts, {methods_[-1:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
     methods_ += [sorted(q[7:-3] for q in seen[f"crates/{p}.rs"]) == sorted(want) for p, want in SEES.items()]
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")

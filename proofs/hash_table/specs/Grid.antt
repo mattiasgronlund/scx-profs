@@ -1,13 +1,23 @@
 -- What the grid of voxels promises.
 from RattleGenerated.Prelude use
-    Err, List, None, Ok, Option, Result, Some, [], length, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+    Err, List, None, Ok, Option, Result, Some, ThisTarget, [], length, refl, usize_bits, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use min
+from native.Bool use eqb
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, NumError
 from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.specs.Formulas use checked3, point3
 from Rattle.extents.types use Extent3d
 from Rattle.hash_table.specs.Contracts use Fresh, NoRoom
 from Rattle.hash_table.types use HashTable, ObjsInVoxels, VoxelHit
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, finite, is_nan, lt, of_int
+from RattleIntegers.Integer use pos
 from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 
 -- The index of the voxel (ix, iy, iz), without the limit of `usize`.
 abbrev pub cell : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
@@ -62,3 +72,55 @@ Hits _ None = ⊤
 Hits m (Some hit) =
     hit.ix < m.x_cnt × hit.iy < m.y_cnt × hit.iz < m.z_cnt × (hit.index ≡ cell m.x_cnt m.y_cnt hit.ix hit.iy hit.iz)
     × hit.index < m.x_cnt * m.y_cnt * m.z_cnt × Valid3 hit.extent × ((e : Extent3d) × (m.bbox ≡ Some e))
+
+-- The double nearest to a count.
+abbrev pub float_of : ℕ → Float
+float_of n = of_int binary64 (pos n)
+
+-- The voxel on one axis: the whole part of `offset / |step|`, but not after the last voxel.
+-- A NaN offset and an offset below 0 give the first voxel.
+abbrev pub along : ⦃this_target : ThisTarget⦄ → Float → Float → ℕ → ℕ
+along offset step n =
+    cond (is_nan offset || lt offset (Ops.lit 0)) 0 (min (float_as_unsigned usize_bits (Ops.◌/◌ offset (abs step))) (n - 1))
+
+-- The width of one voxel of n between `lo` and `hi`.
+abbrev pub step : Float → Float → ℕ → Float
+step lo hi n = Ops.◌/◌ (Ops.◌-◌ hi lo) (float_of n)
+
+-- The place `lo + i * step`. The end of the last voxel is `hi` if this sum is not finite.
+abbrev pub side : Float → Float → ℕ → ℕ → Float
+side lo hi i n =
+    let e = Ops.◌+◌ lo (Ops.◌*◌ (float_of i) (step lo hi n)) in
+    cond (eqb i n && not (finite e)) hi e
+
+-- The box of the voxel (ix, iy, iz) of a grid over `e`. There is none if a side is not finite or if two sides are not in order.
+abbrev pub box_at : Extent3d → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option Extent3d
+box_at e nx ny nz ix iy iz =
+    checked3 (point3 (side e.min.x e.max.x ix nx) (side e.min.y e.max.y iy ny) (side e.min.z e.max.z iz nz))
+        (point3 (side e.min.x e.max.x (ix + 1) nx) (side e.min.y e.max.y (iy + 1) ny) (side e.min.z e.max.z (iz + 1) nz))
+
+-- The box of a voxel starts at `min + i * step` on each axis. A layer iz after the last one is possible.
+abbrev pub Boxes : {T : Type 0} → ObjsInVoxels T → ℕ → Option Extent3d → Type 0
+Boxes m index result =
+    (e : Extent3d) (ix iy iz : ℕ) → m.bbox ≡ Some e → (m.x_cnt * m.y_cnt * m.z_cnt ≡ 0 → ⊥) → ix < m.x_cnt → iy < m.y_cnt
+    → index ≡ cell m.x_cnt m.y_cnt ix iy iz → result ≡ box_at e m.x_cnt m.y_cnt m.z_cnt ix iy iz
+
+mod _ ⦃this_target : ThisTarget⦄ where
+  abbrev pub hit_of : ℕ → ℕ → ℕ → ℕ → ℕ → Option Extent3d → Option VoxelHit
+  hit_of _ _ _ _ _ None = None
+  hit_of nx ny ix iy iz (Some b) = Some (record { index = cell nx ny ix iy iz; extent = b; ix = ix; iy = iy; iz = iz })
+
+  -- The voxel of the point p in a grid over `e`.
+  abbrev pub voxel_of : Extent3d → ℕ → ℕ → ℕ → Point3 Float → Option VoxelHit
+  voxel_of e nx ny nz p =
+      let ix = along (Ops.◌-◌ p.x e.min.x) (step e.min.x e.max.x nx) nx in
+      let iy = along (Ops.◌-◌ p.y e.min.y) (step e.min.y e.max.y ny) ny in
+      let iz = along (Ops.◌-◌ p.z e.min.z) (step e.min.z e.max.z nz) nz in
+      hit_of nx ny ix iy iz (box_at e nx ny nz ix iy iz)
+
+  -- There is no voxel only without a box, without voxels, or if the voxel of the point has a side that is not finite.
+  abbrev pub Maps : {T : Type 0} → ObjsInVoxels T → Point3 Float → Option VoxelHit → Type 0
+  Maps m p result =
+      ((m.bbox ≡ None ⊎ (m.x_cnt * m.y_cnt * m.z_cnt ≡ 0)) × (result ≡ None))
+      ⊎ ((m.x_cnt * m.y_cnt * m.z_cnt ≡ 0 → ⊥)
+        × ((e : Extent3d) × (m.bbox ≡ Some e) × (result ≡ voxel_of e m.x_cnt m.y_cnt m.z_cnt p)))

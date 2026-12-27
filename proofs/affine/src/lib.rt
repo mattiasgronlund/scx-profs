@@ -12,7 +12,10 @@ pub mod certified;
 
 use certified::{Bounded, Verdict, gamma};
 use errors::{ErrorKind, Invalid, NumError};
-use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+use extents::Extent3d;
+use interval::{Ivl, norm3_upper, round_up};
+use ranges::Extent1d;
+use vectors::{FloatTests, Point3, UnitVec3, Vec2, Vec3};
 
 type Real = MaybeNan<f64>;
 
@@ -37,13 +40,21 @@ const ONE: Real = 1.0;
 
 const TWO: Real = 2.0;
 
+const SIXTEEN: Real = 16.0;
+
 const UNITS: Real = 256.0;
 
 const LEAST_ENTRY: Real = 1e-100;
 
 const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+
+const TURN_ROUNDINGS: Real = MaybeNan::new(4.0 * f64::EPSILON);
+
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 
 /// `is_infinite` of `f64`, which `MaybeNan<f64>` does not have.
 trait InfiniteTest: Copy {
@@ -59,6 +70,34 @@ impl InfiniteTest for Real {
     #[total]
     fn is_infinite(self) -> bool {
         self.abs() == INFINITY
+    }
+}
+
+/// `Vec3::canonical_axis_direction` of `crates/scx-num/src/vector3d.rs`, which `vectors` does not have.
+trait AxisDirection: Copy {
+    ghost oriented: { Self → Self };
+
+    fn canonical_axis_direction(self) -> Self
+        ensures { result ≡ oriented self };
+}
+
+impl AxisDirection for Vec3 {
+    ghost oriented = { specs.oriented };
+
+    #[total]
+    fn canonical_axis_direction(self) -> Self
+    {
+        let coordinates = self.to_array();
+        let largest = coordinates
+            .iter()
+            .fold(ZERO, |size: Real, coordinate| size.max(coordinate.abs()));
+        match coordinates
+            .iter()
+            .find(|coordinate| coordinate.abs() >= largest * (ONE - 1e-9))
+        {
+            Some(coordinate) if *coordinate < 0.0 => -self,
+            _ => self,
+        }
     }
 }
 
@@ -136,6 +175,22 @@ impl Affine {
             Vec3::new(x * z * v + y * s, y * z * v - x * s, c + z * z * v),
         )
         .represented()
+    }
+
+    #[total]
+    pub fn uniform_scaling(centre: Point3, factor: Real) -> errors::Result<Self>
+        // The formula, or the error exactly for a number that is not finite or a factor of 0.
+        ensures formula { specs.Scales centre factor result }
+    {
+        if !(centre.is_finite() && factor.is_finite()) || factor == 0.0 {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::ScaleFactor));
+        }
+        Ok(Self::about(
+            centre,
+            Vec3::new(factor, 0.0, 0.0),
+            Vec3::new(0.0, factor, 0.0),
+            Vec3::new(0.0, 0.0, factor),
+        ))
     }
 
     #[total]
@@ -261,6 +316,14 @@ impl Affine {
     }
 
     #[total]
+    pub fn axis_lengths(&self) -> [Real; 3]
+        ensures formula { result ≡ specs.lengths_of self.now }
+    {
+        self.axes
+            .map(|a| (a.x * a.x + a.y * a.y + a.z * a.z).sqrt())
+    }
+
+    #[total]
     pub fn is_regular(&self, ratio: Real) -> Verdict
         // The verdict of the formulas, for the entries times one power of two.
         ensures formula { specs.Regular self.now ratio result }
@@ -376,6 +439,205 @@ impl Affine {
             && c.dot(a).abs() < axis_tol
     }
 
+    pub fn keeps_sizes(&self) -> bool
+        ensures formula { result ≡ specs.keeps_sizes self.now }
+    {
+        let entries = |v: &Vec3| [v.x, v.y, v.z];
+        let along = |v: &Vec3| entries(v).iter().filter(|&&x| x != 0.0).count() == 1;
+        let close = SIXTEEN * EPSILON;
+        let similar = self.axes.iter().enumerate().all(|(i, p)| {
+            self.axes.iter().skip(i + 1).all(|q| {
+                let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
+                (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
+            })
+        });
+        if !similar {
+            return false;
+        }
+        if self.axes.iter().all(along) {
+            let one = |x: Real| x == 0.0 || x.abs() == 1.0;
+            return self.axes.iter().all(|v| entries(v).into_iter().all(one));
+        }
+        let mean = self.axes.iter().map(|v| v.length()).fold(ZERO, |sum: Real, v| sum + v) / 3.0;
+        (mean - 1.0).abs() <= TURN_ROUNDINGS
+    }
+
+    #[total]
+    pub fn plane_motion(
+        &self,
+        origin: Point3,
+        x: Vec3,
+        y: Vec3,
+        tol: Real,
+        identity_tol: Real,
+    ) -> Option<([[Real; 2]; 2], Vec2)>
+        ensures formula { result ≡ specs.plane_motion self.now origin x y tol identity_tol }
+    {
+        let near_identity = || {
+            let id = Self::IDENTITY;
+            self.axes
+                .into_iter()
+                .chain([self.shift])
+                .zip(id.axes.into_iter().chain([id.shift]))
+                .all(|(a, b)| {
+                    let d = a - b;
+                    d.x.abs() < identity_tol && d.y.abs() < identity_tol && d.z.abs() < identity_tol
+                })
+        };
+        if !(tol.is_finite()
+            && tol > 0.0
+            && identity_tol.is_finite()
+            && identity_tol > 0.0
+            && origin.is_finite()
+            && x.is_finite()
+            && y.is_finite()
+            && self.is_finite())
+            || near_identity()
+        {
+            return None;
+        }
+        let n = x.cross(y);
+        if (self.apply_vec(n) - n).length() > tol {
+            return None;
+        }
+        let (rx, ry) = (self.apply_vec(x), self.apply_vec(y));
+        let shift = self.apply(origin) - origin;
+        let a = [[rx.dot(x), ry.dot(x)], [rx.dot(y), ry.dot(y)]];
+        let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+        let b = Vec2::new(shift.dot(x), shift.dot(y));
+        ((det - 1.0).abs() < tol && b.x.is_finite() && b.y.is_finite()).then_some((a, b))
+    }
+
+    #[total]
+    pub fn rigid_plane_axes(&self, u: Vec3, v: Vec3) -> errors::Result<[Vec3; 2]>
+        // The images, or the turned pair with the lengths before the move; or the reason of the first test that fails.
+        ensures formula { specs.MovesAxes self.now u v result }
+    {
+        let (a, b) = (u.length(), v.length());
+        if !(u.is_finite()
+            && v.is_finite()
+            && a > 0.0
+            && b > 0.0
+            && (a * b).is_finite()
+            && self.is_finite())
+        {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::PlaneAxesOrMotion));
+        }
+        let (mu, mv) = (self.apply_vec(u), self.apply_vec(v));
+        if !(mu.is_finite() && mv.is_finite()) {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::Overflows));
+        }
+        if u.dot(v).abs() > gamma(3) * a * b {
+            return Ok([mu, mv]);
+        }
+        mv.normalized()
+            .ok_or(NumError::invalid_input(OP_MAPS, Invalid::ZeroLength))?;
+        let [x, y, _] = mu.make_unit_ortho_vectors(Some(mv))?;
+        Ok([x * a, y * b])
+    }
+
+    #[total]
+    pub fn rigid_plane_through(
+        &self,
+        origin: Point3,
+        u: Point3,
+        v: Point3,
+    ) -> errors::Result<(Point3, [Vec3; 2])>
+        ensures formula { specs.MovesPlane self.now origin u v result }
+    {
+        let axes = self.rigid_plane_axes(u - origin, v - origin)?;
+        let origin = self.apply(origin);
+        if !origin.is_finite() {
+            return Err(NumError::invalid_input(
+                OP_MAPS,
+                Invalid::NotFinite,
+            ));
+        }
+        Ok((origin, axes))
+    }
+
+    #[total]
+    pub fn transformed_box(&self, b: Extent3d) -> Option<Extent3d>
+        ensures formula { result ≡ specs.transformed_box self.now b }
+    {
+        let (lo, hi) = (b.min(), b.max());
+        let ([tx, ty, tz], td) = (self.axes, self.shift);
+        let g = gamma(5);
+        let mut min = Point3::new(INFINITY, INFINITY, INFINITY);
+        let mut max = Point3::new(NEG_INFINITY, NEG_INFINITY, NEG_INFINITY);
+        for i in 0..8 {
+            let corner = Point3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let p = self.apply(corner);
+            let size = |t: Real, a: Real, b: Real, c: Real| {
+                g * (t.abs() + (corner.x * a).abs() + (corner.y * b).abs() + (corner.z * c).abs())
+                    + MIN_POSITIVE
+            };
+            let e = Vec3::new(
+                size(td.x, tx.x, ty.x, tz.x),
+                size(td.y, tx.y, ty.y, tz.y),
+                size(td.z, tx.z, ty.z, tz.z),
+            );
+            let (down, up) = ((p - e).map(step_down), (p + e).map(step_up));
+            min = Point3::new(min.x.min(down.x), min.y.min(down.y), min.z.min(down.z));
+            max = Point3::new(max.x.max(up.x), max.y.max(up.y), max.z.max(up.z));
+        }
+        Some(Extent3d::from_intervals(
+            Extent1d::new(min.x, max.x)?,
+            Extent1d::new(min.y, max.y)?,
+            Extent1d::new(min.z, max.z)?,
+        ))
+    }
+
+    #[total]
+    pub fn finite_box(&self, b: Extent3d) -> errors::Result<Extent3d>
+        ensures formula { specs.FiniteBox self.now b result }
+    {
+        let not_finite =
+            || NumError::invalid_input(OP_MAPS, Invalid::NotFinite);
+        if !self.is_finite() {
+            return Err(not_finite());
+        }
+        self.transformed_box(b).ok_or_else(not_finite)
+    }
+
+    /// The bound itself has no promise here: `Ivl::sub_ulp` does not say that its ends are numbers.
+    #[total]
+    pub fn recentred_pair(a: &Self, b: &Self) -> errors::Result<([Self; 2], Real)>
+        ensures formula { specs.Recentres a.now b.now result }
+    {
+        let not_finite =
+            || NumError::invalid_input(OP_MAPS, Invalid::NotFinite);
+        if !a.is_finite() || !b.is_finite() {
+            return Err(not_finite());
+        }
+        let local = Self::translation(Vec3::ZERO - a.shift);
+        let (a_local, b_local) = (local * *a, local * *b);
+        if !a_local.is_finite() || !b_local.is_finite() {
+            return Err(not_finite());
+        }
+        let coordinate_error = |first: Real, second: Real, rounded: Real| {
+            if first == second || first == 0.0 || second == 0.0 {
+                return ZERO;
+            }
+            let exact = Ivl::from(second).sub_ulp(Ivl::from(first));
+            round_up((rounded - exact.lo).max(exact.hi - rounded))
+        };
+        let (from, to, moved) = (a.shift, b.shift, b_local.shift);
+        let error = norm3_upper([
+            coordinate_error(from.x, to.x, moved.x),
+            coordinate_error(from.y, to.y, moved.y),
+            coordinate_error(from.z, to.z, moved.z),
+        ]);
+        if !error.is_finite() {
+            return Err(not_finite());
+        }
+        Ok(([a_local, b_local], error))
+    }
+
     #[total]
     pub fn apply(&self, p: Point3) -> Point3
         ensures { result ≡ specs.apply self.now p }
@@ -399,6 +661,36 @@ impl Affine {
             v.x * tx.z + v.y * ty.z + v.z * tz.z,
         )
     }
+
+    #[total]
+    pub fn apply_line(&self, point: Point3, direction: Vec3) -> (Point3, Vec3)
+        ensures formula { result ≡ (specs.apply self.now point, specs.apply_vec self.now direction) }
+    {
+        (self.apply(point), self.apply_vec(direction))
+    }
+
+    #[total]
+    pub fn apply_axis(&self, point: Point3, direction: Vec3) -> errors::Result<(Point3, Vec3)>
+        // The image and the oriented unit direction, or the error exactly when one of the tests fails.
+        ensures formula { specs.MovesAxis self.now point direction result }
+    {
+        let (point, direction) = self.apply_line(point, direction);
+        let length = direction.length();
+        if !point.is_finite() || !length.is_finite() || length <= 1e-9 {
+            return Err(NumError::InvalidInput {
+                operation: OP_MAPS,
+                reason: Invalid::NoFiniteAxis,
+            });
+        }
+        Ok((point, (direction / length).canonical_axis_direction()))
+    }
+
+    #[total]
+    pub fn pivot_displacement(&self, pivot: Vec3) -> Vec3
+        ensures formula { result ≡ specs.pivot_move self.now pivot }
+    {
+        pivot - self.apply_vec(pivot)
+    }
 }
 
 impl core::ops::Mul for Affine {
@@ -412,6 +704,36 @@ impl core::ops::Mul for Affine {
             axes: inner.axes.map(|a| self.apply_vec(a)),
             shift: self.apply_vec(inner.shift) + self.shift,
         }
+    }
+}
+
+impl TryFrom<[[Real; 4]; 4]> for Affine {
+    type Error = NumError;
+
+    ghost try_from_gives = { specs.ReadsMatrix };
+
+    #[total]
+    fn try_from(m: [[Real; 4]; 4]) -> Result<Self, Self::Error> {
+        let [x, y, z, t] = m;
+        if !(x[3] == 0.0 && y[3] == 0.0 && z[3] == 0.0 && t[3] == 1.0) {
+            return Err(NumError::invalid_input(
+                OP_MAPS,
+                Invalid::Projective,
+            ));
+        }
+        let v = |r: [Real; 4]| Vec3::new(r[0], r[1], r[2]);
+        Ok(Self::from_axes(v(x), v(y), v(z), v(t).to_point()))
+    }
+}
+
+impl From<Affine> for [[Real; 4]; 4] {
+    ghost from_gives = { λ a m. m ≡ specs.matrix_of a };
+
+    #[total]
+    fn from(a: Affine) -> Self {
+        let r = |v: Vec3, w: Real| [v.x, v.y, v.z, w];
+        let [x, y, z] = a.axes;
+        [r(x, 0.0), r(y, 0.0), r(z, 0.0), r(a.shift, 1.0)]
     }
 }
 
@@ -623,4 +945,30 @@ fn powi(x: Real, n: i32) -> Real
     ensures { specs.IsPowi x n result }
 {
     MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits()))
+}
+
+/// `step_up` of `crates/scx-num/src/math.rs`
+#[total]
+#[inline]
+fn step_up(x: Real) -> Real
+    ensures formula { result ≡ specs.step_up x }
+{
+    if x.is_nan() || x == INFINITY {
+        x
+    } else if x == 0.0 {
+        MaybeNan::new(f64::from_bits(1))
+    } else if x > 0.0 {
+        MaybeNan::new(f64::from_bits(x.to_bits() + 1))
+    } else {
+        MaybeNan::new(f64::from_bits(x.to_bits() - 1))
+    }
+}
+
+/// `step_down` of `crates/scx-num/src/math.rs`
+#[total]
+#[inline]
+fn step_down(x: Real) -> Real
+    ensures formula { result ≡ specs.step_down x }
+{
+    if x.is_nan() { x } else { -step_up(-x) }
 }

@@ -1,0 +1,325 @@
+-- The goals of `pivot_place`, `exchange` and `eliminate`
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Steps ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Numbers.F64 use abs
+from RattleFloats.Ieee use lt
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌%◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr
+from Rattle.core.specs.Traits.Iterator use Enumerates, Enumerating, Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zips
+from Rattle.dense.crate.needs use
+    pivot_place-returns-in_err-x-goal, pivot_place-loop-j-preserved-goal, pivot_place-returns-goal,
+    exchange-loop-row-preserved-goal, exchange-returns-goal,
+    eliminate-returns-in_err-lead-goal, eliminate-returns-in_err-get-2-goal,
+    eliminate-returns-in_err-get_mut-goal, eliminate-returns-in_err-get-3-goal,
+    eliminate-loop-i-preserved-goal, eliminate-loop-i-preserved-2-goal,
+    eliminate-loop-x-init-goal, eliminate-loop-x-preserved-goal, eliminate-returns-goal
+from Rattle.dense.crate.proofs.Carry use carry_end, carry_next, Looking, ends_last, ends_next, swaps_is, turns_last, turns_next
+from Rattle.dense.crate.proofs.Largest use pick_largest
+from Rattle.dense.crate.proofs.Lists use found, pairs_first
+from Rattle.dense.crate.proofs.Reads use zip_done, zip_next, zip_whole
+from Rattle.dense.specs.Affine use Largest, Long, Wider, Within, double
+from Rattle.dense.specs.Contracts use nought
+from Rattle.dense.specs.Elimination use cleared_row, look, multiple, numbered, pick, searched, seen, swapped
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length, length-drop, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {A : Type 0} (before after : Lending A) (r : Option (MutValue A)) (step : Lifted {ℓ} YieldsFirstMut before r after) where
+  pub lent_some : (x : MutValue A) → r ≡ some x → (before.rest.old ≡ x.old ∷ after.rest.old) × (before.rest.new ≡ x.new ∷ after.rest.new)
+  lent_some x is = let s = subst (λ r. Lifted {ℓ} YieldsFirstMut before r after) is step in (s.lower.0, s.lower.1)
+
+  pub lent_none : r ≡ none → (before.rest.old ≡ []) × (before.rest.new ≡ [])
+  lent_none is = let s = subst (λ r. Lifted {ℓ} YieldsFirstMut before r after) is step in (s.lower.0.0, s.lower.1.0)
+
+pub exchange-loop-row-preserved {𝓁} : exchange-loop-row-preserved-goal {𝓁}
+exchange-loop-row-preserved known =
+    let (keeps, turns) = known.loop-row.invariant in
+    let x : MutValue (List Float) = known.in-Some.field-0 in
+    let (old_is, new_is) = lent_some known.loop-row.row-iterator known.borrow-next.new known.next.result known.next.ensures.value x known.in-Some.is in
+    let row_is : x.new ≡ swapped nought x.old known.args.j known.args.rank =
+      sym known.deref_mut.ensures.after ∙ swaps_is nought known.deref_mut.result known.args.j known.args.rank known.swap.ensures.value
+      ∙ ap (λ l. swapped nought l known.args.j known.args.rank) known.deref_mut.ensures.before in
+    let long : length x.new ≡ length x.old =
+      ap length (sym known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length ∙ ap length known.deref_mut.ensures.before in
+    ( carry_next _ _ _ _ _ _ x.new x.old old_is new_is long keeps
+    , turns_next (λ row. swapped nought row known.args.j known.args.rank) _ _ _ _ _ _ x.new x.old old_is new_is row_is turns )
+
+pub exchange-returns {𝓁} : exchange-returns-goal {𝓁}
+exchange-returns known =
+    let (keeps, turns) = known.loop-row.invariant in
+    let (old_is, new_is) = lent_none known.loop-row.row-iterator known.borrow-next.new known.next.result known.next.ensures.value known.in-None.is in
+    let first = known.into_iter.ensures.value.0 in
+    ( subst (Long _) (ap (λ m. m.new) first) (carry_end _ _ _ _ new_is keeps), known.ranges.rows-last_length
+    , ap (λ m. m.new) (sym first) ∙ turns_last (λ row. swapped nought row known.args.j known.args.rank) _ _ _ _ new_is old_is turns
+      ∙ ap (λ m. map (λ row. swapped nought row known.args.j known.args.rank) m.old) first )
+
+-- ---- `eliminate`
+
+pub long_or : (w : ℕ) (l : List (List Float)) (i : ℕ) → Long w l → i < length l → length (get_or l i []) ≡ w
+long_or w [] i all small = absurd (omega only small)
+long_or w (x ∷ l) zero (here, _) small = here
+long_or w (x ∷ l) (suc i) (_, all) small = long_or w l i all (omega only small)
+
+-- The rows with their numbers
+mod _ {ℓ} {A : Type 0} (total : ℕ) (fits : total < 2 ^ usize_bits) where
+  row_some : (before after : Enumerating (Lending A)) (r : Option (ℕ × MutValue A)) (x : ℕ × MutValue A)
+      → before.count + length before.source.rest.old ≡ total
+      → Enumerates (Lifted {ℓ} YieldsFirstMut) before r after → r ≡ some x
+      → (x.0 ≡ before.count) × (after.count ≡ suc before.count) × (before.source.rest.old ≡ x.1.old ∷ after.source.rest.old)
+        × (before.source.rest.new ≡ x.1.new ∷ after.source.rest.new) × (after.count + length after.source.rest.old ≡ total)
+  row_some before after r x sum step is =
+      let (first, number, next) = subst (λ r. Enumerates (Lifted {ℓ} YieldsFirstMut) before r after) is step in
+      let long : length before.source.rest.old ≡ suc (length after.source.rest.old) = ap length first.lower.0 in
+      let next_is : after.count ≡ suc before.count = elim next [ | inl same ↦ omega only same | inr far ↦ absurd (omega only (far, sum, long, fits)) ] in
+      (number, next_is, first.lower.0, first.lower.1, omega only (next_is, long, sum))
+
+first_kept : (c d : Bool) (x y : List Float) → c ≡ true → cond (c || d) x y ≡ x
+first_kept c d x y is = λ t. cond (is t || d) x y
+
+last_kept : (c d : Bool) (x y : List Float) → d ≡ true → cond (c || d) x y ≡ x
+last_kept true d x y is = refl
+last_kept false d x y is = λ t. cond (is t) x y
+
+not_kept : (c d : Bool) (x y : List Float) → c ≡ false → d ≡ false → cond (c || d) x y ≡ y
+not_kept c d x y no_c no_d = λ t. cond (no_c t || no_d t) x y
+
+row_kept : (k : ℕ) (pivot : List Float) (i : ℕ) (row : List Float) → (i ≡ k) → cleared_row double k pivot i row ≡ row
+row_kept k pivot i row is = first_kept (eqb i k) _ _ _ (grind only is)
+
+row_zero : (k : ℕ) (pivot : List Float) (i : ℕ) (row : List Float) → double.vanishes (multiple double k pivot row) ≡ true
+    → cleared_row double k pivot i row ≡ row
+row_zero k pivot i row is = last_kept (eqb i k) _ _ _ is
+
+row_cleared : (k : ℕ) (pivot : List Float) (i : ℕ) (row : List Float) → (i ≡ k → ⊥) → double.vanishes (multiple double k pivot row) ≡ false
+    → cleared_row double k pivot i row
+      ≡ take k row ++ zip_with (λ x p. x ⊟ (multiple double k pivot row ✕ p)) (drop k row) (drop k pivot)
+row_cleared k pivot i row far is = not_kept (eqb i k) _ _ _ (grind only far) is
+
+pub read_ok : {A : Type 0} (l : List A) (i : ℕ) (o : Option (RefValue A)) (x : RefValue A) (d : A)
+    → Gets (i < length l) (λ x. get_elem? l i ≡ some x.now) o → o ≡ some x → (i < length l) × (x.now ≡ get_or l i d)
+read_ok l i o x d got is = let (small, at) = subst (Gets _ _) is got in (small, sym ((found l i x.now d at).1))
+
+-- The pivot's row and the entry that divides
+pivot_is : (rows : List (List Float)) (k n : ℕ) (o : Option (RefValue (List Float))) (row : RefValue (List Float)) (pivot part : List Float)
+    (e : Option (RefValue Float)) (lead : RefValue Float)
+    → Wider n rows
+    → Gets (k < length rows) (λ x. get_elem? rows k ≡ some x.now) o → o ≡ some row → pivot ≡ row.now → part ≡ pivot
+    → Gets (k < length part) (λ x. get_elem? part k ≡ some x.now) e → e ≡ some lead
+    → (k < length rows) × (pivot ≡ get_or rows k []) × (length pivot ≡ suc n) × (k < suc n) × (lead.now ≡ get_or pivot k nought)
+pivot_is rows k n o row pivot part e lead wide row_got row_is copied same got is =
+    let (small, here) = read_ok rows k o row [] row_got row_is in
+    let (inside, there) = read_ok part k e lead nought got is in
+    let long : length pivot ≡ suc n = ap length (copied ∙ here) ∙ long_or (suc n) rows k wide small in
+    (small, copied ∙ here, long, omega only (inside, ap length same, long), there ∙ ap (λ l. get_or l k nought) same)
+
+pub eliminate-returns-in_err-lead {𝓁} : eliminate-returns-in_err-lead-goal {𝓁}
+eliminate-returns-in_err-lead known =
+    let rows : List (List Float) = known.args.rows.old in
+    let copied = equal_clones known.in_ok-get.field-0.now known.clone-pivot.result known.clone-pivot.ensures.value in
+    let (small, here) = read_ok rows known.args.rank known.get.result known.in_ok-get.field-0 [] known.get.ensures.value known.in_ok-get.is in
+    let out = subst (Gets _ _) known.in_err-lead.is known.get-lead.ensures.value in
+    ( subst (Wider known.args.n) (sym known.end-rows) known.requires, ap length known.end-rows
+    , λ _ inside. absurd (out (omega only (inside, ap length known.deref.ensures.value, ap length (copied ∙ here), long_or _ rows known.args.rank known.requires small))) )
+
+pub eliminate-returns-in_err-get-2 {𝓁} : eliminate-returns-in_err-get-2-goal {𝓁}
+eliminate-returns-in_err-get-2 known =
+    let rows : List (List Float) = known.args.rows.old in
+    let copied = equal_clones known.in_ok-get.field-0.now known.clone-pivot.result known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let (number, next_is, old_is, new_is, sum_next) = row_some (length rows) (omega only (known.ranges.rows-length, known.target-width)) known.loop-i.i-iterator known.borrow-next.new known.next.result known.in-Some.field-0 sum known.next.ensures.value known.in-Some.is in
+    let (row_long, _) = subst (Long _) old_is keeps.0 in
+    let out = subst (Gets _ _) known.in_err-get-2.is known.get-2.ensures.value in
+    absurd (out (omega only (inside, ap length known.deref-2.ensures.value, row_long)))
+
+pub eliminate-returns-in_err-get_mut {𝓁} : eliminate-returns-in_err-get_mut-goal {𝓁}
+eliminate-returns-in_err-get_mut known =
+    let rows : List (List Float) = known.args.rows.old in
+    let copied = equal_clones known.in_ok-get.field-0.now known.clone-pivot.result known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let (number, next_is, old_is, new_is, sum_next) = row_some (length rows) (omega only (known.ranges.rows-length, known.target-width)) known.loop-i.i-iterator known.borrow-next.new known.next.result known.in-Some.field-0 sum known.next.ensures.value known.in-Some.is in
+    let (row_long, _) = subst (Long _) old_is keeps.0 in
+    let (out, _) = subst (GetsOr _ _ _) known.in_err-get_mut.is known.get_mut.ensures.value in
+    absurd (out (omega only (inside, ap length known.deref_mut.ensures.before, row_long)))
+
+pub eliminate-returns-in_err-get-3 {𝓁} : eliminate-returns-in_err-get-3-goal {𝓁}
+eliminate-returns-in_err-get-3 known =
+    let rows : List (List Float) = known.args.rows.old in
+    let copied = equal_clones known.in_ok-get.field-0.now known.clone-pivot.result known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let out = subst (Gets _ _) known.in_err-get-3.is known.get-3.ensures.value in
+    absurd (out (omega only (inside, ap length known.deref-3.ensures.value, pivot_long)))
+
+pub eliminate-loop-x-init {𝓁} : eliminate-loop-x-init-goal {𝓁}
+eliminate-loop-x-init known =
+    let rows : List (List Float) = known.args.rows.old in
+    let copied = equal_clones known.in_ok-get.field-0.now known.clone-pivot.result known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let (number, next_is, old_is, new_is, sum_next) = row_some (length rows) (omega only (known.ranges.rows-length, known.target-width)) known.loop-i.i-iterator known.borrow-next.new known.next.result known.in-Some.field-0 sum known.next.ensures.value known.in-Some.is in
+    let (row_long, _) = subst (Long _) old_is keeps.0 in
+    let (_, lends) = subst (GetsOr _ _ _) known.in_ok-get_mut.is known.get_mut.ensures.value in
+    let (_, reads) = subst (Gets _ _) known.in_ok-get-3.is known.get-3.ensures.value in
+    let part : MutValue (List Float) = known.in_ok-get_mut.field-0 in
+    let part_is : part.old ≡ drop known.args.rank known.in-Some.field-0.1.old = lends.0 ∙ ap (drop known.args.rank) known.deref_mut.ensures.before in
+    let right_is : known.in_ok-get-3.field-0.now ≡ drop known.args.rank known.clone-pivot.result = reads ∙ ap (drop known.args.rank) known.deref-3.ensures.value in
+    let lent : known.zip.result.left.rest ≡ record { old = part.old; new = known.borrow.new } =
+      ap (λ (l : Lending Float). l.rest) known.zip.ensures.left ∙ known.iter_mut-2.ensures.value.0 in
+    pairs_first (λ x p. x ⊟ (known.f.result ✕ p)) _ _ _
+      (omega only (ap (λ (c : MutValue (List Float)). length c.old) lent, ap length part_is, length-drop known.args.rank known.in-Some.field-0.1.old, row_long
+        , ap length (sym known.zip.ensures.right), ap length right_is, length-drop known.args.rank known.clone-pivot.result, pivot_long))
+
+pub eliminate-loop-x-preserved {𝓁} : eliminate-loop-x-preserved-goal {𝓁}
+eliminate-loop-x-preserved known =
+    let (at_x, at_p) = subst (λ r. Zips (Lifted {𝓁} YieldsFirstMut) (Lifted {𝓁} YieldsFirstRef) known.loop-x.x-iterator r known.borrow-next-2.new)
+      known.in-Some-next.is known.next-2.ensures.value in
+    zip_next {𝓁} (λ x p. x ⊟ (known.f.result ✕ p)) _ _ _ _ _ _ _ _ at_x at_p known.end-x known.loop-x.invariant
+
+pub eliminate-loop-i-preserved {𝓁} : eliminate-loop-i-preserved-goal {𝓁}
+eliminate-loop-i-preserved known =
+    let rows : List (List Float) = known.args.rows.old in
+    let k : ℕ = known.args.rank in
+    let pivot : List Float = known.clone-pivot.result in
+    let copied = equal_clones known.in_ok-get.field-0.now pivot known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let x : MutValue (List Float) = known.in-Some.field-0.1 in
+    let (number, next_is, old_is, new_is, sum_next) = row_some (length rows) (omega only (known.ranges.rows-length, known.target-width)) known.loop-i.i-iterator known.borrow-next.new known.next.result known.in-Some.field-0 sum known.next.ensures.value known.in-Some.is in
+    let (_, entry_at) = read_ok known.deref-2.result.now k known.get-2.result known.in_ok-get-2.field-0 nought known.get-2.ensures.value known.in_ok-get-2.is in
+    let f_is : known.f.result ≡ multiple double k pivot x.old = known.f.is ∙ λ t. (entry_at ∙ ap (λ l. get_or l k nought) known.deref-2.ensures.value) t ⟋ lead_at t in
+    let stays : cleared_row double k pivot known.loop-i.i-iterator.count x.old ≡ x.old = elim known.after-if-i-rank-2.branch [
+      | inl way ↦ row_kept k pivot _ x.old (sym number ∙ way.if-i-rank.is)
+      | inr way ↦ row_zero k pivot _ x.old (ap double.vanishes (sym f_is) ∙ way.if-f-eq0.is)
+    ] in
+    ( carry_next _ _ _ _ _ _ x.new x.old old_is new_is (ap length known.end-row) keeps
+    , sum_next
+    , ends_next (cleared_row double k pivot) _ _ _ _ _ _ _ _ x.new x.old next_is old_is new_is (known.end-row ∙ sym stays) ends )
+
+pub eliminate-loop-i-preserved-2 {𝓁} : eliminate-loop-i-preserved-2-goal {𝓁}
+eliminate-loop-i-preserved-2 known =
+    let rows : List (List Float) = known.args.rows.old in
+    let k : ℕ = known.args.rank in
+    let pivot : List Float = known.clone-pivot.result in
+    let copied = equal_clones known.in_ok-get.field-0.now pivot known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let x : MutValue (List Float) = known.in-Some.field-0.1 in
+    let (number, next_is, old_is, new_is, sum_next) = row_some (length rows) (omega only (known.ranges.rows-length, known.target-width)) known.loop-i.i-iterator known.borrow-next.new known.next.result known.in-Some.field-0 sum known.next.ensures.value known.in-Some.is in
+    let (_, entry_at) = read_ok known.deref-2.result.now k known.get-2.result known.in_ok-get-2.field-0 nought known.get-2.ensures.value known.in_ok-get-2.is in
+    let f_is : known.f.result ≡ multiple double k pivot x.old = known.f.is ∙ λ t. (entry_at ∙ ap (λ l. get_or l k nought) known.deref-2.ensures.value) t ⟋ lead_at t in
+    let (_, lends) = subst (GetsOr _ _ _) known.in_ok-get_mut.is known.get_mut.ensures.value in
+    let (_, reads) = subst (Gets _ _) known.in_ok-get-3.is known.get-3.ensures.value in
+    let part : MutValue (List Float) = known.in_ok-get_mut.field-0 in
+    let part_is : part.old ≡ drop k x.old = lends.0 ∙ ap (drop k) known.deref_mut.ensures.before in
+    let right_is : known.in_ok-get-3.field-0.now ≡ drop k pivot = reads ∙ ap (drop k) known.deref-3.ensures.value in
+    let part_new : known.borrow.new ≡ zip_with (λ x p. x ⊟ (known.f.result ✕ p)) part.old known.in_ok-get-3.field-0.now =
+      zip_whole {𝓁} (λ x p. x ⊟ (known.f.result ✕ p)) (record { old = part.old; new = known.borrow.new }) known.iter_mut-2.result known.zip.result known.in_ok-get-3.field-0.now
+        known.iter_mut-2.ensures.value known.zip.ensures.left known.zip.ensures.right
+        (zip_done {𝓁} (λ x p. x ⊟ (known.f.result ✕ p)) _ _ _ _ _ known.next-2.ensures.value known.in-None.is known.loop-x.invariant) in
+    let row_new : x.new ≡ cleared_row double k pivot known.loop-i.i-iterator.count x.old =
+      sym known.deref_mut.ensures.after ∙ lends.1
+      ∙ (λ t. take k (known.deref_mut.ensures.before t) ++ (known.end-value-2 ∙ part_new) t)
+      ∙ (λ t. take k x.old ++ zip_with (λ x p. x ⊟ (f_is t ✕ p)) (part_is t) (right_is t))
+      ∙ sym (row_cleared k pivot _ x.old (λ same. known.if-i-rank.is (number ∙ same)) (ap double.vanishes (sym f_is) ∙ known.if-f-eq0.is)) in
+    let long : length x.new ≡ length x.old =
+      ap length (sym known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length ∙ ap length known.deref_mut.ensures.before in
+    ( carry_next _ _ _ _ _ _ x.new x.old old_is new_is long keeps
+    , sum_next
+    , ends_next (cleared_row double k pivot) _ _ _ _ _ _ _ _ x.new x.old next_is old_is new_is row_new ends )
+
+pub eliminate-returns {𝓁} : eliminate-returns-goal {𝓁}
+eliminate-returns known =
+    let rows : List (List Float) = known.args.rows.old in
+    let k : ℕ = known.args.rank in
+    let pivot : List Float = known.clone-pivot.result in
+    let copied = equal_clones known.in_ok-get.field-0.now pivot known.clone-pivot.ensures.value in
+    let (small, pivot_at, pivot_long, inside, lead_at) = pivot_is rows known.args.rank known.args.n known.get.result known.in_ok-get.field-0 known.clone-pivot.result
+      known.deref.result.now known.get-lead.result known.in_ok-lead.field-0 known.requires known.get.ensures.value known.in_ok-get.is copied known.deref.ensures.value known.get-lead.ensures.value known.in_ok-lead.is in
+    let (keeps, sum, ends) = known.loop-i.invariant in
+    let (ended, _) = subst (λ r. Enumerates (Lifted {𝓁} YieldsFirstMut) known.loop-i.i-iterator r known.borrow-next.new) known.in-None-next.is known.next.ensures.value in
+    let old_is : known.loop-i.i-iterator.source.rest.old ≡ [] = ended.lower.0.0 in
+    let new_is : known.loop-i.i-iterator.source.rest.new ≡ [] = ended.lower.1.0 in
+    let first = ap (λ (e : Enumerating (Lending (List Float))). e.source.rest) known.enumerate.ensures.value ∙ known.iter_mut.ensures.value.0 in
+    ( subst (Wider known.args.n) (ap (λ m. m.new) first ∙ sym known.end-rows) (carry_end _ _ _ _ new_is keeps)
+    , ap length known.end-rows ∙ known.borrow-iter_mut.length
+    , λ _ _. ( refl
+      , known.end-rows ∙ ap (λ m. m.new) (sym first) ∙ ends_last (cleared_row double k pivot) _ _ _ _ _ new_is old_is ends
+        ∙ (λ t. numbered (cleared_row double k (pivot_at t)) 0 (first t).old) ) )
+
+-- ---- `pivot_place`
+
+pub pivot_place-returns-in_err-x {𝓁} : pivot_place-returns-in_err-x-goal {𝓁}
+pivot_place-returns-in_err-x known =
+    let rows : List (List Float) = known.args.rows.now in
+    let (small, here) = read_ok rows known.loop-i.i known.get.result known.in_ok-get.field-0 [] known.get.ensures.value known.in_ok-get.is in
+    let out = subst (Gets _ _) known.in_err-x.is known.get-x.ensures.value in
+    ( tt
+    , λ wide. absurd (out (omega only (known.loop-j-test.is, ap length known.deref.ensures.value, ap length here, long_or _ rows known.loop-i.i wide small))) )
+
+seen_more : (rows : List (List Float)) (n i j k : ℕ) → k ≤ j
+    → look double i j (get_or (get_or rows i []) j nought) (seen double rows i k (j - k) (searched double rows n k (i - k)))
+      ≡ seen double rows i k (suc j - k) (searched double rows n k (i - k))
+seen_more rows n i j k few =
+    let S = searched double rows n k (i - k) in
+    let at_j : j ≡ k + (j - k) = omega only few in
+    (λ t. look double i (at_j t) (get_or (get_or rows i []) (at_j t) nought) (seen double rows i k (j - k) S))
+    ∙ ap (λ c. seen double rows i k c S) {x = suc (j - k)} {y = suc j - k} (omega only few)
+
+pub pivot_place-loop-j-preserved {𝓁} : pivot_place-loop-j-preserved-goal {𝓁}
+pivot_place-loop-j-preserved known =
+    let rows : List (List Float) = known.args.rows.now in
+    let k : ℕ = known.args.rank in
+    let i : ℕ = known.loop-i.i in
+    let j : ℕ = known.loop-j.j in
+    let before : Float × Option (ℕ × ℕ) = (known.loop-j.best, known.loop-j.at) in
+    let after : Float × Option (ℕ × ℕ) = (known.if-abs-best.best, known.if-abs-best.at) in
+    let (within, looking) = known.loop-j.invariant in
+    let (small, here) = read_ok rows i known.get.result known.in_ok-get.field-0 [] known.get.ensures.value known.in_ok-get.is in
+    let (_, there) = read_ok known.deref.result.now j known.get-x.result known.in_ok-x.field-0 nought known.get-x.ensures.value known.in_ok-x.is in
+    let x_is : known.in_ok-x.field-0.now ≡ get_or (get_or rows i []) j nought =
+      there ∙ ap (λ l. get_or l j nought) (known.deref.ensures.value ∙ here) in
+    let next : (j + 1) % address_space known.target ≡ suc j = grind only (known.loop-j-test.is, known.ranges.n) in
+    let looked : after ≡ look double i j (get_or (get_or rows i []) j nought) before = elim known.if-abs-best.branch [
+      | inl way ↦ (λ t. ((way.best-is ∙ way.abs-best.ensures.value ∙ ap abs x_is) t, way.at-is t))
+          ∙ sym (λ t. cond ((ap (λ y. lt known.loop-j.best y) (ap abs (sym x_is) ∙ sym known.abs.ensures.value) ∙ way.if-abs-best.is) t) (abs (get_or (get_or rows i []) j nought), some (i, j)) before)
+      | inr way ↦ (λ t. (way.best-is t, way.at-is t))
+          ∙ sym (λ t. cond ((ap (λ y. lt known.loop-j.best y) (ap abs (sym x_is) ∙ sym known.abs.ensures.value) ∙ way.if-abs-best.is) t) (abs (get_or (get_or rows i []) j nought), some (i, j)) before)
+    ] in
+    ( elim known.if-abs-best.branch [
+        | inl way ↦ subst (Within rows known.args.n) (sym way.at-is) (small, known.loop-j-test.is)
+        | inr way ↦ subst (Within rows known.args.n) (sym way.at-is) within
+      ]
+    , λ wide. let (ki, kj, is) = looking wide in
+        subst (λ j. Looking rows known.args.n k i j after) (sym next)
+          ( ki, omega only kj
+          , looked ∙ ap (look double i j (get_or (get_or rows i []) j nought)) is
+            ∙ seen_more rows known.args.n i j k kj ) )
+
+pub pivot_place-returns {𝓁} : pivot_place-returns-goal {𝓁}
+pivot_place-returns known =
+    let rows : List (List Float) = known.args.rows.now in
+    let k : ℕ = known.args.rank in
+    let (within, looked) = known.loop-i.invariant in
+    ( within, λ wide.
+        let (ki, is) = looked wide in
+        let whole : known.loop-i.i - k ≡ length rows - k = grind only (known.loop-i.is-between, known.loop-i-test.is, known.len.ensures.value) in
+        let picked : known.loop-i.at ≡ pick double rows known.args.n k =
+          ap (λ b. b.1) is ∙ ap (λ c. (searched double rows known.args.n k c).1) whole in
+        (picked, subst (Largest rows known.args.n k) (sym picked) (pick_largest rows known.args.n k)) )

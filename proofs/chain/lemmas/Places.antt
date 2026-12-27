@@ -1,0 +1,305 @@
+-- The nearest place on a path is the first of the nearest ones, and each share of a piece is from 0 to 1.
+from Rattle.chain.specs.OnPath use
+    AreShares, EachOf, HasLong, IsFirstNearest, IsOnLines, IsOnLinks, IsPlace, IsShare, Line, all_nearest, nearest_on
+from Rattle.chain.specs.Places use
+    clamped, covered, infinity, last_point, least_share, more_shares, nearer_on, neighbours, on_links, on_pairs, on_path, on_piece, picked, place_of, placed, points_of,
+    shared, shares_of, spans_on
+from Rattle.chain.specs.Wholes use HasLengths, IsChain, finite_point, measured
+from Rattle.chain.types use Chain, Link, Piece, Step
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.geom.specs.Lemmas.FloatSigns use
+    clamped_part, difference_down, le_numbers, less_or_same, less_than, less_twice, never_below, not_less, shares_up
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.vectors.specs.Formulas use gap, moved, one, scaled, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, finite, is_nan, le, lt
+from Prim.Native.Nat use suc, zero as nothing, ℕ, ◌+◌ as ◌⊕◌
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use place_from
+from RattleGenerated.Prelude use length
+from RattleLanguage.Options use all, only_if
+from native.List use get_elem?, replicate, set
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, map, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev IfSome : {A : Type 0} → (A → Type 0) → Option A → Type 0
+IfSome P (some a) = P a
+IfSome _ none = Unit
+
+abbrev Near : Type 0
+Near = Float × Float
+
+-- The nearer one of two, the first one if they are equal.
+abbrev keep : Near → Near → Near
+keep best new = cond (lt new.0 best.0) new best
+
+abbrev Chosen : Near → List Near → Near → Type 0
+Chosen start all r =
+    ((earlier : List Near) × (c : Near) × (later : List Near) × (all ≡ earlier ++ c ∷ later) × (r ≡ c) × (lt c.0 start.0 ≡ true)
+      × EachOf (λ q. is_nan q.0 ≡ false → lt c.0 q.0 ≡ true) earlier × EachOf (λ q. lt q.0 c.0 ≡ false) later)
+    ⊎ ((r ≡ start) × EachOf (λ q. lt q.0 start.0 ≡ false) all)
+
+lt_number : (x y : Float) → lt x y ≡ true → is_nan x ≡ false
+lt_number x y h = grind
+
+chosen : (start : Near) (all : List Near) → is_nan start.0 ≡ false → Chosen start all (foldl keep start all)
+chosen start [] _ = inr (refl, tt)
+chosen start (x ∷ rest) start_is = by_test (lt x.0 start.0) refl (λ s s_is. chosen s rest s_is)
+  where
+    by_test : (b : Bool) → lt x.0 start.0 ≡ b
+        → ((s : Near) → is_nan s.0 ≡ false → Chosen s rest (foldl keep s rest))
+        → Chosen start (x ∷ rest) (foldl keep (cond b x start) rest)
+    by_test true less next = onward (next x (lt_number x.0 start.0 less))
+      where
+        onward : {r : Near} → Chosen x rest r → Chosen start (x ∷ rest) r
+        onward (inl (earlier, c, later, parts, is, nearer, before, after)) =
+            inl (x ∷ earlier, c, later, ap (λ l. x ∷ l) parts, is, less_twice c.0 x.0 start.0 nearer less, ((λ _. nearer), before), after)
+        onward (inr (is, after)) = inl ([], x, rest, refl, is, less, tt, after)
+    by_test false far next = onward (next start start_is)
+      where
+        onward : {r : Near} → Chosen start rest r → Chosen start (x ∷ rest) r
+        onward (inl (earlier, c, later, parts, is, nearer, before, after)) =
+            inl (x ∷ earlier, c, later, ap (λ l. x ∷ l) parts, is, nearer,
+              ((λ x_is. less_than c.0 start.0 x.0 start_is x_is nearer far), before), after)
+        onward (inr (is, after)) = inr (is, (far, after))
+
+-- ---- The walk of the code is that choice
+
+keep_map : {A : Type 0} (f : A → Near) (best : Near) (xs : List A) → foldl (λ b x. keep b (f x)) best xs ≡ foldl keep best (map f xs)
+keep_map f best [] = refl
+keep_map f best (x ∷ rest) = keep_map f (keep best (f x)) rest
+
+keep_append : (best : Near) (xs ys : List Near) → foldl keep best (xs ++ ys) ≡ foldl keep (foldl keep best xs) ys
+keep_append best [] ys = refl
+keep_append best (x ∷ rest) ys = keep_append (keep best x) rest ys
+
+abbrev nearest_of : Float × Float × Float → Near
+nearest_of r = (r.0, r.1)
+
+one_link : (p : Point3 Float) (from length : Float) (best : Near) (pairs : List ((Point3 Float × Float) × (Point3 Float × Float)))
+    → foldl (nearer_on p from length) best pairs ≡ foldl keep best (map (nearest_on p from length) pairs)
+one_link p from length best [] = refl
+one_link p from length best (((a, ta), (b, tb)) ∷ rest) = one_link p from length (keep best (nearest_on p from length ((a, ta), (b, tb)))) rest
+
+walked : (paths : List (List (Point3 Float))) (p : Point3 Float) (best : Near) (from : Float) (links : List Link)
+    → nearest_of (foldl (placed paths p) (best.0, best.1, from) links) ≡ foldl keep best (all_nearest paths p from links)
+walked paths p best from [] = refl
+walked paths p best from (l ∷ later) =
+    let pairs = neighbours (shared (points_of paths l.step)) in
+    walked paths p (foldl (nearer_on p from l.length) best pairs) (from + l.length) later
+    ∙ ap (λ b. foldl keep b (all_nearest paths p (from + l.length) later)) (one_link p from l.length best pairs)
+    ∙ sym (keep_append best (map (nearest_on p from l.length) pairs) (all_nearest paths p (from + l.length) later))
+
+-- `place` gives the place of the first of the nearest lines, as a part of the length.
+pub place_is : (paths : List (List (Point3 Float))) (p : Point3 Float) (c : Chain) → IsPlace paths p c (place_of paths p c)
+place_is paths p c =
+    let start : Near = (infinity, zero) in
+    let end = foldl (placed paths p) (infinity, zero, zero) c.links in
+    let is = walked paths p start zero c.links in
+    let best = subst (Chosen start (all_nearest paths p zero c.links)) (sym is) (chosen start (all_nearest paths p zero c.links) refl) in
+    (end.1, first best, refl, clamped_number (end.1 / c.length), in_range (end.1 / c.length))
+  where
+    first : {r : Near} {all : List Near} → Chosen (infinity, zero) all r → IsFirstNearest all r.1
+    first (inl (earlier, c, later, parts, is, nearer, before, after)) =
+        inl (earlier, c, later, parts, ap (λ c. c.1) is, nearer, before, after)
+    first (inr (is, after)) = inr (ap (λ c. c.1) is, after)
+    clamped_number : (x : Float) → is_nan (clamped x zero one) ≡ is_nan x
+    clamped_number x = go (lt x zero) refl (lt one x) refl
+      where
+        go : (b : Bool) → lt x zero ≡ b → (d : Bool) → lt one x ≡ d → is_nan (cond b zero (cond d one x)) ≡ is_nan x
+        go true h _ _ = grind
+        go false _ true h = grind
+        go false _ false _ = refl
+    in_range : (x : Float) → is_nan (clamped x zero one) ≡ false → (le zero (clamped x zero one) ≡ true) × (le (clamped x zero one) one ≡ true)
+    in_range x = go (lt x zero) refl (lt one x) refl
+      where
+        go : (b : Bool) → lt x zero ≡ b → (d : Bool) → lt one x ≡ d → is_nan (cond b zero (cond d one x)) ≡ false
+            → (le zero (cond b zero (cond d one x)) ≡ true) × (le (cond b zero (cond d one x)) one ≡ true)
+        go true _ _ _ _ = (refl, refl)
+        go false _ true _ _ = (refl, refl)
+        go false up false low x_is = (not_less x zero x_is refl up, not_less one x refl x_is low)
+
+-- ---- The shares
+
+-- The span on a link, before it becomes a share.
+span_is : (x y l : Float) → finite l ≡ true → lt zero l ≡ true → lt least_share (least y l - greatest x zero) ≡ true
+    → (le zero (greatest x zero) ≡ true) × (le (greatest x zero) (least y l) ≡ true) × (le (least y l) l ≡ true)
+span_is x y l l_is l_up long = (start_up, in_order, end_low)
+  where
+    start_up : le zero (greatest x zero) ≡ true
+    start_up = go (lt zero x) refl
+      where
+        go : (b : Bool) → lt zero x ≡ b → le zero (cond (b || false) x zero) ≡ true
+        go true h = less_or_same zero x h
+        go false _ = refl
+    end_low : le (least y l) l ≡ true
+    end_low = go (lt y l) refl (is_nan l) refl
+      where
+        go : (b : Bool) → lt y l ≡ b → (c : Bool) → is_nan l ≡ c → le (cond (b || c) y l) l ≡ true
+        go true h _ _ = less_or_same y l h
+        go false _ true h = grind
+        go false _ false h = not_less l l h h (never_below l)
+    in_order : le (greatest x zero) (least y l) ≡ true
+    in_order = go (lt (greatest x zero) (least y l)) refl
+      where
+        go : (b : Bool) → lt (greatest x zero) (least y l) ≡ b → le (greatest x zero) (least y l) ≡ true
+        go true h = less_or_same (greatest x zero) (least y l) h
+        go false h =
+            let back = not_less (greatest x zero) (least y l) (le_numbers zero _ start_up).1 (le_numbers _ l end_low).0 h in
+            absurd (false≢true (sym (difference_down (least y l) (greatest x zero) back)
+              ∙ less_twice zero least_share (least y l - greatest x zero) refl long))
+
+covered_is : (all from : Float) (l : Link) (span : List Float) → finite l.length ≡ true → lt zero l.length ≡ true
+    → IfSome IsShare (covered all from l span)
+covered_is all from l [] _ _ = tt
+covered_is all from l (_ ∷ []) _ _ = tt
+covered_is all from l (a ∷ b ∷ _) l_is l_up =
+    let start = greatest (a * all - from) zero in
+    let end = least (b * all - from) l.length in
+    by_test start end (lt least_share (end - start)) refl (span_is (a * all - from) (b * all - from) l.length l_is l_up)
+  where
+    by_test : (start end : Float) (c : Bool) → lt least_share (end - start) ≡ c
+        → (lt least_share (end - start) ≡ true → (le zero start ≡ true) × (le start end ≡ true) × (le end l.length ≡ true))
+        → IfSome IsShare (only_if c
+            (cond l.step.reversed ((one - end / l.length) ∷ (one - start / l.length) ∷ []) ((start / l.length) ∷ (end / l.length) ∷ [])))
+    by_test start end false _ _ = tt
+    by_test start end true long is =
+        let (up, order, low) = is long in
+        either l.step.reversed (shares_up start end l.length l_is l_up up order low)
+      where
+        either : (r : Bool) → IsShare ((start / l.length) ∷ (end / l.length) ∷ []) × IsShare ((one - end / l.length) ∷ (one - start / l.length) ∷ [])
+            → IsShare (cond r ((one - end / l.length) ∷ (one - start / l.length) ∷ []) ((start / l.length) ∷ (end / l.length) ∷ []))
+        either true both = both.1
+        either false both = both.0
+
+each_back : {A : Type 0} {P : A → Type 0} (xs ys : List A) → EachOf P xs → EachOf P ys → EachOf P (reverse_aux xs ys)
+each_back [] ys _ h = h
+each_back {P} (x ∷ rest) ys (one, more) h = each_back {P = P} rest (x ∷ ys) more (one, h)
+
+each_reverse : {A : Type 0} {P : A → Type 0} (xs : List A) → EachOf P xs → EachOf P (reverse xs)
+each_reverse {P} xs h = each_back {P = P} xs [] h tt
+
+each_set : {A : Type 0} {P : A → Type 0} (xs : List A) (i : ℕ) (x : A) → EachOf P xs → P x → EachOf P (set xs i x)
+each_set [] i x h _ = h
+each_set (y ∷ rest) nothing x (_, more) h = (h, more)
+each_set {P} (y ∷ rest) (suc i) x (one, more) h = (one, each_set {P = P} rest i x more h)
+
+each_empty : (n : ℕ) → AreShares (replicate n [])
+unfolding replicate
+each_empty nothing = tt
+each_empty (suc n) = (tt, each_empty n)
+
+picked_is : (f : List Float → Option (List Float)) (spans : List (List Float)) → ((span : List Float) → IfSome IsShare (f span))
+    → EachOf IsShare (picked f spans)
+picked_is f [] _ = tt
+picked_is f (span ∷ rest) is = by_one (picked_is f rest is) (f span) (is span)
+  where
+    by_one : EachOf IsShare (picked f rest) → (r : Option (List Float)) → IfSome IsShare r → EachOf IsShare (elim r [ | some y ↦ y ∷ picked f rest | none ↦ picked f rest ])
+    by_one more none _ = more
+    by_one more (some y) h = (h, more)
+
+on_link : (all from : Float) (l : Link) (spans : List (List Float)) → finite l.length ≡ true → lt zero l.length ≡ true
+    → EachOf IsShare (spans_on all from l spans)
+on_link all from l spans l_is l_up = by_way l.step.reversed
+  where
+    here : EachOf IsShare (picked (covered all from l) spans)
+    here = picked_is (covered all from l) spans λ span. covered_is all from l span l_is l_up
+    by_way : (r : Bool) → EachOf IsShare (cond r (reverse (picked (covered all from l) spans)) (picked (covered all from l) spans))
+    by_way true = each_reverse {P = IsShare} (picked (covered all from l) spans) here
+    by_way false = here
+
+on_links_are : (all from : Float) (spans : List (List Float)) (out : List (List (List Float))) (links : List Link) → HasLong links → AreShares out
+    → AreShares (foldl (more_shares all spans) (out, from) links).0
+on_links_are all from spans out [] _ are = are
+on_links_are all from spans out (l ∷ later) ((l_is, l_up), long) are =
+    on_links_are all (from + l.length) spans (set out l.step.index (spans_on all from l spans)) later long
+      (each_set {P = EachOf IsShare} out l.step.index (spans_on all from l spans) are (on_link all from l spans l_is l_up))
+
+-- Each share that `shares` gives is from 0 to 1, and its end is not before its start.
+pub shares_are : (spans : List (List Float)) (c : Chain) → HasLong c.links → AreShares (shares_of spans c)
+shares_are spans c long = on_links_are c.length zero spans (replicate (length c.links) []) c.links long (each_empty (length c.links))
+
+split_and : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split_and true b h = (refl, h)
+split_and false b h = absurd (false≢true h)
+
+no_place : (f : Piece → Bool) (k : ℕ) (ps : List Piece) → place_from k ps (λ p. not (f p)) ≡ none → (i : ℕ) (p : Piece)
+    → get_elem? ps i ≡ some p → f p ≡ true
+no_place f k [] _ _ _ never = absurd (none_some never)
+  where
+    none_some : {p : Piece} → none ≡ some p → ⊥
+    none_some e = grind_qf only e
+no_place f k (q ∷ rest) none_is i p at = by_test (no_place f (k ⊕ 1) rest) (f q) refl i none_is at
+  where
+    never : {k : ℕ} → some k ≡ none → ⊥
+    never e = grind_qf only e
+    same : {a b : Piece} → some a ≡ some b → a ≡ b
+    same e = grind_qf only e
+    by_test : (place_from (k ⊕ 1) rest (λ p. not (f p)) ≡ none → (i : ℕ) (p : Piece) → get_elem? rest i ≡ some p → f p ≡ true)
+        → (b : Bool) → f q ≡ b → (i : ℕ) → cond (not b) (some k) (place_from (k ⊕ 1) rest (λ p. not (f p))) ≡ none
+        → get_elem? (q ∷ rest) i ≡ some p → f p ≡ true
+    by_test _ false _ _ e _ = absurd (never e)
+    by_test _ true h nothing _ at = subst (λ p. f p ≡ true) (same at) h
+    by_test next true _ (suc i) none_is at = next none_is i p at
+
+-- The links of a chain from `Chain::of` have finite lengths above zero.
+pub chain_long : (reach : Float) (pieces : List Piece) (c : Chain) → IsChain reach pieces c → HasLong c.links
+chain_long reach pieces c made = by_links c.links made.3
+  where
+    good : (i : ℕ) (p : Piece) → get_elem? pieces i ≡ some p → measured p ≡ true
+    good i p at = no_place measured 0 pieces made.0.1 i p at
+    by_links : (links : List Link) → HasLengths pieces links → HasLong links
+    by_links [] _ = tt
+    by_links (l ∷ rest) ((p, at, is), more) =
+        let (both, up) = split_and (all finite_point p.ends && finite p.length) (lt zero p.length) (good l.step.index p at) in
+        ((ap finite is ∙ (split_and (all finite_point p.ends) (finite p.length) both).1, ap (lt zero) is ∙ up), by_links rest more)
+
+-- ---- The point at a place
+
+not_past_one : (x : Float) → lt one (clamped x zero one) ≡ false
+not_past_one x = go (lt x zero) (lt one x) refl
+  where
+    go : (b d : Bool) → lt one x ≡ d → lt one (cond b zero (cond d one x)) ≡ false
+    go true _ _ = refl
+    go false true _ = refl
+    go false false h = h
+
+more_lines : (other : Point3 Float) {r : Point3 Float} (first : Line) (lines : List Line) → IsOnLines other lines r → IsOnLines other (first ∷ lines) r
+more_lines other first lines (inl (earlier, l, later, parts, up, s, low, high, is)) =
+    inl (first ∷ earlier, l, later, ap (λ ls. first ∷ ls) parts, up, s, low, high, is)
+more_lines other first lines (inr is) = inr is
+
+on_lines : (other : Point3 Float) (t : Float) (lines : List Line) → IsOnLines other lines (on_pairs other t lines)
+on_lines other t [] = inr refl
+on_lines other t (((a, ta), (b, tb)) ∷ later) = by_test (le t tb) (lt ta tb) refl (on_lines other t later)
+  where
+    s : Float
+    s = clamped ((t - ta) / (tb - ta)) zero one
+    by_test : (c d : Bool) → lt ta tb ≡ d → IsOnLines other later (on_pairs other t later)
+        → IsOnLines other (((a, ta), (b, tb)) ∷ later) (cond (c && d) (moved a (scaled (gap b a) s)) (on_pairs other t later))
+    by_test true true up _ =
+        inl ([], ((a, ta), (b, tb)), later, refl, up, s, clamped_part ((t - ta) / (tb - ta)), not_past_one ((t - ta) / (tb - ta)), refl)
+    by_test true false _ more = more_lines other ((a, ta), (b, tb)) later more
+    by_test false _ _ more = more_lines other ((a, ta), (b, tb)) later more
+
+-- `point` gives a point on the line between two neighbours of the path of one link, or an end.
+pub point_is : (end : Point3 Float) (paths : List (List (Point3 Float))) (at : Float) (c : Chain) → IsOnLinks end paths c.links (on_path end paths at c)
+point_is end paths at c = by_links (at * c.length) c.links
+  where
+    by_links : (left : Float) (links : List Link) → IsOnLinks end paths links (on_links end paths left links)
+    by_links left [] = inr refl
+    by_links left (l ∷ later) = by_test (le left l.length) (by_links (left - l.length) later)
+      where
+        by_test : (b : Bool) → IsOnLinks end paths later (on_links end paths (left - l.length) later)
+            → IsOnLinks end paths (l ∷ later) (cond b (on_piece end (shared (points_of paths l.step)) (clamped (left / l.length) zero one))
+                (on_links end paths (left - l.length) later))
+        by_test true _ = inl ([], l, later, refl, on_lines (last_point end (shared (points_of paths l.step))) (clamped (left / l.length) zero one) (neighbours (shared (points_of paths l.step))))
+        by_test false (inl (earlier, m, more, parts, on)) = inl (l ∷ earlier, m, more, ap (λ ls. l ∷ ls) parts, on)
+        by_test false (inr is) = inr is
+
+-- The same for a chain from `Chain::of`.
+pub chain_shares : (reach : Float) (pieces : List Piece) (c : Chain) → IsChain reach pieces c → (spans : List (List Float))
+    → AreShares (shares_of spans c)
+chain_shares reach pieces c made spans = shares_are spans c (chain_long reach pieces c made)

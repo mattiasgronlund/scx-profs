@@ -1,0 +1,291 @@
+-- What the functions promise on doubles.
+from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleFloats.Ieee use Float, eq, finite, lt
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, sqrt, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌, ◌/◌ as ◌⟋◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits, to_bits
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering, and_then, nat_cmp
+from Rattle.errors.specs use Filled
+from Rattle.errors.types use ErrorKind
+from Rattle.fmath_powi.specs use IsPowi
+from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward, less, pivot
+from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
+from Rattle.std.specs.Collections.BTree use altered, lookup
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub zero : Float
+zero = lit 0
+
+-- More unknowns than `MAX_COORDINATES`, and no other cause.
+abbrev pub Counted : ℕ → Result (Unit {0}) SolveError → Type 0
+Counted n (Ok _) = n ≤ 18000
+Counted n (Err e) = (18000 < n) × (e ≡ SolveError.TooLarge)
+
+-- `n` clones of the value, or the reason why not.
+abbrev pub Fills : {T : Type 0} (is_clone : T → T → Type 0) (n : ℕ) (value : T) → Result (List T) SolveError → Type 0
+Fills is_clone n value (Ok all) = (n ≤ 18000 * 18001) × Filled is_clone n value all
+Fills is_clone n value (Err e) =
+    ((18000 * 18001 < n) × (e ≡ SolveError.TooLarge)) ⊎ ((n ≤ 18000 * 18001) × (e ≡ SolveError.Allocation))
+
+-- The stored band: row after row, with `bw + 1` numbers in each. Both sizes are at most `MAX_COORDINATES`.
+abbrev pub IsSized : (n bw : ℕ) → List Float → Type 0
+IsSized n bw a = (n ≤ 18000) × (bw ≤ 18000) × (length a ≡ n * (bw + 1))
+
+-- The entry in row `r` and column `s` of the upper half, `r ≤ s`, is in the band.
+abbrev pub in_band : (n bw r s : ℕ) → Bool
+in_band n bw r s = leb r s && (ltb s n && leb s (r + bw))
+
+abbrev pub upper : (n bw : ℕ) → List Float → (r s : ℕ) → Float
+upper n bw a r s = cond (in_band n bw r s) (get_or a (r * (bw + 1) + (s - r)) zero) zero
+
+-- The entry of the symmetric matrix. It is zero outside the band.
+abbrev pub cell : Band-Type → (r s : ℕ) → Float
+cell m r s = cond (leb r s) (upper m.n m.bw m.a r s) (upper m.n m.bw m.a s r)
+
+abbrev pub place : (n bw r s : ℕ) → Option ℕ
+place n bw r s =
+    cond (leb r s) (cond (in_band n bw r s) (Some (r * (bw + 1) + (s - r))) None)
+      (cond (in_band n bw s r) (Some (s * (bw + 1) + (r - s))) None)
+
+abbrev pub SameSize : Band-Type → Band-Type → Type 0
+SameSize a b = (b.n ≡ a.n) × (b.bw ≡ a.bw)
+
+-- The place (p, q) is the place (r, s) or its mirror.
+abbrev pub meets : (r s p q : ℕ) → Bool
+meets r s p q = cond (leb p q) (eqb p r && eqb q s) (eqb q r && eqb p s)
+
+-- `v` goes to the entry (r, s) and to its mirror, for `r ≤ s` in the band. All other entries stay. For `s < r`, or
+-- outside the band, nothing changes, and `v` is lost.
+abbrev pub BandAdds : (r s : ℕ) (v : Float) (a b : Band-Type) → Type 0
+BandAdds r s v a b =
+    SameSize a b
+    × ((p q : ℕ) → cell b p q ≡ cond (in_band a.n a.bw r s && meets r s p q) (cell a r s ⊞ v) (cell a p q))
+    × (in_band a.n a.bw r s ≡ false → b.a ≡ a.a)
+
+abbrev pub BandStarts : (n bw : ℕ) → Result Band-Type SolveError → Type 0
+BandStarts n bw (Ok m) =
+    (n ≤ 18000) × (bw ≤ 18000) × (m.n ≡ n) × (m.bw ≡ bw) × (m.a ≡ replicate (n * (bw + 1)) zero)
+    × ((p q : ℕ) → cell m p q ≡ zero)
+BandStarts n bw (Err e) =
+    ((18000 < n) × (e ≡ SolveError.TooLarge))
+    ⊎ ((n ≤ 18000) × (18000 < bw) × (e ≡ SolveError.InvalidShape))
+    ⊎ ((n ≤ 18000) × (bw ≤ 18000) × (e ≡ SolveError.Allocation))
+
+abbrev pub refusal : SolveError → ErrorKind
+refusal SolveError.Allocation = ErrorKind.Exhausted
+refusal _ = ErrorKind.Refused
+
+abbrev pub name : SolveError → List ℕ
+name SolveError.Allocation = bytes "ordered_solve_allocation"
+name SolveError.BlocksNonFinite = bytes "ordered_solve_blocks_not_finite"
+name SolveError.FitNonFinite = bytes "ordered_solve_fit_not_finite"
+name SolveError.FitSingular = bytes "ordered_solve_fit_singular"
+name SolveError.InvalidShape = bytes "ordered_solve_shape"
+name SolveError.PatchNonFinite = bytes "ordered_solve_patch_not_finite"
+name SolveError.PatchSingular = bytes "ordered_solve_patch_singular"
+name (SolveError.SharedLimit _) = bytes "ordered_solve_shared_limit"
+name SolveError.TooLarge = bytes "ordered_solve_too_large"
+
+-- ---- The factor and the substitutions
+
+abbrev pub float : Numbers Float
+float = record {
+  nought = zero;
+  minus = λ a b. a ⊟ b;
+  times = λ a b. a ⊠ b;
+  over = λ a b. a ⟋ b;
+  root = sqrt;
+  vanishes = λ a. eq a zero;
+}
+
+abbrev pub at : List Float → ℕ → Float
+at l i = get_or l i zero
+
+-- The matrix as the band holds it: its entries with `r ≤ s`
+abbrev pub half : Band-Type → ℕ → ℕ → Float
+half m = upper m.n m.bw m.a
+
+abbrev pub Factors : Band-Type → Result Band-Type SolveError → Type 0
+Factors m (Ok f) =
+    SameSize m f
+    × ((k : ℕ) → k < m.n → lt zero (pivot float m.n m.bw (half m) k) ≡ true)
+    × ((r s : ℕ) → in_band m.n m.bw r s ≡ true → half f r s ≡ factored float m.n m.bw (half m) m.n r s)
+Factors m (Err e) =
+    ((e ≡ SolveError.FitSingular)
+        × ((k : ℕ) × (k < m.n) × (lt zero (pivot float m.n m.bw (half m) k) ≡ false)
+            × ((j : ℕ) → j < k → lt zero (pivot float m.n m.bw (half m) j) ≡ true)))
+    ⊎ (e ≡ SolveError.Allocation)
+
+-- `y` and `x` are the answers of the two substitutions with the factor `u`.
+abbrev pub Substituted : (u : Band-Type) (b x : List Float) → Type 0
+Substituted u b x =
+    (y : List Float) × (length y ≡ u.n) × (length x ≡ u.n)
+    × ((r : ℕ) → r < u.n → at y r ≡ forward float u.n u.bw (cell u) (at b) (at y) r)
+    × ((r : ℕ) → r < u.n → at x r ≡ backward float u.n u.bw (cell u) (at y) (at x) r)
+
+abbrev pub Finite : List Float → Type 0
+Finite x = (r : ℕ) → r < length x → finite (at x r) ≡ true
+
+abbrev pub Substitutes : (u : Band-Type) (b : List Float) → Result (List Float) SolveError → Type 0
+Substitutes u b (Ok x) = (length b ≡ u.n) × Substituted u b x × Finite x
+Substitutes u b (Err e) =
+    ((length b ≡ u.n → ⊥) × (e ≡ SolveError.InvalidShape))
+    ⊎ ((length b ≡ u.n) × (e ≡ SolveError.FitNonFinite)
+        × ((x : List Float) × Substituted u b x × ((r : ℕ) × (r < u.n) × (finite (at x r) ≡ false))))
+
+abbrev pub Solves : (m : Band-Type) (b : List Float) → Result (List Float) SolveError → Type 0
+Solves m b result =
+    ((e : SolveError) × Factors m (Err e) × (result ≡ Err e))
+    ⊎ ((f : Band-Type) × Factors m (Ok f) × Substitutes f b result)
+
+-- ---- The dense solve
+
+-- The entry in row `r` and column `c`
+abbrev pub tall : List Float → (n r c : ℕ) → Float
+tall l n r c = at l (r * n + c)
+
+-- `q` is what the code gets for `x` squared: the answer of `powi`, which promises a relation and not one value.
+abbrev pub Squared : (x q : Float) → Type 0
+Squared x q =
+    (y : Float) × (p : Float) × (forget_nan_bits y ≡ x) × IsPowi y (pos 2) p × (q ≡ forget_nan_bits (from_bits (to_bits p)))
+
+-- `d` is the pivot of column `c`: the entry less the squares of the entries before it in the row.
+abbrev pub Pivot : (a l : List Float) (n c : ℕ) (d : Float) → Type 0
+Pivot a l n c d = (squares : ℕ → Float) × ((k : ℕ) → k < c → Squared (tall l n c k) (squares k)) × (d ≡ less float (tall a n c c) squares c)
+
+abbrev pub Quotient : (a l : List Float) (n c r : ℕ) → Type 0
+Quotient a l n c r = tall l n r c ≡ less float (tall a n r c) (λ k. tall l n r k ⊠ tall l n c k) c ⟋ tall l n c c
+
+-- Column `c` of the lower factor `l` of `a`: its pivot is positive and finite.
+abbrev pub Column : (a l : List Float) (n c : ℕ) → Type 0
+Column a l n c =
+    (d : Float) × Pivot a l n c d × (lt zero d ≡ true) × (finite d ≡ true) × (tall l n c c ≡ sqrt d)
+    × ((r : ℕ) → c < r → r < n → Quotient a l n c r)
+
+abbrev pub Lower : (a l : List Float) (n c : ℕ) → Type 0
+Lower a l n c = (length l ≡ n * n) × ((j : ℕ) → j < c → Column a l n j)
+
+-- `L y = b`, then `Lᵀ x = y`, each in the order of the code
+abbrev pub Answer : (l : List Float) (n : ℕ) (b x : List Float) → Type 0
+Answer l n b x =
+    (y : List Float) × (length y ≡ n) × (length x ≡ n)
+    × ((r : ℕ) → r < n → at y r ≡ forward float n n (λ k r. tall l n r k) (at b) (at y) r)
+    × ((r : ℕ) → r < n → at x r ≡ backward float n n (λ k r. tall l n r k) (at y) (at x) r)
+
+abbrev pub Fits : (a b : List Float) (n : ℕ) → Type 0
+Fits a b n = (length a ≡ n * n) × (length b ≡ n)
+
+abbrev pub Dense : (a b : List Float) (n : ℕ) → Result (List Float) SolveError → Type 0
+Dense a b n (Ok x) = (n ≤ 18000) × Fits a b n × ((l : List Float) × Lower a l n n × Answer l n b x) × Finite x
+Dense a b n (Err e) =
+    ((18000 < n) × (e ≡ SolveError.TooLarge))
+    ⊎ ((n ≤ 18000) × (Fits a b n → ⊥) × (e ≡ SolveError.InvalidShape))
+    ⊎ ((n ≤ 18000) × Fits a b n × (e ≡ SolveError.PatchSingular)
+        × ((l : List Float) × (c : ℕ) × (c < n) × Lower a l n c
+            × ((d : Float) × Pivot a l n c d × ((lt zero d && finite d) ≡ false))))
+    ⊎ ((n ≤ 18000) × Fits a b n × (e ≡ SolveError.PatchNonFinite)
+        × ((l : List Float) × Lower a l n n
+            × ((x : List Float) × Answer l n b x × ((r : ℕ) × (r < n) × (finite (at x r) ≡ false)))))
+
+-- ---- The matrix in its three forms
+
+abbrev pub Key : Type 0
+Key = ℕ × ℕ
+
+abbrev pub key_cmp : Key → Key → Ordering
+key_cmp a b = and_then (nat_cmp a.0 b.0) (and_then (nat_cmp a.1 b.1) Equal)
+
+abbrev pub in_range : (n r s : ℕ) → Bool
+in_range n r s = ltb r n && ltb s n
+
+-- The patch that a coordinate has. A coordinate past the end has none.
+abbrev pub owner_of : List (Option ℕ) → ℕ → Option ℕ
+owner_of owner x = get_or owner x None
+
+-- What `BlockNormal::new` promises, and `add` keeps
+abbrev pub Held : BlockNormal → Type 0
+Held m = (length m.owner ≤ 18000) × ((x p : ℕ) → owner_of m.owner x ≡ Some p → p < 18000)
+
+-- What `Normal::new` and `Normal::blocks` promise, and `add` keeps. A `Band` always has its sizes.
+abbrev pub SoundIn : Storage → Type 0
+SoundIn (Storage.Band _) = Unit
+SoundIn (Storage.Dense a n) = (n ≤ 18000) × (length a ≡ n * n)
+SoundIn (Storage.Blocks m) = Held m
+
+abbrev pub Sound : Normal → Type 0
+Sound m = SoundIn m.field-0
+
+abbrev pub StartsIn : (n bw : ℕ) → Storage → Type 0
+StartsIn n bw (Storage.Band m) = (4 * bw < n) × BandStarts n bw (Ok m)
+StartsIn n bw (Storage.Dense a n') = (n ≤ 4 * bw) × (bw ≤ 18000) × (n ≤ 18000) × (n' ≡ n) × (a ≡ replicate (n * n) zero)
+StartsIn n bw (Storage.Blocks _) = ⊥
+
+abbrev pub Starts : (n bw : ℕ) → Result Normal SolveError → Type 0
+Starts n bw (Ok m) = Sound m × StartsIn n bw m.field-0
+Starts n bw (Err e) = BandStarts n bw (Err e)
+
+-- The sum for the entry (r, s) starts at `0.0`, and all other entries stay. An entry out of range sets the mark, also
+-- for `v = 0`.
+abbrev pub option_or : Option Float → Float → Float
+option_or None other = other
+option_or (Some x) _ = x
+
+abbrev pub BlockAdds : (r s : ℕ) (v : Float) (a b : BlockNormal) → Type 0
+BlockAdds r s v a b =
+    (b.owner ≡ a.owner)
+    × (b.invalid_shape ≡ (a.invalid_shape || not (in_range (length a.owner) r s)))
+    × ((in_range (length a.owner) r s && not (eq v zero)) ≡ false → b.entries ≡ a.entries)
+    × ((in_range (length a.owner) r s && not (eq v zero)) ≡ true →
+        let sum = option_or (lookup (key_cmp (r, s)) a.entries) zero ⊞ v in
+        b.entries ≡ altered (key_cmp (r, s)) (Some ((r, s), sum)) (Some sum) a.entries)
+
+-- One cell of the dense form gets `v`, and its mirror does not. Out of range, `v` is lost.
+abbrev pub DenseAdds : (r s : ℕ) (v : Float) (n : ℕ) (a b : List Float) → Type 0
+DenseAdds r s v n a b =
+    (in_range n r s ≡ false → b ≡ a)
+    × (in_range n r s ≡ true → b ≡ set a (r * n + s) (tall a n r s ⊞ v))
+
+abbrev pub AddsIn : (r s : ℕ) (v : Float) (a b : Storage) → Type 0
+AddsIn r s v (Storage.Band a) (Storage.Band b) = BandAdds r s v a b
+AddsIn r s v (Storage.Dense a n) (Storage.Dense b n') = (n' ≡ n) × DenseAdds r s v n a b
+AddsIn r s v (Storage.Blocks a) (Storage.Blocks b) = BlockAdds r s v a b
+AddsIn _ _ _ _ _ = ⊥
+
+abbrev pub Adds : (r s : ℕ) (v : Float) (a b : Normal) → Type 0
+Adds r s v a b = AddsIn r s v a.field-0 b.field-0
+
+abbrev pub BlockStarts : (owner : List (Option ℕ)) → Result BlockNormal SolveError → Type 0
+BlockStarts owner (Ok m) = Held m × (m.owner ≡ owner) × (m.entries ≡ []) × (m.invalid_shape ≡ false)
+BlockStarts owner (Err e) =
+    ((18000 < length owner) × (e ≡ SolveError.TooLarge))
+    ⊎ ((length owner ≤ 18000) × (e ≡ SolveError.InvalidShape)
+        × ((x : ℕ) × (p : ℕ) × (owner_of owner x ≡ Some p) × (18000 ≤ p)))
+
+abbrev pub BlocksStartIn : (owner : List (Option ℕ)) → Storage → Type 0
+BlocksStartIn owner (Storage.Blocks m) = BlockStarts owner (Ok m)
+BlocksStartIn owner _ = ⊥
+
+abbrev pub BlocksStart : (owner : List (Option ℕ)) → Result Normal SolveError → Type 0
+BlocksStart owner (Ok m) = BlocksStartIn owner m.field-0
+BlocksStart owner (Err e) = BlockStarts owner (Err e)
+
+-- The solve by patches: the sizes, finite answers and the shape error. The contract does not say that `x` solves the system.
+abbrev pub BlockSolves : (m : BlockNormal) (b : List Float) → Result (List Float) SolveError → Type 0
+BlockSolves m b (Ok x) = (m.invalid_shape ≡ false) × (length b ≡ length m.owner) × (length x ≡ length m.owner) × Finite x
+BlockSolves m b (Err e) = (m.invalid_shape ≡ true) ⊎ (length b ≡ length m.owner → ⊥) → e ≡ SolveError.InvalidShape
+
+abbrev pub AnswersIn : (m : Storage) (b : List Float) → Result (List Float) SolveError → Type 0
+AnswersIn (Storage.Band m) b result = Solves m b result
+AnswersIn (Storage.Dense a n) b result = Dense a b n result
+AnswersIn (Storage.Blocks m) b result = BlockSolves m b result
+
+abbrev pub Answers : (m : Normal) (b : List Float) → Result (List Float) SolveError → Type 0
+Answers m b result = AnswersIn m.field-0 b result
