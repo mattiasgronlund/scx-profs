@@ -464,6 +464,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     first item and calls the closure for the value that it keeps and the next item. There is an item, so it gives a `Some`, and `?` does not leave the function. The array has two items or more. `f` is a compared function of
     the file, and the Rattle function is `#[total]`: no call panics, so the order of the calls of `f` and `g` has no effect. `E` has no jump and no `;`. The body has `g` and the names of the items only here. The rule is only for two
     files without an own `iter`, `map`, `reduce` or `each_ref`, and without an own item `Vec`, `Option`, `Some` or `None`.
+209. The only argument `|x: A| f::<T>(x)` of a method is `f::<T>`, where `f` is the name of a function and not of a value in the body. The closure only gives its argument to `f`. Rattle cannot use a function that has a clause
+    with a star as a closure.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -5725,6 +5727,24 @@ def of_two_loops(f, rust, ts, i):  # rule 194
     return (out, last) if has_part(rust, out) else None
 
 
+def of_named(f, rust, ts, i):  # rule 209
+    """The argument `|x: A| f::<T>(x)` of a method is `f::<T>`."""
+    if ts[i] != P["("] or i < 2 or ts[i - 2] != P["."] or ts[i - 1][0] != "id" or not starts(ts, i + 1, "|") or ts_at(ts, i + 3) != P[":"]:
+        return None
+    x, stop = ts[i + 2], end(ts, i) - 1
+    close = next((k for k in range(i + 4, stop) if ts[k] == BAR), stop)
+    inner = ts[close + 1 : stop]
+    if inner[:1] == [P["{"]] and end(inner, 0) == len(inner):
+        inner = inner[1:-1]
+    path = inner[:-3]
+    if x[0] != "id" or x in NO_CALL or inner[-3:] != [P["("], x, P[")"]] or len(path) < 4 or path[0][0] != "id" or path[0] in NO_CALL or path[1:3] != toks("::<") or path[-1] != ("p", ">"):
+        return None
+    if x in path or bound_times(f, path[0]) or any(t[0] != "id" and t not in (P["::"], ("p", "<"), ("p", ">"), P[","]) for t in path):
+        return None
+    theirs = [word("f64") if t == word("Real") else t for t in path]
+    return ([P["("], *path, P[")"]], stop + 1) if has_part(rust, [*ts[i - 2 : i + 1], *theirs, P[")"]]) else None
+
+
 OWN_REDUCE = re.compile(r"\bfn\s+(iter|map|reduce|each_ref)\b")
 
 
@@ -6141,6 +6161,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_flattened, unit, file, b, a.body))
             b.body = scan(b.body, functools.partial(of_fold, a.body))
             b.body = scan(b.body, functools.partial(of_two_loops, b, a.body))
+        b.body = scan(b.body, functools.partial(of_named, b, a.body))
         if not re.search(OWN_REDUCE, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(of_reduce, unit, file, name, b, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
@@ -12610,6 +12631,8 @@ pub fn beside(p: Spot, face: [Spot; 3], other: bool) -> bool {
     };
     clear(|q| q.x, true) || clear(|q| q.y, false) || clear(|q| q.z, other)
 }
+fn few<T>(n: usize) -> bool { n < 9 }
+pub fn room(n: usize) -> bool { n.checked_mul(3).is_some_and(few::<f64>) }
 fn size(x: &f64) -> f64 { x.abs() }
 pub fn longest(x: f64, y: f64, z: f64) -> Option<f64> {
     let parts = [x * y, y - z, z];
@@ -12696,6 +12719,10 @@ pub fn beside(p: Spot, face: [Spot; 3], other: bool) -> bool {
     clear(0, true) || clear(1, false) || clear(2, other)
 }
 #[total]
+fn few<T>(n: usize) -> bool { n < 9 }
+#[total]
+pub fn room(n: usize) -> bool { n.checked_mul(3).is_some_and(|k: usize| few::<Real>(k)) }
+#[total]
 fn size(x: &Real) -> Real { x.abs() }
 #[total]
 pub fn longest(x: Real, y: Real, z: Real) -> Option<Real> {
@@ -12744,7 +12771,7 @@ JOINED = Unit(
     rust={"joined": "crates/scx-num/src/joined.rs", "limits": "crates/scx-num/src/limits.rs", **{f"extent{n}d": f"crates/scx-num/src/extent{n}d.rs" for n in (1, 2)}},
     rattle={"lib": "proofs/joined/src/lib.rt"},
     others={"rt_hulls": "proofs/extents/src/lib.rt"},
-    functions={("lib", n): "joined" for n in ("Spot::new", "Spot::turned", "within", "wide", "hull", "flat", "largest", "turned", "beside", "size", "longest", "Row::made", "Row::whole", "Row::sum", "Row::half", "Row::both")},
+    functions={("lib", n): "joined" for n in ("Spot::new", "Spot::turned", "within", "wide", "hull", "flat", "largest", "turned", "beside", "few", "room", "size", "longest", "Row::made", "Row::whole", "Row::sum", "Row::half", "Row::both")},
     twins={("lib", "Row::sum_any"): "Row::sum", ("lib", "Row::half_any"): "Row::half"},
     structs={("lib", n): "joined" for n in ("Spot", "Width", "Zone", "Row")},
     consts={("lib", "Zone::WIDE"): "joined", ("lib", "FAR"): "limits"},
@@ -12772,6 +12799,8 @@ JOINED_FINE = (
     (207, "joined", ("1.0 / (1u64 << 20) as f64", "(1_u64 << 0) as f64 / (1u64 << 20) as f64")),
     (207, "joined", ("1.0 / (1u64 << 20) as f64", "(1u64 << 43) as f64 / (1u64 << 63) as f64")),
     (207, "lib", ("x < 1125899906842624.0", "x < Real::new((1u64 << 50) as f64)")),
+    (209, "lib", ("|k: usize| few::<Real>(k)", "|k: usize| { few::<Real>(k) }")),
+    (209, "lib", ("|k: usize| few::<Real>(k)", "few::<Real>")),
     (208, "*", ("[x * y, y - z, z];", "[x * y, y - z, z,];")),
     (208, "*", ("if b - a > 0.0 { b } else { a }", "a.max(b)")),
     (208, "*", ("if b - a > 0.0 { b } else { a }", "if b - a > x { b } else { a }")),
@@ -12896,6 +12925,15 @@ JOINED_WRONG = (
     (208, "lib", "#[total]\npub fn longest", "pub fn longest", "longest (joined)"),
     (208, "joined", "pub fn wide()", "pub fn reduce() {} pub fn wide()", "longest (joined)"),
     (208, "joined", "pub struct Width(f64);", "pub struct Width(f64); pub struct Some;", "longest (joined)"),
+    (209, "lib", "few::<Real>(k)", "few::<Real>(k + 1)", "room (joined)"),
+    (209, "lib", "few::<Real>(k)", "few::<Real>(n)", "room (joined)"),
+    (209, "lib", "few::<Real>(k)", "!few::<Real>(k)", "room (joined)"),
+    (209, "lib", "few::<Real>(k)", "few::<u64>(k)", "room (joined)"),
+    (209, "lib", "few::<Real>(k)", "many::<Real>(k)", "room (joined)"),
+    (209, "joined", "few::<f64>", "few::<u64>", "room (joined)"),
+    (209, "joined", "few::<f64>", "many::<f64>", "room (joined)"),
+    (209, "joined", ".is_some_and(few", ".is_none_or(few", "room (joined)"),
+    (209, "joined", "few::<f64>", "|k| !few::<f64>(k)", "room (joined)"),
 )
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
@@ -13180,7 +13218,7 @@ def examples():
         ("167 to 177", STEPPED, STEPPED_FINE, STEPPED_WRONG),
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
-        ("169, 192 to 198, 207 and 208", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("169, 192 to 198, and 207 to 209", JOINED, JOINED_FINE, JOINED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
