@@ -98,6 +98,15 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
   `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
+- `Extent3d::meets_ray` and `ray_entry` can lose a hit at about 2^46 with the tolerance 0: "never skip a box prematurely" is false. A real case is a point box at 5e13,
+  which the exact ray hits. `can_meet_ray` is proved to lose no hit. For a direction shorter than about 1e-162 or longer than 1e154, the entry of `ray_entry` is wrong.
+  Outside `scx-num`, only tests call the two.
+- `Extent3d::distance_to_plane` is wrong above 1e20: 1e20 for a box at 1e21, and +1e20 for a box at -1e21. `cone_bound_to` gives the angle NaN for a box at 1e200,
+  and a half angle that is too small by rounding (relative error of the sine 3e-16). Outside `scx-num`, only tests call the two.
+- `Extent2d::clip_line` does not give `BIG_DOUBLE` for a segment that misses the box: the unit box, p = (2, 0.5), v = (1, 0), t = 1 give -1.
+  `centred_within` can give sides above its limit. `inversion`, `relative`, `evaluate`, `contains_point_dist`, `min_distance_to_point` and `max_distance_to_point`
+  are wrong only for extreme sizes (squares or lengths that underflow or overflow). The report of the lane `ext3` has each case.
+- `Extent2d::intersect_with_infinite_line` gives `None` for the direction (1e-13, 1e-13) through the centre, because a slow direction counts as zero.
 - `Extent3d::intersect_line`: an axis with a slow direction counts as parallel. Box [0, 1e15] x [0, 1] x [0, 1], point (0, -499.5, 0.5) and direction
   (1, 1e-12, 0) give `Through { 0, 1e15 }`, but at 0 the line is outside. The box +-1e30 gives an end at 1e20.
 - `dense::affine_solutions` panics ("capacity overflow") for a matrix of 0 rows and `usize::MAX` columns. "`None` where a value is not finite" is true only
@@ -145,6 +154,10 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 
 ## Open parts
 
+- `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `expanded_relative` (2-D and 3-D) and `Extent2d::contains_periodic_point` (in work in
+  `ranges`), `<Extent2d as ScaledZero>` (it needs `Point2::max_dimension`) and `Extent3d::cone_bound_to` (it needs `vector3d::asin`). Many contracts are formulas on doubles.
+  A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
+  Open: `radius_upper` is not below the exact radius (it needs the clause of `Ivl::sub_ulp` about NaN ends).
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
 - `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
