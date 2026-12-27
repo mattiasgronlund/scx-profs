@@ -1854,10 +1854,14 @@ KRAWCZYK = Unit(
         " { self.into_iter().enumerate() } }",
     },
     not_proved=(
-        "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
-        "`eliminate4` and `inverse4` with the `skip` and `zip` of `core`: the proof has its own `iter_mut`, `skip`, `zip` and"
-        " `enumerate` for the rows and the entries."
-        " They have the same effect, and the comparison does not see that they are not those of `core`",
+        "`radii_in` gives no limit for an entry of b where `b_mag` has a NaN: the NaN counts as an entry 0 of b (proved: the first"
+        " promise, `nan_lost`), and no radius is a NaN (clause `numbers`), so the result does not show it. The documentation of Rust"
+        " gives no promise for this case. The caller `feet_series` of `scx-surface` refuses such a case itself: this is read and tested,"
+        " not proved",
+        "`eliminate4` and `inverse4` with the `skip`, `zip` and `enumerate` of `core`: the proof has its own ones. The library does not"
+        " say that an item that `Iterator::nth` (thus `Skip`) or the last `next` of `Zip` drops keeps its value, and `dropped` of `Skip`,"
+        " `Zip` and `Enumerate` is `Unit`. The own functions have the same effect, and the comparison does not see that they are not those"
+        " of `core`",
     ),
     complete=("krawczyk",),
 )
