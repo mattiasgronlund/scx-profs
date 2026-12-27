@@ -1,0 +1,320 @@
+//! Fits of point sets: `crates/scx-num/src/affine_fit.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the answer of each function as a formula of
+//! float operations, and `specs/Exact.antt` says what the same formulas are on exact numbers.
+
+#![targets("x86_64-linux")]
+
+use core::clone::ExactClone;
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use affine::Affine;
+use affine::certified::Verdict;
+use expansion::Expansion;
+use vectors::{FloatTests, Point3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+/// `f64::total_cmp`, with one NaN: the type does not tell the sign and the bits of a NaN.
+trait FloatOrder: Copy {
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl FloatOrder for Real {
+    ghost ordered = { specs.order_of };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        plain(*self).total_cmp(&plain(*other))
+    }
+}
+
+#[total]
+fn plain(x: Real) -> f64
+    ensures { result ≡ specs.plain x }
+{
+    if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fit {
+    Rigid(Affine),
+    Affine(Affine),
+}
+
+const ZERO: Real = 0.0;
+
+const ONE: Real = 1.0;
+
+const DIRECTION_EPS: Real = 1e-9;
+
+const RESIDUAL: Real = 1e-8;
+
+const SAME_SHIFT: Real = 1e-9;
+
+const DETERMINANT_FLOOR: Real = 1e-12;
+
+#[total]
+fn unit(v: Vec3) -> Option<Vec3>
+    ensures { result ≡ specs.unit v }
+{
+    let len = v.length();
+    (len > DIRECTION_EPS && len.is_finite()).then(|| v / len)
+}
+
+#[total]
+pub fn proper_axes(axes: [Vec3; 3], tolerance: Real) -> bool
+    ensures { result ≡ specs.proper_axes axes tolerance }
+{
+    let [x, y, z] = axes;
+    tolerance.is_finite()
+        && (ZERO..ONE).contains(&tolerance)
+        && [x, y, z]
+            .iter()
+            .all(|&v| v.is_finite() && (v.length_squared() - 1.0).abs() <= tolerance)
+        && x.dot(y).abs() <= tolerance
+        && y.dot(z).abs() <= tolerance
+        && z.dot(x).abs() <= tolerance
+        && x.cross(y).dot(z) >= ONE - tolerance
+}
+
+#[total]
+pub fn frame(x: Vec3, xy: Vec3) -> Option<[Vec3; 3]>
+    ensures { result ≡ specs.frame x xy }
+{
+    let x = unit(x)?;
+    let z = unit(x.cross(xy))?;
+    Some([x, z.cross(x), z])
+}
+
+#[total]
+pub fn mapped_axes(map: &Affine, axes: [Vec3; 3]) -> Option<[Vec3; 3]>
+    ensures { result ≡ specs.mapped_axes map.now axes }
+{
+    let [x, y, _] = axes;
+    frame(map.apply_vec(x), map.apply_vec(y))
+}
+
+#[total]
+pub fn frame_vector(axes: [Vec3; 3], v: Vec3) -> Vec3
+    ensures { result ≡ specs.frame_vector axes v }
+{
+    let [x, y, z] = axes;
+    Vec3::new(v.dot(x), v.dot(y), v.dot(z))
+}
+
+#[total]
+pub fn frame_point(origin: Point3, axes: [Vec3; 3], point: Point3) -> Vec3
+    ensures { result ≡ specs.frame_vector axes (specs.gap point origin) }
+{
+    frame_vector(axes, point - origin)
+}
+
+#[total]
+pub fn rigid_motion(
+    translation: Vec3,
+    origin: Point3,
+    axis: Vec3,
+    angle: Real,
+    angle_tolerance: Real,
+) -> Option<Affine>
+    ensures { specs.Moves translation origin axis angle angle_tolerance result }
+    // Each entry of the map is finite.
+    ensures finite_fields { elim result [ | Some m ↦ specs.FiniteA m | None ↦ Unit ] }
+{
+    if !translation.is_finite()
+        || !origin.is_finite()
+        || !angle.is_finite()
+        || !angle_tolerance.is_finite()
+        || angle_tolerance < 0.0
+    {
+        return None;
+    }
+    let axis = if angle.abs() > angle_tolerance {
+        unit(axis)?
+    } else {
+        Vec3::Z
+    };
+    let turn = Affine::rotation(origin, axis, angle).ok()?;
+    let map = Affine::translation(translation) * turn;
+    map.is_finite().then_some(map)
+}
+
+#[total]
+fn determinant_above(x: Vec3, y: Vec3, z: Vec3, floor: Real) -> bool
+    requires { specs.FiniteV x × specs.FiniteV y × specs.FiniteV z × specs.IsFinite floor }
+    ensures { result ≡ true ↔ specs.Above x y z floor }
+{
+    let term = |a: Real, b: Real, c: Real| -> Expansion
+        requires { specs.IsFinite a × specs.IsFinite b × specs.IsFinite c }
+        ensures { specs.Is 3400 (specs.product3 a b c) result }
+    {
+        Expansion::of(a)
+            .mul(&Expansion::of(b))
+            .mul(&Expansion::of(c))
+    };
+    term(x.x, y.y, z.z)
+        .sub(&term(x.x, y.z, z.y))
+        .add(&term(x.y, y.z, z.x))
+        .sub(&term(x.y, y.x, z.z))
+        .add(&term(x.z, y.x, z.y))
+        .sub(&term(x.z, y.y, z.x))
+        .sub(&Expansion::of(floor))
+        .sign()
+        > 0
+}
+
+#[partial]
+#[never_panics]
+fn farthest(
+    pairs: impl Iterator<Item = (Point3, Point3)> + Drop,
+    distance: impl Fn(Point3) -> Real + Unconditional + Drop,
+) -> Option<(Point3, Point3)>
+    ensures {
+        (measure : specs.Measure) (list : List specs.Pair)
+        → ((p : specs.Spot) (r : _) → impl-Fn-Fn.post distance p r → r ≡ measure p)
+        → specs.Gives impl-Iterator-Iterator.next_gives list pairs
+        → result ≡ specs.farthest measure list
+    }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) pairs
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+        × ((f : _) (x : _) → impl-Fn-Fn.call-total_if this-call f x)
+        × ((x : _) → impl-Fn-Drop.drop-total_if this-call x)
+    }
+{
+    pairs.max_by(|a, b| {
+        let (p, _) = a;
+        let (q, _) = b;
+        distance(*p).total_cmp(&distance(*q))
+    })
+}
+
+#[partial]
+#[never_panics]
+fn fit_pairs(mut pairs: impl Iterator<Item = (Point3, Point3)> + Drop, map: Affine) -> Option<Affine>
+    ensures {
+        (list : List specs.Pair)
+        → specs.Gives impl-Iterator-Iterator.next_gives list pairs
+        → result ≡ specs.fit_pairs list map
+    }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) pairs
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+    }
+{
+    pairs
+        .all(|(p, q)| map.apply(p).distance(q) < RESIDUAL)
+        .then_some(map)
+}
+
+#[partial]
+#[never_panics]
+fn rigid(
+    pairs: impl Iterator<Item = (Point3, Point3)> + Clone + ExactClone + Drop,
+    a: Point3,
+    b: Point3,
+    e1: Vec3,
+    d1: Vec3,
+) -> Option<Affine>
+    ensures {
+        (list : List specs.Pair)
+        → specs.Gives impl-Iterator-Iterator.next_gives list pairs
+        → result ≡ specs.rigid list a b e1 d1
+    }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) pairs
+        × ((x : _) → impl-Iterator-Clone.clone-total_if this-call x)
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+    }
+{
+    let x = unit(e1)?;
+    let (third_from, third_to) = farthest(pairs.clone(), |p| (p - a).cross(x).length_squared())?;
+    let e2 = third_from - a;
+    let d2 = third_to - b;
+    let z = unit(x.cross(e2))?;
+    let u = unit(d1)?;
+    let w = unit(u.cross(d2))?;
+    let from_axes = [x, z.cross(x), z];
+    let v = w.cross(u);
+    let rotate = |p: Vec3| {
+        let q = frame_vector(from_axes, p);
+        u * q.x + v * q.y + w * q.z
+    };
+    let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(rotate);
+    fit_pairs(pairs, Affine::from_axes(x, y, z, b - rotate(a.to_vec())))
+}
+
+#[partial]
+#[never_panics]
+pub fn between(pairs: impl Iterator<Item = (Point3, Point3)> + Clone + ExactClone + Drop) -> Option<Fit>
+    ensures {
+        (list : List specs.Pair)
+        → specs.Gives impl-Iterator-Iterator.next_gives list pairs
+        → specs.Fits list result
+    }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) pairs
+        × ((x : _) → impl-Iterator-Iterator.next-total_if this-call x)
+        × ((x : _) → impl-Iterator-Clone.clone-total_if this-call x)
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+    }
+{
+    if pairs.clone().any(|(p, q)| !p.is_finite() || !q.is_finite()) {
+        return None;
+    }
+    let (a, b) = pairs.clone().next()?;
+    let shift = b - a;
+    if pairs
+        .clone()
+        .all(|(p, q)| ((q - p) - shift).length() < SAME_SHIFT)
+    {
+        return Some(Fit::Rigid(Affine::translation(shift)));
+    }
+
+    let (second_from, second_to) = farthest(pairs.clone(), |p| p.distance(a))?;
+    let e1 = second_from - a;
+    let d1 = second_to - b;
+    // The rigid fit tries the same farthest-point plane, with the first axis made unit
+    // before measuring the distance from it.
+    if let Some(map) = rigid(pairs.clone(), a, b, e1, d1) {
+        return Some(Fit::Rigid(map));
+    }
+    let (third_from, third_to) = farthest(pairs.clone(), |p| (p - a).cross(e1).length_squared())?;
+    let e2 = third_from - a;
+    let d2 = third_to - b;
+    let normal = unit(e1.cross(e2))?;
+    let (fourth_from, fourth_to) = farthest(pairs.clone(), |p| (p - a).dot(normal).abs())?;
+    let fourth_from = fourth_from - a;
+    let (e3, d3) = if fourth_from.dot(normal).abs() > RESIDUAL {
+        (fourth_from, fourth_to - b)
+    } else {
+        let cross = d1.cross(d2);
+        (
+            normal,
+            unit(cross)? * (cross.length() / e1.cross(e2).length()).sqrt(),
+        )
+    };
+    let determinant = e1.dot(e2.cross(e3));
+    if !determinant.is_finite()
+        || determinant.abs() < DETERMINANT_FLOOR * e1.length() * e2.length() * e3.length()
+    {
+        return None;
+    }
+    let [g1, g2, g3] = [e2.cross(e3), e3.cross(e1), e1.cross(e2)].map(|v| v / determinant);
+    let vector = |v: Vec3| d1 * v.dot(g1) + d2 * v.dot(g2) + d3 * v.dot(g3);
+    let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(vector);
+    let map = Affine::from_axes(x, y, z, b - vector(a.to_vec()));
+    if !map.is_finite()
+        || !determinant_above(x, y, z, DETERMINANT_FLOOR)
+        || map.is_regular(DETERMINANT_FLOOR) != Verdict::Yes
+    {
+        return None;
+    }
+    fit_pairs(pairs, map).map(Fit::Affine)
+}
