@@ -38,7 +38,12 @@ UNIT = Unit(
         ("lib", "FlatOutline::moved"): ("rim = |r: &Rim| -> Rim",),
     },
     different={
-        ("lib", "FlatOutline::shadow"): ("flat_face", "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two"),
+        ("lib", "FlatOutline::shadow"): (
+            "flat_face",
+            "Rust derives `Hull2d::default`. In `proofs/extents` it gives `Hull2d::EMPTY`, and no unit compares the two. Also,"
+            " Rust has one loop over `points.chain(rims)`. Rattle has the same loop over `points` and then over `rims`, because the library does"
+            " not promise that a `chain` with a `flat_map` ends",
+        ),
         ("lib", "FlatOutline::flush_target"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "flush_gap"): ("flat_face", "it is the same, and it calls `FlatOutline::shadow`"),
         ("lib", "FlatOutline::centre"): ("flat_face", "it is the same, and it calls `FlatOutline::flush_target`"),
@@ -46,6 +51,7 @@ UNIT = Unit(
     },
     helpers={
         ("lib", "const ONE"): "a name for `1.0`: only a function of `different` uses it",
+        ("lib", "const COS_ROUNDING"): "`flush_gap` uses it. It has the value `MaybeNan::new(6.0 * f64::EPSILON)`",
     },
     complete=("flat_face",),
     not_proved=(

@@ -6,17 +6,30 @@ use Rattle.flat_face.crate.needs as needs
 from Rattle.extents.specs.Formulas use empty2, finished2, infinity
 from Rattle.extents.specs.Order use le_trans
 from Rattle.extents.types use Extent2d, Hull2d
-from Rattle.flat_face.crate.proofs.Boxes use X, Y, high_all, high_from, highs, low_all, low_from, lows, walked, walks
-from Rattle.flat_face.specs.Contracts use Any, Each, NoRange, ShadowOf, is_infinite
-from Rattle.flat_face.specs.Formulas use cover, hull_from, shadow
-from Rattle.vectors.types use Point2
+from Rattle.flat_face.crate.proofs.Loop use impl-FlatOutline-shadow-returns, impl-FlatOutline-shadow-returns-then-is_nan, impl-FlatOutline-shadow-returns-then-is_nan-2
+from Rattle.flat_face.crate.proofs.Boxes use X, Y, high_all, high_from, highs, low_all, low_from, lows, not_one, tight_cover, valid_cover, walked, walks
+from Rattle.flat_face.specs.Contracts use Any, Between, Each, ShadowOf, Tight, is_there
+from Rattle.flat_face.specs.Formulas use any_nan, cover, cover_of, hull_from, shadow
+from Rattle.flat_face.types use FlatOutline, Rim
+from Rattle.affine.types use Frame
+from Rattle.extents.specs.Contracts use Valid2
+from Rattle.ranges.specs.Contracts use IfSome
+from RattleFloats.Value use IsFinite
+from Rattle.vectors.types use Point2, Point3
 from RattleFloats.Ieee use Float, finite, is_nan, le, neg
 from RattleSep.Proofs.Ieee.Numbers use is_true
 from RattleFloats.Support.Numbers use T
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev is_infinite : Float → Type 0
+is_infinite x = (finite x ≡ false) × (is_nan x ≡ false)
+
+-- One coordinate of the points has no range: each one is a NaN (also for no points), or one of them is infinite.
+abbrev NoRange : (Point2 Float → Float) → List (Point2 Float) → Type 0
+NoRange part ps = Each (λ p. is_nan (part p) ≡ true) ps ⊎ Any (λ p. is_infinite (part p)) ps
 
 mod _ {A : Type 0} (part : A → Float) where
   abbrev HasNumber : List A → Type 0
@@ -94,14 +107,90 @@ no_range ps =
     by_side _ (inl y) = always (finished2 (walked empty2 ps)) (inr y)
     by_side (inr (a, b)) (inr (c, d)) = rw (between X ps a b, between Y ps c d) tt
 
-pub shadow_of : (o : _) (f : _) (r : Option Extent2d) → r ≡ shadow o f → ShadowOf o f r
-shadow_of o f r is = turned r (subst (IfNone (NoRange X (cover o f) ⊎ NoRange Y (cover o f))) (sym is) (no_range (cover o f)))
+-- ---- The box of the points of an outline
+
+last : (a b : Bool) → b ≡ false → (a && b) ≡ false
+last true _ h = h
+last false _ _ = refl
+
+lost_x : (ps : List (Point2 Float)) → Any (λ p. is_infinite p.x) ps → Any (λ p. is_there p ≡ false) ps
+lost_x [] h = h
+lost_x (p ∷ ps) (inl (h, _)) = inl (grind only h)
+lost_x (p ∷ ps) (inr h) = inr (lost_x ps h)
+
+lost_y : (ps : List (Point2 Float)) → Any (λ p. is_infinite p.y) ps → Any (λ p. is_there p ≡ false) ps
+lost_y [] h = h
+lost_y (p ∷ ps) (inl (h, _)) = inl (last (finite p.x) (finite p.y) h)
+lost_y (p ∷ ps) (inr h) = inr (lost_y ps h)
+
+not_finite : (x : Float) → is_nan x ≡ true → finite x ≡ false
+not_finite x h = grind_qf only h
+
+lost_nan : (ps : List (Point2 Float)) → any_nan ps ≡ true → Any (λ p. is_there p ≡ false) ps
+lost_nan [] h = absurd (false≢true h)
+lost_nan (p ∷ ps) h = by_parts (is_nan p.x) (is_nan p.y) refl refl (lost_nan ps) h
   where
-    turned : (r : Option Extent2d) → IfNone (NoRange X (cover o f) ⊎ NoRange Y (cover o f)) r → ShadowOf o f r
-    turned None h = h
-    turned (Some _) h = tt
+    by_parts : (a b : Bool) → is_nan p.x ≡ a → is_nan p.y ≡ b → (any_nan ps ≡ true → Any (λ p. is_there p ≡ false) ps) → ((a || b) || any_nan ps) ≡ true → Any (λ p. is_there p ≡ false) (p ∷ ps)
+    by_parts true _ n _ _ _ = inl (ap (λ a. a && finite p.y) (not_finite p.x n))
+    by_parts false true _ n _ _ = inl (last (finite p.x) (finite p.y) (not_finite p.y n))
+    by_parts false false _ _ later h = inr (later h)
+
+-- Without a NaN, a list has no range only if it is empty or has an infinite coordinate.
+empty_x : (ps : List (Point2 Float)) → any_nan ps ≡ false → Each (λ p. is_nan p.x ≡ true) ps → ps ≡ []
+empty_x [] _ _ = refl
+empty_x (p ∷ ps) none (h, _) = absurd (false≢true (sym (not_one _ _ _ none).0 ∙ h))
+
+empty_y : (ps : List (Point2 Float)) → any_nan ps ≡ false → Each (λ p. is_nan p.y ≡ true) ps → ps ≡ []
+empty_y [] _ _ = refl
+empty_y (p ∷ ps) none (h, _) = absurd (false≢true (sym (not_one _ _ _ none).1 ∙ h))
+
+no_box : (ps : List (Point2 Float)) → any_nan ps ≡ false → NoRange X ps ⊎ NoRange Y ps → (ps ≡ []) ⊎ Any (λ p. is_there p ≡ false) ps
+no_box ps none (inl (inl h)) = inl (empty_x ps none h)
+no_box ps none (inl (inr h)) = inr (lost_x ps h)
+no_box ps none (inr (inl h)) = inl (empty_y ps none h)
+no_box ps none (inr (inr h)) = inr (lost_y ps h)
+
+-- The points of a box are finite, and there is one or more.
+in_box : (a b x : Float) → IsFinite a → IsFinite b → Between a b x → finite x ≡ true
+in_box a b x A B (low, high) = grind_qf
+
+all_in : (ps : List (Point2 Float)) (e : Extent2d) → Valid2 e → Each (λ p. Between e.min.x e.max.x p.x × Between e.min.y e.max.y p.y) ps
+    → Each (λ p. is_there p ≡ true) ps
+all_in [] _ _ _ = tt
+all_in (p ∷ ps) e valid ((x, y), rest) =
+    let ((X1, X2, _), (Y1, Y2, _)) = valid in
+    ( ap (λ a. a && finite p.y) (in_box _ _ _ X1 X2 x) ∙ in_box _ _ _ Y1 Y2 y, all_in ps e valid rest )
+
+not_empty : {P : Point2 Float → Type 0} (ps : List (Point2 Float)) → Any P ps → ps ≡ [] → ⊥
+not_empty [] never _ = never
+not_empty (_ ∷ _) _ is = grind only is
+
+nothing_there : (f : Frame) (ps : List (Point3 Float)) (rs : List Rim) → cover_of f ps rs ≡ [] → (ps ≡ []) × (rs ≡ [])
+nothing_there f [] [] _ = (refl, refl)
+nothing_there f [] (r ∷ rs) is = absurd (grind only is)
+nothing_there f (p ∷ ps) rs is = absurd (grind only is)
+
+pub shadow_of : (o : FlatOutline) (f : Frame) (r : Option Extent2d) → r ≡ shadow o f → ShadowOf o f r
+shadow_of o f r is = subst⁻¹ (ShadowOf o f) is (by_nan (any_nan ps) refl)
+  where
+    ps : List (Point2 Float)
+    ps = cover o f
+    without : any_nan ps ≡ false → (r : Option Extent2d) → IfNone (NoRange X ps ⊎ NoRange Y ps) r → IfSome Valid2 r → IfSome (Tight ps) r → ShadowOf o f r
+    without none None h _ _ = elim (no_box ps none h) [ | inl empty ↦ inl (nothing_there f o.points o.rims empty) | inr lost ↦ inr lost ]
+    without _ (Some e) _ valid (all, side, _, _, _) = (all_in ps e valid all, not_empty ps side)
+    by_nan : (b : Bool) → any_nan ps ≡ b → ShadowOf o f (cond b None (finished2 (hull_from empty2 ps)))
+    by_nan true is = inr (lost_nan ps is)
+    by_nan false is = without is (finished2 (hull_from empty2 ps)) (no_range ps)
+      (subst (λ b. IfSome Valid2 (cond b None (finished2 (hull_from empty2 ps)))) is (valid_cover ps))
+      (subst (λ b. IfSome (Tight ps) (cond b None (finished2 (hull_from empty2 ps)))) is (tight_cover ps))
 
 pub impl-FlatOutline-shadow-returns-clause-cause {𝓁} : needs.impl-FlatOutline-shadow-returns-clause-cause-goal {𝓁}
 impl-FlatOutline-shadow-returns-clause-cause it =
-    let is : it.finish.result ≡ shadow it.args.self.now it.args.plane.now = grind_qf in
+    let is : it.finish.result ≡ shadow it.args.self.now it.args.plane.now = impl-FlatOutline-shadow-returns it in
     shadow_of it.args.self.now it.args.plane.now it.finish.result is
+
+pub impl-FlatOutline-shadow-returns-then-is_nan-clause-cause {𝓁} : needs.impl-FlatOutline-shadow-returns-then-is_nan-clause-cause-goal {𝓁}
+impl-FlatOutline-shadow-returns-then-is_nan-clause-cause it = shadow_of it.args.self.now it.args.plane.now None (impl-FlatOutline-shadow-returns-then-is_nan it)
+
+pub impl-FlatOutline-shadow-returns-then-is_nan-2-clause-cause {𝓁} : needs.impl-FlatOutline-shadow-returns-then-is_nan-2-clause-cause-goal {𝓁}
+impl-FlatOutline-shadow-returns-then-is_nan-2-clause-cause it = shadow_of it.args.self.now it.args.plane.now None (impl-FlatOutline-shadow-returns-then-is_nan-2 it)
