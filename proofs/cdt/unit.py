@@ -124,7 +124,7 @@ UNIT = Unit(
     partial=(("lib", "Cdt::legalize"), ("lib", "Cdt::insert"), ("lib", "Cdt::insert_recording")),
     not_proved=(
         "`InsertionCache::build`: it has no copy, because the library of Rattle has no `chunks` and no `div_ceil`",
-        "`Block::apply`: a block that applies gives the state that the insertions give",
+        "`Block::apply`: `replays` is about the runs of `specs/ReplayRuns.antt`; no contract says yet that `insert_recording` makes such a run",
         "`legalize`, `insert`, `insert_recording`: they end if the limit of the budget is less than `u64::MAX`;"
         " for `Budget::unlimited()` a charge saturates and does not fail, and the end is not proved",
         "`legalize`, `insert`, `insert_recording`: a result that is Delaunay",

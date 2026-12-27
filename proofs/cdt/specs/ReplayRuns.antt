@@ -10,12 +10,13 @@ use Rattle.cdt.types as T
 from Rattle.predicates.specs.Determinants use inside
 from Rattle.predicates.specs.Points use Point2
 from RattleGenerated.Prelude use ⊤
+from native.Bool use eqb
 from native.List use drop, get_elem?, length, set
 from reals.Rational.Rat use 𝟘
 use reals.Rational.Rat as Q
 from std.Bool use Bool, cond, false
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌, ◌⊎◌
+from std.Logic use ◌≢◌, ◌↔◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -162,6 +163,46 @@ blind _ _ _ _ = ⊤
 abbrev pub mute : ⊤ → ℕ → ⊤ → Type 0
 mute _ _ _ = ⊤
 
+-- ---- What a trace is after a list of reads and writes
+pub data Note : Type 0 where
+  reads : (i : ℕ) (tri : Tri) → Note
+  writes : (v : ℕ) → Note
+
+abbrev pub heard : List Note → Trace → Trace
+heard [] w = w
+heard (reads i tri ∷ es) w = heard es (saw i tri w)
+heard (writes v ∷ es) w = heard es (noted v w)
+
+-- The value at the first read of the name i
+abbrev pub first_read : (i : ℕ) → List Note → Option Tri
+first_read i [] = none
+first_read i (reads j tri ∷ es) = cond (eqb i j) (some tri) (first_read i es)
+first_read i (writes v ∷ es) = first_read i es
+
+-- The name at the first write of the place j
+abbrev pub first_write : (j : ℕ) → List Note → Option ℕ
+first_write j [] = none
+first_write j (reads i tri ∷ es) = first_write j es
+first_write j (writes v ∷ es) = cond (eqb j (slot v)) (some v) (first_write j es)
+
+-- No mark is the one of this block, and each old name has a mark.
+pub record Blank (w : Trace) : Type 0 where
+  pub room : w.base ≤ length w.seen
+  pub seen : (i mark : ℕ) → get_elem? w.seen i ≡ some mark → mark ≢ w.base
+  pub anchored : (i mark : ℕ) → get_elem? w.anchored i ≡ some mark → mark ≢ w.base
+  pub before : w.before ≡ []
+  pub vertices : w.vertices ≡ []
+
+-- `before` has each old name that was read, one time, with its value at the first read, and nothing more.
+-- `vertices` has one name for each place that was written, and nothing more.
+abbrev pub Traces : Type 0
+Traces =
+    (es : List Note) (w : Trace) → Blank w
+    → ((i : ℕ) (x : Tri) → In (i, x) (heard es w).before ↔ (i < w.base) × (first_read i es ≡ some x))
+      × ((n m i : ℕ) (x y : Tri) → get_elem? (heard es w).before n ≡ some (i, x) → get_elem? (heard es w).before m ≡ some (i, y) → n ≡ m)
+      × ((v : ℕ) → In v (heard es w).vertices ↔ (slot v < length w.anchored) × (first_write (slot v) es ≡ some v))
+      × ((n m v : ℕ) → get_elem? (heard es w).vertices n ≡ some v → get_elem? (heard es w).vertices m ≡ some v → n ≡ m)
+
 -- ---- What `build` puts in a block, from the trace w and the state h after the insertions
 -- The old triangles that have another value now
 abbrev pub Changes : List (ℕ × Tri) → List Tri → List (ℕ × Tri) → Type 0
@@ -201,6 +242,7 @@ pub record Clean (g : Cdt) (w : Trace) : Type 0 where
 --
 -- `size` is not a test of `apply`: block i of a cache starts at 1 + 32 * i triangles, and `build` uses it only at chunk i.
 -- `points`: a mark says that the point is the same as the point of the cache.
+-- The second part says that the insertions have no other result.
 abbrev pub Replays : Type 0
 Replays =
     (b : Block) (order : List ℕ) (same : List Bool) (g h : Cdt) (w after : Trace) (used left : Budget)
@@ -210,3 +252,5 @@ Replays =
     → (size : length g'.tris ≡ length g.tris) → (places : length g'.at ≡ length g.at)
     → (points : (v : ℕ) → Stable same v → point g.p v ≡ point g'.p v)
     → Row blind mute g' order tt used' (replayed b g') tt (spent b.work used')
+      × ((h' : Cdt) (left' : Budget) → Row blind mute g' order tt used' h' tt left'
+        → (h' ≡ replayed b g') × (left' ≡ spent b.work used'))
