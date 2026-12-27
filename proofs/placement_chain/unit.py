@@ -137,8 +137,5 @@ UNIT = Unit(
         ),
     },
     complete=("chain", "search"),
-    not_proved=(
-        "`Chain::placements`: the contract takes a fixed placement as the map that its doubles give. It gives no limit for the"
-        " distance from this map to the nearest rigid motion, which `Chain::read` uses",
-    ),
+    not_proved=(),
 )
