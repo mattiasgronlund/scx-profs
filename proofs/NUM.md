@@ -6,42 +6,42 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
 | `rational.rs` | 53 | 639 | rational | text and proofs in work |
-| `units.rs` | 22 | 69 | cert | text and proofs in work |
-| `invert.rs` | 4 | 16 | cert | text and proofs in work |
-| `cert.rs` | 22 | 130 | cert | text and proofs in work |
-| `cert/owed.rs` | 0 | 0 | cert | text and proofs in work |
-| `cert/debts.rs` | 13 | 87 | cert | text and proofs in work |
-| `cert/fork.rs` | 37 | 253 | cert | text and proofs in work |
+| `units.rs` | 22 | 69 | cert | proved; the text waits for rules in `compare.py` |
+| `invert.rs` | 4 | 16 | cert | proved; the text waits for rules in `compare.py` |
+| `cert.rs` | 22 | 130 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/owed.rs` | 0 | 0 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/debts.rs` | 13 | 87 | cert | proved; the text waits for rules in `compare.py` |
+| `cert/fork.rs` | 37 | 253 | cert | proved; the text waits for rules in `compare.py` |
 | `small_matrix.rs` | 8 | 124 | small | proved; the text waits for rules in `compare.py` |
 | `polygon.rs` | 3 | 26 | small | proved; the text waits for rules in `compare.py` |
 | `exact_sum.rs` | 6 | 26 | small | proved; the text waits for rules in `compare.py` |
 | `series.rs` | 43 | 340 | series | text and proofs in work |
 | `transform.rs` | 32 | 224 | place | text and proofs in work |
-| `motion2.rs` | 21 | 129 | motion | text and proofs in work |
-| `motion3.rs` | 7 | 112 | motion | text and proofs in work |
-| `mesh_edit.rs` | 8 | 56 | motion | text and proofs in work |
+| `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
+| `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
+| `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
 | `math.rs` | 123 | 1597 | - | not started |
 | `periodic_extent1d.rs` | 20 | 295 | place | text and proofs in work |
 | `affine_fit.rs` | 12 | 154 | - | not started |
-| `regularized.rs` | 5 | 127 | - | not started |
+| `regularized.rs` | 5 | 127 | solve | text and proofs in work |
 | `ordered_solve.rs` | 20 | 436 | - | not started |
-| `dense.rs` | 6 | 146 | - | not started |
-| `banded.rs` | 5 | 124 | - | not started |
+| `dense.rs` | 6 | 146 | solve | text and proofs in work |
+| `banded.rs` | 5 | 124 | solve | text and proofs in work |
 | `qp.rs` | 17 | 388 | - | not started |
 | `jet/interval.rs` | 29 | 158 | - | not started |
 | `jet/surface.rs` | 7 | 48 | - | not started |
-| `matrix.rs` | 33 | 795 | - | the part of `scx-algo` is proved; the rest is not started |
+| `matrix.rs` | 33 | 795 | svd | the part of `scx-algo` is proved; the rest is in work |
 
 Rest of `matrix`, to add in new files of `proofs/matrix`: `EigenSystem`, `eigen_system_jacobi`, the singular value decomposition, `transpose`,
 `pythag`, `vget`, `vset`, `from_row_major`, `num_rows`, `num_columns`, `as_slice`, `row`, `row_mut`, `set_size`.
 
 Later: functions that `scx-algo` does not call in `vectors`, `extents`, `ranges`, `errors`, `ring`, `trig`, `certified`, `eft`, and the small
-remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`, `round_ball_or`, `round_scaled_or`).
+remaining functions of `fmath` (`sin_cos_terms`, `exact_product`, `less_product`). `round_or` and `unit2` are proved in `fmath_unit`.
+`Rigid2::onto` can now use `fmath_unit`.
 
-Base for the `fmath` parts: `main` after the merge of `ln_gamma` (now `erfc-1`). That merge removes `round_ball_or`, and perhaps `round_or` and
-`round_scaled_or`: they need a proof only if the Rust text keeps them. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
+Base for the `fmath` parts: `main` after the merge of `ln_gamma` (now `erfc-1`). That merge removes `round_ball_or` and
+`round_scaled_or`, so they need no proof. A new crate with its own copy of `two_prod` or `two_prod_err` needs an entry in
 `fmath_links`, or `compare.py` stops with an error. `exact_product` and `less_product` can use the promises of `fmath_split`.
-The `scx-algo` work proves `unit2` and `Vec2::length_and_unit`, and it changes `triangle` now.
 
 After the lane `tay2` of the `scx-algo` work is merged (it changes `Ring::holds`): `jet`, `TmN::{sqrt_tm, from_poly, from_points, mid_poly,
 with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and `Trig` for `f64` can start before. `trig` is in `algo-proofs` from `debf135`.
@@ -52,3 +52,19 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `small_matrix::inverse_3x3`: the error comes for |det| <= 1e-12, not only for a zero determinant: diag(1e-5, 1e-5, 1e-5) gives an error.
 - `exact_sum::divided_by`: "within one unit in the last place" is proved only when the last term of the exact sum is not too large against the
   total (`Firm n`; the size of the error grows with n). There is no condition on the divisor. No counterexample in the Rust code is known.
+- `Affine::eased_towards`: "this map up to 0" is false for a mirrored placement. `is_rigid` accepts a mirror, and the part 0 of a mirror gives the identity.
+- `Affine::turned_about_line` gives `true` for a mirror through the axis, which is not a turn.
+- `mesh_edit::crossing`: "`None` for a point not finite" is false: [1, 2, 3] to [inf, 6, 3] gives [0, 2, 3]. An overflow of the difference also
+  gives a wrong point: [-1e308, 2, 3] to [1e308, 6, 3] gives [0, 2, 3], and the exact point is [0, 4, 3].
+- `Rigid2`: "finite by construction" is false for `then`, `shifted` and `inverse` near the end of the range. `shifted` and `then` can differ in the
+  sign of a zero, so "to the bit" is false.
+- `Resolution::net_goal`: a zone of 5e-324 gives the goal 0 (calculated with doubles in Python).
+
+## Functions with no proof that they end
+
+`Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, the four functions of `Recorded`,
+`Stamp::join` and `Proofs::accepts` of `cert`. The cause is `core::iter::FromFn`, which has no `remaining` in Rattle.
+
+## Open parts
+
+- `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
