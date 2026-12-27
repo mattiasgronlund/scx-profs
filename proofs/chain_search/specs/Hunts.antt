@@ -1,0 +1,194 @@
+-- What a hunt holds between two steps. `g` is the exact result with the sign of the hunt's end.
+from Prim use ⊥
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, left
+from Rattle.budget.types use Budget
+from Rattle.chain_search.specs.Formulas use Signed
+from Rattle.chain_search.specs.Statement use AllOrdered, In, IsNumber, Points
+from Rattle.chain_search.types use Ask, End, Extreme, Found, Highest, Hunt, Lowest, Outside, Part, Range, Reached, Reading, Undecided, Verdict, Within
+from Rattle.core.specs.Traits.Cmp use Perm
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use AtLeast, AtMost, Holds, cmax
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from RattleFloats.Ieee use Float, canonicalize, inf, le, lt
+from RattleFloats.Value use val
+from native.List use length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, rat, ◌≤◌ as ◌≤ᴿ◌
+from RattleFloats.Support.Numbers use T
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The result as this end sees it: the lowest end looks for the highest value of the negative.
+abbrev pub turned : End → ℝ → ℝ
+turned Highest x = x
+turned Lowest x = neg x
+
+-- The point with these coordinates.
+unfoldable pub point : List Float → Points
+point [] _ = rat (val (inf true))
+point (x ∷ xs) zero = rat (val x)
+point (x ∷ xs) (suc i) = point xs i
+
+-- The point is in the box, and each coordinate is finite.
+pub record Inside (box : List Ivl) (at : List Float) : Type 0 where
+  pub long : length at ≡ length box
+  pub inside : (i : ℕ) (r : Ivl) (x : Float) → HasAt box i r → HasAt at i x → Ordered r.lo x × Ordered x r.hi
+
+-- A point of the box that the search tried, with a value that holds the exact result there.
+pub record IsReached (f : Points → ℝ) (box : List Ivl) (r : Reached) : Type 0 where
+  pub inside : Inside box r.at
+  pub holds : Holds r.value (f (point r.at))
+
+-- The part lies in the box, and its bound is not below the result in the part.
+pub record IsPart (n : ℕ) (box : List Ivl) (g : Points → ℝ) (p : Part) : Type 1 where
+  pub number : IsNumber p.bound
+  pub long : length p.inputs ≡ n
+  pub ordered : AllOrdered p.inputs
+  pub within : (x : Points) → In p.inputs x → In box x
+  pub over : (x : Points) → In p.inputs x → AtMost p.bound (g x)
+
+-- The part has a point with a result that is not lower.
+abbrev pub Kept : (g : Points → ℝ) (box : List Ivl) (x : Points) → Type 1
+Kept g box x = (y : Points) × In box y × (g x ≤ᴿ g y)
+
+-- No point of the box is lost: a part keeps it, or its result is not above `settled` or `reached`.
+abbrev pub Covers : (g : Points → ℝ) (box : List Ivl) (parts : List Part) (settled reached : Float) → Type 1
+Covers g box parts settled reached = (x : Points) → In box x
+    → ¬ ¬ (AtMost settled (g x) ⊎ AtMost reached (g x) ⊎ ((p : Part) × Mem p parts × Kept g p.inputs x))
+
+-- The value at the best point, or an infinity before the first point
+abbrev pub far_of : Option (Float × Reached) → Float
+far_of best = elim best [ none ↦ inf true | some it ↦ it.0 ]
+
+-- The point that the hunt reached is in the box, and `far` is not above the result there.
+abbrev pub IsBest : End → (f : Points → ℝ) (box : List Ivl) → Option (Float × Reached) → Type 0
+IsBest e f box best = elim best [
+  | none ↦ Unit {0}
+  | some it ↦ IsNumber it.0 × IsReached f box it.1 × AtLeast it.0 (turned e (f (point it.1.at)))
+]
+
+mod _ {C Q : Type 0} where
+  abbrev pub reached : Hunt C Q → Float
+  reached h = far_of h.best
+
+  abbrev pub HasReached : (f : Points → ℝ) (box : List Ivl) → Hunt C Q → Type 0
+  HasReached f box h = IsBest h.end f box h.best
+
+  pub record IsHunt (n : ℕ) (f : Points → ℝ) (box : List Ivl) (h : Hunt C Q) : Type 1 where
+    pub parts : (p : Part) → Mem p h.parts → IsPart n box (λ x. turned h.end (f x)) p
+    pub settled : IsNumber h.settled
+    pub best : HasReached f box h
+    pub covers : Covers (λ x. turned h.end (f x)) box h.parts h.settled (reached h)
+
+  -- The fields that no step changes
+  abbrev pub SameHunt : (old new : Hunt C Q) → Type 0
+  SameHunt old new = (new.ask ≡ old.ask) × (new.end ≡ old.end) × (new.limit ≡ old.limit)
+
+-- The count of the parts and the work that is left stay below 2 ^ 64 together.
+abbrev pub Room : (made : ℕ) → Budget → Type 0
+Room made budget = (budget.limit < WORD_MAX) × (made + left budget ≤ WORD_MAX)
+
+-- Each new part costs work, and no step gives work back.
+abbrev pub Spends : (made made' : ℕ) (old new : Budget) → Type 0
+Spends made made' old new = (new.limit ≡ old.limit) × (made' + left new ≤ made + left old) × (left new ≤ left old)
+
+-- What an end promises: the bound is not passed in the box, and the reached point is in the box.
+pub record IsExtreme (e : End) (f : Points → ℝ) (box : List Ivl) (it : Extreme) : Type 1 where
+  pub number : IsNumber it.bound
+  pub bounds : (x : Points) → In box x → elim e [ Highest ↦ AtMost it.bound (f x) | Lowest ↦ AtLeast it.bound (f x) ]
+  pub reached : (r : Reached) → it.reached ≡ some r → IsReached f box r
+
+abbrev pub IsRange : (f : Points → ℝ) (box : List Ivl) → Range → Type 1
+IsRange f box it = IsExtreme Lowest f box it.lowest × IsExtreme Highest f box it.highest
+
+-- The result at the point of `r` does not keep the limits.
+pub record IsOutside (f : Points → ℝ) (box : List Ivl) (limits : Option Ivl) (r : Reached) : Type 1 where
+  pub reached : IsReached f box r
+  pub limit : Ivl
+  pub limited : limits ≡ some limit
+  pub passed : Holds limit (f (point r.at)) → ⊥
+
+-- `Within`: each result in the box keeps the limits. `Outside`: a point breaks them.
+abbrev pub IsVerdict : (f : Points → ℝ) (box : List Ivl) (limits : Option Ivl) → Verdict → Type 1
+IsVerdict f box limits (Within it) =
+    IsRange f box it × (l : Ivl) × (limits ≡ some l) × ((x : Points) → In box x → Holds l (f x))
+IsVerdict f box limits (Outside r) = IsOutside f box limits r
+IsVerdict f box limits (Undecided it) = IsRange f box it
+
+-- The limit of an end is the high end of the signed limits.
+abbrev pub IsLimit : End → (limits : Option Ivl) → Option Float → Type 0
+IsLimit e none limit = limit ≡ none
+IsLimit e (some l) limit = (s : Ivl) × Signed e l s × (limit ≡ some s.hi)
+
+mod _ {C Q : Type 0} where
+  -- It is not below the bound of a part, `settled` and `reached`, when none of them is a NaN.
+  abbrev pub IsBound : Hunt C Q → Float → Type 0
+  IsBound h b = ((p : Part) → Mem p h.parts → IsNumber p.bound) → IsNumber h.settled → IsNumber (reached h)
+      → IsNumber b × ((p : Part) → Mem p h.parts → T (le p.bound b)) × T (le h.settled b) × T (le (reached h) b)
+
+  abbrev pub is_broken : Hunt C Q → Bool
+  is_broken h = elim h.limit [ none ↦ false | some limit ↦ lt limit (reached h) ]
+
+  -- The bound is not above the limit.
+  abbrev pub IsKept : Hunt C Q → Type 0
+  IsKept h = (limit b : Float) × (h.limit ≡ some limit) × IsBound h b × T (le b limit)
+
+-- ---- With the chain: `size`, `value` and `reads` are its ghosts
+
+mod _ {C Q : Type 0} (size : C → ℕ) where
+  -- A box that the chain can read: one range for each input, each finite and in order.
+  abbrev pub IsBox : Ask C Q → List Ivl → Type 0
+  IsBox ask box = (length box ≡ size ask.chain.now) × AllOrdered box
+
+mod _ {C Q : Type 0} (value : C → Q → Points → ℝ) where
+  -- The exact result of the question that is asked
+  abbrev pub f_of : Ask C Q → Points → ℝ
+  f_of ask = value ask.chain.now ask.question
+
+mod _ {C Q : Type 0} (size : C → ℕ) (value : C → Q → Points → ℝ) where
+  abbrev pub Holding : Ask C Q → (box : List Ivl) → Hunt C Q → Type 1
+  Holding ask box h = IsHunt (size ask.chain.now) (f_of value ask) box h
+
+  -- The two hunts look at the two ends of one question, and each has its limit.
+  pub record IsFound (ask : Ask C Q) (box : List Ivl) (it : Found C Q) : Type 1 where
+    pub highest : Holding ask box it.highest
+    pub lowest : Holding ask box it.lowest
+    pub ends : (it.highest.end ≡ Highest) × (it.lowest.end ≡ Lowest)
+    pub limits : IsLimit Highest ask.limits it.highest.limit × IsLimit Lowest ask.limits it.lowest.limit
+
+  -- What `bounded` makes of a box: a part with a valid bound that keeps the best of each point.
+  pub record IsMade (h : Hunt C Q) (inputs : List Ivl) (part : Part) : Type 1 where
+    pub is_part : IsPart (size h.ask.now.chain.now) inputs (λ x. turned h.end (f_of value h.ask.now x)) part
+    pub keeps : (x : Points) → In inputs x → ¬ ¬ Kept (λ x. turned h.end (f_of value h.ask.now x)) part.inputs x
+
+-- `b` is a number that is not less than `a`.
+abbrev pub NotLess : (b a : Float) → Type 0
+NotLess b a = IsNumber a → IsNumber b × T (le a b)
+
+mod _ {C Q : Type 0} where
+  -- The high end of the signed value bounds the result at each point.
+  abbrev pub Knows : Hunt C Q → Reading → Hunt C Q → Type 0
+  Knows old whole new = (s : Ivl) × Signed old.end whole.value s × (new ≡ record old { settled = s.hi })
+
+  -- The part goes to the open parts if its bound is above the reached value. Otherwise it is lost.
+  abbrev pub Keeps : Hunt C Q → Part → Hunt C Q → Type 0
+  Keeps old part new = SameHunt old new × (new.settled ≡ old.settled) × (new.best ≡ old.best) × (new.made ≡ old.made)
+      × cond (lt (reached old) (canonicalize part.bound)) (Perm new.parts (part ∷ old.parts)) (new.parts ≡ old.parts)
+
+  -- Each step that divides a part makes this smaller: two readings pay for one more part.
+  abbrev pub measure : Hunt C Q → Budget → ℕ
+  measure h budget = left budget + left budget + length h.parts
+
+  -- The state that `run` starts from
+  abbrev pub IsFresh : Hunt C Q → Type 0
+  IsFresh h = (h.parts ≡ []) × (h.best ≡ none) × (h.settled ≡ inf false) × (h.made ≡ 0)
+
+  abbrev pub Fresh : Found C Q → Budget → Type 0
+  Fresh it budget = IsFresh it.highest × IsFresh it.lowest × (it.highest.end ≡ Highest) × (it.lowest.end ≡ Lowest)
+      × (budget.limit < WORD_MAX)

@@ -1,0 +1,141 @@
+-- The queue of the last steps: `add` puts the new step in the place of the oldest one.
+from RattleGenerated.Prelude use ThisTarget
+mod Queue ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.local_solve1d.crate.needs use impl-IterQueue1d-add-returns-goal
+from Rattle.local_solve1d.crate.proofs.Turns use side
+from Rattle.local_solve1d.specs.Contracts use Keeps, capped
+from Rattle.local_solve1d.types use IterQueue1d
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use Some, inl, inr
+from native.Bool use leb
+from native.List use get_elem?, length, length-set, set
+use native.Nat as Nat
+from std.Bool use Bool, false, true
+from std.List use List, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The place that comes next, round the end.
+wraps : (n size next : ℕ) → n < size → ((size ≤ n + 1) × (next ≡ 0)) ⊎ ((n + 1 < size) × (next ≡ n + 1)) → next ≡ suc n % size
+wraps n size next inside (inl (over, is)) =
+    let all : suc n ≡ size = omega only (inside, over) in
+    is ∙ sym (subst (λ m. m % size ≡ 0) (sym all) (Nat.mod_self size))
+wraps n size next inside (inr (under, is)) =
+    let all : n + 1 ≡ suc n = omega in
+    let short : suc n < size = omega only under in
+    is ∙ all ∙ sym (Nat.mod-eq_of_lt short)
+
+-- The latest step is at the place before the next one.
+latest_place : (n size : ℕ) → n < size → (suc n % size + (size - 1)) % size ≡ n
+latest_place n size inside =
+    let all : suc n + (size - 1) ≡ n + size = omega only inside in
+    Nat.mod-add-mod (suc n) size (size - 1) ∙ ap (λ m. m % size) all ∙ Nat.add-mod_right n size ∙ Nat.mod-eq_of_lt inside
+
+-- An older step keeps its place.
+older_place : (n size back : ℕ) → suc back < size
+    → (suc n % size + (size - suc (suc back))) % size ≡ (n + (size - suc back)) % size
+older_place n size back inside =
+    let all : suc n + (size - suc (suc back)) ≡ n + (size - suc back) = omega only inside in
+    Nat.mod-add-mod (suc n) size (size - suc (suc back)) ∙ ap (λ m. m % size) all
+
+-- That place is not the one of the new step.
+apart : (n size k : ℕ) → n < size → 0 < k → k < size → (n + k) % size ≢ n
+apart n size k inside some short same = elim (side size (n + k)) [
+    | inl over ↦
+        let less : (n + k) - size < size = omega only (inside, short) in
+        let is : (n + k) - size ≡ n = sym (Nat.mod-eq_of_lt less) ∙ sym (Nat.mod-eq-sub-mod over) ∙ same in
+        omega only (is, over, short)
+    | inr under ↦
+        let is : n + k ≡ n = sym (Nat.mod-eq_of_lt under) ∙ same in
+        omega only (is, some)
+  ]
+
+counted : (total size : ℕ) → ((capped total size < size) × (capped (suc total) size ≡ capped total size + 1))
+    ⊎ ((size ≤ capped total size) × (capped (suc total) size ≡ capped total size))
+counted total size = elim (side size total) [
+    | inl over ↦ inr ((let a : size ≤ capped total size = omega only over in a), (let b : capped (suc total) size ≡ capped total size = omega only over in b))
+    | inr under ↦ inl ((let a : capped total size < size = omega only under in a), (let b : capped (suc total) size ≡ capped total size + 1 = omega only under in b))
+  ]
+
+round_full : (total size : ℕ) → 0 < size → size ≤ total % size + 1 → leb size (suc total) ≡ true
+round_full total size some over =
+    let small = Nat.mod-le total size in
+    let more : size ≤ suc total = omega only (over, small) in
+    grind only more
+
+not_round : (total size : ℕ) → 0 < size → total % size + 1 < size → leb size (suc total) ≡ leb size total
+not_round total size some under = elim (side size total) [
+    | inl over ↦ let more : size ≤ suc total = omega only over in grind only (over, more)
+    | inr short ↦
+        let rest = Nat.mod-eq_of_lt short in
+        let less : suc total < size = omega only (under, rest) in
+        grind only (short, less)
+  ]
+
+mod _ (old new : IterQueue1d) (size : ℕ) (history : List Float) (x : Float) (held : Keeps size old history)
+    (steps : new.steps ≡ set old.steps old.next_idx x)
+    (next : ((size ≤ old.next_idx + 1) × (new.next_idx ≡ 0) × (new.full ≡ true))
+        ⊎ ((old.next_idx + 1 < size) × (new.next_idx ≡ old.next_idx + 1) × (new.full ≡ old.full)))
+    (count : ((old.count < size) × (new.count ≡ old.count + 1)) ⊎ ((size ≤ old.count) × (new.count ≡ old.count))) where
+
+  inside : old.next_idx < size
+  inside = subst (λ n. n < size) (sym held.next) (Nat.mod-lt (length history) held.some)
+
+  goes_on : new.next_idx ≡ suc old.next_idx % size
+  goes_on = wraps old.next_idx size new.next_idx inside
+      (elim next [ | inl (a, b, _) ↦ inl (a, b) | inr (a, b, _) ↦ inr (a, b) ])
+
+  counts_on : new.count ≡ capped (suc (length history)) size
+  counts_on = grind only (count, held.counts, counted (length history) size)
+
+  fills : new.full ≡ leb size (suc (length history))
+  fills = elim next [
+      | inl (over, _, is) ↦ is ∙ sym (round_full (length history) size held.some (subst (λ n. size ≤ n + 1) held.next over))
+      | inr (under, _, is) ↦ is ∙ held.is_full
+          ∙ sym (not_round (length history) size held.some (subst (λ n. n + 1 < size) held.next under))
+    ]
+
+  at_place : (back : ℕ) (step : Float) → back < size → get_elem? (x ∷ history) back ≡ Some step
+      → get_elem? (set old.steps old.next_idx x) ((suc old.next_idx % size + (size - suc back)) % size) ≡ Some step
+  at_place zero step _ is =
+      subst (λ i. get_elem? (set old.steps old.next_idx x) i ≡ Some step) (sym (latest_place old.next_idx size inside))
+        (at_set_same old.steps old.next_idx x (subst (λ n. old.next_idx < n) (sym held.slots) inside) ∙ is)
+  at_place (suc back) step short is =
+      let k = size - suc back in
+      subst (λ i. get_elem? (set old.steps old.next_idx x) i ≡ Some step) (sym (older_place old.next_idx size back short))
+        (at_set_other old.steps old.next_idx ((old.next_idx + k) % size) x
+            (apart old.next_idx size k inside (let a : 0 < size - suc back = omega only short in a) (let b : size - suc back < size = omega only short in b))
+          ∙ held.keeps back step (omega only short) is)
+
+  pub keeps_more : Keeps size new (x ∷ history)
+  keeps_more = record {
+      some = held.some;
+      slots = ap length steps ∙ length-set old.steps old.next_idx x ∙ held.slots;
+      counts = counts_on;
+      next = goes_on ∙ ap (λ n. suc n % size) held.next ∙ sym (Nat.suc-mod (length history) size);
+      is_full = fills;
+      keeps = λ back step short is.
+          subst (λ s. get_elem? s ((new.next_idx + (size - suc back)) % size) ≡ Some step) (sym steps)
+            (subst (λ n. get_elem? (set old.steps old.next_idx x) ((n + (size - suc back)) % size) ≡ Some step) (sym goes_on)
+              (at_place back step short is));
+    }
+
+pub impl-IterQueue1d-add-returns {𝓁} : impl-IterQueue1d-add-returns-goal {𝓁}
+impl-IterQueue1d-add-returns known size history held =
+    let old = known.args.self.old in
+    let new = known.args.self.new in
+    let x = known.args.prev_step in
+    let long : known.len-size.result ≡ size = grind only (known.len-size.ensures.value, held.slots) in
+    let inside : old.next_idx < length old.steps =
+        subst (λ n. old.next_idx < n) (sym held.slots) (subst (λ n. n < size) (sym held.next) (Nat.mod-lt (length history) held.some)) in
+    let steps : new.steps ≡ set old.steps old.next_idx x =
+        grind only (known.end-self, known.deref_mut.ensures, known.get_mut.ensures.value, known.after-match-get_mut.branch, inside) in
+    let next : ((size ≤ old.next_idx + 1) × (new.next_idx ≡ 0) × (new.full ≡ true))
+        ⊎ ((old.next_idx + 1 < size) × (new.next_idx ≡ old.next_idx + 1) × (new.full ≡ old.full)) =
+        grind only (known.end-self, known.if-next_idx-size.branch, long) in
+    let count : ((old.count < size) × (new.count ≡ old.count + 1)) ⊎ ((size ≤ old.count) × (new.count ≡ old.count)) =
+        grind only (known.end-self, known.if-count-size.branch, long) in
+    keeps_more old new size history x held steps next count

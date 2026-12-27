@@ -22,6 +22,12 @@ The true value of `log(x, base)` is `ln(x) / ln(base)`. If one of the two logari
 NaN, the promise is the quotient that IEEE 754 gives. If the quotient is a double and not 0, then the promise permits
 only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` proves this.
 
+**wasm32:** the promises of all functions of the table also hold there. wasm32 has no FMA, and `two_prod` and
+`two_prod_err` of `eft.rs` have another body for it, which `fmath_split/` proves. `two_prod` is proved for all doubles.
+`two_prod_err` is proved for factors in its range, and for a small first factor. Each result that uses the error of
+`two_prod_err` has a proof that the factors are in one of these two cases. The copies in the other crates have the body
+for an FMA, but their proofs use only the contracts. `fmath_links/` proves that the code for wasm32 has the same contracts.
+
 | Function | Folder | Proved in the Rust form |
 |---|---|---|
 | `exp`, `exp2` | `fmath_exp/` | all: the fast path, the second phase (`exp_edge`, `exp2_edge`) and the last phase of `fmath_exp_last/` |
@@ -45,6 +51,8 @@ only that double: `log(8, 2)` is 3. The theorem `exact_so` of `Complete.antt` pr
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
 | `fmath_shared/` | lemmas that more than one proof uses; it has no code. `specs/Complete.antt` has the promise of a complete function, `Within465` |
+| `fmath_split/` | `two_prod` and `two_prod_err` of `eft.rs` without an FMA, for wasm32. `specs/Promises.antt` has the range and the promises. `specs/Ranges.antt` has simple conditions for the callers |
+| `fmath_links/` | for each copy of `two_prod_err` and `two_prod`, a proof that the code of `fmath_split` has the contract of that copy. `compare.py` checks that the contracts are the same text. No other crate uses it |
 | `fmath_series/` | the mathematics of `fmath/accurate.rs`: error units, constants, series with their errors, and the reduction of an angle; it has no code. Its `gen_tables.py` writes its `specs/Tables.antt` |
 | `fmath_exact_log/` | `log` by an exact search. No other crate uses it now. Most files are parts of Rattle's `core`, which does not export them |
 | `fmath_log_rare/` | `fmath/log.rs` and `fmath/hyper.rs`, the rare paths of the logarithms, `asinh`, `acosh` and `atanh`: the special values, and that each value of the double-double phase is the nearest double. `fmath_log_last` has the last phase. `fmath_log` calls it. Its `gen_tables.py` writes its tables |
@@ -115,6 +123,7 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The Rust text itself.** `compare.py` makes the link, by the rules that its first lines give. The
   rules have no proof, so review a change to them with care.
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
+  The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
 - **The closure call** in `round_or`, `round_ball_or` and `round_scaled_or`. The proofs are about the tests that
   these three call.
@@ -123,7 +132,6 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.
-- **`two_prod` and `two_prod_err` without an FMA**, which wasm32 uses.
 - **`erfc` and `ln_gamma`.** They have no copy in Rattle.
 
 Tests cover these parts.

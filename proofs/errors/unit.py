@@ -30,14 +30,22 @@ UNIT = Unit(
         ("solve_rt", "<SolveError<E> as From<NumError>>::from"): "solve",
         ("solve_rt", "ignored"): "solve",
     },
+    underived={
+        ("lib", "NumFailure"): ("PartialEq",),
+        ("lib", "NumError"): ("PartialEq",),
+        ("solve_rt", "SolveFailure"): ("PartialEq",),
+        ("solve_rt", "SolveError"): ("PartialEq",),
+    },
+    consts={("limits_rt", "MAX_ALLOC_BYTES"): "limits"},
+    types={("lib", "Result"): "error"},
     imports={
         "error": {"fmt": "core"},
         "solve": {"fmt": "core", "NumError": "scx_num", "ErrorKind": "scx_num::error"},
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; pub mod limits; pub mod solve;'
-        " type Real = MaybeNan<f64>; pub type Result<T, E = NumError> = core::result::Result<T, E>;"
+        "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan; mod limits; mod solve;'
+        " type Real = MaybeNan<f64>;"
         " impl NumFailure {} impl NumError {}",
         "limits_rt": "",
         "solve_rt": "use core::num::MaybeNan; use crate::{ErrorKind, NumError}; type Real = MaybeNan<f64>;"
@@ -47,7 +55,7 @@ UNIT = Unit(
         **{("lib", n): "error" for n in ("ErrorKind", "NumFailure", "Limit", "Invalid", "NumError")},
         **{("solve_rt", n): "solve" for n in ("SolveFailure", "StepControlFailure", "SolveError")},
     },
-    traits={("solve_rt", "EvalError"): ("solve", ("ends_solve", "passes_through", "never_ignored"), ())},
+    traits={("solve_rt", "EvalError"): ("solve", ("ends_solve", "passes_through", "never_ignored"), ("fmt::Debug", "fmt::Display"))},
     impls={("solve_rt", "<SolveError<E> as From<NumError>>"): ("solve", ())},
     left_out={
         "error": (
@@ -58,11 +66,17 @@ UNIT = Unit(
             "<NumError as fmt::Display>",
             "<NumError as std::error::Error>",
             "<Chain<'_> as fmt::Display>",
+            *(f"fn {t}::name" for t in ("ErrorKind", "Invalid", "Limit", "NumError", "NumFailure")),
+            *(f"fn NumError::{n}" for n in ("cause", "failure", "limit", "operation")),
+            "fn chain",
+            "struct Chain",
         ),
+        "limits": ("fn exceeds_coordinate_bound", "fn try_reserve_total"),
         "solve": (
             "<SolveFailure as fmt::Display>",
             "<SolveError<E> as fmt::Display>",
             "<SolveError<E> as std::error::Error>",
         ),
     },
+    complete=("error", "limits", "solve"),
 )
