@@ -1969,7 +1969,8 @@ EXPANSION = Unit(
     not_proved=(
         "`expansion` and `exact_signs` for a target that is not `x86_64-linux`",
         "`height` for a point or a normal with a NaN or an infinity: it gives an interval, but there is no promise about that interval",
-        "how wide the interval of `height` is",
+        "how wide the interval of `height` is where the normal is shorter than 2 ^ -50 or longer than 2 ^ 400,"
+        " or where `(q - o) · n` is larger than 2 ^ 900",
     ),
 )
 
