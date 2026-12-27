@@ -39,5 +39,13 @@ UNIT = Unit(
     complete=("qp",),
     not_proved=(
         "The `Display` and `Debug` impls and the tests have no copy.",
+        "`Solved(y)`: each row is \"not violated\" as the code calculates it on doubles, and a NaN is not violated. There is no"
+        " bound on the exact slack: the bound of `violation` does not include underflow.",
+        "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite.",
+        "`Infeasible { proven: true }`: only the test of the code on doubles, with the limit 1e-9. It does not say that no `y`"
+        " meets the rows. The law `NoneMeets` is for exact numbers and for a row that is exactly the combination.",
+        "`Infeasible { proven: false }`: nothing about the rows.",
+        "The factor, `J` and the start are the formulas of the code on doubles. That the formulas give `L L' = G` and the"
+        " minimum on exact numbers has no law here.",
     ),
 )
