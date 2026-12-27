@@ -95,7 +95,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
-        "`widest`: which axis it gives, and `Item::new`: which centre",
+        "`Item::new`: that the centre is 0 past the last axis",
     ),
     complete=("box_tree",),
 )
