@@ -1,0 +1,247 @@
+-- The QR sweep and all iterations of `sv_decompose` on exact numbers: they keep the product `U B V^T`.
+-- The shift has no part in this: a sweep keeps the product for each start value `f0`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌, ◌-◌ as ◌∸◌, ◌+◌ as ◌+ⁿ◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.matrix.specs.Bidiagonal use At, Reading, Rotor, Run, Signed, Splits, Swept, Turned
+from Rattle.matrix.specs.BidiagonalLaws use cancel_keeps, exacts, high, low, piece, turn_next
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use inv, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+use reals.Rational.RatLaws
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use square_nonneg
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+pub zero_square : (x : ℚ) → x * x ≡ 𝟘 → x ≡ 𝟘
+zero_square x is = RatLaws.≤_antisymm _ _
+    (RatLaws.stable _ _ (λ no. some_ (λ z. no (lin z (reify atom) unfold follows in tt))))
+    (RatLaws.stable _ _ (λ no. some_ (λ z. no (lin z (reify atom) unfold follows in tt))))
+  where
+    some_ : x ≢ 𝟘 → ⊥
+    some_ apart =
+      let one : x * inv x ≡ 𝟙 = RatLaws.mul-inv x apart in
+      lin (ap (λ n. n * (inv x * inv x)) is & ap (λ n. (x * inv x + 𝟙) * n) one) (reify atom) unfold follows in tt
+
+-- A sum of two squares is zero only if the two numbers are zero.
+pub zero_squares : (x y : ℚ) → 𝟘 ≡ x * x + y * y → (x ≡ 𝟘) × (y ≡ 𝟘)
+zero_squares x y is =
+    let X = square_nonneg ℚ_algebra x in
+    let Y = square_nonneg ℚ_algebra y in
+    (zero_square x (RatLaws.≤_antisymm _ _ (lin (is & Y) (reify atom) unfold follows in tt) X),
+     zero_square y (RatLaws.≤_antisymm _ _ (lin (is & X) (reify atom) unfold follows in tt) Y))
+
+pub circle_of : (f h z c s : ℚ) → z ≢ 𝟘 → z * z ≡ f * f + h * h → c * z ≡ f → s * z ≡ h → c * c + s * s ≡ 𝟙
+circle_of f h z c s apart long c_is s_is =
+    let one : z * inv z ≡ 𝟙 = RatLaws.mul-inv z apart in
+    let squares : z * z ≡ c * z * (c * z) + s * z * (s * z) = long ∙ (λ i. sym c_is i * sym c_is i + sym s_is i * sym s_is i) in
+    lin (ap (λ n. n * (inv z * inv z)) squares & ap (λ n. (z * inv z + 𝟙) * (𝟙 - c * c - s * s) * n) one) (reify atom) unfold follows in tt
+
+-- The part of the row that goes to the column `j` of `V`, and the part of the column `j + 1`
+pub left_is : (b uj u1 x f w e c s z c1 s1 z1 c2 s2 : ℚ) → c1 * c1 + s1 * s1 ≡ 𝟙 → c1 * z ≡ f → s1 * z ≡ s * e
+    → c2 * z1 ≡ x * c1 + e * c * s1 → s2 * z1 ≡ w * s1
+    → c1 * (uj * x + b * f) + s1 * (u1 * w + uj * (c * e) + b * (s * e)) ≡ b * z + low c2 s2 uj u1 * z1
+left_is b uj u1 x f w e c s z c1 s1 z1 c2 s2 on f_is h_is f2_is h2_is =
+    lin (ap (λ n. b * z * n) on & ap (λ n. b * c1 * n) f_is & ap (λ n. b * s1 * n) h_is & ap (λ n. uj * n) f2_is & ap (λ n. u1 * n) h2_is)
+      (reify atom) unfold follows in tt
+
+pub right_is : (b uj u1 x f w e c s z c1 s1 c2 s2 : ℚ) → c2 * c2 + s2 * s2 ≡ 𝟙 → c1 * z ≡ f → s1 * z ≡ s * e
+    → c1 * (u1 * w + uj * (c * e) + b * (s * e)) - s1 * (uj * x + b * f)
+      ≡ high c2 s2 uj u1 * (c2 * (w * c1) - s2 * (e * c * c1 - x * s1)) + low c2 s2 uj u1 * (c2 * (e * c * c1 - x * s1) + s2 * (w * c1))
+right_is b uj u1 x f w e c s z c1 s1 c2 s2 on f_is h_is =
+    lin (ap (λ n. (uj * (e * c * c1 - x * s1) + u1 * (w * c1)) * n) on & ap (λ n. b * s1 * n) f_is & ap (λ n. b * c1 * n) h_is)
+      (reify atom) unfold follows in tt
+
+pub both_turn : (a b p q c s : ℚ) → c * c + s * s ≡ 𝟙 → low c s p q * (c * a + s * b) + high c s p q * (c * b - s * a) ≡ p * a + q * b
+both_turn a b p q c s on = lin (ap (λ n. (p * a + q * b) * n) on) (reify atom) unfold follows in tt
+
+-- ---- Sums
+pub total : (ℕ → ℚ) → ℕ → ℚ
+total x zero = 𝟘
+total x (suc n) = total x n + x n
+
+pub same_total : (x y : ℕ → ℚ) (n : ℕ) → ((i : ℕ) → i < n → x i ≡ y i) → total x n ≡ total y n
+unfolding total
+same_total x y zero _ = refl
+same_total x y (suc n) same = λ i. same_total x y n (λ j low. same j (omega only (low))) i + same n omega i
+
+-- Two sums are equal if all terms are, but for two neighbours, which have the same sum.
+pub pair_total : (x y : ℕ → ℚ) (n j : ℕ) → suc j < n → ((i : ℕ) → i < n → i ≢ j → i ≢ suc j → x i ≡ y i)
+    → x j + x (suc j) ≡ y j + y (suc j) → total x n ≡ total y n
+unfolding total
+pair_total x y zero j low _ _ = absurd (omega only (low))
+pair_total x y (suc n) j low same pair = elim (same_or_not n (suc j)) [
+    | inr not ↦ λ i. pair_total x y n j (omega only (low, not)) (λ i low. same i (omega only (low))) pair i
+        + same n omega (λ is. absurd (omega only (is, low))) not i
+    | inl is ↦
+      let before : total x j ≡ total y j = same_total x y j (λ i below. same i (omega only (below, low)) (λ is. absurd (omega only (is, below))) (λ is. absurd (omega only (is, below)))) in
+      subst (λ n. total x (suc n) ≡ total y (suc n)) (sym is) (lin (before & pair) (reify atom) unfold follows in tt)
+  ]
+
+pub pick : {P : Type 0} → P ⊎ ¬ P → ℚ → ℚ → ℚ
+pick (inl _) a b = a
+pick (inr _) a b = b
+
+pub pick_yes : {P : Type 0} (d : P ⊎ ¬ P) (a b : ℚ) → P → pick d a b ≡ a
+unfolding pick
+pick_yes (inl _) a b _ = refl
+pick_yes (inr not) a b is = absurd (not is)
+
+pub pick_no : {P : Type 0} (d : P ⊎ ¬ P) (a b : ℚ) → ¬ P → pick d a b ≡ b
+unfolding pick
+pick_no (inl is) a b not = absurd (not is)
+pick_no (inr _) a b _ = refl
+
+pub put : (ℕ → ℚ) → ℕ → ℚ → ℕ → ℚ
+put x k q j = pick (same_or_not j k) q (x j)
+
+pub put_here : (x : ℕ → ℚ) (k : ℕ) (q : ℚ) → put x k q k ≡ q
+unfolding put
+put_here x k q = pick_yes (same_or_not k k) q (x k) refl
+
+pub put_there : (x : ℕ → ℚ) (k : ℕ) (q : ℚ) (j : ℕ) → j ≢ k → put x k q j ≡ x j
+unfolding put
+put_there x k q j other = pick_no (same_or_not j k) q (x j) other
+
+-- The product of the row `r` of `U B` and the row `q` of `V`
+abbrev pub product : (n : ℕ) (w e : ℕ → ℚ) (u v : ℕ → ℕ → ℚ) (r q : ℕ) → ℚ
+product n w e u v r q = total (λ i. v q i * piece w e (u r) i) n
+
+-- ---- One sweep
+mod _ (m n ll : ℕ) (f0 : ℚ) (w0 e0 : ℕ → ℚ) (u0 v0 : ℕ → ℕ → ℚ) where
+  -- One row `u` of `U` in the middle of the sweep. `t` is the row of `U B`, where `B` has the two numbers that are not at their places.
+  pub record Middle (j : ℕ) (c s f x : ℚ) (w e u : ℕ → ℚ) (t : ℕ → ℚ) : Type 0 where
+    pub above : ℚ
+    pub start : j ≡ ll → above ≡ 𝟘
+    pub later : ll < j → above ≡ u (j ∸ 1)
+    pub left : t j ≡ u j * x + above * f
+    pub right : j +ⁿ 1 < n → t (j +ⁿ 1) ≡ u (j +ⁿ 1) * w (j +ⁿ 1) + u j * (c * e (j +ⁿ 1)) + above * (s * e (j +ⁿ 1))
+    pub first : ll < n → ll ≢ j → t ll ≡ u ll * w ll
+    pub others : (i : ℕ) → i < n → i ≢ j → i ≢ j +ⁿ 1 → i ≢ ll → t i ≡ piece w e u i
+
+  pub record Sweeping (j : ℕ) (c s f x : ℚ) (w e : ℕ → ℚ) (u v : ℕ → ℕ → ℚ) : Type 0 where
+    pub from_ : ll ≤ j
+    pub low_e : (i : ℕ) → i < ll → e i ≡ e0 i
+    pub high_e : (i : ℕ) → j < i → e i ≡ e0 i
+    pub high_w : (i : ℕ) → j ≤ i → w i ≡ w0 i
+    pub row : (r : ℕ) → r < m → (t : ℕ → ℚ) × Middle j c s f x w e (u r) t
+        × ((q : ℕ) → q < n → total (λ i. v q i * t i) n ≡ product n w0 e0 u0 v0 r q)
+
+  pub sweep_keeps : e0 ll ≡ 𝟘 → (j : ℕ) (c s f x : ℚ) (w e : ℕ → ℚ) (u v : ℕ → ℕ → ℚ)
+      → Swept exacts m n ll f0 w0 e0 u0 v0 j c s f x w e u v → j < n → Sweeping j c s f x w e u v
+  sweep_keeps none _ _ _ _ _ _ _ _ _ Swept.begins _ = record {
+    from_ = omega;
+    low_e = λ _ _. refl;
+    high_e = λ _ _. refl;
+    high_w = λ _ _. refl;
+    row = λ r _. (piece w0 e0 (u0 r), record {
+      above = 𝟘;
+      start = λ _. refl;
+      later = λ low. absurd (omega only (low));
+      left = lin (ap (λ x. u0 r (ll ∸ 1) * x) none) (reify atom) unfold follows in tt;
+      right = λ _.
+        let back : (ll +ⁿ 1) ∸ 1 ≡ ll = omega in
+        ap (λ k. u0 r (ll +ⁿ 1) * w0 (ll +ⁿ 1) + u0 r k * e0 (ll +ⁿ 1)) back ∙ lin tt (reify atom) unfold follows in tt;
+      first = λ _ not. absurd (not refl);
+      others = λ _ _ _ _ _. refl;
+    }, λ _ _. refl);
+  }
+  sweep_keeps none _ _ _ _ _ _ _ _ _
+      (Swept.sweeps j c s f x z c1 s1 z1 c2 s2 w e w' e' u v u' v' before long (e_here, e_there) (z_some, c1_is) (_, s1_is)
+        (turned_v, rest_v) long1 (w_here, w_there) rotor (turned_u, rest_u)) inside_ =
+    let old = sweep_keeps none j c s f x w e u v before (omega only (inside_)) in
+    let e1 = e (j +ⁿ 1) in
+    let w1 = w (j +ⁿ 1) in
+    let on1 : c1 * c1 + s1 * s1 ≡ 𝟙 = circle_of f (s * e1) z c1 s1 z_some long c1_is s1_is in
+    let (on2, f2_is, h2_is) = rotor_is c1 s1 z1 _ _ c2 s2 on1 long1 rotor in
+    record {
+      from_ = omega only (old.from_);
+      low_e = λ i below. e_there i (λ is. absurd (omega only (is, below, old.from_))) ∙ old.low_e i below;
+      high_e = λ i after. e_there i (λ is. absurd (omega only (is, after))) ∙ old.high_e i (omega only (after));
+      high_w = λ i after. w_there i (λ is. absurd (omega only (is, after))) ∙ old.high_w i (omega only (after));
+      row = λ r row.
+        let (t, mid, sums) = old.row r row in
+        let b = mid.above in
+        let uj = u r j in
+        let u1 = u r (j +ⁿ 1) in
+        let A = b * z + low c2 s2 uj u1 * z1 in
+        let f' = c2 * (e1 * c * c1 - x * s1) + s2 * (w1 * c1) in
+        let x' = c2 * (w1 * c1) - s2 * (e1 * c * c1 - x * s1) in
+        let C = high c2 s2 uj u1 * x' + low c2 s2 uj u1 * f' in
+        let next : j +ⁿ 1 ≢ j = λ is. absurd (omega only (is)) in
+        let back : (j +ⁿ 1) ∸ 1 ≡ j = omega in
+        let one = put t j A in
+        let two = put one (j +ⁿ 1) C in
+        let two_j : two j ≡ A = put_there one (j +ⁿ 1) C j (λ is. next (sym is)) ∙ put_here t j A in
+        let two_next : two (j +ⁿ 1) ≡ C = put_here one (j +ⁿ 1) C in
+        let two_other : (i : ℕ) → i ≢ j → i ≢ j +ⁿ 1 → two i ≡ t i = λ i not_j not_next. put_there one (j +ⁿ 1) C i not_next ∙ put_there t j A i not_j in
+        let now_j : u' r j ≡ low c2 s2 uj u1 = (turned_u r row).0 in
+        let now_next : u' r (j +ⁿ 1) ≡ high c2 s2 uj u1 = (turned_u r row).1 in
+        (two, record {
+          above = u' r j;
+          start = λ is. absurd (omega only (is, old.from_));
+          later = λ _. ap (λ k. u' r k) (sym back);
+          left = two_next ∙ (λ i. sym now_next i * x' + sym now_j i * f');
+          right = λ col.
+            let far : (j +ⁿ 1) +ⁿ 1 ≢ j = λ is. absurd (omega only (is)) in
+            let far' : (j +ⁿ 1) +ⁿ 1 ≢ j +ⁿ 1 = λ is. absurd (omega only (is)) in
+            let back' : ((j +ⁿ 1) +ⁿ 1) ∸ 1 ≡ j +ⁿ 1 = omega in
+            let e2 = e ((j +ⁿ 1) +ⁿ 1) in
+            let w2 = w ((j +ⁿ 1) +ⁿ 1) in
+            let u2 = u r ((j +ⁿ 1) +ⁿ 1) in
+            two_other _ far far' ∙ mid.others _ col far far' (λ is. absurd (omega only (is, old.from_)))
+              ∙ ap (λ k. u2 * w2 + u r k * e2) back' ∙ sym (turn_next c2 s2 e2 uj u1 (u2 * w2) on2)
+              ∙ (λ i. sym (rest_u r _ row col far far') i * sym (w_there _ far) i + sym now_next i * (c2 * sym (e_there _ far) i)
+                  + sym now_j i * (s2 * sym (e_there _ far) i));
+          first = λ col not. elim (same_or_not ll j) [
+            | inl is ↦
+              subst (λ k. two k ≡ u' r k * w' k) (sym is)
+                (let alone : A ≡ low c2 s2 uj u1 * z1 = lin (ap (λ b. b * z) (mid.start (sym is))) (reify atom) unfold follows in tt in
+                 two_j ∙ alone ∙ (λ i. sym now_j i * sym w_here i))
+            | inr other ↦ two_other ll other not ∙ mid.first col other
+                ∙ (λ i. sym (rest_u r ll row col other not) i * sym (w_there ll other) i)
+          ];
+          others = λ i col not not_next not_ll. elim (same_or_not i j) [
+            | inl is ↦
+              subst (λ k. two k ≡ piece w' e' (u' r) k) (sym is)
+                (let under : ll < j = omega only (old.from_, is, not_ll) in
+                 let before_u : u' r (j ∸ 1) ≡ b = rest_u r (j ∸ 1) row (omega only (inside_)) (λ is. absurd (omega only (is, under))) (λ is. absurd (omega only (is, under)))
+                   ∙ sym (mid.later under) in
+                 let swap : A ≡ low c2 s2 uj u1 * z1 + b * z = lin tt (reify atom) unfold follows in tt in
+                 two_j ∙ swap ∙ (λ i. sym now_j i * sym w_here i + sym before_u i * sym e_here i))
+            | inr other ↦
+              two_other i other not ∙ mid.others i col other not not_ll
+              ∙ (λ k. sym (rest_u r i row col other not) k * sym (w_there i other) k
+                  + sym (rest_u r (i ∸ 1) row (omega only (col)) (λ is. absurd (omega only (is, not, other))) (λ is. absurd (omega only (is, not_next, not)))) k
+                    * sym (e_there i other) k)
+          ];
+        },
+        λ q col.
+          let suc_is : j +ⁿ 1 ≡ suc j = omega in
+          let v_j : v' q j ≡ low c1 s1 (v q j) (v q (j +ⁿ 1)) = (turned_v q col).0 in
+          let v_next : v' q (j +ⁿ 1) ≡ high c1 s1 (v q j) (v q (j +ⁿ 1)) = (turned_v q col).1 in
+          let a_is : A ≡ c1 * t j + s1 * t (j +ⁿ 1) =
+            sym (left_is b uj u1 x f w1 e1 c s z c1 s1 z1 c2 s2 on1 c1_is s1_is f2_is h2_is) ∙ (λ i. c1 * sym mid.left i + s1 * sym (mid.right inside_) i) in
+          let c_is : C ≡ c1 * t (j +ⁿ 1) - s1 * t j =
+            sym (right_is b uj u1 x f w1 e1 c s z c1 s1 c2 s2 on2 c1_is s1_is) ∙ (λ i. c1 * sym (mid.right inside_) i - s1 * sym mid.left i) in
+          let pair : v' q j * two j + v' q (j +ⁿ 1) * two (j +ⁿ 1) ≡ v q j * t j + v q (j +ⁿ 1) * t (j +ⁿ 1) =
+            (λ i. v_j i * (two_j ∙ a_is) i + v_next i * (two_next ∙ c_is) i) ∙ both_turn (t j) (t (j +ⁿ 1)) (v q j) (v q (j +ⁿ 1)) c1 s1 on1 in
+          pair_total (λ i. v' q i * two i) (λ i. v q i * t i) n j (subst (λ k. k < n) suc_is inside_)
+            (λ i low not_j not_next.
+              let not' : i ≢ j +ⁿ 1 = λ is. not_next (is ∙ suc_is) in
+              λ k. rest_v q i col low not_j not' k * two_other i not_j not' k)
+            (subst (λ k. v' q j * two j + v' q k * two k ≡ v q j * t j + v q k * t k) suc_is pair)
+          ∙ sums q col);
+    }
+    where
+      rotor_is : (c1 s1 z1 f2 h2 c2 s2 : ℚ) → c1 * c1 + s1 * s1 ≡ 𝟙 → z1 * z1 ≡ f2 * f2 + h2 * h2 → Rotor exacts m n f2 h2 z1 c1 s1 c2 s2
+          → (c2 * c2 + s2 * s2 ≡ 𝟙) × (c2 * z1 ≡ f2) × (s2 * z1 ≡ h2)
+      rotor_is c1 s1 z1 f2 h2 _ _ on long (Rotor.same none') =
+        let (f_none, h_none) = zero_squares f2 h2 (sym (lin (ap (λ n. (z1 + 𝟘) * n) none') (reify atom) unfold follows in tt) ∙ long) in
+        (on, lin (ap (λ n. c1 * n) none' & f_none) (reify atom) unfold follows in tt, lin (ap (λ n. s1 * n) none' & h_none) (reify atom) unfold follows in tt)
+      rotor_is c1 s1 z1 f2 h2 _ _ on long (Rotor.turns i (some_, one)) =
+        let f_is : f2 * i * z1 ≡ f2 = lin (ap (λ n. f2 * n) one) (reify atom) unfold follows in tt in
+        let h_is : h2 * i * z1 ≡ h2 = lin (ap (λ n. h2 * n) one) (reify atom) unfold follows in tt in
+        (circle_of f2 h2 z1 (f2 * i) (h2 * i) some_ long f_is h_is, f_is, h_is)
