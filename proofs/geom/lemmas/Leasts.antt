@@ -1,0 +1,101 @@
+-- The walk that keeps the least item so far, among the items that pass a test, ends with the first of the least ones.
+from Rattle.geom.specs.Leasts use EachTry, IsFirstLeast
+from Rattle.geom.specs.Lemmas.FloatSigns use less_than, less_twice
+from RattleFloats.Ieee use Float, is_nan, lt
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (passes : A → Bool) (key : A → Float) where
+  abbrev pub is_less : A → Option A → Bool
+  is_less x None = true
+  is_less x (Some b) = lt (key x) (key b)
+
+  abbrev pub one_more : Option A → A → Option A
+  one_more best x = cond (passes x && is_less x best) (Some x) best
+
+mod _ {A : Type 0} (passes : A → Bool) (key : A → Float) (number : (x : A) → passes x ≡ true → is_nan (key x) ≡ false) where
+  abbrev Rest : (A → Type 0) → Option A → Type 0
+  Rest P None = Unit
+  Rest P (Some a) = P a
+
+  abbrev kept : Option A → A → Option A
+  kept = one_more passes key
+
+  -- The best item stays, or a later one is less than it.
+  abbrev Outcome : Option A → List A → Option A → Type 0
+  Outcome best all None = (best ≡ None) × EachTry (λ q. passes q ≡ false) all
+  Outcome best all (Some d) =
+      ((best ≡ Some d) × EachTry (λ q. passes q ≡ true → lt (key q) (key d) ≡ false) all)
+      ⊎ ((earlier : List A) × (later : List A) × (all ≡ earlier ++ d ∷ later) × (passes d ≡ true)
+        × EachTry (λ q. passes q ≡ true → lt (key d) (key q) ≡ true) earlier
+        × EachTry (λ q. passes q ≡ true → lt (key q) (key d) ≡ false) later
+        × Rest (λ b. lt (key d) (key b) ≡ true) best)
+
+  abbrev Known : Option A → Type 0
+  Known = Rest (λ b. passes b ≡ true)
+
+  no_item : {b : A} → Some b ≡ None → ⊥
+  no_item e = grind_qf only e
+
+  taken : (best : Option A) (x : A) (rest : List A) (r : Option A) → passes x ≡ true → Rest (λ b. lt (key x) (key b) ≡ true) best
+      → Outcome (Some x) rest r → Outcome best (x ∷ rest) r
+  taken best x rest None low less (never, _) = absurd (no_item never)
+  taken best x rest (Some d) low less (inl (is, later)) =
+      let same : x ≡ d = grind_qf only is in
+      subst (λ d. Outcome best (x ∷ rest) (Some d)) same
+        (inr ([], rest, refl, low, tt, subst (λ d. EachTry (λ q. passes q ≡ true → lt (key q) (key d) ≡ false) rest) (sym same) later, less))
+  taken best x rest (Some d) low less (inr (earlier, later, parts, d_low, before, after, deeper)) =
+      inr (x ∷ earlier, later, ap (λ l. x ∷ l) parts, d_low, ((λ _. deeper), before), after, onward best less)
+    where
+      onward : (best : Option A) → Rest (λ b. lt (key x) (key b) ≡ true) best → Rest (λ b. lt (key d) (key b) ≡ true) best
+      onward None _ = tt
+      onward (Some b) h = less_twice (key d) (key x) (key b) deeper h
+
+  abbrev Why : Option A → A → Type 0
+  Why best x = (passes x ≡ false) ⊎ Rest (λ b. lt (key x) (key b) ≡ false) best × (best ≢ None)
+
+  -- An item that is not taken does not pass, or it is not less than the best one.
+  passed : (best : Option A) (x : A) (rest : List A) (r : Option A) → Known best → Why best x → Outcome best rest r → Outcome best (x ∷ rest) r
+  passed best x rest None known (inl high) (is, others) = (is, (high, others))
+  passed best x rest None known (inr (_, there)) (is, _) = absurd (there is)
+  passed best x rest (Some d) known why (inl (is, later)) = inl (is, (behind why, later))
+    where
+      behind : Why best x → passes x ≡ true → lt (key x) (key d) ≡ false
+      behind (inl high) low = absurd (false≢true (sym high ∙ low))
+      behind (inr (far, _)) _ = subst (Rest (λ b. lt (key x) (key b) ≡ false)) is far
+  passed best x rest (Some d) known why (inr (earlier, later, parts, d_low, before, after, deeper)) =
+      inr (x ∷ earlier, later, ap (λ l. x ∷ l) parts, d_low, (first why, before), after, deeper)
+    where
+      by_best : (best : Option A) → Known best → Rest (λ b. lt (key x) (key b) ≡ false) best → best ≢ None → Rest (λ b. lt (key d) (key b) ≡ true) best
+          → passes x ≡ true → lt (key d) (key x) ≡ true
+      by_best None _ _ there _ _ = absurd (there refl)
+      by_best (Some b) known far _ deeper low = less_than (key d) (key b) (key x) (number b known) (number x low) deeper far
+      first : Why best x → passes x ≡ true → lt (key d) (key x) ≡ true
+      first (inl high) low = absurd (false≢true (sym high ∙ low))
+      first (inr (far, there)) low = by_best best known far there deeper low
+
+  walked : (best : Option A) (all : List A) → Known best → Outcome best all (foldl kept best all)
+  walked None [] _ = (refl, tt)
+  walked (Some b) [] _ = inl (refl, tt)
+  walked best (x ∷ rest) known = by_low (λ best known. walked best rest known) best known (passes x) refl
+    where
+      by_low : ((best : Option A) → Known best → Outcome best rest (foldl kept best rest)) → (best : Option A) → Known best
+          → (c : Bool) → passes x ≡ c → Outcome best (x ∷ rest) (foldl kept (cond (c && is_less passes key x best) (Some x) best) rest)
+      by_low next best known false high = passed best x rest _ known (inl high) (next best known)
+      by_low next None known true low = taken None x rest _ low tt (next (Some x) low)
+      by_low next (Some b) known true low = by_test (lt (key x) (key b)) refl
+        where
+          by_test : (c : Bool) → lt (key x) (key b) ≡ c → Outcome (Some b) (x ∷ rest) (foldl kept (cond c (Some x) (Some b)) rest)
+          by_test true less = taken (Some b) x rest _ low less (next (Some x) low)
+          by_test false far = passed (Some b) x rest _ known (inr (far, λ e. no_item e)) (next (Some b) known)
+
+  pub first_least : (all : List A) → IsFirstLeast passes key all (foldl kept None all)
+  first_least all = from_none (foldl kept None all) (walked None all tt)
+    where
+      from_none : (r : Option A) → Outcome None all r → IsFirstLeast passes key all r
+      from_none None (_, each) = each
+      from_none (Some d) (inl (never, _)) = absurd (no_item (sym never))
+      from_none (Some d) (inr (earlier, later, parts, low, before, after, _)) = (earlier, later, parts, low, before, after)
