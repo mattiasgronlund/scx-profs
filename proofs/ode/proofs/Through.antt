@@ -1,0 +1,61 @@
+-- A callback that wraps another one: what `integrate` promises about the wrapper holds for the callback inside.
+from Prim.Native.Nat use ℕ, zero, suc
+mod Through where
+from Rattle.ode.specs.Contracts use Accepts, Estimated, Evaluated
+from Rattle.ode.specs.Run use Integrated, Turn, Turns
+from Rattle.ode.types use Accepted, CashKarp, OdeIntegrator, OdeSolution, StepControl
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from std.List use List
+from std.Logic use Lift, inl, inr
+from std.Path use ap, refl, ◌≡◌
+
+-- What a callback promises about one call.
+abbrev pub Post {ℓ} : Type 0 → Type 0 → Type (ℓ + 1)
+Post E F = F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ
+
+-- Each call of the wrapper is a call of the callback inside.
+abbrev pub Wraps {ℓ} : {E F G : Type 0} → (F → G) → Post {ℓ} E F → Post {ℓ} E G → Type ℓ
+Wraps {E} {F} φ post inside = (s : F) (a : Float × RefValue (List Float)) (r : Result (List Float) E) (s' : F) → post s a r s' → inside (φ s) a r (φ s')
+
+evaluated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (g : Float → List Float → Float) (j : ℕ) (place : Float) (y : List Float) (s s' : List (List Float)) (f f' : F)
+    → Evaluated post g j place y s s' f f' → Evaluated inside g j place y s s' (φ f) (φ f')
+evaluated φ post inside wraps g j place y s s' f f' (a, called, good, placed) = (a, wraps _ _ _ _ called, good, placed)
+
+estimated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (y dydx : List Float) (x h end : Float) (f f' : F) (ck : CashKarp)
+    → Estimated post y dydx x h end f f' (Ok ck) → Estimated inside y dydx x h end (φ f) (φ f') (Ok ck)
+estimated φ post inside wraps y dydx x h end f f' ck (s1, s2, s3, s4, s5, f1, f2, f3, f4, first, e2, e3, e4, e5, e6, r1, r2, r3, r4) =
+    let on = evaluated φ post inside wraps in
+    ( s1, s2, s3, s4, s5, φ f1, φ f2, φ f3, φ f4, first, on _ _ _ _ _ _ _ _ e2, on _ _ _ _ _ _ _ _ e3, on _ _ _ _ _ _ _ _ e4
+    , on _ _ _ _ _ _ _ _ e5, on _ _ _ _ _ _ _ _ e6, r1, r2, r3, r4 )
+
+accepts {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (f' : F) (step : Accepted)
+    → Accepts post y dydx x htry end accuracy scale control f' (Ok step) → Accepts inside y dydx x htry end accuracy scale control (φ f') (Ok step)
+accepts φ post inside wraps y dydx x htry end accuracy scale control f' step (before, ck, sizes, embedded, largest, estimate, r1, r2, r3, r4, r5, r6, r7, r8, r9) =
+    (φ before, ck, sizes, embedded, largest, estimated φ post inside wraps _ _ _ _ _ _ _ _ estimate, r1, r2, r3, r4, r5, r6, r7, r8, r9)
+
+turn {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (self : OdeIntegrator) (x2 x : Float) (y : List Float) (f : F) (x' : Float) (y' : List Float) (f' : F)
+    → Turn post self x2 x y f x' y' f' → Turn inside self x2 x y (φ f) x' y' (φ f')
+turn φ post inside wraps self x2 x y f x' y' f' (dydx, f1, h, end, step, scale, control, called, good, trial, accepted, r1, r2, r3, r4) =
+    ( dydx, φ f1, h, end, step, scale, control, wraps _ _ _ _ called, good, trial
+    , accepts φ post inside wraps _ _ _ _ _ _ _ _ _ _ accepted, r1, r2, r3, r4 )
+
+turns {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (n : ℕ) (x : Float) (y : List Float) (f : F)
+    → Turns post self size x1 x2 start n x y f → Turns inside self size x1 x2 (φ start) n x y (φ f)
+turns φ post inside wraps self size x1 x2 start zero x y f chain =
+    let (at, zeros, same) = chain.lower in record { lower = (at, zeros, ap φ same) }
+turns φ post inside wraps self size x1 x2 start (suc n) x y f (x0, y0, f0, chain, last) =
+    (x0, y0, φ f0, turns φ post inside wraps self size x1 x2 start n x0 y0 f0 chain, turn φ post inside wraps self x2 x0 y0 f0 x y f last)
+
+pub integrated {ℓ} : {E F G : Type 0} (φ : F → G) (post : Post {ℓ} E F) (inside : Post {ℓ} E G) → Wraps φ post inside
+    → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) (solution : OdeSolution)
+    → Integrated post self size x1 x2 start (Ok solution) → Integrated inside self size x1 x2 (φ start) (Ok solution)
+integrated φ post inside wraps self size x1 x2 start solution (inl nothing) = inl nothing
+integrated φ post inside wraps self size x1 x2 start solution (inr (n, x, last, chain, r1, r2, r3, r4, r5)) =
+    inr (n, x, φ last, turns φ post inside wraps self size x1 x2 start n x solution.values last chain, r1, r2, r3, r4, r5)

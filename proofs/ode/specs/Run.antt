@@ -1,14 +1,16 @@
 -- What the main loop of `integrate` promises: a chain of accepted steps.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
-from Rattle.ode.specs.Contracts use Accepts, all_of, are_same, int, ◌⊕◌, ◌⊖◌, ◌⊗◌
-from Rattle.ode.types use Accepted, OdeIntegrator, OdeSolution, StepControl
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.ode.specs.Contracts use Accepts, all_of, are_same, int, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+from Rattle.ode.types use Accepted, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl, StepEstimate
 from Rattle.errors.types use solve-SolveError
-from RattleFloats.Ieee use Float, binary64, finite, le, of_bits
+from RattleFloats.Ieee use Float, binary64, finite, le, lt, of_bits
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
 from native.List use replicate
 from std.Bool use true, ◌||◌
-from std.List use List
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 from std.Logic use Lift, ◌⊎◌
 from std.Path use ◌≡◌
 
@@ -44,3 +46,28 @@ Integrated {F} post self size x1 x2 start (Ok solution) =
     ⊎ ((n : ℕ) × (x : Float) × (last : F) × Turns post self size x1 x2 start n x solution.values last
       × (le (int 0) ((x ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ true)
       × (solution.counts.good + solution.counts.reduced ≡ n) × (1 ≤ n) × (n ≤ self.max_steps) × (self.max_steps ≤ 1000000))
+
+-- The callback of a quadrature as a system of one component: it reads the place alone.
+abbrev pub Integrand {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
+    → F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ
+Integrand post g (t, _) (Err e) g' = post g t (Err e) g'
+Integrand post g (t, _) (Ok values) g' = (value : Float) × post g t (Ok value) g' × (values ≡ value ∷ [])
+
+abbrev pub one_item : Option Float → Option (List Float)
+one_item none = none
+one_item (some r) = some (r ∷ [])
+
+-- The system that `Quadrature::integrate` gives to `integrate`.
+abbrev pub quadrature_system : Quadrature-Type → (a b : Float) → OdeIntegrator
+quadrature_system self a b = record {
+  accuracy = self.accuracy; initial_step = (b ⊖ a) ⊘ int 10; minimum_step = (b ⊖ a) ⊘ int 100000000;
+  scale = none; estimate = StepEstimate.Quadrature; rounding = one_item self.rounding; rate = self.rate;
+  max_steps = 10000; tiny = of_bits binary64 4247835366853742247 }
+
+-- An integral is zero for a range shorter than `1e-12`, or the one component of a result of `integrate`.
+abbrev pub Quadrated {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
+    → (self : Quadrature-Type) (a b : Float) (start : F) → Result Float (solve-SolveError E) → Type ℓ
+Quadrated post self a b start (Err _) = Unit {_}
+Quadrated post self a b start (Ok value) =
+    ((lt (abs (a ⊖ b)) (of_bits binary64 4427486594234968593) ≡ true) × (value ≡ int 0))
+    ⊎ ((solution : OdeSolution) × Integrated (Integrand post) (quadrature_system self a b) 1 a b start (Ok solution) × (solution.values ≡ value ∷ []))
