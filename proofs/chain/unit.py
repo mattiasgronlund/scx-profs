@@ -70,9 +70,6 @@ UNIT = Unit(
         ("lib", "Chain::of"): ("chain", "two loops with `count` stand for `count` over a `filter` and a `flat_map`, which has the same cause as in `gap_probe`. The"
             " loops add with `saturating_add`: Rattle does not know that two times the number of the pieces is less than 2^64"),
     },
-    helpers={
-        ("lib", "const EPSILON"): "`Fit::rounding` uses it for `f64::EPSILON`",
-    },
     rattle_only={
         # Rust has the inherent `f64::total_cmp`. Only functions of `different` call it.
         ("lib", "TotalCmp"): "trait TotalCmp { fn total_cmp(&self, other: &Self) -> Ordering; }",
