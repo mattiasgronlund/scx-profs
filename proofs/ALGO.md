@@ -136,10 +136,11 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all units but `trig` agree. They have 1917 functions
-whose text the program accepts, and 239 functions in `different`. A function in `different` has a proof, but the program does not accept its text:
-its unit gives the reason, and `Not proved` in the output names it. Many of these functions have the same text, but they call a function
-of `different`. The crates with the most of them are `bernstein` (40), `box_tree` (24), `cdt` (25), `polynomial` (19), `series` (17) and `placement_chain` (17).
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-27, all 73 units agree, and the command with
+`--part algo` ends with exit code 0. The units have 1993 functions whose text the program accepts, and 212 functions in `different`. A function
+in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
+these functions have the same text, but they call a function of `different`. The crates with the most of them are `bernstein` (40), `cdt` (28), `polynomial` (19), `placement_chain` (17), `series` (17), `matrix` (6) and `paper_line` (6).
 
-`trig` does not agree for one function (`<f64 as Trig>::sqrt`).
-For this reason the command with `--part algo` ends with exit code 1.
+`core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
+`compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
+numbers. This check is a test, not a proof.
