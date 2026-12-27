@@ -1,0 +1,737 @@
+//! Where a chain of placements ends: `crates/scx-algo/src/geom/placement_chain.rs`.
+//!
+//! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no proof that they give no
+//! NaN. `specs/Exact.antt` has the exact chain over the reals: the promise of `Chain::read` is that its intervals hold
+//! the exact result, and slopes that give each step of it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use affine::Affine;
+use chain_search::{Extreme, Range, Reached, Reading, numbered};
+use errors::ErrorKind;
+use interval::{Ivl, cmax, cmin, round_up};
+use trig::Trig;
+use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NAN: Real = MaybeNan::new(f64::NAN);
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+pub const MAX_LINKS: usize = 256;
+
+pub const MAX_INPUTS: usize = 64;
+
+pub const MAX_PARTS: usize = 16_384;
+
+pub const RIGID: Real = 1e-9;
+
+const UNIT: Ivl = Ivl::new(-1.0, 1.0);
+
+/// `geom::datum::Line`: a copy until the crate `datum` is here.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Line {
+    pub origin: Point3,
+    pub direction: UnitVec3,
+}
+
+#[derive(Clone, Copy)]
+pub enum Link {
+    Fixed(Affine),
+    Shift { axis: Vec3, input: usize },
+    Turn { axis: Vec3, input: usize },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Measure {
+    Along(Vec3),
+    Distance,
+    Angle { end: Vec3, start: Vec3 },
+    AxisOffset { end: Line, station: Real, start: Line },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChainError {
+    TooManyLinks { links: usize },
+    TooManyInputs { inputs: usize },
+    NoSuchInput { link: usize, input: usize },
+    LinkNotFinite { link: usize },
+    LinkNoAxis { link: usize },
+    NotRigid { link: usize },
+    MeasureNotFinite,
+    MeasureNoDirection,
+    InputCount { expected: usize, given: usize },
+    InputNotFinite { input: usize },
+    RangeReversed { input: usize },
+    Limits,
+    Gap,
+    NoSlope,
+    TooLarge,
+    Stopped,
+}
+
+impl ChainError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.kind self.now }
+    {
+        match self {
+            Self::Stopped => ErrorKind::Cancelled,
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    #[total]
+    pub const fn name(&self) -> &'static str
+    {
+        match self {
+            Self::TooManyLinks { .. } => "placement_chain_too_many_links",
+            Self::TooManyInputs { .. } => "placement_chain_too_many_inputs",
+            Self::NoSuchInput { .. } => "placement_chain_no_such_input",
+            Self::LinkNotFinite { .. } => "placement_chain_link_not_finite",
+            Self::LinkNoAxis { .. } => "placement_chain_link_no_axis",
+            Self::NotRigid { .. } => "placement_chain_not_rigid",
+            Self::MeasureNotFinite => "placement_chain_measure_not_finite",
+            Self::MeasureNoDirection => "placement_chain_measure_no_direction",
+            Self::InputCount { .. } => "placement_chain_input_count",
+            Self::InputNotFinite { .. } => "placement_chain_input_not_finite",
+            Self::RangeReversed { .. } => "placement_chain_range_reversed",
+            Self::Limits => "placement_chain_limits",
+            Self::Gap => "placement_chain_gap",
+            Self::NoSlope => "placement_chain_no_slope",
+            Self::TooLarge => "placement_chain_too_large",
+            Self::Stopped => "placement_chain_stopped",
+        }
+    }
+}
+
+/// `f64::next_up`, which `MaybeNan<f64>` does not have.
+#[total]
+fn next_up(x: Real) -> Real {
+    MaybeNan::new(f64::from_bits(x.to_bits()).next_up())
+}
+
+/// `f64::signum`, which `MaybeNan<f64>` does not have.
+#[total]
+fn signum(x: Real) -> Real {
+    MaybeNan::new(f64::from_bits(x.to_bits()).signum())
+}
+
+#[derive(Drop)]
+pub struct Effects {
+    pub value: Ivl,
+    pub by_input: Vec<Ivl>,
+}
+
+#[derive(Drop)]
+pub struct Chain {
+    links: Vec<Link>,
+    ready: Vec<Ready>,
+    inputs: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ready {
+    Fixed { turn: Turned, shift: Vec3<Ivl> },
+    Shift { axis: Vec3<Ivl>, input: usize },
+    Turn { axis: Vec3<Ivl>, input: usize },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Turned {
+    x: Vec3<Ivl>,
+    y: Vec3<Ivl>,
+    z: Vec3<Ivl>,
+}
+
+impl Turned {
+    #[total]
+    fn about(k: Vec3<Ivl>, sin: Ivl, cos: Ivl) -> Self {
+        let one = Ivl::from(ONE);
+        let versed = one - cos;
+        let own = |k: Ivl| both(k.square() + cos * (one - k.square()), UNIT);
+        let plus = |a: Ivl, b: Ivl, c: Ivl| both(a * b * versed + c * sin, UNIT);
+        let less = |a: Ivl, b: Ivl, c: Ivl| both(a * b * versed - c * sin, UNIT);
+        Self {
+            x: Vec3::new(own(k.x), plus(k.x, k.y, k.z), less(k.x, k.z, k.y)),
+            y: Vec3::new(less(k.x, k.y, k.z), own(k.y), plus(k.y, k.z, k.x)),
+            z: Vec3::new(plus(k.x, k.z, k.y), less(k.y, k.z, k.x), own(k.z)),
+        }
+    }
+
+    #[total]
+    fn nearest(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        let columns = [x, y, z].map(enclosed);
+        let whole = |c: Real| c == 0.0 || c.abs() == 1.0;
+        let [ex, ey, ez] = if [x, y, z]
+            .iter()
+            .all(|v| v.to_array().into_iter().all(whole))
+        {
+            columns
+        } else {
+            let [x, y, z] = columns;
+            let one = Ivl::from(ONE);
+            let own = |v: Vec3<Ivl>| Ivl::from((v.dot(v) - one).mag());
+            let across = |a: Vec3<Ivl>, b: Vec3<Ivl>| Ivl::from(a.dot(b).mag());
+            let (xy, yz, zx) = (across(x, y), across(y, z), across(z, x));
+            let rows = [own(x) + xy + zx, own(y) + xy + yz, own(z) + yz + zx];
+            let off = rows.iter().fold(ZERO, |most, row| cmax(most, row.hi));
+            columns.map(|v| v.map(|c| both(c + Ivl::new(-off, off), UNIT)))
+        };
+        Self {
+            x: ex,
+            y: ey,
+            z: ez,
+        }
+    }
+
+    #[total]
+    fn apply(&self, v: Vec3<Ivl>) -> Vec3<Ivl> {
+        self.x * v.x + self.y * v.y + self.z * v.z
+    }
+
+    #[total]
+    fn undo(&self, v: Vec3<Ivl>) -> Vec3<Ivl> {
+        Vec3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Step {
+    turn: Option<Turned>,
+    shift: Option<Vec3<Ivl>>,
+    moved: Moved,
+    before: Vec3<Ivl>,
+    after: Vec3<Ivl>,
+}
+
+#[derive(Clone, Copy)]
+enum Moved {
+    Not,
+    Along(Vec3<Ivl>, usize),
+    About(Vec3<Ivl>, usize),
+}
+
+#[derive(Clone, Copy)]
+enum Sight {
+    Along { start: Vec3<Ivl>, direction: Vec3<Ivl> },
+    Distance { start: Vec3<Ivl> },
+    Angle { start: Vec3<Ivl> },
+    AxisOffset { origin: Vec3<Ivl>, direction: Vec3<Ivl> },
+}
+
+#[derive(Clone, Copy)]
+struct Question {
+    sight: Sight,
+    followed: Vec3<Ivl>,
+    is_of_direction: bool,
+}
+
+#[derive(Drop)]
+struct Seen {
+    value: Ivl,
+    gradient: Vec3<Ivl>,
+    hinge: Option<Vec3<Ivl>>,
+    base: Option<Base>,
+}
+
+#[derive(Drop)]
+struct Base {
+    place: Vec3<Ivl>,
+    pull: Vec3<Ivl>,
+}
+
+#[total]
+fn both(a: Ivl, b: Ivl) -> Ivl
+    ensures { result ≡ specs.both a b }
+{
+    Ivl::new(cmax(a.lo, b.lo), cmin(a.hi, b.hi))
+}
+
+#[total]
+fn enclosed(v: Vec3) -> Vec3<Ivl>
+{
+    v.map(Ivl::from)
+}
+
+#[total]
+fn direction(v: Vec3) -> Option<Vec3<Ivl>> {
+    v.normalized()?;
+    let along = |a: Real, b: Real, c: Real| a != 0.0 && b == 0.0 && c == 0.0;
+    if along(v.x, v.y, v.z) || along(v.y, v.z, v.x) || along(v.z, v.x, v.y) {
+        let sign = |c: Real| if c == 0.0 { ZERO } else { signum(c) };
+        return Some(enclosed(v.map(sign)));
+    }
+    enclosed(v).unit().map(|u| u.map(|c| both(c, UNIT)))
+}
+
+#[total]
+fn unit_or_any(v: Vec3<Ivl>) -> Vec3<Ivl> {
+    let part = |x: Ivl, a: Ivl, b: Ivl| {
+        let rest = a.square() + b.square();
+        let (near, far) = (Ivl::from(cmax(0.0, rest.lo)), Ivl::from(rest.hi));
+        let at = |x: Real, rest: Ivl| {
+            let x = Ivl::from(x);
+            numbered(x / (x.square() + rest).sqrt())
+        };
+        let low = at(x.lo, if x.lo < 0.0 { near } else { far });
+        let high = at(x.hi, if x.hi > 0.0 { near } else { far });
+        both(Ivl::new(low.lo, high.hi), UNIT)
+    };
+    Vec3::new(
+        part(v.x, v.y, v.z),
+        part(v.y, v.z, v.x),
+        part(v.z, v.x, v.y),
+    )
+}
+
+#[total]
+fn length(v: Vec3<Ivl>) -> Ivl {
+    let l = numbered(v.norm());
+    Ivl::new(cmax(0.0, l.lo), l.hi)
+}
+
+#[total]
+fn triple(g: Vec3<Ivl>, axis: Vec3<Ivl>, v: Vec3<Ivl>) -> Ivl {
+    both(
+        numbered(g.dot(axis.cross(v))),
+        numbered(g.cross(axis).dot(v)),
+    )
+}
+
+#[total]
+fn angle(sin: Ivl, cos: Ivl) -> Ivl {
+    let half_turn = Ivl::new(PI, next_up(PI));
+    let turned = if cos.hi < 0.0 {
+        half_turn - Trig::atan2(sin, -cos)
+    } else {
+        Trig::atan2(sin, cos)
+    };
+    both(turned, Ivl::new(0.0, half_turn.hi))
+}
+
+impl Measure {
+    #[total]
+    fn question(&self) -> Result<Question, ChainError> {
+        let unit = |v: Vec3| {
+            if v.is_finite() {
+                direction(v).ok_or(ChainError::MeasureNoDirection)
+            } else {
+                Err(ChainError::MeasureNotFinite)
+            }
+        };
+        let place = |p: Point3| {
+            if p.is_finite() {
+                Ok(enclosed(p.to_vec()))
+            } else {
+                Err(ChainError::MeasureNotFinite)
+            }
+        };
+        let here = enclosed(Vec3::ZERO);
+        let (sight, followed) = match *self {
+            Self::Along(v) => {
+                let direction = unit(v)?;
+                (
+                    Sight::Along {
+                        start: here,
+                        direction,
+                    },
+                    here,
+                )
+            }
+            Self::Distance => (Sight::Distance { start: here }, here),
+            Self::Angle { end, start } => (
+                Sight::Angle {
+                    start: unit(start)?,
+                },
+                unit(end)?,
+            ),
+            Self::AxisOffset {
+                end,
+                station,
+                start,
+            } => {
+                if !station.is_finite() {
+                    return Err(ChainError::MeasureNotFinite);
+                }
+                let along = unit(end.direction.as_vec())?;
+                (
+                    Sight::AxisOffset {
+                        origin: place(start.origin)?,
+                        direction: unit(start.direction.as_vec())?,
+                    },
+                    place(end.origin)? + along * Ivl::from(station),
+                )
+            }
+        };
+        Ok(Question {
+            sight,
+            followed,
+            is_of_direction: matches!(self, Self::Angle { .. }),
+        })
+    }
+
+    #[total]
+    fn is_kink(&self, value: Ivl) -> bool
+        ensures { result ≡ specs.is_kink self.now value }
+    {
+        match self {
+            Self::Along(_) => false,
+            Self::Distance | Self::AxisOffset { .. } => value.lo <= 0.0,
+            Self::Angle { .. } => value.lo <= 0.0 || value.hi >= PI,
+        }
+    }
+}
+
+impl Sight {
+    #[total]
+    fn read(&self, end: Vec3<Ivl>) -> Seen {
+        match *self {
+            Self::Along { start, direction } => Seen {
+                value: direction.dot(end - start),
+                gradient: direction,
+                hinge: None,
+                base: None,
+            },
+            Self::Distance { start } => {
+                let w = end - start;
+                let gradient = unit_or_any(w);
+                Seen {
+                    value: length(w),
+                    gradient,
+                    hinge: None,
+                    base: Some(Base {
+                        place: start,
+                        pull: gradient,
+                    }),
+                }
+            }
+            Self::Angle { start } => {
+                let across = start.cross(end);
+                let n = unit_or_any(across);
+                Seen {
+                    value: angle(length(across), start.dot(end)),
+                    gradient: n.cross(end),
+                    hinge: Some(n),
+                    base: Some(Base {
+                        place: start,
+                        pull: n.cross(start),
+                    }),
+                }
+            }
+            Self::AxisOffset { origin, direction } => {
+                let w = end - origin;
+                let across = w.cross(direction);
+                let gradient = direction.cross(unit_or_any(across));
+                Seen {
+                    value: length(across),
+                    gradient,
+                    hinge: None,
+                    base: Some(Base {
+                        place: origin + direction * w.dot(direction),
+                        pull: gradient,
+                    }),
+                }
+            }
+        }
+    }
+
+    #[total]
+    fn through(&self, step: &Step) -> Self {
+        let direction = |v| step.turn.map_or(v, |turn| turn.undo(v));
+        let place = |p| direction(step.shift.map_or(p, |shift| p - shift));
+        match *self {
+            Self::Along {
+                start,
+                direction: d,
+            } => Self::Along {
+                start: place(start),
+                direction: direction(d),
+            },
+            Self::Distance { start } => Self::Distance {
+                start: place(start),
+            },
+            Self::Angle { start } => Self::Angle {
+                start: direction(start),
+            },
+            Self::AxisOffset {
+                origin,
+                direction: d,
+            } => Self::AxisOffset {
+                origin: place(origin),
+                direction: direction(d),
+            },
+        }
+    }
+}
+
+impl Seen {
+    #[total]
+    fn effect_of_turn(&self, axis: Vec3<Ivl>, end: Vec3<Ivl>) -> Ivl {
+        let mut effect = triple(self.gradient, axis, end);
+        if let Some(Base { place, pull }) = self.base {
+            effect = both(effect, triple(pull, axis, place));
+        }
+        if let Some(hinge) = self.hinge {
+            effect = both(effect, numbered(hinge.dot(axis)));
+        }
+        effect
+    }
+}
+
+impl Ready {
+    #[total]
+    fn new(index: usize, link: &Link, inputs: usize) -> Result<Self, ChainError> {
+        let check = |axis: Vec3, input: usize| {
+            if input >= inputs {
+                return Err(ChainError::NoSuchInput { link: index, input });
+            }
+            if !axis.is_finite() {
+                return Err(ChainError::LinkNotFinite { link: index });
+            }
+            direction(axis).ok_or(ChainError::LinkNoAxis { link: index })
+        };
+        match *link {
+            Link::Fixed(place) => {
+                if !place.is_finite() {
+                    return Err(ChainError::LinkNotFinite { link: index });
+                }
+                let (x, y, z) = (place.x_axis(), place.y_axis(), place.z_axis());
+                if !place.is_rigid(RIGID) || x.cross(y).dot(z) <= 0.0 {
+                    return Err(ChainError::NotRigid { link: index });
+                }
+                Ok(Self::Fixed {
+                    turn: Turned::nearest(x, y, z),
+                    shift: enclosed(place.translation_part()),
+                })
+            }
+            Link::Shift { axis, input } => Ok(Self::Shift {
+                axis: check(axis, input)?,
+                input,
+            }),
+            Link::Turn { axis, input } => Ok(Self::Turn {
+                axis: check(axis, input)?,
+                input,
+            }),
+        }
+    }
+
+    #[total]
+    fn step(&self, inputs: &[Ivl], after: Vec3<Ivl>, is_direction: bool) -> Step {
+        let of = |input: usize| inputs.get(input).copied().unwrap_or(Ivl::whole());
+        let (turn, shift, moved) = match *self {
+            Self::Fixed { turn, shift } => (Some(turn), Some(shift), Moved::Not),
+            Self::Shift { axis, input } => {
+                (None, Some(axis * of(input)), Moved::Along(axis, input))
+            }
+            Self::Turn { axis, input } => {
+                let (sin, cos) = Trig::sin_cos(of(input));
+                let turn = Turned::about(axis, sin, cos);
+                (Some(turn), None, Moved::About(axis, input))
+            }
+        };
+        let turned = turn.map_or(after, |turn| turn.apply(after));
+        let shift = shift.filter(|_| !is_direction);
+        Step {
+            turn,
+            shift,
+            moved: match moved {
+                Moved::Along(..) if is_direction => Moved::Not,
+                moved => moved,
+            },
+            before: shift.map_or(turned, |shift| turned + shift),
+            after,
+        }
+    }
+}
+
+impl Chain {
+    #[total]
+    pub fn new(links: Vec<Link>, inputs: usize) -> Result<Self, ChainError> {
+        if links.len() > MAX_LINKS {
+            return Err(ChainError::TooManyLinks { links: links.len() });
+        }
+        if inputs > MAX_INPUTS {
+            return Err(ChainError::TooManyInputs { inputs });
+        }
+        let ready = links
+            .iter()
+            .enumerate()
+            .map(|(i, link)| Ready::new(i, link, inputs))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            links,
+            ready,
+            inputs,
+        })
+    }
+
+    #[total]
+    pub fn links(&self) -> &[Link]
+        ensures { result.now ≡ self.now.links }
+    {
+        &self.links
+    }
+
+    #[total]
+    pub const fn inputs(&self) -> usize
+        ensures { result ≡ self.now.inputs }
+    {
+        self.inputs
+    }
+
+    #[total]
+    pub fn placements(&self, values: &[Real]) -> Result<Vec<Affine>, ChainError> {
+        self.points(values)?;
+        let of = |input: usize| values.get(input).copied().unwrap_or(NAN);
+        let mut frame = Affine::IDENTITY;
+        self.links
+            .iter()
+            .map(|link| {
+                let step = match *link {
+                    Link::Fixed(place) => place,
+                    Link::Shift { axis, input } => {
+                        Affine::translation(axis.normalized().map_or(Vec3::ZERO, |a| a * of(input)))
+                    }
+                    Link::Turn { axis, input } => Affine::rotation(Point3::ORIGIN, axis, of(input))
+                        .map_err(|_| ChainError::TooLarge)?,
+                };
+                frame = frame * step;
+                frame
+                    .is_finite()
+                    .then_some(frame)
+                    .ok_or(ChainError::TooLarge)
+            })
+            .collect()
+    }
+
+    #[total]
+    pub fn effects(&self, measure: Measure, values: &[Real]) -> Result<Effects, ChainError> {
+        let question = measure.question()?;
+        let Reading { value, by_input } = self.read(&question, &self.points(values)?);
+        if !value.is_finite() {
+            return Err(ChainError::TooLarge);
+        }
+        if measure.is_kink(value) {
+            return Err(ChainError::NoSlope);
+        }
+        if !by_input.iter().all(|effect| effect.is_finite()) {
+            return Err(ChainError::TooLarge);
+        }
+        Ok(Effects { value, by_input })
+    }
+
+    #[total]
+    fn cost(&self) -> u64 {
+        self.links.len() as u64 + 1
+    }
+
+    #[total]
+    fn check_count(&self, given: usize) -> Result<(), ChainError>
+        ensures { result ≡ specs.check_count self.now.inputs given }
+    {
+        if given == self.inputs {
+            Ok(())
+        } else {
+            Err(ChainError::InputCount {
+                expected: self.inputs,
+                given,
+            })
+        }
+    }
+
+    #[total]
+    fn points(&self, values: &[Real]) -> Result<Vec<Ivl>, ChainError> {
+        self.check_count(values.len())?;
+        match values.iter().position(|v| !v.is_finite()) {
+            Some(input) => Err(ChainError::InputNotFinite { input }),
+            None => Ok(values.iter().copied().map(Ivl::from).collect()),
+        }
+    }
+
+    #[total]
+    fn check_ranges(&self, inputs: &[Ivl]) -> Result<(), ChainError> {
+        self.check_count(inputs.len())?;
+        for (input, range) in inputs.iter().enumerate() {
+            if !(range.lo.is_finite() && range.hi.is_finite()) {
+                return Err(ChainError::InputNotFinite { input });
+            }
+            if range.lo > range.hi {
+                return Err(ChainError::RangeReversed { input });
+            }
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn read(&self, question: &Question, inputs: &[Ivl]) -> Reading {
+        let mut end = question.followed;
+        let steps: Vec<Step> = self
+            .ready
+            .iter()
+            .rev()
+            .map(|link| {
+                let step = link.step(inputs, end, question.is_of_direction);
+                end = step.before;
+                step
+            })
+            .collect();
+        let mut sight = question.sight;
+        let mut seen = sight.read(end);
+        let mut value = numbered(seen.value);
+        let mut by_input = vec![Ivl::from(ZERO); self.inputs];
+        for step in steps.iter().rev() {
+            let effect = match step.moved {
+                Moved::Not => None,
+                Moved::Along(axis, input) => Some((input, seen.gradient.dot(axis))),
+                Moved::About(axis, input) => Some((input, seen.effect_of_turn(axis, step.before))),
+            };
+            if let Some((input, effect)) = effect
+                && let Some(sum) = by_input.get_mut(input)
+            {
+                *sum = numbered(sum.add_ulp(numbered(effect)));
+            }
+            sight = sight.through(step);
+            seen = sight.read(step.after);
+            value = both(value, numbered(seen.value));
+        }
+        Reading { value, by_input }
+    }
+}
+
+#[total]
+fn checked_gap(gap: Real) -> Result<Real, ChainError>
+    ensures { result ≡ specs.checked_gap gap }
+{
+    if gap.is_finite() && gap >= 0.0 {
+        Ok(gap)
+    } else {
+        Err(ChainError::Gap)
+    }
+}
+
+/// `Extreme::gap` and `Range::proved`: the two types are in the crate `chain_search`.
+#[total]
+pub fn gap(this: &Extreme) -> Real {
+    let Some(Reached { value, .. }) = &this.reached else {
+        return INFINITY;
+    };
+    if !this.bound.is_finite() {
+        return INFINITY;
+    }
+    let open = cmax((this.bound - value.lo).abs(), (this.bound - value.hi).abs());
+    round_up(open)
+}
+
+#[total]
+pub const fn proved(this: &Range) -> Ivl
+    ensures { (result.lo ≡ this.now.lowest.bound) × (result.hi ≡ this.now.highest.bound) }
+{
+    Ivl::new(this.lowest.bound, this.highest.bound)
+}
