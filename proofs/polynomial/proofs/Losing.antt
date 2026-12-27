@@ -1,0 +1,161 @@
+-- A search from a point that is not finite does not come back: each next point is not finite, and also the result.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, neg as negᶠ, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.polynomial.crate.proofs.Bracketed use both, closed_start, end_of, if_, lost_newton, lost_off, no_jump, small_start
+from Rattle.polynomial.crate.proofs.Growing use downward, upward
+from Rattle.polynomial.crate.proofs.Onward use downwards, outwards_lost, upwards
+from Rattle.polynomial.specs.Contracts use halfway, is_open, is_outward, is_still, next, outwards, shrunk, stepped
+from Rattle.polynomial.specs.Further use IsFurther, StaysLost
+from Rattle.polynomial.specs.Model use compensated, half, horner, infinity, is_finite, nought, one, plain_step
+from Rattle.polynomial.specs.Search use Knows, Polishing, Seeking, ended, fine_step, guarded, is_past, is_short, landed, moved_on, newton, newton_step, noise, polish, polish_step, searched, settled
+from Rattle.polynomial.types use Bracket
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Value use IsFinite, val
+from RattleIeee.Compare use le, lt
+from reals.Rational.Rat use ◌≤◌, ◌<◌
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+turn : (c : Bool) → not c ≡ true → c ≡ false
+turn true never = absurd (true≢false (sym never))
+turn false _ = refl
+
+pub further_is : (b : Bracket) (x : Float) → IsFurther b x (halfway b x)
+further_is b x opened = subst Next (sym out) (lost (is_finite b.a) refl, up, down)
+  where
+    Next : Float → Type 0
+    Next y = (¬ IsFinite x → ¬ IsFinite y)
+      × (IsFinite b.a → Good b.lo → Good x → val b.lo ≤ val x → IsFinite y → val x < val y)
+      × (¬ IsFinite b.a → Good b.hi → Good x → val x ≤ val b.hi → IsFinite y → val y < val x)
+
+    point : Bool → Float
+    point c = cond c (outwards x b.lo one) (outwards x b.hi (negᶠ one))
+
+    out : halfway b x ≡ point (is_finite b.a)
+    out = ap (λ c. cond c (b.a +ᶠ half *ᶠ (b.b -ᶠ b.a)) (point (is_finite b.a))) (turn _ opened)
+
+    lost : (c : Bool) → is_finite b.a ≡ c → ¬ IsFinite x → ¬ IsFinite (point (is_finite b.a))
+    lost c is off = subst (λ c. ¬ IsFinite (point c)) (sym is) (by c)
+      where
+        by : (c : Bool) → ¬ IsFinite (point c)
+        by true = outwards_lost x b.lo one upwards off
+        by false = outwards_lost x b.hi (negᶠ one) downwards off
+
+    up : IsFinite b.a → Good b.lo → Good x → val b.lo ≤ val x → IsFinite (point (is_finite b.a)) → val x < val (point (is_finite b.a))
+    up A L X low = subst (λ c. IsFinite (point c) → val x < val (point c)) (sym (let h : is_finite b.a ≡ true = grind_qf only A in h))
+      λ Y. let more = (upward x b.lo X L Y low).0 in λ back. more (lin back (reify atom) unfold follows in tt)
+
+    down : ¬ IsFinite b.a → Good b.hi → Good x → val x ≤ val b.hi → IsFinite (point (is_finite b.a)) → val (point (is_finite b.a)) < val x
+    down off H X high = subst (λ c. IsFinite (point c) → val (point c) < val x) (sym (no b.a off))
+        λ Y. let more = (downward x b.hi X H Y high).0 in λ back. more (lin back (reify atom) unfold follows in tt)
+      where
+        no : (y : Float) → ¬ IsFinite y → is_finite y ≡ false
+        no y off = turn (is_finite y) (grind_qf only off)
+
+-- ---- One step from an end x of the bracket that is not finite
+half_lost : (t : Bracket) (x : Float) → (t.a ≡ x) ⊎ (t.b ≡ x) → ¬ IsFinite x → ¬ IsFinite (halfway t x)
+half_lost t x end off = by (is_open t) refl
+  where
+    by : (c : Bool) → is_open t ≡ c → ¬ IsFinite (halfway t x)
+    by true opened = (further_is t x opened).0 off
+    by false closed = absurd (off (closed_start t.lo t.hi t x end closed))
+
+step_lost : (t : Bracket) (x p d : Float) → (t.a ≡ x) ⊎ (t.b ≡ x) → ¬ IsFinite x → ¬ IsFinite (stepped t x p d)
+step_lost t x p d end off =
+    if_ (λ y. ¬ IsFinite y) (lt t.a (x -ᶠ p /ᶠ d) && lt (x -ᶠ p /ᶠ d) t.b)
+      (λ _. lost_off x _ off (lost_newton x _ off)) (λ _. half_lost t x end off)
+
+-- ---- The searches
+abbrev Goes : {A : Type 0} → (A → Float) → Float ⊎ A → Type 0
+Goes place (inl r) = ¬ IsFinite r
+Goes place (inr s) = ¬ IsFinite (place s)
+
+lost_search : {A : Type 0} (place : A → Float) (step : A → Float ⊎ A) (out : A → Float)
+    → ((s : A) → ¬ IsFinite (place s) → Goes place (step s)) → ((s : A) → ¬ IsFinite (place s) → ¬ IsFinite (out s))
+    → (n : ℕ) (s : A) → ¬ IsFinite (place s) → ¬ IsFinite (searched step out n s)
+unfolding searched
+lost_search place step out on end zero s off = end s off
+lost_search {A = A} place step out on end (suc n) s off = by_step (lost_search place step out on end n) (step s) (on s off)
+  where
+    by_step : ((t : A) → ¬ IsFinite (place t) → ¬ IsFinite (searched step out n t)) → (r : Float ⊎ A) → Goes place r
+        → ¬ IsFinite (elim r [ | inl r ↦ r | inr t ↦ searched step out n t ])
+    by_step _ (inl r) lost = lost
+    by_step rest (inr t) lost = rest t lost
+
+abbrev at_point : Polishing → Float
+at_point (_, x, _) = x
+
+settled_lost : (b : Bracket) (x low p d l : Float) → ¬ IsFinite x
+    → (let t = shrunk b x p in Goes at_point (settled fine_step t l x (x -ᶠ p /ᶠ d) (guarded t x low p (next t x p d))))
+settled_lost b x low p d l off =
+    let t = shrunk b x p in
+    let end = end_of b.lo b.hi b x p in
+    let y = stepped t x p d in
+    let m = halfway t x in
+    let w = x -ᶠ p /ᶠ d in
+    if_ (λ n. Goes at_point (settled fine_step t l x w (guarded t x low p n))) (is_still x p d) (λ _. off)
+      λ _. if_ (λ (f : Float × Float × Bool). Goes at_point (settled fine_step t l x w (some f))) (lt (half *ᶠ low) (absᶠ p))
+        (λ _. if_ (Goes at_point) (le (absᶠ (m -ᶠ x)) (fine_step *ᶠ absᶠ m) && not (is_open t))
+          (λ is. absurd (off (closed_start b.lo b.hi t x end (turn _ (both b.lo b.hi _ _ is).1)))) (λ _. half_lost t x end off))
+        (λ _. if_ (Goes at_point) (le (absᶠ (y -ᶠ x)) (fine_step *ᶠ absᶠ y) && not (is_outward t x p d))
+          (λ is. absurd (off (small_start b.lo b.hi t x p d fine_step end (turn _ (both b.lo b.hi _ _ is).1) (both b.lo b.hi _ _ is).0)))
+          (λ _. step_lost t x p d end off))
+
+pub polish_lost : (g : Float) (his los : List Float) (n : ℕ) (b : Bracket) (x : Float) → StaysLost x (polish g his los n b x)
+polish_lost g his los n b x off =
+    lost_search at_point (polish_step g his los) (λ s. s.1)
+      (λ (b, x, low) lost. let (p, d, size) = compensated x his los in
+        if_ (Goes at_point) (le (absᶠ p) (noise g p size)) (λ _. lost) (λ _. settled_lost b x low p d _ lost))
+      (λ _ lost. lost) n (b, x, infinity) off
+
+ended_lost : (g : Float) (his los : List Float) (finish : Bool) (b : Bracket) (x : Float) → StaysLost x (ended g his los finish b x)
+ended_lost g his los finish b x off = if_ (λ r. ¬ IsFinite r) finish (λ _. polish_lost g his los 8192 b x off) (λ _. off)
+
+abbrev in_search : Seeking → Float
+in_search (_, x, _) = x
+
+-- There is no jump to `far` from a point that is not finite.
+land_lost : (lo hi : Float) (t : Bracket) (x y step : Float) (far : Option Float) → ¬ IsFinite x → ¬ IsFinite y
+    → ¬ IsFinite (landed lo hi t x far (y, step)).0
+land_lost lo hi t x y step none _ lost = lost
+land_lost lo hi t x y step (some far) off lost =
+    if_ (λ (r : Float × Float). ¬ IsFinite r.0) (is_short lo hi t x step && is_past lo hi x y far)
+      (λ is. absurd (no_jump lo hi t x step off (both lo hi _ _ is).0)) (λ _. lost)
+
+newton_goes : (g : Float) (his los : List Float) (lo hi : Float) (finish : Bool) (s : Seeking) → ¬ IsFinite (in_search s)
+    → Goes in_search (newton_step g his los lo hi finish s)
+newton_goes g his los lo hi finish (b, x, far) off =
+    let (p, d, size) = horner x his in
+    let t = shrunk b x p in
+    let y = stepped t x p d in
+    let r = landed lo hi t x far (y, absᶠ (y -ᶠ x)) in
+    let lost = land_lost lo hi t x y (absᶠ (y -ᶠ x)) far off (step_lost t x p d (end_of lo hi b x p) off) in
+    if_ (Goes in_search) (le (absᶠ p) (g *ᶠ size))
+      (λ _. if_ (λ r. ¬ IsFinite r) (not finish && le (g *ᶠ size) (plain_step *ᶠ absᶠ x *ᶠ absᶠ d)) (λ _. off) (λ _. polish_lost g his los 8192 b x off))
+      λ _. if_ (λ n. Goes in_search (moved_on g his los lo hi finish t x far n)) (is_still x p d) (λ _. ended_lost g his los finish t x off)
+        λ _. if_ (Goes in_search) (le r.1 (plain_step *ᶠ absᶠ r.0) && not (is_outward t x p d)) (λ _. ended_lost g his los finish t r.0 lost) (λ _. lost)
+
+pub newton_lost : (g : Float) (his los : List Float) (lo hi : Float) (finish : Bool) (n : ℕ) (b : Bracket) (x : Float) (far : Option Float)
+    → StaysLost x (newton g his los lo hi finish n b x far)
+newton_lost g his los lo hi finish n b x far off =
+    lost_search in_search (newton_step g his los lo hi finish) (λ s. ended g his los finish s.0 s.1)
+      (newton_goes g his los lo hi finish) (λ (b, x, _) lost. ended_lost g his los finish b x lost) n (b, x, far) off
+
+-- The same, whatever the point beyond is
+pub lost_from {ℓ} : {F : Type 0} (post : F → Float → Type ℓ) (o : Option F) (g : Float) (his los : List Float) (lo hi : Float) (finish : Bool)
+    (n : ℕ) (b : Bracket) (start r : Float)
+    → Knows post o (λ far. r ≡ newton g his los lo hi finish n b start far) → StaysLost start r
+lost_from post o g his los lo hi finish n b start r = by o
+  where
+    at : (far : Option Float) → r ≡ newton g his los lo hi finish n b start far → StaysLost start r
+    at far is = subst (StaysLost start) (sym is) (newton_lost g his los lo hi finish n b start far)
+
+    by : (o : Option _) → Knows post o (λ far. r ≡ newton g his los lo hi finish n b start far) → StaysLost start r
+    by none known = at none known.lower
+    by (some f) (inl (y, _, is)) = at (some y) is
+    by (some f) (inr every) = at (some nought) (every nought)
