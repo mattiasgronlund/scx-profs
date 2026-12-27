@@ -49,7 +49,9 @@ UNIT = Unit(
         ("lib", "PseudoBox::point_sized"): "pseudo_box",
         ("lib", "PseudoBox::linear"): "pseudo_box",
         ("lib", "PseudoBox::planar"): "pseudo_box",
-        ("lib", "PseudoBox::some_plane_separates"): "pseudo_box",
+        ("lib", "PseudoBox::span_along"): "pseudo_box",
+        ("lib", "PseudoBox::reach"): "pseudo_box",
+        ("lib", "PseudoBox::face_normal_separates"): "pseudo_box",
         ("lib", "PseudoBox::are_disjoint"): "pseudo_box",
         ("lib", "PseudoBox::are_project_disjoint"): "pseudo_box",
         ("lib", "PseudoBox::is_contained_by"): "pseudo_box",
@@ -96,9 +98,15 @@ UNIT = Unit(
         ("lib", "PseudoBox::intersect_line"): ("slab = |n: Vec3| -> (Real, Real)",),
         ("lib", "PseudoBox::lengths"): ("map(|i| -> Real",),
         ("lib", "PseudoBox::planar"): ("flat = |d: Real| -> bool",),
-        ("lib", "PseudoBox::some_plane_separates"): ("any(|pl| -> bool", "all(|c| -> bool"),
+        ("lib", "PseudoBox::span_along"): ("ends = |b: Vec3, i: &Extent1d| -> (Real, Real)",),
         ("lib", "PseudoBox::planes"): ("pair = |normal: Vec3, a: Vec3, b: Vec3, far: Vec3| -> (Plane, Plane)",),
         ("lib", "PseudoBox::project_to_plane"): ("unit = |v: Vec3| -> Vec3",),
     },
     complete=("pseudo_box",),
+    not_proved=(
+        "`are_project_disjoint` can give `true` for two boxes with a common point, because no part of its limit is for the rounding error"
+        " of the projection. The clause `shadows` gives the condition that excludes this, but there is no proof of when it is true.",
+        "The clauses `apart_unit` and `ideal` of `are_disjoint` need basis vectors with a length near 1. `BoxBasis::new` does not give"
+        " them for a vector with a length near 1e-162, because the square of the length is not exact there.",
+    ),
 )
