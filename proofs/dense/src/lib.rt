@@ -14,6 +14,127 @@ type Real = MaybeNan<f64>;
 const ZERO: Real = 0.0;
 const NEG_ZERO: Real = -0.0;
 const TWO: Real = 2.0;
+const ONE: Real = 1.0;
+const PIVOT_FLOOR: Real = 1.0e-10;
+
+/// The solutions of `A x = b`: a point and the directions in which it can move.
+#[derive(Drop)]
+#[total]
+pub struct AffineSolutions {
+    pub origin: Vec<Real>,
+    pub directions: Vec<Vec<Real>>,
+}
+
+/// Each `x` with `A x = b`, by elimination with complete pivoting.
+#[total]
+pub fn affine_solutions(a: &Matrix, b: &[Real], tolerance: Real) -> Option<AffineSolutions>
+    ensures { specs.Found a.now b.now result }
+{
+    let n = a.num_columns();
+    if n == 0 || b.len() != a.num_rows() || !finite(a.as_slice()) || !finite(b) {
+        return None;
+    }
+    let mut rows = scaled(a, b, n);
+    // Rust: `(0..n).collect()`.
+    let mut unknowns: Vec<usize> = Vec::with_capacity(n);
+    for i in 0..n {
+        unknowns.push(i);
+    }
+    let mut rank = 0;
+    while rank < rows.len() && rank < n {
+        let Some((i, j)) = pivot_place(&rows, rank, n) else {
+            break;
+        };
+        rows.swap(i, rank);
+        if j != rank {
+            exchange(&mut rows, j, rank, n);
+            unknowns.swap(j, rank);
+        }
+        eliminate(&mut rows, rank, n)?;
+        rank += 1;
+    }
+    for row in rows.iter().skip(rank) {
+        if !(row.last()?.abs() <= tolerance) {
+            return None;
+        }
+    }
+    let origin = solved(&rows, &unknowns, rank, n, None)?;
+    let mut directions: Vec<Vec<Real>> = Vec::with_capacity(n - rank);
+    for f in rank..n {
+        let mut z = solved(&rows, &unknowns, rank, n, Some(f))?;
+        *z.get_mut(*unknowns.get(f)?)? = 1.0;
+        directions.push(z);
+    }
+    Some(AffineSolutions { origin, directions })
+}
+
+/// The rows of `A | b`, each divided by its largest entry.
+#[total]
+fn scaled(a: &Matrix, b: &[Real], n: usize) -> Vec<Vec<Real>>
+    ensures { specs.Scaled a.now b.now n result }
+{
+    let mut rows: Vec<Vec<Real>> = Vec::with_capacity(b.len());
+    if n == 0 {
+        return rows;
+    }
+    for (row, &rhs) in a.as_slice().chunks(n).zip(b) {
+        let size = row.iter().fold(ZERO, |m, x| m.max(x.abs()));
+        let by = if size > 0.0 { size } else { ONE };
+        let mut line: Vec<Real> = row.iter().map(|x| x / by).collect();
+        line.push(rhs / by);
+        rows.push(line);
+    }
+    rows
+}
+
+/// The place of the largest entry that is left, above the floor.
+#[total]
+fn pivot_place(rows: &[Vec<Real>], rank: usize, n: usize) -> Option<(usize, usize)>
+    ensures { specs.Within rows.now n result }
+{
+    let mut best = PIVOT_FLOOR;
+    let mut at = None;
+    for i in rank..rows.len() {
+        for j in rank..n {
+            let x = rows.get(i)?.get(j)?;
+            if x.abs() > best {
+                best = x.abs();
+                at = Some((i, j));
+            }
+        }
+    }
+    at
+}
+
+#[total]
+fn exchange(rows: &mut [Vec<Real>], j: usize, rank: usize, n: usize)
+    requires { j < n × rank < n × specs.Wider n rows.old }
+    ensures { specs.Wider n rows.new × (length rows.new ≡ length rows.old) }
+{
+    for row in rows {
+        row.swap(j, rank);
+    }
+}
+
+/// The pivot's unknown leaves each other row.
+#[total]
+fn eliminate(rows: &mut [Vec<Real>], rank: usize, n: usize) -> Option<()>
+    requires { specs.Wider n rows.old }
+    ensures { specs.Cleared n rows.old rows.new result }
+{
+    let pivot = rows.get(rank)?.clone();
+    let lead = *pivot.get(rank)?;
+    for (i, row) in rows.iter_mut().enumerate() {
+        let f = *row.get(rank)? / lead;
+        if i == rank || f == 0.0 {
+            continue;
+        }
+        for (x, p) in row.get_mut(rank..)?.iter_mut().zip(pivot.get(rank..)?) {
+            *x -= f * p;
+        }
+    }
+    Some(())
+}
 
 /// One solution of the first `rank` rows, which have a pivot: `a_ii x_i = r_i`, where `r` is the last
 /// column for `None`, and the column `f` with the other sign for `Some(f)`.
@@ -26,7 +147,7 @@ fn solved(
     n: usize,
     free: Option<usize>,
 ) -> Option<Vec<Real>>
-    ensures { specs.Solved rows.now unknowns.now rank n free result }
+    ensures { specs.Solved rows.now unknowns.now rank n free result × specs.Sized n result }
 {
     let mut x: Vec<Real> = vec![0.0; n];
     for (i, row) in rows.iter().enumerate().take(rank) {
