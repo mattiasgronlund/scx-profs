@@ -17,6 +17,13 @@ UNIT = Unit(
         ("lib", "<Ivl as Ranged>::sqr"): "trig",
         ("lib", "<Ivl as Trig>::sin_cos"): "trig",
         ("lib", "<Ivl as Trig>::atan2"): "trig",
+        ("lib", "<Ivl as Trig>::sinh_cosh"): "trig",
+        ("lib", "<Ivl as Trig>::sqrt"): "trig",
+        ("lib", "<Ivl as Trig>::atan"): "trig",
+        ("lib", "<T as Elem>::sin_cos"): "trig",
+        ("lib", "<T as Elem>::sinh_cosh"): "trig",
+        ("lib", "<T as Elem>::sqrt"): "trig",
+        ("lib", "<T as Elem>::atan2"): "trig",
     },
     imports={
         "trig": {
@@ -40,14 +47,18 @@ UNIT = Unit(
         ("lib", "Ranged"): (
             "trig", ("ends", "clip", "join", "undefined", "gap", "sqr", "from_ivl", "constant_in"), (),
         ),
-        ("lib", "Trig"): ("trig", ("sin_cos", "atan2"), ("sinh_cosh", "sqrt", "recip_sqrt", "atan")),
+        ("lib", "Trig"): (
+            "trig", ("sin_cos", "sinh_cosh", "sqrt", "recip_sqrt", "atan2", "atan"), (),
+        ),
+        ("lib", "Elem"): ("trig", ("sin_cos", "sinh_cosh", "sqrt", "atan2"), ()),
     },
     impls={
         ("lib", "<Ivl as Ranged>"): ("trig", ()),
-        ("lib", "<Ivl as Trig>"): ("trig", ("sinh_cosh", "sqrt", "atan")),
+        ("lib", "<Ivl as Trig>"): ("trig", ()),
+        ("lib", "<T as Elem>"): ("trig", ()),
     },
     left_out={
-        "trig": ("<Ivl as Neg>", "<T as Elem>", "<f64 as Ranged>", "<f64 as Trig>", "Elem"),
+        "trig": ("<Ivl as Neg>", "<f64 as Ranged>", "<f64 as Trig>"),
     },
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
