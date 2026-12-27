@@ -82,33 +82,46 @@ same_value : (x y : Float) → T (fits binary64 x) → Good y → T (eq x y) →
 same_value x y X Y h = let P = eq_left x y Y.0 h in ((P, X), (eq_iff x y P Y.0).0 h)
 
 abbrev pub Shown : (w p q : Float) → Type 0
-Shown w p q = AreZeros p q ⊎ IsByOne w p q ⊎ IsLarge w p q
+Shown w p q = AreZeros w p q ⊎ IsByOne w p q ⊎ IsLarge w p q
+
+shown_number : (w p q : Float) → Shown w p q → IsFinite w
+shown_number w p q it = elim it [
+  | inl (W, _, _, _, _) ↦ W.0
+  | inr (inl (W, _, _)) ↦ W.0
+  | inr (inr ((W, _, _), _, _)) ↦ W.0
+]
 
 -- All shown products of finite factors are exact.
-is_exact : (w p q : Float) → T (fits binary64 q) → Shown w p q → IsFinite w → IsFinite p
-    → IsFinite q × (val q ≡ val w * val p)
-is_exact w p q fit it W P = elim it [
-  | inl (_, Y, x, y) ↦ (Y.0, lin (y & multiple (val w) x) (reify atom) unfold follows in tt)
+is_exact : (w p q : Float) → T (fits binary64 q) → Shown w p q → IsFinite w × (IsFinite p
+    → IsFinite q × (val q ≡ val w * val p))
+is_exact w p q fit it = (shown_number w p q it, λ P. elim it [
+  | inl (_, _, Y, x, y) ↦ (Y.0, lin (y & multiple (val w) x) (reify atom) unfold follows in tt)
   | inr (inl (_, o, same)) ↦
       let Y = eq_left q p P (holds same) in
       (Y, lin ((eq_iff q p Y P).0 (holds same) & multiple (val p) o) (reify atom) unfold follows in tt)
   | inr (inr ((_, _, Y), e, _)) ↦ (Y.0, e)
-]
+])
+
+no_other : (w : Float) (r : Bool) → (r ≡ true → IsFinite w) → (IsFinite w → ⊥) → r ≡ false
+no_other w true number never = absurd (never (number refl))
+no_other w false _ _ = refl
 
 -- ---- The first return
 abbrev pub Fit : (w p q : Float) → Type 0
 Fit w p q = T (fits binary64 w) × T (fits binary64 p) × T (fits binary64 q)
 
-pub simple : (w p q : Float) → Fit w p q → T (eq p (lit 0)) ⊎ T (eq w one) → IsExactProduct w p q (eq q p)
-simple w p q (FW, FP, FQ) way =
-    let there : eq q p ≡ true → Shown w p q = λ e. elim way [
+pub simple : (w p q : Float) → Fit w p q → T (eq p (lit 0)) ⊎ T (eq w one) → (r : Bool)
+    → (r ≡ true → (eq q p ≡ true) × IsFinite w) → (eq q p ≡ true → IsFinite w → r ≡ true) → IsExactProduct w p q r
+simple w p q (FW, FP, FQ) way r split_ join_ =
+    let there₀ : eq q p ≡ true → IsFinite w → Shown w p q = λ e N. elim way [
       | inl zero ↦
           let (P, z) = zero_test p FP zero in
-          let (Y, y) = same_value q p FQ P (holds e) in inl (P, Y, z, y ∙ z)
+          let (Y, y) = same_value q p FQ P (holds e) in inl ((N, FW), P, Y, z, y ∙ z)
       | inr unit ↦ let (W, o) = one_test w FW unit in inr (inl (W, o, e))
     ] in
-    let back : Shown w p q → eq q p ≡ true = λ it. elim it [
-      | inl (P, Y, x, y) ↦ is_true ((eq_iff q p Y.0 P.0).1 (y ∙ sym x))
+    let there : r ≡ true → Shown w p q = λ e. let (one, two) = split_ e in there₀ one two in
+    let back₀ : Shown w p q → eq q p ≡ true = λ it. elim it [
+      | inl (_, P, Y, x, y) ↦ is_true ((eq_iff q p Y.0 P.0).1 (y ∙ sym x))
       | inr (inl (_, _, e)) ↦ e
       | inr (inr ((W, P, Y), e, _)) ↦ is_true ((eq_iff q p Y.0 P.0).1 (elim way [
         | inl zero ↦
@@ -116,7 +129,12 @@ simple w p q (FW, FP, FQ) way =
         | inr unit ↦ let o = (one_test w FW unit).1 in lin (e & multiple (val p) o) (reify atom) unfold follows in tt
       ]))
     ] in
-    record { when = (there, back); exact = λ e W P. is_exact w p q FQ (there e) W P; }
+    let back : Shown w p q → r ≡ true = λ it. join_ (back₀ it) (shown_number w p q it) in
+    record {
+      when = (there, back);
+      other = no_other w r (λ e. shown_number w p q (there e));
+      exact = λ e. is_exact w p q FQ (there e);
+    }
 
 -- ---- The last return: the four tests
 pub record Tests (w p q : Float) : Type 0 where
@@ -176,8 +194,12 @@ pub general : (w p q : Float) (r : Bool)
 general w p q r fit not_zero not_one (from, to) =
     let there : r ≡ true → Shown w p q = λ e. inr (inr (tested w p q fit (from e))) in
     let back : Shown w p q → r ≡ true = λ it. elim it [
-      | inl (P, _, x, _) ↦ absurd (fails not_zero (test_zero p P x))
+      | inl (_, P, _, x, _) ↦ absurd (fails not_zero (test_zero p P x))
       | inr (inl (W, o, _)) ↦ absurd (fails not_one (test_one w W o))
       | inr (inr large) ↦ to (passes w p q large)
     ] in
-    record { when = (there, back); exact = λ e W P. is_exact w p q fit.2 (there e) W P; }
+    record {
+      when = (there, back);
+      other = no_other w r (λ e. shown_number w p q (there e));
+      exact = λ e. is_exact w p q fit.2 (there e);
+    }
