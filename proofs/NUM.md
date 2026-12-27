@@ -24,7 +24,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `periodic_extent1d.rs` | 20 | 295 | place | proved; the text waits for rules in `compare.py` |
 | `affine_fit.rs` | 12 | 154 | fits | proved, but the order of a NaN distance is not that of Rust; the text waits for rules in `compare.py` |
 | `regularized.rs` | 5 | 127 | solve | proved on doubles; the text waits for rules in `compare.py` |
-| `ordered_solve.rs` | 20 | 436 | ordered | proved, but `BlockNormal::solve` promises only sizes and finite numbers; the text waits for rules in `compare.py` |
+| `ordered_solve.rs` | 20 | 436 | ordered | proved; `BlockNormal::solve` gives each number as a formula, but not the places in a patch; the text waits for rules in `compare.py` |
 | `dense.rs` | 6 | 146 | solve, dense2 | proved, with laws on exact numbers; the text waits for rules in `compare.py` |
 | `banded.rs` | 5 | 124 | solve | proved; the text waits for rules in `compare.py` |
 | `qp.rs` | 17 | 388 | qp | proved, but no promise that the answer is the minimum; the text waits for rules in `compare.py` |
@@ -149,8 +149,9 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: no contract says `A = U W V^T` (it is false in the code), and none names the formulas of the shift and of the scalars in the sweep.
   The loops of the rotations and reflections follow their formulas (loop invariants), and separate laws on exact numbers say what these formulas do.
-- `ordered_solve`: no contract says that the answer of `BlockNormal::solve` solves the system. `block_law` proves it for the formulas on exact numbers,
-  but no invariant connects the formulas to the loops (in work). A wrong sign in the back substitution passes the proof. `scx-make` (`patch/iso.rs`) calls it.
+- `ordered_solve`: the contract of `BlockNormal::solve` gives each number and each error as a formula, but it says only that there are places for the
+  coordinates in a patch. A body with a wrong `interior` can agree with it (in work). No law says that the answer solves the system: `block_law` uses
+  its own formulas, and nothing connects the two (in work). `scx-make` (`patch/iso.rs`) calls it.
 - `arcs2d`: the error limits of `dw_circle_centre`, `dw_bisector` (the second tries) and `tangent_arc_filtered` are proved only with a condition on each step.
   Not proved: `step_up` and `step_down` give the next double; `unit_2d` is within a few units in the last place; `unit_between_2d` refuses only equal points.
 - `arcs2d`, exact paths: the contracts say that each coordinate is one rounding of a number near the exact quotient. Not proved: from this to "within `bound`"
@@ -159,7 +160,8 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `dense`: the contracts give each number as a formula, and the laws on exact numbers say that these formulas solve the systems. Open: the rounding, finite
   results, a limit for the miss in the scale of `A`, and that the `tolerance` test of `least_squares` gives a triangle with no zero corner.
   The laws of `least_squares` and `triangular_factor` ask that each square root is exact.
-- `regularized`: no law on exact numbers for the damped normal equations (in work).
+- `regularized`: `normal_law` and `least_law` say on exact numbers that the answer solves the damped normal equations and is the least one. They ask that each
+  square root is exact and that no pivot is zero. The rounding has no limit.
 - `affine_fit`: `total_cmp` is modelled with one NaN, which is last (`plain`). Rust puts a NaN with the sign bit first, and `inf - inf` has it on x86-64.
   Thus the contracts of `farthest`, `rigid` and `between` hold for the Rust code only if no measured distance is a NaN. Finite points can give one.
   Plan: a contract of `total_cmp` that leaves the place of a NaN open. `datum`, `geom`, `point_set` and `cylinder_circle` have the same model.
