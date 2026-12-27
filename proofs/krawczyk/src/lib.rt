@@ -6,11 +6,16 @@
 
 #![targets("x86_64-linux")]
 
+use core::cmp::Ordering;
 use core::marker::Unconditional;
 use core::num::MaybeNan;
 
+use errors::{NumError, NumFailure};
 use interval::{Ivl, Ring, cmax, round_up};
+use vectors::Vec3;
 
+ghost { from Rattle.krawczyk.types use Residual };
+ghost { from RattleFloats.Ieee use Float };
 ghost { from reals.Dedekind use ℝ };
 
 type Real = MaybeNan<f64>;
@@ -19,27 +24,53 @@ const ZERO_R: Real = 0.0;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
 const GROW: Real = 1.5;
+const HALF: Real = 0.5;
+const NEG_ZERO: Real = -0.0;
+const TINY_PIVOT: Real = 1.0e-13;
+const NEWTON_STEPS: usize = 40;
 const LEAST_PART: Real = 1e-12;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const LEAST_NORMAL: Real = 2.2250738585072014e-308;
 const NAN: Real = MaybeNan::new(f64::NAN);
 
-/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+/// The tests of `f64` that `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
     ghost Finite: { Self → Type 0 };
+    ghost Normal: { Self → Type 0 };
 
     fn is_finite(self) -> bool
         ensures { result ≡ true ↔ Finite self };
+
+    fn is_normal(self) -> bool
+        ensures { result ≡ true ↔ Normal self };
+
+    fn total_cmp(&self, other: &Self) -> Ordering;
 }
 
 impl FloatTests for Real {
     ghost Finite = { specs.IsFinite };
+    ghost Normal = { specs.IsNormal };
 
     #[total]
     #[inline]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
     }
+
+    #[total]
+    #[inline]
+    fn is_normal(self) -> bool {
+        self.abs() < INFINITY && self.abs() >= LEAST_NORMAL
+    }
+
+    #[total]
+    #[inline]
+    fn total_cmp(&self, other: &Real) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
 }
+
+const OP: &str = "blend::fillet_section::station";
 
 const ZERO: Ivl = Ivl::new(ZERO_R, ZERO_R);
 
@@ -73,6 +104,7 @@ impl KNumber for Ivl {
     }
 }
 
+#[total]
 pub fn contraction<level l, T: KNumber, const N: usize>(
     y: &[[Real; N]; N],
     jac: &[[T; N]; N],
@@ -99,6 +131,7 @@ where l >= 1, logic l,
     (cm, q)
 }
 
+#[total]
 fn mag_or_nan(x: Ivl) -> Real
     ensures { specs.SizeOf x result }
 {
@@ -109,6 +142,7 @@ fn mag_or_nan(x: Ivl) -> Real
     }
 }
 
+#[total]
 fn worst(q: Real, row: Real) -> Real
     ensures { specs.Worst q row result }
 {
@@ -119,6 +153,96 @@ fn worst(q: Real, row: Real) -> Real
     }
 }
 
+#[total]
+pub fn column_scales<const N: usize>(jm: &[[Real; N]; N]) -> Option<[Real; N]>
+    ensures { elim result [ Some d ↦ specs.Scales jm.now d | None ↦ specs.NoScales N jm.now ] }
+{
+    let mut d = [ZERO_R; N];
+    for (j, dj) in d.iter_mut().enumerate() {
+        let mut big = ZERO_R;
+        for row in jm {
+            let v = row.get(j).copied().unwrap_or(NAN).abs();
+            if !v.is_finite() {
+                return None;
+            }
+            big = cmax(big, v);
+        }
+        let scale = ONE / big;
+        if !(scale.is_normal() && scale > ZERO_R) {
+            return None;
+        }
+        *dj = scale;
+    }
+    Some(d)
+}
+
+#[total]
+pub fn scaled_contraction<level l, T: KNumber, const N: usize>(c: &[[T; N]; N], d: &[Real; N]) -> Real
+where l >= 1, logic l,
+    ensures { specs.ScaledWithin T-Ring.holds N c.now d.now result }
+{
+    let mut q = ZERO_R;
+    for (ci, &di) in c.iter().zip(d) {
+        let mut row = ZERO_R;
+        for (cij, &dj) in ci.iter().zip(d) {
+            row = round_up(row + round_up(mag_or_nan(cij.hull()) * round_up(dj / di)));
+        }
+        q = worst(q, row);
+    }
+    q
+}
+
+#[total]
+pub fn contraction_in<level l, T: KNumber, const N: usize>(
+    y: &[[Real; N]; N],
+    jac: &[[T; N]; N],
+    jm: &[[Real; N]; N],
+) -> ([[T; N]; N], Real, Option<[Real; N]>)
+where l >= 1, logic l,
+    ensures { specs.Contracted T-Ring.holds N y.now jac.now result.0 }
+    ensures within { specs.WithinIn T-Ring.holds N jm.now result.0 result.1 result.2 }
+    ensures choice { specs.Chosen T-Ring.holds N jm.now result.0 result.1 result.2 }
+{
+    let (cm, q) = contraction(y, jac);
+    if q < ONE {
+        return (cm, q, None);
+    }
+    let Some(d) = column_scales(jm) else {
+        return (cm, q, None);
+    };
+    let qd = scaled_contraction(&cm, &d);
+    if qd < q {
+        (cm, qd, Some(d))
+    } else {
+        (cm, q, None)
+    }
+}
+
+#[total]
+pub fn radii_in<level l, const N: usize>(b_mag: &[Real; N], gap: Real, scales: Option<&[Real; N]>) -> [Real; N]
+where l >= 1, logic l,
+    ensures { specs.Radii N b_mag.now gap (elim scales [ Some d ↦ Some d.now | None ↦ None ]) result }
+{
+    match scales {
+        None => {
+            let mut rho = ZERO_R;
+            for &b in b_mag {
+                rho = cmax(rho, b);
+            }
+            [round_up(rho / gap); N]
+        }
+        Some(d) => {
+            let mut rho = ZERO_R;
+            for (&b, &di) in b_mag.iter().zip(d) {
+                rho = cmax(rho, round_up(b / di));
+            }
+            let rho = round_up(rho / gap);
+            d.map(|dj| round_up(rho * dj))
+        }
+    }
+}
+
+#[total]
 pub fn start_minus_y<level l, T: KNumber, const N: usize>(
     start: [T; N],
     y: &[[Real; N]; N],
@@ -136,6 +260,7 @@ where l >= 1, logic l,
     out
 }
 
+#[total]
 pub fn plus_c_times<level l, T: Ring, const N: usize>(
     start: [T; N],
     c: &[[T; N]; N],
@@ -153,6 +278,7 @@ where l >= 1, logic l,
     out
 }
 
+#[total]
 pub fn k_operator<level l, const N: usize>(
     mid: &[Real; N],
     y: &[[Real; N]; N],
@@ -191,12 +317,14 @@ enum Attempt<const N: usize> {
     Out { k: [Ivl; N], y: [Ivl; N] },
 }
 
+#[total]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Growth {
     Every,
     Out,
 }
 
+#[total]
 pub fn krawczyk<level l, E, V, J, const N: usize>(
     mid: [Real; N],
     c: [[Real; N]; N],
@@ -218,6 +346,7 @@ where
     Ok(krawczyk_region(mid, c, value, jacobian)?.map(|r| r.root))
 }
 
+#[total]
 pub fn krawczyk_region<level l, E, V, J, const N: usize>(
     mid: [Real; N],
     c: [[Real; N]; N],
@@ -239,6 +368,7 @@ where
     krawczyk_region_refined(mid, c, value, jacobian, |_, _| false)
 }
 
+#[total]
 pub fn krawczyk_region_refined<level l, E, V, J, R, const N: usize>(
     mid: [Real; N],
     c: [[Real; N]; N],
@@ -285,6 +415,7 @@ where
     Ok(None)
 }
 
+#[total]
 fn first_radius<const N: usize>(mid: &[Real; N], c: &[[Real; N]; N], f: &[Ivl; N]) -> [Real; N]
     ensures { specs.AllNotNegative result }
 {
@@ -301,6 +432,7 @@ fn first_radius<const N: usize>(mid: &[Real; N], c: &[[Real; N]; N], f: &[Ivl; N
     first
 }
 
+#[total]
 pub fn krawczyk_by_component<level l, E, V, J, const N: usize>(
     mid: [Real; N],
     c: [[Real; N]; N],
@@ -336,6 +468,7 @@ where
     )
 }
 
+#[total]
 fn attempt<level l, E, J, R, const N: usize>(
     mid: &[Real; N],
     c: &[[Real; N]; N],
@@ -395,6 +528,7 @@ where
     }))
 }
 
+#[total]
 fn grown<const N: usize>(
     mid: &[Real; N],
     mut radius: [Real; N],
@@ -415,6 +549,7 @@ fn grown<const N: usize>(
     radius
 }
 
+#[total]
 fn inflate<level l, E, J, R, const N: usize>(
     mid: &[Real; N],
     c: &[[Real; N]; N],
@@ -450,3 +585,406 @@ where
     }
     Ok(last)
 }
+
+#[total]
+pub fn inverse3(c: [Vec3; 3]) -> Option<[[Real; 3]; 3]>
+    ensures { (a b d : _) → c ≡ [ a, b, d ] → result ≡ specs.inverse3 a b d }
+{
+    let [a, b, d] = c;
+    let det = a.dot(b.cross(d));
+    if !(det.is_finite() && det != ZERO_R) {
+        return None;
+    }
+    let rows = [b.cross(d), d.cross(a), a.cross(b)].map(|r| [r.x / det, r.y / det, r.z / det]);
+    rows.iter().all(|r| r.iter().all(|x| x.is_finite())).then_some(rows)
+}
+
+pub type Linearised<const N: usize> = Option<([Real; N], [[Real; N]; N])>;
+
+pub trait Invert {
+    ghost Inverse: { Self → Option Self → Type 0 };
+
+    fn inverse_of_columns(&self) -> Option<Self>
+        ensures { Inverse self.now result };
+}
+
+impl Invert for [[Real; 0]; 0] {
+    ghost Inverse = { λ _ r. r ≡ Some [] };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        Some([])
+    }
+}
+
+impl Invert for [[Real; 1]; 1] {
+    ghost Inverse = { λ m r. (a : _) → m ≡ [ [ a ] ] → r ≡ specs.inverse1 a };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let [ [ a ] ] = *self;
+        let inv = ONE / a;
+        (a != ZERO_R && inv.is_finite()).then_some([[inv]])
+    }
+}
+
+impl Invert for [[Real; 2]; 2] {
+    ghost Inverse = { λ m r. (a b c d : _) → m ≡ [ [ a, c ], [ b, d ] ] → r ≡ specs.inverse2 a c b d };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let [ [ a, c ], [ b, d ] ] = *self;
+        let det = a * d - b * c;
+        if !(det.is_finite() && det != ZERO_R) {
+            return None;
+        }
+        let inv = [[d / det, -b / det], [-c / det, a / det]];
+        inv.iter().all(|r| r.iter().all(|x| x.is_finite())).then_some(inv)
+    }
+}
+
+impl Invert for [[Real; 3]; 3] {
+    ghost Inverse = { λ m r. (a b c d e f g h i : _) → m ≡ [ [ a, b, c ], [ d, e, f ], [ g, h, i ] ] → r ≡ specs.inverse_columns a b c d e f g h i };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        inverse3(self.map(|[x, y, z]| Vec3::new(x, y, z)))
+    }
+}
+
+impl Invert for [[Real; 4]; 4] {
+    ghost Inverse = { λ _ r. specs.FiniteOrNone r };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let mut rows = [[ZERO_R; 4]; 4];
+        for (jj, col) in self.iter().enumerate() {
+            for (row, &x) in rows.iter_mut().zip(col) {
+                if let Some(r) = row.get_mut(jj) {
+                    *r = x;
+                }
+            }
+        }
+        let inv = inverse4(&rows).ok()?;
+        inv.iter().all(|r| r.iter().all(|x| x.is_finite())).then_some(inv)
+    }
+}
+
+impl Invert for [[Real; 6]; 6] {
+    ghost Inverse = { λ _ r. specs.FiniteOrNone r };
+
+    #[total]
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let mut rows = [[ZERO_R; 6]; 6];
+        for (jj, col) in self.iter().enumerate() {
+            for (row, &x) in rows.iter_mut().zip(col) {
+                if let Some(r) = row.get_mut(jj) {
+                    *r = x;
+                }
+            }
+        }
+        gauss_jordan(rows)
+    }
+}
+
+#[total]
+fn gauss_jordan<const N: usize>(mut a: [[Real; N]; N]) -> Option<[[Real; N]; N]>
+    ensures { specs.FiniteOrNone result }
+{
+    let mut inv = [[ZERO_R; N]; N];
+    for (k, row) in inv.iter_mut().enumerate() {
+        *row.get_mut(k)? = ONE;
+    }
+    let at = |a: &[[Real; N]; N], i: usize, k: usize| a.get(i).and_then(|r| r.get(k)).copied();
+    for k in 0..N {
+        let p = (k..N).max_by(|&i, &j| {
+            let (x, y) = (at(&a, i, k).unwrap_or(ZERO_R), at(&a, j, k).unwrap_or(ZERO_R));
+            x.abs().total_cmp(&y.abs())
+        })?;
+        a.swap(k, p);
+        inv.swap(k, p);
+        let pivot = at(&a, k, k)?;
+        if !(pivot.is_finite() && pivot != ZERO_R) {
+            return None;
+        }
+        let ak = a.get(k)?.map(|x| x / pivot);
+        let ik = inv.get(k)?.map(|x| x / pivot);
+        *a.get_mut(k)? = ak;
+        *inv.get_mut(k)? = ik;
+        for i in (0..N).filter(|&i| i != k) {
+            let f = at(&a, i, k)?;
+            if f == ZERO_R {
+                continue;
+            }
+            for (x, y) in a.get_mut(i)?.iter_mut().zip(ak) {
+                *x -= f * y;
+            }
+            for (x, y) in inv.get_mut(i)?.iter_mut().zip(ik) {
+                *x -= f * y;
+            }
+        }
+    }
+    inv.iter().all(|r| r.iter().all(|x| x.is_finite())).then_some(inv)
+}
+
+#[total]
+pub fn newton<E, F, const N: usize>(start: [Real; N], at: F) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Linearised<N>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (now ≡ 0) × (s t : F) × F-FnMut.post s y (Ok (Some (f, j))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (⊥) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_until(start, Settle::Step, at)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    Step,
+    Residual,
+}
+
+#[total]
+pub fn newton_until<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    mut at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Linearised<N>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (now ≡ 0) × (s t : F) × F-FnMut.post s y (Ok (Some (f, j))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_back(start, settle, 0, |y| Ok(at(y)?.map(|(f, j)| (f, j, 0))))
+}
+
+const NEWTON_HALVINGS: u32 = 20;
+
+#[total]
+pub fn newton_in_systems<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Option<([Real; N], [[Real; N]; N], u8)>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (s t : F) × F-FnMut.post s y (Ok (Some (f, j, now))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    newton_back(start, settle, NEWTON_HALVINGS, at)
+}
+
+#[total]
+fn newton_back<E, F, const N: usize>(
+    start: [Real; N],
+    settle: Settle,
+    halvings: u32,
+    mut at: F,
+) -> Result<Option<[Real; N]>, E>
+where
+    F: FnMut([Real; N]) -> Result<Option<([Real; N], [[Real; N]; N], u8)>, E> + Drop + Unconditional,
+    [[Real; N]; N]: Invert,
+    ensures {
+        let gives = λ (y : List Float) (f : List Float) (j : List (List Float)) (now : ℕ). (s t : F) × F-FnMut.post s y (Ok (Some (f, j, now))) t in
+        elim result [
+          | Ok (Some y) ↦ specs.Root gives type-Invert.Inverse (settle ≡ Residual) start y
+          | Ok None ↦ specs.NoRoot gives type-Invert.Inverse (λ y. (s t : F) × F-FnMut.post s y (Ok None) t)
+          | Err e ↦ (y : _) × (s t : F) × F-FnMut.post s y (Err e) t
+        ]
+    }
+{
+    let mut y = start;
+    let mut last = INFINITY;
+    let mut last_f = INFINITY;
+    let mut system = None;
+    // the iterate before `y`
+    let mut from = None;
+    for _ in 0..NEWTON_STEPS {
+        let mut read = at(y)?;
+        if let Some(from) = from {
+            let from: [Real; N] = from;
+            for _ in 0..halvings {
+                if read.is_some() {
+                    break;
+                }
+                for (to, back) in y.iter_mut().zip(from) {
+                    *to = HALF * (*to + back);
+                }
+                read = at(y)?;
+            }
+        }
+        let Some((f, j, now)) = read else {
+            return Ok(None);
+        };
+        if system.is_some_and(|was| was != now) {
+            last = INFINITY;
+            last_f = INFINITY;
+        }
+        system = Some(now);
+        let Some(c) = j.inverse_of_columns() else {
+            return Ok(None);
+        };
+        let mut size = ZERO_R;
+        let mut next = y;
+        for (yi, row) in next.iter_mut().zip(&c) {
+            let step: Real = row.iter().zip(&f).map(|(r, x)| r * x).fold(NEG_ZERO, |sum, x| sum + x);
+            if !step.is_finite() {
+                return Ok(None);
+            }
+            size = size.max(step.abs());
+            *yi -= step;
+        }
+        let size_f = f.iter().fold(ZERO_R, |m, x| m.max(x.abs()));
+        // settled: the step no longer shrinks, at the rounding of `F` wherever the part
+        // lies (no stop relative to `y`, which a part far from the origin never meets)
+        let stalls = match settle {
+            Settle::Step => true,
+            Settle::Residual => size_f >= last_f,
+        };
+        if size == ZERO_R || (size >= last && stalls) {
+            return Ok(Some(y));
+        }
+        from = Some(y);
+        y = next;
+        last = size;
+        last_f = size_f;
+    }
+    // a start only: Krawczyk's box decides whether a root is near
+    Ok(y.iter().all(|x| x.is_finite()).then_some(y))
+}
+
+#[total]
+fn smax(a: Real, b: Real) -> Real
+    ensures { result ≡ specs.smax a b }
+{
+    if a > b { a } else { b }
+}
+
+#[total]
+fn eliminate4<const W: usize>(a: &mut [[Real; W]; 4]) -> Result<(), NumError>
+    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × e ≡ specs.singular pivot ] }
+{
+    let mut scale = ZERO_R;
+    for row in a.iter() {
+        for &x in row.iter().take(4) {
+            scale = smax(scale, x.abs());
+        }
+    }
+    let at = |a: &[[Real; W]; 4], i: usize, j: usize| {
+        a.get(i).and_then(|r| r.get(j)).copied().unwrap_or(ZERO_R)
+    };
+    for c in 0..4 {
+        let mut p = c;
+        for r in (c + 1)..4 {
+            if at(a, r, c).abs() > at(a, p, c).abs() {
+                p = r;
+            }
+        }
+        let pivot = at(a, p, c).abs();
+        let regular = pivot > TINY_PIVOT * scale;
+        if !regular {
+            // "the blend's system is singular at a station (its faces' normals agree there)"
+            return Err(NumError::failed(
+                OP,
+                NumFailure::Singular { measure: pivot },
+            ));
+        }
+        a.swap(c, p);
+        let Some(&top) = a.get(c) else {
+            continue;
+        };
+        let lead = top.get(c).copied().unwrap_or(ZERO_R);
+        for row in a.iter_mut().skip(c + 1) {
+            let m = row.get(c).copied().unwrap_or(ZERO_R) / lead;
+            for (x, &y) in row.iter_mut().zip(&top).skip(c) {
+                *x -= m * y;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn back4<const W: usize>(a: &[[Real; W]; 4], k: usize) -> [Real; 4]
+    requires { k < 4 }
+{
+    let mut y = [ZERO_R; 4];
+    for c in (0..4).rev() {
+        let Some(row) = a.get(c) else {
+            continue;
+        };
+        let mut v = row.get(4 + k).copied().unwrap_or(ZERO_R);
+        for (x, yj) in row.iter().zip(&y).take(4).skip(c + 1) {
+            v -= x * yj;
+        }
+        if let Some(yc) = y.get_mut(c) {
+            *yc = v / row.get(c).copied().unwrap_or(ZERO_R);
+        }
+    }
+    y
+}
+
+#[total]
+pub fn solve4(ca: &[[Real; 4]; 4], cb: &[Real; 4]) -> Result<[Real; 4], NumError>
+    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × e ≡ specs.singular pivot ] }
+{
+    // a[i][j], a[i][4] = b[i]
+    let mut a = [[ZERO_R; 5]; 4];
+    for ((row, ar), &b) in a.iter_mut().zip(ca).zip(cb) {
+        for (x, &y) in row.iter_mut().zip(ar) {
+            *x = y;
+        }
+        if let Some(x) = row.get_mut(4) {
+            *x = b;
+        }
+    }
+    eliminate4(&mut a)?;
+    Ok(back4(&a, 0))
+}
+
+#[total]
+pub fn inverse4(a: &[[Real; 4]; 4]) -> Result<[[Real; 4]; 4], NumError>
+    ensures { elim result [ Ok _ ↦ ⊤ | Err e ↦ (pivot : _) × e ≡ specs.singular pivot ] }
+{
+    let mut m = [[ZERO_R; 8]; 4];
+    for (i, (row, ar)) in m.iter_mut().zip(a).enumerate() {
+        for (x, &y) in row.iter_mut().zip(ar) {
+            *x = y;
+        }
+        if let Some(x) = row.get_mut(4 + i) {
+            *x = ONE;
+        }
+    }
+    eliminate4(&mut m)?;
+    let mut y = [[ZERO_R; 4]; 4];
+    for j in 0..4 {
+        let col = back4(&m, j);
+        for (row, &c) in y.iter_mut().zip(&col) {
+            if let Some(x) = row.get_mut(j) {
+                *x = c;
+            }
+        }
+    }
+    Ok(y)
+}
+

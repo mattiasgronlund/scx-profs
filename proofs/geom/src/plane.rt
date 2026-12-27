@@ -1,0 +1,153 @@
+//! Planes: `crates/scx-algo/src/geom/plane.rs`.
+
+use core::num::MaybeNan;
+
+use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, UnitVec3, Vec3};
+
+use crate::{INFINITY, ONE};
+
+type Real = MaybeNan<f64>;
+
+#[derive(Clone, Copy)]
+pub struct Plane {
+    pub point: Point3,
+    pub normal: UnitVec3,
+}
+
+impl Plane {
+    #[total]
+    pub const fn new(point: Point3, normal: UnitVec3) -> Self
+        ensures { result ≡ record { point = point; normal = normal } }
+    {
+        Self { point, normal }
+    }
+
+    #[total]
+    pub fn distance_to(&self, p: Point3) -> Real
+        ensures { result ≡ specs.distance_to self.now p }
+    {
+        (p - self.point).dot(*self.normal).abs()
+    }
+}
+
+// The point of Cramer's rule, exactly when the determinant is a number of at least 1e-12 and the point is finite.
+#[total]
+pub fn intersect_three_planes(a: &Plane, b: &Plane, c: &Plane) -> Option<Point3>
+    ensures { result ≡ specs.three_planes a.now b.now c.now }
+    ensures finite { specs.IfSome specs.FiniteP result }
+{
+    let (v1, v2, v3) = (*a.normal, *b.normal, *c.normal);
+    let det = v1.triple_product(v2, v3);
+    // Planes do not intersect - must be parallel. A NaN determinant fails too.
+    if det.is_nan() || det.abs() < EFF_ZERO {
+        return None;
+    }
+    cramer([(a.point, v1), (b.point, v2), (c.point, v3)], det)
+}
+
+// The point of Cramer's rule, exactly when it is finite.
+#[total]
+pub(crate) fn cramer(planes: [(Point3, Vec3); 3], det: Real) -> Option<Point3>
+    ensures { result ≡ specs.cramer planes det }
+    ensures finite { specs.IfSome specs.FiniteP result }
+{
+    let [(o1, v1), (o2, v2), (o3, v3)] = planes;
+    let work = (o1.to_vec().dot(v1) * v2.cross(v3))
+        + (o2.to_vec().dot(v2) * v3.cross(v1))
+        + (o3.to_vec().dot(v3) * v1.cross(v2));
+    let point = (work / det).to_point();
+    point.is_finite().then_some(point)
+}
+
+#[derive(Clone, Copy)]
+pub enum PlanesIntersection {
+    Line {
+        point: Point3,
+        direction: UnitVec3,
+    },
+    Parallel {
+        coincident: bool,
+    },
+}
+
+#[total]
+pub fn intersect_two_planes(a: &Plane, b: &Plane) -> Option<PlanesIntersection>
+    ensures { result ≡ specs.two_planes a.now b.now }
+    // The point and the direction of the line are finite.
+    ensures finite { specs.IfSome specs.FiniteLine result }
+{
+    let (p1, v1, p2, v2) = (a.point, *a.normal, b.point, *b.normal);
+    // a third plane orthogonal to both
+    let plane3_pnt = p1.midpoint(p2);
+    let plane3_norm = v1.cross(v2);
+
+    if plane3_norm.length_squared() < EFF_ZERO_SQ {
+        let scaled_zero = EFF_ZERO * (ONE + p1.max_dimension().max(p2.max_dimension()));
+        let dist1 = (p2 - p1).dot(v1).abs();
+        let dist2 = (p1 - p2).dot(v2).abs();
+        return Some(PlanesIntersection::Parallel {
+            coincident: dist1 < scaled_zero && dist2 < scaled_zero,
+        });
+    }
+    let direction = plane3_norm.normalized()?;
+    let point = intersect_three_planes(a, b, &Plane::new(plane3_pnt, direction))?;
+    Some(PlanesIntersection::Line { point, direction })
+}
+
+// The same answer as `project_general`: the first test changes only the speed.
+#[total]
+#[inline]
+pub fn point_project_to_plane(
+    point: Point3,
+    plane_pnt: Point3,
+    plane_norm: Vec3,
+) -> Option<Point3>
+    ensures { result ≡ specs.projected point plane_pnt plane_norm }
+    ensures finite { specs.IfSome specs.FiniteP result }
+    // A normal with a field that is not finite gives nothing.
+    ensures direction { ¬ specs.FiniteV plane_norm → result ≡ None }
+{
+    let len_sq = plane_norm.dot(plane_norm);
+    // the common case first: a length in range and a finite answer (the
+    // same answer as the general path below, which takes everything else)
+    let k = ((point.x - plane_pnt.x) * plane_norm.x
+        + (point.y - plane_pnt.y) * plane_norm.y
+        + (point.z - plane_pnt.z) * plane_norm.z)
+        / len_sq;
+    let projected = point - k * plane_norm;
+    if (EFF_ZERO_SQ..INFINITY).contains(&len_sq) && projected.is_finite() {
+        return Some(projected);
+    }
+    project_general(point, plane_pnt, plane_norm, len_sq)
+}
+
+#[total]
+#[cold]
+#[inline(never)]
+fn project_general(
+    point: Point3,
+    plane_pnt: Point3,
+    plane_norm: Vec3,
+    len_sq: Real,
+) -> Option<Point3>
+    ensures { result ≡ specs.projected_general point plane_pnt plane_norm len_sq }
+    ensures finite { specs.IfSome specs.FiniteP result }
+{
+    if len_sq.is_nan() || len_sq < EFF_ZERO_SQ {
+        return None;
+    }
+    if len_sq.is_finite() {
+        let k = ((point.x - plane_pnt.x) * plane_norm.x
+            + (point.y - plane_pnt.y) * plane_norm.y
+            + (point.z - plane_pnt.z) * plane_norm.z)
+            / len_sq;
+        let projected = point - k * plane_norm;
+        if projected.is_finite() {
+            return Some(projected);
+        }
+    }
+    // the square or the step overflows: project along the unit normal
+    let n = *plane_norm.normalized()?;
+    let projected = point - (point - plane_pnt).dot(n) * n;
+    projected.is_finite().then_some(projected)
+}

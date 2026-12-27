@@ -5,7 +5,7 @@ from units import Unit
 POLY = (
     "new", "new_wide", "new_within", "constant", "degrees", "coefficients", "rows", "min_coefficient",
     "max_coefficient", "max_abs_coefficient", "scale", "deriv_u", "deriv_v", "transpose_uv", "flip_v",
-    "one_minus_v", "div_v1", "transpose", "eval",
+    "one_minus_v", "div_v1", "transpose", "eval", "split_v", "split_u", "restrict", "nonneg",
     "mul", "mul_wide", "mul_coefficient", "mul_within", "bicubic", "elevate", "elevate_wide", "elevate_within",
     "add_scaled", "raised", "add", "sub", "det3", "det4_minors", "det4_along",
 )  # fmt: skip
@@ -13,6 +13,7 @@ BOUNDED = (
     "exact", "is_finite", "mul_bounded", "scale", "deriv_u", "deriv_v", "halving_error", "transpose_uv", "flip_v",
     "div_v1",
     "mul", "mul_wide", "add_scaled", "plus_scaled", "sub", "add", "det3", "det4_minors", "det4_along",
+    "nonneg", "halves_u", "quarter",
 )  # fmt: skip
 ALGEBRA = (
     "mul", "add", "sub", "add_scaled", "constant", "deriv_u", "deriv_v", "scale", "transpose_uv", "flip_v", "div_v1",
@@ -20,7 +21,7 @@ ALGEBRA = (
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
     "invalid", "eval_1d", "push_new", "bernstein_halves", "bisect", "bernstein_roots", "roots_in", "simple_root",
-    "newton_root", "polygon_crossing", "value_and_slope",
+    "newton_root", "polygon_crossing", "value_and_slope", "nonneg", "halve_rows", "halve_columns",
     "accumulate", "accumulate_any", "bicubic_product", "det3", "det4_minors", "det4_along",
 )  # fmt: skip
 
@@ -44,7 +45,7 @@ UNIT = Unit(
     },
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
              ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein"},
-    enums={("lib", "Half"): "bernstein"},
+    enums={("lib", "Half"): "bernstein", ("lib", "Nonneg"): "bernstein"},
     traits={("lib", "Algebra"): ("bernstein", ALGEBRA, ())},
     imports={},
     fixed={},

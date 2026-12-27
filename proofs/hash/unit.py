@@ -6,6 +6,7 @@ UNIT = Unit(
     name="hash",
     generic=True,
     rust={"hash": "crates/scx-num/src/hash.rs"},
+    # `maps.rt` has only examples of the contracts of `HashMap`, which are not in Rust.
     rattle={"lib": "proofs/hash/src/lib.rt"},
     functions={
         ("lib", name): "hash"
@@ -13,7 +14,6 @@ UNIT = Unit(
             "finalize",
             "mix",
             "<FixedHasher as Hasher>::finish",
-            "<FixedHasher as Hasher>::write",
             "<FixedHasher as Hasher>::write_u64",
             "<FixedHasher as Hasher>::write_usize",
             "<FixedHasher as Hasher>::write_u32",
@@ -28,15 +28,21 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::hash::{BuildHasher, Hasher};'
-        " use core::num::MaybeNan; pub mod maps; type Real = MaybeNan<f64>; impl Rng {}"
+        " use core::num::MaybeNan; mod maps; type Real = MaybeNan<f64>; impl Rng {}"
     },
     structs={("lib", n): "hash" for n in ("FixedHasher", "FixedState", "Rng")},
     impls={
         ("lib", "<FixedHasher as Hasher>"): ("hash", ()),
         ("lib", "<FixedState as BuildHasher>"): ("hash", ()),
     },
-    rattle_only={
-        ("lib", "<FixedHasher as Default>"): "impl Default for FixedHasher { fn default() -> Self { Self { state: 0 } } }",
+    consts={("lib", "Rng::DEFAULT_SEED"): "hash"},
+    underived={("lib", "FixedHasher"): ("Default",)},
+    defaulted={("lib", "FixedHasher"): "hash"},
+    different={
+        ("lib", "<FixedHasher as Hasher>::write"): (
+            "hash",
+            "the law of `Hasher` in Rattle needs one word for 4 or 8 bytes: Rattle leaves out the word of the length there",
+        )
     },
     complete=("hash",),
 )

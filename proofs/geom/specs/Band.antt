@@ -1,0 +1,125 @@
+-- The float operations of `segment_band.rs`, in the order of the code.
+from RattleFloats.Ieee use Float, eq, finite, le, lt
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, neg
+from Rattle.core.specs.Traits.Cmp use Greater
+from Rattle.ranges.specs use clamped
+from Rattle.vectors.specs use dot2, gap2, length_squared2, moved2, one, scaled2, zero
+from Rattle.geom.specs.Common use order_of
+from Rattle.vectors.types use Point2, Vec2
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub minus2 : Vec2 Float → Vec2 Float → Vec2 Float
+minus2 v w = record { x = v.x - w.x; y = v.y - w.y }
+
+abbrev pub finite2 : Point2 Float → Bool
+finite2 p = finite p.x && finite p.y
+
+abbrev pub is_radius : Float → Bool
+is_radius r = finite r && le zero r
+
+abbrev pub good_input : (from to a b : Point2 Float) (r0 r1 : Float) → Bool
+good_input f t a b r0 r1 = (finite2 f && finite2 t && finite2 a && finite2 b) && (is_radius r0 && is_radius r1)
+
+-- The parameter on the axis of the start of the trace, and its speed along the trace. 0 for an axis of no length.
+abbrev pub start_at : (from a b : Point2 Float) → Float
+start_at f a b =
+    cond (lt zero (length_squared2 (gap2 b a))) (dot2 (gap2 f a) (gap2 b a) / length_squared2 (gap2 b a)) zero
+
+abbrev pub speed : (from to a b : Point2 Float) → Float
+speed f t a b =
+    cond (lt zero (length_squared2 (gap2 b a))) (dot2 (gap2 t f) (gap2 b a) / length_squared2 (gap2 b a)) zero
+
+abbrev pub usable : (from to a b : Point2 Float) (r0 r1 : Float) → Bool
+usable f t a b r0 r1 = good_input f t a b r0 r1 && (finite (start_at f a b) && finite (speed f t a b))
+
+abbrev pub Usable : (from to a b : Point2 Float) (r0 r1 : Float) → Type 0
+Usable f t a b r0 r1 = usable f t a b r0 r1 ≡ true
+
+abbrev pub Refused : (from to a b : Point2 Float) (r0 r1 : Float) → Type 0
+Refused f t a b r0 r1 = usable f t a b r0 r1 ≡ false
+
+-- Where the nearest point of the axis is at `e`, from 0 to 1.
+abbrev pub cut : (from to a b : Point2 Float) → (e : Float) → Float
+cut f t a b e = clamped ((e - start_at f a b) / speed f t a b) zero one
+
+-- Not after the other in `f64::total_cmp`.
+abbrev pub InOrder : Float → Float → Type 0
+InOrder x y = order_of x y ≢ Greater
+
+-- The two cuts of the trace: 0 and 1 for a speed of 0, else the two parameters in the order of `total_cmp`.
+abbrev pub Cuts : (from to a b : Point2 Float) (first second : Float) → Type 0
+Cuts f t a b x y =
+    (eq (speed f t a b) zero ≡ true × (x ≡ zero) × (y ≡ one))
+    ⊎ (eq (speed f t a b) zero ≡ false × InOrder x y
+        × (((x ≡ cut f t a b zero) × (y ≡ cut f t a b one)) ⊎ ((x ≡ cut f t a b one) × (y ≡ cut f t a b zero))))
+
+-- The offset from the axis and the radius of the band at the parameter `s` of the trace.
+abbrev pub on_axis : (from to a b : Point2 Float) → (s : Float) → Float
+on_axis f t a b s = clamped (start_at f a b + s * speed f t a b) zero one
+
+abbrev pub on_trace : (from to : Point2 Float) (s : Float) → Point2 Float
+on_trace f t s = moved2 f (scaled2 (gap2 t f) s)
+
+abbrev pub sample : (from to a b : Point2 Float) (r0 r1 s : Float) → Vec2 Float × Float
+sample f t a b r0 r1 s =
+    (gap2 (on_trace f t s) (moved2 a (scaled2 (gap2 b a) (on_axis f t a b s))), r0 + (r1 - r0) * on_axis f t a b s)
+
+-- The squared distance less the squared radius.
+abbrev pub depth : Vec2 Float × Float → Float
+depth o = length_squared2 o.0 - o.1 * o.1
+
+-- Where the depth is least on the span from `s` to `e` with the samples `p` and `q`.
+abbrev pub curvature : (p q : Vec2 Float × Float) → Float
+curvature p q = length_squared2 (minus2 q.0 p.0) - (q.1 - p.1) * (q.1 - p.1)
+
+abbrev pub slope : (p q : Vec2 Float × Float) → Float
+slope p q = dot2 p.0 (minus2 q.0 p.0) - p.1 * (q.1 - p.1)
+
+abbrev pub least_of : (s e : Float) (p q : Vec2 Float × Float) → Float
+least_of s e p q =
+    cond (lt zero (curvature p q)) (s + (e - s) * clamped (neg (slope p q) / curvature p q) zero one)
+        (cond (le (depth p) (depth q)) s e)
+
+abbrev pub is_better : Float → Option (Float × Float) → Bool
+is_better d None = true
+is_better d (Some old) = lt d old.0
+
+abbrev pub tried : Float × Float → Option (Float × Float) → Option (Float × Float)
+tried x best = cond (le x.0 zero && is_better x.0 best) (Some x) best
+
+mod _ (f t a b : Point2 Float) (r0 r1 : Float) where
+  abbrev pub at : Float → Vec2 Float × Float
+  at = sample f t a b r0 r1
+
+  abbrev pub span_least : Float → Float → Float
+  span_least s e = least_of s e (at s) (at e)
+
+  -- The best place, a depth and a parameter, after one more span. An empty span changes nothing.
+  abbrev pub after_span : Float → Float → Option (Float × Float) → Option (Float × Float)
+  after_span s e best = cond (eq s e) best (tried (depth (at (span_least s e)), span_least s e) best)
+
+  -- The same after all spans between neighbours of the list.
+  abbrev pub after_spans : List Float → Option (Float × Float) → Option (Float × Float)
+  after_spans (s ∷ e ∷ rest) best = after_spans (e ∷ rest) (after_span s e best)
+  after_spans _ best = best
+
+  abbrev pub place : Option (Float × Float) → Option (Point2 Float)
+  place (Some x) = Some (on_trace f t x.1)
+  place None = None
+
+  abbrev pub contact : (first second : Float) → Option (Point2 Float)
+  contact x y = place (after_spans (zero ∷ x ∷ y ∷ one ∷ []) None)
+
+-- The arrays have two items, so the last lines are for no input.
+abbrev pub Refuses : (trace axis : List (Point2 Float)) (radii : List Float) → Option (Point2 Float) → Type 0
+Refuses (f ∷ t ∷ []) (a ∷ b ∷ []) (r0 ∷ r1 ∷ []) result = Refused f t a b r0 r1 → result ≡ None
+Refuses _ _ _ _ = Unit {0}
+
+abbrev pub Finds : (trace axis : List (Point2 Float)) (radii : List Float) → Option (Point2 Float) → Type 0
+Finds (f ∷ t ∷ []) (a ∷ b ∷ []) (r0 ∷ r1 ∷ []) result =
+    Usable f t a b r0 r1 → (x : Float) × (y : Float) × Cuts f t a b x y × (result ≡ contact f t a b r0 r1 x y)
+Finds _ _ _ _ = Unit {0}

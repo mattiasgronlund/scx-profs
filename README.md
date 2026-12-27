@@ -20,9 +20,10 @@ All functions of `fmath` except `erfc` and `ln_gamma`, from the first test to th
 - The other functions return the rounding of a number within a part in `2^465` of the true value. This is the nearest
   double, unless the true value is that near the middle between two doubles.
 
+These promises also hold on wasm32, which has no fused multiply-add. The proofs cover the products that it uses instead.
+
 ## What is not proved
 
-- The product without a fused multiply-add, which the wasm32 build uses. Tests cover it.
 - The rules of `compare.py`, which connect the Rust text to the proved text.
 - `erfc` and `ln_gamma`.
 
@@ -82,6 +83,22 @@ in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adf
 
    The part `exact` is not about `fmath`, and this repository has no copy of `predicates.rs` and `expansion.rs`. Thus the
    run without `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
+
+   The next SCX changes bring the slow paths in the proved form. Their parts compare all of the functions:
+
+   | Slow paths | `--part` | Tag |
+   |---|---|---|
+   | `cbrt`, `hypot`, with the exact search | `slow-roots` | `slow-1` |
+   | the last phase of all functions (`accurate.rs`, `big.rs`, `dd.rs`) | `slow-last` | `slow-1` |
+   | `ln`, `log2`, `log10`, `ln_1p`, `log`, `powf`, `powi` | `slow-log` | `slow-1` |
+   | `exp`, `exp2`, `sinh`, `cosh`, `sinh_cosh`, `tanh`, `exp_m1`, `asinh`, `acosh`, `atanh` (needs `slow-log`) | `slow-exp` | `slow-1` |
+   | `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd`, `sincosd` | `slow-trig` | `slow-1` |
+   | `atan`, `atan2`, `asin`, `acos` | `slow-inverse` | `slow-1` |
+
+   From the tag `slow-2`, the proofs also cover the products without a fused multiply-add, for wasm32. The Rust text of
+   `fmath` is the same in the two tags. In `eft.rs`, `two_prod_err` now has the text of SCX for the targets without an
+   FMA; before, `compare.py` did not compare that part. So the promises for wasm32 also hold for each fast path that
+   agrees with this text.
 
 3. Check the proofs. You need x86-64 Linux, Bazel, and a checkout of Rattle at commit
    `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a compiler. To build that compiler takes four to six hours:

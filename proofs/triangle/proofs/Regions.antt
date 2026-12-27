@@ -1,0 +1,228 @@
+-- The least distance to a triangle: that to its plane, or that to its boundary.
+from Rattle.interval.specs.Contracts use DividesQ, LeastOfEach
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
+from Rattle.interval.types use Ivl
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.predicates.specs.Points use Point3
+from Rattle.triangle.crate.proofs.Ends use HoldsV, cmin_high, cmin_low_first, cmin_low_second, cmin_number, gap_root, infinite_first,
+    least_high, least_low_first, least_low_second, plane_high, plane_low
+from Rattle.triangle.crate.proofs.Faces use Closer, Outside, cauchy, closer, far, foot₁, foot₂, foot₃, height, level, n₁, n₂, n₃,
+    no_square, side_ab, side_bc, side_ca, sides_sum, square_n, squares, to₁, to₂, to₃
+from Rattle.triangle.specs.Contracts use gap
+from Rattle.triangle.specs.Distances use HighRoot, HoldsDistance, HoldsRoot, InTriangle, IsLeast, LowRoot, Numbers, OnSegment, Region, away
+from Rattle.vectors.specs.Boxes use Norms
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, inf, is_nan
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from reals.Rational.Rat use inv, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, ≤_dec, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two regions
+abbrev pub Or : Region → Region → Region
+Or A B x y z = A x y z ⊎ B x y z
+
+pub nearer_of : (A B : Region) (p : Point3) (a b r : Ivl) → HoldsDistance A p a → HoldsDistance B p b → LeastOfEach a b r
+    → HoldsDistance (Or A B) p r
+nearer_of A B p a b r ((s, (at-a, all-a), (low-a, high-a)), number-a) ((t, (at-b, all-b), (low-b, high-b)), number-b) (low_is, high_is) =
+    ( elim (≤_dec s t) [
+        | inl first ↦
+          ( s
+          , ( (at-a.0, at-a.1, at-a.2, inl at-a.3, at-a.4)
+            , λ x y z which. elim which [ | inl h ↦ all-a x y z h | inr h ↦ ≤_trans _ _ _ first (all-b x y z h) ] )
+          , ((λ y y₊ h. subst (λ f. AtLeastQ f y) (sym low_is) (cmin_low_first _ _ y (low-a y y₊ h)))
+          , (λ y y₊ h. subst (λ f. AtMostQ f y) (sym high_is) (cmin_high _ _ y (high-a y y₊ h) (high-b y y₊ (≤_trans _ _ _ h first))))) )
+        | inr other ↦
+          let second : t ≤ s = lin (other) (reify atom) unfold follows in tt in
+          ( t
+          , ( (at-b.0, at-b.1, at-b.2, inr at-b.3, at-b.4)
+            , λ x y z which. elim which [ | inl h ↦ ≤_trans _ _ _ second (all-a x y z h) | inr h ↦ all-b x y z h ] )
+          , ((λ y y₊ h. subst (λ f. AtLeastQ f y) (sym low_is) (cmin_low_second _ _ y number-b.0 (low-b y y₊ h)))
+          , (λ y y₊ h. subst (λ f. AtMostQ f y) (sym high_is) (cmin_high _ _ y (high-a y y₊ (≤_trans _ _ _ h second)) (high-b y y₊ h)))) )
+      ]
+    , (sym_number low_is (cmin_number _ _ number-a.0 number-b.0), sym_number high_is (cmin_number _ _ number-a.1 number-b.1)) )
+  where
+    sym_number : {f g : Float} → f ≡ g → is_nan g ≡ false → is_nan f ≡ false
+    sym_number is h = subst (λ f. is_nan f ≡ false) (sym is) h
+
+-- The first minimum is with +inf at both ends.
+pub nearer_start : (A : Region) (p : Point3) (i a r : Ivl) → (i.lo ≡ inf false) × (i.hi ≡ inf false) → HoldsDistance A p a
+    → LeastOfEach i a r → HoldsDistance A p r
+nearer_start A p i a r (lo_is, hi_is) held (low_is, high_is) =
+    let low : r.lo ≡ a.lo = low_is ∙ subst (λ f. Rattle.interval.specs.Rounded.cmin f a.lo ≡ a.lo) (sym lo_is) (infinite_first a.lo held.1.0) in
+    let high : r.hi ≡ a.hi = high_is ∙ subst (λ f. Rattle.interval.specs.Rounded.cmin f a.hi ≡ a.hi) (sym hi_is) (infinite_first a.hi held.1.1) in
+    let ((s, is, (low-a, high-a)), number) = held in
+    ( (s, is, ((λ y y₊ h. subst (λ f. AtLeastQ f y) (sym low) (low-a y y₊ h)), (λ y y₊ h. subst (λ f. AtMostQ f y) (sym high) (high-a y y₊ h))))
+    , (subst (λ f. is_nan f ≡ false) (sym low) number.0, subst (λ f. is_nan f ≡ false) (sym high) number.1) )
+
+-- ---- One coordinate
+inside_is : (p a b c u v w x : ℚ) → u + v + w ≡ 𝟙 → x ≡ u * a + v * b + w * c → p - x ≡ p - a - (v * (b - a) + w * (c - a))
+inside_is p a b c u v w x one is = lin (is & multiple a one) (reify atom) unfold follows in tt
+
+on_ab : (a b c v w : ℚ) → w ≡ 𝟘 → (𝟙 - v - w) * a + v * b + w * c ≡ a + v * (b - a)
+on_ab a b c v w z = lin (multiple a z & multiple c z) (reify atom) unfold follows in tt
+
+on_bc : (a b c v w : ℚ) → 𝟙 - v - w ≡ 𝟘 → (𝟙 - v - w) * a + v * b + w * c ≡ b + w * (c - b)
+on_bc a b c v w z = lin (multiple a z & multiple b z) (reify atom) unfold follows in tt
+
+on_ca : (a b c v w : ℚ) → v ≡ 𝟘 → (𝟙 - v - w) * a + v * b + w * c ≡ c + (𝟙 - v - w) * (a - c)
+on_ca a b c v w z = lin (multiple b z & multiple c z) (reify atom) unfold follows in tt
+
+ab_is : (a b c t x : ℚ) → x ≡ a + t * (b - a) → x ≡ (𝟙 - t) * a + t * b + 𝟘 * c
+ab_is a b c t x is = lin (is) (reify atom) unfold follows in tt
+
+bc_is : (a b c t x : ℚ) → x ≡ b + t * (c - b) → x ≡ 𝟘 * a + (𝟙 - t) * b + t * c
+bc_is a b c t x is = lin (is) (reify atom) unfold follows in tt
+
+ca_is : (a b c t x : ℚ) → x ≡ c + t * (a - c) → x ≡ t * a + 𝟘 * b + (𝟙 - t) * c
+ca_is a b c t x is = lin (is) (reify atom) unfold follows in tt
+
+same_square : (x y z a b c : ℚ) → x ≡ a → y ≡ b → z ≡ c → x * x + y * y + z * z ≡ a * a + b * b + c * c
+same_square x y z a b c p q r = rw (p, q, r) refl
+
+foot_square : (L i h n₁ n₂ n₃ t₁ t₂ t₃ : ℚ) → L * i ≡ 𝟙 → n₁ * n₁ + n₂ * n₂ + n₃ * n₃ ≡ L
+    → t₁ ≡ h * n₁ * i → t₂ ≡ h * n₂ * i → t₃ ≡ h * n₃ * i → t₁ * t₁ + t₂ * t₂ + t₃ * t₃ ≡ h * h * i
+foot_square L i h n₁ n₂ n₃ t₁ t₂ t₃ one is p q r = rw (p, q, r)
+    (lin (multiple (h * h * i * i) is & multiple (h * h * i) one) (reify atom) unfold follows in tt)
+
+foot_at : (L i h n d e f s t : ℚ) → L * i ≡ 𝟙 → s * e + t * f ≡ L * d - h * n → d - (s * i * e + t * i * f) ≡ h * n * i
+foot_at L i h n d e f s t one is = lin (multiple i is & multiple d one) (reify atom) unfold follows in tt
+
+mod _ (p a b c : Point3) where
+  abbrev pub Boundary : Region
+  Boundary = Or (Or (OnSegment a b) (OnSegment b c)) (OnSegment c a)
+
+  -- The vectors from the corner a: to p, b and c
+  abbrev pub dx : ℚ
+  dx = val p.x - val a.x
+
+  abbrev pub dy : ℚ
+  dy = val p.y - val a.y
+
+  abbrev pub dz : ℚ
+  dz = val p.z - val a.z
+
+  abbrev pub ex : ℚ
+  ex = val b.x - val a.x
+
+  abbrev pub ey : ℚ
+  ey = val b.y - val a.y
+
+  abbrev pub ez : ℚ
+  ez = val b.z - val a.z
+
+  abbrev pub fx : ℚ
+  fx = val c.x - val a.x
+
+  abbrev pub fy : ℚ
+  fy = val c.y - val a.y
+
+  abbrev pub fz : ℚ
+  fz = val c.z - val a.z
+
+  abbrev pub L : ℚ
+  L = square_n dx dy dz ex ey ez fx fy fz
+
+  abbrev pub H : ℚ
+  H = height dx dy dz ex ey ez fx fy fz
+
+  abbrev pub Ab : ℚ
+  Ab = side_ab dx dy dz ex ey ez fx fy fz
+
+  abbrev pub Bc : ℚ
+  Bc = side_bc dx dy dz ex ey ez fx fy fz
+
+  abbrev pub Ca : ℚ
+  Ca = side_ca dx dy dz ex ey ez fx fy fz
+
+  abbrev Far : (v w : ℚ) → ℚ
+  Far v w = far dx dy dz ex ey ez fx fy fz v w
+
+  far_is : (u v w x y z : ℚ) → u + v + w ≡ 𝟙 → x ≡ u * val a.x + v * val b.x + w * val c.x
+      → y ≡ u * val a.y + v * val b.y + w * val c.y → z ≡ u * val a.z + v * val b.z + w * val c.z → away p x y z ≡ Far v w
+  far_is u v w x y z one x_is y_is z_is =
+      same_square _ _ _ _ _ _ (inside_is _ _ _ _ u v w x one x_is) (inside_is _ _ _ _ u v w y one y_is) (inside_is _ _ _ _ u v w z one z_is)
+
+  weight : (u v w : ℚ) → u + v + w ≡ 𝟙 → 𝟘 ≤ u → 𝟘 ≤ 𝟙 - v - w
+  weight u v w one u₊ = lin (one & u₊) (reify atom) unfold follows in tt
+
+  total : (v w : ℚ) → 𝟙 - v - w + v + w ≡ 𝟙
+  total v w = ring (reify atom) unfold alike in tt
+
+  pub in_triangle : (x y z : ℚ) → Boundary x y z → InTriangle a b c x y z
+  in_triangle x y z (inl (inl (t, t₊, t₁, x_is, y_is, z_is))) =
+      ( 𝟙 - t, t, 𝟘, lin (t₁) (reify atom) unfold follows in tt, t₊, ≤_refl ℚ_algebra 𝟘, ring (reify atom) unfold alike in tt
+      , ab_is _ _ _ t x x_is, ab_is _ _ _ t y y_is, ab_is _ _ _ t z z_is )
+  in_triangle x y z (inl (inr (t, t₊, t₁, x_is, y_is, z_is))) =
+      ( 𝟘, 𝟙 - t, t, ≤_refl ℚ_algebra 𝟘, lin (t₁) (reify atom) unfold follows in tt, t₊, ring (reify atom) unfold alike in tt
+      , bc_is _ _ _ t x x_is, bc_is _ _ _ t y y_is, bc_is _ _ _ t z z_is )
+  in_triangle x y z (inr (t, t₊, t₁, x_is, y_is, z_is)) =
+      ( t, 𝟘, 𝟙 - t, t₊, ≤_refl ℚ_algebra 𝟘, lin (t₁) (reify atom) unfold follows in tt, ring (reify atom) unfold alike in tt
+      , ca_is _ _ _ t x x_is, ca_is _ _ _ t y y_is, ca_is _ _ _ t z z_is )
+
+  -- Weights with a 0 give a point of the boundary.
+  on_edge : (v w : ℚ) → 𝟘 ≤ 𝟙 - v - w → 𝟘 ≤ v → 𝟘 ≤ w → (𝟙 - v - w ≡ 𝟘) ⊎ ((v ≡ 𝟘) ⊎ (w ≡ 𝟘))
+      → Boundary ((𝟙 - v - w) * val a.x + v * val b.x + w * val c.x) ((𝟙 - v - w) * val a.y + v * val b.y + w * val c.y)
+          ((𝟙 - v - w) * val a.z + v * val b.z + w * val c.z)
+  on_edge v w u₊ v₊ w₊ (inl z) = inl (inr
+      (w, w₊, lin (z & v₊) (reify atom) unfold follows in tt, on_bc _ _ _ v w z, on_bc _ _ _ v w z, on_bc _ _ _ v w z))
+  on_edge v w u₊ v₊ w₊ (inr (inl z)) = inr
+      (𝟙 - v - w, u₊, lin (v₊ & w₊) (reify atom) unfold follows in tt, on_ca _ _ _ v w z, on_ca _ _ _ v w z, on_ca _ _ _ v w z)
+  on_edge v w u₊ v₊ w₊ (inr (inr z)) = inl (inl
+      (v, v₊, lin (u₊ & w₊) (reify atom) unfold follows in tt, on_ab _ _ _ v w z, on_ab _ _ _ v w z, on_ab _ _ _ v w z))
+
+  -- With no foot in the triangle, the least distance is on the boundary.
+  pub least_outside : Outside dx dy dz ex ey ez fx fy fz → (s : ℚ) → IsLeast Boundary p s → IsLeast (InTriangle a b c) p s
+  least_outside out s (at, all) =
+      ( (at.0, at.1, at.2, in_triangle _ _ _ at.3, at.4)
+      , λ x y z (u, v, w, u₊, v₊, w₊, one, x_is, y_is, z_is).
+          let (j, k, i₊, j₊, k₊, zero, near) = closer dx dy dz ex ey ez fx fy fz out v w (weight u v w one u₊) v₊ w₊ in
+          let edge = all _ _ _ (on_edge j k i₊ j₊ k₊ zero) in
+          let there = far_is (𝟙 - j - k) j k _ _ _ (total j k) refl refl refl in
+          subst (λ r. s ≤ r) (sym (far_is u v w x y z one x_is y_is z_is)) (≤_trans _ _ _ (subst (λ r. s ≤ r) there edge) near) )
+
+  -- No point of the plane is nearer than the plane.
+  pub least_plane : (s : ℚ) → IsLeast (InTriangle a b c) p s → H * H ≤ s * L
+  least_plane s ((x, y, z, (u, v, w, _, _, _, one, x_is, y_is, z_is), is), _) =
+      subst (λ r. H * H ≤ r * L) (sym (far_is u v w x y z one x_is y_is z_is) ∙ is)
+        (cauchy (to₁ dx dy dz ex ey ez fx fy fz v w) (to₂ dx dy dz ex ey ez fx fy fz v w) (to₃ dx dy dz ex ey ez fx fy fz v w) (n₁ dx dy dz ex ey ez fx fy fz) (n₂ dx dy dz ex ey ez fx fy fz) (n₃ dx dy dz ex ey ez fx fy fz) H
+          (level dx dy dz ex ey ez fx fy fz v w))
+
+  -- With the foot in the triangle, the foot is the nearest point.
+  pub least_inside : 𝟘 < L → 𝟘 ≤ Bc → 𝟘 ≤ Ca → 𝟘 ≤ Ab → (s : ℚ) × IsLeast (InTriangle a b c) p s × (s * L ≡ H * H)
+  least_inside some bc ca ab =
+      let one : L * inv L ≡ 𝟙 = mul-inv L λ none. some (subst (λ r. r ≤ 𝟘) (sym none) (≤_refl ℚ_algebra 𝟘)) in
+      foot L (inv L) H Bc Ca Ab one some bc ca ab (sides_sum dx dy dz ex ey ez fx fy fz)
+        (foot_square L (inv L) H _ _ _ _ _ _ one refl
+          (foot_at L (inv L) H _ _ _ _ Ca Ab one (foot₁ dx dy dz ex ey ez fx fy fz))
+          (foot_at L (inv L) H _ _ _ _ Ca Ab one (foot₂ dx dy dz ex ey ez fx fy fz))
+          (foot_at L (inv L) H _ _ _ _ Ca Ab one (foot₃ dx dy dz ex ey ez fx fy fz)))
+        refl refl
+    where
+      foot : (l i h q s t : ℚ) → l * i ≡ 𝟙 → 𝟘 < l → 𝟘 ≤ q → 𝟘 ≤ s → 𝟘 ≤ t → q + s + t ≡ l → Far (s * i) (t * i) ≡ h * h * i
+          → l ≡ L → h ≡ H → (r : ℚ) × IsLeast (InTriangle a b c) p r × (r * L ≡ H * H)
+      foot l i h q s t one some q₊ s₊ t₊ sum there l_is h_is =
+          let i₊ : 𝟘 ≤ i = lin (square i ✕ some & multiple i one) (reify atom) unfold follows in tt in
+          let v₊ : 𝟘 ≤ s * i = lin (s₊ ✕ i₊) (reify atom) unfold follows in tt in
+          let w₊ : 𝟘 ≤ t * i = lin (t₊ ✕ i₊) (reify atom) unfold follows in tt in
+          let u₊ : 𝟘 ≤ 𝟙 - s * i - t * i = lin (q₊ ✕ i₊ & multiple i sum & one) (reify atom) unfold follows in tt in
+          let point = far_is (𝟙 - s * i - t * i) (s * i) (t * i) _ _ _ (total _ _) refl refl refl in
+          let whole : h * h * i * L ≡ H * H = subst (λ r. h * h * i * r ≡ H * H) l_is
+            (subst (λ r. h * h * i * l ≡ r * r) h_is (lin (multiple (h * h) one) (reify atom) unfold follows in tt)) in
+          ( h * h * i
+          , ( (_, _, _, (𝟙 - s * i - t * i, s * i, t * i, u₊, v₊, w₊, total _ _, refl, refl, refl), point ∙ there)
+            , λ x y z (u, v, w, _, _, _, one', x_is, y_is, z_is).
+                subst (λ r. h * h * i ≤ r) (sym (far_is u v w x y z one' x_is y_is z_is))
+                  (over_plane _ l i h one some (subst₂ (λ g m. g * g ≤ Far v w * m) (sym h_is) (sym l_is)
+                    (cauchy (to₁ dx dy dz ex ey ez fx fy fz v w) (to₂ dx dy dz ex ey ez fx fy fz v w) (to₃ dx dy dz ex ey ez fx fy fz v w) (n₁ dx dy dz ex ey ez fx fy fz) (n₂ dx dy dz ex ey ez fx fy fz) (n₃ dx dy dz ex ey ez fx fy fz) H
+                      (level dx dy dz ex ey ez fx fy fz v w)))) )
+          , whole )
+        where
+          over_plane : (r l i h : ℚ) → l * i ≡ 𝟙 → 𝟘 < l → h * h ≤ r * l → h * h * i ≤ r
+          over_plane r l i h one some under =
+              let i₊ : 𝟘 ≤ i = lin (square i ✕ some & multiple i one) (reify atom) unfold follows in tt in
+              lin (under ✕ i₊ & multiple r one) (reify atom) unfold follows in tt

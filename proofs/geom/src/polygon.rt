@@ -1,0 +1,116 @@
+//! Polygons and triangles: `crates/scx-algo/src/geom/polygon.rs`.
+
+use core::num::MaybeNan;
+
+use ranges::is_zero;
+use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt};
+
+use crate::{ONE, TWO, ZERO};
+
+type Real = MaybeNan<f64>;
+
+// Half of the sum of `last × curr · n` in the order of the points, from the last point round; 0 for no points.
+#[total]
+pub fn polygon_area(points: &[Point3], unit_normal: UnitVec3) -> Real
+    ensures { result ≡ specs.polygon_area points.now unit_normal.field-0 }
+{
+    let (Some(&origin), Some(&first_last)) = (points.first(), points.last()) else {
+        return 0.0;
+    };
+    let mut last = first_last - origin;
+    let mut total_area = ZERO;
+    for &curr in points {
+        let curr = curr - origin;
+        total_area += last.cross(curr).dot(*unit_normal);
+        last = curr;
+    }
+    total_area / 2.0
+}
+
+#[total]
+pub fn triangle_area_squared(p0: Point3, p1: Point3, p2: Point3) -> Real
+    ensures { result ≡ specs.triangle_area_squared p0 p1 p2 }
+{
+    let ay_bz = (p1.y - p0.y) * (p2.z - p0.z);
+    let az_bx = (p1.z - p0.z) * (p2.x - p0.x);
+    let ax_by = (p1.x - p0.x) * (p2.y - p0.y);
+
+    let az_by = (p1.z - p0.z) * (p2.y - p0.y);
+    let ax_bz = (p1.x - p0.x) * (p2.z - p0.z);
+    let ay_bx = (p1.y - p0.y) * (p2.x - p0.x);
+
+    ((ay_bz - az_by) * (ay_bz - az_by)
+        + (az_bx - ax_bz) * (az_bx - ax_bz)
+        + (ax_by - ay_bx) * (ax_by - ay_bx))
+        / 4.0
+}
+
+// The foot and the height, exactly when the base is not zero to 1e-12, the legs are long enough and the foot exists.
+#[total]
+pub fn triangle_decomposition(
+    base_length: Real,
+    left_leg_length: Real,
+    right_leg_length: Real,
+) -> Option<(Real, Real)>
+    ensures { result ≡ specs.triangle_decomposition base_length left_leg_length right_leg_length }
+{
+    if is_zero(base_length) {
+        return None;
+    }
+    let legs = left_leg_length + right_leg_length;
+    let least = base_length + (EFF_ZERO * (ONE + base_length));
+    if legs.is_nan() || least.is_nan() || legs < least {
+        return None;
+    }
+    let (q, height) = apex_foot(base_length, left_leg_length, right_leg_length)?;
+    Some((base_length - q, height))
+}
+
+// The direct formula, or the scaled one exactly when the direct foot is not finite for three finite sides.
+#[total]
+fn apex_foot(base: Real, left: Real, right: Real) -> Option<(Real, Real)>
+    ensures { result ≡ specs.apex_foot base left right }
+{
+    let q = (left * left - right * right - base * base) / (-TWO * base);
+    let longest = base.abs().max(left.abs()).max(right.abs());
+    if !q.is_finite() && longest.is_finite() && [base, left, right].iter().all(|s| s.is_finite()) {
+        let (b, l, r) = (base / longest, left / longest, right / longest);
+        let q = (l * l - r * r - b * b) / (-TWO * b);
+        if q.is_nan() || q.abs() > r {
+            return None;
+        }
+        return Some((q * longest, sqrt(r * r - q * q) * longest));
+    }
+    if q.is_nan() || right.is_nan() || q.abs() > right {
+        return None;
+    }
+    Some((q, sqrt(right * right - q * q)))
+}
+
+// The two diagonals, exactly when the sides have directions that are not parallel and the diagonals are finite.
+#[total]
+pub fn parallelogram_cross_vectors(
+    base: Vec3,
+    side: Vec3,
+    distance_top_to_bottom: Real,
+    distance_between_sides: Real,
+) -> Option<(Vec3, Vec3)>
+    ensures { result ≡ specs.parallelogram base side distance_top_to_bottom distance_between_sides }
+    ensures finite { specs.IfSome (λ r. specs.FiniteV r.0 × specs.FiniteV r.1) result }
+{
+    let base = *base.normalized()?;
+    let side = *side.normalized()?;
+    // the sine as `|base × side|`, which is 0 for parallel units (upstream's
+    // `sin(angle_between)` is `1.2e-16` at `π`)
+    let sine_angle = base.cross(side).length();
+    // parallel sides span no parallelogram (upstream divides by zero)
+    if sine_angle.is_nan() || sine_angle == 0.0 {
+        return None;
+    }
+    let leng_side = distance_top_to_bottom / sine_angle;
+    let leng_bot = distance_between_sides / sine_angle;
+    let low_left_to_up_right = base * leng_bot + side * leng_side;
+    let low_right_to_up_left = side * leng_side - base * leng_bot;
+    (low_left_to_up_right.is_finite() && low_right_to_up_left.is_finite())
+        .then_some((low_left_to_up_right, low_right_to_up_left))
+}

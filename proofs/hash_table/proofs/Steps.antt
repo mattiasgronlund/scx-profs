@@ -1,0 +1,177 @@
+-- The table after `add`, field by field, and what follows from it.
+from RattleGenerated.Prelude use
+    List, None, Ok, Option, Some, [], inl, inr, length, refl, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from Rattle.hash_table.crate.proofs.Adding use first_linked, later_linked, other_walk, second_walk
+from Rattle.hash_table.crate.proofs.Chains use at_last, at_more, keep, one_walk
+from Rattle.hash_table.specs.Contracts use Adds, Bucket, Chain, Held, Linked, Tidy, Walks, facts, gone, in_bucket, second
+from Rattle.hash_table.types use BucketItem, HashTable
+from native.List use get_elem?, length-set, set
+from std.List use map
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub record_of : Option ℕ → Option ℕ → ℕ → ℕ → ℕ → BucketItem
+record_of used next b item id =
+    record { next_used_bucket = used; next_bucket_item = next; bucket_index = Some b; item = Some item; item_id = id; }
+
+abbrev pub pointed : BucketItem → ℕ → BucketItem
+pointed r n = record r { next_bucket_item = Some n }
+
+-- The new table when the bucket b was empty.
+abbrev pub First : HashTable → ℕ → ℕ → ℕ → HashTable → Type 0
+First old item b id new =
+    (get_elem? old.buckets b ≡ Some None) × (new.buckets ≡ set old.buckets b (Some (length old.bucket_items)))
+    × (new.bucket_items ≡ old.bucket_items ++ record_of old.used_buckets None b item id ∷ [])
+    × (new.used_buckets ≡ Some (length old.bucket_items))
+    × (old.used_bucket_count ≤ length old.bucket_items → new.used_bucket_count ≡ suc old.used_bucket_count)
+
+-- The new table when the bucket b had the first record h.
+abbrev pub Later : HashTable → ℕ → ℕ → ℕ → HashTable → Type 0
+Later old item b id new =
+    (h : ℕ) × (get_elem? old.buckets b ≡ Some (Some h)) × (new.buckets ≡ old.buckets)
+    × (new.used_buckets ≡ old.used_buckets) × (new.used_bucket_count ≡ old.used_bucket_count)
+    × (((r : BucketItem) × (get_elem? old.bucket_items h ≡ Some r)
+            × (new.bucket_items ≡ set old.bucket_items h (pointed r (length old.bucket_items))
+                ++ record_of None r.next_bucket_item b item id ∷ []))
+        ⊎ ((get_elem? old.bucket_items h ≡ None) × (new.bucket_items ≡ old.bucket_items ++ record_of None None b item id ∷ [])))
+
+abbrev pub Step : HashTable → ℕ → ℕ → ℕ → HashTable → Type 0
+Step old item b id new =
+    (First old item b id new ⊎ Later old item b id new) × (new.removed_bucket_item_count ≡ old.removed_bucket_item_count)
+
+map_more : {A B : Type 0} (f : A → B) (xs ys : List A) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_more _ [] _ = refl
+map_more f (x ∷ xs) ys = ap (λ l. f x ∷ l) (map_more f xs ys)
+
+map_set : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x y : A) → get_elem? xs i ≡ Some x → f y ≡ f x → map f (set xs i y) ≡ map f xs
+map_set _ [] _ _ _ at _ = absurd grind
+map_set f (z ∷ xs) zero x y at same = λ i. (same ∙ ap f (sym (some-injective z x at))) i ∷ map f xs
+map_set f (z ∷ xs) (suc i) x y at same = ap (λ l. f z ∷ l) (map_set f xs i x y at same)
+
+-- The number of the removed records needs only the buckets of the records.
+gone_of : List (Option ℕ × Option ℕ × ℕ) → ℕ
+gone_of [] = 0
+gone_of (f ∷ rest) = elim f.0 [ Some _ ↦ 0 | None ↦ 1 ] + gone_of rest
+
+gone_map : (all : List BucketItem) → gone_of (map facts all) ≡ gone all
+unfolding gone_of
+gone_map [] = refl
+gone_map (r ∷ all) = ap (λ n. elim r.bucket_index [ Some _ ↦ 0 | None ↦ 1 ] + n) (gone_map all)
+
+gone_one_more : (l : List (Option ℕ × Option ℕ × ℕ)) (b : ℕ) (x : Option ℕ) (y : ℕ) → gone_of (l ++ (Some b, x, y) ∷ []) ≡ gone_of l
+unfolding gone_of
+gone_one_more [] _ _ _ = refl
+gone_one_more (f ∷ l) b x y = ap (λ n. elim f.0 [ Some _ ↦ 0 | None ↦ 1 ] + n) (gone_one_more l b x y)
+cast : {A B : Type 0} → A ≡ B → A → B
+cast is = subst (λ X. X) is
+
+mod _ (old new : HashTable) (item b id : ℕ) (step : Step old item b id new) where
+  same_facts : map facts new.bucket_items ≡ map facts old.bucket_items ++ (Some b, Some item, id) ∷ []
+  same_facts = elim step.0 [
+    | inl first ↦ ap (map facts) first.2 ∙ map_more facts old.bucket_items _
+    | inr later ↦ elim later.5 [
+      | inl (r, at, is) ↦
+        ap (map facts) is ∙ map_more facts (set old.bucket_items later.0 (pointed r (length old.bucket_items))) _
+        ∙ ap (λ l. l ++ (Some b, Some item, id) ∷ []) (map_set facts old.bucket_items later.0 r _ at refl)
+      | inr (_, is) ↦ ap (map facts) is ∙ map_more facts old.bucket_items _
+    ]
+  ]
+
+  same_gone : gone new.bucket_items ≡ gone old.bucket_items
+  same_gone =
+      sym (gone_map new.bucket_items) ∙ ap gone_of same_facts ∙ gone_one_more (map facts old.bucket_items) b (Some item) id
+      ∙ gone_map old.bucket_items
+
+  bucket_there : (head : Option ℕ) × (get_elem? old.buckets b ≡ Some head)
+  bucket_there = elim step.0 [ inl first ↦ (None, first.0) | inr later ↦ (Some later.0, later.1) ]
+
+  -- The table has buckets, so its links are in order.
+  linked_old : Tidy old → Linked old.buckets old.bucket_items old.used_buckets old.used_bucket_count
+  linked_old tidy = elim tidy.0 [
+    | inl it ↦ it
+    | inr broken ↦ absurd (grind only (subst (λ l. get_elem? l b ≡ Some bucket_there.0) broken.0 bucket_there.1))
+  ]
+
+  -- The first record of a bucket is in the table.
+  head_there : Tidy old → (h : ℕ) → get_elem? old.buckets b ≡ Some (Some h) → get_elem? old.bucket_items h ≡ None → ⊥
+  head_there tidy h at none =
+      let was = (linked_old tidy).0 b (Some h) at in
+      let r = head_record in_bucket old.bucket_items h was.0 was.1.0 in
+      absurd (grind only (r.1, none))
+    where
+      head_record : (link : BucketItem → Option ℕ) (all : List BucketItem) (h : ℕ) (l : List ℕ) → Chain link all (Some h) l
+          → (r : BucketItem) × (get_elem? all h ≡ Some r)
+      head_record _ _ _ [] never = absurd never
+      head_record _ _ _ (_ ∷ _) it = (it.0, it.2)
+
+  same_buckets : length new.buckets ≡ length old.buckets
+  same_buckets = elim step.0 [ inl first ↦ ap length first.1 ∙ length-set old.buckets b _ | inr later ↦ ap length later.2 ]
+
+  own_new : Tidy old → (l : List ℕ) → Bucket old b l → Bucket new b (second l (length old.bucket_items))
+  own_new tidy l (head, at, walk) = elim step.0 [
+    | inl first ↦
+      let none : head ≡ None = some-injective head None (sym at ∙ first.0) in
+      let nothing = no_walk l (subst (λ s. Chain in_bucket old.bucket_items s l) none walk) in
+      let rec = record_of old.used_buckets None b item id in
+      (Some (length old.bucket_items),
+          subst (λ m. get_elem? m b ≡ Some (Some (length old.bucket_items))) (sym first.1)
+              (at_set_same old.buckets b _ (at_bound old.buckets b first.0)),
+          subst (λ m. Chain in_bucket new.bucket_items (Some (length old.bucket_items)) (second m (length old.bucket_items))) (sym nothing)
+              (rec, refl, subst (λ m. get_elem? m (length old.bucket_items) ≡ Some rec) (sym first.2) (at_last old.bucket_items rec), tt))
+    | inr later ↦
+      let is : head ≡ Some later.0 = some-injective head _ (sym at ∙ later.1) in
+      elim later.5 [
+        | inl (r, here, all) ↦
+          (Some later.0, ap (λ m. get_elem? m b) later.2 ∙ later.1,
+              subst (λ m. Chain in_bucket m (Some later.0) (second l (length old.bucket_items))) (sym all)
+                  (second_walk old.buckets old.bucket_items old.used_buckets old.used_bucket_count b later.0 r _ _ later.1 here refl refl refl
+                      refl refl (linked_old tidy) l (subst (λ s. Chain in_bucket old.bucket_items s l) is walk)))
+        | inr (none, _) ↦ absurd (head_there tidy later.0 later.1 none)
+      ]
+  ]
+    where
+      no_walk : (l : List ℕ) → Chain in_bucket old.bucket_items None l → l ≡ []
+      no_walk [] _ = refl
+      no_walk (_ ∷ _) never = absurd never
+
+  other_new : Tidy old → (c : ℕ) (l : List ℕ) → (c ≡ b → ⊥) → Bucket old c l → Bucket new c l
+  other_new tidy c l differs (head, at, walk) = elim step.0 [
+    | inl first ↦
+      let rec = record_of old.used_buckets None b item id in
+      (head, ap (λ m. get_elem? m c) first.1 ∙ at_set_other old.buckets b c _ differs ∙ at,
+          subst (λ m. Chain in_bucket m head l) (sym first.2)
+              (keep in_bucket old.bucket_items _ head l (λ i _ r here. (r, at_more old.bucket_items rec i here, refl)) walk))
+    | inr later ↦ elim later.5 [
+      | inl (r, here, all) ↦
+        let was = (linked_old tidy).0 c head at in
+        let one = one_walk in_bucket old.bucket_items head was.0 l was.1.0 walk in
+        (head, ap (λ m. get_elem? m c) later.2 ∙ at,
+            subst (λ m. Chain in_bucket m head l) (sym all)
+                (other_walk old.buckets old.bucket_items old.used_buckets old.used_bucket_count b later.0 r _ _ later.1 here refl refl refl
+                    refl refl (linked_old tidy) c head l differs (subst (Walks in_bucket old.bucket_items head (Held old.bucket_items c)) one was.1)))
+      | inr (none, _) ↦ absurd (head_there tidy later.0 later.1 none)
+    ]
+  ]
+
+  pub step_adds : Adds old item b id new (Ok tt)
+  step_adds = (at_bound old.buckets b bucket_there.1, same_buckets, same_facts, λ tidy. (own_new tidy, other_new tidy))
+
+  pub step_tidy : Tidy old → Tidy new
+  step_tidy tidy =
+      let it = linked_old tidy in
+      (inl (elim step.0 [
+              | inl (empty, buckets, all, used, count) ↦
+                cast (λ i. Linked (sym buckets i) (sym all i) (sym used i) new.used_bucket_count)
+                    (first_linked old.buckets old.bucket_items old.used_buckets old.used_bucket_count b
+                        (record_of old.used_buckets None b item id) empty refl refl refl it new.used_bucket_count (count it.1.3))
+              | inr (h, full, buckets, used, count, records) ↦ elim records [
+                | inl (r, here, all) ↦
+                  cast (λ i. Linked (sym buckets i) (sym all i) (sym used i) (sym count i))
+                      (later_linked old.buckets old.bucket_items old.used_buckets old.used_bucket_count b h r _ _ full here refl refl refl
+                          refl refl it)
+                | inr (none, _) ↦ absurd (head_there tidy h full none)
+              ]
+          ]),
+          step.1 ∙ tidy.1 ∙ sym same_gone)

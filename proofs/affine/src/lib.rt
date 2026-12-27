@@ -1,0 +1,409 @@
+//! Affine maps and frames: the parts of `crates/scx-num/src/math.rs` and
+//! `crates/scx-num/src/frame.rs` that `crates/scx-algo` uses.
+//!
+//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the formulas of float operations.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use errors::{ErrorKind, Invalid, NumError};
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+type Real = MaybeNan<f64>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Affine {
+    axes: [Vec3; 3],
+    shift: Vec3,
+}
+
+impl Default for Affine {
+    ghost is_default = { λ r. r ≡ specs.identity };
+
+    #[total]
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+const ONE: Real = 1.0;
+
+const OP_MAPS: &str = "math::Affine";
+
+impl Affine {
+    pub const IDENTITY: Self = Self {
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        shift: Vec3::ZERO,
+    };
+
+    #[total]
+    pub const fn translation(d: Vec3) -> Self
+        ensures { result ≡ specs.translation d }
+    {
+        Self {
+            axes: Self::IDENTITY.axes,
+            shift: d,
+        }
+    }
+
+    #[total]
+    pub const fn from_axes(x: Vec3, y: Vec3, z: Vec3, origin: Point3) -> Self
+        ensures { result ≡ specs.columns x y z (specs.vector_of origin) }
+    {
+        Self {
+            axes: [x, y, z],
+            shift: Vec3::new(origin.x, origin.y, origin.z),
+        }
+    }
+
+    #[total]
+    fn about(fixed: Point3, x: Vec3, y: Vec3, z: Vec3) -> Self
+        ensures { result ≡ specs.about fixed x y z }
+    {
+        let shift = |f: Vec3| -> Vec3
+            ensures { result ≡ specs.shift_of f x.now y.now z.now }
+        {
+            f - (x * f.x + y * f.y + z * f.z)
+        };
+        let near = shift(fixed.to_vec());
+        let t = if near.is_finite() {
+            near
+        } else {
+            shift(fixed.to_vec() * 0.125) * 8.0
+        };
+        Self::from_axes(x, y, z, t.to_point())
+    }
+
+    #[total]
+    pub fn rotation(point: Point3, axis: Vec3, angle: Real) -> errors::Result<Self>
+        // The turn, or which of the three tests refuses it.
+        ensures {
+            elim result [
+                | Ok m ↦ specs.IsTurn point axis angle m × (specs.all_finite m ≡ true)
+                | Err e ↦ specs.RotationFails point axis angle e
+            ]
+        }
+        // Each entry of the turn is finite.
+        ensures finite_fields { elim result [ | Ok m ↦ specs.FiniteA m | Err _ ↦ Unit ] }
+    {
+        if !(point.is_finite() && axis.is_finite() && angle.is_finite()) {
+            return Err(NumError::invalid_input(OP_MAPS, Invalid::NotFinite));
+        }
+        let k = axis
+            .normalized()
+            .ok_or(NumError::invalid_input(OP_MAPS, Invalid::ZeroLength))?;
+        let (s, c) = sin_cos(angle);
+        let v = ONE - c;
+        let (x, y, z) = (k.x, k.y, k.z);
+        Self::about(
+            point,
+            Vec3::new(c + x * x * v, x * y * v + z * s, x * z * v - y * s),
+            Vec3::new(x * y * v - z * s, c + y * y * v, y * z * v + x * s),
+            Vec3::new(x * z * v + y * s, y * z * v - x * s, c + z * z * v),
+        )
+        .represented()
+    }
+
+    #[total]
+    fn represented(self) -> errors::Result<Self>
+        ensures {
+            elim result [
+                | Ok m ↦ (m ≡ self) × (specs.all_finite self ≡ true)
+                | Err e ↦ specs.Refuses specs.Unrepresentable e × (specs.all_finite self ≡ false)
+            ]
+        }
+    {
+        if self.is_finite() {
+            Ok(self)
+        } else {
+            Err(NumError::invalid_input(
+                OP_MAPS,
+                Invalid::Unrepresentable,
+            ))
+        }
+    }
+
+    #[total]
+    pub const fn x_axis(&self) -> Vec3
+        ensures { result ≡ specs.first self.now }
+    {
+        self.axes[0]
+    }
+
+    #[total]
+    pub const fn y_axis(&self) -> Vec3
+        ensures { result ≡ specs.second self.now }
+    {
+        self.axes[1]
+    }
+
+    #[total]
+    pub const fn z_axis(&self) -> Vec3
+        ensures { result ≡ specs.third self.now }
+    {
+        self.axes[2]
+    }
+
+    #[total]
+    pub const fn translation_part(&self) -> Vec3
+        ensures { result ≡ self.now.shift }
+    {
+        self.shift
+    }
+
+    #[total]
+    pub fn is_finite(&self) -> bool
+        ensures { result ≡ specs.all_finite self.now }
+        ensures means { result ≡ true ↔ specs.FiniteA self.now }
+    {
+        self.axes.iter().all(|a| a.is_finite()) && self.shift.is_finite()
+    }
+
+    #[total]
+    pub fn is_rigid(&self, axis_tol: Real) -> bool
+        ensures { result ≡ specs.is_rigid self.now axis_tol }
+        // The inequalities that are true for a rigid map.
+        ensures means { result ≡ true → specs.Rigid self.now axis_tol }
+    {
+        let [a, b, c] = self.axes;
+        axis_tol.is_finite()
+            && axis_tol > 0.0
+            && self.is_finite()
+            && self
+                .axes
+                .iter()
+                .all(|v| (v.length() - 1.0).abs() < axis_tol)
+            && a.dot(b).abs() < axis_tol
+            && b.dot(c).abs() < axis_tol
+            && c.dot(a).abs() < axis_tol
+    }
+
+    #[total]
+    pub fn apply(&self, p: Point3) -> Point3
+        ensures { result ≡ specs.apply self.now p }
+    {
+        let ([tx, ty, tz], td) = (self.axes, self.shift);
+        Point3::new(
+            td.x + p.x * tx.x + p.y * ty.x + p.z * tz.x,
+            td.y + p.x * tx.y + p.y * ty.y + p.z * tz.y,
+            td.z + p.x * tx.z + p.y * ty.z + p.z * tz.z,
+        )
+    }
+
+    #[total]
+    pub fn apply_vec(&self, v: Vec3) -> Vec3
+        ensures { result ≡ specs.apply_vec self.now v }
+    {
+        let [tx, ty, tz] = self.axes;
+        Vec3::new(
+            v.x * tx.x + v.y * ty.x + v.z * tz.x,
+            v.x * tx.y + v.y * ty.y + v.z * tz.y,
+            v.x * tx.z + v.y * ty.z + v.z * tz.z,
+        )
+    }
+}
+
+impl core::ops::Mul for Affine {
+    type Output = Self;
+
+    ghost gives = { λ outer inner r. r ≡ specs.composed outer inner };
+
+    #[total]
+    fn mul(self, inner: Self) -> Self {
+        Self {
+            axes: inner.axes.map(|a| self.apply_vec(a)),
+            shift: self.apply_vec(inner.shift) + self.shift,
+        }
+    }
+}
+
+/// `fmath::sin_cos` for a `Real`.
+#[total]
+fn sin_cos(x: Real) -> (Real, Real)
+    ensures { specs.IsSin x result.0 × specs.IsCos x result.1 }
+{
+    let (s, c) = fmath_trig::sin_cos(f64::from_bits(x.to_bits()));
+    (MaybeNan::new(f64::from_bits(s.to_bits())), MaybeNan::new(f64::from_bits(c.to_bits())))
+}
+
+pub const AXIS_TOLERANCE: Real = 1.7763568394002505e-15;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FrameError {
+    NotFinite,
+    NotUnit {
+        axis: FrameAxis,
+        length_squared: Real,
+    },
+    NotSquare {
+        dot: Real,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameAxis {
+    X,
+    Z,
+}
+
+impl FrameError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.Refused }
+    {
+        ErrorKind::Refused
+    }
+}
+
+#[total]
+fn unit(axis: FrameAxis, length_squared: Real) -> Result<(), FrameError>
+    ensures {
+        elim result [
+            | Ok _ ↦ specs.is_near_one length_squared ≡ true
+            | Err e ↦ (specs.is_near_one length_squared ≡ false) × (e ≡ types.FrameError.NotUnit axis length_squared)
+        ]
+    }
+{
+    if (length_squared - 1.0).abs() <= AXIS_TOLERANCE {
+        Ok(())
+    } else {
+        Err(FrameError::NotUnit {
+            axis,
+            length_squared,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Frame {
+    origin: Point3,
+    x: UnitVec3,
+    z: UnitVec3,
+}
+
+impl Frame {
+    pub const WORLD: Self = Self {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        x: UnitVec3::X,
+        z: UnitVec3::Z,
+    };
+
+    #[total]
+    pub fn new(origin: Point3, z: Vec3, x_hint: Vec3) -> Option<Self>
+        // `None` exactly for an origin that is not finite, for a vector without a direction and for a hint along `z`.
+        ensures {
+            elim result [
+                | Some f ↦ (specs.makes_frame origin z x_hint ≡ true)
+                    × specs.FrameOf f origin (specs.x_toward z x_hint) (specs.unit z)
+                | None ↦ specs.makes_frame origin z x_hint ≡ false
+            ]
+        }
+        // The origin and the axes are finite. The squares of the lengths of the axes are within 2^-49 of 1, and the exact
+        // dot product of the axes is within 5 / 2^52 of 0.
+        ensures sizes { elim result [ | Some f ↦ specs.GoodFrame f | None ↦ Unit ] }
+    {
+        if !(origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite()) {
+            return None;
+        }
+        // `MakeUnitOrthoVectors(z, x_hint)` without its arbitrary pick: y = z × x_hint made
+        // unit, then x = y × z.
+        let [z, x, _] = z.unit_ortho_toward(x_hint)?;
+        Some(Self { origin, x, z })
+    }
+
+    #[total]
+    pub fn from_axes(origin: Point3, x: Vec3, z: Vec3) -> Result<Self, FrameError>
+        // The axes to the bit, or the first test that fails, in the order of the code.
+        ensures {
+            elim result [
+                | Ok f ↦ (specs.axes_error origin x z ≡ None) × specs.FrameOf f origin x z
+                | Err e ↦ specs.axes_error origin x z ≡ Some e
+            ]
+        }
+        // The origin and the axes of the frame are finite.
+        ensures finite_fields {
+            elim result [ | Ok _ ↦ specs.FiniteP origin × specs.FiniteV x × specs.FiniteV z | Err _ ↦ Unit ]
+        }
+    {
+        if !(origin.is_finite() && x.is_finite() && z.is_finite()) {
+            return Err(FrameError::NotFinite);
+        }
+        // The same sums as `transformed`'s exact path, so every frame it keeps passes.
+        unit(FrameAxis::X, x.length_squared())?;
+        unit(FrameAxis::Z, z.length_squared())?;
+        let dot = x.dot(z);
+        if dot.abs() > AXIS_TOLERANCE {
+            return Err(FrameError::NotSquare { dot });
+        }
+        Ok(Self {
+            origin,
+            x: UnitVec3::kept(x),
+            z: UnitVec3::kept(z),
+        })
+    }
+
+    #[total]
+    pub const fn origin(&self) -> Point3
+        ensures { result ≡ self.now.origin }
+    {
+        self.origin
+    }
+
+    #[total]
+    pub const fn x(&self) -> UnitVec3
+        ensures { result ≡ self.now.x }
+    {
+        self.x
+    }
+
+    #[total]
+    pub fn y(&self) -> UnitVec3
+        ensures { result.field-0 ≡ specs.y_of self.now }
+    {
+        self.z.cross_square(self.x)
+    }
+
+    #[total]
+    pub const fn z(&self) -> UnitVec3
+        ensures { result ≡ self.now.z }
+    {
+        self.z
+    }
+
+    #[total]
+    pub fn to_world(&self, local: Point3) -> Point3
+        ensures { result ≡ specs.moved self.now.origin (specs.dir_to_world self.now (specs.vector_of local)) }
+    {
+        self.origin + self.dir_to_world(local.to_vec())
+    }
+
+    #[total]
+    pub fn dir_to_world(&self, local: Vec3) -> Vec3
+        ensures { result ≡ specs.dir_to_world self.now local }
+    {
+        *self.x * local.x + *self.y() * local.y + *self.z * local.z
+    }
+
+    #[total]
+    pub fn to_local(&self, p: Point3) -> Point3
+        ensures { result ≡ specs.point_of (specs.dir_to_local self.now (specs.gap p self.now.origin)) }
+    {
+        self.dir_to_local(p - self.origin).to_point()
+    }
+
+    #[total]
+    pub fn dir_to_local(&self, v: Vec3) -> Vec3
+        ensures { result ≡ specs.dir_to_local self.now v }
+    {
+        Vec3::new(v.dot(*self.x), v.dot(*self.y()), v.dot(*self.z))
+    }
+
+    #[total]
+    pub fn to_affine(&self) -> Affine
+        ensures { result ≡ specs.to_affine self.now }
+    {
+        Affine::from_axes(*self.x, *self.y(), *self.z, self.origin)
+    }
+}
