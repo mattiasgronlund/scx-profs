@@ -56,9 +56,9 @@ UNIT = Unit(
     complete=("flat_face",),
     not_proved=(
         "The distance from the exact geometry for coordinates above 2^988: for 1e308 and -1e308 the difference is infinite. Also the"
-        " distance of the gap, the height test and the motion for normals that are not unit vectors: `flush_gap` makes the two normals unit"
-        " only for its test, and it measures the height with the axis of the target as it is.",
+        " distance of the gap, the height test and the motion for a `UnitVec3` whose exact square is more than 2^-48 from 1."
+        " `UnitVec3::checked` takes no such vector (`checked` in `proofs/Facing.antt`).",
         "The test of `flush_gap` for a `facing` that is not 0: the formula is proved, and not the exact angle. For a `facing` of 0 the exact"
-        " angle is proved for each length from 1e-12 to about 1e154, which includes all that `UnitVec3::checked` takes.",
+        " angle is proved for each length from 1e-12 to about 1e154.",
     ),
 )
