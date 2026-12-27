@@ -1,0 +1,209 @@
+-- The integral of a constant.
+--
+-- If the callback gives the same value c at each place, the result of a quadrature is c times the length of the range, but
+-- for the rounding of each step and of each place. The fifth-order weights have the sum 1, so the table adds no error.
+from Prim.Native.Nat use ℕ, suc, zero as none_yet, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
+from Rattle.ode.specs.Contracts use Estimated, Placed, are_same, end_of, if_true, int, zero, ◌⊕◌, ◌⊖◌
+from Rattle.ode.specs.Lemmas.Arrives use Arrived, arrived, first_false, last_fits, own_size
+from Rattle.ode.specs.Lemmas.Parts use size_of_product, 𝔲
+from Rattle.ode.specs.Lemmas.Reaches use inputs_finite, sub_value
+from Rattle.ode.specs.Lemmas.Results use add_rounds, rounds
+from Rattle.ode.specs.Lemmas.Sums use Reached, Step, all_gains, all_losses, exactly, gain, one_zero, reached, steps
+from Rattle.ode.specs.Lemmas.Tables use dot, fifth_order
+from Rattle.ode.specs.Run use Integrand, Quadrated, Trial, Turns, quadrature_system
+from Rattle.ode.types use CashKarp, OdeIntegrator, Quadrature-Type
+from RattleFloats.Ieee use Float, binary64, eq, fits
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Ok, Result
+from native.List use length, replicate, set
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The samples of a step
+
+placed_one : (j : ℕ) (row : List Float) (a : Float) (after : List (List Float)) → Placed j (row ∷ []) (a ∷ []) after → after ≡ set row j a ∷ []
+placed_one j row a [] h = absurd h
+placed_one j row a (t ∷ []) (is, _) = ap (λ z. z ∷ []) is
+placed_one j row a (t ∷ _ ∷ _) (_, h) = absurd h
+
+abbrev six : (a0 a1 a2 a3 a4 a5 : Float) → List Float
+six a0 a1 a2 a3 a4 a5 = a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ []
+
+no_samples : replicate 1 (replicate 6 zero) ≡ six zero zero zero zero zero zero ∷ []
+unfolding replicate
+no_samples = refl
+
+-- The weights have the sum 1.
+same_dot : (a0 a1 a2 a3 a4 a5 : Float) (c : ℚ) → val a0 ≡ c → val a2 ≡ c → val a3 ≡ c → val a5 ≡ c
+    → dot fifth_order (exactly (six a0 a1 a2 a3 a4 a5)) ≡ c
+same_dot a0 a1 a2 a3 a4 a5 c h0 h2 h3 h5 = lin (h0 & h2 & h3 & h5) (reify atom) unfold follows in tt
+
+-- Each value that the callback gives is c.
+abbrev pub Always {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) → ℚ → Type ℓ
+Always {E} {F} post c = (f : F) (t v : Float) (f' : F) → post f t (Ok v) f' → val v ≡ c
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (c : ℚ) (always : Always post c) where
+  one_given : (f : F) (t : Float) (a : List Float) (f' : F) → (value : Float) × post f t (Ok value) f' × (a ≡ value ∷ [])
+      → (v : Float) × (a ≡ v ∷ []) × (val v ≡ c)
+  one_given f t a f' (v, gives, is) = (v, is, always f t v f' gives)
+
+  -- An evaluation puts one more value at its place.
+  put : (j : ℕ) (row : List Float) (s after : List (List Float)) (a : List Float) (v : Float) → s ≡ row ∷ [] → a ≡ v ∷ [] → Placed j s a after
+      → after ≡ set row j v ∷ []
+  put j row s after a v s_is a_is placed =
+      placed_one j row v after (subst (λ a. Placed j (row ∷ []) a after) a_is (subst (λ s. Placed j s a after) s_is placed))
+
+  same_samples : (y dydx : List Float) (x h end : Float) (f0 fd f f' : F) (ck : CashKarp) (x0 : Float)
+      → ((value : Float) × post f0 x0 (Ok value) fd × (dydx ≡ value ∷ [])) → Estimated (Integrand post) y dydx x h end f f' (Ok ck)
+      → (row : List Float) × (ck.samples ≡ row ∷ []) × (dot fifth_order (exactly row) ≡ c)
+  same_samples y dydx x h end f0 fd f f' ck x0 first
+      (s1, s2, s3, s4, s5, f1, f2, f3, f4, p0, (a1, g1, _, p1), (a2, g2, _, p2), (a3, g3, _, p3), (a4, g4, _, p4), (a5, g5, _, p5), _, _, _, _) =
+      let (d, d_is, dc) = one_given f0 x0 dydx fd first in
+      let (v1, i1, _) = one_given _ _ a1 _ g1 in
+      let (v2, i2, c2) = one_given _ _ a2 _ g2 in
+      let (v3, i3, c3) = one_given _ _ a3 _ g3 in
+      let (v4, i4, _) = one_given _ _ a4 _ g4 in
+      let (v5, i5, c5) = one_given _ _ a5 _ g5 in
+      let r1 : s1 ≡ six d zero zero zero zero zero ∷ [] =
+        put 0 _ _ s1 dydx d no_samples d_is (subst (λ a. Placed 0 (replicate (length a) (replicate 6 zero)) dydx s1) d_is p0) in
+      let r2 : s2 ≡ six d v1 zero zero zero zero ∷ [] = put 1 _ s1 s2 a1 v1 r1 i1 p1 in
+      let r3 : s3 ≡ six d v1 v2 zero zero zero ∷ [] = put 2 _ s2 s3 a2 v2 r2 i2 p2 in
+      let r4 : s4 ≡ six d v1 v2 v3 zero zero ∷ [] = put 3 _ s3 s4 a3 v3 r3 i3 p3 in
+      let r5 : s5 ≡ six d v1 v2 v3 v4 zero ∷ [] = put 4 _ s4 s5 a4 v4 r4 i4 p4 in
+      let r6 : ck.samples ≡ six d v1 v2 v3 v4 v5 ∷ [] = put 5 _ s5 ck.samples a5 v5 r5 i5 p5 in
+      (six d v1 v2 v3 v4 v5, r6, same_dot d v1 v2 v3 v4 v5 c dc c2 c3 c5)
+
+-- ---- The places
+
+-- What the rounding of one place can miss
+abbrev pub slip : (from to h : Float) → ℚ
+slip from to h = 𝔲 * (Q.abs (val from) + Q.abs (val to) + Q.abs (val h)) + tiny
+
+-- The sum of the lengths of the steps
+abbrev pub all_lengths : List Step → ℚ
+all_lengths [] = 𝟘
+all_lengths ((h, _, _) ∷ others) = val h + all_lengths others
+
+added_place : (x h : Float) → IsFinite x → IsFinite h → IsFinite (x ⊕ h) → val (x ⊕ h) - val x - val h ≤± slip x (x ⊕ h) h
+added_place x h x_is h_is is =
+    let (a₀, a₁) = own_size (val x) in
+    let (b₀, b₁) = own_size (val h) in
+    let more = abs_nonneg ℚ_algebra (val (x ⊕ h)) in
+    let (l, u) = (add_rounds x h is).0 (Q.abs (val x) + Q.abs (val h))
+      (lin (a₀ & b₀) (reify atom) unfold follows in tt, lin (a₁ & b₁) (reify atom) unfold follows in tt) in
+    (lin (l & more) (reify atom) unfold follows in tt, lin (u & more) (reify atom) unfold follows in tt)
+
+last_place : (x x2 : Float) → IsFinite x → IsFinite x2 → IsFinite (x2 ⊖ x) → val x2 - val x - val (x2 ⊖ x) ≤± slip x x2 (x2 ⊖ x)
+last_place x x2 x_is x2_is is =
+    let (a₀, a₁) = own_size (val x) in
+    let (b₀, b₁) = own_size (val x2) in
+    let more = abs_nonneg ℚ_algebra (val (x2 ⊖ x)) in
+    let (l, u) = (rounds (val x2 - val x)).0 (Q.abs (val x) + Q.abs (val x2))
+      (lin (a₁ & b₀) (reify atom) unfold follows in tt, lin (a₀ & b₁) (reify atom) unfold follows in tt) in
+    let is = sub_value x2 x x2_is x_is is in
+    (lin (u & is & more) (reify atom) unfold follows in tt, lin (l & is & more) (reify atom) unfold follows in tt)
+
+-- The same length, by its value
+same_length : (x to h h' : Float) → val h ≡ val h' → val to - val x - val h ≤± slip x to h → val to - val x - val h' ≤± slip x to h'
+same_length x to h h' same moved = subst (λ z. val to - val x - z ≤± 𝔲 * (Q.abs (val x) + Q.abs (val to) + Q.abs z) + tiny) same moved
+
+one_move : (x1 x2 x plan h end taken : Float) → IsFinite x → IsFinite h → IsFinite end → IsFinite taken → IsFinite (end_of x h end taken)
+    → Trial x1 x2 x plan h end → val (end_of x h end taken) - val x - val taken ≤± slip x (end_of x h end taken) taken
+one_move x1 x2 x plan h end taken x_is h_is end_is taken_is to_is trial = by_test (eq taken h) refl to_is
+  where
+    planned : (b : Bool) → if_true b ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan)) → val end - val x - val h ≤± slip x end h
+    planned true (h_from, end_from) =
+        subst (λ e. val e - val x - val h ≤± slip x e h) (sym end_from)
+          (subst (λ k. val x2 - val x - val k ≤± slip x x2 k) (sym h_from) (last_place x x2 x_is (subst IsFinite end_from end_is) (subst IsFinite h_from h_is)))
+    planned false (h_from, end_from) =
+        subst (λ e. val e - val x - val h ≤± slip x e h) (sym end_from)
+          (subst (λ k. val (x ⊕ plan) - val x - val k ≤± slip x (x ⊕ plan) k) (sym h_from)
+            (added_place x plan x_is (subst IsFinite h_from h_is) (subst IsFinite end_from end_is)))
+    by_test : (b : Bool) → eq taken h ≡ b → IsFinite (cond b end (x ⊕ taken))
+        → val (cond b end (x ⊕ taken)) - val x - val taken ≤± slip x (cond b end (x ⊕ taken)) taken
+    by_test true same _ = same_length x end h taken (sym ((eq_iff taken h taken_is h_is).0 (T_of_true _ same))) (planned _ trial)
+    by_test false _ is = added_place x taken x_is taken_is is
+
+-- ---- The whole run
+
+spread : (h c sum : ℚ) → h * c + c * sum ≡ c * (h + sum)
+spread h c sum = lin (abs_nonneg ℚ_algebra 𝟘) (reify atom) unfold follows in tt
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (self : OdeIntegrator) (x1 x2 : Float) (start : F) where
+  -- What the rounding of all places can miss
+  abbrev pub all_slips : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns (Integrand post) self 1 x1 x2 start n x plan y debt f → ℚ
+  all_slips none_yet x plan y debt f _ = 𝟘
+  all_slips (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
+      let (_, _, _, _, step, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = last in
+      slip x0 x step.taken + all_slips n x0 plan0 y0 debt0 f0 before
+
+  travelled : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns (Integrand post) self 1 x1 x2 start n x plan y debt f) → IsFinite x
+      → val x - val x1 - all_lengths (steps (Integrand post) self x1 x2 start n x plan y debt f all) ≤± all_slips n x plan y debt f all
+  travelled none_yet x plan y debt f same _ =
+      let at : val x ≡ val x1 = ap val same.lower.0 in
+      (lin at (reify atom) unfold follows in tt, lin at (reify atom) unfold follows in tt)
+  travelled (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) x_is =
+      let (dydx, _, h, end, step, scale, _, _, _, trial, accepts, _, _, _, _, x_from, _, _, _) = last in
+      let (_, _, _, _, _, _, inputs, _, _, _, _, at, taken_good, _, _, _, _) = accepts in
+      let (x0_is, h_is, end_is) = inputs_finite y0 dydx x0 h end self.accuracy scale inputs in
+      let from = x_from ∙ at in
+      let taken_is = T_of_true _ taken_good in
+      let (l, u) = subst (λ z. val z - val x0 - val step.taken ≤± slip x0 z step.taken) (sym from)
+        (one_move x1 x2 x0 plan0 h end step.taken x0_is h_is end_is taken_is (subst IsFinite from x_is) trial) in
+      let (r₀, r₁) = travelled n x0 plan0 y0 debt0 f0 before x0_is in
+      (lin (l & r₀) (reify atom) unfold follows in tt, lin (u & r₁) (reify atom) unfold follows in tt)
+
+  gains_are : (c : ℚ) → Always post c → (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns (Integrand post) self 1 x1 x2 start n x plan y debt f)
+      → all_gains (steps (Integrand post) self x1 x2 start n x plan y debt f all) ≡ c * all_lengths (steps (Integrand post) self x1 x2 start n x plan y debt f all)
+  gains_are c always none_yet x plan y debt f _ = lin (abs_nonneg ℚ_algebra 𝟘) (reify atom) unfold follows in tt
+  gains_are c always (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, last) =
+      let (dydx, f1, h, end, step, _, _, called, _, _, accepts, _, _, _, _, _, _, _, _) = last in
+      let (_, f2, ck, _, _, _, _, _, _, tried, _, _, _, _, _, _, _) = accepts in
+      let (row, samples, sum) = same_samples post c always y0 dydx x0 step.taken _ f0 f1 f2 f ck x0 called tried.0 in
+      let done = steps (Integrand post) self x1 x2 start n x0 plan0 y0 debt0 f0 before in
+      let one : gain (step.taken, y0, ck.samples) ≡ val step.taken * c =
+        ap (λ s. gain (step.taken, y0, s)) samples ∙ ap (λ z. val step.taken * z) sum in
+      let rest = gains_are c always n x0 plan0 y0 debt0 f0 before in
+      ap₂ (λ a b. a + b) one rest ∙ spread (val step.taken) c (all_lengths done)
+
+-- The result for a constant c. It is 0 for a range without a length. If not, it is c * (b - a), but for three terms: what
+-- the rounding of the steps loses, and |c| times what the rounding of the places and the gap at the end miss.
+pub constant_integral {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (value : Float) (c : ℚ) → T (fits binary64 b) → Always post c
+    → Quadrated post passes self a b start (Ok value)
+    → (value ≡ int 0)
+      ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (last : F)
+        × (all : Turns (Integrand post) (quadrature_system self a b) 1 a b start n x plan y debt last)
+        × (n ≤ℕ 10000) × Arrived x a b
+        × (val value - c * (val b - val a)
+          ≤± all_losses (steps (Integrand post) (quadrature_system self a b) a b start n x plan y debt last all)
+            + Q.abs c * (all_slips post (quadrature_system self a b) a b start n x plan y debt last all + (2 ^ 41) // 1 * tiny)))
+constant_integral post passes self a b start value c b_fits always (inl (_, nothing)) = inl nothing
+constant_integral post passes self a b start value c b_fits always (inr (solution, inl (_, zeros, _), is)) = inl (grind only (zeros, is, one_zero))
+constant_integral post passes self a b start value c b_fits always
+    (inr (solution, inr (n, x, plan, debt, last, all, _, _, _, some, few, _, _, _, none, _, range), is)) =
+    let system = quadrature_system self a b in
+    let done = steps (Integrand post) system a b start n x plan solution.values debt last all in
+    let end = arrived x a b (last_fits (Integrand post) system 1 a b start b_fits n x plan solution.values debt last all some) b_fits none
+      (first_false (are_same a b) _ range) in
+    let (l, u) = subst (λ v. Reached v done) is (reached (Integrand post) system a b start n x plan solution.values debt last all) in
+    let (m₀, m₁) = travelled post system a b start n x plan solution.values debt last all end.0 in
+    let (g₀, g₁) = own_size (val x - val b) in
+    let slips = all_slips post system a b start n x plan solution.values debt last all in
+    let far : (val b - val a) - all_lengths done ≤± slips + (2 ^ 41) // 1 * tiny =
+      ( lin (m₀ & g₁ & end.4) (reify atom) unfold follows in tt, lin (m₁ & g₀ & end.4) (reify atom) unfold follows in tt ) in
+    let (p₀, p₁) = size_of_product c ((val b - val a) - all_lengths done) _ _ (own_size c) far in
+    let gains = gains_are post system a b start c always n x plan solution.values debt last all in
+    inr (n, x, plan, solution.values, debt, last, all, few, end,
+      ( lin (l & p₁ & gains) (reify atom) unfold follows in tt, lin (u & p₀ & gains) (reify atom) unfold follows in tt ))
