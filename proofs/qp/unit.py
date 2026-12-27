@@ -44,6 +44,8 @@ UNIT = Unit(
         "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite.",
         "`Infeasible { proven: true }`: only the test of the code on doubles, with the limit 1e-9. It does not say that no `y`"
         " meets the rows. The law `NoneMeets` is for exact numbers and for a row that is exactly the combination.",
+        "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
+        " `J` passes the trial.",
         "`Infeasible { proven: false }`: nothing about the rows.",
         "The factor, `J` and the start are the formulas of the code on doubles. That the formulas give `L L' = G` and the"
         " minimum on exact numbers has no law here.",
