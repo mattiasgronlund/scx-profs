@@ -1,0 +1,205 @@
+-- Loops that go through two strings of limbs at the same time.
+from RattleGenerated.Prelude use ThisTarget
+mod Rows ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_or, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Clone use Appends, AreClones, Equal, or_itself
+from Rattle.core.specs.Traits.Iterator use Chaining, Chains, Fuses, IfPresent, Lifted, Repeats, Steps, YieldsFirstRef, Zipping, Zips
+from Rattle.rational.crate.proofs.Amounts use amount-append, amount-zeros, weight-add
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.rational.crate.proofs.Forms use big_whole, joined, no_limb
+from Rattle.rational.types use Big, BigUint, Small
+from native.Bool use eqb
+from Rattle.rational.crate.proofs.Shifts use limb_parts
+from Rattle.rational.specs.Contracts use Gives, HasBits, Is, IsDifference, IsLimbs, bit
+from Rattle.rational.specs.Value use Sound, amount, whole
+from RattleOwnership.References use RefValue
+from native.Bits use bit_or_comm, log2_self-le, lt-log2_self, mul-two-pow-bit_or
+from native.List use length, length-append, length-replicate, replicate, take
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, mod-lt, mul-le-mul, mul-le-mul_left, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The limbs that the first part of a chain still has
+abbrev pub ahead : {S : Type 0} → Chaining (List ℕ) S → List ℕ
+ahead c = elim c.first [ some l ↦ l | none ↦ [] ]
+
+mod _ {ℓ} where
+  abbrev pub Near : Steps {ℓ} (List ℕ) (RefValue ℕ)
+  Near = Lifted YieldsFirstRef
+
+  -- The first part of a chain gave this.
+  near_gives : (f f' : Option (List ℕ)) (y : RefValue ℕ) → Fuses Near f (some y) f'
+      → elim f [ some l ↦ l | none ↦ [] ] ≡ y.now ∷ elim f' [ some l ↦ l | none ↦ [] ]
+  near_gives none f' y step = absurd (grind only (step.lower))
+  near_gives (some l) f' y (next, step, is) =
+      step.lower ∙ ap (λ o. y.now ∷ elim o [ some l ↦ l | none ↦ [] ]) (sym is)
+
+  near_ends : (f f' : Option (List ℕ)) → Fuses Near f none f'
+      → (elim f [ some l ↦ l | none ↦ [] ] ≡ []) × (elim f' [ some l ↦ l | none ↦ [] ] ≡ [])
+  near_ends none f' step = (refl, ap (λ o. elim o [ some l ↦ l | none ↦ [] ]) step.lower.1)
+  near_ends (some l) f' (next, step, is) = (step.lower.0, ap (λ o. elim o [ some l ↦ l | none ↦ [] ]) is)
+
+  -- One limb from a chain with zeros behind it
+  pub next_or_zero : (c c' : Chaining (List ℕ) (RefValue ℕ)) (y : RefValue ℕ)
+      → c.second ≡ some (record { now = 0 })
+      → Chains {ℓ} Near (Lifted (Repeats Equal)) c (some y) c'
+      → (c'.second ≡ c.second) × ((ahead c ≡ y.now ∷ ahead c') ⊎ ((ahead c ≡ []) × (y.now ≡ 0) × (ahead c' ≡ [])))
+  next_or_zero c c' y zeros (inl (_, step, same)) = (same, inl (near_gives c.first c'.first y step))
+  next_or_zero c c' y zeros (inr (step, far)) =
+      let (gone, gone') = near_ends c.first c'.first step in
+      let (next, given, is) = subst (λ s. IfPresent {ℓ} (Lifted (Repeats Equal)) s (some y) c'.second) zeros far in
+      (is ∙ ap (λ s. some s) given.lower.1 ∙ sym zeros, inr (gone, ap (λ r. r.now) given.lower.0, gone'))
+
+  pub never_ends : (c c' : Chaining (List ℕ) (RefValue ℕ)) → c.second ≡ some (record { now = 0 })
+      → Chains {ℓ} Near (Lifted (Repeats Equal)) c none c' → ⊥
+  never_ends c c' zeros (inl (so, _, _)) = so refl
+  never_ends c c' zeros (inr (_, far)) =
+      let (_, given, _) = subst (λ s. IfPresent {ℓ} (Lifted (Repeats Equal)) s none c'.second) zeros far in
+      given.lower
+
+-- A limb behind a string
+pub pushed : (l l' : List ℕ) (x : ℕ) → l' ≡ l ++ (x ∷ [])
+    → (amount l' ≡ amount l + 2 ^ (64 * length l) * x) × (2 ^ (64 * length l') ≡ 2 ^ (64 * length l) * 2 ^ 64)
+pushed l l' x is =
+    (ap amount is ∙ amount-append l (x ∷ []) ∙ omega only,
+     ap (λ m. 2 ^ (64 * length m)) is ∙ ap (λ n. 2 ^ (64 * n)) (length-append l (x ∷ [])) ∙ weight-add (length l) 1)
+
+-- The two parts of a limb that moves to the left
+pub left_parts : (b x below : ℕ) → 0 < b → b < 64 → x < 2 ^ 64 → below < 2 ^ b
+    → (bit_or (x * 2 ^ b % 2 ^ 64) below + 2 ^ 64 * (x / 2 ^ (64 - b)) ≡ 2 ^ b * x + below) × (x / 2 ^ (64 - b) < 2 ^ b)
+left_parts b x below lo hi fit small =
+    let sum : (64 - b) + b ≡ 64 = omega only hi in
+    let back : 64 - (64 - b) ≡ b = omega only hi in
+    let W : 2 ^ (64 - b) * 2 ^ b ≡ 2 ^ 64 = sym (pow-add 2 (64 - b) b) ∙ ap (λ n. 2 ^ n) sum in
+    let P : 0 < 2 ^ (64 - b) = pow-le-pow_right {n = 2} (omega only) {i = 0} (omega only) in
+    let low : x * 2 ^ b % 2 ^ 64 ≡ (x % 2 ^ (64 - b)) * 2 ^ b =
+        subst (λ k. x * 2 ^ k % 2 ^ 64 ≡ (x % 2 ^ (64 - b)) * 2 ^ k) back
+          (limb_parts (64 - b) x 0 0 (omega only hi) (omega only lo) fit P (omega only)).1 in
+    (ap (λ n. bit_or n below + 2 ^ 64 * (x / 2 ^ (64 - b))) low
+     ∙ ap (λ n. n + 2 ^ 64 * (x / 2 ^ (64 - b))) (mul-two-pow-bit_or b (x % 2 ^ (64 - b)) below small)
+     ∙ omega only (ap (λ n. 2 ^ b * n) (div-add-mod x (2 ^ (64 - b))), ap (λ n. n * (x / 2 ^ (64 - b))) W),
+     (div-lt_iff_lt-mul P).1 (omega only (fit, W)))
+
+-- What a loop still adds to the limbs that it has pushed: m times the limbs l, and the carry
+abbrev pub Pending : (out : List ℕ) (carry : ℕ) → ℕ → ℕ
+Pending out carry n = amount out + 2 ^ (64 * length out) * (carry + n)
+
+pub pushes : (out out' : List ℕ) (x carry carry' n n' : ℕ) → out' ≡ out ++ (x ∷ [])
+    → x + 2 ^ 64 * (carry' + n') ≡ carry + n → Pending out' carry' n' ≡ Pending out carry n
+pushes out out' x carry carry' n n' is sum =
+    let (value, W) = pushed out out' x is in
+    ap (λ k. amount out' + k * (carry' + n')) W ∙ omega only (value, ap (λ k. 2 ^ (64 * length out) * k) sum)
+
+-- A number that has bits past the first 128
+pub grown : (n r bits : ℕ) → HasBits n r → n ≢ 0 → 128 < r + bits → 2 ^ 128 ≤ n * 2 ^ bits
+grown n zero bits it so _ = absurd (so (omega only (it.below)))
+grown n (suc m) bits it so more =
+    omega only (mul-le-mul_left {m = 2 ^ m} {n = n} (2 ^ bits) (it.top m refl), pow-add 2 m bits,
+      pow-le-pow_right {n = 2} (omega only) {i = 128} {j = m + bits} (omega only more))
+
+-- A string that got some limbs behind it. A limb is its own clone.
+pub zeros_first : (l new : List ℕ) (n : ℕ) → l ≡ [] → Appends (or_itself Equal) (take n l) (replicate (n - length l) 0) new
+    → (amount new ≡ 0) × (length new ≡ n)
+zeros_first l new n is (clones, all, same) =
+    let long : length l ≡ 0 = ap length is in
+    let cut : take n l ≡ [] = ap (take n) is ∙ take_nil n in
+    let clones_are : clones ≡ replicate (n - length l) 0 = clones_same _ _ all in
+    let new_is : new ≡ replicate n 0 =
+        same ∙ ap (λ l. l ++ clones) cut ∙ clones_are ∙ ap (λ k. replicate k 0) (omega only long) in
+    (ap amount new_is ∙ amount-zeros n, ap length new_is ∙ length-replicate n 0)
+  where
+    take_nil : (n : ℕ) → take {A = ℕ} n [] ≡ []
+    take_nil zero = refl
+    take_nil (suc n) = refl
+    clones_same : (l r : List ℕ) → AreClones (or_itself Equal) l r → r ≡ l
+    clones_same [] [] _ = refl
+    clones_same [] (_ ∷ _) wrong = absurd wrong
+    clones_same (_ ∷ _) [] wrong = absurd wrong
+    clones_same (x ∷ l) (y ∷ r) (one, rest) =
+        let same : y ≡ x = elim one [ inl e ↦ e | inr e ↦ e ] in
+        ap (λ z. z ∷ r) same ∙ ap (λ s. x ∷ s) (clones_same l r rest)
+
+-- A copy of a string of limbs behind another one
+pub copied : (old added new : List ℕ) → Appends Equal old added new → new ≡ old ++ added
+copied old added new (clones, all, same) = same ∙ ap (λ l. old ++ l) (all_same _ _ all)
+  where
+    all_same : (l r : List ℕ) → AreClones Equal l r → r ≡ l
+    all_same [] [] _ = refl
+    all_same [] (_ ∷ _) wrong = absurd wrong
+    all_same (_ ∷ _) [] wrong = absurd wrong
+    all_same (x ∷ l) (y ∷ r) (one, rest) = ap (λ z. z ∷ r) one ∙ ap (λ s. x ∷ s) (all_same l r rest)
+
+-- The refusals of the shift to the left
+pub wide_big : (b : BigUint) (l : List ℕ) (bits : ℕ) → b ≡ Big l → Sound b → 2 ^ 128 ≤ whole b * 2 ^ bits
+wide_big b l bits is sound =
+    omega only (big_whole b l is sound,
+      mul-le-mul_left {m = 1} {n = 2 ^ bits} (whole b) (pow-le-pow_right {n = 2} (omega only) {i = 0} (omega only)))
+
+pub wide_small : (b : BigUint) (v z bits : ℕ) → b ≡ Small v → eqb (whole b) 0 ≡ false → LeadingZeros 128 v z → z < bits
+    → 2 ^ 128 ≤ whole b * 2 ^ bits
+wide_small b v z bits is so count more =
+    let e : whole b ≡ v = ap whole is in
+    let positive : 0 < v = grind only (so, e) in
+    let all : log2 v + 1 + z ≡ 128 = count.above_one positive in
+    omega only (e, mul-le-mul_left {m = 2 ^ log2 v} {n = v} (2 ^ bits) (log2_self-le v positive), pow-add 2 (log2 v) bits,
+      pow-le-pow_right {n = 2} (omega only) {i = 128} {j = log2 v + bits} (omega only (all, more)), ap (λ n. n * 2 ^ bits) e)
+
+-- What `of` gives for limbs of the value n
+pub of_gives : (l : List ℕ) (n : ℕ) (r : Option BigUint) → amount l ≡ n
+    → elim r [ some r ↦ Is (amount l) r | none ↦ 2 ^ 16384 ≤ amount l ] → Gives n n r
+of_gives l n none is it = omega only (is, it)
+of_gives l n (some r) is it = (it.0, it.1 ∙ is)
+
+pub fits : (v bits z : ℕ) → v < 2 ^ 128 → LeadingZeros 128 v z → bits ≤ z → v * 2 ^ bits < 2 ^ 128
+fits zero bits z _ _ _ = omega only
+fits (suc n) bits z _ count less =
+    let all : log2 (suc n) + 1 + z ≡ 128 = count.above_one (omega only) in
+    let up : suc n + 1 ≤ 2 ^ suc (log2 (suc n)) = omega only (lt-log2_self (suc n)) in
+    let P : 0 < 2 ^ bits = pow-le-pow_right {n = 2} (omega only) {i = 0} (omega only) in
+    omega only (mul-le-mul_left {m = suc n + 1} {n = 2 ^ suc (log2 (suc n))} (2 ^ bits) up, P,
+      pow-add 2 (suc (log2 (suc n))) bits,
+      pow-le-pow_right {n = 2} (omega only) {i = suc (log2 (suc n)) + bits} {j = 128} (omega only (all, less)))
+
+pub limbs_value : (b : BigUint) (l : List ℕ) → IsLimbs b l → amount l ≡ whole b
+limbs_value (Small v) l it = it.0
+limbs_value (Big k) l it = ap amount it
+
+mod _ {ℓ} where
+  abbrev pub Pairs : Steps {ℓ} (Zipping (List ℕ) (Chaining (List ℕ) (RefValue ℕ))) (RefValue ℕ × RefValue ℕ)
+  Pairs = Zips Near (Chains Near (Lifted (Repeats Equal)))
+
+  -- One step of the addition
+  pub add_step : (z z' : Zipping (List ℕ) (Chaining (List ℕ) (RefValue ℕ))) (x y : RefValue ℕ) (s c c' : ℕ)
+      → z.right.second ≡ some (record { now = 0 }) → length (ahead z.right) ≤ length z.left
+      → Pairs z (some (x, y)) z' → s + 2 ^ 64 * c' ≡ x.now + y.now + c
+      → (z'.right.second ≡ some (record { now = 0 })) × (length (ahead z'.right) ≤ length z'.left)
+        × (s + 2 ^ 64 * (c' + (amount z'.left + amount (ahead z'.right))) ≡ c + (amount z.left + amount (ahead z.right)))
+  add_step z z' x y s c c' zeros short (near, far) sum =
+      let (same, given) = next_or_zero z.right z'.right y zeros far in
+      let left = near.lower in
+      elim given [
+        | inl is ↦ (same ∙ zeros, omega only (short, ap length left, ap length is),
+            omega only (sum, ap amount left, ap amount is))
+        | inr (none_before, naught, none_after) ↦ (same ∙ zeros, omega only (ap length none_after),
+            omega only (sum, ap amount left, ap amount none_before, ap amount none_after, naught))
+      ]
+
+  pub add_end : (z z' : Zipping (List ℕ) (Chaining (List ℕ) (RefValue ℕ)))
+      → z.right.second ≡ some (record { now = 0 }) → length (ahead z.right) ≤ length z.left → Pairs z none z'
+      → amount z.left + amount (ahead z.right) ≡ 0
+  add_end z z' zeros short (inl (near, _)) =
+      let left = near.lower.0 in
+      omega only (ap amount left, no_limb (ahead z.right) (omega only (short, ap length left)))
+  add_end z z' zeros short (inr (_, _, far)) = absurd (never_ends z.right z'.right zeros far)
+
+pub of_differs : (l : List ℕ) (a b : ℕ) (r : Option BigUint) → amount l + b ≡ a
+    → elim r [ some r ↦ Is (amount l) r | none ↦ 2 ^ 16384 ≤ amount l ] → IsDifference a b r
+of_differs l a b none is it = inr (omega only (is, it))
+of_differs l a b (some r) is it = (it.0, ap (λ n. n + b) it.1 ∙ is)
+
+pub bit_cond : (c : Bool) → cond c 1 0 ≡ bit c
+bit_cond false = refl
+bit_cond true = refl
