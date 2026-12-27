@@ -39,7 +39,7 @@ UNIT = Unit(
     not_proved=(
         "correct rounding of `unit2`: the promise is near the unit vector (relative 2^-48 on the squares)",
         "`unit_exact` and `nearest_root` give the nearest float: the promise is at most 4 floats from the start value",
-        "the answer of `is_midpoint_ratio`, and the value of `midpoint`",
+        "the answer of `is_midpoint_ratio`",
     ),
     heads={
         "lib": "mod accurate; use core::num::MaybeNan;"
