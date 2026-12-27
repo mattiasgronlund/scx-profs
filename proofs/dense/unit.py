@@ -7,7 +7,7 @@ UNIT = Unit(
     rust={"dense": "crates/scx-num/src/dense.rs"},
     rattle={"lib": "proofs/dense/src/lib.rt"},
     functions={("lib", n): "dense" for n in ("reflect", "finite", "columns_of", "least_squares")},
-    imports={"dense": {"Matrix": "crate::matrix"}},
+    imports={"dense": {"Matrix": "crate::matrix", "fits": "crate::limits"}},
     fixed={},
     different={
         ("lib", "affine_solutions"): ("dense", "the function `solved` of the crate stands for the closure `solved`"),
@@ -33,6 +33,6 @@ UNIT = Unit(
         "`least_squares`, `triangular_factor`: the laws take an exact root of each sum of squares as a hypothesis",
     ),
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use matrix::Matrix; use vectors::FloatTests; type Real = MaybeNan<f64>;',
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::limits::fits; use matrix::Matrix; use vectors::FloatTests; type Real = MaybeNan<f64>;',
     },
 )
