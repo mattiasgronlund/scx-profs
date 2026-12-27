@@ -71,7 +71,7 @@ UNIT = Unit(
         "`Scoped::scope`: the function ends (`std::thread::scope` of the library does not promise an end)",
         "`Scoped::scope`: no item is called again if `n + min(workers, n) > 2^64` (this is false: the counter goes"
         " all the way round)",
-        "`map`: the result is not `None` for `Serial` and `Scoped` (for `Serial`, `map_on` promises it, but `map` does not:"
+        "`map`: the result is not `None` for `Serial` and `Scoped` (`map_on` promises it for both, but `map` does not:"
         " it takes a `&dyn Executor`)",
     ),
 )
