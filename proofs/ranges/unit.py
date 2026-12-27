@@ -63,11 +63,15 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::num::MaybeNan;'
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>; impl Hull1d {} impl Extent1d {} impl Reach {} impl Clamp {} impl ParamDomain {}",
     },
     structs={("lib", "Extent1d"): "extent1d", ("lib", "Hull1d"): "extent1d", ("lib", "Reach"): "domain"},
     enums={("lib", "ExtentPointType"): "extent1d", ("lib", "Clamp"): "domain", ("lib", "ParamDomain"): "domain"},
-    consts={("lib", "Hull1d::EMPTY"): "extent1d", ("lib", "Clamp::SAMPLE_HALF_WIDTH"): "domain"},
+    consts={
+        ("lib", "Hull1d::EMPTY"): "extent1d",
+        ("lib", "Clamp::SAMPLE_HALF_WIDTH"): "domain",
+        **{("lib", n): "math" for n in ("EFF_ZERO_SQRT", "BIG_DOUBLE")},
+    },
     traits={("lib", "ScaledZero"): ("tol", ("scaled_zero",), ())},
     impls={("lib", "<f64 as ScaledZero>"): ("tol", ()), ("lib", "<Extent1d as ScaledZero>"): ("tol", ())},
     rattle_only={
@@ -77,8 +81,10 @@ UNIT = Unit(
         " { if self < min { min } else if self > max { max } else { self } } }",
     },
     left_out={
+        "math": ("struct Fe",),
         "extent1d": ("<Hull1d as Default>", "<Hull1d as FromIterator<f64>>"),
         "tol": ("<Extent3d as ScaledZero>", "<Vec2 as ScaledZero>", "<Vec3 as ScaledZero>"),
     },
+    partial=(("lib", "scaled_zero"),),
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",)},
 )
