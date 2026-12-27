@@ -70,10 +70,10 @@ pub enum QpOutcome {
     /// programme, of `y` or of a row's slack that is not finite; `proven`: shown infeasible
     /// from the rows themselves (a row a nonnegative combination of rows already held exceeds).
     Infeasible {
-        /// Shown from the rows themselves, to a relative 1e-9: but for the rounding of this
-        /// check, no `y` whose `|y_k|` add up to 1 or less meets them exactly. It does not
-        /// exclude a larger `y` (`1e-15 y >= 1` is `proven`, and `y = 1e15` meets it), or one
-        /// that meets them only within the tolerance.
+        /// Shown from the rows themselves: no `y` whose `|y_k|` add up to 1 or less meets them
+        /// exactly. The check allows for its own rounding, so rows whose terms cancel can be
+        /// infeasible and not `proven`. It does not exclude a larger `y` (`1e-15 y >= 1` is
+        /// `proven`, and `y = 1e15` meets it), or one that meets them only within the tolerance.
         proven: bool,
     },
     /// `G` is not positive definite.
@@ -522,23 +522,35 @@ impl State {
                     // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
                     let mut sound = true;
                     let (mut resid, mut scale, mut bound) = (ZERO, ONE, ZERO);
+                    // the largest sum of sizes of the terms of an `s`, and that of `bound`
+                    let (mut size, mut reach) = (ZERO, ZERO);
                     for k in 0..n {
                         let mut s = at(cm, p * n + k)?;
+                        let mut terms = s.abs();
                         for (a, &act) in active.iter().enumerate() {
-                            s -= at(&r, a)? * at(cm, act * n + k)?;
+                            let term = at(&r, a)? * at(cm, act * n + k)?;
+                            s -= term;
+                            terms += term.abs();
                         }
                         sound &= s.is_finite();
                         resid = resid.max(s.abs());
+                        size = size.max(terms);
                     }
                     for (a, &act) in active.iter().enumerate() {
-                        bound += at(&r, a)? * at(b, act)?;
+                        let term = at(&r, a)? * at(b, act)?;
+                        bound += term;
+                        reach += term.abs();
                         scale = scale.max(at(&r, a)?.abs());
                         sound &= at(&r, a)? <= 0.0;
                     }
-                    sound &= bound.is_finite();
                     let bp = at(b, p)?;
-                    let proven =
-                        sound && resid <= PROOF * scale && bp - bound > PROOF * (scale + bp.abs());
+                    let excess = bp - bound;
+                    sound &= excess.is_finite();
+                    // where the terms cancel, their rounding can be more than the relative slack
+                    let rounding = <usize as FloatCast<Real>>::cast(q + 1) * EPSILON * (size + reach + bp.abs());
+                    let proven = sound
+                        && resid <= PROOF * scale
+                        && excess > PROOF * (scale + bp.abs()) + rounding;
                     return Ok(QpOutcome::Infeasible { proven });
                 }
                 if t2 != INFINITY {

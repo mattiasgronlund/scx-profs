@@ -52,8 +52,9 @@ UNIT = Unit(
         " `Certificate.RowLaw` is the exact promise, for a finite `tol`.",
         "`Solved(y)` is not proved to be the minimum of the objective. The law `MinimumLaw` is for exact numbers and for a point"
         " that balances the active rows.",
-        "`Infeasible { proven: true }`: `Certificate.CertificateLaw` is the exact promise, with the rounding of the check as a stated"
-        " term. That term is not small for each input: `Faults.met` has rows that pass the test and that `y = (1, 0)` meets.",
+        "`Infeasible { proven: true }`: `Certificate.CertificateLaw` is the exact promise: no `y` whose `|y_k|` add up to 1 or less"
+        " meets the rows exactly. It has no condition on the roundings. It does not exclude a larger `y` (`Excludes.small_row`:"
+        " `1e-15 y >= 1` is `proven`, and `y = 1e15` meets it), or a `y` that meets the rows only within `tol`.",
         "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
         " `J` passes the trial.",
         "`Infeasible { proven: false }`: nothing about the rows. It comes from a slack that is not finite, a step or a pivot that is not usable,"
