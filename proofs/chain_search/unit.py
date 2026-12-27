@@ -81,7 +81,6 @@ UNIT = Unit(
     left_out={"chain": ("<ChainError as core::error::Error>", "<ChainError as fmt::Display>")},
     complete=("search",),
     not_proved=(
-        "`Hunt::bounded`: the clause `made`, so the promise that no point is lost rests on this clause",
         "`Chain`: the law of its readings is an assumption",
     ),
 )
