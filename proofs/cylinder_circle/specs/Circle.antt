@@ -1,0 +1,212 @@
+-- The float operations of `cylinder_circle.rs`, in the order of the code.
+from Prim.Native.Nat use suc, zero as nothing, ℕ, ◌/◌ as ◌over◌
+from RattleFloats.Ieee use Float, eq, is_nan, le, lt
+from Rattle.core.specs.Numbers.Elementary use atan2
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Traits.Cmp use IsSorted
+from Rattle.cylinder_circle.types use Arc, Cylinder
+from Rattle.fmath_angle.specs use Within465
+from Rattle.geom.specs use and_then, determinant, given, order_of, three_planes, to_point, to_vec, two_planes, unit_of
+from Rattle.geom.types use plane-Plane as Plane, plane-PlanesIntersection as PlanesIntersection
+from Rattle.vectors.specs use
+    IsCos, IsSin, cross, dot, eff_zero, gap, half, length, length_squared, midpoint, minus, moved, one, plus, project,
+    project_point, reversed, root, scaled, zero
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleGenerated.Prelude use None, Option, Some
+from RattleLanguage.Options use all
+from native.List use length as count
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, Perm, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- 2 pi, and 1e-9.
+abbrev pub tau : Float
+tau = lit 4618760256179416344
+
+abbrev pub dependent : Float
+dependent = lit 4472406533629990549
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+abbrev pub distance : Point3 Float → Point3 Float → Float
+distance p q = root (length_squared (gap p q))
+
+-- ---- The cylinder
+
+abbrev pub along : Cylinder → Vec3 Float
+along c = c.axis.field-0
+
+abbrev pub height : Cylinder → Point3 Float → Float
+height c p = dot (gap p c.origin) (along c)
+
+abbrev pub centre_at : Cylinder → Point3 Float → Point3 Float
+centre_at c p = moved c.origin (scaled (along c) (height c p))
+
+-- The unit vector from the axis to the point, and the axis crossed with it.
+abbrev pub frame_at : Cylinder → Point3 Float → Option (UnitVec3 × UnitVec3)
+frame_at c p =
+    and_then (unit_of (gap p (centre_at c p)))
+      (λ x. and_then (unit_of (cross (along c) x.field-0)) (λ y. Some (x, y)))
+
+abbrev pub on_wall : Cylinder → Point3 Float → Float → Bool
+on_wall c p tol = le (abs (distance p (centre_at c p) - c.radius)) tol
+
+abbrev pub on_circle : Cylinder → Point3 Float → (level tol : Float) → Bool
+on_circle c p level tol = le (abs (height c p - level)) tol && on_wall c p tol
+
+abbrev pub is_circle_at : Cylinder → Point3 Float → (x y : Vec3 Float) → (radius level tol : Float) → Bool
+is_circle_at c o x y radius level tol =
+    le (length (cross (cross x y) (along c))) (tol / greatest radius one)
+    && le (distance o (centre_at c o)) tol
+    && le (abs (height c o - level)) tol
+    && le (abs (radius - c.radius)) tol
+
+abbrev pub same_circle : Cylinder → Point3 Float → Point3 Float → Float → Bool
+same_circle c p q tol = le (abs (height c p - height c q)) tol
+
+abbrev pub is_ruling : Cylinder → Point3 Float → Point3 Float → Float → Bool
+is_ruling c p q tol = le (length (cross (gap q p) (along c))) tol
+
+-- The plane is not square to the axis, by the tests of the code.
+abbrev pub is_tilted : Cylinder → Vec3 Float → Float → Bool
+is_tilted c n tol = lt tol (length (cross n (along c)) * c.radius) || eq (dot n (along c)) zero
+
+-- The point of the axis on the plane.
+abbrev pub axis_point : Cylinder → Vec3 Float → Float → Point3 Float
+axis_point c n d = moved c.origin (scaled (along c) ((d - dot n (to_vec c.origin)) / dot n (along c)))
+
+-- The point is at the radius from the centre `m`, and on the plane.
+abbrev pub is_on : Cylinder → Vec3 Float → (d tol : Float) → (m p : Point3 Float) → Bool
+is_on c n d tol m p = le (abs (distance p m - c.radius)) tol && le (abs (dot n (to_vec p) - d)) tol
+
+abbrev pub plane_circle : Cylinder → Vec3 Float → Float → (p q : Point3 Float) → Float → Option (Point3 Float)
+plane_circle c n d p q tol =
+    cond (is_tilted c n tol) None
+      (given (is_on c n d tol (axis_point c n d) p && is_on c n d tol (axis_point c n d) q) (axis_point c n d))
+
+abbrev pub same_cylinder : Cylinder → Cylinder → Float → Bool
+same_cylinder c o tol =
+    le (abs (c.radius - o.radius)) tol
+    && le (length (cross (along c) (along o)) * c.radius) tol
+    && le (length (minus (gap o.origin c.origin) (scaled (along c) (dot (gap o.origin c.origin) (along c))))) tol
+
+-- ---- A line and a circle
+
+-- The direction in the plane of the circle is too short.
+abbrev pub no_direction : (scale radius : Float) → Bool
+no_direction scale radius = is_nan scale || lt scale (eff_zero * radius) || eq scale zero
+
+-- One touch or two crossings: `t` is the foot, `off` its distance from the centre, `h` the half of the chord.
+abbrev pub by_half : Point3 Float → Vec3 Float → Float → Point3 Float → (radius tol t off h : Float) → List Float
+by_half p dir scale c radius tol t off h =
+    cond (le off (radius - tol)) ((t - h) / scale ∷ (t + h) / scale ∷ [])
+      (cond (le (h * two) tol) (t / scale ∷ [])
+        (cond (lt (abs (radius - off)) (abs (radius - distance (moved p (scaled dir (t - h))) c))) (t / scale ∷ [])
+          ((t - h) / scale ∷ (t + h) / scale ∷ [])))
+
+abbrev pub by_off : Point3 Float → Vec3 Float → Float → Point3 Float → (radius tol t off : Float) → List Float
+by_off p dir scale c radius tol t off =
+    cond (lt (radius + tol) off) []
+      (cond (le radius off) (t / scale ∷ [])
+        (by_half p dir scale c radius tol t off (root ((radius + off) * (radius - off)))))
+
+abbrev pub by_foot : Point3 Float → Vec3 Float → Float → Point3 Float → (radius tol t : Float) → List Float
+by_foot p dir scale c radius tol t = by_off p dir scale c radius tol t (distance (moved p (scaled dir t)) c)
+
+abbrev pub in_plane : Point3 Float → Vec3 Float → Point3 Float → (radius tol scale : Float) → List Float
+in_plane p v c radius tol scale =
+    cond (no_direction scale radius) []
+      (by_foot p (scaled v (one / scale)) scale c radius tol (dot (gap c p) (scaled v (one / scale))))
+
+-- The parameters of the points where the line, moved to the plane of the circle, meets the circle.
+abbrev pub circle_hits : Point3 Float → Vec3 Float → Point3 Float → Vec3 Float → (radius tol : Float) → List Float
+circle_hits p v c n radius tol = in_plane (project_point p c n) (project v n) c radius tol (length (project v n))
+
+abbrev pub runs_along : Cylinder → Vec3 Float → Float → Bool
+runs_along c u tol = le (length (minus u (scaled (along c) (dot u (along c)))) * c.radius) tol
+
+abbrev pub LineHits : Cylinder → Point3 Float → Vec3 Float → Float → List (Point3 Float) → Type 0
+LineHits c p u tol hits =
+    ((runs_along c u tol ≡ true) × (hits ≡ []))
+    ⊎ ((runs_along c u tol ≡ false) × (ts : List Float) × Perm (circle_hits p u c.origin (along c) c.radius tol) ts
+        × IsSorted order_of ts × (hits ≡ map (λ t. moved p (scaled u t)) ts))
+
+-- ---- The side of an edge
+
+abbrev pub item : {A : Type 0} → List A → ℕ → Option A
+item [] _ = None
+item (x ∷ _) nothing = Some x
+item (_ ∷ l) (suc i) = item l i
+
+abbrev pub round_side : Cylinder → List (Point3 Float) → (a b : Point3 Float) → Float → Option (Point3 Float × Vec3 Float)
+round_side c pts a b tol =
+    and_then (item pts (count pts over 2))
+      (λ mid. given (all (λ p. on_circle c p (height c a) tol) pts && le (abs (height c b - height c a)) tol)
+        (centre_at c a, gap mid (midpoint a b)))
+
+-- ---- Planes
+
+-- The plane `n . x = d`.
+abbrev pub plane_of : UnitVec3 → Float → Plane
+plane_of n d = record { point = to_point (scaled n.field-0 d); normal = n }
+
+abbrev pub as_line : PlanesIntersection → Option (Point3 Float × UnitVec3)
+as_line (PlanesIntersection.Line p n) = Some (p, n)
+as_line (PlanesIntersection.Parallel _) = None
+
+abbrev pub plane_pair_line : UnitVec3 → Float → UnitVec3 → Float → Float → Option (Point3 Float × UnitVec3)
+plane_pair_line n d m e sine =
+    cond (le (length (cross n.field-0 m.field-0)) sine) None (and_then (two_planes (plane_of n d) (plane_of m e)) as_line)
+
+abbrev pub meet : Plane → Plane → Plane → Option (Point3 Float)
+meet a b c = cond (lt (abs (determinant a b c)) dependent) None (three_planes a b c)
+
+abbrev pub three_planes_meet : List (UnitVec3 × Float) → Option (Point3 Float)
+three_planes_meet (a ∷ b ∷ c ∷ []) = meet (plane_of a.0 a.1) (plane_of b.0 b.1) (plane_of c.0 c.1)
+three_planes_meet _ = None
+
+-- ---- Arcs
+
+-- Within 465 / 1000 of a last place of the angle of the point `(x, y)`.
+abbrev pub IsAngle : (y x : Float) → Float → Type 0
+IsAngle y x r = Within465 (atan2 y x) r
+
+-- `p` is the point of the arc at this part of its sweep, with a cosine and a sine that `fmath` can give.
+abbrev pub IsAt : Arc → Point3 Float → Float → Point3 Float → Type 0
+IsAt arc centre part p =
+    (c : Float) × (s : Float) × IsCos (arc.sweep * part) c × IsSin (arc.sweep * part) s
+    × (p ≡ moved centre (scaled (plus (scaled arc.x_axis c) (scaled arc.y_axis s)) arc.radius))
+
+abbrev pub toward : (a centre : Point3 Float) → Vec3 Float
+toward a centre = scaled (gap a centre) (one / distance a centre)
+
+-- A full turn more for an arc that is not longer than `tol`.
+abbrev pub swept : (angle radius tol : Float) → Float
+swept angle radius tol = cond (le (angle * radius) tol) (angle + tau) angle
+
+-- `arc` goes from `a` to `b` round `n`, and `side` is the height of its middle above the chord.
+abbrev pub IsWay : (a b centre : Point3 Float) (out : Vec3 Float) (tol : Float) (n : Vec3 Float) → Arc → (side : Float) → Type 0
+IsWay a b centre out tol n arc side =
+    (angle : Float)
+    × IsAngle (dot (gap b centre) (cross n (toward a centre))) (dot (gap b centre) (toward a centre)) angle
+    × (arc ≡ record {
+        x_axis = toward a centre; y_axis = cross n (toward a centre); radius = distance a centre;
+        sweep = swept angle (distance a centre) tol;
+      })
+    × (middle : Point3 Float) × IsAt arc centre half middle
+    × (side ≡ dot (gap middle (midpoint a b)) (scaled out (one / length out)))
+
+abbrev pub is_point : (a centre : Point3 Float) (tol : Float) → Bool
+is_point a centre tol = is_nan (distance a centre) || le (distance a centre) tol
+
+-- Nothing for a small radius. Else the way with the higher middle, exactly when that middle is above `tol`.
+abbrev pub ArcToward : (a b centre : Point3 Float) (n out : Vec3 Float) (tol : Float) → Option Arc → Type 0
+ArcToward a b centre n out tol result =
+    ((is_point a centre tol ≡ true) × (result ≡ None))
+    ⊎ ((is_point a centre tol ≡ false)
+      × (one_way : Arc) × (s : Float) × IsWay a b centre out tol n one_way s
+      × (other : Arc) × (r : Float) × IsWay a b centre out tol (reversed n) other r
+      × (result ≡ given (lt tol (greatest s r)) (cond (le r s) one_way other)))
