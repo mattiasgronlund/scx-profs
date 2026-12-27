@@ -10,16 +10,19 @@
 use core::num::MaybeNan;
 
 use affine::Affine;
-use chain_search::{Extreme, Range, Reached, Reading, numbered};
+use budget::{Budget, Stop};
 use datum::Line;
 use errors::ErrorKind;
 use interval::{Ivl, cmax, cmin, round_up};
 use trig::Trig;
 use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3};
 
+mod search;
+
 type Real = MaybeNan<f64>;
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const NAN: Real = MaybeNan::new(f64::NAN);
 
 const ZERO: Real = 0.0;
@@ -136,6 +139,54 @@ impl FloatSteps for Real {
 pub struct Effects {
     pub value: Ivl,
     pub by_input: Vec<Ivl>,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Reached {
+    pub at: Vec<Real>,
+    pub value: Ivl,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Extreme {
+    pub bound: Real,
+    pub reached: Option<Reached>,
+}
+
+impl Extreme {
+    #[total]
+    pub fn gap(&self) -> Real {
+        let Some(Reached { value, .. }) = &self.reached else {
+            return INFINITY;
+        };
+        if !self.bound.is_finite() {
+            return INFINITY;
+        }
+        let open = cmax((self.bound - value.lo).abs(), (self.bound - value.hi).abs());
+        round_up(open)
+    }
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Range {
+    pub lowest: Extreme,
+    pub highest: Extreme,
+}
+
+impl Range {
+    #[total]
+    pub const fn proved(&self) -> Ivl
+        ensures { (result.lo ≡ self.now.lowest.bound) × (result.hi ≡ self.now.highest.bound) }
+    {
+        Ivl::new(self.lowest.bound, self.highest.bound)
+    }
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub enum Verdict {
+    Within(Range),
+    Outside(Reached),
+    Undecided(Range),
 }
 
 #[derive(Clone, Drop)]
@@ -270,11 +321,31 @@ struct Base {
     pull: Vec3<Ivl>,
 }
 
+#[derive(Drop)]
+struct Reading {
+    value: Ivl,
+    by_input: Vec<Ivl>,
+}
+
 #[total]
 fn both(a: Ivl, b: Ivl) -> Ivl
     ensures { result ≡ specs.both a b }
 {
     Ivl::new(cmax(a.lo, b.lo), cmin(a.hi, b.hi))
+}
+
+#[total]
+fn numbered(x: Ivl) -> Ivl
+    ensures { result ≡ specs.numbered x }
+{
+    Ivl::new(
+        if x.lo.is_nan() {
+            NEG_INFINITY
+        } else {
+            x.lo
+        },
+        if x.hi.is_nan() { INFINITY } else { x.hi },
+    )
 }
 
 #[total]
@@ -783,24 +854,4 @@ fn checked_gap(gap: Real) -> Result<Real, ChainError>
     } else {
         Err(ChainError::Gap)
     }
-}
-
-/// `Extreme::gap` and `Range::proved`: the two types are in the crate `chain_search`.
-#[total]
-pub fn extreme_gap(this: &Extreme) -> Real {
-    let Some(Reached { value, .. }) = &this.reached else {
-        return INFINITY;
-    };
-    if !this.bound.is_finite() {
-        return INFINITY;
-    }
-    let open = cmax((this.bound - value.lo).abs(), (this.bound - value.hi).abs());
-    round_up(open)
-}
-
-#[total]
-pub const fn range_proved(this: &Range) -> Ivl
-    ensures { (result.lo ≡ this.now.lowest.bound) × (result.hi ≡ this.now.highest.bound) }
-{
-    Ivl::new(this.lowest.bound, this.highest.bound)
 }
