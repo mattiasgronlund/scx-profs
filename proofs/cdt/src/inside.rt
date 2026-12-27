@@ -1,0 +1,220 @@
+//! The side of the constraints of each triangle, and the triangles inside them.
+
+use core::cmp::Ordering;
+
+use exact_signs::{incircle, orient2d};
+use vectors::Point2;
+
+use crate::start::encroaches;
+use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER};
+
+impl Cdt {
+    #[total]
+    fn parity(&self, lenient: Lenient) -> Result<Vec<u8>, CdtError>
+        ensures sides { (side : _) → result ≡ Ok side → specs.Sided self.now.tris self.now.at lenient side }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.NoSides self.now.tris self.now.at lenient e }
+    {
+        const UNSEEN: u8 = 2;
+        let mut side = vec![UNSEEN; self.tris.len()];
+        let start = *self.at.first().ok_or(CdtError::Lost)?;
+        *side.get_mut(start as usize).ok_or(CdtError::Lost)? = 0;
+        let mut stack = vec![start];
+        while let Some(t) = stack.pop() {
+            let tri = self.tri(t)?;
+            let s = *side.get(t as usize).ok_or(CdtError::Lost)?;
+            for (u, c) in tri.n.into_iter().zip(tri.c) {
+                if u == NONE {
+                    continue;
+                }
+                let want = s ^ (c & 1);
+                let slot = side.get_mut(u as usize).ok_or(CdtError::Lost)?;
+                match *slot {
+                    UNSEEN => {
+                        *slot = want;
+                        stack.push(u);
+                    }
+                    got if got != want && matches!(lenient, Lenient::No) => return Err(CdtError::Parity),
+                    _ => {}
+                }
+            }
+        }
+        Ok(side)
+    }
+    #[total]
+    fn inside(&self, lenient: Lenient) -> Result<Vec<[u32; 3]>, CdtError>
+        ensures inside { (out : _) → result ≡ Ok out → specs.InsideOf self.now.n self.now.tris self.now.at lenient out }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.NoInside self.now.n self.now.tris self.now.at lenient e }
+    {
+        let side = self.parity(lenient)?;
+        let mut out = Vec::new();
+        for (tri, &s) in self.tris.iter().zip(&side) {
+            if s == 1 {
+                if tri.v.iter().any(|&v| v >= self.n) {
+                    if matches!(lenient, Lenient::Yes) {
+                        continue;
+                    }
+                    return Err(CdtError::Parity);
+                }
+                out.push(tri.v);
+            }
+        }
+        Ok(out)
+    }
+
+    #[total]
+    fn sides(&self, lenient: Lenient) -> Result<Vec<bool>, CdtError>
+        ensures sides { (out : _) → result ≡ Ok out → specs.RegionsOf self.now.n self.now.tris self.now.at lenient out }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → specs.NoSides self.now.tris self.now.at lenient e }
+    {
+        let mut out = vec![false; self.tris.len()];
+        for (slot, (tri, s)) in out
+            .iter_mut()
+            .zip(self.tris.iter().zip(self.parity(lenient)?))
+        {
+            *slot = s == 1 && tri.v.iter().all(|&v| v < self.n);
+        }
+        Ok(out)
+    }
+
+    #[total]
+    fn sees(&self, t: u32, q: Point2) -> Result<Option<u32>, CdtError>
+        requires valid { specs.Valid self.now }
+        requires finite { specs.Finite2 q }
+        ensures sees { (seen : _) → result ≡ Ok seen → specs.Sees self.now.p self.now.tris t q seen }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        let tri = self.tri(t)?;
+        let mut start = None;
+        for k in 0..3 {
+            let [a, b, c] = turn(tri.v, k);
+            let (pa, pb, pc) = (self.pt(a)?, self.pt(b)?, self.pt(c)?);
+            if orient2d(pa, pb, q) == Ordering::Greater && orient2d(pc, pa, q) == Ordering::Greater
+            {
+                if orient2d(pb, pc, q) != Ordering::Less {
+                    return Ok(Some(t));
+                }
+                start = Some((pa, k));
+                break;
+            }
+        }
+        let Some((origin, mut k)) = start else {
+            return Ok(None);
+        };
+        let mut t = t;
+        for _ in 0..=self.tris.len() {
+            let Tri {
+                n: [u, ..],
+                c: [m, ..],
+                ..
+            } = self.tri(t)?.turned(k);
+            if m > 0 {
+                return Ok(None);
+            }
+            if u == NONE {
+                return Err(CdtError::Lost);
+            }
+            let (ut, j) = self.facing(t, u)?;
+            let [w, l, r] = ut.v;
+            let (pw, pl, pr) = (self.pt(w)?, self.pt(l)?, self.pt(r)?);
+            if orient2d(pr, pw, q) != Ordering::Less && orient2d(pw, pl, q) != Ordering::Less {
+                return Ok(Some(u));
+            }
+            match orient2d(origin, q, pw) {
+                Ordering::Equal => return Ok(None),
+                Ordering::Greater => k = (j + 1) % 3,
+                Ordering::Less => k = (j + 2) % 3,
+            }
+            t = u;
+        }
+        Err(CdtError::Lost)
+    }
+
+    #[total]
+    fn takes(
+        &self,
+        from: u32,
+        q: Point2,
+        inner: &[bool],
+        todo: &mut Vec<(u32, usize)>,
+    ) -> Result<Option<Found>, CdtError>
+        requires valid { specs.Valid self.now }
+        requires finite { specs.Finite2 q }
+        ensures takes { (found : _) → result ≡ Ok (Some found) → specs.Takes self.now.p self.now.tris inner.now from q found }
+        ensures refuses { result ≡ Ok None → specs.Refuses self.now.p self.now.tris inner.now from q }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+    {
+        let is_inner = |t: u32| -> bool
+            ensures { result ≡ specs.is_inner inner.now t }
+        {
+            inner.get(t as usize).copied().unwrap_or(false)
+        };
+        let [s0, s1, s2] = OUTER.map(|v| self.pt(v));
+        let (s0, s1, s2) = (s0?, s1?, s2?);
+        if [(s0, s1), (s1, s2), (s2, s0)]
+            .iter()
+            .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+        {
+            return Ok(None);
+        }
+        let Some(seen) = self.sees(from, q)? else {
+            return Ok(None);
+        };
+        todo.clear();
+        let (t, on) = match self.locate_from(seen, q)? {
+            Found::Inside(t) => (t, None),
+            Found::OnSide(t, k) => (t, Some(k)),
+        };
+        match on {
+            None => {
+                if !is_inner(t) {
+                    return Ok(None);
+                }
+                todo.extend([(t, 0), (t, 1), (t, 2)]);
+            }
+            Some(k) => {
+                let tri = self.tri(t)?.turned(k);
+                let [u, ..] = tri.n;
+                if !is_inner(t) || tri.c[0] > 0 || u == NONE {
+                    return Ok(None);
+                }
+                for v in tri.v {
+                    let corner = self.pt(v)?;
+                    if corner.x == q.x && corner.y == q.y {
+                        return Ok(None);
+                    }
+                }
+                let (_, j) = self.facing(t, u)?;
+                todo.extend([
+                    (t, (k + 1) % 3),
+                    (t, (k + 2) % 3),
+                    (u, (j + 1) % 3),
+                    (u, (j + 2) % 3),
+                ]);
+            }
+        }
+        let mut steps = 4 * self.tris.len() + 8;
+        while let Some((t, k)) = todo.pop() {
+            steps = steps.checked_sub(1).ok_or(CdtError::Lost)?;
+            let Tri {
+                v: [_, b, c],
+                n: [u, ..],
+                c: [m, ..],
+            } = self.tri(t)?.turned(k);
+            if m > 0 || u == NONE {
+                if encroaches(self.pt(b)?, self.pt(c)?, q) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let (ut, j) = self.facing(t, u)?;
+            let [d, ..] = ut.v;
+            if incircle(self.pt(d)?, self.pt(c)?, self.pt(b)?, q) == Ordering::Greater {
+                todo.extend([(u, (j + 1) % 3), (u, (j + 2) % 3)]);
+            }
+        }
+        Ok(Some(match on {
+            None => Found::Inside(t),
+            Some(k) => Found::OnSide(t, k),
+        }))
+    }
+}
