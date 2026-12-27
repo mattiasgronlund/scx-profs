@@ -88,6 +88,7 @@ UNIT = Unit(
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
     underived={("lib", "Sense"): ("Default",)},
     closures={("lib", "Frame::signed_axis_offsets"): ("component = |axis: UnitVec3| -> Option<Ivl>",),
+              ("lib", "Affine::recentred_pair"): ("coordinate_error = |first: Real, second: Real, rounded: Real| -> Real",),
               ("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",),
               ("lib", "Affine::reflection"): ("column = |e: Vec3, ni: Real| -> Vec3",),
               ("lib", "Affine::is_regular"): ("fold(|b: Real, row| -> Real", "q = |c: &[Real; 3]| -> Real")},
@@ -116,7 +117,6 @@ UNIT = Unit(
     ),
     complete=("frame",),
     not_proved=(
-        "`Affine::recentred_pair`: not that the bound is one, only that it is finite",
         "`Affine::is_regular`: its formula is proved, and that `Yes` and `No` are true on the exact values of the scaled entries (`specs/Decided.antt`, `specs/Refusal.antt`, with conditions on the entries, and for `Yes` also on the ratio and the sizes); not yet the scale by a power of two",
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
