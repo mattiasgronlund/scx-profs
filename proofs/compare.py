@@ -410,8 +410,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     the loop does the same, and then `v` is `false`. For no item, `v` is `true` in the two. `B` and `E` do not have `v`, `return`, `?`, `break`, `continue`, a loop or `await`. So they do not leave the closure or the loop.
 183. A type parameter `F: Fn(A) -> R` of Rattle with the one use `Option<F>`, as the type of a parameter, is `Option<&dyn Fn(A) -> R>` of Rust. The bodies are the same text, and no type in them names `F`.
     A call of the function in the `Option` runs the same closure in the two texts.
-184. The argument `no_start(|| x)` of Rattle is `None`, where `x` is a name. `fixed` has the text of `no_start`: `fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }`. It does not call the closure.
-    Rattle needs a type for the `F` of `Option<F>` (rule 183), and the closure gives one.
+184. The argument `no_start(|| x)` of Rattle is `None`, where `x` is a name that the function binds. `fixed` has the text of `no_start`: `fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }`.
+    It does not call the closure. Rattle needs a type for the `F` of `Option<F>` (rule 183), and the closure gives one.
 185. `chosen` in `units.py` names the last parameter `p: fn(&[f64; N]) -> R` of a Rust function `g`, and has the text of a function `p`:
     `fn p<const N: usize>(x: &[f64; N]) -> R { match *x.as_slice() { [a, b] => f2(&[a, b]), [a, b, c] => f3(&[a, b, c]), _ => E, } }`. The parameter and the last argument of each call of `g` go away, and `p` is
     a compared function. The arms have different sizes. `g` only calls `p`, with one argument. Each use of `g` in the file is a call, and its last argument is the name of a function of one arm, which no binding
@@ -5275,7 +5275,7 @@ NO_START = toks("fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }")
 
 def of_no_start(unit, file, f, ts, i):  # rule 184
     """The argument `no_start(|| x)` is `None`."""
-    fine = starts(ts, i, "no_start(||") and ts_at(ts, i + 3)[0] == "id" and ts[i + 3] not in KEYWORDS and starts(ts, i + 4, ")")
+    fine = starts(ts, i, "no_start(||") and ts_at(ts, i + 3)[0] == "id" and bound_times(f, ts[i + 3]) and starts(ts, i + 4, ")")
     if not fine or ts_at(ts, i - 1) not in (P["("], P[","]) or ts_at(ts, i + 5) not in (P[")"], P[","]):
         return None
     return ([word("None")], i + 5) if own_text(unit, file, f, "no_start") == NO_START else None
@@ -7059,8 +7059,8 @@ def lift(unit, file, outer, name, head):
     need(len(found) == 1, "there must be one `let` with it")
     k = found[0]
     c = k + 3 + (ts[k + 1] == word("mut"))
-    d = ts.index(BAR, c + 1)
-    need(d < hi and ts[d + 1] == P["{"] and ts[end(ts, d + 1)] == P[";"], "its text is not `|..| { .. };`")
+    d = next((j for j in range(c + 1, hi) if ts[j] == BAR), None)
+    need(d and ts[d + 1] == P["{"] and ts[end(ts, d + 1)] == P[";"], "its text is not `|..| { .. };`")
     e = end(ts, d + 1)
     body, own = ts[d + 1 : e], [x for x in type_split(ts[c + 1 : d], P[","]) if x]
     need(all(len(x) > 2 and x[0][0] == "id" and x[1] == P[":"] for x in own), "each parameter must have a name and a type")
@@ -12054,6 +12054,7 @@ STARTED_WRONG = (
     (184, "lib", "no_start(|| lo)", "no_start(|| step(lo, None))", "the bodies"),
     (184, "lib", "-> Option<F> { None }", "-> Option<F> { Some(_start) }", "no_start (lib)"),
     (184, "lib", "no_start(|| lo)", "Some(|| lo)", "the bodies"),
+    (184, "lib", "no_start(|| lo)", "no_start(|| other)", "the bodies"),
     (185, "started", "up, both)", "up, other)", "does not end with the name"),
     (185, "started", "up, both)", "up, |c| both(c))", "does not end with the name"),
     (185, "started", "let r = solve(&b);", "let f = solve; let r = f(&b);", "a use that is not a call"),
