@@ -47,7 +47,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `point_grid` | `point_grid` | proved |
 | `split_tree`, `hash_table` | same names | proved |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant of the basis (from 10^-4 to 1) |
-| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. Open: the empty circles after more than one insertion, the refinement, a walk of `locate_from` that ends with `Lost`, and the cache of the insertions |
+| `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for fewer than 2^29 points, and the triangles do not overlap. `insert`, `constrain`, `split` and `cdt/replay` are proved also. `refine_kept` ends, keeps the points and the constrained sides, and adds at most `most` points. `InsertionCache::build` gives the same mesh as the insertions without a cache, if the old cache is true. Open: the empty circles after more than one insertion, the smallest angle after a refinement, that the new cache is true, `new_cached`, and a walk of `locate_from` that ends with `Lost` |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis |
 | `point_set` | `point_set` | proved |
 | `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption |
