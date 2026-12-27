@@ -102,7 +102,6 @@ UNIT = Unit(
                ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`")},
     complete=("frame",),
     not_proved=(
-        "`Affine::transformed_box`: that the box holds the exact images is proved where no number on the way overflows, not yet for each answer `Some`",
         "`Affine::recentred_pair`: not that the bound is one, only that it is finite",
         "`Affine::is_regular`: its formula and the argument on exact numbers (`specs/Conditioning.antt`) are proved here, not yet the rounding between them",
         "`math`: all items that are not of `Affine`",

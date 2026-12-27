@@ -4,7 +4,7 @@ use native.Nat as Nat
 from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, nan, of_fields, to_bits, canonicalize, eq, lt, of_bits
 from Rattle.affine.specs.Boxes use step_up
 from Rattle.vectors.specs use zero as nothing
-from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize_finite
 from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue
 from RattleFloats.Proofs.Fractions use //_le_iff, zero-//
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
@@ -138,47 +138,80 @@ nothing_is : val nothing ≡ 𝟘
 unfolding val
 nothing_is = refl
 
--- The number with the pattern `k`, where `k` is one more than the pattern of a number above 0, or one less for one below 0
-next_pattern : (x : Float) (k : ℕ) → Good x → IsFinite (of_bits binary64 k)
-    → (lt nothing x ≡ true × (k ≡ to_bits binary64 x + 1)) ⊎ (lt x nothing ≡ true × (k ≡ to_bits binary64 x - 1))
-    → Q.◌<◌ (val x) (val (of_bits binary64 k))
-next_pattern x k X Y way =
-    let a = read x X.1 in
-    let b = read (of_bits binary64 k) (of_bits-fits binary64 k) in
-    let low = below_top x a X.0 in
-    let fine = below_top _ b Y in
-    let x_is = (a.value low).1 in
-    let y_is = (b.value fine).1 in
-    let xs = to_bits-lt binary64 x X.1 in
-    let signs : (a.negative ≡ false × (k ≡ to_bits binary64 x + 1)) ⊎ (a.negative ≡ true × (1 ≤ place a.exponent a.digits) × (k ≡ to_bits binary64 x - 1)) =
-      elim way [
-        | inl (above, is) ↦
-            inl (positive a.negative _ _ (subst₂ ◌<ℚ◌ nothing_is x_is ((lt_iff nothing x tt X.0).0 (subst⁻¹ T above tt))), is)
-        | inr (below, is) ↦
-            let sign = negative a.negative a.exponent a.digits (subst₂ ◌<ℚ◌ x_is nothing_is ((lt_iff x nothing X.0 tt).0 (subst⁻¹ T below tt))) in
-            inr (sign.0, sign.1, is)
-      ] in
-    let few : k < 2 ^ 64 = elim signs [
-      | inl (sign, is) ↦
-          let plain : to_bits binary64 x ≡ 0 + place a.exponent a.digits = a.bits ∙ ap (λ s. cond s (2 ^ 63) 0 + place a.exponent a.digits) sign in
-          omega only (is, plain, low, a.short)
-      | inr (_, _, is) ↦ omega only (is, xs)
-    ] in
-    let back : cond b.negative (2 ^ 63) 0 + place b.exponent b.digits ≡ k = sym b.bits ∙ to_bits-of_bits binary64 k few in
-    subst₂ Q.◌<◌ (sym x_is) (sym y_is)
-      (next_worth a.negative b.negative a.exponent a.digits b.exponent b.digits low a.short fine b.short (elim signs [
-          | inl (sign, is) ↦ inl (sign, back ∙ is ∙ ap (λ n. n + 1) a.bits)
-          | inr (sign, some, is) ↦ inr (sign, some, back ∙ is ∙ ap (λ n. n - 1) a.bits)
-        ]))
-  where
-    positive : (s : Bool) (e t : ℕ) → 𝟘 <ℚ worth s e t → s ≡ false
-    positive false e t _ = refl
-    positive true e t less = absurd (less (lin (//_nonneg (steps_of e t) (2 ^ 1074)) (reify atom) unfold follows in tt))
-    negative : (s : Bool) (e t : ℕ) → worth s e t <ℚ 𝟘 → (s ≡ true) × (1 ≤ place e t)
-    negative false e t less = absurd (less (//_nonneg (steps_of e t) (2 ^ 1074)))
-    negative true zero zero less = absurd (less (lin (zero-// (2 ^ 1074)) (reify atom) unfold follows in tt))
-    negative true zero (suc t) less = (refl, omega)
-    negative true (suc e) t less = (refl, omega)
+-- A number, or `+inf`
+abbrev pub Lands : Float → Type 0
+Lands y = IsFinite y ⊎ (y ≡ inf false)
+
+abbrev Way : Float → ℕ → Type 0
+Way x k = (lt nothing x ≡ true × (k ≡ to_bits binary64 x + 1)) ⊎ (lt x nothing ≡ true × (k ≡ to_bits binary64 x - 1))
+
+positive : (s : Bool) (e t : ℕ) → 𝟘 <ℚ worth s e t → s ≡ false
+positive false e t _ = refl
+positive true e t less = absurd (less (lin (//_nonneg (steps_of e t) (2 ^ 1074)) (reify atom) unfold follows in tt))
+negative : (s : Bool) (e t : ℕ) → worth s e t <ℚ 𝟘 → (s ≡ true) × (1 ≤ place e t)
+negative false e t less = absurd (less (//_nonneg (steps_of e t) (2 ^ 1074)))
+negative true zero zero less = absurd (less (lin (zero-// (2 ^ 1074)) (reify atom) unfold follows in tt))
+negative true zero (suc t) less = (refl, omega)
+negative true (suc e) t less = (refl, omega)
+
+mod _ (x : Float) (k : ℕ) (X : Good x) (way : Way x k) (a : Read x) (b : Read (of_bits binary64 k)) where
+  low : a.exponent < 2047
+  low = below_top x a X.0
+
+  x_is : val x ≡ worth a.negative a.exponent a.digits
+  x_is = (a.value low).1
+
+  signs : (a.negative ≡ false × (k ≡ to_bits binary64 x + 1)) ⊎ (a.negative ≡ true × (1 ≤ place a.exponent a.digits) × (k ≡ to_bits binary64 x - 1))
+  signs = elim way [
+    | inl (above, is) ↦
+        inl (positive a.negative _ _ (subst₂ ◌<ℚ◌ nothing_is x_is ((lt_iff nothing x tt X.0).0 (subst⁻¹ T above tt))), is)
+    | inr (below, is) ↦
+        let sign = negative a.negative a.exponent a.digits (subst₂ ◌<ℚ◌ x_is nothing_is ((lt_iff x nothing X.0 tt).0 (subst⁻¹ T below tt))) in
+        inr (sign.0, sign.1, is)
+  ]
+
+  plain : a.negative ≡ false → to_bits binary64 x ≡ 0 + place a.exponent a.digits
+  plain sign = a.bits ∙ ap (λ s. cond s (2 ^ 63) 0 + place a.exponent a.digits) sign
+
+  crossed : a.negative ≡ true → to_bits binary64 x ≡ 2 ^ 63 + place a.exponent a.digits
+  crossed sign = a.bits ∙ ap (λ s. cond s (2 ^ 63) 0 + place a.exponent a.digits) sign
+
+  few : k < 2 ^ 64
+  few = elim signs [
+    | inl (sign, is) ↦ omega only (is, plain sign, low, a.short)
+    | inr (_, _, is) ↦ omega only (is, to_bits-lt binary64 x X.1)
+  ]
+
+  back : cond b.negative (2 ^ 63) 0 + place b.exponent b.digits ≡ k
+  back = sym b.bits ∙ to_bits-of_bits binary64 k few
+
+  -- The number with the pattern `k`, where `k` is one more than the pattern of a number above 0, or one less for one below 0
+  next_pattern : IsFinite (of_bits binary64 k) → Q.◌<◌ (val x) (val (of_bits binary64 k))
+  next_pattern Y =
+      let fine = below_top _ b Y in
+      subst₂ Q.◌<◌ (sym x_is) (sym (b.value fine).1)
+        (next_worth a.negative b.negative a.exponent a.digits b.exponent b.digits low a.short fine b.short (elim signs [
+            | inl (sign, is) ↦ inl (sign, back ∙ is ∙ ap (λ n. n + 1) a.bits)
+            | inr (sign, some, is) ↦ inr (sign, some, back ∙ is ∙ ap (λ n. n - 1) a.bits)
+          ]))
+
+  landing : Lands (canonicalize (of_bits binary64 k))
+  landing =
+      let cases : (b.exponent ≡ 2047) ⊎ (b.exponent < 2047) = omega only b.few in
+      elim cases [
+        | inr fine ↦ let Y = (b.value fine).0 in inl (subst⁻¹ IsFinite (canonicalize_finite _ Y) Y)
+        | inl top ↦ elim signs [
+            | inl (sign, is) ↦
+                let at_top : k ≡ 9218868437227405312 = omega only (top, back, is, plain sign, low, a.short) in
+                inr (ap (λ n. canonicalize (of_bits binary64 n)) at_top ∙ refl)
+            | inr (sign, some, is) ↦ absurd (not_there b.negative b.exponent b.digits top b.short (back ∙ is) (crossed sign) some low a.short)
+          ]
+      ]
+    where
+      not_there : (s : Bool) (d u : ℕ) {e t n : ℕ} → d ≡ 2047 → u < 2 ^ 52 → cond s (2 ^ 63) 0 + place d u ≡ n - 1
+          → n ≡ 2 ^ 63 + place e t → 1 ≤ place e t → e < 2047 → t < 2 ^ 52 → ⊥
+      not_there true d u top short is n_is some low fine = absurd (omega only (top, short, is, n_is, some, low, fine))
+      not_there false d u top short is n_is some low fine = absurd (omega only (top, short, is, n_is, some, low, fine))
 
 pub same_finite : (y : Float) → IsFinite (canonicalize y) → canonicalize y ≡ y
 same_finite (fin _ _ _) _ = refl
@@ -193,6 +226,13 @@ finite_tests (nan _ _ _) never = absurd never
 least_value : IsFinite (of_bits binary64 1) × (𝟘 <ℚ val (of_bits binary64 1))
 unfolding val
 least_value = (tt, unfold Q.computes in λ never. never)
+
+is_below : (x : Float) → IsFinite x → eq x nothing ≡ false → lt nothing x ≡ false → lt x nothing ≡ true
+is_below x X other up =
+    true_of_T _ ((lt_iff x nothing X tt).1 λ over.
+      let not_equal : ¬ (val x ≡ val nothing) = λ e. false≢true (sym other ∙ true_of_T _ ((eq_iff x nothing X tt).1 e)) in
+      let not_more : ¬ (val nothing <ℚ val x) = λ m. false≢true (sym up ∙ true_of_T _ ((lt_iff nothing x tt X).1 m)) in
+      not_more λ back. not_equal (≤_antisymm _ _ back over))
 
 -- `step_up` of a finite double is above it, where it is finite.
 pub step_above : (x : Float) → Good x → IsFinite (step_up x) → Q.◌<◌ (val x) (val (step_up x))
@@ -209,12 +249,23 @@ step_above x X above = by_case (eq x nothing) (lt nothing x) refl refl
           subst⁻¹ (λ v. Q.◌<◌ v (val (of_bits binary64 1))) none least_value.1
     by_case false true other up =
         from (of_bits binary64 (to_bits binary64 x + 1)) (grind only (finite_tests x X.0, other, up)) λ Y.
-          next_pattern x _ X Y (inl (up, refl))
+          next_pattern x _ X (inl (up, refl)) (read x X.1) (read _ (of_bits-fits binary64 (to_bits binary64 x + 1))) Y
     by_case false false other up =
-        let under : lt x nothing ≡ true =
-          true_of_T _ ((lt_iff x nothing X.0 tt).1 λ over.
-            let not_equal : ¬ (val x ≡ val nothing) = λ e. false≢true (sym other ∙ true_of_T _ ((eq_iff x nothing X.0 tt).1 e)) in
-            let not_more : ¬ (val nothing <ℚ val x) = λ m. false≢true (sym up ∙ true_of_T _ ((lt_iff nothing x tt X.0).1 m)) in
-            not_more λ back. not_equal (≤_antisymm _ _ back over)) in
+        let under = is_below x X.0 other up in
         from (of_bits binary64 (to_bits binary64 x - 1)) (grind only (finite_tests x X.0, other, up)) λ Y.
-          next_pattern x _ X Y (inr (under, refl))
+          next_pattern x _ X (inr (under, refl)) (read x X.1) (read _ (of_bits-fits binary64 (to_bits binary64 x - 1))) Y
+
+-- `step_up` of a finite double is a number or `+inf`.
+pub step_lands : (x : Float) → Good x → Lands (step_up x)
+step_lands x X = by_case (eq x nothing) (lt nothing x) refl refl
+  where
+    by_case : (c d : Bool) → eq x nothing ≡ c → lt nothing x ≡ d → Lands (step_up x)
+    by_case true d is _ =
+        let same : step_up x ≡ canonicalize (of_bits binary64 1) = grind only (finite_tests x X.0, is) in
+        subst⁻¹ Lands same (inl tt)
+    by_case false true other up =
+        let same : step_up x ≡ canonicalize (of_bits binary64 (to_bits binary64 x + 1)) = grind only (finite_tests x X.0, other, up) in
+        subst⁻¹ Lands same (landing x _ X (inl (up, refl)) (read x X.1) (read _ (of_bits-fits binary64 (to_bits binary64 x + 1))))
+    by_case false false other up =
+        let same : step_up x ≡ canonicalize (of_bits binary64 (to_bits binary64 x - 1)) = grind only (finite_tests x X.0, other, up) in
+        subst⁻¹ Lands same (landing x _ X (inr (is_below x X.0 other up, refl)) (read x X.1) (read _ (of_bits-fits binary64 (to_bits binary64 x - 1))))
