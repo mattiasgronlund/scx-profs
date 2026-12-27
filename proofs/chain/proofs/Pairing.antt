@@ -1,11 +1,93 @@
--- What the loops of `gap_probe` keep.
+-- What the loops of `gap_probe` keep, and that the nearest pair so far ends as the first least pair.
 mod Pairing where
-from Rattle.chain.specs use In
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.chain.specs use AllNumbered, Farther, In, IsFirstLeast, Ordering, apart, pairs_of, total_order
 from Rattle.vectors.types use Point3
 from RattleFloats.Ieee use Float
-from std.List use List
-from std.Option use Option, some
-from std.Path use ◌≡◌
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev pub OneOfEach : (ends past : List (Point3 Float)) → Option (Point3 Float × Point3 Float) → Type 0
+abbrev pub Pair : Type 0
+Pair = Point3 Float × Point3 Float
+
+abbrev pub OneOfEach : (ends past : List (Point3 Float)) → Option Pair → Type 0
 OneOfEach ends past least = (a b : Point3 Float) → least ≡ some (a, b) → In a ends × In b past
+
+abbrev pub kept_by : Ordering → Pair → Pair → Pair
+kept_by Ordering.Greater _ y = y
+kept_by _ x _ = x
+
+-- The nearest pair after one more: the new one only where the one before is farther.
+abbrev pub nearer : Option Pair → Pair → Option Pair
+nearer none y = some y
+nearer (some x) y = some (kept_by (total_order (apart x.0 x.1) (apart y.0 y.1)) x y)
+
+abbrev pub nearest_of : Option Pair → List Pair → Option Pair
+nearest_of = foldl nearer
+
+farther_on : (x y z : Pair) → Farther x y → Farther y z → Farther x z
+farther_on x y z one other = grind only (one, other)
+
+farther_yet : (x y z : Pair) → ¬ Farther y x → Farther y z → Farther x z
+farther_yet x y z one other = grind only (one, other)
+
+in_parts : {A : Type 0} {y : A} (before after : List A) → In y (before ++ after) → In y before ⊎ In y after
+in_parts [] _ mem = inr mem
+in_parts (_ ∷ before) after (inl is) = inl (inl is)
+in_parts (_ ∷ before) after (inr mem) = elim (in_parts before after mem) [ | inl one ↦ inl (inr one) | inr other ↦ inr other ]
+
+joined_on : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined_on [] _ _ = refl
+joined_on (x ∷ a) b c = ap (λ l. x ∷ l) (joined_on a b c)
+
+which : (o : Ordering) → (o ≡ Ordering.Greater) ⊎ ¬ (o ≡ Ordering.Greater)
+which Ordering.Less = inr (λ is. absurd (grind only is))
+which Ordering.Equal = inr (λ is. absurd (grind only is))
+which Ordering.Greater = inl refl
+
+pub stays : (o : Ordering) (x y : Pair) → ¬ (o ≡ Ordering.Greater) → kept_by o x y ≡ x
+stays Ordering.Less _ _ _ = refl
+stays Ordering.Equal _ _ _ = refl
+stays Ordering.Greater _ _ other = absurd (other refl)
+
+pub gives_way : (o : Ordering) (x y : Pair) → o ≡ Ordering.Greater → kept_by o x y ≡ y
+gives_way _ x y is = ap (λ o. kept_by o x y) is
+
+-- The least pair of what is done stays or gives way, to the end of the list.
+least_on : (before after rest : List Pair) (x : Pair) → ((y : Pair) → In y before → Farther y x) → ((y : Pair) → In y after → ¬ Farther x y)
+    → (z : Pair) → nearest_of (some x) rest ≡ some z → IsFirstLeast (before ++ (x ∷ (after ++ rest))) z
+least_on before after [] x far near z is =
+    let same : x ≡ z = grind only is in
+    subst (λ z. IsFirstLeast (before ++ (x ∷ (after ++ []))) z) same
+      (before, after ++ [], refl, far, λ y mem. elim (in_parts after [] mem) [ | inl one ↦ near y one | inr none_there ↦ absurd none_there ])
+least_on before after (y ∷ rest) x far near z is = elim (which (total_order (apart x.0 x.1) (apart y.0 y.1))) [
+    | inl o ↦ subst (λ l. IsFirstLeast l z) (joined_on before (x ∷ after) (y ∷ rest))
+        (least_on (before ++ (x ∷ after)) [] rest y
+          (λ w mem. elim (in_parts before (x ∷ after) mem) [
+            | inl one ↦ farther_on w x y (far w one) o
+            | inr (inl same) ↦ subst (λ w. Farther w y) (sym same) o
+            | inr (inr later) ↦ farther_yet w x y (near w later) o ])
+          (λ _ none_there. absurd none_there) z (subst (λ k. nearest_of (some (kept_by k x y)) rest ≡ some z) o is))
+    | inr o ↦ subst (λ l. IsFirstLeast (before ++ (x ∷ l)) z) (joined_on after (y ∷ []) rest)
+        (least_on before (after ++ (y ∷ [])) rest x far
+          (λ w mem. elim (in_parts after (y ∷ []) mem) [
+            | inl one ↦ near w one
+            | inr (inl same) ↦ subst (λ w. ¬ Farther x w) (sym same) o
+            | inr (inr none_there) ↦ absurd none_there ])
+          z (subst (λ k. nearest_of (some k) rest ≡ some z) (stays _ x y o) is)) ]
+
+pub first_least : (all : List Pair) (z : Pair) → nearest_of none all ≡ some z → IsFirstLeast all z
+first_least [] _ is = absurd (grind only is)
+first_least (x ∷ rest) z is = least_on [] [] rest x (λ _ none_there. absurd none_there) (λ _ none_there. absurd none_there) z is
+
+-- What is still to do, from the nearest pair so far, gives the nearest pair of all.
+abbrev pub ToNearest : (ends past : List (Point3 Float)) → Option Pair → List Pair → Type 0
+ToNearest ends past least rest = AllNumbered ends past → nearest_of least rest ≡ nearest_of none (pairs_of ends past)
+
+pub one_more : {ends past : List (Point3 Float)} {a b : Point3 Float} {before after : List (Point3 Float)} {later : List Pair} {old new : Option Pair}
+    → before ≡ b ∷ after → (AllNumbered ends past → new ≡ nearer old (a, b)) → ToNearest ends past old (map (λ b. (a, b)) before ++ later)
+    → ToNearest ends past new (map (λ b. (a, b)) after ++ later)
+one_more {a} {after} {later} {old} first next near numbered =
+    ap (λ n. nearest_of n (map (λ b. (a, b)) after ++ later)) (next numbered) ∙ sym (ap (λ l. nearest_of old (map (λ b. (a, b)) l ++ later)) first) ∙ near numbered

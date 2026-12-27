@@ -1,0 +1,270 @@
+-- The goals of the walk along a tangent chain.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Walking ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.chain.crate.closures use tangent_chain_order-closure-1-FnOnce-members, tangent_chain_order-closure-2-FnMut-call_mut-ensures-as-written, tangent_chain_order-closure-5-FnMut-members, tangent_chain_order-closure-6-Fn-call-Generics
+from Rattle.chain.crate.needs use tangent_chain_order-closure-6-Fn-call-loop-c-settled-goal, tangent_chain_order-closure-6-Fn-call-loop-c-init-goal, tangent_chain_order-closure-6-Fn-call-next-ends-goal, tangent_chain_order-closure-6-Fn-call-next-in-Some-ends-goal, tangent_chain_order-closure-6-Fn-call-returns-in-Some-goal, tangent_chain_order-closure-6-Fn-call-loop-c-preserved-goal, tangent_chain_order-closure-6-Fn-call-loop-c-smaller-goal, tangent_chain_order-closure-6-Fn-call-returns-goal
+from Rattle.chain.crate.proofs.Counting use at_place, less_or_not, one_step
+from Rattle.chain.crate.proofs.Lists use free, in_either
+from Rattle.chain.crate.proofs.Unions use Stands, is_some, is_there
+from Rattle.chain.specs use Distinct, EachNext, HeadsOn, In, IsOn, KeepsOn, NextIs, head, indices, last_step, tail, tail_way, walked
+from Rattle.vectors.specs.Formulas use reversed
+from Rattle.chain.types use CurveEnd, CurveEnds, Step
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Traits.Iterator use Answers, Enumerates, Enumerating, Lifted, Mapping, Runs, SeeksMapped, YieldsFirstRef
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept, LendsAt
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Paths and marks
+
+mod _ {ℓ} (Goes : Step → Step → Type ℓ) where
+  pub next_more : (x : Step) (l : List Step) (t : Step) → NextIs Goes x l → Goes (last_step x l) t → NextIs Goes x (l ++ (t ∷ []))
+  next_more _ [] _ _ go = (go, record { lower = tt })
+  next_more _ (y ∷ l) t (goes, rest) go = (goes, next_more y l t rest go)
+
+pub last_more : (x : Step) (l : List Step) (t : Step) → last_step x (l ++ (t ∷ [])) ≡ t
+last_more _ [] _ = refl
+last_more _ (y ∷ l) t = last_more y l t
+
+pub indices_joined : (a b : List Step) → indices (a ++ b) ≡ indices a ++ indices b
+indices_joined [] _ = refl
+indices_joined (s ∷ a) b = ap (λ l. s.index ∷ l) (indices_joined a b)
+
+pub distinct_more : {A : Type 0} (l : List A) (x : A) → Distinct l → ¬ In x l → Distinct (l ++ (x ∷ []))
+distinct_more [] _ _ _ = (λ it. it, tt)
+distinct_more (y ∷ l) x (alone, rest) fresh =
+    (λ at. elim (in_either l (x ∷ []) at) [ | inl before ↦ alone before | inr (inl same) ↦ fresh (inl (sym same)) | inr (inr it) ↦ absurd it ],
+      distinct_more l x rest (λ at. fresh (inr at)))
+
+unmarked : (l : List Bool) (k j : ℕ) → get_elem? (set l k true) j ≡ some false → (get_elem? l j ≡ some false) × ¬ (j ≡ k)
+unmarked [] _ _ is = absurd (grind only is)
+unmarked (_ ∷ _) zero zero is = absurd (grind only is)
+unmarked (_ ∷ _) zero (suc _) is = (is, λ same. absurd (omega only same))
+unmarked (_ ∷ _) (suc _) zero is = (is, λ same. absurd (omega only same))
+unmarked (_ ∷ l) (suc k) (suc j) is = let (was, other) = unmarked l k j is in (was, λ same. other (omega only same))
+
+fewer_free : (l : List Bool) (k : ℕ) → get_elem? l k ≡ some false → free (set l k true) < free l
+fewer_free [] _ is = absurd (grind only is)
+fewer_free (true ∷ _) zero is = absurd (grind only is)
+fewer_free (false ∷ _) zero _ = omega
+fewer_free (true ∷ l) (suc k) is = fewer_free l k is
+fewer_free (false ∷ l) (suc k) is = omega only (fewer_free l k is)
+
+set_past : (l : List Bool) (k : ℕ) (v : Bool) → (k < length l → ⊥) → set l k v ≡ l
+set_past [] _ _ _ = refl
+set_past (_ ∷ _) zero _ no_place = absurd (no_place omega)
+set_past (x ∷ l) (suc k) v no_place = ap (λ l. x ∷ l) (set_past l k v (λ less. no_place (omega only less)))
+
+-- The call of `take` marks the curve, and it is true only for one that was free.
+marks {𝓁} : (Marked : MutValue Bool → Bool → Type 𝓁) (Gone : Type 𝓁) (tests : (x : MutValue Bool) (b : Bool) → Marked x b → (x.new ≡ true) × (b ≡ not x.old))
+    (whole : MutValue (List Bool)) (k : ℕ) (r : Option (MutValue Bool)) (answer : Bool) → GetsOr (k < length whole.old) (LendsAt whole k) (IsKept whole) r
+    → elim r [ | some x ↦ Marked x answer | none ↦ (answer ≡ false) × Gone ]
+    → (whole.new ≡ set whole.old k true) × (answer ≡ true → get_elem? whole.old k ≡ some false)
+marks _ _ tests whole k (some x) answer (_, (there, is)) marked =
+    let (new, old) = tests x answer marked in
+    (is ∙ ap (set whole.old k) new, λ yes. there ∙ ap some (was_free x.old (sym old ∙ yes)))
+  where
+    was_free : (b : Bool) → not b ≡ true → b ≡ false
+    was_free false _ = refl
+    was_free true is = sym is
+marks _ _ _ whole k none answer (no_place, kept) (gone, _) = (kept ∙ sym (set_past whole.old k true no_place), λ yes. absurd (grind only (yes, gone)))
+
+-- ---- What the search finds
+
+stands_short : {A : Type 0} (list left : List A) (at : ℕ) → Stands list left at → length left ≤ length list
+stands_short list left at stands = elim (less_or_not (length list) (length left)) [
+    | inl more ↦ let (x, there) = is_some left (length list) more in absurd (omega only (is_there list (at + length list) (sym (stands (length list)) ∙ there)))
+    | inr less ↦ less ]
+
+mod _ {𝓁} {F : Type 0} (curves : List CurveEnds) (fits : length curves < 2 ^ usize_bits)
+    (post : F → ℕ × RefValue CurveEnds → Option Step → F → Type 𝓁) (g : F)
+    (Allows : Point3 Float → Float → Type 𝓁) (at : Point3 Float) (way : Vec3 Float) (cos : Float) (last : ℕ) (back : Bool)
+    (says : (x : ℕ × RefValue CurveEnds) (r : Option Step) (h : F) → post g x r h → (h ≡ g) × IsOn Allows at way cos last back x.0 x.1.now r) where
+  abbrev Source : Type 0
+  Source = Mapping (Enumerating (List CurveEnds)) F
+
+  abbrev Ready : ℕ → Enumerating (List CurveEnds) → F → Type 0
+  Ready from it f = (from ≤ it.count) × Stands curves it.source it.count × (f ≡ g)
+
+  passed : (before : Source) (r : Option Step) (after : Source) (from : ℕ) (rest : Enumerating (List CurveEnds)) (f : F) (kept : Unit {0}) → Ready from before.source before.function
+      → Runs (Enumerates (Lifted {𝓁} YieldsFirstRef)) (Answers post none) before.source before.function tt rest f kept → Ready from rest f
+  passed before r after from rest f kept ready runs =
+      runs_keep (Enumerates (Lifted {𝓁} YieldsFirstRef)) (Answers post none) before.source before.function tt (λ s f _. Ready from s f) ready
+        (λ rest f kept x after h next (far, stands, same) step called.
+          let (_, _, count, at) = one_step curves fits rest after x step stands in
+          let (h_is, _) = says x none h (subst (λ f. post f x none h) same called) in
+          (omega only (far, count), at, h_is)) runs
+
+  found : (before after : Source) (r : Option Step) (t : Step) → SeeksMapped (Enumerates (Lifted {𝓁} YieldsFirstRef)) post before r after → r ≡ some t
+      → (from : ℕ) → Ready from before.source before.function
+      → (c : CurveEnds) × (get_elem? curves t.index ≡ some c) × IsOn Allows at way cos last back t.index c (some t)
+        × (from ≤ t.index) × Ready (t.index + 1) after.source after.function
+  found before after r t (rest, f, kept, runs, ended) is from ready =
+      let (far, stands, same) = passed before r after from rest f kept ready runs in
+      elim ended [
+        | inl (_, it) ↦ absurd (grind only (it.lower.0, is))
+        | inr (x, step, (_, called)) ↦
+            let (place, there, count, stood) = one_step curves fits rest after.source x step stands in
+            let (h_is, on) = says x r after.function (subst (λ f. post f x r after.function) same called) in
+            let on : IsOn Allows at way cos last back x.0 x.1.now (some t) = subst (IsOn Allows at way cos last back x.0 x.1.now) is on in
+            let k_is : t.index ≡ x.0 = on.0 in
+            (x.1.now, ap (get_elem? curves) (k_is ∙ place) ∙ there, subst (λ k. IsOn Allows at way cos last back k x.1.now (some t)) (sym k_is) on,
+              omega only (k_is, place, far), (omega only (k_is, place, count), stood, h_is)) ]
+
+  short : (before after : Source) (r : Option Step) → SeeksMapped (Enumerates (Lifted {𝓁} YieldsFirstRef)) post before r after
+      → Ready 0 before.source before.function → length after.source.source ≤ length curves
+  short before after r (rest, f, kept, runs, ended) ready =
+      let (_, stands, _) = passed before r after 0 rest f kept ready runs in
+      elim ended [
+        | inl (over, _) ↦ omega only (ap length over.0.lower.1)
+        | inr (x, step, _) ↦ let (_, _, _, stood) = one_step curves fits rest after.source x step stands in stands_short curves after.source.source after.source.count stood ]
+
+-- What one step on a curve says, for the end of the step before it.
+far_end : (r : Bool) (a : CurveEnds) (ends : List CurveEnd) (e : CurveEnd) → ends ≡ cond r (a.end ∷ a.start ∷ []) (a.start ∷ a.end ∷ []) → get_elem? ends 1 ≡ some e → e ≡ cond r a.start a.end
+far_end true a ends e is there = grind only (is, there)
+far_end false a ends e is there = grind only (is, there)
+
+far_point : (r : Bool) (a : CurveEnds) (e : CurveEnd) → e ≡ cond r a.start a.end → e.point ≡ cond r a.start.point a.end.point
+far_point true _ _ is = ap (λ e. e.point) is
+far_point false _ _ is = ap (λ e. e.point) is
+
+far_way : (r : Bool) (a : CurveEnds) (e : CurveEnd) (way : Vec3 Float) → e ≡ cond r a.start a.end
+    → ((r ≡ true) × (way ≡ reversed e.tangent.field-0)) ⊎ ((r ≡ false) × (way ≡ e.tangent.field-0)) → way ≡ cond r (reversed a.start.tangent.field-0) a.end.tangent.field-0
+far_way true _ _ _ is (inl (_, way)) = way ∙ ap (λ e. reversed e.tangent.field-0) is
+far_way false _ _ _ is (inr (_, way)) = way ∙ ap (λ e. e.tangent.field-0) is
+far_way true _ _ _ _ (inr (no_way, _)) = absurd (grind only no_way)
+far_way false _ _ _ _ (inl (no_way, _)) = absurd (grind only no_way)
+
+goes_on {𝓁} : (Allows : Point3 Float → Float → Type 𝓁) (curves : List CurveEnds) (cos : Float) (s t : Step) (a b : CurveEnds) (ends : List CurveEnd) (e : CurveEnd) (way : Vec3 Float)
+    → get_elem? curves s.index ≡ some a → get_elem? curves t.index ≡ some b → ends ≡ walked s (a.start ∷ a.end ∷ []) → get_elem? ends 1 ≡ some e
+    → ((s.reversed ≡ true) × (way ≡ reversed e.tangent.field-0)) ⊎ ((s.reversed ≡ false) × (way ≡ e.tangent.field-0))
+    → IsOn Allows e.point way cos s.index s.reversed t.index b (some t) → KeepsOn Allows curves cos s t
+goes_on Allows curves cos s t a b ends e way a_at b_at ends_is e_at turn on =
+    let e_is : e ≡ cond s.reversed a.start a.end = far_end s.reversed a ends e ends_is e_at in
+    (a, b, a_at, b_at, on.1,
+      subst (λ way. HeadsOn Allows (tail a s) way cos b t) (far_way s.reversed a e way e_is turn)
+        (subst (λ p. HeadsOn Allows p way cos b t) (far_point s.reversed a e e_is) on.2))
+
+says_of {𝓁} : (generics : tangent_chain_order-closure-6-Fn-call-Generics {𝓁}) (g : _) (x : ℕ × RefValue CurveEnds) (r : Option Step) (h : _)
+    → (tangent_chain_order-closure-5-FnMut-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post g x r h
+    → (h ≡ g) × IsOn (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now x.0 x.1.now r
+says_of generics g x r h called = let (on, (a, (b, (c, (d, e))))) = called.lower in (grind_qf only (a, b, c, d, e), on)
+
+pub tangent_chain_order-closure-6-Fn-call-loop-c-settled {𝓁} : tangent_chain_order-closure-6-Fn-call-loop-c-settled-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-loop-c-settled generics declarations ends models = refl
+
+takes {𝓁} : (generics : tangent_chain_order-closure-6-Fn-call-Generics {𝓁}) (this_call : _) (take : _) (k : ℕ) (r : Bool)
+    → tangent_chain_order-closure-2-FnMut-call_mut-ensures-as-written generics.F.Value generics.F-Fn generics.F-Drop record {} record {} this_call take k r
+    → (take.new.taken.old ≡ set take.old.taken.old k true) × (r ≡ true → get_elem? take.old.taken.old k ≡ some false)
+takes generics this_call take k r called =
+    let post = called.lower in
+    let (new, old) = marks ((tangent_chain_order-closure-1-FnOnce-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post record {}) _
+          (λ x b marked. (marked.lower.replace.ensures.unnamed-2, marked.lower.self-returns ∙ ap not marked.lower.replace.ensures.value)) post.deref_mut.result k post.get_mut.result post.is_some_and.result post.get_mut.ensures post.is_some_and.ensures in
+    (ap (λ t. t.taken.old) post.end-value ∙ sym post.deref_mut.ensures.after ∙ new ∙ ap (λ l. set l k true) post.deref_mut.ensures.before,
+      λ yes. ap (λ l. get_elem? l k) (sym post.deref_mut.ensures.before) ∙ old (sym post.self-returns ∙ yes))
+
+pub tangent_chain_order-closure-6-Fn-call-loop-c-init {𝓁} : tangent_chain_order-closure-6-Fn-call-loop-c-init-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-loop-c-init generics known =
+    let (new, _) = takes generics known.this-call _ _ _ known.take.ensures.value in
+    let empty : known.new-out.result ≡ [] = known.new-out.ensures.value in
+    subst (λ out. ((k : ℕ) → In k (indices (known.args.parameter-1 ∷ out)) → ¬ (get_elem? known.borrow-take.new.taken.old k ≡ some false))
+      × Distinct (indices (known.args.parameter-1 ∷ out)) × (known.args.parameter-1 ≡ last_step known.args.parameter-1 out)
+      × EachNext (KeepsOn (generics.F-Fn.post known.args.self.now.tolerance.now) known.args.self.now.curves.now known.args.self.now.cos.now) (known.args.parameter-1 ∷ out)) (sym empty)
+      (λ k at free. elim at [ | inl is ↦ (unmarked known.vec!from_zero-taken.result known.args.parameter-1.index k (ap (λ l. get_elem? l k) (sym new) ∙ free)).1 is | inr it ↦ it ], ((λ it. it), tt), refl, record { lower = tt })
+
+pub tangent_chain_order-closure-6-Fn-call-next-ends {𝓁} : tangent_chain_order-closure-6-Fn-call-next-ends-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-next-ends generics known total = ((omega only (ap (λ it. length it.source.source) known.filter_map-on.ensures.value, ap (λ it. length it.source) known.enumerate.ensures.value, ap length known.iter.ensures.value, known.wide_words.address_space, known.ranges.self-curves-length), λ _ _. record { lower = λ _. tt }), λ _ _. total)
+
+pub tangent_chain_order-closure-6-Fn-call-next-in-Some-ends {𝓁} : tangent_chain_order-closure-6-Fn-call-next-in-Some-ends-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-next-in-Some-ends generics known total =
+    let curves = known.args.self.now.curves.now in
+    let fits : length curves < 2 ^ usize_bits = subst (λ n. length curves < n) known.target-width known.ranges.self-curves-length in
+    let Allows = generics.F-Fn.post known.args.self.now.tolerance.now in
+    let g = known.filter_map-on.result.function in
+    let start : known.filter_map-on.result.source ≡ record { source = curves; count = 0 } =
+      ap (λ m. m.source) known.filter_map-on.ensures.value ∙ known.enumerate.ensures.value ∙ ap (λ l. record { source = l; count = 0 }) known.iter.ensures.value in
+    let ready : (0 ≤ known.filter_map-on.result.source.count) × Stands curves known.filter_map-on.result.source.source known.filter_map-on.result.source.count × (g ≡ g) =
+      (omega, subst (λ s. Stands curves s.source s.count) (sym start) (λ k. ap (get_elem? curves) (omega)), refl) in
+    let few : length known.borrow-next.new.source.source ≤ length curves =
+      short curves fits (tangent_chain_order-closure-5-FnMut-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post g (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now (says_of generics g) known.filter_map-on.result known.borrow-next.new known.next.result known.next.ensures.value ready in
+    ((omega only (few, known.wide_words.address_space, known.ranges.self-curves-length), λ _ _. record { lower = λ _. tt }), λ _ _. total)
+
+pub tangent_chain_order-closure-6-Fn-call-returns-in-Some {𝓁} : tangent_chain_order-closure-6-Fn-call-returns-in-Some-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-returns-in-Some generics known =
+    let curves = known.args.self.now.curves.now in
+    let fits : length curves < 2 ^ usize_bits = subst (λ n. length curves < n) known.target-width known.ranges.self-curves-length in
+    let Allows = generics.F-Fn.post known.args.self.now.tolerance.now in
+    let g = known.filter_map-on.result.function in
+    let start : known.filter_map-on.result.source ≡ record { source = curves; count = 0 } =
+      ap (λ m. m.source) known.filter_map-on.ensures.value ∙ known.enumerate.ensures.value ∙ ap (λ l. record { source = l; count = 0 }) known.iter.ensures.value in
+    let ready : (0 ≤ known.filter_map-on.result.source.count) × Stands curves known.filter_map-on.result.source.source known.filter_map-on.result.source.count × (g ≡ g) =
+      (omega, subst (λ s. Stands curves s.source s.count) (sym start) (λ k. ap (get_elem? curves) (omega)), refl) in
+    let (b, b_at, b_on, _, then) = found curves fits (tangent_chain_order-closure-5-FnMut-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post g (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now (says_of generics g) known.filter_map-on.result known.borrow-next.new known.next.result known.in-Some-2.field-0
+          known.next.ensures.value known.in-Some-2.is 0 ready in
+    let (c, c_at, c_on, above, _) = found curves fits (tangent_chain_order-closure-5-FnMut-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post g (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now (says_of generics g) known.borrow-next.new known.borrow-next-in-Some.new known.next-in-Some.result known.in-Some-3.field-0
+          known.next-in-Some.ensures.value known.in-Some-3.is (known.in-Some-2.field-0.index + 1) then in
+    let a_at : get_elem? curves known.loop-c.last.index ≡ some known.in-Some.field-0.now = at_place curves known.loop-c.last.index known.get.result known.get.ensures.value known.in-Some.is in
+    let turn : ((known.loop-c.last.reversed ≡ true) × (known.if-reversed.dir.field-0 ≡ reversed known.element-value.value.tangent.field-0)) ⊎ ((known.loop-c.last.reversed ≡ false) × (known.if-reversed.dir.field-0 ≡ known.element-value.value.tangent.field-0)) =
+      elim known.if-reversed.branch [
+      | inl way ↦ inl (way.if-reversed.is, ap (λ d. d.field-0) way.dir-is ∙ way.neg-dir.ensures.value)
+      | inr way ↦ inr (way.if-reversed.is, ap (λ d. d.field-0) way.dir-is) ] in
+    let goes : (t : Step) (c : CurveEnds) → get_elem? curves t.index ≡ some c → IsOn (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now t.index c (some t) → KeepsOn Allows curves known.args.self.now.cos.now known.loop-c.last t =
+      λ t c c_at on. goes_on Allows curves known.args.self.now.cos.now known.loop-c.last t known.in-Some.field-0.now c known.walked-at.result known.element-value.value known.if-reversed.dir.field-0
+        a_at c_at known.walked-at.ensures.value known.element-value.is turn (subst (λ f. IsOn (generics.F-Fn.post f.near.now.tolerance.now) f.near.now.at-point.now f.dir.now.field-0 f.cos.now f.last-index.now f.last-reversed.now t.index c (some t)) (ap (λ m. m.function) known.filter_map-on.ensures.value) on) in
+    let (_, _, last, path) = known.loop-c.invariant in
+    record { lower = (known.loop-c.out, path, known.in-Some-2.field-0, known.in-Some-3.field-0,
+      subst (λ s. KeepsOn Allows curves known.args.self.now.cos.now s known.in-Some-2.field-0) last (goes _ b b_at b_on),
+      subst (λ s. KeepsOn Allows curves known.args.self.now.cos.now s known.in-Some-3.field-0) last (goes _ c c_at c_on),
+      λ same. absurd (omega only (same, above))) }
+
+pub tangent_chain_order-closure-6-Fn-call-loop-c-preserved {𝓁} : tangent_chain_order-closure-6-Fn-call-loop-c-preserved-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-loop-c-preserved generics known =
+    let curves = known.args.self.now.curves.now in
+    let fits : length curves < 2 ^ usize_bits = subst (λ n. length curves < n) known.target-width known.ranges.self-curves-length in
+    let Allows = generics.F-Fn.post known.args.self.now.tolerance.now in
+    let g = known.filter_map-on.result.function in
+    let start : known.filter_map-on.result.source ≡ record { source = curves; count = 0 } =
+      ap (λ m. m.source) known.filter_map-on.ensures.value ∙ known.enumerate.ensures.value ∙ ap (λ l. record { source = l; count = 0 }) known.iter.ensures.value in
+    let ready : (0 ≤ known.filter_map-on.result.source.count) × Stands curves known.filter_map-on.result.source.source known.filter_map-on.result.source.count × (g ≡ g) =
+      (omega, subst (λ s. Stands curves s.source s.count) (sym start) (λ k. ap (get_elem? curves) (omega)), refl) in
+    let (b, b_at, b_on, _, then) = found curves fits (tangent_chain_order-closure-5-FnMut-members generics.F.Value generics.F-Fn generics.F-Drop record {}).post g (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now (says_of generics g) known.filter_map-on.result known.borrow-next.new known.next.result known.in-Some-2.field-0
+          known.next.ensures.value known.in-Some-2.is 0 ready in
+    let a_at : get_elem? curves known.loop-c.last.index ≡ some known.in-Some.field-0.now = at_place curves known.loop-c.last.index known.get.result known.get.ensures.value known.in-Some.is in
+    let turn : ((known.loop-c.last.reversed ≡ true) × (known.if-reversed.dir.field-0 ≡ reversed known.element-value.value.tangent.field-0)) ⊎ ((known.loop-c.last.reversed ≡ false) × (known.if-reversed.dir.field-0 ≡ known.element-value.value.tangent.field-0)) =
+      elim known.if-reversed.branch [
+      | inl way ↦ inl (way.if-reversed.is, ap (λ d. d.field-0) way.dir-is ∙ way.neg-dir.ensures.value)
+      | inr way ↦ inr (way.if-reversed.is, ap (λ d. d.field-0) way.dir-is) ] in
+    let goes : (t : Step) (c : CurveEnds) → get_elem? curves t.index ≡ some c → IsOn (generics.F-Fn.post g.near.now.tolerance.now) g.near.now.at-point.now g.dir.now.field-0 g.cos.now g.last-index.now g.last-reversed.now t.index c (some t) → KeepsOn Allows curves known.args.self.now.cos.now known.loop-c.last t =
+      λ t c c_at on. goes_on Allows curves known.args.self.now.cos.now known.loop-c.last t known.in-Some.field-0.now c known.walked-at.result known.element-value.value known.if-reversed.dir.field-0
+        a_at c_at known.walked-at.ensures.value known.element-value.is turn (subst (λ f. IsOn (generics.F-Fn.post f.near.now.tolerance.now) f.near.now.at-point.now f.dir.now.field-0 f.cos.now f.last-index.now f.last-reversed.now t.index c (some t)) (ap (λ m. m.function) known.filter_map-on.ensures.value) on) in
+    let (marked, once, last, path) = known.loop-c.invariant in
+    let (new, old) = takes generics known.this-call _ _ _ known.take-in-None.ensures.value in
+    let t = known.in-Some-2.field-0 in
+    let first = known.args.parameter-1 in
+    let was_free : get_elem? known.loop-c.take.taken.old t.index ≡ some false = old known.if-take.is in
+    let all = indices (first ∷ known.loop-c.out) in
+    let now_all : indices (first ∷ known.borrow-push.new) ≡ all ++ (t.index ∷ []) =
+      ap (λ l. indices (first ∷ l)) known.push.ensures.value ∙ indices_joined (first ∷ known.loop-c.out) (t ∷ []) in
+    ((λ k at free. let (free, other) = unmarked known.loop-c.take.taken.old t.index k (ap (λ l. get_elem? l k) (sym new) ∙ free) in
+        elim (in_either all (t.index ∷ []) (subst (In k) now_all at)) [ | inl before ↦ marked k before free | inr (inl same) ↦ other same | inr (inr it) ↦ it ]),
+      subst Distinct (sym now_all) (distinct_more all t.index once (λ at. marked t.index at was_free)),
+      sym (last_more first known.loop-c.out t) ∙ ap (last_step first) (sym known.push.ensures.value),
+      subst (NextIs (KeepsOn Allows curves known.args.self.now.cos.now) first) (sym known.push.ensures.value)
+        (next_more (KeepsOn Allows curves known.args.self.now.cos.now) first known.loop-c.out t path (subst (λ s. KeepsOn Allows curves known.args.self.now.cos.now s t) last (goes _ b b_at b_on))))
+
+pub tangent_chain_order-closure-6-Fn-call-loop-c-smaller {𝓁} : tangent_chain_order-closure-6-Fn-call-loop-c-smaller-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-loop-c-smaller generics known =
+    let (new, old) = takes generics known.this-call _ _ _ known.take-in-None.ensures.value in
+    subst (λ l. free l < free known.loop-c.take.taken.old) (sym new) (fewer_free known.loop-c.take.taken.old known.in-Some-2.field-0.index (old known.if-take.is))
+
+pub tangent_chain_order-closure-6-Fn-call-returns {𝓁} : tangent_chain_order-closure-6-Fn-call-returns-goal {𝓁}
+tangent_chain_order-closure-6-Fn-call-returns generics known = record { lower = (known.loop-c.invariant.3, known.loop-c.invariant.1) }

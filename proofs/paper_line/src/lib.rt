@@ -7,11 +7,21 @@
 
 use core::num::MaybeNan;
 
-use vectors::{FloatTests, Point2, Vec2};
+use vectors::{FloatTests, Point2, UnitVec2, Vec2};
 
 type Real = MaybeNan<f64>;
 
+const LEAST: Real = 1e-9;
+
 const LEAST_PIECE_SQ: Real = 1e-24;
+
+#[total]
+fn direction(v: Vec2) -> Option<UnitVec2>
+    ensures { specs.IsDirection v result }
+{
+    let (length, unit) = v.length_and_unit()?;
+    (length.is_finite() && length > LEAST).then_some(unit)
+}
 
 #[total]
 pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2>
@@ -33,6 +43,133 @@ pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2>
         }
     }
     best.map(|(_, foot)| foot)
+}
+
+#[total]
+pub fn polyline_outside_rect(points: &[Point2], corners: [Point2; 4], gap: Real) -> Vec<Vec<Point2>>
+    ensures { specs.IsOutside points.now corners gap result }
+{
+    let [origin, right, _, top] = corners;
+    let (width, height) = (right - origin, top - origin);
+    let (Some(u), Some(v)) = (direction(width), direction(height)) else {
+        return vec![points.to_vec()];
+    };
+    let axes = [(u, width.length() + gap), (v, height.length() + gap)];
+    // Liang and Barsky's clip in the rectangle's own axes: a piece with both ends outside can
+    // still cross all of it.
+    let inside = |a: Point2, b: Point2| -> Option<(Real, Real)>
+        ensures { result ≡ specs.inside origin.now gap.now axes.now a b }
+    {
+        let (mut enter, mut exit) = (Real::new(0.0), Real::new(1.0));
+        for (axis, high) in axes {
+            let from = (a - origin).dot(*axis);
+            let delta = (b - a).dot(*axis);
+            if delta == 0.0 {
+                if from <= -gap || from >= high {
+                    return None;
+                }
+                continue;
+            }
+            let (t0, t1) = ((-gap - from) / delta, (high - from) / delta);
+            enter = enter.max(t0.min(t1));
+            exit = exit.min(t0.max(t1));
+            if enter >= exit {
+                return None;
+            }
+        }
+        Some((enter, exit))
+    };
+    let mut runs: Vec<Vec<Point2>> = Vec::new();
+    let mut keep = |a: Point2, b: Point2|
+        ensures { (after.runs.old ≡ specs.keep runs.old a b) × (after.runs.new ≡ runs.new) }
+    {
+        if a == b {
+            return;
+        }
+        match runs.last_mut() {
+            Some(run) if run.last() == Some(&a) => run.push(b),
+            _ => runs.push(vec![a, b]),
+        }
+    };
+    for (&a, &b) in points.iter().zip(points.iter().skip(1)) {
+        if let Some((enter, exit)) = inside(a, b) {
+            if enter > 0.0 {
+                keep(a, a.lerp(b, enter));
+            }
+            if exit < 1.0 {
+                keep(a.lerp(b, exit), b);
+            }
+        } else {
+            keep(a, b);
+        }
+    }
+    runs
+}
+
+#[total]
+pub fn span_through(lines: &[[Point2; 2]], p: Point2, dir: Vec2) -> Option<[Point2; 2]>
+    ensures { specs.IsSpan lines.now p dir result }
+{
+    let (_, u) = dir.length_and_unit().filter(|_| p.is_finite())?;
+    let (mut low, mut high) = (Real::new(0.0), Real::new(0.0));
+    for &[a, b] in lines {
+        let run = b - a;
+        let across = u.cross(run);
+        if across.abs() <= Real::new(1e-12) * run.length() {
+            continue;
+        }
+        let from = a - p;
+        // `p + t u = a + s run`: `t` along the line, `s` along the piece.
+        let t = from.cross(run) / across;
+        let s = from.cross(*u) / across;
+        if t.is_finite() && (Real::new(-1e-9)..=Real::new(1.0) + 1e-9).contains(&s) {
+            low = low.min(t);
+            high = high.max(t);
+        }
+    }
+    Some([p + *u * low, p + *u * high])
+}
+
+#[total]
+pub fn reach_from_middle(points: &[Point2], a: Point2, b: Point2, dir: Vec2) -> Option<[Real; 2]>
+    ensures { specs.IsReach points.now a b dir result }
+{
+    let (_, u) = dir.length_and_unit()?;
+    let middle = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let (mut low, mut high) = (Real::new(0.0), Real::new(0.0));
+    for &p in points {
+        let d = (p - middle).dot(*u);
+        if !d.is_finite() {
+            return None;
+        }
+        low = low.min(d);
+        high = high.max(d);
+    }
+    Some([low, high])
+}
+
+#[total]
+pub fn reading_way(a: Point2, b: Point2) -> Option<UnitVec2>
+    ensures { specs.IsReadingWay a b result }
+{
+    let along = direction(b - a)?;
+    let backwards = along.x < -LEAST || (along.x.abs() <= LEAST && along.y < 0.0);
+    Some(if backwards { -along } else { along })
+}
+
+#[total]
+pub fn end_directions(points: &[Point2], chord: UnitVec2) -> [UnitVec2; 2]
+    ensures { specs.IsEndDirections points.now chord result }
+{
+    let first = match points {
+        [a, b, ..] => direction(*a - *b),
+        _ => None,
+    };
+    let last = match points {
+        [.., a, b] => direction(*b - *a),
+        _ => None,
+    };
+    [first.unwrap_or(-chord), last.unwrap_or(chord)]
 }
 
 #[total]
