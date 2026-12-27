@@ -23,10 +23,26 @@ UNIT = Unit(
         ("lib", "Poly::exact"): "polynomial",
         ("lib", "outer_start"): "polynomial",
         ("lib", "monotone_start"): "polynomial",
+        ("lib", "newton"): "polynomial",
         ("lib", "taylor"): "polynomial",
         ("lib", "balanced"): "polynomial",
         ("lib", "split"): "polynomial",
+        ("lib", "roots_between"): "polynomial",
+        ("lib", "pick"): "polynomial",
+        ("lib", "scaled_roots"): "polynomial",
+        ("lib", "solve"): "polynomial",
+        ("lib", "exact_roots"): "polynomial",
+        ("lib", "solve_cubic"): "polynomial",
+        ("lib", "solve_quartic"): "polynomial",
+        ("lib", "Poly::compensated"): "polynomial",
+        ("lib", "Poly::compensated_slope"): "polynomial",
+        ("lib", "polish"): "polynomial",
+        ("lib", "classify"): "polynomial",
+        ("lib", "cubic_roots"): "polynomial",
+        ("lib", "quadratic_roots"): "polynomial",
+        ("lib", "quartic_roots"): "polynomial",
         ("lib", "Sample::taylor"): "polynomial",
+        ("lib", "cubic"): "polynomial",
     },
     structs={("lib", n): "polynomial" for n in ("Roots", "Bracket", "Sample", "Poly")},
     imports={
@@ -39,10 +55,18 @@ UNIT = Unit(
         },
     },
     known={"polynomial": {"Deref": "core::ops"}},
-    # Rule 130: it is `xs.sort_by(f64::total_cmp)`.
+    # Rules 130, 184, 188 and 189 read these texts.
     fixed={
         ("lib", "sort_floats"): "fn sort_floats(xs: &mut [Real]) { if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(FloatTests::total_cmp); }"
         " else { xs.sort_by(NumberOrder::total_cmp); } }",
+        ("lib", "no_start"): "fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }",
+        ("lib", "is_in_order"): "fn is_in_order(samples: &[Sample]) -> bool"
+        " { for (a, b) in samples.iter().zip(samples.iter().skip(1)) { if !(a.x <= b.x) { return false; } } true }",
+        ("lib", "sort_samples"): "fn sort_samples(samples: &mut [Sample])"
+        " { if samples.iter().any(|s| { s.x.is_nan() }) { samples.sort_by(|a, b| { FloatTests::total_cmp(&a.x, &b.x) }); }"
+        " else { samples.sort_by(|a, b| { NumberOrder::total_cmp(&a.x, &b.x) }); } }",
+        ("lib", "found_in"): "fn found_in(inner: &[Option<Real>; 4]) -> Roots"
+        " { let mut found = Roots::new(); for root in inner { if let Some(x) = *root { found.push(x); } } found }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional; use core::num::MaybeNan;'
@@ -66,36 +90,16 @@ UNIT = Unit(
         ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
+    lifted={
+        ("polynomial", "roots_between", "pick"):
+            "fn pick(quadratic: Option<(f64, f64)>, lo: f64, hi: f64, start: Option<f64>, fallback: impl Fn() -> f64) -> f64",
+    },
+    chosen={
+        ("polynomial", "scaled_roots", "solve"): "fn solve<const N: usize>(c: &[f64; N]) -> Roots { match *c.as_slice() {"
+        " [c0, c1, c2] => quadratic_roots(&[c0, c1, c2]), [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]),"
+        " [c0, c1, c2, c3, c4] => quartic_roots(&[c0, c1, c2, c3, c4]), _ => Roots::new(), } }",
+    },
     closures={("lib", "split"): ("find(|k| -> bool",), ("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
-    helpers={
-        ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
-        ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
-        ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
-        ("lib", "fn is_in_order"): "it stands for `samples.is_sorted_by(|a, b| a.x <= b.x)` in `roots_between`",
-        ("lib", "fn sort_samples"): "it stands for `samples.sort_by(|a, b| a.x.total_cmp(&b.x))` in `roots_between`",
-        ("lib", "fn solve"): "it chooses the function that `scaled_roots` gets as a parameter in Rust",
-        ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
-    },
-    different={
-        ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
-        ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip` of the loop over the pairs, `found_in(&inner)` for `inner.iter().flatten()`, the function `pick` for the closure, `is_in_order` for the call of `is_sorted_by`, and `sort_samples` for the call of `sort_by`"),
-        ("lib", "scaled_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "exact_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "solve_cubic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "solve_quartic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "Poly::compensated"): ("polynomial", "`errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev())` stands for `errs.iter_mut().zip(rest).rev()`"),
-        ("lib", "Poly::compensated_slope"): ("polynomial", "`rev` is before `zip`, with a slice in place of `skip(1)`"),
-        ("lib", "polish"): ("polynomial", "it is the same, and it calls `Poly::compensated`"),
-        ("lib", "classify"): ("polynomial", "it is the same, and it calls `taylor`"),
-        ("lib", "cubic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "quadratic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "quartic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "cubic"): ("polynomial", "it is the same, and it calls `cubic_roots`"),
-    },
-    signatures=(
-        ("lib", "newton"),
-        ("lib", "scaled_roots"),
-    ),
     consts={
         ("lib", "FINE_STEP"): "polynomial",
         ("lib", "MAX_STEPS"): "polynomial",

@@ -79,6 +79,7 @@ class Unit:
     unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
+    chosen: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, its last parameter): the function by the size of an array that the parameter becomes (rule 185).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
     text: dict = dataclasses.field(default_factory=dict)
@@ -100,7 +101,7 @@ class Unit:
         return dataclasses.replace(self, text={**self.text, file: text})
 
     def without_lifted(self):
-        return dataclasses.replace(self, lifted={})
+        return dataclasses.replace(self, lifted={}, chosen={})
 
 
 EXP = Unit(
