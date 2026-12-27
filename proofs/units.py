@@ -1640,10 +1640,8 @@ PREDICATES = Unit(
     fixed={},
     heads={
         "lib": "use core::cmp::Ordering; use core::num::MaybeNan; use core::num::casts::FloatCast;"
-        " type Real = MaybeNan<f64>;",
+        " use vectors::{Point2, Point3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector2d": "crates/scx-num/src/vector2d.rs", "vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Point2"): ("vector2d", ()), ("lib", "Point3"): ("vector3d", ())},
     complete=("predicates",),
     closures={
         ("lib", "orient2d_whole"): ("at = |p: Point2| -> Option<(i64, i64)>",),
@@ -1736,11 +1734,9 @@ EXACT_SIGNS = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use expansion::Expansion as X; use fmath_dd::two_sum;"
-        " use predicates::{Point2, Point3, incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
-        " type Real = MaybeNan<f64>; impl Vec3 {}",
+        " use predicates::{incircle_whole, orient2d_whole, orient3d_whole, product_floor};"
+        " use vectors::{Point2, Point3, Vec3}; type Real = MaybeNan<f64>;",
     },
-    plain={"vector3d": "crates/scx-num/src/vector3d.rs"},
-    defaults={("lib", "Vec3"): ("vector3d", ("new",))},
     # `is_finite` is that of `KRAWCZYK`. `total_cmp` gives the result of Rust for each input that is not a NaN: the bits are
     # the same, and -0.0 is below 0.0. The bits of a NaN are not known in Rattle. Only `orient2d_perturbed` calls `total_cmp`,
     # after `a.y != b.y` or `a.x != b.x`, and its contract takes only finite inputs.

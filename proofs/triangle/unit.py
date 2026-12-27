@@ -21,18 +21,12 @@ UNIT = Unit(
     }},
     fixed={},
     heads={"lib": '#![targets("x86_64-linux")] use core::cmp::Ordering::{self, Equal}; use core::num::MaybeNan;'
-           " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use predicates::{Point2, Point3};"
+           " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use vectors::{Point2, Point3};"
            " type Real = MaybeNan<f64>;"},
     enums={("lib", "Crossing"): "triangle"},
     not_proved=(
         "`delta`, `segment_distance` and `distance`: they need the operations of `Ivl` and `Vec3<Ivl>` for a vector",
     ),
-    # `Point2::new` puts the two arguments in the two fields, as in `crates/scx-num/src/vector2d.rs`.
-    rattle_only={
-        ("lib", "FromCoordinates"): "trait FromCoordinates { fn new(x: f64, y: f64) -> Self; }",
-        ("lib", "<Point2 as FromCoordinates>"): "impl FromCoordinates for Point2"
-        " { fn new(x: f64, y: f64) -> Self { Self { x, y } } }",
-    },
     left_out={"triangle": ("fn delta", "fn segment_distance", "fn distance", "struct TriangleDistance")},
     complete=("triangle",),
 )

@@ -124,8 +124,8 @@ UNIT = Unit(
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan;'
         " use core::ops::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};"
-        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;"
-        " pub type Result<T, E = NumError> = core::result::Result<T, E>;",
+        " use errors::{Invalid, NumError, Result};"
+        " ghost { from RattleIeee.Float use Float }; type Real = MaybeNan<f64>;",
     },
     structs={
         ("lib", "Vec3"): "vector3d",
@@ -302,7 +302,6 @@ UNIT = Unit(
             "<[[f64; 4]; 4] as From<Affine>>",
         ),
     },
-    partial=(("lib", "Vec3::map"), ("lib", "Point3::map")),
     closures={("lib", "Vec3::make_unit_ortho_vectors"): ("frame = |z_axis: UnitVec3| -> [UnitVec3; 3]",)},
     complete=("vector3d", "vector2d"),
     not_proved=(
