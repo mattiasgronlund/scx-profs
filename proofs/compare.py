@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 66 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 67 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -143,6 +143,9 @@ The rules 22 to 66 are only for the units with `generic` in `units.py`. There, r
     `|&x| F`, where each `x` of `E` is `*x` as a whole operand, and `F` has `x` in its place.
 66. `fn f(p: T) { let [a, b] = p; .. }` of Rattle is `fn f([a, b]: T) { .. }`, where `p` has no other use, and no other parameter
     has a name of the pattern. The pattern can also be a tuple.
+67. A call `v.f(..)` can have the name of a function `S::f` of Rust that no unit compares, if `S` is a compared type and the
+    Rattle text has no method `f` for `S`: not in `impl S`, a trait, a `Deref` of `S` or `core`. Rattle accepts the
+    text, so `v` is not an `S` there. The types of the two texts are the same, so `v` is not an `S` in Rust.
 
 An import can have groups in groups and new names: `use a::{b, c::{d as e}};` is `use a::b; use a::c::d as e;`. `imports` in `units.py`
 has the path `a::c::d as e` for the name `e`. `underived` can name `Hash`, and then no compared function calls `hash`.
@@ -2316,6 +2319,44 @@ def owner_of(unit, file, ts, i, name):
     return s[1] if own else None
 
 
+# The traits whose `impl` gives a type only the methods that it writes, or those of `OF_VALUES`.
+SIMPLE = {f"{x}{y}" for x in ("Add", "Sub", "Mul", "Div", "Rem") for y in ("", "Assign")}
+SIMPLE |= {"Neg", "Not", "Deref", "Index", "IndexMut", "From", "Default", "Clone", "Copy", "PartialEq", "Eq"}
+# The methods that `core` and `std` can give to a value of a type of a file.
+OF_VALUES = set("""clone clone_from eq ne cmp partial_cmp lt le gt ge max min clamp hash hash_slice into try_into borrow borrow_mut to_owned
+    clone_into type_id as_ref as_mut to_string by_ref fmt default deref deref_mut index index_mut drop""".split())
+
+
+def no_method(unit, owner, f):  # rule 67
+    """Whether the Rattle texts have no method `f` for a value of the compared type `owner`."""
+    if owner not in {n for _, n in (*unit.structs, *unit.enums)} or f in OF_VALUES:
+        return False
+    types = {f"{module(u.rattle[r])}::{n}" for u in ALL for r, n in (*u.functions, *u.structs, *u.enums, *u.consts) if r in u.rattle}
+    every = []
+    for r in unit.rattle:
+        here = module(unit.rattle[r])
+        for full in found_in(unit, r).values():  # An import can be a trait.
+            if full not in types and not full.startswith(("core::", f"{here}::")):
+                return False
+        every += items(unit.text[r], True, True)
+    traits = {x.name for x in every if x.kind == "trait"}
+    for x in every:
+        if x.kind in ("fn", "signature") and x.name.split("::")[-1] == f:
+            if x.name[0] == "<" or x.name.split("::")[0] in {owner, *traits}:
+                return False
+        if x.kind == "impl for":
+            of, _, trait = x.name[1:-1].partition(" as ")
+            if owner not in re.findall(r"\w+", of):
+                continue
+            if re.sub(r"<.*", "", trait).split("::")[-1] not in SIMPLE:
+                return False
+            if trait.split("::")[-1] == "Deref":
+                to = [y.ts for y in every if y.kind == "type" and y.name == f"{x.name}::Target"]
+                if len(to) != 1 or to[0][:3] != toks("type Target =") or to[0][3][1] == owner or not no_method(unit, to[0][3][1], f):
+                    return False
+    return True
+
+
 def methods(unit, ts, file, name):
     """No method that a Rust body calls can be one that has no copy in Rattle.
 
@@ -2357,6 +2398,8 @@ def methods(unit, ts, file, name):
         owner = owner_of(unit, file, ts, i, name)
         for other, params, own in others[t[1]]:
             if count in (None, params) and (own or before == P["::"]) and owner in (None, other.split("::")[0]):
+                if before == P["."] and no_method(unit, other.split("::")[0], t[1]):
+                    continue
                 raise Differs(f"`{t[1]}` can be `{other}` in Rust, which no unit compares")
 
 
@@ -3976,7 +4019,7 @@ CRATES_WRONG = (
 
 
 PATHS_RUST = """
-use std::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};
+use std::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side { Left, Right }
 pub struct One { x: u64 }
@@ -3992,6 +4035,13 @@ impl Two {
     pub fn made(x: u64) -> Two { Two { x } }
 }
 pub fn first(x: u64) -> u64 { One::made(One::ZERO).x + x }
+pub struct Out { x: u64, y: One }
+impl Out {
+    pub fn all(&self, n: u64) -> bool { self.x == n }
+    pub fn clone(&self) -> Out { Out { x: 1, y: One::made(1) } }
+}
+impl Deref for Out { type Target = One; fn deref(&self) -> &One { &self.y } }
+pub fn whole(v: Vec<bool>) -> bool { v.iter().all(|x| *x) }
 pub fn minus<T: Minus>(a: T) -> T::Output { a.neg() }
 pub fn same(a: Ordering) -> bool { matches!(a, Equal) }
 pub fn each<T, U>(x: T, mut f: impl FnMut(T) -> U) -> U { f(x) }
@@ -4004,7 +4054,7 @@ pub fn kept(mut v: Vec<u64>, n: u64) -> Vec<u64> { v.retain(|&x| x < n); v }
 pub fn edges<T: Copy>(n: u64, [a, b]: [T; 2]) -> (T, T) { if n == 0 { (a, b) } else { (b, a) } }
 """
 PATHS_RATTLE = """
-use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};
+use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side { Left, Right }
 pub struct One { x: u64 }
@@ -4013,6 +4063,14 @@ impl One {
     #[total]
     pub fn made(x: u64) -> One { One { x: x + Self::ZERO } }
 }
+pub struct Out { x: u64, y: One }
+impl Deref for Out {
+    type Target = One;
+    #[total]
+    fn deref(&self) -> &One { &self.y }
+}
+#[total]
+pub fn whole(v: Vec<bool>) -> bool { v.iter().all(|x| *x) }
 #[total]
 pub fn first(x: u64) -> u64 { One::made(One::ZERO).x + x }
 #[total]
@@ -4043,11 +4101,12 @@ PATHS = Unit(
     generic=True,
     rust={"paths": "crates/scx-num/src/paths.rs"},
     rattle={"lib": "proofs/paths/src/lib.rt"},
-    functions={("lib", n): "paths" for n in ("One::made", "first", "minus", "same", "each", "sorted", "kept", "edges")},
-    imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Minus": "core::ops::Neg as Minus"}},
+    functions={("lib", n): "paths" for n in ("One::made", "<Out as Deref>::deref", "whole", "first", "minus", "same", "each", "sorted", "kept", "edges")},
+    imports={"paths": {"Ordering": "core::cmp", "Equal": "core::cmp::Ordering", "Add": "core::ops", "Deref": "core::ops", "Minus": "core::ops::Neg as Minus"}},
     fixed={},
-    heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}}; impl One {}"},
-    structs={("lib", "One"): "paths"},
+    heads={"lib": "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}}; impl One {}"},
+    structs={("lib", "One"): "paths", ("lib", "Out"): "paths"},
+    impls={("lib", "<Out as Deref>"): ("paths", ())},
     enums={("lib", "Side"): "paths"},
     consts={("lib", "One::ZERO"): "paths"},
     underived={("lib", "Side"): ("Hash",)},
@@ -4055,7 +4114,7 @@ PATHS = Unit(
     text={"paths": PATHS_RUST, "lib": PATHS_RATTLE},
 )
 PATHS_FINE = (
-    (52, "paths", ("use std::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}};", "use std::cmp::Ordering::{self, Equal}; use core::ops::{Add, Neg as Minus};")),
+    (52, "paths", ("use std::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}};", "use std::cmp::Ordering::{self, Equal}; use core::ops::{Add, Deref, Neg as Minus};")),
     (64, "lib", ("U + Drop>", "U>")),
     (65, "paths", ("|&a, &b| v.get(a).cmp(&v.get(b))", "|a, b| { v.get(*a).cmp(&v.get(*b)) }")),
     (65, "paths", ("|&x| x < n", "|x| *x < n")),
@@ -4063,7 +4122,7 @@ PATHS_FINE = (
 )
 PATHS_WRONG = (
     (0, "paths", "Neg as Minus", "Not as Minus", "takes `Minus` from core::ops::Not as Minus"),
-    (0, "lib", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Neg as Minus}}", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Not as Minus}}", "core::ops::Not in Rattle"),
+    (0, "lib", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Neg as Minus}}", "use core::{cmp::Ordering::{self, Equal}, ops::{Add, Deref, Not as Minus}}", "core::ops::Not in Rattle"),
     (0, "paths", "{self, Equal}", "{self, Less as Equal}", "takes `Equal` from"),
     (0, "paths", "ops::{Add, ", "ops::{Add, *, ", "import"),
     (0, "paths", "ops::{Add, ", "ops::{Add, Sub, ", "takes `Sub` from"),
@@ -4102,6 +4161,22 @@ PATHS_WRONG = (
     (66, "lib", "let [a, b] = p;\n    if n == 0 { (a, b)", "let [a, b] = p;\n    if n == 0 { (p[0], b)", "the names of the parameters"),
     (66, "paths", "(n: u64, [a, b]: [T; 2])", "([a, b]: [T; 2], n: u64)", "the names of the parameters"),
     (66, "paths", "[a, b]: [T; 2]", "[a, b]: [T; 3]", "the types of the parameters"),
+    (67, "*", "v.iter().all(", "v.clone().all(", "`clone` can be `Out::clone`"),
+    (67, "*", "v.iter().all(", "Out::all(", "no unit compares"),
+    (67, "paths", "pub fn whole", "impl Two { fn all(&self, n: u64) -> bool { true } } pub fn whole", "`all` can be `Two::all`"),
+)
+
+# With each of these changes of the Rattle text, a value of the type `Out` can have a method `all` (rule 67).
+PATHS_METHODS = (
+    ("pub struct Out", "trait Extra { fn all(&self, n: u64) -> bool; } pub struct Out"),
+    ("pub struct Out", "impl One { fn all(&self, n: u64) -> bool { true } } pub struct Out"),
+    ("pub struct Out", "impl Out { fn all(&self, n: u64) -> bool { true } } pub struct Out"),
+    ("pub struct Out", "impl Iterator for Out {} pub struct Out"),
+    ("pub struct Out", "impl Iterator for &mut Out {} pub struct Out"),
+    ("pub struct Out", "impl core::iter::Iterator for One {} pub struct Out"),
+    ("pub struct Out", "use other::Extra; pub struct Out"),
+    ("type Target = One;", "type Target = Vec<u64>;"),
+    ("type Target = One;", "type Target = [One; 2];"),
 )
 
 
@@ -4112,9 +4187,12 @@ def examples():
         ("47", SHAPES, SHAPES_FINE, SHAPES_WRONG),
         ("30 to 57", BODIES, BODIES_FINE, BODIES_WRONG),
         ("58 to 63", CRATES, CRATES_FINE, CRATES_WRONG),
-        ("64 to 66", PATHS, PATHS_FINE, PATHS_WRONG),
+        ("64 to 67", PATHS, PATHS_FINE, PATHS_WRONG),
     )
-    return all([example(*x) for x in every])
+    methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
+    methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
+    print(f"self-test of the rule 67: {len(methods_)} questions, {methods_.count(False)} errors")
+    return all([*(example(*x) for x in every), *methods_])
 
 
 def example(rules, unit, fine, wrong):
