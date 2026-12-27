@@ -1700,9 +1700,6 @@ INTERVAL = Unit(
         ("lib", "<Ivl as Neg>"): ("trig", ()),
         ("lib", "<Ivl as Ring>"): ("ring", ()),
     },
-    left_out={
-        "ring": ("TayScalar", "<f64 as Ring>", "<f64 as TayScalar>", "<Ivl as TayScalar>"),
-    },
     # `next_up` gives the result of Rust for each input that is not a NaN. Only `outward_ulp` calls it, with two finite ends.
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; fn next_up(self) -> Self;"
@@ -1714,7 +1711,6 @@ INTERVAL = Unit(
     },
     not_proved=(
         "`interval` and `krawczyk` for a target that is not `x86_64-linux`",
-        "the bodies that `trait Ring` gives to `range_ends` and `join_padded`: `Ivl` has its own, and `f64` takes them",
     ),
 )
 
