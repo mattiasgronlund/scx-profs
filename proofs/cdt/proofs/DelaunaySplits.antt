@@ -1,0 +1,340 @@
+from RattleGenerated.Prelude use ThisTarget
+mod DelaunaySplits ⦃this_target : ThisTarget⦄ where
+
+-- The split of a triangle or of a side: each new triangle keeps the circle of the old triangle that had its place.
+-- The new point e is in these circles, and each other corner is on them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.ClearSwaps use repointed_at
+from Rattle.cdt.crate.proofs.DelaunayCircles use Power, Rounds, in_triangle, power, same_on_line, within
+from Rattle.cdt.crate.proofs.DelaunaySpokes use Circle, Good, Keeps, carried, circles, fan_inner, good_link, hull_pair, is_up, on_circle, self, starts_good
+from Rattle.cdt.crate.proofs.Ends use app_at, app_length, app_low, app_next
+from Rattle.cdt.crate.proofs.Faces use Turns, apart, of_turns, turns_of, turns_on
+from Rattle.cdt.crate.proofs.Flips use Facts, facts, full_all, known_all
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.Retile use Retile, alike
+use Rattle.cdt.crate.proofs.Split3 as Three
+use Rattle.cdt.crate.proofs.Split4 as Four
+from Rattle.cdt.specs.Circles use Delaunay, Fine
+from Rattle.cdt.specs.Mesh use Corner, Has, In, Left, NONE, Valid, point, slot, turned
+from Rattle.cdt.specs.Steps use Holds, Pair, Quad, Split, repointed, split3, split4, tri3
+from Rattle.cdt.types use Cdt, Tri
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from Rattle.predicates.specs.Determinants use inside, turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Solve.Rat use atom, follows, lin
+from native.List use get_elem?, length, length-set, set
+from reals.Rational.Rat use ℚ, 𝟘
+use reals.Rational.Rat as Q
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The result of a split
+abbrev pub Starts : (e : ℕ) (h : Cdt) → Type 0
+Starts e h = (F : ℕ → Power) × Keeps h.p h.tris e F
+
+up_of : (x : ℚ) → 𝟘 Q.< x → 𝟘 Q.≤ x
+up_of x h = lin (h) (reify atom) unfold follows in tt
+
+-- The circles after the split: the triangle i has the circle of the old triangle `home i`.
+pub own : (g : Cdt) → Valid g → ℕ → Power
+own g valid i = (circles g valid i).0
+
+pub own_round : (g : Cdt) (valid : Valid g) (i : ℕ) → Circle g i (own g valid i)
+unfolding own
+own_round g valid i = (circles g valid i).1
+
+-- A property of the three corners but e
+among : (P : ℕ → Type 0) (e x y z : ℕ) → (x ≢ e → P x) → (y ≢ e → P y) → (z ≢ e → P z) → (v : ℕ) → In v (x ∷ y ∷ z ∷ []) → v ≢ e → P v
+among P e x y z px py pz v is out = elim is [
+  | inl h ↦ subst P (sym h) (px λ h'. out (h ∙ h'))
+  | inr (inl h) ↦ subst P (sym h) (py λ h'. out (h ∙ h'))
+  | inr (inr (inl h)) ↦ subst P (sym h) (pz λ h'. out (h ∙ h'))
+  | inr (inr (inr none')) ↦ absurd none'
+]
+
+arm : (g : Cdt) (valid : Valid g) (i r : ℕ) → i ≡ r → (e x y z : ℕ) → (x ≢ e → 𝟘 Q.≤ power (own g valid r) (point g.p x)) → (y ≢ e → 𝟘 Q.≤ power (own g valid r) (point g.p y))
+    → (z ≢ e → 𝟘 Q.≤ power (own g valid r) (point g.p z)) → (v : ℕ) → In v (x ∷ y ∷ z ∷ []) → v ≢ e → 𝟘 Q.≤ power (own g valid i) (point g.p v)
+arm g valid i r is e x y z hx hy hz v there out =
+    subst (λ i. 𝟘 Q.≤ power (own g valid i) (point g.p v)) (sym is) (among (λ v. 𝟘 Q.≤ power (own g valid r) (point g.p v)) e x y z hx hy hz v there out)
+
+mod _ {New Gone : ℕ → Type 0} {Hull : (x y w m r g : ℕ) → Type 0} {ρ : ℕ → ℕ → ℕ} (g h : Cdt) (valid : Valid g) (valid' : Valid h)
+    (points : h.p ≡ g.p) (it : Retile g.tris h.tris Gone New Hull ρ) (e : ℕ) (home : ℕ → ℕ)
+    (fresh : (i : ℕ) → New i → Gone i ⊎ (length g.tris ≤ i))
+    (stay : (i : ℕ) → i < length g.tris → home i ≡ i)
+    (hulls : (x y w m r i : ℕ) → Hull x y w m r i → New i × (home i ≡ r) × (x ≢ e) × (y ≢ e))
+    (here : (s : ℕ) → New s → (tri : Tri) → get_elem? h.tris s ≡ some tri → Corner tri e) where
+
+  abbrev F : ℕ → Power
+  F = own g valid
+
+  abbrev after : ℕ → Power
+  after i = own g valid (home i)
+
+  -- A side of the hull: e faces it, and the corner across is not in the circle of the old triangle.
+  at-hull : Delaunay g.p g.tris none → (s k r : ℕ) (q : Quad) → Hull q.b q.c q.u q.m r s → Pair h.tris s k q → Good g.p e (after s) (after q.u) q.a q.b q.c q.d q.m
+  at-hull good s k r q hull now =
+      let (new, back, out-b, out-c) = hulls q.b q.c q.u q.m r s hull in
+      let f = facts h valid' s k q now in
+      let (j, o, before, eb, ec, ed, em, eu) = hull_pair g h valid valid' points it (λ x y w m r i hull. (hulls x y w m r i hull).0) fresh r s k q hull now in
+      let first' : q.a ≡ e = elim (f.one.corner e (here s new f.tri f.at)) [
+        | inl a ↦ sym a
+        | inr (inl b) ↦ absurd (out-b (sym b))
+        | inr (inr (inl c)) ↦ absurd (out-c (sym c))
+        | inr (inr (inr none')) ↦ absurd none'
+      ] in
+      elim (starts_good g valid (own g valid) (own_round g valid) good o.a r j o before) [
+        | inl used ↦ inl (λ z. used (em ∙ z))
+        | inr kinds ↦
+          let (zb, zc, up) = kinds.near refl in
+          let same : F r ≡ after s = ap F (sym back) in
+          good_link g.p e (after s) (after q.u) q.a q.b q.c q.d q.m (subst (λ p. Turns p q.a q.b q.c) points f.turns) (subst (λ p. Turns p q.d q.c q.b) points f.turns') first'
+            (subst (λ F. (power F (point g.p q.b) ≡ 𝟘) × (power F (point g.p q.c) ≡ 𝟘) × (𝟘 Q.≤ power F (point g.p q.d))) same
+              (subst (λ v. power (F r) (point g.p v) ≡ 𝟘) eb zb, subst (λ v. power (F r) (point g.p v) ≡ 𝟘) ec zc, subst (λ v. 𝟘 Q.≤ power (F r) (point g.p v)) ed up))
+      ]
+
+  pub split_carries : Delaunay g.p g.tris none
+      → ((s k : ℕ) (q : Quad) → New s → New q.u → Pair h.tris s k q → Good g.p e (after s) (after q.u) q.a q.b q.c q.d q.m)
+      → Keeps h.p h.tris e after
+  split_carries good inner =
+      carried g h valid valid' points it (λ x y w m r i hull. (hulls x y w m r i hull).0) fresh e F after
+        (λ i tri at _. ap F (sym (stay i (at_bound g.tris i at)))) (at-hull good) inner
+        (starts_good g valid (own g valid) (own_round g valid) good e)
+
+-- ---- A point in a triangle
+-- The old triangle whose circle the triangle i has after the split
+home3 : (size t i : ℕ) → ℕ
+home3 size t i = elim (low? i size) [ inl _ ↦ i | inr _ ↦ t ]
+
+stays3 : (size t i : ℕ) → i < size → home3 size t i ≡ i
+unfolding home3
+stays3 size t i low = elim (low? i size) as (λ x. elim x [ inl _ ↦ i | inr _ ↦ t ] ≡ i) [ inl _ ↦ refl | inr high ↦ absurd (omega only (low, high)) ]
+
+new3 : (size t i : ℕ) → size ≤ i → home3 size t i ≡ t
+unfolding home3
+new3 size t i high = elim (low? i size) as (λ x. elim x [ inl _ ↦ i | inr _ ↦ t ] ≡ t) [ inl low ↦ absurd (omega only (low, high)) | inr _ ↦ refl ]
+
+pub start3 : (g : Cdt) (valid : Valid g) (t e a b c na nb nc ca cb cc : ℕ)
+    (at : get_elem? g.tris t ≡ some (tri3 a b c na nb nc ca cb cc)) (room : length g.tris + 2 ≤ NONE)
+    (known-e : (e < 4294967296) × (slot e < g.n + 3))
+    (left : Turns g.p b c e × Turns g.p c a e × Turns g.p a b e) → Delaunay g.p g.tris none
+    → Starts e (split3 g t e a b c na nb nc ca cb cc)
+start3 g valid t e a b c na nb nc ca cb cc at room known-e left good =
+    let size = length g.tris in
+    let home : ℕ → ℕ = home3 size t in
+    let stays : (i : ℕ) → i < length g.tris → home i ≡ i = stays3 size t in
+    let home-new : (i : ℕ) → length g.tris ≤ i → home i ≡ t = new3 size t in
+    let home-old : (i : ℕ) → i ≡ t → home i ≡ t = λ i is. stays i (subst (λ i. i < length g.tris) (sym is) (at_bound g.tris t at)) ∙ is in
+    let h = split3 g t e a b c na nb nc ca cb cc in
+    let valid' = Three.split3_valid g valid t e a b c na nb nc ca cb cc at room known-e left in
+    let it = Three.retiled g valid t e a b c na nb nc ca cb cc at room known-e left in
+    let far-a = apart g.p b c e left.0 in
+    let far-b = apart g.p c a e left.1 in
+    let old = tri3 a b c na nb nc ca cb cc in
+    let turns = known_all g valid t a b c na nb nc ca cb cc at in
+    let T : Power = own g valid t in
+    let rounds = own_round g valid t old at 0 a b c na nb nc ca cb cc refl in
+    let (za, zb, zc) = on_circle g.p T a b c turns rounds in
+    let low : power T (point g.p e) Q.≤ 𝟘 = within T (point g.p a) (point g.p b) (point g.p c) (point g.p e) (of_turns g.p a b c turns) rounds
+      (in_triangle (point g.p a) (point g.p b) (point g.p c) (point g.p e) (up_of _ (of_turns g.p b c e left.0)) (up_of _ (of_turns g.p c a e left.1)) (up_of _ (of_turns g.p a b e left.2))) in
+    let New : ℕ → Type 0 = λ i. (i ≡ t) ⊎ (length g.tris ≤ i) in
+    let corners : (s : ℕ) → New s → (tri : Tri) → get_elem? h.tris s ≡ some tri
+        → Corner tri e × ((v : ℕ) → Corner tri v → v ≢ e → power T (point g.p v) ≡ 𝟘) = λ s new tri at'.
+      let zero-at : (x y : ℕ) → power T (point g.p x) ≡ 𝟘 → power T (point g.p y) ≡ 𝟘 → (v : ℕ) → In v (e ∷ x ∷ y ∷ []) → v ≢ e → power T (point g.p v) ≡ 𝟘 = λ x y zx zy.
+        among (λ v. power T (point g.p v) ≡ 𝟘) e e x y (λ h. absurd (h refl)) (λ _. zx) (λ _. zy) in
+      elim (Three.which g valid t e a b c na nb nc ca cb cc at room known-e left s tri new at') [
+        | inl x ↦ subst (λ t. Corner t e × ((v : ℕ) → Corner t v → v ≢ e → power T (point g.p v) ≡ 𝟘))
+            (alike h.tris s _ tri (Three.is-A g valid t e a b c na nb nc ca cb cc at room known-e left s x) at') (inl refl, zero-at b c zb zc)
+        | inr (inl x) ↦ subst (λ t. Corner t e × ((v : ℕ) → Corner t v → v ≢ e → power T (point g.p v) ≡ 𝟘))
+            (alike h.tris s _ tri (Three.is-B g valid t e a b c na nb nc ca cb cc at room known-e left s x) at') (inl refl, zero-at c a zc za)
+        | inr (inr x) ↦ subst (λ t. Corner t e × ((v : ℕ) → Corner t v → v ≢ e → power T (point g.p v) ≡ 𝟘))
+            (alike h.tris s _ tri (Three.is-C g valid t e a b c na nb nc ca cb cc at room known-e left s x) at') (inl refl, zero-at a b za zb)
+      ] in
+    let here : (s : ℕ) → New s → (tri : Tri) → get_elem? h.tris s ≡ some tri → Corner tri e = λ s new tri at'. (corners s new tri at').0 in
+    let hulls : (x y w m r i : ℕ) → Three.Hull g valid t e a b c na nb nc ca cb cc at room known-e left x y w m r i → New i × (home i ≡ r) × (x ≢ e) × (y ≢ e) =
+      λ x y w m r i hull. elim hull [
+        | inl ((ex, ey, _, _), er, ei) ↦ (inl ei, home-old i ei ∙ sym er, (λ h. far-a.2 (sym (sym ex ∙ h))), (λ h. far-a.1 (sym ey ∙ h)))
+        | inr (inl ((ex, ey, _, _), er, ei)) ↦ (inr (omega only ei), home-new i (omega only ei) ∙ sym er, (λ h. far-b.2 (sym (sym ex ∙ h))), (λ h. far-b.1 (sym ey ∙ h)))
+        | inr (inr ((ex, ey, _, _), er, ei)) ↦ (inr (omega only ei), home-new i (omega only ei) ∙ sym er, (λ h. far-b.1 (sym ex ∙ h)), (λ h. far-a.2 (sym (sym ey ∙ h))))
+      ] in
+    let home-at : (i : ℕ) → New i → home i ≡ t = λ i new. elim new [ inl e ↦ home-old i e | inr high ↦ home-new i high ] in
+    let is-T : (i : ℕ) → New i → T ≡ own g valid (home i) = λ i new. sym (ap (own g valid) (home-at i new)) in
+    ((λ i. own g valid (home i)),
+      split_carries g h valid valid' refl it e home (λ _ new. new) stays hulls here good
+        (λ s k q new new' pair.
+          let f = facts h valid' s k q pair in
+          subst (λ F. Good g.p e F (own g valid (home q.u)) q.a q.b q.c q.d q.m) (is-T s new)
+            (subst (λ F'. Good g.p e T F' q.a q.b q.c q.d q.m) (is-T q.u new')
+              (fan_inner h valid' e T T s k q pair (corners s new) (here q.u new')
+                (λ _ out. inr (is_up _ ((corners q.u new' f.other f.at').1 q.d (f.two.corner_back q.d (inl refl)) out))) low (self _)))))
+
+-- ---- A point on a side
+home4 : (size t u i : ℕ) → ℕ
+home4 size t u i = elim (low? i size) [ inl _ ↦ i | inr _ ↦ elim (same? i size) [ inl _ ↦ t | inr _ ↦ u ] ]
+
+stays4 : (size t u i : ℕ) → i < size → home4 size t u i ≡ i
+unfolding home4
+stays4 size t u i low = elim (low? i size) as (λ x. elim x [ inl _ ↦ i | inr _ ↦ elim (same? i size) [ inl _ ↦ t | inr _ ↦ u ] ] ≡ i) [
+  | inl _ ↦ refl
+  | inr high ↦ absurd (omega only (low, high))
+]
+
+first4 : (size t u i : ℕ) → i ≡ size → home4 size t u i ≡ t
+unfolding home4
+first4 size t u i is = elim (low? i size) as (λ x. elim x [ inl _ ↦ i | inr _ ↦ elim (same? i size) [ inl _ ↦ t | inr _ ↦ u ] ] ≡ t) [
+  | inl low ↦ absurd (omega only (low, is))
+  | inr _ ↦ elim (same? i size) as (λ y. elim y [ inl _ ↦ t | inr _ ↦ u ] ≡ t) [ inl _ ↦ refl | inr n ↦ absurd (n is) ]
+]
+
+second4 : (size t u i : ℕ) → i ≡ size + 1 → home4 size t u i ≡ u
+unfolding home4
+second4 size t u i is = elim (low? i size) as (λ x. elim x [ inl _ ↦ i | inr _ ↦ elim (same? i size) [ inl _ ↦ t | inr _ ↦ u ] ] ≡ u) [
+  | inl low ↦ absurd (omega only (low, is))
+  | inr _ ↦ elim (same? i size) as (λ y. elim y [ inl _ ↦ t | inr _ ↦ u ] ≡ u) [ inl e ↦ absurd (omega only (e, is)) | inr _ ↦ refl ]
+]
+
+pub start4 : (g : Cdt) (valid : Valid g) (t k e : ℕ) (q : Quad) (pair : Pair g.tris t k q) (room : length g.tris + 2 ≤ NONE)
+    (known-e : (e < 4294967296) × (slot e < g.n + 3))
+    (left : Turns g.p q.a q.b e × Turns g.p q.a e q.c × Turns g.p q.d q.c e × Turns g.p q.d e q.b)
+    → turn2 (point g.p q.b) (point g.p q.c) (point g.p e) ≡ 𝟘 → Delaunay g.p g.tris none
+    → Starts e (split4 g t e q)
+start4 g valid t k e q pair room known-e left line good =
+    let size = length g.tris in
+    let home : ℕ → ℕ = home4 size t q.u in
+    let stays : (i : ℕ) → i < length g.tris → home i ≡ i = stays4 size t q.u in
+    let f = facts g valid t k q pair in
+    let h = split4 g t e q in
+    let valid' = Four.split4_valid g valid t k e q pair room known-e left in
+    let it = Four.retiled g valid t k e q pair room known-e left in
+    let ab = apart g.p q.a q.b e left.0 in
+    let dc = apart g.p q.d q.c e left.2 in
+    let a-e : q.a ≢ e = λ h. ab.2 (sym h) in
+    let b-e : q.b ≢ e = ab.1 in
+    let c-e : q.c ≢ e = dc.1 in
+    let d-e : q.d ≢ e = λ h. dc.2 (sym h) in
+    let T : Power = own g valid t in
+    let U : Power = own g valid q.u in
+    let (tri₀, other₀, j₀, at₀, is₀, (at₀', _), is₀') = pair in
+    let rounds = own_round g valid t tri₀ at₀ k q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc is₀ in
+    let rounds' = own_round g valid q.u other₀ at₀' j₀ q.d q.c q.b t q.mc q.mb q.m q.uc q.ub is₀' in
+    let (ta, tb, tc) = on_circle g.p T q.a q.b q.c f.turns rounds in
+    let (ud, uc, ub) = on_circle g.p U q.d q.c q.b f.turns' rounds' in
+    let level-e : power T (point g.p e) ≡ power U (point g.p e) =
+      same_on_line T U (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p e) tb tc ub uc (of_turns g.p q.a q.b q.c f.turns) line in
+    let low : power T (point g.p e) Q.≤ 𝟘 = within T (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p e) (of_turns g.p q.a q.b q.c f.turns) rounds
+      (in_triangle (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p e) (is_up _ line)
+        (up_of _ (of_turns g.p q.c q.a e (turns_on g.p e q.c q.a (turns_on g.p q.a e q.c left.1)))) (up_of _ (of_turns g.p q.a q.b e left.0))) in
+    let low' : power U (point g.p e) Q.≤ 𝟘 = subst (λ x. x Q.≤ 𝟘) level-e low in
+    let over : (q.m ≢ 0) ⊎ (𝟘 Q.≤ power T (point g.p q.d)) = elim (starts_good g valid (own g valid) (own_round g valid) good q.a t k q pair) [
+      | inl used ↦ inl used
+      | inr kinds ↦ inr (kinds.near refl).2
+    ] in
+    let over' : (q.m ≢ 0) ⊎ (𝟘 Q.≤ power U (point g.p q.a)) = elim (starts_good g valid (own g valid) (own_round g valid) good q.d t k q pair) [
+      | inl used ↦ inl used
+      | inr kinds ↦ inr (kinds.far refl).2
+    ] in
+    let New : ℕ → Type 0 = λ i. ((i ≡ t) ⊎ (i ≡ q.u)) ⊎ (length g.tris ≤ i) in
+    let home-t : (i : ℕ) → i ≡ t → home i ≡ t = λ i is. stays i (subst (λ i. i < length g.tris) (sym is) f.low) ∙ is in
+    let home-u : (i : ℕ) → i ≡ q.u → home i ≡ q.u = λ i is. stays i (subst (λ i. i < length g.tris) (sym is) f.low') ∙ is in
+    let home-t1 : (i : ℕ) → i ≡ size → home i ≡ t = first4 size t q.u in
+    let home-u1 : (i : ℕ) → i ≡ size + 1 → home i ≡ q.u = second4 size t q.u in
+    let new-A : Tri = tri3 q.a q.b e (size + 1) size q.nc q.m 0 q.cc in
+    let new-B : Tri = tri3 q.a e q.c q.u q.nb t q.m q.cb 0 in
+    let new-C : Tri = tri3 q.d q.c e size (size + 1) q.mb q.m 0 q.ub in
+    let new-D : Tri = tri3 q.d e q.b t q.mc q.u q.m q.uc 0 in
+    let is-A = Four.is-A g valid t k e q pair room known-e left in
+    let is-B = Four.is-B g valid t k e q pair room known-e left in
+    let is-C = Four.is-C g valid t k e q pair room known-e left in
+    let is-D = Four.is-D g valid t k e q pair room known-e left in
+    let corners : (s : ℕ) → New s → (tri : Tri) → get_elem? h.tris s ≡ some tri
+        → Corner tri e × ((v : ℕ) → Corner tri v → v ≢ e → power (own g valid (home s)) (point g.p v) ≡ 𝟘) = λ s new tri at.
+      let P : Tri → Type 0 = λ tri. Corner tri e × ((v : ℕ) → Corner tri v → v ≢ e → power (own g valid (home s)) (point g.p v) ≡ 𝟘) in
+      let on : (r : ℕ) → home s ≡ r → (v : ℕ) → power (own g valid r) (point g.p v) ≡ 𝟘 → power (own g valid (home s)) (point g.p v) ≡ 𝟘 = λ r is v zero'.
+        subst (λ r. power (own g valid r) (point g.p v) ≡ 𝟘) (sym is) zero' in
+      let zeros : ℕ → Type 0 = λ v. power (own g valid (home s)) (point g.p v) ≡ 𝟘 in
+      elim (Four.which g valid t k e q pair room known-e left s tri new at) [
+        | inl x ↦ subst P (alike h.tris s new-A tri (is-A s x) at) (inr (inr (inl refl)),
+            among zeros e q.a q.b e (λ _. on t (home-t s x) q.a ta) (λ _. on t (home-t s x) q.b tb) (λ h. absurd (h refl)))
+        | inr (inl x) ↦ subst P (alike h.tris s new-B tri (is-B s x) at) (inr (inl refl),
+            among zeros e q.a e q.c (λ _. on t (home-t1 s x) q.a ta) (λ h. absurd (h refl)) (λ _. on t (home-t1 s x) q.c tc))
+        | inr (inr (inl x)) ↦ subst P (alike h.tris s new-C tri (is-C s x) at) (inr (inr (inl refl)),
+            among zeros e q.d q.c e (λ _. on q.u (home-u s x) q.d ud) (λ _. on q.u (home-u s x) q.c uc) (λ h. absurd (h refl)))
+        | inr (inr (inr x)) ↦ subst P (alike h.tris s new-D tri (is-D s x) at) (inr (inl refl),
+            among zeros e q.d e q.b (λ _. on q.u (home-u1 s x) q.d ud) (λ h. absurd (h refl)) (λ _. on q.u (home-u1 s x) q.b ub))
+      ] in
+    let here : (s : ℕ) → New s → (tri : Tri) → get_elem? h.tris s ≡ some tri → Corner tri e = λ s new tri at. (corners s new tri at).0 in
+    let hulls : (x y w m r i : ℕ) → Four.Hull g valid t k e q pair room known-e left x y w m r i → New i × (home i ≡ r) × (x ≢ e) × (y ≢ e) =
+      λ x y w m r i hull. elim hull [
+        | inl ((ex, ey, _, _), er, ei) ↦ (inl (inl ei), home-t i ei ∙ sym er, (λ h. a-e (sym ex ∙ h)), (λ h. b-e (sym ey ∙ h)))
+        | inr (inl ((ex, ey, _, _), er, ei)) ↦ (inr (omega only ei), home-u1 i ei ∙ sym er, (λ h. b-e (sym ex ∙ h)), (λ h. d-e (sym ey ∙ h)))
+        | inr (inr (inl ((ex, ey, _, _), er, ei))) ↦ (inl (inr ei), home-u i ei ∙ sym er, (λ h. d-e (sym ex ∙ h)), (λ h. c-e (sym ey ∙ h)))
+        | inr (inr (inr ((ex, ey, _, _), er, ei))) ↦ (inr (omega only ei), home-t1 i ei ∙ sym er, (λ h. c-e (sym ex ∙ h)), (λ h. a-e (sym ey ∙ h)))
+      ] in
+    let homes : (i : ℕ) → New i → (tri : Tri) → get_elem? h.tris i ≡ some tri → (home i ≡ t) ⊎ (home i ≡ q.u) = λ i new tri at.
+      elim (Four.which g valid t k e q pair room known-e left i tri new at) [
+        | inl x ↦ inl (home-t i x)
+        | inr (inl x) ↦ inl (home-t1 i x)
+        | inr (inr (inl x)) ↦ inr (home-u i x)
+        | inr (inr (inr x)) ↦ inr (home-u1 i x)
+      ] in
+    let lows : (i : ℕ) → (home i ≡ t) ⊎ (home i ≡ q.u) → (power (own g valid (home i)) (point g.p e) ≡ power T (point g.p e)) = λ i is. elim is [
+        | inl x ↦ ap (λ r. power (own g valid r) (point g.p e)) x
+        | inr x ↦ ap (λ r. power (own g valid r) (point g.p e)) x ∙ sym level-e
+      ] in
+    let above : (s j : ℕ) (n : Quad) → New s → Pair h.tris s j n → (n.b ≡ e) ⊎ (n.c ≡ e) → n.d ≢ e → (n.m ≢ 0) ⊎ (𝟘 Q.≤ power (own g valid (home s)) (point g.p n.d)) = λ s j n new now ends out.
+      let f' = facts h valid' s j n now in
+      let Goal : Type 0 = (n.m ≢ 0) ⊎ (𝟘 Q.≤ power (own g valid (home s)) (point g.p n.d)) in
+      let none' : (x y : ℕ) → x ≢ e → y ≢ e → n.b ≡ x → n.c ≡ y → Goal = λ x y ox oy ex ey.
+        absurd (elim ends [ inl h ↦ ox (sym ex ∙ h) | inr h ↦ oy (sym ey ∙ h) ]) in
+      let has : (tri : Tri) → get_elem? h.tris s ≡ some tri → Has tri n.b n.c n.u n.m = λ tri at.
+        subst (λ t. Has t n.b n.c n.u n.m) (alike h.tris s f'.tri tri f'.at at) (f'.one.back n.b n.c n.u n.m (inl (refl, refl, refl, refl))) in
+      let last : (tri : Tri) → get_elem? h.tris n.u ≡ some tri → Corner tri n.d = λ tri at.
+        subst (λ t. Corner t n.d) (alike h.tris n.u f'.other tri f'.at' at) (f'.two.corner_back n.d (inl refl)) in
+      let to-A : home s ≡ q.u → n.u ≡ t → n.m ≡ q.m → Goal = λ hs eu em. elim over' [
+        | inl used ↦ inl (λ z. used (sym em ∙ z))
+        | inr high ↦ inr (arm g valid (home s) q.u hs e q.a q.b e (λ _. high) (λ _. is_up _ ub) (λ h. absurd (h refl)) n.d (last new-A (is-A n.u eu)) out)
+      ] in
+      let to-B : home s ≡ q.u → n.u ≡ size → n.m ≡ q.m → Goal = λ hs eu em. elim over' [
+        | inl used ↦ inl (λ z. used (sym em ∙ z))
+        | inr high ↦ inr (arm g valid (home s) q.u hs e q.a e q.c (λ _. high) (λ h. absurd (h refl)) (λ _. is_up _ uc) n.d (last new-B (is-B n.u eu)) out)
+      ] in
+      let to-C : home s ≡ t → n.u ≡ q.u → n.m ≡ q.m → Goal = λ hs eu em. elim over [
+        | inl used ↦ inl (λ z. used (sym em ∙ z))
+        | inr high ↦ inr (arm g valid (home s) t hs e q.d q.c e (λ _. high) (λ _. is_up _ tc) (λ h. absurd (h refl)) n.d (last new-C (is-C n.u eu)) out)
+      ] in
+      let to-D : home s ≡ t → n.u ≡ size + 1 → n.m ≡ q.m → Goal = λ hs eu em. elim over [
+        | inl used ↦ inl (λ z. used (sym em ∙ z))
+        | inr high ↦ inr (arm g valid (home s) t hs e q.d e q.b (λ _. high) (λ h. absurd (h refl)) (λ _. is_up _ tb) n.d (last new-D (is-D n.u eu)) out)
+      ] in
+      elim (Four.which g valid t k e q pair room known-e left s f'.tri new f'.at) [
+        | inl x ↦ elim (has new-A (is-A s x)) [
+          | inl (_, _, eu, em) ↦ to-D (home-t s x) eu em
+          | inr (inl (_, _, eu, _)) ↦ inr (arm g valid (home s) t (home-t s x) e q.a e q.c (λ _. is_up _ ta) (λ h. absurd (h refl)) (λ _. is_up _ tc) n.d (last new-B (is-B n.u eu)) out)
+          | inr (inr (eb, ec, _, _)) ↦ none' q.a q.b a-e b-e eb ec
+        ]
+        | inr (inl x) ↦ elim (has new-B (is-B s x)) [
+          | inl (_, _, eu, em) ↦ to-C (home-t1 s x) eu em
+          | inr (inl (eb, ec, _, _)) ↦ none' q.c q.a c-e a-e eb ec
+          | inr (inr (_, _, eu, _)) ↦ inr (arm g valid (home s) t (home-t1 s x) e q.a q.b e (λ _. is_up _ ta) (λ _. is_up _ tb) (λ h. absurd (h refl)) n.d (last new-A (is-A n.u eu)) out)
+        ]
+        | inr (inr (inl x)) ↦ elim (has new-C (is-C s x)) [
+          | inl (_, _, eu, em) ↦ to-B (home-u s x) eu em
+          | inr (inl (_, _, eu, _)) ↦ inr (arm g valid (home s) q.u (home-u s x) e q.d e q.b (λ _. is_up _ ud) (λ h. absurd (h refl)) (λ _. is_up _ ub) n.d (last new-D (is-D n.u eu)) out)
+          | inr (inr (eb, ec, _, _)) ↦ none' q.d q.c d-e c-e eb ec
+        ]
+        | inr (inr (inr x)) ↦ elim (has new-D (is-D s x)) [
+          | inl (_, _, eu, em) ↦ to-A (home-u1 s x) eu em
+          | inr (inl (eb, ec, _, _)) ↦ none' q.b q.d b-e d-e eb ec
+          | inr (inr (_, _, eu, _)) ↦ inr (arm g valid (home s) q.u (home-u1 s x) e q.d q.c e (λ _. is_up _ ud) (λ _. is_up _ uc) (λ h. absurd (h refl)) n.d (last new-C (is-C n.u eu)) out)
+        ]
+      ] in
+    ((λ i. own g valid (home i)),
+      split_carries g h valid valid' refl it e home (λ _ new. new) stays hulls here good
+        (λ s j n new new' now.
+          let f' = facts h valid' s j n now in
+          let one = lows s (homes s new f'.tri f'.at) in
+          let two = lows n.u (homes n.u new' f'.other f'.at') in
+          fan_inner h valid' e (own g valid (home s)) (own g valid (home n.u)) s j n now (corners s new) (here n.u new') (above s j n new now)
+            (subst (λ x. x Q.≤ 𝟘) (sym one) low)
+            (subst (λ x. x Q.≤ power (own g valid (home n.u)) (point g.p e)) (sym one) (subst (λ x. power T (point g.p e) Q.≤ x) (sym two) (self _)))))
