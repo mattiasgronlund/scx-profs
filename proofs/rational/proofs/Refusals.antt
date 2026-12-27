@@ -1,14 +1,22 @@
 -- Why a product or a quotient is refused: a number of more than 128 bits, or a power of two outside `i32`.
 from RattleGenerated.Prelude use ThisTarget
 mod Refusals ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌∣◌
-from Rattle.rational.crate.proofs.Reduce use Part, odd_left
-from Rattle.rational.specs.Contracts use IsProduct, IsQuotient, Large, LargeProduct, LargeQuotient, PastI32
-from Rattle.rational.specs.Value use whole
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌∣◌
+from Rattle.core.specs.Numbers.Int.Conversions use UnsignedAsSigned
+from Rattle.core.specs.Numbers.Int use Fits, SomeIf
+from Rattle.core.specs.Traits.Cmp use int_cmp, least
+from Rattle.rational.crate.proofs.Divisors use gcd_only
+from Rattle.rational.crate.proofs.Quotients use ratio_some
+from Rattle.rational.crate.proofs.Reduce use Lowered, Part, odd_left, odd_mul, option_of
+from Rattle.rational.specs.Contracts use HasBits, HasZeros, IsDifference, IsProduct, IsQuotient, Large, LargeParts, LargeProduct, LargeQuotient, LargeSum, PastI32, SameSizes, Top, lift, up, value
+from Rattle.rational.specs.Value use Canonical, whole
 from Rattle.rational.types use BigUint, Rational
-from RattleIntegers.Integer use neg_ℤ, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleGenerated.Prelude use Result
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
 from native.Gcd use gcd, gcd-dvd_left, gcd-dvd_right
-from native.Nat use mul-div_cancel'
+from native.Nat use dvd-zero, dvd_refl, mul-div_cancel', pow-add, pow-le-pow_right, pow-suc
+from reals.Rational.Rat use 𝟘
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -66,6 +74,17 @@ refused_product p g a q h b o (_, x) (_, y) sa sb it is =
       | inr nothing ↦ absurd (some nothing)
     ]
 
+pub whole_product : (a b : ℕ) (o : Option BigUint) → a ≢ 0 → b ≢ 0 → IsProduct a b o → o ≡ none → Large (a * b)
+whole_product a b o sa sb it is = elim (subst (IsProduct a b) is it) [
+  | inl large ↦ large
+  | inr nothing ↦ absurd (some a b sa sb nothing)
+]
+  where
+    some : (a b : ℕ) → a ≢ 0 → b ≢ 0 → a * b ≢ 0
+    some zero _ h _ = absurd (h refl)
+    some (suc a) zero _ h = absurd (h refl)
+    some (suc a) (suc b) _ _ = omega
+
 -- The product with 1 / y is refused: the quotient by y is refused.
 pub refused_quotient : (x y r : Rational) → r.num ≡ y.den → r.den ≡ y.num → r.exp2 ≡ neg_ℤ y.exp2
     → LargeProduct x r → LargeQuotient x y
@@ -75,3 +94,217 @@ refused_quotient x y r n d e (inl past) = inr (inl (subst PastI32 (ap (λ e. x.e
     minus a b = grind_qf
 refused_quotient x y r n d e (inr (inl large)) = inr (inr (inl (subst (λ n. Large (whole x.num * whole n)) n large)))
 refused_quotient x y r n d e (inr (inr large)) = inr (inr (inr (subst (λ n. Large (whole x.den * whole n)) d large)))
+
+-- ---- The shifts to the smaller power of two
+-- m is the smaller of e and f.
+abbrev pub Smaller : (m e f : ℤ) → Type 0
+Smaller m e f = ((m ≡ e) × (e ≤ℤ f)) ⊎ ((m ≡ f) × (f ≤ℤ e))
+
+pub smaller : (m e f : ℤ) → m ≡ least int_cmp e f → Smaller m e f
+smaller m e f is = grind_qf
+
+pub turned : {m e f : ℤ} → Smaller m e f → Smaller m f e
+turned (inl it) = inr it
+turned (inr it) = inl it
+
+pub too_long : {E : Type 0} (v : ℕ) (r : Result ℤ E) (o : Option ℤ) → UnsignedAsSigned 64 v (option_of r) → o ≡ option_of r
+    → v ≤ 16384 → ¬ (o ≡ none)
+too_long v r o it is short nothing = omega only (subst (UnsignedAsSigned 64 v) (sym is ∙ nothing) it, short)
+
+-- l and r have their highest bits at one place, with the powers of two. A shift of l to the smaller power is not longer than r.
+pub refused_shift : (l r m n a : ℕ) (e f k : ℤ) → HasBits l m → HasBits r n → pos m +ℤ e ≡ pos n +ℤ f → Smaller k e f
+    → e ≡ k +ℤ pos a → Large (l * 2 ^ a) → Large l ⊎ Large r
+refused_shift l r m n a e f k _ _ _ (inl (same, _)) is large =
+    let still : a ≡ 0 = grind_qf in
+    inl (omega only (large, ap (λ a. l * 2 ^ a) still))
+refused_shift l r m n a e f k x y tops (inr (same, _)) is large =
+    let long : n ≡ m + a = grind_qf in
+    inr (go n y (omega only (large, bound (2 ^ a) (pow_pos a) x.below, ap (λ n. 2 ^ n) long, pow-add 2 m a)))
+  where
+    mul_less : (a b p : ℕ) → a < b → a * suc p < b * suc p
+    mul_less a b zero less = omega only less
+    mul_less a b (suc p) less = omega only (less, mul_less a b p less)
+    bound : (p : ℕ) → 0 < p → l < 2 ^ m → l * p < 2 ^ m * p
+    bound zero more _ = elim more [ ]
+    bound (suc p) _ less = mul_less l (2 ^ m) p less
+    either : (n : ℕ) → (suc n ≤ 128) ⊎ (128 ≤ n)
+    either n = omega
+    go : (n : ℕ) → HasBits r n → 2 ^ 128 < 2 ^ n → Large r
+    go zero _ less = absurd (omega only less)
+    go (suc n) y less = elim (either n) [
+      | inl low ↦ absurd (omega only (less, pow-le-pow_right {n = 2} omega {i = suc n} {j = 128} low))
+      | inr high ↦ omega only (y.top n refl, pow-le-pow_right {n = 2} omega {i = 128} {j = n} high)
+    ]
+
+-- ---- The reduction of n / d * 2^e
+-- A number with 128 factors of two is not small.
+zeros_large : (n t : ℕ) → n ≢ 0 → HasZeros n t → 128 ≤ t → Large n
+zeros_large n t some (k, is) long =
+    omega only (is, pow-le-pow_right {n = 2} omega {i = 128} {j = t} long, not_less (2 ^ t) k)
+  where
+    not_less : (p k : ℕ) → p ≤ p * (2 * k + 1)
+    not_less p k = omega
+
+long_or : (t : ℕ) → (128 ≤ t) ⊎ (t ≤ 127)
+long_or t = omega
+
+pub refused_count : {E : Type 0} (n t : ℕ) (r : Result ℤ E) (o : Option ℤ) → n ≢ 0 → HasZeros n t → UnsignedAsSigned 32 t (option_of r)
+    → o ≡ option_of r → o ≡ none → Large n
+refused_count n t r o some zeros it is nothing =
+    zeros_large n t some zeros (omega only (subst (UnsignedAsSigned 32 t) (sym is ∙ nothing) it))
+
+abbrev pub Whole32 : ℤ → Type 0
+Whole32 e = (negsuc 2147483647 ≤ℤ e) × (e ≤ℤ pos 2147483647)
+
+pub refused_up : (n t : ℕ) (e u : ℤ) (o : Option ℤ) → n ≢ 0 → HasZeros n t → u ≡ pos t → Whole32 e
+    → SomeIf o (Fits 32 (e +ℤ u)) (e +ℤ u) → o ≡ none → Large n ⊎ Top e
+refused_up n t e u o some zeros is (low, high) it nothing = elim (long_or t) [
+  | inl long ↦ inl (zeros_large n t some zeros long)
+  | inr short ↦ inr (elim (top e u t is short) [
+      | inl it' ↦ it'
+      | inr inside ↦ absurd (out (inside, low))
+    ])
+]
+  where
+    out : ¬ ((e +ℤ u ≤ℤ pos 2147483647) × (negsuc 2147483647 ≤ℤ e))
+    out (a, b) = subst (λ o. SomeIf o (Fits 32 (e +ℤ u)) (e +ℤ u)) nothing it (above e u t is b, a)
+      where
+        above : (e u : ℤ) (t : ℕ) → u ≡ pos t → negsuc 2147483647 ≤ℤ e → negsuc 2147483647 ≤ℤ e +ℤ u
+        above e u t is b = grind_qf
+    top : (e u : ℤ) (t : ℕ) → u ≡ pos t → t ≤ 127 → Top e ⊎ (e +ℤ u ≤ℤ pos 2147483647)
+    top e u t is short = grind_qf
+
+pub refused_down : (d t t' : ℕ) (e e1 u : ℤ) (o : Option ℤ) → d ≢ 0 → HasZeros d t → 0 < t → u ≡ pos t → e1 ≡ e +ℤ pos t'
+    → Whole32 e1 → SomeIf o (Fits 32 (e1 -ℤ u)) (e1 -ℤ u) → o ≡ none → Large d ⊎ ((e ≤ℤ negsuc 2147483521) × (d % 2 ≡ 0))
+refused_down d t t' e e1 u o some zeros more is up (low, high) it nothing = elim (long_or t) [
+  | inl long ↦ inl (zeros_large d t some zeros long)
+  | inr short ↦ inr (elim (bottom e e1 u t t' is up short) [
+      | inl it' ↦ (it', even d t more zeros)
+      | inr inside ↦ absurd (subst (λ o. SomeIf o (Fits 32 (e1 -ℤ u)) (e1 -ℤ u)) nothing it (inside, below e1 u t is high))
+    ])
+]
+  where
+    below : (e1 u : ℤ) (t : ℕ) → u ≡ pos t → e1 ≤ℤ pos 2147483647 → e1 -ℤ u ≤ℤ pos 2147483647
+    below e1 u t is high = grind_qf
+    bottom : (e e1 u : ℤ) (t t' : ℕ) → u ≡ pos t → e1 ≡ e +ℤ pos t' → t ≤ 127 → (e ≤ℤ negsuc 2147483521) ⊎ (negsuc 2147483647 ≤ℤ e1 -ℤ u)
+    bottom e e1 u t t' is up short = grind_qf
+    even : (d t : ℕ) → 0 < t → HasZeros d t → d % 2 ≡ 0
+    even d zero more _ = elim more [ ]
+    even d (suc t) _ (k, is) = omega only (is, pow-suc 2 t, ap (λ p. p * k) (pow-suc 2 t))
+
+-- The number without its factors of two is not larger.
+pub lowered_large : (n r : BigUint) (t : ℕ) → Lowered n r t → Large (whole r) → Large (whole n)
+lowered_large n r t (_, _, is) large = rw is (grown (whole r) (2 ^ t) (pow_pos t) large)
+  where
+    grown : (r p : ℕ) → 0 < p → Large r → Large (r * p)
+    grown r zero more _ = elim more [ ]
+    grown r (suc p) _ large = omega only large
+
+-- ---- The sum
+above_is : (z : ℤ) (a : ℕ) → z ≡ pos a → a ≡ up z
+above_is z a is = sym (ap up is)
+
+none_above : (z : ℤ) → z ≤ℤ pos 0 → up z ≡ 0
+none_above (pos zero) _ = refl
+none_above (pos (suc n)) low = absurd grind_qf
+none_above (negsuc _) _ = refl
+
+pub lift_is : (m e f : ℤ) (a : ℕ) → Smaller m e f → e ≡ m +ℤ pos a → a ≡ lift e f
+lift_is m e f a (inl (same, less)) is = nothing ∙ sym (none_above (e -ℤ f) low)
+  where
+    nothing : a ≡ 0
+    nothing = grind_qf
+    low : e -ℤ f ≤ℤ pos 0
+    low = grind_qf
+lift_is m e f a (inr (same, less)) is = above_is (e -ℤ f) a grind_qf
+
+pub top_both : (m e f : ℤ) → Smaller m e f → Top m → Top e × Top f
+top_both m e f (inl (same, less)) top = grind_qf
+top_both m e f (inr (same, less)) top = grind_qf
+
+-- Both terms of the sum, with the parts of the denominators and with the denominators
+pub Terms : (n1 n2 d1 d2 : ℕ) (a b : ℕ) → ℕ
+Terms n1 n2 d1 d2 a b = n1 * d2 * 2 ^ a + n2 * d1 * 2 ^ b
+
+part_term : (n p g d q : ℕ) → p * g ≡ d → d ≢ 0 → n * p * q ≤ n * d * q
+part_term n p zero d q is some = absurd (some (omega only is))
+part_term n p (suc g) d q is some = rw (← is) (omega only)
+
+alone : (n q : ℕ) → 0 < q → n ≤ n * q
+alone n zero more = elim more [ ]
+alone n (suc q) _ = omega
+
+-- The sizes of `add_opt`, from the parts r1 and r2 of the denominators
+pub record Adding (x y : Rational) (r1 r2 : BigUint) (a b : ℕ) : Type 0 where
+  pub left : whole x.num * whole r2 * 2 ^ a ≤ whole x.num * whole y.den * 2 ^ lift x.exp2 y.exp2
+  pub right : whole y.num * whole r1 * 2 ^ b ≤ whole y.num * whole x.den * 2 ^ lift y.exp2 x.exp2
+
+pub adding : (x y : Rational) (r1 r2 g : BigUint) (a b : ℕ) (m : ℤ) → Part r1 g x.den → Part r2 g y.den
+    → whole x.den % 2 ≡ 1 → whole y.den % 2 ≡ 1 → Smaller m x.exp2 y.exp2 → x.exp2 ≡ m +ℤ pos a → y.exp2 ≡ m +ℤ pos b → Adding x y r1 r2 a b
+adding x y r1 r2 g a b m (_, p1) (_, p2) ox oy least is1 is2 = record {
+  left = subst (λ s. whole x.num * whole r2 * 2 ^ a ≤ whole x.num * whole y.den * 2 ^ s) (lift_is m x.exp2 y.exp2 a least is1)
+    (part_term (whole x.num) (whole r2) (whole g) (whole y.den) (2 ^ a) p2 (some_odd _ oy));
+  right = subst (λ s. whole y.num * whole r1 * 2 ^ b ≤ whole y.num * whole x.den * 2 ^ s) (lift_is m y.exp2 x.exp2 b (turned least) is2)
+    (part_term (whole y.num) (whole r1) (whole g) (whole x.den) (2 ^ b) p1 (some_odd _ ox));
+}
+
+pub own_left : (m n : ℕ) → m ≤ m + n
+own_left m n = omega
+
+pub own_right : (m n : ℕ) → n ≤ m + n
+own_right m n = omega
+
+pub term_large : (n q : ℕ) → 0 < q → Large n → Large (n * q)
+term_large n q more large = omega only (large, alone n q more)
+
+pub sum_large : (x y : Rational) (r1 r2 : BigUint) (a b n : ℕ) → Adding x y r1 r2 a b
+    → n ≤ whole x.num * whole r2 * 2 ^ a + whole y.num * whole r1 * 2 ^ b → Large n → LargeSum x y
+sum_large x y r1 r2 a b n it low large = inl (omega only (large, low, it.left, it.right))
+
+pub den_large : (x y : Rational) (r2 g : BigUint) → Part r2 g y.den → whole y.den % 2 ≡ 1 → Large (whole x.den * whole r2) → LargeSum x y
+den_large x y r2 g (_, is) odd large =
+    inr (inl (omega only (large, part_term (whole x.den) (whole r2) (whole g) (whole y.den) 1 is (some_odd _ odd))))
+
+pub part_some : (r g d : BigUint) → Part r g d → whole d % 2 ≡ 1 → whole r ≢ 0
+part_some r g d (_, is) odd = some_odd (whole r) (odd_left (whole r) (whole g) (whole d) is odd)
+
+pub refused_difference : (a b : ℕ) (o : Option BigUint) → b < a → IsDifference a b o → o ≡ none → Large a
+refused_difference a b o less it nothing = elim (subst (IsDifference a b) nothing it) [
+  | inl more ↦ absurd (omega only (less, more))
+  | inr large ↦ large
+]
+
+-- What `canonicalize` refuses in `add_opt`
+pub refused_reduction : (x y : Rational) (r1 r2 g n c : BigUint) (a b : ℕ) (m : ℤ) → Adding x y r1 r2 a b → Part r2 g y.den
+    → whole x.den % 2 ≡ 1 → whole y.den % 2 ≡ 1 → Smaller m x.exp2 y.exp2
+    → whole n ≤ whole x.num * whole r2 * 2 ^ a + whole y.num * whole r1 * 2 ^ b → whole c ≡ whole x.den * whole r2
+    → LargeParts (whole n) (whole c) m → LargeSum x y
+refused_reduction x y r1 r2 g n c a b m it part ox oy least low is (inl large) = sum_large x y r1 r2 a b (whole n) it low large
+refused_reduction x y r1 r2 g n c a b m it part ox oy least low is (inr (inl large)) = den_large x y r2 g part oy (subst Large is large)
+refused_reduction x y r1 r2 g n c a b m it part ox oy least low is (inr (inr (inl top))) = inr (inr (top_both m x.exp2 y.exp2 least top))
+refused_reduction x y r1 r2 g n c a b m it (_, part) ox oy least low is (inr (inr (inr (_, even)))) =
+    absurd (omega only (even, ap (λ n. n % 2) is ∙ odd_mul (whole x.den) (whole r2) ox (odd_left (whole r2) (whole g) (whole y.den) part oy)))
+
+-- `try_sub` adds the number with the other sign.
+pub same_sum : (x y z : Rational) → SameSizes z y → LargeSum x z → LargeSum x y
+same_sum x y z (n, d, e) it =
+    subst (λ n. Of n (whole y.den) y.exp2) n (subst (λ d. Of (whole z.num) d y.exp2) d (subst (λ e. Of (whole z.num) (whole z.den) e) e it))
+  where
+    Of : ℕ → ℕ → ℤ → Type 0
+    Of n d e = Large (whole x.num * d * 2 ^ lift x.exp2 e + n * whole x.den * 2 ^ lift e x.exp2)
+        ⊎ Large (whole x.den * d) ⊎ (Top x.exp2 × Top e)
+
+-- Zero has one form.
+pub zero_parts : (x : Rational) → Canonical x.neg x.num x.den x.exp2 → value x ≡ 𝟘
+    → (whole x.num ≡ 0) × (whole x.den ≡ 1) × (x.exp2 ≡ pos 0)
+zero_parts x c is =
+    let nothing : whole x.num ≡ 0 = elim (either (whole x.num)) [
+      | inl none' ↦ none'
+      | inr some ↦ absurd (ratio_some x.neg x.num x.den x.exp2 some c.under is)
+    ] in
+    (nothing, gcd_only 0 (whole x.den) (whole x.den) (dvd-zero (whole x.den)) (dvd_refl (whole x.den)) (λ _ _ q. q)
+      ∙ ap (λ n. gcd n (whole x.den)) (sym nothing) ∙ c.coprime, (c.zero nothing).1)
+  where
+    either : (n : ℕ) → (n ≡ 0) ⊎ (n ≢ 0)
+    either zero = inl refl
+    either (suc n) = inr (λ no_way. omega only no_way)
