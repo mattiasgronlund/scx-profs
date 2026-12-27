@@ -36,6 +36,19 @@ UNIT = Unit(
             "BoxTree::walk",
             "BoxTree::visit",
             "BoxTree::descend",
+            "Groups::root",
+            "Groups::join",
+            "Links::of",
+            "BoxTree::refit",
+            "BoxTree::visit_pruned",
+            "BoxTree::pairs",
+            "BoxTree::self_pairs",
+            "BoxTree::self_pairs_until",
+            "BoxTree::first",
+            "BoxTree::joined",
+            "met",
+            "join_if_met",
+            "push_self_pair",
         )
     },
     imports={
@@ -61,7 +74,7 @@ UNIT = Unit(
         " use core::ops::ControlFlow; use extents::{Extent2d, Extent3d}; use ranges::Extent1d;"
         " use vectors::{Axis, Axis2}; type Real = MaybeNan<f64>;",
     },
-    structs={("lib", n): "box_tree" for n in ("Node", "BoxTree", "Links", "Item", "Build", "Overlaps")},
+    structs={("lib", n): "box_tree" for n in ("Node", "BoxTree", "Links", "Item", "Build", "Overlaps", "Groups")},
     traits={("lib", "Bounds"): ("box_tree", ("Axis", "axes", "lo", "hi", "union", "are_disjoint"), ("const AXES",))},
     impls={
         ("lib", "<Extent1d as Bounds>"): ("box_tree", ("const AXES",)),
@@ -76,6 +89,7 @@ UNIT = Unit(
         " { self.found.push(x.0); ControlFlow::Continue(()) } }",
     },
     not_proved=(
+        "`BoxTree::groups`: its loops have no invariants yet, so all of its promises are open",
         "`BoxTree::new`: that it gives a tree (the goal `returns-clause-tree` is open, so the queries are proved only"
         " for a tree that has the invariant)",
         "`Build::subtree`, `Build::split`, `Build::union_in_order`: which box and which order they give (proved: they end,"
@@ -84,19 +98,7 @@ UNIT = Unit(
     ),
     left_out={
         "box_tree": (
-            "struct Groups",
-            "fn Links::of",
-            "fn BoxTree::refit",
-            "fn BoxTree::visit_pruned",
-            "fn BoxTree::pairs",
-            "fn BoxTree::self_pairs",
-            "fn BoxTree::self_pairs_until",
             "fn BoxTree::groups",
-            "fn BoxTree::first",
-            "fn BoxTree::joined",
-            "fn met",
-            "fn join_if_met",
-            "fn push_self_pair",
         )
     },
     complete=("box_tree",),
