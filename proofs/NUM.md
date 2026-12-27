@@ -5,7 +5,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 
 | Module | Functions | Lines | Lane | State |
 |---|---|---|---|---|
-| `rational.rs` | 53 | 639 | rational | text and proofs in work |
+| `rational.rs` | 53 | 639 | rational | proved, but three float functions have no contract on their values; the text waits for rules in `compare.py` |
 | `units.rs` | 22 | 69 | cert | proved; the text waits for rules in `compare.py` |
 | `invert.rs` | 4 | 16 | cert | proved; the text waits for rules in `compare.py` |
 | `cert.rs` | 22 | 130 | cert | proved; the text waits for rules in `compare.py` |
@@ -20,7 +20,7 @@ Base: `bbe0380` of `algo-proofs`. The numbers are code lines in function bodies,
 | `motion2.rs` | 21 | 129 | motion | proved but `onto`; the text waits for rules in `compare.py` |
 | `motion3.rs` | 7 | 112 | motion | proved; the text waits for rules in `compare.py` |
 | `mesh_edit.rs` | 8 | 56 | motion | proved; the text agrees |
-| `math.rs` | 123 | 1597 | - | not started |
+| `math.rs` | 123 | 1597 | arcs | lines 1281 to 2693 (circles and arcs) in work; the rest is not started |
 | `periodic_extent1d.rs` | 20 | 295 | place | text and proofs in work |
 | `affine_fit.rs` | 12 | 154 | - | not started |
 | `regularized.rs` | 5 | 127 | solve | text and proofs in work |
@@ -59,6 +59,8 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 - `Rigid2`: "finite by construction" is false for `then`, `shifted` and `inverse` near the end of the range. `shifted` and `then` can differ in the
   sign of a zero, so "to the bit" is false.
 - `Resolution::net_goal`: a zone of 5e-324 gives the goal 0 (calculated with doubles in Python).
+- `BigUint::div_exact`: "`None` if it is even or does not divide `self`" is false: 4 / 2 gives 2, 0 / 2^128 gives 0, and 2^129 / 2^128 gives `None`.
+  The function is private and its callers use odd divisors.
 
 ## Functions with no proof that they end
 
@@ -68,3 +70,6 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
 ## Open parts
 
 - `Similarity2::preimage`: the doc comment also names answers "within a quarter" of the end of the range. Only the case of a gap that is not finite is proved.
+- `rational`: `BigUint::to_f64_with_shift`, `Rational::to_f64_approx` and `scale_by_pow2` are proved to end with no panic. Their values have no contract.
+  A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
+- `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
