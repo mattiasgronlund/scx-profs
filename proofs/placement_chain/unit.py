@@ -81,6 +81,6 @@ UNIT = Unit(
     },
     complete=("chain",),
     not_proved=(
-        "`unit_or_any`: no promise, so `Chain::read` promises slopes only for `Measure::Along`",
+        "`direction`, `Turned::nearest`, `Ready::new`, `Measure::question`: no promise that the boxes hold the exact chain (`IsExact`)",
     ),
 )
