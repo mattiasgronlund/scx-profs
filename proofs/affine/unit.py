@@ -88,7 +88,6 @@ UNIT = Unit(
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
     underived={("lib", "Sense"): ("Default",)},
     closures={("lib", "Frame::signed_axis_offsets"): ("component = |axis: UnitVec3| -> Option<Ivl>",),
-              ("lib", "Affine::recentred_pair"): ("coordinate_error = |first: Real, second: Real, rounded: Real| -> Real",),
               ("lib", "Affine::about"): ("shift = |f: Vec3| -> Vec3",),
               ("lib", "Affine::reflection"): ("column = |e: Vec3, ni: Real| -> Vec3",),
               ("lib", "Affine::is_regular"): ("fold(|b: Real, row| -> Real", "q = |c: &[Real; 3]| -> Real")},
