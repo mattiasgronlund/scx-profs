@@ -44,7 +44,7 @@ Accepted differences, each one with the same bits as its result:
     the second parameter of `at` is `usize`.
 21. The one type parameter `<const P: bool>` is in the two texts or in none. No item has the name `P`.
 
-The rules 22 to 46 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
+The rules 22 to 47 are only for the units with `generic` in `units.py`. There, rule 13 does not apply.
 
 22. `f64::NAN` is one value, also as the constant `MaybeNan::new(f64::NAN)`. `f64::NEG_INFINITY` can be in a constant.
 23. `pow2(n)`, where `n` is an integer, is its value, and `pow2(n).to_bits()` is that `u64`. The text of `pow2`
@@ -96,12 +96,16 @@ The rules 22 to 46 are only for the units with `generic` in `units.py`. There, r
 46. `debug_assert!(c);` with one condition can be in the two texts, as a statement. In the two languages, a debug build stops
     where `c` is false, and a release build does not calculate `c`. No file gives `debug_assert` another meaning.
 
+47. A Rust body can start with `const N: core::ops::Range<u64> = A..B;`, where `A` and `B` are `pow2(n).to_bits()` of rule 23.
+    Then `N.contains(..)` is `(A..B).contains(..)`, which rule 32 compares with its two tests in Rattle. The body has no
+    other use of `N`. Rattle does not have this constant: its text is the one of rule 32.
+
 The same name must also mean the same thing. Each function and each type that a compared function names
 is an item of its file or an import, and some unit must compare the two items that the two texts name.
 A function whose text `units.py` fixes in the Rattle file can stand for the Rust one.
 
 These forms have no rule, because they can give a name or an operator another meaning: an item or an attribute
-in a body (but see the rules 30 and 37), a trait or `impl T for S` outside the generic units, a macro (but see
+in a body (but see the rules 30, 37 and 47), a trait or `impl T for S` outside the generic units, a macro (but see
 the rules 40 and 46), an import of Rust that no unit has in `imports`, a local name `at`, `fma`, `row` or `dd` that is called,
 a cast of rule 1 or 12 after a unary operator, `return` or `?` in the closure of rule 6, and a carriage return
 inside a line.
@@ -1432,7 +1436,7 @@ class Generic:
             self.levels()
             self.bounds()
             self.body = self.body and scan(self.body, self.stated)
-        self.constants()
+        self.constants(rattle)
         inner = [t for t in self.body or [] if t in ITEMS]
         if inner:  # It can hide a constant or a function of the file.
             raise Differs(f"the body of `{item.name}` has an item: {show(inner[:1])}")
@@ -1486,9 +1490,12 @@ class Generic:
             raise Differs(f"a closure of `{self.name}` has a type in Rattle that `{show(guess[:1])}` can depend on")
         return [*ts[i:j], P["{"], *scan(body, self.stated), P["}"]], m
 
-    def constants(self):  # rule 37
+    def constants(self, rattle):  # rule 37
         """Takes out each `const N: T = i;` at the start of the body, and puts the integer in place of `N`."""
         while self.body and self.body[0] == word("const"):
+            if not rattle and starts(self.body, 2, ": core::ops::Range<u64> ="):
+                self.range()
+                continue
             c = self.body[:7]
             fine = len(c) == 7 and c[1][0] == "id" and c[2] == P[":"] and c[4] == P["="] and c[5][0] == "i" and c[6] == P[";"]
             if not fine or not re.fullmatch(r"[A-Z][A-Z0-9_]+", c[1][1]) or c[3][1] not in WHOLE or c[5][1] > WHOLE[c[3][1]]:
@@ -1499,6 +1506,22 @@ class Generic:
                 raise Differs(f"`{self.name}` gives another meaning to `{name[1]}`")
             self.local[name] = ("k", c[5][1], c[3][1])
             self.body = [self.local.get(t, t) for t in self.body]
+
+    def range(self):  # rule 47
+        """Takes out `const N: core::ops::Range<u64> = A..B;`, and puts `(A..B)` in place of `N` in `N.contains(..)`."""
+        name, stop = self.body[1], find(self.body, (P[";"],), 0)
+        value, rest = self.body[12:stop], self.body[stop + 1 :]
+        ends = split(value, ("p", ".."))
+        fine = len(ends) == 2 and all(power(x, 0) and x[power(x, 0)[1] :] == toks(".to_bits()") for x in ends)
+        if not fine or name[0] != "id" or not re.fullmatch(r"[A-Z][A-Z0-9_]+", name[1]) or name in self.local:
+            raise Differs(f"the body of `{self.name}` has a constant that no rule covers: {show(self.body[: stop + 1])}")
+        uses = [i for i, t in enumerate(rest) if t == name]
+        if not uses or name in [p for p, _ in self.params] or not all(
+            starts(rest, i + 1, ".contains(") and ts_at(rest, i - 1) == BAR for i in uses
+        ):
+            raise Differs(f"`{self.name}` uses `{name[1]}` in a form that no rule covers")
+        self.local[name] = None  # The name of an item cannot be this one, and [`plain`] refuses the text.
+        self.body = sum(([P["("], *value, P[")"]] if t == name else [t] for t in rest), [])
 
     def every(self):
         """All tokens apart from the name, with a `;` after each part: `bool` and `!` of two parts are not a macro."""
@@ -2840,9 +2863,71 @@ CLOSED_WRONG = (
     (45, "lib", "const NONE: Wide", "const LAST: Wide = Wide { hi: 0.0, lo: ONE, e: 0 }; const NONE: Wide", "is not compared"),
 )
 
+# The same for the rules from 47.
+SHAPES = Unit(
+    name="shapes",
+    generic=True,
+    rust={"shapes": "crates/scx-num/src/shapes.rs"},
+    rattle={"lib": "proofs/shapes/src/lib.rt"},
+    functions={("lib", n): "shapes" for n in ("ordinary",)},
+    imports={"shapes": {}},
+    fixed={("shapes", "pow2"): EXAMPLE.fixed["example", "pow2"], ("lib", "pow2"): EXAMPLE.fixed["lib", "pow2"]},
+    heads={
+        "lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;",
+    },
+    text={
+        "shapes": """
+const fn pow2(n: i64) -> f64 { f64::from_bits(((1023 + n) as u64) << 52) }
+fn ordinary(x: f64, y: f64) -> bool {
+    const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
+    let test = |x: f64| ORDINARY.contains(&x.abs().to_bits());
+    test(x) & test(y)
+}
+""",
+        "lib": """
+use core::num::MaybeNan;
+type Real = MaybeNan<f64>;
+const LOW: u64 = ((1023 - 480) as u64) << 52;
+const HIGH: u64 = ((1023 + 480) as u64) << 52;
+const fn pow2(n: i64) -> Real { MaybeNan::new(f64::from_bits(((1023 + n) as u64) << 52)) }
+#[total]
+fn ordinary(x: Real, y: Real) -> bool {
+    let test = |x: Real| { let bits = x.abs().to_bits(); LOW <= bits && bits < HIGH };
+    test(x) & test(y)
+}
+""",
+    },
+)
+SHAPES_FINE = (
+    (47, "shapes", ("const ORDINARY: core", "const USUAL: core"), ("ORDINARY.contains", "USUAL.contains")),
+)
+SHAPES_WRONG = (
+    (47, "shapes", "pow2(-480).to_bits()..", "pow2(-481).to_bits()..", "the bodies"),
+    (47, "shapes", "..pow2(480).to_bits()", "..pow2(481).to_bits()", "the bodies"),
+    (47, "shapes", "pow2(-480).to_bits()..", "pow2(-480).to_bits()..=", "a constant that no rule covers"),
+    (47, "shapes", "pow2(-480).to_bits()..", "pow2(-480).to_bits() + 1..", "a constant that no rule covers"),
+    (47, "shapes", "core::ops::Range<u64>", "core::ops::Range<u32>", "a constant that no rule covers"),
+    (47, "shapes", "core::ops::Range<u64>", "Range<u64>", "a constant that no rule covers"),
+    (47, "shapes", "|x: f64| ORDINARY", "|x: f64| !ORDINARY", "a form that no rule covers"),
+    (47, "shapes", ".contains(&x.abs().to_bits())", ".contains(&x.to_bits())", "the bodies"),
+    (47, "shapes", ".contains(&x.abs().to_bits())", ".start_bound().contains(&x)", "a form that no rule covers"),
+    (47, "shapes", "test(x) & test(y)", "test(x) & test(y) & ORDINARY.is_empty()", "a form that no rule covers"),
+    (47, "shapes", "test(x) & test(y)", "let ORDINARY = 0; test(x) & test(y)", "a form that no rule covers"),
+    (47, "shapes", "const fn pow2", "const ORDINARY: u64 = 0; const fn pow2", "the name of an item"),
+    (47, "shapes", "const fn pow2", "mod core {} const fn pow2", "another meaning to core"),
+    (47, "lib", "LOW <= bits", "LOW < bits", "the bodies"),
+    (47, "lib", "bits < HIGH", "bits <= HIGH", "the bodies"),
+    (47, "lib", "    let test", "    const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits(); let test", "a constant that no rule covers"),
+)
+
 
 def examples():
-    return all([example(*x) for x in (("22 to 34", EXAMPLE, FINE, WRONG), ("35 to 46", CLOSED, CLOSED_FINE, CLOSED_WRONG))])
+    every = (
+        ("22 to 34", EXAMPLE, FINE, WRONG),
+        ("35 to 46", CLOSED, CLOSED_FINE, CLOSED_WRONG),
+        ("47 and later", SHAPES, SHAPES_FINE, SHAPES_WRONG),
+    )
+    return all([example(*x) for x in every])
 
 
 def example(rules, unit, fine, wrong):
