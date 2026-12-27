@@ -124,8 +124,9 @@ UNIT = Unit(
         " `NeverFalls` is proved for each such cubic: the exact discriminant of p' is not above 2^-72 c2^2 + 2^-1000."
         " Open: that each cubic with two critical points meets `AreAside`,"
         " a sample that is not `IsClear` (but for the one sample of c3 x^3 + c1 x),"
-        " coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`),"
-        " and the step from the balanced coefficients of `cubic` to the coefficients of `solve_cubic`: `AreBack` does not have the two theorems."
+        " coefficients c0 and c1 that are both zeros. When one of them is not a zero, the balanced coefficients of `scaled_roots` meet"
+        " the condition `IsHeavy`: see `cubic_keeps` in `lemmas/Caller.antt`."
+        " Also open: the step from the balanced coefficients of `cubic` to the coefficients of `solve_cubic`: `AreBack` does not have the two theorems."
         " With `finish`, no critical point with the sign 0, and returned roots below about 2^300 in size, each change of the sign of the exact p is near a returned root"
         " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S."
         " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0."
@@ -139,15 +140,21 @@ UNIT = Unit(
         " and that the interval of a search has only one exact root",
         "that a sample of `classify` is near its critical point. `IsCalmed` says only that the computed slope at the sample is smaller than at the start,"
         " but for a last step of at most 2^-51 of the place. The code does not look at the slope after this last step."
-        " A slope that is not a number also ends the steps",
+        " A slope that is not a number also ends the steps, and the place with this slope is kept",
+        "that the samples are `AreLow`: that each place is at most 2^960 in size. `AreMet` and `each_met` have this as a premise."
+        " Open for each degree: a limit for the steps of `classify` from a critical point, because a step divides by a curvature that can be near 0."
+        " The theorem `escapes` in `specs/WitnessQuartic.antt` shows that the clauses about these steps permit a place at 2^999, when the start is not"
+        " near a critical point. No input of the code is known that does this."
+        " Open for a quartic also: a limit for a critical point outside the inflection points. Its search has an infinite end and no `finish`, and"
+        " the contract gives only the computed steps of this search",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
         "the module contract for each returned root with no condition. `AreMet` gives it for the roots of `roots_between` with `finish`,"
-        " and `AreKnown` gives it for the roots of the balanced coefficients. The conditions are: the places of the samples are not above 2^960"
+        " also for the roots of the balanced coefficients (`HaveSources`, and `each_met` in `lemmas/Caller.antt`). The conditions are: the places of the samples are not above 2^960"
         " in size, and the root is `IsRoomy` (for the balanced coefficients, this is true from 2^-75 to 2^75 in size)."
         " `IsAssured` names one exception: a sample at an extremum with the sign 0 is a root, and `IsNear` gives an other limit for |p| there."
         " Open: this exception, the searches with no `finish`, and one clause for the coefficients of the caller"
-        " (`IsCarried` gives the factor between the two polynomials, and `IsStretching` gives the factor between the two roots)",
+        " (`IsCarried` gives the factor between the two polynomials when no coefficient loses a bit, and `IsStretching` gives the factor between the two roots)",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
         " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
     ),
