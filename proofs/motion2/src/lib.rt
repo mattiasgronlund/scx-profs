@@ -1,69 +1,41 @@
 //! Maps of the plane that keep shapes: `crates/scx-num/src/motion2.rs`.
 //!
-//! The functions follow the Rust file line by line, but for `Rigid2::onto`, which has no copy: no proved crate has
-//! `fmath::unit2`. `specs/Formulas.antt` has the formulas, and `specs/Laws.antt` says what they mean on exact numbers.
+//! The functions follow the Rust file line by line. `specs/Formulas.antt` has the formulas, and `specs/Laws.antt` says what
+//! they mean on exact numbers. `proofs/Onto.antt` has the rounding limits of `Rigid2::onto`.
 
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
 
-use vectors::{FloatTests, Point2, UnitVec2, Vec2};
-
+use vectors::{EFF_ZERO_SQ, FloatTests, Point2, UnitVec2, Vec2};
 
 type Real = MaybeNan<f64>;
 
-const NOUGHT: Vec2 = Vec2::new(0.0, 0.0);
-
-/// The functions of `Vec2` that `//vectors` does not have.
+/// `Vec2::normalized` of Rust, but with the vector itself: only `//vectors` can make a `UnitVec2`.
 trait PlaneVec: Copy {
-    ghost tests: { Self → Bool };
-    ghost same: { Self → specs.PointF → Type 0 };
-    ghost sums: { Self → Self → Self → Type 0 };
+    ghost units: { Self → Option Self → Type 0 };
 
-    fn is_finite(self) -> bool
-        ensures { result ≡ tests self };
-    fn to_point(self) -> Point2
-        ensures { same self result };
-    /// `self + o` in Rust: an operator of `Vec2` can only stand in `//vectors`.
-    fn plus(self, o: Self) -> Self
-        ensures { sums self o result };
+    fn normalized(self) -> Option<Self>
+        ensures { units self result };
 }
 
 impl PlaneVec for Vec2 {
-    ghost tests = { specs.is_finite2 };
-    ghost same = { λ v p. p ≡ specs.point_of v };
-    ghost sums = { λ a b r. r ≡ specs.plus specs.float a b };
+    ghost units = { specs.Normalized };
 
     #[total]
-    fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-
-    #[total]
-    fn to_point(self) -> Point2 {
-        Point2::new(self.x, self.y)
-    }
-
-    #[total]
-    fn plus(self, o: Self) -> Self {
-        Self::new(self.x + o.x, self.y + o.y)
-    }
-}
-
-/// The function of `Point2` that `//vectors` does not have.
-trait PlanePoint: Copy {
-    ghost same: { Self → specs.VecF → Type 0 };
-
-    fn to_vec(self) -> Vec2
-        ensures { same self result };
-}
-
-impl PlanePoint for Point2 {
-    ghost same = { λ p v. v ≡ specs.vector_of p };
-
-    #[total]
-    fn to_vec(self) -> Vec2 {
-        Vec2::new(self.x, self.y)
+    fn normalized(self) -> Option<Self> {
+        if !self.is_finite() {
+            return None;
+        }
+        let len_sq = self.length_squared();
+        if len_sq < EFF_ZERO_SQ {
+            return None;
+        }
+        if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
+            let (x, y) = fmath_unit::unit2(self.x, self.y);
+            return Some(Self::new(x, y));
+        }
+        Some(self)
     }
 }
 
@@ -97,7 +69,7 @@ impl Rigid2 {
     pub const IDENTITY: Self = Self {
         cos: 1.0,
         sin: 0.0,
-        shift: Vec2 { x: 0.0, y: 0.0 },
+        shift: Vec2::ZERO,
     };
 
     #[total]
@@ -132,6 +104,29 @@ impl Rigid2 {
     }
 
     #[total]
+    pub fn onto(from: Point2, from_dir: Vec2, to: Point2, to_dir: Vec2) -> Option<Self>
+        // `None` exactly for a direction that is not finite or has a square below 1e-24, or for a number of the motion that is
+        // not finite. Else the formula, for the unit vectors of the two directions.
+        ensures { specs.IsOnto from from_dir to to_dir result }
+        ensures finite_fields { elim result [ | Some m ↦ specs.FiniteR m | None ↦ Unit ] }
+        // The square of the scale is within 2^-45 of 1.
+        ensures rigid { elim result [ | Some m ↦ specs.IsNearRigid m | None ↦ Unit ] }
+        // The exact turn puts the unit vector of `from_dir` within 2^-45 of the one of `to_dir`, in each field.
+        ensures turns { elim result [ | Some m ↦ specs.Turns from_dir to_dir m | None ↦ Unit ] }
+        // `point` puts `from` on `to` within the rounding at the size of `to` and of the shift, which can be large.
+        ensures meets { elim result [ | Some m ↦ specs.Meets m from to | None ↦ Unit ] }
+    {
+        let (f, t) = (from_dir.normalized()?, to_dir.normalized()?);
+        let turned = Self {
+            cos: f.dot(t),
+            sin: f.cross(t),
+            shift: Vec2::ZERO,
+        };
+        let shift = to - turned.point(from);
+        (turned.cos.is_finite() && turned.sin.is_finite() && shift.is_finite()).then_some(Self { shift, ..turned })
+    }
+
+    #[total]
     pub fn angle(&self) -> Real
         ensures { specs.IsAngle self.now.sin self.now.cos result }
     {
@@ -159,7 +154,7 @@ impl Rigid2 {
     pub fn point(&self, p: Point2) -> Point2
         ensures { result ≡ specs.moved specs.float (specs.motion self.now) p }
     {
-        self.vector(p.to_vec()).plus(self.shift).to_point()
+        (self.vector(p.to_vec()) + self.shift).to_point()
     }
 
     #[total]
@@ -169,7 +164,7 @@ impl Rigid2 {
         Self {
             cos: next.cos * self.cos - next.sin * self.sin,
             sin: next.sin * self.cos + next.cos * self.sin,
-            shift: next.vector(self.shift).plus(next.shift),
+            shift: next.vector(self.shift) + next.shift,
         }
     }
 
@@ -178,7 +173,7 @@ impl Rigid2 {
         ensures { specs.motion result ≡ specs.shifted specs.float (specs.motion self) by }
     {
         Self {
-            shift: self.shift.plus(by),
+            shift: self.shift + by,
             ..self
         }
     }
@@ -190,7 +185,7 @@ impl Rigid2 {
         let back = Self {
             cos: self.cos,
             sin: -self.sin,
-            shift: NOUGHT,
+            shift: Vec2::ZERO,
         };
         Self {
             shift: -back.vector(self.shift),
@@ -274,7 +269,7 @@ impl Similarity2 {
     pub fn point(&self, p: Point2) -> Point2
         ensures { result ≡ specs.placed specs.float self.now.mirrored (specs.similarity self.now) p }
     {
-        self.vector(p.to_vec()).plus(self.shift).to_point()
+        (self.vector(p.to_vec()) + self.shift).to_point()
     }
 
     #[total]

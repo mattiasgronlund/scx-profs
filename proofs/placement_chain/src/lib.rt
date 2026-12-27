@@ -10,16 +10,19 @@
 use core::num::MaybeNan;
 
 use affine::Affine;
-use chain_search::{Extreme, Range, Reached, Reading, numbered};
+use budget::{Budget, Stop};
 use datum::Line;
 use errors::ErrorKind;
 use interval::{Ivl, cmax, cmin, round_up};
 use trig::Trig;
 use vectors::{FloatTests, PI, Point3, UnitVec3, Vec3};
 
+mod search;
+
 type Real = MaybeNan<f64>;
 
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const NAN: Real = MaybeNan::new(f64::NAN);
 
 const ZERO: Real = 0.0;
@@ -136,6 +139,57 @@ impl FloatSteps for Real {
 pub struct Effects {
     pub value: Ivl,
     pub by_input: Vec<Ivl>,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Reached {
+    pub at: Vec<Real>,
+    pub value: Ivl,
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Extreme {
+    pub bound: Real,
+    pub reached: Option<Reached>,
+}
+
+impl Extreme {
+    #[total]
+    pub fn gap<level l>(&self) -> Real
+    where l >= 1, logic l,
+        ensures { specs.IsGap self.now result }
+    {
+        let Some(Reached { value, .. }) = &self.reached else {
+            return INFINITY;
+        };
+        if !self.bound.is_finite() {
+            return INFINITY;
+        }
+        let open = cmax((self.bound - value.lo).abs(), (self.bound - value.hi).abs());
+        round_up(open)
+    }
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub struct Range {
+    pub lowest: Extreme,
+    pub highest: Extreme,
+}
+
+impl Range {
+    #[total]
+    pub const fn proved(&self) -> Ivl
+        ensures { (result.lo ≡ self.now.lowest.bound) × (result.hi ≡ self.now.highest.bound) }
+    {
+        Ivl::new(self.lowest.bound, self.highest.bound)
+    }
+}
+
+#[derive(Drop, Clone, PartialEq)]
+pub enum Verdict {
+    Within(Range),
+    Outside(Reached),
+    Undecided(Range),
 }
 
 #[derive(Clone, Drop)]
@@ -270,11 +324,31 @@ struct Base {
     pull: Vec3<Ivl>,
 }
 
+#[derive(Drop)]
+struct Reading {
+    value: Ivl,
+    by_input: Vec<Ivl>,
+}
+
 #[total]
 fn both(a: Ivl, b: Ivl) -> Ivl
     ensures { result ≡ specs.both a b }
 {
     Ivl::new(cmax(a.lo, b.lo), cmin(a.hi, b.hi))
+}
+
+#[total]
+fn numbered(x: Ivl) -> Ivl
+    ensures { result ≡ specs.numbered x }
+{
+    Ivl::new(
+        if x.lo.is_nan() {
+            NEG_INFINITY
+        } else {
+            x.lo
+        },
+        if x.hi.is_nan() { INFINITY } else { x.hi },
+    )
 }
 
 #[total]
@@ -542,6 +616,8 @@ impl Ready {
     where l >= 1, logic l,
         ensures { elim result [ Ok r ↦ specs.IsPrepared inputs link.now r | Err _ ↦ Unit {0} ] }
         ensures exact { elim result [ Ok r ↦ specs.Prepares inputs link.now r | Err _ ↦ Unit {1} ] }
+        // An exact link exists. For a fixed placement, this is a rigid motion nearest to it.
+        ensures stands { elim result [ Ok r ↦ specs.Stands link.now r | Err _ ↦ Unit {1} ] }
     {
         let check = |axis: Vec3, input: usize| {
             if input >= inputs {
@@ -616,6 +692,8 @@ impl Chain {
         ensures { elim result [ Ok c ↦ specs.IsChainOf links inputs c | Err _ ↦ Unit {0} ] }
         ensures ready { elim result [ Ok c ↦ specs.ArePrepared inputs links c.ready | Err _ ↦ Unit {0} ] }
         ensures exact { elim result [ Ok c ↦ specs.Paired (specs.Prepares inputs) links c.ready | Err _ ↦ Unit {1} ] }
+        ensures well { elim result [ Ok c ↦ specs.IsWell c | Err _ ↦ Unit {1} ] }
+        ensures stands { elim result [ Ok c ↦ specs.HasExact c | Err _ ↦ Unit {1} ] }
     {
         if links.len() > MAX_LINKS {
             return Err(ChainError::TooManyLinks { links: links.len() });
@@ -675,7 +753,26 @@ impl Chain {
     }
 
     #[total]
-    pub fn effects(&self, measure: Measure, values: &[Real]) -> Result<Effects, ChainError> {
+    pub fn effects<level l>(&self, measure: Measure, values: &[Real]) -> Result<Effects, ChainError>
+    where l >= 1, logic l,
+        // For each exact chain and measure that the inputs stand for, the value holds the exact result at the inputs.
+        ensures exact {
+            specs.IsWell self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) → specs.IsExactOf self.now measure f → specs.IsEffects self.now.inputs measure f values.now it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // For a chain of `Chain::new`, such an exact result exists.
+        ensures real {
+            specs.IsWell self.now →
+            specs.HasExact self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) × specs.IsExactOf self.now measure f × specs.IsEffects self.now.inputs measure f values.now it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+    {
         let question = measure.question()?;
         let Reading { value, by_input } = self.read(&question, &self.points(values)?);
         if !value.is_finite() {
@@ -688,6 +785,113 @@ impl Chain {
             return Err(ChainError::TooLarge);
         }
         Ok(Effects { value, by_input })
+    }
+
+    #[total]
+    pub fn range<level l>(
+        &self,
+        measure: Measure,
+        inputs: &[Ivl],
+        gap: Real,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Range, ChainError>
+    where l >= 1, logic l,
+        // Without a limit on the work, the count of the parts must stay below 2^64.
+        requires { specs.Countable self.now.inputs inputs.now budget.old }
+        ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures checked {
+            elim result [ Ok _ ↦ specs.IsBox self.now.inputs inputs.now × (specs.checked_gap gap ≡ Ok gap) | Err _ ↦ Unit {0} ]
+        }
+        // For each exact chain and measure that the inputs stand for, the bounds hold the exact result on the box.
+        ensures exact {
+            specs.IsWell self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) → specs.IsExactOf self.now measure f → specs.IsRange f inputs.now it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // For a chain of `Chain::new`, such an exact result exists.
+        ensures real {
+            specs.IsWell self.now →
+            specs.HasExact self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) × specs.IsExactOf self.now measure f × specs.IsRange f inputs.now it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Why the search stopped
+        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now gap budget.new it | Err _ ↦ Unit {0} ] }
+    {
+        let question = measure.question()?;
+        self.check_ranges(inputs)?;
+        search::Ask {
+            chain: self,
+            question,
+            limits: None,
+            gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
+        }
+        .run(inputs, budget, stop)
+        .map(search::Found::range)
+    }
+
+    #[total]
+    pub fn verdict<level l>(
+        &self,
+        measure: Measure,
+        inputs: &[Ivl],
+        limits: Ivl,
+        gap: Real,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Verdict, ChainError>
+    where l >= 1, logic l,
+        // Without a limit on the work, the count of the parts must stay below 2^64.
+        requires { specs.Countable self.now.inputs inputs.now budget.old }
+        ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures checked {
+            elim result [
+                | Ok _ ↦ specs.IsBox self.now.inputs inputs.now × (specs.checked_gap gap ≡ Ok gap) × (specs.le limits.lo limits.hi ≡ true)
+                | Err _ ↦ Unit {0}
+            ]
+        }
+        // `Within`: each exact result on the box keeps the limits. `Outside`: the exact result at the point breaks them.
+        ensures exact {
+            specs.IsWell self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) → specs.IsExactOf self.now measure f → specs.IsVerdict f inputs.now (Some limits) it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // For a chain of `Chain::new`, such an exact result exists.
+        ensures real {
+            specs.IsWell self.now →
+            specs.HasExact self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) × specs.IsExactOf self.now measure f × specs.IsVerdict f inputs.now (Some limits) it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Why the search stopped. This says which limit gives `Undecided`.
+        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure limits gap budget.new it | Err _ ↦ Unit {1} ] }
+    {
+        let question = measure.question()?;
+        self.check_ranges(inputs)?;
+        // `!(lo <= hi)`: a NaN end fails it too
+        let ordered = limits.lo <= limits.hi;
+        if !ordered {
+            return Err(ChainError::Limits);
+        }
+        search::Ask {
+            chain: self,
+            question,
+            limits: Some(limits),
+            gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
+        }
+        .run(inputs, budget, stop)
+        .map(search::Found::verdict)
     }
 
     #[total]
@@ -783,24 +987,4 @@ fn checked_gap(gap: Real) -> Result<Real, ChainError>
     } else {
         Err(ChainError::Gap)
     }
-}
-
-/// `Extreme::gap` and `Range::proved`: the two types are in the crate `chain_search`.
-#[total]
-pub fn extreme_gap(this: &Extreme) -> Real {
-    let Some(Reached { value, .. }) = &this.reached else {
-        return INFINITY;
-    };
-    if !this.bound.is_finite() {
-        return INFINITY;
-    }
-    let open = cmax((this.bound - value.lo).abs(), (this.bound - value.hi).abs());
-    round_up(open)
-}
-
-#[total]
-pub const fn range_proved(this: &Range) -> Ivl
-    ensures { (result.lo ≡ this.now.lowest.bound) × (result.hi ≡ this.now.highest.bound) }
-{
-    Ivl::new(this.lowest.bound, this.highest.bound)
 }

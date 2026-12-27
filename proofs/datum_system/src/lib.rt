@@ -187,6 +187,9 @@ impl Given {
     fn new(reference: &DatumReference, base: Point3) -> DatumResult<Self>
         ensures { elim result [ | Ok g ↦ (g.reference ≡ reference.now) × specs.SizedPlace 1100 g.at | Err e ↦ e ≡ specs.not_finite ] }
         ensures base { elim result [ | Ok _ ↦ specs.FiniteP (specs.given_point reference.now) × specs.FiniteP base | Err _ ↦ Unit ] }
+        // The place is the exact way from the base to the point. The error comes exactly when the point,
+        // or the computed way to it, is not finite.
+        ensures place { elim result [ | Ok g ↦ specs.IsGiven base reference.now g | Err _ ↦ ¬ specs.IsReadable base reference.now ] }
     {
         let point = reference.given_point();
         // the tilts are read over the distances between the given points
@@ -201,6 +204,7 @@ impl Given {
     #[total]
     fn is_lost(&self, place: &Place, linear: &Expansion) -> bool
         requires { specs.GoodGiven self.now × specs.FitsPlace place.now × specs.Sized 1100 linear.now }
+        ensures { result ≡ true ↔ specs.IsLostAt self.now place.now (specs.exactly linear.now) }
     {
         let (direction, is_normal) = match &self.reference {
             DatumReference::Plane(plane) => (plane.z(), true),
@@ -284,6 +288,7 @@ impl Over {
     #[total]
     fn is_none(&self, sine: &Share) -> DatumResult<bool>
         requires { specs.FitsShare sine.now × specs.GoodOver self.now }
+        ensures { specs.IsTilt self.now sine.now result }
     {
         if sine.is_within(&self.linear, &self.extent) {
             Ok(true)
@@ -298,6 +303,7 @@ impl Over {
     #[total]
     fn parallel(&self, way: &Way, v: UnitVec3) -> DatumResult<bool>
         requires { specs.FiniteV v.field-0 × specs.GoodOver self.now × specs.Sized3 4000 way.now }
+        ensures { specs.IsParallel self.now way.now v result }
     {
         self.is_none(&way.sine(v))
     }
@@ -306,15 +312,20 @@ impl Over {
     #[total]
     fn square(&self, way: &Way, v: UnitVec3) -> DatumResult<bool>
         requires { specs.FiniteV v.field-0 × specs.GoodOver self.now × specs.Sized3 4000 way.now }
+        ensures { specs.IsSquare self.now way.now v result }
     {
         self.is_none(&way.cosine(v))
     }
 }
 
 // The frame of an ordered list of references, what each of them takes, and what they leave.
-// The directions of the references are finite: `Way::over` divides exact numbers, and the contract of
-// `Expansion::quotient` has no case for a NaN. A `UnitVec3` in Rust has finite fields; its type here
-// does not say so.
+// The condition: the directions of the references are finite. `Way::over` divides exact numbers, and the
+// contract of `Expansion::quotient` has no case for a NaN. The points have no condition: the code tests
+// each point, and the way to it, before it makes an exact number from them.
+// The type `UnitVec3` here does not say that its fields are finite. In Rust its field is private, and each
+// public way to make one gives finite fields, with one exception. `Vec3::ZERO.unit_axis_direction(-1.0)`
+// divides 0 by 0 and gives a direction of three NaN. `datum_system` does not panic in Rust in the cases
+// with this direction that we ran, but its error can name a reference that is good.
 #[total]
 pub fn datum_system(
     references: &[DatumReference],
@@ -327,6 +338,12 @@ pub fn datum_system(
             | None ↦ elim result [ | Ok d ↦ specs.IsSystem references.now d | Err e ↦ specs.IsLater references.now e ]
         ]
     }
+    // The answer is that of a chain of seats, one seat for each reference. `seat_first` gives the first
+    // seat, and `seat_next` gives each next one from the seat before, the next reference, and the extent of
+    // the references up to it. The frame is that of the last seat, moved to its origin in the world. The
+    // motions that are left are those of the last seat.
+    // Each error has its exact cause: which reference, and which test. With no cause, the result is `Ok`.
+    ensures chain { specs.IsAnswer references.now tol.now result }
 {
     let (linear, reach) = (tol.linear.mm(), tol.reach.mm());
     if !(linear >= 0.0 && reach > linear && reach.is_finite()) {
@@ -354,6 +371,13 @@ pub fn datum_system(
     let sure = |list: &[Given], origin: &Place|
         requires { specs.AllGood list.now × specs.FitsPlace origin.now × specs.Sized 1100 exact_linear.now }
         ensures { elim result [ | Ok _ ↦ Unit | Err e ↦ specs.NamesOne list.now e ] }
+        // `Ok` when no direction of the list is lost at the origin, else the error names the first lost one.
+        ensures lost {
+            elim result [
+                | Ok _ ↦ specs.NoneLost list.now origin.now (specs.exactly exact_linear.now)
+                | Err e ↦ specs.IsLoss list.now origin.now (specs.exactly exact_linear.now) e
+            ]
+        }
     {
         let lost = |r: &Given| r.is_lost(origin, &exact_linear);
         match list.iter().position(lost) {
@@ -408,6 +432,7 @@ fn seat_first(given: &Given) -> DatumResult<Seated>
     requires { specs.GoodGiven given.now }
     ensures { elim result [ | Ok s ↦ specs.Standing s × specs.IsFirst given.now.reference s.free | Err _ ↦ Unit ] }
     ensures seat { elim result [ | Ok s ↦ specs.SeatFirst given.now s | Err _ ↦ Unit ] }
+    ensures test { specs.TakesFirst given.now result }
     ensures takes { elim result [ | Ok s ↦ specs.Less (specs.free_list s.free) specs.every | Err _ ↦ Unit ] }
 {
     let here = Point3::ORIGIN;
@@ -430,6 +455,7 @@ fn seat_first(given: &Given) -> DatumResult<Seated>
 fn seat_next(seated: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>>
     requires { specs.Standing seated.now × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { specs.Next seated.now.free reference.now.reference result }
+    ensures test { specs.TakesNext seated.now reference.now over.now result }
     ensures takes { elim result [ | Ok (Some s) ↦ specs.Less (specs.free_list s.free) (specs.free_list seated.now.free) | Ok None ↦ Unit | Err _ ↦ Unit ] }
 {
     match seated.free {
@@ -447,6 +473,7 @@ fn seat_next(seated: &Seated, reference: &Given, over: &Over) -> DatumResult<Opt
 fn seat(axes: Frame, z: UnitVec3, origin: Place, free: Free) -> DatumResult<Seated>
     requires { specs.FiniteV z.field-0 × specs.FitsPlace origin }
     ensures { elim result [ | Ok s ↦ specs.IsSeat axes z origin free s | Err e ↦ e ≡ specs.not_finite ] }
+    ensures test { specs.IsSeated axes z origin free result }
 {
     check_finite(&[origin.in_world(Point3::ORIGIN)], &[])?;
     Ok(Seated {
@@ -465,6 +492,7 @@ fn seat(axes: Frame, z: UnitVec3, origin: Place, free: Free) -> DatumResult<Seat
 fn turns(axes: Frame, z: UnitVec3, origin: Place) -> DatumResult<Option<Seated>>
     requires { specs.FiniteV z.field-0 × specs.FitsPlace origin }
     ensures { elim result [ | Ok None ↦ ⊥ | Ok (Some s) ↦ specs.IsSeat axes z origin specs.turn_left s | Err e ↦ e ≡ specs.not_finite ] }
+    ensures test { specs.IsTurn axes z origin result }
 {
     seat(axes, z, origin, Free::Turn).map(|s: Seated| -> Option<Seated> ensures { result ≡ Some s } { Some(s) })
 }
@@ -474,6 +502,7 @@ fn turns(axes: Frame, z: UnitVec3, origin: Place) -> DatumResult<Option<Seated>>
 fn fixes(axes: Frame, origin: Place) -> DatumResult<Option<Seated>>
     requires { specs.FiniteV axes.z.field-0 × specs.FitsPlace origin }
     ensures { elim result [ | Ok None ↦ ⊥ | Ok (Some s) ↦ specs.IsSeat axes axes.z origin specs.nothing_left s | Err e ↦ e ≡ specs.not_finite ] }
+    ensures test { specs.IsFixed axes origin result }
 {
     seat(axes, axes.z(), origin, Free::Nothing).map(|s: Seated| -> Option<Seated> ensures { result ≡ Some s } { Some(s) })
 }
@@ -483,6 +512,7 @@ fn fixes(axes: Frame, origin: Place) -> DatumResult<Option<Seated>>
 fn slides(axes: Frame, origin: Place, along: Axis, way: Way) -> DatumResult<Option<Seated>>
     requires { specs.FiniteV axes.z.field-0 × specs.FitsPlace origin }
     ensures { elim result [ | Ok None ↦ ⊥ | Ok (Some s) ↦ (s.axes ≡ axes) × (s.z ≡ axes.z) × (s.origin ≡ origin) × (s.free ≡ specs.shift_left along) × (s.way ≡ way) × (s.by_points ≡ false) × (s.beside ≡ None) | Err e ↦ e ≡ specs.not_finite ] }
+    ensures test { specs.IsSlid axes origin along way result }
 {
     let seated = seat(axes, axes.z(), origin, Free::Shift(along))?;
     Ok(Some(Seated { way, ..seated }))
@@ -494,6 +524,7 @@ fn axes_toward(z: UnitVec3, way: &Way, x: UnitVec3) -> DatumResult<Frame>
     requires { specs.FiniteV x.field-0 × specs.Sized3 4000 way.now }
     ensures { elim result [ | Ok f ↦ specs.FiniteV f.z.field-0 | Err _ ↦ Unit ] }
     ensures turned { elim result [ | Ok f ↦ specs.Turned z (specs.IsPartOf x (specs.exact3 way.now)) f | Err _ ↦ Unit ] }
+    ensures test { specs.IsAxes z way.now x result }
 {
     let x = Way::of(*x).square_to(way).unit();
     axes_along(z, x.ok_or(DatumError::NoDirection)?)
@@ -514,6 +545,7 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over) -> DatumResult<Optio
     requires { specs.Standing first.now × (first.now.free ≡ specs.plane_left) × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { specs.Next specs.plane_left reference.now.reference result }
     ensures seat { specs.Gives (specs.SeatOnPlane first.now reference.now) result }
+    ensures test { specs.TakesOnPlane first.now reference.now over.now result }
 {
     let (normal, at) = (first.z, &reference.at);
     match &reference.reference {
@@ -559,6 +591,7 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over) -> DatumResult<Option
     requires { specs.Standing first.now × (first.now.free ≡ specs.axis_left) × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { specs.Next specs.axis_left reference.now.reference result }
     ensures seat { specs.Gives (specs.SeatOnAxis first.now reference.now) result }
+    ensures test { specs.TakesOnAxis first.now reference.now over.now result }
 {
     let (z, at) = (first.z, &reference.at);
     match &reference.reference {
@@ -611,6 +644,7 @@ fn on_point(origin: &Place, reference: &Given, over: &Over) -> DatumResult<Optio
     requires { specs.SizedPlace 1100 origin.now × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { specs.Next specs.point_left reference.now.reference result }
     ensures seat { specs.Gives (specs.SeatOnPoint origin.now reference.now) result }
+    ensures test { specs.TakesOnPoint origin.now reference.now over.now result }
 {
     let (here, at) = (Point3::ORIGIN, &reference.at);
     match &reference.reference {
@@ -652,6 +686,7 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over) -> DatumResult<Opt
     requires { specs.Standing second.now × (second.now.free ≡ specs.turn_left) × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { specs.Next specs.turn_left reference.now.reference result }
     ensures seat { specs.Gives (specs.SeatOnTurn second.now reference.now) result }
+    ensures test { specs.TakesOnTurn second.now reference.now over.now result }
 {
     let (origin, z) = (&second.origin, second.z);
     let given = &reference.reference;
@@ -661,6 +696,7 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over) -> DatumResult<Opt
             requires { specs.FiniteV direction.field-0 × specs.Sized3 4000 second.now.way × specs.SizedPlace 13000 origin.now }
             ensures { (given : _) → specs.Next specs.turn_left given result }
             ensures seat { specs.Gives (specs.Row specs.nothing_left (λ o. specs.exactly_at o ≡ specs.exactly_at origin.now) (specs.Turned z.now (specs.IsPartOf direction (specs.exact3 second.now.way))) (λ a. a.z) specs.along) result }
+            ensures test { specs.Then (specs.IsAxes z.now second.now.way direction) (λ axes. specs.IsFixed axes origin.now) result }
         { fixes(axes_toward(z, &second.way, direction)?, origin.clone()) };
     let x = match given {
         DatumReference::Plane(plane) if over.parallel(&second.way, plane.z())? => None,
@@ -703,6 +739,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over) -> DatumResult<Op
     requires { specs.Standing second.now × ((axis : _) × (second.now.free ≡ specs.shift_left axis)) × specs.GoodGiven reference.now × specs.GoodOver over.now }
     ensures { (axis : _) → specs.Next (specs.shift_left axis) reference.now.reference result }
     ensures seat { specs.Gives (specs.SeatOnShift second.now reference.now) result }
+    ensures test { specs.TakesOnShift second.now reference.now over.now result }
 {
     let (axes, at) = (&second.axes, &reference.at);
     let origin = match &reference.reference {
@@ -750,6 +787,7 @@ fn nearest(line: &Seated, other: &Given, direction: UnitVec3) -> DatumResult<Pla
     requires { specs.SizedPlace 13000 line.now.origin × specs.Sized3 4000 line.now.way × specs.GoodGiven other.now × specs.FiniteV direction.field-0 }
     ensures range { elim result [ | Ok p ↦ specs.SizedPlace 25000 p | Err _ ↦ Unit ] }
     ensures place { elim result [ | Ok p ↦ specs.IsNearest (specs.exactly_at line.now.origin) (specs.exact3 line.now.way) (specs.exactly_at other.now.at) (specs.along direction) (Some p) | Err _ ↦ Unit ] }
+    ensures test { specs.IsNear (specs.exactly_at line.now.origin) (specs.exact3 line.now.way) (specs.exactly_at other.now.at) (specs.along direction) result }
 {
     let direction = Way::of(*direction);
     let normal = direction.cross(&line.way.cross(&direction));
@@ -768,6 +806,7 @@ fn beside(
     requires { specs.Sized3 4000 seated.now.way × specs.SizedPlace 1100 at.now × specs.FiniteV direction.field-0 × specs.SizedPlace 30000 origin.now × specs.Roomy linear.now }
     ensures finite_fields { elim result [ | Ok (Some u) ↦ specs.FiniteV u.field-0 | Ok None ↦ Unit | Err _ ↦ Unit ] }
     ensures across { elim result [ | Ok (Some u) ↦ specs.IsBeside (specs.exactly_at at.now) (specs.along direction) (specs.exactly_at origin.now) (specs.exact3 seated.now.way) u | Ok None ↦ Unit | Err _ ↦ Unit ] }
+    ensures test { specs.IsAside at.now direction origin.now seated.now.way linear.now result }
 {
     let z = &seated.way;
     let place = met(at.crossing(&Way::of(*direction), origin, z))?;
@@ -785,6 +824,7 @@ fn toward(
     requires { specs.SizedPlace 40000 point.now × specs.SizedPlace 30000 on.now × specs.Sized3 4000 way.now × specs.Roomy linear.now }
     ensures finite_fields { elim result [ | Ok (Some u) ↦ specs.FiniteV u.field-0 | Ok None ↦ Unit | Err _ ↦ Unit ] }
     ensures across { elim result [ | Ok (Some u) ↦ specs.IsAcross (specs.exactly_at point.now) (specs.exactly_at on.now) (specs.exact3 way.now) u | Ok None ↦ Unit | Err _ ↦ Unit ] }
+    ensures test { specs.IsOff point.now on.now way.now linear.now result }
 {
     past(&point.off(on, way), linear)
 }
@@ -795,6 +835,7 @@ fn past(off: &Offset, linear: &Expansion) -> DatumResult<Option<UnitVec3>>
     requires { specs.FitsOffset off.now × specs.Roomy linear.now }
     ensures finite_fields { elim result [ | Ok (Some u) ↦ specs.FiniteV u.field-0 | Ok None ↦ Unit | Err _ ↦ Unit ] }
     ensures unit { elim result [ | Ok (Some u) ↦ specs.IsUnitOfOffset off.now (Some u) | Ok None ↦ Unit | Err _ ↦ Unit ] }
+    ensures test { specs.IsFar off.now linear.now result }
 {
     check_finite(&[], &[off.converted()])?;
     Ok(if off.is_past(linear) {
@@ -810,6 +851,8 @@ fn past(off: &Offset, linear: &Expansion) -> DatumResult<Option<UnitVec3>>
 fn widest(list: &[Given], tol: &Tolerances) -> Expansion
     requires { specs.AllGood list.now × specs.IsFinite tol.now.linear.field-0 × specs.IsFinite tol.now.reach.field-0 }
     ensures range { specs.Sized 5000 result }
+    // The exact sum of the reach and of the largest of the linear tolerance and the computed distances.
+    ensures extent { specs.IsExtent tol.now list.now result }
 {
     let mut apart = Expansion::of(tol.linear.mm());
     let mut rest = list;
